@@ -124,7 +124,7 @@ sent_nothing() {
 # on stderr, exit 0, nothing sent.
 page() {
     local file="$1"; shift
-    local label="k2 $*" want
+    local label="$BRAND_CLI $*" want
     want="$(cli_page "$TEXT/$file")"
     run "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
@@ -139,7 +139,7 @@ page() {
 # which matches <pattern> (grep -E).
 sends() {
     local code="$1" pat="$2"; shift 2
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     run "$@"
     [ "$RC" -eq "$code" ] && ok "$label: exit $code" \
         || { bad "$label: exit $RC (want $code)"; show "$ERR"; }

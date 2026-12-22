@@ -107,7 +107,7 @@ sent_nothing() {
 # check <args...>: the inbox help on stdout, nothing on stderr, exit 0,
 # nothing sent.
 check() {
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     : >"$REQ_LOG"
     run "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
@@ -122,10 +122,10 @@ echo "== the reference: k2 inbox --help =="
 : >"$REQ_LOG"
 run inbox --help
 REF="$OUT"
-[ "$RC" -eq 0 ] && ok "k2 inbox --help: exit 0" || bad "k2 inbox --help: exit $RC (want 0)"
-[ "$REF" = "$(cli_page "$TEXT/inbox.txt")" ] && ok "k2 inbox --help: the inbox help" \
-    || { bad "k2 inbox --help: not the inbox help"; printf '%s\n' "$REF" | sed 's/^/      | /' >&2; }
-sent_nothing "k2 inbox --help"
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI inbox --help: exit 0" || bad "$BRAND_CLI inbox --help: exit $RC (want 0)"
+[ "$REF" = "$(cli_page "$TEXT/inbox.txt")" ] && ok "$BRAND_CLI inbox --help: the inbox help" \
+    || { bad "$BRAND_CLI inbox --help: not the inbox help"; printf '%s\n' "$REF" | sed 's/^/      | /' >&2; }
+sent_nothing "$BRAND_CLI inbox --help"
 
 echo "== help anywhere on k2 inbox =="
 check inbox compose --title T -h
@@ -147,16 +147,16 @@ check inbox -h
 echo "== after -- the words are respond's text, as typed =="
 : >"$REQ_LOG"
 run inbox respond i1 -- --help
-[ "$RC" -eq 0 ] && ok "k2 inbox respond i1 -- --help: exit 0" || bad "k2 inbox respond i1 -- --help: exit $RC (want 0)"
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI inbox respond i1 -- --help: exit 0" || bad "$BRAND_CLI inbox respond i1 -- --help: exit $RC (want 0)"
 if grep -q '^POST /cli/inbox/respond .*id=i1.*text=--help' "$REQ_LOG"; then
     ok "k2 inbox respond i1 -- --help: sends the text --help"
 else
-    bad "k2 inbox respond i1 -- --help: --help was not sent as the text"
+    bad "$BRAND_CLI inbox respond i1 -- --help: --help was not sent as the text"
     sed 's/^/      | /' "$REQ_LOG" >&2; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2
 fi
 case "$OUT" in
-    "$REF"*) bad "k2 inbox respond i1 -- --help: printed the help" ;;
-    *) ok "k2 inbox respond i1 -- --help: not the help" ;;
+    "$REF"*) bad "$BRAND_CLI inbox respond i1 -- --help: printed the help" ;;
+    *) ok "$BRAND_CLI inbox respond i1 -- --help: not the help" ;;
 esac
 
 echo "== the stub sees the plain forms' requests =="
@@ -168,7 +168,7 @@ for form in "delete i1|/cli/inbox/delete" "archive i1|/cli/inbox/archive" "move 
     if grep -q "^POST $path " "$REQ_LOG"; then
         ok "k2 inbox $args still sends it"
     else
-        bad "k2 inbox $args sent nothing (rc $RC)"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2
+        bad "$BRAND_CLI inbox $args sent nothing (rc $RC)"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2
     fi
 done
 

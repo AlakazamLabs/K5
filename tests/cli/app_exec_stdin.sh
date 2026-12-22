@@ -34,9 +34,9 @@ trap cleanup EXIT
 for v in $(env | grep -oE '^K2(SO)?_[A-Z0-9_]+'); do unset "$v"; done
 
 HOME2="$WORK/home"
-mkdir -p "$HOME2/.k2"
-echo "owner-disk-token-exec-stdin" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "owner-disk-token-exec-stdin" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 python3 - "$WORK" <<'PYEOF' &
 import base64, json, os, subprocess, sys, urllib.parse

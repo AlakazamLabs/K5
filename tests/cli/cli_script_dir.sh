@@ -94,7 +94,7 @@ rm "$T/inst/k2-widget-shot.mjs"
 printf '// stand-in\n' > "$T/bin/k2-widget-shot.mjs"
 run "$T/bin/k2" zen widget preview --dir "$T/widget" --shot "$T/out.png"
 [ "$rc" = 3 ] || die "zen widget preview --shot with the runner only beside the link: exit $rc, wanted 3: $out"
-case "$out" in *"Error: this K2 has no shot runner ("*"/k2-widget-shot.mjs)"*) ;; *) die "no 'no shot runner' error: $out" ;; esac
+case "$out" in *"Error: this $BRAND_NAME has no shot runner ("*"/k2-widget-shot.mjs)"*) ;; *) die "no 'no shot runner' error: $out" ;; esac
 ok
 
 # The agent hire verbs' help.
@@ -103,7 +103,7 @@ for verb in team instances; do
     [ "$rc" = 0 ] || die "agent $verb --help: exit $rc: $out"
     first="${out%%$'\n'*}"
     [ "$first" = "── Agent hire: teams, instances, hire root, sender check (0.45.6) ────" ] || die "agent $verb --help starts: $first"
-    case "$out" in *"  k2 agent instances retire <instance> [--force]"*) ;; *) die "agent $verb --help: $out" ;; esac
+    case "$out" in *"  $BRAND_CLI agent instances retire <instance> [--force]"*) ;; *) die "agent $verb --help: $out" ;; esac
     [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 16 ] || die "agent $verb --help is not 16 lines: $out"
     last="$(printf '%s\n' "$out" | tail -1)"
     [ "$last" = "an agent reads its own links; it never hires teams, links or retires." ] || die "agent $verb --help ends: $last"

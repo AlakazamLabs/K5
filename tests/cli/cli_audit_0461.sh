@@ -50,9 +50,9 @@ trap cleanup EXIT
 OWNER="owner-disk-token-audit"
 SCOPED="sess42.scoped-secret-audit"
 HOME2="$WORK/home"
-mkdir -p "$HOME2/.k2" "$WORK/proj"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME" "$WORK/proj"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 echo '{}' > "$WORK/routes.json"
 
 # The stub answers "METHOD /path" from routes.json ([status, body]); any
@@ -118,7 +118,7 @@ set -e
 cd "$WORK"
 
 echo "== 1. k2 msg who =="
-routes '{"GET /cli/msg/who": [404, {"error": {"code": "not_found", "hint": "K2 never sent it"}}]}'
+routes '{"GET /cli/msg/who": [404, {"error": {"code": "not_found", "hint": "'"$BRAND_NAME"' never sent it"}}]}'
 run owner msg who hello-there
 assert_eq "who <non-m_ id> → exit 4 (the lookup's answer)" "$rc" "4"
 assert_contains "who asked the lookup" "$(paths)" "/cli/msg/who"
@@ -148,8 +148,8 @@ run owner settings --help
 assert_eq "settings --help exit 0" "$rc" "0"
 assert_contains "settings help lists the real modes" "$out" "--mode <off|custom|manager|k2>"
 schema="$(env HOME="$HOME2" K2_PORT=1 "$K2_CLI" --schema 2>/dev/null || true)"
-assert_contains "schema: settings modes" "$schema" '"usage": "k2 settings [--mode <off|custom|manager|k2>]"'
-assert_contains "schema: inbox read" "$schema" '"usage": "k2 inbox [list|read|compose|move|archive] ..."'
+assert_contains "schema: settings modes" "$schema" '"usage": "'"$BRAND_CLI"' settings [--mode <off|custom|manager|k2>]"'
+assert_contains "schema: inbox read" "$schema" '"usage": "'"$BRAND_CLI"' inbox [list|read|compose|move|archive] ..."'
 
 echo "== 3. k2 inbox read =="
 routes '{"GET /cli/inbox/read": [400, {"error": "inbox item not found: zzz"}]}'
@@ -161,7 +161,7 @@ echo "== 4. k2 activity =="
 : > "$WORK/reqs.jsonl"
 run owner activity --help
 assert_eq "activity --help exit 0" "$rc" "0"
-assert_contains "activity --help prints help" "$out" "k2 activity [<limit>]"
+assert_contains "activity --help prints help" "$out" "$BRAND_CLI activity [<limit>]"
 assert_eq "activity --help sends nothing" "$(paths)" ""
 routes '{"GET /cli/feed": [200, {"feed": [{"at": 1792243200, "agent": "sales", "type": "msg", "summary": "hi"}]}]}'
 run owner activity --json
@@ -183,24 +183,24 @@ echo "== 5. k2 users list from an agent passport =="
 routes '{"GET /cli/users": [401, {"error": "Invalid or missing auth token"}]}'
 run cell users list
 assert_eq "agent users list → exit 3" "$rc" "3"
-assert_contains "agent users list points at connections" "$err" "k2 connections list --users"
+assert_contains "agent users list points at connections" "$err" "$BRAND_CLI connections list --users"
 
 echo "== 6/7. k2 hostmail status not installed / unsupported =="
 routes '{"GET /cli/mail/status": [200, {"ok": true, "consistent": true, "supported": false, "state": "not-installed", "version": null, "pinnedVersion": "0.16.10", "cert": {"host": null, "names": [], "state": "missing"}, "calendar": {"enabled": false}}]}'
 run owner hostmail status
-assert_contains "unsupported: one clear line" "$out" "hosted mail runs on Linux K2 servers"
-assert_contains "unsupported: points at linked inboxes" "$out" "k2 mail inboxes"
+assert_contains "unsupported: one clear line" "$out" "hosted mail runs on Linux $BRAND_NAME servers"
+assert_contains "unsupported: points at linked inboxes" "$out" "$BRAND_CLI mail inboxes"
 assert_absent "unsupported: no cert line" "$out" "cert     :"
 assert_absent "unsupported: no calendar line" "$out" "calendar :"
 assert_absent "unsupported: no version line" "$out" "version  :"
 routes '{"GET /cli/mail/status": [200, {"ok": true, "consistent": true, "supported": true, "state": "not-installed", "version": null, "pinnedVersion": "0.16.10", "helper": "installed", "cert": {"host": null, "names": [], "state": "missing", "owner": "unknown"}, "calendar": {"enabled": false}}]}'
 run owner hostmail status
-assert_contains "not installed: one clear line" "$out" "not installed — hosted mail runs on Linux K2 servers"
+assert_contains "not installed: one clear line" "$out" "not installed — hosted mail runs on Linux $BRAND_NAME servers"
 assert_contains "not installed: helper line kept" "$out" "helper   : installed"
 assert_absent "not installed: no owner line" "$out" "owner    :"
 assert_absent "not installed: no cert line" "$out" "cert     :"
 run owner hostmail status --help
-assert_absent "status help has no k2 mail status" "$out" "k2 mail status"
+assert_absent "status help has no $BRAND_CLI mail status" "$out" "$BRAND_CLI mail status"
 
 echo "== 8/12. k2 compute =="
 routes '{"GET /cli/compute/jobs/get": [404, {"error": {"code": "job_not_found", "hint": "no job abc"}}]}'

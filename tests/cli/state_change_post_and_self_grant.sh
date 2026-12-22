@@ -49,16 +49,21 @@ cleanup() {
 trap cleanup EXIT
 
 export HOME="$WORK/home"
-mkdir -p "$HOME/.k2"
+mkdir -p "$HOME/$BRAND_HOME"
 OWNER="owner-disk-token-0444"
-echo "$OWNER" >"$HOME/.k2/heartbeat.token"
-chmod 600 "$HOME/.k2/heartbeat.token"
+echo "$OWNER" >"$HOME/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME/$BRAND_HOME/heartbeat.token"
 
 # Stub daemon. Mode file: "new" → POST ok, GET 405 "POST required";
 # "old" → POST 405 "method not allowed for this route", GET ok.
 echo new >"$WORK/mode"
 python3 - "$WORK" <<'PYEOF' &
 import json, os, sys, urllib.parse
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 work = sys.argv[1]
@@ -96,7 +101,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(B(data))
 
     def do_GET(self):
         self._handle("GET")
@@ -134,9 +139,9 @@ out="$(run_cli reserve --agent tester src/a.rs 2>"$WORK/status.err")"
 rc=$?
 set -e
 [ "$rc" = 0 ] || echo "  stderr: $(cat "$WORK/status.err")" >&2
-assert_eq "k2 reserve exit 0" "$rc" "0"
-assert_eq "k2 reserve → one POST /cli/reserve" "$(cat "$WORK/requests.log")" "POST /cli/reserve"
-assert_eq "k2 reserve prints the daemon answer" "$out" '{"success": true}'
+assert_eq "$BRAND_CLI reserve exit 0" "$rc" "0"
+assert_eq "$BRAND_CLI reserve → one POST /cli/reserve" "$(cat "$WORK/requests.log")" "POST /cli/reserve"
+assert_eq "$BRAND_CLI reserve prints the daemon answer" "$out" '{"success": true}'
 
 # ── 2. old daemon: POST 405 → one GET replay ────────────────────────────
 echo "== pre-0.44.4 daemon fallback =="
@@ -211,7 +216,7 @@ rc=$?
 set -e
 echo new >"$WORK/mode"
 assert_eq "hire_off exit 3" "$rc" "3"
-if grep -q '"hire_off"' "$WORK/hireoff.err" && tail -n 1 "$WORK/hireoff.err" | grep -q '^Ask with: k2 permission request agents.hire'; then
+if grep -q '"hire_off"' "$WORK/hireoff.err" && tail -n 1 "$WORK/hireoff.err" | grep -q "^Ask with: $BRAND_CLI permission request agents.hire"; then
     echo "  PASS: the refusal names hire_off and ends with its Ask with: line"
     pass=$((pass + 1))
 else
@@ -248,7 +253,7 @@ else
     echo "  FAIL: dry run plan: $(cat "$WORK/dry.out")" >&2
     fail=$((fail + 1))
 fi
-if grep -q '"hire_off"' "$WORK/dry.err" && tail -n 1 "$WORK/dry.err" | grep -q '^Ask with: k2 permission request agents.hire'; then
+if grep -q '"hire_off"' "$WORK/dry.err" && tail -n 1 "$WORK/dry.err" | grep -q "^Ask with: $BRAND_CLI permission request agents.hire"; then
     echo "  PASS: the dry run ends with the Ask with: line"
     pass=$((pass + 1))
 else
@@ -307,7 +312,7 @@ set -e
 echo new >"$WORK/mode"
 assert_eq "template dry run exit 0" "$rc" "0"
 if grep -q "needs *'Let this agent hire agents': it is off, so the real hire is refused (hire_off)" "$WORK/tpl.out" \
-    && grep -q 'ask with *k2 permission request agents.hire' "$WORK/tpl.out"; then
+    && grep -q "ask with *$BRAND_CLI permission request agents.hire" "$WORK/tpl.out"; then
     echo "  PASS: the template plan names the switch and the card"
     pass=$((pass + 1))
 else

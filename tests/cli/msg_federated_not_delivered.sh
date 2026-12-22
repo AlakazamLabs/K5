@@ -44,16 +44,16 @@ cleanup() {
 trap cleanup EXIT
 
 export HOME="$WORK/home"
-mkdir -p "$HOME/.k2" "$WORK/ws"
+mkdir -p "$HOME/$BRAND_HOME" "$WORK/ws"
 printf 'one\n' >"$WORK/ws/a.md"
 printf 'two\n' >"$WORK/ws/b.md"
 
 ROSTER_LINE='the roster step failed after 3 attempts (last error: GET https://rosita.k2.dev/cli/federation/roster: error sending request: operation timed out). Nothing was delivered; send again.'
 SEND_WHY='the send step got no delivery after 3 attempts (last error: peer rejected inbound: HTTP 503)'
 TRAY_LINE="not delivered to bob::rosita.k2.dev (2 files: a.md, b.md): $ROSTER_LINE"
-TRAY_HINT="2 files: a.md, b.md for bob::rosita.k2.dev is not delivered yet: $SEND_WHY. K2 retries it from this server's outbox (next try in about 30 s); don't send it again."
+TRAY_HINT="2 files: a.md, b.md for bob::rosita.k2.dev is not delivered yet: $SEND_WHY. $BRAND_NAME retries it from this server's outbox (next try in about 30 s); don't send it again."
 UNKNOWN_WHY="the other server didn't answer in time on the send step after 1 attempt (last error: POST https://rosita.k2.dev/cli/federation/inbound: error sending request: operation timed out)"
-TRAY_UNKNOWN_HINT="2 files: a.md, b.md for bob::rosita.k2.dev may or may not have been delivered: $UNKNOWN_WHY. K2 retries it from this server's outbox (next try in about 30 s); check with them before sending it again."
+TRAY_UNKNOWN_HINT="2 files: a.md, b.md for bob::rosita.k2.dev may or may not have been delivered: $UNKNOWN_WHY. $BRAND_NAME retries it from this server's outbox (next try in about 30 s); check with them before sending it again."
 
 cat >"$WORK/stub.py" <<'PY'
 import json, os
@@ -116,9 +116,9 @@ HTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
 PY
 
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
-echo "$PORT" >"$HOME/.k2/heartbeat.port"
-echo "fake-token" >"$HOME/.k2/heartbeat.token"
-chmod 600 "$HOME/.k2/heartbeat.token"
+echo "$PORT" >"$HOME/$BRAND_HOME/heartbeat.port"
+echo "fake-token" >"$HOME/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME/$BRAND_HOME/heartbeat.token"
 : >"$WORK/log"
 echo "roster-fails" >"$WORK/mode"
 PORT="$PORT" MODEF="$WORK/mode" LOG="$WORK/log" ROSTER_LINE="$ROSTER_LINE" SEND_WHY="$SEND_WHY" \
@@ -188,7 +188,7 @@ assert_eq "the UNKNOWN line says it may have landed" \
     "DELIVERY UNKNOWN for bob::rosita.k2.dev: $UNKNOWN_WHY; it may or may not have received the message. Check with them before sending again."
 assert_eq "then the outbox line" \
     "$(printf '%s\n' "$err" | sed -n 2p)" \
-    "  K2 retries it from this server's outbox (next try in about 30 s). The owner can watch it with: k2 fed outbox"
+    "  $BRAND_NAME retries it from this server's outbox (next try in about 30 s). The owner can watch it with: $BRAND_CLI fed outbox"
 assert_eq "never 'not delivered' or 'send again'" \
     "$(printf '%s\n' "$err" | grep -c -i -e 'not delivered' -e 'send again\.' || true)" "0"
 

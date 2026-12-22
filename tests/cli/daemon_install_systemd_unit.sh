@@ -83,7 +83,7 @@ chmod +x "$STUBS"/*
 # ── fixtures: a "new" daemon binary + manifest ──
 FIX="$WORK/fixtures"
 mkdir -p "$FIX"
-printf 'new-daemon-bytes\n' > "$FIX/k2-daemon-linux-x86_64"
+{ printf 'new-daemon-bytes\n'; brand_mark; } > "$FIX/k2-daemon-linux-x86_64"
 if command -v sha256sum >/dev/null 2>&1; then
     SHA="$(sha256sum "$FIX/k2-daemon-linux-x86_64" | awk '{print $1}')"
 else
@@ -112,7 +112,7 @@ new_home() {
     H="$WORK/$1"
     UNITS="$WORK/$1-units"
     LOG="$WORK/$1.log"
-    mkdir -p "$H/.k2" "$UNITS/system" "$UNITS/user"
+    mkdir -p "$H/$BRAND_HOME" "$UNITS/system" "$UNITS/user"
     : > "$LOG"
 }
 
@@ -133,7 +133,7 @@ no_k2so_names() {
 echo "== system k2-daemon.service installed: binary replaced in place, system unit restarted =="
 new_home sys
 mkdir -p "$H/.local/bin"
-printf 'old-daemon-bytes\n' > "$H/.local/bin/k2-daemon"
+{ printf 'old-daemon-bytes\n'; brand_mark; } > "$H/.local/bin/k2-daemon"
 cat > "$UNITS/system/k2-daemon.service" <<EOF
 [Unit]
 Description=K2 daemon
@@ -148,7 +148,7 @@ WantedBy=multi-user.target
 EOF
 run_install
 check "exit 0" '[ "$RC" -eq 0 ] || { printf "%s\n" "$OUT" >&2; false; }'
-check "the unit's binary holds the new bytes" '[ "$(cat "$H/.local/bin/k2-daemon")" = "new-daemon-bytes" ]'
+check "the unit's binary holds the new bytes" '[ "$(head -n 1 "$H/.local/bin/k2-daemon")" = "new-daemon-bytes" ]'
 check "binary is executable" '[ -x "$H/.local/bin/k2-daemon" ]'
 check "no k2so-named file anywhere under HOME" 'no_k2so_names'
 check "no user unit written" '[ ! -e "$H/.config/systemd/user" ]'
@@ -160,7 +160,7 @@ check "no sudo needed when systemctl restart works" '! grep -q "^sudo" "$LOG"'
 echo "== system unit with a custom ExecStart (prefix + %h): that path is updated =="
 new_home custom
 mkdir -p "$H/opt/k2/bin"
-printf 'old\n' > "$H/opt/k2/bin/k2-daemon"
+{ printf 'old\n'; brand_mark; } > "$H/opt/k2/bin/k2-daemon"
 cat > "$UNITS/system/k2-daemon.service" <<'EOF'
 [Service]
 ExecStart=
@@ -168,7 +168,7 @@ ExecStart=-%h/opt/k2/bin/k2-daemon --headless
 EOF
 run_install --bin-dir "$H/elsewhere"
 check "exit 0" '[ "$RC" -eq 0 ] || { printf "%s\n" "$OUT" >&2; false; }'
-check "the ExecStart binary was updated" '[ "$(cat "$H/opt/k2/bin/k2-daemon")" = "new-daemon-bytes" ]'
+check "the ExecStart binary was updated" '[ "$(head -n 1 "$H/opt/k2/bin/k2-daemon")" = "new-daemon-bytes" ]'
 check "nothing written to --bin-dir" '[ ! -e "$H/elsewhere" ]'
 check "nothing written to ~/.local/bin" '[ ! -e "$H/.local/bin" ]'
 check "the ignored --bin-dir is said" 'printf "%s" "$OUT" | grep -q "is ignored"'
@@ -177,14 +177,14 @@ check "system unit restarted" 'grep -qx "systemctl restart k2-daemon.service" "$
 echo "== user k2-daemon.service installed: updated in place, user unit restarted =="
 new_home user
 mkdir -p "$H/.local/bin"
-printf 'old\n' > "$H/.local/bin/k2-daemon"
+{ printf 'old\n'; brand_mark; } > "$H/.local/bin/k2-daemon"
 cat > "$UNITS/user/k2-daemon.service" <<EOF
 [Service]
 ExecStart=$H/.local/bin/k2-daemon
 EOF
 run_install
 check "exit 0" '[ "$RC" -eq 0 ] || { printf "%s\n" "$OUT" >&2; false; }'
-check "binary updated" '[ "$(cat "$H/.local/bin/k2-daemon")" = "new-daemon-bytes" ]'
+check "binary updated" '[ "$(head -n 1 "$H/.local/bin/k2-daemon")" = "new-daemon-bytes" ]'
 check "user unit restarted" 'grep -qx "systemctl --user restart k2-daemon.service" "$LOG"'
 check "no system-scope restart" '! grep -qx "systemctl restart k2-daemon.service" "$LOG"'
 check "unit file not rewritten (no user unit dir under HOME)" '[ ! -e "$H/.config/systemd/user/k2-daemon.service" ]'
@@ -194,7 +194,7 @@ echo "== no unit installed: fresh install writes k2-daemon + user k2-daemon.serv
 new_home fresh
 run_install
 check "exit 0" '[ "$RC" -eq 0 ] || { printf "%s\n" "$OUT" >&2; false; }'
-check "binary at ~/.local/bin/k2-daemon" '[ "$(cat "$H/.local/bin/k2-daemon")" = "new-daemon-bytes" ]'
+check "binary at ~/.local/bin/k2-daemon" '[ "$(head -n 1 "$H/.local/bin/k2-daemon")" = "new-daemon-bytes" ]'
 check "user unit k2-daemon.service written" '[ -f "$H/.config/systemd/user/k2-daemon.service" ]'
 check "unit runs ~/.local/bin/k2-daemon" 'grep -qx "ExecStart=$H/.local/bin/k2-daemon" "$H/.config/systemd/user/k2-daemon.service"'
 check "no k2so-named file" 'no_k2so_names'
@@ -203,7 +203,7 @@ check "no restart on a fresh install" '! grep -q "restart" "$LOG"'
 echo "== dry run with the system unit: names it, writes nothing =="
 new_home dry
 mkdir -p "$H/.local/bin"
-printf 'old\n' > "$H/.local/bin/k2-daemon"
+{ printf 'old\n'; brand_mark; } > "$H/.local/bin/k2-daemon"
 cat > "$UNITS/system/k2-daemon.service" <<EOF
 [Service]
 ExecStart=$H/.local/bin/k2-daemon
@@ -213,20 +213,20 @@ check "exit 0" '[ "$RC" -eq 0 ] || { printf "%s\n" "$OUT" >&2; false; }'
 check "install path is the unit's binary" 'printf "%s" "$OUT" | grep -q "install path:   $H/.local/bin/k2-daemon"'
 check "names the installed system unit" 'printf "%s" "$OUT" | grep -q "installed system unit k2-daemon.service"'
 check "restart command without --user" 'printf "%s" "$OUT" | grep -q "restart cmd:    systemctl restart k2-daemon.service"'
-check "binary untouched" '[ "$(cat "$H/.local/bin/k2-daemon")" = "old" ]'
+check "binary untouched" '[ "$(head -n 1 "$H/.local/bin/k2-daemon")" = "old" ]'
 check "no restart" '! grep -q "restart" "$LOG"'
 
 echo "== system unit restart refused (no root, no sudo): exit 1 with the root command =="
 new_home norestart
 mkdir -p "$H/.local/bin"
-printf 'old\n' > "$H/.local/bin/k2-daemon"
+{ printf 'old\n'; brand_mark; } > "$H/.local/bin/k2-daemon"
 cat > "$UNITS/system/k2-daemon.service" <<EOF
 [Service]
 ExecStart=$H/.local/bin/k2-daemon
 EOF
 STUB_RESTART_FAIL=1 run_install
 check "exit 1 (got $RC)" '[ "$RC" -eq 1 ]'
-check "binary still replaced" '[ "$(cat "$H/.local/bin/k2-daemon")" = "new-daemon-bytes" ]'
+check "binary still replaced" '[ "$(head -n 1 "$H/.local/bin/k2-daemon")" = "new-daemon-bytes" ]'
 check "says how to restart as root" 'printf "%s" "$OUT" | grep -q "sudo systemctl restart k2-daemon.service"'
 if [ "$(id -u)" != "0" ]; then
     check "tried sudo -n (never a prompt)" 'grep -qx "sudo -n systemctl restart k2-daemon.service" "$LOG"'

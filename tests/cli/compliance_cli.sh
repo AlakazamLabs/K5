@@ -54,9 +54,9 @@ trap cleanup EXIT
 
 OWNER="owner-token-cmp-test"
 PASSPORT="passport-cmp-test"
-mkdir -p "$WORK/home/.k2" "$WORK/proj"
-printf '%s\n' "$OWNER" >"$WORK/home/.k2/heartbeat.token"
-chmod 600 "$WORK/home/.k2/heartbeat.token"
+mkdir -p "$WORK/home/$BRAND_HOME" "$WORK/proj"
+printf '%s\n' "$OWNER" >"$WORK/home/$BRAND_HOME/heartbeat.token"
+chmod 600 "$WORK/home/$BRAND_HOME/heartbeat.token"
 REQ="$WORK/reqs.jsonl"
 : >"$REQ"
 
@@ -221,7 +221,7 @@ class H(BaseHTTPRequestHandler):
 class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
-vault = UnixServer(os.path.join(work, "home", ".k2", "vault.sock"), H)
+vault = UnixServer(os.path.join(work, "home", os.environ["BRAND_HOME"], "vault.sock"), H)
 threading.Thread(target=vault.serve_forever, daemon=True).start()
 srv = HTTPServer(("127.0.0.1", 0), H)
 with open(os.path.join(work, "port"), "w") as f:
@@ -229,7 +229,7 @@ with open(os.path.join(work, "port"), "w") as f:
 srv.serve_forever()
 PYEOF
 STUB_PID=$!
-for _ in $(seq 1 100); do [ -s "$WORK/port" ] && [ -S "$WORK/home/.k2/vault.sock" ] && break; sleep 0.05; done
+for _ in $(seq 1 100); do [ -s "$WORK/port" ] && [ -S "$WORK/home/$BRAND_HOME/vault.sock" ] && break; sleep 0.05; done
 [ -s "$WORK/port" ] || { echo "FAIL: the stub daemon never wrote its port" >&2; exit 1; }
 PORT="$(cat "$WORK/port")"
 
@@ -295,7 +295,7 @@ for args in "nope" "report x" "report --area" "report --json --frob" "check" "ch
     # shellcheck disable=SC2086
     run person compliance $args
     check_eq "compliance $args: exit 2" "$RC" 2
-    check_has "compliance $args: a usage line" "$ERR" "usage: k2 compliance"
+    check_has "compliance $args: a usage line" "$ERR" "usage: $BRAND_CLI compliance"
     nothing_sent "compliance $args"
 done
 
@@ -304,7 +304,7 @@ echo "== report =="
 run person compliance report
 check_eq "report: exit 0" "$RC" 0
 check_eq "report: one GET of the card" "$(sent)" "owner GET /cli/compliance/card "
-want="K2 SOC 2 readiness, server-01, as of 2026-11-26 03:14 UTC
+want="$BRAND_NAME SOC 2 readiness, server-01, as of 2026-11-26 03:14 UTC
 Readiness view. A SOC 2 report is issued only by an independent CPA firm. Pass means evidence was found when this check last ran; it is not an audit opinion.
 
 Area           Status    Why
@@ -313,7 +313,7 @@ Patching       pass      Running the latest known version
 Backups        unknown   Backup status can’t be read on this build
 
 9 pass, 7 gap, 15 unknown. Evidence: unsigned snapshot. Last run 2026-11-26 03:12 UTC (1 collector failed).
-Details: k2 compliance report --area access"
+Details: $BRAND_CLI compliance report --area access"
 check_eq "report: the summary" "$OUT" "$want"
 # covers: compliance report --json
 run person compliance report --json
@@ -347,7 +347,7 @@ Every agent has a named person it acts for
 1 of 2 of your agents: self-reported (isolation isn’t on).
 Fix: Ask an Owner or Admin to turn on isolation for sales.
 
-Evidence  ev_01JDX6VA11 (k2 compliance evidence ev_01JDX6VA11)
+Evidence  ev_01JDX6VA11 ($BRAND_CLI compliance evidence ev_01JDX6VA11)
 Collected 2026-11-26 03:12 UTC by agents.register@1
 Label     unsigned snapshot, self-reported
 Criteria  CC1.3, CC6.2
@@ -374,9 +374,9 @@ check_eq "evidence: the id in the query" "$(sent)" "owner GET /cli/compliance/ev
 want="ev_01JDX6VA11  agents.register@1  collected 2026-11-26 03:12 UTC, stale after 2026-11-27 05:12 UTC
 Source   table k2.db:agent_instance_members, agent_instances
 Query    SELECT m.workspace_id, i.actor FROM agent_instance_members m JOIN agent_instances i ON i.id = m.instance_id
-Raw      sha256 9f2ce41a, 2190 bytes (k2 compliance evidence ev_01JDX6VA11 --raw)
+Raw      sha256 9f2ce41a, 2190 bytes ($BRAND_CLI compliance evidence ev_01JDX6VA11 --raw)
 Label    unsigned snapshot, self-reported
-Facts    k2 compliance evidence ev_01JDX6VA11 --json"
+Facts    $BRAND_CLI compliance evidence ev_01JDX6VA11 --json"
 check_eq "evidence: the item" "$OUT" "$want"
 # covers: compliance evidence --json
 run person compliance evidence ev_01JDX6VA11 --json
@@ -404,7 +404,7 @@ run person compliance run
 check_eq "run: exit 0" "$RC" 0
 check_eq "run: POST {} with no persist" "$(sent)" "owner POST /cli/compliance/run {}"
 check_eq "run: the line" "$OUT" "Run cr_01JDX7A2BQ: running, every check.
-It runs in the background: k2 compliance runs"
+It runs in the background: $BRAND_CLI compliance runs"
 run person compliance run encryption.connect_tls
 check_eq "run <id>: POST {check}" "$(sent)" 'owner POST /cli/compliance/run {"check": "encryption.connect_tls"}'
 check_has "run <id>: names the check" "$OUT" "Run cr_01JDX7A2BR: running, encryption.connect_tls."
@@ -416,7 +416,7 @@ run person compliance run
 check_eq "run while off: exit 0" "$RC" 0
 check_has "run while off: the card" "$OUT" "Collection is off on this server: no evidence is kept, and a run checks now without saving."
 check_has "run while off: the last run says not saved" "$OUT" "Last run 2026-11-26 03:12 UTC (not saved)."
-check_has "run while off: says the results weren't saved" "$OUT" "Not saved: collection is off on this server. The Owner turns it on with k2 compliance settings --enable"
+check_has "run while off: says the results weren't saved" "$OUT" "Not saved: collection is off on this server. The Owner turns it on with $BRAND_CLI compliance settings --enable"
 run person compliance run --json
 check_eq "run --json while off: the body unchanged" "$OUT" "$(body run_off)"
 mode ""

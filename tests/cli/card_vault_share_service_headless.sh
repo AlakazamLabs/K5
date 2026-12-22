@@ -65,12 +65,12 @@ TMPDIR="$HOME_A/tmp" XDG_RUNTIME_DIR="$HOME_A/run" K2_RUNTIME_DIR= HOME="$HOME_A
     "$DAEMON" >"$SANDBOX/a/daemon.log" 2>&1 &
 PIDS+=("$!")
 for _ in $(seq 1 150); do
-    [ -s "$HOME_A/.k2/heartbeat.port" ] && [ -s "$HOME_A/.k2/heartbeat.token" ] && break
+    [ -s "$HOME_A/$BRAND_HOME/heartbeat.port" ] && [ -s "$HOME_A/$BRAND_HOME/heartbeat.token" ] && break
     sleep 0.2
 done
-[ -s "$HOME_A/.k2/heartbeat.port" ] || fail "the daemon wrote its port"
-PORT="$(cat "$HOME_A/.k2/heartbeat.port")"
-OWNER="$(cat "$HOME_A/.k2/heartbeat.token")"
+[ -s "$HOME_A/$BRAND_HOME/heartbeat.port" ] || fail "the daemon wrote its port"
+PORT="$(cat "$HOME_A/$BRAND_HOME/heartbeat.port")"
+OWNER="$(cat "$HOME_A/$BRAND_HOME/heartbeat.token")"
 for _ in $(seq 1 150); do
     curl -sf "http://127.0.0.1:$PORT/boot-status" | grep -q '"ready"' && break
     sleep 0.2
@@ -163,7 +163,7 @@ ok "no Ask line, the text as it was"
 echo "== cards on: the Ask-with line =="
 st="$(post "/cli/settings/update?token=$OWNER" '{"permissionCards":true}')"; [ "$st" = 200 ] || fail "server switch: $st $(body)"
 st="$(post "/cli/agent-access/set?token=$OWNER" "{\"toggle\":\"permission_cards\",\"workspace\":\"$HA\",\"value\":true}")"; [ "$st" = 200 ] || fail "agent switch: $st $(body)"
-ASK='Ask with: k2 permission request vault.share-service as=file secret=PREVIEW_PIN service=sharesvc --why "<what you need it for>"'
+ASK='Ask with: '"$BRAND_CLI"' permission request vault.share-service as=file secret=PREVIEW_PIN service=sharesvc --why "<what you need it for>"'
 run agent_k2 "$PP" "$AGENT" publish secret add sharesvc PREVIEW_PIN --scope "ws:$HA" --as file
 [ "$rc" = 3 ] || fail "publish secret add exit $rc: $out $err"
 [ "$(printf '%s\n' "$err" | tail -1)" = "$ASK" ] || fail "publish secret add closing line: $err"
@@ -257,7 +257,7 @@ has "$(cat "$SANDBOX/audit.json")" '"grant"'; hasnt "$(cat "$SANDBOX/audit.json"
 curl -s "http://127.0.0.1:$PORT/cli/thread/read?token=$OWNER&addr=$HA" >"$SANDBOX/thread.json" || true
 hasnt "$(cat "$SANDBOX/thread.json")" "$VALUE"
 hasnt "$(cat "$SANDBOX/a/daemon.log")" "$VALUE"
-if grep -rIl --exclude-dir=run --exclude-dir=tmp -F -- "$VALUE" "$HOME_A/.k2" >"$SANDBOX/leaks" 2>/dev/null; then
+if grep -rIl --exclude-dir=run --exclude-dir=tmp -F -- "$VALUE" "$HOME_A/$BRAND_HOME" >"$SANDBOX/leaks" 2>/dev/null; then
     fail "the value is on disk in the clear: $(cat "$SANDBOX/leaks")"
 fi
 ok "a second answer is 409; the value is in no answer, audit, log or plain file"

@@ -35,7 +35,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; BRAND_SHELL="$(cli_brand_shell)"; CLI_UNDER_TEST="$BRAND_SHELL"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 
@@ -70,23 +70,23 @@ set -e
 assert_eq "hostchat --help exit 0" "$rc" "0"
 assert_contains "help: identity flag" "$out" "--identity k2|standalone"
 assert_contains "help: identity is fixed" "$out" "changing it later means a fresh install"
-assert_contains "help: voice url" "$out" "k2 hostchat media url <wss://HOST>"
-assert_contains "help: users invite" "$out" "k2 hostchat users invite <name|email>"
+assert_contains "help: voice url" "$out" "$BRAND_CLI hostchat media url <wss://HOST>"
+assert_contains "help: users invite" "$out" "$BRAND_CLI hostchat users invite <name|email>"
 assert_contains "help: manage sew" "$out" "chat_manage on"
-assert_contains "help: people" "$out" "k2 hostchat people list"
-assert_contains "help: approvals" "$out" "k2 hostchat approvals approve <out_…>"
+assert_contains "help: people" "$out" "$BRAND_CLI hostchat people list"
+assert_contains "help: approvals" "$out" "$BRAND_CLI hostchat approvals approve <out_…>"
 assert_contains "help: approvals.by" "$out" "config set approvals.by people|people+agents"
 assert_contains "help: on-behalf" "$out" "on-behalf approve <act_…|msg_…>"
-assert_contains "help: restart" "$out" "k2 hostchat restart [--json]"
-assert_contains "help: reconfigure" "$out" "k2 hostchat reconfigure [--json]"
-assert_contains "help: agents alias" "$out" "alias of k2 chat access"
+assert_contains "help: restart" "$out" "$BRAND_CLI hostchat restart [--json]"
+assert_contains "help: reconfigure" "$out" "$BRAND_CLI hostchat reconfigure [--json]"
+assert_contains "help: agents alias" "$out" "alias of $BRAND_CLI chat access"
 assert_contains "help: home client is the owner's" "$out" "never an admin or an agent, even with \"Manage chat and voice\""
 # The recovery key lives in the vault; nobody copies it.
 # 0.46.8 (voice rooms PRD v1.9 §2.7): renamed to sew-launch-key.
 assert_contains "help: launch key in the vault" "$out" "sew-launch-key, so you don't need to copy it"
 assert_contains "help: no copy needed" "$out" "you don't need to copy it"
 assert_contains "help: recovery-key reads the vault" "$out" "shows Sew's launch key, the vault's"
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$BRAND_SHELL")"
 assert_eq "catalog: hostchat tool id" "$(_cli_tool_id_for_verb hostchat)" "hostchat"
 assert_eq "catalog: hostchat is an id tool" "$(_cli_tool_default_mode hostchat)" "id"
 if _cli_tool_is_locked hostchat; then ok "catalog: hostchat is locked"; else bad "catalog: hostchat is locked"; fi
@@ -108,12 +108,17 @@ OWNER="owner-disk-token-hostchat"
 SCOPED="sess42.scoped-secret-hostchat"
 LINK="https://hearth.box.example.test/setup#token=sewpw_ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
 HOME2="$WORK/home2"
-mkdir -p "$HOME2/.k2"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 python3 - "$WORK" "$SCOPED" "$LINK" <<'PYEOF' &
 import json, os, sys, urllib.parse
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 work, scoped, link = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -273,7 +278,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(B(data))
 
     def do_GET(self):
         self._go("GET")
@@ -346,7 +351,7 @@ assert_contains "enable: voice summary" "$out" "wss://hearth.box.example.test"
 assert_contains "enable: turn line" "$out" "turn-box.k2.dev:5349"
 # The recovery key: one line saying where it is and how to see it; nothing
 # asks the owner to save or copy it.
-assert_contains "enable: launch key is in the vault" "$out" "launch key:      in the K2 vault as sew-launch-key (the owner only); to see it: k2 vault reveal sew-launch-key --scope engine:sew"
+assert_contains "enable: launch key is in the vault" "$out" "launch key:      in the $BRAND_NAME vault as sew-launch-key (the owner only); to see it: $BRAND_CLI vault reveal sew-launch-key --scope engine:sew"
 for nag in "Save your recovery key" "save the recovery key" "Store it off" "copy it" "k2_recovery_key_not_saved"; do
     assert_absent "enable: never asks to save it ($nag)" "$out$err" "$nag"
 done
@@ -375,11 +380,11 @@ before="$(nreq)"
 # everywhere else it, like the other voice flags, is refused.
 run owner hostchat doctor --media-tarball sew-media.tar.gz
 assert_eq "doctor --media-tarball → exit 2" "$rc" "2"
-assert_contains "doctor --media-tarball names the real verb" "$err" "k2 hostchat media install --tarball FILE"
+assert_contains "doctor --media-tarball names the real verb" "$err" "$BRAND_CLI hostchat media install --tarball FILE"
 assert_contains "doctor --media-tarball names the verbs that take it" "$err" "enable, upgrade and rollback"
 run owner hostchat upgrade --tarball sew.tar.gz --voice-url wss://hearth.box.example.test
 assert_eq "upgrade --voice-url → exit 2" "$rc" "2"
-assert_contains "upgrade --voice-url says voice flags are enable's" "$err" "only apply to k2 hostchat enable"
+assert_contains "upgrade --voice-url says voice flags are enable's" "$err" "only apply to $BRAND_CLI hostchat enable"
 run owner hostchat upgrade --tarball sew.tar.gz --node-ip 203.0.113.7
 assert_eq "upgrade --node-ip → exit 2" "$rc" "2"
 assert_eq "voice-flag refusals send nothing" "$(nreq)" "$before"
@@ -422,7 +427,7 @@ assert_eq "media uninstall --json, no tty → exit 2" "$rc" "2"
 assert_eq "no-tty refusals send nothing" "$(nreq)" "$before"
 run owner hostchat media status --yes </dev/null
 assert_eq "--yes on another media verb → exit 2" "$rc" "2"
-assert_contains "--yes elsewhere names the verb" "$err" "only applies to k2 hostchat media uninstall"
+assert_contains "--yes elsewhere names the verb" "$err" "only applies to $BRAND_CLI hostchat media uninstall"
 assert_eq "--yes elsewhere sends nothing" "$(nreq)" "$before"
 run owner hostchat media uninstall --yes --json </dev/null
 assert_eq "media uninstall --yes exit 0" "$rc" "0"
@@ -557,7 +562,7 @@ assert_eq "governance without app|sew → exit 2" "$rc/$(nreq)" "2/$before"
 run cell hostchat app-space governance jobs 5101 maybe
 assert_eq "governance maybe → exit 2" "$rc/$(nreq)" "2/$before"
 run cell hostchat app-space governance jobs 5101 app
-assert_eq "governance from K2 sends the passport" "$(req_where /cli/sew/app-spaces/governance token)" "$SCOPED"
+assert_eq "governance from $BRAND_NAME sends the passport" "$(req_where /cli/sew/app-spaces/governance token)" "$SCOPED"
 assert_eq "governance body (no confirm inside K2)" "$(req_where /cli/sew/app-spaces/governance body)" '{"app": "jobs", "governance": "app", "spaceId": "5101"}'
 
 echo "== release without a Sew pin =="
@@ -623,7 +628,7 @@ before="$(nreq)"
 run owner hostchat rollback
 assert_eq "rollback manual → exit 0 (the rollback is done)" "$rc" "0"
 assert_contains "rollback manual: Sew's exact command" "$out" "  $CMD073"
-assert_contains "rollback manual: never again" "$out" "do not run k2 hostchat rollback again"
+assert_contains "rollback manual: never again" "$out" "do not run $BRAND_CLI hostchat rollback again"
 assert_contains "rollback manual: Sew's warning" "$out" "media_not_rolled_back"
 assert_eq "rollback manual: one request, never a rerun" "$(nreq)" "$((before + 1))"
 run owner hostchat rollback --json
@@ -652,8 +657,8 @@ assert_contains "accept-binary: short sha says why" "$err" "64 hex characters"
 run owner hostchat upgrade --tarball sew.tar.gz --accept-binary zz8031efba4497131f09609b33a386401e910f992672499bd0d410c63952385
 assert_eq "accept-binary: not hex → exit 2" "$rc" "2"
 run cell hostchat upgrade --tarball sew.tar.gz --accept-binary 7ed8031efba4497131f09609b33a386401e910f992672499bd0d410c63952385
-assert_eq "accept-binary from a K2 terminal → exit 3" "$rc" "3"
-assert_contains "accept-binary from a K2 terminal: person only" "$err" '"error":"person_only"'
+assert_eq "accept-binary from a $BRAND_NAME terminal → exit 3" "$rc" "3"
+assert_contains "accept-binary from a $BRAND_NAME terminal: person only" "$err" '"error":"person_only"'
 assert_eq "accept-binary refusals sent nothing to /cli/sew" "$(nreq)" "$before"
 
 echo "== recording (0.46.11 K-a) =="
@@ -662,15 +667,15 @@ assert_eq "recording --help exit 0" "$rc" "0"
 assert_contains "recording help: 8 GiB" "$out" "8 GiB of RAM"
 assert_contains "recording help: disable keeps recordings" "$out" "every recording is kept"
 assert_contains "recording help: uninstall never deletes" "$out" "Never deletes recordings"
-assert_contains "recording help: an agent asks on a card" "$out" "k2 permission request sew.recording-enable"
+assert_contains "recording help: an agent asks on a card" "$out" "$BRAND_CLI permission request sew.recording-enable"
 run owner hostchat --help
-assert_contains "hostchat help lists recording" "$out" "k2 hostchat recording enable"
+assert_contains "hostchat help lists recording" "$out" "$BRAND_CLI hostchat recording enable"
 before="$(nreq)"
 run owner hostchat recording enable --bogus
 assert_eq "recording: unknown flag → exit 2" "$rc" "2"
 run owner hostchat recording status --model-file x.gguf
 assert_eq "recording: --model-file outside enable → exit 2" "$rc" "2"
-assert_contains "recording: --model-file names enable" "$err" "only applies to k2 hostchat recording install and enable"
+assert_contains "recording: --model-file names enable" "$err" "only applies to $BRAND_CLI hostchat recording install and enable"
 run owner hostchat recording status --yes
 assert_eq "recording: --yes outside uninstall → exit 2" "$rc" "2"
 run owner hostchat recording uninstall </dev/null
@@ -685,10 +690,10 @@ assert_eq "recording enable on 0.8.x: one GET, no POST" "$(req_where /cli/sew/re
 if grep -q '"path": "/cli/sew/recording/enable"' "$WORK/reqs.jsonl"; then bad "recording enable on 0.8.x sent the POST"; else ok "recording enable on 0.8.x sent no POST"; fi
 # An agent: the daemon's person_only, with the card's line; exit 3.
 run cell hostchat recording enable
-assert_eq "recording enable from a K2 terminal → exit 3" "$rc" "3"
-assert_contains "recording enable from a K2 terminal: person_only" "$err" '"error": "person_only"'
-assert_contains "recording enable from a K2 terminal: the card" "$err" "k2 permission request sew.recording-enable"
-assert_eq "recording enable from a K2 terminal carries no confirm" "$(req_where /cli/sew/recording/enable body)" '{}'
+assert_eq "recording enable from a $BRAND_NAME terminal → exit 3" "$rc" "3"
+assert_contains "recording enable from a $BRAND_NAME terminal: person_only" "$err" '"error": "person_only"'
+assert_contains "recording enable from a $BRAND_NAME terminal: the card" "$err" "$BRAND_CLI permission request sew.recording-enable"
+assert_eq "recording enable from a $BRAND_NAME terminal carries no confirm" "$(req_where /cli/sew/recording/enable body)" '{}'
 # prd-home-call-recording-v1 §7: install only. No confirm (no Touch ID, no
 # vault password: provisioning has neither), and it says recording stays off.
 run owner hostchat recording install </dev/null
@@ -701,8 +706,8 @@ run owner hostchat recording install --model-file /tmp/m.gguf --json </dev/null
 assert_eq "recording install --model-file exit 0" "$rc" "0"
 assert_contains "recording install --model-file is sent" "$(req_where /cli/sew/recording/install body)" '"modelFilePath": "/tmp/m.gguf"'
 run cell hostchat recording install
-assert_eq "recording install from a K2 terminal → exit 3" "$rc" "3"
-assert_contains "recording install from a K2 terminal: person_only" "$err" '"error": "person_only"'
+assert_eq "recording install from a $BRAND_NAME terminal → exit 3" "$rc" "3"
+assert_contains "recording install from a $BRAND_NAME terminal: person_only" "$err" '"error": "person_only"'
 run owner hostchat recording disable --model-file /tmp/m.gguf
 assert_eq "--model-file on disable is a usage error" "$rc" "2"
 run owner hostchat recording status

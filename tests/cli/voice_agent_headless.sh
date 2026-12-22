@@ -33,7 +33,7 @@ for v in $(env | grep -E '^(K2|K2SO)_' | cut -d= -f1); do unset "$v"; done
 WORK="$(mktemp -d /tmp/k2voiceag.XXXXXX)"
 WORK="$(cd "$WORK" && pwd -P)"
 SB="$WORK/h"
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 DAEMON_PID=""
 DLOG="$SB/daemon.log"
 cleanup() {
@@ -107,15 +107,15 @@ TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
 DAEMON_PID=$!
 phase=""
 for _ in $(seq 1 400); do
-    if [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ]; then
-        DPORT="$(cat "$SB/.k2/daemon.port")"
+    if [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ]; then
+        DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
         phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
         [ "$phase" = "ready" ] && break
     fi
     sleep 0.1
 done
 [ "$phase" = "ready" ] || fail "daemon never reached ready"
-DTOKEN="$(cat "$SB/.k2/daemon.token")"
+DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
 BASE="http://127.0.0.1:$DPORT"
 ok "sandbox daemon ready ($DAEMON_BIN)"
 

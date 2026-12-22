@@ -117,9 +117,9 @@ cd "$WORK/proj"
 # port and the owner token on disk in another HOME). approve refuses a
 # passport before it sends anything, so its rows run as the owner.
 AS_OWNER=0
-mkdir -p "$WORK/owner/.k2"
-cat "$WORK/port" >"$WORK/owner/.k2/heartbeat.port"
-echo owner-token-for-test >"$WORK/owner/.k2/heartbeat.token"
+mkdir -p "$WORK/owner/$BRAND_HOME"
+cat "$WORK/port" >"$WORK/owner/$BRAND_HOME/heartbeat.port"
+echo owner-token-for-test >"$WORK/owner/$BRAND_HOME/heartbeat.token"
 
 run() {
     : >"$REQ_LOG"
@@ -148,7 +148,7 @@ sent_nothing() {
 # stdout, exit 2, nothing sent.
 refused() {
     local want="$1"; shift
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     run "$@"
     [ "$RC" -eq 2 ] && ok "$label: exit 2" || bad "$label: exit $RC (want 2)"
     [ "$ERR" = "$want" ] && ok "$label: the usage line" \
@@ -162,7 +162,7 @@ refused() {
 # on stderr, exit 0, nothing sent.
 page() {
     local file="$1"; shift
-    local label="k2 $*" want
+    local label="$BRAND_CLI $*" want
     want="$(cli_page "$TEXT/$file")"
     run "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
@@ -198,7 +198,7 @@ page app/data.txt app data put shop notes.txt --disk-override=10G --to --help
 echo "== app data put: the plain put still sends =="
 # native: app data put
 run app data put shop notes.txt --to sub
-[ "$RC" -eq 0 ] && ok "k2 app data put shop notes.txt --to sub: exit 0" || { bad "data put: exit $RC"; show "$ERR"; }
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI app data put shop notes.txt --to sub: exit 0" || { bad "data put: exit $RC"; show "$ERR"; }
 sent_line "the put" 1 '^POST /cli/app/data/put .*"to": "sub"'
 [ "$(wc -l <"$REQ_LOG" | tr -d ' ')" = 1 ] && ok "data put: one request" \
     || { bad "data put: not one request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
@@ -217,7 +217,7 @@ page app/grace.txt app key mint --label --help shop --scopes users
 echo "== app key mint: the plain mint still sends =="
 # native: app key mint
 run app key mint shop --scopes users --label L
-[ "$RC" -eq 0 ] && ok "k2 app key mint shop --scopes users --label L: exit 0" || { bad "key mint: exit $RC"; show "$ERR"; }
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI app key mint shop --scopes users --label L: exit 0" || { bad "key mint: exit $RC"; show "$ERR"; }
 sent_line "the mint" 1 '^POST /cli/app/key/mint .*"label": "L"'
 [ "$(wc -l <"$REQ_LOG" | tr -d ' ')" = 1 ] && ok "key mint: one request" \
     || { bad "key mint: not one request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
@@ -240,7 +240,7 @@ page app/grace.txt app access --help
 echo "== app access: the plain read still sends =="
 # native: app access
 run app access ws
-[ "$RC" -eq 0 ] && ok "k2 app access ws: exit 0" || { bad "access: exit $RC"; show "$ERR"; }
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI app access ws: exit 0" || { bad "access: exit $RC"; show "$ERR"; }
 sent_line "the read" 1 '^GET /cli/app/list '
 [ "$(wc -l <"$REQ_LOG" | tr -d ' ')" = 1 ] && ok "access: one request" \
     || { bad "access: not one request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
@@ -261,7 +261,7 @@ page app/grace.txt app access ws --build on --assign -h
 echo "== --assign <login>: the put still sends =="
 # native: app data put
 run app data put shop notes.txt --to sub --assign ada
-[ "$RC" -eq 0 ] && ok "k2 app data put shop notes.txt --to sub --assign ada: exit 0" || { bad "data put --assign ada: exit $RC"; show "$ERR"; }
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI app data put shop notes.txt --to sub --assign ada: exit 0" || { bad "data put --assign ada: exit $RC"; show "$ERR"; }
 sent_line "the put with --assign" 1 '^POST /cli/app/data/put .*"to": "sub"'
 [ "$(wc -l <"$REQ_LOG" | tr -d ' ')" = 1 ] && ok "data put --assign ada: one request" \
     || { bad "data put --assign ada: not one request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
@@ -281,7 +281,7 @@ page app/grace.txt app approve help
 echo "== app approve (the owner): the plain form still reads the approvals =="
 # native: app approve
 run app approve w_abc123
-[ "$RC" -eq 3 ] && ok "k2 app approve w_abc123: exit 3 (no such request)" || { bad "approve: exit $RC (want 3)"; show "$ERR"; }
+[ "$RC" -eq 3 ] && ok "$BRAND_CLI app approve w_abc123: exit 3 (no such request)" || { bad "approve: exit $RC (want 3)"; show "$ERR"; }
 sent_line "the approve" 1 '^GET /cli/app/approvals '
 [ "$(wc -l <"$REQ_LOG" | tr -d ' ')" = 1 ] && ok "approve: one request" \
     || { bad "approve: not one request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
@@ -299,7 +299,7 @@ page app/push.txt app push devices rm shop -h apd_1
 echo "== app push devices rm: the plain rm still sends =="
 # native: app push devices rm
 run app push devices rm shop apd_1
-[ "$RC" -eq 0 ] && ok "k2 app push devices rm shop apd_1: exit 0" || { bad "devices rm: exit $RC"; show "$ERR"; }
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI app push devices rm shop apd_1: exit 0" || { bad "devices rm: exit $RC"; show "$ERR"; }
 sent_line "the rm" 1 '^POST /cli/app/push/devices/remove .*"id": "apd_1"'
 [ "$(wc -l <"$REQ_LOG" | tr -d ' ')" = 1 ] && ok "devices rm: one request" \
     || { bad "devices rm: not one request"; sed 's/^/      | /' "$REQ_LOG" >&2; }

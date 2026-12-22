@@ -61,9 +61,9 @@ OWNER="owner-disk-token-aaaa"
 SCOPED="sess42.scoped-secret-bbbb"
 MARK="${SCOPED%%.*}"
 export HOME="$WORK/home"
-mkdir -p "$HOME/.k2" "$WORK/proj/.k2"
-echo "$OWNER" >"$HOME/.k2/heartbeat.token"
-chmod 600 "$HOME/.k2/heartbeat.token"
+mkdir -p "$HOME/$BRAND_HOME" "$WORK/proj/.k2"
+echo "$OWNER" >"$HOME/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME/$BRAND_HOME/heartbeat.token"
 : >"$WORK/requests.log"
 
 python3 - "$WORK" <<'PYEOF' &
@@ -136,7 +136,7 @@ for _ in $(seq 1 100); do [ -s "$WORK/stub.port" ] && [ -S "$WORK/cell.sock" ] &
 [ -s "$WORK/stub.port" ] || { echo "FAIL: stub never bound" >&2; exit 1; }
 [ -S "$WORK/cell.sock" ] || { echo "FAIL: the stub's cell socket is missing" >&2; exit 1; }
 STUB_PORT="$(cat "$WORK/stub.port")"
-echo "$STUB_PORT" >"$HOME/.k2/heartbeat.port"
+echo "$STUB_PORT" >"$HOME/$BRAND_HOME/heartbeat.port"
 SOCK="$WORK/cell.sock"
 
 # A curl on PATH that logs its argv, then runs the real one.
@@ -257,7 +257,7 @@ run "${CODEX_ENV[@]}" CODEX_SESSION_ID="root 1" -- thread bob --from me
 check "a root id with a space, TCP" tcp thread all
 
 echo "== not the daemon =="
-printf '%s' '{"access_token":"a.b.c","refresh_token":"r1","email":"me@acme.example"}' >"$HOME/.k2/connect-account.json"
+printf '%s' '{"access_token":"a.b.c","refresh_token":"r1","email":"me@acme.example"}' >"$HOME/$BRAND_HOME/connect-account.json"
 run "${CODEX_ENV[@]}" K2_CONNECT_DB_URL="http://127.0.0.1:$STUB_PORT" -- connect logout
 check "connect logout to the account server" tcp none all
 assert_eq "connect logout: one request, the logout" \

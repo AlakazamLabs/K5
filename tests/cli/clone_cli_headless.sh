@@ -62,11 +62,11 @@ start_daemon() {
         "$DAEMON" > "$SANDBOX/$name/daemon.log" 2>&1 &
     PIDS+=("$!")
     for _ in $(seq 1 150); do
-        [ -s "$home/.k2/heartbeat.port" ] && [ -s "$home/.k2/heartbeat.token" ] && break
+        [ -s "$home/$BRAND_HOME/heartbeat.port" ] && [ -s "$home/$BRAND_HOME/heartbeat.token" ] && break
         sleep 0.2
     done
-    [ -s "$home/.k2/heartbeat.port" ] || { bad "daemon $name wrote its port"; exit 1; }
-    local port; port="$(cat "$home/.k2/heartbeat.port")"
+    [ -s "$home/$BRAND_HOME/heartbeat.port" ] || { bad "daemon $name wrote its port"; exit 1; }
+    local port; port="$(cat "$home/$BRAND_HOME/heartbeat.port")"
     for _ in $(seq 1 100); do
         curl -sf "http://127.0.0.1:$port/boot-status" | grep -q '"ready"' && break
         sleep 0.2
@@ -78,8 +78,8 @@ echo "== two sandbox daemons =="
 start_daemon a
 start_daemon b
 AHOME="$SANDBOX/a/home"; BHOME="$SANDBOX/b/home"
-PA="$(cat "$AHOME/.k2/heartbeat.port")"; TA="$(cat "$AHOME/.k2/heartbeat.token")"
-PB="$(cat "$BHOME/.k2/heartbeat.port")"; TB="$(cat "$BHOME/.k2/heartbeat.token")"
+PA="$(cat "$AHOME/$BRAND_HOME/heartbeat.port")"; TA="$(cat "$AHOME/$BRAND_HOME/heartbeat.token")"
+PB="$(cat "$BHOME/$BRAND_HOME/heartbeat.port")"; TB="$(cat "$BHOME/$BRAND_HOME/heartbeat.token")"
 ka() { HOME="$AHOME" "$K2" "$@"; }
 kb() { HOME="$BHOME" "$K2" "$@"; }
 post() { curl -s -X POST -H 'Content-Type: application/json' -d "$3" "http://127.0.0.1:$1$2"; }
@@ -118,7 +118,7 @@ expect_eq "workspace file copied" "$(cat "$HDEST/notes.txt")" "hello from sales"
 [ ! -e "$HDEST/.env" ] && ok ".env held back by default" || bad ".env travelled without a confirm"
 expect_has "the copy is registered on A" "$(curl -s "http://127.0.0.1:$PA/cli/projects/list?token=$TA")" "\"path\":\"$HDEST\""
 alias_out="$(ka clone salesws --dest "$AHOME/copies" --yes --json)"
-expect_has "bare 'k2 clone <ws> --dest' is the here alias" "$alias_out" '"mode": "here"'
+expect_has "bare '$BRAND_CLI clone <ws> --dest' is the here alias" "$alias_out" '"mode": "here"'
 
 echo "== clone to (push A → B) =="
 mkdir -p "$BHOME/landed"
@@ -160,7 +160,7 @@ expect_eq "an unknown secret name is a usage error" "$rc" "2"
 echo "== thread export / import / imports (T4) =="
 exp="$(ka thread export salesws --json)"
 EXP="$(printf '%s' "$exp" | jget path)"
-expect_has "export lands in clone-tmp" "$EXP" "$AHOME/.k2/clone-tmp/"
+expect_has "export lands in clone-tmp" "$EXP" "$(brand_shown_home "$AHOME")/clone-tmp/"
 [ "$(stat -c '%a' "$EXP" 2>/dev/null || stat -f '%Lp' "$EXP")" = "600" ] && ok "export file is 0600" || bad "export file mode"
 imp="$(ka thread import "$EXP" --to "$HDEST" --json)"
 expect_has "import answers a report" "$imp" '"report"'

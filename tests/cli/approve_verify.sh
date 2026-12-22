@@ -80,9 +80,9 @@ words="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["ale
 check "key-id prints the fingerprint words" 0 "words:  $words" approve key-id "$FIX/keys/alex-phone-bio.pem"
 # approve --help is the family's usage (cli/text/help/approve.txt), with no
 # daemon; its last line sends relying parties to the three local verbs.
-check "help" 0 "k2 approve verify / show / key-id (no daemon; k2 approve verify --help)" approve --help
+check "help" 0 "$BRAND_CLI approve verify / show / key-id (no daemon; $BRAND_CLI approve verify --help)" approve --help
 # request/status/cancel are the daemon's: with no connection they stop at the gate.
-check "request needs the daemon" 1 "Cannot connect to K2" approve request --to alex --payload x
+check "request needs the daemon" 1 "Cannot connect to $BRAND_NAME" approve request --to alex --payload x
 
 # No program anywhere the CLI looks: the *_APPROVE_BIN names unset, the
 # front's K5_CLI_SCRIPT_DIR unset, a PATH without one, and the CLI run from

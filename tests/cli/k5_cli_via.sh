@@ -35,7 +35,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; BRAND_SHELL="$(cli_brand_shell)"; CLI_UNDER_TEST="$BRAND_SHELL"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 command -v python3 >/dev/null || { echo "FAIL: python3 required" >&2; exit 1; }
 command -v curl >/dev/null || { echo "FAIL: curl required" >&2; exit 1; }
 
@@ -48,7 +48,7 @@ bad() { echo "  FAIL: $1" >&2; fail=$((fail + 1)); }
 # $HOME/.k2.
 WORK="$(mktemp -d /tmp/k2kv-XXXXXX)"
 SOCK="/tmp/k2kv-$$.sock"
-VSOCK="$WORK/home/.k2/vault.sock"
+VSOCK="$WORK/home/$BRAND_HOME/vault.sock"
 STUB_PID=""
 cleanup() {
     [ -n "${STUB_PID:-}" ] && kill "$STUB_PID" 2>/dev/null || true
@@ -56,9 +56,9 @@ cleanup() {
 }
 trap cleanup EXIT
 rm -f "$SOCK"
-mkdir -p "$WORK/home/.k2" "$WORK/proj"
-echo "owner-test-token" >"$WORK/home/.k2/heartbeat.token"
-chmod 600 "$WORK/home/.k2/heartbeat.token"
+mkdir -p "$WORK/home/$BRAND_HOME" "$WORK/proj"
+echo "owner-test-token" >"$WORK/home/$BRAND_HOME/heartbeat.token"
+chmod 600 "$WORK/home/$BRAND_HOME/heartbeat.token"
 : >"$WORK/requests.log"
 
 python3 - "$WORK" "$SOCK" "$VSOCK" <<'PY' &
@@ -259,10 +259,10 @@ FIELD=refuse expect "owner from disk, VIA=rust: no X-K5-Would-Refuse without WOU
 echo "== X-K5-Cli-Noun: an alias is the word as typed =="
 : >"$WORK/requests.log"
 tcp K5_CLI_VIA=rust "$K2_CLI" tickets list --json >/dev/null 2>&1 || true
-FIELD=noun expect "k2 tickets list: X-K5-Cli-Noun tickets" tcp /cli/feedback/list tickets
+FIELD=noun expect "$BRAND_CLI tickets list: X-K5-Cli-Noun tickets" tcp /cli/feedback/list tickets
 : >"$WORK/requests.log"
 tcp K5_CLI_VIA=rust "$K2_CLI" feedback list --json >/dev/null 2>&1 || true
-FIELD=noun expect "k2 feedback list: X-K5-Cli-Noun feedback" tcp /cli/feedback/list feedback
+FIELD=noun expect "$BRAND_CLI feedback list: X-K5-Cli-Noun feedback" tcp /cli/feedback/list feedback
 
 echo "== X-K5-Cli-Noun: a word the daemon would not take is sent as other =="
 # _k5_headers on its own, from the bash source, for nouns no router arm
@@ -270,8 +270,8 @@ echo "== X-K5-Cli-Noun: a word the daemon would not take is sent as other =="
 LIB="$WORK/k5-headers.sh"
 # The prelude's two names first, as the CLI sets them: the curl block's
 # hint fill reads both.
-grep -E '^_K2_(CLI|PRODUCT)_NAME=' "$CLI_BASH_SOURCE" >"$LIB"
-sed -n '/^# BEGIN_CLI_CURL_CFG$/,/^# END_CLI_CURL_CFG$/p' "$CLI_BASH_SOURCE" >>"$LIB"
+grep -E '^_K2_(CLI|PRODUCT)_NAME=' "$BRAND_SHELL" >"$LIB"
+sed -n '/^# BEGIN_CLI_CURL_CFG$/,/^# END_CLI_CURL_CFG$/p' "$BRAND_SHELL" >>"$LIB"
 grep -q '^_k5_headers() {' "$LIB" || { echo "FAIL: no _k5_headers in the curl block of $K2_CLI" >&2; exit 1; }
 # noun_of <noun>: the X-K5-Cli-Noun value _k5_headers gives it.
 noun_of() {
@@ -289,8 +289,8 @@ for n in "" Heartbeat HEARTBEAT 9lives -h --schema "heart beat" "heartbeat list"
 done
 
 echo "== the Connect control plane is not the daemon =="
-printf '{"token":"k2c_test-connect","subdomain":"me"}' >"$WORK/home/.k2/tunnel.json"
-chmod 600 "$WORK/home/.k2/tunnel.json"
+printf '{"token":"k2c_test-connect","subdomain":"me"}' >"$WORK/home/$BRAND_HOME/tunnel.json"
+chmod 600 "$WORK/home/$BRAND_HOME/tunnel.json"
 : >"$WORK/requests.log"
 clean_env K5_CLI_VIA=rust K2_CONNECT_BASE="http://127.0.0.1:${PORT}" "$K2_CLI" publish status --json >/dev/null 2>&1 || true
 expect "the daemon's proxy route gets the header" tcp /cli/connect/proxy fallthrough
@@ -299,7 +299,7 @@ expect "the control plane does not" tcp /subdomains -
 clean_env K5_CLI_VIA=rust K5_CLI_WOULD_REFUSE=1 K2_CONNECT_BASE="http://127.0.0.1:${PORT}" "$K2_CLI" publish status --json >/dev/null 2>&1 || true
 FIELD=refuse expect "with WOULD_REFUSE=1 the daemon's proxy route gets X-K5-Would-Refuse" tcp /cli/connect/proxy 1
 FIELD=refuse expect "the control plane never does" tcp /subdomains -
-rm -f "$WORK/home/.k2/tunnel.json"
+rm -f "$WORK/home/$BRAND_HOME/tunnel.json"
 
 echo "== the calls that once ran curl themselves =="
 # A curl shim first on PATH logs each argv (bash %q, one call per line),
@@ -453,7 +453,7 @@ echo "== _K5_NOTICE_DONE and _K5_CLI_VIA, from bash's trace =="
 # traced <var> <env…>: the value the prelude gave <var>.
 traced() {
     local var="$1" trace line; shift
-    trace="$(clean_env "$@" bash -x "$CLI_BASH_SOURCE" --version 2>&1 >/dev/null)" || { echo "--version failed"; return 1; }
+    trace="$(clean_env "$@" bash -x "$BRAND_SHELL" --version 2>&1 >/dev/null)" || { echo "--version failed"; return 1; }
     line="$(grep -E "^\\++ ${var}=" <<<"$trace" | tail -1)" || { echo "no $var line"; return 1; }
     printf '%s\n' "${line#*=}"
 }

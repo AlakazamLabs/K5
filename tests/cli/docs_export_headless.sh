@@ -27,6 +27,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+. "$SCRIPT_DIR/_cli_under_test.sh" # the brand
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 command -v curl >/dev/null || { echo "FAIL: curl is required" >&2; exit 1; }
 
@@ -36,7 +37,7 @@ for v in $(env | grep -E '^(K2|K2SO)_' | cut -d= -f1); do unset "$v"; done
 WORK="$(mktemp -d /tmp/k2exp.XXXXXX)"
 WORK="$(cd "$WORK" && pwd -P)"
 SB="$WORK/h"
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 DAEMON_PID=""
 DLOG="$SB/daemon1.log"
 stop_daemon() {
@@ -130,15 +131,15 @@ start_daemon() { # $1 = log name; rest = extra env
     DLOG="$log"
     local phase=""
     for _ in $(seq 1 400); do
-        if [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ]; then
-            DPORT="$(cat "$SB/.k2/daemon.port")"
+        if [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ]; then
+            DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
             phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
             [ "$phase" = "ready" ] && break
         fi
         sleep 0.1
     done
     [ "$phase" = "ready" ] || fail "daemon never reached ready"
-    DTOKEN="$(cat "$SB/.k2/daemon.token")"
+    DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
     BASE="http://127.0.0.1:$DPORT"
     # Every multiplayer core is off on a fresh home (the docs runtime then
     # never starts): the setup turns the three on through the owner's
@@ -326,7 +327,7 @@ for d, _, fs in os.walk(sys.argv[1]):
         p = os.path.join(d, f)
         if best is None or os.path.getmtime(p) > os.path.getmtime(best):
             best = p
-print(best or "")' "$SB/.k2/docs-blobs")"
+print(best or "")' "$SB/$BRAND_HOME/docs-blobs")"
 [ -n "$blob" ] || fail "no blob file for dmg.bin"
 python3 -c 'import sys; p=sys.argv[1]; b=bytearray(open(p,"rb").read()); b[len(b)//2] ^= 0xFF; open(p,"wb").write(b)' "$blob"
 owner POST /cli/docs/export "$(body workspace "$A" path dmg.bin target as-is)"
@@ -370,9 +371,9 @@ ls -a "$A/notes" | grep -E 'slow\.v|k2x-' && fail "a cancelled export left a fil
 ok "a cancel kills the worker: export_cancelled (MPC-E004), exit 1, nothing left"
 
 echo "== audit (metadata only) =="
-audit="$SB/.k2/auth-audit.jsonl"
-[ -f "$audit" ] || audit="$(ls "$SB"/.k2/*audit*.jsonl 2>/dev/null | head -1)"
-[ -n "$audit" ] && [ -f "$audit" ] || fail "no access audit file under $SB/.k2"
+audit="$SB/$BRAND_HOME/auth-audit.jsonl"
+[ -f "$audit" ] || audit="$(ls "$SB/$BRAND_HOME"/*audit*.jsonl 2>/dev/null | head -1)"
+[ -n "$audit" ] && [ -f "$audit" ] || fail "no access audit file under $SB/$BRAND_HOME"
 grep '"doc-exported"' "$audit" | grep -q 'result=ok' || fail "no doc-exported result=ok line"
 grep '"doc-exported"' "$audit" | grep -q 'placed=beside' || fail "no placed=beside line"
 grep '"doc-exported"' "$audit" | grep -q 'result=history_forbidden' || fail "the history refusal isn't audited"
@@ -382,7 +383,7 @@ if grep '"doc-exported"' "$audit" | grep -q '# Plan\|one\\ntwo'; then fail "doc 
 ok "one doc-exported line per export, refusals and failures too, metadata only"
 
 echo "== k2 doc export (the CLI) =="
-. "$SCRIPT_DIR/_cli_under_test.sh"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 cli() {
     local who="$1" cwd="$2"; shift 2
     local -a envs=(HOME="$SB" K2_HOST=127.0.0.1 K2_PORT="$DPORT")
@@ -401,7 +402,7 @@ stderr: $ERR"; }
 has() { [[ "$1" == *"$2"* ]] || fail "$3: missing $(printf %q "$2") in:
 $1"; }
 cli owner "$A" doc export --list notes/plan.md
-want_rc 0 "--list"; has "$OUT" "as-is" "--list"; has "$OUT" "lossless" "--list"; ok "k2 doc export --list prints the targets"
+want_rc 0 "--list"; has "$OUT" "as-is" "--list"; has "$OUT" "lossless" "--list"; ok "$BRAND_CLI doc export --list prints the targets"
 owner GET /cli/docs/status "" "workspace=$A&path=notes/plan.md"; DV="$(jq_ "$BODY" 'j["version"]')"
 cli owner "$A" doc export --to as-is notes/plan.md
 want_rc 0 "export now"
@@ -435,14 +436,14 @@ want_rc 2 "no --to"; has "$ERR" "--to" "no --to"; ok "no --to: usage, exit 2"
 echo "== restart: leftover jobs swept; as-is through the worker =="
 stop_daemon
 LEFT="0123456789abcdef0123456789abcdef"
-mkdir -p "$SB/.k2/exports/jobs/$LEFT"
+mkdir -p "$SB/$BRAND_HOME/exports/jobs/$LEFT"
 part="$A/notes/.plan.v1.md.k2x-$LEFT.part"
 printf 'partial' >"$part"
-printf '%s' "$part" >"$SB/.k2/exports/jobs/$LEFT/dest"
-python3 -c 'import os,sys,time; t=time.time()-7200; [os.utime(p,(t,t)) for p in sys.argv[1:]]' "$SB/.k2/exports/jobs/$LEFT" "$part"
+printf '%s' "$part" >"$SB/$BRAND_HOME/exports/jobs/$LEFT/dest"
+python3 -c 'import os,sys,time; t=time.time()-7200; [os.utime(p,(t,t)) for p in sys.argv[1:]]' "$SB/$BRAND_HOME/exports/jobs/$LEFT" "$part"
 start_daemon daemon2.log K2_EXPORT_AS_IS_IN_WORKER=1
-for _ in $(seq 1 50); do [ -e "$SB/.k2/exports/jobs/$LEFT" ] || break; sleep 0.1; done
-[ ! -e "$SB/.k2/exports/jobs/$LEFT" ] || fail "the leftover job folder survived the restart"
+for _ in $(seq 1 50); do [ -e "$SB/$BRAND_HOME/exports/jobs/$LEFT" ] || break; sleep 0.1; done
+[ ! -e "$SB/$BRAND_HOME/exports/jobs/$LEFT" ] || fail "the leftover job folder survived the restart"
 [ ! -e "$part" ] || fail "the leftover temp output survived the restart"
 ok "a previous run's job folder and its temp output are swept at start"
 owner POST /cli/docs/export "$(body workspace "$A" path notes/plan.md target as-is)"; want 200 "as-is in the worker"

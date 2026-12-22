@@ -46,9 +46,9 @@ trap cleanup EXIT
 for v in $(env | grep -E '^K2(SO)?_' | cut -d= -f1); do unset "$v"; done
 
 HOME2="$WORK/home"
-mkdir -p "$HOME2/.k2" "$WORK/proj"
-echo "owner-disk-token-view" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME" "$WORK/proj"
+echo "owner-disk-token-view" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 # ── 1. help (no daemon) ──────────────────────────────────────────────
 echo "== help =="
@@ -61,8 +61,8 @@ assert_contains "project help: switch default" "$pj_help" "projects\" (on by def
 assert_contains "project help: switch sentence is one line" "$pj_help" "code forbidden. Each workspace has that per-agent switch, \"Let"
 assert_contains "project help: view is admin" "$pj_help" "setting the view its agents open in (\`view\`) are for the owner, an admin,"
 view_help="$(nodaemon project view --help)"
-assert_contains "view help usage" "$view_help" "k2 project view <project> [terminal|thread|chatter] [--json]"
-assert_contains "view help agent usage" "$view_help" "k2 project view <project> [terminal|thread|chatter|default] --agent <name> [--json]"
+assert_contains "view help usage" "$view_help" "$BRAND_CLI project view <project> [terminal|thread|chatter] [--json]"
+assert_contains "view help agent usage" "$view_help" "$BRAND_CLI project view <project> [terminal|thread|chatter|default] --agent <name> [--json]"
 assert_contains "view help: default clears" "$view_help" "default      Only with --agent: clear the agent's own view"
 assert_contains "view help: agent print example" "$view_help" "  ada in sales opens in: terminal (its own view)"
 assert_contains "view help: agent follow example" "$view_help" "  bo in sales opens in: thread (the project's view)"
@@ -83,12 +83,17 @@ assert_contains "view help: set example" "$view_help" "  sales now opens agents 
 assert_contains "view help exit codes" "$view_help" "0 ok · 1 refused · 2 bad usage (an unknown view) · 4 project not found or ambiguous"
 assert_eq "view -h is the same text" "$(nodaemon project view sales -h)" "$view_help"
 schema_row="$(nodaemon --schema | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps([c for c in d["commands"] if c["name"]=="project view"]))')"
-assert_contains "schema lists project view" "$schema_row" '"usage": "k2 project view <project> [terminal|thread|chatter|default] [--agent <name>] [--json]"'
+assert_contains "schema lists project view" "$schema_row" '"usage": "'"$BRAND_CLI"' project view <project> [terminal|thread|chatter|default] [--agent <name>] [--json]"'
 assert_contains "schema lists --agent" "$schema_row" '"name": "--agent", "arg": "name"'
 
 # ── 2. stub daemon ───────────────────────────────────────────────────
 python3 - "$WORK" <<'PYEOF' &
 import json, os, sys, urllib.parse
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 work = sys.argv[1]
@@ -182,7 +187,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(B(data))
 
     def do_GET(self):
         self._go("GET")
@@ -282,7 +287,7 @@ set_mode agent-off
 run project view sales terminal
 assert_eq "switch off exits 1" "$rc" "1"
 assert_contains "switch off code" "$err" '"code":"agent_permission_off"'
-assert_eq "the error ends with the Ask with line" "$(printf '%s\n' "$err" | tail -n 1)" 'Ask with: k2 permission request projects.manage --why "..."'
+assert_eq "the error ends with the Ask with line" "$(printf '%s\n' "$err" | tail -n 1)" 'Ask with: '"$BRAND_CLI"' permission request projects.manage --why "..."'
 assert_eq "the JSON error comes first" "$(printf '%s\n' "$err" | head -n 1 | cut -c1-10)" '{"error":{'
 assert_eq "the Ask with line prints once" "$(printf '%s\n' "$err" | grep -c '^Ask with:')" "1"
 

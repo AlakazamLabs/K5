@@ -79,11 +79,11 @@ mkdir -p "$DHOME"
 HOME="$DHOME" K2_AIRGAP=0 "$DAEMON" > "$SANDBOX/daemon.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 150); do
-    [ -s "$DHOME/.k2/heartbeat.port" ] && [ -s "$DHOME/.k2/heartbeat.token" ] && break
+    [ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] && [ -s "$DHOME/$BRAND_HOME/heartbeat.token" ] && break
     sleep 0.2
 done
-[ -s "$DHOME/.k2/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
-PORT="$(cat "$DHOME/.k2/heartbeat.port")"
+[ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
+PORT="$(cat "$DHOME/$BRAND_HOME/heartbeat.port")"
 for _ in $(seq 1 100); do
     curl -sf "http://127.0.0.1:$PORT/boot-status" | grep -q '"ready"' && break
     sleep 0.2

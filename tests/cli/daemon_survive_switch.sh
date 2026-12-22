@@ -32,7 +32,7 @@ trap cleanup EXIT
 for v in $(env | grep -oE '^K2(SO)?_[A-Z0-9_]+'); do unset "$v"; done
 
 export HOME="$WORK/home"
-mkdir -p "$HOME/.k2"
+mkdir -p "$HOME/$BRAND_HOME"
 PREV_FILE="$WORK/prev"   # the GET's answer body
 LOG_FILE="$WORK/log"
 
@@ -74,7 +74,7 @@ for _i in $(seq 1 50); do
     curl -sf --connect-timeout 1 "http://127.0.0.1:${PORT}/boot-status" >/dev/null 2>&1 && break
     sleep 0.1
 done
-printf '%s\n' "$PORT" >"$HOME/.k2/daemon.port"
+printf '%s\n' "$PORT" >"$HOME/$BRAND_HOME/daemon.port"
 
 run() { : >"$LOG_FILE"; rc=0; out="$(env HOME="$HOME" K2_PORT="$PORT" K2_HOOK_TOKEN=test-token "$K2_CLI" daemon survive "$@" 2>&1)" || rc=$?; }
 requests() { tr '\n' ';' <"$LOG_FILE"; }

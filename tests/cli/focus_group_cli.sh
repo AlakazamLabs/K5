@@ -49,14 +49,19 @@ trap cleanup EXIT
 
 OWNER="owner-token-fg-test"
 PASSPORT="passport-fg-test"
-mkdir -p "$WORK/home/.k2" "$WORK/proj"
-printf '%s\n' "$OWNER" >"$WORK/home/.k2/heartbeat.token"
-chmod 600 "$WORK/home/.k2/heartbeat.token"
+mkdir -p "$WORK/home/$BRAND_HOME" "$WORK/proj"
+printf '%s\n' "$OWNER" >"$WORK/home/$BRAND_HOME/heartbeat.token"
+chmod 600 "$WORK/home/$BRAND_HOME/heartbeat.token"
 REQ="$WORK/reqs.jsonl"
 : >"$REQ"
 
 python3 - "$WORK" "$PASSPORT" <<'PYEOF' &
 import json, os, sys, urllib.parse
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 work, passport = sys.argv[1], sys.argv[2]
@@ -130,7 +135,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
-        self.wfile.write(b)
+        self.wfile.write(B(b))
     do_GET = _go
     do_POST = _go
 
@@ -268,22 +273,22 @@ run agent focus-group create "Client work"
 check_eq "create as an agent: exit 3" "$RC" 3
 check_eq "create as an agent: one request, its passport" "$(changes)" 'agent POST /cli/focus-groups/create {"name": "Client work"}'
 check_has "create as an agent: the code" "$ERR" "focus_group_needs_person"
-check_has "create as an agent: the Ask line" "$ERR" "Ask with: k2 permission request focus-groups.create name='Client work'"
+check_has "create as an agent: the Ask line" "$ERR" "Ask with: $BRAND_CLI permission request focus-groups.create name='Client work'"
 check_eq "the Ask line once" "$(grep -c '^Ask with: ' <<<"$ERR")" 1
 run agent focus-group rename Infra Ops
 check_eq "rename as an agent: exit 3" "$RC" 3
-check_has "rename as an agent: the Ask line" "$ERR" "Ask with: k2 permission request focus-groups.rename group=Infra to=Ops"
+check_has "rename as an agent: the Ask line" "$ERR" "Ask with: $BRAND_CLI permission request focus-groups.rename group=Infra to=Ops"
 run agent focus-group add Infra sales
 check_eq "add as an agent: exit 3" "$RC" 3
-check_has "add as an agent: the Ask line" "$ERR" "Ask with: k2 permission request focus-groups.assign group=Infra target=sales"
+check_has "add as an agent: the Ask line" "$ERR" "Ask with: $BRAND_CLI permission request focus-groups.assign group=Infra target=sales"
 run agent focus-group remove Infra inside-ops
 check_eq "remove as an agent: exit 3" "$RC" 3
-check_has "remove as an agent: the Ask line" "$ERR" "Ask with: k2 permission request focus-groups.assign group=none target=inside-ops"
+check_has "remove as an agent: the Ask line" "$ERR" "Ask with: $BRAND_CLI permission request focus-groups.assign group=none target=inside-ops"
 run agent agent set sales --focus-group Infra
 check_eq "agent set as an agent: exit 3" "$RC" 3
 check_eq "agent set as an agent: the assign rides its passport" "$(changes)" 'agent POST /cli/focus-groups/assign {"projectId": "w-sales", "focusGroupId": "g-infra"}'
 check_has "agent set as an agent: the code" "$ERR" "focus_group_needs_person"
-check_has "agent set as an agent: the Ask line" "$ERR" "Ask with: k2 permission request focus-groups.assign group=Infra target=sales"
+check_has "agent set as an agent: the Ask line" "$ERR" "Ask with: $BRAND_CLI permission request focus-groups.assign group=Infra target=sales"
 
 echo "== workspace list --json =="
 # covers: workspace
@@ -306,18 +311,18 @@ for form in "focus-group -h" "focus-group --help" "focus-group list -h" "focus-g
     for who in person agent; do
         # shellcheck disable=SC2086
         run "$who" $form
-        check_eq "$who k2 $form: exit 0" "$RC" 0
-        check_eq "$who k2 $form: the focus-group help" "$OUT" "$REF"
-        check_eq "$who k2 $form: nothing on stderr" "$ERR" ""
-        nothing_sent "$who k2 $form"
+        check_eq "$who $BRAND_CLI $form: exit 0" "$RC" 0
+        check_eq "$who $BRAND_CLI $form: the focus-group help" "$OUT" "$REF"
+        check_eq "$who $BRAND_CLI $form: nothing on stderr" "$ERR" ""
+        nothing_sent "$who $BRAND_CLI $form"
     done
 done
 for form in "agent set sales --focus-group Infra -h" "agent set sales -h --focus-group Infra" "agent set sales --focus-group --help"; do
     # shellcheck disable=SC2086
     run person $form
-    check_eq "k2 $form: exit 0" "$RC" 0
-    check_eq "k2 $form: agent set's help" "$OUT" "$SETREF"
-    nothing_sent "k2 $form"
+    check_eq "$BRAND_CLI $form: exit 0" "$RC" 0
+    check_eq "$BRAND_CLI $form: agent set's help" "$OUT" "$SETREF"
+    nothing_sent "$BRAND_CLI $form"
 done
 run person focus-group create -- -h
 check_eq "after --, -h is a name: exit 0" "$RC" 0
@@ -330,8 +335,8 @@ for form in "focus-group create" "focus-group create a b" "focus-group rename In
     "agent set sales --focus-group"; do
     # shellcheck disable=SC2086
     run person $form
-    check_eq "k2 $form: exit 2" "$RC" 2
-    nothing_sent "k2 $form"
+    check_eq "$BRAND_CLI $form: exit 2" "$RC" 2
+    nothing_sent "$BRAND_CLI $form"
 done
 run person focus-group create "  "
 check_eq "an empty name: exit 2" "$RC" 2

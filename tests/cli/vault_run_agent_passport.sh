@@ -70,12 +70,12 @@ TMPDIR="$HOME_A/tmp" XDG_RUNTIME_DIR="$HOME_A/run" K2_RUNTIME_DIR= HOME="$HOME_A
     "$DAEMON" >"$SANDBOX/daemon.log" 2>&1 &
 PIDS+=("$!")
 for _ in $(seq 1 150); do
-    [ -s "$HOME_A/.k2/heartbeat.port" ] && [ -s "$HOME_A/.k2/heartbeat.token" ] && break
+    [ -s "$HOME_A/$BRAND_HOME/heartbeat.port" ] && [ -s "$HOME_A/$BRAND_HOME/heartbeat.token" ] && break
     sleep 0.2
 done
-[ -s "$HOME_A/.k2/heartbeat.port" ] || fail "the daemon wrote its port"
-PORT="$(cat "$HOME_A/.k2/heartbeat.port")"
-OWNER="$(cat "$HOME_A/.k2/heartbeat.token")"
+[ -s "$HOME_A/$BRAND_HOME/heartbeat.port" ] || fail "the daemon wrote its port"
+PORT="$(cat "$HOME_A/$BRAND_HOME/heartbeat.port")"
+OWNER="$(cat "$HOME_A/$BRAND_HOME/heartbeat.token")"
 for _ in $(seq 1 150); do
     curl -sf "http://127.0.0.1:$PORT/boot-status" | grep -q '"ready"' && break
     sleep 0.2

@@ -76,9 +76,9 @@ for _ in $(seq 1 50); do
 done
 [ -s "$W/port" ] || { echo "FAIL: the stub daemon never wrote its port" >&2; exit 1; }
 export K2_PORT="$(cat "$W/port")"
-mkdir -p "$HOME/.k2" "$W/proj/.k2"
-printf 'owner-tok-tty\n' >"$HOME/.k2/daemon.token"
-printf 'owner-tok-tty\n' >"$HOME/.k2/heartbeat.token"
+mkdir -p "$HOME/$BRAND_HOME" "$W/proj/.k2"
+printf 'owner-tok-tty\n' >"$HOME/$BRAND_HOME/daemon.token"
+printf 'owner-tok-tty\n' >"$HOME/$BRAND_HOME/heartbeat.token"
 export K2_PROJECT_PATH="$W/proj"
 cd "$W/proj"
 

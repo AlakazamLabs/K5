@@ -54,8 +54,8 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
-mkdir -p "$WORK/home/.k2"
-printf 'owner-tok-77aa' > "$WORK/home/.k2/heartbeat.token"
+mkdir -p "$WORK/home/$BRAND_HOME"
+printf 'owner-tok-77aa' > "$WORK/home/$BRAND_HOME/heartbeat.token"
 
 python3 -I -c '
 import json, os, sys, time, urllib.parse
@@ -109,7 +109,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/cli/sudo/whoami":
             return self._reply(200, {"fenced": True, "root": "none", "nopasswd": "off", "helper": True})
         if path == "/cli/server-login/status":
-            return self._reply(200, {"user": "k2", "passwordSet": True, "inVault": True, "sudoRule": True,
+            return self._reply(200, {"user": "'"$BRAND_CLI"'", "passwordSet": True, "inVault": True, "sudoRule": True,
                                      "nopasswd": "on-outside", "nopasswdOutside": ["/etc/sudoers.d/90-cloud-init-users"], "helper": True})
         return self._reply(404, {"code": "not_found", "message": path})
     def do_POST(self):
@@ -151,12 +151,12 @@ class H(BaseHTTPRequestHandler):
                                          "warning": "Agents will have full control of this server.",
                                          "confirm": {"action": "agents-nopasswd", "secretId": "agents-nopasswd:on"}})
             if b.get("on"):
-                return self._reply(200, {"user": "k2", "passwordSet": True, "inVault": True, "sudoRule": False, "nopasswd": "on", "helper": True})
-            return self._reply(200, {"user": "k2", "passwordSet": True, "inVault": True, "sudoRule": False, "nopasswd": "on-outside",
+                return self._reply(200, {"user": "'"$BRAND_CLI"'", "passwordSet": True, "inVault": True, "sudoRule": False, "nopasswd": "on", "helper": True})
+            return self._reply(200, {"user": "'"$BRAND_CLI"'", "passwordSet": True, "inVault": True, "sudoRule": False, "nopasswd": "on-outside",
                                      "nopasswdOutside": ["/etc/sudoers.d/90-cloud-init-users"], "stillGrantedBy": ["/etc/sudoers.d/90-cloud-init-users"], "helper": True})
         if path in ("/cli/server-login/setup", "/cli/server-login/rotate"):
-            return self._reply(200, {"user": "k2", "passwordSet": True, "inVault": True, "sudoRule": bool(b.get("sudoRule")), "nopasswd": "off", "helper": True,
-                                     "message": "A new password for k2 is in your vault as SERVER_LOGIN."})
+            return self._reply(200, {"user": "'"$BRAND_CLI"'", "passwordSet": True, "inVault": True, "sudoRule": bool(b.get("sudoRule")), "nopasswd": "off", "helper": True,
+                                     "message": "A new password for '"$BRAND_CLI"' is in your vault as SERVER_LOGIN."})
         return self._reply(404, {"code": "not_found", "message": path})
     def log_message(self, *a):
         pass
@@ -228,7 +228,7 @@ set +e
 k2s sudo useradd bob >/dev/null 2>"$WORK/err"; rc=$?
 set -e
 [ "$rc" = 3 ] && pass "a root command that isn't an install exits 3" || bad "useradd exit $rc"
-[ "$(tail -1 "$WORK/err")" = "Ask with: k2 permission request sudo.run argv='useradd bob' --why WHY" ] && pass "it ends with the sudo.run line" || bad "useradd stderr: $(cat "$WORK/err")"
+[ "$(tail -1 "$WORK/err")" = "Ask with: $BRAND_CLI permission request sudo.run argv='useradd bob' --why WHY" ] && pass "it ends with the sudo.run line" || bad "useradd stderr: $(cat "$WORK/err")"
 
 # ── no passport in a session: locked ─────────────────────────────────
 before="$(nreq)"
@@ -284,13 +284,13 @@ k2shim log >/dev/null 2>&1
 case "$(last_req)" in 'POST /cli/sudo/run? {"args": ["log"], "shim": true,'*) pass "through the shim, log is a command to run" ;; *) bad "shim log: $(last_req)" ;; esac
 # covers: sudo log
 out="$(k2s sudo log)"
-case "$(last_req)" in "GET /cli/sudo/log?limit=50 ") pass "k2 sudo log reads the log" ;; *) bad "sudo log: $(last_req)" ;; esac
+case "$(last_req)" in "GET /cli/sudo/log?limit=50 ") pass "$BRAND_CLI sudo log reads the log" ;; *) bad "sudo log: $(last_req)" ;; esac
 want="2026-12-03T10:00:00.000Z  scientist  packages  exit 0  apt-get install -y gcc
 2026-12-03T10:01:00.000Z  scientist    refused (sudo_needs_person)  systemctl restart nginx
 2026-12-03T10:02:00.000Z  owner-token  server-login agents-nopasswd  ok"
 [ "$out" = "$want" ] && pass "the log's rows, from the audit detail" || bad "log rows: $out"
 k2s sudo -- log >/dev/null 2>&1
-case "$(last_req)" in 'POST /cli/sudo/run? {"args": ["--", "log"]'*) pass "k2 sudo -- log runs a command named log" ;; *) bad "-- log: $(last_req)" ;; esac
+case "$(last_req)" in 'POST /cli/sudo/run? {"args": ["--", "log"]'*) pass "$BRAND_CLI sudo -- log runs a command named log" ;; *) bad "-- log: $(last_req)" ;; esac
 # covers: sudo whoami
 out="$(k2s sudo whoami)"
 case "$out" in *"no root (this agent is fenced"*) pass "whoami says fenced: no root" ;; *) bad "whoami: $out" ;; esac
@@ -305,18 +305,18 @@ out="$(k2s sudo whoami --json)"
 [ "$out" = '{"fenced": true, "root": "none", "nopasswd": "off", "helper": true}' ] && pass "whoami --json: the body" || bad "whoami --json: $out"
 # covers: server-login status --json
 out="$(k2 server-login status --json)"
-case "$out" in '{"user": "k2", "passwordSet": true,'*'"nopasswdOutside": ["/etc/sudoers.d/90-cloud-init-users"]'*) pass "status --json: the body" ;; *) bad "status --json: $out" ;; esac
+case "$out" in '{"user": "'"$BRAND_CLI"'", "passwordSet": true,'*'"nopasswdOutside": ["/etc/sudoers.d/90-cloud-init-users"]'*) pass "status --json: the body" ;; *) bad "status --json: $out" ;; esac
 # covers: server-login setup --json
 out="$(k2 server-login setup --json)"
 [ "$(last_req)" = 'POST /cli/server-login/setup? {"sudoRule":false}' ] && pass "setup with no rule sends sudoRule false" || bad "setup --json request: $(last_req)"
-case "$out" in '{"user": "k2", "passwordSet": true, "inVault": true, "sudoRule": false,'*) pass "setup --json: the body" ;; *) bad "setup --json: $out" ;; esac
+case "$out" in '{"user": "'"$BRAND_CLI"'", "passwordSet": true, "inVault": true, "sudoRule": false,'*) pass "setup --json: the body" ;; *) bad "setup --json: $out" ;; esac
 # covers: server-login rotate
 out="$(k2 server-login rotate)"
 [ "$(last_req)" = 'POST /cli/server-login/rotate? {}' ] && pass "rotate sends {}" || bad "rotate request: $(last_req)"
-case "$out" in *"A new password for k2 is in your vault as SERVER_LOGIN."*) pass "rotate says where the password is" ;; *) bad "rotate: $out" ;; esac
+case "$out" in *"A new password for $BRAND_CLI is in your vault as SERVER_LOGIN."*) pass "rotate says where the password is" ;; *) bad "rotate: $out" ;; esac
 # covers: server-login rotate --json
 out="$(k2 server-login rotate --json)"
-case "$out" in '{"user": "k2",'*'"message": "A new password for k2 is in your vault as SERVER_LOGIN."}') pass "rotate --json: the body" ;; *) bad "rotate --json: $out" ;; esac
+case "$out" in '{"user": "'"$BRAND_CLI"'",'*'"message": "A new password for '"$BRAND_CLI"' is in your vault as SERVER_LOGIN."}') pass "rotate --json: the body" ;; *) bad "rotate --json: $out" ;; esac
 # covers: server-login agents-nopasswd --json
 out="$(k2 server-login agents-nopasswd off --json)"
 [ "$(last_req)" = 'POST /cli/server-login/agents-nopasswd? {"on":false}' ] && pass "off --json sends on false" || bad "off --json request: $(last_req)"
@@ -347,10 +347,10 @@ k2 server-login agents-nopasswd on --yes >/dev/null
 case "$(last_req)" in 'POST /cli/server-login/agents-nopasswd? {"on":true,"confirm":"yes"}') pass "on --yes sends confirm yes" ;; *) bad "on --yes: $(last_req)" ;; esac
 [ "$(last_tok)" = "Bearer owner-tok-77aa" ] && pass "outside a session: the owner token" || bad "owner credential: $(last_tok)"
 out="$(k2 server-login agents-nopasswd off)"
-case "$out" in *"Still on: /etc/sudoers.d/90-cloud-init-users gives k2 sudo without a password. K2 didn't write it and won't change it"*) pass "off names a file K2 didn't write" ;; *) bad "off: $out" ;; esac
+case "$out" in *"Still on: /etc/sudoers.d/90-cloud-init-users gives $BRAND_CLI sudo without a password. $BRAND_NAME didn't write it and won't change it"*) pass "off names a file $BRAND_NAME didn't write" ;; *) bad "off: $out" ;; esac
 # covers: server-login status
 out="$(k2 server-login status)"
-case "$out" in *"agents' sudo  : on (set outside K2: /etc/sudoers.d/90-cloud-init-users)"*) pass "status: on (set outside K2)" ;; *) bad "status: $out" ;; esac
+case "$out" in *"agents' sudo  : on (set outside $BRAND_NAME: /etc/sudoers.d/90-cloud-init-users)"*) pass "status: on (set outside K2)" ;; *) bad "status: $out" ;; esac
 case "$out" in *"set, kept in the owner's vault (SERVER_LOGIN)"*) pass "status: the password is in the vault" ;; *) bad "status password: $out" ;; esac
 # covers: server-login setup
 k2 server-login setup --sudo-rule >/dev/null

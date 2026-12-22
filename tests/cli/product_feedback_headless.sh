@@ -47,7 +47,7 @@ for v in $(env | grep -E '^(K2|K2SO)_' | cut -d= -f1); do unset "$v"; done
 WORK="$(mktemp -d /tmp/k2pf.XXXXXX)"
 WORK="$(cd "$WORK" && pwd -P)"
 SB="$WORK/h"
-mkdir -p "$SB/.k2" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/tmp" "$SB/run"
 DAEMON_PID=""
 FAKE_PID=""
 DLOG="$SB/daemon.log"
@@ -167,7 +167,7 @@ ok "fake relay $RELAY, fake intake $INTAKE"
 
 echo "== daemon =="
 # Paired with K2 Connect, but never dialing: no auto start, a dead frps.
-cat >"$SB/.k2/tunnel.json" <<'JSON'
+cat >"$SB/$BRAND_HOME/tunnel.json" <<'JSON'
 {"server_addr": "127.0.0.1", "server_port": 1, "token": "tun-tok-headless", "subdomain": "rosita", "auto_start": false}
 JSON
 DAEMON_BIN=""
@@ -187,15 +187,15 @@ TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
 DAEMON_PID=$!
 phase=""
 for _ in $(seq 1 400); do
-    if [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ]; then
-        DPORT="$(cat "$SB/.k2/daemon.port")"
+    if [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ]; then
+        DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
         phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
         [ "$phase" = "ready" ] && break
     fi
     sleep 0.1
 done
 [ "$phase" = "ready" ] || fail "daemon never reached ready"
-DTOKEN="$(cat "$SB/.k2/daemon.token")"
+DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
 BASE="http://127.0.0.1:$DPORT"
 ok "daemon ready on $DPORT"
 
@@ -267,7 +267,7 @@ ok "GET send is 405"
 
 echo "== 4. diagnostics =="
 mkdir -p "$SB/work/acme-payroll"
-printf '%s [agent-hooks] path=Some("%s/work/acme-payroll/src") failed token=abc123\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$SB" >> "$SB/.k2/daemon.stderr.log"
+printf '%s [agent-hooks] path=Some("%s/work/acme-payroll/src") failed token=abc123\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$SB" >> "$SB/$BRAND_HOME/daemon.stderr.log"
 n_before="$(wc -l < "$WORK/intake.jsonl")"
 cli send-feedback --diagnostics-preview
 want_rc 0 "preview"
@@ -389,7 +389,7 @@ stderr: $ERR"
 ok "k2 send-feedback show has the makers' question"
 has "$OUT" "Status: Needs more from you" "the status"
 has "$OUT" "Staff  (new)" "the reply is new"
-has "$OUT" "Answer it: k2 send-feedback reply $ID" "the way to answer"
+has "$OUT" "Answer it: $BRAND_CLI send-feedback reply $ID" "the way to answer"
 cli send-feedback list
 has "$OUT" "    status: Needs more from you" "list: the status"
 cli send-feedback replies

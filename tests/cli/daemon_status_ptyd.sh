@@ -33,7 +33,7 @@ trap cleanup EXIT
 for v in $(env | grep -oE '^K2(SO)?_[A-Z0-9_]+'); do unset "$v"; done
 
 export HOME="$WORK/home"
-mkdir -p "$HOME/.k2"
+mkdir -p "$HOME/$BRAND_HOME"
 BODY_FILE="$WORK/body"
 
 cat >"$WORK/stub.py" <<'PY'
@@ -60,13 +60,13 @@ for _i in $(seq 1 50); do
     curl -sf --connect-timeout 1 "http://127.0.0.1:${PORT}/boot-status" >/dev/null 2>&1 && break
     sleep 0.1
 done
-printf '%s\n' "$PORT" >"$HOME/.k2/daemon.port"
+printf '%s\n' "$PORT" >"$HOME/$BRAND_HOME/daemon.port"
 
-run() { out="$(env HOME="$HOME" K2_PORT="$PORT" K2_HOOK_TOKEN=test-token "$K2_CLI" daemon status "$@" 2>&1)" || { bad "k2 daemon status $* exited non-zero: $out"; out=""; }; }
+run() { out="$(env HOME="$HOME" K2_PORT="$PORT" K2_HOOK_TOKEN=test-token "$K2_CLI" daemon status "$@" 2>&1)" || { bad "$BRAND_CLI daemon status $* exited non-zero: $out"; out=""; }; }
 
 echo "== ptyd on, 2 adopted =="
 run
-assert_contains "status: survive line" "$out" "Agents survive: on  (k2-ptyd; k2 daemon survive status)"
+assert_contains "status: survive line" "$out" "Agents survive: on  (k2-ptyd; $BRAND_CLI daemon survive status)"
 assert_contains "status: came-back count" "$out" "Came back at the last restart: 2"
 run --json
 python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ptyd"]=="on" and d["adopted"]=="2", d' "$out" \
@@ -107,7 +107,7 @@ wait "$STUB_PID" 2>/dev/null || true
 STUB_PID=""
 run
 assert_absent "status: unreachable adds no line" "$out" "Agents survive"
-assert_contains "status: still prints the header" "$out" "K2 Daemon"
+assert_contains "status: still prints the header" "$out" "$BRAND_NAME Daemon"
 
 echo
 echo "daemon_status_ptyd: $pass passed, $fail failed"

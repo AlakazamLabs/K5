@@ -88,7 +88,7 @@ set +e
 out="$(k2 agent retire "$handle" --archive-to /tmp/x --force 2>&1)"; rc=$?
 set -e
 [ "$rc" = 2 ] || fail "retire --force exited $rc: $out"
-grep -q "moved: k2 agent remove $handle --archive-to /tmp/x --force" <<<"$out" || fail "no moved line: $out"
+grep -q "moved: $BRAND_CLI agent remove $handle --archive-to /tmp/x --force" <<<"$out" || fail "no moved line: $out"
 ok "retire --force: moved line, exit 2"
 
 echo "== T16 by curl: a dry run changes nothing =="
@@ -115,7 +115,7 @@ resp="$(curl -s -X POST --data-urlencode "workspace=$handle" --data-urlencode "t
 set +e
 err="$(k2 msg "$handle" "hello" 2>&1 >/dev/null)"; rc=$?
 set -e
-[ "$rc" = 3 ] || fail "k2 msg exited $rc: $err"
+[ "$rc" = 3 ] || fail "$BRAND_CLI msg exited $rc: $err"
 grep -q "no longer works here" <<<"$err" || fail "no retired line: $err"
 grep -q "Successor: support-desk::office.k2.dev" <<<"$err" || fail "no successor line: $err"
 ok "msg refused with the note and successor; CLI exit 3"

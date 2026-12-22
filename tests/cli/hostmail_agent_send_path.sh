@@ -51,6 +51,11 @@ trap 'rm -rf "$WORKDIR"' EXIT
 # MODE file switches /cli/mail/address/create between agent and owner mints.
 python3 - "$WORKDIR" <<'PY' &
 import json, sys, os
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 root = sys.argv[1]
@@ -68,7 +73,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(B(body))
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n)
@@ -152,7 +157,7 @@ rc=$?
 set -e
 assert_exit "app-password add as agent" 3 "$rc"
 assert_json "stderr code agent_send_path_only" "$err" "d['error']['code'] == 'agent_send_path_only'"
-assert_json "stderr hint names k2 mail send" "$err" "'k2 mail send' in d['error']['hint']"
+assert_json "stderr hint names $BRAND_CLI mail send" "$err" "'$BRAND_CLI mail send' in d['error']['hint']"
 post="$(cat "$WORKDIR/post_cli_mail_app-password.json" 2>/dev/null || echo '{}')"
 assert_json "add POST body" "$post" "d == {'address': 'bot@shop.example', 'label': 'phone'}"
 
@@ -172,7 +177,7 @@ rc=$?
 set -e
 assert_exit "mail create (agent)" 0 "$rc"
 <<<"$out" grep -q "password : withheld" && ok "prints withheld" || bad "withheld line missing in: $out"
-<<<"$out" grep -q "k2 mail send" && ok "withheld hint names k2 mail send" || bad "hint missing in: $out"
+<<<"$out" grep -q "$BRAND_CLI mail send" && ok "withheld hint names $BRAND_CLI mail send" || bad "hint missing in: $out"
 
 echo "== owner mint: password shown once =="
 echo owner > "$WORKDIR/MODE"
@@ -312,8 +317,8 @@ set -e
 assert_exit "person --all with an address" 2 "$rc"
 [ ! -f "$PERSON_POST" ] && ok "no POST on --all usage errors" || bad "a person POST went out on a --all usage error"
 h="$("${K2[@]}" "$K2_CLI" hostmail person --help)"
-<<<"$h" grep -q "k2 hostmail person --all --workspace <ws> on|off" && ok "person --all help" || bad "person --all help: $h"
-<<<"$h" grep -q "k2 hostmail person <addr> on|off" && ok "person help" || bad "person help: $h"
+<<<"$h" grep -q "$BRAND_CLI hostmail person --all --workspace <ws> on|off" && ok "person --all help" || bad "person --all help: $h"
+<<<"$h" grep -q "$BRAND_CLI hostmail person <addr> on|off" && ok "person help" || bad "person help: $h"
 
 echo "== keep usage errors (no POST) =="
 rm -f "$KEEP_POST"
@@ -331,9 +336,9 @@ assert_exit "password keep without addr" 2 "$rc"
 
 echo "== help =="
 h="$("${K2[@]}" "$K2_CLI" hostmail app-password keep --help)"
-<<<"$h" grep -q "k2 hostmail app-password keep <addr> <id>" && ok "app-password keep leaf help" || bad "leaf help: $h"
+<<<"$h" grep -q "$BRAND_CLI hostmail app-password keep <addr> <id>" && ok "app-password keep leaf help" || bad "leaf help: $h"
 h="$("${K2[@]}" "$K2_CLI" hostmail password keep --help)"
-<<<"$h" grep -q "k2 hostmail password keep <addr>" && ok "password keep leaf help" || bad "leaf help: $h"
+<<<"$h" grep -q "$BRAND_CLI hostmail password keep <addr>" && ok "password keep leaf help" || bad "leaf help: $h"
 h="$("${K2[@]}" "$K2_CLI" hostmail app-password add --help)"
 <<<"$h" grep -q "loosen mail rules on its own sends" && ok "add help names the refusal" || bad "add help: $h"
 h="$("${K2[@]}" "$K2_CLI" hostmail app-password --help)"

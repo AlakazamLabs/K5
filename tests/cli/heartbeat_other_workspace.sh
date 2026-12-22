@@ -70,7 +70,7 @@ enabled_in() { # <workspace path> <name> → yes|no
 echo "== help and usage =="
 help="$(k2 heartbeat --help)"
 has "$help" "heartbeat schedule disable <n> [--workspace <ws>]"
-has "$help" "k2 permission request heartbeat.pause-other target=<ws> heartbeat=<n>"
+has "$help" "$BRAND_CLI permission request heartbeat.pause-other target=<ws> heartbeat=<n>"
 run k2 heartbeat schedule disable triage --bogus; [ "$rc" = 2 ] || fail "bad flag exit $rc: $out"
 run k2 heartbeat schedule disable triage --workspace; [ "$rc" = 2 ] || fail "--workspace without a value exit $rc: $out"
 ok "help names --workspace and the card; usage exits 2"
@@ -111,7 +111,7 @@ for spelling in "triage --workspace $B" "triage --workspace $BH" "triage --proje
     run as_agent heartbeat schedule disable $spelling
     [ "$rc" = 3 ] || fail "agent '$spelling' exit $rc: $out"
     has "$out" "other_workspace"
-    has "$out" "k2 heartbeat disable triage --workspace $BH"
+    has "$out" "$BRAND_CLI heartbeat disable triage --workspace $BH"
     hasnt "$out" "no_such_heartbeat"
 done
 [ "$(enabled_in "$B" triage)" = yes ] || fail "an agent's refusal changed B"
@@ -128,7 +128,7 @@ run as_agent heartbeat schedule enable roundup
 [ "$rc" = 0 ] || fail "agent own enable exit $rc: $out"
 run as_agent heartbeat schedule disable triage
 [ "$rc" = 1 ] || fail "agent own-workspace triage exit $rc: $out"
-has "$out" "k2 heartbeat disable triage --workspace $BH"
+has "$out" "$BRAND_CLI heartbeat disable triage --workspace $BH"
 # project= is a spelling too: the agent's CLI pointed at B's folder.
 run as_agent_at "$B" heartbeat schedule disable triage
 [ "$rc" = 3 ] || fail "agent project=B exit $rc: $out"
@@ -142,10 +142,10 @@ k2 permission beta on >/dev/null || fail "beta on"
 k2 permission agent "$A" on >/dev/null || fail "agent switch on"
 run as_agent heartbeat schedule disable triage --workspace "$BH"
 [ "$rc" = 3 ] || fail "agent (cards on) exit $rc: $out"
-has "$out" "Ask with: k2 permission request heartbeat.pause-other"
+has "$out" "Ask with: $BRAND_CLI permission request heartbeat.pause-other"
 has "$out" "target=$BH"
 has "$out" "heartbeat=triage"
-ask_line="$(grep -F 'Ask with: ' <<<"$out" | sed 's/^Ask with: k2 //; s/ --why .*$//')"
+ask_line="$(grep -F 'Ask with: ' <<<"$out" | sed 's/^Ask with: '"$BRAND_CLI"' //; s/ --why .*$//')"
 # shellcheck disable=SC2086
 run as_agent $ask_line --why "The owner asked me to turn off Companion's triage heartbeat" --json
 [ "$rc" = 0 ] || fail "request exit $rc: $out"
@@ -158,7 +158,7 @@ run k2 permission approve "$rid"
 [ "$(enabled_in "$B" triage)" = no ] || fail "approved: B's triage paused"
 ok "the owner's Allow paused B's triage"
 
-AUDIT="$(cat "$SANDBOX_HOME/.k2/auth-audit.jsonl" 2>/dev/null || cat "$SANDBOX_HOME/.k2so/auth-audit.jsonl")"
+AUDIT="$(cat "$SANDBOX_HOME/$BRAND_HOME/auth-audit.jsonl" 2>/dev/null || cat "$SANDBOX_HOME/.k2so/auth-audit.jsonl")"
 has "$AUDIT" '"heartbeat-other"'
 has "$AUDIT" "refused:other_workspace:$BH/triage"
 has "$AUDIT" "paused:$BH/triage"

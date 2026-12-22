@@ -50,22 +50,22 @@ PY
 }
 
 echo "== k2 commit -m =="
-out="$(k2 commit -m "Acme commit message" 2>&1)" || fail "k2 commit exited non-zero: $out"
+out="$(k2 commit -m "Acme commit message" 2>&1)" || fail "$BRAND_CLI commit exited non-zero: $out"
 case "$out" in "Requesting AI Commit..."*) ;; *) fail "progress line: $out" ;; esac
-check_answer "$out" commit || fail "k2 commit answer: $out"
+check_answer "$out" commit || fail "$BRAND_CLI commit answer: $out"
 ok "k2 commit -m: the daemon answers success with action commit"
 
 echo "== k2 commit --merge -m =="
-out="$(k2 commit --merge -m "Acme merge message" 2>&1)" || fail "k2 commit --merge exited non-zero: $out"
+out="$(k2 commit --merge -m "Acme merge message" 2>&1)" || fail "$BRAND_CLI commit --merge exited non-zero: $out"
 case "$out" in "Requesting AI Commit & Merge..."*) ;; *) fail "progress line: $out" ;; esac
-check_answer "$out" commit-merge || fail "k2 commit --merge answer: $out"
+check_answer "$out" commit-merge || fail "$BRAND_CLI commit --merge answer: $out"
 ok "k2 commit --merge -m: the daemon answers success with action commit-merge"
 
 echo "== k2 commit-merge stays retired =="
 rc=0
 out="$(k2 commit-merge -m "x" 2>&1)" || rc=$?
-[ "$rc" -ne 0 ] || fail "k2 commit-merge must fail: $out"
-case "$out" in *"is retired"*"k2 commit --merge"*) ;; *) fail "commit-merge pointer: $out" ;; esac
+[ "$rc" -ne 0 ] || fail "$BRAND_CLI commit-merge must fail: $out"
+case "$out" in *"is retired"*"$BRAND_CLI commit --merge"*) ;; *) fail "commit-merge pointer: $out" ;; esac
 ok "k2 commit-merge fails and points at k2 commit --merge"
 
 echo "ai_commit_emit: $pass passed"

@@ -58,11 +58,11 @@ HOME="$DHOME" TMPDIR="$SANDBOX/tmp" XDG_RUNTIME_DIR="$SANDBOX/run" K2_RUNTIME_DI
     "$DAEMON" > "$SANDBOX/daemon.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 150); do
-    [ -s "$DHOME/.k2/heartbeat.port" ] && [ -s "$DHOME/.k2/heartbeat.token" ] && break
+    [ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] && [ -s "$DHOME/$BRAND_HOME/heartbeat.token" ] && break
     sleep 0.2
 done
-[ -s "$DHOME/.k2/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
-PORT="$(cat "$DHOME/.k2/heartbeat.port")"
+[ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
+PORT="$(cat "$DHOME/$BRAND_HOME/heartbeat.port")"
 for _ in $(seq 1 100); do
     curl -sf "http://127.0.0.1:$PORT/boot-status" | grep -q '"ready"' && break
     sleep 0.2
@@ -97,7 +97,7 @@ VER="$(k2 app sdk status "$APP" --json | python3 -c 'import json,sys; print(json
 dep="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["dependencies"]["@k2/server"])' "$APP/package.json")"
 expect_eq "package.json points at it" "$dep" "file:vendor/k2-server-$VER.tgz"
 pkgver="$(tar -xzOf "$APP/vendor/k2-server-$VER.tgz" package/package.json | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v["name"], v["version"], "scripts" in v)')"
-expect_eq "the tarball is @k2/server at K2's version, no scripts" "$pkgver" "@k2/server $VER False"
+expect_eq "the tarball is @k2/server at $BRAND_NAME's version, no scripts" "$pkgver" "@k2/server $VER False"
 
 echo "== npm install --offline, empty cache =="
 mkdir -p "$SANDBOX/npm-home"
@@ -151,7 +151,7 @@ expect_eq "a missing folder exits 2" "$rc" "2"
 rc="$(run "$SANDBOX/u2.txt" app sdk add)"
 expect_eq "no folder exits 2" "$rc" "2"
 out="$(k2 app sdk --help)"
-expect_has "help names add" "$out" "k2 app sdk add <app-folder> [--sew]"
+expect_has "help names add" "$out" "$BRAND_CLI app sdk add <app-folder> [--sew]"
 
 echo
 echo "app_sdk_add: $pass passed, $fail failed"

@@ -26,7 +26,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; BRAND_SHELL="$(cli_brand_shell)"; CLI_UNDER_TEST="$BRAND_SHELL"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 
 source "$SCRIPT_DIR/_hermetic_cli.sh"
@@ -140,8 +140,8 @@ export K2_PORT="$(cat "$WORK/stub.port")"
 
 OWNER="owner-tok-identity-1111"
 PASSPORT="sess42.passport-secret-2222"
-mkdir -p "$HOME/.k2"
-printf '%s' "$OWNER" > "$HOME/.k2/heartbeat.token"
+mkdir -p "$HOME/$BRAND_HOME"
+printf '%s' "$OWNER" > "$HOME/$BRAND_HOME/heartbeat.token"
 
 PASS=0
 FAIL=0
@@ -156,7 +156,7 @@ owner_k2() { env -u K2_HOOK_SOCK K2_HOOK_TOKEN="$OWNER" "$K2_CLI" "$@"; }
 agent_k2() { env K2_HOOK_SOCK="$SOCK" K2_HOOK_TOKEN="$PASSPORT" "$K2_CLI" "$@"; }
 
 # ── 1. Tool policy ─────────────────────────────────────────────────────
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$BRAND_SHELL")"
 [ "$(_cli_tool_id_for_verb agent identity)" = "agent-identity" ] && ok "1: agent identity tool id" || bad "1: agent identity tool id"
 [ "$(_cli_tool_id_for_verb workspace set-agent-identity)" = "agent-identity" ] && ok "1: alias tool id" || bad "1: alias tool id"
 [ "$(_cli_tool_id_for_verb workspace list)" = "" ] && ok "1: other workspace verbs stay ungoverned" || bad "1: workspace list mapped"
@@ -239,7 +239,7 @@ echo ok > "$WORK/mode"
 out="$(owner_k2 workspace set-agent-identity docs --color '#abcdef' 2>"$WORK/alias.err")" || bad "7: alias exit non-zero"
 got="$(field 'r["method"], r["path"], r["body"]')"
 [ "$got" = "('POST', '/cli/agent/identity', {'workspace': 'docs', 'color': '#abcdef'})" ] && ok "7: alias sends the same request" || bad "7: got [$got]"
-grep -qF "is now 'k2 agent identity'" "$WORK/alias.err" && ok "7: alias note on stderr" || bad "7: stderr: $(cat "$WORK/alias.err")"
+grep -qF "is now '$BRAND_CLI agent identity'" "$WORK/alias.err" && ok "7: alias note on stderr" || bad "7: stderr: $(cat "$WORK/alias.err")"
 grep -qF "Agent docs: color updated" <<<"$out" && ok "7: alias stdout unchanged in shape" || bad "7: stdout: $out"
 agent_k2 workspace set-agent-identity --color '#fedcba' >/dev/null 2>&1 || bad "7: alias in an agent session"
 [ "$(field 'r["transport"], r["auth"]')" = "('uds', 'Bearer $PASSPORT')" ] && ok "7: alias sends the passport in an agent session" \
@@ -251,9 +251,9 @@ python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["handle"]=="doc
     && ok "8: --json prints the daemon JSON" || bad "8: --json: $out"
 "$K2_CLI" --schema | python3 -c 'import json,sys; d=json.load(sys.stdin); c=[x for x in d["commands"] if x["name"]=="agent identity"]; assert c and "--clear-image" in c[0]["usage"]' \
     && ok "8: --schema lists agent identity" || bad "8: schema"
-owner_k2 agent --help | grep -q '^  identity \[<name>\]' && ok "8: k2 agent --help lists identity" || bad "8: agent help"
+owner_k2 agent --help | grep -q '^  identity \[<name>\]' && ok "8: $BRAND_CLI agent --help lists identity" || bad "8: agent help"
 owner_k2 agent identity --help | grep -qF "agents can't rename themselves" && ok "8: identity --help" || bad "8: identity help"
-"$K2_CLI" study identity | grep -qF "k2 agent identity --color" && ok "8: k2 study identity teaches it" || bad "8: study"
+"$K2_CLI" study identity | grep -qF "$BRAND_CLI agent identity --color" && ok "8: $BRAND_CLI study identity teaches it" || bad "8: study"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

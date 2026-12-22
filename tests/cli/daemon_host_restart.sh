@@ -33,7 +33,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 
 export HOME="$WORK/home"
-mkdir -p "$HOME/.k2"
+mkdir -p "$HOME/$BRAND_HOME"
 GET_FILE="$WORK/get"    # GET /cli/daemon/host-restart's answer
 POST_FILE="$WORK/post"  # POST's answer
 LOG_FILE="$WORK/log"
@@ -76,7 +76,7 @@ for _i in $(seq 1 50); do
     curl -sf --connect-timeout 1 "http://127.0.0.1:${PORT}/boot-status" >/dev/null 2>&1 && break
     sleep 0.1
 done
-printf '%s\n' "$PORT" >"$HOME/.k2/daemon.port"
+printf '%s\n' "$PORT" >"$HOME/$BRAND_HOME/daemon.port"
 
 run() { : >"$LOG_FILE"; rc=0; out="$(env HOME="$HOME" K2_PORT="$PORT" K2_HOOK_TOKEN=test-token "$K2_CLI" daemon host-restart "$@" 2>"$WORK/err")" || rc=$?; err="$(cat "$WORK/err")"; }
 requests() { tr '\n' ';' <"$LOG_FILE"; }
@@ -86,8 +86,8 @@ printf '%s' '{"restartNeeded":true,"origin":"before_switch","agentsAccessibility
 run status
 assert_eq "status: exit 0" "$rc" "0"
 assert_eq "status: the lines" "$out" "$(printf '%s\n%s\n%s\n%s' \
-    "Terminal host: started by another app (before_switch). Agents can't get Accessibility or Screen Recording until it restarts: k2 daemon host-restart" \
-    "Agents' Accessibility: not allowed. In System Settings → Privacy & Security → Accessibility, turn on K2 Daemon." \
+    "Terminal host: started by another app (before_switch). Agents can't get Accessibility or Screen Recording until it restarts: $BRAND_CLI daemon host-restart" \
+    "Agents' Accessibility: not allowed. In System Settings → Privacy & Security → Accessibility, turn on $BRAND_NAME Daemon." \
     "Last restart: done (2 main agent(s) resumed, 5 session(s) ended)." \
     "Note: the old host held no main listener")"
 assert_eq "status: one GET" "$(requests)" "GET /cli/daemon/host-restart;"
@@ -112,7 +112,7 @@ assert_eq "status refused: the hint" "$err" "Error: a person restarts the termin
 printf '%s' 'not json' >"$GET_FILE"
 run status
 assert_eq "status, no usable answer: exit 1" "$rc" "1"
-assert_eq "status, no usable answer: the line" "$err" "Error: the K2 daemon gave no usable answer"
+assert_eq "status, no usable answer: the line" "$err" "Error: the $BRAND_NAME daemon gave no usable answer"
 
 # ── restart ───────────────────────────────────────────────────────────
 printf '%s' '{"started":true,"drainSeconds":30,"run":{"state":"draining"}}' >"$POST_FILE"
@@ -168,8 +168,8 @@ done
 
 # ── nothing listening: curl's exit code (7), nothing on stdout ─────────
 CLOSED="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
-mkdir -p "$WORK/closed-home/.k2"
-printf '%s\n' "$CLOSED" >"$WORK/closed-home/.k2/daemon.port"
+mkdir -p "$WORK/closed-home/$BRAND_HOME"
+printf '%s\n' "$CLOSED" >"$WORK/closed-home/$BRAND_HOME/daemon.port"
 for words in "status" ""; do
     # shellcheck disable=SC2086
     rc=0; out="$(env HOME="$WORK/closed-home" K2_PORT="$CLOSED" K2_HOOK_TOKEN=test-token "$K2_CLI" daemon host-restart $words 2>/dev/null)" || rc=$?
@@ -182,7 +182,7 @@ for words in "--help" "-h" "status --help" "--anyway -h"; do
     # shellcheck disable=SC2086
     run $words
     assert_eq "'$words': exit 0" "$rc" "0"
-    assert_eq "'$words': the help's first line" "$(printf '%s\n' "$out" | head -n 1)" "Usage: k2 daemon host-restart [status] [--wait <seconds>] [--anyway]"
+    assert_eq "'$words': the help's first line" "$(printf '%s\n' "$out" | head -n 1)" "Usage: $BRAND_CLI daemon host-restart [status] [--wait <seconds>] [--anyway]"
     assert_eq "'$words': nothing sent" "$(requests)" ""
 done
 

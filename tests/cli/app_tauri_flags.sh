@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 for v in $(env | grep -E '^K2(SO)?_' | cut -d= -f1); do unset "$v"; done
 SANDBOX="$(mktemp -d /tmp/k2tauri-XXXXXX)"
 export HOME="$SANDBOX/home"
-mkdir -p "$HOME/.k2" "$SANDBOX/repo/src-tauri"
+mkdir -p "$HOME/$BRAND_HOME" "$SANDBOX/repo/src-tauri"
 printf '{}\n' >"$SANDBOX/repo/src-tauri/tauri.conf.json"
 
 LOG="$SANDBOX/requests.log"
@@ -45,8 +45,8 @@ STUB=$!
 trap 'kill "$STUB" 2>/dev/null || true; rm -rf "$SANDBOX"' EXIT
 for _ in $(seq 1 50); do [ -s "$PORT_FILE" ] && break; sleep 0.1; done
 [ -s "$PORT_FILE" ] || { echo "FAIL: the stub never started" >&2; exit 1; }
-tr -d '\n' <"$PORT_FILE" >"$HOME/.k2/heartbeat.port"
-printf 'offline-test-token' >"$HOME/.k2/heartbeat.token"
+tr -d '\n' <"$PORT_FILE" >"$HOME/$BRAND_HOME/heartbeat.port"
+printf 'offline-test-token' >"$HOME/$BRAND_HOME/heartbeat.token"
 
 pass=0
 fail=0
@@ -79,10 +79,10 @@ expect "--app with --name" 2 "--app or --name, not both" app init --template tau
 nothing_sent "none of those reached the daemon"
 
 echo "== k2 app init: what it sends =="
-printf '{"ok":true,"template":"tauri","dryRun":true,"files":[{"path":"src-tauri/Info.plist","action":"write","note":"new"},{"path":"a/AndroidManifest.xml","action":"snippet","note":"add","content":"<uses-permission />"}],"next":["k2 app updates token jobs --file <file>"],"notes":["a note"]}' >"$ANSWER"
+printf '{"ok":true,"template":"tauri","dryRun":true,"files":[{"path":"src-tauri/Info.plist","action":"write","note":"new"},{"path":"a/AndroidManifest.xml","action":"snippet","note":"add","content":"<uses-permission />"}],"next":["'"$BRAND_CLI"' app updates token jobs --file <file>"],"notes":["a note"]}' >"$ANSWER"
 expect "--app --voice --dry-run prints the plan" 0 "add by hand" app init --template tauri --app jobs --voice --dry-run "$SANDBOX/repo"
 <<<"$OUT" grep -Fq "<uses-permission />" && ok "a snippet is shown" || bad "a snippet is shown: $OUT"
-<<<"$OUT" grep -Fq "k2 app updates token jobs --file" && ok "Next: is shown" || bad "Next: is shown: $OUT"
+<<<"$OUT" grep -Fq "$BRAND_CLI app updates token jobs --file" && ok "Next: is shown" || bad "Next: is shown: $OUT"
 sent_has "POST /cli/app/init" "POST /cli/app/init"
 sent_has "the App goes" '"app": "jobs"'
 sent_has "voice goes" '"voice": true'
@@ -93,8 +93,8 @@ if sent | grep -q '"app"\|"voice"'; then bad "a plain run names neither: $(sent)
 
 echo "== k2 app doctor --store (0.46.9) =="
 : >"$LOG"
-expect "its own help page" 0 "k2 app doctor --store — is this Tauri App ready" app doctor --store --help
-expect "the app help names it" 0 "k2 app doctor --store [<folder>]" app --help
+expect "its own help page" 0 "$BRAND_CLI app doctor --store — is this Tauri App ready" app doctor --store --help
+expect "the app help names it" 0 "$BRAND_CLI app doctor --store [<folder>]" app --help
 expect "--voice needs --store" 2 "go with --store" app doctor --voice
 expect "not a folder" 2 "is not a folder" app doctor --store "$SANDBOX/nope"
 nothing_sent "none of those reached the daemon"
@@ -113,9 +113,9 @@ expect "ready exits 0" 0 "Ready: no errors (0 warnings), 1 check passed." app do
 
 echo "== k2 app login settings --max-devices =="
 : >"$LOG"
-expect "help is its own page" 0 "usage: k2 app login settings <app> [flags]" app login settings --help
+expect "help is its own page" 0 "usage: $BRAND_CLI app login settings <app> [flags]" app login settings --help
 expect "help names it" 0 "--max-devices <n>" app login settings --help
-expect "k2 app login --help too" 0 "--max-devices <n>" app login --help
+expect "$BRAND_CLI app login --help too" 0 "--max-devices <n>" app login --help
 expect "not a number" 2 "whole number from 1 to 20" app login settings jobs --max-devices five
 expect "too long to be one" 2 "whole number from 1 to 20" app login settings jobs --max-devices 100
 nothing_sent "none of those reached the daemon"
@@ -128,9 +128,9 @@ sent_has "--default clears it" '"maxDevices": null'
 
 echo "== k2 app push set --register =="
 : >"$LOG"
-expect "help is its own page" 0 "k2 app push — notifications" app push --help
+expect "help is its own page" 0 "$BRAND_CLI app push — notifications" app push --help
 expect "help names it" 0 "--register server" app push --help
-expect "k2 app pairing --help is its own page" 0 "k2 app pairing" app pairing --help
+expect "$BRAND_CLI app pairing --help is its own page" 0 "$BRAND_CLI app pairing" app pairing --help
 expect "a bad door" 2 "--register server|any" app push set jobs --register phone
 nothing_sent "not sent"
 printf '{"ok":true,"app":"svc","name":"jobs","state":"on","serverOnly":true,"devices":{"total":0,"guests":0,"apns":0,"fcm":0}}' >"$ANSWER"

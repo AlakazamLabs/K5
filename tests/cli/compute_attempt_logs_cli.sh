@@ -133,9 +133,9 @@ run compute get ab12cd34
 has "$OUT" "attempts (3):" "get lists the attempts"
 has "$OUT" "attempt 1 · generation 2 · nodea-vin" "the attempt that ran"
 has "$OUT" "interrupted/node_update: nodea-vin stopped it to update k2-node" "how it ended, in plain words"
-has "$OUT" "retried automatically on another node" "what K2 did next"
-has "$OUT" "k2 compute logs ab12cd34 --attempt 1" "how to read its log"
-has "$OUT" "k2 compute fetch ab12cd34 --attempt 1" "how to fetch its files"
+has "$OUT" "retried automatically on another node" "what $BRAND_NAME did next"
+has "$OUT" "$BRAND_CLI compute logs ab12cd34 --attempt 1" "how to read its log"
+has "$OUT" "$BRAND_CLI compute fetch ab12cd34 --attempt 1" "how to fetch its files"
 has "$OUT" "never started" "a generation that never started says so"
 run compute get ab12cd34 --json
 python3 -c '
@@ -154,12 +154,12 @@ run compute fetch ab12cd34 --attempt 0
 
 echo "== help and study =="
 help="$("$CLI" compute --help)"
-has "$help" "k2 compute logs <job> [--attempt N]" "help: logs --attempt"
+has "$help" "$BRAND_CLI compute logs <job> [--attempt N]" "help: logs --attempt"
 has "$help" "[--attempt N]" "help: fetch --attempt"
 study="$("$CLI" study compute)"
 has "$study" "AUTOMATIC RETRIES AND MOVES" "study: the section"
 has "$study" "node_update" "study: a node update retries"
 has "$study" "--retries 0" "study: how to turn retries off"
-has "$study" "k2 compute logs <job> --attempt 1" "study: earlier attempts' logs"
+has "$study" "$BRAND_CLI compute logs <job> --attempt 1" "study: earlier attempts' logs"
 
 echo "compute_attempt_logs_cli: ok"

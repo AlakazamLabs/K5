@@ -39,12 +39,17 @@ trap cleanup EXIT
 for v in $(env | grep -oE '^K2(SO)?_[A-Z0-9_]+'); do unset "$v"; done
 
 export HOME="$WORK/home"
-mkdir -p "$HOME/.k2"
+mkdir -p "$HOME/$BRAND_HOME"
 MODE_FILE="$WORK/mode"
 BODY_FILE="$WORK/body"
 
 cat >"$WORK/stub.py" <<'PY'
 import json, os
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 MODE_FILE = os.environ["MODE_FILE"]
@@ -62,7 +67,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(B(data))
 
     def _answer(self):
         mode = open(MODE_FILE).read().strip()
@@ -185,10 +190,10 @@ while IFS='|' read -r mode words; do
     assert_eq "$mode: exit 0" "$rc" "0"
     assert_eq "$mode: the line" "$(printf '%s\n' "$out" | grep '^cli        :')" "cli        : /usr/local/bin/k2 v0.46.3 — current version, but not owned by root$words"
     assert_absent "$mode: no traceback" "$err" "Traceback"
-done <<'ROWS'
-not_roots_cli:next_check|; K2 repairs it at its next check
-not_roots_cli:blocked|; K2 could not repair it yet
-not_roots_cli:left|; K2 does not change it
+done <<ROWS
+not_roots_cli:next_check|; $BRAND_NAME repairs it at its next check
+not_roots_cli:blocked|; $BRAND_NAME could not repair it yet
+not_roots_cli:left|; $BRAND_NAME does not change it
 not_roots_cli|
 ROWS
 echo not_roots_cli:blocked >"$MODE_FILE"
@@ -200,7 +205,7 @@ echo update_dropin_installed >"$MODE_FILE"
 run root-helper update
 assert_eq "dropin installed: exit 0" "$rc" "0"
 assert_contains "dropin installed: written through the helper" "$out" "unit dropin: k2-daemon.service written now (through the helper; systemd reloaded)"
-assert_contains "dropin installed: the one restart" "$out" "restart    : once, when convenient: k2 daemon restart from a root shell (or: sudo systemctl restart k2-daemon.service)"
+assert_contains "dropin installed: the one restart" "$out" "restart    : once, when convenient: $BRAND_CLI daemon restart from a root shell (or: sudo systemctl restart k2-daemon.service)"
 assert_contains "dropin installed: why" "$out" "RuntimeDirectory=k2 and KillMode=process take effect when the unit next starts"
 assert_absent "dropin installed: no traceback" "$err" "Traceback"
 echo update_dropin_current >"$MODE_FILE"
@@ -240,7 +245,7 @@ run root-helper update
 assert_eq "newer daemon: exit 0" "$rc" "0"
 assert_contains "newer daemon: which helper" "$out" "helper for : v0.46.4"
 assert_contains "newer daemon: the warning" "$out" "warning    : the installed daemon binary is v0.46.5"
-assert_contains "newer daemon: the fix" "$out" "k2 root-helper update --version 0.46.5"
+assert_contains "newer daemon: the fix" "$out" "$BRAND_CLI root-helper update --version 0.46.5"
 assert_absent "newer daemon: no traceback" "$err" "Traceback"
 
 for sub in status update rollback; do
@@ -248,7 +253,7 @@ for sub in status update rollback; do
     echo string_error >"$MODE_FILE"
     run root-helper "$sub"
     assert_eq "$sub string error: exit 1" "$rc" "1"
-    assert_contains "$sub string error: plain line" "$err" "k2 root-helper: error: route not found"
+    assert_contains "$sub string error: plain line" "$err" "$BRAND_CLI root-helper: error: route not found"
     assert_absent "$sub string error: no traceback" "$err" "Traceback"
     assert_eq "$sub string error: nothing on stdout" "$out" ""
 
@@ -256,7 +261,7 @@ for sub in status update rollback; do
     echo object_error >"$MODE_FILE"
     run root-helper "$sub"
     assert_eq "$sub object error: exit 1" "$rc" "1"
-    assert_contains "$sub object error: code + hint" "$err" "k2 root-helper: error: owner_only: an owner/admin step"
+    assert_contains "$sub object error: code + hint" "$err" "$BRAND_CLI root-helper: error: owner_only: an owner/admin step"
     assert_absent "$sub object error: no traceback" "$err" "Traceback"
 done
 
@@ -264,14 +269,14 @@ echo "== status: error body even with HTTP 200 =="
 echo error_200 >"$MODE_FILE"
 run root-helper status
 assert_eq "error_200: exit 1" "$rc" "1"
-assert_contains "error_200: plain line" "$err" "k2 root-helper: error: route not found"
+assert_contains "error_200: plain line" "$err" "$BRAND_CLI root-helper: error: route not found"
 assert_absent "error_200: no traceback" "$err" "Traceback"
 
 echo "== status: non-JSON and non-object bodies =="
 echo not_json >"$MODE_FILE"
 run root-helper status
 assert_eq "not_json: exit 1" "$rc" "1"
-assert_contains "not_json: says the status" "$err" "k2 root-helper: error: HTTP 502"
+assert_contains "not_json: says the status" "$err" "$BRAND_CLI root-helper: error: HTTP 502"
 assert_absent "not_json: no traceback" "$err" "Traceback"
 echo list_200 >"$MODE_FILE"
 run root-helper status
@@ -302,7 +307,7 @@ assert_eq "install-command ok: only the command" "$out" "curl -fsSL https://exam
 echo string_error >"$MODE_FILE"
 run root-helper install-command
 assert_eq "install-command string error: exit 1" "$rc" "1"
-assert_contains "install-command string error: plain line" "$err" "k2 root-helper: error: route not found"
+assert_contains "install-command string error: plain line" "$err" "$BRAND_CLI root-helper: error: route not found"
 assert_absent "install-command string error: no traceback" "$err" "Traceback"
 assert_eq "install-command string error: nothing on stdout" "$out" ""
 echo object_error >"$MODE_FILE"

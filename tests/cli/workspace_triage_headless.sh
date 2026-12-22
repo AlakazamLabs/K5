@@ -34,7 +34,7 @@ for v in $(env | grep -E '^(K2|K2SO|K5)_' | cut -d= -f1); do unset "$v"; done
 WORK="$(mktemp -d /tmp/k2tri.XXXXXX)"
 WORK="$(cd "$WORK" && pwd -P)"
 SB="$WORK/h"
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 DAEMON_PID=""
 cleanup() {
     if [ -n "$DAEMON_PID" ]; then
@@ -107,12 +107,12 @@ TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
     "$DAEMON_BIN" >"$SB/daemon.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 200); do
-    [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ] && break
+    [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ] && break
     sleep 0.1
 done
-[ -s "$SB/.k2/daemon.port" ] || fail "daemon never wrote daemon.port"
-DPORT="$(cat "$SB/.k2/daemon.port")"
-DTOKEN="$(cat "$SB/.k2/daemon.token")"
+[ -s "$SB/$BRAND_HOME/daemon.port" ] || fail "daemon never wrote daemon.port"
+DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
+DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
 BASE="http://127.0.0.1:$DPORT"
 phase=""
 for _ in $(seq 1 300); do
@@ -134,7 +134,7 @@ for w in "$A" "$B"; do
     python3 -c 'import json, sys; j = json.loads(sys.argv[1]); sys.exit(0 if isinstance(j, dict) and "error" not in j and j.get("path") == sys.argv[2] else 1)' "$reg" "$w" ||
         fail "register $w: $reg"
     # The cwd walk finds a workspace by its .k2 folder.
-    mkdir -p "$w/.k2"
+    mkdir -p "$w/$BRAND_HOME"
 done
 ok "workspaces A and B registered"
 A_ITEM="Alpha-own-item-$RANDOM$RANDOM"

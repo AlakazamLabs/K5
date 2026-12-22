@@ -46,7 +46,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$SANDBOX/.k2" "$SANDBOX/shim" "$SANDBOX/tmp" "$SANDBOX/run"
+mkdir -p "$SANDBOX/$BRAND_HOME" "$SANDBOX/shim" "$SANDBOX/tmp" "$SANDBOX/run"
 env -u K2_HOOK_SOCK -u K2SO_HOOK_SOCK -u K2_HOOK_TOKEN -u K2SO_HOOK_TOKEN -u K2_PORT -u K2SO_PORT \
     TMPDIR="$SANDBOX/tmp" XDG_RUNTIME_DIR="$SANDBOX/run" K2_RUNTIME_DIR= \
     HOME="$SANDBOX" K2_TEST_AGENT_SHIM_DIR="$SANDBOX/shim" K2SO_WATCHDOG_DISABLED=1 \
@@ -55,12 +55,12 @@ env -u K2_HOOK_SOCK -u K2SO_HOOK_SOCK -u K2_HOOK_TOKEN -u K2SO_HOOK_TOKEN -u K2_
 DAEMON_PID=$!
 
 for _ in $(seq 1 200); do
-    [ -s "$SANDBOX/.k2/daemon.port" ] && [ -s "$SANDBOX/.k2/daemon.token" ] && break
+    [ -s "$SANDBOX/$BRAND_HOME/daemon.port" ] && [ -s "$SANDBOX/$BRAND_HOME/daemon.token" ] && break
     sleep 0.1
 done
-[ -s "$SANDBOX/.k2/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SANDBOX/daemon.log" >&2; exit 1; }
-PORT="$(cat "$SANDBOX/.k2/daemon.port")"
-TOKEN="$(cat "$SANDBOX/.k2/daemon.token")"
+[ -s "$SANDBOX/$BRAND_HOME/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SANDBOX/daemon.log" >&2; exit 1; }
+PORT="$(cat "$SANDBOX/$BRAND_HOME/daemon.port")"
+TOKEN="$(cat "$SANDBOX/$BRAND_HOME/daemon.token")"
 phase=""
 for _ in $(seq 1 300); do
     phase="$(curl -s "http://127.0.0.1:$PORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
@@ -69,7 +69,7 @@ for _ in $(seq 1 300); do
 done
 [ "$phase" = "ready" ] || { echo "FAIL: daemon never reached ready" >&2; exit 1; }
 
-ZEN="$SANDBOX/.k2/zen"
+ZEN="$(brand_shown_home "$SANDBOX")/zen"
 
 run_k2() {
     env -u K2_HOOK_SOCK -u K2SO_HOOK_SOCK -u K2SO_PORT -u K2SO_HOOK_TOKEN -u K2_PROJECT_PATH -u K2_CELL \
@@ -112,7 +112,7 @@ capture zen validate --dir "$STAGE"
 assert_eq "validate --dir on a good folder exits 0" "$rc" "0"
 assert_contains "it says ok for the staged copy" "$out" "ok: staged/board"
 assert_contains "it notes the skipped files" "$out" "skipped notes.txt, sub/"
-[ ! -e "$ZEN" ] && ok "validate --dir creates no Zen folder" || bad "validate --dir created ~/.k2/zen"
+[ ! -e "$ZEN" ] && ok "validate --dir creates no Zen folder" || bad "validate --dir created ~/$BRAND_HOME/zen"
 capture_json zen validate --dir "$STAGE" --json
 assert_eq "validate --dir --json exits 0" "$rc" "0"
 status="$(printf '%s' "$out" | python3 -c 'import json,sys; t=sys.stdin.read(); d=json.loads(t); print(d["status"], d["widget"])')"
@@ -177,7 +177,7 @@ assert_contains "put --help shows --dir" "$out" "--dir <folder>"
 capture zen widget preview --help
 assert_contains "preview --help shows --config" "$out" "--config key=value"
 capture zen widget errors --help
-assert_contains "errors --help is its own page" "$out" "Usage: k2 zen widget errors <name>"
+assert_contains "errors --help is its own page" "$out" "Usage: $BRAND_CLI zen widget errors <name>"
 capture zen validate --help
 assert_contains "validate --help shows --dir and --strict" "$out" "--dir <folder> [--as <name>]"
 assert_contains "validate --help says a check never signs" "$out" "check never signs on its own"

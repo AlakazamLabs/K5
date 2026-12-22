@@ -121,8 +121,8 @@ bad() { echo "FAIL: $1" >&2; FAIL=$((FAIL + 1)); }
 # An empty HOME with only an owner token on disk (what an in-cell Open
 # tool re-sources).
 FAKE_HOME="$WORK/home"
-mkdir -p "$FAKE_HOME/.k2"
-printf 'owner-disk-token' > "$FAKE_HOME/.k2/heartbeat.token"
+mkdir -p "$FAKE_HOME/$BRAND_HOME"
+printf 'owner-disk-token' > "$FAKE_HOME/$BRAND_HOME/heartbeat.token"
 
 RC=0
 # Outside K2: the owner token in the environment.
@@ -230,7 +230,7 @@ fi
 k2_outside tickets --help
 if grep -q "settings" "$WORK/out"; then ok "tickets --help lists settings"; else bad "tickets --help"; fi
 k2_outside study ticket-brief
-if grep -q "THE RULES ARE OWNER SETTINGS (Settings → Tickets)" "$WORK/out" && grep -q "k2 tickets settings" "$WORK/out"; then
+if grep -q "THE RULES ARE OWNER SETTINGS (Settings → Tickets)" "$WORK/out" && grep -q "$BRAND_CLI tickets settings" "$WORK/out"; then
     ok "study ticket-brief: the rules are owner settings"
 else
     bad "study ticket-brief: $(head -20 "$WORK/out")"

@@ -114,9 +114,9 @@ done
 FAKE_HOME="$WORK/home"
 WS="$WORK/ws"
 TOOLS="$WORK/stand-ins"
-mkdir -p "$FAKE_HOME/.k2" "$WS/.k2" "$TOOLS" "$WORK/tmp"
-printf '%s' "$PORT" >"$FAKE_HOME/.k2/heartbeat.port"
-printf '%s' "$PORT" >"$FAKE_HOME/.k2/daemon.port"
+mkdir -p "$FAKE_HOME/$BRAND_HOME" "$WS/.k2" "$TOOLS" "$WORK/tmp"
+printf '%s' "$PORT" >"$FAKE_HOME/$BRAND_HOME/heartbeat.port"
+printf '%s' "$PORT" >"$FAKE_HOME/$BRAND_HOME/daemon.port"
 for t in open xdg-open launchctl systemctl osascript security sudo pkill killall vi vim nano ssh scp docker podman; do
     printf '#!/bin/sh\nexit 1\n' >"$TOOLS/$t"
     chmod 755 "$TOOLS/$t"
@@ -147,7 +147,7 @@ run_form() { # words, then extra env words
     : >"$LOG_FILE"
     # shellcheck disable=SC2086
     (cd "$WS" && timeout -k 1 "$PER_FORM" env -i PATH="$TOOLS:/usr/bin:/bin" HOME="$FAKE_HOME" \
-        K2_HOME="$FAKE_HOME/.k2" TMPDIR="$WORK/tmp" K2_PROJECT_PATH="$WS" K2_HOOK_SOCK="$SOCK" \
+        K2_HOME="$FAKE_HOME/$BRAND_HOME" TMPDIR="$WORK/tmp" K2_PROJECT_PATH="$WS" K2_HOOK_SOCK="$SOCK" \
         K2_HOOK_TOKEN="$PASSPORT" K2_AGENT_CGROUP=a-ws1 "$@" \
         "$K2_CLI" $words >/dev/null 2>&1 </dev/null) || true
     # Let a request in flight land in the log.

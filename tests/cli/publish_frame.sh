@@ -55,7 +55,7 @@ set +e
 out="$(nod publish --help 2>&1)"; rc=$?
 set -e
 assert_eq "publish --help exit 0" "$rc" "0"
-assert_contains "help: frame usage" "$out" "k2 publish frame <name> (--allow <origin> ... | --none | --reset) [--json]"
+assert_contains "help: frame usage" "$out" "$BRAND_CLI publish frame <name> (--allow <origin> ... | --none | --reset) [--json]"
 assert_contains "help: frame section" "$out" "--allow https://your.site"
 for args in "frame" "frame agents" "frame agents --none --reset" "frame agents --allow" "frame agents --bogus" "frame agents --none extra"; do
     set +e
@@ -118,7 +118,7 @@ done
 SB="$WORK/sb"
 # Own TMPDIR / XDG_RUNTIME_DIR: the daemon's private runtime dir (rendered
 # frpc.toml) must never be the real one (2026-10-14 incident).
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 printf '#!/bin/sh\nexec /bin/cat\n' > "$SB/shim/claude"
 chmod +x "$SB/shim/claude"
 TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
@@ -129,12 +129,12 @@ TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
 DAEMON_PID=$!
 disown "$DAEMON_PID" 2>/dev/null || true
 for _ in $(seq 1 200); do
-    [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ] && break
+    [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ] && break
     sleep 0.1
 done
-[ -s "$SB/.k2/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SB/daemon.log" >&2; exit 1; }
-DPORT="$(cat "$SB/.k2/daemon.port")"
-DTOKEN="$(cat "$SB/.k2/daemon.token")"
+[ -s "$SB/$BRAND_HOME/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SB/daemon.log" >&2; exit 1; }
+DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
+DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
 phase=""
 for _ in $(seq 1 300); do
     phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"

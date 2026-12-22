@@ -111,16 +111,16 @@ srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
 open(port_path, "w").write(str(srv.server_address[1]))
 srv.serve_forever()
 PY
-mkdir -p "$HOME/.k2"
-python3 -I "$STAND_DIR/daemon.py" "$STAND_DIR/requests.log" "$STAND_DIR/port" "$HOME/.k2/vault.sock" "$STAND_DIR/on" "$STAND_DIR/about" &
+mkdir -p "$HOME/$BRAND_HOME"
+python3 -I "$STAND_DIR/daemon.py" "$STAND_DIR/requests.log" "$STAND_DIR/port" "$HOME/$BRAND_HOME/vault.sock" "$STAND_DIR/on" "$STAND_DIR/about" &
 PIDS+=($!)
-for _ in $(seq 1 50); do [ -s "$STAND_DIR/port" ] && [ -S "$HOME/.k2/vault.sock" ] && break; sleep 0.1; done
+for _ in $(seq 1 50); do [ -s "$STAND_DIR/port" ] && [ -S "$HOME/$BRAND_HOME/vault.sock" ] && break; sleep 0.1; done
 [ -s "$STAND_DIR/port" ] || fail "the stand-in daemon did not start"
-[ -S "$HOME/.k2/vault.sock" ] || fail "the stand-in vault socket did not start"
+[ -S "$HOME/$BRAND_HOME/vault.sock" ] || fail "the stand-in vault socket did not start"
 export K2_PORT="$(cat "$STAND_DIR/port")"
 # The owner's terminal outside K2: no passport, the owner token on disk.
 unset K2_HOOK_TOKEN K2_HOOK_SOCK
-printf 'owner-token' >"$HOME/.k2/heartbeat.token"
+printf 'owner-token' >"$HOME/$BRAND_HOME/heartbeat.token"
 
 run() {
     set +e
@@ -137,11 +137,12 @@ for args in "admin-agent" "admin-agent --help" "admin-agent beta on" "admin-agen
     : >"$STAND_DIR/requests.log"
     # shellcheck disable=SC2086
     run $args
-    [ "$RC" = "$want_rc" ] || fail "off: k2 $args exits $want_rc like an unknown word, got $RC"
-    [ "$OUT" = "$want_out" ] || fail "off: k2 $args stdout differs from an unknown word's"
-    [ "$ERR" = "$want_err" ] || fail "off: k2 $args stderr differs from an unknown word's: $ERR"
+    [ "$RC" = "$want_rc" ] || fail "off: $BRAND_CLI $args exits $want_rc like an unknown word, got $RC"
+    [ "$OUT" = "$want_out" ] || fail "off: $BRAND_CLI $args stdout differs from an unknown word's (< the unknown word, > $args):
+$(diff <(printf '%s\n' "$want_out") <(printf '%s\n' "$OUT") | head -20)"
+    [ "$ERR" = "$want_err" ] || fail "off: $BRAND_CLI $args stderr differs from an unknown word's: $ERR"
     if grep -v -E '^GET (/boot-status|/cli/admin-agent/beta) ' "$STAND_DIR/requests.log" | grep -q .; then
-        fail "off: k2 $args sent more than its probes: $(cat "$STAND_DIR/requests.log")"
+        fail "off: $BRAND_CLI $args sent more than its probes: $(cat "$STAND_DIR/requests.log")"
     fi
 done
 run study admin-agent
@@ -152,10 +153,10 @@ grep -q "admin-agent" <<<"$OUT" && fail "off: the study list names it: $OUT"
 # ── on ──────────────────────────────────────────────────────────────
 touch "$STAND_DIR/on"
 run admin-agent --help
-[ "$RC" -eq 0 ] && grep -qF "k2 admin-agent beta on|off|status [--json]" <<<"$OUT" || fail "on: the help: $RC $OUT $ERR"
+[ "$RC" -eq 0 ] && grep -qF "$BRAND_CLI admin-agent beta on|off|status [--json]" <<<"$OUT" || fail "on: the help: $RC $OUT $ERR"
 run admin-agent beta status
 [ "$RC" -eq 0 ] && grep -qF "Admin agents are on on this server." <<<"$OUT" || fail "on: beta status: $RC $OUT $ERR"
-grep -qF "Suggested: Kessel, this server’s own agent: k2 admin-agent on kessel" <<<"$OUT" || fail "on: the server's own agent is suggested: $OUT"
+grep -qF "Suggested: Kessel, this server’s own agent: $BRAND_CLI admin-agent on kessel" <<<"$OUT" || fail "on: the server's own agent is suggested: $OUT"
 touch "$STAND_DIR/on.own"
 run admin-agent beta status
 if grep -qF "Suggested" <<<"$OUT"; then fail "on: it is on already: nothing to suggest: $OUT"; fi
@@ -191,8 +192,8 @@ run admin-agent maybe
 # What the switch says: the true sentence for this computer, the fence where
 # it can be suggested, and the refresh when its chat needs one.
 KNOWS="On this server, the computer itself knows which agent is calling."
-TRUSTS="On this computer, K2’s rules guide this agent like trusted staff; the computer itself can’t check which agent is calling."
-FENCE="a separate setting, if you want it: k2 agent isolation"
+TRUSTS="On this computer, $BRAND_NAME’s rules guide this agent like trusted staff; the computer itself can’t check which agent is calling."
+FENCE="a separate setting, if you want it: $BRAND_CLI agent isolation"
 turn_on() {
     printf '%s' "$1" >"$STAND_DIR/about"
     set +e
@@ -228,7 +229,7 @@ as() {
     ERR="$(cat "$STAND_DIR/stderr")"
     set -e
 }
-CELL="$HOME/.k2/vault.sock"   # the stand-in answers every route on it too
+CELL="$HOME/$BRAND_HOME/vault.sock"   # the stand-in answers every route on it too
 for sock in "" "$CELL" "$STAND_DIR/gone.sock"; do
     for token in sess.other ""; do
         [ -n "$token$sock" ] || continue   # neither: a terminal outside K2
@@ -237,15 +238,15 @@ for sock in "" "$CELL" "$STAND_DIR/gone.sock"; do
         for args in "admin-agent" "admin-agent --help" "admin-agent beta status" "admin-agent beta on" "admin-agent on kessel" "admin-agent agents" "admin-agent list" "admin-agent set bee sim on --why x"; do
             # shellcheck disable=SC2086
             as "$token" "$sock" $args
-            [ "$RC/$OUT" = "$want_rc/$want_out" ] && [ "$ERR" = "$want_err" ] || fail "another agent ('$token', '$sock'): k2 $args is an unknown word: $RC $OUT $ERR"
-            if grep -q '/cli/admin-agent/' <<<"$(grep -v '^GET /cli/admin-agent/me ' "$STAND_DIR/requests.log")"; then fail "another agent: k2 $args asked more than /me: $(cat "$STAND_DIR/requests.log")"; fi
+            [ "$RC/$OUT" = "$want_rc/$want_out" ] && [ "$ERR" = "$want_err" ] || fail "another agent ('$token', '$sock'): $BRAND_CLI $args is an unknown word: $RC $OUT $ERR"
+            if grep -q '/cli/admin-agent/' <<<"$(grep -v '^GET /cli/admin-agent/me ' "$STAND_DIR/requests.log")"; then fail "another agent: $BRAND_CLI $args asked more than /me: $(cat "$STAND_DIR/requests.log")"; fi
         done
         as "$token" "$sock" study admin-agent
         [ "$RC" -eq 2 ] && grep -qF "unknown study topic 'admin-agent'" <<<"$ERR" || fail "another agent ('$token', '$sock'): no topic: $RC $ERR"
         for args in "study list" "study --json" "study --help" "help" "--schema"; do
             # shellcheck disable=SC2086
             as "$token" "$sock" $args
-            if grep -qE "admin-agent( |\"|$)" <<<"$OUT$ERR"; then fail "another agent ('$token', '$sock'): k2 $args names it"; fi
+            if grep -qE "admin-agent( |\"|$)" <<<"$OUT$ERR"; then fail "another agent ('$token', '$sock'): $BRAND_CLI $args names it"; fi
         done
     done
     # The admin agent and a person's own tab see them.
@@ -301,7 +302,7 @@ touch "$STAND_DIR/on"
 
 # ── inside a K2 terminal: people's verbs refuse, sending nothing ────
 as sess.person "" admin-agent on kessel
-[ "$RC" -eq 3 ] && grep -qF "admin_agent_person_only" <<<"$ERR" || fail "in a K2 terminal: refused: $RC $ERR"
-if grep -E '^POST ' "$STAND_DIR/requests.log" | grep -q .; then fail "in a K2 terminal: it sent a change: $(cat "$STAND_DIR/requests.log")"; fi
+[ "$RC" -eq 3 ] && grep -qF "admin_agent_person_only" <<<"$ERR" || fail "in a $BRAND_NAME terminal: refused: $RC $ERR"
+if grep -E '^POST ' "$STAND_DIR/requests.log" | grep -q .; then fail "in a $BRAND_NAME terminal: it sent a change: $(cat "$STAND_DIR/requests.log")"; fi
 
 echo "PASS admin_agent_cli"

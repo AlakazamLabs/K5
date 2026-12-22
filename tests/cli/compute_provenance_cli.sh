@@ -49,21 +49,21 @@ cd "$WORK/proj"
 
 echo "== no daemon: help and study =="
 help="$("$K2" compute --help)"
-has "help: provenance" "$help" "k2 compute provenance <job> [--out FILE]"
-has "help: verify" "$help" "k2 compute verify <job | FILE.intoto.jsonl> [--file PATH] [--owner-key FP]"
-has "help: receipt" "$help" "k2 compute receipt <job>"
+has "help: provenance" "$help" "$BRAND_CLI compute provenance <job> [--out FILE]"
+has "help: verify" "$help" "$BRAND_CLI compute verify <job | FILE.intoto.jsonl> [--file PATH] [--owner-key FP]"
+has "help: receipt" "$help" "$BRAND_CLI compute receipt <job>"
 cihelp="$("$K2" ci --help)"
-has "ci help: provenance" "$cihelp" "k2 ci provenance <run> --out <dir> [--json]"
+has "ci help: provenance" "$cihelp" "$BRAND_CLI ci provenance <run> --out <dir> [--json]"
 has "ci help: evidence writes statements" "$cihelp" "<dir>/provenance/<label>.intoto.jsonl"
 study="$("$K2" study provenance)"
 for s in "WHAT IT IS" "WORDS" "GET IT" "CHECK IT" "NO STATEMENT?" "SECRETS AND --env" "in-toto" "SLSA Provenance v1" "DSSE" \
-    "k2 compute verify <job | file.intoto.jsonl> [--file PATH] [--owner-key FP]" "K2 hashes it here" "ci_preview_off" "rotated" "no_statement" "provenance_secret_in_env" "does not prove the node is honest" "trust/nodes/<keyid>.pem"; do
+    "$BRAND_CLI compute verify <job | file.intoto.jsonl> [--file PATH] [--owner-key FP]" "$BRAND_NAME hashes it here" "ci_preview_off" "rotated" "no_statement" "provenance_secret_in_env" "does not prove the node is honest" "trust/nodes/<keyid>.pem"; do
     has "study: $s" "$study" "$s"
 done
 n="$(printf '%s\n' "$study" | wc -l | tr -d ' ')"
 if [ "$n" -le 90 ]; then ok "study provenance is bounded ($n lines)"; else bad "study provenance is $n lines (max 90)"; fi
 has "catalog lists it" "$("$K2" study)" "provenance"
-has "ci-release points to it" "$("$K2" study ci-release)" "k2 study provenance"
+has "ci-release points to it" "$("$K2" study ci-release)" "$BRAND_CLI study provenance"
 
 # ── the stub daemon ──────────────────────────────────────────────────
 REQ_LOG="$WORK/requests.log"
@@ -224,7 +224,7 @@ out="$("$K2" compute provenance job1 --out "$WORK/job1.intoto.jsonl")"
 eq "--out writes the line" "$(cat "$WORK/job1.intoto.jsonl")" "$want_line"
 has "--out names the node" "$out" "signed by node rig7, naming 1 file(s)"
 has "--out lists each file" "$out" "dist/acme  sha256 4444"
-has "--out says how to check" "$out" "k2 compute verify $WORK/job1.intoto.jsonl"
+has "--out says how to check" "$out" "$BRAND_CLI compute verify $WORK/job1.intoto.jsonl"
 json_out="$("$K2" compute provenance job1 --json)"
 eq "--json: the daemon's answer" "$(field "$json_out" builderId)" "https://k2.dev/compute/builder/v1/owner/$(printf 'e%.0s' $(seq 1 64))"
 rc "no statement" 3 compute provenance nostmt

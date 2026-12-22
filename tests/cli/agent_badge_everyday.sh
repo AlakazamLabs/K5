@@ -170,9 +170,9 @@ PORT="$(cat "$WORK/port")"
 HOMEDIR="$WORK/home"
 EMPTY="$WORK/empty"
 WS="$WORK/ws"
-mkdir -p "$HOMEDIR/.k2" "$EMPTY" "$WS/.k2" "$WORK/tmp"
-printf '%s\n' "$OWNER" >"$HOMEDIR/.k2/heartbeat.token"
-printf '%s\n' "$OWNER" >"$HOMEDIR/.k2/daemon.token"
+mkdir -p "$HOMEDIR/$BRAND_HOME" "$EMPTY" "$WS/.k2" "$WORK/tmp"
+printf '%s\n' "$OWNER" >"$HOMEDIR/$BRAND_HOME/heartbeat.token"
+printf '%s\n' "$OWNER" >"$HOMEDIR/$BRAND_HOME/daemon.token"
 printf '# notes\n' >"$WS/CLAUDE.md"
 
 OUT=""; ERR=""; RC=0

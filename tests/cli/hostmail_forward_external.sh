@@ -44,6 +44,11 @@ trap cleanup EXIT
 
 cat > "$SANDBOX/stub.py" <<'PY'
 import json, sys, urllib.parse
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 LOG = sys.argv[1]
@@ -70,7 +75,7 @@ def reply(h, status, obj):
     h.send_header("Content-Length", str(len(body)))
     h.send_header("Connection", "close")
     h.end_headers()
-    h.wfile.write(body)
+    h.wfile.write(B(body))
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -194,12 +199,12 @@ for h in "hostmail forward --help" "hostmail forward set --help" "hostmail forwa
          "hostmail forward list --help" "mail forward --help" "hostmail person link --help"; do
     # shellcheck disable=SC2086
     out="$("$K2" $h)"
-    <<<"$out" grep -q 'USAGE' || fail "k2 $h must print leaf help: $out"
+    <<<"$out" grep -q 'USAGE' || fail "$BRAND_CLI $h must print leaf help: $out"
     if <<<"$out" grep -qi 'k2-forward\|not Gmail\|cannot be Gmail'; then
-        fail "k2 $h still says k2-forward / not Gmail: $out"
+        fail "$BRAND_CLI $h still says k2-forward / not Gmail: $out"
     fi
     if <<<"$out" grep -qi 'confirm link'; then
-        fail "k2 $h still talks about a confirm link: $out"
+        fail "$BRAND_CLI $h still talks about a confirm link: $out"
     fi
 done
 "$K2" hostmail forward set --help | grep -q -- '--no-keep' || fail "forward set --help must teach --no-keep"
@@ -208,7 +213,7 @@ done
 # ── set: keep only when asked ───────────────────────────────────────────
 out="$("$K2" hostmail forward set sales@brand.test --to me@gmail.test)"
 last_body | grep -q '"keep"' && fail "set without --keep/--no-keep must not send keep: $(last_body)"
-<<<"$out" grep -q "K2 emailed me@gmail.test to say so, with a link to stop it" \
+<<<"$out" grep -q "$BRAND_NAME emailed me@gmail.test to say so, with a link to stop it" \
     || fail "set must print the daemon's line about the stop link: $out"
 <<<"$out" grep -q ': active' || fail "outside set must print active: $out"
 last_body | grep -q '"to":"me@gmail.test"' || fail "one --to must stay a string on the wire: $(last_body)"
@@ -358,16 +363,16 @@ out="$("$K2" hostmail forward set oldbox@brand.test --to me@gmail.test 2>&1)"; r
 set -e
 [ "$rc" -eq 1 ] || fail "upgrade_required must exit 1 (got $rc): $out"
 <<<"$out" grep -q 'upgrade_required' || fail "set must print the code: $out"
-<<<"$out" grep -q 'k2 hostmail upgrade' || fail "set must print the upgrade hint: $out"
+<<<"$out" grep -q "$BRAND_CLI hostmail upgrade" || fail "set must print the upgrade hint: $out"
 out="$("$K2" hostmail forward show oldbox@brand.test)"
 <<<"$out" grep -q 'state=paused  reason=upgrade_required' || fail "held show must print the reason: $out"
-<<<"$out" grep -q 'not forwarding: the mail server needs upgrading: k2 hostmail upgrade' || fail "held show must say it isn't forwarding: $out"
+<<<"$out" grep -q "not forwarding: the mail server needs upgrading: $BRAND_CLI hostmail upgrade" || fail "held show must say it isn't forwarding: $out"
 <<<"$out" grep -q 'resumes by itself after the upgrade' || fail "held show must say how it lifts: $out"
 <<<"$out" grep -q 'paused because' && fail "held show must not print the generic pause line: $out"
 "$K2" hostmail forward --help | grep -q 'upgrade_required' || fail "forward --help must name upgrade_required"
 "$K2" hostmail forward set --help | grep -q 'upgrade_required' || fail "forward set --help must name upgrade_required"
 "$K2" hostmail forward resume --help | grep -q 'upgrade_required' || fail "forward resume --help must name upgrade_required"
-"$K2" study mail | grep -q 'upgrade_required' || fail "k2 study mail must name upgrade_required"
+"$K2" study mail | grep -q 'upgrade_required' || fail "$BRAND_CLI study mail must name upgrade_required"
 
 # ── pause / resume / unset / list ───────────────────────────────────────
 "$K2" hostmail forward pause sales@brand.test | grep -q 'forward paused for sales@brand.test' || fail "pause output"
@@ -395,14 +400,14 @@ set +e
 out="$(K2_HOOK_TOKEN=agent-passport "$K2" mail forward show 2>&1)"; rc=$?
 set -e
 [ "$rc" -eq 3 ] || fail "person_only must exit 3 (got $rc): $out"
-<<<"$out" grep -q 'k2 hostmail forward' || fail "person_only must point agents at k2 hostmail forward: $out"
+<<<"$out" grep -q "$BRAND_CLI hostmail forward" || fail "person_only must point agents at $BRAND_CLI hostmail forward: $out"
 
 # ── k2 mail forward (person routes) ─────────────────────────────────────
 out="$("$K2" mail forward set --to me@gmail.test)"
 last_body | grep -q '^POST /cli/mail/self/forward ' || fail "mail forward set must POST the person route: $(last_body)"
 last_body | grep -q '"keep"' && fail "mail forward set without --keep must not send keep: $(last_body)"
 last_body | grep -q '"address"' && fail "mail forward set without --address must not send address: $(last_body)"
-<<<"$out" grep -q "K2 emailed me@gmail.test to say so" || fail "person set must print the notice line: $out"
+<<<"$out" grep -q "$BRAND_NAME emailed me@gmail.test to say so" || fail "person set must print the notice line: $out"
 "$K2" mail forward add --to b@gmail.test >/dev/null
 last_body | grep -q '^POST /cli/mail/self/forward/add ' || fail "mail forward add route: $(last_body)"
 "$K2" mail forward rm --to b@gmail.test >/dev/null

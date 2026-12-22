@@ -83,9 +83,9 @@ done
 # The owner's own terminal: the port and token come from HOME/.k2, not a
 # session's environment, so the person-only signer verbs may send.
 unset K2_PORT K2_HOOK_TOKEN
-mkdir -p "$HOME/.k2"
-cat "$WORK/port" >"$HOME/.k2/heartbeat.port"
-printf 'owner-token-for-test\n' >"$HOME/.k2/heartbeat.token"
+mkdir -p "$HOME/$BRAND_HOME"
+cat "$WORK/port" >"$HOME/$BRAND_HOME/heartbeat.port"
+printf 'owner-token-for-test\n' >"$HOME/$BRAND_HOME/heartbeat.token"
 export K2_PROJECT_PATH="$WORK/proj"
 cd "$WORK/proj"
 
@@ -109,7 +109,7 @@ sent_nothing() {
 # check <args...>: the ci usage on stdout, nothing on stderr, exit 0,
 # nothing sent.
 check() {
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     : >"$REQ_LOG"
     run "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
@@ -127,10 +127,10 @@ echo "== the reference: k2 ci --help =="
 : >"$REQ_LOG"
 run ci --help
 REF="$OUT"
-[ "$RC" -eq 0 ] && ok "k2 ci --help: exit 0" || bad "k2 ci --help: exit $RC (want 0)"
-[ "$REF" = "$(cli_page "$TEXT/ci.txt")" ] && ok "k2 ci --help: the ci usage" \
-    || { bad "k2 ci --help: not the ci usage"; printf '%s\n' "$REF" | sed 's/^/      | /' >&2; }
-sent_nothing "k2 ci --help"
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI ci --help: exit 0" || bad "$BRAND_CLI ci --help: exit $RC (want 0)"
+[ "$REF" = "$(cli_page "$TEXT/ci.txt")" ] && ok "$BRAND_CLI ci --help: the ci usage" \
+    || { bad "$BRAND_CLI ci --help: not the ci usage"; printf '%s\n' "$REF" | sed 's/^/      | /' >&2; }
+sent_nothing "$BRAND_CLI ci --help"
 
 echo "== help anywhere on k2 ci signer =="
 check ci signer remove FP1 -h
@@ -153,9 +153,9 @@ for form in "remove FP1 -- -h" "remove FP1 -- --help" "finish p1 --done $F -- -h
     : >"$REQ_LOG"
     # shellcheck disable=SC2086
     run ci signer $form
-    label="k2 ci signer $form"
+    label="$BRAND_CLI ci signer $form"
     [ "$RC" -eq 2 ] && ok "$label: exit 2" || bad "$label: exit $RC (want 2)"
-    [ "$ERR" = "usage: ci signer takes no '--' (k2 help ci)" ] && ok "$label: says why" \
+    [ "$ERR" = "usage: ci signer takes no '--' ($BRAND_CLI help ci)" ] && ok "$label: says why" \
         || { bad "$label: stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
     [ -z "$OUT" ] && ok "$label: nothing on stdout" \
         || { bad "$label: stdout"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; }
@@ -168,7 +168,7 @@ run ci signer remove FP1
 if grep -q '^POST /cli/ci/signer/remove .*FP1' "$REQ_LOG"; then
     ok "k2 ci signer remove FP1 still sends the remove"
 else
-    bad "k2 ci signer remove FP1 sent no remove (rc $RC)"
+    bad "$BRAND_CLI ci signer remove FP1 sent no remove (rc $RC)"
     sed 's/^/      | /' "$REQ_LOG" >&2; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2
 fi
 : >"$REQ_LOG"
@@ -176,7 +176,7 @@ run ci signer list
 if grep -q '^GET /cli/ci/signers' "$REQ_LOG"; then
     ok "k2 ci signer list still asks the daemon"
 else
-    bad "k2 ci signer list sent no request (rc $RC)"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2
+    bad "$BRAND_CLI ci signer list sent no request (rc $RC)"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2
 fi
 
 echo ""

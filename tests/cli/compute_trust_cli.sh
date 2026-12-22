@@ -42,14 +42,14 @@ trap cleanup EXIT
 
 echo "== no daemon: help =="
 help="$("$K2" compute --help)"
-has "help: roster set" "$help" "k2 compute roster set <node> [--host H]"
+has "help: roster set" "$help" "$BRAND_CLI compute roster set <node> [--host H]"
 has "help: attest" "$help" "--attest \"what you checked\""
-has "help: seats request" "$help" "k2 compute seats request <owner-host>"
-has "help: seats offer" "$help" "k2 compute seats offer <request> --nodes a,b,c"
+has "help: seats request" "$help" "$BRAND_CLI compute seats request <owner-host>"
+has "help: seats offer" "$help" "$BRAND_CLI compute seats offer <request> --nodes a,b,c"
 has "help: a person decides" "$help" "a person (owner or Admin, from a"
-has "help: consent" "$help" "k2 compute owners consent <owner> on|off"
+has "help: consent" "$help" "$BRAND_CLI compute owners consent <owner> on|off"
 cihelp="$("$K2" ci --help)"
-has "ci help: signer add" "$cihelp" "k2 ci signer add --code-stdin --hello pair.json"
+has "ci help: signer add" "$cihelp" "$BRAND_CLI ci signer add --code-stdin --hello pair.json"
 has "ci help: SAS here only" "$cihelp" "SAS here only"
 
 # ── the stub daemon ──────────────────────────────────────────────────

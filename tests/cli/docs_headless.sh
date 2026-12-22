@@ -24,6 +24,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+. "$SCRIPT_DIR/_cli_under_test.sh" # the brand
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 command -v curl >/dev/null || { echo "FAIL: curl is required" >&2; exit 1; }
 
@@ -34,7 +35,7 @@ for v in $(env | grep -E '^(K2|K2SO)_' | cut -d= -f1); do unset "$v"; done
 WORK="$(mktemp -d /tmp/k2docs.XXXXXX)"
 WORK="$(cd "$WORK" && pwd -P)"
 SB="$WORK/h"
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 DAEMON_PID=""
 DLOG="$SB/daemon1.log"
 stop_daemon() {
@@ -113,15 +114,15 @@ start_daemon() { # $1 = log name; rest = extra env
     DLOG="$log"
     local phase=""
     for _ in $(seq 1 400); do
-        if [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ]; then
-            DPORT="$(cat "$SB/.k2/daemon.port")"
+        if [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ]; then
+            DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
             phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
             [ "$phase" = "ready" ] && break
         fi
         sleep 0.1
     done
     [ "$phase" = "ready" ] || fail "daemon never reached ready"
-    DTOKEN="$(cat "$SB/.k2/daemon.token")"
+    DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
     BASE="http://127.0.0.1:$DPORT"
     # Every multiplayer core off (a fresh home): the docs runtime never starts.
     [ "${NO_DOCS_WAIT:-0}" = 1 ] || wait_docs
@@ -167,7 +168,7 @@ export K2_DOCS_BLOB_MAX_MIB=$T0_CAP
 NO_DOCS_WAIT=1 start_daemon daemon1.log
 ok "sandbox daemon ready ($DAEMON_BIN)"
 sleep 1
-[ ! -e "$SB/.k2/docs.redb" ] || fail "every core is off, yet ~/.k2/docs.redb was created"
+[ ! -e "$SB/$BRAND_HOME/docs.redb" ] || fail "every core is off, yet ~/$BRAND_HOME/docs.redb was created"
 ok "every core off at boot: no docs store opened (MC-6)"
 owner GET /cli/docs/status
 jok "$BODY" 'j["pool"]["running"] is False and "every multiplayer core is off" in j["pool"]["error"]' "pool: not running, and says why"
@@ -249,7 +250,7 @@ for rp in "GET /cli/docs/read" "GET /cli/docs/who" "GET /cli/docs/log" "GET /cli
     jcheck "$BODY" 'j["error"]["core"] == "markdown" and j["error"]["path"] == "notes/plan.md" and j["error"]["exit"] == 3' || fail "$rp: core_off fields: $BODY"
 done
 ok "every docs verb on a .md file refuses with core_off (exit 3) while markdown is off"
-jok "$BODY" '"the Markdown core is off on this server" in j["error"]["hint"] and "k2 doc cores on markdown" in j["error"]["hint"]' "the refusal says which core and how to turn it on"
+jok "$BODY" '"the Markdown core is off on this server" in j["error"]["hint"] and "'"$BRAND_CLI"' doc cores on markdown" in j["error"]["hint"]' "the refusal says which core and how to turn it on"
 owner GET /cli/docs/read "" "workspace=$A&path=notes/a.txt"; want 403 "txt off"; code_is core_off "txt off"
 jok "$BODY" 'j["error"]["core"] == "text"' "a .txt file needs the text core"
 owner GET /cli/docs/status "" "workspace=$A&path=notes/off.png"; want 403 "png off"; code_is core_off "png off"
@@ -257,7 +258,7 @@ jok "$BODY" 'j["error"]["core"] == "any-file"' "a .png needs the any-file core"
 agent GET /cli/docs/read "" "path=home.md"; want 403 "agent read off"; code_is core_off "agent read off"
 ok "an agent's k2 doc is refused the same way"
 [ "$(python3 -c 'import os,sys; s=os.stat(sys.argv[1]); print(open(sys.argv[1],"rb").read().hex(), s.st_mtime_ns)' "$A/notes/plan.md")" = "$before_md" ] || fail "a refused call touched notes/plan.md"
-[ ! -e "$SB/.k2/docs.redb" ] || fail "a refused call opened the docs store"
+[ ! -e "$SB/$BRAND_HOME/docs.redb" ] || fail "a refused call opened the docs store"
 ok "nothing was opened or changed: the file's bytes and mtime are the same, no store"
 agent POST /cli/settings/update '{"multiplayerCores":{"markdown":true}}'
 [ "$CODE" != 200 ] || fail "an agent's passport wrote multiplayerCores on its cell socket: $BODY"
@@ -272,7 +273,7 @@ echo "== multiplayer cores on (the setup turns them on, MC-11) =="
 cores_set '{"markdown": true, "text": true, "any-file": true}'
 jok "$BODY" 'j["multiplayerCores"] == {"markdown": True, "text": True, "any-file": True} and sorted(c["core"] for c in j["multiplayerCoresReport"]["changed"]) == ["any-file", "markdown", "text"] and j["multiplayerCoresReport"]["closed"] == 0' "the owner turns the three cores on (report: three changes)"
 wait_docs
-[ -f "$SB/.k2/docs.redb" ] || fail "no ~/.k2/docs.redb in the sandbox home"
+[ -f "$SB/$BRAND_HOME/docs.redb" ] || fail "no ~/$BRAND_HOME/docs.redb in the sandbox home"
 ok "turning a core on starts the docs runtime: the store at ~/.k2/docs.redb"
 jok "$BODY" 'j["pool"]["budgetBytes"] == 256 * 1024 * 1024 and j["pool"]["diskSync"] is True' "pool: 256 MiB budget, disk sync on"
 for _ in $(seq 1 50); do
@@ -347,7 +348,7 @@ jok "$BODY" 'j["text"] == "# B home\n" and j["rights"]["history"]' "agent: own w
 agent POST /cli/docs/edit "$(python3 -c 'import json; print(json.dumps({"path":"home.md","edits":[{"after":1,"text":"agent line"}]}))')"
 want 200 "agent edits its own doc"
 agent GET /cli/docs/who "" "path=home.md"
-jok "$BODY" 'j["roster"][0]["kind"] == "agent" and j["roster"][0]["pid"].startswith("agent:")' "agent: present as an agent, stamped by K2"
+jok "$BODY" 'j["roster"][0]["kind"] == "agent" and j["roster"][0]["pid"].startswith("agent:")' "agent: present as an agent, stamped by $BRAND_NAME"
 
 echo "== agent: another workspace (MI25) =="
 agent GET /cli/docs/read "" "workspace=$A&path=notes/plan.md"
@@ -408,16 +409,16 @@ agent GET /cli/docs/read "" "workspace=$A&path=notes/plan.md"
 want 403 "after unshare"; code_is doc_not_shared "after unshare"; ok "unshared: refused again"
 
 echo "== audit (metadata only) =="
-audit="$SB/.k2/auth-audit.jsonl"
-[ -f "$audit" ] || audit="$(ls "$SB"/.k2/*audit*.jsonl 2>/dev/null | head -1)"
-[ -n "$audit" ] && [ -f "$audit" ] || fail "no access audit file under $SB/.k2"
+audit="$SB/$BRAND_HOME/auth-audit.jsonl"
+[ -f "$audit" ] || audit="$(ls "$SB/$BRAND_HOME"/*audit*.jsonl 2>/dev/null | head -1)"
+[ -n "$audit" ] && [ -f "$audit" ] || fail "no access audit file under $SB/$BRAND_HOME"
 grep -q '"doc-share"' "$audit" || fail "no doc-share line in $audit"
 grep -q '"doc-approval"' "$audit" || fail "no doc-approval line in $audit"
 if grep -q 'for the owner\|agent line\|# Plan' "$audit"; then fail "doc content leaked into the audit: $audit"; fi
 ok "share, unshare and approval are audited, with no doc content"
 
 echo "== k2 doc (the CLI, K3) =="
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_BASH_SOURCE"
+BRAND_SHELL="$(cli_brand_shell)"; K2_CLI="$BRAND_SHELL"
 # cli <owner|agent> <cwd> <args…> → OUT, ERR, RC. Never a TTY on stdin
 # (stdin: $CLI_IN when set).
 CLI_IN=""
@@ -443,8 +444,8 @@ $1"; }
 set +e
 help_out="$(env HOME="$SB" "$K2_CLI" doc --help 2>&1)"; help_rc=$?
 set -e
-[ "$help_rc" = 0 ] || fail "k2 doc --help exit $help_rc: $help_out"
-has "$help_out" "k2 doc <verb> [flags] <file>" "help"
+[ "$help_rc" = 0 ] || fail "$BRAND_CLI doc --help exit $help_rc: $help_out"
+has "$help_out" "$BRAND_CLI doc <verb> [flags] <file>" "help"
 ok "k2 doc --help needs no daemon"
 eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$K2_CLI")"
 [ "$(_cli_tool_id_for_verb doc)" = "docs" ] || fail "doc -> tool id docs"
@@ -463,13 +464,13 @@ cli owner "$A/notes" doc grep -n ONE plan.md
 want_rc 0 "owner grep (relative to cwd)"
 has "$OUT" ":ONE" "owner grep"
 lacks_fence="$ERR"
-[[ "$lacks_fence" != *"BEGIN"* ]] || fail "no fence outside a K2 terminal by default: $ERR"
+[[ "$lacks_fence" != *"BEGIN"* ]] || fail "no fence outside a $BRAND_NAME terminal by default: $ERR"
 ok "owner: a path relative to where you stand; no fence outside K2"
 
 cli agent "$B" doc grep -n home home.md
 want_rc 0 "agent grep"
 has "$OUT" "home" "agent grep"
-has "$ERR" "k2 doc" "agent fence"
+has "$ERR" "$BRAND_CLI doc" "agent fence"
 has "$ERR" "BEGIN home.md" "agent fence"
 ok "agent: read output is fenced on stderr inside a K2 terminal"
 cli agent "$B" doc grep -q nothing-like-this home.md
@@ -590,12 +591,12 @@ printf '%s' "$BOARD_BYTES" > "$B/.env.k5board"
 owner GET /cli/docs/read "" "workspace=$B&path=.env.k5board"; want 422 ".env.k5board read"; code_is secret ".env.k5board read"
 [ "$(cat "$B/.env.k5board")" = "$BOARD_BYTES" ] || fail ".env.k5board: the bytes changed"
 cli agent "$B" doc cat plan.k5board
-want_rc 4 "k2 doc cat of a board"
-has "$ERR" "board_file" "k2 doc cat of a board"
+want_rc 4 "$BRAND_CLI doc cat of a board"
+has "$ERR" "board_file" "$BRAND_CLI doc cat of a board"
 printf 'x' > "$B/raw.bin"
 cli agent "$B" doc mv raw.bin raw.k5board
-want_rc 4 "k2 doc mv onto a board name"
-has "$ERR" "board_file" "k2 doc mv onto a board name"
+want_rc 4 "$BRAND_CLI doc mv onto a board name"
+has "$ERR" "board_file" "$BRAND_CLI doc mv onto a board name"
 [ -f "$B/raw.bin" ] && [ ! -e "$B/raw.k5board" ] || fail "mv onto a board name moved the file"
 ok "a .k5board is refused board_file by every k2 doc door (exit 4), in any spelling, and its bytes don't change"
 cli owner "$WORK" doc status
@@ -644,9 +645,9 @@ owner GET /cli/docs/status "" "workspace=$B&path=img/logo.png"
 want 200 "tier-0 status"
 jok "$BODY" 'j["tier"] == 0 and j["lease"] is None and j["current"]["reason"] == "import" and j["current"]["size"] == 4105 and j["owner"] is True and j["conflictCopies"] == [] and j["disk"]["state"] == "clean"' "owner: a PNG is a tier-0 doc (imported, no lease, disk clean)"
 V0="$(jq_ "$BODY" 'j["version"]')"
-[ -d "$SB/.k2/docs-blobs" ] || fail "no ~/.k2/docs-blobs in the sandbox home"
-mode="$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$SB/.k2/docs-blobs")"
-[ "$mode" = "0o700" ] || fail "~/.k2/docs-blobs is $mode, want 0o700"
+[ -d "$SB/$BRAND_HOME/docs-blobs" ] || fail "no ~/$BRAND_HOME/docs-blobs in the sandbox home"
+mode="$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$SB/$BRAND_HOME/docs-blobs")"
+[ "$mode" = "0o700" ] || fail "~/$BRAND_HOME/docs-blobs is $mode, want 0o700"
 ok "blobs live in ~/.k2/docs-blobs (owner-only)"
 owner GET /cli/docs/read "" "workspace=$B&path=img/logo.png"
 want 200 "tier-0 read"
@@ -684,7 +685,7 @@ owner POST /cli/docs/write "$(wbody "$B" img/logo.png "$V0" "$WORK/other.bin")"
 want 409 "write under the agent's lease"; code_is leased "write under a lease"
 jok "$BODY" 'j["error"]["exit"] == 5 and j["error"]["holder"].startswith("agent:") and j["error"]["retryAfterMs"] > 0' "someone else's lease: 409 leased, exit 5, with holder and expiry"
 cli owner "$WORK" doc write --base "$V0" --file "$WORK/other.bin" -w "$B" img/logo.png
-want_rc 5 "k2 doc write under someone else's lease"; has "$ERR" "leased by" "exit 5 names the holder"
+want_rc 5 "$BRAND_CLI doc write under someone else's lease"; has "$ERR" "leased by" "exit 5 names the holder"
 cmp -s "$B/img/logo.png" "$WORK/logo.v0" || fail "a refused write changed the file"
 ok "owner: a write under the agent's lease exits 5; nothing is written"
 cli agent "$B" doc write --base "$V0" --file "$WORK/logo.big" img/logo.png
@@ -781,7 +782,7 @@ cli agent "$B" doc status big.bin; want_rc 4 "over the cap (CLI)"
 printf '#!/bin/sh\n' >"$B/.git/hooks/pre-commit"
 owner GET /cli/docs/status "" "workspace=$B&path=.git/hooks/pre-commit"; want 422 "git hook"; code_is protected "git hook"
 printf '{}\n' >"$B/.k2/agent-thing.json"
-owner GET /cli/docs/status "" "workspace=$B&path=.k2/agent-thing.json"; want 422 "k2 config"; code_is protected "k2 config"
+owner GET /cli/docs/status "" "workspace=$B&path=.k2/agent-thing.json"; want 422 "$BRAND_CLI config"; code_is protected "$BRAND_CLI config"
 printf 'x\n' >"$B/deploy.pem"
 owner GET /cli/docs/status "" "workspace=$B&path=deploy.pem"; want 422 "pem"; code_is secret "pem"
 mk "$B/.k2/wiki/assets/map.png" 6 64
@@ -1083,17 +1084,17 @@ want 200 "edit just before stop"
 stop_daemon
 file_is "$A/.k2/wiki/Home.md" '"# Wiki\n\nedited outside\nlast words\n"' "release flushes"
 ok "a normal stop writes back what was unwritten"
-printf '# Wiki\n\nedited outside\nlast words\nwhile K2 was down\n' >"$A/.k2/wiki/Home.md"
-printf 'edited while K2 was down\n' >"$B/scan.jpg"
+printf '# Wiki\n\nedited outside\nlast words\nwhile '"$BRAND_NAME"' was down\n' >"$A/.k2/wiki/Home.md"
+printf 'edited while '"$BRAND_NAME"' was down\n' >"$B/scan.jpg"
 start_daemon daemon2.log
-doc_is "$A" .k2/wiki/Home.md '"# Wiki\n\nedited outside\nlast words\nwhile K2 was down\n"' "reconcile"
+doc_is "$A" .k2/wiki/Home.md '"# Wiki\n\nedited outside\nlast words\nwhile '"$BRAND_NAME"' was down\n"' "reconcile"
 ok "the store reopens and reconciles edits made while K2 was down"
 owner POST /cli/docs/lease '{"path":"scan.jpg","action":"renew"}' "workspace=$B"
 want 409 "renew after a restart"; code_is no_lease "renew after a restart"
 jok "$BODY" 'j["error"]["exit"] == 2' "leases live in memory: after a restart, renew exits 2 (K-T0-7)"
-t0_wait "$B" scan.jpg 'j["current"]["reason"] == "external" and j["current"]["size"] == len("edited while K2 was down\n")' "tier-0 reconcile"
+t0_wait "$B" scan.jpg 'j["current"]["reason"] == "external" and j["current"]["size"] == len("edited while '"$BRAND_NAME"' was down\n")' "tier-0 reconcile"
 owner GET /cli/docs/versions "" "workspace=$B&path=scan.jpg"; want 200 "versions after the restart"
-jok "$BODY" '[v["reason"] for v in j["versions"]] == ["import", "external"]' "a tier-0 doc keeps its versions and takes edits made while K2 was down"
+jok "$BODY" '[v["reason"] for v in j["versions"]] == ["import", "external"]' "a tier-0 doc keeps its versions and takes edits made while $BRAND_NAME was down"
 for _ in $(seq 1 120); do grep -q "\"doc-space-key-purged\"" "$audit" && break; sleep 0.25; done
 grep "\"doc-space-key-purged\"" "$audit" | grep -q "space=$CID key_destroyed=true" || fail "no doc-space-key-purged line for $CID in $audit"
 ok "the removed workspace's docs and blob key are gone (audited)"

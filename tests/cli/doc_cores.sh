@@ -23,7 +23,7 @@ for v in $(env | grep -E '^(K2|K2SO)_' | cut -d= -f1); do unset "$v"; done
 WORK="$(mktemp -d /tmp/k2cores.XXXXXX)"
 WORK="$(cd "$WORK" && pwd -P)"
 SB="$WORK/h"
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 DAEMON_PID=""
 DLOG="$SB/daemon.log"
 cleanup() {
@@ -98,15 +98,15 @@ TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
 DAEMON_PID=$!
 phase=""
 for _ in $(seq 1 400); do
-    if [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ]; then
-        DPORT="$(cat "$SB/.k2/daemon.port")"
+    if [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ]; then
+        DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
         phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
         [ "$phase" = "ready" ] && break
     fi
     sleep 0.1
 done
 [ "$phase" = "ready" ] || fail "daemon never reached ready"
-DTOKEN="$(cat "$SB/.k2/daemon.token")"
+DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
 BASE="http://127.0.0.1:$DPORT"
 ok "sandbox daemon ready ($DAEMON_BIN)"
 
@@ -114,9 +114,9 @@ echo "== help =="
 set +e
 help_out="$(env HOME="$SB" "$K2_CLI" doc cores --help 2>&1)"; help_rc=$?
 set -e
-[ "$help_rc" = 0 ] || fail "k2 doc cores --help exit $help_rc: $help_out"
-has "$help_out" "k2 doc cores on <core>" "cores help"
-has "$(env HOME="$SB" "$K2_CLI" doc --help 2>&1)" "Live docs are switched per kind of file on each server: k2 doc cores." "k2 doc --help names k2 doc cores"
+[ "$help_rc" = 0 ] || fail "$BRAND_CLI doc cores --help exit $help_rc: $help_out"
+has "$help_out" "$BRAND_CLI doc cores on <core>" "cores help"
+has "$(env HOME="$SB" "$K2_CLI" doc --help 2>&1)" "Live docs are switched per kind of file on each server: $BRAND_CLI doc cores." "$BRAND_CLI doc --help names $BRAND_CLI doc cores"
 ok "help: k2 doc cores --help, and the line in k2 doc --help"
 
 echo "== list =="
@@ -132,7 +132,7 @@ has "$OUT" "  timeline   off   Timeline core (Beta): .otio, .fcpxml and .prproj 
 has "$OUT" "  fab        off   PCB fabrication core (Beta): photoplot and drill files: read-only feature and hole verbs for agents" "fab row"
 has "$OUT" "  blend      off   3D scene core (Beta): .blend scenes (read only): object reads for agents, scene previews" "blend row"
 has "$OUT" "  cad        off   CAD drawing core (Beta): .dxf and .dwg drawings: drawing reads, .dxf edit verbs (a .dwg is read only)" "cad row"
-has "$OUT" "While a core is off, k2 doc refuses its files (core_off, exit 3) and people open them the usual way." "list footer"
+has "$OUT" "While a core is off, $BRAND_CLI doc refuses its files (core_off, exit 3) and people open them the usual way." "list footer"
 ok "k2 doc cores lists nine cores, all off"
 cli -- doc cores --json
 want_rc 0 "list --json"
@@ -173,18 +173,18 @@ AGENT_ENV=(K2_HOOK_TOKEN="$PASSPORT" K2_HOOK_SOCK="$SOCK" K2_PROJECT_PATH="$AG")
 cli "${AGENT_ENV[@]}" -- doc cores --json
 want_rc 0 "agent list"
 jok "$OUT" 'j["canChange"] is False and [c["id"] for c in j["cores"]] == ["markdown", "text", "any-file", "board", "slides", "timeline", "fab", "blend", "cad"] and not any(c["on"] for c in j["cores"])' "an agent lists the cores (canChange false)"
-settings_before="$(cat "$SB/.k2/settings.json" 2>/dev/null || echo none)"
-audit_before="$(cat "$SB"/.k2/*audit*.jsonl 2>/dev/null | grep -c '"doc-core-switch"' || true)"
+settings_before="$(cat "$SB/$BRAND_HOME/settings.json" 2>/dev/null || echo none)"
+audit_before="$(cat "$SB/$BRAND_HOME"/*audit*.jsonl 2>/dev/null | grep -c '"doc-core-switch"' || true)"
 cli "${AGENT_ENV[@]}" -- doc cores on markdown
 want_rc 3 "agent on"
-has "$ERR" "Error [person_only]: k2 doc cores on|off is for people" "person_only"
+has "$ERR" "Error [person_only]: $BRAND_CLI doc cores on|off is for people" "person_only"
 cli "${AGENT_ENV[@]}" -- doc cores off text --json
 want_rc 3 "agent off --json"
 has "$ERR" '"code": "person_only"' "person_only JSON line"
-[ "$(cat "$SB/.k2/settings.json" 2>/dev/null || echo none)" = "$settings_before" ] || fail "an agent's on|off changed settings.json"
-[ "$(cat "$SB"/.k2/*audit*.jsonl 2>/dev/null | grep -c '"doc-core-switch"' || true)" = "$audit_before" ] || fail "an agent's on|off flipped a core (audit)"
+[ "$(cat "$SB/$BRAND_HOME/settings.json" 2>/dev/null || echo none)" = "$settings_before" ] || fail "an agent's on|off changed settings.json"
+[ "$(cat "$SB/$BRAND_HOME"/*audit*.jsonl 2>/dev/null | grep -c '"doc-core-switch"' || true)" = "$audit_before" ] || fail "an agent's on|off flipped a core (audit)"
 jok "$(cores_json)" 'not any(c["on"] for c in j["cores"])' "an agent's on|off is refused before any call: settings, audit and the cores unchanged"
-[ ! -e "$SB/.k2/docs.redb" ] || fail "the docs store was opened"
+[ ! -e "$SB/$BRAND_HOME/docs.redb" ] || fail "the docs store was opened"
 
 echo "== on =="
 cli -- doc cores on markdown
@@ -244,7 +244,7 @@ grep -q "live line" "$WS/notes.md" || fail "notes.md lacks the live edit after o
 ok "off: the report line, and the edit is on disk"
 cli -- doc cat "$WS/notes.md"
 want_rc 3 "cat after off"
-has "$ERR" "notes.md: the Markdown core is off on this server. The owner or an Admin turns it on in Settings → Cores → Multiplayer (k2 doc cores on markdown, people only). Until then, edit the file with ordinary tools." "core_off refusal"
+has "$ERR" "notes.md: the Markdown core is off on this server. The owner or an Admin turns it on in Settings → Cores → Multiplayer ($BRAND_CLI doc cores on markdown, people only). Until then, edit the file with ordinary tools." "core_off refusal"
 ok "k2 doc cat on a file whose core is off exits 3 with core_off"
 cli -- doc cores off markdown
 want_rc 0 "off again"
@@ -257,7 +257,7 @@ edit ro/x.txt 2 "while read-only"
 cli -- doc cores off text
 want_rc 1 "off text with a failed write-back"
 has "$OUT" "The text and code core is off. 1 file couldn't be written: ro/x.txt (" "failed line"
-has "$OUT" "its changes are kept in K2's history and are written when the core is turned on again." "failed line tail"
+has "$OUT" "its changes are kept in $BRAND_NAME's history and are written when the core is turned on again." "failed line tail"
 chmod 755 "$WS/ro"
 ok "a failed write-back: the flip completes, the line names it, exit 1"
 cli -- doc cores --json

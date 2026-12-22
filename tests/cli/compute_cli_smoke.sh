@@ -75,12 +75,12 @@ TMPDIR="$DHOME/tmp" XDG_RUNTIME_DIR="$DHOME/run" K2_RUNTIME_DIR= \
     "$DAEMON" > "$SANDBOX/daemon.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 150); do
-    [ -s "$DHOME/.k2/heartbeat.port" ] && [ -s "$DHOME/.k2/heartbeat.token" ] && break
+    [ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] && [ -s "$DHOME/$BRAND_HOME/heartbeat.token" ] && break
     sleep 0.2
 done
-[ -s "$DHOME/.k2/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
-PORT="$(cat "$DHOME/.k2/heartbeat.port")"
-OWNER_TOKEN="$(cat "$DHOME/.k2/heartbeat.token")"
+[ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
+PORT="$(cat "$DHOME/$BRAND_HOME/heartbeat.port")"
+OWNER_TOKEN="$(cat "$DHOME/$BRAND_HOME/heartbeat.token")"
 for _ in $(seq 1 100); do
     curl -sf "http://127.0.0.1:$PORT/boot-status" | grep -q '"ready"' && break
     sleep 0.2
@@ -158,7 +158,7 @@ set +e
 k2 compute run --no-source -- true >/dev/null 2>"$SANDBOX/err"; rc=$?
 set -e
 expect_eq "run with no node named exits with the job's code" "$rc" "0"
-expect_has "it prints where K2 placed it and why" "$(cat "$SANDBOX/err")" "[k2 compute] placed on mini (auto): starts now · idle · "
+expect_has "it prints where $BRAND_NAME placed it and why" "$(cat "$SANDBOX/err")" "[$BRAND_CLI compute] placed on mini (auto): starts now · idle · "
 expect_has "and how many nodes fit" "$(cat "$SANDBOX/err")" " · 1 node fits"
 set +e
 k2 compute run mini --no-source -- true >/dev/null 2>"$SANDBOX/err"; rc=$?
@@ -173,7 +173,7 @@ for _ in $(seq 1 100); do
 done
 expect_has "get shows the placement" "$(k2 compute get "$JP")" "placed on mini (auto, v2): starts now"
 plan_err="$(k2 compute run --plan --no-source -- true 2>&1 >/dev/null)"
-expect_has "--plan says where it would go" "$plan_err" "[k2 compute] would place on mini (auto): starts now"
+expect_has "--plan says where it would go" "$plan_err" "[$BRAND_CLI compute] would place on mini (auto): starts now"
 expect_has "placement status (v2 by default)" "$(k2 compute placement status)" "Compute placement: v2 on this server"
 expect_has "placement v1" "$(k2 compute placement v1)" "Compute placement: v1 on this server"
 expect_has "placement back to v2" "$(k2 compute placement v2)" "Compute placement: v2"
@@ -181,14 +181,14 @@ set +e
 k2 compute placement v3 >/dev/null 2>&1; rc=$?
 set -e
 expect_eq "placement v3 is a usage error" "$rc" "2"
-expect_has "--help: no node, K2 picks" "$(k2 compute --help)" "No node: K2 picks one of the nodes granted to you"
+expect_has "--help: no node, $BRAND_NAME picks" "$(k2 compute --help)" "No node: $BRAND_NAME picks one of the nodes granted to you"
 expect_has "study compute: WHERE IT RUNS" "$(k2 study compute)" "WHERE IT RUNS (0.46.6)"
 
 echo "== easy mode: presets, prefixes, --now, --tag, --exclusive, prewarm (0.46.7) =="
 mkdir -p "$WS/.k2"
 printf '[defaults]\nmem = "1G"\n\n[presets.small]\nmem = "512M"\nenv = { CARGO_BUILD_JOBS = "1" }\n' > "$WS/.k2/compute.toml"
 plan_err="$(k2 compute run --plan --no-source --preset small -- true 2>&1 >/dev/null)"
-expect_has "--plan prints what the preset set" "$plan_err" "[k2 compute] from .k2/compute.toml, preset small: mem 0.5G (preset); env CARGO_BUILD_JOBS (preset)"
+expect_has "--plan prints what the preset set" "$plan_err" "[$BRAND_CLI compute] from .k2/compute.toml, preset small: mem 0.5G (preset); env CARGO_BUILD_JOBS (preset)"
 expect_has "--plan prints the limits" "$plan_err" "ends after 30m with no output (--stall-timeout)"
 set +e
 k2 compute run --plan --no-source --preset nosuch -- true >/dev/null 2>"$SANDBOX/err"; rc=$?
@@ -213,7 +213,7 @@ k2 compute run --no-source --exclusive -- true >/dev/null 2>"$SANDBOX/err"; rc=$
 set -e
 expect_eq "--exclusive without --why exits 2" "$rc" "2"
 pw_err="$(k2 compute prewarm --needs cmake@3 --plan 2>&1 >/dev/null)"
-expect_has "prewarm --plan names what it would install" "$pw_err" "[k2 compute] mini: would install cmake@3"
+expect_has "prewarm --plan names what it would install" "$pw_err" "[$BRAND_CLI compute] mini: would install cmake@3"
 out="$(k2 compute nodes)"
 expect_has "nodes shows unreserved CPU" "$out" "unreserved"
 expect_has "nodes shows this workspace's grant in human units" "$out" "grant 2h/job 2 parallel 10 queued"
@@ -222,13 +222,13 @@ set +e
 k2 compute run mini --timeout 3h -- true >/dev/null 2>"$SANDBOX/err"; rc=$?
 set -e
 expect_eq "a --timeout over the grant is a bad request" "$rc" "2"
-expect_has "timeout_over_grant names the grant and the owner command" "$(cat "$SANDBOX/err")" "(grant: 2h/job, 2 parallel, 10 queued, 60 GB disk). Ask your owner: k2 compute grant mini --workspace"
+expect_has "timeout_over_grant names the grant and the owner command" "$(cat "$SANDBOX/err")" "(grant: 2h/job, 2 parallel, 10 queued, 60 GB disk). Ask your owner: $BRAND_CLI compute grant mini --workspace"
 help="$(k2 compute --help)"
-for want in "k2 compute wait <job>..." "[--workspace WS]" "cancel <job> [--force]" "≤ the grant's max" "--wait [--failures] [--max-wait 9m]" "K2_COMPUTE_JOB" "K2_QUIET_HOST=yes|no" "[--cache-required]" "Without --needs a job has"; do
+for want in "$BRAND_CLI compute wait <job>..." "[--workspace WS]" "cancel <job> [--force]" "≤ the grant's max" "--wait [--failures] [--max-wait 9m]" "K2_COMPUTE_JOB" "K2_QUIET_HOST=yes|no" "[--cache-required]" "Without --needs a job has"; do
     expect_has "--help lists $want" "$help" "$want"
 done
 study="$(k2 study compute)"
-for want in "K2_COMPUTE_JOB=<job id>" "CANCEL" "WORKTREES" "k2 compute wait <id>" "sh -ec" "rust@1.95.0+target:wasm32-unknown-unknown" "rust_target_unsupported" "WHAT A JOB HAS WITHOUT --needs" "--cache-required" "K2_QUIET_HOST=yes|no" "K2_QUIET_HOST_WHY" "quietWhy"; do
+for want in "K2_COMPUTE_JOB=<job id>" "CANCEL" "WORKTREES" "$BRAND_CLI compute wait <id>" "sh -ec" "rust@1.95.0+target:wasm32-unknown-unknown" "rust_target_unsupported" "WHAT A JOB HAS WITHOUT --needs" "--cache-required" "K2_QUIET_HOST=yes|no" "K2_QUIET_HOST_WHY" "quietWhy"; do
     expect_has "study compute covers $want" "$study" "$want"
 done
 set +e
@@ -237,11 +237,11 @@ set -e
 expect_eq "attached run exits with the job's code" "$rc" "7"
 expect_eq "stdout is the job's stdout" "$stdout" "hello from the workspace"
 expect_has "stderr carries the job's stderr" "$(cat "$SANDBOX/err")" "to-stderr"
-expect_has "stderr has the exit line" "$(cat "$SANDBOX/err")" "[k2 compute] exit 7"
+expect_has "stderr has the exit line" "$(cat "$SANDBOX/err")" "[$BRAND_CLI compute] exit 7"
 # The exit line names THIS job (not a shifted timestamp) and how long it took.
-SHORT="$(sed -n 's/^\[k2 compute\] job \([0-9a-f]\{8\}\) on mini.*/\1/p' "$SANDBOX/err" | head -1)"
+SHORT="$(sed -n 's/^\['"$BRAND_CLI"' compute\] job \([0-9a-f]\{8\}\) on mini.*/\1/p' "$SANDBOX/err" | head -1)"
 expect_has "exit line says how long it took" "$(cat "$SANDBOX/err")" "after 0m"
-expect_has "exit line points at this job's logs" "$(cat "$SANDBOX/err")" "k2 compute logs $SHORT --failures"
+expect_has "exit line points at this job's logs" "$(cat "$SANDBOX/err")" "$BRAND_CLI compute logs $SHORT --failures"
 [ -n "$SHORT" ] && ok "job line parsed" || bad "job line parsed"
 set +e
 k2 compute run nosuch -- true >/dev/null 2>"$SANDBOX/err"; rc=$?
@@ -405,7 +405,7 @@ k2 compute run mini --avoid mini --detach -- true >/dev/null 2>"$SANDBOX/err"; r
 set -e
 expect_eq "run --avoid with a named node exits 2" "$rc" "2"
 expect_has "avoid_with_pinned_node" "$(cat "$SANDBOX/err")" "avoid_with_pinned_node"
-expect_has "k2 compute --help lists move" "$(k2 compute --help)" "k2 compute move <job>... --auto"
+expect_has "$BRAND_CLI compute --help lists move" "$(k2 compute --help)" "$BRAND_CLI compute move <job>... --auto"
 JOB3="$(k2 compute run mini --detach -- echo never-runs 2>/dev/null)"
 expect_eq "cancel of a queued job needs no --force" "$(k2 compute cancel "$JOB3")" "cancelled $JOB3 (was queued on mini)"
 expect_has "get names who cancelled" "$(k2 compute get "$JOB3")" "cancel asked by owner"
@@ -428,7 +428,7 @@ k2 compute cancel "$JOBC" >/dev/null 2>"$SANDBOX/err"; rc=$?
 set -e
 expect_eq "cancel of a started job without --force exits 3" "$rc" "3"
 expect_has "job_started" "$(cat "$SANDBOX/err")" "job_started"
-expect_has "the refusal teaches --force" "$(cat "$SANDBOX/err")" "k2 compute cancel $JOBC --force"
+expect_has "the refusal teaches --force" "$(cat "$SANDBOX/err")" "$BRAND_CLI compute cancel $JOBC --force"
 expect_has "it kept running" "$(k2 compute get "$JOBC")" ": running"
 expect_has "status lists the running job" "$(k2 compute status)" "running $JOBC"
 set +e
@@ -448,7 +448,7 @@ set +e
 k2 compute wait "$JW0" >/dev/null 2>"$SANDBOX/err"; rc=$?
 set -e
 expect_eq "wait on a passing job exits 0" "$rc" "0"
-expect_has "wait prints the end line" "$(cat "$SANDBOX/err")" "[k2 compute] job $JW0 on mini: exit 0"
+expect_has "wait prints the end line" "$(cat "$SANDBOX/err")" "[$BRAND_CLI compute] job $JW0 on mini: exit 0"
 JW1="$(k2 compute run mini --detach -- sh -c 'echo "test result: FAILED. 1 passed; 2 failed"; exit 101' 2>/dev/null)"
 set +e
 fout="$(k2 compute wait "$JW1" --failures 2>"$SANDBOX/err")"; rc=$?
@@ -466,7 +466,7 @@ set +e
 k2 compute wait "$JWS" --max-wait 2s >/dev/null 2>"$SANDBOX/err"; rc=$?
 set -e
 expect_eq "--max-wait expiry exits 3" "$rc" "3"
-expect_has "and says still_running with the next wait line" "$(cat "$SANDBOX/err")" "\"hint\": \"k2 compute wait $JWS\""
+expect_has "and says still_running with the next wait line" "$(cat "$SANDBOX/err")" "\"hint\": \"$BRAND_CLI compute wait $JWS\""
 # --timeout: the same limit with its own exit, 124, and the job left alone.
 set +e
 k2 compute wait "$JWS" --timeout 2s >/dev/null 2>"$SANDBOX/err"; rc=$?

@@ -19,7 +19,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; BRAND_SHELL="$(cli_brand_shell)"; CLI_UNDER_TEST="$BRAND_SHELL"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 
@@ -56,22 +56,22 @@ capture_nod() {
 
 capture_nod usage --help
 assert_eq "usage --help exit 0" "$rc" "0"
-assert_contains "help: tokens" "$out" "k2 usage tokens [--workspace PATH|--here]"
-assert_contains "help: turns" "$out" "k2 usage turns [--limit N]"
-assert_contains "help: limits" "$out" "k2 usage limits [--refresh]"
-assert_contains "help: antigravity" "$out" "k2 usage antigravity [limits on|off | tokens on|off] [--json]"
+assert_contains "help: tokens" "$out" "$BRAND_CLI usage tokens [--workspace PATH|--here]"
+assert_contains "help: turns" "$out" "$BRAND_CLI usage turns [--limit N]"
+assert_contains "help: limits" "$out" "$BRAND_CLI usage limits [--refresh]"
+assert_contains "help: antigravity" "$out" "$BRAND_CLI usage antigravity [limits on|off | tokens on|off] [--json]"
 assert_contains "help: not your bill" "$out" "not your bill"
 assert_contains "help: agent scope" "$out" "you see your own workspace only"
 set +e
 out="$(env HOME="$HOME1" "$K2_CLI" usage 2>&1)"; rc=$?
 set -e
-assert_eq "bare k2 usage prints help without a daemon" "$rc" "0"
+assert_eq "bare $BRAND_CLI usage prints help without a daemon" "$rc" "0"
 capture_nod help usage
-assert_contains "k2 help usage" "$out" "k2 usage limits"
+assert_contains "$BRAND_CLI help usage" "$out" "$BRAND_CLI usage limits"
 
 capture_nod usage frobnicate
 assert_eq "unknown verb exit 2" "$rc" "2"
-assert_contains "unknown verb points at help" "$out" "k2 usage --help"
+assert_contains "unknown verb points at help" "$out" "$BRAND_CLI usage --help"
 capture_nod usage tokens --harness gemini
 assert_eq "bad harness exit 2" "$rc" "2"
 capture_nod usage tokens --by color
@@ -90,7 +90,7 @@ capture_nod usage tokens --bogus
 assert_eq "unknown flag exit 2" "$rc" "2"
 capture_nod usage antigravity tokens
 assert_eq "antigravity tokens without on|off exit 2" "$rc" "2"
-assert_contains "antigravity usage line" "$out" "usage: k2 usage antigravity"
+assert_contains "antigravity usage line" "$out" "usage: $BRAND_CLI usage antigravity"
 capture_nod usage antigravity maybe
 assert_eq "antigravity unknown word exit 2" "$rc" "2"
 capture_nod usage antigravity on
@@ -99,7 +99,7 @@ capture_nod usage tokens --harness agy --bogus
 assert_eq "agy is a harness (the flag is what's wrong)" "$rc" "2"
 assert_contains "agy accepted as a harness" "$out" "unknown flag '--bogus'"
 
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$BRAND_SHELL")"
 assert_eq "catalog: usage tool id" "$(_cli_tool_id_for_verb usage)" "usage"
 assert_eq "catalog: usage is an id tool" "$(_cli_tool_default_mode usage)" "id"
 if _cli_tool_is_locked usage; then ok "catalog: usage is locked"; else bad "catalog: usage is locked"; fi
@@ -120,9 +120,9 @@ echo "== stub daemon =="
 OWNER="owner-disk-token-usage"
 SCOPED="sess91.scoped-secret-usage"
 HOME2="$WORK/home2"
-mkdir -p "$HOME2/.k2"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 python3 - "$WORK" "$SCOPED" <<'PYEOF' &
 import json, os, sys, urllib.parse
@@ -271,7 +271,7 @@ assert_eq "turns path" "$(last path)" "/cli/usage/turns"
 assert_eq "turns limit" "$(lastq limit)" "5"
 assert_eq "turns before" "$(lastq before)" "1792000000001:9"
 assert_contains "turns: a row" "$out" "gpt-5-codex"
-assert_contains "turns: older cursor" "$out" "k2 usage turns --before 1792000000000:7"
+assert_contains "turns: older cursor" "$out" "$BRAND_CLI usage turns --before 1792000000000:7"
 
 out="$(owner usage limits)"
 assert_eq "limits is a GET" "$(last method)" "GET"

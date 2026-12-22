@@ -18,7 +18,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; BRAND_SHELL="$(cli_brand_shell)"; CLI_UNDER_TEST="$BRAND_SHELL"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 
@@ -44,7 +44,7 @@ unset K2SO_PORT K2SO_HOOK_TOKEN K2_HOOK_SOCK K2SO_HOOK_SOCK K2_HOST \
 
 # ── 1. catalog ───────────────────────────────────────────────────────
 echo "== catalog =="
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$BRAND_SHELL")"
 assert_eq "project tool id" "$(_cli_tool_id_for_verb project)" "project"
 assert_eq "project is an id tool" "$(_cli_tool_default_mode project)" "id"
 SCOPED_TOKEN="scoped-x" TOKEN="owner-x" K2_HOOK_SOCK="/nope.sock"
@@ -57,9 +57,9 @@ unset SCOPED_TOKEN TOKEN
 OWNER="owner-disk-token-projects"
 SCOPED="sess77.scoped-secret-projects"
 HOME2="$WORK/home"
-mkdir -p "$HOME2/.k2" "$WORK/proj"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME" "$WORK/proj"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 python3 - "$WORK" <<'PYEOF' &
 import json, os, sys, urllib.parse
@@ -200,7 +200,7 @@ PYEOF
 echo "== outside K2: k2 project access =="
 reset
 out="$(outside project access off --workspace scout)"
-assert_contains "access off output" "$out" "Manage K2 projects is OFF for scout"
+assert_contains "access off output" "$out" "Manage $BRAND_NAME projects is OFF for scout"
 python3 - "$WORK/reqs.jsonl" "$OWNER" <<'PYEOF' && ok "access posts projects_manage=false with the owner token" || bad "access request ($(reqs))"
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]

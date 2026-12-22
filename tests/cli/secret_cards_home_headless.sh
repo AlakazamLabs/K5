@@ -70,11 +70,11 @@ EOF
         "$DAEMON" >"$SANDBOX/$name/daemon.log" 2>&1 &
     PIDS+=("$!")
     for _ in $(seq 1 150); do
-        [ -s "$home/.k2/heartbeat.port" ] && [ -s "$home/.k2/heartbeat.token" ] && break
+        [ -s "$home/$BRAND_HOME/heartbeat.port" ] && [ -s "$home/$BRAND_HOME/heartbeat.token" ] && break
         sleep 0.2
     done
-    [ -s "$home/.k2/heartbeat.port" ] || fail "daemon $name wrote its port"
-    local port; port="$(cat "$home/.k2/heartbeat.port")"
+    [ -s "$home/$BRAND_HOME/heartbeat.port" ] || fail "daemon $name wrote its port"
+    local port; port="$(cat "$home/$BRAND_HOME/heartbeat.port")"
     for _ in $(seq 1 150); do
         curl -sf "http://127.0.0.1:$port/boot-status" | grep -q '"ready"' && break
         sleep 0.2
@@ -85,16 +85,16 @@ EOF
 # owner_k2 <daemon> args… / agent_k2 <daemon> <passport> <workspace path> args…
 owner_k2() {
     local h="$SANDBOX/$1/home"; shift
-    env -i HOME="$h" PATH="$PATH" K2_AIRGAP=1 K2_PORT="$(cat "$h/.k2/heartbeat.port")" \
+    env -i HOME="$h" PATH="$PATH" K2_AIRGAP=1 K2_PORT="$(cat "$h/$BRAND_HOME/heartbeat.port")" \
         ${K2_PROJECT_PATH:+K2_PROJECT_PATH="$K2_PROJECT_PATH"} "$K2CLI" "$@"
 }
 agent_k2() {
     local h="$SANDBOX/$1/home" pp="$2" dir="$3"; shift 3
-    env -i HOME="$h" PATH="$PATH" K2_AIRGAP=1 K2_HOST=127.0.0.1 K2_PORT="$(cat "$h/.k2/heartbeat.port")" \
+    env -i HOME="$h" PATH="$PATH" K2_AIRGAP=1 K2_HOST=127.0.0.1 K2_PORT="$(cat "$h/$BRAND_HOME/heartbeat.port")" \
         K2_HOOK_TOKEN="$pp" K2_HOOK_SOCK="$SANDBOX/not-a-socket.sock" K2_PROJECT_PATH="$dir" "$K2CLI" "$@"
 }
-port_of() { cat "$SANDBOX/$1/home/.k2/heartbeat.port"; }
-tok_of() { cat "$SANDBOX/$1/home/.k2/heartbeat.token"; }
+port_of() { cat "$SANDBOX/$1/home/$BRAND_HOME/heartbeat.port"; }
+tok_of() { cat "$SANDBOX/$1/home/$BRAND_HOME/heartbeat.token"; }
 post() { curl -s -o "$SANDBOX/body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "$3" "http://127.0.0.1:$(port_of "$1")$2"; }
 
 # hire <daemon> <name> → its path; handle_of <daemon> <path> → handle
@@ -154,7 +154,7 @@ run agent_k2 a "$PP_A" "$OPS_A" thread secret "$HA" --name ROBOT --kind password
 [ "$rc" = 0 ] || fail "post the card exit $rc: $out $err"
 CARD="$(head -1 <<<"$out")"
 [ -n "$CARD" ] && [ "$(wc -l <<<"$out")" = 1 ] || fail "stdout is the card id only: $out"
-has "$err" "card: K2 will send ROBOT as a Basic login (user:password) to 127.0.0.1:$EP"
+has "$err" "card: $BRAND_NAME will send ROBOT as a Basic login (user:password) to 127.0.0.1:$EP"
 ok "the card id on stdout, what the card says on stderr"
 run agent_k2 a "$PP_A" "$OPS_A" thread secret "$HA" --name LEAKY --for "http://127.0.0.1:$EP" --inject-dst body
 [ "$rc" != 0 ] || fail "a body card was posted: $out"

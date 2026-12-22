@@ -48,12 +48,17 @@ run() {
 OWNER="owner-disk-token-reccards"
 SCOPED="sess55.scoped-secret-reccards"
 H="$WORK/h"
-mkdir -p "$H/.k2" "$WORK/proj"
-echo "$OWNER" > "$H/.k2/heartbeat.token"
-chmod 600 "$H/.k2/heartbeat.token"
+mkdir -p "$H/$BRAND_HOME" "$WORK/proj"
+echo "$OWNER" > "$H/$BRAND_HOME/heartbeat.token"
+chmod 600 "$H/$BRAND_HOME/heartbeat.token"
 
-python3 - "$WORK" "$SCOPED" "$H/.k2/vault.sock" <<'PYEOF' &
+python3 - "$WORK" "$SCOPED" "$H/$BRAND_HOME/vault.sock" <<'PYEOF' &
 import json, os, socketserver, sys, threading, urllib.parse
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 work, scoped, vsock = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -97,7 +102,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(B(data))
 
     def do_GET(self):
         self._go("GET")
@@ -126,8 +131,8 @@ srv.serve_forever()
 PYEOF
 STUB_PID=$!
 disown "$STUB_PID" 2>/dev/null || true
-for _ in $(seq 1 100); do [ -s "$WORK/stub.port" ] && [ -S "$H/.k2/vault.sock" ] && break; sleep 0.05; done
-[ -s "$WORK/stub.port" ] && [ -S "$H/.k2/vault.sock" ] || { echo "FAIL: the stub daemon did not start" >&2; exit 1; }
+for _ in $(seq 1 100); do [ -s "$WORK/stub.port" ] && [ -S "$H/$BRAND_HOME/vault.sock" ] && break; sleep 0.05; done
+[ -s "$WORK/stub.port" ] && [ -S "$H/$BRAND_HOME/vault.sock" ] || { echo "FAIL: the stub daemon did not start" >&2; exit 1; }
 PORT="$(cat "$WORK/stub.port")"
 touch "$WORK/reqs.jsonl"
 
@@ -149,26 +154,26 @@ echo "== start level =="
 for level in none moderator member; do
     n0="$(count_path /cli/voice/recording/settings)"
     run cell voice settings --start-level "$level"
-    assert_eq "voice settings --start-level $level from a K2 terminal → exit 3" "$rc" "3"
+    assert_eq "voice settings --start-level $level from a $BRAND_NAME terminal → exit 3" "$rc" "3"
     assert_eq "$level: one POST" "$(( $(count_path /cli/voice/recording/settings) - n0 ))" "1"
     assert_eq "$level: the body" "$(last_body /cli/voice/recording/settings)" "{\"startLevel\": \"$level\"}"
     assert_contains "$level: its own code" "$err" "recording_level_needs_owner"
-    assert_contains "$level: the Ask line" "$err" "Ask with: k2 permission request voice.recording-start-level level=$level --why"
+    assert_contains "$level: the Ask line" "$err" "Ask with: $BRAND_CLI permission request voice.recording-start-level level=$level --why"
 done
 run cell voice settings --require-recording on --start-level member
 assert_eq "--require-recording with it → exit 3" "$rc" "3"
 assert_contains "--require-recording: the shared refusal" "$err" "owner_or_admin_only"
-assert_lacks "--require-recording: no card" "$err" "Ask with: k2 permission request voice.recording-start-level"
+assert_lacks "--require-recording: no card" "$err" "Ask with: $BRAND_CLI permission request voice.recording-start-level"
 
 echo "== dm =="
 for v in on off; do
     n0="$(count_path /cli/sew/recording/policy)"
     run cell hostchat recording policy set dm_enabled "$v"
-    assert_eq "policy set dm_enabled $v from a K2 terminal → exit 3" "$rc" "3"
+    assert_eq "policy set dm_enabled $v from a $BRAND_NAME terminal → exit 3" "$rc" "3"
     assert_eq "dm $v: one POST, not resent" "$(( $(count_path /cli/sew/recording/policy) - n0 ))" "1"
     if [ "$v" = on ]; then b=true; else b=false; fi
     assert_eq "dm $v: the body" "$(last_body /cli/sew/recording/policy)" "{\"changes\": {\"recording.dm_enabled\": $b}}"
-    assert_contains "dm $v: the Ask line" "$err" "Ask with: k2 permission request voice.recording-dm dm=$v --why"
+    assert_contains "dm $v: the Ask line" "$err" "Ask with: $BRAND_CLI permission request voice.recording-dm dm=$v --why"
 done
 run cell hostchat recording policy set dm_enabled on enabled on
 assert_eq "dm_enabled and enabled → exit 3" "$rc" "3"

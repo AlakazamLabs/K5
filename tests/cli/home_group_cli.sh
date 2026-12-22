@@ -44,14 +44,19 @@ trap cleanup EXIT
 
 OWNER="owner-token-hg-test"
 PASSPORT="passport-hg-test"
-mkdir -p "$WORK/home/.k2" "$WORK/proj"
-printf '%s\n' "$OWNER" >"$WORK/home/.k2/heartbeat.token"
-chmod 600 "$WORK/home/.k2/heartbeat.token"
+mkdir -p "$WORK/home/$BRAND_HOME" "$WORK/proj"
+printf '%s\n' "$OWNER" >"$WORK/home/$BRAND_HOME/heartbeat.token"
+chmod 600 "$WORK/home/$BRAND_HOME/heartbeat.token"
 REQ="$WORK/reqs.jsonl"
 : >"$REQ"
 
 python3 - "$WORK" "$PASSPORT" <<'PYEOF' &
 import json, os, sys, urllib.parse
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 work, passport = sys.argv[1], sys.argv[2]
@@ -101,7 +106,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
-        self.wfile.write(b)
+        self.wfile.write(B(b))
     do_GET = _go
     do_POST = _go
 
@@ -180,7 +185,7 @@ echo "== refusals and look-ups =="
 run agent home-group add Work not-mine
 check_eq "not its hire: exit 3" "$RC" 3
 check_has "not its hire: the code" "$ERR" "Error (home_group_needs_person): only an agent you hired yourself"
-check_has "not its hire: the Ask line" "$ERR" "Ask with: k2 permission request home-groups.add target=not-mine group=Work person=owner"
+check_has "not its hire: the Ask line" "$ERR" "Ask with: $BRAND_CLI permission request home-groups.add target=not-mine group=Work person=owner"
 check_eq "the Ask line once" "$(grep -c '^Ask with: ' <<<"$ERR")" 1
 run person home-group add Nope scout
 check_eq "no such group: exit 4" "$RC" 4

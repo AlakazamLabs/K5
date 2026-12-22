@@ -153,8 +153,8 @@ export K2_PORT="$(cat "$WORKDIR/stub.port")"
 export K2_AGENT_NAME=tester
 # The owner token on disk passes the connection gate; it must never be sent
 # on the session's socket, and with no passport nothing stands in for it.
-mkdir -p "$HOME/.k2"
-printf 'owner-secret-token\n' > "$HOME/.k2/heartbeat.token"
+mkdir -p "$HOME/$BRAND_HOME"
+printf 'owner-secret-token\n' > "$HOME/$BRAND_HOME/heartbeat.token"
 
 # run <env...> -- <k2 args...>: sets RC, OUT, ERR, TCP (one request per
 # line) and HEADS (each socket request's head, then body=<body>, then --).
@@ -257,7 +257,7 @@ else
 fi
 
 echo "== _explain_kit: a 403 on the cell socket, then the daemon's version =="
-OLD_LINE="This K2 server is older and can't explain kit codes yet; update it (k2 update)."
+OLD_LINE="This $BRAND_NAME server is older and can't explain kit codes yet; update it ($BRAND_CLI update)."
 REFUSAL="Error [error]: the daemon refused (HTTP 403)"
 KIT_GET="GET /cli/kit/explain?id=MPC-E301 HTTP/1.1"
 KIT_GET_JSON="GET /cli/kit/explain?id=MPC-E301&json=1 HTTP/1.1"

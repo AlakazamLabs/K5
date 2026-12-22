@@ -59,7 +59,7 @@ run() {
 echo "== no daemon needed =="
 run study data-sources
 expect_eq "study data-sources exit 0" "$rc" "0"
-expect_has "study page teaches the loop" "$(cat "$SANDBOX/out")" "k2 sources trigger propose --source fleet --on item_went_crit"
+expect_has "study page teaches the loop" "$(cat "$SANDBOX/out")" "$BRAND_CLI sources trigger propose --source fleet --on item_went_crit"
 run study
 expect_has "study catalog lists it" "$(cat "$SANDBOX/out")" "data-sources"
 
@@ -67,19 +67,19 @@ echo "== sandbox daemon =="
 HOME="$DHOME" K2_AIRGAP=1 "$DAEMON" > "$SANDBOX/daemon.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 150); do
-    [ -s "$DHOME/.k2/heartbeat.port" ] && [ -s "$DHOME/.k2/heartbeat.token" ] && break
+    [ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] && [ -s "$DHOME/$BRAND_HOME/heartbeat.token" ] && break
     sleep 0.2
 done
-[ -s "$DHOME/.k2/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
-PORT="$(cat "$DHOME/.k2/heartbeat.port")"
-OWNER_TOKEN="$(cat "$DHOME/.k2/heartbeat.token")"
+[ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
+PORT="$(cat "$DHOME/$BRAND_HOME/heartbeat.port")"
+OWNER_TOKEN="$(cat "$DHOME/$BRAND_HOME/heartbeat.token")"
 for _ in $(seq 1 100); do
     curl -sf "http://127.0.0.1:$PORT/boot-status" | grep -q '"ready"' && break
     sleep 0.2
 done
 ok "daemon up on $PORT"
 DB=""
-for f in "$DHOME/.k2/k2.db" "$DHOME/.k2/k2so.db"; do [ -s "$f" ] && DB="$f" && break; done
+for f in "$DHOME/$BRAND_HOME/k2.db" "$DHOME/$BRAND_HOME/k2so.db"; do [ -s "$f" ] && DB="$f" && break; done
 [ -n "$DB" ] || { bad "found the sandbox DB"; exit 1; }
 
 echo "== usage =="

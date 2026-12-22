@@ -46,14 +46,14 @@ set +e
 out="$(env HOME="$HOME1" K2_PORT=1 "$K2_CLI" hostchat --help 2>&1)"; rc=$?
 set -e
 assert_eq "help exit 0" "$rc" "0"
-assert_contains "help: app-url" "$out" "k2 hostchat app-url set https://HOST[/path] | clear | show"
-assert_contains "help: ship" "$out" "k2 hostchat ship dir <path> | box-backup | none"
-assert_contains "help: box-backup evidence" "$out" "K2 sees all three: /etc/k2-backup/paths lists that folder or one"
-assert_contains "help: mirror" "$out" "k2 hostchat mirror dir <path> | none"
-assert_contains "help: never the vault" "$out" "Never the K2 vault"
-assert_contains "help: app spaces" "$out" "k2 hostchat app-space bind <app> <space-id>"
+assert_contains "help: app-url" "$out" "$BRAND_CLI hostchat app-url set https://HOST[/path] | clear | show"
+assert_contains "help: ship" "$out" "$BRAND_CLI hostchat ship dir <path> | box-backup | none"
+assert_contains "help: box-backup evidence" "$out" "$BRAND_NAME sees all three: /etc/k2-backup/paths lists that folder or one"
+assert_contains "help: mirror" "$out" "$BRAND_CLI hostchat mirror dir <path> | none"
+assert_contains "help: never the vault" "$out" "Never the $BRAND_NAME vault"
+assert_contains "help: app spaces" "$out" "$BRAND_CLI hostchat app-space bind <app> <space-id>"
 assert_contains "help: app grants only" "$out" "members: the App's users who also have chat; never Connect owners/admins by role"
-assert_contains "help: open" "$out" "k2 hostchat open [--print]"
+assert_contains "help: open" "$out" "$BRAND_CLI hostchat open [--print]"
 schema="$(env HOME="$HOME1" "$K2_CLI" --schema)"
 # On stdin, not argv: the schema (~300 KB) is over Linux's 128 KB limit for
 # one argument (E2BIG), so argv only worked on macOS.
@@ -71,9 +71,9 @@ echo "== stub daemon =="
 OWNER="owner-disk-token-s32"
 SCOPED="sess42.scoped-secret-s32"
 HOME2="$WORK/home2"
-mkdir -p "$HOME2/.k2"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 python3 - "$WORK" <<'PYEOF' &
 import json, os, sys, urllib.parse
@@ -229,10 +229,10 @@ run owner hostchat mirror s3
 assert_eq "mirror s3 → exit 2" "$rc" "2"
 run owner hostchat mirror box-backup
 assert_eq "mirror box-backup → exit 2" "$rc" "2"
-assert_contains "mirror box-backup says it is ship's" "$err" "box-backup is for k2 hostchat ship"
+assert_contains "mirror box-backup says it is ship's" "$err" "box-backup is for $BRAND_CLI hostchat ship"
 run owner hostchat ship s3
 assert_eq "ship s3 → exit 2" "$rc" "2"
-assert_contains "ship usage names box-backup" "$err" "k2 hostchat ship dir <path> | box-backup | none"
+assert_contains "ship usage names box-backup" "$err" "$BRAND_CLI hostchat ship dir <path> | box-backup | none"
 assert_eq "ship/mirror usage sends nothing" "$(nreq)" "$before"
 run owner hostchat ship box-backup
 assert_eq "ship box-backup exit 0" "$rc" "0"
@@ -276,13 +276,13 @@ assert_eq "bind usage sends nothing" "$(nreq)" "$before"
 echo "== open (person only) =="
 before="$(nreq)"
 run cell hostchat open --print
-assert_eq "open inside a K2 terminal → exit 3" "$rc" "3"
+assert_eq "open inside a $BRAND_NAME terminal → exit 3" "$rc" "3"
 assert_contains "open says a person does it" "$err" "person_only"
 assert_eq "the refusal sends nothing" "$(nreq)" "$before"
 owner hostchat app-url clear >/dev/null
 run owner hostchat open --print
 assert_eq "open with no app URL → exit 3" "$rc" "3"
-assert_contains "open names the fix" "$err" "k2 hostchat app-url set"
+assert_contains "open names the fix" "$err" "$BRAND_CLI hostchat app-url set"
 if grep -q '"/cli/sew/owner-handoff"' "$WORK/reqs.jsonl"; then bad "no mint without an app URL"; else ok "no mint without an app URL"; fi
 
 echo "== status lines =="

@@ -61,12 +61,12 @@ HOME="$DHOME" TMPDIR="$SANDBOX/tmp" XDG_RUNTIME_DIR="$SANDBOX/run" K2_RUNTIME_DI
     "$DAEMON" > "$SANDBOX/daemon.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 150); do
-    [ -s "$DHOME/.k2/heartbeat.port" ] && [ -s "$DHOME/.k2/heartbeat.token" ] && break
+    [ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] && [ -s "$DHOME/$BRAND_HOME/heartbeat.token" ] && break
     sleep 0.2
 done
-[ -s "$DHOME/.k2/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
-PORT="$(cat "$DHOME/.k2/heartbeat.port")"
-OWNER_TOKEN="$(cat "$DHOME/.k2/heartbeat.token")"
+[ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
+PORT="$(cat "$DHOME/$BRAND_HOME/heartbeat.port")"
+OWNER_TOKEN="$(cat "$DHOME/$BRAND_HOME/heartbeat.token")"
 for _ in $(seq 1 100); do
     curl -sf "http://127.0.0.1:$PORT/boot-status" | grep -q '"ready"' && break
     sleep 0.2
@@ -97,7 +97,7 @@ out="$(k2 app install pins --memory none --engine process)"
 expect_has "installed" "$out" "App pins installed"
 
 # What the App's PIN pages wrote.
-DATA="$DHOME/.k2/apps/pins/data"
+DATA="$DHOME/$BRAND_HOME/apps/pins/data"
 mkdir -p "$DATA/var/files/sub"
 printf '{"pin":"ok","q1":"yes"}' > "$DATA/var/answers.json"
 python3 -c 'import sys; open(sys.argv[1], "wb").write(bytes((i * 7) % 251 for i in range(1200000)))' "$DATA/var/files/scan.bin"
@@ -175,7 +175,7 @@ expect_eq "  its target stays" "$(cat "$SANDBOX/outside.txt")" "outside"
 
 echo "== help =="
 out="$(k2 app data --help)"
-expect_has "help lists get" "$out" "k2 app data get <app-id> <path> [--to <local path> | -] [--json]"
+expect_has "help lists get" "$out" "$BRAND_CLI app data get <app-id> <path> [--to <local path> | -] [--json]"
 
 expect_has "uninstall" "$(k2 app uninstall pins)" "App pins uninstalled"
 

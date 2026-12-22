@@ -172,7 +172,7 @@ sent_nothing() {
 # stderr, exits 0 and sends nothing.
 help_is() {
     local want="$1"; shift
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     reset
     run "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
@@ -186,7 +186,7 @@ help_is() {
 # run_argv_is <json argv> <args...>: the run POST went out with that argv.
 run_argv_is() {
     local want="$1"; shift
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     reset
     run "$@"
     if [ ! -s "$WORK/run.json" ]; then
@@ -208,9 +208,9 @@ echo "== compute run: -h/--help before -- is k2's help =="
 reset
 run compute run --help
 COMPUTE_REF="$OUT"
-[ "$RC" -eq 0 ] && [ -n "$COMPUTE_REF" ] && ok "k2 compute run --help: exit 0, prints help" \
-    || bad "k2 compute run --help: exit $RC, stdout '$COMPUTE_REF'"
-sent_nothing "k2 compute run --help"
+[ "$RC" -eq 0 ] && [ -n "$COMPUTE_REF" ] && ok "$BRAND_CLI compute run --help: exit 0, prints help" \
+    || bad "$BRAND_CLI compute run --help: exit $RC, stdout '$COMPUTE_REF'"
+sent_nothing "$BRAND_CLI compute run --help"
 help_is "$COMPUTE_REF" compute run --any -h -- ls
 help_is "$COMPUTE_REF" compute run -h -- ls -h
 help_is "$COMPUTE_REF" compute run --any --help -- ls --help
@@ -218,8 +218,8 @@ help_is "$COMPUTE_REF" compute run --any --help -- ls --help
 echo "== vault run: -h/--help after -- is the child's =="
 reset
 run vault run --secret A -- grep --help
-[ "$RC" -eq 0 ] && ok "k2 vault run --secret A -- grep --help: exit 0" \
-    || { bad "k2 vault run --secret A -- grep --help: exit $RC"; printf '%s\n' "$OUT" "$ERR" | sed 's/^/      | /' >&2; }
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI vault run --secret A -- grep --help: exit 0" \
+    || { bad "$BRAND_CLI vault run --secret A -- grep --help: exit $RC"; printf '%s\n' "$OUT" "$ERR" | sed 's/^/      | /' >&2; }
 [ "$(cat "$REQ_LOG")" = "GET /cli/vault/run-helper" ] && ok "vault run asks only for the run helper" \
     || { bad "vault run requests:"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 if [ -s "$HELPER_LOG" ]; then
@@ -239,9 +239,9 @@ echo "== vault run: -h/--help before -- is k2's help =="
 reset
 run vault run --help
 VAULT_REF="$OUT"
-[ "$RC" -eq 0 ] && [ -n "$VAULT_REF" ] && ok "k2 vault run --help: exit 0, prints help" \
-    || bad "k2 vault run --help: exit $RC, stdout '$VAULT_REF'"
-sent_nothing "k2 vault run --help"
+[ "$RC" -eq 0 ] && [ -n "$VAULT_REF" ] && ok "$BRAND_CLI vault run --help: exit 0, prints help" \
+    || bad "$BRAND_CLI vault run --help: exit $RC, stdout '$VAULT_REF'"
+sent_nothing "$BRAND_CLI vault run --help"
 help_is "$VAULT_REF" vault run -h --secret A -- grep
 help_is "$VAULT_REF" vault run --secret A --help -- grep -h
 
@@ -250,19 +250,19 @@ for args in "vault run --secret A -- grep --help" "compute run --any -- ls -h"; 
     reset
     # shellcheck disable=SC2086 # word-splitting the case is the point
     run_no_owner $args
-    [ "$RC" -eq 3 ] && ok "no passport, k2 $args: exit 3" \
-        || { bad "no passport, k2 $args: exit $RC (want 3)"; printf '%s\n' "$OUT" "$ERR" | sed 's/^/      | /' >&2; }
+    [ "$RC" -eq 3 ] && ok "no passport, $BRAND_CLI $args: exit 3" \
+        || { bad "no passport, $BRAND_CLI $args: exit $RC (want 3)"; printf '%s\n' "$OUT" "$ERR" | sed 's/^/      | /' >&2; }
     case "$ERR" in
-        *"won't act as this server's owner"*) ok "no passport, k2 $args: says why" ;;
-        *) bad "no passport, k2 $args: stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2 ;;
+        *"won't act as this server's owner"*) ok "no passport, $BRAND_CLI $args: says why" ;;
+        *) bad "no passport, $BRAND_CLI $args: stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2 ;;
     esac
-    sent_nothing "no passport, k2 $args"
+    sent_nothing "no passport, $BRAND_CLI $args"
 done
 reset
 run_no_owner vault run -h --secret A -- grep
-[ "$RC" -eq 0 ] && [ "$OUT" = "$VAULT_REF" ] && ok "no passport, k2 vault run -h ...: the help, exit 0" \
-    || { bad "no passport, k2 vault run -h ...: exit $RC"; printf '%s\n' "$OUT" "$ERR" | sed 's/^/      | /' >&2; }
-sent_nothing "no passport, k2 vault run -h ..."
+[ "$RC" -eq 0 ] && [ "$OUT" = "$VAULT_REF" ] && ok "no passport, $BRAND_CLI vault run -h ...: the help, exit 0" \
+    || { bad "no passport, $BRAND_CLI vault run -h ...: exit $RC"; printf '%s\n' "$OUT" "$ERR" | sed 's/^/      | /' >&2; }
+sent_nothing "no passport, $BRAND_CLI vault run -h ..."
 
 echo "== a verb that takes no -- refuses one =="
 for args in "agent list -- -h" "workspace list -- x" "msg verify -- x" "heartbeat list -- -h" \
@@ -270,7 +270,7 @@ for args in "agent list -- -h" "workspace list -- x" "msg verify -- x" "heartbea
     reset
     # shellcheck disable=SC2086 # word-splitting the case is the point
     run $args
-    label="k2 $args"
+    label="$BRAND_CLI $args"
     [ "$RC" -eq 2 ] && ok "$label: exit 2" || bad "$label: exit $RC (want 2)"
     [ -z "$OUT" ] && ok "$label: nothing on stdout" \
         || { bad "$label: stdout"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; }
@@ -308,8 +308,8 @@ while IFS= read -r args; do
     # shellcheck disable=SC2086 # word-splitting the case is the point
     run_bounded $args
     case "$ERR" in
-        *"takes no '--'"*) bad "k2 $args: refused its --"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2 ;;
-        *) ok "k2 $args: takes its -- (exit $RC)" ;;
+        *"takes no '--'"*) bad "$BRAND_CLI $args: refused its --"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2 ;;
+        *) ok "$BRAND_CLI $args: takes its -- (exit $RC)" ;;
     esac
 done <<'ROWS'
 compute run --any --detach -- true
@@ -443,11 +443,11 @@ run job add nightly --every 1h -- echo --help
 if grep -q '^POST /cli/job' "$REQ_LOG"; then
     ok "k2 job add nightly --every 1h -- echo --help: sends the add"
 else
-    bad "k2 job add ... -- echo --help sent no add (exit $RC)"; printf '%s\n' "$OUT" "$ERR" | sed 's/^/      | /' >&2
+    bad "$BRAND_CLI job add ... -- echo --help sent no add (exit $RC)"; printf '%s\n' "$OUT" "$ERR" | sed 's/^/      | /' >&2
 fi
 case "$OUT" in
-    *"k2 job"*"--every"*) bad "k2 job add ... -- echo --help printed the job help" ;;
-    *) ok "k2 job add ... -- echo --help: no help page" ;;
+    *"$BRAND_CLI job"*"--every"*) bad "$BRAND_CLI job add ... -- echo --help printed the job help" ;;
+    *) ok "$BRAND_CLI job add ... -- echo --help: no help page" ;;
 esac
 
 echo "== no connection: the vault gate skip stops at -- =="
@@ -456,17 +456,17 @@ echo "== no connection: the vault gate skip stops at -- =="
 set +e
 ERR="$(env K2_PROJECT_PATH="$WORK/proj" "$K2" vault run --secret A -- grep --help </dev/null 2>&1 >/dev/null)"; RC=$?
 set -e
-[ "$RC" -eq 1 ] && ok "no connection, k2 vault run --secret A -- grep --help: exit 1" \
-    || bad "no connection, k2 vault run --secret A -- grep --help: exit $RC (want 1)"
+[ "$RC" -eq 1 ] && ok "no connection, $BRAND_CLI vault run --secret A -- grep --help: exit 1" \
+    || bad "no connection, $BRAND_CLI vault run --secret A -- grep --help: exit $RC (want 1)"
 case "$ERR" in
-    *"Cannot connect to K2"*) ok "no connection, vault run ... -- grep --help: the connection check runs" ;;
+    *"Cannot connect to $BRAND_NAME"*) ok "no connection, vault run ... -- grep --help: the connection check runs" ;;
     *) bad "no connection, vault run ... -- grep --help: stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2 ;;
 esac
 set +e
 OUT="$(env K2_PROJECT_PATH="$WORK/proj" "$K2" vault run -h --secret A -- grep </dev/null 2>/dev/null)"; RC=$?
 set -e
-[ "$RC" -eq 0 ] && [ "$OUT" = "$VAULT_REF" ] && ok "no connection, k2 vault run -h ...: the help" \
-    || bad "no connection, k2 vault run -h ...: exit $RC"
+[ "$RC" -eq 0 ] && [ "$OUT" = "$VAULT_REF" ] && ok "no connection, $BRAND_CLI vault run -h ...: the help" \
+    || bad "no connection, $BRAND_CLI vault run -h ...: exit $RC"
 
 echo "== free text: after -- a literal --help is sent as the message =="
 UUID=11111111-2222-3333-4444-555555555555
@@ -478,12 +478,12 @@ while IFS= read -r args; do
     if grep -q -- '--help' "$WORK/requests.full"; then
         ok "k2 $args: the text --help is sent"
     else
-        bad "k2 $args: --help was not sent (exit $RC)"
+        bad "$BRAND_CLI $args: --help was not sent (exit $RC)"
         printf '%s\n' "$ERR" | sed 's/^/      | /' >&2
         sed 's/^/      > /' "$WORK/requests.full" >&2
     fi
     case "$ERR" in
-        *"takes no '--'"*) bad "k2 $args: refused its --" ;;
+        *"takes no '--'"*) bad "$BRAND_CLI $args: refused its --" ;;
     esac
 done <<ROWS
 msg acme -- --help
@@ -508,7 +508,7 @@ while IFS= read -r args; do
     reset
     # shellcheck disable=SC2086 # word-splitting the case is the point
     run $args
-    label="k2 $args"
+    label="$BRAND_CLI $args"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
     [ -n "$OUT" ] && ok "$label: prints help" || bad "$label: printed nothing"
     sent_nothing "$label"
@@ -535,7 +535,7 @@ for args in "job add -h -- true" "ci run --help -- true"; do
     reset
     # shellcheck disable=SC2086 # word-splitting the case is the point
     run $args
-    label="k2 $args"
+    label="$BRAND_CLI $args"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
     [ -n "$OUT" ] && ok "$label: prints help" || bad "$label: printed nothing"
     sent_nothing "$label"
@@ -546,7 +546,7 @@ for args in "focus-group create -h -- x" "focus-group add --help -- Infra sales"
     reset
     # shellcheck disable=SC2086 # word-splitting the case is the point
     run $args
-    label="k2 $args"
+    label="$BRAND_CLI $args"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
     [ -n "$OUT" ] && ok "$label: prints help" || bad "$label: printed nothing"
     sent_nothing "$label"
@@ -556,7 +556,7 @@ run_bounded focus-group create -- --help
 if grep -q '"name": "--help"' "$WORK/requests.full"; then
     ok "k2 focus-group create -- --help: creates the group --help"
 else
-    bad "k2 focus-group create -- --help: no create of --help (exit $RC)"; sed 's/^/      > /' "$WORK/requests.full" >&2
+    bad "$BRAND_CLI focus-group create -- --help: no create of --help (exit $RC)"; sed 's/^/      > /' "$WORK/requests.full" >&2
 fi
 
 echo ""

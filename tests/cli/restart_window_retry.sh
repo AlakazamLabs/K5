@@ -42,10 +42,10 @@ trap cleanup EXIT
 
 OWNER="owner-restart-retry-token"
 export HOME="$WORK/home"
-mkdir -p "$HOME/.k2" "$WORK/proj"
-echo "$OWNER" >"$HOME/.k2/heartbeat.token"
-echo "$OWNER" >"$HOME/.k2/daemon.token"
-chmod 600 "$HOME/.k2/heartbeat.token" "$HOME/.k2/daemon.token"
+mkdir -p "$HOME/$BRAND_HOME" "$WORK/proj"
+echo "$OWNER" >"$HOME/$BRAND_HOME/heartbeat.token"
+echo "$OWNER" >"$HOME/$BRAND_HOME/daemon.token"
+chmod 600 "$HOME/$BRAND_HOME/heartbeat.token" "$HOME/$BRAND_HOME/daemon.token"
 
 cat >"$WORK/stub.py" <<'PYEOF'
 import json, os, socketserver, sys, time, threading, urllib.parse
@@ -132,7 +132,7 @@ echo "== refused, then the daemon is back =="
 P1="$(free_port)"
 plan '{}'
 start_stub "$P1" 1.5
-echo "$P1" >"$HOME/.k2/daemon.port"
+echo "$P1" >"$HOME/$BRAND_HOME/daemon.port"
 rc=0; out="$(k2_on "$P1" heartbeat list --json 2>&1)" || rc=$?
 if [ "$rc" -eq 0 ]; then ok "a refused call completes once the daemon is back (exit 0)"; else bad "refused then up: exit $rc: $out"; fi
 n="$(arrivals /cli/heartbeat/list)"
@@ -157,9 +157,9 @@ if [ "$n" = 1 ]; then ok "a POST answered 500 is sent exactly once"; else bad "a
 echo "== K2_PORT refused, daemon.port has moved =="
 DEAD="$(free_port)"
 plan '{}'
-echo "$P1" >"$HOME/.k2/daemon.port"
+echo "$P1" >"$HOME/$BRAND_HOME/daemon.port"
 rc=0; out="$(k2_on "$DEAD" heartbeat list --json 2>&1)" || rc=$?
-if [ "$rc" -eq 0 ]; then ok "a refused K2_PORT falls back to ~/.k2/daemon.port (exit 0)"; else bad "port fallback: exit $rc: $out"; fi
+if [ "$rc" -eq 0 ]; then ok "a refused K2_PORT falls back to ~/$BRAND_HOME/daemon.port (exit 0)"; else bad "port fallback: exit $rc: $out"; fi
 n="$(arrivals /cli/heartbeat/list)"
 if [ "$n" = 1 ]; then ok "the request arrived once, on the published port"; else bad "port fallback: $n arrivals"; fi
 
@@ -177,16 +177,19 @@ fi
 
 # ── 4c. only an argument that is exactly @- turns the retries off ────
 echo "== an @- in the URL keeps the retries; a body from stdin doesn't =="
-echo "$P1" >"$HOME/.k2/daemon.port"
+echo "$P1" >"$HOME/$BRAND_HOME/daemon.port"
 CURL_LIB="$WORK/curl-lib.sh"
 # The prelude's two names first, as the CLI sets them: the curl block's
 # hint fill reads both.
-grep -E '^_K2_(CLI|PRODUCT)_NAME=' "$CLI_BASH_SOURCE" >"$CURL_LIB"
-awk '/^# BEGIN_CLI_CURL_CFG$/{on=1} on{print} /^# END_CLI_CURL_CFG$/{exit}' "$CLI_BASH_SOURCE" >>"$CURL_LIB"
-grep -q '^_k2_curl() {' "$CURL_LIB" || { echo "FAIL: no _k2_curl in $CLI_BASH_SOURCE" >&2; exit 1; }
+# The brand's own shell: its curl block reads the brand's home.
+BRAND_SHELL="$(cli_brand_shell)"
+grep -E '^_K2_(CLI|PRODUCT)_NAME=' "$BRAND_SHELL" >"$CURL_LIB"
+awk '/^# BEGIN_CLI_CURL_CFG$/{on=1} on{print} /^# END_CLI_CURL_CFG$/{exit}' "$BRAND_SHELL" >>"$CURL_LIB"
+grep -q '^_k2_curl() {' "$CURL_LIB" || { echo "FAIL: no _k2_curl in $BRAND_SHELL" >&2; exit 1; }
 # _k2_curl with K2_PORT=$DEAD, the rest of its argv as given.
 curl_dead() {
-    clean_env bash -c '. "$1"; HOST=127.0.0.1; PORT="$2"; BASE_URL="http://${HOST}:${PORT}"; shift 2; _k2_curl "" "$@"' \
+    # The home the CLI's prelude would set: the brand's.
+    clean_env K2_HOME="$HOME/$BRAND_HOME" bash -c '. "$1"; HOST=127.0.0.1; PORT="$2"; BASE_URL="http://${HOST}:${PORT}"; shift 2; _k2_curl "" "$@"' \
         _ "$CURL_LIB" "$DEAD" "$@"
 }
 plan '{}'
@@ -200,7 +203,7 @@ if [ "$rc" -eq 7 ] && [ "$n" = 0 ]; then ok "a body from stdin is sent once: the
 
 # ── 5. nothing comes back: bounded ────────────────────────────────────
 echo "== the daemon never comes back =="
-echo "$DEAD" >"$HOME/.k2/daemon.port"
+echo "$DEAD" >"$HOME/$BRAND_HOME/daemon.port"
 t0=$(date +%s)
 rc=0; k2_on "$DEAD" heartbeat list --json >/dev/null 2>&1 || rc=$?
 t1=$(date +%s)
@@ -209,7 +212,7 @@ if [ $((t1 - t0)) -le 8 ]; then ok "it gives up within the retry bound ($((t1 - 
 
 # ── 6. migrating forever: bounded ─────────────────────────────────────
 echo "== migrating forever =="
-echo "$P1" >"$HOME/.k2/daemon.port"
+echo "$P1" >"$HOME/$BRAND_HOME/daemon.port"
 plan "{\"/cli/heartbeat/list\": [$MIGRATING, [\"repeat\", \"\"]]}"
 k2_on "$P1" heartbeat list --json >/dev/null 2>&1 || true
 n="$(arrivals /cli/heartbeat/list)"
@@ -227,7 +230,7 @@ if [ "$n" = 1 ]; then ok "a POST answered 200 is never resent, whatever its body
 # The status rides after the body only inside the CLI: it never shows.
 plan '{}'
 rc=0; out="$(k2_on "$DEAD" heartbeat list --json 2>&1)" || rc=$?
-echo "$P1" >"$HOME/.k2/daemon.port"
+echo "$P1" >"$HOME/$BRAND_HOME/daemon.port"
 rc=0; out="$(k2_on "$DEAD" heartbeat list --json 2>&1)" || rc=$?
 if [[ "$out" != *__k2http* ]]; then ok "no status marker in the output (refused tries included)"; else bad "a status marker leaked: $out"; fi
 

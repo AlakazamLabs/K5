@@ -89,7 +89,7 @@ refused() {
     ok
     [ -z "$OUT" ] || die "$name: printed on stdout: $OUT"
     ok
-    local want="k2 $verb: '$flag' is not a path. k2 $verb takes paths and --agent <name> only, and is being retired."
+    local want="$BRAND_CLI $verb: '$flag' is not a path. $BRAND_CLI $verb takes paths and --agent <name> only, and is being retired."
     [ "$ERR" = "$want" ] || die "$name: stderr was: $ERR"
     ok
 }
@@ -144,7 +144,7 @@ no_name() { # no_name <case> <verb> <args...>
     ok
     [ ! -s "$T/requests.log" ] || die "$name: a request was sent"
     ok
-    [ "$ERR" = "k2 $verb: '--agent' needs a name." ] || die "$name: stderr was: $ERR"
+    [ "$ERR" = "$BRAND_CLI $verb: '--agent' needs a name." ] || die "$name: stderr was: $ERR"
     ok
 }
 no_name "reserve --agent --x"        reserve --agent --x some/path
@@ -208,7 +208,7 @@ ok
 
 # ── Hidden: no help tier, study page or schema entry names them.
 k2_as "" --help
-case "$OUT$ERR" in *"k2 reserve"*|*"k2 release"*) die "k2 --help names reserve or release" ;; esac
+case "$OUT$ERR" in *"$BRAND_CLI reserve"*|*"$BRAND_CLI release"*) die "$BRAND_CLI --help names reserve or release" ;; esac
 ok
 k2_as "" --schema
 printf '%s' "$OUT" | python3 -c '
@@ -216,7 +216,7 @@ import json, sys
 names = [c.get("name") or c.get("command") or "" for c in json.load(sys.stdin)["commands"]]
 bad = [n for n in names if n.split()[:1] in (["reserve"], ["release"])]
 assert not bad, bad
-' || die "k2 --schema lists reserve or release"
+' || die "$BRAND_CLI --schema lists reserve or release"
 ok
 
 echo "reserve_release_retiring: $pass passed"

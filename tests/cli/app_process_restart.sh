@@ -53,14 +53,14 @@ cleanup() {
     [ -n "$DAEMON_PID" ] && kill "$DAEMON_PID" 2>/dev/null || true
     sleep 0.5
     [ -n "$DAEMON_PID" ] && kill -9 "$DAEMON_PID" 2>/dev/null || true
-    for rf in "$DHOME"/.k2/apps/*/run/*.json; do
+    for rf in "$DHOME"/$BRAND_HOME/apps/*/run/*.json; do
         [ -f "$rf" ] || continue
         pid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$rf" 2>/dev/null || true)"
         [ -n "$pid" ] && kill -9 -- "-$pid" 2>/dev/null || true
     done
     for p in ${EXTRA_PIDS:-}; do kill -9 -- "-$p" 2>/dev/null || true; done
     if [ "$fail" -ne 0 ]; then
-        echo "--- daemon log tail ---" >&2; tail -40 "$SANDBOX"/daemon*.log >&2 || true
+        echo "--- daemon log tail ---" >&2; for f in "$SANDBOX"/daemon*.log; do tail -n 40 "$f"; done >&2 || true
     fi
     chmod -R u+w "$SANDBOX" 2>/dev/null || true
     rm -rf "$SANDBOX"
@@ -72,18 +72,18 @@ mkdir -p "$DHOME" "$SANDBOX/tmp"
 N=0
 start_daemon() {
     N=$((N + 1))
-    rm -f "$DHOME/.k2/heartbeat.port"
+    rm -f "$DHOME/$BRAND_HOME/heartbeat.port"
     HOME="$DHOME" TMPDIR="$SANDBOX/tmp" K2_APPS=1 K2_APPS_PROCESS=1 K2_AIRGAP=1 K2_APPS_WATCH_SECS=2 \
         K2_APPS_DEPLOY_TIMEOUT_SECS=15 K2_APPS_DRAIN_SECS=1 K2_APPS_STOP_GRACE_SECS=2 \
         "$DAEMON" > "$SANDBOX/daemon$N.log" 2>&1 &
     DAEMON_PID=$!
     for _ in $(seq 1 150); do
-        [ -s "$DHOME/.k2/heartbeat.port" ] && [ -s "$DHOME/.k2/heartbeat.token" ] && break
+        [ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] && [ -s "$DHOME/$BRAND_HOME/heartbeat.token" ] && break
         sleep 0.2
     done
-    [ -s "$DHOME/.k2/heartbeat.port" ] || { bad "daemon $N wrote its port"; exit 1; }
-    PORT="$(cat "$DHOME/.k2/heartbeat.port")"
-    OWNER_TOKEN="$(cat "$DHOME/.k2/heartbeat.token")"
+    [ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] || { bad "daemon $N wrote its port"; exit 1; }
+    PORT="$(cat "$DHOME/$BRAND_HOME/heartbeat.port")"
+    OWNER_TOKEN="$(cat "$DHOME/$BRAND_HOME/heartbeat.token")"
     for _ in $(seq 1 100); do
         curl -sf "http://127.0.0.1:$PORT/boot-status" | grep -q '"ready"' && break
         sleep 0.2
@@ -156,7 +156,7 @@ DEP1="$(inspect rst | jget runtime.live.deployment)"
 PID1="$(inspect rst | jget runtime.live.pid)"
 APORT1="$(inspect rst | jget runtime.live.port)"
 expect_has "front answers" "$(get "$FRONT" /hello)" "ok $PID1"
-RUNF="$DHOME/.k2/apps/rst/run/$DEP1.json"
+RUNF="$DHOME/$BRAND_HOME/apps/rst/run/$DEP1.json"
 expect_eq "run file: the App holds its log (file sink)" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("log"))' "$RUNF")" "file"
 
 echo "== A. the App survives a daemon restart and is adopted =="
@@ -164,7 +164,7 @@ kill_daemon
 alive "$PID1" && ok "the App outlived the daemon" || bad "the App outlived the daemon"
 out="$(get "$APORT1" /while-down)"
 expect_has "it answers with the daemon gone (no dead pipe)" "$out" "ok $PID1"
-LOG1="$DHOME/.k2/apps/rst/logs/$DEP1.log"
+LOG1="$DHOME/$BRAND_HOME/apps/rst/logs/$DEP1.log"
 expect_has "and logs into its own file" "$(cat "$LOG1")" "req /while-down"
 start_daemon
 wait_for "adopted: the front answers again" 15 sh -c "curl -s -m 2 http://127.0.0.1:$FRONT/after | grep -q 'ok $PID1'"
@@ -192,15 +192,15 @@ PID2="$(inspect rst | jget runtime.live.pid)"
 expect_ne "new deployment" "$DEP2" "$DEP1"
 expect_has "the front serves the new instance" "$(get "$FRONT" /b)" "ok $PID2"
 wait_for "the old instance is stopped" 15 sh -c "! kill -0 $PID1 2>/dev/null"
-expect_has "the restart says why" "$(inspect rst | jget lastDeployment.reason)" "log pipe went with the old K2 daemon"
+expect_has "the restart says why" "$(inspect rst | jget lastDeployment.reason)" "log pipe went with the old $BRAND_NAME daemon"
 expect_eq "no crash recorded" "$(failures rst)" "0"
 expect_eq "state running" "$(inspect rst | jget row.state)" "running"
 
 echo "== C. no survivor, left at restarting: started within seconds =="
 kill_daemon
 kill -9 -- "-$PID2" 2>/dev/null || kill -9 "$PID2"
-DB="$DHOME/.k2/k2.db"
-[ -f "$DB" ] || DB="$DHOME/.k2/k2so.db"
+DB="$DHOME/$BRAND_HOME/k2.db"
+[ -f "$DB" ] || DB="$DHOME/$BRAND_HOME/k2so.db"
 python3 - "$DB" <<'EOF'
 import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
@@ -213,7 +213,7 @@ wait_for "started again within seconds" 20 sh -c "curl -s -m 2 http://127.0.0.1:
 echo "  (took $((SECONDS - t0)) s from the daemon start)"
 PID3="$(inspect rst | jget runtime.live.pid)"
 expect_ne "a new process" "$PID3" "$PID2"
-expect_has "the restart says why" "$(inspect rst | jget lastDeployment.reason)" "the K2 daemon restarted"
+expect_has "the restart says why" "$(inspect rst | jget lastDeployment.reason)" "the $BRAND_NAME daemon restarted"
 expect_eq "state running" "$(inspect rst | jget row.state)" "running"
 expect_eq "no crash recorded" "$(failures rst)" "0"
 

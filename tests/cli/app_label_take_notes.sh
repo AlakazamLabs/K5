@@ -39,9 +39,9 @@ cleanup() {
 trap cleanup EXIT
 
 export HOME="$SANDBOX"
-mkdir -p "$HOME/.k2"
-echo "owner-token" >"$HOME/.k2/heartbeat.token"
-chmod 600 "$HOME/.k2/heartbeat.token"
+mkdir -p "$HOME/$BRAND_HOME"
+echo "owner-token" >"$HOME/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME/$BRAND_HOME/heartbeat.token"
 unset K2_HOOK_SOCK K2SO_HOOK_SOCK K2_HOOK_TOKEN K2SO_HOOK_TOKEN K2SO_PORT K5_HOOK_SOCK K5_HOOK_TOKEN || true
 
 # The answer the daemon gives when it moves a --skin site onto an App
@@ -87,7 +87,7 @@ class H(BaseHTTPRequestHandler):
 HTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
 PY
 STUB_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
-echo "$STUB_PORT" >"$HOME/.k2/heartbeat.port"
+echo "$STUB_PORT" >"$HOME/$BRAND_HOME/heartbeat.port"
 export K2_HOST=127.0.0.1 K2_PORT="$STUB_PORT"
 PORT="$STUB_PORT" ANSWER="$SANDBOX/answer.json" python3 "$SANDBOX/stub.py" &
 STUB_PID=$!

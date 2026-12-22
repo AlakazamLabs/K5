@@ -97,7 +97,7 @@ assert_short() { # label text [cap]
 echo "== no daemon: the index and every topic =="
 ndcap zen guide
 assert_eq "guide (index) exits 0" "$rc" "0"
-assert_contains "the index says where to start" "$out" "Start here: k2 zen guide gardens"
+assert_contains "the index says where to start" "$out" "Start here: $BRAND_CLI zen guide gardens"
 assert_short "the index" "$out"
 for t in $TOPICS; do
     assert_contains "the index lists $t" "$out" "  $t "
@@ -106,12 +106,12 @@ INDEX_JSON="$(nd zen guide --json)"
 got="$(printf '%s' "$INDEX_JSON" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-print(d["id"], " ".join(t["id"] for t in d["topics"]), "body" if d["body"].startswith("k2 zen guide") else "nobody")')"
+print(d["id"], " ".join(t["id"] for t in d["topics"]), "body" if d["body"].startswith("'"$BRAND_CLI"' zen guide") else "nobody")')"
 assert_eq "guide --json: id, topics in order, body" "$got" "index $TOPICS body"
 for t in $TOPICS; do
     ndcap zen guide "$t"
     assert_eq "guide $t exits 0" "$rc" "0"
-    assert_contains "guide $t starts with its name" "$(printf '%s\n' "$out" | sed -n 1p)" "k2 zen guide $t —"
+    assert_contains "guide $t starts with its name" "$(printf '%s\n' "$out" | sed -n 1p)" "$BRAND_CLI zen guide $t —"
     if [ "$t" = api ]; then assert_short "guide $t" "$out" "$API_MAX_LINES"; else assert_short "guide $t" "$out"; fi
     page="$out"
     ndcap zen guide "$t" --json
@@ -137,8 +137,8 @@ assert_contains "an unknown topic says so" "$out" "no guide topic 'nosuch'"
 # Garden data (contract-garden-data-v1 §11.4): the widget example.
 ndcap zen guide example board-lite
 assert_eq "board-lite exits 0" "$rc" "0"
-assert_contains "board-lite starts with its name" "$(printf '%s\n' "$out" | sed -n 1p)" "k2 zen guide example board-lite —"
-assert_contains "board-lite makes the widget" "$out" "k2 zen widget new board-lite --from board-lite"
+assert_contains "board-lite starts with its name" "$(printf '%s\n' "$out" | sed -n 1p)" "$BRAND_CLI zen guide example board-lite —"
+assert_contains "board-lite makes the widget" "$out" "$BRAND_CLI zen widget new board-lite --from board-lite"
 assert_short "board-lite" "$out"
 ndcap zen guide example board-lite --toml
 assert_eq "board-lite --toml exits 0" "$rc" "0"
@@ -147,7 +147,7 @@ ndcap zen guide example board-lite --script
 assert_eq "board-lite --script exits 0" "$rc" "0"
 printf '%s\n' "$out" > "$SANDBOX/board-lite.sh"
 if bash -n "$SANDBOX/board-lite.sh"; then ok "board-lite --script is valid bash"; else bad "board-lite --script is valid bash"; fi
-assert_contains "board-lite --script uses the change feed" "$out" "k2 store changes --widget"
+assert_contains "board-lite --script uses the change feed" "$out" "$BRAND_CLI store changes --widget"
 ndcap zen guide example board-lite --toml --script
 assert_eq "board-lite --toml --script exits 2" "$rc" "2"
 ndcap zen guide example --list
@@ -160,7 +160,7 @@ ndcap zen guide --bogus
 assert_eq "an unknown flag exits 2" "$rc" "2"
 ndcap zen guide --help
 assert_eq "guide --help exits 0" "$rc" "0"
-assert_contains "guide --help shows the pipe" "$out" "k2 zen guide example bottom-bar --toml > ~/.k2/zen/gardens/<id>.toml"
+assert_contains "guide --help shows the pipe" "$out" "$BRAND_CLI zen guide example bottom-bar --toml > ~/.k2/zen/gardens/<id>.toml"
 
 echo "== no daemon: the examples =="
 EXAMPLES="$(nd zen guide example --list | tr '\n' ' ' | sed 's/ $//')"
@@ -169,7 +169,7 @@ for n in $EXAMPLES; do
     ndcap zen guide example "$n"
     assert_eq "example $n exits 0" "$rc" "0"
     assert_short "example $n" "$out"
-    assert_contains "example $n shows how to pipe it" "$out" "k2 zen guide example $n --toml > ~/.k2/zen/gardens/<id>.toml"
+    assert_contains "example $n shows how to pipe it" "$out" "$BRAND_CLI zen guide example $n --toml > ~/.k2/zen/gardens/<id>.toml"
     ndcap zen guide example "$n" --toml
     assert_eq "example $n --toml exits 0" "$rc" "0"
     assert_eq "example $n --toml is a whole file" "$(printf '%s\n' "$out" | sed -n 1p)" "schema = 1"
@@ -202,30 +202,30 @@ for args in "zen" "zen help" "zen --help" "zen -h" "zen validate --help" "help z
     ndcap $args
     if [ "$args" = "help zen" ]; then
         # `k2 help` stays daemon-gated (tests/cli/study.sh pins that).
-        assert_eq "k2 help zen still needs a daemon" "$rc" "1"
+        assert_eq "$BRAND_CLI help zen still needs a daemon" "$rc" "1"
         continue
     fi
-    assert_eq "k2 $args exits 0 with no daemon" "$rc" "0"
-    assert_contains "k2 $args names the guide" "$out" "k2 zen guide [<topic>] [--json]"
-    assert_contains "k2 $args says where to start" "$out" "New to Gardens? k2 zen guide."
+    assert_eq "$BRAND_CLI $args exits 0 with no daemon" "$rc" "0"
+    assert_contains "$BRAND_CLI $args names the guide" "$out" "$BRAND_CLI zen guide [<topic>] [--json]"
+    assert_contains "$BRAND_CLI $args says where to start" "$out" "New to Gardens? $BRAND_CLI zen guide."
 done
 ndcap zen validate
 assert_eq "a daemon verb still needs a daemon" "$rc" "1"
-assert_contains "a daemon verb says it can't connect" "$out" "Cannot connect to K2"
+assert_contains "a daemon verb says it can't connect" "$out" "Cannot connect to $BRAND_NAME"
 ndcap study zen
-assert_eq "k2 study zen exits 0" "$rc" "0"
+assert_eq "$BRAND_CLI study zen exits 0" "$rc" "0"
 assert_contains "study zen states the one rule" "$out" "Every page keeps two buttons the human can reach in one click"
-assert_contains "study zen points to the guide" "$out" "k2 zen guide                       short pages; no daemon needed"
-assert_short "k2 study zen" "$out"
+assert_contains "study zen points to the guide" "$out" "$BRAND_CLI zen guide                       short pages; no daemon needed"
+assert_short "$BRAND_CLI study zen" "$out"
 assert_contains "study catalog lists zen" "$(nd study)" "  zen                 Zen Gardens"
-got="$(nd study zen --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["id"], "k2 zen guide" in d["body"])')"
+got="$(nd study zen --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["id"], "'"$BRAND_CLI"' zen guide" in d["body"])')"
 assert_eq "study zen --json" "$got" "zen True"
 got="$(nd --schema | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 cmds = d["commands"] if isinstance(d, dict) else d
 print([c["usage"] for c in cmds if c.get("name") == "zen guide"][0].split(" |")[0])')"
-assert_eq "--schema lists zen guide" "$got" "k2 zen guide [<topic>] [--json]"
+assert_eq "--schema lists zen guide" "$got" "$BRAND_CLI zen guide [<topic>] [--json]"
 
 # ── FC-T18 drift: the pages name every grammar value ─────────────────────
 echo "== drift: pages name the grammar =="
@@ -254,8 +254,8 @@ for k in zen-toggle garden-switcher drag-region "12 content widgets, 10 Zen cont
     assert_contains "required names $k" "$REQUIRED_PAGE" "$k"
 done
 UNDO_PAGE="$(nd zen guide undo)"
-assert_contains "undo: an older app keeps the old strip (FC64)" "$UNDO_PAGE" "the app is older than K2 on this computer (the daemon)"
-assert_contains "undo: don't edit K2 source (FC64)" "$UNDO_PAGE" "Don't edit K2's source to force it."
+assert_contains "undo: an older app keeps the old strip (FC64)" "$UNDO_PAGE" "the app is older than $BRAND_NAME on this computer (the daemon)"
+assert_contains "undo: don't edit $BRAND_NAME source (FC64)" "$UNDO_PAGE" "Don't edit $BRAND_NAME's source to force it."
 assert_contains "undo: chrome-only files need --force (FC49)" "$UNDO_PAGE" "A file with its own layout, widgets (Zen controls count) or theme
   tables needs --force."
 
@@ -263,19 +263,19 @@ assert_contains "undo: chrome-only files need --force (FC49)" "$UNDO_PAGE" "A fi
 echo "== boot a headless daemon in a temp HOME =="
 # Own TMPDIR / XDG_RUNTIME_DIR: the daemon's private runtime dir (rendered
 # frpc.toml) must never be the real one (2026-10-14 incident).
-mkdir -p "$SANDBOX/.k2" "$SANDBOX/shim" "$SANDBOX/tmp" "$SANDBOX/run"
+mkdir -p "$SANDBOX/$BRAND_HOME" "$SANDBOX/shim" "$SANDBOX/tmp" "$SANDBOX/run"
 TMPDIR="$SANDBOX/tmp" XDG_RUNTIME_DIR="$SANDBOX/run" K2_RUNTIME_DIR= \
     HOME="$SANDBOX" K2_TEST_AGENT_SHIM_DIR="$SANDBOX/shim" K2SO_WATCHDOG_DISABLED=1 \
     K2_HEARTBEAT_NO_SELF_HEAL=1 K2_SUBSCRIPTION_PROBE=deny \
     "$DAEMON_BIN" >"$SANDBOX/daemon.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 200); do
-    [ -s "$SANDBOX/.k2/daemon.port" ] && [ -s "$SANDBOX/.k2/daemon.token" ] && break
+    [ -s "$SANDBOX/$BRAND_HOME/daemon.port" ] && [ -s "$SANDBOX/$BRAND_HOME/daemon.token" ] && break
     sleep 0.1
 done
-[ -s "$SANDBOX/.k2/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SANDBOX/daemon.log" >&2; exit 1; }
-PORT="$(cat "$SANDBOX/.k2/daemon.port")"
-TOKEN="$(cat "$SANDBOX/.k2/daemon.token")"
+[ -s "$SANDBOX/$BRAND_HOME/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SANDBOX/daemon.log" >&2; exit 1; }
+PORT="$(cat "$SANDBOX/$BRAND_HOME/daemon.port")"
+TOKEN="$(cat "$SANDBOX/$BRAND_HOME/daemon.token")"
 phase=""
 for _ in $(seq 1 300); do
     phase="$(curl -s "http://127.0.0.1:$PORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
@@ -283,7 +283,7 @@ for _ in $(seq 1 300); do
     sleep 0.1
 done
 [ "$phase" = "ready" ] || { echo "FAIL: daemon never reached ready" >&2; exit 1; }
-ZEN="$SANDBOX/.k2/zen"
+ZEN="$(brand_shown_home "$SANDBOX")/zen"
 
 run_k2() {
     env -u K2_HOOK_SOCK -u K2SO_HOOK_SOCK -u K2SO_PORT -u K2SO_HOOK_TOKEN -u K2_PROJECT_PATH \
@@ -299,7 +299,7 @@ capture() {
 
 resp="$(curl -s -X POST "http://127.0.0.1:$PORT/cli/zen/setup?token=$TOKEN" -H 'Content-Type: application/json' --data-raw '{}')"
 assert_contains "setup made the temp Zen folder" "$resp" '"createdFolder":true'
-[ "$(cd "$ZEN" && pwd -P)" = "$(cd "$SANDBOX/.k2/zen" && pwd -P)" ] && ok "the Zen folder is under the temp HOME" || bad "Zen folder outside the sandbox"
+[ "$(cd "$ZEN" && pwd -P)" = "$(cd "$SANDBOX/$BRAND_HOME/zen" && pwd -P)" ] && ok "the Zen folder is under the temp HOME" || bad "Zen folder outside the sandbox"
 capture zen garden new "Guide scratch"
 assert_eq "a scratch Garden for the examples (FC67)" "$rc" "0"
 SCRATCH="$(printf '%s\n' "$out" | sed -n 1p)"
@@ -362,7 +362,7 @@ quoted_error() {
     printf '%s\n' "$1" | grep -E '^  gardens/<id>\.toml:' | sed -e 's/^  //' -e "s/<id>/$SCRATCH/"
 }
 # widgets (FC63): three lines, not a whole file; the page says "under schema = 1".
-wrong="$(printf '%s\n' "$WIDGETS_PAGE" | sed -n '/^WRONG FILE/,/^k2 zen validate prints/p' | grep -E '^    ' | sed 's/^    //')"
+wrong="$(printf '%s\n' "$WIDGETS_PAGE" | sed -n "/^WRONG FILE/,/^$BRAND_CLI zen validate prints/p" | grep -E '^    ' | sed 's/^    //')"
 assert_eq "the widgets wrong file is three lines (FC63)" "$(line_count "$wrong")" "3"
 printf 'schema = 1\n%s\n' "$wrong" >"$SCRATCH_FILE"
 want="$(quoted_error "$WIDGETS_PAGE")"
@@ -370,9 +370,9 @@ want="$(quoted_error "$WIDGETS_PAGE")"
 capture zen validate --garden "$SCRATCH"
 assert_eq "the widgets wrong file fails validate" "$rc" "1"
 assert_contains "the widgets wrong file gives the quoted error" "$out" "$want"
-assert_contains "the error's own hint names the required page" "$out" "See k2 zen guide required."
+assert_contains "the error's own hint names the required page" "$out" "See $BRAND_CLI zen guide required."
 # required (FC66): a whole failing file, still not pipeable.
-wrong="$(printf '%s\n' "$REQUIRED_PAGE" | sed -n '/^FAILING FILE/,/^k2 zen validate prints/p' | grep -E '^    ' | sed 's/^    //')"
+wrong="$(printf '%s\n' "$REQUIRED_PAGE" | sed -n "/^FAILING FILE/,/^$BRAND_CLI zen validate prints/p" | grep -E '^    ' | sed 's/^    //')"
 assert_eq "the required failing file starts with schema = 1" "$(printf '%s\n' "$wrong" | sed -n 1p)" "schema = 1"
 printf '%s\n' "$wrong" >"$SCRATCH_FILE"
 want="$(quoted_error "$REQUIRED_PAGE")"
@@ -389,25 +389,25 @@ assert_eq "the required page's fix validates" "$rc" "0"
 printf 'schema = 1\n[[widget]]\nkind = "drag-region"\nslot = "top"\n' >"$SCRATCH_FILE"
 capture zen validate --garden "$SCRATCH"
 assert_eq "drag-region fails validate" "$rc" "1"
-quote="$(printf '%s\n' "$BANDS_PAGE" | grep -F 'K2 makes the empty space' | sed 's/^ *//')"
+quote="$(printf '%s\n' "$BANDS_PAGE" | grep -F "$BRAND_NAME makes the empty space" | sed 's/^ *//')"
 assert_contains "bands quotes the real drag-region error" "$out" "$quote"
 # menus: slot = "menu" needs both keys.
 printf 'schema = 1\n[[widget]]\nkind = "garden-switcher"\nslot = "top"\n[[widget]]\nkind = "zen-toggle"\nslot = "menu"\n' >"$SCRATCH_FILE"
 capture zen validate --garden "$SCRATCH"
 assert_eq "slot = menu without menu fails" "$rc" "1"
-assert_contains "and the hint names the menus page" "$out" "Help: k2 zen guide menus"
+assert_contains "and the hint names the menus page" "$out" "Help: $BRAND_CLI zen guide menus"
 
 echo "== validate hints point at the guide (FC35) =="
 printf 'schema = 1\n[[widget]]\nid = "a"\nkind = "agents"\nslot = "top"\n' >"$SCRATCH_FILE"
 capture zen validate --garden "$SCRATCH"
 assert_eq "agents in the top band fails" "$rc" "1"
-assert_contains "a slot error points at bands" "$out" "Help: k2 zen guide bands"
+assert_contains "a slot error points at bands" "$out" "Help: $BRAND_CLI zen guide bands"
 printf 'schema = 1\n[[widget]]\nid = "a"\nkind = "agents"\ncolumn = 0\n[widget.props]\nhom = "Work"\n' >"$SCRATCH_FILE"
 capture zen validate --garden "$SCRATCH"
-assert_contains "a prop error points at widgets" "$out" "Help: k2 zen guide widgets"
+assert_contains "a prop error points at widgets" "$out" "Help: $BRAND_CLI zen guide widgets"
 printf 'schema = 1\n[colors.light]\nacent = "#fff"\n' >"$SCRATCH_FILE"
 capture zen validate --garden "$SCRATCH"
-assert_contains "a theme error points at themes" "$out" "Help: k2 zen guide themes"
+assert_contains "a theme error points at themes" "$out" "Help: $BRAND_CLI zen guide themes"
 capture zen validate --garden "$SCRATCH" --json
 case "$out" in *"Help:"*) bad "--json must stay pure JSON: $out" ;; *) ok "--json carries no hint line" ;; esac
 capture zen reset --garden "$SCRATCH"
@@ -418,10 +418,10 @@ assert_eq "everything validates after the reset" "$rc" "0"
 echo "== safe-mode lines are the app's own (FC-T18) =="
 SAFE_PAGE="$(nd zen guide safe-mode)"
 # The app's sentences, with typographic apostrophes made plain and the
-# product's name as the default brand file spells it (the app builds the
-# name in from brand/k2/brand.toml; cli/k2 is the default brand's).
-product="$(sed -n 's/^product = "\(.*\)"$/\1/p' "$PROJECT_ROOT/brand/k2/brand.toml")"
-[ -n "$product" ] || { echo "FAIL: no [names] product in brand/k2/brand.toml" >&2; exit 1; }
+# product's name as the brand file under test spells it (the app builds the
+# name in from its brand's brand.toml).
+product="$(sed -n 's/^product = "\(.*\)"$/\1/p' "$PROJECT_ROOT/brand/$BRAND_CLI/brand.toml")"
+[ -n "$product" ] || { echo "FAIL: no [names] product in brand/$BRAND_CLI/brand.toml" >&2; exit 1; }
 app_text="$(sed -e "s/’/'/g" -e "s/[$]{PRODUCT_NAME}/$product/g" "$ZEN_VIEW")"
 lines="$(printf '%s\n' "$SAFE_PAGE" | sed -n '/^THE LINES$/,/^THE WAYS OUT/p' | grep -E '^  [A-Z]' | grep -v '^  When ')"
 assert_eq "safe-mode quotes nine lines" "$(line_count "$lines")" "9"
@@ -442,7 +442,7 @@ while IFS= read -r l; do
     esac
 done <<< "$lines"
 assert_contains "safe-mode quotes the banner title" "$app_text" "$(printf '%s\n' "$SAFE_PAGE" | sed -n '/The banner says "/,/"/p' | tr '\n' ' ' | sed -e 's/.*The banner says "//' -e 's/",.*//' -e 's/  */ /g')"
-for way in "Ctrl+Cmd+Z on macOS, Ctrl+Alt+Z on Linux." "View > Exit Zen Mode" "Hold Shift while turning Zen on" "k2 zen reset --garden <id>"; do
+for way in "Ctrl+Cmd+Z on macOS, Ctrl+Alt+Z on Linux." "View > Exit Zen Mode" "Hold Shift while turning Zen on" "$BRAND_CLI zen reset --garden <id>"; do
     assert_contains "safe-mode lists the way out: $way" "$SAFE_PAGE" "$way"
 done
 

@@ -50,10 +50,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$SANDBOX/.k2" "$SANDBOX/shim"
+mkdir -p "$SANDBOX/$BRAND_HOME" "$SANDBOX/shim"
 # Apps (beta) are on by default since 0.46.3; these checks pin the
 # "Apps off" fallback, so this server has them switched off.
-printf '{"apps": false}\n' >"$SANDBOX/.k2/settings.json"
+printf '{"apps": false}\n' >"$SANDBOX/$BRAND_HOME/settings.json"
 # A stand-in type checker (the real tsc-rs is optional and not needed here):
 # it answers like `tsc --pretty false` for the project it is handed.
 cat >"$SANDBOX/fake-tsc-rs" <<'SH'
@@ -72,12 +72,12 @@ env -u K2_HOOK_SOCK -u K2SO_HOOK_SOCK -u K2_HOOK_TOKEN -u K2SO_HOOK_TOKEN -u K2_
 DAEMON_PID=$!
 
 for _ in $(seq 1 200); do
-    [ -s "$SANDBOX/.k2/daemon.port" ] && [ -s "$SANDBOX/.k2/daemon.token" ] && break
+    [ -s "$SANDBOX/$BRAND_HOME/daemon.port" ] && [ -s "$SANDBOX/$BRAND_HOME/daemon.token" ] && break
     sleep 0.1
 done
-[ -s "$SANDBOX/.k2/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SANDBOX/daemon.log" >&2; exit 1; }
-PORT="$(cat "$SANDBOX/.k2/daemon.port")"
-TOKEN="$(cat "$SANDBOX/.k2/daemon.token")"
+[ -s "$SANDBOX/$BRAND_HOME/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SANDBOX/daemon.log" >&2; exit 1; }
+PORT="$(cat "$SANDBOX/$BRAND_HOME/daemon.port")"
+TOKEN="$(cat "$SANDBOX/$BRAND_HOME/daemon.token")"
 phase=""
 for _ in $(seq 1 300); do
     phase="$(curl -s "http://127.0.0.1:$PORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
@@ -86,7 +86,7 @@ for _ in $(seq 1 300); do
 done
 [ "$phase" = "ready" ] || { echo "FAIL: daemon never reached ready" >&2; exit 1; }
 
-ZEN="$SANDBOX/.k2/zen"
+ZEN="$(brand_shown_home "$SANDBOX")/zen"
 WS="$SANDBOX/ws"
 mkdir -p "$WS"
 WS="$(cd "$WS" && pwd -P)"
@@ -209,7 +209,7 @@ assert_contains "running says so" "$out" "rt-web: running"
 capture publish stop rt-web
 capture publish status rt-web
 assert_eq "a stopped App exits 1" "$rc" "1"
-assert_contains "stopped suggests start" "$out" "k2 publish start rt-web"
+assert_contains "stopped suggests start" "$out" "$BRAND_CLI publish start rt-web"
 capture publish rm rt-web
 
 echo "== k2 zen inspect =="

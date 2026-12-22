@@ -27,7 +27,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; BRAND_SHELL="$(cli_brand_shell)"; CLI_UNDER_TEST="$BRAND_SHELL"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 
@@ -64,16 +64,16 @@ capture_nod() {
 
 capture_nod llm tokens --help
 assert_eq "llm tokens --help exit 0" "$rc" "0"
-assert_contains "help: list" "$out" "k2 llm tokens list [--tool <tool>] [--json]"
-assert_contains "help: add" "$out" "k2 llm tokens add <tool> <label> [--device]        add a subscription"
-assert_contains "help: add-key" "$out" "k2 llm tokens add-key <tool> <label>               add an API token"
-assert_contains "help: switch" "$out" "k2 llm tokens switch <tool> <label>                use this token as the server default"
-assert_contains "help: next" "$out" "k2 llm tokens next <tool>"
+assert_contains "help: list" "$out" "$BRAND_CLI llm tokens list [--tool <tool>] [--json]"
+assert_contains "help: add" "$out" "$BRAND_CLI llm tokens add <tool> <label> [--device]        add a subscription"
+assert_contains "help: add-key" "$out" "$BRAND_CLI llm tokens add-key <tool> <label>               add an API token"
+assert_contains "help: switch" "$out" "$BRAND_CLI llm tokens switch <tool> <label>                use this token as the server default"
+assert_contains "help: next" "$out" "$BRAND_CLI llm tokens next <tool>"
 assert_contains "help: pin wording" "$out" "use this token for a workspace"
-assert_contains "help: alias line" "$out" "\`k2 llm accounts …\` is the same command (alias)."
+assert_contains "help: alias line" "$out" "\`$BRAND_CLI llm accounts …\` is the same command (alias)."
 assert_contains "help: every session" "$out" "Changing the server"
-assert_contains "help: read-only" "$out" "Agents and K2 terminals are read-only"
-assert_contains "help: study" "$out" "k2 study llm-tokens"
+assert_contains "help: read-only" "$out" "Agents and $BRAND_NAME terminals are read-only"
+assert_contains "help: study" "$out" "$BRAND_CLI study llm-tokens"
 assert_absent "help: no wallet word" "$out" "wallet"
 assert_absent "help: no pool word" "$out" "pool"
 tokens_help="$out"
@@ -91,22 +91,22 @@ assert_eq "alias help needs no daemon" "$rc" "0"
 set +e
 out="$(env HOME="$HOME1" "$K2_CLI" llm 2>&1)"; rc=$?
 set -e
-assert_eq "bare k2 llm prints help, no daemon" "$rc" "0"
-assert_contains "bare k2 llm help text" "$out" "LLM tokens: subscriptions and API tokens"
+assert_eq "bare $BRAND_CLI llm prints help, no daemon" "$rc" "0"
+assert_contains "bare $BRAND_CLI llm help text" "$out" "LLM tokens: subscriptions and API tokens"
 capture_nod help llm
-assert_contains "k2 help llm" "$out" "k2 llm tokens list"
+assert_contains "$BRAND_CLI help llm" "$out" "$BRAND_CLI llm tokens list"
 
 capture_nod llm tokens frobnicate
 assert_eq "unknown verb exit 2" "$rc" "2"
-assert_contains "unknown verb points at tokens help" "$out" "k2 llm tokens --help"
+assert_contains "unknown verb points at tokens help" "$out" "$BRAND_CLI llm tokens --help"
 capture_nod llm accounts frobnicate
 assert_eq "alias: unknown verb exit 2" "$rc" "2"
 capture_nod llm frobnicate
 assert_eq "unknown llm noun exit 2" "$rc" "2"
-assert_contains "unknown noun points at tokens help" "$out" "k2 llm tokens --help"
+assert_contains "unknown noun points at tokens help" "$out" "$BRAND_CLI llm tokens --help"
 capture_nod llm tokens add claude
 assert_eq "add without a label exit 2" "$rc" "2"
-assert_contains "add usage says tokens" "$out" "usage: k2 llm tokens add <tool> <label> [--device]"
+assert_contains "add usage says tokens" "$out" "usage: $BRAND_CLI llm tokens add <tool> <label> [--device]"
 capture_nod llm tokens add gemini work
 assert_eq "add on a tool without subscriptions exit 2" "$rc" "2"
 assert_contains "says which tools" "$out" "claude, codex, grok"
@@ -122,7 +122,7 @@ assert_eq "rename without new label exit 2" "$rc" "2"
 capture_nod llm accounts rename claude a
 assert_eq "alias: rename without new label exit 2" "$rc" "2"
 
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$BRAND_SHELL")"
 assert_eq "catalog: llm tool id" "$(_cli_tool_id_for_verb llm)" "llm-accounts"
 assert_eq "catalog: llm-accounts is an id tool" "$(_cli_tool_default_mode llm-accounts)" "id"
 if _cli_tool_is_locked llm-accounts; then ok "catalog: llm-accounts is locked"; else bad "catalog: llm-accounts is locked"; fi
@@ -138,7 +138,7 @@ for n in ("llm tokens list", "llm tokens status", "llm tokens usage", "llm token
     assert n in names, n
 assert not any(n.startswith("llm accounts") for n in names), sorted(n for n in names if n.startswith("llm"))
 ' && ok "schema lists llm tokens verbs" || bad "schema llm tokens verbs"
-help_daily="$(sed -n '/^cmd_help_v2_daily() {/,/^}/p' "$CLI_BASH_SOURCE")"
+help_daily="$(sed -n '/^cmd_help_v2_daily() {/,/^}/p' "$BRAND_SHELL")"
 assert_contains "daily help lists llm tokens" "$help_daily" "llm tokens list"
 
 # ── 2. stub daemon ───────────────────────────────────────────────────
@@ -147,12 +147,17 @@ OWNER="owner-disk-token-llmacc"
 SCOPED="sess77.scoped-secret-llmacc"
 PASTED="PASTE-ME-4242-CODE"
 HOME2="$WORK/home2"
-mkdir -p "$HOME2/.k2"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 python3 - "$WORK" "$SCOPED" <<'PYEOF' &
 import json, os, sys, urllib.parse
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 work, scoped = sys.argv[1], sys.argv[2]
@@ -322,7 +327,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(B(data))
 
     def do_GET(self):
         self._go("GET")
@@ -361,8 +366,8 @@ assert_contains "list: usage age" "$out" "Weekly 10% (never checked)"
 assert_contains "list: default since" "$out" "Claude: (server default since "
 assert_contains "list: default set by" "$out" " by owner-token)"
 assert_contains "list: idle login" "$out" "personal"
-assert_contains "list: empty tool" "$out" "Codex: no tokens (add a subscription: k2 llm tokens add codex <label>)"
-assert_contains "list: api-key-only tool" "$out" "Gemini: no API tokens (add one: k2 llm tokens add-key gemini <label>)"
+assert_contains "list: empty tool" "$out" "Codex: no tokens (add a subscription: $BRAND_CLI llm tokens add codex <label>)"
+assert_contains "list: api-key-only tool" "$out" "Gemini: no API tokens (add one: $BRAND_CLI llm tokens add-key gemini <label>)"
 assert_contains "list: unsupported tool" "$out" "Cursor Agent: no tokens yet"
 assert_contains "list: used by" "$out" "used by: workspace builder (in use)"
 assert_contains "list: api token marker" "$out" "API token · billed per token"
@@ -415,8 +420,8 @@ out="$(owner llm tokens switch claude personal)"
 assert_contains "switch says server default" "$out" "claude: server default is now personal (was work)"
 assert_contains "switch warns about a used-up token" "$out" "WARN: personal is at 100% of its Weekly limit until 2026-10-10T12:00:00Z"
 assert_absent "switch: profile swapped, no note" "$out" "Note: ~/.claude.json"
-assert_contains "switch names an outside sign-in it saved" "$out" 'Saved a sign-in made outside K2 (someone@example.test) as the new token "someone@example.test"; the token "work" was left as it was.'
-assert_contains "switch names a token that needs signing in again" "$out" '"work" held another account'"'"'s sign-in; it needs signing in again (k2 llm tokens login claude "work").'
+assert_contains "switch names an outside sign-in it saved" "$out" 'Saved a sign-in made outside '"$BRAND_NAME"' (someone@example.test) as the new token "someone@example.test"; the token "work" was left as it was.'
+assert_contains "switch names a token that needs signing in again" "$out" '"work" held another account'"'"'s sign-in; it needs signing in again ('"$BRAND_CLI"' llm tokens login claude "work").'
 
 assert_contains "switch says every chat" "$out" "every chat that uses Server default on this server"
 assert_eq "switch is a POST" "$(last method)" "POST"
@@ -483,7 +488,7 @@ set +e
 cell llm tokens switch claude personal >/dev/null 2>"$WORK/err"; rc=$?
 set -e
 assert_eq "passport switch → exit 3" "$rc" "3"
-assert_contains "owner_only hint" "$(cat "$WORK/err")" "owner_only: Change tokens on Settings → Language Models → Subs / Tokens, or run k2 from a terminal outside K2."
+assert_contains "owner_only hint" "$(cat "$WORK/err")" "owner_only: Change tokens on Settings → Language Models → Subs / Tokens, or run $BRAND_CLI from a terminal outside $BRAND_NAME."
 assert_eq "passport mutation sent the scoped token" "$(last token)" "$SCOPED"
 assert_absent "passport mutation never the owner token" "$(tail -n 1 "$WORK/reqs.jsonl")" "$OWNER"
 
@@ -499,7 +504,7 @@ assert_contains "prints the device code" "$out" "Enter this code on that page: W
 assert_eq "sign-in page printed once" "$(printf '%s\n' "$out" | grep -c 'Open this page')" "1"
 assert_contains "prompts for the code" "$err_text" "Paste the code:"
 assert_contains "signed in line" "$out" "Signed in: claude subscription 'fresh'."
-assert_contains "make-default offer" "$out" "It is not the server default. To use it now: k2 llm tokens switch claude 'fresh'"
+assert_contains "make-default offer" "$out" "It is not the server default. To use it now: $BRAND_CLI llm tokens switch claude 'fresh'"
 assert_absent "pasted code never in stdout" "$out" "$PASTED"
 assert_absent "pasted code never in stderr" "$err_text" "$PASTED"
 python3 - "$WORK/reqs.jsonl" "$PASTED" <<'PY' && ok "add body + login/input carries the pasted code" || bad "add/login input bodies"
@@ -599,7 +604,7 @@ json_out="$(owner llm tokens pins --json)"
 python3 -c 'import json,sys; v=json.loads(sys.argv[1]); assert v["pins"][0]["accountId"]=="acc_personal", v' "$json_out" \
     && ok "pins --json passes the body through" || bad "pins --json passthrough"
 out="$(cell llm tokens pins)"
-assert_contains "pins works from a K2 terminal" "$out" "-> personal"
+assert_contains "pins works from a $BRAND_NAME terminal" "$out" "-> personal"
 assert_eq "passport pins sends the scoped token" "$(grep '/cli/llm/accounts/pins' "$WORK/reqs.jsonl" | tail -n 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')" "$SCOPED"
 set +e
 cell llm tokens pin --workspace builder claude personal >/dev/null 2>"$WORK/err"; rc=$?
@@ -624,7 +629,7 @@ json_out="$(owner llm tokens for builder/2 --json)"
 python3 -c 'import json,sys; v=json.loads(sys.argv[1]); assert v["maxPercent"]==42 and v["source"]=="pinned", v' "$json_out" \
     && ok "for --json passes the body through" || bad "for --json passthrough"
 out="$(cell llm tokens for builder/2)"
-assert_contains "for works from a K2 terminal" "$out" "usage: 42%"
+assert_contains "for works from a $BRAND_NAME terminal" "$out" "usage: 42%"
 assert_eq "passport for sends the scoped token" "$(last token)" "$SCOPED"
 out="$(owner llm tokens for builder/2 --refresh)"
 assert_eq "for --refresh is a POST" "$(last method)" "POST"

@@ -33,16 +33,16 @@ trap 'rm -rf "$WORK"' EXIT
 STUBS="$WORK/stubs"
 H="$WORK/home"
 LOG="$WORK/curl.log"
-mkdir -p "$STUBS" "$H/.k2"
-WANT_URL="https://github.com/AlakazamLabs/K5/releases/download/v0.46.7/daemon-latest.json"
-cat >"$WORK/manifest.json" <<'EOF'
+mkdir -p "$STUBS" "$H/$BRAND_HOME"
+WANT_URL="$BRAND_DOWNLOADS/v0.46.7/daemon-latest.json"
+cat >"$WORK/manifest.json" <<EOF
 {
   "version": "0.46.7",
   "platforms": {
     "linux-x86_64": {
-      "url": "https://github.com/AlakazamLabs/K5/releases/download/v0.46.7/k2-daemon-linux-x86_64",
+      "url": "$BRAND_DOWNLOADS/v0.46.7/k2-daemon-linux-x86_64",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-      "sig2": "https://github.com/AlakazamLabs/K5/releases/download/v0.46.7/k2-daemon-linux-x86_64.sig2"
+      "sig2": "$BRAND_DOWNLOADS/v0.46.7/k2-daemon-linux-x86_64.sig2"
     }
   }
 }
@@ -112,23 +112,29 @@ for v in 0.46.5 v0.46.5; do
     if [ -s "$LOG" ]; then bad "$v: sent a request:"; sed 's/^/      | /' "$LOG" >&2; else ok "$v: sent nothing"; fi
 done
 
-# 0.46.20: no --version reads K2's fixed feed (the k2-feed release), never
-# releases/latest, and another product's manifest (0.47.0 is K5) is refused
-# with its line. A file:// manifest stands in for the feed's answer.
-echo "== no --version: the k2-feed manifest =="
-FEED_URL="https://github.com/AlakazamLabs/K5/releases/download/k2-feed/daemon-latest.json"
+# 0.46.20: no --version reads the brand's fixed feed (K2's: the k2-feed
+# release; K5's: its own host), never releases/latest. In brand k2 another
+# product's manifest (0.47.0 is K5) is refused with its line; K5 has no
+# product after it. A file:// manifest stands in for the feed's answer.
+echo "== no --version: the brand's feed manifest =="
+FEED_URL="$BRAND_DAEMON_FEED"
 WANT_URL="$FEED_URL"
-sed -i.bak "s#$(printf '%s' "https://github.com/AlakazamLabs/K5/releases/download/v0.46.7/daemon-latest.json")#$FEED_URL#" "$STUBS/curl"
+sed -i.bak "s#$BRAND_DOWNLOADS/v0.46.7/daemon-latest.json#$FEED_URL#" "$STUBS/curl"
 run
 [ "$RC" -eq 0 ] && ok "feed: exit 0" || bad "feed: exit $RC (want 0)"
 has "feed: the dry run's manifest url" "$OUT" "  manifest url:   $FEED_URL"
-if grep -q 'releases/latest' "$LOG"; then bad "feed: asked releases/latest"; sed 's/^/      | /' "$LOG" >&2; else ok "feed: never asked releases/latest"; fi
+if grep -q 'github.com/[^ ]*/releases/latest' "$LOG"; then bad "feed: asked GitHub's releases/latest"; sed 's/^/      | /' "$LOG" >&2; else ok "feed: never asked releases/latest"; fi
 for mv in 0.47.0 0.48.1 1.0.0; do
     echo "== another product's manifest ($mv) =="
     sed "s/0\.46\.7/$mv/g" "$WORK/manifest.json" >"$WORK/other.json"
     run --manifest-url "file://$WORK/other.json"
+    if [ "$BRAND_CLI" = k5 ]; then
+        [ "$RC" -eq 0 ] && ok "$mv: K5's own: exit 0" || { bad "$mv: exit $RC (want 0)"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; }
+        has "$mv: the manifest's version" "$OUT" "  manifest ver:   $mv"
+        continue
+    fi
     [ "$RC" -eq 1 ] && ok "$mv: exit 1" || bad "$mv: exit $RC (want 1)"
-    has "$mv: says why" "$OUT" "$mv is a different product (K5), not a K2 update: K2 installs only K2 updates. Use Upgrade to K5 instead."
+    has "$mv: says why" "$OUT" "$mv is a different product (K5), not a $BRAND_NAME update: $BRAND_NAME installs only $BRAND_NAME updates. Use Upgrade to K5 instead."
     case "$OUT" in *"Dry run"*|*"manifest url:"*) bad "$mv: went on to the dry run"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2 ;; *) ok "$mv: stopped before the dry run" ;; esac
 done
 echo "== a K2 manifest through the same path (0.46.21) =="

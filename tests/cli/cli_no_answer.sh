@@ -64,7 +64,7 @@ cleanup() {
     rm -rf "$WORKDIR"
 }
 trap cleanup EXIT
-mkdir -p "$WORKDIR/home/.k2" "$WORKDIR/project"
+mkdir -p "$WORKDIR/home/$BRAND_HOME" "$WORKDIR/project"
 
 # The stub daemon. $WORKDIR/mode: ok | hang | drop | empty500.
 python3 - "$WORKDIR" <<'PY' &
@@ -143,8 +143,8 @@ done
 [ -f "$WORKDIR/stub.port" ] || { echo "FAIL: stub daemon never bound" >&2; exit 1; }
 [ -S "$WORKDIR/c.sock" ] || { echo "FAIL: cell socket never bound" >&2; exit 1; }
 STUB_PORT="$(cat "$WORKDIR/stub.port")"
-echo "owner-no-answer-token" >"$WORKDIR/home/.k2/heartbeat.token"
-chmod 600 "$WORKDIR/home/.k2/heartbeat.token"
+echo "owner-no-answer-token" >"$WORKDIR/home/$BRAND_HOME/heartbeat.token"
+chmod 600 "$WORKDIR/home/$BRAND_HOME/heartbeat.token"
 
 # Stand-ins for the runs without ps or pgrep. Each notes its call in
 # standin.log. nops/pgrep is the host's pgrep, noted.
@@ -221,7 +221,7 @@ unanswered_cases() {
     assert_eq "${v}the request reached the daemon exactly once" "$(grep -c . "$WORKDIR/requests.log")" "1"
     assert_failed "$v"
     assert_eq "${v}nothing on stdout" "$out" ""
-    if [[ "$err" =~ "Error: K2's server didn't answer /cli/heartbeat/list within "3[0-9]" s; run k2 daemon status" ]]; then
+    if [[ "$err" =~ "Error: $BRAND_NAME's server didn't answer /cli/heartbeat/list within "3[0-9]" s; run $BRAND_CLI daemon status" ]]; then
         ok "${v}names the route and the wait: $err"
     else
         bad "${v}plain timeout line missing: $(printf %q "$err")"
@@ -233,13 +233,13 @@ unanswered_cases() {
     echo drop >"$WORKDIR/mode"
     run_case "${n}drop-hb" run_tcp heartbeat session nightly
     assert_failed "${v}heartbeat session: "
-    assert_contains "${v}heartbeat session: plain line" "$err" "Error: K2's server gave an empty answer to /cli/heartbeat/list after "
-    assert_contains "${v}heartbeat session: next step" "$err" "; run k2 daemon status"
+    assert_contains "${v}heartbeat session: plain line" "$err" "Error: $BRAND_NAME's server gave an empty answer to /cli/heartbeat/list after "
+    assert_contains "${v}heartbeat session: next step" "$err" "; run $BRAND_CLI daemon status"
     assert_absent "${v}heartbeat session: no JSON parse error" "$err" "Expecting value"
     run_case "${n}drop-inbox" run_tcp inbox
     assert_failed "${v}inbox: "
     assert_absent "${v}inbox: never 'No items.' for a request nobody answered" "$out" "No items."
-    assert_contains "${v}inbox: plain line" "$err" "Error: K2's server gave an empty answer to /cli/inbox/list after "
+    assert_contains "${v}inbox: plain line" "$err" "Error: $BRAND_NAME's server gave an empty answer to /cli/inbox/list after "
     # The reader was stopped before it read the empty body: had it run, this
     # capture would hold its line (it still held the stdout pipe).
     assert_absent "${v}inbox: no parse error" "$err" "failed to parse"
@@ -248,7 +248,7 @@ unanswered_cases() {
     echo empty500 >"$WORKDIR/mode"
     run_case "${n}e500" run_tcp heartbeat session nightly
     assert_failed "$v"
-    assert_contains "${v}plain line" "$err" "Error: K2's server gave an empty answer to /cli/heartbeat/list after "
+    assert_contains "${v}plain line" "$err" "Error: $BRAND_NAME's server gave an empty answer to /cli/heartbeat/list after "
     assert_absent "${v}no JSON parse error" "$err" "Expecting value"
 }
 
@@ -259,7 +259,7 @@ echo hang >"$WORKDIR/mode"
 : >"$WORKDIR/requests.log"
 run_case hang-done run_tcp done --agent nightly
 assert_failed "done: "
-if [[ "$err" =~ "Error: K2's server didn't answer /cli/done within "3[0-9]" s; run k2 daemon status" ]]; then
+if [[ "$err" =~ "Error: $BRAND_NAME's server didn't answer /cli/done within "3[0-9]" s; run $BRAND_CLI daemon status" ]]; then
     ok "done: names the route and the wait"
 else
     bad "done: plain timeout line missing: $(printf %q "$err")"
@@ -297,7 +297,7 @@ echo ok >"$WORKDIR/mode"
 run_case cell run_cell heartbeat session nightly
 assert_eq "exit 0" "$rc" "0"
 assert_contains "the answer prints" "$out" "pinned"
-assert_absent "the cell try stays quiet" "$err" "K2's server"
+assert_absent "the cell try stays quiet" "$err" "$BRAND_NAME's server"
 assert_contains "the cell socket was tried" "$(cat "$WORKDIR/cell.log" 2>/dev/null)" "hit"
 assert_contains "then TCP answered" "$(cat "$WORKDIR/requests.log")" "/cli/heartbeat/list"
 

@@ -47,9 +47,9 @@ for v in $(env | grep -oE '^K(2|5)(SO)?_[A-Z0-9_]+'); do [ "$v" = "K5_CLI_UNDER_
 
 OWNER="owner-disk-token-recwait"
 HOME2="$WORK/home"
-mkdir -p "$HOME2/.k2"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 # The stub: POST /cli/sew/recording/install answers $WORK/answer; each
 # GET /cli/sew/recording answers the next line of $WORK/polls (the last

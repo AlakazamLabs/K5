@@ -113,7 +113,7 @@ sent_nothing() {
 # check <args...>: the catalog help on stdout, nothing on stderr, exit 0,
 # nothing sent.
 check() {
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     run "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
     [ "$OUT" = "$REF" ] && ok "$label: prints the catalog help" \
@@ -126,10 +126,10 @@ check() {
 # last <flag> <args...>: the flag as the last word is a usage error.
 last() {
     local flag="$1"; shift
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     run "$@"
     [ "$RC" -eq 2 ] && ok "$label: exit 2" || bad "$label: exit $RC (want 2)"
-    [ "$ERR" = "usage: $flag needs a value (k2 app catalog --help)" ] && ok "$label: names $flag" \
+    [ "$ERR" = "usage: $flag needs a value ($BRAND_CLI app catalog --help)" ] && ok "$label: names $flag" \
         || { bad "$label: stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
     [ -z "$OUT" ] && ok "$label: nothing on stdout" \
         || { bad "$label: stdout"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; }
@@ -165,7 +165,7 @@ last --domain app install --catalog x --domain
 
 echo "== the plain install still sends =="
 run app install --catalog x --address git --no-wait
-grep -q '^POST /cli/app/catalog/install ' "$REQ_LOG" && ok "k2 app install --catalog x --address git --no-wait sends the install" \
+grep -q '^POST /cli/app/catalog/install ' "$REQ_LOG" && ok "$BRAND_CLI app install --catalog x --address git --no-wait sends the install" \
     || { bad "the install sent no request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 grep -q '"address": *"git"' "$REQ_LOG" && ok "the install carries the address" \
     || { bad "the install's body"; sed 's/^/      | /' "$REQ_LOG" >&2; }

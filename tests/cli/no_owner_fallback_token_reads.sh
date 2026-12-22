@@ -18,7 +18,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_UNDER_TEST"; SHELL_TEXT="$(cli_brand_shell)"
 
 T="$(cd "$(mktemp -d -t k2-no-owner-XXXXXX)" && pwd -P)"
 STUB_PID=""
@@ -43,9 +43,9 @@ OWNER="owner-token-on-disk-nofallback"
 SESSION="sess-nofallback.passport1"
 H="$T/home"
 WS="$T/ws"
-mkdir -p "$H/.k2" "$WS/.k2"
-printf '%s' "$OWNER" >"$H/.k2/heartbeat.token"
-printf '%s' "$OWNER" >"$H/.k2/daemon.token"
+mkdir -p "$H/$BRAND_HOME" "$WS/.k2"
+printf '%s' "$OWNER" >"$H/$BRAND_HOME/heartbeat.token"
+printf '%s' "$OWNER" >"$H/$BRAND_HOME/daemon.token"
 
 # The stub answers every request with an empty JSON list.
 cat >"$T/stub.py" <<'PY'
@@ -78,7 +78,7 @@ python3 -I "$T/stub.py" "$T/requests.log" "$T/stub.port" &
 STUB_PID=$!
 for _ in $(seq 1 100); do [ -s "$T/stub.port" ] && break; sleep 0.05; done
 [ -s "$T/stub.port" ] || die "the stub daemon did not start"
-cp "$T/stub.port" "$H/.k2/heartbeat.port"
+cp "$T/stub.port" "$H/$BRAND_HOME/heartbeat.port"
 
 # run <env assignments...> -- <k2 args...>: a shell with no K2 identity
 # (as on a virtual desktop) plus the given names. Sets OUT and RC.
@@ -97,10 +97,10 @@ run() {
 # that calls the daemon exec's it first. Without it the wake's Python stops
 # before its first request and its "|| echo no" hides that, so fn() takes
 # the definition from the bash source as the prelude leaves it.
-PY_PROXY_RULE_DEF="$(awk -v q="'" '$0 == "_K2_PY_PROXY_RULE=" q {on=1} on {print} on && $0 == q {exit}' "$CLI_BASH_SOURCE")"
+PY_PROXY_RULE_DEF="$(awk -v q="'" '$0 == "_K2_PY_PROXY_RULE=" q {on=1} on {print} on && $0 == q {exit}' "$SHELL_TEXT")"
 case "$PY_PROXY_RULE_DEF" in
     *"install_opener"*) ;;
-    *) die "no _K2_PY_PROXY_RULE definition in $CLI_BASH_SOURCE" ;;
+    *) die "no _K2_PY_PROXY_RULE definition in $SHELL_TEXT" ;;
 esac
 
 # fn <names...> -- <env assignments...> -- <shell code>: define the named
@@ -112,21 +112,21 @@ esac
 fn() {
     local names=(_cli_badge_can_go_on _k5_headers _k5_py_headers _cli_codex_bind_on _k2_codex_headers _k2_py_session_sock_lines _k2_port_ok _k2_published_port) envs=() n body
     local defs
-    defs="$(sed -n "/^_K5_PY_HTTP='\$/,/^'\$/p; /^_K5_NOUN_RE=/p; /^_K2_CODEX_ID_RE=/p" "$CLI_BASH_SOURCE")"$'\n'
-    case "$defs" in *"def k5_request"*"_K5_NOUN_RE="*|*"_K5_NOUN_RE="*"def k5_request"*) ;; *) die "no _K5_PY_HTTP or _K5_NOUN_RE in $CLI_BASH_SOURCE" ;; esac
+    defs="$(sed -n "/^_K5_PY_HTTP='\$/,/^'\$/p; /^_K5_NOUN_RE=/p; /^_K2_CODEX_ID_RE=/p" "$SHELL_TEXT")"$'\n'
+    case "$defs" in *"def k5_request"*"_K5_NOUN_RE="*|*"_K5_NOUN_RE="*"def k5_request"*) ;; *) die "no _K5_PY_HTTP or _K5_NOUN_RE in $SHELL_TEXT" ;; esac
     while [ "$1" != "--" ]; do names+=("$1"); shift; done
     shift
     while [ "$1" != "--" ]; do envs+=("$1"); shift; done
     shift
     defs+="$PY_PROXY_RULE_DEF"$'\n'"export _K2_PY_PROXY_RULE"$'\n'
     for n in "${names[@]}"; do
-        body="$(awk -v n="$n" '$0 ~ "^" n "\\(\\) \\{" {on=1} on {print} on && /^}/ {exit}' "$CLI_BASH_SOURCE")"
-        [ -n "$body" ] || die "no function $n in $CLI_BASH_SOURCE"
+        body="$(awk -v n="$n" '$0 ~ "^" n "\\(\\) \\{" {on=1} on {print} on && /^}/ {exit}' "$SHELL_TEXT")"
+        [ -n "$body" ] || die "no function $n in $SHELL_TEXT"
         defs+="$body"$'\n'
     done
     : >"$T/requests.log"
     set +e
-    OUT="$(env -i PATH="$PATH" HOME="$H" K2_HOME="$H/.k2" PROJECT="$WS" HOST=127.0.0.1 \
+    OUT="$(env -i PATH="$PATH" HOME="$H" K2_HOME="$H/$BRAND_HOME" PROJECT="$WS" HOST=127.0.0.1 \
         DEFS="$defs" CODE="$1" ${envs[@]+"${envs[@]}"} \
         bash -c 'set -euo pipefail; eval "$DEFS"; eval "$CODE"' 2>&1)"
     RC=$?
@@ -136,7 +136,7 @@ fn() {
 refused() { # refused <case>: the guard's exit and message, no owner token anywhere
     [ "$RC" = 3 ] || die "$1: exit $RC (want 3): $OUT"
     case "$OUT" in
-        *"Error: k2 won't act as this server's owner here: no session passport (K2_NO_OWNER_FALLBACK=1, a K2 virtual desktop or k2 vault run)."*"not under vault run, or give the command the secret it needs."*) ;;
+        *"Error: $BRAND_CLI won't act as this server's owner here: no session passport (K2_NO_OWNER_FALLBACK=1, a $BRAND_NAME virtual desktop or $BRAND_CLI vault run)."*"not under vault run, or give the command the secret it needs."*) ;;
         *) die "$1: not the guard's message: $OUT" ;;
     esac
     case "$OUT" in *"$OWNER"*) die "$1: the owner token is in the output" ;; esac
@@ -195,9 +195,9 @@ ok "connect, passport: used as is"
 fn "${REQ_FNS[@]}" -- -- "$REQ"
 [ "$RC" = 0 ] && [ "$OUT" = "TOKEN=$OWNER" ] || die "connect without the variable: exit $RC: $OUT"
 ok "connect without the variable: reads heartbeat.token as before"
-mv "$H/.k2/heartbeat.token" "$T/heartbeat.token.aside"
+mv "$H/$BRAND_HOME/heartbeat.token" "$T/heartbeat.token.aside"
 fn "${REQ_FNS[@]}" -- -- "$REQ"
-mv "$T/heartbeat.token.aside" "$H/.k2/heartbeat.token"
+mv "$T/heartbeat.token.aside" "$H/$BRAND_HOME/heartbeat.token"
 [ "$RC" = 0 ] && [ "$OUT" = "TOKEN=$OWNER" ] || die "connect without the variable, daemon.token only: exit $RC: $OUT"
 ok "connect without the variable: reads daemon.token as before"
 run K2_NO_OWNER_FALLBACK=1 -- connect status

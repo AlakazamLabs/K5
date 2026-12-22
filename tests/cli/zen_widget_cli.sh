@@ -51,7 +51,7 @@ trap cleanup EXIT
 
 # Own TMPDIR / XDG_RUNTIME_DIR: the daemon's private runtime dir (rendered
 # frpc.toml) must never be the real one (2026-10-14 incident).
-mkdir -p "$SANDBOX/.k2" "$SANDBOX/shim" "$SANDBOX/tmp" "$SANDBOX/run"
+mkdir -p "$SANDBOX/$BRAND_HOME" "$SANDBOX/shim" "$SANDBOX/tmp" "$SANDBOX/run"
 env -u K2_HOOK_SOCK -u K2SO_HOOK_SOCK -u K2_HOOK_TOKEN -u K2SO_HOOK_TOKEN -u K2_PORT -u K2SO_PORT \
     TMPDIR="$SANDBOX/tmp" XDG_RUNTIME_DIR="$SANDBOX/run" K2_RUNTIME_DIR= \
     HOME="$SANDBOX" K2_TEST_AGENT_SHIM_DIR="$SANDBOX/shim" K2SO_WATCHDOG_DISABLED=1 \
@@ -60,12 +60,12 @@ env -u K2_HOOK_SOCK -u K2SO_HOOK_SOCK -u K2_HOOK_TOKEN -u K2SO_HOOK_TOKEN -u K2_
 DAEMON_PID=$!
 
 for _ in $(seq 1 200); do
-    [ -s "$SANDBOX/.k2/daemon.port" ] && [ -s "$SANDBOX/.k2/daemon.token" ] && break
+    [ -s "$SANDBOX/$BRAND_HOME/daemon.port" ] && [ -s "$SANDBOX/$BRAND_HOME/daemon.token" ] && break
     sleep 0.1
 done
-[ -s "$SANDBOX/.k2/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SANDBOX/daemon.log" >&2; exit 1; }
-PORT="$(cat "$SANDBOX/.k2/daemon.port")"
-TOKEN="$(cat "$SANDBOX/.k2/daemon.token")"
+[ -s "$SANDBOX/$BRAND_HOME/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SANDBOX/daemon.log" >&2; exit 1; }
+PORT="$(cat "$SANDBOX/$BRAND_HOME/daemon.port")"
+TOKEN="$(cat "$SANDBOX/$BRAND_HOME/daemon.token")"
 phase=""
 for _ in $(seq 1 300); do
     phase="$(curl -s "http://127.0.0.1:$PORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
@@ -79,7 +79,7 @@ case " $features " in
     *) echo "FAIL: this daemon has no zen-widgets-v1 (features: $features)" >&2; exit 1 ;;
 esac
 
-ZEN="$SANDBOX/.k2/zen"
+ZEN="$(brand_shown_home "$SANDBOX")/zen"
 
 run_k2() {
     env -u K2_HOOK_SOCK -u K2SO_HOOK_SOCK -u K2SO_PORT -u K2SO_HOOK_TOKEN -u K2_PROJECT_PATH -u K2_CELL \
@@ -95,14 +95,14 @@ capture() {
 }
 
 echo "== not set up =="
-NOT_SET_UP="Zen isn't set up on this computer. Turn it on with the Zen toggle in the K2 app's top bar."
+NOT_SET_UP="Zen isn't set up on this computer. Turn it on with the Zen toggle in the $BRAND_NAME app's top bar."
 for verb in "widget list" "widget new w" "validate --widget w" "history --widget w"; do
     # shellcheck disable=SC2086
     capture zen $verb
     assert_eq "zen $verb before setup exits 3" "$rc" "3"
     assert_contains "zen $verb before setup says so" "$out" "$NOT_SET_UP"
 done
-[ ! -e "$ZEN" ] && ok "no widget verb creates ~/.k2/zen" || bad "a widget verb created ~/.k2/zen"
+[ ! -e "$ZEN" ] && ok "no widget verb creates ~/$BRAND_HOME/zen" || bad "a widget verb created ~/$BRAND_HOME/zen"
 
 echo "== set up (as the app does) =="
 resp="$(curl -s -X POST "http://127.0.0.1:$PORT/cli/zen/setup?token=$TOKEN" -H 'Content-Type: application/json' --data-raw '{}')"

@@ -91,12 +91,12 @@ reqs_to() { grep -F " $1 " "$FAKE_DIR/requests.log" || true; }
 # ── help names it (help never acts) ──────────────────────────────────
 : >"$FAKE_DIR/requests.log"
 grace_help="$("$CLI" app approvals --help 2>&1)"
-grep -qF -- '--assign <login>[,<login>…]' <<<"$grace_help" || fail "k2 app approvals --help names --assign"
-grep -qF -- 'k2 app approvals [<request-id>] [--app A] [--state S|--all]' <<<"$grace_help" || fail "approvals help names <request-id> and --state"
+grep -qF -- '--assign <login>[,<login>…]' <<<"$grace_help" || fail "$BRAND_CLI app approvals --help names --assign"
+grep -qF -- "$BRAND_CLI app approvals [<request-id>] [--app A] [--state S|--all]" <<<"$grace_help" || fail "approvals help names <request-id> and --state"
 pub_help="$("$CLI" publish run --help 2>&1)"
-grep -qF -- '--assign <login>[,<login>…]' <<<"$pub_help" || fail "k2 publish run --help names --assign"
+grep -qF -- '--assign <login>[,<login>…]' <<<"$pub_help" || fail "$BRAND_CLI publish run --help names --assign"
 study="$("$CLI" study apps)"
-grep -qF 'HELD FOR THE OWNER: THE CARD (0.46.17)' <<<"$study" || fail "k2 study apps explains the card"
+grep -qF 'HELD FOR THE OWNER: THE CARD (0.46.17)' <<<"$study" || fail "$BRAND_CLI study apps explains the card"
 run app db connect app1 --new --assign ada --help
 [ "$RC" -eq 0 ] || fail "--help with --assign prints help, got $RC: $ERR"
 if grep -q '^POST' "$FAKE_DIR/requests.log"; then fail "help acted: $(cat "$FAKE_DIR/requests.log")"; fi
@@ -115,9 +115,9 @@ for args in "app db connect app1 --new --assign ada" "app --assign ada db connec
     : >"$FAKE_DIR/requests.log"
     # shellcheck disable=SC2086
     run $args
-    [ "$RC" -eq 1 ] || fail "k2 $args is refused (exit 1), got $RC: $OUT $ERR"
-    grep -qF -- '--why and --assign go with --read-only' <<<"$ERR" || fail "k2 $args says why: $ERR"
-    [ ! -s "$FAKE_DIR/requests.log" ] || fail "k2 $args sent requests: $(cat "$FAKE_DIR/requests.log")"
+    [ "$RC" -eq 1 ] || fail "$BRAND_CLI $args is refused (exit 1), got $RC: $OUT $ERR"
+    grep -qF -- '--why and --assign go with --read-only' <<<"$ERR" || fail "$BRAND_CLI $args says why: $ERR"
+    [ ! -s "$FAKE_DIR/requests.log" ] || fail "$BRAND_CLI $args sent requests: $(cat "$FAKE_DIR/requests.log")"
 done
 
 # Before the subcommand, a list, the = form.

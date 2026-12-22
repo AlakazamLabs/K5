@@ -93,7 +93,7 @@ PY
 # Refusals keep their documented exit codes.
 set +e
 "$K2" board read h-locked0000 2>/dev/null; [ $? -eq 5 ] || fail "locked is exit 5"
-"$K2" board read h-stale00000 2>/dev/null; [ $? -eq 1 ] || fail "a conflict is exit 1, as k2 doc"
+"$K2" board read h-stale00000 2>/dev/null; [ $? -eq 1 ] || fail "a conflict is exit 1, as $BRAND_CLI doc"
 "$K2" board read h-newer00000 2>/dev/null; [ $? -eq 4 ] || fail "newer_format is exit 4"
 "$K2" board list --board Off 2>/dev/null; [ $? -eq 3 ] || fail "core_off is exit 3"
 err="$("$K2" board update s-0123456789 --text x 2>&1 >/dev/null)"; code=$?
@@ -104,5 +104,5 @@ err="$("$K2" board update s-0123456789 --text x 2>&1 >/dev/null)"; code=$?
 "$K2" board zap 2>/dev/null; [ $? -eq 2 ] || fail "an unknown command is usage (exit 2)"
 set -e
 "$K2" board --help | grep -q "an arrow from → to (endCap arrow by default" || fail "help says connect draws an arrow"
-"$K2" study board | grep -q "Never write board keys with raw k2 store" || fail "study board"
+"$K2" study board | grep -q "Never write board keys with raw $BRAND_CLI store" || fail "study board"
 echo "board_cli: ok"

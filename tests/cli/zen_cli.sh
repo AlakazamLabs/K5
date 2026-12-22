@@ -59,7 +59,7 @@ trap cleanup EXIT
 
 # Own TMPDIR / XDG_RUNTIME_DIR: the daemon's private runtime dir (rendered
 # frpc.toml) must never be the real one (2026-10-14 incident).
-mkdir -p "$SANDBOX/.k2" "$SANDBOX/shim" "$SANDBOX/tmp" "$SANDBOX/run"
+mkdir -p "$SANDBOX/$BRAND_HOME" "$SANDBOX/shim" "$SANDBOX/tmp" "$SANDBOX/run"
 TMPDIR="$SANDBOX/tmp" XDG_RUNTIME_DIR="$SANDBOX/run" K2_RUNTIME_DIR= \
     HOME="$SANDBOX" K2_TEST_AGENT_SHIM_DIR="$SANDBOX/shim" K2SO_WATCHDOG_DISABLED=1 \
     K2_HEARTBEAT_NO_SELF_HEAL=1 K2_SUBSCRIPTION_PROBE=deny \
@@ -67,12 +67,12 @@ TMPDIR="$SANDBOX/tmp" XDG_RUNTIME_DIR="$SANDBOX/run" K2_RUNTIME_DIR= \
 DAEMON_PID=$!
 
 for _ in $(seq 1 200); do
-    [ -s "$SANDBOX/.k2/daemon.port" ] && [ -s "$SANDBOX/.k2/daemon.token" ] && break
+    [ -s "$SANDBOX/$BRAND_HOME/daemon.port" ] && [ -s "$SANDBOX/$BRAND_HOME/daemon.token" ] && break
     sleep 0.1
 done
-[ -s "$SANDBOX/.k2/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SANDBOX/daemon.log" >&2; exit 1; }
-PORT="$(cat "$SANDBOX/.k2/daemon.port")"
-TOKEN="$(cat "$SANDBOX/.k2/daemon.token")"
+[ -s "$SANDBOX/$BRAND_HOME/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SANDBOX/daemon.log" >&2; exit 1; }
+PORT="$(cat "$SANDBOX/$BRAND_HOME/daemon.port")"
+TOKEN="$(cat "$SANDBOX/$BRAND_HOME/daemon.token")"
 for _ in $(seq 1 300); do
     phase="$(curl -s "http://127.0.0.1:$PORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
     [ "$phase" = "ready" ] && break
@@ -80,7 +80,7 @@ for _ in $(seq 1 300); do
 done
 [ "$phase" = "ready" ] || { echo "FAIL: daemon never reached ready" >&2; exit 1; }
 
-ZEN="$SANDBOX/.k2/zen"
+ZEN="$(brand_shown_home "$SANDBOX")/zen"
 
 run_k2() {
     env -u K2_HOOK_SOCK -u K2SO_HOOK_SOCK -u K2SO_PORT -u K2SO_HOOK_TOKEN -u K2_PROJECT_PATH \
@@ -98,18 +98,18 @@ capture() {
 echo "== help =="
 capture zen --help
 assert_eq "zen --help exit" "$rc" "0"
-assert_contains "help names validate" "$out" "k2 zen validate"
-assert_contains "help names garden new" "$out" "k2 zen garden new <name>"
-assert_contains "help names garden template" "$out" "k2 zen garden template <garden> texting|blank [--force]"
+assert_contains "help names validate" "$out" "$BRAND_CLI zen validate"
+assert_contains "help names garden new" "$out" "$BRAND_CLI zen garden new <name>"
+assert_contains "help names garden template" "$out" "$BRAND_CLI zen garden template <garden> texting|blank [--force]"
 assert_contains "help states the grant rule" "$out" "Never write grants.json"
-assert_contains "help names zen sync" "$out" "k2 zen sync <garden> on|off|preview [--page|--theme] [--json]"
+assert_contains "help names zen sync" "$out" "$BRAND_CLI zen sync <garden> on|off|preview [--page|--theme] [--json]"
 assert_contains "help names sync.json in the never-write rule" "$out" "sync.json, news.json"
 capture help zen
-assert_eq "k2 help zen exit" "$rc" "0"
-assert_contains "k2 help zen" "$out" "k2 zen reset"
+assert_eq "$BRAND_CLI help zen exit" "$rc" "0"
+assert_contains "$BRAND_CLI help zen" "$out" "$BRAND_CLI zen reset"
 
 echo "== not set up (TG2.1) =="
-NOT_SET_UP="Zen isn't set up on this computer. Turn it on with the Zen toggle in the K2 app's top bar."
+NOT_SET_UP="Zen isn't set up on this computer. Turn it on with the Zen toggle in the $BRAND_NAME app's top bar."
 capture zen theme list
 assert_eq "zen theme list before setup exits 3" "$rc" "3"
 for verb in validate path history reload "garden list" "garden new Notes" "garden rename Notes Home" "garden reorder Notes 1" "garden template Notes texting" "garden delete Notes"; do
@@ -120,7 +120,7 @@ for verb in validate path history reload "garden list" "garden new Notes" "garde
 done
 capture zen agents-order
 assert_eq "zen agents-order before setup exits 3" "$rc" "3"
-[ ! -e "$ZEN" ] && ok "no CLI verb creates ~/.k2/zen" || bad "a CLI verb created ~/.k2/zen"
+[ ! -e "$ZEN" ] && ok "no CLI verb creates ~/$BRAND_HOME/zen" || bad "a CLI verb created ~/$BRAND_HOME/zen"
 
 echo "== set up (as the app does) =="
 resp="$(curl -s -X POST "http://127.0.0.1:$PORT/cli/zen/setup?token=$TOKEN" -H 'Content-Type: application/json' --data-raw '{}')"
@@ -176,22 +176,22 @@ assert_eq "news seen --all exit" "$rc" "0"
 echo "== links has its own help page (0.46.4) =="
 capture zen links --help
 assert_eq "links --help exit" "$rc" "0"
-assert_contains "links --help is its own page" "$out" "k2 zen links — the sites a Garden opens"
+assert_contains "links --help is its own page" "$out" "$BRAND_CLI zen links — the sites a Garden opens"
 # a089871b8c (0.47.1 Let agent): agents may forget a site (it only narrows);
 # only the person adds one, on K2's card.
 assert_contains "links --help: agents read and may forget" "$out" "Agents read the list and may forget a site (it only narrows)"
-assert_contains "links --help: only the person adds" "$out" "person adds one, on K2's own card."
-case "$out" in *"k2 zen — build Zen Gardens"*) bad "links --help printed the general zen help" ;; *) ok "links --help is not the general zen help" ;; esac
+assert_contains "links --help: only the person adds" "$out" "person adds one, on $BRAND_NAME's own card."
+case "$out" in *"$BRAND_CLI zen — build Zen Gardens"*) bad "links --help printed the general zen help" ;; *) ok "links --help is not the general zen help" ;; esac
 capture zen links forget --help
 assert_eq "links forget --help exit" "$rc" "0"
-assert_contains "links forget --help is the links page" "$out" "k2 zen links forget <garden> <site> [--json]"
+assert_contains "links forget --help is the links page" "$out" "$BRAND_CLI zen links forget <garden> <site> [--json]"
 
 echo "== agents order and pins, per Garden on this computer (0.46.4) =="
 capture zen agents-order --help
 assert_eq "agents-order --help exit" "$rc" "0"
 assert_contains "agents-order --help says agents can't set it" "$out" "Agents can read it, never set it"
 capture zen --help
-assert_contains "zen --help names agents-order" "$out" "k2 zen agents-order [<garden>] [--json]"
+assert_contains "zen --help names agents-order" "$out" "$BRAND_CLI zen agents-order [<garden>] [--json]"
 capture zen agents-order
 assert_eq "agents-order exit" "$rc" "0"
 assert_contains "agents-order lists Garden 1" "$out" "Garden 1 ($DEFAULT_ID)"
@@ -410,7 +410,7 @@ assert_contains "the required-control error" "$out" "gardens/$NOTES_ID.toml:3:1:
 printf 'schema = 1\n[[widget]]\nkind = "drag-region"\nslot = "top"\n' >"$ZEN/gardens/$NOTES_ID.toml"
 capture zen validate --garden Notes
 assert_eq "drag-region exits 1" "$rc" "1"
-assert_contains "the drag-region error" "$out" "gardens/$NOTES_ID.toml:3:8: 'drag-region' can't be placed: K2 makes the empty space in every band drag the window; there is nothing to place."
+assert_contains "the drag-region error" "$out" "gardens/$NOTES_ID.toml:3:8: 'drag-region' can't be placed: $BRAND_NAME makes the empty space in every band drag the window; there is nothing to place."
 # A menu item with no menu, and a nested menu.
 printf 'schema = 1\n[[widget]]\nkind = "garden-switcher"\nslot = "top"\n[[widget]]\nkind = "zen-toggle"\nslot = "menu"\n' >"$ZEN/gardens/$NOTES_ID.toml"
 capture zen validate --garden Notes
@@ -433,7 +433,7 @@ assert_eq "--home is gone (exit 2)" "$rc" "2"
 assert_contains "--home points at --garden" "$out" "Use --garden"
 capture zen pages
 assert_eq "zen pages is gone (exit 2)" "$rc" "2"
-assert_contains "zen pages points at garden list" "$out" "k2 zen garden list"
+assert_contains "zen pages points at garden list" "$out" "$BRAND_CLI zen garden list"
 
 echo "== history and reset --to =="
 capture zen history --json
@@ -565,7 +565,7 @@ assert_eq "the old page/ensure route is gone" "$code" "405"
 echo "== reset --theme clears an override =="
 capture zen theme new paper
 assert_eq "override paper" "$rc" "0"
-assert_contains "override copies K2's paper" "$out" "from paper"
+assert_contains "override copies $BRAND_NAME's paper" "$out" "from paper"
 capture zen theme list
 assert_contains "list marks the override" "$out" "paper  Paper  (built in, your override)"
 capture zen reset --theme paper
@@ -600,7 +600,7 @@ out="$(env -u K2_HOOK_SOCK -u K2SO_HOOK_SOCK -u K2SO_PORT -u K2SO_HOOK_TOKEN HOM
 rc=$?
 set -e
 assert_eq "non-owner token exits 1" "$rc" "1"
-assert_contains "non-owner message" "$out" "talks only to the K2 on this computer"
+assert_contains "non-owner message" "$out" "talks only to the $BRAND_NAME on this computer"
 
 echo
 echo "zen_cli: $pass passed, $fail failed"

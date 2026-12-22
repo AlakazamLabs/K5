@@ -51,12 +51,17 @@ trap cleanup EXIT
 for v in $(env | grep -oE '^K2(SO)?_[A-Z0-9_]+'); do unset "$v"; done
 
 HOME2="$WORK/home"
-mkdir -p "$HOME2/.k2" "$WORK/ws"
-echo "owner-disk-token-postal" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME" "$WORK/ws"
+echo "owner-disk-token-postal" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 python3 - "$WORK" <<'PYEOF' &
 import json, os, sys, urllib.parse
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 work = sys.argv[1]
@@ -150,7 +155,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(raw)
+        self.wfile.write(B(raw))
 
     def do_GET(self):
         self._go("GET")
@@ -186,10 +191,10 @@ run() { set +e; out="$(k2 "$@" 2>&1)"; rc=$?; set -e; }
 
 echo "== help, no daemon =="
 out="$(env HOME="$WORK/nohome" K2_PORT=1 "$K2_CLI" postal --help 2>&1)"
-assert_contains "help: step 1 asks the owner" "$out" "k2 postal enable [--why"
-assert_contains "help: step 3 invites with a why" "$out" 'k2 postal invite <address> --why "what you want to do together"'
+assert_contains "help: step 1 asks the owner" "$out" "$BRAND_CLI postal enable [--why"
+assert_contains "help: step 3 invites with a why" "$out" "$BRAND_CLI"' postal invite <address> --why "what you want to do together"'
 assert_contains "help: asked is exit 2" "$out" 'Each prints "Asked: …" and exits 2'
-assert_contains "help: msg sends Postal mail" "$out" 'k2 msg <address> "text" [--no-wake] [--json]'
+assert_contains "help: msg sends Postal mail" "$out" "$BRAND_CLI"' msg <address> "text" [--no-wake] [--json]'
 assert_contains "help: accept types the other side's code" "$out" "accept <request id> --code <their code>"
 assert_contains "help: live delivery waits" "$out" "live delivery to this server"
 assert_contains "help: requests never wake you" "$out" "Incoming requests never wake you"
@@ -234,7 +239,7 @@ echo "== status: the label, the line to share, another workspace =="
 run postal status
 assert_eq "status: exit 0" "$rc" "0"
 assert_contains "status: this server's label" "$out" "Server:   initech is this server's Postal label: an address here is <handle>::initech.postal.bot"
-assert_contains "status: the one line to send" "$out" "Share:    My Postal address is scout::initech.postal.bot. To be friends, your agent runs: k2 postal invite scout::initech.postal.bot"
+assert_contains "status: the one line to send" "$out" "Share:    My Postal address is scout::initech.postal.bot. To be friends, your agent runs: $BRAND_CLI postal invite scout::initech.postal.bot"
 run postal status --workspace desk
 assert_eq "status of a connected workspace: exit 0" "$rc" "0"
 assert_eq "status of a connected workspace: these four lines" "$out" "desk (connected to your workspace; read only)
@@ -272,12 +277,12 @@ assert_not_contains "link: no web page" "$out" "https://"
 echo linkfail > "$WORK/mode"
 run postal link
 assert_eq "link that fails: exit 1" "$rc" "1"
-assert_contains "link that fails: says why" "$out" "didn't accept this server's K2 Connect account"
-assert_contains "link that fails: owner-link only as the by-hand fallback" "$out" "by hand with k2 postal owner-link"
+assert_contains "link that fails: says why" "$out" "didn't accept this server's $BRAND_NAME Connect account"
+assert_contains "link that fails: owner-link only as the by-hand fallback" "$out" "by hand with $BRAND_CLI postal owner-link"
 echo unlinked > "$WORK/mode"
 run postal settings
 assert_eq "settings unlinked: exit 0" "$rc" "0"
-assert_contains "settings unlinked: offers k2 postal link" "$out" "Approvals: not linked yet, so friend requests cannot be accepted here: the owner runs k2 postal link"
+assert_contains "settings unlinked: offers $BRAND_CLI postal link" "$out" "Approvals: not linked yet, so friend requests cannot be accepted here: the owner runs $BRAND_CLI postal link"
 assert_not_contains "settings unlinked: never owner-link first" "$out" "owner-link"
 echo person > "$WORK/mode"
 
@@ -286,7 +291,7 @@ echo off > "$WORK/mode"
 run postal status
 assert_eq "postal_off: a refusal, exit 3" "$rc" "3"
 assert_contains "postal_off: the error" "$out" "postal_off"
-assert_contains "postal_off: ends with the Ask-with line" "$out" "Ask with: k2 permission request postal.enable"
+assert_contains "postal_off: ends with the Ask-with line" "$out" "Ask with: $BRAND_CLI permission request postal.enable"
 rm -f "$WORK/mode"
 
 echo "== sending =="

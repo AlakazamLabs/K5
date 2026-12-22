@@ -25,7 +25,7 @@ for v in $(env | grep -E '^(K2|K2SO)_' | cut -d= -f1); do unset "$v"; done
 WORK="$(mktemp -d /tmp/k2board.XXXXXX)"
 WORK="$(cd "$WORK" && pwd -P)"
 SB="$WORK/h"
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 DAEMON_PID=""
 DLOG="$SB/daemon.log"
 cleanup() {
@@ -100,15 +100,15 @@ TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
 DAEMON_PID=$!
 phase=""
 for _ in $(seq 1 400); do
-    if [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ]; then
-        DPORT="$(cat "$SB/.k2/daemon.port")"
+    if [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ]; then
+        DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
         phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
         [ "$phase" = "ready" ] && break
     fi
     sleep 0.1
 done
 [ "$phase" = "ready" ] || fail "daemon never reached ready"
-DTOKEN="$(cat "$SB/.k2/daemon.token")"
+DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
 BASE="http://127.0.0.1:$DPORT"
 ok "sandbox daemon ready ($DAEMON_BIN)"
 
@@ -118,10 +118,10 @@ oid() { printf '%s' "$1" | python3 -c 'import json,sys; print(json.load(sys.stdi
 echo "== the core is off on a fresh box =="
 jok "$(cores_json)" '[c for c in j["cores"] if c["id"] == "board"][0]["on"] is False and [c for c in j["cores"] if c["id"] == "board"][0]["view"] == "garden"' "board core listed, off, view garden"
 cli -- board boards
-want_rc 3 "k2 board while off"
+want_rc 3 "$BRAND_CLI board while off"
 has "$ERR" "core_off" "the refusal names core_off"
 cli -- store list --widget k2:board
-want_rc 3 "raw k2 store while off"
+want_rc 3 "raw $BRAND_CLI store while off"
 templates="$(curl -s "$BASE/cli/zen/templates?token=$DTOKEN")"
 jok "$templates" '[t for t in j["templates"] if t["short"] == "board"][0]["coreOn"] is False' "New Garden lists Board with its core off"
 

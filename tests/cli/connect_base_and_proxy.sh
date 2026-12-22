@@ -77,11 +77,11 @@ OWNER="owner-cbase-1111"
 TUNNEL="tunnel-cbase-2222"
 REMOTE="remote-cbase-3333"
 export HOME="$WORK/home"
-mkdir -p "$HOME/.k2" "$WORK/proj"
-printf '%s\n' "$OWNER" >"$HOME/.k2/heartbeat.token"
-printf '%s\n' "$OWNER" >"$HOME/.k2/daemon.token"
-printf '{"token": "%s", "subdomain": "acme"}\n' "$TUNNEL" >"$HOME/.k2/tunnel.json"
-chmod 600 "$HOME/.k2/heartbeat.token" "$HOME/.k2/daemon.token" "$HOME/.k2/tunnel.json"
+mkdir -p "$HOME/$BRAND_HOME" "$WORK/proj"
+printf '%s\n' "$OWNER" >"$HOME/$BRAND_HOME/heartbeat.token"
+printf '%s\n' "$OWNER" >"$HOME/$BRAND_HOME/daemon.token"
+printf '{"token": "%s", "subdomain": "acme"}\n' "$TUNNEL" >"$HOME/$BRAND_HOME/tunnel.json"
+chmod 600 "$HOME/$BRAND_HOME/heartbeat.token" "$HOME/$BRAND_HOME/daemon.token" "$HOME/$BRAND_HOME/tunnel.json"
 LOG="$WORK/log"
 : >"$LOG"
 
@@ -262,7 +262,7 @@ refused "read acme@<plain http host>" "$WANT2"
 # clone has its own gate and line (exit 3), from its own security pass.
 RUN_STDIN="$WORK/remote.tok" run daemon proxy - clone preview acme --host "$RH" --token-stdin
 [ "$RC" = 3 ] && ok "clone preview --host <plain http host>: exit 3" || bad "clone preview --host <plain http host>: exit $RC, want 3 (stderr: $(printf %q "$ERR"))"
-case "$ERR" in *"isn't https, so K2 won't send your token or password there"*) ok "clone preview --host <plain http host>: its own line" ;; *) bad "clone preview --host <plain http host>: stderr $(printf %q "$ERR")" ;; esac
+case "$ERR" in *"isn't https, so $BRAND_NAME won't send your token or password there"*) ok "clone preview --host <plain http host>: its own line" ;; *) bad "clone preview --host <plain http host>: stderr $(printf %q "$ERR")" ;; esac
 if [ -s "$LOG" ]; then bad "clone preview --host <plain http host>: a request was sent: $(tr '\n' ';' <"$LOG")"; else ok "clone preview --host <plain http host>: nothing sent"; fi
 run daemon proxy - daemon restart --host "$RH"
 refused "daemon restart --host <plain http host>" "$WANT2"
@@ -278,7 +278,7 @@ refused "control plane on http://x.localhost" "Error: plain http:// only to this
 RUN_STDIN="$WORK/remote.tok" run daemon proxy - talk "acme@http://x.localhost:$DPORT" --read-only --token-stdin
 refused "talk acme@http://x.localhost" "Error: plain http:// only to this computer; use https:// (got: http://x.localhost:$DPORT)"
 RUN_STDIN="$WORK/remote.tok" run daemon proxy - remote logout --host "http://x.localhost:$DPORT" --token-stdin
-refused "remote logout --host http://x.localhost (its own line)" "k2 remote logout: plain http:// only to this computer; use https://"
+refused "remote logout --host http://x.localhost (its own line)" "$BRAND_CLI remote logout: plain http:// only to this computer; use https://"
 # Plain http to this computer still carries the token.
 run nodaemon noproxy "$CP" publish subdomain list --json
 [ "$RC" = 0 ] && ok "control plane on loopback http: exit 0" || bad "control plane on loopback http: exit $RC (stderr: $(printf %q "$ERR"))"
@@ -326,7 +326,7 @@ REAL_CURL="$(command -v curl)"
 # --connect-timeout and --max-time win).
 printf '#!/bin/sh\nexec "%s" "$@" --connect-timeout 2 --max-time 3\n' "$REAL_CURL" >"$WORK/bin/curl"
 chmod +x "$WORK/bin/curl"
-warn_line() { printf "warning: k2 is sending this server's owner token to %s over plain http, unencrypted. That's fine on a private network such as a tailnet; elsewhere use https." "$1"; }
+warn_line() { printf "warning: $BRAND_CLI is sending this server's owner token to %s over plain http, unencrypted. That's fine on a private network such as a tailnet; elsewhere use https." "$1"; }
 # warned <label> <host> <count>: the warning for <host> is on stderr <count> times.
 warned() {
     local n
@@ -347,8 +347,8 @@ if grep -q '^daemon GET /probe ' "$LOG"; then ok "curl sends x.localhost to loop
 # what happens at one that isn't is owner_token_hosts.sh's.
 for h in x.localhost 100.64.0.1 100.127.255.254 "[fd7a:115c:a1e0::1]" box.tail1234.ts.net x.ts.net.evil.com 100.128.0.1 192.0.2.10; do
     printf 'http://%s:%s\n' "$h" "$DPORT"
-done >"$HOME/.k2/owner-token-hosts"
-printf 'https://k2-lan.example.test:%s\n' "$DPORT" >>"$HOME/.k2/owner-token-hosts"
+done >"$HOME/$BRAND_HOME/owner-token-hosts"
+printf 'https://k2-lan.example.test:%s\n' "$DPORT" >>"$HOME/$BRAND_HOME/owner-token-hosts"
 RUN_ENV=(K2_HOST=x.localhost)
 run daemon noproxy - publish subdomain create acme --target localhost:3000
 n="$(grep -c "^daemon .* Bearer $OWNER\$" "$LOG" || true)"

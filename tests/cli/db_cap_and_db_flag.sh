@@ -93,13 +93,13 @@ echo "$study" | grep -q 'cap=1' && fail "k2 study db still says cap=1"
 # Usage errors exit 2 before any request.
 : >"$FAKE_DIR/requests.log"
 run db cap -3 --workspace "$WS"
-[ "$RC" -eq 2 ] || fail "k2 db cap -3 must exit 2, got $RC: $OUT"
+[ "$RC" -eq 2 ] || fail "$BRAND_CLI db cap -3 must exit 2, got $RC: $OUT"
 run db cap many --workspace "$WS"
-[ "$RC" -eq 2 ] || fail "k2 db cap many must exit 2, got $RC: $OUT"
+[ "$RC" -eq 2 ] || fail "$BRAND_CLI db cap many must exit 2, got $RC: $OUT"
 run db cap 1 2 --workspace "$WS"
-[ "$RC" -eq 2 ] || fail "k2 db cap 1 2 must exit 2, got $RC: $OUT"
+[ "$RC" -eq 2 ] || fail "$BRAND_CLI db cap 1 2 must exit 2, got $RC: $OUT"
 run db dsn --db
-[ "$RC" -eq 2 ] || fail "k2 db dsn --db (no value) must exit 2, got $RC: $OUT"
+[ "$RC" -eq 2 ] || fail "$BRAND_CLI db dsn --db (no value) must exit 2, got $RC: $OUT"
 [ ! -s "$FAKE_DIR/requests.log" ] || fail "usage errors sent requests: $(cat "$FAKE_DIR/requests.log")"
 
 # An agent's passport: refused, exit 3, says to ask the owner.

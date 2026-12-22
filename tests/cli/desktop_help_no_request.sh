@@ -108,7 +108,7 @@ sent_nothing() {
 # check <args...>: the desktop usage on stdout, nothing on stderr, exit 0,
 # nothing sent.
 check() {
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     : >"$REQ_LOG"
     run "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
@@ -123,10 +123,10 @@ echo "== the reference: k2 desktop --help =="
 : >"$REQ_LOG"
 run desktop --help
 REF="$OUT"
-[ "$RC" -eq 0 ] && ok "k2 desktop --help: exit 0" || bad "k2 desktop --help: exit $RC (want 0)"
-[ "$REF" = "$(cli_page "$TEXT/desktop.txt")" ] && ok "k2 desktop --help: the desktop usage" \
-    || { bad "k2 desktop --help: not the desktop usage"; printf '%s\n' "$REF" | sed 's/^/      | /' >&2; }
-sent_nothing "k2 desktop --help"
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI desktop --help: exit 0" || bad "$BRAND_CLI desktop --help: exit $RC (want 0)"
+[ "$REF" = "$(cli_page "$TEXT/desktop.txt")" ] && ok "$BRAND_CLI desktop --help: the desktop usage" \
+    || { bad "$BRAND_CLI desktop --help: not the desktop usage"; printf '%s\n' "$REF" | sed 's/^/      | /' >&2; }
+sent_nothing "$BRAND_CLI desktop --help"
 
 echo "== help right after a flag that takes a value =="
 check desktop open --display --help
@@ -166,9 +166,9 @@ for form in "start -- -h" "open -- --help"; do
     : >"$REQ_LOG"
     # shellcheck disable=SC2086
     run desktop $form
-    label="k2 desktop $form"
+    label="$BRAND_CLI desktop $form"
     [ "$RC" -eq 2 ] && ok "$label: exit 2" || bad "$label: exit $RC (want 2)"
-    [ "$ERR" = "usage: desktop takes no '--' (k2 help desktop)" ] && ok "$label: says why" \
+    [ "$ERR" = "usage: desktop takes no '--' ($BRAND_CLI help desktop)" ] && ok "$label: says why" \
         || { bad "$label: stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
     [ -z "$OUT" ] && ok "$label: nothing on stdout" \
         || { bad "$label: stdout"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; }
@@ -181,7 +181,7 @@ run desktop open --display 2
 if grep -q '^POST /cli/desktop/open .*"display": "2"' "$REQ_LOG"; then
     ok "k2 desktop open --display 2 still sends the open"
 else
-    bad "k2 desktop open --display 2 sent no open (rc $RC)"
+    bad "$BRAND_CLI desktop open --display 2 sent no open (rc $RC)"
     sed 's/^/      | /' "$REQ_LOG" >&2; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2
 fi
 : >"$REQ_LOG"
@@ -189,7 +189,7 @@ run desktop start --size 1600x900
 if grep -q '^POST /cli/desktop/start .*"width": 1600' "$REQ_LOG"; then
     ok "k2 desktop start --size 1600x900 still sends the start"
 else
-    bad "k2 desktop start --size 1600x900 sent no start (rc $RC)"
+    bad "$BRAND_CLI desktop start --size 1600x900 sent no start (rc $RC)"
     sed 's/^/      | /' "$REQ_LOG" >&2; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2
 fi
 

@@ -63,7 +63,7 @@ SYS_REFUSED="The daemon's unit is a system unit ($U): stopping and disabling it 
 Run:
   sudo systemctl stop $U
   sudo systemctl disable $U
-then run k2 daemon uninstall again."
+then run $BRAND_CLI daemon uninstall again."
 
 echo "== uninstall: a user unit =="
 ds_reset; ds_unit user active enabled
@@ -72,14 +72,14 @@ row "uninstall --yes, user unit" 0 "Daemon uninstalled." "" "$USER_DOWN" "run/st
 
 ds_reset; ds_unit user active enabled
 DS_STDIN=$'y\n' ds_run uninstall
-row "uninstall, user unit, y" 0 "This will stop and disable the K2 daemon's systemd unit ($U) and remove its port and token files.
-Your workspace data (~/.k2 database + agent files) is preserved.
+row "uninstall, user unit, y" 0 "This will stop and disable the $BRAND_NAME daemon's systemd unit ($U) and remove its port and token files.
+Your workspace data (~/$BRAND_HOME database + agent files) is preserved.
 Proceed? [y/N] Daemon uninstalled." "" "$USER_DOWN" "run/stop-intent.json" "inactive disabled"
 
 ds_reset; ds_unit user active enabled
 DS_STDIN=$'n\n' ds_run uninstall
-row "uninstall, user unit, n" 1 "This will stop and disable the K2 daemon's systemd unit ($U) and remove its port and token files.
-Your workspace data (~/.k2 database + agent files) is preserved.
+row "uninstall, user unit, n" 1 "This will stop and disable the $BRAND_NAME daemon's systemd unit ($U) and remove its port and token files.
+Your workspace data (~/$BRAND_HOME database + agent files) is preserved.
 Proceed? [y/N] Cancelled." "" "$CAT_USER" "daemon.port daemon.token" "active enabled"
 
 ds_reset; ds_unit user active enabled; ds_fails stop-fails
@@ -141,7 +141,7 @@ row "uninstall --yes, no unit" 0 "Daemon uninstalled." "" "$SYS_FIND${nl}$CAT_SY
 ds_reset; ds_mac
 ds_run uninstall -y
 row "uninstall -y on macOS" 0 "Daemon uninstalled." "" \
-    "launchctl unload -w $DS_HOME/Library/LaunchAgents/dev.k2.daemon.plist" ""
+    "launchctl unload -w $DS_HOME/Library/LaunchAgents/$BRAND_AGENT.plist" ""
 
 echo "== start =="
 ds_reset; ds_unit user inactive enabled
@@ -162,12 +162,12 @@ row "start, system unit" 1 "" "Starting a system unit needs root: sudo systemctl
 ds_reset
 ds_run start
 row "start, no unit" 1 "" "daemon start: no systemd unit for the daemon (k2-daemon.service, user or system).
-Install it first: k2 daemon install" "$SYS_FIND${nl}$CAT_SYSTEM_OLD" "daemon.port daemon.token"
+Install it first: $BRAND_CLI daemon install" "$SYS_FIND${nl}$CAT_SYSTEM_OLD" "daemon.port daemon.token"
 
 ds_reset; ds_mac
 ds_run start
 row "start on macOS" 0 "Daemon started." "" \
-    "launchctl load -w $DS_HOME/Library/LaunchAgents/dev.k2.daemon.plist" "daemon.port daemon.token plist"
+    "launchctl load -w $DS_HOME/Library/LaunchAgents/$BRAND_AGENT.plist" "daemon.port daemon.token plist"
 
 echo
 echo "daemon_linux_unit_lifecycle: $pass passed, $fail failed"

@@ -77,7 +77,7 @@ KA="k5-cli-linux-x86_64"
 release() {
     REL="$WORK/rel/v$1"
     mkdir -p "$REL"
-    printf 'daemon %s\n' "$1" > "$REL/$DA"
+    { printf 'daemon %s\n' "$1"; brand_mark; } > "$REL/$DA"
     sig "$REL/$DA" "$DA" "$1" good
     cat > "$REL/daemon-latest.json" <<EOF
 {
@@ -122,7 +122,7 @@ k5() {
 new_home() {
     H="$WORK/$1"
     LOG="$WORK/$1.log"
-    mkdir -p "$H/.k2"
+    mkdir -p "$H/$BRAND_HOME"
     : > "$LOG"
 }
 
@@ -141,7 +141,7 @@ release "$V"; k5 "$V"
 new_home fresh
 run_install
 check "exit 0" '[ "$RC" -eq 0 ] || { printf "%s\n" "$OUT" >&2; false; }'
-check "the daemon is installed" '[ "$(cat "$H/.local/bin/k2-daemon")" = "daemon $V" ]'
+check "the daemon is installed" '[ "$(head -n 1 "$H/.local/bin/k2-daemon")" = "daemon $V" ]'
 check "the k5 program is beside it, the release's bytes" 'cmp -s "$H/.local/bin/k5-cli" "$REL/$KA"'
 check "the k5 program is executable" '[ -x "$H/.local/bin/k5-cli" ]'
 check "no temp file left" '[ ! -e "$H/.local/bin/k5-cli.new" ]'
@@ -151,7 +151,7 @@ check "no link was made to it" '[ -z "$(find "$H" -type l 2>/dev/null)" ]'
 echo "== an installed unit: the k5 program goes in that unit's folder =="
 new_home unit
 mkdir -p "$H/opt/bin" "$WORK/unit-units"
-printf 'old\n' > "$H/opt/bin/k2-daemon"
+{ printf 'old\n'; brand_mark; } > "$H/opt/bin/k2-daemon"
 cat > "$STUBS/systemctl" <<EOF
 #!/usr/bin/env bash
 echo "systemctl \$*" >> "\$STUB_LOG"
@@ -162,7 +162,7 @@ exit 0
 EOF
 run_install
 check "exit 0" '[ "$RC" -eq 0 ] || { printf "%s\n" "$OUT" >&2; false; }'
-check "the unit's daemon is updated" '[ "$(cat "$H/opt/bin/k2-daemon")" = "daemon $V" ]'
+check "the unit's daemon is updated" '[ "$(head -n 1 "$H/opt/bin/k2-daemon")" = "daemon $V" ]'
 check "the k5 program is in the unit's folder" 'cmp -s "$H/opt/bin/k5-cli" "$REL/$KA"'
 check "nothing in ~/.local/bin" '[ ! -e "$H/.local/bin" ]'
 check "the k5 program went in before the restart" 'printf "%s\n" "$OUT" | awk "/Installed .*k5-cli/{k=NR} /Restarted/{r=NR} END{exit !(k && r && k < r)}"'
@@ -178,7 +178,7 @@ echo "== dry run: names the k5 program and where it goes; writes nothing =="
 new_home dry
 run_install --dry-run
 check "exit 0" '[ "$RC" -eq 0 ] || { printf "%s\n" "$OUT" >&2; false; }'
-check "names the k5 program, its signature check and its path" 'printf "%s" "$OUT" | grep -qF "  k5 program:     file://$REL/$KA (+ .sig2: K2 update key, file:$KA version:$V) -> $H/.local/bin/k5-cli (off until the owner turns it on)"'
+check "names the k5 program, its signature check and its path" 'printf "%s" "$OUT" | grep -qF "  k5 program:     file://$REL/$KA (+ .sig2: '"$BRAND_NAME"' update key, file:$KA version:$V) -> $H/.local/bin/k5-cli (off until the owner turns it on)"'
 check "nothing written" '[ ! -e "$H/.local/bin" ]'
 
 # refused <label> <reason> <form>: non-zero, the reason, nothing installed.
@@ -203,7 +203,7 @@ release "$OLD"
 new_home old
 run_install
 check "exit 0" '[ "$RC" -eq 0 ] || { printf "%s\n" "$OUT" >&2; false; }'
-check "the daemon is installed" '[ "$(cat "$H/.local/bin/k2-daemon")" = "daemon $OLD" ]'
+check "the daemon is installed" '[ "$(head -n 1 "$H/.local/bin/k2-daemon")" = "daemon $OLD" ]'
 check "no k5 program" '[ ! -e "$H/.local/bin/k5-cli" ]'
 check "it says why" 'printf "%s" "$OUT" | grep -qF "The k5 program: v$OLD is older than $V, the first release that signs it; not installed"'
 

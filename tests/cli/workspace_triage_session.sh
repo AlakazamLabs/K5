@@ -94,7 +94,7 @@ else:
 PY
 
 # Two workspaces: the session's own, and another the CLI is pointed at.
-mkdir -p "$WORK/ws/.k2" "$WORK/other/.k2"
+mkdir -p "$WORK/ws/.k2" "$WORK/other/$BRAND_HOME"
 WS="$WORK/ws"
 OTHER="$WORK/other"
 PORT="$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
@@ -110,9 +110,9 @@ done
 
 # The owner token on disk, readable, as on a fresh headless server: only
 # daemon.token, a value of its own that must never be sent from a session.
-mkdir -p "$WORK/home/.k2"
-printf '%s' "$OWNER" >"$WORK/home/.k2/daemon.token"
-chmod 600 "$WORK/home/.k2/daemon.token"
+mkdir -p "$WORK/home/$BRAND_HOME"
+printf '%s' "$OWNER" >"$WORK/home/$BRAND_HOME/daemon.token"
+chmod 600 "$WORK/home/$BRAND_HOME/daemon.token"
 
 LIVE_SOCK="$SOCK_DIR/cell.sock"
 start_uds() { # MODE
@@ -197,7 +197,7 @@ for names in K2 K5; do
     run "${names}_HOOK_SOCK=$LIVE_SOCK" -- workspace triage
     assert_eq "$names no passport: exit 1" "$rc" "1"
     assert_eq "$names no passport: nothing on stdout" "$out" ""
-    assert_eq "$names no passport: one line on stderr" "$err" "Error: k2 workspace triage in an agent's session needs the session's passport, and this session has none."
+    assert_eq "$names no passport: one line on stderr" "$err" "Error: $BRAND_CLI workspace triage in an agent's session needs the session's passport, and this session has none."
     assert_eq "$names no passport: nothing sent" "$(requests)" "0"
 done
 stop_uds

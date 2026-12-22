@@ -89,7 +89,7 @@ ok "status: port is the daemon's ($K2SO_PORT), injections for claude/cursor/gemi
 
 echo "== injections follow the configs on disk =="
 mkdir -p "$SANDBOX_HOME/.claude" "$SANDBOX_HOME/.gemini"
-out="$(k2 hooks install)" || fail "k2 hooks install: $out"
+out="$(k2 hooks install)" || fail "$BRAND_CLI hooks install: $out"
 has "$out" "Hook install: notify.sh"
 printf '{ not json' >"$SANDBOX_HOME/.gemini/settings.json"
 body="$(status)"
@@ -107,9 +107,9 @@ PY
 ok "claude injected, gemini unreadable, cursor absent, notify.sh stamped"
 
 echo "== k2 hooks status =="
-out="$(k2 hooks status)" || fail "k2 hooks status: $out"
-has "$out" "K2 hook server port: $K2SO_PORT"
-has "$out" "Notify script: $SANDBOX_HOME/.k2/hooks/notify.sh  exists=True"
+out="$(k2 hooks status)" || fail "$BRAND_CLI hooks status: $out"
+has "$out" "$BRAND_NAME hook server port: $K2SO_PORT"
+has "$out" "Notify script: $(brand_shown_home "$SANDBOX_HOME")/hooks/notify.sh  exists=True"
 has "$out" "Config injections:"
 has "$out" "[OK ] claude   $SANDBOX_HOME/.claude/settings.json"
 has "$out" "[-- ] cursor   $SANDBOX_HOME/.cursor/hooks.json"
@@ -117,7 +117,7 @@ has "$out" "[!! ] gemini   $SANDBOX_HOME/.gemini/settings.json  config_unreadabl
 has "$out" "Recent events"
 ok "header, notify script line and the Config injections block, one row per CLI"
 
-out="$(k2 hooks status --json)" || fail "k2 hooks status --json: $out"
+out="$(k2 hooks status --json)" || fail "$BRAND_CLI hooks status --json: $out"
 check_shape "$out" "$K2SO_PORT" "$SANDBOX_HOME" || fail "--json shape: $out"
 ok "--json is valid JSON with the status keys"
 

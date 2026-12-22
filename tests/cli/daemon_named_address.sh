@@ -65,7 +65,7 @@ for f in "${FORMS[@]}"; do for k in "${SVC[@]}"; do for how in "" allowed given;
     ds_run $f
     row="$f, $k${how:+, $how}"
     eq "$row: exit" "$RC" 1
-    eq "$row: the line" "$ERR" "Error: K2_HOST or K2_PORT names another server ($NAMED), and k2 daemon ${f%% *} works on this computer only, so nothing was done. For this computer, run it without them."
+    eq "$row: the line" "$ERR" "Error: K2_HOST or K2_PORT names another server ($NAMED), and $BRAND_CLI daemon ${f%% *} works on this computer only, so nothing was done. For this computer, run it without them."
     eq "$row: nothing sent, nothing done here" "$(cat "$DS_REQS")$(acted)/$(intent)" "/no"
 done; done; done
 

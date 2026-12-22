@@ -71,7 +71,7 @@ for k in sys.argv[1].split("."): v = v.get(k) if isinstance(v, dict) else None
 print(json.dumps(v))' "$1"
 }
 cli_status() { HOME="$SANDBOX_HOME" "$CLI_UNDER_TEST" tunnel status; }
-TUNNEL_JSON="$SANDBOX_HOME/.k2/tunnel.json"
+TUNNEL_JSON="$SANDBOX_HOME/$BRAND_HOME/tunnel.json"
 write_tunnel_json() { # $1 = extra JSON members (may be empty)
     printf '{\n  "server_addr": "178.156.232.105",\n  "server_port": 7000,\n  "token": "k2c_headless_relay_test",\n  "auto_start": false,\n  "e2e": false%s\n}\n' "$1" >"$TUNNEL_JSON"
     chmod 0600 "$TUNNEL_JSON"
@@ -85,21 +85,21 @@ wait_requests() { # $1 = how many fetches must have arrived
     return 1
 }
 
-echo "== a 0.46.5 tunnel.json is dialed as relay.k2.dev"
+echo "== a 0.46.5 tunnel.json is dialed as relay.$BRAND_ZONE"
 write_tunnel_json ""
 sandbox_daemon_restart daemon-2.log
 wait_requests 1
 # Boot may re-save the file once (the vault takes the token: tokenHome);
 # from here on nothing may touch it, and the old address stays in it.
 before="$(cksum <"$TUNNEL_JSON")"
-expect "relays" "$(status_field relay_list.relays)" '["relay.k2.dev:7000"]'
+expect "relays" "$(status_field relay_list.relays)" "[\"relay.$BRAND_ZONE:7000\"]"
 expect "replaced" "$(status_field relay_list.replaced)" '["178.156.232.105:7000"]'
 expect "source" "$(status_field relay_list.source)" '"default"'
 expect "the 401 is a notice" "$(status_field relay_list.last_error)" 'null'
 out="$(cli_status)"
-contains "k2 tunnel status" "$out" "Relays:     relay.k2.dev:7000 [default; replaces the old built-in 178.156.232.105:7000]"
+contains "$BRAND_CLI tunnel status" "$out" "Relays:     relay.$BRAND_ZONE:7000 [default; replaces the old built-in 178.156.232.105:7000]"
 expect "tunnel.json keeps the old address" \
-    "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("server_addr"), "relays" in d, "relay.k2.dev" in open(sys.argv[1]).read())' "$TUNNEL_JSON")" \
+    "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("server_addr"), "relays" in d, sys.argv[2] in open(sys.argv[1]).read())' "$TUNNEL_JSON" "relay.$BRAND_ZONE")" \
     "178.156.232.105 False False"
 sleep 2
 status_field relay_list.relays >/dev/null
@@ -108,7 +108,7 @@ expect "status reads never rewrite tunnel.json" "$(cksum <"$TUNNEL_JSON")" "$bef
 echo "== the fetch carries the readiness headers (on a 401)"
 req="$(tail -1 "$FAKE_DIR/requests.jsonl")"
 hdr() { python3 -c 'import json,sys; print(json.loads(sys.argv[1])["headers"].get(sys.argv[2], ""))' "$req" "$1"; }
-expect "X-K2-Relays" "$(hdr x-k2-relays)" "relay.k2.dev:7000"
+expect "X-K2-Relays" "$(hdr x-k2-relays)" "relay.$BRAND_ZONE:7000"
 expect "X-K2-Relay-Source" "$(hdr x-k2-relay-source)" "default"
 contains "User-Agent" "$(hdr user-agent)" "k2-daemon/"
 
@@ -118,7 +118,7 @@ write_tunnel_json ',
 expect "relays (file switch)" "$(status_field relay_list.relays)" '["178.156.232.105:7000"]'
 expect "replaced (file switch)" "$(status_field relay_list.replaced)" 'null'
 expect "relay_default (file switch)" "$(status_field relay_list.relay_default)" '"legacy"'
-contains "k2 tunnel status (file switch)" "$(cli_status)" "Relay default: legacy"
+contains "$BRAND_CLI tunnel status (file switch)" "$(cli_status)" "Relay default: legacy"
 
 echo "== K2_RELAY_DEFAULT=legacy at daemon start restores the old IP"
 write_tunnel_json ""

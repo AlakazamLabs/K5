@@ -189,7 +189,7 @@ wait "$stub_pid" || true
 contains "the review line counts them" "2 phone(s) paired from the owner token before this update, to review:" "$out"
 contains "the review lists the kept phone" "  s-boss  boss  Boss phone  paired 2026-11-01  last used about 2026-11-20  kept automatically after this update" "$out"
 contains "the review lists the waiting phone" "  s-old  ada  Old phone  paired 2026-11-01  last used about 2026-11-20  needs keep for chat, calls and remote desktop" "$out"
-contains "the review says how" "Keep one: k2 users phones keep <id>." "$out"
+contains "the review says how" "Keep one: $BRAND_CLI users phones keep <id>." "$out"
 if grep -Fq "  s-own  bob  Own phone" <<<"$out"; then bad "a login's own pairing is in the review: $out"; else pass "a login's own pairing is not in the review"; fi
 set +e
 k2 users phones keep >/dev/null 2>&1; rc=$?

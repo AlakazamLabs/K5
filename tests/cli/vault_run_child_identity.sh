@@ -49,12 +49,12 @@ cleanup() {
 trap cleanup EXIT
 
 H="$WORK/home"
-mkdir -p "$H/.k2" "$WORK/proj/.k2"
+mkdir -p "$H/$BRAND_HOME" "$WORK/proj/.k2"
 OWNER="ownerSECRETtoken0123456789"
 PASSPORT="sess42.agentPASSPORTsecret"
-printf '%s\n' "$OWNER" >"$H/.k2/heartbeat.token"
-printf '%s\n' "$OWNER" >"$H/.k2/daemon.token"
-chmod 600 "$H/.k2/heartbeat.token" "$H/.k2/daemon.token"
+printf '%s\n' "$OWNER" >"$H/$BRAND_HOME/heartbeat.token"
+printf '%s\n' "$OWNER" >"$H/$BRAND_HOME/daemon.token"
+chmod 600 "$H/$BRAND_HOME/heartbeat.token" "$H/$BRAND_HOME/daemon.token"
 SOCK="$WORK/cell.sock"
 REQ="$WORK/requests.log"
 : >"$REQ"
@@ -112,10 +112,10 @@ PYEOF
 STUB_PID=$!
 for _ in $(seq 1 100); do [ -s "$WORK/port" ] && [ -S "$SOCK" ] && break; sleep 0.05; done
 [ -s "$WORK/port" ] && [ -S "$SOCK" ] || { echo "FAIL: the stub daemon never started" >&2; exit 1; }
-printf '%s\n' "$(cat "$WORK/port")" >"$H/.k2/heartbeat.port"
+printf '%s\n' "$(cat "$WORK/port")" >"$H/$BRAND_HOME/heartbeat.port"
 
 # The agent's shell: a session (socket and passport), the fake home.
-agent_env=(HOME="$H" K2_HOME="$H/.k2" K2_HOOK_SOCK="$SOCK" K2_HOOK_TOKEN="$PASSPORT" K2_PROJECT_PATH="$WORK/proj")
+agent_env=(HOME="$H" K2_HOME="$H/$BRAND_HOME" K2_HOOK_SOCK="$SOCK" K2_HOOK_TOKEN="$PASSPORT" K2_PROJECT_PATH="$WORK/proj")
 
 # One verb per sender kind: "label|args".
 VERBS=(
@@ -144,7 +144,7 @@ printf '%s\n' "$OUT" | grep -qx "K2_NO_OWNER_FALLBACK=1" && ok "the command has 
 case "$OUT" in *"$PASSPORT"*) bad "the passport is in the command's env" ;; *) ok "no passport in the command's env" ;; esac
 case "$OUT" in *"$OWNER"*) bad "the owner token is in the command's env" ;; *) ok "no owner token in the command's env" ;; esac
 if printf '%s\n' "$OUT" | grep -E '^(K2|K5|K2SO)_[A-Z0-9_]*(TOKEN|PASSPORT)[A-Z0-9_]*=' >/dev/null; then
-    bad "a K2 token variable is in the command's env: $(printf '%s\n' "$OUT" | grep -E '^(K2|K5|K2SO)_[A-Z0-9_]*(TOKEN|PASSPORT)')"
+    bad "a $BRAND_NAME token variable is in the command's env: $(printf '%s\n' "$OUT" | grep -E '^(K2|K5|K2SO)_[A-Z0-9_]*(TOKEN|PASSPORT)')"
 else
     ok "no K2 token variable in the command's env"
 fi
@@ -167,7 +167,7 @@ for row in "${VERBS[@]}"; do
         *) bad "$label: not the no-owner refusal: $OUT" ;;
     esac
     if grep -v -e ' /cli/vault/run-helper ' -e ' /cli/vault/run ' "$REQ" | grep -q .; then
-        bad "$label: the command's k2 sent a request:"; sed 's/^/      | /' "$REQ" >&2
+        bad "$label: the command's $BRAND_CLI sent a request:"; sed 's/^/      | /' "$REQ" >&2
     else
         ok "$label: the command's k2 sent nothing"
     fi

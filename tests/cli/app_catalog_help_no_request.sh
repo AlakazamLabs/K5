@@ -109,7 +109,7 @@ sent_nothing() {
 # check <args...>: the catalog help on stdout, nothing on stderr, exit 0,
 # nothing sent.
 check() {
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     run "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
     [ "$OUT" = "$REF" ] && ok "$label: prints the catalog help" \
@@ -122,10 +122,10 @@ check() {
 # last <flag> <args...>: the flag as the last word is a usage error.
 last() {
     local flag="$1"; shift
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     run "$@"
     [ "$RC" -eq 2 ] && ok "$label: exit 2" || bad "$label: exit $RC (want 2)"
-    [ "$ERR" = "usage: $flag needs a value (k2 app catalog --help)" ] && ok "$label: names $flag" \
+    [ "$ERR" = "usage: $flag needs a value ($BRAND_CLI app catalog --help)" ] && ok "$label: names $flag" \
         || { bad "$label: stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
     [ -z "$OUT" ] && ok "$label: nothing on stdout" \
         || { bad "$label: stdout"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; }
@@ -159,13 +159,13 @@ last --id app catalog check e1 web --id
 
 echo "== the plain forms still send =="
 run app catalog retry j1
-grep -q '^POST /cli/app/catalog/retry ' "$REQ_LOG" && ok "k2 app catalog retry j1 sends the retry" \
+grep -q '^POST /cli/app/catalog/retry ' "$REQ_LOG" && ok "$BRAND_CLI app catalog retry j1 sends the retry" \
     || { bad "the retry sent no request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 grep -q '"job": *"j1"' "$REQ_LOG" && ok "the retry carries the job" \
     || { bad "the retry's body"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 [ "$RC" -eq 0 ] && ok "the retry: exit 0" || { bad "the retry: exit $RC"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
 run app catalog job --app web
-grep -q '^GET /cli/app/catalog/job ' "$REQ_LOG" && ok "k2 app catalog job --app web asks for the jobs" \
+grep -q '^GET /cli/app/catalog/job ' "$REQ_LOG" && ok "$BRAND_CLI app catalog job --app web asks for the jobs" \
     || { bad "the job list sent no request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 [ "$RC" -eq 0 ] && ok "the job list: exit 0" || { bad "the job list: exit $RC"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
 

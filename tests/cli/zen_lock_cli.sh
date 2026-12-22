@@ -51,10 +51,10 @@ trap cleanup EXIT
 OWNER="owner-disk-token-zenlock"
 SCOPED="sess77.scoped-secret-zenlock"
 export HOME="$WORK/home"
-mkdir -p "$HOME/.k2" "$WORK/proj" "$WORK/run"
-echo "9999" >"$HOME/.k2/heartbeat.port"
-echo "$OWNER" >"$HOME/.k2/heartbeat.token"
-chmod 600 "$HOME/.k2/heartbeat.token"
+mkdir -p "$HOME/$BRAND_HOME" "$WORK/proj" "$WORK/run"
+echo "9999" >"$HOME/$BRAND_HOME/heartbeat.port"
+echo "$OWNER" >"$HOME/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME/$BRAND_HOME/heartbeat.token"
 : >"$WORK/run/cell.sock"
 : >"$WORK/requests.log"
 
@@ -134,7 +134,7 @@ for _ in $(seq 1 100); do [ -s "$WORK/stub.port" ] && break; sleep 0.05; done
 [ -s "$WORK/stub.port" ] || { echo "FAIL: stub never bound" >&2; exit 1; }
 STUB_PORT="$(cat "$WORK/stub.port")"
 # As a real server writes it when it starts.
-echo "$STUB_PORT" >"$HOME/.k2/heartbeat.port"
+echo "$STUB_PORT" >"$HOME/$BRAND_HOME/heartbeat.port"
 
 clean_env() {
     env -u K2SO_HOOK_SOCK -u K2SO_HOOK_TOKEN -u K2SO_PORT -u K2_HOOK_SOCK -u K2_HOOK_TOKEN -u K2_HOOK_SCOPED \
@@ -162,10 +162,10 @@ for args in "garden rename g-locked01 Journal" "garden delete g-locked01" "garde
             "theme next --garden g-locked01"; do
     # shellcheck disable=SC2086
     run cell zen $args
-    assert_eq "k2 zen $args: exit 3 on a locked Garden" "$rc" "3"
-    assert_eq "k2 zen $args: sent the passport" "$(last_token)" "$SCOPED"
-    assert_contains "k2 zen $args: the daemon's message" "$(cat "$WORK/err")" "is locked. Agents can't change it. Ask the person to unlock it in Settings"
-    assert_absent "k2 zen $args: owner token never sent" "$(cat "$WORK/requests.log")" "$OWNER"
+    assert_eq "$BRAND_CLI zen $args: exit 3 on a locked Garden" "$rc" "3"
+    assert_eq "$BRAND_CLI zen $args: sent the passport" "$(last_token)" "$SCOPED"
+    assert_contains "$BRAND_CLI zen $args: the daemon's message" "$(cat "$WORK/err")" "is locked. Agents can't change it. Ask the person to unlock it in Settings"
+    assert_absent "$BRAND_CLI zen $args: owner token never sent" "$(cat "$WORK/requests.log")" "$OWNER"
 done
 
 run cell zen garden rename g-open0001 Morning
@@ -175,17 +175,17 @@ assert_eq "an unlocked Garden: still the passport" "$(last_token)" "$SCOPED"
 echo "== lock / unlock: the person only =="
 for v in lock unlock; do
     run cell zen garden "$v" g-locked01
-    assert_eq "agent k2 zen garden $v: exit 3" "$rc" "3"
-    assert_eq "agent k2 zen garden $v: route" "$(last_path)" "/cli/zen/garden/lock"
-    assert_eq "agent k2 zen garden $v: sent the passport" "$(last_token)" "$SCOPED"
-    assert_contains "agent k2 zen garden $v: says who can" "$(cat "$WORK/err")" "Only the person can lock or unlock a Garden"
+    assert_eq "agent $BRAND_CLI zen garden $v: exit 3" "$rc" "3"
+    assert_eq "agent $BRAND_CLI zen garden $v: route" "$(last_path)" "/cli/zen/garden/lock"
+    assert_eq "agent $BRAND_CLI zen garden $v: sent the passport" "$(last_token)" "$SCOPED"
+    assert_contains "agent $BRAND_CLI zen garden $v: says who can" "$(cat "$WORK/err")" "Only the person can lock or unlock a Garden"
 done
 run outside zen garden lock g-locked01
-assert_eq "person k2 zen garden lock: exit 0" "$rc" "0"
-assert_eq "person k2 zen garden lock: owner token" "$(last_token)" "$OWNER"
-assert_contains "person k2 zen garden lock: prints the state" "$(cat "$WORK/out")" "is locked: agents can't change it"
+assert_eq "person $BRAND_CLI zen garden lock: exit 0" "$rc" "0"
+assert_eq "person $BRAND_CLI zen garden lock: owner token" "$(last_token)" "$OWNER"
+assert_contains "person $BRAND_CLI zen garden lock: prints the state" "$(cat "$WORK/out")" "is locked: agents can't change it"
 run outside zen garden unlock g-locked01 --json
-assert_eq "person k2 zen garden unlock --json: exit 0" "$rc" "0"
+assert_eq "person $BRAND_CLI zen garden unlock --json: exit 0" "$rc" "0"
 assert_contains "unlock --json: body says locked false" "$(cat "$WORK/requests.log")" '\"locked\": false'
 
 echo "== outside K2: the same writes are the person's =="
@@ -206,7 +206,7 @@ assert_absent "garden list: the unlocked Garden isn't marked" "$(grep g-open0001
 
 echo "== help =="
 run outside zen --help
-assert_contains "help lists lock | unlock" "$(cat "$WORK/out")" "k2 zen garden lock | unlock <garden>"
+assert_contains "help lists lock | unlock" "$(cat "$WORK/out")" "$BRAND_CLI zen garden lock | unlock <garden>"
 assert_contains "help: the rule" "$(cat "$WORK/out")" "A locked Garden: don't edit it. Ask the person."
 
 echo

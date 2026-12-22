@@ -124,7 +124,7 @@ sent_nothing() {
 # check <args...>: prints exactly the publish usage on stderr, nothing on
 # stdout, exits 0, sends nothing.
 check() {
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     : >"$REQ_LOG"
     run "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
@@ -139,7 +139,7 @@ check() {
 # the page's first line), exits 0, sends nothing.
 page() {
     local file="$1"; shift
-    local label="k2 $*" first
+    local label="$BRAND_CLI $*" first
     first="$(cli_page "$TEXT/$file" | sed -n 1p)"
     : >"$REQ_LOG"
     run "$@"
@@ -153,7 +153,7 @@ page() {
 # word, nothing on stdout, sends nothing.
 dash() {
     local word="$1"; shift
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     : >"$REQ_LOG"
     run "$@"
     [ "$RC" -eq 2 ] && ok "$label: exit 2" || bad "$label: exit $RC (want 2)"
@@ -168,11 +168,11 @@ dash() {
 # command or send typed text do): the router's usage error, exit 2, one line
 # on stderr, nothing on stdout, sends nothing.
 nodash() {
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     : >"$REQ_LOG"
     run "$@"
     [ "$RC" -eq 2 ] && ok "$label: exit 2" || bad "$label: exit $RC (want 2)"
-    [ "$ERR" = "usage: publish takes no '--' (k2 help publish)" ] && ok "$label: publish takes no '--'" \
+    [ "$ERR" = "usage: publish takes no '--' ($BRAND_CLI help publish)" ] && ok "$label: publish takes no '--'" \
         || { bad "$label: stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
     [ -z "$OUT" ] && ok "$label: nothing on stdout" \
         || { bad "$label: stdout"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; }
@@ -183,10 +183,10 @@ echo "== the reference: k2 publish --help =="
 : >"$REQ_LOG"
 run publish --help
 REF="$ERR"
-[ "$RC" -eq 0 ] && ok "k2 publish --help: exit 0" || bad "k2 publish --help: exit $RC (want 0)"
-[ "$REF" = "$(cli_page "$TEXT/publish.txt")" ] && ok "k2 publish --help: the publish usage" \
-    || { bad "k2 publish --help: not the publish usage"; printf '%s\n' "$REF" | sed 's/^/      | /' >&2; }
-sent_nothing "k2 publish --help"
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI publish --help: exit 0" || bad "$BRAND_CLI publish --help: exit $RC (want 0)"
+[ "$REF" = "$(cli_page "$TEXT/publish.txt")" ] && ok "$BRAND_CLI publish --help: the publish usage" \
+    || { bad "$BRAND_CLI publish --help: not the publish usage"; printf '%s\n' "$REF" | sed 's/^/      | /' >&2; }
+sent_nothing "$BRAND_CLI publish --help"
 
 echo "== subdomain claim, unclaim, create, point, rm =="
 check publish subdomain claim -h
@@ -243,7 +243,7 @@ run_nodaemon() {
     ERR="$(cat "$WORK/err")"
 }
 nodaemon() {
-    local label="k2 $* (no daemon)"
+    local label="$BRAND_CLI $* (no daemon)"
     : >"$REQ_LOG"
     run_nodaemon "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
@@ -261,29 +261,29 @@ nodaemon publish run web --cmd x --port 1 -h
 nodaemon publish stop web --help
 : >"$REQ_LOG"
 run_nodaemon publish subdomain claim acme
-[ "$RC" -eq 1 ] && ok "k2 publish subdomain claim acme (no daemon): exit 1" || bad "claim acme (no daemon): exit $RC (want 1)"
-[ "$(printf '%s\n' "$ERR" | head -n 1)" = "Error: Cannot connect to K2." ] && ok "k2 publish subdomain claim acme (no daemon): the gate stops it" \
+[ "$RC" -eq 1 ] && ok "$BRAND_CLI publish subdomain claim acme (no daemon): exit 1" || bad "claim acme (no daemon): exit $RC (want 1)"
+[ "$(printf '%s\n' "$ERR" | head -n 1)" = "Error: Cannot connect to $BRAND_NAME." ] && ok "$BRAND_CLI publish subdomain claim acme (no daemon): the gate stops it" \
     || { bad "claim acme (no daemon): stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
-sent_nothing "k2 publish subdomain claim acme (no daemon)"
+sent_nothing "$BRAND_CLI publish subdomain claim acme (no daemon)"
 
 echo "== the plain point and rm still check their label =="
 : >"$REQ_LOG"; run publish subdomain point acme --target localhost:3000
-grep -q '^POST /cli/publish/subdomain/claim ' "$REQ_LOG" && ok "k2 publish subdomain point acme still checks its label" \
+grep -q '^POST /cli/publish/subdomain/claim ' "$REQ_LOG" && ok "$BRAND_CLI publish subdomain point acme still checks its label" \
     || { bad "point sent no label check"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 : >"$REQ_LOG"; run publish subdomain rm acme
-grep -q '^POST /cli/publish/subdomain/claim ' "$REQ_LOG" && ok "k2 publish subdomain rm acme still checks its label" \
+grep -q '^POST /cli/publish/subdomain/claim ' "$REQ_LOG" && ok "$BRAND_CLI publish subdomain rm acme still checks its label" \
     || { bad "rm sent no label check"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 
 echo "== the stub sees the plain forms' requests =="
 : >"$REQ_LOG"; run publish subdomain claim acme
-grep -q '^POST /cli/publish/subdomain/claim ' "$REQ_LOG" && ok "k2 publish subdomain claim acme still sends its request" \
+grep -q '^POST /cli/publish/subdomain/claim ' "$REQ_LOG" && ok "$BRAND_CLI publish subdomain claim acme still sends its request" \
     || { bad "claim sent no request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
-[ "$OUT" = "Claimed acme for this workspace (project p1)." ] && ok "k2 publish subdomain claim acme: claimed" \
+[ "$OUT" = "Claimed acme for this workspace (project p1)." ] && ok "$BRAND_CLI publish subdomain claim acme: claimed" \
     || bad "claim acme printed: $OUT / $ERR"
 : >"$REQ_LOG"; run publish subdomain create staging --target localhost:3000
-grep -q '^POST /cli/publish/subdomain/claim ' "$REQ_LOG" && ok "k2 publish subdomain create staging still checks its label" \
+grep -q '^POST /cli/publish/subdomain/claim ' "$REQ_LOG" && ok "$BRAND_CLI publish subdomain create staging still checks its label" \
     || { bad "create sent no label check"; sed 's/^/      | /' "$REQ_LOG" >&2; }
-grep -q '^POST /cli/connect/proxy .*"/subdomains"' "$REQ_LOG" && ok "k2 publish subdomain create staging still sends the create" \
+grep -q '^POST /cli/connect/proxy .*"/subdomains"' "$REQ_LOG" && ok "$BRAND_CLI publish subdomain create staging still sends the create" \
     || { bad "create sent no create"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 
 echo ""

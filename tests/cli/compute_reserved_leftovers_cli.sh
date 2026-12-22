@@ -108,9 +108,9 @@ for _ in $(seq 1 50); do [ -s "$SANDBOX/port" ] && break; sleep 0.1; done
 PORT="$(cat "$SANDBOX/port")"
 
 export HOME="$SANDBOX/home"
-mkdir -p "$HOME/.k2"
-printf '%s' "$PORT" > "$HOME/.k2/heartbeat.port"
-printf '%s' "owner-test-token" > "$HOME/.k2/heartbeat.token"
+mkdir -p "$HOME/$BRAND_HOME"
+printf '%s' "$PORT" > "$HOME/$BRAND_HOME/heartbeat.port"
+printf '%s' "owner-test-token" > "$HOME/$BRAND_HOME/heartbeat.token"
 
 echo "== nodes =="
 out="$("$K2" compute nodes </dev/null)"

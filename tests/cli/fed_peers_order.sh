@@ -82,7 +82,7 @@ set -e
 [ "$rc" = "0" ] && ok "exit 0" || bad "exit $rc: $(cat "$WORKDIR/err")"
 hosts="$(printf '%s\n' "$out" | awk '/trust=/{print $1}' | tr '\n' ' ')"
 # alpha-one before alpha-two: same name, the host breaks the tie.
-want="alpha-one.k2.dev alpha-two.k2.dev bravo.k2.dev charlie.k2.dev zulu.k2.dev "
+want="alpha-one.$BRAND_ZONE alpha-two.$BRAND_ZONE bravo.$BRAND_ZONE charlie.$BRAND_ZONE zulu.$BRAND_ZONE "
 if [ "$hosts" = "$want" ]; then
     ok "order: $hosts"
 else

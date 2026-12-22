@@ -22,7 +22,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; BRAND_SHELL="$(cli_brand_shell)"; CLI_UNDER_TEST="$BRAND_SHELL"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 
@@ -51,15 +51,15 @@ set +e
 out="$(env HOME="$HOME1" K2_PORT=1 "$K2_CLI" voice --help 2>&1)"; rc=$?
 set -e
 assert_eq "voice --help exit 0" "$rc" "0"
-assert_contains "help: set rooms" "$out" "k2 voice set rooms <0-10> [--now]"
+assert_contains "help: set rooms" "$out" "$BRAND_CLI voice set rooms <0-10> [--now]"
 assert_contains "help: owner token never joins" "$out" "never joins,"
 assert_contains "help: owner token never answers a notice or moderates" "$out" "answers a recording notice or moderates"
-assert_contains "help: study page" "$out" "k2 study voice-rooms"
+assert_contains "help: study page" "$out" "$BRAND_CLI study voice-rooms"
 assert_contains "help: agents are read only" "$out" "Agents: read only"
 out="$(env HOME="$HOME1" K2_PORT=1 "$K2_CLI" study voice-rooms 2>&1)"
-assert_contains "study page title" "$out" "k2 study voice-rooms — Voice rooms on this server (preview)"
-assert_contains "study page points App voice elsewhere" "$out" "k2 study chat-voice-rooms"
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
+assert_contains "study page title" "$out" "$BRAND_CLI study voice-rooms — Voice rooms on this server (preview)"
+assert_contains "study page points App voice elsewhere" "$out" "$BRAND_CLI study chat-voice-rooms"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$BRAND_SHELL")"
 assert_eq "catalog: voice rides the hostchat tool id" "$(_cli_tool_id_for_verb voice)" "hostchat"
 if _cli_tool_is_locked "$(_cli_tool_id_for_verb voice)"; then ok "catalog: voice is locked"; else bad "catalog: voice is locked"; fi
 env HOME="$HOME1" "$K2_CLI" --schema | python3 -c '
@@ -73,9 +73,9 @@ echo "== stub daemon =="
 OWNER="owner-disk-token-voice"
 SCOPED="sess42.scoped-secret-voice"
 HOME2="$WORK/home2"
-mkdir -p "$HOME2/.k2"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 python3 - "$WORK" "$SCOPED" <<'PYEOF' &
 import json, os, sys, urllib.parse
@@ -228,7 +228,7 @@ assert_eq "an agent without the switch exits 3" "$rc" "3"
 assert_contains "repair: chat_manage_off on stderr" "$err" "chat_manage_off"
 assert_eq "repair sends the agent's passport" "$(req_where /cli/voice/repair token)" "$SCOPED"
 run owner voice --help
-assert_contains "help: repair" "$out" "k2 voice repair"
+assert_contains "help: repair" "$out" "$BRAND_CLI voice repair"
 
 echo "== owner actions =="
 run owner voice set rooms 1 --now
@@ -282,7 +282,7 @@ assert_eq "agent consent exits 3" "$rc" "3"
 assert_contains "agent consent: agents_not_in_voice" "$err" "agents_not_in_voice"
 assert_eq "agent consent sends its passport" "$(req_where /cli/voice/recording/consent token)" "$SCOPED"
 run owner voice --help
-assert_contains "help: consent" "$out" "k2 voice consent <recording-id> yes --notice <version>"
+assert_contains "help: consent" "$out" "$BRAND_CLI voice consent <recording-id> yes --notice <version>"
 
 echo "== usage errors send nothing =="
 before="$(nreq)"
@@ -290,7 +290,7 @@ for args in "set rooms 11" "set rooms x" "set seats 2" "rooms --now" "join" "kic
     "repair now" "repair --now" "consent 77" "consent 77 yes" "consent 77 maybe" "consent x7 no" "consent 77 yes --notice v2" "join room-1 --notice 2"; do
     # shellcheck disable=SC2086
     run owner voice $args
-    assert_eq "usage: k2 voice $args exits 2" "$rc" "2"
+    assert_eq "usage: $BRAND_CLI voice $args exits 2" "$rc" "2"
 done
 assert_eq "no /cli/voice request for a usage error" "$(nreq)" "$before"
 

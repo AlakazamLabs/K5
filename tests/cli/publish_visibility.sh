@@ -11,7 +11,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"; BRAND_SHELL="$(cli_brand_shell)"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v curl >/dev/null || { echo "FAIL: curl is required" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
@@ -57,7 +57,7 @@ HOME1="$WORK/h1"
 mkdir -p "$HOME1"
 nod() { env HOME="$HOME1" K2_PORT=1 K2_HOOK_TOKEN=test-token K2_PROJECT_PATH="$HOME1" "$K2_CLI" "$@"; }
 help_out="$(nod publish --help 2>&1)"
-for word in "k2 publish visibility <name>" "k2 publish open <name>" "k2 publish sessions <name>" "--dev" "k2 study publish-dev" "k2 study publish-visibility" "skin_retired"; do
+for word in "$BRAND_CLI publish visibility <name>" "$BRAND_CLI publish open <name>" "$BRAND_CLI publish sessions <name>" "--dev" "$BRAND_CLI study publish-dev" "$BRAND_CLI study publish-visibility" "skin_retired"; do
     assert_contains "help: $word" "$help_out" "$word"
 done
 run_usage() { # <label> <want-exit> <want-text> args...
@@ -69,21 +69,21 @@ run_usage() { # <label> <want-exit> <want-text> args...
 }
 run_usage "--pin refused" 2 "shell history" publish visibility docs pin --pin 123456
 run_usage "--pin=x refused" 2 "shell history" publish visibility docs pin --pin=123456
-run_usage "no name" 2 "usage: k2 publish visibility" publish visibility
+run_usage "no name" 2 "usage: $BRAND_CLI publish visibility" publish visibility
 run_usage "bad mode" 2 "private, pin or public" publish visibility docs secret
 run_usage "bad pin-days" 2 "--pin-days" publish visibility docs pin --pin-days many
-run_usage "open no name" 2 "usage: k2 publish open" publish open
-run_usage "sessions no name" 2 "usage: k2 publish sessions" publish sessions
+run_usage "open no name" 2 "usage: $BRAND_CLI publish open" publish open
+run_usage "sessions no name" 2 "usage: $BRAND_CLI publish sessions" publish sessions
 run_usage "dev + skin" 2 "needs --cmd" publish run web --skin --dev --port 5173
 run_usage "dev + no-tunnel" 2 "--no-tunnel" publish run web --cmd "x" --dev --no-tunnel --port 5173
 run_usage "idle without dev" 2 "go with --dev" publish run web --cmd "x" --idle 30m --port 5173
 run_usage "public dev, no terminal" 2 "--yes" publish visibility web public --reason demo --dev-is-public </dev/null
 
 study_vis="$(nod study publish-visibility)"
-assert_contains "study: visibility title" "$study_vis" "k2 study publish-visibility"
+assert_contains "study: visibility title" "$study_vis" "$BRAND_CLI study publish-visibility"
 [ "$(printf '%s\n' "$study_vis" | wc -l)" -le 80 ] && ok "study: visibility at most 80 lines" || bad "study: visibility over 80 lines"
 study_dev="$(nod study publish-dev)"
-assert_contains "study: dev title" "$study_dev" "k2 study publish-dev"
+assert_contains "study: dev title" "$study_dev" "$BRAND_CLI study publish-dev"
 assert_contains "study: dev Vite" "$study_dev" "allowedHosts"
 assert_contains "study: dev Next" "$study_dev" "allowedDevOrigins"
 [ "$(printf '%s\n' "$study_dev" | wc -l)" -le 100 ] && ok "study: dev at most 100 lines" || bad "study: dev over 100 lines"
@@ -93,6 +93,11 @@ echo "== stub daemon: held exit 2, refused exit 3 =="
 SPORT="$(free_port)"
 cat >"$WORK/stub.py" <<'PY'
 import http.server, json, sys
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -109,7 +114,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(B(data))
     def log_message(self, *a):
         pass
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
@@ -124,7 +129,7 @@ assert_contains "held public says the card" "$out" "card on your Thread"
 # The agent's PIN attempt stops at the card: no PIN is read, so stdin stays unread.
 rc=0; out="$(printf 'never-read\n' | stub publish visibility pinheld pin 2>&1)" || rc=$?
 assert_eq "held PIN exits 2" "$rc" "2"
-assert_contains "held PIN says the form" "$out" "K2's own form"
+assert_contains "held PIN says the form" "$out" "$BRAND_NAME's own form"
 assert_lacks "held PIN echoes no PIN" "$out" "never-read"
 rc=0; out="$(stub publish open docs 2>&1)" || rc=$?
 assert_eq "person_only exits 3" "$rc" "3"
@@ -185,13 +190,13 @@ for _ in $(seq 1 100); do curl -s "http://127.0.0.1:$CP_PORT/" >/dev/null 2>&1 &
 SB="$WORK/sb"
 # Own TMPDIR / XDG_RUNTIME_DIR: the daemon's private runtime dir must never be
 # the real one (2026-10-14 incident).
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 # The agent stand-in keeps its session's environment (its passport and
 # session socket) for the identity-session rows below.
 printf '#!/bin/sh\nenv > "%s/shim/claude.env"\nexec /bin/cat\n' "$SB" > "$SB/shim/claude"
 chmod +x "$SB/shim/claude"
-printf '{"token":"tok_test","subdomain":"rosita","e2e":true}' > "$SB/.k2/tunnel.json"
-chmod 600 "$SB/.k2/tunnel.json"
+printf '{"token":"tok_test","subdomain":"rosita","e2e":true}' > "$SB/$BRAND_HOME/tunnel.json"
+chmod 600 "$SB/$BRAND_HOME/tunnel.json"
 # The frpc stand-in: the tunnel "connects" and the refresh loop starts.
 mkdir -p "$SB/bin"
 printf '#!/bin/sh\necho "[I] [proxy_wrapper.go:204] [x] [k2so-rosita] start proxy success"\nwhile :; do sleep 5; done\n' > "$SB/bin/frpc"
@@ -206,12 +211,12 @@ TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
 DAEMON_PID=$!
 disown "$DAEMON_PID" 2>/dev/null || true
 for _ in $(seq 1 200); do
-    [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ] && break
+    [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ] && break
     sleep 0.1
 done
-[ -s "$SB/.k2/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SB/daemon.log" >&2; exit 1; }
-DPORT="$(cat "$SB/.k2/daemon.port")"
-DTOKEN="$(cat "$SB/.k2/daemon.token")"
+[ -s "$SB/$BRAND_HOME/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SB/daemon.log" >&2; exit 1; }
+DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
+DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
 phase=""
 for _ in $(seq 1 300); do
     phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
@@ -290,7 +295,7 @@ rc=0; out="$(real publish run web --cmd "python3 server.py" --port "$DEV_PORT" -
 assert_eq "run --dev exit 0" "$rc" "0"
 assert_contains "run --dev warns" "$out" "source maps"
 assert_contains "run --dev says the lane" "$out" "live folder, not walled"
-assert_contains "run --dev URL" "$out" "https://web.rosita.k2.dev"
+assert_contains "run --dev URL" "$out" "https://web.rosita.$BRAND_ZONE"
 env_seen=""
 for _ in $(seq 1 50); do
     [ -s "$WSP/seen-env.txt" ] && env_seen="$(cat "$WSP/seen-env.txt")" && break
@@ -298,7 +303,7 @@ for _ in $(seq 1 50); do
 done
 assert_contains "dev env: HOST" "$env_seen" "HOST=127.0.0.1"
 assert_contains "dev env: PORT" "$env_seen" "PORT=$DEV_PORT"
-assert_contains "dev env: public host" "$env_seen" "K2_DEV_PUBLIC_HOST=web.rosita.k2.dev"
+assert_contains "dev env: public host" "$env_seen" "K2_DEV_PUBLIC_HOST=web.rosita.$BRAND_ZONE"
 assert_contains "dev env: public protocol" "$env_seen" "K2_DEV_PUBLIC_PROTOCOL=wss"
 
 ps_out="$(real publish ps)"
@@ -312,7 +317,7 @@ esac
 
 vis="$(real publish visibility web)"
 assert_contains "visibility shows it" "$vis" "web: private, dev"
-assert_contains "visibility says how to open it" "$vis" "k2 publish open web"
+assert_contains "visibility says how to open it" "$vis" "$BRAND_CLI publish open web"
 
 # A PIN from stdin: in, and never on the wire back.
 rc=0; out="$(printf 'correct-horse\n' | real publish visibility web pin 2>&1)" || rc=$?
@@ -323,7 +328,7 @@ assert_lacks "pin never echoed" "$out" "correct-horse"
 stored="$(python3 - "$SB" <<'PY'
 import glob, sqlite3, sys, os
 for name in ("k2.db", "k2so.db"):
-    p = os.path.join(sys.argv[1], ".k2", name)
+    p = os.path.join(sys.argv[1], os.environ["BRAND_HOME"], name)
     if os.path.exists(p):
         print(sqlite3.connect(p).execute("select pin_hash from site_visibility where label='web'").fetchone()[0])
         break
@@ -365,7 +370,7 @@ if [ -n "$APASS" ] && [ -S "$ASOCK" ]; then
         local tcp_out tcp_rc=0 id_out id_rc=0 sh_out sh_rc=0
         tcp_out="$(as_agent "$DPORT" "" "$input" "$K2_CLI" "$@" 2>&1)" || tcp_rc=$?
         id_out="$(as_agent "$NOBODY" a-test "$input" "$K2_CLI" "$@" 2>&1)" || id_rc=$?
-        sh_out="$(as_agent "$NOBODY" a-test "$input" "$CLI_BASH_SOURCE" "$@" 2>&1)" || sh_rc=$?
+        sh_out="$(as_agent "$NOBODY" a-test "$input" "$BRAND_SHELL" "$@" 2>&1)" || sh_rc=$?
         assert_eq "$label: exit over the session socket" "$id_rc" "$want"
         assert_eq "$label: the same exit as over TCP" "$id_rc" "$tcp_rc"
         assert_eq "$label: the same output as over TCP" "$id_out" "$tcp_out"
@@ -398,8 +403,8 @@ rc=0; out="$(real publish visibility web private 2>&1 </dev/null)" || rc=$?
 assert_eq "public dev → private exit 0 (no parser warning for a dev site)" "$rc" "0"
 
 # ── through the real gate ────────────────────────────────────────────
-E2E="$(cat "$SB/.k2/tunnel-https.port")"
-SITE="web.rosita.k2.dev"
+E2E="$(cat "$SB/$BRAND_HOME/tunnel-https.port")"
+SITE="web.rosita.$BRAND_ZONE"
 visit() { # <path> [curl args...]: the whole answer, head first
     local path="$1"; shift
     curl -sS -k -i --max-time 30 --resolve "$SITE:$E2E:127.0.0.1" -H 'Accept: text/html' "$@" "https://$SITE:$E2E$path" | tr -d '\r'
@@ -412,7 +417,7 @@ seen_requests() { [ -f "$WSP/seen-requests.txt" ] && wc -l < "$WSP/seen-requests
 # PV-2 / DM-2: no session, no bytes to the dev server; the answer says "dev".
 before="$(seen_requests)"
 r="$(visit /)"
-assert_contains "private: K2's page" "$r" "HTTP/1.1 401"
+assert_contains "private: $BRAND_NAME's page" "$r" "HTTP/1.1 401"
 assert_contains "private: says dev (DM-4)" "$r" "X-K2-Mode: dev"
 assert_contains "private: noindex (DM-4)" "$r" "X-Robots-Tag: noindex"
 assert_contains "private: 'Dev server' in the title" "$r" "Dev server"
@@ -435,7 +440,7 @@ r="$(visit / -H "Cookie: $OWNER_COOKIE")"
 assert_contains "signed in: the site" "$r" "first"
 assert_contains "signed in: still says dev" "$r" "X-K2-Mode: dev"
 last="$(tail -1 "$WSP/seen-requests.txt")"
-assert_lacks "K2's cookie never reaches the site" "$last" "__Host-k2_site"
+assert_lacks "$BRAND_NAME's cookie never reaches the site" "$last" "__Host-k2_site"
 
 # DM-1 / DM-2: an edit in the live folder reaches a hot-reload socket through the
 # gate, for the owner now and for a friend with the PIN below.
@@ -469,7 +474,7 @@ assert_contains "the live folder, not a copy" "$r" "second"
 # DM-3: pair programming. A PIN, a friend, the notice, hot reload, then cut off.
 printf 'pair-programming\n' | real publish visibility web pin >/dev/null 2>&1
 r="$(visit /)"
-assert_contains "friend: K2's PIN page" "$r" "needs a PIN"
+assert_contains "friend: $BRAND_NAME's PIN page" "$r" "needs a PIN"
 r="$(visit /_k2/site/pin -H "Origin: https://$SITE" --data 'pin=not-it&next=%2F')"
 assert_contains "friend: wrong PIN" "$r" "HTTP/1.1 401"
 r="$(visit /_k2/site/pin -H "Origin: https://$SITE" --data 'pin=pair-programming&next=%2F')"
@@ -502,7 +507,7 @@ assert_contains "a revoked session is out" "$r" "HTTP/1.1 401"
 # minutes), it stops, says so, and a visitor who passes the gate starts it again.
 python3 - "$SB" <<'PY'
 import os, sqlite3, sys
-db = sqlite3.connect(os.path.join(sys.argv[1], ".k2", "k2.db"), timeout=10)
+db = sqlite3.connect(os.path.join(sys.argv[1], os.environ["BRAND_HOME"], "k2.db"), timeout=10)
 db.execute("UPDATE site_visibility SET idle_secs = 2 WHERE label = 'web'")
 db.commit()
 PY
@@ -514,7 +519,7 @@ for _ in $(seq 1 80); do
 done
 assert_contains "ps says idle-stopped" "$idle" "idle-stopped"
 r="$(visit /)"
-assert_contains "a visitor who fails the gate gets K2's page" "$r" "HTTP/1.1 401"
+assert_contains "a visitor who fails the gate gets $BRAND_NAME's page" "$r" "HTTP/1.1 401"
 sleep 1
 assert_contains "and never wakes it" "$(real publish ps)" "idle-stopped"
 # Owner's session from above was on a mode since changed: a fresh link.
@@ -523,7 +528,7 @@ link_path="$(printf '%s' "$out" | python3 -c 'import json,sys,urllib.parse as u;
 r="$(visit "$link_path")"
 OWNER_COOKIE="$(printf '%s' "$r" | cookie_of __Host-k2_site)"
 r="$(visit / -H "Cookie: $OWNER_COOKIE")"
-assert_contains "a visitor who passes: K2's starting page" "$r" "Starting the dev server"
+assert_contains "a visitor who passes: $BRAND_NAME's starting page" "$r" "Starting the dev server"
 woke=""
 for _ in $(seq 1 100); do
     woke="$(visit / -H "Cookie: $OWNER_COOKIE")"
@@ -533,7 +538,7 @@ done
 assert_contains "and the site comes back" "$woke" "HTTP/1.1 200"
 python3 - "$SB" <<'PY'
 import os, sqlite3, sys
-db = sqlite3.connect(os.path.join(sys.argv[1], ".k2", "k2.db"), timeout=10)
+db = sqlite3.connect(os.path.join(sys.argv[1], os.environ["BRAND_HOME"], "k2.db"), timeout=10)
 db.execute("UPDATE site_visibility SET idle_secs = 3600 WHERE label = 'web'")
 db.commit()
 PY

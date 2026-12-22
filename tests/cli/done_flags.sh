@@ -169,13 +169,13 @@ sends() {
 
 echo "== an unknown flag sends nothing =="
 run -- done --help
-if [ "$RC" = 0 ] && [ -z "$REQS" ] && [[ "$OUT" == *"k2 done"* ]]; then
+if [ "$RC" = 0 ] && [ -z "$REQS" ] && [[ "$OUT" == *"$BRAND_CLI done"* ]]; then
     ok "done --help: usage on stdout, exit 0, nothing sent"
 else
     bad "done --help: rc=$RC requests=[$REQS] stdout=[$OUT]"
 fi
 run -- done -h
-if [ "$RC" = 0 ] && [ -z "$REQS" ] && [[ "$OUT" == *"k2 done"* ]]; then
+if [ "$RC" = 0 ] && [ -z "$REQS" ] && [[ "$OUT" == *"$BRAND_CLI done"* ]]; then
     ok "done -h: usage on stdout, exit 0, nothing sent"
 else
     bad "done -h: rc=$RC requests=[$REQS] stdout=[$OUT]"
@@ -201,8 +201,8 @@ refused "API cell: done -x" "${CELL[@]}" -- done -x
 echo "== on the cell socket with no passport: no Authorization header =="
 # The owner token on disk passes the connection gate; it is never sent on
 # the session's socket, and with no passport nothing stands in for it.
-mkdir -p "$HOME/.k2"
-printf 'owner-secret-token\n' > "$HOME/.k2/heartbeat.token"
+mkdir -p "$HOME/$BRAND_HOME"
+printf 'owner-secret-token\n' > "$HOME/$BRAND_HOME/heartbeat.token"
 NOPASS=(-u K2_HOOK_TOKEN K2_API_CELL=1 K2_HOOK_SOCK="$SOCK")
 for form in "" "--reason|no passport here"; do
     args=(done)
@@ -228,7 +228,7 @@ for l in open(sys.argv[1]):
         bad "$label: rc=$RC tcp=[$REQS] socket=[$heads] stderr=[$ERR]"
     fi
 done
-rm -f "$HOME/.k2/heartbeat.token"
+rm -f "$HOME/$BRAND_HOME/heartbeat.token"
 
 echo ""
 echo "Results: $pass passed, $fail failed"

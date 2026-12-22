@@ -32,9 +32,9 @@ cleanup() {
     rm -rf "$WORK"
 }
 trap cleanup EXIT
-mkdir -p "$WORK/home/.k2" "$WORK/proj" "$WORK/shim"
-echo "owner-test-token" >"$WORK/home/.k2/heartbeat.token"
-chmod 600 "$WORK/home/.k2/heartbeat.token"
+mkdir -p "$WORK/home/$BRAND_HOME" "$WORK/proj" "$WORK/shim"
+echo "owner-test-token" >"$WORK/home/$BRAND_HOME/heartbeat.token"
+chmod 600 "$WORK/home/$BRAND_HOME/heartbeat.token"
 : >"$WORK/requests.log"
 
 python3 - "$WORK" <<'PY' &

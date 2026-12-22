@@ -123,7 +123,7 @@ expect() {
 # check <args...>: the hooks help on stdout, nothing on stderr, exit 0,
 # nothing sent.
 check() {
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     : >"$REQ_LOG"
     run "$@"
     expect "$label" 0 "$REF" ""
@@ -148,24 +148,24 @@ check hooks nope -h
 echo "== emit keeps its own page =="
 : >"$REQ_LOG"
 run hooks emit -h
-expect "k2 hooks emit -h" 0 "$(cli_page "$TEXT/hooks/emit.txt")" ""
-sent_nothing "k2 hooks emit -h"
+expect "$BRAND_CLI hooks emit -h" 0 "$(cli_page "$TEXT/hooks/emit.txt")" ""
+sent_nothing "$BRAND_CLI hooks emit -h"
 
 echo "== hooks takes no bare --: -h after one is the usage error =="
 for form in "status -- -h" "install -- -h" "uninstall -- --help"; do
     # shellcheck disable=SC2086
     : >"$REQ_LOG"; run hooks $form
-    expect "k2 hooks $form" 2 "" "usage: hooks takes no '--' (k2 help hooks)"
-    sent_nothing "k2 hooks $form"
+    expect "$BRAND_CLI hooks $form" 2 "" "usage: hooks takes no '--' ($BRAND_CLI help hooks)"
+    sent_nothing "$BRAND_CLI hooks $form"
 done
 
 echo "== no verb or an unknown one: the usage on stderr, exit 1 =="
 : >"$REQ_LOG"; run hooks
-expect "k2 hooks" 1 "" "$REF"
-sent_nothing "k2 hooks"
+expect "$BRAND_CLI hooks" 1 "" "$REF"
+sent_nothing "$BRAND_CLI hooks"
 : >"$REQ_LOG"; run hooks nope
-expect "k2 hooks nope" 1 "" "$REF"
-sent_nothing "k2 hooks nope"
+expect "$BRAND_CLI hooks nope" 1 "" "$REF"
+sent_nothing "$BRAND_CLI hooks nope"
 
 echo "== help needs no daemon connection =="
 NOHOME="$WORK/nohome"; mkdir -p "$NOHOME"
@@ -181,25 +181,25 @@ run_nodaemon() {
 for form in "-h" "status -h" "install --help" "uninstall -h"; do
     # shellcheck disable=SC2086
     : >"$REQ_LOG"; run_nodaemon hooks $form
-    expect "k2 hooks $form (no daemon)" 0 "$REF" ""
-    sent_nothing "k2 hooks $form (no daemon)"
+    expect "$BRAND_CLI hooks $form (no daemon)" 0 "$REF" ""
+    sent_nothing "$BRAND_CLI hooks $form (no daemon)"
 done
 : >"$REQ_LOG"; run_nodaemon hooks install
-[ "$RC" -eq 1 ] && ok "k2 hooks install (no daemon): exit 1" || bad "k2 hooks install (no daemon): exit $RC (want 1)"
-[ "$(printf '%s\n' "$ERR" | head -n 1)" = "Error: Cannot connect to K2." ] && ok "k2 hooks install (no daemon): the gate stops it" \
-    || { bad "k2 hooks install (no daemon): stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
-sent_nothing "k2 hooks install (no daemon)"
+[ "$RC" -eq 1 ] && ok "$BRAND_CLI hooks install (no daemon): exit 1" || bad "$BRAND_CLI hooks install (no daemon): exit $RC (want 1)"
+[ "$(printf '%s\n' "$ERR" | head -n 1)" = "Error: Cannot connect to $BRAND_NAME." ] && ok "$BRAND_CLI hooks install (no daemon): the gate stops it" \
+    || { bad "$BRAND_CLI hooks install (no daemon): stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
+sent_nothing "$BRAND_CLI hooks install (no daemon)"
 
 echo "== the stub sees the plain forms' requests =="
 : >"$REQ_LOG"; run hooks install
-grep -q '^POST /cli/hooks/install {}$' "$REQ_LOG" && ok "k2 hooks install still sends its request" \
+grep -q '^POST /cli/hooks/install {}$' "$REQ_LOG" && ok "$BRAND_CLI hooks install still sends its request" \
     || { bad "install sent no request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
-expect "k2 hooks install" 0 "Hooks not changed: agentHooks off." ""
+expect "$BRAND_CLI hooks install" 0 "Hooks not changed: agentHooks off." ""
 : >"$REQ_LOG"; run hooks uninstall
-grep -q '^POST /cli/hooks/install {"remove":true}$' "$REQ_LOG" && ok "k2 hooks uninstall still sends its request" \
+grep -q '^POST /cli/hooks/install {"remove":true}$' "$REQ_LOG" && ok "$BRAND_CLI hooks uninstall still sends its request" \
     || { bad "uninstall sent no request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 : >"$REQ_LOG"; run hooks status --json
-grep -q '^GET /cli/hooks/status?.*limit=20' "$REQ_LOG" && ok "k2 hooks status still sends its request" \
+grep -q '^GET /cli/hooks/status?.*limit=20' "$REQ_LOG" && ok "$BRAND_CLI hooks status still sends its request" \
     || { bad "status sent no request"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 
 echo ""

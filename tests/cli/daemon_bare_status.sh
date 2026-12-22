@@ -29,9 +29,9 @@ trap 'rm -rf "$WORK"' EXIT
 STUBS="$WORK/stubs"
 H="$WORK/home"
 LOG="$WORK/stub.log"
-mkdir -p "$STUBS" "$H/.k2"
+mkdir -p "$STUBS" "$H/$BRAND_HOME"
 # The port the runs name is the one this computer's server published.
-printf '1\n' >"$H/.k2/heartbeat.port"
+printf '1\n' >"$H/$BRAND_HOME/heartbeat.port"
 : >"$LOG"
 
 cat >"$STUBS/curl" <<'EOF'
@@ -70,41 +70,41 @@ run() {
 echo "== k2 daemon status (the reference) =="
 run daemon status
 REF="$OUT"
-[ "$RC" -eq 0 ] && ok "k2 daemon status: exit 0" || bad "k2 daemon status: exit $RC (want 0)"
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI daemon status: exit 0" || bad "$BRAND_CLI daemon status: exit $RC (want 0)"
 case "$REF" in
-    "K2 Daemon"*) ok "k2 daemon status: starts with K2 Daemon" ;;
-    *) bad "k2 daemon status: no header"; printf '%s\n' "$REF$ERR" | sed 's/^/      | /' >&2 ;;
+    "$BRAND_NAME Daemon"*) ok "$BRAND_CLI daemon status: starts with $BRAND_NAME Daemon" ;;
+    *) bad "$BRAND_CLI daemon status: no header"; printf '%s\n' "$REF$ERR" | sed 's/^/      | /' >&2 ;;
 esac
 case "$REF" in
-    *4242*) ok "k2 daemon status: reads the stand-in's PID" ;;
-    *) bad "k2 daemon status: no PID 4242"; printf '%s\n' "$REF" | sed 's/^/      | /' >&2 ;;
+    *4242*) ok "$BRAND_CLI daemon status: reads the stand-in's PID" ;;
+    *) bad "$BRAND_CLI daemon status: no PID 4242"; printf '%s\n' "$REF" | sed 's/^/      | /' >&2 ;;
 esac
 
 echo "== a bare k2 daemon is k2 daemon status =="
 run daemon
-[ "$RC" -eq 0 ] && ok "k2 daemon: exit 0" || bad "k2 daemon: exit $RC (want 0)"
-[ "$OUT" = "$REF" ] && ok "k2 daemon: prints what k2 daemon status prints" \
-    || { bad "k2 daemon: output differs from k2 daemon status"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; }
-[ -z "$ERR" ] && ok "k2 daemon: nothing on stderr" \
-    || { bad "k2 daemon: stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI daemon: exit 0" || bad "$BRAND_CLI daemon: exit $RC (want 0)"
+[ "$OUT" = "$REF" ] && ok "$BRAND_CLI daemon: prints what $BRAND_CLI daemon status prints" \
+    || { bad "$BRAND_CLI daemon: output differs from $BRAND_CLI daemon status"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; }
+[ -z "$ERR" ] && ok "$BRAND_CLI daemon: nothing on stderr" \
+    || { bad "$BRAND_CLI daemon: stderr"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2; }
 
 echo "== status --json still reads its flag =="
 run daemon status --json
-[ "$RC" -eq 0 ] && ok "k2 daemon status --json: exit 0" || bad "k2 daemon status --json: exit $RC (want 0)"
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI daemon status --json: exit 0" || bad "$BRAND_CLI daemon status --json: exit $RC (want 0)"
 if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["pid"] == "4242", d' "$OUT"; then
     ok "k2 daemon status --json: JSON with the PID"
 else
-    bad "k2 daemon status --json: not the status JSON"; printf '%s\n' "$OUT$ERR" | sed 's/^/      | /' >&2
+    bad "$BRAND_CLI daemon status --json: not the status JSON"; printf '%s\n' "$OUT$ERR" | sed 's/^/      | /' >&2
 fi
 
 echo "== an unknown word still prints the usage =="
 run daemon nope
-[ "$RC" -eq 1 ] && ok "k2 daemon nope: exit 1" || bad "k2 daemon nope: exit $RC (want 1)"
+[ "$RC" -eq 1 ] && ok "$BRAND_CLI daemon nope: exit 1" || bad "$BRAND_CLI daemon nope: exit $RC (want 1)"
 case "$ERR" in
-    "Usage: k2 daemon <status|"*) ok "k2 daemon nope: the usage on stderr" ;;
-    *) bad "k2 daemon nope: no usage"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2 ;;
+    "Usage: $BRAND_CLI daemon <status|"*) ok "$BRAND_CLI daemon nope: the usage on stderr" ;;
+    *) bad "$BRAND_CLI daemon nope: no usage"; printf '%s\n' "$ERR" | sed 's/^/      | /' >&2 ;;
 esac
-[ -z "$OUT" ] && ok "k2 daemon nope: nothing on stdout" || bad "k2 daemon nope: stdout: $OUT"
+[ -z "$OUT" ] && ok "$BRAND_CLI daemon nope: nothing on stdout" || bad "$BRAND_CLI daemon nope: stdout: $OUT"
 
 if [ -s "$LOG" ]; then
     bad "a daemon request was sent:"; sed 's/^/      | /' "$LOG" >&2

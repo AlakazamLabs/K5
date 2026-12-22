@@ -62,38 +62,38 @@ HOME1="$WORK/h1"
 mkdir -p "$HOME1"
 nodaemon() { env HOME="$HOME1" K2_PORT=1 "$K2_CLI" "$@" </dev/null; }
 run nodaemon hostchat --help
-assert_contains "hostchat help: show" "$out" "k2 hostchat recording policy [--json]"
-assert_contains "hostchat help: set" "$out" "k2 hostchat recording policy set KEY VALUE [--json]"
+assert_contains "hostchat help: show" "$out" "$BRAND_CLI hostchat recording policy [--json]"
+assert_contains "hostchat help: set" "$out" "$BRAND_CLI hostchat recording policy set KEY VALUE [--json]"
 run nodaemon hostchat recording --help
 assert_eq "recording --help exit 0" "$rc" "0"
-assert_contains "recording help: set" "$out" "k2 hostchat recording policy set KEY VALUE [KEY VALUE …] [--json]"
+assert_contains "recording help: set" "$out" "$BRAND_CLI hostchat recording policy set KEY VALUE [KEY VALUE …] [--json]"
 assert_contains "recording help: dm_enabled" "$out" "recording.dm_enabled on|off        recordings in direct messages"
 assert_contains "recording help: who" "$out" "The owner or an admin, in person; recording.required the owner only."
-assert_contains "recording help: still the recorder's page" "$out" "k2 hostchat recording enable [--recorder-tarball FILE]"
+assert_contains "recording help: still the recorder's page" "$out" "$BRAND_CLI hostchat recording enable [--recorder-tarball FILE]"
 # The Space verbs' help is the same page, and it names them.
 for line in "app-space recording acme 5 --help" "app-space recording-lock 5 on -h" "recording policy --help"; do
     # shellcheck disable=SC2086
     run nodaemon hostchat $line
     assert_eq "hostchat $line exit 0" "$rc" "0"
-    assert_contains "hostchat $line: app-space recording" "$out" "k2 hostchat app-space recording <app> <space-id> [--json]"
-    assert_contains "hostchat $line: recording-lock" "$out" "k2 hostchat app-space recording-lock <space-id> on|off [--json]"
-    assert_contains "hostchat $line: policy" "$out" "k2 hostchat recording policy [--json]"
+    assert_contains "hostchat $line: app-space recording" "$out" "$BRAND_CLI hostchat app-space recording <app> <space-id> [--json]"
+    assert_contains "hostchat $line: recording-lock" "$out" "$BRAND_CLI hostchat app-space recording-lock <space-id> on|off [--json]"
+    assert_contains "hostchat $line: policy" "$out" "$BRAND_CLI hostchat recording policy [--json]"
 done
 
 # ── stub daemon + vault.sock ─────────────────────────────────────────
 OWNER="owner-disk-token-recpol"
 SCOPED="sess77.scoped-secret-recpol"
 HOME2="$WORK/h2"
-mkdir -p "$HOME2/.k2"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 # How the stub answers a passport's change: person_only (the daemon's
 # answer) or owner_confirm_required (a confirm a session must never give).
 # A person's change (the owner token) is saved on the first POST: since
 # 0.47.0 the daemon asks no confirm for it (the role decides).
 echo person_only > "$WORK/mode"
 
-python3 - "$WORK" "$SCOPED" "$HOME2/.k2/vault.sock" <<'PYEOF' &
+python3 - "$WORK" "$SCOPED" "$HOME2/$BRAND_HOME/vault.sock" <<'PYEOF' &
 import json, os, socketserver, sys, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -185,8 +185,8 @@ srv.serve_forever()
 PYEOF
 STUB_PID=$!
 disown "$STUB_PID" 2>/dev/null || true
-for _ in $(seq 1 100); do [ -s "$WORK/stub.port" ] && [ -S "$HOME2/.k2/vault.sock" ] && break; sleep 0.05; done
-[ -s "$WORK/stub.port" ] && [ -S "$HOME2/.k2/vault.sock" ] || { echo "FAIL: the stub daemon did not start" >&2; exit 1; }
+for _ in $(seq 1 100); do [ -s "$WORK/stub.port" ] && [ -S "$HOME2/$BRAND_HOME/vault.sock" ] && break; sleep 0.05; done
+[ -s "$WORK/stub.port" ] && [ -S "$HOME2/$BRAND_HOME/vault.sock" ] || { echo "FAIL: the stub daemon did not start" >&2; exit 1; }
 STUB_PORT="$(cat "$WORK/stub.port")"
 touch "$WORK/reqs.jsonl"
 
@@ -227,7 +227,7 @@ for line in "recording policy set dm_enabled on -h" "recording policy set dm_ena
     # shellcheck disable=SC2086
     run owner hostchat $line
     assert_eq "help: hostchat $line → exit 0, no request" "$rc/$(nreq)" "0/$before"
-    assert_contains "help: hostchat $line prints the recording help" "$out" "k2 hostchat recording policy set KEY VALUE [KEY VALUE …] [--json]"
+    assert_contains "help: hostchat $line prints the recording help" "$out" "$BRAND_CLI hostchat recording policy set KEY VALUE [KEY VALUE …] [--json]"
 done
 
 # ── 3. show ──────────────────────────────────────────────────────────
@@ -238,14 +238,14 @@ assert_eq "show: GET with the owner token" \
     "$(req_where /cli/sew/recording/policies method)/$(req_where /cli/sew/recording/policies token)" "GET/$OWNER"
 assert_eq "show: no body" "$(req_where /cli/sew/recording/policies body)" "{}"
 assert_contains "show: the flags" "$out" "Sew flags: record in Apps yes · voice:record cap yes · required yes · server reads no"
-assert_contains "show: the header" "$out" "$(row policy "K2 asked" "Sew shows" "")"
+assert_contains "show: the header" "$out" "$(row policy "$BRAND_NAME asked" "Sew shows" "")"
 assert_contains "show: a delivered want" "$out" "$(row recording.enabled on on "delivered (by owner)")"
 assert_contains "show: nothing asked" "$out" "$(row recording.dm_enabled - off "")"
 assert_contains "show: not yet delivered" "$out" "$(row recording.require_consent_to_join off on "not yet delivered")"
 assert_contains "show: a string value" "$out" "$(row recording.required - off "")"
 assert_contains "show: a number" "$out" "$(row recording.audio_max_days 30 30 "delivered (by login:ada)")"
 assert_contains "show: no locks" "$out" "locked Spaces: none"
-assert_contains "show: the K5 rooms Space" "$out" "K5 rooms Space: sp-k5 (k2 voice settings)"
+assert_contains "show: the K5 rooms Space" "$out" "K5 rooms Space: sp-k5 ($BRAND_CLI voice settings)"
 run owner hostchat recording policies --json
 assert_eq "policies --json exit 0" "$rc" "0"
 assert_eq "show --json is the daemon's JSON" \
@@ -300,8 +300,8 @@ usage_case "recording.audio_max_days is a number of days, 1 to 3650" recording p
 usage_case "recording policy set KEY VALUE [KEY VALUE …]" recording policy set dm_enabled
 usage_case "recording policy set KEY VALUE [KEY VALUE …]" recording policy set dm_enabled on enabled
 usage_case "recording policy set KEY VALUE [KEY VALUE …]" recording policy set
-usage_case "k2 hostchat recording policy [--json] | k2 hostchat recording policy set KEY VALUE" recording policy dm_enabled
-usage_case "unknown flag --yes (k2 hostchat recording policy [set KEY VALUE])" recording policy set dm_enabled on --yes
+usage_case "$BRAND_CLI hostchat recording policy [--json] | $BRAND_CLI hostchat recording policy set KEY VALUE" recording policy dm_enabled
+usage_case "unknown flag --yes ($BRAND_CLI hostchat recording policy [set KEY VALUE])" recording policy set dm_enabled on --yes
 # A bad pair after a good one sends nothing either.
 usage_case "unknown policy recording.color" recording policy set dm_enabled on color red
 

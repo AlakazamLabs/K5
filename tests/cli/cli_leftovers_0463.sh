@@ -40,9 +40,9 @@ trap cleanup EXIT
 OWNER="owner-disk-token-0463"
 SCOPED="sess42.scoped-secret-0463"
 HOME2="$WORK/home"
-mkdir -p "$HOME2/.k2" "$WORK/proj" "$WORK/elsewhere" "$WORK/agentws"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME" "$WORK/proj" "$WORK/elsewhere" "$WORK/agentws"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 echo '{}' > "$WORK/routes.json"
 
 # The stub answers "METHOD /path" from routes.json ([status, body]); any

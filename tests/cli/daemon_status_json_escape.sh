@@ -96,7 +96,7 @@ status() {
     set +e
     # K2_PORT=1 below is this home's published port: daemon status works
     # on this computer only.
-    mkdir -p "$1/.k2"; printf '1\n' >"$1/.k2/heartbeat.port"
+    mkdir -p "$1/$BRAND_HOME"; printf '1\n' >"$1/$BRAND_HOME/heartbeat.port"
     OUT="$(env -i PATH="$STUBS:/usr/bin:/bin" HOME="$1" STUB_PID_VALUE="$2" STUB_EXIT_VALUE="$3" \
         K2_PORT=1 K2_HOOK_TOKEN=test-token "$K2" daemon status --json 2>"$WORK/err")"
     RC=$?
@@ -112,14 +112,14 @@ expect() {
     [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ] && ok "$label: one line" \
         || { bad "$label: not one line"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; }
     if python3 - "$OS" "$OUT" "$2" "$3" "$4" "$5" "$6" "$7" <<'PY'
-import json, sys
+import json, os, sys
 os_, out, home, pid, code, port, ptyd, adopted = sys.argv[1:]
 d = json.loads(out)
 want = {"pid": pid, "port": port, "ptyd": ptyd, "adopted": adopted,
-        "running": "yes", "token": "no", "log": home + "/.k2/daemon.stdout.log"}
+        "running": "yes", "token": "no", "log": home + "/" + os.environ["BRAND_HOME"] + "/daemon.stdout.log"}
 if os_ == "Darwin":
     want.update({"installed": "no", "last_exit_code": code,
-                 "plist": home + "/Library/LaunchAgents/dev.k2.daemon.plist"})
+                 "plist": home + "/Library/LaunchAgents/" + os.environ["BRAND_AGENT"] + ".plist"})
 else:
     want.update({"installed": "yes", "unit": "k2-daemon.service", "scope": "user"})
 bad = {k: (d.get(k), v) for k, v in want.items() if d.get(k) != v}
@@ -137,12 +137,12 @@ PY
 
 echo "== plain values: byte for byte as before =="
 H="$WORK/plain"
-mkdir -p "$H/.k2"
+mkdir -p "$H/$BRAND_HOME"
 status "$H" 4242 0
 if [ "$OS" = "Darwin" ]; then
-    WANT="{\"installed\":\"no\",\"running\":\"yes\",\"pid\":\"4242\",\"port\":\"\",\"token\":\"no\",\"last_exit_code\":\"0\",\"plist\":\"$H/Library/LaunchAgents/dev.k2.daemon.plist\",\"log\":\"$H/.k2/daemon.stdout.log\",\"ptyd\":\"\",\"adopted\":\"\"}"
+    WANT="{\"installed\":\"no\",\"running\":\"yes\",\"pid\":\"4242\",\"port\":\"\",\"token\":\"no\",\"last_exit_code\":\"0\",\"plist\":\"$H/Library/LaunchAgents/$BRAND_AGENT.plist\",\"log\":\"$H/$BRAND_HOME/daemon.stdout.log\",\"ptyd\":\"\",\"adopted\":\"\"}"
 else
-    WANT="{\"installed\":\"yes\",\"running\":\"yes\",\"pid\":\"4242\",\"port\":\"\",\"token\":\"no\",\"unit\":\"k2-daemon.service\",\"scope\":\"user\",\"log\":\"$H/.k2/daemon.stdout.log\",\"ptyd\":\"\",\"adopted\":\"\"}"
+    WANT="{\"installed\":\"yes\",\"running\":\"yes\",\"pid\":\"4242\",\"port\":\"\",\"token\":\"no\",\"unit\":\"k2-daemon.service\",\"scope\":\"user\",\"log\":\"$H/$BRAND_HOME/daemon.stdout.log\",\"ptyd\":\"\",\"adopted\":\"\"}"
 fi
 [ "$OUT" = "$WANT" ] && ok "plain: the same bytes as before" \
     || { bad "plain: bytes differ"; printf 'got:  %s\nwant: %s\n' "$OUT" "$WANT" | sed 's/^/      | /' >&2; }
@@ -150,16 +150,16 @@ expect "plain" "$H" 4242 0 "" "" ""
 
 echo "== a quote, a backslash and a newline in the values =="
 H="$WORK/ho\"me\\x"
-mkdir -p "$H/.k2"
-printf '%s\n' "$SPORT" >"$H/.k2/daemon.port"
+mkdir -p "$H/$BRAND_HOME"
+printf '%s\n' "$SPORT" >"$H/$BRAND_HOME/daemon.port"
 python3 -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"ptyd": "on \"q\" back\\slash\nline two", "adopted": 2}))' "$BODY_FILE"
 status "$H" '42"4\2' '1 "x\y"'
 expect "odd values" "$H" '42"4\2' '1 "x\y"' "$SPORT" $'on "q" back\\slash\nline two' 2
 
 echo "== a quote and a backslash in the port file =="
 H="$WORK/port-odd"
-mkdir -p "$H/.k2"
-printf '%s\n' '12"3\4' >"$H/.k2/daemon.port"
+mkdir -p "$H/$BRAND_HOME"
+printf '%s\n' '12"3\4' >"$H/$BRAND_HOME/daemon.port"
 status "$H" 4242 0
 expect "odd port" "$H" 4242 0 '12"3\4' "" ""
 

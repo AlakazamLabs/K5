@@ -40,7 +40,7 @@ cleanup() {
     [ -n "$DAEMON_PID" ] && kill -9 "$DAEMON_PID" 2>/dev/null || true
     # Fixture Apps outlive a daemon stop by design (they are re-adopted);
     # kill each one's process group from its run file.
-    for rf in "$SANDBOX"/home/.k2/apps/*/run/*.json; do
+    for rf in "$SANDBOX"/home/$BRAND_HOME/apps/*/run/*.json; do
         [ -f "$rf" ] || continue
         pid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$rf" 2>/dev/null || true)"
         [ -n "$pid" ] && kill -9 -- "-$pid" 2>/dev/null || true
@@ -63,12 +63,12 @@ HOME="$DHOME" TMPDIR="$SANDBOX/tmp" XDG_RUNTIME_DIR="$SANDBOX/run" K2_RUNTIME_DI
     "$DAEMON" > "$SANDBOX/daemon.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 150); do
-    [ -s "$DHOME/.k2/heartbeat.port" ] && [ -s "$DHOME/.k2/heartbeat.token" ] && break
+    [ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] && [ -s "$DHOME/$BRAND_HOME/heartbeat.token" ] && break
     sleep 0.2
 done
-[ -s "$DHOME/.k2/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
-PORT="$(cat "$DHOME/.k2/heartbeat.port")"
-OWNER_TOKEN="$(cat "$DHOME/.k2/heartbeat.token")"
+[ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
+PORT="$(cat "$DHOME/$BRAND_HOME/heartbeat.port")"
+OWNER_TOKEN="$(cat "$DHOME/$BRAND_HOME/heartbeat.token")"
 for _ in $(seq 1 100); do
     curl -sf "http://127.0.0.1:$PORT/boot-status" | grep -q '"ready"' && break
     sleep 0.2
@@ -128,7 +128,7 @@ expect_has "build prints a Seed" "$out" "Seed "
 SEED1="$(printf '%s\n' "$out" | sed -n 's/^Seed \([0-9a-f]\{64\}\)$/\1/p')"
 [ -n "$SEED1" ] || bad "Seed hash parsed"
 out="$(k2 app validate "${SEED1:0:16}")"
-expect_has "one k2 app validate also takes a stored Seed" "$out" "ok — checks: manifest, contract, code"
+expect_has "one $BRAND_CLI app validate also takes a stored Seed" "$out" "ok — checks: manifest, contract, code"
 
 echo "== install / deploy / rollback =="
 # 0.46.3: a new App defaults to a container; this smoke drives the
@@ -159,7 +159,7 @@ out="$(k2 app list)"
 expect_has "list shows the App" "$out" "smoke"
 expect_has "list shows the label" "$out" "Preview, unwalled (process)"
 # 0.46.4 (update continuity R16): the engine column, last on the App's line.
-expect_has "list shows the engine column" "$(printf '%s\n' "$out" | grep '^smoke ')" "engine unwalled, K2 "
+expect_has "list shows the engine column" "$(printf '%s\n' "$out" | grep '^smoke ')" "engine unwalled, $BRAND_NAME "
 expect_eq "list --json carries the engine block" \
     "$(k2 app list --json | python3 -c 'import json,sys; e=json.load(sys.stdin)["apps"][0]["engine"]; print(e["fingerprint"]["wall"], e["rehostDue"])')" "unwalled None"
 out="$(k2 app inspect smoke)"

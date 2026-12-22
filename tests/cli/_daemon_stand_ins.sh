@@ -86,10 +86,12 @@ ds_setup() {
     DS_REQS="$DS_WORK/requests.log"
     DS_AUTH="$DS_WORK/auth.log"
     DS_HOME="$DS_WORK/home"
-    DS_K2HOME="$DS_HOME/.k2"
+    DS_K2HOME="$DS_HOME/$BRAND_HOME"
     mkdir -p "$DS_SVC/state" "$DS_SYS" "$DS_K2HOME" "$DS_WORK/tmp"
-    if [ "$K2" = "$CLI_BASH_SOURCE" ]; then
-        pin_real_home_copy "$CLI_BASH_SOURCE" "$DS_WORK/k2"
+    # The shell with the home guard (brand k2's) runs as a copy pinned to
+    # the scratch home.
+    if [ "$K2" = "$CLI_UNDER_TEST" ] && grep -q '^_k5_real_home() {$' "$K2"; then
+        pin_real_home_copy "$K2" "$DS_WORK/k2"
         K2="$DS_WORK/k2"
     fi
     : >"$DS_CALLS"
@@ -237,7 +239,7 @@ DS_TOKEN="daemon-tok-5151"
 # Before each row: no unit, Linux, no launchd files, the daemon's port and
 # token files, no stop intent, no logged calls or requests.
 ds_reset() {
-    if [ -L "$DS_K2HOME" ]; then rm "$DS_K2HOME"; mv "$DS_HOME/.k5" "$DS_K2HOME"; fi
+    if [ -L "$DS_HOME/.k2" ]; then rm "$DS_HOME/.k2"; [ "$BRAND_HOME" = .k5 ] || mv "$DS_HOME/.k5" "$DS_K2HOME"; fi
     rm -rf "$DS_SVC/state" "$DS_HOME/Library" "$DS_K2HOME/run"
     mkdir -p "$DS_SVC/state"
     rm -f "$DS_SVC/uname-s" "$DS_SVC"/launchctl-* "$DS_WORK/reply"
@@ -260,10 +262,10 @@ ds_fails() { : >"$DS_SVC/state/$1"; }
 ds_mac() {
     echo Darwin >"$DS_SVC/uname-s"
     mkdir -p "$DS_HOME/Library/LaunchAgents"
-    echo '<plist/>' >"$DS_HOME/Library/LaunchAgents/dev.k2.daemon.plist"
+    echo '<plist/>' >"$DS_HOME/Library/LaunchAgents/$BRAND_AGENT.plist"
 }
 
-ds_k5s_home() { mv "$DS_K2HOME" "$DS_HOME/.k5"; ln -s "$DS_HOME/.k5" "$DS_K2HOME"; }
+ds_k5s_home() { [ "$BRAND_HOME" = .k5 ] || mv "$DS_K2HOME" "$DS_HOME/.k5"; ln -s "$DS_HOME/.k5" "$DS_HOME/.k2"; }
 
 # ds_run <words...>: `k2 daemon <words...>` with the stand-ins; OUT, ERR, RC.
 ds_run() {
@@ -296,7 +298,7 @@ ds_files() {
     for f in daemon.port daemon.token run/stop-intent.json; do
         if [ -e "$DS_K2HOME/$f" ]; then out="$out $f"; fi
     done
-    [ -e "$DS_HOME/Library/LaunchAgents/dev.k2.daemon.plist" ] && out="$out plist"
+    [ -e "$DS_HOME/Library/LaunchAgents/$BRAND_AGENT.plist" ] && out="$out plist"
     printf '%s\n' "${out# }"
 }
 

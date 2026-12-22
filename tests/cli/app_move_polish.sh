@@ -58,12 +58,12 @@ HOME="$DHOME" TMPDIR="$SANDBOX/tmp" K2_APPS=1 K2_APPS_PROCESS=1 K2_AIRGAP=1 \
     "$DAEMON" > "$SANDBOX/daemon.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 150); do
-    [ -s "$DHOME/.k2/heartbeat.port" ] && [ -s "$DHOME/.k2/heartbeat.token" ] && break
+    [ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] && [ -s "$DHOME/$BRAND_HOME/heartbeat.token" ] && break
     sleep 0.2
 done
-[ -s "$DHOME/.k2/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
-PORT="$(cat "$DHOME/.k2/heartbeat.port")"
-OWNER_TOKEN="$(cat "$DHOME/.k2/heartbeat.token")"
+[ -s "$DHOME/$BRAND_HOME/heartbeat.port" ] || { bad "daemon wrote its port"; exit 1; }
+PORT="$(cat "$DHOME/$BRAND_HOME/heartbeat.port")"
+OWNER_TOKEN="$(cat "$DHOME/$BRAND_HOME/heartbeat.token")"
 for _ in $(seq 1 100); do
     curl -sf "http://127.0.0.1:$PORT/boot-status" | grep -q '"ready"' && break
     sleep 0.2
@@ -97,8 +97,8 @@ expect_has "  install is done" "$OUT" "[x] agent  Install the App"
 expect_has "  a process-engine App has no box to prepare" "$OUT" "[-] owner  Prepare the box for Apps"
 expect_has "  the Build switch is the owner's" "$OUT" "[ ] owner  Turn on \"Build and run Apps\""
 expect_has "  no public label: n/a" "$OUT" "[-] agent  Move the service's own hostname"
-expect_has "  stopping the old service" "$OUT" "k2 publish stop agents"
-expect_has "  one approval for the owner's steps" "$OUT" "k2 app move-plan agents --app mvapp --request"
+expect_has "  stopping the old service" "$OUT" "$BRAND_CLI publish stop agents"
+expect_has "  one approval for the owner's steps" "$OUT" "$BRAND_CLI app move-plan agents --app mvapp --request"
 run app move-plan agents --app mvapp --json
 ids="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(",".join(s["id"] for s in json.load(sys.stdin)["steps"]))')"
 expect_eq "  --json: every step in order" "$ids" "box_prep,engine,build_switch,install,deploy,copy_host,guest_rooms,data_put,label_take,stop_old"
@@ -166,7 +166,7 @@ expect_has "  gone" "$OUT" "mvapp: 0 test guests"
 
 echo "== a bare App id on an owner verb =="
 run app people mvapp
-expect_eq "k2 app people <bare App id>: exit 0" "$RC" "0"
+expect_eq "$BRAND_CLI app people <bare App id>: exit 0" "$RC" "0"
 
 k2 publish stop agents >/dev/null 2>&1 || true
 expect_has "uninstall" "$(k2 app uninstall mvapp)" "App mvapp uninstalled"

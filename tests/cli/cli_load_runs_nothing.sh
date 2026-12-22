@@ -208,7 +208,7 @@ DAILY="$WORK/daily.txt"
 run() {
     local tag="$1" want="$2" label rc=0 t0 t1 ms
     shift 2
-    label="k2 $* [$tag]"
+    label="$BRAND_CLI $* [$tag]"
     : >"$LOG"
     t0="$(now_ms)"
     "$K2" "$@" </dev/null >"$WORK/out" 2>"$WORK/err" || rc=$?
@@ -265,12 +265,12 @@ run closed.app 0 app --help
 run closed.vault 0 vault --help
 run closed.workspace 0 workspace --help
 run closed.agent 0 agent --help
-same "k2 --help is the whole daily page" "$DAILY" "$WORK/out.closed.help"
-same "k2 help is the whole daily page" "$DAILY" "$WORK/out.closed.helpword"
-if grep -q '^Usage: k2 app ' "$WORK/out.closed.app"; then
+same "$BRAND_CLI --help is the whole daily page" "$DAILY" "$WORK/out.closed.help"
+same "$BRAND_CLI help is the whole daily page" "$DAILY" "$WORK/out.closed.helpword"
+if grep -q "^Usage: $BRAND_CLI app " "$WORK/out.closed.app"; then
     ok "k2 app --help prints the App page on stdout"
 else
-    bad "k2 app --help: no 'Usage: k2 app' line on stdout"
+    bad "$BRAND_CLI app --help: no 'Usage: $BRAND_CLI app' line on stdout"
 fi
 
 # The listener behind the never-answering daemon rows, as a file: `serve
@@ -407,9 +407,9 @@ for mode in hang full; do
     run "$mode.help" 0 --help
     run "$mode.helpword" 0 help
     run "$mode.app" 0 app --help
-    same "k2 --help [$mode] is the whole daily page" "$DAILY" "$WORK/out.$mode.help"
-    same "k2 help [$mode] is the whole daily page" "$DAILY" "$WORK/out.$mode.helpword"
-    same "k2 app --help [$mode] is the page it prints with the port closed" \
+    same "$BRAND_CLI --help [$mode] is the whole daily page" "$DAILY" "$WORK/out.$mode.help"
+    same "$BRAND_CLI help [$mode] is the whole daily page" "$DAILY" "$WORK/out.$mode.helpword"
+    same "$BRAND_CLI app --help [$mode] is the page it prints with the port closed" \
         "$WORK/out.closed.app" "$WORK/out.$mode.app"
 done
 

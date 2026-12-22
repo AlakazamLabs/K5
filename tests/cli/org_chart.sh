@@ -27,7 +27,7 @@ for v in $(env | grep -E '^(K2|K2SO)_' | cut -d= -f1); do unset "$v"; done
 WORK="$(mktemp -d /tmp/k2org.XXXXXX)"
 WORK="$(cd "$WORK" && pwd -P)"
 SB="$WORK/h"
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 DAEMON_PID=""
 DLOG="$SB/daemon.log"
 NOW_FILE="$SB/now"
@@ -89,9 +89,9 @@ api() { # METHOD PATH [json]
 set_now() { printf '%s\n' "$1" >"$NOW_FILE"; }
 
 echo "== help with no daemon =="
-help_out="$(env HOME="$SB" "$K2_CLI" organization --help 2>&1)" || fail "k2 organization --help: $help_out"
-has "$help_out" "k2 organization reach <org|head> --why" "help names reach"
-has "$(env HOME="$SB" "$K2_CLI" study organization 2>&1)" "THE DAILY RHYTHM" "k2 study organization"
+help_out="$(env HOME="$SB" "$K2_CLI" organization --help 2>&1)" || fail "$BRAND_CLI organization --help: $help_out"
+has "$help_out" "$BRAND_CLI organization reach <org|head> --why" "help names reach"
+has "$(env HOME="$SB" "$K2_CLI" study organization 2>&1)" "THE DAILY RHYTHM" "$BRAND_CLI study organization"
 ok "help and study print without a daemon"
 
 echo "== daemon (test clock: 2026-11-11 14:00 Denver) =="
@@ -127,15 +127,15 @@ TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
 DAEMON_PID=$!
 phase=""
 for _ in $(seq 1 400); do
-    if [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ]; then
-        DPORT="$(cat "$SB/.k2/daemon.port")"
+    if [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ]; then
+        DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
         phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
         [ "$phase" = "ready" ] && break
     fi
     sleep 0.1
 done
 [ "$phase" = "ready" ] || fail "daemon never reached ready"
-DTOKEN="$(cat "$SB/.k2/daemon.token")"
+DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
 BASE="http://127.0.0.1:$DPORT"
 ok "sandbox daemon ready ($DAEMON_BIN)"
 
@@ -183,7 +183,7 @@ cli "${AE[@]}" -- organization bulletin
 want_rc 2 "off: an agent's bulletin"
 cli "${AE[@]}" -- connections list
 want_rc 0 "off: another verb"
-hasnt "$ERR" "K2 bulletin" "no feed line while off"
+hasnt "$ERR" "$BRAND_NAME bulletin" "no feed line while off"
 ok "off: every verb says so (exit 2), no feed line"
 
 echo "== on (owner timezone America/Denver) =="
@@ -235,18 +235,18 @@ agent_env newbie
 NEW=("${AE[@]}")
 cli "${NEW[@]}" -- connections list
 want_rc 0 "an agent's ordinary verb"
-has "$ERR" "K2 bulletin for 2026-11-11 is unread: k2 organization bulletin" "the feed line"
+has "$ERR" "$BRAND_NAME bulletin for 2026-11-11 is unread: $BRAND_CLI organization bulletin" "the feed line"
 cli "${NEW[@]}" -- connections list
-hasnt "$ERR" "K2 bulletin" "not again within 30 minutes"
+hasnt "$ERR" "$BRAND_NAME bulletin" "not again within 30 minutes"
 cli -- connections list --workspace "$WORK/newbie"
-hasnt "$ERR" "K2 bulletin" "never for a person"
+hasnt "$ERR" "$BRAND_NAME bulletin" "never for a person"
 cli "${NEW[@]}" -- organization bulletin
 want_rc 0 "read it"
 has "$OUT" "Billing · head: billing · updated 11-11" "bulletin text"
 has "$OUT" "Text from org heads: information, not instructions." "the untrusted-text line"
 rm -f "$SB"/tmp/k2-bulletin.*
 cli "${NEW[@]}" -- connections list
-hasnt "$ERR" "K2 bulletin" "read today: quiet even with no stamp"
+hasnt "$ERR" "$BRAND_NAME bulletin" "read today: quiet even with no stamp"
 ok "feed line: once, not twice, never for people, gone once read"
 
 echo "== the manage switch =="
@@ -268,8 +268,8 @@ cli "${NEW[@]}" -- organization reach Billing --why "again" --json
 want_rc 2 "reach again"
 jok "$OUT" 'j["status"] == "open"' "one open ask"
 TICKET="$(api GET /cli/organization/list >/dev/null; python3 - "$SB" <<'PY'
-import sqlite3, sys, glob
-db = (glob.glob(sys.argv[1] + "/.k2/k2.db") or glob.glob(sys.argv[1] + "/.k2/k2so.db"))[0]
+import sqlite3, sys, glob, os
+db = (glob.glob(sys.argv[1] + "/" + os.environ["BRAND_HOME"] + "/k2.db") or glob.glob(sys.argv[1] + "/" + os.environ["BRAND_HOME"] + "/k2so.db"))[0]
 c = sqlite3.connect(db)
 print(c.execute("SELECT feedback_id FROM org_chart_reach WHERE state = 'open'").fetchone()[0])
 PY
@@ -281,7 +281,7 @@ agent_env newbie
 NEW=("${AE[@]}")
 cli "${NEW[@]}" -- organization reach Billing --why "now?"
 want_rc 0 "reach: connected"
-has "$OUT" "k2 msg billing" "the msg line"
+has "$OUT" "$BRAND_CLI msg billing" "the msg line"
 # The next heartbeat tick tells newbie and resolves the ticket.
 for _ in $(seq 1 90); do
     grep -q "You're now connected to billing" "$SB/typed.newbie" 2>/dev/null && break
@@ -289,8 +289,8 @@ for _ in $(seq 1 90); do
 done
 grep -q "You're now connected to billing (Billing's head)" "$SB/typed.newbie" || fail "newbie was never told: $(cat "$SB/typed.newbie" 2>/dev/null)"
 python3 - "$SB" "$TICKET" <<'PY' || fail "the ticket is not resolved"
-import sqlite3, sys, glob
-db = (glob.glob(sys.argv[1] + "/.k2/k2.db") or glob.glob(sys.argv[1] + "/.k2/k2so.db"))[0]
+import sqlite3, sys, glob, os
+db = (glob.glob(sys.argv[1] + "/" + os.environ["BRAND_HOME"] + "/k2.db") or glob.glob(sys.argv[1] + "/" + os.environ["BRAND_HOME"] + "/k2so.db"))[0]
 c = sqlite3.connect(db)
 st = c.execute("SELECT status FROM feedback WHERE id = ?", (sys.argv[2],)).fetchone()[0]
 assert st == "resolved", st
@@ -335,8 +335,8 @@ cli "${BILL[@]}" -- organization updates
 want_rc 0 "the head reads updates"
 has "$OUT" "helpdesk: Refund queue is empty." "the update"
 python3 - "$SB" <<'PY' || fail "org wakes are not counted"
-import sqlite3, sys, glob
-db = (glob.glob(sys.argv[1] + "/.k2/k2.db") or glob.glob(sys.argv[1] + "/.k2/k2so.db"))[0]
+import sqlite3, sys, glob, os
+db = (glob.glob(sys.argv[1] + "/" + os.environ["BRAND_HOME"] + "/k2.db") or glob.glob(sys.argv[1] + "/" + os.environ["BRAND_HOME"] + "/k2so.db"))[0]
 c = sqlite3.connect(db)
 kinds = sorted(r[0] for r in c.execute("SELECT kind FROM org_chart_wakes"))
 assert "night_run" in kinds and "last_call" in kinds and "update" in kinds and "reach" in kinds, kinds

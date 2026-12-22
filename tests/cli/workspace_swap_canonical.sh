@@ -53,14 +53,14 @@ unset K2SO_PORT K2SO_HOOK_TOKEN K2_HOOK_SOCK K2SO_HOOK_SOCK K2_HOST \
 # ── 1. no daemon ─────────────────────────────────────────────────────
 echo "== usage (no daemon) =="
 HOME1="$WORK/home1"
-mkdir -p "$HOME1/.k2"
-echo "owner-disk-token-swap" > "$HOME1/.k2/heartbeat.token"
+mkdir -p "$HOME1/$BRAND_HOME"
+echo "owner-disk-token-swap" > "$HOME1/$BRAND_HOME/heartbeat.token"
 nod() { env HOME="$HOME1" K2_PORT=1 "$K2_CLI" "$@"; }
 capture() { set +e; out="$("$@" 2>&1)"; rc=$?; set -e; }
 
 capture nod workspace swap-canonical
 assert_eq "no args exit 2" "$rc" "2"
-assert_contains "usage text" "$out" "k2 workspace swap-canonical <workspace> --agent <harness>"
+assert_contains "usage text" "$out" "$BRAND_CLI workspace swap-canonical <workspace> --agent <harness>"
 capture nod workspace swap-canonical ws
 assert_eq "no --agent exit 2" "$rc" "2"
 capture nod workspace swap-canonical ws --agent claude --mode everything
@@ -91,7 +91,7 @@ done
 SB="$WORK/sb"
 # Own TMPDIR / XDG_RUNTIME_DIR: the daemon's private runtime dir (rendered
 # frpc.toml) must never be the real one (2026-10-14 incident).
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 # Each shim records argv + env, draws its input box (a message to a new agent
 # waits for that) and copies whatever is typed into it.
 for h in claude grok; do
@@ -111,12 +111,12 @@ TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
 DAEMON_PID=$!
 disown "$DAEMON_PID" 2>/dev/null || true
 for _ in $(seq 1 200); do
-    [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ] && break
+    [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ] && break
     sleep 0.1
 done
-[ -s "$SB/.k2/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SB/daemon.log" >&2; exit 1; }
-DPORT="$(cat "$SB/.k2/daemon.port")"
-DTOKEN="$(cat "$SB/.k2/daemon.token")"
+[ -s "$SB/$BRAND_HOME/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SB/daemon.log" >&2; exit 1; }
+DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
+DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
 phase=""
 for _ in $(seq 1 300); do
     phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
@@ -235,7 +235,7 @@ CLAUDE_IN="$(cat "$SB/claude.stdin" 2>/dev/null || true)"
 assert_contains "owner notes reached the chat" "$CLAUDE_IN" "$MARK2"
 assert_contains "owner swap stamped as owner" "$CLAUDE_IN" "[from owner]"
 
-AUDIT="$(cat "$SB/.k2/auth-audit.jsonl" 2>/dev/null || true)"
+AUDIT="$(cat "$SB/$BRAND_HOME/auth-audit.jsonl" 2>/dev/null || true)"
 assert_contains "audit: refused agent swap" "$AUDIT" "refused:other_workspace"
 assert_contains "audit: refused own swap" "$AUDIT" "refused:needs_person"
 assert_contains "audit: owner swap to grok" "$AUDIT" '"swapped:grok"'

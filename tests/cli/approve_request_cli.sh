@@ -35,9 +35,9 @@ trap cleanup EXIT
 for v in $(env | grep -oE '^K2(SO)?_[A-Z0-9_]+'); do unset "$v"; done
 
 HOME2="$WORK/home"
-mkdir -p "$HOME2/.k2"
-echo "owner-disk-token-approve" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "owner-disk-token-approve" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 # The record text with its own spacing: --out must keep it byte for byte.
 RECORD='{"v":1, "payload_b64":"AA==","key_id":"91ac1312245d73df57fe662bd9502777017b542cf30a9d9569957841c5f58a19","alg":"ES256","sig_b64":"MEUCIQ=="}'
@@ -128,14 +128,14 @@ WANT_B64="$(python3 -c 'import base64,sys; print(base64.b64encode(open(sys.argv[
 
 echo "== help, no daemon =="
 out="$(env HOME="$WORK/nohome" K2_PORT=1 "$K2_CLI" approve --help 2>&1)"
-assert_contains "help: request" "$out" "k2 approve request --payload <file> [--to <login>] [--wait] [--out <file>] [--json]"
+assert_contains "help: request" "$out" "$BRAND_CLI approve request --payload <file> [--to <login>] [--wait] [--out <file>] [--json]"
 assert_contains "help: only the person answers" "$out" "Only the person answers, on their own phone."
 
 echo "== request =="
 out="$(k2 approve request --payload "$WORK/p.bin")"
 assert_eq "the bytes go as payload_b64, no --to" "$(last /cli/approve/request)" "POST {\"payload_b64\": \"$WANT_B64\"}"
 assert_contains "prints the id and state" "$out" "ap_0123456789abcdef  waiting"
-assert_contains "says how to check" "$out" "k2 approve status ap_0123456789abcdef"
+assert_contains "says how to check" "$out" "$BRAND_CLI approve status ap_0123456789abcdef"
 k2 approve request --payload "$WORK/p.bin" --to gina >/dev/null
 assert_eq "--to rides along" "$(last /cli/approve/request)" "POST {\"payload_b64\": \"$WANT_B64\", \"to\": \"gina\"}"
 
@@ -184,7 +184,7 @@ for args in "request" "request --payload $WORK/missing.bin" "request --payload $
     # shellcheck disable=SC2086
     k2 approve $args >/dev/null 2>&1; rc=$?
     set -e
-    assert_eq "usage error exits 2: k2 approve $args" "$rc" "2"
+    assert_eq "usage error exits 2: $BRAND_CLI approve $args" "$rc" "2"
 done
 assert_eq "usage errors send nothing" "$(nreq)" "$before"
 

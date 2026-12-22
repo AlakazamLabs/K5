@@ -95,16 +95,16 @@ srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
 open(port_path, "w").write(str(srv.server_address[1]))
 srv.serve_forever()
 PY
-mkdir -p "$HOME/.k2"
-python3 -I "$STAND_DIR/daemon.py" "$STAND_DIR/requests.log" "$STAND_DIR/port" "$HOME/.k2/vault.sock" &
+mkdir -p "$HOME/$BRAND_HOME"
+python3 -I "$STAND_DIR/daemon.py" "$STAND_DIR/requests.log" "$STAND_DIR/port" "$HOME/$BRAND_HOME/vault.sock" &
 PIDS+=($!)
-for _ in $(seq 1 50); do [ -s "$STAND_DIR/port" ] && [ -S "$HOME/.k2/vault.sock" ] && break; sleep 0.1; done
+for _ in $(seq 1 50); do [ -s "$STAND_DIR/port" ] && [ -S "$HOME/$BRAND_HOME/vault.sock" ] && break; sleep 0.1; done
 [ -s "$STAND_DIR/port" ] || fail "the stand-in daemon did not start"
-[ -S "$HOME/.k2/vault.sock" ] || fail "the stand-in vault socket did not start"
+[ -S "$HOME/$BRAND_HOME/vault.sock" ] || fail "the stand-in vault socket did not start"
 export K2_PORT="$(cat "$STAND_DIR/port")"
 # The owner's terminal outside K2: no passport, the owner token on disk.
 unset K2_HOOK_TOKEN
-printf 'owner-token' >"$HOME/.k2/heartbeat.token"
+printf 'owner-token' >"$HOME/$BRAND_HOME/heartbeat.token"
 
 run() {
     set +e
@@ -118,11 +118,11 @@ run() {
 : >"$STAND_DIR/requests.log"
 run agent isolation layout --help
 [ "$RC" -eq 0 ] || fail "layout --help exits 0, got $RC: $ERR"
-grep -qF "k2 agent isolation layout on|off|status [--json]" <<<"$OUT" || fail "the help names layout: $OUT"
+grep -qF "$BRAND_CLI agent isolation layout on|off|status [--json]" <<<"$OUT" || fail "the help names layout: $OUT"
 for args in "agent isolation layout" "agent isolation layout maybe" "agent isolation layout on off" "agent isolation layout on --frob"; do
     # shellcheck disable=SC2086
     run $args
-    [ "$RC" -eq 2 ] || fail "k2 $args is a usage error (exit 2), got $RC: $ERR"
+    [ "$RC" -eq 2 ] || fail "$BRAND_CLI $args is a usage error (exit 2), got $RC: $ERR"
 done
 [ ! -s "$STAND_DIR/requests.log" ] || fail "help and usage sent requests: $(cat "$STAND_DIR/requests.log")"
 

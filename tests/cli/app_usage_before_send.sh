@@ -133,7 +133,7 @@ sent_nothing() {
 # stdout, exit 2, nothing sent.
 refused() {
     local want="$1"; shift
-    local label="k2 $*"
+    local label="$BRAND_CLI $*"
     run "$@"
     [ "$RC" -eq 2 ] && ok "$label: exit 2" || bad "$label: exit $RC (want 2)"
     [ "$ERR" = "$want" ] && ok "$label: the usage line" \
@@ -147,7 +147,7 @@ refused() {
 # on stderr, exit 0, nothing sent.
 page() {
     local file="$1"; shift
-    local label="k2 $*" want
+    local label="$BRAND_CLI $*" want
     want="$(cli_page "$TEXT/$file")"
     run "$@"
     [ "$RC" -eq 0 ] && ok "$label: exit 0" || bad "$label: exit $RC (want 0)"
@@ -193,8 +193,8 @@ refused "Unknown flag: --bogus" app access ws --build on --bogus
 echo "== app access: good values still send, in order =="
 # native: app access
 run app access ws --build on --users on
-[ "$RC" -eq 0 ] && ok "k2 app access ws --build on --users on: exit 0" \
-    || { bad "k2 app access ws --build on --users on: exit $RC"; show "$ERR"; }
+[ "$RC" -eq 0 ] && ok "$BRAND_CLI app access ws --build on --users on: exit 0" \
+    || { bad "$BRAND_CLI app access ws --build on --users on: exit $RC"; show "$ERR"; }
 sent_line "the build switch" 1 '^POST /cli/agent-access/set .*"toggle": "apps_build".*"value": true'
 sent_line "the users switch" 2 '^POST /cli/agent-access/set .*"toggle": "app_users".*"value": true'
 sent_line "the read back" 3 '^GET /cli/app/list '
@@ -202,7 +202,7 @@ sent_line "the read back" 3 '^GET /cli/app/list '
     || { bad "not three requests"; sed 's/^/      | /' "$REQ_LOG" >&2; }
 
 echo "== app key: no sub-verb or an unknown one is key's usage; -h is the help =="
-U_KEY="usage: k2 app key mint|revoke|list … (k2 app key --help)"
+U_KEY="usage: $BRAND_CLI app key mint|revoke|list … ($BRAND_CLI app key --help)"
 # native: app key
 refused "$U_KEY" app key
 # native: app key
@@ -215,7 +215,7 @@ page app/grace.txt app key -h
 page app/grace.txt app key --help
 
 echo "== app key revoke: one <key-id> that isn't a flag, --json anywhere =="
-U_REVOKE="usage: k2 app key revoke <key-id> [--json]"
+U_REVOKE="usage: $BRAND_CLI app key revoke <key-id> [--json]"
 # native: app key
 refused "$U_REVOKE" app key revoke
 # native: app key
@@ -252,13 +252,13 @@ revoked() {
 }
 J_REVOKED='{"revoked": true, "id": "k1", "app": {"handle": "shop"}}'
 # native: app key
-revoked "k2 app key revoke k1" "revoked k1 (shop)" app key revoke k1
+revoked "$BRAND_CLI app key revoke k1" "revoked k1 (shop)" app key revoke k1
 # native: app key
-revoked "k2 app key revoke k1 --json" "$J_REVOKED" app key revoke k1 --json
+revoked "$BRAND_CLI app key revoke k1 --json" "$J_REVOKED" app key revoke k1 --json
 # native: app key
-revoked "k2 app key revoke --json k1" "$J_REVOKED" app key revoke --json k1
+revoked "$BRAND_CLI app key revoke --json k1" "$J_REVOKED" app key revoke --json k1
 # native: app key
-revoked "k2 app key rm k1 --json" "$J_REVOKED" app key rm k1 --json
+revoked "$BRAND_CLI app key rm k1 --json" "$J_REVOKED" app key rm k1 --json
 
 echo "== app label: -h or --help anywhere is the help, nothing sent =="
 # native: app label
@@ -274,9 +274,9 @@ page app/grace.txt app label take shop www --help
 # native: app label
 page app/grace.txt app label return shop www -h
 # native: app label
-refused "usage: k2 app label take|return <app-id> <label> [--json]" app label
+refused "usage: $BRAND_CLI app label take|return <app-id> <label> [--json]" app label
 # native: app label
-refused "usage: k2 app label take|return <app-id> <label> [--json]" app label give shop www
+refused "usage: $BRAND_CLI app label take|return <app-id> <label> [--json]" app label give shop www
 
 echo "== app data put: -h or --help is the data page, nothing sent =="
 # native: app data put
@@ -289,7 +289,7 @@ page app/data.txt app data put shop notes.txt -h
 page app/data.txt app data put shop --json --help notes.txt
 
 echo "== app domain: no verb or an unknown one is the usage line; -h is the page =="
-U_DOMAIN="usage: k2 app domain add|rm <app-id> <subdomain> [--json]"
+U_DOMAIN="usage: $BRAND_CLI app domain add|rm <app-id> <subdomain> [--json]"
 # native: app domain
 refused "$U_DOMAIN" app domain
 # native: app domain

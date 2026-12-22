@@ -23,7 +23,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; BRAND_SHELL="$(cli_brand_shell)"; CLI_UNDER_TEST="$BRAND_SHELL"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 
@@ -69,17 +69,17 @@ capture_nod() {
 
 capture_nod sidecar --help
 assert_eq "sidecar --help exit 0" "$rc" "0"
-assert_contains "help: new" "$out" "k2 sidecar new <name> --harness <preset>"
-assert_contains "help: list" "$out" "k2 sidecar list [--workspace <ws>] [--json]"
-assert_contains "help: stop" "$out" "k2 sidecar stop <name> [--workspace <ws>] [--force] [--json]"
-assert_contains "help: archive" "$out" "k2 sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]"
-assert_contains "help: access" "$out" "k2 sidecar access on|off|status [--workspace <ws>]"
-assert_contains "help: harnesses" "$out" "k2 sidecar harnesses [--workspace <ws>] [--json]"
-assert_contains "help: any harness it lists" "$out" "--harness takes any id k2 sidecar harnesses lists"
+assert_contains "help: new" "$out" "$BRAND_CLI sidecar new <name> --harness <preset>"
+assert_contains "help: list" "$out" "$BRAND_CLI sidecar list [--workspace <ws>] [--json]"
+assert_contains "help: stop" "$out" "$BRAND_CLI sidecar stop <name> [--workspace <ws>] [--force] [--json]"
+assert_contains "help: archive" "$out" "$BRAND_CLI sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]"
+assert_contains "help: access" "$out" "$BRAND_CLI sidecar access on|off|status [--workspace <ws>]"
+assert_contains "help: harnesses" "$out" "$BRAND_CLI sidecar harnesses [--workspace <ws>] [--json]"
+assert_contains "help: any harness it lists" "$out" "--harness takes any id $BRAND_CLI sidecar harnesses lists"
 assert_absent "help: no fixed list of harnesses" "$out" "agy (Antigravity), cursor-agent"
 assert_contains "help: name vs tab label" "$out" "set-label sets only its tab's label"
 assert_contains "help: secrets" "$out" "Do not put secrets in a brief."
-assert_contains "help: study" "$out" "k2 study sidecars"
+assert_contains "help: study" "$out" "$BRAND_CLI study sidecars"
 capture_nod sidecar
 assert_eq "bare sidecar prints help" "$rc" "0"
 assert_contains "bare sidecar help text" "$out" "open extra AI sessions"
@@ -93,7 +93,7 @@ capture_nod sidecar new
 assert_eq "new without a name exit 2" "$rc" "2"
 capture_nod sidecar new Gardens
 assert_eq "new without --harness exit 2" "$rc" "2"
-assert_contains "new usage text" "$out" "usage: k2 sidecar new <name> --harness <preset>"
+assert_contains "new usage text" "$out" "usage: $BRAND_CLI sidecar new <name> --harness <preset>"
 printf 'x' > "$WORK/brief.md"
 capture_nod sidecar new Gardens --harness claude --brief "$WORK/brief.md" --brief-text hi
 assert_eq "both brief flags exit 2" "$rc" "2"
@@ -115,10 +115,10 @@ assert_eq "unknown verb exit 2" "$rc" "2"
 # Workbench W1: the worktree verbs.
 capture_nod sidecar --help
 assert_contains "help: --worktree" "$out" "[--worktree [--base <ref>]]"
-assert_contains "help: review" "$out" "k2 sidecar review <name>"
-assert_contains "help: land" "$out" "k2 sidecar land <name> [--keep] [--yes]"
-assert_contains "help: retire" "$out" "k2 sidecar retire <name> [--discard] [--keep-branch]"
-assert_contains "help: interrupt" "$out" "k2 sidecar interrupt <name>"
+assert_contains "help: review" "$out" "$BRAND_CLI sidecar review <name>"
+assert_contains "help: land" "$out" "$BRAND_CLI sidecar land <name> [--keep] [--yes]"
+assert_contains "help: retire" "$out" "$BRAND_CLI sidecar retire <name> [--discard] [--keep-branch]"
+assert_contains "help: interrupt" "$out" "$BRAND_CLI sidecar interrupt <name>"
 assert_contains "help: agents ask" "$out" "permission request git.land sidecar=<name> tip=<sha>"
 capture_nod sidecar new Fix --harness claude --base main
 assert_eq "--base without --worktree exit 2" "$rc" "2"
@@ -133,16 +133,16 @@ set +e
 out="$(env HOME="$HOME1" "$K2_CLI" sessions spawn --agent foo 2>&1)"; rc=$?
 set -e
 assert_eq "sessions spawn retired exit 2" "$rc" "2"
-assert_contains "sessions spawn says where it moved" "$out" "moved to: k2 sessions new"
+assert_contains "sessions spawn says where it moved" "$out" "moved to: $BRAND_CLI sessions new"
 # `k2 sessions new` has no worktree flag; it points at the sidecar verb.
 for flag in --worktree --base; do
     capture_nod sessions new fix "$flag"
     assert_eq "sessions new $flag exit 2" "$rc" "2"
-    assert_contains "sessions new $flag points at the sidecar verb" "$out" "k2 sidecar new <name> --harness <preset> --worktree"
-    assert_contains "sessions new $flag names the flag" "$out" "k2 sessions new has no $flag."
+    assert_contains "sessions new $flag points at the sidecar verb" "$out" "$BRAND_CLI sidecar new <name> --harness <preset> --worktree"
+    assert_contains "sessions new $flag names the flag" "$out" "$BRAND_CLI sessions new has no $flag."
 done
 
-eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$CLI_BASH_SOURCE")"
+eval "$(sed -n '/^# BEGIN_CLI_TOOL_POLICY/,/^# END_CLI_TOOL_POLICY/p' "$BRAND_SHELL")"
 assert_eq "catalog: sidecar tool id" "$(_cli_tool_id_for_verb sidecar)" "sidecar"
 assert_eq "catalog: sidecar is an id tool (SC35)" "$(_cli_tool_default_mode sidecar)" "id"
 
@@ -157,21 +157,26 @@ for n in ("sidecar new", "sidecar list", "sidecar stop", "sidecar access"):
     assert n in names, n
 assert "sessions spawn" not in names, "sessions spawn is retired"
 ' && ok "schema lists sidecar verbs, not sessions spawn" || bad "schema sidecar verbs"
-help_daily="$(sed -n '/^cmd_help_v2_daily() {/,/^}/p' "$CLI_BASH_SOURCE")"
+help_daily="$(sed -n '/^cmd_help_v2_daily() {/,/^}/p' "$BRAND_SHELL")"
 assert_contains "daily help lists sidecar" "$help_daily" "sidecar new <name> --harness <preset>"
-assert_absent "internal help drops sessions spawn" "$(sed -n '/^cmd_help_internal() {/,/^}/p' "$CLI_BASH_SOURCE")" "sessions spawn"
+assert_absent "internal help drops sessions spawn" "$(sed -n '/^cmd_help_internal() {/,/^}/p' "$BRAND_SHELL")" "sessions spawn"
 
 # ── 2. fake cell → stub daemon ───────────────────────────────────────
 echo "== fake cell: scoped token, stdout, --json, exit codes =="
 OWNER="owner-disk-token-sidecar"
 SCOPED="sess42.scoped-secret-sidecar"
 HOME2="$WORK/home2"
-mkdir -p "$HOME2/.k2"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 python3 - "$WORK" <<'PYEOF' &
 import json, os, sys, urllib.parse
+import os as _os, re as _re
+_BRAND = (_os.environ["BRAND_CLI"].encode(), _os.environ["BRAND_NAME"].encode())
+def B(b):  # the answer in the words of the brand under test (as long as K2's)
+    b = _re.sub(rb"(?<![\w./:$=-])k2(?= )", _BRAND[0], b)
+    return _re.sub(rb"(?<![\w./$=-])K2(?![\w-])", _BRAND[1], b)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 work = sys.argv[1]
@@ -236,7 +241,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(B(data))
 
     def do_GET(self):
         self._go("GET")
@@ -358,7 +363,7 @@ err="$(cell sidecar land asker --yes </dev/null 2>&1 >/dev/null)"; rc=$?
 set -e
 assert_eq "land refused for an agent exit 3" "$rc" "3"
 assert_contains "the refusal's code" "$err" "land_needs_person: only a person lands"
-assert_contains "the refusal ends with the Ask-with line" "$err" "Ask with: k2 permission request git.land sidecar=asker tip=abc1234def5678"
+assert_contains "the refusal ends with the Ask-with line" "$err" "Ask with: $BRAND_CLI permission request git.land sidecar=asker tip=abc1234def5678"
 
 cell sidecar retire fix >/dev/null 2>&1
 body_is "retire body" "{\"workspace\": \"$WORK/proj\", \"name\": \"fix\", \"discard\": false, \"keepBranch\": false}"
@@ -388,7 +393,7 @@ done
 SB="$WORK/sb"
 # Own TMPDIR / XDG_RUNTIME_DIR: the daemon's private runtime dir (rendered
 # frpc.toml) must never be the real one (2026-10-14 incident).
-mkdir -p "$SB/.k2" "$SB/shim" "$SB/tmp" "$SB/run"
+mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/claude.argv"\nexec /bin/cat\n' "$SB" > "$SB/shim/claude"
 chmod +x "$SB/shim/claude"
 TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
@@ -398,12 +403,12 @@ TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
 DAEMON_PID=$!
 disown "$DAEMON_PID" 2>/dev/null || true
 for _ in $(seq 1 200); do
-    [ -s "$SB/.k2/daemon.port" ] && [ -s "$SB/.k2/daemon.token" ] && break
+    [ -s "$SB/$BRAND_HOME/daemon.port" ] && [ -s "$SB/$BRAND_HOME/daemon.token" ] && break
     sleep 0.1
 done
-[ -s "$SB/.k2/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SB/daemon.log" >&2; exit 1; }
-DPORT="$(cat "$SB/.k2/daemon.port")"
-DTOKEN="$(cat "$SB/.k2/daemon.token")"
+[ -s "$SB/$BRAND_HOME/daemon.port" ] || { echo "FAIL: daemon never wrote daemon.port" >&2; tail -30 "$SB/daemon.log" >&2; exit 1; }
+DPORT="$(cat "$SB/$BRAND_HOME/daemon.port")"
+DTOKEN="$(cat "$SB/$BRAND_HOME/daemon.token")"
 phase=""
 for _ in $(seq 1 300); do
     phase="$(curl -s "http://127.0.0.1:$DPORT/boot-status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
@@ -484,8 +489,8 @@ assert_contains "access on" "$(real sidecar access on)" "Let this agent manage i
 assert_contains "access status on" "$(real sidecar access status)" "Let this agent manage its sidecars: on"
 
 assert_absent "brief text never in the daemon log" "$(cat "$SB/daemon.log")" "$MARKER"
-assert_contains "audit has sidecar-new" "$(cat "$SB/.k2/auth-audit.jsonl")" '"event":"sidecar-new"'
-assert_absent "audit never holds the brief" "$(cat "$SB/.k2/auth-audit.jsonl")" "$MARKER"
+assert_contains "audit has sidecar-new" "$(cat "$SB/$BRAND_HOME/auth-audit.jsonl")" '"event":"sidecar-new"'
+assert_absent "audit never holds the brief" "$(cat "$SB/$BRAND_HOME/auth-audit.jsonl")" "$MARKER"
 
 echo ""
 echo "Results: $pass passed, $fail failed"

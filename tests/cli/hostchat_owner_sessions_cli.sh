@@ -64,9 +64,9 @@ assert_contains "help: when it acts" "$out" "Ending takes effect as soon as Sew 
 assert_contains "help: the retry timing" "$out" "retried (after 2 s, doubling up to every 5 minutes) until Sew takes it"
 assert_contains "help: --all ends linked Connect sessions" "$out" "ends the owner's linked Connect sessions"
 assert_contains "help: an unlisted session" "$out" "If a session isn't listed, \`end --all\` still ends it."
-assert_contains "help: a person confirms" "$out" "terminal outside K2, never an agent's"
+assert_contains "help: a person confirms" "$out" "terminal outside $BRAND_NAME, never an agent's"
 run nodaemon hostchat --help
-assert_contains "hostchat help names the verb" "$out" "k2 hostchat owner-sessions [list] | owner-sessions end <own_…> | owner-sessions end --all"
+assert_contains "hostchat help names the verb" "$out" "$BRAND_CLI hostchat owner-sessions [list] | owner-sessions end <own_…> | owner-sessions end --all"
 assert_contains "hostchat help: when it acts" "$out" "Ending takes effect as soon as Sew receives it"
 run nodaemon --schema
 assert_contains "schema lists hostchat owner-sessions" "$out" '"name": "hostchat owner-sessions"'
@@ -75,11 +75,11 @@ assert_contains "schema lists hostchat owner-sessions" "$out" '"name": "hostchat
 OWNER="owner-disk-token-ownsess"
 SCOPED="sess88.scoped-secret-ownsess"
 HOME2="$WORK/h2"
-mkdir -p "$HOME2/.k2"
-echo "$OWNER" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "$OWNER" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
-python3 - "$WORK" "$SCOPED" "$HOME2/.k2/vault.sock" "$SID" <<'PYEOF' &
+python3 - "$WORK" "$SCOPED" "$HOME2/$BRAND_HOME/vault.sock" "$SID" <<'PYEOF' &
 import json, os, socketserver, sys, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -174,7 +174,7 @@ srv.serve_forever()
 PYEOF
 STUB_PID=$!
 disown "$STUB_PID" 2>/dev/null || true
-for _ in $(seq 1 100); do [ -s "$WORK/stub.port" ] && [ -S "$HOME2/.k2/vault.sock" ] && break; sleep 0.05; done
+for _ in $(seq 1 100); do [ -s "$WORK/stub.port" ] && [ -S "$HOME2/$BRAND_HOME/vault.sock" ] && break; sleep 0.05; done
 STUB_PORT="$(cat "$WORK/stub.port")"
 touch "$WORK/reqs.jsonl"
 
@@ -213,7 +213,7 @@ for line in "owner-sessions end $SID -h" "owner-sessions end $SID --help" "owner
     # shellcheck disable=SC2086
     run owner hostchat $line
     assert_eq "help: hostchat $line → exit 0, no request" "$rc/$(nreq)" "0/$before"
-    assert_contains "help: hostchat $line prints the verb's help" "$out" "k2 hostchat owner-sessions end --all"
+    assert_contains "help: hostchat $line prints the verb's help" "$out" "$BRAND_CLI hostchat owner-sessions end --all"
 done
 
 # ── 3. list ──────────────────────────────────────────────────────────

@@ -38,17 +38,17 @@ ds_reset
 ds_run nosuch
 eq "the usage: exit" "$RC" 1
 USAGE="$ERR"
-eq "the usage: its first line" "$(printf '%s\n' "$USAGE" | head -n 1)" "Usage: k2 daemon <status|start|stop|restart|survive|host-restart|allow-host|log|install|uninstall>"
+eq "the usage: its first line" "$(printf '%s\n' "$USAGE" | head -n 1)" "Usage: $BRAND_CLI daemon <status|start|stop|restart|survive|host-restart|allow-host|log|install|uninstall>"
 ds_reset
 ds_run survive help
 eq "survive help: exit" "$RC" 0
 SURVIVE_HELP="$OUT"
-eq "survive help: its first line" "$(printf '%s\n' "$SURVIVE_HELP" | head -n 1)" "Usage: k2 daemon survive [on|off|status]"
+eq "survive help: its first line" "$(printf '%s\n' "$SURVIVE_HELP" | head -n 1)" "Usage: $BRAND_CLI daemon survive [on|off|status]"
 ds_reset
 ds_run install --help
 eq "install help: exit" "$RC" 0
 INSTALL_HELP="$OUT"
-eq "install help: its first line" "$(printf '%s\n' "$INSTALL_HELP" | head -n 1)" "Usage: k2 daemon install [--version <x.y.z>] [--bin-dir <dir>]"
+eq "install help: its first line" "$(printf '%s\n' "$INSTALL_HELP" | head -n 1)" "Usage: $BRAND_CLI daemon install [--version <x.y.z>] [--bin-dir <dir>]"
 
 # nothing_done <label> <want stdout> <files>: exit 0, the help on stdout,
 # nothing on stderr, no service call, no request, the files as they were.
@@ -120,7 +120,7 @@ for w in "start -h" "restart --help" "stop -h" "uninstall -y -h" "install --help
     DS_STDIN=$'y\n' ds_run $w
     nothing_done "K5's home: daemon $w" "$([ "$w" = "install --help" ] && printf '%s' "$INSTALL_HELP" || printf '%s' "$USAGE")" "daemon.port daemon.token plist"
 done
-if [ -z "${K5_CLI_UNDER_TEST:-}" ]; then
+if [ -z "${K5_CLI_UNDER_TEST:-}" ] && [ "$BRAND_CLI" = k2 ]; then
     # Without help the guard answers: K2 starts nothing beside K5.
     ds_reset; ds_mac; ds_k5s_home
     ds_run start
@@ -152,13 +152,13 @@ ds_reset; ds_mac
 ds_run uninstall x -y
 eq "macOS: uninstall x -y: exit" "$RC" 0
 eq "macOS: uninstall x -y: stdout" "$OUT" "Daemon uninstalled."
-eq "macOS: uninstall x -y: service calls" "$(ds_calls)" "launchctl unload -w $DS_HOME/Library/LaunchAgents/dev.k2.daemon.plist"
+eq "macOS: uninstall x -y: service calls" "$(ds_calls)" "launchctl unload -w $DS_HOME/Library/LaunchAgents/$BRAND_AGENT.plist"
 eq "macOS: uninstall x -y: files left" "$(ds_files)" ""
 ds_reset; ds_mac
 DS_STDIN=$'n\n' ds_run uninstall x
 eq "macOS: uninstall x, n: exit" "$RC" 1
-eq "macOS: uninstall x, n: stdout" "$OUT" "This will remove the K2 daemon launch agent and stop the daemon.
-Your workspace data (~/.k2 database + agent files) is preserved.
+eq "macOS: uninstall x, n: stdout" "$OUT" "This will remove the $BRAND_NAME daemon launch agent and stop the daemon.
+Your workspace data (~/$BRAND_HOME database + agent files) is preserved.
 Proceed? [y/N] Cancelled."
 eq "macOS: uninstall x, n: service calls" "$(ds_calls)" ""
 eq "macOS: uninstall x, n: files left" "$(ds_files)" "daemon.port daemon.token plist"
@@ -192,7 +192,7 @@ eq "survive on: the requests" "$(cut -d' ' -f1,2 "$DS_REQS")" "GET /cli/settings
 ds_reset; ds_mac
 ds_run start
 eq "macOS: start: exit" "$RC" 0
-eq "macOS: start: service calls" "$(ds_calls)" "launchctl load -w $DS_HOME/Library/LaunchAgents/dev.k2.daemon.plist"
+eq "macOS: start: service calls" "$(ds_calls)" "launchctl load -w $DS_HOME/Library/LaunchAgents/$BRAND_AGENT.plist"
 
 echo
 echo "daemon_help_never_acts: $pass passed, $fail failed"

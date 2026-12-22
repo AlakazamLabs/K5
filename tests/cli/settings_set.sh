@@ -166,7 +166,7 @@ run owner-tok settings set voiceTunnelPreview off
 # ── refused before any request: exit 2 with the list ──────────────────────
 run owner-tok settings set apps true
 [ "$RC" = 2 ] || bad "unknown key: exit $RC, want 2 ($ERR)"
-[ "$ERR" = "Error: k2 settings set doesn't change 'apps'. It takes: $KEYS_LINE. Other settings are in the K2 app's Settings." ] || bad "unknown key: stderr '$ERR'"
+[ "$ERR" = "Error: $BRAND_CLI settings set doesn't change 'apps'. It takes: $KEYS_LINE. Other settings are in the $BRAND_NAME app's Settings." ] || bad "unknown key: stderr '$ERR'"
 [ ! -s "$LOG" ] && ok || bad "unknown key sent a request: $(cat "$LOG")"
 
 run owner-tok settings set voice_rooms_preview true
@@ -181,7 +181,7 @@ for args in "" "voiceRoomsPreview" "voiceRoomsPreview true extra"; do
     # shellcheck disable=SC2086
     run owner-tok settings set $args
     [ "$RC" = 2 ] || bad "args '$args': exit $RC, want 2 ($ERR)"
-    [ "$ERR" = "Error: usage: k2 settings set <key> <true|false>  (keys: $KEYS_LINE)" ] || bad "args '$args': stderr '$ERR'"
+    [ "$ERR" = "Error: usage: $BRAND_CLI settings set <key> <true|false>  (keys: $KEYS_LINE)" ] || bad "args '$args': stderr '$ERR'"
     [ ! -s "$LOG" ] && ok || bad "args '$args' sent a request: $(cat "$LOG")"
 done
 
@@ -190,7 +190,7 @@ run passport-agent settings set voiceRoomsPreview true
 [ "$RC" = 3 ] || bad "refused: exit $RC, want 3 ($ERR)"
 [ "$(cat "$LOG")" = 'POST /cli/settings/update {"voiceRoomsPreview":true}' ] || bad "refused: wrong request: $(cat "$LOG")"
 <<<"$ERR" grep -qx "Error: owner_only: only the server's owner may change this setting" || bad "refused: no error line: '$ERR'"
-<<<"$ERR" grep -qx "Server settings are the owner's: ask your human, or run it from a terminal outside a K2 agent session." || bad "refused: no owner line: '$ERR'"
+<<<"$ERR" grep -qx "Server settings are the owner's: ask your human, or run it from a terminal outside a $BRAND_NAME agent session." || bad "refused: no owner line: '$ERR'"
 [ -z "$OUT" ] && ok || bad "refused: stdout '$OUT'"
 
 # ── a 200 that doesn't carry the new value: exit 1, not a false success ───
@@ -204,21 +204,21 @@ K2_PORT=1 K2_HOOK_TOKEN=owner-tok "$K2" settings set voiceRoomsPreview true </de
 RC=$?
 set -e
 [ "$RC" = 1 ] || bad "no daemon: exit $RC, want 1 ($(cat "$SANDBOX/err"))"
-grep -q "no answer from the K2 daemon" "$SANDBOX/err" && ok || bad "no daemon: stderr '$(cat "$SANDBOX/err")'"
+grep -q "no answer from the $BRAND_NAME daemon" "$SANDBOX/err" && ok || bad "no daemon: stderr '$(cat "$SANDBOX/err")'"
 
 # ── help ──────────────────────────────────────────────────────────────────
 run owner-tok settings set --help
 [ "$RC" = 0 ] || bad "set --help: exit $RC"
-for line in "k2 settings set <key> <true|false>" "voiceRoomsPreview" "voiceTunnelPreview" "computePreview" "ciPreview" "boardFilePreview" "videoRoomsPreview" "usageSingleRecord" "agentProcessNames" "homeChat" "homeChatPush" "linkPreviews" "crossBrandClients"; do
+for line in "$BRAND_CLI settings set <key> <true|false>" "voiceRoomsPreview" "voiceTunnelPreview" "computePreview" "ciPreview" "boardFilePreview" "videoRoomsPreview" "usageSingleRecord" "agentProcessNames" "homeChat" "homeChatPush" "linkPreviews" "crossBrandClients"; do
     <<<"$OUT" grep -qF "$line" || bad "set --help: missing '$line'"
 done
 [ ! -s "$LOG" ] && ok || bad "set --help sent a request: $(cat "$LOG")"
 
 # ── the old forms are unchanged ───────────────────────────────────────────
 run owner-tok settings
-[ "$RC" = 0 ] || bad "k2 settings: exit $RC ($ERR)"
-grep -q '^GET /cli/settings ' "$LOG" || bad "k2 settings: wrong request: $(cat "$LOG")"
-<<<"$OUT" grep -qx "  Mode:      custom" && ok || bad "k2 settings: stdout '$OUT'"
+[ "$RC" = 0 ] || bad "$BRAND_CLI settings: exit $RC ($ERR)"
+grep -q '^GET /cli/settings ' "$LOG" || bad "$BRAND_CLI settings: wrong request: $(cat "$LOG")"
+<<<"$OUT" grep -qx "  Mode:      custom" && ok || bad "$BRAND_CLI settings: stdout '$OUT'"
 
 run owner-tok settings --mode manager
 [ "$RC" = 0 ] || bad "--mode: exit $RC ($ERR)"

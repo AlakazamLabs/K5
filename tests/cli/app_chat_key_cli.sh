@@ -35,9 +35,9 @@ trap cleanup EXIT
 for v in $(env | grep -oE '^K2(SO)?_[A-Z0-9_]+'); do unset "$v"; done
 
 HOME2="$WORK/home"
-mkdir -p "$HOME2/.k2"
-echo "owner-disk-token-chat-key" > "$HOME2/.k2/heartbeat.token"
-chmod 600 "$HOME2/.k2/heartbeat.token"
+mkdir -p "$HOME2/$BRAND_HOME"
+echo "owner-disk-token-chat-key" > "$HOME2/$BRAND_HOME/heartbeat.token"
+chmod 600 "$HOME2/$BRAND_HOME/heartbeat.token"
 
 python3 - "$WORK" <<'PYEOF' &
 import json, os, sys, urllib.parse
@@ -160,19 +160,19 @@ set +e
 err="$(owner hostchat pass-keys wipe 2>&1)"; rc=$?
 set -e
 assert_eq "an unknown step: exit 2" "$rc" "2"
-assert_contains "an unknown step: usage" "$err" "k2 hostchat pass-keys [rotate|drop-previous]"
+assert_contains "an unknown step: usage" "$err" "$BRAND_CLI hostchat pass-keys [rotate|drop-previous]"
 assert_eq "an unknown step: no request" "$(nreq)" "$before"
 out="$(env HOME="$WORK/nohome" K2_PORT=1 "$K2_CLI" hostchat --help 2>&1)"
-assert_contains "help: pass-keys" "$out" "k2 hostchat pass-keys rotate [--json]"
+assert_contains "help: pass-keys" "$out" "$BRAND_CLI hostchat pass-keys rotate [--json]"
 assert_contains "help: one set per box" "$out" "never one per App"
 # k2 app chat --help prints its own page (it printed the whole k2 app
 # family before 0.46.7's S8), with the hold reasons the sync can give.
 before="$(nreq)"
 out="$(owner app chat --help 2>&1)"
 assert_eq "app chat help: no request" "$(nreq)" "$before"
-assert_contains "app chat help: its own page" "$out" "What K2 keeps in step for an App's chat"
+assert_contains "app chat help: its own page" "$out" "What $BRAND_NAME keeps in step for an App's chat"
 assert_contains "app chat help: the member limit hold" "$out" "the Space at the App's member limit"
-if <<<"$out" grep -Fq 'k2 app token <create|list|revoke|rooms>'; then bad "app chat help: not the family's usage"; else ok "app chat help: not the family's usage"; fi
+if <<<"$out" grep -Fq "$BRAND_CLI app token <create|list|revoke|rooms>"; then bad "app chat help: not the family's usage"; else ok "app chat help: not the family's usage"; fi
 
 echo
 echo "app chat-key CLI: $pass passed, $fail failed"

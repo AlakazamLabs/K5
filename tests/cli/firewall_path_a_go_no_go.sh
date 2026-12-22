@@ -38,10 +38,10 @@ jget() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.arg
 
 echo "== N1: the daemon is 0.46.6 or later and serves the view =="
 ver="$(k2 firewall ports --json | jget 'd["daemon"]')"
-python3 -c 'import sys; v=tuple(int(x) for x in sys.argv[1].split(".")[:3]); sys.exit(0 if v >= (0,46,5) else 1)' "$ver" \
+python3 -c 'import sys; v=tuple(int(x) for x in sys.argv[1].split("-")[0].split(".")[:3]); sys.exit(0 if v >= (0,46,5) else 1)' "$ver" \
     || fail "daemon $ver is older than the view"
 ok "view from daemon $ver (the release bump makes it 0.46.6)"
-manual "on the box: k2 --version  →  0.46.6"
+manual "on the box: $BRAND_CLI --version  →  0.46.6"
 
 echo "== the contract (§4.1) =="
 view="$(k2 firewall ports --json)"
@@ -82,20 +82,20 @@ printf '%s' "$front" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.
     || fail "front status lacks port443/passthrough/guard: $front"
 holder="$(printf '%s' "$front" | jget '(d["port443"] or {}).get("holder")')"
 ok "front status names :443's holder ($holder)"
-manual "on the box: k2 front status  →  serving, an app route; if ':443 : foreign', the box is NO-GO until the server moves (k2 front --help)"
+manual "on the box: $BRAND_CLI front status  →  serving, an app route; if ':443 : foreign', the box is NO-GO until the server moves ($BRAND_CLI front --help)"
 
 echo "== passthrough names (option 1 for a box with an existing web server on :443) =="
 k2 front passthrough add shop.example.com --to 127.0.0.1:9443 --proxy-v2 >/dev/null
 k2 front passthrough --json | jget '[p["host"] for p in d["passthrough"]]' | grep -q "shop.example.com" || fail "passthrough not saved"
-if out="$(k2 front passthrough add x.example.com --to 127.0.0.1:8443 2>&1)"; then fail "a K2 port was accepted: $out"; fi
+if out="$(k2 front passthrough add x.example.com --to 127.0.0.1:8443 2>&1)"; then fail "a $BRAND_NAME port was accepted: $out"; fi
 k2 front passthrough rm shop.example.com >/dev/null
 ok "passthrough add / refuse K2's port / rm"
 
 echo "== N3–N5, N7: names, DNS, certificates, uploads, old names =="
-manual "N3: k2 domain list  →  the customer apex attached with DNS write"
-manual "N4: k2 app domain check <app> <name>  →  issuing → live (A record DNS-only)"
+manual "N3: $BRAND_CLI domain list  →  the customer apex attached with DNS write"
+manual "N4: $BRAND_CLI app domain check <app> <name>  →  issuing → live (A record DNS-only)"
 manual "N5: long WebSockets and 100 MB / 20 MB uploads from outside (door tests: big_uploads_pass_whole, a_websocket_upgrade_carries_k2s_client_ip_and_the_apps_credentials, door_websocket_eleven_idle_minutes --ignored)"
-manual "N7: k2 app domains <app>  →  k2.dev names kept, names bound before 0.46.6 external; K2_APP_ORIGINS after restart"
+manual "N7: $BRAND_CLI app domains <app>  →  k2.dev names kept, names bound before 0.46.6 external; K2_APP_ORIGINS after restart"
 
 echo "== N6: the visitor's address (automated in cargo test) =="
 manual "door tests: a_live_name_reaches_its_app_and_the_client_ip_headers_are_k2s, the_door_keeps_host_says_https_and_never_redirects; on the box: App logs show X-K2-Client-IP = the tester's IP"
@@ -111,7 +111,7 @@ k2 firewall guard --writes-per-min 60 >/dev/null
 [ "$(k2 firewall --json | jget 'd["guard"]["settings"]["writesPerMin"]')" = "60" ] || fail "guard change not kept"
 k2 firewall guard --reset >/dev/null
 ok "guard limits change and reset"
-manual "on the box during the customer's own test pass: k2 firewall  →  refused 0 · limited 0 (rollback: k2 firewall guard <app> off)"
+manual "on the box during the customer's own test pass: $BRAND_CLI firewall  →  refused 0 · limited 0 (rollback: $BRAND_CLI firewall guard <app> off)"
 
 echo "== N9: E0 =="
 [ "$(k2 firewall ports --json | jget 'd["upstream"]["managedBy"]')" = "owner" ] || fail "managedBy before any ack"
@@ -120,6 +120,6 @@ up="$(k2 firewall ports --json)"
 [ "$(printf '%s' "$up" | jget 'd["upstream"]["managedBy"]')" = "k2" ] || fail "ack didn't set managedBy k2: $up"
 [ "$(printf '%s' "$up" | jget 'd["upstream"]["applied"]["current"]')" = "True" ] || fail "ack not current: $up"
 ok "K2 Web's applied-ack recorded (managedBy k2, current)"
-manual "K2 Web confirms E0 is not applied to the box yet, or applied with 443 in the list"
+manual "$BRAND_NAME Web confirms E0 is not applied to the box yet, or applied with 443 in the list"
 
 echo "PASS: $pass checks (MANUAL lines are the box's own, on the day)"

@@ -17,7 +17,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-. "$SCRIPT_DIR/_cli_under_test.sh"; CLI_UNDER_TEST="$CLI_BASH_SOURCE"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
+. "$SCRIPT_DIR/_cli_under_test.sh"; BRAND_SHELL="$(cli_brand_shell)"; CLI_UNDER_TEST="$BRAND_SHELL"; cli_publish_port; K2_CLI="$CLI_UNDER_TEST"
 source "$SCRIPT_DIR/_hermetic_cli.sh"
 hermetic_cli_env
 
@@ -98,8 +98,8 @@ for _ in $(seq 1 100); do [ -s "$T/stub.port" ] && break; sleep 0.05; done
 STUB_PORT="$(cat "$T/stub.port")"
 
 WS="$T/ws"
-mkdir -p "$WS/.k2" "$HOME/.k2"
-printf '%s\n' "$OWNER" > "$HOME/.k2/daemon.token"
+mkdir -p "$WS/.k2" "$HOME/$BRAND_HOME"
+printf '%s\n' "$OWNER" > "$HOME/$BRAND_HOME/daemon.token"
 
 # fed <session|person> <args...>: sets RC, OUT, ERR; leaves requests.log.
 fed() {
@@ -152,7 +152,7 @@ sent_line "drop" "POST /cli/federation/outbox/drop Bearer $OWNER {\"id\": \"5678
 fed person outbox drop nope1234
 [ "$RC" = 1 ] || die "drop not found: exit $RC ($ERR)"
 ok
-[ "$ERR" = "k2 fed outbox drop: no queued message nope1234" ] || die "drop not found: $ERR"
+[ "$ERR" = "$BRAND_CLI fed outbox drop: no queued message nope1234" ] || die "drop not found: $ERR"
 ok
 
 fed person outbox drop abc
@@ -162,13 +162,13 @@ ok
 fed person outbox drop
 [ "$RC" = 2 ] || die "drop no id: exit $RC"
 ok
-case "$ERR" in "usage: k2 fed outbox drop <id>"*) ok ;; *) die "drop no id: $ERR" ;; esac
+case "$ERR" in "usage: $BRAND_CLI fed outbox drop <id>"*) ok ;; *) die "drop no id: $ERR" ;; esac
 sent_nothing "drop no id"
 
 fed person outbox nonsense
 [ "$RC" = 2 ] || die "outbox nonsense: exit $RC"
 ok
-[ "$ERR" = "usage: k2 fed outbox [dead | drop <id>]" ] || die "outbox nonsense: $ERR"
+[ "$ERR" = "usage: $BRAND_CLI fed outbox [dead | drop <id>]" ] || die "outbox nonsense: $ERR"
 ok
 sent_nothing "outbox nonsense"
 
@@ -184,7 +184,7 @@ done
 fed session outbox drop 5678efgh
 [ "$RC" = 3 ] || die "drop, session: exit $RC ($ERR)"
 ok
-case "$ERR" in "k2 fed outbox drop: taking a message out of the federation outbox is the server owner's or an Admin's"*) ok ;; *) die "drop, session: $ERR" ;; esac
+case "$ERR" in "$BRAND_CLI fed outbox drop: taking a message out of the federation outbox is the server owner's or an Admin's"*) ok ;; *) die "drop, session: $ERR" ;; esac
 sent_line "drop, session" "POST /cli/federation/outbox/drop Bearer $SESSION {\"id\": \"5678efgh\"}"
 
 echo "fed_outbox: $pass passed"
