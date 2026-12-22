@@ -5,10 +5,12 @@
 //! and every container run in the job's cgroup, under the job's memory
 //! limit, and end with the job.
 
+use std::fs::File;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::cgroup::JobCgroup;
@@ -21,6 +23,23 @@ pub const LOG: &str = "/work/docker.log";
 /// The shell sets `LISTEN_PID` to its own pid, then becomes dockerd.
 const START: &str = "export LISTEN_PID=$$ LISTEN_FDS=1; exec /usr/bin/dockerd -H fd:// --data-root /work/docker --exec-opt native.cgroupdriver=cgroupfs --cgroup-parent /job/containers";
 
+/// dockerd's log: a regular file, new or emptied. Opening it never waits:
+/// a FIFO or anything else the job left at `p` is refused, and dockerd's
+/// output then goes nowhere.
+fn log_file(p: &Path) -> std::io::Result<File> {
+    let f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p)?;
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    // dockerd writes to it as to any file.
+    // SAFETY: plain fcntl calls on a descriptor this function owns.
+    let fl = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFL) };
+    if fl < 0 || unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFL, fl & !libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(f)
+}
+
 pub fn on_first_use(cg: &JobCgroup) -> Result<(), String> {
     if !std::path::Path::new(DOCKERD).exists() {
         return Ok(());
@@ -31,9 +50,18 @@ pub fn on_first_use(cg: &JobCgroup) -> Result<(), String> {
     let procs = std::fs::OpenOptions::new().write(true).open(cg.procs_file("docker")).map_err(|e| format!("its cgroup: {e}"))?;
     std::thread::spawn(move || {
         let mut p = libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd; the listener lives in this thread.
-        while unsafe { libc::poll(&mut p, 1, -1) } < 1 {}
-        let log = std::fs::File::create(LOG).and_then(|f| Ok((f.try_clone()?, f)));
+        loop {
+            // SAFETY: one valid pollfd; the listener lives in this thread.
+            if unsafe { libc::poll(&mut p, 1, -1) } > 0 {
+                break;
+            }
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                say(&format!("docker: waiting for a first use: {e}"));
+                return;
+            }
+        }
+        let log = log_file(Path::new(LOG)).and_then(|f| Ok((f.try_clone()?, f)));
         let mut c = Command::new("/bin/sh");
         c.args(["-c", START]).env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin").env("HOME", "/root").current_dir("/").stdin(Stdio::null());
         match log {
@@ -66,4 +94,36 @@ pub fn on_first_use(cg: &JobCgroup) -> Result<(), String> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A FIFO, a symlink or a folder at the log's path: refused at once,
+    /// never waited on. A plain file is emptied and written as usual.
+    #[test]
+    fn the_log_is_a_regular_file_and_never_waits() {
+        let d = tempfile::tempdir().unwrap();
+        let fifo = d.path().join("fifo");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(d.path().join("elsewhere"), &link).unwrap();
+        let dir = d.path().join("dir");
+        std::fs::create_dir(&dir).unwrap();
+        for p in [fifo, link, dir] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let q = p.clone();
+            std::thread::spawn(move || tx.send(log_file(&q).is_err()));
+            assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(true), "{p:?}");
+        }
+        assert!(!d.path().join("elsewhere").exists());
+        let plain = d.path().join("plain");
+        std::fs::write(&plain, "old").unwrap();
+        let mut f = log_file(&plain).unwrap();
+        std::io::Write::write_all(&mut f, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "new");
+    }
 }
