@@ -1,25 +1,36 @@
 #!/usr/bin/env python3
-"""count.py: the final run's counter. Reads what the jobs left (JUnit, vitest JSON, tests/cli
-result rows, the logs' "FR " lines) and counts it; an exit code is never read as a result.
+"""count.py: the final run's counter. Reads what the jobs left (JUnit, vitest JSON, tests/cli result rows,
+the logs' "FR " lines) and counts it; an exit code is never read as a result.
 
-  count.py report <run dir>              report.md + report.json in <run dir>; exit 0 only when
-                                         every expected shard reported and no red is new
-  count.py failed <run dir> <brand>      the brand's red Rust tests from its shards, one
-                                         "<archive>\\t<binary-id>\\t<test>" line each (for the retry job)
+  count.py report <run dir>             report.md + report.json in <run dir>; exit 0 only when GREEN
+  count.py failed <run dir> <brand>     the brand's NEW red Rust tests from its shards, one
+                                        "<archive>\\t<binary-id>\\t<test>" line each (for the retry job)
+  count.py check-known [FILE]           validate a known-reds.tsv (exit 1 on any bad row)
+  count.py selftest                     feed every way a part can fail or go unrun; each must be RED
 
-A shard that left no result counts as MISSING, and a part with a missing shard is FAIL."""
+GREEN needs all of: at least one planned job; every planned job sent; every job finished with its
+"FR JOB DONE"; every shard's results present and as many tests counted as nextest listed for it; every
+one-process binary reporting its result line and its full count; no red that isn't on known-reds.tsv
+(or, for web, red on the base run with the same first error line); no expired known-red row; a valid
+known-reds.tsv. Anything not met is RED, and the report says which."""
 import glob
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PART_ORDER = ["daemon-unit", "daemon-int", "core", "crates", "features", "one-process", "cli", "web", "web-typecheck", "mac-core"]
+RUST_PARTS = ["daemon-unit", "daemon-int", "core", "crates", "features"]
+PART_ORDER = RUST_PARTS + ["one-process", "cli", "web", "web-typecheck", "mac-core", "mac-keychain"]
+KNOWN_PARTS = set(PART_ORDER)
 
 
+# ---------------------------------------------------------------- helpers
 def rust_part(archive, binary_id):
     if archive == "features":
         return "features"
@@ -33,24 +44,143 @@ def rust_part(archive, binary_id):
     return "crates"
 
 
+def base_release(v):
+    """0.47.7-rc.2 -> (0, 47, 7): a pre-release of X.Y.Z is already X.Y.Z for expiry."""
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", (v or "").strip())
+    if not m:
+        raise ValueError(f"not a version: {v!r}")
+    return tuple(int(x) for x in m.groups())
+
+
+def norm_msg(m, version=""):
+    """The first line of a failure, with paths, dates, times, line numbers and the version made neutral,
+    so the same failure compares equal across runs."""
+    line = next((x.strip() for x in (m or "").splitlines() if x.strip()), "")
+    line = re.sub(r"(?:file://)?/(?:private/|var/|Users/|home/|tmp/|work/)[^\s'\"`),\\]*", "<path>", line)
+    line = re.sub(r"\b\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z?)?", "<date>", line)
+    line = re.sub(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}(?:, \d{4})?\b", "<date>", line)
+    line = re.sub(r"\b\d+(?:\.\d+)? ?(?:ms|s|seconds|milliseconds)\b", "<time>", line)
+    line = re.sub(r":\d+:\d+\b", ":<line>", line)
+    line = re.sub(r"\bline \d+\b", "line <line>", line)
+    return line.replace(version, "<version>") if version else line
+
+
+def web_path(name):
+    """A vitest file name relative to the checkout (every job checks out at /work/src)."""
+    return re.sub(r"^.*?/work/src/", "", name or "")
+
+
+def fmt_secs(s):
+    s = int(s or 0)
+    sign = "-" if s < 0 else ""
+    s = abs(s)
+    return f"{sign}{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else f"{sign}{s // 60}m{s % 60:02d}s"
+
+
+# ---------------------------------------------------------------- known reds
+def load_known(path, version):
+    """(active rows, expired rows, errors). A row: part, brand, name, reason, fix item, expiry X.Y.Z,
+    optional 7th column why:<regex> that the failure's first line must match."""
+    rows, expired, errors = [], [], []
+    if not version:
+        errors.append("the run has no version (package.json at the commit): expiry can't be judged")
+    for n, line in enumerate(open(path), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        c = line.rstrip("\n").split("\t")
+        if len(c) < 6:
+            errors.append(f"row {n}: needs 6 tab-separated columns (part, brand, name, reason, fix, expiry)")
+            continue
+        part, brand, name, reason, fix, expiry = c[:6]
+        why = c[6][4:] if len(c) > 6 and c[6].startswith("why:") else ""
+        bad = []
+        if part not in KNOWN_PARTS:
+            bad.append(f"part {part!r} is not one of {sorted(KNOWN_PARTS)}")
+        if brand not in ("k2", "k5", "*"):
+            bad.append(f"brand {brand!r} is not k2, k5 or *")
+        if not name.strip() or not reason.strip() or not fix.strip():
+            bad.append("name, reason and fix item are all needed")
+        try:
+            exp = base_release(expiry)
+            if not re.match(r"^\d+\.\d+\.\d+$", expiry):
+                bad.append(f"expiry {expiry!r} must be X.Y.Z")
+        except ValueError:
+            exp = None
+            bad.append(f"expiry {expiry!r} must be X.Y.Z")
+        rx = None
+        if name.startswith("re:"):
+            pat = name[3:]
+            if part != "cli" or not re.match(r"^\^[A-Za-z0-9_]+(?:\[\.\]|\\\.)sh ", pat):
+                bad.append("re: rows are for tests/cli only, anchored on one script: re:^name[.]sh <mode regex>")
+            else:
+                try:
+                    rx = re.compile(pat)
+                except re.error as e:
+                    bad.append(f"re: {e}")
+        try:
+            why_rx = re.compile(why) if why else None
+        except re.error as e:
+            why_rx = None
+            bad.append(f"why: {e}")
+        if bad:
+            errors.append(f"row {n}: " + "; ".join(bad))
+            continue
+        row = dict(part=part, brand=brand, name=name, rx=rx, why=why_rx, reason=reason, fix=fix, expiry=expiry, seen=0, row=n)
+        try:
+            gone = version and base_release(version) >= exp
+        except ValueError:
+            gone = False
+            errors.append(f"version {version!r} is not X.Y.Z[-pre]")
+        (expired if gone else rows).append(row)
+    return rows, expired, errors
+
+
+def match_known(rows, part, brand, name, msg=""):
+    for k in rows:
+        if k["part"] != part or k["brand"] not in (brand, "*"):
+            continue
+        hit = k["rx"].search(name) if k["rx"] else k["name"] == name
+        if hit and (not k["why"] or k["why"].search(norm_msg(msg))):
+            return k
+    return None
+
+
+def load_web_base(run, brand):
+    """{name: normalised first error line} of a base run's web reds (--web-base), and its commit."""
+    p = os.path.join(run, f"web-base-{brand}.json")
+    if not os.path.exists(p):
+        return None, None
+    d = json.load(open(p))
+    v = d.get("version") or ""
+    names = {}
+    for f, t, *m in d.get("failed", []):
+        names[f"{web_path(f)} > {t}"] = norm_msg(m[0] if m else "", v)
+    for f, *m in d.get("filefail", []):
+        names[f"{web_path(f)} (whole file)"] = norm_msg(m[0] if m else "", v)
+    return names, (d.get("commit") or "")[:10]
+
+
+# ---------------------------------------------------------------- reading a run
 def load_jobs(run):
     jobs = []
-    with open(os.path.join(run, "jobs.tsv")) as f:
-        for line in f:
-            if not line.strip() or line.startswith("#"):
-                continue
-            name, jid, kind, brand, part, slot, submitted = (line.rstrip("\n").split("\t") + [""] * 7)[:7]
-            d = os.path.join(run, "jobs", name)
-            j = dict(name=name, id=jid, kind=kind, brand=brand, part=part, slot=slot, dir=d, submitted=int(submitted or 0))
-            j["get"] = {}
-            if os.path.exists(os.path.join(d, "get.json")):
-                try:
-                    j["get"] = json.load(open(os.path.join(d, "get.json")))
-                except ValueError:
-                    pass
-            j["log"] = open(os.path.join(d, "log.txt"), errors="replace").read() if os.path.exists(os.path.join(d, "log.txt")) else ""
-            j["done"] = "FR JOB DONE" in j["log"] or "FR BUILD DONE" in j["log"]
-            jobs.append(j)
+    p = os.path.join(run, "jobs.tsv")
+    if not os.path.exists(p):
+        return jobs
+    for line in open(p):
+        if not line.strip() or line.startswith("#"):
+            continue
+        name, jid, kind, brand, part, slot, submitted = (line.rstrip("\n").split("\t") + [""] * 7)[:7]
+        d = os.path.join(run, "jobs", name)
+        j = dict(name=name, id=jid, kind=kind, brand=brand, part=part, slot=slot, dir=d, submitted=int(submitted or 0), get={})
+        if os.path.exists(os.path.join(d, "get.json")):
+            try:
+                j["get"] = json.load(open(os.path.join(d, "get.json")))
+            except ValueError:
+                pass
+        lp = os.path.join(d, "log.txt")
+        j["log"] = open(lp, errors="replace").read() if os.path.exists(lp) else ""
+        j["done"] = bool(re.search(r"^FR (JOB|BUILD) DONE", j["log"], re.M))
+        jobs.append(j)
     return jobs
 
 
@@ -58,103 +188,60 @@ def find(j, pattern):
     return sorted(glob.glob(os.path.join(j["dir"], "**", pattern), recursive=True))
 
 
-def junit_cases(path, archive):
+def read_list(path):
     out = []
+    if path and os.path.exists(path):
+        for line in open(path):
+            bid, _, name = line.strip().partition(" ")
+            if name:
+                out.append((bid, name))
+    return out
+
+
+def junit_cases(path, archive):
     try:
         root = ET.parse(path).getroot()
     except (ET.ParseError, OSError):
         return None
+    out = []
     for suite in root.iter("testsuite"):
         bid = suite.get("name", "")
         for case in suite.iter("testcase"):
             kids = {c.tag for c in case}
-            if kids & {"failure", "error"}:
-                st = "failed"
-            elif "skipped" in kids:
-                st = "skipped"
-            else:
-                st = "passed"
+            st = "failed" if kids & {"failure", "error"} else "skipped" if "skipped" in kids else "passed"
             msg = ""
             for c in case:
                 if c.tag in ("failure", "error"):
-                    msg = (c.get("message") or c.get("type") or "")[:300]
-            out.append(dict(archive=archive, binary=bid, test=case.get("name", ""), status=st,
-                            secs=float(case.get("time") or 0), msg=msg))
+                    msg = (c.get("message") or c.get("type") or "") + "\n" + (c.text or "")[:400]
+            out.append(dict(archive=archive, binary=bid, test=case.get("name", ""), status=st, secs=float(case.get("time") or 0), msg=msg))
     return out
 
 
-def version_key(v):
-    """0.47.7-rc.2 < 0.47.7 < 0.47.8: (numbers, 0 for a pre-release / 1 for the release, its rest)."""
-    main, _, pre = (v or "0").strip().lstrip("v").partition("-")
-    nums = tuple(int(x) for x in re.findall(r"\d+", main)[:3])
-    return (nums, 0 if pre else 1, tuple(int(x) if x.isdigit() else x for x in re.split(r"[.]", pre)) if pre else ())
-
-
-def load_known(version):
-    """The rows of known-reds.tsv; a row whose expiry the commit's version has reached is kept
-    aside (expired: its reds count as new again)."""
-    rows, expired = [], []
-    p = os.path.join(HERE, "known-reds.tsv")
-    for line in open(p):
-        if not line.strip() or line.startswith("#"):
-            continue
-        c = line.rstrip("\n").split("\t")
-        if len(c) < 6 or not c[5].strip():
-            raise SystemExit(f"known-reds.tsv: a row needs 6 tab-separated columns, the last its expiry: {line!r}")
-        part, brand, name, reason, fix, expiry = c[:6]
-        rx = re.compile(name[3:]) if name.startswith("re:") else None
-        row = dict(part=part, brand=brand, name=name, rx=rx, reason=reason, fix=fix, expiry=expiry, seen=0)
-        (expired if version and version_key(version) >= version_key(expiry) else rows).append(row)
-    return rows, expired
-
-
-def load_web_base(run, brand):
-    """The web reds of a base run (--web-base): {name: base commit}. Accepts the K5 suite's
-    result.json shape ({commit, failed: [[file, test, message]...]})."""
-    p = os.path.join(run, f"web-base-{brand}.json")
-    if not os.path.exists(p):
-        return None, None
-    d = json.load(open(p))
-    names = set()
-    for f, t, *_ in d.get("failed", []):
-        f = f[f.find("src/"):] if "src/" in f else f
-        names.add(f"{f} > {t}")
-    for f, *_ in d.get("filefail", []):
-        f = f[f.find("src/"):] if "src/" in f else f
-        names.add(f"{f} (whole file)")
-    return names, (d.get("commit") or "")[:10]
-
-
-def known_for(known, part, brand, name):
-    for k in known:
-        if k["part"] not in (part, "*") or k["brand"] not in (brand, "*"):
-            continue
-        if (k["rx"] and k["rx"].search(name)) or (not k["rx"] and k["name"] == name):
-            return k
-    return None
-
-
+# ---------------------------------------------------------------- counting
 def collect(run):
-    jobs = load_jobs(run)
-    meta0 = json.load(open(os.path.join(run, "run.json"))) if os.path.exists(os.path.join(run, "run.json")) else {}
-    brands = sorted({j["brand"] for j in jobs if j["brand"]} | {p["brand"] for p in meta0.get("planned", [])})
-    rows = defaultdict(lambda: dict(passed=0, failed=0, known=0, skipped=0, ignored=0, missing=0, expected_shards=0, reported_shards=0, notes=[]))
-    reds = []          # every red, with known/new
-    slow = []
-    missing_shards = []
-    leftout = set()
-    oneproc_reds = []
-    times = defaultdict(lambda: dict(jobs=0, busy=0, first=None, last=None, nodes=set()))
     meta = json.load(open(os.path.join(run, "run.json"))) if os.path.exists(os.path.join(run, "run.json")) else {}
-    known, expired = load_known(meta.get("version"))
+    jobs = load_jobs(run)
+    planned = meta.get("planned", [])
+    brands = sorted({j["brand"] for j in jobs if j["brand"]} | {p["brand"] for p in planned})
+    rows = defaultdict(lambda: dict(passed=0, failed=0, known=0, skipped=0, ignored=0, missing=0, expected_shards=0, reported_shards=0))
+    reds, slow, missing, leftout, oneproc_reds, problems = [], [], [], set(), [], []
+    times = defaultdict(lambda: dict(jobs=0, busy=0, first=None, last=None, nodes=set()))
+    kpath = os.path.join(run, "known-reds.tsv") if os.path.exists(os.path.join(run, "known-reds.tsv")) else os.path.join(HERE, "known-reds.tsv")
+    known, expired, kerr = load_known(kpath, meta.get("version"))
+    problems += [f"known-reds.tsv: {e}" for e in kerr]
+    problems += [f"known-reds.tsv row {k['row']} expired (to be gone by {k['expiry']}): {k['name']} — remove the row or fix the red" for k in expired]
     web_base = {b: load_web_base(run, b) for b in brands}
     web_base_hit = defaultdict(set)
-    passed_in_shards = defaultdict(set)   # brand -> {(binary, test)} that passed in a shard
+    if not planned:
+        problems.append("the run planned no job (a typo in --parts or --brands, or an empty targeted run)")
 
-    def t(part, brand, j):
-        g = j["get"]
-        k = (brand, part)
-        tm = times[k]
+    def miss(brand, part, job, why, parts=()):
+        missing.append(dict(brand=brand, part=part, job=job, why=why))
+        for p in parts:
+            rows[(brand, p)]["expected_shards"] += 1
+
+    def timing(part, brand, j):
+        g, tm = j["get"], times[(brand, part)]
         tm["jobs"] += 1
         tm["busy"] += int(g.get("durationSecs") or 0)
         s, e = j["submitted"] or g.get("createdAt"), g.get("endedAt")
@@ -165,178 +252,190 @@ def collect(run):
         if g.get("node"):
             tm["nodes"].add(g["node"])
 
-    def red(part, brand, name, job, msg=""):
-        k = known_for(known, part, brand, name)
+    def red(part, brand, name, job, msg="", extra=""):
+        k = match_known(known, part, brand, name, msg)
+        reason, fix = (k["reason"], k["fix"]) if k else ("", "")
         if k:
             k["seen"] += 1
-        reason, fix = (k["reason"], k["fix"]) if k else ("", "")
         if not k and part == "web" and web_base.get(brand, (None,))[0] is not None and name in web_base[brand][0]:
             web_base_hit[brand].add(name)
-            k = True
-            reason, fix = f"red on the base {web_base[brand][1]} too", "(old debt; see the base run)"
+            if web_base[brand][0][name] == norm_msg(msg):
+                k = True
+                reason, fix = f"red on the base {web_base[brand][1]} too, same first error line", "(old debt: see the base run)"
+            else:
+                extra = (extra + "; " if extra else "") + f"red on the base {web_base[brand][1]} too, but FOR ANOTHER REASON (base: {web_base[brand][0][name][:120]})"
         if not k:
-            x = known_for(expired, part, brand, name)
+            x = match_known(expired, part, brand, name, msg)
             if x:
                 x["seen"] += 1
-                reason = f"EXPIRED known-red row (gone by {x['expiry']}): {x['reason']}"
+                extra = (extra + "; " if extra else "") + f"its known-red row {x['row']} EXPIRED at {x['expiry']}"
         rows[(brand, part)]["known" if k else "failed"] += 1
-        reds.append(dict(part=part, brand=brand, name=name, job=job, msg=msg, known=bool(k), reason=reason, fix=fix))
+        reds.append(dict(part=part, brand=brand, name=name, job=job, msg=(msg or "")[:300], known=bool(k), reason=reason, fix=fix, note=extra))
 
+    sent = {j["name"] for j in jobs}
+    for pl in planned:
+        if pl["name"] not in sent:
+            parts = {"shard": RUST_PARTS, "oneproc": ["one-process"], "cli": ["cli"], "web": ["web"], "mac": ["mac-core"], "typecheck": ["web-typecheck"]}.get(pl["kind"], [])
+            miss(pl["brand"], pl["kind"], pl["name"], "never sent (its build failed, or the submit was refused)", parts)
+
+    # Pass 1: everything but the one-process runs, so pass 2 knows every shard's result.
+    passed_in_shards, failed_in_shards, shards_ran = defaultdict(set), defaultdict(set), defaultdict(bool)
+    totals = defaultdict(int)   # (brand, archive) -> tests listed over all shards
+    targeted = meta.get("mode") == "targeted"
     for j in jobs:
         b, kind = j["brand"], j["kind"]
         if kind == "build":
-            t("build", b, j)
+            timing("build", b, j)
             continue
         if kind == "shard":
+            if not j["done"]:
+                miss(b, "rust", j["name"], f"the job did not finish (state {j['get'].get('state') or 'unknown'})", RUST_PARTS)
+                continue
             for a in ("main", "features"):
-                parts_here = set()
-                ex = os.path.join(j["dir"], f"expected-{a}.txt")
-                ex_files = find(j, f"expected-{a}.txt")
-                expected = set()
-                if ex_files:
-                    for line in open(ex_files[0]):
-                        bid, _, name = line.strip().partition(" ")
-                        if name:
-                            expected.add((bid, name))
-                ign = find(j, f"ignored-{a}.txt")
-                if ign:
-                    for line in open(ign[0]):
-                        bid, _, name = line.strip().partition(" ")
-                        if name:
-                            rows[(b, rust_part(a, bid))]["ignored"] += 1
+                ex = find(j, f"expected-{a}.txt")
+                expected = read_list(ex[0] if ex else None)
+                totals[(b, a)] += len(expected)
+                none_here = re.search(rf"^FR SUMMARY {a} none:", j["log"], re.M)
+                if targeted and none_here and not expected:
+                    continue
+                if not ex:
+                    miss(b, f"rust {a}", j["name"], "no list of the shard's tests", ["features"] if a == "features" else RUST_PARTS[:4])
+                    continue
+                if not expected and a == "main":
+                    miss(b, "rust main", j["name"], "the shard listed 0 tests (an empty partition is a broken build or split)", RUST_PARTS[:4])
+                    continue
+                for bid, name in read_list((find(j, f"ignored-{a}.txt") or [None])[0]):
+                    rows[(b, rust_part(a, bid))]["ignored"] += 1
                 jf = find(j, f"junit-{a}.xml")
                 cases = junit_cases(jf[0], a) if jf else None
-                for bid, _ in expected:
-                    parts_here.add(rust_part(a, bid))
-                if cases is None and ex_files and not expected and re.search(rf"^FR SUMMARY {a} none:", j["log"], re.M):
-                    continue  # a targeted run whose filter names nothing in this archive
+                parts_here = {rust_part(a, bid) for bid, _ in expected}
                 if cases is None:
-                    for p in parts_here or ({"features"} if a == "features" else {"daemon-unit", "daemon-int", "core", "crates"}):
-                        rows[(b, p)]["expected_shards"] += 1
-                    missing_shards.append(dict(brand=b, part=f"rust {a}", job=j["name"], why="no JUnit (job " + (j["get"].get("state") or "not finished") + ")"))
-                    for bid, name in expected:
-                        rows[(b, rust_part(a, bid))]["missing"] += 1
+                    if expected:
+                        miss(b, f"rust {a}", j["name"], "no readable JUnit", sorted(parts_here))
+                        for bid, _ in expected:
+                            rows[(b, rust_part(a, bid))]["missing"] += 1
                     continue
+                shards_ran[b] = True
                 seen = set()
                 for c in cases:
                     p = rust_part(a, c["binary"])
                     parts_here.add(p)
-                    seen.add((c["binary"], c["test"]))
+                    key = (c["binary"], c["test"])
+                    seen.add(key)
                     if c["status"] == "passed":
                         rows[(b, p)]["passed"] += 1
-                        passed_in_shards[b].add((c["binary"], c["test"]))
+                        passed_in_shards[b].add(key)
                     elif c["status"] == "skipped":
                         rows[(b, p)]["skipped"] += 1
                     else:
+                        failed_in_shards[b].add(key)
                         red(p, b, f"{c['binary']} {c['test']}", j["name"], c["msg"])
                     slow.append((c["secs"], b, p, f"{c['binary']} {c['test']}"))
-                for bid, name in expected - seen:
+                for bid, name in set(expected) - seen:
                     rows[(b, rust_part(a, bid))]["missing"] += 1
                 for p in parts_here:
                     rows[(b, p)]["expected_shards"] += 1
                     rows[(b, p)]["reported_shards"] += 1
-                    t(p, b, j)
+                    timing(p, b, j)
         elif kind == "web":
             rows[(b, "web")]["expected_shards"] += 1
-            t("web", b, j)
+            timing("web", b, j)
+            first = j["part"].startswith("1/")
+            m = re.search(r"^FR WEB TYPECHECK (pass|fail)", j["log"], re.M)
+            if first:
+                rows[(b, "web-typecheck")]["expected_shards"] += 1
+                if m:
+                    rows[(b, "web-typecheck")]["reported_shards"] += 1
+                    if m.group(1) == "pass":
+                        rows[(b, "web-typecheck")]["passed"] += 1
+                    else:
+                        red("web-typecheck", b, "typecheck:web", j["name"])
+                else:
+                    miss(b, "web-typecheck", j["name"], "shard 1 left no typecheck result")
             vj = find(j, "vitest.json")
-            m = re.search(r"FR WEB TYPECHECK (pass|fail)", j["log"])
-            if m:
-                rows[(b, "web-typecheck")]["passed" if m.group(1) == "pass" else "failed"] += 1
-                if m.group(1) == "fail":
-                    red("web-typecheck", b, "typecheck:web", j["name"])
-            if not vj:
-                missing_shards.append(dict(brand=b, part="web", job=j["name"], why="no vitest JSON"))
+            if not j["done"] or not vj:
+                miss(b, "web", j["name"], "the job did not finish" if not j["done"] else "no vitest JSON")
                 continue
-            d = json.load(open(vj[0]))
-            rows[(b, "web")]["reported_shards"] += 1
+            try:
+                d = json.load(open(vj[0]))
+            except ValueError:
+                miss(b, "web", j["name"], "the vitest JSON doesn't parse (cut short?)")
+                continue
+            total = int(d.get("numTotalTests") or 0)
+            if total == 0:
+                miss(b, "web", j["name"], "vitest counted 0 tests")
+                continue
+            nred = 0
+            counted = 0
             for f in d.get("testResults", []):
-                fn = re.sub(r"^.*?/work/src/", "", f["name"])  # the job's checkout
-                if fn.startswith("/"):
-                    fn = fn[fn.find("/src/") + 1:] if "/src/" in fn else os.path.basename(fn)
+                fn = web_path(f["name"])
                 bad = False
                 for a in f.get("assertionResults", []):
                     s = a.get("status")
+                    counted += 1
                     name = f"{fn} > {a.get('fullName')}"
                     if s == "passed":
                         rows[(b, "web")]["passed"] += 1
                     elif s == "failed":
                         bad = True
-                        red("web", b, name, j["name"], " ".join(a.get("failureMessages") or [])[:300])
+                        nred += 1
+                        red("web", b, name, j["name"], "\n".join(a.get("failureMessages") or []))
                     else:
                         rows[(b, "web")]["skipped"] += 1
                     if a.get("duration"):
                         slow.append((a["duration"] / 1000.0, b, "web", name))
                 if f.get("status") == "failed" and not bad:
-                    red("web", b, f"{fn} (whole file)", j["name"], (f.get("message") or "")[:300])
+                    nred += 1
+                    red("web", b, f"{fn} (whole file)", j["name"], f.get("message") or "")
+            if counted != total:
+                miss(b, "web", j["name"], f"vitest says {total} tests, its file list holds {counted}")
+                continue
+            if d.get("success") is not True and nred == 0:
+                miss(b, "web", j["name"], "vitest did not succeed and names no failing test (a crashed worker or an unhandled error)")
+                continue
+            rows[(b, "web")]["reported_shards"] += 1
         elif kind == "cli":
             rows[(b, "cli")]["expected_shards"] += 1
-            t("cli", b, j)
+            timing("cli", b, j)
             for m in re.finditer(r"^FR CLI LEFTOUT (\S+) \| (.*)$", j["log"], re.M):
                 leftout.add((m.group(1), m.group(2)))
             tsv = find(j, "cli.tsv")
-            if not tsv or not j["done"]:
-                missing_shards.append(dict(brand=b, part="cli", job=j["name"], why="the job did not finish its list" if tsv else "no cli.tsv"))
-            if not tsv:
-                continue
-            if j["done"]:
-                rows[(b, "cli")]["reported_shards"] += 1
-            for line in open(tsv[0]):
+            want = re.search(r"^FR CLI \S+ part \S+: (\d+) of", j["log"], re.M)
+            if not tsv or not j["done"] or not want:
+                miss(b, "cli", j["name"], "the job did not finish its list" if tsv else "no cli.tsv")
+            seen_scripts = set()
+            for line in open(tsv[0]) if tsv else []:
                 c = line.rstrip("\n").split("\t")
                 if len(c) < 4:
                     continue
                 script, mode, res, secs = c[:4]
+                seen_scripts.add(script)
                 slow.append((float(secs), b, "cli", f"{script} ({mode})"))
                 if res == "pass":
                     rows[(b, "cli")]["passed"] += 1
                 else:
                     red("cli", b, f"{script} {mode}", j["name"], res)
-        elif kind == "oneproc":
-            rows[(b, "one-process")]["expected_shards"] += 1
-            t("one-process", b, j)
-            files = find(j, "oneproc-*.tsv")
-            if not files or not j["done"]:
-                missing_shards.append(dict(brand=b, part="one-process", job=j["name"], why="no result"))
-            else:
-                rows[(b, "one-process")]["reported_shards"] += 1
-            alone = {}
-            for m in re.finditer(r"^FR ONEPROC-ALONE (\S+) \| (.+?) \| (\w+) (\w+)$", j["log"], re.M):
-                alone[(m.group(1), m.group(2))] = (m.group(3), m.group(4))
-            for m in re.finditer(r"^FR ONEPROC (\S+) \| (.*)$", j["log"], re.M):
-                if "no result line" in m.group(2) or "MISSING" in m.group(2):
-                    rows[(b, "one-process")]["notes"].append(f"{m.group(1)}: {m.group(2)}")
-            names = {re.sub(r"[^A-Za-z0-9_.-]", "_", m.group(1)): m.group(1)
-                     for m in re.finditer(r"^FR ONEPROC (\S+) \|", j["log"], re.M)}
-            for f in files:
-                owner = names.get(os.path.basename(f)[len("oneproc-"):-len(".tsv")], os.path.basename(f))
-                for line in open(f):
-                    name, _, st = line.rstrip("\n").partition("\t")
-                    if st == "ok":
-                        rows[(b, "one-process")]["passed"] += 1
-                    elif st == "ignored":
-                        rows[(b, "one-process")]["ignored"] += 1
-                    elif st == "FAILED":
-                        a1, a2 = alone.get((owner, name), ("?", "?"))
-                        in_shard = (owner, name) in passed_in_shards[b]
-                        k = known_for(known, "one-process", b, f"{owner} {name}")
-                        if k:
-                            k["seen"] += 1
-                        oneproc_reds.append(dict(brand=b, binary=owner, test=name, alone=f"{a1} {a2}", shard_passed=in_shard,
-                                                 known=bool(k), reason=k["reason"] if k else ""))
-                        # New here = red only when sharing the process (green in its shard) and
-                        # not on the list; red in its shard too is counted there already.
-                        rows[(b, "one-process")]["failed" if (in_shard and not k) else "known"] += 1
+            if tsv and j["done"] and want:
+                if len(seen_scripts) < int(want.group(1)):
+                    miss(b, "cli", j["name"], f"{want.group(1)} scripts in its share, {len(seen_scripts)} with a result")
+                else:
+                    rows[(b, "cli")]["reported_shards"] += 1
         elif kind == "mac":
             rows[(b, "mac-core")]["expected_shards"] += 1
-            t("mac-core", b, j)
+            timing("mac-core", b, j)
             jf = find(j, "junit-mac.xml")
             cases = junit_cases(jf[0], "mac") if jf else None
-            if cases is None:
-                missing_shards.append(dict(brand=b, part="mac-core", job=j["name"], why="no JUnit"))
+            if not j["done"] or cases is None:
+                miss(b, "mac-core", j["name"], "the job did not finish" if not j["done"] else "no readable JUnit")
                 continue
-            rows[(b, "mac-core")]["reported_shards"] += 1
+            expected = set(read_list((find(j, "expected-mac.txt") or [None])[0]))
+            if not expected:
+                miss(b, "mac-core", j["name"], "no list of the tests (or 0 listed)")
+                continue
+            got = set()
             for c in cases:
                 name = f"{c['binary']} {c['test']}"
+                got.add((c["binary"], c["test"]))
                 if c["status"] == "passed":
                     rows[(b, "mac-core")]["passed"] += 1
                 elif c["status"] == "skipped":
@@ -344,21 +443,87 @@ def collect(run):
                 else:
                     red("mac-core", b, name, j["name"], c["msg"])
                 slow.append((c["secs"], b, "mac-core", name))
-            ig = find(j, "ignored-mac.txt")
-            if ig:
-                rows[(b, "mac-core")]["ignored"] += sum(1 for l in open(ig[0]) if " " in l.strip())
+            rows[(b, "mac-core")]["missing"] += len(expected - got)
+            rows[(b, "mac-core")]["ignored"] += len(read_list((find(j, "ignored-mac.txt") or [None])[0]))
+            rows[(b, "mac-core")]["reported_shards"] += 1
+            # The keychain's hygiene is a result too.
+            rows[(b, "mac-keychain")]["expected_shards"] += 1
+            kc = re.search(r"^FR KEYCHAIN tests run: (\d+)", j["log"], re.M)
+            ok = 0
+            if not kc or int(kc.group(1)) == 0:
+                red("mac-keychain", b, "keychain tests ran", j["name"], "no keychain test ran" if kc else "no keychain count")
+            else:
+                ok += 1
+            if not re.search(r"^FR KEYCHAIN search list unchanged", j["log"], re.M):
+                red("mac-keychain", b, "the user's keychain search list is unchanged", j["name"], "it changed, or wasn't checked")
+            else:
+                ok += 1
+            left = re.search(r"^FR KEYCHAIN temporary ones left: (\d+)", j["log"], re.M)
+            if not left or int(left.group(1)) != 0:
+                red("mac-keychain", b, "no temporary keychain is left", j["name"], f"{left.group(1) if left else 'unknown'} left")
+            else:
+                ok += 1
+            rows[(b, "mac-keychain")]["passed"] += ok
+            rows[(b, "mac-keychain")]["reported_shards"] += 1
 
-    # Jobs the run meant to send and never did (a build that didn't start, a refused
-    # submit): each one is a missing shard of its part.
-    sent = {j["name"] for j in jobs}
-    part_of = {"shard": "rust (every part)", "oneproc": "one-process", "cli": "cli", "web": "web", "mac": "mac-core", "build": "build"}
-    for pl in meta.get("planned", []):
-        if pl["name"] in sent:
+    # A brand's main archive split into shards that list 0 tests altogether is no test run.
+    for b in brands:
+        if any(p["kind"] == "shard" and p["brand"] == b for p in planned) and not targeted and totals[(b, "main")] == 0:
+            problems.append(f"{b}: the Rust shards listed 0 tests in all")
+
+    # Pass 2: the one-process runs, judged against every shard of their brand.
+    for j in jobs:
+        if j["kind"] != "oneproc":
             continue
-        missing_shards.append(dict(brand=pl["brand"], part=part_of.get(pl["kind"], pl["kind"]), job=pl["name"], why="never sent (its build failed or the submit was refused)"))
-        parts = {"shard": ["daemon-unit", "daemon-int", "core", "crates", "features"], "oneproc": ["one-process"], "cli": ["cli"], "web": ["web"], "mac": ["mac-core"]}.get(pl["kind"], [])
-        for p in parts:
-            rows[(pl["brand"], p)]["expected_shards"] += 1
+        b = j["brand"]
+        rows[(b, "one-process")]["expected_shards"] += 1
+        timing("one-process", b, j)
+        wants = {m.group(1): int(m.group(2)) for m in re.finditer(r"^FR ONEPROC-WANT (\S+) \| (\d+)$", j["log"], re.M)}
+        if not j["done"] or not wants:
+            miss(b, "one-process", j["name"], "the job did not finish" if not j["done"] else "it chose no binary")
+        results = {}
+        for m in re.finditer(r"^FR ONEPROC (\S+) \| rc=(\d+) secs=\d+ ran=(\d+) \| (.*)$", j["log"], re.M):
+            results[m.group(1)] = (int(m.group(2)), int(m.group(3)), m.group(4))
+        ok = bool(j["done"] and wants)
+        for bid, n in wants.items():
+            r = results.get(bid)
+            if not r:
+                ok = False
+                miss(b, "one-process", j["name"], f"{bid}: not run (no result line)")
+            elif not r[2].startswith("test result:") or r[0] not in (0, 101):
+                ok = False
+                miss(b, "one-process", j["name"], f"{bid}: rc={r[0]}, {r[2][:120]}")
+            elif r[1] != n:
+                ok = False
+                miss(b, "one-process", j["name"], f"{bid}: {r[1]} tests ran in one process, nextest lists {n}")
+        if ok:
+            rows[(b, "one-process")]["reported_shards"] += 1
+        alone = {(m.group(1), m.group(2)): f"{m.group(3)} {m.group(4)}"
+                 for m in re.finditer(r"^FR ONEPROC-ALONE (\S+) \| (.+?) \| (\w+) (\w+)$", j["log"], re.M)}
+        safe = {re.sub(r"[^A-Za-z0-9_.-]", "_", bid): bid for bid in wants}
+        for f in find(j, "oneproc-*.tsv"):
+            owner = safe.get(os.path.basename(f)[len("oneproc-"):-len(".tsv")])
+            if owner is None:
+                continue
+            for line in open(f):
+                name, _, st = line.rstrip("\n").partition("\t")
+                if st == "ok":
+                    rows[(b, "one-process")]["passed"] += 1
+                elif st == "ignored":
+                    rows[(b, "one-process")]["ignored"] += 1
+                elif st == "FAILED":
+                    key = (owner, name)
+                    full = f"{owner} {name}"
+                    in_pass, in_fail = key in passed_in_shards[b], key in failed_in_shards[b]
+                    where = ("passed in its shard: red only in one process" if in_pass else
+                             "red in its shard too (counted there)" if in_fail else
+                             "its brand's shards did not run it" if shards_ran[b] else "no shard of its brand ran")
+                    oneproc_reds.append(dict(brand=b, binary=owner, test=name, alone=alone.get(key, "? ?"), where=where))
+                    if in_fail and not match_known(known, "one-process", b, full):
+                        rows[(b, "one-process")]["known"] += 1   # the shard's red already counts it
+                        continue
+                    red("one-process", b, full, j["name"], "", where + f"; alone: {alone.get(key, '? ?')}")
+
     # Retries: the labels for the reds.
     retries = {}
     for j in jobs:
@@ -367,11 +532,13 @@ def collect(run):
         for f in find(j, "retry.tsv"):
             for line in open(f):
                 a, bid, name, r1, r2 = (line.rstrip("\n").split("\t") + [""] * 5)[:5]
-                lab = "red alone (real)" if (r1, r2) == ("fail", "fail") else "green alone (interference)" if (r1, r2) == ("pass", "pass") else "flaky"
+                lab = ("red alone (real)" if (r1, r2) == ("fail", "fail") else
+                       "green alone twice (not reproduced alone: interference, load or the node)" if (r1, r2) == ("pass", "pass") else
+                       "the retry found no such test" if "none" in (r1, r2) else "flaky (one pass, one fail alone)")
                 retries[(j["brand"], f"{bid} {name}")] = lab
     for r in reds:
         r["retry"] = retries.get((r["brand"], r["name"]), "")
-    # Phases: from the first submit to the last end of each kind of job.
+
     phases = {}
     for kind in ("build", "shard", "oneproc", "retry", "cli", "web", "mac"):
         js = [j for j in jobs if j["kind"] == kind]
@@ -383,79 +550,74 @@ def collect(run):
         phases[kind] = dict(jobs=len(js), first_submit=min(s0) if s0 else None, first_start=min(st) if st else None,
                             last_end=max(e) if e else None, busy=sum(int(j["get"].get("durationSecs") or 0) for j in js),
                             queued=sum(int(j["get"].get("queueSecs") or 0) for j in js), unfinished=sum(1 for j in js if not j["get"].get("endedAt")))
-    base_gone = {b: sorted(web_base[b][0] - web_base_hit[b]) for b in brands if web_base.get(b, (None,))[0] is not None}
-    return dict(jobs=jobs, brands=brands, rows=rows, reds=reds, slow=slow, missing_shards=missing_shards,
+    base_gone = {b: sorted(set(web_base[b][0]) - web_base_hit[b]) for b in brands if web_base.get(b, (None,))[0] is not None}
+    return dict(jobs=jobs, brands=brands, rows=rows, reds=reds, slow=slow, missing=missing, problems=problems,
                 leftout=sorted(leftout), oneproc_reds=oneproc_reds, times=times, known=known, expired=expired,
                 phases=phases, web_base={b: v[1] for b, v in web_base.items() if v[0] is not None}, base_gone=base_gone, meta=meta)
 
 
-def fmt_secs(s):
-    s = int(s or 0)
-    return f"{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else f"{s // 60}m{s % 60:02d}s"
-
-
-def report(run):
-    import time
-    t_count = time.time()
-    c = collect(run)
-    rows, times = c["rows"], c["times"]
-    out = []
-    meta = json.load(open(os.path.join(run, "run.json"))) if os.path.exists(os.path.join(run, "run.json")) else {}
-    ends = [j["get"].get("endedAt") for j in c["jobs"] if j["get"].get("endedAt")]
-    start = meta.get("started")
-    wall = (max(ends) - start) if (ends and start) else None
-    out.append(f"# Final run {meta.get('sha', '')[:10]}\n")
-    out.append(f"Started {meta.get('startedIso', '?')}; wall clock {fmt_secs(wall) if wall else '?'}; {len(c['jobs'])} jobs.\n")
-    out.append("Counts are read from JUnit, vitest JSON and tests/cli result rows, never from exit codes. "
-               "`failed` = red and not on known-reds.tsv; `known` = red and on it (or, one process only: green in its shard).\n")
-    out.append("| brand | part | passed | failed (new) | known | skipped | ignored | missing tests | shards | status | wall | job time | nodes |")
-    out.append("|---|---|--:|--:|--:|--:|--:|--:|--:|---|--:|--:|--:|")
-    verdict_ok = True
+def verdict(c):
+    """(green?, table rows)."""
+    ok = not c["missing"] and not c["problems"]
     table = []
     for b in c["brands"]:
         for p in PART_ORDER:
-            if (b, p) not in rows:
+            if (b, p) not in c["rows"]:
                 continue
-            r = rows[(b, p)]
-            tm = times.get((b, p), {})
-            shards_ok = r["reported_shards"] >= r["expected_shards"]
+            r = c["rows"][(b, p)]
             status = "PASS"
-            if not shards_ok or r["missing"]:
+            if r["reported_shards"] < r["expected_shards"] or r["missing"]:
                 status = "FAIL (missing)"
             elif r["failed"]:
                 status = "FAIL"
-            if status != "PASS":
-                verdict_ok = False
-            w = (tm["last"] - tm["first"]) if tm and tm.get("first") and tm.get("last") else None
-            table.append(dict(brand=b, part=p, **{k: v for k, v in r.items() if k != "notes"}, notes=r["notes"], status=status,
-                              wall=w, busy=tm.get("busy", 0) if tm else 0, nodes=sorted(tm.get("nodes", [])) if tm else []))
-            out.append(f"| {b} | {p} | {r['passed']} | {r['failed']} | {r['known']} | {r['skipped']} | {r['ignored']} | {r['missing']} | "
-                       f"{r['reported_shards']}/{r['expected_shards']} | {status} | {fmt_secs(w) if w else '-'} | {fmt_secs(tm.get('busy', 0)) if tm else '-'} | {len(tm.get('nodes', [])) if tm else 0} |")
-    for b in c["brands"]:
-        tm = times.get((b, "build"))
-        if tm:
-            out.append(f"\nBuild {b}: {tm['jobs']} jobs, wall {fmt_secs((tm['last'] or 0) - (tm['first'] or 0)) if tm['last'] else '?'}, job time {fmt_secs(tm['busy'])}.")
-    left = c["leftout"] and len(c["leftout"]) or 0
-    left += len(meta.get("leftOut", []))
-    whole = "" if not left else f" — for the parts that ran only: {left} parts or suites were LEFT OUT (listed below), so this is not a complete final run"
-    out.append(f"\n**Verdict: {'GREEN (every shard counted, no new red)' if verdict_ok else 'NOT GREEN'}{whole}**\n")
-    out.append("## Wall clock per phase\n")
-    out.append("From the first job's submit to the last job's end, per kind of job; job time is the sum of the jobs' run time, queued the sum of their waits.\n")
-    out.append("| phase | jobs | first start after the run's start | ended after the run's start | wall | job time | queued | unfinished |\n|---|--:|--:|--:|--:|--:|--:|--:|")
+            ok = ok and status == "PASS"
+            tm = c["times"].get((b, p))
+            table.append(dict(brand=b, part=p, status=status, **r,
+                              wall=(tm["last"] - tm["first"]) if tm and tm["first"] and tm["last"] else None,
+                              busy=tm["busy"] if tm else 0, nodes=sorted(tm["nodes"]) if tm else []))
+    return ok and bool(table), table
+
+
+def report(run):
+    t0 = time.time()
+    c = collect(run)
+    meta = c["meta"]
+    green, table = verdict(c)
+    ends = [j["get"].get("endedAt") for j in c["jobs"] if j["get"].get("endedAt")]
+    start = meta.get("started")
+    wall = (max(ends) - start) if (ends and start) else None
+    left = len(c["leftout"]) + len(meta.get("leftOut", []))
+    out = [f"# Final run {meta.get('sha', '')[:10]} ({meta.get('version', '?')}, {meta.get('mode', 'full')})\n",
+           f"Started {meta.get('startedIso', '?')}; wall clock {fmt_secs(wall) if wall else '?'}; {len(c['jobs'])} jobs sent of {len(meta.get('planned', []))} planned.\n",
+           "Counts are read from JUnit, vitest JSON and tests/cli result rows, never from exit codes. `failed` = red and not on "
+           "known-reds.tsv (web: not red on the base run for the same first error line); `known` = on it.\n",
+           "| brand | part | passed | failed (new) | known | skipped | ignored | missing tests | shards | status | wall | job time | nodes |",
+           "|---|---|--:|--:|--:|--:|--:|--:|--:|---|--:|--:|--:|"]
+    for t in table:
+        out.append(f"| {t['brand']} | {t['part']} | {t['passed']} | {t['failed']} | {t['known']} | {t['skipped']} | {t['ignored']} | {t['missing']} | "
+                   f"{t['reported_shards']}/{t['expected_shards']} | {t['status']} | {fmt_secs(t['wall']) if t['wall'] else '-'} | {fmt_secs(t['busy'])} | {len(t['nodes'])} |")
+    whole = f" — and {left} parts or suites were LEFT OUT (listed below): not a complete final run" if left else ""
+    out.append(f"\n**Verdict: {'GREEN for what ran (every planned job counted, no new red)' if green else 'RED'}{whole}**\n")
+    if c["problems"]:
+        out.append("## Problems that make the run RED\n")
+        out += [f"- {p}" for p in c["problems"]]
+    if c["missing"]:
+        out.append("\n## Missing results (each one is RED)\n")
+        out += [f"- {m['brand']} {m['part']}: {m['job']}: {m['why']}" for m in c["missing"]]
     st = meta.get("started") or 0
+    out.append("\n## Wall clock per phase\n")
+    out.append("From the run's start; wall = first submit to last end of that kind of job; job time = the jobs' run time added up; queued = their waits added up.\n")
+    out.append("| phase | jobs | first start | last end | wall | job time | queued | unfinished |\n|---|--:|--:|--:|--:|--:|--:|--:|")
     for k, ph in c["phases"].items():
-        a = (ph["first_submit"] or 0)
-        out.append(f"| {k} | {ph['jobs']} | {fmt_secs((ph['first_start'] or st) - st)} | {fmt_secs((ph['last_end'] or st) - st) if ph['last_end'] else '-'} | "
+        a = ph["first_submit"] or 0
+        out.append(f"| {k} | {ph['jobs']} | {fmt_secs((ph['first_start'] or st) - st)} | {fmt_secs(ph['last_end'] - st) if ph['last_end'] else '-'} | "
                    f"{fmt_secs(ph['last_end'] - a) if ph['last_end'] and a else '-'} | {fmt_secs(ph['busy'])} | {fmt_secs(ph['queued'])} | {ph['unfinished']} |")
     out.append("| counting | - | - | - | COUNTING_SECS | - | - | - |")
-    if c["missing_shards"]:
-        out.append("## Missing shards (each one is a FAIL)\n")
-        for m in c["missing_shards"]:
-            out.append(f"- {m['brand']} {m['part']}: {m['job']}: {m['why']}")
     new = [r for r in c["reds"] if not r["known"]]
     out.append(f"\n## New reds ({len(new)})\n")
     for r in sorted(new, key=lambda r: (r["brand"], r["part"], r["name"])):
-        out.append(f"- {r['brand']} {r['part']}: `{r['name']}` {('— ' + r['retry']) if r['retry'] else ''} ({r['job']}) {r['msg'][:160]}")
+        bits = [x for x in (r["retry"], r["note"]) if x]
+        out.append(f"- {r['brand']} {r['part']}: `{r['name']}`{' — ' + '; '.join(bits) if bits else ''} ({r['job']}) {norm_msg(r['msg'])[:160]}")
     kn = [r for r in c["reds"] if r["known"]]
     out.append(f"\n## Known reds seen ({len(kn)})\n")
     agg = defaultdict(int)
@@ -463,66 +625,54 @@ def report(run):
         agg[(r["brand"], r["part"], r["reason"], r["fix"])] += 1
     for (b, p, why, fix), n in sorted(agg.items()):
         out.append(f"- {b} {p}: {n} × {why} (fix: {fix})")
-    if c["expired"]:
-        out.append(f"\n## Expired known-red rows ({len(c['expired'])}): their reds count as new\n")
-        for k in c["expired"]:
-            out.append(f"- {k['brand']} {k['part']}: `{k['name']}` was to be gone by {k['expiry']} ({k['fix']}); red this run: {k['seen']}")
     for b, base in c["web_base"].items():
         gone = c["base_gone"].get(b, [])
         out.append(f"\n## Web {b}: compared with the base {base}\n")
-        out.append(f"New = red now and not red on the base. Red on the base and not red now: {len(gone)} (fixed, renamed or gone)."
-                   + ("".join(f"\n- `{n[:200]}`" for n in gone[:30])) + (f"\n- … and {len(gone) - 30} more (report.json)" if len(gone) > 30 else ""))
+        out.append(f"New = red now and not red on the base (or red there for another reason). Red on the base, not red now: {len(gone)} (fixed, renamed, or not run)."
+                   + "".join(f"\n- `{n[:200]}`" for n in gone[:30]) + (f"\n- … and {len(gone) - 30} more (report.json)" if len(gone) > 30 else ""))
     for b in c["brands"]:
-        if (b, "web") in rows and b not in c["web_base"]:
-            out.append(f"\nWeb {b}: no base given (--web-base {b}=FILE), so every web red counts as new.")
-    unseen = [k for k in c["known"] if not k["seen"] and not k["rx"]]
+        if (b, "web") in c["rows"] and b not in c["web_base"]:
+            out.append(f"\nWeb {b}: no base given (--web-base {b}=FILE): every web red counts as new.")
+    unseen = [k for k in c["known"] if not k["seen"]]
     if unseen:
-        out.append(f"\n## Known reds not red this run ({len(unseen)}): fixed, or not run\n")
-        for k in unseen[:60]:
-            out.append(f"- {k['brand']} {k['part']}: `{k['name']}` ({k['fix']})")
-        if len(unseen) > 60:
-            out.append(f"- … and {len(unseen) - 60} more (report.json)")
-    out.append(f"\n## Red only when tests share one process ({len(c['oneproc_reds'])})\n")
-    out.append("Each test binary ran once with all its tests in one process (as cargo test runs it); each red one then ran alone twice.\n")
+        out.append(f"\n## Known-red rows not red this run ({len(unseen)}): fixed, or not run here\n")
+        out += [f"- row {k['row']} {k['brand']} {k['part']}: `{k['name']}` ({k['fix']}; gone by {k['expiry']})" for k in unseen]
+    out.append(f"\n## Reds of the one-process runs ({len(c['oneproc_reds'])})\n")
+    out.append("Each binary ran once with all its tests in one process (as cargo test runs it); each red test then ran alone twice.\n")
     for r in c["oneproc_reds"]:
-        lab = "red alone too (real)" if r["alone"] == "fail fail" else "green alone (interference)" if r["alone"] == "pass pass" else f"alone: {r['alone']}"
-        out.append(f"- {r['brand']} `{r['binary']}` `{r['test']}`: {lab}; in its shard: {'passed' if r['shard_passed'] else 'not passed'}{' (known: ' + r['reason'] + ')' if r['known'] else ''}")
+        out.append(f"- {r['brand']} `{r['binary']}` `{r['test']}`: {r['where']}; alone: {r['alone']}")
     out.append("\n## Left out\n")
-    for name, why in c["leftout"]:
-        out.append(f"- tests/cli/{name}: {why}")
-    for n in meta.get("leftOut", []):
-        out.append(f"- {n}")
-    out.append("\n## Slowest 20 tests\n")
-    out.append("| secs | brand | part | test |\n|--:|---|---|---|")
+    out += [f"- tests/cli/{n}: {w}" for n, w in c["leftout"]]
+    out += [f"- {n}" for n in meta.get("leftOut", [])]
+    out.append("\n## Slowest 20 tests\n\n| secs | brand | part | test |\n|--:|---|---|---|")
     for s, b, p, name in sorted(c["slow"], reverse=True)[:20]:
         out.append(f"| {s:.1f} | {b} | {p} | `{name[:150]}` |")
-    out.append("\n## Jobs\n")
-    out.append("| job | id | node | state | exit | queued | ran |\n|---|---|---|---|--:|--:|--:|")
+    out.append("\n## Jobs\n\n| job | id | node | state | exit | queued | ran |\n|---|---|---|---|--:|--:|--:|")
     for j in c["jobs"]:
         g = j["get"]
         out.append(f"| {j['name']} | {j['id']} | {g.get('node', '')} | {g.get('state', 'unfinished')} | {g.get('exit', '')} | {fmt_secs(g.get('queueSecs'))} | {fmt_secs(g.get('durationSecs'))} |")
-    counting = time.time() - t_count
+    counting = time.time() - t0
     out = [l.replace("COUNTING_SECS", f"{counting:.1f}s") for l in out]
     open(os.path.join(run, "report.md"), "w").write("\n".join(out) + "\n")
-    js = dict(sha=meta.get("sha"), version=meta.get("version"), wallSecs=wall, countingSecs=round(counting, 1),
-              phases={k: dict(v) for k, v in c["phases"].items()}, webBase=c["web_base"], webBaseNoLongerRed=c["base_gone"],
-              expiredKnownRows=[dict(part=k["part"], brand=k["brand"], name=k["name"], expiry=k["expiry"], seen=k["seen"]) for k in c["expired"]], verdict="green" if verdict_ok else "not green",
-              table=[dict(t, nodes=t["nodes"]) for t in table], missingShards=c["missing_shards"],
-              reds=c["reds"], oneProcessReds=c["oneproc_reds"], leftOut=[f"tests/cli/{n}: {w}" for n, w in c["leftout"]] + meta.get("leftOut", []),
+    js = dict(sha=meta.get("sha"), version=meta.get("version"), mode=meta.get("mode", "full"), verdict="green" if green else "red",
+              wallSecs=wall, countingSecs=round(counting, 1), phases=c["phases"], table=table, problems=c["problems"], missing=c["missing"],
+              reds=c["reds"], oneProcessReds=c["oneproc_reds"], webBase=c["web_base"], webBaseNoLongerRed=c["base_gone"],
+              knownNotSeen=[dict(row=k["row"], part=k["part"], brand=k["brand"], name=k["name"]) for k in unseen],
+              leftOut=[f"tests/cli/{n}: {w}" for n, w in c["leftout"]] + meta.get("leftOut", []),
               slowest=[dict(secs=s, brand=b, part=p, test=n) for s, b, p, n in sorted(c["slow"], reverse=True)[:20]],
-              knownNotSeen=[dict(part=k["part"], brand=k["brand"], name=k["name"]) for k in unseen],
               jobs=[dict(name=j["name"], id=j["id"], kind=j["kind"], brand=j["brand"], node=j["get"].get("node"), state=j["get"].get("state"),
                          exit=j["get"].get("exit"), queueSecs=j["get"].get("queueSecs"), durationSecs=j["get"].get("durationSecs")) for j in c["jobs"]])
     json.dump(js, open(os.path.join(run, "report.json"), "w"), indent=1, default=list)
-    print("\n".join(out[:4 + len(table) + 4]))
-    return 0 if verdict_ok else 1
+    print("\n".join(out[:6 + len(table) + 2]))
+    return 0 if green else 1
 
 
 def failed(run, brand):
+    """The brand's new (not known) red Rust tests, for the retry job."""
     c = collect(run)
     seen = set()
     for r in c["reds"]:
-        if r["brand"] != brand or r["part"] not in ("daemon-unit", "daemon-int", "core", "crates", "features"):
+        if r["brand"] != brand or r["part"] not in RUST_PARTS or r["known"]:
             continue
         bid, _, test = r["name"].partition(" ")
         a = "features" if r["part"] == "features" else "main"
@@ -531,11 +681,135 @@ def failed(run, brand):
             print(f"{a}\t{bid}\t{test}")
 
 
+# ---------------------------------------------------------------- self test
+def selftest():
+    """Builds small runs on disk, one per way a part can fail or go unrun, and checks each is RED;
+    and one healthy run that must be GREEN (so the reds aren't red for some other reason)."""
+    junit = lambda cases: ('<?xml version="1.0"?><testsuites>' + "".join(
+        f'<testsuite name="{b}"><testcase name="{t}" time="0.1">{'<failure message="boom"/>' if s == "fail" else ""}</testcase></testsuite>'
+        for b, t, s in cases) + "</testsuites>")
+    known_rows = ("daemon-unit\t*\tk2-daemon a::known\ta known red\titem 1\t0.47.9\n")
+
+    def mk(jobs, planned=None, version="0.47.8-rc.1", known=known_rows, base=None, mode="full"):
+        d = tempfile.mkdtemp(prefix="fr-selftest-")
+        if planned is None:
+            planned = [dict(name=n, kind=j["kind"], brand=j.get("brand", "k5"), part=j.get("part", "1/1")) for n, j in jobs.items()]
+        json.dump(dict(sha="0" * 40, started=1000, version=version, planned=planned, leftOut=[], mode=mode), open(os.path.join(d, "run.json"), "w"))
+        open(os.path.join(d, "known-reds.tsv"), "w").write(known)
+        if base:
+            json.dump(base, open(os.path.join(d, "web-base-k5.json"), "w"))
+        with open(os.path.join(d, "jobs.tsv"), "w") as f:
+            for n, j in jobs.items():
+                f.write(f"{n}\tid{n}\t{j['kind']}\t{j.get('brand', 'k5')}\t{j.get('part', '1/1')}\t1\t1000\n")
+                jd = os.path.join(d, "jobs", n, "files", "fr-out")
+                os.makedirs(jd)
+                json.dump(dict(node="node-a", state="done", exit=0, durationSecs=10, queueSecs=1, startedAt=1001, endedAt=1011),
+                          open(os.path.join(d, "jobs", n, "get.json"), "w"))
+                open(os.path.join(d, "jobs", n, "log.txt"), "w").write(j.get("log", "") + ("\nFR JOB DONE x after 1s\n" if j.get("done", True) else ""))
+                for fn, body in j.get("files", {}).items():
+                    open(os.path.join(jd, fn), "w").write(body)
+        return d
+
+    def shard(cases=(("k2-daemon", "a::ok", "pass"),), expected=None, **kw):
+        exp = expected if expected is not None else "".join(f"{b} {t}\n" for b, t, _ in cases)
+        return dict(kind="shard", files={"expected-main.txt": exp, "junit-main.xml": junit(cases),
+                                         "expected-features.txt": "", "ignored-main.txt": "", "ignored-features.txt": ""}, **kw)
+
+    def web(results, total=None, success=True, part="2/2", log="", **kw):
+        n = sum(len(r[1]) for r in results)
+        d = dict(numTotalTests=n if total is None else total, success=success,
+                 testResults=[dict(name="/work/src/" + f, status="failed" if any(s == "failed" for _, s, _ in a) else "passed",
+                                   assertionResults=[dict(fullName=t, status=s, failureMessages=[m] if m else []) for t, s, m in a]) for f, a in results])
+        return dict(kind="web", part=part, log=log, files={"vitest.json": json.dumps(d)}, **kw)
+
+    def oneproc(wants, results, tsv, **kw):
+        log = "".join(f"FR ONEPROC-WANT {b} | {n}\n" for b, n in wants.items()) + "".join(
+            f"FR ONEPROC {b} | rc={rc} secs=1 ran={ran} | {res}\n" for b, (rc, ran, res) in results.items())
+        return dict(kind="oneproc", log=log, files={f"oneproc-{re.sub(r'[^A-Za-z0-9_.-]', '_', b)}.tsv": body for b, body in tsv.items()}, **kw)
+
+    mac_log = "FR KEYCHAIN tests run: 20, failed: 0\nFR KEYCHAIN search list unchanged\nFR KEYCHAIN temporary ones left: 0\n"
+
+    def mac(log=mac_log, expected="k2-core a::ok\n", cases=(("k2-core", "a::ok", "pass"),), **kw):
+        return dict(kind="mac", log=log, files={"expected-mac.txt": expected, "junit-mac.xml": junit(cases), "ignored-mac.txt": ""}, **kw)
+
+    ok_web = web([("src/a.test.ts", [("t1", "passed", "")])])
+    cases = {
+        "healthy run (must be GREEN)": (dict(s1=shard(), w1=ok_web, m1=mac(),
+                                             o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (0, 1, "test result: ok. 1 passed")}, {"k2-daemon": "a::ok\tok\n"})), {}, True),
+        "one-process red, no shard ran": (dict(o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon": "a::x\tFAILED\n"})), {}, False),
+        "one-process red before its shard in jobs.tsv": (dict(o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon": "a::ok\tFAILED\n"}), s1=shard()), {}, False),
+        "one-process binary with no result line": (dict(s1=shard(), o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (124, 0, "no result line (killed at the limit, or crashed)")}, {"k2-daemon": ""})), {}, False),
+        "one-process binary missing": (dict(s1=shard(), o1=oneproc({"k2-daemon": 1, "k2-core": 5}, {"k2-daemon": (0, 1, "test result: ok. 1 passed")}, {"k2-daemon": "a::ok\tok\n"})), {}, False),
+        "one-process ran fewer than listed": (dict(s1=shard(), o1=oneproc({"k2-daemon": 3}, {"k2-daemon": (0, 1, "test result: ok. 1 passed")}, {"k2-daemon": "a::ok\tok\n"})), {}, False),
+        "one-process job not finished": (dict(s1=shard(), o1=oneproc({"k2-daemon": 1}, {}, {}, done=False)), {}, False),
+        "web job not finished": (dict(w1=web([("src/a.test.ts", [("t1", "passed", "")])], done=False)), {}, False),
+        "web JSON cut short": (dict(w1=dict(kind="web", part="2/2", files={"vitest.json": '{"numTotalTests": 3, "testRes'})), {}, False),
+        "web 0 tests": (dict(w1=web([], total=0)), {}, False),
+        "web failed with no failing test": (dict(w1=web([("src/a.test.ts", [("t1", "passed", "")])], success=False)), {}, False),
+        "web total above its file list": (dict(w1=web([("src/a.test.ts", [("t1", "passed", "")])], total=5)), {}, False),
+        "web shard 1 without typecheck": (dict(w1=web([("src/a.test.ts", [("t1", "passed", "")])], part="1/2")), {}, False),
+        "web red on the base for another reason": (dict(w1=web([("src/a.test.ts", [("t1", "failed", "Error: new reason")])], success=False)),
+                                                        dict(base=dict(commit="b" * 10, version="0.47.6", failed=[["src/a.test.ts", "t1", "Error: old reason"]])), False),
+        "mac not finished": (dict(m1=mac(done=False)), {}, False),
+        "mac fewer tests than listed": (dict(m1=mac(expected="k2-core a::ok\nk2-core a::two\n")), {}, False),
+        "mac keychain list changed": (dict(m1=mac(log=mac_log.replace("search list unchanged", "SEARCH LIST CHANGED"))), {}, False),
+        "mac keychain tests 0": (dict(m1=mac(log=mac_log.replace("run: 20", "run: 0"))), {}, False),
+        "mac keychain leftovers": (dict(m1=mac(log=mac_log.replace("left: 0", "left: 2"))), {}, False),
+        "nothing planned": (dict(), dict(planned=[]), False),
+        "planned job never sent": (dict(s1=shard()), dict(planned=[dict(name="s1", kind="shard", brand="k5", part="1/2"), dict(name="s2", kind="shard", brand="k5", part="2/2")]), False),
+        "shard listing 0 tests": (dict(s1=shard(cases=(), expected="")), {}, False),
+        "shard junit short of its list": (dict(s1=shard(expected="k2-daemon a::ok\nk2-daemon a::gone\n")), {}, False),
+        "shard not finished": (dict(s1=shard(done=False)), {}, False),
+        "cli job not finished its list": (dict(c1=dict(kind="cli", log="FR CLI k5 part 1/1: 2 of 2 scripts\n", files={"cli.tsv": "a.sh\tbinary\tpass\t1\t0\n"})), {}, False),
+        "rc version expires an X.Y.Z row": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),))), dict(version="0.47.9-rc.1"), False),
+        "an expired row fails even when not red": (dict(s1=shard()), dict(version="0.47.9"), False),
+        "unanchored re: row refused": (dict(s1=shard()), dict(known=known_rows + "cli\t*\tre:.*\tx\ty\t0.48.0\n"), False),
+        "re: row on a Rust part refused": (dict(s1=shard()), dict(known=known_rows + "core\tk5\tre:^a[.]sh x\tx\ty\t0.48.0\n"), False),
+        "row with no expiry refused": (dict(s1=shard()), dict(known=known_rows + "core\tk5\tk2-core a::b\tx\ty\n"), False),
+        "why: column must match the failure": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),))),
+                                                    dict(known="daemon-unit\t*\tk2-daemon a::known\tr\tf\t0.47.9\twhy:^something else\n"), False),
+        "no version": (dict(s1=shard()), dict(version=""), False),
+        "a new red": (dict(s1=shard(cases=(("k2-daemon", "a::new", "fail"),))), {}, False),
+        "a known red, row live (must be GREEN)": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),))), {}, True),
+        "web red on the base, same reason (must be GREEN)": (dict(w1=web([("src/a.test.ts", [("t1", "failed", "Error: old reason at /work/src/x.ts:3:4")])], success=False)),
+                                                             dict(base=dict(commit="b" * 10, version="0.47.6", failed=[["src/a.test.ts", "t1", "Error: old reason at /Users/x/y.ts:9:9"]])), True),
+        "one-process red also red in its shard (counted once)": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),)),
+                                                                     o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon": "a::known\tFAILED\n"})), {}, True),
+    }
+    bad = 0
+    for title, (jobs, opts, want_green) in cases.items():
+        d = mk(jobs, **opts)
+        c = None
+        try:
+            c = collect(d)
+            green, _ = verdict(c)
+        except Exception as e:  # a crash on bad input must not read as green either
+            green = False
+            print(f"  (crashed on {title}: {e!r})")
+        shutil.rmtree(d)
+        mark = "ok  " if green == want_green else "FAIL"
+        bad += green != want_green
+        why = ""
+        if not green and c:
+            first = (c["problems"] or [m["why"] for m in c["missing"]] or [r["name"] for r in c["reds"] if not r["known"]] or ["a part failed"])[0]
+            why = f" — {first[:110]}"
+        print(f"{mark} {title}: {'GREEN' if green else 'RED'} (want {'GREEN' if want_green else 'RED'}){why}")
+    print(f"selftest: {len(cases) - bad} of {len(cases)} as expected")
+    return 1 if bad else 0
+
+
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "report":
-        sys.exit(report(sys.argv[2]))
-    if len(sys.argv) >= 4 and sys.argv[1] == "failed":
-        failed(sys.argv[2], sys.argv[3])
+    a = sys.argv[1:]
+    if len(a) >= 2 and a[0] == "report":
+        sys.exit(report(a[1]))
+    if len(a) >= 3 and a[0] == "failed":
+        failed(a[1], a[2])
         sys.exit(0)
+    if a and a[0] == "selftest":
+        sys.exit(selftest())
+    if a and a[0] == "check-known":
+        _, _, errs = load_known(a[1] if len(a) > 1 else os.path.join(HERE, "known-reds.tsv"), "0.0.0")
+        print("\n".join(errs) or "known-reds.tsv: ok")
+        sys.exit(1 if errs else 0)
     print(__doc__)
     sys.exit(2)

@@ -12,7 +12,7 @@
 # script that rebuilds the server (in whatever brand) changes only its own
 # copy, never what the next script runs.
 #
-# Modes, as scripts/cli-parity.sh runs them:
+# Modes, as scripts/cli-parity.sh runs them (K2_BRAND_DIR = the lane's brand):
 #   k2: "bash" (the shell CLI, cli/k2) for every script, and "binary"
 #       (K5_CLI_UNDER_TEST = a link named k2 to k5-cli) for every script not
 #       marked "# bash-only".
@@ -23,6 +23,10 @@
 CACHE="${K2_JOB_CACHE:-}"
 [ -n "$CACHE" ] && [ -f "$CACHE/DONE" ] || fr_die "no finished build in this node's cache"
 BR="${FR_BRAND:?}"; LIMIT="${FR_TIMEOUT:-900}"
+# The brand stays set while the scripts run: one that builds the daemon or the
+# CLI itself (cargo build -p k2-daemon) builds this lane's brand, never K2's in
+# the K5 lane. Nothing reads K2_BRAND_DIR at run time; build.rs reads it.
+fr_brand "$BR"
 FR_PART="${FR_PART:-1/1}"; I="${FR_PART%%/*}"; N="${FR_PART##*/}"
 command -v timeout >/dev/null || fr_die "no timeout(1) here"
 bun install --frozen-lockfile > "$HOME/i.log" 2>&1 || { tail -5 "$HOME/i.log"; fr_die "bun install failed"; }

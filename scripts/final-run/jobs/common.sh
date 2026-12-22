@@ -28,9 +28,17 @@ fr_brand() {
         *) fr_die "unknown brand '$1'" ;;
     esac
 }
-# A line every 5 minutes: long quiet steps (a cold archive build, a suite in
-# one process) are not a stalled job. Our own child, ended on the way out.
-( n=0; while sleep 5; do n=$((n + 1)); [ $((n % 60)) = 0 ] && echo "FR TICK"; done ) &
+# Long steps write to files, not to the job's output (a cold archive build, a
+# suite in one process). Every 5 minutes, a line only if those files grew since
+# the last one: a working job never looks stalled, and a hung one still goes
+# quiet and meets its --stall-timeout. Our own child, ended on the way out.
+( n=0; last=-1
+  while sleep 5; do
+      n=$((n + 1)); [ $((n % 60)) = 0 ] || continue
+      now=$(cat "$HOME"/*.log "$FR_OUT"/* 2>/dev/null | wc -c)
+      [ "$now" != "$last" ] && echo "FR TICK (working: its logs grew)"
+      last=$now
+  done ) &
 FR_TICKER=$!
 trap 'kill "$FR_TICKER" 2>/dev/null' EXIT
 fr_say "commit $(git rev-parse HEAD) node-os ${K2_NODE_OS:-?} cpus $FR_CPUS"
