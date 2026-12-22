@@ -1917,60 +1917,19 @@ impl DaemonPtySession {
     ) -> Result<Arc<Self>, io::Error> {
         use crate::terminal::ptyd::{client, env as penv};
         use k2_ptyd::proto::{Reply, Request};
-
         let owner = client::global().owner().map_err(io::Error::other)?;
         let user = penv::ShellUser::from_env()?;
-        let argv = match &req.shell {
-            Some(s) => std::iter::once(s.program.clone()).chain(s.args.iter().cloned()).collect(),
-            None => penv::default_shell_argv(&user),
-        };
-        // P15: the same env set alacritty's Command would give the child.
-        // An isolated start's helper gets exactly its own environment.
-        let child_env = penv::start_env(std::env::vars_os(), &user, &req.env, req.env_is_whole);
-        // alacritty ignores an invalid working directory; so do we.
-        let cwd = req.cwd.as_ref().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned());
+        let argv: Vec<String> = req.shell.as_ref().map(|s| std::iter::once(s.program.clone()).chain(s.args.iter().cloned()).collect()).unwrap_or_default();
+        // P15: the env alacritty's Command would give the child (an isolated
+        // start's helper gets exactly its own), no program the login shell, a
+        // folder that isn't one ignored. kessel-term on the host starts the same.
+        let child = crate::terminal::ptyd::kessel_host::host_child(&user, argv, &req.env, req.env_is_whole, req.cwd.as_deref());
         let sid = cfg.session_id.to_string();
-        // P28/P72: identity only — never env values, tokens or keys.
-        let mut meta = serde_json::json!({
-            "session_id": sid,
-            "cwd": cfg.cwd.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            "program": cfg.program,
-            "durable_args": store_args,
-            "label": cfg.label,
-            "label_source": format!("{:?}", cfg.label_source),
-            "sandbox": "passthrough",
-            "spawned_at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        });
-        // S3: the daemon's identity fields (key, workspace, conversation…)
-        // so a restarted daemon can adopt the session. The fields above win.
-        if let (Some(extra), Some(obj)) = (cfg.ptyd_meta.as_ref(), meta.as_object_mut()) {
-            for (k, v) in extra {
-                obj.entry(k.clone()).or_insert_with(|| v.clone());
-            }
-        }
-        // A held terminal: its scope in the meta, so a restarted daemon
-        // still frees it only once that scope is empty.
-        if let (Some(k), Some(obj)) = (pty_hold.as_ref(), meta.as_object_mut()) {
-            obj.insert(crate::agent_pty_hold::META_KEY.into(), crate::agent_pty_hold::to_meta(k));
-        }
+        let meta = Self::ptyd_spawn_meta(&cfg, &store_args, pty_hold.as_ref());
         let events = owner.watch(&sid);
         // With the child's start time as ptyd (its parent) read it (review B5).
-        let (pid, ptyd_start) = match owner.request(Request::Spawn {
-            sid: sid.clone(),
-            argv,
-            env: child_env,
-            cwd,
-            cols: req.window_size.num_cols,
-            rows: req.window_size.num_lines,
-            // Debug builds only (tests): a small ring makes overruns certain.
-            ring_bytes: if cfg!(debug_assertions) {
-                std::env::var("K2_PTYD_TEST_RING_BYTES").ok().and_then(|v| v.parse().ok())
-            } else {
-                None
-            },
-            meta: meta.clone(),
-            hold_pty: pty_hold.is_some(),
-        }) {
+        let (cols, rows) = (req.window_size.num_cols, req.window_size.num_lines);
+        let (pid, ptyd_start) = match owner.request(crate::terminal::ptyd::kessel_host::spawn_request(&sid, child, cols, rows, meta.clone(), pty_hold.is_some())) {
             Ok(Reply::Spawned { pid, start, .. }) => {
                 if let Some(k) = pty_hold.clone() {
                     crate::agent_pty_hold::ptyd_spawned(&sid, k);
@@ -2404,7 +2363,7 @@ impl DaemonPtySession {
             }
             return true;
         }
-        false
+        self.detach_hosted_kessel()
     }
 
     /// S3: whether [`Self::detach`] ran.
@@ -2413,7 +2372,7 @@ impl DaemonPtySession {
         if let PtyIo::Ptyd(p) = &self.pty_io {
             return p.detached.load(std::sync::atomic::Ordering::Acquire);
         }
-        false
+        self.hosted_kessel().is_some_and(kessel_term::Session::is_detached)
     }
 
     /// True when this daemon adopted the session from k2-ptyd after a
@@ -2424,7 +2383,7 @@ impl DaemonPtySession {
         if let PtyIo::Ptyd(p) = &self.pty_io {
             return p.adopted;
         }
-        false
+        self.hosted_kessel().is_some_and(kessel_term::Session::is_adopted)
     }
 
     /// The meta this session last sent to ptyd (`None` in-process).
@@ -2433,7 +2392,7 @@ impl DaemonPtySession {
         if let PtyIo::Ptyd(p) = &self.pty_io {
             return Some(p.meta.lock().clone());
         }
-        None
+        self.hosted_kessel_meta()
     }
 
     /// Subscribe to out-of-band label change events. Receivers see
@@ -3541,8 +3500,11 @@ impl DaemonPtySession {
             return;
         }
 
-        // OSC 7501: an ended in-process session takes no more reports (the
-        // ptyd path closes in its IO loop's stop, above).
+        // A detached kessel-term session is the next daemon's: left alone.
+        if self.kessel_session().is_some_and(kessel_term::Session::is_detached) {
+            return;
+        }
+        // OSC 7501: an ended in-process session takes no more reports.
         self.osc.close();
 
         // kessel-term: its own hangup, kill and reap (`kill_kessel`).
@@ -3991,5 +3953,7 @@ mod kessel_tests;
 /// start, the events bridge and the OSC 7501 tap.
 #[path = "daemon_pty_kessel.rs"]
 mod kessel;
+#[path = "daemon_pty_hosted.rs"]
+mod hosted;
 #[cfg(test)]
 use kessel::exit_status_of;

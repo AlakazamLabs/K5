@@ -571,10 +571,21 @@ impl Snapshot {
     }
 }
 
-/// The session ended: its screen contents go (S-5).
+/// The session ended: its screen contents go (S-5), in both formats: this
+/// path's `<sid>.snap` and kessel-term's `<sid>.ktsnap` beside it (a session
+/// on kessel-term on the host; [`sweep`] takes both by their sid too).
 pub fn remove(sid: &str) {
     if let Some(p) = path_for(sid) {
         let _ = std::fs::remove_file(p);
+    }
+    remove_kessel(sid);
+}
+
+/// Only kessel-term's saved screen of `sid` goes (`<sid>.ktsnap`): the
+/// session is taken back on this path, which saves its own.
+pub fn remove_kessel(sid: &str) {
+    if let Some(p) = path_for(sid) {
+        let _ = std::fs::remove_file(p.with_extension("ktsnap"));
     }
 }
 
@@ -1169,6 +1180,36 @@ mod tests {
         let mut r = term(s.cols, s.rows);
         s.restore_into(&mut r, 80, 24);
         assert_eq!(screen(&r), screen(&t));
+    }
+
+    /// An ended session's saved screens go in both formats, and the boot
+    /// sweep takes both for a session that isn't running: nothing of its
+    /// screen outlives it, whichever engine saved it.
+    #[test]
+    fn an_ended_sessions_screens_go_in_both_formats() {
+        let _home = crate::test_env::StubHome::new("snap-both");
+        let (ended, swept, kept) = ("1ade4322-dfe4-47d9-af31-de9b03a6baf7", "2bde4322-dfe4-47d9-af31-de9b03a6baf7", "3cde4322-dfe4-47d9-af31-de9b03a6baf7");
+        std::fs::create_dir_all(dir()).unwrap();
+        for sid in [ended, swept, kept] {
+            for ext in ["snap", "ktsnap"] {
+                std::fs::write(dir().join(format!("{sid}.{ext}")), b"screen").unwrap();
+            }
+        }
+        remove(ended);
+        for ext in ["snap", "ktsnap"] {
+            assert!(!dir().join(format!("{ended}.{ext}")).exists(), "{ended}.{ext} outlived its session");
+        }
+        // Taken back on this path: only kessel-term's file goes.
+        remove_kessel(kept);
+        assert!(!dir().join(format!("{kept}.ktsnap")).exists(), "kessel-term's screen of a session this path took back");
+        assert!(dir().join(format!("{kept}.snap")).exists(), "this path's own screen stays");
+        std::fs::write(dir().join(format!("{kept}.ktsnap")), b"screen").unwrap();
+        let keep: std::collections::HashSet<String> = [kept.to_string()].into();
+        assert_eq!(sweep(&keep), 2, "the swept session's two files");
+        for ext in ["snap", "ktsnap"] {
+            assert!(!dir().join(format!("{swept}.{ext}")).exists(), "{swept}.{ext} outlived its session");
+            assert!(dir().join(format!("{kept}.{ext}")).exists(), "a running session keeps its {ext}");
+        }
     }
 
     #[test]

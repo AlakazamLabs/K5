@@ -28,6 +28,8 @@ pub mod host_origin;
 #[cfg(unix)]
 pub mod io;
 #[cfg(unix)]
+pub mod kessel_host;
+#[cfg(unix)]
 pub mod legacy_snapshot;
 #[cfg(unix)]
 pub mod snapshot;

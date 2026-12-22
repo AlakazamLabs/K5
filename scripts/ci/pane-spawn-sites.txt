@@ -13,7 +13,7 @@
 # A new site fails the check until it is classified here.
 
 # ── the choke point, the doors and the layer below ──
-rewrite crates/k2-core/src/terminal/daemon_pty.rs spawn_ptyd Request::Spawn  # below the choke point: k2-ptyd runs the line DaemonPtySession::spawn decided
+rewrite crates/k2-core/src/terminal/ptyd/kessel_host.rs spawn_request Request::Spawn  # below the choke point: the one k2-ptyd spawn request, built for spawn_ptyd (the line DaemonPtySession::spawn decided) and for K5HostBackend::spawn (below spawn_kessel_on, a plain session only)
 rewrite crates/k2-core/src/terminal/sandbox.rs spawn tty::new  # below the choke point: the passthrough backend runs the decided line
 rewrite crates/k2-core/src/terminal/sandbox.rs spawn_microvm tty::new  # below the choke point: the microVM backend (its sessions are never marked, door B)
 rewrite crates/k2-daemon/src/agents_routes.rs handle_agents_delegate spawn_agent_session_v2_*  # door A: k2 agents delegate
@@ -80,6 +80,7 @@ test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_takeover_whose_spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs with_no_grok_shim_it_is_no_vendor_cli_and_nothing_is_minted DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs with_the_gate_closed_the_launch_is_typed_keys_and_nothing_is_minted DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_kessel_tests.rs only_plain_sessions_take_kessel_term DaemonPtySession::spawn_kessel  # it refuses an isolated session
+test crates/k2-core/src/terminal/ptyd/kessel_host_tests.rs the_spawn_request_carries_the_child_size_meta_and_hold Request::Spawn
 test crates/k2-core/src/terminal/daemon_pty_tests.rs spawn_with_an_overlong_multiline_path_entry_returns DaemonPtySession::spawn
 test crates/k2-daemon/src/codex_conversation_bind_tests.rs spawn_tab handle_v2_spawn*
 test crates/k2-daemon/src/codex_no_daemon_tests.rs extra_tab_fresh_codex_execs_with_no_daemon handle_v2_spawn*

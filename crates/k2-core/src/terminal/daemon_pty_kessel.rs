@@ -12,7 +12,7 @@ use super::*;
 /// [`crate::terminal::osc_status::OscTap`] reads it as the classic path's
 /// interceptor does. Unix only, as that interceptor.
 #[cfg(unix)]
-struct OscByteTap(Mutex<crate::terminal::osc_status::OscTap>);
+pub(super) struct OscByteTap(pub(super) Mutex<crate::terminal::osc_status::OscTap>);
 
 #[cfg(unix)]
 impl kessel_term::ByteTap for OscByteTap {
@@ -45,9 +45,6 @@ impl DaemonPtySession {
         if cfg.pane.is_some() {
             return Some("pane");
         }
-        if cfg.survive && Self::survive_switch_on() {
-            return Some("survive");
-        }
         if cfg.overlay.is_some() {
             return Some("overlay");
         }
@@ -60,26 +57,23 @@ impl DaemonPtySession {
         None
     }
 
-    /// A `survive` session goes to k2-ptyd while its switch is on, so it
-    /// outlives a daemon restart: kessel-term's in-process PTY would not.
-    fn survive_switch_on() -> bool {
-        #[cfg(unix)]
-        {
-            crate::terminal::ptyd::Switch::resolve() == crate::terminal::ptyd::Switch::On
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
-    }
-
     /// Start the session `cfg` describes on kessel-term (the
     /// `terminal_engine` switch's new engine): the child's environment and
     /// program exactly as [`Self::spawn`] builds them
     /// ([`Self::prepare_child`]), on kessel-term's in-process PTY. Refused
     /// for a session [`Self::kessel_fallback_reason`] names: the caller
     /// starts that one with [`Self::spawn`].
+    /// A `survive` session the classic path would give to k2-ptyd runs on
+    /// kessel-term on that host ([`crate::terminal::ptyd::kessel_host`]), so
+    /// it outlives a daemon restart; any other on the in-process PTY.
     pub fn spawn_kessel(cfg: DaemonPtyConfig) -> Result<Arc<Self>, io::Error> {
+        #[cfg(unix)]
+        // A session kessel-term refuses never reaches the host (nothing is
+        // started or connected for it): spawn_kessel_on says why.
+        if cfg.survive && Self::kessel_fallback_reason(&cfg).is_none() && Self::choose_backend(&cfg).0 == crate::terminal::ptyd::Backend::Ptyd {
+            let host = crate::terminal::ptyd::kessel_host::K5HostBackend::global().map_err(io::Error::other)?;
+            return Self::spawn_kessel_on(cfg, Arc::new(host));
+        }
         Self::spawn_kessel_on(cfg, Arc::new(kessel_term::backend::local::LocalPtyBackend::new()))
     }
 
@@ -109,13 +103,20 @@ impl DaemonPtySession {
         let cwd = cfg.cwd.clone().filter(|p| p.is_dir());
         #[cfg(not(windows))]
         let cwd = cfg.cwd.clone();
+        // On K5's terminal host: the identity a restarted daemon adopts it
+        // by (the classic spawn's), and its screen saved for that daemon.
+        let hosted = super::hosted::is_host_backend(backend.name());
+        #[cfg(unix)]
+        let meta = if hosted { Self::ptyd_spawn_meta(&cfg, &store_args, None) } else { serde_json::Value::Null };
+        #[cfg(not(unix))]
+        let meta = serde_json::Value::Null;
         let spec = kessel_term::SpawnSpec {
             argv,
             env: child_env.into_iter().collect(),
             cwd,
             cols: cfg.cols.max(1),
             rows: cfg.rows.max(1),
-            meta: serde_json::Value::Null,
+            meta,
         };
         // OSC 7501: live from the first byte, as the classic in-process path,
         // and like it on Unix only (ConPTY's passthrough and exit order are
@@ -138,6 +139,7 @@ impl DaemonPtySession {
             // The pane id the grid socket stamps on its snapshots.
             pane_id: Some(format!("kessel-{}", cfg.session_id)),
             taps,
+            snapshots: super::hosted::kessel_screen_store(hosted),
             ..kessel_term::SessionOptions::default()
         };
         let kessel = match kessel_term::Session::spawn(id, spec, backend, opts) {
@@ -166,6 +168,21 @@ impl DaemonPtySession {
             crate::agents_leaf::join(pid);
         }
 
+        let parts = super::hosted::KesselParts { session_id: cfg.session_id, cwd: cfg.cwd, program: cfg.program, sandbox: cfg.sandbox, args: store_args, label: cfg.label, label_source: cfg.label_source };
+        let session = Self::from_kessel(kessel, parts, osc);
+        #[cfg(test)]
+        let events = match tests_seam::defer_bridge(events) {
+            Some(events) => events,
+            None => return Ok(session),
+        };
+        Self::bridge_kessel_events(&session, events)?;
+        log_debug!("[terminal-engine] session={} started on kessel-term pid={:?}", session.session_id, session.pid);
+        Ok(session)
+    }
+
+    /// The facade over a kessel-term session (started, or adopted from
+    /// K5's terminal host).
+    pub(super) fn from_kessel(kessel: kessel_term::Session, parts: super::hosted::KesselParts, osc: Arc<OscStatus>) -> Arc<Self> {
         let (events_tx, initial_rx) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         drop(initial_rx);
         let listener = DaemonEventListener::new(events_tx.clone(), Arc::new(std::sync::OnceLock::new()));
@@ -179,15 +196,15 @@ impl DaemonPtySession {
         drop(label_rx);
         let (pin_tx, pin_rx) = broadcast::channel::<Option<(u16, u16)>>(16);
         drop(pin_rx);
-        let session = Arc::new(Self {
+        Arc::new(Self {
             started: Instant::now(),
-            session_id: cfg.session_id,
-            cwd: cfg.cwd,
-            program: cfg.program,
-            sandbox: cfg.sandbox,
-            pid: child_pid,
+            session_id: parts.session_id,
+            cwd: parts.cwd,
+            program: parts.program,
+            sandbox: parts.sandbox,
+            pid: kessel.child_pid(),
             killed: std::sync::atomic::AtomicBool::new(false),
-            args: store_args,
+            args: parts.args,
             term,
             pty_io: PtyIo::Kessel(kessel),
             events_tx,
@@ -210,19 +227,11 @@ impl DaemonPtySession {
             resize_generation: std::sync::atomic::AtomicU64::new(0),
             before_resize: Mutex::new(None),
             keep_screen_on_resize: std::sync::atomic::AtomicBool::new(false),
-            label: std::sync::RwLock::new(cfg.label),
-            label_source: std::sync::RwLock::new(cfg.label_source),
+            label: std::sync::RwLock::new(parts.label),
+            label_source: std::sync::RwLock::new(parts.label_source),
             label_tx,
             osc,
-        });
-        #[cfg(test)]
-        let events = match tests_seam::defer_bridge(events) {
-            Some(events) => events,
-            None => return Ok(session),
-        };
-        Self::bridge_kessel_events(&session, events)?;
-        log_debug!("[terminal-engine] session={} started on kessel-term pid={:?}", session.session_id, session.pid);
-        Ok(session)
+        })
     }
 
     /// The events bridge of a kessel-term session: one thread hands
@@ -233,7 +242,7 @@ impl DaemonPtySession {
     /// Neither side counts it as a viewer (GH#22). It holds the session
     /// weakly and ends with the program's exit, or once the session is
     /// gone.
-    fn bridge_kessel_events(session: &Arc<Self>, events: kessel_term::EventSubscription) -> Result<(), io::Error> {
+    pub(super) fn bridge_kessel_events(session: &Arc<Self>, events: kessel_term::EventSubscription) -> Result<(), io::Error> {
         let weak = Arc::downgrade(session);
         std::thread::Builder::new()
             .name(format!("k5-kt-events {}", session.session_id))
@@ -397,7 +406,8 @@ impl DaemonPtySession {
         if !k.is_child_alive() {
             return Some(false);
         }
-        (k.backend_name() != "local").then_some(true)
+        // K5's terminal host runs it here: probed as a classic session.
+        (k.backend_name() != "local" && !super::hosted::is_host_backend(k.backend_name())).then_some(true)
     }
 
     /// [`Self::kill`] of a kessel-term session (true: it was one): the same

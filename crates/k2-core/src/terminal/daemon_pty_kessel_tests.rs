@@ -333,16 +333,16 @@ fn only_plain_sessions_take_kessel_term() {
     assert!(err.to_string().contains("isolation"), "{err}");
 }
 
-/// A `survive` session keeps the classic path while k2-ptyd's switch is on
-/// (there it outlives a daemon restart; kessel-term's in-process PTY
-/// wouldn't); with the switch off it is plain. Bite: ignore `survive`.
+/// A `survive` session runs on kessel-term whether or not k2-ptyd hosts
+/// it: on the host (k2-ptyd's switch on) it outlives a daemon restart
+/// there, as a classic one does. Bite: put `survive` back on the list.
 #[cfg(unix)]
 #[test]
-fn a_survivor_keeps_the_classic_path_while_ptyd_hosts_it() {
+fn a_survivor_runs_on_kessel_term_with_k2_ptyd_on_or_off() {
     let survive = DaemonPtyConfig { survive: true, ..plain() };
     {
         let _on = crate::test_env::EnvVar::set("K2_PTYD", "on");
-        assert_eq!(DaemonPtySession::kessel_fallback_reason(&survive), Some("survive"));
+        assert_eq!(DaemonPtySession::kessel_fallback_reason(&survive), None);
     }
     let _off = crate::test_env::EnvVar::set("K2_PTYD", "off");
     assert_eq!(DaemonPtySession::kessel_fallback_reason(&survive), None);

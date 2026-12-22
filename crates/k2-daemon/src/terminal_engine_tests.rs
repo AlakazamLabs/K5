@@ -226,9 +226,9 @@ fn cat_cfg() -> k2_core::terminal::DaemonPtyConfig {
     }
 }
 
-/// The kessel-term path starts a plain session on kessel-term, and every
-/// session it doesn't take on the classic path: a pane field, a ptyd-hosted
-/// survivor (its switch on). Bite: `spawn_on_kessel_term` starts every
+/// The kessel-term path starts a plain session on kessel-term (a survivor
+/// too, with k2-ptyd on or off), and every session it doesn't take on the
+/// classic path: a pane field. Bite: `spawn_on_kessel_term` starts every
 /// session on kessel-term.
 #[cfg(unix)]
 #[test]
@@ -247,8 +247,8 @@ fn the_kessel_path_takes_plain_sessions_and_hands_the_rest_to_the_classic_one() 
         assert_eq!(s.backend_name(), "in-process", "a pane field: classic");
         s.kill();
         let _ptyd = k2_core::test_env::EnvVar::set("K2_PTYD", "on");
-        let s = spawn_on_kessel_term(k2_core::terminal::DaemonPtyConfig { survive: true, ..cat_cfg() }).expect("the classic start");
-        assert_ne!(s.backend_name(), "kessel-term", "a survivor ptyd may host: classic");
+        let s = spawn_on_kessel_term(k2_core::terminal::DaemonPtyConfig { survive: true, ..cat_cfg() }).expect("a survivor");
+        assert_eq!(s.backend_name(), "kessel-term", "a survivor ptyd may host: kessel-term (on the host where it is up)");
         s.kill();
     });
 }
