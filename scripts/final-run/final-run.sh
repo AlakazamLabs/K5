@@ -18,7 +18,9 @@
 #                            OR'ed: to narrow, use --group), on the build
 #                            this commit already has (a kept slot-1 cache), else
 #                            one build first: on the node of --warm-from's build,
-#                            in its warm target folder (incremental), when given
+#                            in its warm target folder (incremental, FR_WARM=1:
+#                            jobs/build.sh says what decides "unchanged"), when
+#                            given. A full run always builds cold.
 #   scripts/final-run/final-run.sh --report DIR     count an earlier run again
 #
 # Nothing runs on this machine but `k5 compute` calls and the counter: every
@@ -435,7 +437,7 @@ only_brand() {
                 if [ -n "$found" ]; then where=("${found%% *}"); log "$b $g: building on ${found%% *}, where ${w:0:10} was built (its warm target folder)"
                 else log "$b $g: no node holds a build of ${w:0:10}: building where K5 places it"; fi
             fi
-            r=$(submit "build-$b-${g}1" build "$b" build "$g" 30m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g")" -- \
+            r=$(submit "build-$b-${g}1" build "$b" build "$g" 30m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g")${WARM_FROM:+,FR_WARM=1}" -- \
                 "${where[@]}" --cache "$cache" --needs cmake@3,cargo-nextest $(build_size "$g") --timeout 2h) || return 1
             echo "$cache" >> "$OUT/caches.txt"
             ( collect "build-$b-${g}1" "${r%% *}" 200 ) || true
