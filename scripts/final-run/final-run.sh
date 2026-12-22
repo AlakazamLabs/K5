@@ -156,6 +156,7 @@ mkdir -p "$OUT/jobs"
 printf '# name\tid\tkind\tbrand\tpart\tslot\tsubmitted\n' > "$OUT/jobs.tsv"
 : > "$OUT/caches.txt"
 log() { echo "[final-run $(date -u +%H:%M:%S)] $*" | tee -a "$OUT/final-run.log" >&2; }
+echo $$ > "$OUT/final-run.pid"   # to stop the run: kill -TERM "$(cat <out>/final-run.pid)" (its trap cancels and clears)
 
 # The counter proves itself first, and the known-red list must be valid.
 python3 "$HERE/count.py" selftest > "$OUT/selftest.txt" 2>&1 || { cat "$OUT/selftest.txt" >&2; die "count.py selftest failed: the counter can't be trusted"; }
