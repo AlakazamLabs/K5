@@ -246,6 +246,7 @@ fn a_dead_shipped_goose_tab_is_refreshed_with_its_own_environment() {
     let env = r.env.as_ref().expect("env");
     assert_eq!(env.get("GOOSE_MODE").map(String::as_str), Some("approve"), "{env:?}");
     assert!(!env.contains_key("goose_mode"), "no other spelling beside it: {env:?}");
+}
 
 /// A brief that came off a cmd.exe line and a wake into the same new
 /// model never hold each other up. The wake waits for the brief before it
@@ -283,6 +284,7 @@ fn a_wake_waits_for_the_brief_before_it_takes_the_prompt_wait() {
     let wake_waited = wake.join().expect("the wake thread");
     assert!(!wake_waited, "the wait was the brief's");
     assert_eq!(*order.lock().expect("order"), ["brief", "wake"]);
+}
 
 /// A model reading `folder`, run by `/usr/bin/true` (an installed program),
 /// approved by `by`.
