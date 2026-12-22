@@ -287,7 +287,7 @@ fn an_agent_never_shares_its_setup_writable_or_secrets_at_all() {
         "{v}"
     );
     // The folder itself, the whole .k2/, and the whole workspace (it holds .k2/).
-    for path in [".k2/agent", ".k2", "", "."] {
+    for path in [".k2/agent", ".k2", "."] {
         let (st, v) = fx.call(SHARE, &me, &[], json!({ "path": path, "with": with, "write": true }));
         refused(&st, &v, PROTECTED_PATH);
     }
@@ -310,7 +310,7 @@ fn an_agent_never_shares_its_setup_writable_or_secrets_at_all() {
     let owner = caller::owner();
     for body in [
         json!({ "workspace": fx.a.id, "path": ".k2/agent/ROLE.md", "with": fx.c.id, "write": true }),
-        json!({ "workspace": fx.a.id, "path": "", "with": fx.c.id, "write": true }),
+        json!({ "workspace": fx.a.id, "path": ".", "with": fx.c.id, "write": true }),
         json!({ "workspace": fx.a.id, "path": ".k2/secrets", "with": fx.c.id }),
     ] {
         let (st, v) = fx.call(SHARE, &owner, &[], body.clone());
@@ -341,7 +341,7 @@ fn a_share_never_reaches_secrets_but_the_rest_reads() {
         }
     }
     let owner = caller::owner();
-    let (st, v) = fx.call(SHARE, &owner, &[], json!({ "workspace": fx.a.id, "path": "", "with": fx.b.id }));
+    let (st, v) = fx.call(SHARE, &owner, &[], json!({ "workspace": fx.a.id, "path": ".", "with": fx.b.id }));
     assert!(st.starts_with("200"), "a person shares the whole workspace read-only: {st}: {v}");
     let (st, v) = fx.call(SHARE, &agent(&fx.a), &[], json!({ "path": ".k2", "with": fx.c.id }));
     assert!(st.starts_with("200"), "an agent shares .k2 read-only: {st}: {v}");
@@ -426,7 +426,7 @@ fn an_existing_secret_answers_exactly_as_a_missing_file() {
     let fx = Fx::new();
     connect(&fx.a.id, &fx.b.id);
     let owner = caller::owner();
-    let (st, v) = fx.call(SHARE, &owner, &[], json!({ "workspace": fx.a.id, "path": "", "with": fx.b.id }));
+    let (st, v) = fx.call(SHARE, &owner, &[], json!({ "workspace": fx.a.id, "path": ".", "with": fx.b.id }));
     assert!(st.starts_with("200"), "a person shares the whole workspace: {st}: {v}");
     let me = agent(&fx.b);
     let ask = |rel: &str| {
@@ -601,7 +601,7 @@ fn read_as(who: &DocCaller, workspace: Option<&str>, path: &str) -> (String, Str
 fn a_spelled_around_path_answers_as_a_missing_file() {
     let fx = Fx::new();
     connect(&fx.a.id, &fx.b.id);
-    let (st, v) = fx.call(SHARE, &caller::owner(), &[], json!({ "workspace": fx.a.id, "path": "", "with": fx.b.id }));
+    let (st, v) = fx.call(SHARE, &caller::owner(), &[], json!({ "workspace": fx.a.id, "path": ".", "with": fx.b.id }));
     assert!(st.starts_with("200"), "{st}: {v}");
     let link = fx._scratch.path().join("link-to-a");
     std::os::unix::fs::symlink(&fx.a.root, &link).expect("a symlink to the workspace");
@@ -702,5 +702,62 @@ fn render_and_open_for_through_a_symlink_never_read_the_file() {
             assert_eq!(there, gone, "{route} {rel}: the same whether it exists, and whatever it is");
             assert!(there.0.starts_with("403") && there.1.contains(super::agent_live::OTHER_WORKSPACE), "{route} {rel}: {there:?}");
         }
+    }
+}
+
+/// A share names what it is for. A path that is missing, empty, `/`, an
+/// absolute path or only dots and slashes is refused as sent, for a person
+/// and an agent alike, to share and to take back; nothing is written. `.`
+/// alone is the whole workspace.
+#[test]
+fn a_share_names_its_path_and_dot_is_the_whole_workspace() {
+    let fx = Fx::new();
+    let owner = caller::owner();
+    let me = agent(&fx.a);
+    let bad: [Option<&str>; 12] =
+        [None, Some(""), Some("   "), Some("/"), Some("//"), Some("./"), Some(".//"), Some("/notes"), Some("\\notes"), Some(".\\"), Some(".\\."), Some(".\\\\")];
+    for who in [&owner, &me] {
+        for path in bad {
+            for route in [SHARE, UNSHARE] {
+                let mut body = json!({ "workspace": fx.a.id, "with": fx.b.id });
+                if let Some(p) = path {
+                    body["path"] = json!(p);
+                }
+                let (st, v) = fx.call(route, who, &[], body);
+                assert!(st.starts_with("400"), "{route} {path:?}: {st}: {v}");
+                assert_eq!(v["error"]["code"], json!("bad_request"), "{route} {path:?}: {v}");
+            }
+            assert!(fx.shares(&owner, json!({})).is_empty(), "{path:?}: nothing shared");
+        }
+        // A path that isn't text names nothing either.
+        let (st, v) = fx.call(SHARE, who, &[], json!({ "workspace": fx.a.id, "with": fx.b.id, "path": true }));
+        assert!(st.starts_with("400"), "{st}: {v}");
+        assert!(fx.shares(&owner, json!({})).is_empty());
+    }
+    // `.`: the whole workspace, as a folder share; and `.` takes it back.
+    let (st, v) = fx.call(SHARE, &owner, &[], json!({ "workspace": fx.a.id, "with": fx.b.id, "path": "." }));
+    assert!(st.starts_with("200"), "{st}: {v}");
+    assert_eq!((&v["share"]["path"], &v["share"]["folder"]), (&json!(""), &json!(true)), "{v}");
+    let (st, v) = fx.call(UNSHARE, &owner, &[], json!({ "workspace": fx.a.id, "with": fx.b.id, "path": "." }));
+    assert!(st.starts_with("200"), "{st}: {v}");
+    // A link in the workspace that leads to the workspace itself (to `.`, or
+    // a folder's link back up) names no file or folder of it: refused, to
+    // share and to take back, and nothing is written.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(".", fx.a.root.join("self")).expect("a link to .");
+        std::os::unix::fs::symlink("..", fx.a.root.join("notes/up")).expect("a link back up");
+        for (who, path) in [(&owner, "self"), (&me, "self"), (&owner, "notes/up"), (&me, "notes/up")] {
+            let (st, v) = fx.call(SHARE, who, &[], json!({ "workspace": fx.a.id, "with": fx.b.id, "path": path }));
+            assert!(st.starts_with("400"), "{path}: {st}: {v}");
+            assert_eq!(v["error"]["code"], json!("bad_request"), "{path}: {v}");
+        }
+        assert!(fx.shares(&owner, json!({})).is_empty(), "nothing shared through a link to the workspace");
+    }
+    // A folder with a slash after it, or with `./` before it, is that folder.
+    for p in ["notes/", "./notes"] {
+        let (st, v) = fx.call(SHARE, &me, &[], json!({ "with": fx.b.id, "path": p }));
+        assert!(st.starts_with("200"), "{p}: {st}: {v}");
+        assert_eq!((&v["share"]["path"], &v["share"]["folder"]), (&json!("notes"), &json!(true)), "{p}: {v}");
     }
 }

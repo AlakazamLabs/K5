@@ -630,22 +630,38 @@ pub fn workspace_of_id(id: &str) -> Result<(String, String), Refusal> {
     workspace_by_id(id)
 }
 
-/// The workspace-relative path a share names (MI25): `""` or `.` is the
-/// whole workspace (a folder share). With `must_exist`, the path must be an
+/// The workspace-relative path a share names (MI25): `.` is the whole
+/// workspace (a folder share), and only `.` ([`SHARE_PATH_RULE`]). With `must_exist`, the path must be an
 /// existing folder, or a file that could be a live doc (the deny list
 /// applies), jailed like any doc; a folder inside `.k2/vault` is refused.
 /// Without it (unshare), the path is only normalised. Returns
 /// `(rel, is_folder)`.
 pub fn share_rel(root: &str, raw: &str, must_exist: bool) -> Result<(String, bool), Refusal> {
-    let trimmed = raw.trim().trim_start_matches("./").trim_end_matches('/');
-    if trimmed.is_empty() || trimmed == "." {
+    // A share names what it is for: `.` alone is the whole workspace, and
+    // nothing else ever comes out as it. A path that is missing, empty,
+    // absolute (`/` too, or a drive), or only dots and slashes of either
+    // kind is refused as it was sent, before anything is taken off it.
+    let given = raw.trim();
+    if given == "." {
         return Ok((String::new(), true));
     }
-    if Path::new(trimmed).is_absolute() || trimmed.split('/').any(|s| s == "..") || trimmed.contains('\0') {
+    let only_dots = given.split(['/', '\\']).all(|s| s.is_empty() || s == ".");
+    let rooted = Path::new(given).components().any(|c| matches!(c, std::path::Component::Prefix(_) | std::path::Component::RootDir));
+    if only_dots || given.starts_with(['/', '\\']) || rooted || Path::new(given).is_absolute() {
+        return Err(Refusal::bad("bad_request", SHARE_PATH_RULE));
+    }
+    let trimmed = given.trim_start_matches("./").trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        return Err(Refusal::bad("bad_request", SHARE_PATH_RULE));
+    }
+    if Path::new(trimmed).is_absolute() || trimmed.split(['/', '\\']).any(|s| s == "..") || trimmed.contains('\0') {
         return Err(Refusal::bad("bad_request", "path must be relative to the workspace, without '..'"));
     }
     if !must_exist {
         let rel = trimmed.split('/').filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/");
+        if rel.is_empty() {
+            return Err(Refusal::bad("bad_request", SHARE_PATH_RULE));
+        }
         return Ok((rel, false));
     }
     let abs = crate::path_jail::jail_rel_path(root, trimmed, false).map_err(|e| {
@@ -659,8 +675,10 @@ pub fn share_rel(root: &str, raw: &str, must_exist: bool) -> Result<(String, boo
     // `\\?\D:\…` and would never be a prefix of jail's `D:\…`.
     let root_canon = dunce::canonicalize(Path::new(root))
         .map_err(|e| Refusal::not_found("workspace_not_found", format!("workspace root unavailable: {e}")))?;
+    // A path that leads to the workspace itself (a link to `.`, a folder's
+    // link back up) names no file or folder in it: only `.` is the whole.
     if abs == root_canon {
-        return Ok((String::new(), true));
+        return Err(Refusal::bad("bad_request", SHARE_PATH_RULE));
     }
     let rel = rel_string(&root_canon, &abs)?;
     // A nested workspace's files are its own to share.
@@ -676,6 +694,9 @@ pub fn share_rel(root: &str, raw: &str, must_exist: bool) -> Result<(String, boo
     deny(&rel, &root_canon.join(trimmed), &abs)?;
     Ok((rel, false))
 }
+
+/// What a share's path must be ([`share_rel`]).
+pub const SHARE_PATH_RULE: &str = "name the file or folder to share, relative to the workspace, or '.' for the whole workspace";
 
 /// Resolve `path` (relative to `workspace`, or absolute) to a jailed,
 /// allowed doc. `default_workspace` is the caller's own project id (agents),
