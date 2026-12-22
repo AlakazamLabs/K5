@@ -28,6 +28,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/_cli_under_test.sh" # the brand
 source "$SCRIPT_DIR/_sandbox_daemon.sh"
 
 sandbox_daemon_start
@@ -101,7 +102,15 @@ echo "  /cli/agents/list response: $AGENTS_RESP"
 # Filesystem-side view: what the Tauri `k2_skills_list` will see
 # (it reads `.k2/skills/<name>/` directly via
 # `k2_core::skills::crud::list`, skipping dotfile dirs).
-FS_NAMES="$(ls -1 "$WS/.k2/skills" | grep -v '^\.' | sort | tr '\n' ',' | sed 's/,$//')"
+# A K5 server also keeps the CLI skill's old name there, k2-cli, as a link
+# to k5-cli: a second name, not a skill, so neither list has it.
+if [ "$BRAND_CLI" = k5 ]; then
+    [ "$(readlink "$WS/.k2/skills/k2-cli")" = k5-cli ] || { echo "FAIL: .k2/skills/k2-cli is not a link to k5-cli" >&2; exit 1; }
+fi
+FS_NAMES="$(for d in "$WS/.k2/skills"/*; do
+    if [ "$BRAND_CLI" = k5 ] && [ "$(basename "$d")" = k2-cli ] && [ "$(readlink "$d" || true)" = k5-cli ]; then continue; fi
+    basename "$d"
+done | sort | tr '\n' ',' | sed 's/,$//')"
 echo "  filesystem .k2/skills/ basenames: $FS_NAMES"
 
 # Extract daemon names, sort, normalize.
@@ -122,8 +131,8 @@ fi
 
 # Expected: our three seeded skills plus the two built-ins every workspace
 # gets on add (`ensure_compose_sidecar_skills` in skill_regen.rs plants
-# k2-cli + k2-canonical-agents into `.k2/skills/`; c2252545).
-EXPECTED="alpha,beta,gamma,k2-canonical-agents,k2-cli"
+# k2-cli (k5-cli in brand k5) + k2-canonical-agents into `.k2/skills/`; c2252545).
+EXPECTED="alpha,beta,gamma,k2-canonical-agents,$BRAND_CLI-cli"
 if [ "$FS_NAMES" != "$EXPECTED" ]; then
     echo "FAIL: expected '$EXPECTED', got '$FS_NAMES'" >&2
     exit 1
