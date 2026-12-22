@@ -236,6 +236,36 @@ fn a_renames_card_says_the_old_name_and_the_new_one() {
     assert_eq!(preset_now(&id).expect("there").label, "Local Qwen");
 }
 
+/// a rename of a model with folders of its own, whose earlier
+/// yes was an Owner's who is no longer one, is a change: its card says
+/// what the fenced agents then read.
+#[test]
+fn a_rename_says_the_folders_when_the_earlier_yes_no_longer_stands() {
+    let _db = k2_core::db::scoped_for_test();
+    let _bin = Bin::new();
+    let (ws, id) = (seed("mr3"), uid("qwen"));
+    let me = agent(&ws);
+    ok(&me, &["draft", &id, "--from", "qwen-code"]);
+    passed(&id);
+    let (card, _, _) = asked(&ws, &id);
+    let owner = login("mro", Role::Owner);
+    let (s, a) = answer_as(&owner, &ws, &card, json!({ "answer": "Allow" }));
+    assert_eq!(s, "200 OK", "{a}");
+
+    // While that Owner is one: the rename is only a rename.
+    ok(&me, &["draft", &id, "name=Local Qwen"]);
+    let (_, _, v) = asked(&ws, &id);
+    assert_eq!(v["whatChanges"], "Rename the model Qwen Code to Local Qwen.", "{v}");
+
+    // Made an Admin: allowing it opens ~/.qwen again, and the card says so.
+    k2_core::connect_users::set_role(&owner, Role::Admin).expect("made an Admin");
+    ok(&me, &["draft", &id, "name=Qwen Here"]);
+    let (_, _, v) = asked(&ws, &id);
+    assert_eq!(v["whatChanges"], "Change the model Qwen Code on this server.", "{v}");
+    let words = v.to_string();
+    assert!(words.contains("~/.qwen") && words.contains("folder fence is on can read"), "{v}");
+}
+
 /// A name is no reason to test again; anything that runs is.
 #[test]
 fn a_new_name_keeps_the_test_and_a_new_flag_does_not() {

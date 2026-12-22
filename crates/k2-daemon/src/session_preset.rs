@@ -585,7 +585,7 @@ pub(crate) fn owner_approved_reads(started: &Started) -> Vec<std::path::PathBuf>
 /// Is `by` (a model approval's `approved_by`) the Owner now: the owner
 /// token, or a login that is there, not disabled and an Owner. Anything the
 /// store can't tell is a no.
-fn approved_by_an_owner_now(by: Option<&str>) -> bool {
+pub(crate) fn approved_by_an_owner_now(by: Option<&str>) -> bool {
     match by {
         Some("owner") => true,
         Some(by) => by.strip_prefix("login:").is_some_and(|user| {

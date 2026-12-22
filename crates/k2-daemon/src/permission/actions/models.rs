@@ -184,7 +184,12 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
     let there = is_a_change(&s);
     set("name", p.name.clone());
     let was = if there { before(&s) } else { None };
-    if let Some(old) = was.as_ref().filter(|w| only_renamed(w, &s)) {
+    // A rename of a model with folders of its own still says them, unless
+    // what was on the server already took a yes that stands from an Owner
+    // (`session_preset::owner_approved_reads`): allowing this one opens
+    // them to its fenced agents.
+    let reads_known = p.reads.is_empty() || was_owners(&s);
+    if let Some(old) = was.as_ref().filter(|w| reads_known && only_renamed(w, &s)) {
         set("whatHappens", format!("Rename the model {} to {}", old.profile.name, p.name));
         set("command", "Only its name in the list changes.".into());
         set("facts", "What it runs and who uses it stay as they are.".into());
@@ -203,6 +208,14 @@ fn before(s: &Stored) -> Option<k2_core::models::Checked> {
     let db = k2_core::db::shared();
     let was = store::approved(&db.lock(), &s.id).ok().flatten().filter(|a| a.revision < s.revision)?;
     k2_core::models::parse(&was.text).ok()
+}
+
+/// What is on the server under this id from before this draft took an
+/// Owner's yes that still stands.
+fn was_owners(s: &Stored) -> bool {
+    let db = k2_core::db::shared();
+    let was = store::approved(&db.lock(), &s.id).ok().flatten().filter(|a| a.revision < s.revision);
+    was.is_some_and(|a| crate::session_preset::approved_by_an_owner_now(a.approved_by.as_deref()))
 }
 
 /// The name is all that differs: the same settings, and the same thing runs.

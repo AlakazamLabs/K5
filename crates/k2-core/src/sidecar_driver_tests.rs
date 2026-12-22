@@ -483,6 +483,10 @@ fn environment_that_approves_by_itself_is_named_in_any_case() {
         assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", nested).is_some(), "{nested}");
     }
     assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", r#"{"agent":{"build":{"model":"m"}},"mode":{}}"#).is_none());
+    // a config file or folder of its own, whatever it holds.
+    for k in ["OPENCODE_CONFIG", "opencode_config", "OPENCODE_CONFIG_DIR", "Opencode_Config_Dir"] {
+        assert!(approves_by_itself(k, "./opencode.json").is_some(), "{k}");
+    }
 }
 
 /// a declared `flag=value` is that flag and value;

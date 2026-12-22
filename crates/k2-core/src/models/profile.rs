@@ -1018,6 +1018,9 @@ pub fn approves_by_itself(key: &str, value: &str) -> Option<&'static str> {
         "GOOSE_MODE" if !["approve", "smart_approve"].iter().any(|v| value.trim().eq_ignore_ascii_case(v)) => Some("goose approves every tool call"),
         "AIDER_YES" | "AIDER_YES_ALWAYS" => Some("aider says yes to every question"),
         "OPENCODE_PERMISSION" => Some("opencode's permissions are set from outside"),
+        // A config file or folder of its own (OpenCode reads its
+        // permissions from there): what it says can't be told here.
+        "OPENCODE_CONFIG" | "OPENCODE_CONFIG_DIR" => Some("opencode's config comes from a file or folder whose permissions can't be told"),
         // Its permissions can be set at the top, for one agent or for one
         // mode (`agent.<name>.permission`, `mode.<name>.permission`):
         // anywhere in it counts.
