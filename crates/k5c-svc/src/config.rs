@@ -50,7 +50,9 @@ pub struct CapacityCfg {
     pub vcpus: u64,
     #[serde(default = "default_oversub")]
     pub cpu_oversub: u64,
-    /// What one VM costs beside its own memory (root's `mem_overhead_mib`).
+    /// What one VM costs beside its own memory, counted only while root's
+    /// Ready doesn't say each size's memory (a k2-node that doesn't); then
+    /// root's `mem_overhead_mib`.
     #[serde(default = "default_overhead")]
     pub vm_overhead_mib: u64,
     /// VMs at once: root's `[microvm] max_vms`, which its Ready doesn't

@@ -96,8 +96,13 @@ pub fn ready_vm() -> ReadyMicroVm {
         net_why: None,
         grant_kids: vec![KID.into()],
         why: None,
-        memory: vec![],
+        memory: memory(OVERHEAD),
     }
+}
+
+/// Each size's memory as root says it, with this overhead.
+pub fn memory(overhead_mib: u64) -> Vec<k2_node::admin::vm::VmMemory> {
+    [VmSize::S, VmSize::M, VmSize::L].into_iter().map(|size| k2_node::admin::vm::VmMemory { size, guest_mib: size.mem_mib().into(), overhead_mib }).collect()
 }
 
 /// A loaded unit, as root's `VmStatus` gives it.

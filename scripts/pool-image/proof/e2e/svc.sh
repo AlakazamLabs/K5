@@ -67,7 +67,8 @@ pepper_file = "$ROOT/etc/pepper"
 image = "$ver"
 
 [capacity]
-mem_mib = 12672
+# Room for three S VMs at root's overhead (4096 + 640 MiB each); an L never fits.
+mem_mib = 14208
 vcpus = 12
 cpu_oversub = 2
 vm_overhead_mib = 128

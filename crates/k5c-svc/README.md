@@ -27,7 +27,7 @@ service starts **closed**: run `k5c-svc admin --config … open` once.
     mem_mib = 225280                       # never oversold
     vcpus = 96                             # CPU threads
     cpu_oversub = 2
-    vm_overhead_mib = 128                  # root's mem_overhead_mib
+    vm_overhead_mib = 128                  # only for a root whose Ready doesn't say each size's memory: its mem_overhead_mib
     max_vms = 32                           # root's [microvm] max_vms (its default)
 
     [limits]                               # the defaults

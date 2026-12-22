@@ -1,11 +1,11 @@
 //! What may start now. Pure: no clock, no I/O; the service holds one behind
 //! a lock.
 //!
-//! - **Room.** A VM holds its memory (its size's and the overhead), its
-//!   vCPUs and one of root's `max_vms` seats from [`Sched::next`] until
-//!   [`Sched::release`], which comes only after root released the VM.
-//!   Memory is never oversold; the vCPU total already counts the
-//!   oversubscription.
+//! - **Room.** A VM holds its memory (its size's and the overhead, as root's
+//!   Ready says it: [`Sched::set_root_memory`]), its vCPUs and one of
+//!   root's `max_vms` seats from [`Sched::next`] until [`Sched::release`],
+//!   which comes only after root released the VM. Memory is never oversold;
+//!   the vCPU total already counts the oversubscription.
 //! - **Order.** Round robin between accounts, first in first out within
 //!   one. The account whose turn it is waits for room and nobody passes it,
 //!   so small runs can't starve a large one. An account at its own limit,
@@ -17,12 +17,13 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use k2_node::admin::vm::{VmNetwork, VmSize};
+use k2_node::admin::vm::{VmMemory, VmNetwork, VmSize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capacity {
     pub mem_mib: u64,
     pub vcpus: u64,
+    /// Each VM's overhead while root doesn't say its own.
     pub overhead_mib: u64,
     /// VMs at once (root's `[microvm] max_vms`).
     pub max_vms: u64,
@@ -38,6 +39,9 @@ pub struct Item {
 #[derive(Debug)]
 pub struct Sched {
     cap: Capacity,
+    /// Each size's memory, the guest's and the overhead, as root's Ready
+    /// says it. Empty: root doesn't say.
+    root_mem: Vec<(VmSize, u64)>,
     /// VMs at once per account.
     per_account: usize,
     /// Accounts with runs waiting, the next one to serve first.
@@ -52,16 +56,36 @@ pub struct Sched {
 
 impl Sched {
     pub fn new(cap: Capacity, per_account: usize) -> Self {
-        Sched { cap, per_account, queues: VecDeque::new(), back: Vec::new(), held: HashMap::new(), taken: 0 }
+        Sched { cap, root_mem: Vec::new(), per_account, queues: VecDeque::new(), back: Vec::new(), held: HashMap::new(), taken: 0 }
+    }
+
+    /// Root's word on each size's memory (its Ready's `memory`). Empty:
+    /// root doesn't say it (an older k2-node), and every size counts its
+    /// own RAM and [`Capacity::overhead_mib`]. Every VM held counts by the
+    /// word set last. True: it changed.
+    pub fn set_root_memory(&mut self, memory: &[VmMemory]) -> bool {
+        let m: Vec<(VmSize, u64)> = memory.iter().map(|m| (m.size, m.guest_mib.saturating_add(m.overhead_mib))).collect();
+        let changed = m != self.root_mem;
+        self.root_mem = m;
+        changed
+    }
+
+    /// What a VM of this size holds of memory, in MiB: what root says, or
+    /// its RAM and the configured overhead.
+    pub fn mem_of(&self, size: VmSize) -> u64 {
+        match self.root_mem.iter().find(|(s, _)| *s == size) {
+            Some(&(_, m)) => m,
+            None => u64::from(size.mem_mib()).saturating_add(self.cap.overhead_mib),
+        }
     }
 
     fn fits_beside(&self, used: (u64, u64), size: VmSize) -> bool {
-        used.0 + size.mem_mib() as u64 + self.cap.overhead_mib <= self.cap.mem_mib && used.1 + size.vcpus() as u64 <= self.cap.vcpus
+        used.0.saturating_add(self.mem_of(size)) <= self.cap.mem_mib && used.1.saturating_add(size.vcpus().into()) <= self.cap.vcpus
     }
 
     /// Memory (MiB) and vCPUs held now.
     pub fn used(&self) -> (u64, u64) {
-        self.held.values().fold((0, 0), |(m, c), (_, s, _)| (m + s.mem_mib() as u64 + self.cap.overhead_mib, c + s.vcpus() as u64))
+        self.held.values().fold((0, 0), |(m, c), (_, s, _)| (m.saturating_add(self.mem_of(*s)), c.saturating_add(s.vcpus().into())))
     }
 
     /// Could this size ever start here?
@@ -108,7 +132,7 @@ impl Sched {
 
     /// The line once every run that can start now has started.
     fn waiting(&self) -> Sched {
-        let mut w = Sched { cap: self.cap, per_account: self.per_account, queues: self.queues.clone(), back: self.back.clone(), held: self.held.clone(), taken: self.taken };
+        let mut w = Sched { cap: self.cap, root_mem: self.root_mem.clone(), per_account: self.per_account, queues: self.queues.clone(), back: self.back.clone(), held: self.held.clone(), taken: self.taken };
         while w.next(|_, _| true).is_some() {}
         w
     }
@@ -255,6 +279,39 @@ mod tests {
         s.push("a", item("y", VmSize::S));
         assert_eq!(ids(&mut s), ["x"]);
         assert!(s.ever_fits(VmSize::S) && !s.ever_fits(VmSize::L));
+    }
+
+    /// Root's word on each size's memory counts, for what may start and for
+    /// what is held; without it, the configured overhead does.
+    #[test]
+    fn root_s_memory_counts_and_the_config_only_without_it() {
+        let mem = |s: u32, m: u32, l: u32| -> Vec<VmMemory> {
+            [(VmSize::S, s), (VmSize::M, m), (VmSize::L, l)].into_iter().map(|(size, o)| VmMemory { size, guest_mib: size.mem_mib().into(), overhead_mib: o.into() }).collect()
+        };
+        // Room for three S at root's 640, for four at 128.
+        let mut s = Sched::new(Capacity { mem_mib: 4 * (4096 + 128), vcpus: 1000, overhead_mib: 128, max_vms: 1000 }, 99);
+        assert_eq!((s.mem_of(VmSize::S), s.mem_of(VmSize::L)), (4096 + 128, 16384 + 128));
+        assert!(s.set_root_memory(&mem(640, 1152, 2176)));
+        assert!(!s.set_root_memory(&mem(640, 1152, 2176)), "the same again: no change");
+        assert_eq!((s.mem_of(VmSize::S), s.mem_of(VmSize::M), s.mem_of(VmSize::L)), (4736, 9344, 18560));
+        assert!(!s.ever_fits(VmSize::L), "18560 MiB is past the 16896 there are");
+        for i in 0..4 {
+            s.push("a", item(&format!("a{i}"), VmSize::S));
+        }
+        assert_eq!(ids(&mut s), ["a0", "a1", "a2"], "the 4th doesn't fit at root's overhead");
+        assert_eq!(s.used(), (3 * 4736, 6));
+        // Root says nothing (an older root): the config's 128, for every VM held too.
+        assert!(s.set_root_memory(&[]));
+        assert_eq!(s.used(), (3 * (4096 + 128), 6));
+        assert!(s.ever_fits(VmSize::L));
+        assert_eq!(ids(&mut s), ["a3"]);
+        // A size root leaves out counts the config's overhead.
+        s.set_root_memory(&mem(640, 1152, 2176)[..1]);
+        assert_eq!((s.mem_of(VmSize::S), s.mem_of(VmSize::M)), (4736, 8192 + 128));
+        // Sums saturate; a size that can't fit never starts.
+        s.set_root_memory(&[VmMemory { size: VmSize::S, guest_mib: u64::MAX, overhead_mib: u64::MAX }]);
+        assert!(!s.ever_fits(VmSize::S));
+        assert_eq!(s.used().0, u64::MAX);
     }
 
     #[test]

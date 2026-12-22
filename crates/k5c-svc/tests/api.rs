@@ -575,6 +575,38 @@ fn a_burst_never_oversells_memory() {
     assert!(st.bad_grants.is_empty(), "{:?}", st.bad_grants);
 }
 
+/// Root's word on each size's memory sets the room: what may ever start,
+/// and how many start at once. A root that doesn't say it leaves the
+/// configured overhead to count.
+#[test]
+fn root_s_memory_sets_the_room() {
+    // Room for 3 S, or one M, by the configured overhead.
+    let t = start("api-rootmem", 3, "", quick());
+    // Root says an S's overhead is 2048 and an M's 8192: an M never fits,
+    // 2 S at once.
+    let mut m = memory(2048);
+    m[1].overhead_mib = 8192;
+    t.root.st().ready.as_mut().unwrap().memory = m;
+    let m = t.api.post(&json!({ "argv": ["x"], "size": "m" }));
+    assert_eq!(m.code(), (403, "size_too_big".to_string()), "{m:?}");
+    let ids: Vec<String> = (0..3).map(|_| t.api.run(&["hang"])).collect();
+    t.api.until_state(&ids[1], "running");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!((&t.api.see(&ids[2])["state"], &t.api.see(&ids[2])["queue_position"]), (&json!("queued"), &json!(1)));
+    assert_eq!(t.root.st().max_vms, 2);
+    // Root says nothing (an older root): the config's overhead, room for 3.
+    t.root.st().ready.as_mut().unwrap().memory = vec![];
+    t.api.until_state(&ids[2], "running");
+    assert_eq!(t.root.st().max_vms, 3);
+    for id in &ids {
+        t.api.call("POST", &format!("/v1/runs/{id}/cancel"), b"");
+    }
+    t.until("all released", |s| s.vms.is_empty());
+    // An M fits by the config's overhead.
+    let m = t.api.post(&json!({ "argv": ["exit", "0"], "size": "m" }));
+    assert_eq!(m.status, 201, "{m:?}");
+}
+
 #[test]
 fn accounts_take_turns_and_each_is_first_in_first_out() {
     let t = start("api-fair", 1, "", quick());

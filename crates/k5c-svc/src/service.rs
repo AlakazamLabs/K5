@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use k2_node::admin::jobs::{JobAnswer, JobOp};
 use k2_node::admin::server::job_request;
-use k2_node::admin::vm::{VmNetwork, VmSize, RUNTIME_SLACK_SECS};
+use k2_node::admin::vm::{VmMemory, VmNetwork, VmSize, RUNTIME_SLACK_SECS};
 use k2_node::admin::vmlease::VM_HOST_FULL;
 use k2_node::admin::vmops::{VmRelease, VmStartOp};
 use k2_node::node::vmexec::clean;
@@ -534,11 +534,13 @@ impl Disk {
 
 // ── The service ───────────────────────────────────────────────────────
 
-/// What root's Ready offers: networks and sizes.
+/// What root's Ready offers: networks and sizes, and each size's memory
+/// (empty: root doesn't say it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
     pub networks: Vec<VmNetwork>,
     pub sizes: Vec<VmSize>,
+    pub memory: Vec<VmMemory>,
 }
 
 impl Offer {
@@ -828,7 +830,7 @@ impl Service {
         let r = match job_request(&self.cfg.executor_socket, &JobOp::Ready, &[], Duration::from_secs(10)) {
             Ok(JobAnswer::Ready { microvm: Some(m), .. }) if !m.ready => Err(m.why.unwrap_or_else(|| "no reason given".into())),
             Ok(JobAnswer::Ready { microvm: Some(m), .. }) if !m.grant_kids.iter().any(|k| k == self.signer.kid()) => Err(format!("our grant key {} isn't pinned", self.signer.kid())),
-            Ok(JobAnswer::Ready { microvm: Some(m), .. }) => Ok(Offer { networks: m.networks, sizes: m.sizes }),
+            Ok(JobAnswer::Ready { microvm: Some(m), .. }) => Ok(Offer { networks: m.networks, sizes: m.sizes, memory: m.memory }),
             Ok(JobAnswer::Ready { microvm: None, .. }) => Err("root has no [microvm] section".into()),
             Ok(_) => Err("root's answer isn't Ready".into()),
             Err(e) => Err(format!("{}: {}", e.code, e.message)),
@@ -836,12 +838,27 @@ impl Service {
         let mut last = lock(&self.ready);
         if last.as_ref().is_none_or(|(_, old)| *old != r) {
             log(&match &r {
-                Ok(o) => format!("root is ready; networks {:?}, sizes {:?}", o.networks, o.sizes),
+                Ok(o) => format!("root is ready; networks {:?}, sizes {:?}; {}", o.networks, o.sizes, self.memory_line(&o.memory)),
                 Err(e) => format!("root isn't ready: {e}"),
             });
         }
         *last = Some((Instant::now(), r.clone()));
+        drop(last);
+        // Admission and the starter count each VM's memory by root's word
+        // from here on (root not ready: nothing starts, the last word stays).
+        if let Ok(o) = &r {
+            lock(&self.sched).set_root_memory(&o.memory);
+        }
         r
+    }
+
+    /// Whose numbers each VM's memory is counted by, for the log.
+    fn memory_line(&self, memory: &[VmMemory]) -> String {
+        if memory.is_empty() {
+            return format!("root doesn't say each size's memory: each VM counts its RAM and [capacity] vm_overhead_mib = {} MiB", self.cfg.capacity.vm_overhead_mib);
+        }
+        let each: Vec<String> = memory.iter().map(|m| format!("{} {}+{}", m.size.label(), m.guest_mib, m.overhead_mib)).collect();
+        format!("each VM's memory as root says it (RAM+overhead, MiB): {}", each.join(", "))
     }
 
     // ── Admission ─────────────────────────────────────────────────────
@@ -945,10 +962,11 @@ impl Service {
         if size.vcpus() > t.max_size.vcpus() {
             return Err(err("size_too_big", format!("the token's largest size is {}", t.max_size.label())));
         }
+        // Root's word first: it says what each size's memory is.
+        let offered = self.offer(self.tune.ready_age).is_ok_and(|o| o.has(network, size));
         if !lock(&self.sched).ever_fits(size) {
             return Err(err("size_too_big", "this host has no room for that size"));
         }
-        let offered = self.offer(self.tune.ready_age).is_ok_and(|o| o.has(network, size));
         if !offered {
             return Err(err("not_ready", "no VM of that size with that network can start here now").retry(30));
         }
