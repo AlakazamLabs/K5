@@ -316,6 +316,10 @@ pub fn reset_leaving_for_tests() {
 /// A boot sweep is bringing a dead daemon's main agents back.
 static SWEEPING: AtomicBool = AtomicBool::new(false);
 
+/// A plain daemon restart was accepted: the daemon leaves in a moment
+/// ([`claim_daemon_restart`]).
+static RESTART_ACCEPTED: AtomicBool = AtomicBool::new(false);
+
 /// A host restart is under way (the gate, or a run not finished).
 pub fn restart_running() -> bool {
     k2_core::terminal::ptyd::host_restarting() || last_run().is_some_and(|r| r.finished_ms.is_none())
@@ -323,7 +327,7 @@ pub fn restart_running() -> bool {
 
 /// What else the daemon is doing that a host restart must not overlap.
 fn daemon_busy() -> Option<&'static str> {
-    if LEAVING.load(Ordering::Acquire) || crate::daemon_stop::ending_agents() {
+    if LEAVING.load(Ordering::Acquire) || RESTART_ACCEPTED.load(Ordering::Acquire) || crate::daemon_stop::ending_agents() {
         Some("the daemon is stopping or restarting")
     } else if crate::handoff::in_progress() {
         Some("the daemon is handing off to a new copy of itself")
@@ -343,15 +347,32 @@ pub fn busy_refusal(what: &str) -> Option<CliResponse> {
 
 /// `POST /cli/daemon/restart` (review round 2): refused with 409
 /// `host_restart_running` while a host restart runs (a stop never is).
-/// Writes the refusal; `false` then.
-pub async fn daemon_restart_allowed(stream: &mut tokio::net::TcpStream) -> bool {
-    match busy_refusal("restarting the daemon") {
+/// `will_restart`: the restart really follows (the running daemon), so it is
+/// claimed ([`claim_daemon_restart`]) before the answer. Writes the refusal;
+/// `false` then.
+pub async fn daemon_restart_allowed(stream: &mut tokio::net::TcpStream, will_restart: bool) -> bool {
+    let refused = if will_restart { claim_daemon_restart().err() } else { busy_refusal("restarting the daemon") };
+    match refused {
         None => true,
         Some(r) => {
             crate::routes::http::send_response(stream, r.status, r.content_type, &r.body).await;
             false
         }
     }
+}
+
+/// A plain daemon restart, checked against a host restart and claimed in one
+/// step (under [`cut_lock`], as a host restart's start is): from here on a
+/// host restart is refused (`daemon_busy`, "the daemon is stopping or
+/// restarting"), and while a host restart runs the daemon restart is refused
+/// (409 `host_restart_running`). The claim stays: the daemon is leaving.
+pub fn claim_daemon_restart() -> Result<(), CliResponse> {
+    let _cut = cut_lock();
+    if let Some(r) = busy_refusal("restarting the daemon") {
+        return Err(r);
+    }
+    RESTART_ACCEPTED.store(true, Ordering::Release);
+    Ok(())
 }
 
 /// An explicit quit (the agents end with the daemon): a restart left

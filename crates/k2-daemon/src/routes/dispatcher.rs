@@ -4019,7 +4019,7 @@ async fn handle_one_request(
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await {
                 return DispatchOutcome::Done;
             }
-            if !super::http::require_owner_or_admin(&mut *stream, &mut buf, &query, state.token.as_str()).await || !crate::ptyd_host::daemon_restart_allowed(&mut *stream).await {
+            if !super::http::require_owner_or_admin(&mut *stream, &mut buf, &query, state.token.as_str()).await || !crate::ptyd_host::daemon_restart_allowed(&mut *stream, state.shutdown_tx.is_some()).await {
                 return DispatchOutcome::Done;
             }
             // No JSON body — token rides the query string. Drain to flush.
