@@ -5,5 +5,6 @@
 # Linux runs these in the core group (one archive each, both brands); the Mac lane runs them after
 # k2-core, the default features too.
 kessel-term	default	-	mac
+kessel-term	all-features	--all-features	linux,mac
 kessel-term	no-default	--no-default-features	linux,mac
 kessel-term	local-pty	--no-default-features --features local-pty,wire,osc-5377	linux,mac

@@ -86,7 +86,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 K5="${FR_K5:-k5}"
 
 usage() { sed -n '2,20p' "$0" >&2; exit 2; }
-SHA=HEAD BRANDS="k2 k5" WS_GROUPS="daemon:2:4 k5cli:1:2 core:1:3" CLI_PARTS=6 WEB_SHARDS=4 PARTS="rust,oneproc,cli,web,mac"
+SHA=HEAD BRANDS="k2 k5" WS_GROUPS="daemon:2:4 k5cli:1:2 core:1:3" CLI_PARTS=6 WEB_SHARDS=4 PARTS="rust,oneproc,cli,web,mac,gates"
 TIER=standard OUT="" KEEP=0 PLAN=0 REPORT="" WEB_BASE=() CLI_AVOID=() NO_AVOID=0
 ONLY=0 ONLY_RUST="" ONLY_CLI=() ONLY_WEB=() WARM_FROM="" ONLY_GROUPS="" WARM=0 ON_NODE=""
 group_of() { case "$1" in k2-daemon) echo daemon ;; k5-cli) echo k5cli ;; *) echo core ;; esac; }
@@ -125,7 +125,7 @@ case "$TIER" in standard|batch) ;; *) die "--tier standard or batch (Priority is
 for b in $BRANDS; do case "$b" in k2|k5) ;; *) die "--brands: '$b' is not k2 or k5" ;; esac; done
 [ -n "$BRANDS" ] || die "--brands is empty"
 IFS=',' read -r -a _parts <<< "$PARTS"
-for p in ${_parts[@]+"${_parts[@]}"}; do case "$p" in rust|oneproc|cli|web|mac) ;; *) die "--parts: '$p' is not one of rust,oneproc,cli,web,mac" ;; esac; done
+for p in ${_parts[@]+"${_parts[@]}"}; do case "$p" in rust|oneproc|cli|web|mac|gates) ;; *) die "--parts: '$p' is not one of rust,oneproc,cli,web,mac,gates" ;; esac; done
 for n in "$CLI_PARTS" "$WEB_SHARDS"; do case "$n" in ''|*[!0-9]*|0) die "--cli-parts and --web-shards are whole numbers above 0" ;; esac; done
 seen_g=""
 for g in $WS_GROUPS; do
@@ -184,7 +184,7 @@ LEFT_OUT=(
     "k2-sql's real-Postgres tests: they skip without a server (counted as ignored)"
     "src-tauri (package k2): the GUI shell crate is not in the archives"
 )
-for p in rust oneproc cli web mac; do has "$p" || LEFT_OUT+=("$p: --parts left it out"); done
+for p in rust oneproc cli web mac gates; do has "$p" || LEFT_OUT+=("$p: --parts left it out"); done
 
 # Every job the run means to have, so one never sent (a build that didn't
 # start, a submit refused) counts as missing, never as absent from the table.
@@ -211,6 +211,8 @@ for b in $BRANDS; do
     if has web; then for i in $(seq 1 "$WEB_SHARDS"); do PLANNED+=("web-$b-$i|web|$b|$i/$WEB_SHARDS"); done; PLANNED+=("web-$b-1|typecheck|$b|1/$WEB_SHARDS"); fi
     if has mac; then PLANNED+=("mac-$b|mac|$b|core"); fi
 done
+# The gates (gates.tsv) once per lane, in the K5 brand.
+if has gates; then PLANNED+=("gates-linux|gates|k5|linux"); has mac && PLANNED+=("gates-mac|gates|k5|mac"); fi
 [ ${#PLANNED[@]} -gt 0 ] || die "nothing to run: check --parts, --brands and the targeted flags"
 python3 - "$OUT/run.json" "$SHA" "$STAMP" "$VERSION" "$MODE" "$NONCE" "${#LEFT_OUT[@]}" "${LEFT_OUT[@]}" "${PLANNED[@]}" <<'PY'
 import json, sys, time
@@ -225,6 +227,7 @@ AV=(); for n in ${AVOID[@]+"${AVOID[@]}"}; do AV+=(--avoid "$n"); done
 script() { cat "$HERE/jobs/common.sh" "$HERE/jobs/$1"; }
 COPY_B64="$(base64 < "$HERE/cli_brand_copy.py" | tr -d '\n')"
 FEAT_B64="$(base64 < "$HERE/feature-sets.tsv" | tr -d '\n')"
+GATES_B64="$(base64 < "$HERE/gates.tsv" | tr -d '\n')"
 
 # Stopped half way: cancel what this run sent and hasn't finished, clear its caches.
 on_stop() {
@@ -489,6 +492,14 @@ only_web() {
         --os linux --needs node@22,bun --cpus 4 --mem 10G --timeout 2h ${AV[@]+"${AV[@]}"}) && collect "only-web-$b" "${r%% *}" 60
 }
 
+gates_job() {
+    local lane="$1" where r
+    if [ "$lane" = mac ]; then where=(--os macos ${AV[@]+"${AV[@]}"}); [ -n "$MAC_NODE" ] && where=("$MAC_NODE")
+    else where=(--os linux ${AV[@]+"${AV[@]}"}); fi
+    r=$(submit "gates-$lane" gates k5 "$lane" - 60m gates.sh "FR_BRAND=k5,FR_LANE=$lane,FR_GATES_B64=$GATES_B64" -- \
+        "${where[@]}" --needs cmake@3,cargo-nextest,node@22 --cpus 6 --mem 12G --timeout 2h) && collect "gates-$lane" "${r%% *}" 0
+}
+
 T0=$SECONDS
 if [ "$ONLY" = 1 ]; then
     for b in $BRANDS; do
@@ -497,6 +508,8 @@ if [ "$ONLY" = 1 ]; then
     done
 else
     for b in $BRANDS; do has web && { web_jobs "$b" & all+=($!); }; has mac && { mac_job "$b" & all+=($!); }; done
+    has gates && { gates_job linux & all+=($!); }
+    has gates && has mac && { gates_job mac & all+=($!); }
     if has rust || has oneproc || has cli; then
         # The builds go out one at a time, each kept off the nodes the earlier
         # ones were placed or planned on, so the slots land on different nodes.

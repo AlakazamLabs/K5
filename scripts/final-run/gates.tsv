@@ -1,0 +1,18 @@
+# gates.tsv: commands the final run runs as gates, each one counted as a result (part "gates").
+# Columns (tab-separated): lane (linux, mac or both), a name, the command (bash, from the repo root).
+# A command that exits 77 says "not run here" (a tool or target the node lacks): it is listed as
+# left out, never as passed. A command whose last "Summary [...]" line (nextest) or "test result:"
+# line (cargo test) shows a failure, or 0 tests, is red whatever its exit.
+# W = the Windows-style feature set; CRATE gates need the crate in the commit (else: left out).
+# kessel-term:
+both	kessel-term clippy all-features	cargo clippy --locked -p kessel-term --all-targets --no-deps --all-features -- -D warnings
+both	kessel-term clippy default	cargo clippy --locked -p kessel-term --all-targets --no-deps -- -D warnings
+both	kessel-term clippy W	cargo clippy --locked -p kessel-term --all-targets --no-deps --no-default-features --features local-pty,wire,osc-5377 -- -D warnings
+linux	kessel-term clippy W msvc	rustup target list --installed 2>/dev/null | grep -qx x86_64-pc-windows-msvc || { echo "no x86_64-pc-windows-msvc target here"; exit 77; }; cargo clippy --locked -p kessel-term --lib --no-deps --target x86_64-pc-windows-msvc --no-default-features --features local-pty,wire,osc-5377 -- -D warnings
+both	kessel-term doc all-features	RUSTDOCFLAGS="-D warnings" cargo doc --locked -p kessel-term --no-deps --all-features
+both	kessel-term doc default	RUSTDOCFLAGS="-D warnings" cargo doc --locked -p kessel-term --no-deps
+both	kessel-term doc tests	cargo test --locked -p kessel-term --all-features --doc
+both	kessel-term release snapshot	cargo nextest run --locked --release -p kessel-term --lib --all-features --profile ci --no-tests=fail -E 'test(/^snapshot::tests::/)'
+linux	kessel-term standalone and deny	bash scripts/ci/cargo-deny.sh install "$HOME/audit-tools" && bash scripts/kessel/standalone-check.sh --deny "$HOME/audit-tools/bin/cargo-deny" kessel-pty kessel-grid kessel-wire osc-5377 kessel-term
+linux	kessel-term msrv	bash scripts/kessel/standalone-check.sh --msrv kessel-term
+linux	kessel-term install rehearsal	bash scripts/kessel/term-install-rehearsal.sh

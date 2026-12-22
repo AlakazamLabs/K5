@@ -26,7 +26,7 @@ from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUST_PARTS = ["daemon-unit", "daemon-int", "core", "crates", "features"]
-PART_ORDER = RUST_PARTS + ["one-process", "cli", "web", "web-typecheck", "mac-core", "mac-crates", "mac-keychain"]
+PART_ORDER = RUST_PARTS + ["one-process", "cli", "web", "web-typecheck", "mac-core", "mac-crates", "mac-keychain", "gates"]
 KNOWN_PARTS = set(PART_ORDER)
 
 
@@ -298,7 +298,7 @@ def collect(run):
     sent = {j["name"] for j in jobs}
     for pl in planned:
         if pl["name"] not in sent:
-            parts = {"shard": RUST_PARTS, "oneproc": ["one-process"], "cli": ["cli"], "web": ["web"], "mac": ["mac-core"], "typecheck": ["web-typecheck"]}.get(pl["kind"], [])
+            parts = {"shard": RUST_PARTS, "oneproc": ["one-process"], "cli": ["cli"], "web": ["web"], "mac": ["mac-core"], "typecheck": ["web-typecheck"], "gates": ["gates"]}.get(pl["kind"], [])
             miss(pl["brand"], pl["kind"], pl["name"], "never sent (its build failed, or the submit was refused)", parts)
 
     # Pass 1: everything but the one-process runs, so pass 2 knows every shard's result.
@@ -454,6 +454,32 @@ def collect(run):
                     miss(b, "cli", j["name"], f"{want.group(1)} scripts in its share, {len(seen_scripts)} with a result")
                 else:
                     rows[(b, "cli")]["reported_shards"] += 1
+        elif kind == "gates":
+            rows[(b, "gates")]["expected_shards"] += 1
+            timing("gates", b, j)
+            tsv = find(j, "gates.tsv")
+            want = re.search(r"^FR GATES \S+: (\d+) commands", j["log"], re.M)
+            if not tsv or not j["done"] or not want:
+                miss(b, "gates", j["name"], "the job did not finish its gates")
+                continue
+            got = 0
+            for line in open(tsv[0]):
+                c = line.rstrip("\n").split("\t")
+                if len(c) < 3:
+                    continue
+                got += 1
+                gname, res = c[0], c[1]
+                if res == "pass":
+                    rows[(b, "gates")]["passed"] += 1
+                elif res == "notrun":
+                    leftout.add((f"gate '{gname}' ({j['part']})", f"not run here: {c[4] if len(c) > 4 else ''}"))
+                    rows[(b, "gates")]["skipped"] += 1
+                else:
+                    red("gates", b, f"{gname} ({j['part']})", j["name"], c[4] if len(c) > 4 else "")
+            if got != int(want.group(1)) or got == 0:
+                miss(b, "gates", j["name"], f"{want.group(1)} gates for the lane, {got} with a result")
+            else:
+                rows[(b, "gates")]["reported_shards"] += 1
         elif kind == "mac":
             rows[(b, "mac-core")]["expected_shards"] += 1
             timing("mac-core", b, j)
@@ -630,7 +656,7 @@ def collect(run):
         r["retry"] = retries.get((r["brand"], r["name"]), "")
 
     phases = {}
-    for kind in ("build", "shard", "oneproc", "retry", "cli", "web", "mac"):
+    for kind in ("build", "shard", "oneproc", "retry", "cli", "web", "mac", "gates"):
         js = [j for j in jobs if j["kind"] == kind]
         if not js:
             continue
@@ -852,6 +878,8 @@ def selftest():
         "mac fewer tests than listed": (dict(m1=mac(expected="k2-core a::ok\nk2-core a::two\n")), {}, False),
         "mac keychain list changed": (dict(m1=mac(log=mac_log.replace("search list unchanged", "SEARCH LIST CHANGED"))), {}, False),
         "mac keychain tests 0": (dict(m1=mac(log=mac_log.replace("run: 20", "run: 0"))), {}, False),
+        "a gate that failed": (dict(g1=dict(kind="gates", part="linux", exit=1, log="FR GATES linux: 1 commands\n", files={"gates.tsv": "kessel-term clippy\tfail\t3\t101\texit 101\n"})), {}, False),
+        "gates short of the lane's list": (dict(g1=dict(kind="gates", part="linux", log="FR GATES linux: 2 commands\n", files={"gates.tsv": "kessel-term clippy\tpass\t3\t0\t\n"})), {}, False),
         "a Mac feature set with no JUnit": (dict(m1=dict(mac(), files=dict(mac()["files"], **{"expected-mac-kessel-term-local.txt": "kessel-term a::t\n"}))), {}, False),
         "mac keychain leftovers": (dict(m1=mac(log=mac_log.replace("left: 0", "left: 2"))), {}, False),
         "nothing planned": (dict(), dict(planned=[]), False),
