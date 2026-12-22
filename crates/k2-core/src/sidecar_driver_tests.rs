@@ -485,6 +485,43 @@ fn environment_that_approves_by_itself_is_named_in_any_case() {
     assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", r#"{"agent":{"build":{"model":"m"}},"mode":{}}"#).is_none());
 }
 
+/// a declared `flag=value` is that flag and value;
+/// an agent's own skip power is a flag turned on, never one turned off or
+/// one word of a pair; a start's flag counts in every form.
+#[test]
+fn skip_flags_are_read_whole_in_every_form() {
+    // `--mode=auto` declared is `--mode auto` too, and is stripped in
+    // both forms; another value stays.
+    assert_eq!(declared_flags(&a(&["--mode=auto", "--yolo"])), vec![("--mode", Some("auto")), ("--yolo", None)]);
+    let args = a(&["--mode", "auto", "--x", "--mode=auto", "--mode", "plan"]);
+    assert_eq!(strip_declared(&args, &a(&["--mode=auto"])), a(&["--x", "--mode", "plan"]));
+
+    // An agent's own session.
+    let yolo = a(&["--yolo"]);
+    for on in [&["--yolo"][..], &["--yolo=true"], &["--yolo=1"], &["--yolo=YES"], &["--yolo=on"]] {
+        assert!(carries_declared(&a(on), &yolo), "{on:?}");
+    }
+    for off in [&["--yolo=false"][..], &["--yolo=0"], &["--yolo=no"], &["--yolo=off"], &["--yolox"], &[]] {
+        assert!(!carries_declared(&a(off), &yolo), "{off:?}");
+    }
+    let pair = a(&["--approval-mode", "yolo"]);
+    assert!(carries_declared(&a(&["--approval-mode", "yolo"]), &pair) && carries_declared(&a(&["--approval-mode=yolo"]), &pair));
+    assert!(!carries_declared(&a(&["--model", "yolo"]), &pair) && !carries_declared(&a(&["--approval-mode", "default"]), &pair));
+    assert!(!own_skips(&a(&["--model", "yolo"]), &[pair.clone()]), "one word of a pair");
+    assert!(!own_skips(&a(&["--dangerously-skip-permissions=false"]), &[]), "a fixed flag turned off");
+    assert!(own_skips(&a(&["--dangerously-skip-permissions"]), &[]) && own_skips(&a(&["--approval-mode", "yolo"]), &[]));
+
+    // A start, by the fixed flags and each list, in every form.
+    for start in [&["--yolo=true"][..], &["--force=true"], &["--always-approve=1"], &["--dangerously-skip-permissions=true"], &["--yolo=false"], &["--approval-mode=YOLO"]] {
+        assert!(launch_skips(&a(start), &[]), "{start:?}");
+    }
+    let mode = vec![a(&["--mode=auto"])];
+    assert!(launch_skips(&a(&["--mode", "auto"]), &mode) && launch_skips(&a(&["--mode=AUTO"]), &mode));
+    assert!(!launch_skips(&a(&["--mode", "plan"]), &mode));
+    assert!(!launch_skips(&a(&["--model", "yolo"]), &[pair]), "one word of a pair skips nothing");
+    assert!(!launch_skips(&a(&["--forceful", "--model", "m"]), &[]));
+}
+
 #[test]
 fn a_new_draft_may_not_approve_its_own_tool_calls_from_its_environment() {
     let _db = crate::db::scoped_for_test();

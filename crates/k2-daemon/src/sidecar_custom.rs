@@ -210,8 +210,7 @@ pub(crate) fn reopen(custom: &Custom, saved: &[String], sid: Option<&str>, adopt
 
 /// May this caller's sidecar skip approvals? A person may (the preset says
 /// what runs); an agent only when its own session does.
-pub(crate) fn may_skip(caller: &Caller, all_danger: &[String]) -> bool {
-    let _ = all_danger;
+pub(crate) fn may_skip(caller: &Caller) -> bool {
     match caller {
         Caller::Agent(a) => agent_skips(&a.args),
         _ => true,
@@ -219,19 +218,17 @@ pub(crate) fn may_skip(caller: &Caller, all_danger: &[String]) -> bool {
 }
 
 /// Does an agent's own session skip approvals? The fixed flags K5 knows,
-/// or one preset's own declared flags as that preset declares them: a pair
-/// as the pair (`--approval-mode yolo`), never one word of it met alone
-/// (`--model yolo` is no skip power).
+/// or one preset's or shipped profile's own declared flags as it declares
+/// them, turned on ([`driver::own_skips`]): a pair as the pair
+/// (`--approval-mode yolo`), never one word of it met alone (`--model yolo`
+/// is no skip power), and never a flag turned off (`--yolo=false`).
 pub(crate) fn agent_skips(args: &[String]) -> bool {
-    if core::carries_skip_approvals(args, &[]) {
-        return true;
-    }
-    let presets = {
+    let declared = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        k2_core::db::schema::AgentPreset::list(&conn).unwrap_or_default()
+        driver::declared_lists(&conn)
     };
-    presets.iter().map(driver::danger_flags_of).filter(|d| !d.is_empty()).any(|d| driver::strip_declared(args, &d) != args)
+    driver::own_skips(args, &declared)
 }
 
 /// The harness's skip-approval flags and environment, given or taken away

@@ -548,6 +548,53 @@ async fn an_agent_without_skip_power_gets_the_declared_flags_stripped() {
     assert_eq!((r.status, code(&r).as_str()), (403, "forbidden"), "{}", r.body);
 }
 
+/// an agent's skip power is a whole declared flag
+/// that is turned on; a start's skip flag counts in every form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skip_power_is_a_whole_flag_turned_on_and_every_form_of_a_start_counts() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    // Each agent in a workspace of its own, its Primary running `args`.
+    let agent = |args: &[&str]| {
+        let ws = seed_ws(&env);
+        assert_eq!(post(d.port, "/cli/agent-access/set", OWNER, &owner_switch(&ws, "agents_manage")).status, 200);
+        let passport = agent_passport(&ws, args);
+        (ws, passport)
+    };
+    // Models that declare a pair and a `flag=value`, and one whose own
+    // arguments hold an undeclared skip flag.
+    add_model(&env, "pair-decl", json!({ "launch": { "args": [], "skipApprovals": ["--approval-mode", "yolo"] } }));
+    add_model(&env, "mode-decl", json!({ "launch": { "args": [], "skipApprovals": ["--mode=auto"] } }));
+    add_model(&env, "loud", json!({ "launch": { "args": ["--dangerously-skip-permissions"] } }));
+    let refused = |ws: &Ws, agent: &str, name: &str, harness: &str| {
+        let r = new_sidecar(d.port, agent, ws, name, harness, json!({}));
+        assert_eq!((r.status, code(&r).as_str()), (403, "forbidden"), "{harness}: {}", r.body);
+    };
+
+    // One word of a declared pair is no power of the agent's own.
+    let (ws, one_word) = agent(&["--model", "yolo"]);
+    refused(&ws, &one_word, "Loud", "loud");
+
+    // A start's skip flag in its `flag=<any>` form, and a declared
+    // `--mode=auto` in its two-word form.
+    let (ws, careful) = agent(&[]);
+    for (i, args) in [json!(["--yolo=true"]), json!(["--dangerously-skip-permissions=true"]), json!(["--mode", "auto"])].into_iter().enumerate() {
+        let id = format!("eq-form-{i}");
+        add_model(&env, &id, json!({ "launch": { "args": args } }));
+        refused(&ws, &careful, &format!("Eq{i}"), &id);
+    }
+
+    // `--yolo=false` is no skip power: my-local's declared --yolo and its
+    // skip env are taken away.
+    add_model(&env, "my-local", json!({}));
+    let (ws, off) = agent(&["--yolo=false"]);
+    let before = runs(&env, "my-agent").len();
+    ok(new_sidecar(d.port, &off, &ws, "Off", "my-local", json!({})));
+    let run = wait_run(&env, "my-agent", before);
+    assert!(!run.argv.contains(&"--yolo".to_string()), "stripped: {:?}", run.argv);
+    assert_eq!(run.env.get("MY_MODE").map(String::as_str), Some(""), "no skip env: {:?}", run.env);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shipped_profile_runs_as_it_is_and_the_refusals_are_loud() {
     let env = setup("1");

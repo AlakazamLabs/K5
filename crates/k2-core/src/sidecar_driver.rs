@@ -751,17 +751,98 @@ pub fn splice_model(args: &[String], flag: &str, model: &str) -> Result<Vec<Stri
 /// The flags of a declared word list (a profile's `skipApprovals`, a
 /// preset's `danger_flags`): a word starting with `-` is a flag, and the
 /// one word after it that doesn't is its value (`["--approval-mode",
-/// "yolo"]` is one flag). Any other word is a flag of its own.
+/// "yolo"]` is one flag), as is what follows a `=` in it (`"--mode=auto"`
+/// is `--mode auto`). Any other word is a flag of its own.
 pub fn declared_flags(declared: &[String]) -> Vec<(&str, Option<&str>)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < declared.len() {
-        let flag = declared[i].as_str();
-        let value = declared.get(i + 1).map(String::as_str).filter(|v| flag.starts_with('-') && !v.starts_with('-'));
-        out.push((flag, value));
+        let word = declared[i].as_str();
+        if let Some((flag, value)) = word.split_once('=').filter(|(f, _)| f.starts_with('-') && f.len() > 1) {
+            out.push((flag, Some(value)));
+            i += 1;
+            continue;
+        }
+        let value = declared.get(i + 1).map(String::as_str).filter(|v| word.starts_with('-') && !v.starts_with('-'));
+        out.push((word, value));
         i += if value.is_some() { 2 } else { 1 };
     }
     out
+}
+
+/// The skip-approval flags K5 knows for any harness (beside each preset's
+/// own), as a declared list ([`declared_flags`]).
+pub fn fixed_skip_flags() -> Vec<String> {
+    let mut out: Vec<String> = vec!["--approval-mode".into(), "yolo".into()];
+    out.extend(crate::sidecar::SKIP_APPROVAL_FLAGS.iter().map(|f| f.to_string()));
+    out
+}
+
+/// How a declared flag is looked for in an argument list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// To take it out of a start that may not skip approvals: every form.
+    Strip,
+    /// A start's own arguments, to refuse one that skips approvals: every
+    /// form, whatever value it is given (`--yolo=false` too).
+    Launch,
+    /// An agent's own session, to give it skip power: only a form that
+    /// really turns it on (`--yolo`, `--yolo=true`; never `--yolo=false`).
+    Own,
+}
+
+/// `true`, `1`, `yes`, `on`, in any case.
+fn turns_on(v: &str) -> bool {
+    ["true", "1", "yes", "on"].iter().any(|t| v.trim().eq_ignore_ascii_case(t))
+}
+
+/// How many words of `args` from `i` the declared flag `flag` (`value`)
+/// is: 0, 1 or 2.
+fn words_of(args: &[String], i: usize, flag: &str, value: Option<&str>, look: Look) -> usize {
+    let word = args[i].as_str();
+    let joined = word.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')).filter(|_| flag.starts_with('-'));
+    // A value K5 refuses is told by any case; one that gives power, exactly.
+    let same = |a: &str, b: &str| if look == Look::Own { a == b } else { a.trim().eq_ignore_ascii_case(b.trim()) };
+    match value {
+        None if word == flag => 1,
+        None => match joined {
+            Some(v) if look == Look::Own => usize::from(turns_on(v)),
+            Some(_) => 1,
+            None => 0,
+        },
+        Some(v) => {
+            if word == flag && args.get(i + 1).is_some_and(|n| same(n.as_str(), v)) {
+                2
+            } else if joined.is_some_and(|j| same(j, v)) || (word == flag && turns_on(v)) {
+                // `--yolo=true` declared: `--yolo` alone is it too.
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
+
+/// `args` with every declared flag of `declared` found (`look`) taken
+/// out, and whether one was.
+fn scan(args: &[String], declared: &[String], look: Look) -> (Vec<String>, bool) {
+    let flags = declared_flags(declared);
+    let mut out = Vec::with_capacity(args.len());
+    let mut found = false;
+    let mut i = 0;
+    'next: while i < args.len() {
+        for (flag, value) in &flags {
+            let n = words_of(args, i, flag, *value, look);
+            if n > 0 {
+                found = true;
+                i += n;
+                continue 'next;
+            }
+        }
+        out.push(args[i].clone());
+        i += 1;
+    }
+    (out, found)
 }
 
 /// `args` without the harness's declared skip-approval flags
@@ -769,26 +850,47 @@ pub fn declared_flags(declared: &[String]) -> Vec<(&str, Option<&str>)> {
 /// two-word one as the pair or as `flag=value`. A word of a pair met alone
 /// (`--model yolo`) stays.
 pub fn strip_declared(args: &[String], declared: &[String]) -> Vec<String> {
-    let flags = declared_flags(declared);
-    let mut out = Vec::with_capacity(args.len());
-    let mut i = 0;
-    'next: while i < args.len() {
-        let word = args[i].as_str();
-        for (flag, value) in &flags {
-            let joined = word.strip_prefix(*flag).and_then(|rest| rest.strip_prefix('='));
-            let gone = match value {
-                None => word == *flag || (flag.starts_with('-') && joined.is_some()),
-                Some(v) => joined == Some(*v) || (word == *flag && args.get(i + 1).map(String::as_str) == Some(*v)),
-            };
-            if gone {
-                i += if value.is_some() && word == *flag { 2 } else { 1 };
-                continue 'next;
+    scan(args, declared, Look::Strip).0
+}
+
+/// Do an agent's own `args` turn on one of `declared`'s flags? Only a form
+/// that turns it on counts: `--yolo` or `--yolo=true`, never
+/// `--yolo=false`, and a pair only whole.
+pub fn carries_declared(args: &[String], declared: &[String]) -> bool {
+    scan(args, declared, Look::Own).1
+}
+
+/// Does a start's `args` name one of `declared`'s flags in any form
+/// (`--yolo=<any>`, the pair, `flag=value`)? For refusing one, so any
+/// value counts.
+pub fn launch_declares(args: &[String], declared: &[String]) -> bool {
+    scan(args, declared, Look::Launch).1
+}
+
+/// Every declared skip-approval list on this server, each on its own: every
+/// preset's `danger_flags` and every shipped profile's `skipApprovals`.
+pub fn declared_lists(conn: &Connection) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = AgentPreset::list(conn).unwrap_or_default().iter().map(danger_flags_of).filter(|d| !d.is_empty()).collect();
+    for s in shipped::all() {
+        if let Ok(c) = crate::models::parse(&s.file(&s.id).to_string()) {
+            if !c.profile.launch.skip_approvals.is_empty() {
+                out.push(c.profile.launch.skip_approvals);
             }
         }
-        out.push(args[i].clone());
-        i += 1;
     }
     out
+}
+
+/// Does a start's `args` skip approvals: a flag K5 knows or one of
+/// `lists` ([`declared_lists`]), in any form ([`launch_declares`])?
+pub fn launch_skips(args: &[String], lists: &[Vec<String>]) -> bool {
+    launch_declares(args, &fixed_skip_flags()) || lists.iter().any(|d| launch_declares(args, d))
+}
+
+/// Does an agent's own session skip approvals: a flag K5 knows or one of
+/// `lists`, turned on ([`carries_declared`])?
+pub fn own_skips(args: &[String], lists: &[Vec<String>]) -> bool {
+    carries_declared(args, &fixed_skip_flags()) || lists.iter().any(|d| carries_declared(args, d))
 }
 
 /// Of `needs`, the names neither the start's environment, the vault nor

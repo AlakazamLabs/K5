@@ -268,15 +268,25 @@ fn skip_power_is_a_whole_declared_flag_never_one_word_of_a_pair() {
         k2_core::db::schema::AgentPreset::create(&conn, &id, "Pair Tool", "/usr/local/bin/pairtool", None, 1, 980, 0).expect("preset");
         conn.execute("UPDATE agent_presets SET danger_flags = ?2 WHERE id = ?1", rusqlite::params![id, r#"["--approval-mode","yolo"]"#]).expect("flags");
     }
-    // Every preset's declared flags, as the route gathers them.
-    let flat = a(&["--approval-mode", "yolo"]);
     let agent = |args: &[&str]| Caller::Agent(crate::sidecar_routes::AgentCaller { project_id: "p".into(), map_key: None, args: a(args), sandboxed: false });
-    assert!(!may_skip(&agent(&["--model", "yolo"]), &flat), "one word of a pair is no power");
-    assert!(may_skip(&agent(&["--approval-mode", "yolo"]), &flat), "the pair is");
-    assert!(may_skip(&agent(&["--approval-mode=yolo"]), &flat));
-    assert!(may_skip(&agent(&["--dangerously-skip-permissions"]), &flat), "a fixed flag is");
-    assert!(!may_skip(&agent(&[]), &flat));
-    assert!(may_skip(&Caller::Owner, &flat), "a person may");
+    assert!(!may_skip(&agent(&["--model", "yolo"])), "one word of a pair is no power");
+    assert!(may_skip(&agent(&["--approval-mode", "yolo"])), "the pair is");
+    assert!(may_skip(&agent(&["--approval-mode=yolo"])));
+    assert!(may_skip(&agent(&["--dangerously-skip-permissions"])), "a fixed flag is");
+    assert!(!may_skip(&agent(&[])));
+    assert!(may_skip(&Caller::Owner), "a person may");
+    // a flag turned off is no power, a flag turned on is.
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let yolo = format!("yolo-{}", uuid::Uuid::new_v4().simple());
+        k2_core::db::schema::AgentPreset::create(&conn, &yolo, "Yolo Tool", "/usr/local/bin/yolotool", None, 1, 981, 0).expect("preset");
+        conn.execute("UPDATE agent_presets SET danger_flags = ?2 WHERE id = ?1", rusqlite::params![yolo, r#"["--yolo","--auto-run"]"#]).expect("flags");
+    }
+    for off in [&["--yolo=false"][..], &["--auto-run=0"], &["--dangerously-skip-permissions=false"], &["--force=off"]] {
+        assert!(!may_skip(&agent(off)), "{off:?}");
+    }
+    assert!(may_skip(&agent(&["--auto-run=true"])) && may_skip(&agent(&["--auto-run"])), "turned on");
 }
 
 fn command_prints() -> Conv {

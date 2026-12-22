@@ -690,7 +690,7 @@ fn preset_for(cli: &str, harness: Option<&str>) -> Result<core::HarnessPreset, S
     let presets = k2_core::db::schema::AgentPreset::list(&conn).unwrap_or_default();
     for p in presets.iter().filter(|p| p.enabled == 1) {
         let Ok(hp) = core::resolve_preset(&conn, &p.id) else { continue };
-        if hp.provider == cli && !core::carries_skip_approvals(&hp.args, &hp.danger_flags) {
+        if hp.provider == cli && !k2_core::sidecar_driver::launch_skips(&hp.args, std::slice::from_ref(&hp.danger_flags)) {
             return Ok(hp);
         }
     }
@@ -708,18 +708,14 @@ fn no_more_power(caller: &Caller, args: &[String], label: &str) -> Result<(), Si
     let Caller::Agent(a) = caller else {
         return Ok(());
     };
-    let all_danger: Vec<String> = {
+    // Each preset's declared list on its own (a pair only whole); the start
+    // in any form, the agent's own session only by a flag it turns on.
+    let declared: Vec<Vec<String>> = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        k2_core::db::schema::AgentPreset::list(&conn)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|p| p.danger_flags)
-            .filter_map(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-            .flatten()
-            .collect()
+        k2_core::sidecar_driver::declared_lists(&conn)
     };
-    if core::carries_skip_approvals(args, &all_danger) && !core::carries_skip_approvals(&a.args, &all_danger) {
+    if k2_core::sidecar_driver::launch_skips(args, &declared) && !k2_core::sidecar_driver::own_skips(&a.args, &declared) {
         return Err(err(
             "forbidden",
             403,
@@ -1285,5 +1281,46 @@ mod tests {
         assert_eq!(msg_caller(&p), Caller::Login { username: "ana".into() });
         p.insert(CALLER_KIND_KEY.to_string(), "other".to_string());
         assert_eq!(msg_caller(&p), Caller::Invalid);
+    }
+
+    /// rule 5 reads each preset's declared flags as that
+    /// preset declares them. A word of a declared pair is no power of the
+    /// agent's own; a start's flag counts in its `flag=<any>` form, and a
+    /// declared `flag=value` in its two-word form.
+    #[test]
+    fn more_power_is_told_by_whole_declared_flags_in_every_form() {
+        k2_core::db::init_for_tests();
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            for flags in [r#"["--approval-mode","yolo"]"#, r#"["--mode=auto"]"#] {
+                let id = format!("wsp-{}", uuid::Uuid::new_v4().simple());
+                k2_core::db::schema::AgentPreset::create(&conn, &id, &id, "/usr/local/bin/wsptool", None, 1, 990, 0).expect("preset");
+                conn.execute("UPDATE agent_presets SET danger_flags = ?2 WHERE id = ?1", rusqlite::params![id, flags]).expect("flags");
+            }
+        }
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let agent = |args: &[&str]| Caller::Agent(sc::AgentCaller { project_id: "p".into(), map_key: None, args: a(args), sandboxed: false });
+        let refused = |own: &[&str], start: &[&str]| match no_more_power(&agent(own), &a(start), "x") {
+            Err(e) => (e.code, e.status) == ("forbidden", 403),
+            Ok(()) => false,
+        };
+        // A word of a declared pair is no power.
+        assert!(refused(&["--model", "yolo"], &["--dangerously-skip-permissions"]), "--model yolo is no skip power");
+        // A start's flag in its `flag=<any>` form.
+        for start in [&["--yolo=true"][..], &["--dangerously-skip-permissions=true"], &["--force=1"], &["--always-approve=yes"], &["--approval-mode=YOLO"]] {
+            assert!(refused(&[], start), "{start:?}");
+        }
+        // A declared `--mode=auto` in its two-word form, and as written.
+        assert!(refused(&[], &["--mode", "auto"]));
+        assert!(refused(&[], &["--mode=auto"]));
+        // A flag turned off is no power of the agent's own.
+        assert!(refused(&["--dangerously-skip-permissions=false"], &["--dangerously-skip-permissions"]));
+        // What is allowed stays allowed.
+        assert!(!refused(&["--dangerously-skip-permissions"], &["--dangerously-skip-permissions"]), "the same power");
+        assert!(!refused(&["--approval-mode", "yolo"], &["--yolo"]), "a whole declared pair is power");
+        assert!(!refused(&[], &["--model", "yolo"]), "a start with one word of a pair skips nothing");
+        assert!(!refused(&[], &["--mode", "plan"]));
+        assert!(no_more_power(&Caller::Owner, &a(&["--yolo"]), "x").is_ok(), "a person may");
     }
 }

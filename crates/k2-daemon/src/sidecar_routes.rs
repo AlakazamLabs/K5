@@ -729,18 +729,13 @@ fn handle_new(
         let conn = db.lock();
         core::resolve_preset(&conn, &harness)?
     };
-    // §7.3 rule 5: every preset's declared skip-approval flags count.
-    let all_danger: Vec<String> = match caller {
+    // §7.3 rule 5: every preset's declared skip-approval flags count, each
+    // list as its own preset declares it (a pair only whole).
+    let declared: Vec<Vec<String>> = match caller {
         Caller::Agent(_) => {
             let db = k2_core::db::shared();
             let conn = db.lock();
-            k2_core::db::schema::AgentPreset::list(&conn)
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|p| p.danger_flags)
-                .filter_map(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-                .flatten()
-                .collect()
+            k2_core::sidecar_driver::declared_lists(&conn)
         }
         _ => Vec::new(),
     };
@@ -749,7 +744,9 @@ fn handle_new(
     // sleeping sidecar resumes with its own saved arguments).
     let more_power_than = |launch: &[String]| -> Result<(), SidecarError> {
         if let Caller::Agent(a) = caller {
-            if core::carries_skip_approvals(launch, &all_danger) && !core::carries_skip_approvals(&a.args, &all_danger) {
+            // The start: a skip flag in any form (`--yolo=true`, `flag=value`).
+            // The agent's own session: only one that turns it on.
+            if k2_core::sidecar_driver::launch_skips(launch, &declared) && !k2_core::sidecar_driver::own_skips(&a.args, &declared) {
                 return Err(err(
                     "forbidden",
                     403,
@@ -766,7 +763,7 @@ fn handle_new(
     // and environment are stripped for a caller that may not skip
     // approvals, instead of refusing; `more_power_than` on the argv that
     // launches stays the fail-closed backstop for an undeclared one.
-    let may_skip = crate::sidecar_custom::may_skip(caller, &all_danger);
+    let may_skip = crate::sidecar_custom::may_skip(caller);
     if preset.custom.is_none() {
         more_power_than(&preset.args)?;
     }
