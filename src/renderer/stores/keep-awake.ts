@@ -30,6 +30,30 @@ export interface KeepAwakeEntry {
   settingUp: boolean
   /** Z35: the server has no `power/*` routes (before 0.43.0). Never poll it. */
   unavailable: boolean
+  /** How the last Set up ended, shown by its button; null before one, and
+   *  from the start of the next. One outcome at a time. */
+  setupResult: KeepAwakeSetupResult | null
+}
+
+/** A Set up's outcome. `reason` is the technical cause of a failure. */
+export type KeepAwakeSetupResult =
+  | { kind: 'done' }
+  | { kind: 'declined' }
+  | { kind: 'failed'; reason: string }
+
+/** The daemon's words for a password prompt the person cancelled
+ *  (power/macos.rs): its answer has no structured field for it. */
+const DECLINED_WORDS = 'admin dialog was declined'
+/** The prefix the daemon puts before a failure's cause (keep_awake.rs). */
+const STILL_SLEEPS = /^Lid closed will still sleep\.\s*/
+
+/** Set up's answer, in one outcome: done, declined, or failed with the
+ *  daemon's cause. */
+export function setupResultOf(ok: boolean, message: string | undefined): KeepAwakeSetupResult {
+  if (ok) return { kind: 'done' }
+  const text = (message ?? '').trim()
+  if (text.includes(DECLINED_WORDS)) return { kind: 'declined' }
+  return { kind: 'failed', reason: text.replace(STILL_SLEEPS, '') }
 }
 
 /** Which server, the scope its requests go to, and whether this caller may
@@ -50,6 +74,8 @@ interface KeepAwakeStore {
   /** Set up lid closed on the host: the one admin dialog. */
   setUp: (target: KeepAwakeTarget) => Promise<void>
   setOnBattery: (target: KeepAwakeTarget, on: boolean) => Promise<void>
+  /** Forget the last Set up's outcome (the menu closed). */
+  clearSetupResult: (key: string) => void
 }
 
 const BLANK: KeepAwakeEntry = Object.freeze({
@@ -58,6 +84,7 @@ const BLANK: KeepAwakeEntry = Object.freeze({
   busy: false,
   settingUp: false,
   unavailable: false,
+  setupResult: null,
 })
 
 /** A change refused on this computer (a Member, a view-only room). */
@@ -95,7 +122,7 @@ export const useKeepAwakeStore = create<KeepAwakeStore>((set, get) => {
       patch(target.key, epoch, { error: new KeepAwakeChangeRefusedError(target.scope.hostKey).message })
       return
     }
-    patch(target.key, epoch, { busy: true })
+    patch(target.key, epoch, { busy: true, setupResult: null })
     try {
       const status = parseKeepAwakeBody(await daemonCliPost<unknown>(target.scope, route, body))
       if (!status) throw new Error(`${route}: response has no keepAwake`)
@@ -131,14 +158,32 @@ export const useKeepAwakeStore = create<KeepAwakeStore>((set, get) => {
     setLidClosed: (target, on) => send(target, 'power/keep-awake', { lidClosed: on }),
     setUp: async (target) => {
       const epoch = epochOf(target.key)
-      patch(target.key, epoch, { settingUp: true })
+      if (!target.mayChange) {
+        patch(target.key, epoch, { error: new KeepAwakeChangeRefusedError(target.scope.hostKey).message })
+        return
+      }
+      // A new Set up starts clean: no earlier outcome or error stays up.
+      patch(target.key, epoch, { busy: true, settingUp: true, setupResult: null, error: null })
       try {
-        await send(target, 'power/helper', { action: 'setup' })
+        const raw = await daemonCliPost<unknown>(target.scope, 'power/helper', { action: 'setup' })
+        const status = parseKeepAwakeBody(raw)
+        if (!status) throw new Error('power/helper: response has no keepAwake')
+        const body = raw as { success?: unknown; message?: unknown }
+        const message = typeof body.message === 'string' ? body.message : status.message
+        // The outcome shows by the button, so the status block doesn't repeat it.
+        const { message: _shownByButton, ...rest } = status
+        patch(target.key, epoch, { status: rest, setupResult: setupResultOf(body.success === true, message) })
+      } catch (e) {
+        const reason = (e instanceof Error ? e.message : String(e)).replace(STILL_SLEEPS, '')
+        patch(target.key, epoch, { setupResult: { kind: 'failed', reason } })
       } finally {
-        patch(target.key, epoch, { settingUp: false })
+        patch(target.key, epoch, { busy: false, settingUp: false })
       }
     },
     setOnBattery: (target, on) => send(target, 'power/keep-awake', { onBattery: on }),
+    clearSetupResult: (key) => {
+      if (get().entries[key]?.setupResult) patch(key, epochOf(key), { setupResult: null })
+    },
   }
 })
 

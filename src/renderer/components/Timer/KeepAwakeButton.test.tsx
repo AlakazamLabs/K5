@@ -97,6 +97,7 @@ function status(over: Partial<KeepAwakeStatus>): KeepAwakeStatus {
 const NOT_SET_UP = 'Lid closed will still sleep: the power helper is not set up on this Mac'
 const SET_UP_HINT = 'Set up installs a small helper. macOS asks once for an admin password.'
 const ASK_AN_ADMIN = 'An admin sets up the power helper, in K2 on the host Mac.'
+const SET_UP_NOTE = 'Not set up yet. Set up installs a small helper. macOS asks once for your password.'
 
 /** One fixture per daemon state, with the daemon's own words. */
 const STATES: { name: string; s: KeepAwakeStatus; tone: string }[] = [
@@ -284,9 +285,11 @@ describe('KeepAwakeButton', () => {
       const needsSetup = s.lidClosed && s.lidSetup === 'needs_setup'
       expect(screen.queryByTestId('keep-awake-setup') !== null).toBe(needsSetup && s.canSetUp)
       if (needsSetup) {
+        // The status above already says the lid will still sleep: the note
+        // says only what Set up does, or who can run it.
         const note = screen.getByTestId('keep-awake-lid-note').textContent ?? ''
-        expect(note).toContain('lid closed will still sleep')
-        expect(note).toContain(s.lidSetupDetail)
+        expect(note).not.toMatch(/lid closed will still sleep/i)
+        expect(note).toBe(s.canSetUp ? SET_UP_NOTE : `Not set up yet. ${s.lidSetupDetail}`)
       }
       // The old dialog button and its words are gone from the menu.
       expect(screen.queryByTestId('keep-awake-approve')).toBeNull()
@@ -468,9 +471,7 @@ describe('KeepAwakeButton', () => {
     const button = await renderWith(STATES[4].s)
     h.daemonCliPost.mockResolvedValue({ success: true, message: 'Power helper set up.', keepAwake: STATES[2].s })
     fireEvent.click(button)
-    expect(screen.getByTestId('keep-awake-lid-note').textContent).toBe(
-      `Not set up: lid closed will still sleep. ${SET_UP_HINT}`,
-    )
+    expect(screen.getByTestId('keep-awake-lid-note').textContent).toBe(SET_UP_NOTE)
     await act(async () => {
       fireEvent.click(await screen.findByTestId('keep-awake-setup'))
     })
@@ -486,9 +487,7 @@ describe('KeepAwakeButton', () => {
     const button = await renderWith(STATES[5].s)
     fireEvent.click(button)
     expect(screen.queryByTestId('keep-awake-setup')).toBeNull()
-    expect(screen.getByTestId('keep-awake-lid-note').textContent).toBe(
-      `Not set up: lid closed will still sleep. ${ASK_AN_ADMIN}`,
-    )
+    expect(screen.getByTestId('keep-awake-lid-note').textContent).toBe(`Not set up yet. ${ASK_AN_ADMIN}`)
   })
 
   it('Also on battery goes to the daemon (shared with wake)', async () => {
@@ -633,5 +632,93 @@ describe('parseKeepAwakeBody', () => {
     const parsedMember = parseKeepAwakeBody({ keepAwake: { ...STATES[0].s, canChange: false } })
     if (!parsedMember) throw new Error('member body did not parse')
     expect(parsedMember.canChange).toBe(false)
+  })
+})
+
+describe('Set up: the wait and its outcome, under the button', () => {
+  const DECLINED = 'Lid closed will still sleep. The admin dialog was declined.'
+  const FAILED = 'Lid closed will still sleep. Helper install failed: exit 1'
+
+  async function openNeedingSetup(): Promise<HTMLElement> {
+    const button = await renderWith(STATES[4].s)
+    fireEvent.click(button)
+    return screen.findByTestId('keep-awake-setup')
+  }
+
+  it('guard: while the password prompt is open the button stays, says so, and ignores presses', async () => {
+    const setup = await openNeedingSetup()
+    let resolve: (v: unknown) => void = () => {}
+    h.daemonCliPost.mockReturnValue(new Promise((r) => (resolve = r)))
+    await act(async () => {
+      fireEvent.click(setup)
+    })
+    const busy = screen.getByTestId('keep-awake-setup')
+    expect(busy.getAttribute('aria-disabled')).toBe('true')
+    expect(busy.getAttribute('aria-busy')).toBe('true')
+    // Not the shared disabled look: focus and the label's colour stay.
+    expect((busy as HTMLButtonElement).disabled).toBe(false)
+    expect(busy.textContent).toBe('Waiting for password…')
+    expect(busy.querySelector('[data-k2-spinner]')).not.toBeNull()
+    expect(screen.getByTestId('keep-awake-setup-hint').textContent).toBe('macOS shows it in a separate window.')
+    expect(screen.queryByTestId('keep-awake-setting-up')).toBeNull()
+    await act(async () => {
+      fireEvent.click(busy)
+    })
+    expect(h.daemonCliPost).toHaveBeenCalledTimes(1)
+    await act(async () => resolve({ success: false, message: DECLINED, keepAwake: { ...STATES[4].s, message: DECLINED } }))
+    expect(screen.getByTestId('keep-awake-setup').getAttribute('aria-busy')).toBeNull()
+    expect(screen.queryByTestId('keep-awake-setup-hint')).toBeNull()
+  })
+
+  it('guard: a cancelled prompt is the neutral line; a failure replaces it in the error colour, with its cause', async () => {
+    const setup = await openNeedingSetup()
+    h.daemonCliPost.mockResolvedValueOnce({ success: false, message: DECLINED, keepAwake: { ...STATES[4].s, message: DECLINED } })
+    await act(async () => {
+      fireEvent.click(setup)
+    })
+    const declined = await screen.findByTestId('keep-awake-setup-result')
+    expect(declined.getAttribute('data-result')).toBe('declined')
+    expect(declined.textContent).toBe('You cancelled the password prompt. Press Set up to try again.')
+    expect(declined.className).toContain('--color-text-secondary')
+    // The daemon's words stay out of the status block.
+    expect(screen.queryByTestId('keep-awake-message')).toBeNull()
+
+    h.daemonCliPost.mockResolvedValueOnce({ success: false, message: FAILED, keepAwake: { ...STATES[4].s, message: FAILED } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('keep-awake-setup'))
+    })
+    await waitFor(() => expect(screen.getByTestId('keep-awake-setup-result').getAttribute('data-result')).toBe('failed'))
+    expect(screen.getAllByTestId('keep-awake-setup-result')).toHaveLength(1)
+    const failed = screen.getByTestId('keep-awake-setup-result')
+    expect(failed.querySelector('p')?.textContent).toBe("Set up didn't finish. Press Set up to try again.")
+    expect(failed.querySelector('p')?.className).toContain('--color-status-error-text')
+    expect(screen.getByTestId('keep-awake-setup-reason').textContent).toBe('Helper install failed: exit 1')
+    expect(screen.queryByTestId('keep-awake-error')).toBeNull()
+  })
+
+  it('guard: done shows the tick and "Lid closed is set up."; the button goes and the note says when it works', async () => {
+    const setup = await openNeedingSetup()
+    h.daemonCliPost.mockResolvedValueOnce({ success: true, message: 'Power helper set up.', keepAwake: STATES[2].s })
+    await act(async () => {
+      fireEvent.click(setup)
+    })
+    const done = await screen.findByTestId('keep-awake-setup-result')
+    expect(done.getAttribute('data-result')).toBe('done')
+    expect(done.textContent).toBe('Lid closed is set up.')
+    expect(done.querySelector('svg')).not.toBeNull()
+    expect(done.querySelector('span')?.className).toContain('--color-status-ok-soft')
+    expect(screen.queryByTestId('keep-awake-setup')).toBeNull()
+    expect(screen.getByTestId('keep-awake-lid-note').textContent).toBe('Works while Keep awake is on.')
+  })
+
+  it('guard: closing the menu forgets the outcome', async () => {
+    const setup = await openNeedingSetup()
+    h.daemonCliPost.mockResolvedValueOnce({ success: false, message: DECLINED, keepAwake: STATES[4].s })
+    await act(async () => {
+      fireEvent.click(setup)
+    })
+    await screen.findByTestId('keep-awake-setup-result')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(keepAwakeEntryFor(primaryScope().id).setupResult).toBe(null)
   })
 })

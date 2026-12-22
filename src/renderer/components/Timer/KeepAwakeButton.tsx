@@ -9,7 +9,7 @@ import {
   type KeepAwakeStatus,
   type KeepAwakeTone,
 } from '@/lib/keep-awake'
-import { Checkbox, Radio } from '@/components/ui'
+import { Button, Checkbox, Radio, Spinner } from '@/components/ui'
 import {
   keepAwakeMayChange,
   roomServerState,
@@ -18,6 +18,7 @@ import {
 } from '@/components/TopBar/top-bar-scope'
 import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
 import {
+  CheckIcon,
   MugIcon,
   TOP_BAR_ICON_ACTIVE_CLASS,
   TOP_BAR_ICON_REST_CLASS,
@@ -26,6 +27,12 @@ import {
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useNavServerName } from '@/components/TopBar/nav-server-name'
 import { useTip } from '@/lib/tip'
+import { usePageViewStore } from '@/stores/page-view'
+import { scopeForHost } from '@/kessel/server-scope'
+import { LOCAL_HOME_HOST } from '@/lib/host-key'
+import { isWebClient } from '@/lib/is-web'
+import { isMacPlatform } from '@/lib/desktop-chrome'
+import type { TopBarTarget } from '@/components/TopBar/top-bar-scope'
 
 /** While Keep awake is on, re-read the daemon's truth this often (agents
  *  start and stop, the power source changes). Off: no polling. */
@@ -53,12 +60,15 @@ const MUG_FILL: Record<KeepAwakeMode, MugFill> = {
 const noDrag = { WebkitAppRegion: 'no-drag' } as any
 
 /** The line under "Also with the lid closed": plainly what holds and what
- *  does not. Setup words come from the daemon. */
+ *  does not. Needing setup, it says only what Set up does (the status above
+ *  already says the lid will still sleep); who else can set it up comes from
+ *  the daemon. */
 function lidClosedNote(s: KeepAwakeStatus, needsSetup: boolean): string {
   if (!s.lidClosed) return 'Off: Keep awake holds with the lid open only. Lid closed will still sleep.'
-  if (needsSetup) return `Not set up: lid closed will still sleep. ${s.lidSetupDetail}`.trim()
+  if (needsSetup && s.canSetUp) return 'Not set up yet. Set up installs a small helper. macOS asks once for your password.'
+  if (needsSetup) return `Not set up yet. ${s.lidSetupDetail}`.trim()
   if (s.lidSetup === 'unavailable') return `Lid closed will still sleep: ${s.lidSetupDetail}`
-  return 'On: stays awake with the lid closed while Keep awake holds.'
+  return 'Works while Keep awake is on.'
 }
 
 /**
@@ -76,10 +86,26 @@ function lidClosedNote(s: KeepAwakeStatus, needsSetup: boolean): string {
  */
 export default function KeepAwakeButton(): React.JSX.Element | null {
   const tip = useTip()
-  const target = useTopBarScope()
+  const followed = useTopBarScope()
+  const page = usePageViewStore((s) => s.page)
+  const remote = useConnectHostStore((s) => s.activeHost !== 'local')
+  // On Home, Keep awake is the computer in front of you, even while the
+  // window is on another server; a focused remote Home room still shows
+  // its own server. This computer's daemon is reached on its own scope.
+  const thisComputer =
+    page === 'home' && remote && !isWebClient() && !(followed.room !== null && followed.scope.isRemote)
+  const target = useMemo<TopBarTarget>(
+    () =>
+      thisComputer
+        ? { room: null, scope: scopeForHost(LOCAL_HOME_HOST), key: LOCAL_HOME_HOST, label: null, isWindowServer: false }
+        : followed,
+    [thisComputer, followed],
+  )
+  const here = isMacPlatform() ? 'this Mac' : 'this computer'
   const roomLabel = target.label
   // The Home | Server bar (switch off by default) always names the server.
-  const serverName = useNavServerName(roomLabel)
+  const navServerName = useNavServerName(roomLabel)
+  const serverName = thisComputer ? here : navServerName
   const roomStatus = usePoolHostStatus(target.room ? target.key : null)
   const serverState = target.room ? roomServerState(roomStatus) : 'ok'
   const entry = useKeepAwakeStore((s) => s.entries[target.key])
@@ -97,21 +123,28 @@ export default function KeepAwakeButton(): React.JSX.Element | null {
   const busy = entry?.busy ?? false
   const error = entry?.error ?? null
   const settingUp = entry?.settingUp ?? false
+  const setupResult = entry?.setupResult ?? null
   const unavailable = entry?.unavailable ?? false
   const loadEntry = useKeepAwakeStore((s) => s.load)
   const setModeOf = useKeepAwakeStore((s) => s.setMode)
   const setLidClosedOf = useKeepAwakeStore((s) => s.setLidClosed)
   const setUpOf = useKeepAwakeStore((s) => s.setUp)
   const setOnBatteryOf = useKeepAwakeStore((s) => s.setOnBattery)
-  const remote = useConnectHostStore((s) => s.activeHost !== 'local')
+  const clearSetupResult = useKeepAwakeStore((s) => s.clearSetupResult)
   const [open, setOpen] = useState(false)
   const close = useCallback(() => setOpen(false), [])
+  // A Set up's outcome is for the menu it happened in: closing forgets it.
+  useEffect(() => {
+    if (!open) clearSetupResult(target.key)
+  }, [open, clearSetupResult, target.key])
   // The menu floats on the app's popover layer (portalled to <body>), so the
   // top bar's frosted capsule can't trap it under the tiles. The hook closes
   // it on an outside click or Escape and claims its box over a Browser page.
   // Only while the button shows (an older server, or one whose entry was
   // dropped, shows nothing).
-  const shown = (roomLabel !== null && (serverState !== 'ok' || unavailable)) || status !== null
+  // No daemon on this computer (Home): the menu still opens, to say so.
+  const notRunning = thisComputer && status === null && error !== null
+  const shown = (roomLabel !== null && (serverState !== 'ok' || unavailable)) || status !== null || notRunning
   const menu = useAnchoredMenu<HTMLDivElement>({
     open: open && shown,
     onClose: close,
@@ -175,7 +208,7 @@ export default function KeepAwakeButton(): React.JSX.Element | null {
           data-tour="topbar-keep-awake"
           data-state={unavailable ? 'unavailable' : 'unknown'}
           data-tone="off"
-          className={`flex h-6 w-5 items-center justify-center opacity-60 transition-colors ${TONE_CLASS.off}`}
+          className={`flex h-6 w-5 items-center justify-center transition-colors ${TONE_CLASS.off}`}
           style={noDrag}
           onClick={() => setOpen((was) => !was)}
         >
@@ -184,9 +217,48 @@ export default function KeepAwakeButton(): React.JSX.Element | null {
         {open &&
           popover(
             <>
-              <header className="text-[12px] text-[var(--color-text-primary)]">Keep awake</header>
+              <header className="text-[12px] font-semibold text-[var(--color-text-primary)]">Keep awake</header>
               <p data-testid="keep-awake-unknown" className="mt-1 text-[11px] text-[var(--color-text-muted)]">
                 {body}
+              </p>
+            </>,
+          )}
+      </div>
+    )
+  }
+
+  // This computer runs no daemon (or it does not answer): say so, no controls.
+  if (notRunning) {
+    const title = `Keep awake: ${PRODUCT_NAME} isn't running on ${here}`
+    return (
+      <div className="relative ml-0.5 flex items-center no-drag" ref={rootRef}>
+        <button
+          type="button"
+          aria-label={title}
+          title={tip(title)}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          data-testid="keep-awake"
+          data-tour="topbar-keep-awake"
+          data-state="not-running"
+          data-tone="off"
+          className={`flex h-6 w-5 items-center justify-center transition-colors ${TONE_CLASS.off}`}
+          style={noDrag}
+          onClick={() => {
+            setOpen((was) => {
+              if (!was) void load()
+              return !was
+            })
+          }}
+        >
+          <MugIcon fill="none" className="flex-shrink-0" />
+        </button>
+        {open &&
+          popover(
+            <>
+              <header className="text-[12px] font-semibold text-[var(--color-text-primary)]">Keep awake</header>
+              <p data-testid="keep-awake-not-running" className="mt-1 text-[11px] text-[var(--color-text-muted)]">
+                {PRODUCT_NAME} isn't running on {here} itself, so it can't be kept awake from here.
               </p>
             </>,
           )}
@@ -248,13 +320,17 @@ export default function KeepAwakeButton(): React.JSX.Element | null {
       {open &&
         popover(
           <>
-            <header className="text-[12px] text-[var(--color-text-primary)]">Keep awake</header>
+            <header className="text-[12px] font-semibold text-[var(--color-text-primary)]">Keep awake</header>
             {target.room !== null ? (
               target.scope.isRemote ? (
                 <p data-testid="keep-awake-whose" className="mt-1 text-[11px] text-[var(--color-text-muted)]">
                   This keeps {roomLabel} awake, not this computer.
                 </p>
               ) : null
+            ) : thisComputer ? (
+              <p data-testid="keep-awake-whose" className="mt-1 text-[11px] text-[var(--color-text-muted)]">
+                This keeps {here} awake.
+              </p>
             ) : remote ? (
               <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">
                 This keeps the host awake, not this laptop.
@@ -295,11 +371,6 @@ export default function KeepAwakeButton(): React.JSX.Element | null {
                   {status.message}
                 </p>
               ) : null}
-              {settingUp ? (
-                <p data-testid="keep-awake-setting-up" className="mt-1 text-[11px] text-[var(--color-text-secondary)]">
-                  Waiting for the admin password on {remote ? 'the host Mac' : 'this Mac'}…
-                </p>
-              ) : null}
               {error ? (
                 <p data-testid="keep-awake-error" className="mt-1 text-[11px] text-[var(--color-status-error-soft)]">
                   {error}
@@ -308,13 +379,16 @@ export default function KeepAwakeButton(): React.JSX.Element | null {
             </div>
             {status.lidSwitch ? (
               <div className="mt-2">
-                <label className="flex items-center gap-2 text-[11px] text-[var(--color-text-secondary)]">
-                  <Checkbox
-                    data-testid="keep-awake-lid"
-                    checked={status.lidClosed}
-                    disabled={controlsDisabled}
-                    onChange={(e) => void setLidClosed(e.currentTarget.checked)}
-                  />
+                <label className="flex items-start gap-2 text-[11px] text-[var(--color-text-secondary)]">
+                  {/* Centred on the label's first line, however many it takes. */}
+                  <span className="flex h-[1lh] items-center">
+                    <Checkbox
+                      data-testid="keep-awake-lid"
+                      checked={status.lidClosed}
+                      disabled={controlsDisabled}
+                      onChange={(e) => void setLidClosed(e.currentTarget.checked)}
+                    />
+                  </span>
                   Also with the lid closed
                 </label>
                 <p data-testid="keep-awake-lid-note" className="mt-0.5 pl-[22px] text-[11px] text-[var(--color-text-muted)]">
@@ -322,28 +396,72 @@ export default function KeepAwakeButton(): React.JSX.Element | null {
                 </p>
                 {/* Set up is an Admin at the host itself, so never from a room
                     (power/helper is not a room write). */}
+                {/* Set up, and the outcome of the last one right under it. While
+                    macOS shows its password prompt the button keeps its place,
+                    its focus and its label's colour, and ignores presses. */}
                 {lidNeedsSetup && status.canSetUp && target.room === null ? (
-                  <button
-                    type="button"
+                  <Button
+                    variant="quiet"
+                    size="sm"
                     data-testid="keep-awake-setup"
-                    disabled={busy}
-                    className="mt-1 ml-[22px] text-[11px] font-mono text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] disabled:opacity-60"
-                    onClick={() => void setUp()}
+                    disabled={busy && !settingUp}
+                    aria-disabled={settingUp || undefined}
+                    aria-busy={settingUp || undefined}
+                    className={`mt-1.5 ml-[22px] inline-flex items-center gap-1.5${settingUp ? ' pointer-events-none' : ''}`}
+                    onClick={() => {
+                      if (!settingUp) void setUp()
+                    }}
                   >
-                    Set up
-                  </button>
+                    {settingUp ? (
+                      <>
+                        <Spinner />
+                        Waiting for password…
+                      </>
+                    ) : (
+                      'Set up'
+                    )}
+                  </Button>
+                ) : null}
+                {settingUp ? (
+                  <p data-testid="keep-awake-setup-hint" className="mt-1 pl-[22px] text-[11px] text-[var(--color-text-muted)]">
+                    macOS shows it in a separate window.
+                  </p>
+                ) : setupResult?.kind === 'declined' ? (
+                  <p data-testid="keep-awake-setup-result" data-result="declined" role="status" className="mt-1 pl-[22px] text-[11px] text-[var(--color-text-secondary)]">
+                    You cancelled the password prompt. Press Set up to try again.
+                  </p>
+                ) : setupResult?.kind === 'failed' ? (
+                  <div data-testid="keep-awake-setup-result" data-result="failed" role="status" className="mt-1 pl-[22px] text-[11px]">
+                    <p className="text-[var(--color-status-error-text)]">
+                      Set up didn't finish. Press Set up to try again.
+                    </p>
+                    {setupResult.reason ? (
+                      <p data-testid="keep-awake-setup-reason" className="mt-0.5 text-[var(--color-text-muted)]">
+                        {setupResult.reason}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : setupResult?.kind === 'done' ? (
+                  <p data-testid="keep-awake-setup-result" data-result="done" role="status" className="mt-1 flex items-center gap-1.5 pl-[22px] text-[11px] text-[var(--color-text-secondary)]">
+                    <span className="text-[var(--color-status-ok-soft)]">
+                      <CheckIcon size={12} />
+                    </span>
+                    Lid closed is set up.
+                  </p>
                 ) : null}
               </div>
             ) : null}
             {status.platform === 'macos' ? (
-              <label className="mt-2 flex items-center gap-2 text-[11px] text-[var(--color-text-secondary)]">
-                <Checkbox
-                  data-testid="keep-awake-battery"
-                  checked={status.alsoOnBattery}
-                  disabled={controlsDisabled}
-                  onChange={(e) => void setOnBattery(e.currentTarget.checked)}
-                />
-                Also on battery (lid closed, down to {status.batteryFloorPercent}%)
+              <label className="mt-2 flex items-start gap-2 text-[11px] text-[var(--color-text-secondary)]">
+                <span className="flex h-[1lh] items-center">
+                  <Checkbox
+                    data-testid="keep-awake-battery"
+                    checked={status.alsoOnBattery}
+                    disabled={controlsDisabled}
+                    onChange={(e) => void setOnBattery(e.currentTarget.checked)}
+                  />
+                </span>
+                <span>Also on battery (lid closed, down to {status.batteryFloorPercent}%)</span>
               </label>
             ) : null}
           </>,
