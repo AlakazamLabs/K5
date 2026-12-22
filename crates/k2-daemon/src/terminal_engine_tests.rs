@@ -161,11 +161,15 @@ fn in_this_build_the_switch_cannot_be_reached() {
     assert!(!available, "kessel-term is not wired into sessions in this build");
     crate::test_support::with_temp_home(|| {
         assert_eq!(body(&handle_get(true)), json!({ "on": false, "available": false, "canChange": false, "note": NOTE }));
-        for (by, on) in [(Some("owner-token"), Some("true")), (Some("user:bea"), Some("false")), (None, Some("true")), (Some("owner-token"), Some("x"))] {
+        for (by, on) in [(Some("owner-token"), Some("true")), (Some("user:bea"), Some("false")), (Some("owner-token"), Some("x"))] {
             let r = handle_set(by, on);
             assert_eq!(r.status, "409 Conflict", "{by:?} {on:?}: {}", r.body);
             assert_eq!(body(&r), json!({ "error": NOT_IN_THIS_BUILD, "code": "not_in_this_build" }));
         }
+        // Anyone else is refused as anyone else, before the build is said.
+        let r = handle_set(None, Some("true"));
+        assert_eq!(r.status, "403 Forbidden", "{}", r.body);
+        assert_eq!(body(&r)["code"], "owner_or_admin_only");
         assert!(settings_file().is_none_or(|f| f.get(SETTING_KEY).is_none()), "nothing saved");
         assert!(flips().is_empty(), "nothing audited");
         // A file that says on (written by hand, or by a later build) is not read.

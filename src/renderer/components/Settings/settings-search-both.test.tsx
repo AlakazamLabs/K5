@@ -70,6 +70,13 @@ afterEach(() => {
 })
 
 describe('the results', () => {
+  it('the new terminal engine is listed only where the server shows its switch', () => {
+    const has = (shown: boolean): boolean => allSettingEntries({ terminalEngineShown: shown }).some((e) => e.id === 'terminal.engine')
+    expect(has(false)).toBe(false)
+    expect(allSettingEntries().some((e) => e.id === 'terminal.engine')).toBe(false)
+    expect(has(true)).toBe(true)
+  })
+
   it('switch off: the cog’s, unlabelled, exactly as before', () => {
     const all = allSettingEntries()
     expect(searchBoth(all, { panelOn: false, cog: { on: false }, serverName: 'alpha' })).toEqual(all)

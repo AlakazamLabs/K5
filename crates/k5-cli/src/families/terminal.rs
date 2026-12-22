@@ -33,8 +33,8 @@
 //!    /cli/terminal/engine)" || exit 1`, `on`/`off` the same with
 //!    `cli_request_post /cli/terminal/engine/set on=true|false`; another
 //!    word is its usage line, exit 2, nothing sent. Then `cli_print_or_fail
-//!    "$resp" /cli/terminal/engine >/dev/null` (its error line and exit, the
-//!    body itself never shown) and the Python's lines: [`ENGINE_NOT_IN_BUILD`]
+//!    "$resp" <the route asked> >/dev/null` (its error line, naming that
+//!    route, and exit; the body itself never shown) and the Python's lines: [`ENGINE_NOT_IN_BUILD`]
 //!    alone for `"available": false`, else `New terminal engine: on|off`
 //!    (on only for `"on": true`) and [`ENGINE_NOTE`].
 //! 7. The EXIT trap's lines ([`crate::prelude::Closing`]).
@@ -447,7 +447,7 @@ fn engine(client: &mut Client, closing: &mut Closing, on: Option<bool>) -> Exit 
         }
         Err(_) => return Exit::Error,
     };
-    if let super::workspace::Verdict::Error(err) = super::workspace::verdict(&resp, ENGINE) {
+    if let super::workspace::Verdict::Error(err) = super::workspace::verdict(&resp, endpoint) {
         out::stderr_line(&format!("Error: {err}"));
         return super::workspace::refused_or(&resp, Exit::Error);
     }
@@ -782,11 +782,12 @@ mod tests {
         for shell in [
             r#"local usage="Usage: k2 terminal engine [on|off]""#,
             r#"case "${1:-}" in"#,
-            r#""") resp="$(cli_request /cli/terminal/engine)" || exit 1 ;;"#,
-            r#"on) resp="$(cli_request_post /cli/terminal/engine/set "on=true")" || exit 1 ;;"#,
-            r#"off) resp="$(cli_request_post /cli/terminal/engine/set "on=false")" || exit 1 ;;"#,
+            r#"local resp endpoint=/cli/terminal/engine"#,
+            r#""") resp="$(cli_request "$endpoint")" || exit 1 ;;"#,
+            r#"on) endpoint=/cli/terminal/engine/set; resp="$(cli_request_post "$endpoint" "on=true")" || exit 1 ;;"#,
+            r#"off) endpoint=/cli/terminal/engine/set; resp="$(cli_request_post "$endpoint" "on=false")" || exit 1 ;;"#,
             r#"*) echo "$usage" >&2; exit 2 ;;"#,
-            r#"cli_print_or_fail "$resp" /cli/terminal/engine >/dev/null"#,
+            r#"cli_print_or_fail "$resp" "$endpoint" >/dev/null"#,
             r#"print("New terminal engine: %s" % ("on" if d.get("on") is True else "off"))"#,
         ] {
             assert!(body.contains(shell), "cmd_terminal_engine no longer has {shell:?}");

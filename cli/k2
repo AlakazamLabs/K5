@@ -6251,14 +6251,14 @@ cmd_terminal_spawn() {
 cmd_terminal_engine() {
     local usage="Usage: k2 terminal engine [on|off]"
     if _wants_help "$@"; then echo "$usage"; return 0; fi
-    local resp
+    local resp endpoint=/cli/terminal/engine
     case "${1:-}" in
-        "") resp="$(cli_request /cli/terminal/engine)" || exit 1 ;;
-        on) resp="$(cli_request_post /cli/terminal/engine/set "on=true")" || exit 1 ;;
-        off) resp="$(cli_request_post /cli/terminal/engine/set "on=false")" || exit 1 ;;
+        "") resp="$(cli_request "$endpoint")" || exit 1 ;;
+        on) endpoint=/cli/terminal/engine/set; resp="$(cli_request_post "$endpoint" "on=true")" || exit 1 ;;
+        off) endpoint=/cli/terminal/engine/set; resp="$(cli_request_post "$endpoint" "on=false")" || exit 1 ;;
         *) echo "$usage" >&2; exit 2 ;;
     esac
-    cli_print_or_fail "$resp" /cli/terminal/engine >/dev/null
+    cli_print_or_fail "$resp" "$endpoint" >/dev/null
     printf '%s' "$resp" | python3 -c 'import json,sys
 d = json.load(sys.stdin)
 if d.get("available") is False:

@@ -42,6 +42,7 @@ import {
   TERMINAL_ENGINE_MANAGERS_ONLY,
   TERMINAL_ENGINE_MANIFEST,
   TerminalEngineRow,
+  useTerminalEngineShown,
 } from './TerminalEngineRow'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import type { ServerScope } from '@/kessel/server-scope'
@@ -117,6 +118,7 @@ describe('New terminal engine', () => {
     ['an older server (404)', () => (cli.readError = new DaemonHttpError('raw', 404, null, null, null))],
     ['a refused read (403)', () => (cli.readError = new DaemonHttpError('raw', 403, null, null, null))],
     ['an answer that is not one', () => (cli.engine = { on: 'yes' } as unknown as Engine)],
+    ['a read that fails (a server still starting)', () => (cli.readError = new DaemonHttpError('raw', 503, null, null, null))],
     ['a build without the new engine', () => (cli.engine = { on: false, canChange: false, available: false } as Engine)],
   ] as const) {
     it(`shows nothing for ${what}`, async () => {
@@ -127,6 +129,24 @@ describe('New terminal engine', () => {
       expect(container.innerHTML).toBe('')
     })
   }
+
+  it('useTerminalEngineShown: true only where the server shows the switch', async () => {
+    let seen: boolean[] = []
+    function Probe(): null {
+      seen.push(useTerminalEngineShown())
+      return null
+    }
+    cli.engine = { on: false, canChange: true, available: false } as Engine
+    render(<Probe />)
+    await act(async () => undefined)
+    await act(async () => undefined)
+    expect(seen.at(-1)).toBe(false)
+    cleanup()
+    seen = []
+    cli.engine = { on: false, canChange: true }
+    render(<Probe />)
+    await waitFor(() => expect(seen.at(-1)).toBe(true))
+  })
 
   it('is in the settings search under Terminal → Engine', () => {
     expect(TERMINAL_ENGINE_MANIFEST).toEqual([

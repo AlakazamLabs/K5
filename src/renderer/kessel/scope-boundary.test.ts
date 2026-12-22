@@ -202,6 +202,8 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   // server (Settings → Terminal), read and changed there like the rows
   // beside it.
   'components/Settings/sections/TerminalSection.tsx',
+  // Whether that server shows the switch, for Settings' row and its search.
+  'components/Settings/sections/TerminalEngineRow.tsx',
   // Send feedback to K2 (PF6): the dialog and its settings rows talk to the
   // window's own server, like every other window-level route.
   'components/SendFeedback/SendFeedbackDialog.tsx',

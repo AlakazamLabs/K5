@@ -125,15 +125,10 @@ pub fn handle_set(by: Option<&str>, on: Option<&str>) -> CliResponse {
 }
 
 /// [`handle_set`] for a build where kessel-term is `available` or not: not,
-/// every change is refused (409) and nothing is saved or audited.
+/// every change the owner or an Admin asks for is refused (409; anyone else
+/// gets 403 first) and nothing is saved or audited.
 pub(crate) fn handle_set_in(available: bool, by: Option<&str>, on: Option<&str>) -> CliResponse {
-    if !available {
-        return CliResponse {
-            status: "409 Conflict",
-            content_type: "application/json",
-            body: json!({ "error": NOT_IN_THIS_BUILD, "code": "not_in_this_build" }).to_string(),
-        };
-    }
+    // Who first: anyone else learns nothing about this build's switch.
     let Some(by) = by else {
         return CliResponse {
             status: "403 Forbidden",
@@ -141,6 +136,13 @@ pub(crate) fn handle_set_in(available: bool, by: Option<&str>, on: Option<&str>)
             body: json!({ "error": MANAGERS_ONLY, "code": "owner_or_admin_only" }).to_string(),
         };
     };
+    if !available {
+        return CliResponse {
+            status: "409 Conflict",
+            content_type: "application/json",
+            body: json!({ "error": NOT_IN_THIS_BUILD, "code": "not_in_this_build" }).to_string(),
+        };
+    }
     let on = match on {
         Some("true") => true,
         Some("false") => false,

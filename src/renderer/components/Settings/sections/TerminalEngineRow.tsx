@@ -4,7 +4,7 @@ import { SETTING_ROW_HINT, SETTING_ROW_LABEL, SaveError, SaveNote, SettingSwitch
 import type { SettingEntry } from '../searchManifest'
 import { daemonCliGet, daemonCliPostQuery } from '@/lib/daemon-cli'
 import { DaemonHttpError, httpStatusOf } from '@/lib/daemon-http-error'
-import type { ServerScope } from '@/kessel/server-scope'
+import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 
 // Settings → Terminal → Engine: "New terminal engine" (kessel-term, the
 // daemon's `kesselTerm` setting, `terminal_engine.rs`). On: terminals that
@@ -64,10 +64,30 @@ function refusalText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+/** Whether this window's server shows the switch (it answers the read and
+ *  has the new engine): the settings search lists the row only then, so no
+ *  search result leads to a page without it. */
+export function useTerminalEngineShown(): boolean {
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    let live = true
+    readTerminalEngine(primaryScope())
+      .then((e) => {
+        if (live) setShown(!!e)
+      })
+      .catch(() => {
+        if (live) setShown(false)
+      })
+    return () => {
+      live = false
+    }
+  }, [])
+  return shown
+}
+
 export function TerminalEngineRow({ scope }: { scope: ServerScope }): React.JSX.Element | null {
   const [engine, setEngine] = useState<TerminalEngine | null>(null)
   const [hidden, setHidden] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const save = useSaveStatus()
 
@@ -79,15 +99,18 @@ export function TerminalEngineRow({ scope }: { scope: ServerScope }): React.JSX.
         if (!e) setHidden(true)
         else setEngine(e)
       })
-      .catch((e: unknown) => {
-        if (live) setError(`Couldn't read this setting: ${refusalText(e)}`)
+      // A read that fails (a server still starting, a dropped link) shows
+      // nothing, as a server without the switch does: never a row for a
+      // switch this server may not have.
+      .catch(() => {
+        if (live) setHidden(true)
       })
     return () => {
       live = false
     }
   }, [scope])
 
-  if (hidden || (!engine && !error)) return null
+  if (hidden || !engine) return null
 
   const canChange = !!engine?.canChange
   const on = engine?.on ?? false
@@ -95,7 +118,6 @@ export function TerminalEngineRow({ scope }: { scope: ServerScope }): React.JSX.
   const flip = (): void => {
     if (!canChange || busy || !engine) return
     setBusy(true)
-    setError(null)
     save.reset()
     daemonCliPostQuery<TerminalEngine>(scope, 'terminal/engine/set', { on: !on })
       .then((e) => {
@@ -122,11 +144,6 @@ export function TerminalEngineRow({ scope }: { scope: ServerScope }): React.JSX.
       </div>
       <div className={SETTING_ROW_HINT}>{TERMINAL_ENGINE_HINT}</div>
       {engine && !canChange ? <div className={SETTING_ROW_HINT}>{TERMINAL_ENGINE_MANAGERS_ONLY}</div> : null}
-      {error ? (
-        <p role="alert" className="type-hint text-[var(--color-status-error-soft)] mt-1">
-          {error}
-        </p>
-      ) : null}
       <SaveError state={save.state} />
     </SettingSwitchRow>
   )

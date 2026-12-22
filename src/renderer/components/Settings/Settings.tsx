@@ -18,7 +18,7 @@ import TopBarUtilities from '@/components/TopBar/TopBarUtilities'
 import { BetaTag, Surface, Tag } from '@/components/ui'
 import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'
 import { TerminalSection, TERMINAL_MANIFEST } from './sections/TerminalSection'
-import { TERMINAL_ENGINE_MANIFEST } from './sections/TerminalEngineRow'
+import { TERMINAL_ENGINE_MANIFEST, useTerminalEngineShown } from './sections/TerminalEngineRow'
 import { CodeEditorSettingsSection, CODE_EDITOR_MANIFEST } from './sections/CodeEditorSettingsSection'
 import { EditorsSection, EDITORS_MANIFEST } from './sections/EditorsSection'
 import { AgentsSection, AGENTS_MANIFEST } from './sections/AgentsSection'
@@ -362,7 +362,10 @@ export function settingsNav({
  *  included). The profile panel's search reads it too (settings-search-both).
  *  `agentPaneShown`: the "Use the agent pane" rows (Beta) only while they
  *  show (`useAgentPaneShown`, a hook, so the caller reads it). */
-export function allSettingEntries({ agentPaneShown = false }: { agentPaneShown?: boolean } = {}): SettingEntry[] {
+export function allSettingEntries({
+  agentPaneShown = false,
+  terminalEngineShown = false,
+}: { agentPaneShown?: boolean; terminalEngineShown?: boolean } = {}): SettingEntry[] {
   return [
     ...GENERAL_MANIFEST,
     ...GETTING_STARTED_MANIFEST,
@@ -387,7 +390,8 @@ export function allSettingEntries({ agentPaneShown = false }: { agentPaneShown?:
     ...AGENT_SKILLS_MANIFEST,
     ...HEARTBEATS_MANIFEST,
     ...TERMINAL_MANIFEST,
-    ...TERMINAL_ENGINE_MANIFEST,
+    // "New terminal engine" (Beta): only where the server shows the switch.
+    ...(terminalEngineShown ? TERMINAL_ENGINE_MANIFEST : []),
     ...CODE_EDITOR_MANIFEST,
     ...EDITORS_MANIFEST,
     ...AGENTS_MANIFEST,
@@ -477,8 +481,12 @@ export default function Settings(): React.JSX.Element {
   }, [])
 
   const agentPaneShown = useAgentPaneShown()
+  const terminalEngineShown = useTerminalEngineShown()
   // Flat manifest across every section (agentic sections always included).
-  const allEntries = useMemo<SettingEntry[]>(() => allSettingEntries({ agentPaneShown }), [agentPaneShown])
+  const allEntries = useMemo<SettingEntry[]>(
+    () => allSettingEntries({ agentPaneShown, terminalEngineShown }),
+    [agentPaneShown, terminalEngineShown],
+  )
   // Less what the profile panel has, and nothing above your role (switch on);
   // the panel's rows are found too, labelled Your settings (settings-search-both).
   const serverName = useConnectHostStore((s) => (s.activeHost === 'local' ? THIS_COMPUTER_LABEL : s.activeHost.label))
