@@ -147,7 +147,7 @@ if verb == "list":
         sys.exit(0)
     zones = d.get("zones") or []
     if not zones:
-        # GH#35 — empty list when manage is on: zone lifecycle is dashboard-only.
+        # GH#35 — empty list when manage is on: zone lifecycle is dashboard-only; ns1/ns2.k2.dev serve both of our zones in every brand.
         print("(no DNS zones)")
         print("hint: add a zone in the K2 Connect dashboard (https://%s), then delegate NS to ns1.k2.dev / ns2.k2.dev — agents cannot create zones" % ZONE)
         sys.exit(0)

@@ -72,11 +72,14 @@ print("\n".join(forms))
 PY
 [ "$(wc -l <"$WORK/forms")" -gt 100 ] || { echo "FAIL: fewer than 100 help forms read" >&2; exit 1; }
 
-# run <program> <words...>: both streams, no server (port 1), a temp HOME.
+# run <program> <words...>: both streams, no server (port 1), a temp HOME;
+# at most 20 s each where timeout is there (stock macOS has none).
+LIMIT=()
+if command -v timeout >/dev/null; then LIMIT=(timeout 20); fi
 run() {
     local prog="$1"; shift
     env -i PATH="$PATH" HOME="$WORK/home" K2_PORT=1 K2_HOOK_TOKEN=x.y LC_ALL=C.UTF-8 \
-        timeout 20 "$prog" "$@" </dev/null 2>&1 || true
+        ${LIMIT[@]+"${LIMIT[@]}"} "$prog" "$@" </dev/null 2>&1 || true
 }
 hosts() { grep -oE '[A-Za-z0-9<>*{}_.-]*\.k[25]\.dev' | sort -u || true; }
 

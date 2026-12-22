@@ -1029,7 +1029,7 @@ EOF
         return 0
     fi
     printf '%s' "$_CP_BODY" | python3 -c '
-import json, sys, os
+import json, sys
 v = json.load(sys.stdin)
 if v.get("already"):
     print("%s already serves %s%s" % (v.get("app"), v.get("label"), (" (" + v["note"] + ")") if v.get("note") else ""))
