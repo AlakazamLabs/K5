@@ -93,16 +93,19 @@ export K2_AIRGAP=1
 # How long a we-choose@1 program runs before its id counts: short here, so
 # the helper's counts; the restart below makes it long for the other side.
 export K2_SIDECAR_CONFIRM_SECS=2
-# Programs the daemon finds by name (the agent's own claude) stand here.
-export K2_TEST_AGENT_SHIM_DIR="$WORK/shim"
+# Every program the daemon starts stands here, as npm would put it (a test
+# daemon starts nothing outside it, and counts it as installed): the harness
+# and the agent's own claude.
+SHIM="$WORK/node_modules/.bin"
+export K2_TEST_AGENT_SHIM_DIR="$SHIM"
 
 # The harness, where a person would install it; k2 and k5 on the PATH the
 # daemon (and every session it starts) has.
-HARNESS="$WORK/tools/bin/my-harness"
-mkdir -p "$WORK/tools/bin" "$WORK/cli" "$WORK/shim"
+HARNESS="$SHIM/my-harness"
+mkdir -p "$SHIM" "$WORK/cli"
 # The agent's own claude: says what it started with, then reads.
-printf '#!/bin/sh\ncase "$1" in --version|-v|version) echo 0.0.0-shim; exit 0 ;; esac\nprintf "%%s\\n" "$@" >"%s/claude.argv"\nenv >"%s/claude.env"\nexec cat\n' "$WORK" "$WORK" >"$WORK/shim/claude"
-chmod 755 "$WORK/shim/claude"
+printf '#!/bin/sh\ncase "$1" in --version|-v|version) echo 0.0.0-shim; exit 0 ;; esac\nprintf "%%s\\n" "$@" >"%s/claude.argv"\nenv >"%s/claude.env"\nexec cat\n' "$WORK" "$WORK" >"$SHIM/claude"
+chmod 755 "$SHIM/claude"
 cp "$ROOT/tests/fakes/model/harness.py" "$HARNESS"
 chmod 755 "$HARNESS"
 for n in k2 k5; do ln -s "$K2_CLI" "$WORK/cli/$n"; done
