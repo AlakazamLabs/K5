@@ -23,7 +23,7 @@ OOMPolicy=stop
 -p
 Delegate=yes
 -p
-MemoryMax=8724152320
+MemoryMax=9797894144
 -p
 MemorySwapMax=0
 -p

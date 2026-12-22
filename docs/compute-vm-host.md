@@ -92,6 +92,27 @@ public_key = """..."""
 | Valid values | `[microvm] ...`, with the field |
 | A grant key, an image key, a host id | `no grant key is pinned`, `no image key is pinned`, `no host id` |
 
+### Memory
+
+Each VM's unit may use its guest's RAM and an overhead: `mem_overhead_mib` in
+`[microvm]` (128 by default, 32-1024) for the VMM, plus an eighth of the guest's RAM.
+The VMM writes the guest's disks through the host's page cache, which is charged to
+the VM's unit and grows with the VM's size; with too little room for it, a guest
+that fills its RAM while it writes can be killed by the host. By default:
+
+| Size | Guest RAM | Overhead | The unit's `MemoryMax` |
+|---|---|---|---|
+| S | 4096 MiB | 640 MiB | 4736 MiB |
+| M | 8192 MiB | 1152 MiB | 9344 MiB |
+| L | 16384 MiB | 2176 MiB | 18560 MiB |
+
+Root's Ready names each size's overhead, and k5c-svc counts it for every VM.
+
+k2-node 0.47.5 and 0.47.6 add no share of the guest's RAM. With them, set
+`mem_overhead_mib = 1024` in `[microvm]` and `vm_overhead_mib = 1024` in k5c-svc's
+`[capacity]`. The same jobs.toml works with every one of these releases: there is no
+new key.
+
 Three things are checked only when a VM starts, so `VMs: ready` doesn't cover them:
 
 - **Firecracker and its jailer** at the two paths. Without them a start fails with

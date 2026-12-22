@@ -216,8 +216,10 @@ pub struct MicroVmConfig {
     /// Root-owned, on a filesystem with reflinks (XFS `reflink=1`): jails,
     /// caches and scratch templates live here.
     pub data_dir: PathBuf,
-    /// Guest RAM is reserved with this much more for the VMM itself
-    /// (`MemoryMax` = guest + this). A measured value.
+    /// The fixed part of what a VM's unit may use beside its guest's RAM:
+    /// the VMM itself. The unit's `MemoryMax` also has a share of the
+    /// guest's RAM for the host's page cache of its disk writes
+    /// ([`MicroVmConfig::overhead_mib`]).
     #[serde(default = "default_overhead_mib")]
     pub mem_overhead_mib: u32,
     /// The VMs' own id range ([`super::vmlease`]).
@@ -248,15 +250,36 @@ pub struct MicroVmConfig {
     pub net: Option<super::vmnethost::VmNetConfig>,
 }
 
-/// Overhead root accepts for the VMM beside guest RAM.
+/// The fixed overhead root accepts for the VMM beside guest RAM.
 pub const OVERHEAD_MIB_MIN: u32 = 32;
 pub const OVERHEAD_MIB_MAX: u32 = 1024;
+
+/// A VM's unit may use this share of its guest's RAM (1/8) beyond the fixed
+/// overhead. The VMM writes the guest's drives through the host's page
+/// cache, which is charged to the unit: its dirty and writeback pages grow
+/// with the size's disk rate, to several percent of the guest's RAM under
+/// heavy writes. When the guest's RAM is full, the unit can only reclaim
+/// them once they are written back; with less room than that, the kernel
+/// may kill the VM for memory the guest never had. A constant: a key of
+/// its own in `[microvm]` would make an older k2-node refuse the file.
+pub const OVERHEAD_SHARE_DIV: u64 = 8;
 
 fn default_max_vms() -> u32 {
     super::vmlease::DEFAULT_MAX_VMS
 }
 
 impl MicroVmConfig {
+    /// What a VM of this size may use beside its guest's RAM, in MiB: the
+    /// fixed part and [`OVERHEAD_SHARE_DIV`]th of the guest's RAM.
+    pub fn overhead_mib(&self, size: VmSize) -> u64 {
+        u64::from(self.mem_overhead_mib).saturating_add(u64::from(size.mem_mib()) / OVERHEAD_SHARE_DIV)
+    }
+
+    /// The VM unit's `MemoryMax`, in MiB: the guest's RAM and its overhead.
+    pub fn mem_max_mib(&self, size: VmSize) -> u64 {
+        u64::from(size.mem_mib()).saturating_add(self.overhead_mib(size))
+    }
+
     /// Absolute paths, a usable id range, a sane overhead.
     pub fn check(&self) -> Result<(), String> {
         for (what, p) in [("firecracker", &self.firecracker), ("jailer", &self.jailer), ("data_dir", &self.data_dir)] {
@@ -312,6 +335,19 @@ pub struct ReadyMicroVm {
     pub grant_kids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// Each size's memory as its unit gets it. Empty while the config isn't
+    /// usable; a reader takes empty as "not said".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory: Vec<VmMemory>,
+}
+
+/// What a VM of one size holds of the host's memory, in MiB: its unit's
+/// `MemoryMax` is `guest_mib + overhead_mib`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmMemory {
+    pub size: VmSize,
+    pub guest_mib: u64,
+    pub overhead_mib: u64,
 }
 
 impl ReadyMicroVm {
@@ -344,8 +380,9 @@ pub fn readiness(
     net: Result<(), String>,
 ) -> ReadyMicroVm {
     let mut why = Vec::new();
-    if let Err(e) = cfg.check() {
-        why.push(e);
+    let usable = cfg.check();
+    if let Err(e) = &usable {
+        why.push(e.clone());
     } else {
         if cfg.grant_keys.is_empty() {
             why.push("no grant key is pinned".to_string());
@@ -380,11 +417,16 @@ pub fn readiness(
             false
         }
     };
+    let sizes = vec![VmSize::S, VmSize::M, VmSize::L];
+    let memory = match usable {
+        Ok(()) => sizes.iter().map(|&size| VmMemory { size, guest_mib: size.mem_mib().into(), overhead_mib: cfg.overhead_mib(size) }).collect(),
+        Err(_) => Vec::new(),
+    };
     ReadyMicroVm {
         ready: why.is_empty(),
         kvm,
         clock_synced,
-        sizes: vec![VmSize::S, VmSize::M, VmSize::L],
+        sizes,
         networks: if net.is_ok() {
             vec![VmNetwork::None, VmNetwork::Public]
         } else {
@@ -393,6 +435,7 @@ pub fn readiness(
         net_why: net.err(),
         grant_kids: cfg.grant_keys.iter().map(|k| k.kid.clone()).collect(),
         why: (!why.is_empty()).then(|| why.join("; ")),
+        memory,
     }
 }
 
@@ -698,7 +741,7 @@ pub fn plan(g: &VerifiedGrant, cfg: &MicroVmConfig, image: &VerifiedImage, uids:
         }]);
     }
 
-    let mem_max = (size.mem_mib() as u64 + cfg.mem_overhead_mib as u64) * 1024 * 1024;
+    let mem_max = cfg.mem_max_mib(size).checked_mul(1 << 20).ok_or_else(|| bad("the VM's memory limit doesn't fit"))?;
     let runtime = s.max_secs + RUNTIME_SLACK_SECS;
     let description = format!("{PRODUCT_NAME} compute VM {}", s.key);
     let mut argv: Vec<String> = vec![
@@ -1262,9 +1305,92 @@ data_dir = "/srv/k2-vm"
         assert_eq!((VmSize::L.vcpus(), VmSize::L.mem_mib(), VmSize::L.scratch_gib()), (8, 16384, 80));
         assert_eq!(VmSize::M.net_mbit(), 200);
         let p = plan(&granted(start()), &cfg(), &image(), uids()).unwrap();
-        assert!(p.argv.contains(&format!("MemoryMax={}", (8192u64 + 128) << 20)));
+        assert!(p.argv.contains(&format!("MemoryMax={}", (8192u64 + 128 + 1024) << 20)));
         // No throttle under the limit, as for a job's unit (`memwatch`).
         assert!(!p.argv.iter().any(|a| a.starts_with("MemoryHigh")), "{:?}", p.argv);
+    }
+
+    /// A VM's unit may use its guest's RAM, the fixed overhead and an eighth
+    /// of the guest's RAM: the plan's `MemoryMax` at each size, with the
+    /// fixed part at its default and at both bounds.
+    #[test]
+    fn the_overhead_grows_with_the_size() {
+        for (fixed, want) in [(128, [640, 1152, 2176]), (OVERHEAD_MIB_MIN, [544, 1056, 2080]), (OVERHEAD_MIB_MAX, [1536, 2048, 3072])] {
+            let c = MicroVmConfig { mem_overhead_mib: fixed, ..cfg() };
+            assert_eq!(c.check(), Ok(()), "{fixed}");
+            for (size, want) in [VmSize::S, VmSize::M, VmSize::L].into_iter().zip(want) {
+                assert_eq!(c.overhead_mib(size), want, "{fixed} {size:?}");
+                assert_eq!(c.mem_max_mib(size), u64::from(size.mem_mib()) + want, "{fixed} {size:?}");
+                let s = VmStart { size, ..start() };
+                let p = plan(&granted(s), &c, &image(), uids()).unwrap();
+                let max = format!("MemoryMax={}", (u64::from(size.mem_mib()) + want) << 20);
+                assert_eq!(p.argv.iter().filter(|a| a.starts_with("MemoryMax=")).collect::<Vec<_>>(), [&max], "{fixed} {size:?}");
+            }
+        }
+        for fixed in [0, OVERHEAD_MIB_MIN - 1, OVERHEAD_MIB_MAX + 1, u32::MAX] {
+            let c = MicroVmConfig { mem_overhead_mib: fixed, ..cfg() };
+            assert_eq!(c.check(), Err(format!("[microvm] mem_overhead_mib: {OVERHEAD_MIB_MIN}-{OVERHEAD_MIB_MAX}")), "{fixed}");
+            // Out of bounds, the sums still don't wrap.
+            assert!(c.mem_max_mib(VmSize::L) >= c.overhead_mib(VmSize::L));
+        }
+    }
+
+    /// Ready says each size's memory, as the plan sets it; nothing while the
+    /// config isn't usable.
+    #[test]
+    fn ready_says_each_size_s_memory() {
+        let c = MicroVmConfig { mem_overhead_mib: 200, ..cfg() };
+        let r = readiness(&c, true, Ok(true), Ok(()), Ok(()), no_net());
+        let want: Vec<VmMemory> = [(VmSize::S, 4096, 712), (VmSize::M, 8192, 1224), (VmSize::L, 16384, 2248)]
+            .into_iter()
+            .map(|(size, guest_mib, overhead_mib)| VmMemory { size, guest_mib, overhead_mib })
+            .collect();
+        assert_eq!(r.memory, want);
+        for m in &r.memory {
+            assert_eq!(m.guest_mib + m.overhead_mib, c.mem_max_mib(m.size));
+        }
+        // Not ready for another reason: still said.
+        let no_kvm = readiness(&c, false, Ok(true), Ok(()), Ok(()), no_net());
+        assert!(!no_kvm.ready && no_kvm.memory == want);
+        let bad = MicroVmConfig { mem_overhead_mib: 0, ..cfg() };
+        assert_eq!(readiness(&bad, true, Ok(true), Ok(()), Ok(()), no_net()).memory, vec![]);
+    }
+
+    /// The field is optional both ways: a Ready without it reads as "not
+    /// said", and a reader that doesn't know it (the struct without it,
+    /// unknown fields allowed) reads a Ready with it.
+    #[test]
+    fn ready_s_memory_is_optional_both_ways() {
+        use super::super::jobs::JobAnswer;
+        let r = readiness(&cfg(), true, Ok(true), Ok(()), Ok(()), no_net());
+        let answer = JobAnswer::Ready { job_user: "k2job".into(), stdin: true, job_uid: false, gpus: vec![], gpu_usage: false, gens_wall: false, cpu_weight: false, netns: false, userns: false, fixed_src_mount: true, microvm: Some(r.clone()) };
+        let mut v = serde_json::to_value(&answer).unwrap();
+        assert_eq!(v["microvm"]["memory"][2], serde_json::json!({ "size": "l", "guest_mib": 16384, "overhead_mib": 2176 }));
+        assert_eq!(serde_json::from_value::<JobAnswer>(v.clone()).unwrap(), answer);
+
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Without {
+            ready: bool,
+            kvm: bool,
+            clock_synced: bool,
+            sizes: Vec<VmSize>,
+            networks: Vec<VmNetwork>,
+            #[serde(default)]
+            net_why: Option<String>,
+            #[serde(default)]
+            grant_kids: Vec<String>,
+            #[serde(default)]
+            why: Option<String>,
+        }
+        let old: Without = serde_json::from_value(v["microvm"].clone()).unwrap();
+        assert!(old.ready && old.sizes == r.sizes);
+
+        v["microvm"].as_object_mut().unwrap().remove("memory");
+        let JobAnswer::Ready { microvm: Some(m), .. } = serde_json::from_value::<JobAnswer>(v).unwrap() else { panic!("not Ready") };
+        assert_eq!(m, ReadyMicroVm { memory: vec![], ..r });
+        // Empty is left out, as an older root sends it.
+        assert!(serde_json::to_value(&m).unwrap().get("memory").is_none());
     }
 
     #[test]

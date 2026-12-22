@@ -96,6 +96,7 @@ pub fn ready_vm() -> ReadyMicroVm {
         net_why: None,
         grant_kids: vec![KID.into()],
         why: None,
+        memory: vec![],
     }
 }
 

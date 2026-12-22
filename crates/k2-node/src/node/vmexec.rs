@@ -570,6 +570,7 @@ mod tests {
             net_why: None,
             grant_kids: vec!["k1".into()],
             why: None,
+            memory: vec![],
         }
     }
 
