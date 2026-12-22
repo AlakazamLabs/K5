@@ -60,6 +60,8 @@ def norm_msg(m, version=""):
     line = re.sub(r"\b\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z?)?", "<date>", line)
     line = re.sub(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}(?:, \d{4})?\b", "<date>", line)
     line = re.sub(r"\b\d+(?:\.\d+)? ?(?:ms|s|seconds|milliseconds)\b", "<time>", line)
+    # A relative age a page shows ("69d ago", glued to the text before it): the base was made on another day.
+    line = re.sub(r"\d+ ?(?:mo|[smhdwy]) ago", "<age> ago", line)
     line = re.sub(r":\d+:\d+\b", ":<line>", line)
     line = re.sub(r"\bline \d+\b", "line <line>", line)
     return line.replace(version, "<version>") if version else line
@@ -854,6 +856,9 @@ def selftest():
         "web red on the base whose message the base cut at 6000 characters (must be GREEN)": (
             dict(w1=web([("src/a.test.ts", [("t1", "failed", "Error: " + "x" * 7000)])], success=False, exit=1)),
             dict(base=dict(commit="b" * 10, version="0.47.6", failed=[["src/a.test.ts", "t1", ("Error: " + "x" * 7000)[:6000]]])), True),
+        "web red on the base whose message shows another relative age (must be GREEN)": (
+            dict(w1=web([("src/a.test.ts", [("t1", "failed", "AssertionError: expected 'Test69d agoship' to contain 'x'")])], success=False, exit=1)),
+            dict(base=dict(commit="b" * 10, version="0.47.6", failed=[["src/a.test.ts", "t1", "AssertionError: expected 'Test12d agoship' to contain 'x'"]])), True),
         "a pinned job moved and never sent again": (dict(s1=shard()), dict(moved=("s1",)), False),
         "shard that names no archive": (dict(s1=shard(log="")), {}, False),
         "features archive named but no list": (dict(s1=shard(log="FR ARCHIVES main features\n")), {}, False),
