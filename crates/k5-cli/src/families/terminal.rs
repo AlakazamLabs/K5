@@ -34,8 +34,9 @@
 //!    `cli_request_post /cli/terminal/engine/set on=true|false`; another
 //!    word is its usage line, exit 2, nothing sent. Then `cli_print_or_fail
 //!    "$resp" /cli/terminal/engine >/dev/null` (its error line and exit, the
-//!    body itself never shown) and the Python's two lines: `New terminal
-//!    engine: on|off` (on only for `"on": true`) and [`ENGINE_NOTE`].
+//!    body itself never shown) and the Python's lines: [`ENGINE_NOT_IN_BUILD`]
+//!    alone for `"available": false`, else `New terminal engine: on|off`
+//!    (on only for `"on": true`) and [`ENGINE_NOTE`].
 //! 7. The EXIT trap's lines ([`crate::prelude::Closing`]).
 //!
 //! A request with no answer: the transport's line and exit 1 where the
@@ -94,6 +95,8 @@ pub const ENGINE: &str = "/cli/terminal/engine";
 pub const ENGINE_SET: &str = "/cli/terminal/engine/set";
 /// The second line `engine` prints: the daemon's and the app's words.
 pub const ENGINE_NOTE: &str = "New terminals use the new engine; running ones keep theirs.";
+/// `engine`'s one line from a build where kessel-term isn't wired in.
+pub const ENGINE_NOT_IN_BUILD: &str = "New terminal engine: not in this build";
 
 /// The arm's lines for no verb or an unknown one.
 pub const USAGE: [&str; 2] = [
@@ -403,12 +406,18 @@ fn spawn(client: &mut Client, closing: &mut Closing, params: &str, shown: &str) 
     Shown::out(format!("Terminal spawned: {shown}\n")).print()
 }
 
-/// `engine`'s two lines for the answer: on only for `d.get("on") is True`.
+/// `engine`'s lines for the answer: [`ENGINE_NOT_IN_BUILD`] alone for
+/// `d.get("available") is False`, else on only for `d.get("on") is True`
+/// and [`ENGINE_NOTE`].
 pub fn engine_lines(resp: &[u8]) -> String {
-    let on = match json::parse(&String::from_utf8_lossy(resp)) {
-        Ok(Value::Object(pairs)) => super::get(&pairs, "on") == Some(&Value::Bool(true)),
-        _ => false,
+    let pairs = match json::parse(&String::from_utf8_lossy(resp)) {
+        Ok(Value::Object(pairs)) => pairs,
+        _ => Vec::new(),
     };
+    if super::get(&pairs, "available") == Some(&Value::Bool(false)) {
+        return format!("{ENGINE_NOT_IN_BUILD}\n");
+    }
+    let on = super::get(&pairs, "on") == Some(&Value::Bool(true));
     format!("New terminal engine: {}\n{ENGINE_NOTE}\n", if on { "on" } else { "off" })
 }
 
@@ -756,9 +765,11 @@ mod tests {
             engine_lines(br#"{"on":true,"canChange":true}"#),
             format!("New terminal engine: on\n{ENGINE_NOTE}\n")
         );
-        for off in [&br#"{"on":false}"#[..], br#"{"on":"true"}"#, br#"{"on":1}"#, b"{}"] {
+        for off in [&br#"{"on":false}"#[..], br#"{"on":"true"}"#, br#"{"on":1}"#, b"{}", br#"{"available":0}"#] {
             assert_eq!(engine_lines(off), format!("New terminal engine: off\n{ENGINE_NOTE}\n"));
         }
+        assert_eq!(engine_lines(br#"{"on":true,"available":false}"#), format!("{ENGINE_NOT_IN_BUILD}\n"));
+        assert_eq!(engine_lines(br#"{"on":true,"available":true}"#), format!("New terminal engine: on\n{ENGINE_NOTE}\n"));
     }
 
     /// `cmd_terminal_engine`'s lines, as this module says them.
@@ -781,6 +792,8 @@ mod tests {
             assert!(body.contains(shell), "cmd_terminal_engine no longer has {shell:?}");
         }
         assert!(body.contains(&format!("print(\"{ENGINE_NOTE}\")")), "the note");
+        assert!(body.contains(r#"if d.get("available") is False:"#), "the build check");
+        assert!(body.contains(&format!("print(\"{ENGINE_NOT_IN_BUILD}\")")), "the build's line");
         assert!(ENGINE_USAGE.ends_with(" terminal engine [on|off]"));
     }
 

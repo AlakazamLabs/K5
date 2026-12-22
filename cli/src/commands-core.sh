@@ -91,7 +91,8 @@ cmd_terminal_spawn() {
 # k2 terminal engine [on|off]: which engine new terminals
 # on this server start on. No word: the switch as it is. on|off: the owner's
 # or an Admin's change (anyone else, an agent included, is refused). Running
-# terminals keep the engine they started on.
+# terminals keep the engine they started on. A build where kessel-term isn't
+# wired in says "not in this build", and refuses on|off with its line.
 cmd_terminal_engine() {
     local usage="Usage: k2 terminal engine [on|off]"
     if _wants_help "$@"; then echo "$usage"; return 0; fi
@@ -105,6 +106,9 @@ cmd_terminal_engine() {
     cli_print_or_fail "$resp" /cli/terminal/engine >/dev/null
     printf '%s' "$resp" | python3 -c 'import json,sys
 d = json.load(sys.stdin)
+if d.get("available") is False:
+    print("New terminal engine: not in this build")
+    sys.exit(0)
 print("New terminal engine: %s" % ("on" if d.get("on") is True else "off"))
 print("New terminals use the new engine; running ones keep theirs.")'
 }

@@ -23,6 +23,14 @@
 //! settings reset puts it back off. Each change is in the Access Audit
 //! ([`AUDIT_EVENT`]). `k5 terminal engine [on|off]` and Settings →
 //! Terminal say [`NOTE`].
+//!
+//! **Not in this build yet ([`AVAILABLE`] is false).** Until kessel-term is
+//! wired into sessions (the `DaemonPtySession` facade and the grid-WS
+//! viewers), the switch can't be reached: the read says
+//! `"available": false` (and `on: false`), a change is refused with 409
+//! `not_in_this_build` ([`NOT_IN_THIS_BUILD`]) and saves nothing, the app
+//! hides the row, and a start never reads kessel-term even from a file that
+//! says `kesselTerm: true`. The wiring sets [`AVAILABLE`] to true.
 
 use serde_json::{json, Value};
 
@@ -38,6 +46,11 @@ pub const SETTING_KEY: &str = "kesselTerm";
 pub const AUDIT_EVENT: &str = "terminal_engine.switch";
 /// What the switch does, in the CLI's and the app's words.
 pub const NOTE: &str = "New terminals use the new engine; running ones keep theirs.";
+/// kessel-term runs sessions in this build. False until the session wiring
+/// lands (see the module's notes): the one line that opens the switch.
+pub const AVAILABLE: bool = false;
+/// The answer to a change while [`AVAILABLE`] is false.
+pub const NOT_IN_THIS_BUILD: &str = "The new terminal engine isn't in this build yet: every terminal starts on the engine it always had.";
 /// A refused change.
 pub const MANAGERS_ONLY: &str = "Only the owner or an admin of this server can change the terminal engine.";
 
@@ -60,9 +73,16 @@ impl Engine {
         }
     }
 
-    /// The engine a session starting now gets: the setting, read once.
+    /// The engine a session starting now gets: the setting, read once;
+    /// always [`Engine::Classic`] while [`AVAILABLE`] is false.
     pub fn at_start() -> Engine {
-        Engine::from_setting(k2_core::app_settings::load().kessel_term)
+        Engine::at_start_in(AVAILABLE)
+    }
+
+    /// [`Engine::at_start`] for a build where kessel-term is `available`
+    /// or not (tests prove both).
+    pub(crate) fn at_start_in(available: bool) -> Engine {
+        Engine::from_setting(available && k2_core::app_settings::load().kessel_term)
     }
 }
 
@@ -81,20 +101,39 @@ pub fn spawn_on_kessel_term(
 }
 
 /// The switch as the routes answer it.
-fn state(can_change: bool) -> Value {
-    json!({ "on": k2_core::app_settings::load().kessel_term, "canChange": can_change, "note": NOTE })
+fn state(available: bool, can_change: bool) -> Value {
+    let on = available && k2_core::app_settings::load().kessel_term;
+    json!({ "on": on, "available": available, "canChange": available && can_change, "note": NOTE })
 }
 
 /// `GET /cli/terminal/engine` for a caller who passed the token check;
 /// `can_change`: the caller may change it.
 pub fn handle_get(can_change: bool) -> CliResponse {
-    CliResponse::ok_json(state(can_change).to_string())
+    handle_get_in(AVAILABLE, can_change)
+}
+
+/// [`handle_get`] for a build where kessel-term is `available` or not.
+pub(crate) fn handle_get_in(available: bool, can_change: bool) -> CliResponse {
+    CliResponse::ok_json(state(available, can_change).to_string())
 }
 
 /// `POST /cli/terminal/engine/set`. `by`: the owner (the owner token or
 /// an Owner login) or an Admin login, as the audit names them; `None`:
 /// anyone else. `on`: the query's `on`.
 pub fn handle_set(by: Option<&str>, on: Option<&str>) -> CliResponse {
+    handle_set_in(AVAILABLE, by, on)
+}
+
+/// [`handle_set`] for a build where kessel-term is `available` or not: not,
+/// every change is refused (409) and nothing is saved or audited.
+pub(crate) fn handle_set_in(available: bool, by: Option<&str>, on: Option<&str>) -> CliResponse {
+    if !available {
+        return CliResponse {
+            status: "409 Conflict",
+            content_type: "application/json",
+            body: json!({ "error": NOT_IN_THIS_BUILD, "code": "not_in_this_build" }).to_string(),
+        };
+    }
     let Some(by) = by else {
         return CliResponse {
             status: "403 Forbidden",
@@ -122,7 +161,7 @@ pub fn handle_set(by: Option<&str>, on: Option<&str>) -> CliResponse {
         ));
         k2_core::log_debug!("[terminal-engine] {by} turned the new terminal engine {}", if on { "on" } else { "off" });
     }
-    let mut answer = state(true);
+    let mut answer = state(true, true);
     answer["changed"] = json!(was != on);
     CliResponse::ok_json(answer.to_string())
 }

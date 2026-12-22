@@ -12,7 +12,8 @@ import type { ServerScope } from '@/kessel/server-scope'
 // default. The truth is the server's: `GET /cli/terminal/engine` says it,
 // and the owner or an Admin changes it (`POST /cli/terminal/engine/set
 // ?on=…`, the same route `k5 terminal engine on|off` uses); everyone else
-// sees it read-only. A server without the route (older) shows nothing.
+// sees it read-only. A server without the route (older), or a build where
+// the new engine isn't wired in yet (`available: false`), shows nothing.
 
 export const TERMINAL_ENGINE_LABEL = 'New terminal engine'
 export const TERMINAL_ENGINE_HINT = 'New terminals use the new engine; running ones keep theirs.'
@@ -33,15 +34,19 @@ export const TERMINAL_ENGINE_MANIFEST: SettingEntry[] = [
 export interface TerminalEngine {
   on: boolean
   canChange: boolean
+  /** False in a build where kessel-term isn't wired into sessions yet: the
+   *  switch can't be reached, so the row isn't shown. */
+  available?: boolean
   note?: string
 }
 
 /** The server's switch, or null: an older server (404), a login that may
- *  not read it (403), or an answer that isn't one. */
+ *  not read it (403), a build without the new engine (`available: false`),
+ *  or an answer that isn't one. */
 export async function readTerminalEngine(scope: ServerScope): Promise<TerminalEngine | null> {
   try {
     const e = await daemonCliGet<TerminalEngine>(scope, 'terminal/engine')
-    if (!e || typeof e.on !== 'boolean' || typeof e.canChange !== 'boolean') return null
+    if (!e || typeof e.on !== 'boolean' || typeof e.canChange !== 'boolean' || e.available === false) return null
     return e
   } catch (err) {
     const st = httpStatusOf(err)

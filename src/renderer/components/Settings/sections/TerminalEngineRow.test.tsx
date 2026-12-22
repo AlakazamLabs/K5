@@ -4,7 +4,8 @@
 //   - the owner or an admin flips it with POST terminal/engine/set?on=…, and
 //     the row shows what the server answered;
 //   - anyone else sees it read-only and sends nothing;
-//   - a server without the route (404) or a refused read (403): nothing;
+//   - a server without the route (404), a refused read (403) or a build
+//     without the new engine (`available: false`): nothing;
 //   - a refused write says why and leaves the switch as the server has it.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -12,7 +13,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => undefined), listen: vi.fn(async () => () => undefined) }))
 vi.mock('@/lib/daemon-reconnect', () => ({ onDaemonConnected: vi.fn() }))
 
-type Engine = { on: boolean; canChange: boolean; note?: string }
+type Engine = { on: boolean; canChange: boolean; note?: string; available?: boolean }
 
 const cli = vi.hoisted(() => ({
   engine: { on: false, canChange: true } as Engine,
@@ -116,6 +117,7 @@ describe('New terminal engine', () => {
     ['an older server (404)', () => (cli.readError = new DaemonHttpError('raw', 404, null, null, null))],
     ['a refused read (403)', () => (cli.readError = new DaemonHttpError('raw', 403, null, null, null))],
     ['an answer that is not one', () => (cli.engine = { on: 'yes' } as unknown as Engine)],
+    ['a build without the new engine', () => (cli.engine = { on: false, canChange: false, available: false } as Engine)],
   ] as const) {
     it(`shows nothing for ${what}`, async () => {
       set()

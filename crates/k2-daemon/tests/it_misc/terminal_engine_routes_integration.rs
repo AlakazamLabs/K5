@@ -1,13 +1,15 @@
 //! kessel-term: the new terminal engine switch on a real headless
 //! daemon (the `k2-daemon` binary under a temp HOME, no client), over
-//! plain HTTP as curl sends it. Pins:
-//!   - `GET /cli/terminal/engine` says off by default, and the settings
-//!     file holds no `kesselTerm` while it is off;
-//!   - `POST /cli/terminal/engine/set?on=true|false` (the owner token, an
-//!     Admin login) saves it and answers the switch; GET on it is 405;
-//!   - a bad word is a 400 and changes nothing;
-//!   - a Member login reads it (`canChange: false`) but its change is 403
-//!     `role_required` at the route table; no token is 403;
+//! plain HTTP as curl sends it. In this build kessel-term isn't wired into
+//! sessions (`terminal_engine::AVAILABLE` is false), so the switch can't be
+//! reached. Pins:
+//!   - `GET /cli/terminal/engine` says `available: false`, off, and that
+//!     nobody can change it; the settings file never holds `kesselTerm`;
+//!   - `POST /cli/terminal/engine/set` is refused with 409
+//!     `not_in_this_build` (the owner token and an Admin login too) and
+//!     saves nothing; GET on it is 405; no token is 403;
+//!   - a Member login reads it, and its change is 403 `role_required` at
+//!     the route table (Admin floor);
 //!   - a plain settings write of `kesselTerm` is refused, even the owner's.
 
 use std::io::{Read, Write};
@@ -134,69 +136,54 @@ fn set(d: &Daemon, token: &str, word: &str) -> Resp {
 }
 
 #[test]
-fn the_engine_switch_on_a_headless_daemon() {
+fn the_engine_switch_is_not_in_this_build_on_a_headless_daemon() {
     let d = spawn_daemon();
     let owner = d.owner.clone();
+    let off = serde_json::json!({ "on": false, "available": false, "canChange": false, "note": "New terminals use the new engine; running ones keep theirs." });
 
     let r = http(d.port, "GET", &format!("/cli/terminal/engine?token={owner}"), None);
     assert_eq!(r.status, 200, "{}", r.body);
-    let v = json(&r);
-    assert_eq!(v["on"], false, "off by default: {v}");
-    assert_eq!(v["canChange"], true, "the owner token may change it");
-    assert_eq!(v["note"], "New terminals use the new engine; running ones keep theirs.");
-    assert!(settings(&d).get("kesselTerm").is_none(), "never written while off");
+    assert_eq!(json(&r), off);
 
-    let r = set(&d, &owner, "true");
-    assert_eq!(r.status, 200, "{}", r.body);
-    let v = json(&r);
-    assert_eq!((v["on"].clone(), v["changed"].clone()), (serde_json::json!(true), serde_json::json!(true)), "{v}");
-    assert_eq!(settings(&d)["kesselTerm"], true);
-    let r = http(d.port, "GET", &format!("/cli/terminal/engine?token={owner}"), None);
-    assert_eq!(json(&r)["on"], true);
-
-    // POST-only.
-    let r = http(d.port, "GET", &format!("/cli/terminal/engine/set?token={owner}&on=false"), None);
-    assert_eq!(r.status, 405, "{}", r.body);
-    assert_eq!(settings(&d)["kesselTerm"], true, "a GET changed nothing");
-
-    // A bad word: 400, nothing changed.
-    for bad in ["yes", "", "1"] {
-        let r = set(&d, &owner, bad);
-        assert_eq!(r.status, 400, "{bad:?}: {}", r.body);
+    // Every change is refused, the owner's and an Admin's too; nothing saved.
+    for word in ["true", "false", "yes"] {
+        let r = set(&d, &owner, word);
+        assert_eq!(r.status, 409, "{word}: {}", r.body);
+        let v = json(&r);
+        assert_eq!(v["code"], "not_in_this_build", "{v}");
+        assert!(v["error"].as_str().is_some_and(|e| e.contains("isn't in this build")), "{v}");
     }
-    assert_eq!(settings(&d)["kesselTerm"], true);
+    assert!(settings(&d).get("kesselTerm").is_none(), "nothing saved");
 
-    // No token: refused, both ways.
+    // POST-only, and no token is refused both ways.
+    let r = http(d.port, "GET", &format!("/cli/terminal/engine/set?token={owner}&on=true"), None);
+    assert_eq!(r.status, 405, "{}", r.body);
     assert_eq!(http(d.port, "GET", "/cli/terminal/engine", None).status, 403);
-    assert_eq!(http(d.port, "POST", "/cli/terminal/engine/set?on=false", None).status, 403);
-    assert_eq!(settings(&d)["kesselTerm"], true);
+    assert_eq!(http(d.port, "POST", "/cli/terminal/engine/set?on=true", None).status, 403);
 
     // A plain settings write never changes it, the owner's either.
-    let r = http(d.port, "POST", &format!("/cli/settings/update?token={owner}"), Some(r#"{"kesselTerm": false}"#));
+    let r = http(d.port, "POST", &format!("/cli/settings/update?token={owner}"), Some(r#"{"kesselTerm": true}"#));
     assert_eq!(r.status, 403, "{}", r.body);
     assert!(r.body.contains("/cli/terminal/engine/set"), "{}", r.body);
-    assert_eq!(settings(&d)["kesselTerm"], true);
+    assert!(settings(&d).get("kesselTerm").is_none());
 
-    // A Member reads it and may not change it.
+    // A Member reads it; its change stops at the route table (Admin floor).
     let member = login_as(&d, "anna", None);
     let r = http(d.port, "GET", &format!("/cli/terminal/engine?token={member}"), None);
     assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(json(&r)["canChange"], false, "{}", r.body);
-    let r = set(&d, &member, "false");
+    assert_eq!(json(&r), off);
+    let r = set(&d, &member, "true");
     assert_eq!(r.status, 403, "{}", r.body);
     let v = json(&r);
-    assert_eq!(v["error"], "role_required", "{v}");
-    assert_eq!(v["required"], "admin", "{v}");
-    assert_eq!(settings(&d)["kesselTerm"], true, "a refused Member change saved nothing");
+    assert_eq!((v["error"].clone(), v["required"].clone()), (serde_json::json!("role_required"), serde_json::json!("admin")), "{v}");
 
-    // An Admin login may.
+    // An Admin login reads it and is refused the change like the owner.
     let admin = login_as(&d, "bea", Some("admin"));
     let r = http(d.port, "GET", &format!("/cli/terminal/engine?token={admin}"), None);
-    assert_eq!(json(&r)["canChange"], true, "{}", r.body);
-    let r = set(&d, &admin, "false");
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(json(&r)["on"], false);
-    assert!(settings(&d).get("kesselTerm").is_none(), "off is unwritten again");
+    assert_eq!(json(&r), off);
+    let r = set(&d, &admin, "true");
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(settings(&d).get("kesselTerm").is_none());
 }
 
 /// Add `username` (a Member), give it `role` when set, and log in.

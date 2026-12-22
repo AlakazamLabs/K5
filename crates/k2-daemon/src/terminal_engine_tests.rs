@@ -24,12 +24,12 @@ fn settings_file() -> Option<Value> {
 fn off_by_default_and_never_written_while_off() {
     crate::test_support::with_temp_home(|| {
         assert!(!k2_core::app_settings::AppSettings::default().kessel_term);
-        assert_eq!(Engine::at_start(), Engine::Classic, "no settings file");
+        assert_eq!(Engine::at_start_in(true), Engine::Classic, "no settings file");
         let stored = serde_json::to_value(k2_core::app_settings::AppSettings::default()).expect("json");
         assert!(stored.get(SETTING_KEY).is_none(), "the default isn't written: {stored}");
         k2_core::app_settings::update(json!({ "linkPreviews": false })).expect("another setting");
         assert!(settings_file().expect("a file").get(SETTING_KEY).is_none(), "a save while off doesn't add it");
-        assert_eq!(Engine::at_start(), Engine::Classic, "a settings file without the key");
+        assert_eq!(Engine::at_start_in(true), Engine::Classic, "a settings file without the key");
     });
 }
 
@@ -40,13 +40,13 @@ fn each_start_reads_the_setting_as_it_is_then() {
     crate::test_support::with_temp_home(|| {
         assert_eq!(Engine::from_setting(false), Engine::Classic);
         assert_eq!(Engine::from_setting(true), Engine::KesselTerm);
-        let r = handle_set(Some("owner-token"), Some("true"));
+        let r = handle_set_in(true, Some("owner-token"), Some("true"));
         assert_eq!(r.status, "200 OK", "{}", r.body);
         assert_eq!(settings_file().expect("a file")[SETTING_KEY], json!(true));
-        assert_eq!(Engine::at_start(), Engine::KesselTerm);
-        let r = handle_set(Some("owner-token"), Some("false"));
+        assert_eq!(Engine::at_start_in(true), Engine::KesselTerm);
+        let r = handle_set_in(true, Some("owner-token"), Some("false"));
         assert_eq!(r.status, "200 OK", "{}", r.body);
-        assert_eq!(Engine::at_start(), Engine::Classic);
+        assert_eq!(Engine::at_start_in(true), Engine::Classic);
         assert!(settings_file().expect("a file").get(SETTING_KEY).is_none(), "off is unwritten again");
     });
 }
@@ -85,10 +85,10 @@ fn both_doors_branch_once_at_the_call_and_off_is_the_old_call() {
 #[test]
 fn the_read_says_the_switch_and_who_may_change_it() {
     crate::test_support::with_temp_home(|| {
-        let r = handle_get(false);
+        let r = handle_get_in(true, false);
         assert_eq!(r.status, "200 OK");
-        assert_eq!(body(&r), json!({ "on": false, "canChange": false, "note": NOTE }));
-        assert_eq!(body(&handle_get(true))["canChange"], json!(true));
+        assert_eq!(body(&r), json!({ "on": false, "available": true, "canChange": false, "note": NOTE }));
+        assert_eq!(body(&handle_get_in(true, true))["canChange"], json!(true));
         assert_eq!(NOTE, "New terminals use the new engine; running ones keep theirs.");
     });
 }
@@ -98,16 +98,16 @@ fn the_read_says_the_switch_and_who_may_change_it() {
 #[test]
 fn the_owner_or_an_admin_changes_it_and_each_change_is_audited() {
     crate::test_support::with_temp_home(|| {
-        let r = handle_set(Some("user:bea"), Some("true"));
+        let r = handle_set_in(true, Some("user:bea"), Some("true"));
         assert_eq!(r.status, "200 OK", "{}", r.body);
-        assert_eq!(body(&r), json!({ "on": true, "canChange": true, "note": NOTE, "changed": true }));
+        assert_eq!(body(&r), json!({ "on": true, "available": true, "canChange": true, "note": NOTE, "changed": true }));
         assert_eq!(flips().len(), 1);
         assert_eq!(flips()[0]["outcome"], "on");
-        let r = handle_set(Some("owner-token"), Some("true"));
+        let r = handle_set_in(true, Some("owner-token"), Some("true"));
         assert_eq!(body(&r)["changed"], json!(false));
         assert_eq!(flips().len(), 1, "no change, no audit line");
-        let r = handle_set(Some("owner-token"), Some("false"));
-        assert_eq!(body(&r), json!({ "on": false, "canChange": true, "note": NOTE, "changed": true }));
+        let r = handle_set_in(true, Some("owner-token"), Some("false"));
+        assert_eq!(body(&r), json!({ "on": false, "available": true, "canChange": true, "note": NOTE, "changed": true }));
         assert_eq!(flips().len(), 2);
         assert_eq!(flips()[1]["outcome"], "off");
     });
@@ -118,11 +118,11 @@ fn the_owner_or_an_admin_changes_it_and_each_change_is_audited() {
 #[test]
 fn a_refusal_or_a_bad_word_changes_nothing() {
     crate::test_support::with_temp_home(|| {
-        let r = handle_set(None, Some("true"));
+        let r = handle_set_in(true, None, Some("true"));
         assert_eq!(r.status, "403 Forbidden", "{}", r.body);
         assert_eq!(body(&r), json!({ "error": MANAGERS_ONLY, "code": "owner_or_admin_only" }));
         for bad in [None, Some(""), Some("on"), Some("1"), Some("TRUE")] {
-            let r = handle_set(Some("owner-token"), bad);
+            let r = handle_set_in(true, Some("owner-token"), bad);
             assert_eq!(r.status, "400 Bad Request", "{bad:?}: {}", r.body);
         }
         assert!(!k2_core::app_settings::load().kessel_term);
@@ -141,11 +141,37 @@ fn only_this_route_changes_it_and_a_reset_turns_it_off() {
             assert!(r.body.contains(SET_PATH), "{}", r.body);
         }
         assert!(!k2_core::app_settings::load().kessel_term);
-        handle_set(Some("owner-token"), Some("true"));
+        handle_set_in(true, Some("owner-token"), Some("true"));
         assert!(k2_core::app_settings::load().kessel_term);
         let r = handle_settings_reset(SettingsActor::Owner);
         assert_eq!(r.status, "200 OK", "{}", r.body);
         assert!(!k2_core::app_settings::load().kessel_term, "a reset turns it off");
-        assert_eq!(Engine::at_start(), Engine::Classic);
+        assert_eq!(Engine::at_start_in(true), Engine::Classic);
+    });
+}
+
+/// This build: kessel-term isn't wired into sessions yet, so the switch
+/// can't be reached. The read says not available and off, every change is
+/// refused with its line (from the owner too) and saves and audits
+/// nothing, and a start stays on the classic path even from a file that
+/// says `kesselTerm: true`.
+#[test]
+fn in_this_build_the_switch_cannot_be_reached() {
+    let available = AVAILABLE;
+    assert!(!available, "kessel-term is not wired into sessions in this build");
+    crate::test_support::with_temp_home(|| {
+        assert_eq!(body(&handle_get(true)), json!({ "on": false, "available": false, "canChange": false, "note": NOTE }));
+        for (by, on) in [(Some("owner-token"), Some("true")), (Some("user:bea"), Some("false")), (None, Some("true")), (Some("owner-token"), Some("x"))] {
+            let r = handle_set(by, on);
+            assert_eq!(r.status, "409 Conflict", "{by:?} {on:?}: {}", r.body);
+            assert_eq!(body(&r), json!({ "error": NOT_IN_THIS_BUILD, "code": "not_in_this_build" }));
+        }
+        assert!(settings_file().is_none_or(|f| f.get(SETTING_KEY).is_none()), "nothing saved");
+        assert!(flips().is_empty(), "nothing audited");
+        // A file that says on (written by hand, or by a later build) is not read.
+        handle_set_in(true, Some("owner-token"), Some("true"));
+        assert!(k2_core::app_settings::load().kessel_term);
+        assert_eq!(Engine::at_start(), Engine::Classic, "every start stays on the classic path");
+        assert_eq!(body(&handle_get(true))["on"], json!(false));
     });
 }
