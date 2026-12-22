@@ -514,7 +514,7 @@ gates_job() {
     else where=(--os linux ${AV[@]+"${AV[@]}"}); fi
     # The msrv lane: that Rust for the whole job (RUSTUP_TOOLCHAIN over the repo's pin).
     [ "$lane" = msrv ] && needs="cmake@3,rust@$MSRV"
-    r=$(submit "gates-$lane" gates k5 "$lane" - 60m gates.sh "FR_BRAND=k5,FR_LANE=$lane,FR_GATES_B64=$GATES_B64" -- \
+    r=$(submit "gates-$lane" gates k5 "$lane" - 60m gates.sh "FR_BRAND=k5,FR_LANE=$lane,FR_MSRV=$MSRV,FR_GATES_B64=$GATES_B64" -- \
         "${where[@]}" --needs "$needs" --cpus 6 --mem 12G --timeout 2h) && collect "gates-$lane" "${r%% *}" 0
 }
 
