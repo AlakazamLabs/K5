@@ -235,7 +235,8 @@ fn a_closed_sink_does_not_tick() {
     });
     self_loop(&mut ops, rx, Duration::from_millis(10));
     sender.join().unwrap();
-    assert_eq!(ops.acts, Vec::<String>::new());
+    // No tick, and no sink to close: only the end's release of a kept layer.
+    assert_eq!(ops.acts, vec!["release kept"]);
 }
 
 // ── One frame ───────────────────────────────────────────────────────────

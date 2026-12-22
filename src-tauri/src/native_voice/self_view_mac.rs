@@ -277,7 +277,7 @@ unsafe fn copy_to_pixel_buffer(p: &Planes, width: u32, height: u32) -> Option<Ow
         let base = CVPixelBufferGetBaseAddressOfPlane(out, plane) as *mut u8;
         let stride = CVPixelBufferGetBytesPerRowOfPlane(out, plane);
         let dst_rows = CVPixelBufferGetHeightOfPlane(out, plane);
-        let Some(len) = stride.checked_mul(dst_rows) else { return None };
+        let len = stride.checked_mul(dst_rows)?;
         if base.is_null() || dst_rows < rows {
             return None;
         }
