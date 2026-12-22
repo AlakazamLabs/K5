@@ -17,7 +17,7 @@ jobs.toml is saved, [microvm.net]'s uplink is k5up, a veth into world.sh's
 k5world namespace, the route to 1.2.3.4 is by k5up, and root offers public.
 On TERM, INT or an error it stops its capture and its client and releases
 every VM it started."""
-import fcntl, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
+import fcntl, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import ctdump, rootplay, testpins
@@ -84,6 +84,14 @@ def vm(args, sink=None):
 def release(v):
     if v.key not in released:
         released.add(v.key)
+        # Its reader ends first, on the node's end of the stream closing.
+        t = getattr(v, 'thread', None)
+        if t and t.is_alive():
+            try:
+                v.ch.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            t.join(10)
         v.release()
 
 
@@ -186,7 +194,7 @@ def why_not(host):
         why.append('k5up isn\'t a veth into the k5world namespace (world.sh up)')
     route = subprocess.run(['ip', '-4', 'route', 'get', W], capture_output=True, text=True).stdout
     if ' dev k5up ' not in route + ' ':
-        why.append(f'the route to {W} isn\'t by k5up: {route.strip() or "none"}')
+        why.append(f'the route to {W} isn\'t by k5up: {" ".join(route.split()) or "none"}')
     if not why:
         r = rootplay.ask({'do': 'ready'})
         if 'public' not in json.dumps(rootplay.find(r, 'networks')):

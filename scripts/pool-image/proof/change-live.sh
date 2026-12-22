@@ -113,7 +113,7 @@ sed 's|^jailer = .*|jailer = "/usr/local/libexec/k2-vm/jailer-stall"|' <<<"$was"
 # The start with the stalling jailer must be the one refused: its config in place, no READY, a refusal.
 grep -qx 'jailer = "/usr/local/libexec/k2-vm/jailer-stall"' $CFG && js=named || js="NOT named"
 python3 -B "$here/livevm.py" none 60 -- true > $W/stall 2>&1 & s=$!; vms+=($s); sleep 2; o=$(ask vm_release "$k"); wait $s; t=$(python3 -c "import time; print(round(time.time()-$t0,1))"); put <<<"$was"
-row $([ "$js" = named ] && ! grep -q '^READY' $W/stall && grep -q 'Refused' $W/stall && python3 -c "import sys; sys.exit(not $t < 28)"; echo $?) "the start is given up after $t s (jobs.toml: the stalling jailer $js)" "$(grep -m1 -oE '(start k2vm|Refused|Error).*' $W/stall | cut -c1-160)"
+row $([ "$js" = named ] && ! grep -q '^READY' $W/stall && grep -q 'Refused' $W/stall && python3 -c "import sys; sys.exit(not $t < 28)"; echo $?) "the start is given up after $t s (jobs.toml: the stalling jailer $js)" "$(grep -m1 -o 'start k2vm.*' $W/stall || grep -m1 -E 'Refused:|Error' $W/stall | cut -c1-160)"
 row $(python3 -c "import sys; sys.exit(not ${o%% *} < 28)"; echo $?) "another VM's release, asked meanwhile, was answered in ${o%% *} s"
 row $([ "$(systemctl list-units --all --plain --no-legend 'k2vm-*' | grep -vc "$k")" = 0 ] && ! pgrep -f jailer-stall > /dev/null; echo $?) "nothing of the stalled VM is left"
 kill -TERM $kp 2>/dev/null; wait $kp 2>/dev/null; rel "$k"; rm /usr/local/libexec/k2-vm/jailer-stall
