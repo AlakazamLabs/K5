@@ -333,6 +333,8 @@ fn daemon_busy() -> Option<&'static str> {
         Some("the daemon is handing off to a new copy of itself")
     } else if crate::update_routes::applying() {
         Some("an update is being applied")
+    } else if crate::update_routes::app_update_on_its_way() {
+        Some("the app is getting an update ready to install")
     } else {
         None
     }

@@ -382,6 +382,10 @@ pub struct Job {
     /// B-6: when the job was made (unix ms).
     #[serde(skip)]
     pub started_at_ms: i64,
+    /// The desktop app's own updater runs it (a bundled app): this daemon
+    /// only hears its steps.
+    #[serde(skip)]
+    pub by_the_app: bool,
 }
 
 impl Job {
@@ -402,6 +406,7 @@ impl Job {
             version_override: false,
             started_by: None,
             started_at_ms: crate::update_verifications::now_ms(),
+            by_the_app: false,
         }
     }
 }
@@ -420,6 +425,24 @@ pub(crate) fn jobs() -> &'static StdMutex<std::collections::HashMap<String, Job>
 pub fn applying() -> bool {
     APPLY_CLAIMED.load(std::sync::atomic::Ordering::SeqCst) > 0
         || jobs().lock().unwrap_or_else(|e| e.into_inner()).values().any(|j| matches!(j.phase, Phase::Applying | Phase::Restarting))
+}
+
+/// How long an app update's job counts as on its way to its install
+/// ([`app_update_on_its_way`]): one the app never finishes stops holding
+/// anything up after this.
+pub const APP_UPDATE_HOLDS_MS: i64 = 60 * 60 * 1000;
+
+/// The desktop app is downloading, checking or holding an update for this
+/// daemon, its install still to come: a terminal host restart waits for it
+/// (the app installs without asking again). For at most
+/// [`APP_UPDATE_HOLDS_MS`] from the job's start.
+pub fn app_update_on_its_way() -> bool {
+    let now = crate::update_verifications::now_ms();
+    jobs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|j| j.by_the_app && matches!(j.phase, Phase::Downloading | Phase::Verifying | Phase::Staged) && now - j.started_at_ms < APP_UPDATE_HOLDS_MS)
 }
 
 static APPLY_CLAIMED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -722,6 +745,8 @@ pub fn reconcile_persisted_job(running_version: &str) {
         version_override: false,
         started_by: None,
         started_at_ms: 0,
+        // Read back after a restart: settled, never one on its way.
+        by_the_app: false,
     };
     jobs()
         .lock()
@@ -1172,7 +1197,10 @@ fn start_bundled_app_update(
     let job_id = create_job(&target);
     // The placeholder must not count as the target after the restart: the
     // app names the real one in `app-update/progress` (`target_version`).
-    update_job(&job_id, |j| j.target_known = target_known);
+    update_job(&job_id, |j| {
+        j.target_known = target_known;
+        j.by_the_app = true;
+    });
 
     let Some(tx) = event_tx else {
         // No broadcast sender (test harness / no app wiring) ⇒ the co-located

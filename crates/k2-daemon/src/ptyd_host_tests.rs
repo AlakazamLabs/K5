@@ -440,6 +440,52 @@ fn an_app_bundles_update_is_refused_while_a_restart_runs() {
     reset_run_for_tests();
 }
 
+/// The other order: the Mac's update started first. While the app gets it
+/// ready (downloading, checking, staged) a host restart is refused, saying
+/// why; once the app has installed it, or the update failed, or an hour has
+/// gone by without its install, a host restart starts again.
+#[cfg(unix)]
+#[test]
+fn a_restart_waits_while_the_app_gets_its_update_ready() {
+    use crate::update_routes::{clear_jobs_for_test, get_job, handle_app_update_progress, handle_start_on, update_job, Phase, APP_UPDATE_HOLDS_MS};
+    let _g = run_guard();
+    let _jobs = clear_jobs_for_test();
+    reset_run_for_tests();
+    let _app = crate::events::DesktopAppPresence::mark();
+    let (tx, _rx) = tokio::sync::broadcast::channel::<crate::events::WireEvent>(4);
+    let r = handle_start_on("bundled-app", b"{}", Some(std::sync::Arc::new(tx)), true, None);
+    assert!(r.status.starts_with("200"), "{} {}", r.status, r.body);
+    let id = serde_json::from_str::<serde_json::Value>(&r.body).expect("json")["job_id"].as_str().expect("job").to_string();
+    assert_eq!(get_job(&id).expect("job").phase, Phase::Downloading);
+    let refused = |why: &str| {
+        assert_eq!(daemon_busy(), Some("the app is getting an update ready to install"), "{why}");
+        assert_eq!(start_checked(0, "owner".into(), daemon_busy, |_| Ok(())).unwrap_err(), "daemon_busy", "{why}");
+        assert!(last_run().is_none(), "{why}: nothing claimed");
+    };
+    refused("downloading");
+    for phase in ["verifying", "staged"] {
+        let r = handle_app_update_progress(format!(r#"{{"job_id":"{id}","phase":"{phase}"}}"#).as_bytes());
+        assert!(r.status.starts_with("200"), "{}", r.body);
+        refused(phase);
+    }
+    // A job the app never finishes holds nothing up after an hour.
+    update_job(&id, |j| j.started_at_ms -= APP_UPDATE_HOLDS_MS);
+    assert_eq!(daemon_busy(), None, "an hour without its install");
+    update_job(&id, |j| j.started_at_ms += APP_UPDATE_HOLDS_MS);
+    refused("staged again");
+    // Installing (set here: the app's own report of it is kept on disk for
+    // the next daemon): still refused, as an update being applied.
+    update_job(&id, |j| j.phase = Phase::Applying);
+    assert_eq!(daemon_busy(), Some("an update is being applied"));
+    // Installed: a restart starts.
+    let r = handle_app_update_progress(format!(r#"{{"job_id":"{id}","phase":"done"}}"#).as_bytes());
+    assert!(r.status.starts_with("200"), "{}", r.body);
+    assert_eq!(daemon_busy(), None);
+    start_checked(0, "owner".into(), daemon_busy, |_| Ok(())).expect("a restart starts after the install");
+    assert_eq!(wait_finished().state, "done");
+    reset_run_for_tests();
+}
+
 /// Second review P1: the busy check and the claim are one step; a busy daemon
 /// starts no run.
 #[cfg(unix)]
