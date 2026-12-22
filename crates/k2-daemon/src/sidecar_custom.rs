@@ -184,7 +184,7 @@ pub(crate) fn reopen(custom: &Custom, saved: &[String], sid: Option<&str>, adopt
     match (&conv.id, sid) {
         // It never made progress with the id: the same id in its fresh
         // form.
-        (ConversationId::WeChoose { flag }, Some(sid)) if adopt_since.is_some() => fresh_form(flag, sid),
+        (ConversationId::WeChoose { flag }, Some(sid)) if adopt_since.is_some() => fresh_form(flag.as_str(), sid),
         // Its file is gone: a fresh start under the same address, whose new
         // file takes the address over once it is found.
         (ConversationId::FilePattern { pattern }, Some(sid)) if !driver::file_pattern_has(pattern, &home(), sid) => fresh(
@@ -203,7 +203,7 @@ pub(crate) fn reopen(custom: &Custom, saved: &[String], sid: Option<&str>, adopt
             Watch::File { pattern: pattern.clone(), exclude: driver::file_pattern_ids(pattern, &home()), replaces: None },
         ),
         (ConversationId::HookField { .. }, None) => fresh(base.clone(), None, Some(now()), NOT_CAPTURED, Watch::Hook),
-        (ConversationId::WeChoose { flag }, None) => fresh_form(flag, &uuid::Uuid::new_v4().to_string()),
+        (ConversationId::WeChoose { flag }, None) => fresh_form(flag.as_str(), &uuid::Uuid::new_v4().to_string()),
         (ConversationId::CommandPrints { args: run }, None) => Opening { prints: Some(run.clone()), ..fresh(base.clone(), None, None, NOT_CAPTURED, Watch::None) },
     }
 }
