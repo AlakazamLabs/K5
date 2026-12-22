@@ -726,6 +726,42 @@ def quota():
     clean('quota')
 
 
+def ext4_state(f):
+    """The superblock's state and whether its journal needs recovery, and
+    e2fsck -fn's exit (0: nothing found), of a disk file no VM has open."""
+    h = sh('dumpe2fs', '-h', f)
+    state = re.search(r'^Filesystem state:\s*(.*)$', h, re.M)
+    feats = re.search(r'^Filesystem features:\s*(.*)$', h, re.M)
+    r = subprocess.run(['e2fsck', '-fn', f], capture_output=True, text=True)
+    return state[1].strip() if state else '?', 'needs_recovery' in (feats[1] if feats else ''), r.returncode, (r.stdout + r.stderr).strip().splitlines()[-1:]
+
+
+@grp
+def caches():
+    """A kept cache: what a VM wrote to it, the next VM reads, and after each
+    VM has powered off, its ext4 is clean (unmounted before the guest's
+    reboot), no journal to recover and e2fsck -n finding nothing. Only the
+    proof's own account's cache, made here and deleted at the end."""
+    g = make_grant(o.grant, o.host, o.image, caches=('cargo',))
+    d = f'{testpins.data_dir()}/caches/{g["account"]}'
+    f = f'{d}/{g["ws_key"]}/cargo.ext4'
+    if os.path.lexists(d):
+        return report(False, 'caches', f'{d} is there already: left alone')
+    try:
+        for i, argv in enumerate((['/bin/sh', '-c', 'echo k5-mark > /cache/0/mark && sync && cat /cache/0/mark'], ['cat', '/cache/0/mark'])):
+            v = Vm(g if i == 0 else make_grant(o.grant, o.host, o.image, caches=('cargo',)))
+            try:
+                v.job(argv)
+            finally:
+                v.release()
+            report(has(v, code=0) and v.out == b'k5-mark\n', f'caches: VM {i + 1} {"wrote" if i == 0 else "read"} the kept cache', f'{v.end} {bytes(v.out)} {bytes(v.err)[-200:]}')
+            st, rec, rc, last = ext4_state(f)
+            report(st == 'clean' and not rec and rc == 0, f'caches: after VM {i + 1} powered off, its cache\'s ext4 is clean', f'state {st!r}, journal to recover: {rec}, e2fsck -fn exit {rc}: {last}')
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    clean('caches')
+
+
 @grp
 def docker_oom():
     inside_rows(inside('dockeroom', timeout=400), 3)
