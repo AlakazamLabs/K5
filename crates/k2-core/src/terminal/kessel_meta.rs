@@ -27,7 +27,7 @@
 use serde_json::{json, Map, Value};
 
 /// kessel-term's key in a ptyd session's meta.
-pub const KEY: &str = "kessel_term";
+pub const KEY: &str = kessel_term::session::META_KEY;
 
 /// kessel-term's word for the old path's `label_source`. Anything else
 /// (missing, another word, not text) is `pty`, as the old path's adoption

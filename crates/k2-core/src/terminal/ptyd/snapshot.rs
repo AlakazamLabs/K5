@@ -595,34 +595,39 @@ pub const CACHEDIR_TAG: &str = concat!("Signature: 8a477f597d28d172789f06886806b
 /// Best effort (logged); once per process.
 pub fn keep_out_of_backups(run: &Path) {
     static DONE: std::sync::Once = std::sync::Once::new();
-    DONE.call_once(|| {
-        if let Err(e) = std::fs::create_dir_all(run) {
-            crate::log_debug!("[ptyd] backups: {}: {e}", run.display());
-            return;
+    DONE.call_once(|| exclude_from_backups(run));
+}
+
+/// [`keep_out_of_backups`]'s work, every time it is called: the
+/// `CACHEDIR.TAG` and, on macOS, Time Machine's exclusion. Best effort
+/// (logged). `term_store::TermSnapshotStore` calls it once per store.
+pub fn exclude_from_backups(run: &Path) {
+    if let Err(e) = std::fs::create_dir_all(run) {
+        crate::log_debug!("[ptyd] backups: {}: {e}", run.display());
+        return;
+    }
+    let tag = run.join("CACHEDIR.TAG");
+    if !tag.exists() {
+        if let Err(e) = std::fs::write(&tag, CACHEDIR_TAG) {
+            crate::log_debug!("[ptyd] backups: CACHEDIR.TAG: {e}");
         }
-        let tag = run.join("CACHEDIR.TAG");
-        if !tag.exists() {
-            if let Err(e) = std::fs::write(&tag, CACHEDIR_TAG) {
-                crate::log_debug!("[ptyd] backups: CACHEDIR.TAG: {e}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let excluded = crate::bg_proc::command("/usr/bin/tmutil")
+            .arg("isexcluded")
+            .arg(run)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("[Excluded]"))
+            .unwrap_or(false);
+        if !excluded {
+            match crate::bg_proc::command("/usr/bin/tmutil").arg("addexclusion").arg(run).status() {
+                Ok(s) if s.success() => crate::log_debug!("[ptyd] backups: Time Machine excludes {}", run.display()),
+                Ok(s) => crate::log_debug!("[ptyd] backups: tmutil addexclusion {}: {s}", run.display()),
+                Err(e) => crate::log_debug!("[ptyd] backups: tmutil: {e}"),
             }
         }
-        #[cfg(target_os = "macos")]
-        {
-            let excluded = crate::bg_proc::command("/usr/bin/tmutil")
-                .arg("isexcluded")
-                .arg(run)
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).contains("[Excluded]"))
-                .unwrap_or(false);
-            if !excluded {
-                match crate::bg_proc::command("/usr/bin/tmutil").arg("addexclusion").arg(run).status() {
-                    Ok(s) if s.success() => crate::log_debug!("[ptyd] backups: Time Machine excludes {}", run.display()),
-                    Ok(s) => crate::log_debug!("[ptyd] backups: tmutil addexclusion {}: {s}", run.display()),
-                    Err(e) => crate::log_debug!("[ptyd] backups: tmutil: {e}"),
-                }
-            }
-        }
-    });
+    }
 }
 
 /// Boot (B1): drop snapshots of sessions no longer running in ptyd.

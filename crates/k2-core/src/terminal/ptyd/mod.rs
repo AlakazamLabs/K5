@@ -28,7 +28,11 @@ pub mod host_origin;
 #[cfg(unix)]
 pub mod io;
 #[cfg(unix)]
+pub mod legacy_snapshot;
+#[cfg(unix)]
 pub mod snapshot;
+#[cfg(unix)]
+pub mod term_store;
 
 use std::sync::Mutex;
 

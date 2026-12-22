@@ -47,3 +47,6 @@ crates/k5-cli/src/help_captured.txt -whitespace
 # Stored upstream patches: a blank context line in a unified diff is a
 # single space, which whitespace checks would flag and editors would strip.
 third_party/upstream/*.patch -whitespace
+
+# The 0.47.7 saved screen a test reads byte for byte (gzip inside).
+crates/k2-core/tests/data/k2tsnap-*.snap binary
