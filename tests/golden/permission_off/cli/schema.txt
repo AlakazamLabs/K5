@@ -287,7 +287,7 @@ exit: 0
       "description": "Start a new sidecar (k2 sidecar new); default CLI: your own. Prints its address.",
       "args": [{"name": "name", "required": true}],
       "flags": [
-        {"name": "--cli", "arg": "cli", "description": "claude, codex, grok, gemini, cursor, pi or hermes."},
+        {"name": "--cli", "arg": "cli", "description": "claude, codex, grok, gemini, cursor, pi, hermes, agy, or any harness k2 sidecar harnesses lists."},
         {"name": "--brief", "arg": "file", "description": "Brief file, or - for stdin."}
       ]
     },

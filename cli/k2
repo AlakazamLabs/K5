@@ -34323,7 +34323,8 @@ One conversation never runs twice: opening a live one prints its address.
 <id> is the short id from --past (6+ characters), the full id, or an address.
 Agents see their own workspace only. Opening, starting and stopping follow
 "Let this agent manage its sidecars" and the main-session rule (k2 study sessions).
-CLIs: claude, codex, grok, gemini, cursor (cursor-agent), pi, hermes; new also agy (Antigravity).
+CLIs: claude, codex, grok, gemini, cursor (cursor-agent), pi, hermes; new also agy (Antigravity)
+and any harness k2 sidecar harnesses lists.
 Owner: --workspace <ws> on every verb. Also: archives (on-disk archives),
 live <ws> (the owner's raw PTY view), compact, set-label.
 More: k2 study sessions
@@ -63339,7 +63340,7 @@ cmd_schema() {
       "description": "Start a new sidecar (k2 sidecar new); default CLI: your own. Prints its address.",
       "args": [{"name": "name", "required": true}],
       "flags": [
-        {"name": "--cli", "arg": "cli", "description": "claude, codex, grok, gemini, cursor, pi or hermes."},
+        {"name": "--cli", "arg": "cli", "description": "claude, codex, grok, gemini, cursor, pi, hermes, agy, or any harness k2 sidecar harnesses lists."},
         {"name": "--brief", "arg": "file", "description": "Brief file, or - for stdin."}
       ]
     },
