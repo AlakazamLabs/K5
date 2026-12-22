@@ -199,7 +199,7 @@ fn every_connection_has_a_most() {
                 files += 1;
                 let text = std::fs::read_to_string(&p).expect("a source file");
                 for (i, l) in text.lines().enumerate() {
-                    if ["connect(NoTls", "connect(tokio_postgres::NoTls", "tokio_postgres::connect(", "postgres::Client::connect(", "Manager::from_config(", "Manager::from_connect(", "Manager::new(pg", "cancel_query(", "connect_raw("].iter().any(|c| l.contains(c)) {
+                    if ["connect(NoTls", "connect(tokio_postgres::NoTls", "tokio_postgres::connect(", "postgres::Client::connect(", "Manager::from_config(", "Manager::from_connect(", "deadpool_postgres::Manager", "cancel_query(", "connect_raw("].iter().any(|c| l.contains(c)) {
                         found.push(format!("{}:{}: {}", p.display(), i + 1, l.trim()));
                     }
                 }

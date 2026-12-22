@@ -189,9 +189,9 @@ async fn real_pg_a_failed_check_or_statement_rolls_back_and_timeouts_hold() {
     assert_eq!(ok[0].get::<_, i32>(0), 1);
 }
 
-/// A page is one value; one over the App's limit is refused, saying which
-/// setting raises it, and the next request has a connection. A raised limit
-/// answers it; lowered again, it is refused again.
+/// A page is one value; one over the App's limit is refused, and the next
+/// request has a connection. A raised limit answers it; lowered again, it
+/// is refused again.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "real Postgres: REALPG_COMPAT=1 on a compute node"]
 async fn real_pg_a_reply_over_the_limit_is_refused_and_the_next_one_answers() {

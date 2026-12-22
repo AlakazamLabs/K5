@@ -184,7 +184,7 @@ pub const TOO_LARGE: &str = "the answer is too large to send; ask for fewer rows
 /// For the daemon's log: an answer over `app`'s limit, and what raises it.
 pub fn log_too_large(app: &str, said: &str) {
     k2_core::log_debug!(
-        "[compat] {app}: {said}, this App's limit for one answer; its owner or its agent can raise it, up to {} MiB: {} app compat set {app} max-answer <MiB>",
+        "[compat] {app}: {said}, this App's limit for one answer; an Owner or Admin, or an agent that manages its Apps end to end, can raise it, up to {} MiB: {} app compat set {app} max-answer <MiB>",
         reply_limit::DOOR_CEILING >> 20,
         k2_core::brand::CLI_NAME
     );
