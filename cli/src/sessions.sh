@@ -409,11 +409,12 @@ cmd_sessions_new() {
         exit 2
     fi
     # --cli names the CLI (cursor runs cursor-agent); --harness names a preset.
+    # Any other --cli goes to the daemon as the harness: it knows every one
+    # this server has, and answers harness_unknown or harness_terminal_only.
     case "$cli" in
         "") ;;
         cursor) harness="cursor-agent" ;;
-        claude|codex|grok|gemini|agy|cursor-agent|pi|hermes) harness="$cli" ;;
-        *) echo "usage: unknown --cli '$cli' (claude, codex, grok, gemini, agy, cursor, pi, hermes)" >&2; exit 2 ;;
+        *) harness="$cli" ;;
     esac
     _sessions_brief_src "$brief_file" "$have_text"
     [ -z "$workspace" ] && workspace="$PROJECT"

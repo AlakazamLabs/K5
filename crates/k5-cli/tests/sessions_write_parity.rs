@@ -435,12 +435,28 @@ fn sessions_new_and_stop_as_the_shell_does() {
             2,
             0,
         ),
+        // Any --cli but cursor goes to the daemon as the harness, which
+        // knows every harness this server has.
         row(
-            "new: an unknown --cli",
-            &["new", "a", "--cli", "vim"],
-            vec![],
-            2,
+            "new: --cli opencode, an open-ended harness",
+            &["new", "oc", "--cli", "opencode"],
+            vec![ok(OC_MADE)],
             0,
+            1,
+        ),
+        row(
+            "new: --cli an id no harness has: the daemon's harness_unknown",
+            &["new", "a", "--cli", "vim"],
+            vec![Reply::Answer(400, HARNESS_UNKNOWN.into())],
+            2,
+            1,
+        ),
+        row(
+            "new: --cli a terminal-only program: the daemon's harness_terminal_only",
+            &["new", "a", "--cli", "aider"],
+            vec![Reply::Answer(400, TERMINAL_ONLY.into())],
+            2,
+            1,
         ),
         row(
             "new: a value flag last",
@@ -482,6 +498,76 @@ fn sessions_new_and_stop_as_the_shell_does() {
     ];
     for c in v {
         rig.check(&c);
+    }
+}
+
+const OC_MADE: &str = r#"{"address":"acme/oc","harness":"opencode","source":"shipped","resumable":false,"startedFresh":false,"freshReason":null}"#;
+const HARNESS_UNKNOWN: &str = r#"{"ok":false,"error":{"code":"harness_unknown","hint":"no harness vim here; the sidecar harnesses verb lists them"}}"#;
+const TERMINAL_ONLY: &str = r#"{"ok":false,"error":{"code":"harness_terminal_only","hint":"aider only works in a terminal tab; open it from the + menu"}}"#;
+
+/// `sessions new --cli <id>`: each CLI sends the id to the daemon as the
+/// harness (cursor alone is spelled cursor-agent), and a refusal is the
+/// daemon's, never a usage line of its own.
+#[test]
+fn sessions_new_sends_any_cli_to_the_daemon() {
+    let rig = Rig::new(VERB, "anycli");
+    for (args, sent, reply, code, said) in [
+        (
+            &["new", "oc", "--cli", "opencode"][..],
+            r#""harness": "opencode", "defaultHarness": false"#,
+            ok(OC_MADE),
+            0,
+            "",
+        ),
+        (
+            &["new", "c", "--cli", "cursor"],
+            r#""harness": "cursor-agent", "defaultHarness": false"#,
+            ok(OC_MADE),
+            0,
+            "",
+        ),
+        (
+            &["new", "a", "--cli", "vim"],
+            r#""harness": "vim", "defaultHarness": false"#,
+            Reply::Answer(400, HARNESS_UNKNOWN.into()),
+            2,
+            "harness_unknown: no harness vim here; the sidecar harnesses verb lists them\n",
+        ),
+        (
+            &["new", "a", "--cli", "aider"],
+            r#""harness": "aider", "defaultHarness": false"#,
+            Reply::Answer(400, TERMINAL_ONLY.into()),
+            2,
+            "harness_terminal_only: aider only works in a terminal tab; open it from the + menu\n",
+        ),
+    ] {
+        let c = row("any --cli", args, vec![reply], code, 1);
+        rig.prepare(Side::Bash, &c);
+        let bash = rig.run(true, &c);
+        let bash_sent: Vec<String> = rig
+            .read(Side::Bash, false, c.name)
+            .iter()
+            .map(|r| normalise(r, false, rig.noun(), c.name))
+            .collect();
+        let (binary, binary_sent) = rig.binary(&c, false);
+        for (side, out, log) in [("bash", &bash, &bash_sent), ("binary", &binary, &binary_sent)] {
+            assert_eq!(log.len(), 1, "{args:?}: {side} sent one request: {out:?}");
+            assert_eq!(
+                log[0].lines().nth(1),
+                Some("POST /cli/sidecar/new HTTP/1.1"),
+                "{args:?}: {side} sent {}",
+                log[0]
+            );
+            assert!(
+                log[0].contains(sent),
+                "{args:?}: {side}'s body has {sent}: {}",
+                log[0]
+            );
+            assert_eq!(out.code, Some(code), "{args:?}: {side}'s exit: {out:?}");
+            if code != 0 {
+                assert_eq!(out.stderr, said, "{args:?}: {side} says the daemon's refusal");
+            }
+        }
     }
 }
 

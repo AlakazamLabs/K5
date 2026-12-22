@@ -1011,8 +1011,14 @@ fn new_lines(v: &Value, o: &mut String, e: &mut String) -> Result<(), Raise> {
             },
             other => py::str_of(other),
         };
+        // `"; brief re-sent" if brief else ""`: only when a brief went.
+        let again = if py::truthy(&brief) {
+            "; brief re-sent"
+        } else {
+            ""
+        };
         e.push_str(&format!(
-            "started fresh {address} ({harness}) \u{2014} {reason}; brief re-sent.\n"
+            "started fresh {address} ({harness}) \u{2014} {reason}{again}.\n"
         ));
     } else if matches!(py_get(v, "resumable", 20)?, Some(Value::Bool(false))) {
         let harness = str_at(v, "harness", 21)?;

@@ -164,7 +164,7 @@ if v.get("startedFresh"):
            "conversation_not_captured": "its earlier conversation was not captured",
            "conversation_missing": "its earlier conversation is gone"}
     r = v.get("freshReason")
-    sys.stderr.write("started fresh %s (%s) \u2014 %s; brief re-sent.\n" % (v["address"], v.get("harness"), why.get(r, r)))
+    sys.stderr.write("started fresh %s (%s) \u2014 %s%s.\n" % (v["address"], v.get("harness"), why.get(r, r), "; brief re-sent" if brief else ""))
 elif v.get("resumable") is False:
     sys.stderr.write("note: %s does not support resuming past conversations; stopping and reopening will start a fresh chat.\n" % v.get("harness"))
 '

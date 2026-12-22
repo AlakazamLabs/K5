@@ -650,6 +650,53 @@ fn harnesses() -> String {
         .to_string()
 }
 
+/// A started-fresh answer for `oc` whose brief is `brief` (JSON).
+fn fresh_with(brief: &str) -> String {
+    format!(
+        r#"{{"address":"acme/oc","harness":"opencode","source":"shipped","resumed":false,"resumable":false,"startedFresh":true,"freshReason":"conversation_missing","brief":{brief}}}"#
+    )
+}
+
+/// A sidecar that started fresh says its brief was re-sent only when one
+/// was: both CLIs, word for word.
+#[test]
+fn started_fresh_says_brief_re_sent_only_when_one_went() {
+    let rig = Rig::new(VERB, "resent");
+    let gone = "started fresh acme/oc (opencode) \u{2014} its earlier conversation is gone";
+    for (brief, said) in [
+        (
+            r#"{"path":"/w/.k2/sidecars/oc/BRIEF.md","bytes":12}"#,
+            format!("{gone}; brief re-sent."),
+        ),
+        ("null", format!("{gone}.")),
+        ("{}", format!("{gone}.")),
+    ] {
+        let body = fresh_with(brief);
+        let replies = vec![ok(&body)];
+        let c = case(
+            "started fresh",
+            &["new", "oc", "--harness", "opencode"],
+            &[],
+            replies,
+            owner_and_port,
+            0,
+            1,
+        );
+        rig.prepare(Side::Bash, &c);
+        let bash = rig.run(true, &c);
+        let bash_sent = rig.read(Side::Bash, false, c.name).len();
+        let (binary, binary_sent) = rig.binary(&c, false);
+        for (side, out, sent) in [("bash", &bash, bash_sent), ("binary", &binary, binary_sent.len())] {
+            assert_eq!((out.code, sent), (Some(0), 1), "brief {brief}: {side}: {out:?}");
+            assert_eq!(
+                out.stderr.lines().last(),
+                Some(said.as_str()),
+                "brief {brief}: {side}'s last line: {out:?}"
+            );
+        }
+    }
+}
+
 fn refused(code: &str, hint: &str) -> String {
     format!(r#"{{"ok":false,"error":{{"code":"{code}","hint":"{hint}"}}}}"#)
 }
@@ -802,6 +849,20 @@ fn sidecar_open_ended_harnesses() {
             &["new", "oc", "--harness", "opencode"],
             &[],
             vec![ok(&fresh(reason))],
+            owner_and_port,
+            0,
+            1,
+        ));
+    }
+    for (name, brief) in [
+        ("new, started fresh, no brief: none re-sent", "null"),
+        ("new, started fresh, an empty brief: none re-sent", "{}"),
+    ] {
+        v.push(case(
+            name,
+            &["new", "oc", "--harness", "opencode"],
+            &[],
+            vec![ok(&fresh_with(brief))],
             owner_and_port,
             0,
             1,

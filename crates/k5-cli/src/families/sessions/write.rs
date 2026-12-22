@@ -305,17 +305,12 @@ fn new(words: &[&str]) -> Plan {
     if !cli.is_empty() && !harness.is_empty() {
         return usage("usage: pass --cli or --harness, not both".into());
     }
+    // Any other --cli goes to the daemon as the harness: it knows every one
+    // this server has, and answers harness_unknown or harness_terminal_only.
     match cli.as_str() {
         "" => {}
         "cursor" => harness = "cursor-agent".into(),
-        "claude" | "codex" | "grok" | "gemini" | "agy" | "cursor-agent" | "pi" | "hermes" => {
-            harness = cli.clone()
-        }
-        other => {
-            return usage(format!(
-                "usage: unknown --cli '{other}' (claude, codex, grok, gemini, agy, cursor, pi, hermes)"
-            ))
-        }
+        other => harness = other.to_string(),
     }
     if let Some(stop) = brief_check(&brief) {
         return stop;

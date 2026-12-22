@@ -374,8 +374,31 @@ fn the_readers() {
         );
         assert_eq!(
             o.stderr,
-            format!("{opened}started fresh ws/a (oc) \u{2014} {said}; brief re-sent.\n"),
-            "{reason}"
+            format!("{opened}started fresh ws/a (oc) \u{2014} {said}.\n"),
+            "{reason}: no brief went, so none is said to be re-sent"
+        );
+    }
+    // A brief went: it says so. A null or empty one is no brief.
+    let briefed = format!(
+        "opened ws/a (oc) with brief /b (3 bytes). Message it: {CLI} msg ws/a \"...\"\n"
+    );
+    for (brief, before, again) in [
+        (r#"{"path":"/b","bytes":3}"#, briefed.as_str(), "; brief re-sent"),
+        ("null", opened.as_str(), ""),
+        ("{}", opened.as_str(), ""),
+    ] {
+        let o = shown(
+            Reader::New,
+            &format!(
+                r#"{{"address":"ws/a","harness":"oc","startedFresh":true,"freshReason":"conversation_missing","brief":{brief}}}"#
+            ),
+        );
+        assert_eq!(
+            o.stderr,
+            format!(
+                "{before}started fresh ws/a (oc) \u{2014} its earlier conversation is gone{again}.\n"
+            ),
+            "brief {brief}"
         );
     }
     let o = shown(
