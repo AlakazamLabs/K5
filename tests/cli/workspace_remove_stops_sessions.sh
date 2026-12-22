@@ -67,8 +67,8 @@ wait_dead() {
 # sidecar tab. Prints "<project-id> <pinned-pid> <tab-pid>".
 start_workspace() {
     local dir="$1" tag="$2" id resp pinned tab
-    k2 agent hire "$dir" --name "$tag" --json >"$SANDBOX_HOME/hire-$tag.json" \
-        || fail "hire $tag: $(cat "$SANDBOX_HOME/hire-$tag.json")"
+    k2 agent hire "$dir" --name "$tag" --json >"$SANDBOX_HOME/hire-$tag.json" 2>"$SANDBOX_HOME/hire-$tag.err" \
+        || fail "hire $tag: $(cat "$SANDBOX_HOME/hire-$tag.json" "$SANDBOX_HOME/hire-$tag.err")"
     id="$(k2 agent conf "$dir" --json | jq -r .id)"
     [ -n "$id" ] && [ "$id" != null ] || fail "no project id for $dir"
     # A new server's first pinned chat waits for a harness pick (409

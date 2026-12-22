@@ -98,7 +98,7 @@ agent_k2() {
 hire() {
     local dir="$SANDBOX/w/$1"
     mkdir -p "$SANDBOX/w"
-    owner_k2 agent hire "$dir" --name "$1" --json >"$SANDBOX/hire.json" || fail "hire $1: $(cat "$SANDBOX/hire.json")"
+    owner_k2 agent hire "$dir" --name "$1" --json >"$SANDBOX/hire.json" 2>"$SANDBOX/hire.err" || fail "hire $1: $(cat "$SANDBOX/hire.json" "$SANDBOX/hire.err")"
     echo "$dir"
 }
 handle_of() {
