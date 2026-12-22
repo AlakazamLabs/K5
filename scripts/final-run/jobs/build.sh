@@ -27,15 +27,27 @@
 # run them.
 CACHE="${K2_JOB_CACHE:-}"
 [ -n "$CACHE" ] || fr_die "no --cache: the build has nowhere to stay"
-[ -n "${CARGO_TARGET_DIR:-}" ] || fr_die "no CARGO_TARGET_DIR from the node"
 fr_brand "${FR_BRAND:?}"
 G="${FR_GROUP:?}"
 case "$G" in daemon|k5cli|core) ;; *) fr_die "FR_GROUP must be daemon, k5cli or core" ;; esac
-# One target folder per (brand, group): a group's build never sees another
-# group's (or brand's) objects, and its tree file speaks for that folder only.
-export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/final-run-$FR_BRAND-$G"
+# The target is IN this build's cache (one cache per brand, group and replica), never the node's
+# warm slot. Test binaries hold paths compiled in at build time (env!("CARGO_BIN_EXE_<name>"), the
+# programs a test starts), and every later job of this build mounts the cache at the same path, so
+# those paths name exactly these binaries. In a warm slot they named a folder that, in another
+# job's slot, is missing or holds another build's programs (48 reds "No such file").
+# The cache is never empty here (checked above), so the target can't fall back to /target.
+export CARGO_TARGET_DIR="$CACHE/target"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS="${FR_BUILD_JOBS:-$FR_CPUS}"
-find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+# The build holds the cache alone (jobs that read it take a shared lock): a build never changes
+# programs under a running test, and two builds never share one cache.
+exec 9> "$CACHE/.lock" && flock -x -w 7200 9 || fr_die "the cache is held by another job"
+# Cold: the whole cache goes. Warm (FR_WARM=1, a targeted run on an earlier build's cache): the
+# target stays (the tree file below decides what cargo keeps); everything else goes.
+if [ "${FR_WARM:-0}" = 1 ]; then
+    find "$CACHE" -mindepth 1 -maxdepth 1 ! -name target ! -name .lock -exec rm -rf {} +
+else
+    find "$CACHE" -mindepth 1 -maxdepth 1 ! -name .lock -exec rm -rf {} +
+fi
 # Incremental builds (FR_WARM=1: only a targeted run asks, never a release final
 # run). Cargo judges a workspace file by its mtime, and every job's checkout is
 # new, so every file looks changed and the whole folder rebuilds. With
@@ -184,5 +196,6 @@ fr_say "ARCHIVES $ARCH"
 { echo "$HEAD_LINE"; cat "$HOME/tree.now"; } > "$TREE.tmp.$$" && mv -f "$TREE.tmp.$$" "$TREE"
 ls -la "$CACHE" | sed 's/^/FR LS /'
 fr_say "SIZE $(du -sh "$CACHE" | cut -f1) target $(du -sh "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1)"
+git rev-parse HEAD > "$CACHE/COMMIT"   # the jobs that read this cache check it is their commit's
 date -u +%FT%TZ > "$CACHE/DONE"
 fr_say "BUILD DONE $FR_BRAND $G after ${SECONDS}s"

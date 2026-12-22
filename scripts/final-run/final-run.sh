@@ -466,12 +466,16 @@ only_brand() {
         else
             cache="fr-$S8-$NONCE-$b-${g}1"; where=(--os linux ${AV[@]+"${AV[@]}"}); warm=0
             if [ -n "$ON_NODE" ]; then
-                where=("$ON_NODE"); warm=$WARM; log "$b $g: building on $ON_NODE as asked ($([ "$warm" = 1 ] && echo warm || echo cold))"
+                where=("$ON_NODE"); warm=$WARM
+                # A warm build on a named node keeps one cache per brand and group there.
+                [ "$warm" = 1 ] && cache="fr-warm-$b-${g}1"
+                log "$b $g: building on $ON_NODE as asked ($([ "$warm" = 1 ] && echo "warm, cache $cache" || echo cold))"
             elif [ -n "$WARM_FROM" ]; then
                 local w; w="$(git -C "$ROOT" rev-parse --verify "$WARM_FROM^{commit}")" || { log "no commit $WARM_FROM"; return 1; }
                 found=$(cache_node "fr-${w:0:8}-" "-$b-${g}1")
                 # Warm only on the node that holds that build (its folder's tree says brand, group and commit).
-                if [ -n "$found" ]; then where=("${found%% *}"); warm=1; log "$b $g: building on ${found%% *}, where ${w:0:10} was built (its warm target folder)"
+                # The earlier build's own cache (its target is in it) becomes this commit's: built on in place.
+                if [ -n "$found" ]; then where=("${found%% *}"); cache="${found#* }"; warm=1; log "$b $g: building on ${found%% *} in ${w:0:10}'s cache $cache (warm; it now holds this commit)"
                 else log "$b $g: no node holds a build of ${w:0:10}: building cold where K5 places it"; fi
             fi
             r=$(submit "build-$b-${g}1" build "$b" build "$g" 30m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g"),FR_FEATSETS_B64=$FEAT_B64$([ "$warm" = 1 ] && echo ",FR_WARM=1")" -- \

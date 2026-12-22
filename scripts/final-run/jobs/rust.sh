@@ -17,6 +17,8 @@
 #            twice. Out: oneproc-*.tsv and "FR ONEPROC" lines.
 CACHE="${K2_JOB_CACHE:-}"
 [ -n "$CACHE" ] && [ -f "$CACHE/DONE" ] || fr_die "no finished build in this node's cache (the job ran away from its build's node, or the build failed)"
+[ "$(cat "$CACHE/COMMIT" 2>/dev/null)" = "$(git rev-parse HEAD)" ] || fr_die "the cache holds a build of $(cat "$CACHE/COMMIT" 2>/dev/null || echo 'no recorded commit'), not of this job's commit"
+exec 9< "$CACHE/.lock" && flock -s -w 7200 9 || fr_die "the cache's build still holds it"
 fr_brand "${FR_BRAND:?}"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2
 # The pane's tests run the fake agent the build kept (as scripts/ci/checks.sh does).
@@ -37,6 +39,10 @@ extract() {
     local meta="$d/target/nextest"
     [ -f "$meta/binaries-metadata.json" ] && [ -f "$meta/cargo-metadata.json" ] \
         || { find "$d" -maxdepth 3 | head -20; fr_die "extract $a: no nextest metadata under $meta"; }
+    # The paths compiled into the tests must be this cache's (see build.sh): else they name programs
+    # this job can't see, or another build's.
+    python3 -c 'import json,sys;t=json.load(open(sys.argv[1]))["rust-build-meta"]["target-directory"].rstrip("/");sys.exit(0 if t==sys.argv[2] else f"the archive was built in {t}, not in this cache ({sys.argv[2]})")' \
+        "$meta/binaries-metadata.json" "$CACHE/target" || fr_die "extract $a: built outside this cache"
     REUSE=(--binaries-metadata "$meta/binaries-metadata.json" --cargo-metadata "$meta/cargo-metadata.json"
            --target-dir-remap "$d/target" --workspace-remap "$FR_ROOT")
     # The programs a daemon under test starts from beside itself.
