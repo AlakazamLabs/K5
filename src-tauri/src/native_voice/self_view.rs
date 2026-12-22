@@ -43,7 +43,7 @@
 //! the picture exactly as before ([`path_of`]); the log says which path.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -75,9 +75,21 @@ mod platform {
         pub fn new<R: tauri::Runtime>(_app: tauri::AppHandle<R>) -> Display {
             Display
         }
-        pub fn frame(&self, _payload: &NativePayload, _mirror: bool, _discontinuity: bool, _timestamp_us: u64) -> FrameOutcome {
+        pub fn frame(
+            &self,
+            _payload: &NativePayload,
+            _mirror: bool,
+            _discontinuity: bool,
+            _timestamp_us: u64,
+            _host_ns: Option<u64>,
+        ) -> FrameOutcome {
             FrameOutcome::NoBuffer
         }
+        pub fn set_instant(&self, _on: bool) {}
+        pub fn no_buffer_fails(&self) -> bool {
+            true
+        }
+        pub fn release_kept(&self) {}
         pub fn flush(&self, _remove_image: bool) {}
         pub fn preview_clear(&self) {}
         pub fn path_name(&self) -> &'static str {
@@ -184,8 +196,12 @@ impl Feed {
 pub enum ToSelf {
     /// A K2 window (`window`, its label) shows the call with your camera on
     /// or paused (`want`), or no longer; `anchor` is the call view's rect in
-    /// that window, when it has one.
-    Want { window: String, want: bool, anchor: Option<CssRect> },
+    /// that window, when it has one. `instant`: Settings → Voice → Instant
+    /// self-view (the zero-hop preview in the window; off: as 0.47.6).
+    Want { window: String, want: bool, anchor: Option<CssRect>, instant: bool },
+    /// K5's camera went off or the call ended: a preview layer kept for the
+    /// camera's next sink goes now ([`self_view_instant::PreviewKeep`]).
+    Release,
     /// The sink's camera feed changed.
     Feed(Feed),
     /// A camera frame came without an OS buffer: nothing to draw natively.
@@ -210,8 +226,11 @@ pub struct SelfViewState {
 
 /// What [`self_loop`] does, so tests can stand in.
 pub trait SelfOps {
-    /// Open Sew's `local:camera` sink. `Err`: Sew's refusal code.
-    fn open_sink(&mut self) -> Result<(), String>;
+    /// Open Sew's `local:camera` sink, with Instant self-view's preview or
+    /// without it (`instant`). `Err`: Sew's refusal code.
+    fn open_sink(&mut self, instant: bool) -> Result<(), String>;
+    /// Release a preview layer kept for the camera's next sink.
+    fn release_kept(&mut self);
     /// Drop the sink.
     fn close_sink(&mut self);
     /// Show the window on `window`'s, by `anchor`.
@@ -237,6 +256,10 @@ pub struct SelfPlan {
     /// The native path failed: until no window wants it any more.
     failed: Option<String>,
     told: Option<SelfViewState>,
+    /// Instant self-view, as the latest window said.
+    instant: bool,
+    /// The open sink's mode: a change closes it and opens it again.
+    sink_instant: bool,
 }
 
 impl SelfPlan {
@@ -265,8 +288,9 @@ impl SelfPlan {
         let mut moved = false;
         let mut always_tell = false;
         match msg {
-            ToSelf::Want { window, want, anchor } => {
+            ToSelf::Want { window, want, anchor, instant } => {
                 always_tell = true;
+                self.instant = instant;
                 let was_parent = self.parent().map(|(w, _)| w.clone());
                 self.wants.retain(|(w, _)| *w != window);
                 if want {
@@ -293,6 +317,10 @@ impl SelfPlan {
                 }
                 self.failed = Some("no_pixel_buffer".into());
             }
+            ToSelf::Release => {
+                ops.release_kept();
+                return;
+            }
             ToSelf::Dismissed => {
                 if self.shown_on.is_none() {
                     return;
@@ -315,14 +343,25 @@ impl SelfPlan {
     }
 
     fn settle(&mut self, ops: &mut impl SelfOps) {
+        // A sink of the other mode closes, and opens again below.
+        if self.sink_open && self.sink_instant != self.instant {
+            if self.shown_on.take().is_some() {
+                ops.hide();
+            }
+            ops.close_sink();
+            self.sink_open = false;
+            self.feed = Feed::Off;
+            timing::note("camera self_view closed (instant self-view changed)");
+        }
         // The sink.
         let want_sink = !self.wants.is_empty() && !self.dismissed && self.failed.is_none();
         if want_sink && !self.sink_open {
-            match ops.open_sink() {
+            match ops.open_sink(self.instant) {
                 Ok(()) => {
                     self.sink_open = true;
+                    self.sink_instant = self.instant;
                     self.feed = Feed::Off;
-                    timing::note("camera self_view open");
+                    timing::note(if self.instant { "camera self_view open (instant)" } else { "camera self_view open" });
                 }
                 Err(code) => {
                     timing::note(&format!("camera self_view refused {code}: the page keeps its own"));
@@ -571,6 +610,8 @@ pub struct SelfCounts {
     pub feed: AtomicU8,
     /// Each frame's age while the timing switch is on ([`timing`]).
     pub ages: SharedAges,
+    /// The self-view's thread was told the frames have no OS buffer.
+    pub no_buffer_told: AtomicBool,
 }
 
 impl SelfCounts {
@@ -660,7 +701,8 @@ impl NativeVideoConsumer for SelfViewFeed {
                     self.counts.ages.with(|a| a.arrived(&clock));
                 }
                 // `f` (and so its buffer) lives until this returns.
-                match self.display.frame(&f.payload, mirror, f.discontinuity, f.timestamp_us) {
+                let host_ns = sample_host_ns(&cam.frame);
+                match self.display.frame(&f.payload, mirror, f.discontinuity, f.timestamp_us, host_ns) {
                     FrameOutcome::Shown => {
                         add(&self.counts.shown);
                         if timed {
@@ -672,7 +714,11 @@ impl NativeVideoConsumer for SelfViewFeed {
                     FrameOutcome::Dropped => add(&self.counts.dropped),
                     FrameOutcome::Preview => add(&self.counts.previewed),
                     FrameOutcome::NoBuffer => {
-                        if self.counts.no_buffer.fetch_add(1, Ordering::Relaxed) == 0 {
+                        add(&self.counts.no_buffer);
+                        // Instant self-view's preview needs no frames: only
+                        // with none to stand in does the page take its tile
+                        // back (once per sink).
+                        if self.display.no_buffer_fails() && !self.counts.no_buffer_told.swap(true, Ordering::Relaxed) {
                             let _ = self.tx.send(ToSelf::NoBuffer);
                         }
                     }
@@ -696,8 +742,18 @@ impl NativeVideoConsumer for SelfViewFeed {
 /// A camera frame's two times now (the timing switch): the sample's own
 /// mach time when the backend stamped one, and kessel-video's `capture_us`.
 fn frame_clock(frame: &kessel_video::VideoFrame) -> FrameClock {
-    let capture_ns = frame.host_time.as_ref().filter(|t| matches!(t.clock, HostClock::MachAbsoluteTime)).map(|t| t.nanos);
-    FrameClock { capture_ns, now_ns: timing::mach_now_ns(), capture_us: frame.capture_us, now_us: kessel_video::now_us() }
+    FrameClock {
+        capture_ns: sample_host_ns(frame),
+        now_ns: timing::mach_now_ns(),
+        capture_us: frame.capture_us,
+        now_us: kessel_video::now_us(),
+    }
+}
+
+/// The camera sample's own time on the host (mach) clock, when the backend
+/// stamped one on that clock.
+fn sample_host_ns(frame: &kessel_video::VideoFrame) -> Option<u64> {
+    frame.host_time.as_ref().filter(|t| matches!(t.clock, HostClock::MachAbsoluteTime)).map(|t| t.nanos)
 }
 
 /// The timing line for this window, while the switch is on.
@@ -723,10 +779,12 @@ struct RealOps<R: Runtime> {
 }
 
 impl<R: Runtime> SelfOps for RealOps<R> {
-    fn open_sink(&mut self) -> Result<(), String> {
+    fn open_sink(&mut self, instant: bool) -> Result<(), String> {
         let Some(control) = self.app.try_state::<VoiceControl>() else {
             return Err("no_engine".into());
         };
+        // Before the sink: its first events may be the preview's.
+        self.display.set_instant(instant);
         self.counts = Arc::new(SelfCounts::default());
         let feed = SelfViewFeed { display: self.display.clone(), counts: self.counts.clone(), tx: self.tx.clone() };
         // `max_size` changes nothing for the self-view: frames are the camera's.
@@ -774,6 +832,10 @@ impl<R: Runtime> SelfOps for RealOps<R> {
 
     fn tell(&mut self, state: &SelfViewState) {
         let _ = self.app.emit(STATE_EVENT, state);
+    }
+
+    fn release_kept(&mut self) {
+        self.display.release_kept();
     }
 
     fn tick(&mut self) {
@@ -829,7 +891,14 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
 
 /// `voice_self_view`: the calling window wants the self-view or no longer.
 /// Answers whether this app draws it natively (false: the page keeps its own).
-pub fn set_want<R: Runtime>(app: &AppHandle<R>, window: tauri::Window<R>, want: bool, anchor: Option<CssRect>) -> bool {
+pub fn set_want<R: Runtime>(
+    app: &AppHandle<R>,
+    window: tauri::Window<R>,
+    want: bool,
+    anchor: Option<CssRect>,
+    instant: bool,
+    release: bool,
+) -> bool {
     let Some(sv) = app.try_state::<SelfView<R>>() else { return false };
     let label = window.label().to_string();
     {
@@ -840,7 +909,14 @@ pub fn set_want<R: Runtime>(app: &AppHandle<R>, window: tauri::Window<R>, want: 
             windows.remove(&label);
         }
     }
-    sv.tx.send(ToSelf::Want { window: label, want, anchor }).is_ok()
+    if sv.tx.send(ToSelf::Want { window: label, want, anchor, instant }).is_err() {
+        return false;
+    }
+    // The camera went off or the call ended: a kept preview layer goes.
+    if release && !want {
+        let _ = sv.tx.send(ToSelf::Release);
+    }
+    true
 }
 
 #[cfg(test)]

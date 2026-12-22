@@ -51,7 +51,9 @@ pub fn voice_native_session_leave(target: String) -> NativeSessionLeave {
 /// the call view's rect in this window (CSS pixels), for where it sits.
 /// Answers whether this app draws the self-view natively (macOS with native
 /// voice); false elsewhere, where the page keeps its own. Whether it shows
-/// comes as `self-view:state` events.
+/// comes as `self-view:state` events. `instant`: Settings → Voice → Instant
+/// self-view (0.47.8, off when absent); `release`: with `want: false`, the
+/// camera went off or the call ended (a kept preview layer goes).
 #[cfg(feature = "native-voice")]
 #[tauri::command]
 pub fn voice_self_view(
@@ -59,15 +61,17 @@ pub fn voice_self_view(
     window: tauri::Window,
     want: bool,
     anchor: Option<crate::native_voice::self_view::CssRect>,
+    instant: Option<bool>,
+    release: Option<bool>,
 ) -> bool {
-    crate::native_voice::self_view::set_want(&app, window, want, anchor)
+    crate::native_voice::self_view::set_want(&app, window, want, anchor, instant == Some(true), release == Some(true))
 }
 
 /// Without the feature there is no native self-view: the page keeps its own.
 #[cfg(not(feature = "native-voice"))]
 #[tauri::command]
-pub fn voice_self_view(want: bool, anchor: Option<serde_json::Value>) -> bool {
-    let _ = (want, anchor);
+pub fn voice_self_view(want: bool, anchor: Option<serde_json::Value>, instant: Option<bool>, release: Option<bool>) -> bool {
+    let _ = (want, anchor, instant, release);
     false
 }
 
@@ -124,7 +128,7 @@ mod tests {
     #[test]
     fn a_build_without_the_feature_says_so() {
         assert_eq!(voice_native_status(), NativeVoiceStatus { available: false });
-        assert!(!voice_self_view(true, None));
+        assert!(!voice_self_view(true, None, Some(true), None));
         assert_eq!(voice_self_view_timing_sync(true), 0);
         assert!(!voice_self_view_timing_report(serde_json::json!({})));
     }

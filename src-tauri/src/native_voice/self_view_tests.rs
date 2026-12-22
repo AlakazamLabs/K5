@@ -15,8 +15,8 @@ struct FakeOps {
 }
 
 impl SelfOps for FakeOps {
-    fn open_sink(&mut self) -> Result<(), String> {
-        self.acts.push("open".into());
+    fn open_sink(&mut self, instant: bool) -> Result<(), String> {
+        self.acts.push(if instant { "open instant" } else { "open" }.into());
         match self.refuse {
             Some(code) => Err(code.into()),
             None => Ok(()),
@@ -38,13 +38,16 @@ impl SelfOps for FakeOps {
     fn tell(&mut self, state: &SelfViewState) {
         self.told.push(state.clone());
     }
+    fn release_kept(&mut self) {
+        self.acts.push("release kept".into());
+    }
     fn tick(&mut self) {
         self.acts.push("tick".into());
     }
 }
 
 fn want(window: &str, on: bool) -> ToSelf {
-    ToSelf::Want { window: window.into(), want: on, anchor: None }
+    ToSelf::Want { window: window.into(), want: on, anchor: None, instant: false }
 }
 
 fn acts(ops: &mut FakeOps) -> Vec<String> {
@@ -446,4 +449,52 @@ fn a_closed_sink_takes_the_preview_down_and_the_next_sink_starts_afresh() {
     // A new sink's numbers may start lower: taken.
     assert!(slot.ready(1, "b"));
     assert_eq!(swap(&slot, &mut installed), PreviewSwap::Install(1));
+}
+
+// ── Instant self-view (0.47.8) ──────────────────────────────────────────
+
+fn want_instant(window: &str, on: bool, instant: bool) -> ToSelf {
+    ToSelf::Want { window: window.into(), want: on, anchor: None, instant }
+}
+
+#[test]
+fn with_instant_self_view_the_sink_opens_in_that_mode() {
+    let mut ops = FakeOps::default();
+    let mut plan = SelfPlan::default();
+    plan.handle(want_instant("main", true, true), &mut ops);
+    plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
+    assert_eq!(acts(&mut ops), vec!["open instant", "show main"]);
+}
+
+#[test]
+fn turning_instant_self_view_on_or_off_mid_call_closes_the_sink_and_opens_it_again() {
+    let mut ops = FakeOps::default();
+    let mut plan = SelfPlan::default();
+    plan.handle(want("main", true), &mut ops);
+    plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
+    assert_eq!(acts(&mut ops), vec!["open", "show main"]);
+    plan.handle(want_instant("main", true, true), &mut ops);
+    // The new sink's feed comes again before the window shows.
+    assert_eq!(acts(&mut ops), vec!["hide", "close", "open instant"]);
+    plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
+    assert_eq!(acts(&mut ops), vec!["show main"]);
+    // The same mode again changes nothing.
+    plan.handle(want_instant("main", true, true), &mut ops);
+    assert_eq!(acts(&mut ops), Vec::<String>::new());
+    plan.handle(want_instant("main", true, false), &mut ops);
+    assert_eq!(acts(&mut ops), vec!["hide", "close", "open"]);
+}
+
+#[test]
+fn camera_off_or_the_end_of_the_call_releases_the_kept_layer_and_nothing_else() {
+    let mut ops = FakeOps::default();
+    let mut plan = SelfPlan::default();
+    plan.handle(want_instant("main", true, true), &mut ops);
+    plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
+    plan.handle(want_instant("main", false, true), &mut ops);
+    assert_eq!(acts(&mut ops), vec!["open instant", "show main", "hide", "close"]);
+    let told = ops.told.len();
+    plan.handle(ToSelf::Release, &mut ops);
+    assert_eq!(acts(&mut ops), vec!["release kept"]);
+    assert_eq!(ops.told.len(), told, "the webviews hear nothing new");
 }

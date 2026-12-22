@@ -63,7 +63,7 @@ import { OrgChartSection, ORG_CHART_MANIFEST } from './sections/OrgChartSection'
 import { multiplayerCoresAvailable } from './sections/multiplayer-cores-api'
 import { SewSection, SEW_MANIFEST } from './sections/SewSection'
 import { VoiceRoomsSection, VOICE_ROOMS_MANIFEST } from './sections/VoiceRoomsSection'
-import { VoiceSection, VOICE_MANIFEST } from './sections/VoiceSection'
+import { instantSelfViewShown, VoiceSection, VOICE_INSTANT_MANIFEST, VOICE_MANIFEST } from './sections/VoiceSection'
 import { RemoteDesktopSection, REMOTE_DESKTOP_MANIFEST, remoteDesktopAvailable } from './sections/RemoteDesktopSection'
 import { voice } from '@/stores/voice'
 import { SkinAccessSection, SKIN_ACCESS_MANIFEST } from './sections/SkinAccessSection'
@@ -418,6 +418,7 @@ export function allSettingEntries({
     ...MAIL_READER_LOG_MANIFEST,
     ...SEW_MANIFEST,
     ...VOICE_MANIFEST,
+    ...(instantSelfViewShown() ? VOICE_INSTANT_MANIFEST : []),
     ...(voiceRoomsShown() ? VOICE_ROOMS_MANIFEST : []),
     ...EMAIL_LINK_MANIFEST,
     ...DATA_MANIFEST,

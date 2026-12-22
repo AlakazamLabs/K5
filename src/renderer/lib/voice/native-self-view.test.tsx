@@ -55,12 +55,19 @@ interface Told {
   anchor: SelfViewAnchor | null
 }
 
+interface ToldHow extends Told {
+  instant: boolean
+  release: boolean
+}
+
 function fakeOps() {
   const told: Told[] = []
+  const how: ToldHow[] = []
   let onState: ((p: unknown) => void) | null = null
   __setSelfViewOpsForTests({
-    tell: async (want, anchor) => {
+    tell: async (want, anchor, h) => {
       told.push({ want, anchor })
+      how.push({ want, anchor, ...h })
       return true
     },
     listen: async (handler) => {
@@ -72,6 +79,7 @@ function fakeOps() {
   })
   return {
     told,
+    how,
     emit: (p: unknown) => act(() => onState?.(p)),
     listening: () => onState !== null,
   }
@@ -158,6 +166,50 @@ describe('telling Rust', () => {
     // Unreadable events change nothing.
     f.emit({ nope: true })
     expect(useNativeSelfView.getState().showing).toBe(false)
+  })
+})
+
+describe('Instant self-view (0.47.8)', () => {
+  it('is off unless asked, so the window draws as before', () => {
+    const f = fakeOps()
+    const { unmount } = renderHook(() => useNativeSelfViewWant(true))
+    expect(f.how).toEqual([{ want: true, anchor: null, instant: false, release: false }])
+    unmount()
+  })
+
+  it('goes with each want, and a change while wanted is told again', () => {
+    const f = fakeOps()
+    const { rerender } = renderHook(({ want, instant }) => useNativeSelfViewWant(want, { instant }), { initialProps: { want: true, instant: false } })
+    rerender({ want: true, instant: true })
+    rerender({ want: true, instant: true })
+    expect(f.how.map((t) => [t.want, t.instant])).toEqual([
+      [true, false],
+      [true, true],
+    ])
+  })
+
+  it('lets go of the kept preview when the camera goes off or the call ends, not when the call moves to another window', () => {
+    const f = fakeOps()
+    const { rerender, unmount } = renderHook(({ want, cameraOff }) => useNativeSelfViewWant(want, { instant: true, cameraOff }), {
+      initialProps: { want: true, cameraOff: false },
+    })
+    // The call shows in another window now: no release.
+    rerender({ want: false, cameraOff: false })
+    rerender({ want: true, cameraOff: false })
+    // The camera went off.
+    rerender({ want: false, cameraOff: true })
+    rerender({ want: true, cameraOff: false })
+    // The call ended here.
+    unmount()
+    expect(f.how.map((t) => [t.want, t.release])).toEqual([
+      [true, false],
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, false],
+      [false, true],
+    ])
+    expect(f.how.every((t) => t.instant)).toBe(true)
   })
 })
 

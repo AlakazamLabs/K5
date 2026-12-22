@@ -14,6 +14,13 @@
 // instead), and whenever it isn't (another OS, the sink refused, the window
 // closed by the person, the camera paused) the page's tile is there as
 // before. Never a blank tile.
+//
+// Instant self-view (0.47.8, Settings → Voice, the Mac app, off by default):
+// `instant` goes with each want, and the window then shows the camera's own
+// preview, drawn by macOS straight from the camera (Rust's
+// native_voice/self_view_instant.rs). `release` with a want that ends because
+// the camera went off or the call ended lets go of the preview layer Rust
+// keeps for the camera's next sink.
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -90,9 +97,16 @@ export function callViewAnchor(doc: Document | null = typeof document === 'undef
   return { x: r.left, y: r.top, width: r.width, height: r.height }
 }
 
+/** How a want is told: Instant self-view, and whether a want that ends
+ *  ends because the camera went off or the call ended. */
+export interface SelfViewHow {
+  instant: boolean
+  release: boolean
+}
+
 export interface SelfViewOps {
   /** Rust: this window wants it or not; answers whether it draws it. */
-  tell(want: boolean, anchor: SelfViewAnchor | null): Promise<boolean>
+  tell(want: boolean, anchor: SelfViewAnchor | null, how: SelfViewHow): Promise<boolean>
   /** Rust's state events; returns the unlisten. */
   listen(onState: (payload: unknown) => void): Promise<() => void>
 }
@@ -102,9 +116,9 @@ function inApp(): boolean {
 }
 
 const nativeOps: SelfViewOps = {
-  tell: async (want, anchor) => {
+  tell: async (want, anchor, how) => {
     if (!inApp()) return false
-    return (await invoke<unknown>('voice_self_view', { want, anchor })) === true
+    return (await invoke<unknown>('voice_self_view', { want, anchor, instant: how.instant, release: how.release })) === true
   },
   listen: async (onState) => {
     if (!inApp()) return () => {}
@@ -132,25 +146,31 @@ function ensureListening(): void {
 
 /** While mounted in the window that shows the call: tell Rust whether this
  *  window wants the self-view (on each change, and no longer on unmount),
- *  and follow its state. */
-export function useNativeSelfViewWant(want: boolean): void {
+ *  and follow its state. `instant`: Settings → Voice → Instant self-view
+ *  (a change while wanted is told again); `cameraOff`: a want that ends now
+ *  ends because your camera went off (unmounting: the call ended here). */
+export function useNativeSelfViewWant(want: boolean, { instant = false, cameraOff = false }: { instant?: boolean; cameraOff?: boolean } = {}): void {
   const wanted = useRef(false)
+  const instantNow = useRef(instant)
+  instantNow.current = instant
   useEffect(() => {
     ensureListening()
   }, [])
   useEffect(() => {
     if (!want && !wanted.current) return
     wanted.current = want
-    ops.tell(want, want ? callViewAnchor() : null).catch((err: unknown) => {
+    ops.tell(want, want ? callViewAnchor() : null, { instant, release: !want && cameraOff }).catch((err: unknown) => {
       // The page keeps its own tile: nothing else to do.
       console.warn('[call] native self-view not asked:', err)
     })
-  }, [want])
+    // `cameraOff` is read with the want it ends, never told on its own.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [want, instant])
   useEffect(
     () => () => {
       if (!wanted.current) return
       wanted.current = false
-      ops.tell(false, null).catch(() => {})
+      ops.tell(false, null, { instant: instantNow.current, release: true }).catch(() => {})
     },
     [],
   )

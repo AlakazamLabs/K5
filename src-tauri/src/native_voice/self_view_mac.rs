@@ -26,6 +26,16 @@
 //! display layer again (black until the next frame). The mirror is the
 //! preview connection's, set when the layer is made.
 //!
+//! Instant self-view (0.47.8, Settings → Voice, off by default; the rules in
+//! `self_view_instant.rs`): only with it on does a `PreviewReady` make a
+//! layer. The frames then keep drawing under a new preview layer for its
+//! grace ([`PreviewGrace`]) before their layer hides; a sink that closes
+//! keeps its preview layer out of the window for the same source's next
+//! sink ([`PreviewKeep`]), released when another source's goes up, its own
+//! source goes, or K5's camera goes off or the call ends; and the frames'
+//! presentation time is the camera sample's host time. Off, the window
+//! draws the frames exactly as 0.47.6 did and no preview layer is made.
+//!
 //! The layer's own `enqueueSampleBuffer:` / `flush` (deprecated in macOS 15
 //! for `sampleBufferRenderer`, which they forward to) work on every macOS K2
 //! runs on. Every send is objc2's (`C-unwind`), inside `objc2::exception::catch`,
@@ -42,9 +52,10 @@ use objc2::{msg_send, sel};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use tauri_plugin_sew_voice::native::NativePayload;
 
+use crate::native_voice::self_view_instant::{no_buffer_fails, sample_time, GraceStep, PreviewGrace, PreviewKeep, SampleTime};
 use super::{
-    panel_frame, path_of, preview_swap, pts_90k, CssRect, FrameGate, FrameOutcome, Gate, PreviewSlot, PreviewSwap,
-    ScreenRect, SelfPath, PANEL_H, PANEL_W,
+    panel_frame, path_of, preview_swap, CssRect, FrameGate, FrameOutcome, Gate, PreviewSlot, PreviewSwap, ScreenRect,
+    SelfPath, PANEL_H, PANEL_W,
 };
 
 pub const SUPPORTED: bool = true;
@@ -223,6 +234,13 @@ struct Inner {
     installed: Option<u64>,
     /// The frame path's line is in the log for this sink.
     buffers_logged: bool,
+    /// Instant self-view, for this sink (set before it opens).
+    instant: bool,
+    /// The frames under a new preview layer (Instant self-view).
+    grace: PreviewGrace,
+    /// The sink closed: the preview layer that comes down is kept, not
+    /// released (Instant self-view).
+    closing: bool,
 }
 
 type MainRunner = Box<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
@@ -240,6 +258,9 @@ struct Panel {
     parent: usize,
     /// The preview layer that is up: its generation and the layer (+1, ours).
     preview: Option<(u64, usize)>,
+    /// A preview layer kept out of the window for its source's next sink
+    /// (+1, ours).
+    kept: PreviewKeep<usize>,
 }
 
 static PANEL: Mutex<Option<Panel>> = Mutex::new(None);
@@ -255,6 +276,9 @@ impl Display {
             preview: PreviewSlot::default(),
             installed: None,
             buffers_logged: false,
+            instant: false,
+            grace: PreviewGrace::default(),
+            closing: false,
         };
         Display { inner: Arc::new(Mutex::new(inner)), main }
     }
@@ -263,9 +287,49 @@ impl Display {
         lock_inner(&self.inner)
     }
 
-    /// Sew's `PreviewReady` (sink's thread): the main thread makes its layer.
+    /// Instant self-view for the next sink (before it opens).
+    pub fn set_instant(&self, on: bool) {
+        {
+            let mut inner = self.lock();
+            inner.instant = on;
+            inner.grace.stop();
+        }
+        if !on {
+            // Off: no layer is kept for a sink that won't use one.
+            self.release_kept();
+        }
+    }
+
+    /// A frame without an OS buffer ends the native path, unless Instant
+    /// self-view's preview is offered or up.
+    pub fn no_buffer_fails(&self) -> bool {
+        let inner = self.lock();
+        no_buffer_fails(inner.instant, inner.preview.wanted_generation().is_some() || inner.installed.is_some())
+    }
+
+    /// K5's camera went off or the call ended: the kept preview layer goes
+    /// (main thread).
+    pub fn release_kept(&self) {
+        (self.main)(Box::new(|| {
+            let mut slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = slot.as_mut() {
+                if let Some(layer) = p.kept.release() {
+                    // SAFETY: the kept layer is ours (+1), out of every tree.
+                    unsafe { CFRelease(layer as *const c_void) };
+                    super::timing::note("camera self_view kept preview released");
+                }
+            }
+        }));
+    }
+
+    /// Sew's `PreviewReady` (sink's thread): the main thread makes its layer,
+    /// with Instant self-view on; off, it is ignored (as 0.47.6, which never
+    /// heard it).
     #[cfg_attr(not(feature = "native-self-view-preview"), allow(dead_code))]
     pub fn preview_ready(&self, source: Arc<dyn PreviewSource>, mirror: bool, generation: u64) {
+        if !self.lock().instant {
+            return;
+        }
         let changed = self.lock().preview.ready(generation, Offer { source, mirror });
         if changed {
             self.post_reconcile();
@@ -280,6 +344,14 @@ impl Display {
         if self.lock().preview.gone(generation) {
             self.post_reconcile();
         }
+        // A layer kept for that source goes too.
+        (self.main)(Box::new(move || {
+            let mut slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(layer) = slot.as_mut().and_then(|p| p.kept.gone(generation)) {
+                // SAFETY: the kept layer is ours (+1), out of every tree.
+                unsafe { CFRelease(layer as *const c_void) };
+            }
+        }));
     }
 
     /// The sink closed: any preview comes down, and the next sink starts afresh.
@@ -289,6 +361,8 @@ impl Display {
             let had = inner.preview.wanted_generation().is_some() || inner.installed.is_some();
             inner.preview.clear();
             inner.buffers_logged = false;
+            // Instant self-view keeps the layer that comes down.
+            inner.closing = had && inner.instant;
             had
         };
         if had {
@@ -307,8 +381,30 @@ impl Display {
     }
 
     /// One camera frame (its buffer borrowed for this call).
-    pub fn frame(&self, payload: &NativePayload, mirror: bool, discontinuity: bool, timestamp_us: u64) -> FrameOutcome {
-        let installed = self.lock().installed;
+    pub fn frame(
+        &self,
+        payload: &NativePayload,
+        mirror: bool,
+        discontinuity: bool,
+        timestamp_us: u64,
+        host_ns: Option<u64>,
+    ) -> FrameOutcome {
+        let (installed, instant) = {
+            let mut inner = self.lock();
+            let instant = inner.instant;
+            if instant && inner.installed.is_some() {
+                // Under a new preview the frames draw for its grace, then
+                // their layer hides (on the main thread).
+                match inner.grace.frame() {
+                    GraceStep::Skip => return FrameOutcome::Preview,
+                    GraceStep::Draw => {}
+                    GraceStep::DrawThenCover(generation) => self.post_cover(generation),
+                }
+                (None, instant)
+            } else {
+                (inner.installed, instant)
+            }
+        };
         if matches!(path_of(installed), SelfPath::Preview { .. }) {
             return FrameOutcome::Preview;
         }
@@ -333,7 +429,7 @@ impl Display {
                 FrameOutcome::Dropped
             }
             Gate::Push { flush } => {
-                let pts = pts_90k(timestamp_us);
+                let pts = sample_time(instant, host_ns, timestamp_us);
                 match guarded(|| unsafe { push(layer, buffer, flush, pts) }) {
                     Ok(true) => {
                         if !inner.buffers_logged {
@@ -354,6 +450,26 @@ impl Display {
             SelfPath::Buffers => "buffers",
             SelfPath::Preview { .. } => "preview",
         }
+    }
+
+    /// The grace is over: the frames' layer hides under `generation`'s
+    /// preview, if that is still the one up (main thread).
+    fn post_cover(&self, generation: u64) {
+        let shared = self.inner.clone();
+        (self.main)(Box::new(move || {
+            let slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(p) = slot.as_ref() else { return };
+            if p.preview.map(|(g, _)| g) != Some(generation) || !lock_inner(&shared).grace.covers(generation) {
+                return;
+            }
+            let display = p.layer as Obj;
+            // SAFETY: the panel's live display layer, on the main thread.
+            let _ = guarded(|| unsafe {
+                let _: () = msg_send![display, setHidden: true];
+                flush_layer(display, true)
+            });
+            super::timing::note(&format!("camera self_view preview {generation} covers the frames"));
+        }));
     }
 
     /// Drop what the layer holds (`remove_image`: show nothing).
@@ -438,11 +554,26 @@ fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
             PreviewSwap::Keep => return,
             PreviewSwap::Remove(old) => {
                 let old_layer = p.preview.take().map_or(std::ptr::null_mut(), |(_, l)| l as Obj);
+                let keep = {
+                    let mut inner = lock_inner(shared);
+                    inner.installed = None;
+                    inner.grace.stop();
+                    std::mem::take(&mut inner.closing)
+                };
                 // SAFETY: the main thread; `old_layer` is ours (+1) and in
                 // the panel's tree, `display` the panel's display layer.
-                let _ = guarded(|| unsafe { swap_layers(display, old_layer, None) });
-                lock_inner(shared).installed = None;
-                super::timing::note(&format!("camera self_view path=buffers (preview {old} gone)"));
+                // Kept (Instant self-view, our sink closed): out of the tree,
+                // still ours, for the same source's next sink.
+                let _ = guarded(|| unsafe { swap_layers(display, old_layer, !keep, None, true) });
+                if keep && !old_layer.is_null() {
+                    if let Some(older) = p.kept.keep(old, old_layer as usize) {
+                        // SAFETY: an older kept layer, ours (+1), in no tree.
+                        unsafe { CFRelease(older as *const c_void) };
+                    }
+                    super::timing::note(&format!("camera self_view path=buffers (preview {old} kept for the next sink)"));
+                } else {
+                    super::timing::note(&format!("camera self_view path=buffers (preview {old} gone)"));
+                }
                 return;
             }
             PreviewSwap::Install(new) | PreviewSwap::Replace { new, .. } => match wanted {
@@ -450,21 +581,32 @@ fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
                 None => return,
             },
         };
-        // SAFETY: the main thread (every caller of reconcile is on it); the
-        // +1 layer is ours: released in swap_layers when it comes down, or
-        // below if it never goes up.
-        let made = match guarded(|| unsafe { offer.source.new_layer(offer.mirror) }) {
-            Ok(Ok(layer)) => layer,
-            Ok(Err(why)) | Err(why) => {
-                super::timing::note(&format!(
-                    "camera self_view preview {generation} failed ({}): path=buffers",
-                    super::code(&why)
-                ));
-                lock_inner(shared).preview.failed(generation);
-                continue;
-            }
+        // The layer kept for this source goes back up instead of a new one
+        // (a new one reconfigures the camera's session); another source's
+        // kept layer goes.
+        let take = p.kept.take(generation);
+        if let Some(other) = take.release {
+            // SAFETY: a kept layer, ours (+1), in no tree.
+            unsafe { CFRelease(other as *const c_void) };
+        }
+        let reused = take.reuse.is_some();
+        let new_layer = match take.reuse {
+            Some(layer) => layer as Obj,
+            // SAFETY: the main thread (every caller of reconcile is on it);
+            // the +1 layer is ours: released in swap_layers when it comes
+            // down, or below if it never goes up.
+            None => match guarded(|| unsafe { offer.source.new_layer(offer.mirror) }) {
+                Ok(Ok(layer)) => layer.as_ptr() as Obj,
+                Ok(Err(why)) | Err(why) => {
+                    super::timing::note(&format!(
+                        "camera self_view preview {generation} failed ({}): path=buffers",
+                        super::code(&why)
+                    ));
+                    lock_inner(shared).preview.failed(generation);
+                    continue;
+                }
+            },
         };
-        let new_layer = made.as_ptr() as Obj;
         let mut inner = lock_inner(shared);
         if inner.preview.wanted_generation() != Some(generation) {
             drop(inner);
@@ -473,19 +615,25 @@ fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
             continue;
         }
         let old_layer = p.preview.take().map_or(std::ptr::null_mut(), |(_, l)| l as Obj);
+        // Instant self-view: the frames keep drawing under it for its grace.
+        let grace = inner.instant;
         // SAFETY: the main thread; `display` is the panel's display layer,
         // `old_layer` ours (+1, or null), `new_layer` ours (+1) and live.
-        match guarded(|| unsafe { swap_layers(display, old_layer, Some(new_layer)) }) {
+        match guarded(|| unsafe { swap_layers(display, old_layer, true, Some(new_layer), !grace) }) {
             Ok(()) => {
                 p.preview = Some((generation, new_layer as usize));
                 inner.installed = Some(generation);
-                // The display layer is hidden: drop what it holds, so a
-                // fallback starts black, never on an old frame.
-                // SAFETY: the panel's live display layer, on the main thread.
-                let _ = guarded(|| unsafe { flush_layer(display, true) });
+                if grace {
+                    inner.grace.start(generation);
+                } else {
+                    // The display layer is hidden: drop what it holds, so a
+                    // fallback starts black, never on an old frame.
+                    // SAFETY: the panel's live display layer, on the main thread.
+                    let _ = guarded(|| unsafe { flush_layer(display, true) });
+                }
                 drop(inner);
                 super::timing::note(&format!(
-                    "camera self_view path=preview generation={generation} mirror={} (zero hop)",
+                    "camera self_view path=preview generation={generation} mirror={} reused={reused} (zero hop)",
                     offer.mirror
                 ));
                 return;
@@ -500,7 +648,7 @@ fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
                 // that failed or is still ours: an exception there leaks it
                 // rather than releasing it twice.
                 // SAFETY: the main thread; `new_layer` is ours (+1).
-                let _ = guarded(|| unsafe { swap_layers(display, new_layer, None) });
+                let _ = guarded(|| unsafe { swap_layers(display, new_layer, true, None, true) });
                 continue;
             }
         }
@@ -508,10 +656,12 @@ fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
 }
 
 /// Main thread, one transaction: `old` (a preview layer, ours: +1) out of
-/// the tree and released; `new` (ours, +1, kept by the panel) in just above
-/// the display layer and filling the panel; the display layer hidden while a
-/// preview is up, shown again when none is.
-unsafe fn swap_layers(display: Obj, old: Obj, new: Option<Obj>) {
+/// the tree, and released unless `release_old` is false (kept: still ours);
+/// `new` (ours, +1, kept by the panel) in just above the display layer and
+/// filling the panel; the display layer hidden while a preview is up when
+/// `hide_display` (Instant self-view hides it after the grace instead), and
+/// shown again when none is.
+unsafe fn swap_layers(display: Obj, old: Obj, release_old: bool, new: Option<Obj>, hide_display: bool) {
     let txn = cls(c"CATransaction").ok();
     if let Some(t) = txn {
         let _: () = msg_send![t, begin];
@@ -531,9 +681,11 @@ unsafe fn swap_layers(display: Obj, old: Obj, new: Option<Obj>) {
     }
     if !old.is_null() {
         let _: () = msg_send![old, removeFromSuperlayer];
-        CFRelease(old as *const c_void);
+        if release_old {
+            CFRelease(old as *const c_void);
+        }
     }
-    let _: () = msg_send![display, setHidden: new.is_some()];
+    let _: () = msg_send![display, setHidden: new.is_some() && hide_display];
     if let Some(t) = txn {
         let _: () = msg_send![t, commit];
     }
@@ -563,7 +715,7 @@ unsafe fn set_mirror(layer: Obj, on: bool) {
 }
 
 /// One frame onto the layer. False: the layer couldn't take it now.
-unsafe fn push(layer: Obj, buffer: *mut c_void, flush_first: bool, pts_90k: i64) -> bool {
+unsafe fn push(layer: Obj, buffer: *mut c_void, flush_first: bool, pts: SampleTime) -> bool {
     if flush_first {
         flush_layer(layer, false);
     }
@@ -590,7 +742,7 @@ unsafe fn push(layer: Obj, buffer: *mut c_void, flush_first: bool, pts_90k: i64)
     }
     let timing = CMSampleTimingInfo {
         duration: CM_TIME_INVALID,
-        pts: CMTime { value: pts_90k, timescale: 90_000, flags: CM_TIME_VALID, epoch: 0 },
+        pts: CMTime { value: pts.value, timescale: pts.timescale, flags: CM_TIME_VALID, epoch: 0 },
         dts: CM_TIME_INVALID,
     };
     let mut sample: *mut OpaqueSampleBuffer = std::ptr::null_mut();
@@ -737,7 +889,7 @@ unsafe fn make_panel() -> Result<Panel, String> {
         let _: () = msg_send![button, setAutoresizingMask: 9usize];
         let _: () = msg_send![content, addSubview: button];
     }
-    Ok(Panel { panel: panel as usize, layer: layer as usize, parent: 0, preview: None })
+    Ok(Panel { panel: panel as usize, layer: layer as usize, parent: 0, preview: None, kept: PreviewKeep::default() })
 }
 
 /// On `parent` (a child of it, so it moves with it), placed by `anchor`.

@@ -90,7 +90,8 @@ export default function CallWindow({ closeWindow = closeThisWindow }: CallWindow
   const tiles = useStageTiles(video, people)
   // Your camera in a native window of its own on this one (macOS).
   const camera = useStore(video.store, (s) => s.local.camera)
-  useNativeSelfViewWant(selfViewWanted(camera, call !== null && native && preview))
+  const instant = useVoice((s) => s.prefs.instantSelfView === true)
+  useNativeSelfViewWant(selfViewWanted(camera, call !== null && native && preview), { instant, cameraOff: camera === 'off' || call === null })
   // The call's own clock: when it connected, as the first window to see it
   // knew (this window adopted it later).
   const startedAt = call ? (call.callId ? callStartedAt(call.callId, call.connectedAt) : call.connectedAt) : null

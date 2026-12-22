@@ -135,6 +135,10 @@ export interface VoicePrefs {
    *  turned it off: Sew's `standard` (DeepFilterNet3 where the app bundles its
    *  weights, RNNoise otherwise); off is the full audio. Native engine only. */
   noiseRemoval: boolean
+  /** Settings → Voice → Instant self-view (0.47.8, Mac, off by default): the
+   *  self-view's window shows the camera's own preview, drawn by macOS
+   *  straight from the camera (lib/voice/native-self-view.ts). */
+  instantSelfView?: boolean
 }
 
 export interface VoiceState {

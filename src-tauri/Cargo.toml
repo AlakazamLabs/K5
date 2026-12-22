@@ -250,7 +250,7 @@ windows-core = "0.62"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
-default = ["browser-pane", "native-voice"]
+default = ["browser-pane", "native-voice", "native-self-view-preview"]
 # Embedded Browser Tab (PRD prd-browser-pane-v1.md). Pulls tauri's
 # `unstable` multiwebview API, which has documented whole-app side effects
 # (WindowEvent::Focused regression, tauri #12568) — watch focus-dependent
@@ -269,9 +269,9 @@ native-voice = ["dep:tauri-plugin-sew-voice", "dep:zeroize"]
 # The native self-view's zero-hop preview (macOS): Sew's PreviewReady /
 # PreviewGone on the `local:camera` sink, shown as an AVCaptureVideoPreviewLayer
 # on the camera's own session. Needs tauri-plugin-sew-voice 0.9.6 or later (Sew
-# 0.11.6, kessel-video 0.1.9): the pin above is 0.9.7 now, so it builds, but it
-# stays off until it is added to `default` (or the gate is dropped). Without
-# it the self-view draws the camera's frames as in 0.46.17.
+# 0.11.6, kessel-video 0.1.9). In `default` since 0.47.8, so every build compiles and
+# tests it; it is used only with Settings → Voice → Instant self-view on (a runtime
+# gate, off by default: the self-view then draws the camera's frames as in 0.46.17).
 native-self-view-preview = ["native-voice"]
 
 [dev-dependencies]

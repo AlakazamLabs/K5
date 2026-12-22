@@ -1,3 +1,5 @@
+// The mach clock is read only on macOS.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 //! Self-view timing (0.47.8, off by default): how old your own camera's
 //! picture is when each frame is shown, on both the native self-view (the
 //! floating window) and the page's own tile, so one wave of a hand in a call
