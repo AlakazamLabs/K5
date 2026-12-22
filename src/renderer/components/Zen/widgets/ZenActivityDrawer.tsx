@@ -315,6 +315,12 @@ function DetailBits({ items, fallback }: { items: StripDetailItem[]; fallback: s
 }
 
 /** A tool line: backtick spans become code tags. */
+/** The collapsed line's words, and its clock and counters. The desktop
+ *  Thread sets --zen-drawer-type (the file chips' small type) so the strip
+ *  doesn't outrank the rows over it; a Garden keeps 13px and 12px. */
+const DRAWER_LINE_TYPE = 'var(--zen-drawer-type, 13px)'
+const DRAWER_SMALL_TYPE = 'var(--zen-drawer-type, 12px)'
+
 function StepBody({ step }: { step: ThreadStripStep }): React.JSX.Element {
   if (step.kind !== 'line') return <>{step.text}</>
   const parts = step.text.split('`')
@@ -715,7 +721,7 @@ export function ZenActivityDrawer({
                 <span
                   data-zen-drawer-reconnecting=""
                   className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap"
-                  style={{ fontSize: 13, lineHeight: '18px', color: RECONNECTING_COLOR }}
+                  style={{ fontSize: DRAWER_LINE_TYPE, lineHeight: '18px', color: RECONNECTING_COLOR }}
                 >
                   {reconnecting}
                 </span>
@@ -725,7 +731,7 @@ export function ZenActivityDrawer({
                 className={`min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap ${display.step.kind === 'thinking' ? 'zen-drawer-pulse-text' : ''}`}
                 style={{
                   animationDelay: display.step.kind === 'thinking' ? wordsDelay : undefined,
-                  fontSize: 13,
+                  fontSize: DRAWER_LINE_TYPE,
                   lineHeight: '18px',
                   color: display.step.kind === 'needs' ? 'var(--zen-needs-you)' : muted ? 'var(--zen-text-muted)' : 'var(--zen-text)',
                 }}
@@ -734,7 +740,7 @@ export function ZenActivityDrawer({
               </span>
               )}
               {counters.length ? (
-                <span data-zen-drawer-counters="" className="flex flex-none items-center tabular-nums" style={{ gap: COUNTER_GAP_PX, fontSize: 12, lineHeight: '18px' }}>
+                <span data-zen-drawer-counters="" className="flex flex-none items-center tabular-nums" style={{ gap: COUNTER_GAP_PX, fontSize: DRAWER_SMALL_TYPE, lineHeight: '18px' }}>
                   {counters.map((c) => (
                     <span
                       key={c.key}
@@ -748,7 +754,7 @@ export function ZenActivityDrawer({
                   ))}
                 </span>
               ) : null}
-              <span data-zen-drawer-clock="" className="flex-none tabular-nums" style={{ fontSize: 12, lineHeight: '18px', color: 'var(--zen-text-muted)' }}>
+              <span data-zen-drawer-clock="" className="flex-none tabular-nums" style={{ fontSize: DRAWER_SMALL_TYPE, lineHeight: '18px', color: 'var(--zen-text-muted)' }}>
                 {display.clock}
               </span>
             </span>

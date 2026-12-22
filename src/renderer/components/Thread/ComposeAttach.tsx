@@ -92,6 +92,10 @@ export const COMPOSE_PLUS_BLEED = {
   '--thread-plus-bleed': `${(COMPOSE_TOOL.plusInk + 2 * COMPOSE_TOOL.pad - COMPOSE_TOOL.height) / 2}px`,
 } as CSSProperties
 
+/** A chip's picture (px square): round in Glass, cut as Terminal's avatars
+ *  are (chamfer.ts), by the Style's avatar corner (--zen-avatar-radius). */
+export const COMPOSE_CHIP_THUMB_PX = 20
+
 /** One file waiting to ride a message: an image as its picture chip, any
  *  other file as its name chip; `progress` (0..1) while it uploads. */
 export function ComposeAttachmentChip({
@@ -234,7 +238,7 @@ export function ComposeImageThumb({
               aria-hidden
               data-compose-chip-thumb={url ? 'image' : 'loading'}
               className="flex-shrink-0 overflow-hidden"
-              style={{ width: 20, height: 20, borderRadius: 'var(--zen-pill-radius, 999px)', background: 'var(--zen-surface)' }}
+              style={{ width: COMPOSE_CHIP_THUMB_PX, height: COMPOSE_CHIP_THUMB_PX, borderRadius: 'var(--zen-avatar-radius, var(--zen-pill-radius, 999px))', background: 'var(--zen-surface)' }}
             >
               {url ? <img src={url} alt="" className="h-full w-full object-cover" /> : null}
             </span>

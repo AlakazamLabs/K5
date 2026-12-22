@@ -142,7 +142,9 @@ describe('reply bar: Glass', () => {
       const cs = getComputedStyle(bar)
       expect(cs.backdropFilter === '' || cs.backdropFilter === 'none').toBe(true)
       expect(THREAD_REPLY_BAR_CSS).toContain('background: var(--tile-fill) !important;')
-      expect(THREAD_REPLY_BAR_CSS).toContain('box-shadow: var(--tile-sheen), var(--tile-shadow);')
+      // The tile's sheen, but no shadow of its own: the chips and the strip have none.
+      expect(THREAD_REPLY_BAR_CSS).toContain('box-shadow: var(--tile-sheen);')
+      expect(THREAD_REPLY_BAR_CSS).not.toContain('var(--tile-shadow)')
       // The activity strip's main-line colour ("Working…", "Thinking…"), every word.
       expect(cs.color).toBe('var(--zen-text)')
       for (const el of Array.from(bar.querySelectorAll('[data-reply-chip-who], [data-reply-chip-text], [data-reply-cancel]'))) {
@@ -152,11 +154,11 @@ describe('reply bar: Glass', () => {
     }
   })
 
-  it("the box's edge: the soft tile edge in dark Glass, the control edge in Veil", () => {
+  it("the edge: the soft tile edge in dark Glass, the chips' and the strip's edge in Veil", () => {
     const dark = THREAD_REPLY_BAR_CSS.split('\n').find((l) => l.includes('border-color: var(--tile-edge)'))
     expect(dark).toBeDefined()
     expect(dark).toContain(':not([data-scheme="light"])')
-    expect(THREAD_REPLY_BAR_CSS).toContain('border: 1px solid var(--zen-control-edge, var(--zen-border)); box-shadow')
+    expect(THREAD_REPLY_BAR_CSS).toContain('border: 1px solid var(--zen-border); box-shadow')
   })
 })
 

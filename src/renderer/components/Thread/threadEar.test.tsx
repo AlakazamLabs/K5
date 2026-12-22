@@ -74,7 +74,8 @@ describe('guard: the attachment chips stand on the ear, as the reply bar', () =>
     const chip = chips.querySelector(`[data-zen-attachment="${LONG}"]`) as HTMLElement
     expect(THREAD_ATTACHMENT_CHIP_MAX).toBe('min(16rem, 100%)')
     expect(chip.style.maxWidth).toBe(THREAD_ATTACHMENT_CHIP_MAX)
-    expect(chip.querySelector('.truncate')?.textContent).toBe(LONG)
+    expect(chip.querySelector('[data-file-name]')?.textContent).toBe(LONG)
+    expect(chip.querySelector('[data-file-name-start]')?.className).toContain('text-ellipsis')
     const x = chip.querySelector(`[aria-label="Remove ${LONG}"]`) as HTMLButtonElement
     expect(x.tagName).toBe('BUTTON')
     expect(x.tabIndex).toBe(0)

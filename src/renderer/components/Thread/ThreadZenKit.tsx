@@ -37,6 +37,7 @@ import { zenBubbleShield } from '@/lib/zen/zen-style-shield'
 import { ZEN_SOLID_PROPS, ZEN_TILE_RAISED_PROPS } from '@/lib/zen/zen-materials'
 import { ThreadContextLine } from './ThreadContextChip'
 import { threadEarRowStyle } from './threadEar'
+import { ThreadFileName } from './ThreadFileName'
 import { ThreadFileObjects } from './ThreadFileObjects'
 import { THREAD_SENDER_CSS, ThreadSenderFrame, sameSenderSlot, threadSenderRootProps, type ThreadSenderSlot } from './threadSenders'
 import { useThreadAttachmentSource } from './ThreadImageObjects'
@@ -160,6 +161,23 @@ export const THREAD_ZEN_DESKTOP_TOKENS = {
   '--zen-bubble-tail-radius': 'calc(var(--radius-bubble) / 3)',
   '--zen-gap': '12px',
   '--zen-line-height': '1.45',
+  // The rows on the message box (the reply bar, the file chips, the
+  // activity strip) read these, so they keep one hierarchy. A Garden sets
+  // none of them: its rows keep their own sizes.
+  //   - the strip's words at the chips' small type;
+  '--zen-drawer-type': 'var(--zen-type-sm)',
+  //   - every × that takes a row away (a file, the reply): one 24px hit
+  //     area, one glyph size and one ink, the control's corner (a circle in
+  //     Glass, square in Terminal, so its focus ring is too);
+  '--zen-remove-box': '24px',
+  '--zen-remove-type': 'var(--type-lg)',
+  '--zen-remove-ink': 'var(--color-text-secondary)',
+  //   - a chip's × reaches over the chip's 3px padding, so the 24px hit
+  //     area leaves the chip's height as it was;
+  '--zen-chip-remove-bleed': '-3px 0',
+  //   - a picture in a chip: the Style's avatar corner (round in Glass;
+  //     square in Terminal, then cut as Terminal's avatars are).
+  '--zen-avatar-radius': 'var(--radius-avatar)',
 } as CSSProperties
 
 /** The Thread cards take their look from these (Styles values otherwise). */
@@ -246,6 +264,7 @@ ${SCOPE} [data-zen-message]:hover [data-zen-message-more], ${SCOPE} [data-zen-me
 ${SCOPE} [data-thread-hover-status] { opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
 ${SCOPE} [data-zen-message]:hover [data-thread-hover-status], ${SCOPE} [data-thread-hover-status]:focus-within { opacity: 1; pointer-events: auto; }
 [${THREAD_ZEN_SCOPE_ATTR}] [data-zen-compose] [data-zen-soft-button]:hover:not(:disabled) { background: var(--zen-surface); }
+[${THREAD_ZEN_SCOPE_ATTR}] :is([data-zen-attachment-remove], [data-reply-cancel]):hover:not(:disabled) { --zen-remove-ink: var(--zen-text); }
 html:not([data-style="terminal"]) [${THREAD_ZEN_SCOPE_ATTR}] [data-thread-chat-chip=""]:hover:not(:disabled) { border-color: var(--zen-control-edge, var(--zen-border)) !important; }
 [${THREAD_ZEN_SCOPE_ATTR}] [data-zen-bubble="agent"] *::selection,
 [${THREAD_ZEN_SCOPE_ATTR}] [data-zen-bubble="agent"]::selection { background: color-mix(in srgb, var(--zen-accent) 30%, transparent); color: var(--zen-bubble-agent-text); }
@@ -1579,6 +1598,17 @@ export function ThreadAttachmentChips({ children, testId, ear = true }: { childr
   )
 }
 
+/** A chip's ×: the desktop Thread's remove tokens (the reply bar's × reads
+ *  the same), a Garden's own 18px muted circle where they are unset. */
+const THREAD_REMOVE_STYLE: CSSProperties = {
+  width: 'var(--zen-remove-box, 18px)',
+  height: 'var(--zen-remove-box, 18px)',
+  margin: 'var(--zen-chip-remove-bleed, 0)',
+  borderRadius: 'var(--zen-control-radius, 999px)',
+  color: 'var(--zen-remove-ink, var(--zen-text-muted))',
+  fontSize: 'var(--zen-remove-type, 1em)',
+}
+
 /** One attached file: its name and ×. `leading` (a thumbnail) and `onOpen`
  *  (a click on the name) are the desktop's image preview. `progress`
  *  (0..1): an upload still on its way, its percent after the name.
@@ -1616,7 +1646,7 @@ export function ThreadAttachmentChip({
       className="inline-flex items-center gap-1.5"
       style={{
         maxWidth: THREAD_ATTACHMENT_CHIP_MAX,
-        fontSize: '0.8em',
+        fontSize: 'var(--zen-type-sm, 0.8em)',
         padding: leading ? '3px 4px 3px 4px' : '3px 4px 3px 10px',
         borderRadius: 999,
         background: 'var(--zen-surface-raised)',
@@ -1631,13 +1661,13 @@ export function ThreadAttachmentChip({
           type="button"
           aria-label={`View ${name}`}
           onClick={onOpen}
-          className="min-w-0 truncate cursor-zoom-in"
+          className="flex min-w-0 cursor-zoom-in"
           style={{ color: 'inherit', background: 'transparent', border: 'none', padding: 0, font: 'inherit' }}
         >
-          {name}
+          <ThreadFileName name={name} />
         </button>
       ) : (
-        (label ?? <span className="truncate">{name}</span>)
+        (label ?? <ThreadFileName name={name} />)
       )}
       {uploading ? (
         <span
@@ -1659,12 +1689,13 @@ export function ThreadAttachmentChip({
         title={tip(removeLabel)}
         data-testid={removeTestId}
         data-zen-soft-button=""
+        data-zen-attachment-remove=""
         onClick={(e) => {
           e.stopPropagation()
           onRemove()
         }}
         className="k2-focus flex flex-shrink-0 items-center justify-center cursor-pointer disabled:cursor-default"
-        style={{ width: 18, height: 18, borderRadius: 999, color: 'var(--zen-text-muted)' }}
+        style={THREAD_REMOVE_STYLE}
       >
         ×
       </button>

@@ -78,6 +78,9 @@ export const CHAMFER_SCOPE = `html[data-style="terminal"] [${THREAD_ZEN_SCOPE_AT
 /** A message's sender picture (threadSenders' SENDER_AVATAR_PX): cut as
  *  every Terminal avatar is, an octagon. */
 const SENDER_PICTURE_PX = 24
+/** A file chip's picture (ComposeAttach's COMPOSE_CHIP_THUMB_PX): cut the
+ *  same way. */
+const CHIP_PICTURE_PX = 20
 
 const allCorners = (px: number): string => `--ch-tl: ${px}px; --ch-tr: ${px}px; --ch-br: ${px}px; --ch-bl: ${px}px;`
 
@@ -106,6 +109,7 @@ ${CHAMFER_SCOPE} [data-card-primary][data-chamfer]:hover:not(:disabled) { --ch-f
 ${CHAMFER_SCOPE} [data-card-field][data-chamfer]:focus-within { --ch-edge: var(--thread-card-accent, var(--color-accent)) !important; }
 ${CHAMFER_SCOPE} [data-zen-drawer-dot] { border-radius: 0 !important; }
 ${CHAMFER_SCOPE} [data-sender-avatar] { border-radius: 0 !important; ${allCorners(chamferCutFor(SENDER_PICTURE_PX))} clip-path: ${chamferPolygon('0px')}; }
+${CHAMFER_SCOPE} [data-compose-chip-thumb] { ${allCorners(chamferCutFor(CHIP_PICTURE_PX))} clip-path: ${chamferPolygon('0px')}; }
 /* The empty Thread's large picture (ThreadEmptyStart): a card's size, so a card's cut. */
 ${CHAMFER_SCOPE} [data-thread-empty-start] [data-k2-float-picture-shape] { border: 0; ${allCorners(CHAMFER_CUT.surface)} clip-path: ${chamferPolygon('0px')}; }
 ${CHAMFER_SCOPE} button[data-chamfer]:focus-visible { outline: none; --ch-edge: var(--zen-focus-ring) !important; --ch-bw: 2px !important; }
