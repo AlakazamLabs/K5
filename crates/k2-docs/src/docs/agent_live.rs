@@ -261,18 +261,24 @@ fn new_path(caller: &DocCaller, input: &Input<'_>, raw: &str) -> Result<(String,
             exit::NOT_FOUND,
         ));
     }
-    // A folder in a workspace nested inside this one is that workspace's: the
-    // new file is its file (an agent of the outer one is refused as for any
-    // other workspace, before anything is written).
-    let parent = abs.parent().and_then(|p| dunce::canonicalize(p).ok()).unwrap_or_else(|| root.clone());
-    if let Some((inner, inner_root)) = target::nested_owner(&root, &parent) {
-        let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let under = parent.strip_prefix(&inner_root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-        let rel = if under.is_empty() { name } else { format!("{under}/{name}") };
-        let abs = inner_root.join(&rel);
-        return Ok((rel, abs, inner));
+    // The new file is named by the folder it lands in, as the disk names it
+    // (through any link, in any letter case): its rights, its name walls and
+    // its answer are that folder's. A folder in a workspace nested inside this
+    // one is that workspace's (an agent of the outer one is refused as for
+    // any other workspace, before anything is written).
+    let parent = abs
+        .parent()
+        .and_then(|p| dunce::canonicalize(p).ok())
+        .ok_or_else(|| routes::with_exit(refusal("404 Not Found", "folder_not_found", format!("no folder for {rel}: make the folder first")), exit::NOT_FOUND))?;
+    if !parent.starts_with(&root) {
+        return Err(routes::with_exit(refusal("400 Bad Request", "path_escapes", "path escapes the workspace"), exit::USAGE));
     }
-    Ok((rel, abs, id))
+    let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| routes::bad("the path names no file"))?;
+    let (owner, owner_root) = target::nested_owner(&root, &parent).unwrap_or((id, root));
+    let under = parent.strip_prefix(&owner_root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let rel = if under.is_empty() { name } else { format!("{under}/{name}") };
+    let abs = parent.join(abs.file_name().unwrap_or_default());
+    Ok((rel, abs, owner))
 }
 
 fn new_doc(caller: &DocCaller, input: &Input<'_>) -> CliResponse {
@@ -305,6 +311,10 @@ fn new_doc(caller: &DocCaller, input: &Input<'_>) -> CliResponse {
         if own != &project_id {
             return other_workspace(&raw);
         }
+    }
+    // The name's walls, before anything is written or looked up in the store.
+    if let Err(r) = target::deny_by_name(&rel, &abs) {
+        return routes::with_exit(refusal(r.status, r.code, r.message), exit::NOT_FOUND);
     }
     if std::fs::symlink_metadata(&abs).is_ok() {
         return routes::with_exit(refusal("409 Conflict", "exists", format!("{rel} already exists: open it ({CLI_NAME} doc open {rel})")), exit::REFUSED);

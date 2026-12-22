@@ -439,6 +439,36 @@ pub fn size_cap(rel: &str, len: u64, cap: u64) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The deny list by name, for a file about to be made at `abs` (`rel` its
+/// workspace-relative name, both as the disk names its folder): the vault,
+/// git's own folder, the protected files under the private folder, the files
+/// K2 writes itself, a secret's name, and the daemon's own folder. The same
+/// walls [`deny`] holds an existing file to, as far as a name says them.
+pub fn deny_by_name(rel: &str, abs: &Path) -> Result<(), Refusal> {
+    if is_vault(rel) {
+        return Err(Refusal::declined("protected", format!("{rel} is in the vault folder; it is never a live doc")));
+    }
+    if is_git_internal(rel) || rel.to_ascii_lowercase().split('/').any(|s| s.trim_end_matches(['.', ' ']) == ".git") {
+        return Err(Refusal::declined("protected", format!("{rel} is inside git's own folder; it is never a live doc")));
+    }
+    if let Some(why) = k2_protected(rel) {
+        return Err(Refusal::declined("protected", format!("{rel} is {why}; it is never a live doc")));
+    }
+    if is_generated(rel) {
+        return Err(Refusal::declined("generated", format!("{PRODUCT_NAME} writes {rel} itself, so it can't be a live doc; edit its source instead")));
+    }
+    if k2_core::secret_paths::is_secret_rel(rel) {
+        return Err(Refusal::declined("secret", format!("{rel} is a secret's name; it is never a live doc")));
+    }
+    if in_daemon_home(rel, abs) {
+        return Err(Refusal::declined(
+            "protected",
+            format!("{rel} is in the daemon's own folder on this server (its database, tokens and keys); it is never a live doc"),
+        ));
+    }
+    Ok(())
+}
+
 /// The deny list for an existing, jailed file (`rel` workspace-relative,
 /// `link` the path before symlinks were resolved, `abs` after). Applies to
 /// every tier.
