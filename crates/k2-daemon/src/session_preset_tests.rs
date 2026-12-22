@@ -213,3 +213,37 @@ fn a_shipped_goose_tab_keeps_asking_after_a_refresh_or_a_recovery() {
     keep_env(&mut r);
     assert_eq!(r.env.as_ref().and_then(|e| e.get("GOOSE_MODE")).map(String::as_str), Some("approve"));
 }
+
+/// Refreshing a shipped goose tab with nothing live
+/// takes its preset from the tab's saved row, so it still gets
+/// GOOSE_MODE=approve; and a lower-case goose_mode from the request never
+/// stays beside it.
+#[test]
+fn a_dead_shipped_goose_tab_is_refreshed_with_its_own_environment() {
+    k2_core::db::init_for_tests();
+    let pid = uuid::Uuid::new_v4().to_string();
+    let cwd = format!("/tmp/goose-{pid}");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path, handle) VALUES (?1, ?1, ?2, ?1)", rusqlite::params![pid, cwd]).expect("project");
+        conn.execute(
+            "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, args_json, cwd, preset_id, custom_agent) \
+             VALUES (?1, 'pg-goose', 'tab-pg-goose', 'goose', '[\"session\"]', ?2, 'shipped:goose', 1)",
+            rusqlite::params![pid, cwd],
+        )
+        .expect("tab row");
+    }
+    let preset = preset_for_refresh(None, "tab-pg-goose", &cwd);
+    assert_eq!(preset.as_deref(), Some("shipped:goose"), "nothing live: the saved row says");
+    assert_eq!(preset_for_refresh(Some("live-one".into()), "tab-pg-goose", &cwd).as_deref(), Some("live-one"), "a live session's own wins");
+    let mut r: crate::v2_spawn::SpawnRequest = serde_json::from_value(
+        serde_json::json!({ "agent_name": "tab-pg-goose", "cwd": cwd, "command": "goose", "env": { "goose_mode": "auto" } }),
+    )
+    .expect("request");
+    r.preset_id = preset;
+    keep_env(&mut r);
+    let env = r.env.as_ref().expect("env");
+    assert_eq!(env.get("GOOSE_MODE").map(String::as_str), Some("approve"), "{env:?}");
+    assert!(!env.contains_key("goose_mode"), "no other spelling beside it: {env:?}");
+}

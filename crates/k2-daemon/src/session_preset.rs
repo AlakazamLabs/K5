@@ -436,7 +436,13 @@ pub(crate) fn stamp_row(conn: &rusqlite::Connection, project_id: &str, pane_grou
 }
 
 /// The preset the tab `agent_name` in folder `cwd` last ran, from its row.
-fn saved_preset(agent_name: &str, cwd: &str) -> Option<String> {
+/// The preset a refresh of tab `agent_name` starts from: the live
+/// session's (`live`), else the tab's saved row.
+pub(crate) fn preset_for_refresh(live: Option<String>, agent_name: &str, cwd: &str) -> Option<String> {
+    live.or_else(|| saved_preset(agent_name, cwd))
+}
+
+pub(crate) fn saved_preset(agent_name: &str, cwd: &str) -> Option<String> {
     if !k2_core::workspace_session_handles::is_tab_agent_name(agent_name) {
         return None;
     }
@@ -792,6 +798,9 @@ pub(crate) fn keep_env(req: &mut SpawnRequest) {
             Some(m) => {
                 let env = req.env.get_or_insert_with(HashMap::new);
                 for (k, v) in &m.env {
+                    // A name in another case (Windows reads goose_mode as
+                    // GOOSE_MODE) never stays beside the profile's.
+                    env.retain(|ek, _| !ek.eq_ignore_ascii_case(k));
                     env.insert(k.clone(), v.clone());
                 }
                 req.preset_env = Some(m.env.clone().into_iter().collect());

@@ -2963,7 +2963,10 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
         (None, None)
     };
 
-    let preset_id = existing.as_ref().and_then(|s| crate::session_preset::of(&s.session_id));
+    // The preset the live session started from, else its tab's saved row:
+    // a dead shipped profile's tab still gets its own environment back
+    // (goose keeps GOOSE_MODE=approve).
+    let preset_id = crate::session_preset::preset_for_refresh(existing.as_ref().and_then(|s| crate::session_preset::of(&s.session_id)), &req.agent_name, &cwd);
     // A session kept running in its held folder until the owner decides is
     // never stopped for a restart that folder refuses (the respawn below
     // has no env of its own).
