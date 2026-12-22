@@ -18,10 +18,9 @@
 #      timeout · 3 any 403. A 5xx error carries the key to retry with.
 #   5. A K2 terminal sends its passport, never the owner token, as a
 #      Bearer header (never in the query).
-#   6. hostchat approvals approve / act-as allow: send, get 403
-#      confirm_required, confirm through vault.sock with the action and
-#      secretId the daemon named, resend with confirmToken. Inside a K2
-#      terminal they refuse (exit 3) without a confirm.
+#   6. hostchat approvals approve and on-behalf approve: one POST with no
+#      vault confirm (a person's role decides); an agent's refusal from the
+#      daemon exits 3.
 # Fake values only. Never touches the real ~/.k2.
 # bash-only: reads cli/k2 as source; the parity gate skips it for the binary.
 
@@ -240,13 +239,10 @@ class H(BaseHTTPRequestHandler):
             out = {"ok": True, "entries": [{"at": 1760000000, "actor": "agent:alpha", "actorKind": "agent", "op": "agents.grant",
                                             "workspace": "beta", "space": "hearth", "target": None, "outcome": "ok", "reason": None}]}
         elif p in ("/cli/sew/approvals/approve", "/cli/sew/approvals/approve-batch"):
-            batch = p.endswith("batch")
-            action = "chat-approve-batch" if batch else "chat-approve"
-            secret = "h-" + ",".join(b.get("ids") or []) if batch else b.get("id")
-            if not b.get("confirmToken"):
-                status, out = err(403, "confirm_required", "approving needs a fresh vault confirm", {"action": action, "secretId": secret})
-            elif b["confirmToken"] != "tok-%s-%s" % (action, secret):
-                status, out = err(403, "confirm_required", "wrong confirm")
+            # As the daemon: a person's role decides, with no confirm; an
+            # agent needs its workspace's Manage chat and voice switch.
+            if token == scoped:
+                status, out = err(403, "chat_manage_off", "the chat approval queue needs the Manage chat and voice switch on this workspace")
             else:
                 out = {"ok": True, "id": b.get("id"), "status": "approved", "delivery": "posted", "decidedKind": "person"}
         elif p == "/cli/sew/approvals/deny":
@@ -263,10 +259,7 @@ class H(BaseHTTPRequestHandler):
             out = {"ok": True, "person": "k2:owner", "items": [{"write": "act_1", "messageId": "msg_77", "action": "send",
                    "state": "pending", "workspace": "alpha", "onBehalfOf": "rosita"}]}
         elif p == "/cli/sew/on-behalf/review":
-            if b.get("decision") == "approve" and not b.get("confirmToken"):
-                status, out = err(403, "confirm_required", "a person confirms", {"action": "chat-behalf-approve", "secretId": "act_1"})
-            else:
-                out = {"ok": True, "onBehalf": {"state": "approved" if b.get("decision") == "approve" else "declined", "write": "act_1"}}
+            out = {"ok": True, "onBehalf": {"state": "approved" if b.get("decision") == "approve" else "declined", "write": "act_1"}}
         else:
             status, out = 404, {"error": "route not found"}
         data = json.dumps(out).encode()
@@ -591,27 +584,25 @@ run owner hostchat log --limit 5
 assert_eq "log query" "$(req_where /cli/sew/admin/log query)" '{"limit": "5"}'
 assert_contains "log rows" "$out" "agents.grant"
 
-echo "== approvals with a person confirm =="
+echo "== approvals: a person's role decides, with no confirm =="
+confirms() { printf '%s/%s' "$(count_path /cli/vault/confirm/start)" "$(count_path /cli/vault/confirm/finish)"; }
+confirms_before="$(confirms)"
 run owner hostchat approvals
 assert_contains "approvals list" "$out" "out_aaaa"
 assert_contains "approvals preview is wrapped" "$out" "BEGIN CHAT MESSAGE"
 run owner hostchat approvals approve out_aaaa --note "ok"
-assert_eq "approve with confirm → exit 0" "$rc" "0"
-assert_eq "approve: two POSTs" "$(count_path /cli/sew/approvals/approve)" "2"
-assert_eq "approve: first without a token" "$(req_where /cli/sew/approvals/approve body 0)" '{"id": "out_aaaa", "note": "ok"}'
-assert_eq "approve: confirm bound to the item" "$(req_where /cli/vault/confirm/finish body)" \
-    '{"action": "chat-approve", "method": "vault-password", "password": "", "secretId": "out_aaaa"}'
-assert_eq "approve: resent with the token" "$(req_where /cli/sew/approvals/approve body)" '{"confirmToken": "tok-chat-approve-out_aaaa", "id": "out_aaaa", "note": "ok"}'
+assert_eq "approve → exit 0" "$rc" "0"
+assert_eq "approve: one POST" "$(count_path /cli/sew/approvals/approve)" "1"
+assert_eq "approve: the item and the note, no token" "$(req_where /cli/sew/approvals/approve body)" '{"id": "out_aaaa", "note": "ok"}'
 run owner hostchat approvals approve out_a out_b
 assert_eq "batch approve exit 0" "$rc" "0"
-assert_eq "batch: confirm bound to the daemon's secretId" "$(req_where /cli/vault/confirm/finish body)" \
-    '{"action": "chat-approve-batch", "method": "vault-password", "password": "", "secretId": "h-out_a,out_b"}'
-assert_eq "batch: resent" "$(req_where /cli/sew/approvals/approve-batch body)" '{"confirmToken": "tok-chat-approve-batch-h-out_a,out_b", "ids": ["out_a", "out_b"]}'
-fin="$(count_path /cli/vault/confirm/finish)"
+assert_eq "batch: one POST" "$(count_path /cli/sew/approvals/approve-batch)" "1"
+assert_eq "batch: the items, no token" "$(req_where /cli/sew/approvals/approve-batch body)" '{"ids": ["out_a", "out_b"]}'
 run cell hostchat approvals approve out_aaaa
-assert_eq "agent approve needing a confirm → exit 3" "$rc" "3"
-assert_contains "agent approve: a person confirms" "$err" "confirm_required"
-assert_eq "agent approve: no confirm attempted" "$(count_path /cli/vault/confirm/finish)" "$fin"
+assert_eq "agent approve with the switch off → exit 3" "$rc" "3"
+assert_contains "agent approve: the daemon's refusal" "$err" "chat_manage_off"
+assert_eq "agent approve: sent once" "$(count_path /cli/sew/approvals/approve)" "2"
+assert_eq "no approval asks for a vault confirm" "$(confirms)" "$confirms_before"
 run owner hostchat approvals deny out_aaaa --note "not now"
 assert_eq "deny body" "$(req_where /cli/sew/approvals/deny body)" '{"id": "out_aaaa", "note": "not now"}'
 before="$(nreq)"
@@ -620,11 +611,10 @@ assert_eq "deny without a note → exit 2" "$rc/$(nreq)" "2/$before"
 
 echo "== on-behalf =="
 run owner hostchat on-behalf approve msg_77
-assert_eq "on-behalf approve with confirm → exit 0" "$rc" "0"
-assert_eq "on-behalf: confirm action + write id" "$(req_where /cli/vault/confirm/finish body)" \
-    '{"action": "chat-behalf-approve", "method": "vault-password", "password": "", "secretId": "act_1"}'
-assert_eq "on-behalf: resent with the token" "$(req_where /cli/sew/on-behalf/review body)" \
-    '{"confirmToken": "tok-chat-behalf-approve-act_1", "decision": "approve", "id": "msg_77"}'
+assert_eq "on-behalf approve → exit 0" "$rc" "0"
+assert_eq "on-behalf: one review POST" "$(count_path /cli/sew/on-behalf/review)" "1"
+assert_eq "on-behalf: the decision, no token" "$(req_where /cli/sew/on-behalf/review body)" '{"decision": "approve", "id": "msg_77"}'
+assert_eq "on-behalf: no vault confirm" "$(confirms)" "$confirms_before"
 run owner hostchat on-behalf decline act_1 --note "not mine"
 assert_eq "on-behalf decline body (no confirm)" "$(req_where /cli/sew/on-behalf/review body)" '{"decision": "decline", "id": "act_1", "note": "not mine"}'
 run owner hostchat on-behalf
