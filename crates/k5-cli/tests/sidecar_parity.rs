@@ -686,8 +686,15 @@ fn started_fresh_says_brief_re_sent_only_when_one_went() {
         let bash = rig.run(true, &c);
         let bash_sent = rig.read(Side::Bash, false, c.name).len();
         let (binary, binary_sent) = rig.binary(&c, false);
-        for (side, out, sent) in [("bash", &bash, bash_sent), ("binary", &binary, binary_sent.len())] {
-            assert_eq!((out.code, sent), (Some(0), 1), "brief {brief}: {side}: {out:?}");
+        for (side, out, sent) in [
+            ("bash", &bash, bash_sent),
+            ("binary", &binary, binary_sent.len()),
+        ] {
+            assert_eq!(
+                (out.code, sent),
+                (Some(0), 1),
+                "brief {brief}: {side}: {out:?}"
+            );
             assert_eq!(
                 out.stderr.lines().last(),
                 Some(said.as_str()),

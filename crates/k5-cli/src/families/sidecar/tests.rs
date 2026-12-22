@@ -379,11 +379,14 @@ fn the_readers() {
         );
     }
     // A brief went: it says so. A null or empty one is no brief.
-    let briefed = format!(
-        "opened ws/a (oc) with brief /b (3 bytes). Message it: {CLI} msg ws/a \"...\"\n"
-    );
+    let briefed =
+        format!("opened ws/a (oc) with brief /b (3 bytes). Message it: {CLI} msg ws/a \"...\"\n");
     for (brief, before, again) in [
-        (r#"{"path":"/b","bytes":3}"#, briefed.as_str(), "; brief re-sent"),
+        (
+            r#"{"path":"/b","bytes":3}"#,
+            briefed.as_str(),
+            "; brief re-sent",
+        ),
         ("null", opened.as_str(), ""),
         ("{}", opened.as_str(), ""),
     ] {

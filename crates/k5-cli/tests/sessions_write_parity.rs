@@ -550,7 +550,10 @@ fn sessions_new_sends_any_cli_to_the_daemon() {
             .map(|r| normalise(r, false, rig.noun(), c.name))
             .collect();
         let (binary, binary_sent) = rig.binary(&c, false);
-        for (side, out, log) in [("bash", &bash, &bash_sent), ("binary", &binary, &binary_sent)] {
+        for (side, out, log) in [
+            ("bash", &bash, &bash_sent),
+            ("binary", &binary, &binary_sent),
+        ] {
             assert_eq!(log.len(), 1, "{args:?}: {side} sent one request: {out:?}");
             assert_eq!(
                 log[0].lines().nth(1),
@@ -565,7 +568,10 @@ fn sessions_new_sends_any_cli_to_the_daemon() {
             );
             assert_eq!(out.code, Some(code), "{args:?}: {side}'s exit: {out:?}");
             if code != 0 {
-                assert_eq!(out.stderr, said, "{args:?}: {side} says the daemon's refusal");
+                assert_eq!(
+                    out.stderr, said,
+                    "{args:?}: {side} says the daemon's refusal"
+                );
             }
         }
     }
