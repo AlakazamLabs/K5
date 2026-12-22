@@ -237,6 +237,24 @@ describe('the Thread pane: names above others’ runs, your status line below yo
   })
 })
 
+describe('guard: a short bubble hugs its words, not the name and time line over it', () => {
+  const short = (item: OverlayThreadItem, body: string): OverlayThreadItem => ({ ...item, doc: { ...item.doc, body } })
+
+  it('another sender’s row and yours line their bubbles up on their own side, so none is stretched to the widest line', () => {
+    pane([short(agent('a1', T0, 'a-sender-with-a-long-name'), '👍'), short(me('m1', T0 + 10), 'ok')])
+    expect(nameLine('a1')).not.toBeNull()
+    expect(row('a1').style.alignItems).toBe('flex-start')
+    expect(row('m1').style.alignItems).toBe('flex-end')
+    // Nothing between the row and the bubble stretches it back to the row's width.
+    for (const id of ['a1', 'm1']) {
+      for (let el: HTMLElement | null = bubbleOf(id); el && el !== row(id); el = el.parentElement) {
+        expect(el.style.alignSelf).not.toBe('stretch')
+        expect(el.style.width).toBe('')
+      }
+    }
+  })
+})
+
 describe('sender pictures: two or more other senders among the loaded messages', () => {
   it('one other sender: no pictures', () => {
     pane([agent('a1', T0), me('m1', T0 + 10), agent('a2', T0 + 20)])

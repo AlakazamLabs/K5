@@ -1019,9 +1019,11 @@ export const ThreadBubble = memo(function ThreadBubble({
         gap: 3,
         ...(runs && !runStart ? { marginTop: THREAD_RUN_GAP - THREAD_LIST_GAP } : {}),
         ...(hoverStatus ? { position: 'relative' } : {}),
-        // The line can be wider than a short message: its bubble keeps its
-        // own width, on its sender's side.
-        ...(delivery && runs ? { alignItems: mine ? 'flex-end' : 'flex-start' } : {}),
+        // The name and time line (or the status line) can be wider than a
+        // short message: the bubble hugs its own words, on its sender's
+        // side, as on K2 Companion; never as wide as the widest line.
+        // (Without runs, a Garden's Thread widget lays itself out.)
+        ...(runs ? { alignItems: mine ? 'flex-end' : 'flex-start' } : {}),
         ...(pending === 'sending' ? { opacity: 0.6 } : {}),
         ...column.style,
         // A row with no bubble (files only) wears a rounded ring instead.
