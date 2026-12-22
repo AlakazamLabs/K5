@@ -253,7 +253,19 @@ fn env_lines(t: &str) -> Vec<(String, String)> {
 
 fn version() -> String {
     let v = fs::read_to_string("/etc/k5-image").unwrap_or_default();
-    format!("{} image {}", option_env!("K5_GUEST_VERSION").unwrap_or("dev"), v.trim()).chars().take(k5_guest_proto::VERSION_MAX).collect()
+    cut(format!("{} image {}", option_env!("K5_GUEST_VERSION").unwrap_or("dev"), v.trim()), k5_guest_proto::VERSION_MAX)
+}
+
+/// At most `max` bytes, cut at a character's start.
+fn cut(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut n = max;
+        while !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        s.truncate(n);
+    }
+    s
 }
 
 fn job() -> Result<Ended, String> {
@@ -322,6 +334,15 @@ pub fn run() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_version_is_cut_by_bytes() {
+        assert_eq!(cut("abc".into(), 64), "abc");
+        assert_eq!(cut("a".repeat(70), 64), "a".repeat(64));
+        // Two bytes each: 32 of them fit, and a cut never splits one.
+        assert_eq!(cut("é".repeat(40), 64), "é".repeat(32));
+        assert_eq!(cut(format!("a{}", "é".repeat(40)), 64), format!("a{}", "é".repeat(31)));
+    }
 
     #[test]
     fn toolchain_env_lines() {
