@@ -192,9 +192,10 @@ impl Reader {
         let len = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as u64;
         if !self.has(body + len)? {
             // Not all there yet. The header may be half of a record the
-            // writer takes back: read it from the file again next time.
+            // writer takes back: read it, and the file's length, again next
+            // time (a shorter record may stand there then).
             self.f.seek(SeekFrom::Start(self.at))?;
-            self.pos = self.at;
+            (self.pos, self.len) = (self.at, 0);
             return Ok(None);
         }
         Ok(Some((h[0], len)))
@@ -349,6 +350,32 @@ mod tests {
         assert!(r.read(99).unwrap().is_empty());
         w.f.write_all(b"12345678").unwrap();
         assert_eq!(r.read(99).unwrap()[0].data, b"x12345678");
+    }
+
+    /// A record the writer took back and wrote again shorter, while a
+    /// reader waited for the first one: the reader reads the new one once
+    /// it is whole, and never past the file's end.
+    #[test]
+    fn a_reader_waiting_on_a_record_taken_back_reads_the_shorter_one() {
+        let p = k2_node::util::temp_dir("runlog-back").join("l");
+        let mut w = Writer::create(&p, 1 << 20).unwrap();
+        let mut r = Reader::open(&p, 0).unwrap().unwrap();
+        w.out(STDOUT, b"one");
+        assert_eq!(r.read(99).unwrap().len(), 1);
+        let at = w.f.stream_position().unwrap();
+        // Half of a 60-byte record: the reader waits for it.
+        w.f.write_all(&[STDOUT, 0, 0, 0, 60]).unwrap();
+        w.f.write_all(&[b'x'; 30]).unwrap();
+        assert!(r.read(99).unwrap().is_empty());
+        // Taken back; a 20-byte record in its place, half of it there.
+        w.f.set_len(at).unwrap();
+        w.f.seek(SeekFrom::Start(at)).unwrap();
+        w.f.write_all(&[SYS, 0, 0, 0, 20]).unwrap();
+        w.f.write_all(&[b'y'; 10]).unwrap();
+        assert!(r.read(99).unwrap().is_empty(), "half a record");
+        w.f.write_all(&[b'y'; 10]).unwrap();
+        let got = r.read(99).unwrap();
+        assert_eq!((got.len(), got[0].stream, &got[0].data[..]), (1, "sys", &[b'y'; 20][..]));
     }
 
     #[test]
