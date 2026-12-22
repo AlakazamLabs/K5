@@ -776,7 +776,12 @@ pub fn handle_open(caller: &Caller, v: &Value, extra: OpenExtra) -> Result<Opene
     let cid = row.conversation_id.clone();
     let cli = row.cli.clone();
     if cli.is_empty() || core::SUPPORTED_PROVIDERS.iter().all(|p| *p != cli) {
-        return Err(err("harness_not_supported", 409, format!("conversation {cid} is not one of the seven CLIs {PRODUCT_NAME} resumes")));
+        // Open-ended sidecars come back by name, not from the past list.
+        return Err(err(
+            "harness_not_supported",
+            409,
+            format!("conversation {cid} is not one of the built-in CLIs {PRODUCT_NAME} reopens from the past list; a sidecar of another harness comes back with {CLI_NAME} sidecar new <its name>"),
+        ));
     }
 
     // WS-O4: one runner.

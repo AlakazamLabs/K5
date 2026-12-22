@@ -139,6 +139,27 @@ pub fn of_profile(id: &str, name: &str, source: Source, p: &Profile, preset_dang
     }
 }
 
+/// The driver of the model a sidecar's tab ran ([`CustomModel::load_at`]
+/// of its saved preset and revision), for bringing it back.
+pub fn custom_of_model(m: &CustomModel) -> Custom {
+    let id = shipped::direct_of(&m.preset_id).unwrap_or(&m.preset_id).to_string();
+    match m.profile() {
+        Some(p) => of_profile(&id, &m.name, if m.is_shipped() { Source::Shipped } else { Source::Profile }, p, &[]),
+        None => Custom {
+            id,
+            name: m.name.clone(),
+            source: Source::Preset,
+            conversation: None,
+            model_flag: None,
+            skip_approvals: Vec::new(),
+            skip_approvals_env: BTreeMap::new(),
+            needs_secrets: Vec::new(),
+            install: None,
+            local: talks_local(&[], &m.env),
+        },
+    }
+}
+
 pub(crate) fn terminal_only(label: &str, why: &str) -> SidecarError {
     SidecarError::new(
         "harness_terminal_only",

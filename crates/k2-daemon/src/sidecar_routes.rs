@@ -319,6 +319,7 @@ pub fn is_route(path: &str) -> bool {
             | "/cli/sidecar/interrupt"
             | "/cli/sidecar/land"
             | "/cli/sidecar/retire"
+            | "/cli/sidecar/harnesses"
     )
 }
 
@@ -395,6 +396,11 @@ pub fn handle(
             resp
         }
         "/cli/sidecar/list" => match handle_list(&caller, params) {
+            Ok(v) => CliResponse::ok_json(v.to_string()),
+            Err(e) => refusal(&e),
+        },
+        // Open-ended sidecars: every harness `new` takes now.
+        "/cli/sidecar/harnesses" => match crate::sidecar_custom::handle_harnesses(&caller, params) {
             Ok(v) => CliResponse::ok_json(v.to_string()),
             Err(e) => refusal(&e),
         },
@@ -595,7 +601,8 @@ pub(crate) fn live_session(agent_name: &str) -> Option<Arc<k2_core::terminal::Da
     v2_session_map::lookup_by_agent_name(agent_name).filter(|s| s.is_child_alive())
 }
 
-/// Live sidecars in a workspace (app-made included) — the cap count.
+/// Live sidecars in a workspace (app-made included) — the cap count. An
+/// open-ended one counts too (a custom model that takes messages).
 pub(crate) fn live_sidecar_count(ws: &Workspace) -> usize {
     let snapshot = v2_session_map::snapshot();
     let db = k2_core::db::shared();
@@ -605,10 +612,13 @@ pub(crate) fn live_sidecar_count(ws: &Workspace) -> usize {
         .filter(|(key, s)| {
             k2_core::workspace_session_handles::is_tab_agent_name(key)
                 && s.is_child_alive()
-                && s.program
+                && (s
+                    .program
                     .as_deref()
                     .and_then(core::supported_provider)
                     .is_some()
+                    || k2_core::models::engine::is_agent_tab(key)
+                    || core::is_custom_sidecar_row(&conn, &ws.id, key))
                 && (k2_core::db::schema::WorkspaceTabSession::get_by_agent_name(&conn, &ws.id, key)
                     .ok()
                     .flatten()
@@ -752,7 +762,14 @@ fn handle_new(
         }
         Ok(())
     };
-    more_power_than(&preset.args)?;
+    // Open-ended sidecars: a custom harness's declared skip flags
+    // and environment are stripped for a caller that may not skip
+    // approvals, instead of refusing; `more_power_than` on the argv that
+    // launches stays the fail-closed backstop for an undeclared one.
+    let may_skip = crate::sidecar_custom::may_skip(caller, &all_danger);
+    if preset.custom.is_none() {
+        more_power_than(&preset.args)?;
+    }
 
     let slug = core::validate_name(&name, &ws.handle)?;
     let address = k2_core::workspace_session_handles::format_address(&ws.handle, Some(&slug));
@@ -830,18 +847,19 @@ fn handle_new(
                             format!("{address} is already running; message it with: {CLI_NAME} msg {address} \"…\""),
                         ));
                     }
-                    let row_provider = row
+                    let row_provider: Option<String> = row
                         .command
                         .as_deref()
                         .and_then(core::supported_provider)
-                        .map(|p| p.provider);
-                    if row_provider != Some(preset.provider) {
+                        .map(|p| p.provider.to_string())
+                        .or_else(|| custom_row_harness(&ws.id, &row.agent_name));
+                    if row_provider.as_deref() != Some(preset.harness()) {
                         return Err(err(
                             "name_taken",
                             409,
                             format!(
                                 "'{slug}' belongs to a {} chat; pick another name",
-                                row_provider.unwrap_or("non-sidecar")
+                                row_provider.as_deref().unwrap_or("non-sidecar")
                             ),
                         ));
                     }
@@ -854,17 +872,22 @@ fn handle_new(
                         core::named_provider(&conn, &key)
                     };
                     match named.as_deref() {
-                        Some(p) if p == preset.provider => {
+                        Some(p) if p == preset.harness() => {
                             // A codex / hermes sidecar closed before its id was
                             // discovered (an agy one before it was paired) left
                             // its name on the pane key: there is no conversation
                             // to resume, so open it fresh.
-                            let never_adopted = match core::identity_style(p) {
-                                Some(core::IdentityStyle::Discover) => {
-                                    !core::existing_conversation_ids(p, &ws.path).contains(&key)
-                                }
-                                Some(core::IdentityStyle::Paired) => !core::conversation_exists(p, &key, &ws.path),
-                                _ => false,
+                            let never_adopted = match preset.custom.as_ref() {
+                                // An open-ended one: nothing to resume without a
+                                // conversation rule, or when its file is gone.
+                                Some(c) => crate::sidecar_custom::closed_is_new(c, &key),
+                                None => match core::identity_style(p) {
+                                    Some(core::IdentityStyle::Discover) => {
+                                        !core::existing_conversation_ids(p, &ws.path).contains(&key)
+                                    }
+                                    Some(core::IdentityStyle::Paired) => !core::conversation_exists(p, &key, &ws.path),
+                                    _ => false,
+                                },
                             };
                             if never_adopted {
                                 Plan::New
@@ -962,8 +985,12 @@ fn handle_new(
         ));
     }
 
-    // Installed (§5.2 step 6).
-    if core::resolve_binary(&preset.program).is_none() {
+    // Installed (§5.2 step 6). An open-ended harness: its pinned program
+    // unchanged, installed, and every secret it needs given, before anything
+    // is allocated.
+    if let Some(c) = preset.custom.as_ref() {
+        crate::sidecar_custom::preflight(&preset, c, &ws.id)?;
+    } else if core::resolve_binary(&preset.program).is_none() {
         return Err(err(
             "harness_not_installed",
             409,
@@ -1010,8 +1037,50 @@ fn handle_new(
     let created_by_raw = caller.audit_user();
     let resumed = !matches!(plan, Plan::New);
 
-    // Ids + argv.
-    let (pg, mut args, cid): (String, Vec<String>, Option<String>) = match &plan {
+    // Ids + argv. An open-ended harness by its own conversation rule
+    // (`crate::sidecar_custom`); the eight as they always were.
+    let mut env = preset.env.clone();
+    let mut opening: Option<crate::sidecar_custom::Opening> = None;
+    let custom_model = preset.custom.as_ref().and_then(|_| {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::models::CustomModel::load(&conn, &preset.preset_id).ok().flatten()
+    });
+    let (pg, mut args, cid): (String, Vec<String>, Option<String>) = if let Some(c) = preset.custom.as_ref() {
+        let o = match &plan {
+            Plan::New => {
+                let base = crate::sidecar_custom::apply_power(&preset, c, may_skip, preset.args.clone(), &mut env)?;
+                crate::sidecar_custom::open_new(c, &preset.program, &base, &run_dir, &env)?
+            }
+            Plan::Asleep(row) => {
+                let saved: Vec<String> = row
+                    .args_json
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or_else(|| preset.args.clone());
+                let saved = crate::sidecar_custom::strip_brief(custom_model.as_ref(), &saved);
+                let base = crate::sidecar_custom::apply_power(&preset, c, may_skip, saved, &mut env)?;
+                let adopt_since = {
+                    let db = k2_core::db::shared();
+                    let conn = db.lock();
+                    core::meta(&conn, &ws.id, &row.pane_group_id).and_then(|m| m.adopt_since)
+                };
+                crate::sidecar_custom::reopen(c, &base, row.session_id.as_deref(), adopt_since)
+            }
+            Plan::Closed { key } => {
+                let base = crate::sidecar_custom::apply_power(&preset, c, may_skip, preset.args.clone(), &mut env)?;
+                crate::sidecar_custom::reopen(c, &base, Some(key), None)
+            }
+        };
+        let pg = match &plan {
+            Plan::Asleep(row) => row.pane_group_id.clone(),
+            _ => uuid::Uuid::new_v4().to_string(),
+        };
+        let out = (pg, o.args.clone(), o.cid.clone());
+        opening = Some(o);
+        out
+    } else {
+        match &plan {
         Plan::New => {
             let pg = uuid::Uuid::new_v4().to_string();
             let (args, cid) = core::fresh_identity_args(
@@ -1066,7 +1135,10 @@ fn handle_new(
                 Some(key.clone()),
             )
         }
+    }
     };
+    // Why it starts a new conversation instead of its own (open-ended).
+    let fresh_reason = opening.as_ref().and_then(|o| o.fresh_reason);
     let program = match &plan {
         Plan::Asleep(row) => row
             .command
@@ -1074,7 +1146,9 @@ fn handle_new(
             .unwrap_or_else(|| preset.program.clone()),
         _ => preset.program.clone(),
     };
-    if let Some(m) = model.as_deref() {
+    if let Some(c) = preset.custom.as_ref() {
+        args = crate::sidecar_custom::with_model(c, args, model.as_deref())?;
+    } else if let Some(m) = model.as_deref() {
         let (ws_default, force) = {
             let db = k2_core::db::shared();
             let conn = db.lock();
@@ -1109,7 +1183,7 @@ fn handle_new(
         if let Some(stale) = stale {
             let _ = conn.execute("DELETE FROM chat_session_names WHERE session_id = ?1", rusqlite::params![stale]);
         }
-        core::bind_name(&conn, &ws.id, preset.provider, &key, &slug, &name)?;
+        core::bind_name(&conn, &ws.id, preset.harness(), &key, &slug, &name)?;
         if let Some(w) = new_wt.as_mut() {
             w.name_key = Some(key);
         }
@@ -1132,7 +1206,9 @@ fn handle_new(
         ),
         None => None,
     };
-    let launch_prompt = match (&brief_info, resumed, cid.is_some()) {
+    // It goes on with its own conversation (a fresh start never does).
+    let continued = cid.is_some() && fresh_reason.is_none();
+    let launch_prompt = match (&brief_info, resumed, continued) {
         (Some(b), false, _) => Some(core::pointer_message(
             &address,
             &ws.handle,
@@ -1170,9 +1246,10 @@ fn handle_new(
             cols: 120,
             rows: 38,
             canonical_key: Some(agent_name.clone()),
-            env: preset.env.clone(),
-            // the preset's env is owner-set (R8)
-            env_owner_set: true,
+            env: env.clone(),
+            // the preset's env is owner-set (R8); a shipped profile run as
+            // it is has no preset, so none of its environment is a person's
+            env_owner_set: preset.source() != k2_core::sidecar_driver::Source::Shipped,
             // Its brief pointer's late failure reaches the
             // workspace's inbox, naming the sidecar.
             launch_prompt: launch_prompt.clone().map(|text| crate::spawn::LaunchPrompt {
@@ -1224,6 +1301,9 @@ fn handle_new(
             .map_err(|e| err("spawn_failed", 500, e))?;
         }
     }
+    if let Some(o) = opening.as_ref() {
+        crate::sidecar_custom::after_spawn(&ws.id, &pg, preset.harness(), &run_dir, &address, &outcome.session_id, o, launch_prompt.is_some());
+    }
     if discover {
         spawn_adoption_watch(AdoptWatch {
             project_id: ws.id.clone(),
@@ -1250,9 +1330,17 @@ fn handle_new(
         (Some(p), _) => {
             let sid = outcome.session_id;
             let payload = p.clone();
-            let profile = k2_core::workspace::provider_resume::injection_profile_for_provider(
-                preset.provider,
-            );
+            // An open-ended harness is typed into by its own ready rule
+            // and the eight by their provider's, as before.
+            let profile = match preset.custom.as_ref() {
+                Some(_) => k2_core::workspace::provider_resume::resolve_injection_profile(
+                    custom_model.as_ref().and_then(|m| m.readiness()).as_deref(),
+                    "",
+                ),
+                None => k2_core::workspace::provider_resume::injection_profile_for_provider(
+                    preset.provider,
+                ),
+            };
             std::thread::spawn(move || {
                 let ok = crate::workspace_msg::type_first_turn(
                     &sid,
@@ -1284,7 +1372,7 @@ fn handle_new(
     log_debug!(
         "[sidecar] {} {address} pg={pg} harness={} session={}{}",
         if resumed { "resumed" } else { "opened" },
-        preset.provider,
+        preset.harness(),
         outcome.session_id,
         brief_audit
     );
@@ -1294,14 +1382,18 @@ fn handle_new(
         "workspace": ws.handle,
         "handle": slug,
         "name": display_name,
-        "harness": preset.provider,
+        "harness": preset.harness(),
+        "source": preset.source().as_str(),
+        "resumable": preset.resumable(),
+        "startedFresh": fresh_reason.is_some(),
+        "freshReason": fresh_reason,
         "preset": preset.label,
         "model": model,
         "sessionId": outcome.session_id.to_string(),
         "conversationId": cid,
         "paneGroupId": pg,
         "brief": brief_json,
-        "resumed": resumed,
+        "resumed": resumed && fresh_reason.is_none(),
         "createdBy": created_by_out.as_deref().map(created_by_display),
     });
     // Workbench W1: where a worktree sidecar runs (never on a plain one).
@@ -1322,16 +1414,34 @@ fn handle_new(
     Ok((body, resumed, format!("ok {address}{brief_audit}{wt_audit}")))
 }
 
+/// The harness id of an open-ended sidecar's tab row (from what it last
+/// ran), or `None` when the row is not one.
+pub(crate) fn custom_row_harness(project_id: &str, agent_name: &str) -> Option<String> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let tab = k2_core::models::store::tab(&conn, project_id, agent_name).ok().flatten().filter(|t| t.agent)?;
+    Some(core::custom_row_facts(&conn, &tab.preset_id, tab.profile_revision).0)
+}
+
 /// The CLI a `k2 sessions new` without --cli runs: the calling agent's
-/// own CLI, else the workspace main chat's.
-fn default_harness(caller: &Caller, ws: &Workspace) -> Option<String> {
+/// own CLI (an open-ended one by its preset), else the workspace main
+/// chat's.
+pub(crate) fn default_harness(caller: &Caller, ws: &Workspace) -> Option<String> {
     if let Caller::Agent(a) = caller {
         let own = a
             .map_key
             .as_deref()
             .and_then(v2_session_map::lookup_by_agent_name)
-            .and_then(|s| s.program.clone())
-            .and_then(|p| core::supported_provider(&p).map(|r| r.provider.to_string()));
+            .and_then(|s| {
+                s.program
+                    .clone()
+                    .and_then(|p| core::supported_provider(&p).map(|r| r.provider.to_string()))
+                    .or_else(|| {
+                        crate::session_preset::of(&s.session_id)
+                            .filter(|id| crate::session_preset::preset_takes_messages(Some(id)))
+                            .map(|id| k2_core::models::shipped::direct_of(&id).unwrap_or(&id).to_string())
+                    })
+            });
         if own.is_some() {
             return own;
         }
@@ -1433,7 +1543,9 @@ fn handle_list(
                 "address": handle.as_deref().map(|h| k2_core::workspace_session_handles::format_address(&ws.handle, Some(h))),
                 "handle": handle,
                 "name": r.name,
-                "harness": r.provider,
+                "harness": r.harness,
+                "source": r.source,
+                "resumable": r.resumable,
                 "state": if session.is_some() { "live" } else { "asleep" },
                 "attached": session.as_ref().is_some_and(|s| s.subscriber_count() > 0),
                 "sessionId": session.as_ref().map(|s| s.session_id.to_string()),
@@ -1506,6 +1618,7 @@ fn handle_stop(caller: &Caller, body: &[u8]) -> Result<(serde_json::Value, Strin
                 .as_deref()
                 .and_then(core::supported_provider)
                 .is_some()
+                || custom_row_harness(&ws.id, &r.agent_name).is_some()
         })
         .ok_or_else(|| {
             err(
@@ -2791,6 +2904,14 @@ pub fn relaunch_plan(
     saved_args: &[String],
     session_id: Option<&str>,
 ) -> Option<Relaunch> {
+    // An open-ended harness: by its own conversation rule. Its callers
+    // that spawn it call `sidecar_custom::relaunch` themselves, for what
+    // follows the spawn; here only its argv.
+    if core::supported_provider(command).is_none() {
+        if let Some((r, _)) = crate::sidecar_custom::relaunch(project_id, pane_group_id, saved_args, session_id) {
+            return Some(r);
+        }
+    }
     let sid = session_id.map(str::trim).filter(|s| !s.is_empty());
     if let Some(sid) = sid {
         return Some(Relaunch {

@@ -398,7 +398,7 @@ pub fn workspace_roster(project_id: &str, opts: &RosterOpts) -> Result<Roster, S
                 .map(|h| k2_core::workspace_session_handles::format_address(&ws_handle, Some(h))),
             handle: r.handle.clone(),
             role,
-            cli: Some(r.provider.to_string()),
+            cli: Some(r.harness.clone()),
             preset: program_name(Some(r.command.as_str())),
             state,
             activity,

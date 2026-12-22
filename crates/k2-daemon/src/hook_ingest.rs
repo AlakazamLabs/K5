@@ -190,6 +190,11 @@ pub fn ingest(headers: &HookHeaders, body: &[u8]) -> IngestVerdict {
     // Out of usage (0.46.17): an owner `StopFailure` that ran out.
     if let Some(env) = env {
         crate::llm_out_notice::on_hook(&env);
+        // Open-ended sidecars (hook-field@1): a custom program's own event
+        // may name its conversation.
+        if env.source == envelope::HookSource::Custom {
+            crate::sidecar_custom::hook_ingested(&env.pane, body);
+        }
     }
     verdict
 }

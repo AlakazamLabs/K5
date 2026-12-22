@@ -274,7 +274,7 @@ fn resolve_sidecar(ws: &Workspace, raw: Option<&str>) -> Result<Sidecar, Refused
     }
     .map_err(|_| missing())?;
     let row = tab_row_for_key(&ws.id, &key)
-        .filter(|r| r.command.as_deref().and_then(core::supported_provider).is_some() || k2_core::models::engine::is_agent_tab(&r.agent_name))
+        .filter(|r| r.command.as_deref().and_then(core::supported_provider).is_some() || k2_core::models::engine::is_agent_tab(&r.agent_name) || crate::sidecar_routes::custom_row_harness(&ws.id, &r.agent_name).is_some())
         .ok_or_else(missing)?;
     let (handle, meta) = {
         let db = k2_core::db::shared();

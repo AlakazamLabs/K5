@@ -3134,7 +3134,10 @@ fn wake_sidecar_and_fire(
             return MsgResponse::fail(MsgReason::NoAgentMode);
         }
     };
-    if let Some((program, args)) = again.as_ref().and_then(|a| a.command.clone()) {
+    // An open-ended CLI sidecar comes back by its own conversation rule,
+    // from its saved row (or fresh, saying so on its Thread).
+    let custom = crate::sidecar_custom::relaunch(project_id, &tab.pane_group_id, &saved_args, tab.session_id.as_deref());
+    if let Some((program, args)) = again.as_ref().filter(|_| custom.is_none()).and_then(|a| a.command.clone()) {
         (spawn_command, saved_args) = (program, args);
     }
     let wake_cwd = tab
@@ -3145,14 +3148,17 @@ fn wake_sidecar_and_fire(
     // SC48: the ONE resume helper restart recovery uses. A fresh CLI
     // sidecar's tab row stores `--session-id <cid>`; replaying it would
     // start a new conversation (or be refused) — drop it and resume.
-    let relaunch = crate::sidecar_routes::relaunch_plan(
-        project_id,
-        &tab.pane_group_id,
-        &wake_cwd,
-        &spawn_command,
-        &saved_args,
-        tab.session_id.as_deref(),
-    );
+    let relaunch = match &custom {
+        Some((r, _)) => Some(r.clone()),
+        None => crate::sidecar_routes::relaunch_plan(
+            project_id,
+            &tab.pane_group_id,
+            &wake_cwd,
+            &spawn_command,
+            &saved_args,
+            tab.session_id.as_deref(),
+        ),
+    };
     let (spawn_args, restart_prompt) = match relaunch {
         Some(r) => (r.args, r.launch_prompt),
         None => (saved_args, None),
@@ -3227,6 +3233,9 @@ fn wake_sidecar_and_fire(
         }
     };
     let target_id = outcome.session_id.to_string();
+    if let Some((_, opening)) = &custom {
+        crate::sidecar_custom::after_relaunch(project_id, &tab.pane_group_id, &wake_cwd, &outcome.session_id, opening);
+    }
     // S4b: an agent pane holds the first prompt; the call waits for it as
     // any live message's does, and `woke` only at acceptance.
     // Before the lookup: a pane that ended at once is told once,

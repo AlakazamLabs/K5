@@ -1357,6 +1357,8 @@ pub(super) const ROWS: &[Route] = &[
     // worktree (Admin, like new/stop; agents ask with a card); review is a
     // read.
     post("/cli/sidecar/archive", Admin),
+    // Open-ended sidecars: the harnesses `new` takes (a read).
+    get("/cli/sidecar/harnesses", Member),
     post("/cli/sidecar/interrupt", Member),
     post("/cli/sidecar/land", Admin),
     get("/cli/sidecar/list", Member),

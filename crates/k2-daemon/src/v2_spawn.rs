@@ -533,6 +533,18 @@ pub(crate) fn recovered_launch_ex(agent_name: &str, cwd: &str) -> Option<Recover
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if is_tab_agent_name(agent_name) {
+        // Open-ended sidecars: a CLI sidecar of a custom harness comes back
+        // by its own conversation rule (or fresh, saying so); what follows
+        // its spawn waits for the session (`sidecar_custom::started`).
+        if let (Some(pg), Some(cmd)) = (tab_pg.as_deref(), tab_cmd.as_deref()) {
+            if !is_harness_command(Some(cmd)) {
+                let saved: Vec<String> = tab_args_json.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+                if let Some((plan, opening)) = crate::sidecar_custom::relaunch(&project_id, pg, &saved, sid) {
+                    crate::sidecar_custom::recovering(agent_name, &project_id, pg, cwd, opening);
+                    return Some(RecoveredLaunch { command: cmd.to_string(), args: plan.args, launch_prompt: plan.launch_prompt });
+                }
+            }
+        }
         if !is_harness_command(tab_cmd.as_deref()) {
             return None;
         }
@@ -2276,6 +2288,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     crate::session_origin::record(session.session_id, origin);
     crate::session_fence::record(session.session_id, started_fenced);
     crate::session_preset::record_started(session.session_id, started);
+    crate::sidecar_custom::started(&req.agent_name, &session.session_id);
     crate::session_model::note_spawn_home(&session.session_id, home_program.as_deref(), &home_env);
     if let Some(g) = llm_login {
         g.spawned(session.child_pid());
@@ -2871,7 +2884,12 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
             .to_string(),
         };
     };
-    let Some(provider_sid) = conversation_id_from_args(Some(&cmd), &args) else {
+    // An open-ended CLI sidecar refreshes by its own rule: its
+    // conversation, or a fresh start it says it made (`startedFresh`).
+    let custom_cli = crate::sidecar_custom::is_cli_sidecar_tab(&req.agent_name, &cwd);
+    let fresh_reason = crate::sidecar_custom::pending_fresh_reason(&req.agent_name);
+    let provider_sid = conversation_id_from_args(Some(&cmd), &args).or_else(|| custom_cli.then(String::new));
+    let Some(provider_sid) = provider_sid else {
         if unknown_conversation {
             return not_yet();
         }
@@ -2886,7 +2904,7 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
     };
     // Premint (`--session-id`) starts a new conversation. Resume grammar
     // only. Refuse rather than re-exec a stored premint pair.
-    if args.iter().any(|a| a == "--session-id") {
+    if !custom_cli && args.iter().any(|a| a == "--session-id") {
         return HandlerResult {
             status: "409 Conflict",
             body: serde_json::json!({
@@ -2970,7 +2988,11 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
     };
     // The same preset's environment again.
     crate::session_preset::keep_env(&mut next);
-    spawn_session_locked(next)
+    let out = spawn_session_locked(next);
+    if !custom_cli {
+        return out;
+    }
+    crate::sidecar_custom::refresh_answer(out, fresh_reason)
 }
 
 /// Read the current `{cols, rows}` from a session's alacritty Term.

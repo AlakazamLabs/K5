@@ -1701,6 +1701,8 @@ pub(crate) fn on_agent_allow_list(path: &str) -> bool {
         "/cli/app/push/log",
         "/cli/sidecar/new",
         "/cli/sidecar/list",
+        // Open-ended sidecars: the harnesses `new` takes (a read).
+        "/cli/sidecar/harnesses",
         "/cli/sidecar/stop",
         "/cli/sidecar/archive",
         // Workbench W1 (0.46.7): review and interrupt are agent verbs

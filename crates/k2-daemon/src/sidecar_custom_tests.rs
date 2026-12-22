@@ -1,0 +1,136 @@
+use std::collections::BTreeMap;
+
+use super::*;
+use k2_core::sidecar_driver::Conv;
+
+fn a(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+fn custom(conversation: Option<Conv>, source: Source) -> Custom {
+    Custom {
+        id: "my-local".into(),
+        name: "My Local".into(),
+        source,
+        conversation,
+        model_flag: Some("--model".into()),
+        skip_approvals: a(&["--yolo"]),
+        skip_approvals_env: BTreeMap::from([("MY_MODE".to_string(), "auto".to_string())]),
+        needs_secrets: Vec::new(),
+        install: None,
+        local: true,
+    }
+}
+
+fn preset(c: &Custom, args: &[&str], env: &[(&str, &str)]) -> HarnessPreset {
+    HarnessPreset {
+        preset_id: c.preset_id(),
+        label: c.name.clone(),
+        program: "/usr/bin/true".into(),
+        args: a(args),
+        provider: "",
+        env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        danger_flags: Vec::new(),
+        custom: Some(c.clone()),
+    }
+}
+
+fn we_choose() -> Conv {
+    Conv { id: ConversationId::WeChoose { flag: "--session-id".into() }, resume: a(&["--resume", "{id}"]) }
+}
+
+#[test]
+fn a_new_we_choose_sidecar_waits_for_its_id_to_count() {
+    let c = custom(Some(we_choose()), Source::Profile);
+    let o = open_new(&c, "/usr/bin/true", &a(&["--x"]), "/tmp", &HashMap::new()).expect("open");
+    let cid = o.cid.clone().expect("minted");
+    assert_eq!(o.args, a(&["--x", "--session-id", &cid]));
+    assert!(o.adopt_since.is_some() && o.fresh_reason.is_none());
+    assert_eq!(o.watch, Watch::Confirm);
+}
+
+#[test]
+fn reopen_resumes_a_counted_id_and_starts_fresh_otherwise() {
+    let c = custom(Some(we_choose()), Source::Profile);
+    let saved = a(&["--x", "--session-id", "s1"]);
+    // Counted (adopt_since cleared): resume.
+    let o = reopen(&c, &saved, Some("s1"), None);
+    assert_eq!((o.args, o.cid.as_deref(), o.fresh_reason), (a(&["--x", "--resume", "s1"]), Some("s1"), None));
+    // Stopped before it counted: the same id, fresh form, said so.
+    let o = reopen(&c, &saved, Some("s1"), Some(1));
+    assert_eq!(o.args, a(&["--x", "--session-id", "s1"]));
+    assert_eq!((o.cid.as_deref(), o.fresh_reason, o.watch), (Some("s1"), Some(NOT_CAPTURED), Watch::Confirm));
+    // No conversation part: fresh, and why.
+    let none = custom(None, Source::Shipped);
+    let o = reopen(&none, &a(&["--x"]), None, None);
+    assert_eq!((o.args, o.cid, o.fresh_reason), (a(&["--x"]), None, Some(NO_CONVERSATION)));
+    // hook-field never captured: fresh, waiting for its event.
+    let hook = custom(Some(Conv { id: ConversationId::HookField { field: "session_id".into() }, resume: a(&["--resume", "{id}"]) }), Source::Profile);
+    let o = reopen(&hook, &a(&["--x"]), None, Some(3));
+    assert_eq!((o.fresh_reason, o.watch), (Some(NOT_CAPTURED), Watch::Hook));
+    // file-pattern whose file is gone: fresh, keeping its address.
+    let file = custom(
+        Some(Conv { id: ConversationId::FilePattern { pattern: "~/.no-such-k5-tool/s/*.jsonl".into() }, resume: a(&["--load", "{id}"]) }),
+        Source::Profile,
+    );
+    let o = reopen(&file, &a(&["--load", "gone"]), Some("gone"), None);
+    assert_eq!((o.args, o.cid.as_deref(), o.fresh_reason), (Vec::new(), Some("gone"), Some(MISSING)));
+    assert!(closed_is_new(&file, "gone"));
+    assert!(closed_is_new(&none, "k"));
+    assert!(!closed_is_new(&c, "k"));
+}
+
+#[test]
+fn a_caller_without_skip_power_gets_the_declared_flags_stripped() {
+    let c = custom(None, Source::Profile);
+    let p = preset(&c, &["--plain", "--yolo"], &[("A", "1")]);
+    let mut env = p.env.clone();
+    let args = apply_power(&p, &c, false, p.args.clone(), &mut env).expect("stripped");
+    assert_eq!(args, a(&["--plain"]));
+    assert!(!env.contains_key("MY_MODE"), "no skip env");
+    // With the power: kept, and the skip env given.
+    let mut env = p.env.clone();
+    let args = apply_power(&p, &c, true, p.args.clone(), &mut env).expect("given");
+    assert_eq!(args, a(&["--plain", "--yolo"]));
+    assert_eq!(env.get("MY_MODE").map(String::as_str), Some("auto"));
+    // A shipped profile's flags are added for the power, once.
+    let s = custom(None, Source::Shipped);
+    let sp = preset(&s, &["session"], &[]);
+    let mut env = HashMap::new();
+    assert_eq!(apply_power(&sp, &s, true, sp.args.clone(), &mut env).expect("ok"), a(&["session", "--yolo"]));
+    // A preset whose own environment sets the skip value is refused, never
+    // quietly changed.
+    let bad = preset(&c, &["--plain"], &[("MY_MODE", "auto")]);
+    let mut env = bad.env.clone();
+    let e = apply_power(&bad, &c, false, bad.args.clone(), &mut env).unwrap_err();
+    assert_eq!((e.code, e.status), ("forbidden", 403), "{}", e.hint);
+}
+
+#[test]
+fn model_goes_through_the_profiles_flag_or_is_refused() {
+    let c = custom(None, Source::Profile);
+    assert_eq!(with_model(&c, a(&["--x"]), Some("local-7b")).expect("ok"), a(&["--x", "--model", "local-7b"]));
+    assert_eq!(with_model(&c, a(&["--x"]), None).expect("ok"), a(&["--x"]));
+    let mut none = c.clone();
+    none.model_flag = None;
+    let e = with_model(&none, a(&["--x"]), Some("m")).unwrap_err();
+    assert_eq!((e.code, e.status), ("model_flag_unsupported", 400));
+    let e = with_model(&c, a(&["--x"]), Some("k2v://server/KEY")).unwrap_err();
+    assert_eq!(e.code, "bad_request");
+}
+
+#[test]
+fn fresh_words_say_why() {
+    assert_eq!(fresh_words("opencode", NO_CONVERSATION), "opencode does not resume past conversations");
+    assert_eq!(fresh_words("x", NOT_CAPTURED), "its earlier conversation was not captured");
+    assert_eq!(fresh_words("x", MISSING), "its earlier conversation is gone");
+}
+
+#[test]
+fn a_refresh_answer_says_it_started_fresh() {
+    let out = crate::awareness_ws::HandlerResult { status: "200 OK", body: r#"{"session_id":"s"}"#.into() };
+    let v: serde_json::Value = serde_json::from_str(&refresh_answer(out, Some(NO_CONVERSATION)).body).expect("json");
+    assert_eq!((v["startedFresh"].as_bool(), v["freshReason"].as_str()), (Some(true), Some(NO_CONVERSATION)));
+    let refused = crate::awareness_ws::HandlerResult { status: "409 Conflict", body: "{}".into() };
+    assert_eq!(refresh_answer(refused, None).body, "{}");
+}
