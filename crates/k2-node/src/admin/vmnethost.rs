@@ -2057,6 +2057,7 @@ pub(crate) mod planted {
         progs: Option<PathBuf>,
         flushed: Vec<String>,
         flush_fails: bool,
+        #[cfg(target_os = "linux")]
         addrs_fail: bool,
         /// The interfaces, and how many reads of them still work.
         links: Option<(BTreeSet<String>, u32)>,
@@ -2105,6 +2106,7 @@ pub(crate) mod planted {
         })
     }
 
+    #[cfg(target_os = "linux")]
     pub fn addrs_fail() -> bool {
         S.with_borrow(|s| s.addrs_fail)
     }
@@ -2188,16 +2190,20 @@ esac
                 std::fs::write(d.join("forwarding"), "1").unwrap();
             }
         }
+        #[cfg(target_os = "linux")]
         pub fn ip_fails(&self, yes: bool) {
             S.with_borrow_mut(|s| s.ip_fails = yes);
         }
         /// The `ip` commands since the last look.
+        #[cfg(target_os = "linux")]
         pub fn ips(&self) -> Vec<String> {
             S.with_borrow_mut(|s| std::mem::take(&mut s.ips))
         }
+        #[cfg(target_os = "linux")]
         pub fn forwards(&self, link: &str) -> bool {
             std::fs::read_to_string(self.dir.join("net/ipv4/conf").join(link).join("forwarding")).unwrap() == "1"
         }
+        #[cfg(target_os = "linux")]
         pub fn no_addrs(&self) {
             S.with_borrow_mut(|s| s.addrs_fail = true);
         }
