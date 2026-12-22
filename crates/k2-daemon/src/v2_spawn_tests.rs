@@ -1871,3 +1871,99 @@ async fn a_body_cannot_claim_a_person() {
     assert!(!sid.is_empty(), "body={}", result.body);
     assert_eq!(origin, Some(Some(crate::session_origin::SessionOrigin::Agent)), "a body's claim is ignored: an agent's session");
 }
+
+// ── what comes off a cmd.exe line is typed in (Windows, any OS) ───
+
+/// A `pi` stub: records its argv, then copies what is typed into it to
+/// `typed.log`. Never the real Pi. In the OS temp dir: no space in the
+/// path, so its name is read as `pi` (the brief's flag).
+fn write_pi_stub() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("k2-offline-stub-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    std::fs::create_dir_all(&dir).expect("stub dir");
+    let script = "#!/bin/sh\n\
+         d=\"$(dirname \"$0\")\"\n\
+         case \"$1\" in --help|--version|-v) exit 0;; esac\n\
+         { for a in \"$@\"; do printf '%s\\n' \"$a\"; done; printf -- '---\\n'; } >> \"$d/argv.log\"\n\
+         exec tee -a \"$d/typed.log\"\n";
+    let path = dir.join("pi");
+    k2_core::test_env::write_executable(&path, script);
+    path
+}
+
+/// A start through cmd.exe (made so on this OS by
+/// `through_cmd_for_tests`) whose brief and multi-line first message cmd.exe
+/// can't carry: neither is on the line it runs, and both are typed in once
+/// the session is registered, the brief first. Typed before it was
+/// registered, the brief's lookup missed it and nothing was typed; and with
+/// the line taken as its own identity, the first message stayed on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cmd_exe_start_types_its_brief_then_its_first_message_once_registered() {
+    use std::time::{Duration, Instant};
+    let _env = spawn_env_lock();
+    k2_core::db::init_for_tests();
+    let n = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+    let pid = format!("proj-offline-{n}");
+    let root = std::path::PathBuf::from(std::env::var_os("HOME").expect("stub HOME")).join(format!("ws-{pid}"));
+    std::fs::create_dir_all(&root).expect("workspace dir");
+    let cwd = root.to_string_lossy().into_owned();
+    seed_project_row(&pid, &cwd);
+    let agent = format!("tab-{pid}");
+    let _cleanup = SpawnCleanup { agent: agent.clone(), root, ids: vec![pid] };
+    let stub = write_pi_stub();
+    let dir = stub.parent().expect("stub dir").to_path_buf();
+    let message = "line one\nline two";
+    let s = |v: &[&str]| v.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    let r = {
+        let _cmd = crate::spawn::through_cmd_for_tests::hold();
+        spawn_session(SpawnRequest {
+            agent_name: agent.clone(),
+            cwd: cwd.clone(),
+            command: Some(stub.to_string_lossy().into_owned()),
+            args: Some(s(&["--plain"])),
+            exec_args: Some(s(&["--plain", message])),
+            cols: 80,
+            rows: 24,
+            env: Some(Default::default()),
+            label: None,
+            label_locked: None,
+            sandbox: None,
+            ephemeral_cwd: None,
+            principal_key: None,
+            quota_workspace: None,
+            overlay: None,
+            forced_session_id: None,
+            attach_only: false,
+            reuse_only: false,
+            owner_env: Default::default(),
+            opener: None,
+            env_refs_are_data: false,
+            audit_via: None,
+            opened_by_person: false,
+            opened_by_member: false,
+            member_login: None,
+            preset_id: None,
+            preset_env: None,
+        })
+    };
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let marker = crate::cell_identity::IDENTITY_BRIEF_MARKER;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let typed = loop {
+        let typed = std::fs::read_to_string(dir.join("typed.log")).unwrap_or_default();
+        if typed.contains(marker) && typed.contains("line two") {
+            break typed;
+        }
+        let argv = std::fs::read_to_string(dir.join("argv.log")).unwrap_or_default();
+        assert!(Instant::now() < deadline, "the brief and the first message were never typed in; typed: {typed:?}; argv: {argv:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let argv = std::fs::read_to_string(dir.join("argv.log")).expect("the stub ran");
+    assert!(argv.starts_with("--plain\n"), "{argv:?}");
+    assert!(!argv.contains(marker), "the brief is off the line: {argv:?}");
+    assert!(!argv.contains("line one") && !argv.contains("line two"), "the first message is off the line: {argv:?}");
+    let (brief_at, message_at) = (typed.find(marker).expect("brief"), typed.find("line one").expect("first message"));
+    assert!(brief_at < message_at, "the brief goes in first: {typed:?}");
+    let live = crate::v2_session_map::lookup_by_agent_name(&agent).expect("registered");
+    assert_eq!(live.args, s(&["--plain"]), "the durable args are as given");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -135,26 +135,93 @@ pub(crate) fn fit_for_cmd(through_cmd: bool, identity: Vec<String>, exec: Vec<St
     CmdFit { identity: kept, exec, attached, typed_brief }
 }
 
-/// Type the brief that came off a cmd.exe line ([`fit_for_cmd`]) once
-/// the program is ready, before anything else is typed into it (the first
-/// message, a wake's message: `session_preset::brief_first`), and tell a
-/// custom model how to answer on its messages from then on
-/// (`session_preset::brief_came_off`). An agent pane holds its own brief.
-pub(crate) fn type_off_line_brief(session_id: k2_core::session::SessionId, brief: String, program: Option<&str>) {
+/// Windows: whether `program` runs through cmd.exe, with the PATH in
+/// `env` (else this process's): only then does [`fit_for_cmd`] move
+/// anything. Tests on any OS make it true ([`through_cmd_for_tests`]).
+pub(crate) fn runs_through_cmd(program: Option<&str>, env: &HashMap<String, String>) -> bool {
+    #[cfg(test)]
+    if through_cmd_for_tests::on() {
+        return program.is_some();
+    }
+    cfg!(windows)
+        && program.is_some_and(|p| {
+            let inherited = k2_core::terminal::login_path::env_path_entry(env)
+                .map(|(_, v)| v.to_string())
+                .unwrap_or_else(k2_core::terminal::login_path::process_path);
+            k2_core::terminal::win_cmd::runs_through_cmd(p, &k2_core::terminal::login_path::augmented_path(&inherited))
+        })
+}
+
+/// Tests: a start on this thread runs "through cmd.exe" while the guard
+/// is held, so the Windows-only moves run (and are checked) on Linux too.
+#[cfg(test)]
+pub(crate) mod through_cmd_for_tests {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) struct Guard(());
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ON.with(|c| c.set(false));
+        }
+    }
+
+    pub(crate) fn hold() -> Guard {
+        ON.with(|c| c.set(true));
+        Guard(())
+    }
+
+    pub(super) fn on() -> bool {
+        ON.with(Cell::get)
+    }
+}
+
+/// What came off a cmd.exe line ([`fit_for_cmd`]) to be typed in.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct OffLine {
+    /// The identity brief ([`CmdFit::typed_brief`]).
+    pub brief: Option<String>,
+    /// The first message, when the spawn types it itself (a recovered
+    /// first turn, a host session's prompt). `None` when its caller types
+    /// it (the not-attached path), which waits for the brief.
+    pub first: Option<String>,
+}
+
+/// Type what came off a cmd.exe line ([`fit_for_cmd`]) once the
+/// program is ready, before anything else is typed into it (a wake's
+/// message, a caller's first message: `session_preset::brief_first`): the
+/// brief, then the first message. A custom model is told how to answer on
+/// its messages from then on (`session_preset::brief_came_off`). An agent
+/// pane holds its own brief and first prompt. Call it once the session is
+/// registered (and the retire recheck passed): the typing looks it up.
+pub(crate) fn type_off_line(session_id: k2_core::session::SessionId, off: OffLine, program: Option<&str>) {
+    if off.brief.is_none() && off.first.is_none() {
+        return;
+    }
     if !matches!(crate::pane_deliveries::route(&session_id.to_string()), crate::pane_deliveries::Route::Typed) {
         return;
     }
-    crate::session_preset::brief_came_off(&session_id);
+    if off.brief.is_some() {
+        crate::session_preset::brief_came_off(&session_id);
+    }
     let provider = k2_core::workspace::provider_resume::provider_resume_for_command(program.unwrap_or("")).map_or("", |p| p.provider);
     let gate = crate::session_preset::brief_first(&session_id);
     std::thread::spawn(move || {
         let _typing = gate.typing();
         let Some(live) = crate::session_lookup::lookup_by_session_id(&session_id) else {
+            log_debug!("[daemon/spawn] session={session_id}: not found; what came off its cmd.exe line is not typed");
             return;
         };
         let profile = crate::session_preset::ready_profile(&live, provider);
-        let ok = crate::workspace_msg::type_first_turn(&session_id, &brief, std::time::Duration::from_secs(60), &profile);
-        log_debug!("[daemon/spawn] session={session_id}: brief typed in (not on the cmd.exe line) delivered={ok}");
+        for (what, text) in [("brief", off.brief), ("first message", off.first)] {
+            let Some(text) = text else { continue };
+            let ok = crate::workspace_msg::type_first_turn(&session_id, &text, std::time::Duration::from_secs(60), &profile);
+            log_debug!("[daemon/spawn] session={session_id}: {what} typed in (not on the cmd.exe line) delivered={ok}");
+        }
     });
 }
 
@@ -779,12 +846,7 @@ fn spawn_agent_session_v2_with_inner(
     };
     // Windows: a batch file cmd.exe runs takes no line break in an
     // argument; the first message and the brief come off the line instead.
-    let through_cmd = cfg!(windows) && exempt_program.as_deref().or(req.command.as_deref()).is_some_and(|p| {
-        let inherited = k2_core::terminal::login_path::env_path_entry(&env)
-            .map(|(_, v)| v.to_string())
-            .unwrap_or_else(k2_core::terminal::login_path::process_path);
-        k2_core::terminal::win_cmd::runs_through_cmd(p, &k2_core::terminal::login_path::augmented_path(&inherited))
-    });
+    let through_cmd = runs_through_cmd(exempt_program.as_deref().or(req.command.as_deref()), &env);
     let CmdFit { identity, exec, attached, typed_brief } = fit_for_cmd(through_cmd, identity, exec, attached);
     if let Some(b) = &typed_brief {
         log_debug!(
@@ -1042,9 +1104,9 @@ fn spawn_agent_session_v2_with_inner(
 
     // The brief that came off a cmd.exe line is typed in once the
     // program is ready, as a message (an agent pane holds its own brief).
-    if let Some(brief) = typed_brief {
-        type_off_line_brief(session_id, brief, home_program.as_deref());
-    }
+    // Its first message, when it came off too, is the caller's to type
+    // (not attached); it waits for the brief.
+    type_off_line(session_id, OffLine { brief: typed_brief, first: None }, home_program.as_deref());
 
     // Drain any pending-live signals queued for this canonical key
     // so they become input to the fresh session. Awareness bus

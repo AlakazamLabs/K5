@@ -1858,6 +1858,11 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // (that splice runs after the prompt was appended, so it is done
     // twice).
     let mut first_prompt_line: Option<Vec<String>> = held_prompt.as_ref().map(|_| cfg.durable_args.clone().unwrap_or_default());
+    // What the line carries past its durable args before the brief
+    // goes on (a recovered first turn, a host session's prompt; every
+    // launch form puts the message last). `None`: the line isn't the
+    // durable args and more.
+    let line_tail: Option<Vec<String>> = cfg.args.strip_prefix(cfg.durable_args.as_deref().unwrap_or_default()).map(<[String]>::to_vec);
 
     // COMPAT-58 (#58 Phase 1 / PR-A) — per-cell scoped passport + UDS.
     // Default ON (`K2_HOOK_SCOPED`); opt out with `0`/`false`/`off`.
@@ -1989,19 +1994,35 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         workspace_uuid.trim().to_string()
     };
     // Windows: a batch file cmd.exe runs takes no line break in an
-    // argument: the brief comes off the line and is typed in once ready.
-    let through_cmd = cfg!(windows)
-        && cfg.program.as_deref().is_some_and(|p| {
-            let inherited = k2_core::terminal::login_path::env_path_entry(&cfg.env).map(|(_, v)| v.to_string()).unwrap_or_else(k2_core::terminal::login_path::process_path);
-            k2_core::terminal::win_cmd::runs_through_cmd(p, &k2_core::terminal::login_path::augmented_path(&inherited))
-        });
-    let off_line_brief = {
-        let fit = crate::spawn::fit_for_cmd(through_cmd, cfg.args.clone(), cfg.args.clone(), true);
+    // argument: the brief and the first message come off the line and are
+    // typed in once ready, the brief first. Only a line cmd.exe can't carry
+    // changes: any other is exactly as built.
+    let through_cmd = crate::spawn::runs_through_cmd(cfg.program.as_deref(), &cfg.env);
+    let off_line = if through_cmd && !cfg.args.iter().all(|a| k2_core::terminal::win_cmd::cmd_can_carry(a)) {
+        // The real identity: the durable args with the brief, as on the
+        // line; the line: that identity, then its first message. A line
+        // that isn't the durable args and more is taken as all identity.
+        let (identity, tail) = match line_tail {
+            Some(tail) => {
+                let mut identity = cfg.durable_args.clone().unwrap_or_default();
+                if let Some(brief) = pane_brief.as_deref() {
+                    started.add_brief(cfg.program.as_deref(), &mut identity, brief);
+                }
+                (identity, tail)
+            }
+            None => (cfg.args.clone(), Vec::new()),
+        };
+        let exec = [identity.as_slice(), tail.as_slice()].concat();
+        let fit = crate::spawn::fit_for_cmd(true, identity, exec, !tail.is_empty());
         cfg.args = fit.exec;
         if let (Some(line), true) = (first_prompt_line.as_mut(), fit.typed_brief.is_some()) {
             *line = crate::spawn::fit_for_cmd(true, line.clone(), line.clone(), true).exec;
         }
-        fit.typed_brief
+        // Off the line, the first message is typed after the brief.
+        let first = if fit.attached { None } else { tail.last().cloned() };
+        crate::spawn::OffLine { brief: fit.typed_brief, first }
+    } else {
+        crate::spawn::OffLine::default()
     };
 
     steps.step("cell identity");
@@ -2311,9 +2332,6 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     crate::session_fence::record(session.session_id, started_fenced);
     crate::session_preset::record_started(session.session_id, started);
     crate::sidecar_custom::started(&req.agent_name, &session.session_id);
-    if let Some(brief) = off_line_brief {
-        crate::spawn::type_off_line_brief(session.session_id, brief, home_program.as_deref());
-    }
     crate::session_model::note_spawn_home(&session.session_id, home_program.as_deref(), &home_env);
     if let Some(g) = llm_login {
         g.spawned(session.child_pid());
@@ -2398,6 +2416,10 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         let r = refused.response();
         return HandlerResult { status: r.status, body: r.body };
     }
+    // What came off a cmd.exe line is typed in now that the session
+    // can be found (registered, and not retired): looked up any earlier,
+    // it was dropped.
+    crate::spawn::type_off_line(session.session_id, off_line, home_program.as_deref());
 
     // Stamp the agent_sessions row's `active_terminal_id` (migration
     // 0037). Best-effort: tab-keyed spawns (`tab-<id>`) won't have
