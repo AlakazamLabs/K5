@@ -209,6 +209,7 @@ describe('sidecar refresh that started fresh', () => {
     expect(harnessIdOfCommand('C:\\npm\\qwen-code.cmd --yolo')).toBe('qwen-code')
     expect(harnessIdOfCommand('C:\\tools\\crush.BAT')).toBe('crush')
     expect(harnessIdOfCommand('C:\\tools\\goose.EXE')).toBe('goose')
+    expect(harnessIdOfCommand('C:\\npm\\AGY.CMD')).toBe('agy')
     expect(harnessIdOfCommand('')).toBe('')
     expect(harnessIdOfCommand(null)).toBe('')
     expect(harnessIdOfCommand(undefined)).toBe('')

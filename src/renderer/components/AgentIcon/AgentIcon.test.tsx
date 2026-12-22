@@ -32,6 +32,8 @@ describe('AgentIcon: Antigravity (agy)', () => {
     'C:\\Users\\me\\AppData\\Local\\agy.exe',
     'C:\\Users\\me\\AppData\\Roaming\\npm\\agy.cmd',
     'C:\\Users\\me\\AppData\\Local\\AGY.BAT --conversation 0f9e',
+    '"C:\\Program Files\\agy\\agy.cmd" --conversation 0f9e',
+    '"agy"',
   ]
 
   for (const form of agyForms) {
