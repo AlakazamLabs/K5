@@ -55,6 +55,15 @@ pub const FORMAT: u32 = 1;
 /// indexed colours plus foreground (256), background (257), cursor (258).
 const PALETTE_SETTABLE: usize = 259;
 
+/// The widest saved screen read ([`Snapshot::within_bounds`]).
+pub const MAX_COLS: usize = 4096;
+/// The tallest saved screen read.
+pub const MAX_ROWS: usize = 2048;
+/// The most visible cells a saved screen may have (columns × rows).
+pub const MAX_SCREEN_CELLS: usize = 1 << 21;
+/// The most cells a saved screen may have with its scrollback.
+pub const MAX_TOTAL_CELLS: usize = 1 << 23;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapCursor {
     pub line: i32,
@@ -281,16 +290,119 @@ impl Snapshot {
             return None;
         }
         // The same encoding `bincode::serialize` writes, with a limit.
-        let s: Snapshot = bincode::DefaultOptions::new()
+        // Into a plain copy first: the file's grid storage never becomes a
+        // grid until it is checked and rebuilt ([`rebuild_grid`]).
+        let w: SnapshotWire = bincode::DefaultOptions::new()
             .with_fixint_encoding()
             .allow_trailing_bytes()
             .with_limit(MAX_RAW)
             .deserialize(&raw)
             .ok()?;
+        let s = Snapshot {
+            grid: rebuild_grid(w.grid, w.cols, w.rows)?,
+            ring_offset: w.ring_offset,
+            cols: w.cols,
+            rows: w.rows,
+            cursor: w.cursor,
+            saved_cursor: w.saved_cursor,
+            mode_bits: w.mode_bits,
+            cursor_shape: w.cursor_shape,
+            cursor_blinking: w.cursor_blinking,
+            palette: w.palette,
+        };
         // Sanity: the cursors must sit on the grid it carries.
         let ok = |c: &SnapCursor| c.column < s.cols.max(1) && c.line >= 0 && (c.line as usize) < s.rows.max(1);
         (s.cols == s.grid.columns() && s.rows == s.grid.screen_lines() && ok(&s.cursor) && ok(&s.saved_cursor)).then_some(s)
     }
+}
+
+/// A grid's storage as serde writes it (alacritty_terminal 0.26: `Grid`'s
+/// fields in order, its cursors skipped; `Storage`'s; `Row`'s). Private
+/// to this file: only [`rebuild_grid`] reads and writes it.
+#[derive(Serialize, Deserialize)]
+struct RowWire {
+    inner: Vec<Cell>,
+    occ: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StorageWire {
+    inner: Vec<RowWire>,
+    zero: usize,
+    visible_lines: usize,
+    len: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GridWire {
+    raw: StorageWire,
+    columns: usize,
+    lines: usize,
+    display_offset: usize,
+    max_scroll_limit: usize,
+}
+
+/// [`Snapshot`] as the file holds it, field for field, its grid a
+/// [`GridWire`].
+#[derive(Deserialize)]
+struct SnapshotWire {
+    ring_offset: u64,
+    cols: usize,
+    rows: usize,
+    grid: GridWire,
+    cursor: SnapCursor,
+    saved_cursor: SnapCursor,
+    mode_bits: u32,
+    cursor_shape: u8,
+    cursor_blinking: bool,
+    palette: Vec<(u16, u8, u8, u8)>,
+}
+
+/// A file's grid, built so that none of its storage's own bookkeeping
+/// (the ring's start and length, the visible line count, each row's
+/// occupied count, the scroll limit) is taken from the file: the grid's
+/// lines are read through a plain copy of its fields, checked, and put back
+/// in order in a fresh ring (start 0, exactly its lines, no spare rows,
+/// every row `cols` wide and fully occupied, the scroll limit the scrollback
+/// cap). `None` when they don't make a grid of `cols`×`rows` (both at
+/// least 1) with at most
+/// [`crate::terminal::daemon_pty::SCROLLBACK_CAP`] lines of scrollback, a
+/// view inside it, and every line `cols` wide.
+fn rebuild_grid(w: GridWire, cols: usize, rows: usize) -> Option<Grid<Cell>> {
+    let raw = w.raw;
+    let n = raw.inner.len();
+    let fits = cols > 0
+        && rows > 0
+        && n > 0
+        && raw.zero < n
+        && raw.len <= n
+        && raw.len >= rows
+        && raw.len - rows <= crate::terminal::daemon_pty::SCROLLBACK_CAP
+        && raw.visible_lines == rows
+        && w.lines == rows
+        && w.columns == cols
+        && w.display_offset <= raw.len - rows;
+    if !fits {
+        return None;
+    }
+    // The lines in order from the ring's start, then only `len` of them.
+    let mut inner = raw.inner;
+    inner.rotate_left(raw.zero);
+    inner.truncate(raw.len);
+    for row in &mut inner {
+        if row.inner.len() != cols || row.occ > cols {
+            return None;
+        }
+        row.occ = cols;
+    }
+    let clean = GridWire {
+        raw: StorageWire { len: inner.len(), inner, zero: 0, visible_lines: rows },
+        columns: cols,
+        lines: rows,
+        display_offset: w.display_offset,
+        max_scroll_limit: crate::terminal::daemon_pty::SCROLLBACK_CAP,
+    };
+    bincode::deserialize(&bincode::serialize(&clean).ok()?).ok()
 }
 
 /// `<K2 home>/run/term` (P88: from the K2 home).
@@ -368,7 +480,8 @@ pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Read `sid`'s snapshot (`None` when absent or unusable). Security review
 /// F7: only a regular file (not a symlink) of at most [`MAX_FILE`] bytes
-/// that decodes within bounds AND restores cleanly at `cols`×`rows` (a
+/// that decodes within bounds, is inside the size limits
+/// ([`Snapshot::within_bounds`], checked before any restore) AND restores cleanly at `cols`×`rows` (a
 /// trial restore under `catch_unwind`: a malformed grid must never panic
 /// adoption into a crash loop) is used; anything else is removed and logged.
 pub fn read(sid: &str, cols: usize, rows: usize) -> Option<Snapshot> {
@@ -401,6 +514,9 @@ pub fn read_path(path: &Path, cols: usize, rows: usize) -> Option<Snapshot> {
         _ => return bad("unreadable"),
     }
     let Some(snap) = Snapshot::decode(&bytes) else { return bad("undecodable") };
+    if !snap.within_bounds() {
+        return bad("outside the size limits");
+    }
     if !snap.restores_cleanly(cols, rows) {
         return bad("does not restore");
     }
@@ -408,6 +524,38 @@ pub fn read_path(path: &Path, cols: usize, rows: usize) -> Option<Snapshot> {
 }
 
 impl Snapshot {
+    /// The screen's sizes are inside the limits, and its grid holds what
+    /// they say: 1 to [`MAX_COLS`] columns, 1 to [`MAX_ROWS`] rows, at most
+    /// [`MAX_SCREEN_CELLS`] visible and [`MAX_TOTAL_CELLS`] total cells, at
+    /// most [`crate::terminal::daemon_pty::SCROLLBACK_CAP`] scrollback
+    /// lines, a view no further back than the scrollback, every row as wide
+    /// as the screen, at most 259 palette entries in range. Read without trusting the grid's own counts: a grid whose
+    /// rows can't be read panics inside, which counts as outside.
+    pub fn within_bounds(&self) -> bool {
+        let (cols, rows) = (self.cols, self.rows);
+        let sizes = (1..=MAX_COLS).contains(&cols)
+            && (1..=MAX_ROWS).contains(&rows)
+            && cols * rows <= MAX_SCREEN_CELLS
+            && self.grid.columns() == cols
+            && self.grid.screen_lines() == rows
+            && self.palette.len() <= PALETTE_SETTABLE
+            && self.palette.iter().all(|&(i, ..)| usize::from(i) < PALETTE_SETTABLE);
+        if !sizes {
+            return false;
+        }
+        let grid = &self.grid;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let history = grid.history_size();
+            let total = grid.total_lines();
+            history <= crate::terminal::daemon_pty::SCROLLBACK_CAP
+                && total == rows + history
+                && grid.display_offset() <= history
+                && total.checked_mul(cols).is_some_and(|n| n <= MAX_TOTAL_CELLS)
+                && (-(history as i32)..rows as i32).all(|l| grid[Line(l)].len() == cols)
+        }))
+        .unwrap_or(false)
+    }
+
     /// Restore into a scratch Term and catch any panic (a grid whose
     /// internals don't hold together).
     pub fn restores_cleanly(&self, cols: usize, rows: usize) -> bool {
@@ -795,6 +943,227 @@ mod tests {
         let names: Vec<String> = std::fs::read_dir(&real).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, vec!["s.snap".to_string()], "{names:?}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A saved screen outside the size limits reads as none and is removed,
+    /// before any restore: a real, small file of a screen one column wider
+    /// than the limit (it would restore without the check).
+    #[test]
+    fn a_screen_outside_the_size_limits_is_refused_and_removed() {
+        let d = scratch("limits");
+        let wide = d.join("wide.snap");
+        let mut t = term(MAX_COLS + 1, 3);
+        feed(&mut t, b"wide");
+        write_to(&wide, &Snapshot::capture(&t, 4)).unwrap();
+        assert!(std::fs::metadata(&wide).unwrap().len() < 64 << 10, "a small file");
+        let snap = Snapshot::decode(&std::fs::read(&wide).unwrap()).expect("it decodes");
+        assert!(!snap.within_bounds());
+        assert!(read_path(&wide, 80, 24).is_none());
+        assert!(!wide.exists(), "it is removed");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Each limit on its own, on the grid's own word (a file says what it
+    /// likes; nothing here builds a screen at those sizes). A real screen
+    /// is inside them.
+    #[test]
+    fn each_size_limit_on_its_own() {
+        let mut t = term(40, 10);
+        for i in 0..30 {
+            feed(&mut t, format!("line {i}\r\n").as_bytes());
+        }
+        let real = Snapshot::capture(&t, 1);
+        assert!(real.within_bounds());
+        let history = real.grid.history_size();
+        assert!(history > 0);
+        let edited = |edit: &dyn Fn(&mut serde_json::Value)| -> Snapshot {
+            let mut v = serde_json::to_value(&real).unwrap();
+            edit(&mut v);
+            serde_json::from_value(v).unwrap()
+        };
+        let size = |cols: usize, rows: usize| {
+            move |v: &mut serde_json::Value| {
+                v["cols"] = cols.into();
+                v["rows"] = rows.into();
+                v["grid"]["columns"] = cols.into();
+                v["grid"]["lines"] = rows.into();
+                v["grid"]["raw"]["visible_lines"] = rows.into();
+            }
+        };
+        let huge = 1usize << 20;
+        let cases: Vec<(&str, Snapshot)> = vec![
+            ("a huge screen", edited(&size(huge, huge))),
+            ("no columns or rows", edited(&size(0, 0))),
+            ("too wide", edited(&size(MAX_COLS + 1, 10))),
+            ("too tall", edited(&size(40, MAX_ROWS + 1))),
+            ("too many visible cells", edited(&size(MAX_COLS, MAX_ROWS))),
+            ("scrollback past the cap", edited(&|v| v["grid"]["raw"]["len"] = (1usize << 30).into())),
+            ("a view further back than the scrollback", edited(&|v| v["grid"]["display_offset"] = (history + 1).into())),
+            (
+                "rows narrower than the screen",
+                edited(&|v| {
+                    for row in v["grid"]["raw"]["inner"].as_array_mut().unwrap() {
+                        let first = row["inner"][0].clone();
+                        row["inner"] = serde_json::json!([first]);
+                    }
+                }),
+            ),
+            ("a palette too long", edited(&|v| v["palette"] = serde_json::json!(vec![[1, 2, 3, 4]; 300]))),
+            ("a palette entry out of range", edited(&|v| v["palette"] = serde_json::json!([[9999, 1, 2, 3]]))),
+        ];
+        for (what, s) in cases {
+            assert!(!s.within_bounds(), "{what}: inside the limits");
+        }
+        // The view at the far end of the scrollback is inside them.
+        assert!(edited(&|v| v["grid"]["display_offset"] = history.into()).within_bounds());
+    }
+
+    /// A file whose view is further back than its scrollback, at the size
+    /// it is read at (so no resize puts it right), reads as none and is
+    /// removed (without the check it restores).
+    #[test]
+    fn a_view_further_back_than_the_scrollback_is_refused() {
+        let d = scratch("offset");
+        let mut t = term(40, 10);
+        for i in 0..30 {
+            feed(&mut t, format!("line {i}\r\n").as_bytes());
+        }
+        let mut v = serde_json::to_value(Snapshot::capture(&t, 1)).unwrap();
+        assert_eq!(v["grid"]["display_offset"], 0);
+        v["grid"]["display_offset"] = 1000.into();
+        let s: Snapshot = serde_json::from_value(v).unwrap();
+        assert_eq!(s.grid.display_offset(), 1000);
+        assert!(s.restores_cleanly(40, 10), "it would restore");
+        let path = d.join("offset.snap");
+        write_to(&path, &s).unwrap();
+        assert!(read_path(&path, 40, 10).is_none());
+        assert!(!path.exists(), "it is removed");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The total-cells limit on its own: a real screen 4096 wide and one
+    /// row tall with 2049 lines of scrollback (inside every other limit;
+    /// 2050 × 4096 cells is just over 2^23).
+    #[test]
+    fn the_total_cells_limit_on_its_own() {
+        let at = |newlines: usize| {
+            let mut t = term(MAX_COLS, 1);
+            feed(&mut t, "\n".repeat(newlines).as_bytes());
+            Snapshot::capture(&t, 1)
+        };
+        {
+            let s = at(2049);
+            assert_eq!((s.cols, s.rows, s.grid.history_size()), (MAX_COLS, 1, 2049));
+            assert!(s.cols * s.rows <= MAX_SCREEN_CELLS && s.grid.history_size() <= crate::terminal::daemon_pty::SCROLLBACK_CAP);
+            assert!(s.grid.total_lines() * s.cols > MAX_TOTAL_CELLS);
+            assert!(!s.within_bounds());
+        }
+        assert!(at(2047).within_bounds(), "2048 × 4096 is exactly 2^23: inside");
+    }
+
+    /// A real screen's file with `edit` applied to its grid's storage
+    /// fields first (a file says what it likes about them), as the encoder
+    /// writes it.
+    fn crafted_file(edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+        let mut t = term(40, 10);
+        for i in 0..30 {
+            feed(&mut t, format!("line {i}\r\n").as_bytes());
+        }
+        let mut v = serde_json::to_value(Snapshot::capture(&t, 1)).unwrap();
+        edit(&mut v["grid"]["raw"]);
+        serde_json::from_value::<Snapshot>(v).unwrap().encode().unwrap()
+    }
+
+    fn wire(grid: &Grid<Cell>) -> GridWire {
+        bincode::deserialize(&bincode::serialize(grid).unwrap()).unwrap()
+    }
+
+    /// A ring start past the ring, or a length past it: refused.
+    #[test]
+    fn a_ring_start_or_length_past_the_ring_is_refused() {
+        for (what, bytes) in [
+            ("start past the ring", crafted_file(|raw| raw["zero"] = (raw["inner"].as_array().unwrap().len() + 5).into())),
+            ("length past the ring", crafted_file(|raw| raw["len"] = (raw["inner"].as_array().unwrap().len() + 1).into())),
+        ] {
+            assert!(Snapshot::decode(&bytes).is_none(), "{what}");
+        }
+    }
+
+    /// A visible line count other than the screen's: refused.
+    #[test]
+    fn a_visible_line_count_other_than_the_screen_s_is_refused() {
+        let bytes = crafted_file(|raw| raw["visible_lines"] = 15.into());
+        assert!(Snapshot::decode(&bytes).is_none());
+    }
+
+    /// Spare rows beyond the ring's length: dropped, so the grid holds
+    /// exactly its lines.
+    #[test]
+    fn spare_rows_beyond_the_ring_s_length_are_dropped() {
+        // A ring laid out from its start (padding a turned ring would move
+        // its real rows): a screen that never scrolled.
+        let mut t = term(40, 10);
+        feed(&mut t, b"one\r\ntwo\r\nthree");
+        assert_eq!(wire(t.grid()).raw.zero, 0, "a ring laid out from its start");
+        let mut v = serde_json::to_value(Snapshot::capture(&t, 3)).unwrap();
+        for _ in 0..50 {
+            v["grid"]["raw"]["inner"].as_array_mut().unwrap().push(serde_json::json!({"inner": [], "occ": 0}));
+        }
+        let bytes = serde_json::from_value::<Snapshot>(v).unwrap().encode().unwrap();
+        let s = Snapshot::decode(&bytes).expect("the lines themselves are fine");
+        let w = wire(&s.grid);
+        assert_eq!(w.raw.inner.len(), w.raw.len, "no spare rows");
+        assert!(w.raw.inner.iter().all(|r| r.inner.len() == 40), "every row the screen's width");
+    }
+
+    /// A screen of no columns and no rows, its storage fields agreeing (no
+    /// lines kept, the cursors at the corner): refused by the decode itself.
+    #[test]
+    fn a_screen_of_no_columns_or_rows_is_refused() {
+        let mut t = term(40, 10);
+        feed(&mut t, b"x");
+        let mut v = serde_json::to_value(Snapshot::capture(&t, 1)).unwrap();
+        for k in ["cols", "rows"] {
+            v[k] = 0.into();
+        }
+        for k in ["columns", "lines", "display_offset"] {
+            v["grid"][k] = 0.into();
+        }
+        v["grid"]["raw"]["visible_lines"] = 0.into();
+        v["grid"]["raw"]["len"] = 0.into();
+        v["grid"]["raw"]["zero"] = 0.into();
+        for c in ["cursor", "saved_cursor"] {
+            v[c]["line"] = 0.into();
+            v[c]["column"] = 0.into();
+        }
+        let bytes = serde_json::from_value::<Snapshot>(v).unwrap().encode().unwrap();
+        assert!(Snapshot::decode(&bytes).is_none());
+    }
+
+    /// A row that says more of it is occupied than it is wide: refused.
+    #[test]
+    fn a_row_occupied_past_its_width_is_refused() {
+        let bytes = crafted_file(|raw| raw["inner"][0]["occ"] = 1000.into());
+        assert!(Snapshot::decode(&bytes).is_none());
+    }
+
+    /// A real grid whose ring has turned (its start isn't 0) comes back
+    /// with the same lines in the same order, rebuilt from start 0, the
+    /// scroll limit the cap, every row fully occupied.
+    #[test]
+    fn a_turned_ring_is_rebuilt_with_the_same_lines() {
+        let mut t = term(80, 24);
+        feed(&mut t, &stream());
+        let before = wire(t.grid());
+        assert_ne!(before.raw.zero, 0, "the ring has turned");
+        let s = Snapshot::decode(&Snapshot::capture(&t, 5).encode().unwrap()).expect("decodes");
+        let after = wire(&s.grid);
+        assert_eq!((after.raw.zero, after.raw.len, after.raw.inner.len()), (0, before.raw.len, before.raw.len));
+        assert_eq!(after.max_scroll_limit, crate::terminal::daemon_pty::SCROLLBACK_CAP);
+        assert!(after.raw.inner.iter().all(|r| r.occ == 80));
+        let mut r = term(s.cols, s.rows);
+        s.restore_into(&mut r, 80, 24);
+        assert_eq!(screen(&r), screen(&t));
     }
 
     #[test]
