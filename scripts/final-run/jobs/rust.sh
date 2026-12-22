@@ -50,7 +50,9 @@ junit_of() { # copy the newest junit.xml nextest wrote for this run
 
 case "${FR_MODE:?}" in
 shard)
-    for a in main features; do
+    ARCHIVES=$(cat "$CACHE/ARCHIVES" 2>/dev/null) || fr_die "the build left no ARCHIVES list"
+    fr_say "ARCHIVES $ARCHIVES"
+    for a in $ARCHIVES; do
         extract "$a"
         if [ -n "${FR_FILTER:-}" ] && [ ! -s "$FR_OUT/expected-$a.txt" ]; then
             fr_say "SUMMARY $a none: no test of this archive matches the filter"; continue

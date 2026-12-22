@@ -281,6 +281,7 @@ def collect(run):
     # Pass 1: everything but the one-process runs, so pass 2 knows every shard's result.
     passed_in_shards, failed_in_shards, shards_ran = defaultdict(set), defaultdict(set), defaultdict(bool)
     totals = defaultdict(int)   # (brand, archive) -> tests listed over all shards
+    named = defaultdict(set)    # brand -> archives the shards said they have
     targeted = meta.get("mode") == "targeted"
     for j in jobs:
         b, kind = j["brand"], j["kind"]
@@ -291,7 +292,12 @@ def collect(run):
             if not j["done"]:
                 miss(b, "rust", j["name"], f"the job did not finish (state {j['get'].get('state') or 'unknown'})", RUST_PARTS)
                 continue
-            for a in ("main", "features"):
+            am = re.search(r"^FR ARCHIVES (.+)$", j["log"], re.M)
+            if not am:
+                miss(b, "rust", j["name"], "the shard didn't say which archives its build has", RUST_PARTS)
+                continue
+            for a in am.group(1).split():
+                named[b].add(a)
                 ex = find(j, f"expected-{a}.txt")
                 expected = read_list(ex[0] if ex else None)
                 totals[(b, a)] += len(expected)
@@ -468,8 +474,13 @@ def collect(run):
 
     # A brand's main archive split into shards that list 0 tests altogether is no test run.
     for b in brands:
-        if any(p["kind"] == "shard" and p["brand"] == b for p in planned) and not targeted and totals[(b, "main")] == 0:
-            problems.append(f"{b}: the Rust shards listed 0 tests in all")
+        if any(p["kind"] == "shard" and p["brand"] == b for p in planned) and not targeted:
+            for a in named[b] | {"main"}:
+                if totals[(b, a)] == 0:
+                    problems.append(f"{b}: the Rust shards listed 0 tests of the {a} archive in all")
+
+    if targeted and any(p["kind"] == "shard" for p in planned) and sum(totals.values()) == 0:
+        problems.append("the targeted run's filter names no test in any build")
 
     # Pass 2: the one-process runs, judged against every shard of their brand.
     for j in jobs:
@@ -668,17 +679,20 @@ def report(run):
 
 
 def failed(run, brand):
-    """The brand's new (not known) red Rust tests, for the retry job."""
+    """The brand's new (not known) red Rust tests, for the retry jobs: "<group>\t<archive>\t<binary>\t<test>"
+    (the group is the build the red test's shard ran on)."""
     c = collect(run)
+    group = {j["name"]: j["slot"] for j in c["jobs"]}
     seen = set()
     for r in c["reds"]:
         if r["brand"] != brand or r["part"] not in RUST_PARTS or r["known"]:
             continue
         bid, _, test = r["name"].partition(" ")
         a = "features" if r["part"] == "features" else "main"
-        if (a, bid, test) not in seen:
-            seen.add((a, bid, test))
-            print(f"{a}\t{bid}\t{test}")
+        g = group.get(r["job"], "")
+        if (g, a, bid, test) not in seen:
+            seen.add((g, a, bid, test))
+            print(f"{g}\t{a}\t{bid}\t{test}")
 
 
 # ---------------------------------------------------------------- self test
@@ -710,9 +724,9 @@ def selftest():
                     open(os.path.join(jd, fn), "w").write(body)
         return d
 
-    def shard(cases=(("k2-daemon", "a::ok", "pass"),), expected=None, **kw):
+    def shard(cases=(("k2-daemon", "a::ok", "pass"),), expected=None, log="FR ARCHIVES main\n", **kw):
         exp = expected if expected is not None else "".join(f"{b} {t}\n" for b, t, _ in cases)
-        return dict(kind="shard", files={"expected-main.txt": exp, "junit-main.xml": junit(cases),
+        return dict(kind="shard", log=log, files={"expected-main.txt": exp, "junit-main.xml": junit(cases),
                                          "expected-features.txt": "", "ignored-main.txt": "", "ignored-features.txt": ""}, **kw)
 
     def web(results, total=None, success=True, part="2/2", log="", **kw):
@@ -770,6 +784,9 @@ def selftest():
                                                     dict(known="daemon-unit\t*\tk2-daemon a::known\tr\tf\t0.47.9\twhy:^something else\n"), False),
         "no version": (dict(s1=shard()), dict(version=""), False),
         "a new red": (dict(s1=shard(cases=(("k2-daemon", "a::new", "fail"),))), {}, False),
+        "targeted filter that names no test": (dict(s1=shard(cases=(), expected="", log="FR ARCHIVES main\nFR SUMMARY main none: no test\n")), dict(mode="targeted"), False),
+        "shard that names no archive": (dict(s1=shard(log="")), {}, False),
+        "features archive named but no list": (dict(s1=shard(log="FR ARCHIVES main features\n")), {}, False),
         "a known red, row live (must be GREEN)": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),))), {}, True),
         "web red on the base, same reason (must be GREEN)": (dict(w1=web([("src/a.test.ts", [("t1", "failed", "Error: old reason at /work/src/x.ts:3:4")])], success=False)),
                                                              dict(base=dict(commit="b" * 10, version="0.47.6", failed=[["src/a.test.ts", "t1", "Error: old reason at /Users/x/y.ts:9:9"]])), True),
