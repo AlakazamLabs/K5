@@ -22,7 +22,26 @@ o = None
 
 
 def sh(*a):
+    """Its output; a command that fails raises, so a check never reads
+    nothing for "nothing there"."""
+    r = subprocess.run(a, capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f'{" ".join(a[:4])}: exit {r.returncode}: {r.stderr.strip()[:200]}')
+    return r.stdout
+
+
+def sh_maybe(*a):
+    """Its output, whatever its exit: for a log, or a table that may be gone."""
     return subprocess.run(a, capture_output=True, text=True).stdout
+
+
+def leases():
+    """Root's VM leases. No file: root has leased nothing on this box."""
+    try:
+        with open('/var/lib/k2-node-admin/vm-leases.json') as f:
+            return json.load(f).get('leases', {})
+    except FileNotFoundError:
+        return {}
 
 
 def report(ok, name, saw):
@@ -37,27 +56,45 @@ def grp(f):
 
 
 def leftovers():
-    """What a finished VM must not leave on the host."""
+    """What a finished VM must not leave on the host. A look that fails is
+    a leftover too: `cannot look: ...`."""
     d, left = testpins.data_dir(), []
-    for l in sh('systemctl', 'list-units', '--all', '--plain', '--no-legend', 'k2vm-*', 'k2vmw-*').splitlines():
-        left.append('unit ' + l.split()[0])
-    left += ['jail ' + p for p in glob.glob(f'{d}/jail/firecracker/*')]
-    for kind in ('-u', '-p'):
-        for l in sh('xfs_quota', '-x', '-c', f'report -n -b -N {kind}', d).splitlines():
-            f = l.split()
-            if f and f[0].lstrip('#') != '0' and any(x != '0' for x in f[1:4]):
-                left.append(f'quota {kind} {l.strip()}')
-    left += ['link ' + n for n in os.listdir('/sys/class/net') if n.startswith('k2v')]
-    left += ['table ' + l for l in sh('nft', 'list', 'tables').splitlines() if re.search(r' k2v[0-9a-f]{12}$', l)]
-    for p in glob.glob('/proc/[0-9]*/comm'):
+
+    def look(what, f):
         try:
-            c = open(p).read().strip()
-        except OSError:
-            continue
-        if c in ('firecracker', 'jailer') or c.startswith('fc_vcpu'):
-            left.append(f'process {c} {p.split("/")[2]}')
-    leases = json.load(open('/var/lib/k2-node-admin/vm-leases.json'))
-    left += ['lease ' + k for k, l in leases.get('leases', {}).items() if not l.get('released')]
+            f()
+        except Exception as e:
+            left.append(f'cannot look at {what}: {type(e).__name__}: {e}')
+
+    def units():
+        for l in sh('systemctl', 'list-units', '--all', '--plain', '--no-legend', 'k2vm-*', 'k2vmw-*').splitlines():
+            left.append('unit ' + l.split()[0])
+
+    def quotas():
+        for kind in ('-u', '-p'):
+            r = sh('xfs_quota', '-x', '-c', f'report -n -b -N {kind}', d).splitlines()
+            if not any(l.split()[:1] == ['#0'] for l in r):
+                raise RuntimeError(f'xfs_quota report {kind} lists no id 0: {r[:2]}')
+            for l in r:
+                f = l.split()
+                if f and f[0].lstrip('#') != '0' and any(x != '0' for x in f[1:4]):
+                    left.append(f'quota {kind} {l.strip()}')
+
+    def procs():
+        for p in glob.glob('/proc/[0-9]*/comm'):
+            try:
+                c = open(p).read().strip()
+            except OSError:
+                continue
+            if c in ('firecracker', 'jailer') or c.startswith('fc_vcpu'):
+                left.append(f'process {c} {p.split("/")[2]}')
+    look('units', units)
+    look('jails', lambda: left.extend('jail ' + p for p in glob.glob(f'{d}/jail/firecracker/*')))
+    look('quotas', quotas)
+    look('links', lambda: left.extend('link ' + n for n in os.listdir('/sys/class/net') if n.startswith('k2v')))
+    look('tables', lambda: left.extend('table ' + l for l in sh('nft', 'list', 'tables').splitlines() if re.search(r' k2v[0-9a-f]{12}$', l)))
+    look('processes', procs)
+    look('leases', lambda: left.extend('lease ' + k for k, l in leases().items() if not l.get('released')))
     return left
 
 
@@ -422,7 +459,7 @@ def frames():
         since = time.strftime('%Y-%m-%d %H:%M:%S')
         v = inside('pour=' + what, sink=sink, timeout=8 if what == 'half' else 45)
         time.sleep(0.3)
-        log = [l.split('service ended: ')[1] for l in sh('journalctl', '-u', 'k2-node-admin', '--since', since, '--no-pager', '-o', 'cat').splitlines() if v.key in l and 'service ended: ' in l]
+        log = [l.split('service ended: ')[1] for l in sh_maybe('journalctl', '-u', 'k2-node-admin', '--since', since, '--no-pager', '-o', 'cat').splitlines() if v.key in l and 'service ended: ' in l]
         # Only an honest end may come through: afterexit's own frame is one.
         ok = (v.end is None or (what == 'afterexit' and has(v, code=0))) and v.t_release < 10
         report(ok, f'frames: {what}', f'the node saw end={v.end}, {n[0] >> 20} MiB of output, {v.t_end - v.t_ready:.1f}s; worker: {log}; host unit peak {v.watch.peak >> 20} MiB')
@@ -443,6 +480,9 @@ class Trace:
         self.f = tempfile.TemporaryFile('w+')
         self.p = subprocess.Popen(['nft', 'monitor', 'trace'], stdout=self.f, stderr=subprocess.DEVNULL)
         time.sleep(0.3)
+        if self.p.poll() is not None:
+            subprocess.run(['nft', 'delete', 'table', 'inet', 'k5proof'])
+            raise RuntimeError(f'nft monitor trace ended at once: exit {self.p.returncode}')
         return self
 
     def __exit__(self, *_):
@@ -522,9 +562,15 @@ class Dump:
 
     def __enter__(self):
         up = re.search(r'uplink *= *"([^"]+)"', net_cfg()[1])[1]
-        self.f = tempfile.TemporaryFile('w+')
-        self.p = subprocess.Popen(['tcpdump', '-ni', up, '-l', '-Q', 'out', self.flt], stdout=self.f, stderr=subprocess.DEVNULL)
+        self.f, self.e = tempfile.TemporaryFile('w+'), tempfile.TemporaryFile('w+')
+        self.p = subprocess.Popen(['tcpdump', '-ni', up, '-l', '-Q', 'out', self.flt], stdout=self.f, stderr=self.e)
         time.sleep(1)
+        self.e.seek(0)
+        if self.p.poll() is not None or 'listening on' not in self.e.read():
+            self.p.kill()
+            self.p.wait()
+            self.e.seek(0)
+            raise RuntimeError(f'tcpdump on {up} ({self.flt}) isn\'t capturing: {self.e.read().strip()[:200]}')
         return self
 
     def __exit__(self, *_):
@@ -556,7 +602,7 @@ def public_more():
             t = [l.split()[-1] for l in sh('nft', 'list', 'tables').splitlines() if re.search(r' k2v[0-9a-f]{12}$', l)]
             if t:
                 time.sleep(0.5)
-                saw['table'] = sh('nft', '-a', 'list', 'table', 'inet', t[0])
+                saw['table'] = sh_maybe('nft', '-a', 'list', 'table', 'inet', t[0])
             time.sleep(0.1)
     w = threading.Thread(target=watch, daemon=True)
     w.start()
@@ -593,7 +639,7 @@ def public_more():
 
 
 def dmesg_since(t, pat):
-    return [l for l in sh('journalctl', '-k', '--since', t, '--no-pager', '-o', 'cat').splitlines() if pat in l]
+    return [l for l in sh_maybe('journalctl', '-k', '--since', t, '--no-pager', '-o', 'cat').splitlines() if pat in l]
 
 
 @grp
@@ -704,7 +750,7 @@ def dialled(key):
     """Seconds from the VM unit's start to its frame worker's, which root
     starts on the guest's dial: from systemd's own journal lines."""
     t = {}
-    for l in sh('journalctl', '-u', f'k2vm-{key}.service', '-u', f'k2vmw-{key}.service', '-o', 'json', '--no-pager').splitlines():
+    for l in sh_maybe('journalctl', '-u', f'k2vm-{key}.service', '-u', f'k2vmw-{key}.service', '-o', 'json', '--no-pager').splitlines():
         j = json.loads(l)
         if str(j.get('MESSAGE', '')).startswith('Started '):
             t.setdefault(j.get('UNIT', '').split('-')[0], int(j['__REALTIME_TIMESTAMP']))

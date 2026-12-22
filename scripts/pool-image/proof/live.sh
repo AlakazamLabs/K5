@@ -21,9 +21,15 @@ DATA=$(cd "$here" && python3 -B -c 'import testpins; print(testpins.data_dir())'
 on() { [ -z "${LIVE_ONLY:-}" ] || [[ " $LIVE_ONLY " == *" $1 "* ]]; }
 row() { if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; bad=1; fi; [ -z "${3:-}" ] || echo "     $3"; }
 say() { echo; echo "## $*"; }
-step() { K2_VMNET_PROOF=$1 K2_VMNET_TOML=$W/net.toml K2_VMNET_KEY=00000000000000000000000000000000-g1 K2_VMNET_INDEX=0 K2_VMNET_STATE=$W/st K2_VMNET_LINK=tap \
-  "$lt" --exact admin::vmnethost::tests::as_root_the_vm_network_proof_step --nocapture --test-threads 1 2>&1 | grep -o 'K2VMNET.*'; }
+step() { # STEP: its K2VMNET lines; one more, that says so, unless the step passed (so nothing printed means it ran)
+  local o; o=$(K2_VMNET_PROOF=$1 K2_VMNET_TOML=$W/net.toml K2_VMNET_KEY=00000000000000000000000000000000-g1 K2_VMNET_INDEX=0 K2_VMNET_STATE=$W/st K2_VMNET_LINK=tap \
+    "$lt" --exact admin::vmnethost::tests::as_root_the_vm_network_proof_step --nocapture --test-threads 1 2>&1)
+  grep -o 'K2VMNET.*' <<<"$o"; grep -q '^test result: ok. 1 passed' <<<"$o" || echo "K2VMNET $1: the proof step didn't pass: $(grep -m1 -E 'panicked|error|FAILED|0 passed' <<<"$o" || tail -n1 <<<"$o")"; }
 holds() { step holds | sed 's/^K2VMNET holds: //'; }
+qlimits() { # the projects with a hard block limit on the data volume; fails when xfs_quota does, or lists no project 0
+  local o; o=$(xfs_quota -x -c 'report -p -n -b -N' "$DATA") && grep -q '^#0 ' <<<"$o" || { echo "xfs_quota failed: $o"; return 1; }
+  awk 'NF >= 4 && $4 != 0 {print $1}' <<<"$o" | tr '\n' ' '; }
+listening() { grep -q 'listening on' "$1"; } # a tcpdump's stderr: it captured
 ready() { python3 -B "$here/rootplay.py" ready; }
 offers_public() { ready | python3 -c 'import json,sys; m=json.load(sys.stdin)["microvm"]; print("public" in m["networks"], m.get("net_why",""))'; }
 restart() { systemctl restart k2-node-admin.service; sleep 1.5; }
@@ -84,7 +90,7 @@ o=$(unshare -n bash -s "$G" <<'U' 2>&1
 for g in host masquerade snat remove; do f=$1/vm-net-$g.nft; nft -c -f "$f" && nft -f "$f" && echo "$g loaded" || echo "$g FAILED"; done; echo "tables left: $(nft list tables | tr '\n' ' ')"
 U
 )
-row $(grep -c FAILED <<<"$o") "the four goldens: $(grep -o '[a-z]* loaded' <<<"$o" | tr '\n' ' ')" "$(grep -v loaded <<<"$o")"
+row $([ "$(grep -c '^[a-z]* loaded$' <<<"$o")" = 4 ] && ! grep -q FAILED <<<"$o"; echo $?) "the four goldens: $(grep -o '[a-z]* loaded' <<<"$o" | tr '\n' ' ')" "$(grep -v loaded <<<"$o")"
 fi
 
 if on watch; then
@@ -111,13 +117,14 @@ fi
 if on sweep; then
 say "sweep: the node goes away for good (root restarted, so its link is gone too): the sweep releases the VM"
 vm public 300 sleep 280 || row 1 "the VM came up"; k=$VMK; tap=$(tapof "$k"); restart
-qb=$(xfs_quota -x -c 'report -p -n -b -N' "$DATA" | awk 'NF >= 4 && $4 != 0 {print $1}' | tr '\n' ' ')
+qb=$(qlimits)
 t0=$(date +%s); kill -KILL $VMP; wait $VMP 2>/dev/null
 seen=; for _ in $(seq 600); do s="$(systemctl show -P ActiveState k2vm-$k.service)/$(systemctl show -P SubState k2vm-$k.service) $(systemctl show -P ActiveState k2vmw-$k.service)"; [ "$s" = "$(tail -n1 <<<"$seen")" ] || seen+=$'\n'"$s"; [[ $s == active/exited* ]] && break; sleep 0.1; done
 row $(grep -q '^active/exited' <<<"$seen"; echo $?) "the VMM exited, its unit stays: ActiveState=active SubState=exited" "states seen (vm unit, worker): $(tr '\n' ';' <<<"$seen")"
-rel=; for _ in $(seq 84); do python3 -c "import json,sys;l=json.load(open('/var/lib/k2-node-admin/vm-leases.json'))['leases'];sys.exit(0 if all(v.get('released') for v in l.values() if v['key']=='$k') else 1)" && { rel=$(( $(date +%s) - t0 )); break; }; sleep 5; done
-qa=$(xfs_quota -x -c 'report -p -n -b -N' "$DATA" | awk 'NF >= 4 && $4 != 0 {print $1}' | tr '\n' ' ')
-row $([ -n "$rel" ] && [ "$(systemctl show -P LoadState k2vm-$k.service)" = not-found ] && ! ip link show $tap >/dev/null 2>&1 && ! nft list table inet $tap >/dev/null 2>&1 && [ -z "$qa" ]; echo $?) \
+# Its lease must be there, and released: none at all is no proof.
+rel=; for _ in $(seq 84); do [ -n "$k" ] && python3 -c "import json,sys;l=json.load(open('/var/lib/k2-node-admin/vm-leases.json'))['leases'];m=[v for v in l.values() if v['key']=='$k'];sys.exit(0 if m and all(v.get('released') for v in m) else 1)" && { rel=$(( $(date +%s) - t0 )); break; }; sleep 5; done
+qa=$(qlimits); qok=$?
+row $([ -n "$rel" ] && [ $qok = 0 ] && [ "$(systemctl show -P LoadState k2vm-$k.service)" = not-found ] && ! ip link show $tap >/dev/null 2>&1 && ! nft list table inet $tap >/dev/null 2>&1 && [ -z "$qa" ]; echo $?) \
   "released by the sweep with no node: ${rel:-not within 420} s after the kill (300 s grace from its lease, a sweep a minute)" "unit $(systemctl show -P LoadState k2vm-$k.service); tap $(ip -br link show $tap 2>/dev/null || echo gone); table $(nft list table inet $tap >/dev/null 2>&1 && echo there || echo gone); quota limits before [$qb] after [$qa]"
 logsince "@$t0" | grep -E "$k" | sed 's/^/     /'
 fi
@@ -133,10 +140,12 @@ say "retire: root without [microvm.net], then without [microvm], retires the net
 withnet=$(cat $CFG); nonet=$(cat "$STATE/net/jobs.toml")
 stale() { ip tuntap add dev k2v0123456789ab mode tap; }
 gone() { ! nft list table inet k2vm_host >/dev/null 2>&1 && ! ip link show k2v0123456789ab >/dev/null 2>&1; }
-restart; stale
-put <<<"$nonet"; restart; row $(gone; echo $?) "[microvm.net] removed, root restarted: k2vm_host and a stale tap gone" "$(nft list tables | tr '\n' ' ')"
-put <<<"$withnet"; restart; stale
-put <<<'job_user = "k2job"'; restart; row $(gone; echo $?) "[microvm] removed, root restarted: the same" "$(nft list tables | tr '\n' ' ')"
+# Both there first: what never was there isn't shown gone.
+there() { nft list table inet k2vm_host >/dev/null 2>&1 && ip link show k2v0123456789ab >/dev/null 2>&1 && echo both || echo "not both"; }
+restart; stale; b=$(there)
+put <<<"$nonet"; restart; row $([ "$b" = both ] && gone; echo $?) "[microvm.net] removed, root restarted: k2vm_host and a stale tap gone (before: $b there)" "$(nft list tables | tr '\n' ' ')"
+put <<<"$withnet"; restart; stale; b=$(there)
+put <<<'job_user = "k2job"'; restart; row $([ "$b" = both ] && gone; echo $?) "[microvm] removed, root restarted: the same (before: $b there)" "$(nft list tables | tr '\n' ' ')"
 put <<<"$withnet"; restart; vm public 120 sleep 40 || row 1 "the VM came up"; tap=$(tapof "$VMK")
 put <<<"$nonet"; restart; row $(nft list table inet k2vm_host >/dev/null 2>&1 && ip link show $tap >/dev/null 2>&1; echo $?) "a live VM's tap: k2vm_host and the tap stay" "$(nft list tables | tr '\n' ' ')"
 while kill -0 $VMP 2>/dev/null; do sleep 0.5; done
@@ -161,19 +170,20 @@ m=0x${ta:3:8}; row $([ "$(ct --src $g --mark $m | tail -n1)" = "entries $n" ]; e
 # (a stop lets it reset its connections first).
 systemctl kill -s KILL k2vm-$a.service 2>/dev/null; r=$(rel "$a"); echo "     A's VMM killed mid-download; released: $r"; wait $VMP 2>/dev/null
 n=$(ct --src $g | sed -n 's/^entries //p'); row $([ "$n" = 0 ]; echo $?) "after A's release: $n flows of $g left"
-timeout 45 tcpdump -nn -l -i any "dst host $g and not arp" > $W/cap 2>/dev/null & td=$!; sleep 1
+timeout 45 tcpdump -nn -l -i any "dst host $g and not arp" > $W/cap 2> $W/cap.err & td=$!; sleep 1
 vm public 300 sleep 60 || row 1 "VM B came up" "$(cat $VMO)"; tb=$(tapof "$VMK"); b=$VMK
 row $(ip -4 -br addr show dev $tb | grep -q . && [ "$(guest $tb)" = "$g" ]; echo $?) "VM B ($tb) has A's /30: $(ip -4 -br addr show dev $tb | tr -s ' ')"
 wait $td; n=$(grep -c " $tb .* IP " $W/cap)
-row $([ "$n" = 0 ]; echo $?) "45 s, from before idle B's tap came up: $n packets of A's peers reached B" "$(grep -m2 " $tb .* IP " $W/cap)"
+row $([ -n "$g" ] && [ -n "$tb" ] && listening $W/cap.err && [ "$n" = 0 ]; echo $?) "45 s, from before idle B's tap came up: $n packets of A's peers reached B" "$(grep -m2 " $tb .* IP " $W/cap; listening $W/cap.err || echo "tcpdump didn't capture: $(cat $W/cap.err)")"
 kill -TERM $VMP; wait $VMP 2>/dev/null; rel "$b" >/dev/null
 # The mark alone, with no flush in play: B's own flow given another mark is
 # what a flow A left looks like. It must stop, both ways; new ones must not.
 vm public 300 bash -c "(exec 3<>/dev/tcp/1.2.3.4/5001; while head -c 20000 <&3 >> /tmp/f; do sleep 0.1; done) & while :; do echo \"size \$(stat -c %s /tmp/f 2>/dev/null) new \$(timeout 3 bash -c 'exec 3<>/dev/tcp/1.2.3.4/5002' && echo ok || echo LOST)\"; sleep 1; done" || row 1 "VM C came up"
 c=$VMK; m=0x$(tapof "$c" | cut -c4-11); g=$(guest $(tapof "$c")); sleep 8; s1=$(tail -n1 $VMO); ct --src $g --mark $m --remark 0x0badf10e | grep -c remarked | sed 's/^/     entries given another mark: /'
 # The reader still gets what the guest had already taken in: let that run out.
-sleep 45; s2=$(grep ^size $VMO | tail -n1); sleep 10; s3=$(grep ^size $VMO | tail -n1); z() { cut -d' ' -f2 <<<"$1"; }
-row $([ "$(z "$s1")" -gt 0 ] && [ "$(z "$s2")" = "$(z "$s3")" ]; echo $?) "a flow with another mark stops: before [$s1], then [$s2], 10 s later [$s3]"
+sleep 45; s2=$(grep ^size $VMO | tail -n1) c2=$(grep -c ^size $VMO); sleep 10; s3=$(grep ^size $VMO | tail -n1) c3=$(grep -c ^size $VMO); z() { cut -d' ' -f2 <<<"$1"; }
+# The VM printed all along: a size that stays is the flow's, not the VM's end.
+row $([ "$(z "$s1")" -gt 0 ] && [ "$(z "$s2")" = "$(z "$s3")" ] && [ "$c3" -gt "$c2" ]; echo $?) "a flow with another mark stops: before [$s1], then [$s2], 10 s later [$s3] ($((c3 - c2)) lines in those 10 s)"
 row $(grep -q 'new ok' <<<"$s3"; echo $?) "new flows of the same VM go on"
 kill -TERM $VMP; wait $VMP 2>/dev/null; rel "$c" > /dev/null; kill -TERM $y; wait $y 2>/dev/null; rel "$yk" > /dev/null; put <<<"$withnet"; restart
 seats=; for i in 1 2 3; do vm public 60 sleep 1; seats+=" $(guest $(tapof "$VMK"))"; while kill -0 $VMP 2>/dev/null; do sleep 0.1; done; done
@@ -224,8 +234,8 @@ brk "the host's own address out of blocked4" "nft delete element inet $tap block
 brk "a chain added" "nft add chain inet $tap sneak"
 kill -TERM $VMP; wait $VMP 2>/dev/null; rel "$k" > /dev/null
 nft 'add table inet k5proofraw; add chain inet k5proofraw pre { type filter hook prerouting priority raw; }; add rule inet k5proofraw pre iifname "k2v*" notrack'
-timeout 14 tcpdump -nn -l -i $up 'src net 10.213.0.0/16' > $W/raw 2>/dev/null & td=$!
+timeout 14 tcpdump -nn -l -i $up 'src net 10.213.0.0/16' > $W/raw 2> $W/raw.err & td=$!
 vm public 60 bash -c 'for i in 1 2 3; do timeout 3 bash -c "exec 3<>/dev/tcp/1.2.3.4/5002" 2>/dev/null && echo THROUGH; done; echo tried'; while kill -0 $VMP 2>/dev/null; do sleep 0.2; done; wait $td
 nft delete table inet k5proofraw
-row $(! grep -q ' IP ' $W/raw && grep -q tried $VMO && ! grep -q THROUGH $VMO; echo $?) "a VM's packets under a notrack rule: none left un-NATted ($(grep -c ' IP ' $W/raw)), none got through"
+row $(listening $W/raw.err && ! grep -q ' IP ' $W/raw && grep -q tried $VMO && ! grep -q THROUGH $VMO; echo $?) "a VM's packets under a notrack rule: none left un-NATted ($(grep -c ' IP ' $W/raw)), none got through" "$(listening $W/raw.err || echo "tcpdump didn't capture: $(cat $W/raw.err)")"
 fi

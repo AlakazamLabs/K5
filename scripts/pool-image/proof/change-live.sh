@@ -63,12 +63,14 @@ LOOP='while :; do timeout 2 bash -c "exec 3<>/dev/tcp/1.2.3.4/5002" && echo ok |
 if on nft; then
 say "nftables replaced beside a VM with traffic: nothing closes"
 vm public 600 bash -c "$LOOP" || row 1 "the VM came up" "$(cat $VMO)"; sleep 2; c0=$(cursor); v0=$(dpkg -l nftables | tail -n1 | awk '{print $3}')
-DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall --allow-downgrades nftables libnftables1 > $W/apt 2>&1; rc=$?; sleep 7; l=$(since "$c0")
-row $([ $rc = 0 ] && ! grep -q CLOSED <<<"$l" && ! grep -q LOST $VMO; echo $?) "the packages reinstalled ($v0, $(grep -c '^Unpacking' $W/apt) unpacked): $(grep -c CLOSED <<<"$l") closings, $(grep -c '^ok' $VMO) connections made, $(grep -c LOST $VMO) lost" "$(grep -m2 . <<<"$l")$([ $rc = 0 ] || tail -n 3 $W/apt)"
+# Each phase: the VM's connections went on during it (none made is no proof), none lost, the watch never closed.
+made() { grep -c '^ok' $VMO; }; k0=$(made)
+DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall --allow-downgrades nftables libnftables1 > $W/apt 2>&1; rc=$?; sleep 7; l=$(since "$c0"); k1=$(made)
+row $([ -n "$c0" ] && [ $rc = 0 ] && [ "$k1" -gt "$k0" ] && ! grep -q CLOSED <<<"$l" && ! grep -q LOST $VMO; echo $?) "the packages reinstalled ($v0, $(grep -c '^Unpacking' $W/apt) unpacked): $(grep -c CLOSED <<<"$l") closings, $((k1 - k0)) connections made, $(grep -c LOST $VMO) lost" "$(grep -m2 . <<<"$l")$([ $rc = 0 ] || tail -n 3 $W/apt)"
 c0=$(cursor); mv /usr/sbin/nft /usr/sbin/nft.k5real; printf '#!/bin/bash\n/usr/sbin/nft.k5real "$@" | sed "s/\\"version\\": \\"[0-9.]*\\"/\\"version\\": \\"9.9.9\\"/"; exit ${PIPESTATUS[0]}\n' > /usr/sbin/nft; chmod 755 /usr/sbin/nft
-sleep 8; l=$(since "$c0"); row $(! grep -q CLOSED <<<"$l" && ! grep -q LOST $VMO; echo $?) "an nft of another version: $(grep -c CLOSED <<<"$l") closings, $(grep -c LOST $VMO) connections lost" "$(grep -m2 . <<<"$l")"
-rm /usr/sbin/nft; sleep 1; mv /usr/sbin/nft.k5real /usr/sbin/nft; sleep 7; l=$(since "$c0")
-row $(! grep -q CLOSED <<<"$l" && ! grep -q LOST $VMO; echo $?) "no nft at all for a second, then the box's own: $(grep -c CLOSED <<<"$l") closings, $(grep -c LOST $VMO) connections lost" "$(tail -n1 <<<"$l")"
+sleep 8; l=$(since "$c0"); k2=$(made); row $([ -n "$c0" ] && [ "$k2" -gt "$k1" ] && ! grep -q CLOSED <<<"$l" && ! grep -q LOST $VMO; echo $?) "an nft of another version: $(grep -c CLOSED <<<"$l") closings, $((k2 - k1)) connections made, $(grep -c LOST $VMO) lost" "$(grep -m2 . <<<"$l")"
+rm /usr/sbin/nft; sleep 1; mv /usr/sbin/nft.k5real /usr/sbin/nft; sleep 7; l=$(since "$c0"); k3=$(made)
+row $([ -n "$c0" ] && [ "$k3" -gt "$k2" ] && ! grep -q CLOSED <<<"$l" && ! grep -q LOST $VMO; echo $?) "no nft at all for a second, then the box's own: $(grep -c CLOSED <<<"$l") closings, $((k3 - k2)) connections made, $(grep -c LOST $VMO) lost" "$(tail -n1 <<<"$l")"
 kill -TERM $VMP; wait $VMP 2>/dev/null; rel "$VMK"
 fi
 
@@ -90,8 +92,10 @@ say "A jailer that never forks and ignores a stop"
 vm none 300 sleep 250; k=$VMK kp=$VMP; was=$(cat $CFG)
 printf '#!/bin/bash\ntrap "" TERM\nwhile :; do sleep 1; done\n' > /usr/local/libexec/k2-vm/jailer-stall; chmod 755 /usr/local/libexec/k2-vm/jailer-stall
 sed 's|^jailer = .*|jailer = "/usr/local/libexec/k2-vm/jailer-stall"|' <<<"$was" | put; t0=$(date +%s.%N)
-vm none 60 true & s=$!; sleep 2; o=$(ask vm_release "$k"); wait $s; t=$(python3 -c "import time; print(round(time.time()-$t0,1))"); put <<<"$was"
-row $(python3 -c "import sys; sys.exit(not $t < 28)"; echo $?) "the start is given up after $t s" "$(cat $W/vm.* | grep -m1 -o 'start k2vm.*' | cut -c1-160)"
+# The start with the stalling jailer must be the one refused: its config in place, no READY, a refusal.
+grep -qx 'jailer = "/usr/local/libexec/k2-vm/jailer-stall"' $CFG && js=named || js="NOT named"
+python3 -B "$here/livevm.py" none 60 -- true > $W/stall 2>&1 & s=$!; vms+=($s); sleep 2; o=$(ask vm_release "$k"); wait $s; t=$(python3 -c "import time; print(round(time.time()-$t0,1))"); put <<<"$was"
+row $([ "$js" = named ] && ! grep -q '^READY' $W/stall && grep -q 'Refused' $W/stall && python3 -c "import sys; sys.exit(not $t < 28)"; echo $?) "the start is given up after $t s (jobs.toml: the stalling jailer $js)" "$(grep -m1 -oE '(start k2vm|Refused|Error).*' $W/stall | cut -c1-160)"
 row $(python3 -c "import sys; sys.exit(not ${o%% *} < 28)"; echo $?) "another VM's release, asked meanwhile, was answered in ${o%% *} s"
 row $([ "$(systemctl list-units --all --plain --no-legend 'k2vm-*' | grep -vc "$k")" = 0 ] && ! pgrep -f jailer-stall > /dev/null; echo $?) "nothing of the stalled VM is left"
 kill -TERM $kp 2>/dev/null; wait $kp 2>/dev/null; rel "$k"; rm /usr/local/libexec/k2-vm/jailer-stall

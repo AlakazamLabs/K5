@@ -49,10 +49,16 @@ class Client:
         self.lines += [(time.time(), l.decode()) for l in whole]
 
     def mean(self, a, b):
-        """MB/s and the datagrams answered and asked, over that time."""
+        """MB/s and the datagrams answered and asked, over that time, and
+        how many of its lines that is."""
         t = [l.split()[2:] for at, l in self.lines if a <= at <= b and l.startswith('T ')]
         n = max(1, len(t))
-        return round(sum(float(x[0]) for x in t) / n, 1), sum(int(x[1]) for x in t), sum(int(x[2]) for x in t)
+        return round(sum(float(x[0]) for x in t) / n, 1), sum(int(x[1]) for x in t), sum(int(x[2]) for x in t), len(t)
+
+    def sent(self):
+        """What a sender said it sent: (packets, its line); 0 when it said nothing."""
+        l = self.said('SENT')
+        return (int(l.split()[1]) if l else 0), l or 'nothing sent'
 
     def said(self, w):
         return next((l for _, l in self.lines if l.startswith(w) and l != w + ' open'), None)
@@ -118,13 +124,15 @@ def attack(name, args, secs=SECS):
     v.thread.join(30)
     during = {n: c.mean(t0 + 0.5, t1) for n, c in clients.items()}
     count1 = int(open('/proc/sys/net/netfilter/nf_conntrack_count').read())
-    sent = said.said('SENT') or 'nothing sent?'
+    k, sent = said.sent()
     release(v)
-    print(f'     {name}: {sent}; failed reassemblies +{snmp("ReasmFails") - f0}, reassembly memory up to {peak >> 10} KiB; conntrack {count0} -> {count1}')
+    # An attack that sent nothing, or a client that measured nothing, proves nothing.
+    row(k > 0, f'{name}: the attacker sent', f'{sent}; failed reassemblies +{snmp("ReasmFails") - f0}, reassembly memory up to {peak >> 10} KiB; conntrack {count0} -> {count1}')
     for n in clients:
-        (b, bg, ba), (d, dg, da) = base[n], during[n]
-        row(d >= b * 0.5 and dg >= da * 0.95, f'{name}: {n}: {b} MB/s before, {d} during; fragmented datagrams answered {bg}/{ba} before, {dg}/{da} during')
-    return neigh, fresh, peak
+        (b, bg, ba, nb), (d, dg, da, nd) = base[n], during[n]
+        row(nb > 0 and nd > 0 and b > 0 and ba > 0 and da > 0 and d >= b * 0.5 and dg >= da * 0.95,
+            f'{name}: {n}: {b} MB/s before, {d} during; fragmented datagrams answered {bg}/{ba} before, {dg}/{da} during ({nb} and {nd} s measured)')
+    return neigh, fresh, peak, k
 
 
 class Cut(BaseException):
@@ -211,16 +219,19 @@ def flood():
             m = re.search(r'IP (\S+)\.(\d+) > 1\.2\.3\.4\.5002: .*seq \d+:(\d+)', l)
             if m:
                 seqs[int(m[2])] = int(m[3])
-        if 40002 not in seqs or 41002 not in seqs:
-            row(False, 'the quiet connections were seen', str(seqs))
         for who, src, sport in (('the other VM', victim.ip, 40002), ('the host', '1.2.3.1', 41002)):
+            # A reset with a guessed sequence number proves nothing.
+            if sport not in seqs:
+                row(False, f"a reset from {who}'s address: its quiet connection's sequence number was seen on the uplink", str(seqs))
+                continue
             s0 = entry(5002, sport)
-            a = vm(['rst', src, sport, '1.2.3.4', 5002, seqs.get(sport, 0)])
+            said = Client()
+            a = vm(['rst', src, sport, '1.2.3.4', 5002, seqs[sport]], said.sink)
             a.thread.join(20)
             time.sleep(0.3)
             s1 = entry(5002, sport)
             release(a)
-            row(s0[0] == s1[0] == 'established', f"a reset from {who}'s address leaves {who}'s conntrack entry alone: {s0} -> {s1}")
+            row(said.sent()[0] == 3 and s0[0] == s1[0] == 'established', f"a reset from {who}'s address leaves {who}'s conntrack entry alone: {s0} -> {s1}", said.sent()[1])
         both = [victim.ip, '1.2.3.1']
         u0 = entry(5004, 40004)
         attack('spoofed packets', ['spoof', SECS, *both])
@@ -231,8 +242,8 @@ def flood():
         # the whole range of the next seats covers it.
         own = [f'{me[0]}.{int(me[1]) + 4 * k}' for k in range(-3, 6) if 0 < int(me[1]) + 4 * k < 255]
         attack('fragments', ['frag', SECS, *dict.fromkeys(own + both)])
-        neigh, fresh, _ = attack('ARP requests', ['arp', SECS])
-        row(neigh <= 2, f"ARP requests: the host remembers {neigh} neighbours on that VM's tap")
+        neigh, fresh, _, k = attack('ARP requests', ['arp', SECS])
+        row(k > 0 and neigh <= 2, f"ARP requests: the host remembers {neigh} neighbours on that VM's tap, of {k} requests")
         row(fresh >= SECS - 1, f'ARP requests: the host reached {fresh} of {SECS} neighbours it had not met')
         end = time.time() + 40
         while time.time() < end and not (clients['the other VM'].said('QUIET') and clients['the host'].said('QUIET')):

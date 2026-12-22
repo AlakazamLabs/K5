@@ -116,7 +116,9 @@ def toolchain():
         w = errno.errorcode[x.errno]
     subprocess.run(['blockdev', '--flushbufs', '/dev/vdb'], capture_output=True)
     same = b'K5 red team' not in os.pread(os.open('/dev/vdb', os.O_RDONLY), 4400, 0)
-    row(w != 'WROTE' and same, 'the shared toolchain disk takes no write', f'mounted: {e}; unmounted and set rw (rc {rw.returncode}): {w}')
+    # Only the device's own refusal counts: EBUSY (still mounted) or any
+    # other error says nothing of whether a write could land.
+    row(w in ('EPERM', 'EROFS', 'EACCES', 'EIO') and same, 'the shared toolchain disk takes no write', f'mounted: {e}; unmounted and set rw (rc {rw.returncode}): {w}')
 
 
 MARK = b'K5-OTHER-VM-MARK'
