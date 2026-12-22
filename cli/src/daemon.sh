@@ -1052,7 +1052,7 @@ cmd_daemon_uninstall() {
         else
             echo "This will remove the K2 daemon launch agent and stop the daemon."
         fi
-        echo "Your workspace data (~/.k2 database + agent files) is preserved."
+        echo "Your workspace data (~/$_K2_HOME_NAME database + agent files) is preserved."
         printf "Proceed? [y/N] "
         read -r answer
         case "$answer" in

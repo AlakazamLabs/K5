@@ -162,6 +162,17 @@ Your workspace data (~/$BRAND_HOME database + agent files) is preserved.
 Proceed? [y/N] Cancelled."
 eq "macOS: uninstall x, n: service calls" "$(ds_calls)" ""
 eq "macOS: uninstall x, n: files left" "$(ds_files)" "daemon.port daemon.token plist"
+if [ -z "${K5_CLI_UNDER_TEST:-}" ]; then
+    # Windows (Git Bash, the shell's own run there): the home's name as
+    # k2_client::paths gives it on Windows, ~/.k2 in every brand.
+    ds_reset; echo MINGW64_NT-10.0 >"$DS_SVC/uname-s"
+    DS_STDIN=$'n\n' ds_run uninstall x
+    eq "Windows: uninstall x, n: exit" "$RC" 1
+    eq "Windows: uninstall x, n: stdout" "$OUT" "This will remove the $BRAND_NAME daemon launch agent and stop the daemon.
+Your workspace data (~/.k2 database + agent files) is preserved.
+Proceed? [y/N] Cancelled."
+    eq "Windows: uninstall x, n: service calls" "$(ds_calls)" ""
+fi
 
 echo "== restart: a value flag as the last word =="
 last_flag() {

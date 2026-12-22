@@ -342,6 +342,10 @@ _k5_home_guard() {
 # shares K2's update keys, so a signature can't tell them apart). The
 # shell's own feed is branded in 0.48.0 (the Steward, 12-03).
 _k2_feed_guard() { return 0; }
+# The home's own name where the shell prints it (daemon uninstall), as
+# k2_client::paths names it: ~/.k2 here; K5's ~/.k5, but on Windows ~/.k2.
+_K2_HOME_NAME=.k2
+# k5-bridge stand-in: _K2_HOME_NAME=.k2; [ -n "$_K2_WINDOWS" ] || _K2_HOME_NAME=.k5
 # k5-bridge stand-in: _k5_home_guard() { return 0; }; _k2_feed_guard() { echo "Use the k5 command to install or update K5: this shell CLI doesn't download K5 or its daemon." >&2; exit 1; }
 # k5-bridge stand-in: # The home (K2_HOME) is the k5 command's answer: K5_SHELL_HOME, set on every hand-off (fallthrough.rs, shell_home_here), taken only inside the user's home with links resolved. With no k5 command in the call (the owner's switch back to this script) it is the same rule as k2_client::k5_bridge::home_choice over $HOME (a server's kept K2 home, _k5_kept, is ~/.k2 in place), and a home on hold (a switch pending, or K2's home here with nothing chosen) writes nothing: the k5 command's line (command_line_hold_in), exit 77.
 # k5-bridge stand-in: _k5_dir() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
@@ -9557,7 +9561,7 @@ cmd_daemon_uninstall() {
         else
             echo "This will remove the K2 daemon launch agent and stop the daemon."
         fi
-        echo "Your workspace data (~/.k2 database + agent files) is preserved."
+        echo "Your workspace data (~/$_K2_HOME_NAME database + agent files) is preserved."
         printf "Proceed? [y/N] "
         read -r answer
         case "$answer" in

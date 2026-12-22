@@ -51,6 +51,7 @@ use crate::prompt::{self, Echo};
 use crate::transport::{remote, Call, Channel, Client, Error, OwnCurl};
 use k2_client::brand::{CLI_NAME as CLI, PRODUCT_NAME as PRODUCT};
 use k2_client::hosts::ZONE_SUFFIX;
+use k2_client::paths::{HOME_DIR_NAME, K5_HOME_DIR_NAME};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -1306,7 +1307,10 @@ fn uninstall(s: &Settings, yes: bool) -> Exit {
             ),
             None => say!("This will remove the {PRODUCT} daemon launch agent and stop the daemon."),
         }
-        say!("Your workspace data (~/.k2 database + agent files) is preserved.");
+        // The home's own name, as the shell prints it (k2_client::paths):
+        // K5's is `~/.k5`, but on Windows `~/.k2`; every other brand's `~/.k2`.
+        let home = if cfg!(all(unix, k2_bridge_receive)) { K5_HOME_DIR_NAME } else { HOME_DIR_NAME };
+        say!("Your workspace data (~/{home} database + agent files) is preserved.");
         if let Err(e) = out::stdout("Proceed? [y/N] ") {
             return out::after_stdout_error(&e);
         }
