@@ -70,15 +70,22 @@ unpin)
   exit $bad;;
 net-on)
   up=$2 home=$3; shift 3
-  ! grep -q '^\[microvm.net\]' "$CFG" || { echo "already on"; exit 1; }
-  mkdir -p "$N"; nft -s list ruleset > "$N/nft"; ip -4 route > "$N/route"; fwd > "$N/fwd"; cp "$CFG" "$N/jobs.toml"
+  ! grep -q '^\[microvm.net\]' "$CFG" || { echo "FAIL net-on: [microvm.net] is on already"; exit 1; }
+  [ ! -e "$N" ] || { echo "FAIL net-on: $N is there already"; exit 1; }
+  # Notes made whole, or none: net-off puts back what they hold.
+  trap 'rm -rf "$N.new"' EXIT; rm -rf "$N.new"; mkdir -m 0700 "$N.new"
+  nft -s list ruleset > "$N.new/nft"; ip -4 route > "$N.new/route"; fwd > "$N.new/fwd"
+  cp "$CFG" "$N.new/jobs.toml"; cmp -s "$CFG" "$N.new/jobs.toml"; mv "$N.new" "$N"; trap - EXIT
   # [microvm] max_vms (default 32) sizes the network, not the id range.
   { printf '[microvm.net]\nuplink = "%s"\nvm_range = "10.213.0.0/16"\npool_home = ["%s"]\ninfra = ["%s/32"' "$up" "$home" "$home"; printf ', "%s"' "$@"; echo ']'; } >> "$CFG"
   restart; ready; nft list tables;;
 net-off)
-  # Every check runs, and the notes go, whatever one of them says.
+  # Once jobs.toml is back, every check runs and the notes go, whatever one of them says.
   bad=0; trap '' HUP INT TERM
-  cat "$N/jobs.toml" > "$CFG"
+  [ -f "$N/jobs.toml" ] || { echo "FAIL net-off: nothing to put back ($N/jobs.toml isn't there); $CFG is left as it is"; exit 1; }
+  # Read whole before $CFG is opened: a failed read changes nothing.
+  pins put "$N/jobs.toml" && cmp -s "$N/jobs.toml" "$CFG" || { echo "FAIL net-off: $CFG isn't the one noted at net-on; the notes stay in $N"; exit 1; }
+  echo "ok   $CFG is the one noted at net-on"
   restart || { echo "FAIL k2-node-admin didn't come back"; bad=1; }
   ready || { echo "FAIL root's Ready"; bad=1; }
   # Root takes its host table away itself once [microvm.net] is gone and no

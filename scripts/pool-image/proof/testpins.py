@@ -11,6 +11,7 @@ writable by a group, so the save isn't kept there.)
   check HOST       may the proof run here at all? Says why not, exits 1
   config HOST      save the box's jobs.toml, make the keys, pin `grant` and `image`
   restore          the box's own jobs.toml back
+  put FILE         FILE's text as jobs.toml (read whole first)
   release          stop and release VMs a cut-off run left (the proof's own account only)
   forget           delete the keys, and every manifest.json they signed
   left             one line a check: nothing of the proof's keys is left
@@ -156,6 +157,9 @@ def check(host):
         why.append(f'{CFG} has test pins but the box\'s own file isn\'t saved in {SAVE}')
     if not pins(own) and os.path.exists(SAVE) and read(SAVE) != own:
         why.append(f'{SAVE} is left from another run and differs from {CFG}: look at both, then remove it')
+    for n in (STATE + '/net', STATE + '/net.new'):
+        if os.path.lexists(n):
+            why.append(f'{n} is left from another run with the network on: setup.sh unpin HOST VER puts it back')
     if os.path.exists(SAVE) and pins(read(SAVE)):
         why.append(f'{SAVE} itself has pinned keys')
     if vm_of(own).get('host') not in (None, '', host):
@@ -277,7 +281,7 @@ def left():
 
 if __name__ == '__main__':
     try:
-        f = {'check': check, 'config': config, 'restore': restore, 'release': release, 'forget': forget, 'left': left}[sys.argv[1]]
+        f = {'check': check, 'config': config, 'restore': restore, 'put': lambda p: put(read(p)), 'release': release, 'forget': forget, 'left': left}[sys.argv[1]]
         sys.exit(1 if f(*sys.argv[2:]) else 0)
     except No as e:
         print(f'FAIL refused: {e}')

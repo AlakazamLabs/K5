@@ -12,12 +12,12 @@
 set -uo pipefail -m
 only=(); [ "${1:-}" != --only ] || { only=(--only "$2"); shift 2; }
 [ $# = 3 ] || [ $# -ge 6 ] || { sed -n '2,11p' "$0"; exit 2; }
-here=$(cd "$(dirname "$0")" && pwd); host=$1 img=$2 ver=$3; shift 3; net=("$@")
+here=$(cd "$(dirname "$0")" && pwd); host=$1 img=$2 ver=$3; shift 3; net=("$@"); export STATE=${STATE:-/root/k5-proof}
 LOG=${LOG:-$here/run-all-$(date -u +%Y%m%dT%H%M%SZ).log}
 : > "$LOG" || exit 2
 # Into the file, with a follower for whoever watches: losing them loses nothing.
 echo "log: $LOG"; tail -f -n +1 --pid=$$ "$LOG" & exec > "$LOG" 2>&1
-begun= neton= child= bad=0
+begun= child= bad=0
 step() { echo "#### $1"; shift; "$@" & child=$!; wait "$child"; local rc=$?; child=; [ $rc = 0 ] || { echo "FAIL this step exited $rc"; return 1; }; }
 finish() {
   trap '' HUP INT TERM; trap - EXIT
@@ -27,7 +27,8 @@ finish() {
   # VMs first, then the network, then the keys: net-off compares with no
   # VM tap left.
   if [ -n "$begun" ]; then echo "#### clear"; "$here/setup.sh" clear || echo "FAIL clear"; fi
-  if [ -n "$neton" ]; then echo "#### net-off"; "$here/setup.sh" net-off || echo "FAIL net-off"; fi
+  # Its notes are there only once net-on has made them whole.
+  if [ -d "$STATE/net" ]; then echo "#### net-off"; "$here/setup.sh" net-off || echo "FAIL net-off"; fi
   if [ -n "$begun" ]; then echo "#### unpin"; "$here/setup.sh" unpin "$host" "$ver" || echo "FAIL unpin"; fi
   n=$(grep -c '^FAIL' "$LOG"); echo "#### run-all: $(grep -c '^ok' "$LOG") ok, $n FAIL"
   [ "$n" = 0 ] && [ -n "$begun" ]; exit
@@ -39,5 +40,5 @@ step "may it run here" python3 -B "$here/testpins.py" check "$host" || exit 1
 begun=1
 step "config" "$here/setup.sh" config "$host" || exit 1
 step "image" "$here/setup.sh" image "$img" "$ver" || exit 1
-if [ ${#net[@]} -gt 0 ]; then neton=1; step "network public on" "$here/setup.sh" net-on "${net[@]}" || exit 1; fi
+if [ ${#net[@]} -gt 0 ]; then step "network public on" "$here/setup.sh" net-on "${net[@]}" || exit 1; fi
 step "matrix" python3 -B "$here/matrix.py" --host "$host" --image "$ver" "${only[@]}" || exit 1
