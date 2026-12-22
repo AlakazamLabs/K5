@@ -1,0 +1,151 @@
+//! The engine switch: off by default and unwritten, read once at each
+//! spawn door, off = the doors' call as it always was, and its routes.
+
+use super::*;
+use crate::settings_routes::{handle_settings_reset, handle_settings_update, SettingsActor};
+
+fn body(r: &CliResponse) -> Value {
+    serde_json::from_str(&r.body).unwrap_or_else(|e| panic!("not JSON ({e}): {}", r.body))
+}
+
+/// The Access Audit's lines for the switch.
+fn flips() -> Vec<Value> {
+    k2_core::auth_audit::tail(1000).expect("audit tail").into_iter().filter(|v| v["event"] == AUDIT_EVENT).collect()
+}
+
+fn settings_file() -> Option<Value> {
+    let raw = std::fs::read_to_string(k2_core::paths::k2_home().join("settings.json")).ok()?;
+    Some(serde_json::from_str(&raw).expect("settings JSON"))
+}
+
+/// Off by default, and a settings file never holds the key while it is
+/// off: a server that never turns it on keeps its file as it was.
+#[test]
+fn off_by_default_and_never_written_while_off() {
+    crate::test_support::with_temp_home(|| {
+        assert!(!k2_core::app_settings::AppSettings::default().kessel_term);
+        assert_eq!(Engine::at_start(), Engine::Classic, "no settings file");
+        let stored = serde_json::to_value(k2_core::app_settings::AppSettings::default()).expect("json");
+        assert!(stored.get(SETTING_KEY).is_none(), "the default isn't written: {stored}");
+        k2_core::app_settings::update(json!({ "linkPreviews": false })).expect("another setting");
+        assert!(settings_file().expect("a file").get(SETTING_KEY).is_none(), "a save while off doesn't add it");
+        assert_eq!(Engine::at_start(), Engine::Classic, "a settings file without the key");
+    });
+}
+
+/// On, the next start reads kessel-term; off again, the next reads the
+/// old path. Only what the next start reads changes.
+#[test]
+fn each_start_reads_the_setting_as_it_is_then() {
+    crate::test_support::with_temp_home(|| {
+        assert_eq!(Engine::from_setting(false), Engine::Classic);
+        assert_eq!(Engine::from_setting(true), Engine::KesselTerm);
+        let r = handle_set(Some("owner-token"), Some("true"));
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert_eq!(settings_file().expect("a file")[SETTING_KEY], json!(true));
+        assert_eq!(Engine::at_start(), Engine::KesselTerm);
+        let r = handle_set(Some("owner-token"), Some("false"));
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert_eq!(Engine::at_start(), Engine::Classic);
+        assert!(settings_file().expect("a file").get(SETTING_KEY).is_none(), "off is unwritten again");
+    });
+}
+
+/// The block each spawn door has where it starts the session: the engine
+/// read once, and with it off the call the door always made.
+const DOOR_BRANCH: &str = "match crate::terminal_engine::Engine::at_start() {
+        crate::terminal_engine::Engine::Classic => DaemonPtySession::spawn(cfg),
+        crate::terminal_engine::Engine::KesselTerm => crate::terminal_engine::spawn_on_kessel_term(cfg),
+    }";
+
+/// Both doors branch exactly once, right at the call: nothing between
+/// the engine's read and `DaemonPtySession::spawn(cfg)` touches `cfg`, and
+/// the off arm is the old call itself. So with the switch off the doors
+/// start every session with the argv, env and actions they had before.
+#[test]
+fn both_doors_branch_once_at_the_call_and_off_is_the_old_call() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (f, before) in [("spawn.rs", "    let session = "), ("v2_spawn.rs", "    let spawned = ")] {
+        let s = std::fs::read_to_string(src.join(f)).expect("the door's source");
+        assert_eq!(s.matches(DOOR_BRANCH).count(), 1, "{f}: the branch, once");
+        assert!(s.contains(&format!("{before}{DOOR_BRANCH}")), "{f}: the branch is the session's start");
+        assert_eq!(s.matches("Engine::at_start()").count(), 1, "{f}: the engine is read once");
+        assert_eq!(s.matches("DaemonPtySession::spawn(").count(), 1, "{f}: one call");
+        let give = s.find("crate::agent_isolation::give(").expect("the isolation step");
+        assert!(give < s.find(DOOR_BRANCH).expect("the branch"), "{f}: every step that builds cfg is before the branch");
+    }
+    let me = std::fs::read_to_string(src.join("terminal_engine.rs")).expect("this module");
+    let stand_in = me.split_once("pub fn spawn_on_kessel_term(").expect("the stand-in").1;
+    let stand_in = &stand_in[..stand_in.find("\n}\n").expect("its end")];
+    assert!(stand_in.ends_with("k2_core::terminal::DaemonPtySession::spawn(cfg)"), "the stand-in hands cfg on unchanged: {stand_in}");
+}
+
+/// The read: any caller the dispatcher let through; `canChange` says
+/// whether they may change it.
+#[test]
+fn the_read_says_the_switch_and_who_may_change_it() {
+    crate::test_support::with_temp_home(|| {
+        let r = handle_get(false);
+        assert_eq!(r.status, "200 OK");
+        assert_eq!(body(&r), json!({ "on": false, "canChange": false, "note": NOTE }));
+        assert_eq!(body(&handle_get(true))["canChange"], json!(true));
+        assert_eq!(NOTE, "New terminals use the new engine; running ones keep theirs.");
+    });
+}
+
+/// The owner or an Admin changes it: saved, audited once per change, and a
+/// change to what it is already writes nothing.
+#[test]
+fn the_owner_or_an_admin_changes_it_and_each_change_is_audited() {
+    crate::test_support::with_temp_home(|| {
+        let r = handle_set(Some("user:bea"), Some("true"));
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert_eq!(body(&r), json!({ "on": true, "canChange": true, "note": NOTE, "changed": true }));
+        assert_eq!(flips().len(), 1);
+        assert_eq!(flips()[0]["outcome"], "on");
+        let r = handle_set(Some("owner-token"), Some("true"));
+        assert_eq!(body(&r)["changed"], json!(false));
+        assert_eq!(flips().len(), 1, "no change, no audit line");
+        let r = handle_set(Some("owner-token"), Some("false"));
+        assert_eq!(body(&r), json!({ "on": false, "canChange": true, "note": NOTE, "changed": true }));
+        assert_eq!(flips().len(), 2);
+        assert_eq!(flips()[1]["outcome"], "off");
+    });
+}
+
+/// Anyone else is refused, a word other than true or false is a bad
+/// request, and neither saves anything.
+#[test]
+fn a_refusal_or_a_bad_word_changes_nothing() {
+    crate::test_support::with_temp_home(|| {
+        let r = handle_set(None, Some("true"));
+        assert_eq!(r.status, "403 Forbidden", "{}", r.body);
+        assert_eq!(body(&r), json!({ "error": MANAGERS_ONLY, "code": "owner_or_admin_only" }));
+        for bad in [None, Some(""), Some("on"), Some("1"), Some("TRUE")] {
+            let r = handle_set(Some("owner-token"), bad);
+            assert_eq!(r.status, "400 Bad Request", "{bad:?}: {}", r.body);
+        }
+        assert!(!k2_core::app_settings::load().kessel_term);
+        assert!(flips().is_empty(), "nothing audited");
+    });
+}
+
+/// A settings write never changes it, from the Owner either: this route
+/// is the one way. A settings reset puts it back off.
+#[test]
+fn only_this_route_changes_it_and_a_reset_turns_it_off() {
+    crate::test_support::with_temp_home(|| {
+        for actor in [SettingsActor::Owner, SettingsActor::Admin, SettingsActor::Member] {
+            let r = handle_settings_update(json!({ SETTING_KEY: true }).to_string().as_bytes(), actor);
+            assert_eq!(r.status, "403 Forbidden", "{actor:?}: {}", r.body);
+            assert!(r.body.contains(SET_PATH), "{}", r.body);
+        }
+        assert!(!k2_core::app_settings::load().kessel_term);
+        handle_set(Some("owner-token"), Some("true"));
+        assert!(k2_core::app_settings::load().kessel_term);
+        let r = handle_settings_reset(SettingsActor::Owner);
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert!(!k2_core::app_settings::load().kessel_term, "a reset turns it off");
+        assert_eq!(Engine::at_start(), Engine::Classic);
+    });
+}

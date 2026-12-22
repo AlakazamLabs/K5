@@ -18,6 +18,7 @@ import TopBarUtilities from '@/components/TopBar/TopBarUtilities'
 import { BetaTag, Surface, Tag } from '@/components/ui'
 import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'
 import { TerminalSection, TERMINAL_MANIFEST } from './sections/TerminalSection'
+import { TERMINAL_ENGINE_MANIFEST } from './sections/TerminalEngineRow'
 import { CodeEditorSettingsSection, CODE_EDITOR_MANIFEST } from './sections/CodeEditorSettingsSection'
 import { EditorsSection, EDITORS_MANIFEST } from './sections/EditorsSection'
 import { AgentsSection, AGENTS_MANIFEST } from './sections/AgentsSection'
@@ -386,6 +387,7 @@ export function allSettingEntries({ agentPaneShown = false }: { agentPaneShown?:
     ...AGENT_SKILLS_MANIFEST,
     ...HEARTBEATS_MANIFEST,
     ...TERMINAL_MANIFEST,
+    ...TERMINAL_ENGINE_MANIFEST,
     ...CODE_EDITOR_MANIFEST,
     ...EDITORS_MANIFEST,
     ...AGENTS_MANIFEST,

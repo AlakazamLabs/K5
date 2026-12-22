@@ -2315,7 +2315,13 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // C-3.4: whether this session itself starts fenced (the spawn refuses
     // rather than start one without the fence it was promised).
     let started_fenced = cfg.isolation.as_ref().is_some_and(|i| i.fence);
-    let session = match DaemonPtySession::spawn(cfg) {
+    // kessel-term: the engine is read once, here. Off (the default), the
+    // call is the one it always was, with the same `cfg`.
+    let spawned = match crate::terminal_engine::Engine::at_start() {
+        crate::terminal_engine::Engine::Classic => DaemonPtySession::spawn(cfg),
+        crate::terminal_engine::Engine::KesselTerm => crate::terminal_engine::spawn_on_kessel_term(cfg),
+    };
+    let session = match spawned {
         Ok(s) => s,
         Err(e) => {
             // P4-H6: the cell never booted → free the per-session uid + tear down

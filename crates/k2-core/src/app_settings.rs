@@ -623,6 +623,9 @@ pub struct AppSettings {
     /// settings write nor a reset sets it.
     #[serde(default, skip_serializing_if = "k5_cli_mark_unwritten")]
     pub k5_cli_default_applied: bool,
+    /// The new terminal engine (wire `kesselTerm`): new terminals start on kessel-term, running ones keep theirs. Off by default and unwritten while off; Owner or Admin, only through `POST /cli/terminal/engine/set` (k2-daemon `terminal_engine`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kessel_term: bool,
     /// "Get beta updates" (wire `betaUpdates`; `app_settings/beta_updates.rs`). None: unset, the build's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beta_updates: Option<bool>,
@@ -1570,6 +1573,7 @@ impl Default for AppSettings {
             board_file_preview: false,
             k5_cli_beta: default_k5_cli_beta(),
             k5_cli_default_applied: false,
+            kessel_term: false,
             beta_updates: None,
             setup_checklist: false,
             kessel_first_run: false,

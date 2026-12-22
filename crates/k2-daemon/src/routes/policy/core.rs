@@ -1460,6 +1460,10 @@ pub(super) const ROWS: &[Route] = &[
     get("/cli/terminal/classify", Member),
     get("/cli/terminal/compose-history", Member),
     post("/cli/terminal/create", Member),
+    // kessel-term: which engine new terminals start on. Any login reads
+    // it; the change is the owner's or an Admin's (`terminal_engine`).
+    get("/cli/terminal/engine", Member),
+    post("/cli/terminal/engine/set", Admin),
     get("/cli/terminal/exists", Member),
     get("/cli/terminal/foreground-cmd", Member),
     get("/cli/terminal/get-grid", Member),

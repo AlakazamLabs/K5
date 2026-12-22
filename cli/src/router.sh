@@ -299,6 +299,7 @@ case "${1:-help}" in
             spawn) shift 2; cmd_terminal_spawn "$@" ;;
             write) shift 2; cmd_terminal_write "$@" ;;
             read)  shift 2; cmd_terminal_read "$@" ;;
+            engine) shift 2; cmd_terminal_engine "$@" ;;
             *)     echo "Usage: k2 terminal <spawn|write|read> ..." >&2
                    echo "  write <id|workspace> [--agent <name>] \"message\"" >&2
                    exit 1 ;;

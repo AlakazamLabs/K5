@@ -180,6 +180,13 @@
       ]
     },
     {
+      "name": "terminal engine",
+      "usage": "k2 terminal engine [on|off]",
+      "description": "Which engine new terminals on this server start on: the new one (kessel-term) or the one it always had. New terminals use the new engine; running ones keep theirs. Off by default. No word shows the switch; on|off is the owner's or an Admin's (anyone else, an agent included, is refused, exit 1). GET /cli/terminal/engine, POST /cli/terminal/engine/set?on=true|false. Exit 0 ok, 1 error or refused, 2 bad usage.",
+      "args": [],
+      "flags": []
+    },
+    {
       "name": "inbox",
       "usage": "k2 inbox [list|read|compose|move|archive] ...",
       "description": "YOUR tray (receive/triage). Others send files with k2 msg --inbox-wake. Cannot send a file. Default shows new arrivals; compose/move/archive manage items. Not email, not live chat.",

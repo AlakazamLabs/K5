@@ -68,6 +68,7 @@ mod projects_list_wire_integration;
 mod provision_users_integration;
 mod push_log_cli_integration;
 mod stash_sync_integration;
+mod terminal_engine_routes_integration;
 mod tunnel_disable_unpair_integration;
 mod tunnel_subdomain_switch_integration;
 mod v1_agent_hire_integration;

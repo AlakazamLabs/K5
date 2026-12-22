@@ -1009,7 +1009,13 @@ fn spawn_agent_session_v2_with_inner(
     }
     let (home_program, home_env) = (cfg.program.clone(), cfg.env.clone());
     let started_fenced = cfg.isolation.as_ref().is_some_and(|i| i.fence);
-    let session = DaemonPtySession::spawn(cfg).map_err(|e| format!("v2 spawn failed: {e}"))?;
+    // kessel-term: the engine is read once, here. Off (the default), the
+    // call is the one it always was, with the same `cfg`.
+    let session = match crate::terminal_engine::Engine::at_start() {
+        crate::terminal_engine::Engine::Classic => DaemonPtySession::spawn(cfg),
+        crate::terminal_engine::Engine::KesselTerm => crate::terminal_engine::spawn_on_kessel_term(cfg),
+    }
+    .map_err(|e| format!("v2 spawn failed: {e}"))?;
     // 0.46.18: every session this helper starts is K2's, for an agent
     // (pinned chat, heartbeat, wake, sidecar, hire, `k2 terminal spawn`,
     // remote-session shell), whatever its command (`bash`, `npx`, a

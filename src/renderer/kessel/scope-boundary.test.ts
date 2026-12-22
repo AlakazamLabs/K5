@@ -198,6 +198,10 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   'components/Settings/sections/GeneralSection.tsx',
   'components/Settings/sections/mail-watch-api.ts',
   'components/Settings/sections/OwnerTimezoneRow.tsx',
+  // 0.47.7 terminal engine: the switch is a setting of the window's own
+  // server (Settings → Terminal), read and changed there like the rows
+  // beside it.
+  'components/Settings/sections/TerminalSection.tsx',
   // Send feedback to K2 (PF6): the dialog and its settings rows talk to the
   // window's own server, like every other window-level route.
   'components/SendFeedback/SendFeedbackDialog.tsx',

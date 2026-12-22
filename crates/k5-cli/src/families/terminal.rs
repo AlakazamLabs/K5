@@ -1,6 +1,7 @@
-//! `k5 terminal spawn|write|read`, as the shell CLI's `terminal)` arm and
-//! `cmd_terminal_spawn` (`cli/src/commands-core.sh`), `cmd_terminal_write`
-//! and `cmd_terminal_read` (`cli/src/daemon-install.sh`) answer them.
+//! `k5 terminal spawn|write|read|engine`, as the shell CLI's `terminal)`
+//! arm and `cmd_terminal_spawn` and `cmd_terminal_engine`
+//! (`cli/src/commands-core.sh`), `cmd_terminal_write` and
+//! `cmd_terminal_read` (`cli/src/daemon-install.sh`) answer them.
 //!
 //! What runs, in the shell's order:
 //!
@@ -28,7 +29,14 @@
 //! 5. `read <id> [--lines N]`: `cli_request /cli/terminal/read` on the left
 //!    of a pipe into the shell's Python, which prints `lines`; when that
 //!    Python fails, the same request again, printed as it came.
-//! 6. The EXIT trap's lines ([`crate::prelude::Closing`]).
+//! 6. `engine [on|off]`: no word is `resp="$(cli_request
+//!    /cli/terminal/engine)" || exit 1`, `on`/`off` the same with
+//!    `cli_request_post /cli/terminal/engine/set on=true|false`; another
+//!    word is its usage line, exit 2, nothing sent. Then `cli_print_or_fail
+//!    "$resp" /cli/terminal/engine >/dev/null` (its error line and exit, the
+//!    body itself never shown) and the Python's two lines: `New terminal
+//!    engine: on|off` (on only for `"on": true`) and [`ENGINE_NOTE`].
+//! 7. The EXIT trap's lines ([`crate::prelude::Closing`]).
 //!
 //! A request with no answer: the transport's line and exit 1 where the
 //! shell's main process made it (`spawn`, `write`'s last call, `read`'s
@@ -81,6 +89,11 @@ pub const WRITE: &str = "/cli/terminal/write";
 pub const READ: &str = "/cli/terminal/read";
 pub const RESOLVE: &str = "/cli/workspace/resolve";
 pub const SESSIONS: &str = "/cli/sessions/list-for-workspace";
+/// The engine switch's read, and its change (POST only).
+pub const ENGINE: &str = "/cli/terminal/engine";
+pub const ENGINE_SET: &str = "/cli/terminal/engine/set";
+/// The second line `engine` prints: the daemon's and the app's words.
+pub const ENGINE_NOTE: &str = "New terminals use the new engine; running ones keep theirs.";
 
 /// The arm's lines for no verb or an unknown one.
 pub const USAGE: [&str; 2] = [
@@ -102,6 +115,7 @@ pub const READ_USAGE: &str = concat!(
     cli_name!(),
     " terminal read <terminal-id> [--lines N]"
 );
+pub const ENGINE_USAGE: &str = concat!("Usage: ", cli_name!(), " terminal engine [on|off]");
 
 /// What the words ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +139,10 @@ pub enum Ask {
         id: String,
         lines: String,
     },
+    /// `engine`: `None` reads the switch, `Some(on)` sets it.
+    Engine(Option<bool>),
+    /// `engine` with a word that is neither `on` nor `off`.
+    EngineUsage,
     /// A value-taking word with nothing after it (the word as typed).
     NeedsValue(String),
     /// `write <target> --agent` with no word after it.
@@ -215,6 +233,13 @@ pub fn parse(words: &[&str]) -> Option<Ask> {
             }
             Some(Ask::Read { id, lines })
         }
+        // `case "${1:-}"`: an empty word is no word.
+        "engine" => Some(match rest.first().copied() {
+            None | Some("") => Ask::Engine(None),
+            Some("on") => Ask::Engine(Some(true)),
+            Some("off") => Ask::Engine(Some(false)),
+            Some(_) => Ask::EngineUsage,
+        }),
         _ => Some(Ask::Usage),
     }
 }
@@ -272,6 +297,10 @@ fn run_ask(ask: Ask, mut settings: Settings, would_refuse: bool) -> Exit {
         out::stderr_line(AGENT_NO_VALUE);
         return Exit::Usage;
     }
+    if ask == Ask::EngineUsage {
+        out::stderr_line(ENGINE_USAGE);
+        return Exit::Usage;
+    }
     settings.port = settings.port_text.as_deref().and_then(curl_port);
     let mut client = match settings.client(would_refuse) {
         Ok(c) => c,
@@ -282,7 +311,7 @@ fn run_ask(ask: Ask, mut settings: Settings, would_refuse: bool) -> Exit {
     };
     let mut closing = Closing::default();
     let exit = match ask {
-        Ask::Usage | Ask::NeedsValue(_) | Ask::AgentNoValue => Exit::Error,
+        Ask::Usage | Ask::NeedsValue(_) | Ask::AgentNoValue | Ask::EngineUsage => Exit::Error,
         Ask::Spawn {
             command,
             title,
@@ -332,6 +361,7 @@ fn run_ask(ask: Ask, mut settings: Settings, would_refuse: bool) -> Exit {
             }
             read(&mut client, &mut closing, &id, &lines)
         }
+        Ask::Engine(on) => engine(&mut client, &mut closing, on),
     };
     closing.flush(&mut client, exit);
     exit
@@ -371,6 +401,48 @@ fn spawn(client: &mut Client, closing: &mut Closing, params: &str, shown: &str) 
         return exit;
     }
     Shown::out(format!("Terminal spawned: {shown}\n")).print()
+}
+
+/// `engine`'s two lines for the answer: on only for `d.get("on") is True`.
+pub fn engine_lines(resp: &[u8]) -> String {
+    let on = match json::parse(&String::from_utf8_lossy(resp)) {
+        Ok(Value::Object(pairs)) => super::get(&pairs, "on") == Some(&Value::Bool(true)),
+        _ => false,
+    };
+    format!("New terminal engine: {}\n{ENGINE_NOTE}\n", if on { "on" } else { "off" })
+}
+
+/// `cmd_terminal_engine`: the read or the change (`|| exit 1` when the
+/// request fails), then `cli_print_or_fail` with its output thrown away,
+/// then the two lines.
+fn engine(client: &mut Client, closing: &mut Closing, on: Option<bool>) -> Exit {
+    let passport = client.passport().is_some();
+    let (endpoint, call) = match on {
+        None => (ENGINE, Call::Request(&[])),
+        Some(true) => (ENGINE_SET, Call::RequestPost(&["on=true"])),
+        Some(false) => (ENGINE_SET, Call::RequestPost(&["on=false"])),
+    };
+    let resp = match client.call(Channel::Tcp, endpoint, call) {
+        Ok(r) => {
+            closing.answer(&r, passport);
+            // `resp="$(…)"`: NULs and trailing newlines go.
+            let mut body = without_nuls(&r.body);
+            while body.last() == Some(&b'\n') {
+                body.pop();
+            }
+            body
+        }
+        Err(Error::NoAnswer(n)) => {
+            out::stderr_line(&n.to_string());
+            return Exit::Error;
+        }
+        Err(_) => return Exit::Error,
+    };
+    if let super::workspace::Verdict::Error(err) = super::workspace::verdict(&resp, ENGINE) {
+        out::stderr_line(&format!("Error: {err}"));
+        return super::workspace::refused_or(&resp, Exit::Error);
+    }
+    Shown::out(engine_lines(&resp)).print()
 }
 
 /// `printf '%s' "$target" | grep -qiE '^<uuid>$'`: a line of it is a UUID.
@@ -670,6 +742,46 @@ mod tests {
             );
         }
         assert!(body.contains(&format!("echo \"{AGENT_NO_VALUE}\" >&2; exit 2;")));
+    }
+
+    #[test]
+    fn the_engine_words_and_lines() {
+        assert_eq!(parse(&["engine"]), Some(Ask::Engine(None)));
+        assert_eq!(parse(&["engine", ""]), Some(Ask::Engine(None)));
+        assert_eq!(parse(&["engine", "on"]), Some(Ask::Engine(Some(true))));
+        assert_eq!(parse(&["engine", "off", "more"]), Some(Ask::Engine(Some(false))));
+        assert_eq!(parse(&["engine", "yes"]), Some(Ask::EngineUsage));
+        assert_eq!(parse(&["engine", "ON"]), Some(Ask::EngineUsage));
+        assert_eq!(
+            engine_lines(br#"{"on":true,"canChange":true}"#),
+            format!("New terminal engine: on\n{ENGINE_NOTE}\n")
+        );
+        for off in [&br#"{"on":false}"#[..], br#"{"on":"true"}"#, br#"{"on":1}"#, b"{}"] {
+            assert_eq!(engine_lines(off), format!("New terminal engine: off\n{ENGINE_NOTE}\n"));
+        }
+    }
+
+    /// `cmd_terminal_engine`'s lines, as this module says them.
+    #[test]
+    fn the_shell_s_engine_lines() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/src/commands-core.sh");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let body = text.split_once("cmd_terminal_engine() {\n").expect("cmd_terminal_engine").1;
+        let body = &body[..body.find("\n}\n").expect("its end")];
+        for shell in [
+            r#"local usage="Usage: k2 terminal engine [on|off]""#,
+            r#"case "${1:-}" in"#,
+            r#""") resp="$(cli_request /cli/terminal/engine)" || exit 1 ;;"#,
+            r#"on) resp="$(cli_request_post /cli/terminal/engine/set "on=true")" || exit 1 ;;"#,
+            r#"off) resp="$(cli_request_post /cli/terminal/engine/set "on=false")" || exit 1 ;;"#,
+            r#"*) echo "$usage" >&2; exit 2 ;;"#,
+            r#"cli_print_or_fail "$resp" /cli/terminal/engine >/dev/null"#,
+            r#"print("New terminal engine: %s" % ("on" if d.get("on") is True else "off"))"#,
+        ] {
+            assert!(body.contains(shell), "cmd_terminal_engine no longer has {shell:?}");
+        }
+        assert!(body.contains(&format!("print(\"{ENGINE_NOTE}\")")), "the note");
+        assert!(ENGINE_USAGE.ends_with(" terminal engine [on|off]"));
     }
 
     #[test]

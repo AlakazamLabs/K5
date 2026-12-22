@@ -741,6 +741,15 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
             crate::pane_toggle_routes::PROVIDER
         ));
     }
+    // The new terminal engine: its own route (Owner or
+    // Admin, audited), never a plain write.
+    if partial.get(crate::terminal_engine::SETTING_KEY).is_some() {
+        return forbidden(format!(
+            "\"{}\" changes only through POST {} (Owner or Admin)",
+            crate::terminal_engine::SETTING_KEY,
+            crate::terminal_engine::SET_PATH
+        ));
+    }
     if actor != SettingsActor::Owner {
         if let Some(gated) = OWNER_ONLY_KEYS.iter().find(|k| partial.get(**k).is_some() && !admin_turns_on(actor, **k, &partial)) {
             if actor == SettingsActor::Admin && ADMIN_MAY_TURN_ON.contains(gated) {

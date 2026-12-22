@@ -79,6 +79,7 @@ const OTHER_ROUTES: &[(&str, &str)] = &[
     ("/cli/sessions/main/set", "which conversation is the main one"),
     ("/cli/sessions/model", "a session's model"),
     ("/cli/sessions/resize", "a window size"),
+    ("/cli/terminal/engine/set", "a server switch a person turns on or off"),
     ("/cli/terminal/log", "a log line"),
     ("/cli/terminal/pin-size", "a window size"),
     ("/cli/terminal/resize", "a window size"),

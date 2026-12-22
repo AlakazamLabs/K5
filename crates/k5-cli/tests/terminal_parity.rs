@@ -1,4 +1,4 @@
-//! `k5-cli terminal spawn|write|read` against the shell CLI's
+//! `k5-cli terminal spawn|write|read|engine` against the shell CLI's
 //! `cli/k2 terminal ...` on the parity rig ([`common::parity`]): the same
 //! requests, stdout, stderr and exit code.
 //!
@@ -13,6 +13,8 @@
 //!   `--lines`, no answer.
 //! - `write`'s `--agent` with no value (one line, exit 2) and its bare
 //!   `--` before the message.
+//! - `engine [on|off]`: the switch read and set, every answer shape, a
+//!   refusal, a bad word, no answer.
 //! - Help on a line: the shell's (each verb's usage, nothing sent; after
 //!   `write`'s `--` it is the message).
 
@@ -581,4 +583,89 @@ fn help_on_a_line_is_the_shell_s() {
             )),
         ],
     );
+}
+
+/// `engine [on|off]`: the switch read and set, each
+/// answer shape, a refusal, a bad word, help, no answer.
+#[test]
+fn engine() {
+    let rig = Rig::new(VERB, "engine");
+    let on = r#"{"on":true,"canChange":true,"note":"New terminals use the new engine; running ones keep theirs."}"#;
+    let off = r#"{"on":false,"canChange":false,"note":"New terminals use the new engine; running ones keep theirs."}"#;
+    check(
+        &rig,
+        vec![
+            // covers: terminal engine
+            case("the switch, on", &["engine"], &[], vec![ok(on)], owner_and_port, 0, 1),
+            case("the switch, off", &["engine"], &[], vec![ok(off)], owner_and_port, 0, 1),
+            case("an empty word reads it", &["engine", ""], &[], vec![ok(off)], owner_and_port, 0, 1),
+            // native: terminal engine on
+            case(
+                "on",
+                &["engine", "on"],
+                &[],
+                vec![ok(r#"{"on":true,"canChange":true,"note":"n","changed":true}"#)],
+                owner_and_port,
+                0,
+                1,
+            ),
+            // native: terminal engine off
+            case(
+                "off, words after it ignored",
+                &["engine", "off", "now"],
+                &[],
+                vec![ok(r#"{"on":false,"canChange":true,"note":"n","changed":false}"#)],
+                owner_and_port,
+                0,
+                1,
+            ),
+            case(
+                "on as a string is off",
+                &["engine"],
+                &[],
+                vec![ok(r#"{"on":"true"}"#)],
+                owner_and_port,
+                0,
+                1,
+            ),
+            case(
+                "refused",
+                &["engine", "on"],
+                &[],
+                vec![Reply::Answer(
+                    403,
+                    r#"{"error":"Only the owner or an admin of this server can change the terminal engine.","code":"owner_or_admin_only"}"#.into(),
+                )],
+                owner_and_port,
+                1,
+                1,
+            ),
+            case(
+                "a refusal that teaches",
+                &["engine", "off"],
+                &[],
+                vec![Reply::Answer(403, PERMISSION_ASK.into())],
+                owner_and_port,
+                3,
+                1,
+            ),
+            case("not JSON", &["engine"], &[], vec![ok("nope\n\n")], owner_and_port, 1, 1),
+            case("JSON that is not an object", &["engine"], &[], vec![ok("[1]")], owner_and_port, 1, 1),
+            case("an empty answer", &["engine"], &[], vec![ok("")], owner_and_port, 1, 1),
+            case("a bad word", &["engine", "yes"], &[], vec![], owner_and_port, 2, 0),
+            shell(case("--help: the usage, nothing sent", &["engine", "--help"], &[], vec![], owner_and_port, 0, 0)),
+            case(
+                "no passport in a session",
+                &["engine"],
+                &[("K2_HOOK_SOCK", "{nosock}"), ("K2_PORT", PORT)],
+                vec![],
+                owner_and_port,
+                3,
+                0,
+            ),
+            waited(case("no answer", &["engine", "on"], &[], vec![Reply::Close], owner_and_port, 1, 1)),
+        ],
+    );
+    let port = dead_port();
+    rig.check(&case("no daemon", &["engine"], &[("K2_PORT", port.as_str())], vec![], owner_only, 1, 0));
 }

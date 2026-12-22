@@ -1,0 +1,164 @@
+//! Which terminal engine a new session starts on: the
+//! terminal path K5 has always had, or kessel-term beside it.
+//!
+//! The switch is the server's `kesselTerm` setting
+//! (`k2_core::app_settings::AppSettings::kessel_term`), off by default. The
+//! two spawn doors (`spawn.rs`, `v2_spawn.rs`) read it once, right where
+//! they start the session ([`Engine::at_start`]): off, the door's call is
+//! `DaemonPtySession::spawn(cfg)` exactly as before, with the same `cfg`;
+//! on, it is [`spawn_on_kessel_term`]. A running session keeps the engine it
+//! started on: nothing here touches one, and a flip only changes what the
+//! next start reads.
+//!
+//! ```text
+//! GET  /cli/terminal/engine                {"on", "canChange", "note"}
+//! POST /cli/terminal/engine/set?on=true|false   the same, plus "changed"
+//! ```
+//!
+//! Reading is any login's (and the owner token's); the change is the
+//! owner's or an Admin's (the owner token, an Owner or Admin login: the
+//! route table's floor is Admin, and the handler refuses whatever else
+//! reaches it, an agent's passport included). A settings write refuses the
+//! key (`settings_routes`), so this route is the one way it changes; a
+//! settings reset puts it back off. Each change is in the Access Audit
+//! ([`AUDIT_EVENT`]). `k5 terminal engine [on|off]` and Settings →
+//! Terminal say [`NOTE`].
+
+use serde_json::{json, Value};
+
+use crate::cli_response::CliResponse;
+
+/// The read.
+pub const PATH: &str = "/cli/terminal/engine";
+/// The change (POST only).
+pub const SET_PATH: &str = "/cli/terminal/engine/set";
+/// The setting's wire name.
+pub const SETTING_KEY: &str = "kesselTerm";
+/// The Access Audit event a change writes.
+pub const AUDIT_EVENT: &str = "terminal_engine.switch";
+/// What the switch does, in the CLI's and the app's words.
+pub const NOTE: &str = "New terminals use the new engine; running ones keep theirs.";
+/// A refused change.
+pub const MANAGERS_ONLY: &str = "Only the owner or an admin of this server can change the terminal engine.";
+
+/// The engine a session starts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    /// The terminal path K5 has always had (`DaemonPtySession::spawn`).
+    Classic,
+    /// kessel-term ([`spawn_on_kessel_term`]).
+    KesselTerm,
+}
+
+impl Engine {
+    /// The engine the setting names.
+    pub fn from_setting(on: bool) -> Engine {
+        if on {
+            Engine::KesselTerm
+        } else {
+            Engine::Classic
+        }
+    }
+
+    /// The engine a session starting now gets: the setting, read once.
+    pub fn at_start() -> Engine {
+        Engine::from_setting(k2_core::app_settings::load().kessel_term)
+    }
+}
+
+/// The kessel-term path: start the session `cfg` describes on kessel-term.
+///
+/// STAND-IN until the kessel-term session wiring lands (kessel-term, the
+/// `DaemonPtySession` facade over `kessel_term::Session`): it starts the
+/// session on the terminal path K5 has always had, so a server that turns
+/// the switch on early still gets working terminals. The wiring replaces
+/// this body; its callers, the two spawn doors, stay as they are.
+pub fn spawn_on_kessel_term(
+    cfg: k2_core::terminal::DaemonPtyConfig,
+) -> std::io::Result<std::sync::Arc<k2_core::terminal::DaemonPtySession>> {
+    k2_core::log_debug!("[terminal-engine] session={} starts on the stand-in (kessel-term isn't wired in yet)", cfg.session_id);
+    k2_core::terminal::DaemonPtySession::spawn(cfg)
+}
+
+/// The switch as the routes answer it.
+fn state(can_change: bool) -> Value {
+    json!({ "on": k2_core::app_settings::load().kessel_term, "canChange": can_change, "note": NOTE })
+}
+
+/// `GET /cli/terminal/engine` for a caller who passed the token check;
+/// `can_change`: the caller may change it.
+pub fn handle_get(can_change: bool) -> CliResponse {
+    CliResponse::ok_json(state(can_change).to_string())
+}
+
+/// `POST /cli/terminal/engine/set`. `by`: the owner (the owner token or
+/// an Owner login) or an Admin login, as the audit names them; `None`:
+/// anyone else. `on`: the query's `on`.
+pub fn handle_set(by: Option<&str>, on: Option<&str>) -> CliResponse {
+    let Some(by) = by else {
+        return CliResponse {
+            status: "403 Forbidden",
+            content_type: "application/json",
+            body: json!({ "error": MANAGERS_ONLY, "code": "owner_or_admin_only" }).to_string(),
+        };
+    };
+    let on = match on {
+        Some("true") => true,
+        Some("false") => false,
+        _ => return CliResponse::bad_request("on=true or on=false"),
+    };
+    let was = k2_core::app_settings::load().kessel_term;
+    if was != on {
+        if let Err(e) = k2_core::app_settings::update(json!({ SETTING_KEY: on })) {
+            return CliResponse::internal_error(format!("save the setting: {e}"));
+        }
+        k2_core::auth_audit::record(&k2_core::auth_audit::AuditEvent::new(
+            AUDIT_EVENT,
+            by,
+            if on { "on" } else { "off" },
+            "-",
+            "-",
+            "cli",
+        ));
+        k2_core::log_debug!("[terminal-engine] {by} turned the new terminal engine {}", if on { "on" } else { "off" });
+    }
+    let mut answer = state(true);
+    answer["changed"] = json!(was != on);
+    CliResponse::ok_json(answer.to_string())
+}
+
+/// The TCP door's one arm for [`PATH`] and [`SET_PATH`]
+/// (`routes/dispatcher.rs`).
+pub(crate) async fn serve_tcp(
+    path: &str,
+    stream: &mut tokio::net::TcpStream,
+    buf: &mut [u8],
+    query: &str,
+    owner_token: &str,
+    is_post: bool,
+) {
+    use crate::routes::http;
+    let setting = path == SET_PATH;
+    if setting && !http::require_post(stream, buf, is_post).await {
+        return;
+    }
+    if setting {
+        let _ = http::read_post_body(stream, buf).await;
+    } else {
+        http::drain_request(stream, buf).await;
+    }
+    if !http::token_ok(query, owner_token) {
+        http::send_response(stream, "403 Forbidden", "application/json", r#"{"error":"invalid or missing token"}"#).await;
+        return;
+    }
+    let by = http::owner_or_admin_role_identity(query, owner_token);
+    let on = http::parse_params(path, query).remove("on");
+    let r = tokio::task::spawn_blocking(move || if setting { handle_set(by.as_deref(), on.as_deref()) } else { handle_get(by.is_some()) })
+        .await
+        .unwrap_or_else(CliResponse::internal_error);
+    http::send_response(stream, r.status, r.content_type, &r.body).await;
+}
+
+#[cfg(test)]
+#[path = "terminal_engine_tests.rs"]
+mod tests;

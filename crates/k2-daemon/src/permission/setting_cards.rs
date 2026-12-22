@@ -67,7 +67,7 @@ pub(crate) const SENT_TO: &[&str] = &["connectDbUrl", "pushGatewayUrl", "pushGat
 pub(crate) const REFUSED: &[&str] = &[
     "ownerAccounts", "ownerColor", "ownerAccountPrompt", "ownerDisplayNameCarried", "llmAccountsStorage",
     "postalEnabled", "postalAdminsMayAccept", "k5CliBeta", "k5CliDefaultApplied", "compliance", "adminAgents",
-    "admin_agents", "projects", "useAgentPane",
+    "admin_agents", "projects", "useAgentPane", "kesselTerm",
 ];
 
 /// Every other setting: a card, saying what changes.

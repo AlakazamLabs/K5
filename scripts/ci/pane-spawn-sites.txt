@@ -29,6 +29,7 @@ rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_blocking spawn_agen
 rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_blocking_inner spawn_agent_session_v2_*  # door A's own wrapper
 rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_with spawn_agent_session_v2_*  # door A's own wrapper
 rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_with_inner DaemonPtySession::spawn  # door A: sets cfg.pane (for_door_a)
+rewrite crates/k2-daemon/src/terminal_engine.rs spawn_on_kessel_term DaemonPtySession::spawn  # kessel-term's stand-in: doors A and B hand it their cfg (pane field set) unchanged
 rewrite crates/k2-daemon/src/terminal_routes.rs spawn_terminal_impl handle_v2_spawn*  # door B: k2 terminal spawn, its other branch
 rewrite crates/k2-daemon/src/terminal_routes.rs spawn_terminal_impl spawn_agent_session_v2_*  # door A: k2 terminal spawn
 rewrite crates/k2-daemon/src/v2_spawn.rs handle_v2_refresh spawn_session_locked  # door B: the sidecar refresh calls the locked body directly

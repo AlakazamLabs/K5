@@ -88,6 +88,27 @@ cmd_terminal_spawn() {
     echo "Terminal spawned: ${title:-$command}"
 }
 
+# k2 terminal engine [on|off]: which engine new terminals
+# on this server start on. No word: the switch as it is. on|off: the owner's
+# or an Admin's change (anyone else, an agent included, is refused). Running
+# terminals keep the engine they started on.
+cmd_terminal_engine() {
+    local usage="Usage: k2 terminal engine [on|off]"
+    if _wants_help "$@"; then echo "$usage"; return 0; fi
+    local resp
+    case "${1:-}" in
+        "") resp="$(cli_request /cli/terminal/engine)" || exit 1 ;;
+        on) resp="$(cli_request_post /cli/terminal/engine/set "on=true")" || exit 1 ;;
+        off) resp="$(cli_request_post /cli/terminal/engine/set "on=false")" || exit 1 ;;
+        *) echo "$usage" >&2; exit 2 ;;
+    esac
+    cli_print_or_fail "$resp" /cli/terminal/engine >/dev/null
+    printf '%s' "$resp" | python3 -c 'import json,sys
+d = json.load(sys.stdin)
+print("New terminal engine: %s" % ("on" if d.get("on") is True else "off"))
+print("New terminals use the new engine; running ones keep theirs.")'
+}
+
 cmd_commit() {
     local message=""
     while [ $# -gt 0 ]; do

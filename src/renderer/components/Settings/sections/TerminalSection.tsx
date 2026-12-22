@@ -24,6 +24,9 @@ import {
 } from '../controls/SettingControls'
 import type { SettingEntry } from '../searchManifest'
 import { Button, Input, Slider, Toggle } from '@/components/ui'
+import { HideWhenEmpty } from '../controls/HideWhenEmpty'
+import { primaryScope } from '@/kessel/server-scope'
+import { TerminalEngineRow } from './TerminalEngineRow'
 
 export const TERMINAL_MANIFEST: SettingEntry[] = [
   { id: 'terminal.font-family', section: 'terminal', group: 'Text', label: 'Font', description: 'The font for terminal text', keywords: ['font', 'typeface', 'family'] },
@@ -312,6 +315,14 @@ export function TerminalSection(): React.JSX.Element {
           />
         </SettingRow>
       </SettingsGroup>
+
+      {/* kessel-term: which engine new terminals start on, this server's
+          switch (owner or admin). Hides on a server without it. */}
+      <HideWhenEmpty testId="terminal-engine">
+        <SettingsGroup card title="Engine">
+          <TerminalEngineRow scope={primaryScope()} />
+        </SettingsGroup>
+      </HideWhenEmpty>
     </div>
   )
 }

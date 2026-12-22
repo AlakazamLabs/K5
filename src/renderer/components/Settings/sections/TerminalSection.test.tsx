@@ -11,6 +11,14 @@ vi.mock('@/lib/daemon-settings', async (importOriginal) => {
   return { ...actual, settingsGet: vi.fn(async () => ({})), settingsUpdate: vi.fn(async () => ({})) }
 })
 
+// The Engine row reads its server; none here (it hides). Its own test is
+// TerminalEngineRow.test.tsx.
+vi.mock('@/lib/daemon-cli', () => ({
+  daemonCliGet: vi.fn(async () => null),
+  daemonCliPostQuery: vi.fn(async () => null),
+  isHostSwitchedError: () => false,
+}))
+
 import { settingsUpdate } from '@/lib/daemon-settings'
 import { TerminalSection, TERMINAL_MANIFEST } from './TerminalSection'
 import { useSettingsStore } from '@/stores/settings'

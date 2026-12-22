@@ -6297,6 +6297,8 @@ async fn handle_one_request(
         // does NOT reject GET on POST-allowlisted routes — without
         // the explicit `if !is_post` guard, a curl GET could
         // silently spawn / kill a PTY.
+        // kessel-term: the new terminal engine switch (`terminal_engine`).
+        p @ (crate::terminal_engine::PATH | crate::terminal_engine::SET_PATH) => crate::terminal_engine::serve_tcp(p, &mut *stream, &mut buf, &query, state.token.as_str(), is_post).await,
         "/cli/terminal/create" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
             if !super::http::token_ok(&query, state.token.as_str()) {
