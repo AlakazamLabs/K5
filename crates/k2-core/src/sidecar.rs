@@ -230,6 +230,28 @@ pub struct HarnessPreset {
     pub env: HashMap<String, String>,
     /// The preset's declared skip-approval flags.
     pub danger_flags: Vec<String>,
+    /// Not one of the eight: how K5 runs it
+    /// ([`crate::sidecar_driver`]). `provider` is then `""`, and
+    /// `preset_id` is what its tab records (`shipped:<id>` for a shipped
+    /// profile run as it is).
+    pub custom: Option<crate::sidecar_driver::Custom>,
+}
+
+impl HarnessPreset {
+    /// The harness's id: a built-in's provider, else the custom id.
+    pub fn harness(&self) -> &str {
+        self.custom.as_ref().map_or(self.provider, |c| c.id.as_str())
+    }
+
+    pub fn source(&self) -> crate::sidecar_driver::Source {
+        self.custom.as_ref().map_or(crate::sidecar_driver::Source::BuiltIn, |c| c.source)
+    }
+
+    /// Does a stopped sidecar of it come back to its conversation? Every
+    /// built-in does.
+    pub fn resumable(&self) -> bool {
+        self.custom.as_ref().is_none_or(|c| c.resumable())
+    }
 }
 
 fn basename(program: &str) -> &str {
@@ -238,6 +260,9 @@ fn basename(program: &str) -> &str {
 
 /// Resolve `harness` like `k2 preset show`: preset id, then label (any
 /// case), then the command's first token. Disabled presets never match.
+/// A preset that runs one of the eight is that harness, as it always was;
+/// any other is an open-ended one ([`crate::sidecar_driver`]), and a word
+/// no preset matches may name a profile K5 ships.
 pub fn resolve_preset(conn: &Connection, harness: &str) -> Result<HarnessPreset, SidecarError> {
     let wanted = harness.trim();
     if wanted.is_empty() {
@@ -272,26 +297,20 @@ pub fn resolve_preset(conn: &Connection, harness: &str) -> Result<HarnessPreset,
                 provider_resume_for_command(&first_token(&p.command))
                     .is_some_and(|a| a.provider == wanted)
             })
-        })
-        .ok_or_else(|| {
+        });
+    let Some(hit) = hit else {
+        return shipped_harness(wanted)?.ok_or_else(|| {
             SidecarError::new(
                 "harness_unknown",
                 400,
-                format!("no enabled preset matches '{wanted}' (see {CLI_NAME} preset list)"),
+                format!("no harness or enabled preset matches '{wanted}' (see {CLI_NAME} sidecar harnesses)"),
             )
-        })?;
+        });
+    };
     let (program, args) = crate::workspace::agent_resolve::parse_command_string(&hit.command);
-    let provider = supported_provider(&program).map(|a| a.provider).ok_or_else(|| {
-        SidecarError::new(
-            "harness_not_supported",
-            400,
-            format!(
-                "preset '{}' runs '{}'; sidecars run Claude, Grok, Codex, Gemini, Antigravity, Cursor Agent, Pi or Hermes",
-                hit.label,
-                basename(&program)
-            ),
-        )
-    })?;
+    let Some(provider) = supported_provider(&program).map(|a| a.provider) else {
+        return open_ended(conn, hit, program, args);
+    };
     let env = hit
         .env
         .as_deref()
@@ -312,7 +331,56 @@ pub fn resolve_preset(conn: &Connection, harness: &str) -> Result<HarnessPreset,
         provider,
         env,
         danger_flags,
+        custom: None,
     })
+}
+
+/// A preset whose program is none of the eight (open-ended sidecars). A
+/// stock row of a program K5 ships a profile for runs that profile
+/// (`opencode`, `goose`); any other stock row is a terminal only.
+fn open_ended(conn: &Connection, hit: &crate::db::schema::AgentPreset, program: String, args: Vec<String>) -> Result<HarnessPreset, SidecarError> {
+    use crate::sidecar_driver as driver;
+    if hit.is_built_in != 0 {
+        if crate::models::shipped::all().iter().any(|s| s.id == hit.id) {
+            if let Some(h) = shipped_harness(&hit.id)? {
+                return Ok(h);
+            }
+        }
+        return Err(driver::terminal_only(&hit.label, &format!("runs '{}', which takes no messages", basename(&program))));
+    }
+    let (custom, model) = driver::custom_of_row(conn, hit)?;
+    Ok(HarnessPreset {
+        preset_id: hit.id.clone(),
+        label: hit.label.clone(),
+        program,
+        args,
+        provider: "",
+        // The profile's environment under the preset's own (values never
+        // logged); only the preset's own counts as a person's at spawn.
+        env: model.env.clone().into_iter().collect(),
+        danger_flags: driver::danger_flags_of(hit),
+        custom: Some(custom),
+    })
+}
+
+/// A profile K5 ships, run as it is. `Ok(None)`: K5 ships none by
+/// that word.
+pub fn shipped_harness(word: &str) -> Result<Option<HarnessPreset>, SidecarError> {
+    let Some((custom, found, p)) = crate::sidecar_driver::shipped_direct(word, &|f| crate::models::review::still_installed(f))? else {
+        return Ok(None);
+    };
+    Ok(Some(HarnessPreset {
+        preset_id: custom.preset_id(),
+        label: custom.name.clone(),
+        program: found.to_string_lossy().into_owned(),
+        // Its skip-approval flags are added only for a start that may skip
+        // approvals.
+        args: p.launch.args.clone(),
+        provider: "",
+        env: p.launch.env.clone().into_iter().collect(),
+        danger_flags: p.launch.skip_approvals.clone(),
+        custom: Some(custom),
+    }))
 }
 
 /// Flags that skip a harness's approvals (§7.3 rule 5), beyond a preset's
@@ -791,7 +859,16 @@ pub struct SidecarRow {
     pub agent_name: String,
     pub handle: Option<String>,
     pub name: Option<String>,
+    /// A built-in's provider; `""` for an open-ended one ([`SidecarRow::harness`]).
     pub provider: &'static str,
+    /// The harness id: the provider, or the custom one's id.
+    pub harness: String,
+    /// `built-in`, `shipped`, `profile` or `preset`.
+    pub source: &'static str,
+    /// It comes back to its conversation after a stop.
+    pub resumable: bool,
+    /// The preset its tab last ran (`shipped:<id>` for a shipped profile).
+    pub preset_id: Option<String>,
     pub command: String,
     pub args: Vec<String>,
     pub cwd: Option<String>,
@@ -822,79 +899,112 @@ pub fn handle_read_only(
         .map(|r| r.ordinal.to_string())
 }
 
+/// What an open-ended sidecar's tab row runs: its harness id, where its
+/// rules come from and whether it resumes. A preset removed since is shown
+/// by its id, and never resumes.
+pub fn custom_row_facts(conn: &Connection, preset_id: &str, revision: Option<i64>) -> (String, crate::sidecar_driver::Source, bool) {
+    use crate::sidecar_driver::{conv_of, Source};
+    let harness = crate::models::shipped::direct_of(preset_id).unwrap_or(preset_id).to_string();
+    match crate::models::CustomModel::load_at(conn, preset_id, revision) {
+        Ok(Some(m)) => {
+            let source = if m.is_shipped() {
+                Source::Shipped
+            } else if m.profile().is_some() {
+                Source::Profile
+            } else {
+                Source::Preset
+            };
+            let resumable = m.profile().is_some_and(|p| conv_of(p).is_some());
+            (harness, source, resumable)
+        }
+        _ => (harness, Source::Preset, false),
+    }
+}
+
+/// Is the tab row an open-ended sidecar (a custom model that takes
+/// messages, by what its tab last ran)? Read from the row, so it holds
+/// after a daemon restart.
+pub fn is_custom_sidecar_row(conn: &Connection, project_id: &str, agent_name: &str) -> bool {
+    matches!(crate::models::store::tab(conn, project_id, agent_name), Ok(Some(t)) if t.agent)
+}
+
+struct ListedRow {
+    pg: String,
+    agent_name: String,
+    sid: Option<String>,
+    command: Option<String>,
+    args_json: Option<String>,
+    cwd: Option<String>,
+    last_seen: i64,
+    created_by: Option<String>,
+    brief_path: Option<String>,
+    adopt_since: Option<i64>,
+    preset_id: Option<String>,
+    profile_revision: Option<i64>,
+    custom_agent: bool,
+}
+
 /// The workspace's sidecars: `tab-*` tab rows whose command is a sidecar
-/// harness ([`SUPPORTED_PROVIDERS`]) and whose conversation is not the pinned chat. Rows that share
-/// one conversation fold into the newest. Never writes (SC43).
+/// harness ([`SUPPORTED_PROVIDERS`]) or that run a custom model which takes
+/// messages (open-ended sidecars), and whose conversation is not the
+/// pinned chat. Rows that share one conversation fold into the newest.
+/// Never writes (SC43).
 pub fn list_rows(conn: &Connection, project_id: &str) -> Result<Vec<SidecarRow>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT pane_group_id, agent_name, session_id, command, args_json, cwd, last_seen_at, \
-                    created_by, brief_path, adopt_since \
+                    created_by, brief_path, adopt_since, preset_id, profile_revision, custom_agent \
              FROM workspace_tab_sessions WHERE project_id = ?1 \
              ORDER BY last_seen_at DESC, pane_group_id ASC",
         )
         .map_err(|e| e.to_string())?;
-    #[allow(clippy::type_complexity)]
-    let rows: Vec<(
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        i64,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-    )> = stmt
+    let rows: Vec<ListedRow> = stmt
         .query_map(params![project_id], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
-            ))
+            Ok(ListedRow {
+                pg: r.get(0)?,
+                agent_name: r.get(1)?,
+                sid: r.get(2)?,
+                command: r.get(3)?,
+                args_json: r.get(4)?,
+                cwd: r.get(5)?,
+                last_seen: r.get(6)?,
+                created_by: r.get(7)?,
+                brief_path: r.get(8)?,
+                adopt_since: r.get(9)?,
+                preset_id: r.get(10)?,
+                profile_revision: r.get(11)?,
+                custom_agent: r.get::<_, Option<i64>>(12)?.unwrap_or(0) != 0,
+            })
         })
         .map_err(|e| e.to_string())?
         .collect::<rusqlite::Result<_>>()
         .map_err(|e| e.to_string())?;
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    for (
-        pg,
-        agent_name,
-        sid,
-        command,
-        args_json,
-        cwd,
-        last_seen,
-        created_by,
-        brief_path,
-        adopt_since,
-    ) in rows
-    {
-        if !handles::is_tab_agent_name(&agent_name) {
+    for row in rows {
+        if !handles::is_tab_agent_name(&row.agent_name) {
             continue;
         }
-        let Some(command) = command.filter(|c| !c.trim().is_empty()) else {
+        let Some(command) = row.command.filter(|c| !c.trim().is_empty()) else {
             continue;
         };
-        let Some(adapter) = supported_provider(&command) else {
-            continue;
+        let (provider, harness, source, resumable) = match supported_provider(&command) {
+            Some(adapter) => (adapter.provider, adapter.provider.to_string(), crate::sidecar_driver::Source::BuiltIn, true),
+            None => match row.preset_id.as_deref().filter(|_| row.custom_agent) {
+                Some(preset) => {
+                    let (harness, source, resumable) = custom_row_facts(conn, preset, row.profile_revision);
+                    ("", harness, source, resumable)
+                }
+                None => continue,
+            },
         };
-        let sid = sid.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let sid = row.sid.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         if let Some(s) = sid.as_deref() {
             if handles::conversation_is_canonical(conn, project_id, s) {
                 continue;
             }
         }
-        let key = handles::conversation_key_for(sid.as_deref(), &pg);
+        let key = handles::conversation_key_for(sid.as_deref(), &row.pg);
         if !seen.insert(key.clone()) {
             continue;
         }
@@ -904,21 +1014,26 @@ pub fn list_rows(conn: &Connection, project_id: &str) -> Result<Vec<SidecarRow>,
         out.push(SidecarRow {
             handle: handle_read_only(conn, project_id, &key),
             name,
-            provider: adapter.provider,
-            args: args_json
+            provider,
+            harness,
+            source: source.as_str(),
+            resumable,
+            preset_id: row.preset_id,
+            args: row
+                .args_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_default(),
             command,
-            cwd,
+            cwd: row.cwd,
             conversation_key: key,
             conversation_id: sid,
-            created_by,
-            brief_path,
-            adopt_since,
-            last_seen_at: last_seen,
-            pane_group_id: pg,
-            agent_name,
+            created_by: row.created_by,
+            brief_path: row.brief_path,
+            adopt_since: row.adopt_since,
+            last_seen_at: row.last_seen,
+            pane_group_id: row.pg,
+            agent_name: row.agent_name,
         });
     }
     Ok(out)
@@ -1891,8 +2006,8 @@ mod tests {
     // ── Antigravity (agy, 0.47.6) ───────────────────────────────────
 
     /// The built-in Antigravity preset is a sidecar harness: by label (any
-    /// case), by its command and by provider key. Another CLI is still
-    /// refused, and the refusal names Antigravity among the harnesses.
+    /// case), by its command and by provider key. A CLI that takes no
+    /// messages is refused as a terminal only.
     #[test]
     fn antigravity_preset_resolves_as_a_sidecar_harness() {
         let _db = crate::db::scoped_for_test();
@@ -1907,13 +2022,11 @@ mod tests {
         }
         assert!(supported_provider("agy").is_some());
         assert!(supported_provider("/home/u/.local/bin/agy").is_some());
+        // Open-ended sidecars: aider takes no messages, so it is a
+        // terminal only, never a sidecar.
         let e = resolve_preset(&conn, "aider").unwrap_err();
-        assert_eq!((e.code, e.status), ("harness_not_supported", 400), "{}", e.hint);
-        assert!(
-            e.hint.ends_with("sidecars run Claude, Grok, Codex, Gemini, Antigravity, Cursor Agent, Pi or Hermes"),
-            "{}",
-            e.hint
-        );
+        assert_eq!((e.code, e.status), ("harness_terminal_only", 400), "{}", e.hint);
+        assert!(e.hint.contains("terminal only"), "{}", e.hint);
     }
 
     /// A new agy sidecar spawns bare: agy mints its own id (paired later),

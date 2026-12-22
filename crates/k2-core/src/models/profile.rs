@@ -187,6 +187,10 @@ pub struct Launch {
     /// Environment names this server fills from its vault.
     pub needs_secrets: Vec<String>,
     pub skip_approvals: Vec<String>,
+    /// Environment that makes the program skip its own approvals
+    /// (`GOOSE_MODE=auto`): given, like [`Launch::skip_approvals`], only to
+    /// a start that may skip approvals, never otherwise.
+    pub skip_approvals_env: BTreeMap<String, String>,
     pub first_message: Option<Part<FirstMessage>>,
 }
 
@@ -558,24 +562,9 @@ impl Check {
 
     fn launch(&mut self, root: &Obj) -> Launch {
         let Some(l) = root.get("launch").and_then(|v| self.object("launch", v)) else { return Launch::default() };
-        self.fields("launch", l, &["args", "env", "needsSecrets", "skipApprovals", "firstMessage"]);
-        let mut env = BTreeMap::new();
-        if let Some(e) = l.get("env").and_then(|v| self.object("launch.env", v)) {
-            for (k, v) in e {
-                let here = join("launch.env", k);
-                self.env_name(&here, k);
-                match v {
-                    Value::String(v) => {
-                        if !is_local_endpoint(k, v) {
-                            self.server_name(&here, k);
-                        }
-                        self.env_value(&here, k, v);
-                        env.insert(k.clone(), v.clone());
-                    }
-                    _ => self.bad(&here, "must be text"),
-                }
-            }
-        }
+        self.fields("launch", l, &["args", "env", "needsSecrets", "skipApprovals", "skipApprovalsEnv", "firstMessage"]);
+        let env = self.env_map(l, "env");
+        let skip_approvals_env = self.env_map(l, "skipApprovalsEnv");
         let needs_secrets = self.words("launch", l, "needsSecrets");
         for (i, n) in needs_secrets.iter().enumerate() {
             let at = format!("launch.needsSecrets[{i}]");
@@ -605,7 +594,30 @@ impl Check {
                 }
             }
         }
-        Launch { args, env, needs_secrets, skip_approvals, first_message }
+        Launch { args, env, needs_secrets, skip_approvals, skip_approvals_env, first_message }
+    }
+
+    /// `launch.<key>`: environment names and their text values, by the same
+    /// rules as `launch.env`.
+    fn env_map(&mut self, l: &Obj, key: &str) -> BTreeMap<String, String> {
+        let mut env = BTreeMap::new();
+        let at = join("launch", key);
+        let Some(e) = l.get(key).and_then(|v| self.object(&at, v)) else { return env };
+        for (k, v) in e {
+            let here = join(&at, k);
+            self.env_name(&here, k);
+            match v {
+                Value::String(v) => {
+                    if !is_local_endpoint(k, v) {
+                        self.server_name(&here, k);
+                    }
+                    self.env_value(&here, k, v);
+                    env.insert(k.clone(), v.clone());
+                }
+                _ => self.bad(&here, "must be text"),
+            }
+        }
+        env
     }
 
     /// `K2_*`, `K5_*` and `K2SO_*` are a session's own badge: K2 sets them.
@@ -945,6 +957,13 @@ impl Check {
             Value::String(s) => {
                 if let Some((_, what)) = crate::secret_paths::secret_line(s) {
                     self.bad(at, format!("holds {what}; a profile holds no secrets"));
+                }
+                // A vault reference never goes on a command line: argv is
+                // seen by every process on the computer. The environment's
+                // own check says it for `launch.env`.
+                let env_part = at.starts_with("launch.env.") || at.starts_with("launch.skipApprovalsEnv.");
+                if s.contains("k2v://") && !env_part {
+                    self.bad(at, "names a vault secret; a profile never puts one on a command line: name the variable in launch.needsSecrets");
                 }
                 let shown = matches!(at, "name" | "icon");
                 if s.chars().any(|c| c.is_control() || is_hidden(c)) {

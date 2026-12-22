@@ -121,6 +121,10 @@ pub struct CustomModel {
     readiness: Option<String>,
     keys: Option<String>,
     program: String,
+    /// A profile K2 ships, run as it is (`shipped:<id>`, open-ended
+    /// sidecars): no preset row of its own, and only ever a program a
+    /// system package installed.
+    shipped: bool,
 }
 
 impl CustomModel {
@@ -139,7 +143,37 @@ impl CustomModel {
             profile: Some(profile),
             readiness: None,
             keys: None,
+            shipped: false,
         }
+    }
+
+    /// A profile K2 ships, run as it is: `preset_id` is
+    /// `shipped:<id>` ([`super::shipped::direct_id`]). `None`: no such
+    /// shipped profile, or one that is a terminal only.
+    pub fn shipped(preset_id: &str) -> Option<CustomModel> {
+        let id = super::shipped::direct_of(preset_id)?;
+        let s = super::shipped::all().into_iter().find(|s| s.id == id && s.agent)?;
+        let checked = match super::parse(&s.file(&s.id).to_string()) {
+            Ok(c) => c,
+            Err(p) => {
+                crate::log_debug!("[models] shipped {id} doesn't read: {p:?}");
+                return None;
+            }
+        };
+        let mut m = CustomModel::of_profile(checked.profile);
+        m.preset_id = preset_id.to_string();
+        m.shipped = true;
+        Some(m)
+    }
+
+    /// The profile it runs by, when it has one.
+    pub fn profile(&self) -> Option<&Profile> {
+        self.profile.as_ref()
+    }
+
+    /// A shipped profile run as it is ([`CustomModel::shipped`]).
+    pub fn is_shipped(&self) -> bool {
+        self.shipped
     }
 
     /// Why it must not start: the script a person read and allowed isn't
@@ -156,6 +190,14 @@ impl CustomModel {
         let Some(p) = self.profile.as_ref() else { return Ok(None) };
         if p.sha256.is_some() {
             return Ok(None);
+        }
+        if self.shipped {
+            // Found by its names, and started only while a system package
+            // installed it; a copy a login could change needs a
+            // person's yes (`model add`).
+            let found = p.find.iter().find_map(|f| crate::sidecar::resolve_binary(f)).ok_or_else(|| format!("{} is not installed on this computer", self.name))?;
+            super::review::still_installed(&found).map_err(|why| format!("{why}; add it as your own model to run it from there"))?;
+            return Ok(Some(found));
         }
         let file = std::path::PathBuf::from(&p.find[0]);
         if !file.is_absolute() {
@@ -200,6 +242,9 @@ impl CustomModel {
 
     /// [`CustomModel::load`] at the revision a running session started with.
     pub fn load_at(conn: &Connection, preset_id: &str, revision: Option<i64>) -> Result<Option<CustomModel>, String> {
+        if super::shipped::direct_of(preset_id).is_some() {
+            return Ok(CustomModel::shipped(preset_id));
+        }
         match AgentPreset::get(conn, preset_id) {
             Ok(row) => CustomModel::of_row(conn, row, revision),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -255,6 +300,7 @@ impl CustomModel {
             readiness: row.readiness,
             keys: row.inject_flow,
             program,
+            shipped: false,
         }))
     }
 

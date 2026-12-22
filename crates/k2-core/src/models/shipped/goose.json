@@ -12,7 +12,7 @@
       "install": "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash"
     },
     "program": { "find": ["goose"], "versionArgs": ["--version"] },
-    "launch": { "args": ["session"], "env": { "GOOSE_MODE": "approve", "GOOSE_TELEMETRY_ENABLED": "false" } },
+    "launch": { "args": ["session"], "env": { "GOOSE_MODE": "approve", "GOOSE_TELEMETRY_ENABLED": "false" }, "skipApprovalsEnv": { "GOOSE_MODE": "auto" } },
     "brief": { "use": "flag@1", "flag": "--system" },
     "ready": { "use": "bracketed-paste@1" },
     "message": { "use": "keys@1", "steps": [["paste", 150], ["return", 250]] },

@@ -49,6 +49,21 @@ fn read(text: &str) -> Shipped {
     }
 }
 
+/// The preset id a tab records for a shipped profile run as it is, with no
+/// preset of its own (open-ended sidecars). No preset id can hold
+/// a ':' (`db_ops::validate_custom_preset_id`), so it never names a preset.
+pub const DIRECT_PREFIX: &str = "shipped:";
+
+/// [`DIRECT_PREFIX`] and the shipped profile's id.
+pub fn direct_id(id: &str) -> String {
+    format!("{DIRECT_PREFIX}{id}")
+}
+
+/// The shipped profile's id in a [`direct_id`].
+pub fn direct_of(preset_id: &str) -> Option<&str> {
+    preset_id.strip_prefix(DIRECT_PREFIX).filter(|id| !id.is_empty())
+}
+
 /// All of them, the first choice first.
 pub fn all() -> Vec<Shipped> {
     FILES.iter().map(|t| read(t)).collect()

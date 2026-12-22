@@ -93,7 +93,8 @@ impl Started {
         // Only an added model has shown a prompt in its test. A preset a person
         // made may run a program that never draws one: its first message goes
         // at once.
-        started.waited = started.model.as_ref().filter(|m| m.revision.is_some()).map(|_| Arc::new(PromptWait::default()));
+        // A shipped profile run as it is was proven the same way, by K5.
+        started.waited = started.model.as_ref().filter(|m| m.revision.is_some() || m.is_shipped()).map(|_| Arc::new(PromptWait::default()));
         if k2_core::workspace_session_handles::is_tab_agent_name(agent_name) {
             let before = engine::is_agent_tab(agent_name);
             engine::set_agent_tab(agent_name, started.takes_messages());
@@ -388,6 +389,12 @@ pub(crate) fn again(project_id: &str, agent_name: &str) -> Result<Option<Again>,
     let db = k2_core::db::shared();
     let conn = db.lock();
     let Some(tab) = saved_tab(&conn, project_id, agent_name) else { return Ok(None) };
+    // A shipped profile run as it is has no preset row: it comes back by
+    // its tab's saved row, as a CLI K5 knows does.
+    if k2_core::models::shipped::direct_of(&tab.preset_id).is_some() {
+        let model = CustomModel::shipped(&tab.preset_id).ok_or_else(|| format!("its model ({}) isn't shipped any more", tab.preset_id))?;
+        return Ok(Some(Again { preset_id: tab.preset_id, model, command: None }));
+    }
     let row = match k2_core::db::schema::AgentPreset::get(&conn, &tab.preset_id) {
         Ok(row) => row,
         Err(rusqlite::Error::QueryReturnedNoRows) => return Err(format!("its model ({}) was removed", tab.preset_id)),

@@ -482,6 +482,7 @@ pub mod workspace_desktop;
 pub mod workspace_session_handles;
 /// k2 sidecar v1 — names, brief, per-harness resume, layout, discovery.
 pub mod sidecar;
+pub mod sidecar_driver;
 /// File tabs in a workspace's shared layout (hidden tabs, 0.47.7): which
 /// files it shows as a tab, and adding one (`k5 doc open --tab`).
 pub mod layout_file_tabs;
