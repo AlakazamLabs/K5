@@ -1,0 +1,60 @@
+script	status	runner	owner	last_verified	why
+agent_hire_core.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+agent_identity.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+agent_list_transport.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+app_sdk_sew_real_kit.sh	manual-box	-	k2-apps	2026-12-21	requires a released App kit archive argument and npm registry access
+approve_verify.sh	script	tests/approve/run.sh	-	-	invoked by tests/approve/run.sh with built k2-approve binary
+bash32_empty_arrays.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+bash32_guard_exit.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+board_file_blind_1.sh	script	tests/cli/board_file_headless.sh	-	-	agent helper script invoked by tests/cli/board_file_headless.sh
+calendar.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+changes_cli_headless.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+chat_cli.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+cli_addressing_federated_names.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+cli_send_post_readers_quiet.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+codex_shared_appserver_passport.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+compute_durations.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+compute_node_install_linux.sh	manual-box	-	k2-node	2026-12-21	requires root on a disposable Linux box with K2_DISPOSABLE_BOX=1
+credentials_off_curl_argv.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+curl_connect_retry.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+dns_verbs_smoke.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+doc_body_builder.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+doc_wait_retry.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+docs_export_headless.sh	unstarted-legacy	-	k2-docs	2026-12-21	requires k2-export built with test-hostile beside daemon; no runner yet
+docs_headless.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+domain_verbs_smoke.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+fed_outbox.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+headless_connect_users_smoke.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+hostchat_cli.sh	script	tests/cli/sew_s32_suite.sh	-	-	invoked by tests/cli/sew_s32_suite.sh
+id_tool_auth_no_owner_inversion.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+k5_cli_via.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+k5_env_reads.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+k5_exports.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+k5_pending_guard.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+llm_accounts_cli.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+locked_tool_leading_flags.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+mail_calendar_providers.sh	unstarted-legacy	-	k2-daemon	2026-12-21	requires provider-fakes daemon build; no checked-in runner yet
+mail_link_wait_timeout.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+msg_inbox_federated_tray.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+msg_inbox_fs_auth.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+msg_inbox_payload_and_trap.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+msg_inbox_upload_threshold.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+no_lead_sentinel_remains.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+node_admin_linux.sh	manual-box	-	k2-node	2026-12-21	requires root in a disposable Linux container with test-keys builds
+node_admin_linux_container.sh	manual-box	-	k2-node	2026-12-21	requires root podman on a disposable Linux box
+owner_token_one_reader.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+perf_cli.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+permission_off_golden_version_bump.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+project_access_cli.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+py_tls_trust.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+reminders_first.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+remote_session_cli_smoke.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+sidecar_cli.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+sign_app_engine.sh	manual-box	-	k2-release	2026-12-21	requires real minisign on PATH
+sign_k2_node.sh	manual-box	-	k2-release	2026-12-21	requires real minisign on PATH
+thread_attachments.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+thread_md_nudge.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+usage_cli.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+voice_cli.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+windows_python_headers_tr.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh
+workspace_resources_smoke.sh	unstarted-legacy	-	k5-cli	2026-12-21	bash-only CLI test not wired into checks.sh

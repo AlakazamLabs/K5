@@ -1,0 +1,49 @@
+axis	crate	selector	status	runner	owner	last_verified	why
+feature	k2	not:native-voice	unrun-legacy	-	k2-desktop	2026-12-21	non-native-voice fallback test skipped under default k2 features
+feature	k2-core	airgap	unrun-legacy	-	k2-core	2026-12-21	checks.sh runs cargo check --features airgap only; wire cargo nextest
+feature	k2-core	sim-live-android	manual-hw	-	k2-core	2026-12-21	requires live Android emulator
+feature	k2-core	sim-live-ios	manual-hw	-	k2-core	2026-12-21	requires live iOS Simulator on macOS
+feature	k2-daemon	airgap	unrun-legacy	-	k2-daemon	2026-12-21	checks.sh runs cargo check --features airgap only; wire cargo nextest
+feature	k2-daemon	sandbox-microvm	unrun-legacy	-	k2-daemon	2026-12-21	experimental microvm worker tests not enabled in release or CI builds
+feature	k2-deckrender	test-hostile	ci	scripts/ci/checks.sh	-	-	run in checks.sh rust-test with --features test-hostile
+feature	k2-deskd	mac-live	script	scripts/test/deskd-checks.sh	-	-	run by scripts/test/deskd-checks.sh mac-live mode
+feature	k2-deskd	xvfb-tests	script	scripts/test/deskd-checks.sh	-	-	run by scripts/test/deskd-checks.sh xvfb and vdesktop modes
+feature	k2-desktop	xvfb-systemd-tests	unrun-legacy	-	k2-desktop	2026-12-21	systemd-gated Xvfb test not wired into a checked-in script
+feature	k2-desktop	xvfb-tests	script	scripts/test/deskd-checks.sh	-	-	run by scripts/test/deskd-checks.sh vdesktop mode
+feature	k2-export	test-hostile	ci	scripts/ci/checks.sh	-	-	run in checks.sh rust-test with --features test-hostile
+feature	k2-node	sim-live	manual-hw	-	k2-node	2026-12-21	requires live macOS simulator host
+feature	k2-rest	testkit	script	scripts/test/compat-doors.sh	-	-	run by scripts/test/compat-doors.sh with --features testkit
+feature	k2-root-proto	sew-test-pin-next	manual-tool	-	k2-root-proto	2026-12-21	manual pin-bump test feature exercised during pin updates
+feature	k2-root-proto	sew-test-pins	manual-tool	-	k2-root-proto	2026-12-21	manual pin-bump test feature exercised during pin updates
+feature	k2-root-proto	test-signer	ci	scripts/ci/checks.sh	-	-	run in checks.sh rust-test with --features test-signer
+feature	k2-scenerender	test-hostile	ci	scripts/ci/checks.sh	-	-	run in checks.sh rust-test with --features test-hostile
+feature	kessel-audio	cpu-bars	unrun-legacy	-	kessel	2026-12-21	optional audio metrics feature without checked-in test runner
+feature	kessel-audio	speech-tests	unrun-legacy	-	kessel	2026-12-21	optional speech test suite without checked-in test runner
+feature	vp8-decoder	conformance	unrun-legacy	-	kessel	2026-12-21	VP8 conformance suite without checked-in test runner
+os	k2	macos	unrun-legacy	-	k2-desktop	2026-12-21	only narrow subset scripts exist on macOS; wire full k2 lib macOS run
+os	k2	unix-non-linux	unrun-legacy	-	k2-desktop	2026-12-21	AppleScript helper tests in commands/settings.rs without full macOS runner
+os	k2-client	macos	unrun-legacy	-	k2-client	2026-12-21	macOS-only client tests without checked-in macOS runner script
+os	k2-client	windows	unrun-legacy	-	k2-client	2026-12-21	Windows-only client tests without checked-in Windows runner script
+os	k2-core	macos	script	scripts/ci/mac-tests.sh	-	-	run by scripts/ci/mac-tests.sh core stage on macOS
+os	k2-core	windows	unrun-legacy	-	k2-core	2026-12-21	Windows-only core tests without checked-in Windows runner script
+os	k2-daemon	macos	script	scripts/ci/mac-tests.sh	-	-	run by scripts/ci/mac-tests.sh daemon stage on macOS
+os	k2-daemon	not-linux	script	scripts/ci/mac-tests.sh	-	-	run by scripts/ci/mac-tests.sh daemon stage on macOS
+os	k2-daemon	windows	unrun-legacy	-	k2-daemon	2026-12-21	Windows-only daemon tests without checked-in Windows runner script
+os	k2-deckrender	windows	unrun-legacy	-	k2-docs	2026-12-21	Windows hostile-worker limit test without checked-in Windows runner
+os	k2-deskd	macos	script	scripts/test/deskd-checks.sh	-	-	run by scripts/test/deskd-checks.sh macos and mac-live modes
+os	k2-embed	macos	unrun-legacy	-	k2-core	2026-12-21	macOS codesign embed test without checked-in macOS runner script
+os	k2-export	windows	unrun-legacy	-	k2-docs	2026-12-21	Windows hostile-worker limit test without checked-in Windows runner
+os	k2-node	macos	unrun-legacy	-	k2-node	2026-12-21	mac-tests.sh excludes unwalled mac-wall-tests.txt binaries and sim_live_macos
+os	k2-scenerender	windows	unrun-legacy	-	k2-docs	2026-12-21	Windows hostile-worker limit test without checked-in Windows runner
+os	k2-simvideo	macos	unrun-legacy	-	k2-desktop	2026-12-21	macOS VideoToolbox tests without checked-in macOS runner script
+os	k2-vault	windows	unrun-legacy	-	k2-security	2026-12-21	Windows DPAPI and ACL vault tests without checked-in Windows runner
+os	k2-winsec	windows	unrun-legacy	-	k2-security	2026-12-21	Windows security crate tests without checked-in Windows runner script
+os	k5-cli	macos	unrun-legacy	-	k5-cli	2026-12-21	macOS CLI tests without checked-in macOS runner script
+os	k5-cli	windows	unrun-legacy	-	k5-cli	2026-12-21	Windows CLI and Git Bash tests without checked-in Windows runner script
+os	kessel-audio	apple	manual-hw	-	kessel	2026-12-21	Apple CoreAudio tests requiring macOS or iOS audio host
+os	kessel-audio	macos	manual-hw	-	kessel	2026-12-21	macOS microphone and device tests requiring desktop permissions
+os	kessel-audio	windows	manual-hw	-	kessel	2026-12-21	Windows WASAPI audio test requiring Windows audio host
+os	kessel-video	apple	manual-hw	-	kessel	2026-12-21	Apple AVFoundation and VideoToolbox tests requiring macOS or iOS host
+os	kessel-video	ios	manual-hw	-	kessel	2026-12-21	iOS capture test requiring iOS toolchain and simulator
+os	kessel-video	macos	manual-hw	-	kessel	2026-12-21	macOS camera and screen tests requiring desktop permissions
+os	kessel-video	windows	manual-hw	-	kessel	2026-12-21	Windows DXGI and capture tests requiring Windows desktop host

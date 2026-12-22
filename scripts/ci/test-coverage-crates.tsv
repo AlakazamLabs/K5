@@ -1,0 +1,53 @@
+crate	status	runner	owner	last_verified	why
+k2	desktop-only	scripts/ci/takeover-mac-check.sh,scripts/ci/underlay-mac-check.sh	k2-desktop	2026-12-21	Tauri desktop app requiring GTK/WebKit or macOS toolchain; narrow macOS subset scripts exist
+k2-app-engine	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-approve	script	tests/approve/run.sh	-	-	full crate tested in tests/approve/run.sh
+k2-brand	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-client	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-core	ci+script	scripts/ci/checks.sh,scripts/test-gate-linux.sh	-	-	targeted suite in checks.sh and full crate in scripts/test-gate-linux.sh
+k2-daemon	ci+script	scripts/ci/checks.sh,scripts/test-gate-linux.sh	-	-	targeted suite in checks.sh and full crate in scripts/test-gate-linux.sh
+k2-daemon-ctx	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-deckrender	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test with test-hostile
+k2-deskd	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-deskd-proto	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-desktop	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-docs	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-embed	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-export	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test with test-hostile
+k2-isobmff	untested-legacy	-	k2-media	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+k2-menubar	desktop-only	-	k2-desktop	2026-12-21	macOS menu bar helper requiring AppKit toolchain
+k2-node	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-node-proto	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-ptyd	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-redact	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-release-keys	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-rest	script	scripts/test/compat-doors.sh	-	-	full crate tested in scripts/test/compat-doors.sh with testkit
+k2-root-helper	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-root-proto	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test with test-signer
+k2-scenerender	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test with test-hostile
+k2-signer	untested-legacy	-	k2-security	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+k2-simvideo	desktop-only	-	k2-desktop	2026-12-21	macOS simulator video helper requiring VideoToolbox toolchain
+k2-sql	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k2-transfer-client	untested-legacy	-	k2-core	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+k2-vault	partial-legacy	scripts/ci/checks.sh	k2-security	2026-12-21	checks.sh runs only compute_grant and redact_pin; wire full crate
+k2-winsec	desktop-only	-	k2-security	2026-12-21	Windows-only security crate requiring Windows toolchain
+k5-agent	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k5-agent-acp	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k5-agent-fake	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k5-agent-link	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k5-agent-profiles	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k5-agent-proto	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k5-cli	partial-legacy	scripts/brand/k5-build.sh	k5-cli	2026-12-21	only update filter runs in k5-build.sh; wire full parity suite
+k5-guest-proto	untested-legacy	-	k2-core	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+k5-handover	partial-legacy	scripts/test/k5-handover-mark-bite.sh	k5-cli	2026-12-21	only brand_mark integration test runs in script; wire full crate
+kessel-attest	untested-legacy	-	kessel	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+kessel-audio	untested-legacy	-	kessel	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+kessel-frame-ring	untested-legacy	-	kessel	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+kessel-grid	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+kessel-pty	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+kessel-video	partial-legacy	scripts/test/deskd-checks.sh	kessel	2026-12-21	deskd-checks.sh runs --lib only; wire integration test binaries
+kessel-wire	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+osc-5377	untested-legacy	-	kessel	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+proxy-env	untested-legacy	-	k2-core	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+vp8-decoder	untested-legacy	-	kessel	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+vp8-encoder	untested-legacy	-	kessel	2026-12-21	tracked untested crate to wire into checks.sh rust-test
