@@ -301,6 +301,8 @@ fn isolation() -> crate::agent_cgroup::SessionIsolation {
         scope: None,
         secrets_dir: None,
         given: Default::default(),
+        profile_reads: Vec::new(),
+        start: None,
         record: false,
     }
 }

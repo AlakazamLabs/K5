@@ -269,6 +269,8 @@ fn an_isolated_session_never_starts_on_kessel_term() {
             scope: None,
             secrets_dir: None,
             given: Default::default(),
+            profile_reads: Vec::new(),
+            start: None,
             record: false,
         };
         let _ptyd = k2_core::test_env::EnvVar::set("K2_PTYD", "off");

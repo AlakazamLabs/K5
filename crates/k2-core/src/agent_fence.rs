@@ -3028,6 +3028,7 @@ mod tests {
                 scope: None,
                 secrets_dir: None,
                 given: Default::default(),
+                profile_reads: Vec::new(),
                 record: false,
             };
             let e = crate::agent_cgroup::wrap(&iso, "/bin/sh".into(), Vec::new(), &Default::default()).expect_err("no fenced start");
