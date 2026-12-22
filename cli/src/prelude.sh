@@ -32,6 +32,12 @@ _K2_CLI_NAME=k2
 # The product's own name, for a line that names it from code (a daemon's
 # hint template's {product}, _k2_hint_fill). The brand flip rewrites it.
 _K2_PRODUCT_NAME="K2"
+# The zone this copy's servers are under, as its k5 program names their
+# hosts: ".k2.dev" in brand k2's copy; brand k5's says ".k5.dev" here (the
+# copy's quoted-zone swap, scripts/brand/shell_words.py zone_pairs). A line
+# the shell prints from code names a host with _K2_ZONE (its Python too).
+_K2_ZONE_SUFFIX=".k2.dev"
+export _K2_ZONE="${_K2_ZONE_SUFFIX#.}"
 # The line after "It can't be requested." (0.46.18): with no card to raise,
 # feedback to the product's team. Built from the two names above (the
 # brand's), so a brand build says its own; the embedded Python blocks read

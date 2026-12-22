@@ -400,7 +400,7 @@ _connect_supabase_sign_in() {
     local email="$1" password="$2"
     printf '%s' "$password" | EMAIL="$email" \
     SUPA_URL="${_K2_CONNECT_DB_URL_RESOLVED:-$_K2_SUPABASE_URL}" SUPA_KEY="$_K2_SUPABASE_ANON_KEY" K2_UA="$_K2_CONNECT_UA" _K2_PY_TLS="$_K2_PY_TLS" _K5_PY_HTTP="$_K5_PY_HTTP" _K5_PY_HEADERS="" _K2_DB_GUARD_PY="$_K2_DB_GUARD_PY" python3 -c '
-import json, os, sys, urllib.request, urllib.error
+import json, os, sys, urllib.request, urllib.error; ZONE = os.environ["_K2_ZONE"]
 exec(os.environ.pop("_K5_PY_HTTP"))
 exec(os.environ.pop("_K2_PY_TLS")); k2_tls_install()
 exec(os.environ.pop("_K2_DB_GUARD_PY"))
@@ -419,7 +419,7 @@ except urllib.error.HTTPError as e:
     raw = e.read().decode() if e.fp else ""
     status = e.code
 except Exception as e:
-    sys.stderr.write("Error: could not reach k2.dev account service: %s\n" % e)
+    sys.stderr.write("Error: could not reach %s account service: %s\n" % (ZONE, e))
     sys.exit(1)
 base = os.environ["SUPA_URL"].rstrip("/")
 if status in (401, 403) and k2db_applies(base):
@@ -507,7 +507,7 @@ _connect_claim_subdomain() {
     # The access token reaches python on stdin, never argv or the environment.
     printf '%s' "$access" | LABEL="$label" DID="$device_id" DLBL="$device_label" \
     SUPA_URL="${_K2_CONNECT_DB_URL_RESOLVED:-$_K2_SUPABASE_URL}" SUPA_KEY="$_K2_SUPABASE_ANON_KEY" K2_UA="$_K2_CONNECT_UA" _K2_PY_TLS="$_K2_PY_TLS" _K5_PY_HTTP="$_K5_PY_HTTP" _K5_PY_HEADERS="" _K2_DB_GUARD_PY="$_K2_DB_GUARD_PY" python3 -c '
-import json, os, sys, urllib.request, urllib.error
+import json, os, sys, urllib.request, urllib.error; ZONE = os.environ["_K2_ZONE"]
 exec(os.environ.pop("_K5_PY_HTTP"))
 exec(os.environ.pop("_K2_PY_TLS")); k2_tls_install()
 exec(os.environ.pop("_K2_DB_GUARD_PY"))
@@ -559,7 +559,7 @@ if holder and holder != os.environ["DID"]:
     label = os.environ["LABEL"]
     hl = row.get("holder_label") or holder
     sys.stderr.write(
-        "Error: %s.k2.dev is in use on another device (%s) — stop it there first.\n" % (label, hl)
+        "Error: %s.%s is in use on another device (%s) — stop it there first.\n" % (label, ZONE, hl)
     )
     sys.exit(1)
 '
@@ -634,7 +634,7 @@ cmd_connect_login() {
         [ -z "$account_email" ] && account_email="(token)"
     else
         if [ -z "$email" ]; then
-            printf "k2.dev email: " >&2
+            printf "%s email: " "$_K2_ZONE" >&2
             IFS= read -r email || true
         fi
         if [ -z "$email" ]; then
@@ -642,9 +642,9 @@ cmd_connect_login() {
             return 2
         fi
         password="$(python3 -c '
-import getpass, sys
+import getpass, sys, os; ZONE = os.environ["_K2_ZONE"]
 try:
-    pw = getpass.getpass("k2.dev password: ")
+    pw = getpass.getpass("%s password: " % ZONE)
 except (EOFError, KeyboardInterrupt):
     sys.stderr.write("\nError: password prompt cancelled.\n")
     sys.exit(1)
@@ -686,13 +686,13 @@ if isinstance(rows, list):
     rows = [{k: v for k, v in r.items() if k != "tunnel_token"} if isinstance(r, dict) else r for r in rows]
 print(json.dumps(rows))')" || return 1
     pick_json=$(SUBS_JSON="$subs_public" WANT="$subdomain" python3 -c '
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 rows = json.loads(os.environ.get("SUBS_JSON") or "[]")
 want = (os.environ.get("WANT") or "").strip().lower()
 if not rows:
     sys.stderr.write(
         "Error: this account has no purchased subdomains.\n"
-        "Buy one at https://k2.dev/dashboard then re-run: k2 connect login\n"
+        "Buy one at https://%s/dashboard then re-run: k2 connect login\n" % ZONE
     )
     sys.exit(1)
 # Normalize
@@ -707,7 +707,7 @@ for r in rows:
 if not norm:
     sys.stderr.write(
         "Error: this account has no purchased subdomains.\n"
-        "Buy one at https://k2.dev/dashboard then re-run: k2 connect login\n"
+        "Buy one at https://%s/dashboard then re-run: k2 connect login\n" % ZONE
     )
     sys.exit(1)
 chosen = None
@@ -722,13 +722,13 @@ if want:
 else:
     if len(norm) == 1:
         chosen = norm[0]
-        sys.stderr.write("Using only subdomain: %s.k2.dev\n" % (chosen.get("label") or "?"))
+        sys.stderr.write("Using only subdomain: %s.%s\n" % (chosen.get("label") or "?", ZONE))
     else:
         sys.stderr.write("Your subdomains:\n")
         for i, r in enumerate(norm, 1):
             st = (r.get("status") or "").strip()
             extra = (" (%s)" % st) if st and st != "active" else ""
-            sys.stderr.write("  %d) %s.k2.dev%s\n" % (i, r.get("label") or "?", extra))
+            sys.stderr.write("  %d) %s.%s%s\n" % (i, r.get("label") or "?", ZONE, extra))
         sys.stderr.write("Pick a number [1-%d]: " % len(norm))
         sys.stderr.flush()
         try:
@@ -819,7 +819,7 @@ if d.get("tokenSet") is False and not d.get("subdomain"):
     # never the live line.
     start_resp=$(cli_send cli_post "/cli/tunnel/start" "subdomain=$(urlencode "$label")") || start_resp=""
     printf '%s' "$start_resp" | LABEL="$label" python3 -c '
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 raw = sys.stdin.read()
 label = os.environ.get("LABEL") or "?"
 if not raw.strip():
@@ -838,7 +838,7 @@ if err is not None:
     hint = err.get("hint") if isinstance(err, dict) else err
     sys.stderr.write("Error starting tunnel: %s\n" % hint)
     sys.exit(1)
-url = d.get("public_url") or ("https://%s.k2.dev" % label)
+url = d.get("public_url") or ("https://%s.%s" % (label, ZONE))
 print("✓ live at %s" % url)
 ' || return 1
 }
@@ -896,7 +896,7 @@ else:
     echo "K2 Connect account"
     echo "  Account session: $acc_present$([ -n "$acc_email" ] && echo "  ($acc_email)")"
     if [ -n "$sub" ]; then
-        printf '  Paired subdomain: %s → https://%s.k2.dev\n' "$sub" "$sub"
+        printf '  Paired subdomain: %s → https://%s.%s\n' "$sub" "$sub" "$_K2_ZONE"
     else
         printf '%s\n' "  Paired subdomain: (none)"
     fi
@@ -972,7 +972,7 @@ except Exception:
 ' 2>/dev/null || true
     fi
     _connect_account_clear
-    echo "Logged out of k2.dev account (cleared ~/.k2/connect-account.json)."
+    echo "Logged out of $_K2_ZONE account (cleared ~/.k2/connect-account.json)."
     echo "Tunnel pairing is unchanged. To unpair this device: k2 tunnel release --confirm"
 }
 

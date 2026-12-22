@@ -1029,7 +1029,7 @@ EOF
         return 0
     fi
     printf '%s' "$_CP_BODY" | python3 -c '
-import json, sys
+import json, sys, os
 v = json.load(sys.stdin)
 if v.get("already"):
     print("%s already serves %s%s" % (v.get("app"), v.get("label"), (" (" + v["note"] + ")") if v.get("note") else ""))
@@ -1058,10 +1058,10 @@ cmd_app_domains() {
     _compute_call GET /cli/app/domains "app=$(urlencode "$app")"
     if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
     printf '%s' "$_CP_BODY" | python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 v = json.load(sys.stdin)
 def host(r):
-    return r.get("host") or (r.get("label") + ".<box>.k2.dev")
+    return r.get("host") or (r.get("label") + ".<box>." + ZONE)
 print("%s  (its own label)" % host(v["own"]))
 for t in v.get("taken") or []:
     print("%s  (taken from --cmd service %s; k2 app label return to undo)" % (host(t), t.get("from")))
@@ -1158,7 +1158,7 @@ cmd_app_domain_custom() {
 # Print one custom domain answer (add / check / primary).
 _app_custom_print() {
     python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 v = json.load(sys.stdin)
 if v.get("removed"):
     print("%s no longer serves %s (%s)" % (v.get("app"), v["removed"], v.get("note") or ""))
@@ -1182,7 +1182,7 @@ if rs:
     print("  K2 Connect: %s" % words.get(rs, rs))
 t = v.get("txt")
 if isinstance(t, dict) and t.get("planted"):
-    print("  K2 set the TXT record in your k2.dev zone")
+    print("  K2 set the TXT record in your %s zone" % ZONE)
 elif isinstance(t, dict) and t.get("why"):
     print("  TXT not set by K2: %s" % t["why"])
 su = c.get("setup") or {}

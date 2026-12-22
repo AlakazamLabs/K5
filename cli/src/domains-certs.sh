@@ -12,7 +12,7 @@ print(json.dumps({"error": {"code": os.environ["CODE"], "hint": os.environ["HINT
 
 _dom_handle_resp() {
     RESP="${RESP:-}" AS_JSON="${AS_JSON:-false}" D_VERB="${D_VERB:-}" python3 - <<'PYEOF'
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -89,20 +89,20 @@ def pending_lines(row, indent="  "):
     apex = (row.get("apex") or "<apex>") if isinstance(row, dict) else "<apex>"
     if isinstance(row, dict) and row.get("zoneMissing"):
         # DN12d: the zone id was not in k2.dev's last list for this server.
-        print("%sNot found on k2.dev for this server (removed, or moved to another "
-              "account) — k2 domain refresh %s, or remove and add it again" % (indent, apex))
+        print("%sNot found on %s for this server (removed, or moved to another "
+              "account) — k2 domain refresh %s, or remove and add it again" % (indent, ZONE, apex))
     if isinstance(row, dict) and row.get("readOnly"):
-        print("%sRead-only: %s on k2.dev — records serve, writes are refused (zone_readonly)" % (
-            indent, row.get("status") or "on hold"))
+        print("%sRead-only: %s on %s — records serve, writes are refused (zone_readonly)" % (
+            indent, row.get("status") or "on hold", ZONE))
     if not is_pending(row):
         return
     ns = [str(n) for n in (row.get("nameservers") or []) if n]
     print("%sPending: point nameservers to %s" % (
-        indent, ", ".join(ns) if ns else "the k2.dev nameservers (see your k2.dev dashboard)"))
+        indent, ", ".join(ns) if ns else "the %s nameservers (see your %s dashboard)" % (ZONE, ZONE)))
     if row.get("created"):
-        print("%sAuto-added to your k2.dev account" % indent)
-    print("%sThis server re-checks with k2.dev by itself; to check now: k2 domain refresh %s" % (
-        indent, apex))
+        print("%sAuto-added to your %s account" % (indent, ZONE))
+    print("%sThis server re-checks with %s by itself; to check now: k2 domain refresh %s" % (
+        indent, ZONE, apex))
 
 def renew_suffix(row):
     # K2-issued certificate renewal (daemon renews 30 days before expiry).
@@ -138,7 +138,7 @@ def state_words(row):
     if is_pending(row):
         return "pending nameservers"
     if row.get("readOnly"):
-        return "K2-hosted DNS (read-only: %s on k2.dev)" % (row.get("status") or "on hold")
+        return "K2-hosted DNS (read-only: %s on %s)" % (row.get("status") or "on hold", ZONE)
     return "K2-hosted DNS (writable)" if row.get("dnsWrite") else "BYO DNS (inventory only)"
 
 if verb == "add":

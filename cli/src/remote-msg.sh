@@ -46,7 +46,7 @@ _send_remote_msg() {
 s = sys.stdin.read().strip().lower()
 print("-".join(p for p in s.split() if p))')
             if [ -z "$agent" ] || [ -z "$sidecar" ] || [[ "$sidecar" == */* ]] || [[ "$sidecar" == *:* ]]; then
-                echo "k2 msg: a chat on another server is <agent>/<chat>::<host> (one slash), e.g. ada/notes::box.example.k2.dev." >&2
+                echo "k2 msg: a chat on another server is <agent>/<chat>::<host> (one slash), e.g. ada/notes::box.example.$_K2_ZONE." >&2
                 return 2
             fi
             ;;

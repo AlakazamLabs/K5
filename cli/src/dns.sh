@@ -28,7 +28,7 @@ _dns_is_uint() {
 # Inputs: RESP (raw body), AS_JSON (true|false), D_VERB (access|list|records|add|remove|verify).
 _dns_handle_resp() {
     RESP="${RESP:-}" AS_JSON="${AS_JSON:-false}" D_VERB="${D_VERB:-}" python3 - <<'PYEOF'
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -65,7 +65,7 @@ USAGE_CODES = frozenset({
 # not a Settings toggle, so no Settings teaching is appended.
 PENDING_NS_CODES = frozenset({"zone_pending_ns"})
 PENDING_NS_HINT = (
-    "Pending: this zone's nameservers don't point at k2.dev yet — set them at "
+    "Pending: this zone's nameservers don't point at " + ZONE + " yet — set them at "
     "the registrar (k2 domain list shows which). The server re-checks by itself; "
     "to check now: k2 domain refresh <apex>"
 )
@@ -149,7 +149,7 @@ if verb == "list":
     if not zones:
         # GH#35 — empty list when manage is on: zone lifecycle is dashboard-only.
         print("(no DNS zones)")
-        print("hint: add a zone in the K2 Connect dashboard (https://k2.dev), then delegate NS to ns1.k2.dev / ns2.k2.dev — agents cannot create zones")
+        print("hint: add a zone in the K2 Connect dashboard (https://%s), then delegate NS to ns1.k2.dev / ns2.k2.dev — agents cannot create zones" % ZONE)
         sys.exit(0)
     print("%-28s  %-12s  %s" % ("DOMAIN", "STATUS", "ID"))
     for z in zones:
@@ -167,7 +167,7 @@ if verb == "list":
             ns = [str(n) for n in (z.get("nameservers") or []) if n]
             print("  Pending: point nameservers to %s (record writes refused until active; "
                   "this server re-checks by itself)" % (
-                ", ".join(ns) if ns else "the k2.dev nameservers (k2 domain list shows them)"))
+                ", ".join(ns) if ns else "the %s nameservers (k2 domain list shows them)" % ZONE))
     sys.exit(0)
 
 if verb == "records":

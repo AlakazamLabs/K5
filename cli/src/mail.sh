@@ -111,7 +111,7 @@ _mail_py() {
     M_BK_MAX_LOCAL_GB="${M_BK_MAX_LOCAL_GB:-}" M_BK_CONFIRM="${M_BK_CONFIRM:-}" \
     _K5_PY_HTTP="$_K5_PY_HTTP" _K5_PY_HEADERS="$(_k5_py_headers)" python3 -c "$_K2_PY_STDIN_BOOT"
 import base64, json, os, socket, sys, time
-import urllib.error, urllib.parse, urllib.request
+import urllib.error, urllib.parse, urllib.request; ZONE = os.environ["_K2_ZONE"]
 # Loopback and plain http skip the proxy; remote https may use it.
 exec(os.environ["_K2_PY_PROXY_RULE"])
 exec(os.environ.pop("_K5_PY_HTTP"))
@@ -2961,7 +2961,7 @@ elif verb == "ptr_set":
             d.get("originIpv4") or "?",
             d.get("aligned")))
         if d.get("ptrSource") == "authoritative":
-            print("published ptr: %s  (k2.dev, authoritative nameservers)" % d.get("ptr"))
+            print("published ptr: %s  (%s, authoritative nameservers)" % (d.get("ptr"), ZONE))
             print("local ptr    : %s" % (d.get("ptrLocal") or "(none)"))
         elif d.get("ptr"):
             print("live ptr: %s" % d.get("ptr"))

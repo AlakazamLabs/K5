@@ -810,7 +810,7 @@ cli_post_uds() {
 # holds the name); otherwise it is local only, and nothing is queued.
 _k2_tunnel_release_print() {
     printf '%s' "$1" | python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 try:
     d = json.loads(sys.stdin.read())
 except Exception as e:
@@ -819,7 +819,7 @@ if d.get("error"):
     err = d["error"]
     print(f"Failed to release tunnel identity: {err}", file=sys.stderr); sys.exit(1)
 sub = (d.get("subdomain") or "").strip()
-label = f"{sub}.k2.dev" if sub else "its subdomain"
+label = f"{sub}.{ZONE}" if sub else "its subdomain"
 if d.get("alreadyReleased"):
     print(f"This device was already released from {label}.")
 elif d.get("localOnly"):
@@ -985,7 +985,7 @@ if os.environ.get("START"): b["start"] = os.environ["START"] == "true"
 print(json.dumps(b))
 ')
             cli_post_json "/cli/tunnel/switch" "$body" | python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 try:
     d = json.loads(sys.stdin.read())
 except Exception as e:
@@ -1000,7 +1000,7 @@ for s in d.get("steps") or []:
     print(f"  [{mark}] {step}: {detail}")
 if d.get("ok"):
     sub = d.get("subdomain") or ""
-    print(f"Switched to {sub}.k2.dev.")
+    print(f"Switched to {sub}.{ZONE}.")
 else:
     err = d.get("error") or "unknown error"
     print(f"Switch failed: {err}", file=sys.stderr)
@@ -1034,7 +1034,7 @@ except Exception:
 ' "${K2_HOME}/tunnel.json" 2>/dev/null || true)
                 echo "k2 tunnel release unpairs THIS DEVICE from its subdomain:" >&2
                 if [ -n "$_sub" ]; then
-                    echo "  - ${_sub}.k2.dev stops routing here; this copy of the identity is refused" >&2
+                    echo "  - ${_sub}.$_K2_ZONE stops routing here; this copy of the identity is refused" >&2
                 else
                     echo "  - this device's tunnel identity is deleted" >&2
                 fi
@@ -1076,7 +1076,7 @@ except Exception:
             raw=$(cli_request "/cli/tunnel/status")
             if [ "$as_json" = "1" ]; then printf '%s\n' "$raw"; return 0; fi
             printf '%s' "$raw" | python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 try:
     d = json.loads(sys.stdin.read())
 except Exception as e:
@@ -1160,19 +1160,19 @@ if isinstance(rl, dict):
     print(f"  Relays:     {relays} [{src}]")
     if rl.get("relay_default"):
         by = {"env": "K2_RELAY_DEFAULT in the daemon environment, which wins over tunnel.json", "tunnel.json": "relay_default in " + (rl.get("config_file") or "tunnel.json")}.get(rl.get("relay_default_set_by"), "tunnel.json relay_default or K2_RELAY_DEFAULT")
-        what = "legacy (pre-0.46.6, the old built-in IP" if rl["relay_default"] == "legacy" else rl["relay_default"] + " (relay.k2.dev, the 0.46.6 default"
+        what = "legacy (pre-0.46.6, the old built-in IP" if rl["relay_default"] == "legacy" else rl["relay_default"] + " (relay.%s, the 0.46.6 default" % ZONE
         print("  Relay default: " + what + "; set by " + by + ")")
     if rl.get("config_file"):
         print("  Tunnel config: " + rl["config_file"])
     if rl.get("checked_at"):
         ts = datetime.datetime.fromtimestamp(rl["checked_at"]).strftime("%Y-%m-%d %H:%M")
-        print(f"  Relay list: checked with k2.dev {ts}")
+        print(f"  Relay list: checked with {ZONE} {ts}")
     if rl.get("active"):
         # 0.46.3: where the k2.dev DNS check says *.k2.dev points.
-        print("  Live relay: *.k2.dev points at " + rl["active"] + " (per k2.dev)")
+        print("  Live relay: *." + ZONE + " points at " + rl["active"] + " (per " + ZONE + ")")
     if rl.get("last_error") and str(rl["last_error"]).startswith("401"):
         # A pre-0.46.3 daemon reports the k2.dev 401 as an error.
-        print("  Relay list: k2.dev does not hand out a relay list for this tunnel token; the saved list stays in use")
+        print("  Relay list: " + ZONE + " does not hand out a relay list for this tunnel token; the saved list stays in use")
     elif rl.get("last_error"):
         print("  Relay list: last refresh failed: " + rl["last_error"])
     elif rl.get("notice"):
@@ -1207,10 +1207,10 @@ if "e2eListener" in d:
     if li:
         lsub = li.get("subdomain", "")
         lport = li.get("port", "")
-        print(f"  Encrypted listener: {lsub}.k2.dev (port {lport})")
+        print(f"  Encrypted listener: {lsub}.{ZONE} (port {lport})")
         want = (d.get("subdomain") or "").strip()
         if d.get("running") and want and want.lower() != str(lsub).lower():
-            print(f"  WARNING: the tunnel serves {want}.k2.dev but the listener holds the {lsub}.k2.dev certificate; run: k2 tunnel switch {want}")
+            print(f"  WARNING: the tunnel serves {want}.{ZONE} but the listener holds the {lsub}.{ZONE} certificate; run: k2 tunnel switch {want}")
 '
             ;;
         subdomains)
@@ -1225,7 +1225,7 @@ if "e2eListener" in d:
             local projects_raw
             projects_raw=$(cli_request "/cli/companion/projects" 2>/dev/null)
             printf '%s' "$raw" | K2_PROJECTS_JSON="$projects_raw" python3 -c '
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 try:
     d = json.loads(sys.stdin.read())
 except Exception as e:
@@ -1249,9 +1249,9 @@ if not primary and not targets:
     sys.exit(0)
 rows = []
 if primary:
-    rows.append((f"{primary}.k2.dev", "daemon (primary)", "-"))
+    rows.append((f"{primary}.{ZONE}", "daemon (primary)", "-"))
 for label in sorted(targets):
-    host = f"{label}.{primary}.k2.dev" if primary else label
+    host = f"{label}.{primary}.{ZONE}" if primary else label
     t = targets[label]
     # 0074 shape: {"target": ..., "projectId": ...}; pre-0074 daemons
     # sent the bare endpoint string — render both honestly.

@@ -1573,7 +1573,8 @@ fn remote_addresses_and_readers() {
     let esc = |t: &str| t.replace('"', "\\\"").replace('`', "\\`");
     let mut parts = vec![
         esc(&remote::empty_agent()),
-        esc(&remote::bad_chat()),
+        // The shell names the zone through $_K2_ZONE, this build's own.
+        esc(&remote::bad_chat().replace(k2_client::hosts::ZONE_SUFFIX, ".$_K2_ZONE")),
         esc(&remote::at_hint("${agent}", "${host}")),
         esc(&remote::no_fed("$host")),
     ];

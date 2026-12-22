@@ -38,7 +38,7 @@ fn the_shell_s_lines() {
         r#"' 2>/dev/null)" || token_set="no""#,
         r#"    echo "K2 Connect account""#,
         r#"    echo "  Account session: $acc_present$([ -n "$acc_email" ] && echo "  ($acc_email)")""#,
-        r#"        printf '  Paired subdomain: %s → https://%s.k2.dev\n' "$sub" "$sub""#,
+        r#"        printf '  Paired subdomain: %s → https://%s.%s\n' "$sub" "$sub" "$_K2_ZONE""#,
         r#"        printf '%s\n' "  Paired subdomain: (none)""#,
         r#"    echo "  Tunnel token:     $token_set""#,
         r#"    if _connect_require_daemon 2>/dev/null; then"#,

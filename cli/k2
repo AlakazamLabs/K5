@@ -32,6 +32,12 @@ _K2_CLI_NAME=k2
 # The product's own name, for a line that names it from code (a daemon's
 # hint template's {product}, _k2_hint_fill). The brand flip rewrites it.
 _K2_PRODUCT_NAME="K2"
+# The zone this copy's servers are under, as its k5 program names their
+# hosts: ".k2.dev" in brand k2's copy; brand k5's says ".k5.dev" here (the
+# copy's quoted-zone swap, scripts/brand/shell_words.py zone_pairs). A line
+# the shell prints from code names a host with _K2_ZONE (its Python too).
+_K2_ZONE_SUFFIX=".k2.dev"
+export _K2_ZONE="${_K2_ZONE_SUFFIX#.}"
 # The line after "It can't be requested." (0.46.18): with no card to raise,
 # feedback to the product's team. Built from the two names above (the
 # brand's), so a brand build says its own; the embedded Python blocks read
@@ -5216,7 +5222,7 @@ _send_remote_msg() {
 s = sys.stdin.read().strip().lower()
 print("-".join(p for p in s.split() if p))')
             if [ -z "$agent" ] || [ -z "$sidecar" ] || [[ "$sidecar" == */* ]] || [[ "$sidecar" == *:* ]]; then
-                echo "k2 msg: a chat on another server is <agent>/<chat>::<host> (one slash), e.g. ada/notes::box.example.k2.dev." >&2
+                echo "k2 msg: a chat on another server is <agent>/<chat>::<host> (one slash), e.g. ada/notes::box.example.$_K2_ZONE." >&2
                 return 2
             fi
             ;;
@@ -8760,7 +8766,7 @@ _daemon_usage() {
     echo "    systemctl restart). Agent sessions hosted by k2-ptyd keep running."
     echo "    --sessions: end the agent sessions too (they start fresh)."
     echo "    --host:  restart a REMOTE daemon with no GUI by POSTing"
-    echo "             <base-url>/cli/daemon/restart (e.g. --host https://<sub>.k2.dev)."
+    echo "             <base-url>/cli/daemon/restart (e.g. --host https://<sub>.$_K2_ZONE)."
     echo "             Authorizes with the owner token OR an Owner/Admin connect-user"
     echo "             session token. Without one: this computer's own, when the"
     echo "             address is this computer's or allowed (allow-host)."
@@ -18985,12 +18991,12 @@ cmd_app_catalog() {
             _compute_call GET /cli/app/catalog ""
             if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
             printf '%s' "$_CP_BODY" | python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 v = json.load(sys.stdin)
 for e in v.get("entries", []):
     a = e.get("defaultAddress") or {}
     ver = e.get("version") or "not pinned yet"
-    print("%-12s %-7s %-14s %s  (%s, %s)" % (e["entry"], e["name"], ver, a.get("url") or (a.get("label", "") + ".<box>.k2.dev"), e.get("verified") or "not verified yet: nothing pinned", e.get("license")))
+    print("%-12s %-7s %-14s %s  (%s, %s)" % (e["entry"], e["name"], ver, a.get("url") or (a.get("label", "") + ".<box>." + ZONE), e.get("verified") or "not verified yet: nothing pinned", e.get("license")))
     print("             %s" % e.get("summary", ""))
     if e.get("alreadyDeployed"):
         print("             already deployed as %s (one per box)" % e["alreadyDeployed"])
@@ -22943,7 +22949,7 @@ EOF
         return 0
     fi
     printf '%s' "$_CP_BODY" | python3 -c '
-import json, sys
+import json, sys, os
 v = json.load(sys.stdin)
 if v.get("already"):
     print("%s already serves %s%s" % (v.get("app"), v.get("label"), (" (" + v["note"] + ")") if v.get("note") else ""))
@@ -22972,10 +22978,10 @@ cmd_app_domains() {
     _compute_call GET /cli/app/domains "app=$(urlencode "$app")"
     if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
     printf '%s' "$_CP_BODY" | python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 v = json.load(sys.stdin)
 def host(r):
-    return r.get("host") or (r.get("label") + ".<box>.k2.dev")
+    return r.get("host") or (r.get("label") + ".<box>." + ZONE)
 print("%s  (its own label)" % host(v["own"]))
 for t in v.get("taken") or []:
     print("%s  (taken from --cmd service %s; k2 app label return to undo)" % (host(t), t.get("from")))
@@ -23072,7 +23078,7 @@ cmd_app_domain_custom() {
 # Print one custom domain answer (add / check / primary).
 _app_custom_print() {
     python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 v = json.load(sys.stdin)
 if v.get("removed"):
     print("%s no longer serves %s (%s)" % (v.get("app"), v["removed"], v.get("note") or ""))
@@ -23096,7 +23102,7 @@ if rs:
     print("  K2 Connect: %s" % words.get(rs, rs))
 t = v.get("txt")
 if isinstance(t, dict) and t.get("planted"):
-    print("  K2 set the TXT record in your k2.dev zone")
+    print("  K2 set the TXT record in your %s zone" % ZONE)
 elif isinstance(t, dict) and t.get("why"):
     print("  TXT not set by K2: %s" % t["why"])
 su = c.get("setup") or {}
@@ -53469,7 +53475,7 @@ cli_post_uds() {
 # holds the name); otherwise it is local only, and nothing is queued.
 _k2_tunnel_release_print() {
     printf '%s' "$1" | python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 try:
     d = json.loads(sys.stdin.read())
 except Exception as e:
@@ -53478,7 +53484,7 @@ if d.get("error"):
     err = d["error"]
     print(f"Failed to release tunnel identity: {err}", file=sys.stderr); sys.exit(1)
 sub = (d.get("subdomain") or "").strip()
-label = f"{sub}.k2.dev" if sub else "its subdomain"
+label = f"{sub}.{ZONE}" if sub else "its subdomain"
 if d.get("alreadyReleased"):
     print(f"This device was already released from {label}.")
 elif d.get("localOnly"):
@@ -53644,7 +53650,7 @@ if os.environ.get("START"): b["start"] = os.environ["START"] == "true"
 print(json.dumps(b))
 ')
             cli_post_json "/cli/tunnel/switch" "$body" | python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 try:
     d = json.loads(sys.stdin.read())
 except Exception as e:
@@ -53659,7 +53665,7 @@ for s in d.get("steps") or []:
     print(f"  [{mark}] {step}: {detail}")
 if d.get("ok"):
     sub = d.get("subdomain") or ""
-    print(f"Switched to {sub}.k2.dev.")
+    print(f"Switched to {sub}.{ZONE}.")
 else:
     err = d.get("error") or "unknown error"
     print(f"Switch failed: {err}", file=sys.stderr)
@@ -53693,7 +53699,7 @@ except Exception:
 ' "${K2_HOME}/tunnel.json" 2>/dev/null || true)
                 echo "k2 tunnel release unpairs THIS DEVICE from its subdomain:" >&2
                 if [ -n "$_sub" ]; then
-                    echo "  - ${_sub}.k2.dev stops routing here; this copy of the identity is refused" >&2
+                    echo "  - ${_sub}.$_K2_ZONE stops routing here; this copy of the identity is refused" >&2
                 else
                     echo "  - this device's tunnel identity is deleted" >&2
                 fi
@@ -53735,7 +53741,7 @@ except Exception:
             raw=$(cli_request "/cli/tunnel/status")
             if [ "$as_json" = "1" ]; then printf '%s\n' "$raw"; return 0; fi
             printf '%s' "$raw" | python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 try:
     d = json.loads(sys.stdin.read())
 except Exception as e:
@@ -53819,19 +53825,19 @@ if isinstance(rl, dict):
     print(f"  Relays:     {relays} [{src}]")
     if rl.get("relay_default"):
         by = {"env": "K2_RELAY_DEFAULT in the daemon environment, which wins over tunnel.json", "tunnel.json": "relay_default in " + (rl.get("config_file") or "tunnel.json")}.get(rl.get("relay_default_set_by"), "tunnel.json relay_default or K2_RELAY_DEFAULT")
-        what = "legacy (pre-0.46.6, the old built-in IP" if rl["relay_default"] == "legacy" else rl["relay_default"] + " (relay.k2.dev, the 0.46.6 default"
+        what = "legacy (pre-0.46.6, the old built-in IP" if rl["relay_default"] == "legacy" else rl["relay_default"] + " (relay.%s, the 0.46.6 default" % ZONE
         print("  Relay default: " + what + "; set by " + by + ")")
     if rl.get("config_file"):
         print("  Tunnel config: " + rl["config_file"])
     if rl.get("checked_at"):
         ts = datetime.datetime.fromtimestamp(rl["checked_at"]).strftime("%Y-%m-%d %H:%M")
-        print(f"  Relay list: checked with k2.dev {ts}")
+        print(f"  Relay list: checked with {ZONE} {ts}")
     if rl.get("active"):
         # 0.46.3: where the k2.dev DNS check says *.k2.dev points.
-        print("  Live relay: *.k2.dev points at " + rl["active"] + " (per k2.dev)")
+        print("  Live relay: *." + ZONE + " points at " + rl["active"] + " (per " + ZONE + ")")
     if rl.get("last_error") and str(rl["last_error"]).startswith("401"):
         # A pre-0.46.3 daemon reports the k2.dev 401 as an error.
-        print("  Relay list: k2.dev does not hand out a relay list for this tunnel token; the saved list stays in use")
+        print("  Relay list: " + ZONE + " does not hand out a relay list for this tunnel token; the saved list stays in use")
     elif rl.get("last_error"):
         print("  Relay list: last refresh failed: " + rl["last_error"])
     elif rl.get("notice"):
@@ -53866,10 +53872,10 @@ if "e2eListener" in d:
     if li:
         lsub = li.get("subdomain", "")
         lport = li.get("port", "")
-        print(f"  Encrypted listener: {lsub}.k2.dev (port {lport})")
+        print(f"  Encrypted listener: {lsub}.{ZONE} (port {lport})")
         want = (d.get("subdomain") or "").strip()
         if d.get("running") and want and want.lower() != str(lsub).lower():
-            print(f"  WARNING: the tunnel serves {want}.k2.dev but the listener holds the {lsub}.k2.dev certificate; run: k2 tunnel switch {want}")
+            print(f"  WARNING: the tunnel serves {want}.{ZONE} but the listener holds the {lsub}.{ZONE} certificate; run: k2 tunnel switch {want}")
 '
             ;;
         subdomains)
@@ -53884,7 +53890,7 @@ if "e2eListener" in d:
             local projects_raw
             projects_raw=$(cli_request "/cli/companion/projects" 2>/dev/null)
             printf '%s' "$raw" | K2_PROJECTS_JSON="$projects_raw" python3 -c '
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 try:
     d = json.loads(sys.stdin.read())
 except Exception as e:
@@ -53908,9 +53914,9 @@ if not primary and not targets:
     sys.exit(0)
 rows = []
 if primary:
-    rows.append((f"{primary}.k2.dev", "daemon (primary)", "-"))
+    rows.append((f"{primary}.{ZONE}", "daemon (primary)", "-"))
 for label in sorted(targets):
-    host = f"{label}.{primary}.k2.dev" if primary else label
+    host = f"{label}.{primary}.{ZONE}" if primary else label
     t = targets[label]
     # 0074 shape: {"target": ..., "projectId": ...}; pre-0074 daemons
     # sent the bare endpoint string — render both honestly.
@@ -54297,7 +54303,7 @@ sys.stdout.write(sub)
 _connect_subdomain_render() {
     local pretty="$1"
     python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 pretty = sys.argv[1]
 raw = sys.stdin.read()
 nl = raw.find("\n")
@@ -54326,8 +54332,8 @@ if err == "pro_required":
     sub = detail if detail else "This subdomain"
     sys.stderr.write(
         "%s needs the Pro plan to create nested subdomains.\n"
-        "  Upgrade your plan on the dashboard: https://k2.dev/dashboard\n"
-        % (sub,)
+        "  Upgrade your plan on the dashboard: https://%s/dashboard\n"
+        % (sub, ZONE)
     )
     sys.exit(1)
 msgs = {
@@ -54337,7 +54343,7 @@ msgs = {
     "label_is_primary": "That label is your primary subdomain — it cannot be reassigned here.",
     "primary_undeletable": "Your primary subdomain cannot be removed.",
     "not_found": "No such subdomain.",
-    "invalid_token": "Tunnel token rejected — choose your handle again in Settings → Network → Server handle (k2.dev account → Handle) to refresh it.",
+    "invalid_token": "Tunnel token rejected — choose your handle again in Settings → Network → Server handle (" + ZONE + " account → Handle) to refresh it.",
 }
 m = msgs.get(err)
 if m is None:
@@ -56237,7 +56243,7 @@ EOF
     cp_raw="$(_connect_curl GET "/subdomains")" || exit $?
     if [ "$as_json" = "true" ]; then
         printf '%s' "$cp_raw" | SELF="$self" python3 -c '
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 raw = sys.stdin.read()
 nl = raw.find("\n")
 if nl < 0:
@@ -56278,7 +56284,7 @@ if row is None and self_label:
         if label_of(s) == self_label:
             row = s; break
 if row is None:
-    host = ("%s.k2.dev" % self_label) if self_label else None
+    host = ("%s.%s" % (self_label, ZONE)) if self_label else None
     print(json.dumps({
         "connected": bool(self_label),
         "host": host,
@@ -56299,7 +56305,7 @@ print(json.dumps({
         return 0
     fi
     printf '%s' "$cp_raw" | SELF="$self" _connect_subdomain_render '
-import os, sys
+import os, sys; ZONE = os.environ["_K2_ZONE"]
 self_label = (os.environ.get("SELF") or "").strip().lower()
 subs = d.get("subdomains", []) if isinstance(d, dict) else []
 
@@ -56325,7 +56331,7 @@ if row is None and self_label:
 
 if row is None:
     if self_label:
-        print("Connected: %s.k2.dev" % self_label)
+        print("Connected: %s.%s" % (self_label, ZONE))
         print("  Plan: unknown (subdomain not found in your account list)")
     else:
         print("Not connected to a K2 Connect subdomain.")
@@ -56346,7 +56352,7 @@ else:
     plan = "unknown"
 print("Connected: %s · Plan: %s" % (host, plan))
 if tier in ("single", "free"):
-    print("  Manage your plan on the dashboard: https://k2.dev/dashboard")
+    print("  Manage your plan on the dashboard: https://%s/dashboard" % ZONE)
 '
 }
 
@@ -56518,13 +56524,13 @@ _refuse_reserved_nested_label() {
             echo "Error: reserved_label: 'skin' is reserved. Pick another nested label for your UI (k2 study apps; leftover: k2 study skins)." >&2
             exit 1 ;;
         meet)
-            echo "Error: reserved_label: 'meet' is reserved for K2 Meet (meet.<box>.k2.dev). Pick another nested label." >&2
+            echo "Error: reserved_label: 'meet' is reserved for K2 Meet (meet.<box>.$_K2_ZONE). Pick another nested label." >&2
             exit 1 ;;
         chat)
-            echo "Error: reserved_label: 'chat' is reserved for K2 chat (chat.<box>.k2.dev). Pick another nested label." >&2
+            echo "Error: reserved_label: 'chat' is reserved for K2 chat (chat.<box>.$_K2_ZONE). Pick another nested label." >&2
             exit 1 ;;
         mail)
-            echo "Error: reserved_label: 'mail' is reserved for K2 webmail (mail.<box>.k2.dev). Pick another nested label." >&2
+            echo "Error: reserved_label: 'mail' is reserved for K2 webmail (mail.<box>.$_K2_ZONE). Pick another nested label." >&2
             exit 1 ;;
     esac
 }
@@ -59928,7 +59934,7 @@ _connect_supabase_sign_in() {
     local email="$1" password="$2"
     printf '%s' "$password" | EMAIL="$email" \
     SUPA_URL="${_K2_CONNECT_DB_URL_RESOLVED:-$_K2_SUPABASE_URL}" SUPA_KEY="$_K2_SUPABASE_ANON_KEY" K2_UA="$_K2_CONNECT_UA" _K2_PY_TLS="$_K2_PY_TLS" _K5_PY_HTTP="$_K5_PY_HTTP" _K5_PY_HEADERS="" _K2_DB_GUARD_PY="$_K2_DB_GUARD_PY" python3 -c '
-import json, os, sys, urllib.request, urllib.error
+import json, os, sys, urllib.request, urllib.error; ZONE = os.environ["_K2_ZONE"]
 exec(os.environ.pop("_K5_PY_HTTP"))
 exec(os.environ.pop("_K2_PY_TLS")); k2_tls_install()
 exec(os.environ.pop("_K2_DB_GUARD_PY"))
@@ -59947,7 +59953,7 @@ except urllib.error.HTTPError as e:
     raw = e.read().decode() if e.fp else ""
     status = e.code
 except Exception as e:
-    sys.stderr.write("Error: could not reach k2.dev account service: %s\n" % e)
+    sys.stderr.write("Error: could not reach %s account service: %s\n" % (ZONE, e))
     sys.exit(1)
 base = os.environ["SUPA_URL"].rstrip("/")
 if status in (401, 403) and k2db_applies(base):
@@ -60035,7 +60041,7 @@ _connect_claim_subdomain() {
     # The access token reaches python on stdin, never argv or the environment.
     printf '%s' "$access" | LABEL="$label" DID="$device_id" DLBL="$device_label" \
     SUPA_URL="${_K2_CONNECT_DB_URL_RESOLVED:-$_K2_SUPABASE_URL}" SUPA_KEY="$_K2_SUPABASE_ANON_KEY" K2_UA="$_K2_CONNECT_UA" _K2_PY_TLS="$_K2_PY_TLS" _K5_PY_HTTP="$_K5_PY_HTTP" _K5_PY_HEADERS="" _K2_DB_GUARD_PY="$_K2_DB_GUARD_PY" python3 -c '
-import json, os, sys, urllib.request, urllib.error
+import json, os, sys, urllib.request, urllib.error; ZONE = os.environ["_K2_ZONE"]
 exec(os.environ.pop("_K5_PY_HTTP"))
 exec(os.environ.pop("_K2_PY_TLS")); k2_tls_install()
 exec(os.environ.pop("_K2_DB_GUARD_PY"))
@@ -60087,7 +60093,7 @@ if holder and holder != os.environ["DID"]:
     label = os.environ["LABEL"]
     hl = row.get("holder_label") or holder
     sys.stderr.write(
-        "Error: %s.k2.dev is in use on another device (%s) — stop it there first.\n" % (label, hl)
+        "Error: %s.%s is in use on another device (%s) — stop it there first.\n" % (label, ZONE, hl)
     )
     sys.exit(1)
 '
@@ -60162,7 +60168,7 @@ cmd_connect_login() {
         [ -z "$account_email" ] && account_email="(token)"
     else
         if [ -z "$email" ]; then
-            printf "k2.dev email: " >&2
+            printf "%s email: " "$_K2_ZONE" >&2
             IFS= read -r email || true
         fi
         if [ -z "$email" ]; then
@@ -60170,9 +60176,9 @@ cmd_connect_login() {
             return 2
         fi
         password="$(python3 -c '
-import getpass, sys
+import getpass, sys, os; ZONE = os.environ["_K2_ZONE"]
 try:
-    pw = getpass.getpass("k2.dev password: ")
+    pw = getpass.getpass("%s password: " % ZONE)
 except (EOFError, KeyboardInterrupt):
     sys.stderr.write("\nError: password prompt cancelled.\n")
     sys.exit(1)
@@ -60214,13 +60220,13 @@ if isinstance(rows, list):
     rows = [{k: v for k, v in r.items() if k != "tunnel_token"} if isinstance(r, dict) else r for r in rows]
 print(json.dumps(rows))')" || return 1
     pick_json=$(SUBS_JSON="$subs_public" WANT="$subdomain" python3 -c '
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 rows = json.loads(os.environ.get("SUBS_JSON") or "[]")
 want = (os.environ.get("WANT") or "").strip().lower()
 if not rows:
     sys.stderr.write(
         "Error: this account has no purchased subdomains.\n"
-        "Buy one at https://k2.dev/dashboard then re-run: k2 connect login\n"
+        "Buy one at https://%s/dashboard then re-run: k2 connect login\n" % ZONE
     )
     sys.exit(1)
 # Normalize
@@ -60235,7 +60241,7 @@ for r in rows:
 if not norm:
     sys.stderr.write(
         "Error: this account has no purchased subdomains.\n"
-        "Buy one at https://k2.dev/dashboard then re-run: k2 connect login\n"
+        "Buy one at https://%s/dashboard then re-run: k2 connect login\n" % ZONE
     )
     sys.exit(1)
 chosen = None
@@ -60250,13 +60256,13 @@ if want:
 else:
     if len(norm) == 1:
         chosen = norm[0]
-        sys.stderr.write("Using only subdomain: %s.k2.dev\n" % (chosen.get("label") or "?"))
+        sys.stderr.write("Using only subdomain: %s.%s\n" % (chosen.get("label") or "?", ZONE))
     else:
         sys.stderr.write("Your subdomains:\n")
         for i, r in enumerate(norm, 1):
             st = (r.get("status") or "").strip()
             extra = (" (%s)" % st) if st and st != "active" else ""
-            sys.stderr.write("  %d) %s.k2.dev%s\n" % (i, r.get("label") or "?", extra))
+            sys.stderr.write("  %d) %s.%s%s\n" % (i, r.get("label") or "?", ZONE, extra))
         sys.stderr.write("Pick a number [1-%d]: " % len(norm))
         sys.stderr.flush()
         try:
@@ -60347,7 +60353,7 @@ if d.get("tokenSet") is False and not d.get("subdomain"):
     # never the live line.
     start_resp=$(cli_send cli_post "/cli/tunnel/start" "subdomain=$(urlencode "$label")") || start_resp=""
     printf '%s' "$start_resp" | LABEL="$label" python3 -c '
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 raw = sys.stdin.read()
 label = os.environ.get("LABEL") or "?"
 if not raw.strip():
@@ -60366,7 +60372,7 @@ if err is not None:
     hint = err.get("hint") if isinstance(err, dict) else err
     sys.stderr.write("Error starting tunnel: %s\n" % hint)
     sys.exit(1)
-url = d.get("public_url") or ("https://%s.k2.dev" % label)
+url = d.get("public_url") or ("https://%s.%s" % (label, ZONE))
 print("✓ live at %s" % url)
 ' || return 1
 }
@@ -60424,7 +60430,7 @@ else:
     echo "K2 Connect account"
     echo "  Account session: $acc_present$([ -n "$acc_email" ] && echo "  ($acc_email)")"
     if [ -n "$sub" ]; then
-        printf '  Paired subdomain: %s → https://%s.k2.dev\n' "$sub" "$sub"
+        printf '  Paired subdomain: %s → https://%s.%s\n' "$sub" "$sub" "$_K2_ZONE"
     else
         printf '%s\n' "  Paired subdomain: (none)"
     fi
@@ -60500,7 +60506,7 @@ except Exception:
 ' 2>/dev/null || true
     fi
     _connect_account_clear
-    echo "Logged out of k2.dev account (cleared ~/.k2/connect-account.json)."
+    echo "Logged out of $_K2_ZONE account (cleared ~/.k2/connect-account.json)."
     echo "Tunnel pairing is unchanged. To unpair this device: k2 tunnel release --confirm"
 }
 
@@ -98744,7 +98750,7 @@ _mail_py() {
     M_BK_MAX_LOCAL_GB="${M_BK_MAX_LOCAL_GB:-}" M_BK_CONFIRM="${M_BK_CONFIRM:-}" \
     _K5_PY_HTTP="$_K5_PY_HTTP" _K5_PY_HEADERS="$(_k5_py_headers)" python3 -c "$_K2_PY_STDIN_BOOT"
 import base64, json, os, socket, sys, time
-import urllib.error, urllib.parse, urllib.request
+import urllib.error, urllib.parse, urllib.request; ZONE = os.environ["_K2_ZONE"]
 # Loopback and plain http skip the proxy; remote https may use it.
 exec(os.environ["_K2_PY_PROXY_RULE"])
 exec(os.environ.pop("_K5_PY_HTTP"))
@@ -101594,7 +101600,7 @@ elif verb == "ptr_set":
             d.get("originIpv4") or "?",
             d.get("aligned")))
         if d.get("ptrSource") == "authoritative":
-            print("published ptr: %s  (k2.dev, authoritative nameservers)" % d.get("ptr"))
+            print("published ptr: %s  (%s, authoritative nameservers)" % (d.get("ptr"), ZONE))
             print("local ptr    : %s" % (d.get("ptrLocal") or "(none)"))
         elif d.get("ptr"):
             print("live ptr: %s" % d.get("ptr"))
@@ -114710,7 +114716,7 @@ _dns_is_uint() {
 # Inputs: RESP (raw body), AS_JSON (true|false), D_VERB (access|list|records|add|remove|verify).
 _dns_handle_resp() {
     RESP="${RESP:-}" AS_JSON="${AS_JSON:-false}" D_VERB="${D_VERB:-}" python3 - <<'PYEOF'
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -114747,7 +114753,7 @@ USAGE_CODES = frozenset({
 # not a Settings toggle, so no Settings teaching is appended.
 PENDING_NS_CODES = frozenset({"zone_pending_ns"})
 PENDING_NS_HINT = (
-    "Pending: this zone's nameservers don't point at k2.dev yet — set them at "
+    "Pending: this zone's nameservers don't point at " + ZONE + " yet — set them at "
     "the registrar (k2 domain list shows which). The server re-checks by itself; "
     "to check now: k2 domain refresh <apex>"
 )
@@ -114831,7 +114837,7 @@ if verb == "list":
     if not zones:
         # GH#35 — empty list when manage is on: zone lifecycle is dashboard-only.
         print("(no DNS zones)")
-        print("hint: add a zone in the K2 Connect dashboard (https://k2.dev), then delegate NS to ns1.k2.dev / ns2.k2.dev — agents cannot create zones")
+        print("hint: add a zone in the K2 Connect dashboard (https://%s), then delegate NS to ns1.k2.dev / ns2.k2.dev — agents cannot create zones" % ZONE)
         sys.exit(0)
     print("%-28s  %-12s  %s" % ("DOMAIN", "STATUS", "ID"))
     for z in zones:
@@ -114849,7 +114855,7 @@ if verb == "list":
             ns = [str(n) for n in (z.get("nameservers") or []) if n]
             print("  Pending: point nameservers to %s (record writes refused until active; "
                   "this server re-checks by itself)" % (
-                ", ".join(ns) if ns else "the k2.dev nameservers (k2 domain list shows them)"))
+                ", ".join(ns) if ns else "the %s nameservers (k2 domain list shows them)" % ZONE))
     sys.exit(0)
 
 if verb == "records":
@@ -115321,7 +115327,7 @@ print(json.dumps({"error": {"code": os.environ["CODE"], "hint": os.environ["HINT
 
 _dom_handle_resp() {
     RESP="${RESP:-}" AS_JSON="${AS_JSON:-false}" D_VERB="${D_VERB:-}" python3 - <<'PYEOF'
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -115398,20 +115404,20 @@ def pending_lines(row, indent="  "):
     apex = (row.get("apex") or "<apex>") if isinstance(row, dict) else "<apex>"
     if isinstance(row, dict) and row.get("zoneMissing"):
         # DN12d: the zone id was not in k2.dev's last list for this server.
-        print("%sNot found on k2.dev for this server (removed, or moved to another "
-              "account) — k2 domain refresh %s, or remove and add it again" % (indent, apex))
+        print("%sNot found on %s for this server (removed, or moved to another "
+              "account) — k2 domain refresh %s, or remove and add it again" % (indent, ZONE, apex))
     if isinstance(row, dict) and row.get("readOnly"):
-        print("%sRead-only: %s on k2.dev — records serve, writes are refused (zone_readonly)" % (
-            indent, row.get("status") or "on hold"))
+        print("%sRead-only: %s on %s — records serve, writes are refused (zone_readonly)" % (
+            indent, row.get("status") or "on hold", ZONE))
     if not is_pending(row):
         return
     ns = [str(n) for n in (row.get("nameservers") or []) if n]
     print("%sPending: point nameservers to %s" % (
-        indent, ", ".join(ns) if ns else "the k2.dev nameservers (see your k2.dev dashboard)"))
+        indent, ", ".join(ns) if ns else "the %s nameservers (see your %s dashboard)" % (ZONE, ZONE)))
     if row.get("created"):
-        print("%sAuto-added to your k2.dev account" % indent)
-    print("%sThis server re-checks with k2.dev by itself; to check now: k2 domain refresh %s" % (
-        indent, apex))
+        print("%sAuto-added to your %s account" % (indent, ZONE))
+    print("%sThis server re-checks with %s by itself; to check now: k2 domain refresh %s" % (
+        indent, ZONE, apex))
 
 def renew_suffix(row):
     # K2-issued certificate renewal (daemon renews 30 days before expiry).
@@ -115447,7 +115453,7 @@ def state_words(row):
     if is_pending(row):
         return "pending nameservers"
     if row.get("readOnly"):
-        return "K2-hosted DNS (read-only: %s on k2.dev)" % (row.get("status") or "on hold")
+        return "K2-hosted DNS (read-only: %s on %s)" % (row.get("status") or "on hold", ZONE)
     return "K2-hosted DNS (writable)" if row.get("dnsWrite") else "BYO DNS (inventory only)"
 
 if verb == "add":

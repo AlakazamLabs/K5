@@ -261,7 +261,7 @@ _daemon_usage() {
     echo "    systemctl restart). Agent sessions hosted by k2-ptyd keep running."
     echo "    --sessions: end the agent sessions too (they start fresh)."
     echo "    --host:  restart a REMOTE daemon with no GUI by POSTing"
-    echo "             <base-url>/cli/daemon/restart (e.g. --host https://<sub>.k2.dev)."
+    echo "             <base-url>/cli/daemon/restart (e.g. --host https://<sub>.$_K2_ZONE)."
     echo "             Authorizes with the owner token OR an Owner/Admin connect-user"
     echo "             session token. Without one: this computer's own, when the"
     echo "             address is this computer's or allowed (allow-host)."

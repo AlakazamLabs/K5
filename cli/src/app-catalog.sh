@@ -232,12 +232,12 @@ cmd_app_catalog() {
             _compute_call GET /cli/app/catalog ""
             if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
             printf '%s' "$_CP_BODY" | python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 v = json.load(sys.stdin)
 for e in v.get("entries", []):
     a = e.get("defaultAddress") or {}
     ver = e.get("version") or "not pinned yet"
-    print("%-12s %-7s %-14s %s  (%s, %s)" % (e["entry"], e["name"], ver, a.get("url") or (a.get("label", "") + ".<box>.k2.dev"), e.get("verified") or "not verified yet: nothing pinned", e.get("license")))
+    print("%-12s %-7s %-14s %s  (%s, %s)" % (e["entry"], e["name"], ver, a.get("url") or (a.get("label", "") + ".<box>." + ZONE), e.get("verified") or "not verified yet: nothing pinned", e.get("license")))
     print("             %s" % e.get("summary", ""))
     if e.get("alreadyDeployed"):
         print("             already deployed as %s (one per box)" % e["alreadyDeployed"])

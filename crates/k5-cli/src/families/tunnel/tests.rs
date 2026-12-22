@@ -122,7 +122,7 @@ fn the_status_reader_s_lines() {
         ),
         (
             line::ACTIVE,
-            r#"print("  Live relay: *.k2.dev points at " + rl["active"] + " (per k2.dev)")"#,
+            r#"print("  Live relay: *." + ZONE + " points at " + rl["active"] + " (per " + ZONE + ")")"#,
         ),
         (
             line::FAILED,
@@ -235,9 +235,11 @@ fn the_shell_s_arms_and_lines() {
             "cmd_tunnel no longer prints {l:?}"
         );
     }
-    assert!(body.contains(
-        r#"echo "  - ${_sub}.k2.dev stops routing here; this copy of the identity is refused" >&2"#
-    ));
+    // The shell names the zone through $_K2_ZONE, this build's own.
+    assert!(body.contains(&format!(
+        "echo \"{}\" >&2",
+        release_sub_line("${_sub}").replace(k2_client::hosts::ZONE_SUFFIX, ".$_K2_ZONE")
+    )));
     assert!(body.contains(&format!(
         "                echo \"{}\" >&2\n                exit 2",
         k2(SWITCH_USAGE)

@@ -128,7 +128,7 @@ sys.stdout.write(sub)
 _connect_subdomain_render() {
     local pretty="$1"
     python3 -c '
-import json, sys
+import json, sys, os; ZONE = os.environ["_K2_ZONE"]
 pretty = sys.argv[1]
 raw = sys.stdin.read()
 nl = raw.find("\n")
@@ -157,8 +157,8 @@ if err == "pro_required":
     sub = detail if detail else "This subdomain"
     sys.stderr.write(
         "%s needs the Pro plan to create nested subdomains.\n"
-        "  Upgrade your plan on the dashboard: https://k2.dev/dashboard\n"
-        % (sub,)
+        "  Upgrade your plan on the dashboard: https://%s/dashboard\n"
+        % (sub, ZONE)
     )
     sys.exit(1)
 msgs = {
@@ -168,7 +168,7 @@ msgs = {
     "label_is_primary": "That label is your primary subdomain — it cannot be reassigned here.",
     "primary_undeletable": "Your primary subdomain cannot be removed.",
     "not_found": "No such subdomain.",
-    "invalid_token": "Tunnel token rejected — choose your handle again in Settings → Network → Server handle (k2.dev account → Handle) to refresh it.",
+    "invalid_token": "Tunnel token rejected — choose your handle again in Settings → Network → Server handle (" + ZONE + " account → Handle) to refresh it.",
 }
 m = msgs.get(err)
 if m is None:
@@ -1859,7 +1859,7 @@ EOF
     cp_raw="$(_connect_curl GET "/subdomains")" || exit $?
     if [ "$as_json" = "true" ]; then
         printf '%s' "$cp_raw" | SELF="$self" python3 -c '
-import json, os, sys
+import json, os, sys; ZONE = os.environ["_K2_ZONE"]
 raw = sys.stdin.read()
 nl = raw.find("\n")
 if nl < 0:
@@ -1900,7 +1900,7 @@ if row is None and self_label:
         if label_of(s) == self_label:
             row = s; break
 if row is None:
-    host = ("%s.k2.dev" % self_label) if self_label else None
+    host = ("%s.%s" % (self_label, ZONE)) if self_label else None
     print(json.dumps({
         "connected": bool(self_label),
         "host": host,
@@ -1921,7 +1921,7 @@ print(json.dumps({
         return 0
     fi
     printf '%s' "$cp_raw" | SELF="$self" _connect_subdomain_render '
-import os, sys
+import os, sys; ZONE = os.environ["_K2_ZONE"]
 self_label = (os.environ.get("SELF") or "").strip().lower()
 subs = d.get("subdomains", []) if isinstance(d, dict) else []
 
@@ -1947,7 +1947,7 @@ if row is None and self_label:
 
 if row is None:
     if self_label:
-        print("Connected: %s.k2.dev" % self_label)
+        print("Connected: %s.%s" % (self_label, ZONE))
         print("  Plan: unknown (subdomain not found in your account list)")
     else:
         print("Not connected to a K2 Connect subdomain.")
@@ -1968,7 +1968,7 @@ else:
     plan = "unknown"
 print("Connected: %s · Plan: %s" % (host, plan))
 if tier in ("single", "free"):
-    print("  Manage your plan on the dashboard: https://k2.dev/dashboard")
+    print("  Manage your plan on the dashboard: https://%s/dashboard" % ZONE)
 '
 }
 
@@ -2140,13 +2140,13 @@ _refuse_reserved_nested_label() {
             echo "Error: reserved_label: 'skin' is reserved. Pick another nested label for your UI (k2 study apps; leftover: k2 study skins)." >&2
             exit 1 ;;
         meet)
-            echo "Error: reserved_label: 'meet' is reserved for K2 Meet (meet.<box>.k2.dev). Pick another nested label." >&2
+            echo "Error: reserved_label: 'meet' is reserved for K2 Meet (meet.<box>.$_K2_ZONE). Pick another nested label." >&2
             exit 1 ;;
         chat)
-            echo "Error: reserved_label: 'chat' is reserved for K2 chat (chat.<box>.k2.dev). Pick another nested label." >&2
+            echo "Error: reserved_label: 'chat' is reserved for K2 chat (chat.<box>.$_K2_ZONE). Pick another nested label." >&2
             exit 1 ;;
         mail)
-            echo "Error: reserved_label: 'mail' is reserved for K2 webmail (mail.<box>.k2.dev). Pick another nested label." >&2
+            echo "Error: reserved_label: 'mail' is reserved for K2 webmail (mail.<box>.$_K2_ZONE). Pick another nested label." >&2
             exit 1 ;;
     esac
 }
