@@ -192,15 +192,28 @@ fn every_start_of_the_helper_uses_its_whole_environment() {
         }
         if code.contains("agent_cgroup::wrap(") || code.contains("agent_cgroup::wrap_with(") {
             callers.push(rel.clone());
-            assert!(code.contains(".env_clear()") || code.contains("env_is_whole: helper_spec.is_some()"), "{rel} starts the helper with more than its own environment");
+            // A sidecar's command-prints start goes through
+            // `sidecar_driver::run_prints`, which clears the environment
+            // and sets only the wrapped one (held below).
+            let through_prints = code.contains("driver::run_prints(");
+            assert!(
+                code.contains(".env_clear()") || code.contains("env_is_whole: helper_spec.is_some()") || through_prints,
+                "{rel} starts the helper with more than its own environment"
+            );
         }
     }
     callers.sort();
     assert_eq!(
         callers,
-        ["k2-core/src/terminal/daemon_pty.rs", "k2-daemon/src/jobs/runner.rs", "k2-daemon/src/publish_runtime.rs"],
+        ["k2-core/src/terminal/daemon_pty.rs", "k2-daemon/src/jobs/runner.rs", "k2-daemon/src/publish_runtime.rs", "k2-daemon/src/sidecar_custom.rs"],
         "a new start through the helper: name it here once it passes the wrapped environment whole"
     );
+    // The command-prints start: its environment is cleared and set to the
+    // wrapped one, nothing else.
+    let driver = std::fs::read_to_string(crates.join("k2-core/src/sidecar_driver.rs")).unwrap();
+    let body = &driver[driver.find("pub fn run_prints(").expect("run_prints")..];
+    let body = &body[..body.find("\n}\n").expect("its end")];
+    assert!(body.contains(".env_clear()") && body.contains(".envs(run.env)"), "run_prints passes the wrapped environment whole");
 }
 
 /// The session's variables reach the program only.
