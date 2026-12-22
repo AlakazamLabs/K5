@@ -77,5 +77,29 @@ n=$((n + 1))
 out=$(cd "$T/repo2" && env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T" FR_NO_TICKER=1 K2_JOB_CACHE="$T/c7" FR_BRAND=k2 FR_PART=1/1 bash -c "$(cat "$HERE/jobs/common.sh" "$HERE/jobs/cli.sh")" 2>&1 </dev/null); rc=$?
 if [ "$rc" != 0 ] && printf '%s' "$out" | grep -q "results table"; then echo "ok   a tests/cli job whose results table can't be written fails loudly"
 else bad=$((bad + 1)); echo "FAIL a tests/cli job whose results table can't be written (exit $rc; $(printf '%s' "$out" | grep FATAL | head -1))"; fi
+# The slots: two groups' builds on node-a (2 slots for this server) and one on node-b (1 slot), 4 + 1
+# workers taking 12 jobs from two pools: never more at once on a node than its share, each job once.
+n=$((n + 1))
+(
+    OUT="$T/slotrun"; mkdir -p "$OUT/slots" "$OUT/pool/k5-g1.claims" "$OUT/pool/k5-g2.claims" "$OUT/busy"
+    log() { :; }; FR_SLOT_POLL=0.1
+    printf '{"nodes":[{"name":"node-a","grant":{"maxParallel":2}},{"name":"node-b","grant":{"maxParallel":1}}]}' > "$OUT/nodes.json"
+    . "$HERE/slots.sh"
+    for i in 1 2 3 4 5 6; do echo "j1-$i|x"; done > "$OUT/pool/k5-g1"
+    for i in 1 2 3 4 5 6; do echo "j2-$i|x"; done > "$OUT/pool/k5-g2"
+    work() { # work <group> <node>
+        local line name
+        while line=$(pool_take k5 "$1"); do
+            name="${line%%|*}"; slot_take "$2" "$name" >/dev/null
+            echo "$name" >> "$OUT/ran"
+            ls "$OUT/slots/$2" | wc -l | tr -d ' ' | sed "s/^/$2 /" >> "$OUT/seen"
+            sleep 0.3; slot_give "$name"
+        done
+    }
+    work g1 node-a & work g1 node-a & work g2 node-a & work g2 node-a & work g2 node-b & wait
+    [ "$(sort "$OUT/ran" | uniq | wc -l | tr -d ' ')" = 12 ] && [ "$(wc -l < "$OUT/ran" | tr -d ' ')" = 12 ] || exit 1
+    awk '$1=="node-a" && $2>2 {e=1} $1=="node-b" && $2>1 {e=1} END {exit e}' "$OUT/seen"
+) && echo "ok   no node runs more of the run's jobs at once than its share, and every pooled job runs once" \
+  || { bad=$((bad + 1)); echo "FAIL the slots: a node ran more than its share at once, or a job ran twice or never"; }
 echo "selftest-jobs: $((n - bad)) of $n as expected"
 [ "$bad" = 0 ]

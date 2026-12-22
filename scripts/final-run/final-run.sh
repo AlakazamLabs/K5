@@ -5,7 +5,7 @@
 # repeats only what failed, alone, and writes one report.
 #
 #   scripts/final-run/final-run.sh [--sha REV] [--brands "k2 k5"]
-#       [--groups "daemon:2:4 k5cli:1:2 core:1:3"] [--cli-parts 12] [--web-shards 4]
+#       [--groups "daemon:3:4 k5cli:1:2 core:1:3"] [--cli-parts 12] [--web-shards 4]
 #       [--parts rust,oneproc,cli,web,mac] [--tier standard|batch]
 #       [--avoid NODE]... [--no-avoid] [--web-base BRAND=FILE]...
 #       [--out DIR] [--keep-caches|--clear-caches] [--plan]
@@ -86,7 +86,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 K5="${FR_K5:-k5}"
 
 usage() { sed -n '2,20p' "$0" >&2; exit 2; }
-SHA=HEAD BRANDS="k2 k5" WS_GROUPS="daemon:2:4 k5cli:1:2 core:1:3" CLI_PARTS=12 WEB_SHARDS=4 PARTS="rust,oneproc,cli,web,mac,gates"
+SHA=HEAD BRANDS="k2 k5" WS_GROUPS="daemon:3:4 k5cli:1:2 core:1:3" CLI_PARTS=12 WEB_SHARDS=4 PARTS="rust,oneproc,cli,web,mac,gates"
 TIER=standard OUT="" KEEP=0 PLAN=0 REPORT="" WEB_BASE=() CLI_AVOID=() NO_AVOID=0
 ONLY=0 ONLY_RUST="" ONLY_CLI=() ONLY_WEB=() WARM_FROM="" ONLY_GROUPS="" WARM=0 ON_NODE=""
 group_of() { case "$1" in k2-daemon) echo daemon ;; k5-cli) echo k5cli ;; *) echo core ;; esac; }
@@ -239,6 +239,16 @@ PY
 log "commit $SHA ($VERSION), $MODE run, nonce $NONCE, brands $BRANDS, ${#PLANNED[@]} jobs planned, tier $TIER, out $OUT"
 
 AV=(); for n in ${AVOID[@]+"${AVOID[@]}"}; do AV+=(--avoid "$n"); done
+# Each node's share for this server (its grant's maxParallel): no more of this run's jobs go to a
+# node at once than that (the rest wait here, not in the node's queue behind each other).
+mkdir -p "$OUT/slots"
+[ "$PLAN" = 1 ] || "$K5" compute nodes --json > "$OUT/nodes.json" 2>/dev/null || log "no node list: every node counts as 1 slot"
+. "$HERE/slots.sh"
+# Nodes that give this server fewer than 2 slots: a daemon build (18 jobs read it) goes elsewhere when it can.
+LOW_SHARE=(); [ -f "$OUT/nodes.json" ] && while read -r n; do [ -n "$n" ] && LOW_SHARE+=(--avoid "$n"); done < <(python3 -c '
+import json, sys
+for x in json.load(open(sys.argv[1])).get("nodes", []):
+    if int((x.get("grant") or {}).get("maxParallel") or 1) < 2: print(x.get("name"))' "$OUT/nodes.json" 2>/dev/null)
 script() { cat "$HERE/jobs/common.sh" "$HERE/jobs/$1"; }
 COPY_B64="$(base64 < "$HERE/cli_brand_copy.py" | tr -d '\n')"
 FEAT_B64="$(base64 < "$HERE/feature-sets.tsv" | tr -d '\n')"
@@ -354,7 +364,7 @@ run_on() { # run_on <name> <kind> <brand> <part> <group> <expect> <script> <envs
             fi
             # Moved only if it is now cancelled (never a started job); anything else is collected as usual.
             if [ "${st%% *}" = cancelled ]; then
-                printf '%s\t%s\n' "$id" "$name" >> "$OUT/moved.tsv"
+                printf '%s\t%s\t%s\n' "$id" "$name" "$((pw * 60))" >> "$OUT/moved.tsv"
                 log "$name $id waited ${pw} min on $node without starting: moved to a spare build"
                 spare=$(spare_cache "$brand" "$slot" "$node")
                 [ -n "$spare" ] || { log "$name: no spare build; its results stay missing"; return 1; }
@@ -366,34 +376,54 @@ run_on() { # run_on <name> <kind> <brand> <part> <group> <expect> <script> <envs
     collect "$name" "$id" "$wait"
 }
 
-# replica_jobs <brand> <group> <replica> <build id>: wait for that build, then everything that runs on it.
-replica_jobs() {
-    local b="$1" g="$2" r="$3" bid="$4" cache="fr-$S8-$NONCE-$1-$2$3" pids=() i s GR GS
-    grp "$g"
-    collect "build-$b-$g$r" "$bid" 200 || { log "build-$b-$g$r did not finish: its jobs are not sent (the counter shows them missing)"; return 1; }
-    [ "$PLAN" = 1 ] || grep -q '^FR BUILD DONE' "$OUT/jobs/build-$b-$g$r/log.txt" || { log "build-$b-$g$r failed"; return 1; }
-    if has rust; then
-        for i in $(seq "$r" "$GR" "$GS"); do
-            run_on "shard-$b-$g-$i" shard "$b" "$i/$GS" "$g" 40m rust.sh "FR_BRAND=$b,FR_MODE=shard,FR_PART=$i/$GS" "$cache" 200 \
-                --needs cmake@3,cargo-nextest,node@22 --cpus 6 --mem 24G --timeout 2h & pids+=($!)
-        done
-    fi
+# The jobs that read a group's build go in one pool per brand and group, longest first; every
+# finished build of the group (its replicas) takes them from it, as many at once as its node gives
+# this server slots (slot_take), so no node gets more of them than its share, and a node that
+# finishes early takes more.
+pool_init() { # pool_init <brand> <group>: the pool's lines: name|kind|part|expect|script|envs|options
+    local b="$1" g="$2" f="$OUT/pool/$1-$2" i s GR GS
+    grp "$g"; mkdir -p "$OUT/pool" "$f.claims"; : > "$f"
     if has oneproc; then
         for s in "${ONEPROC_SETS[@]}"; do
             IFS='|' read -r tag og orep bins excl <<< "$s"
             [ "$og" = "$g" ] || continue
-            [ "$orep" -le "$GR" ] || orep=$(( (orep - 1) % GR + 1 ))
-            [ "$orep" = "$r" ] || continue
-            run_on "oneproc-$b-$tag" oneproc "$b" "$tag" "$g" 75m rust.sh "FR_BRAND=$b,FR_MODE=oneproc,FR_BINARIES=$bins,FR_EXCLUDE=$excl" "$cache" 200 \
-                --needs cmake@3,cargo-nextest,node@22 --cpus 8 --mem 24G --timeout 2h & pids+=($!)
+            echo "oneproc-$b-$tag|oneproc|$tag|75m|rust.sh|FR_BRAND=$b,FR_MODE=oneproc,FR_BINARIES=$bins,FR_EXCLUDE=$excl|--needs cmake@3,cargo-nextest,node@22 --cpus 8 --mem 24G --timeout 2h" >> "$f"
+        done
+    fi
+    if has rust; then
+        for i in $(seq 1 "$GS"); do
+            echo "shard-$b-$g-$i|shard|$i/$GS|40m|rust.sh|FR_BRAND=$b,FR_MODE=shard,FR_PART=$i/$GS|--needs cmake@3,cargo-nextest,node@22 --cpus 6 --mem 24G --timeout 2h" >> "$f"
         done
     fi
     if has cli && [ "$g" = daemon ]; then
-        for i in $(seq "$r" "$GR" "$CLI_PARTS"); do
-            run_on "cli-$b-$i" cli "$b" "$i/$CLI_PARTS" "$g" 50m cli.sh "FR_BRAND=$b,FR_PART=$i/$CLI_PARTS,FR_COPY_PY_B64=$COPY_B64,FR_COPY_LABELS=$FR_COPY_LABELS" "$cache" 200 \
-                --needs cmake@3,cargo-nextest,node@22,bun --cpus 3 --mem 12G --timeout 2h & pids+=($!)
+        for i in $(seq 1 "$CLI_PARTS"); do
+            echo "cli-$b-$i|cli|$i/$CLI_PARTS|50m|cli.sh|FR_BRAND=$b,FR_PART=$i/$CLI_PARTS,FR_COPY_PY_B64=$COPY_B64,FR_COPY_LABELS=$FR_COPY_LABELS|--needs cmake@3,cargo-nextest,node@22,bun --cpus 3 --mem 12G --timeout 2h" >> "$f"
         done
     fi
+}
+# pool_worker <brand> <group> <cache> <node>: one of the build's slots: takes jobs until the pool is empty.
+pool_worker() {
+    local b="$1" g="$2" cache="$3" node="$4" line name kind part expect js envs opts o
+    while line=$(pool_take "$b" "$g"); do
+        IFS='|' read -r name kind part expect js envs opts <<< "$line"
+        read -r -a o <<< "$opts"
+        [ "$PLAN" = 1 ] || slot_take "$node" "$name" >/dev/null
+        run_on "$name" "$kind" "$b" "$part" "$g" "$expect" "$js" "$envs" "$cache" 200 "${o[@]}"
+        slot_give "$name"
+    done
+    return 0
+}
+# replica_jobs <brand> <group> <replica> <build id>: wait for that build, then take its share of the pool.
+replica_jobs() {
+    local b="$1" g="$2" r="$3" bid="$4" cache="fr-$S8-$NONCE-$1-$2$3" pids=() node k share
+    collect "build-$b-$g$r" "$bid" 200; local rc=$?
+    slot_give "build-$b-$g$r"
+    [ "$rc" = 0 ] || { log "build-$b-$g$r did not finish: its jobs go to the group's other builds (the counter shows any left missing)"; return 1; }
+    [ "$PLAN" = 1 ] || grep -q '^FR BUILD DONE' "$OUT/jobs/build-$b-$g$r/log.txt" || { log "build-$b-$g$r failed"; return 1; }
+    node=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("node") or "")' "$OUT/jobs/build-$b-$g$r/get.json" 2>/dev/null)
+    share=1; [ "$PLAN" = 1 ] || share=$(node_share "$node")
+    log "build-$b-$g$r on ${node:-?}: $share slot(s) there for this server: takes jobs from the $b $g pool"
+    for k in $(seq 1 "$share"); do pool_worker "$b" "$g" "$cache" "$node" & pids+=($!); done
     for p in ${pids[@]+"${pids[@]}"}; do wait "$p"; done
 }
 
@@ -572,15 +602,18 @@ else
                     # The fallback still keeps a replica off the nodes of its own group's earlier replicas.
                     for n in ${used[@]+"${used[@]}"}; do [ "${n%%=*}" = "$b-$gn" ] && mine+=(--avoid "${n#*=}"); done
                     opts=(--os linux --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$gn") --timeout 2h ${AV[@]+"${AV[@]}"})
-                    out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${spread[@]+"${spread[@]}"}) \
+                    low=(); [ "$gn" = daemon ] && low=(${LOW_SHARE[@]+"${LOW_SHARE[@]}"})
+                    out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${spread[@]+"${spread[@]}"} ${low[@]+"${low[@]}"}) \
+                        || out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${spread[@]+"${spread[@]}"}) \
                         || out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${mine[@]+"${mine[@]}"}) \
                         || { log "build-$b-$gn$r not sent"; continue; }
                     printf '%s\tbuild-%s-%s%s\n' "$cache" "$b" "$gn" "$r" >> "$OUT/caches.txt"
-                    n="${out#* }"; [ -n "$n" ] && [ "$n" != "$out" ] && [ "$n" != node-planned ] && used+=("$b-$gn=$n")
+                    n="${out#* }"; [ -n "$n" ] && [ "$n" != "$out" ] && [ "$n" != node-planned ] && { used+=("$b-$gn=$n"); slot_mark "$n" "build-$b-$gn$r"; }
                     printf '%s %s %s %s\n' "$b" "$gn" "$r" "${out%% *}" >> "$OUT/builds.tsv"
                 done
             done
         done
+        for b in $BRANDS; do for g in $WS_GROUPS; do pool_init "$b" "${g%%:*}"; done; done
         for b in $BRANDS; do
             ( pids=()
               while read -r bb g r id; do [ "$bb" = "$b" ] && { replica_jobs "$b" "$g" "$r" "$id" & pids+=($!); }; done < "$OUT/builds.tsv"

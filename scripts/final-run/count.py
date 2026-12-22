@@ -733,6 +733,18 @@ def collect(run):
     for r in reds:
         r["retry"] = retries.get((r["brand"], r["name"]), "")
 
+    # Waits that aren't in a job's own queueSecs: time a job waited here for a slot on its node
+    # (holds.tsv: name, node, seconds), and time in a node's queue before it was moved (moved.tsv:
+    # id, name, seconds).
+    held, before_move = {}, {}
+    hp, mp = os.path.join(run, "holds.tsv"), os.path.join(run, "moved.tsv")
+    for path, into, col in ((hp, held, 2), (mp, before_move, 2)):
+        if os.path.exists(path):
+            for l in open(path):
+                f = l.rstrip("\n").split("\t")
+                if len(f) > col and f[col].isdigit():
+                    nm = f[0] if into is held else f[1]
+                    into[nm] = into.get(nm, 0) + int(f[col])
     phases = {}
     for kind in ("build", "shard", "oneproc", "retry", "cli", "web", "mac", "gates"):
         js = [j for j in jobs if j["kind"] == kind]
@@ -743,7 +755,9 @@ def collect(run):
         e = [j["get"].get("endedAt") for j in js if j["get"].get("endedAt")]
         phases[kind] = dict(jobs=len(js), first_submit=min(s0) if s0 else None, first_start=min(st) if st else None,
                             last_end=max(e) if e else None, busy=sum(int(j["get"].get("durationSecs") or 0) for j in js),
-                            queued=sum(int(j["get"].get("queueSecs") or 0) for j in js), unfinished=sum(1 for j in js if not j["get"].get("endedAt")))
+                            queued=sum(int(j["get"].get("queueSecs") or 0) for j in js), unfinished=sum(1 for j in js if not j["get"].get("endedAt")),
+                            held=sum(held.get(j["name"], 0) for j in js), queued_moved=sum(before_move.get(j["name"], 0) for j in js),
+                            queued_max=max([int(j["get"].get("queueSecs") or 0) for j in js] or [0]))
     base_gone = {b: sorted(set(web_base[b][0]) - web_base_hit[b]) for b in brands if web_base.get(b, (None,))[0] is not None}
     op_unseen = [r for r in op_base.values() if not r["seen"]]
     return dict(jobs=jobs, brands=brands, rows=rows, reds=reds, slow=slow, missing=missing, problems=problems, info=info, op_unseen=op_unseen,
@@ -810,13 +824,16 @@ def report(run):
         out += [f"- {m['brand']} {m['part']}: {m['job']}: {m['why']}" for m in c["missing"]]
     st = meta.get("started") or 0
     out.append("\n## Wall clock per phase\n")
-    out.append("From the run's start; wall = first submit to last end of that kind of job; job time = the jobs' run time added up; queued = their waits added up.\n")
-    out.append("| phase | jobs | first start | last end | wall | job time | queued | unfinished |\n|---|--:|--:|--:|--:|--:|--:|--:|")
+    out.append("From the run's start; wall = first submit to last end of that kind of job; job time = the jobs' run time added up; "
+               "queued = their waits in the nodes' queues added up (longest one in brackets); held = waits here for a slot on their build's node "
+               "(this server's share there); queued, then moved = waits in a node's queue before the job was taken back and sent to a spare build.\n")
+    out.append("| phase | jobs | first start | last end | wall | job time | queued | held | queued, then moved | unfinished |\n|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
     for k, ph in c["phases"].items():
         a = ph["first_submit"] or 0
         out.append(f"| {k} | {ph['jobs']} | {fmt_secs((ph['first_start'] or st) - st)} | {fmt_secs(ph['last_end'] - st) if ph['last_end'] else '-'} | "
-                   f"{fmt_secs(ph['last_end'] - a) if ph['last_end'] and a else '-'} | {fmt_secs(ph['busy'])} | {fmt_secs(ph['queued'])} | {ph['unfinished']} |")
-    out.append("| counting | - | - | - | COUNTING_SECS | - | - | - |")
+                   f"{fmt_secs(ph['last_end'] - a) if ph['last_end'] and a else '-'} | {fmt_secs(ph['busy'])} | {fmt_secs(ph['queued'])} ({fmt_secs(ph.get('queued_max'))}) | "
+                   f"{fmt_secs(ph.get('held'))} | {fmt_secs(ph.get('queued_moved'))} | {ph['unfinished']} |")
+    out.append("| counting | - | - | - | COUNTING_SECS | - | - | - | - | - |")
     new = [r for r in c["reds"] if not r["known"] and r["part"] not in INFO_PARTS]
     out.append(f"\n## New reds ({len(new)})\n")
     for r in sorted(new, key=lambda r: (r["brand"], r["part"], r["name"])):
