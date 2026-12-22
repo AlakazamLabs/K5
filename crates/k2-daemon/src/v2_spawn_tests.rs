@@ -1876,7 +1876,9 @@ async fn a_body_cannot_claim_a_person() {
 
 /// A `pi` stub: records its argv, then copies what is typed into it to
 /// `typed.log`. Never the real Pi. In the OS temp dir: no space in the
-/// path, so its name is read as `pi` (the brief's flag).
+/// path, so its name is read as `pi` (the brief's flag). A shell script:
+/// unix only (on Windows, `spawn::tests` checks the fit itself).
+#[cfg(unix)]
 fn write_pi_stub() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("k2-offline-stub-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
     std::fs::create_dir_all(&dir).expect("stub dir");
@@ -1896,6 +1898,7 @@ fn write_pi_stub() -> std::path::PathBuf {
 /// the session is registered, the brief first. Typed before it was
 /// registered, the brief's lookup missed it and nothing was typed; and with
 /// the line taken as its own identity, the first message stayed on it.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cmd_exe_start_types_its_brief_then_its_first_message_once_registered() {
     use std::time::{Duration, Instant};
