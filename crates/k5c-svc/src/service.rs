@@ -124,6 +124,9 @@ pub struct Tuning {
     /// Taken off what the file system says is free: a test's disk that
     /// fills up.
     pub used_elsewhere: Arc<AtomicU64>,
+    /// How often the free space was looked at: tests count an upload's
+    /// looks.
+    pub space_looks: Arc<AtomicU64>,
 }
 
 impl Default for Tuning {
@@ -146,6 +149,7 @@ impl Default for Tuning {
             stream_check: s(30),
             auth_wait: s(5),
             used_elsewhere: Arc::default(),
+            space_looks: Arc::default(),
         }
     }
 }
@@ -438,12 +442,18 @@ pub struct Upload {
 }
 
 impl Upload {
-    /// `n` bytes are in: within the disk budget and beside the free space
-    /// the disk keeps, and its run still open, or the upload stops.
-    pub fn count(&mut self, n: u64, svc: &Service) -> Api<()> {
+    /// Its run hasn't ended, or the upload stops.
+    pub fn still_open(&self) -> Api<()> {
         if self.live.over.load(Ordering::SeqCst) {
             return Err(err("run_state", "the run ended during the upload"));
         }
+        Ok(())
+    }
+
+    /// `n` bytes are in: within the disk budget and beside the free space
+    /// the disk keeps, and its run still open, or the upload stops.
+    pub fn count(&mut self, n: u64, svc: &Service) -> Api<()> {
+        self.still_open()?;
         svc.space()?;
         if n > self.counted {
             lock(&self.disk).take(&upload_key(&self.live.id), &self.account, n - self.counted, &svc.budget())?;
@@ -832,6 +842,7 @@ impl Service {
     /// Room on the data dir's file system for the database, logs and sources:
     /// below `min_free_bytes`, nothing new is taken.
     fn space(&self) -> Api<()> {
+        self.tune.space_looks.fetch_add(1, Ordering::Relaxed);
         match self.free() {
             Ok(n) if n >= self.cfg.limits.min_free_bytes => Ok(()),
             Ok(_) => Err(err("no_space", "the host is short of disk space now").retry(60)),

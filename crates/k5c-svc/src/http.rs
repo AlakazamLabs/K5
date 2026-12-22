@@ -35,7 +35,7 @@ use tokio::time::{timeout, Sleep};
 use crate::config::Listen;
 use crate::log;
 use crate::runlog::Reader;
-use crate::service::{err, internal, Api, Counted, Service};
+use crate::service::{err, internal, Api, Counted, Service, Upload};
 use crate::store::{month_of, Token};
 
 /// A run as JSON: the guest wire takes at most 1 MiB of it.
@@ -44,6 +44,11 @@ const JSON_MAX: usize = 1 << 20;
 const HEAD_MAX: usize = 64 * 1024;
 /// Log bytes per response chunk.
 const LOG_CHUNK: usize = 256 * 1024;
+/// An upload's bytes are counted in the disk budget and written in parts of
+/// this size: one look at the budget and the free space a part.
+const UPLOAD_PART: usize = 64 * 1024;
+/// How long bytes wait for more before they are counted and written.
+const UPLOAD_LINGER: Duration = Duration::from_millis(20);
 const LIST_MAX: usize = 200;
 
 // ── The listener ──────────────────────────────────────────────────────
@@ -369,7 +374,9 @@ async fn body_json(svc: &Service, req: Request<Incoming>) -> Api<Bytes> {
     }
 }
 
-/// `PUT …/source`: straight to a file of ours (0600), counted as it comes.
+/// `PUT …/source`: to a file of ours (0600), counted as it comes. Bytes are
+/// written in parts of [`UPLOAD_PART`], or after [`UPLOAD_LINGER`] with no
+/// more; each part is counted in the disk budget before it is written.
 /// Every `stream_check` the token, its account and the switch are looked at
 /// again, also while no byte comes.
 async fn source(svc: &Arc<Service>, req: Request<Incoming>, t: Token, id: String) -> Api<Response<Out>> {
@@ -385,6 +392,8 @@ async fn source(svc: &Arc<Service>, req: Request<Incoming>, t: Token, id: String
     let mut f = tokio::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&up.part).await.map_err(internal)?;
     let until = Instant::now() + up.until;
     let mut body = req.into_body();
+    // What came and isn't written yet; `n` counts it too.
+    let mut part: Vec<u8> = Vec::with_capacity(UPLOAD_PART);
     let mut n = 0u64;
     let (mut moved, mut checked) = (Instant::now(), Instant::now());
     loop {
@@ -394,9 +403,15 @@ async fn source(svc: &Arc<Service>, req: Request<Incoming>, t: Token, id: String
             checked = Instant::now();
         }
         let give_up = until.min(moved + svc.tune.stall);
-        let wake = give_up.min(checked + svc.tune.stream_check);
+        let mut wake = give_up.min(checked + svc.tune.stream_check);
+        if !part.is_empty() {
+            wake = wake.min(moved + UPLOAD_LINGER);
+        }
         let frame = match timeout(wake.saturating_duration_since(Instant::now()), body.frame()).await {
-            Err(_) if Instant::now() < give_up => continue,
+            Err(_) if Instant::now() < give_up => {
+                put(&mut up, svc, n, &mut part, &mut f).await?;
+                continue;
+            }
             Err(_) => return Err(err("bad_request", "the source came too slowly")),
             Ok(None) => break,
             Ok(Some(Err(_))) => return Err(err("bad_request", "the source broke off")),
@@ -408,13 +423,28 @@ async fn source(svc: &Arc<Service>, req: Request<Incoming>, t: Token, id: String
         if n > max {
             return Err(too_big());
         }
-        // Counted before it is written: the disk budget holds.
-        up.count(n, svc)?;
-        f.write_all(&b).await.map_err(internal)?;
+        up.still_open()?;
+        part.extend_from_slice(&b);
+        if part.len() >= UPLOAD_PART {
+            put(&mut up, svc, n, &mut part, &mut f).await?;
+        }
     }
+    put(&mut up, svc, n, &mut part, &mut f).await?;
     f.flush().await.map_err(internal)?;
     drop(f);
     Ok(reply(200, &blocking(svc, move |s| s.uploaded(up)).await?))
+}
+
+/// Write `part`, the end of the upload's first `n` bytes: counted first, so
+/// the disk budget holds for every byte on disk.
+async fn put(up: &mut Upload, svc: &Service, n: u64, part: &mut Vec<u8>, f: &mut tokio::fs::File) -> Api<()> {
+    if part.is_empty() {
+        return Ok(());
+    }
+    up.count(n, svc)?;
+    f.write_all(part).await.map_err(internal)?;
+    part.clear();
+    Ok(())
 }
 
 // ── Logs ──────────────────────────────────────────────────────────────

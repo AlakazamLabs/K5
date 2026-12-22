@@ -1145,6 +1145,32 @@ fn sources_left_behind_go_at_the_start_whatever_the_sweeper_does() {
     assert_eq!(std::fs::read_dir(t.dir.join("src")).unwrap().count(), 0);
 }
 
+/// An upload in many small chunks is counted and written in parts, not a
+/// chunk at a time; bytes that wait for more are written soon all the same,
+/// and the file never holds a byte not counted.
+#[test]
+fn an_upload_in_small_chunks_is_counted_in_parts() {
+    let tune = quick();
+    let looks = tune.space_looks.clone();
+    let t = start("api-src-chunks", 1, "[limits]\nsource_bytes = 1000000", tune);
+    let acct = t.account_id();
+    let id = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    let part = t.dir.join("src").join(format!("{id}.part"));
+    let before = looks.load(std::sync::atomic::Ordering::SeqCst);
+    let mut s = t.api.open("PUT", &format!("/v1/runs/{id}/source"), "Transfer-Encoding: chunked\r\n");
+    s.write_all("1\r\nx\r\n".repeat(1000).as_bytes()).unwrap();
+    wait_for("the first chunks are written", || std::fs::metadata(&part).is_ok_and(|m| m.len() == 1000));
+    assert_eq!(t.svc.sources_used(&acct), (1000, 1000), "and counted");
+    let n = 400_000;
+    s.write_all(("1\r\nx\r\n".repeat(n - 1000) + "0\r\n\r\n").as_bytes()).unwrap();
+    let r = Client::finish(s);
+    assert_eq!(r.status, 200, "{r:?}");
+    let looked = looks.load(std::sync::atomic::Ordering::SeqCst) - before;
+    assert!(looked <= 100, "{looked} looks at the free space for {n} chunks");
+    assert_eq!(t.api.ended(&id)["outcome"], "exit");
+    assert_eq!(t.api.logs(&id)["out"], n.to_string(), "every byte");
+}
+
 /// An upload stops when the disk runs short under it.
 #[test]
 fn an_upload_doesn_t_grow_into_the_free_space_floor() {
