@@ -30,7 +30,9 @@ f=$(find "$FR_ROOT/target" "${CARGO_TARGET_DIR:-/nonexistent}" -name junit.xml -
 fr_say "SUMMARY mac rc=$rc secs=$((SECONDS - t)) | $(grep -E '^ *Summary \[' "$HOME/run.log" | tail -1 | sed -E 's/^ +//')"
 grep -E '^ *(FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGKILL|LEAK) \[' "$HOME/run.log" | sed -E 's/^ +//' | sort -u | sed 's/^/FR RED mac | /'
 cp "$HOME/run.log" "$FR_OUT/run-mac.log"
-fr_say "KEYCHAIN tests passed: $(grep -cE ' PASS .*macos_keychain_tests::' "$HOME/run.log")"
+# Passes aren't printed (status level fail): the JUnit has every test that ran.
+fr_say "KEYCHAIN tests run: $(grep -cE '<testcase name="[^"]*macos_keychain_tests::' "$FR_OUT/junit-mac.xml" 2>/dev/null), failed: $(grep -cE ' (FAIL|TIMEOUT) .*macos_keychain_tests::' "$HOME/run.log")"
+fr_say "TRASH tests run: $(grep -cE '<testcase name="[^"]*(safe_delete|trash)' "$FR_OUT/junit-mac.xml" 2>/dev/null)"
 [ "$(security list-keychains -d user 2>/dev/null)" = "$K" ] && fr_say "KEYCHAIN search list unchanged" || fr_say "KEYCHAIN SEARCH LIST CHANGED"
 fr_say "KEYCHAIN temporary ones left: $(ls "${TMPDIR:-/tmp}" | grep -c '^k2-kc-')"
 fr_say "JOB DONE mac after ${SECONDS}s"

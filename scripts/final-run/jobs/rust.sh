@@ -3,7 +3,9 @@
 #
 # env FR_BRAND=k2|k5, FR_MODE=shard|retry|oneproc
 #   shard:   FR_PART=I/N  every test of both archives in nextest's
-#            hash:I/N partition, one process per test (profile ci).
+#            hash:I/N partition, one process per test (profile ci); or
+#            FR_FILTER=<nextest filterset> (a targeted run): only the tests it
+#            names, from whichever archive has them.
 #            Out: expected-<a>.txt (what nextest lists for this partition),
 #            ignored-<a>.txt, junit-<a>.xml, "FR SUMMARY" lines.
 #   retry:   FR_TESTS_B64 = base64 of lines "<archive>\t<binary-id>\t<test>":
@@ -20,6 +22,7 @@ export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2
 X="${TMPDIR:-/tmp}/fr-x"
 PART=()
 [ -n "${FR_PART:-}" ] && PART=(--partition "hash:$FR_PART")
+[ -n "${FR_FILTER:-}" ] && PART=(-E "$FR_FILTER")
 
 # extract <archive>: lays it out in $X/<archive> and sets REUSE to the
 # nextest options that run from there without extracting again.
@@ -49,6 +52,9 @@ case "${FR_MODE:?}" in
 shard)
     for a in main features; do
         extract "$a"
+        if [ -n "${FR_FILTER:-}" ] && [ ! -s "$FR_OUT/expected-$a.txt" ]; then
+            fr_say "SUMMARY $a none: no test of this archive matches the filter"; continue
+        fi
         cargo nextest list "${REUSE[@]}" ${PART[@]+"${PART[@]}"} --run-ignored only --message-format oneline \
             > "$FR_OUT/ignored-$a.txt" 2>/dev/null || : > "$FR_OUT/ignored-$a.txt"
         touch "$HOME/run-start"; t=$SECONDS

@@ -208,6 +208,8 @@ def collect(run):
                 cases = junit_cases(jf[0], a) if jf else None
                 for bid, _ in expected:
                     parts_here.add(rust_part(a, bid))
+                if cases is None and ex_files and not expected and re.search(rf"^FR SUMMARY {a} none:", j["log"], re.M):
+                    continue  # a targeted run whose filter names nothing in this archive
                 if cases is None:
                     for p in parts_here or ({"features"} if a == "features" else {"daemon-unit", "daemon-int", "core", "crates"}):
                         rows[(b, p)]["expected_shards"] += 1

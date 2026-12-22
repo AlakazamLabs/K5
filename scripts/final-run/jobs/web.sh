@@ -1,6 +1,7 @@
 # final-run web job: one vitest shard in one brand (no Rust build needed).
 #
-# env FR_BRAND=k2|k5, FR_PART=I/N. Shard 1 also runs the web typecheck.
+# env FR_BRAND=k2|k5, FR_PART=I/N (shard 1 also runs the web typecheck), or
+#     FR_FILES="a.test.ts b.test.tsx" (a targeted run: only those files).
 # The brand of the renderer is a generated file (src/renderer/lib/
 # brand.generated.ts, from scripts/brand-values.mjs), not the environment:
 # K5 writes it from brand/k5 first and checks that it says k5.
@@ -14,13 +15,15 @@ if [ "$FR_BRAND" = k5 ]; then
 fi
 grep -q "BRAND_ID: string = '$FR_BRAND'" src/renderer/lib/brand.generated.ts || fr_die "the renderer's brand is not $FR_BRAND"
 fr_say "WEB brand $FR_BRAND confirmed in brand.generated.ts"
-if [ "${FR_PART%%/*}" = 1 ]; then
+if [ -z "${FR_FILES:-}" ] && [ "${FR_PART%%/*}" = 1 ]; then
     t=$SECONDS
     if bun run typecheck:web > "$HOME/tc.log" 2>&1; then fr_say "WEB TYPECHECK pass $((SECONDS - t))s"
     else fr_say "WEB TYPECHECK fail $((SECONDS - t))s"; tail -30 "$HOME/tc.log"; fi
 fi
 t=$SECONDS
-npx vitest run --shard="${FR_PART:?}" --minWorkers=1 --maxWorkers="$FR_CPUS" --reporter=default --reporter=json \
+SEL=(--shard="${FR_PART:-1/1}")
+[ -n "${FR_FILES:-}" ] && read -r -a SEL <<< "$FR_FILES"
+npx vitest run "${SEL[@]}" --minWorkers=1 --maxWorkers="$FR_CPUS" --reporter=default --reporter=json \
     --outputFile.json="$FR_OUT/vitest.json" > "$HOME/v.log" 2>&1
 rc=$?
 fr_say "WEB VITEST rc=$rc secs=$((SECONDS - t)) | $(grep -E '^ +Tests ' "$HOME/v.log" | tail -1 | sed -E 's/^ +//')"

@@ -3,7 +3,8 @@
 # --cache-required).
 #
 # env FR_BRAND=k2|k5, FR_PART=I/N (every Nth script of the sorted list,
-#     helpers `_*` and the help-page suites left out), FR_TIMEOUT (900),
+#     helpers `_*` and the help-page suites left out) or FR_LIST="a.sh b.sh"
+#     (a targeted run: only those), FR_TIMEOUT (900),
 #     FR_COPY_PY_B64 (k5: base64 of cli_brand_copy.py).
 #
 # Every run of every script gets its own HOME and its own fresh copy of the
@@ -22,7 +23,7 @@
 CACHE="${K2_JOB_CACHE:-}"
 [ -n "$CACHE" ] && [ -f "$CACHE/DONE" ] || fr_die "no finished build in this node's cache"
 BR="${FR_BRAND:?}"; LIMIT="${FR_TIMEOUT:-900}"
-I="${FR_PART%%/*}"; N="${FR_PART##*/}"
+FR_PART="${FR_PART:-1/1}"; I="${FR_PART%%/*}"; N="${FR_PART##*/}"
 command -v timeout >/dev/null || fr_die "no timeout(1) here"
 bun install --frozen-lockfile > "$HOME/i.log" 2>&1 || { tail -5 "$HOME/i.log"; fr_die "bun install failed"; }
 ALL=(); LEFT=()
@@ -32,7 +33,17 @@ while IFS= read -r p; do
     ALL+=("$t")
 done < <(find tests/cli -maxdepth 1 -name '*.sh' -type f | LC_ALL=C sort)
 MINE=(); k=0
-for t in "${ALL[@]}"; do k=$((k + 1)); [ $(( (k - 1) % N + 1 )) -eq "$I" ] && MINE+=("$t"); done
+if [ -n "${FR_LIST:-}" ]; then
+    for t in $FR_LIST; do
+        t="${t##*/}"
+        case "$t" in *study*) fr_say "CLI LEFTOUT $t | a help-page suite: run by a person"; continue ;; esac
+        [ -f "tests/cli/$t" ] || fr_die "no tests/cli/$t"
+        MINE+=("$t")
+    done
+    LEFT=()
+else
+    for t in "${ALL[@]}"; do k=$((k + 1)); [ $(( (k - 1) % N + 1 )) -eq "$I" ] && MINE+=("$t"); done
+fi
 [ "$I" = 1 ] && for t in "${LEFT[@]}"; do fr_say "CLI LEFTOUT $t | a help-page suite: run by a person"; done
 fr_say "CLI $BR part $FR_PART: ${#MINE[@]} of ${#ALL[@]} scripts"
 if [ "$BR" = k5 ]; then

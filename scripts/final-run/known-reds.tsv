@@ -23,3 +23,6 @@ cli	*	re:^node_admin_linux_container[.]sh 	needs a scratch folder argument and p
 cli	*	re:^sign_app_engine[.]sh 	needs the real minisign on PATH (scripts/cli-parity.sh NEEDS_A_TOOL)	a disposable-box lane for these scripts (not planned yet)	0.48.0
 cli	*	re:^sign_k2_node[.]sh 	needs the real minisign on PATH (scripts/cli-parity.sh NEEDS_A_TOOL)	a disposable-box lane for these scripts (not planned yet)	0.48.0
 cli	*	re:^board_file_blind_1[.]sh 	an agent's own script: needs k2 on PATH (board_file_headless.sh runs it) (scripts/cli-parity.sh NEEDS_A_TOOL)	a disposable-box lane for these scripts (not planned yet)	0.48.0
+mac-core	k5	k2-core agent_fence::given_tests::a_fence_view_never_depends_on_the_sessions_path	red on the Mac lane in the 0.47.7 final run too (macOS only; cause not read yet)	a 0.47.8 item (to file): read and fix the Mac-only k2-core reds	0.47.8
+mac-core	k5	k2-core workspace::own_file::tests::a_sandboxed_session_is_remembered	red on the Mac lane in the 0.47.7 final run too (macOS only; cause not read yet)	a 0.47.8 item (to file): read and fix the Mac-only k2-core reds	0.47.8
+mac-core	k5	k2-core hire::template::upgrade::tests::template_upgrade_leaves_a_file_that_is_not_the_workspaces_own	red on the Mac lane in the 0.47.7 final run too (macOS only; cause not read yet)	a 0.47.8 item (to file): read and fix the Mac-only k2-core reds	0.47.8

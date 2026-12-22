@@ -7,7 +7,13 @@
 #   scripts/final-run/final-run.sh [--sha REV] [--brands "k2 k5"] [--slots 3]
 #       [--shards-per-slot 2] [--cli-parts 6] [--web-shards 4]
 #       [--parts rust,oneproc,cli,web,mac] [--tier standard|batch]
-#       [--web-base BRAND=FILE]... [--out DIR] [--keep-caches] [--plan]
+#       [--web-base BRAND=FILE]... [--out DIR] [--keep-caches|--clear-caches] [--plan]
+#   scripts/final-run/final-run.sh --sha REV [--brands k5] [--rust FILTERSET]
+#       [--crate NAME]... [--cli SCRIPT]... [--web FILE]... [--warm-from REV]
+#                            a targeted run: only what is named, on the build
+#                            this commit already has (slot 1's cache), else one
+#                            build first: on the node of --warm-from's build, in
+#                            its warm target folder (incremental), when given
 #   scripts/final-run/final-run.sh --report DIR     count an earlier run again
 #
 # Nothing runs on this machine but `k5 compute` calls and the counter: every
@@ -48,6 +54,10 @@
 # Anything else red is new. Parts this tool does not run are listed by name as
 # left out, and the verdict then says the run is not complete.
 #
+# Caches: a full run keeps each brand's slot-1 build (fr-<sha8>-<brand>-1) for
+# targeted runs on that commit and clears the others; --keep-caches keeps all,
+# --clear-caches none. K5 evicts idle caches when a node needs the disk.
+#
 # Out: <out>/report.md (the table, time per part, slowest 20 tests, every
 # red), <out>/report.json, and each job's log and files under <out>/jobs/.
 # Exit: 0 green (every shard counted, no new red), 1 not green, 2 usage.
@@ -60,6 +70,7 @@ K5="${FR_K5:-k5}"
 usage() { sed -n '2,12p' "$0" >&2; exit 2; }
 SHA=HEAD BRANDS="k2 k5" SLOTS=3 SPS=2 CLI_PARTS=6 WEB_SHARDS=4 PARTS="rust,oneproc,cli,web,mac"
 TIER=standard OUT="" KEEP=0 PLAN=0 REPORT="" WEB_BASE=()
+ONLY=0 ONLY_RUST="" ONLY_CLI=() ONLY_WEB=() WARM_FROM=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --sha) SHA="$2"; shift 2 ;;
@@ -72,6 +83,12 @@ while [ $# -gt 0 ]; do
         --tier) TIER="$2"; shift 2 ;;
         --out) OUT="$2"; shift 2 ;;
         --keep-caches) KEEP=1; shift ;;
+        --clear-caches) KEEP=-1; shift ;;
+        --rust) ONLY=1; ONLY_RUST="${ONLY_RUST:+($ONLY_RUST) | }($2)"; shift 2 ;;
+        --crate) ONLY=1; ONLY_RUST="${ONLY_RUST:+$ONLY_RUST | }package($2)"; shift 2 ;;
+        --cli) ONLY=1; ONLY_CLI+=("${2##*/}"); shift 2 ;;
+        --web) ONLY=1; ONLY_WEB+=("$2"); shift 2 ;;
+        --warm-from) WARM_FROM="$2"; shift 2 ;;
         --web-base) WEB_BASE+=("$2"); shift 2 ;;
         --plan) PLAN=1; shift ;;
         --report) REPORT="$2"; shift 2 ;;
@@ -115,6 +132,14 @@ has mac || LEFT_OUT+=("macOS k2-core: --parts left mac out")
 # Every job the run means to have, so one never sent (a build that didn't
 # start, a submit refused) counts as missing, never as absent from the table.
 PLANNED=()
+if [ "$ONLY" = 1 ]; then
+    PARTS=""; LEFT_OUT=("everything not named: this is a targeted run")
+    for b in $BRANDS; do
+        [ -n "$ONLY_RUST" ] && PLANNED+=("only-rust-$b|shard|$b|filter")
+        [ ${#ONLY_CLI[@]} -gt 0 ] && PLANNED+=("only-cli-$b|cli|$b|list")
+        [ ${#ONLY_WEB[@]} -gt 0 ] && PLANNED+=("only-web-$b|web|$b|files")
+    done
+fi
 for b in $BRANDS; do
     if has rust || has oneproc || has cli; then for k in $(seq 1 "$SLOTS"); do PLANNED+=("build-$b-$k|build|$b|build"); done; fi
     if has rust; then for i in $(seq 1 "$NSH"); do PLANNED+=("shard-$b-$i|shard|$b|$i/$NSH"); done; fi
@@ -140,7 +165,10 @@ COPY_B64="$(base64 < "$HERE/cli_brand_copy.py" | tr -d '\n')"
 submit() {
     local name="$1" kind="$2" brand="$3" part="$4" slot="$5" expect="$6" js="$7" envs="$8"; shift 9
     local ev=() out id
-    IFS=',' read -r -a ev <<< "$envs"
+    # "FR_A=1,FR_B=x" — split only where a new FR_ setting starts, so a value
+    # (a nextest filter, a file list) may hold commas.
+    envs="${envs//,FR_/$'\x1f'FR_}"
+    IFS=$'\x1f' read -r -a ev <<< "$envs"
     if [ "$PLAN" = 1 ]; then
         log "PLAN $name: $* -- env ${ev[*]} bash -c <$js>"
         printf '%s\tplan\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$brand" "$part" "$slot" "$(date +%s)" >> "$OUT/jobs.tsv"
@@ -242,8 +270,65 @@ mac() {
         && collect "mac-k5" "$id" 240
 }
 
+# cache_node <cache name>: the node that holds it, or nothing.
+cache_node() {
+    "$K5" compute cache list --name "$1" --json 2>/dev/null | python3 -c '
+import json, sys
+for n in json.load(sys.stdin).get("nodes", []):
+    if any(c.get("name") == sys.argv[1] for c in n.get("caches") or []):
+        print(n["node"]); break' "$1"
+}
+
+# only_brand <b>: a targeted run's Rust and tests/cli jobs for one brand, on the
+# commit's slot-1 build; built first when no node holds it (incremental on the
+# node and warm folder of --warm-from's build when given).
+only_brand() {
+    local b="$1" cache="fr-$S8-$1-1" node where id pids=()
+    { [ -n "$ONLY_RUST" ] || [ ${#ONLY_CLI[@]} -gt 0 ]; } || return 0
+    node=$(cache_node "$cache")
+    if [ -n "$node" ]; then
+        log "$b: the build of this commit is on $node ($cache): no build"
+    else
+        where=(--os linux ${AV[@]+"${AV[@]}"})
+        if [ -n "$WARM_FROM" ]; then
+            local w; w="$(git -C "$ROOT" rev-parse --verify "$WARM_FROM^{commit}")" || { log "no commit $WARM_FROM"; return 1; }
+            node=$(cache_node "fr-${w:0:8}-$b-1")
+            if [ -n "$node" ]; then where=("$node"); log "$b: building on $node, where ${w:0:10} was built (its warm target folder)"
+            else log "$b: no node holds ${w:0:10}'s build: building where K5 places it"; fi
+        fi
+        id=$(submit "build-$b-1" build "$b" build 1 30m build.sh "FR_BRAND=$b" -- \
+            "${where[@]}" --cache "$cache" --needs cmake@3,cargo-nextest --cpus 8 --mem 32G --timeout 2h) || return 1
+        echo "$cache" >> "$OUT/caches.txt"
+        collect "build-$b-1" "$id" 200 && grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-1/log.txt" || { log "build-$b-1 failed"; return 1; }
+    fi
+    local on=(--cache "$cache" --cache-required)
+    if [ -n "$ONLY_RUST" ]; then
+        ( id=$(submit "only-rust-$b" shard "$b" filter 1 10m rust.sh "FR_BRAND=$b,FR_MODE=shard,FR_FILTER=$ONLY_RUST" -- \
+            "${on[@]}" --needs cmake@3,cargo-nextest --cpus 6 --mem 24G --timeout 2h) && collect "only-rust-$b" "$id" 150 ) &
+        pids+=($!)
+    fi
+    if [ ${#ONLY_CLI[@]} -gt 0 ]; then
+        ( id=$(submit "only-cli-$b" cli "$b" list 1 10m cli.sh "FR_BRAND=$b,FR_LIST=${ONLY_CLI[*]},FR_COPY_PY_B64=$COPY_B64,FR_COPY_LABELS=$FR_COPY_LABELS" -- \
+            "${on[@]}" --needs cmake@3,cargo-nextest,node@22,bun --cpus 3 --mem 12G --timeout 2h) && collect "only-cli-$b" "$id" 150 ) &
+        pids+=($!)
+    fi
+    for p in ${pids[@]+"${pids[@]}"}; do wait "$p"; done
+}
+
+only_web() {
+    local b="$1" id
+    id=$(submit "only-web-$b" web "$b" files - 5m web.sh "FR_BRAND=$b,FR_FILES=${ONLY_WEB[*]}" -- \
+        --os linux --needs node@22,bun --cpus 4 --mem 10G --timeout 2h ${AV[@]+"${AV[@]}"}) && collect "only-web-$b" "$id" 60
+}
+
 T0=$SECONDS
 all=()
+if [ "$ONLY" = 1 ]; then
+    for b in $BRANDS; do
+        only_brand "$b" & all+=($!)
+        [ ${#ONLY_WEB[@]} -gt 0 ] && { only_web "$b" & all+=($!); }
+    done
+fi
 for b in $BRANDS; do
     if has rust || has oneproc || has cli; then brand "$b" & all+=($!); fi
     if has web; then web "$b" & all+=($!); fi
@@ -251,8 +336,12 @@ done
 has mac && { mac & all+=($!); }
 for p in ${all[@]+"${all[@]}"}; do wait "$p"; done
 log "all jobs ended after $(( (SECONDS - T0) / 60 ))m"
-if [ "$KEEP" = 0 ] && [ "$PLAN" = 0 ] && [ -f "$OUT/caches.txt" ]; then
-    while IFS= read -r c; do "$K5" compute cache clear --name "$c" >/dev/null 2>&1 && log "cache $c cleared" || log "cache $c: clear refused or gone"; done < "$OUT/caches.txt"
+if [ "$KEEP" != 1 ] && [ "$PLAN" = 0 ] && [ -f "$OUT/caches.txt" ]; then
+    while IFS= read -r c; do
+        # Slot 1's build stays for targeted runs on this commit (unless --clear-caches).
+        case "$c" in *-1) [ "$KEEP" = -1 ] || { log "cache $c kept for targeted runs"; continue; } ;; esac
+        "$K5" compute cache clear --name "$c" >/dev/null 2>&1 && log "cache $c cleared" || log "cache $c: clear refused or gone"
+    done < "$OUT/caches.txt"
 fi
 [ "$PLAN" = 1 ] && exit 0
 python3 "$HERE/count.py" report "$OUT"
