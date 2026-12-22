@@ -423,6 +423,37 @@ fn a_run_record_goes_after_keep_run_days_and_its_bill_stays() {
     t.api.ended(&open);
 }
 
+/// One sweep deletes the files of every run old enough, however many there
+/// are.
+#[test]
+fn a_sweep_deletes_the_files_of_every_old_run() {
+    let t = start("api-sweep-all", 1, "", quick());
+    let id = t.api.run(&["print", "x\n"]);
+    t.api.ended(&id);
+    // 2500 more such runs, each with a log.
+    t.svc
+        .store
+        .raw(|x| {
+            x.execute(
+                "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 2500)
+                 INSERT INTO runs (id, account_id, token_id, state, outcome, exit_code, size, network, label, argv, timeout_secs, created_at, ended_at, price, max_cost)
+                 SELECT 'r_more' || i, account_id, token_id, state, outcome, exit_code, size, network, label, argv, timeout_secs, created_at, ended_at, price, max_cost FROM c, runs WHERE id = ?1",
+                [&id],
+            )
+        })
+        .unwrap();
+    let logs = t.dir.join("logs");
+    for i in 1..=2500 {
+        std::fs::write(logs.join(format!("r_more{i}")), b"x").unwrap();
+    }
+    let kept = || t.svc.store.raw(|x| x.query_row("SELECT COUNT(*) FROM runs WHERE files_gone = 0", [], |r| r.get::<_, u64>(0))).unwrap();
+    assert_eq!(kept(), 2501);
+    t.svc.sweep(k2_node::util::now() + 24 * 3600 + 100).unwrap();
+    assert_eq!(kept(), 0, "all of them in one sweep");
+    assert_eq!(std::fs::read_dir(&logs).unwrap().count(), 0);
+    assert_eq!(t.api.see(&id)["exit_code"], 0, "the records stay");
+}
+
 /// An account keeps its `keep_runs` newest ended runs, so runs that cost
 /// nothing (created and cancelled) can't fill the database; what goes takes
 /// its log with it, and the bill stays.

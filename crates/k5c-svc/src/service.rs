@@ -1636,8 +1636,16 @@ impl Service {
         // A run's files never outlive its record.
         let files_before = ago(l.keep_hours.saturating_mul(3600)).max(runs_before);
         let zero_before = ago(ZERO_RETENTION_MAX - SWEEP_EVERY.as_secs()).max(files_before);
-        for id in self.store.old_files(files_before, zero_before)? {
-            self.drop_files(&id)?;
+        // A thousand at a time, until none is left: each one dropped is
+        // written down as gone, or the sweep stops at its error.
+        loop {
+            let ids = self.store.old_files(files_before, zero_before)?;
+            if ids.is_empty() {
+                break;
+            }
+            for id in &ids {
+                self.drop_files(id)?;
+            }
         }
         self.drop_stray_sources()?;
         let mut n = 0;
