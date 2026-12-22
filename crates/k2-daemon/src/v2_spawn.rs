@@ -461,6 +461,8 @@ pub fn sandbox_unavailable_body(ask: &str) -> String {
 ///
 /// Returns `None` for an unregistered cwd or when nothing is recoverable
 /// (spawn falls through to a bare shell, as before).
+// Tests only: the daemon itself asks recovered_launch_ex.
+#[cfg(test)]
 pub(crate) fn recovered_launch(agent_name: &str, cwd: &str) -> Option<(String, Vec<String>)> {
     recovered_launch_ex(agent_name, cwd).map(|r| (r.command, r.args))
 }
@@ -2894,7 +2896,11 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
 
     // Resolve BEFORE kill. A missing row must not leave the cell dead,
     // and must not fall through to premint.
-    let Some((cmd, args)) = recovered_launch(&req.agent_name, &cwd) else {
+    let recovered = recovered_launch_ex(&req.agent_name, &cwd);
+    // An open-ended sidecar that starts fresh is pointed at its brief again
+    // once it is ready.
+    let fresh_prompt = recovered.as_ref().and_then(|r| r.launch_prompt.clone());
+    let Some((cmd, args)) = recovered.map(|r| (r.command, r.args)) else {
         if unknown_conversation {
             return not_yet();
         }
@@ -3014,6 +3020,19 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
     let out = spawn_session_locked(next);
     if !custom_cli {
         return out;
+    }
+    if let (Some(prompt), true) = (fresh_prompt, fresh_reason.is_some() && out.status.starts_with("200")) {
+        let sid = serde_json::from_str::<serde_json::Value>(&out.body)
+            .ok()
+            .and_then(|v| v.get("sessionId").and_then(|s| s.as_str()).and_then(SessionId::parse));
+        if let Some(sid) = sid {
+            std::thread::spawn(move || {
+                let Some(live) = crate::session_lookup::lookup_by_session_id(&sid) else { return };
+                let profile = crate::session_preset::ready_profile(&live, "");
+                let ok = crate::workspace_msg::type_first_turn(&sid, &prompt, std::time::Duration::from_secs(60), &profile);
+                log_debug!("[v2-refresh] session={sid}: the fresh start's brief pointer delivered={ok}");
+            });
+        }
     }
     crate::sidecar_custom::refresh_answer(out, fresh_reason)
 }
