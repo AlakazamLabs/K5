@@ -267,7 +267,7 @@ collect() {
     local name="$1" id="$2" mins="$3" d="$OUT/jobs/$1" rc
     mkdir -p "$d"
     [ "$id" = plan ] && return 0
-    mins="${FR_WAIT_MIN:-1440}"
+    mins="${FR_WAIT_MIN:-1440}"   # (the third argument is kept for callers; the wait covers the queue)
     "$K5" compute wait "$id" --quiet --timeout "${mins}m" >/dev/null 2>&1; rc=$?
     [ "$rc" = 124 ] && "$K5" compute cancel "$id" --force --why "final-run: no result after ${mins} min" >/dev/null 2>&1 && log "cancelled $name $id: no result after ${mins} min"
     "$K5" compute get "$id" --json > "$d/get.json" 2>/dev/null
@@ -280,10 +280,54 @@ collect() {
     return "$rc"
 }
 
-run_on() { # run_on <name> <kind> <brand> <part> <slot> <expect> <script> <envs> <cache> <wait> <compute options...>
-    local name="$1" kind="$2" brand="$3" part="$4" slot="$5" expect="$6" js="$7" envs="$8" cache="$9" wait="${10}" r; shift 10
-    r=$(submit "$name" "$kind" "$brand" "$part" "$slot" "$expect" "$js" "$envs" -- --cache "$cache" --cache-required "$@") \
-        && collect "$name" "${r%% *}" "$wait"
+# A job pinned to its build's node (--cache-required) that hasn't started after
+# about the time a cold build of its group takes would cost more waiting than
+# building: it is taken back (only while still queued) and sent to a spare
+# build of the group on another node, built once for every job that moves
+# (FR_PIN_WAIT_MIN overrides the wait; 0 turns moving off). Measured on the
+# fleet (12-22): cold builds daemon ~51 min, core ~13-15, k5cli ~13; pinned
+# jobs waited 15-40 min behind other workspaces' jobs on their cache's node.
+pin_wait() { [ -n "${FR_PIN_WAIT_MIN:-}" ] && { echo "$FR_PIN_WAIT_MIN"; return; }; case "$1" in daemon) echo 50 ;; *) echo 15 ;; esac; }
+
+# spare_cache <brand> <group> <busy node>: one spare build of the group per run,
+# kept off the busy node; every job that moves waits for it. Prints its cache, or nothing.
+spare_cache() {
+    local b="$1" g="$2" busy="$3" f="$OUT/spare-$1-$2" cache="fr-$S8-$NONCE-$1-${2}9" r i
+    if mkdir "$f.lock" 2>/dev/null; then
+        log "$b $g: a spare build off $busy, for the jobs that waited too long there"
+        r=$(submit "build-$b-${g}9" build "$b" build "$g" 60m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g")" -- \
+            --os linux --cache "$cache" --needs cmake@3,cargo-nextest $(build_size "$g") --timeout 2h ${AV[@]+"${AV[@]}"} --avoid "$busy") || { echo FAILED > "$f"; return 1; }
+        echo "$cache" >> "$OUT/caches.txt"
+        if collect "build-$b-${g}9" "${r%% *}" 0 && grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-${g}9/log.txt"; then echo "$cache" > "$f"; else echo FAILED > "$f"; fi
+    fi
+    # The others wait for the first one's build (a local file, no compute call).
+    for i in $(seq 1 1000); do [ -s "$f" ] && break; sleep 15; done
+    [ "$(cat "$f" 2>/dev/null)" = FAILED ] || cat "$f" 2>/dev/null
+}
+
+run_on() { # run_on <name> <kind> <brand> <part> <group> <expect> <script> <envs> <cache> <wait> <compute options...>
+    local name="$1" kind="$2" brand="$3" part="$4" slot="$5" expect="$6" js="$7" envs="$8" cache="$9" wait="${10}" r id pw rc st node spare; shift 10
+    r=$(submit "$name" "$kind" "$brand" "$part" "$slot" "$expect" "$js" "$envs" -- --cache "$cache" --cache-required "$@") || return 1
+    id="${r%% *}"
+    pw=$(pin_wait "$slot")
+    if [ "$PLAN" = 0 ] && [ "$pw" -gt 0 ] && [ "$kind" != retry ]; then
+        "$K5" compute wait "$id" --quiet --timeout "${pw}m" >/dev/null 2>&1; rc=$?
+        if [ "$rc" = 124 ]; then
+            st=$("$K5" compute get "$id" --json 2>/dev/null | python3 -c 'import json,sys;g=json.load(sys.stdin);print(g.get("state",""),g.get("node") or "")' 2>/dev/null)
+            node="${st#* }"
+            [ "${st%% *}" = queued ] && "$K5" compute cancel "$id" --if-queued --why "final-run: waited ${pw} min on its build's node; moved to a spare build" >/dev/null 2>&1
+            # Moved only if it really was still queued and is now cancelled (never a started job).
+            if [ "${st%% *}" = queued ] && [ "$("$K5" compute get "$id" --json 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("state",""))' 2>/dev/null)" = cancelled ]; then
+                printf '%s\t%s\n' "$id" "$name" >> "$OUT/moved.tsv"
+                log "$name $id waited ${pw} min on $node without starting: moved to a spare build"
+                spare=$(spare_cache "$brand" "$slot" "$node")
+                [ -n "$spare" ] || { log "$name: no spare build; its results stay missing"; return 1; }
+                r=$(submit "$name" "$kind" "$brand" "$part" "$slot" "$expect" "$js" "$envs" -- --cache "$spare" --cache-required "$@") || return 1
+                id="${r%% *}"
+            fi
+        fi
+    fi
+    collect "$name" "$id" "$wait"
 }
 
 # replica_jobs <brand> <group> <replica> <build id>: wait for that build, then everything that runs on it.

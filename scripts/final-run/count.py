@@ -173,10 +173,15 @@ def load_jobs(run):
     p = os.path.join(run, "jobs.tsv")
     if not os.path.exists(p):
         return jobs
+    # Jobs taken back while still queued and sent again elsewhere (same name): the later one counts.
+    mp = os.path.join(run, "moved.tsv")
+    moved = {l.split("\t")[0] for l in open(mp)} if os.path.exists(mp) else set()
     for line in open(p):
         if not line.strip() or line.startswith("#"):
             continue
         name, jid, kind, brand, part, slot, submitted = (line.rstrip("\n").split("\t") + [""] * 7)[:7]
+        if jid in moved:
+            continue
         d = os.path.join(run, "jobs", name)
         j = dict(name=name, id=jid, kind=kind, brand=brand, part=part, slot=slot, dir=d, submitted=int(submitted or 0), get={})
         if os.path.exists(os.path.join(d, "get.json")):
@@ -749,7 +754,7 @@ def selftest():
         for b, t, s in cases) + "</testsuites>")
     known_rows = ("daemon-unit\t*\tk2-daemon a::known\ta known red\titem 1\t0.47.9\n")
 
-    def mk(jobs, planned=None, version="0.47.8-rc.1", known=known_rows, base=None, mode="full"):
+    def mk(jobs, planned=None, version="0.47.8-rc.1", known=known_rows, base=None, mode="full", moved=()):
         d = tempfile.mkdtemp(prefix="fr-selftest-")
         if planned is None:
             planned = [dict(name=n, kind=j["kind"], brand=j.get("brand", "k5"), part=j.get("part", "1/1")) for n, j in jobs.items()]
@@ -757,6 +762,8 @@ def selftest():
         open(os.path.join(d, "known-reds.tsv"), "w").write(known)
         if base:
             json.dump(base, open(os.path.join(d, "web-base-k5.json"), "w"))
+        if moved:
+            open(os.path.join(d, "moved.tsv"), "w").write("".join(f"id{n}\t{n}\n" for n in moved))
         with open(os.path.join(d, "jobs.tsv"), "w") as f:
             for n, j in jobs.items():
                 f.write(f"{n}\tid{n}\t{j['kind']}\t{j.get('brand', 'k5')}\t{j.get('part', '1/1')}\t1\t1000\n")
@@ -842,6 +849,7 @@ def selftest():
                                                            s2=dict(shard(cases=(), expected="", log="FR ARCHIVES main\nFR SUMMARY main none: no test\n"), brand="k2")), dict(mode="targeted"), False),
         "a malformed 7th column": (dict(s1=shard()), dict(known=known_rows.rstrip("\n") + "\twh:x\n"), False),
         "re: with a bare alternation": (dict(s1=shard()), dict(known=known_rows + "cli\t*\tre:^a[.]sh |.*\tx\ty\t0.48.0\n"), False),
+        "a pinned job moved and never sent again": (dict(s1=shard()), dict(moved=("s1",)), False),
         "shard that names no archive": (dict(s1=shard(log="")), {}, False),
         "features archive named but no list": (dict(s1=shard(log="FR ARCHIVES main features\n")), {}, False),
         "a known red, row live (must be GREEN)": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),), exit=100)), {}, True),
