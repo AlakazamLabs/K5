@@ -72,9 +72,12 @@ describe('Settings → K2 Companion', () => {
   it('the Connect your phone guide’s anchors are there only while a phone can’t reach it, and only with tours on', async () => {
     const off = (): Element | null => document.querySelector('[data-tour="phone-tunnel-off"]')
     tunnel = { status: 200, body: STOPPED }
-    render(<CompanionSection />)
+    const { rerender } = render(<CompanionSection />)
     await screen.findByText('Not reachable from a phone')
     expect(off()).toBeNull()
+    // The row shows a moment before its effects run, and the row hears the
+    // switch from an effect. A render inside act runs the waiting ones first.
+    rerender(<CompanionSection />)
     act(() => setLocalFlag(TOURS_SWITCH_KEY, true))
     expect(off()!.contains(screen.getByRole('button', { name: 'Open Server handle' }))).toBe(true)
     expect(screen.getByRole('button', { name: 'Open Server handle' }).getAttribute('data-tour')).toBe('phone-open-tunnel')
