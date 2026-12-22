@@ -144,13 +144,14 @@ log() { echo "[final-run $(date -u +%H:%M:%S)] $*" | tee -a "$OUT/final-run.log"
 # The counter proves itself first, and the known-red list must be valid.
 python3 "$HERE/count.py" selftest > "$OUT/selftest.txt" 2>&1 || { cat "$OUT/selftest.txt" >&2; die "count.py selftest failed: the counter can't be trusted"; }
 cp "$HERE/known-reds.tsv" "$OUT/known-reds.tsv"
-python3 "$HERE/count.py" check-known "$OUT/known-reds.tsv" >&2 || die "known-reds.tsv has bad rows"
+VERSION="$(git -C "$ROOT" show "$SHA:package.json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" || die "no version in package.json at $SHA"
+# Bad or expired rows fail here, in a second, not after hours of compute.
+python3 "$HERE/count.py" check-known "$OUT/known-reds.tsv" "$VERSION" >&2 || die "known-reds.tsv has bad or expired rows for $VERSION"
 for wb in ${WEB_BASE[@]+"${WEB_BASE[@]}"}; do
     b="${wb%%=*}"; f="${wb#*=}"
     [ -f "$f" ] || die "--web-base $wb: no such file"
     cp "$f" "$OUT/web-base-$b.json"
 done
-VERSION="$(git -C "$ROOT" show "$SHA:package.json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" || die "no version in package.json at $SHA"
 
 # What a release's final run also covers and this tool does not run (yet): named,
 # so a green report never reads as a complete final run.
@@ -172,7 +173,10 @@ for p in rust oneproc cli web mac; do has "$p" || LEFT_OUT+=("$p: --parts left i
 # start, a submit refused) counts as missing, never as absent from the table.
 # tag|group|replica|binaries|left out: the one-process runs, each on a replica of the group that built its binaries.
 ONEPROC_SETS=("daemon|daemon|1|k2-daemon k2-daemon::bin/*|" "it|daemon|2|k2-daemon::*|k2-daemon::bin/*"
-              "core|core|1|k2-core k2-core::*|" "crates|core|1|*|k2-core k2-core::*" "k5cli|k5cli|1|k5-cli k5-cli::*|")
+              "core|core|1|k2-core k2-core::*|"
+              # harness = false targets (k2-ptyd::restart_k5, kessel-pty::restart) list one entry
+              # and run each scenario as its own role: they have no one-process form; their shards run them.
+              "crates|core|1|*|k2-core k2-core::* k2-ptyd::restart_k5 kessel-pty::restart" "k5cli|k5cli|1|k5-cli k5-cli::*|")
 PLANNED=()
 MODE=full
 if [ "$ONLY" = 1 ]; then
@@ -208,6 +212,8 @@ COPY_B64="$(base64 < "$HERE/cli_brand_copy.py" | tr -d '\n')"
 on_stop() {
     trap - INT TERM
     log "stopped: cancelling this run's unfinished jobs and clearing its caches"
+    # Our own background workers first (by pid), so none sends a job after this.
+    for p in ${all[@]+"${all[@]}"}; do pkill -TERM -P "$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null; done
     awk -F'\t' '!/^#/ && $2 != "plan" {print $1 "\t" $2}' "$OUT/jobs.tsv" | while IFS=$'\t' read -r n id; do
         [ -s "$OUT/jobs/$n/get.json" ] && continue
         "$K5" compute cancel "$id" --force --why "final-run stopped" >/dev/null 2>&1 && log "cancelled $n $id"
@@ -215,6 +221,7 @@ on_stop() {
     while IFS= read -r c; do [ -n "$c" ] && "$K5" compute cache clear --name "$c" >/dev/null 2>&1 && log "cache $c cleared"; done < "$OUT/caches.txt"
     exit 130
 }
+all=()
 trap on_stop INT TERM
 
 # submit <name> <kind> <brand> <part> <slot> <expect> <job script> <env FR_K=V,...> -- <compute options...>
@@ -253,7 +260,10 @@ collect() {
     "$K5" compute wait "$id" --quiet --timeout "${mins}m" >/dev/null 2>&1; rc=$?
     "$K5" compute get "$id" --json > "$d/get.json" 2>/dev/null
     "$K5" compute logs "$id" > "$d/log.txt" 2>&1
-    [ "$rc" = 124 ] || "$K5" compute fetch "$id" --out "$d/files" --over-relay > "$d/fetch.txt" 2>&1
+    if [ "$rc" != 124 ]; then
+        "$K5" compute fetch "$id" --out "$d/files" --over-relay > "$d/fetch.txt" 2>&1
+        echo $? > "$d/fetch.rc"   # the counter refuses a job whose files didn't all arrive
+    fi
     log "ended $name $id wait=$rc $(python3 -c 'import json,sys;g=json.load(open(sys.argv[1]));print(g.get("node"),g.get("state"),"exit",g.get("exit"),"ran",g.get("durationSecs"),"s")' "$d/get.json" 2>/dev/null)"
     return "$rc"
 }
@@ -312,7 +322,8 @@ retry_new() {
 }
 # group_cache <brand> <group>: replica 1's cache of this run (full runs), or the one a targeted run uses.
 group_cache() {
-    if [ -f "$OUT/use-caches.txt" ]; then awk -v k="$1-$2" '$1==k{print $2}' "$OUT/use-caches.txt"
+    if [ "$PLAN" = 1 ]; then echo "fr-$S8-$NONCE-$1-${2}1"
+    elif [ -f "$OUT/use-caches.txt" ]; then awk -v k="$1-$2" '$1==k{print $2}' "$OUT/use-caches.txt"
     else grep -q 'FR BUILD DONE' "$OUT/jobs/build-$1-${2}1/log.txt" 2>/dev/null && echo "fr-$S8-$NONCE-$1-${2}1"; fi
 }
 
@@ -339,10 +350,13 @@ cache_node() {
     "$K5" compute cache list --json 2>/dev/null | python3 -c '
 import json, sys
 pre, suf = sys.argv[1], sys.argv[2]
+avoid = set(sys.argv[3:])
 for n in json.load(sys.stdin).get("nodes", []):
+    if n["node"] in avoid or not n.get("online", True):
+        continue   # a build on a node this run keeps off is not used (nor built next to)
     for c in n.get("caches") or []:
         if c.get("name", "").startswith(pre) and c["name"].endswith(suf):
-            print(n["node"], c["name"]); sys.exit(0)' "$1" "$2"
+            print(n["node"], c["name"]); sys.exit(0)' "$1" "$2" ${AVOID[@]+"${AVOID[@]}"}
 }
 
 # only_brand <b>: a targeted run's Rust and tests/cli jobs for one brand, on a kept
@@ -369,7 +383,7 @@ only_brand() {
                 "${where[@]}" --cache "$cache" --needs cmake@3,cargo-nextest $(build_size "$g") --timeout 2h) || return 1
             echo "$cache" >> "$OUT/caches.txt"
             ( collect "build-$b-${g}1" "${r%% *}" 200 ) || true
-            grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-${g}1/log.txt" || { log "build-$b-${g}1 failed"; continue; }
+            [ "$PLAN" = 1 ] || grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-${g}1/log.txt" || { log "build-$b-${g}1 failed"; continue; }
         fi
         echo "$b-$g $cache" >> "$OUT/use-caches.txt"
     done
@@ -400,7 +414,6 @@ only_web() {
 }
 
 T0=$SECONDS
-all=()
 if [ "$ONLY" = 1 ]; then
     for b in $BRANDS; do
         only_brand "$b" & all+=($!)
@@ -419,14 +432,16 @@ else
                 IFS=: read -r gn gr _ <<< "$g"
                 [ "$r" -le "$gr" ] || continue
                 for b in $BRANDS; do
-                    cache="fr-$S8-$NONCE-$b-$gn$r"; spread=()
-                    for n in ${used[@]+"${used[@]}"}; do spread+=(--avoid "$n"); done
+                    cache="fr-$S8-$NONCE-$b-$gn$r"; spread=(); mine=()
+                    for n in ${used[@]+"${used[@]}"}; do spread+=(--avoid "${n#*=}"); done
+                    # The fallback still keeps a replica off the nodes of its own group's earlier replicas.
+                    for n in ${used[@]+"${used[@]}"}; do [ "${n%%=*}" = "$b-$gn" ] && mine+=(--avoid "${n#*=}"); done
                     opts=(--os linux --cache "$cache" --needs cmake@3,cargo-nextest $(build_size "$gn") --timeout 2h ${AV[@]+"${AV[@]}"})
                     out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn")" -- "${opts[@]}" ${spread[@]+"${spread[@]}"}) \
-                        || out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn")" -- "${opts[@]}") \
+                        || out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn")" -- "${opts[@]}" ${mine[@]+"${mine[@]}"}) \
                         || { log "build-$b-$gn$r not sent"; continue; }
                     echo "$cache" >> "$OUT/caches.txt"
-                    n="${out#* }"; [ -n "$n" ] && [ "$n" != "$out" ] && [ "$n" != node-planned ] && used+=("$n")
+                    n="${out#* }"; [ -n "$n" ] && [ "$n" != "$out" ] && [ "$n" != node-planned ] && used+=("$b-$gn=$n")
                     printf '%s %s %s %s\n' "$b" "$gn" "$r" "${out%% *}" >> "$OUT/builds.tsv"
                 done
             done
@@ -447,7 +462,7 @@ if [ "$KEEP" != 1 ] && [ "$PLAN" = 0 ]; then
     while IFS= read -r c; do
         [ -n "$c" ] || continue
         # Each group's replica-1 build stays for targeted runs on this commit (unless --clear-caches).
-        case "$c" in *-1) [ "$KEEP" = -1 ] || { log "cache $c kept for targeted runs (k5 compute cache clear --name $c)"; continue; } ;; esac
+        case "$c" in *-daemon1|*-k5cli1|*-core1) [ "$KEEP" = -1 ] || { log "cache $c kept for targeted runs (k5 compute cache clear --name $c)"; continue; } ;; esac
         "$K5" compute cache clear --name "$c" >/dev/null 2>&1 && log "cache $c cleared" || log "cache $c: clear refused or gone"
     done < "$OUT/caches.txt"
 fi

@@ -38,7 +38,8 @@ while IFS= read -r p; do
 done < <(find tests/cli -maxdepth 1 -name '*.sh' -type f | LC_ALL=C sort)
 MINE=(); k=0
 if [ -n "${FR_LIST:-}" ]; then
-    for t in $FR_LIST; do
+    set -f; read -r -a _list <<< "$FR_LIST"; set +f
+    for t in "${_list[@]}"; do
         t="${t##*/}"
         case "$t" in *study*) fr_say "CLI LEFTOUT $t | a help-page suite: run by a person"; continue ;; esac
         [ -f "tests/cli/$t" ] || fr_die "no tests/cli/$t"
@@ -49,6 +50,7 @@ else
     for t in "${ALL[@]}"; do k=$((k + 1)); [ $(( (k - 1) % N + 1 )) -eq "$I" ] && MINE+=("$t"); done
 fi
 [ "$I" = 1 ] && for t in "${LEFT[@]}"; do fr_say "CLI LEFTOUT $t | a help-page suite: run by a person"; done
+[ ${#MINE[@]} -gt 0 ] || fr_die "no script to run in this share (part $FR_PART${FR_LIST:+, list $FR_LIST})"
 fr_say "CLI $BR part $FR_PART: ${#MINE[@]} of ${#ALL[@]} scripts"
 if [ "$BR" = k5 ]; then
     printf '%s' "${FR_COPY_PY_B64:?}" | base64 -d > "$HOME/bc.py" || fr_die "FR_COPY_PY_B64 is not base64"

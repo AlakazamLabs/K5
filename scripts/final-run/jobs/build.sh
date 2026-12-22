@@ -83,7 +83,7 @@ if [ "$G" = daemon ]; then
     step bins-daemon-again cargo build --locked -p k2-daemon --bins
 fi
 echo "$ARCH" > "$CACHE/ARCHIVES"
-ls -la "$CACHE" "$CACHE/bins/debug" | sed 's/^/FR LS /'
+ls -la "$CACHE" | sed 's/^/FR LS /'
 fr_say "SIZE $(du -sh "$CACHE" | cut -f1) target $(du -sh "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1)"
 date -u +%FT%TZ > "$CACHE/DONE"
 fr_say "BUILD DONE $FR_BRAND $G after ${SECONDS}s"

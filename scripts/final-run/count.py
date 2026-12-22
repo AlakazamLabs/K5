@@ -92,8 +92,14 @@ def load_known(path, version):
             errors.append(f"row {n}: needs 6 tab-separated columns (part, brand, name, reason, fix, expiry)")
             continue
         part, brand, name, reason, fix, expiry = c[:6]
-        why = c[6][4:] if len(c) > 6 and c[6].startswith("why:") else ""
         bad = []
+        why = ""
+        if len(c) > 6:
+            if not c[6].startswith("why:") or not c[6][4:].strip():
+                bad.append(f"the 7th column must be why:<regex>, not {c[6]!r}")
+            why = c[6][4:]
+        if len(c) > 7:
+            bad.append("more than 7 columns")
         if part not in KNOWN_PARTS:
             bad.append(f"part {part!r} is not one of {sorted(KNOWN_PARTS)}")
         if brand not in ("k2", "k5", "*"):
@@ -110,7 +116,8 @@ def load_known(path, version):
         rx = None
         if name.startswith("re:"):
             pat = name[3:]
-            if part != "cli" or not re.match(r"^\^[A-Za-z0-9_]+(?:\[\.\]|\\\.)sh ", pat):
+            # One script, then at most one group of modes: ^name[.]sh (bash|binary)
+            if part != "cli" or not re.fullmatch(r"\^[A-Za-z0-9_]+(?:\[\.\]|\\\.)sh (?:\((?:[a-z]+\|)*[a-z]+\))?\$?", pat):
                 bad.append("re: rows are for tests/cli only, anchored on one script: re:^name[.]sh <mode regex>")
             else:
                 try:
@@ -180,6 +187,8 @@ def load_jobs(run):
         lp = os.path.join(d, "log.txt")
         j["log"] = open(lp, errors="replace").read() if os.path.exists(lp) else ""
         j["done"] = bool(re.search(r"^FR (JOB|BUILD) DONE", j["log"], re.M))
+        fr = os.path.join(d, "fetch.rc")
+        j["fetch_ok"] = not os.path.exists(fr) or open(fr).read().strip() == "0"
         jobs.append(j)
     return jobs
 
@@ -259,7 +268,7 @@ def collect(run):
             k["seen"] += 1
         if not k and part == "web" and web_base.get(brand, (None,))[0] is not None and name in web_base[brand][0]:
             web_base_hit[brand].add(name)
-            if web_base[brand][0][name] == norm_msg(msg):
+            if web_base[brand][0][name] == norm_msg(msg, meta.get("version") or ""):
                 k = True
                 reason, fix = f"red on the base {web_base[brand][1]} too, same first error line", "(old debt: see the base run)"
             else:
@@ -272,6 +281,9 @@ def collect(run):
         rows[(brand, part)]["known" if k else "failed"] += 1
         reds.append(dict(part=part, brand=brand, name=name, job=job, msg=(msg or "")[:300], known=bool(k), reason=reason, fix=fix, note=extra))
 
+    for j in jobs:
+        if not j["fetch_ok"] and j["kind"] != "build":
+            miss(j["brand"], j["kind"], j["name"], "its files could not be fetched (k5 compute fetch failed): its results can't be read whole")
     sent = {j["name"] for j in jobs}
     for pl in planned:
         if pl["name"] not in sent:
@@ -422,7 +434,9 @@ def collect(run):
                 else:
                     red("cli", b, f"{script} {mode}", j["name"], res)
             if tsv and j["done"] and want:
-                if len(seen_scripts) < int(want.group(1)):
+                if int(want.group(1)) == 0:
+                    miss(b, "cli", j["name"], "its share held 0 scripts")
+                elif len(seen_scripts) < int(want.group(1)):
                     miss(b, "cli", j["name"], f"{want.group(1)} scripts in its share, {len(seen_scripts)} with a result")
                 else:
                     rows[(b, "cli")]["reported_shards"] += 1
@@ -479,8 +493,9 @@ def collect(run):
                 if totals[(b, a)] == 0:
                     problems.append(f"{b}: the Rust shards listed 0 tests of the {a} archive in all")
 
-    if targeted and any(p["kind"] == "shard" for p in planned) and sum(totals.values()) == 0:
-        problems.append("the targeted run's filter names no test in any build")
+    for b in brands:
+        if targeted and any(p["kind"] == "shard" and p["brand"] == b for p in planned) and sum(v for (bb, _), v in totals.items() if bb == b) == 0:
+            problems.append(f"{b}: the targeted run's filter names no test in any of its builds")
 
     # Pass 2: the one-process runs, judged against every shard of their brand.
     for j in jobs:
@@ -507,11 +522,31 @@ def collect(run):
             elif r[1] != n:
                 ok = False
                 miss(b, "one-process", j["name"], f"{bid}: {r[1]} tests ran in one process, nextest lists {n}")
+        # Each binary's own rows must be there, as many as nextest lists, and agree with its exit:
+        # rc 101 means at least one red row, rc 0 none (a dropped or cut fetch never reads green).
+        safe = {re.sub(r"[^A-Za-z0-9_.-]", "_", bid): bid for bid in wants}
+        have = {safe.get(os.path.basename(f)[len("oneproc-"):-len(".tsv")]): f for f in find(j, "oneproc-*.tsv")}
+        for bid, n in wants.items():
+            r = results.get(bid)
+            if not r:
+                continue
+            f = have.get(bid)
+            if not f:
+                ok = False
+                miss(b, "one-process", j["name"], f"{bid}: no result file (oneproc-*.tsv) fetched")
+                continue
+            sts = [line.rstrip("\n").partition("\t")[2] for line in open(f)]
+            okn, red_n = sts.count("ok"), sts.count("FAILED")
+            if okn + red_n != n:
+                ok = False
+                miss(b, "one-process", j["name"], f"{bid}: its result file holds {okn + red_n} results, nextest lists {n}")
+            elif (r[0] == 101) != (red_n > 0):
+                ok = False
+                miss(b, "one-process", j["name"], f"{bid}: exit {r[0]} but {red_n} red rows")
         if ok:
             rows[(b, "one-process")]["reported_shards"] += 1
         alone = {(m.group(1), m.group(2)): f"{m.group(3)} {m.group(4)}"
                  for m in re.finditer(r"^FR ONEPROC-ALONE (\S+) \| (.+?) \| (\w+) (\w+)$", j["log"], re.M)}
-        safe = {re.sub(r"[^A-Za-z0-9_.-]", "_", bid): bid for bid in wants}
         for f in find(j, "oneproc-*.tsv"):
             owner = safe.get(os.path.basename(f)[len("oneproc-"):-len(".tsv")])
             if owner is None:
@@ -719,12 +754,15 @@ def selftest():
                 os.makedirs(jd)
                 json.dump(dict(node="node-a", state="done", exit=0, durationSecs=10, queueSecs=1, startedAt=1001, endedAt=1011),
                           open(os.path.join(d, "jobs", n, "get.json"), "w"))
+                if "fetch_rc" in j:
+                    open(os.path.join(d, "jobs", n, "fetch.rc"), "w").write(str(j["fetch_rc"]))
                 open(os.path.join(d, "jobs", n, "log.txt"), "w").write(j.get("log", "") + ("\nFR JOB DONE x after 1s\n" if j.get("done", True) else ""))
                 for fn, body in j.get("files", {}).items():
                     open(os.path.join(jd, fn), "w").write(body)
         return d
 
     def shard(cases=(("k2-daemon", "a::ok", "pass"),), expected=None, log="FR ARCHIVES main\n", **kw):
+        kw = {k: v for k, v in kw.items()}
         exp = expected if expected is not None else "".join(f"{b} {t}\n" for b, t, _ in cases)
         return dict(kind="shard", log=log, files={"expected-main.txt": exp, "junit-main.xml": junit(cases),
                                          "expected-features.txt": "", "ignored-main.txt": "", "ignored-features.txt": ""}, **kw)
@@ -785,6 +823,15 @@ def selftest():
         "no version": (dict(s1=shard()), dict(version=""), False),
         "a new red": (dict(s1=shard(cases=(("k2-daemon", "a::new", "fail"),))), {}, False),
         "targeted filter that names no test": (dict(s1=shard(cases=(), expected="", log="FR ARCHIVES main\nFR SUMMARY main none: no test\n")), dict(mode="targeted"), False),
+        "one-process rc 101 with no result file": (dict(s1=shard(), o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {})), {}, False),
+        "one-process result file cut short": (dict(s1=shard(), o1=oneproc({"k2-daemon": 3}, {"k2-daemon": (0, 3, "test result: ok. 3 passed")}, {"k2-daemon": "a::ok\tok\n"})), {}, False),
+        "one-process rc 101 with no red row": (dict(s1=shard(), o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon": "a::ok\tok\n"})), {}, False),
+        "a job whose fetch failed": (dict(s1=shard(fetch_rc=1)), {}, False),
+        "cli share of 0 scripts": (dict(c1=dict(kind="cli", log="FR CLI k5 part 9/9: 0 of 2 scripts\n", files={"cli.tsv": ""})), {}, False),
+        "targeted 2 brands, one names no test": (dict(s1=shard(log="FR ARCHIVES main\n"),
+                                                           s2=dict(shard(cases=(), expected="", log="FR ARCHIVES main\nFR SUMMARY main none: no test\n"), brand="k2")), dict(mode="targeted"), False),
+        "a malformed 7th column": (dict(s1=shard()), dict(known=known_rows.rstrip("\n") + "\twh:x\n"), False),
+        "re: with a bare alternation": (dict(s1=shard()), dict(known=known_rows + "cli\t*\tre:^a[.]sh |.*\tx\ty\t0.48.0\n"), False),
         "shard that names no archive": (dict(s1=shard(log="")), {}, False),
         "features archive named but no list": (dict(s1=shard(log="FR ARCHIVES main features\n")), {}, False),
         "a known red, row live (must be GREEN)": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),))), {}, True),
@@ -825,7 +872,9 @@ if __name__ == "__main__":
     if a and a[0] == "selftest":
         sys.exit(selftest())
     if a and a[0] == "check-known":
-        _, _, errs = load_known(a[1] if len(a) > 1 else os.path.join(HERE, "known-reds.tsv"), "0.0.0")
+        # check-known [FILE [VERSION]]: with a version, a row it has expired is an error too.
+        rows_, exp_, errs = load_known(a[1] if len(a) > 1 else os.path.join(HERE, "known-reds.tsv"), a[2] if len(a) > 2 else "0.0.0")
+        errs += [f"row {k['row']} expired at {k['expiry']} for version {a[2]}: {k['name']} (remove it, or fix the red)" for k in exp_]
         print("\n".join(errs) or "known-reds.tsv: ok")
         sys.exit(1 if errs else 0)
     print(__doc__)
