@@ -161,7 +161,7 @@ def load_web_base(run, brand):
     v = d.get("version") or ""
     names = {}
     for f, t, *m in d.get("failed", []):
-        names[f"{web_path(f)} > {t}"] = norm_msg(m[0] if m else "", v)
+        names[f"{web_path(f)} > {t}"] = norm_msg((m[0] if m else "")[:6000], v)
     for f, *m in d.get("filefail", []):
         names[f"{web_path(f)} (whole file)"] = norm_msg(m[0] if m else "", v)
     return names, (d.get("commit") or "")[:10]
@@ -276,7 +276,8 @@ def collect(run):
             k["seen"] += 1
         if not k and part == "web" and web_base.get(brand, (None,))[0] is not None and name in web_base[brand][0]:
             web_base_hit[brand].add(name)
-            if web_base[brand][0][name] == norm_msg(msg, meta.get("version") or ""):
+            # The K5 suite's result files keep each message's first 6000 characters: compare as much.
+            if web_base[brand][0][name] == norm_msg((msg or "")[:6000], meta.get("version") or ""):
                 k = True
                 reason, fix = f"red on the base {web_base[brand][1]} too, same first error line", "(old debt: see the base run)"
             else:
@@ -849,6 +850,9 @@ def selftest():
                                                            s2=dict(shard(cases=(), expected="", log="FR ARCHIVES main\nFR SUMMARY main none: no test\n"), brand="k2")), dict(mode="targeted"), False),
         "a malformed 7th column": (dict(s1=shard()), dict(known=known_rows.rstrip("\n") + "\twh:x\n"), False),
         "re: with a bare alternation": (dict(s1=shard()), dict(known=known_rows + "cli\t*\tre:^a[.]sh |.*\tx\ty\t0.48.0\n"), False),
+        "web red on the base whose message the base cut at 6000 characters (must be GREEN)": (
+            dict(w1=web([("src/a.test.ts", [("t1", "failed", "Error: " + "x" * 7000)])], success=False, exit=1)),
+            dict(base=dict(commit="b" * 10, version="0.47.6", failed=[["src/a.test.ts", "t1", ("Error: " + "x" * 7000)[:6000]]])), True),
         "a pinned job moved and never sent again": (dict(s1=shard()), dict(moved=("s1",)), False),
         "shard that names no archive": (dict(s1=shard(log="")), {}, False),
         "features archive named but no list": (dict(s1=shard(log="FR ARCHIVES main features\n")), {}, False),
