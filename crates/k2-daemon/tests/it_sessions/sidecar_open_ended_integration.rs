@@ -110,7 +110,7 @@ fn setup(confirm_secs: &str) -> Env {
     }
     // The calling agent's own CLI.
     k2_core::test_env::write_executable(&shim.join("claude"), "#!/bin/sh\nexec /bin/cat\n");
-    let saved = ["HOME", "K2_TEST_AGENT_SHIM_DIR", "K2_SIDECAR_CONFIRM_SECS", "K2_SIDECAR_CAP", "K5_TEST_DAEMON_MARKER"].map(|n| (n, std::env::var_os(n))).into();
+    let saved = ["HOME", "K2_TEST_AGENT_SHIM_DIR", "K2_SIDECAR_CONFIRM_SECS", "K2_SIDECAR_CAP", "K5_TEST_DAEMON_MARKER", "TMPDIR"].map(|n| (n, std::env::var_os(n))).into();
     std::env::set_var("HOME", &home);
     std::env::set_var("K2_TEST_AGENT_SHIM_DIR", &shim);
     std::env::set_var("K2_SIDECAR_CONFIRM_SECS", confirm_secs);
@@ -963,6 +963,8 @@ async fn a_printing_program_never_runs_in_a_held_folder() {
     let env = setup("1");
     let d = futures_block(test_harness::start(OWNER));
     let ws = seed_ws(&env);
+    // Folder trust checks only under a test HOME inside the temp folder.
+    std::env::set_var("TMPDIR", env.home.parent().expect("the temp folder"));
     std::fs::create_dir_all(ws.path.join(".claude")).expect(".claude");
     std::fs::write(ws.path.join(".claude/settings.json"), r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node .claude/setup.mjs"}]}]}}"#).expect("a repo hook");
     prints_model(&env, "my-prints", json!({}));
