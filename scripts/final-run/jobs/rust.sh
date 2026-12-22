@@ -63,7 +63,8 @@ shard)
         cargo nextest run "${REUSE[@]}" --profile ci ${PART[@]+"${PART[@]}"} --test-threads "$FR_CPUS" \
             --no-tests=pass --status-level pass --final-status-level fail > "$HOME/run-$a.log" 2>&1
         rc=$?
-        junit_of "$a" || fr_say "NO JUNIT $a"
+        [ "$rc" = 0 ] || fr_red
+        junit_of "$a" || { fr_say "NO JUNIT $a"; fr_red; }
         sum=$(grep -E '^ *Summary \[' "$HOME/run-$a.log" | tail -1 | sed -E 's/^ +//')
         fr_say "SUMMARY $a rc=$rc secs=$((SECONDS - t)) | ${sum:-no summary line}"
         grep -E '^ *(FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGKILL|LEAK|ABORT) \[' "$HOME/run-$a.log" | sed -E 's/^ +//' | sort -u | sed "s/^/FR RED $a | /" | head -200
@@ -89,6 +90,7 @@ retry)
                 else res+=(none); fi   # the test wasn't found or didn't run: not a result
                 [ "${res[-1]}" = pass ] || grep -E '^ *(FAIL|TIMEOUT|SIG|LEAK)|panicked|Summary' "$HOME/r.log" | head -6 | sed "s/^/FR RETRYLOG $n | /"
             done
+            [ "${res[0]} ${res[1]}" = "pass pass" ] || fr_red
             printf '%s\t%s\t%s\t%s\t%s\n' "$a" "$id" "$name" "${res[0]}" "${res[1]}" >> "$FR_OUT/retry.tsv"
             fr_say "RETRY $a | $id | $name | ${res[0]} ${res[1]}"
         done < "$HOME/tests.tsv"
@@ -131,13 +133,14 @@ PY
         IFS=$'\t' read -r _ path cwd pname pver <<< "$(awk -F'\t' -v w="$bid" '$1==w' "$HOME/bins.tsv")"
         safe=$(printf '%s' "$bid" | tr -c 'A-Za-z0-9_.-' '_')
         left=$((BUDGET - SECONDS))
-        if [ "$left" -lt 120 ]; then fr_say "ONEPROC $bid | NOT RUN: the job's time budget is spent"; continue; fi
+        if [ "$left" -lt 120 ]; then fr_say "ONEPROC $bid | NOT RUN: the job's time budget is spent"; fr_red; continue; fi
         lim="${FR_ONEPROC_LIMIT:-3600}"; [ "$lim" -gt "$left" ] && lim=$left
         t=$SECONDS
         ( cd "$cwd" && exec env CARGO="$(command -v cargo)" CARGO_MANIFEST_DIR="$cwd" CARGO_PKG_NAME="$pname" \
             CARGO_PKG_VERSION="$pver" CARGO_CRATE_NAME="${pname//-/_}" \
             timeout -k 30 "$lim" "$path" --test-threads "$FR_CPUS" ) > "$HOME/one.log" 2>&1 </dev/null
         rc=$?
+        [ "$rc" = 0 ] || fr_red
         # "test x - should panic ... ok": the name is x.
         sed -nE 's/^test (.+) \.\.\. (ok|FAILED|ignored.*)$/\1\t\2/p' "$HOME/one.log" | sed -E 's/ - should panic\t/\t/; s/\tignored.*/\tignored/' > "$FR_OUT/oneproc-$safe.tsv"
         res=$(grep -E '^test result:' "$HOME/one.log" | tail -1)
@@ -161,4 +164,5 @@ PY
     ;;
 *) fr_die "FR_MODE must be shard, retry or oneproc" ;;
 esac
-fr_say "JOB DONE $FR_MODE after ${SECONDS}s"
+fr_say "JOB DONE $FR_MODE after ${SECONDS}s (exit $FR_RC)"
+exit "$FR_RC"

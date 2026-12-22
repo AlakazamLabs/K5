@@ -261,7 +261,10 @@ def collect(run):
         if g.get("node"):
             tm["nodes"].add(g["node"])
 
+    job_reds = defaultdict(int)
+
     def red(part, brand, name, job, msg="", extra=""):
+        job_reds[job] += 1
         k = match_known(known, part, brand, name, msg)
         reason, fix = (k["reason"], k["fix"]) if k else ("", "")
         if k:
@@ -566,9 +569,16 @@ def collect(run):
                              "its brand's shards did not run it" if shards_ran[b] else "no shard of its brand ran")
                     oneproc_reds.append(dict(brand=b, binary=owner, test=name, alone=alone.get(key, "? ?"), where=where))
                     if in_fail and not match_known(known, "one-process", b, full):
+                        job_reds[j["name"]] += 1
                         rows[(b, "one-process")]["known"] += 1   # the shard's red already counts it
                         continue
                     red("one-process", b, full, j["name"], "", where + f"; alone: {alone.get(key, '? ?')}")
+
+    # A job that ran a red test must not have exited 0: its script would hide reds
+    # from K5's own view (the counter reads results, never exits, but checks them).
+    for j in jobs:
+        if job_reds.get(j["name"]) and j["get"].get("exit") == 0:
+            problems.append(f"{j['name']} exited 0 with {job_reds[j['name']]} red result(s): a job with reds must exit non-zero")
 
     # Retries: the labels for the reds.
     retries = {}
@@ -752,7 +762,7 @@ def selftest():
                 f.write(f"{n}\tid{n}\t{j['kind']}\t{j.get('brand', 'k5')}\t{j.get('part', '1/1')}\t1\t1000\n")
                 jd = os.path.join(d, "jobs", n, "files", "fr-out")
                 os.makedirs(jd)
-                json.dump(dict(node="node-a", state="done", exit=0, durationSecs=10, queueSecs=1, startedAt=1001, endedAt=1011),
+                json.dump(dict(node="node-a", state="done", exit=j.get("exit", 0), durationSecs=10, queueSecs=1, startedAt=1001, endedAt=1011),
                           open(os.path.join(d, "jobs", n, "get.json"), "w"))
                 if "fetch_rc" in j:
                     open(os.path.join(d, "jobs", n, "fetch.rc"), "w").write(str(j["fetch_rc"]))
@@ -834,11 +844,12 @@ def selftest():
         "re: with a bare alternation": (dict(s1=shard()), dict(known=known_rows + "cli\t*\tre:^a[.]sh |.*\tx\ty\t0.48.0\n"), False),
         "shard that names no archive": (dict(s1=shard(log="")), {}, False),
         "features archive named but no list": (dict(s1=shard(log="FR ARCHIVES main features\n")), {}, False),
-        "a known red, row live (must be GREEN)": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),))), {}, True),
-        "web red on the base, same reason (must be GREEN)": (dict(w1=web([("src/a.test.ts", [("t1", "failed", "Error: old reason at /work/src/x.ts:3:4")])], success=False)),
+        "a known red, row live (must be GREEN)": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),), exit=100)), {}, True),
+        "a shard with a red test whose job exited 0": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),))), {}, False),
+        "web red on the base, same reason (must be GREEN)": (dict(w1=web([("src/a.test.ts", [("t1", "failed", "Error: old reason at /work/src/x.ts:3:4")])], success=False, exit=1)),
                                                              dict(base=dict(commit="b" * 10, version="0.47.6", failed=[["src/a.test.ts", "t1", "Error: old reason at /Users/x/y.ts:9:9"]])), True),
-        "one-process red also red in its shard (counted once)": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),)),
-                                                                     o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon": "a::known\tFAILED\n"})), {}, True),
+        "one-process red also red in its shard (counted once)": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),), exit=100),
+                                                                     o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon": "a::known\tFAILED\n"}, exit=1)), {}, True),
     }
     bad = 0
     for title, (jobs, opts, want_green) in cases.items():

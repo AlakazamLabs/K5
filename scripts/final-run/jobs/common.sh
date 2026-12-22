@@ -19,6 +19,11 @@ FR_OUT="$FR_ROOT/fr-out"
 mkdir -p "$FR_OUT"
 FR_CPUS="${K2_JOB_CPUS:-4}"
 fr_say() { echo "FR $*"; }
+# The job's exit: 1 when anything it ran was red or didn't run (fr_red), so a
+# red job never shows green in K5 either. The counter never reads it as a
+# result; it checks that a job with reds didn't exit 0.
+FR_RC=0
+fr_red() { FR_RC=1; }
 fr_die() { echo "FR FATAL $*"; exit 1; }
 # fr_brand <k2|k5>: the build-time brand (K2_BRAND_DIR is read by build.rs).
 fr_brand() {

@@ -102,6 +102,7 @@ run() { # run <script> <mode>
     if [ $r = 0 ]; then res=pass
     elif [ $r = 124 ] || [ $r = 137 ]; then res=timeout
     else res=fail; fi
+    [ "$res" = pass ] || fr_red
     printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$mode" "$res" "$((SECONDS - s))" "$r" >> "$FR_OUT/cli.tsv"
     fr_say "CLI RESULT $t | $BR $mode | $res | exit $r | $((SECONDS - s))s"
     if [ "$res" != pass ]; then
@@ -116,4 +117,5 @@ for t in "${MINE[@]}"; do
     elif [ "$BR" = k2 ]; then run "$t" bash; run "$t" binary
     else run "$t" binary; fi
 done
-fr_say "JOB DONE cli after ${SECONDS}s"
+fr_say "JOB DONE cli after ${SECONDS}s (exit $FR_RC)"
+exit "$FR_RC"

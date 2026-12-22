@@ -22,7 +22,7 @@ fr_say "WEB brand $FR_BRAND confirmed in brand.generated.ts"
 if [ -z "${FR_FILES:-}" ] && [ "${FR_PART%%/*}" = 1 ]; then
     t=$SECONDS
     if bun run typecheck:web > "$HOME/tc.log" 2>&1; then fr_say "WEB TYPECHECK pass $((SECONDS - t))s"
-    else fr_say "WEB TYPECHECK fail $((SECONDS - t))s"; tail -30 "$HOME/tc.log"; fi
+    else fr_say "WEB TYPECHECK fail $((SECONDS - t))s"; tail -30 "$HOME/tc.log"; fr_red; fi
 fi
 cat > vitest.final-run.config.ts <<'TS'
 import { mergeConfig } from 'vitest/config'
@@ -35,7 +35,9 @@ SEL=(--shard="${FR_PART:-1/1}")
 npx vitest run --config vitest.final-run.config.ts "${SEL[@]}" --minWorkers=1 --maxWorkers="$FR_CPUS" --reporter=default --reporter=json \
     --outputFile.json="$FR_OUT/vitest.json" > "$HOME/v.log" 2>&1
 rc=$?
+[ "$rc" = 0 ] || fr_red
 fr_say "WEB VITEST rc=$rc secs=$((SECONDS - t)) | $(grep -E '^ +Tests ' "$HOME/v.log" | tail -1 | sed -E 's/^ +//')"
 grep -E 'Unhandled|Errors ' "$HOME/v.log" | head -5 | sed 's/^/FR WEB NOTE /'
 [ -s "$FR_OUT/vitest.json" ] || { tail -40 "$HOME/v.log"; fr_die "vitest wrote no JSON"; }
-fr_say "JOB DONE web after ${SECONDS}s"
+fr_say "JOB DONE web after ${SECONDS}s (exit $FR_RC)"
+exit "$FR_RC"

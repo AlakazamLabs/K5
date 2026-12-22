@@ -28,6 +28,7 @@ t=$SECONDS
 cargo nextest run --locked -p k2-core --profile ci --test-threads "$FR_CPUS" --no-tests=fail \
     --status-level pass --final-status-level fail > "$HOME/run.log" 2>&1
 rc=$?
+[ "$rc" = 0 ] || fr_red
 f=$(find "$FR_ROOT/target" "${CARGO_TARGET_DIR:-/nonexistent}" -name junit.xml -newer "$HOME/run-start" 2>/dev/null | head -1)
 [ -n "$f" ] && cp "$f" "$FR_OUT/junit-mac.xml" || fr_say "NO JUNIT mac"
 fr_say "SUMMARY mac rc=$rc secs=$((SECONDS - t)) | $(grep -E '^ *Summary \[' "$HOME/run.log" | tail -1 | sed -E 's/^ +//')"
@@ -36,6 +37,7 @@ grep -vE "^ *PASS \[" "$HOME/run.log" > "$FR_OUT/run-mac.log"
 # Counted from the JUnit: every test that ran is in it.
 fr_say "KEYCHAIN tests run: $(grep -cE '<testcase name="[^"]*macos_keychain_tests::' "$FR_OUT/junit-mac.xml" 2>/dev/null), failed: $(grep -cE ' (FAIL|TIMEOUT) .*macos_keychain_tests::' "$HOME/run.log")"
 fr_say "TRASH tests run: $(grep -cE '<testcase name="[^"]*(safe_delete|trash)' "$FR_OUT/junit-mac.xml" 2>/dev/null)"
-[ "$(security list-keychains -d user 2>/dev/null)" = "$K" ] && fr_say "KEYCHAIN search list unchanged" || fr_say "KEYCHAIN SEARCH LIST CHANGED"
-fr_say "KEYCHAIN temporary ones left: $(ls "${TMPDIR:-/tmp}" | grep -c '^k2-kc-')"
-fr_say "JOB DONE mac after ${SECONDS}s"
+[ "$(security list-keychains -d user 2>/dev/null)" = "$K" ] && fr_say "KEYCHAIN search list unchanged" || { fr_say "KEYCHAIN SEARCH LIST CHANGED"; fr_red; }
+kc=$(ls "${TMPDIR:-/tmp}" | grep -c '^k2-kc-'); fr_say "KEYCHAIN temporary ones left: $kc"; [ "$kc" = 0 ] || fr_red
+fr_say "JOB DONE mac after ${SECONDS}s (exit $FR_RC)"
+exit "$FR_RC"
