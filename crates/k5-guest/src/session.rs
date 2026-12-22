@@ -15,7 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -203,41 +203,63 @@ fn setup(h: &mut Frames, out: &Out, cfg: &Config) -> Setup {
         Ok(_) => return order("Start"),
         Err(e) => return Setup::Gone(e),
     };
-    let mut secrets = None;
     let (tx, rx) = sync_channel::<Vec<u8>>(4);
     let dir = cfg.src.clone();
     let unpacker = std::thread::spawn(move || unpack(Chunks::new(rx), &dir));
+    // `tx` is dropped by the time this returns, so the unpacker ends too:
+    // it is waited for on every path, and nothing writes to the source
+    // folder once the session goes on.
+    let read = read_source(h, &start, tx);
+    let unpacked = unpacker.join();
+    let secrets = match read {
+        Ok(s) => s,
+        Err(Stop::Fail(f)) => return Setup::Fail(f),
+        Err(Stop::Gone(e)) => return Setup::Gone(e),
+    };
+    match unpacked {
+        Ok(Ok(_)) => Setup::Run(Job { start, secrets: secrets.unwrap_or_default() }),
+        Ok(Err(e)) => Setup::Fail(fail("source_bad", e)),
+        Err(_) => Setup::Fail(fail("internal", "the unpacker panicked")),
+    }
+}
+
+/// Why the setup stopped before `Run`.
+enum Stop {
+    Fail(Fail),
+    Gone(String),
+}
+
+/// The source, the secrets if `Start` said so, then `Run`.
+fn read_source(h: &mut Frames, start: &Start, tx: SyncSender<Vec<u8>>) -> Result<Option<SecretEnv>, Stop> {
+    let order = |what: &str| Stop::Fail(fail("protocol", format!("expected {what}")));
+    let mut secrets = None;
     let mut tx = Some(tx);
     loop {
         match h.next() {
             // A failed unpack has dropped its end: keep reading to `Run`.
             Ok(HostFrame::SourceChunk(b)) => match &tx {
                 Some(t) => drop(t.send(b)),
-                None => return order("Run"),
+                None => return Err(order("Run")),
             },
             Ok(HostFrame::SourceEnd) => {
                 if tx.take().is_none() {
-                    return order("Run");
+                    return Err(order("Run"));
                 }
             }
             Ok(HostFrame::Secrets(s)) if start.secrets && secrets.is_none() => secrets = Some(SecretEnv(s.env)),
             Ok(HostFrame::Run) => break,
-            Ok(HostFrame::Cancel) => return Setup::Fail(fail("cancelled", "cancelled before the command started")),
-            Ok(_) => return order("the source, then Run"),
-            Err(e) => return Setup::Gone(e),
+            Ok(HostFrame::Cancel) => return Err(Stop::Fail(fail("cancelled", "cancelled before the command started"))),
+            Ok(_) => return Err(order("the source, then Run")),
+            Err(e) => return Err(Stop::Gone(e)),
         }
     }
     if tx.is_some() {
-        return order("SourceEnd before Run");
+        return Err(order("SourceEnd before Run"));
     }
     if start.secrets && secrets.is_none() {
-        return order("Secrets before Run");
+        return Err(order("Secrets before Run"));
     }
-    match unpacker.join() {
-        Ok(Ok(_)) => Setup::Run(Job { start, secrets: secrets.unwrap_or_default() }),
-        Ok(Err(e)) => Setup::Fail(fail("source_bad", e)),
-        Err(_) => Setup::Fail(fail("internal", "the unpacker panicked")),
-    }
+    Ok(secrets)
 }
 
 // ── The command ───────────────────────────────────────────────────────
