@@ -105,7 +105,7 @@ export K2_AIRGAP=1
 export K2_SIDECAR_CONFIRM_SECS=2
 # Every program the daemon starts stands here, as npm would put it (a test
 # daemon starts nothing outside it, and counts it as installed): the harness
-# and the agent's own claude.
+# and the program the no-power agent of step 8 runs.
 SHIM="$WORK/node_modules/.bin"
 export K2_TEST_AGENT_SHIM_DIR="$SHIM"
 
@@ -113,9 +113,10 @@ export K2_TEST_AGENT_SHIM_DIR="$SHIM"
 # daemon (and every session it starts) has.
 HARNESS="$SHIM/my-harness"
 mkdir -p "$SHIM" "$WORK/cli"
-# The agent's own claude: says what it started with, then reads.
-printf '#!/bin/sh\ncase "$1" in --version|-v|version) echo 0.0.0-shim; exit 0 ;; esac\nprintf "%%s\\n" "$@" >"%s/claude.argv"\nenv >"%s/claude.env"\nexec cat\n' "$WORK" "$WORK" >"$SHIM/claude"
-chmod 755 "$SHIM/claude"
+# The no-power agent's own program (a claude Primary always runs with
+# --dangerously-skip-permissions): says what it started with, then reads.
+printf '#!/bin/sh\ncase "$1" in --version|-v|version) echo 0.0.0-shim; exit 0 ;; esac\nprintf "%%s\\n" "$@" >"%s/boss.argv"\nenv >"%s/boss.env"\nexec cat\n' "$WORK" "$WORK" >"$SHIM/boss-agent"
+chmod 755 "$SHIM/boss-agent"
 cp "$ROOT/tests/fakes/model/harness.py" "$HARNESS"
 chmod 755 "$HARNESS"
 for n in k2 k5; do ln -s "$K2_CLI" "$WORK/cli/$n"; done
@@ -491,19 +492,19 @@ run owner model show my-approver
 [ "$rc" != 0 ] || fail "the refused draft is there: $out"
 ok "a new draft whose env approves tool calls by itself is refused, and nothing is saved"
 
-# An agent without skip power: a Primary whose claude runs without
-# --dangerously-skip-permissions, allowed to manage its sidecars.
+# An agent without skip power: a Primary on a program of its own with no
+# skip flag, allowed to manage its sidecars.
 B="$SANDBOX_HOME/work/boss"
-run owner preset add --id safe-claude --command claude
-[ "$rc" = 0 ] || fail "preset add safe-claude: exit $rc: $out"
-run owner agent hire "$B" --name Boss --agent safe-claude --launch --json
+run owner preset add --id boss-agent --command boss-agent
+[ "$rc" = 0 ] || fail "preset add boss-agent: exit $rc: $out"
+run owner agent hire "$B" --name Boss --agent boss-agent --launch --json
 [ "$rc" = 0 ] || fail "hire Boss: exit $rc: $out"
-for _ in $(seq 1 100); do [ -s "$WORK/claude.env" ] && break; sleep 0.1; done
-[ -s "$WORK/claude.env" ] || fail "Boss's claude never started"
-if grep -qx -- --dangerously-skip-permissions "$WORK/claude.argv"; then fail "Boss runs with skip power: $(tr '\n' ' ' <"$WORK/claude.argv")"; fi
-PASSPORT="$(sed -n 's/^K[25]_HOOK_TOKEN=//p' "$WORK/claude.env" | head -1)"
-ASID="$(sed -n 's/^K[25]_SESSION_ID=//p' "$WORK/claude.env" | head -1)"
-[ -n "$PASSPORT" ] && [ -n "$ASID" ] || fail "Boss's claude got no passport"
+for _ in $(seq 1 100); do [ -s "$WORK/boss.env" ] && break; sleep 0.1; done
+[ -s "$WORK/boss.env" ] || fail "Boss's program never started"
+if grep -qx -e --dangerously-skip-permissions -e --yolo "$WORK/boss.argv"; then fail "Boss runs with skip power: $(tr '\n' ' ' <"$WORK/boss.argv")"; fi
+PASSPORT="$(sed -n 's/^K[25]_HOOK_TOKEN=//p' "$WORK/boss.env" | head -1)"
+ASID="$(sed -n 's/^K[25]_SESSION_ID=//p' "$WORK/boss.env" | head -1)"
+[ -n "$PASSPORT" ] && [ -n "$ASID" ] || fail "Boss's program got no passport"
 run owner sidecar access on --workspace boss
 [ "$rc" = 0 ] || fail "sidecar access on for boss: exit $rc: $out"
 as_boss() {

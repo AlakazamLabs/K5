@@ -146,7 +146,7 @@ def work(text):
             out("\r\n%d" % n)
             raw = key(0.1)
             if escapes(raw):
-                log("interrupted", at=n, escapes=escapes(raw))
+                log("interrupted", line=n, escapes=escapes(raw))
                 # A second press, as a stop key of two sends it, is read too.
                 more = escapes(key(0.5))
                 if more:
