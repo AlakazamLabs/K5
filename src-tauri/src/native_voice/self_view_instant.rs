@@ -181,6 +181,29 @@ pub fn sample_time(instant: bool, host_ns: Option<u64>, timestamp_us: u64) -> Sa
     }
 }
 
+/// One plane's rows from CPU planes into an OS buffer's plane: `rows` rows of
+/// `row` bytes, each side with its own stride (and the source its offset).
+/// False, with nothing copied, when either side is too short. (Instant
+/// self-view: when kessel-video scaled the camera's frames to CPU NV12
+/// planes, the window still draws them, copied into a buffer of its own.)
+pub fn copy_plane(src: &[u8], src_offset: usize, src_stride: usize, dst: &mut [u8], dst_stride: usize, row: usize, rows: usize) -> bool {
+    if rows == 0 || row == 0 {
+        return true;
+    }
+    let src_end = src_stride.checked_mul(rows - 1).and_then(|n| n.checked_add(src_offset)).and_then(|n| n.checked_add(row));
+    let dst_end = dst_stride.checked_mul(rows - 1).and_then(|n| n.checked_add(row));
+    match (src_end, dst_end) {
+        (Some(se), Some(de)) if se <= src.len() && de <= dst.len() && src_stride >= row && dst_stride >= row => {}
+        _ => return false,
+    }
+    for r in 0..rows {
+        let s = src_offset + r * src_stride;
+        let d = r * dst_stride;
+        dst[d..d + row].copy_from_slice(&src[s..s + row]);
+    }
+    true
+}
+
 #[cfg(test)]
 #[path = "self_view_instant_tests.rs"]
 mod tests;

@@ -81,3 +81,20 @@ fn the_frames_take_the_host_clock_only_with_instant_on_and_a_sample_time() {
     assert_eq!(sample_time(false, Some(5_000_000_000), 1_000_000), SampleTime { value: 90_000, timescale: 90_000 }, "off: as before");
     assert_eq!(sample_time(true, Some(u64::MAX), 0).value, i64::MAX);
 }
+
+#[test]
+fn a_plane_copies_row_by_row_across_strides_and_refuses_a_short_side() {
+    // 3 rows of 2 bytes, the source with a stride of 4 after a 1-byte offset.
+    let src = [9, 1, 2, 0, 0, 3, 4, 0, 0, 5, 6, 0, 0];
+    let mut dst = [0u8; 9];
+    assert!(copy_plane(&src, 1, 4, &mut dst, 3, 2, 3));
+    assert_eq!(dst, [1, 2, 0, 3, 4, 0, 5, 6, 0]);
+
+    let mut short = [0u8; 7];
+    assert!(!copy_plane(&src, 1, 4, &mut short, 3, 2, 3), "a destination too short copies nothing");
+    assert_eq!(short, [0u8; 7]);
+    let mut dst = [0u8; 9];
+    assert!(!copy_plane(&src[..9], 1, 4, &mut dst, 3, 2, 3), "a source too short copies nothing");
+    assert!(!copy_plane(&src, 1, 1, &mut dst, 3, 2, 3), "a stride shorter than its row");
+    assert!(copy_plane(&src, 0, 4, &mut dst, 3, 2, 0), "no rows: nothing to do");
+}

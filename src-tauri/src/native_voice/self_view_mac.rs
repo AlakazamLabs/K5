@@ -52,7 +52,10 @@ use objc2::{msg_send, sel};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use tauri_plugin_sew_voice::native::NativePayload;
 
-use crate::native_voice::self_view_instant::{no_buffer_fails, sample_time, GraceStep, PreviewGrace, PreviewKeep, SampleTime};
+use crate::native_voice::self_view_instant::{
+    copy_plane, no_buffer_fails, sample_time, GraceStep, PreviewGrace, PreviewKeep, SampleTime,
+};
+use tauri_plugin_sew_voice::sew_call_client::kessel_video::{FrameBuffer, PixelFormat, Planes};
 use super::{
     panel_frame, path_of, preview_swap, CssRect, FrameGate, FrameOutcome, Gate, PreviewSlot, PreviewSwap, ScreenRect,
     SelfPath, PANEL_H, PANEL_W,
@@ -146,8 +149,39 @@ extern "C" {
     static kCMSampleAttachmentKey_DisplayImmediately: *const c_void;
 }
 
+#[link(name = "CoreVideo", kind = "framework")]
+extern "C" {
+    fn CVPixelBufferCreate(
+        allocator: *const c_void,
+        width: usize,
+        height: usize,
+        format: u32,
+        attributes: *const c_void,
+        out: *mut *mut c_void,
+    ) -> i32;
+    fn CVPixelBufferLockBaseAddress(buffer: *mut c_void, flags: u64) -> i32;
+    fn CVPixelBufferUnlockBaseAddress(buffer: *mut c_void, flags: u64) -> i32;
+    fn CVPixelBufferGetBaseAddressOfPlane(buffer: *mut c_void, plane: usize) -> *mut c_void;
+    fn CVPixelBufferGetBytesPerRowOfPlane(buffer: *mut c_void, plane: usize) -> usize;
+    fn CVPixelBufferGetHeightOfPlane(buffer: *mut c_void, plane: usize) -> usize;
+    static kCVPixelBufferIOSurfacePropertiesKey: *const c_void;
+}
+
+/// kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ('420v'), the camera's own.
+const PIX_420V: u32 = 0x3432_3076;
+
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
+    fn CFDictionaryCreate(
+        allocator: *const c_void,
+        keys: *const *const c_void,
+        values: *const *const c_void,
+        count: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> *const c_void;
+    static kCFTypeDictionaryKeyCallBacks: [usize; 6];
+    static kCFTypeDictionaryValueCallBacks: [usize; 5];
     fn CFRelease(cf: *const c_void);
     fn CFArrayGetCount(array: *const c_void) -> isize;
     fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
@@ -158,6 +192,93 @@ extern "C" {
 #[link(name = "AVFoundation", kind = "framework")]
 extern "C" {
     static AVLayerVideoGravityResizeAspectFill: Obj;
+}
+
+// ── CPU planes into a buffer of our own (Instant self-view) ──────────────
+
+/// A pixel buffer we made (+1), released when dropped.
+struct OwnedBuffer(*mut c_void);
+
+impl Drop for OwnedBuffer {
+    fn drop(&mut self) {
+        // SAFETY: made by CVPixelBufferCreate (+1), released exactly once.
+        unsafe { CFRelease(self.0 as *const c_void) };
+    }
+}
+
+/// The frame's CPU NV12 planes and its size, when that is what it holds.
+fn nv12_planes(payload: &NativePayload) -> Option<(&Planes, u32, u32)> {
+    let NativePayload::Camera(cam) = payload else { return None };
+    match &cam.frame.buffer {
+        FrameBuffer::Planes(p) if p.format == PixelFormat::Nv12 => Some((p, cam.frame.width, cam.frame.height)),
+        _ => None,
+    }
+}
+
+/// `{ IOSurfaceProperties: {} }`: buffers the display layer takes as they
+/// are. Made once, kept for the app's life.
+fn surface_attributes() -> *const c_void {
+    static ATTRS: OnceLock<usize> = OnceLock::new();
+    *ATTRS.get_or_init(|| {
+        // SAFETY: CoreFoundation's own callbacks and key; the dictionaries
+        // are never released (the app's life).
+        unsafe {
+            let empty = CFDictionaryCreate(
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                kCFTypeDictionaryKeyCallBacks.as_ptr() as *const c_void,
+                kCFTypeDictionaryValueCallBacks.as_ptr() as *const c_void,
+            );
+            if empty.is_null() {
+                return 0;
+            }
+            let keys = [kCVPixelBufferIOSurfacePropertiesKey];
+            let values = [empty];
+            CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                kCFTypeDictionaryKeyCallBacks.as_ptr() as *const c_void,
+                kCFTypeDictionaryValueCallBacks.as_ptr() as *const c_void,
+            ) as usize
+        }
+    }) as *const c_void
+}
+
+/// NV12 planes copied into a new '420v' pixel buffer. None when it can't be
+/// made or the planes don't fit it.
+unsafe fn copy_to_pixel_buffer(p: &Planes, width: u32, height: u32) -> Option<OwnedBuffer> {
+    let mut out: *mut c_void = std::ptr::null_mut();
+    let made = CVPixelBufferCreate(std::ptr::null(), width as usize, height as usize, PIX_420V, surface_attributes(), &mut out);
+    if made != 0 || out.is_null() {
+        return None;
+    }
+    let buffer = OwnedBuffer(out);
+    if CVPixelBufferLockBaseAddress(out, 0) != 0 {
+        return None;
+    }
+    let mut ok = true;
+    for plane in 0..2 {
+        let (row, rows) = PixelFormat::Nv12.plane_size(plane, width, height);
+        let base = CVPixelBufferGetBaseAddressOfPlane(out, plane) as *mut u8;
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(out, plane);
+        let dst_rows = CVPixelBufferGetHeightOfPlane(out, plane);
+        if base.is_null() || dst_rows < rows {
+            ok = false;
+            break;
+        }
+        // SAFETY: the locked plane is `stride * dst_rows` bytes at `base`.
+        let dst = std::slice::from_raw_parts_mut(base, stride * dst_rows);
+        if !copy_plane(&p.data, p.offsets[plane], p.strides[plane] as usize, dst, stride, row, rows) {
+            ok = false;
+            break;
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(out, 0);
+    ok.then_some(buffer)
 }
 
 // ── Faults ───────────────────────────────────────────────────────────────
@@ -234,6 +355,8 @@ struct Inner {
     installed: Option<u64>,
     /// The frame path's line is in the log for this sink.
     buffers_logged: bool,
+    /// The copied frames' line is in the log for this sink.
+    copied_logged: bool,
     /// Instant self-view, for this sink (set before it opens).
     instant: bool,
     /// The frames under a new preview layer (Instant self-view).
@@ -276,6 +399,7 @@ impl Display {
             preview: PreviewSlot::default(),
             installed: None,
             buffers_logged: false,
+            copied_logged: false,
             instant: false,
             grace: PreviewGrace::default(),
             closing: false,
@@ -361,6 +485,7 @@ impl Display {
             let had = inner.preview.wanted_generation().is_some() || inner.installed.is_some();
             inner.preview.clear();
             inner.buffers_logged = false;
+            inner.copied_logged = false;
             // Instant self-view keeps the layer that comes down.
             inner.closing = had && inner.instant;
             had
@@ -408,9 +533,13 @@ impl Display {
         if matches!(path_of(installed), SelfPath::Preview { .. }) {
             return FrameOutcome::Preview;
         }
-        let Some(buffer) = payload.apple_pixel_buffer().filter(|p| !p.is_null()) else {
+        let native = payload.apple_pixel_buffer().filter(|p| !p.is_null());
+        // Instant self-view also draws frames kessel-video scaled to CPU NV12
+        // planes, copied into a buffer of its own (only when one is pushed).
+        let planes = if native.is_none() && instant { nv12_planes(payload) } else { None };
+        if native.is_none() && planes.is_none() {
             return FrameOutcome::NoBuffer;
-        };
+        }
         let mut inner = self.lock();
         let layer = inner.layer as Obj;
         if layer.is_null() {
@@ -430,6 +559,22 @@ impl Display {
             }
             Gate::Push { flush } => {
                 let pts = sample_time(instant, host_ns, timestamp_us);
+                // The copy (if any) lives until the layer has its own retain.
+                let copy = match (native, planes) {
+                    (Some(_), _) => None,
+                    (None, Some((p, w, h))) => match guarded(|| unsafe { copy_to_pixel_buffer(p, w, h) }) {
+                        Ok(Some(c)) => {
+                            if !inner.copied_logged {
+                                inner.copied_logged = true;
+                                super::timing::note("camera self_view frames copied from CPU planes (instant self-view)");
+                            }
+                            Some(c)
+                        }
+                        _ => return FrameOutcome::Dropped,
+                    },
+                    (None, None) => return FrameOutcome::NoBuffer,
+                };
+                let Some(buffer) = native.or(copy.as_ref().map(|c| c.0)) else { return FrameOutcome::NoBuffer };
                 match guarded(|| unsafe { push(layer, buffer, flush, pts) }) {
                     Ok(true) => {
                         if !inner.buffers_logged {
