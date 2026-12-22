@@ -690,7 +690,9 @@ pub fn list(conn: &Connection, system: &dyn Fn(&Path) -> Result<(), String>) -> 
             name: s.name.clone(),
             source: Source::Shipped.as_str(),
             installed: found.as_deref().is_some_and(|f| system(f).is_ok()),
-            program: found.map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| p.find[0].clone()),
+            // Its name only: where a program K5 ships a profile for is
+            // found on this computer is nobody's business on the list.
+            program: bare_name(found.as_deref().unwrap_or(Path::new(&p.find[0]))),
             resumable: custom.resumable(),
             local: custom.local,
             model_flag: custom.model_flag.is_some(),
@@ -702,6 +704,11 @@ pub fn list(conn: &Connection, system: &dyn Fn(&Path) -> Result<(), String>) -> 
     terminal.dedup();
     out.extend(rest);
     Ok((out, terminal))
+}
+
+/// A program's file name, without the folder it is in.
+fn bare_name(program: &Path) -> String {
+    program.file_name().map_or_else(|| program.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

@@ -311,6 +311,15 @@ fn shipped_profiles_run_directly_only_from_a_system_install() {
 #[test]
 fn the_list_has_the_built_ins_first_and_terminal_only_apart() {
     let _db = crate::db::scoped_for_test();
+    let shims = Tmp::new("list-shims");
+    let qwen = shims.path().join("qwen");
+    std::fs::write(&qwen, "#!/bin/sh\n").expect("write");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&qwen, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let _shim = crate::test_env::EnvVar::set(crate::terminal::agent_spawn_guard::SHIM_DIR_ENV, shims.path().as_os_str());
     let db = crate::db::shared();
     let conn = db.lock();
     add_profile(&conn, "my-local", true);
@@ -328,6 +337,10 @@ fn the_list_has_the_built_ins_first_and_terminal_only_apart() {
     assert_eq!((mine.source, mine.resumable, mine.local, mine.model_flag), ("profile", true, true, true));
     let oc = rows.iter().find(|r| r.id == "opencode").expect("opencode");
     assert_eq!((oc.source, oc.resumable), ("shipped", false));
+    // A shipped program is listed by its name, never where it is.
+    let qwen = rows.iter().find(|r| r.id == "qwen-code").expect("qwen-code");
+    assert_eq!((qwen.program.as_str(), qwen.installed), ("qwen", true), "{qwen:?}");
+    assert!(rows.iter().filter(|r| r.source == "shipped").all(|r| !r.program.contains(['/', '\\'])), "{rows:?}");
     assert!(terminal.contains(&"aider".to_string()), "{terminal:?}");
     assert!(!ids.contains(&"aider"));
     let rest: Vec<&str> = ids[8..].to_vec();

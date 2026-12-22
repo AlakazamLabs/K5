@@ -231,7 +231,8 @@ pub(crate) fn preflight(preset: &HarnessPreset, custom: &Custom, ws_id: &str) ->
         return Err(err("harness_not_installed", 409, format!("'{}' is not installed on this computer{how}", preset.program)));
     }
     let granted = vault_env_names(ws_id);
-    let given = |n: &str| preset.env.contains_key(n) || granted.contains(n) || std::env::var_os(n).is_some_and(|v| !v.is_empty());
+    // An empty value gives nothing, wherever it is set.
+    let given = |n: &str| preset.env.get(n).is_some_and(|v| !v.trim().is_empty()) || granted.contains(n) || std::env::var_os(n).is_some_and(|v| !v.is_empty());
     let missing = driver::missing_secrets(&custom.needs_secrets, &given);
     if !missing.is_empty() {
         return Err(err(

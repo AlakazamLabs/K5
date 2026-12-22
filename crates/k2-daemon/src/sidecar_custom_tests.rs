@@ -177,6 +177,23 @@ fn a_skip_value_in_any_case_is_refused_and_a_two_word_flag_goes_as_a_pair() {
     assert_eq!(args, a(&["--model", "yolo"]), "the pair in both forms and the preset's flag go; --model yolo stays");
 }
 
+/// A secret the preset gives as an empty value isn't given.
+#[test]
+fn an_empty_value_gives_no_secret() {
+    k2_core::db::init_for_tests();
+    let name = format!("SC_EMPTY_{}_API_KEY", uuid::Uuid::new_v4().simple()).to_ascii_uppercase();
+    let mut c = custom(None, Source::Profile);
+    c.id = format!("sc-none-{}", uuid::Uuid::new_v4().simple());
+    c.needs_secrets = vec![name.clone()];
+    for empty in ["", "  "] {
+        let p = preset(&c, &["--plain"], &[(name.as_str(), empty)]);
+        let e = preflight(&p, &c, "no-such-workspace").unwrap_err();
+        assert_eq!((e.code, e.status), ("missing_required_secret", 409), "{empty:?}: {}", e.hint);
+    }
+    let p = preset(&c, &["--plain"], &[(name.as_str(), "k2v://server/KEY")]);
+    preflight(&p, &c, "no-such-workspace").expect("a value gives it");
+}
+
 /// What is typed into a session whose brief came off its cmd.exe line
 /// waits for the brief, which goes in first; the brief's own thread never
 /// waits for itself.
