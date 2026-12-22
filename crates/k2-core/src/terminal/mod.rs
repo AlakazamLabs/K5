@@ -31,6 +31,9 @@ pub mod sandbox;
 // dev-only `K2_PTYD=1` switch in 0.46.2; off ⇒ the in-process path is
 // untouched.
 pub mod ptyd;
+// kessel-term: a ptyd session's meta from the old path's keys to
+// kessel-term's (`kessel_term`), once, when kessel-term adopts it.
+pub mod kessel_meta;
 // Portable PATH split/join/prepend/merge (host separator: `:` / `;`).
 // Lives in k2-client (the thin client enriches its PATH too).
 pub use k2_client::path_env;
