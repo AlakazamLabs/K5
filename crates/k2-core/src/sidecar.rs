@@ -353,8 +353,10 @@ pub fn resolve_preset(conn: &Connection, harness: &str) -> Result<HarnessPreset,
 fn open_ended(conn: &Connection, hit: &crate::db::schema::AgentPreset, program: String, args: Vec<String>) -> Result<HarnessPreset, SidecarError> {
     use crate::sidecar_driver as driver;
     if hit.is_built_in != 0 {
-        if crate::models::shipped::all().iter().any(|s| s.id == hit.id) {
-            if let Some(h) = shipped_harness(&hit.id)? {
+        // A stock row's id is its own (a uuid), never the profile's: it is
+        // matched by its name or its program.
+        if let Some(s) = driver::shipped_for_stock(hit) {
+            if let Some(h) = shipped_harness(&s.id)? {
                 return Ok(h);
             }
         }

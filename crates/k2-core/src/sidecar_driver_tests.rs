@@ -377,3 +377,44 @@ fn a_fenced_session_reads_only_the_model_folders_the_daemon_may_read() {
     assert_eq!(view.ro, vec![tool_rule], "only the model's own folder, read-only");
     assert!(view.rw.is_empty());
 }
+
+/// Found by the end-to-end test: the stock goose and opencode rows have ids
+/// of their own (uuids), so matching them to their shipped profile by id
+/// never did: `--harness goose` was refused as a terminal only while the
+/// list showed goose. They match by name or program, and run their shipped
+/// profile as it is (asking before tool calls).
+#[test]
+fn the_stock_goose_and_opencode_rows_run_their_shipped_profiles() {
+    let _db = crate::db::scoped_for_test();
+    let home = Tmp::new("stock-shims");
+    // Stand-ins in a node_modules folder count as installed in a test build.
+    let shims = home.path().join("node_modules");
+    std::fs::create_dir_all(&shims).expect("shims");
+    for name in ["goose", "opencode"] {
+        let p = shims.join(name);
+        std::fs::write(&p, "#!/bin/sh\n").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+    }
+    let _shim = crate::test_env::EnvVar::set(crate::terminal::agent_spawn_guard::SHIM_DIR_ENV, shims.as_os_str());
+    let db = crate::db::shared();
+    let conn = db.lock();
+    let stock: Vec<AgentPreset> = AgentPreset::list(&conn).expect("presets").into_iter().filter(|p| p.is_built_in != 0).collect();
+    let goose_row = stock.iter().find(|p| p.label == "Goose").expect("the stock goose row");
+    assert_ne!(goose_row.id, "goose", "the stock row's id is its own");
+    for (word, id) in [("goose", "goose"), ("Goose", "goose"), ("opencode", "opencode")] {
+        let p = crate::sidecar::resolve_preset(&conn, word).unwrap_or_else(|e| panic!("{word}: {e:?}"));
+        assert_eq!((p.source(), p.harness(), p.preset_id.clone()), (Source::Shipped, id, format!("shipped:{id}")), "{word}");
+    }
+    let g = crate::sidecar::resolve_preset(&conn, "goose").expect("goose");
+    assert_eq!(g.env.get("GOOSE_MODE").map(String::as_str), Some("approve"), "{:?}", g.env);
+    assert_eq!(g.args, vec!["session".to_string()]);
+    let yes = |_: &Path| -> Result<(), String> { Ok(()) };
+    let (rows, terminal) = list(&conn, &yes).expect("list");
+    assert!(!terminal.contains(&goose_row.id), "goose isn't terminal only: {terminal:?}");
+    assert!(terminal.iter().all(|t| uuid::Uuid::parse_str(t).is_err()), "terminal ones by their own ids: {terminal:?}");
+    assert!(rows.iter().any(|r| r.id == "goose" && r.source == "shipped"));
+}

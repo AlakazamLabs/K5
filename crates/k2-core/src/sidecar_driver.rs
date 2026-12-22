@@ -139,6 +139,15 @@ pub fn of_profile(id: &str, name: &str, source: Source, p: &Profile, preset_dang
     }
 }
 
+/// The shipped profile a stock (built-in) preset row runs: by its name or
+/// its program, since the row's id is its own (a uuid), never the
+/// profile's.
+pub fn shipped_for_stock(row: &AgentPreset) -> Option<shipped::Shipped> {
+    let (program, _) = crate::workspace::agent_resolve::parse_command_string(&row.command);
+    let name = Path::new(&program).file_name().and_then(|n| n.to_str()).unwrap_or(&program).to_string();
+    shipped::find(&row.label).or_else(|| shipped::find(&name))
+}
+
 /// The driver of the model a sidecar's tab ran ([`CustomModel::load_at`]
 /// of its saved preset and revision), for bringing it back.
 pub fn custom_of_model(m: &CustomModel) -> Custom {
@@ -600,10 +609,12 @@ pub fn list(conn: &Connection, system: &dyn Fn(&Path) -> Result<(), String>) -> 
         if p.is_built_in != 0 {
             // A stock row of a program K5 ships a profile for is listed as
             // that profile, below.
-            if shipped::all().iter().any(|s| s.id == p.id && s.agent) {
-                taken.remove(&p.id);
-            } else {
-                terminal.push(p.id.clone());
+            match shipped_for_stock(p) {
+                Some(s) if s.agent => {
+                    taken.remove(&p.id);
+                }
+                Some(s) => terminal.push(s.id),
+                None => terminal.push(p.id.clone()),
             }
             continue;
         }
