@@ -191,3 +191,25 @@ fn the_prompt_wait_is_one_and_the_rest_go_after_it() {
     assert!(at.elapsed() < Duration::from_secs(2), "bounded: {:?}", at.elapsed());
     held.join().expect("joined");
 }
+
+/// A shipped goose sidecar has no preset row. A refresh and a
+/// restart's recovery bring its own environment back with it, so it keeps
+/// asking before tool calls (GOOSE_MODE=approve), never the skip value,
+/// and none of it counts as a person's.
+#[test]
+fn a_shipped_goose_tab_keeps_asking_after_a_refresh_or_a_recovery() {
+    k2_core::db::init_for_tests();
+    let mut r: crate::v2_spawn::SpawnRequest =
+        serde_json::from_value(serde_json::json!({ "agent_name": "tab-goose", "cwd": "/tmp", "command": "goose" })).expect("request");
+    r.preset_id = Some("shipped:goose".into());
+    keep_env(&mut r);
+    let env = r.env.as_ref().expect("its environment");
+    assert_eq!(env.get("GOOSE_MODE").map(String::as_str), Some("approve"), "{env:?}");
+    assert!(r.owner_env.is_empty(), "nothing of a shipped profile is a person's");
+    // A caller's own value can't loosen it.
+    let mut r: crate::v2_spawn::SpawnRequest =
+        serde_json::from_value(serde_json::json!({ "agent_name": "tab-goose", "cwd": "/tmp", "command": "goose", "env": { "GOOSE_MODE": "auto" } })).expect("request");
+    r.preset_id = Some("shipped:goose".into());
+    keep_env(&mut r);
+    assert_eq!(r.env.as_ref().and_then(|e| e.get("GOOSE_MODE")).map(String::as_str), Some("approve"));
+}

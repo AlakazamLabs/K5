@@ -278,6 +278,12 @@ pub(crate) fn of_tab(project_id: &str, agent_name: &str) -> Option<(Custom, Cust
     let db = k2_core::db::shared();
     let conn = db.lock();
     let tab = k2_core::models::store::tab(&conn, project_id, agent_name).ok().flatten().filter(|t| t.agent)?;
+    // A custom preset that runs one of the eight is that CLI,
+    // brought back by its own code, never as an open-ended one.
+    let command = k2_core::db::schema::WorkspaceTabSession::get_by_agent_name(&conn, project_id, agent_name).ok().flatten().and_then(|r| r.command);
+    if command.as_deref().and_then(core::supported_provider).is_some() {
+        return None;
+    }
     let model = CustomModel::load_at(&conn, &tab.preset_id, tab.profile_revision).ok().flatten()?;
     Some((driver::custom_of_model(&model), model))
 }

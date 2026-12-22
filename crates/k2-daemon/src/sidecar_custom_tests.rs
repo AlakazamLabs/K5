@@ -177,3 +177,34 @@ fn a_brief_off_the_line_is_typed_before_anything_else() {
     crate::session_preset::wait_for_brief_for_tests(&id);
     assert!(t.elapsed() < Duration::from_secs(1));
 }
+
+/// A custom preset that runs one of the eight (a second claude
+/// preset) is that CLI on a wake, a refresh and a recovery, never an
+/// open-ended harness; one that runs another program is.
+#[test]
+fn a_custom_preset_running_a_built_in_cli_is_never_open_ended() {
+    k2_core::db::init_for_tests();
+    let pid = uuid::Uuid::new_v4().to_string();
+    let preset = format!("wrap-{}", uuid::Uuid::new_v4().simple());
+    let db = k2_core::db::shared();
+    {
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path, handle) VALUES (?1, ?1, ?2, ?1)", rusqlite::params![pid, format!("/tmp/{pid}")]).expect("project");
+        k2_core::db::schema::AgentPreset::create(&conn, &preset, "My Claude", "claude --model opus", None, 1, 970, 0).expect("preset");
+        conn.execute(
+            "UPDATE agent_presets SET inject_flow = ?2 WHERE id = ?1",
+            rusqlite::params![preset, r#"[{"key":"paste","waitMs":150},{"key":"return","waitMs":250}]"#],
+        )
+        .expect("keys");
+        for (pg, command) in [("pg-wrap", "claude"), ("pg-own", "/usr/local/bin/mybot")] {
+            conn.execute(
+                "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, command, args_json, cwd, preset_id, custom_agent) \
+                 VALUES (?1, ?2, ?3, ?4, '[]', '/tmp', ?5, 1)",
+                rusqlite::params![pid, pg, format!("tab-{pg}"), command, preset],
+            )
+            .expect("tab row");
+        }
+    }
+    assert!(of_tab(&pid, "tab-pg-wrap").is_none(), "a second claude preset is claude");
+    assert!(of_tab(&pid, "tab-pg-own").is_some(), "another program is open-ended");
+}

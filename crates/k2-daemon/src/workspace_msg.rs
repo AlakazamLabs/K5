@@ -3220,8 +3220,9 @@ fn wake_sidecar_and_fire(
         // Register under the tab/API map key — never the canonical slot.
         canonical_key: Some(tab.agent_name.clone()),
         env: again.as_ref().map(|a| a.model.env.clone().into_iter().collect()).unwrap_or_default(),
-        // a preset's env is owner-set (R8)
-        env_owner_set: again.is_some(),
+        // a preset's env is owner-set (R8); a shipped profile run as it
+        // is has no preset, so none of its environment is a person's
+        env_owner_set: again.as_ref().is_some_and(|a| !a.model.is_shipped()),
         launch_prompt,
         preset_id: again.map(|a| a.preset_id),
         label: wake_label,

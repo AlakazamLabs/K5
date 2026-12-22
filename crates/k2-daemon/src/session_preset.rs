@@ -762,6 +762,13 @@ fn give_saved(req: &mut SpawnRequest, asked: &str) {
 /// when `program` `args` are that preset as saved.
 pub(crate) fn give_recovered(req: &mut SpawnRequest, program: &str, args: &[String]) {
     let Some(id) = saved_preset(&req.agent_name, &req.cwd) else { return };
+    // A shipped profile run as it is has no preset row: its own
+    // environment always comes back with it.
+    if k2_core::models::shipped::direct_of(&id).is_some() {
+        req.preset_id = Some(id);
+        keep_env(req);
+        return;
+    }
     if req.opened_by_member {
         match k2_core::db_ops::presets_get(&id) {
             Ok(Some(row)) if member_may_take(&row, program, args) => {}
@@ -776,6 +783,23 @@ pub(crate) fn give_recovered(req: &mut SpawnRequest, program: &str, args: &[Stri
 /// that replaces it (a refresh). A preset that is gone gives none.
 pub(crate) fn keep_env(req: &mut SpawnRequest) {
     let Some(id) = req.preset_id.clone() else { return };
+    // A shipped profile run as it is (`shipped:<id>`) has no
+    // preset row, and its environment is what keeps it asking (goose's
+    // GOOSE_MODE=approve). Its profile's own environment, never its
+    // skip-approvals one, and none of it a person's.
+    if k2_core::models::shipped::direct_of(&id).is_some() {
+        match CustomModel::shipped(&id) {
+            Some(m) => {
+                let env = req.env.get_or_insert_with(HashMap::new);
+                for (k, v) in &m.env {
+                    env.insert(k.clone(), v.clone());
+                }
+                req.preset_env = Some(m.env.clone().into_iter().collect());
+            }
+            None => k2_core::log_debug!("[session-preset] {}: {id} isn't shipped any more; no environment from it", req.agent_name),
+        }
+        return;
+    }
     match k2_core::db_ops::presets_get(&id) {
         Ok(Some(row)) => set_env(req, &row),
         Ok(None) => k2_core::log_debug!("[session-preset] {}: preset {id} is gone; no environment from it", req.agent_name),
