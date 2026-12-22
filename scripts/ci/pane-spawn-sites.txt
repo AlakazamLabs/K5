@@ -29,7 +29,6 @@ rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_blocking spawn_agen
 rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_blocking_inner spawn_agent_session_v2_*  # door A's own wrapper
 rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_with spawn_agent_session_v2_*  # door A's own wrapper
 rewrite crates/k2-daemon/src/spawn.rs spawn_agent_session_v2_with_inner DaemonPtySession::spawn  # door A: sets cfg.pane (for_door_a)
-rewrite crates/k2-daemon/src/terminal_engine.rs spawn_on_kessel_term DaemonPtySession::spawn  # kessel-term's stand-in: doors A and B hand it their cfg (pane field set) unchanged
 rewrite crates/k2-daemon/src/terminal_routes.rs spawn_terminal_impl handle_v2_spawn*  # door B: k2 terminal spawn, its other branch
 rewrite crates/k2-daemon/src/terminal_routes.rs spawn_terminal_impl spawn_agent_session_v2_*  # door A: k2 terminal spawn
 rewrite crates/k2-daemon/src/v2_spawn.rs handle_v2_refresh spawn_session_locked  # door B: the sidecar refresh calls the locked body directly
@@ -51,6 +50,7 @@ never crates/k2-daemon/src/llm_accounts_runtime.rs launch DaemonPtySession::spaw
 never crates/k2-daemon/src/model_test.rs spawn DaemonPtySession::spawn  # the test of a model a person is asked to add: no pane field (a custom model keeps typed keys at both doors)
 never crates/k2-daemon/src/person_wallet_runtime.rs start DaemonPtySession::spawn  # a person's wallet sign-in PTY: no pane field
 never crates/k2-daemon/src/remote_session_routes.rs spawn_remote_shell spawn_agent_session_v2_*  # the remote-session shell: door A says not an agent launch
+never crates/k2-daemon/src/terminal_engine.rs spawn_on_kessel_term DaemonPtySession::spawn  # kessel-term's stand-in: it sets no pane field itself; doors A and B hand it their cfg, pane field already set, unchanged
 never crates/k2-daemon/src/v1_host_sessions.rs spawn_host_session_after_acquire spawn_session  # /v1 host sessions: an api-* name and a forced id, door B says no
 never crates/k2-daemon/src/v1_sandboxes.rs handle_v1_sandboxes spawn_session  # /v1 sandboxes: door B says no (forced id, api-* name or microVM)
 never crates/k2-daemon/src/v1_sandboxes.rs spawn_for_workspace_inner spawn_session  # /v1 workspace sandboxes: door B says no (forced id)
