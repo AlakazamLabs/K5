@@ -11,7 +11,7 @@
 #       [--out DIR] [--keep-caches|--clear-caches] [--plan]
 #   scripts/final-run/final-run.sh --sha REV [--brands k5] [--rust FILTERSET]
 #       [--crate NAME]... [--group daemon|k5cli|core]... [--cli SCRIPT]...
-#       [--web FILE]... [--warm-from REV]
+#       [--web FILE]... [--warm-from REV | --node NODE [--warm]]
 #                            a targeted run: only what is named (a --rust filter
 #                            looks in every group's build unless --group or
 #                            --crate names where; --rust and --crate filters are
@@ -20,7 +20,9 @@
 #                            one build first: on the node of --warm-from's build,
 #                            in its warm target folder (incremental, FR_WARM=1:
 #                            jobs/build.sh says what decides "unchanged"), when
-#                            given. A full run always builds cold.
+#                            given (no node holds one: cold). --node builds there
+#                            on purpose; --warm asks for an incremental build in
+#                            that node's folder. A full run always builds cold.
 #   scripts/final-run/final-run.sh --report DIR     count an earlier run again
 #
 # Nothing runs on this machine but `k5 compute` calls and the counter: every
@@ -86,7 +88,7 @@ K5="${FR_K5:-k5}"
 usage() { sed -n '2,20p' "$0" >&2; exit 2; }
 SHA=HEAD BRANDS="k2 k5" WS_GROUPS="daemon:2:4 k5cli:1:2 core:1:3" CLI_PARTS=6 WEB_SHARDS=4 PARTS="rust,oneproc,cli,web,mac"
 TIER=standard OUT="" KEEP=0 PLAN=0 REPORT="" WEB_BASE=() CLI_AVOID=() NO_AVOID=0
-ONLY=0 ONLY_RUST="" ONLY_CLI=() ONLY_WEB=() WARM_FROM="" ONLY_GROUPS=""
+ONLY=0 ONLY_RUST="" ONLY_CLI=() ONLY_WEB=() WARM_FROM="" ONLY_GROUPS="" WARM=0 ON_NODE=""
 group_of() { case "$1" in k2-daemon) echo daemon ;; k5-cli) echo k5cli ;; *) echo core ;; esac; }
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -109,6 +111,8 @@ while [ $# -gt 0 ]; do
         --cli) ONLY=1; ONLY_CLI+=("${2##*/}"); shift 2 ;;
         --web) ONLY=1; ONLY_WEB+=("$2"); shift 2 ;;
         --warm-from) WARM_FROM="$2"; shift 2 ;;
+        --warm) WARM=1; shift ;;
+        --node) ON_NODE="$2"; shift 2 ;;
         --plan) PLAN=1; shift ;;
         --report) REPORT="$2"; shift 2 ;;
         -h|--help) usage ;;
@@ -140,6 +144,8 @@ has() { case ",$PARTS," in *",$1,"*) return 0 ;; esac; return 1; }
 AVOID=() MAC_NODE="" FR_COPY_LABELS=""
 [ -f "$ROOT/.k2/final-run.conf" ] && . "$ROOT/.k2/final-run.conf"
 AVOID+=(${CLI_AVOID[@]+"${CLI_AVOID[@]}"})
+for n in ${AVOID[@]+"${AVOID[@]}"}; do [ "$n" = "$ON_NODE" ] && die "--node $ON_NODE is on the avoid list"; done
+[ "$WARM" = 0 ] || [ -n "$ON_NODE" ] || die "--warm needs --node (or use --warm-from REV)"
 [ ${#AVOID[@]} -gt 0 ] || [ "$NO_AVOID" = 1 ] || die "no node to keep off: give --avoid NODE (release nodes while an rc may build), AVOID=(...) in .k2/final-run.conf, or --no-avoid"
 SHA="$(git -C "$ROOT" rev-parse --verify "$SHA^{commit}")" || die "no commit $SHA"
 S8="${SHA:0:8}"
@@ -421,23 +427,27 @@ for n in json.load(sys.stdin).get("nodes", []):
 # replica-1 build of each group of this commit; a group with none is built first
 # (on the node, and in the warm target folder, of --warm-from's build when given).
 only_brand() {
-    local b="$1" g found cache where r pids=() groups=""
+    local b="$1" g found cache where r pids=() groups="" warm
     [ -n "$ONLY_RUST" ] && groups="$(rust_groups)"
     [ ${#ONLY_CLI[@]} -gt 0 ] && case " $groups " in *" daemon "*) ;; *) groups="$groups daemon" ;; esac
     [ -n "$groups" ] || return 0
     for g in $groups; do
-        found=$(cache_node "fr-$S8-" "-$b-${g}1")
+        # --node builds there on purpose, whatever builds of this commit exist elsewhere.
+        found=""; [ -n "$ON_NODE" ] || found=$(cache_node "fr-$S8-" "-$b-${g}1")
         if [ -n "$found" ]; then
             cache="${found#* }"; log "$b $g: this commit's build is on ${found%% *} ($cache): no build"
         else
-            cache="fr-$S8-$NONCE-$b-${g}1"; where=(--os linux ${AV[@]+"${AV[@]}"})
-            if [ -n "$WARM_FROM" ]; then
+            cache="fr-$S8-$NONCE-$b-${g}1"; where=(--os linux ${AV[@]+"${AV[@]}"}); warm=0
+            if [ -n "$ON_NODE" ]; then
+                where=("$ON_NODE"); warm=$WARM; log "$b $g: building on $ON_NODE as asked ($([ "$warm" = 1 ] && echo warm || echo cold))"
+            elif [ -n "$WARM_FROM" ]; then
                 local w; w="$(git -C "$ROOT" rev-parse --verify "$WARM_FROM^{commit}")" || { log "no commit $WARM_FROM"; return 1; }
                 found=$(cache_node "fr-${w:0:8}-" "-$b-${g}1")
-                if [ -n "$found" ]; then where=("${found%% *}"); log "$b $g: building on ${found%% *}, where ${w:0:10} was built (its warm target folder)"
-                else log "$b $g: no node holds a build of ${w:0:10}: building where K5 places it"; fi
+                # Warm only on the node that holds that build (its folder's tree says brand, group and commit).
+                if [ -n "$found" ]; then where=("${found%% *}"); warm=1; log "$b $g: building on ${found%% *}, where ${w:0:10} was built (its warm target folder)"
+                else log "$b $g: no node holds a build of ${w:0:10}: building cold where K5 places it"; fi
             fi
-            r=$(submit "build-$b-${g}1" build "$b" build "$g" 30m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g")${WARM_FROM:+,FR_WARM=1}" -- \
+            r=$(submit "build-$b-${g}1" build "$b" build "$g" 30m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g")$([ "$warm" = 1 ] && echo ",FR_WARM=1")" -- \
                 "${where[@]}" --cache "$cache" --needs cmake@3,cargo-nextest $(build_size "$g") --timeout 2h) || return 1
             echo "$cache" >> "$OUT/caches.txt"
             ( collect "build-$b-${g}1" "${r%% *}" 200 ) || true
@@ -520,7 +530,11 @@ if [ "$KEEP" != 1 ] && [ "$PLAN" = 0 ]; then
     while IFS= read -r c; do
         [ -n "$c" ] || continue
         # Each group's replica-1 build stays for targeted runs on this commit (unless --clear-caches).
-        case "$c" in *-daemon1|*-k5cli1|*-core1) [ "$KEEP" = -1 ] || { log "cache $c kept for targeted runs (k5 compute cache clear --name $c)"; continue; } ;; esac
+        # Kept only when its build finished (a broken cache would stop the next targeted run).
+        job="build-${c#fr-$S8-$NONCE-}"
+        case "$c" in *-daemon1|*-k5cli1|*-core1)
+            if [ "$KEEP" != -1 ] && grep -q 'FR BUILD DONE' "$OUT/jobs/$job/log.txt" 2>/dev/null; then log "cache $c kept for targeted runs (k5 compute cache clear --name $c)"; continue; fi ;;
+        esac
         "$K5" compute cache clear --name "$c" >/dev/null 2>&1 && log "cache $c cleared" || log "cache $c: clear refused or gone"
     done < "$OUT/caches.txt"
 fi
