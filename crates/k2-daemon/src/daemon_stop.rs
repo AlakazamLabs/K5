@@ -351,7 +351,7 @@ pub fn detach_all() -> usize {
 /// (P37), then detach it. `false` (nothing done) for an in-process
 /// session, which dies with this daemon.
 pub fn keep_for_next_daemon(s: &std::sync::Arc<k2_core::terminal::DaemonPtySession>) -> bool {
-    if s.backend_name() != "ptyd" || s.is_detached() {
+    if !s.is_ptyd_hosted() || s.is_detached() {
         return s.is_detached();
     }
     let sid = s.session_id.to_string();
@@ -368,7 +368,7 @@ pub fn keep_for_next_daemon(s: &std::sync::Arc<k2_core::terminal::DaemonPtySessi
 pub fn end_all_ptyd_sessions(owner: &k2_core::terminal::ptyd::client::Owner) -> usize {
     let mut n = 0;
     for (key, s) in crate::v2_session_map::snapshot() {
-        if s.backend_name() != "ptyd" {
+        if !s.is_ptyd_hosted() {
             continue;
         }
         crate::session_token::revoke_session(&s.session_id);
@@ -402,7 +402,7 @@ pub fn agents_restart_on_update() -> Option<bool> {
     #[cfg(unix)]
     {
         k2_core::terminal::ptyd::client::global().current_owner()?;
-        Some(crate::v2_session_map::snapshot().iter().any(|(_, s)| s.backend_name() != "ptyd"))
+        Some(crate::v2_session_map::snapshot().iter().any(|(_, s)| !s.is_ptyd_hosted()))
     }
     #[cfg(not(unix))]
     {

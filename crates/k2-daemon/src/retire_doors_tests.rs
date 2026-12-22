@@ -95,6 +95,8 @@ const fn door(file: &'static str, call: &'static str, times: usize, guard: Resul
 const CALLS: &[&str] = &[
     "DaemonPtySession::spawn(",
     "DaemonPtySession::adopt(",
+    // A session kept over a restart taken back on kessel-term.
+    "DaemonPtySession::adopt_kessel(",
     // kessel-term: the new engine's start, and a viewer's input on it.
     "DaemonPtySession::spawn_kessel(",
     ".handle_inbound(",
@@ -128,6 +130,7 @@ const DOORS: &[Door] = &[
     door("terminal_engine.rs", "DaemonPtySession::spawn_kessel(", 1, Err("called only by the two spawn doors, after their checks")),
     door("terminal_lifecycle_routes.rs", ".create_with_env(", 1, Ok("retire_guard::spawn_refused(")),
     door("ptyd_adopt.rs", "DaemonPtySession::adopt(", 1, Ok("adopt_blocked(")),
+    door("ptyd_adopt.rs", "DaemonPtySession::adopt_kessel(", 1, Ok("adopt_blocked(")),
     door("llm_accounts_runtime.rs", "DaemonPtySession::spawn(", 1, Err("a person's sign-in window, not an agent")),
     door("person_wallet_runtime.rs", "DaemonPtySession::spawn(", 1, Err("a person's sign-in window, not an agent")),
     // Typing. Every text from a message goes through `LiveSession::write`.

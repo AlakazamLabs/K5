@@ -419,7 +419,6 @@ static UNREADABLE_TRIES: std::sync::Mutex<std::collections::BTreeMap<String, u32
 #[cfg(unix)]
 fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, info: &k2_ptyd::proto::SessionInfo, wait: Duration, late: bool) {
     use k2_core::terminal::ptyd::adopt;
-    use k2_core::terminal::DaemonPtySession;
     let sid = info.sid.clone();
     let end = |why: &str| end_session(owner, &sid, why);
     let meta = &info.meta;
@@ -507,7 +506,7 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
             return end(&format!("key {key} already has a live session {}", existing.session_id));
         }
     }
-    let session = match DaemonPtySession::adopt(info, std::sync::Arc::clone(owner), wait) {
+    let session = match adopt_on_its_engine(info, owner, wait) {
         Ok(s) => s,
         Err(e) => return end(&format!("rebuild failed: {e}")),
     };
@@ -599,6 +598,59 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
         pending.len(),
         if carried { "carried" } else { "fresh" }
     );
+}
+
+/// Whether a session the host kept goes back on kessel-term: only with
+/// the terminal engine switch on, and only one kessel-term started (its
+/// meta has kessel-term's object). Anything else, and everything with the
+/// switch off, is adopted on the classic path.
+#[cfg(unix)]
+pub(crate) fn adopts_on_kessel_term(switch_on: bool, meta: &Value) -> bool {
+    switch_on && meta.get(k2_core::terminal::kessel_meta::KEY).is_some_and(Value::is_object)
+}
+
+/// `meta` without kessel-term's object, when it has one. A session the
+/// classic path takes back runs there from then on, so none of
+/// kessel-term's state (its label and pin, its saved screen) can come back
+/// over the classic path's at a later restart.
+#[cfg(unix)]
+pub(crate) fn without_kessel_state(meta: &Value) -> Option<Value> {
+    let mut m = meta.clone();
+    m.as_object_mut()?.remove(k2_core::terminal::kessel_meta::KEY)?;
+    Some(m)
+}
+
+/// Adopt `info` on the engine it runs on ([`adopts_on_kessel_term`]). A
+/// kessel-term adoption that fails leaves the program untouched, so the
+/// classic path takes it then.
+#[cfg(unix)]
+fn adopt_on_its_engine(
+    info: &k2_ptyd::proto::SessionInfo,
+    owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>,
+    wait: Duration,
+) -> std::io::Result<std::sync::Arc<k2_core::terminal::DaemonPtySession>> {
+    use k2_core::terminal::DaemonPtySession;
+    let switch_on = crate::terminal_engine::Engine::at_start() == crate::terminal_engine::Engine::KesselTerm;
+    if adopts_on_kessel_term(switch_on, &info.meta) {
+        match DaemonPtySession::adopt_kessel(info, std::sync::Arc::clone(owner), wait) {
+            Ok(s) => return Ok(s),
+            Err(e) => log_debug!("[ptyd] B1: session={} not adopted on kessel-term ({e}); adopting it on the classic path", info.sid),
+        }
+    }
+    // kessel-term's state goes (the host's meta first, then its saved
+    // screen); the classic path keeps the label and pin it reads at the top
+    // level.
+    let classic;
+    let info = match without_kessel_state(&info.meta) {
+        Some(meta) => {
+            owner.send_nowait(k2_ptyd::proto::Request::UpdateMeta { sid: info.sid.clone(), meta: meta.clone() });
+            k2_core::terminal::ptyd::snapshot::remove_kessel(&info.sid);
+            classic = k2_ptyd::proto::SessionInfo { meta, ..info.clone() };
+            &classic
+        }
+        None => info,
+    };
+    DaemonPtySession::adopt(info, std::sync::Arc::clone(owner), wait)
 }
 
 /// A live session the store has no passport for (the store was overwritten,
@@ -708,6 +760,37 @@ pub fn serve_adopted_cells() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// kessel-term adopts only its own sessions, and only with the switch
+    /// on: with it off every session is the classic path's.
+    #[cfg(unix)]
+    #[test]
+    fn only_kessel_terms_own_sessions_go_back_on_it_and_only_with_the_switch_on() {
+        let kessel = serde_json::json!({"key": "k", "kessel_term": {"label": "x", "label_source": "pty", "pin": null}});
+        let classic = serde_json::json!({"key": "k", "label": "x", "label_source": "Pty", "pin": null});
+        assert!(adopts_on_kessel_term(true, &kessel));
+        assert!(!adopts_on_kessel_term(false, &kessel), "switch off: classic");
+        assert!(!adopts_on_kessel_term(true, &classic), "a classic session stays classic");
+        assert!(!adopts_on_kessel_term(false, &classic));
+        assert!(!adopts_on_kessel_term(true, &Value::Null));
+        let not_an_object = serde_json::json!({"key": "k", "kessel_term": "x"});
+        assert!(!adopts_on_kessel_term(true, &not_an_object), "kessel-term's state is an object");
+    }
+
+    /// A session the classic path takes back loses kessel-term's object and
+    /// nothing else (the label and pin the classic path reads stay).
+    #[cfg(unix)]
+    #[test]
+    fn the_classic_path_drops_kessel_terms_state_and_keeps_the_rest() {
+        let meta = serde_json::json!({"key": "k", "label": "Renamed", "label_source": "Locked", "pin": {"cols": 100, "rows": 30, "set_by": null}, "kessel_term": {"label": "Renamed", "label_source": "locked", "pin": null}});
+        let out = without_kessel_state(&meta).expect("it had kessel-term's object");
+        assert!(out.get("kessel_term").is_none());
+        for k in ["key", "label", "label_source", "pin"] {
+            assert_eq!(out[k], meta[k], "{k}");
+        }
+        assert_eq!(without_kessel_state(&serde_json::json!({"key": "k"})), None, "nothing to drop");
+        assert_eq!(without_kessel_state(&Value::Null), None);
+    }
 
     #[test]
     fn spawn_meta_records_identity_only() {

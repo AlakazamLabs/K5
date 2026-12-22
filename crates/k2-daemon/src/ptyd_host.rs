@@ -675,7 +675,7 @@ pub fn mid_turn(display: &str) -> bool {
 fn busy_now() -> usize {
     crate::v2_session_map::snapshot()
         .into_iter()
-        .filter(|(_, s)| s.backend_name() == "ptyd")
+        .filter(|(_, s)| s.is_ptyd_hosted())
         .filter(|(_, s)| {
             crate::activity_store::with_row(&s.session_id.to_string(), |r| mid_turn(r.work_display().as_str()))
                 .unwrap_or(false)
@@ -839,7 +839,7 @@ fn host_keeps_running() -> bool {
 fn end_sessions_keep_host(owner: &k2_core::terminal::ptyd::client::Owner) -> usize {
     let mut n = 0;
     for (key, s) in crate::v2_session_map::snapshot() {
-        if s.backend_name() != "ptyd" {
+        if !s.is_ptyd_hosted() {
             continue;
         }
         crate::session_token::revoke_session(&s.session_id);

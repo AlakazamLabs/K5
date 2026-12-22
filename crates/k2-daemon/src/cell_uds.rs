@@ -168,7 +168,7 @@ mod unix_impl {
     pub fn bind_cell_socket_for(
         session: &k2_core::terminal::DaemonPtySession,
     ) -> std::io::Result<std::os::unix::net::UnixListener> {
-        if session.backend_name() == "ptyd" {
+        if session.is_ptyd_hosted() {
             if let Some(owner) = k2_core::terminal::ptyd::client::global().current_owner() {
                 use std::os::unix::fs::PermissionsExt;
                 let dir = cells_dir();
