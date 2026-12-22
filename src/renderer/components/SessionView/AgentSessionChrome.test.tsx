@@ -626,6 +626,96 @@ describe('sidecar refresh resumes on the server', () => {
     expect(screen.queryByTestId('sidecar-refresh-notice')).toBeNull()
   })
 
+  it("a refresh's late answer for one session is not shown on the next one", async () => {
+    // Tab A's refresh answers only after the chrome shows tab B.
+    const pending: Array<{ agent: string; resolve: (v: unknown) => void; reject: (e: Error) => void }> = []
+    vi.mocked(daemonCliPost).mockImplementation((_scope: unknown, route: string, body?: unknown) => {
+      if (route !== 'sessions/v2/refresh') return Promise.resolve({})
+      return new Promise((resolve, reject) => {
+        pending.push({ agent: (body as { agent_name: string }).agent_name, resolve, reject })
+      })
+    })
+    const chrome = (agentName: string) => (
+      <AgentSessionChrome
+        title="sales/oc"
+        addr="sales/oc"
+        conversationId={null}
+        agentName={agentName}
+        cwd="/ws/sales"
+        command="/usr/local/bin/opencode"
+      >
+        <MountProbe />
+      </AgentSessionChrome>
+    )
+    const { rerender } = renderInRoom(room, chrome('tab-xyz'))
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Refresh session'))
+    })
+    expect(pending.map((p) => p.agent)).toEqual(['tab-xyz'])
+    rerender(chrome('tab-other'))
+    const mountB = screen.getByTestId('mount-probe').getAttribute('data-mount')
+    // Tab B may refresh at once: A's refresh in flight is not B's.
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Refresh session'))
+    })
+    expect(pending.map((p) => p.agent)).toEqual(['tab-xyz', 'tab-other'])
+    // A answers late, started fresh: no notice on B, and B is not remounted.
+    await act(async () => {
+      pending[0].resolve({ sessionId: 'pty-a', resumable: false, startedFresh: true, freshReason: 'profile_no_conversation' })
+    })
+    expect(screen.queryByTestId('sidecar-refresh-notice')).toBeNull()
+    expect(screen.getByTestId('mount-probe').getAttribute('data-mount')).toBe(mountB)
+    // B's own refresh still runs: it is refreshing until its answer.
+    expect(screen.getByLabelText('Refresh session').hasAttribute('disabled')).toBe(true)
+    // B's refresh fails: its error shows.
+    await act(async () => {
+      pending[1].reject(new Error('sidecar refresh has no resumable session'))
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('sidecar-refresh-error').textContent).toContain('sidecar refresh has no resumable session')
+    })
+    expect(screen.getByLabelText('Refresh session').hasAttribute('disabled')).toBe(false)
+  })
+
+  it("a refresh's late failure for one session is not shown on the next one, and an error goes with its session", async () => {
+    let fail: (e: Error) => void = () => {
+      throw new Error('no refresh was asked')
+    }
+    vi.mocked(daemonCliPost).mockImplementation((_scope: unknown, route: string) => {
+      if (route !== 'sessions/v2/refresh') return Promise.resolve({})
+      return new Promise((_resolve, reject) => {
+        fail = reject
+      })
+    })
+    const chrome = (agentName: string) => (
+      <AgentSessionChrome title="sales/oc" addr="sales/oc" conversationId={null} agentName={agentName} cwd="/ws/sales" command="/usr/local/bin/opencode">
+        <MountProbe />
+      </AgentSessionChrome>
+    )
+    const { rerender } = renderInRoom(room, chrome('tab-xyz'))
+    // A's refresh fails while A is shown: its error shows, then goes with A.
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Refresh session'))
+    })
+    await act(async () => {
+      fail(new Error('first failure'))
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('sidecar-refresh-error').textContent).toContain('first failure')
+    })
+    rerender(chrome('tab-other'))
+    expect(screen.queryByTestId('sidecar-refresh-error')).toBeNull()
+    // B refreshes, then the chrome goes back to A: B's late failure isn't A's.
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Refresh session'))
+    })
+    rerender(chrome('tab-xyz'))
+    await act(async () => {
+      fail(new Error('late failure'))
+    })
+    expect(screen.queryByTestId('sidecar-refresh-error')).toBeNull()
+  })
+
   it('a resumed refresh shows no notice', async () => {
     vi.mocked(daemonCliPost).mockResolvedValue({ sessionId: 'pty-new', resumable: true, startedFresh: false, freshReason: null })
     renderRefresh()

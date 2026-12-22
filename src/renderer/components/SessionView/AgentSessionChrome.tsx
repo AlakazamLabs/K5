@@ -125,13 +125,20 @@ export function AgentSessionChrome({
   // A refresh that started the sidecar fresh (it can't resume): a notice,
   // not an error.
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null)
-  // The notice is about one session: it goes when the chrome shows
-  // another (reset while rendering, as React's docs do for a prop change).
+  // The notice, the error and the refresh in flight are about one
+  // session: they go when the chrome shows another (reset while rendering,
+  // as React's docs do for a prop change).
   const [noticeAgent, setNoticeAgent] = useState(agentName)
   if (noticeAgent !== agentName) {
     setNoticeAgent(agentName)
     setRefreshNotice(null)
+    setRefreshError(null)
+    setRefreshing(false)
   }
+  // The session shown now: a refresh's late answer for another one is not
+  // shown here.
+  const activeAgentRef = useRef(agentName)
+  activeAgentRef.current = agentName
   const [nonce, setNonce] = useState(0)
   // The eye/pencil in any bar of this session reads its room.
   const modeSession = useMemo<ModeToggleSession>(() => ({ room }), [room])
@@ -165,6 +172,7 @@ export function AgentSessionChrome({
         if (refreshPaneGroupId) {
           settleSidecarRefresh(refreshPaneGroupId, { ok: true })
         }
+        if (activeAgentRef.current !== agentName) return
         setRefreshNotice(
           sidecarRefreshNotice(answer, provider?.trim() || harnessIdOfCommand(command) || harnessIdOfCommand(commandHint)),
         )
@@ -172,7 +180,7 @@ export function AgentSessionChrome({
       }
     } catch (e) {
       const message = e instanceof Error && e.message ? e.message : 'Refresh failed'
-      setRefreshError(message)
+      if (activeAgentRef.current === agentName) setRefreshError(message)
       if (refreshPaneGroupId) {
         const verdict = settleSidecarRefresh(refreshPaneGroupId, { ok: false, message })
         if (verdict === 'drop') {
@@ -180,7 +188,7 @@ export function AgentSessionChrome({
         }
       }
     } finally {
-      setRefreshing(false)
+      if (activeAgentRef.current === agentName) setRefreshing(false)
     }
   }, [room, refreshing, onRefresh, agentName, cwd, provider, command, commandHint])
   // The Sessions pane's row menu asks for this session's restart.
