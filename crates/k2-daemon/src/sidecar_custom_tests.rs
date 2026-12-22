@@ -42,7 +42,7 @@ fn we_choose() -> Conv {
 #[test]
 fn a_new_we_choose_sidecar_waits_for_its_id_to_count() {
     let c = custom(Some(we_choose()), Source::Profile);
-    let o = open_new(&c, "/usr/bin/true", &a(&["--x"]), "/tmp", &HashMap::new()).expect("open");
+    let o = open_new(&c, &a(&["--x"])).expect("open");
     let cid = o.cid.clone().expect("minted");
     assert_eq!(o.args, a(&["--x", "--session-id", &cid]));
     assert!(o.adopt_since.is_some() && o.fresh_reason.is_none());
@@ -74,7 +74,10 @@ fn reopen_resumes_a_counted_id_and_starts_fresh_otherwise() {
         Source::Profile,
     );
     let o = reopen(&file, &a(&["--load", "gone"]), Some("gone"), None);
-    assert_eq!((o.args, o.cid.as_deref(), o.fresh_reason), (Vec::new(), Some("gone"), Some(MISSING)));
+    assert_eq!((o.args.clone(), o.cid.as_deref(), o.fresh_reason), (Vec::new(), Some("gone"), Some(MISSING)));
+    // Its new file is looked for, and takes the address over.
+    assert!(o.adopt_since.is_some(), "{o:?}");
+    assert!(matches!(&o.watch, Watch::File { replaces: Some(r), .. } if r == "gone"), "{o:?}");
     assert!(closed_is_new(&file, "gone"));
     assert!(closed_is_new(&none, "k"));
     assert!(!closed_is_new(&c, "k"));
@@ -272,4 +275,77 @@ fn skip_power_is_a_whole_declared_flag_never_one_word_of_a_pair() {
     assert!(may_skip(&agent(&["--dangerously-skip-permissions"]), &[]), "a fixed flag is");
     assert!(!may_skip(&agent(&[]), &[]));
     assert!(may_skip(&Caller::Owner, &[]), "a person may");
+}
+
+fn command_prints() -> Conv {
+    Conv { id: ConversationId::CommandPrints { args: a(&["session", "new", "--print-id"]) }, resume: a(&["--session", "{id}"]) }
+}
+
+/// A new `command-prints@1` sidecar runs nothing when it is opened:
+/// its id is printed only once the start is allowed.
+#[test]
+fn a_new_command_prints_sidecar_runs_nothing_until_it_is_allowed() {
+    let c = custom(Some(command_prints()), Source::Profile);
+    let o = open_new(&c, &a(&["--x", "--session", "old"])).expect("open");
+    assert_eq!((o.args.clone(), o.cid.clone(), o.prints.clone()), (a(&["--x"]), None, Some(a(&["session", "new", "--print-id"]))));
+    // Once printed: its resume form, on that id.
+    let mut o = o;
+    let args = printed_args(&c, &o, "chat-7");
+    assert_eq!(args, a(&["--x", "--session", "chat-7"]));
+    printed(&mut o, "chat-7", args);
+    assert_eq!((o.cid.as_deref(), o.prints), (Some("chat-7"), None));
+}
+
+/// A `we-choose@1` or `command-prints@1` sidecar with no id kept gets a
+/// new one, so it can be resumed later.
+#[test]
+fn reopen_without_an_id_gives_it_a_new_one() {
+    let c = custom(Some(we_choose()), Source::Profile);
+    let o = reopen(&c, &a(&["--x"]), None, None);
+    let cid = o.cid.clone().expect("a new id");
+    assert!(uuid::Uuid::parse_str(&cid).is_ok(), "{cid}");
+    assert_eq!(o.args, a(&["--x", "--session-id", &cid]));
+    assert_eq!((o.fresh_reason, o.watch, o.adopt_since.is_some()), (Some(NOT_CAPTURED), Watch::Confirm, true));
+    let p = custom(Some(command_prints()), Source::Profile);
+    let o = reopen(&p, &a(&["--x"]), None, None);
+    assert_eq!((o.args, o.cid, o.fresh_reason, o.prints), (a(&["--x"]), None, Some(NOT_CAPTURED), Some(a(&["session", "new", "--print-id"]))));
+}
+
+/// A `command-prints@1` program's environment is the start's own over
+/// the names any program starts with, and the PATH a spawn gets: never the
+/// daemon's own (its tokens, its switches).
+#[test]
+fn a_printing_program_gets_none_of_the_daemons_environment() {
+    let marker = k2_core::test_env::EnvVar::set("K5_PRINTS_DAEMON_MARKER_UNIT", "leaked");
+    let env = prints_env(HashMap::from([("MINE".to_string(), "yes".to_string()), ("OPENAI_BASE_URL".to_string(), "http://127.0.0.1:1".to_string())]));
+    drop(marker);
+    assert!(!env.contains_key("K5_PRINTS_DAEMON_MARKER_UNIT"), "{:?}", env.keys());
+    assert_eq!(env.get("MINE").map(String::as_str), Some("yes"));
+    assert!(env.get("PATH").is_some_and(|p| !p.is_empty()));
+    let allowed: Vec<&str> = PRINTS_BASE_ENV.iter().copied().chain(["MINE", "OPENAI_BASE_URL", "PATH"]).collect();
+    #[cfg(windows)]
+    let allowed: Vec<&str> = allowed.into_iter().chain(PRINTS_BASE_ENV_WINDOWS.iter().copied()).collect();
+    for k in env.keys() {
+        assert!(allowed.contains(&k.as_str()), "{k} comes from the daemon");
+    }
+}
+
+/// A recovery whose spawn never happens (a refresh refused before it)
+/// leaves nothing waiting for the next start of that tab.
+#[test]
+fn a_recovery_that_never_spawned_leaves_nothing_waiting() {
+    let agent = format!("tab-{}", uuid::Uuid::new_v4());
+    {
+        let _guard = pending_guard(&agent);
+        recovering(&agent, "p", "pg", "/tmp", Opening::default());
+        assert!(pending_for_tests(&agent));
+    }
+    assert!(!pending_for_tests(&agent), "left waiting after the call ended without its spawn");
+    // One that spawned took its wait up already; the guard changes nothing.
+    {
+        let _guard = pending_guard(&agent);
+        recovering(&agent, "p", "pg", "/tmp", Opening::default());
+        let _ = PENDING.lock().unwrap_or_else(|p| p.into_inner()).as_mut().and_then(|m| m.remove(&agent));
+    }
+    assert!(!pending_for_tests(&agent));
 }

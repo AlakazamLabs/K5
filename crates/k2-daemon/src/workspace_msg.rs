@@ -1876,6 +1876,8 @@ impl crate::inject_steps::Terminal for LiveTerminal<'_> {
     }
     fn text_accepted(&mut self) {
         crate::admin_agent::provenance::note(&self.live.session_id().to_string(), self.untrusted);
+        // A turn went in: an open-ended sidecar's id counts (we-choose@1).
+        crate::sidecar_custom::progressed(&self.live.session_id());
     }
 }
 

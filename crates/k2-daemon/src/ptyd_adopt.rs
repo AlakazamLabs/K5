@@ -538,6 +538,9 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
     }
     // 0.47.5: a client's label for this sidecar maps to it again.
     crate::client_label::note_adopted(meta, &key);
+    // An open-ended sidecar's id that didn't count yet counts once it has
+    // run long enough, a restart or not (we-choose@1).
+    crate::sidecar_custom::adopted(&key, &session_id);
     // S2a: an adopted live pane session keeps its printed screen on a
     // resize from now, not only after its next hello.
     keep_screen_if_pane(&session);

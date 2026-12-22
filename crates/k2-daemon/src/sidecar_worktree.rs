@@ -583,6 +583,10 @@ pub(crate) fn ensure_tab_row(ws: &Workspace, pane_group_id: &str, agent_name: &s
     let db = k2_core::db::shared();
     let conn = db.lock();
     k2_core::db::schema::WorkspaceTabSession::upsert(&conn, &row).map_err(|e| err("spawn_failed", 500, format!("tab row: {e}")))?;
+    // What it runs, as a tab in the workspace's own folder has it (its
+    // register found no workspace for the worktree folder): an open-ended
+    // sidecar's model is read back from here.
+    crate::session_preset::stamp_row(&conn, &ws.id, pane_group_id, &session.session_id);
     let _ = k2_core::workspace_session_handles::ensure_sidecar_handle(
         &conn,
         &ws.id,

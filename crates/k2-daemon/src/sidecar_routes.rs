@@ -1046,11 +1046,11 @@ fn handle_new(
         let conn = db.lock();
         k2_core::models::CustomModel::load(&conn, &preset.preset_id).ok().flatten()
     });
-    let (pg, mut args, cid): (String, Vec<String>, Option<String>) = if let Some(c) = preset.custom.as_ref() {
+    let (pg, mut args, mut cid): (String, Vec<String>, Option<String>) = if let Some(c) = preset.custom.as_ref() {
         let o = match &plan {
             Plan::New => {
                 let base = crate::sidecar_custom::apply_power(&preset, c, may_skip, preset.args.clone(), &mut env)?;
-                crate::sidecar_custom::open_new(c, &preset.program, &base, &run_dir, &env)?
+                crate::sidecar_custom::open_new(c, &base)?
             }
             Plan::Asleep(row) => {
                 let saved: Vec<String> = row
@@ -1069,7 +1069,9 @@ fn handle_new(
             }
             Plan::Closed { key } => {
                 let base = crate::sidecar_custom::apply_power(&preset, c, may_skip, preset.args.clone(), &mut env)?;
-                crate::sidecar_custom::reopen(c, &base, Some(key), None)
+                // A `we-choose@1` one closed before its id counted gets
+                // that id again in its fresh form.
+                crate::sidecar_custom::reopen(c, &base, Some(key), crate::sidecar_custom::unconfirmed_since(key))
             }
         };
         let pg = match &plan {
@@ -1166,6 +1168,22 @@ fn handle_new(
     }
     // The argv that really launches (a sleeping sidecar's saved arguments).
     more_power_than(&args)?;
+    // `command-prints@1`: its program runs only now, once every check
+    // above passed (on the argv its id will go on, too), as the sidecar
+    // itself runs (`sidecar_custom::print_id`).
+    if let (Some(c), Some(o)) = (preset.custom.as_ref(), opening.as_mut()) {
+        if let Some(run) = o.prints.clone() {
+            let pending = o.clone();
+            let with_id = |sid: &str| crate::sidecar_custom::with_model(c, crate::sidecar_custom::printed_args(c, &pending, sid), model.as_deref());
+            more_power_than(&with_id(crate::sidecar_custom::STAND_IN)?)?;
+            let sid = crate::sidecar_custom::print_id(&preset.preset_id, &program, c, &ws.id, &run_dir, &env, &run)?;
+            let printed = with_id(&sid)?;
+            more_power_than(&printed)?;
+            args = printed.clone();
+            crate::sidecar_custom::printed(o, &sid, printed);
+            cid = Some(sid);
+        }
+    }
 
     // Name binding (SC32): new sidecars only; a resume keeps its name.
     if matches!(plan, Plan::New) {

@@ -7,11 +7,17 @@
 //! The conversation id is the tab row's `session_id`, as a built-in's is;
 //! `adopt_since` is set while it isn't the program's yet:
 //!
-//! - `we-choose@1`: K5 mints it at the start. It counts once the program has
-//!   run [`confirm_after`]; a sidecar stopped before then gets the
-//!   same id again in its fresh form, and says it started fresh.
-//! - `command-prints@1`: the program prints it before the start; it exists
-//!   from then on.
+//! - `we-choose@1`: K5 mints it at the start. It counts once the program
+//!   made progress with it ([`progressed`]): a turn typed in and
+//!   accepted, an event of its own, a session found running past
+//!   [`confirm_after`] when the daemon adopts it after a restart, or, for a
+//!   program that takes its first message on its command line, still running
+//!   past [`confirm_after`]. A sidecar stopped before then (and one closed
+//!   before then, [`unconfirmed_since`]) gets the same id again in its fresh
+//!   form, and says it started fresh.
+//! - `command-prints@1`: the program prints it before the start
+//!   ([`print_id`]), once the start is allowed, as the sidecar itself runs:
+//!   its pinned program, its agent's isolation, its own environment only.
 //! - `file-pattern@1`: the new file the program writes ([`watch_file`]).
 //! - `hook-field@1`: a field of the program's own events ([`hook_ingested`]).
 //!
@@ -38,20 +44,22 @@ pub(crate) const NOT_CAPTURED: &str = "conversation_not_captured";
 pub(crate) const MISSING: &str = "conversation_missing";
 
 /// What follows a custom sidecar's spawn.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum Watch {
+    #[default]
     None,
     /// `we-choose@1`: the id counts once the program has run a while.
     Confirm,
     /// `file-pattern@1`: the new file of `pattern` (ids in `exclude` were
-    /// there before).
-    File { pattern: String, exclude: HashSet<String> },
+    /// there before). `replaces`: the conversation whose file is gone; the
+    /// new one takes its name, its address and its Thread.
+    File { pattern: String, exclude: HashSet<String>, replaces: Option<String> },
     /// `hook-field@1`: its own events name it.
     Hook,
 }
 
 /// The argv a custom sidecar starts with, and its conversation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Opening {
     pub args: Vec<String>,
     /// The conversation id the tab row keeps.
@@ -61,6 +69,10 @@ pub(crate) struct Opening {
     /// `Some`: it starts a new conversation, and why.
     pub fresh_reason: Option<&'static str>,
     pub watch: Watch,
+    /// `command-prints@1`: its id is still to be printed (by its program
+    /// with these arguments, [`print_id`]), once every check of the start
+    /// passed; then [`printed`].
+    pub prints: Option<Vec<String>>,
 }
 
 fn home() -> PathBuf {
@@ -97,29 +109,58 @@ pub(crate) fn strip_brief(model: Option<&CustomModel>, args: &[String]) -> Vec<S
     out
 }
 
-/// A NEW sidecar: the conversation rule's fresh form.
-pub(crate) fn open_new(custom: &Custom, program: &str, args: &[String], run_dir: &str, env: &HashMap<String, String>) -> Result<Opening, SidecarError> {
-    let mut prints = |run: &[String]| driver::run_prints(program, run, run_dir, env);
-    let (args, fresh) = driver::fresh_args(custom.conversation.as_ref(), args, &mut prints)
+/// A NEW sidecar: the conversation rule's fresh form. Nothing runs here: a
+/// `command-prints@1` id is printed only once the start is allowed
+/// ([`Opening::prints`]).
+pub(crate) fn open_new(custom: &Custom, args: &[String]) -> Result<Opening, SidecarError> {
+    if let Some(conv) = custom.conversation.as_ref() {
+        if let ConversationId::CommandPrints { args: run } = &conv.id {
+            return Ok(Opening { args: driver::strip_identity(conv, args), prints: Some(run.clone()), ..Default::default() });
+        }
+    }
+    let mut no_run = |_: &[String]| -> Result<String, String> { Err("no program runs before the start is allowed".into()) };
+    let (args, fresh) = driver::fresh_args(custom.conversation.as_ref(), args, &mut no_run)
         .map_err(|e| err("spawn_failed", 500, format!("{} gave no conversation id: {e}", custom.name)))?;
     let id = custom.conversation.as_ref().map(|c| &c.id);
     Ok(match (fresh, id) {
-        (Fresh::Known(sid), Some(ConversationId::WeChoose { .. })) => Opening { args, cid: Some(sid), adopt_since: Some(now()), fresh_reason: None, watch: Watch::Confirm },
-        (Fresh::Known(sid), _) => Opening { args, cid: Some(sid), adopt_since: None, fresh_reason: None, watch: Watch::None },
+        (Fresh::Known(sid), Some(ConversationId::WeChoose { .. })) => Opening { args, cid: Some(sid), adopt_since: Some(now()), watch: Watch::Confirm, ..Default::default() },
+        (Fresh::Known(sid), _) => Opening { args, cid: Some(sid), ..Default::default() },
         (Fresh::Later, Some(ConversationId::FilePattern { pattern })) => Opening {
             args,
-            cid: None,
             adopt_since: Some(now()),
-            fresh_reason: None,
-            watch: Watch::File { pattern: pattern.clone(), exclude: driver::file_pattern_ids(pattern, &home()) },
+            watch: Watch::File { pattern: pattern.clone(), exclude: driver::file_pattern_ids(pattern, &home()), replaces: None },
+            ..Default::default()
         },
-        (Fresh::Later, _) => Opening { args, cid: None, adopt_since: Some(now()), fresh_reason: None, watch: Watch::Hook },
-        (Fresh::Never, _) => Opening { args, cid: None, adopt_since: None, fresh_reason: None, watch: Watch::None },
+        (Fresh::Later, _) => Opening { args, adopt_since: Some(now()), watch: Watch::Hook, ..Default::default() },
+        (Fresh::Never, _) => Opening { args, ..Default::default() },
     })
 }
 
+/// A stand-in id, for checking the argv a printed id will go on before
+/// anything runs.
+pub(crate) const STAND_IN: &str = "k5-conversation-id";
+
+/// The argv `opening` (whose id is still to be printed) starts with once
+/// its program printed `sid`: its rule's resume form.
+pub(crate) fn printed_args(custom: &Custom, opening: &Opening, sid: &str) -> Vec<String> {
+    match custom.conversation.as_ref() {
+        Some(conv) => driver::resume_args(conv, &opening.args, sid),
+        None => opening.args.clone(),
+    }
+}
+
+/// `opening`'s program printed `sid`: it starts with `args`
+/// ([`printed_args`], and whatever came after it), on that conversation.
+pub(crate) fn printed(opening: &mut Opening, sid: &str, args: Vec<String>) {
+    opening.args = args;
+    opening.cid = Some(sid.to_string());
+    opening.prints = None;
+}
+
 /// A stored sidecar comes back: its conversation when it has one, else a
-/// fresh start that says why.
+/// fresh start that says why. A `we-choose@1` or `command-prints@1` one
+/// with no id kept gets a new one (minted, or printed: [`Opening::prints`]),
+/// so it can be resumed later.
 pub(crate) fn reopen(custom: &Custom, saved: &[String], sid: Option<&str>, adopt_since: Option<i64>) -> Opening {
     let sid = sid.map(str::trim).filter(|s| !s.is_empty());
     let fresh = |args: Vec<String>, cid: Option<&str>, adopt_since: Option<i64>, why: &'static str, watch: Watch| Opening {
@@ -128,32 +169,42 @@ pub(crate) fn reopen(custom: &Custom, saved: &[String], sid: Option<&str>, adopt
         adopt_since,
         fresh_reason: Some(why),
         watch,
+        prints: None,
     };
     let Some(conv) = custom.conversation.as_ref() else {
         return fresh(saved.to_vec(), None, None, NO_CONVERSATION, Watch::None);
     };
     let base = driver::strip_identity(conv, saved);
+    let fresh_form = |flag: &str, sid: &str| {
+        let mut args = base.clone();
+        args.push(flag.to_string());
+        args.push(sid.to_string());
+        fresh(args, Some(sid), Some(now()), NOT_CAPTURED, Watch::Confirm)
+    };
     match (&conv.id, sid) {
-        // It never ran long enough for the id to be its own: the same
-        // id in its fresh form.
-        (ConversationId::WeChoose { flag }, Some(sid)) if adopt_since.is_some() => {
-            let mut args = base;
-            args.push(flag.clone());
-            args.push(sid.to_string());
-            fresh(args, Some(sid), Some(now()), NOT_CAPTURED, Watch::Confirm)
-        }
-        // Its file is gone: a fresh start that keeps its address.
-        (ConversationId::FilePattern { pattern }, Some(sid)) if !driver::file_pattern_has(pattern, &home(), sid) => fresh(base, Some(sid), None, MISSING, Watch::None),
-        (_, Some(sid)) => Opening { args: driver::resume_args(conv, saved, sid), cid: Some(sid.to_string()), adopt_since: None, fresh_reason: None, watch: Watch::None },
+        // It never made progress with the id: the same id in its fresh
+        // form.
+        (ConversationId::WeChoose { flag }, Some(sid)) if adopt_since.is_some() => fresh_form(flag, sid),
+        // Its file is gone: a fresh start under the same address, whose new
+        // file takes the address over once it is found.
+        (ConversationId::FilePattern { pattern }, Some(sid)) if !driver::file_pattern_has(pattern, &home(), sid) => fresh(
+            base.clone(),
+            Some(sid),
+            Some(now()),
+            MISSING,
+            Watch::File { pattern: pattern.clone(), exclude: driver::file_pattern_ids(pattern, &home()), replaces: Some(sid.to_string()) },
+        ),
+        (_, Some(sid)) => Opening { args: driver::resume_args(conv, saved, sid), cid: Some(sid.to_string()), ..Default::default() },
         (ConversationId::FilePattern { pattern }, None) => fresh(
-            base,
+            base.clone(),
             None,
             Some(now()),
             NOT_CAPTURED,
-            Watch::File { pattern: pattern.clone(), exclude: driver::file_pattern_ids(pattern, &home()) },
+            Watch::File { pattern: pattern.clone(), exclude: driver::file_pattern_ids(pattern, &home()), replaces: None },
         ),
-        (ConversationId::HookField { .. }, None) => fresh(base, None, Some(now()), NOT_CAPTURED, Watch::Hook),
-        (ConversationId::WeChoose { .. } | ConversationId::CommandPrints { .. }, None) => fresh(base, None, None, NOT_CAPTURED, Watch::None),
+        (ConversationId::HookField { .. }, None) => fresh(base.clone(), None, Some(now()), NOT_CAPTURED, Watch::Hook),
+        (ConversationId::WeChoose { flag }, None) => fresh_form(flag, &uuid::Uuid::new_v4().to_string()),
+        (ConversationId::CommandPrints { args: run }, None) => Opening { prints: Some(run.clone()), ..fresh(base.clone(), None, None, NOT_CAPTURED, Watch::None) },
     }
 }
 
@@ -281,6 +332,104 @@ fn vault_env_names(ws_id: &str) -> HashSet<String> {
     }
 }
 
+/// The names a `command-prints@1` program gets from this computer, as a
+/// program starts with them: who and where it is, never anything else of
+/// the daemon's own environment (its tokens, its switches).
+const PRINTS_BASE_ENV: &[&str] = &["HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR"];
+#[cfg(windows)]
+const PRINTS_BASE_ENV_WINDOWS: &[&str] = &["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "USERPROFILE", "USERNAME", "APPDATA", "LOCALAPPDATA", "ProgramFiles", "ProgramData", "TEMP", "TMP"];
+
+/// The whole environment of a `command-prints@1` program: the start's own
+/// (`start`, the profile's and the preset's, vault references resolved)
+/// over [`PRINTS_BASE_ENV`], and the `PATH` a spawn gets.
+pub(crate) fn prints_env(start: HashMap<String, String>) -> HashMap<String, String> {
+    let mut env: HashMap<String, String> = HashMap::new();
+    let base = PRINTS_BASE_ENV.iter();
+    #[cfg(windows)]
+    let base = base.chain(PRINTS_BASE_ENV_WINDOWS.iter());
+    for k in base {
+        if let Some(v) = std::env::var(k).ok().filter(|v| !v.is_empty()) {
+            env.insert(k.to_string(), v);
+        }
+    }
+    let inherited = k2_core::terminal::login_path::env_path_entry(&start).map(|(_, v)| v.to_string()).unwrap_or_else(k2_core::terminal::login_path::process_path);
+    env.extend(start.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("PATH")));
+    env.insert("PATH".into(), k2_core::terminal::login_path::augmented_path(&inherited));
+    env
+}
+
+/// A vault session made for one `command-prints@1` run: what it delivered
+/// goes when the run is over.
+struct PrintsSecrets(String);
+
+impl Drop for PrintsSecrets {
+    fn drop(&mut self) {
+        crate::vault::spawn::session_ended(&self.0);
+    }
+}
+
+/// `command-prints@1`: the program of `preset` prints the id of a new
+/// conversation, run as the sidecar itself would be: the program a person
+/// allowed (its pinned copy, or its installed path; never one the PATH finds
+/// elsewhere), in its agent's cgroup and under its fence, with the start's
+/// own environment only (vault references resolved as at a spawn), in a
+/// process group of its own that ends with it ([`driver::run_prints`]).
+/// Called only once every check of the start passed.
+pub(crate) fn print_id(preset_id: &str, program: &str, custom: &Custom, ws_id: &str, run_dir: &str, start_env: &HashMap<String, String>, run: &[String]) -> Result<String, SidecarError> {
+    let model = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        CustomModel::load(&conn, preset_id).map_err(|e| err("harness_unknown", 400, e))?
+    };
+    let mut started = crate::session_preset::Started::default();
+    started.preset_id = Some(preset_id.to_string());
+    started.model = model.map(std::sync::Arc::new);
+    let program = started
+        .program_to_run(Some(program.to_string()))
+        .map_err(|why| err(crate::session_preset::SCRIPT_CHANGED, 409, crate::session_preset::script_changed_words(&why)))?
+        .unwrap_or_else(|| program.to_string());
+    // As a spawn judges it: only a preset's own environment is a person's.
+    let env_owner_set = custom.source != Source::Shipped;
+    let owner_env = crate::session_preset::persons_part(Some(preset_id), crate::agent_runtime_choice::owner_env(ws_id, env_owner_set, start_env));
+    let mut env = start_env.clone();
+    crate::start_env::keep_out_for(&mut env, &owner_env, !env_owner_set, ws_id, run_dir);
+    let secrets = PrintsSecrets(k2_core::session::SessionId::new().to_string());
+    let refs = crate::vault::spawn::SpawnRefs { owner_env: owner_env.clone(), ..Default::default() };
+    let delivered = crate::vault::spawn::materialize(&mut env, ws_id, &secrets.0, false, &refs);
+    let env = prints_env(env);
+    let fail = |e: String| err("spawn_failed", 500, format!("{} gave no conversation id: {e}", custom.name));
+    #[cfg(unix)]
+    {
+        let mut iso = crate::agent_isolation::for_service(ws_id, std::path::Path::new(run_dir));
+        if let Some(i) = iso.as_mut() {
+            i.secrets_dir = delivered.dir.clone();
+            i.profile_reads = crate::session_preset::owner_approved_reads(&started);
+        }
+        crate::agent_isolation::give(iso.as_mut(), &owner_env, None);
+        let (prog, args, env) = match &iso {
+            Some(i) => {
+                let w = k2_core::agent_cgroup::wrap(i, program, run.to_vec(), &env).map_err(|e| err("isolation_refused", 409, format!("agent isolation: {e}")))?;
+                (w.program, w.args, w.env.into_iter().collect::<HashMap<_, _>>())
+            }
+            None => (program, run.to_vec(), env),
+        };
+        let mut placed = |pid: u32| match &iso {
+            Some(i) => k2_core::agent_cgroup::place_spawned(i, pid, None).map_err(|e| e.to_string()),
+            None => Ok(()),
+        };
+        let out = driver::run_prints(&driver::Prints { name: &custom.name, program: &prog, args: &args, cwd: run_dir, env: &env, limit: driver::PRINTS_LIMIT }, &mut placed).map_err(fail);
+        drop(secrets);
+        out
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = delivered;
+        let out = driver::run_prints(&driver::Prints { name: &custom.name, program: &program, args: run, cwd: run_dir, env: &env, limit: driver::PRINTS_LIMIT }, &mut |_| Ok(())).map_err(fail);
+        drop(secrets);
+        out
+    }
+}
+
 /// `--model` for a custom harness: through its `versions.flag`, else
 /// refused loudly.
 pub(crate) fn with_model(custom: &Custom, args: Vec<String>, model: Option<&str>) -> Result<Vec<String>, SidecarError> {
@@ -307,9 +456,28 @@ pub(crate) fn of_tab(project_id: &str, agent_name: &str) -> Option<(Custom, Cust
     Some((driver::custom_of_model(&model), model))
 }
 
+/// The workspace whose tab row `agent_name` is, found by the row
+/// itself in whichever workspace has it, so a sidecar in its own worktree
+/// (a folder that is no workspace's) is found too. A tab id two workspaces
+/// share is told apart by the folder `cwd` it runs in.
+pub(crate) fn tab_project(conn: &rusqlite::Connection, agent_name: &str, cwd: Option<&str>) -> Option<String> {
+    let mut stmt = conn.prepare("SELECT project_id FROM workspace_tab_sessions WHERE agent_name = ?1").ok()?;
+    let ids: Vec<String> = stmt.query_map(rusqlite::params![agent_name], |r| r.get(0)).ok()?.flatten().collect();
+    match ids.len() {
+        0 => None,
+        1 => ids.into_iter().next(),
+        _ => {
+            let here = cwd.and_then(|c| k2_core::workspace::agent_identity::resolve_project_id(conn, c))?;
+            ids.into_iter().find(|i| *i == here)
+        }
+    }
+}
+
 /// After a custom sidecar's spawn: record its conversation and start what
 /// learns it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn after_spawn(project_id: &str, pg: &str, harness: &str, run_dir: &str, address: &str, session: &k2_core::session::SessionId, opening: &Opening, has_brief: bool) {
+    let _ = run_dir;
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -322,87 +490,286 @@ pub(crate) fn after_spawn(project_id: &str, pg: &str, harness: &str, run_dir: &s
             "UPDATE workspace_tab_sessions SET adopt_since = ?3 WHERE project_id = ?1 AND pane_group_id = ?2",
             rusqlite::params![project_id, pg, opening.adopt_since],
         );
+        if let (Watch::Confirm, Some(cid), Some(since)) = (&opening.watch, opening.cid.as_deref(), opening.adopt_since) {
+            mark_unconfirmed(&conn, cid, since);
+        }
     }
     match &opening.watch {
         Watch::None | Watch::Hook => {}
-        Watch::Confirm => watch_confirm(project_id.to_string(), pg.to_string(), session.clone(), opening.cid.clone().unwrap_or_default()),
-        Watch::File { pattern, exclude } => watch_file(
-            project_id.to_string(),
-            pg.to_string(),
-            harness.to_string(),
-            address.to_string(),
-            session.clone(),
-            pattern.clone(),
-            exclude.clone(),
+        Watch::Confirm => {
+            // A program whose first message rides its command line had its
+            // turn at the start: running past the window counts as progress.
+            let on_line = of_tab(project_id, &format!("tab-{pg}")).is_some_and(|(_, m)| m.with_first_message(&[], "x").is_some());
+            let w = Waiter { project_id: project_id.to_string(), pg: pg.to_string(), cid: opening.cid.clone().unwrap_or_default() };
+            wait_for_progress(w, session, on_line.then(confirm_after));
+        }
+        Watch::File { pattern, exclude, replaces } => watch_file(FileWatch {
+            project_id: project_id.to_string(),
+            pg: pg.to_string(),
+            harness: harness.to_string(),
+            address: address.to_string(),
+            session: session.clone(),
+            pattern: pattern.clone(),
+            exclude: exclude.clone(),
+            replaces: replaces.clone(),
             has_brief,
-        ),
+        }),
     }
-    let _ = run_dir;
 }
 
 fn alive(session: &k2_core::session::SessionId) -> bool {
     crate::v2_session_map::lookup_by_session_id(session).is_some_and(|s| s.is_child_alive())
 }
 
-/// `we-choose@1`: once the program has run [`confirm_after`], the id is its own.
-fn watch_confirm(project_id: String, pg: String, session: k2_core::session::SessionId, cid: String) {
+// ── we-choose@1: progress ────────────────────────────────────────────
+
+/// A `we-choose@1` sidecar waiting for its id to count.
+#[derive(Debug, Clone)]
+struct Waiter {
+    project_id: String,
+    pg: String,
+    cid: String,
+}
+
+/// Sessions waiting for their id to count, by session id.
+static WAITING: std::sync::Mutex<Option<HashMap<String, Waiter>>> = std::sync::Mutex::new(None);
+/// Tab sessions that made progress before anything waited on them (a turn
+/// typed in while the spawn was still being recorded).
+static PROGRESSED: std::sync::Mutex<Option<HashSet<String>>> = std::sync::Mutex::new(None);
+
+fn take_waiting(key: &str) -> Option<Waiter> {
+    WAITING.lock().unwrap_or_else(|p| p.into_inner()).as_mut()?.remove(key)
+}
+
+/// The key, in `app_settings`, that keeps an id that doesn't count yet past
+/// the tab row (an archived sidecar has none, [`unconfirmed_since`]).
+fn unconfirmed_key(cid: &str) -> String {
+    format!("sidecar.unconfirmed:{cid}")
+}
+
+fn mark_unconfirmed(conn: &rusqlite::Connection, cid: &str, since: i64) {
+    if let Err(e) = conn.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?1, ?2)", rusqlite::params![unconfirmed_key(cid), since.to_string()]) {
+        log_debug!("[sidecar] conversation {cid}: not kept as waiting: {e}");
+    }
+}
+
+/// A closed (archived) `we-choose@1` sidecar whose id `key` never counted:
+/// when it started with it. `None`: it counted, or isn't one.
+pub(crate) fn unconfirmed_since(key: &str) -> Option<i64> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT value FROM app_settings WHERE key = ?1", rusqlite::params![unconfirmed_key(key)], |r| r.get::<_, Option<String>>(0))
+        .ok()
+        .flatten()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+}
+
+/// The id counts: the program made progress with it.
+fn confirm(w: &Waiter) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    if let Err(e) = conn.execute(
+        "UPDATE workspace_tab_sessions SET adopt_since = NULL WHERE project_id = ?1 AND pane_group_id = ?2 AND session_id = ?3",
+        rusqlite::params![w.project_id, w.pg, w.cid],
+    ) {
+        log_debug!("[sidecar] pg={}: conversation {} not counted: {e}", w.pg, w.cid);
+        return;
+    }
+    let _ = conn.execute("DELETE FROM app_settings WHERE key = ?1", rusqlite::params![unconfirmed_key(&w.cid)]);
+    log_debug!("[sidecar] pg={}: conversation {} counts", w.pg, w.cid);
+}
+
+/// Wait for `session` to make progress with `w`'s id ([`progressed`]);
+/// `timer`: running that long counts too. Never for a session that ended.
+fn wait_for_progress(w: Waiter, session: &k2_core::session::SessionId, timer: Option<Duration>) {
+    let key = session.to_string();
+    let early = PROGRESSED.lock().unwrap_or_else(|p| p.into_inner()).as_mut().is_some_and(|s| s.remove(&key));
+    if early {
+        if alive(session) {
+            confirm(&w);
+        }
+        return;
+    }
+    {
+        let mut g = WAITING.lock().unwrap_or_else(|p| p.into_inner());
+        let m = g.get_or_insert_with(HashMap::new);
+        // Sessions that ended without progress wait no more.
+        m.retain(|k, _| k2_core::session::SessionId::parse(k).is_some_and(|s| alive(&s)));
+        m.insert(key.clone(), w);
+    }
+    let Some(after) = timer else { return };
+    let session = session.clone();
     std::thread::spawn(move || {
-        let until = std::time::Instant::now() + confirm_after();
+        let until = std::time::Instant::now() + after;
         while std::time::Instant::now() < until {
             if !alive(&session) {
-                log_debug!("[sidecar] pg={pg}: ended before its conversation {cid} counted");
+                take_waiting(&key);
                 return;
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-        if !alive(&session) {
-            return;
-        }
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        let _ = conn.execute(
-            "UPDATE workspace_tab_sessions SET adopt_since = NULL WHERE project_id = ?1 AND pane_group_id = ?2 AND session_id = ?3",
-            rusqlite::params![project_id, pg, cid],
-        );
-    });
-}
-
-/// How long the new file of a `file-pattern@1` program is looked for.
-const FILE_WATCH: Duration = Duration::from_secs(600);
-
-#[allow(clippy::too_many_arguments)]
-fn watch_file(project_id: String, pg: String, harness: String, address: String, session: k2_core::session::SessionId, pattern: String, exclude: HashSet<String>, has_brief: bool) {
-    std::thread::spawn(move || {
-        let since = std::time::SystemTime::now() - Duration::from_secs(2);
-        let marker = core::marker_for(&address);
-        let until = std::time::Instant::now() + FILE_WATCH;
-        while std::time::Instant::now() < until && alive(&session) {
-            std::thread::sleep(Duration::from_secs(2));
-            let found = driver::adopt_file_pattern(&pattern, &home(), since, &exclude, &marker, !has_brief);
-            if let Some(cid) = found {
-                let db = k2_core::db::shared();
-                let conn = db.lock();
-                match core::adopt_conversation(&conn, &project_id, &pg, &harness, &cid) {
-                    Ok(_) => log_debug!("[sidecar] adopted {harness} conversation {cid} for {address}"),
-                    Err(e) => log_debug!("[sidecar] {address}: adopting {cid} failed: {e}"),
-                }
-                return;
+        if alive(&session) {
+            if let Some(w) = take_waiting(&key) {
+                confirm(&w);
             }
         }
     });
 }
 
-/// `hook-field@1`: an accepted event of a custom program (`k5 hooks emit`)
-/// from session `pane` names its conversation.
+/// `session` made progress: a message typed into it was accepted, or an
+/// event of its own came in. A `we-choose@1` id it waits on counts (on a
+/// thread of its own: the caller may hold its terminal's lock).
+pub fn progressed(session: &k2_core::session::SessionId) {
+    let key = session.to_string();
+    if let Some(w) = take_waiting(&key) {
+        if alive(session) {
+            std::thread::spawn(move || confirm(&w));
+        }
+        return;
+    }
+    if crate::v2_session_map::agent_name_for_session_id(session).is_some_and(|n| k2_core::workspace_session_handles::is_tab_agent_name(&n)) {
+        let mut g = PROGRESSED.lock().unwrap_or_else(|p| p.into_inner());
+        let s = g.get_or_insert_with(HashSet::new);
+        if s.len() >= 4096 {
+            s.clear();
+        }
+        s.insert(key);
+    }
+}
+
+/// A restarted daemon adopted the session `agent_name` (k2-ptyd): a
+/// `we-choose@1` sidecar still running with the id it started with counts
+/// once it has run [`confirm_after`] in all, or on progress before then.
+pub fn adopted(agent_name: &str, session: &k2_core::session::SessionId) {
+    if !k2_core::workspace_session_handles::is_tab_agent_name(agent_name) {
+        return;
+    }
+    let Some(live) = crate::v2_session_map::lookup_by_session_id(session) else { return };
+    let cwd = live.cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
+    let found = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        tab_project(&conn, agent_name, cwd.as_deref()).and_then(|project_id| {
+            let row = k2_core::db::schema::WorkspaceTabSession::get_by_agent_name(&conn, &project_id, agent_name).ok().flatten()?;
+            let since = core::meta(&conn, &project_id, &row.pane_group_id)?.adopt_since?;
+            let cid = row.session_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())?;
+            Some((project_id, row.pane_group_id, cid, since))
+        })
+    };
+    let Some((project_id, pg, cid, since)) = found else { return };
+    let Some((custom, _)) = of_tab(&project_id, agent_name) else { return };
+    let Some(ConversationId::WeChoose { flag }) = custom.conversation.as_ref().map(|c| &c.id) else { return };
+    // The session adopted is the one that started with this id.
+    if !live.args.windows(2).any(|w| w[0] == *flag && w[1] == cid) {
+        return;
+    }
+    let w = Waiter { project_id, pg, cid };
+    let ran = Duration::from_secs(now().saturating_sub(since).max(0) as u64);
+    match confirm_after().checked_sub(ran) {
+        Some(left) if !left.is_zero() => wait_for_progress(w, session, Some(left)),
+        _ => confirm(&w),
+    }
+}
+
+// ── file-pattern@1 ───────────────────────────────────────────────────
+
+/// How long the new file of a `file-pattern@1` program is looked for.
+const FILE_WATCH: Duration = Duration::from_secs(600);
+
+struct FileWatch {
+    project_id: String,
+    pg: String,
+    harness: String,
+    address: String,
+    session: k2_core::session::SessionId,
+    pattern: String,
+    exclude: HashSet<String>,
+    replaces: Option<String>,
+    has_brief: bool,
+}
+
+/// No other live session runs the program `session` runs, anywhere:
+/// its files all go to the one place `pattern` names, so another's new
+/// file could be taken for this one's.
+fn alone(session: &k2_core::session::SessionId) -> bool {
+    let name = |p: &str| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let Some(mine) = crate::v2_session_map::lookup_by_session_id(session).and_then(|s| s.program.as_deref().and_then(name)) else { return false };
+    !crate::v2_session_map::snapshot()
+        .into_iter()
+        .any(|(_, s)| s.session_id != *session && s.is_child_alive() && s.program.as_deref().and_then(name).as_deref() == Some(mine.as_str()))
+}
+
+/// The conversation `old` (whose file is gone) is `new` from now on: its
+/// Chats name, its address and its Thread go with it.
+fn move_conversation(conn: &rusqlite::Connection, project_id: &str, pg: &str, harness: &str, old: &str, new: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE OR IGNORE chat_session_names SET session_id = ?3 WHERE provider = ?1 AND session_id = ?2",
+        rusqlite::params![harness, old, new],
+    )
+    .map_err(|e| format!("move the chat name: {e}"))?;
+    k2_core::workspace_session_handles::rekey_conversation(conn, project_id, old, new)?;
+    if let Err(e) = k2_core::overlay::follow_conversation(conn, old, new) {
+        log_debug!("[sidecar] Thread {old} -> {new} not moved: {e}");
+    }
+    k2_core::db::schema::WorkspaceTabSession::stamp_session_id(conn, project_id, pg, new).map_err(|e| format!("stamp conversation: {e}"))?;
+    conn.execute(
+        "UPDATE workspace_tab_sessions SET adopt_since = NULL WHERE project_id = ?1 AND pane_group_id = ?2",
+        rusqlite::params![project_id, pg],
+    )
+    .map_err(|e| format!("clear adopt_since: {e}"))?;
+    Ok(())
+}
+
+fn watch_file(w: FileWatch) {
+    std::thread::spawn(move || {
+        let since = std::time::SystemTime::now() - Duration::from_secs(2);
+        let marker = core::marker_for(&w.address);
+        let until = std::time::Instant::now() + FILE_WATCH;
+        while std::time::Instant::now() < until && alive(&w.session) {
+            std::thread::sleep(Duration::from_secs(2));
+            // Never a file another chat has, never one this one had.
+            let mut skip = w.exclude.clone();
+            {
+                let db = k2_core::db::shared();
+                let conn = db.lock();
+                skip.extend(core::claimed_by_other_chats(&conn, &w.project_id, &w.pg));
+            }
+            skip.extend(w.replaces.iter().cloned());
+            let allow_unmarked = !w.has_brief && alone(&w.session);
+            let Some(cid) = driver::adopt_file_pattern(&w.pattern, &home(), since, &skip, &marker, allow_unmarked) else { continue };
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            if core::claimed_by_other_chats(&conn, &w.project_id, &w.pg).contains(&cid) {
+                continue;
+            }
+            let out = match w.replaces.as_deref() {
+                Some(old) => move_conversation(&conn, &w.project_id, &w.pg, &w.harness, old, &cid),
+                None => core::adopt_conversation(&conn, &w.project_id, &w.pg, &w.harness, &cid).map(|_| ()),
+            };
+            match out {
+                Ok(()) => log_debug!("[sidecar] adopted {} conversation {cid} for {}", w.harness, w.address),
+                Err(e) => log_debug!("[sidecar] {}: adopting {cid} failed: {e}", w.address),
+            }
+            return;
+        }
+    });
+}
+
+// ── hook-field@1 ─────────────────────────────────────────────────────
+
+/// An accepted event of a custom program (`k5 hooks emit`) from session
+/// `pane`: progress ([`progressed`]), and for `hook-field@1` its
+/// conversation, unless that conversation is another chat's.
 pub(crate) fn hook_ingested(pane: &str, body: &[u8]) {
     let Some(sid) = k2_core::session::SessionId::parse(pane) else { return };
+    progressed(&sid);
     let Some(agent_name) = crate::v2_session_map::agent_name_for_session_id(&sid) else { return };
     let Some(session) = crate::v2_session_map::lookup_by_session_id(&sid) else { return };
-    let Some(cwd) = session.cwd.as_ref().map(|p| p.to_string_lossy().into_owned()) else { return };
+    let cwd = session.cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
     let project_id = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        k2_core::workspace::agent_identity::resolve_project_id(&conn, &cwd)
+        tab_project(&conn, &agent_name, cwd.as_deref())
     };
     let Some(project_id) = project_id else { return };
     let Some((custom, _)) = of_tab(&project_id, &agent_name) else { return };
@@ -412,6 +779,10 @@ pub(crate) fn hook_ingested(pane: &str, body: &[u8]) {
     let conn = db.lock();
     let Ok(Some(row)) = k2_core::db::schema::WorkspaceTabSession::get_by_agent_name(&conn, &project_id, &agent_name) else { return };
     if row.session_id.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        return;
+    }
+    if core::claimed_by_other_chats(&conn, &project_id, &row.pane_group_id).contains(&cid) {
+        log_debug!("[sidecar] {agent_name}: its event names conversation {cid}, which is another chat's; not adopted");
         return;
     }
     match core::adopt_conversation(&conn, &project_id, &row.pane_group_id, &custom.id, &cid) {
@@ -424,19 +795,37 @@ pub(crate) fn hook_ingested(pane: &str, body: &[u8]) {
 /// custom harness: its conversation or a fresh start, from its saved row.
 /// `None`: not one.
 pub(crate) fn relaunch(project_id: &str, pane_group_id: &str, saved_args: &[String], session_id: Option<&str>) -> Option<(crate::sidecar_routes::Relaunch, Opening)> {
-    let (row_meta, agent_name, adopt_since) = {
+    let (row_meta, row) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
         let meta = core::meta(&conn, project_id, pane_group_id)?;
         let row = k2_core::db::schema::WorkspaceTabSession::get(&conn, project_id, pane_group_id).ok().flatten()?;
-        let adopt = meta.adopt_since;
-        (meta, row.agent_name, adopt)
+        (meta, row)
     };
+    let adopt_since = row_meta.adopt_since;
     // Only CLI sidecars: a custom model's tab a person opened keeps its own path.
     row_meta.created_by.as_ref()?;
-    let (custom, model) = of_tab(project_id, &agent_name)?;
+    let (custom, model) = of_tab(project_id, &row.agent_name)?;
     let saved = strip_brief(Some(&model), saved_args);
-    let opening = reopen(&custom, &saved, session_id, adopt_since);
+    let mut opening = reopen(&custom, &saved, session_id, adopt_since);
+    // A `command-prints@1` one with no id kept: its program prints a new one,
+    // as at a start (it was allowed when it was opened).
+    if let Some(run) = opening.prints.clone() {
+        let ws = crate::sidecar_routes::workspace_by_id(project_id)?;
+        let run_dir = row.cwd.clone().filter(|c| !c.trim().is_empty()).unwrap_or(ws.path);
+        let program = row.command.clone().unwrap_or_default();
+        let env: HashMap<String, String> = model.env.clone().into_iter().collect();
+        match print_id(&model.preset_id, &program, &custom, project_id, &run_dir, &env, &run) {
+            Ok(sid) => {
+                let args = printed_args(&custom, &opening, &sid);
+                printed(&mut opening, &sid, args);
+            }
+            Err(e) => {
+                log_debug!("[sidecar] pg={pane_group_id}: no new conversation id ({}); it starts without one", e.hint);
+                opening.prints = None;
+            }
+        }
+    }
     let launch_prompt = opening.fresh_reason.and_then(|_| {
         let ws = crate::sidecar_routes::workspace_by_id(project_id)?;
         let handle = {
@@ -496,20 +885,20 @@ pub(crate) fn closed_is_new(c: &Custom, key: &str) -> bool {
     }
 }
 
-/// Is the tab `agent_name` of the workspace at `cwd` a CLI sidecar of a
-/// custom harness?
+/// Is the tab `agent_name` (running in `cwd`) a CLI sidecar of a custom
+/// harness? Its workspace is the one whose tab row it is ([`tab_project`]),
+/// so one in its own worktree is one too.
 pub(crate) fn is_cli_sidecar_tab(agent_name: &str, cwd: &str) -> bool {
-    let (project_id, pg) = {
+    let project_id = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let Some(project_id) = k2_core::workspace::agent_identity::resolve_project_id(&conn, cwd) else { return false };
+        let Some(project_id) = tab_project(&conn, agent_name, Some(cwd)) else { return false };
         let Ok(Some(row)) = k2_core::db::schema::WorkspaceTabSession::get_by_agent_name(&conn, &project_id, agent_name) else { return false };
         if core::meta(&conn, &project_id, &row.pane_group_id).and_then(|m| m.created_by).is_none() {
             return false;
         }
-        (project_id, row.pane_group_id)
+        project_id
     };
-    let _ = pg;
     of_tab(&project_id, agent_name).is_some()
 }
 
@@ -528,6 +917,31 @@ pub(crate) fn recovering(agent_name: &str, project_id: &str, pg: &str, cwd: &str
 pub(crate) fn pending_fresh_reason(agent_name: &str) -> Option<&'static str> {
     let g = PENDING.lock().unwrap_or_else(|p| p.into_inner());
     g.as_ref()?.get(agent_name)?.3.fresh_reason
+}
+
+/// A recovery's wait for its spawn ([`recovering`]), for the call that may
+/// spawn it: when it ends without the spawn ([`started`] never ran), the wait
+/// goes, so a later start of the tab never takes it up.
+pub(crate) struct PendingGuard(String);
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        let mut g = PENDING.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(m) = g.as_mut() {
+            m.remove(&self.0);
+        }
+    }
+}
+
+/// [`PendingGuard`] for the tab `agent_name`.
+pub(crate) fn pending_guard(agent_name: &str) -> PendingGuard {
+    PendingGuard(agent_name.to_string())
+}
+
+/// Tests: is a recovery of `agent_name` waiting for its spawn?
+#[cfg(test)]
+pub(crate) fn pending_for_tests(agent_name: &str) -> bool {
+    PENDING.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|m| m.contains_key(agent_name))
 }
 
 /// A tab's session started: a recovery waiting for it goes on.

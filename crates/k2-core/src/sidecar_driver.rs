@@ -364,57 +364,176 @@ pub const PRINTS_MAX_BYTES: usize = 4 * 1024;
 /// How long a `command-prints@1` program may take.
 pub const PRINTS_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Run `program args` in `cwd` with `env` for `command-prints@1`: 20 s at
-/// most, its first output line is the id.
-pub fn run_prints(program: &str, args: &[String], cwd: &str, env: &HashMap<String, String>) -> Result<String, String> {
+/// One `command-prints@1` run: what starts (already wrapped by whatever
+/// isolates it), in `cwd`, with `env` as its whole environment (nothing of
+/// the daemon's own), for `limit` at most. `name` is how errors name it.
+pub struct Prints<'a> {
+    pub name: &'a str,
+    pub program: &'a str,
+    pub args: &'a [String],
+    pub cwd: &'a str,
+    pub env: &'a HashMap<String, String>,
+    pub limit: std::time::Duration,
+}
+
+/// Run a `command-prints@1` program: its first output line is the id. It
+/// starts with `env` only, in a process group of its own (a session of its
+/// own, [`crate::bg_proc::command`]); `placed` gets its pid right after the
+/// spawn (an isolated start's placement), and its `Err` ends the run. When
+/// it exits, or at `limit`, what it left running in its group ends too, and
+/// its output is read until `limit` at most: a child that keeps the output
+/// open never holds the start.
+pub fn run_prints(run: &Prints<'_>, placed: &mut dyn FnMut(u32) -> Result<(), String>) -> Result<String, String> {
     use std::io::Read;
-    let mut cmd = crate::bg_proc::command(program);
-    cmd.args(args)
-        .current_dir(cwd)
+    use std::sync::{Arc, Mutex};
+    let name = run.name;
+    let deadline = std::time::Instant::now() + run.limit;
+    let mut cmd = crate::bg_proc::command(run.program);
+    cmd.args(run.args)
+        .current_dir(run.cwd)
+        .env_clear()
+        .envs(run.env)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    cmd.env("PATH", crate::terminal::login_path::augmented_path(&crate::terminal::login_path::process_path()));
-    for (k, v) in env {
-        cmd.env(k, v);
+    let mut child = cmd.spawn().map_err(|e| format!("{name}: {e}"))?;
+    if let Err(e) = placed(child.id()) {
+        end_group(&mut child);
+        return Err(e);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("{program}: {e}"))?;
-    let mut out = child.stdout.take().ok_or("no output")?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = (&mut out).take(PRINTS_MAX_BYTES as u64).read_to_end(&mut buf);
-        buf
-    });
-    let deadline = std::time::Instant::now() + PRINTS_LIMIT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{program} took more than {} s to print a conversation id", PRINTS_LIMIT.as_secs()));
+    let got: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    if let Some(mut out) = child.stdout.take() {
+        let got = got.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 1024];
+            loop {
+                match out.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut b = got.lock().unwrap_or_else(|p| p.into_inner());
+                        let room = PRINTS_MAX_BYTES.saturating_sub(b.len());
+                        b.extend_from_slice(&chunk[..n.min(room)]);
+                        if b.len() >= PRINTS_MAX_BYTES {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
             }
-            Err(e) => return Err(format!("{program}: {e}")),
+            let _ = done_tx.send(());
+        });
+    }
+    loop {
+        match exited(&mut child) {
+            Ok(true) => break,
+            Ok(false) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Ok(false) => {
+                end_group(&mut child);
+                return Err(format!("{name} took more than {} s to print a conversation id", run.limit.as_secs().max(1)));
+            }
+            Err(e) => {
+                end_group(&mut child);
+                return Err(format!("{name}: {e}"));
+            }
         }
-    };
-    let buf = reader.join().unwrap_or_default();
+    }
+    // Its group ends with it (it isn't reaped yet, so the group is still
+    // its own): nothing it started keeps running, or keeps its output open.
+    kill_group(&child);
+    let status = child.wait().map_err(|e| format!("{name}: {e}"))?;
+    let finished = done_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).is_ok();
+    let buf = got.lock().unwrap_or_else(|p| p.into_inner()).clone();
     if !status.success() {
-        return Err(format!("{program} exited {status} instead of printing a conversation id"));
+        return Err(format!("{name} exited {status} instead of printing a conversation id"));
+    }
+    // Something outside its group still holds its output: only a whole line
+    // counts.
+    if !finished && !buf.contains(&b'\n') {
+        return Err(format!("{name} kept its output open without printing a whole line in {} s", run.limit.as_secs().max(1)));
     }
     printed_id(&buf)
 }
 
+/// Has `child` exited? It is left unreaped (its pid, and so its group's id,
+/// stays its own until [`std::process::Child::wait`]).
+#[cfg(unix)]
+fn exited(child: &mut std::process::Child) -> std::io::Result<bool> {
+    // SAFETY: a zeroed `siginfo_t` is a valid value; `waitid` only writes it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: our own child, not reaped yet (WNOWAIT leaves it so).
+    let r = unsafe { libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    if r == -1 {
+        let e = std::io::Error::last_os_error();
+        return if e.kind() == std::io::ErrorKind::Interrupted { Ok(false) } else { Err(e) };
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: waitid filled it for a child that changed state, or left it zeroed.
+    let pid = unsafe { info.si_pid() };
+    #[cfg(not(target_os = "linux"))]
+    let pid = info.si_pid;
+    Ok(pid != 0 || info.si_signo == libc::SIGCHLD)
+}
+
+#[cfg(not(unix))]
+fn exited(child: &mut std::process::Child) -> std::io::Result<bool> {
+    child.try_wait().map(|s| s.is_some())
+}
+
+/// Kill the process group `child` leads. Called only while `child` is not
+/// reaped, so the group id can't be another's.
+fn kill_group(child: &std::process::Child) {
+    #[cfg(unix)]
+    // SAFETY: the group of our own unreaped child.
+    unsafe {
+        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    let _ = child;
+}
+
+/// End `child` and its group, and reap it.
+fn end_group(child: &mut std::process::Child) {
+    kill_group(child);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 // ── file-pattern@1 ───────────────────────────────────────────────────
 
-fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
-    match (pattern.first(), name.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => glob_match(&pattern[1..], name) || (!name.is_empty() && glob_match(pattern, &name[1..])),
-        (Some(b'?'), Some(_)) => glob_match(&pattern[1..], &name[1..]),
-        (Some(p), Some(n)) if p == n => glob_match(&pattern[1..], &name[1..]),
-        _ => false,
+/// Does `name` match `pattern` (`*` any run, `?` any one byte)? Linear:
+/// one pass with a single place to go back to (the last `*`).
+pub(crate) fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
+    let (mut p, mut n) = (0usize, 0usize);
+    // The last `*` seen, and where in `name` it began to match.
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        match pattern.get(p) {
+            Some(b'*') => {
+                star = Some((p, n));
+                p += 1;
+            }
+            Some(b'?') => {
+                p += 1;
+                n += 1;
+            }
+            Some(c) if *c == name[n] => {
+                p += 1;
+                n += 1;
+            }
+            _ => match star {
+                // That `*` takes one more byte.
+                Some((sp, sn)) => {
+                    p = sp + 1;
+                    n = sn + 1;
+                    star = Some((sp, sn + 1));
+                }
+                None => return false,
+            },
+        }
     }
+    pattern[p.min(pattern.len())..].iter().all(|c| *c == b'*')
 }
 
 /// The most files a pattern looks at.
@@ -478,10 +597,12 @@ pub fn file_pattern_ids(pattern: &str, home: &Path) -> HashSet<String> {
 }
 
 /// The conversation a fresh sidecar started under `pattern`: files changed
-/// at or after `since`, not in `exclude`. The one whose first 256 KiB holds
-/// `marker` wins; without a marked one, a lone new file when `allow_unmarked`.
+/// at or after `since`, not in `exclude` (there before it started, or
+/// another chat's). The one whose first 256 KiB holds `marker` wins; without
+/// a marked one, a lone new file when `allow_unmarked`. A file is opened as
+/// a program's is ([`crate::models::review::open_plain`]): never through a
+/// link, never waiting on a FIFO, a plain file only.
 pub fn adopt_file_pattern(pattern: &str, home: &Path, since: std::time::SystemTime, exclude: &HashSet<String>, marker: &str, allow_unmarked: bool) -> Option<String> {
-    use std::io::Read;
     let found: Vec<(String, bool)> = pattern_files(pattern, home)
         .into_iter()
         .filter(|(_, t)| *t >= since)
@@ -490,10 +611,7 @@ pub fn adopt_file_pattern(pattern: &str, home: &Path, since: std::time::SystemTi
             if exclude.contains(&id) {
                 return None;
             }
-            let mut head = Vec::new();
-            let marked = std::fs::File::open(&p).and_then(|f| f.take(256 * 1024).read_to_end(&mut head)).is_ok()
-                && String::from_utf8_lossy(&head).contains(marker);
-            Some((id, marked))
+            Some((id, head_holds(&p, marker)?))
         })
         .collect();
     let marked: Vec<&(String, bool)> = found.iter().filter(|(_, m)| *m).collect();
@@ -503,6 +621,17 @@ pub fn adopt_file_pattern(pattern: &str, home: &Path, since: std::time::SystemTi
         _ => return None,
     }
     (allow_unmarked && found.len() == 1).then(|| found[0].0.clone())
+}
+
+/// Does the first 256 KiB of the file `p` hold `marker`? `None`: it is no
+/// plain file now (a link, a FIFO or a folder put in its place since it was
+/// listed), or it can't be read.
+pub(crate) fn head_holds(p: &Path, marker: &str) -> Option<bool> {
+    use std::io::Read;
+    let f = crate::models::review::open_plain(p).ok()?;
+    let mut head = Vec::new();
+    f.take(256 * 1024).read_to_end(&mut head).ok()?;
+    Some(String::from_utf8_lossy(&head).contains(marker))
 }
 
 /// Is `sid` still one of the files of `pattern`?

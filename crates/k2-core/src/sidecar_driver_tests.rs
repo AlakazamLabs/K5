@@ -77,20 +77,68 @@ fn command_prints_takes_the_printed_id_and_refuses_anything_else() {
 }
 
 #[cfg(unix)]
+fn script(dir: &Tmp, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let f = dir.path().join(name);
+    std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).expect("write");
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    f.to_string_lossy().into_owned()
+}
+
+#[cfg(unix)]
+fn prints(program: &str, args: &[String], cwd: &str, env: &HashMap<String, String>, limit: std::time::Duration) -> Result<String, String> {
+    run_prints(&Prints { name: "tool", program, args, cwd, env, limit }, &mut |_| Ok(()))
+}
+
+#[cfg(unix)]
 #[test]
 fn run_prints_reads_the_first_line_and_stops_a_slow_one() {
     let dir = Tmp::new("dir");
-    let ok = dir.path().join("ok.sh");
-    std::fs::write(&ok, "#!/bin/sh\necho \"id-$1\"\n").expect("write");
-    let bad = dir.path().join("bad.sh");
-    std::fs::write(&bad, "#!/bin/sh\nexit 3\n").expect("write");
-    for f in [&ok, &bad] {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o700)).expect("chmod");
-    }
+    let ok = script(&dir, "ok.sh", "echo \"id-$1\"");
+    let bad = script(&dir, "bad.sh", "exit 3");
     let cwd = dir.path().to_string_lossy().into_owned();
-    assert_eq!(run_prints(&ok.to_string_lossy(), &a(&["7"]), &cwd, &HashMap::new()), Ok("id-7".into()));
-    assert!(run_prints(&bad.to_string_lossy(), &[], &cwd, &HashMap::new()).unwrap_err().contains("exited"));
+    assert_eq!(prints(&ok, &a(&["7"]), &cwd, &HashMap::new(), PRINTS_LIMIT), Ok("id-7".into()));
+    assert!(prints(&bad, &[], &cwd, &HashMap::new(), PRINTS_LIMIT).unwrap_err().contains("exited"));
+    // A placement that fails ends the run before it prints anything.
+    let e = run_prints(&Prints { name: "tool", program: &ok, args: &a(&["7"]), cwd: &cwd, env: &HashMap::new(), limit: PRINTS_LIMIT }, &mut |_| Err("not placed".into()));
+    assert_eq!(e, Err("not placed".into()));
+}
+
+/// What a `command-prints@1` program leaves behind never holds the
+/// start: a child that keeps its output open after it printed and exited
+/// ends with it, and one that never ends is killed with its group at the
+/// limit.
+#[cfg(unix)]
+#[test]
+fn run_prints_never_waits_on_a_child_that_keeps_its_output_open() {
+    let dir = Tmp::new("dir");
+    let cwd = dir.path().to_string_lossy().into_owned();
+    // Prints, leaves a sleeper holding its output, exits: the sleeper ends
+    // with its group, so the output closes at once (well inside the limit).
+    let left = script(&dir, "left.sh", "echo id-left\n/bin/sleep 30 &\nexit 0");
+    let t = std::time::Instant::now();
+    assert_eq!(prints(&left, &[], &cwd, &HashMap::new(), std::time::Duration::from_secs(10)), Ok("id-left".into()));
+    assert!(t.elapsed() < std::time::Duration::from_secs(4), "held by the child it left: {:?}", t.elapsed());
+    // Never prints, never exits; its child holds the output too.
+    let hang = script(&dir, "hang.sh", "/bin/sleep 30 &\n/bin/sleep 30");
+    let t = std::time::Instant::now();
+    let e = prints(&hang, &[], &cwd, &HashMap::new(), std::time::Duration::from_secs(2)).unwrap_err();
+    assert!(e.contains("took more than 2 s"), "{e}");
+    assert!(t.elapsed() < std::time::Duration::from_secs(5), "held past its limit: {:?}", t.elapsed());
+}
+
+/// A `command-prints@1` program gets the start's own environment,
+/// never the daemon's.
+#[cfg(unix)]
+#[test]
+fn run_prints_gives_only_the_starts_own_environment() {
+    let dir = Tmp::new("dir");
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let _marker = crate::test_env::EnvVar::set("K5_PRINTS_DAEMON_MARKER", "leaked");
+    let show = script(&dir, "show.sh", "if [ -n \"$K5_PRINTS_DAEMON_MARKER\" ]; then echo leaked; else echo \"clean-$MINE\"; fi");
+    let env = HashMap::from([("MINE".to_string(), "yes".to_string())]);
+    let got = prints(&show, &[], &cwd, &env, PRINTS_LIMIT);
+    assert_eq!(got, Ok("clean-yes".into()));
 }
 
 #[test]
@@ -190,6 +238,66 @@ fn file_pattern_adopts_the_new_marked_file_only() {
     // Never outside the home it was given, never through a climb.
     assert!(pattern_files("~/../etc/*", home.path()).is_empty());
     assert!(pattern_files("/etc/*", home.path()).is_empty());
+}
+
+/// The glob is linear; a pattern full of stars against a long name
+/// that doesn't match ends at once (the recursive match took 2^n steps).
+#[test]
+fn glob_matches_in_one_pass() {
+    for (pattern, name, want) in [
+        ("*.jsonl", "abc.jsonl", true),
+        ("*.jsonl", "abc.json", false),
+        ("s-??.log", "s-12.log", true),
+        ("s-??.log", "s-1.log", false),
+        ("a*b*c", "aXXbYYc", true),
+        ("a*b*c", "aXXbYY", false),
+        ("*", "", true),
+        ("", "", true),
+        ("", "x", false),
+        ("**a", "bba", true),
+        ("a*", "a", true),
+    ] {
+        assert_eq!(glob_match(pattern.as_bytes(), name.as_bytes()), want, "{pattern} ~ {name}");
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let pattern = "a*".repeat(30) + "b";
+        let name = "a".repeat(80);
+        let _ = tx.send(glob_match(pattern.as_bytes(), name.as_bytes()));
+    });
+    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(false), "a star-heavy pattern must end at once");
+}
+
+/// A candidate file is read only as a plain file: never through a
+/// link put in its place, never waiting on a FIFO.
+#[cfg(unix)]
+#[test]
+fn a_candidate_file_is_read_only_as_a_plain_file() {
+    let home = Tmp::new("home");
+    let marker = crate::sidecar::marker_for("ws/helper");
+    let plain = home.path().join("plain.jsonl");
+    std::fs::write(&plain, &marker).expect("plain");
+    assert_eq!(head_holds(&plain, &marker), Some(true));
+    let elsewhere = Tmp::new("elsewhere");
+    std::fs::write(elsewhere.path().join("x.jsonl"), &marker).expect("target");
+    let link = home.path().join("link.jsonl");
+    std::os::unix::fs::symlink(elsewhere.path().join("x.jsonl"), &link).expect("link");
+    assert_eq!(head_holds(&link, &marker), None, "followed a link");
+    let fifo = home.path().join("fifo.jsonl");
+    let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).expect("path");
+    // SAFETY: a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (f, m) = (fifo.clone(), marker.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(head_holds(&f, &m));
+    });
+    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(None), "waited on a FIFO, or read it");
+    // A reader left waiting would be let go here.
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
+    }
 }
 
 #[cfg(unix)]

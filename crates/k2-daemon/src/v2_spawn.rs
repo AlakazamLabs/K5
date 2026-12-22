@@ -1238,6 +1238,8 @@ fn attach_only_session(req: &SpawnRequest) -> HandlerResult {
 }
 
 fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
+    // A recovery's wait for this spawn ends with it (`sidecar_custom`).
+    let _recovery = crate::sidecar_custom::pending_guard(&req.agent_name);
     let __t_total = std::time::Instant::now();
     let mut steps = crate::spawn_steps::SpawnSteps::start();
 
@@ -2937,6 +2939,8 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
     };
     // An open-ended CLI sidecar refreshes by its own rule: its
     // conversation, or a fresh start it says it made (`startedFresh`).
+    // A refresh that ends before its spawn leaves no recovery waiting.
+    let _recovery = crate::sidecar_custom::pending_guard(&req.agent_name);
     let custom_cli = crate::sidecar_custom::is_cli_sidecar_tab(&req.agent_name, &cwd);
     let fresh_reason = crate::sidecar_custom::pending_fresh_reason(&req.agent_name);
     let provider_sid = conversation_id_from_args(Some(&cmd), &args).or_else(|| custom_cli.then(String::new));

@@ -70,13 +70,25 @@ impl Drop for Env {
 fn my_agent(log: &Path, name: &str) -> String {
     format!(
         "#!/bin/sh\n\
+         if [ \"$1\" = --print-id ]; then\n\
+           /usr/bin/touch \"{log}/printed-$$\"\n\
+           if [ -n \"$K5_TEST_DAEMON_MARKER\" ]; then echo leaked; else echo \"clean-$$\"; fi\n\
+           exit 0\n\
+         fi\n\
+         sf=\n\
+         if [ -n \"$MY_SESSION_DIR\" ]; then\n\
+           sf=\"$MY_SESSION_DIR/s$$-$(/bin/date +%s).jsonl\"\n\
+           prev=\n\
+           for a in \"$@\"; do if [ \"$prev\" = --load ]; then sf=\"$MY_SESSION_DIR/$a.jsonl\"; fi; prev=\"$a\"; done\n\
+           /usr/bin/touch \"$sf\"\n\
+         fi\n\
          f=\"{log}/{name}-$(/bin/date +%s%N)-$$\"\n\
          printf 'OPENAI_BASE_URL=%s\\nMY_MODE=%s\\nK2_CELL=%s\\n' \"$OPENAI_BASE_URL\" \"$MY_MODE\" \"$K2_CELL\" > \"$f.env\"\n\
          if [ -n \"$OPENAI_BASE_URL\" ]; then /usr/bin/curl -s \"$OPENAI_BASE_URL/models\" > \"$f.models\"; fi\n\
          printf '%s\\0' \"$@\" > \"$f.tmp\"\n\
          /bin/mv \"$f.tmp\" \"$f.argv\"\n\
          printf 'ready> '\n\
-         while IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$f.in\"; done\n",
+         while IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$f.in\"; if [ -n \"$sf\" ]; then printf '%s\\n' \"$line\" >> \"$sf\"; fi; done\n",
         log = log.display()
     )
 }
@@ -98,7 +110,7 @@ fn setup(confirm_secs: &str) -> Env {
     }
     // The calling agent's own CLI.
     k2_core::test_env::write_executable(&shim.join("claude"), "#!/bin/sh\nexec /bin/cat\n");
-    let saved = ["HOME", "K2_TEST_AGENT_SHIM_DIR", "K2_SIDECAR_CONFIRM_SECS", "K2_SIDECAR_CAP"].map(|n| (n, std::env::var_os(n))).into();
+    let saved = ["HOME", "K2_TEST_AGENT_SHIM_DIR", "K2_SIDECAR_CONFIRM_SECS", "K2_SIDECAR_CAP", "K5_TEST_DAEMON_MARKER"].map(|n| (n, std::env::var_os(n))).into();
     std::env::set_var("HOME", &home);
     std::env::set_var("K2_TEST_AGENT_SHIM_DIR", &shim);
     std::env::set_var("K2_SIDECAR_CONFIRM_SECS", confirm_secs);
@@ -431,7 +443,7 @@ async fn a_custom_profile_sidecar_end_to_end() {
     let i = ok(post(d.port, "/cli/sidecar/interrupt", OWNER, &json!({ "workspace": ws.handle, "name": "helper" })));
     assert_eq!((&i["interrupted"], &i["key"], &i["state"]), (&json!(true), &json!("ctrl-c"), &json!("live")), "{i}");
 
-    // It counts once it has run (K2_SIDECAR_CONFIRM_SECS=1).
+    // It counts once a turn went in (its brief pointer, the message).
     wait_until("its conversation id counts", || tab_adopt_since(&ws, &pg).is_none());
     stop(d.port, &ws, "helper");
 
@@ -578,4 +590,264 @@ async fn a_shipped_profile_runs_as_it_is_and_the_refusals_are_loud() {
     add_model(&env, "capped", json!({}));
     let r = new_sidecar(d.port, OWNER, &ws, "Over", "capped", json!({}));
     assert_eq!((r.status, code(&r).as_str()), (409, "sidecar_cap"), "{}", r.body);
+}
+
+fn tab_session_id(ws: &Ws, pg: &str) -> Option<String> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT session_id FROM workspace_tab_sessions WHERE project_id = ?1 AND pane_group_id = ?2", params![ws.id, pg], |r| r.get::<_, Option<String>>(0))
+        .expect("tab row")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn printed_runs(env: &Env) -> usize {
+    std::fs::read_dir(&env.log).expect("log dir").flatten().filter(|e| e.file_name().to_string_lossy().starts_with("printed-")).count()
+}
+
+/// A `command-prints@1` program runs only once the start is allowed,
+/// and with none of the daemon's own environment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_printing_program_runs_only_for_an_allowed_start_and_with_its_own_environment() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    // The daemon's own environment holds something the program must never see.
+    std::env::set_var("K5_TEST_DAEMON_MARKER", "1");
+    let prints = json!({ "id": { "use": "command-prints@1", "args": ["--print-id"] }, "resume": ["--resume", "{id}"] });
+    add_model(&env, "my-prints", json!({ "conversation": prints }));
+    // Refused (no model flag): nothing ran.
+    let r = new_sidecar(d.port, OWNER, &ws, "Pr", "my-prints", json!({ "model": "m" }));
+    assert_eq!((r.status, code(&r).as_str()), (400, "model_flag_unsupported"), "{}", r.body);
+    assert_eq!(printed_runs(&env), 0, "the program ran for a refused start");
+    // An agent without skip power, and a skip flag nothing declares: refused,
+    // nothing ran.
+    add_model(&env, "my-prints-sneaky", json!({ "conversation": prints, "launch": { "args": ["--dangerously-skip-permissions"] } }));
+    assert_eq!(post(d.port, "/cli/agent-access/set", OWNER, &owner_switch(&ws, "agents_manage")).status, 200);
+    let agent = agent_passport(&ws, &[]);
+    let r = new_sidecar(d.port, &agent, &ws, "Sneaky", "my-prints-sneaky", json!({}));
+    assert_eq!((r.status, code(&r).as_str()), (403, "forbidden"), "{}", r.body);
+    assert_eq!(printed_runs(&env), 0, "the program ran for a refused start");
+    // Allowed: it ran once, without the daemon's environment, and the
+    // sidecar resumes what it printed.
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Pr", "my-prints", json!({})));
+    assert_eq!(printed_runs(&env), 1);
+    let cid = v["conversationId"].as_str().expect("the printed id").to_string();
+    assert!(cid.starts_with("clean-"), "the program saw the daemon's environment: {cid}");
+    let run = wait_run(&env, "my-agent", before);
+    assert!(run.has_pair("--resume", &cid), "{:?}", run.argv);
+    std::env::remove_var("K5_TEST_DAEMON_MARKER");
+}
+
+/// A `we-choose@1` id counts on progress (a turn typed in), never on
+/// time alone; a fast turn counts at once, so it resumes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_we_choose_id_counts_on_a_turn_never_on_time_alone() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    add_model(&env, "my-local", json!({ "conversation": { "id": { "use": "we-choose@1", "flag": "--session-id" }, "resume": ["--resume", "{id}"] } }));
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Slow", "my-local", json!({})));
+    let (pg, cid) = (v["paneGroupId"].as_str().expect("pg").to_string(), v["conversationId"].as_str().expect("cid").to_string());
+    let run = wait_run(&env, "my-agent", before);
+    // Running past the window, with no turn: it doesn't count.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(tab_adopt_since(&ws, &pg).is_some(), "counted on time alone");
+    // A turn goes in: it counts.
+    let m = msg(d.port, &format!("{}/slow", ws.handle), "first turn");
+    assert_eq!(m["success"], true, "{m}");
+    wait_until("the turn is typed", || run.typed().contains("first turn"));
+    wait_until("its id counts after its turn", || tab_adopt_since(&ws, &pg).is_none());
+    stop(d.port, &ws, "slow");
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "slow", "my-local", json!({})));
+    assert_eq!((&v["resumed"], &v["startedFresh"], &v["conversationId"]), (&json!(true), &json!(false), &json!(cid)), "{v}");
+    let run = wait_run(&env, "my-agent", before);
+    assert!(run.has_pair("--resume", &cid), "{:?}", run.argv);
+}
+
+/// A session the daemon adopts after a restart counts once it has run
+/// the window in all; one that ends first never counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_adopted_we_choose_session_counts_once_it_ran_the_window() {
+    let env = setup("2");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    add_model(&env, "my-local", json!({ "conversation": { "id": { "use": "we-choose@1", "flag": "--session-id" }, "resume": ["--resume", "{id}"] } }));
+    // Adopted before the window is over: it counts at its end, with no turn.
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Kept", "my-local", json!({})));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    let sid = SessionId::parse(v["sessionId"].as_str().expect("session id")).expect("a session id");
+    k2_daemon::sidecar_custom::adopted(&format!("tab-{pg}"), &sid);
+    assert!(tab_adopt_since(&ws, &pg).is_some(), "counted before the window");
+    wait_until("an adopted session counts at the end of the window", || tab_adopt_since(&ws, &pg).is_none());
+    // Adopted after the window: it counts at once.
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Late", "my-local", json!({})));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(tab_adopt_since(&ws, &pg).is_some());
+    let sid = SessionId::parse(v["sessionId"].as_str().expect("session id")).expect("a session id");
+    k2_daemon::sidecar_custom::adopted(&format!("tab-{pg}"), &sid);
+    assert!(tab_adopt_since(&ws, &pg).is_none(), "an adopted session past its window counts");
+    // One that ends before its window is over never counts.
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Gone", "my-local", json!({})));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    let sid = SessionId::parse(v["sessionId"].as_str().expect("session id")).expect("a session id");
+    k2_daemon::sidecar_custom::adopted(&format!("tab-{pg}"), &sid);
+    stop(d.port, &ws, "gone");
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(tab_adopt_since(&ws, &pg).is_some(), "a session that ended counted");
+}
+
+/// A `we-choose@1` sidecar archived before its id counted, opened
+/// again by name, gets the same id in its fresh form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closed_before_its_id_counted_it_starts_fresh_with_the_same_id() {
+    let env = setup("600");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    add_model(&env, "my-local", json!({ "conversation": { "id": { "use": "we-choose@1", "flag": "--session-id" }, "resume": ["--resume", "{id}"] } }));
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Brief", "my-local", json!({})));
+    let cid = v["conversationId"].as_str().expect("cid").to_string();
+    wait_run(&env, "my-agent", before);
+    stop(d.port, &ws, "brief");
+    let a = ok(post(d.port, "/cli/sidecar/archive", OWNER, &json!({ "workspace": ws.handle, "name": "brief" })));
+    assert_eq!(a["archived"], true, "{a}");
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "brief", "my-local", json!({})));
+    assert_eq!((&v["startedFresh"], &v["freshReason"], &v["conversationId"]), (&json!(true), &json!("conversation_not_captured"), &json!(cid)), "{v}");
+    let run = wait_run(&env, "my-agent", before);
+    assert!(run.has_pair("--session-id", &cid) && !run.argv.contains(&"--resume".to_string()), "{:?}", run.argv);
+}
+
+/// A `file-pattern@1` sidecar whose file is gone starts fresh, and its
+/// new file takes its address over, so it resumes again later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_pattern_sidecar_whose_file_is_gone_resumes_its_new_one_later() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    let sessions = env.home.join(".my-tool").join("sessions");
+    std::fs::create_dir_all(&sessions).expect("sessions dir");
+    add_model(
+        &env,
+        "my-files",
+        json!({
+            "launch": { "args": ["--plain"], "env": { "MY_SESSION_DIR": sessions } },
+            "reads": ["~/.my-tool"],
+            "conversation": { "id": { "use": "file-pattern@1", "pattern": "~/.my-tool/sessions/*.jsonl" }, "resume": ["--load", "{id}"] },
+        }),
+    );
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Fp", "my-files", json!({ "brief": "Files." })));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    wait_until("its file is adopted", || tab_session_id(&ws, &pg).is_some());
+    let first = tab_session_id(&ws, &pg).expect("adopted");
+    stop(d.port, &ws, "fp");
+    std::fs::remove_file(sessions.join(format!("{first}.jsonl"))).expect("its file goes");
+    // Gone: fresh, under the same address; its new file is adopted.
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "fp", "my-files", json!({})));
+    assert_eq!((&v["startedFresh"], &v["freshReason"]), (&json!(true), &json!("conversation_missing")), "{v}");
+    let run = wait_run(&env, "my-agent", before);
+    assert!(!run.argv.contains(&"--load".to_string()), "{:?}", run.argv);
+    wait_until("its new file takes the address over", || tab_session_id(&ws, &pg).is_some_and(|s| s != first));
+    let second = tab_session_id(&ws, &pg).expect("the new one");
+    let rows = list(d.port, &ws);
+    let row = rows.iter().find(|r| r["handle"] == "fp").unwrap_or_else(|| panic!("fp listed: {rows:?}"));
+    assert_eq!(row["paneGroupId"], json!(pg), "{row}");
+    stop(d.port, &ws, "fp");
+    // And it resumes that one.
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "fp", "my-files", json!({})));
+    assert_eq!((&v["resumed"], &v["startedFresh"]), (&json!(true), &json!(false)), "{v}");
+    let run = wait_run(&env, "my-agent", before);
+    assert!(run.has_pair("--load", &second), "{:?}", run.argv);
+}
+
+fn hook_event(port: u16, pane: &str, pid: i32, body: &str) -> u16 {
+    let mut stream = StdTcpStream::connect(("127.0.0.1", port)).expect("connect to test daemon");
+    stream.set_read_timeout(Some(Duration::from_secs(30))).expect("read timeout");
+    let head = format!(
+        "POST /hook/event HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {OWNER}\r\nX-K2-Pane: {pane}\r\nX-K2-Agent-Pid: {pid}\r\n\
+         X-K2-Hook-Source: custom\r\nX-K2-Hook-Version: 2\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).expect("write");
+    let mut out = Vec::new();
+    let _ = stream.read_to_end(&mut out);
+    let text = String::from_utf8_lossy(&out).to_string();
+    text.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).unwrap_or_else(|| panic!("no status in {text:?}"))
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(["-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "user.name=K5 Test", "-c", "user.email=k5-test@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("spawn git");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// `hook-field@1` adopts the id a sidecar's own event names, also in
+/// its own worktree, but never a conversation another chat has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hook_field_id_is_adopted_in_a_worktree_but_never_another_chats() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    git(&ws.path, &["init", "-q"]);
+    std::fs::write(ws.path.join("a.txt"), "one\n").expect("a");
+    git(&ws.path, &["add", "-A"]);
+    git(&ws.path, &["commit", "-q", "-m", "init"]);
+    add_model(&env, "my-hooks", json!({ "conversation": { "id": { "use": "hook-field@1", "field": "session_id" }, "resume": ["--resume", "{id}"] } }));
+    let event = |v: &Value, cid: &str| {
+        let session = v["sessionId"].as_str().expect("session id");
+        let live = k2_daemon::v2_session_map::lookup_by_session_id(&SessionId::parse(session).expect("sid")).expect("live");
+        let pid = live.child_pid().expect("its program's pid");
+        let body = json!({ "hook_event_name": "SessionStart", "session_id": cid }).to_string();
+        let status = hook_event(d.port, session, pid, &body);
+        assert!(status == 200 || status == 204, "hook event: {status}");
+    };
+    // In its own worktree: adopted.
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Wt", "my-hooks", json!({ "worktree": true })));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    event(&v, "hk-worktree-1");
+    wait_until("the worktree sidecar's event names its conversation", || tab_session_id(&ws, &pg).as_deref() == Some("hk-worktree-1"));
+    // Another sidecar's event naming that conversation, or the Primary's:
+    // never adopted.
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO workspace_sessions (id, project_id, session_id) VALUES (?1, ?2, 'hk-primary-1') ON CONFLICT(project_id) DO UPDATE SET session_id = 'hk-primary-1'",
+            params![uuid::Uuid::new_v4().to_string(), ws.id],
+        )
+        .expect("the Primary's conversation");
+    }
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Other", "my-hooks", json!({})));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    event(&v, "hk-worktree-1");
+    event(&v, "hk-primary-1");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(tab_session_id(&ws, &pg), None, "took another chat's conversation");
+    event(&v, "hk-own-1");
+    wait_until("its own conversation is adopted", || tab_session_id(&ws, &pg).as_deref() == Some("hk-own-1"));
 }
