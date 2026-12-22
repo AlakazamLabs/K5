@@ -251,3 +251,25 @@ fn a_custom_preset_running_a_built_in_cli_is_never_open_ended() {
     assert!(of_tab(&pid, "tab-pg-wrap").is_none(), "a second claude preset is claude");
     assert!(of_tab(&pid, "tab-pg-own").is_some(), "another program is open-ended");
 }
+
+/// An agent has skip power by a whole declared flag,
+/// never by one word of a declared pair (`--model yolo` beside a preset
+/// that declares `--approval-mode yolo`).
+#[test]
+fn skip_power_is_a_whole_declared_flag_never_one_word_of_a_pair() {
+    k2_core::db::init_for_tests();
+    let id = format!("pair-{}", uuid::Uuid::new_v4().simple());
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::AgentPreset::create(&conn, &id, "Pair Tool", "/usr/local/bin/pairtool", None, 1, 980, 0).expect("preset");
+        conn.execute("UPDATE agent_presets SET danger_flags = ?2 WHERE id = ?1", rusqlite::params![id, r#"["--approval-mode","yolo"]"#]).expect("flags");
+    }
+    let agent = |args: &[&str]| Caller::Agent(crate::sidecar_routes::AgentCaller { project_id: "p".into(), map_key: None, args: a(args), sandboxed: false });
+    assert!(!may_skip(&agent(&["--model", "yolo"]), &[]), "one word of a pair is no power");
+    assert!(may_skip(&agent(&["--approval-mode", "yolo"]), &[]), "the pair is");
+    assert!(may_skip(&agent(&["--approval-mode=yolo"]), &[]));
+    assert!(may_skip(&agent(&["--dangerously-skip-permissions"]), &[]), "a fixed flag is");
+    assert!(!may_skip(&agent(&[]), &[]));
+    assert!(may_skip(&Caller::Owner, &[]), "a person may");
+}
