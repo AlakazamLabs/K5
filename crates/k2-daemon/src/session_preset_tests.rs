@@ -246,4 +246,41 @@ fn a_dead_shipped_goose_tab_is_refreshed_with_its_own_environment() {
     let env = r.env.as_ref().expect("env");
     assert_eq!(env.get("GOOSE_MODE").map(String::as_str), Some("approve"), "{env:?}");
     assert!(!env.contains_key("goose_mode"), "no other spelling beside it: {env:?}");
+
+/// A brief that came off a cmd.exe line and a wake into the same new
+/// model never hold each other up. The wake waits for the brief before it
+/// takes the prompt wait; the brief's typing takes the prompt wait at once
+/// and goes in first. Taken the other way round, each waited for the other
+/// until the prompt wait's 30 s limit.
+#[test]
+fn a_wake_waits_for_the_brief_before_it_takes_the_prompt_wait() {
+    use std::time::{Duration, Instant};
+    k2_core::db::init_for_tests();
+    let id = model("sp-agent", Some(profile()));
+    let sid = SessionId::new();
+    record_started(sid, Started::starting("not-a-tab", Some(&id)));
+    let gate = brief_first(&sid);
+    // This thread types the brief.
+    let typing = gate.typing();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let o = order.clone();
+    let wake = std::thread::spawn(move || {
+        // A wake's delivery: the prompt wait, then the typing gate.
+        let (_, mine) = waiting_from(&sid);
+        wait_for_brief(&sid);
+        o.lock().expect("order").push("wake");
+        mine.is_some()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let at = Instant::now();
+    let (_, brief_wait) = waiting_from(&sid);
+    let took = at.elapsed();
+    assert!(took < Duration::from_secs(5), "the brief waited for the wake: {took:?}");
+    assert!(brief_wait.is_some(), "the brief takes the prompt wait: it goes in first");
+    order.lock().expect("order").push("brief");
+    drop(brief_wait);
+    drop(typing);
+    let wake_waited = wake.join().expect("the wake thread");
+    assert!(!wake_waited, "the wait was the brief's");
+    assert_eq!(*order.lock().expect("order"), ["brief", "wake"]);
 }

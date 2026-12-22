@@ -310,7 +310,14 @@ impl PromptWait {
 /// A wake's own wait for the prompt of the just-started session `id` begins
 /// now, by the same rule: every other message goes after this one has
 /// been typed, while the wait it returns is held. When it began.
+///
+/// A brief that came off a cmd.exe line goes in first, so this waits
+/// for it before taking the prompt wait, as [`wait_for_start`] does. Every
+/// path takes the brief's wait before the prompt's: the brief's own typing
+/// takes the prompt wait too, and a wake holding it while it waited for
+/// the brief held both up until the prompt wait's limit.
 pub(crate) fn waiting_from(id: &SessionId) -> (std::time::Instant, Option<Waited>) {
+    wait_for_brief(id);
     let waited = started(id).and_then(|s| s.waited).and_then(|w| w.take(FIRST_PROMPT_LIMIT));
     (std::time::Instant::now(), waited)
 }
