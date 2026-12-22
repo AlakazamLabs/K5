@@ -538,11 +538,14 @@ pub struct AppSettings {
     /// the daemon runs the person's own `agy usage --json` (agy 1.5.22+) at
     /// most every 15 minutes, as the person, with their own sign-in, and
     /// shows the 5-hour and weekly limits in the usage bar. Never Google's
-    /// endpoints, never agy's token. On by default, as T3 Code does,
-    /// except on macOS ([`default_antigravity_limits`]);
-    /// the Owner turns it on or off. Air-gap still wins.
+    /// endpoints, never agy's token. On by default everywhere, as T3 Code
+    /// does ([`default_antigravity_limits`]; the pass for older Mac files:
+    /// `app_settings/usage_default.rs`); the Owner turns it on or off. Air-gap still wins.
     #[serde(default = "default_antigravity_limits")]
     pub usage_antigravity_limits: bool,
+    /// The [`apply_antigravity_limits_default`] pass ran, or a person set `usageAntigravityLimits` (wire `usageAntigravityLimitsDefaultApplied`).
+    #[serde(default)]
+    pub usage_antigravity_limits_default_applied: bool,
     /// "Read Antigravity token history" (§4B): the token ledger reads agy's
     /// per-conversation SQLite files on this computer (read-only) for the
     /// tokens page. Off by default; the Owner turns it on (an agent asks
@@ -1562,6 +1565,7 @@ impl Default for AppSettings {
             usage_single_record: true,
             usage_single_record_default_applied: false,
             usage_antigravity_limits: default_antigravity_limits(),
+            usage_antigravity_limits_default_applied: false,
             usage_antigravity_tokens: false,
             agent_process_names: false,
             ci_preview: false,
@@ -1856,7 +1860,7 @@ mod beta_updates;
 mod mark_once;
 pub use mark_once::mark_once;
 pub use beta_updates::{apply_beta_updates_rc_default, BetaUpdatesRcDefault};
-pub use usage_default::{apply_usage_single_record_default, default_antigravity_limits, UsageSingleRecordDefault, USAGE_SINGLE_RECORD_DEFAULT_KEY};
+pub use usage_default::{apply_antigravity_limits_default, apply_usage_single_record_default, default_antigravity_limits, UsageDefaultPass, UsageSingleRecordDefault, ANTIGRAVITY_LIMITS_DEFAULT_KEY, USAGE_SINGLE_RECORD_DEFAULT_KEY};
 /// The settings key that records the 0.46.11 permission-cards pass.
 pub const PERMISSION_CARDS_DEFAULT_KEY: &str = "permissionCardsDefaultApplied";
 
@@ -2155,6 +2159,7 @@ pub fn apply_new_server_defaults(server_in_use: &dyn Fn() -> bool) -> Result<New
         // A new server has no agent that had the database switch before.
         db_roles_notice_done: true,
         usage_single_record_default_applied: true,
+        usage_antigravity_limits_default_applied: true,
         // Its k5CliBeta is the default already (on in brand k5), so the
         // k5 pass leaves the file alone on the next boot.
         k5_cli_default_applied: K5_CLI_BETA_DEFAULT,

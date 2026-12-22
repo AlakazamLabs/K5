@@ -509,7 +509,7 @@ mod tests {
             let s = k2_core::app_settings::load();
             assert_eq!(
                 (s.usage_antigravity_limits, s.usage_antigravity_tokens),
-                (k2_core::app_settings::default_antigravity_limits(), false),
+                (true, false),
                 "nothing written by a bad body"
             );
         });
@@ -521,9 +521,8 @@ mod tests {
             let r = handle(ANTIGRAVITY, &Who::Owner, false, &[], &HashMap::new());
             assert_eq!(status(&r), "200 OK", "{}", r.body);
             let v = body(&r);
-            let mac = cfg!(target_os = "macos");
-            assert_eq!((v["limits"]["enabled"].clone(), v["tokens"]["enabled"].clone()), (json!(!mac), json!(false)), "defaults: {v}");
-            assert_eq!(v["limits"]["defaultOn"], json!(!mac), "off by default on macOS only: {v}");
+            assert_eq!((v["limits"]["enabled"].clone(), v["tokens"]["enabled"].clone()), (json!(true), json!(false)), "defaults: {v}");
+            assert_eq!(v["limits"]["defaultOn"], json!(true), "on by default on every OS: {v}");
             assert_eq!(v["limits"]["agy"]["minVersion"], json!("1.5.22"));
             let r = handle(ANTIGRAVITY_SET, &Who::Owner, true, br#"{"tokens":true,"limits":false}"#, &HashMap::new());
             assert_eq!(status(&r), "200 OK", "{}", r.body);

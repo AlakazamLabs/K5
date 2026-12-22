@@ -1,7 +1,7 @@
 // Settings → Language Models → Usage: the server's two Antigravity switches
 // (research-antigravity-usage-v1).
-//   - "Show Antigravity limits" (on by default; off on a Mac server until a
-//     signed-in run shows agy never asks for the Keychain): the daemon runs the
+//   - "Show Antigravity limits" (on by default everywhere; a Mac server before
+//     0.47.7 starts it off, and the row says why): the daemon runs the
 //     person's own `agy usage --json` at most every 15 minutes and the usage
 //     bar shows the 5-hour and weekly limits, Gemini and Claude/GPT apart.
 //   - "Read Antigravity token history" (off by default): the token ledger
@@ -25,7 +25,7 @@ export interface AntigravityStatus {
   airgap: boolean
   limits: {
     enabled: boolean
-    /** The server's default for the switch: false on a Mac for now. */
+    /** The server's default for the switch: false only on a Mac server before 0.47.7. */
     defaultOn: boolean
     agy: { found: boolean; version: string | null; supported: boolean | null; minVersion: string }
   }
@@ -68,7 +68,7 @@ export function limitsNote(s: AntigravityStatus): string {
   return s.limits.agy.version ? `Using agy ${s.limits.agy.version}.` : 'Checked at most every 15 minutes.'
 }
 
-/** Under the limits switch when the server starts it off (a Mac, for now). */
+/** Under the limits switch when the server starts it off (a Mac server before 0.47.7). */
 export const MAC_DEFAULT_NOTE = 'Off by default on Mac until we’ve confirmed it never asks for your Keychain.'
 
 export function AntigravitySettings({ scope, canEdit }: { scope: ServerScope; canEdit: boolean }): React.JSX.Element | null {

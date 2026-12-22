@@ -702,8 +702,8 @@ async fn async_main() {
     k2_core::compute::set_enabled(k2_core::app_settings::load().compute_preview);
     crate::usage_store::boot_switch();
     // Antigravity usage (research-antigravity-usage-v1): limits on by
-    // default, token history off by default.
-    crate::subscription_usage::agy::set_enabled(k2_core::app_settings::load().usage_antigravity_limits);
+    // default (an older Mac's stored off moves over once), tokens off.
+    crate::subscription_usage::agy::boot_switch();
     k2_core::token_usage::agy::set_enabled(k2_core::app_settings::load().usage_antigravity_tokens);
     // Agent names in Activity Monitor (owner switch, off by default).
     k2_core::terminal::agent_process_name::set_enabled(k2_core::app_settings::load().agent_process_names);

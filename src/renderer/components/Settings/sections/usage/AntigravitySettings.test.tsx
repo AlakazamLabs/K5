@@ -115,7 +115,7 @@ describe('AntigravitySettings', () => {
     expect(container.querySelector('[data-testid="usage-antigravity"]')).toBeNull()
   })
 
-  it('on a Mac server (limits off by default) the row says why; elsewhere it says nothing extra', async () => {
+  it('on an older Mac server (limits off by default before 0.47.7) the row says why; elsewhere it says nothing extra', async () => {
     h.daemonCliGet.mockResolvedValue(status({ limits: false, defaultOn: false }))
     render(<AntigravitySettings scope={scope} canEdit />)
     await waitFor(() => expect(screen.getByTestId('usage-antigravity-mac-default').textContent).toBe(MAC_DEFAULT_NOTE))

@@ -45,11 +45,7 @@ fn the_specs_are_the_owners_with_asked_only_twins() {
         }
     }
     let s = k2_core::app_settings::load();
-    assert_eq!(
-        (s.usage_antigravity_tokens, s.usage_antigravity_limits),
-        (false, k2_core::app_settings::default_antigravity_limits()),
-        "defaults untouched"
-    );
+    assert!(!s.usage_antigravity_tokens && s.usage_antigravity_limits, "defaults untouched");
 }
 
 #[test]
@@ -94,11 +90,7 @@ fn the_owner_allows_turning_limits_off_and_the_twin_turns_them_back_on() {
     let _db = k2_core::db::scoped_for_test();
     let _home = crate::test_support::TempHome::new();
     k2_core::db::init_for_tests();
-    // On by default (off on macOS for now: the owner turns it on first).
-    if !k2_core::app_settings::load().usage_antigravity_limits {
-        let r = crate::settings_routes::handle_settings_update_as(br#"{"usageAntigravityLimits":true}"#, crate::settings_routes::SettingsActor::Owner, "owner-token");
-        assert!(r.status.starts_with("200"), "{} {}", r.status, r.body);
-    }
+    assert!(k2_core::app_settings::load().usage_antigravity_limits, "on by default, macOS too");
     let ws = seed("agyl");
     let (s, v) = ask(&ws, LIMITS_ON, json!({}));
     assert_eq!((s.as_str(), &v["status"]), ("200 OK", &json!("already_done")), "already on: {v}");
@@ -108,7 +100,13 @@ fn the_owner_allows_turning_limits_off_and_the_twin_turns_them_back_on() {
     assert_eq!(s, "200 OK", "{a}");
     let after = settings_json();
     assert_eq!(after["usageAntigravityLimits"], json!(false), "{after}");
+    // The card's off is the owner's choice: marked, so no boot pass undoes it.
+    assert_eq!(after[k2_core::app_settings::ANTIGRAVITY_LIMITS_DEFAULT_KEY], json!(true), "{after}");
+    let mut before = before;
+    before[k2_core::app_settings::ANTIGRAVITY_LIMITS_DEFAULT_KEY] = json!(true);
     only_moved(&before, &after, "usageAntigravityLimits");
+    assert_eq!(k2_core::app_settings::apply_antigravity_limits_default(), Ok(k2_core::app_settings::UsageDefaultPass::AlreadyApplied));
+    assert!(!k2_core::app_settings::load().usage_antigravity_limits, "the owner's off sticks across a boot");
     let card = card_of(&ask_ok(&ws, LIMITS_ON, json!({})));
     let (s, a) = answer_as("owner", &ws, &card, json!({ "answer": "Allow" }));
     assert_eq!(s, "200 OK", "{a}");

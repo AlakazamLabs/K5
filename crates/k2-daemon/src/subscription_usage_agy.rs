@@ -6,9 +6,10 @@
 //!   on its PATH with the person's own HOME and sign-in. It never calls
 //!   Google's endpoints and never reads, copies or moves agy's token.
 //! - **"Show Antigravity limits"** (`usageAntigravityLimits`, on by default
-//!   as T3 Code, off by default on macOS until a signed-in Keychain check)
-//!   gates everything here: off, agy is never launched and no
-//!   row is served. Air-gap and `K2_SUBSCRIPTION_PROBE=deny` stop it too.
+//!   everywhere as T3 Code, macOS too from 0.47.7; [`boot_switch`] moves an
+//!   older Mac's stored off over once) gates everything here: off, agy is
+//!   never launched and no row is served. Air-gap and
+//!   `K2_SUBSCRIPTION_PROBE=deny` stop it too.
 //! - **At most every 15 minutes, and only when something changed** (each
 //!   agy launch unpacks about 1 GB): a new reading is taken when there is
 //!   none, the last check didn't give numbers, agy's conversation index
@@ -58,6 +59,21 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Mirror `usageAntigravityLimits` (boot).
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// At daemon boot: "Show Antigravity limits" is on by default on macOS too
+/// from 0.47.7. A Mac's settings file (whose saves wrote the old Mac
+/// default, off) is moved over once, then the switch is synced. A person's
+/// later off sticks.
+pub fn boot_switch() {
+    match k2_core::app_settings::apply_antigravity_limits_default() {
+        Ok(k2_core::app_settings::UsageDefaultPass::TurnedOn) => {
+            k2_core::log_debug!("[usage] Show Antigravity limits is now on (0.47.7 default)");
+        }
+        Ok(_) => {}
+        Err(e) => k2_core::log_debug!("[usage] Antigravity limits default pass failed: {e}"),
+    }
+    set_enabled(k2_core::app_settings::load().usage_antigravity_limits);
 }
 
 /// A settings write or reset: mirror it, and a switch turned on checks
@@ -591,7 +607,8 @@ pub fn status_json(on: bool) -> Value {
     let supported = version.as_deref().and_then(parse_version).map(|v| v >= MIN_VERSION);
     json!({
         "enabled": on,
-        // Off by default on macOS for now (a renderer says why).
+        // On everywhere from 0.47.7; a Mac server before it said false
+        // (a renderer then says why).
         "defaultOn": k2_core::app_settings::default_antigravity_limits(),
         "agy": {
             "found": found.is_some(),

@@ -105,15 +105,16 @@ fn t(s: &str) -> DateTime<Utc> {
 
 const NOW: &str = "2029-12-31T12:00:00Z";
 
+/// On by default on every OS, macOS too from 0.47.7 (bite: the 0.47.4
+/// Mac default, `!cfg!(target_os = "macos")`, fails here on a Mac).
 #[test]
-fn limits_are_on_by_default_except_on_macos_and_tokens_off() {
-    let mac = cfg!(target_os = "macos");
+fn limits_are_on_by_default_everywhere_and_tokens_off() {
     let d = k2_core::app_settings::AppSettings::default();
-    assert_eq!(d.usage_antigravity_limits, !mac, "Show Antigravity limits starts on (as T3 Code), off on macOS for now");
-    assert_eq!(k2_core::app_settings::default_antigravity_limits(), !mac);
+    assert!(d.usage_antigravity_limits, "Show Antigravity limits starts on (as T3 Code), macOS too");
+    assert!(k2_core::app_settings::default_antigravity_limits());
     assert!(!d.usage_antigravity_tokens, "Read Antigravity token history starts off everywhere");
     let parsed: k2_core::app_settings::AppSettings = serde_json::from_str("{}").expect("an old settings file");
-    assert_eq!((parsed.usage_antigravity_limits, parsed.usage_antigravity_tokens), (!mac, false), "an old settings file gets the same defaults");
+    assert_eq!((parsed.usage_antigravity_limits, parsed.usage_antigravity_tokens), (true, false), "an old settings file gets the same defaults");
     // A stored choice wins over the default on every OS.
     let on: k2_core::app_settings::AppSettings = serde_json::from_str(r#"{"usageAntigravityLimits":true}"#).expect("stored on");
     let off: k2_core::app_settings::AppSettings = serde_json::from_str(r#"{"usageAntigravityLimits":false}"#).expect("stored off");
