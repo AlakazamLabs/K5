@@ -125,6 +125,13 @@ export function AgentSessionChrome({
   // A refresh that started the sidecar fresh (it can't resume): a notice,
   // not an error.
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null)
+  // The notice is about one session: it goes when the chrome shows
+  // another (reset while rendering, as React's docs do for a prop change).
+  const [noticeAgent, setNoticeAgent] = useState(agentName)
+  if (noticeAgent !== agentName) {
+    setNoticeAgent(agentName)
+    setRefreshNotice(null)
+  }
   const [nonce, setNonce] = useState(0)
   // The eye/pencil in any bar of this session reads its room.
   const modeSession = useMemo<ModeToggleSession>(() => ({ room }), [room])

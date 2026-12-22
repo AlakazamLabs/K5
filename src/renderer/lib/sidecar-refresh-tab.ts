@@ -142,10 +142,11 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /** The harness id a command runs: its program's name without a path or
- *  `.exe` (`/usr/bin/opencode run` → `opencode`). Empty for none. */
+ *  a Windows program extension, any case (`/usr/bin/opencode run` →
+ *  `opencode`, `C:\npm\qwen.CMD` → `qwen`). Empty for none. */
 export function harnessIdOfCommand(command: string | null | undefined): string {
   const first = (command ?? '').trim().split(/\s+/)[0] ?? ''
-  return (first.split(/[/\\]/).pop() ?? first).replace(/\.exe$/i, '')
+  return (first.split(/[/\\]/).pop() ?? first).replace(/\.(exe|cmd|bat)$/i, '')
 }
 
 /**

@@ -205,6 +205,10 @@ describe('sidecar refresh that started fresh', () => {
     expect(harnessIdOfCommand('opencode')).toBe('opencode')
     expect(harnessIdOfCommand('/usr/local/bin/qwen-code --yolo')).toBe('qwen-code')
     expect(harnessIdOfCommand('C:\\tools\\goose.exe run')).toBe('goose')
+    // Windows batch files too, in any case.
+    expect(harnessIdOfCommand('C:\\npm\\qwen-code.cmd --yolo')).toBe('qwen-code')
+    expect(harnessIdOfCommand('C:\\tools\\crush.BAT')).toBe('crush')
+    expect(harnessIdOfCommand('C:\\tools\\goose.EXE')).toBe('goose')
     expect(harnessIdOfCommand('')).toBe('')
     expect(harnessIdOfCommand(null)).toBe('')
     expect(harnessIdOfCommand(undefined)).toBe('')

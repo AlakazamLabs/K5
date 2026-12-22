@@ -21,6 +21,17 @@ describe('harnessOfCommand', () => {
     expect(harnessOfCommand('/usr/local/bin/cursor-agent')).toBe('cursor')
     expect(harnessOfCommand('C:\\tools\\codex.exe --yolo')).toBe('codex')
     expect(harnessOfCommand('  Gemini ')).toBe('gemini')
+    // Windows batch files too, in any case.
+    expect(harnessOfCommand('C:\\npm\\claude.cmd --x')).toBe('claude')
+    expect(harnessOfCommand('C:\\npm\\Codex.CMD')).toBe('codex')
+    expect(harnessOfCommand('C:\\tools\\grok.Bat')).toBe('grok')
+  })
+
+  it('never takes an object built-in for a harness', () => {
+    for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(harnessOfCommand(name)).toBeNull()
+      expect(harnessLabel(name)).toBe(name)
+    }
   })
 
   it('answers null for a custom program or nothing', () => {

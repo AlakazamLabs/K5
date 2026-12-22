@@ -596,6 +596,36 @@ describe('sidecar refresh resumes on the server', () => {
     expect(dropTabAfterFailedSidecarRefresh).not.toHaveBeenCalled()
   })
 
+  it("a fresh-start notice goes when the chrome shows another session", async () => {
+    vi.mocked(daemonCliPost).mockImplementation((_scope: unknown, route: string) => {
+      if (route === 'sessions/v2/refresh') {
+        return Promise.resolve({ sessionId: 'pty-new', resumable: false, startedFresh: true, freshReason: 'profile_no_conversation' })
+      }
+      return Promise.resolve({})
+    })
+    const chrome = (agentName: string) => (
+      <AgentSessionChrome
+        title="sales/oc"
+        addr="sales/oc"
+        conversationId={null}
+        agentName={agentName}
+        cwd="/ws/sales"
+        command="/usr/local/bin/opencode"
+      >
+        <MountProbe />
+      </AgentSessionChrome>
+    )
+    const { rerender } = renderInRoom(room, chrome('tab-xyz'))
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Refresh session'))
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('sidecar-refresh-notice')).toBeTruthy()
+    })
+    rerender(chrome('tab-other'))
+    expect(screen.queryByTestId('sidecar-refresh-notice')).toBeNull()
+  })
+
   it('a resumed refresh shows no notice', async () => {
     vi.mocked(daemonCliPost).mockResolvedValue({ sessionId: 'pty-new', resumable: true, startedFresh: false, freshReason: null })
     renderRefresh()

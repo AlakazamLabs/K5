@@ -39,15 +39,16 @@ const LABELS: Record<string, string> = {
  *  or `agy`, which the daemon does not take as Primary yet. */
 export function harnessOfCommand(command: string | null | undefined): string | null {
   const first = (command ?? '').trim().split(/\s+/)[0] ?? ''
-  const base = (first.split(/[/\\]/).pop() ?? first).replace(/\.exe$/i, '').toLowerCase()
-  return COMMAND_TO_HARNESS[base] ?? null
+  const base = (first.split(/[/\\]/).pop() ?? first).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase()
+  // Own keys only: `constructor` is no harness.
+  return Object.hasOwn(COMMAND_TO_HARNESS, base) ? COMMAND_TO_HARNESS[base] : null
 }
 
 /** Display name for a harness key. Any other id (a shipped or drafted
  *  model profile such as `qwen-code`, a local model, a preset) is shown
  *  as it is spelled. */
 export function harnessLabel(harness: string): string {
-  return LABELS[harness] ?? harness
+  return Object.hasOwn(LABELS, harness) ? LABELS[harness] : harness
 }
 
 export interface MovePinnedChatResult {

@@ -30,6 +30,8 @@ describe('AgentIcon: Antigravity (agy)', () => {
     '/home/u/.local/bin/agy --dangerously-skip-permissions',
     '/Users/me/.antigravity/bin/agy',
     'C:\\Users\\me\\AppData\\Local\\agy.exe',
+    'C:\\Users\\me\\AppData\\Roaming\\npm\\agy.cmd',
+    'C:\\Users\\me\\AppData\\Local\\AGY.BAT --conversation 0f9e',
   ]
 
   for (const form of agyForms) {
@@ -44,6 +46,14 @@ describe('AgentIcon: Antigravity (agy)', () => {
   it('maps the agy provider id through ProviderIcon', () => {
     const { container } = render(<ProviderIcon provider="agy" />)
     expect(markTitle(container)).toBe('Antigravity')
+  })
+
+  it('shows a provider id that names an object built-in as it is spelled', () => {
+    for (const provider of ['constructor', 'toString', 'hasOwnProperty']) {
+      const { container } = render(<ProviderIcon provider={provider} />)
+      expect(container.querySelector('[data-agent-icon="model"]')).not.toBeNull()
+      cleanup()
+    }
   })
 
   it('does not take words that only contain agy', () => {

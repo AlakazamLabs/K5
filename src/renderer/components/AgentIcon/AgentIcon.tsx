@@ -61,10 +61,11 @@ const LOBE_ICON_RULES: Array<{ match: string | RegExp; svg: string }> = [
   { match: 'codex', svg: codexSvg },
   // Google Antigravity: the preset label, or its `agy` binary as a bare
   // command, with flags, or as a full path (`/home/u/.local/bin/agy`,
-  // `C:\Users\u\agy.exe`). Before Gemini so a label naming both stays
-  // Antigravity. `agy` must stand alone: "stagy" or "agyx" stay unknown.
+  // `C:\Users\u\agy.exe`, `agy.cmd`, `AGY.BAT`). Before Gemini so a label
+  // naming both stays Antigravity. `agy` must stand alone: "stagy" or
+  // "agyx" stay unknown.
   { match: 'antigravity', svg: antigravitySvg },
-  { match: /(^|[\s/\\])agy(\.exe)?(\s|$)/, svg: antigravitySvg },
+  { match: /(^|[\s/\\])agy(\.(exe|cmd|bat))?(\s|$)/i, svg: antigravitySvg },
   { match: 'gemini', svg: geminiSvg },
   { match: 'copilot', svg: copilotSvg },
   { match: 'grok', svg: grokSvg },

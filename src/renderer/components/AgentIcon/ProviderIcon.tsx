@@ -34,6 +34,7 @@ interface ProviderIconProps {
 }
 
 export function ProviderIcon({ provider, size = 14 }: ProviderIconProps): React.JSX.Element {
-  const agentName = PROVIDER_AGENT_NAME[provider] ?? provider
+  // Own keys only: a provider id such as `constructor` is shown as spelled.
+  const agentName = Object.hasOwn(PROVIDER_AGENT_NAME, provider) ? PROVIDER_AGENT_NAME[provider] : provider
   return <AgentIcon agent={agentName} size={size} unknown="model" />
 }
