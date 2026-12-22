@@ -342,3 +342,8 @@ vp8-encoder = { path = "crates/vp8-encoder" }
 # sew-call-client's video names kessel-video ^0.1.3 from crates.io; here it is
 # K2's in-tree crate, so one kessel-video is built, as with kessel-audio.
 kessel-video = { path = "crates/kessel-video" }
+# kessel-term (crates.io) names kessel-grid and kessel-wire ^0.1.0 from
+# crates.io; here they are K5's in-tree crates, so one of each is built and
+# kessel-term's grid snapshot is the type K5 re-exports.
+kessel-grid = { path = "crates/kessel-grid" }
+kessel-wire = { path = "crates/kessel-wire" }

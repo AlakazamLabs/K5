@@ -250,6 +250,12 @@ k2-ptyd = { path = "../k2-ptyd" }
 # re-export them at their old paths.
 kessel-grid = { path = "../kessel-grid" }
 kessel-wire = { path = "../kessel-wire" }
+# The headless terminal session (kessel-term) sessions run on when the
+# terminal_engine switch is on (S6), from crates.io: the in-process PTY
+# (local-pty) and k1 frames (wire). Not its k2-ptyd backend nor OSC 5377.
+# Its kessel-grid and kessel-wire are the in-tree ones ([patch.crates-io]
+# in the root Cargo.toml), so its grid types are K5's own.
+kessel-term = { version = "=0.1.0", default-features = false, features = ["wire", "local-pty"] }
 
 # Low-level OS calls.
 libc = "0.2"
