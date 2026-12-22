@@ -5,7 +5,7 @@
 #       --stall-timeout off --needs rust@<pin>,cmake@3,cargo-nextest \
 #       -- bash scripts/ci/mac-tests.sh
 #
-# Three stages, each with its own `mac-tests:` summary line:
+# Four stages, each with its own `mac-tests:` summary line:
 #
 #   core     all of k2-core, k2-ptyd, k5-guest-proto and k5-guest (what of
 #            it isn't for Linux only), and k2-node without the test
@@ -26,6 +26,10 @@
 #   k5c      k5c, in a nextest run of its own: it takes rustls and rcgen
 #            with ring, which would change k2-core's build in the core run.
 #
+#   k5c-svc  k5c-svc, in a nextest run of its own: it takes rusqlite and
+#            hyper with features that would change k2-core's and k2-node's
+#            builds in the core run.
+#
 #   leftover   after the stages: no k2-ptyd a test started is still
 #            running (scripts/ci/mac-leftover-ptyd.sh, by pid files, as
 #            the job's sandbox refuses ps). With the daemon stage, whose
@@ -35,12 +39,14 @@
 #   mac-tests.sh core      one stage
 #   mac-tests.sh daemon
 #   mac-tests.sh k5c
+#   mac-tests.sh k5c-svc
 #
 # Each stage prints its counts, names every failed test and prints the
 # panics. The script exits non-zero when any test failed, when a step
 # before the tests failed, when a run printed no summary, or when counts
 # don't add up. The whole logs are ./mac-tests-core.log and
-# ./mac-tests-daemon.log (and ./mac-tests-k5c.log) in the job's checkout, which goes with the job.
+# ./mac-tests-daemon.log (and ./mac-tests-k5c.log, ./mac-tests-k5c-svc.log) in the job's checkout,
+# which goes with the job.
 #
 # It refuses to run outside a compute job: cargo never runs on a person's
 # Mac (the full k2-core tests ask for Touch ID and the keychain there).
@@ -55,9 +61,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 case "$#:${1-}" in
-    0:) stages="core daemon k5c" ;;
-    1:core|1:daemon|1:k5c) stages="$1" ;;
-    *) echo "usage: mac-tests.sh [core|daemon|k5c]" >&2; exit 2 ;;
+    0:) stages="core daemon k5c k5c-svc" ;;
+    1:core|1:daemon|1:k5c|1:k5c-svc) stages="$1" ;;
+    *) echo "usage: mac-tests.sh [core|daemon|k5c|k5c-svc]" >&2; exit 2 ;;
 esac
 [ "$(uname -s)" = Darwin ] || { echo "mac-tests: this is the macOS run; this machine is $(uname -s)" >&2; exit 2; }
 [ -n "${K2_JOB_CPUS:-}" ] || { echo "mac-tests: not in a K2 Compute job (no K2_JOB_CPUS). Start it with k2 compute run on a Mac node; cargo never runs on a person's Mac." >&2; exit 2; }
@@ -215,6 +221,14 @@ stage_k5c() {
     export CARGO_BUILD_JOBS="${JOBS_SET:-2}"
     echo "mac-tests: k5c: cargo nextest run -p k5c"
     one_run "k5c" "$log" -p k5c
+}
+
+stage_k5c-svc() {
+    local log="$ROOT/mac-tests-k5c-svc.log"
+    : > "$log"
+    export CARGO_BUILD_JOBS="${JOBS_SET:-2}"
+    echo "mac-tests: k5c-svc: cargo nextest run -p k5c-svc"
+    one_run "k5c-svc" "$log" -p k5c-svc
 }
 
 # The leftover check reads only pid files written after this mark.

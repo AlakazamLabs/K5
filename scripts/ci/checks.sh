@@ -462,6 +462,12 @@ part_rust_check() {
     # providers.
     step "cargo check k5c, on its own"
     RUSTFLAGS="-D warnings" cargo check -p k5c --all-targets
+    # k5c-svc on its own as well: it takes rusqlite with fallible_uint and
+    # hyper with its server, and one invocation with the crates above would
+    # build k2-core and k2-node with them, a second time for every call that
+    # doesn't name it.
+    step "cargo check k5c-svc, on its own"
+    RUSTFLAGS="-D warnings" cargo check -p k5c-svc --all-targets
     step "cargo check airgap feature"
     RUSTFLAGS="-D warnings" cargo check -p k2-core -p k2-daemon --features airgap --all-targets
     # Clippy's deny-level lints only: clippy exits non-zero on an error, not
@@ -580,6 +586,11 @@ part_rust_test() {
     # k5c on its own (see rust-check: rustls and rcgen with ring).
     step "cargo nextest k5c, on its own"
     cargo nextest run --profile ci -p k5c ${shard_args[@]+"${shard_args[@]}"}
+
+    # k5c-svc on its own (see rust-check: rusqlite and hyper features). None
+    # of its tests needs root or KVM: a stand-in answers for root's executor.
+    step "cargo nextest k5c-svc, on its own"
+    cargo nextest run --profile ci -p k5c-svc ${shard_args[@]+"${shard_args[@]}"}
 
     # k2-root-proto's test-signer feature pulls test-only crypto deps; keep it
     # isolated from the default-feature batch.

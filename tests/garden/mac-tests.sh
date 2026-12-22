@@ -8,7 +8,7 @@ set -euo pipefail
 unset MAC_TESTS_BUILD_JOBS
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 T="$(mktemp -d)"
-trap 'rm -rf "$T"; rm -f "$HERE"/mac-tests-core.log "$HERE"/mac-tests-daemon.log "$HERE"/mac-tests-daemon.part.log "$HERE"/mac-tests-k5c.log "$HERE"/mac-tests-start.mark' EXIT
+trap 'rm -rf "$T"; rm -f "$HERE"/mac-tests-core.log "$HERE"/mac-tests-daemon.log "$HERE"/mac-tests-daemon.part.log "$HERE"/mac-tests-k5c.log "$HERE"/mac-tests-k5c-svc.log "$HERE"/mac-tests-start.mark' EXIT
 pass=0
 mkdir -p "$T/bin" "$T/calls"
 # cargo: `metadata` prints $FAKE_META; `build` is noted in calls/builds
@@ -70,8 +70,8 @@ calls() { ls "$T/calls" | grep -c '\.args$' || true; }
 fresh
 run 2 "not in a K2 Compute job" env -u K2_JOB_CPUS bash "$M"
 run 2 "this machine is Linux" env K2_JOB_CPUS=7 FAKE_UNAME=Linux bash "$M"
-run 2 "usage: mac-tests.sh [core|daemon|k5c]" env K2_JOB_CPUS=7 bash "$M" all
-run 2 "usage: mac-tests.sh [core|daemon|k5c]" env K2_JOB_CPUS=7 bash "$M" core daemon
+run 2 "usage: mac-tests.sh [core|daemon|k5c|k5c-svc]" env K2_JOB_CPUS=7 bash "$M" all
+run 2 "usage: mac-tests.sh [core|daemon|k5c|k5c-svc]" env K2_JOB_CPUS=7 bash "$M" core daemon
 [ "$(calls)" = 0 ] || no "cargo ran when the script refused"; ok
 
 # core, clean: counts printed, exit 0; cargo got --locked, the six
@@ -192,8 +192,9 @@ run 1 "the last thing the binary printed before it died" env K2_JOB_CPUS=7 bash 
 fresh
 printf '     Summary [ 1.0s] 10 tests run: 9 passed, 1 failed, 0 skipped\n' > "$T/calls/1.out"; echo 100 > "$T/calls/1.rc"
 run 1 "mac-tests: daemon: 400 run, 400 passed, 0 failed, 8 skipped" env K2_JOB_CPUS=7 bash "$M"
-[ "$(calls)" = 6 ] || no "the stages made $(calls) cargo calls, wanted 6"; ok
-grep -q "^k5c$" "$T/calls/6.args" || no "the last call is not k5c's: $(tr '\n' ' ' < "$T/calls/6.args")"; ok
+[ "$(calls)" = 7 ] || no "the stages made $(calls) cargo calls, wanted 7"; ok
+grep -q "^k5c$" "$T/calls/6.args" || no "the sixth call is not k5c's: $(tr '\n' ' ' < "$T/calls/6.args")"; ok
+grep -q "^k5c-svc$" "$T/calls/7.args" || no "the last call is not k5c-svc's: $(tr '\n' ' ' < "$T/calls/7.args")"; ok
 fresh
 run 0 "mac-tests: ok" env K2_JOB_CPUS=7 CARGO_BUILD_JOBS=7 bash "$M"
 grep -qx 'CARGO_BUILD_JOBS=2' "$T/calls/1.env" && grep -qx 'CARGO_BUILD_JOBS=1' "$T/calls/5.env" || no "ambient CARGO_BUILD_JOBS was not ignored"; ok
@@ -206,6 +207,12 @@ printf '     Summary [ 1.0s] 82 tests run: 82 passed, 0 skipped\n' > "$FAKE_OUT"
 fresh
 run 0 "mac-tests: k5c: 82 run, 82 passed, 0 failed, 0 skipped" env -u FAKE_LOCK K2_JOB_CPUS=7 bash "$M" k5c
 [ "$(calls)" = 1 ] && [ "$(tr '\n' ' ' < "$T/calls/1.args")" = "nextest run --locked --no-fail-fast -p k5c " ] || no "k5c's cargo call: $(tr '\n' ' ' < "$T/calls/1.args")"; ok
+
+# k5c-svc: the same, on its own.
+printf '     Summary [ 1.0s] 113 tests run: 113 passed, 0 skipped\n' > "$FAKE_OUT"
+fresh
+run 0 "mac-tests: k5c-svc: 113 run, 113 passed, 0 failed, 0 skipped" env -u FAKE_LOCK K2_JOB_CPUS=7 bash "$M" k5c-svc
+[ "$(calls)" = 1 ] && [ "$(tr '\n' ' ' < "$T/calls/1.args")" = "nextest run --locked --no-fail-fast -p k5c-svc " ] || no "k5c-svc's cargo call: $(tr '\n' ' ' < "$T/calls/1.args")"; ok
 
 # The leftover k2-ptyd check, after the stages.
 printf '        PASS [   0.010s] (1/5473) k2-core a::b\n------------\n     Summary [ 365.974s] 5473 tests run: 5473 passed (1 slow), 3 skipped\n' > "$FAKE_OUT"

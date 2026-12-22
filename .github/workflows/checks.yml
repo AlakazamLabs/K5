@@ -439,6 +439,7 @@ jobs:
           cargo check -p k5-agent-acp --all-targets
           cargo check -p k5-agent --all-targets
           cargo check -p k5c --all-targets
+          cargo check -p k5c-svc --all-targets
 
       # Clippy's deny-level lints only: clippy exits non-zero on an error,
       # not on a warning. The same RUSTFLAGS as the check (nothing rebuilds);
@@ -538,6 +539,12 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo nextest run --profile ci -p k5c
+
+      # k5c-svc on its own: rusqlite and hyper features (checks.sh rust-check).
+      - name: cargo nextest k5c-svc (on its own)
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo nextest run --profile ci -p k5c-svc
 
       - name: cargo nextest k2-root-proto (test-signer)
         env:
