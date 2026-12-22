@@ -461,16 +461,36 @@ run owner sidecar stop oc
 [ "$rc" = 0 ] || fail "stop oc again: exit $rc: $out"
 gone_within "$HPID" 15 "stop oc again"
 
+# Without a brief of its own the line says it started fresh, and names no
+# brief (the CLI says "brief re-sent" only for a brief this call brings);
+# the old brief's pointer still reaches it.
 m="$(mark)"
 run_split owner sidecar new oc --harness my-fresh
 [ "$rc" = 0 ] || fail "reopen oc: exit $rc: $out $err"
-has "$err" "started fresh $WS/oc"; has "$err" "does not resume past conversations; brief re-sent."
+has "$err" "started fresh $WS/oc (my-fresh)"; has "$err" "does not resume past conversations."
+hasnt "$err" "brief re-sent"
 await "$m" '.event == "start"' 30 "oc's second fresh start"
 HPID="$(jq -r .pid <<<"$got")"
-ok "reopen without --json says on stderr that it started fresh"
+await "$m" '.event == "message" and .pid == '"$HPID"' and (.text | contains(".k2/sidecars/oc/BRIEF.md"))' 60 "the old brief's pointer on a reopen without a brief"
+ok "reopen without --json says on stderr that it started fresh, and its old brief is pointed at again"
 run owner sidecar stop oc
 [ "$rc" = 0 ] || fail "stop oc a third time: exit $rc: $out"
 gone_within "$HPID" 15 "stop oc a third time"
+
+# With a brief of its own: the same line ends "; brief re-sent.", and the
+# new brief is the one it reads.
+m="$(mark)"
+run_split owner sidecar new oc --harness my-fresh --brief-text "Answer pings, and say pong."
+[ "$rc" = 0 ] || fail "reopen oc with a brief: exit $rc: $out $err"
+has "$err" "started fresh $WS/oc (my-fresh)"; has "$err" "does not resume past conversations; brief re-sent."
+has "$(cat "$WSP/.k2/sidecars/oc/BRIEF.md")" "say pong."
+await "$m" '.event == "start"' 30 "oc's fresh start with a brief"
+HPID="$(jq -r .pid <<<"$got")"
+await "$m" '.event == "message" and .pid == '"$HPID"' and (.text | contains(".k2/sidecars/oc/BRIEF.md"))' 60 "the new brief's pointer"
+ok "reopen with --brief-text says on stderr that it started fresh and the brief was re-sent"
+run owner sidecar stop oc
+[ "$rc" = 0 ] || fail "stop oc a fourth time: exit $rc: $out"
+gone_within "$HPID" 15 "stop oc a fourth time"
 
 m="$(mark)"
 run owner msg "$WS/oc" "ping"
