@@ -80,7 +80,7 @@ fn my_agent(log: &Path, name: &str) -> String {
            sf=\"$MY_SESSION_DIR/s$$-$(/bin/date +%s).jsonl\"\n\
            prev=\n\
            for a in \"$@\"; do if [ \"$prev\" = --load ]; then sf=\"$MY_SESSION_DIR/$a.jsonl\"; fi; prev=\"$a\"; done\n\
-           /usr/bin/touch \"$sf\"\n\
+           if [ -z \"$MY_LAZY\" ]; then /usr/bin/touch \"$sf\"; fi\n\
          fi\n\
          f=\"{log}/{name}-$(/bin/date +%s%N)-$$\"\n\
          printf 'OPENAI_BASE_URL=%s\\nMY_MODE=%s\\nK2_CELL=%s\\n' \"$OPENAI_BASE_URL\" \"$MY_MODE\" \"$K2_CELL\" > \"$f.env\"\n\
@@ -738,15 +738,7 @@ async fn a_file_pattern_sidecar_whose_file_is_gone_resumes_its_new_one_later() {
     let ws = seed_ws(&env);
     let sessions = env.home.join(".my-tool").join("sessions");
     std::fs::create_dir_all(&sessions).expect("sessions dir");
-    add_model(
-        &env,
-        "my-files",
-        json!({
-            "launch": { "args": ["--plain"], "env": { "MY_SESSION_DIR": sessions } },
-            "reads": ["~/.my-tool"],
-            "conversation": { "id": { "use": "file-pattern@1", "pattern": "~/.my-tool/sessions/*.jsonl" }, "resume": ["--load", "{id}"] },
-        }),
-    );
+    file_model(&env, &sessions, false);
     let before = runs(&env, "my-agent").len();
     let v = ok(new_sidecar(d.port, OWNER, &ws, "Fp", "my-files", json!({ "brief": "Files." })));
     let pg = v["paneGroupId"].as_str().expect("pg").to_string();
@@ -802,35 +794,54 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// `hook-field@1` adopts the id a sidecar's own event names, also in
-/// its own worktree, but never a conversation another chat has.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_hook_field_id_is_adopted_in_a_worktree_but_never_another_chats() {
-    let env = setup("1");
-    let d = futures_block(test_harness::start(OWNER));
-    let ws = seed_ws(&env);
+fn hook_ws(env: &Env) -> Ws {
+    let ws = seed_ws(env);
     git(&ws.path, &["init", "-q"]);
     std::fs::write(ws.path.join("a.txt"), "one\n").expect("a");
     git(&ws.path, &["add", "-A"]);
     git(&ws.path, &["commit", "-q", "-m", "init"]);
-    add_model(&env, "my-hooks", json!({ "conversation": { "id": { "use": "hook-field@1", "field": "session_id" }, "resume": ["--resume", "{id}"] } }));
-    let event = |v: &Value, cid: &str| {
-        let session = v["sessionId"].as_str().expect("session id");
-        let live = k2_daemon::v2_session_map::lookup_by_session_id(&SessionId::parse(session).expect("sid")).expect("live");
-        let pid = live.child_pid().expect("its program's pid");
-        let body = json!({ "hook_event_name": "SessionStart", "session_id": cid }).to_string();
-        let status = hook_event(d.port, session, pid, &body);
-        assert!(status == 200 || status == 204, "hook event: {status}");
-    };
-    // In its own worktree: adopted.
+    add_model(env, "my-hooks", json!({ "conversation": { "id": { "use": "hook-field@1", "field": "session_id" }, "resume": ["--resume", "{id}"] } }));
+    ws
+}
+
+/// The sidecar `v` (a `sidecar new` answer) reports an event naming `cid`.
+fn hook_names(port: u16, v: &Value, cid: &str) {
+    let session = v["sessionId"].as_str().expect("session id");
+    let live = k2_daemon::v2_session_map::lookup_by_session_id(&SessionId::parse(session).expect("sid")).expect("live");
+    let pid = live.child_pid().expect("its program's pid");
+    let body = json!({ "hook_event_name": "SessionStart", "session_id": cid }).to_string();
+    let status = hook_event(port, session, pid, &body);
+    assert!(status == 200 || status == 204, "hook event: {status}");
+}
+
+/// `hook-field@1` adopts the id a sidecar's own event names in its
+/// own worktree too (a folder that is no workspace's).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hook_field_id_is_adopted_in_a_worktree() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = hook_ws(&env);
     let before = runs(&env, "my-agent").len();
     let v = ok(new_sidecar(d.port, OWNER, &ws, "Wt", "my-hooks", json!({ "worktree": true })));
     let pg = v["paneGroupId"].as_str().expect("pg").to_string();
     wait_run(&env, "my-agent", before);
-    event(&v, "hk-worktree-1");
+    hook_names(d.port, &v, "hk-worktree-1");
     wait_until("the worktree sidecar's event names its conversation", || tab_session_id(&ws, &pg).as_deref() == Some("hk-worktree-1"));
-    // Another sidecar's event naming that conversation, or the Primary's:
-    // never adopted.
+}
+
+/// An event naming a conversation another sidecar or the Primary has
+/// is never adopted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hook_field_id_another_chat_has_is_never_adopted() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = hook_ws(&env);
+    let before = runs(&env, "my-agent").len();
+    let first = ok(new_sidecar(d.port, OWNER, &ws, "First", "my-hooks", json!({})));
+    let first_pg = first["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    hook_names(d.port, &first, "hk-first-1");
+    wait_until("the first sidecar's conversation", || tab_session_id(&ws, &first_pg).as_deref() == Some("hk-first-1"));
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -844,10 +855,95 @@ async fn a_hook_field_id_is_adopted_in_a_worktree_but_never_another_chats() {
     let v = ok(new_sidecar(d.port, OWNER, &ws, "Other", "my-hooks", json!({})));
     let pg = v["paneGroupId"].as_str().expect("pg").to_string();
     wait_run(&env, "my-agent", before);
-    event(&v, "hk-worktree-1");
-    event(&v, "hk-primary-1");
+    hook_names(d.port, &v, "hk-first-1");
+    hook_names(d.port, &v, "hk-primary-1");
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(tab_session_id(&ws, &pg), None, "took another chat's conversation");
-    event(&v, "hk-own-1");
+    hook_names(d.port, &v, "hk-own-1");
     wait_until("its own conversation is adopted", || tab_session_id(&ws, &pg).as_deref() == Some("hk-own-1"));
+}
+
+fn file_model(env: &Env, sessions: &Path, lazy: bool) {
+    let mut launch_env = json!({ "MY_SESSION_DIR": sessions });
+    if lazy {
+        launch_env["MY_LAZY"] = json!("1");
+    }
+    add_model(
+        env,
+        "my-files",
+        json!({
+            "launch": { "args": ["--plain"], "env": launch_env },
+            "reads": ["~/.my-tool"],
+            "conversation": { "id": { "use": "file-pattern@1", "pattern": "~/.my-tool/sessions/*.jsonl" }, "resume": ["--load", "{id}"] },
+        }),
+    );
+}
+
+/// Without a brief, a new file another terminal running the same
+/// program wrote is never taken for the sidecar's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unmarked_file_another_terminal_wrote_is_never_adopted() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    let sessions = env.home.join(".my-tool").join("sessions");
+    std::fs::create_dir_all(&sessions).expect("sessions dir");
+    // The sidecar writes nothing until it is typed to.
+    file_model(&env, &sessions, true);
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Quiet", "my-files", json!({})));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    // A person's own terminal runs the same program, which writes a file.
+    let before = runs(&env, "my-agent").len();
+    let terminal = format!("tab-{}", uuid::Uuid::new_v4());
+    spawn_agent_session_v2_blocking(SpawnWorkspaceSessionRequest {
+        agent_name: terminal.clone(),
+        project_id: Some(ws.id.clone()),
+        cwd: ws.path.to_string_lossy().into_owned(),
+        command: Some(env.shim.join("my-agent").to_string_lossy().into_owned()),
+        args: Some(Vec::new()),
+        cols: 80,
+        rows: 24,
+        canonical_key: Some(terminal.clone()),
+        env: HashMap::from([("MY_SESSION_DIR".to_string(), sessions.to_string_lossy().into_owned())]),
+        env_owner_set: false,
+        launch_prompt: None,
+        preset_id: None,
+        label: None,
+    })
+    .expect("the person's terminal");
+    wait_run(&env, "my-agent", before);
+    wait_until("the terminal's file is there", || std::fs::read_dir(&sessions).expect("sessions").count() == 1);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(tab_session_id(&ws, &pg), None, "took the file another terminal wrote");
+}
+
+/// A file another chat already has is never adopted, even by a lone
+/// sidecar without a brief.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_another_chat_has_is_never_adopted() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    let sessions = env.home.join(".my-tool").join("sessions");
+    std::fs::create_dir_all(&sessions).expect("sessions dir");
+    file_model(&env, &sessions, true);
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Lone", "my-files", json!({})));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    // Another tab row has the conversation `s-claimed`; its file changes now.
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO workspace_tab_sessions (project_id, pane_group_id, agent_name, session_id) VALUES (?1, ?2, ?3, 's-claimed')",
+            params![ws.id, "other-pg", "tab-other-pg"],
+        )
+        .expect("another chat's row");
+    }
+    std::fs::write(sessions.join("s-claimed.jsonl"), "theirs\n").expect("their file");
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(tab_session_id(&ws, &pg), None, "took another chat's file");
 }
