@@ -247,8 +247,10 @@ function PlainChoiceCard({
               <span
                 data-choice-letter=""
                 className={`w-4 shrink-0 text-[10px] font-semibold ${
+                  // Chosen: the chosen label's words (the accent on its own
+                  // tint falls under 4.5:1); Terminal's chosen ink overrides.
                   selected
-                    ? 'text-[var(--thread-card-accent,var(--color-accent))]'
+                    ? 'text-[var(--thread-card-text,var(--color-text-primary))]'
                     : 'text-[var(--thread-card-muted,var(--color-text-muted))]'
                 }`}
               >

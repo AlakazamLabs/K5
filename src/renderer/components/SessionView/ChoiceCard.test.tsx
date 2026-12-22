@@ -105,5 +105,18 @@ describe('guard: an option’s letter reads on the option’s fill in Terminal',
     const chosen = screen.getAllByTestId('thread-choice-chip').find((c) => c.getAttribute('data-selected') === 'true')!
     expect(chosen.style.getPropertyValue('--ch-edge')).toContain('--thread-card-accent-fill')
     expect(THREAD_CHAMFER_CSS).toContain('[data-selected="true"] { --ch-fill: var(--ch-edge)')
+    // Glass: the chosen letter takes the chosen label's words, not the accent on its own tint.
+    const letter = chosen.querySelector<HTMLElement>('[data-choice-letter]')!
+    expect(letter.className).toContain('text-[var(--thread-card-text,')
+    expect(letter.className).not.toContain('--thread-card-accent')
+    expect(chosen.className).toContain('text-[var(--thread-card-text,')
+  })
+
+  it('hover outlines an option in the accent as text (it reads on every ground), not the raw accent', () => {
+    expect(THREAD_CHAMFER_CSS).toContain(
+      '[data-testid="thread-choice-chip"][data-chamfer]:hover:not(:disabled) { --ch-edge: var(--thread-card-link, var(--thread-card-accent, var(--color-accent))) !important; }',
+    )
+    expect((THREAD_CARD_TOKENS as Record<string, string>)['--thread-card-link']).toBe('var(--zen-link, var(--zen-accent))')
+    expect((THREAD_ZEN_DESKTOP_TOKENS as Record<string, string>)['--zen-link']).toBe('var(--color-accent-text, var(--color-accent))')
   })
 })

@@ -237,6 +237,34 @@ describe('the Thread pane: names above others’ runs, your status line below yo
   })
 })
 
+describe('guard: a message on its way reads at full strength', () => {
+  it('nothing between the Thread and a sending message fades it, and "Sending…" is set like "Read"', () => {
+    pane([agent('a1', T0), me('m1', T0 + 10), agent('a2', T0 + 15)], [pending('p1', T0 + 20, 'sending')])
+    const sending = statusLine('p1')!
+    const read = statusLine('m1')!
+    expect(sending.textContent).toBe('Sending…')
+    expect(read.textContent).toBe('Read')
+    // The same line, the same words' colour and size.
+    expect(sending.style.color).toBe(read.style.color)
+    expect(sending.style.fontSize).toBe(read.style.fontSize)
+    // No fade anywhere from the line up to the pane: the label alone marks it.
+    const top = document.querySelector('[data-testid="thread-overlay-pane"]')
+    for (let el: HTMLElement | null = sending; el && el !== top; el = el.parentElement) expect(el.style.opacity, el.tagName).toBe('')
+    for (let el: HTMLElement | null = bubbleOf('p1'); el && el !== top; el = el.parentElement) expect(el.style.opacity, el.tagName).toBe('')
+  })
+
+  it('the bubble on its own (no pane) is not faded either', () => {
+    const { container } = render(
+      <ThreadAttachmentSourceProvider value={{ scope: primaryScope(), addr: 'sales' }}>
+        <ThreadBubble item={pending('p2', T0, 'sending')} mine author="You" timeLabel="Sending…" viewer={null} pending="sending" runStart tail />
+      </ThreadAttachmentSourceProvider>,
+    )
+    const row = container.querySelector<HTMLElement>('[data-zen-message]')!
+    expect(row.getAttribute('data-pending')).toBe('sending')
+    expect(row.style.opacity).toBe('')
+  })
+})
+
 describe('guard: a short bubble hugs its words, not the name and time line over it', () => {
   const short = (item: OverlayThreadItem, body: string): OverlayThreadItem => ({ ...item, doc: { ...item.doc, body } })
 

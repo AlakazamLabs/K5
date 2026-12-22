@@ -526,8 +526,9 @@ export interface ThreadBubbleProps {
    *  animation, it was on screen before. */
   still?: boolean
   /** This window's send the server hasn't confirmed (remote Thread load
-   *  Fix 3): `sending` draws a little faded, `failed` as usual (its footer
-   *  says what to do). No message menu on either. */
+   *  Fix 3): drawn at full strength, its status line ("Sending…") alone
+   *  says so, in the same words as "Read"; `failed`'s footer says what to
+   *  do. No message menu on either. */
   pending?: 'sending' | 'failed'
   /** The sender column (threadSenders, more than two people in the
    *  Thread): another sender's picture on the left. Absent: none. */
@@ -1024,7 +1025,6 @@ export const ThreadBubble = memo(function ThreadBubble({
         // side, as on K2 Companion; never as wide as the widest line.
         // (Without runs, a Garden's Thread widget lays itself out.)
         ...(runs ? { alignItems: mine ? 'flex-end' : 'flex-start' } : {}),
-        ...(pending === 'sending' ? { opacity: 0.6 } : {}),
         ...column.style,
         // A row with no bubble (files only) wears a rounded ring instead.
         ...(highlighted && !bubble ? THREAD_FOCUS_ROW_STYLE : {}),

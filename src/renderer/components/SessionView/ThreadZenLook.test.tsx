@@ -332,7 +332,7 @@ describe('the Thread\'s message box (Zen look)', () => {
     discardThreadPost(cid)
   })
 
-  it('a pending bubble is the person\'s own, a little faded, "You · Sending…"; waiting reads "Waiting to send…" with Retry now · Delete; failed reads "Not sent" with Retry · Delete', () => {
+  it('a pending bubble is the person\'s own, at full strength, "You · Sending…"; waiting reads "Waiting to send…" with Retry now · Delete; failed reads "Not sent" with Retry · Delete', () => {
     const item = (state: 'sending' | 'waiting' | 'failed'): OverlayThreadItem => ({
       collection: 'thread',
       seq: Number.MAX_SAFE_INTEGER,
@@ -345,13 +345,13 @@ describe('the Thread\'s message box (Zen look)', () => {
     const row = document.querySelector('[data-zen-message="pending:abc"]') as HTMLElement
     expect(row.getAttribute('data-pending')).toBe('sending')
     expect(row.hasAttribute('data-mine')).toBe(true)
-    expect(row.style.opacity).toBe('0.6')
+    expect(row.style.opacity).toBe('')
     expect(row.querySelector('[data-zen-message-meta]')?.textContent).toBe('You · Sending…')
     expect(row.querySelector('[data-thread-retry]')).toBeNull()
     rerender(<ThreadItemRow item={item('waiting')} />)
     const waiting = document.querySelector('[data-zen-message="pending:abc"]') as HTMLElement
     expect(waiting.getAttribute('data-pending')).toBe('sending')
-    expect(waiting.style.opacity).toBe('0.6')
+    expect(waiting.style.opacity).toBe('')
     expect(waiting.querySelector('[data-zen-message-meta]')?.textContent).toBe('You · Waiting to send…')
     expect((waiting.querySelector('[data-thread-pending-actions]') as HTMLElement).textContent).toBe('Retry now · Delete')
     rerender(<ThreadItemRow item={item('failed')} />)

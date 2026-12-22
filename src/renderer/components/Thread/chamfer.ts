@@ -94,7 +94,9 @@ ${CHAMFER_SCOPE} [data-chamfer]::after { inset: 0; background: var(--ch-fill); c
 ${CHAMFER_SCOPE} [data-zen-drawer-tile][data-chamfer] { overflow: visible !important; }
 ${CHAMFER_SCOPE} [data-zen-soft-button][data-chamfer]:hover:not(:disabled):not([data-zen-lit]) { --ch-fill: var(--zen-surface-raised) !important; }
 ${CHAMFER_SCOPE} [data-zen-compose] [data-zen-soft-button][data-chamfer]:hover:not(:disabled):not([data-zen-lit]) { --ch-fill: var(--zen-surface) !important; }
-${CHAMFER_SCOPE} [data-testid="thread-choice-chip"][data-chamfer]:hover:not(:disabled) { --ch-edge: var(--thread-card-accent, var(--color-accent)) !important; }
+/* Hover outlines an option in the accent as text, which reads on every ground
+   (a pale accent on a light palette would vanish on the option's fill). */
+${CHAMFER_SCOPE} [data-testid="thread-choice-chip"][data-chamfer]:hover:not(:disabled) { --ch-edge: var(--thread-card-link, var(--thread-card-accent, var(--color-accent))) !important; }
 ${CHOSEN} { --ch-fill: var(--ch-edge) !important; }
 /* An option's letter on its fill (the card's edge, a step off the card):
    the secondary words, as muted words take on any step-off fill (4.5:1). */
