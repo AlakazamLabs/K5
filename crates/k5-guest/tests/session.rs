@@ -239,6 +239,30 @@ fn the_host_going_away_stops_the_command() {
     assert!(t.elapsed() < Duration::from_secs(10));
 }
 
+/// A `Start` whose time limit would overflow the guest's clock, sent as
+/// raw bytes: refused, nothing run, no panic.
+#[test]
+fn a_time_limit_past_the_bound_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let c = cfg(d.path());
+    let ran = d.path().join("ran");
+    let (mut host, guest) = UnixStream::pair().unwrap();
+    let g = std::thread::spawn(move || serve(guest, &c));
+    let p = format!(r#"{{"argv":["/bin/sh","-c","touch {}"],"env":[],"cwd":"","timeout_secs":{},"secrets":false}}"#, ran.display(), u64::MAX);
+    let mut b = HostFrame::Hello(Hello { proto: PROTO }).encode().unwrap();
+    b.extend((p.len() as u32).to_be_bytes());
+    b.push(0x02);
+    b.extend(p.as_bytes());
+    for f in [HostFrame::SourceChunk(tar(&[])), HostFrame::SourceEnd, HostFrame::Run] {
+        b.extend(f.encode().unwrap());
+    }
+    host.write_all(&b).unwrap();
+    let mut got = Vec::new();
+    host.read_to_end(&mut got).unwrap();
+    assert!(!matches!(g.join().expect("no panic"), Ended::Exit(_)));
+    assert!(!ran.exists());
+}
+
 #[test]
 fn frames_out_of_order_never_run_anything() {
     let hello = || HostFrame::Hello(Hello { proto: PROTO });

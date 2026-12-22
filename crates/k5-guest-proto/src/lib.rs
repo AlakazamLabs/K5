@@ -65,6 +65,9 @@ pub const MESSAGE_MAX: usize = 4096;
 pub const CODE_MAX: usize = 64;
 pub const NAME_MAX: usize = 1024;
 pub const NAME_COMPONENT_MAX: usize = 255;
+/// The longest `Start.timeout_secs`: a week, more than any host gives one
+/// job. The guest adds it to its clock.
+pub const TIMEOUT_MAX: u64 = 7 * 24 * 3600;
 
 /// Why an `Out` frame with no output bytes is refused: by
 /// [`GuestFrame::encode`], so an honest guest never sends one, and by
@@ -322,6 +325,9 @@ impl Check for Start {
         }
         if !self.cwd.is_empty() {
             check_relative(&self.cwd, CWD_MAX).map_err(|_| ProtoError::Bound("cwd"))?;
+        }
+        if self.timeout_secs > TIMEOUT_MAX {
+            return Err(ProtoError::Bound("timeout_secs"));
         }
         Ok(())
     }

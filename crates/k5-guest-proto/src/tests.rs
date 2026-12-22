@@ -395,6 +395,25 @@ fn bounds_are_checked_on_both_ends() {
         Err(ProtoError::Bound("guest_version"))
     );
 
+    let timed = |timeout_secs: u64| {
+        HostFrame::Start(Start {
+            argv: vec!["x".into()],
+            env: vec![],
+            cwd: String::new(),
+            timeout_secs,
+            secrets: false,
+        })
+    };
+    assert!(timed(TIMEOUT_MAX).encode().is_ok());
+    for t in [TIMEOUT_MAX + 1, u64::MAX] {
+        assert_eq!(timed(t).encode(), Err(ProtoError::Bound("timeout_secs")));
+        let p = format!(r#"{{"argv":["x"],"env":[],"cwd":"","timeout_secs":{t},"secrets":false}}"#);
+        assert_eq!(
+            read_frame::<HostFrame>(&raw(0x02, p.as_bytes())),
+            Err(ProtoError::Bound("timeout_secs"))
+        );
+    }
+
     let start = |argv: Vec<String>, env: Vec<(String, String)>, cwd: &str| {
         HostFrame::Start(Start {
             argv,

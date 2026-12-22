@@ -437,6 +437,9 @@ impl Node {
                 }
             })
         };
+        // Root starts no VM for a grant past MAX_SECS_MAX, and the guest
+        // takes up to TIMEOUT_MAX (`Start::check`).
+        const _: () = assert!(crate::admin::vm::MAX_SECS_MAX <= k5_guest_proto::TIMEOUT_MAX);
         let secs = a.plan.limits.max_secs.min(grant.max_secs);
         // The guest's own timeout reports first; the node's deadline is a
         // grace after it.

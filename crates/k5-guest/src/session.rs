@@ -19,7 +19,7 @@ use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use k5_guest_proto::{Caps, Decoder, Exit, Fail, GuestFrame, HostFrame, Ready, Start, Stats, MESSAGE_MAX, PROTO, STDERR, STDOUT};
+use k5_guest_proto::{Caps, Decoder, Exit, Fail, GuestFrame, HostFrame, Ready, Start, Stats, MESSAGE_MAX, PROTO, STDERR, STDOUT, TIMEOUT_MAX};
 
 use crate::cgroup::JobCgroup;
 use crate::unpack::{unpack, Chunks};
@@ -362,7 +362,9 @@ fn status(st: i32) -> (Option<i32>, Option<i32>) {
 }
 
 fn run(h: Frames, out: &Out, job: Job, cfg: &Config) -> Ended {
-    let timeout = Duration::from_secs(job.start.timeout_secs.max(1));
+    // `Start::check` bounds it; the clamp keeps the clock arithmetic below
+    // from overflowing whatever arrives.
+    let timeout = Duration::from_secs(job.start.timeout_secs.clamp(1, TIMEOUT_MAX));
     let mut child = match spawn(&job, cfg) {
         Ok(c) => c,
         Err(e) => {
