@@ -48,7 +48,8 @@ def left(secs='30'):
 
 
 def release():
-    leases = json.load(open('/var/lib/k2-node-admin/vm-leases.json')).get('leases', {})
+    # No lease file: root has leased nothing here (matrix.leases).
+    leases = matrix.leases()
     bad = 0
     for l in (l for l in leases.values() if not l.get('released')):
         # The service's accounts: acct_<hex> as root's acct-<hex>.
