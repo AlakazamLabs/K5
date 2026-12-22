@@ -205,6 +205,9 @@ pub enum NoticeError {
     Replay { seq: u64, last: u64 },
     WrongRecipient,
     AddressMismatch,
+    /// A bare name, while this box doesn't know the zone bare names are in
+    /// (`dial::known_peer_label_zone`): try again later.
+    ZoneUnknown,
     Store(String),
 }
 
@@ -224,6 +227,7 @@ impl NoticeError {
                 "409 Conflict"
             }
             Self::Store(_) => "500 Internal Server Error",
+            Self::ZoneUnknown => "503 Service Unavailable",
         }
     }
 
@@ -254,6 +258,7 @@ impl NoticeError {
             Self::WrongRecipient => "wrong_recipient",
             Self::AddressMismatch => "address_mismatch",
             Self::Store(_) => "store_error",
+            Self::ZoneUnknown => "zone_unknown",
         }
     }
 }
@@ -281,6 +286,10 @@ impl std::fmt::Display for NoticeError {
                 "this server stores a different address for that peer than the notice's old address"
             ),
             Self::Store(e) => write!(f, "peer store: {e}"),
+            Self::ZoneUnknown => write!(
+                f,
+                "this server doesn't know yet which zone a bare name is in; send the notice again later"
+            ),
         }
     }
 }
@@ -647,6 +656,15 @@ pub fn apply_verified(
     }
     if n.seq <= peer.address_seq {
         return Err(NoticeError::Replay { seq: n.seq, last: peer.address_seq });
+    }
+    // A bare name means `<name>.<zone>`; while the zone isn't known, every
+    // comparison with it, and a URL that follows it, would be a guess. So
+    // when the peer is saved by a bare name, or the notice names one, nothing
+    // is checked or written and the seq stays free: the sender tries again.
+    let bare = |s: &str| super::dial::is_connect_subdomain_label(s);
+    let names_bare = bare(&peer.subdomain) || bare(&n.old_address.subdomain) || bare(&n.new_address.subdomain);
+    if names_bare && super::dial::known_peer_label_zone().is_none() {
+        return Err(NoticeError::ZoneUnknown);
     }
     check_new_address(store, &n.fingerprint, n, local)?;
 
@@ -1989,6 +2007,53 @@ mod tests {
         trusted(&mut store, &keypair(), "c", "");
         let s = sign(&notice(&k, ("b.k2.dev", ""), ("c.k5.dev", ""), 8, Utc::now()), &k).expect("sign");
         assert!(matches!(apply(&mut store, &body(&s), &local(), Utc::now()), Err(NoticeError::AddressConflict(_))));
+    }
+
+/// A box paired under a bare name with no names list yet doesn't know
+    /// which zone a bare name means. A notice moving a peer saved by its
+    /// public URL to a bare name waits, nothing written and its seq still
+    /// free (a URL in the build's zone would be a guess that nothing later
+    /// corrects), and is taken once the list is there.
+    #[cfg(not(feature = "airgap"))]
+    #[test]
+    fn a_bare_name_waits_while_the_zone_is_unknown() {
+        if !crate::brand::IS_OURS || crate::hosts::PRIMARY_ZONE == crate::hosts::FIRST_ZONE {
+            return; // one zone: always known
+        }
+        with_temp_home(|| {
+            let _airgap = crate::test_env::EnvVar::set(crate::airgap::ENV_VAR, "0");
+            crate::airgap::set_setting_enabled(false);
+            crate::tunnel::names::reset_for_test();
+            let _own = crate::federation::dial::read_own_config_for_test();
+            let cfg = crate::tunnel::config::TunnelConfig { subdomain: "alice".into(), token: "k2c_own".into(), ..Default::default() };
+            crate::tunnel::config::save(&cfg).expect("tunnel.json");
+            assert_eq!(crate::federation::dial::known_peer_label_zone(), None, "paired under a bare name, no list");
+            // The peer saved by its URL, a bare name in the notice; or saved
+            // by a bare name (a box that came from K2: `bob` meant
+            // bob.k2.dev), the notice in full names.
+            for (saved, old, new, after) in [
+                (("", "https://bob.k2.dev"), "bob.k2.dev", "bob2", ("", "https://bob2.k2.dev")),
+                (("", "https://bob.k2.dev"), "bob", "bob2.k2.dev", ("", "https://bob2.k2.dev")),
+                (("bob", ""), "bob.k2.dev", "bob.k5.dev", ("bob.k5.dev", "")),
+            ] {
+                let k = keypair();
+                let mut store = PeerStore::default();
+                let f = trusted(&mut store, &k, saved.0, saved.1);
+                let before = store.get(&f).expect("peer").clone();
+                let s = sign(&notice(&k, (old, ""), (new, ""), 9, Utc::now()), &k).expect("sign");
+                let err = apply(&mut store, &body(&s), &local(), Utc::now()).expect_err("waits");
+                assert!(matches!(err, NoticeError::ZoneUnknown), "{old} -> {new}: {err:?}");
+                assert_eq!(err.status(), "503 Service Unavailable");
+                assert!(matches!(classify(&SendResult::Http(503, err.to_string())), DeliveryOutcome::Retry(_)), "the sender tries again");
+                assert_eq!(store.get(&f).expect("peer"), &before, "{old} -> {new}: nothing written, seq still free");
+                // The list arrives: the same notice is taken, in the list's zone.
+                let _list = crate::federation::dial::hold_k2_dev_names_for_test();
+                apply(&mut store, &body(&s), &local(), Utc::now()).expect("taken once the zone is known");
+                let p = store.get(&f).expect("peer");
+                assert_eq!((p.subdomain.as_str(), p.base_url.as_str(), p.address_seq), (after.0, after.1, 9), "{old} -> {new}");
+            }
+            crate::tunnel::names::reset_for_test();
+        });
     }
 
     /// D3, the sender: the address is the box's full name. A bare label
