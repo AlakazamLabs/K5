@@ -138,7 +138,8 @@ pub fn identity_argv_flag(command: Option<&str>) -> Option<&'static str> {
 /// names a program by a path that may hold spaces and uses `\`, with the
 /// program's extension in any case (`C:\Program Files\nodejs\claude.CMD`),
 /// maybe in quotes and with its arguments after it
-/// ([`windows_program_path`]); then its first word is tried.
+/// ([`windows_program_path`]). Only when that path is not marked (no
+/// quotes, no extension) is its first word tried too.
 fn identity_argv_flag_for(command: Option<&str>, windows: bool) -> Option<&'static str> {
     let command = command.map(str::trim).filter(|s| !s.is_empty())?;
     let flag = |name: &str| match name {
@@ -150,19 +151,23 @@ fn identity_argv_flag_for(command: Option<&str>, windows: bool) -> Option<&'stat
     if windows {
         // A Windows file name is the same in any case.
         let name = |s: &str| k2_core::workspace::provider_resume::windows_program_name(s).to_ascii_lowercase();
-        return flag(&name(windows_program_path(command))).or_else(|| flag(&name(first)));
+        let (path, marked) = windows_program_path(command);
+        let named = flag(&name(path));
+        return if marked { named } else { named.or_else(|| flag(&name(first))) };
     }
     flag(first.rsplit('/').next().unwrap_or(first))
 }
 
-/// The program's path in a Windows command: inside its quotes when it
-/// starts with one (`"C:\Program Files\x\claude.cmd" --y`); else the
-/// shortest start that ends in a program extension, any case, before a
-/// space (`C:\Program Files\x\claude.CMD --y`); else the whole command.
-fn windows_program_path(command: &str) -> &str {
+/// The program's path in a Windows command, and whether the command marks
+/// it: inside its quotes when it starts with one
+/// (`"C:\Program Files\x\claude.cmd" --y`); else the shortest start that
+/// ends in a program extension, any case, before a space
+/// (`C:\Program Files\x\claude.CMD --y`); else the whole command, not
+/// marked.
+fn windows_program_path(command: &str) -> (&str, bool) {
     const EXTENSIONS: [&str; 5] = [".exe", ".cmd", ".bat", ".com", ".ps1"];
     if let Some(rest) = command.strip_prefix('"') {
-        return rest.split('"').next().unwrap_or(rest);
+        return (rest.split('"').next().unwrap_or(rest), true);
     }
     let ends_in_extension = |s: &str| {
         EXTENSIONS.iter().any(|ext| s.len() > ext.len() && s.get(s.len() - ext.len()..).is_some_and(|tail| tail.eq_ignore_ascii_case(ext)))
@@ -172,7 +177,7 @@ fn windows_program_path(command: &str) -> &str {
         .filter(|(_, c)| c.is_whitespace())
         .map(|(at, _)| &command[..at])
         .find(|start| ends_in_extension(start))
-        .unwrap_or(command)
+        .map_or((command, false), |path| (path, true))
 }
 
 /// Splice `brief` onto argv. Concatenates if the flag is already present
@@ -990,6 +995,8 @@ mod tests {
             (r"C:\Program Files\nodejs\claude.CMD --x", Some("--append-system-prompt")),
             (r"C:\Program Files\nodejs\PI.Bat --x --y", Some("--append-system-prompt")),
             (r#""C:\Program Files\other\tool.cmd" claude"#, None),
+            // A marked path is the program: its first word is not tried.
+            (r#""C:\claude.cmd x\tool.exe" --y"#, None),
         ] {
             assert_eq!(identity_argv_flag_for(Some(command), true), flag, "{command}");
         }
