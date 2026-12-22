@@ -37,6 +37,7 @@ import {
   type VideoNoticeText,
 } from '@/lib/voice/video-labels'
 import type { VideoCodec } from '@/lib/voice/video-frame'
+import type { FrameTimingHook } from '@/lib/voice/self-view-timing'
 import { PRODUCT_NAME } from '@/lib/brand'
 
 /** A detached tile's sink stays open this long, so a re-render doesn't flap it. */
@@ -103,6 +104,9 @@ export interface VideoDeps {
   /** Opens the OS privacy pane. False: this OS has none. */
   openPrivacySettings?: (pane: PrivacyPane) => Promise<boolean>
   now: () => number
+  /** Your own camera's sink, while the self-view timing switch is on
+   *  (lib/voice/self-view-timing.ts): its frames' ages. */
+  selfViewTiming?: () => FrameTimingHook | null
 }
 
 export interface AttachOptions {
@@ -333,6 +337,7 @@ export function createVideoController(deps: VideoDeps): VideoController {
             void engine.requestKeyframe(id).catch((err: unknown) => console.warn('[video] keyframe request failed:', err))
           },
           now: deps.now,
+          timing: track === LOCAL_CAMERA_TRACK ? (deps.selfViewTiming?.() ?? undefined) : undefined,
         }),
       }
       s = sink

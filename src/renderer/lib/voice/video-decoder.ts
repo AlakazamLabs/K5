@@ -16,6 +16,7 @@
 
 import { H264_PROBE_CODEC, h264CodecOf, parseFrame, type FrameHeader, type VideoCodec } from './video-frame'
 import type { SinkStats } from './video-engine'
+import type { FrameTimingHook } from './self-view-timing'
 
 /** The WebCodecs pieces this file uses: injected, so tests run without them. */
 export interface WebCodecsEnv {
@@ -90,6 +91,9 @@ export interface SinkDecoderOptions {
   /** The first picture is up (the tile stops showing its placeholder). */
   onPicture?: () => void
   now?: () => number
+  /** Your own camera's sink while the self-view timing switch is on
+   *  (`self-view-timing.ts`): each frame's capture time at each step. */
+  timing?: FrameTimingHook
 }
 
 export class SinkDecoder {
@@ -119,6 +123,7 @@ export class SinkDecoder {
     const { header, payload } = parseFrame(data)
     if (header.width) this.width = header.width
     if (header.height) this.height = header.height
+    if (header.kind !== 'reset') this.opts.timing?.received(header.timestampUs)
     switch (header.kind) {
       case 'reset':
         this.reset()
@@ -130,7 +135,7 @@ export class SinkDecoder {
         this.drawI420(header, payload)
         return
       case 'rgba':
-        this.drawRgba(payload)
+        this.drawRgba(header, payload)
         return
     }
   }
@@ -197,12 +202,12 @@ export class SinkDecoder {
     const env = this.opts.env
     if (!env) {
       // The plugin sends encoded frames only to a webview that said it decodes them.
-      this.stats.dropped += 1
+      this.drop()
       return
     }
     if (h.discontinuity) this.reset()
     if (this.waitingKey && !h.keyframe) {
-      this.stats.dropped += 1
+      this.drop()
       this.askKeyframe()
       return
     }
@@ -216,16 +221,17 @@ export class SinkDecoder {
       }
     } else if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
       // Behind: skip to the next keyframe rather than show old pictures late.
-      this.stats.dropped += 1
+      this.drop()
       this.waitingKey = true
       this.askKeyframe()
       return
     }
     try {
       decoder.decode(new env.EncodedVideoChunk({ type: h.keyframe ? 'key' : 'delta', timestamp: h.timestampUs, data: payload }))
+      this.opts.timing?.queue(decoder.decodeQueueSize)
     } catch (err) {
       // decode() throws for a chunk the decoder can't take in its state.
-      this.stats.dropped += 1
+      this.drop()
       this.reset()
       this.failed(err)
       return
@@ -239,20 +245,21 @@ export class SinkDecoder {
   private drawI420(h: FrameHeader, payload: Uint8Array): void {
     const env = this.opts.env
     if (!env || !this.width || !this.height) {
-      this.stats.dropped += 1
+      this.drop()
       return
     }
     const frame = new env.VideoFrame(payload, { format: 'I420', codedWidth: this.width, codedHeight: this.height, timestamp: h.timestampUs })
     this.picture(frame)
   }
 
-  private drawRgba(payload: Uint8Array): void {
+  private drawRgba(h: FrameHeader, payload: Uint8Array): void {
     const surface = this.opts.surface()
     if (!surface || !this.width || !this.height) {
-      this.stats.dropped += 1
+      this.drop()
       return
     }
     surface.drawRgba(new Uint8ClampedArray(payload.buffer as ArrayBuffer, payload.byteOffset, payload.byteLength), this.width, this.height)
+    this.opts.timing?.drawn(h.timestampUs)
     this.drew()
   }
 
@@ -261,14 +268,21 @@ export class SinkDecoder {
       if (this.closed) return
       const surface = this.opts.surface()
       if (!surface) {
-        this.stats.dropped += 1
+        this.drop()
         return
       }
+      this.opts.timing?.decoded(frame.timestamp)
       surface.draw(frame)
+      this.opts.timing?.drawn(frame.timestamp)
       this.drew()
     } finally {
       frame.close()
     }
+  }
+
+  private drop(): void {
+    this.stats.dropped += 1
+    this.opts.timing?.dropped()
   }
 
   private drew(): void {

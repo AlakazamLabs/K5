@@ -270,7 +270,7 @@ impl Display {
         if changed {
             self.post_reconcile();
         } else {
-            log_debug!("[native-voice] camera self_view preview {generation} ignored (stale)");
+            super::timing::note(&format!("camera self_view preview {generation} ignored (stale)"));
         }
     }
 
@@ -338,13 +338,21 @@ impl Display {
                     Ok(true) => {
                         if !inner.buffers_logged {
                             inner.buffers_logged = true;
-                            log_debug!("[native-voice] camera self_view path=buffers (the camera's frames)");
+                            super::timing::note("camera self_view path=buffers (the camera's frames)");
                         }
                         FrameOutcome::Shown
                     }
                     _ => FrameOutcome::Dropped,
                 }
             }
+        }
+    }
+
+    /// Which picture the window draws now, for the log.
+    pub fn path_name(&self) -> &'static str {
+        match path_of(self.lock().installed) {
+            SelfPath::Buffers => "buffers",
+            SelfPath::Preview { .. } => "preview",
         }
     }
 
@@ -434,7 +442,7 @@ fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
                 // the panel's tree, `display` the panel's display layer.
                 let _ = guarded(|| unsafe { swap_layers(display, old_layer, None) });
                 lock_inner(shared).installed = None;
-                log_debug!("[native-voice] camera self_view path=buffers (preview {old} gone)");
+                super::timing::note(&format!("camera self_view path=buffers (preview {old} gone)"));
                 return;
             }
             PreviewSwap::Install(new) | PreviewSwap::Replace { new, .. } => match wanted {
@@ -448,10 +456,10 @@ fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
         let made = match guarded(|| unsafe { offer.source.new_layer(offer.mirror) }) {
             Ok(Ok(layer)) => layer,
             Ok(Err(why)) | Err(why) => {
-                log_debug!(
-                    "[native-voice] camera self_view preview {generation} failed ({}): path=buffers",
+                super::timing::note(&format!(
+                    "camera self_view preview {generation} failed ({}): path=buffers",
                     super::code(&why)
-                );
+                ));
                 lock_inner(shared).preview.failed(generation);
                 continue;
             }
@@ -476,17 +484,17 @@ fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
                 // SAFETY: the panel's live display layer, on the main thread.
                 let _ = guarded(|| unsafe { flush_layer(display, true) });
                 drop(inner);
-                log_debug!(
-                    "[native-voice] camera self_view path=preview generation={generation} mirror={} (zero hop)",
+                super::timing::note(&format!(
+                    "camera self_view path=preview generation={generation} mirror={} (zero hop)",
                     offer.mirror
-                );
+                ));
                 return;
             }
             Err(why) => {
                 inner.installed = None;
                 inner.preview.failed(generation);
                 drop(inner);
-                log_debug!("[native-voice] camera self_view preview {generation} failed ({why}): path=buffers");
+                super::timing::note(&format!("camera self_view preview {generation} failed ({why}): path=buffers"));
                 // A layer that may or may not be in the tree: out, then
                 // released. The old one (if any) was released in the step
                 // that failed or is still ours: an exception there leaks it

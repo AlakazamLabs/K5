@@ -71,6 +71,41 @@ pub fn voice_self_view(want: bool, anchor: Option<serde_json::Value>) -> bool {
     false
 }
 
+/// The self-view timing switch (the page's `localStorage` flag
+/// `k2.perf.selfViewTiming`; native_voice/self_view_timing.rs): sets it, and
+/// answers kessel-video's clock now, the clock of each self-view frame's
+/// capture time, so the page can age its own frames. Off by default.
+#[cfg(feature = "native-voice")]
+#[tauri::command]
+pub fn voice_self_view_timing_sync(on: bool) -> u64 {
+    crate::native_voice::self_view_timing::set_on(on);
+    tauri_plugin_sew_voice::sew_call_client::kessel_video::now_us()
+}
+
+/// Without the feature there is no native camera clock: 0.
+#[cfg(not(feature = "native-voice"))]
+#[tauri::command]
+pub fn voice_self_view_timing_sync(on: bool) -> u64 {
+    let _ = on;
+    0
+}
+
+/// The page's own self-view tile's ages (numbers only), logged while the
+/// switch is on. Answers whether it was logged.
+#[cfg(feature = "native-voice")]
+#[tauri::command]
+pub fn voice_self_view_timing_report(report: crate::native_voice::self_view_timing::PageTiming) -> bool {
+    crate::native_voice::self_view_timing::page_report(&report)
+}
+
+/// Without the feature nothing is logged.
+#[cfg(not(feature = "native-voice"))]
+#[tauri::command]
+pub fn voice_self_view_timing_report(report: serde_json::Value) -> bool {
+    let _ = report;
+    false
+}
+
 /// Quit with a call up: leave it, bounded. Nothing to do without the feature.
 #[cfg(feature = "native-voice")]
 pub fn leave_on_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
@@ -90,5 +125,7 @@ mod tests {
     fn a_build_without_the_feature_says_so() {
         assert_eq!(voice_native_status(), NativeVoiceStatus { available: false });
         assert!(!voice_self_view(true, None));
+        assert_eq!(voice_self_view_timing_sync(true), 0);
+        assert!(!voice_self_view_timing_report(serde_json::json!({})));
     }
 }

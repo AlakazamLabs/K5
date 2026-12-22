@@ -19,6 +19,8 @@ pub mod device_keys;
 pub mod provider;
 /// Your own camera in a native window of its own (0.46.17, macOS).
 pub mod self_view;
+/// How old your own camera's picture is when shown (0.47.8, off by default).
+pub mod self_view_timing;
 
 use provider::{K2Provider, SavedLogins};
 

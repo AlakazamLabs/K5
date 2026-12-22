@@ -1643,6 +1643,8 @@ pub fn run() {
             commands::native_voice::voice_native_status,
             commands::native_voice::voice_native_session_leave,
             commands::native_voice::voice_self_view,
+            commands::native_voice::voice_self_view_timing_sync,
+            commands::native_voice::voice_self_view_timing_report,
             commands::permissions::permissions_request_apple_events,
             commands::permissions::permissions_request_local_network,
             // Phase 2 Unit 6 — `commands::whats_new::*` shims

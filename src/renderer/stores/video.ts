@@ -11,6 +11,7 @@ import { isWebClient } from '@/lib/is-web'
 import { NativeVideoEngine, type NativeVideoBridge } from '@/lib/voice/native-video-engine'
 import type { NativeStatus } from '@/lib/voice/native-voice-engine'
 import { webCodecsEnv } from '@/lib/voice/video-decoder'
+import { selfViewTimer } from '@/lib/voice/self-view-timing'
 import type { PrivacyPane } from '@/lib/voice/video-labels'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
@@ -102,6 +103,7 @@ export const video: VideoController = createVideoController({
   toast: (text, kind) => useToastStore.getState().addToast(text, kind === 'error' ? 'error' : 'info'),
   openPrivacySettings: (pane) => invoke<boolean>(PRIVACY_COMMAND[pane]),
   now: () => Date.now(),
+  selfViewTiming: selfViewTimer,
 })
 
 function sync(): void {

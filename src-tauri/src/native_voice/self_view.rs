@@ -52,8 +52,10 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_sew_voice::native::{
     CameraFeed, NativePayload, NativeSink, NativeSinkStats, NativeSinkTarget, NativeVideoConsumer, NativeVideoEvent,
 };
-use tauri_plugin_sew_voice::sew_call_client::kessel_video::Facing;
+use tauri_plugin_sew_voice::sew_call_client::kessel_video::{self, Facing, HostClock};
 use tauri_plugin_sew_voice::VoiceControl;
+
+use super::self_view_timing::{self as timing, FrameClock, SharedAges};
 
 #[cfg(target_os = "macos")]
 #[path = "self_view_mac.rs"]
@@ -78,6 +80,9 @@ mod platform {
         }
         pub fn flush(&self, _remove_image: bool) {}
         pub fn preview_clear(&self) {}
+        pub fn path_name(&self) -> &'static str {
+            "buffers"
+        }
         pub fn show<R: tauri::Runtime>(&self, _window: &tauri::Window<R>, _anchor: Option<CssRect>) -> Result<(), String> {
             Err("unsupported".into())
         }
@@ -284,7 +289,7 @@ impl SelfPlan {
                     return;
                 }
                 if self.failed.is_none() {
-                    log_debug!("[native-voice] camera self_view no_pixel_buffer: the page keeps its own");
+                    timing::note("camera self_view no_pixel_buffer: the page keeps its own");
                 }
                 self.failed = Some("no_pixel_buffer".into());
             }
@@ -292,7 +297,7 @@ impl SelfPlan {
                 if self.shown_on.is_none() {
                     return;
                 }
-                log_debug!("[native-voice] camera self_view closed by the person");
+                timing::note("camera self_view closed by the person");
                 self.dismissed = true;
             }
         }
@@ -317,10 +322,10 @@ impl SelfPlan {
                 Ok(()) => {
                     self.sink_open = true;
                     self.feed = Feed::Off;
-                    log_debug!("[native-voice] camera self_view open");
+                    timing::note("camera self_view open");
                 }
                 Err(code) => {
-                    log_debug!("[native-voice] camera self_view refused {code}: the page keeps its own");
+                    timing::note(&format!("camera self_view refused {code}: the page keeps its own"));
                     self.failed = Some(format!("open_refused:{code}"));
                 }
             }
@@ -333,7 +338,7 @@ impl SelfPlan {
             ops.close_sink();
             self.sink_open = false;
             self.feed = Feed::Off;
-            log_debug!("[native-voice] camera self_view closed");
+            timing::note("camera self_view closed");
         }
         // The window: up while the feed is live.
         let want_shown = if self.sink_open && self.feed == Feed::Live { self.parent().cloned() } else { None };
@@ -341,7 +346,7 @@ impl SelfPlan {
             (Some((window, anchor)), false) => match ops.show(&window, anchor) {
                 Ok(()) => self.shown_on = Some(window),
                 Err(why) => {
-                    log_debug!("[native-voice] camera self_view window failed ({why}): the page keeps its own");
+                    timing::note(&format!("camera self_view window failed ({why}): the page keeps its own"));
                     self.failed = Some(format!("window:{why}"));
                     ops.close_sink();
                     self.sink_open = false;
@@ -564,6 +569,8 @@ pub struct SelfCounts {
     pub previewed: AtomicU64,
     /// The feed now: 0 off, 1 live, 2 paused.
     pub feed: AtomicU8,
+    /// Each frame's age while the timing switch is on ([`timing`]).
+    pub ages: SharedAges,
 }
 
 impl SelfCounts {
@@ -647,9 +654,21 @@ impl NativeVideoConsumer for SelfViewFeed {
                 if mirror {
                     add(&self.counts.mirrored);
                 }
+                let timed = timing::is_on();
+                if timed {
+                    let clock = frame_clock(&cam.frame);
+                    self.counts.ages.with(|a| a.arrived(&clock));
+                }
                 // `f` (and so its buffer) lives until this returns.
                 match self.display.frame(&f.payload, mirror, f.discontinuity, f.timestamp_us) {
-                    FrameOutcome::Shown => add(&self.counts.shown),
+                    FrameOutcome::Shown => {
+                        add(&self.counts.shown);
+                        if timed {
+                            // In the display layer, marked to show at once.
+                            let clock = frame_clock(&cam.frame);
+                            self.counts.ages.with(|a| a.shown(&clock));
+                        }
+                    }
                     FrameOutcome::Dropped => add(&self.counts.dropped),
                     FrameOutcome::Preview => add(&self.counts.previewed),
                     FrameOutcome::NoBuffer => {
@@ -671,6 +690,23 @@ impl NativeVideoConsumer for SelfViewFeed {
             NativeVideoEvent::PreviewGone { generation, .. } => self.display.preview_gone(generation),
             _ => {}
         }
+    }
+}
+
+/// A camera frame's two times now (the timing switch): the sample's own
+/// mach time when the backend stamped one, and kessel-video's `capture_us`.
+fn frame_clock(frame: &kessel_video::VideoFrame) -> FrameClock {
+    let capture_ns = frame.host_time.as_ref().filter(|t| matches!(t.clock, HostClock::MachAbsoluteTime)).map(|t| t.nanos);
+    FrameClock { capture_ns, now_ns: timing::mach_now_ns(), capture_us: frame.capture_us, now_us: kessel_video::now_us() }
+}
+
+/// The timing line for this window, while the switch is on.
+fn log_timing(counts: &SelfCounts, path: &str) {
+    if timing::is_on() {
+        let mut line = String::new();
+        let n = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        counts.ages.with(|a| line = a.line(path, n(&counts.no_buffer), n(&counts.dropped)));
+        timing::write(&line);
     }
 }
 
@@ -707,6 +743,7 @@ impl<R: Runtime> SelfOps for RealOps<R> {
         // The sink first: no frame after the flush.
         if let Some(sink) = self.sink.take() {
             log_debug!("[native-voice] {}", stats_line(&sink.stats(), &self.counts));
+            log_timing(&self.counts, self.display.path_name());
             sink.close();
         }
         self.display.flush(true);
@@ -742,6 +779,7 @@ impl<R: Runtime> SelfOps for RealOps<R> {
     fn tick(&mut self) {
         if let Some(sink) = &self.sink {
             log_debug!("[native-voice] {}", stats_line(&sink.stats(), &self.counts));
+            log_timing(&self.counts, self.display.path_name());
         }
     }
 }

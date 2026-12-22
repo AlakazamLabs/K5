@@ -23,6 +23,7 @@ import { isWebClient } from '@/lib/is-web'
 import { peopleTiles } from './call-share'
 import { videoLive } from './call-tile-picture'
 import { LOCAL_CAMERA_TRACK, type LocalVideoState } from './video-engine'
+import { selfViewTimer } from './self-view-timing'
 import type { CallPerson, VideoTile } from './video-labels'
 
 /** Rust's event to every window. */
@@ -116,6 +117,8 @@ let listening: Promise<() => void> | null = null
 
 function ensureListening(): void {
   if (listening) return
+  // The timing switch (off by default): Rust times the native self-view too.
+  selfViewTimer()
   listening = ops
     .listen((payload) => {
       const s = parseSelfViewState(payload)
