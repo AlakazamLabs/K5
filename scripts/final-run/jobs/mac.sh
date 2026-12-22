@@ -8,7 +8,8 @@
 fr_brand "${FR_BRAND:?}"
 # A target folder per brand in the warm slot (the brand is compiled in).
 [ -n "${CARGO_TARGET_DIR:-}" ] && export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/final-run-$FR_BRAND"
-export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS="$FR_CPUS"
+# 4 cargo jobs: a cold k2-core test build with 7 went past the Mac share's 12 GB.
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS="${FR_BUILD_JOBS:-4}"
 FRPC_SRC=/usr/bin/true ./scripts/fetch-frpc.sh >/dev/null 2>&1 || fr_die "frpc stand-in failed"
 # shellcheck disable=SC1091
 source scripts/lib/build-binaries.sh
