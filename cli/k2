@@ -34729,11 +34729,12 @@ cmd_sessions_new() {
         exit 2
     fi
     # --cli names the CLI (cursor runs cursor-agent); --harness names a preset.
+    # Any other --cli goes to the daemon as the harness: it knows every one
+    # this server has, and answers harness_unknown or harness_terminal_only.
     case "$cli" in
         "") ;;
         cursor) harness="cursor-agent" ;;
-        claude|codex|grok|gemini|agy|cursor-agent|pi|hermes) harness="$cli" ;;
-        *) echo "usage: unknown --cli '$cli' (claude, codex, grok, gemini, agy, cursor, pi, hermes)" >&2; exit 2 ;;
+        *) harness="$cli" ;;
     esac
     _sessions_brief_src "$brief_file" "$have_text"
     [ -z "$workspace" ] && workspace="$PROJECT"
@@ -34997,7 +34998,7 @@ if v.get("startedFresh"):
            "conversation_not_captured": "its earlier conversation was not captured",
            "conversation_missing": "its earlier conversation is gone"}
     r = v.get("freshReason")
-    sys.stderr.write("started fresh %s (%s) \u2014 %s; brief re-sent.\n" % (v["address"], v.get("harness"), why.get(r, r)))
+    sys.stderr.write("started fresh %s (%s) \u2014 %s%s.\n" % (v["address"], v.get("harness"), why.get(r, r), "; brief re-sent" if brief else ""))
 elif v.get("resumable") is False:
     sys.stderr.write("note: %s does not support resuming past conversations; stopping and reopening will start a fresh chat.\n" % v.get("harness"))
 '
