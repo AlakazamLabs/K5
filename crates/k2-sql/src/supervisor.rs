@@ -178,6 +178,7 @@ pub fn enable_with(ops: &dyn SystemOps) -> Result<serde_json::Value, EnableError
         if !try_begin_enable() {
             return Err(EnableError::InProgress);
         }
+        let _ = read_clusters(ops);
         let result = apply_ram_fence(ops).map(|()| {
             serde_json::json!({
                 "ok": true,
@@ -211,6 +212,9 @@ fn run_enable_machine(ops: &dyn SystemOps) -> Result<serde_json::Value, EnableEr
     };
 
     set_current("baked");
+    // Which clusters the box has, before any SQL goes to one: the home
+    // cluster is the one on 5432 only when the box has it.
+    let _ = read_clusters(ops);
     mark_step("baked");
 
     set_current("ram");
@@ -226,13 +230,17 @@ fn run_enable_machine(ops: &dyn SystemOps) -> Result<serde_json::Value, EnableEr
     mark_step("gucs");
 
     set_current("catalog");
-    let version_out = ops
-        .run_helper(
-            &["psql", "-d", "postgres", "-tA"],
-            Some(b"SHOW server_version_num;"),
-        )
+    let home = cluster::primary();
+    let version_out = home
+        .helper_psql(ops, "postgres", &["-tA"], Some(b"SHOW server_version_num;"))
         .map_err(|e| fail("catalog", e))?;
     let major = parse_installed_major(&version_out).unwrap_or(0);
+    if !home.is_primary() && major > 0 && i64::from(home.major) != major {
+        return Err(fail(
+            "catalog",
+            format!("{} answers Postgres {major}, but {PRODUCT_NAME} recorded {} — run `{CLI_NAME} db doctor`", home.label(), home.major),
+        ));
+    }
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -241,8 +249,10 @@ fn run_enable_machine(ops: &dyn SystemOps) -> Result<serde_json::Value, EnableEr
              installed_at = COALESCE(installed_at, ?2), updated_at = ?2 WHERE id = 1",
             rusqlite::params![major, now_secs()],
         );
-        // The 5432 cluster's record (0.46.3). A live major that differs
-        // from the record is never rewritten here: the doctor fails (V6).
+        // The 5432 cluster's record (0.46.3), only when the box has one
+        // (`record_primary_major` writes nothing for another home). A live
+        // major that differs from the record is never rewritten here: the
+        // doctor fails (V6).
         if major > 0 {
             if let Err(e) = cluster::record_primary_major(&conn, major as u32) {
                 eprintln!("[db] enable: {e}");
@@ -264,6 +274,46 @@ fn run_enable_machine(ops: &dyn SystemOps) -> Result<serde_json::Value, EnableEr
         "listen": "localhost",
         "alreadyEnabled": false,
     }))
+}
+
+/// Fold the box's clusters into the records (helper protocol 9) and put
+/// right what an older enable left from pg_wrapper's pick
+/// ([`cluster::repair_strays`]). An older helper: the records stay. `true`
+/// when there is nothing more to do (read, or nothing to read with).
+fn read_clusters(ops: &dyn SystemOps) -> bool {
+    if ops.helper_pgmajor().is_err() {
+        return true;
+    }
+    match cluster::reconcile(ops) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("[db] clusters: {e}");
+            false
+        }
+    }
+}
+
+/// [`read_clusters`] once per boot, whatever the sidecar's state: `read`
+/// is set only when it got through, so a helper or Postgres that didn't
+/// answer at boot is asked again at the next pass.
+pub(crate) fn read_clusters_once(ops: &dyn SystemOps, read: &AtomicBool) {
+    if current_status().is_some() && !read.load(Ordering::SeqCst) && read_clusters(ops) {
+        read.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The start of each health-loop pass: the box's clusters first (so the
+/// records the grants read are put right before they are used), then the
+/// grants. A panic in one doesn't stop the other.
+pub(crate) fn pass_start(ops: &dyn SystemOps, read: &AtomicBool, grants: &dyn Fn()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_clusters_once(ops, read)));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(grants));
+}
+
+/// SQL as postgres in the `postgres` database of the home cluster
+/// ([`cluster::primary`]), named to the helper.
+fn home_psql(ops: &dyn SystemOps, flags: &[&str], sql: &[u8]) -> Result<String, String> {
+    cluster::primary().helper_psql(ops, "postgres", flags, Some(sql))
 }
 
 pub fn parse_installed_major(raw: &str) -> Option<i64> {
@@ -374,12 +424,13 @@ fn serving_clusters() -> Vec<(cluster::Cluster, usize)> {
 }
 
 pub fn refresh_health() -> serde_json::Value {
-    let ping = || -> Result<(), String> {
-        RealSystemOps
-            .run_helper(&["psql", "-d", "postgres", "-tA"], Some(b"SELECT 1;"))
-            .map(|_| ())
-    };
-    let health = health_check_with(&RealSystemOps, &ping);
+    refresh_health_with(&RealSystemOps)
+}
+
+/// The poller's look: the units, then `SELECT 1` on the home cluster, named.
+pub fn refresh_health_with(ops: &dyn SystemOps) -> serde_json::Value {
+    let ping = || -> Result<(), String> { home_psql(ops, &["-tA"], b"SELECT 1;").map(|_| ()) };
+    let health = health_check_with(ops, &ping);
     persist_health(&health);
     serde_json::json!({
         "state": health.as_status_str(),
@@ -415,9 +466,13 @@ pub fn spawn_health_loop() {
     let _ = std::thread::Builder::new()
         .name("sql-health".into())
         .spawn(|| loop {
-            // Before the first minute's wait: databases closed to others
-            // after a restore are opened as soon as they can be.
-            let _ = std::panic::catch_unwind(grants_tick);
+            // Before the first minute's wait: the box's clusters folded in
+            // (helper 9) and what an older enable left from pg_wrapper's
+            // pick put right, once per boot, so the grants, the poller,
+            // status and a re-run enable read records of clusters the box
+            // has; then databases closed to others after a restore are
+            // opened as soon as they can be.
+            pass_start(&RealSystemOps, &CLUSTERS_READ, &grants_tick);
             std::thread::sleep(std::time::Duration::from_secs(60));
             if enable_running().load(Ordering::SeqCst) {
                 continue;
@@ -446,15 +501,7 @@ pub fn spawn_health_loop() {
             if current_status().as_deref() == Some("running")
                 && !BOOT_SEAL_DONE.swap(true, Ordering::SeqCst)
             {
-                // Fold the box's clusters into K2's records (helper 9);
-                // older helpers: the records stay as enable wrote them.
-                let _ = std::panic::catch_unwind(|| {
-                    if let Err(e) = cluster::reconcile(&RealSystemOps) {
-                        if !e.starts_with("helper_needed") {
-                            eprintln!("[db] clusters: {e}");
-                        }
-                    }
-                });
+                // The box's clusters were folded in above (CLUSTERS_READ).
                 let _ = std::panic::catch_unwind(|| {
                     let ops = RealSystemOps;
                     for line in super::ops::seal_existing_databases(&ops) {
@@ -474,6 +521,7 @@ pub fn spawn_health_loop() {
 }
 
 static BOOT_SEAL_DONE: AtomicBool = AtomicBool::new(false);
+static CLUSTERS_READ: AtomicBool = AtomicBool::new(false);
 
 /// What [`grants_tick`] has done since this start.
 #[derive(Default)]
@@ -591,6 +639,8 @@ pub fn status_json(include_health: bool) -> serde_json::Value {
         "defaultMajor": majors["defaultMajor"],
         "defaultMajorPinned": majors["defaultMajorPinned"],
         "defaultMajorSource": majors["defaultMajorSource"],
+        "defaultCluster": majors["defaultCluster"],
+        "homeCluster": majors["homeCluster"],
         "supportedMajors": majors["supportedMajors"],
         // A cluster still running after its Postgres package was upgraded
         // (the health loop's last check; --health checks now).
@@ -643,6 +693,9 @@ pub fn majors_json() -> serde_json::Value {
         })
         .collect();
     let (default_major, source) = cluster::default_major_source_in(&conn);
+    // Where `postgres`-database work goes; shown when it isn't on 5432.
+    let home = cluster::primary_in(&conn);
+    let home_json = (!home.is_primary()).then(|| serde_json::json!({"label": home.label(), "port": home.port}));
     serde_json::json!({
         "clusters": clusters.iter().map(cluster::Cluster::json).collect::<Vec<_>>(),
         "databases": dbs.iter().map(|(id, name, m)| {
@@ -660,6 +713,8 @@ pub fn majors_json() -> serde_json::Value {
         "defaultMajor": default_major,
         "defaultMajorPinned": source == "set",
         "defaultMajorSource": source,
+        "defaultCluster": cluster::default_cluster_note_in(&conn),
+        "homeCluster": home_json,
         "supportedMajors": pg_major::SUPPORTED,
     })
 }
@@ -702,10 +757,7 @@ fn pin_gucs_with_retry(ops: &dyn SystemOps) -> Result<(), String> {
     let sql = pin_gucs_sql();
     let mut last = String::new();
     for i in 0..5 {
-        match ops.run_helper(
-            &["psql", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-tA"],
-            Some(sql.as_bytes()),
-        ) {
+        match home_psql(ops, &["-v", "ON_ERROR_STOP=1", "-tA"], sql.as_bytes()) {
             Ok(_) => return Ok(()),
             Err(e) => {
                 last = e;
@@ -857,10 +909,7 @@ fn guc_matches(name: &str, got: &str, want: &str) -> bool {
 
 fn collect_gucs(ops: &dyn SystemOps) -> (serde_json::Value, bool) {
     let sql = guc_show_sql();
-    let raw = match ops.run_helper(
-        &["psql", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-tA"],
-        Some(sql.as_bytes()),
-    ) {
+    let raw = match home_psql(ops, &["-v", "ON_ERROR_STOP=1", "-tA"], sql.as_bytes()) {
         Ok(s) => s,
         Err(_) => {
             return (serde_json::json!({}), false);
@@ -901,7 +950,7 @@ fn collect_gucs(ops: &dyn SystemOps) -> (serde_json::Value, bool) {
 pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
     let baked = is_baked(ops);
     let active = ops.systemctl_query(&["is-active", PG_UNIT]);
-    let ping = ops.run_helper(&["psql", "-d", "postgres", "-tA"], Some(b"SELECT 1;"));
+    let ping = home_psql(ops, &["-tA"], b"SELECT 1;");
     let recorded_major: Option<i64> = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -942,7 +991,7 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
     // Live ≠ recorded major on 5432 is a failure (V6); every other
     // cluster serving databases must be up (V3).
     let live_major = if ping.is_ok() {
-        ops.run_helper(&["psql", "-d", "postgres", "-tA"], Some(b"SHOW server_version_num;"))
+        home_psql(ops, &["-tA"], b"SHOW server_version_num;")
             .ok()
             .and_then(|o| parse_installed_major(&o))
     } else {
@@ -1009,7 +1058,9 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
         serde_json::Value::Null
     } else if major_mismatch {
         serde_json::Value::String(format!(
-            "the 5432 cluster answers Postgres {}, but {PRODUCT_NAME} recorded {} — something outside {PRODUCT_NAME} changed it; do not create or move databases until it is understood",
+            "the {} cluster on {} answers Postgres {}, but {PRODUCT_NAME} recorded {} — something outside {PRODUCT_NAME} changed it; do not create or move databases until it is understood",
+            primary.label(),
+            primary.port,
             live_major.unwrap_or_default(),
             if primary.synthesized { recorded_major.unwrap_or_default() } else { primary.major as i64 }
         ))

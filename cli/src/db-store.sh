@@ -360,8 +360,8 @@ if verb == "status":
     if d.get("lastError"):
         print("last error: %s" % d["lastError"])
     if d.get("defaultMajor") is not None:
-        src = {"set": " (set: k2 db default-major)", "primary": " (this box's 5432 cluster)", "new-install": " (K2's new-install default)"}
-        print("new dbs:   Postgres %s%s" % (d.get("defaultMajor"), src.get(d.get("defaultMajorSource"), "")))
+        src = {"set": " (set: k2 db default-major)", "primary": " (this box's 5432 cluster)", "home": " (no cluster on 5432 here: the major of the first one K2 made)", "new-install": " (K2's new-install default)"}
+        print("new dbs:   Postgres %s%s%s" % (d.get("defaultMajor"), src.get(d.get("defaultMajorSource"), ""), (", %s" % d["defaultCluster"]) if d.get("defaultCluster") else ""))
     for c in d.get("clusters") or []:
         print("cluster:   Postgres %s on %s (%s, %s)" % (c.get("major"), c.get("port"), c.get("role"), c.get("state")))
     for u in d.get("upgradeAvailable") or []:

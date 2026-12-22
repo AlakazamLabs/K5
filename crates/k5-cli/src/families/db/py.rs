@@ -566,6 +566,7 @@ fn src_of(key: Option<&Value>, line: u32) -> Result<&'static str, Raise> {
         Some(Value::Str(t)) => Ok(match t.as_str() {
             Some("set") => SRC_SET,
             Some("primary") => " (this box's 5432 cluster)",
+            Some("home") => SRC_HOME,
             Some("new-install") => SRC_NEW,
             _ => "",
         }),
@@ -575,6 +576,7 @@ fn src_of(key: Option<&Value>, line: u32) -> Result<&'static str, Raise> {
 
 const SRC_SET: &str = concat!(" (set: ", cli_name!(), " db default-major)");
 const SRC_NEW: &str = concat!(" (", product_name!(), "'s new-install default)");
+const SRC_HOME: &str = concat!(" (no cluster on 5432 here: the major of the first one ", product_name!(), " made)");
 
 /// The Python run: its settings and what it printed.
 pub struct Py<'a> {
@@ -1512,8 +1514,13 @@ impl Py<'_> {
         }
         if at(d, "defaultMajor").is_some_and(|v| *v != Value::Null) {
             let src = src_of(at(d, "defaultMajorSource"), line::STATUS_SRC)?;
+            let place = if truthy(at(d, "defaultCluster")) {
+                format!(", {}", st(at(d, "defaultCluster")))
+            } else {
+                String::new()
+            };
             self.print(format!(
-                "new dbs:   Postgres {}{src}",
+                "new dbs:   Postgres {}{src}{place}",
                 st(at(d, "defaultMajor"))
             ));
         }

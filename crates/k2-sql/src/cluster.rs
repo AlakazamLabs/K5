@@ -13,10 +13,21 @@
 //! - [`for_major`] / [`primary`]: by major, and the box's first cluster
 //!   (5432; synthesized from `sql_server.installed_major` before 0201's
 //!   backfill or `enable` recorded it).
-//! - [`Cluster::helper_psql`]: the helper argv. The 5432 cluster keeps
-//!   today's `psql -d <db>` (pg_wrapper's default cluster is the one on
-//!   5432), so helpers below protocol 9 keep working; any other cluster
-//!   adds `--cluster <major>`, which needs `pgmajor` (protocol 9).
+//! - [`Cluster::helper_psql`]: the helper argv. Every call names its
+//!   cluster (`--cluster <major>`, or `<major>-<name>` for a named one),
+//!   the one on 5432 too, and never leans on pg_wrapper's pick: with two
+//!   clusters and none on 5432 pg_wrapper has no default, and
+//!   `/etc/postgresql-common/user_clusters` may name another. Only a helper
+//!   below protocol 9 (no `pgmajor`) gets today's bare `psql -d <db>` for
+//!   the 5432 cluster: it takes nothing else, and it can't have made a
+//!   second cluster.
+//! - [`primary`]: the box's home cluster. The one on 5432 when there is one;
+//!   on a box without it, the first cluster K2 made (its record's
+//!   `created_at`, then its port). `postgres`-database work (enable's
+//!   checks, the health poller, the doctor) and databases with no record go
+//!   there. [`reconcile`] forgets a 5432 record the box doesn't have (an
+//!   older enable wrote one from pg_wrapper's pick) and puts the records of
+//!   databases it sent astray where they really are.
 //! - [`Cluster::client_bin`] + `port`: client tools run that major's own
 //!   binaries with `-p <port>` (V2, V39: pg_dump must be ≥ the server).
 //! - [`Cluster::restore_bins`]: `k2 db restore` takes the cluster's own
@@ -127,7 +138,8 @@ impl Cluster {
         format!("{}-{}", self.major, self.name)
     }
 
-    /// The cluster on 5432: what pg_wrapper picks without `--cluster`.
+    /// The cluster on 5432 (pg_wrapper's pick without `--cluster` only while
+    /// nothing else says otherwise: K2 names it to a helper that takes it).
     pub fn is_primary(&self) -> bool {
         self.port == pg_major::PRIMARY_PORT
     }
@@ -195,16 +207,25 @@ impl Cluster {
         self.port.to_string()
     }
 
+    /// Does the helper get `--cluster <major>` for this `<M>/main` on 5432?
+    /// Yes when it takes it (`pgmajor`) and the cluster is one it finds by
+    /// major (a layout major, K2's data dir). Otherwise the bare argv, the
+    /// only one a helper below protocol 9 takes.
+    fn names_main(&self, ops: &dyn SystemOps) -> bool {
+        pg_major::LAYOUT.contains(&self.major) && self.data_dir == pg_major::data_dir(self.major) && ops.helper_pgmajor().is_ok()
+    }
+
     /// The helper `psql` argv for `db` on this cluster, then `flags`
-    /// (`-v ON_ERROR_STOP=1`, `-tA`, …). The 5432 cluster keeps today's
-    /// argv; any other adds `--cluster <major>` (protocol 9, `pgmajor`).
-    pub fn helper_psql_argv(&self, db: &str, flags: &[&str]) -> Vec<String> {
+    /// (`-v ON_ERROR_STOP=1`, `-tA`, …): `--cluster <M>-<name>` for a named
+    /// cluster (protocol 15), `--cluster <major>` for any `<M>/main`
+    /// (protocol 9), the bare argv only for the 5432 one on a helper below 9.
+    pub fn helper_psql_argv(&self, ops: &dyn SystemOps, db: &str, flags: &[&str]) -> Vec<String> {
         let mut v = vec!["psql".to_string()];
         if self.is_named() {
             // Protocol 15 (`pgnamed`): a named cluster the helper made.
             v.push("--cluster".into());
             v.push(self.wire());
-        } else if !self.is_primary() {
+        } else if !self.is_primary() || self.names_main(ops) {
             v.push("--cluster".into());
             v.push(self.major.to_string());
         }
@@ -228,7 +249,7 @@ impl Cluster {
                 self.port
             ));
         }
-        let argv = self.helper_psql_argv(db, flags);
+        let argv = self.helper_psql_argv(ops, db, flags);
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
         ops.run_helper(&refs, stdin)
     }
@@ -295,14 +316,24 @@ pub fn list() -> Vec<Cluster> {
     list_in(&conn)
 }
 
-/// The box's first cluster (5432): its record, else the legacy one built
-/// from `installed_major`.
+/// The box's home cluster: the record on 5432 unless it is `foreign` (never
+/// K2's); on a box without one, the first cluster K2 made (`role` k2, oldest
+/// record, then lowest port), else the first `adopted` one (K2's layout,
+/// made by hand); with no record at all, the legacy one built from
+/// `installed_major`.
 pub fn primary_in(conn: &rusqlite::Connection) -> Cluster {
     conn.query_row(
-        &format!("SELECT {COLS} FROM sql_clusters WHERE port = ?1"),
+        &format!("SELECT {COLS} FROM sql_clusters WHERE port = ?1 AND role != 'foreign'"),
         rusqlite::params![pg_major::PRIMARY_PORT as i64],
         from_row,
     )
+    .or_else(|_| {
+        conn.query_row(
+            &format!("SELECT {COLS} FROM sql_clusters WHERE role IN ('k2', 'adopted') ORDER BY role != 'k2', created_at, port LIMIT 1"),
+            [],
+            from_row,
+        )
+    })
     .unwrap_or_else(|_| Cluster::legacy_primary(installed_major_in(conn).unwrap_or(0)))
 }
 
@@ -538,12 +569,30 @@ pub fn record_in(conn: &rusqlite::Connection, c: &Cluster, force_role: bool) -> 
 /// refresh its state). Before 0.46.3 nothing recorded it.
 pub fn record_primary_major(conn: &rusqlite::Connection, major: u32) -> Result<Cluster, String> {
     let existing = primary_in(conn);
+    if !existing.is_primary() {
+        // No cluster on 5432 (the home cluster is another): nothing to
+        // record there. A record from pg_wrapper's pick would name a
+        // cluster the box doesn't have.
+        return Ok(existing);
+    }
     if !existing.synthesized && existing.major != major {
         // Live ≠ recorded (V6): never rewrite silently; the doctor fails.
         return Err(format!(
             "the 5432 cluster answers Postgres {major}, but {PRODUCT_NAME} recorded {} — run `{CLI_NAME} db doctor`",
             existing.major
         ));
+    }
+    if existing.synthesized {
+        // A record of `<M>/main` elsewhere is that cluster: never moved to
+        // 5432 by this upsert (keyed on major + name).
+        if let Some(other) = for_named_in(conn, major, pg_major::CLUSTER_NAME).filter(|c| c.port != pg_major::PRIMARY_PORT) {
+            return Err(format!(
+                "Postgres {major} answers here, but {PRODUCT_NAME} recorded {} on {}, not on {} — run `{CLI_NAME} db doctor`",
+                other.label(),
+                other.port,
+                pg_major::PRIMARY_PORT
+            ));
+        }
     }
     let mut c = if existing.synthesized { Cluster::layout(major, pg_major::PRIMARY_PORT, "baked") } else { existing };
     c.state = "online".into();
@@ -573,9 +622,26 @@ pub fn default_major_source_in(conn: &rusqlite::Connection) -> (u32, &'static st
     if let Some(m) = set.filter(|m| (10..=99).contains(m)) {
         return (m as u32, "set");
     }
-    match primary_in(conn).major {
+    let home = primary_in(conn);
+    match home.major {
         0 => (pg_major::NEW_INSTALL, "new-install"),
+        // No cluster on 5432: the major of the first cluster K2 made.
+        m if !home.is_primary() => (m, "home"),
         m => (m, "primary"),
+    }
+}
+
+/// Where `k2 db create` without `--cluster` puts a new database, when that
+/// isn't the cluster on 5432 (None then): `<M>/main` of the default major,
+/// its port, or that it is made on the first create. A named cluster is one
+/// workspace's (a point-in-time restore takes the whole cluster back), so
+/// it is never the default for every workspace, even as the home cluster.
+pub fn default_cluster_note_in(conn: &rusqlite::Connection) -> Option<String> {
+    let (m, _) = default_major_source_in(conn);
+    match for_major_in(conn, m) {
+        Some(c) if c.is_primary() => None,
+        Some(c) => Some(format!("in {} on {}", c.label(), c.port)),
+        None => Some(format!("in {m}/main, which {PRODUCT_NAME} makes on the first create")),
     }
 }
 
@@ -731,9 +797,200 @@ pub fn fold_helper_view_in(conn: &rusqlite::Connection, seen: &[Cluster]) -> Res
 pub fn reconcile(ops: &dyn SystemOps) -> Result<Vec<Cluster>, String> {
     let raw = ops.run_helper(&["clusters"], None)?;
     let seen = parse_helper_clusters(&raw)?;
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        fold_helper_view_in(&conn, &seen)?;
+    }
+    for line in repair_strays(ops, &seen) {
+        eprintln!("[db] clusters: {line}");
+    }
     let db = k2_core::db::shared();
     let conn = db.lock();
-    fold_helper_view_in(&conn, &seen)
+    Ok(list_in(&conn))
+}
+
+/// The question each cluster answers for [`repair_strays`]: its databases.
+pub const DATNAMES_SQL: &str = "SELECT datname FROM pg_catalog.pg_database WHERE NOT datistemplate;\n";
+
+/// What an older enable left on a box whose clusters weren't on 5432. It
+/// read the major through pg_wrapper's pick (the only cluster then) and
+/// recorded `<M>/main` on 5432; databases made while that record was there
+/// went where pg_wrapper sent them. After the helper's view is folded in:
+///
+/// 1. A live database recorded on the `<M>/main` on 5432 (or with no record
+///    of its cluster) that this cluster doesn't have, and that exactly one
+///    other cluster of K2's has, with no other record claiming it there: its
+///    record names that cluster. Nothing at all changes while any of K2's
+///    clusters isn't running or can't say its databases (it could hold
+///    one). A database is left as it is while one of its moves is open, and
+///    so is a name two such records share. The record changes only if it
+///    still says what it said when the clusters were asked.
+/// 2. A `<M>/main` record on 5432 the box doesn't have (no cluster on 5432
+///    in the helper's view), with no live database left on it: forgotten,
+///    under the same lock as the records' changes.
+///
+/// Returns what it did, one line each.
+pub fn repair_strays(ops: &dyn SystemOps, seen: &[Cluster]) -> Vec<String> {
+    type Rec = (String, String, Option<i64>, Option<String>);
+    const OPEN_MOVE: &str = "EXISTS (SELECT 1 FROM sql_moves m WHERE m.database_id = d.id \
+         AND m.state IN ('queued','checking','copying','verifying','switching','interrupted'))";
+    const ON_REC: &str = "d.status != 'dropped' AND (d.cluster_name IS NULL OR d.cluster_name IN ('', 'main')) \
+         AND (d.cluster_major IS NULL OR d.cluster_major = ?1)";
+    let (rec, phantom, candidates, clusters, not_running) = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let Ok(rec) = conn.query_row(
+            &format!("SELECT {COLS} FROM sql_clusters WHERE port = ?1 AND name = ?2"),
+            rusqlite::params![pg_major::PRIMARY_PORT as i64, pg_major::CLUSTER_NAME],
+            from_row,
+        ) else {
+            return Vec::new();
+        };
+        let phantom = !seen.iter().any(|c| c.port == pg_major::PRIMARY_PORT || (c.major == rec.major && c.name == rec.name));
+        let candidates: Vec<Rec> = conn
+            .prepare(&format!("SELECT d.id, d.name, d.cluster_major, d.cluster_name FROM sql_databases d WHERE {ON_REC} AND NOT {OPEN_MOVE}"))
+            .and_then(|mut st| {
+                st.query_map([rec.major as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .map(|it| it.flatten().collect())
+            })
+            .unwrap_or_default();
+        // Every cluster of K2's the box has: each must answer.
+        let mine: Vec<Cluster> = list_in(&conn)
+            .into_iter()
+            .filter(|c| c.role == "k2" || c.role == "adopted")
+            .filter(|c| seen.iter().any(|s| s.major == c.major && s.name == c.name))
+            .collect();
+        let not_running: Vec<String> = mine.iter().filter(|c| c.state != "online").map(Cluster::label).collect();
+        (rec, phantom, candidates, mine, not_running)
+    };
+    let mut out = Vec::new();
+    if !candidates.is_empty() {
+        if !not_running.is_empty() {
+            out.push(format!("left the records as they are: {} isn't running, and could hold a database recorded elsewhere", not_running.join(", ")));
+            return out;
+        }
+        // Every cluster's databases, or no change at all.
+        let mut has: Vec<(Cluster, Vec<String>)> = Vec::new();
+        for c in clusters {
+            let names = c
+                .helper_psql(ops, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(DATNAMES_SQL.as_bytes()))
+                .map(|o| o.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>())
+                .and_then(|n| if n.iter().any(|d| d == "postgres") { Ok(n) } else { Err("its answer has no postgres database".into()) });
+            match names {
+                Ok(n) => has.push((c, n)),
+                Err(e) => {
+                    out.push(format!("left the records as they are: {} didn't say its databases ({e})", c.label()));
+                    return out;
+                }
+            }
+        }
+        let same = |a: &Cluster, b: &Cluster| a.major == b.major && a.name == b.name;
+        let rec_answered = has.iter().find(|(c, _)| same(c, &rec)).map(|(_, n)| n.clone());
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        for (id, name, major, cname) in &candidates {
+            match (&rec_answered, phantom) {
+                (Some(n), _) if n.contains(name) => continue,
+                (None, false) => continue,
+                _ => {}
+            }
+            // Two such records of one name: which is which can't be told.
+            if candidates.iter().filter(|(_, n, _, _)| n == name).count() > 1 {
+                out.push(format!("left database {name} as it is: more than one record of that name is on {}", rec.label()));
+                continue;
+            }
+            let found: Vec<&Cluster> = has.iter().filter(|(c, n)| !same(c, &rec) && n.contains(name)).map(|(c, _)| c).collect();
+            let [there] = found.as_slice() else {
+                continue;
+            };
+            // Another live record already on that cluster with that name
+            // is that one's database, never this one's.
+            let claimed = conn
+                .prepare("SELECT cluster_major, cluster_name FROM sql_databases WHERE name = ?1 AND id != ?2 AND status != 'dropped'")
+                .and_then(|mut st| {
+                    st.query_map(rusqlite::params![name, id], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?)))
+                        .map(|it| it.flatten().collect::<Vec<_>>())
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .any(|(m, n)| {
+                    let m = m.filter(|m| *m > 0).map(|m| m as u32);
+                    let n = n.filter(|n| !n.is_empty() && n != pg_major::CLUSTER_NAME);
+                    recorded_for(&conn, name, m, n).is_ok_and(|c| same(&c, there))
+                });
+            if claimed {
+                continue;
+            }
+            // Only while the record still says what it said when the
+            // clusters were asked (a move, a switch or a drop since wins).
+            let named = there.is_named().then(|| there.name.clone());
+            let changed = conn
+                .execute(
+                    &format!(
+                        "UPDATE sql_databases AS d SET cluster_major = ?2, cluster_name = ?3 WHERE d.id = ?4 AND {ON_REC} \
+                         AND d.cluster_major IS ?5 AND d.cluster_name IS ?6 AND NOT {OPEN_MOVE}"
+                    ),
+                    rusqlite::params![rec.major as i64, there.major as i64, named, id, major, cname],
+                )
+                .unwrap_or(0);
+            if changed == 1 {
+                out.push(format!(
+                    "database {name} was recorded on {} on {}, but that cluster doesn't have it; it is in {} on {}, and its record says so now",
+                    rec.label(),
+                    rec.port,
+                    there.label(),
+                    there.port
+                ));
+            }
+        }
+        if phantom {
+            forget_phantom(&conn, &rec, &mut out);
+        }
+        return out;
+    }
+    if phantom {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        forget_phantom(&conn, &rec, &mut out);
+    }
+    out
+}
+
+/// [`repair_strays`]' second step, under the caller's lock: the `<M>/main`
+/// on 5432 record the box doesn't have goes when no live database is left
+/// on it.
+fn forget_phantom(conn: &rusqlite::Connection, rec: &Cluster, out: &mut Vec<String>) {
+    let left: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sql_databases WHERE status != 'dropped' AND (cluster_name IS NULL OR cluster_name IN ('', 'main')) \
+             AND (cluster_major IS NULL OR cluster_major = ?1)",
+            rusqlite::params![rec.major as i64],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    if left == 0
+        && conn
+            .execute(
+                "DELETE FROM sql_clusters WHERE major = ?1 AND name = ?2 AND port = ?3",
+                rusqlite::params![rec.major as i64, rec.name, pg_major::PRIMARY_PORT as i64],
+            )
+            .is_ok_and(|n| n == 1)
+    {
+        out.push(format!(
+            "forgot the record of {} on {}: this box has no cluster on {}, and no database is recorded there",
+            rec.label(),
+            rec.port,
+            rec.port
+        ));
+    } else if left > 0 {
+        out.push(format!(
+            "{} on {} is recorded but this box has no cluster on {}; {left} database(s) still recorded there could not be found elsewhere — see `{CLI_NAME} db doctor`",
+            rec.label(),
+            rec.port,
+            rec.port
+        ));
+    }
 }
 
 /// Make sure `major` has a running K2 cluster: the record when it is
@@ -1120,3 +1377,11 @@ pub fn database_majors_in(conn: &rusqlite::Connection) -> Vec<(String, String, u
 #[cfg(test)]
 #[path = "cluster_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cluster_home_tests.rs"]
+mod home_tests;
+
+#[cfg(test)]
+#[path = "cluster_repair_tests.rs"]
+mod repair_tests;

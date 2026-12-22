@@ -120,11 +120,21 @@ fn legacy_box_resolves_the_5432_cluster_from_installed_major() {
 }
 
 #[test]
-fn helper_argv_adds_the_cluster_only_off_5432() {
+fn helper_argv_names_the_cluster_whenever_the_helper_takes_it() {
     let p = Cluster::layout(16, 5432, "baked");
-    assert_eq!(p.helper_psql_argv("ws_a", &["-v", "ON_ERROR_STOP=1"]), ["psql", "-d", "ws_a", "-v", "ON_ERROR_STOP=1"]);
+    // A protocol-8 helper takes only the bare argv for the 5432 cluster.
+    let old = FakeSystemOps::default();
+    assert_eq!(p.helper_psql_argv(&old, "ws_a", &["-v", "ON_ERROR_STOP=1"]), ["psql", "-d", "ws_a", "-v", "ON_ERROR_STOP=1"]);
+    // One that takes `--cluster` gets it for 5432 too: never pg_wrapper's pick.
+    let mut new = FakeSystemOps::default();
+    new.query_answers.insert("helper pgmajor".into(), String::new());
+    assert_eq!(p.helper_psql_argv(&new, "ws_a", &["-tA"]), ["psql", "--cluster", "16", "-d", "ws_a", "-tA"]);
+    // Off K2's data dir the helper can't find it by major: the bare argv.
+    let mut moved = p.clone();
+    moved.data_dir = "/srv/pg/16/main".into();
+    assert_eq!(moved.helper_psql_argv(&new, "ws_a", &[]), ["psql", "-d", "ws_a"]);
     let c = Cluster::layout(17, 5433, "created");
-    let argv = c.helper_psql_argv("ws_b", &["-tA"]);
+    let argv = c.helper_psql_argv(&old, "ws_b", &["-tA"]);
     assert_eq!(argv, ["psql", "--cluster", "17", "-d", "ws_b", "-tA"]);
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
     assert!(helper_psql_argv_ok(&refs[1..]));

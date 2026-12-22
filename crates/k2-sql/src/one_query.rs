@@ -121,7 +121,7 @@ fn end_backend(ops: &dyn super::SystemOps, cl: &crate::cluster::Cluster, db: &st
         super::pg_quote_literal(user)
     );
     refuse_su_input(Some(sql.as_bytes()))?;
-    let argv = cl.helper_psql_argv("postgres", &["-v", "ON_ERROR_STOP=1", "-tA"]);
+    let argv = cl.helper_psql_argv(ops, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"]);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let out = ops.run_helper_within(&argv, sql.as_bytes(), HELPER_WAIT)?;
     if out.lines().any(|l| l.trim() == "f") {

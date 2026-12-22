@@ -80,7 +80,7 @@
 1 cli src/renderer/lib/thread-reply.ts keeper: stored; the first build's Thread reply header, parsed in messages that build wrote (they always say k2)
 19 value src/renderer/components/Wiki/WikiPage.tsx keeper: wire+inert; the wiki index's scope (daemon); the page's own view mode (also read when a kept page is shown again)
 11 value crates/k2-signer/src/verbs.rs keeper: outside; k2sign's project id for this repo's releases
-10 value crates/k2-sql/src/cluster.rs keeper: stored; the Postgres cluster record's role
+12 value crates/k2-sql/src/cluster.rs keeper: stored; the Postgres cluster record's role
 7 value crates/k2-docs/src/docs/host.rs keeper: stored; the docs audit's actor
 7 value src-tauri/src/commands/settings.rs debt: command (6 lines); B9; keeps: outside; the package's lib folder
 6 value src/renderer/lib/zen/garden-access-api.ts keeper: wire; the Garden access actor and signer kind from the daemon

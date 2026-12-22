@@ -47,6 +47,7 @@ server   crates/k2-root-helper/src/pg_restore.rs flush_source 2
 server   crates/k2-root-helper/src/pg_restore.rs restore_body 3
 server   crates/k2-sql/src/cluster.rs health_of 1
 door     crates/k2-sql/src/cluster.rs helper_psql_argv 1
+catalog  crates/k2-sql/src/cluster.rs repair_strays 1
 catalog  crates/k2-sql/src/compat_ops.rs auth_schema_owner 1
 catalog  crates/k2-sql/src/compat_ops.rs exposure 1
 catalog  crates/k2-sql/src/compat_ops.rs keys_without_index 1
@@ -155,10 +156,7 @@ server   crates/k2-sql/src/pitr.rs mark 4
 server   crates/k2-sql/src/pitr.rs markers_safe 1
 door     crates/k2-sql/src/pitr.rs psql 1
 rows     crates/k2-sql/src/pitr.rs table_counts 1
-server   crates/k2-sql/src/supervisor.rs collect_gucs 1
-server   crates/k2-sql/src/supervisor.rs doctor_with 2
-server   crates/k2-sql/src/supervisor.rs pin_gucs_with_retry 1
-server   crates/k2-sql/src/supervisor.rs refresh_health 1
+server   crates/k2-sql/src/supervisor.rs home_psql 1
 server   crates/k2-sql/src/supervisor.rs run_enable_machine 1
 server   crates/k2-sql/src/switch.rs prepare 2
 door     crates/k2-sql/src/switch.rs psql 1

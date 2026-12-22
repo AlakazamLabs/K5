@@ -46,7 +46,7 @@ fn the_lines_that_raise_are_the_shell_s() {
             line::STATUS,
             "print(\"supported: %s\" % d.get(\"supported\"))",
         ),
-        (line::STATUS_SRC, "print(\"new dbs:   Postgres %s%s\""),
+        (line::STATUS_SRC, "print(\"new dbs:   Postgres %s%s%s\""),
         (line::STATUS_CLUSTERS, "for c in d.get(\"clusters\") or []:"),
         (line::STATUS_CLUSTER, "print(\"cluster:   Postgres"),
         (

@@ -3620,6 +3620,7 @@ mod tests {
     mod real_pg_lock;
     mod real_pg_majors;
     mod real_pg_named;
+    mod real_pg_no_main;
     mod real_pg_query_errors; mod real_pg_migrate_dir;
     mod real_pg_guest_principal;
     mod real_pg_helpers;

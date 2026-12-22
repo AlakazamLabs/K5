@@ -140,6 +140,13 @@ pub trait SystemOps: Send + Sync {
     fn run_sql(&self, c: &super::ops::one_query::RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
         super::ops::one_query::run(c, sql)
     }
+    /// Does the root helper take `psql --cluster <M>` (protocol 9,
+    /// `namespaces.pgmajor`)? Then every call names its cluster, the one on
+    /// 5432 too; an older helper only takes the bare argv (it can't have
+    /// made a second cluster). `Err` = the `helper_needed: …` message.
+    fn helper_pgmajor(&self) -> Result<(), String> {
+        pgmajor_gate()
+    }
     /// Does the root helper speak named clusters (protocol 15,
     /// `namespaces.pgnamed`)? `Err` = the `helper_needed: …` message.
     fn helper_pgnamed(&self) -> Result<(), String> {
@@ -1620,6 +1627,15 @@ impl SystemOps for FakeSystemOps {
         self.record(format!("systemctl? {key}"));
         self.query_answers.get(&key).cloned().unwrap_or_default()
     }
+    /// A protocol-8 helper unless a test sets `helper pgmajor` (the
+    /// fake's `clusters` verbs answer only what a test set up, too).
+    fn helper_pgmajor(&self) -> Result<(), String> {
+        if self.query_answers.contains_key("helper pgmajor") {
+            Ok(())
+        } else {
+            Err(concat!("helper_needed: a second Postgres major needs k2-root-helper protocol 9 (this box: protocol 8). Run `", k2_core::cli_name!(), " root-helper update`.").into())
+        }
+    }
     fn helper_pgnamed(&self) -> Result<(), String> {
         if self.query_answers.contains_key("helper pgnamed") {
             Ok(())
@@ -1679,6 +1695,19 @@ impl SystemOps for FakeSystemOps {
         }
         if args.contains(&"--cluster") && self.query_answers.contains_key("helper refuses --cluster") {
             return Err("helper_needed: a second Postgres major needs k2-root-helper protocol 9".into());
+        }
+        // pg_wrapper's own pick for a bare `psql` (no `--cluster`), when a
+        // test says which ports the box's clusters have
+        // (`query_answers["pg_wrapper ports"]`, comma-separated): the only
+        // cluster, else the one on 5432, else its refusal.
+        if args.first().copied() == Some("psql") && !args.contains(&"--cluster") {
+            if let Some(ports) = self.query_answers.get("pg_wrapper ports") {
+                let ports: Vec<&str> = ports.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+                if ports.len() != 1 && !ports.contains(&"5432") {
+                    self.record(format!("pg_wrapper refused {joined}"));
+                    return Err("psql exit 1: Error: No existing cluster is suitable as a default target. Please see man pg_wrapper(1) how to specify one.".into());
+                }
+            }
         }
         self.record(format!(
             "helper {joined} stdin={}",
