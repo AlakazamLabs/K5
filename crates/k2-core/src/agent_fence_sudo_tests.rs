@@ -87,6 +87,7 @@ fn the_daemon_never_wraps_a_fenced_session_without_landlock() {
         workspace: Some(std::env::temp_dir()),
         scope: None,
         secrets_dir: None,
+        profile_reads: Vec::new(),
         given: Default::default(),
         record: false,
     };

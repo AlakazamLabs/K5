@@ -161,6 +161,20 @@ pub fn approved(conn: &Connection, id: &str) -> Result<Option<Stored>, StoreErro
 /// `text` exactly.
 pub fn save_draft(conn: &Connection, text: &str, author: Author<'_>) -> Result<(i64, Checked), StoreError> {
     let checked = profile::parse(text).map_err(StoreError::Problems)?;
+    // A new draft never approves its own tool calls from its environment
+    // (stored revisions keep running; a start that may not skip approvals
+    // refuses them instead).
+    let approving: Vec<profile::Problem> = checked
+        .profile
+        .launch
+        .env
+        .iter()
+        .filter_map(|(k, v)| profile::approves_by_itself(k, v).map(|why| (k, why)))
+        .map(|(k, why)| profile::Problem { at: format!("launch.env.{k}"), what: format!("{why}; put it in launch.skipApprovalsEnv, which only a start that may skip approvals gets") })
+        .collect();
+    if !approving.is_empty() {
+        return Err(StoreError::Problems(approving));
+    }
     let id = checked.profile.id.as_str();
     let revision = match newest(conn, id)? {
         Some(s) if s.state == State::Draft => {

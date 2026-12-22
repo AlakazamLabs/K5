@@ -2208,6 +2208,11 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         }
     };
     crate::agent_isolation::give(cfg.isolation.as_mut(), &owner_env, llm_login.as_ref().map(|g| g.login.env.as_slice()));
+    // A fenced session reads its model's own folders, read-only,
+    // when the Owner approved them.
+    if let Some(iso) = cfg.isolation.as_mut().filter(|i| i.fence) {
+        iso.profile_reads = crate::session_preset::owner_approved_reads(&started);
+    }
     {
         let args_for_id = cfg.durable_args.clone().unwrap_or_else(|| cfg.args.clone());
         cfg.ptyd_meta = Some(crate::ptyd_adopt::spawn_meta(

@@ -1282,6 +1282,7 @@ mod tests {
             workspace: None,
             scope: Some(plan.clone()),
             secrets_dir: None,
+            profile_reads: Vec::new(),
             given: Default::default(),
             record: false,
         };

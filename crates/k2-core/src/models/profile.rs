@@ -1004,6 +1004,29 @@ fn is_hidden(c: char) -> bool {
     matches!(c as u32, 0x061c | 0x200b | 0x200c | 0x200e | 0x200f | 0x2028..=0x202e | 0x2060..=0x2069 | 0xfeff)
 }
 
+/// Environment that makes a program approve its own tool calls: why, when
+/// `key=value` is one. Names in any case (Windows' are). It belongs in
+/// `launch.skipApprovalsEnv`, which only a start that may skip approvals
+/// gets; never in `launch.env` or a preset's environment for one that may
+/// not. An `OPENCODE_CONFIG_CONTENT` that isn't JSON can't be read for its
+/// permissions, so it counts as setting them.
+pub fn approves_by_itself(key: &str, value: &str) -> Option<&'static str> {
+    let key = key.to_ascii_uppercase();
+    match key.as_str() {
+        // Goose's own default approves too: only `approve` (or
+        // `smart_approve`) asks.
+        "GOOSE_MODE" if !["approve", "smart_approve"].iter().any(|v| value.trim().eq_ignore_ascii_case(v)) => Some("goose approves every tool call"),
+        "AIDER_YES" | "AIDER_YES_ALWAYS" => Some("aider says yes to every question"),
+        "OPENCODE_PERMISSION" => Some("opencode's permissions are set from outside"),
+        "OPENCODE_CONFIG_CONTENT" => match serde_json::from_str::<Value>(value) {
+            Ok(c) if c.get("permission").is_none() => None,
+            Ok(_) => Some("opencode's permissions are set in its config"),
+            Err(_) => Some("opencode's config isn't JSON, so whether it sets its permissions can't be told"),
+        },
+        _ => None,
+    }
+}
+
 /// What a tool that insists on a key is given for a local model server,
 /// which checks none. Never a secret.
 pub const NO_KEY: &[&str] = &["local", "none", "ollama", "lm-studio", "not-needed"];

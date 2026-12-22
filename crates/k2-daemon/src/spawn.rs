@@ -789,6 +789,11 @@ fn spawn_agent_session_v2_with_inner(
         .map_err(|e| format!("LLM token: {e}"))?
     };
     crate::agent_isolation::give(cfg.isolation.as_mut(), &owner_env, llm_login.as_ref().map(|g| g.login.env.as_slice()));
+    // A fenced session reads its model's own folders, read-only,
+    // when the Owner approved them.
+    if let Some(iso) = cfg.isolation.as_mut().filter(|i| i.fence) {
+        iso.profile_reads = crate::session_preset::owner_approved_reads(&started);
+    }
     // 0.46.9 (hb_stale): what a heartbeat session starts on, so a later
     // fire can tell when the token a new start would pick has changed.
     let hb_started_on = if canonical_key.contains(":hb:") {

@@ -603,6 +603,11 @@ pub struct SessionIsolation {
     /// The secrets folder the vault made for this session (set by the spawn
     /// path after the vault; the fence opens it read-only, review V2).
     pub secrets_dir: Option<PathBuf>,
+    /// A model's own settings folders (`profile.reads`) its Owner approved
+    /// for this revision (open-ended sidecars): a fenced session reads
+    /// them, never writes, and never one [`crate::agent_fence::reach_refusal`]
+    /// refuses (K5's home, a credential folder, another workspace).
+    pub profile_reads: Vec<PathBuf>,
     /// What a person set for this session, or K2's login step chose, that its
     /// fence's view takes by name ([`crate::agent_fence::given_names`]):
     /// `PATH` and the harness home variables. Empty: the server's own only.
@@ -613,6 +618,28 @@ pub struct SessionIsolation {
     /// unplaced, recorded), and a fenced session keeps the shared terminal
     /// mode (no device rule on the scope).
     pub record: bool,
+}
+
+/// The Owner-approved `profile.reads` of the model a fenced session
+/// runs, read-only, each only when the daemon may read it for this agent
+/// (unfenced reach: never K5's home, a credential folder or another
+/// workspace). Folders that don't exist are left out.
+pub fn add_profile_reads(view: &mut crate::agent_fence::FenceView, reads: &[PathBuf], home: &Path, k2_home: &Path, ws: &Path, tmp: &Path) {
+    let reach = crate::agent_fence::AgentReach { home, k2_home, workspace: ws, tmp_dir: Some(tmp), fenced: false };
+    for r in reads {
+        if !r.is_dir() {
+            continue;
+        }
+        if let Some(why) = crate::agent_fence::reach_refusal(&reach, r) {
+            crate::log_debug!("[agents] a model's folder isn't opened: {why}");
+            continue;
+        }
+        let Ok(real) = std::fs::canonicalize(r) else { continue };
+        let rule = real.to_string_lossy().into_owned();
+        if !view.ro.contains(&rule) && !view.rw.contains(&rule) {
+            view.ro.push(rule);
+        }
+    }
 }
 
 /// The isolation for a session of agent `ws`: identity when the box has
@@ -638,6 +665,7 @@ pub fn intent(ws: &str, passthrough: bool, fence_on: bool, workspace: Option<&Pa
         workspace: workspace.map(Path::to_path_buf),
         scope,
         secrets_dir: None,
+        profile_reads: Vec::new(),
         given: Default::default(),
         record,
     })
@@ -797,7 +825,8 @@ pub fn wrap_with(
         // What a harness home opened entry by entry needs (its own Claude
         // Code project folder, Codex's folders) exists before the view names it.
         crate::agent_fence::prepare_harness_homes(&inputs);
-        let view = default_view(&inputs)?;
+        let mut view = default_view(&inputs)?;
+        add_profile_reads(&mut view, &iso.profile_reads, &home, &k2_home, ws, &tmp);
         spec.fence = Some(view);
         fence_env(&mut spec, &tmp);
         // M2: the Unix-socket block (enforce where supported, `K2_AGENT_SOCKBLOCK`).

@@ -1075,10 +1075,11 @@ async fn owner_new_list_stop_resume_and_msg_wake() {
         (r.status, error_code(&r).as_str()),
         (400, "harness_unknown")
     );
+    // Open-ended sidecars: aider takes no messages, a terminal only.
     let r = new_sidecar(d.port, OWNER, &ws, "x2", "aider", None);
     assert_eq!(
         (r.status, error_code(&r).as_str()),
-        (400, "harness_not_supported"),
+        (400, "harness_terminal_only"),
         "{}",
         r.body
     );

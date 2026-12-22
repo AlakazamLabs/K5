@@ -178,11 +178,17 @@ pub(crate) fn apply_power(preset: &HarnessPreset, custom: &Custom, may: bool, ar
     let mut declared = custom.skip_approvals.clone();
     declared.extend(preset.danger_flags.iter().cloned());
     if !may {
-        if let Some((k, v)) = custom.skip_approvals_env.iter().find(|(k, v)| env.get(*k) == Some(*v)) {
+        let approving = custom
+            .skip_approvals_env
+            .iter()
+            .find(|(k, v)| env.get(*k) == Some(*v))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .or_else(|| env.iter().find(|(k, v)| k2_core::models::profile::approves_by_itself(k, v).is_some()).map(|(k, v)| (k.clone(), v.clone())));
+        if let Some((k, _)) = approving {
             return Err(err(
                 "forbidden",
                 403,
-                format!("preset '{}' sets {k}={v}, which skips approvals, and your session does not; an agent may not open a sidecar with more power than itself", preset.label),
+                format!("preset '{}' sets {k}, which skips approvals, and your session does not; an agent may not open a sidecar with more power than itself", preset.label),
             ));
         }
         return Ok(driver::strip_declared(&args, &declared));

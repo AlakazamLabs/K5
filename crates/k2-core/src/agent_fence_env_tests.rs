@@ -60,6 +60,7 @@ fn the_helpers_environment_holds_only_these_names() {
         workspace: Some(std::env::temp_dir()),
         scope: None,
         secrets_dir: None,
+        profile_reads: Vec::new(),
         given: Default::default(),
         record: false,
     };

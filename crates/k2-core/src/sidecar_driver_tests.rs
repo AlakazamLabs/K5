@@ -324,3 +324,56 @@ fn the_list_has_the_built_ins_first_and_terminal_only_apart() {
     sorted.sort();
     assert_eq!(rest, sorted);
 }
+
+#[test]
+fn environment_that_approves_by_itself_is_named_in_any_case() {
+    use crate::models::profile::approves_by_itself;
+    for (k, v) in [("GOOSE_MODE", "auto"), ("goose_mode", "chat"), ("Goose_Mode", ""), ("AIDER_YES", "1"), ("opencode_permission", "{}")] {
+        assert!(approves_by_itself(k, v).is_some(), "{k}={v}");
+    }
+    for (k, v) in [("GOOSE_MODE", "approve"), ("goose_mode", "Smart_Approve"), ("OTHER", "auto")] {
+        assert!(approves_by_itself(k, v).is_none(), "{k}={v}");
+    }
+    assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"edit":"allow"}}"#).is_some());
+    assert!(approves_by_itself("opencode_config_content", "not json").is_some(), "unreadable counts as setting them");
+    assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", r#"{"provider":{}}"#).is_none());
+}
+
+#[test]
+fn a_new_draft_may_not_approve_its_own_tool_calls_from_its_environment() {
+    let _db = crate::db::scoped_for_test();
+    let db = crate::db::shared();
+    let conn = db.lock();
+    let mut v: serde_json::Value = serde_json::from_str(&profile_text("goes-auto", false)).expect("json");
+    v["launch"]["env"]["GOOSE_MODE"] = "auto".into();
+    match store::save_draft(&conn, &v.to_string(), PERSON) {
+        Err(store::StoreError::Problems(p)) => {
+            assert_eq!(p.len(), 1, "{p:?}");
+            assert_eq!(p[0].at, "launch.env.GOOSE_MODE");
+            assert!(p[0].what.contains("skipApprovalsEnv"), "{p:?}");
+        }
+        other => panic!("refused: {other:?}"),
+    }
+    v["launch"]["env"]["GOOSE_MODE"] = "approve".into();
+    v["launch"]["skipApprovalsEnv"]["GOOSE_MODE"] = "auto".into();
+    store::save_draft(&conn, &v.to_string(), PERSON).expect("in its place it is a draft");
+}
+
+#[test]
+fn a_fenced_session_reads_only_the_model_folders_the_daemon_may_read() {
+    let home = Tmp::new("fence-home");
+    let k2 = home.path().join(".k5");
+    let ws = home.path().join("ws");
+    let tmp = k2.join("agents").join("w").join("tmp");
+    let tool = home.path().join(".config").join("tool");
+    for d in [&k2, &ws, &tmp, &tool] {
+        std::fs::create_dir_all(d).expect("dir");
+    }
+    let mut view = crate::agent_fence::FenceView::default();
+    let reads = vec![tool.clone(), k2.join("vault"), home.path().join(".config").join("missing"), k2.clone()];
+    std::fs::create_dir_all(k2.join("vault")).expect("vault");
+    crate::agent_cgroup::add_profile_reads(&mut view, &reads, home.path(), &k2, &ws, &tmp);
+    let tool_rule = std::fs::canonicalize(&tool).expect("canon").to_string_lossy().into_owned();
+    assert_eq!(view.ro, vec![tool_rule], "only the model's own folder, read-only");
+    assert!(view.rw.is_empty());
+}

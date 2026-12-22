@@ -56,6 +56,7 @@ mod remote_session_shell_integration;
 #[cfg(unix)]
 mod session_origin_integration;
 mod sidecar_cli_integration;
+mod sidecar_open_ended_integration;
 #[cfg(unix)]
 mod sidecar_worktree_integration;
 mod spawn_fail_keeps_pin_integration;

@@ -134,3 +134,19 @@ fn a_refresh_answer_says_it_started_fresh() {
     let refused = crate::awareness_ws::HandlerResult { status: "409 Conflict", body: "{}".into() };
     assert_eq!(refresh_answer(refused, None).body, "{}");
 }
+
+#[test]
+fn an_environment_that_approves_by_itself_is_refused_for_a_caller_without_skip_power() {
+    let mut c = custom(None, Source::Profile);
+    c.skip_approvals_env.clear();
+    for (k, v) in [("goose_mode", "auto"), ("OPENCODE_CONFIG_CONTENT", "not json")] {
+        let p = preset(&c, &["--plain"], &[(k, v)]);
+        let mut env = p.env.clone();
+        let e = apply_power(&p, &c, false, p.args.clone(), &mut env).unwrap_err();
+        assert_eq!((e.code, e.status), ("forbidden", 403), "{k}: {}", e.hint);
+        assert!(!e.hint.contains(v), "the value stays out of the answer: {}", e.hint);
+        // A caller that may skip approvals keeps what the preset says.
+        let mut env = p.env.clone();
+        assert!(apply_power(&p, &c, true, p.args.clone(), &mut env).is_ok(), "{k}");
+    }
+}

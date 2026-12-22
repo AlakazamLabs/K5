@@ -398,6 +398,7 @@ fn a_fenced_pane_start_is_refused_before_the_mint() {
         workspace: Some(s.dir.clone()),
         scope: None,
         secrets_dir: None,
+        profile_reads: Vec::new(),
         given: Default::default(),
         record: false,
     };

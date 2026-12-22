@@ -451,6 +451,29 @@ pub(crate) fn member_may_start(preset_id: Option<&str>, main_chat: bool, program
     program == its_program && named(program) && as_saved
 }
 
+/// The model's own settings folders (`profile.reads`) a fenced
+/// session of it reads, when this revision took the Owner's yes: it
+/// needed the Owner ([`k2_core::models::review::owners`]), and nobody else
+/// may add one that does (`owner_only`; the `model.approve-wider` card is
+/// the Owner's, on a computer). A shipped profile run as it is, a preset
+/// with no profile, and anything that can't be checked: none.
+pub(crate) fn owner_approved_reads(started: &Started) -> Vec<std::path::PathBuf> {
+    let Some(m) = started.model.as_ref() else { return Vec::new() };
+    let Some(p) = m.profile().filter(|p| m.revision.is_some() && !m.is_shipped() && !p.reads.is_empty()) else { return Vec::new() };
+    let Ok(program) = crate::model_routes::program_of(p) else { return Vec::new() };
+    let others = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        crate::model_routes::other_folders(&conn)
+    };
+    let Ok(others) = others else { return Vec::new() };
+    if k2_core::models::review::owners(p, &program, &others).is_empty() {
+        return Vec::new();
+    }
+    let Some(home) = k2_core::paths::home_dir() else { return Vec::new() };
+    p.reads.iter().filter_map(|r| r.strip_prefix("~/")).map(|r| home.join(r)).collect()
+}
+
 /// How an added model answers, said once at its start where its profile
 /// names a flag for that: nothing else on its side knows. A model test says
 /// the same words, so what it proves is what a session gets.

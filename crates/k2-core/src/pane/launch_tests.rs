@@ -969,6 +969,7 @@ fn isolation(identity: bool, fence: bool) -> crate::agent_cgroup::SessionIsolati
         workspace: Some(PathBuf::from("/w/example")),
         scope: None,
         secrets_dir: None,
+        profile_reads: Vec::new(),
         given: Default::default(),
         record: false,
     }
