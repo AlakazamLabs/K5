@@ -267,6 +267,8 @@ fn read_source(h: &mut Frames, start: &Start, tx: SyncSender<Vec<u8>>) -> Result
 enum Ev {
     /// The command's raw wait status.
     Ended(i32),
+    /// Its status can't be had (something else reaped it).
+    Lost,
     Cancel,
     HostGone(String),
 }
@@ -318,7 +320,10 @@ fn wait_for(pid: i32, reap_all: bool, tx: Sender<Ev>) {
             match std::io::Error::last_os_error().raw_os_error() {
                 Some(libc::EINTR) => {}
                 _ if reap_all => std::thread::sleep(Duration::from_millis(50)),
-                _ => return,
+                _ => {
+                    let _ = tx.send(Ev::Lost);
+                    return;
+                }
             }
         }
     });
@@ -456,7 +461,9 @@ fn run(h: Frames, out: &Out, job: Job, cfg: &Config) -> Ended {
         }
         let wake = next_stats.min(kill_at.unwrap_or(deadline));
         match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
-            Ok(Ev::Ended(st)) => break st,
+            Ok(Ev::Ended(st)) => break Some(st),
+            // No status will come: say so instead of an exit.
+            Ok(Ev::Lost) | Err(RecvTimeoutError::Disconnected) => break None,
             Ok(Ev::Cancel) if kill_at.is_none() => {
                 signal(pid, cg, libc::SIGTERM);
                 kill_at = Some(Instant::now() + cfg.grace);
@@ -468,7 +475,6 @@ fn run(h: Frames, out: &Out, job: Job, cfg: &Config) -> Ended {
                 kill_at = Some(Instant::now());
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => unreachable!("the wait thread holds a sender until it reports"),
         }
     };
     drop(stats_tx);
@@ -484,6 +490,13 @@ fn run(h: Frames, out: &Out, job: Job, cfg: &Config) -> Ended {
     if let Some(e) = gone {
         return Ended::HostGone(e);
     }
+    let Some(st) = st else {
+        let f = fail("internal", "the command's exit status was lost");
+        return match out.end(&GuestFrame::Fail(f.clone())) {
+            Ok(()) => Ended::Fail(f),
+            Err(e) => Ended::HostGone(e),
+        };
+    };
     let (code, sig) = status(st);
     let oom_in_guest = code != Some(0) && cg.is_some_and(|g| g.oom_kills() > 0);
     let _ = out.send(&GuestFrame::Stats(stats(cfg)));
