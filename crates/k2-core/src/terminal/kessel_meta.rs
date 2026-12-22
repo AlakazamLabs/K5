@@ -11,7 +11,7 @@
 //!   "label": "<text>",
 //!   "label_source": "pty" | "seed" | "locked",
 //!   "pin": null | {"cols": N, "rows": N, "set_by": "<who>" | null},
-//!   "osc5377_gen": N
+//!   "osc5377": {"gen", "pseq", "rseq", "subscribed"}   (osc-5377 builds only)
 //! }
 //! ```
 //!
@@ -19,8 +19,10 @@
 //! [`KEY`] yet), [`for_adoption`] writes that object once from the old
 //! keys. It is pure (the caller sends the result to ptyd) and leaves every
 //! other key, the old ones included, as it was, so an old-path daemon that
-//! adopts the session later still reads them. `osc5377_gen` starts at 0: an
-//! old-path session never had OSC 5377.
+//! adopts the session later still reads them. No `osc5377` block: an
+//! old-path session never had OSC 5377, and kessel-term writes no block for
+//! a gen of 0 (its counters start fresh; it writes the block itself once
+//! the adopted session goes live).
 
 use serde_json::{json, Map, Value};
 
@@ -64,7 +66,6 @@ pub fn for_adoption(meta: &Value) -> Option<Value> {
         "label": obj.get("label").and_then(Value::as_str).unwrap_or_default(),
         "label_source": label_source_word(obj.get("label_source")),
         "pin": pin(obj.get("pin")),
-        "osc5377_gen": 0,
     });
     out.insert(KEY.to_string(), state);
     Some(Value::Object(out))
@@ -96,11 +97,12 @@ mod tests {
         let new = for_adoption(&old).expect("an old-path session is mapped");
         assert_eq!(
             new[KEY],
-            json!({"label": "Build", "label_source": "locked", "pin": {"cols": 120, "rows": 40, "set_by": "anna"}, "osc5377_gen": 0})
+            json!({"label": "Build", "label_source": "locked", "pin": {"cols": 120, "rows": 40, "set_by": "anna"}})
         );
         let mut without = new.as_object().expect("an object").clone();
         without.remove(KEY);
         assert_eq!(Value::Object(without), old, "every other key, the old ones too, as it was");
+        assert!(new[KEY].get("osc5377").is_none(), "an old-path session never had OSC 5377: no block, its counters start fresh");
     }
 
     #[test]
@@ -149,7 +151,7 @@ mod tests {
     #[test]
     fn a_bare_meta_maps_to_the_defaults() {
         let new = for_adoption(&json!({"session_id": "s"})).expect("mapped");
-        assert_eq!(new[KEY], json!({"label": "", "label_source": "pty", "pin": null, "osc5377_gen": 0}));
+        assert_eq!(new[KEY], json!({"label": "", "label_source": "pty", "pin": null}));
         let mut garbage = old_meta();
         garbage[KEY] = json!("not an object");
         assert!(for_adoption(&garbage).expect("a non-object is mapped over")[KEY].is_object());
