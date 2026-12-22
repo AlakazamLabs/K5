@@ -1,0 +1,5 @@
+# oneproc-baseline.tsv: the one-process reds of the sets first run that way in 0.47.8 (k2-daemon's
+# integration binaries, k5-cli, the other crates), as the first full proof recorded them. Until the
+# release below they are listed and don't gate; from it on, a red in those sets that isn't here gates
+# (and one that is here counts as known). Columns (tab-separated): brand, binary id, test.
+# gates-from 0.47.8

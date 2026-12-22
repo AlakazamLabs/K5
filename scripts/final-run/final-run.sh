@@ -5,7 +5,7 @@
 # repeats only what failed, alone, and writes one report.
 #
 #   scripts/final-run/final-run.sh [--sha REV] [--brands "k2 k5"]
-#       [--groups "daemon:2:4 k5cli:1:2 core:1:3"] [--cli-parts 6] [--web-shards 4]
+#       [--groups "daemon:2:4 k5cli:1:2 core:1:3"] [--cli-parts 12] [--web-shards 4]
 #       [--parts rust,oneproc,cli,web,mac] [--tier standard|batch]
 #       [--avoid NODE]... [--no-avoid] [--web-base BRAND=FILE]...
 #       [--out DIR] [--keep-caches|--clear-caches] [--plan]
@@ -86,7 +86,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 K5="${FR_K5:-k5}"
 
 usage() { sed -n '2,20p' "$0" >&2; exit 2; }
-SHA=HEAD BRANDS="k2 k5" WS_GROUPS="daemon:2:4 k5cli:1:2 core:1:3" CLI_PARTS=6 WEB_SHARDS=4 PARTS="rust,oneproc,cli,web,mac,gates"
+SHA=HEAD BRANDS="k2 k5" WS_GROUPS="daemon:2:4 k5cli:1:2 core:1:3" CLI_PARTS=12 WEB_SHARDS=4 PARTS="rust,oneproc,cli,web,mac,gates"
 TIER=standard OUT="" KEEP=0 PLAN=0 REPORT="" WEB_BASE=() CLI_AVOID=() NO_AVOID=0
 ONLY=0 ONLY_RUST="" ONLY_CLI=() ONLY_WEB=() WARM_FROM="" ONLY_GROUPS="" WARM=0 ON_NODE=""
 group_of() { case "$1" in k2-daemon) echo daemon ;; k5-cli) echo k5cli ;; *) echo core ;; esac; }
@@ -161,6 +161,7 @@ echo $$ > "$OUT/final-run.pid"   # to stop the run: kill -TERM "$(cat <out>/fina
 # The counter proves itself first, and the known-red list must be valid.
 python3 "$HERE/count.py" selftest > "$OUT/selftest.txt" 2>&1 || { cat "$OUT/selftest.txt" >&2; die "count.py selftest failed: the counter can't be trusted"; }
 cp "$HERE/known-reds.tsv" "$OUT/known-reds.tsv"
+cp "$HERE/oneproc-baseline.tsv" "$OUT/oneproc-baseline.tsv"
 VERSION="$(git -C "$ROOT" show "$SHA:package.json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" || die "no version in package.json at $SHA"
 # Bad or expired rows fail here, in a second, not after hours of compute.
 python3 "$HERE/count.py" check-known "$OUT/known-reds.tsv" "$VERSION" >&2 || die "known-reds.tsv has bad or expired rows for $VERSION"

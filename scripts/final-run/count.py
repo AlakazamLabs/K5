@@ -26,7 +26,7 @@ from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUST_PARTS = ["daemon-unit", "daemon-int", "core", "crates", "features"]
-PART_ORDER = RUST_PARTS + ["one-process", "one-process-new", "cli", "web", "web-typecheck", "mac-core", "mac-crates", "mac-keychain", "gates"]
+PART_ORDER = RUST_PARTS + ["one-process", "one-process-sets", "one-process-new", "cli", "web", "web-typecheck", "mac-core", "mac-crates", "mac-keychain", "gates"]
 KNOWN_PARTS = set(PART_ORDER)
 INFO_PARTS = {"one-process-new"}   # shown, counted, never gating (no baseline yet)
 
@@ -155,6 +155,25 @@ def match_known(rows, part, brand, name, msg=""):
     return None
 
 
+def load_oneproc_baseline(path):
+    """oneproc-baseline.tsv: the one-process reds of the sets with no earlier baseline, as a full
+    proof recorded them (brand, binary, test). Header "# gates-from X.Y.Z": from that release on,
+    a red there that isn't in the baseline gates."""
+    rows, gates_from = set(), None
+    if not os.path.exists(path):
+        return rows, gates_from
+    for line in open(path):
+        m = re.match(r"^# gates-from (\d+\.\d+\.\d+)\s*$", line)
+        if m:
+            gates_from = m.group(1)
+            continue
+        if line.startswith("#") or not line.strip():
+            continue
+        b, bid, test = (line.rstrip("\n").split("\t") + ["", "", ""])[:3]
+        rows.add((b, bid, test))
+    return rows, gates_from
+
+
 def load_web_base(run, brand):
     """{name: normalised first error line} of a base run's web reds (--web-base), and its commit."""
     p = os.path.join(run, f"web-base-{brand}.json")
@@ -248,6 +267,12 @@ def collect(run):
     problems += [f"known-reds.tsv: {e}" for e in kerr]
     problems += [f"known-reds.tsv row {k['row']} expired (to be gone by {k['expiry']}): {k['name']} — remove the row or fix the red" for k in expired]
     web_base = {b: load_web_base(run, b) for b in brands}
+    bp = os.path.join(run, "oneproc-baseline.tsv") if os.path.exists(os.path.join(run, "oneproc-baseline.tsv")) else os.path.join(HERE, "oneproc-baseline.tsv")
+    op_base, op_gates_from = load_oneproc_baseline(bp)
+    try:
+        gates_now = bool(op_gates_from and meta.get("version") and base_release(meta["version"]) >= base_release(op_gates_from))
+    except ValueError:
+        gates_now = False
     web_base_hit = defaultdict(set)
     if not planned:
         problems.append("the run planned no job (a typo in --parts or --brands, or an empty targeted run)")
@@ -571,6 +596,8 @@ def collect(run):
         # the other crates) were never run that way before 0.47.8, so they have no baseline: their
         # reds are listed in their own part, which shows but doesn't gate, until a baseline exists.
         op = "one-process" if j["part"] in ("daemon", "core") else "one-process-new"
+        if op == "one-process-new" and gates_now:
+            op = "one-process-sets"   # gating from the baseline's release on (reds in the baseline count as known)
         rows[(b, op)]["expected_shards"] += 1
         timing(op, b, j)
         wants = {m.group(1): int(m.group(2)) for m in re.finditer(r"^FR ONEPROC-WANT (\S+) \| (\d+)$", j["log"], re.M)}
@@ -634,6 +661,10 @@ def collect(run):
                              "red in its shard too (counted there)" if in_fail else
                              "its brand's shards did not run it" if shards_ran[b] else "no shard of its brand ran")
                     oneproc_reds.append(dict(brand=b, binary=owner, test=name, alone=alone.get(key, "? ?"), where=where))
+                    if op != "one-process" and (b, owner, name) in op_base:
+                        job_reds[j["name"]] += 1
+                        rows[(b, op)]["known"] += 1   # red in the recorded baseline too
+                        continue
                     if in_fail and not match_known(known, op, b, full):
                         job_reds[j["name"]] += 1
                         rows[(b, op)]["known"] += 1   # the shard's red already counts it
@@ -826,7 +857,7 @@ def selftest():
         for b, t, s in cases) + "</testsuites>")
     known_rows = ("daemon-unit\t*\tk2-daemon a::known\ta known red\titem 1\t0.47.9\n")
 
-    def mk(jobs, planned=None, version="0.47.8-rc.1", known=known_rows, base=None, mode="full", moved=()):
+    def mk(jobs, planned=None, version="0.47.8-rc.1", known=known_rows, base=None, mode="full", moved=(), oneproc_base=""):
         d = tempfile.mkdtemp(prefix="fr-selftest-")
         if planned is None:
             planned = [dict(name=n, kind=j["kind"], brand=j.get("brand", "k5"), part=j.get("part", "1/1")) for n, j in jobs.items()]
@@ -834,6 +865,7 @@ def selftest():
         open(os.path.join(d, "known-reds.tsv"), "w").write(known)
         if base:
             json.dump(base, open(os.path.join(d, "web-base-k5.json"), "w"))
+        open(os.path.join(d, "oneproc-baseline.tsv"), "w").write(oneproc_base)
         if moved:
             open(os.path.join(d, "moved.tsv"), "w").write("".join(f"id{n}\t{n}\n" for n in moved))
         with open(os.path.join(d, "jobs.tsv"), "w") as f:
@@ -900,6 +932,10 @@ def selftest():
         "gates short of the lane's list": (dict(g1=dict(kind="gates", part="linux", log="FR GATES linux: 2 commands\n", files={"gates.tsv": "kessel-term clippy\tpass\t3\t0\t\n"})), {}, False),
         "a red in a one-process run with no baseline (must be GREEN, listed)": (dict(s1=shard(), o1=oneproc({"k2-daemon::it_x": 1}, {"k2-daemon::it_x": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon::it_x": "a::ok\tFAILED\n"}, exit=1, part="it")), {}, True),
         "a red in the daemon's one-process run (gating)": (dict(s1=shard(), o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon": "a::ok\tFAILED\n"}, exit=1, part="daemon")), {}, False),
+        "a no-baseline one-process red not in the baseline, once it gates": (dict(s1=shard(), o1=oneproc({"k2-daemon::it_x": 1}, {"k2-daemon::it_x": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon::it_x": "a::ok\tFAILED\n"}, exit=1, part="it")),
+            dict(version="0.47.8-rc.1", oneproc_base="# gates-from 0.47.8\nk5\tk2-daemon::it_x\ta::other\n"), False),
+        "a no-baseline one-process red in the baseline, once it gates (must be GREEN)": (dict(s1=shard(), o1=oneproc({"k2-daemon::it_x": 1}, {"k2-daemon::it_x": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon::it_x": "a::ok\tFAILED\n"}, exit=1, part="it")),
+            dict(version="0.47.8-rc.1", oneproc_base="# gates-from 0.47.8\nk5\tk2-daemon::it_x\ta::ok\n"), True),
         "a Mac feature set with no JUnit": (dict(m1=dict(mac(), files=dict(mac()["files"], **{"expected-mac-kessel-term-local.txt": "kessel-term a::t\n"}))), {}, False),
         "mac keychain leftovers": (dict(m1=mac(log=mac_log.replace("left: 0", "left: 2"))), {}, False),
         "nothing planned": (dict(), dict(planned=[]), False),
