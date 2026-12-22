@@ -86,6 +86,10 @@ pub use kessel_grid::grid_snapshot;
 // shared vectors in crates/kessel-wire/tests/vectors/. Re-exported at the
 // old path.
 pub use kessel_wire::k1 as grid_wire;
+/// The kessel-term crate sessions run on when the `terminal_engine` switch
+/// is on (its viewer API for the daemon's grid socket), with the features
+/// k2-core builds it with.
+pub use kessel_term;
 // `bitmap_renderer` was deleted in 0.33.x. The DOM/grid broadcast
 // protocol that shipped in 0.32.13 retired bitmap rendering; the
 // module's 414 lines were dead code for a full release.

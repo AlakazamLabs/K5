@@ -642,11 +642,25 @@ pub const DUP_RESUME_REFUSED: &str = "dup_resume_refused";
 /// How a session's PTY bytes move. `Alac` is alacritty's own `EventLoop`
 /// (every session before k2-ptyd, and every session with the switch off).
 /// `Ptyd` is a k2-ptyd-hosted session driven by K2's own IO loop
-/// (`terminal::ptyd::io`, S0 decision A1).
+/// (`terminal::ptyd::io`, S0 decision A1). `Kessel` is a session on the
+/// kessel-term engine (`terminal_engine` switch on, a plain session only:
+/// [`DaemonPtySession::kessel_fallback_reason`]): kessel-term owns its PTY,
+/// screen, viewers and their arbitration; this struct forwards to it.
 enum PtyIo {
     Alac(Mutex<Notifier>),
     #[cfg(unix)]
     Ptyd(PtydSession),
+    Kessel(kessel_term::Session),
+}
+
+/// What [`DaemonPtySession::prepare_child`] decided, for the engine that
+/// starts the child.
+struct Prepared {
+    child_env: HashMap<String, String>,
+    shell: Option<ShellSpec>,
+    store_args: Vec<String>,
+    pane_guard: Option<PaneStartGuard>,
+    pane_spec: Option<k5_agent_link::LaunchSpec>,
 }
 
 #[cfg(unix)]
@@ -1022,6 +1036,369 @@ impl DaemonPtySession {
     /// owners (e.g. `session_map` + the WS handler). Returning Arc
     /// eagerly saves every caller from having to re-wrap.
     pub fn spawn(mut cfg: DaemonPtyConfig) -> Result<Arc<Self>, io::Error> {
+        let Prepared { child_env, shell, store_args, pane_guard, pane_spec } = Self::prepare_child(&cfg)?;
+        let mut child_env = child_env;
+        let cols = cfg.cols.max(1);
+        let rows = cfg.rows.max(1);
+
+        let window_size = WindowSize {
+            num_cols: cols,
+            num_lines: rows,
+            // Cell-size hints. The daemon is headless so we don't
+            // have real pixel metrics; these fields are only used
+            // by programs that query cell pixel size (e.g. Sixel
+            // image renderers). 10x20 is a safe stand-in.
+            cell_width: 10,
+            cell_height: 20,
+        };
+
+        // Agent Isolation M1: an isolated session starts through the exec
+        // helper, which joins the agent's cgroup and applies its fence
+        // before the program runs (both backends; `agent_cgroup::wrap`).
+        // Anything it can't do fails the spawn here, with the reason:
+        // never a session outside its cgroup, never silently unfenced.
+        // A fenced session in the device mode: its terminal is freed only
+        // once its scope is empty (`agent_pty_hold`).
+        let mut pty_hold: Option<crate::agent_pty_hold::HoldKey> = None;
+        // k2-ptyd backend selection (PRD §7.5), before the wrap: a fenced
+        // session gets the device mode only where its terminal can be held
+        // past the daemon's own exit (`terminal_device_mode`). With the
+        // switch off (the default) this returns InProcess before evaluating
+        // anything else, and ptyd is never contacted.
+        let (choice, device_ok) = Self::choose_backend(&cfg);
+        // Every new terminal: the scopes whose terminal may already be free
+        // (k2-ptyd lost, left from before this start) are emptied first, so
+        // this one can't get a number such a scope may still open.
+        crate::agent_pty_hold::settle_before_spawn().map_err(io::Error::other)?;
+        let path_entries = login_path::env_path_entry(&child_env)
+            .map(|(_, v)| crate::terminal::path_env::entry_count(v))
+            .unwrap_or(0);
+        // The helper's plan, for an isolated start.
+        let mut helper_spec: Option<String> = None;
+        let shell = match cfg.isolation.as_ref() {
+            Some(iso) if matches!(cfg.sandbox, crate::terminal::SandboxSpec::Passthrough) => {
+                let (program, args) = match shell {
+                    Some(s) => (s.program, s.args),
+                    None => {
+                        #[cfg(unix)]
+                        {
+                            let user = crate::terminal::ptyd::env::ShellUser::from_env()?;
+                            let mut argv = crate::terminal::ptyd::env::default_shell_argv(&user).into_iter();
+                            (argv.next().unwrap_or_else(|| "/bin/sh".into()), argv.collect())
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            return Err(io::Error::other("agent isolation is Linux only"));
+                        }
+                    }
+                };
+                // The program's complete environment, the same on both
+                // backends; the helper itself starts with its own.
+                #[cfg(unix)]
+                let program_env = {
+                    use crate::terminal::ptyd::env as penv;
+                    penv::child_env(std::env::vars_os(), &penv::ShellUser::from_env()?, &child_env).into_iter().collect()
+                };
+                #[cfg(not(unix))]
+                let program_env = child_env.clone();
+                // A pane launch's program is the pane: the fence opens the
+                // vendor CLI's own install from the vendor's line.
+                let pane_env_set = pane_spec.as_ref().map(|s| s.env_set.as_slice()).unwrap_or_default();
+                let harness = cfg.program.as_deref().filter(|_| pane_guard.is_some()).map(|p| crate::agent_cgroup::Harness { program: p, args: cfg.args.as_slice(), env: pane_env_set });
+                let wrapped = crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok).map_err(|e| {
+                    log_debug!("[agents] session={} not started: isolation refused: {e}", cfg.session_id);
+                    io::Error::new(io::ErrorKind::PermissionDenied, format!("{} agent isolation: {e}", crate::brand::PRODUCT_NAME))
+                })?;
+                pty_hold = crate::agent_pty_hold::hold_key(iso, &wrapped.spec);
+                // On disk until released after a confirmed empty: a crash
+                // before then is swept at the next start (MUST 3).
+                if let Some(k) = &pty_hold {
+                    crate::agent_pty_hold::record(k);
+                }
+                child_env = wrapped.env.into_iter().collect();
+                helper_spec = Some(wrapped.spec);
+                log_debug!(
+                    "[agents] session={} agent={} identity={} fence={}",
+                    cfg.session_id,
+                    iso.ws,
+                    iso.identity,
+                    iso.fence
+                );
+                Some(ShellSpec { program: wrapped.program, args: wrapped.args })
+            }
+            _ => shell,
+        };
+
+        // The device mode: root puts the terminal device program on this
+        // session's scope only when asked (`devices`, SHOULD 7).
+        if pty_hold.is_some() {
+            // Protocol 23: the kernel checks are added only where the device
+            // rule and the enforcing Unix-socket block both apply; they
+            // change neither (`agent_kernel_checks::wants_badge`).
+            let badge = helper_spec.as_deref().is_some_and(crate::agent_kernel_checks::wants_badge_now);
+            if let Some(p) = cfg.isolation.as_mut().and_then(|i| i.scope.as_mut()) {
+                p.devices = true;
+                p.badge = if badge { crate::agent_scope::BadgeMode::Enforce } else { crate::agent_scope::BadgeMode::Off };
+            }
+        }
+        // Capture spawn-failure diagnostics before `req` takes ownership
+        // of `shell` / `child_env`. PATH entry count helps distinguish
+        // bare-name ENOENT (PATH too thin) from other spawn errors.
+        let spawn_prog = shell
+            .as_ref()
+            .map(|s| s.program.clone())
+            .unwrap_or_else(|| "(login-shell)".to_string());
+        let spawn_path_entries = path_entries;
+
+        // Sandbox P1 seam: the single backend-specific step — build
+        // `tty::Options`, open the PTY, capture the child PID — now lives
+        // behind `SandboxBackend::spawn`. The default `Passthrough` backend is
+        // a VERBATIM extraction of the original body, so this is byte-identical
+        // on every existing path. `cell_socket` / `workspace_root` are plumbed
+        // here but only consumed by the P2 microVM backend.
+        let req = SpawnRequest {
+            shell,
+            cwd: cfg.cwd.clone(),
+            env: child_env,
+            env_is_whole: helper_spec.is_some(),
+            window_size,
+            drain_on_exit: cfg.drain_on_exit,
+            cell_socket: cfg.env.get("K2_HOOK_SOCK").map(PathBuf::from),
+            // Sandbox v2 (PRD §B): a workspace-scoped overlay session carries its
+            // RW mount in `overlay` (RO base + persistent upper/work), so the
+            // legacy single-dir RW `workspace_root` is suppressed — the two must
+            // never both appear (see `build_worker_request`). Every other
+            // spawn keeps the historical `workspace_root = cwd` behavior.
+            workspace_root: if cfg.overlay.is_some() {
+                None
+            } else {
+                cfg.cwd.clone()
+            },
+            // P2a: ro tool mounts are a P2b concern; none plumbed here yet.
+            tool_roots: Vec::new(),
+            // A2/B1: thread the daemon's own session id so the microVM backend
+            // names the cell deterministically (UUID = `[A-Za-z0-9-]`, satisfies
+            // the worker's `[A-Za-z0-9._-]+` path-component gate). Passthrough
+            // ignores this field, so the default path stays byte-identical.
+            session_id: Some(cfg.session_id.to_string()),
+            // P4-H6: the per-session worker uid the daemon allocated (microVM
+            // only). Passthrough ignores it; the microVM backend emits it as
+            // `--cell-uid` so the worker drops to THIS uid, not shared `k2cell`.
+            cell_uid: cfg.cell_uid,
+            // Sandbox v2 (PRD §B): the workspace-scoped overlay mount spec.
+            // SLICE 3: the microVM backend consumes it; Passthrough ignores it.
+            overlay: cfg.overlay.clone(),
+        };
+        // The backend chosen above (before the isolation wrap).
+        #[cfg(unix)]
+        if choice == crate::terminal::ptyd::Backend::Ptyd {
+            return Self::spawn_ptyd(cfg, req, store_args, pty_hold, pane_guard);
+        }
+        #[cfg(not(unix))]
+        let _ = &choice;
+
+        let backend = cfg.sandbox.backend();
+
+        // Window ID is used on macOS/Windows to associate the PTY
+        // with a specific OS window for controlling-terminal
+        // semantics. The daemon has no window, so the backend passes 0.
+        let __t_pty = std::time::Instant::now();
+        let SpawnedChild { pty, child_pid } = match backend.spawn(req) {
+            Ok(child) => child,
+            Err(e) => {
+                log_debug!(
+                    "[daemon_pty] spawn failed session={} program={} path_entries={} err={}",
+                    cfg.session_id,
+                    spawn_prog,
+                    spawn_path_entries,
+                    e
+                );
+                return Err(e);
+            }
+        };
+        // A held terminal: a second descriptor of the master, kept past the
+        // exit until the session's scope is empty. Without it the session
+        // doesn't start (alacritty's `Pty` drop ends the child).
+        #[cfg(unix)]
+        if let Some(key) = pty_hold.clone() {
+            use std::os::fd::AsFd;
+            let dup = pty.file().as_fd().try_clone_to_owned().map_err(|e| {
+                log_debug!("[agents] session={} not started: its terminal can't be held ({e})", cfg.session_id);
+                io::Error::other(format!("agent isolation: the session's terminal can't be held: {e}"))
+            })?;
+            crate::agent_pty_hold::in_process_spawned(&cfg.session_id.to_string(), key, dup);
+        }
+        #[cfg(not(unix))]
+        let _ = &pty_hold;
+        // S17 / AR18: the session's child joins the agents' memory budget
+        // (a no-op unless the daemon's unit is delegated; agents_leaf).
+        // An identity session joined its own cgroup itself (the helper).
+        let self_placed = cfg.isolation.as_ref().is_some_and(|i| i.identity);
+        if let Some(pid) = child_pid.and_then(|p| u32::try_from(p).ok()).filter(|_| !self_placed) {
+            crate::agents_leaf::join(pid);
+        }
+        // M1b: the root helper moves the waiting exec helper into the
+        // agent's root-owned cgroup (or the session doesn't start).
+        if let Some(iso) = cfg.isolation.as_ref().filter(|i| i.root_placed) {
+            let pid = child_pid.and_then(|p| u32::try_from(p).ok()).ok_or_else(|| io::Error::other("agent isolation: the spawn reported no pid to place"))?;
+            crate::agent_cgroup::place_spawned(iso, pid, None)?;
+        }
+
+        let pty_ms = __t_pty.elapsed().as_secs_f64() * 1000.0;
+        log_debug!(
+            "[v2-perf] side=daemon stage=pty_open ms={:.3} session={}",
+            pty_ms,
+            cfg.session_id
+        );
+
+        // Event listener + broadcast channel for alacritty's
+        // lifecycle events. Subscribers attach lazily via
+        // `subscribe_events()`; we keep a clone of the sender here
+        // so they can all tap the same stream.
+        let (events_tx, _initial_rx) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        // Drop the initial receiver — we don't keep one ourselves;
+        // each subscriber calls `subscribe_events()` to get theirs.
+        drop(_initial_rx);
+        let query_reply = Arc::new(std::sync::OnceLock::new());
+        let listener = DaemonEventListener::new(events_tx.clone(), Arc::clone(&query_reply));
+        let active_subscriber = Arc::clone(&listener.active);
+        let clipboard_tx = listener.clip_tx.clone();
+
+        // Term config — scrollback + cursor + colors. Start from
+        // defaults (which match Zed's behavior) and override only
+        // the scrollback depth to our SCROLLBACK_CAP constant.
+        let term_config = TermConfig {
+            scrolling_history: SCROLLBACK_CAP,
+            ..TermConfig::default()
+        };
+
+        let term_size = TermSize {
+            cols: cols as usize,
+            rows: rows as usize,
+        };
+
+        let __t_term = std::time::Instant::now();
+        let term = Term::new(term_config, &term_size, listener.clone());
+        let term_ms = __t_term.elapsed().as_secs_f64() * 1000.0;
+        log_debug!(
+            "[v2-perf] side=daemon stage=term_new ms={:.3} session={}",
+            term_ms,
+            cfg.session_id
+        );
+        let term = Arc::new(FairMutex::new(term));
+
+        // Alacritty's built-in event loop drives the PTY reader +
+        // Term feeding + input writer. This replaces the custom
+        // reader thread the Kessel-T0 path hand-rolls.
+        let __t_loop = std::time::Instant::now();
+        // OSC 7501 (Unix): the loop reads through the interceptor; live from
+        // the first byte (an in-process session has no replay).
+        let osc = OscStatus::new(true);
+        #[cfg(unix)]
+        let pty = InterceptPty { inner: pty, osc: crate::terminal::osc_status::OscTap::new(Arc::clone(&osc), 0), pos: 0 };
+        let event_loop = EventLoop::new(
+            Arc::clone(&term),
+            listener,
+            pty,
+            cfg.drain_on_exit,
+            false, // ref_test — only true for alacritty's own test harness
+        )?;
+
+        let pty_sender = event_loop.channel();
+
+        // Route terminal-query answers back into the PTY through the
+        // same `Notifier` user input takes (`Msg::Input` FIFO — matches
+        // alacritty's own `PtyWrite` handling). Installed before
+        // `event_loop.spawn()`: the child's first output bytes can carry
+        // a query, and the sink must exist when the parser answers it.
+        let reply_notifier = Notifier(event_loop.channel());
+        assert!(
+            query_reply
+                .set(Box::new(move |text: String| {
+                    reply_notifier.notify(text.into_bytes());
+                }) as QueryReplySink)
+                .is_ok(),
+            "query-reply sink is set exactly once, here"
+        );
+
+        // Spawn the IO thread. The handle is `JoinHandle<(EventLoop, State)>`
+        // — we intentionally don't store it. The thread's return value
+        // owns the EventLoop (and therefore the PTY master fd); when the
+        // thread finishes, the detached JoinHandle's packet drops it and
+        // the fd closes. The thread finishes when it observes the child
+        // exit itself OR when `kill()` sends the explicit `Msg::Shutdown`
+        // (a dropped sender alone never wakes it — see the struct doc).
+        // Not joining means thread cleanup happens implicitly via
+        // OS reaping; acceptable for a daemon.
+        let _io_thread = event_loop.spawn();
+        let event_loop_ms = __t_loop.elapsed().as_secs_f64() * 1000.0;
+        log_debug!(
+            "[v2-perf] side=daemon stage=event_loop_spawn ms={:.3} session={}",
+            event_loop_ms,
+            cfg.session_id
+        );
+
+        // Phase B: small broadcast for out-of-band label updates.
+        // Cap of 16 is plenty — we only push on actual changes and
+        // multi-window subscribers consume immediately.
+        let (label_tx, _label_rx_drop) = broadcast::channel::<String>(16);
+        drop(_label_rx_drop);
+
+        // S7a: same shape for pin changes (rare, human-triggered).
+        let (pin_tx, _pin_rx_drop) = broadcast::channel::<Option<(u16, u16)>>(16);
+        drop(_pin_rx_drop);
+
+        let session = Arc::new(Self {
+            started: Instant::now(),
+            session_id: cfg.session_id,
+            cwd: cfg.cwd,
+            program: cfg.program,
+            sandbox: cfg.sandbox,
+            pid: child_pid,
+            killed: std::sync::atomic::AtomicBool::new(false),
+            args: store_args,
+            term,
+            pty_io: PtyIo::Alac(Mutex::new(Notifier(pty_sender))),
+            events_tx,
+            child_exited: std::sync::atomic::AtomicBool::new(false),
+            active_subscriber,
+            clipboard_tx,
+            ever_attached: std::sync::atomic::AtomicBool::new(false),
+            viewer_count: std::sync::atomic::AtomicUsize::new(0),
+            active_cols: std::sync::atomic::AtomicU16::new(0),
+            active_rows: std::sync::atomic::AtomicU16::new(0),
+            pinned_cols: std::sync::atomic::AtomicU16::new(0),
+            pinned_rows: std::sync::atomic::AtomicU16::new(0),
+            pinned_set_by: Mutex::new(None),
+            pin_tx,
+            ephemeral_pin_owner: std::sync::atomic::AtomicU64::new(0),
+            viewports: Mutex::new(HashMap::new()),
+            viewport_clock: std::sync::atomic::AtomicU64::new(0),
+            resize_gate: Mutex::new(ResizeGate {
+                pending: None,
+                deadline: Instant::now(),
+                flusher_live: false,
+                last_applied: None,
+            }),
+            resizes_applied: std::sync::atomic::AtomicU64::new(0),
+            resize_generation: std::sync::atomic::AtomicU64::new(0),
+            before_resize: Mutex::new(None),
+            keep_screen_on_resize: std::sync::atomic::AtomicBool::new(false),
+            label: std::sync::RwLock::new(cfg.label),
+            label_source: std::sync::RwLock::new(cfg.label_source),
+            label_tx,
+            osc,
+        });
+        Self::finish_pane_start(session, pane_guard)
+    }
+
+    /// The part of a spawn both terminal engines share ([`Self::spawn`] and
+    /// [`Self::spawn_kessel`]): the hand-off and `--resume` checks, the
+    /// child's environment (PATH, the agent-spawn guard, Codex
+    /// `--no-daemon`, the tab marker, the agent's process name, TERM, the
+    /// brand's session env, the locale, the browser and git shims) and the
+    /// pane launch. Nothing is started here.
+    fn prepare_child(cfg: &DaemonPtyConfig) -> Result<Prepared, io::Error> {
         // Runtime stage H: a daemon that handed off to its successor starts
         // no PTY — the successor resumes the sessions (two would double-
         // resume one conversation on the same tree).
@@ -1045,19 +1422,6 @@ impl DaemonPtySession {
                 format!("{DUP_RESUME_REFUSED}: the conversation is running in live session {holder}"),
             ));
         }
-        let cols = cfg.cols.max(1);
-        let rows = cfg.rows.max(1);
-
-        let window_size = WindowSize {
-            num_cols: cols,
-            num_lines: rows,
-            // Cell-size hints. The daemon is headless so we don't
-            // have real pixel metrics; these fields are only used
-            // by programs that query cell pixel size (e.g. Sixel
-            // image renderers). 10x20 is a safe stand-in.
-            cell_width: 10,
-            cell_height: 20,
-        };
 
         // Build alacritty's `tty::Options`. None-shell gets the
         // user's login shell, same as opening a terminal.app window
@@ -1436,345 +1800,7 @@ impl DaemonPtySession {
             }
             _ => None,
         };
-
-        // Agent Isolation M1: an isolated session starts through the exec
-        // helper, which joins the agent's cgroup and applies its fence
-        // before the program runs (both backends; `agent_cgroup::wrap`).
-        // Anything it can't do fails the spawn here, with the reason:
-        // never a session outside its cgroup, never silently unfenced.
-        // A fenced session in the device mode: its terminal is freed only
-        // once its scope is empty (`agent_pty_hold`).
-        let mut pty_hold: Option<crate::agent_pty_hold::HoldKey> = None;
-        // k2-ptyd backend selection (PRD §7.5), before the wrap: a fenced
-        // session gets the device mode only where its terminal can be held
-        // past the daemon's own exit (`terminal_device_mode`). With the
-        // switch off (the default) this returns InProcess before evaluating
-        // anything else, and ptyd is never contacted.
-        let (choice, device_ok) = Self::choose_backend(&cfg);
-        // Every new terminal: the scopes whose terminal may already be free
-        // (k2-ptyd lost, left from before this start) are emptied first, so
-        // this one can't get a number such a scope may still open.
-        crate::agent_pty_hold::settle_before_spawn().map_err(io::Error::other)?;
-        let path_entries = login_path::env_path_entry(&child_env)
-            .map(|(_, v)| crate::terminal::path_env::entry_count(v))
-            .unwrap_or(0);
-        // The helper's plan, for an isolated start.
-        let mut helper_spec: Option<String> = None;
-        let shell = match cfg.isolation.as_ref() {
-            Some(iso) if matches!(cfg.sandbox, crate::terminal::SandboxSpec::Passthrough) => {
-                let (program, args) = match shell {
-                    Some(s) => (s.program, s.args),
-                    None => {
-                        #[cfg(unix)]
-                        {
-                            let user = crate::terminal::ptyd::env::ShellUser::from_env()?;
-                            let mut argv = crate::terminal::ptyd::env::default_shell_argv(&user).into_iter();
-                            (argv.next().unwrap_or_else(|| "/bin/sh".into()), argv.collect())
-                        }
-                        #[cfg(not(unix))]
-                        {
-                            return Err(io::Error::other("agent isolation is Linux only"));
-                        }
-                    }
-                };
-                // The program's complete environment, the same on both
-                // backends; the helper itself starts with its own.
-                #[cfg(unix)]
-                let program_env = {
-                    use crate::terminal::ptyd::env as penv;
-                    penv::child_env(std::env::vars_os(), &penv::ShellUser::from_env()?, &child_env).into_iter().collect()
-                };
-                #[cfg(not(unix))]
-                let program_env = child_env.clone();
-                // A pane launch's program is the pane: the fence opens the
-                // vendor CLI's own install from the vendor's line.
-                let pane_env_set = pane_spec.as_ref().map(|s| s.env_set.as_slice()).unwrap_or_default();
-                let harness = cfg.program.as_deref().filter(|_| pane_guard.is_some()).map(|p| crate::agent_cgroup::Harness { program: p, args: cfg.args.as_slice(), env: pane_env_set });
-                let wrapped = crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok).map_err(|e| {
-                    log_debug!("[agents] session={} not started: isolation refused: {e}", cfg.session_id);
-                    io::Error::new(io::ErrorKind::PermissionDenied, format!("{} agent isolation: {e}", crate::brand::PRODUCT_NAME))
-                })?;
-                pty_hold = crate::agent_pty_hold::hold_key(iso, &wrapped.spec);
-                // On disk until released after a confirmed empty: a crash
-                // before then is swept at the next start (MUST 3).
-                if let Some(k) = &pty_hold {
-                    crate::agent_pty_hold::record(k);
-                }
-                child_env = wrapped.env.into_iter().collect();
-                helper_spec = Some(wrapped.spec);
-                log_debug!(
-                    "[agents] session={} agent={} identity={} fence={}",
-                    cfg.session_id,
-                    iso.ws,
-                    iso.identity,
-                    iso.fence
-                );
-                Some(ShellSpec { program: wrapped.program, args: wrapped.args })
-            }
-            _ => shell,
-        };
-
-        // The device mode: root puts the terminal device program on this
-        // session's scope only when asked (`devices`, SHOULD 7).
-        if pty_hold.is_some() {
-            // Protocol 23: the kernel checks are added only where the device
-            // rule and the enforcing Unix-socket block both apply; they
-            // change neither (`agent_kernel_checks::wants_badge`).
-            let badge = helper_spec.as_deref().is_some_and(crate::agent_kernel_checks::wants_badge_now);
-            if let Some(p) = cfg.isolation.as_mut().and_then(|i| i.scope.as_mut()) {
-                p.devices = true;
-                p.badge = if badge { crate::agent_scope::BadgeMode::Enforce } else { crate::agent_scope::BadgeMode::Off };
-            }
-        }
-        // Capture spawn-failure diagnostics before `req` takes ownership
-        // of `shell` / `child_env`. PATH entry count helps distinguish
-        // bare-name ENOENT (PATH too thin) from other spawn errors.
-        let spawn_prog = shell
-            .as_ref()
-            .map(|s| s.program.clone())
-            .unwrap_or_else(|| "(login-shell)".to_string());
-        let spawn_path_entries = path_entries;
-
-        // Sandbox P1 seam: the single backend-specific step — build
-        // `tty::Options`, open the PTY, capture the child PID — now lives
-        // behind `SandboxBackend::spawn`. The default `Passthrough` backend is
-        // a VERBATIM extraction of the original body, so this is byte-identical
-        // on every existing path. `cell_socket` / `workspace_root` are plumbed
-        // here but only consumed by the P2 microVM backend.
-        let req = SpawnRequest {
-            shell,
-            cwd: cfg.cwd.clone(),
-            env: child_env,
-            env_is_whole: helper_spec.is_some(),
-            window_size,
-            drain_on_exit: cfg.drain_on_exit,
-            cell_socket: cfg.env.get("K2_HOOK_SOCK").map(PathBuf::from),
-            // Sandbox v2 (PRD §B): a workspace-scoped overlay session carries its
-            // RW mount in `overlay` (RO base + persistent upper/work), so the
-            // legacy single-dir RW `workspace_root` is suppressed — the two must
-            // never both appear (see `build_worker_request`). Every other
-            // spawn keeps the historical `workspace_root = cwd` behavior.
-            workspace_root: if cfg.overlay.is_some() {
-                None
-            } else {
-                cfg.cwd.clone()
-            },
-            // P2a: ro tool mounts are a P2b concern; none plumbed here yet.
-            tool_roots: Vec::new(),
-            // A2/B1: thread the daemon's own session id so the microVM backend
-            // names the cell deterministically (UUID = `[A-Za-z0-9-]`, satisfies
-            // the worker's `[A-Za-z0-9._-]+` path-component gate). Passthrough
-            // ignores this field, so the default path stays byte-identical.
-            session_id: Some(cfg.session_id.to_string()),
-            // P4-H6: the per-session worker uid the daemon allocated (microVM
-            // only). Passthrough ignores it; the microVM backend emits it as
-            // `--cell-uid` so the worker drops to THIS uid, not shared `k2cell`.
-            cell_uid: cfg.cell_uid,
-            // Sandbox v2 (PRD §B): the workspace-scoped overlay mount spec.
-            // SLICE 3: the microVM backend consumes it; Passthrough ignores it.
-            overlay: cfg.overlay.clone(),
-        };
-        // The backend chosen above (before the isolation wrap).
-        #[cfg(unix)]
-        if choice == crate::terminal::ptyd::Backend::Ptyd {
-            return Self::spawn_ptyd(cfg, req, store_args, pty_hold, pane_guard);
-        }
-        #[cfg(not(unix))]
-        let _ = &choice;
-
-        let backend = cfg.sandbox.backend();
-
-        // Window ID is used on macOS/Windows to associate the PTY
-        // with a specific OS window for controlling-terminal
-        // semantics. The daemon has no window, so the backend passes 0.
-        let __t_pty = std::time::Instant::now();
-        let SpawnedChild { pty, child_pid } = match backend.spawn(req) {
-            Ok(child) => child,
-            Err(e) => {
-                log_debug!(
-                    "[daemon_pty] spawn failed session={} program={} path_entries={} err={}",
-                    cfg.session_id,
-                    spawn_prog,
-                    spawn_path_entries,
-                    e
-                );
-                return Err(e);
-            }
-        };
-        // A held terminal: a second descriptor of the master, kept past the
-        // exit until the session's scope is empty. Without it the session
-        // doesn't start (alacritty's `Pty` drop ends the child).
-        #[cfg(unix)]
-        if let Some(key) = pty_hold.clone() {
-            use std::os::fd::AsFd;
-            let dup = pty.file().as_fd().try_clone_to_owned().map_err(|e| {
-                log_debug!("[agents] session={} not started: its terminal can't be held ({e})", cfg.session_id);
-                io::Error::other(format!("agent isolation: the session's terminal can't be held: {e}"))
-            })?;
-            crate::agent_pty_hold::in_process_spawned(&cfg.session_id.to_string(), key, dup);
-        }
-        #[cfg(not(unix))]
-        let _ = &pty_hold;
-        // S17 / AR18: the session's child joins the agents' memory budget
-        // (a no-op unless the daemon's unit is delegated; agents_leaf).
-        // An identity session joined its own cgroup itself (the helper).
-        let self_placed = cfg.isolation.as_ref().is_some_and(|i| i.identity);
-        if let Some(pid) = child_pid.and_then(|p| u32::try_from(p).ok()).filter(|_| !self_placed) {
-            crate::agents_leaf::join(pid);
-        }
-        // M1b: the root helper moves the waiting exec helper into the
-        // agent's root-owned cgroup (or the session doesn't start).
-        if let Some(iso) = cfg.isolation.as_ref().filter(|i| i.root_placed) {
-            let pid = child_pid.and_then(|p| u32::try_from(p).ok()).ok_or_else(|| io::Error::other("agent isolation: the spawn reported no pid to place"))?;
-            crate::agent_cgroup::place_spawned(iso, pid, None)?;
-        }
-
-        let pty_ms = __t_pty.elapsed().as_secs_f64() * 1000.0;
-        log_debug!(
-            "[v2-perf] side=daemon stage=pty_open ms={:.3} session={}",
-            pty_ms,
-            cfg.session_id
-        );
-
-        // Event listener + broadcast channel for alacritty's
-        // lifecycle events. Subscribers attach lazily via
-        // `subscribe_events()`; we keep a clone of the sender here
-        // so they can all tap the same stream.
-        let (events_tx, _initial_rx) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
-        // Drop the initial receiver — we don't keep one ourselves;
-        // each subscriber calls `subscribe_events()` to get theirs.
-        drop(_initial_rx);
-        let query_reply = Arc::new(std::sync::OnceLock::new());
-        let listener = DaemonEventListener::new(events_tx.clone(), Arc::clone(&query_reply));
-        let active_subscriber = Arc::clone(&listener.active);
-        let clipboard_tx = listener.clip_tx.clone();
-
-        // Term config — scrollback + cursor + colors. Start from
-        // defaults (which match Zed's behavior) and override only
-        // the scrollback depth to our SCROLLBACK_CAP constant.
-        let term_config = TermConfig {
-            scrolling_history: SCROLLBACK_CAP,
-            ..TermConfig::default()
-        };
-
-        let term_size = TermSize {
-            cols: cols as usize,
-            rows: rows as usize,
-        };
-
-        let __t_term = std::time::Instant::now();
-        let term = Term::new(term_config, &term_size, listener.clone());
-        let term_ms = __t_term.elapsed().as_secs_f64() * 1000.0;
-        log_debug!(
-            "[v2-perf] side=daemon stage=term_new ms={:.3} session={}",
-            term_ms,
-            cfg.session_id
-        );
-        let term = Arc::new(FairMutex::new(term));
-
-        // Alacritty's built-in event loop drives the PTY reader +
-        // Term feeding + input writer. This replaces the custom
-        // reader thread the Kessel-T0 path hand-rolls.
-        let __t_loop = std::time::Instant::now();
-        // OSC 7501 (Unix): the loop reads through the interceptor; live from
-        // the first byte (an in-process session has no replay).
-        let osc = OscStatus::new(true);
-        #[cfg(unix)]
-        let pty = InterceptPty { inner: pty, osc: crate::terminal::osc_status::OscTap::new(Arc::clone(&osc), 0), pos: 0 };
-        let event_loop = EventLoop::new(
-            Arc::clone(&term),
-            listener,
-            pty,
-            cfg.drain_on_exit,
-            false, // ref_test — only true for alacritty's own test harness
-        )?;
-
-        let pty_sender = event_loop.channel();
-
-        // Route terminal-query answers back into the PTY through the
-        // same `Notifier` user input takes (`Msg::Input` FIFO — matches
-        // alacritty's own `PtyWrite` handling). Installed before
-        // `event_loop.spawn()`: the child's first output bytes can carry
-        // a query, and the sink must exist when the parser answers it.
-        let reply_notifier = Notifier(event_loop.channel());
-        assert!(
-            query_reply
-                .set(Box::new(move |text: String| {
-                    reply_notifier.notify(text.into_bytes());
-                }) as QueryReplySink)
-                .is_ok(),
-            "query-reply sink is set exactly once, here"
-        );
-
-        // Spawn the IO thread. The handle is `JoinHandle<(EventLoop, State)>`
-        // — we intentionally don't store it. The thread's return value
-        // owns the EventLoop (and therefore the PTY master fd); when the
-        // thread finishes, the detached JoinHandle's packet drops it and
-        // the fd closes. The thread finishes when it observes the child
-        // exit itself OR when `kill()` sends the explicit `Msg::Shutdown`
-        // (a dropped sender alone never wakes it — see the struct doc).
-        // Not joining means thread cleanup happens implicitly via
-        // OS reaping; acceptable for a daemon.
-        let _io_thread = event_loop.spawn();
-        let event_loop_ms = __t_loop.elapsed().as_secs_f64() * 1000.0;
-        log_debug!(
-            "[v2-perf] side=daemon stage=event_loop_spawn ms={:.3} session={}",
-            event_loop_ms,
-            cfg.session_id
-        );
-
-        // Phase B: small broadcast for out-of-band label updates.
-        // Cap of 16 is plenty — we only push on actual changes and
-        // multi-window subscribers consume immediately.
-        let (label_tx, _label_rx_drop) = broadcast::channel::<String>(16);
-        drop(_label_rx_drop);
-
-        // S7a: same shape for pin changes (rare, human-triggered).
-        let (pin_tx, _pin_rx_drop) = broadcast::channel::<Option<(u16, u16)>>(16);
-        drop(_pin_rx_drop);
-
-        let session = Arc::new(Self {
-            started: Instant::now(),
-            session_id: cfg.session_id,
-            cwd: cfg.cwd,
-            program: cfg.program,
-            sandbox: cfg.sandbox,
-            pid: child_pid,
-            killed: std::sync::atomic::AtomicBool::new(false),
-            args: store_args,
-            term,
-            pty_io: PtyIo::Alac(Mutex::new(Notifier(pty_sender))),
-            events_tx,
-            child_exited: std::sync::atomic::AtomicBool::new(false),
-            active_subscriber,
-            clipboard_tx,
-            ever_attached: std::sync::atomic::AtomicBool::new(false),
-            viewer_count: std::sync::atomic::AtomicUsize::new(0),
-            active_cols: std::sync::atomic::AtomicU16::new(0),
-            active_rows: std::sync::atomic::AtomicU16::new(0),
-            pinned_cols: std::sync::atomic::AtomicU16::new(0),
-            pinned_rows: std::sync::atomic::AtomicU16::new(0),
-            pinned_set_by: Mutex::new(None),
-            pin_tx,
-            ephemeral_pin_owner: std::sync::atomic::AtomicU64::new(0),
-            viewports: Mutex::new(HashMap::new()),
-            viewport_clock: std::sync::atomic::AtomicU64::new(0),
-            resize_gate: Mutex::new(ResizeGate {
-                pending: None,
-                deadline: Instant::now(),
-                flusher_live: false,
-                last_applied: None,
-            }),
-            resizes_applied: std::sync::atomic::AtomicU64::new(0),
-            resize_generation: std::sync::atomic::AtomicU64::new(0),
-            before_resize: Mutex::new(None),
-            keep_screen_on_resize: std::sync::atomic::AtomicBool::new(false),
-            label: std::sync::RwLock::new(cfg.label),
-            label_source: std::sync::RwLock::new(cfg.label_source),
-            label_tx,
-            osc,
-        });
-        Self::finish_pane_start(session, pane_guard)
+        Ok(Prepared { child_env, shell, store_args, pane_guard, pane_spec })
     }
 
     /// The pane-session flag's last two steps, on both exits (S8b): record
@@ -2432,6 +2458,9 @@ impl DaemonPtySession {
     /// `None` otherwise. Lock-free (two atomic loads).
     pub fn pinned(&self) -> Option<(u16, u16)> {
         use std::sync::atomic::Ordering;
+        if let Some(k) = self.kessel_session() {
+            return k.pinned();
+        }
         let cols = self.pinned_cols.load(Ordering::Relaxed);
         let rows = self.pinned_rows.load(Ordering::Relaxed);
         if cols > 0 && rows > 0 {
@@ -2444,6 +2473,9 @@ impl DaemonPtySession {
     /// S7a — who set the current pin ("owner" | connect-user
     /// username). `None` when unpinned.
     pub fn pinned_set_by(&self) -> Option<String> {
+        if let Some(k) = self.kessel_session() {
+            return k.pinned_set_by();
+        }
         self.pinned_set_by.lock().clone()
     }
 
@@ -2472,6 +2504,12 @@ impl DaemonPtySession {
         set_by: Option<String>,
     ) {
         use std::sync::atomic::Ordering;
+        // kessel-term: the pin, its clamp, its broadcast (through the events
+        // bridge) and the unpin's restore of the viewers' size are its own.
+        if let Some(k) = session.kessel_session() {
+            k.set_pinned(dims, set_by);
+            return;
+        }
         // Companion T0 — any explicit pin write supersedes ephemeral
         // ownership (last write wins): a normal pin replaces an
         // ephemeral one and an unpin clears it. `set_pinned_ephemeral`
@@ -2586,6 +2624,11 @@ impl DaemonPtySession {
         subscriber_id: u64,
     ) {
         Self::set_pinned(session, Some((cols, rows)), set_by);
+        // kessel-term: a viewer's claim pin is its own (`ClaimPin` on its
+        // socket); a socket id here owns nothing there.
+        if session.kessel_session().is_some() {
+            return;
+        }
         // Stamp AFTER the delegate (which zeroes the slot). No writer
         // race: only `subscriber_id`'s own WS task calls this, and its
         // detach (the only reader that clears on this id) runs after
@@ -2599,11 +2642,17 @@ impl DaemonPtySession {
     /// the inner String). Caller gets an owned String — the lock is
     /// released before return.
     pub fn label(&self) -> String {
+        if let Some(k) = self.kessel_session() {
+            return k.label().0;
+        }
         self.label.read().expect("label rwlock poisoned").clone()
     }
 
     /// Read the current label source. Cheap.
     pub fn label_source(&self) -> LabelSource {
+        if let Some(source) = self.kessel_label_source() {
+            return source;
+        }
         *self.label_source.read().expect("label_source rwlock poisoned")
     }
 
@@ -2617,6 +2666,9 @@ impl DaemonPtySession {
         let source = self.label_source();
         if matches!(source, LabelSource::Locked) {
             return None;
+        }
+        if self.kessel_session().is_some() {
+            return self.kessel_title_label(title);
         }
         let mut guard = self.label.write().expect("label rwlock poisoned");
         if *guard == title {
@@ -2639,6 +2691,9 @@ impl DaemonPtySession {
     /// subscriber emits `LabelChanged` to its client (multi-window
     /// convergence).
     pub fn set_label(&self, label: String, lock: bool) -> String {
+        if self.kessel_set_label(&label, lock) {
+            return label;
+        }
         {
             let mut guard = self.label.write().expect("label rwlock poisoned");
             *guard = label.clone();
@@ -2690,6 +2745,9 @@ impl DaemonPtySession {
     pub fn is_child_alive(&self) -> bool {
         if self.child_exited.load(std::sync::atomic::Ordering::Acquire) {
             return false;
+        }
+        if let Some(alive) = self.kessel_alive_without_probe() {
+            return alive;
         }
         #[cfg(unix)]
         {
@@ -2771,6 +2829,7 @@ impl DaemonPtySession {
                 crate::terminal::ptyd::io::InputRefused::Full => WriteRefused::Busy,
                 crate::terminal::ptyd::io::InputRefused::Closed => WriteRefused::Closed,
             }),
+            PtyIo::Kessel(k) => kessel::try_write(k, bytes.into()),
         }
     }
 
@@ -2781,6 +2840,7 @@ impl DaemonPtySession {
         match &self.pty_io {
             PtyIo::Alac(_) => 0,
             PtyIo::Ptyd(p) => p.io.queued_input(),
+            PtyIo::Kessel(k) => k.queued_input(),
         }
     }
 
@@ -2795,6 +2855,7 @@ impl DaemonPtySession {
             PtyIo::Alac(_) => "in-process",
             #[cfg(unix)]
             PtyIo::Ptyd(_) => "ptyd",
+            PtyIo::Kessel(_) => "kessel-term",
         }
     }
 
@@ -2828,6 +2889,12 @@ impl DaemonPtySession {
         // paths already route through `request_resize` (whose clamp
         // is the real chokepoint), but `resize()` stays public — a
         // direct caller must not be able to move a pinned PTY either.
+        if let Some(k) = self.kessel_session() {
+            // kessel-term clamps to the pin, skips a same size and clears
+            // (or keeps) the screen as this does.
+            k.apply_resize_now(cols, rows);
+            return;
+        }
         let (cols, rows) = match self.pinned() {
             Some(pinned) => pinned,
             None => (cols, rows),
@@ -2844,6 +2911,8 @@ impl DaemonPtySession {
                 cell_width: 10,
                 cell_height: 20,
             }),
+            // Returned above.
+            PtyIo::Kessel(_) => {}
             #[cfg(unix)]
             PtyIo::Ptyd(p) => {
                 // TIOCSWINSZ happens in ptyd (it holds the master).
@@ -2912,6 +2981,10 @@ impl DaemonPtySession {
     /// [`Self::resize`] holds, so a resize sees the flag before or after a
     /// flip, never between. See `keep_screen_on_resize`.
     pub fn set_keep_screen_on_resize(&self, keep: bool) {
+        if let Some(k) = self.kessel_session() {
+            k.set_keep_screen_on_resize(keep);
+            return;
+        }
         let _term = self.term.lock();
         self.keep_screen_on_resize.store(keep, std::sync::atomic::Ordering::Release);
     }
@@ -2919,6 +2992,9 @@ impl DaemonPtySession {
     /// Whether a resize keeps the visible screen (an agent pane, not in raw
     /// mode). The grid emitter reads it to publish a kept screen at once.
     pub fn keeps_screen_on_resize(&self) -> bool {
+        if let Some(k) = self.kessel_session() {
+            return k.keeps_screen_on_resize();
+        }
         self.keep_screen_on_resize.load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -3067,6 +3143,11 @@ impl DaemonPtySession {
         // four resize paths (grid-WS Resize, typing input-claim
         // snap, SetActive claim, detach-promotion) reduce to the
         // same-dims skip below and the PTY never leaves the pin.
+        if let Some(k) = session.kessel_session() {
+            // The same debounce, pin clamp and same-size skip, kessel-term's.
+            k.request_resize(cols, rows);
+            return;
+        }
         let (cols, rows) = match session.pinned() {
             Some(pinned) => pinned,
             None => (cols, rows),
@@ -3165,6 +3246,9 @@ impl DaemonPtySession {
     /// authoritative final geometry). Returns live PTY dims after the
     /// call (pin-clamped when pinned).
     pub fn apply_resize_now(session: &Arc<Self>, cols: u16, rows: u16) -> (u16, u16) {
+        if let Some(k) = session.kessel_session() {
+            return k.apply_resize_now(cols, rows);
+        }
         let (cols, rows) = match session.pinned() {
             Some(pinned) => pinned,
             None => (cols, rows),
@@ -3192,6 +3276,9 @@ impl DaemonPtySession {
     /// Live PTY/Term dims, for the same-dims resize skip. Briefly
     /// locks the Term (same FairMutex the snapshot path uses).
     fn current_dims(session: &Self) -> (u16, u16) {
+        if let Some(k) = session.kessel_session() {
+            return k.dims();
+        }
         let term = session.term.lock();
         (term.columns() as u16, term.screen_lines() as u16)
     }
@@ -3199,6 +3286,9 @@ impl DaemonPtySession {
     /// How many resizes the debounced front door has actually applied.
     /// Skipped no-ops and coalesced-away intermediates don't count.
     pub fn resizes_applied(&self) -> u64 {
+        if let Some(k) = self.kessel_session() {
+            return k.resizes_applied();
+        }
         self.resizes_applied
             .load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -3206,7 +3296,14 @@ impl DaemonPtySession {
     /// Handle to the daemon-side alacritty Term. Locked briefly
     /// by the WS handler to serialize grid state into
     /// `TermGridSnapshot` / `TermGridDelta` payloads.
+    ///
+    /// The classic engine's only: a kessel-term session keeps its screen in
+    /// kessel-term (read it with [`Self::grid_snapshot`], [`Self::dims`] and
+    /// the row readers), and this Term is never fed.
     pub fn term(&self) -> Arc<FairMutex<Term<DaemonEventListener>>> {
+        if self.kessel_session().is_some() {
+            log_debug!("[terminal-engine] session={} term() read on a kessel-term session: its screen is kessel-term's", self.session_id);
+        }
         Arc::clone(&self.term)
     }
 
@@ -3223,11 +3320,17 @@ impl DaemonPtySession {
     /// blank screen right after a resize: the child may not have repainted
     /// yet (one that repaints only on its next input never does).
     pub fn screen_before_resize(&self) -> Option<Vec<String>> {
+        if let Some(k) = self.kessel_session() {
+            return k.screen_before_resize();
+        }
         let now = self.resize_generation();
         self.before_resize.lock().as_ref().filter(|(g, _)| *g == now).map(|(_, rows)| rows.clone())
     }
 
     pub fn visible_text_rows(&self) -> Vec<String> {
+        if let Some(k) = self.kessel_session() {
+            return k.visible_text_rows();
+        }
         let term = self.term.lock();
         // Every row trimmed, wrapped or not: byte-identical to the
         // pre-VisibleRow projection the inject verifier relies on.
@@ -3241,6 +3344,9 @@ impl DaemonPtySession {
     /// caller can rebuild logical lines (a long URL the terminal
     /// wrapped across rows). See [`visible_rows_of`].
     pub fn visible_rows(&self) -> Vec<VisibleRow> {
+        if let Some(k) = self.kessel_session() {
+            return k.visible_rows().into_iter().map(|r| VisibleRow { text: r.text, wrapped: r.wrapped }).collect();
+        }
         let term = self.term.lock();
         visible_rows_of(&term)
     }
@@ -3248,6 +3354,9 @@ impl DaemonPtySession {
     /// Visible rows plus up to `history` scrollback rows, with OSC 8
     /// link targets. See [`scan_rows_of`].
     pub fn scan_rows(&self, history: usize) -> Vec<ScanRow> {
+        if let Some(k) = self.kessel_session() {
+            return k.scan_rows(history).into_iter().map(|r| ScanRow { text: r.text, wrapped: r.wrapped, links: r.links, visible: r.visible }).collect();
+        }
         let term = self.term.lock();
         scan_rows_of(&term, history)
     }
@@ -3259,6 +3368,9 @@ impl DaemonPtySession {
     /// is unambiguously a submit keystroke even if the child reads
     /// the whole burst in one coalesced `read()` under host load.
     pub fn bracketed_paste_active(&self) -> bool {
+        if let Some(k) = self.kessel_session() {
+            return k.bracketed_paste_active();
+        }
         self.term
             .lock()
             .mode()
@@ -3314,8 +3426,11 @@ impl DaemonPtySession {
     /// It also agrees with `ever_attached` by construction:
     /// `attach_viewer` is the single write point for BOTH (the latch
     /// is exactly "viewer_count was ever incremented").
+    ///
+    /// A kessel-term session's viewers are kessel-term's (its grid socket,
+    /// `kessel_ws`, attaches them there): they count here too.
     pub fn subscriber_count(&self) -> usize {
-        self.viewer_count.load(std::sync::atomic::Ordering::Relaxed)
+        self.viewer_count.load(std::sync::atomic::Ordering::Relaxed) + self.kessel_session().map_or(0, kessel_term::Session::viewer_count)
     }
 
     /// Register a REAL viewer (a grid-WS connection) for the lifetime
@@ -3429,6 +3544,11 @@ impl DaemonPtySession {
         // OSC 7501: an ended in-process session takes no more reports (the
         // ptyd path closes in its IO loop's stop, above).
         self.osc.close();
+
+        // kessel-term: its own hangup, kill and reap (`kill_kessel`).
+        if self.kill_kessel() {
+            return;
+        }
 
         let pid = match self.pid {
             Some(p) if p > 0 => p,
@@ -3567,6 +3687,8 @@ impl DaemonPtySession {
                 // Closing our data stream; ptyd keeps the master.
                 p.io.stop();
             }
+            // Its PTY's thread ends with the child (`kill`).
+            PtyIo::Kessel(_) => {}
         }
     }
 
@@ -3850,6 +3972,7 @@ pub(crate) mod tests_seam {
         /// The launch plan on this thread sees no isolation.
         pub(crate) static HIDE_FENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
+    pub(crate) use super::kessel::seam::*;
 }
 
 #[cfg(test)]
@@ -3859,3 +3982,14 @@ mod tests;
 #[cfg(all(test, unix))]
 #[path = "daemon_pty_pane_tests.rs"]
 mod pane_tests;
+
+#[cfg(test)]
+#[path = "daemon_pty_kessel_tests.rs"]
+mod kessel_tests;
+
+/// A session on kessel-term (the `terminal_engine` switch's engine): its
+/// start, the events bridge and the OSC 7501 tap.
+#[path = "daemon_pty_kessel.rs"]
+mod kessel;
+#[cfg(test)]
+use kessel::exit_status_of;

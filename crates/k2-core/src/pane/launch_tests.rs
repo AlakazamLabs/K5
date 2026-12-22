@@ -846,20 +846,32 @@ fn an_isolated_pane_start_carries_the_claim_to_the_pane_and_never_the_launch_env
 #[test]
 fn the_spawn_moves_the_launch_env_before_the_isolated_start_reads_the_child_env() {
     let src = std::fs::read_to_string(FsPath::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal/daemon_pty.rs")).unwrap();
-    let body = &src[src.find("pub fn spawn(mut cfg: DaemonPtyConfig)").expect("spawn")..];
-    let at = |n: &str| body.find(n).unwrap_or_else(|| panic!("spawn has no {n}"));
-    let mint = at("crate::pane::sessions::mint_claim(&sid_text)");
-    let built = at("crate::pane::launch_env::build(&inputs, &mut child_env, &mut spec)");
-    let program_env = at("let program_env = {");
-    let wrap = at("crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)");
-    let helper = at("child_env = wrapped.env.into_iter().collect();");
-    let stored = at("crate::pane::sessions::store_launch_spec(&sid_text, claim.as_str(), &spec)");
-    let hold = at("crate::agent_pty_hold::record(k);");
-    assert!(mint < built && built < stored && stored < program_env && program_env < wrap && wrap < helper, "mint, build, LaunchSpec stored, program env, wrap, helper env");
-    assert!(stored < hold, "the LaunchSpec is stored before the hold is recorded");
+    // The spawn's first step is its prelude (`prepare_child`, which the
+    // kessel-term engine shares): the mint, the build and the stored
+    // LaunchSpec happen there, before the spawn goes on to the isolated start.
+    let fn_body = |sig: &str| {
+        let from = src.find(sig).unwrap_or_else(|| panic!("no {sig}"));
+        let rest = &src[from..];
+        &rest[..rest.find("\n    }\n").unwrap_or_else(|| panic!("{sig} doesn't end"))]
+    };
+    let spawn = fn_body("pub fn spawn(mut cfg: DaemonPtyConfig)");
+    let prelude = fn_body("fn prepare_child(cfg: &DaemonPtyConfig)");
+    let at = |body: &str, n: &str| body.find(n).unwrap_or_else(|| panic!("no {n}"));
+    let mint = at(prelude, "crate::pane::sessions::mint_claim(&sid_text)");
+    let built = at(prelude, "crate::pane::launch_env::build(&inputs, &mut child_env, &mut spec)");
+    let stored = at(prelude, "crate::pane::sessions::store_launch_spec(&sid_text, claim.as_str(), &spec)");
+    let prepared = at(spawn, "Self::prepare_child(&cfg)?");
+    let program_env = at(spawn, "let program_env = {");
+    let wrap = at(spawn, "crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)");
+    let helper = at(spawn, "child_env = wrapped.env.into_iter().collect();");
+    let hold = at(spawn, "crate::agent_pty_hold::record(k);");
+    assert!(mint < built && built < stored, "in the prelude: mint, build, LaunchSpec stored");
+    assert!(prepared < program_env && program_env < wrap && wrap < helper, "the prelude, then program env, wrap, helper env");
+    assert!(prepared < hold, "the LaunchSpec is stored (in the prelude) before the hold is recorded");
+
     assert_eq!(src.matches("sessions::set_launch_spec(").count(), 0, "the spawn stores only under its claim");
     assert_eq!(src.matches("launch_env::build(").count(), 1, "one build, in the spawn");
-    assert!(!body.contains("claim_env_name().to_string(), claim"), "the claim goes in only through the build");
+    assert!(!spawn.contains("claim_env_name().to_string(), claim") && !prelude.contains("claim_env_name().to_string(), claim"), "the claim goes in only through the build");
 }
 
 // ── the vendor-only steps ───────────────────────────────────
