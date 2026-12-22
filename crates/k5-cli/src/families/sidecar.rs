@@ -1,6 +1,7 @@
 //! `k5 sidecar`, as the shell CLI's `cmd_sidecar` answers it
-//! (`cli/src/sidecar.sh`): `new`, `list` (`ls`), `stop`, `archive`,
-//! `interrupt`, `review`, `land`, `retire` and `access on|off|status`,
+//! (`cli/src/sidecar.sh`): `new`, `list` (`ls`), `harnesses`, `stop`,
+//! `archive`, `interrupt`, `review`, `land`, `retire` and
+//! `access on|off|status`,
 //! each with `--json` where the shell takes it, and the help.
 //!
 //! What runs, in the shell's order:
@@ -84,7 +85,7 @@ pub fn unknown_flag(flag: &str) -> String {
 /// A verb `sidecar` doesn't have.
 pub fn unknown_verb(sub: &str) -> String {
     format!(
-        "usage: unknown sidecar verb '{sub}' (new|list|stop|archive|interrupt|review|land|retire|access \u{2014} {CLI} sidecar --help)"
+        "usage: unknown sidecar verb '{sub}' (new|list|harnesses|stop|archive|interrupt|review|land|retire|access \u{2014} {CLI} sidecar --help)"
     )
 }
 
@@ -98,6 +99,11 @@ pub fn new_usage() -> String {
 /// `list` with a word it doesn't take.
 pub fn list_usage() -> String {
     format!("usage: {CLI} sidecar list [--workspace <ws>] [--json]")
+}
+
+/// `harnesses` with a word it doesn't take.
+pub fn harnesses_usage() -> String {
+    format!("usage: {CLI} sidecar harnesses [--workspace <ws>] [--json]")
 }
 
 /// `archive` with neither a name nor `--all-stopped`, or both.
@@ -317,8 +323,8 @@ pub fn name_args(usage: &str, words: &[String]) -> Result<Named, Stop> {
     Ok(n)
 }
 
-/// `list`, `stop` and `archive`: a name, `--workspace`, `--json` and the
-/// verb's own switch (`--force`, `--all-stopped`).
+/// `list`, `harnesses`, `stop` and `archive`: a name, `--workspace`,
+/// `--json` and the verb's own switch (`--force`, `--all-stopped`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Simple {
     pub name: String,
@@ -327,8 +333,8 @@ pub struct Simple {
     pub switch: bool,
 }
 
-/// `cmd_sidecar_list`, `cmd_sidecar_stop` and `cmd_sidecar_archive`'s
-/// loops and checks.
+/// `cmd_sidecar_list`, `cmd_sidecar_harnesses`, `cmd_sidecar_stop` and
+/// `cmd_sidecar_archive`'s loops and checks.
 pub fn parse_simple(verb: &str, words: &[String]) -> Result<Simple, Stop> {
     let mut n = Simple::default();
     let switch = match verb {
@@ -339,6 +345,7 @@ pub fn parse_simple(verb: &str, words: &[String]) -> Result<Simple, Stop> {
     let usage = match verb {
         "stop" => stop_usage(),
         "archive" => archive_usage(),
+        "harnesses" => harnesses_usage(),
         _ => list_usage(),
     };
     let mut i = 0;
@@ -354,7 +361,7 @@ pub fn parse_simple(verb: &str, words: &[String]) -> Result<Simple, Stop> {
             }
             "--json" => n.json = true,
             _ if !switch.is_empty() && a == switch => n.switch = true,
-            _ if verb == "list" => return Err(Stop::Usage(usage)),
+            _ if verb == "list" || verb == "harnesses" => return Err(Stop::Usage(usage)),
             _ if a.starts_with('-') => return Err(Stop::Usage(unknown_flag(a))),
             _ => {
                 if n.name.is_empty() {
@@ -407,6 +414,7 @@ pub enum Reader {
     Stop,
     Archive,
     List,
+    Harnesses,
     Access,
     Interrupt,
     Review,
@@ -512,6 +520,7 @@ fn run_with(
         "new"
             | "list"
             | "ls"
+            | "harnesses"
             | "stop"
             | "archive"
             | "access"
@@ -622,6 +631,14 @@ fn verb(
             let q = format!("workspace={}", quote(&ws(&n.workspace)));
             let split = call(c, false, "/cli/sidecar/list", &q)?;
             Ok(render(Reader::List, n.json, &split, c, closing))
+        }
+        "harnesses" => {
+            let n = parse_simple("harnesses", rest).map_err(stopped)?;
+            connect(&mut *client)?;
+            let c = client.as_mut().expect("connected");
+            let q = format!("workspace={}", quote(&ws(&n.workspace)));
+            let split = call(c, false, "/cli/sidecar/harnesses", &q)?;
+            Ok(render(Reader::Harnesses, n.json, &split, c, closing))
         }
         "stop" | "archive" => {
             let n = parse_simple(sub, rest).map_err(stopped)?;
@@ -849,6 +866,7 @@ pub fn lay_out(reader: Reader, body: &[u8]) -> Shown {
         Reader::Stop => stop_lines(&v, &mut o),
         Reader::Archive => archive_lines(&v, &mut o),
         Reader::List => list_lines(&v, &mut o),
+        Reader::Harnesses => harnesses_lines(&v, &mut o),
         Reader::Access => access_lines(&v, &mut o),
         Reader::Interrupt => interrupt_lines(&v, &mut o),
         Reader::Review => review_lines(&v, &mut o),
@@ -966,6 +984,42 @@ fn new_lines(v: &Value, o: &mut String, e: &mut String) -> Result<(), Raise> {
     e.push_str(&format!(
         "{what} {address} ({harness}){extra}. Message it: {CLI} msg {again} \"...\"\n"
     ));
+    if truthy_at(v, "startedFresh", 14)? {
+        let named = str_at(v, "harness", 15)?;
+        let r = py_get(v, "freshReason", 18)?
+            .cloned()
+            .unwrap_or(Value::Null);
+        let address = py::str_of(ops::index(v, "address", 19)?);
+        let harness = str_at(v, "harness", 19)?;
+        // `why.get(r, r)`: a list or a dict is no key.
+        let reason = match &r {
+            Value::Array(_) | Value::Object(_) => {
+                return Err(Raise::at(
+                    19,
+                    format!("TypeError: unhashable type: '{}'", py::type_name(&r)),
+                ))
+            }
+            Value::Str(t) => match t.as_str() {
+                Some("profile_no_conversation") => {
+                    format!("{named} does not resume past conversations")
+                }
+                Some("conversation_not_captured") => {
+                    "its earlier conversation was not captured".to_string()
+                }
+                Some("conversation_missing") => "its earlier conversation is gone".to_string(),
+                _ => py::str_of(&r),
+            },
+            other => py::str_of(other),
+        };
+        e.push_str(&format!(
+            "started fresh {address} ({harness}) \u{2014} {reason}; brief re-sent.\n"
+        ));
+    } else if matches!(py_get(v, "resumable", 20)?, Some(Value::Bool(false))) {
+        let harness = str_at(v, "harness", 21)?;
+        e.push_str(&format!(
+            "note: {harness} does not support resuming past conversations; stopping and reopening will start a fresh chat.\n"
+        ));
+    }
     Ok(())
 }
 
@@ -1114,6 +1168,75 @@ fn list_lines(v: &Value, o: &mut String) -> Result<(), Raise> {
                 "worktree sidecars: {} of {} (retire one to free a slot)",
                 py_d(&open, 25)?,
                 py_d(&cap, 25)?
+            ),
+        );
+    }
+    Ok(())
+}
+
+fn harnesses_lines(v: &Value, o: &mut String) -> Result<(), Raise> {
+    let none = Value::Array(Vec::new());
+    let rows = ops::or(py_get(v, "harnesses", 4)?, &none).clone();
+    let row = |cells: [&Value; 6]| {
+        format!(
+            "{} {} {} {} {} {}",
+            py_left(cells[0], 16),
+            py_left(cells[1], 24),
+            py_left(cells[2], 9),
+            py_left(cells[3], 9),
+            py_left(cells[4], 6),
+            py::str_of(cells[5])
+        )
+    };
+    if py::truthy(&rows) {
+        push_line(
+            o,
+            &row([
+                &s("ID"),
+                &s("NAME"),
+                &s("SOURCE"),
+                &s("INSTALLED"),
+                &s("RESUME"),
+                &s("LOCAL"),
+            ]),
+        );
+    } else {
+        push_line(o, "(no harnesses)");
+    }
+    let dash = s("-");
+    let yes_no = |x: Option<&Value>| {
+        s(if x.is_some_and(py::truthy) {
+            "yes"
+        } else {
+            "no"
+        })
+    };
+    let mut default = Value::Null;
+    for r in py_iter(&rows, 11)? {
+        let id = ops::or(py_get(&r, "id", 12)?, &dash).clone();
+        let name = py_slice(ops::or(py_get(&r, "name", 12)?, &dash), 24, 12)?;
+        let source = ops::or(py_get(&r, "source", 12)?, &dash).clone();
+        let installed = yes_no(py_get(&r, "installed", 12)?);
+        let resumable = yes_no(py_get(&r, "resumable", 12)?);
+        let local = yes_no(py_get(&r, "local", 12)?);
+        push_line(
+            o,
+            &row([&id, &name, &source, &installed, &resumable, &local]),
+        );
+        if truthy_at(&r, "default", 13)? {
+            default = py_get(&r, "id", 14)?.cloned().unwrap_or(Value::Null);
+        }
+    }
+    if py::truthy(&default) {
+        push_line(o, &format!("default: {}", py::str_of(&default)));
+    }
+    let t = ops::or(py_get(v, "terminalOnly", 17)?, &none).clone();
+    if py::truthy(&t) {
+        push_line(
+            o,
+            &format!(
+                "terminal only (they open as tabs, not sidecars): {}",
+                ops::join(&t, ", ", 19)?
             ),
         );
     }

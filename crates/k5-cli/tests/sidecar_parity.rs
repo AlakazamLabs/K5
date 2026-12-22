@@ -14,6 +14,10 @@
 //!   another type).
 //! - `land` and `retire --discard`: the review first, `--yes`, no
 //!   terminal to ask on, nothing to land, a refused review.
+//! - Open-ended sidecars: `harnesses` (the table, the default, the
+//!   terminal-only tools), `new`'s notes for a harness that can't resume
+//!   and for a fresh start (each reason), `list --json` rows with
+//!   `source` and `resumable`, and each harness refusal.
 //! - Refusals (400, 401, 403 with a permission card, 404, 500 with no
 //!   body or not JSON), the owner from disk, a passport over TCP, a live
 //!   cell socket (a GET goes on to TCP after no answer there, a POST only
@@ -112,6 +116,7 @@ fn sidecar_help_and_words() {
         ("help", &["help"]),
         ("--help", &["--help"]),
         ("-h after a verb", &["list", "-h"]),
+        ("-h after harnesses", &["harnesses", "-h"]),
         ("--help after an unknown verb", &["nosuch", "--help"]),
         (
             "--help as a flag's value",
@@ -201,6 +206,11 @@ fn sidecar_help_and_words() {
         ),
         ("list, a word it doesn't take", &["list", "x"]),
         ("ls --all", &["ls", "--all"]),
+        (
+            "harnesses, a word it doesn't take",
+            &["harnesses", "claude"],
+        ),
+        ("harnesses, a flag it doesn't take", &["harnesses", "--all"]),
         ("stop with no name", &["stop", "--json"]),
         ("stop with two names", &["stop", "a", "b"]),
         ("stop, an unknown flag", &["stop", "a", "--all"]),
@@ -238,6 +248,10 @@ fn sidecar_help_and_words() {
         (
             "a value flag last: list --workspace last",
             &["list", "--workspace"],
+        ),
+        (
+            "a value flag last: harnesses --workspace last",
+            &["harnesses", "--workspace"],
         ),
         (
             "a value flag last: stop --workspace last",
@@ -621,6 +635,265 @@ fn sidecar_verbs_answer_as_the_shell_does() {
             1,
         )),
     ];
+    for c in v {
+        rig.check(&c);
+    }
+}
+
+fn harnesses() -> String {
+    r#"{"ok":true,"harnesses":[
+        {"id":"claude","name":"Claude Code","source":"built-in","program":"claude","installed":true,"resumable":true,"local":false,"modelFlag":true,"default":true},
+        {"id":"opencode","name":"OpenCode","source":"shipped","program":"opencode","installed":false,"resumable":false,"local":false,"modelFlag":true,"default":false},
+        {"id":"qwen-local","name":"Qwen Code on a local model é in Ollama","source":"profile","program":"qwen","installed":true,"resumable":true,"local":true,"modelFlag":true,"default":false},
+        {"id":"my-preset","name":null,"source":"preset","program":"/opt/bin/agent","installed":true,"resumable":false,"local":false,"modelFlag":false}],
+        "terminalOnly":["aider","bash"]}"#
+        .to_string()
+}
+
+fn refused(code: &str, hint: &str) -> String {
+    format!(r#"{{"ok":false,"error":{{"code":"{code}","hint":"{hint}"}}}}"#)
+}
+
+/// Open-ended sidecars: any harness K5 has, its notes and its refusals.
+#[test]
+fn sidecar_open_ended_harnesses() {
+    let rig = Rig::new(VERB, "open");
+    let fresh = |reason: &str| {
+        format!(
+            r#"{{"address":"acme/oc","harness":"opencode","source":"shipped","resumed":false,"resumable":false,"startedFresh":true,"freshReason":{reason},"brief":{{"path":"/w/.k2/sidecars/oc/BRIEF.md","bytes":12}}}}"#
+        )
+    };
+    let mut v = vec![
+        // covers: sidecar harnesses
+        case(
+            "harnesses",
+            &["harnesses"],
+            &[],
+            vec![ok(&harnesses())],
+            owner_and_port,
+            0,
+            1,
+        ),
+        case(
+            "harnesses --workspace, none",
+            &["harnesses", "--workspace", "acme é&x"],
+            &[],
+            vec![ok(r#"{"ok":true,"harnesses":[],"terminalOnly":[]}"#)],
+            owner_and_port,
+            0,
+            1,
+        ),
+        // covers: sidecar harnesses --json
+        case(
+            "harnesses --json: the body as it came",
+            &["harnesses", "--json"],
+            &[],
+            vec![ok(&harnesses())],
+            owner_and_port,
+            0,
+            1,
+        ),
+        case(
+            "new, a harness that can't resume: the note",
+            &["new", "oc", "--harness", "opencode"],
+            &[],
+            vec![ok(
+                r#"{"address":"acme/oc","harness":"opencode","source":"shipped","resumed":false,"resumable":false,"startedFresh":false,"freshReason":null}"#,
+            )],
+            owner_and_port,
+            0,
+            1,
+        ),
+        case(
+            "new, a harness that resumes: no note",
+            &[
+                "new",
+                "q",
+                "--harness",
+                "qwen-local",
+                "--model",
+                "qwen3-coder",
+            ],
+            &[],
+            vec![ok(
+                r#"{"address":"acme/q","harness":"qwen-local","source":"profile","resumed":true,"resumable":true,"startedFresh":false,"freshReason":null}"#,
+            )],
+            owner_and_port,
+            0,
+            1,
+        ),
+        case(
+            "new --json, started fresh: the body as it came",
+            &["new", "oc", "--harness", "opencode", "--json"],
+            &[],
+            vec![ok(&fresh(r#""profile_no_conversation""#))],
+            owner_and_port,
+            0,
+            1,
+        ),
+        // covers: sidecar list --json
+        case(
+            "list --json, rows with source and resumable",
+            &["list", "--json"],
+            &[],
+            vec![ok(
+                r#"{"workspace":"acme","live":1,"cap":8,"sidecars":[{"address":"acme/oc","name":"oc","harness":"opencode","source":"shipped","resumable":false,"state":"live"}]}"#,
+            )],
+            owner_and_port,
+            0,
+            1,
+        ),
+        case(
+            "list, rows with source and resumable",
+            &["list"],
+            &[("TZ", "UTC")],
+            vec![ok(
+                r#"{"workspace":"acme","live":0,"cap":8,"sidecars":[{"address":"acme/oc","name":"oc","harness":"opencode","source":"shipped","resumable":false,"state":"asleep","lastSeenAt":1763600000}]}"#,
+            )],
+            owner_and_port,
+            0,
+            1,
+        ),
+        traceback(case(
+            "harnesses, a name that is a number",
+            &["harnesses"],
+            &[],
+            vec![ok(r#"{"harnesses":[{"id":"a","name":5}]}"#)],
+            owner_and_port,
+            1,
+            1,
+        )),
+        traceback(case(
+            "harnesses, terminal-only names that are not text",
+            &["harnesses"],
+            &[],
+            vec![ok(r#"{"harnesses":[],"terminalOnly":[1]}"#)],
+            owner_and_port,
+            1,
+            1,
+        )),
+        traceback(case(
+            "new, a fresh reason that is a list",
+            &["new", "oc", "--harness", "opencode"],
+            &[],
+            vec![ok(
+                r#"{"address":"acme/oc","harness":"opencode","startedFresh":true,"freshReason":["x"]}"#,
+            )],
+            owner_and_port,
+            1,
+            1,
+        )),
+    ];
+    for (name, reason) in [
+        (
+            "new, started fresh: no conversation part",
+            r#""profile_no_conversation""#,
+        ),
+        (
+            "new, started fresh: not captured",
+            r#""conversation_not_captured""#,
+        ),
+        ("new, started fresh: gone", r#""conversation_missing""#),
+        ("new, started fresh: a reason it doesn't know", r#""odd""#),
+        ("new, started fresh: no reason", "null"),
+    ] {
+        v.push(case(
+            name,
+            &["new", "oc", "--harness", "opencode"],
+            &[],
+            vec![ok(&fresh(reason))],
+            owner_and_port,
+            0,
+            1,
+        ));
+    }
+    // Each harness refusal: its `code: hint` line and its exit.
+    for (name, status, code, hint, exit) in [
+        (
+            "harness_unknown",
+            400,
+            "harness_unknown",
+            "no harness nope here; k5 sidecar harnesses lists them, k5 model list the models",
+            2,
+        ),
+        (
+            "harness_terminal_only",
+            400,
+            "harness_terminal_only",
+            "aider only works in a terminal tab; open it from the + menu",
+            2,
+        ),
+        (
+            "harness_not_installed",
+            409,
+            "harness_not_installed",
+            "opencode is not installed: npm i -g opencode-ai",
+            1,
+        ),
+        (
+            "harness_not_added",
+            409,
+            "harness_not_added",
+            "qwen-code is not added here: k5 model draft qwen-code, then k5 model add qwen-code",
+            1,
+        ),
+        (
+            "model_script_changed",
+            409,
+            "model_script_changed",
+            "the program changed since it was approved; ask for it again",
+            1,
+        ),
+        (
+            "missing_required_secret",
+            409,
+            "missing_required_secret",
+            "missing OPENAI_API_KEY: k5 preset set my-preset --env OPENAI_API_KEY=k2v://...",
+            1,
+        ),
+        (
+            "model_flag_unsupported",
+            400,
+            "model_flag_unsupported",
+            "my-preset takes no --model",
+            2,
+        ),
+    ] {
+        let label: &'static str = Box::leak(format!("refused: {name}").into_boxed_str());
+        v.push(case(
+            label,
+            &["new", "a", "--harness", "h", "--model", "m"],
+            &[],
+            vec![Reply::Answer(status, refused(code, hint))],
+            owner_and_port,
+            exit,
+            1,
+        ));
+    }
+    v.push(case(
+        "refused --json: nothing on stdout",
+        &["new", "a", "--harness", "aider", "--json"],
+        &[],
+        vec![Reply::Answer(
+            400,
+            refused(
+                "harness_terminal_only",
+                "aider only works in a terminal tab",
+            ),
+        )],
+        owner_and_port,
+        2,
+        1,
+    ));
+    v.push(case(
+        "harnesses, refused",
+        &["harnesses"],
+        &[],
+        vec![Reply::Answer(403, PERMISSION_ASK.into())],
+        owner_and_port,
+        3,
+        1,
+    ));
     for c in v {
         rig.check(&c);
     }

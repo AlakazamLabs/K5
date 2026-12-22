@@ -311,10 +311,10 @@ exit: 0
     {
       "name": "sidecar new",
       "usage": "k2 sidecar new <name> --harness <preset> [--brief <file>|-] [--brief-text \"...\"] [--workspace <ws>] [--model <m>] [--json]",
-      "description": "Open a named sidecar (<workspace>/<name>) running a preset's harness, hand it a brief; prints the address. A stopped name resumes.",
+      "description": "Open a named sidecar (<workspace>/<name>) running a harness, hand it a brief; prints the address. <name> sets the address (k2 sessions set-label sets only the tab label). A stopped name resumes, or starts fresh, and says so, when the harness can't resume.",
       "args": [{"name": "name", "required": true}],
       "flags": [
-        {"name": "--harness", "arg": "preset", "description": "Preset id, label or command (claude, grok, codex, gemini, agy, cursor-agent, pi, hermes)."},
+        {"name": "--harness", "arg": "preset", "description": "Any id k2 sidecar harnesses lists: a built-in CLI, a model added with k2 model add, or a preset that takes messages."},
         {"name": "--brief", "arg": "file", "description": "Brief file, or - for stdin. Saved to .k2/sidecars/<name>/BRIEF.md (max 64 KiB)."},
         {"name": "--brief-text", "arg": "text", "description": "Brief text inline."},
         {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
@@ -330,6 +330,16 @@ exit: 0
       "flags": [
         {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
         {"name": "--json", "arg": null, "description": "Raw daemon JSON."}
+      ]
+    },
+    {
+      "name": "sidecar harnesses",
+      "usage": "k2 sidecar harnesses [--workspace <ws>] [--json]",
+      "description": "Every --harness id k2 sidecar new takes here: its name, source (built-in, shipped, profile, preset), whether it is installed, can resume past conversations and runs a local model; then the tools that only open as terminal tabs.",
+      "args": [],
+      "flags": [
+        {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
+        {"name": "--json", "arg": null, "description": "Raw daemon JSON (harnesses, terminalOnly)."}
       ]
     },
     {

@@ -34779,6 +34779,7 @@ k2 sidecar — open extra AI sessions (sidecars) in a workspace
   k2 sidecar new <name> --harness <preset> [--brief <file>|-] [--brief-text "…"]
                  [--worktree [--base <ref>]] [--workspace <ws>] [--model <model>] [--json]
   k2 sidecar list [--workspace <ws>] [--json]
+  k2 sidecar harnesses [--workspace <ws>] [--json]
   k2 sidecar stop <name> [--workspace <ws>] [--force] [--json]
   k2 sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]
   k2 sidecar interrupt <name> [--workspace <ws>] [--json]
@@ -34799,8 +34800,13 @@ archive takes stopped sidecars off this list. Its conversation stays: new on tha
 name with the same harness resumes it, and k2 sessions --past finds it. It refuses a
 running sidecar, and a worktree sidecar (that's retire). --all-stopped skips running
 sidecars, worktree sidecars and any you may not archive, and says which.
-Harnesses: claude, grok, codex, gemini, agy (Antigravity), cursor-agent, pi, hermes
-(any preset that runs them).
+--harness takes any id k2 sidecar harnesses lists: the built-in CLIs, models added
+with k2 model add, and presets that take messages. Tools that only work in a
+terminal (aider, a plain shell) open as tabs, not sidecars. A harness that can't
+resume past conversations starts a fresh chat when its sidecar is reopened, and
+new says so.
+new <name> sets the sidecar's address (<workspace>/<name>, for k2 msg); k2 sessions
+set-label sets only its tab's label.
 Agents: only Primary, only with "Let this agent manage its sidecars" on.
 Hiring a new agent (k2 agent hire) is a separate switch, "Let this agent hire agents".
 Do not put secrets in a brief. --workspace defaults to this workspace.
@@ -34985,6 +34991,36 @@ if wt:
     if wt.get("base"):
         extra += " (from %s %s)" % (wt.get("base"), (wt.get("baseSha") or "")[:10])
 sys.stderr.write("%s %s (%s)%s. Message it: k2 msg %s \"...\"\n" % (what, v["address"], v.get("harness"), extra, v["address"]))
+if v.get("startedFresh"):
+    why = {"profile_no_conversation": "%s does not resume past conversations" % v.get("harness"),
+           "conversation_not_captured": "its earlier conversation was not captured",
+           "conversation_missing": "its earlier conversation is gone"}
+    r = v.get("freshReason")
+    sys.stderr.write("started fresh %s (%s) \u2014 %s; brief re-sent.\n" % (v["address"], v.get("harness"), why.get(r, r)))
+elif v.get("resumable") is False:
+    sys.stderr.write("note: %s does not support resuming past conversations; stopping and reopening will start a fresh chat.\n" % v.get("harness"))
+'
+            ;;
+        harnesses)
+            printf '%s' "$_SC_BODY" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+rows = v.get("harnesses") or []
+fmt = "%-16s %-24s %-9s %-9s %-6s %s"
+if rows:
+    print(fmt % ("ID", "NAME", "SOURCE", "INSTALLED", "RESUME", "LOCAL"))
+else:
+    print("(no harnesses)")
+default = None
+for r in rows:
+    print(fmt % (r.get("id") or "-", (r.get("name") or "-")[:24], r.get("source") or "-", "yes" if r.get("installed") else "no", "yes" if r.get("resumable") else "no", "yes" if r.get("local") else "no"))
+    if r.get("default"):
+        default = r.get("id")
+if default:
+    print("default: %s" % default)
+t = v.get("terminalOnly") or []
+if t:
+    print("terminal only (they open as tabs, not sidecars): %s" % ", ".join(t))
 '
             ;;
         stop)
@@ -35217,6 +35253,23 @@ cmd_sidecar_list() {
     local raw
     raw="$(_sidecar_send GET /cli/sidecar/list "workspace=$(urlencode "$workspace")")" || true
     _sidecar_render list "$as_json" "$raw"
+}
+
+# k2 sidecar harnesses: every --harness id sidecar new takes here now
+# (GET /cli/sidecar/harnesses), and the tools that stay terminal tabs.
+cmd_sidecar_harnesses() {
+    local workspace="" as_json=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --workspace) _need_value "$@"; workspace="${2:-}"; shift 2 ;;
+            --json) as_json=1; shift ;;
+            *) echo "usage: k2 sidecar harnesses [--workspace <ws>] [--json]" >&2; exit 2 ;;
+        esac
+    done
+    [ -z "$workspace" ] && workspace="$PROJECT"
+    local raw
+    raw="$(_sidecar_send GET /cli/sidecar/harnesses "workspace=$(urlencode "$workspace")")" || true
+    _sidecar_render harnesses "$as_json" "$raw"
 }
 
 cmd_sidecar_archive() {
@@ -35459,6 +35512,7 @@ cmd_sidecar() {
     case "$sub" in
         new) cmd_sidecar_new "$@" ;;
         list|ls) cmd_sidecar_list "$@" ;;
+        harnesses) cmd_sidecar_harnesses "$@" ;;
         stop) cmd_sidecar_stop "$@" ;;
         archive) cmd_sidecar_archive "$@" ;;
         access) cmd_sidecar_access "$@" ;;
@@ -35467,7 +35521,7 @@ cmd_sidecar() {
         land) cmd_sidecar_land "$@" ;;
         retire) cmd_sidecar_retire "$@" ;;
         *)
-            echo "usage: unknown sidecar verb '$sub' (new|list|stop|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2
+            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2
             exit 2
             ;;
     esac
@@ -63309,10 +63363,10 @@ cmd_schema() {
     {
       "name": "sidecar new",
       "usage": "k2 sidecar new <name> --harness <preset> [--brief <file>|-] [--brief-text \"...\"] [--workspace <ws>] [--model <m>] [--json]",
-      "description": "Open a named sidecar (<workspace>/<name>) running a preset's harness, hand it a brief; prints the address. A stopped name resumes.",
+      "description": "Open a named sidecar (<workspace>/<name>) running a harness, hand it a brief; prints the address. <name> sets the address (k2 sessions set-label sets only the tab label). A stopped name resumes, or starts fresh, and says so, when the harness can't resume.",
       "args": [{"name": "name", "required": true}],
       "flags": [
-        {"name": "--harness", "arg": "preset", "description": "Preset id, label or command (claude, grok, codex, gemini, agy, cursor-agent, pi, hermes)."},
+        {"name": "--harness", "arg": "preset", "description": "Any id k2 sidecar harnesses lists: a built-in CLI, a model added with k2 model add, or a preset that takes messages."},
         {"name": "--brief", "arg": "file", "description": "Brief file, or - for stdin. Saved to .k2/sidecars/<name>/BRIEF.md (max 64 KiB)."},
         {"name": "--brief-text", "arg": "text", "description": "Brief text inline."},
         {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
@@ -63328,6 +63382,16 @@ cmd_schema() {
       "flags": [
         {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
         {"name": "--json", "arg": null, "description": "Raw daemon JSON."}
+      ]
+    },
+    {
+      "name": "sidecar harnesses",
+      "usage": "k2 sidecar harnesses [--workspace <ws>] [--json]",
+      "description": "Every --harness id k2 sidecar new takes here: its name, source (built-in, shipped, profile, preset), whether it is installed, can resume past conversations and runs a local model; then the tools that only open as terminal tabs.",
+      "args": [],
+      "flags": [
+        {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
+        {"name": "--json", "arg": null, "description": "Raw daemon JSON (harnesses, terminalOnly)."}
       ]
     },
     {
@@ -83675,14 +83739,20 @@ WHAT
 VERBS
   k2 sidecar new <name> --harness <preset> --brief <file>   prints the address
   k2 sidecar list                                           live and asleep
+  k2 sidecar harnesses                                      what --harness takes here
   k2 sidecar stop <name>                                    stop is sleep
   k2 sidecar archive <name> | --all-stopped                 off the list; the chat stays
   k2 sidecar access on|off|status --workspace <ws>          owner/admin
 
 RULES
-  Harnesses: claude, grok, codex, gemini, agy (Antigravity), cursor-agent,
-  pi, hermes: any enabled preset that runs one (--harness antigravity).
-  --model passes the harness its own model flag (agy: --model <id>).
+  Harnesses: any id k2 sidecar harnesses lists (the built-in CLIs, models
+  added with k2 model add, presets that take messages). Terminal-only tools
+  (aider, a plain shell) open as tabs, not sidecars.
+  --model passes the harness its own model flag (agy: --model <id>); a
+  harness with none refuses it (model_flag_unsupported).
+  A harness that can't resume (RESUME no) starts a fresh chat when its
+  sidecar is reopened or woken; new says so, and the brief is sent again.
+  new <name> sets the address; k2 sessions set-label sets only the tab label.
   Names: lowercase letters, digits, single hyphens; not all digits; 40 max.
   new on a stopped name resumes the same conversation and address.
   stop keeps the address, name, history and brief. k2 msg wakes it.

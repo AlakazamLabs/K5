@@ -159,6 +159,36 @@ if wt:
     if wt.get("base"):
         extra += " (from %s %s)" % (wt.get("base"), (wt.get("baseSha") or "")[:10])
 sys.stderr.write("%s %s (%s)%s. Message it: k2 msg %s \"...\"\n" % (what, v["address"], v.get("harness"), extra, v["address"]))
+if v.get("startedFresh"):
+    why = {"profile_no_conversation": "%s does not resume past conversations" % v.get("harness"),
+           "conversation_not_captured": "its earlier conversation was not captured",
+           "conversation_missing": "its earlier conversation is gone"}
+    r = v.get("freshReason")
+    sys.stderr.write("started fresh %s (%s) \u2014 %s; brief re-sent.\n" % (v["address"], v.get("harness"), why.get(r, r)))
+elif v.get("resumable") is False:
+    sys.stderr.write("note: %s does not support resuming past conversations; stopping and reopening will start a fresh chat.\n" % v.get("harness"))
+'
+            ;;
+        harnesses)
+            printf '%s' "$_SC_BODY" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+rows = v.get("harnesses") or []
+fmt = "%-16s %-24s %-9s %-9s %-6s %s"
+if rows:
+    print(fmt % ("ID", "NAME", "SOURCE", "INSTALLED", "RESUME", "LOCAL"))
+else:
+    print("(no harnesses)")
+default = None
+for r in rows:
+    print(fmt % (r.get("id") or "-", (r.get("name") or "-")[:24], r.get("source") or "-", "yes" if r.get("installed") else "no", "yes" if r.get("resumable") else "no", "yes" if r.get("local") else "no"))
+    if r.get("default"):
+        default = r.get("id")
+if default:
+    print("default: %s" % default)
+t = v.get("terminalOnly") or []
+if t:
+    print("terminal only (they open as tabs, not sidecars): %s" % ", ".join(t))
 '
             ;;
         stop)
@@ -391,6 +421,23 @@ cmd_sidecar_list() {
     local raw
     raw="$(_sidecar_send GET /cli/sidecar/list "workspace=$(urlencode "$workspace")")" || true
     _sidecar_render list "$as_json" "$raw"
+}
+
+# k2 sidecar harnesses: every --harness id sidecar new takes here now
+# (GET /cli/sidecar/harnesses), and the tools that stay terminal tabs.
+cmd_sidecar_harnesses() {
+    local workspace="" as_json=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --workspace) _need_value "$@"; workspace="${2:-}"; shift 2 ;;
+            --json) as_json=1; shift ;;
+            *) echo "usage: k2 sidecar harnesses [--workspace <ws>] [--json]" >&2; exit 2 ;;
+        esac
+    done
+    [ -z "$workspace" ] && workspace="$PROJECT"
+    local raw
+    raw="$(_sidecar_send GET /cli/sidecar/harnesses "workspace=$(urlencode "$workspace")")" || true
+    _sidecar_render harnesses "$as_json" "$raw"
 }
 
 cmd_sidecar_archive() {
@@ -633,6 +680,7 @@ cmd_sidecar() {
     case "$sub" in
         new) cmd_sidecar_new "$@" ;;
         list|ls) cmd_sidecar_list "$@" ;;
+        harnesses) cmd_sidecar_harnesses "$@" ;;
         stop) cmd_sidecar_stop "$@" ;;
         archive) cmd_sidecar_archive "$@" ;;
         access) cmd_sidecar_access "$@" ;;
@@ -641,7 +689,7 @@ cmd_sidecar() {
         land) cmd_sidecar_land "$@" ;;
         retire) cmd_sidecar_retire "$@" ;;
         *)
-            echo "usage: unknown sidecar verb '$sub' (new|list|stop|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2
+            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2
             exit 2
             ;;
     esac

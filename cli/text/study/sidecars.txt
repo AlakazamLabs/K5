@@ -8,14 +8,20 @@ WHAT
 VERBS
   k2 sidecar new <name> --harness <preset> --brief <file>   prints the address
   k2 sidecar list                                           live and asleep
+  k2 sidecar harnesses                                      what --harness takes here
   k2 sidecar stop <name>                                    stop is sleep
   k2 sidecar archive <name> | --all-stopped                 off the list; the chat stays
   k2 sidecar access on|off|status --workspace <ws>          owner/admin
 
 RULES
-  Harnesses: claude, grok, codex, gemini, agy (Antigravity), cursor-agent,
-  pi, hermes: any enabled preset that runs one (--harness antigravity).
-  --model passes the harness its own model flag (agy: --model <id>).
+  Harnesses: any id k2 sidecar harnesses lists (the built-in CLIs, models
+  added with k2 model add, presets that take messages). Terminal-only tools
+  (aider, a plain shell) open as tabs, not sidecars.
+  --model passes the harness its own model flag (agy: --model <id>); a
+  harness with none refuses it (model_flag_unsupported).
+  A harness that can't resume (RESUME no) starts a fresh chat when its
+  sidecar is reopened or woken; new says so, and the brief is sent again.
+  new <name> sets the address; k2 sessions set-label sets only the tab label.
   Names: lowercase letters, digits, single hyphens; not all digits; 40 max.
   new on a stopped name resumes the same conversation and address.
   stop keeps the address, name, history and brief. k2 msg wakes it.

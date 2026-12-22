@@ -3,6 +3,7 @@ k2 sidecar — open extra AI sessions (sidecars) in a workspace
   k2 sidecar new <name> --harness <preset> [--brief <file>|-] [--brief-text "…"]
                  [--worktree [--base <ref>]] [--workspace <ws>] [--model <model>] [--json]
   k2 sidecar list [--workspace <ws>] [--json]
+  k2 sidecar harnesses [--workspace <ws>] [--json]
   k2 sidecar stop <name> [--workspace <ws>] [--force] [--json]
   k2 sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]
   k2 sidecar interrupt <name> [--workspace <ws>] [--json]
@@ -23,8 +24,13 @@ archive takes stopped sidecars off this list. Its conversation stays: new on tha
 name with the same harness resumes it, and k2 sessions --past finds it. It refuses a
 running sidecar, and a worktree sidecar (that's retire). --all-stopped skips running
 sidecars, worktree sidecars and any you may not archive, and says which.
-Harnesses: claude, grok, codex, gemini, agy (Antigravity), cursor-agent, pi, hermes
-(any preset that runs them).
+--harness takes any id k2 sidecar harnesses lists: the built-in CLIs, models added
+with k2 model add, and presets that take messages. Tools that only work in a
+terminal (aider, a plain shell) open as tabs, not sidecars. A harness that can't
+resume past conversations starts a fresh chat when its sidecar is reopened, and
+new says so.
+new <name> sets the sidecar's address (<workspace>/<name>, for k2 msg); k2 sessions
+set-label sets only its tab's label.
 Agents: only Primary, only with "Let this agent manage its sidecars" on.
 Hiring a new agent (k2 agent hire) is a separate switch, "Let this agent hire agents".
 Do not put secrets in a brief. --workspace defaults to this workspace.

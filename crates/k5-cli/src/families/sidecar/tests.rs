@@ -67,7 +67,10 @@ fn the_shell_s_lines() {
         r#"            *) echo "usage: k2 sidecar access on|off|status [--workspace <ws>]" >&2; exit 2 ;;"#,
         r#"            raw="$(_sidecar_send POST /cli/agent-access/set "$body")" || true"#,
         r#"            _sidecar_render access 0 "$raw""#,
-        r#"            echo "usage: unknown sidecar verb '$sub' (new|list|stop|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2"#,
+        r#"            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2"#,
+        r#"        harnesses) cmd_sidecar_harnesses "$@" ;;"#,
+        r#"            *) echo "usage: k2 sidecar harnesses [--workspace <ws>] [--json]" >&2; exit 2 ;;"#,
+        r#"    raw="$(_sidecar_send GET /cli/sidecar/harnesses "workspace=$(urlencode "$workspace")")" || true"#,
     ] {
         assert!(text.contains(shell), "sidecar.sh no longer has: {shell}");
     }
@@ -82,6 +85,23 @@ fn the_readers_lines() {
     assert!(line_of(&new, 7).starts_with("extra = (\" with brief %s (%d bytes)\""));
     assert!(line_of(&new, 12).contains("(wt.get(\"baseSha\") or \"\")[:10]"));
     assert!(line_of(&new, 13).starts_with("sys.stderr.write("));
+    assert_eq!(line_of(&new, 14), "if v.get(\"startedFresh\"):");
+    assert!(
+        line_of(&new, 15).starts_with("why = {\"profile_no_conversation\": \"%s does not resume")
+    );
+    assert_eq!(line_of(&new, 18), "r = v.get(\"freshReason\")");
+    assert!(line_of(&new, 19).contains("why.get(r, r)"));
+    assert_eq!(line_of(&new, 20), "elif v.get(\"resumable\") is False:");
+    assert!(line_of(&new, 21).starts_with("sys.stderr.write(\"note: %s does not support resuming"));
+    assert_eq!(new.len(), 21, "the new reader ends at line 21");
+    let harnesses = python_after("        harnesses)\n            printf");
+    assert_eq!(line_of(&harnesses, 4), "rows = v.get(\"harnesses\") or []");
+    assert_eq!(line_of(&harnesses, 11), "for r in rows:");
+    assert!(line_of(&harnesses, 12).contains("(r.get(\"name\") or \"-\")[:24]"));
+    assert_eq!(line_of(&harnesses, 13), "if r.get(\"default\"):");
+    assert_eq!(line_of(&harnesses, 14), "default = r.get(\"id\")");
+    assert_eq!(line_of(&harnesses, 17), "t = v.get(\"terminalOnly\") or []");
+    assert!(line_of(&harnesses, 19).contains("\", \".join(t)"));
     let list = python_after("        list)\n            printf");
     assert_eq!(line_of(&list, 4), "rows = v.get(\"sidecars\", [])");
     assert!(line_of(&list, 12).starts_with("when = time.strftime(\"%Y-%m-%d %H:%M\""));
@@ -129,7 +149,7 @@ fn the_help_and_the_verb() {
     );
     assert_eq!(
         unknown_verb("x"),
-        format!("usage: unknown sidecar verb 'x' (new|list|stop|archive|interrupt|review|land|retire|access \u{2014} {CLI} sidecar --help)")
+        format!("usage: unknown sidecar verb 'x' (new|list|harnesses|stop|archive|interrupt|review|land|retire|access \u{2014} {CLI} sidecar --help)")
     );
 }
 
@@ -251,6 +271,16 @@ fn the_other_verbs_words() {
     );
     assert!(parse_simple("archive", &w(&["--all-stopped"])).is_ok());
     assert_eq!(
+        parse_simple("harnesses", &w(&["--json", "x"])),
+        Err(Stop::Usage(harnesses_usage()))
+    );
+    assert_eq!(
+        harnesses_usage(),
+        format!("usage: {CLI} sidecar harnesses [--workspace <ws>] [--json]")
+    );
+    let n = parse_simple("harnesses", &w(&["--workspace", "w", "--json"])).unwrap();
+    assert!(n.json && n.workspace == "w");
+    assert_eq!(
         parse_access(&w(&["on", "--json"])),
         Err(Stop::Usage(access_usage()))
     );
@@ -303,6 +333,67 @@ fn the_readers() {
         o.stderr,
         format!("opened ws/a (h) with brief /b (3 bytes) in /d on branch b (from main 0123456789). Message it: {CLI} msg ws/a \"...\"\n")
     );
+    let opened = format!("opened ws/a (oc). Message it: {CLI} msg ws/a \"...\"\n");
+    let o = shown(
+        Reader::New,
+        r#"{"address":"ws/a","harness":"oc","resumable":false,"startedFresh":false,"freshReason":null}"#,
+    );
+    assert_eq!(
+        o.stderr,
+        format!("{opened}note: oc does not support resuming past conversations; stopping and reopening will start a fresh chat.\n")
+    );
+    // An older daemon sends no resumable: no note.
+    let o = shown(Reader::New, r#"{"address":"ws/a","harness":"oc"}"#);
+    assert_eq!(o.stderr, opened);
+    let o = shown(
+        Reader::New,
+        r#"{"address":"ws/a","harness":"oc","resumable":0}"#,
+    );
+    assert_eq!(o.stderr, opened, "0 is not False");
+    for (reason, said) in [
+        (
+            "\"profile_no_conversation\"",
+            "oc does not resume past conversations",
+        ),
+        (
+            "\"conversation_not_captured\"",
+            "its earlier conversation was not captured",
+        ),
+        (
+            "\"conversation_missing\"",
+            "its earlier conversation is gone",
+        ),
+        ("\"odd\"", "odd"),
+        ("null", "None"),
+    ] {
+        let o = shown(
+            Reader::New,
+            &format!(
+                r#"{{"address":"ws/a","harness":"oc","resumable":false,"startedFresh":true,"freshReason":{reason}}}"#
+            ),
+        );
+        assert_eq!(
+            o.stderr,
+            format!("{opened}started fresh ws/a (oc) \u{2014} {said}; brief re-sent.\n"),
+            "{reason}"
+        );
+    }
+    let o = shown(
+        Reader::Harnesses,
+        r#"{"harnesses":[{"id":"claude","name":"Claude Code","source":"built-in","installed":true,"resumable":true,"local":false,"default":true},
+            {"id":"qwen-local","name":"Qwen Code on a local model in Ollama","source":"profile","installed":false,"resumable":false,"local":true}],
+            "terminalOnly":["aider","shell"]}"#,
+    );
+    assert_eq!(
+        o.stdout,
+        "ID               NAME                     SOURCE    INSTALLED RESUME LOCAL\n\
+         claude           Claude Code              built-in  yes       yes    no\n\
+         qwen-local       Qwen Code on a local mod profile   no        no     yes\n\
+         default: claude\n\
+         terminal only (they open as tabs, not sidecars): aider, shell\n"
+    );
+    let o = shown(Reader::Harnesses, r#"{"harnesses":[]}"#);
+    assert_eq!(o.stdout, "(no harnesses)\n");
     let o = shown(Reader::Stop, r#"{"address":"a"}"#);
     assert_eq!(o.stdout, "a was already asleep\n");
     let o = shown(
@@ -386,6 +477,47 @@ fn where_the_readers_raise() {
     assert!(
         o.stderr
             .ends_with("line 28, in <module>\nTypeError: unhashable type: 'list'\n"),
+        "{}",
+        o.stderr
+    );
+    let o = shown(
+        Reader::New,
+        r#"{"address":"a","harness":"h","startedFresh":true,"freshReason":["x"]}"#,
+    );
+    assert!(
+        o.stderr
+            .ends_with("line 19, in <module>\nTypeError: unhashable type: 'list'\n"),
+        "{}",
+        o.stderr
+    );
+    let o = shown(Reader::Harnesses, r#"[1]"#);
+    assert!(
+        o.stderr.ends_with(
+            "line 4, in <module>\nAttributeError: 'list' object has no attribute 'get'\n"
+        ),
+        "{}",
+        o.stderr
+    );
+    let o = shown(Reader::Harnesses, r#"{"harnesses":5}"#);
+    assert!(
+        o.stderr
+            .ends_with("line 11, in <module>\nTypeError: 'int' object is not iterable\n"),
+        "{}",
+        o.stderr
+    );
+    let o = shown(Reader::Harnesses, r#"{"harnesses":[{"id":"a","name":5}]}"#);
+    assert!(
+        o.stderr
+            .ends_with("line 12, in <module>\nTypeError: 'int' object is not subscriptable\n"),
+        "{}",
+        o.stderr
+    );
+    let o = shown(Reader::Harnesses, r#"{"terminalOnly":[1]}"#);
+    assert_eq!(o.stdout, "(no harnesses)\n");
+    assert!(
+        o.stderr.ends_with(
+            "line 19, in <module>\nTypeError: sequence item 0: expected str instance, int found\n"
+        ),
         "{}",
         o.stderr
     );
