@@ -226,6 +226,7 @@ MSRV=$(git -C "$ROOT" show "$SHA:crates/kessel-term/Cargo.toml" 2>/dev/null | se
 if has gates; then
     PLANNED+=("gates-linux|gates|k5|linux"); has mac && PLANNED+=("gates-mac|gates|k5|mac")
     if [ -n "$MSRV" ]; then PLANNED+=("gates-msrv|gates|k5|msrv"); else LEFT_OUT+=("gates msrv lane: no rust-version for kessel-term at this commit"); fi
+    LEFT_OUT+=("osc-5377 minimum Rust (1.81): standalone-check.sh writes resolver 3, which cargo reads only from 1.84; checked in osc-5377's own repository")
 fi
 [ ${#PLANNED[@]} -gt 0 ] || die "nothing to run: check --parts, --brands and the targeted flags"
 python3 - "$OUT/run.json" "$SHA" "$STAMP" "$VERSION" "$MODE" "$NONCE" "${#LEFT_OUT[@]}" "${LEFT_OUT[@]}" "${PLANNED[@]}" <<'PY'
