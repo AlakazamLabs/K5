@@ -71,6 +71,11 @@ impl PreviewGrace {
         self.state = GraceState::Grace { generation, left: GRACE_FRAMES };
     }
 
+    /// The preview draws the picture: frames aren't needed (nothing counts).
+    pub fn skipping(&self) -> bool {
+        matches!(self.state, GraceState::Preview { .. })
+    }
+
     /// The preview layer came down: the frames draw the picture again.
     pub fn stop(&mut self) {
         self.state = GraceState::Buffers;
@@ -155,6 +160,34 @@ impl<L> PreviewKeep<L> {
     #[cfg(test)]
     pub fn kept_generation(&self) -> Option<u64> {
         self.kept.as_ref().map(|(g, _)| *g)
+    }
+}
+
+/// Whether the preview layer that comes down next is kept for the camera's
+/// next sink: only right after our own sink closed with Instant self-view on
+/// and a layer up or offered. Anything that happens first (a new sink, an
+/// offer, a Gone, no window to hold a layer, a reconcile that removed
+/// nothing) means the next removal isn't the close's, and that layer is
+/// released: a kept layer holds its camera session open.
+#[derive(Debug, Default)]
+pub struct KeepNext {
+    on: bool,
+}
+
+impl KeepNext {
+    /// Our sink closed.
+    pub fn sink_closed(&mut self, had_layer: bool, instant: bool) {
+        self.on = had_layer && instant;
+    }
+
+    /// Something else came first.
+    pub fn reset(&mut self) {
+        self.on = false;
+    }
+
+    /// A layer comes down: keep it (once)?
+    pub fn take(&mut self) -> bool {
+        std::mem::take(&mut self.on)
     }
 }
 

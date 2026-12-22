@@ -218,7 +218,11 @@ fn the_end_of_the_thread_hides_and_closes_and_an_open_sink_ticks() {
     let a = ops.acts;
     assert_eq!(&a[..2], &["open".to_string(), "show main".to_string()]);
     assert!(a.iter().filter(|x| *x == "tick").count() >= 1, "{a:?}");
-    assert_eq!(&a[a.len() - 2..], &["hide".to_string(), "close".to_string()], "{a:?}");
+    assert_eq!(
+        &a[a.len() - 3..],
+        &["hide".to_string(), "close".to_string(), "release kept".to_string()],
+        "the end of the thread also lets go of a kept preview layer: {a:?}"
+    );
 }
 
 #[test]
@@ -497,4 +501,66 @@ fn camera_off_or_the_end_of_the_call_releases_the_kept_layer_and_nothing_else() 
     plan.handle(ToSelf::Release, &mut ops);
     assert_eq!(acts(&mut ops), vec!["release kept"]);
     assert_eq!(ops.told.len(), told, "the webviews hear nothing new");
+}
+
+#[test]
+fn a_window_letting_go_keeps_the_mode_of_the_window_that_still_wants_it() {
+    let mut ops = FakeOps::default();
+    let mut plan = SelfPlan::default();
+    plan.handle(want_instant("main", true, true), &mut ops);
+    plan.handle(want_instant("call", true, true), &mut ops);
+    plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
+    assert_eq!(acts(&mut ops), vec!["open instant", "show call"]);
+    // The main window lets go with an older setting: the sink stays as it is.
+    plan.handle(want_instant("main", false, false), &mut ops);
+    assert_eq!(acts(&mut ops), Vec::<String>::new());
+}
+
+#[test]
+fn turning_instant_self_view_on_mid_call_gives_a_failed_native_path_another_try() {
+    let mut ops = FakeOps::default();
+    let mut plan = SelfPlan::default();
+    plan.handle(want("main", true), &mut ops);
+    plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
+    plan.handle(ToSelf::NoBuffer, &mut ops);
+    assert_eq!(acts(&mut ops), vec!["open", "show main", "hide", "close"]);
+    assert_eq!(last_told(&ops).reason.as_deref(), Some("no_pixel_buffer"));
+    plan.handle(want_instant("main", true, true), &mut ops);
+    assert_eq!(acts(&mut ops), vec!["open instant"]);
+    assert_eq!(last_told(&ops).reason, None);
+    // The same setting again doesn't clear a new failure.
+    plan.handle(ToSelf::NoBuffer, &mut ops);
+    plan.handle(want_instant("main", true, true), &mut ops);
+    assert_eq!(acts(&mut ops), vec!["close"]);
+    assert_eq!(last_told(&ops).reason.as_deref(), Some("no_pixel_buffer"));
+}
+
+#[test]
+fn a_closed_window_is_forgotten_and_the_kept_layer_goes_only_with_the_camera_not_live() {
+    let mut ops = FakeOps::default();
+    let mut plan = SelfPlan::default();
+    plan.handle(want_instant("main", true, true), &mut ops);
+    plan.handle(want_instant("call", true, true), &mut ops);
+    plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
+    assert_eq!(acts(&mut ops), vec!["open instant", "show call"]);
+    // The pop-out closed with the camera live and the main window there.
+    plan.handle(ToSelf::WindowGone { window: "call".into() }, &mut ops);
+    assert_eq!(acts(&mut ops), vec!["hide", "show main"]);
+    // A window that never wanted it changes nothing.
+    plan.handle(ToSelf::WindowGone { window: "other".into() }, &mut ops);
+    assert_eq!(acts(&mut ops), Vec::<String>::new());
+    // The last window closes while the camera is live (a pop-in on its way):
+    // the sink closes, the layer is kept.
+    plan.handle(ToSelf::WindowGone { window: "main".into() }, &mut ops);
+    assert_eq!(acts(&mut ops), vec!["hide", "close"]);
+    assert!(!plan.is_open());
+
+    let mut ops = FakeOps::default();
+    let mut plan = SelfPlan::default();
+    plan.handle(want_instant("call", true, true), &mut ops);
+    plan.handle(ToSelf::Feed(Feed::Paused), &mut ops);
+    acts(&mut ops);
+    // Gone with the camera not live: nothing will reuse the layer.
+    plan.handle(ToSelf::WindowGone { window: "call".into() }, &mut ops);
+    assert_eq!(acts(&mut ops), vec!["close", "release kept"], "released after the close that keeps it");
 }

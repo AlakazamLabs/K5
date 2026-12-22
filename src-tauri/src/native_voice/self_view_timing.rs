@@ -81,6 +81,7 @@ pub struct AgeWindow {
 /// A window's ages: how many, the median, the 95th percentile and the worst
 /// (µs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgeSummary {
     pub n: u64,
     pub p50: u64,
@@ -265,8 +266,15 @@ fn log_path() -> Option<PathBuf> {
     if crate::k5_home_held() {
         return None;
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).or_else(k2_client::paths::home_dir)?;
-    Some(k2_client::paths::home_in_use(&home).join(LOG_FILE_NAME))
+    // The home in use (its override included); a malformed override costs
+    // the file, never the call.
+    let home = k2_client::paths::k2_home_from(
+        k2_client::env_names::first_set_os(k2_client::env_names::HOME_OVERRIDE),
+        k2_client::paths::home_dir,
+    )
+    .ok()
+    .flatten()?;
+    Some(home.join(LOG_FILE_NAME))
 }
 
 /// Tests never write to a home.
@@ -275,23 +283,40 @@ fn log_path() -> Option<PathBuf> {
     None
 }
 
+/// One writer at a time (the IPC, the self-view's, the sink's and the main
+/// threads all log): a rotation never races another, and lines never tear.
+static WRITE: Mutex<()> = Mutex::new(());
+
 /// Append `line` to `path`; past `cap` bytes the file first moves to
-/// `<path>.1`. Best-effort: IO errors cost the line, never the call.
+/// `<path>.1`. Never through a link or onto anything but a plain file; a new
+/// file is the person's alone (0600). Best-effort: IO errors cost the line,
+/// never the call.
 pub fn append_capped(path: &Path, line: &str, cap: u64) {
+    let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    let incoming = line.len() as u64 + 1;
-    if let Ok(meta) = fs::metadata(path) {
-        if meta.len().saturating_add(incoming) > cap {
+    let record = format!("{line}\n");
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_file() => return,
+        Ok(meta) if meta.len().saturating_add(record.len() as u64) > cap => {
             let mut rotated = path.as_os_str().to_owned();
             rotated.push(".1");
+            // rename replaces whatever `.1` is (a link included), never
+            // follows it.
             let _ = fs::rename(path, PathBuf::from(rotated));
         }
+        _ => {}
     }
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = f.write_all(line.as_bytes());
-        let _ = f.write_all(b"\n");
+    let mut open = OpenOptions::new();
+    open.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    if let Ok(mut f) = open.open(path) {
+        let _ = f.write_all(record.as_bytes());
     }
 }
 

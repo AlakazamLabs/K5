@@ -202,6 +202,9 @@ pub enum ToSelf {
     /// K5's camera went off or the call ended: a preview layer kept for the
     /// camera's next sink goes now ([`self_view_instant::PreviewKeep`]).
     Release,
+    /// A K5 window closed: it no longer wants the self-view. With no window
+    /// left and the camera not live, a kept preview layer goes too.
+    WindowGone { window: String },
     /// The sink's camera feed changed.
     Feed(Feed),
     /// A camera frame came without an OS buffer: nothing to draw natively.
@@ -287,20 +290,42 @@ impl SelfPlan {
     pub fn handle(&mut self, msg: ToSelf, ops: &mut impl SelfOps) {
         let mut moved = false;
         let mut always_tell = false;
+        // A kept layer goes after the sink closes (that close keeps one).
+        let mut release_after = false;
         match msg {
             ToSelf::Want { window, want, anchor, instant } => {
                 always_tell = true;
-                self.instant = instant;
                 let was_parent = self.parent().map(|(w, _)| w.clone());
                 self.wants.retain(|(w, _)| *w != window);
                 if want {
                     self.wants.push((window, anchor));
+                }
+                // The mode is a wanting window's (one letting go keeps the
+                // others'); a change gives a failed path another try.
+                if want || self.wants.is_empty() {
+                    if instant != self.instant {
+                        self.failed = None;
+                    }
+                    self.instant = instant;
                 }
                 if self.wants.is_empty() {
                     self.dismissed = false;
                     self.failed = None;
                 }
                 moved = was_parent != self.parent().map(|(w, _)| w.clone());
+            }
+            ToSelf::WindowGone { window } => {
+                if !self.wants.iter().any(|(w, _)| *w == window) {
+                    return;
+                }
+                let was_parent = self.parent().map(|(w, _)| w.clone());
+                self.wants.retain(|(w, _)| *w != window);
+                if self.wants.is_empty() {
+                    self.dismissed = false;
+                    self.failed = None;
+                }
+                moved = was_parent != self.parent().map(|(w, _)| w.clone());
+                release_after = self.wants.is_empty() && self.feed != Feed::Live;
             }
             ToSelf::Feed(feed) => {
                 if !self.sink_open {
@@ -335,6 +360,9 @@ impl SelfPlan {
             self.shown_on = None;
         }
         self.settle(ops);
+        if release_after {
+            ops.release_kept();
+        }
         let state = self.state();
         if always_tell || self.told.as_ref() != Some(&state) {
             ops.tell(&state);
@@ -420,6 +448,7 @@ pub fn self_loop(ops: &mut impl SelfOps, rx: mpsc::Receiver<ToSelf>, every: Dura
                 if plan.is_open() {
                     ops.close_sink();
                 }
+                ops.release_kept();
                 return;
             }
         }
@@ -887,6 +916,13 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
         return;
     }
     app.manage(SelfView { tx, windows });
+}
+
+/// A K5 window closed ([`ToSelf::WindowGone`]).
+pub fn window_gone<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    let Some(sv) = app.try_state::<SelfView<R>>() else { return };
+    sv.windows.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+    let _ = sv.tx.send(ToSelf::WindowGone { window: label.to_string() });
 }
 
 /// `voice_self_view`: the calling window wants the self-view or no longer.

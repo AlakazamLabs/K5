@@ -190,9 +190,10 @@ describe('Instant self-view (0.47.8)', () => {
 
   it('lets go of the kept preview when the camera goes off or the call ends, not when the call moves to another window', () => {
     const f = fakeOps()
-    const { rerender, unmount } = renderHook(({ want, cameraOff }) => useNativeSelfViewWant(want, { instant: true, cameraOff }), {
-      initialProps: { want: true, cameraOff: false },
-    })
+    const { rerender, unmount } = renderHook(
+      ({ want, cameraOff }) => useNativeSelfViewWant(want, { instant: true, cameraOff, releaseOnUnmount: true }),
+      { initialProps: { want: true, cameraOff: false } },
+    )
     // The call shows in another window now: no release.
     rerender({ want: false, cameraOff: false })
     rerender({ want: true, cameraOff: false })
@@ -210,6 +211,47 @@ describe('Instant self-view (0.47.8)', () => {
       [false, true],
     ])
     expect(f.how.every((t) => t.instant)).toBe(true)
+  })
+})
+
+describe('the kept preview after the call moved (0.47.8)', () => {
+  it('a window that let go for the call to move owes the release until its camera goes off', () => {
+    const f = fakeOps()
+    const { rerender } = renderHook(({ want, cameraOff }) => useNativeSelfViewWant(want, { instant: true, cameraOff }), {
+      initialProps: { want: true, cameraOff: false },
+    })
+    rerender({ want: false, cameraOff: false })
+    rerender({ want: false, cameraOff: true })
+    rerender({ want: false, cameraOff: true })
+    expect(f.how.map((t) => [t.want, t.release])).toEqual([
+      [true, false],
+      [false, false],
+      [false, true],
+    ])
+  })
+
+  it('or until the call ends here', () => {
+    const f = fakeOps()
+    const { rerender, unmount } = renderHook(({ want }) => useNativeSelfViewWant(want, { instant: true, releaseOnUnmount: true }), {
+      initialProps: { want: true },
+    })
+    rerender({ want: false })
+    unmount()
+    expect(f.how.map((t) => [t.want, t.release])).toEqual([
+      [true, false],
+      [false, false],
+      [false, true],
+    ])
+  })
+
+  it('the call\u2019s own window closing with the camera on keeps the layer for the window the call goes back to', () => {
+    const f = fakeOps()
+    const { unmount } = renderHook(() => useNativeSelfViewWant(true, { instant: true, cameraOff: false }))
+    unmount()
+    expect(f.how.map((t) => [t.want, t.release])).toEqual([
+      [true, false],
+      [false, false],
+    ])
   })
 })
 

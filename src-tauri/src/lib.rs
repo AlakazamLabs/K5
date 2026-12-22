@@ -1881,6 +1881,8 @@ pub fn run() {
                 // UI webview and pages (else they live on offscreen).
                 tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
                     commands::browser_page_layers::window_destroyed(app, &label);
+                    // The self-view no longer sits on it (its page can't say so).
+                    commands::native_voice::window_destroyed(app, &label);
                 }
                 tauri::RunEvent::Exit => {
                     // Cmd+Q (NSApplication terminate:) skips CloseRequested

@@ -58,18 +58,26 @@ export class AgeWindow {
 export interface ClockSample {
   offsetUs: number
   rttUs: number
+  /** When it was taken (performance.now() ms). */
+  atMs: number
 }
+
+/** A kept sample older than this gives way to the next one, whatever its
+ *  round trip: the two clocks can part across a sleep. */
+export const CLOCK_KEEP_MS = 60_000
 
 /** One sync: performance.now() before (`t0Ms`) and after (`t1Ms`) the call
  *  that answered `cameraUs`. */
 export function clockSample(t0Ms: number, cameraUs: number, t1Ms: number): ClockSample {
   const midUs = ((t0Ms + t1Ms) / 2) * 1000
-  return { offsetUs: cameraUs - midUs, rttUs: Math.max(0, (t1Ms - t0Ms) * 1000) }
+  return { offsetUs: cameraUs - midUs, rttUs: Math.max(0, (t1Ms - t0Ms) * 1000), atMs: t1Ms }
 }
 
-/** The sample to keep: the one with the shorter round trip. */
+/** The sample to keep: the one with the shorter round trip, unless the kept
+ *  one is older than CLOCK_KEEP_MS. */
 export function betterClock(kept: ClockSample | null, next: ClockSample): ClockSample {
-  return kept === null || next.rttUs < kept.rttUs ? next : kept
+  if (kept === null || next.atMs - kept.atMs > CLOCK_KEEP_MS) return next
+  return next.rttUs < kept.rttUs ? next : kept
 }
 
 /** What a sink tells the timer (lib/voice/video-decoder.ts). */

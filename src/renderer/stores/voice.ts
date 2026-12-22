@@ -175,6 +175,16 @@ export const voice = createVoiceController({
   dmRoomName: (key, roomId) => dmCallRoomName(chatNames(key, roomId), roomId),
 })
 
+// Another window (the call's own, or Settings in the main one) saved the
+// voice prefs: this one reads them again, so a later change here never
+// writes back an older choice (Instant self-view turned off in Settings
+// reaches a popped-out call too).
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === PREFS_KEY) voice.prefsChanged()
+  })
+}
+
 // Home's people or DMs arrived or changed: name the call's people again.
 useHomeChatStore.subscribe((s, prev) => {
   if (s.byHost !== prev.byHost && voice.store.getState().call) voice.renamePeople()

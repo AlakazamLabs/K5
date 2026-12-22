@@ -213,7 +213,7 @@ function InCall({ call }: { call: VoiceCall }): React.JSX.Element | null {
   // the window that shows the call (lib/voice/native-self-view.ts).
   const camera = useStore(video.store, (s) => s.local.camera)
   const instant = useVoice((s) => s.prefs.instantSelfView !== false)
-  useNativeSelfViewWant(selfViewWanted(camera, useCallShowsHere()), { instant, cameraOff: camera === 'off' })
+  useNativeSelfViewWant(selfViewWanted(camera, useCallShowsHere()), { instant, cameraOff: camera === 'off', releaseOnUnmount: true })
   // The call's window closed. Back to chat (not the OS's close) hands the
   // call back to the window that popped it out: its stage opens, and every
   // window takes up the share that was in the middle there.

@@ -237,6 +237,10 @@ export interface VoiceController {
   setMuted(muted: boolean): void
   setDeafened(deafened: boolean): void
   setPrefs(patch: Partial<VoicePrefs>): void
+  /** Another window of this app saved the voice prefs: read them again
+   *  (nothing saved or sent here: that window did both), so this one never
+   *  writes back an older choice. */
+  prefsChanged(): void
   /** The call's wave button and Settings → Voice: one choice (`prefs.noiseRemoval`),
    *  saved for this computer and sent to the live call at once. */
   setNoiseRemoval(on: boolean): void
@@ -1289,6 +1293,7 @@ export function createVoiceController(deps: VoiceDeps): VoiceController {
     setMuted,
     setDeafened,
     setPrefs,
+    prefsChanged: () => store.setState({ prefs: deps.loadPrefs() }),
     setNoiseRemoval: (on: boolean) => setPrefs({ noiseRemoval: on }),
     engine: () => engine,
     loadDevices,

@@ -110,6 +110,16 @@ pub fn voice_self_view_timing_report(report: serde_json::Value) -> bool {
     false
 }
 
+/// A K5 window closed: the native self-view forgets it (a closed call window
+/// can't say it no longer wants it). Nothing to do without the feature.
+#[cfg(feature = "native-voice")]
+pub fn window_destroyed<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str) {
+    crate::native_voice::self_view::window_gone(app, label);
+}
+
+#[cfg(not(feature = "native-voice"))]
+pub fn window_destroyed<R: tauri::Runtime>(_app: &tauri::AppHandle<R>, _label: &str) {}
+
 /// Quit with a call up: leave it, bounded. Nothing to do without the feature.
 #[cfg(feature = "native-voice")]
 pub fn leave_on_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {

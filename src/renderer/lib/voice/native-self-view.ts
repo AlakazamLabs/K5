@@ -147,30 +147,55 @@ function ensureListening(): void {
 /** While mounted in the window that shows the call: tell Rust whether this
  *  window wants the self-view (on each change, and no longer on unmount),
  *  and follow its state. `instant`: Settings → Voice → Instant self-view
- *  (a change while wanted is told again); `cameraOff`: a want that ends now
- *  ends because your camera went off (unmounting: the call ended here). */
-export function useNativeSelfViewWant(want: boolean, { instant = false, cameraOff = false }: { instant?: boolean; cameraOff?: boolean } = {}): void {
+ *  (a change while wanted is told again). `release` goes with the want that
+ *  ends because your camera went off (`cameraOff`) or, on unmount, because
+ *  the call ended here (`releaseOnUnmount`, or `cameraOff` then). A want
+ *  that ends for another reason (the call moved to another window) owes
+ *  that release until one of those comes, so a layer Rust keeps for the
+ *  camera's next sink is let go exactly when nothing will reuse it. */
+export function useNativeSelfViewWant(
+  want: boolean,
+  { instant = false, cameraOff = false, releaseOnUnmount = false }: { instant?: boolean; cameraOff?: boolean; releaseOnUnmount?: boolean } = {},
+): void {
   const wanted = useRef(false)
-  const instantNow = useRef(instant)
-  instantNow.current = instant
+  const owes = useRef(false)
+  const latest = useRef({ instant, cameraOff, releaseOnUnmount })
+  latest.current = { instant, cameraOff, releaseOnUnmount }
+  const say = (w: boolean, how: SelfViewHow): void => {
+    ops.tell(w, w ? callViewAnchor() : null, how).catch((err: unknown) => {
+      // The page keeps its own tile: nothing else to do.
+      console.warn('[call] native self-view not asked:', err)
+    })
+  }
   useEffect(() => {
     ensureListening()
   }, [])
   useEffect(() => {
     if (!want && !wanted.current) return
     wanted.current = want
-    ops.tell(want, want ? callViewAnchor() : null, { instant, release: !want && cameraOff }).catch((err: unknown) => {
-      // The page keeps its own tile: nothing else to do.
-      console.warn('[call] native self-view not asked:', err)
-    })
-    // `cameraOff` is read with the want it ends, never told on its own.
+    const release = !want && cameraOff
+    owes.current = !want && !release
+    say(want, { instant, release })
+    // `cameraOff` is read with the want it ends; on its own, below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [want, instant])
+  useEffect(() => {
+    if (!cameraOff || !owes.current || wanted.current) return
+    owes.current = false
+    say(false, { instant: latest.current.instant, release: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraOff])
   useEffect(
     () => () => {
-      if (!wanted.current) return
-      wanted.current = false
-      ops.tell(false, null, { instant: instantNow.current, release: true }).catch(() => {})
+      const now = latest.current
+      const release = now.releaseOnUnmount || now.cameraOff
+      if (wanted.current) {
+        wanted.current = false
+        ops.tell(false, null, { instant: now.instant, release }).catch(() => {})
+      } else if (owes.current && release) {
+        owes.current = false
+        ops.tell(false, null, { instant: now.instant, release: true }).catch(() => {})
+      }
     },
     [],
   )

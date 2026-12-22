@@ -53,7 +53,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use tauri_plugin_sew_voice::native::NativePayload;
 
 use crate::native_voice::self_view_instant::{
-    copy_plane, no_buffer_fails, sample_time, GraceStep, PreviewGrace, PreviewKeep, SampleTime,
+    copy_plane, no_buffer_fails, sample_time, GraceStep, KeepNext, PreviewGrace, PreviewKeep, SampleTime,
 };
 use tauri_plugin_sew_voice::sew_call_client::kessel_video::{FrameBuffer, PixelFormat, Planes};
 use super::{
@@ -236,14 +236,17 @@ fn surface_attributes() -> *const c_void {
             }
             let keys = [kCVPixelBufferIOSurfacePropertiesKey];
             let values = [empty];
-            CFDictionaryCreate(
+            let attrs = CFDictionaryCreate(
                 std::ptr::null(),
                 keys.as_ptr(),
                 values.as_ptr(),
                 1,
                 kCFTypeDictionaryKeyCallBacks.as_ptr() as *const c_void,
                 kCFTypeDictionaryValueCallBacks.as_ptr() as *const c_void,
-            ) as usize
+            );
+            // The outer dictionary holds its own retain on the inner one.
+            CFRelease(empty);
+            attrs as usize
         }
     }) as *const c_void
 }
@@ -260,25 +263,32 @@ unsafe fn copy_to_pixel_buffer(p: &Planes, width: u32, height: u32) -> Option<Ow
     if CVPixelBufferLockBaseAddress(out, 0) != 0 {
         return None;
     }
-    let mut ok = true;
+    // Unlocked on every way out, before the buffer is released.
+    struct Unlock(*mut c_void);
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            // SAFETY: locked above, unlocked exactly once.
+            unsafe { CVPixelBufferUnlockBaseAddress(self.0, 0) };
+        }
+    }
+    let unlock = Unlock(out);
     for plane in 0..2 {
         let (row, rows) = PixelFormat::Nv12.plane_size(plane, width, height);
         let base = CVPixelBufferGetBaseAddressOfPlane(out, plane) as *mut u8;
         let stride = CVPixelBufferGetBytesPerRowOfPlane(out, plane);
         let dst_rows = CVPixelBufferGetHeightOfPlane(out, plane);
+        let Some(len) = stride.checked_mul(dst_rows) else { return None };
         if base.is_null() || dst_rows < rows {
-            ok = false;
-            break;
+            return None;
         }
         // SAFETY: the locked plane is `stride * dst_rows` bytes at `base`.
-        let dst = std::slice::from_raw_parts_mut(base, stride * dst_rows);
+        let dst = std::slice::from_raw_parts_mut(base, len);
         if !copy_plane(&p.data, p.offsets[plane], p.strides[plane] as usize, dst, stride, row, rows) {
-            ok = false;
-            break;
+            return None;
         }
     }
-    CVPixelBufferUnlockBaseAddress(out, 0);
-    ok.then_some(buffer)
+    drop(unlock);
+    Some(buffer)
 }
 
 // ── Faults ───────────────────────────────────────────────────────────────
@@ -361,9 +371,9 @@ struct Inner {
     instant: bool,
     /// The frames under a new preview layer (Instant self-view).
     grace: PreviewGrace,
-    /// The sink closed: the preview layer that comes down is kept, not
+    /// The sink closed: the preview layer that comes down next is kept, not
     /// released (Instant self-view).
-    closing: bool,
+    closing: KeepNext,
 }
 
 type MainRunner = Box<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
@@ -402,7 +412,7 @@ impl Display {
             copied_logged: false,
             instant: false,
             grace: PreviewGrace::default(),
-            closing: false,
+            closing: KeepNext::default(),
         };
         Display { inner: Arc::new(Mutex::new(inner)), main }
     }
@@ -417,6 +427,7 @@ impl Display {
             let mut inner = self.lock();
             inner.instant = on;
             inner.grace.stop();
+            inner.closing.reset();
         }
         if !on {
             // Off: no layer is kept for a sink that won't use one.
@@ -451,10 +462,14 @@ impl Display {
     /// heard it).
     #[cfg_attr(not(feature = "native-self-view-preview"), allow(dead_code))]
     pub fn preview_ready(&self, source: Arc<dyn PreviewSource>, mirror: bool, generation: u64) {
-        if !self.lock().instant {
-            return;
-        }
-        let changed = self.lock().preview.ready(generation, Offer { source, mirror });
+        let changed = {
+            let mut inner = self.lock();
+            if !inner.instant {
+                return;
+            }
+            inner.closing.reset();
+            inner.preview.ready(generation, Offer { source, mirror })
+        };
         if changed {
             self.post_reconcile();
         } else {
@@ -465,7 +480,12 @@ impl Display {
     /// Sew's `PreviewGone` (sink's thread): its layer comes down.
     #[cfg_attr(not(feature = "native-self-view-preview"), allow(dead_code))]
     pub fn preview_gone(&self, generation: u64) {
-        if self.lock().preview.gone(generation) {
+        let gone = {
+            let mut inner = self.lock();
+            inner.closing.reset();
+            inner.preview.gone(generation)
+        };
+        if gone {
             self.post_reconcile();
         }
         // A layer kept for that source goes too.
@@ -487,7 +507,8 @@ impl Display {
             inner.buffers_logged = false;
             inner.copied_logged = false;
             // Instant self-view keeps the layer that comes down.
-            inner.closing = had && inner.instant;
+            let instant = inner.instant;
+            inner.closing.sink_closed(had, instant);
             had
         };
         if had {
@@ -499,8 +520,10 @@ impl Display {
         let shared = self.inner.clone();
         (self.main)(Box::new(move || {
             let mut slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(p) = slot.as_mut() {
-                reconcile(&shared, p);
+            match slot.as_mut() {
+                Some(p) => reconcile(&shared, p),
+                // No window yet, so no layer to keep.
+                None => lock_inner(&shared).closing.reset(),
             }
         }));
     }
@@ -514,20 +537,19 @@ impl Display {
         timestamp_us: u64,
         host_ns: Option<u64>,
     ) -> FrameOutcome {
-        let (installed, instant) = {
-            let mut inner = self.lock();
+        let (installed, instant, in_grace) = {
+            let inner = self.lock();
             let instant = inner.instant;
             if instant && inner.installed.is_some() {
-                // Under a new preview the frames draw for its grace, then
-                // their layer hides (on the main thread).
-                match inner.grace.frame() {
-                    GraceStep::Skip => return FrameOutcome::Preview,
-                    GraceStep::Draw => {}
-                    GraceStep::DrawThenCover(generation) => self.post_cover(generation),
+                // Under a new preview the frames draw for its grace (each
+                // frame drawn, or one that has no buffer to draw, counts),
+                // then their layer hides (on the main thread).
+                if inner.grace.skipping() {
+                    return FrameOutcome::Preview;
                 }
-                (None, instant)
+                (None, instant, true)
             } else {
-                (inner.installed, instant)
+                (inner.installed, instant, false)
             }
         };
         if matches!(path_of(installed), SelfPath::Preview { .. }) {
@@ -538,6 +560,12 @@ impl Display {
         // planes, copied into a buffer of its own (only when one is pushed).
         let planes = if native.is_none() && instant { nv12_planes(payload) } else { None };
         if native.is_none() && planes.is_none() {
+            if in_grace {
+                let step = self.lock().grace.frame();
+                if let GraceStep::DrawThenCover(generation) = step {
+                    self.post_cover(generation);
+                }
+            }
             return FrameOutcome::NoBuffer;
         }
         let mut inner = self.lock();
@@ -581,6 +609,13 @@ impl Display {
                             inner.buffers_logged = true;
                             super::timing::note("camera self_view path=buffers (the camera's frames)");
                         }
+                        if in_grace {
+                            // Posted after this frame is in: the cover takes
+                            // the lock, so it runs once this frame is done.
+                            if let GraceStep::DrawThenCover(generation) = inner.grace.frame() {
+                                self.post_cover(generation);
+                            }
+                        }
                         FrameOutcome::Shown
                     }
                     _ => FrameOutcome::Dropped,
@@ -604,15 +639,30 @@ impl Display {
         (self.main)(Box::new(move || {
             let slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
             let Some(p) = slot.as_ref() else { return };
-            if p.preview.map(|(g, _)| g) != Some(generation) || !lock_inner(&shared).grace.covers(generation) {
+            if p.preview.map(|(g, _)| g) != Some(generation) {
+                return;
+            }
+            // Held across the hide and the flush (PANEL, then Inner, as in
+            // show and reconcile): the sink's thread enqueues under it, so
+            // no frame goes in while the layer is flushed.
+            let inner = lock_inner(&shared);
+            if !inner.grace.covers(generation) {
                 return;
             }
             let display = p.layer as Obj;
             // SAFETY: the panel's live display layer, on the main thread.
             let _ = guarded(|| unsafe {
-                let _: () = msg_send![display, setHidden: true];
+                if let Ok(t) = cls(c"CATransaction") {
+                    let _: () = msg_send![t, begin];
+                    let _: () = msg_send![t, setDisableActions: true];
+                    let _: () = msg_send![display, setHidden: true];
+                    let _: () = msg_send![t, commit];
+                } else {
+                    let _: () = msg_send![display, setHidden: true];
+                }
                 flush_layer(display, true)
             });
+            drop(inner);
             super::timing::note(&format!("camera self_view preview {generation} covers the frames"));
         }));
     }
@@ -696,14 +746,17 @@ fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
         let wanted = lock_inner(shared).preview.wanted();
         let installed = p.preview.map(|(g, _)| g);
         let (generation, offer) = match preview_swap(installed, wanted.as_ref().map(|(g, _)| *g)) {
-            PreviewSwap::Keep => return,
+            PreviewSwap::Keep => {
+                lock_inner(shared).closing.reset();
+                return;
+            }
             PreviewSwap::Remove(old) => {
                 let old_layer = p.preview.take().map_or(std::ptr::null_mut(), |(_, l)| l as Obj);
                 let keep = {
                     let mut inner = lock_inner(shared);
                     inner.installed = None;
                     inner.grace.stop();
-                    std::mem::take(&mut inner.closing)
+                    inner.closing.take()
                 };
                 // SAFETY: the main thread; `old_layer` is ours (+1) and in
                 // the panel's tree, `display` the panel's display layer.
@@ -721,10 +774,13 @@ fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
                 }
                 return;
             }
-            PreviewSwap::Install(new) | PreviewSwap::Replace { new, .. } => match wanted {
-                Some((_, offer)) => (new, offer),
-                None => return,
-            },
+            PreviewSwap::Install(new) | PreviewSwap::Replace { new, .. } => {
+                lock_inner(shared).closing.reset();
+                match wanted {
+                    Some((_, offer)) => (new, offer),
+                    None => return,
+                }
+            }
         };
         // The layer kept for this source goes back up instead of a new one
         // (a new one reconfigures the camera's session); another source's

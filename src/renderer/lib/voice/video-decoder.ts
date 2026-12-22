@@ -123,7 +123,7 @@ export class SinkDecoder {
     const { header, payload } = parseFrame(data)
     if (header.width) this.width = header.width
     if (header.height) this.height = header.height
-    if (header.kind !== 'reset') this.opts.timing?.received(header.timestampUs)
+    if (header.kind !== 'reset') this.time((t) => t.received(header.timestampUs))
     switch (header.kind) {
       case 'reset':
         this.reset()
@@ -228,7 +228,7 @@ export class SinkDecoder {
     }
     try {
       decoder.decode(new env.EncodedVideoChunk({ type: h.keyframe ? 'key' : 'delta', timestamp: h.timestampUs, data: payload }))
-      this.opts.timing?.queue(decoder.decodeQueueSize)
+      this.time((t) => t.queue(decoder.decodeQueueSize))
     } catch (err) {
       // decode() throws for a chunk the decoder can't take in its state.
       this.drop()
@@ -259,7 +259,7 @@ export class SinkDecoder {
       return
     }
     surface.drawRgba(new Uint8ClampedArray(payload.buffer as ArrayBuffer, payload.byteOffset, payload.byteLength), this.width, this.height)
-    this.opts.timing?.drawn(h.timestampUs)
+    this.time((t) => t.drawn(h.timestampUs))
     this.drew()
   }
 
@@ -271,18 +271,29 @@ export class SinkDecoder {
         this.drop()
         return
       }
-      this.opts.timing?.decoded(frame.timestamp)
+      this.time((t) => t.decoded(frame.timestamp))
       surface.draw(frame)
-      this.opts.timing?.drawn(frame.timestamp)
+      this.time((t) => t.drawn(frame.timestamp))
       this.drew()
     } finally {
       frame.close()
     }
   }
 
+  /** A timing hook, never in the frames' way: an error in it is logged. */
+  private time(f: (t: FrameTimingHook) => void): void {
+    const t = this.opts.timing
+    if (!t) return
+    try {
+      f(t)
+    } catch (err) {
+      console.warn('[video] self-view timing:', err)
+    }
+  }
+
   private drop(): void {
     this.stats.dropped += 1
-    this.opts.timing?.dropped()
+    this.time((t) => t.dropped())
   }
 
   private drew(): void {

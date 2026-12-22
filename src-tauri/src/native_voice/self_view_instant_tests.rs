@@ -14,6 +14,7 @@ fn a_new_preview_keeps_the_frames_drawing_for_fifteen_frames_then_covers_them_on
     assert_eq!(steps[(GRACE_FRAMES - 1) as usize], GraceStep::DrawThenCover(4), "the 15th frame draws, then covers");
     assert!(steps[GRACE_FRAMES as usize..].iter().all(|s| *s == GraceStep::Skip), "then the preview draws the picture");
     assert!(g.covers(4));
+    assert!(g.skipping());
     assert!(!g.covers(3), "another generation's cover is stale");
 }
 
@@ -97,4 +98,30 @@ fn a_plane_copies_row_by_row_across_strides_and_refuses_a_short_side() {
     assert!(!copy_plane(&src[..9], 1, 4, &mut dst, 3, 2, 3), "a source too short copies nothing");
     assert!(!copy_plane(&src, 1, 1, &mut dst, 3, 2, 3), "a stride shorter than its row");
     assert!(copy_plane(&src, 0, 4, &mut dst, 3, 2, 0), "no rows: nothing to do");
+}
+
+#[test]
+fn only_a_close_right_before_the_removal_keeps_the_layer() {
+    let mut k = KeepNext::default();
+    assert!(!k.take(), "nothing closed: release");
+    k.sink_closed(true, true);
+    assert!(k.take(), "our sink closed with a layer up: keep it");
+    assert!(!k.take(), "once");
+    k.sink_closed(true, false);
+    assert!(!k.take(), "Instant self-view off: release");
+    k.sink_closed(false, true);
+    assert!(!k.take(), "no layer up or offered");
+    // A new sink, an offer, a Gone or a reconcile that removed nothing came
+    // first: the next removal isn't the close's.
+    k.sink_closed(true, true);
+    k.reset();
+    assert!(!k.take(), "a stale close never keeps a dead layer");
+}
+
+#[test]
+fn while_in_grace_the_frames_are_needed() {
+    let mut g = PreviewGrace::default();
+    assert!(!g.skipping());
+    g.start(1);
+    assert!(!g.skipping(), "in grace: the frames still draw");
 }

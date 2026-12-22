@@ -4,7 +4,7 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { FakeVoiceEngine, type FakeEngineScript } from '@/lib/voice/fake-voice-engine'
 import { VoiceRequestError } from '@/lib/voice/voice-api'
 import type { VoiceJoinAnswer, VoiceRoom, VoiceRoomsList } from '@/lib/voice/voice-wire'
-import { createVoiceController, type VoiceDeps } from './voice-core'
+import { createVoiceController, type VoiceDeps, type VoicePrefs } from './voice-core'
 
 const SEW = 'sewlab.k2.dev'
 const OTHER = 'other.k2.dev'
@@ -33,7 +33,9 @@ function answer(callId: string, relayOnly = true): VoiceJoinAnswer {
   return { callId, roomId: 'room-1', roomName: 'Standup', signalUrl: 'wss://voice.sewlab.k2.dev', mediaToken: 'tok', e2ee: null, relayOnly }
 }
 
-function setup(over: { script?: FakeEngineScript; join?: VoiceDeps['api']['join'] } = {}) {
+function setup(
+  over: { script?: FakeEngineScript; join?: VoiceDeps['api']['join']; loadPrefs?: VoiceDeps['loadPrefs']; savePrefs?: VoiceDeps['savePrefs'] } = {},
+) {
   const authFns: Array<(k: string, a: PoolAuth) => void> = []
   const clock = { now: 5_000 }
   const windowEvent: Array<(rev: number | null) => void> = []
@@ -91,8 +93,8 @@ function setup(over: { script?: FakeEngineScript; join?: VoiceDeps['api']['join'
     toast: (t) => toasts.push(t),
     loadReported: () => new Set(),
     saveReported: () => {},
-    loadPrefs: () => ({ inputDeviceId: null, outputDeviceId: null, joinMuted: false, noiseRemoval: true }),
-    savePrefs: () => {},
+    loadPrefs: over.loadPrefs ?? (() => ({ inputDeviceId: null, outputDeviceId: null, joinMuted: false, noiseRemoval: true })),
+    savePrefs: over.savePrefs ?? (() => {}),
     now: () => clock.now,
   })
   ctl.recompute()
@@ -393,5 +395,27 @@ describe('voice controller: the list', () => {
     await ctl.refreshRooms()
     expect(ctl.store.getState().rooms[OTHER]).toMatchObject({ error: 'offline', list: null })
     expect(ctl.store.getState().rooms[SEW].list).not.toBeNull()
+  })
+})
+
+describe('voice controller: prefs saved by another window', () => {
+  it('reads them again, saves nothing, and a later change here keeps the other window\u2019s choice', () => {
+    let saved: VoicePrefs = { inputDeviceId: null, outputDeviceId: null, joinMuted: false, noiseRemoval: true, instantSelfView: true }
+    const writes: VoicePrefs[] = []
+    const { ctl } = setup({
+      loadPrefs: () => ({ ...saved }),
+      savePrefs: (p) => {
+        writes.push({ ...saved, ...p })
+        saved = { ...saved, ...p }
+      },
+    })
+    // Settings in the main window turned Instant self-view off.
+    saved = { ...saved, instantSelfView: false }
+    ctl.prefsChanged()
+    expect(ctl.store.getState().prefs.instantSelfView).toBe(false)
+    expect(writes).toEqual([])
+    // Then this window changes another pref: the other choice stays.
+    ctl.setPrefs({ joinMuted: true })
+    expect(writes.at(-1)).toMatchObject({ joinMuted: true, instantSelfView: false })
   })
 })

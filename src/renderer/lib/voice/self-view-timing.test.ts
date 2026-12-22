@@ -3,7 +3,7 @@
 // hooks at each step.
 
 import { beforeEach, describe, expect, it } from 'vitest'
-import { AGE_SAMPLES, AgeWindow, betterClock, clockSample, SelfViewTimer, selfViewTimingOn, SELF_VIEW_TIMING_KEY, type PageTiming, type TimingDeps } from './self-view-timing'
+import { AGE_SAMPLES, AgeWindow, betterClock, CLOCK_KEEP_MS, clockSample, SelfViewTimer, selfViewTimingOn, SELF_VIEW_TIMING_KEY, type PageTiming, type TimingDeps } from './self-view-timing'
 import { SinkDecoder } from './video-decoder'
 import { encodeFrame } from './video-frame'
 import { FakeVideoDecoder, fakeWebCodecs, RecordingSurface } from './fake-webcodecs'
@@ -31,11 +31,17 @@ describe('the age window', () => {
 describe('the clock', () => {
   it('reads the camera clock at the round trip\u2019s middle and keeps the shortest round trip', () => {
     const a = clockSample(100, 5_000_000, 104)
-    expect(a).toEqual({ offsetUs: 5_000_000 - 102_000, rttUs: 4_000 })
+    expect(a).toEqual({ offsetUs: 5_000_000 - 102_000, rttUs: 4_000, atMs: 104 })
     const b = clockSample(200, 5_100_000, 201)
     expect(betterClock(a, b)).toBe(b)
-    expect(betterClock(b, a)).toBe(b)
+    expect(betterClock(b, clockSample(300, 5_200_000, 304))).toBe(b)
     expect(betterClock(null, a)).toBe(a)
+  })
+
+  it('a kept sample older than a minute gives way, so a sleep can\u2019t leave the ages wrong', () => {
+    const kept = clockSample(100, 5_000_000, 101)
+    const later = clockSample(100 + CLOCK_KEEP_MS + 10, 9_000_000, 100 + CLOCK_KEEP_MS + 20)
+    expect(betterClock(kept, later)).toBe(later)
   })
 })
 
@@ -174,5 +180,36 @@ describe("the sink's hooks", () => {
     const d = new SinkDecoder({ env: fakeWebCodecs(), surface: () => surface, requestKeyframe: () => {}, now: () => 0 })
     d.push(encodeFrame({ kind: 'encoded', codec: 'vp8', keyframe: true, width: 640, height: 360, timestampUs: 7 }, new Uint8Array([0x9d, 0x01, 0x2a])))
     expect(surface.drawn).toEqual([{ kind: 'frame', width: 640, height: 360 }])
+  })
+})
+
+describe('a timing hook that throws', () => {
+  it('never stops the picture', () => {
+    const surface = new RecordingSurface()
+    const d = new SinkDecoder({
+      env: fakeWebCodecs(),
+      surface: () => surface,
+      requestKeyframe: () => {},
+      now: () => 0,
+      timing: {
+        received: () => {
+          throw new Error('timing broke')
+        },
+        decoded: () => {
+          throw new Error('timing broke')
+        },
+        drawn: () => {
+          throw new Error('timing broke')
+        },
+        queue: () => {
+          throw new Error('timing broke')
+        },
+        dropped: () => {},
+      },
+    })
+    d.push(encodeFrame({ kind: 'encoded', codec: 'vp8', keyframe: true, width: 640, height: 360, timestampUs: 7 }, new Uint8Array([0x9d, 0x01, 0x2a])))
+    d.push(encodeFrame({ kind: 'encoded', codec: 'vp8', width: 640, height: 360, timestampUs: 8 }, new Uint8Array([1])))
+    expect(surface.drawn).toHaveLength(2)
+    expect(d.stats.dropped).toBe(0)
   })
 })

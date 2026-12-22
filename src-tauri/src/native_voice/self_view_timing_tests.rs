@@ -136,3 +136,50 @@ fn the_file_moves_aside_past_its_cap_and_keeps_one_line_per_record() {
     old.push(".1");
     assert_eq!(std::fs::read_to_string(std::path::PathBuf::from(old)).expect("the old copy"), "one\ntwo\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_file_is_the_persons_alone_and_never_written_through_a_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join(LOG_FILE_NAME);
+    append_capped(&path, "one", 1024);
+    let mode = std::fs::metadata(&path).expect("the file").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "a new file: owner read and write only");
+
+    let target = dir.path().join("elsewhere");
+    std::fs::write(&target, "keep\n").expect("the target");
+    let link = dir.path().join("linked.log");
+    std::os::unix::fs::symlink(&target, &link).expect("a link");
+    append_capped(&link, "two", 1024);
+    assert_eq!(std::fs::read_to_string(&target).expect("the target"), "keep\n", "never through a link");
+}
+
+#[test]
+fn lines_from_many_threads_stay_whole() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join(LOG_FILE_NAME);
+    let handles: Vec<_> = (0..8)
+        .map(|t| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for i in 0..50 {
+                    append_capped(&path, &format!("thread={t} line={i} {}", "x".repeat(200)), 64 * 1024 * 1024);
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().expect("a writer");
+    }
+    let text = std::fs::read_to_string(&path).expect("the file");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 400);
+    assert!(lines.iter().all(|l| l.starts_with("thread=") && l.ends_with(&"x".repeat(200))), "a torn line");
+}
+
+#[test]
+fn an_age_summary_with_an_unknown_field_is_refused() {
+    let bad = serde_json::from_value::<AgeSummary>(serde_json::json!({ "n": 1, "p50": 1, "p95": 1, "max": 1, "note": "x" }));
+    assert!(bad.is_err());
+}
