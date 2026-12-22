@@ -534,22 +534,13 @@ pub struct AppSettings {
     /// The [`apply_usage_single_record_default`] pass ran, or a person set `usageSingleRecord` (wire `usageSingleRecordDefaultApplied`).
     #[serde(default)]
     pub usage_single_record_default_applied: bool,
-    /// "Show Antigravity limits" (research-antigravity-usage-v1 §4A):
-    /// the daemon runs the person's own `agy usage --json` (agy 1.5.22+) at
-    /// most every 15 minutes, as the person, with their own sign-in, and
-    /// shows the 5-hour and weekly limits in the usage bar. Never Google's
-    /// endpoints, never agy's token. On by default everywhere, as T3 Code
-    /// does ([`default_antigravity_limits`]; the pass for older Mac files:
-    /// `app_settings/usage_default.rs`); the Owner turns it on or off. Air-gap still wins.
+    /// "Show Antigravity limits"; on by default (what it does, and the pass for older Mac files: `app_settings/usage_default.rs`).
     #[serde(default = "default_antigravity_limits")]
     pub usage_antigravity_limits: bool,
     /// The [`apply_antigravity_limits_default`] pass ran, or a person set `usageAntigravityLimits` (wire `usageAntigravityLimitsDefaultApplied`).
     #[serde(default)]
     pub usage_antigravity_limits_default_applied: bool,
-    /// "Read Antigravity token history" (§4B): the token ledger reads agy's
-    /// per-conversation SQLite files on this computer (read-only) for the
-    /// tokens page. Off by default; the Owner turns it on (an agent asks
-    /// with an Admin card).
+    /// "Read Antigravity token history"; off by default (`app_settings/usage_default.rs`).
     #[serde(default)]
     pub usage_antigravity_tokens: bool,
     /// Agent names in Activity Monitor

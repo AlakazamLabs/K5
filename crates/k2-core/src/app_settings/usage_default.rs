@@ -12,6 +12,17 @@
 //! served and tested with the switch off; it retires one release after
 //! this default ships.
 //!
+//! "Show Antigravity limits" (`usageAntigravityLimits`, research-antigravity-usage-v1
+//! §4A): the daemon runs the person's own `agy usage --json` (agy 1.5.22+)
+//! at most every 15 minutes, as the person, with their own sign-in, and
+//! shows the 5-hour and weekly limits in the usage bar. Never Google's
+//! endpoints, never agy's token. On by default everywhere, as T3 Code does
+//! ([`default_antigravity_limits`]); the Owner turns it on or off. Air-gap
+//! still wins. "Read Antigravity token history" (`usageAntigravityTokens`,
+//! §4B): the token ledger reads agy's per-conversation SQLite files on this
+//! computer (read-only) for the tokens page. Off by default; the Owner
+//! turns it on (an agent asks with an Admin card).
+//!
 //! Each pass has its own key (`usageSingleRecordDefaultApplied`,
 //! `usageAntigravityLimitsDefaultApplied`). While it is true, nothing but
 //! a person changes that switch again, so an owner's off sticks.
