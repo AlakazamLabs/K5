@@ -1708,7 +1708,13 @@ fn hung_up(s: &UnixStream) -> bool {
     let mut p = libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     // SAFETY: one pollfd of ours, and no wait.
     let n = unsafe { libc::poll(&mut p, 1, 0) };
-    n > 0 && p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+    ended(n, p.revents)
+}
+
+/// Poll's answer: a hang-up or an error says the stream ended, and so does a
+/// poll that failed, for an open stream may not be waited for.
+fn ended(n: libc::c_int, revents: libc::c_short) -> bool {
+    n < 0 || (n > 0 && revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0)
 }
 
 /// One start root hasn't answered; uncounted when dropped.
@@ -1941,6 +1947,13 @@ mod tests {
         let (a, b) = UnixStream::pair().unwrap();
         a.shutdown(std::net::Shutdown::Both).unwrap();
         assert!(hung_up(&b), "shut down, the other end still open");
+    }
+
+    #[test]
+    fn a_poll_that_fails_is_an_end() {
+        assert!(ended(-1, 0));
+        assert!(!ended(0, 0) && !ended(1, libc::POLLIN));
+        assert!(ended(1, libc::POLLIN | libc::POLLHUP) && ended(1, libc::POLLERR) && ended(1, libc::POLLNVAL));
     }
 
     #[test]
