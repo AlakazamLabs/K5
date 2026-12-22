@@ -175,23 +175,24 @@ pub(crate) fn may_skip(caller: &Caller, all_danger: &[String]) -> bool {
 /// removed (removing it may leave the program's own default, which can be
 /// to approve everything).
 pub(crate) fn apply_power(preset: &HarnessPreset, custom: &Custom, may: bool, args: Vec<String>, env: &mut HashMap<String, String>) -> Result<Vec<String>, SidecarError> {
-    let mut declared = custom.skip_approvals.clone();
-    declared.extend(preset.danger_flags.iter().cloned());
     if !may {
-        let approving = custom
-            .skip_approvals_env
+        // Names as Windows reads them: in any case.
+        let skips = |k: &str, v: &str| custom.skip_approvals_env.iter().any(|(sk, sv)| sk.eq_ignore_ascii_case(k) && sv.trim().eq_ignore_ascii_case(v.trim()));
+        let approving = env
             .iter()
-            .find(|(k, v)| env.get(*k) == Some(*v))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .or_else(|| env.iter().find(|(k, v)| k2_core::models::profile::approves_by_itself(k, v).is_some()).map(|(k, v)| (k.clone(), v.clone())));
-        if let Some((k, _)) = approving {
+            .find(|(k, v)| skips(k.as_str(), v.as_str()))
+            .or_else(|| env.iter().find(|(k, v)| k2_core::models::profile::approves_by_itself(k, v).is_some()))
+            .map(|(k, _)| k.clone());
+        if let Some(k) = approving {
             return Err(err(
                 "forbidden",
                 403,
                 format!("preset '{}' sets {k}, which skips approvals, and your session does not; an agent may not open a sidecar with more power than itself", preset.label),
             ));
         }
-        return Ok(driver::strip_declared(&args, &declared));
+        // Each list by its own flags: a two-word flag never spans the two.
+        let args = driver::strip_declared(&args, &custom.skip_approvals);
+        return Ok(driver::strip_declared(&args, &preset.danger_flags));
     }
     for (k, v) in &custom.skip_approvals_env {
         env.insert(k.clone(), v.clone());

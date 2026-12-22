@@ -545,9 +545,47 @@ pub fn splice_model(args: &[String], flag: &str, model: &str) -> Result<Vec<Stri
     Ok(out)
 }
 
-/// `args` without the harness's declared skip-approval flags.
+/// The flags of a declared word list (a profile's `skipApprovals`, a
+/// preset's `danger_flags`): a word starting with `-` is a flag, and the
+/// one word after it that doesn't is its value (`["--approval-mode",
+/// "yolo"]` is one flag). Any other word is a flag of its own.
+pub fn declared_flags(declared: &[String]) -> Vec<(&str, Option<&str>)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < declared.len() {
+        let flag = declared[i].as_str();
+        let value = declared.get(i + 1).map(String::as_str).filter(|v| flag.starts_with('-') && !v.starts_with('-'));
+        out.push((flag, value));
+        i += if value.is_some() { 2 } else { 1 };
+    }
+    out
+}
+
+/// `args` without the harness's declared skip-approval flags
+/// ([`declared_flags`]): a one-word flag as it is or as `flag=<any>`, a
+/// two-word one as the pair or as `flag=value`. A word of a pair met alone
+/// (`--model yolo`) stays.
 pub fn strip_declared(args: &[String], declared: &[String]) -> Vec<String> {
-    args.iter().filter(|a| !declared.contains(a)).cloned().collect()
+    let flags = declared_flags(declared);
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    'next: while i < args.len() {
+        let word = args[i].as_str();
+        for (flag, value) in &flags {
+            let joined = word.strip_prefix(*flag).and_then(|rest| rest.strip_prefix('='));
+            let gone = match value {
+                None => word == *flag || (flag.starts_with('-') && joined.is_some()),
+                Some(v) => joined == Some(*v) || (word == *flag && args.get(i + 1).map(String::as_str) == Some(*v)),
+            };
+            if gone {
+                i += if value.is_some() && word == *flag { 2 } else { 1 };
+                continue 'next;
+            }
+        }
+        out.push(args[i].clone());
+        i += 1;
+    }
+    out
 }
 
 /// Of `needs`, the names neither the start's environment, the vault nor

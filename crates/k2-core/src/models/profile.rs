@@ -1018,12 +1018,26 @@ pub fn approves_by_itself(key: &str, value: &str) -> Option<&'static str> {
         "GOOSE_MODE" if !["approve", "smart_approve"].iter().any(|v| value.trim().eq_ignore_ascii_case(v)) => Some("goose approves every tool call"),
         "AIDER_YES" | "AIDER_YES_ALWAYS" => Some("aider says yes to every question"),
         "OPENCODE_PERMISSION" => Some("opencode's permissions are set from outside"),
+        // Its permissions can be set at the top, for one agent or for one
+        // mode (`agent.<name>.permission`, `mode.<name>.permission`):
+        // anywhere in it counts.
         "OPENCODE_CONFIG_CONTENT" => match serde_json::from_str::<Value>(value) {
-            Ok(c) if c.get("permission").is_none() => None,
-            Ok(_) => Some("opencode's permissions are set in its config"),
+            Ok(c @ Value::Object(_)) if !sets_permissions(&c) => None,
+            Ok(Value::Object(_)) => Some("opencode's permissions are set in its config"),
+            Ok(_) => Some("opencode's config isn't a JSON object, so whether it sets its permissions can't be told"),
             Err(_) => Some("opencode's config isn't JSON, so whether it sets its permissions can't be told"),
         },
         _ => None,
+    }
+}
+
+/// A `permission` or `permissions` key (any case) anywhere in `v`. The
+/// parser's own depth limit bounds the walk.
+fn sets_permissions(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.iter().any(|(k, v)| k.eq_ignore_ascii_case("permission") || k.eq_ignore_ascii_case("permissions") || sets_permissions(v)),
+        Value::Array(a) => a.iter().any(sets_permissions),
+        _ => false,
     }
 }
 

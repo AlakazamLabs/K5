@@ -126,6 +126,17 @@ fn declared_skip_flags_go_and_nothing_else() {
     let args = a(&["--yolo", "--model", "m", "--auto"]);
     assert_eq!(strip_declared(&args, &a(&["--yolo", "--auto"])), a(&["--model", "m"]));
     assert_eq!(strip_declared(&args, &[]), args);
+    // A declared two-word flag goes as the pair, in either form, and
+    // its words alone stay.
+    let pair = a(&["--approval-mode", "yolo"]);
+    let args = a(&["--model", "yolo", "--approval-mode", "yolo", "--approval-mode=yolo", "--approval-mode", "default", "yolo"]);
+    assert_eq!(strip_declared(&args, &pair), a(&["--model", "yolo", "--approval-mode", "default", "yolo"]));
+    // A one-word flag in its `--flag=value` form goes too.
+    assert_eq!(strip_declared(&a(&["--yolo=true", "--yolo", "--yolox", "--model", "m"]), &a(&["--yolo"])), a(&["--yolox", "--model", "m"]));
+    // Several flags, pairs and single ones, in one list.
+    let declared = a(&["--force", "--approval-mode", "yolo", "-y"]);
+    let args = a(&["-y", "--approval-mode", "yolo", "--x", "--force", "yolo"]);
+    assert_eq!(strip_declared(&args, &declared), a(&["--x", "yolo"]));
 }
 
 #[test]
@@ -337,6 +348,20 @@ fn environment_that_approves_by_itself_is_named_in_any_case() {
     assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"edit":"allow"}}"#).is_some());
     assert!(approves_by_itself("opencode_config_content", "not json").is_some(), "unreadable counts as setting them");
     assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", r#"{"provider":{}}"#).is_none());
+    // A permission anywhere in it, and anything that isn't an object.
+    for nested in [
+        r#"{"agent":{"build":{"permission":{"bash":"allow"}}}}"#,
+        r#"{"mode":{"plan":{"permissions":{"edit":"allow"}}}}"#,
+        r#"{"list":[{"x":{"Permission":"allow"}}]}"#,
+        r#"[{"permission":{"edit":"allow"}}]"#,
+        r#"[]"#,
+        r#""allow""#,
+        r#"1"#,
+        r#"null"#,
+    ] {
+        assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", nested).is_some(), "{nested}");
+    }
+    assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", r#"{"agent":{"build":{"model":"m"}},"mode":{}}"#).is_none());
 }
 
 #[test]

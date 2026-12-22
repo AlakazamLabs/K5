@@ -151,6 +151,32 @@ fn an_environment_that_approves_by_itself_is_refused_for_a_caller_without_skip_p
     }
 }
 
+/// A skip value the preset's environment sets is refused under any
+/// case of its name (Windows reads names in any case), and a two-word
+/// declared flag goes as the pair, never a word of it alone.
+#[test]
+fn a_skip_value_in_any_case_is_refused_and_a_two_word_flag_goes_as_a_pair() {
+    let c = custom(None, Source::Profile);
+    for (k, v) in [("my_mode", "auto"), ("My_Mode", "AUTO"), ("MY_MODE", " auto ")] {
+        let p = preset(&c, &["--plain"], &[(k, v)]);
+        let mut env = p.env.clone();
+        let e = apply_power(&p, &c, false, p.args.clone(), &mut env).unwrap_err();
+        assert_eq!((e.code, e.status), ("forbidden", 403), "{k}={v}: {}", e.hint);
+    }
+    // Another value of the same name isn't the skip value.
+    let p = preset(&c, &["--plain"], &[("my_mode", "ask")]);
+    let mut env = p.env.clone();
+    assert!(apply_power(&p, &c, false, p.args.clone(), &mut env).is_ok());
+
+    let mut two = custom(None, Source::Profile);
+    two.skip_approvals = a(&["--approval-mode", "yolo"]);
+    let mut p = preset(&two, &["--model", "yolo", "--approval-mode", "yolo", "--approval-mode=yolo"], &[]);
+    p.danger_flags = a(&["--force"]);
+    let mut env = HashMap::new();
+    let args = apply_power(&p, &two, false, [p.args.clone(), a(&["--force"])].concat(), &mut env).expect("stripped");
+    assert_eq!(args, a(&["--model", "yolo"]), "the pair in both forms and the preset's flag go; --model yolo stays");
+}
+
 /// What is typed into a session whose brief came off its cmd.exe line
 /// waits for the brief, which goes in first; the brief's own thread never
 /// waits for itself.
