@@ -250,6 +250,13 @@ part_web() {
     step "macOS test run script (stubbed)";        bash tests/garden/mac-tests.sh
     # mac-tests-build-jobs.sh runs mac-tests.sh (stubbed), so it stays out of the batch too.
     step "macOS test run build-jobs isolation (stubbed)"; bash tests/packaging/mac-tests-build-jobs.sh
+    # The pool image's build scripts on their own, with no network and no
+    # root: downloads by sha256 into the cache, temp files gone after an error
+    # or a TERM, and the disk templates (mke2fs on plain files, about 1.4 GB
+    # in TMPDIR). The image itself is built and booted by its own scripts.
+    step "pool image build scripts (no network, no root)"
+    bash scripts/pool-image/test-build-disks.sh
+    bash scripts/pool-image/test-templates.sh
     step "packaging and release checks (parallel)"
     run_web_parallel_cmds \
         "bash tests/packaging/arch-omarchy-bundle.sh" \

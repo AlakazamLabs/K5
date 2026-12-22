@@ -152,6 +152,12 @@ jobs:
         run: bash tests/garden/mac-tests.sh
       - name: macOS test run build-jobs isolation (stubbed)
         run: bash tests/packaging/mac-tests-build-jobs.sh
+      # The pool image's build scripts, with no network and no root (the
+      # disk templates take about 1.4 GB in TMPDIR).
+      - name: pool image build scripts (no network, no root)
+        run: |
+          bash scripts/pool-image/test-build-disks.sh
+          bash scripts/pool-image/test-templates.sh
 
       # The Python blocks embedded in cli/k2 and the shell tests/scripts
       # compile under Python 3.12+ (a broken block fails only when its verb
