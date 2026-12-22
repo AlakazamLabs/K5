@@ -291,6 +291,8 @@ part_web() {
         "bash tests/packaging/help-native-skip.sh" \
         "python3 -B scripts/ci/release-profile-gate.py" \
         "bash tests/packaging/release-profile-gate.sh" \
+        "python3 -B scripts/ci/ignored-tests-gate.py check-offline" \
+        "bash tests/packaging/ignored-tests-gate.sh" \
         "bash scripts/check-daemon-test-targets.sh" \
         "bash tests/packaging/daemon-test-targets.sh" \
         "bash tests/packaging/node-userns-root-box.sh" \
@@ -616,6 +618,8 @@ part_rust_test() {
         cargo test --doc -p kessel-grid -p kessel-wire
         step "cargo check k2-root-helper test-keys examples"
         cargo check -p k2-root-helper --features test-keys --examples
+        step "compiled ignored tests match manifest"
+        bash scripts/ci/check-compiled-ignored.sh
         step "root helper and daemon unit shell tests (parallel)"
         run_parallel_cmds \
             "bash tests/cli/install_root_helper.sh" \

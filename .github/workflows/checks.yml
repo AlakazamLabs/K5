@@ -125,6 +125,14 @@ jobs:
       - name: Release-profile gate self-test
         run: bash tests/packaging/release-profile-gate.sh
 
+      # All-shipped-crates ignored Rust test manifest (scripts/ci/ignored-tests.tsv):
+      # verifies source parity, runner scripts, child-helper parents, freshness,
+      # and the legacy ceiling offline, plus its fixture self-test. No cargo.
+      - name: Ignored-tests manifest gate (offline)
+        run: python3 -B scripts/ci/ignored-tests-gate.py check-offline
+      - name: Ignored-tests gate self-test
+        run: bash tests/packaging/ignored-tests-gate.sh
+
       # k2-daemon's grouped integration tests (tests/it_*/main.rs): every
       # module file is declared, so none drops out of the build silently.
       - name: k2-daemon test groups (no cargo)
@@ -571,6 +579,7 @@ jobs:
           RUSTFLAGS: -D warnings
         run: |
           cargo check -p k2-root-helper --features test-keys --examples
+          bash scripts/ci/check-compiled-ignored.sh
           bash tests/cli/install_root_helper.sh
           bash tests/cli/root_helper_cli.sh
           bash tests/cli/front_cli.sh

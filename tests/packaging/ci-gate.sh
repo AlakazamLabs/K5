@@ -142,6 +142,11 @@ SH
 done
 mkdir -p "$tmp/shco/tests/release"
 cp "$tmp/shco/tests/packaging/install-daemon-root-helper.sh" "$tmp/shco/tests/release/embedded-helpers.sh"
+cat > "$tmp/shco/scripts/ci/check-compiled-ignored.sh" <<'SH'
+#!/usr/bin/env bash
+echo "COMPILED_IGNORED" >> "$SH_CALLS"
+exit 0
+SH
 cat > "$tmp/shbin/cargo" <<'CARGO'
 #!/usr/bin/env bash
 echo "CARGO $*" >> "$SH_CALLS"
@@ -153,6 +158,7 @@ SH_CALLS="$tmp/sh-s1" : > "$tmp/sh-s1"
 rc=0; SH_CALLS="$tmp/sh-s1" PATH="$tmp/shbin:$PATH" bash "$tmp/shco/scripts/ci/checks.sh" rust-test --shard 1/3 > "$tmp/sh-s1.out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && [ "$(grep -c -- "^CARGO nextest run --profile ci .*--partition count:1/3 --no-tests=pass$" "$tmp/sh-s1")" = 12 ] \
     && [ "$(grep -c '^CARGO check -p k2-root-helper --features test-keys --examples$' "$tmp/sh-s1")" = 1 ] \
+    && [ "$(grep -c '^COMPILED_IGNORED$' "$tmp/sh-s1")" = 1 ] \
     && [ "$(grep -c '^SHELL ' "$tmp/sh-s1")" = 15 ] && grep -qx 'SHELL embedded-helpers.sh' "$tmp/sh-s1" \
     && pass "shard 1/3: all 12 nextest calls (6 consolidated, the pane's 4, k5c, k5c-svc) get --partition count:1/3 --no-tests=pass + one-shot checks run" \
     || fail "shard 1/3" "rc=$rc $(cat "$tmp/sh-s1" "$tmp/sh-s1.out")"
@@ -160,6 +166,7 @@ SH_CALLS="$tmp/sh-s2" : > "$tmp/sh-s2"
 rc=0; SH_CALLS="$tmp/sh-s2" PATH="$tmp/shbin:$PATH" bash "$tmp/shco/scripts/ci/checks.sh" rust-test --shard 2/3 > "$tmp/sh-s2.out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && [ "$(grep -c -- "^CARGO nextest run --profile ci .*--partition count:2/3 --no-tests=pass$" "$tmp/sh-s2")" = 12 ] \
     && [ "$(grep -c '^CARGO check ' "$tmp/sh-s2")" = 0 ] \
+    && [ "$(grep -c '^COMPILED_IGNORED$' "$tmp/sh-s2")" = 0 ] \
     && [ "$(grep -c '^SHELL ' "$tmp/sh-s2")" = 0 ] \
     && pass "shard 2/3: gets --partition count:2/3 --no-tests=pass and skips one-shot checks" \
     || fail "shard 2/3" "rc=$rc $(cat "$tmp/sh-s2" "$tmp/sh-s2.out")"
