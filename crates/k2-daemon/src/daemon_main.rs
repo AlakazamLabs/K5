@@ -261,7 +261,9 @@ pub(crate) fn runs_as_helper(raw_args: &[std::ffi::OsString]) -> bool {
 }
 
 // What a start asks only to print, and the early dispatch on it, live in
-// daemon_print_only.rs (callers name print_only here).
+// daemon_print_only.rs (callers name print_only here: the move lock, in a
+// build with the bridge, and the tests).
+#[cfg(any(test, k2_bridge_serve, k2_bridge_receive))]
 pub(crate) use crate::daemon_print_only::print_only;
 use crate::daemon_print_only::early_cli_dispatch;
 
