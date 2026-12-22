@@ -112,10 +112,16 @@ impl Out {
         g.s.write_all(&b).map_err(|e| format!("write to the host: {e}"))
     }
 
-    /// The last frame.
+    /// The last frame. It is written, and the stream closed, under one
+    /// hold of the lock: no output thread can write between the two.
     fn end(&self, f: &GuestFrame) -> Result<(), String> {
-        let r = self.send(f);
+        let b = f.encode().map_err(|e| e.to_string());
         let mut g = self.lock();
+        let r = match b {
+            _ if g.closed => Err("closed".into()),
+            Ok(b) => g.s.write_all(&b).map_err(|e| format!("write to the host: {e}")),
+            Err(e) => Err(e),
+        };
         g.closed = true;
         let _ = g.s.shutdown(std::net::Shutdown::Write);
         r
@@ -490,6 +496,44 @@ mod tests {
         // (zeroize writes every one).
         let mem = unsafe { std::slice::from_raw_parts(p, cap) };
         assert!(mem.iter().all(|b| *b == 0), "{:?}", String::from_utf8_lossy(mem));
+    }
+
+    /// Output threads still writing while the last frame goes: nothing
+    /// reaches the host after it.
+    #[test]
+    fn nothing_is_sent_after_the_last_frame() {
+        let x = Exit { code: Some(0), signal: None, oom_in_guest: false, timed_out: false };
+        for _ in 0..300 {
+            let (a, mut b) = UnixStream::pair().unwrap();
+            let out = Out::new(a);
+            let reader = std::thread::spawn(move || {
+                let mut got = Vec::new();
+                b.read_to_end(&mut got).unwrap();
+                got
+            });
+            let go = Arc::new(std::sync::Barrier::new(5));
+            let writers: Vec<_> = (0..4)
+                .map(|_| {
+                    let (out, go) = (out.clone(), go.clone());
+                    std::thread::spawn(move || {
+                        go.wait();
+                        while out.send(&GuestFrame::Out(STDOUT, b"x".to_vec())).is_ok() {}
+                    })
+                })
+                .collect();
+            go.wait();
+            std::thread::sleep(Duration::from_micros(200));
+            out.end(&GuestFrame::Exit(x.clone())).unwrap();
+            for w in writers {
+                w.join().unwrap();
+            }
+            drop(out);
+            let got = reader.join().unwrap();
+            let mut all = GuestFrame::Ready(Ready { proto: PROTO, guest_version: "t".into() }).encode().unwrap();
+            all.extend(got);
+            let ev = k5_guest_proto::check_guest_stream(&all, Caps::default());
+            assert!(matches!(ev.as_deref(), Ok([.., k5_guest_proto::Event::Exit(_)])), "{:?}", ev.map(|v| v.len()));
+        }
     }
 
     /// The guest never sends an `Out` with no bytes (the host ends a
