@@ -118,7 +118,7 @@ fn mach_ticks_convert_with_the_timebase() {
 #[test]
 fn mach_now_moves_forward() {
     let a = mach_now_ns().expect("mach time on macOS");
-    std::thread::sleep(Duration::from_millis(2));
+    std::thread::sleep(std::time::Duration::from_millis(2));
     let b = mach_now_ns().expect("mach time on macOS");
     assert!(b >= a + 1_000_000, "{a} then {b}");
 }

@@ -11,7 +11,8 @@
 //! clock of each frame's `capture_us`), so the page can age its own frames.
 //! Off, nothing here runs per frame and nothing is logged.
 //!
-//! Ages are microseconds from capture, kept per [`TIMING_EVERY`] window
+//! Ages are microseconds from capture, kept per 10 s window (the self-view's
+//! [`super::self_view::STATS_EVERY`]; the page's `TIMING_EVERY_MS`)
 //! ([`AgeWindow`]) and logged as p50/p95/max/n:
 //!
 //! - **The native self-view** (`host=panel`), on the sink's thread:
@@ -40,12 +41,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use serde::Deserialize;
-
-/// How often the page reports and the native self-view logs its ages.
-pub const TIMING_EVERY: Duration = Duration::from_secs(10);
 
 /// The most ages one window keeps (10 s at 60 fps is 600).
 pub const AGE_SAMPLES: usize = 1024;
@@ -202,8 +199,8 @@ impl SharedAges {
     }
 }
 
-/// What the page reports for its own tile of your camera, every
-/// [`TIMING_EVERY`] while the switch is on: numbers only.
+/// What the page reports for its own tile of your camera, every 10 s while
+/// the switch is on: numbers only.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PageTiming {

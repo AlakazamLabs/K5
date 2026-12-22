@@ -61,6 +61,7 @@ pub struct PreviewGrace {
 }
 
 impl PreviewGrace {
+    #[cfg(test)]
     pub fn state(&self) -> GraceState {
         self.state
     }
@@ -151,6 +152,7 @@ impl<L> PreviewKeep<L> {
         self.kept.take().map(|(_, l)| l)
     }
 
+    #[cfg(test)]
     pub fn kept_generation(&self) -> Option<u64> {
         self.kept.as_ref().map(|(g, _)| *g)
     }
