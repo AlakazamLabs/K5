@@ -159,8 +159,13 @@ fn a_value_comes_from_the_start_and_a_whole_text_has_a_limit() {
     assert!(long.starts_with(&got) && got.len() as u64 >= HEAD_BYTES - 1, "{}", got.len());
     fs::write(&p.role, "a".repeat(BODY_BYTES as usize)).unwrap();
     assert_eq!(p.body().unwrap().unwrap().len() as u64, BODY_BYTES);
-    fs::File::create(&p.role).unwrap().set_len(1 << 40).unwrap();
-    assert_eq!(p.body().expect_err("huge").why, "it is bigger than 1 MB");
+    // One byte over is refused, and so is a file far over the limit. Both are
+    // sparse files, kept well under a file size cap (`ulimit -f`, 8 GB in
+    // the soak): growing a file past the cap kills the test process.
+    for len in [BODY_BYTES + 1, 1 << 30] {
+        fs::File::create(&p.role).unwrap().set_len(len).unwrap();
+        assert_eq!(p.body().expect_err("too big").why, "it is bigger than 1 MB", "{len}");
+    }
     fs::write(&p.role, [0xff, 0xfe, 0x00]).unwrap();
     assert_eq!(p.why(), "it isn't UTF-8 text");
 }
