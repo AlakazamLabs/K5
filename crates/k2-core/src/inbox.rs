@@ -175,15 +175,28 @@ pub fn one_line(text: &str) -> String {
 /// `body`. Every cover is written here. Returns the title as written and
 /// the cover's text.
 fn cover_text(title: &str, priority: &str, created: &str, source: &str, from: &str, body: &str) -> (String, String) {
+    cover_text_for(title, priority, created, source, from, None, body)
+}
+
+/// [`cover_text`] with the sidecar it is for (`for: <workspace>/<handle>`)
+/// right after `from:`.
+fn cover_text_for(title: &str, priority: &str, created: &str, source: &str, from: &str, for_addr: Option<&str>, body: &str) -> (String, String) {
     let title = one_line(title);
+    let for_line = for_addr.map(|a| format!("for: {}\n", one_line(a))).unwrap_or_default();
     let text = format!(
-        "---\ntitle: {title}\npriority: {}\ncreated: {}\nsource: {}\nfrom: {}\n---\n\n{body}",
+        "---\ntitle: {title}\npriority: {}\ncreated: {}\nsource: {}\nfrom: {}\n{for_line}---\n\n{body}",
         one_line(priority),
         one_line(created),
         one_line(source),
         one_line(from),
     );
     (title, text)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: called with an item's path right after it is filed.
+    static ON_FILED: std::cell::RefCell<Option<Box<dyn Fn(&Path)>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Parse a `.md` file into an [`InboxItem`]. Returns `None` if the
@@ -353,6 +366,19 @@ pub fn compose(
     source: Option<&str>,
     from: Option<&str>,
 ) -> Result<InboxItem, String> {
+    compose_with(workspace, title, body, priority, source, from, None)
+}
+
+/// [`compose`], filing the whole cover (with its `for:` line) in one write.
+fn compose_with(
+    workspace: &Path,
+    title: &str,
+    body: &str,
+    priority: Option<&str>,
+    source: Option<&str>,
+    from: Option<&str>,
+    for_addr: Option<&str>,
+) -> Result<InboxItem, String> {
     if title.trim().is_empty() {
         return Err("title is required".to_string());
     }
@@ -368,8 +394,14 @@ pub fn compose(
     let from = from.unwrap_or("self").to_string();
     let created = simple_date_now();
 
-    let (title, content) = cover_text(title, &priority, &created, &source, &from, &format!("{body}\n"));
+    let (title, content) = cover_text_for(title, &priority, &created, &source, &from, for_addr, &format!("{body}\n"));
     let id = file_new(&root, title_r.as_str(), &content)?;
+    #[cfg(test)]
+    ON_FILED.with(|f| {
+        if let Some(f) = f.borrow().as_ref() {
+            f(&root.join(format!("{id}.md")));
+        }
+    });
     Ok(InboxItem {
         filename: format!("{id}.md"),
         id,
@@ -381,7 +413,7 @@ pub fn compose(
         from,
         body_preview: body_preview_for(&content),
         summary: None,
-        for_addr: None,
+        for_addr: for_addr.map(one_line),
     })
 }
 
@@ -1283,7 +1315,8 @@ pub fn respond(workspace: &Path, id: &str, text: &str) -> Result<PathBuf, String
 }
 
 /// [`compose`] for a sidecar: the cover's header also names the sidecar it
-/// was for (`for: <workspace>/<handle>`), right after `from:`.
+/// was for (`for: <workspace>/<handle>`), right after `from:`. Filed in one
+/// write, so no reader ever sees the item without the sidecar it is for.
 pub fn compose_for(
     workspace: &Path,
     title: &str,
@@ -1293,20 +1326,8 @@ pub fn compose_for(
     from: Option<&str>,
     for_addr: Option<&str>,
 ) -> Result<InboxItem, String> {
-    let mut item = compose(workspace, title, body, priority, source, from)?;
-    let Some(addr) = for_addr.map(str::trim).filter(|a| !a.is_empty()) else {
-        return Ok(item);
-    };
-    let path = folder_path(workspace, &item.folder).join(&item.filename);
-    let content = safe_read_to_string(&path)?;
-    let line = format!("for: {}", one_line(addr));
-    let updated = match content.find("\nfrom:").and_then(|at| content[at + 1..].find('\n').map(|end| at + 1 + end)) {
-        Some(end) => format!("{}\n{line}{}", &content[..end], &content[end..]),
-        None => return Err("inbox cover has no from: line".into()),
-    };
-    atomic_write(&path, &updated)?;
-    item.for_addr = Some(one_line(addr));
-    Ok(item)
+    let addr = for_addr.map(str::trim).filter(|a| !a.is_empty());
+    compose_with(workspace, title, body, priority, source, from, addr)
 }
 
 /// Add one K2 line at the end of an item's cover (S4a: an inbox wake whose
@@ -1591,6 +1612,25 @@ mod tests {
         assert!(text.contains("from: ci\nfor: sales/scientist\n"), "{text}");
         let plain = compose(ws.path(), "Another", "x", None, None, None).unwrap();
         assert_eq!(plain.for_addr, None);
+    }
+
+    /// A sidecar's item is on disk naming its sidecar from the moment it is
+    /// filed: no reader (the inbox list, a wake, a notice) ever sees it
+    /// without its `for:` line, and a daemon that dies right after the
+    /// filing leaves it right.
+    #[test]
+    fn a_sidecars_item_is_filed_with_its_for_line_in_one_write() {
+        let ws = make_ws();
+        let seen: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+        let s = seen.clone();
+        ON_FILED.with(|f| *f.borrow_mut() = Some(Box::new(move |p: &Path| s.borrow_mut().push(std::fs::read_to_string(p).expect("the filed item")))));
+        let item = compose_for(ws.path(), "Late brief", "it failed", None, Some("pane"), Some("pane"), Some("sales/helper"));
+        ON_FILED.with(|f| *f.borrow_mut() = None);
+        let item = item.expect("filed");
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 1, "filed once");
+        assert!(seen[0].contains("from: pane\nfor: sales/helper\n"), "the first write names the sidecar: {}", seen[0]);
+        assert_eq!(read_by_id(ws.path(), &item.id).expect("read"), seen[0], "and nothing rewrote it after");
     }
 
     #[test]
