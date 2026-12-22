@@ -32,6 +32,24 @@ describe('harnessOfCommand', () => {
   it('every harness has a label', () => {
     for (const h of PINNED_HARNESSES) expect(harnessLabel(h)).not.toBe(h)
   })
+
+  it('does not offer agy as a Primary, which the daemon refuses', () => {
+    expect(harnessOfCommand('agy')).toBeNull()
+    expect(harnessOfCommand('/home/u/.local/bin/agy --conversation 0f9e')).toBeNull()
+    expect((PINNED_HARNESSES as readonly string[]).includes('agy')).toBe(false)
+  })
+})
+
+describe('harnessLabel', () => {
+  it('names Antigravity for agy', () => {
+    expect(harnessLabel('agy')).toBe('Antigravity')
+  })
+
+  it('shows an unknown harness id as it is spelled', () => {
+    for (const id of ['qwen-code', 'opencode', 'my-local', 'crush']) {
+      expect(harnessLabel(id)).toBe(id)
+    }
+  })
 })
 
 describe('movePinnedChat', () => {

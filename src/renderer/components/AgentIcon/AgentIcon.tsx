@@ -12,7 +12,9 @@
  * future light theme.
  *
  * Anything not covered by Lobe (aider) falls through to the inline
- * SVG below; only an unknown CLI gets the generic `>_` prompt.
+ * SVG below; an unknown CLI gets the generic `>_` prompt, and an unknown
+ * harness id (`unknown="model"`: a model profile, a local model) gets a
+ * generic model badge. Both are inline SVG, never an image that can break.
  *
  * Several marks (Antigravity, Gemini, Codex, Copilot, Hermes) carry
  * `<mask>`, `<filter>` or gradient defs referenced by `url(#id)`. The
@@ -42,6 +44,10 @@ interface AgentIconProps {
   agent: string
   size?: number
   className?: string
+  /** What an agent with no mark of its own shows: `terminal` (`>_`, the
+   *  default, for a command or preset label) or `model` (a generic model
+   *  badge, for a harness id such as a shipped or drafted model profile). */
+  unknown?: 'terminal' | 'model'
 }
 
 // First hit wins, so longer / more specific tokens come before
@@ -80,7 +86,8 @@ function withoutTitle(svg: string): string {
 }
 
 /** The vendored mark for `agent` (label, command, path or provider id),
- *  or null when it falls back to an inline SVG (aider, or `>_`). */
+ *  or null when it falls back to an inline SVG (aider, `>_`, or the
+ *  model badge). */
 export function agentIconSvg(agent: string): string | null {
   const normalized = agent.toLowerCase().trim()
   for (const rule of LOBE_ICON_RULES) {
@@ -104,7 +111,7 @@ export function scopeSvgIds(svg: string, suffix: string): string {
     .replace(/href="#([^"]+)"/g, (m, id: string) => (ids.has(id) ? `href="#${id}-${suffix}"` : m))
 }
 
-export default function AgentIcon({ agent, size = 14, className = '' }: AgentIconProps): React.JSX.Element {
+export default function AgentIcon({ agent, size = 14, className = '', unknown = 'terminal' }: AgentIconProps): React.JSX.Element {
   // useId's «r1» / :r1: characters aren't safe inside url(#…).
   const instance = useId().replace(/[^A-Za-z0-9_-]/g, '')
   const tipsShown = useTipsShown()
@@ -149,9 +156,19 @@ export default function AgentIcon({ agent, size = 14, className = '' }: AgentIco
       )
 
     default:
+      if (unknown === 'model') {
+        // Generic model badge for a harness id with no mark: a rounded
+        // tile with a spark.
+        return (
+          <svg width={s} height={s} viewBox="0 0 24 24" fill="none" className={className} style={{ flexShrink: 0 }} data-agent-icon="model">
+            <rect x="3.5" y="3.5" width="17" height="17" rx="4" stroke="#9CA3AF" strokeWidth="1.5"/>
+            <path d="M12 7.5L13.2 10.8L16.5 12L13.2 13.2L12 16.5L10.8 13.2L7.5 12L10.8 10.8Z" fill="#9CA3AF"/>
+          </svg>
+        )
+      }
       // Generic terminal prompt for unknown agents.
       return (
-        <svg width={s} height={s} viewBox="0 0 24 24" fill="none" className={className} style={{ flexShrink: 0 }}>
+        <svg width={s} height={s} viewBox="0 0 24 24" fill="none" className={className} style={{ flexShrink: 0 }} data-agent-icon="terminal">
           <path d="M7 8L12 12L7 16" stroke="#9CA3AF" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
           <path d="M13 17H18" stroke="#9CA3AF" strokeWidth="1.5" strokeLinecap="round"/>
         </svg>

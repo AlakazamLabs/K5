@@ -4,10 +4,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import {
   beginSidecarRefresh,
+  harnessIdOfCommand,
   paneGroupIdFromTabAgent,
   resetSidecarRefreshGuards,
   settleSidecarRefresh,
   sidecarRefreshMark,
+  sidecarRefreshNotice,
   takeSessionRemoved,
 } from './sidecar-refresh-tab'
 
@@ -134,6 +136,78 @@ describe('sidecar refresh tab guard', () => {
       settleSidecarRefresh('pg-1', { ok: false, message: 'wrapped: v2 spawn failed: nope' }),
     ).toBe('keep')
     expect(sidecarRefreshMark('pg-1')).toBe('none')
+  })
+})
+
+describe('sidecar refresh that started fresh', () => {
+  beforeEach(() => {
+    resetSidecarRefreshGuards()
+  })
+
+  it('a profile with no conversation names the harness and does not resume past conversations', () => {
+    const answer = { sessionId: 'pty-1', source: 'profile', resumable: false, startedFresh: true, freshReason: 'profile_no_conversation' }
+    expect(sidecarRefreshNotice(answer, 'opencode')).toBe('Started fresh: opencode does not resume past conversations.')
+    // A known harness id reads by its name.
+    expect(sidecarRefreshNotice(answer, 'agy')).toBe('Started fresh: Antigravity does not resume past conversations.')
+  })
+
+  it('prefers the harness the answer names over the one passed in', () => {
+    const answer = { startedFresh: true, freshReason: 'profile_no_conversation', harness: 'qwen-code' }
+    expect(sidecarRefreshNotice(answer, 'claude')).toBe('Started fresh: qwen-code does not resume past conversations.')
+  })
+
+  it('says so when no harness is known', () => {
+    const answer = { startedFresh: true, freshReason: 'profile_no_conversation' }
+    expect(sidecarRefreshNotice(answer, null)).toBe('Started fresh: This agent does not resume past conversations.')
+    expect(sidecarRefreshNotice(answer, '  ')).toBe('Started fresh: This agent does not resume past conversations.')
+  })
+
+  it('a conversation that was not captured', () => {
+    const answer = { source: 'profile', resumable: true, startedFresh: true, freshReason: 'conversation_not_captured' }
+    expect(sidecarRefreshNotice(answer, 'goose')).toBe('Started fresh: its earlier conversation was not captured.')
+  })
+
+  it('a conversation that is gone', () => {
+    const answer = { source: 'profile', resumable: true, startedFresh: true, freshReason: 'conversation_missing' }
+    expect(sidecarRefreshNotice(answer, 'goose')).toBe('Started fresh: its earlier conversation is gone.')
+  })
+
+  it('a fresh start with no reason or an unknown reason still gets a notice', () => {
+    expect(sidecarRefreshNotice({ startedFresh: true, freshReason: null }, 'goose')).toBe(
+      'Started fresh: its earlier conversation was not carried over.',
+    )
+    expect(sidecarRefreshNotice({ startedFresh: true, freshReason: 'something_new' }, 'goose')).toBe(
+      'Started fresh: its earlier conversation was not carried over.',
+    )
+  })
+
+  it('no notice for a resumed refresh or an older server', () => {
+    expect(sidecarRefreshNotice({ startedFresh: false, freshReason: null, resumable: true }, 'claude')).toBeNull()
+    expect(sidecarRefreshNotice({ sessionId: 'pty-1' }, 'claude')).toBeNull()
+    expect(sidecarRefreshNotice({}, 'claude')).toBeNull()
+    expect(sidecarRefreshNotice(null, 'claude')).toBeNull()
+    expect(sidecarRefreshNotice(undefined, 'claude')).toBeNull()
+    expect(sidecarRefreshNotice('ok', 'claude')).toBeNull()
+    expect(sidecarRefreshNotice([{ startedFresh: true }], 'claude')).toBeNull()
+    // Only a real true counts.
+    expect(sidecarRefreshNotice({ startedFresh: 'true' }, 'claude')).toBeNull()
+  })
+
+  it('a fresh start is a success: the mark settles like any other success', () => {
+    beginSidecarRefresh('pg-1')
+    expect(settleSidecarRefresh('pg-1', { ok: true })).toBe('keep')
+    expect(sidecarRefreshMark('pg-1')).toBe('await-skip')
+    expect(takeSessionRemoved('pg-1')).toBe('skip')
+    expect(sidecarRefreshMark('pg-1')).toBe('none')
+  })
+
+  it('reads the harness id from a command', () => {
+    expect(harnessIdOfCommand('opencode')).toBe('opencode')
+    expect(harnessIdOfCommand('/usr/local/bin/qwen-code --yolo')).toBe('qwen-code')
+    expect(harnessIdOfCommand('C:\\tools\\goose.exe run')).toBe('goose')
+    expect(harnessIdOfCommand('')).toBe('')
+    expect(harnessIdOfCommand(null)).toBe('')
+    expect(harnessIdOfCommand(undefined)).toBe('')
   })
 })
 

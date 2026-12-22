@@ -10,6 +10,13 @@
 // A spawn failure after unregister (`v2 spawn failed…`) is the opposite:
 // SessionAdded will not arrive, so a remove that was already skipped must
 // drop now, and one that has not arrived must still drop.
+//
+// A sidecar that can't resume (a model profile with no conversation, or one
+// whose earlier conversation was not captured or is gone) still refreshes:
+// the daemon answers `startedFresh: true` with a `freshReason`. That is a
+// success with a notice, never an error (`sidecarRefreshNotice`).
+
+import { harnessLabel } from '@/lib/pinned-harness'
 
 export type SidecarRefreshOutcome =
   | { ok: true }
@@ -113,4 +120,54 @@ export function takeSessionRemoved(paneGroupId: string): SessionRemovedTake {
 
 function isSpawnFailure(message: string): boolean {
   return message.startsWith('v2 spawn failed')
+}
+
+/** Why a refreshed sidecar started fresh (the daemon's `freshReason`). */
+export type SidecarFreshReason =
+  | 'profile_no_conversation'
+  | 'conversation_not_captured'
+  | 'conversation_missing'
+
+/** The fields a sidecar answer carries about resuming (open-ended sidecars).
+ *  Older servers send none of them. */
+export interface SidecarResumeFacts {
+  source?: string | null
+  resumable?: boolean | null
+  startedFresh?: boolean | null
+  freshReason?: SidecarFreshReason | string | null
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** The harness id a command runs: its program's name without a path or
+ *  `.exe` (`/usr/bin/opencode run` → `opencode`). Empty for none. */
+export function harnessIdOfCommand(command: string | null | undefined): string {
+  const first = (command ?? '').trim().split(/\s+/)[0] ?? ''
+  return (first.split(/[/\\]/).pop() ?? first).replace(/\.exe$/i, '')
+}
+
+/**
+ * The notice for a refresh answer that started the sidecar fresh, or null
+ * when it resumed (or the server is older and says nothing). `harness` is
+ * the sidecar's harness id, used when the answer does not name one.
+ */
+export function sidecarRefreshNotice(answer: unknown, harness: string | null | undefined): string | null {
+  if (!isRecord(answer) || answer.startedFresh !== true) return null
+  const named = [answer.harness, answer.cli, answer.provider].find(
+    (v): v is string => typeof v === 'string' && v.trim().length > 0,
+  )
+  const id = (named ?? harness ?? '').trim()
+  const who = id ? harnessLabel(id) : 'This agent'
+  switch (answer.freshReason) {
+    case 'profile_no_conversation':
+      return `Started fresh: ${who} does not resume past conversations.`
+    case 'conversation_not_captured':
+      return 'Started fresh: its earlier conversation was not captured.'
+    case 'conversation_missing':
+      return 'Started fresh: its earlier conversation is gone.'
+    default:
+      return 'Started fresh: its earlier conversation was not carried over.'
+  }
 }

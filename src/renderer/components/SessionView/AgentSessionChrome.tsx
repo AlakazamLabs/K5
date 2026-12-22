@@ -3,8 +3,10 @@ import { subscribeThreadAddress, threadAddressChangeMatches, threadErrorText } f
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import {
   beginSidecarRefresh,
+  harnessIdOfCommand,
   paneGroupIdFromTabAgent,
   settleSidecarRefresh,
+  sidecarRefreshNotice,
 } from '@/lib/sidecar-refresh-tab'
 import {
   copyableAddressFromDaemonRow,
@@ -120,6 +122,9 @@ export function AgentSessionChrome({
   const tokenProvider = chatHarnessName({ command, commandHint, provider })
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
+  // A refresh that started the sidecar fresh (it can't resume): a notice,
+  // not an error.
+  const [refreshNotice, setRefreshNotice] = useState<string | null>(null)
   const [nonce, setNonce] = useState(0)
   // The eye/pencil in any bar of this session reads its room.
   const modeSession = useMemo<ModeToggleSession>(() => ({ room }), [room])
@@ -132,6 +137,7 @@ export function AgentSessionChrome({
     if (refreshing) return
     setRefreshing(true)
     setRefreshError(null)
+    setRefreshNotice(null)
     // Only the `sessions/v2/refresh` branch. Pinned Chat passes onRefresh
     // and must not arm. Cleared when SessionRemoved is applied, not when
     // the POST returns — that response is not a fence for the broadcast.
@@ -145,13 +151,16 @@ export function AgentSessionChrome({
         // Server kills and respawns the same provider session. The
         // nonce bump remounts so TerminalPane attaches to that PTY;
         // it is not a close-then-spawn.
-        await daemonCliPost(room.scope, 'sessions/v2/refresh', {
+        const answer = await daemonCliPost<unknown>(room.scope, 'sessions/v2/refresh', {
           agent_name: agentName,
           ...(cwd ? { cwd } : {}),
         })
         if (refreshPaneGroupId) {
           settleSidecarRefresh(refreshPaneGroupId, { ok: true })
         }
+        setRefreshNotice(
+          sidecarRefreshNotice(answer, provider?.trim() || harnessIdOfCommand(command) || harnessIdOfCommand(commandHint)),
+        )
         setNonce((n) => n + 1)
       }
     } catch (e) {
@@ -166,7 +175,7 @@ export function AgentSessionChrome({
     } finally {
       setRefreshing(false)
     }
-  }, [room, refreshing, onRefresh, agentName, cwd])
+  }, [room, refreshing, onRefresh, agentName, cwd, provider, command, commandHint])
   // The Sessions pane's row menu asks for this session's restart.
   const refreshRef = useRef(handleRefresh)
   refreshRef.current = handleRefresh
@@ -242,6 +251,17 @@ export function AgentSessionChrome({
             }`}
           >
             {viewTab === 'thread' || viewTab === 'chatter' ? <span {...floatProps(true, 'note')}>{refreshError}</span> : refreshError}
+          </p>
+        ) : null}
+        {refreshNotice && !refreshError ? (
+          <p
+            role="status"
+            data-testid="sidecar-refresh-notice"
+            className={`px-3 py-1 text-xs text-[var(--color-text-muted)] ${
+              viewTab === 'thread' || viewTab === 'chatter' ? 'thread-float-note' : ''
+            }`}
+          >
+            {viewTab === 'thread' || viewTab === 'chatter' ? <span {...floatProps(true, 'note')}>{refreshNotice}</span> : refreshNotice}
           </p>
         ) : null}
         <div className="relative flex-1 min-h-0 overflow-hidden flex flex-col" data-testid="agent-session-terminal">

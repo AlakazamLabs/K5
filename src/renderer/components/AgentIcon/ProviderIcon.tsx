@@ -14,7 +14,9 @@ import AgentIcon from './AgentIcon'
 
 /** Map chat-history provider ids to AgentIcon agent names. Unknown
  *  providers fall through to the raw id — AgentIcon substring-matches,
- *  so a future provider whose id matches its brand still gets a mark. */
+ *  so a future provider whose id matches its brand still gets a mark, and
+ *  one with no mark (a model profile such as `qwen-code`, a local model)
+ *  gets the generic model badge, not `>_`. */
 export const PROVIDER_AGENT_NAME: Record<string, string> = {
   claude: 'Claude',
   cursor: 'Cursor Agent',
@@ -33,5 +35,5 @@ interface ProviderIconProps {
 
 export function ProviderIcon({ provider, size = 14 }: ProviderIconProps): React.JSX.Element {
   const agentName = PROVIDER_AGENT_NAME[provider] ?? provider
-  return <AgentIcon agent={agentName} size={size} />
+  return <AgentIcon agent={agentName} size={size} unknown="model" />
 }

@@ -106,3 +106,57 @@ describe('AgentIcon: per-instance SVG ids', () => {
     expect(scopeSvgIds(plain, 'x1')).toBe(plain)
   })
 })
+
+describe('AgentIcon: an unknown harness id', () => {
+  function isModelBadge(container: HTMLElement): boolean {
+    return container.querySelector('svg[data-agent-icon="model"]') !== null
+  }
+
+  it('ProviderIcon draws the generic model badge for a harness id with no mark', () => {
+    for (const id of ['qwen-code', 'crush', 'my-local', 'kimi']) {
+      const { container } = render(<ProviderIcon provider={id} />)
+      expect(isModelBadge(container)).toBe(true)
+      expect(isTerminalFallback(container)).toBe(false)
+      cleanup()
+    }
+  })
+
+  it('never draws an image that could break', () => {
+    const { container } = render(<ProviderIcon provider="qwen-code" size={12} />)
+    expect(container.querySelector('img')).toBeNull()
+    const svg = container.querySelector('svg')
+    if (!svg) throw new Error('no badge svg')
+    expect(svg.getAttribute('width')).toBe('12')
+    expect(svg.getAttribute('height')).toBe('12')
+  })
+
+  it('draws the badge for an empty provider id too', () => {
+    const { container } = render(<ProviderIcon provider="" />)
+    expect(isModelBadge(container)).toBe(true)
+  })
+
+  it('keeps the brand mark for a profile whose id has one', () => {
+    const { container } = render(<ProviderIcon provider="opencode" />)
+    expect(isModelBadge(container)).toBe(false)
+    expect(container.querySelector('span > svg')).not.toBeNull()
+    cleanup()
+    const agy = render(<ProviderIcon provider="agy" />)
+    expect(markTitle(agy.container)).toBe('Antigravity')
+  })
+
+  it('AgentIcon keeps >_ for an unknown command unless asked for the badge', () => {
+    const term = render(<AgentIcon agent="qwen-code" />)
+    expect(isTerminalFallback(term.container)).toBe(true)
+    expect(isModelBadge(term.container)).toBe(false)
+    cleanup()
+    const badge = render(<AgentIcon agent="qwen-code" unknown="model" />)
+    expect(isModelBadge(badge.container)).toBe(true)
+    expect(isTerminalFallback(badge.container)).toBe(false)
+  })
+
+  it('aider keeps its own mark with either fallback', () => {
+    const { container } = render(<AgentIcon agent="aider" unknown="model" />)
+    expect(isModelBadge(container)).toBe(false)
+    expect(container.querySelector('text')?.textContent).toBe('A')
+  })
+})

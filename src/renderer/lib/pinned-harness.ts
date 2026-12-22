@@ -7,7 +7,9 @@
 import { daemonCliPost } from '@/lib/daemon-cli'
 import type { ServerScope } from '@/kessel/server-scope'
 
-/** The harnesses a pinned chat can move to (the daemon's list). */
+/** The harnesses a pinned chat can move to (the daemon's list). Antigravity
+ *  (`agy`) runs as a sidecar but the daemon refuses it as Primary
+ *  (`agent_harness::not_pinnable`), so it is named below but not here. */
 export const PINNED_HARNESSES = ['claude', 'codex', 'grok', 'gemini', 'cursor', 'pi', 'hermes'] as const
 
 const COMMAND_TO_HARNESS: Record<string, string> = {
@@ -29,17 +31,21 @@ const LABELS: Record<string, string> = {
   cursor: 'Cursor',
   pi: 'Pi',
   hermes: 'Hermes',
+  agy: 'Antigravity',
 }
 
 /** The harness a preset command runs (`grok --always-approve` → `grok`),
- *  or null for a custom program the pinned chat can't move to. */
+ *  or null for a program the pinned chat can't move to: a custom program,
+ *  or `agy`, which the daemon does not take as Primary yet. */
 export function harnessOfCommand(command: string | null | undefined): string | null {
   const first = (command ?? '').trim().split(/\s+/)[0] ?? ''
   const base = (first.split(/[/\\]/).pop() ?? first).replace(/\.exe$/i, '').toLowerCase()
   return COMMAND_TO_HARNESS[base] ?? null
 }
 
-/** Display name for a harness key. */
+/** Display name for a harness key. Any other id (a shipped or drafted
+ *  model profile such as `qwen-code`, a local model, a preset) is shown
+ *  as it is spelled. */
 export function harnessLabel(harness: string): string {
   return LABELS[harness] ?? harness
 }

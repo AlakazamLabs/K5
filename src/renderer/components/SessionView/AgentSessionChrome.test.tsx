@@ -554,6 +554,61 @@ describe('sidecar refresh resumes on the server', () => {
     expect(screen.queryByTestId('sidecar-refresh-error')).toBeNull()
   })
 
+  it('a refresh that started fresh shows a notice, not an error, and remounts', async () => {
+    vi.mocked(daemonCliPost).mockImplementation((_scope: unknown, route: string) => {
+      if (route === 'sessions/v2/refresh') {
+        return Promise.resolve({
+          sessionId: 'pty-new',
+          source: 'profile',
+          resumable: false,
+          startedFresh: true,
+          freshReason: 'profile_no_conversation',
+        })
+      }
+      return Promise.resolve({})
+    })
+    renderInRoom(room,
+      <AgentSessionChrome
+        title="sales/oc"
+        addr="sales/oc"
+        conversationId={null}
+        agentName="tab-xyz"
+        cwd="/ws/sales"
+        command="/usr/local/bin/opencode"
+      >
+        <MountProbe />
+      </AgentSessionChrome>,
+    )
+    const before = screen.getByTestId('mount-probe').getAttribute('data-mount')
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Refresh session'))
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('sidecar-refresh-notice').textContent).toBe(
+        'Started fresh: opencode does not resume past conversations.',
+      )
+    })
+    expect(screen.getByTestId('sidecar-refresh-notice').getAttribute('role')).toBe('status')
+    expect(screen.queryByTestId('sidecar-refresh-error')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByTestId('mount-probe').getAttribute('data-mount')).not.toBe(before)
+    expect(sidecarRefreshMark('xyz')).toBe('await-skip')
+    expect(dropTabAfterFailedSidecarRefresh).not.toHaveBeenCalled()
+  })
+
+  it('a resumed refresh shows no notice', async () => {
+    vi.mocked(daemonCliPost).mockResolvedValue({ sessionId: 'pty-new', resumable: true, startedFresh: false, freshReason: null })
+    renderRefresh()
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Refresh session'))
+    })
+    await waitFor(() => {
+      expect(vi.mocked(daemonCliPost).mock.calls.map((call) => call[1])).toContain('sessions/v2/refresh')
+    })
+    expect(screen.queryByTestId('sidecar-refresh-notice')).toBeNull()
+    expect(screen.queryByTestId('sidecar-refresh-error')).toBeNull()
+  })
+
   it('a failed refresh surfaces an error and does not remount', async () => {
     vi.mocked(daemonCliPost).mockRejectedValue(
       new Error('sidecar refresh has no resumable session'),
