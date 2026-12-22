@@ -27,6 +27,16 @@
 #   6. approvals: a new draft whose env approves tool calls by itself
 #      (GOOSE_MODE=auto) is refused, and an agent without skip power gets 403
 #      opening a harness whose preset env sets it
+#   7. a harness at a path of the person's own, outside any shim folder
+#
+# Where the harness stands: a real person's harness is found by the full
+# path they draft it with, wherever it is. A test daemon starts programs
+# only from its shim folder (K2_TEST_AGENT_SHIM_DIR; with a temp HOME and
+# no shim folder, only system programs: crates/k2-core/src/terminal/
+# agent_spawn_guard.rs, resolve_program), so steps 1-6 keep the harness in
+# node_modules/.bin there, as tests/cli/model_e2e.sh does. Step 7 restarts
+# the daemon without the shim folder and with K2_TEST_ALLOW_REAL_AGENT=1,
+# the guard's own switch for this, and runs a copy from a folder of its own.
 # It ends with the PASS count of each step.
 #
 # In the brand under test: the one tests/cli/_cli_under_test.sh says (the
@@ -519,6 +529,41 @@ run as_boss sidecar new risky --harness my-fresh --json
 has "$out" "GOOSE_MODE"; has "$out" "skips approvals"
 [ -z "$(since "$m" '.event == "start"')" ] || fail "the refused sidecar started: $(since "$m" '.event == "start"')"
 ok "with GOOSE_MODE=auto in its preset env, the same agent gets 403 and nothing starts"
+
+# ── a path of one's own ──────────────────────────────────────────────
+step "9. a harness at a path of the person's own, outside the shim folder"
+OWN="$WORK/tools/bin/own-harness"
+mkdir -p "$(dirname "$OWN")"
+cp "$ROOT/tests/fakes/model/harness.py" "$OWN"
+chmod 755 "$OWN"
+# With the guard lifted, any claude the daemon would start by name is this
+# one, which says so: nothing of ours may start one here.
+printf '#!/bin/sh\necho "$@" >>"%s/claude-by-name"\nexit 1\n' "$WORK" >"$WORK/cli/claude"
+chmod 755 "$WORK/cli/claude"
+unset K2_TEST_AGENT_SHIM_DIR
+export K2_TEST_ALLOW_REAL_AGENT=1
+sandbox_daemon_restart daemon-3.log
+run owner model draft my-own --command "'$OWN'" "${COMMON[@]}" chat-id-flag=--session-id "reopen=--resume {id}"
+[ "$rc" = 0 ] || fail "draft my-own: exit $rc: $out"
+m="$(mark)"
+run owner model test my-own --minutes 4
+printf '%s\n' "$out"
+[ "$rc" = 0 ] || fail "test my-own (its program at $OWN): exit $rc"
+hasnt "$out" "Fails"
+await "$m" '.event == "start"' 5 "test my-own's start"
+run owner model add my-own --why "a harness at a path of its own"
+[ "$rc" = 0 ] || fail "add my-own: exit $rc: $out"
+m="$(mark)"
+run_split owner sidecar new own --harness my-own --json
+[ "$rc" = 0 ] || fail "new own: exit $rc: $out $err"
+json_is "new own" "$out" '.ok == true and .source == "profile" and .resumable == true and .startedFresh == false'
+await "$m" '.event == "start"' 20 "own's start"
+HPID="$(jq -r .pid <<<"$got")"
+run owner sidecar stop own
+[ "$rc" = 0 ] || fail "stop own: exit $rc: $out"
+gone_within "$HPID" 15 "stop own"
+[ ! -e "$WORK/claude-by-name" ] || fail "with the guard lifted the daemon started a claude by name: $(cat "$WORK/claude-by-name")"
+ok "drafted by its full path outside any shim folder: tested, added and opened as a sidecar"
 
 counts
 echo "sidecar_open_ended_e2e ($BRAND_CLI): $pass passed"
