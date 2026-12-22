@@ -213,7 +213,7 @@ impl AsyncWrite for Dialed {
 async fn dial(cfg: &Config) -> Dialed {
     // These connections have no TLS: one that asks for it ends here.
     if !matches!(cfg.get_ssl_mode(), SslMode::Disable | SslMode::Prefer) {
-        return Dialed(Err(Some(io::Error::new(io::ErrorKind::Unsupported, "TLS is asked for, and K2's connections to Postgres have none"))));
+        return Dialed(Err(Some(io::Error::new(io::ErrorKind::Unsupported, concat!("TLS is asked for, and ", k2_core::product_name!(), "'s connections to Postgres have none")))));
     }
     let port = cfg.get_ports().first().copied().unwrap_or(5432);
     let host = match cfg.get_hosts().first() {
