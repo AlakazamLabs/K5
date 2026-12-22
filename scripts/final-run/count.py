@@ -26,8 +26,9 @@ from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUST_PARTS = ["daemon-unit", "daemon-int", "core", "crates", "features"]
-PART_ORDER = RUST_PARTS + ["one-process", "cli", "web", "web-typecheck", "mac-core", "mac-crates", "mac-keychain", "gates"]
+PART_ORDER = RUST_PARTS + ["one-process", "one-process-new", "cli", "web", "web-typecheck", "mac-core", "mac-crates", "mac-keychain", "gates"]
 KNOWN_PARTS = set(PART_ORDER)
+INFO_PARTS = {"one-process-new"}   # shown, counted, never gating (no baseline yet)
 
 
 # ---------------------------------------------------------------- helpers
@@ -240,7 +241,7 @@ def collect(run):
     planned = meta.get("planned", [])
     brands = sorted({j["brand"] for j in jobs if j["brand"]} | {p["brand"] for p in planned})
     rows = defaultdict(lambda: dict(passed=0, failed=0, known=0, skipped=0, ignored=0, missing=0, expected_shards=0, reported_shards=0))
-    reds, slow, missing, leftout, oneproc_reds, problems = [], [], [], set(), [], []
+    reds, slow, missing, leftout, oneproc_reds, problems, info = [], [], [], set(), [], [], []
     times = defaultdict(lambda: dict(jobs=0, busy=0, first=None, last=None, nodes=set()))
     kpath = os.path.join(run, "known-reds.tsv") if os.path.exists(os.path.join(run, "known-reds.tsv")) else os.path.join(HERE, "known-reds.tsv")
     known, expired, kerr = load_known(kpath, meta.get("version"))
@@ -252,7 +253,7 @@ def collect(run):
         problems.append("the run planned no job (a typo in --parts or --brands, or an empty targeted run)")
 
     def miss(brand, part, job, why, parts=()):
-        missing.append(dict(brand=brand, part=part, job=job, why=why))
+        (info if part in INFO_PARTS else missing).append(dict(brand=brand, part=part, job=job, why=why))
         for p in parts:
             rows[(brand, p)]["expected_shards"] += 1
 
@@ -565,11 +566,16 @@ def collect(run):
         if j["kind"] != "oneproc":
             continue
         b = j["brand"]
-        rows[(b, "one-process")]["expected_shards"] += 1
-        timing("one-process", b, j)
+        # The daemon's lib+bins and k2-core: the runs a gate (scripts/test-gate-linux.sh, cargo test)
+        # has always made in one process: they gate. The other sets (integration binaries, k5-cli,
+        # the other crates) were never run that way before 0.47.8, so they have no baseline: their
+        # reds are listed in their own part, which shows but doesn't gate, until a baseline exists.
+        op = "one-process" if j["part"] in ("daemon", "core") else "one-process-new"
+        rows[(b, op)]["expected_shards"] += 1
+        timing(op, b, j)
         wants = {m.group(1): int(m.group(2)) for m in re.finditer(r"^FR ONEPROC-WANT (\S+) \| (\d+)$", j["log"], re.M)}
         if not j["done"] or not wants:
-            miss(b, "one-process", j["name"], "the job did not finish" if not j["done"] else "it chose no binary")
+            miss(b, op, j["name"], "the job did not finish" if not j["done"] else "it chose no binary")
         results = {}
         for m in re.finditer(r"^FR ONEPROC (\S+) \| rc=(\d+) secs=\d+ ran=(\d+) \| (.*)$", j["log"], re.M):
             results[m.group(1)] = (int(m.group(2)), int(m.group(3)), m.group(4))
@@ -578,13 +584,13 @@ def collect(run):
             r = results.get(bid)
             if not r:
                 ok = False
-                miss(b, "one-process", j["name"], f"{bid}: not run (no result line)")
+                miss(b, op, j["name"], f"{bid}: not run (no result line)")
             elif not r[2].startswith("test result:") or r[0] not in (0, 101):
                 ok = False
-                miss(b, "one-process", j["name"], f"{bid}: rc={r[0]}, {r[2][:120]}")
+                miss(b, op, j["name"], f"{bid}: rc={r[0]}, {r[2][:120]}")
             elif r[1] != n:
                 ok = False
-                miss(b, "one-process", j["name"], f"{bid}: {r[1]} tests ran in one process, nextest lists {n}")
+                miss(b, op, j["name"], f"{bid}: {r[1]} tests ran in one process, nextest lists {n}")
         # Each binary's own rows must be there, as many as nextest lists, and agree with its exit:
         # rc 101 means at least one red row, rc 0 none (a dropped or cut fetch never reads green).
         safe = {re.sub(r"[^A-Za-z0-9_.-]", "_", bid): bid for bid in wants}
@@ -596,18 +602,18 @@ def collect(run):
             f = have.get(bid)
             if not f:
                 ok = False
-                miss(b, "one-process", j["name"], f"{bid}: no result file (oneproc-*.tsv) fetched")
+                miss(b, op, j["name"], f"{bid}: no result file (oneproc-*.tsv) fetched")
                 continue
             sts = [line.rstrip("\n").partition("\t")[2] for line in open(f)]
             okn, red_n = sts.count("ok"), sts.count("FAILED")
             if okn + red_n != n:
                 ok = False
-                miss(b, "one-process", j["name"], f"{bid}: its result file holds {okn + red_n} results, nextest lists {n}")
+                miss(b, op, j["name"], f"{bid}: its result file holds {okn + red_n} results, nextest lists {n}")
             elif (r[0] == 101) != (red_n > 0):
                 ok = False
-                miss(b, "one-process", j["name"], f"{bid}: exit {r[0]} but {red_n} red rows")
+                miss(b, op, j["name"], f"{bid}: exit {r[0]} but {red_n} red rows")
         if ok:
-            rows[(b, "one-process")]["reported_shards"] += 1
+            rows[(b, op)]["reported_shards"] += 1
         alone = {(m.group(1), m.group(2)): f"{m.group(3)} {m.group(4)}"
                  for m in re.finditer(r"^FR ONEPROC-ALONE (\S+) \| (.+?) \| (\w+) (\w+)$", j["log"], re.M)}
         for f in find(j, "oneproc-*.tsv"):
@@ -617,9 +623,9 @@ def collect(run):
             for line in open(f):
                 name, _, st = line.rstrip("\n").partition("\t")
                 if st == "ok":
-                    rows[(b, "one-process")]["passed"] += 1
+                    rows[(b, op)]["passed"] += 1
                 elif st == "ignored":
-                    rows[(b, "one-process")]["ignored"] += 1
+                    rows[(b, op)]["ignored"] += 1
                 elif st == "FAILED":
                     key = (owner, name)
                     full = f"{owner} {name}"
@@ -628,11 +634,11 @@ def collect(run):
                              "red in its shard too (counted there)" if in_fail else
                              "its brand's shards did not run it" if shards_ran[b] else "no shard of its brand ran")
                     oneproc_reds.append(dict(brand=b, binary=owner, test=name, alone=alone.get(key, "? ?"), where=where))
-                    if in_fail and not match_known(known, "one-process", b, full):
+                    if in_fail and not match_known(known, op, b, full):
                         job_reds[j["name"]] += 1
-                        rows[(b, "one-process")]["known"] += 1   # the shard's red already counts it
+                        rows[(b, op)]["known"] += 1   # the shard's red already counts it
                         continue
-                    red("one-process", b, full, j["name"], "", where + f"; alone: {alone.get(key, '? ?')}")
+                    red(op, b, full, j["name"], "", where + f"; alone: {alone.get(key, '? ?')}")
 
     # A job that ran a red test must not have exited 0: its script would hide reds
     # from K5's own view (the counter reads results, never exits, but checks them).
@@ -667,7 +673,7 @@ def collect(run):
                             last_end=max(e) if e else None, busy=sum(int(j["get"].get("durationSecs") or 0) for j in js),
                             queued=sum(int(j["get"].get("queueSecs") or 0) for j in js), unfinished=sum(1 for j in js if not j["get"].get("endedAt")))
     base_gone = {b: sorted(set(web_base[b][0]) - web_base_hit[b]) for b in brands if web_base.get(b, (None,))[0] is not None}
-    return dict(jobs=jobs, brands=brands, rows=rows, reds=reds, slow=slow, missing=missing, problems=problems,
+    return dict(jobs=jobs, brands=brands, rows=rows, reds=reds, slow=slow, missing=missing, problems=problems, info=info,
                 leftout=sorted(leftout), oneproc_reds=oneproc_reds, times=times, known=known, expired=expired,
                 phases=phases, web_base={b: v[1] for b, v in web_base.items() if v[0] is not None}, base_gone=base_gone, meta=meta)
 
@@ -686,7 +692,9 @@ def verdict(c):
                 status = "FAIL (missing)"
             elif r["failed"]:
                 status = "FAIL"
-            ok = ok and status == "PASS"
+            if p in INFO_PARTS and status != "PASS":
+                status = "INFO: " + status   # listed, not gating (see the part's note)
+            ok = ok and (status == "PASS" or p in INFO_PARTS)
             tm = c["times"].get((b, p))
             table.append(dict(brand=b, part=p, status=status, **r,
                               wall=(tm["last"] - tm["first"]) if tm and tm["first"] and tm["last"] else None,
@@ -729,11 +737,20 @@ def report(run):
         out.append(f"| {k} | {ph['jobs']} | {fmt_secs((ph['first_start'] or st) - st)} | {fmt_secs(ph['last_end'] - st) if ph['last_end'] else '-'} | "
                    f"{fmt_secs(ph['last_end'] - a) if ph['last_end'] and a else '-'} | {fmt_secs(ph['busy'])} | {fmt_secs(ph['queued'])} | {ph['unfinished']} |")
     out.append("| counting | - | - | - | COUNTING_SECS | - | - | - |")
-    new = [r for r in c["reds"] if not r["known"]]
+    new = [r for r in c["reds"] if not r["known"] and r["part"] not in INFO_PARTS]
     out.append(f"\n## New reds ({len(new)})\n")
     for r in sorted(new, key=lambda r: (r["brand"], r["part"], r["name"])):
         bits = [x for x in (r["retry"], r["note"]) if x]
         out.append(f"- {r['brand']} {r['part']}: `{r['name']}`{' — ' + '; '.join(bits) if bits else ''} ({r['job']}) {norm_msg(r['msg'])[:160]}")
+    nb = [r for r in c["reds"] if not r["known"] and r["part"] in INFO_PARTS]
+    if nb or c["info"]:
+        out.append(f"\n## One process, no baseline yet ({len(nb)} red, {len(c['info'])} results missing): shown, not gating\n")
+        out.append("Integration binaries, k5-cli and the other crates were never run with all their tests in one process before 0.47.8; "
+                   "these runs show what breaks when they share one, until a baseline is agreed.\n")
+        out += [f"- {r['brand']} `{r['name'][:160]}` — {r['note']}" for r in nb[:200]]
+        if len(nb) > 200:
+            out.append(f"- … and {len(nb) - 200} more (report.json)")
+        out += [f"- {m['brand']} {m['job']}: {m['why']}" for m in c["info"]]
     kn = [r for r in c["reds"] if r["known"]]
     out.append(f"\n## Known reds seen ({len(kn)})\n")
     agg = defaultdict(int)
@@ -849,6 +866,7 @@ def selftest():
     def oneproc(wants, results, tsv, **kw):
         log = "".join(f"FR ONEPROC-WANT {b} | {n}\n" for b, n in wants.items()) + "".join(
             f"FR ONEPROC {b} | rc={rc} secs=1 ran={ran} | {res}\n" for b, (rc, ran, res) in results.items())
+        kw.setdefault("part", "daemon")
         return dict(kind="oneproc", log=log, files={f"oneproc-{re.sub(r'[^A-Za-z0-9_.-]', '_', b)}.tsv": body for b, body in tsv.items()}, **kw)
 
     mac_log = "FR KEYCHAIN tests run: 20, failed: 0\nFR KEYCHAIN search list unchanged\nFR KEYCHAIN temporary ones left: 0\n"
@@ -880,6 +898,8 @@ def selftest():
         "mac keychain tests 0": (dict(m1=mac(log=mac_log.replace("run: 20", "run: 0"))), {}, False),
         "a gate that failed": (dict(g1=dict(kind="gates", part="linux", exit=1, log="FR GATES linux: 1 commands\n", files={"gates.tsv": "kessel-term clippy\tfail\t3\t101\texit 101\n"})), {}, False),
         "gates short of the lane's list": (dict(g1=dict(kind="gates", part="linux", log="FR GATES linux: 2 commands\n", files={"gates.tsv": "kessel-term clippy\tpass\t3\t0\t\n"})), {}, False),
+        "a red in a one-process run with no baseline (must be GREEN, listed)": (dict(s1=shard(), o1=oneproc({"k2-daemon::it_x": 1}, {"k2-daemon::it_x": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon::it_x": "a::ok\tFAILED\n"}, exit=1, part="it")), {}, True),
+        "a red in the daemon's one-process run (gating)": (dict(s1=shard(), o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon": "a::ok\tFAILED\n"}, exit=1, part="daemon")), {}, False),
         "a Mac feature set with no JUnit": (dict(m1=dict(mac(), files=dict(mac()["files"], **{"expected-mac-kessel-term-local.txt": "kessel-term a::t\n"}))), {}, False),
         "mac keychain leftovers": (dict(m1=mac(log=mac_log.replace("left: 0", "left: 2"))), {}, False),
         "nothing planned": (dict(), dict(planned=[]), False),
