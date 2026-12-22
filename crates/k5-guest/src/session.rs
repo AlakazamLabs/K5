@@ -394,6 +394,20 @@ fn run(h: Frames, out: &Out, job: Job, cfg: &Config) -> Ended {
         }
     });
 
+    // The periodic stats go out on a thread of their own: an output thread
+    // that waits on a slow host holds the stream, and this loop must still
+    // see the timeout, a cancel and the host going. A tick that finds the
+    // last one still unsent is dropped.
+    let (stats_tx, stats_rx) = sync_channel::<Stats>(1);
+    {
+        let out = out.clone();
+        std::thread::spawn(move || {
+            for s in stats_rx {
+                let _ = out.send(&GuestFrame::Stats(s));
+            }
+        });
+    }
+
     let cg = cfg.cgroup.as_ref();
     let deadline = Instant::now() + timeout;
     let mut next_stats = Instant::now() + cfg.stats_every;
@@ -413,7 +427,7 @@ fn run(h: Frames, out: &Out, job: Job, cfg: &Config) -> Ended {
             kill_at = Some(now + cfg.grace);
         }
         if now >= next_stats {
-            let _ = out.send(&GuestFrame::Stats(stats(cfg)));
+            let _ = stats_tx.try_send(stats(cfg));
             next_stats = now + cfg.stats_every;
         }
         let wake = next_stats.min(kill_at.unwrap_or(deadline));
@@ -433,6 +447,7 @@ fn run(h: Frames, out: &Out, job: Job, cfg: &Config) -> Ended {
             Err(RecvTimeoutError::Disconnected) => unreachable!("the wait thread holds a sender until it reports"),
         }
     };
+    drop(stats_tx);
     // Whatever the command left running ends with it, as on any node; then
     // its pipes close and the rest of the output drains.
     signal(pid, cg, libc::SIGKILL);

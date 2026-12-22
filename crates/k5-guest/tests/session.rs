@@ -169,6 +169,38 @@ fn a_timeout_stops_the_command_even_if_it_ignores_term() {
     assert!(g.took >= Duration::from_millis(1200) && g.took < Duration::from_secs(10), "{:?}", g.took);
 }
 
+/// A host that reads nothing for a while: the output fills the stream and
+/// an output thread waits on it. The timeout still stops the command on
+/// time, with periodic stats due all along.
+#[test]
+fn a_full_stream_does_not_hold_up_the_timeout() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg(d.path());
+    c.stats_every = Duration::from_millis(20);
+    let pidf = d.path().join("pid");
+    let mut s = start("echo $$ > \"$PIDF\"; while :; do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; done");
+    s.env = vec![("PIDF".into(), pidf.to_str().unwrap().into())];
+    s.timeout_secs = 1;
+    let (mut host, guest) = UnixStream::pair().unwrap();
+    let g = std::thread::spawn(move || serve(guest, &c));
+    for f in job(s, &tar(&[])) {
+        host.write_all(&f.encode().unwrap()).unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(4));
+    let pid: i32 = std::fs::read_to_string(&pidf).unwrap().trim().parse().unwrap();
+    // SAFETY: signal 0 only asks whether the process is there.
+    let running = unsafe { libc::kill(pid, 0) } == 0;
+    // Read now in any case, so nothing is left running.
+    let mut b = Vec::new();
+    host.read_to_end(&mut b).unwrap();
+    assert!(matches!(g.join().unwrap(), Ended::Exit(_)));
+    assert!(!running, "the command still ran 3 s after its timeout");
+    match check_guest_stream(&b, Caps::default()).unwrap().last() {
+        Some(Event::Exit(x)) => assert!(x.guest_claims().timed_out),
+        e => panic!("no Exit last: {e:?}"),
+    }
+}
+
 #[test]
 fn a_cancel_stops_the_command_and_still_ends_with_exit() {
     let g = play(job(start("sleep 60"), &tar(&[])), Some((Duration::from_millis(300), HostFrame::Cancel)));
