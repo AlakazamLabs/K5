@@ -82,8 +82,8 @@ const SENDER_PICTURE_PX = 24
 const allCorners = (px: number): string => `--ch-tl: ${px}px; --ch-tr: ${px}px; --ch-br: ${px}px; --ch-bl: ${px}px;`
 
 /** A card's chosen option. Its edge layer lies under the fill, so here it is
- *  solid accent (a rounded Style tints it): its words and its letter take
- *  the on-accent ink. */
+ *  the solid accent fill (a rounded Style tints it), deep enough for its
+ *  words and its letter in the on-accent ink. */
 const CHOSEN = `${CHAMFER_SCOPE} [data-testid="thread-choice-chip"][data-chamfer][data-selected="true"]`
 
 export const THREAD_CHAMFER_CSS = `
@@ -96,6 +96,9 @@ ${CHAMFER_SCOPE} [data-zen-soft-button][data-chamfer]:hover:not(:disabled):not([
 ${CHAMFER_SCOPE} [data-zen-compose] [data-zen-soft-button][data-chamfer]:hover:not(:disabled):not([data-zen-lit]) { --ch-fill: var(--zen-surface) !important; }
 ${CHAMFER_SCOPE} [data-testid="thread-choice-chip"][data-chamfer]:hover:not(:disabled) { --ch-edge: var(--thread-card-accent, var(--color-accent)) !important; }
 ${CHOSEN} { --ch-fill: var(--ch-edge) !important; }
+/* An option's letter on its fill (the card's edge, a step off the card):
+   the secondary words, as muted words take on any step-off fill (4.5:1). */
+${CHAMFER_SCOPE} [data-testid="thread-choice-chip"][data-chamfer]:not([data-selected="true"]) [data-choice-letter] { color: var(--zen-text-secondary, var(--thread-card-muted, var(--color-text-muted))); }
 ${CHOSEN}, ${CHOSEN} > span { color: var(--thread-card-on-accent, var(--color-on-accent)) !important; }
 ${CHAMFER_SCOPE} [data-card-primary][data-chamfer]:hover:not(:disabled) { --ch-fill: var(--thread-card-accent-fill-hover, var(--thread-card-accent-fill, var(--thread-card-accent, var(--color-accent)))) !important; --ch-edge: var(--ch-fill) !important; }
 ${CHAMFER_SCOPE} [data-card-field][data-chamfer]:focus-within { --ch-edge: var(--thread-card-accent, var(--color-accent)) !important; }

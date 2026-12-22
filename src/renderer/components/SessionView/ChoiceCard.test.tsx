@@ -5,8 +5,12 @@
 // stay the card's direct children and no result line exists.
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { ChoiceCard } from './ChoiceCard'
 import { applyOverlayFrame } from './overlayThread'
+import { THREAD_CHAMFER_CSS } from '@/components/Thread/chamfer'
+import { THREAD_CARD_TOKENS, THREAD_ZEN_DESKTOP_TOKENS } from '@/components/Thread/ThreadZenKit'
 
 afterEach(() => cleanup())
 
@@ -57,5 +61,49 @@ describe('overlay docs: action.result.message → choice.resultMessage', () => {
     expect('resultMessage' in (plain[0].doc.choice as object)).toBe(false)
     const pending = frame({ ...base, status: 'pending', action: { id: 'zen.widget.keep', params: {} } })
     expect('resultMessage' in (pending[0].doc.choice as object)).toBe(false)
+  })
+})
+
+describe('guard: an option’s letter reads on the option’s fill in Terminal', () => {
+  const repo = join(__dirname, '..', '..', '..', '..')
+  const color = (id: string): Record<string, string> =>
+    Object.fromEntries(
+      Object.entries(JSON.parse(readFileSync(join(repo, 'styles', 'terminal', 'palettes', `${id}.json`), 'utf8')).color as Record<string, { $value: string }>).map(
+        ([k, v]) => [k, v.$value],
+      ),
+    )
+  const lum = (h: string): number => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const ratio = (a: string, b: string): number => {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x)
+    return (hi + 0.05) / (lo + 0.05)
+  }
+
+  it('an open option is filled with the card’s edge, and its letter takes the secondary words, 4.5:1 on that fill', () => {
+    render(<ChoiceCard options={OPTIONS} allowCustom={false} status="pending" answer={null} onPick={() => undefined} />)
+    const chip = screen.getAllByTestId('thread-choice-chip')[0]
+    // The fill is a real colour, not see-through: hover and focus then draw an outline only.
+    expect(chip.style.getPropertyValue('--ch-fill')).toBe('var(--thread-card-border,var(--color-border))')
+    expect(chip.querySelector('[data-choice-letter]')?.textContent).toBe('A')
+    expect(THREAD_CHAMFER_CSS).toContain(
+      '[data-testid="thread-choice-chip"][data-chamfer]:not([data-selected="true"]) [data-choice-letter] { color: var(--zen-text-secondary,',
+    )
+    // The Thread box's tokens: the card's edge is the border, the secondary words the palette's.
+    expect((THREAD_CARD_TOKENS as Record<string, string>)['--thread-card-border']).toBe('var(--zen-border)')
+    expect((THREAD_ZEN_DESKTOP_TOKENS as Record<string, string>)['--zen-border']).toBe('var(--color-border)')
+    expect((THREAD_ZEN_DESKTOP_TOKENS as Record<string, string>)['--zen-text-secondary']).toBe('var(--color-text-secondary)')
+    for (const id of ['charcoal', 'paper']) {
+      const p = color(id)
+      expect(ratio(p['text-secondary'], p['border']), id).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it('the chosen option is the accent fill, the one made to carry on-accent words', () => {
+    render(<ChoiceCard options={OPTIONS} allowCustom={false} status="answered" answer="Keep as mine" onPick={() => undefined} />)
+    const chosen = screen.getAllByTestId('thread-choice-chip').find((c) => c.getAttribute('data-selected') === 'true')!
+    expect(chosen.style.getPropertyValue('--ch-edge')).toContain('--thread-card-accent-fill')
+    expect(THREAD_CHAMFER_CSS).toContain('[data-selected="true"] { --ch-fill: var(--ch-edge)')
   })
 })

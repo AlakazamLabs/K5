@@ -23,7 +23,7 @@ import { CardDismiss } from './CardDismiss'
 import { CardAnswerOnServer, cardStepBlocked } from './CardAnswerOnServer'
 import { cardExpiryLabel, closedCardLine, type CardClosedAs } from './overlayThread'
 import { PermissionBatchCard, PermissionCard } from './PermissionCard'
-import { CardWordTag } from './cardControls'
+import { CARD_ACCENT_FILL, CardWordTag } from './cardControls'
 import type { PermissionCardActions, PermissionCardData } from './permissionCardView'
 import { CHAMFER_CUT, chamferCutFor, chamferVars } from '@/components/Thread/chamfer'
 
@@ -219,10 +219,15 @@ function PlainChoiceCard({
               data-testid="thread-choice-chip"
               data-selected={selected ? 'true' : undefined}
               data-chamfer=""
+              // K2's square Style: an option is a solid step off the card
+              // (its fill is the card's edge), so hover and keyboard focus
+              // draw only an outline around it and the words keep their
+              // fill. The chosen one is the accent fill that carries
+              // on-accent words (THREAD_CHAMFER_CSS).
               style={chamferVars({
                 cut: chamferCutFor(26),
-                fill: selected ? `color-mix(in srgb, ${CARD_ACCENT} 15%, transparent)` : 'transparent',
-                edge: selected ? CARD_ACCENT : CARD_EDGE,
+                fill: selected ? `color-mix(in srgb, ${CARD_ACCENT} 15%, transparent)` : CARD_EDGE,
+                edge: selected ? CARD_ACCENT_FILL : CARD_EDGE,
                 border: 1,
               })}
               data-label={opt.label}
@@ -240,6 +245,7 @@ function PlainChoiceCard({
               } disabled:cursor-not-allowed`}
             >
               <span
+                data-choice-letter=""
                 className={`w-4 shrink-0 text-[10px] font-semibold ${
                   selected
                     ? 'text-[var(--thread-card-accent,var(--color-accent))]'
