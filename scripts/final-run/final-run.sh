@@ -323,9 +323,15 @@ run_on() { # run_on <name> <kind> <brand> <part> <group> <expect> <script> <envs
         if [ "$rc" = 124 ]; then
             st=$("$K5" compute get "$id" --json 2>/dev/null | python3 -c 'import json,sys;g=json.load(sys.stdin);print(g.get("state",""),g.get("node") or "")' 2>/dev/null)
             node="${st#* }"
-            [ "${st%% *}" = queued ] && "$K5" compute cancel "$id" --if-queued --why "final-run: waited ${pw} min on its build's node; moved to a spare build" >/dev/null 2>&1
-            # Moved only if it really was still queued and is now cancelled (never a started job).
-            if [ "${st%% *}" = queued ] && [ "$("$K5" compute get "$id" --json 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("state",""))' 2>/dev/null)" = cancelled ]; then
+            if [ "${st%% *}" = queued ]; then
+                "$K5" compute cancel "$id" --if-queued --why "final-run: waited ${pw} min on its build's node; moved to a spare build" >/dev/null 2>&1
+                # A cancel on a shared node's queue can take a moment: one short blocking wait for
+                # the job to end (cancelled), or to have started after all (then it runs on).
+                "$K5" compute wait "$id" --quiet --timeout 3m >/dev/null 2>&1
+                st="$("$K5" compute get "$id" --json 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("state",""))' 2>/dev/null) $node"
+            fi
+            # Moved only if it is now cancelled (never a started job); anything else is collected as usual.
+            if [ "${st%% *}" = cancelled ]; then
                 printf '%s\t%s\n' "$id" "$name" >> "$OUT/moved.tsv"
                 log "$name $id waited ${pw} min on $node without starting: moved to a spare build"
                 spare=$(spare_cache "$brand" "$slot" "$node")
