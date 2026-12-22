@@ -69,12 +69,13 @@ def vm(args, sink=None):
     v = rootplay.Vm(rootplay.make_grant(testpins.key('grant'), HOST, IMAGE, network='public', max_secs=600))
     started.append(v)
     t = threading.Thread(target=lambda: v.job(['python3', '-u', 'world.py', *map(str, args)], timeout=500, src=SRC, sink=sink), daemon=True)
+    # Noted before it starts: a release during the boot ends its reader too.
+    v.thread = t
     t.start()
     while v.ready is None and t.is_alive():
         time.sleep(0.02)
     if not v.ready:
         raise RuntimeError(f'VM {v.key} ({" ".join(map(str, args))}) never came up: {v.end}')
-    v.thread = t
     v.tap = rootplay.tap_name(v.key)
     gw = re.search(r'inet (10\.[0-9.]+)/30', sh(f'ip -4 addr show dev {v.tap}'))[1].split('.')
     v.ip = '.'.join(gw[:3] + [str(int(gw[3]) + 1)])
@@ -82,8 +83,9 @@ def vm(args, sink=None):
 
 
 def release(v):
+    """Release `v` once: counted as released only when root says so, so a
+    release that fails is tried again on the way out."""
     if v.key not in released:
-        released.add(v.key)
         # Its reader ends first, on the node's end of the stream closing.
         t = getattr(v, 'thread', None)
         if t and t.is_alive():
@@ -93,6 +95,7 @@ def release(v):
                 pass
             t.join(10)
         v.release()
+        released.add(v.key)
 
 
 def entry(port, sport):

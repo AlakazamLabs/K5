@@ -203,6 +203,35 @@ o=$(cd "$P" && exec 9> "$T/lock" && flock -n 9 && FAKE_NETWORKS=none,public pyth
 row $([ "$o" = '[]' ]; echo $?) "flood.py: the lock held by its caller on fd 9: its own" "$o"
 rm -rf "$T/state"
 
+# ── flood.py's VMs: the reader noted before it starts, released once root says so
+o=$(cd "$P" && python3 -B - <<'PY' 2>&1
+import flood as f
+class V:
+    def __init__(self, grant):
+        self.key, self.ready, self.end, self.tries = 'k-g1', None, None, 0
+    def job(self, *a, **k):
+        self.noted = getattr(self, 'thread', None) is not None
+        self.ready = {'up': True}
+    def release(self):
+        self.tries += 1
+        if self.tries == 1:
+            raise RuntimeError('not released: stopping')
+f.rootplay.Vm, f.rootplay.make_grant, f.testpins.key = V, lambda *a, **k: {}, lambda r: None
+f.sh = lambda c: 'inet 10.213.0.1/30'
+v = f.vm([])
+v.thread.join(5)
+print('noted before it ran', v.noted)
+try:
+    f.release(v)
+except RuntimeError:
+    pass
+print('released after a failed release', v.key in f.released)
+f.release(v)
+print('released after one that works', v.key in f.released, v.tries)
+PY
+)
+row $(grep -qx 'noted before it ran True' <<<"$o" && grep -qx 'released after a failed release False' <<<"$o" && grep -qx 'released after one that works True 2' <<<"$o"; echo $?) "flood.py: a VM's reader is noted before it starts; a VM counts as released once its release works, and is tried again until then" "$(tr '\n' ';' <<<"$o")"
+
 # ── run-all.sh cut off, and with a net-on that fails ────────────────────
 fresh; printf 'table inet k2_host_fw\n' > "$F/tables"
 A=(h "$T/img" 2026.01.01-1 k5up 203.0.113.10 203.0.113.0/24)
