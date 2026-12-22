@@ -2,6 +2,8 @@
 //! `k5-guest-proto`'s own checks: whatever the guest sends must pass
 //! [`check_guest_stream`], the host's full decode.
 
+#![cfg(unix)]
+
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};

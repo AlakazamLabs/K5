@@ -14,6 +14,11 @@
 //! here is a wall: the wall is the VM, and the host checks every byte this
 //! program sends as hostile. What this code owes is being correct for an
 //! honest job: no lost output, the real exit, no hang.
+//!
+//! Unix only; elsewhere the library is empty, so a whole-workspace build
+//! still compiles.
+
+#![cfg(unix)]
 
 /// The vsock port the guest dials on the host. Root listens for exactly
 /// this one (`k2-node` `admin::vm::JOB_PORT`).
