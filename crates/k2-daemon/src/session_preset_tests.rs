@@ -318,6 +318,9 @@ fn person(role: k2_core::connect_users::Role) -> String {
 #[test]
 fn a_models_folders_open_only_on_an_owners_yes_that_still_stands() {
     use k2_core::connect_users::{self as cu, Role};
+    // The login store and the home are this test's own: another test's
+    // temp home never moves them while it runs.
+    let _home = k2_core::test_env::TempHome::new();
     k2_core::db::init_for_tests();
     let name = format!(".config/sp{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
     let folder = format!("~/{name}");
