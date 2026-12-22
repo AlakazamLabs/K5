@@ -626,7 +626,7 @@ fn terms_yes(l: &Line, tool: &str) -> Result<(), Exit> {
     prompt::prompt(&format!("Turn auto-next on for {tool}? [y/N] "));
     let answer = prompt::read_line(prompt::Echo::Shown, prompt::AtEof::Drop);
     let text = String::from_utf8_lossy(answer.expose()).into_owned();
-    if matches!(text.trim_matches([' ', '\t', '\n']), "y" | "Y" | "yes" | "Yes" | "YES") {
+    if matches!(text.trim_matches([' ', '\t', '\r', '\n']), "y" | "Y" | "yes" | "Yes" | "YES") {
         return Ok(());
     }
     out::stderr_line(&format!("Auto-next not turned on for {tool}."));

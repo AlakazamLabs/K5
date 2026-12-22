@@ -44862,6 +44862,8 @@ _llma_auto_next_terms_yes() {
     fi
     printf 'Turn auto-next on for %s? [y/N] ' "$tool" >&2
     local ans; read -r ans || ans=""
+    # A Windows console or PTY may end the line with CR LF.
+    ans="${ans%$'\r'}"
     case "$ans" in
         y|Y|yes|Yes|YES) return 0 ;;
     esac

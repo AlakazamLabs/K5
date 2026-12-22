@@ -133,6 +133,11 @@ import fcntl, os, select, subprocess, sys, termios, time
 answer = sys.argv[1]
 cmd = sys.argv[sys.argv.index("--") + 1:]
 m, s = os.openpty()
+if answer.endswith("\r"):
+    # A console that sends CR LF: the CR reaches the command as typed.
+    a = termios.tcgetattr(s)
+    a[0] &= ~termios.ICRNL
+    termios.tcsetattr(s, termios.TCSANOW, a)
 def pre():
     os.setsid()
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)

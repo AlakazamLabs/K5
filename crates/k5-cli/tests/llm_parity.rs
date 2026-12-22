@@ -890,6 +890,13 @@ fn auto_next_on_asks_first() {
         0,
     );
     tty_flag.tty = Some(NO_QUESTION);
+    let mut tty_crlf = daemon(
+        "auto-next on at a terminal: y with CR LF",
+        &["tokens", "auto-next", "claude", "on"],
+        vec![ok(AUTO_ON)],
+        0,
+    );
+    tty_crlf.tty = Some("y\r");
     for c in [
         daemon(
             "auto-next on: no terminal, no flag",
@@ -939,6 +946,7 @@ fn auto_next_on_asks_first() {
         tty_n,
         tty_enter,
         tty_flag,
+        tty_crlf,
     ] {
         rig.check(&c);
     }
