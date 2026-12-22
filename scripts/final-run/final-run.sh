@@ -244,7 +244,7 @@ AV=(); for n in ${AVOID[@]+"${AVOID[@]}"}; do AV+=(--avoid "$n"); done
 mkdir -p "$OUT/slots"
 [ "$PLAN" = 1 ] || "$K5" compute nodes --json > "$OUT/nodes.json" 2>/dev/null || log "no node list: every node counts as 1 slot"
 . "$HERE/slots.sh"
-# Nodes that give this server fewer than 2 slots: a daemon build (18 jobs read it) goes elsewhere when it can.
+# Nodes that give this server fewer than 2 slots: a build (3 to 18 jobs read it, one at a time there) goes elsewhere when it can.
 LOW_SHARE=(); [ -f "$OUT/nodes.json" ] && while read -r n; do [ -n "$n" ] && LOW_SHARE+=(--avoid "$n"); done < <(python3 -c '
 import json, sys
 for x in json.load(open(sys.argv[1])).get("nodes", []):
@@ -602,7 +602,7 @@ else
                     # The fallback still keeps a replica off the nodes of its own group's earlier replicas.
                     for n in ${used[@]+"${used[@]}"}; do [ "${n%%=*}" = "$b-$gn" ] && mine+=(--avoid "${n#*=}"); done
                     opts=(--os linux --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$gn") --timeout 2h ${AV[@]+"${AV[@]}"})
-                    low=(); [ "$gn" = daemon ] && low=(${LOW_SHARE[@]+"${LOW_SHARE[@]}"})
+                    low=(${LOW_SHARE[@]+"${LOW_SHARE[@]}"})
                     out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${spread[@]+"${spread[@]}"} ${low[@]+"${low[@]}"}) \
                         || out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${spread[@]+"${spread[@]}"}) \
                         || out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${mine[@]+"${mine[@]}"}) \
