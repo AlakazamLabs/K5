@@ -21,9 +21,13 @@
 #       named k5 for every script not marked "# bash-only", "bash" for those.
 # Out: fr-out/cli.tsv (script, mode, result, seconds) and "FR CLI" lines.
 CACHE="${K2_JOB_CACHE:-}"
-[ -n "$CACHE" ] && [ -f "$CACHE/DONE" ] || fr_die "no finished build in this node's cache"
-[ "$(cat "$CACHE/COMMIT" 2>/dev/null)" = "$(git rev-parse HEAD)" ] || fr_die "the cache holds a build of another commit"
-exec 9< "$CACHE/.lock" && flock -s -w 7200 9 || fr_die "the cache's build still holds it"
+# The shared lock first (the build holds it alone while it writes; wait up to 2 h), then the checks,
+# so what is checked is what stays there while this job reads it.
+[ -n "$CACHE" ] && [ -f "$CACHE/.lock" ] || fr_die "no finished build in this node's cache (no cache, or the job ran away from its build's node)"
+exec 9< "$CACHE/.lock" && flock -s -w 7200 9 || fr_die "the cache's build still holds it after 2 h"
+[ -f "$CACHE/DONE" ] || fr_die "no finished build in this node's cache (the build failed or is unfinished)"
+[ "$(cat "$CACHE/COMMIT" 2>/dev/null)" = "$(git rev-parse HEAD)" ] || fr_die "the cache holds a build of $(cat "$CACHE/COMMIT" 2>/dev/null || echo 'no recorded commit'), not of this job's commit (another commit)"
+[ "$(cat "$CACHE/BRAND" 2>/dev/null)" = "${FR_BRAND:-}" ] || fr_die "the cache holds a build of brand $(cat "$CACHE/BRAND" 2>/dev/null || echo '(none recorded)'), not ${FR_BRAND:-}"
 BR="${FR_BRAND:?}"; LIMIT="${FR_TIMEOUT:-900}"
 # The brand stays set while the scripts run: one that builds the daemon or the
 # CLI itself (cargo build -p k2-daemon) builds this lane's brand, never K2's in

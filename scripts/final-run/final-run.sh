@@ -255,7 +255,7 @@ on_stop() {
         [ -s "$OUT/jobs/$n/get.json" ] && continue
         "$K5" compute cancel "$id" --force --why "final-run stopped" >/dev/null 2>&1 && log "cancelled $n $id"
     done
-    while IFS= read -r c; do [ -n "$c" ] && "$K5" compute cache clear --name "$c" >/dev/null 2>&1 && log "cache $c cleared"; done < "$OUT/caches.txt"
+    while IFS=$'\t' read -r c _; do [ -n "$c" ] && "$K5" compute cache clear --name "$c" >/dev/null 2>&1 && log "cache $c cleared"; done < "$OUT/caches.txt"
     exit 130
 }
 all=()
@@ -326,7 +326,7 @@ spare_cache() {
         log "$b $g: a spare build off $busy, for the jobs that waited too long there"
         r=$(submit "build-$b-${g}9" build "$b" build "$g" 60m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g"),FR_FEATSETS_B64=$FEAT_B64" -- \
             --os linux --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$g") --timeout 2h ${AV[@]+"${AV[@]}"} ${busy:+--avoid "$busy"}) || { echo FAILED > "$f"; return 1; }
-        echo "$cache" >> "$OUT/caches.txt"
+        printf '%s\tbuild-%s-%s9\n' "$cache" "$b" "$g" >> "$OUT/caches.txt"
         if collect "build-$b-${g}9" "${r%% *}" 0 && grep -q '^FR BUILD DONE' "$OUT/jobs/build-$b-${g}9/log.txt"; then echo "$cache" > "$f"; else echo FAILED > "$f"; fi
     fi
     # The others wait for the first one's build (a local file, no compute call).
@@ -436,18 +436,37 @@ mac_job() {
         && collect "mac-$b" "${r%% *}" 240
 }
 
-# cache_node <name prefix> <suffix>: the node and name of a cache of this workspace that matches.
-cache_node() {
+# The kept builds, by what they hold: builds-index.tsv (local, beside the runs) has one line per kept
+# cache: commit, brand, group, cache, node, when. A cache is named by the run that made it, but a warm
+# build can make it hold a later commit; the index says what it holds now, and the reader's own
+# COMMIT check in the job has the last word.
+INDEX="$ROOT/.k2/out/final-run/builds-index.tsv"
+# find_build <commit> <brand> <group>: "node cache" of a kept build of that commit, if its cache is
+# still there on a node this run may use.
+find_build() {
+    [ -f "$INDEX" ] || return 0
+    local line; line=$(awk -F'\t' -v c="$1" -v b="$2" -v g="$3" '$1==c && $2==b && $3==g' "$INDEX" | tail -1)
+    [ -n "$line" ] || return 0
+    local cache node; cache=$(printf '%s' "$line" | cut -f4); node=$(printf '%s' "$line" | cut -f5)
     "$K5" compute cache list --json 2>/dev/null | python3 -c '
 import json, sys
-pre, suf = sys.argv[1], sys.argv[2]
-avoid = set(sys.argv[3:])
+cache, node, avoid = sys.argv[1], sys.argv[2], set(sys.argv[3:])
 for n in json.load(sys.stdin).get("nodes", []):
-    if n["node"] in avoid or not n.get("online", True):
-        continue   # a build on a node this run keeps off is not used (nor built next to)
-    for c in n.get("caches") or []:
-        if c.get("name", "").startswith(pre) and c["name"].endswith(suf):
-            print(n["node"], c["name"]); sys.exit(0)' "$1" "$2" ${AVOID[@]+"${AVOID[@]}"}
+    if n["node"] == node and n["node"] not in avoid and n.get("online", True) and any(c.get("name") == cache for c in n.get("caches") or []):
+        print(node, cache); sys.exit(0)' "$cache" "$node" ${AVOID[@]+"${AVOID[@]}"}
+}
+# index_build <cache> <brand> <group> <job>: record that this cache (on its build job's node) holds this commit.
+index_build() {
+    local node; node=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("node") or "")' "$OUT/jobs/$4/get.json" 2>/dev/null)
+    [ -n "$node" ] || return 0
+    mkdir -p "$(dirname "$INDEX")"; touch "$INDEX"
+    python3 - "$INDEX" "$1" <<'PY'
+import sys
+p, cache = sys.argv[1], sys.argv[2]
+keep = [l for l in open(p) if l.split("\t")[3:4] != [cache]]
+open(p, "w").writelines(keep)
+PY
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$SHA" "$2" "$3" "$1" "$node" "$(date -u +%FT%TZ)" >> "$INDEX"
 }
 
 # only_brand <b>: a targeted run's Rust and tests/cli jobs for one brand, on a kept
@@ -460,7 +479,7 @@ only_brand() {
     [ -n "$groups" ] || return 0
     for g in $groups; do
         # --node builds there on purpose, whatever builds of this commit exist elsewhere.
-        found=""; [ -n "$ON_NODE" ] || found=$(cache_node "fr-$S8-" "-$b-${g}1")
+        found=""; [ -n "$ON_NODE" ] || found=$(find_build "$SHA" "$b" "$g")
         if [ -n "$found" ]; then
             cache="${found#* }"; log "$b $g: this commit's build is on ${found%% *} ($cache): no build"
         else
@@ -472,7 +491,7 @@ only_brand() {
                 log "$b $g: building on $ON_NODE as asked ($([ "$warm" = 1 ] && echo "warm, cache $cache" || echo cold))"
             elif [ -n "$WARM_FROM" ]; then
                 local w; w="$(git -C "$ROOT" rev-parse --verify "$WARM_FROM^{commit}")" || { log "no commit $WARM_FROM"; return 1; }
-                found=$(cache_node "fr-${w:0:8}-" "-$b-${g}1")
+                found=$(find_build "$w" "$b" "$g")
                 # Warm only on the node that holds that build (its folder's tree says brand, group and commit).
                 # The earlier build's own cache (its target is in it) becomes this commit's: built on in place.
                 if [ -n "$found" ]; then where=("${found%% *}"); cache="${found#* }"; warm=1; log "$b $g: building on ${found%% *} in ${w:0:10}'s cache $cache (warm; it now holds this commit)"
@@ -480,7 +499,7 @@ only_brand() {
             fi
             r=$(submit "build-$b-${g}1" build "$b" build "$g" 30m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g"),FR_FEATSETS_B64=$FEAT_B64$([ "$warm" = 1 ] && echo ",FR_WARM=1")" -- \
                 "${where[@]}" --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$g") --timeout 2h) || return 1
-            echo "$cache" >> "$OUT/caches.txt"
+            printf '%s\tbuild-%s-%s1\n' "$cache" "$b" "$g" >> "$OUT/caches.txt"
             ( collect "build-$b-${g}1" "${r%% *}" 200 ) || true
             [ "$PLAN" = 1 ] || grep -q '^FR BUILD DONE' "$OUT/jobs/build-$b-${g}1/log.txt" || { log "build-$b-${g}1 failed"; continue; }
         fi
@@ -552,7 +571,7 @@ else
                     out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${spread[@]+"${spread[@]}"}) \
                         || out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${mine[@]+"${mine[@]}"}) \
                         || { log "build-$b-$gn$r not sent"; continue; }
-                    echo "$cache" >> "$OUT/caches.txt"
+                    printf '%s\tbuild-%s-%s%s\n' "$cache" "$b" "$gn" "$r" >> "$OUT/caches.txt"
                     n="${out#* }"; [ -n "$n" ] && [ "$n" != "$out" ] && [ "$n" != node-planned ] && used+=("$b-$gn=$n")
                     printf '%s %s %s %s\n' "$b" "$gn" "$r" "${out%% *}" >> "$OUT/builds.tsv"
                 done
@@ -571,13 +590,16 @@ for p in ${all[@]+"${all[@]}"}; do wait "$p"; done
 log "all jobs ended after $(( (SECONDS - T0) / 60 ))m"
 trap - INT TERM
 if [ "$KEEP" != 1 ] && [ "$PLAN" = 0 ]; then
-    while IFS= read -r c; do
+    while IFS=$'\t' read -r c job; do
         [ -n "$c" ] || continue
-        # Each group's replica-1 build stays for targeted runs on this commit (unless --clear-caches).
-        # Kept only when its build finished (a broken cache would stop the next targeted run).
-        job="build-${c#fr-$S8-$NONCE-}"
-        case "$c" in *-daemon1|*-k5cli1|*-core1)
-            if [ "$KEEP" != -1 ] && grep -q '^FR BUILD DONE' "$OUT/jobs/$job/log.txt" 2>/dev/null; then log "cache $c kept for targeted runs (k5 compute cache clear --name $c)"; continue; fi ;;
+        # Each group's replica-1 build (and a warm build's cache) stays for targeted runs, when its own
+        # build job finished (a broken cache would stop the next targeted run); it goes in the index.
+        case "$job" in build-*-daemon1|build-*-k5cli1|build-*-core1)
+            if [ "$KEEP" != -1 ] && grep -q '^FR BUILD DONE' "$OUT/jobs/$job/log.txt" 2>/dev/null; then
+                bg="${job#build-}"; bb="${bg%%-*}"; gg="${bg#*-}"; gg="${gg%1}"
+                index_build "$c" "$bb" "$gg" "$job"
+                log "cache $c kept for targeted runs (k5 compute cache clear --name $c)"; continue
+            fi ;;
         esac
         "$K5" compute cache clear --name "$c" >/dev/null 2>&1 && log "cache $c cleared" || log "cache $c: clear refused or gone"
     done < "$OUT/caches.txt"

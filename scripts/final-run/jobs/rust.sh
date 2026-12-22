@@ -16,9 +16,13 @@
 #            process (as cargo test runs it), then every red test alone,
 #            twice. Out: oneproc-*.tsv and "FR ONEPROC" lines.
 CACHE="${K2_JOB_CACHE:-}"
-[ -n "$CACHE" ] && [ -f "$CACHE/DONE" ] || fr_die "no finished build in this node's cache (the job ran away from its build's node, or the build failed)"
+# The shared lock first (the build holds it alone while it writes; wait up to 2 h), then the checks,
+# so what is checked is what stays there while this job reads it.
+[ -n "$CACHE" ] && [ -f "$CACHE/.lock" ] || fr_die "no finished build in this node's cache (no cache, or the job ran away from its build's node)"
+exec 9< "$CACHE/.lock" && flock -s -w 7200 9 || fr_die "the cache's build still holds it after 2 h"
+[ -f "$CACHE/DONE" ] || fr_die "no finished build in this node's cache (the build failed or is unfinished)"
 [ "$(cat "$CACHE/COMMIT" 2>/dev/null)" = "$(git rev-parse HEAD)" ] || fr_die "the cache holds a build of $(cat "$CACHE/COMMIT" 2>/dev/null || echo 'no recorded commit'), not of this job's commit"
-exec 9< "$CACHE/.lock" && flock -s -w 7200 9 || fr_die "the cache's build still holds it"
+[ "$(cat "$CACHE/BRAND" 2>/dev/null)" = "${FR_BRAND:-}" ] || fr_die "the cache holds a build of brand $(cat "$CACHE/BRAND" 2>/dev/null || echo '(none recorded)'), not ${FR_BRAND:-}"
 fr_brand "${FR_BRAND:?}"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2
 # The pane's tests run the fake agent the build kept (as scripts/ci/checks.sh does).

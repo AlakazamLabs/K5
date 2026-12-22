@@ -16,11 +16,14 @@ mkdir -p "$T/bin" "$T/repo" "$T/home"
 for tool in cargo k5 k2 cargo-nextest; do
     printf '#!/bin/sh\necho "CALLED %s $*" >> "%s/called"\nexit 99\n' "$tool" "$T" > "$T/bin/$tool"; chmod +x "$T/bin/$tool"
 done
+# flock (Linux's util-linux; none on macOS): a stand-in that takes the lock at once, so the cases
+# test what the scripts check once they hold it.
+printf '#!/bin/sh\n[ -n "$FR_FAKE_FLOCK_FAIL" ] && exit 1\nexit 0\n' > "$T/bin/flock"; chmod +x "$T/bin/flock"
 ( cd "$T/repo" && git init -q && git -c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m one \
   && git -c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m two ) || { echo "selftest-jobs: git setup failed"; exit 1; }
 HEAD=$(git -C "$T/repo" rev-parse HEAD); OLD=$(git -C "$T/repo" rev-parse HEAD~1)
-mkcache() { # mkcache <dir> <commit or -> <done 0|1>
-    rm -rf "$1"; mkdir -p "$1/target"; : > "$1/.lock"; echo "main" > "$1/ARCHIVES"
+mkcache() { # mkcache <dir> <commit or -> <done 0|1> [brand]
+    rm -rf "$1"; mkdir -p "$1/target"; : > "$1/.lock"; echo "main" > "$1/ARCHIVES"; echo "${4:-k5}" > "$1/BRAND"
     [ "$2" = - ] || echo "$2" > "$1/COMMIT"; [ "$3" = 1 ] && date > "$1/DONE"; return 0
 }
 bad=0; n=0
@@ -42,6 +45,12 @@ case_ "a shard on a cache with no recorded commit refuses" "not of this job's co
 mkcache "$T/c3" "$HEAD" 0
 case_ "a shard on a cache whose build didn't finish refuses" "no finished build" rust.sh K2_JOB_CACHE="$T/c3" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
 case_ "a shard with no cache refuses" "no finished build" rust.sh FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
+mkcache "$T/c4" "$HEAD" 1 k2
+case_ "a shard on a cache holding the other brand's build refuses" "brand k2, not k5" rust.sh K2_JOB_CACHE="$T/c4" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
+case_ "a tests/cli job on a cache holding the other brand's build refuses" "brand k2, not k5" cli.sh K2_JOB_CACHE="$T/c4" FR_BRAND=k5 FR_PART=1/1 FR_COPY_PY_B64=Cg==
+case_ "a reader takes the shared lock before it checks the build (a held lock wins over a missing DONE)" "still holds it" rust.sh K2_JOB_CACHE="$T/c3" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1 FR_FAKE_FLOCK_FAIL=1
+mkdir -p "$T/c5"
+case_ "a shard on a cache no build ever held (no lock file) refuses" "no finished build" rust.sh K2_JOB_CACHE="$T/c5" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
 case_ "a tests/cli job with no cache refuses" "no finished build" cli.sh FR_BRAND=k5 FR_PART=1/1 FR_COPY_PY_B64=Cg==
 echo "selftest-jobs: $((n - bad)) of $n as expected"
 [ "$bad" = 0 ]

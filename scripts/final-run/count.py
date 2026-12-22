@@ -766,9 +766,12 @@ def verdict(c):
             elif r["failed"]:
                 status = "FAIL"
             elif r["passed"] == 0 and r["known"] == 0:
-                # Nothing of this part ran (every gate "not run here", a crate the commit lacks): it is
-                # left out, never a pass, and the verdict says the run is not complete.
-                status = "LEFT OUT (nothing ran)"
+                # Nothing of this part ran. Only gates may be left out that way, and only when each one
+                # said why ("not run here", a crate the commit lacks); any other part that ran nothing is RED.
+                if p == "gates" and r["skipped"] > 0:
+                    status = "LEFT OUT (nothing ran)"
+                else:
+                    status = "FAIL (nothing ran)"
             if p in INFO_PARTS and status != "PASS":
                 status = "INFO: " + status   # listed, not gating (see the part's note)
             ok = ok and (status == "PASS" or status.startswith("LEFT OUT") or p in INFO_PARTS)
@@ -1012,6 +1015,8 @@ def selftest():
         "a moved job with a live successor (must be GREEN)": (dict(s1=shard(), s1b=dict(shard(), name_as="s1")), dict(moved=("s1",)), True),
         "count.py failed names a core red's own archive": ("FAILED-ARCHIVE", {}, True),
         "gates that all said not run here are left out, never a pass": ("GATES-LEFTOUT", {}, True),
+        "a part other than gates where nothing ran is RED (a web shard whose tests were all skipped)": (dict(w1=web([("src/a.test.ts", [("t1", "skipped", ""), ("t2", "skipped", "")])])), {}, False),
+        "a gates job that ran nothing and gave no reason is RED": (dict(g1=dict(kind="gates", part="linux", log="FR GATES linux: 0 commands\n", files={"gates.tsv": ""})), {}, False),
         "a Mac feature set with no JUnit": (dict(m1=dict(mac(), files=dict(mac()["files"], **{"expected-mac-kessel-term-local.txt": "kessel-term a::t\n"}))), {}, False),
         "mac keychain leftovers": (dict(m1=mac(log=mac_log.replace("left: 0", "left: 2"))), {}, False),
         "nothing planned": (dict(), dict(planned=[]), False),

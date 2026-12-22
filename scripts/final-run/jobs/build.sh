@@ -197,5 +197,6 @@ fr_say "ARCHIVES $ARCH"
 ls -la "$CACHE" | sed 's/^/FR LS /'
 fr_say "SIZE $(du -sh "$CACHE" | cut -f1) target $(du -sh "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1)"
 git rev-parse HEAD > "$CACHE/COMMIT"   # the jobs that read this cache check it is their commit's
+echo "$FR_BRAND" > "$CACHE/BRAND"      # and their brand's
 date -u +%FT%TZ > "$CACHE/DONE"
 fr_say "BUILD DONE $FR_BRAND $G after ${SECONDS}s"
