@@ -66,7 +66,6 @@ mkcache "$T/c7" "$(git -C "$T/repo2" rev-parse HEAD)" 1 k2; mkdir -p "$T/c7/bins
 n=$((n + 1)); rm -f "$T/called"
 out=$(cd "$T/repo2" && env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T" FR_NO_TICKER=1 K2_JOB_CACHE="$T/c7" FR_BRAND=k2 FR_PART=1/1 bash -c "$(cat "$HERE/jobs/common.sh" "$HERE/jobs/cli.sh")" 2>&1 </dev/null); rc=$?
 rows=$(wc -l < "$T/repo2/fr-out/cli.tsv" 2>/dev/null | tr -d ' ')
-printf "%s\n" "$out" | tail -5 >&2
 if [ "$rc" = 0 ] && [ "$rows" = 4 ] && [ ! -e "$T/repo2/stray.txt" ] && ! printf '%s' "$out" | grep -q 'No such file'; then
     echo "ok   a tests/cli job keeps its results table when a script leaves files behind (4 rows of 4 runs, the stray file undone)"
 else bad=$((bad + 1)); echo "FAIL a tests/cli job keeps its results table (exit $rc, rows ${rows:-none}; $(printf '%s' "$out" | grep -E 'FATAL|No such' | head -2 | tr '\n' ' '))"; fi

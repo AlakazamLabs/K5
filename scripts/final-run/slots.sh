@@ -24,7 +24,7 @@ slot_take() {
         fi
         sleep "${FR_SLOT_POLL:-10}"
     done
-    [ $((SECONDS - t0)) -gt 0 ] && printf '%s\t%s\t%s\n' "$name" "$node" "$((SECONDS - t0))" >> "$OUT/holds.tsv"
+    [ "${FR_HOLD_LOG:-1}" = 1 ] && [ $((SECONDS - t0)) -gt 0 ] && printf '%s\t%s\t%s\n' "$name" "$node" "$((SECONDS - t0))" >> "$OUT/holds.tsv"
     echo "$d/$name"
 }
 # slot_mark <node> <job name>: a job K5 placed there itself (a build) counts in the node's slots.

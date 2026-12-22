@@ -401,15 +401,21 @@ pool_init() { # pool_init <brand> <group>: the pool's lines: name|kind|part|expe
         done
     fi
 }
-# pool_worker <brand> <group> <cache> <node>: one of the build's slots: takes jobs until the pool is empty.
+# pool_worker <brand> <group> <cache> <node> <n>: the build's slot n: takes jobs until the pool is empty.
 pool_worker() {
     local b="$1" g="$2" cache="$3" node="$4" line name kind part expect js envs opts o
-    while line=$(pool_take "$b" "$g"); do
+    local w="slot-${cache#fr-}-$5" t0
+    while :; do
+        # The slot first, then the job: a worker waiting on a busy node holds no job another
+        # build could have run (no head-of-line wait); an empty pool gives the slot back.
+        t0=$SECONDS
+        [ "$PLAN" = 1 ] || FR_HOLD_LOG=0 slot_take "$node" "$w" >/dev/null
+        line=$(pool_take "$b" "$g") || { slot_give "$w"; break; }
         IFS='|' read -r name kind part expect js envs opts <<< "$line"
+        [ $((SECONDS - t0)) -gt 0 ] && printf '%s\t%s\t%s\n' "$name" "$node" "$((SECONDS - t0))" >> "$OUT/holds.tsv"
         read -r -a o <<< "$opts"
-        [ "$PLAN" = 1 ] || slot_take "$node" "$name" >/dev/null
         run_on "$name" "$kind" "$b" "$part" "$g" "$expect" "$js" "$envs" "$cache" 200 "${o[@]}"
-        slot_give "$name"
+        slot_give "$w"
     done
     return 0
 }
@@ -421,9 +427,10 @@ replica_jobs() {
     [ "$rc" = 0 ] || { log "build-$b-$g$r did not finish: its jobs go to the group's other builds (the counter shows any left missing)"; return 1; }
     [ "$PLAN" = 1 ] || grep -q '^FR BUILD DONE' "$OUT/jobs/build-$b-$g$r/log.txt" || { log "build-$b-$g$r failed"; return 1; }
     node=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("node") or "")' "$OUT/jobs/build-$b-$g$r/get.json" 2>/dev/null)
+    [ -n "$node" ] || node=unknown   # (slot_take "" would count every node's entries)
     share=1; [ "$PLAN" = 1 ] || share=$(node_share "$node")
     log "build-$b-$g$r on ${node:-?}: $share slot(s) there for this server: takes jobs from the $b $g pool"
-    for k in $(seq 1 "$share"); do pool_worker "$b" "$g" "$cache" "$node" & pids+=($!); done
+    for k in $(seq 1 "$share"); do pool_worker "$b" "$g" "$cache" "$node" "$k" & pids+=($!); done
     for p in ${pids[@]+"${pids[@]}"}; do wait "$p"; done
 }
 
