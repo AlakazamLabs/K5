@@ -133,6 +133,14 @@ jobs:
       - name: Ignored-tests gate self-test
         run: bash tests/packaging/ignored-tests-gate.sh
 
+      # Four-axis offline test-coverage manifests (scripts/ci/test-coverage-*.tsv):
+      # verifies shipped crates, non-default feature-gated tests, non-Linux OS-only
+      # tests, and tests/cli suites against checked-in runners and ceilings. No cargo.
+      - name: Test-coverage manifest gate (offline)
+        run: python3 -B scripts/ci/test-coverage-gate.py check-offline
+      - name: Test-coverage gate self-test
+        run: bash tests/packaging/test-coverage-gate.sh
+
       # k2-daemon's grouped integration tests (tests/it_*/main.rs): every
       # module file is declared, so none drops out of the build silently.
       - name: k2-daemon test groups (no cargo)

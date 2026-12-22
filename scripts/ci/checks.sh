@@ -293,6 +293,8 @@ part_web() {
         "bash tests/packaging/release-profile-gate.sh" \
         "python3 -B scripts/ci/ignored-tests-gate.py check-offline" \
         "bash tests/packaging/ignored-tests-gate.sh" \
+        "python3 -B scripts/ci/test-coverage-gate.py check-offline" \
+        "bash tests/packaging/test-coverage-gate.sh" \
         "bash scripts/check-daemon-test-targets.sh" \
         "bash tests/packaging/daemon-test-targets.sh" \
         "bash tests/packaging/node-userns-root-box.sh" \
