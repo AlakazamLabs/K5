@@ -136,7 +136,8 @@ def known_for(known, part, brand, name):
 
 def collect(run):
     jobs = load_jobs(run)
-    brands = sorted({j["brand"] for j in jobs if j["brand"]})
+    meta0 = json.load(open(os.path.join(run, "run.json"))) if os.path.exists(os.path.join(run, "run.json")) else {}
+    brands = sorted({j["brand"] for j in jobs if j["brand"]} | {p["brand"] for p in meta0.get("planned", [])})
     rows = defaultdict(lambda: dict(passed=0, failed=0, known=0, skipped=0, ignored=0, missing=0, expected_shards=0, reported_shards=0, notes=[]))
     reds = []          # every red, with known/new
     slow = []
@@ -208,7 +209,7 @@ def collect(run):
                 for bid, _ in expected:
                     parts_here.add(rust_part(a, bid))
                 if cases is None:
-                    for p in parts_here or {rust_part(a, "")}:
+                    for p in parts_here or ({"features"} if a == "features" else {"daemon-unit", "daemon-int", "core", "crates"}):
                         rows[(b, p)]["expected_shards"] += 1
                     missing_shards.append(dict(brand=b, part=f"rust {a}", job=j["name"], why="no JUnit (job " + (j["get"].get("state") or "not finished") + ")"))
                     for bid, name in expected:
@@ -345,6 +346,17 @@ def collect(run):
             if ig:
                 rows[(b, "mac-core")]["ignored"] += sum(1 for l in open(ig[0]) if " " in l.strip())
 
+    # Jobs the run meant to send and never did (a build that didn't start, a refused
+    # submit): each one is a missing shard of its part.
+    sent = {j["name"] for j in jobs}
+    part_of = {"shard": "rust (every part)", "oneproc": "one-process", "cli": "cli", "web": "web", "mac": "mac-core", "build": "build"}
+    for pl in meta.get("planned", []):
+        if pl["name"] in sent:
+            continue
+        missing_shards.append(dict(brand=pl["brand"], part=part_of.get(pl["kind"], pl["kind"]), job=pl["name"], why="never sent (its build failed or the submit was refused)"))
+        parts = {"shard": ["daemon-unit", "daemon-int", "core", "crates", "features"], "oneproc": ["one-process"], "cli": ["cli"], "web": ["web"], "mac": ["mac-core"]}.get(pl["kind"], [])
+        for p in parts:
+            rows[(pl["brand"], p)]["expected_shards"] += 1
     # Retries: the labels for the reds.
     retries = {}
     for j in jobs:

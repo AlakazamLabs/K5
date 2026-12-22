@@ -112,9 +112,22 @@ LEFT_OUT=(
     "src-tauri (package k2): the GUI shell crate is not in the archives"
 )
 has mac || LEFT_OUT+=("macOS k2-core: --parts left mac out")
-python3 - "$OUT/run.json" "$SHA" "$STAMP" "$VERSION" "${LEFT_OUT[@]}" <<'PY'
+# Every job the run means to have, so one never sent (a build that didn't
+# start, a submit refused) counts as missing, never as absent from the table.
+PLANNED=()
+for b in $BRANDS; do
+    if has rust || has oneproc || has cli; then for k in $(seq 1 "$SLOTS"); do PLANNED+=("build-$b-$k|build|$b|build"); done; fi
+    if has rust; then for i in $(seq 1 "$NSH"); do PLANNED+=("shard-$b-$i|shard|$b|$i/$NSH"); done; fi
+    if has oneproc; then PLANNED+=("oneproc-$b-daemon|oneproc|$b|daemon" "oneproc-$b-core|oneproc|$b|core"); fi
+    if has cli; then for i in $(seq 1 "$CLI_PARTS"); do PLANNED+=("cli-$b-$i|cli|$b|$i/$CLI_PARTS"); done; fi
+    if has web; then for i in $(seq 1 "$WEB_SHARDS"); do PLANNED+=("web-$b-$i|web|$b|$i/$WEB_SHARDS"); done; fi
+done
+has mac && PLANNED+=("mac-k5|mac|k5|core")
+python3 - "$OUT/run.json" "$SHA" "$STAMP" "$VERSION" "${#LEFT_OUT[@]}" "${LEFT_OUT[@]}" "${PLANNED[@]}" <<'PY'
 import json, sys, time
-json.dump(dict(sha=sys.argv[2], started=int(time.time()), startedIso=sys.argv[3], version=sys.argv[4], leftOut=sys.argv[5:]), open(sys.argv[1], "w"))
+n = int(sys.argv[5]); left = sys.argv[6:6 + n]
+planned = [dict(zip(("name", "kind", "brand", "part"), x.split("|"))) for x in sys.argv[6 + n:]]
+json.dump(dict(sha=sys.argv[2], started=int(time.time()), startedIso=sys.argv[3], version=sys.argv[4], leftOut=left, planned=planned), open(sys.argv[1], "w"))
 PY
 log() { echo "[final-run $(date -u +%H:%M:%S)] $*" | tee -a "$OUT/final-run.log" >&2; }
 log "commit $SHA, brands $BRANDS, $SLOTS slots x $SPS shards, cli $CLI_PARTS parts, web $WEB_SHARDS shards, tier $TIER, out $OUT"
@@ -165,29 +178,33 @@ slot() {
     local b="$1" k="$2" cache="fr-$S8-$1-$2" id pids=() i
     local on=(--cache "$cache" --cache-required)
     id=$(submit "build-$b-$k" build "$b" build "$k" 60m build.sh "FR_BRAND=$b" -- \
-        --os linux --cache "$cache" --needs cmake@3,cargo-nextest --cpus 8 --mem 40G --timeout 3h ${AV[@]+"${AV[@]}"}) || return 1
+        --os linux --cache "$cache" --needs cmake@3,cargo-nextest --cpus 8 --mem 32G --timeout 2h ${AV[@]+"${AV[@]}"}) || return 1
     echo "$cache" >> "$OUT/caches.txt"
     collect "build-$b-$k" "$id" 200 || { log "build-$b-$k did not finish: its slot's jobs are not sent (the counter shows them missing)"; return 1; }
     [ "$PLAN" = 1 ] || grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-$k/log.txt" || { log "build-$b-$k failed"; return 1; }
     if has rust; then
         for i in $(seq "$k" "$SLOTS" "$NSH"); do
             ( id=$(submit "shard-$b-$i" shard "$b" "$i/$NSH" "$k" 40m rust.sh "FR_BRAND=$b,FR_MODE=shard,FR_PART=$i/$NSH" -- \
-                "${on[@]}" --needs cmake@3,cargo-nextest --cpus 6 --mem 24G --timeout 3h) && collect "shard-$b-$i" "$id" 200 ) &
+                "${on[@]}" --needs cmake@3,cargo-nextest --cpus 6 --mem 24G --timeout 2h) && collect "shard-$b-$i" "$id" 200 ) &
             pids+=($!)
         done
     fi
+    # The daemon's one-process run on slot 1, k2-core's on slot 2 (1 when there is one slot).
+    local core_slot=2; [ "$SLOTS" -ge 2 ] || core_slot=1
     if has oneproc && [ "$k" = 1 ]; then
         ( id=$(submit "oneproc-$b-daemon" oneproc "$b" daemon "$k" 75m rust.sh "FR_BRAND=$b,FR_MODE=oneproc,FR_BINARIES=k2-daemon k2-daemon::bin/k2-daemon" -- \
-            "${on[@]}" --needs cmake@3,cargo-nextest --cpus 8 --mem 24G --timeout 3h) && collect "oneproc-$b-daemon" "$id" 200 ) &
+            "${on[@]}" --needs cmake@3,cargo-nextest --cpus 8 --mem 24G --timeout 2h) && collect "oneproc-$b-daemon" "$id" 200 ) &
         pids+=($!)
+    fi
+    if has oneproc && [ "$k" = "$core_slot" ]; then
         ( id=$(submit "oneproc-$b-core" oneproc "$b" core "$k" 40m rust.sh "FR_BRAND=$b,FR_MODE=oneproc,FR_BINARIES=k2-core" -- \
-            "${on[@]}" --needs cmake@3,cargo-nextest --cpus 6 --mem 16G --timeout 3h) && collect "oneproc-$b-core" "$id" 200 ) &
+            "${on[@]}" --needs cmake@3,cargo-nextest --cpus 6 --mem 16G --timeout 2h) && collect "oneproc-$b-core" "$id" 200 ) &
         pids+=($!)
     fi
     if has cli; then
         for i in $(seq "$k" "$SLOTS" "$CLI_PARTS"); do
             ( id=$(submit "cli-$b-$i" cli "$b" "$i/$CLI_PARTS" "$k" 50m cli.sh "FR_BRAND=$b,FR_PART=$i/$CLI_PARTS,FR_COPY_PY_B64=$COPY_B64,FR_COPY_LABELS=$FR_COPY_LABELS" -- \
-                "${on[@]}" --needs cmake@3,cargo-nextest,node@22,bun --cpus 3 --mem 12G --timeout 3h) && collect "cli-$b-$i" "$id" 200 ) &
+                "${on[@]}" --needs cmake@3,cargo-nextest,node@22,bun --cpus 3 --mem 12G --timeout 2h) && collect "cli-$b-$i" "$id" 200 ) &
             pids+=($!)
         done
     fi
@@ -205,7 +222,7 @@ brand() {
     if [ "$(printf '%s\n' "$list" | wc -l)" -gt 200 ]; then log "$b: over 200 red tests: no retry (a broken build, not single tests)"; return 0; fi
     grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-1/log.txt" 2>/dev/null || { log "$b: slot 1 has no build: no retry"; return 0; }
     id=$(submit "retry-$b" retry "$b" retry 1 30m rust.sh "FR_BRAND=$b,FR_MODE=retry,FR_TESTS_B64=$(printf '%s\n' "$list" | base64 | tr -d '\n')" -- \
-        --cache "fr-$S8-$b-1" --cache-required --needs cmake@3,cargo-nextest --cpus 4 --mem 16G --timeout 3h) && collect "retry-$b" "$id" 200
+        --cache "fr-$S8-$b-1" --cache-required --needs cmake@3,cargo-nextest --cpus 4 --mem 16G --timeout 2h) && collect "retry-$b" "$id" 200
 }
 
 web() {
@@ -221,7 +238,7 @@ web() {
 mac() {
     local where=(--os macos) id
     [ -n "$MAC_NODE" ] && where=("$MAC_NODE")
-    id=$(submit "mac-k5" mac k5 core - 70m mac.sh "FR_BRAND=k5" -- "${where[@]}" --needs cmake@3,cargo-nextest --cpus 7 --mem 12G --timeout 3h) \
+    id=$(submit "mac-k5" mac k5 core - 70m mac.sh "FR_BRAND=k5" -- "${where[@]}" --needs cmake@3,cargo-nextest --cpus 7 --mem 12G --timeout 2h) \
         && collect "mac-k5" "$id" 240
 }
 
