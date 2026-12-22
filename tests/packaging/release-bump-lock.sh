@@ -35,6 +35,7 @@ end = s.index("\n}\n", start) + 3
 print(s[start:end])
 PY
 
+REAL_SED="$(command -v sed)"
 TOMLS=(src-tauri/Cargo.toml crates/k2-core/Cargo.toml crates/k2-daemon/Cargo.toml crates/k2-menubar/Cargo.toml crates/k2-client/Cargo.toml)
 
 # A scratch tree with the files the bump writes, at version 1.0.0.
@@ -62,6 +63,14 @@ if [ "\$1" = update ] && [ "\${STUB_CARGO_FAIL:-0}" = 1 ]; then echo "error: no 
 exit 0
 STUB
     chmod +x "$d/bin/cargo"
+    # The bump is written for the release Mac's sed (-i ''). Where sed is GNU
+    # (a Linux CI node), the same call goes through as GNU's -i.
+    cat > "$d/bin/sed" <<STUB
+#!/usr/bin/env bash
+if "$REAL_SED" --version >/dev/null 2>&1 && [ "\$1" = -i ] && [ "\$2" = "" ]; then shift 2; exec "$REAL_SED" -i "\$@"; fi
+exec "$REAL_SED" "\$@"
+STUB
+    chmod +x "$d/bin/sed"
     : > "$d/calls"
 }
 
