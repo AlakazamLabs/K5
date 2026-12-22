@@ -6,19 +6,27 @@
 # the first failure. Never touches the real ~/.k2 (each test uses a temp
 # HOME).
 #
-# On bash it ran 993 s on a busy node (cli-parity 37e11bda), past
-# cli-parity's 900 s default:
-# cli-parity-timeout: 1800
+# It builds into a folder of its own, sew-s32 in the target folder: the
+# scripts that run after it use the programs in the target folder itself,
+# of the brand their runner built. It builds the brand under test. The
+# first run in a target folder builds everything, so it gets
+# cli-parity-timeout: 5400
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
-for v in $(env | grep -oE '^K2(SO)?_[A-Z0-9_]+'); do unset "$v"; done
+. tests/cli/_cli_under_test.sh
+# The session's settings stay out, but for the program under test.
+for v in $(env | grep -oE '^(K2|K2SO|K5)_[A-Za-z0-9_]+' | grep -vx K5_CLI_UNDER_TEST); do unset "$v"; done
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}/sew-s32"
+# The builds, the test programs and the scripts take the brand under test.
+brand_cargo() { K2_BRAND_DIR="$PWD/brand/$BRAND_CLI" cargo "$@"; }
+brand_script() { K2_BRAND_DIR="$PWD/brand/$BRAND_CLI" bash "$@"; }
 
-cargo build -p k2-daemon
-tests/cli/hostchat_headless_smoke.sh
-tests/cli/hostchat_s32_cli.sh
-tests/cli/hostchat_cli.sh
-cargo test -p k2-daemon --test grant_hook_integration
-cargo test -p k2-daemon --test it_chat -- chat_pass_mint_integration::
+brand_cargo build -p k2-ptyd -p k2-daemon
+brand_script tests/cli/hostchat_headless_smoke.sh
+brand_script tests/cli/hostchat_s32_cli.sh
+brand_script tests/cli/hostchat_cli.sh
+brand_cargo test -p k2-daemon --test grant_hook_integration
+brand_cargo test -p k2-daemon --test it_chat -- chat_pass_mint_integration::
 echo "sew S32 suite: all passed"
