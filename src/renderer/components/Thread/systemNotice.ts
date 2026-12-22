@@ -20,7 +20,7 @@
 import type { OverlayThreadItem } from '@/components/SessionView/overlayThread'
 import type { ReportedFeatureKey } from '@/lib/reported-features'
 import { isSystemThreadAuthor, parseThreadAuthor, type ThreadAuthor } from '@/lib/thread-viewer'
-import { PRODUCT_NAME } from '@/lib/brand'
+import { SERVER_TEXT_PRODUCT_NAMES } from '@/lib/brand'
 
 /** The `/boot-status` key of a server that posts these. Without it, a
  *  post draws as it always did (a bubble). */
@@ -103,9 +103,10 @@ export const HEARTBEAT_ENABLE_ROUTE = 'heartbeat/enable'
 const MAX_ACTIONS = 4
 
 /** The old text label on K2's lines ("K2: " or "[K2] "); the row says
- *  "K2 · system" instead. */
-const NAME = PRODUCT_NAME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const PREFIX = new RegExp(`^(?:${NAME}:|\\[${NAME}\\])\\s*`)
+ *  "K2 · system" instead. In our brands the product's old name counts too:
+ *  saved notices and older servers' carry it. */
+const NAMES = SERVER_TEXT_PRODUCT_NAMES.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+const PREFIX = new RegExp(`^(?:(?:${NAMES}):|\\[(?:${NAMES})\\])\\s*`)
 
 /** `text` without one leading "K2: " or "[K2] ". */
 export function stripSystemPrefix(text: string): string {

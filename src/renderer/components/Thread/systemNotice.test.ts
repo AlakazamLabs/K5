@@ -5,7 +5,7 @@
 // action; its buttons come from `systemNotice.actions`: Send again (a
 // daemon route to post to, done once `doneAt` is set) and open_terminal
 // (a step the client takes, for the agent `workspace` names).
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isSystemNoticeItem, parseSystemNotice, systemNoticeRoute, stripSystemPrefix } from './systemNotice'
 import {
   ACTION_NOTICE,
@@ -182,5 +182,45 @@ describe('stripSystemPrefix', () => {
     expect(stripSystemPrefix('no label')).toBe('no label')
     expect(stripSystemPrefix('K2 restarted')).toBe('K2 restarted')
     expect(stripSystemPrefix('[K2]Landed')).toBe('Landed')
+  })
+})
+
+describe('stripSystemPrefix, by brand', () => {
+  afterEach(() => {
+    vi.doUnmock('@/lib/brand.generated')
+    vi.doUnmock('@/lib/hosts.generated')
+    vi.resetModules()
+  })
+
+  /** `stripSystemPrefix` as a build named `product` has it. */
+  async function stripIn(product: string, ours: boolean): Promise<typeof stripSystemPrefix> {
+    vi.resetModules()
+    vi.doMock('@/lib/brand.generated', async (orig) => ({ ...(await orig<typeof import('@/lib/brand.generated')>()), PRODUCT_NAME: product }))
+    vi.doMock('@/lib/hosts.generated', async (orig) => ({ ...(await orig<typeof import('@/lib/hosts.generated')>()), BRAND_IS_OURS: ours }))
+    return (await import('./systemNotice')).stripSystemPrefix
+  }
+
+  it.each([
+    ['K2: job **nightly-backup** removed by ada.', 'job **nightly-backup** removed by ada.'],
+    ['[K2] Landed 2 commits', 'Landed 2 commits'],
+    ['K5: job removed.', 'job removed.'],
+    ['[K5] Landed 2 commits', 'Landed 2 commits'],
+  ])('K5 drops its own name and the old one: %s', async (text, want) => {
+    expect((await stripIn('K5', true))(text)).toBe(want)
+  })
+
+  it('K5 cuts no ordinary text that only starts with the letters', async () => {
+    const strip = await stripIn('K5', true)
+    for (const text of ['K2 restarted', 'K25: a room', 'K2x: a file', '[K25] a room', '[K2 a note', 'k2: lower case', 'About K2: a note']) {
+      expect(strip(text)).toBe(text)
+    }
+  })
+
+  it("a partner's build drops only its own name", async () => {
+    const strip = await stripIn('Globex Desk', false)
+    expect(strip('Globex Desk: job removed.')).toBe('job removed.')
+    expect(strip('[Globex Desk] Landed')).toBe('Landed')
+    expect(strip('K2: job removed.')).toBe('K2: job removed.')
+    expect(strip('[K2] Landed')).toBe('[K2] Landed')
   })
 })

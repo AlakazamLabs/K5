@@ -49,6 +49,12 @@ export {
  *  reading a server's text that names the product. */
 export const PRODUCT_NAME_PATTERN = PRODUCT_NAME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+/** Every name our servers have called the product in text they wrote, this
+ *  build's first: ours was K2 before 0.47.0, and saved text and older
+ *  servers still say so. A brand that isn't ours has only its own name.
+ *  For reading a server's text, never for showing. */
+export const SERVER_TEXT_PRODUCT_NAMES: readonly string[] = BRAND_IS_OURS ? [...new Set([PRODUCT_NAME, 'K2'])] : [PRODUCT_NAME]
+
 /** The zone boxes are named under (the hosts module's zone). */
 export const INFRA_ZONE = ZONE
 
