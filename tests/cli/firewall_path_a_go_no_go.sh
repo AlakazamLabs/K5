@@ -36,10 +36,33 @@ ok() { echo "  PASS: $*"; pass=$((pass + 1)); }
 manual() { echo "  MANUAL: $*"; }
 jget() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {"d": d}))' "$1"; }
 
+# ver_at_least <version> <x.y.z>: exit 0 when the version is at least
+# x.y.z, 1 when it is older, 2 (with a line) when it is no version. A
+# version is x.y.z or x.y.z-rc.N; an rc comes before its release.
+ver_at_least() {
+    python3 -c '
+import re, sys
+def key(v):
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", v)
+    if not m:
+        print("not a version: %r" % v, file=sys.stderr)
+        sys.exit(2)
+    a, b, c, rc = m.groups()
+    return (int(a), int(b), int(c), int(rc) if rc else float("inf"))
+sys.exit(0 if key(sys.argv[1]) >= key(sys.argv[2]) else 1)' "$1" "$2"
+}
+echo "== the version check reads releases and rcs =="
+for row in "0.46.6 0" "0.46.5 0" "0.47.7-rc.1 0" "0.46.5-rc.2 1" "0.46.4 1" "0.45.99-rc.1 1" "7-rc 2" "0.47.7rc1 2" "v0.47.7 2" "0.47 2"; do
+    v="${row% *}" want="${row#* }" got=0
+    ver_at_least "$v" 0.46.5 2>/dev/null || got=$?
+    [ "$got" = "$want" ] || fail "ver_at_least $v 0.46.5: exit $got, want $want"
+done
+ok "x.y.z and x.y.z-rc.N compare as versions; anything else is refused"
+
 echo "== N1: the daemon is 0.46.6 or later and serves the view =="
 ver="$(k2 firewall ports --json | jget 'd["daemon"]')"
-python3 -c 'import sys; v=tuple(int(x) for x in sys.argv[1].split("-")[0].split(".")[:3]); sys.exit(0 if v >= (0,46,5) else 1)' "$ver" \
-    || fail "daemon $ver is older than the view"
+rc=0; ver_at_least "$ver" 0.46.5 || rc=$?
+[ "$rc" = 0 ] || fail "daemon version '$ver': $([ "$rc" = 1 ] && echo "older than the view" || echo "not x.y.z or x.y.z-rc.N")"
 ok "view from daemon $ver (the release bump makes it 0.46.6)"
 manual "on the box: $BRAND_CLI --version  →  0.46.6"
 
