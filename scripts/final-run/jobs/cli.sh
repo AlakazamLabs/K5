@@ -1,0 +1,102 @@
+# final-run tests/cli job: one share of the tests/cli scripts in one brand,
+# on the programs build.sh left in this node's --cache (sent with
+# --cache-required).
+#
+# env FR_BRAND=k2|k5, FR_PART=I/N (every Nth script of the sorted list,
+#     helpers `_*` and the help-page suites left out), FR_TIMEOUT (900),
+#     FR_COPY_PY_B64 (k5: base64 of cli_brand_copy.py).
+#
+# Every run of every script gets its own HOME and its own fresh copy of the
+# brand's programs (CARGO_TARGET_DIR and ./target point at that copy), so a
+# script that rebuilds the server (in whatever brand) changes only its own
+# copy, never what the next script runs.
+#
+# Modes, as scripts/cli-parity.sh runs them:
+#   k2: "bash" (the shell CLI, cli/k2) for every script, and "binary"
+#       (K5_CLI_UNDER_TEST = a link named k2 to k5-cli) for every script not
+#       marked "# bash-only".
+#   k5: the K5 server; the scripts first turned into their K5 copies
+#       (cli_brand_copy.py: K5's home folder and name); "binary" with a link
+#       named k5 for every script not marked "# bash-only", "bash" for those.
+# Out: fr-out/cli.tsv (script, mode, result, seconds) and "FR CLI" lines.
+CACHE="${K2_JOB_CACHE:-}"
+[ -n "$CACHE" ] && [ -f "$CACHE/DONE" ] || fr_die "no finished build in this node's cache"
+BR="${FR_BRAND:?}"; LIMIT="${FR_TIMEOUT:-900}"
+I="${FR_PART%%/*}"; N="${FR_PART##*/}"
+command -v timeout >/dev/null || fr_die "no timeout(1) here"
+bun install --frozen-lockfile > "$HOME/i.log" 2>&1 || { tail -5 "$HOME/i.log"; fr_die "bun install failed"; }
+ALL=(); LEFT=()
+while IFS= read -r p; do
+    t="${p##*/}"
+    case "$t" in _*) continue ;; *study*) LEFT+=("$t"); continue ;; esac
+    ALL+=("$t")
+done < <(find tests/cli -maxdepth 1 -name '*.sh' -type f | LC_ALL=C sort)
+MINE=(); k=0
+for t in "${ALL[@]}"; do k=$((k + 1)); [ $(( (k - 1) % N + 1 )) -eq "$I" ] && MINE+=("$t"); done
+[ "$I" = 1 ] && for t in "${LEFT[@]}"; do fr_say "CLI LEFTOUT $t | a help-page suite: run by a person"; done
+fr_say "CLI $BR part $FR_PART: ${#MINE[@]} of ${#ALL[@]} scripts"
+if [ "$BR" = k5 ]; then
+    printf '%s' "${FR_COPY_PY_B64:?}" | base64 -d > "$HOME/bc.py" || fr_die "FR_COPY_PY_B64 is not base64"
+    copy=(tests/cli/_cli_under_test.sh tests/cli/_daemon_stand_ins.sh tests/cli/_hermetic_cli.sh)
+    for t in "${MINE[@]}"; do
+        case "$t" in skill_flags_in_help.sh) continue ;; esac  # reads the help text as written
+        grep -q '^# bash-only' "tests/cli/$t" || copy+=("tests/cli/$t")
+    done
+    python3 "$HOME/bc.py" "${copy[@]}" | sed 's/^/FR CLI /' || fr_die "brand copy failed"
+    # The shell CLI's source stays cli/k2 (there is no cli/k5 to read).
+    sed -i 's#CLI_BASH_SOURCE="$_cut_root/cli/k5"#CLI_BASH_SOURCE="$_cut_root/cli/k2"#' tests/cli/_cli_under_test.sh
+    for f in "${copy[@]}"; do bash -n "$f" || fr_say "CLI COPYBROKEN ${f##*/}"; done
+fi
+# What the tree looks like before any script: a script that changes it is
+# named, and the change undone before the next one.
+cp -a tests/cli "$HOME/cli-pristine"
+git status --porcelain > "$HOME/tree0" 2>/dev/null
+restore() {
+    git status --porcelain 2>/dev/null > "$HOME/tree1"
+    cmp -s "$HOME/tree0" "$HOME/tree1" && return 0
+    fr_say "CLI TREECHANGED $1 | $(comm -13 <(sort "$HOME/tree0") <(sort "$HOME/tree1") | head -5 | tr '\n' ';')"
+    comm -13 <(sort "$HOME/tree0") <(sort "$HOME/tree1") | while IFS= read -r l; do
+        f="${l:3}"
+        case "$l" in
+            '??'*) rm -rf -- "$f" ;;
+            *) case "$f" in tests/cli/*) cp "$HOME/cli-pristine/${f#tests/cli/}" "$f" ;; *) git show "HEAD:$f" > "$f" ;; esac ;;
+        esac
+    done
+    for f in "$HOME"/cli-pristine/*; do cmp -s "$f" "tests/cli/${f##*/}" || cp "$f" "tests/cli/${f##*/}"; done
+}
+: > "$FR_OUT/cli.tsv"
+run() { # run <script> <mode>
+    local t="$1" mode="$2" h own lim="$LIMIT" r s src="$CACHE/bins" res
+    own=$(sed -n 's/^# cli-parity-timeout: *\([0-9][0-9]*\) *$/\1/p' "tests/cli/$t" | head -1)
+    [ -n "$own" ] && [ "$own" -gt "$lim" ] && lim=$own
+    [ "$t" = mail_calendar_providers.sh ] && src="$CACHE/fakes"
+    h=$(mktemp -d "${TMPDIR:-/tmp}/fr-cli.XXXXXX")
+    mkdir -p "$h/home" "$h/bin"
+    cp -a "$src" "$h/target" || fr_die "copy the programs"
+    ln -s "$h/target/debug/k5-cli" "$h/bin/k2"; ln -s "$h/target/debug/k5-cli" "$h/bin/k5"
+    rm -f target; ln -s "$h/target" target
+    s=$SECONDS
+    (
+        export HOME="$h/home" CARGO_TARGET_DIR="$h/target" K2_APPROVE_BIN="$h/target/debug/k2-approve"
+        [ "$mode" = binary ] && export K5_CLI_UNDER_TEST="$h/bin/$BR"
+        exec timeout -k 10 "$lim" bash "tests/cli/$t"
+    ) > "$HOME/o.log" 2>&1 < /dev/null
+    r=$?
+    if [ $r = 0 ]; then res=pass
+    elif [ $r = 124 ] || [ $r = 137 ]; then res=timeout
+    else res=fail; fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$mode" "$res" "$((SECONDS - s))" "$r" >> "$FR_OUT/cli.tsv"
+    fr_say "CLI RESULT $t | $BR $mode | $res | exit $r | $((SECONDS - s))s"
+    if [ "$res" != pass ]; then
+        { grep -E '^ *(FAIL|not ok)|FAIL:|FAILED:' "$HOME/o.log" | head -10; echo "... last lines:"; tail -4 "$HOME/o.log"; } \
+            | cut -c1-300 | sed "s/^/FR CLI WHY $t | /"
+    fi
+    rm -f target; rm -rf "$h"
+    restore "$t"
+}
+for t in "${MINE[@]}"; do
+    if grep -q '^# bash-only' "tests/cli/$t"; then run "$t" bash
+    elif [ "$BR" = k2 ]; then run "$t" bash; run "$t" binary
+    else run "$t" binary; fi
+done
+fr_say "JOB DONE cli after ${SECONDS}s"
