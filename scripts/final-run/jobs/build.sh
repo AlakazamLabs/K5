@@ -105,19 +105,47 @@ keep() { # keep <dir> <program>...
     local to="$CACHE/$1"; shift; mkdir -p "$to"
     for p in "$@"; do cp "$D/$p" "$to/" || fr_die "no $D/$p to keep"; done
 }
+# Each archive is built as CI and the 0.47.7 final run test it: one cargo
+# invocation per test set, so features unify only where they do there (a crate
+# built with the whole workspace can get other crates' features, and its tests
+# then run against another binary than its own suite does).
+ARCH=""
+arch() { # arch <name> <cargo args...>: one nextest archive
+    local n="$1"; shift
+    step "archive-$n" cargo nextest archive --locked "$@" --archive-file "$CACHE/$n.tar.zst"
+    ARCH="$ARCH $n"
+}
 case "$G" in
-    daemon) MAIN=(-p k2-daemon) ;;
-    k5cli) MAIN=(-p k5-cli) ;;
-    core) MAIN=(--workspace --exclude k2 --exclude k2-daemon --exclude k5-cli) ;;
+    daemon) arch main -p k2-daemon ;;
+    k5cli) arch main -p k5-cli ;;
+    core)
+        arch core -p k2-core
+        # scripts/ci/checks.sh rust-test's default-feature batch, as it is there.
+        CI_SET=(k2-client k2-brand k2-daemon-ctx k2-docs k2-sql k2-desktop k2-embed kessel-pty k2-ptyd kessel-grid kessel-wire
+                k2-deskd-proto k2-deskd k2-release-keys k2-root-helper k2-node-proto k2-node k2-redact k2-app-engine k5-agent-proto k5-agent-link)
+        arch ci $(printf -- '-p %s ' "${CI_SET[@]}")
+        arch feat-hostile -p k2-export -p k2-deckrender -p k2-scenerender --features test-hostile
+        arch feat-signer -p k2-root-proto --features test-signer
+        arch feat-testkit -p k2-rest --features testkit
+        # The pane, each crate on its own, against the fake agent its tests need (K5_AGENT_FAKE_BIN).
+        step bins-agent-fake cargo build --locked -p k5-agent-fake
+        keep sib k5-agent-fake
+        PANE=(k5-agent-fake k5-agent-profiles k5-agent-acp k5-agent)
+        for c in "${PANE[@]}"; do arch "pane-$c" -p "$c"; done
+        # Every other crate of the workspace, each on its own (src-tauri, the daemon and k5-cli are other groups).
+        cargo metadata --locked --no-deps --format-version 1 > "$HOME/meta.json" || fr_die "cargo metadata"
+        OTHERS=$(python3 - "$HOME/meta.json" k2 k2-daemon k5-cli k2-core "${CI_SET[@]}" k2-export k2-deckrender k2-scenerender k2-root-proto k2-rest "${PANE[@]}" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1])); done = set(sys.argv[2:])
+ws = set(m["workspace_members"])
+for p in sorted(m["packages"], key=lambda p: p["name"]):
+    if p["id"] in ws and p["name"] not in done:
+        print(p["name"])
+PY
+)
+        for c in $OTHERS; do arch "crate-$c" -p "$c"; done
+        ;;
 esac
-ARCH=main
-if [ "$G" = core ]; then
-    FEAT=(-p k2-export -p k2-deckrender -p k2-scenerender -p k2-root-proto -p k2-rest
-          --features k2-export/test-hostile,k2-deckrender/test-hostile,k2-scenerender/test-hostile,k2-root-proto/test-signer,k2-rest/testkit)
-    step archive-features cargo nextest archive --locked "${FEAT[@]}" --archive-file "$CACHE/features.tar.zst"
-    ARCH="main features"
-fi
-step archive-main cargo nextest archive --locked "${MAIN[@]}" --archive-file "$CACHE/main.tar.zst"
 step sib-ptyd cargo build --locked -p k2-ptyd --bins
 keep sib k2-ptyd k2-ptyd-test-agent
 if [ "$G" = daemon ]; then
@@ -137,7 +165,8 @@ if [ "$G" = daemon ]; then
     # Put the plain daemon back in the slot, so the next build here starts from it.
     step bins-daemon-again cargo build --locked -p k2-daemon --bins
 fi
-echo "$ARCH" > "$CACHE/ARCHIVES"
+echo $ARCH > "$CACHE/ARCHIVES"
+fr_say "ARCHIVES $ARCH"
 # This build's tree, for the next build here: written whole, then renamed into place.
 { echo "$HEAD_LINE"; cat "$HOME/tree.now"; } > "$TREE.tmp.$$" && mv -f "$TREE.tmp.$$" "$TREE"
 ls -la "$CACHE" | sed 's/^/FR LS /'

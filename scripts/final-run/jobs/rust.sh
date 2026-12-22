@@ -19,6 +19,8 @@ CACHE="${K2_JOB_CACHE:-}"
 [ -n "$CACHE" ] && [ -f "$CACHE/DONE" ] || fr_die "no finished build in this node's cache (the job ran away from its build's node, or the build failed)"
 fr_brand "${FR_BRAND:?}"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2
+# The pane's tests run the fake agent the build kept (as scripts/ci/checks.sh does).
+[ -x "$CACHE/sib/k5-agent-fake" ] && export K5_AGENT_FAKE_BIN="$CACHE/sib/k5-agent-fake"
 X="${TMPDIR:-/tmp}/fr-x"
 PART=()
 [ -n "${FR_PART:-}" ] && PART=(--partition "hash:$FR_PART")
@@ -101,8 +103,12 @@ oneproc)
     # same, taken out. Every binary chosen says "FR ONEPROC-WANT" first, and the
     # counter fails the job unless each one then reports a result line and as
     # many tests as nextest lists for it.
-    extract main
-    python3 - "$X/main/target" > "$HOME/bins.tsv" <<'PY' || fr_die "read binaries metadata"
+    ARCHIVES=$(cat "$CACHE/ARCHIVES" 2>/dev/null) || fr_die "the build left no ARCHIVES list"
+    : > "$HOME/bins.tsv"; : > "$HOME/expected.txt"
+    for a in $ARCHIVES; do
+        extract "$a"
+        cat "$FR_OUT/expected-$a.txt" >> "$HOME/expected.txt"
+        python3 - "$X/$a/target" >> "$HOME/bins.tsv" <<'PY' || fr_die "read binaries metadata of $a"
 import json, os, sys
 t = sys.argv[1]
 b = json.load(open(t + "/nextest/binaries-metadata.json"))
@@ -117,6 +123,7 @@ for bid, x in sorted(b["rust-binaries"].items()):
     # Every job checks out at the same folder, so the build's manifest paths hold here.
     print("\t".join([bid, path, os.path.dirname(p["manifest_path"]), p["name"], p["version"]]))
 PY
+    done
     CHOSEN=()
     set -f   # FR_BINARIES holds patterns: never expand them against the files here
     while IFS=$'\t' read -r bid _; do
@@ -127,10 +134,10 @@ PY
     done < "$HOME/bins.tsv"
     set +f
     [ ${#CHOSEN[@]} -gt 0 ] || fr_die "FR_BINARIES ($FR_BINARIES) names no binary of the archive"
-    for bid in "${CHOSEN[@]}"; do fr_say "ONEPROC-WANT $bid | $(awk -v b="$bid" '$1==b' "$FR_OUT/expected-main.txt" | wc -l | tr -d ' ')"; done
+    for bid in "${CHOSEN[@]}"; do fr_say "ONEPROC-WANT $bid | $(awk -v b="$bid" '$1==b' "$HOME/expected.txt" | wc -l | tr -d ' ')"; done
     BUDGET="${FR_ONEPROC_BUDGET:-6000}"   # the job's whole time for runs, under its 2 h grant
     for bid in "${CHOSEN[@]}"; do
-        IFS=$'\t' read -r _ path cwd pname pver <<< "$(awk -F'\t' -v w="$bid" '$1==w' "$HOME/bins.tsv")"
+        IFS=$'\t' read -r _ path cwd pname pver <<< "$(awk -F'\t' -v w="$bid" '$1==w' "$HOME/bins.tsv" | head -1)"
         safe=$(printf '%s' "$bid" | tr -c 'A-Za-z0-9_.-' '_')
         left=$((BUDGET - SECONDS))
         if [ "$left" -lt 120 ]; then fr_say "ONEPROC $bid | NOT RUN: the job's time budget is spent"; fr_red; continue; fi

@@ -32,7 +32,7 @@ KNOWN_PARTS = set(PART_ORDER)
 
 # ---------------------------------------------------------------- helpers
 def rust_part(archive, binary_id):
-    if archive == "features":
+    if archive == "features" or archive.startswith("feat-"):
         return "features"
     if archive == "mac":
         return "mac-core"
@@ -328,7 +328,7 @@ def collect(run):
                 if not ex:
                     miss(b, f"rust {a}", j["name"], "no list of the shard's tests", ["features"] if a == "features" else RUST_PARTS[:4])
                     continue
-                if not expected and a == "main":
+                if not expected and a in ("main", "core", "ci"):
                     miss(b, "rust main", j["name"], "the shard listed 0 tests (an empty partition is a broken build or split)", RUST_PARTS[:4])
                     continue
                 for bid, name in read_list((find(j, f"ignored-{a}.txt") or [None])[0]):
@@ -498,8 +498,9 @@ def collect(run):
     # A brand's main archive split into shards that list 0 tests altogether is no test run.
     for b in brands:
         if any(p["kind"] == "shard" and p["brand"] == b for p in planned) and not targeted:
-            for a in named[b] | {"main"}:
-                if totals[(b, a)] == 0:
+            for a in named[b] | ({"main"} if "main" in named[b] or not named[b] else set()):
+                # A single crate's archive may hold no test on Linux; every other must hold some.
+                if totals[(b, a)] == 0 and not a.startswith("crate-"):
                     problems.append(f"{b}: the Rust shards listed 0 tests of the {a} archive in all")
 
     for b in brands:
