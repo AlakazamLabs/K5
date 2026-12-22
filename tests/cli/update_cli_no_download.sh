@@ -124,8 +124,8 @@ export PATH="$SHIM:$PATH"
 [ "$(command -v curl)" = "$SHIM/curl" ] || { echo "FAIL: curl shim not first on PATH" >&2; exit 1; }
 
 CLI_VERSION="$("$K2_CLI" version)"
-CLI_VERSION="${CLI_VERSION#k2 }"
-[ -n "$CLI_VERSION" ] || { echo "FAIL: k2 version printed nothing" >&2; exit 1; }
+CLI_VERSION="${CLI_VERSION#"$BRAND_CLI "}"
+[ -n "$CLI_VERSION" ] || { echo "FAIL: $BRAND_CLI version printed nothing" >&2; exit 1; }
 # sha256 of a file: shasum where it exists (macOS), else sha256sum (some
 # Linux images ship only that).
 sum256() {
@@ -146,33 +146,33 @@ run() {
     OUT="$(K2_PORT="$port" "$K2_CLI" "$@" 2>&1)" || RC=$?
 }
 
-echo "== k2 update --cli (daemon on the same version) =="
+echo "== $BRAND_CLI update --cli (daemon on the same version) =="
 run "$CLI_VERSION" update --cli
 [ "$RC" -eq 0 ] && ok "exit 0" || bad "exit $RC (want 0)"
-assert_contains "installed version" "$OUT" "k2 CLI $CLI_VERSION"
-assert_contains "daemon matches" "$OUT" "K2 daemon: $CLI_VERSION (same as the CLI)"
-assert_contains "updates with K2" "$OUT" "The CLI updates together with K2; k2 never downloads itself."
-assert_contains "desktop route" "$OUT" "Desktop: k2 update --app, or the app's own updater."
-assert_contains "linux route" "$OUT" "Linux:   your K2 package, or the install script."
-assert_contains "kept matched" "$OUT" "The K2 daemon and root helper keep this CLI matched to K2."
+assert_contains "installed version" "$OUT" "$BRAND_CLI CLI $CLI_VERSION"
+assert_contains "daemon matches" "$OUT" "$BRAND_NAME daemon: $CLI_VERSION (same as the CLI)"
+assert_contains "updates with $BRAND_NAME" "$OUT" "The CLI updates together with $BRAND_NAME; $BRAND_CLI never downloads itself."
+assert_contains "desktop route" "$OUT" "Desktop: $BRAND_CLI update --app, or the app's own updater."
+assert_contains "linux route" "$OUT" "Linux:   your $BRAND_NAME package, or the install script."
+assert_contains "kept matched" "$OUT" "The $BRAND_NAME daemon and root helper keep this CLI matched to $BRAND_NAME."
 assert_contains "says nothing changed" "$OUT" "Nothing was changed."
-assert_not_contains "no false 'Updated'" "$OUT" "Updated k2"
+assert_not_contains "no false 'Updated'" "$OUT" "Updated $BRAND_CLI"
 assert_not_contains "no GitHub check" "$OUT" "GitHub"
 
-echo "== k2 update --cli --check (daemon on another version) =="
+echo "== $BRAND_CLI update --cli --check (daemon on another version) =="
 run "v0.0.1" update --cli --check
 [ "$RC" -eq 0 ] && ok "exit 0" || bad "exit $RC (want 0)"
-assert_contains "installed version" "$OUT" "k2 CLI $CLI_VERSION"
-assert_contains "daemon differs" "$OUT" "K2 daemon: 0.0.1 (differs from the CLI's $CLI_VERSION)"
-assert_contains "updates with K2" "$OUT" "The CLI updates together with K2; k2 never downloads itself."
+assert_contains "installed version" "$OUT" "$BRAND_CLI CLI $CLI_VERSION"
+assert_contains "daemon differs" "$OUT" "$BRAND_NAME daemon: 0.0.1 (differs from the CLI's $CLI_VERSION)"
+assert_contains "updates with $BRAND_NAME" "$OUT" "The CLI updates together with $BRAND_NAME; $BRAND_CLI never downloads itself."
 assert_not_contains "--check reaches the CLI form (no closing line)" "$OUT" "Nothing was changed."
 assert_not_contains "no 'Update available'" "$OUT" "Update available"
 
-echo "== k2 update --cli -c (daemon not running) =="
+echo "== $BRAND_CLI update --cli -c (daemon not running) =="
 run down update --cli -c
 [ "$RC" -eq 0 ] && ok "exit 0" || bad "exit $RC (want 0)"
-assert_contains "daemon unknown" "$OUT" "K2 daemon: didn't answer, so its version is unknown."
-assert_contains "updates with K2" "$OUT" "The CLI updates together with K2; k2 never downloads itself."
+assert_contains "daemon unknown" "$OUT" "$BRAND_NAME daemon: didn't answer, so its version is unknown."
+assert_contains "updates with $BRAND_NAME" "$OUT" "The CLI updates together with $BRAND_NAME; $BRAND_CLI never downloads itself."
 
 echo "== no network, no sudo, CLI untouched =="
 if [ -s "$FORBIDDEN_LOG" ]; then
