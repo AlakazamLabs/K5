@@ -26,6 +26,8 @@ const TOOLCHAIN_ENV: &str = "/opt/toolchain/k5-env";
 const DIAL: Duration = Duration::from_secs(20);
 /// How long the host may take to close after the last frame.
 const CLOSE: Duration = Duration::from_secs(5);
+/// How long the processes left at the end may take to go.
+const QUIESCE: Duration = Duration::from_secs(3);
 
 /// The kernel's log: nothing reads it on a pool host (there is no
 /// console), but a build's own boot test does.
@@ -100,12 +102,88 @@ fn filesystems() -> Result<(), String> {
     for t in ["/tmp", "/var/tmp"] {
         mount(&format!("{WORK}/tmp"), t, "none", MS_BIND, "")?;
     }
-    for (i, dev) in ["vdd", "vde", "vdf", "vdg"].iter().enumerate() {
+    for (i, dev) in CACHE_DEVS.iter().enumerate() {
         if Path::new("/sys/block").join(dev).exists() {
-            mount(&format!("/dev/{dev}"), &format!("/cache/{i}"), "ext4", MS_NODEV | MS_NOATIME, "")?;
+            mount(&format!("/dev/{dev}"), &cache_dir(i), "ext4", MS_NODEV | MS_NOATIME, "")?;
         }
     }
     Ok(())
+}
+
+/// The cache disks, in order; the next job of the same account mounts
+/// them again.
+const CACHE_DEVS: [&str; 4] = ["vdd", "vde", "vdf", "vdg"];
+
+fn cache_dir(i: usize) -> String {
+    format!("/cache/{i}")
+}
+
+/// Before the power-off: every other process is killed and reaped, so its
+/// files are closed, then each cache disk is unmounted, or made read-only
+/// if it is still busy, so its filesystem is clean for the next job.
+fn quiesce() {
+    // SAFETY: a plain kill. From PID 1, -1 is every process but this one.
+    unsafe { libc::kill(-1, libc::SIGKILL) };
+    let until = Instant::now() + QUIESCE;
+    loop {
+        // SAFETY: a null status pointer is allowed.
+        let r = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        if r > 0 {
+            continue;
+        }
+        if r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            break; // none left
+        }
+        if Instant::now() >= until {
+            say("some processes didn't end before the power-off");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let dirs: Vec<String> = (0..CACHE_DEVS.len()).map(cache_dir).collect();
+    for e in release(&dirs, umount, remount_ro) {
+        say(&e);
+    }
+}
+
+fn umount(dir: &str) -> std::io::Result<()> {
+    let c = CString::new(dir).expect("no NUL in a cache path");
+    // SAFETY: a NUL-terminated path that outlives the call.
+    if unsafe { libc::umount2(c.as_ptr(), 0) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn remount_ro(dir: &str) -> std::io::Result<()> {
+    let c = CString::new(dir).expect("no NUL in a cache path");
+    let flags = libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NODEV | libc::MS_NOATIME;
+    // SAFETY: a NUL-terminated path; the other pointers may be null for a
+    // remount.
+    if unsafe { libc::mount(std::ptr::null(), c.as_ptr(), std::ptr::null(), flags, std::ptr::null()) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Unmount each of `dirs`; one that isn't mounted is skipped, one that is
+/// busy is made read-only instead. Returns what couldn't be done.
+fn release(dirs: &[String], umount: impl Fn(&str) -> std::io::Result<()>, remount_ro: impl Fn(&str) -> std::io::Result<()>) -> Vec<String> {
+    let mut left = Vec::new();
+    for d in dirs {
+        match umount(d) {
+            Ok(()) => {}
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOENT)) => {}
+            Err(e) => {
+                if let Err(r) = remount_ro(d) {
+                    left.push(format!("{d}: unmount: {e}; read-only: {r}"));
+                }
+            }
+        }
+    }
+    left
 }
 
 fn network() -> Result<(), String> {
@@ -229,6 +307,7 @@ pub fn run() -> ! {
         Ok(e) => say(&format!("ended: {e:?}")),
         Err(e) => say(&format!("failed: {e}")),
     }
+    quiesce();
     // SAFETY: no memory arguments. With `reboot=k` Firecracker sees the
     // reset and exits.
     unsafe {
@@ -301,6 +380,42 @@ mod tests {
             assert!(libc::WIFEXITED(st), "{st}");
             assert_eq!(libc::WEXITSTATUS(st), 0);
         }
+    }
+
+    #[test]
+    fn caches_are_unmounted_or_read_only() {
+        use std::cell::RefCell;
+        use std::io::Error;
+        let dirs: Vec<String> = (0..4).map(cache_dir).collect();
+        let ro = RefCell::new(Vec::new());
+        let left = release(
+            &dirs,
+            |d| match d {
+                "/cache/0" => Ok(()),
+                "/cache/1" => Err(Error::from_raw_os_error(libc::EINVAL)),
+                _ => Err(Error::from_raw_os_error(libc::EBUSY)),
+            },
+            |d| {
+                ro.borrow_mut().push(d.to_string());
+                if d == "/cache/3" {
+                    Err(Error::from_raw_os_error(libc::EBUSY))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(*ro.borrow(), ["/cache/2", "/cache/3"]);
+        assert_eq!(left.len(), 1);
+        assert!(left[0].starts_with("/cache/3: "), "{left:?}");
+    }
+
+    /// The power-off comes after the caches are released.
+    #[test]
+    fn the_power_off_comes_after_the_caches() {
+        let src = include_str!("init.rs");
+        let run = &src[src.find("pub fn run() -> !").unwrap()..src.find("#[cfg(test)]").unwrap()];
+        let (q, s, r) = (run.find("quiesce();"), run.find("libc::sync();"), run.find("libc::reboot("));
+        assert!(q.is_some() && q < s && s < r, "{q:?} {s:?} {r:?}");
     }
 
     #[test]
