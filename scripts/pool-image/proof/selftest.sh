@@ -217,6 +217,9 @@ a=$(at '^matrix: TERM') b=$(at '^#### clear') c=$(at "a VM the cut-off run left,
 row $([ $rc = 1 ] && [ -n "$a" ] && [ -n "$e" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$d" ] && [ "$d" -lt "$e" ]; echo $?) "run-all on TERM: the rows end and release first, then clear releases what is left, then net-off, then unpin" "rc $rc; lines $a < $b < $c < $d < $e"
 f=$(grep '^FAIL' "$T/run.log" | sort -u | tr '\n' ';')
 row $([ "$f" = 'FAIL cut off;' ] && [ "$(sha "$CFG")" = "$own" ] && [ ! -e "$T/state" ] && grep -q '"released": true' "$T/leases.json"; echo $?) "and the box is back: no FAIL but the cut, jobs.toml byte for byte, no state or keys, the lease released" "FAIL lines: $f $(tail -n1 "$T/run.log")"
+fresh; FAKE_MATRIX_RULE='table ip left { }' runall; rc=$?; sed -i '$d' "$F/ruleset"
+f=$(grep '^FAIL' "$T/run.log" | tr '\n' ';')
+row $([ $rc = 1 ] && [ "$f" = "FAIL the host's ruleset isn't the one noted at net-on (the difference above);FAIL net-off;" ] && [ "$(sha "$CFG")" = "$own" ]; echo $?) "run-all whose rows pass but whose put-back says FAIL: exit 1" "rc $rc; $f $(tail -n1 "$T/run.log")"
 fresh; touch "$F/route-fails"; runall; rc=$?
 row $([ $rc = 1 ] && [ "$(sha "$CFG")" = "$own" ] && [ ! -e "$T/state" ] && ! grep -q '^#### net-off' "$T/run.log" && grep -q '^#### unpin' "$T/run.log"; echo $?) "run-all whose net-on fails early: no net-off, unpin, jobs.toml byte for byte" "rc $rc; $(grep -E '^(FAIL|####)' "$T/run.log" | tr '\n' ';')"
 fresh; mkdir -m 0700 "$T/state"; mkdir "$T/state/net"
