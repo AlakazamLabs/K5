@@ -259,13 +259,17 @@ submit() {
 }
 
 # collect <name> <id> <wait minutes>: ONE blocking wait, then one get, one
-# logs and one fetch. A wait that runs out leaves the job alone and its
-# results missing (the counter then says so).
+# logs and one fetch. The wait covers the queue too, so it is long (FR_WAIT_MIN,
+# default 1440): on a busy fleet a job may wait hours for a slot, and the job's
+# own --timeout bounds its run. A wait that still runs out cancels the job (it
+# is this run's), and the counter shows its results missing.
 collect() {
     local name="$1" id="$2" mins="$3" d="$OUT/jobs/$1" rc
     mkdir -p "$d"
     [ "$id" = plan ] && return 0
+    mins="${FR_WAIT_MIN:-1440}"
     "$K5" compute wait "$id" --quiet --timeout "${mins}m" >/dev/null 2>&1; rc=$?
+    [ "$rc" = 124 ] && "$K5" compute cancel "$id" --force --why "final-run: no result after ${mins} min" >/dev/null 2>&1 && log "cancelled $name $id: no result after ${mins} min"
     "$K5" compute get "$id" --json > "$d/get.json" 2>/dev/null
     "$K5" compute logs "$id" > "$d/log.txt" 2>&1
     if [ "$rc" != 124 ]; then
