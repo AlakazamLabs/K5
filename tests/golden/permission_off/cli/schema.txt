@@ -517,9 +517,9 @@ exit: 0
     {
       "name": "llm tokens auto-next",
       "usage": "k2 llm tokens auto-next [<tool> on|off] [--json]",
-      "description": "Auto-rotate: K2 presses next by itself when the subscription in use reaches 99% of its limit (skipping subscriptions at their limit; 10-minute cooldown). Off by default. Switching accounts automatically may go against the provider's terms, so a person turns it on with their own confirm (Touch ID or a password); agents and K2 terminals can't. Admin or Owner only.",
+      "description": "Auto-rotate: K2 presses next by itself when the subscription in use reaches 99% of its limit (skipping subscriptions at their limit; 10-minute cooldown). Off by default. Switching accounts automatically may go against the provider's terms, so a person turns it on: `on` prints the terms note first, then asks y/N at a terminal (default No) or takes --accept-terms; with neither it exits 2 and sends nothing. Agents and K2 terminals can't. Admin or Owner only.",
       "args": [{"name": "tool", "required": false}, {"name": "on|off", "required": false}],
-      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON as is."}]
+      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON as is."}, {"name": "--accept-terms", "arg": null, "description": "Turn it on without the y/N question (the terms note still prints first); for a run with no terminal."}, {"name": "--yes", "arg": null, "description": "The same as --accept-terms."}]
     },
     {
       "name": "llm tokens add-key",

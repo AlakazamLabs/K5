@@ -11,7 +11,7 @@ mod common;
 
 use common::parity::PASSPORT;
 use common::stub::Reply;
-use common::vault::{VCase, VCompare, VRig};
+use common::vault::{VCase, VCompare, VRig, NO_QUESTION};
 
 fn ok(body: &str) -> Reply {
     Reply::Answer(200, body.to_string())
@@ -695,9 +695,12 @@ fn secrets_from_stdin() {
     // 0.47.0: turning auto-next on takes no password, a
     // person's role decides: the vault socket is there and never asked.
     // Bite: put the llm-auto-next confirm back and the vault gets a request.
+    // 0.47.8: the terms note prints before anything is sent, and `on`
+    // needs a yes: --accept-terms / --yes, or y at a terminal
+    // ([`auto_next_on_asks_first`]).
     let mut on = daemon(
-        "auto-next on: no confirm",
-        &["tokens", "auto-next", "claude", "on"],
+        "auto-next on --accept-terms: no vault confirm",
+        &["tokens", "auto-next", "claude", "on", "--accept-terms"],
         vec![ok(
             r#"{"tools":[{"tool":"claude","on":true,"by":"owner-token","byCanAct":true}]}"#,
         )],
@@ -707,8 +710,8 @@ fn secrets_from_stdin() {
     on.vault_requests = 0;
     // The daemon still refuses below the floor (an agent, a Member).
     let mut on_refused = daemon(
-        "auto-next on: the daemon refuses",
-        &["tokens", "auto-next", "grok", "on"],
+        "auto-next on --yes: the daemon refuses",
+        &["tokens", "auto-next", "grok", "on", "--yes"],
         vec![Reply::Answer(
             403,
             r#"{"error":{"code":"owner_only","hint":"a person"}}"#.into(),
@@ -833,4 +836,192 @@ fn the_lines_say_the_brand_s_name() {
     if cli != "k2" {
         assert!(crate::common::no_other_command(&ran.out.stdout));
     }
+}
+
+const AUTO_ON: &str = r#"{"tools":[{"tool":"claude","on":true,"by":"owner-token","byCanAct":true}],"note":"n"}"#;
+
+/// `auto-next <tool> on` (and `auto-rotate`) prints the terms note before
+/// it sends anything, then needs a yes: `--accept-terms` / `--yes`, or y at
+/// a terminal (default No). With neither: exit 2, zero requests. Bite: post
+/// before the question (the 0.47.7 order) and the no-yes cases get one
+/// request; drop the question and the terminal's n turns it on.
+#[test]
+fn auto_next_on_asks_first() {
+    let rig = VRig::new();
+    let mut piped_yes = daemon(
+        "auto-next on: no terminal, no flag; a y on the pipe is no yes",
+        &["tokens", "auto-next", "claude", "on"],
+        vec![],
+        2,
+    );
+    piped_yes.stdin = b"y\n".to_vec();
+    let mut tty_y = daemon(
+        "auto-next on at a terminal: y",
+        &["tokens", "auto-next", "claude", "on"],
+        vec![ok(AUTO_ON)],
+        0,
+    );
+    tty_y.tty = Some("y");
+    let mut tty_yes = daemon(
+        "auto-rotate on at a terminal: yes",
+        &["tokens", "auto-rotate", "codex", "on"],
+        vec![ok(AUTO_ON)],
+        0,
+    );
+    tty_yes.tty = Some("yes");
+    let mut tty_n = daemon(
+        "auto-next on at a terminal: n",
+        &["tokens", "auto-next", "claude", "on"],
+        vec![],
+        1,
+    );
+    tty_n.tty = Some("n");
+    let mut tty_enter = daemon(
+        "auto-next on at a terminal: Enter is No",
+        &["tokens", "auto-next", "grok", "on", "--json"],
+        vec![],
+        1,
+    );
+    tty_enter.tty = Some("");
+    let mut tty_flag = daemon(
+        "auto-next on --yes at a terminal: no question",
+        &["tokens", "auto-next", "claude", "on", "--yes"],
+        vec![ok(AUTO_ON)],
+        0,
+    );
+    tty_flag.tty = Some(NO_QUESTION);
+    for c in [
+        daemon(
+            "auto-next on: no terminal, no flag",
+            &["tokens", "auto-next", "claude", "on"],
+            vec![],
+            2,
+        ),
+        daemon(
+            "auto-rotate on --json: no terminal, no flag",
+            &["tokens", "auto-rotate", "grok", "on", "--json"],
+            vec![],
+            2,
+        ),
+        in_session(daemon(
+            "auto-next on in a K2 terminal: no flag",
+            &["tokens", "auto-next", "codex", "on"],
+            vec![],
+            2,
+        )),
+        piped_yes,
+        daemon(
+            "auto-next on --accept-terms --json",
+            &["tokens", "auto-next", "claude", "on", "--accept-terms", "--json"],
+            vec![ok(AUTO_ON)],
+            0,
+        ),
+        daemon(
+            "auto-next on --yes",
+            &["tokens", "auto-next", "--yes", "codex", "on"],
+            vec![ok(AUTO_ON)],
+            0,
+        ),
+        daemon(
+            "auto-next off: no question",
+            &["tokens", "auto-next", "claude", "off"],
+            vec![ok(r#"{"tools":[{"tool":"claude","on":false}],"note":"n"}"#)],
+            0,
+        ),
+        daemon(
+            "auto-next, the list: no question",
+            &["tokens", "auto-next"],
+            vec![ok(r#"{"tools":[],"note":"n"}"#)],
+            0,
+        ),
+        tty_y,
+        tty_yes,
+        tty_n,
+        tty_enter,
+        tty_flag,
+    ] {
+        rig.check(&c);
+    }
+    // What both sides print first is the daemon's own note, in this
+    // brand's name, then the refusal's line.
+    let c = daemon(
+        "auto-next on: the note's words",
+        &["tokens", "auto-next", "claude", "on"],
+        vec![],
+        2,
+    );
+    let ran = rig.run(false, false, &c);
+    let cli = k2_client::brand::CLI_NAME;
+    assert_eq!(
+        ran.out.stderr,
+        format!(
+            "{}\nusage: turning auto-next on needs your yes: answer at a terminal, or pass --accept-terms (or --yes) \u{2014} {cli} llm tokens auto-next claude on --accept-terms\n",
+            core_terms_note()
+        ),
+        "{ran:#?}"
+    );
+    assert!(ran.daemon.is_empty(), "nothing sent: {ran:#?}");
+    assert_eq!(k5_cli::families::llm::terms_note(), core_terms_note());
+    let mut c = daemon(
+        "auto-next on at a terminal: n, the words",
+        &["tokens", "auto-next", "claude", "on"],
+        vec![],
+        1,
+    );
+    c.tty = Some("n");
+    let ran = rig.run(false, false, &c);
+    assert_eq!(
+        ran.out.stderr,
+        format!(
+            "{}\nTurn auto-next on for claude? [y/N] n\nAuto-next not turned on for claude.\n",
+            core_terms_note()
+        ),
+        "{ran:#?}"
+    );
+    assert!(ran.daemon.is_empty(), "nothing sent: {ran:#?}");
+}
+
+/// k2-core's `auto_next::TERMS_NOTE`, read from its source (the CLI
+/// doesn't link k2-core): the `concat!` of its string pieces around
+/// `product_name!()`, with this brand's product name.
+fn core_terms_note() -> String {
+    let src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../k2-core/src/llm_accounts/auto_next.rs"
+    ))
+    .expect("read k2-core's auto_next.rs");
+    let start = src
+        .find("pub const TERMS_NOTE: &str = concat!(")
+        .expect("TERMS_NOTE is a concat! in auto_next.rs");
+    let body = &src[start + "pub const TERMS_NOTE: &str = concat!(".len()..];
+    let body = &body[..body.find(");").expect("the concat!'s end")];
+    let mut out = String::new();
+    let mut rest = body;
+    loop {
+        let piece = rest.trim_start_matches([' ', ',', '\n']);
+        if piece.is_empty() {
+            break;
+        }
+        if let Some(after) = piece.strip_prefix("product_name!()") {
+            out.push_str(k2_client::brand::PRODUCT_NAME);
+            rest = after;
+            continue;
+        }
+        let lit = piece
+            .strip_prefix('"')
+            .unwrap_or_else(|| panic!("a string piece in TERMS_NOTE: {piece:?}"));
+        let end = lit.find('"').expect("the piece's closing quote");
+        // A `\` at a line's end joins the next line, its indent dropped.
+        let mut text = lit[..end].split("\\\n");
+        out.push_str(text.next().expect("one part"));
+        for part in text {
+            out.push_str(part.trim_start());
+        }
+        rest = &lit[end + 1..];
+    }
+    assert!(
+        out.contains("may go against the provider's terms") && !out.contains('\\'),
+        "TERMS_NOTE read whole: {out:?}"
+    );
+    out
 }

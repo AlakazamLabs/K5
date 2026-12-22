@@ -132,6 +132,9 @@ pub struct Line {
     pub usage: bool,
     pub refresh: bool,
     pub clear_default: bool,
+    /// `--accept-terms` (or `--yes`): `auto-next <tool> on` with no
+    /// question; the terms note still prints first.
+    pub accept_terms: bool,
     pub tool: String,
     pub workspace: String,
     pub session: String,
@@ -179,6 +182,7 @@ pub fn parse(words: &[&str]) -> Parsed {
             "--refresh" => l.refresh = true,
             "--clear-default" => l.clear_default = true,
             "--usage" => l.usage = true,
+            "--accept-terms" | "--yes" => l.accept_terms = true,
             "--workspace" | "--session" | "--tool" => {
                 let v = rest.get(i + 1).copied().unwrap_or("");
                 if v.is_empty() {
@@ -543,10 +547,13 @@ pub fn verb(cx: &mut Cx, l: &Line) -> Done {
                 2 => {
                     check(tool_ok(p(0)))?;
                     match p(1) {
-                        "on" => cx.post(
-                            "auto-next/set",
-                            &json_of(&[("tool", p(0).as_bytes()), ("on", &b"__true__"[..])]),
-                        )?,
+                        "on" => {
+                            terms_yes(l, p(0))?;
+                            cx.post(
+                                "auto-next/set",
+                                &json_of(&[("tool", p(0).as_bytes()), ("on", &b"__true__"[..])]),
+                            )?
+                        }
                         "off" => cx.post(
                             "auto-next/set",
                             &json_of(&[("tool", p(0).as_bytes()), ("on", &b"__false__"[..])]),
@@ -590,6 +597,40 @@ pub fn verb(cx: &mut Cx, l: &Line) -> Done {
         "add-key" => add_key(cx, l),
         other => Err(usage_err(&unknown_verb(other))),
     }
+}
+
+/// What `auto-next <tool> on` prints before it asks: the daemon's
+/// `auto_next::TERMS_NOTE` (k2-core), in this brand's name.
+pub fn terms_note() -> String {
+    format!(
+        "When the subscription in use reaches 99% of its limit, {} switches to the next signed-in one by itself. \
+Switching accounts automatically at the limit may go against the provider's terms. It's your decision; it's off unless you turn it on.",
+        k2_client::brand::PRODUCT_NAME
+    )
+}
+
+/// The yes before `auto-next <tool> on` sends anything: the terms note on
+/// stderr, then `--accept-terms` / `--yes`, or a `[y/N]` at a terminal
+/// (default No: exit 1). No terminal and no flag: a `usage:` line, exit 2.
+fn terms_yes(l: &Line, tool: &str) -> Result<(), Exit> {
+    out::stderr_line(&terms_note());
+    if l.accept_terms {
+        return Ok(());
+    }
+    if !prompt::stdin_is_tty() {
+        out::stderr_line(&format!(
+            "usage: turning auto-next on needs your yes: answer at a terminal, or pass --accept-terms (or --yes) \u{2014} {CLI} llm tokens auto-next {tool} on --accept-terms"
+        ));
+        return Err(Exit::Usage);
+    }
+    prompt::prompt(&format!("Turn auto-next on for {tool}? [y/N] "));
+    let answer = prompt::read_line(prompt::Echo::Shown, prompt::AtEof::Drop);
+    let text = String::from_utf8_lossy(answer.expose()).into_owned();
+    if matches!(text.trim_matches([' ', '\t', '\n']), "y" | "Y" | "yes" | "Yes" | "YES") {
+        return Ok(());
+    }
+    out::stderr_line(&format!("Auto-next not turned on for {tool}."));
+    Err(Exit::Error)
 }
 
 /// `pin` and `unpin`.

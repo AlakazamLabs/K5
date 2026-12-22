@@ -86,6 +86,11 @@ pub struct VCase {
     pub files: Vec<PathBuf>,
     /// The folder each side runs in: the project when `None`.
     pub cwd: Option<PathBuf>,
+    /// `Some(answer)`: stdin and stderr are a terminal ([`TTY_DRIVER`]):
+    /// once `[y/N] ` shows there, the answer and a newline are typed
+    /// ([`NO_QUESTION`]: none may show). What the terminal showed comes
+    /// back as stderr, `\r\n` as `\n`.
+    pub tty: Option<&'static str>,
 }
 
 impl VCase {
@@ -108,8 +113,91 @@ impl VCase {
             handed: false,
             files: Vec::new(),
             cwd: None,
+            tty: None,
         }
     }
+}
+
+/// A [`VCase::tty`] answer that types nothing: the run fails if the
+/// command asks `[y/N]`.
+pub const NO_QUESTION: &str = "<no question>";
+
+/// The terminal a [`VCase::tty`] case runs on: the command in a new
+/// session whose controlling terminal is a pty (its stdin and stderr);
+/// stdout stays the rig's pipe. It types the answer once `[y/N] ` shows,
+/// then prints what the terminal showed on its own stderr and exits with
+/// the command's code. Never seeing the question, or seeing one where
+/// none may come, fails loudly (exit 97).
+pub const TTY_DRIVER: &str = r#"
+import fcntl, os, select, subprocess, sys, termios, time
+answer = sys.argv[1]
+cmd = sys.argv[sys.argv.index("--") + 1:]
+m, s = os.openpty()
+def pre():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+p = subprocess.Popen(cmd, stdin=s, stderr=s, preexec_fn=pre)
+os.close(s)
+seen = b""
+def pump(t):
+    global seen
+    r, _, _ = select.select([m], [], [], t)
+    if not r:
+        return False
+    try:
+        b = os.read(m, 65536)
+    except OSError:
+        return None
+    seen += b
+    return bool(b)
+asked = False
+expect = answer != "<no question>"
+end = time.time() + 60
+while time.time() < end:
+    if not expect and b"[y/N] " in seen:
+        p.kill()
+        sys.stderr.write("tty driver: asked [y/N] where no question may come; the terminal showed %r\n" % seen)
+        sys.exit(97)
+    if expect and not asked and b"[y/N] " in seen:
+        os.write(m, answer.encode() + b"\n")
+        asked = True
+    if p.poll() is not None:
+        while pump(0.2):
+            pass
+        break
+    pump(0.05)
+if p.poll() is None:
+    p.kill()
+    sys.stderr.write("tty driver: the command never finished; the terminal showed %r\n" % seen)
+    sys.exit(97)
+if expect and not asked:
+    sys.stderr.write("tty driver: never saw [y/N]; the terminal showed %r\n" % seen)
+    sys.exit(97)
+sys.stderr.write(seen.replace(b"\r\n", b"\n").decode("utf-8", "replace"))
+sys.exit(p.returncode)
+"#;
+
+/// The real `python3` on the test's own `PATH` (never a spy): the
+/// terminal's driver runs on it.
+fn real_python3() -> PathBuf {
+    let path = std::env::var_os("PATH").expect("a PATH");
+    std::env::split_paths(&path)
+        .map(|d| d.join("python3"))
+        .find(|p| p.is_file())
+        .expect("python3 on the test's PATH, for the terminal's driver")
+}
+
+/// `cmd` (program, words, environment, folder) run by [`TTY_DRIVER`].
+fn on_a_terminal(cmd: &Command, answer: &str) -> Command {
+    let mut t = Command::new(real_python3());
+    t.env_clear();
+    t.envs(cmd.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))));
+    if let Some(d) = cmd.get_current_dir() {
+        t.current_dir(d);
+    }
+    t.arg("-c").arg(TTY_DRIVER).arg(answer).arg("--");
+    t.arg(cmd.get_program()).args(cmd.get_args());
+    t
 }
 
 /// One side's run: its output and each stub's normalised requests.
@@ -274,8 +362,11 @@ impl VRig {
             .current_dir(c.cwd.as_deref().unwrap_or(&self.proj))
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .arg(c.noun)
-            .args(&c.args)
-            .stdin(Stdio::piped())
+            .args(&c.args);
+        if let Some(answer) = c.tty {
+            cmd = on_a_terminal(&cmd, answer);
+        }
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().unwrap_or_else(|e| panic!("run {cmd:?}: {e}"));

@@ -324,6 +324,27 @@ print("\x1f".join([one(l.get("state")), one(l.get("url")), one(l.get("code")), o
     done
 }
 
+# The yes before `auto-next <tool> on` sends anything: the terms note
+# (the daemon's auto_next::TERMS_NOTE) on stderr, then --accept-terms /
+# --yes, or a [y/N] at a terminal (default No: exit 1). No terminal and no
+# flag: a usage line, exit 2, nothing sent.
+_llma_auto_next_terms_yes() {
+    local tool="$1" accepted="$2"
+    echo "When the subscription in use reaches 99% of its limit, ${_K2_PRODUCT_NAME} switches to the next signed-in one by itself. Switching accounts automatically at the limit may go against the provider's terms. It's your decision; it's off unless you turn it on." >&2
+    [ "$accepted" = "1" ] && return 0
+    if [ ! -t 0 ]; then
+        echo "usage: turning auto-next on needs your yes: answer at a terminal, or pass --accept-terms (or --yes) — k2 llm tokens auto-next $tool on --accept-terms" >&2
+        exit 2
+    fi
+    printf 'Turn auto-next on for %s? [y/N] ' "$tool" >&2
+    local ans; read -r ans || ans=""
+    case "$ans" in
+        y|Y|yes|Yes|YES) return 0 ;;
+    esac
+    echo "Auto-next not turned on for $tool." >&2
+    exit 1
+}
+
 cmd_llm_accounts() {
     local sub="${1:-}"
     case "$sub" in
@@ -334,7 +355,7 @@ cmd_llm_accounts() {
         _llm_accounts_usage
         return 0
     fi
-    local as_json=0 device=0 usage=0 tool_filter="" pin_ws="" pin_sess="" clear_default="" for_refresh=0
+    local as_json=0 device=0 usage=0 tool_filter="" pin_ws="" pin_sess="" clear_default="" for_refresh=0 accept_terms=0
     local pos=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -343,6 +364,7 @@ cmd_llm_accounts() {
             --refresh) for_refresh=1; shift ;;
             --clear-default) clear_default="__true__"; shift ;;
             --usage) usage=1; shift ;;
+            --accept-terms|--yes) accept_terms=1; shift ;;
             --workspace)
                 [ -n "${2:-}" ] || { echo "usage: --workspace needs a value" >&2; exit 2; }
                 pin_ws="$2"; shift 2 ;;
@@ -548,6 +570,7 @@ for i in items:
                     _llma_tool_ok "${pos[0]}"
                     case "${pos[1]}" in
                         on)
+                            _llma_auto_next_terms_yes "${pos[0]}" "$accept_terms"
                             _llma_post auto-next/set "$(_llma_json tool "${pos[0]}" on __true__)"
                             ;;
                         off)

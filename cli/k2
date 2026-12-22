@@ -44489,7 +44489,9 @@ k2 llm tokens — LLM tokens: subscriptions and API tokens
   k2 llm tokens auto-next [<tool> on|off] [--json]   auto-rotate: Next by itself when the subscription in
                                                      use reaches 99% of its limit. Off by default; may go
                                                      against the provider's terms; a person turns it
-                                                     on, never an agent (Admin or Owner)
+                                                     on, never an agent (Admin or Owner). `on` prints
+                                                     the terms note and asks y/N first; with no
+                                                     terminal, pass --accept-terms (or --yes)
   k2 llm tokens rename <tool> <label> <new-label>
   k2 llm tokens remove <tool> <label> [--clear-default]
                                                      kept in Trash; the server default API token,
@@ -44846,6 +44848,27 @@ print("\x1f".join([one(l.get("state")), one(l.get("url")), one(l.get("code")), o
     done
 }
 
+# The yes before `auto-next <tool> on` sends anything: the terms note
+# (the daemon's auto_next::TERMS_NOTE) on stderr, then --accept-terms /
+# --yes, or a [y/N] at a terminal (default No: exit 1). No terminal and no
+# flag: a usage line, exit 2, nothing sent.
+_llma_auto_next_terms_yes() {
+    local tool="$1" accepted="$2"
+    echo "When the subscription in use reaches 99% of its limit, ${_K2_PRODUCT_NAME} switches to the next signed-in one by itself. Switching accounts automatically at the limit may go against the provider's terms. It's your decision; it's off unless you turn it on." >&2
+    [ "$accepted" = "1" ] && return 0
+    if [ ! -t 0 ]; then
+        echo "usage: turning auto-next on needs your yes: answer at a terminal, or pass --accept-terms (or --yes) — k2 llm tokens auto-next $tool on --accept-terms" >&2
+        exit 2
+    fi
+    printf 'Turn auto-next on for %s? [y/N] ' "$tool" >&2
+    local ans; read -r ans || ans=""
+    case "$ans" in
+        y|Y|yes|Yes|YES) return 0 ;;
+    esac
+    echo "Auto-next not turned on for $tool." >&2
+    exit 1
+}
+
 cmd_llm_accounts() {
     local sub="${1:-}"
     case "$sub" in
@@ -44856,7 +44879,7 @@ cmd_llm_accounts() {
         _llm_accounts_usage
         return 0
     fi
-    local as_json=0 device=0 usage=0 tool_filter="" pin_ws="" pin_sess="" clear_default="" for_refresh=0
+    local as_json=0 device=0 usage=0 tool_filter="" pin_ws="" pin_sess="" clear_default="" for_refresh=0 accept_terms=0
     local pos=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -44865,6 +44888,7 @@ cmd_llm_accounts() {
             --refresh) for_refresh=1; shift ;;
             --clear-default) clear_default="__true__"; shift ;;
             --usage) usage=1; shift ;;
+            --accept-terms|--yes) accept_terms=1; shift ;;
             --workspace)
                 [ -n "${2:-}" ] || { echo "usage: --workspace needs a value" >&2; exit 2; }
                 pin_ws="$2"; shift 2 ;;
@@ -45070,6 +45094,7 @@ for i in items:
                     _llma_tool_ok "${pos[0]}"
                     case "${pos[1]}" in
                         on)
+                            _llma_auto_next_terms_yes "${pos[0]}" "$accept_terms"
                             _llma_post auto-next/set "$(_llma_json tool "${pos[0]}" on __true__)"
                             ;;
                         off)
@@ -63606,9 +63631,9 @@ cmd_schema() {
     {
       "name": "llm tokens auto-next",
       "usage": "k2 llm tokens auto-next [<tool> on|off] [--json]",
-      "description": "Auto-rotate: K2 presses next by itself when the subscription in use reaches 99% of its limit (skipping subscriptions at their limit; 10-minute cooldown). Off by default. Switching accounts automatically may go against the provider's terms, so a person turns it on with their own confirm (Touch ID or a password); agents and K2 terminals can't. Admin or Owner only.",
+      "description": "Auto-rotate: K2 presses next by itself when the subscription in use reaches 99% of its limit (skipping subscriptions at their limit; 10-minute cooldown). Off by default. Switching accounts automatically may go against the provider's terms, so a person turns it on: `on` prints the terms note first, then asks y/N at a terminal (default No) or takes --accept-terms; with neither it exits 2 and sends nothing. Agents and K2 terminals can't. Admin or Owner only.",
       "args": [{"name": "tool", "required": false}, {"name": "on|off", "required": false}],
-      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON as is."}]
+      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON as is."}, {"name": "--accept-terms", "arg": null, "description": "Turn it on without the y/N question (the terms note still prints first); for a run with no terminal."}, {"name": "--yes", "arg": null, "description": "The same as --accept-terms."}]
     },
     {
       "name": "llm tokens add-key",
