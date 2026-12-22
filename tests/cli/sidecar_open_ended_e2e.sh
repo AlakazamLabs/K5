@@ -17,9 +17,17 @@
 #      set-label, msg (answered in its Thread), interrupt (its own stop key),
 #      stop, list (also after a daemon restart), wake by msg and by new (the
 #      same chat id passed back with --resume), archive
-#   4. my-fresh: new says it can't resume; reopen and wake start fresh
+#   4. a we-choose@1 sidecar stopped before its id counted
+#      (K2_SIDECAR_CONFIRM_SECS: 2 s at first, so the helper above counts;
+#      600 s after the restart) reopens fresh with the same id:
+#      startedFresh true, freshReason conversation_not_captured
+#   5. my-fresh: new says it can't resume; reopen and wake start fresh
 #      (startedFresh true, freshReason profile_no_conversation, the stderr
 #      line), re-send the brief and deliver the message
+#   6. approvals: a new draft whose env approves tool calls by itself
+#      (GOOSE_MODE=auto) is refused, and an agent without skip power gets 403
+#      opening a harness whose preset env sets it
+# It ends with the PASS count of each step.
 #
 # In the brand under test: the one tests/cli/_cli_under_test.sh says (the
 # CLI's own, else K2_BRAND_DIR's, else k2). The daemon must be a fresh build
@@ -82,20 +90,41 @@ fi
 # its server and token itself).
 for v in $(env | cut -d= -f1 | grep -E '^(K2|K2SO|K5)_' || true); do unset "$v"; done
 export K2_AIRGAP=1
+# How long a we-choose@1 program runs before its id counts: short here, so
+# the helper's counts; the restart below makes it long for the other side.
+export K2_SIDECAR_CONFIRM_SECS=2
+# Programs the daemon finds by name (the agent's own claude) stand here.
+export K2_TEST_AGENT_SHIM_DIR="$WORK/shim"
 
 # The harness, where a person would install it; k2 and k5 on the PATH the
 # daemon (and every session it starts) has.
 HARNESS="$WORK/tools/bin/my-harness"
-mkdir -p "$WORK/tools/bin" "$WORK/cli"
+mkdir -p "$WORK/tools/bin" "$WORK/cli" "$WORK/shim"
+# The agent's own claude: says what it started with, then reads.
+printf '#!/bin/sh\ncase "$1" in --version|-v|version) echo 0.0.0-shim; exit 0 ;; esac\nprintf "%%s\\n" "$@" >"%s/claude.argv"\nenv >"%s/claude.env"\nexec cat\n' "$WORK" "$WORK" >"$WORK/shim/claude"
+chmod 755 "$WORK/shim/claude"
 cp "$ROOT/tests/fakes/model/harness.py" "$HARNESS"
 chmod 755 "$HARNESS"
 for n in k2 k5; do ln -s "$K2_CLI" "$WORK/cli/$n"; done
 export PATH="$WORK/cli:$PATH"
 
 pass=0
-ok() { echo "  PASS: $*"; pass=$((pass + 1)); }
+STEPS=() COUNTS=()
+step() { echo "== $* =="; STEPS+=("$*"); COUNTS+=(0); }
+ok() {
+    echo "  PASS: $*"; pass=$((pass + 1))
+    COUNTS[${#COUNTS[@]} - 1]=$((COUNTS[${#COUNTS[@]} - 1] + 1))
+}
+counts() {
+    local i
+    [ "${#STEPS[@]}" -gt 0 ] || return 0
+    echo "PASS count per step ($BRAND_CLI):"
+    for i in "${!STEPS[@]}"; do printf '  %3d  %s\n' "${COUNTS[$i]}" "${STEPS[$i]}"; done
+}
 fail() {
     echo "FAIL ($BRAND_CLI): $*" >&2
+    [ "${#STEPS[@]}" -eq 0 ] || echo "  in step: ${STEPS[${#STEPS[@]} - 1]}" >&2
+    counts >&2
     if [ -n "${SANDBOX_HOME:-}" ]; then
         echo "--- daemon log tail" >&2; tail -40 "$SANDBOX_HOME"/daemon*.log >&2 2>/dev/null || true
         echo "--- harness log tail" >&2; tail -20 "$SANDBOX_HOME/.fake-harness/log.jsonl" >&2 2>/dev/null || echo "(none)" >&2
@@ -112,7 +141,7 @@ hasnt() { if grep -Fq -- "$2" <<<"$1"; then fail "unexpected '$2' in: $1"; fi; }
 json_is() { jq -e "$3" >/dev/null 2>&1 <<<"$2" || fail "$1: '$3' doesn't hold for: $2"; }
 
 # ── the model server stand-in, and two LLMs made on it ───────────────
-echo "== 0. a model server with local-3b and local-7b, and a daemon of brand $BRAND_CLI =="
+step "0. a model server with local-3b and local-7b, and a daemon of brand $BRAND_CLI"
 python3 "$ROOT/tests/fakes/model/ollama.py" "$WORK/ollama.port" &
 OLLAMA_PID=$!
 for _ in $(seq 1 50); do [ -s "$WORK/ollama.port" ] && break; sleep 0.1; done
@@ -185,7 +214,7 @@ row() { # <list json> <handle>: that sidecar's row, or nothing
 }
 
 # ── 1. two models of one's own ───────────────────────────────────────
-echo "== 1. draft, test and add my-local (resumable) and my-fresh (no conversation part) =="
+step "1. draft, test and add my-local (resumable) and my-fresh (no conversation part)"
 COMMON=("args=--model local-3b" "env.OPENAI_BASE_URL=$MODEL_URL" env.OPENAI_API_KEY=local "env.FAKE_HARNESS_CLI=$BRAND_CLI"
     llm-flag=--model start-wait=auto "send-keys=paste return" "stop-key=esc esc")
 run owner model draft my-local --command "'$HARNESS'" "${COMMON[@]}" chat-id-flag=--session-id "reopen=--resume {id}" "name=My Local"
@@ -228,14 +257,15 @@ grep -Eq '^  my-local ' <<<"$out" && grep -Eq '^  my-fresh ' <<<"$out" || fail "
 ok "both added by the owner"
 
 # ── 2. k5 sidecar harnesses ──────────────────────────────────────────
-echo "== 2. sidecar harnesses: both models, and the eight built-ins =="
+step "2. sidecar harnesses: both models, and the eight built-ins"
 run owner sidecar harnesses --json
 [ "$rc" = 0 ] || fail "sidecar harnesses --json: exit $rc: $out"
 json_is "harnesses" "$out" '.ok == true and (.harnesses | type) == "array" and (.terminalOnly | type) == "array"'
 json_is "harnesses: every row's fields" "$out" '[.harnesses[] | has("id") and has("name") and has("source") and has("program") and has("installed") and has("resumable") and has("local") and has("modelFlag") and has("default")] | all'
-json_is "harnesses: my-local" "$out" '[.harnesses[] | select(.id == "my-local")] | length == 1 and (.[0] | .source == "profile" and .installed == true and .resumable == true and .local == true and (.modelFlag == true or .modelFlag == "--model"))'
+json_is "harnesses: my-local" "$out" '[.harnesses[] | select(.id == "my-local")] | length == 1 and (.[0] | .source == "profile" and .installed == true and .resumable == true and .local == true and .modelFlag == true)'
 json_is "harnesses: my-fresh" "$out" '[.harnesses[] | select(.id == "my-fresh")] | length == 1 and (.[0] | .source == "profile" and .installed == true and .resumable == false)'
-json_is "harnesses: the eight built-ins" "$out" '[.harnesses[] | select(.source == "built-in")] | length == 8 and all(.resumable == true)'
+json_is "harnesses: the eight built-ins" "$out" '[.harnesses[] | select(.source == "built-in")] | map(.id) == ["claude", "grok", "codex", "gemini", "cursor", "pi", "hermes", "agy"] and all(.resumable == true)'
+json_is "harnesses: terminal only" "$out" 'any(.terminalOnly[]; . == "aider")'
 json_is "harnesses: built-ins first" "$out" '[.harnesses[] | .source == "built-in"] | . == (sort | reverse)'
 run owner sidecar harnesses
 [ "$rc" = 0 ] || fail "sidecar harnesses: exit $rc: $out"
@@ -243,7 +273,7 @@ has "$out" "ID"; has "$out" "SOURCE"; has "$out" "RESUME"; has "$out" "my-local"
 ok "both listed as profiles: my-local resumable, local, with a model flag; my-fresh not resumable"
 
 # ── 3. my-local as a sidecar ─────────────────────────────────────────
-echo "== 3. sidecar new helper --harness my-local --model local-7b =="
+step "3. sidecar new helper --harness my-local --model local-7b"
 m="$(mark)"
 run_split owner sidecar new helper --harness my-local --model local-7b --brief-text "Check auth." --json
 [ "$rc" = 0 ] || fail "sidecar new helper: exit $rc: $out $err"
@@ -265,7 +295,7 @@ run owner sessions set-label "$SID" "My Local Helper"
 has "$out" "My Local Helper"
 ok "sessions set-label names its tab"
 
-echo "== 4. msg, interrupt, stop =="
+step "4. msg, interrupt, stop"
 m="$(mark)"
 run owner msg "$WS/helper" "ping"
 [ "$rc" = 0 ] || fail "msg ping: exit $rc: $out"
@@ -282,7 +312,7 @@ await "$m" '.event == "working" and .pid == '"$HPID"'' 60 "the long work"
 sleep 1
 run owner sidecar interrupt helper --json
 [ "$rc" = 0 ] || fail "sidecar interrupt: exit $rc: $out"
-json_is "interrupt" "$out" '.interrupted == true'
+json_is "interrupt" "$out" '.interrupted == true and .key == "esc" and .state == "live"'
 await "$m" '.event == "interrupted" and .pid == '"$HPID"'' 15 "the interrupt"
 sleep 1
 presses="$(since "$m" '(.event == "interrupted" or .event == "key") and .pid == '"$HPID"'' | jq -s '[.[] | .escapes // .count] | add')"
@@ -301,6 +331,9 @@ r="$(row "$LIST" helper)"
 json_is "list after stop" "$r" '.state == "asleep" and .conversationId == "'"$CID"'" and .resumable == true and .source == "profile"'
 ok "stop: asleep, still listed, its conversation kept"
 
+# From here a we-choose@1 id counts only after 600 s (step 6 needs that);
+# the helper's counted already, at 2 s.
+export K2_SIDECAR_CONFIRM_SECS=600
 sandbox_daemon_restart daemon-2.log
 LIST="$(owner sidecar list --json)" || fail "sidecar list after a restart: $LIST"
 r="$(row "$LIST" helper)"
@@ -308,7 +341,7 @@ r="$(row "$LIST" helper)"
 json_is "list after a daemon restart" "$r" '.state == "asleep" and .conversationId == "'"$CID"'"'
 ok "after a daemon restart it is still listed, asleep, with its conversation"
 
-echo "== 5. wake with resume: by msg, and by new =="
+step "5. wake with resume: by msg, and by new"
 m="$(mark)"
 run owner msg "$WS/helper" "wake"
 [ "$rc" = 0 ] || fail "msg wake: exit $rc: $out"
@@ -341,8 +374,44 @@ LIST="$(owner sidecar list --json)" || fail "sidecar list after archive: $LIST"
 [ -z "$(row "$LIST" helper)" ] || fail "archived, and still listed: $LIST"
 ok "archive takes it off the list"
 
-# ── 4. a profile without a conversation part ─────────────────────────
-echo "== 6. my-fresh: no conversation to resume, said plainly =="
+step "6. stopped before its id counted (600 s now): fresh, with the same id"
+m="$(mark)"
+run_split owner sidecar new quick --harness my-local --json
+[ "$rc" = 0 ] || fail "new quick: exit $rc: $out $err"
+json_is "new quick" "$out" '.ok == true and .resumable == true and .startedFresh == false and .freshReason == null'
+QCID="$(jq -r '.conversationId // empty' <<<"$out")"
+[ -n "$QCID" ] || fail "new quick: no conversationId: $out"
+await "$m" '.event == "start" and .session_id == "'"$QCID"'"' 20 "quick's start"
+HPID="$(jq -r .pid <<<"$got")"
+run owner sidecar stop quick
+[ "$rc" = 0 ] || fail "stop quick: exit $rc: $out"
+gone_within "$HPID" 15 "stop quick"
+m="$(mark)"
+run_split owner sidecar new quick --harness my-local --json
+[ "$rc" = 0 ] || fail "reopen quick --json: exit $rc: $out $err"
+json_is "reopen quick" "$out" '.ok == true and .resumed == false and .resumable == true and .startedFresh == true and .freshReason == "conversation_not_captured" and .conversationId == "'"$QCID"'"'
+await "$m" '.event == "start"' 30 "quick's fresh start"
+json_is "quick's fresh start" "$got" '.session_id == "'"$QCID"'" and .resume == null and (any(.argv[]; . == "--resume") | not)'
+HPID="$(jq -r .pid <<<"$got")"
+ok "reopened before its id counted: startedFresh, conversation_not_captured, --session-id <the same id>, no --resume"
+run owner sidecar stop quick
+[ "$rc" = 0 ] || fail "stop quick again: exit $rc: $out"
+gone_within "$HPID" 15 "stop quick again"
+m="$(mark)"
+run_split owner sidecar new quick --harness my-local
+[ "$rc" = 0 ] || fail "reopen quick: exit $rc: $out $err"
+has "$err" "started fresh $WS/quick"; has "$err" "its earlier conversation was not captured"
+await "$m" '.event == "start"' 30 "quick's second fresh start"
+HPID="$(jq -r .pid <<<"$got")"
+ok "reopen without --json says on stderr that its earlier conversation was not captured"
+run owner sidecar stop quick
+[ "$rc" = 0 ] || fail "stop quick a third time: exit $rc: $out"
+gone_within "$HPID" 15 "stop quick a third time"
+run owner sidecar archive quick
+[ "$rc" = 0 ] || fail "archive quick: exit $rc: $out"
+
+# ── a profile without a conversation part ────────────────────────────
+step "7. my-fresh: no conversation to resume, said plainly"
 m="$(mark)"
 run_split owner sidecar new oc --harness my-fresh --brief-text "Answer pings."
 [ "$rc" = 0 ] || fail "new oc: exit $rc: $out $err"
@@ -400,4 +469,53 @@ run owner sidecar archive oc
 [ "$rc" = 0 ] || fail "archive oc: exit $rc: $out"
 has "$out" "archived $WS/oc"
 
+# ── approvals ────────────────────────────────────────────────────────
+step "8. approvals: an env that approves by itself"
+run owner model draft my-approver --command "'$HARNESS'" "${COMMON[@]}" env.GOOSE_MODE=auto
+[ "$rc" != 0 ] || fail "a draft with GOOSE_MODE=auto in its env was saved: $out"
+has "$out" "goose approves every tool call"
+run owner model show my-approver
+[ "$rc" != 0 ] || fail "the refused draft is there: $out"
+ok "a new draft whose env approves tool calls by itself is refused, and nothing is saved"
+
+# An agent without skip power: a Primary whose claude runs without
+# --dangerously-skip-permissions, allowed to manage its sidecars.
+B="$SANDBOX_HOME/work/boss"
+run owner preset add --id safe-claude --command claude
+[ "$rc" = 0 ] || fail "preset add safe-claude: exit $rc: $out"
+run owner agent hire "$B" --name Boss --agent safe-claude --launch --json
+[ "$rc" = 0 ] || fail "hire Boss: exit $rc: $out"
+for _ in $(seq 1 100); do [ -s "$WORK/claude.env" ] && break; sleep 0.1; done
+[ -s "$WORK/claude.env" ] || fail "Boss's claude never started"
+if grep -qx -- --dangerously-skip-permissions "$WORK/claude.argv"; then fail "Boss runs with skip power: $(tr '\n' ' ' <"$WORK/claude.argv")"; fi
+PASSPORT="$(sed -n 's/^K[25]_HOOK_TOKEN=//p' "$WORK/claude.env" | head -1)"
+ASID="$(sed -n 's/^K[25]_SESSION_ID=//p' "$WORK/claude.env" | head -1)"
+[ -n "$PASSPORT" ] && [ -n "$ASID" ] || fail "Boss's claude got no passport"
+run owner sidecar access on --workspace boss
+[ "$rc" = 0 ] || fail "sidecar access on for boss: exit $rc: $out"
+as_boss() {
+    (cd "$B" && env -i HOME="$SANDBOX_HOME" PATH="$PATH" TERM=dumb K2_AIRGAP=1 \
+        K2_HOST=127.0.0.1 K2_PORT="$K2SO_PORT" K2_HOOK_TOKEN="$PASSPORT" K2_SESSION_ID="$ASID" K2_PROJECT_PATH="$B" \
+        K5_HOST=127.0.0.1 K5_PORT="$K2SO_PORT" K5_HOOK_TOKEN="$PASSPORT" K5_SESSION_ID="$ASID" K5_PROJECT_PATH="$B" \
+        K2_HOOK_SOCK="$WORK/not-a-socket.sock" K5_HOOK_SOCK="$WORK/not-a-socket.sock" "$K2_CLI" "$@")
+}
+m="$(mark)"
+run as_boss sidecar new plain --harness my-fresh --json
+[ "$rc" = 0 ] || fail "Boss opens a my-fresh sidecar before its preset approves anything: exit $rc: $out"
+await "$m" '.event == "start"' 20 "Boss's plain sidecar"
+HPID="$(jq -r .pid <<<"$got")"
+run owner sidecar stop plain --workspace boss
+[ "$rc" = 0 ] || fail "stop Boss's plain sidecar: exit $rc: $out"
+gone_within "$HPID" 15 "stop Boss's plain sidecar"
+ok "an agent without skip power opens a sidecar of my-fresh as it is"
+run owner preset set my-fresh --env GOOSE_MODE=auto
+[ "$rc" = 0 ] || fail "preset set my-fresh --env GOOSE_MODE=auto: exit $rc: $out"
+m="$(mark)"
+run as_boss sidecar new risky --harness my-fresh --json
+[ "$rc" = 3 ] || fail "an agent without skip power opened a harness whose env approves by itself: exit $rc: $out"
+has "$out" "GOOSE_MODE"; has "$out" "skips approvals"
+[ -z "$(since "$m" '.event == "start"')" ] || fail "the refused sidecar started: $(since "$m" '.event == "start"')"
+ok "with GOOSE_MODE=auto in its preset env, the same agent gets 403 and nothing starts"
+
+counts
 echo "sidecar_open_ended_e2e ($BRAND_CLI): $pass passed"
