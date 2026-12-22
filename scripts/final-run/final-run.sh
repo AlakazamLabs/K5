@@ -224,6 +224,7 @@ log "commit $SHA ($VERSION), $MODE run, nonce $NONCE, brands $BRANDS, ${#PLANNED
 AV=(); for n in ${AVOID[@]+"${AVOID[@]}"}; do AV+=(--avoid "$n"); done
 script() { cat "$HERE/jobs/common.sh" "$HERE/jobs/$1"; }
 COPY_B64="$(base64 < "$HERE/cli_brand_copy.py" | tr -d '\n')"
+FEAT_B64="$(base64 < "$HERE/feature-sets.tsv" | tr -d '\n')"
 
 # Stopped half way: cancel what this run sent and hasn't finished, clear its caches.
 on_stop() {
@@ -304,7 +305,7 @@ spare_cache() {
     local b="$1" g="$2" busy="$3" f="$OUT/spare-$1-$2" cache="fr-$S8-$NONCE-$1-${2}9" r i
     if mkdir "$f.lock" 2>/dev/null; then
         log "$b $g: a spare build off $busy, for the jobs that waited too long there"
-        r=$(submit "build-$b-${g}9" build "$b" build "$g" 60m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g")" -- \
+        r=$(submit "build-$b-${g}9" build "$b" build "$g" 60m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g"),FR_FEATSETS_B64=$FEAT_B64" -- \
             --os linux --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$g") --timeout 2h ${AV[@]+"${AV[@]}"} --avoid "$busy") || { echo FAILED > "$f"; return 1; }
         echo "$cache" >> "$OUT/caches.txt"
         if collect "build-$b-${g}9" "${r%% *}" 0 && grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-${g}9/log.txt"; then echo "$cache" > "$f"; else echo FAILED > "$f"; fi
@@ -412,7 +413,7 @@ mac_job() {
     local b="$1" where=(--os macos ${AV[@]+"${AV[@]}"}) r
     # A Mac named in the settings is pinned on purpose (the fast Mac lane): --avoid can't go with a named node.
     [ -n "$MAC_NODE" ] && where=("$MAC_NODE")
-    r=$(submit "mac-$b" mac "$b" core - 20m mac.sh "FR_BRAND=$b" -- "${where[@]}" --needs cmake@3,cargo-nextest,node@22 --cpus 7 --mem 12G --timeout 2h) \
+    r=$(submit "mac-$b" mac "$b" core - 20m mac.sh "FR_BRAND=$b,FR_FEATSETS_B64=$FEAT_B64" -- "${where[@]}" --needs cmake@3,cargo-nextest,node@22 --cpus 7 --mem 12G --timeout 2h) \
         && collect "mac-$b" "${r%% *}" 240
 }
 
@@ -454,7 +455,7 @@ only_brand() {
                 if [ -n "$found" ]; then where=("${found%% *}"); warm=1; log "$b $g: building on ${found%% *}, where ${w:0:10} was built (its warm target folder)"
                 else log "$b $g: no node holds a build of ${w:0:10}: building cold where K5 places it"; fi
             fi
-            r=$(submit "build-$b-${g}1" build "$b" build "$g" 30m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g")$([ "$warm" = 1 ] && echo ",FR_WARM=1")" -- \
+            r=$(submit "build-$b-${g}1" build "$b" build "$g" 30m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g"),FR_FEATSETS_B64=$FEAT_B64$([ "$warm" = 1 ] && echo ",FR_WARM=1")" -- \
                 "${where[@]}" --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$g") --timeout 2h) || return 1
             echo "$cache" >> "$OUT/caches.txt"
             ( collect "build-$b-${g}1" "${r%% *}" 200 ) || true
@@ -512,8 +513,8 @@ else
                     # The fallback still keeps a replica off the nodes of its own group's earlier replicas.
                     for n in ${used[@]+"${used[@]}"}; do [ "${n%%=*}" = "$b-$gn" ] && mine+=(--avoid "${n#*=}"); done
                     opts=(--os linux --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$gn") --timeout 2h ${AV[@]+"${AV[@]}"})
-                    out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn")" -- "${opts[@]}" ${spread[@]+"${spread[@]}"}) \
-                        || out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn")" -- "${opts[@]}" ${mine[@]+"${mine[@]}"}) \
+                    out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${spread[@]+"${spread[@]}"}) \
+                        || out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn"),FR_FEATSETS_B64=$FEAT_B64" -- "${opts[@]}" ${mine[@]+"${mine[@]}"}) \
                         || { log "build-$b-$gn$r not sent"; continue; }
                     echo "$cache" >> "$OUT/caches.txt"
                     n="${out#* }"; [ -n "$n" ] && [ "$n" != "$out" ] && [ "$n" != node-planned ] && used+=("$b-$gn=$n")

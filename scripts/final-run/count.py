@@ -26,7 +26,7 @@ from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUST_PARTS = ["daemon-unit", "daemon-int", "core", "crates", "features"]
-PART_ORDER = RUST_PARTS + ["one-process", "cli", "web", "web-typecheck", "mac-core", "mac-keychain"]
+PART_ORDER = RUST_PARTS + ["one-process", "cli", "web", "web-typecheck", "mac-core", "mac-crates", "mac-keychain"]
 KNOWN_PARTS = set(PART_ORDER)
 
 
@@ -308,6 +308,9 @@ def collect(run):
     targeted = meta.get("mode") == "targeted"
     for j in jobs:
         b, kind = j["brand"], j["kind"]
+        for m in re.finditer(r"^FR LEFTOUT (.+)$", j["log"], re.M):
+            if " | " not in m.group(1):
+                leftout.add((m.group(1), f"({b})"))
         if kind == "build":
             timing("build", b, j)
             continue
@@ -477,6 +480,28 @@ def collect(run):
             rows[(b, "mac-core")]["missing"] += len(expected - got)
             rows[(b, "mac-core")]["ignored"] += len(read_list((find(j, "ignored-mac.txt") or [None])[0]))
             rows[(b, "mac-core")]["reported_shards"] += 1
+            # The extra crates and feature sets the Mac lane ran (feature-sets.tsv).
+            for ex in find(j, "expected-mac-*.txt"):
+                n = os.path.basename(ex)[len("expected-mac-"):-len(".txt")]
+                want = set(read_list(ex))
+                rows[(b, "mac-crates")]["expected_shards"] += 1
+                jx = find(j, f"junit-mac-{n}.xml")
+                cs = junit_cases(jx[0], "mac") if jx else None
+                if cs is None:
+                    miss(b, "mac-crates", j["name"], f"{n}: no readable JUnit")
+                    continue
+                got = set()
+                for c in cs:
+                    got.add((c["binary"], c["test"]))
+                    nm = f"{n}: {c['binary']} {c['test']}"
+                    if c["status"] == "passed":
+                        rows[(b, "mac-crates")]["passed"] += 1
+                    elif c["status"] == "skipped":
+                        rows[(b, "mac-crates")]["skipped"] += 1
+                    else:
+                        red("mac-crates", b, nm, j["name"], c["msg"])
+                rows[(b, "mac-crates")]["missing"] += len(want - got)
+                rows[(b, "mac-crates")]["reported_shards"] += 1
             # The keychain's hygiene is a result too.
             rows[(b, "mac-keychain")]["expected_shards"] += 1
             kc = re.search(r"^FR KEYCHAIN tests run: (\d+)", j["log"], re.M)
@@ -707,7 +732,7 @@ def report(run):
     for r in c["oneproc_reds"]:
         out.append(f"- {r['brand']} `{r['binary']}` `{r['test']}`: {r['where']}; alone: {r['alone']}")
     out.append("\n## Left out\n")
-    out += [f"- tests/cli/{n}: {w}" for n, w in c["leftout"]]
+    out += [f"- tests/cli/{n}: {w}" if w.startswith("a help-page") else f"- {n} {w}" for n, w in c["leftout"]]
     out += [f"- {n}" for n in meta.get("leftOut", [])]
     out.append("\n## Slowest 20 tests\n\n| secs | brand | part | test |\n|--:|---|---|---|")
     for s, b, p, name in sorted(c["slow"], reverse=True)[:20]:
@@ -723,7 +748,7 @@ def report(run):
               wallSecs=wall, countingSecs=round(counting, 1), phases=c["phases"], table=table, problems=c["problems"], missing=c["missing"],
               reds=c["reds"], oneProcessReds=c["oneproc_reds"], webBase=c["web_base"], webBaseNoLongerRed=c["base_gone"],
               knownNotSeen=[dict(row=k["row"], part=k["part"], brand=k["brand"], name=k["name"]) for k in unseen],
-              leftOut=[f"tests/cli/{n}: {w}" for n, w in c["leftout"]] + meta.get("leftOut", []),
+              leftOut=[f"tests/cli/{n}: {w}" if w.startswith("a help-page") else f"{n} {w}" for n, w in c["leftout"]] + meta.get("leftOut", []),
               slowest=[dict(secs=s, brand=b, part=p, test=n) for s, b, p, n in sorted(c["slow"], reverse=True)[:20]],
               jobs=[dict(name=j["name"], id=j["id"], kind=j["kind"], brand=j["brand"], node=j["get"].get("node"), state=j["get"].get("state"),
                          exit=j["get"].get("exit"), queueSecs=j["get"].get("queueSecs"), durationSecs=j["get"].get("durationSecs")) for j in c["jobs"]])
@@ -827,6 +852,7 @@ def selftest():
         "mac fewer tests than listed": (dict(m1=mac(expected="k2-core a::ok\nk2-core a::two\n")), {}, False),
         "mac keychain list changed": (dict(m1=mac(log=mac_log.replace("search list unchanged", "SEARCH LIST CHANGED"))), {}, False),
         "mac keychain tests 0": (dict(m1=mac(log=mac_log.replace("run: 20", "run: 0"))), {}, False),
+        "a Mac feature set with no JUnit": (dict(m1=dict(mac(), files=dict(mac()["files"], **{"expected-mac-kessel-term-local.txt": "kessel-term a::t\n"}))), {}, False),
         "mac keychain leftovers": (dict(m1=mac(log=mac_log.replace("left: 0", "left: 2"))), {}, False),
         "nothing planned": (dict(), dict(planned=[]), False),
         "planned job never sent": (dict(s1=shard()), dict(planned=[dict(name="s1", kind="shard", brand="k5", part="1/2"), dict(name="s2", kind="shard", brand="k5", part="2/2")]), False),

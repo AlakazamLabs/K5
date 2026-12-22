@@ -1,0 +1,9 @@
+# feature-sets.tsv: extra feature sets the final run builds and tests for a crate, beyond its
+# default features (which the core group already tests, each crate on its own).
+# Columns (tab-separated): crate, a short name, the cargo feature flags (- for none), lanes (linux, mac or linux,mac).
+# A crate the commit doesn't have yet is named as left out in the report, never silently skipped.
+# Linux runs these in the core group (one archive each, both brands); the Mac lane runs them after
+# k2-core, the default features too.
+kessel-term	default	-	mac
+kessel-term	no-default	--no-default-features	linux,mac
+kessel-term	local-pty	--no-default-features --features local-pty,wire,osc-5377	linux,mac

@@ -39,5 +39,26 @@ fr_say "KEYCHAIN tests run: $(grep -cE '<testcase name="[^"]*macos_keychain_test
 fr_say "TRASH tests run: $(grep -cE '<testcase name="[^"]*(safe_delete|trash)' "$FR_OUT/junit-mac.xml" 2>/dev/null)"
 [ "$(security list-keychains -d user 2>/dev/null)" = "$K" ] && fr_say "KEYCHAIN search list unchanged" || { fr_say "KEYCHAIN SEARCH LIST CHANGED"; fr_red; }
 kc=$(ls "${TMPDIR:-/tmp}" | grep -c '^k2-kc-'); fr_say "KEYCHAIN temporary ones left: $kc"; [ "$kc" = 0 ] || fr_red
+# Extra crates and feature sets on the Mac (feature-sets.tsv, sent as FR_FEATSETS_B64).
+printf '%s' "${FR_FEATSETS_B64:-}" | base64 -d 2>/dev/null | grep -vE '^#|^$' > "$HOME/featsets.tsv"
+cargo metadata --locked --no-deps --format-version 1 > "$HOME/meta.json" 2>/dev/null
+while IFS=$'\t' read -r crate name flags lanes; do
+    [ "$flags" = - ] && flags=""
+    case ",$lanes," in *,mac,*) ;; *) continue ;; esac
+    if ! python3 -c 'import json,sys;m=json.load(open(sys.argv[1]));ws=set(m["workspace_members"]);sys.exit(0 if any(p["name"]==sys.argv[2] and p["id"] in ws for p in m["packages"]) else 1)' "$HOME/meta.json" "$crate"; then
+        fr_say "LEFTOUT $crate ($name) on the Mac: not a crate of this commit yet"; continue
+    fi
+    n="$crate-$name"
+    # shellcheck disable=SC2086
+    cargo nextest list --locked -p "$crate" $flags --message-format oneline > "$FR_OUT/expected-mac-$n.txt" 2> "$HOME/l.log" || { tail -20 "$HOME/l.log"; fr_say "MACSET $n build FAILED"; fr_red; continue; }
+    touch "$HOME/run-start"; t=$SECONDS
+    # shellcheck disable=SC2086
+    cargo nextest run --locked -p "$crate" $flags --profile ci --test-threads "$FR_CPUS" --no-tests=fail \
+        --status-level pass --final-status-level fail > "$HOME/run-$n.log" 2>&1
+    r=$?; [ "$r" = 0 ] || fr_red
+    f=$(find "$FR_ROOT/target" "${CARGO_TARGET_DIR:-/nonexistent}" -name junit.xml -newer "$HOME/run-start" 2>/dev/null | head -1)
+    [ -n "$f" ] && cp "$f" "$FR_OUT/junit-mac-$n.xml" || { fr_say "NO JUNIT mac $n"; fr_red; }
+    fr_say "MACSET $n rc=$r secs=$((SECONDS - t)) | $(grep -E '^ *Summary \[' "$HOME/run-$n.log" | tail -1 | sed -E 's/^ +//')"
+done < "$HOME/featsets.tsv"
 fr_say "JOB DONE mac after ${SECONDS}s (exit $FR_RC)"
 exit "$FR_RC"

@@ -144,6 +144,18 @@ for p in sorted(m["packages"], key=lambda p: p["name"]):
 PY
 )
         for c in $OTHERS; do arch "crate-$c" -p "$c"; done
+        # Extra feature sets (feature-sets.tsv, sent as FR_FEATSETS_B64), each its own archive.
+        printf '%s' "${FR_FEATSETS_B64:-}" | base64 -d 2>/dev/null | grep -vE '^#|^$' > "$HOME/featsets.tsv"
+        while IFS=$'\t' read -r crate name flags lanes; do
+            [ "$flags" = - ] && flags=""
+    case ",$lanes," in *,linux,*) ;; *) continue ;; esac
+            if python3 -c 'import json,sys;m=json.load(open(sys.argv[1]));ws=set(m["workspace_members"]);sys.exit(0 if any(p["name"]==sys.argv[2] and p["id"] in ws for p in m["packages"]) else 1)' "$HOME/meta.json" "$crate"; then
+                # shellcheck disable=SC2086
+                arch "feat-$crate-$name" -p "$crate" $flags
+            else
+                fr_say "LEFTOUT $crate ($name): not a crate of this commit yet"
+            fi
+        done < "$HOME/featsets.tsv"
         ;;
 esac
 step sib-ptyd cargo build --locked -p k2-ptyd --bins
