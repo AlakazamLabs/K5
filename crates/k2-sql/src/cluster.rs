@@ -1080,6 +1080,15 @@ pub fn ensure_named_cluster(
 ) -> Result<Cluster, EnsureError> {
     use k2_root_proto::pg_named::{self as named, ClusterName};
     pg_major::check_target(major, false, pg_major::today_days()).map_err(EnsureError::Policy)?;
+    if name == pg_major::CLUSTER_NAME {
+        // `<M>/main` is the major's own cluster, every workspace's: nothing
+        // needs one made by hand (the default for new databases is made on
+        // the first create that needs it), and a named cluster is one
+        // workspace's.
+        return Err(EnsureError::Usage(format!(
+            "main is the {major}/main cluster {PRODUCT_NAME} makes itself, for every workspace: a plain `{CLI_NAME} db create` (or `--major {major}`) makes it when a database needs it, and no database service waits for it. A named cluster is one workspace's: give it another name"
+        )));
+    }
     let Some(n) = ClusterName::parse(name) else {
         return Err(EnsureError::Usage(format!(
             "{name:?} is not a cluster name {PRODUCT_NAME} makes: 2-24 of a-z, 0-9 and _, starting with a letter, never main"

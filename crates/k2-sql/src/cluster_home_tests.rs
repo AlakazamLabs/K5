@@ -214,3 +214,17 @@ fn a_5432_main_beside_named_clusters_is_home_and_the_stray_is_found() {
     let h = crate::supervisor::refresh_health_with(&ops);
     assert_eq!(h["state"], "running", "{h}");
 }
+
+/// `main` stays refused as a named cluster's name, and says why: it is the
+/// major's own cluster, made when a plain create needs it.
+#[test]
+fn main_is_not_a_named_cluster_and_the_refusal_says_why() {
+    let _g = crate::sql_server_test_lock();
+    reset("running");
+    let ops = box_ops(&[A], "5433", &[]);
+    match ensure_named_cluster(&ops, 16, "main", None, false, "p-a") {
+        Err(EnsureError::Usage(h)) => assert!(h.starts_with("main is the 16/main cluster") && h.contains("db create"), "{h}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(ops.recorded().iter().all(|l| !l.contains("ensure-cluster")), "nothing sent: {:?}", ops.recorded());
+}
