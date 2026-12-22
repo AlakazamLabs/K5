@@ -65,7 +65,7 @@ fn resolve_native(launcher: Launcher, program: &str, args: &[String], path: &str
     }
     #[cfg(windows)]
     {
-        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_PATHEXT.into());
         let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
         resolve_for(launcher, program, args, path, &pathext, &comspec, |p| p.is_file(), |p| {
             // A shim is a few hundred bytes; anything big is no npm shim.
@@ -78,6 +78,9 @@ fn resolve_native(launcher: Launcher, program: &str, args: &[String], path: &str
     }
 }
 
+/// `PATHEXT` when the environment has none: what cmd.exe runs.
+pub const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+
 /// Windows: where `program` (a bare name) is on `path`, by cmd.exe's
 /// rule (`PATHEXT`; an extensionless file is never a program).
 #[cfg(windows)]
@@ -85,8 +88,63 @@ pub fn which(program: &str, path: &str) -> Option<PathBuf> {
     if program.is_empty() || program.contains(['/', '\\']) {
         return None;
     }
-    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-    find_on_path(program, &split_search_dirs(path), &pathext, &|p: &Path| p.is_file())
+    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_PATHEXT.into());
+    find_program(program, path, &pathext, |p: &Path| p.is_file())
+}
+
+/// Where `program` is, by cmd.exe's rule: a name with an extension as
+/// given, one without only as `<name><PATHEXT>` (never an extensionless
+/// file); a path in its own folder, a bare name on `path` (a Windows PATH,
+/// `;` between folders). `exists` is injected, so any OS can test it.
+pub fn find_program(program: &str, path: &str, pathext: &str, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    if program.is_empty() {
+        return None;
+    }
+    find_on_path(program, &split_search_dirs(path), pathext, &exists)
+}
+
+/// Windows: whether a ConPTY start of `program` runs it through cmd.exe
+/// (a `.bat`/`.cmd` that is no shim K2 runs without it, or a cmd.exe
+/// built-in), where no argument may hold a line break ([`bat_arg`]).
+/// Always false elsewhere.
+pub fn runs_through_cmd(program: &str, path: &str) -> bool {
+    #[cfg(not(windows))]
+    {
+        let _ = (program, path);
+        false
+    }
+    #[cfg(windows)]
+    {
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_PATHEXT.into());
+        runs_through_cmd_for(program, path, &pathext, |p| p.is_file(), |p| {
+            let meta = std::fs::metadata(p).ok()?;
+            if meta.len() > SHIM_MAX_BYTES {
+                return None;
+            }
+            std::fs::read_to_string(p).ok()
+        })
+    }
+}
+
+/// Testable core of [`runs_through_cmd`] (`exists` and `read` injected).
+/// A batch file whose path no quoting keeps counts too: it is refused.
+pub fn runs_through_cmd_for(
+    program: &str,
+    path: &str,
+    pathext: &str,
+    exists: impl Fn(&Path) -> bool,
+    read: impl Fn(&Path) -> Option<String>,
+) -> bool {
+    match resolve_for(Launcher::Pty, program, &[], path, pathext, "cmd.exe", exists, read) {
+        Ok((_, args)) => args.len() == CMD_WRAPPER.len() + 1 && args[..CMD_WRAPPER.len()].iter().map(String::as_str).eq(CMD_WRAPPER),
+        Err(_) => true,
+    }
+}
+
+/// Whether cmd.exe can take `arg` as written ([`bat_arg`]): no line break
+/// or NUL.
+pub fn cmd_can_carry(arg: &str) -> bool {
+    !arg.contains(['\r', '\n', '\0'])
 }
 
 /// The switches of the cmd.exe wrapper [`resolve_for`] builds; its last
@@ -236,7 +294,7 @@ fn cmd_payload(head: String, args: &[String]) -> Option<String> {
 /// expanded); backslashes before a quote are doubled. `None` for a line
 /// break or a NUL: cmd.exe ends the command there, and no escape keeps it.
 pub fn bat_arg(arg: &str) -> Option<String> {
-    if arg.contains(['\r', '\n', '\0']) {
+    if !cmd_can_carry(arg) {
         return None;
     }
     const UNQUOTED: &str = r"#$*+-./:?@\_";
@@ -1078,6 +1136,64 @@ mod tests {
             let r = resolve_for_pty(program, &args, r"C:\empty", ".EXE", "cmd.exe", exists_in(&none));
             assert_eq!(r, Err(Refused { program: program.to_string() }), "{program:?}");
             assert!(r.unwrap_err().to_string().contains("nothing was started"));
+        }
+    }
+
+    /// A sidecar's binary check finds what a spawn finds: by PATHEXT,
+    /// in a named folder too, never an extensionless file.
+    #[test]
+    fn find_program_follows_pathext_on_path_and_in_a_named_folder() {
+        let npm = PathBuf::from(r"C:\Users\x\AppData\Roaming\npm");
+        let tools = PathBuf::from(r"C:\tools");
+        let files: HashSet<PathBuf> = [npm.join("claude"), npm.join("claude.cmd"), tools.join("grok.exe")].into_iter().collect();
+        let path = format!(r"C:\empty;{};{}", npm.display(), tools.display());
+        assert_eq!(find_program("claude", &path, DEFAULT_PATHEXT, exists_in(&files)), Some(npm.join("claude.cmd")));
+        assert_eq!(find_program("grok", &path, DEFAULT_PATHEXT, exists_in(&files)), Some(tools.join("grok.exe")));
+        assert_eq!(find_program("grok.exe", &path, DEFAULT_PATHEXT, exists_in(&files)), Some(tools.join("grok.exe")));
+        assert_eq!(find_program("claude", &path, ".EXE", exists_in(&files)), None, "only the extensionless script is left");
+        assert_eq!(find_program("", &path, DEFAULT_PATHEXT, exists_in(&files)), None);
+        assert_eq!(find_program("codex", &path, DEFAULT_PATHEXT, exists_in(&files)), None);
+    }
+
+    /// Which starts go through cmd.exe (and so can't take a line
+    /// break in an argument): a batch file no shim rule runs without it,
+    /// and a built-in; never an `.exe`, nor an npm shim K2 runs directly.
+    #[test]
+    fn runs_through_cmd_only_for_a_batch_file_cmd_exe_must_run() {
+        let npm = PathBuf::from(r"C:\Users\x\AppData\Roaming\npm");
+        let node = PathBuf::from(r"C:\Program Files\nodejs").join("node.exe");
+        let cli = npm.join(r"node_modules\@anthropic-ai\claude-code\cli.js");
+        let hooks = PathBuf::from(r"C:\hooks");
+        let files: HashSet<PathBuf> =
+            [npm.join("claude.cmd"), node, cli.clone(), npm.join("grok.exe"), hooks.join("model.cmd"), hooks.join("run.bat")].into_iter().collect();
+        let path = format!(r"{};C:\Program Files\nodejs;{}", npm.display(), hooks.display());
+        let read = |p: &Path| -> Option<String> { (p.file_name()?.to_str()? == "claude.cmd").then(|| MODERN_SHIM.to_string()) };
+        let through = |program: &str, files: &HashSet<PathBuf>| runs_through_cmd_for(program, &path, ".EXE;.BAT;.CMD", exists_in(files), read);
+        assert!(!through("claude", &files), "an npm shim runs node directly");
+        assert!(!through("grok", &files), "an .exe");
+        assert!(through("model", &files), "a .cmd that is no shim");
+        assert!(through("run", &files));
+        assert!(through(&hooks.join("model.cmd").to_string_lossy(), &files), "named by its path");
+        assert!(through("echo", &files), "a cmd.exe built-in");
+        assert!(!through("missing", &files), "not found: the spawn says so itself");
+        // The shim's target gone: the shim is a batch file again.
+        let no_cli: HashSet<PathBuf> = files.iter().filter(|p| **p != cli).cloned().collect();
+        assert!(through("claude", &no_cli));
+        // Not Windows: never.
+        if !cfg!(windows) {
+            assert!(!runs_through_cmd("model.cmd", &path));
+        }
+    }
+
+    #[test]
+    fn cmd_can_carry_everything_but_a_line_break_or_nul() {
+        for arg in ["", "one", "a & b | c", "\"quoted\"", "%PATH%", "tab\there"] {
+            assert!(cmd_can_carry(arg), "{arg:?}");
+            assert!(bat_arg(arg).is_some(), "{arg:?}");
+        }
+        for arg in ["one\ntwo", "one\r\ntwo", "cr\r", "nul\0"] {
+            assert!(!cmd_can_carry(arg), "{arg:?}");
+            assert_eq!(bat_arg(arg), None, "{arg:?}");
         }
     }
 }

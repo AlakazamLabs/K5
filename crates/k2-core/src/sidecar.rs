@@ -255,7 +255,19 @@ impl HarnessPreset {
 }
 
 fn basename(program: &str) -> &str {
-    program.rsplit('/').next().unwrap_or(program)
+    program_name(program, cfg!(windows))
+}
+
+/// A program's name in a path: after the last `/`. On Windows (`windows`)
+/// after the last `\` or `/` too, without quotes or a program extension
+/// (`C:\…\npm\codex.cmd` → `codex`), as
+/// [`crate::workspace::provider_resume::windows_program_name`] reads it.
+pub fn program_name(program: &str, windows: bool) -> &str {
+    if windows {
+        crate::workspace::provider_resume::windows_program_name(program)
+    } else {
+        program.rsplit('/').next().unwrap_or(program)
+    }
 }
 
 /// Resolve `harness` like `k2 preset show`: preset id, then label (any
@@ -419,14 +431,114 @@ pub fn resolve_binary(program: &str) -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|p| p.is_file());
     }
+    let pathext = if cfg!(windows) {
+        std::env::var("PATHEXT").unwrap_or_else(|_| crate::terminal::win_cmd::DEFAULT_PATHEXT.into())
+    } else {
+        String::new()
+    };
+    resolve_binary_on(program, &search, cfg!(windows), &pathext, |p| p.is_file())
+}
+
+/// The part of [`resolve_binary`] that reads no environment: where
+/// `program` is on `search` (a PATH). On Windows (`windows`) by cmd.exe's
+/// rule, as a spawn finds it: `PATHEXT`, so `claude` is npm's `claude.cmd`,
+/// and an extensionless file (npm's sh script beside it) is never one
+/// ([`crate::terminal::win_cmd::find_program`]). Elsewhere: an absolute
+/// path as it is, else the first file of that name on `search`.
+pub fn resolve_binary_on(
+    program: &str,
+    search: &str,
+    windows: bool,
+    pathext: &str,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if windows {
+        return crate::terminal::win_cmd::find_program(program, search, pathext, &is_file);
+    }
     let raw = Path::new(program);
     if raw.is_absolute() {
-        return raw.is_file().then(|| raw.to_path_buf());
+        return is_file(raw).then(|| raw.to_path_buf());
     }
-    std::env::split_paths(&search)
+    std::env::split_paths(search)
         .filter(|d| !d.as_os_str().is_empty())
         .map(|d| d.join(program))
-        .find(|c| c.is_file())
+        .find(|c| is_file(c))
+}
+
+#[cfg(test)]
+mod windows_program_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn a_program_name_drops_its_folder_and_on_windows_its_extension() {
+        assert_eq!(program_name("/opt/homebrew/bin/claude", false), "claude");
+        assert_eq!(program_name("claude", false), "claude");
+        // Elsewhere a `\` and an extension are part of the name.
+        assert_eq!(program_name(r"C:\npm\codex.cmd", false), r"C:\npm\codex.cmd");
+        assert_eq!(program_name("/usr/bin/tool.exe", false), "tool.exe");
+        assert_eq!(program_name(r"C:\Users\a\AppData\Roaming\npm\codex.cmd", true), "codex");
+        assert_eq!(program_name(r#""C:\Program Files\nodejs\claude.EXE""#, true), "claude");
+        assert_eq!(program_name(r"C:\tools/grok.exe", true), "grok");
+        assert_eq!(program_name(r"C:\hooks\run.bat", true), "run");
+        assert_eq!(program_name("gemini", true), "gemini");
+        assert_eq!(program_name("/usr/bin/pi", true), "pi");
+        if cfg!(windows) {
+            assert_eq!(basename(r"C:\Users\a\AppData\Roaming\npm\claude.cmd"), "claude");
+        } else {
+            assert_eq!(basename("/opt/homebrew/bin/claude"), "claude");
+        }
+    }
+
+    fn exists_in(files: &HashSet<PathBuf>) -> impl Fn(&Path) -> bool + '_ {
+        move |p| files.contains(p)
+    }
+
+    #[test]
+    fn a_binary_resolves_by_pathext_on_windows() {
+        // npm's layout: an sh script for Git Bash beside the `.cmd` shim.
+        let (none, npm, bin) = (PathBuf::from(r"C:\nothing"), PathBuf::from(r"C:\npm"), PathBuf::from(r"C:\bin"));
+        let files: HashSet<PathBuf> =
+            [npm.join("claude"), npm.join("claude.cmd"), bin.join("grok.exe"), bin.join("run.BAT")].into_iter().collect();
+        let path = [&none, &npm, &bin].map(|d| d.to_string_lossy().into_owned()).join(";");
+        let pathext = ".COM;.EXE;.BAT;.CMD";
+        let on = |program: &str, files: &HashSet<PathBuf>| resolve_binary_on(program, &path, true, pathext, exists_in(files));
+        assert_eq!(on("claude", &files), Some(npm.join("claude.cmd")), "the shim, never the extensionless script");
+        assert_eq!(on("grok", &files), Some(bin.join("grok.exe")));
+        assert_eq!(on("run", &files), Some(bin.join("run.BAT")));
+        assert_eq!(on("grok.exe", &files), Some(bin.join("grok.exe")));
+        assert_eq!(on("codex", &files), None);
+        // An extensionless file alone is no Windows program.
+        let script_only: HashSet<PathBuf> = [npm.join("claude")].into_iter().collect();
+        assert_eq!(on("claude", &script_only), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_binary_resolves_by_its_name_elsewhere() {
+        let files: HashSet<PathBuf> =
+            [PathBuf::from("/usr/local/bin/claude"), PathBuf::from("/opt/bin/claude.cmd")].into_iter().collect();
+        let on = |program: &str, search: &str, pathext: &str| resolve_binary_on(program, search, false, pathext, exists_in(&files));
+        assert_eq!(on("claude", "/usr/bin:/usr/local/bin:/opt/bin", ""), Some(PathBuf::from("/usr/local/bin/claude")));
+        assert_eq!(on("/usr/local/bin/claude", "", ""), Some(PathBuf::from("/usr/local/bin/claude")));
+        assert_eq!(on("/usr/bin/claude", "/usr/local/bin", ""), None);
+        // PATHEXT is Windows' only.
+        assert_eq!(on("claude", "/opt/bin", ".COM;.EXE;.BAT;.CMD"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_binary_on_this_windows_path_resolves_with_its_extension() {
+        let dir = std::env::temp_dir().join(format!("k2-resolve-binary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("k2fakeharness"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("k2fakeharness.cmd"), "@echo off\r\n").unwrap();
+        let search = dir.to_string_lossy().into_owned();
+        let got = resolve_binary_on("k2fakeharness", &search, true, ".COM;.EXE;.BAT;.CMD", |p| p.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let got = got.expect("the .cmd beside the script resolves");
+        assert!(got.to_string_lossy().to_ascii_lowercase().ends_with("k2fakeharness.cmd"), "{}", got.display());
+    }
 }
 
 /// Install hint for a missing harness binary.

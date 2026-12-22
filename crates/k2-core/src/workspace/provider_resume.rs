@@ -168,7 +168,7 @@ fn command_basename(command: &str) -> &str {
 
 /// The program name in a Windows path: after the last '\' or '/', without
 /// a quote around it or a program extension (`codex.cmd` → `codex`).
-fn windows_program_name(path: &str) -> &str {
+pub fn windows_program_name(path: &str) -> &str {
     let path = path.trim_matches('"');
     let base = path.rsplit(['\\', '/']).next().unwrap_or(path);
     for ext in [".exe", ".cmd", ".bat", ".com", ".ps1"] {

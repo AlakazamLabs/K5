@@ -131,18 +131,26 @@ pub fn redact_brief_in_args(args: &[String]) -> Vec<String> {
 /// Flag that can carry the brief. Claude / Pi: `--append-system-prompt`.
 /// Grok: `--rules`. Everyone else: None (env + whoami only).
 pub fn identity_argv_flag(command: Option<&str>) -> Option<&'static str> {
-    let name = command
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|c| {
-            let first = c.split_whitespace().next().unwrap_or("");
-            Some(first.rsplit('/').next().unwrap_or(first))
-        })?;
-    match name {
+    identity_argv_flag_for(command, cfg!(windows))
+}
+
+/// [`identity_argv_flag`] as on Windows (`windows`) or elsewhere. Windows
+/// names a program by a path that may hold spaces and uses `\`, with the
+/// program's extension (`C:\Program Files\nodejs\claude.cmd`): the whole
+/// command is tried as that path first, then its first word.
+fn identity_argv_flag_for(command: Option<&str>, windows: bool) -> Option<&'static str> {
+    let command = command.map(str::trim).filter(|s| !s.is_empty())?;
+    let flag = |name: &str| match name {
         "claude" | "pi" => Some("--append-system-prompt"),
         "grok" => Some("--rules"),
         _ => None,
+    };
+    let first = command.split_whitespace().next().unwrap_or("");
+    if windows {
+        let name = k2_core::workspace::provider_resume::windows_program_name;
+        return flag(name(command)).or_else(|| flag(name(first)));
     }
+    flag(first.rsplit('/').next().unwrap_or(first))
 }
 
 /// Splice `brief` onto argv. Concatenates if the flag is already present
@@ -936,6 +944,41 @@ mod tests {
         let mut grok = v(&["--", "x"]);
         splice_identity_brief(Some("grok"), &mut grok, &brief);
         assert_eq!(grok, v(&["--rules", &brief, "--", "x"]));
+    }
+
+    /// On Windows a program is named by a path with `\`, maybe spaces,
+    /// and its extension; elsewhere `\` and an extension are part of a name.
+    #[test]
+    fn the_brief_flag_knows_a_windows_program_path() {
+        for (command, flag) in [
+            (r"C:\Users\a\AppData\Roaming\npm\claude.cmd", Some("--append-system-prompt")),
+            (r"C:\Program Files\nodejs\claude.CMD", Some("--append-system-prompt")),
+            (r#""C:\Program Files\nodejs\pi.exe""#, Some("--append-system-prompt")),
+            (r"C:\tools\grok.exe", Some("--rules")),
+            (r"C:\tools\grok.exe --always-approve", Some("--rules")),
+            (r"C:\tools/grok.bat", Some("--rules")),
+            ("claude", Some("--append-system-prompt")),
+            ("/usr/bin/pi", Some("--append-system-prompt")),
+            (r"C:\npm\codex.cmd", None),
+            (r"C:\Program Files\other\tool.exe", None),
+        ] {
+            assert_eq!(identity_argv_flag_for(Some(command), true), flag, "{command}");
+        }
+        assert_eq!(identity_argv_flag_for(Some(r"C:\npm\claude.cmd"), false), None);
+        assert_eq!(identity_argv_flag_for(Some("claude.exe"), false), None);
+        assert_eq!(identity_argv_flag_for(Some("/opt/homebrew/bin/claude --x"), false), Some("--append-system-prompt"));
+        assert_eq!(identity_argv_flag_for(Some("  "), true), None);
+        assert_eq!(identity_argv_flag_for(None, true), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_brief_flag_on_this_windows_reads_a_cmd_path() {
+        assert_eq!(identity_argv_flag(Some(r"C:\Users\a\AppData\Roaming\npm\claude.cmd")), Some("--append-system-prompt"));
+        let brief = format!("{IDENTITY_BRIEF_MARKER}\nworkspace: sales");
+        let mut args = v(&["--dangerously-skip-permissions"]);
+        splice_identity_brief(Some(r"C:\Program Files\nodejs\claude.cmd"), &mut args, &brief);
+        assert_eq!(args, v(&["--dangerously-skip-permissions", "--append-system-prompt", &brief]));
     }
 
     /// A heartbeat's durable args keep no brief: its flag and value go, and

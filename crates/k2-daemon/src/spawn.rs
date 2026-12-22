@@ -65,6 +65,67 @@ pub(crate) fn live_program_matches(live: Option<&str>, expected: Option<&str>) -
     program_basename(live).eq_ignore_ascii_case(program_basename(expected))
 }
 
+/// A start's command line once what cmd.exe can't carry is off it
+/// ([`fit_for_cmd`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CmdFit {
+    /// The line without the first message (what a restart replays).
+    pub identity: Vec<String>,
+    /// The line that starts now.
+    pub exec: Vec<String>,
+    /// The first message is still on the line.
+    pub attached: bool,
+    /// The identity brief that came off the line, from its marker on (with
+    /// how to answer, for a custom model): typed in as a message once the
+    /// program is ready.
+    pub typed_brief: Option<String>,
+}
+
+/// Windows runs a `.bat`/`.cmd` that is no shim K2 can run directly
+/// through cmd.exe (`through_cmd`, [`k2_core::terminal::win_cmd::runs_through_cmd`]),
+/// and cmd.exe ends a command at a line break, so a start with one in an
+/// argument would be refused. The first message and the identity brief
+/// often have one: they come off the line instead, never refused. The first
+/// message is typed in once the program is ready (the caller's not-attached
+/// path); the brief is typed as a message line ([`CmdFit::typed_brief`]).
+/// The brief is the value with [`crate::cell_identity::IDENTITY_BRIEF_MARKER`]:
+/// a person's own value it was joined to stays, and the flag with it.
+/// Anything else (not through cmd.exe, or nothing to move) is as given.
+pub(crate) fn fit_for_cmd(through_cmd: bool, identity: Vec<String>, exec: Vec<String>, attached: bool) -> CmdFit {
+    use crate::cell_identity::IDENTITY_BRIEF_MARKER;
+    use k2_core::terminal::win_cmd::cmd_can_carry;
+    let carried = |args: &[String]| args.iter().all(|a| cmd_can_carry(a));
+    if !through_cmd || carried(&exec) {
+        return CmdFit { identity, exec, attached, typed_brief: None };
+    }
+    // The brief: its value goes from the marker on, the flag before it too
+    // when nothing of a person's is left in that value.
+    let mut kept: Vec<String> = Vec::with_capacity(identity.len());
+    let mut typed_brief = None;
+    for arg in &identity {
+        match arg.find(IDENTITY_BRIEF_MARKER) {
+            Some(at) if typed_brief.is_none() && !cmd_can_carry(arg) => {
+                typed_brief = Some(arg[at..].to_string());
+                let own = arg[..at].strip_suffix("\n\n").unwrap_or(&arg[..at]);
+                if own.is_empty() {
+                    if kept.last().is_some_and(|f| f.starts_with('-')) {
+                        kept.pop();
+                    }
+                } else {
+                    kept.push(own.to_string());
+                }
+            }
+            _ => kept.push(arg.clone()),
+        }
+    }
+    // The first message: kept only when it can go as written.
+    let (exec, attached) = match (attached, exec.strip_prefix(identity.as_slice())) {
+        (true, Some(tail)) if carried(tail) => ([kept.as_slice(), tail].concat(), true),
+        _ => (kept.clone(), false),
+    };
+    CmdFit { identity: kept, exec, attached, typed_brief }
+}
+
 /// Resolve a workspace's filesystem path from its project_id.
 /// Used by the v2 spawn helper to seed the session label from the
 /// agent display name (Phase B). `None` if the row is gone.
@@ -684,6 +745,21 @@ fn spawn_agent_session_v2_with_inner(
         }
         None => (identity.clone(), false),
     };
+    // Windows: a batch file cmd.exe runs takes no line break in an
+    // argument; the first message and the brief come off the line instead.
+    let through_cmd = cfg!(windows) && exempt_program.as_deref().or(req.command.as_deref()).is_some_and(|p| {
+        let inherited = k2_core::terminal::login_path::env_path_entry(&env)
+            .map(|(_, v)| v.to_string())
+            .unwrap_or_else(k2_core::terminal::login_path::process_path);
+        k2_core::terminal::win_cmd::runs_through_cmd(p, &k2_core::terminal::login_path::augmented_path(&inherited))
+    });
+    let CmdFit { identity, exec, attached, typed_brief } = fit_for_cmd(through_cmd, identity, exec, attached);
+    if let Some(b) = &typed_brief {
+        log_debug!(
+            "[daemon/spawn] {canonical_key}: runs through cmd.exe; the brief (sha256:{}) is typed once it is ready, not on its command line",
+            k2_core::pane::launch::brief_hash(b)
+        );
+    }
     // The identity brief's text is never logged: its hash instead
     // (S8b), as for the launch prompt.
     let log_args = crate::cell_identity::redact_brief_in_args(
@@ -932,6 +1008,23 @@ fn spawn_agent_session_v2_with_inner(
         _ => FirstPrompt::None,
     };
 
+    // The brief that came off a cmd.exe line is typed in once the
+    // program is ready, as a message (an agent pane holds its own brief).
+    if let Some(brief) = typed_brief {
+        if matches!(crate::pane_deliveries::route(&session_id.to_string()), crate::pane_deliveries::Route::Typed) {
+            let provider = k2_core::workspace::provider_resume::provider_resume_for_command(home_program.as_deref().unwrap_or(""))
+                .map_or("", |p| p.provider);
+            std::thread::spawn(move || {
+                let Some(live) = crate::session_lookup::lookup_by_session_id(&session_id) else {
+                    return;
+                };
+                let profile = crate::session_preset::ready_profile(&live, provider);
+                let ok = crate::workspace_msg::type_first_turn(&session_id, &brief, std::time::Duration::from_secs(60), &profile);
+                log_debug!("[daemon/spawn] session={session_id}: brief typed in (not on the cmd.exe line) delivered={ok}");
+            });
+        }
+    }
+
     // Drain any pending-live signals queued for this canonical key
     // so they become input to the fresh session. Awareness bus
     // enqueues under the prefixed key (post-0.36.15); this drain
@@ -1033,5 +1126,72 @@ mod tests {
         // Empty-command tab / remote shell: no expected harness → reuse any.
         assert!(live_program_matches(None, None));
         assert!(live_program_matches(Some("/bin/zsh"), None));
+    }
+
+    fn v(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// A batch file cmd.exe runs takes no line break in an argument.
+    /// The brief and the first message come off its line (the brief typed
+    /// as a message, the first message typed once ready), never refused.
+    #[test]
+    fn a_cmd_exe_start_moves_a_multiline_brief_and_first_message_off_its_line() {
+        let marker = crate::cell_identity::IDENTITY_BRIEF_MARKER;
+        let brief = format!("{marker}\nworkspace: sales\naddress:   sales");
+        let identity = v(&["--yolo", "--append-system-prompt", &brief]);
+        let exec = [identity.clone(), v(&["--", "line one\nline two"])].concat();
+
+        // Through cmd.exe: both off the line.
+        let fit = fit_for_cmd(true, identity.clone(), exec.clone(), true);
+        assert_eq!(fit.identity, v(&["--yolo"]));
+        assert_eq!(fit.exec, v(&["--yolo"]));
+        assert!(!fit.attached, "the first message is typed once ready");
+        assert_eq!(fit.typed_brief.as_deref(), Some(brief.as_str()));
+        assert!(fit.exec.iter().all(|a| k2_core::terminal::win_cmd::bat_arg(a).is_some()), "cmd.exe takes every argument");
+
+        // A one-line first message stays on the line; only the brief goes.
+        let one_line = [identity.clone(), v(&["--", "hello"])].concat();
+        let fit = fit_for_cmd(true, identity.clone(), one_line, true);
+        assert_eq!(fit.exec, v(&["--yolo", "--", "hello"]));
+        assert!(fit.attached);
+        assert_eq!(fit.identity, v(&["--yolo"]));
+        assert!(fit.typed_brief.is_some());
+
+        // A person's own value the brief was joined to stays, with its flag.
+        let joined = v(&["--rules", &format!("mine\n\n{brief}"), "--always-approve"]);
+        let fit = fit_for_cmd(true, joined.clone(), joined, false);
+        assert_eq!(fit.identity, v(&["--rules", "mine", "--always-approve"]));
+        assert_eq!(fit.exec, fit.identity);
+        assert_eq!(fit.typed_brief.as_deref(), Some(brief.as_str()));
+
+        // A custom model's own flag, its brief with how to answer.
+        let custom_brief = format!("{brief}\n\nPeople and agents write to you in Threads.");
+        let custom = v(&["--system", &custom_brief, "--mode", "chat"]);
+        let fit = fit_for_cmd(true, custom.clone(), [custom.clone(), v(&["--prompt", "do\nthis"])].concat(), true);
+        assert_eq!(fit.identity, v(&["--mode", "chat"]));
+        assert_eq!(fit.exec, v(&["--mode", "chat"]));
+        assert!(!fit.attached);
+        assert_eq!(fit.typed_brief.as_deref(), Some(custom_brief.as_str()));
+
+        // No brief, only a multi-line first message: it alone comes off.
+        let plain = v(&["--yolo"]);
+        let fit = fit_for_cmd(true, plain.clone(), v(&["--yolo", "a\nb"]), true);
+        assert_eq!((fit.exec, fit.attached, fit.typed_brief), (plain.clone(), false, None));
+
+        // Nothing cmd.exe can't carry: as given.
+        let fit = fit_for_cmd(true, plain.clone(), v(&["--yolo", "hi"]), true);
+        assert_eq!(fit, CmdFit { identity: plain.clone(), exec: v(&["--yolo", "hi"]), attached: true, typed_brief: None });
+    }
+
+    /// Not through cmd.exe (an `.exe`, an npm shim K2 runs with node, any
+    /// other OS): the line is as given, line breaks and all.
+    #[test]
+    fn a_start_not_through_cmd_exe_keeps_its_line() {
+        let brief = format!("{}\nworkspace: sales", crate::cell_identity::IDENTITY_BRIEF_MARKER);
+        let identity = v(&["--append-system-prompt", &brief]);
+        let exec = [identity.clone(), v(&["--", "a\nb"])].concat();
+        let fit = fit_for_cmd(false, identity.clone(), exec.clone(), true);
+        assert_eq!(fit, CmdFit { identity, exec, attached: true, typed_brief: None });
     }
 }
