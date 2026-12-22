@@ -87,6 +87,9 @@ class Tree:
         p = self.real(path)
         if not p:
             return
+        # A name, or a link it goes through, that leads out of the tree.
+        if '..' in p.split('/'):
+            raise ValueError(f'{path}: leads out of the tree ({p})')
         old = self.n.get(p)
         if kind == tarfile.DIRTYPE and old and (old[0].isdir() or old[0].issym()):
             return  # the first owner of a folder keeps its mode
@@ -227,6 +230,9 @@ def configure(r):
         i, b = r.n[p]
         if p.startswith(('etc/ld.so.conf', 'usr/lib', 'usr/local/lib')) or p in ('lib', 'lib64', 'etc', 'usr'):
             f = f'{d}/{p}'
+            # Nothing is made or written through a link out of the folder.
+            if os.path.dirname(f) != d and not os.path.realpath(os.path.dirname(f)).startswith(os.path.realpath(d) + os.sep):
+                raise ValueError(f'{p}: its folder leads out of {d}')
             os.makedirs(os.path.dirname(f), exist_ok=True)
             if i.issym():
                 os.symlink(i.linkname, f)

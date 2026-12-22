@@ -231,6 +231,38 @@ o=$("$P/setup.sh" unpin h 2026.01.01-1 2>&1); rc=$?
 r=$(grep -n -m1 'a VM the cut-off run left, dd-g1' <<<"$o" | cut -d: -f1) n=$(grep -n -m1 "is the one noted at net-on" <<<"$o" | cut -d: -f1)
 row $([ $pinned = 0 ] && [ $rc = 0 ] && [ -n "$r" ] && [ -n "$n" ] && [ "$r" -lt "$n" ] && [ "$(sha "$CFG")" = "$own" ] && [ ! -e "$T/state" ]; echo $?) "unpin with the network left on: releases, then net-off, then the rest; jobs.toml byte for byte" "rc $rc; release at line $r, net-off at $n; $(grep '^FAIL' <<<"$o" | tr '\n' ';')"
 
+# ── build-disks.py's tree takes no path that leads out ──────────────────
+o=$(python3 -I - "$here/../build-disks.py" <<'PY' 2>&1
+import ast, io, os, sys, tarfile
+m = ast.parse(open(sys.argv[1]).read())
+g = {'os': os, 'tarfile': tarfile, 'EPOCH': 0}
+exec(compile(ast.Module([n for n in m.body if isinstance(n, ast.ClassDef) and n.name == 'Tree'], []), sys.argv[1], 'exec'), g)
+def tar(*ms):
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode='w') as t:
+        for name, kind, link in ms:
+            i = tarfile.TarInfo(name)
+            i.type, i.linkname = kind, link
+            t.addfile(i, io.BytesIO(b'') if kind == tarfile.REGTYPE else None)
+    b.seek(0)
+    return tarfile.open(fileobj=b)
+def refused(f):
+    try:
+        f()
+    except ValueError:
+        return 'refused'
+    return 'TAKEN'
+t = g['Tree']()
+t.link('lib', 'usr/lib')
+t.file('lib/x.so', b'x')
+print('kept', sorted(t.n))
+print('dotdot', refused(lambda: g['Tree']().file('usr/lib/../../etc/x', b'')))
+print('member', refused(lambda: g['Tree']().add_tar(tar(('../evil', tarfile.REGTYPE, '')))))
+print('link', refused(lambda: g['Tree']().add_tar(tar(('a', tarfile.SYMTYPE, '../../x'), ('a/b', tarfile.REGTYPE, '')))))
+PY
+)
+row $(grep -qx "kept \['lib', 'usr/lib/x.so'\]" <<<"$o" && grep -qx 'dotdot refused' <<<"$o" && grep -qx 'member refused' <<<"$o" && grep -qx 'link refused' <<<"$o"; echo $?) "build-disks.py's tree: a name or a link out of it is refused; a link inside is followed" "$(tr '\n' ';' <<<"$o")"
+
 # ── a finish stops only its own children that still run ────────────────
 o=$(bash -c 'sleep 30 & a=$!; sleep 0.1 & b=$!; sleep 0.5; live=" $(jobs -p | tr "\n" " ") "; for p in $a $b; do [[ $live != *" $p "* ]] || { kill -TERM $p; echo "stopped $p"; }; done; wait; echo "a=$a b=$b"')
 a=$(sed -n 's/.*a=\([0-9]*\).*/\1/p' <<<"$o") b=$(sed -n 's/.*b=\([0-9]*\) *$/\1/p' <<<"$o")

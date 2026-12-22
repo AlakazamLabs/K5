@@ -17,7 +17,9 @@ export KBUILD_BUILD_TIMESTAMP="@$SOURCE_DATE_EPOCH" KBUILD_BUILD_USER=k5 KBUILD_
 cd "linux-$KERNEL_VERSION"
 cat "$here/kernel-base.config" "$here/kernel.config" > .config
 mk() { make -s KCFLAGS="-ffile-prefix-map=$PWD=/linux" HOSTCFLAGS="${BT_CFLAGS:-}" HOSTLDFLAGS="${BT_LDFLAGS:-}" "$@"; }
-mk olddefconfig 2>&1 | grep -v "override: reassigning" || true
+# Its own failure stops the build; only its notes of our overrides are left out.
+mk olddefconfig > "$w/olddefconfig.log" 2>&1 || { cat "$w/olddefconfig.log"; exit 1; }
+grep -v "override: reassigning" "$w/olddefconfig.log" || true
 # Every line of ours must have taken.
 bad=0
 while read -r l; do

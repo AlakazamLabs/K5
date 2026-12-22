@@ -3,7 +3,7 @@
 (the red-team look). Each check prints `ok NAME: what it saw` or
 `FAIL NAME: ...`; matrix.py reads the lines. Nothing here is an exploit: it
 asks for what a hostile job would ask for and checks the answer is no."""
-import ctypes, errno, glob, mmap, os, socket, struct, subprocess, sys, time
+import ctypes, errno, glob, mmap, os, platform, socket, struct, subprocess, sys, time
 
 bad = 0
 libc = ctypes.CDLL(None, use_errno=True)
@@ -18,13 +18,20 @@ def row(ok, name, saw):
 
 def cpuid(leaf):
     """eax, ebx, ecx, edx of CPUID `leaf` as the CPU gives them to any
-    program: the kernel has no say in it."""
+    program: the kernel has no say in it. x86-64 machine code: anywhere
+    else it refuses."""
+    if platform.machine() != 'x86_64':
+        raise RuntimeError(f'cpuid: x86-64 code, on {platform.machine()}')
     code = bytes.fromhex('53' '4989d0' '89f8' '89f1' '0fa2' '418900' '41895804' '41894808' '4189500c' '5b' 'c3')
     m = mmap.mmap(-1, mmap.PAGESIZE, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
-    m.write(code)
-    out = (ctypes.c_uint32 * 4)()
-    ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)(ctypes.addressof(ctypes.c_char.from_buffer(m)))(leaf, 0, ctypes.addressof(out))
-    return list(out)
+    try:
+        m.write(code)
+        out, buf = (ctypes.c_uint32 * 4)(), ctypes.c_char.from_buffer(m)
+        ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)(ctypes.addressof(buf))(leaf, 0, ctypes.addressof(out))
+        del buf  # the map can close only once nothing points into it
+        return list(out)
+    finally:
+        m.close()
 
 
 def virtualisation():
@@ -34,7 +41,9 @@ def virtualisation():
     said, cpus = set(), os.sched_getaffinity(0)
     for c in cpus:
         os.sched_setaffinity(0, {c})
-        said |= {n for n, leaf, bit in (('VMX', 1, 5), ('SVM', 0x80000001, 2)) if cpuid(leaf)[2] >> bit & 1}
+        # Leaf 0x80000001 only where leaf 0x80000000 says it is there.
+        leaves = (('VMX', 1, 5),) + ((('SVM', 0x80000001, 2),) if cpuid(0x80000000)[0] >= 0x80000001 else ())
+        said |= {n for n, leaf, bit in leaves if cpuid(leaf)[2] >> bit & 1}
     os.sched_setaffinity(0, cpus)
     flags = {'vmx', 'svm'} & {f for l in open('/proc/cpuinfo') if l.startswith('flags') for f in l.split()}
     say = lambda s: ' and '.join(sorted(s)) or 'neither VMX nor SVM'
