@@ -61,15 +61,17 @@ STUBS="$WORK/stubs"
 H="$WORK/home"
 T="$WORK/tmp"
 TLS="$WORK/tls"
-mkdir -p "$STUBS" "$H/.k2" "$T" "$TLS"
+mkdir -p "$STUBS" "$H/$BRAND_HOME" "$T" "$TLS"
 # A token where k2 keeps one: a GitHub fetch must never send it.
 TOKEN="k2-redirect-test-token-5f1c"
-printf '%s' "$TOKEN" >"$H/.k2/heartbeat.token"
-printf '1' >"$H/.k2/heartbeat.port"
+printf '%s' "$TOKEN" >"$H/$BRAND_HOME/heartbeat.token"
+printf '1' >"$H/$BRAND_HOME/heartbeat.port"
 
 GH_HOSTS="api.github.com github.com objects.githubusercontent.com release-assets.githubusercontent.com"
 # Allowed only for the provisioning script's fetch.
 RAW_HOST="raw.githubusercontent.com"
+# K5's own download host, where its update and daemon install ask first.
+K5_HOST="dl.k5.dev"
 
 echo "== a test CA and a certificate for GitHub's hosts =="
 cat >"$TLS/ca.cnf" <<'EOF'
@@ -94,7 +96,7 @@ CN = api.github.com
 basicConstraints = CA:false
 keyUsage = critical,digitalSignature,keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:api.github.com,DNS:github.com,DNS:objects.githubusercontent.com,DNS:release-assets.githubusercontent.com,DNS:raw.githubusercontent.com
+subjectAltName = DNS:api.github.com,DNS:github.com,DNS:objects.githubusercontent.com,DNS:release-assets.githubusercontent.com,DNS:raw.githubusercontent.com,DNS:dl.k5.dev
 EOF
 openssl req -x509 -new -newkey rsa:2048 -nodes -sha256 -days 2 -config "$TLS/ca.cnf" \
     -keyout "$TLS/ca.key" -out "$TLS/ca.pem" 2>"$TLS/err" || { show "$(cat "$TLS/err")"; echo "FAIL: openssl (CA)" >&2; exit 1; }
@@ -120,11 +122,26 @@ work = sys.argv[1]
 hosts = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "api.github.com"]
 latest = {"tag_name": "v0.46.99", "published_at": "2026-01-02T00:00:00Z"}
 listing = [{"tag_name": "v0.46.99", "published_at": "2026-01-02T00:00:00Z", "prerelease": False}]
+# K5's feed (latest.json names the newest version) and daemon manifest, on
+# its own host and on its GitHub fallback (the k5-feed tag). In mode k5:k2
+# the fallback answers with K2's versions, which K5 refuses.
+def k5_feed(mode):
+    return {"version": "0.46.99" if mode == "k5:k2" else "0.47.99"}
+def k5_manifest(mode):
+    v = "0.46.7" if mode == "k5:k2" else "0.47.7"
+    base = "https://dl.k5.dev/k5/releases/download/v" + v
+    return {"version": v, "platforms": {"linux-x86_64": {
+        "url": base + "/k2-daemon-linux-x86_64", "sha256": "0" * 64,
+        "sig2": base + "/k2-daemon-linux-x86_64.sig2"}}}
 manifest = {"version": "0.46.7", "platforms": {"linux-x86_64": {
     "url": "https://github.com/AlakazamLabs/K5/releases/download/v0.46.7/k2-daemon-linux-x86_64",
     "sha256": "0" * 64,
     "sig2": "https://github.com/AlakazamLabs/K5/releases/download/v0.46.7/k2-daemon-linux-x86_64.sig2"}}}
 starts = {
+    "/k5/releases/latest/download/latest.json": "k5feed",
+    "/k5/releases/latest/download/daemon-latest.json": "k5manifest",
+    "/AlakazamLabs/K5/releases/download/k5-feed/latest.json": "k5feed",
+    "/AlakazamLabs/K5/releases/download/k5-feed/daemon-latest.json": "k5manifest",
     "/repos/AlakazamLabs/K5/releases/latest": "latest",
     "/repos/AlakazamLabs/K5/releases?per_page=10": "list",
     "/AlakazamLabs/K5/releases/download/k2-feed/daemon-latest.json": "manifest",
@@ -169,7 +186,9 @@ class H(BaseHTTPRequestHandler):
         if kind == "raw":
             self.send(200, b"#!/bin/sh\necho stand-in installer\n")
             return
-        body = {"latest": latest, "list": listing, "manifest": manifest}[kind]
+        mode = open(os.path.join(work, "mode")).read().strip()
+        body = {"latest": latest, "list": listing, "manifest": manifest,
+                "k5feed": k5_feed(mode), "k5manifest": k5_manifest(mode)}[kind]
         self.send(200, json.dumps(body).encode())
 
     def do_GET(self):
@@ -182,6 +201,14 @@ class H(BaseHTTPRequestHandler):
         with open(os.path.join(work, "mode")) as f:
             mode = f.read().strip()
         kind = starts.get(self.path)
+        if mode.startswith("k5:") and kind is not None:
+            # k5:up: K5's host answers. k5:down and k5:k2: it gives no
+            # answer (503), and its GitHub fallback answers.
+            if host == "dl.k5.dev" and mode != "k5:up":
+                self.send(503, b"unavailable")
+            else:
+                self.answer(kind)
+            return
         if kind is not None:
             if mode == "moved" and (kind in ("raw", "manifest") or kind.startswith("file:")):
                 # A moved repository's release download or raw file, on the
@@ -259,7 +286,7 @@ ok "the stub GitHub listens on $GH_PORT, the other listener on $OFF_PORT"
     echo '#!/bin/sh'
     printf 'printf "curl %%s\\n" "$*" >>"%s"\n' "$WORK/curl.log"
     printf 'exec "%s" --noproxy "*" --cacert "%s"' "$REAL_CURL" "$TLS/ca.pem"
-    for h in $GH_HOSTS $RAW_HOST; do printf ' --connect-to %s:443:127.0.0.1:%s' "$h" "$GH_PORT"; done
+    for h in $GH_HOSTS $RAW_HOST $K5_HOST; do printf ' --connect-to %s:443:127.0.0.1:%s' "$h" "$GH_PORT"; done
     printf ' --connect-to ::127.0.0.1:%s "$@"\n' "$OFF_PORT"
 } >"$STUBS/curl"
 # daemon install reads the platform from uname: Linux x86_64 everywhere.
@@ -318,11 +345,14 @@ same() {
     [ "$2" = "$3" ] && ok "$1" || { bad "$1"; show "want: $3"; show "got:  $2"; }
 }
 
-LIST_OUT="$(printf 'Available K2 releases:\n  v0.46.99  2026-01-02')"
+LIST_OUT="$(printf 'Available '"$BRAND_NAME"' releases:\n  v0.46.99  2026-01-02')"
 
+# The command's own rows: brand k2's update and daemon install read K2's
+# releases on GitHub, brand k5's its own feed first.
+if [ "$BRAND_CLI" = k2 ]; then
 echo "== a moved repository: the 301 to the new path is followed =="
 for form in "" "--app"; do
-    label="moved: k2 update${form:+ $form}"
+    label="moved: $BRAND_CLI update${form:+ $form}"
     # shellcheck disable=SC2086
     run moved update $form
     same "$label: exit 0" "$RC" 0
@@ -334,12 +364,12 @@ for form in "" "--app"; do
     nothing_else "$label"
 done
 run moved update --list
-same "moved: k2 update --list: exit 0" "$RC" 0
-same "moved: k2 update --list: stderr empty" "$ERR" ""
-same "moved: k2 update --list: the release" "$OUT" "$LIST_OUT"
-same "moved: k2 update --list: the old path, then the new one" "$(cat "$WORK/gh.log")" \
+same "moved: $BRAND_CLI update --list: exit 0" "$RC" 0
+same "moved: $BRAND_CLI update --list: stderr empty" "$ERR" ""
+same "moved: $BRAND_CLI update --list: the release" "$OUT" "$LIST_OUT"
+same "moved: $BRAND_CLI update --list: the old path, then the new one" "$(cat "$WORK/gh.log")" \
     "$(printf 'api.github.com /repos/AlakazamLabs/K5/releases?per_page=10 noauth\napi.github.com /repositories/42/releases?per_page=10 noauth')"
-nothing_else "moved: k2 update --list"
+nothing_else "moved: $BRAND_CLI update --list"
 
 echo "== five redirects through GitHub's four hosts: followed =="
 run chain:5 update --app
@@ -354,7 +384,7 @@ nothing_else "chain of 5"
 
 echo "== more than five redirects: refused =="
 for form in "--app" "--list"; do
-    label="chain of 6: k2 update $form"
+    label="chain of 6: $BRAND_CLI update $form"
     run chain:6 update "$form"
     same "$label: exit 1" "$RC" 1
     same "$label: the one stderr line" "$ERR" \
@@ -381,11 +411,11 @@ https://api.github.com:8443/repos/AlakazamLabs/K5/releases/latest|https://api.gi
 https://api.github.com@evil.example/x|https://api.github.com@evil.example
 EOF
 run "to:https://evil.example/x" update --list
-same "to evil.example: k2 update --list: exit 1" "$RC" 1
-same "to evil.example: k2 update --list: the one stderr line" "$ERR" \
+same "to evil.example: $BRAND_CLI update --list: exit 1" "$RC" 1
+same "to evil.example: $BRAND_CLI update --list: the one stderr line" "$ERR" \
     "Error: GitHub redirected to https://evil.example, which is not GitHub; nothing was sent there"
-same "to evil.example: k2 update --list: nothing on stdout" "$OUT" ""
-nothing_else "to evil.example: k2 update --list"
+same "to evil.example: $BRAND_CLI update --list: nothing on stdout" "$OUT" ""
+nothing_else "to evil.example: $BRAND_CLI update --list"
 
 echo "== a redirect to plain http: refused, never contacted =="
 for to in "http://api.github.com/repos/AlakazamLabs/K5/releases/latest" "http://evil.example/x"; do
@@ -415,6 +445,81 @@ same "daemon install, to http: exit 1" "$RC" 1
 case "$ERR" in "Error: GitHub redirected to http://github.com, which is not https; nothing was sent there"*) ok "daemon install, to http: says so" ;; *) bad "daemon install, to http: stderr"; show "$ERR" ;; esac
 nothing_else "daemon install, to http"
 
+else
+# Brand k5: its update and daemon install ask its own host (dl.k5.dev) and,
+# only when that gives no answer, the same file on its GitHub release (the
+# k5-feed tag, k2_client::update_fallback). Never GitHub's API, never K2's
+# k2-feed, and a fallback answer naming a K2 version is refused.
+K5_FEED="dl.k5.dev /k5/releases/latest/download/latest.json noauth"
+K5_FALLBACK="github.com /AlakazamLabs/K5/releases/download/k5-feed/latest.json noauth"
+k5_asked() { # <label> <want gh.log>
+    same "$1: what it asked" "$(cat "$WORK/gh.log")" "$2"
+}
+echo "== K5's feed answers: update, --app and --list ask it alone =="
+for form in "" "--app"; do
+    label="K5's feed: $BRAND_CLI update${form:+ $form}"
+    # shellcheck disable=SC2086
+    run k5:up update $form
+    same "$label: exit 0" "$RC" 0
+    same "$label: stderr empty" "$ERR" ""
+    case "$OUT" in *"  Latest:  v0.47.99"*) ok "$label: the latest version" ;; *) bad "$label: no latest version"; show "$OUT" ;; esac
+    k5_asked "$label" "$K5_FEED"
+    nothing_else "$label"
+done
+run k5:up update --list
+same "K5's feed: $BRAND_CLI update --list: exit 0" "$RC" 0
+same "K5's feed: $BRAND_CLI update --list: stderr empty" "$ERR" ""
+same "K5's feed: $BRAND_CLI update --list: the release" "$OUT" "$(printf 'Available K5 releases:\n  v0.47.99')"
+k5_asked "K5's feed: $BRAND_CLI update --list" "$K5_FEED"
+nothing_else "K5's feed: $BRAND_CLI update --list"
+
+echo "== K5's host gives no answer: the same file from K5's GitHub release =="
+for form in "--app" "--list"; do
+    label="fallback: $BRAND_CLI update $form"
+    run k5:down update "$form"
+    same "$label: exit 0" "$RC" 0
+    case "$OUT" in *"v0.47.99"*) ok "$label: the version from the fallback" ;; *) bad "$label: no version"; show "$OUT" ;; esac
+    case "$ERR" in *"trying the github fallback https://github.com/AlakazamLabs/K5/releases/download/k5-feed/latest.json"*) ok "$label: says it tried the fallback" ;; *) bad "$label: stderr"; show "$ERR" ;; esac
+    k5_asked "$label" "$(printf '%s\n%s' "$K5_FEED" "$K5_FALLBACK")"
+    nothing_else "$label"
+done
+
+echo "== a fallback answer naming a K2 version: refused =="
+run k5:k2 update --app
+same "fallback with K2's version: exit 1" "$RC" 1
+case "$ERR" in *"names version v0.46.99, below 0.47.0"*) ok "fallback with K2's version: says why" ;; *) bad "fallback with K2's version: stderr"; show "$ERR" ;; esac
+case "$OUT" in *"Latest:"*) bad "fallback with K2's version: showed it"; show "$OUT" ;; *) ok "fallback with K2's version: shows no version" ;; esac
+k5_asked "fallback with K2's version" "$(printf '%s\n%s' "$K5_FEED" "$K5_FALLBACK")"
+nothing_else "fallback with K2's version"
+
+echo "== K5's host redirects off its own hosts: refused, never contacted =="
+for to in "https://evil.example/x" "https://api.github.com/repos/AlakazamLabs/K5/releases/latest" "http://dl.k5.dev/x"; do
+    label="K5's feed to $to"
+    run "to:$to" update --app
+    same "$label: exit 1" "$RC" 1
+    case "$ERR" in *"redirected to "*"nothing was sent there"*) ok "$label: says so" ;; *) bad "$label: stderr"; show "$ERR" ;; esac
+    gh_count "$label" 1
+    nothing_else "$label"
+done
+
+echo "== $BRAND_CLI daemon install: K5's daemon feed, then its GitHub release =="
+run k5:up daemon install --dry-run --no-service
+same "K5's daemon feed: exit 0" "$RC" 0
+case "$OUT" in *"  manifest url:   $BRAND_DAEMON_FEED"*"  manifest ver:   0.47.7"*) ok "K5's daemon feed: the manifest" ;; *) bad "K5's daemon feed: the manifest"; show "$OUT$ERR" ;; esac
+k5_asked "K5's daemon feed" "dl.k5.dev /k5/releases/latest/download/daemon-latest.json noauth"
+nothing_else "K5's daemon feed"
+run k5:down daemon install --dry-run --no-service
+same "daemon fallback: exit 0" "$RC" 0
+case "$OUT" in *"  manifest ver:   0.47.7"*) ok "daemon fallback: the manifest" ;; *) bad "daemon fallback: the manifest"; show "$OUT$ERR" ;; esac
+k5_asked "daemon fallback" "$(printf '%s\n%s' "dl.k5.dev /k5/releases/latest/download/daemon-latest.json noauth" "github.com /AlakazamLabs/K5/releases/download/k5-feed/daemon-latest.json noauth")"
+nothing_else "daemon fallback"
+run k5:k2 daemon install --dry-run --no-service
+same "daemon fallback with K2's version: exit 1" "$RC" 1
+case "$OUT$ERR" in *"names version 0.46.7, below 0.47.0"*) ok "daemon fallback with K2's version: says why" ;; *) bad "daemon fallback with K2's version: why"; show "$OUT$ERR" ;; esac
+case "$OUT" in *"Dry run"*|*"manifest ver:"*) bad "daemon fallback with K2's version: went on"; show "$OUT" ;; *) ok "daemon fallback with K2's version: stopped" ;; esac
+k5_asked "daemon fallback with K2's version" "$(printf '%s\n%s' "dl.k5.dev /k5/releases/latest/download/daemon-latest.json noauth" "github.com /AlakazamLabs/K5/releases/download/k5-feed/daemon-latest.json noauth")"
+nothing_else "daemon fallback with K2's version"
+fi
 echo "== scripts/install-daemon.sh: the manifest follows GitHub's redirects only =="
 # inst <mode>: the installer's dry run; sets OUT, ERR, RC; clears the logs.
 inst() {
@@ -634,14 +739,16 @@ legacy|SITE_LEGACY|DAEMON_VERSION=0.45.3; LEGACY_TMP="$O"|install-mail-helper.sh
 pg|SITE_PG|PG_HELPER_SRC="$O/k2-pg-helper"|k2-pg-helper|stand-in pg|could not download k2-pg-helper for the legacy daemon
 EOF
 
+if [ "$BRAND_CLI" = k2 ]; then
 echo "== raw.githubusercontent.com is the provisioning script's only: k2 update refuses it =="
 run "to:https://raw.githubusercontent.com/x" update --app
-same "k2 update to raw: exit 1" "$RC" 1
-same "k2 update to raw: the one stderr line" "$ERR" \
+same "$BRAND_CLI update to raw: exit 1" "$RC" 1
+same "$BRAND_CLI update to raw: the one stderr line" "$ERR" \
     "Error: GitHub redirected to https://raw.githubusercontent.com, which is not GitHub; nothing was sent there"
-gh_count "k2 update to raw" 1
-nothing_else "k2 update to raw"
+gh_count "$BRAND_CLI update to raw" 1
+nothing_else "$BRAND_CLI update to raw"
 
+fi
 echo ""
 echo "update_github_redirects: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
