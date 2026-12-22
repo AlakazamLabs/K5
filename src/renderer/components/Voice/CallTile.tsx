@@ -300,6 +300,9 @@ function Card({ call, video, actions, noiseRemoval }: CallTileProps): React.JSX.
         data-k2-chamfer-float=""
         data-testid="call-tile-picture"
         data-call-tile-picture=""
+        /* Your picture drawn natively here keeps what sits beside the
+           VideoTile visible (lib/voice/native-self-tile.ts). */
+        data-native-self-scope=""
         className={`group pointer-events-auto relative cursor-pointer rounded-[var(--radius-box)] ${held ? '[box-shadow:var(--shadow-5)]' : '[box-shadow:var(--shadow-3)]'}`}
         style={{ width: CALL_TILE_WIDTH }}
         role="button"
@@ -358,6 +361,7 @@ function Card({ call, video, actions, noiseRemoval }: CallTileProps): React.JSX.
             <button
               type="button"
               data-testid="call-tile-share-cue"
+              data-native-self-hole=""
               data-track={hiddenShare.key}
               aria-label={`Full screen, to see ${hiddenShare.name}`}
               title={tip(`Full screen, to see ${hiddenShare.name}`)}

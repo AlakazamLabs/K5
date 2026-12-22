@@ -92,3 +92,14 @@ describe('the recording badge', () => {
     expect(b.textContent).toBe('Recording 00:02')
   })
 })
+
+describe('on a picture your native self-view may draw', () => {
+  afterEach(() => cleanup())
+
+  it('is left visible as a hole on the picture, and only there', () => {
+    render(<RecordingBadge startedAt={null} title="Recording" testId="on-media" onMedia />)
+    expect(screen.getByTestId('on-media').hasAttribute('data-native-self-hole')).toBe(true)
+    render(<RecordingBadge startedAt={null} title="Recording" testId="in-a-bar" />)
+    expect(screen.getByTestId('in-a-bar').hasAttribute('data-native-self-hole')).toBe(false)
+  })
+})

@@ -55,6 +55,7 @@ use tauri_plugin_sew_voice::native::{
 use tauri_plugin_sew_voice::sew_call_client::kessel_video::{self, Facing, HostClock};
 use tauri_plugin_sew_voice::VoiceControl;
 
+use super::self_view_tile::{Latest, TileFrame};
 use super::self_view_timing::{self as timing, FrameClock, SharedAges};
 
 #[cfg(target_os = "macos")]
@@ -68,6 +69,10 @@ mod platform {
     use tauri_plugin_sew_voice::native::NativePayload;
 
     pub const SUPPORTED: bool = false;
+
+    pub fn remember_webview(_label: &str, _webview: *mut std::ffi::c_void) {}
+    pub fn forget_window(_label: &str) {}
+    pub fn apply_frame(_label: &str, _frame: crate::native_voice::self_view_tile::TileFrame) {}
 
     pub struct Display;
 
@@ -225,6 +230,13 @@ pub struct SelfViewState {
     /// (the camera's frames had no OS buffer), `window:<why>` (the window
     /// couldn't be shown). Null otherwise.
     pub reason: Option<String>,
+    /// It is up in your own call tile (Instant self-view): the page keeps
+    /// the tile, opens no sink for it, and reports where its picture is
+    /// (`voice_self_view_frame`).
+    pub tile: bool,
+    /// The window whose tile it is up in (its label), while `tile`: only
+    /// that window's page hands its tile over.
+    pub window: Option<String>,
 }
 
 /// What [`self_loop`] does, so tests can stand in.
@@ -274,7 +286,10 @@ impl SelfPlan {
         } else {
             self.failed.clone()
         };
-        SelfViewState { available: true, showing: self.shown_on.is_some(), reason }
+        let showing = self.shown_on.is_some();
+        let tile = showing && self.sink_instant;
+        let window = if tile { self.shown_on.clone() } else { None };
+        SelfViewState { available: true, showing, reason, tile, window }
     }
 
     pub fn is_open(&self) -> bool {
@@ -918,11 +933,38 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
     app.manage(SelfView { tx, windows });
 }
 
-/// A K5 window closed ([`ToSelf::WindowGone`]).
+/// A K5 window closed ([`ToSelf::WindowGone`]). Main thread.
 pub fn window_gone<R: Runtime>(app: &AppHandle<R>, label: &str) {
     let Some(sv) = app.try_state::<SelfView<R>>() else { return };
+    // The view in a tile leaves its webview now, before anything else runs.
+    platform::forget_window(label);
     sv.windows.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
     let _ = sv.tx.send(ToSelf::WindowGone { window: label.to_string() });
+}
+
+/// The page's rects for your tile, on their way to the main thread: each
+/// window's newest wins, one closure at a time.
+static FRAMES: Latest<TileFrame> = Latest::new();
+
+/// `voice_self_view_frame`: where your tile's picture is in the calling
+/// window (Instant self-view). Never through the self-view's thread: the
+/// main thread places the view with the newest rect.
+pub fn set_frame<R: Runtime>(app: &AppHandle<R>, label: &str, frame: TileFrame) -> bool {
+    if app.try_state::<SelfView<R>>().is_none() {
+        return false;
+    }
+    if FRAMES.put(label, frame) {
+        let posted = app.run_on_main_thread(|| {
+            for (label, frame) in FRAMES.take_all() {
+                platform::apply_frame(&label, frame);
+            }
+        });
+        if posted.is_err() {
+            let _ = FRAMES.take_all();
+            return false;
+        }
+    }
+    true
 }
 
 /// `voice_self_view`: the calling window wants the self-view or no longer.
@@ -930,6 +972,7 @@ pub fn window_gone<R: Runtime>(app: &AppHandle<R>, label: &str) {
 pub fn set_want<R: Runtime>(
     app: &AppHandle<R>,
     window: tauri::Window<R>,
+    webview: tauri::Webview<R>,
     want: bool,
     anchor: Option<CssRect>,
     instant: bool,
@@ -937,6 +980,16 @@ pub fn set_want<R: Runtime>(
 ) -> bool {
     let Some(sv) = app.try_state::<SelfView<R>>() else { return false };
     let label = window.label().to_string();
+    // The view in your call tile goes on this window's webview (macOS):
+    // remembered on the main thread, before the self-view's thread can
+    // post the show.
+    #[cfg(target_os = "macos")]
+    if want {
+        let l = label.clone();
+        let _ = webview.with_webview(move |p| platform::remember_webview(&l, p.inner()));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = webview;
     {
         let mut windows = sv.windows.lock().unwrap_or_else(|e| e.into_inner());
         if want {

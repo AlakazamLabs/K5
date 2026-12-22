@@ -21,6 +21,8 @@ import { pausedText, type VideoTile as Tile } from '@/lib/voice/video-labels'
 import { sinkZoom, viewTransform, zoomResetKey } from '@/lib/voice/share-zoom'
 import type { VideoController } from '@/stores/video-core'
 import { isOwnCameraTile, useNativeSelfView } from '@/lib/voice/native-self-view'
+import { useNativeSelfViewTile } from '@/lib/voice/native-self-tile'
+import { getWindowLabel } from '@/lib/window-chrome'
 import { useTileZoom, ZoomControls } from './TileZoom'
 import { useTip } from '@/lib/tip'
 
@@ -70,12 +72,21 @@ export default function VideoTile({ tile, ctl, corner, fill = false, zoomable = 
   const tip = useTip()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const frameRef = useRef<HTMLDivElement>(null)
-  // Your camera in its own native window (lib/voice/native-self-view.ts):
-  // this tile shows your picture and opens no sink. Never a blank tile.
-  const nativeSelf = useNativeSelfView((s) => s.showing) && isOwnCameraTile(tile)
+  const mediaRef = useRef<HTMLDivElement>(null)
+  // Your camera drawn natively (lib/voice/native-self-view.ts): in a window
+  // of its own (this tile shows your picture), or in this very tile (Instant
+  // self-view: the tile keeps everything but its picture, which macOS draws
+  // over it). Either way it opens no sink. Never a blank tile.
+  const own = isOwnCameraTile(tile)
+  // In-tile only in the window it is up in: another window's tile of your
+  // camera keeps its own picture.
+  const native = useNativeSelfView((s) => (s.showing && own ? (s.tile ? (s.window === getWindowLabel() ? 'tile' : null) : 'window') : null))
+  const nativeSelf = native === 'window'
+  const nativeTile = native === 'tile'
+  useNativeSelfViewTile(mediaRef, frameRef, { on: nativeTile, live: tile.state === 'live' })
   const held = tile.state !== 'live'
   // Off and unsupported tracks never need a sink; paused ones keep theirs, held.
-  const wantsSink = !nativeSelf && (tile.state === 'live' || tile.state === 'paused')
+  const wantsSink = native === null && (tile.state === 'live' || tile.state === 'paused')
   const sinkTile = tile.large ? 'large' : 'grid'
 
   useEffect(() => {
@@ -90,7 +101,7 @@ export default function VideoTile({ tile, ctl, corner, fill = false, zoomable = 
     ctl.setHeld(tile.key, held)
   }, [ctl, tile.key, held])
 
-  const zoomOn = zoomable && tile.state === 'live' && !nativeSelf
+  const zoomOn = zoomable && tile.state === 'live' && native === null
   const zoom = useTileZoom({ enabled: zoomOn, resetKey: zoomResetKey(tile.key, tile.state), frameRef, canvasRef })
   // The sink asks for a sharper picture while zoomed in; fit again after.
   const wantSharp = sinkZoom(zoom.view)
@@ -109,6 +120,7 @@ export default function VideoTile({ tile, ctl, corner, fill = false, zoomable = 
     <div
       data-testid="video-tile-label"
       data-at={at}
+      data-native-self-hole={nativeTile ? '' : undefined}
       {...CHIP_CUT}
       className={
         at === 'center'
@@ -156,7 +168,7 @@ export default function VideoTile({ tile, ctl, corner, fill = false, zoomable = 
       data-speaking={tile.speaking ? 'true' : 'false'}
       data-large={tile.large ? 'true' : 'false'}
       data-self={tile.self ? 'true' : 'false'}
-      data-native-self={nativeSelf ? 'true' : undefined}
+      data-native-self={nativeSelf ? 'true' : nativeTile ? 'tile' : undefined}
       data-zoomable={zoomOn ? 'true' : undefined}
       data-zoomed={zoom.zoomed ? 'true' : undefined}
       data-k2-chamfer="surface"
@@ -168,7 +180,7 @@ export default function VideoTile({ tile, ctl, corner, fill = false, zoomable = 
       {/* The picture and what stands in for it, clipped to the tile's inner
           corner (its radius less the 1px edge). The tile itself doesn't
           clip, so its ring and Terminal's cut edge stay whole. */}
-      <div data-testid="video-tile-media" className="absolute inset-0 overflow-hidden rounded-[calc(var(--radius-box)-1px)]">
+      <div ref={mediaRef} data-testid="video-tile-media" className="absolute inset-0 overflow-hidden rounded-[calc(var(--radius-box)-1px)]">
         {/* The zoom's layer: always there, so the canvas never moves to a new
             parent (its sink watches the parent's box, which a transform never
             changes). */}
@@ -221,7 +233,13 @@ export default function VideoTile({ tile, ctl, corner, fill = false, zoomable = 
       ) : null}
       {cameraOff ? null : label('bottom-left')}
       {corner ? (
-        <div data-testid="video-tile-corner" data-at="bottom-right" {...CHIP_CUT} className={`absolute bottom-1.5 right-1.5 ${MEDIA_LABEL}`}>
+        <div
+          data-testid="video-tile-corner"
+          data-at="bottom-right"
+          data-native-self-hole={nativeTile ? '' : undefined}
+          {...CHIP_CUT}
+          className={`absolute bottom-1.5 right-1.5 ${MEDIA_LABEL}`}
+        >
           {corner}
         </div>
       ) : null}

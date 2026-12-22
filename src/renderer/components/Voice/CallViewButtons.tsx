@@ -61,6 +61,9 @@ export function PictureButton({
       title={tip(label)}
       data-testid={testId}
       disabled={disabled}
+      // Drawn over a picture: your own, drawn natively, leaves it a hole
+      // (lib/voice/native-self-tile.ts).
+      data-native-self-hole=""
       data-k2-chamfer="chip"
       className={`${cls} disabled:opacity-40`}
       style={ON_PICTURE_CUT}

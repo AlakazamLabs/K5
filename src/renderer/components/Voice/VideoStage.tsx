@@ -48,7 +48,8 @@ export function useLastSpeaker(people: readonly CallPerson[]): string | null {
 export function useStageTiles(ctl: VideoController, people: readonly CallPerson[]): ReturnType<typeof videoTiles> {
   const tracks = useStore(ctl.store, (s) => s.tracks)
   const local = useStore(ctl.store, (s) => s.local)
-  const nativeSelf = useNativeSelfView((s) => s.showing)
+  // In its own window only: in your tile (Instant self-view) the tile stays.
+  const nativeSelf = useNativeSelfView((s) => s.showing && !s.tile)
   const lastSpeaker = useLastSpeaker(people)
   return useMemo(
     () => withSpeakerEmphasis(stageTilesForNativeSelf(videoTiles(tracks, local, people), people, nativeSelf), lastSpeaker),

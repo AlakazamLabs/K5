@@ -63,6 +63,10 @@ use super::{
 
 pub const SUPPORTED: bool = true;
 
+#[path = "self_view_mac_tile.rs"]
+mod tile_host;
+pub use tile_host::{apply_frame, forget_window, remember_webview};
+
 type Obj = *mut AnyObject;
 
 /// The panel's corner radius (points).
@@ -386,23 +390,55 @@ pub struct Display {
 /// The panel's objects (main thread only), made once.
 struct Panel {
     panel: usize,
-    layer: usize,
     /// The window it is a child of now, 0 while hidden.
     parent: usize,
+    s: Surface,
+}
+
+/// What a host (the panel, or the view in your call tile) draws into, made
+/// once and kept for the app's life (so a layer pointer never dangles).
+pub(super) struct Surface {
+    /// The AVSampleBufferDisplayLayer.
+    pub(super) layer: usize,
     /// The preview layer that is up: its generation and the layer (+1, ours).
-    preview: Option<(u64, usize)>,
+    pub(super) preview: Option<(u64, usize)>,
     /// A preview layer kept out of the window for its source's next sink
     /// (+1, ours).
-    kept: PreviewKeep<usize>,
+    pub(super) kept: PreviewKeep<usize>,
 }
 
 static PANEL: Mutex<Option<Panel>> = Mutex::new(None);
+
+/// Run `f` on the host's surface the self-view draws into in this mode:
+/// your call tile's with Instant self-view, else the panel's. PANEL or the
+/// tile's lock, then (inside `f`) Inner.
+fn with_surface(tile: bool, f: impl FnOnce(&mut Surface)) {
+    if tile {
+        tile_host::with_surface(f);
+    } else {
+        let mut slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = slot.as_mut() {
+            f(&mut p.s);
+        }
+    }
+}
+
+/// Both hosts' surfaces, one at a time (a kept layer may be in either).
+fn each_surface(mut f: impl FnMut(&mut Surface)) {
+    with_surface(false, &mut f);
+    with_surface(true, &mut f);
+}
 
 impl Display {
     pub fn new<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Display {
         let main: MainRunner = Box::new(move |f| {
             let _ = app.run_on_main_thread(f);
         });
+        Display::with_main(main)
+    }
+
+    /// With `main` running what must run on the main thread.
+    fn with_main(main: MainRunner) -> Display {
         let inner = Inner {
             gate: FrameGate::default(),
             layer: 0,
@@ -446,14 +482,13 @@ impl Display {
     /// (main thread).
     pub fn release_kept(&self) {
         (self.main)(Box::new(|| {
-            let mut slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(p) = slot.as_mut() {
-                if let Some(layer) = p.kept.release() {
+            each_surface(|s| {
+                if let Some(layer) = s.kept.release() {
                     // SAFETY: the kept layer is ours (+1), out of every tree.
                     unsafe { CFRelease(layer as *const c_void) };
                     super::timing::note("camera self_view kept preview released");
                 }
-            }
+            });
         }));
     }
 
@@ -490,11 +525,12 @@ impl Display {
         }
         // A layer kept for that source goes too.
         (self.main)(Box::new(move || {
-            let mut slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(layer) = slot.as_mut().and_then(|p| p.kept.gone(generation)) {
-                // SAFETY: the kept layer is ours (+1), out of every tree.
-                unsafe { CFRelease(layer as *const c_void) };
-            }
+            each_surface(|s| {
+                if let Some(layer) = s.kept.gone(generation) {
+                    // SAFETY: the kept layer is ours (+1), out of every tree.
+                    unsafe { CFRelease(layer as *const c_void) };
+                }
+            });
         }));
     }
 
@@ -518,12 +554,18 @@ impl Display {
 
     fn post_reconcile(&self) {
         let shared = self.inner.clone();
+        // The host of the sink this is for (a mode change closes the old
+        // sink first: its reconcile is the old host's).
+        let tile = self.lock().instant;
         (self.main)(Box::new(move || {
-            let mut slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
-            match slot.as_mut() {
-                Some(p) => reconcile(&shared, p),
-                // No window yet, so no layer to keep.
-                None => lock_inner(&shared).closing.reset(),
+            let mut done = false;
+            with_surface(tile, |s| {
+                reconcile(&shared, s);
+                done = true;
+            });
+            if !done {
+                // No host yet, so no layer to keep.
+                lock_inner(&shared).closing.reset();
             }
         }));
     }
@@ -563,7 +605,7 @@ impl Display {
             if in_grace {
                 let step = self.lock().grace.frame();
                 if let GraceStep::DrawThenCover(generation) = step {
-                    self.post_cover(generation);
+                    self.post_cover(generation, instant);
                 }
             }
             return FrameOutcome::NoBuffer;
@@ -613,7 +655,9 @@ impl Display {
                             // Posted after this frame is in: the cover takes
                             // the lock, so it runs once this frame is done.
                             if let GraceStep::DrawThenCover(generation) = inner.grace.frame() {
-                                self.post_cover(generation);
+                                // `inner` is held here: the mode goes in, never
+                                // read again under a lock this thread holds.
+                                self.post_cover(generation, instant);
                             }
                         }
                         FrameOutcome::Shown
@@ -634,39 +678,44 @@ impl Display {
 
     /// The grace is over: the frames' layer hides under `generation`'s
     /// preview, if that is still the one up (main thread).
-    fn post_cover(&self, generation: u64) {
+    /// `tile`: the sink's mode (the caller may hold Inner).
+    fn post_cover(&self, generation: u64, tile: bool) {
         let shared = self.inner.clone();
-        (self.main)(Box::new(move || {
-            let slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(p) = slot.as_ref() else { return };
-            if p.preview.map(|(g, _)| g) != Some(generation) {
-                return;
-            }
-            // Held across the hide and the flush (PANEL, then Inner, as in
-            // show and reconcile): the sink's thread enqueues under it, so
-            // no frame goes in while the layer is flushed.
-            let inner = lock_inner(&shared);
-            if !inner.grace.covers(generation) {
-                return;
-            }
-            let display = p.layer as Obj;
-            // SAFETY: the panel's live display layer, on the main thread.
-            let _ = guarded(|| unsafe {
-                if let Ok(t) = cls(c"CATransaction") {
-                    let _: () = msg_send![t, begin];
-                    let _: () = msg_send![t, setDisableActions: true];
-                    let _: () = msg_send![display, setHidden: true];
-                    let _: () = msg_send![t, commit];
-                } else {
-                    let _: () = msg_send![display, setHidden: true];
-                }
-                flush_layer(display, true)
-            });
-            drop(inner);
-            super::timing::note(&format!("camera self_view preview {generation} covers the frames"));
-        }));
+        (self.main)(Box::new(move || with_surface(tile, |p| cover(&shared, p, generation))));
     }
+}
 
+/// Main thread, the host's surface held: the grace is over, the frames'
+/// layer hides under `generation`'s preview if that is still the one up.
+fn cover(shared: &Mutex<Inner>, p: &Surface, generation: u64) {
+    if p.preview.map(|(g, _)| g) != Some(generation) {
+        return;
+    }
+    // Held across the hide and the flush (the host's lock, then Inner, as in
+    // show and reconcile): the sink's thread enqueues under it, so no frame
+    // goes in while the layer is flushed.
+    let inner = lock_inner(shared);
+    if !inner.grace.covers(generation) {
+        return;
+    }
+    let display = p.layer as Obj;
+    // SAFETY: the host's live display layer, on the main thread.
+    let _ = guarded(|| unsafe {
+        if let Ok(t) = cls(c"CATransaction") {
+            let _: () = msg_send![t, begin];
+            let _: () = msg_send![t, setDisableActions: true];
+            let _: () = msg_send![display, setHidden: true];
+            let _: () = msg_send![t, commit];
+        } else {
+            let _: () = msg_send![display, setHidden: true];
+        }
+        flush_layer(display, true)
+    });
+    drop(inner);
+    super::timing::note(&format!("camera self_view preview {generation} covers the frames"));
+}
+
+impl Display {
     /// Drop what the layer holds (`remove_image`: show nothing).
     pub fn flush(&self, remove_image: bool) {
         let inner = self.lock();
@@ -678,6 +727,14 @@ impl Display {
 
     /// Main thread: the panel on `window`'s, placed by `anchor`.
     pub fn show<R: tauri::Runtime>(&self, window: &tauri::Window<R>, anchor: Option<CssRect>) -> Result<(), String> {
+        if self.lock().instant {
+            // Instant self-view: your picture in your own call tile.
+            let layer = tile_host::show(window.label())?;
+            self.use_layer(layer);
+            with_surface(true, |s| reconcile(&self.inner, s));
+            self.lock().gate.set_showing(true);
+            return Ok(());
+        }
         let parent = window.ns_window().map_err(|_| "no_ns_window".to_string())? as Obj;
         if parent.is_null() {
             return Err("no_ns_window".into());
@@ -685,17 +742,12 @@ impl Display {
         let mut slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             let made = guarded(|| unsafe { make_panel() })??;
-            {
-                let mut inner = self.lock();
-                inner.layer = made.layer;
-                // A new layer shows unmirrored: the gate starts there too.
-                inner.gate = FrameGate::default();
-            }
             *slot = Some(made);
         }
         let Some(p) = slot.as_mut() else { return Err("no_panel".into()) };
+        self.use_layer(p.s.layer);
         // A preview offered before the panel existed goes up now.
-        reconcile(&self.inner, p);
+        reconcile(&self.inner, &mut p.s);
         let (panel, old_parent) = (p.panel as Obj, p.parent as Obj);
         guarded(|| unsafe { place(panel, parent, old_parent, anchor) })?;
         p.parent = parent as usize;
@@ -706,7 +758,21 @@ impl Display {
         Ok(())
     }
 
-    /// Main thread: hide the panel (it stays made).
+    /// Main thread: frames go to `layer` (a host's display layer) from now.
+    /// Another host's layer starts unmirrored, and the gate with it.
+    fn use_layer(&self, layer: usize) {
+        let mut inner = self.lock();
+        if inner.layer == layer {
+            return;
+        }
+        if layer != 0 {
+            let _ = guarded(|| unsafe { set_mirror(layer as Obj, false) });
+        }
+        inner.layer = layer;
+        inner.gate = FrameGate::default();
+    }
+
+    /// Main thread: hide the panel and the tile's view (they stay made).
     pub fn hide(&self) {
         {
             let mut inner = self.lock();
@@ -716,6 +782,7 @@ impl Display {
                 let _ = guarded(|| unsafe { flush_layer(layer, true) });
             }
         }
+        tile_host::hide();
         let mut slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
         let Some(p) = slot.as_mut() else { return };
         let (panel, parent) = (p.panel as Obj, p.parent as Obj);
@@ -740,7 +807,7 @@ fn lock_inner(inner: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
 /// one Sew offers now. The offer is read under the lock, the layer made
 /// outside it, and the offer checked again before it goes up (a newer one
 /// may have come meanwhile: then round again).
-fn reconcile(shared: &Mutex<Inner>, p: &mut Panel) {
+fn reconcile(shared: &Mutex<Inner>, p: &mut Surface) {
     let display = p.layer as Obj;
     loop {
         let wanted = lock_inner(shared).preview.wanted();
@@ -874,6 +941,10 @@ unsafe fn swap_layers(display: Obj, old: Obj, release_old: bool, new: Option<Obj
             let _: () = msg_send![new, setVideoGravity: AVLayerVideoGravityResizeAspectFill];
             let bounds: NSRect = msg_send![root, bounds];
             let _: () = msg_send![new, setFrame: bounds];
+            // At the host's backing scale (2 on a Retina display), never a
+            // new layer's 1.
+            let scale: f64 = msg_send![root, contentsScale];
+            let _: () = msg_send![new, setContentsScale: scale];
             // kCALayerWidthSizable (2) | kCALayerHeightSizable (16).
             let _: () = msg_send![new, setAutoresizingMask: 18u32];
             // Just above the display layer: below the close button's layer.
@@ -1090,7 +1161,7 @@ unsafe fn make_panel() -> Result<Panel, String> {
         let _: () = msg_send![button, setAutoresizingMask: 9usize];
         let _: () = msg_send![content, addSubview: button];
     }
-    Ok(Panel { panel: panel as usize, layer: layer as usize, parent: 0, preview: None, kept: PreviewKeep::default() })
+    Ok(Panel { panel: panel as usize, parent: 0, s: Surface { layer: layer as usize, preview: None, kept: PreviewKeep::default() } })
 }
 
 /// On `parent` (a child of it, so it moves with it), placed by `anchor`.
@@ -1122,4 +1193,57 @@ unsafe fn place(panel: Obj, parent: Obj, old_parent: Obj, anchor: Option<CssRect
     }
     let null: Obj = std::ptr::null_mut();
     let _: () = msg_send![panel, orderFront: null];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tauri_plugin_sew_voice::sew_call_client::kessel_video::{Facing, PixelFormat, VideoFrame};
+    use tauri_plugin_sew_voice::sew_call_client::CameraFrame;
+
+    use crate::native_voice::self_view_instant::GRACE_FRAMES;
+
+    /// The grace's last frame posts the cover while the frame lock is held:
+    /// it must not take that lock again (a deadlock that froze every call
+    /// with Instant self-view half a second in).
+    #[test]
+    fn the_grace_ends_without_the_sink_thread_waiting_on_itself() {
+        let posted = Arc::new(AtomicUsize::new(0));
+        let p = posted.clone();
+        let display = Arc::new(Display::with_main(Box::new(move |_f| {
+            p.fetch_add(1, Ordering::SeqCst);
+        })));
+        // SAFETY: a plain layer, made and kept for the test's life.
+        let layer: Obj = unsafe { objc2::msg_send![cls(c"AVSampleBufferDisplayLayer").expect("the class"), new] };
+        assert!(!layer.is_null());
+        {
+            let mut inner = display.lock();
+            inner.layer = layer as usize;
+            inner.instant = true;
+            inner.installed = Some(7);
+            inner.grace.start(7);
+            inner.gate.set_showing(true);
+        }
+        let frame = VideoFrame::filled(PixelFormat::Nv12, 64, 36, [16, 128, 128], 1).expect("a frame");
+        let payload = NativePayload::Camera(CameraFrame::new(frame, Facing::Unknown));
+        let d = display.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink = std::thread::spawn(move || {
+            let mut shown = 0;
+            for _ in 0..GRACE_FRAMES + 5 {
+                if d.frame(&payload, false, false, 1, None) == FrameOutcome::Shown {
+                    shown += 1;
+                }
+            }
+            let _ = tx.send(shown);
+        });
+        let shown = rx.recv_timeout(Duration::from_secs(10)).expect("the sink's thread finished (no deadlock)");
+        sink.join().expect("the sink's thread ended cleanly");
+        assert_eq!(shown, GRACE_FRAMES, "the grace's frames draw, then the preview does");
+        assert_eq!(posted.load(Ordering::SeqCst), 1, "one cover posted");
+        // SAFETY: the test's own +1 layer, no longer used.
+        unsafe { CFRelease(layer as *const c_void) };
+    }
 }

@@ -101,8 +101,18 @@ describe('the rule', () => {
   })
 
   it('reads Rust state events and nothing else', () => {
-    expect(parseSelfViewState({ available: true, showing: true, reason: null })).toEqual({ available: true, showing: true, reason: null })
-    expect(parseSelfViewState({ available: true, showing: false, reason: 'closed' })).toEqual({ available: true, showing: false, reason: 'closed' })
+    expect(parseSelfViewState({ available: true, showing: true, reason: null })).toEqual({ available: true, showing: true, reason: null, tile: false, window: null })
+    expect(parseSelfViewState({ available: true, showing: false, reason: 'closed' })).toEqual({ available: true, showing: false, reason: 'closed', tile: false, window: null })
+    // In your own call tile (Instant self-view).
+    expect(parseSelfViewState({ available: true, showing: true, reason: null, tile: true, window: 'call' })).toEqual({
+      available: true,
+      showing: true,
+      reason: null,
+      tile: true,
+      window: 'call',
+    })
+    expect(parseSelfViewState({ available: true, showing: true, reason: null, tile: true, window: 4 })).toBeNull()
+    expect(parseSelfViewState({ available: true, showing: true, reason: null, tile: 'yes' })).toBeNull()
     expect(parseSelfViewState({ available: true, showing: 'yes' })).toBeNull()
     expect(parseSelfViewState({ available: true, showing: false, reason: 4 })).toBeNull()
     expect(parseSelfViewState(null)).toBeNull()
@@ -154,7 +164,7 @@ describe('telling Rust', () => {
     rerender({ want: true })
     expect(f.told).toEqual([{ want: true, anchor: null }])
     f.emit({ available: true, showing: true, reason: null })
-    expect(useNativeSelfView.getState()).toEqual({ available: true, showing: true, reason: null })
+    expect(useNativeSelfView.getState()).toEqual({ available: true, showing: true, reason: null, tile: false, window: null })
     rerender({ want: false })
     expect(f.told.map((t) => t.want)).toEqual([true, false])
     f.emit({ available: true, showing: false, reason: null })
@@ -300,6 +310,25 @@ describe('the page\'s own self-view tile', () => {
     const tiles = screen.getAllByTestId('video-tile')
     expect(tiles.map((t) => t.dataset.track)).toEqual(['TR_7', 'local:camera'])
     expect((within(tiles[1]).getByTestId('video-canvas') as HTMLCanvasElement).style.transform).toBe('scaleX(-1)')
+  })
+
+  it('in your own call tile (Instant self-view) the stage keeps your tile', async () => {
+    fakeOps()
+    const s = setup()
+    render(<VideoStage ctl={s.ctl} people={people} title="Standup" />)
+    await cameraOn(s)
+    await waitFor(() => expect(screen.getAllByTestId('video-tile').map((t) => t.dataset.track)).toEqual(['TR_7', 'local:camera']))
+    act(() => useNativeSelfView.setState({ available: true, showing: true, reason: null, tile: true, window: 'main' }))
+    const tiles = screen.getAllByTestId('video-tile')
+    expect(tiles.map((t) => t.dataset.track)).toEqual(['TR_7', 'local:camera'])
+    expect(tiles[1].dataset.nativeSelf).toBe('tile')
+    // Up in another window's tile: this window's tile keeps its own picture.
+    act(() => useNativeSelfView.setState({ available: true, showing: true, reason: null, tile: true, window: 'call' }))
+    const again = screen.getAllByTestId('video-tile')
+    expect(again.map((t) => t.dataset.track)).toEqual(['TR_7', 'local:camera'])
+    expect(again[1].dataset.nativeSelf).toBeUndefined()
+    expect(s.ctl.sinks().map((x) => x.track)).toContain('local:camera')
+    act(() => useNativeSelfView.setState({ available: false, showing: false, reason: null, tile: false, window: null }))
   })
 
   it('a card that would show your camera shows your picture instead, never a blank tile', async () => {

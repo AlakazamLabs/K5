@@ -59,12 +59,35 @@ pub fn voice_native_session_leave(target: String) -> NativeSessionLeave {
 pub fn voice_self_view(
     app: tauri::AppHandle,
     window: tauri::Window,
+    webview: tauri::Webview,
     want: bool,
     anchor: Option<crate::native_voice::self_view::CssRect>,
     instant: Option<bool>,
     release: Option<bool>,
 ) -> bool {
-    crate::native_voice::self_view::set_want(&app, window, want, anchor, instant == Some(true), release == Some(true))
+    crate::native_voice::self_view::set_want(&app, window, webview, want, anchor, instant == Some(true), release == Some(true))
+}
+
+/// Where your own call tile's picture is in the calling window (Instant
+/// self-view; native_voice/self_view_tile.rs): the view over it follows.
+/// Numbers only. Answers whether this app took it.
+#[cfg(feature = "native-voice")]
+#[tauri::command]
+pub fn voice_self_view_frame(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    frame: crate::native_voice::self_view_tile::TileFrame,
+) -> bool {
+    // The window's label, as `voice_self_view` keys the self-view by it.
+    crate::native_voice::self_view::set_frame(&app, window.label(), frame)
+}
+
+/// Without the feature there is no view over the tile.
+#[cfg(not(feature = "native-voice"))]
+#[tauri::command]
+pub fn voice_self_view_frame(frame: serde_json::Value) -> bool {
+    let _ = frame;
+    false
 }
 
 /// Without the feature there is no native self-view: the page keeps its own.
@@ -139,6 +162,7 @@ mod tests {
     fn a_build_without_the_feature_says_so() {
         assert_eq!(voice_native_status(), NativeVoiceStatus { available: false });
         assert!(!voice_self_view(true, None, Some(true), None));
+        assert!(!voice_self_view_frame(serde_json::json!({ "visible": true })));
         assert_eq!(voice_self_view_timing_sync(true), 0);
         assert!(!voice_self_view_timing_report(serde_json::json!({})));
     }

@@ -1027,6 +1027,18 @@ function fourPeopleAndAShare(more: ReturnType<typeof fakeTrack>[] = []): void {
 }
 
 describe('labels on the picture', () => {
+  it('the floating tile marks the pills on its picture, never the rows around them, as what your native picture leaves visible', async () => {
+    await inCall()
+    await cameraOn()
+    const picture = screen.getByTestId('call-tile-picture')
+    expect(picture.hasAttribute('data-native-self-scope')).toBe(true)
+    const buttons = within(picture).getByTestId('call-tile-view-buttons')
+    // The row's gaps would show as square holes: only the pills are marked.
+    expect(buttons.hasAttribute('data-native-self-hole')).toBe(false)
+    expect(within(buttons).getByTestId('call-tile-expand').hasAttribute('data-native-self-hole')).toBe(true)
+    expect(within(picture).getByTestId('call-tile-header').hasAttribute('data-native-self-hole')).toBe(false)
+  })
+
   it('the tile: the name at the bottom left and the time at the bottom right, both on the picture, on the look\'s chip', async () => {
     await inCall()
     await cameraOn()

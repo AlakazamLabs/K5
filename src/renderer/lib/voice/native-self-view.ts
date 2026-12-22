@@ -30,6 +30,7 @@ import { isWebClient } from '@/lib/is-web'
 import { peopleTiles } from './call-share'
 import { videoLive } from './call-tile-picture'
 import { LOCAL_CAMERA_TRACK, type LocalVideoState } from './video-engine'
+import type { TileFrame } from './native-self-tile'
 import { selfViewTimer } from './self-view-timing'
 import type { CallPerson, VideoTile } from './video-labels'
 
@@ -52,9 +53,15 @@ export interface NativeSelfViewState {
   /** Why it isn't up while wanted: `closed`, `open_refused:<code>`,
    *  `no_pixel_buffer`, `window:<why>`. Null otherwise. */
   reason: string | null
+  /** It is up in your own call tile (Instant self-view): the tile stays,
+   *  opens no sink, and reports where its picture is (`useNativeSelfViewTile`). */
+  tile: boolean
+  /** The window whose tile it is up in (its label), while `tile`: only that
+   *  window's page hands its tile over. */
+  window: string | null
 }
 
-const NOT_SHOWING: NativeSelfViewState = { available: false, showing: false, reason: null }
+const NOT_SHOWING: NativeSelfViewState = { available: false, showing: false, reason: null, tile: false, window: null }
 
 export const useNativeSelfView = create<NativeSelfViewState>(() => NOT_SHOWING)
 
@@ -64,7 +71,15 @@ export function parseSelfViewState(v: unknown): NativeSelfViewState | null {
   const r = v as Record<string, unknown>
   if (typeof r.available !== 'boolean' || typeof r.showing !== 'boolean') return null
   if (r.reason !== null && r.reason !== undefined && typeof r.reason !== 'string') return null
-  return { available: r.available, showing: r.showing, reason: typeof r.reason === 'string' ? r.reason : null }
+  if (r.tile !== undefined && typeof r.tile !== 'boolean') return null
+  if (r.window !== undefined && r.window !== null && typeof r.window !== 'string') return null
+  return {
+    available: r.available,
+    showing: r.showing,
+    reason: typeof r.reason === 'string' ? r.reason : null,
+    tile: r.tile === true,
+    window: typeof r.window === 'string' ? r.window : null,
+  }
 }
 
 /** This window wants the self-view: the call shows here and your camera is
@@ -107,6 +122,8 @@ export interface SelfViewHow {
 export interface SelfViewOps {
   /** Rust: this window wants it or not; answers whether it draws it. */
   tell(want: boolean, anchor: SelfViewAnchor | null, how: SelfViewHow): Promise<boolean>
+  /** Rust: where your tile's picture is in this window (in-tile mode). */
+  frame?(f: TileFrame): void
   /** Rust's state events; returns the unlisten. */
   listen(onState: (payload: unknown) => void): Promise<() => void>
 }
@@ -123,6 +140,10 @@ const nativeOps: SelfViewOps = {
   listen: async (onState) => {
     if (!inApp()) return () => {}
     return listen(SELF_VIEW_EVENT, (e) => onState(e.payload))
+  },
+  frame: (f) => {
+    if (!inApp()) return
+    invoke('voice_self_view_frame', { frame: f }).catch((err: unknown) => console.warn('[call] self-view frame not sent:', err))
   },
 }
 
@@ -199,6 +220,11 @@ export function useNativeSelfViewWant(
     },
     [],
   )
+}
+
+/** Rust's rect op (in-tile mode), for `native-self-tile.ts`. */
+export function sendTileFrame(f: TileFrame): void {
+  ops.frame?.(f)
 }
 
 export function __setSelfViewOpsForTests(next: SelfViewOps | null): void {

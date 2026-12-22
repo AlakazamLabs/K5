@@ -65,11 +65,11 @@ fn the_sink_opens_when_a_window_wants_it_and_the_window_shows_only_while_the_fee
     plan.handle(want("main", true), &mut ops);
     assert_eq!(acts(&mut ops), vec!["open"]);
     // Open, but no frames yet: the page keeps its own tile.
-    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: false, reason: None });
+    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: false, reason: None, tile: false, window: None });
 
     plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
     assert_eq!(acts(&mut ops), vec!["show main"]);
-    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: true, reason: None });
+    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: true, reason: None, tile: false, window: None });
 
     // The camera pauses (another app took it, the window is hidden): the
     // window hides and the page's tile says paused; the sink stays.
@@ -82,7 +82,7 @@ fn the_sink_opens_when_a_window_wants_it_and_the_window_shows_only_while_the_fee
     // The camera goes off (or the call ends): hidden, then closed.
     plan.handle(want("main", false), &mut ops);
     assert_eq!(acts(&mut ops), vec!["hide", "close"]);
-    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: false, reason: None });
+    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: false, reason: None, tile: false, window: None });
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn a_refused_sink_leaves_the_page_its_tile_until_the_camera_goes_off_and_on() {
     assert_eq!(acts(&mut ops), vec!["open"]);
     assert_eq!(
         last_told(&ops),
-        SelfViewState { available: true, showing: false, reason: Some("open_refused:video_unsupported".into()) }
+        SelfViewState { available: true, showing: false, reason: Some("open_refused:video_unsupported".into()), tile: false, window: None }
     );
     // The same want again (a new anchor): no retry loop.
     plan.handle(want("main", true), &mut ops);
@@ -130,7 +130,7 @@ fn frames_without_an_os_buffer_close_the_sink_and_the_page_keeps_its_tile() {
     assert_eq!(acts(&mut ops), vec!["hide", "close"]);
     assert_eq!(
         last_told(&ops),
-        SelfViewState { available: true, showing: false, reason: Some("no_pixel_buffer".into()) }
+        SelfViewState { available: true, showing: false, reason: Some("no_pixel_buffer".into()), tile: false, window: None }
     );
 }
 
@@ -141,7 +141,7 @@ fn a_window_that_cannot_show_closes_the_sink_and_says_why() {
     plan.handle(want("main", true), &mut ops);
     plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
     assert_eq!(acts(&mut ops), vec!["open", "show main", "close"]);
-    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: false, reason: Some("window:timeout".into()) });
+    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: false, reason: Some("window:timeout".into()), tile: false, window: None });
     // Never blank: the next feed event changes nothing.
     plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
     assert_eq!(acts(&mut ops), Vec::<String>::new());
@@ -156,7 +156,7 @@ fn closing_the_window_keeps_it_closed_until_the_camera_next_goes_off() {
     acts(&mut ops);
     plan.handle(ToSelf::Dismissed, &mut ops);
     assert_eq!(acts(&mut ops), vec!["hide", "close"]);
-    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: false, reason: Some("closed".into()) });
+    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: false, reason: Some("closed".into()), tile: false, window: None });
     // Still wanted (the camera stays on): stays closed.
     plan.handle(want("main", true), &mut ops);
     assert_eq!(acts(&mut ops), Vec::<String>::new());
@@ -352,8 +352,8 @@ fn codes_are_kept_short_and_plain() {
 
 #[test]
 fn the_state_the_page_reads_is_snake_case_json() {
-    let s = SelfViewState { available: true, showing: true, reason: None };
-    assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::json!({"available": true, "showing": true, "reason": null}));
+    let s = SelfViewState { available: true, showing: true, reason: None, tile: false, window: None };
+    assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::json!({"available": true, "showing": true, "reason": null, "tile": false, "window": null}));
 }
 
 // ── The zero-hop preview ────────────────────────────────────────────────
@@ -469,6 +469,8 @@ fn with_instant_self_view_the_sink_opens_in_that_mode() {
     plan.handle(want_instant("main", true, true), &mut ops);
     plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
     assert_eq!(acts(&mut ops), vec!["open instant", "show main"]);
+    // Up in your own call tile: the page keeps the tile and reports its rect.
+    assert_eq!(last_told(&ops), SelfViewState { available: true, showing: true, reason: None, tile: true, window: Some("main".into()) });
 }
 
 #[test]
@@ -544,9 +546,11 @@ fn a_closed_window_is_forgotten_and_the_kept_layer_goes_only_with_the_camera_not
     plan.handle(want_instant("call", true, true), &mut ops);
     plan.handle(ToSelf::Feed(Feed::Live), &mut ops);
     assert_eq!(acts(&mut ops), vec!["open instant", "show call"]);
+    assert_eq!(last_told(&ops).window.as_deref(), Some("call"));
     // The pop-out closed with the camera live and the main window there.
     plan.handle(ToSelf::WindowGone { window: "call".into() }, &mut ops);
     assert_eq!(acts(&mut ops), vec!["hide", "show main"]);
+    assert_eq!(last_told(&ops).window.as_deref(), Some("main"), "the page learns its tile is the main window's now");
     // A window that never wanted it changes nothing.
     plan.handle(ToSelf::WindowGone { window: "other".into() }, &mut ops);
     assert_eq!(acts(&mut ops), Vec::<String>::new());

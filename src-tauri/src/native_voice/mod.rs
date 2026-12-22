@@ -23,6 +23,8 @@ pub mod self_view;
 pub mod self_view_timing;
 /// Instant self-view's pure rules (0.47.8, on by default).
 pub mod self_view_instant;
+/// Your picture in your own call tile's pure rules (0.47.8, Instant self-view).
+pub mod self_view_tile;
 
 use provider::{K2Provider, SavedLogins};
 

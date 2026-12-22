@@ -69,6 +69,8 @@ export function RecordingBadge({ startedAt, title, testId, onMedia = false, shor
       // sentences.
       aria-label={title === 'Recording' ? 'Recording' : `Recording. ${title.split('\n').join('. ')}`}
       data-k2-chamfer={onMedia ? 'chip' : undefined}
+      // On a picture: your own, drawn natively, leaves it a hole.
+      data-native-self-hole={onMedia ? '' : undefined}
       className={`type-hint flex shrink-0 items-center gap-1.5 whitespace-nowrap ${look} ${className}`}
       style={onMedia ? { ...noDrag, '--k2-ch-w': '0px' } : noDrag}
     >

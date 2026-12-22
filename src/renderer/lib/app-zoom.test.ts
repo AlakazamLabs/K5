@@ -198,6 +198,7 @@ describe('the renderer sizes and places from the zoom-aware window', () => {
     ['lib/tours/pick-target.ts', 'the tour picker\'s on-screen check next to elementsFromPoint, all window px'],
     ['shims/tauri-window.ts', 'the web stand-in for the native window size'],
     ['lib/page-layers.ts', "the browser underlay's viewport: K2 compares it with the UI view's bounds in points (browser_page_layers.rs viewport guard)"],
+    ['lib/voice/native-self-tile.ts', "the self-view tile's clip: the window next to measured rects, all window px (the native view goes at the webview's points)"],
   ])
 
   it('innerWidth/innerHeight only where window px are meant', () => {
