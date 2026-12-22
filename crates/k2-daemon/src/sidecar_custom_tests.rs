@@ -351,3 +351,68 @@ fn a_recovery_that_never_spawned_leaves_nothing_waiting() {
     }
     assert!(!pending_for_tests(&agent));
 }
+
+/// An adopted session that ended never counts, however long it ran.
+#[test]
+fn an_adopted_session_that_ended_never_counts() {
+    let window = Duration::from_secs(20);
+    assert_eq!(adoption(false, Duration::from_secs(3600), window), Adoption::Ended);
+    assert_eq!(adoption(false, Duration::ZERO, window), Adoption::Ended);
+    assert_eq!(adoption(true, Duration::from_secs(30), window), Adoption::Counts);
+    assert_eq!(adoption(true, Duration::from_secs(5), window), Adoption::Waits(Duration::from_secs(15)));
+}
+
+/// A progress that comes while a wait starts is never lost: for each
+/// session, exactly one of the two sees the other.
+#[test]
+fn a_progress_while_a_wait_starts_is_never_lost() {
+    const N: usize = 3000;
+    let mut met = 0;
+    for i in 0..N {
+        let key = format!("unit-progress-{}-{i}", uuid::Uuid::new_v4());
+        let w = Waiter { project_id: "p".into(), pg: "pg".into(), cid: "c".into() };
+        let go = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (k1, g1) = (key.clone(), go.clone());
+        let waiter = std::thread::spawn(move || {
+            g1.wait();
+            wait_key(&k1, w).is_some()
+        });
+        let (k2, g2) = (key.clone(), go);
+        let progress = std::thread::spawn(move || {
+            g2.wait();
+            progress_key(&k2, true).is_some()
+        });
+        let (a, b) = (waiter.join().expect("waiter"), progress.join().expect("progress"));
+        assert!(!(a && b), "{key}: both took it");
+        if a || b {
+            met += 1;
+        }
+        with_progress(|p| {
+            p.waiting.remove(&key);
+            p.progressed.remove(&key);
+        });
+    }
+    assert_eq!(met, N, "{} progresses were lost while a wait started", N - met);
+}
+
+/// A conversation moves whole or not at all: a move that fails part
+/// way leaves its Chats name where it was.
+#[test]
+fn a_conversation_that_fails_to_move_stays_where_it_was() {
+    let _db = k2_core::db::scoped_for_test();
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let (old, new) = (format!("old-{}", uuid::Uuid::new_v4()), format!("new-{}", uuid::Uuid::new_v4()));
+    conn.execute("INSERT INTO chat_session_names (provider, session_id, custom_name, pinned, updated_at) VALUES ('my-files', ?1, 'Fp', 0, 1)", rusqlite::params![old]).expect("a name");
+    // No workspace: the handle move refuses after the name moved.
+    let e = move_conversation(&conn, "", "pg", "my-files", &old, &new).unwrap_err();
+    assert!(e.contains("required"), "{e}");
+    let at: Vec<String> = conn
+        .prepare("SELECT session_id FROM chat_session_names WHERE provider = 'my-files' AND session_id IN (?1, ?2)")
+        .expect("prepare")
+        .query_map(rusqlite::params![old, new], |r| r.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(at, vec![old.clone()], "the name moved without the rest");
+}

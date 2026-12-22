@@ -3138,7 +3138,18 @@ fn wake_sidecar_and_fire(
     };
     // An open-ended CLI sidecar comes back by its own conversation rule,
     // from its saved row (or fresh, saying so on its Thread).
-    let custom = crate::sidecar_custom::relaunch(project_id, &tab.pane_group_id, &saved_args, tab.session_id.as_deref());
+    let custom = match crate::sidecar_custom::relaunch(project_id, &tab.pane_group_id, &saved_args, tab.session_id.as_deref()) {
+        Ok(c) => c,
+        // Refused (its folder, its script): it isn't woken.
+        Err(e) => {
+            log_debug!("[msg/wake_sidecar] key={conversation_key}: {}; not waking it", e.hint);
+            return MsgResponse::fail(match e.code {
+                "folder_trust_denied" => MsgReason::FolderTrustDenied,
+                "folder_trust_pending" => MsgReason::FolderTrustPending,
+                _ => MsgReason::SpawnFailed,
+            });
+        }
+    };
     if let Some((program, args)) = again.as_ref().filter(|_| custom.is_none()).and_then(|a| a.command.clone()) {
         (spawn_command, saved_args) = (program, args);
     }

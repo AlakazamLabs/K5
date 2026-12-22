@@ -354,9 +354,13 @@ fn open_ended(conn: &Connection, hit: &crate::db::schema::AgentPreset, program: 
     use crate::sidecar_driver as driver;
     if hit.is_built_in != 0 {
         // A stock row's id is its own (a uuid), never the profile's: it is
-        // matched by its name or its program.
-        if let Some(s) = driver::shipped_for_stock(hit) {
-            if let Some(h) = shipped_harness(&s.id)? {
+        // matched by its program, and runs the shipped profile only as it
+        // ships (a changed row never loses its changes).
+        if let Some(s) = driver::shipped_of_stock_program(hit) {
+            if s.agent && !driver::stock_as_shipped(hit) {
+                return Err(driver::stock_changed(&hit.label, &s));
+            }
+            if let Some(h) = driver::shipped_for_stock(hit).map(|s| shipped_harness(&s.id)).transpose()?.flatten() {
                 return Ok(h);
             }
         }

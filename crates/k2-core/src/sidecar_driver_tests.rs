@@ -606,3 +606,94 @@ fn the_stock_goose_and_opencode_rows_run_their_shipped_profiles() {
     }
     assert!(rows.iter().any(|r| r.id == "goose" && r.source == "shipped"));
 }
+
+/// A stock row someone changed runs as they changed it, never as the
+/// shipped profile (which would drop their command, their environment and
+/// their skip flags, and add the shipped skip environment back); and a stock
+/// row is matched by the program it runs, never by its label.
+#[test]
+fn a_changed_stock_row_is_never_run_as_the_shipped_profile() {
+    let _db = crate::db::scoped_for_test();
+    let home = Tmp::new("stock-changed");
+    let shims = home.path().join("node_modules");
+    std::fs::create_dir_all(&shims).expect("shims");
+    for name in ["goose", "opencode", "aider"] {
+        let p = shims.join(name);
+        std::fs::write(&p, "#!/bin/sh\n").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+    }
+    let _shim = crate::test_env::EnvVar::set(crate::terminal::agent_spawn_guard::SHIM_DIR_ENV, shims.as_os_str());
+    let db = crate::db::shared();
+    let conn = db.lock();
+    let stock = |label: &str| AgentPreset::list(&conn).expect("presets").into_iter().find(|p| p.is_built_in != 0 && p.label == label).unwrap_or_else(|| panic!("the stock {label} row"));
+    let goose = stock("Goose");
+    let set = |sql: &str, v: &str| {
+        conn.execute(sql, rusqlite::params![goose.id, v]).expect("edit the stock row");
+    };
+    let changed = |why: &str| {
+        let e = crate::sidecar::resolve_preset(&conn, "goose").err().unwrap_or_else(|| panic!("{why}: run as the shipped profile"));
+        assert_eq!(e.code, "harness_terminal_only", "{why}: {}", e.hint);
+        assert!(e.hint.contains("changed from the stock preset"), "{why}: {}", e.hint);
+        let (rows, terminal) = list(&conn, &|_: &Path| Ok(())).expect("list");
+        assert!(!rows.iter().any(|r| r.id == "goose"), "{why}: listed as the shipped profile");
+        assert!(terminal.contains(&"goose".to_string()), "{why}: {terminal:?}");
+    };
+    // A tightened environment of its own.
+    set("UPDATE agent_presets SET env = ?2 WHERE id = ?1", r#"{"GOOSE_MODE":"chat"}"#);
+    changed("its own environment");
+    set("UPDATE agent_presets SET env = ?2 WHERE id = ?1", "{}");
+    // Its own skip flags.
+    set("UPDATE agent_presets SET danger_flags = ?2 WHERE id = ?1", r#"["--no-confirm"]"#);
+    changed("its own skip flags");
+    set("UPDATE agent_presets SET danger_flags = ?2 WHERE id = ?1", "[]");
+    // Its own arguments, or its own copy of the program (a Windows path).
+    set("UPDATE agent_presets SET command = ?2 WHERE id = ?1", "goose session --resume-last");
+    changed("its own arguments");
+    set("UPDATE agent_presets SET command = ?2 WHERE id = ?1", "/opt/tools/goose.exe");
+    changed("its own program file");
+    // Back as it ships: the shipped profile again.
+    set("UPDATE agent_presets SET command = ?2 WHERE id = ?1", "goose");
+    let p = crate::sidecar::resolve_preset(&conn, "goose").expect("goose as it ships");
+    assert_eq!((p.source(), p.harness()), (Source::Shipped, "goose"));
+    // Labelled Goose, running another program: that program's rule, never
+    // goose's profile.
+    set("UPDATE agent_presets SET command = ?2 WHERE id = ?1", "aider");
+    let e = crate::sidecar::resolve_preset(&conn, "Goose").err().expect("the label never picks the profile");
+    assert_eq!(e.code, "harness_terminal_only", "{}", e.hint);
+    assert!(e.hint.contains("aider") && !e.hint.contains("changed from the stock"), "{}", e.hint);
+}
+
+/// A `we-choose@1` id kept as not counting yet goes when its chat or
+/// its workspace is gone for good, and only then.
+#[test]
+fn ids_that_never_counted_go_with_their_chat_or_workspace() {
+    let _db = crate::db::scoped_for_test();
+    let dir = Tmp::new("prune-ws");
+    let db = crate::db::shared();
+    let conn = db.lock();
+    let path = dir.path().to_string_lossy().into_owned();
+    conn.execute("INSERT INTO projects (id, name, path, handle) VALUES ('p-keep', 'keep', ?1, 'keep')", rusqlite::params![path]).expect("a workspace");
+    conn.execute("INSERT INTO workspaces (id, project_id, name) VALUES ('w-keep', 'p-keep', 'main')", []).expect("its row");
+    let name = |cid: &str| {
+        conn.execute("INSERT INTO chat_session_names (provider, session_id, custom_name, pinned, updated_at) VALUES ('my-local', ?1, 'X', 0, 1)", rusqlite::params![cid]).expect("a name");
+    };
+    name("c-kept");
+    name("c-gone-ws");
+    mark_unconfirmed(&conn, "c-kept", 7, "p-keep").expect("mark");
+    mark_unconfirmed(&conn, "c-gone-ws", 7, "p-gone").expect("mark");
+    mark_unconfirmed(&conn, "c-no-chat", 7, "p-keep").expect("mark");
+    assert_eq!(unconfirmed_since(&conn, "c-kept"), Some(7));
+    prune_unconfirmed(&conn).expect("prune");
+    assert_eq!(unconfirmed_since(&conn, "c-kept"), Some(7), "a chat that is still there keeps it");
+    assert_eq!(unconfirmed_since(&conn, "c-gone-ws"), None, "its workspace is gone");
+    assert_eq!(unconfirmed_since(&conn, "c-no-chat"), None, "its chat is gone");
+    // The workspace removed for good: its ids go with it.
+    drop(conn);
+    crate::workspace::lifecycle::remove_workspace_db_only(&path).expect("remove the workspace");
+    let conn = db.lock();
+    assert_eq!(unconfirmed_since(&conn, "c-kept"), None, "left after its workspace was removed");
+}

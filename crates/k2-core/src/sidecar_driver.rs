@@ -139,13 +139,46 @@ pub fn of_profile(id: &str, name: &str, source: Source, p: &Profile, preset_dang
     }
 }
 
-/// The shipped profile a stock (built-in) preset row runs: by its name or
-/// its program, since the row's id is its own (a uuid), never the
-/// profile's.
-pub fn shipped_for_stock(row: &AgentPreset) -> Option<shipped::Shipped> {
+/// The shipped profile whose program a stock (built-in) preset row runs:
+/// by the program its command names (`C:\…\goose.exe` is `goose`), never
+/// its label, since a person may point the row at another program. The
+/// row's id is its own (a uuid), never the profile's.
+pub fn shipped_of_stock_program(row: &AgentPreset) -> Option<shipped::Shipped> {
     let (program, _) = crate::workspace::agent_resolve::parse_command_string(&row.command);
-    let name = Path::new(&program).file_name().and_then(|n| n.to_str()).unwrap_or(&program).to_string();
-    shipped::find(&row.label).or_else(|| shipped::find(&name))
+    shipped::find(crate::sidecar::program_name(&program, true))
+}
+
+/// A stock row as it ships: the stock command (of its id, or of its label
+/// for a row whose id moved), no environment of its own and no skip flags
+/// of its own. A row someone changed runs as they changed it, never as the
+/// shipped profile ([`shipped_for_stock`]).
+pub fn stock_as_shipped(row: &AgentPreset) -> bool {
+    let words = |c: &str| c.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    let mine = words(&row.command);
+    let same_command = crate::db::BUILT_IN_AGENT_PRESETS.iter().any(|(id, label, command, _, _)| (*id == row.id || *label == row.label) && words(command) == mine);
+    let empty = |v: Option<&str>, none: &str| v.map(str::trim).is_none_or(|v| v.is_empty() || v == none);
+    same_command && empty(row.env.as_deref(), "{}") && empty(row.danger_flags.as_deref(), "[]")
+}
+
+/// The shipped profile a stock row runs as it is: only a row that still
+/// runs the stock program, unchanged ([`stock_as_shipped`]).
+pub fn shipped_for_stock(row: &AgentPreset) -> Option<shipped::Shipped> {
+    shipped_of_stock_program(row).filter(|_| stock_as_shipped(row))
+}
+
+/// A stock row of a shipped agent's program that someone changed (its
+/// command, its environment, its skip flags): it is not run as the shipped
+/// profile, which would drop those changes.
+pub fn stock_changed(label: &str, s: &shipped::Shipped) -> SidecarError {
+    terminal_only(
+        label,
+        &format!(
+            "was changed from the stock preset (its command, environment or skip flags), and {} runs {} as a sidecar only as it ships. To run it your way, add it as your own model: {CLI_NAME} model draft my-{id} --from {id}, then {CLI_NAME} model add my-{id}",
+            crate::brand::PRODUCT_NAME,
+            s.name,
+            id = s.id
+        ),
+    )
 }
 
 /// The driver of the model a sidecar's tab ran ([`CustomModel::load_at`]
@@ -500,6 +533,47 @@ fn end_group(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+// ── we-choose@1: an id that doesn't count yet ───────────────────────
+
+/// The `app_settings` key that keeps a `we-choose@1` id that doesn't count
+/// yet past its tab row (an archived sidecar has none).
+pub fn unconfirmed_key(cid: &str) -> String {
+    format!("sidecar.unconfirmed:{cid}")
+}
+
+/// Keep `cid` (a sidecar of workspace `project_id`) as not counting yet,
+/// since `since`. Records of chats and workspaces gone for good go first
+/// ([`prune_unconfirmed`]).
+pub fn mark_unconfirmed(conn: &Connection, cid: &str, since: i64, project_id: &str) -> rusqlite::Result<()> {
+    prune_unconfirmed(conn)?;
+    conn.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?1, ?2)", rusqlite::params![unconfirmed_key(cid), format!("{since}|{project_id}")])?;
+    Ok(())
+}
+
+/// When `cid` started without counting yet; `None`: it counted, or was
+/// never kept.
+pub fn unconfirmed_since(conn: &Connection, cid: &str) -> Option<i64> {
+    let v: Option<String> = conn.query_row("SELECT value FROM app_settings WHERE key = ?1", rusqlite::params![unconfirmed_key(cid)], |r| r.get(0)).ok().flatten();
+    v?.split('|').next()?.trim().parse().ok()
+}
+
+/// `cid` counts: it isn't kept any more.
+pub fn forget_unconfirmed(conn: &Connection, cid: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM app_settings WHERE key = ?1", rusqlite::params![unconfirmed_key(cid)]).map(|_| ())
+}
+
+/// Drop the records of ids whose chat is gone for good (no Chats name and
+/// no tab row has it), or whose workspace is.
+pub fn prune_unconfirmed(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM app_settings WHERE key LIKE 'sidecar.unconfirmed:%' AND ( \
+             (instr(value, '|') > 0 AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = substr(app_settings.value, instr(app_settings.value, '|') + 1))) \
+             OR (NOT EXISTS (SELECT 1 FROM chat_session_names n WHERE n.session_id = substr(app_settings.key, 21)) \
+                 AND NOT EXISTS (SELECT 1 FROM workspace_tab_sessions t WHERE t.session_id = substr(app_settings.key, 21))))",
+        [],
+    )
+}
+
 // ── file-pattern@1 ───────────────────────────────────────────────────
 
 /// Does `name` match `pattern` (`*` any run, `?` any one byte)? Linear:
@@ -776,11 +850,16 @@ pub fn list(conn: &Connection, system: &dyn Fn(&Path) -> Result<(), String>) -> 
         if p.is_built_in != 0 {
             // A stock row of a program K5 ships a profile for is listed as
             // that profile, below.
-            match shipped_for_stock(p) {
-                Some(s) if s.agent => {
+            match shipped_of_stock_program(p) {
+                Some(s) if s.agent && stock_as_shipped(p) => {
                     taken.remove(&p.id);
                 }
-                Some(s) => terminal.push(s.id),
+                // Changed: a terminal only, and never listed as the
+                // shipped profile too (its name reaches this row).
+                Some(s) => {
+                    taken.insert(s.id.clone());
+                    terminal.push(s.id);
+                }
                 // By its name, which --harness takes too (any case): a
                 // stock row's own id is a uuid nobody types.
                 None => terminal.push(p.label.to_lowercase()),

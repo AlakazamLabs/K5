@@ -1176,7 +1176,11 @@ fn handle_new(
             let pending = o.clone();
             let with_id = |sid: &str| crate::sidecar_custom::with_model(c, crate::sidecar_custom::printed_args(c, &pending, sid), model.as_deref());
             more_power_than(&with_id(crate::sidecar_custom::STAND_IN)?)?;
-            let sid = crate::sidecar_custom::print_id(&preset.preset_id, &program, c, &ws.id, &run_dir, &env, &run)?;
+            // The arguments it prints its id with are judged too, the
+            // harness's own skip flags among them.
+            more_power_than(&run)?;
+            crate::sidecar_custom::prints_with_no_more_power(c, may_skip, &run)?;
+            let sid = crate::sidecar_custom::print_id(custom_model.as_ref(), &preset.preset_id, &program, c, &ws.id, &run_dir, &env, &run)?;
             let printed = with_id(&sid)?;
             more_power_than(&printed)?;
             args = printed.clone();
@@ -1320,7 +1324,8 @@ fn handle_new(
         }
     }
     if let Some(o) = opening.as_ref() {
-        crate::sidecar_custom::after_spawn(&ws.id, &pg, preset.harness(), &run_dir, &address, &outcome.session_id, o, launch_prompt.is_some());
+        let first_on_line = launch_prompt.is_some() && matches!(outcome.first_prompt, crate::spawn::FirstPrompt::OnLine);
+        crate::sidecar_custom::after_spawn(&ws.id, &pg, preset.harness(), &run_dir, &address, &outcome.session_id, o, launch_prompt.is_some(), first_on_line);
     }
     if discover {
         spawn_adoption_watch(AdoptWatch {
@@ -2926,8 +2931,14 @@ pub fn relaunch_plan(
     // that spawn it call `sidecar_custom::relaunch` themselves, for what
     // follows the spawn; here only its argv.
     if core::supported_provider(command).is_none() {
-        if let Some((r, _)) = crate::sidecar_custom::relaunch(project_id, pane_group_id, saved_args, session_id) {
-            return Some(r);
+        match crate::sidecar_custom::relaunch(project_id, pane_group_id, saved_args, session_id) {
+            Ok(Some((r, _))) => return Some(r),
+            Ok(None) => {}
+            // Refused: nothing of it starts.
+            Err(e) => {
+                log_debug!("[sidecar] pg={pane_group_id}: not brought back: {}", e.hint);
+                return None;
+            }
         }
     }
     let sid = session_id.map(str::trim).filter(|s| !s.is_empty());

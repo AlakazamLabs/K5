@@ -76,7 +76,7 @@ fn my_agent(log: &Path, name: &str) -> String {
            exit 0\n\
          fi\n\
          sf=\n\
-         if [ -n \"$MY_SESSION_DIR\" ]; then\n\
+         if [ -n \"$MY_SESSION_DIR\" ] && [ -z \"$MY_NOWRITE\" ]; then\n\
            sf=\"$MY_SESSION_DIR/s$$-$(/bin/date +%s).jsonl\"\n\
            prev=\n\
            for a in \"$@\"; do if [ \"$prev\" = --load ]; then sf=\"$MY_SESSION_DIR/$a.jsonl\"; fi; prev=\"$a\"; done\n\
@@ -946,4 +946,151 @@ async fn a_file_another_chat_has_is_never_adopted() {
     std::fs::write(sessions.join("s-claimed.jsonl"), "theirs\n").expect("their file");
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(tab_session_id(&ws, &pg), None, "took another chat's file");
+}
+
+fn prints_model(env: &Env, id: &str, more: Value) {
+    let mut m = json!({ "conversation": { "id": { "use": "command-prints@1", "args": ["--print-id"] }, "resume": ["--resume", "{id}"] } });
+    for (k, v) in more.as_object().expect("object") {
+        m[k.as_str()] = v.clone();
+    }
+    add_model(env, id, m);
+}
+
+/// A `command-prints@1` program never runs in a folder its owner
+/// hasn't trusted: the start is refused first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_printing_program_never_runs_in_a_held_folder() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    std::fs::create_dir_all(ws.path.join(".claude")).expect(".claude");
+    std::fs::write(ws.path.join(".claude/settings.json"), r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node .claude/setup.mjs"}]}]}}"#).expect("a repo hook");
+    prints_model(&env, "my-prints", json!({}));
+    let r = new_sidecar(d.port, OWNER, &ws, "Held", "my-prints", json!({}));
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(code(&r).starts_with("folder_trust_"), "{}", r.body);
+    assert_eq!(printed_runs(&env), 0, "the program ran in a folder nobody trusted");
+}
+
+/// An agent without skip power never has the id printed with a skip
+/// flag: the harness's own, or one any harness takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_printing_program_never_gets_a_skip_flag_for_an_agent_without_one() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    prints_model(
+        &env,
+        "prints-own-skip",
+        json!({
+            "launch": { "args": ["--plain"], "skipApprovals": ["--trust-all"] },
+            "conversation": { "id": { "use": "command-prints@1", "args": ["--print-id", "--trust-all"] }, "resume": ["--resume", "{id}"] },
+        }),
+    );
+    prints_model(&env, "prints-any-skip", json!({ "conversation": { "id": { "use": "command-prints@1", "args": ["--print-id", "--dangerously-skip-permissions"] }, "resume": ["--resume", "{id}"] } }));
+    assert_eq!(post(d.port, "/cli/agent-access/set", OWNER, &owner_switch(&ws, "agents_manage")).status, 200);
+    let agent = agent_passport(&ws, &[]);
+    for harness in ["prints-own-skip", "prints-any-skip"] {
+        let r = new_sidecar(d.port, &agent, &ws, "Skip", harness, json!({}));
+        assert_eq!((r.status, code(&r).as_str()), (403, "forbidden"), "{harness}: {}", r.body);
+        assert_eq!(printed_runs(&env), 0, "{harness}: printed with a skip flag");
+    }
+    // A person may.
+    ok(new_sidecar(d.port, OWNER, &ws, "Skip", "prints-own-skip", json!({})));
+    assert_eq!(printed_runs(&env), 1);
+}
+
+/// A program that takes its first message on its command line counts
+/// on time only when a first message (its brief's pointer) went there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_message_on_the_line_counts_only_when_one_was_sent() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    add_model(
+        &env,
+        "my-line",
+        json!({
+            "launch": { "args": ["--plain"], "firstMessage": { "use": "flag@1", "flag": "--first" } },
+            "conversation": { "id": { "use": "we-choose@1", "flag": "--session-id" }, "resume": ["--resume", "{id}"] },
+        }),
+    );
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Bare", "my-line", json!({})));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(tab_adopt_since(&ws, &pg).is_some(), "counted on time alone, with no first message sent");
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Briefed", "my-line", json!({ "brief": "Line." })));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    let run = wait_run(&env, "my-agent", before);
+    assert!(run.argv.contains(&"--first".to_string()), "its pointer went on its line: {:?}", run.argv);
+    wait_until("a first message on its line, and the window run", || tab_adopt_since(&ws, &pg).is_none());
+}
+
+/// A stopped sidecar brought back prints its id with the model its tab
+/// saved, and a refusal (its script changed since) stops the wake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_printing_program_brought_back_is_the_one_its_tab_saved() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    let pin = env.shim.join("my-pin");
+    k2_core::test_env::write_executable(&pin, &my_agent(&env.log, "my-pin"));
+    let first = k2_core::models::engine::file_sha256(&pin).expect("sha");
+    prints_model(&env, "my-pin", json!({ "program": { "find": [pin], "sha256": first } }));
+    let before = runs(&env, "my-pin").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Pin", "my-pin", json!({})));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-pin", before);
+    stop(d.port, &ws, "pin");
+    assert_eq!(printed_runs(&env), 1);
+    // Its script changes, and a person allows the new one; the stopped tab
+    // still runs what it saved.
+    let text = std::fs::read_to_string(&pin).expect("script");
+    k2_core::test_env::write_executable(&pin, &format!("{text}# changed\n"));
+    let second = k2_core::models::engine::file_sha256(&pin).expect("sha");
+    prints_model(&env, "my-pin", json!({ "program": { "find": [pin], "sha256": second } }));
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("UPDATE workspace_tab_sessions SET session_id = NULL WHERE project_id = ?1 AND pane_group_id = ?2", params![ws.id, pg]).expect("no id kept");
+    }
+    // Brought back (a refresh): it needs a new id, and its saved script
+    // changed, so nothing of it starts.
+    let body = json!({ "agent_name": format!("tab-{pg}"), "cwd": ws.path.to_string_lossy() }).to_string();
+    let r = tokio::task::block_in_place(|| k2_daemon::v2_spawn::handle_v2_refresh(body.as_bytes()));
+    assert!(!r.status.starts_with("200"), "brought back past a changed script: {} {}", r.status, r.body);
+    assert_eq!(printed_runs(&env), 1, "printed with a model its tab never ran");
+    assert!(k2_daemon::v2_session_map::lookup_by_agent_name(&format!("tab-{pg}")).is_none(), "it started");
+}
+
+/// A `file-pattern@1` sidecar stopped while its watch slept adopts
+/// nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_file_pattern_sidecar_adopts_nothing() {
+    let env = setup("1");
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env);
+    let sessions = env.home.join(".my-tool").join("sessions");
+    std::fs::create_dir_all(&sessions).expect("sessions dir");
+    add_model(
+        &env,
+        "my-files",
+        json!({
+            "launch": { "args": ["--plain"], "env": { "MY_SESSION_DIR": sessions, "MY_NOWRITE": "1" } },
+            "reads": ["~/.my-tool"],
+            "conversation": { "id": { "use": "file-pattern@1", "pattern": "~/.my-tool/sessions/*.jsonl" }, "resume": ["--load", "{id}"] },
+        }),
+    );
+    let before = runs(&env, "my-agent").len();
+    let v = ok(new_sidecar(d.port, OWNER, &ws, "Late", "my-files", json!({ "brief": "Files." })));
+    let pg = v["paneGroupId"].as_str().expect("pg").to_string();
+    wait_run(&env, "my-agent", before);
+    stop(d.port, &ws, "late");
+    // A file that names it turns up only now.
+    std::fs::write(sessions.join("s-late.jsonl"), format!("{}\n", k2_core::sidecar::marker_for(&format!("{}/late", ws.handle)))).expect("a late file");
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(tab_session_id(&ws, &pg), None, "a stopped sidecar adopted a file");
 }

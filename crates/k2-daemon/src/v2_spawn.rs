@@ -541,9 +541,17 @@ pub(crate) fn recovered_launch_ex(agent_name: &str, cwd: &str) -> Option<Recover
         if let (Some(pg), Some(cmd)) = (tab_pg.as_deref(), tab_cmd.as_deref()) {
             if !is_harness_command(Some(cmd)) {
                 let saved: Vec<String> = tab_args_json.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
-                if let Some((plan, opening)) = crate::sidecar_custom::relaunch(&project_id, pg, &saved, sid) {
-                    crate::sidecar_custom::recovering(agent_name, &project_id, pg, cwd, opening);
-                    return Some(RecoveredLaunch { command: cmd.to_string(), args: plan.args, launch_prompt: plan.launch_prompt });
+                match crate::sidecar_custom::relaunch(&project_id, pg, &saved, sid) {
+                    Ok(Some((plan, opening))) => {
+                        crate::sidecar_custom::recovering(agent_name, &project_id, pg, cwd, opening);
+                        return Some(RecoveredLaunch { command: cmd.to_string(), args: plan.args, launch_prompt: plan.launch_prompt });
+                    }
+                    Ok(None) => {}
+                    // Refused (its folder, its script): it doesn't come back.
+                    Err(e) => {
+                        log_debug!("[v2-spawn] restart-recovery: {agent_name} not brought back: {}", e.hint);
+                        return None;
+                    }
                 }
             }
         }

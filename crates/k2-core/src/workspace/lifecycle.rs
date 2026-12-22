@@ -347,6 +347,10 @@ fn remove_workspace_db_only_with(path: &str, owner: bool) -> Result<String, Stri
         rusqlite::params![project_id],
     )
     .map_err(|e| format!("Failed to delete project: {}", e))?;
+    // Its sidecars' ids that never counted go with it (open-ended sidecars).
+    if let Err(e) = crate::sidecar_driver::prune_unconfirmed(&conn) {
+        crate::log_debug!("[workspace] remove {project_id}: sidecar ids left: {e}");
+    }
     // The Owner removed a retired workspace: its retirement goes too (the
     // cascade does it; this also covers a connection without foreign keys).
     if owner {
