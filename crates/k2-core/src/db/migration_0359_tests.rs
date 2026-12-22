@@ -1,7 +1,8 @@
 //! 0359 (`msg_deliveries` rebuilt with `owner`): test E and K2's four
 //! conditions on the rebuild (indexes and Postal uniqueness, counts in the
-//! transaction, a failure rolls back and the boot comes up, the time on a
-//! large table), no foreign key at the table, and the soft migration's rule
+//! transaction, a failure rolls back and the boot comes up, the cost on a
+//! large table as SQLite's own count of its work), no foreign key at the
+//! table, and the soft migration's rule
 //! (always soft, wherever it sits: the run goes on past it; a later
 //! migration naming its tables is skipped, never a hard stop, and kept out
 //! of the list by a build-time test; the free-space check; the retry).
@@ -579,37 +580,67 @@ fn too_little_free_space_is_a_soft_failure_with_that_reason() {
     drop(c);
 }
 
-/// It runs at startup, so it is timed on a large table: 200,000
-/// rows (more than a year of heavy use) with pane commands and Postal rows,
-/// rebuilt and backfilled under 5 s on a compute node.
-#[test]
-fn k2_4_the_rebuild_of_200k_rows_takes_under_5_seconds() {
-    let dir = Dir(scratch_dir("time"));
-    let c = open_with_resilience(dir.0.join("k2.db")).unwrap();
+/// The boot's migrations from 0340 on a store whose `msg_deliveries` has
+/// `rows` rows, one in 7 with a pane command and one in 10 a Postal row:
+/// the work SQLite does (its VM steps, counted by its progress handler)
+/// and the time it took. Every row is kept and the pane rows get their
+/// owner.
+fn the_rebuild_of(rows: u32) -> (u64, std::time::Duration) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    const STEP: i32 = 1000;
+    let dir = Dir(scratch_dir("work"));
+    let mut c = open_with_resilience(dir.0.join("k2.db")).unwrap();
     run_migrations_through(&c, Some("0340_agent_pane")).unwrap();
-    c.execute_batch(
-        r#"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000)
+    c.execute_batch(&format!(
+        r#"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows})
          INSERT INTO msg_deliveries (id, sender_workspace_id, via, target, target_workspace_id, delivered, state, summary, postal_msg_id, landed, at)
          SELECT printf('m_%010d', i), 'ws-' || (i % 50), CASE WHEN i % 10 = 0 THEN 'postal' ELSE 'passport' END, '/w/a', 'ws-' || (i % 37),
                 i % 2, CASE WHEN i % 10 = 0 THEN NULL WHEN i % 7 = 0 THEN 'held_in_pane' ELSE 'typed_in' END,
                 'a summary line of a message number ' || i, CASE WHEN i % 10 = 0 THEN 'pm-' || i END,
-                CASE WHEN i % 20 = 0 THEN '{"outgoing":"o","state":"delivered"}' END, 1700000000 + i
+                CASE WHEN i % 20 = 0 THEN '{{"outgoing":"o","state":"delivered"}}' END, 1700000000 + i
          FROM n;
-         WITH RECURSIVE n(i) AS (SELECT 7 UNION ALL SELECT i + 7 FROM n WHERE i < 199990)
-         INSERT INTO pane_commands (session_id, seq, kind, delivery_id, state, queued_at) SELECT 's1', i, 'deliver', printf('m_%010d', i), 'queued', i FROM n;"#,
-    )
+         WITH RECURSIVE n(i) AS (SELECT 7 UNION ALL SELECT i + 7 FROM n WHERE i <= {rows} - 7)
+         INSERT INTO pane_commands (session_id, seq, kind, delivery_id, state, queued_at) SELECT 's1', i, 'deliver', printf('m_%010d', i), 'queued', i FROM n;"#
+    ))
     .unwrap();
     let count = |c: &Connection| -> i64 { c.query_row("SELECT COUNT(*) FROM msg_deliveries", [], |r| r.get(0)).unwrap() };
     let before = count(&c);
+    let steps = Arc::new(AtomicU64::new(0));
+    let n = Arc::clone(&steps);
+    c.progress_handler(
+        STEP,
+        Some(move || {
+            n.fetch_add(STEP as u64, Ordering::Relaxed);
+            false
+        }),
+    )
+    .unwrap();
     let t = std::time::Instant::now();
     run_migrations(&c).unwrap();
     let took = t.elapsed();
-    println!("0359 on 200000 rows: {} ms", took.as_millis());
+    c.progress_handler(0, None::<fn() -> bool>).unwrap();
     assert!(applied(&c, M0359), "{:?}", soft_migration::soft_failure());
     assert_eq!(count(&c), before);
     let panes: i64 = c.query_row("SELECT COUNT(*) FROM msg_deliveries WHERE owner = 'pane'", [], |r| r.get(0)).unwrap();
-    assert!(panes > 20_000, "{panes}");
-    assert!(took < std::time::Duration::from_secs(5), "0359 took {took:?} on 200000 rows");
+    assert!(panes > i64::from(rows) / 10, "{panes} of {rows}");
+    (steps.load(Ordering::Relaxed), took)
+}
+
+/// It runs at startup, so its work is measured on a large table: 200,000
+/// rows (more than a year of heavy use) against 50,000. Four times the
+/// rows is at most five times the work (a sort or an index build costs a
+/// little more per row as a table grows; a lookup that scans the other
+/// table for each row would cost sixteen times). The work is SQLite's own
+/// count, the same on any machine and under any load; the time is printed
+/// beside it (about 2 s for 200,000 rows on an idle compute node).
+#[test]
+fn k2_4_the_rebuild_grows_with_its_rows_and_no_faster() {
+    let (small, small_took) = the_rebuild_of(50_000);
+    let (large, large_took) = the_rebuild_of(200_000);
+    println!("0359 work: 50000 rows {small} steps in {} ms, 200000 rows {large} steps in {} ms", small_took.as_millis(), large_took.as_millis());
+    assert!(small > 0, "the progress handler counted nothing");
+    assert!(large <= small * 5, "4x the rows took {:.1}x the work ({small} -> {large} VM steps)", large as f64 / small as f64);
 }
 
 /// A migration whose record can't be written (a trigger refuses it here,
