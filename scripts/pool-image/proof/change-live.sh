@@ -3,7 +3,9 @@
 # running VMs (root; a test box with world.sh's k5up up). OTHER_NODE is the
 # k2-node the box is put back to and forward again from: a released one.
 # Sections (ONLY="nft back stall probe nonft quota netns" picks some):
-#   nft    the nftables packages reinstalled, then another nft, beside a VM
+#   nft    beside a VM with traffic, root's nft replaced by another copy, by one
+#          of another version, and gone for a second: only root's service sees
+#          it, by a bind mount in its unit; the box's own nft stays as it is
 #   back   the lease file this k2-node writes, read by OTHER_NODE, and again
 #   stall  a jailer that never forks, and won't stop when told
 #   probe  a kernel that can't flush conntrack by mark
@@ -13,7 +15,7 @@
 #   netns  the VMM's network namespace
 # Config, image and network as setup.sh makes them; all put back at the end.
 set -uo pipefail
-[ $# = 5 ] || { sed -n '2,14p' "$0"; exit 2; }
+[ $# = 5 ] || { sed -n '2,16p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd); host=$1 img=$2 ver=$3 lt=$4 other=$5; export STATE=${STATE:-/root/k5-proof} LIVE_HOST=$host LIVE_IMAGE=$ver
 DATA=$(cd "$here" && python3 -B -c 'import testpins; print(testpins.data_dir())')
 NODE=/usr/local/libexec/k2-node CFG=/etc/k2-node/jobs.toml W=$(mktemp -d) bad=0; vms=(); cp -a $NODE $W/this
@@ -40,11 +42,13 @@ sees() { # FILE: root's service finds it at /usr/sbin/nft; none: the box's own
   rmdir $DROP 2>/dev/null; systemctl daemon-reload; restart; }
 finish() {
   trap '' HUP INT TERM; trap - EXIT
+  # Root up (probe stops it) and seeing the box's own nft, before anything is released.
+  systemctl start k2-node-admin.socket k2-node-admin.service
   [ ! -e $DROP/k5proof.conf ] || sees; rm -rf $SEEN
   # livevm.py stops and releases its VM on TERM.
-  for p in "${vms[@]}"; do kill -TERM "$p" 2>/dev/null; done; wait 2>/dev/null
-  [ ! -f /usr/sbin/nft.k5real ] || mv /usr/sbin/nft.k5real /usr/sbin/nft
-  rm -f /etc/modprobe.d/k5proof.conf /usr/local/libexec/k2-vm/jailer-stall; cmp -s $W/this $NODE || node $W/this
+  # Only those still this shell's children: a PID that ended may be another's now.
+  live=" $(jobs -p | tr '\n' ' ') "; for p in "${vms[@]}"; do [[ $live != *" $p "* ]] || kill -TERM "$p" 2>/dev/null; done; wait 2>/dev/null
+  rm -rf /etc/modprobe.d/k5proof.conf /usr/local/libexec/k2-vm/jailer-stall "$DATA/k5vmq"; cmp -s $W/this $NODE || node $W/this
   say "put back: clear, net-off, unpin"
   "$here/setup.sh" clear || { echo "FAIL clear"; bad=1; }
   [ ! -d "$STATE/net" ] || "$here/setup.sh" net-off || { echo "FAIL net-off"; bad=1; }
@@ -54,6 +58,7 @@ finish() {
 echo "== $(date -u +%FT%TZ) $(uname -nr) k2-node $(sha256sum < $NODE | cut -c1-16), the other $(sha256sum < "$other" | cut -c1-16)"
 exec 9> /run/k5-proof.lock; flock -n 9 || { echo "FAIL refused: another proof is going"; exit 1; }
 python3 -B "$here/testpins.py" check "$host" || exit 1
+ip -d link show dev k5up 2>/dev/null | grep -q 'link-netns k5world' && ip -4 route get 1.2.3.4 | grep -q ' dev k5up ' || { echo "FAIL refused: no k5up into k5world (world.sh up): the traffic here is for this box only"; exit 1; }
 trap finish EXIT; trap 'echo "FAIL cut off"; bad=1; exit 1' HUP INT TERM
 "$here/setup.sh" config "$host" > /dev/null && "$here/setup.sh" image "$img" "$ver" > /dev/null || { echo "FAIL config or image"; exit 1; }
 "$here/setup.sh" net-on k5up 203.0.113.10 203.0.113.0/24 > /dev/null || { echo "FAIL net-on"; exit 1; }
@@ -61,17 +66,30 @@ row $([ "$(ready | cut -d' ' -f1)" = True ]; echo $?) "public is offered on k5up
 LOOP='while :; do timeout 2 bash -c "exec 3<>/dev/tcp/1.2.3.4/5002" && echo ok || echo LOST; sleep 0.1; done'
 
 if on nft; then
-say "nftables replaced beside a VM with traffic: nothing closes"
-vm public 600 bash -c "$LOOP" || row 1 "the VM came up" "$(cat $VMO)"; sleep 2; c0=$(cursor); v0=$(dpkg -l nftables | tail -n1 | awk '{print $3}')
-# Each phase: the VM's connections went on during it (none made is no proof), none lost, the watch never closed.
-made() { grep -c '^ok' $VMO; }; k0=$(made)
-DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall --allow-downgrades nftables libnftables1 > $W/apt 2>&1; rc=$?; sleep 7; l=$(since "$c0"); k1=$(made)
-row $([ -n "$c0" ] && [ $rc = 0 ] && [ "$k1" -gt "$k0" ] && ! grep -q CLOSED <<<"$l" && ! grep -q LOST $VMO; echo $?) "the packages reinstalled ($v0, $(grep -c '^Unpacking' $W/apt) unpacked): $(grep -c CLOSED <<<"$l") closings, $((k1 - k0)) connections made, $(grep -c LOST $VMO) lost" "$(grep -m2 . <<<"$l")$([ $rc = 0 ] || tail -n 3 $W/apt)"
-c0=$(cursor); mv /usr/sbin/nft /usr/sbin/nft.k5real; printf '#!/bin/bash\n/usr/sbin/nft.k5real "$@" | sed "s/\\"version\\": \\"[0-9.]*\\"/\\"version\\": \\"9.9.9\\"/"; exit ${PIPESTATUS[0]}\n' > /usr/sbin/nft; chmod 755 /usr/sbin/nft
-sleep 8; l=$(since "$c0"); k2=$(made); row $([ -n "$c0" ] && [ "$k2" -gt "$k1" ] && ! grep -q CLOSED <<<"$l" && ! grep -q LOST $VMO; echo $?) "an nft of another version: $(grep -c CLOSED <<<"$l") closings, $((k2 - k1)) connections made, $(grep -c LOST $VMO) lost" "$(grep -m2 . <<<"$l")"
-rm /usr/sbin/nft; sleep 1; mv /usr/sbin/nft.k5real /usr/sbin/nft; sleep 7; l=$(since "$c0"); k3=$(made)
-row $([ -n "$c0" ] && [ "$k3" -gt "$k2" ] && ! grep -q CLOSED <<<"$l" && ! grep -q LOST $VMO; echo $?) "no nft at all for a second, then the box's own: $(grep -c CLOSED <<<"$l") closings, $((k3 - k2)) connections made, $(grep -c LOST $VMO) lost" "$(tail -n1 <<<"$l")"
-kill -TERM $VMP; wait $VMP 2>/dev/null; rel "$VMK"
+say "root's nft replaced beside a VM with traffic: nothing closes"
+# Root's service alone sees the proof's wrapper at /usr/sbin/nft (sees): it
+# logs each call and runs what $SEEN/cur points at. Each phase points it
+# elsewhere, as an upgrade replaces the file; the box's own nft stays.
+mkdir -p $SEEN; cp -p /usr/sbin/nft $SEEN/real; ln -sfn real $SEEN/cur; : > $SEEN/calls
+printf '#!/bin/bash\necho "$*" >> %s/calls\nexec %s/cur "$@"\n' $SEEN $SEEN > $SEEN/nft
+printf '#!/bin/bash\n%s/real "$@" | sed "s/\\"version\\": \\"[0-9.]*\\"/\\"version\\": \\"9.9.9\\"/"; exit ${PIPESTATUS[0]}\n' $SEEN > $SEEN/v999
+chmod 755 $SEEN/nft $SEEN/v999
+point() { ln -sfn "$1" $SEEN/cur.new && mv -T $SEEN/cur.new $SEEN/cur; }
+h0=$(sha256sum < /usr/sbin/nft | cut -c1-64); sees $SEEN/nft
+hr=$(nsenter -t "$(systemctl show -P MainPID k2-node-admin.service)" -m -- sha256sum /usr/sbin/nft | cut -c1-64); hb=$(sha256sum < /usr/sbin/nft | cut -c1-64)
+row $([ -n "$hr" ] && [ "$hr" = "$(sha256sum < $SEEN/nft | cut -c1-64)" ] && [ "$hb" = "$h0" ] && [ "$hr" != "$hb" ]; echo $?) "root's service sees the wrapper as /usr/sbin/nft (${hr:0:16}), the box its own unchanged (${hb:0:16})"
+vm public 600 bash -c "$LOOP" || row 1 "the VM came up" "$(cat $VMO)"; sleep 2
+# Each phase: root ran nft during it, the VM's connections went on (none made
+# is no proof), none were lost, and the watch never closed.
+made() { grep -c '^ok' $VMO; }; calls() { wc -l < $SEEN/calls; }
+phase() { # NAME, then what the phase does
+  local c0 k0 n0 l k n; c0=$(cursor) k0=$(made) n0=$(calls); eval "$2"; l=$(since "$c0") k=$(made) n=$(calls)
+  row $([ -n "$c0" ] && [ "$k" -gt "$k0" ] && [ "$n" -gt "$n0" ] && ! grep -q CLOSED <<<"$l" && ! grep -q LOST $VMO; echo $?) \
+    "$1: root ran nft $((n - n0)) times; $(grep -c CLOSED <<<"$l") closings, $((k - k0)) connections made, $(grep -c LOST $VMO) lost" "$(grep -m2 . <<<"$l")"; }
+phase "another copy of the same nft, as a reinstall leaves it" "cp -p $SEEN/real $SEEN/again; point again; sleep 7"
+phase "an nft of another version" "point v999; sleep 8"
+phase "no nft at all for a second, then the box's own" "point gone; sleep 1; point real; sleep 7"
+kill -TERM $VMP; wait $VMP 2>/dev/null; rel "$VMK"; sees; rm -rf $SEEN
 fi
 
 if on back; then

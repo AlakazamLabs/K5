@@ -77,7 +77,7 @@ net-on)
   nft -s list ruleset > "$N.new/nft"; ip -4 route > "$N.new/route"; fwd > "$N.new/fwd"
   cp "$CFG" "$N.new/jobs.toml"; cmp -s "$CFG" "$N.new/jobs.toml"; mv "$N.new" "$N"; trap - EXIT
   # [microvm] max_vms (default 32) sizes the network, not the id range.
-  { printf '[microvm.net]\nuplink = "%s"\nvm_range = "10.213.0.0/16"\npool_home = ["%s"]\ninfra = ["%s/32"' "$up" "$home" "$home"; printf ', "%s"' "$@"; echo ']'; } >> "$CFG"
+  { printf '[microvm.net]\nuplink = "%s"\nvm_range = "10.213.0.0/16"\npool_home = ["%s"]\ninfra = ["%s/32"' "$up" "$home" "$home"; [ $# = 0 ] || printf ', "%s"' "$@"; echo ']'; } >> "$CFG"
   restart; ready; nft list tables;;
 net-off)
   # Once jobs.toml is back, every check runs and the notes go, whatever one of them says.

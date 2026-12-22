@@ -203,7 +203,10 @@ def release():
     while). Only leases of the account rootplay's grants name."""
     import rootplay
     acct, ws = (rootplay.make_grant.__defaults__[i] for i in (3, 4))
-    leases = json.loads(read('/var/lib/k2-node-admin/vm-leases.json')).get('leases', {})
+    try:
+        leases = json.loads(read('/var/lib/k2-node-admin/vm-leases.json')).get('leases', {})
+    except FileNotFoundError:
+        return 0  # no lease file: root has leased nothing here
     bad = 0
     for l in (l for l in leases.values() if not l.get('released')):
         if (l.get('account'), l.get('ws_key')) != (acct, ws):

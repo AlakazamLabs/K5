@@ -108,8 +108,11 @@ def main():
     a.add_argument('--remark')
     a.add_argument('--delete', action='store_true')
     o = a.parse_args()
-    if o.delete and not (o.src or o.mark):
-        a.error('--delete needs --src or --mark')
+    # A change to every entry on the host is never what is meant.
+    if (o.delete or o.remark) and not (o.src or o.mark):
+        a.error('--delete and --remark need --src or --mark')
+    if o.delete and o.remark:
+        a.error('--delete or --remark, not both')
     mark = int(o.mark, 16) if o.mark else None
     n = 0
     for e in dump():

@@ -15,7 +15,7 @@ set -uo pipefail
 [ $# -ge 7 ] || { sed -n '2,13p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd); host=$1 img=$2 ver=$3 lt=$4; shift 4; net=("$@")
 export STATE=${STATE:-/root/k5-proof} LIVE_HOST=$host LIVE_IMAGE=$ver; CFG=/etc/k2-node/jobs.toml; G=${GOLDENS:-$here/../../../crates/k2-node/tests/golden}; [ -d "$G" ] || G=$here/golden
-W=$(mktemp -d); bad=0; vms=()
+W=$(mktemp -d); bad=0; bg=() # bg: what runs in the background (livevm.py, tcpdump), each stopped at the end
 DATA=$(cd "$here" && python3 -B -c 'import testpins; print(testpins.data_dir())')
 # Sections: offer goldens watch policy sweep worker retire reuse starts status edits.
 on() { [ -z "${LIVE_ONLY:-}" ] || [[ " $LIVE_ONLY " == *" $1 "* ]]; }
@@ -35,7 +35,7 @@ offers_public() { ready | python3 -c 'import json,sys; m=json.load(sys.stdin)["m
 restart() { systemctl restart k2-node-admin.service; sleep 1.5; }
 logsince() { journalctl -u k2-node-admin --since "$1" --no-pager -o cat | sed 's/^\[k2-node [0-9]*\] admin executor: //'; }
 vm() { # NETWORK TIMEOUT argv...: a VM in the background; sets VMK (key), VMP (pid), VMO (output)
-  VMO=$W/vm.$RANDOM; python3 -B "$here/livevm.py" "$1" "$2" -- "${@:3}" > "$VMO" 2>&1 & VMP=$!; vms+=($VMP)
+  VMO=$W/vm.$RANDOM; python3 -B "$here/livevm.py" "$1" "$2" -- "${@:3}" > "$VMO" 2>&1 & VMP=$!; bg+=($VMP)
   for _ in $(seq 600); do grep -q '^READY\|^NOT READY\|Refused\|Error' "$VMO" && break; sleep 0.1; done
   VMK=$(sed -n 's/^KEY //p' "$VMO"); grep -q '^READY' "$VMO"; }
 tapof() { python3 -c "import hashlib,sys;print('k2v'+hashlib.sha256(b'k2-vm-tap-v1\0'+sys.argv[1].encode()).hexdigest()[:12])" "$1"; }
@@ -60,8 +60,11 @@ status() { python3 -B -c "import sys; sys.path.insert(0,'$here'); import rootpla
 a=r.ask({'do':'vm_status','key':'$1'}); print(*(f'{k}={r.find(a,k)}' for k in ('loaded','active_state','result','main_code','main_status','oom_kills')))"; }
 finish() {
   trap '' HUP INT TERM; trap - EXIT
-  # livevm.py stops and releases its VM on TERM.
-  for p in "${vms[@]}"; do kill -TERM "$p" 2>/dev/null; done; wait 2>/dev/null
+  # Root up (policy stops it) before anything is released.
+  systemctl start k2-node-admin.socket k2-node-admin.service
+  # livevm.py stops and releases its VM on TERM; timeout passes it on to tcpdump.
+  # Only those still this shell's children: a PID that ended may be another's now.
+  live=" $(jobs -p | tr '\n' ' ') "; for p in "${bg[@]}"; do [[ $live != *" $p "* ]] || kill -TERM "$p" 2>/dev/null; done; wait 2>/dev/null
   say "put back: clear, net-off, unpin"
   "$here/setup.sh" clear || { echo "FAIL clear"; bad=1; }
   [ ! -d "$STATE/net" ] || "$here/setup.sh" net-off || { echo "FAIL net-off"; bad=1; }
@@ -72,7 +75,7 @@ echo "== $(date -u +%FT%TZ) $(uname -nr) k2-node $(sha256sum < /usr/local/libexe
 exec 9> /run/k5-proof.lock; flock -n 9 || { echo "FAIL refused: another proof is going"; exit 1; }
 # A refused check has changed nothing, so it puts nothing back.
 python3 -B "$here/testpins.py" check "$host" || exit 1
-[ "${net[0]}" = k5up ] && ip link show k5up > /dev/null 2>&1 || { echo "FAIL refused: UPLINK must be k5up (world.sh up): the traffic here is for this box only"; exit 1; }
+[ "${net[0]}" = k5up ] && ip -d link show dev k5up 2>/dev/null | grep -q 'link-netns k5world' && ip -4 route get 1.2.3.4 | grep -q ' dev k5up ' || { echo "FAIL refused: UPLINK must be k5up, into k5world (world.sh up): the traffic here is for this box only"; exit 1; }
 trap finish EXIT; trap 'echo "FAIL cut off"; bad=1; exit 1' HUP INT TERM
 "$here/setup.sh" config "$host" > /dev/null && "$here/setup.sh" image "$img" "$ver" > /dev/null || { echo "FAIL config or image"; exit 1; }
 "$here/setup.sh" net-on "${net[@]}" > /dev/null || { echo "FAIL net-on"; exit 1; }
@@ -104,7 +107,7 @@ brk "flush chain from_vm" "nft flush chain inet $tap from_vm"
 brk "flush set blocked4" "nft flush set inet $tap blocked4"
 brk "delete 10.0.0.0/8 from blocked4" "nft delete element inet $tap blocked4 '{ 10.0.0.0/8 }'"
 brk "k2vm_host forward policy accept" "nft chain inet k2vm_host forward '{ policy accept; }'"
-kill -TERM $VMP; wait $VMP 2>/dev/null
+kill -TERM $VMP; wait $VMP 2>/dev/null; rel "$VMK" > /dev/null
 fi
 
 if on policy; then
@@ -170,7 +173,7 @@ m=0x${ta:3:8}; row $([ "$(ct --src $g --mark $m | tail -n1)" = "entries $n" ]; e
 # (a stop lets it reset its connections first).
 systemctl kill -s KILL k2vm-$a.service 2>/dev/null; r=$(rel "$a"); echo "     A's VMM killed mid-download; released: $r"; wait $VMP 2>/dev/null
 n=$(ct --src $g | sed -n 's/^entries //p'); row $([ "$n" = 0 ]; echo $?) "after A's release: $n flows of $g left"
-timeout 45 tcpdump -nn -l -i any "dst host $g and not arp" > $W/cap 2> $W/cap.err & td=$!; sleep 1
+timeout 45 tcpdump -nn -l -i any "dst host $g and not arp" > $W/cap 2> $W/cap.err & td=$!; bg+=($td); sleep 1
 vm public 300 sleep 60 || row 1 "VM B came up" "$(cat $VMO)"; tb=$(tapof "$VMK"); b=$VMK
 row $(ip -4 -br addr show dev $tb | grep -q . && [ "$(guest $tb)" = "$g" ]; echo $?) "VM B ($tb) has A's /30: $(ip -4 -br addr show dev $tb | tr -s ' ')"
 wait $td; n=$(grep -c " $tb .* IP " $W/cap)
@@ -194,7 +197,7 @@ if on starts; then
 say "starts: ${STARTS:=60} VMs start, 4 at a time, while another VM has traffic: the watch must never close"
 vm public 900 bash -c 'while :; do timeout 3 bash -c "exec 3<>/dev/tcp/1.2.3.4/5002" && echo ok || echo LOST; sleep 0.2; done' || row 1 "the VM came up"
 x=$VMP xo=$VMO xk=$VMK; sleep 3; c0=$(cursor); t0=$(date +%s); fails=0
-for _ in $(seq $((STARTS / 4))); do ps=(); for i in 1 2 3 4; do python3 -B "$here/livevm.py" public 60 -- true > "$W/s.$i" 2>&1 & ps+=($!); done
+for _ in $(seq $((STARTS / 4))); do ps=(); for i in 1 2 3 4; do python3 -B "$here/livevm.py" public 60 -- true > "$W/s.$i" 2>&1 & ps+=($!); bg+=($!); done
   for i in 1 2 3 4; do wait "${ps[i-1]}"; grep -q '^RELEASED' "$W/s.$i" || { fails=$((fails + 1)); sed 's/^/     /' "$W/s.$i" | tail -n 2; }; done; done
 l=$(since "$c0"); n=$(grep -c CLOSED <<<"$l")
 row $([ "$n" = 0 ]; echo $?) "$STARTS starts and releases in $(( $(date +%s) - t0 )) s: the watch closed every VM's network $n times" "$(grep -m2 CLOSED <<<"$l")"
@@ -234,7 +237,7 @@ brk "the host's own address out of blocked4" "nft delete element inet $tap block
 brk "a chain added" "nft add chain inet $tap sneak"
 kill -TERM $VMP; wait $VMP 2>/dev/null; rel "$k" > /dev/null
 nft 'add table inet k5proofraw; add chain inet k5proofraw pre { type filter hook prerouting priority raw; }; add rule inet k5proofraw pre iifname "k2v*" notrack'
-timeout 14 tcpdump -nn -l -i $up 'src net 10.213.0.0/16' > $W/raw 2> $W/raw.err & td=$!
+timeout 14 tcpdump -nn -l -i $up 'src net 10.213.0.0/16' > $W/raw 2> $W/raw.err & td=$!; bg+=($td)
 vm public 60 bash -c 'for i in 1 2 3; do timeout 3 bash -c "exec 3<>/dev/tcp/1.2.3.4/5002" 2>/dev/null && echo THROUGH; done; echo tried'; while kill -0 $VMP 2>/dev/null; do sleep 0.2; done; wait $td
 nft delete table inet k5proofraw
 row $(listening $W/raw.err && ! grep -q ' IP ' $W/raw && grep -q tried $VMO && ! grep -q THROUGH $VMO; echo $?) "a VM's packets under a notrack rule: none left un-NATted ($(grep -c ' IP ' $W/raw)), none got through" "$(listening $W/raw.err || echo "tcpdump didn't capture: $(cat $W/raw.err)")"
