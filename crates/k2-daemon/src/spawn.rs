@@ -38,6 +38,11 @@ pub(crate) fn canonical_spawn_lock(key: &str) -> Arc<Mutex<()>> {
 /// Basename of a spawn program (`/opt/homebrew/bin/claude` → `claude`).
 pub(crate) fn program_basename(program: &str) -> &str {
     let trimmed = program.trim();
+    // Windows: `C:\\…\\claude.cmd` is `claude` (its folder, quotes and
+    // extension off), as everywhere else that names a program there.
+    if cfg!(windows) {
+        return k2_core::workspace::provider_resume::windows_program_name(trimmed);
+    }
     std::path::Path::new(trimmed)
         .file_name()
         .and_then(|s| s.to_str())
@@ -124,6 +129,29 @@ pub(crate) fn fit_for_cmd(through_cmd: bool, identity: Vec<String>, exec: Vec<St
         _ => (kept.clone(), false),
     };
     CmdFit { identity: kept, exec, attached, typed_brief }
+}
+
+/// Type the brief that came off a cmd.exe line ([`fit_for_cmd`]) once
+/// the program is ready, before anything else is typed into it (the first
+/// message, a wake's message: `session_preset::brief_first`), and tell a
+/// custom model how to answer on its messages from then on
+/// (`session_preset::brief_came_off`). An agent pane holds its own brief.
+pub(crate) fn type_off_line_brief(session_id: k2_core::session::SessionId, brief: String, program: Option<&str>) {
+    if !matches!(crate::pane_deliveries::route(&session_id.to_string()), crate::pane_deliveries::Route::Typed) {
+        return;
+    }
+    crate::session_preset::brief_came_off(&session_id);
+    let provider = k2_core::workspace::provider_resume::provider_resume_for_command(program.unwrap_or("")).map_or("", |p| p.provider);
+    let gate = crate::session_preset::brief_first(&session_id);
+    std::thread::spawn(move || {
+        let _typing = gate.typing();
+        let Some(live) = crate::session_lookup::lookup_by_session_id(&session_id) else {
+            return;
+        };
+        let profile = crate::session_preset::ready_profile(&live, provider);
+        let ok = crate::workspace_msg::type_first_turn(&session_id, &brief, std::time::Duration::from_secs(60), &profile);
+        log_debug!("[daemon/spawn] session={session_id}: brief typed in (not on the cmd.exe line) delivered={ok}");
+    });
 }
 
 /// Resolve a workspace's filesystem path from its project_id.
@@ -1011,18 +1039,7 @@ fn spawn_agent_session_v2_with_inner(
     // The brief that came off a cmd.exe line is typed in once the
     // program is ready, as a message (an agent pane holds its own brief).
     if let Some(brief) = typed_brief {
-        if matches!(crate::pane_deliveries::route(&session_id.to_string()), crate::pane_deliveries::Route::Typed) {
-            let provider = k2_core::workspace::provider_resume::provider_resume_for_command(home_program.as_deref().unwrap_or(""))
-                .map_or("", |p| p.provider);
-            std::thread::spawn(move || {
-                let Some(live) = crate::session_lookup::lookup_by_session_id(&session_id) else {
-                    return;
-                };
-                let profile = crate::session_preset::ready_profile(&live, provider);
-                let ok = crate::workspace_msg::type_first_turn(&session_id, &brief, std::time::Duration::from_secs(60), &profile);
-                log_debug!("[daemon/spawn] session={session_id}: brief typed in (not on the cmd.exe line) delivered={ok}");
-            });
-        }
+        type_off_line_brief(session_id, brief, home_program.as_deref());
     }
 
     // Drain any pending-live signals queued for this canonical key

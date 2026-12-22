@@ -1986,6 +1986,21 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         }
         workspace_uuid.trim().to_string()
     };
+    // Windows: a batch file cmd.exe runs takes no line break in an
+    // argument: the brief comes off the line and is typed in once ready.
+    let through_cmd = cfg!(windows)
+        && cfg.program.as_deref().is_some_and(|p| {
+            let inherited = k2_core::terminal::login_path::env_path_entry(&cfg.env).map(|(_, v)| v.to_string()).unwrap_or_else(k2_core::terminal::login_path::process_path);
+            k2_core::terminal::win_cmd::runs_through_cmd(p, &k2_core::terminal::login_path::augmented_path(&inherited))
+        });
+    let off_line_brief = {
+        let fit = crate::spawn::fit_for_cmd(through_cmd, cfg.args.clone(), cfg.args.clone(), true);
+        cfg.args = fit.exec;
+        if let (Some(line), true) = (first_prompt_line.as_mut(), fit.typed_brief.is_some()) {
+            *line = crate::spawn::fit_for_cmd(true, line.clone(), line.clone(), true).exec;
+        }
+        fit.typed_brief
+    };
 
     steps.step("cell identity");
     // Folder-trust gate (prd-security-sweep-0464-v1 SS11): before the cell,
@@ -2294,6 +2309,9 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     crate::session_fence::record(session.session_id, started_fenced);
     crate::session_preset::record_started(session.session_id, started);
     crate::sidecar_custom::started(&req.agent_name, &session.session_id);
+    if let Some(brief) = off_line_brief {
+        crate::spawn::type_off_line_brief(session.session_id, brief, home_program.as_deref());
+    }
     crate::session_model::note_spawn_home(&session.session_id, home_program.as_deref(), &home_env);
     if let Some(g) = llm_login {
         g.spawned(session.child_pid());

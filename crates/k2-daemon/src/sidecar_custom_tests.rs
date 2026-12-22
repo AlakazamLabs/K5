@@ -150,3 +150,30 @@ fn an_environment_that_approves_by_itself_is_refused_for_a_caller_without_skip_p
         assert!(apply_power(&p, &c, true, p.args.clone(), &mut env).is_ok(), "{k}");
     }
 }
+
+/// What is typed into a session whose brief came off its cmd.exe line
+/// waits for the brief, which goes in first; the brief's own thread never
+/// waits for itself.
+#[test]
+fn a_brief_off_the_line_is_typed_before_anything_else() {
+    let id = k2_core::session::SessionId::new();
+    let gate = crate::session_preset::brief_first(&id);
+    let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let o = order.clone();
+    let first = std::thread::spawn(move || {
+        crate::session_preset::wait_for_brief_for_tests(&id);
+        o.lock().expect("order").push("message");
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    {
+        let _typing = gate.typing();
+        crate::session_preset::wait_for_brief_for_tests(&id);
+        order.lock().expect("order").push("brief");
+    }
+    first.join().expect("the message thread");
+    assert_eq!(*order.lock().expect("order"), vec!["brief", "message"]);
+    // The gate is gone once the brief is in: nothing waits any more.
+    let t = std::time::Instant::now();
+    crate::session_preset::wait_for_brief_for_tests(&id);
+    assert!(t.elapsed() < Duration::from_secs(1));
+}

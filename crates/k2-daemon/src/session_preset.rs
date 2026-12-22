@@ -210,6 +210,10 @@ pub fn forget(id: &SessionId) {
     if let Some(m) = g.as_mut() {
         m.remove(id);
     }
+    drop(g);
+    if let Some(s) = BRIEF_OFF.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        s.remove(id);
+    }
 }
 
 /// The custom model `live` runs: the profile it started with, under this
@@ -324,6 +328,8 @@ pub(crate) fn after_start<T>(live: &LiveSession, then: impl FnOnce() -> T) -> T 
 /// doesn't know nothing notices that. Once per start, and never for a
 /// built-in or a preset with no profile. What is open when the wait ends is for the gates after it.
 pub(crate) fn wait_for_start(live: &LiveSession) {
+    // A brief that came off a cmd.exe line goes in first.
+    wait_for_brief(&live.session_id());
     let Some(wait) = started(&live.session_id()).and_then(|s| s.waited) else { return };
     let profile = ready_profile(live, "");
     let limit = FIRST_PROMPT_LIMIT.max(profile.post_spawn_settle * 2);
@@ -332,6 +338,82 @@ pub(crate) fn wait_for_start(live: &LiveSession) {
     if seen != crate::workspace_msg::FirstPrompt::Ready {
         k2_core::log_debug!("[session-preset] session={} showed no prompt ({seen:?}); its first message goes on", live.session_id());
     }
+}
+
+// ── a brief typed in before anything else ──────────────────────
+
+/// A session whose brief came off its cmd.exe line: what is typed into it
+/// waits until the brief is in.
+#[derive(Debug, Default)]
+pub(crate) struct BriefGate {
+    done: Mutex<bool>,
+    cv: std::sync::Condvar,
+    by: Mutex<Option<std::thread::Thread>>,
+}
+
+/// The thread typing the brief holds this; dropped, the gate opens.
+pub(crate) struct Typing(Arc<BriefGate>);
+
+impl BriefGate {
+    pub(crate) fn typing(self: &Arc<Self>) -> Typing {
+        *self.by.lock().unwrap_or_else(|p| p.into_inner()) = Some(std::thread::current());
+        Typing(self.clone())
+    }
+}
+
+impl Drop for Typing {
+    fn drop(&mut self) {
+        *self.0.done.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.0.cv.notify_all();
+        let mut g = BRIEFS.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(m) = g.as_mut() {
+            m.retain(|_, gate| !Arc::ptr_eq(gate, &self.0));
+        }
+    }
+}
+
+static BRIEFS: Mutex<Option<HashMap<SessionId, Arc<BriefGate>>>> = Mutex::new(None);
+static BRIEF_OFF: Mutex<Option<std::collections::HashSet<SessionId>>> = Mutex::new(None);
+
+/// Session `id`'s brief is typed in before anything else: the gate.
+pub(crate) fn brief_first(id: &SessionId) -> Arc<BriefGate> {
+    let gate = Arc::new(BriefGate::default());
+    let mut g = BRIEFS.lock().unwrap_or_else(|p| p.into_inner());
+    g.get_or_insert_with(HashMap::new).insert(*id, gate.clone());
+    gate
+}
+
+/// The longest anything waits for a brief to be typed in first.
+const BRIEF_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+fn wait_for_brief(id: &SessionId) {
+    let gate = {
+        let g = BRIEFS.lock().unwrap_or_else(|p| p.into_inner());
+        g.as_ref().and_then(|m| m.get(id).cloned())
+    };
+    let Some(gate) = gate else { return };
+    if gate.by.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|t| t.id() == std::thread::current().id()) {
+        return;
+    }
+    let done = gate.done.lock().unwrap_or_else(|p| p.into_inner());
+    let _ = gate.cv.wait_timeout_while(done, BRIEF_LIMIT, |d| !*d);
+}
+
+#[cfg(test)]
+pub(crate) fn wait_for_brief_for_tests(id: &SessionId) {
+    wait_for_brief(id);
+}
+
+/// Session `id`'s brief flag came off its line: a custom model is told how
+/// to answer on its messages, as one with `message-line@1` is.
+pub(crate) fn brief_came_off(id: &SessionId) {
+    let mut g = BRIEF_OFF.lock().unwrap_or_else(|p| p.into_inner());
+    g.get_or_insert_with(std::collections::HashSet::new).insert(*id);
+}
+
+fn brief_is_off(id: &SessionId) -> bool {
+    let g = BRIEF_OFF.lock().unwrap_or_else(|p| p.into_inner());
+    g.as_ref().is_some_and(|s| s.contains(id))
 }
 
 /// The key that stops a turn of the custom model in `live`: its profile's,
@@ -493,7 +575,9 @@ pub(crate) fn how_to_answer() -> String {
 ///
 /// `addr`: the Thread it answers in. `target`: whose session takes it.
 pub(crate) fn with_answer_line(addr: &str, target: &str, payload: &str) -> String {
-    let told = custom_model_at(target).is_some_and(|m| m.told_by_message_line());
+    // A model whose brief flag came off its cmd.exe line is told on
+    // its messages too.
+    let told = custom_model_at(target).is_some_and(|m| m.told_by_message_line() || (m.takes_messages() && live_at(target).is_some_and(|id| brief_is_off(&id))));
     if !told || has_answered(addr) {
         return payload.to_string();
     }
@@ -520,6 +604,20 @@ fn custom_model_at(addr: &str) -> Option<CustomModel> {
         }
         _ => None,
     }
+}
+
+/// The live session at an agent's address.
+fn live_at(addr: &str) -> Option<SessionId> {
+    use crate::workspace_msg::MsgTarget;
+    let agent = match crate::workspace_msg::resolve_msg_target(addr)? {
+        MsgTarget::WorkspaceCanonical { path } => crate::agent_runtime_choice::id_of_path(&path)?,
+        MsgTarget::Sidecar { path, conversation_key, .. } => {
+            let project_id = crate::agent_runtime_choice::id_of_path(&path)?;
+            crate::workspace_msg::tab_row_for_conversation(&project_id, &conversation_key)?.agent_name
+        }
+        _ => return None,
+    };
+    crate::v2_session_map::lookup_by_agent_name(&agent).map(|s| s.session_id)
 }
 
 /// How far back an answer is looked for.
