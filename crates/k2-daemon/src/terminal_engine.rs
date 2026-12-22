@@ -24,13 +24,18 @@
 //! ([`AUDIT_EVENT`]). `k5 terminal engine [on|off]` and Settings →
 //! Terminal say [`NOTE`].
 //!
-//! **Not in this build yet ([`AVAILABLE`] is false).** Until kessel-term is
-//! wired into sessions (the `DaemonPtySession` facade and the grid-WS
-//! viewers), the switch can't be reached: the read says
+//! **In this build ([`AVAILABLE`] is true on macOS and Linux).** kessel-term
+//! runs plain sessions: `DaemonPtySession::spawn_kessel` (the facade over
+//! `kessel_term::Session`, the child built by the classic path's own
+//! prelude) and their grid socket (`kessel_ws`). A session that needs more
+//! than an in-process PTY (an isolated one, a sandbox, a pane, a ptyd-hosted
+//! survivor, an overlay, a cell uid) starts on the classic path even with
+//! the switch on, and the reason is logged
+//! (`DaemonPtySession::kessel_fallback_reason`). A build where
+//! [`AVAILABLE`] is false can't reach the switch: the read says
 //! `"available": false` (and `on: false`), a change is refused with 409
-//! `not_in_this_build` ([`NOT_IN_THIS_BUILD`]) and saves nothing, the app
-//! hides the row, and a start never reads kessel-term even from a file that
-//! says `kesselTerm: true`. The wiring sets [`AVAILABLE`] to true.
+//! `not_in_this_build` ([`NOT_IN_THIS_BUILD`]), the app hides the row, and
+//! a start never reads kessel-term.
 
 use serde_json::{json, Value};
 
@@ -46,9 +51,12 @@ pub const SETTING_KEY: &str = "kesselTerm";
 pub const AUDIT_EVENT: &str = "terminal_engine.switch";
 /// What the switch does, in the CLI's and the app's words.
 pub const NOTE: &str = "New terminals use the new engine; running ones keep theirs.";
-/// kessel-term runs sessions in this build. False until the session wiring
-/// lands (see the module's notes): the one line that opens the switch.
-pub const AVAILABLE: bool = false;
+/// kessel-term runs sessions in this build (see the module's notes): the
+/// one line that opens the switch. macOS and Linux only: on Windows its
+/// ConPTY path (the process-tree kill, no OSC 7501 tap) has been built but
+/// not yet run, so Windows keeps "not in this build" until a real run
+/// proves it.
+pub const AVAILABLE: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 /// The answer to a change while [`AVAILABLE`] is false.
 pub const NOT_IN_THIS_BUILD: &str = "The new terminal engine isn't in this build yet: every terminal starts on the engine it always had.";
 /// A refused change.
@@ -86,18 +94,21 @@ impl Engine {
     }
 }
 
-/// The kessel-term path: start the session `cfg` describes on kessel-term.
-///
-/// STAND-IN until the kessel-term session wiring lands (kessel-term, the
-/// `DaemonPtySession` facade over `kessel_term::Session`): it starts the
-/// session on the terminal path K5 has always had, so a server that turns
-/// the switch on early still gets working terminals. The wiring replaces
-/// this body; its callers, the two spawn doors, stay as they are.
+/// The kessel-term path: start the session `cfg` describes on kessel-term,
+/// or, for a session kessel-term doesn't take (it needs isolation, a
+/// sandbox, a pane, k2-ptyd, an overlay or a cell uid), on the classic path
+/// with the reason logged. Either way `cfg` is handed on as the door built
+/// it. Called only by the two spawn doors, after their checks.
 pub fn spawn_on_kessel_term(
     cfg: k2_core::terminal::DaemonPtyConfig,
 ) -> std::io::Result<std::sync::Arc<k2_core::terminal::DaemonPtySession>> {
-    k2_core::log_debug!("[terminal-engine] session={} starts on the stand-in (kessel-term isn't wired in yet)", cfg.session_id);
-    k2_core::terminal::DaemonPtySession::spawn(cfg)
+    match k2_core::terminal::DaemonPtySession::kessel_fallback_reason(&cfg) {
+        Some(why) => {
+            k2_core::log_debug!("[terminal-engine] session={} starts on the classic path: {why}", cfg.session_id);
+            k2_core::terminal::DaemonPtySession::spawn(cfg)
+        }
+        None => k2_core::terminal::DaemonPtySession::spawn_kessel(cfg),
+    }
 }
 
 /// The switch as the routes answer it.

@@ -1673,7 +1673,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
                 key.starts_with("tab-")
                     && s.program.is_none()
                     && s.is_child_alive()
-                    && !s.ever_attached.load(std::sync::atomic::Ordering::Relaxed)
+                    && !s.was_ever_attached()
                     && s.cwd.as_ref() == Some(&req_cwd)
             })
             .count();
@@ -3093,12 +3093,7 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
 /// Used to populate the response for a reused session so the caller
 /// knows the actual dimensions after any pre-snap resize.
 fn current_dims(session: &DaemonPtySession) -> (u16, u16) {
-    use k2_core::terminal::Dimensions;
-    let term_mutex = session.term();
-    let term = term_mutex.lock();
-    let cols = term.columns() as u16;
-    let rows = term.screen_lines() as u16;
-    (cols, rows)
+    session.dims()
 }
 
 /// Honor a spawn body's cols/rows against a live session (reuse path).

@@ -75,9 +75,14 @@ fn both_doors_branch_once_at_the_call_and_off_is_the_old_call() {
         assert!(give < s.find(DOOR_BRANCH).expect("the branch"), "{f}: every step that builds cfg is before the branch");
     }
     let me = std::fs::read_to_string(src.join("terminal_engine.rs")).expect("this module");
-    let stand_in = me.split_once("pub fn spawn_on_kessel_term(").expect("the stand-in").1;
-    let stand_in = &stand_in[..stand_in.find("\n}\n").expect("its end")];
-    assert!(stand_in.ends_with("k2_core::terminal::DaemonPtySession::spawn(cfg)"), "the stand-in hands cfg on unchanged: {stand_in}");
+    let path = me.split_once("pub fn spawn_on_kessel_term(").expect("the kessel-term path").1;
+    let path = &path[..path.find("\n}\n").expect("its end")];
+    // Both of its starts take the door's cfg as it came: the reason is read
+    // from it, nothing is changed in it.
+    assert_eq!(path.matches("DaemonPtySession::spawn(cfg)").count(), 1, "the classic start, cfg unchanged: {path}");
+    assert_eq!(path.matches("DaemonPtySession::spawn_kessel(cfg)").count(), 1, "kessel-term's start, cfg unchanged: {path}");
+    assert!(path.contains("kessel_fallback_reason(&cfg)"), "the reason is read before either: {path}");
+    assert!(!path.contains("mut cfg") && !path.replace("cfg.session_id", "").contains("cfg."), "nothing in cfg is set here, only its id read for the log: {path}");
 }
 
 /// The read: any caller the dispatcher let through; `canChange` says
@@ -150,24 +155,43 @@ fn only_this_route_changes_it_and_a_reset_turns_it_off() {
     });
 }
 
-/// This build: kessel-term isn't wired into sessions yet, so the switch
-/// can't be reached. The read says not available and off, every change is
-/// refused with its line (from the owner too) and saves and audits
-/// nothing, and a start stays on the classic path even from a file that
-/// says `kesselTerm: true`.
+/// This build on macOS and Linux: kessel-term runs sessions, so the switch
+/// can be reached. The read says available; the owner's change is saved and
+/// the next start reads it. Bite: set `AVAILABLE` to false.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn in_this_build_the_switch_cannot_be_reached() {
+fn in_this_build_the_switch_can_be_reached() {
     let available = AVAILABLE;
-    assert!(!available, "kessel-term is not wired into sessions in this build");
+    assert!(available, "kessel-term runs sessions in this build");
     crate::test_support::with_temp_home(|| {
-        assert_eq!(body(&handle_get(true)), json!({ "on": false, "available": false, "canChange": false, "note": NOTE }));
+        assert_eq!(body(&handle_get(true)), json!({ "on": false, "available": true, "canChange": true, "note": NOTE }));
+        let r = handle_set(Some("owner-token"), Some("true"));
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert_eq!(body(&r)["on"], json!(true));
+        assert_eq!(Engine::at_start(), Engine::KesselTerm, "the next start reads it");
+        assert_eq!(flips().len(), 1, "audited");
+        let r = handle_set(Some("owner-token"), Some("false"));
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert_eq!(Engine::at_start(), Engine::Classic);
+    });
+}
+
+/// A build where kessel-term doesn't run sessions can't reach the switch:
+/// the read says not available and off, every change the owner or an Admin
+/// asks for is refused with its line (anyone else gets 403 first) and saves
+/// and audits nothing, and a start
+/// stays on the classic path even from a file that says `kesselTerm: true`.
+#[test]
+fn a_build_without_kessel_term_cannot_reach_the_switch() {
+    crate::test_support::with_temp_home(|| {
+        assert_eq!(body(&handle_get_in(false, true)), json!({ "on": false, "available": false, "canChange": false, "note": NOTE }));
         for (by, on) in [(Some("owner-token"), Some("true")), (Some("user:bea"), Some("false")), (Some("owner-token"), Some("x"))] {
-            let r = handle_set(by, on);
+            let r = handle_set_in(false, by, on);
             assert_eq!(r.status, "409 Conflict", "{by:?} {on:?}: {}", r.body);
             assert_eq!(body(&r), json!({ "error": NOT_IN_THIS_BUILD, "code": "not_in_this_build" }));
         }
         // Anyone else is refused as anyone else, before the build is said.
-        let r = handle_set(None, Some("true"));
+        let r = handle_set_in(false, None, Some("true"));
         assert_eq!(r.status, "403 Forbidden", "{}", r.body);
         assert_eq!(body(&r)["code"], "owner_or_admin_only");
         assert!(settings_file().is_none_or(|f| f.get(SETTING_KEY).is_none()), "nothing saved");
@@ -175,7 +199,85 @@ fn in_this_build_the_switch_cannot_be_reached() {
         // A file that says on (written by hand, or by a later build) is not read.
         handle_set_in(true, Some("owner-token"), Some("true"));
         assert!(k2_core::app_settings::load().kessel_term);
-        assert_eq!(Engine::at_start(), Engine::Classic, "every start stays on the classic path");
-        assert_eq!(body(&handle_get(true))["on"], json!(false));
+        assert_eq!(Engine::at_start_in(false), Engine::Classic, "every start stays on the classic path");
+        assert_eq!(body(&handle_get_in(false, true))["on"], json!(false));
+    });
+}
+
+/// Windows: kessel-term's ConPTY path is built but not yet run, so this
+/// build can't reach the switch there.
+#[cfg(windows)]
+#[test]
+fn on_windows_the_switch_is_not_in_this_build_yet() {
+    let available = AVAILABLE;
+    assert!(!available, "not on Windows until a real run proves it");
+    crate::test_support::with_temp_home(|| {
+        assert_eq!(body(&handle_get(true))["available"], json!(false));
+        assert_eq!(handle_set(Some("owner-token"), Some("true")).status, "409 Conflict");
+        assert_eq!(Engine::at_start(), Engine::Classic);
+    });
+}
+
+fn cat_cfg() -> k2_core::terminal::DaemonPtyConfig {
+    k2_core::terminal::DaemonPtyConfig {
+        program: Some(k2_core::test_env::pty_idle_program("/bin/cat")),
+        cwd: Some(std::env::temp_dir()),
+        ..Default::default()
+    }
+}
+
+/// The kessel-term path starts a plain session on kessel-term, and every
+/// session it doesn't take on the classic path: a pane field, a ptyd-hosted
+/// survivor (its switch on). Bite: `spawn_on_kessel_term` starts every
+/// session on kessel-term.
+#[cfg(unix)]
+#[test]
+fn the_kessel_path_takes_plain_sessions_and_hands_the_rest_to_the_classic_one() {
+    crate::test_support::with_temp_home(|| {
+        let plain = {
+            let _ptyd = k2_core::test_env::EnvVar::set("K2_PTYD", "off");
+            let s = spawn_on_kessel_term(k2_core::terminal::DaemonPtyConfig { survive: true, ..cat_cfg() }).expect("a plain session");
+            let name = s.backend_name();
+            s.kill();
+            name
+        };
+        assert_eq!(plain, "kessel-term", "a survivor ptyd won't host is plain");
+        let pane = k2_core::pane::launch::PaneLaunch { workspace_id: "ws-1".into(), identity_brief: None, first_prompt_line: None, env: Default::default() };
+        let s = spawn_on_kessel_term(k2_core::terminal::DaemonPtyConfig { pane: Some(pane), ..cat_cfg() }).expect("the classic start");
+        assert_eq!(s.backend_name(), "in-process", "a pane field: classic");
+        s.kill();
+        let _ptyd = k2_core::test_env::EnvVar::set("K2_PTYD", "on");
+        let s = spawn_on_kessel_term(k2_core::terminal::DaemonPtyConfig { survive: true, ..cat_cfg() }).expect("the classic start");
+        assert_ne!(s.backend_name(), "kessel-term", "a survivor ptyd may host: classic");
+        s.kill();
+    });
+}
+
+/// An isolated session is never started on kessel-term (its fence and
+/// cgroup start through the classic path's exec helper): whatever the
+/// classic start makes of it here, kessel-term never sees it. Bite: drop
+/// the isolation check in `kessel_fallback_reason`.
+#[test]
+fn an_isolated_session_never_starts_on_kessel_term() {
+    crate::test_support::with_temp_home(|| {
+        let iso = k2_core::agent_cgroup::SessionIsolation {
+            ws: "ws-1".into(),
+            identity: true,
+            root_placed: false,
+            fence: true,
+            workspace: Some(std::env::temp_dir()),
+            scope: None,
+            secrets_dir: None,
+            given: Default::default(),
+            record: false,
+        };
+        let _ptyd = k2_core::test_env::EnvVar::set("K2_PTYD", "off");
+        match spawn_on_kessel_term(k2_core::terminal::DaemonPtyConfig { isolation: Some(iso), ..cat_cfg() }) {
+            Ok(s) => {
+                assert_ne!(s.backend_name(), "kessel-term");
+                s.kill();
+            }
+            Err(e) => assert!(!e.to_string().contains("kessel-term"), "refused by the classic path, not kessel-term's: {e}"),
+        }
     });
 }

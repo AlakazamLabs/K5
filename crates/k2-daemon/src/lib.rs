@@ -565,6 +565,8 @@ pub mod session_lookup;
 pub mod session_model;
 pub mod sessions_bytes_ws;
 pub mod sessions_grid_ws;
+/// kessel-term: the grid socket of a session on kessel-term.
+pub(crate) mod kessel_ws;
 pub mod sessions_ws;
 pub mod settings_routes;
 // New k5 command (Beta): the owner's switch, `/cli/k5-cli`.

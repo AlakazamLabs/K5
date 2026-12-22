@@ -95,6 +95,9 @@ const fn door(file: &'static str, call: &'static str, times: usize, guard: Resul
 const CALLS: &[&str] = &[
     "DaemonPtySession::spawn(",
     "DaemonPtySession::adopt(",
+    // kessel-term: the new engine's start, and a viewer's input on it.
+    "DaemonPtySession::spawn_kessel(",
+    ".handle_inbound(",
     ".create_with_env(",
     ".try_write(",
     "session.write(",
@@ -122,6 +125,7 @@ const DOORS: &[Door] = &[
     // kessel-term: the new engine's door, called only by spawn.rs and
     // v2_spawn.rs above, after their checks.
     door("terminal_engine.rs", "DaemonPtySession::spawn(", 1, Err("called only by the two spawn doors, after their checks")),
+    door("terminal_engine.rs", "DaemonPtySession::spawn_kessel(", 1, Err("called only by the two spawn doors, after their checks")),
     door("terminal_lifecycle_routes.rs", ".create_with_env(", 1, Ok("retire_guard::spawn_refused(")),
     door("ptyd_adopt.rs", "DaemonPtySession::adopt(", 1, Ok("adopt_blocked(")),
     door("llm_accounts_runtime.rs", "DaemonPtySession::spawn(", 1, Err("a person's sign-in window, not an agent")),
@@ -132,6 +136,9 @@ const DOORS: &[Door] = &[
     door("terminal_routes.rs", "session.write(", 2, Err("LiveSession::write")),
     door("watchdog.rs", "session.write(", 1, Err("LiveSession::write")),
     door("sessions_grid_ws.rs", ".try_write(", 1, Err("a person's own keys in an open pane")),
+    // A kessel-term session's grid socket: the viewer's input goes in
+    // through kessel-term's handle (`handle_inbound`).
+    door("kessel_ws.rs", ".handle_inbound(", 3, Err("a person's own keys in an open pane")),
     door("sidecar_worktree.rs", ".try_write(", 2, Err("the stop key, and its second press")),
     door("llm_accounts_runtime.rs", ".try_write(", 1, Err("a person's sign-in window")),
     door("person_wallet_runtime.rs", ".try_write(", 1, Err("a person's sign-in window")),

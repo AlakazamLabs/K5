@@ -557,7 +557,7 @@ const CLIPBOARD_MAX_BYTES: usize = 1024 * 1024;
 
 /// Gate an OSC 52 store into an outbound frame. `None` = drop the
 /// payload WHOLE — a silently-truncated clipboard is worse than none.
-fn clipboard_frame(text: &str) -> Option<Outbound<'_>> {
+pub(crate) fn clipboard_frame(text: &str) -> Option<Outbound<'_>> {
     if text.len() > CLIPBOARD_MAX_BYTES {
         return None;
     }
@@ -577,7 +577,7 @@ static NEXT_SUBSCRIBER_ID: std::sync::atomic::AtomicU64 =
 /// gate via [`connection_claimer_capable`], so mid-session role changes
 /// and grant revokes bite a LIVE connection immediately.
 #[derive(Debug, Clone)]
-enum ConnIdentity {
+pub(crate) enum ConnIdentity {
     /// Authorized with the daemon owner token.
     Owner,
     /// Authorized with a live connect-user session token. Capability is
@@ -620,7 +620,7 @@ fn connection_claimer_capable(identity: &ConnIdentity) -> bool {
 /// person's call (an Enter there answers Claude's "No, exit"). Owner and
 /// login connections are people typing in their own terminal: they answer
 /// it here. The same rule as `/cli/terminal/write` and message delivery.
-fn trust_dialog_holds_input(identity: &ConnIdentity, rows: &[String]) -> bool {
+pub(crate) fn trust_dialog_holds_input(identity: &ConnIdentity, rows: &[String]) -> bool {
     matches!(identity, ConnIdentity::StreamToken) && crate::classify_routes::screen_shows_cli_trust_dialog(rows)
 }
 
@@ -628,7 +628,7 @@ fn trust_dialog_holds_input(identity: &ConnIdentity, rows: &[String]) -> bool {
 /// below Admin (Member, Voice & Chat) never types into a shell it didn't
 /// open (an Admin's shell tab included): only into its own sessions and
 /// agent CLI sessions (its Chat). See `session_origin::member_may_type`.
-fn connection_may_type(identity: &ConnIdentity, session: &DaemonPtySession) -> bool {
+pub(crate) fn connection_may_type(identity: &ConnIdentity, session: &DaemonPtySession) -> bool {
     if !connection_claimer_capable(identity) {
         return false;
     }
@@ -675,7 +675,7 @@ fn clipboard_delivery_ok(
 /// would close. Also asked right before a deferred viewer refresh reads the
 /// screen, so a picture is never taken for a credential that lost access
 /// while the refresh waited.
-fn credential_still_authorizes(token: &str, owner_token: &str, session_id: &SessionId) -> bool {
+pub(crate) fn credential_still_authorizes(token: &str, owner_token: &str, session_id: &SessionId) -> bool {
     crate::routes::http::token_still_valid(token, owner_token)
         || crate::stream_token::authorizes_session(token, session_id)
 }
@@ -840,7 +840,7 @@ fn apply_set_active(
 /// never from the frame). Mirrors the pin-size dispatcher arm: owner
 /// token → "owner", connect-user → their username; a P3b stream token
 /// records "stream" (deliberate session-scoped external driver).
-fn pin_attribution(identity: &ConnIdentity) -> String {
+pub(crate) fn pin_attribution(identity: &ConnIdentity) -> String {
     match identity {
         ConnIdentity::Owner => "owner".to_string(),
         ConnIdentity::ConnectUser { username } => username.clone(),
@@ -956,6 +956,13 @@ pub async fn serve_session_grid_connection(
     } else {
         ConnIdentity::Unknown
     };
+    // kessel-term: a session on kessel-term has its own viewers; its
+    // socket (`kessel_ws`) has the same rights and policy as this one.
+    // Every other session goes on below, as it always did.
+    if session.kessel_session().is_some() {
+        crate::kessel_ws::serve(stream, &params, token, owner_token, session, identity).await;
+        return;
+    }
     // Per-connection mode (PRD §5.3, amended by prd-v1-api-completion §3
     // note / the 0.40.27 S5 deviation): owner connections default to
     // claimer (local windows keep today's behavior), and so do STREAM-TOKEN
@@ -2524,7 +2531,7 @@ fn capture_refresh(
     Some((st.version, snapshot_term(pane_id, &*term, st.version)))
 }
 
-async fn send_outbound<W>(write: &mut W, msg: &Outbound<'_>) -> Result<(), ()>
+pub(crate) async fn send_outbound<W>(write: &mut W, msg: &Outbound<'_>) -> Result<(), ()>
 where
     W: futures_util::SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {

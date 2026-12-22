@@ -149,17 +149,13 @@ const DEFAULT_ROWS: u16 = 24;
 fn session_fit_or_default(
     session: &std::sync::Arc<k2_core::terminal::DaemonPtySession>,
 ) -> (u16, u16) {
-    use k2_core::terminal::Dimensions;
     use std::sync::atomic::Ordering;
     let ac = session.active_cols.load(Ordering::Relaxed);
     let ar = session.active_rows.load(Ordering::Relaxed);
     if ac > 0 && ar > 0 {
         return (ac, ar);
     }
-    let term_mutex = session.term();
-    let term = term_mutex.lock();
-    let cols = term.columns() as u16;
-    let rows = term.screen_lines() as u16;
+    let (cols, rows) = session.dims();
     if cols > 0 && rows > 0 {
         (cols, rows)
     } else {

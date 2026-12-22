@@ -573,16 +573,10 @@ fn v2_grid_lines(
     session: &std::sync::Arc<k2_core::terminal::daemon_pty::DaemonPtySession>,
     requested_lines: usize,
 ) -> Vec<String> {
-    use k2_core::terminal::grid_snapshot::snapshot_term;
-
     // Lock the Term briefly, take a snapshot, drop the lock fast.
     // The snapshot returns owned data so we can hold it across the
     // unlock without keeping the Term blocked.
-    let term_arc = session.term();
-    let snapshot = {
-        let term = term_arc.lock();
-        snapshot_term(&session.session_id.to_string(), &*term, 0)
-    };
+    let snapshot = session.grid_snapshot(&session.session_id.to_string());
 
     // Concatenate scrollback + live grid in order (scrollback
     // first = oldest at top), render each row by joining its

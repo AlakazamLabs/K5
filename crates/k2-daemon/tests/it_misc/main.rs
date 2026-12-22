@@ -46,6 +46,8 @@ mod keep_alive_power_status_integration;
 #[cfg(windows)]
 mod keep_alive_windows_integration;
 mod keep_awake_routes_integration;
+#[cfg(unix)]
+mod kessel_term_sessions_integration;
 mod llm_account_for_integration;
 #[cfg(unix)]
 mod llm_accounts_integration;
@@ -68,6 +70,8 @@ mod projects_list_wire_integration;
 mod provision_users_integration;
 mod push_log_cli_integration;
 mod stash_sync_integration;
+// The switch is reachable on macOS and Linux (`terminal_engine::AVAILABLE`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod terminal_engine_routes_integration;
 mod tunnel_disable_unpair_integration;
 mod tunnel_subdomain_switch_integration;

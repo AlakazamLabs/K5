@@ -158,6 +158,7 @@ mod incoming_tests {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         for f in [
             "sessions_grid_ws.rs",
+            "kessel_ws.rs",
             "sessions_bytes_ws.rs",
             "sessions_ws.rs",
             "session_events_ws.rs",

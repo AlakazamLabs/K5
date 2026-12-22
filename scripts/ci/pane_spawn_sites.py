@@ -17,7 +17,9 @@ and finds these call shapes:
     `.create(true)` or `.create(false)` (a file's open options);
   - the manager called by its path: `TerminalManager::create(`;
   - the layer below, as a second net: `tty::new(`, `Request::Spawn`,
-    `SandboxBackend::spawn(` called by its path, and `libc::openpty(`.
+    `SandboxBackend::spawn(` called by its path, and `libc::openpty(`;
+  - kessel-term (S6): `DaemonPtySession::spawn_kessel(` and the layer
+    below it, `kessel_term::Session::spawn(` written by its path.
 
 A definition (`fn spawn_session(`) is not a call. Comments, doc lines and
 string literals are skipped. Test code is listed with the verdict `test`
@@ -59,7 +61,8 @@ doors build a `PaneLaunch`, and the default is none):
   - a function passed as a value, with no parenthesis after its name
     (`map(spawn_session)`), or a call a macro builds;
   - a renamed import (`use … as other`) or a re-export under another name;
-  - a new PTY layer that is neither `tty::new` nor `Request::Spawn`;
+  - a new PTY layer that is none of `tty::new`, `Request::Spawn` and
+    `kessel_term::Session::spawn` (or kessel-term's spawn not by its path);
   - a crate outside the two walked (src-tauri, a new crate);
   - `.create(` on the legacy manager in a file that never writes
     `terminal::shared(` or `TerminalManager`;
@@ -103,9 +106,14 @@ SHAPES = [
     ("TerminalManager::create", re.compile(r"\bTerminalManager\s*::\s*create\s*\(")),
     ("SandboxBackend::spawn", re.compile(r"\bSandboxBackend\s*::\s*spawn\s*\(")),
     ("libc::openpty", re.compile(r"\blibc\s*::\s*openpty\s*\(")),
+    # kessel-term (last, so the index the cheap first look uses for
+    # `.create` stays put): the new engine's start (a plain session only),
+    # and the kessel-term PTY layer below it.
+    ("DaemonPtySession::spawn_kessel", re.compile(r"\bDaemonPtySession\s*::\s*spawn_kessel\s*\(")),
+    ("kessel_term::Session::spawn", re.compile(r"\bkessel_term\s*::\s*Session\s*::\s*spawn\s*\(")),
 ]
 MANAGER_FILE = re.compile(r"terminal::shared\s*\(|\bTerminalManager\b")
-ANY_SHAPE = re.compile(r"DaemonPtySession|spawn_agent_session_v2_|spawn_session|handle_v2_spawn|create_with_env|tty\s*::\s*new|Request\s*::\s*Spawn|TerminalManager\s*::\s*create|SandboxBackend\s*::\s*spawn|openpty")
+ANY_SHAPE = re.compile(r"DaemonPtySession|kessel_term|spawn_agent_session_v2_|spawn_session|handle_v2_spawn|create_with_env|tty\s*::\s*new|Request\s*::\s*Spawn|TerminalManager\s*::\s*create|SandboxBackend\s*::\s*spawn|openpty")
 
 
 def starts_word(src, i):
