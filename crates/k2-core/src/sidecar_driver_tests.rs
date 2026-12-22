@@ -598,6 +598,11 @@ fn the_stock_goose_and_opencode_rows_run_their_shipped_profiles() {
     let yes = |_: &Path| -> Result<(), String> { Ok(()) };
     let (rows, terminal) = list(&conn, &yes).expect("list");
     assert!(!terminal.contains(&goose_row.id), "goose isn't terminal only: {terminal:?}");
-    assert!(terminal.iter().all(|t| uuid::Uuid::parse_str(t).is_err()), "terminal ones by their own ids: {terminal:?}");
+    assert!(terminal.iter().all(|t| uuid::Uuid::parse_str(t).is_err()), "terminal ones by names people type: {terminal:?}");
+    for t in ["aider", "ollama", "copilot", "interpreter"] {
+        assert!(terminal.contains(&t.to_string()), "{t} in {terminal:?}");
+        let e = crate::sidecar::resolve_preset(&conn, t).unwrap_err();
+        assert_eq!(e.code, "harness_terminal_only", "{t} is refused by the name the list gives");
+    }
     assert!(rows.iter().any(|r| r.id == "goose" && r.source == "shipped"));
 }

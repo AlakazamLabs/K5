@@ -781,7 +781,9 @@ pub fn list(conn: &Connection, system: &dyn Fn(&Path) -> Result<(), String>) -> 
                     taken.remove(&p.id);
                 }
                 Some(s) => terminal.push(s.id),
-                None => terminal.push(p.id.clone()),
+                // By its name, which --harness takes too (any case): a
+                // stock row's own id is a uuid nobody types.
+                None => terminal.push(p.label.to_lowercase()),
             }
             continue;
         }
