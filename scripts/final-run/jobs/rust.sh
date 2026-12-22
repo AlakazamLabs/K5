@@ -145,11 +145,14 @@ PY
         t=$SECONDS
         ( cd "$cwd" && exec env CARGO="$(command -v cargo)" CARGO_MANIFEST_DIR="$cwd" CARGO_PKG_NAME="$pname" \
             CARGO_PKG_VERSION="$pver" CARGO_CRATE_NAME="${pname//-/_}" \
-            timeout -k 30 "$lim" "$path" --test-threads "$FR_CPUS" ) > "$HOME/one.log" 2>&1 </dev/null
+            timeout -k 30 "$lim" "$path" --test-threads "$FR_CPUS" --logfile "$HOME/one.results" ) > "$HOME/one.log" 2>&1 </dev/null
         rc=$?
         [ "$rc" = 0 ] || fr_red
-        # "test x - should panic ... ok": the name is x.
-        sed -nE 's/^test (.+) \.\.\. (ok|FAILED|ignored.*)$/\1\t\2/p' "$HOME/one.log" | sed -E 's/ - should panic\t/\t/; s/\tignored.*/\tignored/' > "$FR_OUT/oneproc-$safe.tsv"
+        # libtest's own result file (--logfile: "ok <name>", "failed <name>", "ignored <name>"), never
+        # the console, where a test's own output can run into the result lines.
+        [ -f "$HOME/one.results" ] && sed -nE 's/^(ok|failed|ignored) (.+)$/\2\t\1/p' "$HOME/one.results" \
+            | sed -E 's/ - should panic\t/\t/; s/\tok$/\tok/; s/\tfailed$/\tFAILED/' > "$FR_OUT/oneproc-$safe.tsv" || : > "$FR_OUT/oneproc-$safe.tsv"
+        rm -f "$HOME/one.results"
         res=$(grep -E '^test result:' "$HOME/one.log" | tail -1)
         ran=$(awk -F'\t' '$2=="ok"||$2=="FAILED"' "$FR_OUT/oneproc-$safe.tsv" | wc -l | tr -d ' ')
         fr_say "ONEPROC $bid | rc=$rc secs=$((SECONDS - t)) ran=$ran | ${res:-no result line (killed at the limit, or crashed)}"
