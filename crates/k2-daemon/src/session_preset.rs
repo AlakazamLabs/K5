@@ -547,26 +547,52 @@ pub(crate) fn member_may_start(preset_id: Option<&str>, main_chat: bool, program
 }
 
 /// The model's own settings folders (`profile.reads`) a fenced
-/// session of it reads, when this revision took the Owner's yes: it
-/// needed the Owner ([`k2_core::models::review::owners`]), and nobody else
-/// may add one that does (`owner_only`; the `model.approve-wider` card is
-/// the Owner's, on a computer). A shipped profile run as it is, a preset
-/// with no profile, and anything that can't be checked: none.
+/// session of it reads, read-only: only when the very revision it runs is
+/// approved, names folders of its own, and was approved by the Owner, which
+/// is checked against the login store now (any `reads` takes the Owner,
+/// [`k2_core::models::review::owners`]): an Owner login since removed,
+/// disabled or made an Admin opens nothing any more. A shipped profile run
+/// as it is, a preset with no profile, and anything that can't be read:
+/// none.
 pub(crate) fn owner_approved_reads(started: &Started) -> Vec<std::path::PathBuf> {
     let Some(m) = started.model.as_ref() else { return Vec::new() };
-    let Some(p) = m.profile().filter(|p| m.revision.is_some() && !m.is_shipped() && !p.reads.is_empty()) else { return Vec::new() };
-    let Ok(program) = crate::model_routes::program_of(p) else { return Vec::new() };
-    let others = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        crate::model_routes::other_folders(&conn)
-    };
-    let Ok(others) = others else { return Vec::new() };
-    if k2_core::models::review::owners(p, &program, &others).is_empty() {
+    let (Some(p), Some(revision)) = (m.profile(), m.revision) else { return Vec::new() };
+    if m.is_shipped() {
         return Vec::new();
     }
+    let stored = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        store::get(&conn, &p.id, revision)
+    };
+    let stored = match stored {
+        Ok(Some(s)) => s,
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            k2_core::log_debug!("[session-preset] model {} revision {revision} can't be read: {e}", p.id);
+            return Vec::new();
+        }
+    };
+    if stored.state != store::State::Approved || !approved_by_an_owner_now(stored.approved_by.as_deref()) {
+        return Vec::new();
+    }
+    // The folders of the file the Owner allowed, as it is stored.
+    let Ok(checked) = k2_core::models::parse(&stored.text) else { return Vec::new() };
     let Some(home) = k2_core::paths::home_dir() else { return Vec::new() };
-    p.reads.iter().filter_map(|r| r.strip_prefix("~/")).map(|r| home.join(r)).collect()
+    checked.profile.reads.iter().filter_map(|r| r.strip_prefix("~/")).map(|r| home.join(r)).collect()
+}
+
+/// Is `by` (a model approval's `approved_by`) the Owner now: the owner
+/// token, or a login that is there, not disabled and an Owner. Anything the
+/// store can't tell is a no.
+fn approved_by_an_owner_now(by: Option<&str>) -> bool {
+    match by {
+        Some("owner") => true,
+        Some(by) => by.strip_prefix("login:").is_some_and(|user| {
+            matches!(k2_core::connect_users::login_rights(user), Ok(Some(r)) if r.role == k2_core::connect_users::Role::Owner)
+        }),
+        None => false,
+    }
 }
 
 /// How an added model answers, said once at its start where its profile

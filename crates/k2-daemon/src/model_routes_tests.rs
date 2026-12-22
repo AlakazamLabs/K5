@@ -145,10 +145,15 @@ fn an_agents_draft_becomes_a_model_by_one_yes() {
     assert!(preset_now(&id).is_none(), "asking adds nothing");
     assert!(ok(&me, &["show", &id]).contains("asked, waiting for an answer"));
 
-    // A Member can't; an Admin's one click does, with no confirm.
+    // It reads ~/.qwen, which its fenced agents then read too: a Member
+    // can't, nor an Admin; the Owner's one click does, with no confirm.
+    assert!(words.contains("folder fence is on can read"), "the card says fenced agents read it: {shown}");
     let (m, admin) = (login("mam", Role::Member), login("maa", Role::Admin));
-    below_floor(answer_as(&m, &ws, &card, json!({ "answer": "Allow" })), "admin");
-    let (s, a) = answer_as(&admin, &ws, &card, json!({ "answer": "Allow" }));
+    below_floor(answer_as(&m, &ws, &card, json!({ "answer": "Allow" })), "owner");
+    below_floor(answer_as(&admin, &ws, &card, json!({ "answer": "Allow" })), "owner");
+    assert!(preset_now(&id).is_none(), "an Admin's answer adds nothing");
+    let owner = login("mao", Role::Owner);
+    let (s, a) = answer_as(&owner, &ws, &card, json!({ "answer": "Allow" }));
     assert_eq!(s, "200 OK", "{a}");
     assert_eq!(row(&request).state, RequestState::Approved, "{a}");
     let p = preset_now(&id).expect("on the list");
@@ -156,7 +161,7 @@ fn an_agents_draft_becomes_a_model_by_one_yes() {
     assert!(row(&request).result_message.is_some_and(|m| m.contains("agent hire") && m.contains(&id)), "what to do with it now");
     assert!(view(&ws, &card).to_string().contains(&format!("It runs: {runs}")), "an answered card keeps its words");
     let (list, shown) = (ok(&me, &["list"]), ok(&me, &["show", &id]));
-    assert!(!list.contains("Your drafts") && shown.contains(&format!("Allowed by {admin}")) && shown.contains("No agent uses it."), "{list}\n{shown}");
+    assert!(!list.contains("Your drafts") && shown.contains(&format!("Allowed by {owner}")) && shown.contains("No agent uses it."), "{list}\n{shown}");
 }
 
 #[test]

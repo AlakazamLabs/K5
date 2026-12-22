@@ -250,7 +250,7 @@ fn facts(p: &Profile) -> String {
         say.push(format!("It needs {}. An agent has it only if its workspace was given that key.", p.launch.needs_secrets.join(", ")));
     }
     if !p.reads.is_empty() {
-        say.push(format!("Its own settings folder is {}.", p.reads.join(", ")));
+        say.push(format!("Its own settings folder is {}. Agents on it whose folder fence is on can read it, never change it.", p.reads.join(", ")));
     }
     if !crate::agent_isolation::any_fenced() {
         say.push("Agents here aren't fenced, so it can read and change whatever this server's user can.".into());

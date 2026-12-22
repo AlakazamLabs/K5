@@ -283,4 +283,80 @@ fn a_wake_waits_for_the_brief_before_it_takes_the_prompt_wait() {
     let wake_waited = wake.join().expect("the wake thread");
     assert!(!wake_waited, "the wait was the brief's");
     assert_eq!(*order.lock().expect("order"), ["brief", "wake"]);
+
+/// A model reading `folder`, run by `/usr/bin/true` (an installed program),
+/// approved by `by`.
+fn reader(folder: &str, by: &str) -> String {
+    let id = format!("sp-{}", uuid::Uuid::new_v4().simple());
+    k2_core::db_ops::presets_create_full(Some(&id), "Reader", "/usr/bin/true", None, None, None, None).expect("preset");
+    let mut p = profile();
+    p["id"] = id.clone().into();
+    p["program"] = serde_json::json!({ "find": ["/usr/bin/true"] });
+    p["reads"] = serde_json::json!([folder]);
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let author = store::Author { by: "agent:w", origin: "agent", workspace_id: None };
+    let (rev, _) = store::save_draft(&conn, &p.to_string(), author).expect("draft");
+    store::approve(&conn, &id, rev, by).expect("approve");
+    store::use_for_preset(&conn, &id, &id, rev).expect("use");
+    id
+}
+
+fn person(role: k2_core::connect_users::Role) -> String {
+    let user = format!("spl{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    k2_core::connect_users::add_user(&user, "a password 12345").expect("add the login");
+    k2_core::connect_users::set_role(&user, role).expect("its role");
+    user
+}
+
+/// A model's own folders open to its fenced sessions only on the
+/// Owner's yes to the very revision they run, as the login store has it
+/// now: never on an Admin's (whoever else reads the same folder), and no
+/// more once that Owner is made an Admin, disabled or removed.
+#[test]
+fn a_models_folders_open_only_on_an_owners_yes_that_still_stands() {
+    use k2_core::connect_users::{self as cu, Role};
+    k2_core::db::init_for_tests();
+    let name = format!(".config/sp{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+    let folder = format!("~/{name}");
+    let want = vec![k2_core::paths::home_dir().expect("home").join(&name)];
+    let reads = |id: &str, revision: Option<i64>| owner_approved_reads(&Started::load(Some(id), revision));
+
+    // The owner token's yes opens it, though no other model reads it.
+    let by_owner = reader(&folder, "owner");
+    assert_eq!(reads(&by_owner, None), want);
+    // An Admin's yes opens nothing, though the Owner allowed another model
+    // reading the same folder.
+    let admin = person(Role::Admin);
+    assert_eq!(reads(&reader(&folder, &format!("login:{admin}")), None), Vec::<std::path::PathBuf>::new(), "an Admin's yes");
+    assert_eq!(reads(&reader(&folder, "agent:w"), None), Vec::<std::path::PathBuf>::new(), "an agent's name");
+
+    // An Owner login's yes, while that login is an Owner.
+    let owner = person(Role::Owner);
+    let id = reader(&folder, &format!("login:{owner}"));
+    assert_eq!(reads(&id, None), want);
+    cu::set_role(&owner, Role::Admin).expect("made an Admin");
+    assert_eq!(reads(&id, None), Vec::<std::path::PathBuf>::new(), "an Owner made an Admin");
+    cu::set_role(&owner, Role::Owner).expect("an Owner again");
+    assert_eq!(reads(&id, None), want);
+    cu::set_disabled(&owner, true).expect("disabled");
+    assert_eq!(reads(&id, None), Vec::<std::path::PathBuf>::new(), "a disabled Owner");
+    cu::set_disabled(&owner, false).expect("enabled");
+    assert_eq!(reads(&id, None), want);
+    cu::remove_user(&owner).expect("removed");
+    assert_eq!(reads(&id, None), Vec::<std::path::PathBuf>::new(), "a removed Owner");
+
+    // Only an approved revision: one a newer yes retired opens nothing.
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let text = store::get(&conn, &by_owner, 1).expect("read").expect("there").text;
+        let mut v: serde_json::Value = serde_json::from_str(&text).expect("json");
+        v["name"] = "Reader 2".into();
+        let (rev, _) = store::save_draft(&conn, &v.to_string(), store::Author { by: "owner", origin: "person", workspace_id: None }).expect("draft");
+        assert_eq!(rev, 2);
+        store::approve(&conn, &by_owner, rev, "owner").expect("approve");
+    }
+    assert_eq!(reads(&by_owner, Some(1)), Vec::<std::path::PathBuf>::new(), "a retired revision");
+    assert_eq!(reads(&by_owner, Some(2)), want);
 }

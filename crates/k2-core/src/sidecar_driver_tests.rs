@@ -372,9 +372,46 @@ fn a_fenced_session_reads_only_the_model_folders_the_daemon_may_read() {
     let mut view = crate::agent_fence::FenceView::default();
     let reads = vec![tool.clone(), k2.join("vault"), home.path().join(".config").join("missing"), k2.clone()];
     std::fs::create_dir_all(k2.join("vault")).expect("vault");
-    crate::agent_cgroup::add_profile_reads(&mut view, &reads, home.path(), &k2, &ws, &tmp);
+    let workspaces = vec![ws.clone()];
+    crate::agent_cgroup::add_profile_reads(&mut view, &reads, home.path(), &k2, &ws, &tmp, Some(&workspaces));
     let tool_rule = std::fs::canonicalize(&tool).expect("canon").to_string_lossy().into_owned();
     assert_eq!(view.ro, vec![tool_rule], "only the model's own folder, read-only");
+    assert!(view.rw.is_empty());
+    // The server's workspaces not known: nothing at all.
+    let mut view = crate::agent_fence::FenceView::default();
+    crate::agent_cgroup::add_profile_reads(&mut view, &reads, home.path(), &k2, &ws, &tmp, None);
+    assert!(view.ro.is_empty() && view.rw.is_empty(), "{view:?}");
+}
+
+/// A model's folder never opens another workspace, by a link or by
+/// where it is, nor anything a link leads to, nor a tool login of
+/// another's (`~/.cursor`).
+#[cfg(unix)]
+#[test]
+fn a_models_folder_never_opens_another_workspace_or_a_link() {
+    let home = Tmp::new("fence-ws");
+    let h = home.path();
+    let k2 = h.join(".k5");
+    let ws = h.join("ws");
+    let tmp = k2.join("agents").join("w").join("tmp");
+    let other = h.join("other-ws");
+    let in_config = h.join(".config").join("shared");
+    let held = h.join(".config").join("big").join("ws2");
+    let tool = h.join(".config").join("tool");
+    let data = h.join("data");
+    for d in [&k2, &ws, &tmp, &other, &in_config, &held, &tool, &data, &h.join(".cursor")] {
+        std::fs::create_dir_all(d).expect("dir");
+    }
+    let mytool = h.join(".config").join("mytool");
+    std::os::unix::fs::symlink(&other, &mytool).expect("link to another workspace");
+    let linked = h.join(".config").join("linked");
+    std::os::unix::fs::symlink(&data, &linked).expect("link elsewhere in the home");
+    let workspaces = vec![ws.clone(), other.clone(), in_config.clone(), held.clone()];
+    let mut view = crate::agent_fence::FenceView::default();
+    let reads = vec![mytool, linked, in_config.clone(), h.join(".config").join("big"), h.join(".cursor"), tool.clone(), h.to_path_buf(), PathBuf::from("/etc")];
+    crate::agent_cgroup::add_profile_reads(&mut view, &reads, h, &k2, &ws, &tmp, Some(&workspaces));
+    let tool_rule = std::fs::canonicalize(&tool).expect("canon").to_string_lossy().into_owned();
+    assert_eq!(view.ro, vec![tool_rule], "only the model's own folder: {view:?}");
     assert!(view.rw.is_empty());
 }
 

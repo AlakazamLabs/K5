@@ -188,14 +188,17 @@ fn a_shell_as_the_program_is_refused_with_what_to_do() {
 }
 
 #[test]
-fn the_owner_is_asked_for_a_script_and_for_another_models_folder() {
+fn the_owner_is_asked_for_a_script_and_for_any_settings_folder() {
     let tool = Program { path: "/usr/bin/x".into(), script: None, loose: false, sha256: String::new(), package: None, links: Vec::new() };
     let mut p = profile("x");
-    p.reads = vec!["~/.x".into()];
     let others = [("y".to_string(), "~/.y".to_string()), ("x".to_string(), "~/.x".to_string())];
-    assert!(owners(&p, &tool, &others).is_empty(), "its own folder");
+    assert!(owners(&p, &tool, &others).is_empty(), "no folder of its own, an installed program: an Admin may");
+    // A fenced agent on it reads its own folder: that is the Owner's yes too.
+    p.reads = vec!["~/.x".into()];
+    assert_eq!(owners(&p, &tool, &others), ["agents on it whose folder fence is on can read ~/.x"]);
     p.reads = vec!["~/.y".into()];
-    assert_eq!(owners(&p, &tool, &others), ["it reads ~/.y, which is y's"]);
+    assert_eq!(owners(&p, &tool, &others), ["it reads ~/.y, which is y's", "agents on it whose folder fence is on can read ~/.y"]);
+    p.reads.clear();
     let script = Program { script: Some("#!/bin/sh\n".into()), loose: true, ..tool.clone() };
     assert_eq!(owners(&p, &script, &[]).len(), 1);
     let package = Program { loose: true, package: Some("/opt/x".into()), ..tool };

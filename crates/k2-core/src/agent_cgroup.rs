@@ -620,21 +620,76 @@ pub struct SessionIsolation {
     pub record: bool,
 }
 
+/// Credential and tool-login folders under `$HOME` a model's own folder is
+/// never, beyond [`crate::agent_fence::HOME_NEVER`] (whose refusals
+/// [`crate::agent_fence::resolved_refusal`] gives).
+const PROFILE_READS_NEVER: &[&str] = &[".cursor"];
+
 /// The Owner-approved `profile.reads` of the model a fenced session
-/// runs, read-only, each only when the daemon may read it for this agent
-/// (unfenced reach: never K5's home, a credential folder or another
-/// workspace). Folders that don't exist are left out.
-pub fn add_profile_reads(view: &mut crate::agent_fence::FenceView, reads: &[PathBuf], home: &Path, k2_home: &Path, ws: &Path, tmp: &Path) {
+/// runs, read-only. Each is resolved once, and that one path is both what
+/// is checked and what is opened. It is opened only when it is a folder
+/// under `$HOME` (never the home itself), where the profile says, with no
+/// link on its way there; when the daemon may read it for this agent
+/// unfenced ([`crate::agent_fence::resolved_refusal`]: never K5's own
+/// folder, a credential folder of [`crate::agent_fence::HOME_NEVER`] or one
+/// holding either); never a folder of [`PROFILE_READS_NEVER`]; and never
+/// one in or holding another registered workspace (`workspaces`), or
+/// holding this one. `workspaces` not known: nothing is opened. A link
+/// inside an opened folder reaches nothing outside it: the fence (Landlock)
+/// checks the path a name resolves to.
+pub fn add_profile_reads(
+    view: &mut crate::agent_fence::FenceView,
+    reads: &[PathBuf],
+    home: &Path,
+    k2_home: &Path,
+    ws: &Path,
+    tmp: &Path,
+    workspaces: Option<&[PathBuf]>,
+) {
+    if reads.is_empty() {
+        return;
+    }
+    let Some(workspaces) = workspaces else {
+        crate::log_debug!("[agents] a model's folders aren't opened: the server's registered workspaces aren't known");
+        return;
+    };
+    use crate::agent_fence::under;
+    let canon = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let reach = crate::agent_fence::AgentReach { home, k2_home, workspace: ws, tmp_dir: Some(tmp), fenced: false };
+    let home_c = canon(home);
+    let own = canon(ws);
+    // A workspace that holds the home (or is it) is no reason to close the
+    // home's own folders (as `agent_fence::program_dirs`).
+    let others: Vec<PathBuf> = workspaces.iter().map(|w| canon(w)).filter(|w| !under(&home_c, w)).collect();
     for r in reads {
-        if !r.is_dir() {
+        let refused = |why: String| crate::log_debug!("[agents] a model's folder isn't opened: {why}");
+        let Some(rel) = r.strip_prefix(home).ok().filter(|rel| !rel.as_os_str().is_empty()) else {
+            refused(format!("{} isn't a folder under the home folder", r.display()));
+            continue;
+        };
+        let real = match dunce::canonicalize(r) {
+            Ok(real) => real,
+            Err(_) => continue,
+        };
+        if !std::fs::metadata(&real).is_ok_and(|m| m.is_dir()) {
             continue;
         }
-        if let Some(why) = crate::agent_fence::reach_refusal(&reach, r) {
-            crate::log_debug!("[agents] a model's folder isn't opened: {why}");
+        if real != home_c.join(rel) {
+            refused(format!("{} leads to {} through a link", r.display(), real.display()));
             continue;
         }
-        let Ok(real) = std::fs::canonicalize(r) else { continue };
+        if let Some(why) = crate::agent_fence::resolved_refusal(&reach, &real, r) {
+            refused(why);
+            continue;
+        }
+        if let Some(rel) = PROFILE_READS_NEVER.iter().find(|rel| crate::agent_fence::never_spots(home, rel).iter().any(|n| under(&real, n) || under(n, &real))) {
+            refused(format!("{} is or holds ~/{rel}, which {} never opens to a model", r.display(), crate::brand::PRODUCT_NAME));
+            continue;
+        }
+        if let Some(w) = others.iter().find(|w| (under(&real, w) && **w != own) || under(w, &real)) {
+            refused(format!("{} is in or holds the workspace {}", r.display(), w.display()));
+            continue;
+        }
         let rule = real.to_string_lossy().into_owned();
         if !view.ro.contains(&rule) && !view.rw.contains(&rule) {
             view.ro.push(rule);
@@ -826,7 +881,7 @@ pub fn wrap_with(
         // Code project folder, Codex's folders) exists before the view names it.
         crate::agent_fence::prepare_harness_homes(&inputs);
         let mut view = default_view(&inputs)?;
-        add_profile_reads(&mut view, &iso.profile_reads, &home, &k2_home, ws, &tmp);
+        add_profile_reads(&mut view, &iso.profile_reads, &home, &k2_home, ws, &tmp, workspaces.as_deref());
         spec.fence = Some(view);
         fence_env(&mut spec, &tmp);
         // M2: the Unix-socket block (enforce where supported, `K2_AGENT_SOCKBLOCK`).

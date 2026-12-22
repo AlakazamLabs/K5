@@ -402,7 +402,9 @@ pub fn hides_what_runs(p: &Profile) -> Option<String> {
 }
 
 /// Why this takes the Owner, on a computer. Empty: an Admin may say yes.
-/// `others`: the settings folders of the server's other models.
+/// `others`: the settings folders of the server's other models. Any
+/// settings folder of its own takes the Owner: a fenced session of it reads
+/// them (`session_preset::owner_approved_reads` in the daemon).
 pub fn owners(p: &Profile, program: &Program, others: &[(String, String)]) -> Vec<String> {
     let mut why = Vec::new();
     if program.script.is_some() {
@@ -416,6 +418,11 @@ pub fn owners(p: &Profile, program: &Program, others: &[(String, String)]) -> Ve
         if let Some((model, _)) = others.iter().find(|(id, f)| id != &p.id && f == folder) {
             why.push(format!("it reads {folder}, which is {model}'s"));
         }
+    }
+    // A fenced agent on it reads these folders, so they are the
+    // Owner's to open.
+    if !p.reads.is_empty() {
+        why.push(format!("agents on it whose folder fence is on can read {}", p.reads.join(", ")));
     }
     why
 }
