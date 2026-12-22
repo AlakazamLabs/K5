@@ -765,9 +765,13 @@ def verdict(c):
                 status = "FAIL (missing)"
             elif r["failed"]:
                 status = "FAIL"
+            elif r["passed"] == 0 and r["known"] == 0:
+                # Nothing of this part ran (every gate "not run here", a crate the commit lacks): it is
+                # left out, never a pass, and the verdict says the run is not complete.
+                status = "LEFT OUT (nothing ran)"
             if p in INFO_PARTS and status != "PASS":
                 status = "INFO: " + status   # listed, not gating (see the part's note)
-            ok = ok and (status == "PASS" or p in INFO_PARTS)
+            ok = ok and (status == "PASS" or status.startswith("LEFT OUT") or p in INFO_PARTS)
             tm = c["times"].get((b, p))
             table.append(dict(brand=b, part=p, status=status, **r,
                               wall=(tm["last"] - tm["first"]) if tm and tm["first"] and tm["last"] else None,
@@ -783,7 +787,7 @@ def report(run):
     ends = [j["get"].get("endedAt") for j in c["jobs"] if j["get"].get("endedAt")]
     start = meta.get("started")
     wall = (max(ends) - start) if (ends and start) else None
-    left = len(c["leftout"]) + len(meta.get("leftOut", []))
+    left = len(c["leftout"]) + len(meta.get("leftOut", [])) + sum(1 for t in table if t["status"].startswith("LEFT OUT"))
     out = [f"# Final run {meta.get('sha', '')[:10]} ({meta.get('version', '?')}, {meta.get('mode', 'full')})\n",
            f"Started {meta.get('startedIso', '?')}; wall clock {fmt_secs(wall) if wall else '?'}; {len(c['jobs'])} jobs sent of {len(meta.get('planned', []))} planned.\n",
            "Counts are read from JUnit, vitest JSON and tests/cli result rows, never from exit codes. `failed` = red and not on "
@@ -1007,6 +1011,7 @@ def selftest():
         "a Mac feature set that lists 0 tests": (dict(m1=dict(mac(), files=dict(mac()["files"], **{"expected-mac-kessel-term-x.txt": "", "junit-mac-kessel-term-x.xml": junit(())}))), {}, False),
         "a moved job with a live successor (must be GREEN)": (dict(s1=shard(), s1b=dict(shard(), name_as="s1")), dict(moved=("s1",)), True),
         "count.py failed names a core red's own archive": ("FAILED-ARCHIVE", {}, True),
+        "gates that all said not run here are left out, never a pass": ("GATES-LEFTOUT", {}, True),
         "a Mac feature set with no JUnit": (dict(m1=dict(mac(), files=dict(mac()["files"], **{"expected-mac-kessel-term-local.txt": "kessel-term a::t\n"}))), {}, False),
         "mac keychain leftovers": (dict(m1=mac(log=mac_log.replace("left: 0", "left: 2"))), {}, False),
         "nothing planned": (dict(), dict(planned=[]), False),
@@ -1054,6 +1059,9 @@ def selftest():
     bad = 0
     for title, (jobs, opts, want_green) in cases.items():
         archive_case = jobs == "FAILED-ARCHIVE"
+        if jobs == "GATES-LEFTOUT":
+            jobs = dict(g1=dict(kind="gates", part="linux", log="FR GATES linux: 2 commands\n",
+                                files={"gates.tsv": "kessel-term a\tnotrun\t0\t-\tno crate\nkessel-term b\tnotrun\t0\t-\tno crate\n"}))
         if jobs == "FAILED-ARCHIVE":
             # failed() must name the archive the red's shard ran (here core), never a fixed one.
             jobs = dict(s1=dict(kind="shard", exit=100, slot="core", log="FR ARCHIVES core\n",
@@ -1063,6 +1071,9 @@ def selftest():
         try:
             c = collect(d)
             green, _ = verdict(c)
+            if title.startswith("gates that all said"):
+                _, table = verdict(c)
+                green = green and any(t["part"] == "gates" and t["status"].startswith("LEFT OUT") for t in table) and len(c["leftout"]) == 2
             if archive_case:
                 import io, contextlib
                 buf = io.StringIO()
@@ -1105,7 +1116,13 @@ def selftest():
         mark = "ok  " if got == want else "FAIL"
         bad += mark == "FAIL"
         print(f"{mark} {title}: exit {got} (want {want})")
-    total = len(cases) + len(lint_cases)
+    # The job scripts' refusals (selftest-jobs.sh: bash and git only, a fake cargo that fails the case if called).
+    import subprocess
+    r = subprocess.run(["bash", os.path.join(HERE, "selftest-jobs.sh")], capture_output=True, text=True, env=dict(os.environ, FR_NO_TICKER="1"))
+    print(r.stdout.rstrip())
+    jobs_ok = r.returncode == 0
+    bad += 0 if jobs_ok else 1
+    total = len(cases) + len(lint_cases) + 1
     print(f"selftest: {total - bad} of {total} as expected")
     return 1 if bad else 0
 

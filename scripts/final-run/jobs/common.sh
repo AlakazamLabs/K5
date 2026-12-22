@@ -37,13 +37,17 @@ fr_brand() {
 # suite in one process). Every 5 minutes, a line only if those files grew since
 # the last one: a working job never looks stalled, and a hung one still goes
 # quiet and meets its --stall-timeout. Our own child, ended on the way out.
-( n=0; last=-1
-  while sleep 5; do
-      n=$((n + 1)); [ $((n % 60)) = 0 ] || continue
-      now=$(cat "$HOME"/*.log "$FR_OUT"/* 2>/dev/null | wc -c)
-      [ "$now" != "$last" ] && echo "FR TICK (working: its logs grew)"
-      last=$now
-  done ) &
-FR_TICKER=$!
-trap 'kill "$FR_TICKER" 2>/dev/null' EXIT
+# (FR_NO_TICKER=1: none, for the local selftest of the scripts' refusals.)
+FR_TICKER=""
+if [ "${FR_NO_TICKER:-}" != 1 ]; then
+    ( n=0; last=-1
+      while sleep 5; do
+          n=$((n + 1)); [ $((n % 60)) = 0 ] || continue
+          now=$(cat "$HOME"/*.log "$FR_OUT"/* 2>/dev/null | wc -c)
+          [ "$now" != "$last" ] && echo "FR TICK (working: its logs grew)"
+          last=$now
+      done ) &
+    FR_TICKER=$!
+fi
+trap '[ -n "$FR_TICKER" ] && kill "$FR_TICKER" 2>/dev/null' EXIT
 fr_say "commit $(git rev-parse HEAD) node-os ${K2_NODE_OS:-?} cpus $FR_CPUS"

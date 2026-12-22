@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# selftest-jobs.sh: the job scripts' own refusals, run here with bash and git only. A fake cargo
+# (and k5, nextest) is first on PATH and fails the case if anything calls it: every case must end
+# before any build or test runs. Each case must exit non-zero and say why.
+#   - a build job without --cache (no K2_JOB_CACHE) refuses;
+#   - a reader (shard, retry, one-process, tests/cli) on a cache that holds another commit's build
+#     (the stale-slot case: a cache, or before dd441a99d2 a warm slot, left by an earlier build)
+#     refuses, never runs it;
+#   - a reader on a cache whose build didn't finish (no DONE) refuses;
+#   - a reader with no cache at all refuses.
+# Exit 0 only when every case refused for its own reason.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/repo" "$T/home"
+for tool in cargo k5 k2 cargo-nextest; do
+    printf '#!/bin/sh\necho "CALLED %s $*" >> "%s/called"\nexit 99\n' "$tool" "$T" > "$T/bin/$tool"; chmod +x "$T/bin/$tool"
+done
+( cd "$T/repo" && git init -q && git -c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m one \
+  && git -c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m two ) || { echo "selftest-jobs: git setup failed"; exit 1; }
+HEAD=$(git -C "$T/repo" rev-parse HEAD); OLD=$(git -C "$T/repo" rev-parse HEAD~1)
+mkcache() { # mkcache <dir> <commit or -> <done 0|1>
+    rm -rf "$1"; mkdir -p "$1/target"; : > "$1/.lock"; echo "main" > "$1/ARCHIVES"
+    [ "$2" = - ] || echo "$2" > "$1/COMMIT"; [ "$3" = 1 ] && date > "$1/DONE"; return 0
+}
+bad=0; n=0
+case_() { # case_ <title> <expect text> <script> <env K=V...>
+    local title="$1" want="$2" js="$3"; shift 3
+    n=$((n + 1)); rm -f "$T/called"
+    out=$(cd "$T/repo" && env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T" FR_NO_TICKER=1 "$@" bash -c "$(cat "$HERE/jobs/common.sh" "$HERE/jobs/$js")" 2>&1 </dev/null); rc=$?
+    if [ "$rc" != 0 ] && printf '%s' "$out" | grep -q -- "$want" && [ ! -s "$T/called" ]; then echo "ok   $title"
+    else bad=$((bad + 1)); echo "FAIL $title (exit $rc; $(printf '%s' "$out" | grep 'FR FATAL' | head -1)$( [ -s "$T/called" ] && echo "; it ran: $(head -1 "$T/called")"))"; fi
+}
+case_ "a build job without --cache refuses" "no --cache" build.sh FR_BRAND=k5 FR_GROUP=core FR_FEATSETS_B64=Cg==
+mkcache "$T/c1" "$OLD" 1
+case_ "a shard on a cache holding another commit's build refuses" "not of this job's commit" rust.sh K2_JOB_CACHE="$T/c1" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
+case_ "a one-process run on a cache holding another commit's build refuses" "not of this job's commit" rust.sh K2_JOB_CACHE="$T/c1" FR_BRAND=k5 FR_MODE=oneproc FR_BINARIES=x
+case_ "a retry on a cache holding another commit's build refuses" "not of this job's commit" rust.sh K2_JOB_CACHE="$T/c1" FR_BRAND=k5 FR_MODE=retry FR_TESTS_B64=
+case_ "a tests/cli job on a cache holding another commit's build refuses" "another commit" cli.sh K2_JOB_CACHE="$T/c1" FR_BRAND=k5 FR_PART=1/1 FR_COPY_PY_B64=Cg==
+mkcache "$T/c2" - 1
+case_ "a shard on a cache with no recorded commit refuses" "not of this job's commit" rust.sh K2_JOB_CACHE="$T/c2" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
+mkcache "$T/c3" "$HEAD" 0
+case_ "a shard on a cache whose build didn't finish refuses" "no finished build" rust.sh K2_JOB_CACHE="$T/c3" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
+case_ "a shard with no cache refuses" "no finished build" rust.sh FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
+case_ "a tests/cli job with no cache refuses" "no finished build" cli.sh FR_BRAND=k5 FR_PART=1/1 FR_COPY_PY_B64=Cg==
+echo "selftest-jobs: $((n - bad)) of $n as expected"
+[ "$bad" = 0 ]
