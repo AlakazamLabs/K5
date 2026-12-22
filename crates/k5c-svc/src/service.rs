@@ -295,13 +295,52 @@ pub struct Live {
     /// open (the switch thread looks, whatever the session waits for).
     stream: Mutex<Option<(UnixStream, Instant)>>,
     timeout: Duration,
-    /// A VM was asked for: the kill switch stops it.
-    started: AtomicBool,
+    /// A VM was asked for: the kill switch stops it. Changed and read under
+    /// its lock with the stop, so a run put back in line is never stopped
+    /// as started ([`Live::unstart`], [`Live::stop_started`]).
+    started: Mutex<bool>,
     /// Changes when the log grows or the run ends.
     news: tokio::sync::watch::Sender<()>,
 }
 
 impl Live {
+    fn new(id: String, account: String, timeout: Duration, awaiting: bool) -> Self {
+        Live {
+            id,
+            account,
+            timeout,
+            created: Instant::now(),
+            awaiting: AtomicBool::new(awaiting),
+            uploading: AtomicBool::new(false),
+            over: AtomicBool::new(false),
+            stop: OnceLock::new(),
+            closed: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
+            booting: OnceLock::new(),
+            ready: OnceLock::new(),
+            stream: Mutex::new(None),
+            started: Mutex::new(false),
+            news: tokio::sync::watch::Sender::new(()),
+            job: Mutex::new(None),
+        }
+    }
+    /// Stop the run if a VM was asked for it.
+    fn stop_started(&self, why: Why) {
+        let started = lock(&self.started);
+        if *started {
+            self.stop(why);
+        }
+    }
+    /// Back in line: the stop that came first, if one did; else not started
+    /// from here on, so no stop of started runs reaches it.
+    fn unstart(&self) -> Option<Stop> {
+        let mut started = lock(&self.started);
+        let s = self.stopped();
+        if s.is_none() {
+            *started = false;
+        }
+        s
+    }
     /// Stop the run. One whose VM's stream has ended already is left to
     /// find that out by itself, which takes no time: what is still to be
     /// read from the stream, and root's word on the VM, say how it ended.
@@ -975,24 +1014,7 @@ impl Service {
         self.space()?;
 
         let id = format!("r_{}", hex(&random_bytes(8).map_err(internal)?));
-        let live = Live {
-            id: id.clone(),
-            account: t.account_id.clone(),
-            timeout: Duration::from_secs(start.timeout_secs),
-            created: Instant::now(),
-            awaiting: AtomicBool::new(ask.source),
-            uploading: AtomicBool::new(false),
-            over: AtomicBool::new(false),
-            stop: OnceLock::new(),
-            closed: AtomicBool::new(false),
-            cancel: AtomicBool::new(false),
-            booting: OnceLock::new(),
-            ready: OnceLock::new(),
-            stream: Mutex::new(None),
-            started: AtomicBool::new(false),
-            news: tokio::sync::watch::Sender::new(()),
-            job: Mutex::new(None),
-        };
+        let live = Live::new(id.clone(), t.account_id.clone(), Duration::from_secs(start.timeout_secs), ask.source);
         let answer = {
             let mut sched = lock(&self.sched);
             // Root may have taken a while to answer.
@@ -1245,7 +1267,7 @@ impl Service {
         if !self.store.run_starting(&item.id, &vm)? {
             return Err("it isn't queued".into());
         }
-        live.started.store(true, Ordering::SeqCst);
+        *lock(&live.started) = true;
         Ok((live, op, vm))
     }
 
@@ -1275,12 +1297,13 @@ impl Service {
         let id = live.id.clone();
         let end = {
             let mut sched = lock(&self.sched);
-            let end = match live.stopped() {
+            // Not started from here on, whatever comes next: root made
+            // nothing, and a run back in line waits out a close.
+            let end = match live.unstart() {
                 Some(s) => Some(stopped(s.why, 0)),
                 None => match self.store.run_requeued(&id) {
                     Ok(true) => {
                         *lock(&live.job) = Some(job);
-                        live.started.store(false, Ordering::SeqCst);
                         sched.put_back(account, item);
                         None
                     }
@@ -1571,7 +1594,7 @@ impl Service {
                 }
             }
             if kill::read(&self.cfg.data_dir) == kill::State::ClosedNow {
-                lock(&self.live).values().filter(|l| l.started.load(Ordering::SeqCst)).for_each(|l| l.stop(Why::Closed));
+                lock(&self.live).values().for_each(|l| l.stop_started(Why::Closed));
             }
         }
     }
@@ -1942,6 +1965,43 @@ impl Sink for RunSink<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stop of the started runs (a close) and a run put back in line, at
+    /// once: either the stop comes first and the run ends by it, or the run
+    /// is back in line and nothing stopped it.
+    #[test]
+    fn a_run_put_back_in_line_is_never_stopped_as_started() {
+        let runs: Arc<Vec<Live>> = Arc::new((0..20_000).map(|i| Live::new(format!("r{i}"), "a".into(), Duration::from_secs(60), false)).collect());
+        for l in runs.iter() {
+            *lock(&l.started) = true;
+        }
+        let go = Arc::new(std::sync::Barrier::new(2));
+        let (r, g) = (runs.clone(), go.clone());
+        let close = std::thread::spawn(move || {
+            for l in r.iter() {
+                g.wait();
+                l.stop_started(Why::Closed);
+            }
+        });
+        let mut back = Vec::new();
+        for l in runs.iter() {
+            go.wait();
+            back.push(l.unstart());
+        }
+        close.join().unwrap();
+        let (mut first, mut after) = (0, 0);
+        for (l, b) in runs.iter().zip(back) {
+            match b {
+                Some(s) => {
+                    assert!(s.why == Why::Closed);
+                    first += 1;
+                }
+                None if l.stopped().is_some() => after += 1,
+                None => assert!(!l.cancel.load(Ordering::SeqCst)),
+            }
+        }
+        assert_eq!(after, 0, "stopped after they were back in line ({first} stopped first)");
+    }
 
     #[test]
     fn a_body_that_doesn_t_parse_is_never_quoted() {
