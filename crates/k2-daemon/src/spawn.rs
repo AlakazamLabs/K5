@@ -95,6 +95,9 @@ pub(crate) struct CmdFit {
 /// path); the brief is typed as a message line ([`CmdFit::typed_brief`]).
 /// The brief is the value with [`crate::cell_identity::IDENTITY_BRIEF_MARKER`]:
 /// a person's own value it was joined to stays, and the flag with it.
+/// When the brief comes off, the first message comes off too, even a
+/// one-line one: on the line it would run before the brief, which is typed
+/// first (`session_preset::brief_first`).
 /// Anything else (not through cmd.exe, or nothing to move) is as given.
 pub(crate) fn fit_for_cmd(through_cmd: bool, identity: Vec<String>, exec: Vec<String>, attached: bool) -> CmdFit {
     use crate::cell_identity::IDENTITY_BRIEF_MARKER;
@@ -123,9 +126,10 @@ pub(crate) fn fit_for_cmd(through_cmd: bool, identity: Vec<String>, exec: Vec<St
             _ => kept.push(arg.clone()),
         }
     }
-    // The first message: kept only when it can go as written.
+    // The first message: kept only when it can go as written, and only
+    // when no brief came off (the brief goes in before it).
     let (exec, attached) = match (attached, exec.strip_prefix(identity.as_slice())) {
-        (true, Some(tail)) if carried(tail) => ([kept.as_slice(), tail].concat(), true),
+        (true, Some(tail)) if carried(tail) && typed_brief.is_none() => ([kept.as_slice(), tail].concat(), true),
         _ => (kept.clone(), false),
     };
     CmdFit { identity: kept, exec, attached, typed_brief }
@@ -1167,13 +1171,14 @@ mod tests {
         assert_eq!(fit.typed_brief.as_deref(), Some(brief.as_str()));
         assert!(fit.exec.iter().all(|a| k2_core::terminal::win_cmd::bat_arg(a).is_some()), "cmd.exe takes every argument");
 
-        // A one-line first message stays on the line; only the brief goes.
+        // With the brief off the line, a one-line first message comes off
+        // too: on the line it would run before the brief, typed first.
         let one_line = [identity.clone(), v(&["--", "hello"])].concat();
         let fit = fit_for_cmd(true, identity.clone(), one_line, true);
-        assert_eq!(fit.exec, v(&["--yolo", "--", "hello"]));
-        assert!(fit.attached);
+        assert_eq!(fit.exec, v(&["--yolo"]));
+        assert!(!fit.attached, "the first message is typed after the brief");
         assert_eq!(fit.identity, v(&["--yolo"]));
-        assert!(fit.typed_brief.is_some());
+        assert_eq!(fit.typed_brief.as_deref(), Some(brief.as_str()));
 
         // A person's own value the brief was joined to stays, with its flag.
         let joined = v(&["--rules", &format!("mine\n\n{brief}"), "--always-approve"]);
