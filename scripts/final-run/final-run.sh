@@ -191,9 +191,9 @@ for p in rust oneproc cli web mac gates; do has "$p" || LEFT_OUT+=("$p: --parts 
 # tag|group|replica|binaries|left out: the one-process runs, each on a replica of the group that built its binaries.
 ONEPROC_SETS=("daemon|daemon|1|k2-daemon k2-daemon::bin/*|" "it|daemon|2|k2-daemon::*|k2-daemon::bin/*"
               "core|core|1|k2-core k2-core::*|"
-              # harness = false targets (k2-ptyd::restart_k5, kessel-pty::restart) list one entry
+              # harness = false targets (k2-ptyd::restart_k5, kessel-pty::restart, kessel-term::restart_survival) list their own entries
               # and run each scenario as its own role: they have no one-process form; their shards run them.
-              "crates|core|1|*|k2-core k2-core::* k2-ptyd::restart_k5 kessel-pty::restart" "k5cli|k5cli|1|k5-cli k5-cli::*|")
+              "crates|core|1|*|k2-core k2-core::* k2-ptyd::restart_k5 kessel-pty::restart kessel-term::restart_survival" "k5cli|k5cli|1|k5-cli k5-cli::*|")
 PLANNED=()
 MODE=full
 if [ "$ONLY" = 1 ]; then
