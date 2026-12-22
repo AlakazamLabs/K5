@@ -404,7 +404,7 @@ const ROWS: &[Row] = &[
         "on-behalf", "on-behalf/review", "owner-sessions"]),
     never(READS, "/cli/sew", &["home"]),
     never(SCREEN, "/cli/sew", &["owner-handoff"]),
-    never(OWN, "/cli/sidecar", &["archive", "interrupt", "land", "list", "new", "retire", "review", "stop"]),
+    never(OWN, "/cli/sidecar", &["archive", "harnesses", "interrupt", "land", "list", "new", "retire", "review", "stop"]),
     card("/cli/sim", &["setup"]),
     owner("/cli/sim", &["settings"]),
     never(OWN, "/cli/sim", &["act", "boot", "devices", "erase", "launch", "licence", "logs", "screenshot", "status",
