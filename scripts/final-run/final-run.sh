@@ -10,8 +10,12 @@
 #       [--avoid NODE]... [--no-avoid] [--web-base BRAND=FILE]...
 #       [--out DIR] [--keep-caches|--clear-caches] [--plan]
 #   scripts/final-run/final-run.sh --sha REV [--brands k5] [--rust FILTERSET]
-#       [--crate NAME]... [--cli SCRIPT]... [--web FILE]... [--warm-from REV]
-#                            a targeted run: only what is named, on the build
+#       [--crate NAME]... [--group daemon|k5cli|core]... [--cli SCRIPT]...
+#       [--web FILE]... [--warm-from REV]
+#                            a targeted run: only what is named (a --rust filter
+#                            looks in every group's build unless --group or
+#                            --crate names where; --rust and --crate filters are
+#                            OR'ed: to narrow, use --group), on the build
 #                            this commit already has (a kept slot-1 cache), else
 #                            one build first: on the node of --warm-from's build,
 #                            in its warm target folder (incremental), when given
@@ -80,7 +84,8 @@ K5="${FR_K5:-k5}"
 usage() { sed -n '2,20p' "$0" >&2; exit 2; }
 SHA=HEAD BRANDS="k2 k5" WS_GROUPS="daemon:2:4 k5cli:1:2 core:1:3" CLI_PARTS=6 WEB_SHARDS=4 PARTS="rust,oneproc,cli,web,mac"
 TIER=standard OUT="" KEEP=0 PLAN=0 REPORT="" WEB_BASE=() CLI_AVOID=() NO_AVOID=0
-ONLY=0 ONLY_RUST="" ONLY_CLI=() ONLY_WEB=() WARM_FROM=""
+ONLY=0 ONLY_RUST="" ONLY_CLI=() ONLY_WEB=() WARM_FROM="" ONLY_GROUPS=""
+group_of() { case "$1" in k2-daemon) echo daemon ;; k5-cli) echo k5cli ;; *) echo core ;; esac; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --sha) SHA="$2"; shift 2 ;;
@@ -97,7 +102,8 @@ while [ $# -gt 0 ]; do
         --clear-caches) KEEP=-1; shift ;;
         --web-base) WEB_BASE+=("$2"); shift 2 ;;
         --rust) ONLY=1; ONLY_RUST="${ONLY_RUST:+($ONLY_RUST) | }($2)"; shift 2 ;;
-        --crate) ONLY=1; ONLY_RUST="${ONLY_RUST:+$ONLY_RUST | }package($2)"; shift 2 ;;
+        --crate) ONLY=1; ONLY_RUST="${ONLY_RUST:+$ONLY_RUST | }package($2)"; ONLY_GROUPS="$ONLY_GROUPS $(group_of "$2")"; shift 2 ;;
+        --group) case "$2" in daemon|k5cli|core) ONLY_GROUPS="$ONLY_GROUPS $2" ;; *) echo "final-run: --group daemon, k5cli or core" >&2; exit 2 ;; esac; shift 2 ;;
         --cli) ONLY=1; ONLY_CLI+=("${2##*/}"); shift 2 ;;
         --web) ONLY=1; ONLY_WEB+=("$2"); shift 2 ;;
         --warm-from) WARM_FROM="$2"; shift 2 ;;
@@ -124,6 +130,8 @@ for g in $WS_GROUPS; do
     seen_g="$seen_g $gn"
 done
 for gn in daemon k5cli core; do case " $seen_g " in *" $gn "*) ;; *) die "--groups must name daemon, k5cli and core (each part of the workspace is built somewhere)" ;; esac; done
+# The groups a targeted --rust filter looks in: those --group/--crate named, else all three.
+rust_groups() { if [ -n "$ONLY_GROUPS" ]; then printf '%s\n' $ONLY_GROUPS | sort -u | tr '\n' ' '; else echo "daemon k5cli core"; fi; }
 grp() { local g; for g in $WS_GROUPS; do [ "${g%%:*}" = "$1" ] && { IFS=: read -r _ GR GS <<< "$g"; return 0; }; done; return 1; }   # sets GR, GS
 has() { case ",$PARTS," in *",$1,"*) return 0 ;; esac; return 1; }
 
@@ -182,7 +190,7 @@ MODE=full
 if [ "$ONLY" = 1 ]; then
     MODE=targeted; PARTS=""; LEFT_OUT=("everything not named: this is a targeted run")
     for b in $BRANDS; do
-        [ -n "$ONLY_RUST" ] && for gn in daemon k5cli core; do PLANNED+=("only-rust-$b-$gn|shard|$b|filter"); done
+        [ -n "$ONLY_RUST" ] && for gn in $(rust_groups); do PLANNED+=("only-rust-$b-$gn|shard|$b|filter"); done
         [ ${#ONLY_CLI[@]} -gt 0 ] && PLANNED+=("only-cli-$b|cli|$b|list")
         [ ${#ONLY_WEB[@]} -gt 0 ] && PLANNED+=("only-web-$b|web|$b|files")
     done
@@ -364,7 +372,7 @@ for n in json.load(sys.stdin).get("nodes", []):
 # (on the node, and in the warm target folder, of --warm-from's build when given).
 only_brand() {
     local b="$1" g found cache where r pids=() groups=""
-    [ -n "$ONLY_RUST" ] && groups="daemon k5cli core"
+    [ -n "$ONLY_RUST" ] && groups="$(rust_groups)"
     [ ${#ONLY_CLI[@]} -gt 0 ] && case " $groups " in *" daemon "*) ;; *) groups="$groups daemon" ;; esac
     [ -n "$groups" ] || return 0
     for g in $groups; do
@@ -389,7 +397,7 @@ only_brand() {
     done
     for g in $groups; do
         cache=$(group_cache "$b" "$g"); [ -n "$cache" ] || continue
-        if [ -n "$ONLY_RUST" ]; then
+        if [ -n "$ONLY_RUST" ] && case " $(rust_groups) " in *" $g "*) true ;; *) false ;; esac; then
             run_on "only-rust-$b-$g" shard "$b" filter "$g" 10m rust.sh "FR_BRAND=$b,FR_MODE=shard,FR_FILTER=$ONLY_RUST" "$cache" 150 \
                 --needs cmake@3,cargo-nextest --cpus 6 --mem 24G --timeout 2h & pids+=($!)
         fi
