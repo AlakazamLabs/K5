@@ -135,7 +135,8 @@ ok "a daemon of brand $BRAND_CLI, its home $BRAND_HOME"
 
 WS=sidews
 WSP="$SANDBOX_HOME/work/$WS"
-mkdir -p "$WSP"
+mkdir -p "$SANDBOX_HOME/work"
+# workspace/create makes the folder itself.
 resp="$(curl -sS -X POST "http://127.0.0.1:$K2SO_PORT/cli/workspace/create?token=$K2SO_TOKEN&path=$(jq -rn --arg p "$WSP" '$p|@uri')" --data-raw '')" \
     || fail "workspace create"
 has "$resp" "$WS"; hasnt "$resp" '"error"'
