@@ -1652,8 +1652,8 @@ const CLOSE_LINE: &str = "Connection: close\r\n";
 /// and the body as this request may receive it ([`crate::response_wire`]:
 /// gzip off this machine, a 304 for an unchanged ETag route). Returns the
 /// status actually sent with the bytes.
-fn wire_response(status: &str, ct: &str, body: &str, extra: &str) -> (String, Vec<u8>) {
-    let retry = retry_after_line(status, body, extra);
+pub(super) fn wire_response(status: &str, ct: &str, body: &str, extra: &str) -> (String, Vec<u8>) {
+    let retry = super::retry_after::line(status, body, extra);
     let extra = &format!("{extra}{retry}");
     // Part of the request stays unread: this answer is the connection's last.
     let close = if super::body_caps::close_due().is_some() && !extra.contains(CLOSE_LINE) { CLOSE_LINE } else { "" };
@@ -1674,35 +1674,6 @@ fn wire_response(status: &str, ct: &str, body: &str, extra: &str) -> (String, Ve
     bytes.extend_from_slice(head.as_bytes());
     bytes.extend_from_slice(&shaped.body);
     (shaped.status, bytes)
-}
-
-/// A `429` whose body says when to ask again (`retryAfterSecs`, at the top or
-/// in `error`) says it as `Retry-After` too, unless `extra` already does.
-fn retry_after_line(status: &str, body: &str, extra: &str) -> String {
-    if !status.starts_with("429") || extra.to_ascii_lowercase().contains("retry-after:") {
-        return String::new();
-    }
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return String::new() };
-    match v.get("retryAfterSecs").or_else(|| v.get("error").and_then(|e| e.get("retryAfterSecs"))).and_then(serde_json::Value::as_u64) {
-        Some(s) => format!("Retry-After: {s}\r\n"),
-        None => String::new(),
-    }
-}
-
-#[cfg(test)]
-mod retry_after_tests {
-    use super::*;
-
-    #[test]
-    fn a_429_that_says_when_says_it_as_retry_after() {
-        let nested = r#"{"ok":false,"error":{"code":"boards_busy","retryAfterSecs":5}}"#;
-        assert_eq!(retry_after_line("429 Too Many Requests", nested, ""), "Retry-After: 5\r\n");
-        assert_eq!(retry_after_line("429 Too Many Requests", r#"{"error":"rate_limited","retryAfterSecs":42}"#, ""), "Retry-After: 42\r\n");
-        assert_eq!(retry_after_line("429 Too Many Requests", nested, "Retry-After: 9\r\n"), "", "never twice");
-        assert_eq!(retry_after_line("400 Bad Request", nested, ""), "");
-        let (_, bytes) = wire_response("429 Too Many Requests", "application/json", nested, "");
-        assert!(String::from_utf8_lossy(&bytes).contains("\r\nRetry-After: 5\r\n"));
-    }
 }
 
 /// Like [`send_response`] plus extra header lines. `extra` is zero or more
