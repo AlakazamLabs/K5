@@ -887,7 +887,7 @@ pub fn wrap_with(
         // Code project folder, Codex's folders) exists before the view names it.
         crate::agent_fence::prepare_harness_homes(&inputs);
         let mut view = default_view(&inputs)?;
-        add_profile_reads(&mut view, &iso.profile_reads, &home, &k2_home, ws, &tmp, workspaces.as_deref());
+        add_profile_reads(&mut view, &iso.profile_reads, &home, &k2_home, ws, &tmp, Some(workspaces.as_slice()));
         if let Some(start) = iso.start.as_deref() {
             crate::agent_fence::open_start_folder(&inputs, start, &mut view)?;
         }
