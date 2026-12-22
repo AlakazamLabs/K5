@@ -32,6 +32,54 @@ fn every_shipped_profile_is_a_good_one() {
     }
 }
 
+/// The settings that make a program approve its own tool calls, from its
+/// environment: why, when `key=value` is one. A program that runs this way
+/// only gets it from the skip-approvals power (its `skipApprovals` flags),
+/// never from a shipped profile's environment.
+fn approves_by_itself(key: &str, value: &str) -> Option<&'static str> {
+    match key {
+        // Goose's own default is `auto` too: only `approve` (or
+        // `smart_approve`) asks.
+        "GOOSE_MODE" if !matches!(value, "approve" | "smart_approve") => Some("goose approves every tool call"),
+        "AIDER_YES" | "AIDER_YES_ALWAYS" => Some("aider says yes to every question"),
+        "OPENCODE_PERMISSION" => Some("opencode's permissions are set from outside"),
+        "OPENCODE_CONFIG_CONTENT" if serde_json::from_str::<Value>(value).is_ok_and(|c| c.get("permission").is_some()) => {
+            Some("opencode's permissions are set in its config")
+        }
+        _ => None,
+    }
+}
+
+/// No shipped profile lets its program approve its own tool calls, as
+/// launched or pointed at any kind of local server: nothing in its
+/// environment says so. Goose, whose own default approves everything, is
+/// told to ask.
+#[test]
+fn no_shipped_profile_approves_tool_calls_by_itself() {
+    for s in all() {
+        let mut files = vec![("as shipped".to_string(), s.file("mine"))];
+        if s.takes_local() {
+            for kind in super::super::local::KINDS {
+                files.push((format!("{kind:?}"), s.local("mine", &server(kind), &llm(Some(4096)), 16_384).expect("local")));
+            }
+        }
+        for (how, f) in files {
+            let p = parse(&f.to_string()).unwrap_or_else(|e| panic!("{} {how}: {e:?}", s.id)).profile;
+            for (k, v) in &p.launch.env {
+                assert_eq!(approves_by_itself(k, v), None, "{} {how}: {k}={v}", s.id);
+            }
+            if s.id == "goose" {
+                assert_eq!(p.launch.env.get("GOOSE_MODE").map(String::as_str), Some("approve"), "{how}: goose is told to ask");
+            }
+        }
+    }
+    // The rule itself.
+    assert!(approves_by_itself("GOOSE_MODE", "auto").is_some());
+    assert!(approves_by_itself("GOOSE_MODE", "approve").is_none());
+    assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"edit":"allow"}}"#).is_some());
+    assert!(approves_by_itself("OPENCODE_CONFIG_CONTENT", r#"{"provider":{}}"#).is_none());
+}
+
 #[test]
 fn a_local_llm_is_in_the_command_and_needs_no_key() {
     let p = |s: &str, kind| parse(&find(s).expect(s).local("q", &server(kind), &llm(Some(4096)), 16_384).expect("local").to_string()).expect("good").profile;
@@ -45,7 +93,7 @@ fn a_local_llm_is_in_the_command_and_needs_no_key() {
     assert_eq!(config["provider"]["local"]["options"]["baseURL"], "http://127.0.0.1:11434/v1");
     let (g, h) = (p("goose", Kind::Ollama), p("goose", Kind::LmStudio));
     assert_eq!(g.launch.env["OLLAMA_HOST"], "http://127.0.0.1:11434");
-    assert_eq!((h.launch.env["OPENAI_API_KEY"].as_str(), h.launch.env["GOOSE_MODE"].as_str()), ("local", "auto"));
+    assert_eq!((h.launch.env["OPENAI_API_KEY"].as_str(), h.launch.env["GOOSE_MODE"].as_str()), ("local", "approve"));
     assert!(find("crush").expect("crush").local("c", &server(Kind::Ollama), &llm(None), 16_384).is_none());
     assert!(find("no-such-thing").is_none());
 }
