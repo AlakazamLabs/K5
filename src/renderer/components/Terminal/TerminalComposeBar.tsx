@@ -120,7 +120,8 @@ import { useComposeModel } from '@/components/Thread/useComposeModel'
 import { ComposeModelButton } from '@/components/Thread/ComposeModelButton'
 import { ThreadTypingSliver } from '@/components/Thread/ThreadTypingSliver'
 import { useThreadTyping, useThreadTypingSignal } from '@/lib/thread-typing'
-import { THREAD_EAR_INSET_PX, ThreadReplyBar } from '@/components/Thread/ThreadReplyBar'
+import { ThreadReplyBar } from '@/components/Thread/ThreadReplyBar'
+import { threadEarRowStyle } from '@/components/Thread/threadEar'
 import { ComposeLinkPreviewRow, useComposeLinkPreview } from '@/components/Thread/ComposeLinkPreview'
 import { LINK_PREVIEW_FEATURE } from '@/lib/link-preview'
 import { THREAD_REPLY_TO_FEATURE, threadReplyKey, threadReplyPost } from '@/lib/thread-reply'
@@ -2013,7 +2014,7 @@ export function TerminalComposeBar({
             // The box's top edge: the activity bar, its full width (or,
             // while it is open, the stash, which slides up in its place as
             // the bar slides away; the two share the one spot).
-            <div data-zen-stash-row="" className="flex min-w-0 items-end" style={{ margin: `0 ${THREAD_EAR_INSET_PX}px -1px` }}>
+            <div data-zen-stash-row="" className="flex min-w-0 items-end" style={threadEarRowStyle(-1)}>
               <div className="grid min-w-0 flex-1 items-end">
                 {threadDrawer ? (
                   <div style={{ gridArea: '1 / 1', minWidth: 0 }}>

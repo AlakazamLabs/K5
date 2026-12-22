@@ -383,7 +383,7 @@ export function ZenCompose({
                 <ThreadContextNote note={boardContext.note} onDismiss={() => clearZenThreadContextNote(boardContext.key!)} />
               )}
               {attachments.length > 0 && (
-                <ThreadAttachmentChips>
+                <ThreadAttachmentChips ear={false}>
                   {attachments.map((a, i) => (
                     <ThreadAttachmentChip
                       key={`${a.name}-${i}`}

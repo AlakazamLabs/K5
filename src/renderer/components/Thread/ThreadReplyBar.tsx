@@ -4,7 +4,8 @@
 // and completely transparent).
 //
 // - Where: a row of the message bar, on the ear's own edges
-//   (THREAD_EAR_INSET_PX in from the box, as the activity bar and the stash),
+//   (THREAD_EAR_INSET_PX in from the box, as the activity bar, the stash and
+//   the attachment chips: threadEarRowStyle),
 //   THREAD_REPLY_BAR_GAP over the ear (the Jump to bottom pill's gap). In the
 //   bar's flow, so it comes down with the ear when the ear slides away, and
 //   the pill floats over it (threadDock counts the bar's rows).
@@ -33,11 +34,11 @@ import { useFittedLine } from './replyFit'
 import { ZEN_TILE_RAISED_PROPS } from '@/lib/zen/zen-materials'
 import { useTip } from '@/lib/tip'
 
-/** The ear's side inset on the desktop Thread's box (px): the activity
- *  bar's and the stash's row (TerminalComposeBar), and this bar's. */
-export const THREAD_EAR_INSET_PX = 14
-/** Space (px) between the bar and the ear under it: the pill's. */
-export const THREAD_REPLY_BAR_GAP = 8
+import { THREAD_REPLY_BAR_GAP, threadEarRowStyle } from './threadEar'
+
+// The ear's inset and the gap live in threadEar (the attachment chips'
+// row shares them); kept importable from here.
+export { THREAD_EAR_INSET_PX, THREAD_REPLY_BAR_GAP } from './threadEar'
 
 const B = '[data-thread-reply-bar]'
 const GLASS = 'html[data-style="glass"] [data-k2-thread-zen]'
@@ -74,7 +75,7 @@ export function ThreadReplyBar({ target, onCancel }: { target: ThreadReplyTarget
     border: 1,
   }) as CSSProperties
   return (
-    <div data-thread-reply-row="" style={{ margin: `0 ${THREAD_EAR_INSET_PX}px ${THREAD_REPLY_BAR_GAP}px`, minWidth: 0 }}>
+    <div data-thread-reply-row="" style={threadEarRowStyle(THREAD_REPLY_BAR_GAP)}>
       <SharedStyle attr="data-thread-reply-bar-styles" css={THREAD_REPLY_BAR_CSS} />
       <div
         data-testid="thread-reply-chip"

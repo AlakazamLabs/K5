@@ -36,6 +36,7 @@ import { daemonErrorText } from '@/lib/daemon-error'
 import { zenBubbleShield } from '@/lib/zen/zen-style-shield'
 import { ZEN_SOLID_PROPS, ZEN_TILE_RAISED_PROPS } from '@/lib/zen/zen-materials'
 import { ThreadContextLine } from './ThreadContextChip'
+import { threadEarRowStyle } from './threadEar'
 import { ThreadFileObjects } from './ThreadFileObjects'
 import { THREAD_SENDER_CSS, ThreadSenderFrame, sameSenderSlot, threadSenderRootProps, type ThreadSenderSlot } from './threadSenders'
 import { useThreadAttachmentSource } from './ThreadImageObjects'
@@ -1555,10 +1556,24 @@ export function ThreadSendButton({
   )
 }
 
-/** The chips row above the box. */
-export function ThreadAttachmentChips({ children, testId }: { children: ReactNode; testId?: string }): JSX.Element {
+/** Space (px) under the chips row. */
+export const THREAD_ATTACHMENT_ROW_GAP = 6
+/** A chip's widest: 16rem, and never past its row (the ear's width in a
+ *  narrow pane), so a long name truncates and × stays in reach. */
+export const THREAD_ATTACHMENT_CHIP_MAX = 'min(16rem, 100%)'
+
+/** The chips row above the box, on the ear's edges (threadEarRowStyle: the
+ *  reply bar's and the activity bar's inset). `ear={false}`: flush with
+ *  the box, for a box with no ear row (a Garden's ZenCompose). */
+export function ThreadAttachmentChips({ children, testId, ear = true }: { children: ReactNode; testId?: string; ear?: boolean }): JSX.Element {
   return (
-    <div className="flex flex-wrap gap-1.5" style={{ marginBottom: 6 }} data-zen-attachments="" data-testid={testId}>
+    <div
+      className="flex flex-wrap gap-1.5"
+      style={ear ? threadEarRowStyle(THREAD_ATTACHMENT_ROW_GAP) : { marginBottom: THREAD_ATTACHMENT_ROW_GAP }}
+      data-zen-attachments=""
+      data-zen-attachments-ear={ear ? '' : undefined}
+      data-testid={testId}
+    >
       {children}
     </div>
   )
@@ -1598,8 +1613,9 @@ export function ThreadAttachmentChip({
       {...ZEN_SOLID_PROPS}
       data-chamfer=""
       title={tip(title)}
-      className="inline-flex max-w-[16rem] items-center gap-1.5"
+      className="inline-flex items-center gap-1.5"
       style={{
+        maxWidth: THREAD_ATTACHMENT_CHIP_MAX,
         fontSize: '0.8em',
         padding: leading ? '3px 4px 3px 4px' : '3px 4px 3px 10px',
         borderRadius: 999,
