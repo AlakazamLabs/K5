@@ -268,13 +268,15 @@ fn skip_power_is_a_whole_declared_flag_never_one_word_of_a_pair() {
         k2_core::db::schema::AgentPreset::create(&conn, &id, "Pair Tool", "/usr/local/bin/pairtool", None, 1, 980, 0).expect("preset");
         conn.execute("UPDATE agent_presets SET danger_flags = ?2 WHERE id = ?1", rusqlite::params![id, r#"["--approval-mode","yolo"]"#]).expect("flags");
     }
+    // Every preset's declared flags, as the route gathers them.
+    let flat = a(&["--approval-mode", "yolo"]);
     let agent = |args: &[&str]| Caller::Agent(crate::sidecar_routes::AgentCaller { project_id: "p".into(), map_key: None, args: a(args), sandboxed: false });
-    assert!(!may_skip(&agent(&["--model", "yolo"]), &[]), "one word of a pair is no power");
-    assert!(may_skip(&agent(&["--approval-mode", "yolo"]), &[]), "the pair is");
-    assert!(may_skip(&agent(&["--approval-mode=yolo"]), &[]));
-    assert!(may_skip(&agent(&["--dangerously-skip-permissions"]), &[]), "a fixed flag is");
-    assert!(!may_skip(&agent(&[]), &[]));
-    assert!(may_skip(&Caller::Owner, &[]), "a person may");
+    assert!(!may_skip(&agent(&["--model", "yolo"]), &flat), "one word of a pair is no power");
+    assert!(may_skip(&agent(&["--approval-mode", "yolo"]), &flat), "the pair is");
+    assert!(may_skip(&agent(&["--approval-mode=yolo"]), &flat));
+    assert!(may_skip(&agent(&["--dangerously-skip-permissions"]), &flat), "a fixed flag is");
+    assert!(!may_skip(&agent(&[]), &flat));
+    assert!(may_skip(&Caller::Owner, &flat), "a person may");
 }
 
 fn command_prints() -> Conv {
