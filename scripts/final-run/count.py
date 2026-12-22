@@ -60,9 +60,10 @@ def norm_msg(m, version=""):
     line = re.sub(r"(?:file://)?/(?:private/|var/|Users/|home/|tmp/|work/)[^\s'\"`),\\]*", "<path>", line)
     line = re.sub(r"\b\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z?)?", "<date>", line)
     line = re.sub(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}(?:, \d{4})?\b", "<date>", line)
+    # A relative age a page shows ("69d ago", glued to the text before it): the base was made on
+    # another day. Before the time rule, which would read "59s" as a duration; the unit is kept.
+    line = re.sub(r"(?<![\d.])\d+ ?(mo|[smhdwy]) ago", r"<n>\1 ago", line)
     line = re.sub(r"\b\d+(?:\.\d+)? ?(?:ms|s|seconds|milliseconds)\b", "<time>", line)
-    # A relative age a page shows ("69d ago", glued to the text before it): the base was made on another day.
-    line = re.sub(r"\d+ ?(?:mo|[smhdwy]) ago", "<age> ago", line)
     line = re.sub(r":\d+:\d+\b", ":<line>", line)
     line = re.sub(r"\bline \d+\b", "line <line>", line)
     return line.replace(version, "<version>") if version else line
@@ -155,23 +156,37 @@ def match_known(rows, part, brand, name, msg=""):
     return None
 
 
-def load_oneproc_baseline(path):
-    """oneproc-baseline.tsv: the one-process reds of the sets with no earlier baseline, as a full
-    proof recorded them (brand, binary, test). Header "# gates-from X.Y.Z": from that release on,
-    a red there that isn't in the baseline gates."""
-    rows, gates_from = set(), None
+def load_oneproc_baseline(path, version):
+    """oneproc-baseline.tsv: the one-process reds of the sets with no earlier baseline, as a full proof
+    recorded them. A header line "# gates-from X.Y.Z" is required: from that release on, a red in those
+    sets that isn't a live row gates. Rows (tab-separated): brand, binary id, test, reason, expiry
+    X.Y.Z (the release the red must be gone by; an expired row is RED, like known-reds.tsv).
+    Returns (rows {(brand, bid, test): row}, gates_from, errors, expired rows)."""
+    rows, gates_from, errors, expired = {}, None, [], []
     if not os.path.exists(path):
-        return rows, gates_from
-    for line in open(path):
-        m = re.match(r"^# gates-from (\d+\.\d+\.\d+)\s*$", line)
-        if m:
-            gates_from = m.group(1)
+        return rows, None, [f"{os.path.basename(path)}: missing (it must exist, with its gates-from header)"], expired
+    for n, line in enumerate(open(path), 1):
+        if line.startswith("# gates-from"):
+            m = re.match(r"^# gates-from (\d+\.\d+\.\d+)\s*$", line)
+            if not m or gates_from:
+                errors.append(f"oneproc-baseline.tsv line {n}: the header must be exactly one '# gates-from X.Y.Z'")
+            else:
+                gates_from = m.group(1)
             continue
         if line.startswith("#") or not line.strip():
             continue
-        b, bid, test = (line.rstrip("\n").split("\t") + ["", "", ""])[:3]
-        rows.add((b, bid, test))
-    return rows, gates_from
+        c = line.rstrip("\n").split("\t")
+        if len(c) != 5 or c[0] not in ("k2", "k5") or not all(x.strip() for x in c) or not re.match(r"^\d+\.\d+\.\d+$", c[4]):
+            errors.append(f"oneproc-baseline.tsv line {n}: needs brand (k2|k5), binary, test, reason, expiry X.Y.Z")
+            continue
+        row = dict(brand=c[0], bid=c[1], test=c[2], reason=c[3], expiry=c[4], line=n, seen=0)
+        if version and base_release(version) >= base_release(c[4]):
+            expired.append(row)
+        else:
+            rows[(c[0], c[1], c[2])] = row
+    if not gates_from:
+        errors.append("oneproc-baseline.tsv: no '# gates-from X.Y.Z' header")
+    return rows, gates_from, errors, expired
 
 
 def load_web_base(run, brand):
@@ -185,7 +200,7 @@ def load_web_base(run, brand):
     for f, t, *m in d.get("failed", []):
         names[f"{web_path(f)} > {t}"] = norm_msg((m[0] if m else "")[:6000], v)
     for f, *m in d.get("filefail", []):
-        names[f"{web_path(f)} (whole file)"] = norm_msg(m[0] if m else "", v)
+        names[f"{web_path(f)} (whole file)"] = norm_msg((m[0] if m else "")[:6000], v)
     return names, (d.get("commit") or "")[:10]
 
 
@@ -205,10 +220,12 @@ def load_jobs(run):
         if jid in moved:
             continue
         d = os.path.join(run, "jobs", name)
-        j = dict(name=name, id=jid, kind=kind, brand=brand, part=part, slot=slot, dir=d, submitted=int(submitted or 0), get={})
+        j = dict(name=name, id=jid, kind=kind, brand=brand, part=part, slot=slot, dir=d, submitted=int(submitted or 0), get={}, get_ok=False)
         if os.path.exists(os.path.join(d, "get.json")):
             try:
-                j["get"] = json.load(open(os.path.join(d, "get.json")))
+                g = json.load(open(os.path.join(d, "get.json")))
+                if isinstance(g, dict) and g.get("state"):
+                    j["get"], j["get_ok"] = g, True
             except ValueError:
                 pass
         lp = os.path.join(d, "log.txt")
@@ -268,11 +285,10 @@ def collect(run):
     problems += [f"known-reds.tsv row {k['row']} expired (to be gone by {k['expiry']}): {k['name']} — remove the row or fix the red" for k in expired]
     web_base = {b: load_web_base(run, b) for b in brands}
     bp = os.path.join(run, "oneproc-baseline.tsv") if os.path.exists(os.path.join(run, "oneproc-baseline.tsv")) else os.path.join(HERE, "oneproc-baseline.tsv")
-    op_base, op_gates_from = load_oneproc_baseline(bp)
-    try:
-        gates_now = bool(op_gates_from and meta.get("version") and base_release(meta["version"]) >= base_release(op_gates_from))
-    except ValueError:
-        gates_now = False
+    op_base, op_gates_from, op_err, op_expired = load_oneproc_baseline(bp, meta.get("version"))
+    problems += op_err
+    problems += [f"oneproc-baseline.tsv line {r['line']} expired (to be gone by {r['expiry']}): {r['bid']} {r['test']}" for r in op_expired]
+    gates_now = bool(op_gates_from and meta.get("version") and base_release(meta["version"]) >= base_release(op_gates_from))
     web_base_hit = defaultdict(set)
     if not planned:
         problems.append("the run planned no job (a typo in --parts or --brands, or an empty targeted run)")
@@ -296,7 +312,7 @@ def collect(run):
 
     job_reds = defaultdict(int)
 
-    def red(part, brand, name, job, msg="", extra=""):
+    def red(part, brand, name, job, msg="", extra="", archive=""):
         job_reds[job] += 1
         k = match_known(known, part, brand, name, msg)
         reason, fix = (k["reason"], k["fix"]) if k else ("", "")
@@ -316,7 +332,7 @@ def collect(run):
                 x["seen"] += 1
                 extra = (extra + "; " if extra else "") + f"its known-red row {x['row']} EXPIRED at {x['expiry']}"
         rows[(brand, part)]["known" if k else "failed"] += 1
-        reds.append(dict(part=part, brand=brand, name=name, job=job, msg=(msg or "")[:300], known=bool(k), reason=reason, fix=fix, note=extra))
+        reds.append(dict(part=part, brand=brand, name=name, job=job, msg=(msg or "")[:300], known=bool(k), reason=reason, fix=fix, note=extra, archive=archive))
 
     for j in jobs:
         if not j["fetch_ok"] and j["kind"] != "build":
@@ -354,7 +370,8 @@ def collect(run):
                 expected = read_list(ex[0] if ex else None)
                 totals[(b, a)] += len(expected)
                 none_here = re.search(rf"^FR SUMMARY {a} none:", j["log"], re.M)
-                if targeted and none_here and not expected:
+                # A partition that holds none of a small archive's tests: the shard says so and runs nothing.
+                if none_here and not expected:
                     continue
                 if not ex:
                     miss(b, f"rust {a}", j["name"], "no list of the shard's tests", ["features"] if a == "features" else RUST_PARTS[:4])
@@ -387,7 +404,7 @@ def collect(run):
                         rows[(b, p)]["skipped"] += 1
                     else:
                         failed_in_shards[b].add(key)
-                        red(p, b, f"{c['binary']} {c['test']}", j["name"], c["msg"])
+                        red(p, b, f"{c['binary']} {c['test']}" + (f" [{a}]" if a.startswith("feat-") else ""), j["name"], c["msg"], archive=a)
                     slow.append((c["secs"], b, p, f"{c['binary']} {c['test']}"))
                 for bid, name in set(expected) - seen:
                     rows[(b, rust_part(a, bid))]["missing"] += 1
@@ -461,13 +478,15 @@ def collect(run):
             want = re.search(r"^FR CLI \S+ part \S+: (\d+) of", j["log"], re.M)
             if not tsv or not j["done"] or not want:
                 miss(b, "cli", j["name"], "the job did not finish its list" if tsv else "no cli.tsv")
-            seen_scripts = set()
+            seen_scripts, nruns = set(), 0
+            runs = re.search(r"^FR CLI RUNS (\d+)$", j["log"], re.M)
             for line in open(tsv[0]) if tsv else []:
                 c = line.rstrip("\n").split("\t")
                 if len(c) < 4:
                     continue
                 script, mode, res, secs = c[:4]
                 seen_scripts.add(script)
+                nruns += 1
                 slow.append((float(secs), b, "cli", f"{script} ({mode})"))
                 if res == "pass":
                     rows[(b, "cli")]["passed"] += 1
@@ -478,6 +497,8 @@ def collect(run):
                     miss(b, "cli", j["name"], "its share held 0 scripts")
                 elif len(seen_scripts) < int(want.group(1)):
                     miss(b, "cli", j["name"], f"{want.group(1)} scripts in its share, {len(seen_scripts)} with a result")
+                elif not runs or nruns != int(runs.group(1)):
+                    miss(b, "cli", j["name"], f"{runs.group(1) if runs else '?'} runs (script x mode) planned, {nruns} with a result")
                 else:
                     rows[(b, "cli")]["reported_shards"] += 1
         elif kind == "gates":
@@ -537,6 +558,9 @@ def collect(run):
                 n = os.path.basename(ex)[len("expected-mac-"):-len(".txt")]
                 want = set(read_list(ex))
                 rows[(b, "mac-crates")]["expected_shards"] += 1
+                if not want:
+                    miss(b, "mac-crates", j["name"], f"{n}: 0 tests listed")
+                    continue
                 jx = find(j, f"junit-mac-{n}.xml")
                 cs = junit_cases(jx[0], "mac") if jx else None
                 if cs is None:
@@ -636,6 +660,9 @@ def collect(run):
             if okn + red_n != n:
                 ok = False
                 miss(b, op, j["name"], f"{bid}: its result file holds {okn + red_n} results, nextest lists {n}")
+            elif (lambda m: m and (int(m.group(1)), int(m.group(2))) != (okn, red_n))(re.search(r"test result: \w+\. (\d+) passed; (\d+) failed", r[2])):
+                ok = False
+                miss(b, op, j["name"], f"{bid}: its result file says {okn} passed / {red_n} failed, libtest's summary {r[2][:80]}")
             elif (r[0] == 101) != (red_n > 0):
                 ok = False
                 miss(b, op, j["name"], f"{bid}: exit {r[0]} but {red_n} red rows")
@@ -662,6 +689,7 @@ def collect(run):
                              "its brand's shards did not run it" if shards_ran[b] else "no shard of its brand ran")
                     oneproc_reds.append(dict(brand=b, binary=owner, test=name, alone=alone.get(key, "? ?"), where=where))
                     if op != "one-process" and (b, owner, name) in op_base:
+                        op_base[(b, owner, name)]["seen"] += 1
                         job_reds[j["name"]] += 1
                         rows[(b, op)]["known"] += 1   # red in the recorded baseline too
                         continue
@@ -673,9 +701,22 @@ def collect(run):
 
     # A job that ran a red test must not have exited 0: its script would hide reds
     # from K5's own view (the counter reads results, never exits, but checks them).
+    # And a job that exited non-zero must have counted a red (or be a retry with a red retry): an exit
+    # with nothing to show for it is a failure the counter can't see (a crash after its results, a
+    # teardown, a kill), never green. A job with no readable record counts as missing.
+    retry_red = {j["name"] for j in jobs if j["kind"] == "retry" and any(
+        "\tpass\tpass" not in l for f in find(j, "retry.tsv") for l in open(f) if l.strip())}
     for j in jobs:
-        if job_reds.get(j["name"]) and j["get"].get("exit") == 0:
+        if not j["get_ok"]:
+            miss(j["brand"], j["kind"], j["name"], "no readable job record (get.json): its exit and state are unknown")
+            continue
+        ex = j["get"].get("exit")
+        if job_reds.get(j["name"]) and ex == 0:
             problems.append(f"{j['name']} exited 0 with {job_reds[j['name']]} red result(s): a job with reds must exit non-zero")
+        if ex not in (0, None) and not job_reds.get(j["name"]) and j["name"] not in retry_red:
+            problems.append(f"{j['name']} exited {ex} with no red result counted: a failure the counter can't see")
+        if ex is None and j["kind"] != "build" and j["get"].get("state") != "done":
+            miss(j["brand"], j["kind"], j["name"], f"the job ended {j['get'].get('state')} with no exit")
 
     # Retries: the labels for the reds.
     retries = {}
@@ -704,7 +745,8 @@ def collect(run):
                             last_end=max(e) if e else None, busy=sum(int(j["get"].get("durationSecs") or 0) for j in js),
                             queued=sum(int(j["get"].get("queueSecs") or 0) for j in js), unfinished=sum(1 for j in js if not j["get"].get("endedAt")))
     base_gone = {b: sorted(set(web_base[b][0]) - web_base_hit[b]) for b in brands if web_base.get(b, (None,))[0] is not None}
-    return dict(jobs=jobs, brands=brands, rows=rows, reds=reds, slow=slow, missing=missing, problems=problems, info=info,
+    op_unseen = [r for r in op_base.values() if not r["seen"]]
+    return dict(jobs=jobs, brands=brands, rows=rows, reds=reds, slow=slow, missing=missing, problems=problems, info=info, op_unseen=op_unseen,
                 leftout=sorted(leftout), oneproc_reds=oneproc_reds, times=times, known=known, expired=expired,
                 phases=phases, web_base={b: v[1] for b, v in web_base.items() if v[0] is not None}, base_gone=base_gone, meta=meta)
 
@@ -797,6 +839,9 @@ def report(run):
     for b in c["brands"]:
         if (b, "web") in c["rows"] and b not in c["web_base"]:
             out.append(f"\nWeb {b}: no base given (--web-base {b}=FILE): every web red counts as new.")
+    if c["op_unseen"]:
+        out.append(f"\n## oneproc-baseline.tsv rows not red this run ({len(c['op_unseen'])}): fixed, or not run here\n")
+        out += [f"- line {r['line']} {r['brand']} `{r['bid']} {r['test']}` (gone by {r['expiry']})" for r in c["op_unseen"]]
     unseen = [k for k in c["known"] if not k["seen"]]
     if unseen:
         out.append(f"\n## Known-red rows not red this run ({len(unseen)}): fixed, or not run here\n")
@@ -841,7 +886,10 @@ def failed(run, brand):
         if r["brand"] != brand or r["part"] not in RUST_PARTS or r["known"]:
             continue
         bid, _, test = r["name"].partition(" ")
-        a = "features" if r["part"] == "features" else "main"
+        test = re.sub(r" \[feat-[^\]]+\]$", "", test)
+        a = r.get("archive") or ""
+        if not a:
+            raise SystemExit(f"count.py failed: the red {r['name']} has no archive")
         g = group.get(r["job"], "")
         if (g, a, bid, test) not in seen:
             seen.add((g, a, bid, test))
@@ -857,10 +905,10 @@ def selftest():
         for b, t, s in cases) + "</testsuites>")
     known_rows = ("daemon-unit\t*\tk2-daemon a::known\ta known red\titem 1\t0.47.9\n")
 
-    def mk(jobs, planned=None, version="0.47.8-rc.1", known=known_rows, base=None, mode="full", moved=(), oneproc_base=""):
+    def mk(jobs, planned=None, version="0.47.8-rc.1", known=known_rows, base=None, mode="full", moved=(), oneproc_base="# gates-from 0.48.0\n"):
         d = tempfile.mkdtemp(prefix="fr-selftest-")
         if planned is None:
-            planned = [dict(name=n, kind=j["kind"], brand=j.get("brand", "k5"), part=j.get("part", "1/1")) for n, j in jobs.items()]
+            planned = [dict(name=n, kind=j["kind"], brand=j.get("brand", "k5"), part=j.get("part", "1/1")) for n, j in jobs.items() if not j.get("name_as")]
         json.dump(dict(sha="0" * 40, started=1000, version=version, planned=planned, leftOut=[], mode=mode), open(os.path.join(d, "run.json"), "w"))
         open(os.path.join(d, "known-reds.tsv"), "w").write(known)
         if base:
@@ -870,11 +918,23 @@ def selftest():
             open(os.path.join(d, "moved.tsv"), "w").write("".join(f"id{n}\t{n}\n" for n in moved))
         with open(os.path.join(d, "jobs.tsv"), "w") as f:
             for n, j in jobs.items():
-                f.write(f"{n}\tid{n}\t{j['kind']}\t{j.get('brand', 'k5')}\t{j.get('part', '1/1')}\t1\t1000\n")
+                if j.get("name_as"):   # the same job name sent again (a moved job's successor)
+                    f.write(f"{j['name_as']}\tidnew{n}\t{j['kind']}\t{j.get('brand', 'k5')}\t{j.get('part', '1/1')}\t1\t1000\n")
+                    jd = os.path.join(d, "jobs", j["name_as"], "files", "fr-out")
+                    os.makedirs(jd, exist_ok=True)
+                    json.dump(dict(node="node-b", state="done", exit=0, durationSecs=10, queueSecs=1, startedAt=1001, endedAt=1011), open(os.path.join(d, "jobs", j["name_as"], "get.json"), "w"))
+                    open(os.path.join(d, "jobs", j["name_as"], "log.txt"), "w").write(j.get("log", "") + "\nFR JOB DONE x after 1s\n")
+                    for fn, body in j.get("files", {}).items():
+                        open(os.path.join(jd, fn), "w").write(body)
+                    continue
+                f.write(f"{n}\tid{n}\t{j['kind']}\t{j.get('brand', 'k5')}\t{j.get('part', '1/1')}\t{j.get('slot', '1')}\t1000\n")
                 jd = os.path.join(d, "jobs", n, "files", "fr-out")
                 os.makedirs(jd)
-                json.dump(dict(node="node-a", state="done", exit=j.get("exit", 0), durationSecs=10, queueSecs=1, startedAt=1001, endedAt=1011),
-                          open(os.path.join(d, "jobs", n, "get.json"), "w"))
+                if "get" in j:
+                    open(os.path.join(d, "jobs", n, "get.json"), "w").write(j["get"])
+                else:
+                    json.dump(dict(node="node-a", state="done", exit=j.get("exit", 0), durationSecs=10, queueSecs=1, startedAt=1001, endedAt=1011),
+                              open(os.path.join(d, "jobs", n, "get.json"), "w"))
                 if "fetch_rc" in j:
                     open(os.path.join(d, "jobs", n, "fetch.rc"), "w").write(str(j["fetch_rc"]))
                 open(os.path.join(d, "jobs", n, "log.txt"), "w").write(j.get("log", "") + ("\nFR JOB DONE x after 1s\n" if j.get("done", True) else ""))
@@ -933,9 +993,20 @@ def selftest():
         "a red in a one-process run with no baseline (must be GREEN, listed)": (dict(s1=shard(), o1=oneproc({"k2-daemon::it_x": 1}, {"k2-daemon::it_x": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon::it_x": "a::ok\tFAILED\n"}, exit=1, part="it")), {}, True),
         "a red in the daemon's one-process run (gating)": (dict(s1=shard(), o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon": "a::ok\tFAILED\n"}, exit=1, part="daemon")), {}, False),
         "a no-baseline one-process red not in the baseline, once it gates": (dict(s1=shard(), o1=oneproc({"k2-daemon::it_x": 1}, {"k2-daemon::it_x": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon::it_x": "a::ok\tFAILED\n"}, exit=1, part="it")),
-            dict(version="0.47.8-rc.1", oneproc_base="# gates-from 0.47.8\nk5\tk2-daemon::it_x\ta::other\n"), False),
+            dict(version="0.47.8-rc.1", oneproc_base="# gates-from 0.47.8\nk5\tk2-daemon::it_x\ta::other\tshares a port in one process\t0.48.0\n"), False),
         "a no-baseline one-process red in the baseline, once it gates (must be GREEN)": (dict(s1=shard(), o1=oneproc({"k2-daemon::it_x": 1}, {"k2-daemon::it_x": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon::it_x": "a::ok\tFAILED\n"}, exit=1, part="it")),
-            dict(version="0.47.8-rc.1", oneproc_base="# gates-from 0.47.8\nk5\tk2-daemon::it_x\ta::ok\n"), True),
+            dict(version="0.47.8-rc.1", oneproc_base="# gates-from 0.47.8\nk5\tk2-daemon::it_x\ta::ok\tshares a port in one process\t0.48.0\n"), True),
+        "a job that exited non-zero with no red counted": (dict(s1=shard(exit=101)), {}, False),
+        "a job whose record (get.json) is missing or unreadable": (dict(s1=shard(get="{not json")), {}, False),
+        "oneproc-baseline.tsv with a mistyped header": (dict(s1=shard()), dict(oneproc_base="# gates-fron 0.47.8\n"), False),
+        "oneproc-baseline.tsv row without reason and expiry": (dict(s1=shard()), dict(oneproc_base="# gates-from 0.48.0\nk5\tk2-daemon::it_x\ta::ok\n"), False),
+        "an expired oneproc-baseline.tsv row": (dict(s1=shard()), dict(version="0.48.1", known="", oneproc_base="# gates-from 0.48.0\nk5\tk2-daemon::it_x\ta::ok\tr\t0.48.1\n"), False),
+        "the daemon's one-process reds are never taken from the baseline": (dict(s1=shard(), o1=oneproc({"k2-daemon": 1}, {"k2-daemon": (101, 1, "test result: FAILED. 0 passed; 1 failed")}, {"k2-daemon": "a::ok\tFAILED\n"}, exit=1, part="daemon")),
+            dict(oneproc_base="# gates-from 0.47.8\nk5\tk2-daemon\ta::ok\tr\t0.48.0\n"), False),
+        "a one-process result file that disagrees with libtest's summary": (dict(s1=shard(), o1=oneproc({"k2-daemon": 2}, {"k2-daemon": (101, 2, "test result: FAILED. 0 passed; 2 failed")}, {"k2-daemon": "a::ok\tok\na::b\tFAILED\n"}, exit=1)), {}, False),
+        "a Mac feature set that lists 0 tests": (dict(m1=dict(mac(), files=dict(mac()["files"], **{"expected-mac-kessel-term-x.txt": "", "junit-mac-kessel-term-x.xml": junit(())}))), {}, False),
+        "a moved job with a live successor (must be GREEN)": (dict(s1=shard(), s1b=dict(shard(), name_as="s1")), dict(moved=("s1",)), True),
+        "count.py failed names a core red's own archive": ("FAILED-ARCHIVE", {}, True),
         "a Mac feature set with no JUnit": (dict(m1=dict(mac(), files=dict(mac()["files"], **{"expected-mac-kessel-term-local.txt": "kessel-term a::t\n"}))), {}, False),
         "mac keychain leftovers": (dict(m1=mac(log=mac_log.replace("left: 0", "left: 2"))), {}, False),
         "nothing planned": (dict(), dict(planned=[]), False),
@@ -943,6 +1014,7 @@ def selftest():
         "shard listing 0 tests": (dict(s1=shard(cases=(), expected="")), {}, False),
         "shard junit short of its list": (dict(s1=shard(expected="k2-daemon a::ok\nk2-daemon a::gone\n")), {}, False),
         "shard not finished": (dict(s1=shard(done=False)), {}, False),
+        "a cli share whose runs fall short of its scripts x modes": (dict(c1=dict(kind="cli", log="FR CLI k2 part 1/1: 1 of 1 scripts\nFR CLI RUNS 2\n", files={"cli.tsv": "a.sh\tbash\tpass\t1\t0\n"})), {}, False),
         "cli job not finished its list": (dict(c1=dict(kind="cli", log="FR CLI k5 part 1/1: 2 of 2 scripts\n", files={"cli.tsv": "a.sh\tbinary\tpass\t1\t0\n"})), {}, False),
         "rc version expires an X.Y.Z row": (dict(s1=shard(cases=(("k2-daemon", "a::known", "fail"),))), dict(version="0.47.9-rc.1"), False),
         "an expired row fails even when not red": (dict(s1=shard()), dict(version="0.47.9"), False),
@@ -981,23 +1053,60 @@ def selftest():
     }
     bad = 0
     for title, (jobs, opts, want_green) in cases.items():
+        archive_case = jobs == "FAILED-ARCHIVE"
+        if jobs == "FAILED-ARCHIVE":
+            # failed() must name the archive the red's shard ran (here core), never a fixed one.
+            jobs = dict(s1=dict(kind="shard", exit=100, slot="core", log="FR ARCHIVES core\n",
+                                files={"expected-core.txt": "k2-core a::red\n", "junit-core.xml": junit((("k2-core", "a::red", "fail"),)), "ignored-core.txt": ""}))
         d = mk(jobs, **opts)
         c = None
         try:
             c = collect(d)
             green, _ = verdict(c)
-        except Exception as e:  # a crash on bad input must not read as green either
-            green = False
+            if archive_case:
+                import io, contextlib
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    failed(d, "k5")
+                green = buf.getvalue().split("\t")[1:2] == ["core"]
+        except Exception as e:  # a crash is a failure of the case, whatever it wanted
+            green = None
             print(f"  (crashed on {title}: {e!r})")
         shutil.rmtree(d)
-        mark = "ok  " if green == want_green else "FAIL"
-        bad += green != want_green
+        mark = "ok  " if green is not None and green == want_green else "FAIL"
+        bad += mark == "FAIL"
         why = ""
         if not green and c:
             first = (c["problems"] or [m["why"] for m in c["missing"]] or [r["name"] for r in c["reds"] if not r["known"]] or ["a part failed"])[0]
             why = f" — {first[:110]}"
         print(f"{mark} {title}: {'GREEN' if green else 'RED'} (want {'GREEN' if want_green else 'RED'}){why}")
-    print(f"selftest: {len(cases) - bad} of {len(cases)} as expected")
+    # The tables lint_tables.py checks before a run (gates.tsv, feature-sets.tsv): each bad row must be refused.
+    sys.path.insert(0, HERE)
+    import lint_tables
+    good_g = "linux\tg\tkessel-term\tno\ttrue\n"
+    good_f = "kessel-term\tw\t--all-features\tlinux,mac\n"
+    lint_cases = {
+        "lint: the tables as they are (must pass)": (open(os.path.join(HERE, "gates.tsv")).read(), open(os.path.join(HERE, "feature-sets.tsv")).read(), 0),
+        "lint: a gates row without its command": ("linux\tg\tkessel-term\tno\n", good_f, 1),
+        "lint: a gates row with a mistyped lane": ("linx\tg\tkessel-term\tno\ttrue\n", good_f, 1),
+        "lint: may-skip other than yes or no": ("linux\tg\tkessel-term\tmaybe\ttrue\n", good_f, 1),
+        "lint: two gates with one name": (good_g + good_g, good_f, 1),
+        "lint: a feature set with a mistyped lane": (good_g, "kessel-term\tw\t--all-features\tlinx\n", 1),
+        "lint: a feature set without its flags": (good_g, "kessel-term\tw\tlinux\n", 1),
+    }
+    import io, contextlib
+    for title, (g, f, want) in lint_cases.items():
+        d = tempfile.mkdtemp(prefix="fr-lint-")
+        open(os.path.join(d, "g.tsv"), "w").write(g)
+        open(os.path.join(d, "f.tsv"), "w").write(f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = lint_tables.main(os.path.join(d, "g.tsv"), os.path.join(d, "f.tsv"))
+        shutil.rmtree(d)
+        mark = "ok  " if got == want else "FAIL"
+        bad += mark == "FAIL"
+        print(f"{mark} {title}: exit {got} (want {want})")
+    total = len(cases) + len(lint_cases)
+    print(f"selftest: {total - bad} of {total} as expected")
     return 1 if bad else 0
 
 

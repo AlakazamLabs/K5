@@ -51,6 +51,12 @@ else
 fi
 [ "$I" = 1 ] && for t in "${LEFT[@]}"; do fr_say "CLI LEFTOUT $t | a help-page suite: run by a person"; done
 [ ${#MINE[@]} -gt 0 ] || fr_die "no script to run in this share (part $FR_PART${FR_LIST:+, list $FR_LIST})"
+# Every run this share makes (a script in each of its modes), for the counter to check against.
+RUNS=0
+for t in "${MINE[@]}"; do
+    if grep -q '^# bash-only' "tests/cli/$t" || [ "$BR" = k5 ]; then RUNS=$((RUNS + 1)); else RUNS=$((RUNS + 2)); fi
+done
+fr_say "CLI RUNS $RUNS"
 fr_say "CLI $BR part $FR_PART: ${#MINE[@]} of ${#ALL[@]} scripts"
 if [ "$BR" = k5 ]; then
     printf '%s' "${FR_COPY_PY_B64:?}" | base64 -d > "$HOME/bc.py" || fr_die "FR_COPY_PY_B64 is not base64"
@@ -62,7 +68,7 @@ if [ "$BR" = k5 ]; then
     python3 "$HOME/bc.py" "${copy[@]}" | sed 's/^/FR CLI /' || fr_die "brand copy failed"
     # The shell CLI's source stays cli/k2 (there is no cli/k5 to read).
     sed -i 's#CLI_BASH_SOURCE="$_cut_root/cli/k5"#CLI_BASH_SOURCE="$_cut_root/cli/k2"#' tests/cli/_cli_under_test.sh
-    for f in "${copy[@]}"; do bash -n "$f" || fr_say "CLI COPYBROKEN ${f##*/}"; done
+    for f in "${copy[@]}"; do bash -n "$f" || { fr_say "CLI COPYBROKEN ${f##*/}"; fr_red; }; done
 fi
 # What the tree looks like before any script: a script that changes it is
 # named, and the change undone before the next one.

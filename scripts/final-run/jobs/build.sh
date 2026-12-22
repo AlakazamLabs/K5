@@ -133,7 +133,7 @@ case "$G" in
         PANE=(k5-agent-fake k5-agent-profiles k5-agent-acp k5-agent)
         for c in "${PANE[@]}"; do arch "pane-$c" -p "$c"; done
         # Every other crate of the workspace, each on its own (src-tauri, the daemon and k5-cli are other groups).
-        cargo metadata --locked --no-deps --format-version 1 > "$HOME/meta.json" || fr_die "cargo metadata"
+        cargo metadata --locked --no-deps --format-version 1 > "$HOME/meta.json" || fr_die "cargo metadata failed"
         OTHERS=$(python3 - "$HOME/meta.json" k2 k2-daemon k5-cli k2-core "${CI_SET[@]}" k2-export k2-deckrender k2-scenerender k2-root-proto k2-rest "${PANE[@]}" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1])); done = set(sys.argv[2:])
@@ -145,7 +145,8 @@ PY
 )
         for c in $OTHERS; do arch "crate-$c" -p "$c"; done
         # Extra feature sets (feature-sets.tsv, sent as FR_FEATSETS_B64), each its own archive.
-        printf '%s' "${FR_FEATSETS_B64:-}" | base64 -d 2>/dev/null | grep -vE '^#|^$' > "$HOME/featsets.tsv"
+        printf '%s' "${FR_FEATSETS_B64:?}" | base64 -d > "$HOME/featsets.raw" || fr_die "FR_FEATSETS_B64 is not base64"
+        { grep -vE '^#|^$' "$HOME/featsets.raw" || true; } > "$HOME/featsets.tsv"; [ -z "$(tail -c1 "$HOME/featsets.tsv")" ] || echo >> "$HOME/featsets.tsv"
         while IFS=$'\t' read -r crate name flags lanes; do
             [ "$flags" = - ] && flags=""
     case ",$lanes," in *,linux,*) ;; *) continue ;; esac

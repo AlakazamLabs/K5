@@ -56,8 +56,10 @@ shard)
     fr_say "ARCHIVES $ARCHIVES"
     for a in $ARCHIVES; do
         extract "$a"
-        if [ -n "${FR_FILTER:-}" ] && [ ! -s "$FR_OUT/expected-$a.txt" ]; then
-            fr_say "SUMMARY $a none: no test of this archive matches the filter"; continue
+        # None of this archive's tests in this partition (a small archive) or the filter: nothing to
+        # run, said once; the counter checks every archive has tests across all its shards.
+        if [ ! -s "$FR_OUT/expected-$a.txt" ]; then
+            fr_say "SUMMARY $a none: no test of this archive in this ${FR_FILTER:+filter}${FR_FILTER:-partition}"; continue
         fi
         cargo nextest list "${REUSE[@]}" ${PART[@]+"${PART[@]}"} --run-ignored only --message-format oneline \
             > "$FR_OUT/ignored-$a.txt" 2>/dev/null || : > "$FR_OUT/ignored-$a.txt"
@@ -121,9 +123,12 @@ for bid, x in sorted(b["rust-binaries"].items()):
     if path.startswith(old):
         path = t + path[len(old):]
     # Every job checks out at the same folder, so the build's manifest paths hold here.
-    print("\t".join([bid, path, os.path.dirname(p["manifest_path"]), p["name"], p["version"]]))
+    print("\t".join([bid, path, os.path.dirname(p["manifest_path"]), p["name"], p["version"], os.path.basename(os.path.dirname(t))]))
 PY
     done
+    # A binary in several archives (a crate's extra feature sets) runs once, from its first archive
+    # (the crate's own); its count is that archive's.
+    awk -F'\t' '!seen[$1]++' "$HOME/bins.tsv" > "$HOME/bins1.tsv" && mv "$HOME/bins1.tsv" "$HOME/bins.tsv"
     CHOSEN=()
     set -f   # FR_BINARIES holds patterns: never expand them against the files here
     while IFS=$'\t' read -r bid _; do
@@ -134,10 +139,14 @@ PY
     done < "$HOME/bins.tsv"
     set +f
     [ ${#CHOSEN[@]} -gt 0 ] || fr_die "FR_BINARIES ($FR_BINARIES) names no binary of the archive"
-    for bid in "${CHOSEN[@]}"; do fr_say "ONEPROC-WANT $bid | $(awk -v b="$bid" '$1==b' "$HOME/expected.txt" | wc -l | tr -d ' ')"; done
+    for bid in "${CHOSEN[@]}"; do
+        arch=$(awk -F'\t' -v w="$bid" '$1==w {print $6}' "$HOME/bins.tsv")
+        fr_say "ONEPROC-WANT $bid | $(awk -v b="$bid" '$1==b' "$FR_OUT/expected-$arch.txt" | wc -l | tr -d ' ')"
+    done
     BUDGET="${FR_ONEPROC_BUDGET:-6000}"   # the job's whole time for runs, under its 2 h grant
     for bid in "${CHOSEN[@]}"; do
-        IFS=$'\t' read -r _ path cwd pname pver <<< "$(awk -F'\t' -v w="$bid" '$1==w' "$HOME/bins.tsv" | head -1)"
+        IFS=$'\t' read -r _ path cwd pname pver _ <<< "$(awk -F'\t' -v w="$bid" '$1==w' "$HOME/bins.tsv" | head -1)"
+        rm -f "$HOME/one.results"
         safe=$(printf '%s' "$bid" | tr -c 'A-Za-z0-9_.-' '_')
         left=$((BUDGET - SECONDS))
         if [ "$left" -lt 120 ]; then fr_say "ONEPROC $bid | NOT RUN: the job's time budget is spent"; fr_red; continue; fi
@@ -150,8 +159,24 @@ PY
         [ "$rc" = 0 ] || fr_red
         # libtest's own result file (--logfile: "ok <name>", "failed <name>", "ignored <name>"), never
         # the console, where a test's own output can run into the result lines.
-        [ -f "$HOME/one.results" ] && sed -nE 's/^(ok|failed|ignored) (.+)$/\2\t\1/p' "$HOME/one.results" \
-            | sed -E 's/ - should panic\t/\t/; s/\tok$/\tok/; s/\tfailed$/\tFAILED/' > "$FR_OUT/oneproc-$safe.tsv" || : > "$FR_OUT/oneproc-$safe.tsv"
+        # A record: "ok <name>", "failed <name>", "failed: <message> <name>", "failed (time limit
+        # exceeded) <name>", "ignored <name>", "ignored: <reason> <name>"; the name is the last word
+        # (a test name has no spaces), a message may run over several lines.
+        python3 - "$HOME/one.results" > "$FR_OUT/oneproc-$safe.tsv" <<'PY' || : > "$FR_OUT/oneproc-$safe.tsv"
+import os, re, sys
+p = sys.argv[1]
+recs = []
+for line in (open(p, errors="replace").read().split("\n") if os.path.exists(p) else []):
+    m = re.match(r"^(ok|failed|ignored|bench)\b", line)
+    if m:
+        recs.append([m.group(1), line])
+    elif recs and line:
+        recs[-1][1] = line        # a message's continuation: the name ends the record's last line
+st = {"ok": "ok", "failed": "FAILED", "ignored": "ignored", "bench": "ok"}
+for kind, last in recs:
+    name = last.split()[-1] if last.split() else ""
+    print(f"{name}\t{st[kind]}")
+PY
         rm -f "$HOME/one.results"
         res=$(grep -E '^test result:' "$HOME/one.log" | tail -1)
         ran=$(awk -F'\t' '$2=="ok"||$2=="FAILED"' "$FR_OUT/oneproc-$safe.tsv" | wc -l | tr -d ' ')

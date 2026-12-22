@@ -120,6 +120,12 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$REPORT" ] && exec python3 "$HERE/count.py" report "$REPORT"
+# Combinations that would quietly do something else are refused.
+[ -z "$ONLY_GROUPS" ] || [ -n "$ONLY_RUST" ] || { echo "final-run: --group narrows a --rust (or --crate) run; give one" >&2; exit 2; }
+[ -z "$ON_NODE" ] || [ -z "$WARM_FROM" ] || { echo "final-run: --node and --warm-from both say where to build: give one" >&2; exit 2; }
+[ -z "$WARM_FROM" ] || [ "$ONLY" = 1 ] || { echo "final-run: --warm-from is for targeted runs (a full run builds cold)" >&2; exit 2; }
+[ -z "$ON_NODE" ] || [ "$ONLY" = 1 ] || { echo "final-run: --node is for targeted runs" >&2; exit 2; }
+[ -z "$WARM_FROM" ] || git -C "$ROOT" rev-parse --verify -q "$WARM_FROM^{commit}" >/dev/null || { echo "final-run: --warm-from $WARM_FROM is no commit" >&2; exit 2; }
 die() { echo "final-run: $*" >&2; exit 2; }
 case "$TIER" in standard|batch) ;; *) die "--tier standard or batch (Priority is for release-path jobs, at most 2 a workspace)" ;; esac
 for b in $BRANDS; do case "$b" in k2|k5) ;; *) die "--brands: '$b' is not k2 or k5" ;; esac; done
@@ -165,6 +171,8 @@ cp "$HERE/oneproc-baseline.tsv" "$OUT/oneproc-baseline.tsv"
 VERSION="$(git -C "$ROOT" show "$SHA:package.json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" || die "no version in package.json at $SHA"
 # Bad or expired rows fail here, in a second, not after hours of compute.
 python3 "$HERE/count.py" check-known "$OUT/known-reds.tsv" "$VERSION" >&2 || die "known-reds.tsv has bad or expired rows for $VERSION"
+python3 "$HERE/lint_tables.py" "$HERE/gates.tsv" "$HERE/feature-sets.tsv" >&2 || die "gates.tsv or feature-sets.tsv has bad rows"
+cp "$HERE/gates.tsv" "$HERE/feature-sets.tsv" "$OUT/"
 for wb in ${WEB_BASE[@]+"${WEB_BASE[@]}"}; do
     b="${wb%%=*}"; f="${wb#*=}"
     [ -f "$f" ] || die "--web-base $wb: no such file"
@@ -213,7 +221,12 @@ for b in $BRANDS; do
     if has mac; then PLANNED+=("mac-$b|mac|$b|core"); fi
 done
 # The gates (gates.tsv) once per lane, in the K5 brand.
-if has gates; then PLANNED+=("gates-linux|gates|k5|linux"); has mac && PLANNED+=("gates-mac|gates|k5|mac"); fi
+# The msrv lane runs on the crate's own rust-version (kessel-term's, from its Cargo.toml at the commit).
+MSRV=$(git -C "$ROOT" show "$SHA:crates/kessel-term/Cargo.toml" 2>/dev/null | sed -nE 's/^rust-version *= *"([0-9.]+)".*/\1/p' | head -1)
+if has gates; then
+    PLANNED+=("gates-linux|gates|k5|linux"); has mac && PLANNED+=("gates-mac|gates|k5|mac")
+    if [ -n "$MSRV" ]; then PLANNED+=("gates-msrv|gates|k5|msrv"); else LEFT_OUT+=("gates msrv lane: no rust-version for kessel-term at this commit"); fi
+fi
 [ ${#PLANNED[@]} -gt 0 ] || die "nothing to run: check --parts, --brands and the targeted flags"
 python3 - "$OUT/run.json" "$SHA" "$STAMP" "$VERSION" "$MODE" "$NONCE" "${#LEFT_OUT[@]}" "${LEFT_OUT[@]}" "${PLANNED[@]}" <<'PY'
 import json, sys, time
@@ -235,7 +248,9 @@ on_stop() {
     trap - INT TERM
     log "stopped: cancelling this run's unfinished jobs and clearing its caches"
     # Our own background workers first (by pid), so none sends a job after this.
-    for p in ${all[@]+"${all[@]}"}; do pkill -TERM -P "$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null; done
+    # The whole tree of each, deepest first (by pid: only this run's own processes).
+    tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done; echo "$1"; }
+    for p in ${all[@]+"${all[@]}"}; do for q in $(tree "$p"); do kill -TERM "$q" 2>/dev/null; done; done
     awk -F'\t' '!/^#/ && $2 != "plan" {print $1 "\t" $2}' "$OUT/jobs.tsv" | while IFS=$'\t' read -r n id; do
         [ -s "$OUT/jobs/$n/get.json" ] && continue
         "$K5" compute cancel "$id" --force --why "final-run stopped" >/dev/null 2>&1 && log "cancelled $n $id"
@@ -310,12 +325,12 @@ spare_cache() {
     if mkdir "$f.lock" 2>/dev/null; then
         log "$b $g: a spare build off $busy, for the jobs that waited too long there"
         r=$(submit "build-$b-${g}9" build "$b" build "$g" 60m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g"),FR_FEATSETS_B64=$FEAT_B64" -- \
-            --os linux --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$g") --timeout 2h ${AV[@]+"${AV[@]}"} --avoid "$busy") || { echo FAILED > "$f"; return 1; }
+            --os linux --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$g") --timeout 2h ${AV[@]+"${AV[@]}"} ${busy:+--avoid "$busy"}) || { echo FAILED > "$f"; return 1; }
         echo "$cache" >> "$OUT/caches.txt"
-        if collect "build-$b-${g}9" "${r%% *}" 0 && grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-${g}9/log.txt"; then echo "$cache" > "$f"; else echo FAILED > "$f"; fi
+        if collect "build-$b-${g}9" "${r%% *}" 0 && grep -q '^FR BUILD DONE' "$OUT/jobs/build-$b-${g}9/log.txt"; then echo "$cache" > "$f"; else echo FAILED > "$f"; fi
     fi
     # The others wait for the first one's build (a local file, no compute call).
-    for i in $(seq 1 1000); do [ -s "$f" ] && break; sleep 15; done
+    for i in $(seq 1 $(( ${FR_WAIT_MIN:-1440} * 4 + 240 ))); do [ -s "$f" ] && break; sleep 15; done   # as long as the spare's own wait
     [ "$(cat "$f" 2>/dev/null)" = FAILED ] || cat "$f" 2>/dev/null
 }
 
@@ -355,7 +370,7 @@ replica_jobs() {
     local b="$1" g="$2" r="$3" bid="$4" cache="fr-$S8-$NONCE-$1-$2$3" pids=() i s GR GS
     grp "$g"
     collect "build-$b-$g$r" "$bid" 200 || { log "build-$b-$g$r did not finish: its jobs are not sent (the counter shows them missing)"; return 1; }
-    [ "$PLAN" = 1 ] || grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-$g$r/log.txt" || { log "build-$b-$g$r failed"; return 1; }
+    [ "$PLAN" = 1 ] || grep -q '^FR BUILD DONE' "$OUT/jobs/build-$b-$g$r/log.txt" || { log "build-$b-$g$r failed"; return 1; }
     if has rust; then
         for i in $(seq "$r" "$GR" "$GS"); do
             run_on "shard-$b-$g-$i" shard "$b" "$i/$GS" "$g" 40m rust.sh "FR_BRAND=$b,FR_MODE=shard,FR_PART=$i/$GS" "$cache" 200 \
@@ -400,7 +415,7 @@ retry_new() {
 group_cache() {
     if [ "$PLAN" = 1 ]; then echo "fr-$S8-$NONCE-$1-${2}1"
     elif [ -f "$OUT/use-caches.txt" ]; then awk -v k="$1-$2" '$1==k{print $2}' "$OUT/use-caches.txt"
-    else grep -q 'FR BUILD DONE' "$OUT/jobs/build-$1-${2}1/log.txt" 2>/dev/null && echo "fr-$S8-$NONCE-$1-${2}1"; fi
+    else grep -q '^FR BUILD DONE' "$OUT/jobs/build-$1-${2}1/log.txt" 2>/dev/null && echo "fr-$S8-$NONCE-$1-${2}1"; fi
 }
 
 web_jobs() {
@@ -463,7 +478,7 @@ only_brand() {
                 "${where[@]}" --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$g") --timeout 2h) || return 1
             echo "$cache" >> "$OUT/caches.txt"
             ( collect "build-$b-${g}1" "${r%% *}" 200 ) || true
-            [ "$PLAN" = 1 ] || grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-${g}1/log.txt" || { log "build-$b-${g}1 failed"; continue; }
+            [ "$PLAN" = 1 ] || grep -q '^FR BUILD DONE' "$OUT/jobs/build-$b-${g}1/log.txt" || { log "build-$b-${g}1 failed"; continue; }
         fi
         echo "$b-$g $cache" >> "$OUT/use-caches.txt"
     done
@@ -494,11 +509,13 @@ only_web() {
 }
 
 gates_job() {
-    local lane="$1" where r
+    local lane="$1" where r needs=cmake@3,cargo-nextest,node@22
     if [ "$lane" = mac ]; then where=(--os macos ${AV[@]+"${AV[@]}"}); [ -n "$MAC_NODE" ] && where=("$MAC_NODE")
     else where=(--os linux ${AV[@]+"${AV[@]}"}); fi
+    # The msrv lane: that Rust for the whole job (RUSTUP_TOOLCHAIN over the repo's pin).
+    [ "$lane" = msrv ] && needs="cmake@3,rust@$MSRV"
     r=$(submit "gates-$lane" gates k5 "$lane" - 60m gates.sh "FR_BRAND=k5,FR_LANE=$lane,FR_GATES_B64=$GATES_B64" -- \
-        "${where[@]}" --needs cmake@3,cargo-nextest,node@22 --cpus 6 --mem 12G --timeout 2h) && collect "gates-$lane" "${r%% *}" 0
+        "${where[@]}" --needs "$needs" --cpus 6 --mem 12G --timeout 2h) && collect "gates-$lane" "${r%% *}" 0
 }
 
 T0=$SECONDS
@@ -510,6 +527,7 @@ if [ "$ONLY" = 1 ]; then
 else
     for b in $BRANDS; do has web && { web_jobs "$b" & all+=($!); }; has mac && { mac_job "$b" & all+=($!); }; done
     has gates && { gates_job linux & all+=($!); }
+    has gates && [ -n "$MSRV" ] && { gates_job msrv & all+=($!); }
     has gates && has mac && { gates_job mac & all+=($!); }
     if has rust || has oneproc || has cli; then
         # The builds go out one at a time, each kept off the nodes the earlier
@@ -555,7 +573,7 @@ if [ "$KEEP" != 1 ] && [ "$PLAN" = 0 ]; then
         # Kept only when its build finished (a broken cache would stop the next targeted run).
         job="build-${c#fr-$S8-$NONCE-}"
         case "$c" in *-daemon1|*-k5cli1|*-core1)
-            if [ "$KEEP" != -1 ] && grep -q 'FR BUILD DONE' "$OUT/jobs/$job/log.txt" 2>/dev/null; then log "cache $c kept for targeted runs (k5 compute cache clear --name $c)"; continue; fi ;;
+            if [ "$KEEP" != -1 ] && grep -q '^FR BUILD DONE' "$OUT/jobs/$job/log.txt" 2>/dev/null; then log "cache $c kept for targeted runs (k5 compute cache clear --name $c)"; continue; fi ;;
         esac
         "$K5" compute cache clear --name "$c" >/dev/null 2>&1 && log "cache $c cleared" || log "cache $c: clear refused or gone"
     done < "$OUT/caches.txt"

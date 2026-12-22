@@ -30,7 +30,7 @@ cargo nextest run --locked -p k2-core --profile ci --test-threads "$FR_CPUS" --n
 rc=$?
 [ "$rc" = 0 ] || fr_red
 f=$(find "$FR_ROOT/target" "${CARGO_TARGET_DIR:-/nonexistent}" -name junit.xml -newer "$HOME/run-start" 2>/dev/null | head -1)
-[ -n "$f" ] && cp "$f" "$FR_OUT/junit-mac.xml" || fr_say "NO JUNIT mac"
+[ -n "$f" ] && cp "$f" "$FR_OUT/junit-mac.xml" || { fr_say "NO JUNIT mac"; fr_red; }
 fr_say "SUMMARY mac rc=$rc secs=$((SECONDS - t)) | $(grep -E '^ *Summary \[' "$HOME/run.log" | tail -1 | sed -E 's/^ +//')"
 grep -E '^ *(FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGKILL|LEAK) \[' "$HOME/run.log" | sed -E 's/^ +//' | sort -u | sed 's/^/FR RED mac | /'
 grep -vE "^ *PASS \[" "$HOME/run.log" > "$FR_OUT/run-mac.log"
@@ -40,8 +40,9 @@ fr_say "TRASH tests run: $(grep -cE '<testcase name="[^"]*(safe_delete|trash)' "
 [ "$(security list-keychains -d user 2>/dev/null)" = "$K" ] && fr_say "KEYCHAIN search list unchanged" || { fr_say "KEYCHAIN SEARCH LIST CHANGED"; fr_red; }
 kc=$(ls "${TMPDIR:-/tmp}" | grep -c '^k2-kc-'); fr_say "KEYCHAIN temporary ones left: $kc"; [ "$kc" = 0 ] || fr_red
 # Extra crates and feature sets on the Mac (feature-sets.tsv, sent as FR_FEATSETS_B64).
-printf '%s' "${FR_FEATSETS_B64:-}" | base64 -d 2>/dev/null | grep -vE '^#|^$' > "$HOME/featsets.tsv"
-cargo metadata --locked --no-deps --format-version 1 > "$HOME/meta.json" 2>/dev/null
+printf '%s' "${FR_FEATSETS_B64:?}" | base64 -d > "$HOME/featsets.raw" || fr_die "FR_FEATSETS_B64 is not base64"
+{ grep -vE '^#|^$' "$HOME/featsets.raw" || true; } > "$HOME/featsets.tsv"; [ -z "$(tail -c1 "$HOME/featsets.tsv")" ] || echo >> "$HOME/featsets.tsv"
+cargo metadata --locked --no-deps --format-version 1 > "$HOME/meta.json" || fr_die "cargo metadata failed: the Mac feature sets can't be judged"
 while IFS=$'\t' read -r crate name flags lanes; do
     [ "$flags" = - ] && flags=""
     case ",$lanes," in *,mac,*) ;; *) continue ;; esac

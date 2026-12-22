@@ -1,5 +1,5 @@
-# final-run gates job: the commands of gates.tsv for this lane (FR_LANE=linux|mac), each one a
-# counted result. env FR_BRAND, FR_LANE, FR_GATES_B64 (base64 of gates.tsv).
+# final-run gates job: the commands of gates.tsv for this lane (FR_LANE=linux|mac|msrv), each one a
+# counted result (gates.tsv: lane, name, crate, may-skip, command; checked by lint_tables.py first). env FR_BRAND, FR_LANE, FR_GATES_B64 (base64 of gates.tsv).
 # Out: fr-out/gates.tsv (name, pass|fail|notrun, seconds, exit, why) and "FR GATE" lines.
 fr_brand "${FR_BRAND:?}"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS="${FR_BUILD_JOBS:-$FR_CPUS}"
@@ -9,22 +9,33 @@ if [ "$(uname -s)" = Darwin ]; then
     # shellcheck disable=SC1091
     source scripts/lib/build-binaries.sh; k2_mac_build_env
 fi
-printf '%s' "${FR_GATES_B64:?}" | base64 -d | grep -vE '^#|^$' > "$HOME/gates.tsv" || fr_die "FR_GATES_B64"
-cargo metadata --locked --no-deps --format-version 1 > "$HOME/meta.json" 2>/dev/null
+printf '%s' "${FR_GATES_B64:?}" | base64 -d > "$HOME/gates.raw" || fr_die "FR_GATES_B64 is not base64"
+# The lane's rows, one per line, the last one too (a file without a final newline loses nothing).
+python3 - "$HOME/gates.raw" "$FR_LANE" > "$HOME/gates.tsv" <<'PY' || fr_die "gates.tsv"
+import sys
+lane = sys.argv[2]
+for line in open(sys.argv[1]).read().splitlines():
+    if not line.strip() or line.startswith("#"):
+        continue
+    c = line.split("\t")
+    if len(c) != 5:
+        raise SystemExit(f"bad gates.tsv row: {line[:80]!r}")
+    if c[0] == lane or (c[0] == "both" and lane in ("linux", "mac")):
+        print("\t".join(c[1:]))
+PY
+cargo metadata --locked --no-deps --format-version 1 > "$HOME/meta.json" || fr_die "cargo metadata failed: no gate can be judged"
 has_crate() { python3 -c 'import json,sys;m=json.load(open(sys.argv[1]));ws=set(m["workspace_members"]);sys.exit(0 if any(p["name"]==sys.argv[2] and p["id"] in ws for p in m["packages"]) else 1)' "$HOME/meta.json" "$1"; }
 : > "$FR_OUT/gates.tsv"; n=0
-while IFS=$'\t' read -r lane name cmd; do
-    case "$lane" in both|"$FR_LANE") ;; *) continue ;; esac
+while IFS=$'\t' read -r name crate skip cmd; do
     n=$((n + 1))
-    crate="${name%% *}"
-    if ! has_crate "$crate"; then
+    if [ "$crate" != - ] && ! has_crate "$crate"; then
         printf '%s\tnotrun\t0\t-\t%s\n' "$name" "no crate $crate in this commit" >> "$FR_OUT/gates.tsv"
         fr_say "GATE $name | notrun | no crate $crate in this commit"; continue
     fi
     t=$SECONDS
     bash -c "set -o pipefail; $cmd" > "$HOME/gate.log" 2>&1 < /dev/null; r=$?
     res=pass; why=""
-    if [ "$r" = 77 ]; then res=notrun; why=$(tail -1 "$HOME/gate.log" | cut -c1-160)
+    if [ "$r" = 77 ] && [ "$skip" = yes ]; then res=notrun; why=$(tail -1 "$HOME/gate.log" | cut -c1-160)
     elif [ "$r" != 0 ]; then res=fail; why="exit $r"
     fi
     # Counts beat exits: a test run that ran 0 tests or failed any is red.
