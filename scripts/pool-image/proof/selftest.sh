@@ -28,15 +28,21 @@ P=$T/p F=$T/fake; mkdir -p "$P" "$F" "$T/bin" "$T/etc" "$T/sys/module/kvm_intel/
 cp "$here"/*.sh "$here"/*.py "$P/"; cp "$here/selftest/rootplay.py" "$P/rootplay.py"; mv "$P/matrix.py" "$P/matrix.real.py"; cp "$here/selftest/matrix-stub.py" "$P/matrix.py"
 sed -i -e "s|/etc/k2-node|$T/etc|g" -e "s|/run/k5-proof.lock|$T/lock|g" -e "s|/var/lib/k2-node-admin/vm-leases.json|$T/leases.json|g" \
   -e "s|/root/k5-proof|$T/state|g" -e "s|/var/lib/k2node/state|$T/nodestate|g" -e "s|/sys/module/|$T/sys/module/|g" \
-  -e "s|/usr/local/libexec/k2-node\"|$T/k2-node\"|g" "$P"/*.sh "$P"/*.py
+  -e "s|/usr/local/libexec/k2-node\"|$T/k2-node\"|g" -e "s|NODE=/usr/local/libexec/k2-node |NODE=$T/k2-node |" -e "s|/etc/modprobe.d/k5proof.conf|$T/modprobe.d/k5proof.conf|g" \
+  -e "s|/run/systemd/system/|$T/systemd/|g" -e "s|/usr/local/libexec/k2-vm/proof-nft|$T/proof-nft|g" -e "s|/usr/local/libexec/k2-vm/jailer-stall|$T/jailer-stall|g" "$P"/*.sh "$P"/*.py
 # Root's own checks, as a user: the copy takes this user for root.
 sed -i -e 's/os.geteuid() != 0/os.geteuid() != os.getuid()/' "$P/testpins.py"
 echo N > "$T/sys/module/kvm_intel/parameters/nested"; echo node > "$T/k2-node"
-export FAKE=$F FAKE_LOG=$T/log FAKE_CFG=$T/etc/jobs.toml FAKE_LEASES=$T/leases.json STATE=$T/state PATH="$T/bin:$PATH"
+export FAKE=$F FAKE_T=$T FAKE_LOG=$T/log FAKE_CFG=$T/etc/jobs.toml FAKE_LEASES=$T/leases.json STATE=$T/state PATH="$T/bin:$PATH"
 CFG=$T/etc/jobs.toml
 cat > "$T/bin/systemctl" <<'EOF'
 #!/bin/bash
 echo "systemctl $*" >> "$FAKE_LOG"
+if [ "$1" = start ]; then
+  # What a start finds: the proof's module rule still there; a k2-node changed meanwhile.
+  [ ! -e "$FAKE_T/modprobe.d/k5proof.conf" ] || echo "systemctl start with the proof's module rule there" >> "$FAKE_LOG"
+  [ ! -f "$FAKE/node-swap" ] || echo other > "$FAKE_T/k2-node"
+fi
 case "$1" in
   show) case "$*" in *MainPID*) echo 4242;; *TasksCurrent*) echo 0;; *) echo 0;; esac;;
   list-units) [ ! -f "$FAKE/units" ] || cat "$FAKE/units";;
@@ -70,12 +76,13 @@ echo "xfs_quota $*" >> "$FAKE_LOG"
 echo "#0       0       0       0  00 [--------]"
 EOF
 printf '#!/bin/bash\necho "state: unenrolled"\n' > "$T/bin/k2-node"
-printf '#!/bin/bash\nexit 0\n' > "$T/bin/journalctl"
+printf '#!/bin/bash\ncase "$*" in *--show-cursor*) [ -z "${FAKE_CURSOR:-}" ] || echo "-- cursor: $FAKE_CURSOR";; esac\nexit 0\n' > "$T/bin/journalctl"
 printf '#!/bin/bash\necho "chown $*" >> "$FAKE_LOG"\n' > "$T/bin/chown"
 cat > "$T/bin/install" <<'EOF'
 #!/bin/bash
 d=; while [ $# -gt 0 ]; do case $1 in -d) d=1; shift;; -o|-g|-m) shift 2;; *) break;; esac; done
-if [ -n "$d" ]; then mkdir -p "$@"; else cp "$@"; fi
+# install-fails: a file can't be installed (folders still can).
+if [ -n "$d" ]; then mkdir -p "$@"; else [ ! -f "$FAKE/install-fails" ] || exit 1; cp "$@"; fi
 EOF
 chmod 755 "$T"/bin/*
 printf 'table inet k2_host_fw\n' > "$F/tables"; printf 'table inet k2_host_fw { }\n' > "$F/ruleset"
@@ -255,6 +262,37 @@ fresh; mkdir -m 0700 "$T/state"; mkdir "$T/state/net"
 runall; rc=$?
 row $([ $rc = 1 ] && grep -q "net is left from another run" "$T/run.log" && [ "$(sha "$CFG")" = "$own" ] && ! grep -q '^#### config' "$T/run.log"; echo $?) "run-all with another run's network notes left: refused before it changes anything" "rc $rc; $(grep -m1 '^FAIL' "$T/run.log" | cut -c1-160)"
 rm -rf "$T/state"
+
+# ── live.sh and change-live.sh: refused, set up, put back ───────────────
+mkdir -p "$T/tmp" "$T/modprobe.d"; printf '9: k5up@if2: <UP> mtu 1500 link-netns k5world\n    veth\n' > "$F/k5up"; printf '1.2.3.4 dev k5up src 1.2.3.1\n' > "$F/routeget"
+LA=(h "$T/img" 2026.01.01-1 /bin/true k5up 203.0.113.10 203.0.113.0/24) CA=(h "$T/img" 2026.01.01-1 /bin/true "$T/k2-node")
+live() { (export TMPDIR=$T/tmp LIVE_ONLY=${LIVE_ONLY-none}; "$P/live.sh" "${LA[@]}" > "$T/l.out" 2>&1); }
+chg() { (export TMPDIR=$T/tmp ONLY=${ONLY-none}; "$P/change-live.sh" "${CA[@]}" > "$T/l.out" 2>&1); }
+tmp() { ls -A "$T/tmp" | tr '\n' ' '; }
+back() { [ "$(sha "$CFG")" = "$own" ] && [ ! -e "$T/state" ] && [ -z "$(tmp)" ]; }
+for s in live chg; do
+  fresh; exec 8> "$T/lock"; flock -n 8; $s; rc=$?; exec 8>&-
+  row $([ $rc = 1 ] && grep -q '^FAIL refused: another proof' "$T/l.out" && back; echo $?) "$s: the proof lock held by another: refused, exit 1, no folder left, nothing changed" "rc $rc; left: $(tmp)"
+  fresh; echo Y > "$T/sys/module/kvm_intel/parameters/nested"; $s; rc=$?; echo N > "$T/sys/module/kvm_intel/parameters/nested"
+  row $([ $rc = 1 ] && grep -q 'nested virtualisation is on' "$T/l.out" && back; echo $?) "$s: refused by the box's checks: exit 1, no folder left, nothing changed" "rc $rc; left: $(tmp)"
+  fresh; mv "$F/k5up" "$F/k5up.off"; $s; rc=$?; mv "$F/k5up.off" "$F/k5up"
+  row $([ $rc = 1 ] && grep -q '^FAIL refused: .*k5up' "$T/l.out" && back; echo $?) "$s: no k5up into k5world: refused, exit 1, no folder left, nothing changed" "rc $rc; left: $(tmp)"
+  fresh; touch "$F/route-fails"; $s; rc=$?
+  row $([ $rc = 1 ] && grep -q '^FAIL net-on' "$T/l.out" && back; echo $?) "$s: net-on fails early: exit 1, and all put back" "rc $rc; $(grep -E '^(FAIL|==)' "$T/l.out" | tr '\n' ';') left: $(tmp)"
+  fresh; FAKE_NETWORKS=none,public $s; rc=$?
+  row $([ $rc = 0 ] && back; echo $?) "$s: set up with no section to run: exit 0, and all put back" "rc $rc; $(grep -E '^(FAIL|==)' "$T/l.out" | tr '\n' ';') left: $(tmp)"
+done
+fresh; : > "$T/modprobe.d/k5proof.conf"; FAKE_NETWORKS=none,public chg; rc=$?
+row $([ $rc = 0 ] && [ ! -e "$T/modprobe.d/k5proof.conf" ] && grep -q '^systemctl start k2-node-admin' "$FAKE_LOG" && ! grep -q "with the proof's module rule there" "$FAKE_LOG"; echo $?) "change-live.sh: the proof's module rule is gone before root starts again" "rc $rc; $(grep -c "module rule there" "$FAKE_LOG") starts with it there"
+fresh; touch "$F/node-swap"; FAKE_NETWORKS=none,public chg; rc=$?
+row $([ $rc = 0 ] && [ "$(cat "$T/k2-node")" = node ] && back; echo $?) "change-live.sh: a k2-node changed under it is put back" "rc $rc; $(grep -E '^(FAIL|==)' "$T/l.out" | tr '\n' ';')"
+fresh; touch "$F/install-fails"; FAKE_NETWORKS=none,public chg; rc=$?; rm -f "$F/node-swap" "$F/install-fails"
+row $([ $rc = 1 ] && grep -q "^FAIL .*k2-node isn't put back as it was" "$T/l.out" && [ "$(sha "$CFG")" = "$own" ]; echo $?) "change-live.sh: a k2-node it can't put back: FAIL, exit 1" "rc $rc; $(grep -E '^(FAIL|==)' "$T/l.out" | tr '\n' ';')"
+echo node > "$T/k2-node"
+fresh; FAKE_NETWORKS=none,public FAKE_JOB_SECS=0.2 STARTS=4 LIVE_ONLY=starts live; rc=$?
+row $(grep -q '^FAIL 4 starts and releases' "$T/l.out" && grep -q 'no journal cursor before the starts' "$T/l.out" && back; echo $?) "live.sh starts: with no journal cursor, no closing seen is a FAIL" "rc $rc; $(grep -A1 'starts and releases' "$T/l.out" | tr '\n' ';')"
+fresh; FAKE_CURSOR=c1 FAKE_NETWORKS=none,public FAKE_JOB_SECS=0.2 STARTS=4 LIVE_ONLY=starts live; rc=$?
+row $(grep -q '^ok   4 starts and releases' "$T/l.out" && grep -q '^ok   every one of them ran and was released' "$T/l.out" && back; echo $?) "live.sh starts: with a cursor, none closing is ok" "rc $rc; $(grep -E 'starts and releases|every one' "$T/l.out" | tr '\n' ';')"
 
 # ── unpin on its own, after a run cut off with the network on ───────────
 fresh; "$P/setup.sh" config h > /dev/null 2>&1 && "$P/setup.sh" net-on k5up 203.0.113.10 > /dev/null 2>&1; pinned=$?

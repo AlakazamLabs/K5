@@ -18,7 +18,7 @@ set -uo pipefail
 [ $# = 5 ] || { sed -n '2,16p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd); host=$1 img=$2 ver=$3 lt=$4 other=$5; export STATE=${STATE:-/root/k5-proof} LIVE_HOST=$host LIVE_IMAGE=$ver
 DATA=$(cd "$here" && python3 -B -c 'import testpins; print(testpins.data_dir())')
-NODE=/usr/local/libexec/k2-node CFG=/etc/k2-node/jobs.toml W=$(mktemp -d) bad=0; vms=(); cp -a $NODE $W/this
+NODE=/usr/local/libexec/k2-node CFG=/etc/k2-node/jobs.toml bad=0; vms=()
 on() { [ -z "${ONLY:-}" ] || [[ " $ONLY " == *" $1 "* ]]; }
 row() { if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; bad=1; fi; [ -z "${3:-}" ] || echo "     $3"; }
 say() { echo; echo "## $*"; }
@@ -42,13 +42,16 @@ sees() { # FILE: root's service finds it at /usr/sbin/nft; none: the box's own
   rmdir $DROP 2>/dev/null; systemctl daemon-reload; restart; }
 finish() {
   trap '' HUP INT TERM; trap - EXIT
+  # The box's own module rules, before root starts and loads what it needs.
+  rm -f /etc/modprobe.d/k5proof.conf
   # Root up (probe stops it) and seeing the box's own nft, before anything is released.
   systemctl start k2-node-admin.socket k2-node-admin.service
   [ ! -e $DROP/k5proof.conf ] || sees; rm -rf $SEEN
   # livevm.py stops and releases its VM on TERM.
   # Only those still this shell's children: a PID that ended may be another's now.
   live=" $(jobs -p | tr '\n' ' ') "; for p in "${vms[@]}"; do [[ $live != *" $p "* ]] || kill -TERM "$p" 2>/dev/null; done; wait 2>/dev/null
-  rm -rf /etc/modprobe.d/k5proof.conf /usr/local/libexec/k2-vm/jailer-stall "$DATA/k5vmq"; cmp -s $W/this $NODE || node $W/this
+  rm -rf /usr/local/libexec/k2-vm/jailer-stall "$DATA/k5vmq"
+  cmp -s $W/this $NODE || node $W/this; cmp -s $W/this $NODE || { echo "FAIL $NODE isn't put back as it was"; bad=1; }
   say "put back: clear, net-off, unpin"
   "$here/setup.sh" clear || { echo "FAIL clear"; bad=1; }
   [ ! -d "$STATE/net" ] || "$here/setup.sh" net-off || { echo "FAIL net-off"; bad=1; }
@@ -59,6 +62,8 @@ echo "== $(date -u +%FT%TZ) $(uname -nr) k2-node $(sha256sum < $NODE | cut -c1-1
 exec 9> /run/k5-proof.lock; flock -n 9 || { echo "FAIL refused: another proof is going"; exit 1; }
 python3 -B "$here/testpins.py" check "$host" || exit 1
 ip -d link show dev k5up 2>/dev/null | grep -q 'link-netns k5world' && ip -4 route get 1.2.3.4 | grep -q ' dev k5up ' || { echo "FAIL refused: no k5up into k5world (world.sh up): the traffic here is for this box only"; exit 1; }
+# The k2-node the box is put back to at the end.
+W=$(mktemp -d) && cp -a $NODE $W/this || { echo "FAIL a copy of $NODE"; [ -z "${W:-}" ] || rm -rf "$W"; exit 1; }
 trap finish EXIT; trap 'echo "FAIL cut off"; bad=1; exit 1' HUP INT TERM
 "$here/setup.sh" config "$host" > /dev/null && "$here/setup.sh" image "$img" "$ver" > /dev/null || { echo "FAIL config or image"; bad=1; exit 1; }
 "$here/setup.sh" net-on k5up 203.0.113.10 203.0.113.0/24 > /dev/null || { echo "FAIL net-on"; bad=1; exit 1; }

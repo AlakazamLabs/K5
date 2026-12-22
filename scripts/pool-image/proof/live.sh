@@ -15,7 +15,7 @@ set -uo pipefail
 [ $# -ge 7 ] || { sed -n '2,13p' "$0"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd); host=$1 img=$2 ver=$3 lt=$4; shift 4; net=("$@")
 export STATE=${STATE:-/root/k5-proof} LIVE_HOST=$host LIVE_IMAGE=$ver; CFG=/etc/k2-node/jobs.toml; G=${GOLDENS:-$here/../../../crates/k2-node/tests/golden}; [ -d "$G" ] || G=$here/golden
-W=$(mktemp -d); bad=0; bg=() # bg: what runs in the background (livevm.py, tcpdump), each stopped at the end
+bad=0; bg=() # bg: what runs in the background (livevm.py, tcpdump), each stopped at the end
 DATA=$(cd "$here" && python3 -B -c 'import testpins; print(testpins.data_dir())')
 # Sections: offer goldens watch policy sweep worker retire reuse starts status edits.
 on() { [ -z "${LIVE_ONLY:-}" ] || [[ " $LIVE_ONLY " == *" $1 "* ]]; }
@@ -76,6 +76,7 @@ exec 9> /run/k5-proof.lock; flock -n 9 || { echo "FAIL refused: another proof is
 # A refused check has changed nothing, so it puts nothing back.
 python3 -B "$here/testpins.py" check "$host" || exit 1
 [ "${net[0]}" = k5up ] && ip -d link show dev k5up 2>/dev/null | grep -q 'link-netns k5world' && ip -4 route get 1.2.3.4 | grep -q ' dev k5up ' || { echo "FAIL refused: UPLINK must be k5up, into k5world (world.sh up): the traffic here is for this box only"; exit 1; }
+W=$(mktemp -d) || { echo "FAIL a folder for the run"; exit 1; }
 trap finish EXIT; trap 'echo "FAIL cut off"; bad=1; exit 1' HUP INT TERM
 "$here/setup.sh" config "$host" > /dev/null && "$here/setup.sh" image "$img" "$ver" > /dev/null || { echo "FAIL config or image"; bad=1; exit 1; }
 "$here/setup.sh" net-on "${net[@]}" > /dev/null || { echo "FAIL net-on"; bad=1; exit 1; }
@@ -199,8 +200,9 @@ vm public 900 bash -c 'while :; do timeout 3 bash -c "exec 3<>/dev/tcp/1.2.3.4/5
 x=$VMP xo=$VMO xk=$VMK; sleep 3; c0=$(cursor); t0=$(date +%s); fails=0
 for _ in $(seq $((STARTS / 4))); do ps=(); for i in 1 2 3 4; do python3 -B "$here/livevm.py" public 60 -- true > "$W/s.$i" 2>&1 & ps+=($!); bg+=($!); done
   for i in 1 2 3 4; do wait "${ps[i-1]}"; grep -q '^RELEASED' "$W/s.$i" || { fails=$((fails + 1)); sed 's/^/     /' "$W/s.$i" | tail -n 2; }; done; done
-l=$(since "$c0"); n=$(grep -c CLOSED <<<"$l")
-row $([ "$n" = 0 ]; echo $?) "$STARTS starts and releases in $(( $(date +%s) - t0 )) s: the watch closed every VM's network $n times" "$(grep -m2 CLOSED <<<"$l")"
+# No cursor: nothing is read from the journal, and none closing proves nothing.
+l=; [ -z "$c0" ] || l=$(since "$c0"); n=$(grep -c CLOSED <<<"$l")
+row $([ -n "$c0" ] && [ "$n" = 0 ]; echo $?) "$STARTS starts and releases in $(( $(date +%s) - t0 )) s: the watch closed every VM's network $n times" "$([ -n "$c0" ] || echo "no journal cursor before the starts"; grep -m2 CLOSED <<<"$l")"
 row $([ "$fails" = 0 ]; echo $?) "every one of them ran and was released ($fails not)"
 row $([ "$(grep -c ^ok $xo)" -ge 20 ] && ! grep -q LOST $xo; echo $?) "the other VM's new connections: $(grep -c ^ok $xo) made, $(grep -c LOST $xo) lost"
 kill -TERM $x; wait $x 2>/dev/null; rel "$xk" > /dev/null
