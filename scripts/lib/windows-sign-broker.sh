@@ -26,6 +26,8 @@
 #   K2_WIN_SIGN_MAX_MB      largest file accepted, default 600 (0.47.5's k2-daemon.exe is
 #                           203 MiB; the signer itself takes up to its policy's max_stdin_mb)
 #   K2_WIN_SIGN_POLL_SECS   default 2
+#   K2_WIN_SIGN_PUT_TRIES   tries to send a signed file back, default 3 (later ones on
+#                           a fresh connection); K2_WIN_SIGN_PUT_WAIT seconds between, 10
 #   K2_WIN_SIGN_CMD         tests only (release.sh refuses it): run instead of
 #                           the signer, as: <cmd> <role> <version> <name> < in > out
 #   K2_WIN_SIGN_HOLD        a file release.sh keeps while its pre-flight gates still
@@ -65,13 +67,27 @@ k2wsb_sign() {
 
 # ── How the box is reached. The tests replace these four. ────────────────
 _k2wsb_ssh() {
-    ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=8 \
-        -o ControlMaster=auto -o ControlPath="${K2WSB_CONTROL:-/tmp/k2wsb-%C}" -o ControlPersist=120 \
-        "${K2_WINDOWS_SSH_HOST:-k2-win-ax41}" "$@"
+    if [ "${K2WSB_FRESH:-0}" = 1 ]; then
+        ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=8 \
+            -o ControlMaster=no -o ControlPath=none "${K2_WINDOWS_SSH_HOST:-k2-win-ax41}" "$@"
+    else
+        ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=8 \
+            -o ControlMaster=auto -o ControlPath="${K2WSB_CONTROL:-/tmp/k2wsb-%C}" -o ControlPersist=120 \
+            "${K2_WINDOWS_SSH_HOST:-k2-win-ax41}" "$@"
+    fi
 }
+# ServerAlive as on _k2wsb_ssh: a path that stops moving ends the copy instead of
+# holding it until the box's 90 minutes run out (0.47.7-rc.3: a stalled shared
+# connection held the signed daemon). K2WSB_FRESH=1 (the retries in
+# _k2wsb_send_back): a connection of its own, not the shared one that just failed.
 _k2wsb_scp() {
-    scp -q -o BatchMode=yes -o ConnectTimeout=60 \
-        -o ControlMaster=auto -o ControlPath="${K2WSB_CONTROL:-/tmp/k2wsb-%C}" -o ControlPersist=120 "$@"
+    if [ "${K2WSB_FRESH:-0}" = 1 ]; then
+        scp -q -o BatchMode=yes -o ConnectTimeout=60 -o ServerAliveInterval=30 -o ServerAliveCountMax=8 \
+            -o ControlMaster=no -o ControlPath=none "$@"
+    else
+        scp -q -o BatchMode=yes -o ConnectTimeout=60 -o ServerAliveInterval=30 -o ServerAliveCountMax=8 \
+            -o ControlMaster=auto -o ControlPath="${K2WSB_CONTROL:-/tmp/k2wsb-%C}" -o ControlPersist=120 "$@"
+    fi
 }
 _k2wsb_root_fwd() { local r="${K2_WINDOWS_SIGN_ROOT:-D:\\k2sign}"; printf '%s' "$r" | tr '\\' '/'; }
 
@@ -83,12 +99,15 @@ k2wsb_box_list() {
 }
 k2wsb_box_fetch() { _k2wsb_scp "${K2_WINDOWS_SSH_HOST:-k2-win-ax41}:$(_k2wsb_root_fwd)/outbox/$1" "$2"; }
 # Put <file> in the inbox as <name>: through a .part and a rename, so the box
-# never reads half a file.
+# never reads half a file. [try]: a retry's number, so each retry writes its own
+# .part<try> and a copy from an earlier try that is still in flight can't write
+# into it (the box reads only <name>).
 k2wsb_box_put() {
-    local root
+    local root part
     root="$(_k2wsb_root_fwd)"
-    _k2wsb_scp "$1" "${K2_WINDOWS_SSH_HOST:-k2-win-ax41}:$root/inbox/$2.part" \
-        && _k2wsb_ssh "cmd /c move /y $(printf '%s' "$root" | tr '/' '\\')\\inbox\\$2.part $(printf '%s' "$root" | tr '/' '\\')\\inbox\\$2" >/dev/null
+    part="$2.part${3:-}"
+    _k2wsb_scp "$1" "${K2_WINDOWS_SSH_HOST:-k2-win-ax41}:$root/inbox/$part" \
+        && _k2wsb_ssh "cmd /c move /y $(printf '%s' "$root" | tr '/' '\\')\\inbox\\$part $(printf '%s' "$root" | tr '/' '\\')\\inbox\\$2" >/dev/null
 }
 k2wsb_box_rm() { _k2wsb_ssh "cmd /c del /q $(_k2wsb_root_fwd | tr '/' '\\')\\outbox\\$1"; }
 # A request's size in bytes, asked before fetching it.
@@ -98,6 +117,28 @@ k2wsb_box_size() {
 
 # ── The work ────────────────────────────────────────────────────────────
 _k2wsb_size() { wc -c < "$1" | tr -d ' '; }
+
+# Send the signed file back: the first try on the shared connection, then up to
+# K2_WIN_SIGN_PUT_TRIES (default 3) tries in all, each later one on a fresh
+# connection after K2_WIN_SIGN_PUT_WAIT seconds (default 10) and into a .part of its
+# own (a stalled first copy may still be writing its .part). The box's request is
+# already gone by then and it waits 90 minutes for the answer, so a few tries cost
+# nothing and one dropped path no longer fails the Windows build.
+_k2wsb_send_back() {
+    local file="$1" name="$2" tries="${K2_WIN_SIGN_PUT_TRIES:-3}" try=1
+    case "$tries" in ''|*[!0-9]*|0) tries=3 ;; esac
+    while :; do
+        if [ "$try" = 1 ]; then
+            k2wsb_box_put "$file" "$name" && return 0
+        else
+            K2WSB_FRESH=1 k2wsb_box_put "$file" "$name" "$try" && return 0
+        fi
+        [ "$try" -lt "$tries" ] || return 1
+        _k2wsb_log "could not send $name back (try $try of $tries); trying again on a fresh connection"
+        try=$((try + 1))
+        sleep "${K2_WIN_SIGN_PUT_WAIT:-10}"
+    done
+}
 
 # Refuse one request: tell the box (its build then fails) and record why here.
 _k2wsb_refuse() {
@@ -165,7 +206,7 @@ k2wsb_one() {
         _k2wsb_refuse "$fail_file" "$id" "" "$name: could not clear the request on the box" "$work"
         return 1
     fi
-    if ! k2wsb_box_put "$work/out" "$id.signed"; then
+    if ! _k2wsb_send_back "$work/out" "$id.signed"; then
         printf '%s\n' "$name: could not send the signed file back" >> "$fail_file"
         _k2wsb_log "$name: could not send the signed file back"
         return 1

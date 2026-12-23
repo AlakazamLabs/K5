@@ -21,7 +21,17 @@ mkdir -p "$BOX/outbox" "$BOX/inbox"
 k2wsb_box_list() { [ ! -e "$tmp/box-down" ] || return 1; (cd "$BOX/outbox" && ls -1 | grep '\.req$' || true); }
 k2wsb_box_fetch() { [ ! -e "$tmp/fetch-fails" ] || return 1; echo "$1" >> "$tmp/fetched"; cp "$BOX/outbox/$1" "$2"; }
 k2wsb_box_size() { [ ! -e "$tmp/size-fails" ] || return 1; wc -c < "$BOX/outbox/$1" | tr -d ' '; }
-k2wsb_box_put() { [ ! -e "$tmp/put-fails" ] || return 1; cp "$1" "$BOX/inbox/$2"; }
+# put-fails: every put fails; put-fails-left <n>: the next n fail. Each put records
+# whether it was asked on a fresh connection (K2WSB_FRESH).
+k2wsb_box_put() {
+    echo "${K2WSB_FRESH:-0} $2 ${3:-}" >> "$tmp/puts"
+    [ ! -e "$tmp/put-fails" ] || return 1
+    if [ -s "$tmp/put-fails-left" ]; then
+        local n; n="$(cat "$tmp/put-fails-left")"
+        if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$tmp/put-fails-left"; return 1; fi
+    fi
+    cp "$1" "$BOX/inbox/$2"
+}
 k2wsb_box_rm() { rm -f "$BOX/outbox/$1"; }
 
 cat > "$tmp/signer" <<'EOF'
@@ -245,6 +255,37 @@ grep -q '^FRP_VERSION="0.61.1"$' "$ROOT/scripts/fetch-frpc.sh" && pass "fetch-fr
 # Windows has been on by default since 0.46.15; the policy turns its signing on from 0.47.5.
 has "K2_SKIP_WINDOWS_NSIS defaults to 0 (Windows on, as since 0.46.15)" "$RS" 'export K2_SKIP_WINDOWS_NSIS="${K2_SKIP_WINDOWS_NSIS:-0}"'
 grep -q '^ac.enabled = on$' "$ROOT/scripts/k2sign/policy" && pass "Authenticode ships on (0.47.5)" || fail "ac.enabled"
+
+echo "== sending the signed file back =="
+export K2_WIN_SIGN_PUT_WAIT=0
+SB=638000000000000000-7777
+rm -f "$tmp/puts" "$BOX/inbox/$SB.signed"; echo 2 > "$tmp/put-fails-left"
+one "${SB}__k2.exe.req" 'PEBYTES'
+[ "$RC" = 0 ] && [ "$(cat "$BOX/inbox/$SB.signed" 2>/dev/null)" = 'PEBYTESSIGNED' ] \
+    && pass "two failed sends, then the third try sends it back" || fail "send-back retry" "rc $RC: $(cat "$tmp/one.err")"
+[ "$(cut -d' ' -f1 "$tmp/puts" | tr '\n' ' ')" = "0 1 1 " ] \
+    && pass "the first try uses the shared connection, the retries a fresh one" || fail "fresh connection on retry" "$(cat "$tmp/puts")"
+[ "$(awk '{print $3}' "$tmp/puts" | tr '\n' ' ')" = " 2 3 " ] \
+    && pass "each retry writes its own .part (.part2, .part3), never the first try's" || fail "per-try .part" "$(cat "$tmp/puts")"
+[ "$(grep -c 'trying again on a fresh connection' "$tmp/one.err")" = 2 ] \
+    && pass "each retry is logged" || fail "retry log" "$(cat "$tmp/one.err")"
+[ ! -s "$tmp/fail" ] && pass "a send that got through on a retry writes no fail file" || fail "fail file after a good retry" "$(cat "$tmp/fail")"
+rm -f "$tmp/puts" "$BOX/inbox/$SB.signed"; echo 9 > "$tmp/put-fails-left"
+one "${SB}__k2.exe.req" 'PEBYTES'
+[ "$RC" = 1 ] && grep -qF "k2.exe: could not send the signed file back" "$tmp/fail" \
+    && pass "after three failed tries it gives up and writes the fail file" || fail "give up" "rc $RC: $(cat "$tmp/fail" 2>/dev/null)"
+[ "$(wc -l < "$tmp/puts" | tr -d ' ')" = 3 ] && pass "three tries by default, no more" || fail "try count" "$(cat "$tmp/puts")"
+[ ! -e "$BOX/inbox/$SB.signed" ] && pass "nothing reached the box" || fail "a signed file arrived"
+rm -f "$tmp/puts"; echo 9 > "$tmp/put-fails-left"
+K2_WIN_SIGN_PUT_TRIES=5 one "${SB}__k2.exe.req" 'PEBYTES'
+[ "$RC" = 1 ] && [ "$(wc -l < "$tmp/puts" | tr -d ' ')" = 5 ] && pass "K2_WIN_SIGN_PUT_TRIES=5: five tries" || fail "five tries" "rc $RC: $(cat "$tmp/puts")"
+rm -f "$tmp/puts" "$tmp/put-fails-left"
+unset K2_WIN_SIGN_PUT_WAIT
+B="$ROOT/scripts/lib/windows-sign-broker.sh"
+[ "$(grep -c 'ServerAliveInterval=30 -o ServerAliveCountMax=8' "$B")" = 4 ] \
+    && pass "scp and ssh, shared and fresh, all carry ServerAlive" || fail "ServerAlive" "$(grep -n 'ServerAlive' "$B")"
+[ "$(grep -c -- '-o ControlMaster=no -o ControlPath=none' "$B")" = 2 ] \
+    && pass "the fresh scp and ssh don't use the shared connection" || fail "fresh connection options"
 
 echo "== the publisher is one line =="
 # shellcheck source=../../scripts/lib/windows-authenticode-gate.sh
