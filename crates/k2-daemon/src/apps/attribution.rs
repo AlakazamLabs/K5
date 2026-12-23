@@ -250,6 +250,9 @@ fn attribute_within(peer: SocketAddr, local: SocketAddr, path: &str, kept: Optio
             }
         },
     };
+    if service.is_none() && gives_an_address(path) {
+        unrecognised_inside_a_service(peer, local, path);
+    }
     let Some(Service { id: service_id, project_id }) = service else { return (Verdict::NotAnApp, keep) };
     let clean = crate::vault::publish_env::is_clean_mode(&service_id);
     record(&service_id, path, clean);
@@ -262,6 +265,77 @@ fn attribute_within(peer: SocketAddr, local: SocketAddr, path: &str, kept: Optio
         return (Verdict::Refuse { service_id, name }, keep);
     }
     (Verdict::Counted { service_id, project_id }, keep)
+}
+
+/// Of the `--cmd` services K5 records as running (`recorded`: id, the pid
+/// their row holds), the one a caller of `session`, with these processes
+/// above it (`lineage`: itself first), is inside.
+fn recorded_service_of(session: i32, lineage: &[i32], recorded: &[(String, i32)]) -> Option<String> {
+    recorded.iter().find(|(_, pid)| *pid > 0 && (*pid == session || lineage.contains(pid))).map(|(id, _)| id.clone())
+}
+
+/// A call for a database address that no live service was found for, from a
+/// process inside a service K5 records as running: the log says so, with the
+/// caller's pid and session, the service and the starts under way, never
+/// the address. Which service, if any. Reads `/proc` and the database:
+/// call from a blocking task.
+fn unrecognised_inside_a_service(peer: SocketAddr, local: SocketAddr, path: &str) -> Option<String> {
+    let (pid, session, lineage) = os::caller_lineage(peer, local)?;
+    let recorded: Vec<(String, i32)> = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::published_services::list_desired_running(&conn)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.kind != "skin" && r.cmd != k2_core::published_services::CMD_APP_SENTINEL)
+            .filter_map(|r| Some((r.id, i32::try_from(r.pid?).ok()?)))
+            .collect()
+    };
+    let service_id = recorded_service_of(session, &lineage, &recorded)?;
+    static SAID: std::sync::Mutex<Option<HashMap<String, Said>>> = std::sync::Mutex::new(None);
+    let more = {
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        may_say(said.get_or_insert_with(HashMap::new), &service_id, Instant::now())
+    };
+    if let Some(more) = more {
+        let (starting, ended) = crate::publish_runtime::starts();
+        k2_core::log_debug!(
+            "[apps] a call on {} from pid {pid} (session {session}) inside published service {service_id} was not known as the service's: {starting} start(s) under way, {ended} ended{}",
+            k2_core::app_grace::token_uses::clean_route(path),
+            if more > 0 { format!("; {more} more such call(s) in the minute before") } else { String::new() }
+        );
+    }
+    Some(service_id)
+}
+
+/// How often [`unrecognised_inside_a_service`] says so: once a minute per
+/// service at most, with how many it didn't say in between.
+const SAY_EVERY: Duration = Duration::from_secs(60);
+
+/// A service's last line, and the calls since that weren't said.
+struct Said {
+    at: Instant,
+    held: u64,
+}
+
+/// Should the line for `service` be said `now`? `Some(held)` with the calls
+/// that weren't said since its last line; `None` within a minute of it.
+fn may_say(said: &mut HashMap<String, Said>, service: &str, now: Instant) -> Option<u64> {
+    match said.get_mut(service) {
+        Some(s) if now.saturating_duration_since(s.at) < SAY_EVERY => {
+            s.held += 1;
+            None
+        }
+        Some(s) => {
+            let held = s.held;
+            *s = Said { at: now, held: 0 };
+            Some(held)
+        }
+        None => {
+            said.insert(service.to_string(), Said { at: now, held: 0 });
+            Some(0)
+        }
+    }
 }
 
 fn record(service_id: &str, path: &str, refused: bool) {
@@ -356,6 +430,33 @@ mod os {
         rd.flatten().any(|e| std::fs::read_link(e.path()).is_ok_and(|l| l.as_os_str() == needle))
     }
 
+    fn parent_of(pid: &str) -> Option<i32> {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // After the `(comm)` field: state ppid …
+        s[s.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()
+    }
+
+    /// The process holding the client end of the connection from `peer` to
+    /// `local`: its pid, its session, and it with the processes above it
+    /// (at most 64).
+    pub(super) fn caller_lineage(peer: SocketAddr, local: SocketAddr) -> Option<(i32, i32, Vec<i32>)> {
+        let inode = ["/proc/net/tcp", "/proc/net/tcp6"]
+            .iter()
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .find_map(|t| client_inode(&t, peer, local))?;
+        let needle = format!("socket:[{inode}]");
+        let holder = std::fs::read_dir("/proc").ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|pid| pid.bytes().all(|b| b.is_ascii_digit()) && holds_inode(pid, &needle))?;
+        let session = session_of(&holder)?;
+        let mut lineage: Vec<i32> = vec![holder.parse().ok()?];
+        while lineage.len() < 64 {
+            match parent_of(&lineage[lineage.len() - 1].to_string()) {
+                Some(p) if p > 1 => lineage.push(p),
+                _ => break,
+            }
+        }
+        Some((lineage[0], session, lineage))
+    }
+
     pub(super) fn find_service(peer: SocketAddr, local: SocketAddr, sessions: &HashMap<i32, Service>) -> Option<Service> {
         let inode = ["/proc/net/tcp", "/proc/net/tcp6"]
             .iter()
@@ -387,6 +488,10 @@ mod os {
     use super::Service;
 
     pub(super) fn find_service(_peer: SocketAddr, _local: SocketAddr, _sessions: &HashMap<i32, Service>) -> Option<Service> {
+        None
+    }
+
+    pub(super) fn caller_lineage(_peer: SocketAddr, _local: SocketAddr) -> Option<(i32, i32, Vec<i32>)> {
         None
     }
 }
@@ -618,6 +723,74 @@ mod tests {
 
     /// A service that asks for its address before its start is recorded is
     /// waited for; a caller who is none is answered once the start is over.
+    #[test]
+    fn a_caller_is_inside_the_recorded_service_whose_session_or_process_is_above_it() {
+        let recorded = vec![("svc-a".to_string(), 100), ("svc-b".to_string(), 200), ("no-pid".to_string(), 0)];
+        assert_eq!(recorded_service_of(100, &[150, 120, 1], &recorded).as_deref(), Some("svc-a"), "its session");
+        assert_eq!(recorded_service_of(300, &[310, 200, 1], &recorded).as_deref(), Some("svc-b"), "a process above it");
+        assert_eq!(recorded_service_of(200, &[200], &recorded).as_deref(), Some("svc-b"), "the service itself");
+        assert_eq!(recorded_service_of(400, &[410, 400, 1], &recorded), None, "no service of ours");
+        assert_eq!(recorded_service_of(0, &[0], &recorded), None, "a row without a pid is nobody's");
+        assert_eq!(recorded_service_of(100, &[150], &[]), None, "nothing recorded");
+    }
+
+    #[test]
+    fn the_line_is_said_once_a_minute_per_service_with_how_many_it_held() {
+        let mut said = HashMap::new();
+        let t0 = Instant::now();
+        assert_eq!(may_say(&mut said, "a", t0), Some(0), "the first");
+        assert_eq!(may_say(&mut said, "a", t0 + Duration::from_secs(1)), None);
+        assert_eq!(may_say(&mut said, "a", t0 + Duration::from_secs(59)), None);
+        assert_eq!(may_say(&mut said, "b", t0 + Duration::from_secs(2)), Some(0), "another service has its own minute");
+        assert_eq!(may_say(&mut said, "a", t0 + Duration::from_secs(60)), Some(2), "a minute on, with the two it held");
+        assert_eq!(may_say(&mut said, "a", t0 + Duration::from_secs(61)), None);
+        assert_eq!(may_say(&mut said, "a", t0 + Duration::from_secs(130)), Some(1));
+    }
+
+    /// A process in the session of a service the database records as running,
+    /// with no live entry for it: its call for an address is named as that
+    /// service's in the log; a process in a session of its own isn't.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_address_call_from_inside_a_recorded_service_that_isnt_known_is_named() {
+        use std::os::unix::process::CommandExt;
+        let _db = k2_core::db::scoped_for_test();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let local = l.local_addr().unwrap();
+        let dial = format!("import socket,time\ns=socket.create_connection(('127.0.0.1',{}))\ntime.sleep(30)\n", local.port());
+        let spawn = || {
+            let mut cmd = std::process::Command::new("python3");
+            cmd.arg("-c").arg(&dial);
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+            cmd.spawn().expect("python3 on the Linux test box")
+        };
+        let mut child = spawn();
+        let (_conn, peer) = l.accept().unwrap();
+        let row = {
+            let h = k2_core::db::shared();
+            let conn = h.lock();
+            conn.execute("INSERT INTO projects (id, name, path) VALUES ('ws-trap', 'ws-trap', '/tmp/ws-trap')", []).unwrap();
+            let row = k2_core::published_services::insert(&conn, "ws-trap", "trapped", "x", "/tmp", 47_003, "local", "running", "cmd", "").unwrap();
+            k2_core::published_services::set_runtime(&conn, "ws-trap", "trapped", Some(i64::from(child.id())), None, Some(k2_core::deploy::now())).unwrap();
+            row
+        };
+        let named = unrecognised_inside_a_service(peer, local, DSN_ROUTE);
+        let mut stranger = spawn();
+        let (_conn2, other) = l.accept().unwrap();
+        let outside = unrecognised_inside_a_service(other, local, DSN_ROUTE);
+        for c in [&mut child, &mut stranger] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        assert_eq!(named, Some(row.id), "the service whose session the caller is in");
+        assert_eq!(outside, None, "a session of its own");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_service_that_asks_while_it_is_being_started_is_found() {

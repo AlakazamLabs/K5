@@ -27,7 +27,8 @@ const PG_PORT: u16 = 5475;
 const CHILD: &str = "SERVICE_DSN_CHILD";
 
 /// The service: asks for its address before anything else, as a BFF reading
-/// `~/.k2/daemon.token` does, then serves. `/first` is that first answer;
+/// `~/.k2/daemon.token` does, then serves. `/first` is that first answer,
+/// with the pid of the process that asked;
 /// `/ask?<query>` asks again with `<query>`, `/as?<token>` with another
 /// credential, `/call?<a request as JSON>` sends any other, `/of?<workspace>` asks for another workspace, `/proxied` and
 /// `/cookie` with a proxy's header and with the token in a cookie. Every answer says whether it logged in, when there is a
@@ -65,6 +66,7 @@ def ask(query="", token=None, headers=None, project=None, plain=True):
         out["login"] = p.stdout.strip() if p.returncode == 0 else "failed: " + p.stderr.strip()
     return out
 FIRST = ask()
+FIRST["pid"] = os.getpid()
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
@@ -197,6 +199,13 @@ fn folder(daemon: u16, of: &Ws, name: &str, port: u16, psql: &str) -> std::path:
 fn command() -> String {
     let python = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v python3"]).output().unwrap().stdout).unwrap();
     format!("exec {} bff.py", python.trim())
+}
+
+/// The pid K5 records for service `name` of `of`.
+fn live_pid(of: &Ws, name: &str) -> Option<i64> {
+    let h = k2_core::db::shared();
+    let conn = h.lock();
+    k2_core::published_services::get_by_project_name(&conn, &of.id, name).ok().flatten().and_then(|r| r.pid)
 }
 
 async fn publish(daemon: u16, name: &str, of: &Ws, port: u16, psql: &str) {
@@ -423,7 +432,10 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
     k2_core::after_spawn::miss_next_for_tests(2);
     tokio::task::spawn_blocking(k2_daemon::publish_runtime::boot_desired_running).await.unwrap();
     wait_until("it started anew", 20, || http_get(oport, "/").is_some()).await;
-    got_it(&service_says(oport, "/first").await, "at its next real start");
+    let first = service_says(oport, "/first").await;
+    let started = live_pid(&ws, "oldbff");
+    println!("at its next real start: /first answered by pid {}, the started service is pid {started:?}", first["pid"]);
+    got_it(&first, "at its next real start");
     let _ = post(d.port, "/cli/publish/rm", OWNER, json!({"name": "oldbff", "project": ws.id})).await;
 }
 
