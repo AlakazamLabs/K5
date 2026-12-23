@@ -518,6 +518,27 @@ rc="$(K2_LINUX_BUILDS=shadow K2_COMPUTE_EXCLUSIVE=0 K2_COMPUTE_ARM=github run_re
     && grep -q "shadow (K2 Compute): not every compute build verified" "$tmp/out-real-sh-noexcl" \
     && pass "shadow, K2_COMPUTE_EXCLUSIVE=0: all three submitted without --exclusive; a failed collect only warns" \
     || fail "shadow no exclusive" "rc=$rc $(cat "$tmp/out-real-sh-noexcl" "$tmp/calls-real-sh-noexcl")"
+# A build script that makes the third-party notices list itself
+# (third-party-notices.sh build: bun install and two renderer builds) needs
+# bun on its node: every job of the real submit that runs one asks for it,
+# and so do the aarch64 ones (their needs, from a repo with the pins).
+no_bun="" with_list=0
+while IFS= read -r line; do
+    script="$(printf '%s\n' "$line" | grep -oE 'scripts/ci/build-[a-z-]+\.sh' | head -1)"
+    [ -n "$script" ] && grep -q 'third-party-notices.sh build' "$ROOT/$script" || continue
+    with_list=$((with_list + 1))
+    printf '%s\n' "$line" | grep -qE -- '--needs [^ ]*bun@' || no_bun="$no_bun $script"
+done < <(grep 'k2 compute run' "$tmp/calls-real-sh-noexcl")
+[ "$with_list" = 3 ] && [ -z "$no_bun" ] \
+    && pass "every x86_64 job that makes the notices list asks for bun (L1, L3, V1)" \
+    || fail "bun for the notices list" "$with_list jobs make the list; without bun:$no_bun $(cat "$tmp/calls-real-sh-noexcl")"
+agit="$tmp/agit"; mkdir -p "$agit/scripts/ci"; git init -q "$agit"; cp "$ROOT/scripts/ci/cross-pins.sh" "$agit/scripts/ci/"
+git -C "$agit" add scripts && git -C "$agit" -c user.email=t@t -c user.name=t commit -q -m r
+arm_needs="$(cd "$agit" && bash -c 'set -euo pipefail; source "$1"; K2CR_COMMIT="$(git rev-parse HEAD)"; k2cr_arm_needs' _ "$ROOT/scripts/lib/compute-release.sh" 2>&1)" || arm_needs="failed: $arm_needs"
+case ",$arm_needs," in
+    *,bun@*) pass "the aarch64 jobs ask for bun too ($arm_needs)" ;;
+    *) fail "bun for the aarch64 jobs" "$arm_needs" ;;
+esac
 rc="$(K2_COMPUTE_EXCLUSIVE=0 run_real real-c-noexcl "$FLOW")"
 [ "$rc" = 0 ] && grep -q AFTER "$tmp/out-real-c-noexcl" && grep -q "FALL BACK TO GITHUB" "$tmp/out-real-c-noexcl" && ! grep -q 'k2 compute run' "$tmp/calls-real-c-noexcl" \
     && pass "compute with K2_COMPUTE_EXCLUSIVE=0 (real lib): GitHub instead, nothing submitted" || fail "compute noexcl real" "rc=$rc $(cat "$tmp/out-real-c-noexcl")"

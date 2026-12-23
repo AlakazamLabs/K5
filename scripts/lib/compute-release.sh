@@ -502,7 +502,8 @@ k2cr_arm_needs() {
         printf '%s\n' "$pins" | grep -Eq "^$k=\"[0-9a-f]{64}\"\$" \
             || { echo "  ✗ scripts/ci/cross-pins.sh at ${K2CR_COMMIT:0:12} has no $k (the hash-pinned cross toolchain)" >&2; return 1; }
     done
-    printf '%s' "cmake@3,sys:pkg-config,sys:zlib1g-dev"
+    # bun for the notices list, as the x86_64 builds.
+    printf '%s' "cmake@3,bun@1.2,sys:pkg-config,sys:zlib1g-dev"
 }
 
 k2cr_submit_release_set() {
@@ -518,7 +519,9 @@ k2cr_submit_release_set() {
     # Before anything is submitted, in every mode (shadow too).
     k2cr_check_dual_nodes || return 1
     k2cr_check_workspace || return 1
-    local bins_needs="$rust,cmake@3,sys:pkg-config,sys:zlib1g-dev"
+    # bun: every Linux build makes the third-party notices list itself
+    # (third-party-notices.sh build), the app's JavaScript modules included.
+    local bins_needs="$rust,cmake@3,bun@1.2,sys:pkg-config,sys:zlib1g-dev"
     local app_needs="$rust,cmake@3,bun@1.2,sys:pkg-config,sys:libwebkit2gtk-4.1-dev,sys:libgtk-3-dev,sys:libayatana-appindicator3-dev,sys:librsvg2-dev,sys:patchelf,sys:libxdo-dev,sys:file,sys:xdg-utils,sys:libssl-dev,sys:libasound2-dev"
     k2cr_submit L1 "$(k2cr_x86_node)" linux-bins x86_64 "$bins_needs" -- bash scripts/ci/build-linux-bins.sh x86_64 || rc=1
     k2cr_submit L3 "${K2_COMPUTE_APP_NODE:-${K2_COMPUTE_NODE:-k2n8-vin}}" linux-app x86_64 "$app_needs" -- bash scripts/ci/build-linux-app.sh || rc=1
