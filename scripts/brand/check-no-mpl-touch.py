@@ -44,8 +44,12 @@ licence, and why it is on the list. A path is one of:
                               must be in the tree (a file the recorded
                               commit holds must have its bytes), in a
                               registry copy Cargo.lock names, in a cargo
-                              git checkout, or in an OUT_DIR
-                              (<target>/**/build/<pkg>-<hash>/out).
+                              git checkout, in an OUT_DIR
+                              (<target>/**/build/<pkg>-<hash>/out), or a
+                              program this build linked itself
+                              (<target>[/<triple>]/<profile>/<program>, a
+                              binary with cargo's <program>.d beside it:
+                              the helpers a daemon embeds).
                               --require-built names crates the
                               build must have compiled from a proved copy.
                               A cargo config with [source] or paths (in the
@@ -394,10 +398,28 @@ def out_dir_path(real, troot):
     return any(parts[i] == "build" and parts[i + 2] == "out" for i in range(len(parts) - 2))
 
 
+PROGRAM_MAGIC = (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")  # ELF, Mach-O 64, universal
+
+
+def built_program(real, troot):
+    """True when real is a program cargo linked in this target dir, at
+    <target>[/<triple>]/<profile>/<program>, with cargo's own dep-info
+    beside it: what a daemon embeds (scripts/linux-ptyd-embed.sh). Its own
+    sources are in the dep-info this check reads too. By its bytes a
+    binary: a source or a text put there is no program."""
+    if not real.startswith(troot + os.sep) or len(os.path.relpath(real, troot).split(os.sep)) not in (2, 3):
+        return False
+    if not os.path.isfile(real) or not os.path.isfile(real + ".d"):
+        return False
+    with open(real, "rb") as fh:
+        return fh.read(4) in PROGRAM_MAGIC
+
+
 def check_depinfo_sources(tree, sources, troot, pairs, files, pkgs, problems):
     """Every source rustc compiled, any crate: in the tree (a tracked one
     with the recorded commit's bytes), a registry copy Cargo.lock names, a
-    cargo git checkout, or an OUT_DIR. Anything else is refused."""
+    cargo git checkout, an OUT_DIR, or a program this build linked itself.
+    Anything else is refused."""
     row = {"licence": "MPL-2.0", "why": "rustc compiled it; it must be the tree's, the registry's or the build's own output"}
     real_tree = os.path.realpath(tree)
     locked = {f"{p.get('name')}-{p.get('version')}" for p in pkgs}
@@ -406,7 +428,7 @@ def check_depinfo_sources(tree, sources, troot, pairs, files, pkgs, problems):
     for p in sorted({p for paths in sources.values() for p in paths}):
         ap = unremap(p if os.path.isabs(p) else os.path.join(tree, p), pairs)
         real = os.path.realpath(ap)
-        if out_dir_path(real, troot):
+        if out_dir_path(real, troot) or built_program(real, troot):
             continue
         if not os.path.exists(real):
             problems.append((ap, "compiled into the build, but not on disk", row))

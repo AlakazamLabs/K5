@@ -328,6 +328,33 @@ made_bite "check-no-mpl-touch: $TD/debug/vend/mpl-crate/src/lib.rs: compiled int
 mkdir -p "$T/outside" && echo "// an edited list" > "$T/outside/list.dat"
 made_bite "check-no-mpl-touch: $T/outside/list.dat: compiled into the build from outside the tree, the registry copies and OUT_DIR" \
     'depinfo_other "$M/src/hosts.rs" "$T/outside/list.dat"' 'rm "$OTHER_D"' --target-dir "$TD" --require-built mpl-crate
+# A program this build linked itself, which another program embeds
+# (scripts/linux-ptyd-embed.sh), in a target dir outside the tree: fine,
+# with and without a <triple> folder.
+for prof in x86_64-unknown-linux-gnu/release debug; do
+    P="$TD/$prof/a-helper"
+    mkdir -p "$TD/$prof"
+    printf '\177ELF made up' > "$P"
+    echo "$P: $M/src/hosts.rs" > "$P.d"
+    depinfo_other "$M/src/hosts.rs" "$P"
+    mk check --target-dir "$TD" --require-built mpl-crate
+    [ "$rc" = 0 ] || die "an embedded program of this build ($prof): $out"
+    ok
+    # In its place a text, a program cargo has no dep-info for, or one a
+    # folder deeper: refused.
+    made_bite "check-no-mpl-touch: $P: compiled into the build from outside the tree, the registry copies and OUT_DIR" \
+        'echo "// an edited list" > "$P"' 'printf "\177ELF made up" > "$P"' --target-dir "$TD" --require-built mpl-crate
+    made_bite "check-no-mpl-touch: $P: compiled into the build from outside the tree, the registry copies and OUT_DIR" \
+        'mv "$P.d" "$P.kept"' 'mv "$P.kept" "$P.d"' --target-dir "$TD" --require-built mpl-crate
+    made_bite "check-no-mpl-touch: $TD/$prof/x/y/a-helper: compiled into the build from outside the tree, the registry copies and OUT_DIR" \
+        'mkdir -p "$TD/$prof/x/y"; cp "$P" "$P.d" "$TD/$prof/x/y/"; depinfo_other "$TD/$prof/x/y/a-helper"' \
+        'rm -rf "$TD/$prof/x"; depinfo_other "$M/src/hosts.rs" "$P"' --target-dir "$TD" --require-built mpl-crate
+    rm "$P" "$P.d" "$OTHER_D"
+done
+# The same program outside the target dir: refused.
+printf '\177ELF made up' > "$T/outside/a-helper"; echo "$T/outside/a-helper: x" > "$T/outside/a-helper.d"
+made_bite "check-no-mpl-touch: $T/outside/a-helper: compiled into the build from outside the tree, the registry copies and OUT_DIR" \
+    'depinfo_other "$M/src/hosts.rs" "$T/outside/a-helper"' 'rm "$OTHER_D"' --target-dir "$TD" --require-built mpl-crate
 # Another crate compiled a tracked tree file whose bytes changed.
 made_bite "check-no-mpl-touch: src/hosts.rs: compiled into the build, but its bytes are not the recorded commit's" \
     'echo "// changed" >> "$M/src/hosts.rs"; depinfo_other "$M/src/hosts.rs"' \
