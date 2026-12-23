@@ -17,6 +17,9 @@ const ASKING: &[Asking] = &[
     ("claude", shot!("claude-2.1.353-bypass"), Kind::Bypass, 2, Some(0)),
     ("claude", shot!("claude-2.1.353-bypass-on-yes"), Kind::Bypass, 2, Some(1)),
     ("claude", shot!("claude-2.1.353-folder-trust"), Kind::FolderTrust, 2, Some(0)),
+    ("claude", shot!("claude-2.1.356-folder-trust-worktree"), Kind::FolderTrust, 2, Some(0)),
+    ("claude", shot!("claude-2.1.356-folder-trust-subfolder"), Kind::FolderTrust, 2, Some(0)),
+    ("claude", shot!("claude-2.1.356-folder-trust-home"), Kind::FolderTrust, 2, Some(0)),
     ("claude", shot!("claude-2.1.353-api-key"), Kind::ApiKey, 2, Some(1)),
     ("claude", shot!("claude-2.1.353-mcp"), Kind::McpServers, 3, Some(2)),
     ("claude", shot!("claude-2.1.353-imports"), Kind::Imports, 2, Some(0)),
@@ -299,4 +302,53 @@ fn a_half_drawn_menu_or_an_unknown_dialog_is_no_input_box() {
 fn a_link_above_the_input_box_is_not_a_question() {
     let s = "⏺ Run it and you see:\n\n  Use the URL below to sign in\n  https://claude.ai/oauth/authorize?x\n  Paste code here if prompted\n\n────────────────────\n> \n────────────────────\n  ? for shortcuts";
     assert!(matches!(prompt_screen::read("claude", &grid(s)), ScreenSays::InputBox { .. }));
+}
+
+/// Claude Code 2.1.356 asks about the repository in a worktree or a
+/// subfolder of one (captured), and about the folder at a repository's top.
+#[test]
+fn claudes_repository_question_names_the_repository() {
+    for name in ["claude-2.1.356-folder-trust-worktree", "claude-2.1.356-folder-trust-subfolder"] {
+        let (_, s) = ASKING.iter().map(|a| a.1).find(|(n, _)| *n == name).expect("captured");
+        let p = read("claude", &grid(s)).expect("recognised");
+        assert_eq!(p.id, "claude.folder_trust_repository", "{name}");
+        assert_eq!(p.options, ["No, exit", "Yes, I trust this repository"], "{name}");
+    }
+    let p = read("claude", &grid(shot!("claude-2.1.356-folder-trust-home").1)).expect("home");
+    assert_eq!(p.id, "claude.folder_trust", "the home folder's question is the folder one");
+}
+
+/// Its questions not captured yet, drawn from its own strings the way the
+/// captured ones look (cursor on the first choice, no numbers, key hints
+/// under them): each is its folder trust question with its choices, and
+/// nothing is typed into it.
+#[test]
+fn claudes_repository_worktree_and_added_folder_questions_are_folder_trust() {
+    let drawn = |question: &str, choices: &[&str]| {
+        let mut s = format!("────────────────────────────────────────\n {question}\n\n /home/alice/demo\n\n Files here can run code without asking.\n\n");
+        for (n, c) in choices.iter().enumerate() {
+            s.push_str(&format!(" {} {c}\n", if n == 0 { "❯" } else { " " }));
+        }
+        s.push_str("\n enter to confirm · esc to cancel");
+        s
+    };
+    for (id, question, choices) in [
+        ("claude.folder_trust_repository", "Trust this repository?", &["No, exit", "Yes, I trust this repository"][..]),
+        ("claude.folder_trust_repository_home", "Trust this repository and your home folder?", &["No, exit", "Yes, I trust this repository and my home folder"][..]),
+        ("claude.folder_trust_worktrees", "Trust every worktree listed in this folder, now or later?", &["No, exit", "Yes, trust every listed worktree"][..]),
+        ("claude.folder_trust_added", "Add and trust this folder?", &["Yes, add it", "No, start without it", "No, exit"][..]),
+        ("claude.folder_trust_safety_check", "Quick safety check: is this a project you created or one you trust?", &["No, exit", "Yes, I trust this folder"][..]),
+    ] {
+        let s = drawn(question, choices);
+        let p = read("claude", &grid(&s)).unwrap_or_else(|| panic!("{id}: not recognised:\n{s}"));
+        assert_eq!((p.id, p.kind, p.cursor), (id, Kind::FolderTrust, Some(0)), "{s}");
+        assert_eq!(p.options, choices, "{s}");
+        assert_eq!(prompt_screen::read("claude", &grid(&s)), ScreenSays::Prompt, "{id}");
+        // Its question in a reply, with the agent's input box under it.
+        let quoted = grid(&format!("⏺ It asked:\n\n{s}\n{}", shot!("claude-2.1.353-ready-typed").1));
+        assert_eq!(read("claude", &quoted), None, "{id}: quoted above the input box");
+        // Its choices without the question.
+        let bare = grid(&s.replacen(question, "", 1));
+        assert_ne!(read("claude", &bare).map(|p| p.id), Some(id), "{id}: without its question");
+    }
 }

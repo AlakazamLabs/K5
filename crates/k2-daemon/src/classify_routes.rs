@@ -196,6 +196,17 @@ const PERMISSION_MARKERS: &[&str] = &[
     // folder` / `2. No, exit`), which says no "do you trust" (0.46.20).
     "quick safety check",
     "yes, i trust this folder",
+    // claude 2.1.356 — the same dialog for a repository, a repository that
+    // is the home folder, a folder that lists worktrees, and a folder added
+    // to the session, and /cd's before it moves a session (no numbers on
+    // its rows, so no cursored option row).
+    "trust this repository?",
+    "trust this repository and your home folder?",
+    "trust every worktree listed in this folder",
+    "add and trust this folder?",
+    "is this a directory you created or one you trust",
+    "yes, i trust this repository",
+    "yes, trust every listed worktree",
     // grok — permission gate (title prefix `⚠ Action Required - `;
     // footer `1/3:select │ Ctrl+o:yolo │ Ctrl+c:cancel`; option row 3
     // `3 (○) No, reject (type to add feedback)`).
@@ -229,14 +240,19 @@ const TRUST_DIALOG_SCAN_ROWS: usize = 30;
 /// The question lines of the CLIs' own folder trust dialogs, lowercased:
 /// Claude (old and 2.x wording), Codex (old and current), Gemini,
 /// cursor-agent. The current versions' strings are pinned, verbatim, in
-/// `trust_dialog_wording.txt` (a test per CLI).
+/// `trust_dialog_wording.txt` (a test per CLI). Each ends where the CLI's
+/// own question does, so none of them is part of an answer row.
 const TRUST_QUESTIONS: &[&str] = &[
     "do you trust the files in this folder",
     "do you trust the contents of this directory",
     "do you trust this folder",
     "trust this folder?",
+    "trust this repository?",
+    "trust this repository and your home folder?",
+    "trust every worktree listed in this folder",
     "quick safety check",
     "is this a project you created or one you trust",
+    "is this a directory you created or one you trust",
     "workspace trust",
 ];
 
@@ -246,7 +262,15 @@ const TRUST_QUESTIONS: &[&str] = &[
 /// (Gemini's "Trust folder (kessel)").
 const TRUST_ANSWERS: &[&str] = &[
     "yes, i trust this folder",
+    "yes, i trust this repository",
+    "yes, trust every listed worktree",
+    "yes, add it",
+    "yes, move here",
     "no, continue without these permissions",
+    "no, continue without its permissions",
+    "no, continue without trusting the repository",
+    "no, continue without this folder's plugins and agent hooks",
+    "no, start without it",
     "yes, proceed",
     "no, exit",
     "yes, continue",
@@ -732,67 +756,156 @@ Enter to confirm · Esc to exit";
 ╰──────────────────────────────────────────────────────────────╯
    Enter to confirm · Esc to cancel";
 
-    /// The pinned wording, one block per CLI: (cli, version, questions,
-    /// answers), verbatim from each CLI's current build.
-    fn pinned_wording() -> Vec<(String, String, Vec<String>, Vec<String>)> {
-        let mut out: Vec<(String, String, Vec<String>, Vec<String>)> = Vec::new();
+    /// One dialog: its question lines and its answers.
+    type Dialog = (Vec<String>, Vec<String>);
+
+    /// The pinned wording, one block per CLI: (cli, version, its dialogs),
+    /// verbatim from each CLI's current build. A question line starts a
+    /// dialog (questions in a row are one dialog's); the answers under it
+    /// are that dialog's.
+    fn pinned_wording() -> Vec<(String, String, Vec<Dialog>)> {
+        let mut out: Vec<(String, String, Vec<Dialog>)> = Vec::new();
         for line in include_str!("trust_dialog_wording.txt").lines() {
             if line.trim().is_empty() || line.starts_with('#') {
                 continue;
             }
             let f: Vec<&str> = line.split('\t').collect();
             assert_eq!(f.len(), 4, "a wording line has 4 tab-separated fields: {line:?}");
-            let i = match out.iter().position(|(c, v, _, _)| c == f[0] && v == f[1]) {
+            let i = match out.iter().position(|(c, v, _)| c == f[0] && v == f[1]) {
                 Some(i) => i,
                 None => {
-                    out.push((f[0].to_string(), f[1].to_string(), Vec::new(), Vec::new()));
+                    out.push((f[0].to_string(), f[1].to_string(), Vec::new()));
                     out.len() - 1
                 }
             };
+            let dialogs = &mut out[i].2;
             match f[2] {
-                "question" => out[i].2.push(f[3].to_string()),
-                "answer" => out[i].3.push(f[3].to_string()),
+                "question" => match dialogs.last_mut() {
+                    Some((_, answers)) if answers.is_empty() => dialogs.last_mut().expect("a dialog").0.push(f[3].to_string()),
+                    _ => dialogs.push((vec![f[3].to_string()], Vec::new())),
+                },
+                "answer" => match dialogs.last_mut() {
+                    Some((_, answers)) => answers.push(f[3].to_string()),
+                    None => panic!("an answer comes after its question: {line:?}"),
+                },
                 other => panic!("a wording line's kind is question or answer, not {other:?}: {line:?}"),
             }
         }
         out
     }
 
-    /// One row per CLI, from its current build's own strings: each CLI's
-    /// question with each of its answers, drawn as the CLIs draw them
-    /// (Claude boxed with a cursor and no numbers, Gemini numbered with a
-    /// radio, cursor-agent with key hints, Codex plain), is a trust
-    /// dialog. A CLI that rewords its dialog fails here once its new
-    /// strings are copied in, and in scripts/ci/trust-dialog-wording.sh on
-    /// a machine with that CLI before.
+    /// An answer row as `tool` draws it, the `n`th of its dialog.
+    fn drawn_answer(tool: &str, n: usize, answer: &str) -> String {
+        let label = answer.strip_suffix(" (").map(|a| format!("{a} (kessel)")).unwrap_or_else(|| answer.to_string());
+        match tool {
+            "claude" => format!("│ {} {label}", if n == 0 { "❯" } else { " " }),
+            "gemini" => format!("{} {}. {label}", if n == 0 { "●" } else { " " }, n + 1),
+            "cursor-agent" => format!("  [{}] {label}", label.chars().next().unwrap_or('x').to_ascii_lowercase()),
+            _ => format!("  {label}"),
+        }
+    }
+
+    /// One row per CLI, from its current build's own strings: each of a
+    /// CLI's dialogs, its question with each of its answers, drawn as the
+    /// CLIs draw them (Claude boxed with a cursor and no numbers, Gemini
+    /// numbered with a radio, cursor-agent with key hints, Codex plain), is
+    /// a trust dialog; its question alone, or an answer alone, isn't. A CLI
+    /// that rewords its dialog fails here once its new strings are copied
+    /// in, and in scripts/ci/trust-dialog-wording.sh on a machine with that
+    /// CLI before.
     #[test]
     fn each_clis_current_trust_dialog_is_recognised() {
         let pinned = pinned_wording();
         let clis: Vec<&str> = pinned.iter().map(|(c, ..)| c.as_str()).collect();
         assert_eq!(clis, ["claude", "codex", "gemini", "cursor-agent"], "one block per CLI, in order");
-        for (tool, version, questions, answers) in &pinned {
-            assert!(!questions.is_empty() && !answers.is_empty(), "{tool} {version}: a question and its answers");
-            for (n, answer) in answers.iter().enumerate() {
-                let label = answer.strip_suffix(" (").map(|a| format!("{a} (kessel)")).unwrap_or_else(|| answer.clone());
-                let row = match tool.as_str() {
-                    "claude" => format!("│ {} {label}", if n == 0 { "❯" } else { " " }),
-                    "gemini" => format!("{} {}. {label}", if n == 0 { "●" } else { " " }, n + 1),
-                    "cursor-agent" => format!("  [{}] {label}", label.chars().next().unwrap_or('x').to_ascii_lowercase()),
-                    _ => format!("  {label}"),
-                };
-                let mut screen: Vec<String> = questions.iter().map(|q| format!("│ {q}")).collect();
-                screen.push(String::new());
-                screen.push(row.clone());
-                assert!(screen_shows_cli_trust_dialog(&screen), "{tool} {version}: {answer:?} is not seen as a trust dialog: {screen:#?}");
-                // The question alone, or the answer alone, isn't one.
-                assert!(!screen_shows_cli_trust_dialog(std::slice::from_ref(&row)), "{tool} {version}: the answer alone counted: {row}");
+        let mut pairs = 0;
+        for (tool, version, dialogs) in &pinned {
+            assert!(!dialogs.is_empty(), "{tool} {version}: a dialog");
+            for (questions, answers) in dialogs {
+                assert!(!answers.is_empty(), "{tool} {version}: {questions:?} has its answers");
+                let question_rows: Vec<String> = questions.iter().map(|q| format!("│ {q}")).collect();
+                for (n, answer) in answers.iter().enumerate() {
+                    let row = drawn_answer(tool, n, answer);
+                    let mut screen = question_rows.clone();
+                    screen.push(String::new());
+                    screen.push(row.clone());
+                    assert!(screen_shows_cli_trust_dialog(&screen), "{tool} {version}: {answer:?} is not seen as a trust dialog: {screen:#?}");
+                    assert!(is_trust_answer_row(&row), "{tool} {version}: {answer:?} is not an answer row");
+                    // The answer alone isn't one.
+                    assert!(!screen_shows_cli_trust_dialog(std::slice::from_ref(&row)), "{tool} {version}: the answer alone counted: {row}");
+                    pairs += 1;
+                }
+                // Nor is the question alone, or a question row read as an answer.
+                assert!(!screen_shows_cli_trust_dialog(&question_rows), "{tool} {version}: {questions:?} alone counted");
+                assert!(!question_rows.iter().any(|r| is_trust_answer_row(r)), "{tool} {version}: {questions:?} read as an answer");
             }
-            let question_only: Vec<String> = questions.iter().map(|q| format!("│ {q}")).collect();
-            assert!(!screen_shows_cli_trust_dialog(&question_only), "{tool} {version}: the question alone counted");
         }
+        assert!(pairs >= 25, "{pairs} question and answer pairs");
         let drawn = rows(CLAUDE_TRUST_2_1_332);
         assert!(screen_shows_cli_trust_dialog(&drawn), "Claude 2.1.332 as drawn");
         assert!(fast_path_detect(CLAUDE_TRUST_2_1_332).is_some_and(|r| r.kind == "permission"), "a first hello waits on it");
+    }
+
+    /// Claude Code 2.1.356's dialogs, drawn from its own strings, the way
+    /// its "Trust this folder?" one looks (cursor on "No, exit", no
+    /// numbers, key hints under them): each is a trust dialog and fires the
+    /// fast path, so a first hello waits on it.
+    #[test]
+    fn claude_2_1_356s_dialogs_as_drawn_are_trust_dialogs_and_hold_a_first_hello() {
+        let pinned = pinned_wording();
+        let (_, version, dialogs) = pinned.iter().find(|(c, ..)| c == "claude").expect("claude's block");
+        assert_eq!(version, "2.1.356");
+        for (questions, answers) in dialogs {
+            let mut screen = vec![String::new(), format!(" {}", questions[0]), String::new(), " /home/alice/demo".to_string(), String::new()];
+            screen.push(" Files here can run code without asking.".to_string());
+            screen.push(String::new());
+            for (n, a) in answers.iter().enumerate() {
+                screen.push(format!(" {} {a}", if n == 0 { "❯" } else { " " }));
+            }
+            screen.push(String::new());
+            screen.push(" enter to confirm · esc to cancel".to_string());
+            assert!(screen_shows_cli_trust_dialog(&screen), "{questions:?}: {screen:#?}");
+            let text = screen.join("\n");
+            let r = fast_path_detect(&text).unwrap_or_else(|| panic!("{questions:?} must fire fast-path"));
+            assert_eq!((r.is_hitl, r.kind.as_str()), (Some(true), "permission"), "{questions:?}");
+        }
+    }
+
+    /// Claude Code 2.1.356 in a worktree, as captured: it asks about the
+    /// repository the worktree is of.
+    const CLAUDE_TRUST_2_1_356_WORKTREE: &str = "\
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this repository?
+
+ /home/alice/demo
+ Opened from /home/alice/demo-wt
+
+ Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel";
+
+    #[test]
+    fn claude_2_1_356_in_a_worktree_is_a_trust_dialog_and_holds_a_first_hello() {
+        assert!(screen_shows_cli_trust_dialog(&rows(CLAUDE_TRUST_2_1_356_WORKTREE)));
+        let r = fast_path_detect(CLAUDE_TRUST_2_1_356_WORKTREE).expect("it must fire fast-path");
+        assert_eq!((r.is_hitl, r.kind.as_str()), (Some(true), "permission"));
+    }
+
+    /// Prose that names the dialog's words, in an agent's reply or a file,
+    /// with no answer row of its own, isn't the dialog.
+    #[test]
+    fn prose_about_claudes_repository_dialog_is_not_one() {
+        for screen in [
+            "⏺ Claude asks \"Trust this repository?\" and the answers are Yes, I trust this repository or\n  No, continue without trusting the repository.",
+            "> it said Trust every worktree listed in this folder, now or later? so I chose\n  to answer Yes, trust every listed worktree next time",
+            "⏺ Add and trust this folder? is what it asks; Yes, add it is the first choice.",
+            "Notes: \"Is this a directory you created or one you trust?\" comes from /cd.\n\n> \n? for shortcuts",
+        ] {
+            assert!(!screen_shows_cli_trust_dialog(&rows(screen)), "{screen}");
+        }
     }
 
     #[test]

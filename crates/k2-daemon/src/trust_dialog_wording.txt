@@ -1,6 +1,7 @@
 # The CLIs' own folder trust dialogs, verbatim from each CLI's current build
-# (read from the installed binary or bundle, 2026-11-30). One line per
-# string: <cli> TAB <version> TAB question|answer TAB <text>.
+# (read from the installed binary or bundle, 2026-11-30; Claude Code's on
+# 2026-12-23). One line per string: <cli> TAB <version> TAB
+# question|answer TAB <text>.
 #
 # classify_routes' tests build each CLI's dialog from these lines and require
 # `screen_shows_cli_trust_dialog` to see it; scripts/ci/trust-dialog-wording.sh
@@ -10,12 +11,40 @@
 #
 # Claude Code: the dialog lists "No, exit" first with the cursor on it and
 # no numbers (cancelFirst, focus "cancel", hideIndexes), so an Enter typed
-# into it answers "No, exit". The settings variant says "No, continue
-# without these permissions".
-claude	2.1.332	question	Quick safety check: Is this a project you created or one you trust?
-claude	2.1.332	answer	No, exit
-claude	2.1.332	answer	Yes, I trust this folder
-claude	2.1.332	answer	No, continue without these permissions
+# into it answers "No, exit". It asks about a folder, a repository, a
+# repository that is the home folder, a folder that lists worktrees, and a
+# folder added to the session; /cd asks before it moves the session (a
+# folder or a repository's top: "Trust this folder?"; a worktree or a
+# subfolder: "Trust this repository?", both captured). Each
+# question line starts a dialog and the answer lines under it are that
+# dialog's (a CLI's questions in a row are one dialog's). Older wordings
+# (2.1.332's "Quick safety check: Is this…", "No, continue without these
+# permissions") stay in classify_routes' tables for older installs.
+claude	2.1.356	question	Trust this folder?
+claude	2.1.356	answer	No, exit
+claude	2.1.356	answer	Yes, I trust this folder
+claude	2.1.356	answer	No, continue without this folder's plugins and agent hooks
+claude	2.1.356	answer	No, continue without its permissions
+claude	2.1.356	question	Trust this repository?
+claude	2.1.356	answer	No, exit
+claude	2.1.356	answer	Yes, I trust this repository
+claude	2.1.356	answer	No, continue without trusting the repository
+claude	2.1.356	answer	No, continue without its permissions
+claude	2.1.356	question	Trust this repository and your home folder?
+claude	2.1.356	answer	No, exit
+claude	2.1.356	answer	Yes, I trust this repository and my home folder
+claude	2.1.356	question	Trust every worktree listed in this folder, now or later?
+claude	2.1.356	answer	No, exit
+claude	2.1.356	answer	Yes, trust every listed worktree
+claude	2.1.356	question	Add and trust this folder?
+claude	2.1.356	answer	Yes, add it
+claude	2.1.356	answer	No, start without it
+claude	2.1.356	answer	No, exit
+claude	2.1.356	question	Quick safety check: is this a project you created or one you trust?
+claude	2.1.356	answer	No, exit
+claude	2.1.356	answer	Yes, I trust this folder
+claude	2.1.356	question	Is this a directory you created or one you trust?
+claude	2.1.356	answer	Yes, move here
 # Codex
 codex	0.171.0	question	Trust this folder? Codex can read, edit, and run files here
 codex	0.171.0	answer	Trust and continue

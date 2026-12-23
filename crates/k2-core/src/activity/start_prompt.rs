@@ -148,7 +148,46 @@ const ASKS: &[Ask] = &[
         foot: &[],
         ends: Ends::Hints,
     },
-    // 2.1.332's words for it.
+    // The same question for a repository, a repository that is the home
+    // folder, a folder that lists worktrees, and a folder added to the
+    // session (2.1.356's words).
+    Ask {
+        id: "claude.folder_trust_repository",
+        harness: "claude",
+        kind: Kind::FolderTrust,
+        says: &["trust this repository?"],
+        options: &["no, exit", "yes, i trust this repository"],
+        foot: &[],
+        ends: Ends::Hints,
+    },
+    Ask {
+        id: "claude.folder_trust_repository_home",
+        harness: "claude",
+        kind: Kind::FolderTrust,
+        says: &["trust this repository and your home folder?"],
+        options: &["no, exit", "yes, i trust this repository and my home folder"],
+        foot: &[],
+        ends: Ends::Hints,
+    },
+    Ask {
+        id: "claude.folder_trust_worktrees",
+        harness: "claude",
+        kind: Kind::FolderTrust,
+        says: &["trust every worktree listed in this folder, now or later?"],
+        options: &["no, exit", "yes, trust every listed worktree"],
+        foot: &[],
+        ends: Ends::Hints,
+    },
+    Ask {
+        id: "claude.folder_trust_added",
+        harness: "claude",
+        kind: Kind::FolderTrust,
+        says: &["add and trust this folder?"],
+        options: &["yes, add it", "no, start without it", "no, exit"],
+        foot: &[],
+        ends: Ends::Hints,
+    },
+    // 2.1.332's words for it (2.1.356: "is this…").
     Ask {
         id: "claude.folder_trust_safety_check",
         harness: "claude",
