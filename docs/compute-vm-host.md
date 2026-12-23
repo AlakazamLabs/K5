@@ -92,6 +92,23 @@ public_key = """..."""
 | Valid values | `[microvm] ...`, with the field |
 | A grant key, an image key, a host id | `no grant key is pinned`, `no image key is pinned`, `no host id` |
 
+### Sizes
+
+Each size is twice the one before:
+
+| Size | vCPUs | Guest RAM | Scratch disk | Network, each way | Disk, all drives |
+|---|---|---|---|---|---|
+| S | 2 | 4 GiB | 20 GiB | 100 Mbit/s | 100 MB/s |
+| M | 4 | 8 GiB | 40 GiB | 200 Mbit/s | 200 MB/s |
+| L | 8 | 16 GiB | 80 GiB | 400 Mbit/s | 400 MB/s |
+| XL | 16 | 32 GiB | 160 GiB | 800 Mbit/s | 800 MB/s |
+
+S, M and L are offered wherever VMs start. XL is offered only where its scratch
+template, `<data_dir>/templates/scratch-xl.ext4`, is there (see the empty disks
+below): until then Ready lists only S, M and L. A k2-node or k5c-svc that has no XL
+can't read a Ready that lists it, so make that template only once both k2-node
+services and k5c-svc run a release with XL.
+
 ### Memory
 
 Each VM's unit may use its guest's RAM and an overhead: `mem_overhead_mib` in
@@ -105,6 +122,7 @@ that fills its RAM while it writes can be killed by the host. By default:
 | S | 4096 MiB | 640 MiB | 4736 MiB |
 | M | 8192 MiB | 1152 MiB | 9344 MiB |
 | L | 16384 MiB | 2176 MiB | 18560 MiB |
+| XL | 32768 MiB | 4224 MiB | 36992 MiB |
 
 Root's Ready names each size's overhead, and k5c-svc counts it for every VM.
 
@@ -123,6 +141,8 @@ Three things are checked only when a VM starts, so `VMs: ready` doesn't cover th
   `image_key_unknown`.
 - **The empty disks**: `<data_dir>/templates/` with `scratch-s.ext4`, `scratch-m.ext4`,
   `scratch-l.ext4` and `cache.ext4`. A start says `vm_disk_missing`.
+  `scripts/pool-image/mk-templates.sh <data_dir>/templates` makes them, and
+  `scratch-xl.ext4`; without that one, an XL start says `vm_not_ready`.
 
 ## 5. The network, if VMs get one
 
