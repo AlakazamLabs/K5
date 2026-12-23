@@ -82,6 +82,7 @@ use k2_core::permission::catalog::{
     ActionSpec, Area, ConfirmAction, Direction, Expiry, Floor, Grant, NotCardableSpec, ParamFrom, ParamKind, ParamSpec, Proof,
     SettingsRef, Undo, Wall, WallCoverage, WallMatch, WallMethod, Words,
 };
+use k2_core::permission::request::PermissionRequest;
 use k2_core::published_services as ps;
 use k2_vault::{Actor, ConsumerKind, Delivery, HumanProof, Namespace, Scope, SecretStatus, SecretStore, Selector};
 use serde_json::{json, Value};
@@ -357,28 +358,46 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
     Some(out)
 }
 
-/// The macOS sheet's words for the card's confirm, from the request's stored
-/// values, never from the client's label. `None`: not this confirm.
-pub(crate) fn confirm_reason(action: &str, request: Option<&str>) -> Option<Result<String, String>> {
+/// The card a `vault-share-service` confirm names (its request id), read
+/// once: one of the cards that take it, still waiting for an answer.
+/// `None`: not this confirm; `Err`: no such card waits.
+pub(crate) fn confirm_card(action: &str, request: Option<&str>) -> Option<Result<PermissionRequest, String>> {
     if action != SHARE_CONFIRM {
         return None;
     }
-    let (send, server, compute) = (super::vault_send::ACTION, super::vault_grant_server::ACTION, super::vault_grant_compute::ACTION);
-    let found = request
-        .and_then(|id| crate::permission::store::get(id).ok().flatten())
-        .filter(|r| [SHARE_ACTION, USE_ACTION, send, server, compute].contains(&r.action.as_str()) && r.is_answerable());
-    Some(match found {
-        None => Err("that card isn't waiting for an answer".to_string()),
-        Some(r) if r.action == send => Ok(super::vault_send::confirm_words(&crate::permission::present::ctx_of(&r))),
-        Some(r) if r.action == server => Ok(super::vault_grant_server::confirm_words(&crate::permission::present::ctx_of(&r))),
-        Some(r) if r.action == compute => Ok(super::vault_grant_compute::confirm_words(&crate::permission::present::ctx_of(&r))),
-        Some(r) => {
-            let ctx = crate::permission::present::ctx_of(&r);
-            let words = if r.action == USE_ACTION { "let {ws} read {secret} ({from}) as {as} {lasts}" } else { "share {secret} with {service} as {how}" };
-            let ctx = with_computed(&r.action, &ctx).unwrap_or(ctx);
-            Ok(crate::permission::present::fill(words, &ctx))
-        }
+    let takes = [SHARE_ACTION, USE_ACTION, super::vault_send::ACTION, super::vault_grant_server::ACTION, super::vault_grant_compute::ACTION];
+    let Some(id) = request.map(str::trim).filter(|r| !r.is_empty()) else {
+        return Some(Err("that card isn't waiting for an answer".to_string()));
+    };
+    Some(match crate::permission::store::get(id) {
+        Err(e) => Err(format!("the permission cards couldn't be read: {e}")),
+        Ok(Some(r)) if takes.contains(&r.action.as_str()) && r.is_answerable() => Ok(r),
+        Ok(_) => Err("that card isn't waiting for an answer".to_string()),
     })
+}
+
+/// The macOS sheet's words for card `r`'s confirm, from its stored values,
+/// never from the client's label.
+pub(crate) fn confirm_words(r: &PermissionRequest) -> String {
+    let ctx = crate::permission::present::ctx_of(r);
+    if r.action == super::vault_send::ACTION {
+        return super::vault_send::confirm_words(&ctx);
+    }
+    if r.action == super::vault_grant_server::ACTION {
+        return super::vault_grant_server::confirm_words(&ctx);
+    }
+    if r.action == super::vault_grant_compute::ACTION {
+        return super::vault_grant_compute::confirm_words(&ctx);
+    }
+    let words = if r.action == USE_ACTION { "let {ws} read {secret} ({from}) as {as} {lasts}" } else { "share {secret} with {service} as {how}" };
+    let ctx = with_computed(&r.action, &ctx).unwrap_or(ctx);
+    crate::permission::present::fill(words, &ctx)
+}
+
+/// [`confirm_card`]'s words ([`confirm_words`]). `None`: not this confirm.
+#[cfg(test)]
+pub(crate) fn confirm_reason(action: &str, request: Option<&str>) -> Option<Result<String, String>> {
+    confirm_card(action, request).map(|r| r.map(|r| confirm_words(&r)))
 }
 
 /// Would the guarded engine drop this name? It carries only names its wall

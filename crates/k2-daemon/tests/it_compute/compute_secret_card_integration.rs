@@ -251,7 +251,12 @@ async fn an_agent_asks_on_a_card_for_a_compute_secret_and_the_owner_allows_it() 
     assert_eq!((r.status, code(&r).as_str()), (403, "vault_confirm_required"), "{}", r.body);
     let r = run(d.port, &agent, "ccard-rig4").await;
     assert_eq!(r.status, 403, "still not granted: {}", r.body);
-    let tok = vault.confirm.mint("vault-share-service", Some(&id), "owner", "local-auth");
+    // Bound to what the Allow sends where (the request, the card, the
+    // secret's id, the node's id, the env name), as the confirm route mints it.
+    let stale = vault.confirm.mint("vault-share-service", Some(&id), "owner", "local-auth");
+    let r = post(d.port, "/cli/thread/answer", OWNER, json!({ "addr": ws.handle, "id": card, "answer": "Allow", "confirmToken": stale })).await;
+    assert_eq!((r.status, code(&r).as_str()), (403, "vault_confirm_required"), "a confirm bound to the card alone: {}", r.body);
+    let tok = vault.confirm.mint("vault-share-service", Some(&format!("{id}|vault.grant-compute|{secret_id}|ccard-gc-1|{NAME}")), "owner", "local-auth");
     let r = post(d.port, "/cli/thread/answer", OWNER, json!({ "addr": ws.handle, "id": card, "answer": "Allow", "confirmToken": tok })).await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(j(&r)["action"]["result"]["outcome"], "approved", "{}", r.body);

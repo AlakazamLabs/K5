@@ -1,7 +1,8 @@
 //! `vault.grant-compute` (0.46.20): an agent's `compute run --secret` on a
 //! node no grant covers teaches the card; the card names the secret, its
 //! description, the node and the env name, never the value; only the owner
-//! allows it, at the desktop, with the vault confirm; Allow makes the CLI's
+//! allows it, on any device, with a fresh vault confirm bound to exactly
+//! this ask; Allow makes the CLI's
 //! own grant through the grant route, audited with the card; a node off the
 //! workspace's list, another workspace's node or secret, Deny and a stale
 //! card change nothing. Test vault (fake key store), test DB, temp HOME; no
@@ -61,8 +62,11 @@ fn compute_grants(v: &k2_vault::LocalVault, ws: &Ws, node_id: &str, secret: &str
     v.grants_to(&Consumer::compute(&ws.id, node_id)).expect("grants").into_iter().map(|(g, _)| g).filter(|g| g.secret_id == secret).collect()
 }
 
+/// A confirm as the confirm route mints it for `request`: bound to what
+/// the card's Allow sends where (any other id: to that id as given).
 fn confirm_for(v: &k2_vault::LocalVault, request: &str, stamp: &str, method: &str) -> String {
-    v.confirm.mint(SHARE_CONFIRM, Some(request), stamp, method)
+    let bound = confirm_binding(Some(request)).and_then(Result::ok).unwrap_or_else(|| request.to_string());
+    v.confirm.mint(SHARE_CONFIRM, Some(&bound), stamp, method)
 }
 
 /// The whole card document as text (every word any viewer could see).
@@ -185,9 +189,8 @@ async fn the_card_shows_the_secret_its_description_and_the_node_never_the_value(
     for w in ["characters", "bytes long", "length"] {
         assert!(!cons.contains(w), "nothing about the value's size: {cons}");
     }
-    // The phone card is never offered for this card's confirm.
-    assert!(crate::vault_routes::phone::desk_only(SHARE_CONFIRM, Some(&id)));
-    assert!(!crate::vault_routes::phone::desk_only(SHARE_CONFIRM, Some("pr_other")));
+    // Its confirm is the phone's too: the owner's terminal may ask the phone.
+    assert!(!crate::vault_routes::phone::desk_only(SHARE_CONFIRM, Some(&id)));
     // A description that looks like a secret isn't shown.
     let g = fix("vgx");
     let odd = uniq("ODD_KEY");
@@ -197,12 +200,12 @@ async fn the_card_shows_the_secret_its_description_and_the_node_never_the_value(
     assert!(c.starts_with("Its description isn't shown here") && !c.contains("ghp_"), "{c}");
 }
 
-/// Only the owner, at the desktop, with the confirm: an Admin is below the
-/// floor; no confirm, a confirm for another card, a phone's confirm or a
-/// paired phone grant nothing and leave the card open. Then the owner's
-/// Allow makes exactly the CLI's grant, audited with the card.
+/// Only the owner, with the confirm: an Admin is below the floor; no
+/// confirm, or a confirm for another card, grants nothing and leaves the
+/// card open. Then the owner's Allow makes exactly the CLI's grant, audited
+/// with the card and the device.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_owner_at_the_desktop_allows_it_and_it_is_the_clis_grant() {
+async fn only_the_owner_allows_it_and_it_is_the_clis_grant() {
     let _db = k2_core::db::scoped_for_test();
     let _home = crate::test_support::TempHome::new();
     k2_core::db::init_for_tests();
@@ -223,17 +226,7 @@ async fn only_the_owner_at_the_desktop_allows_it_and_it_is_the_clis_grant() {
     let (s, a) = answer_as("owner", &f.ws, &card, json!({ "answer": "Allow", "confirmToken": confirm_for(&f.v, "pr_another", "owner", "local-auth") }));
     assert_eq!((s.as_str(), &a["error"]["code"]), ("403 Forbidden", &json!("vault_confirm_required")), "{a}");
     none("no confirm for this card");
-    let (s, a) = answer_as("owner", &f.ws, &card, json!({ "answer": "Allow", "confirmToken": confirm_for(&f.v, &id, "owner", crate::vault_routes::phone::METHOD) }));
-    assert_eq!((s.as_str(), &a["error"]["code"]), ("403 Forbidden", &json!(crate::agent_access::DESKTOP_ONLY)), "a phone's confirm: {a}");
-    assert!(row(&id).is_answerable(), "the card stays open for the desktop");
-    none("a phone's confirm");
-    // A paired phone answering (an Owner login): refused before any confirm.
-    let owner_login = login("vgown", Role::Owner);
-    let phone = crate::agent_access::Phone { username: owner_login.clone(), session_id: "s".into(), device_id: "d".into() };
-    let who = Answerer::Login { user: owner_login.clone(), role: "owner".into() };
-    let r = crate::agent_access::presence::with_answer_phone(Some(phone), || apply_as(&id, &who, Some("x")));
-    assert_eq!(refused_code(r), crate::agent_access::DESKTOP_ONLY);
-    none("a paired phone");
+    assert!(row(&id).is_answerable(), "the card stays open");
 
     // The owner at the desktop.
     let (s, a) = answer_as("owner", &f.ws, &card, json!({ "answer": "Allow", "confirmToken": confirm_for(&f.v, &id, "owner", "local-auth") }));
@@ -277,7 +270,10 @@ async fn only_the_owner_at_the_desktop_allows_it_and_it_is_the_clis_grant() {
     assert_eq!(lines[0]["user"], "owner", "{lines:?}");
     assert_eq!(
         lines[0]["outcome"],
-        format!("ok {} (ws:{}) to compute:{}/{} as env envName={} card={id} via=permission-card", f.name, f.ws.handle, f.ws.handle, f.node, f.name),
+        format!(
+            "ok {} (ws:{}) to compute:{}/{} as env envName={} card={id} via=permission-card on=desktop confirm=local-auth",
+            f.name, f.ws.handle, f.ws.handle, f.node, f.name
+        ),
         "{lines:?}"
     );
     let turn = last_turn(&f.ws);
@@ -287,6 +283,202 @@ async fn only_the_owner_at_the_desktop_allows_it_and_it_is_the_clis_grant() {
     // Asked again: already done, no card.
     let (s, v) = ask(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node }));
     assert_eq!((s.as_str(), v["status"].as_str()), ("200 OK", Some("already_done")), "{v}");
+}
+
+/// The phone's own requests, as the 5.0 and 5.1 apps send them: the confirm
+/// sheet's start and finish (`{action, secretId}`, then `{action, secretId,
+/// method, password}`) and the card answer (`{answer, confirmToken}`).
+fn phone_confirm(v: &std::sync::Arc<k2_vault::LocalVault>, user: &str, request: &str, password: &str) -> (u16, Value) {
+    let me = VaultCaller { actor: Actor::Login { username: user.into(), role: k2_vault::Role::Owner }, channel: Channel::Login, session_id: None };
+    let call = |path: &str, body: Value| {
+        let r = crate::vault_routes::handle_on(v, path, Ok(me.clone()), body.to_string().as_bytes(), &HashMap::new(), "test", None);
+        (r.status[..3].parse::<u16>().expect("status"), serde_json::from_str::<Value>(&r.body).unwrap_or_else(|e| panic!("{e}: {}", r.body)))
+    };
+    let (s, start) = call(crate::vault_routes::CONFIRM_START, json!({ "action": SHARE_CONFIRM, "secretId": request }));
+    assert_eq!(s, 200, "{start}");
+    assert!(start["methods"].as_array().expect("methods").contains(&json!("connect-password")), "{start}");
+    call(crate::vault_routes::CONFIRM_FINISH, json!({ "action": SHARE_CONFIRM, "secretId": request, "method": "connect-password", "password": password }))
+}
+
+fn on_phone(user: &str, device: &str, f: impl FnOnce() -> (String, Value)) -> (String, Value) {
+    let phone = crate::agent_access::Phone { username: user.to_string(), session_id: format!("s-{device}"), device_id: device.to_string() };
+    crate::agent_access::presence::with_answer_phone(Some(phone), f)
+}
+
+/// The owner's paired phone answers the card with the owner login's own
+/// fresh password, in the phone's own requests: it grants, and the audit
+/// line names the phone. The proof is bound to exactly that ask and works
+/// once: no proof, a wrong password, a proof for another card, a replay, a
+/// proof bound to the card alone or to another secret, node or env name,
+/// another login's proof and a phone paired to an Admin all grant nothing
+/// and leave the card open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owners_phone_allows_it_with_its_own_fresh_proof_bound_to_this_ask() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = fix("vgp");
+    let owner_login = login("vgown", Role::Owner);
+    let asked = ask_ok(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node }));
+    let (id, card) = (id_of(&asked), card_of(&asked));
+    let none = |what: &str| {
+        assert!(compute_grants(&f.v, &f.ws, &f.node_id, &f.secret).is_empty(), "{what}: nothing granted");
+        assert!(row(&id).is_answerable(), "{what}: the card stays open");
+    };
+    let allow = |token: Option<&str>| {
+        let mut body = json!({ "answer": "Allow" });
+        if let Some(t) = token {
+            body["confirmToken"] = json!(t);
+        }
+        on_phone(&owner_login, "dev-a", || answer_as(&owner_login, &f.ws, &card, body))
+    };
+    let refused = |r: (String, Value), what: &str| {
+        assert_eq!((r.0.as_str(), &r.1["error"]["code"]), ("403 Forbidden", &json!("vault_confirm_required")), "{what}: {}", r.1);
+    };
+
+    // The session alone, with no proof: refused.
+    refused(allow(None), "no proof");
+    none("no proof");
+    // A wrong password mints nothing.
+    let (s, v) = phone_confirm(&f.v, &owner_login, &id, "not the password");
+    assert_ne!(s, 200, "a wrong password: {v}");
+    assert!(v.get("token").is_none(), "{v}");
+    // A proof for another card, and one bound to this card alone (not to
+    // what it sends where).
+    refused(allow(Some(&confirm_for(&f.v, "pr_another", &format!("connect:{owner_login}"), "connect-password"))), "another card's proof");
+    let loose = f.v.confirm.mint(SHARE_CONFIRM, Some(&id), &format!("connect:{owner_login}"), "connect-password");
+    refused(allow(Some(&loose)), "a proof bound to the card alone");
+    // Another login's proof (a session of someone else's).
+    let other = login("vgoth", Role::Owner);
+    refused(allow(Some(&confirm_for(&f.v, &id, &format!("connect:{other}"), "connect-password"))), "another login's proof");
+    none("the wrong proofs");
+
+    // A phone paired to an Admin login: below the owner, before any proof.
+    let admin = login("vgpad", Role::Admin);
+    let who = Answerer::Login { user: admin.clone(), role: "admin".into() };
+    let phone = crate::agent_access::Phone { username: admin.clone(), session_id: "s".into(), device_id: "dev-b".into() };
+    let r = crate::agent_access::presence::with_answer_phone(Some(phone), || apply_as(&id, &who, Some("x")));
+    assert_eq!(refused_code(r), super::super::chat_cards::OWNER_IN_PERSON);
+    none("an admin's phone");
+
+    // A proof for this card but another secret, node or env name (what a
+    // proof made before the secret was replaced, or the node changed, is).
+    let stamp = format!("connect:{owner_login}");
+    let bound = confirm_binding(Some(&id)).expect("this card's").expect("bound");
+    assert_eq!(bound, format!("{id}|{ACTION}|{}|{}|{}", f.secret, f.node_id, f.name), "the request, the action, the secret, the node and the env name");
+    for wrong in [
+        format!("{id}|{ACTION}|sec_another|{}|{}", f.node_id, f.name),
+        format!("{id}|{ACTION}|{}|node-another|{}", f.secret, f.name),
+        format!("{id}|{ACTION}|{}|{}|OTHER_NAME", f.secret, f.node_id),
+        format!("{id}|vault.grant-server|{}|{}|{}", f.secret, f.node_id, f.name),
+    ] {
+        refused(allow(Some(&f.v.confirm.mint(SHARE_CONFIRM, Some(&wrong), &stamp, "connect-password"))), &wrong);
+    }
+    none("a proof for something else");
+
+    // The owner's phone, its own fresh proof, its own requests: granted.
+    let (s, v) = phone_confirm(&f.v, &owner_login, &id, "password123");
+    assert_eq!(s, 200, "{v}");
+    let token = v["token"].as_str().expect("token").to_string();
+    let (s, a) = allow(Some(&token));
+    assert_eq!(s, "200 OK", "{a}");
+    assert_eq!(row(&id).state.as_str(), "approved", "{a}");
+    assert_eq!(compute_grants(&f.v, &f.ws, &f.node_id, &f.secret).len(), 1, "granted");
+    let lines = audit_lines(&id);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["user"], format!("login:{owner_login}"), "{lines:?}");
+    assert!(lines[0]["outcome"].as_str().is_some_and(|o| o.ends_with(" on=phone:dev-a confirm=connect-password")), "{lines:?}");
+
+    // A replay of that proof on the same secret for another node: refused.
+    let node2 = format!("rig-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
+    let node2_id = node(&node2, Some(&f.ws));
+    set_list(&f.ws, Some(&[f.node_id.clone(), node2_id.clone()]));
+    let again = ask_ok(&f.ws, ACTION, json!({ "secret": f.name, "node": node2 }));
+    let r = on_phone(&owner_login, "dev-a", || answer_as(&owner_login, &f.ws, &card_of(&again), json!({ "answer": "Allow", "confirmToken": token })));
+    assert_eq!((r.0.as_str(), &r.1["error"]["code"]), ("403 Forbidden", &json!("vault_confirm_required")), "a replay: {}", r.1);
+    assert!(compute_grants(&f.v, &f.ws, &node2_id, &f.secret).is_empty(), "a replay grants nothing");
+    assert!(row(&id_of(&again)).is_answerable(), "the second card stays open");
+}
+
+/// The confirm route itself keeps the card's floor and its target: an Admin
+/// gets `owner_only` before anything about the card is looked up (with no
+/// method, and with their own good password); a card whose node left the
+/// list answers `stale`. A web login's Allow is audited as a login session.
+/// A destroyed secret's name can't be taken again, so a proof made before
+/// it was destroyed can never fit a new secret under that name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_confirm_route_keeps_the_floor_and_the_target() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = fix("vgr");
+    let asked = ask_ok(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node }));
+    let (id, card) = (id_of(&asked), card_of(&asked));
+    let finish = |c: &VaultCaller, body: Value| {
+        let r = crate::vault_routes::handle_on(&f.v, crate::vault_routes::CONFIRM_FINISH, Ok(c.clone()), body.to_string().as_bytes(), &HashMap::new(), "test", None);
+        (r.status[..3].parse::<u16>().expect("status"), serde_json::from_str::<Value>(&r.body).unwrap_or_else(|e| panic!("{e}: {}", r.body)))
+    };
+    let admin = login("vgra", Role::Admin);
+    let as_admin = VaultCaller { actor: Actor::Login { username: admin.clone(), role: k2_vault::Role::Admin }, channel: Channel::Login, session_id: None };
+    for body in [
+        json!({ "action": SHARE_CONFIRM, "secretId": id, "method": "" }),
+        json!({ "action": SHARE_CONFIRM, "secretId": id, "method": "connect-password", "password": "password123" }),
+    ] {
+        let (s, v) = finish(&as_admin, body.clone());
+        assert_eq!((s, v["error"]["code"].as_str()), (403, Some("owner_only")), "{body}: {v}");
+        assert!(v.get("token").is_none() && !v.to_string().contains(&f.node) && !v.to_string().contains(&f.name), "nothing about the card: {v}");
+    }
+
+    // A web login (no paired phone): audited as a login session.
+    let owner_login = login("vgrw", Role::Owner);
+    let (s, v) = phone_confirm(&f.v, &owner_login, &id, "password123");
+    assert_eq!(s, 200, "{v}");
+    let (s, a) = answer_as(&owner_login, &f.ws, &card, json!({ "answer": "Allow", "confirmToken": v["token"] }));
+    assert_eq!(s, "200 OK", "{a}");
+    assert!(audit_lines(&id)[0]["outcome"].as_str().is_some_and(|o| o.ends_with(" on=login-session confirm=connect-password")), "{:?}", audit_lines(&id));
+
+    // The node left the list: the confirm itself answers stale.
+    let g = fix("vgr2");
+    let asked = ask_ok(&g.ws, ACTION, json!({ "secret": g.name, "node": g.node }));
+    let other = node(&format!("rig-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]), Some(&g.ws));
+    set_list(&g.ws, Some(std::slice::from_ref(&other)));
+    let me = VaultCaller { actor: Actor::Login { username: owner_login.clone(), role: k2_vault::Role::Owner }, channel: Channel::Login, session_id: None };
+    let (s, v) = finish(&me, json!({ "action": SHARE_CONFIRM, "secretId": id_of(&asked), "method": "connect-password", "password": "password123" }));
+    assert_eq!((s, v["error"]["code"].as_str()), (409, Some("stale")), "{v}");
+
+    // A proof, then the secret destroyed: its name can't be taken again, and
+    // the proof grants nothing.
+    let h = fix("vgr3");
+    let asked = ask_ok(&h.ws, ACTION, json!({ "secret": h.name, "node": h.node }));
+    let (hid, hcard) = (id_of(&asked), card_of(&asked));
+    let (s, v) = phone_confirm(&h.v, &owner_login, &hid, "password123");
+    assert_eq!(s, 200, "{v}");
+    h.v.destroy(&Selector::Id(h.secret.clone()), &Actor::Owner).expect("destroy");
+    let mut again = PutRequest::new(Namespace::User, Scope::workspace(&h.ws.id), &h.name, Kind::Generic);
+    again.default_delivery = Some(Delivery::Env);
+    let e = h.v.put(again, SecretBytes::from_slice(VALUE.as_bytes()), &Actor::Owner).expect_err("a destroyed name stays retired");
+    assert_eq!(e.code, "secret_destroyed", "{e:?}");
+    let (s, a) = answer_as(&owner_login, &h.ws, &hcard, json!({ "answer": "Allow", "confirmToken": v["token"] }));
+    assert_eq!(s, "200 OK", "{a}");
+    assert_eq!(row(&hid).state.as_str(), "stale", "{a}");
+    assert!(compute_grants(&h.v, &h.ws, &h.node_id, &h.secret).is_empty(), "nothing granted");
+}
+
+/// The owner's terminal step answered on the phone (a token the phone card
+/// released, `phone`) counts like any other fresh proof of the owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owners_phone_approval_of_the_terminal_step_allows_it() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = fix("vgt");
+    let asked = ask_ok(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node }));
+    let id = id_of(&asked);
+    let (s, a) = answer_as("owner", &f.ws, &card_of(&asked), json!({ "answer": "Allow", "confirmToken": confirm_for(&f.v, &id, "owner", crate::vault_routes::phone::METHOD) }));
+    assert_eq!(s, "200 OK", "{a}");
+    assert_eq!(row(&id).state.as_str(), "approved", "{a}");
+    assert_eq!(compute_grants(&f.v, &f.ws, &f.node_id, &f.secret).len(), 1);
+    assert!(audit_lines(&id)[0]["outcome"].as_str().is_some_and(|o| o.ends_with(" on=desktop confirm=phone")), "{:?}", audit_lines(&id));
 }
 
 /// No card for a node it may not use, another workspace's node or secret,

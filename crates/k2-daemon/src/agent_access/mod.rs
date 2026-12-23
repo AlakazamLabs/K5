@@ -73,7 +73,8 @@ pub const FEATURE_SIGNED_ON: &str = "agent-access-signed-on-v1";
 /// answered since 0.47.0; older clients still know it).
 pub const PHONE_ON: &str = "phone_on_needs_signed_approval";
 /// 403 for a change only the desktop makes (0.46.20's desktop-only set is
-/// gone; a vault secret sent to compute jobs still answers it).
+/// gone; accepting a compute-share offer and the models card that needs
+/// the owner's review still answer it).
 pub const DESKTOP_ONLY: &str = "desktop_only";
 
 /// The toggles whose old routes `/set` now runs.

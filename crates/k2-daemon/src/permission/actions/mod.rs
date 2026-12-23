@@ -37,7 +37,7 @@
 //! | `recording.rs` | 0.46.11 | `apps.recording` (its App requires recording, or its server reads transcripts; the owner only) |
 //! | `vault_send.rs` | 0.46.11 | `vault.send` (a person sends a person-given secret to an agent on another server for the agent, once or from now on) |
 //! | `vault_grant_server.rs` | 0.46.11 | `vault.grant-server` (share a server secret with the asking workspace, until removed) |
-//! | `vault_grant_compute.rs` | 0.46.20 | `vault.grant-compute` (one of the owner's secrets to the asking workspace's own compute jobs on one node; the owner, at the desktop) |
+//! | `vault_grant_compute.rs` | 0.46.20 | `vault.grant-compute` (one of the owner's secrets to the asking workspace's own compute jobs on one node; the owner, on any device) |
 //! | `approve.rs` | 0.46.13 | `approve.request` (+ `-off`): let the agent ask people for signed approvals |
 //! | `permission_approvers.rs` | 0.46.17 | `permission.approvers` (who agents' cards ask when the agent names no one) |
 //! | `postal.rs` | 0.46.16 | `postal.invite`, `postal.pair.accept`, `postal.link-p5` (Postal friend requests both ways, and linking p5; K2 presents them) |

@@ -729,7 +729,7 @@ fn decide_one(
                 || c == REVEAL_NEEDS_SCREEN
                 || c == OWNER_IN_PERSON
                 || c == super::actions::owner_cards::PRINCIPAL_NOT_YOU
-                || (c == crate::agent_access::DESKTOP_ONLY && [super::actions::vault_grant_compute::ACTION, super::actions::models::APPROVE_WIDER].contains(&req.action.as_str())) =>
+                || (c == crate::agent_access::DESKTOP_ONLY && req.action == super::actions::models::APPROVE_WIDER) =>
         {
             store::revert_applying(req.id.as_str(), prior).map_err(|e| err(500, "db", e))?;
             let status = if c == "rate_limited" { 429 } else { 403 };

@@ -20,18 +20,20 @@
 //!   node list (`k2 compute allow-nodes`); else refused at the ask, with no
 //!   card, and stale at the click. A node is one name: `node=` never names
 //!   a workspace (`compute:<ws>/<node>`), a lane or `*`.
-//! - **Who answers:** the owner only (the owner token or an Owner login),
-//!   at the desktop: it sends a credential off this machine. The proof is
-//!   the vault confirm bound to the request (`vault-share-service`, as
-//!   `vault.grant-server` takes); a confirm the phone gave, or a paired
-//!   phone answering, is refused `desktop_only` and the card stays open.
+//! - **Who answers:** the owner only (the owner token or an Owner login), on
+//!   any device: the desktop, the web client or a paired phone. The proof is
+//!   a fresh vault confirm (`vault-share-service`) from that person: Touch
+//!   ID, a login's own sign-in password, or the owner's phone approving the
+//!   terminal's step. It is bound to exactly this ask ([`confirm_binding`]:
+//!   the request, this action, the secret's id, the node's id and the env
+//!   name) and works once; a session token alone mints none.
 //! - **The card's words:** the secret (name and scope), the node, how it is
 //!   delivered, and the secret's description. Never its value, nor anything
 //!   derived from it.
 //! - **Audit:** the grant route writes the vault's own `grant` row (and,
 //!   for the owner token, the `vault-grant-read` line), as for the CLI's
-//!   grant; this card adds one Access Audit line naming the request
-//!   ([`AUDIT_EVENT`]).
+//!   grant; this card adds one Access Audit line naming the request and the
+//!   device it was answered on ([`AUDIT_EVENT`]).
 //! - **Deny** changes nothing. A card whose secret is gone, whose node left
 //!   the list, or whose grant is already there answers so and changes
 //!   nothing.
@@ -270,21 +272,45 @@ pub(crate) fn stale_why(action: &str, ctx: &Ctx) -> Option<String> {
     })
 }
 
-/// Is `request` (a confirm's binding) one of this card's? Its confirm is
-/// made at the desktop only: the phone card is never offered for it
-/// (`vault_routes::phone::desk_only`).
-pub(crate) fn desk_only_confirm(action: &str, request: Option<&str>) -> bool {
-    action == SHARE_CONFIRM
-        && request.and_then(|id| crate::permission::store::get(id).ok().flatten()).is_some_and(|r| r.action == ACTION)
+/// What a confirm for card `r` is bound to: the request, this action, and
+/// what Allow would send where (the secret's id, the node's id, the env
+/// name), as they are now. A confirm made before any of them changed (the
+/// secret replaced under the same name, the node renamed or another one by
+/// that name) doesn't fit the card's Allow. `None`: `r` isn't this card;
+/// `Err`: the card no longer says what Allow would do.
+pub(crate) fn binding_of(r: &k2_core::permission::request::PermissionRequest) -> Option<Result<String, String>> {
+    if r.action != ACTION {
+        return None;
+    }
+    let ctx = crate::permission::present::ctx_of(r);
+    Some(target(&ctx).map(|t| binding(r.id.as_str(), &t)))
 }
 
-fn desktop_only(message: &str) -> Applied {
-    Applied::Refused { code: crate::agent_access::DESKTOP_ONLY.into(), message: message.into() }
+/// [`binding_of`] for the card `request` names (tests mint with it).
+#[cfg(test)]
+pub(crate) fn confirm_binding(request: Option<&str>) -> Option<Result<String, String>> {
+    let id = request.map(str::trim).filter(|r| !r.is_empty())?;
+    binding_of(&crate::permission::store::get(id).ok().flatten()?)
 }
 
-/// The owner, at the desktop, with the confirm bound to this request;
-/// then `/cli/vault/grant`'s own entry, as that person, to
-/// `compute:<the asking workspace>/<node>` with no end.
+fn binding(request: &str, t: &Target) -> String {
+    format!("{request}|{ACTION}|{}|{}|{}", t.found.secret_id, t.node.id, t.env)
+}
+
+/// Where the card was answered, for its audit line: the paired phone, else
+/// the owner token's desktop app or a login's own session (the desktop app
+/// or the web client).
+fn answered_on(who: &Answerer) -> String {
+    match crate::agent_access::presence::answer_phone() {
+        Some(p) => format!("phone:{}", p.device_id),
+        None if matches!(who, Answerer::OwnerToken) => "desktop".to_string(),
+        None => "login-session".to_string(),
+    }
+}
+
+/// The owner, on any device, with a fresh confirm bound to exactly this
+/// ask ([`confirm_binding`]); then `/cli/vault/grant`'s own entry, as that
+/// person, to `compute:<the asking workspace>/<node>` with no end.
 fn apply(ctx: &Ctx, who: &Answerer, token: Option<&str>) -> Applied {
     let refused = |code: &str, message: String| Applied::Refused { code: code.into(), message };
     let t = match target(ctx) {
@@ -304,9 +330,6 @@ fn apply(ctx: &Ctx, who: &Answerer, token: Option<&str>) -> Applied {
             "only the server's owner can send a secret to compute jobs; it stays open for them".into(),
         );
     }
-    if crate::agent_access::presence::answer_phone().is_some() {
-        return desktop_only("sending a secret to compute jobs is allowed at the desktop only (the server's own computer with Touch ID, or a terminal with your password); the card stays open there");
-    }
     if let Err(r) = route_floor(ROUTE, who) {
         return r;
     }
@@ -321,14 +344,11 @@ fn apply(ctx: &Ctx, who: &Answerer, token: Option<&str>) -> Applied {
         Err(e) => return refused(e.code, e.hint),
     };
     let stamp = who.stamp();
-    let method = match vault.confirm.take(token, SHARE_CONFIRM, Some(&request), &stamp) {
+    let method = match vault.confirm.take(token, SHARE_CONFIRM, Some(&binding(&request, &t)), &stamp) {
         Ok(HumanProof::Confirmed { method }) => method,
         Ok(HumanProof::None) => return refused("vault_confirm_required", "confirm again".into()),
         Err(e) => return refused(e.code, e.hint),
     };
-    if method == crate::vault_routes::phone::METHOD {
-        return desktop_only("a confirm given on the phone doesn't send a secret to compute jobs: confirm at the desktop (Touch ID, or your password); the card stays open");
-    }
     if crate::vault::workspace_id(&ctx.workspace_handle).as_deref() != Some(ctx.workspace_id.as_str()) {
         return refused("not_found", format!("{PRODUCT_NAME} can't find the workspace {} any more", ctx.workspace_handle));
     }
@@ -358,8 +378,13 @@ fn apply(ctx: &Ctx, who: &Answerer, token: Option<&str>) -> Applied {
         AUDIT_EVENT,
         &user,
         &format!(
-            "ok {} ({}) to compute:{}/{} as env envName={} card={request} via=permission-card",
-            t.found.secret_name, t.found.scope_arg, ctx.workspace_handle, t.node.name, t.env
+            "ok {} ({}) to compute:{}/{} as env envName={} card={request} via=permission-card on={} confirm={method}",
+            t.found.secret_name,
+            t.found.scope_arg,
+            ctx.workspace_handle,
+            t.node.name,
+            t.env,
+            answered_on(who)
         ),
         "permission-card",
     );

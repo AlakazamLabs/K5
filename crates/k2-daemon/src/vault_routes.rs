@@ -2929,6 +2929,29 @@ fn confirm_finish(vault: &LocalVault, c: &VaultCaller, body: &[u8], ingress: &st
     Ok(out)
 }
 
+/// A card's confirm is for those who may answer it: an Owner-floor card's
+/// (`vault.grant-compute`) is the owner's own, the owner token or an Owner
+/// login, never an Admin's.
+fn card_floor(c: &VaultCaller, r: &k2_core::permission::request::PermissionRequest) -> Result<(), VaultError> {
+    let owner_floor = crate::permission::present::find_action(&r.action).is_some_and(|a| a.spec.floor == k2_core::permission::catalog::Floor::Owner);
+    let owner = !c.is_passport() && matches!(c.actor, Actor::Owner | Actor::Login { role: k2_vault::Role::Owner, .. });
+    if owner_floor && !owner {
+        return Err(err("owner_only", 403, "only the server's owner confirms this card"));
+    }
+    Ok(())
+}
+
+/// Accepting a compute-share offer is the owner's: its confirm too, before
+/// the offer is looked up.
+fn share_accept_floor(c: &VaultCaller, action: &str, bound: Option<&str>) -> Result<(), VaultError> {
+    let accept = action == k2_core::compute::trust::CONFIRM_TRUST && bound.is_some_and(|b| b.starts_with(crate::agent_access::presence::SHARE_ACCEPT_BOUND));
+    let owner = !c.is_passport() && matches!(c.actor, Actor::Owner | Actor::Login { role: k2_vault::Role::Owner, .. });
+    if accept && !owner {
+        return Err(err("owner_only", 403, "only the server's owner accepts a shared machine"));
+    }
+    Ok(())
+}
+
 /// What a confirm for `action` is bound to and the words the person reads:
 /// the daemon's own form of `secretId` (a folder, a key, a plan's digest,
 /// a stored request), never the client's label where the daemon knows
@@ -2959,11 +2982,21 @@ fn bound_step(vault: &LocalVault, c: &VaultCaller, action: &str, b: &ConfirmBody
             return Err(err("clone_plan_mismatch", 400, "the plan changed; preview the clone again"));
         }
         (Some(sid), reason)
-    } else if let Some(reason) = crate::permission::actions::vault::confirm_reason(action, b.secret_id.as_deref()) {
-        // The share card: the sheet says what's being shared with whom from
-        // the request's stored values, never from the client's label.
-        let reason = reason.map_err(|m| err("bad_secret_id", 400, m))?;
-        (b.secret_id.clone(), reason)
+    } else if let Some(card) = crate::permission::actions::vault::confirm_card(action, b.secret_id.as_deref()) {
+        // The share card, read once. Its floor first, before anything about
+        // what it sends where is looked up (an Owner-floor card's confirm is
+        // the owner's); then the sheet says what's being shared with whom
+        // from the request's stored values, never from the client's label.
+        let r = card.map_err(|m| err("bad_secret_id", 400, m))?;
+        card_floor(c, &r)?;
+        let reason = crate::permission::actions::vault::confirm_words(&r);
+        // A compute grant's confirm is bound to what its Allow sends where,
+        // not only to the card (the client still names the card).
+        let bound = match crate::permission::actions::vault_grant_compute::binding_of(&r) {
+            Some(bound) => Some(bound.map_err(|m| err("stale", 409, m))?),
+            None => b.secret_id.clone(),
+        };
+        (bound, reason)
     } else if let Some(reason) = crate::permission::actions::chat_cards::confirm_reason(action, b.secret_id.as_deref()) {
         // The chat key and Space governance cards: the sheet says what
         // changes from the request's stored values.
@@ -3006,7 +3039,10 @@ fn bound_step(vault: &LocalVault, c: &VaultCaller, action: &str, b: &ConfirmBody
         // the agent, the switch or the phone from this server's records.
         let reason = reason.map_err(|m| err("bad_secret_id", 400, m))?;
         (b.secret_id.clone(), reason)
-    } else if let Some(reason) = crate::compute_trust::confirm_reason(action, b.secret_id.as_deref()) {
+    } else if let Some(reason) = {
+        share_accept_floor(c, action, b.secret_id.as_deref())?;
+        crate::compute_trust::confirm_reason(action, b.secret_id.as_deref())
+    } {
         // Node rosters, lanes, seats, secrets consent and signer pairing
         // (11-07 review H1): the sheet says the stored request, the pinned
         // owner or the waiting pairing, never the client's label; nothing
