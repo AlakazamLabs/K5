@@ -8,6 +8,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { navListedProjects } from '@/components/Sidebar/Sidebar'
+import { workingAgents, type RetiredInfo } from '@/lib/agent-retire'
 import { DROP_LINE_CAP_PX } from '@/components/Sidebar/row-drag-reorder'
 import {
   dropMarkAt,
@@ -48,6 +49,25 @@ describe('sidebar tiles: order', () => {
     expect(rest.map((x) => x.id)).toEqual(['a', 'c', 'e', 'f'])
     // The order reads only the projects and the group: no status goes in.
     expect(tileZones.length).toBe(2)
+  })
+
+  it('guard: a retired agent is in neither zone, as in the nav', () => {
+    const gone: RetiredInfo = { at: 1, note: '', successor: '' }
+    const withRetired: (P & { retired?: RetiredInfo | null })[] = [
+      ...FIXTURE,
+      { ...p('r1', 1, null), retired: gone },
+      { ...p('r2', 0, null), retired: gone },
+      { ...p('r3', 0, 'g1'), retired: gone },
+      { ...p('w', 0, null), retired: null },
+    ]
+    for (const group of [null, 'g1', 'g2']) {
+      const { pinned, rest } = tileZones(withRetired, group)
+      // The nav's pins and its list under the picker (Sidebar.tsx).
+      const today = [...workingAgents(withRetired).filter((x) => x.pinned), ...navListedProjects(withRetired, group)]
+      expect([...pinned, ...rest].map((x) => x.id), String(group)).toEqual(today.map((x) => x.id))
+      expect([...pinned, ...rest].some((x) => x.retired), String(group)).toBe(false)
+    }
+    expect(tileZones(withRetired, null).rest.map((x) => x.id)).toEqual(['a', 'c', 'e', 'f', 'w'])
   })
 })
 

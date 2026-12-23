@@ -112,17 +112,22 @@ export function cutRing(avatarCut: number, out: number, width: number): { outer:
 interface Orderable {
   pinned: number | boolean
   focusGroupId: string | null
+  /** Set on a retired agent's row (lib/agent-retire's RetiredInfo). */
+  retired?: unknown
 }
 
 /** Today's nav order, split as the nav splits it: the pins (in the store's
  *  order), then the list under the focus group picker: unpinned agents in
  *  the picked group plus the ungrouped ones (all of them with no group
  *  picked). The same rule as Sidebar's `navListedProjects` (a guard test
- *  holds the two together). Status never moves an agent: needs-you is
- *  never sorted up. */
+ *  holds the two together): only the agents that work here, so a retired
+ *  one is in neither zone, as in the nav (lib/agent-retire's
+ *  `workingAgents`). Status never moves an agent: needs-you is never
+ *  sorted up. */
 export function tileZones<P extends Orderable>(projects: readonly P[], groupId: string | null): { pinned: P[]; rest: P[] } {
-  const pinned = projects.filter((p) => p.pinned)
-  const unpinned = projects.filter((p) => !p.pinned)
+  const working = projects.filter((p) => !p.retired)
+  const pinned = working.filter((p) => p.pinned)
+  const unpinned = working.filter((p) => !p.pinned)
   const rest = groupId === null ? unpinned : unpinned.filter((p) => p.focusGroupId === groupId || p.focusGroupId == null)
   return { pinned, rest }
 }
