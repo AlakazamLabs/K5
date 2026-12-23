@@ -1051,8 +1051,10 @@ impl DaemonPtySession {
     /// [`Self::spawn`] of a child [`Self::plan_child`] planned (kessel-term
     /// hands a pane launch here, planned once).
     pub(crate) fn spawn_planned(mut cfg: DaemonPtyConfig, planned: Planned) -> Result<Arc<Self>, io::Error> {
-        let Prepared { child_env, shell, store_args, pane_guard, pane_spec } = Self::finish_child(&cfg, planned)?;
-        let mut child_env = child_env;
+        let Prepared { mut child_env, shell, store_args, pane_guard, pane_spec } = Self::finish_child(&cfg, planned)?;
+        // The engine is named here, where it starts the child (an isolated
+        // start's program gets it through the wrap below).
+        child_env.insert(TERMINAL_ENGINE_ENV.to_string(), "classic".to_string());
         let cols = cfg.cols.max(1);
         let rows = cfg.rows.max(1);
 
@@ -3998,6 +4000,11 @@ mod kessel_tests;
 mod kessel;
 use kessel::Planned;
 pub use kessel::trace_engine;
+
+/// The engine a terminal's program runs on (`classic` or `kessel-term`),
+/// named where that engine starts it. A session adopted after a restart
+/// keeps what its program was started with.
+pub const TERMINAL_ENGINE_ENV: &str = "K5_TERMINAL_ENGINE";
 #[cfg(any(test, feature = "test-util"))]
 pub use kessel::TEST_ENGINE_TRACE_ENV;
 #[path = "daemon_pty_hosted.rs"]

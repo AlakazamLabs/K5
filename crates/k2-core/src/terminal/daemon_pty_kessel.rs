@@ -151,7 +151,8 @@ impl DaemonPtySession {
 
     /// Start a child planned for kessel-term (typed keys or no pane) on `backend`.
     fn spawn_kessel_planned(cfg: DaemonPtyConfig, planned: Planned, backend: Arc<dyn kessel_term::PtyBackend>) -> Result<Arc<Self>, io::Error> {
-        let Prepared { child_env, shell, store_args, pane_guard, pane_spec } = Self::finish_child(&cfg, planned)?;
+        let Prepared { mut child_env, shell, store_args, pane_guard, pane_spec } = Self::finish_child(&cfg, planned)?;
+        child_env.insert(TERMINAL_ENGINE_ENV.to_string(), "kessel-term".to_string());
         // The plan was no pane, so nothing was minted or armed.
         if pane_guard.is_some() || pane_spec.is_some() {
             return Err(io::Error::other("kessel-term: a pane launch starts on the classic path"));

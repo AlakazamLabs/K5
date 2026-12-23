@@ -103,8 +103,9 @@ fn a_plain_session_starts_on_kessel_term_with_the_classic_child() {
     assert_eq!(f.s.backend_name(), "kessel-term");
     assert!(f.s.kessel_session().is_some());
     let spec = f.host.spec.lock().clone().expect("kessel-term was asked to spawn");
-    let got_env: HashMap<String, String> = spec.env.iter().cloned().collect();
-    assert_eq!(got_env, want.child_env, "the classic child's environment, whole");
+    let mut got_env: HashMap<String, String> = spec.env.iter().cloned().collect();
+    assert_eq!(got_env.remove(TERMINAL_ENGINE_ENV).as_deref(), Some("kessel-term"), "the engine it runs on");
+    assert_eq!(got_env, want.child_env, "the classic child's environment, whole, besides the engine's name");
     assert_eq!(got_env.get("TERM").map(String::as_str), Some("xterm-256color"));
     assert_eq!(got_env.get("CLAUDE_CODE_FORCE_SYNC_OUTPUT").map(String::as_str), Some("1"));
     assert_eq!(got_env.get("K5_TEST_MARK").map(String::as_str), Some("1"));
@@ -591,4 +592,35 @@ fn no_source_sets_a_fixed_terminal_name() {
         }
     }
     assert!(found.is_empty(), "the terminal named by a fixed word: {found:?}");
+}
+
+/// Each engine names itself to the program it starts: K5_TERMINAL_ENGINE is
+/// `kessel-term` on the new engine and `classic` on the classic path (a
+/// caller's value never wins: the engine that starts it decides). Bite:
+/// name it in the shared prelude instead.
+#[cfg(unix)]
+#[test]
+fn each_engine_names_itself_to_its_program() {
+    let theirs = HashMap::from([(TERMINAL_ENGINE_ENV.to_string(), "made-up".to_string())]);
+    let f = spawn_fake(DaemonPtyConfig { env: theirs.clone(), ..plain() });
+    let spec = f.host.spec.lock().clone().expect("kessel-term was asked to spawn");
+    let env: HashMap<String, String> = spec.env.iter().cloned().collect();
+    assert_eq!(env.get(TERMINAL_ENGINE_ENV).map(String::as_str), Some("kessel-term"));
+    let cfg = DaemonPtyConfig {
+        program: Some("/bin/sh".into()),
+        args: vec!["-c".into(), "printf 'E=%s.\\n' \"$K5_TERMINAL_ENGINE\"; sleep 30".into()],
+        env: theirs,
+        ..plain()
+    };
+    let s = {
+        let _env = crate::test_env::lock();
+        DaemonPtySession::spawn(cfg).expect("a classic session")
+    };
+    let mut line = String::new();
+    until("the program's line", || {
+        line = s.visible_text_rows().into_iter().find(|r| r.starts_with("E=")).unwrap_or_default();
+        line.ends_with('.')
+    });
+    s.kill();
+    assert_eq!(line, "E=classic.");
 }
