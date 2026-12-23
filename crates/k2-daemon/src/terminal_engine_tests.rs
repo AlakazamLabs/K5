@@ -123,16 +123,18 @@ fn the_read_says_when_this_server_keeps_workspace_terminals_on_the_current_engin
 #[test]
 fn the_owner_or_an_admin_changes_it_and_each_change_is_audited() {
     crate::test_support::with_temp_home(|| {
+        // The agents' own identity off, whatever this box has: no identityNote.
+        let _off = k2_core::test_env::EnvVar::set(k2_core::agent_cgroup::ENV_SWITCH, "0");
         let r = handle_set_in(true, Some("user:bea"), Some("true"));
         assert_eq!(r.status, "200 OK", "{}", r.body);
-        assert_eq!(body(&r), json!({ "on": true, "available": true, "canChange": true, "note": NOTE, "changed": true }));
+        assert_eq!(body(&r), json!({ "on": true, "available": true, "canChange": true, "note": NOTE, "identityNote": null, "changed": true }));
         assert_eq!(flips().len(), 1);
         assert_eq!(flips()[0]["outcome"], "on");
         let r = handle_set_in(true, Some("owner-token"), Some("true"));
         assert_eq!(body(&r)["changed"], json!(false));
         assert_eq!(flips().len(), 1, "no change, no audit line");
         let r = handle_set_in(true, Some("owner-token"), Some("false"));
-        assert_eq!(body(&r), json!({ "on": false, "available": true, "canChange": true, "note": NOTE, "changed": true }));
+        assert_eq!(body(&r), json!({ "on": false, "available": true, "canChange": true, "note": NOTE, "identityNote": null, "changed": true }));
         assert_eq!(flips().len(), 2);
         assert_eq!(flips()[1]["outcome"], "off");
     });
