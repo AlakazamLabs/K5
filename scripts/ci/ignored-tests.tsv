@@ -52,6 +52,7 @@ k2-core	lib	git::write_tests::child_writes_without_git	unix	child-helper	every_w
 k2-core	lib	gitx::tests::tripwire_child_reads_with_a_fake_git	unix	child-helper	the_door_never_runs_a_git_program	-	-	child process verifying gitx reads never invoke git binary
 k2-core	lib	overlay::store::store_open_tests::hold_lock_child	any	child-helper	a_second_process_holding_the_lock_fails_then_heals_without_a_restart	-	-	child process holding redb lock for overlay store recovery test
 k2-core	lib	skin::tests::resolve_timing_on_a_busy_room_shape	any	bench	-	k2-core	2026-12-12	manual skin room resolve timing benchmark
+k2-core	lib	terminal::ptyd::legacy_snapshot::tests::print_the_fixture	any	tool	-	-	-	makes the 0.47.7 saved-screen fixture; run by hand with --ignored --nocapture
 k2-core	lib	tunnel::connector::tests::live_start_stop_roundtrip	any	manual-hw	-	k2-core	2026-12-16	spawns real frpc against live external relay service
 k2-core	test:sim_live_ios_p4	the_rollback_streams_protocol_3_through_the_daemon	feature:sim-live-ios	manual-hw	-	k2-core	2026-11-14	live iOS Simulator protocol 3 rollback check with K2_SIM_HELPER_ENCODE=0
 k2-core	test:thread_store_disk_full	disk_full_child	unix	child-helper	a_write_error_heals_without_a_restart_and_loses_nothing	-	-	child process simulating disk-full write error for thread store
@@ -73,7 +74,9 @@ k2-daemon	lib	apps::compat::last_sign_in_real_pg::real_pg_every_door_s_sign_in_r
 k2-daemon	lib	apps::compat::on_hold_real_pg::real_pg_compat_on_holds_the_database_until_its_record	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::pool::real_pg::real_pg_a_failed_check_or_statement_rolls_back_and_timeouts_hold	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::pool::real_pg::real_pg_a_new_password_gets_a_new_pool_and_a_wrong_one_is_unavailable	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::pool::real_pg::real_pg_a_reply_over_the_limit_is_refused_and_the_next_one_answers	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::pool::real_pg::real_pg_claims_never_choose_the_role	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::pool::real_pg::real_pg_limits_share_one_pool	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::pool::real_pg::real_pg_nothing_outlives_its_request_on_a_pooled_connection	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::pool::real_pg::real_pg_pool_sets_role_and_claims_per_request	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::real_pg_compat::real_pg_compat_identity_and_policy_drill	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
@@ -84,6 +87,7 @@ k2-daemon	lib	apps::compat::rest_door::real_pg::real_pg_the_link_takes_the_serve
 k2-daemon	lib	apps::compat::rest_door::real_pg::real_pg_the_public_host_serves_supabase_js_shapes_as_the_caller	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::storage_oracle::oracle_render_diff	any	script	scripts/test/storage-oracle.sh	-	-	storage-api and imgproxy oracle diff run by storage-oracle.sh
 k2-daemon	lib	apps::compat::storage_oracle::oracle_storage_diff	any	script	scripts/test/storage-oracle.sh	-	-	storage-api and imgproxy oracle diff run by storage-oracle.sh
+k2-daemon	lib	apps::compat::storage_real_pg::real_pg_storage_connections_after_a_refusal_and_new_limits	any	script	scripts/test/storage-realpg.sh	-	-	real Postgres storage drill run by storage-realpg.sh
 k2-daemon	lib	apps::compat::storage_real_pg::real_pg_storage_door	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::storage_real_pg::real_pg_storage_import	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::storage_real_pg::real_pg_storage_render	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
@@ -135,7 +139,10 @@ k2-daemon	test:agent_isolation_kernel_integration	sockblock_inventory_record_onl
 k2-daemon	test:agent_isolation_kernel_integration	sockblock_record_logs_and_off_is_the_bite	linux	script	scripts/agent-isolation-sockblock-rows.sh	-	-	sockblock enforce and record row check in delegated unit
 k2-daemon	test:agent_isolation_kernel_integration	the_bites_each_guarantee_fails_without_its_mechanism	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
 k2-daemon	test:agent_isolation_kernel_integration	the_five_step_demo_on_a_real_kernel	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
+k2-daemon	test:fenced_start_over_ptyd_integration	a_chat_in_a_fenced_worktree_is_saved_and_resumed	linux	unscripted-legacy	-	k2-daemon	2026-12-22	a real Landlock fence over k2-ptyd; no checked-in script runs it yet
 k2-daemon	test:fenced_start_over_ptyd_integration	a_fenced_session_gets_its_environment_and_nothing_of_the_helpers	linux	unscripted-legacy	-	k2-daemon	2026-12-17	real Landlock fenced start over ptyd test awaiting runner script
+k2-daemon	test:fenced_start_over_ptyd_integration	a_session_in_a_worktree_is_fenced_and_works_however_it_starts	linux	unscripted-legacy	-	k2-daemon	2026-12-22	a real Landlock fence over k2-ptyd; no checked-in script runs it yet
+k2-daemon	test:fenced_start_over_ptyd_integration	everyday_work_in_a_worktree_tab_and_what_the_fence_closes	linux	unscripted-legacy	-	k2-daemon	2026-12-22	a real Landlock fence over k2-ptyd; no checked-in script runs it yet
 k2-daemon	test:it_apps	docs_rename_integration::z_how_long_a_folder_of_100_000_files_takes	any	bench	-	k2-daemon	2026-12-17	manual 100000-file folder rename timing measurement
 k2-daemon	test:it_apps	publish_service_dsn_integration::real_pg_a_service_logs_in_with_the_address_it_asked_for	any	unscripted-legacy	-	k2-daemon	2026-12-20	real Postgres service DSN drill without a checked-in drills script
 k2-daemon	test:it_mail	email_notify_live::email_notify_live	any	unscripted-legacy	-	k2-daemon	2026-12-01	live Stalwart email notification test awaiting runner script
@@ -247,6 +254,7 @@ k2-root-helper	test:root_e2e_linux	sudo_root_e2e	linux	script	scripts/ci/sudo-ro
 k2-root-proto	lib	agent_badge::tests::write_committed_objects	any	tool	-	-	-	fixture regeneration helper that writes committed BPF objects
 k2-root-proto	lib	agent_scope_policy::dbus_tests::the_bus_policy_parses_under_dbus_daemon_and_a_member_without_an_interface_does_not	not-linux	cfg-attr	-	-	-	dbus-daemon policy check runs normally on Linux and is skipped off Linux
 k2-scenerender	lib	spawn::tests::spawn_cost_from_a_large_process	unix	bench	-	k2-scenerender	2026-12-10	manual spawn latency measurement with K2_SPAWN_BENCH_MB
+k2-sql	lib	db_query::real_pg::real_pg_a_query_reads_changes_and_refuses	any	script	scripts/test/db-query-drills.sh	-	-	real Postgres db query drill run by db-query-drills.sh on 16 and 17
 k2-sql	lib	db_roles::aftermath_real_pg::real_pg_a_rotation_cut_off_before_its_password_is_failed	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
 k2-sql	lib	db_roles::aftermath_real_pg::real_pg_a_step_that_waited_looks_at_the_database_again	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
 k2-sql	lib	db_roles::aftermath_real_pg::real_pg_a_table_that_is_gone_doesn_t_keep_a_step_open	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
@@ -357,6 +365,8 @@ k2-sql	lib	tests::real_pg_lock::real_pg_principal_lock_owner_and_boot_pass	any	s
 k2-sql	lib	tests::real_pg_majors::real_pg_majors_side_by_side	any	unscripted-legacy	-	k2-sql	2026-12-14	real Postgres side-by-side majors drill without a checked-in drills script
 k2-sql	lib	tests::real_pg_migrate_dir::real_pg_migrate_runs_files_in_the_workspace	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
 k2-sql	lib	tests::real_pg_named::real_pg_named_cluster_beside_a_hand_made_one	any	unscripted-legacy	-	k2-sql	2026-12-19	real Postgres named cluster drill without a checked-in drills script
+k2-sql	lib	tests::real_pg_no_main::real_pg_an_upgrade_after_an_empty_main_was_added_by_hand	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres 16 and 17 drill run by db-restore-drills.sh nomain (REALPG_NOMAIN=1)
+k2-sql	lib	tests::real_pg_no_main::real_pg_named_clusters_and_no_5432_cluster	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres 16 and 17 drill run by db-restore-drills.sh nomain (REALPG_NOMAIN=1)
 k2-sql	lib	tests::real_pg_query_errors::real_pg_query_errors_and_row_cap	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
 k2-sql	lib	tests::real_pg_server_role::real_pg_principal_helpers_are_the_server_logins	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
 k2-vault	test:handover_rekey_steps	child_rekeys_then_ends_the_process	any	child-helper	a_process_ended_at_each_rekey_step_leaves_one_live_key	-	-	child process that exits mid-rekey for crash-recovery test

@@ -38,8 +38,11 @@ k5-agent-link	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-te
 k5-agent-profiles	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
 k5-agent-proto	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
 k5-cli	partial-legacy	scripts/brand/k5-build.sh	k5-cli	2026-12-21	only update filter runs in k5-build.sh; wire full parity suite
-k5-guest-proto	untested-legacy	-	k2-core	2026-12-21	tracked untested crate to wire into checks.sh rust-test
+k5-guest	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
+k5-guest-proto	ci	scripts/ci/checks.sh	-	-	full crate tested in checks.sh rust-test
 k5-handover	partial-legacy	scripts/test/k5-handover-mark-bite.sh	k5-cli	2026-12-21	only brand_mark integration test runs in script; wire full crate
+k5c	script	scripts/ci/mac-tests.sh	-	-	full crate tested in scripts/ci/mac-tests.sh; checks.sh runs cargo check only
+k5c-svc	script	scripts/ci/mac-tests.sh	-	-	full crate tested in scripts/ci/mac-tests.sh
 kessel-attest	untested-legacy	-	kessel	2026-12-21	tracked untested crate to wire into checks.sh rust-test
 kessel-audio	untested-legacy	-	kessel	2026-12-21	tracked untested crate to wire into checks.sh rust-test
 kessel-frame-ring	untested-legacy	-	kessel	2026-12-21	tracked untested crate to wire into checks.sh rust-test

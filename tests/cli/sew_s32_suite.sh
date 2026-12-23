@@ -19,14 +19,14 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 # The session's settings stay out, but for the program under test.
 for v in $(env | grep -oE '^(K2|K2SO|K5)_[A-Za-z0-9_]+' | grep -vx K5_CLI_UNDER_TEST); do unset "$v"; done
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}/sew-s32"
-# The builds, the test programs and the scripts take the brand under test.
+# The builds, the test programs and the scripts take the brand under test
+# (each script started as itself, so the coverage gate sees which ones run).
 brand_cargo() { K2_BRAND_DIR="$PWD/brand/$BRAND_CLI" cargo "$@"; }
-brand_script() { K2_BRAND_DIR="$PWD/brand/$BRAND_CLI" bash "$@"; }
 
 brand_cargo build -p k2-ptyd -p k2-daemon
-brand_script tests/cli/hostchat_headless_smoke.sh
-brand_script tests/cli/hostchat_s32_cli.sh
-brand_script tests/cli/hostchat_cli.sh
+K2_BRAND_DIR="$PWD/brand/$BRAND_CLI" bash tests/cli/hostchat_headless_smoke.sh
+K2_BRAND_DIR="$PWD/brand/$BRAND_CLI" bash tests/cli/hostchat_s32_cli.sh
+K2_BRAND_DIR="$PWD/brand/$BRAND_CLI" bash tests/cli/hostchat_cli.sh
 brand_cargo test -p k2-daemon --test grant_hook_integration
 brand_cargo test -p k2-daemon --test it_chat -- chat_pass_mint_integration::
 echo "sew S32 suite: all passed"

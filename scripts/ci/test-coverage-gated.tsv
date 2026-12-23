@@ -40,6 +40,7 @@ os	k2-vault	windows	unrun-legacy	-	k2-security	2026-12-21	Windows DPAPI and ACL 
 os	k2-winsec	windows	unrun-legacy	-	k2-security	2026-12-21	Windows security crate tests without checked-in Windows runner script
 os	k5-cli	macos	unrun-legacy	-	k5-cli	2026-12-21	macOS CLI tests without checked-in macOS runner script
 os	k5-cli	windows	unrun-legacy	-	k5-cli	2026-12-21	Windows CLI and Git Bash tests without checked-in Windows runner script
+os	k5c	windows	unrun-legacy	-	k5c	2026-12-22	Windows-only interrupt tests without a checked-in Windows runner script
 os	kessel-audio	apple	manual-hw	-	kessel	2026-12-21	Apple CoreAudio tests requiring macOS or iOS audio host
 os	kessel-audio	macos	manual-hw	-	kessel	2026-12-21	macOS microphone and device tests requiring desktop permissions
 os	kessel-audio	windows	manual-hw	-	kessel	2026-12-21	Windows WASAPI audio test requiring Windows audio host
