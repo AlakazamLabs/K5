@@ -79,7 +79,7 @@ pub fn read(a: &Args) -> Result<Job, String> {
         return Err("--no-push sends no folder, so it doesn't go with --push, --cwd, --with-git or --push-secrets".into());
     }
     let mut spec = json!({"argv": argv, "env": env(a)?, "source": !no_push});
-    if let Some(s) = choice(a, "size", &["s", "m", "l"])? {
+    if let Some(s) = choice(a, "size", &["s", "m", "l", "xl"])? {
         spec["size"] = s.into();
     }
     if let Some(s) = choice(a, "network", &["public", "none"])? {

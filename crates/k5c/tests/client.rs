@@ -328,7 +328,7 @@ fn our_own_failures_are_125() {
     let f = Fake::new(&[], exit(0));
     for (args, says) in [
         (&["run", "npm", "test"][..], "after --"),
-        (&["run", "--size", "xl", "--", "x"], "--size is one of s, m, l"),
+        (&["run", "--size", "xxl", "--", "x"], "--size is one of s, m, l, xl"),
         (&["run", "--timeout", "30", "--", "x"], "90s, 30m"),
         (&["run", "--no-push", "--timeout", "2h1s", "--", "x"], "--timeout 2h1s: at most 2h"),
         (&["run", "--no-push", "--timeout", "3h", "--", "x"], "(timeout_secs: 1-7200)"),
@@ -361,7 +361,7 @@ fn our_own_failures_are_125() {
 fn a_wrong_command_line_is_said_before_a_missing_address() {
     let d = tempfile::tempdir().unwrap();
     for (args, says) in [
-        (&["run", "--size", "xl", "--", "x"][..], "--size is one of s, m, l"),
+        (&["run", "--size", "xxl", "--", "x"][..], "--size is one of s, m, l, xl"),
         (&["run", "--timeout", "30", "--", "x"], "90s, 30m"),
         (&["run", "npm", "test"], "after --"),
         (&["logs", "../me"], "isn't a run's id"),
@@ -1349,6 +1349,10 @@ fn what_run_asks_for() {
         "network": "none", "label": "it's", "source": false});
     assert_eq!(spec, want);
     assert!(f.get().seen[0].head.contains("\r\nUser-Agent: k5c/"));
+    let o = go(&mut k5c(&f.url, &["run", "--no-push", "--size", "xl", "--", "x"]));
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let posts: Vec<Value> = f.get().seen.iter().filter(|s| s.method == "POST" && s.path == "/v1/runs").map(|s| serde_json::from_slice(&s.body).unwrap()).collect();
+    assert_eq!(posts.iter().map(|p| p["size"].as_str().unwrap()).collect::<Vec<_>>(), ["l", "xl"]);
 }
 
 #[test]
@@ -1411,6 +1415,8 @@ fn get_list_cancel_usage_whoami() {
     assert_eq!((o.status.code(), err(&o)), (Some(0), format!("[k5c] cancelling · {ID}\n")));
     let o = run(&f, &["usage", "--month", "2026-11"]);
     assert_eq!(out(&o), "month     2026-11\nruns      3\nbilled    S 0s · M 1h 1m 40s · L 1m 0s\ncost      $0.037\n");
+    let o = run(&f, &["usage", "--month", "2026-10"]);
+    assert_eq!(out(&o), "month     2026-10\nruns      3\nbilled    S 0s · M 1h 1m 40s · L 1m 0s · XL 2m 0s\ncost      $0.037\n");
     let o = run(&f, &["whoami"]);
     assert_eq!(out(&o), "account   acct_1\ntoken     tok1\nmay       run, usage\nexpires   2026-12-17 20:15:03Z\nlargest   L\ncap       $5.00 a month\nat once   7 running, 50 queued\n");
     let o = run(&f, &["get", "r_ffffffffffffffff"]);

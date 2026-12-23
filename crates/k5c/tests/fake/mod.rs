@@ -158,7 +158,7 @@ fn spec_ok(v: &Value) -> Result<(), String> {
             "argv" => v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string)),
             "env" => v.as_object().unwrap_or(&none).values().all(Value::is_string),
             "cwd" | "label" => v.is_string(),
-            "size" => matches!(v.as_str(), Some("s" | "m" | "l")),
+            "size" => matches!(v.as_str(), Some("s" | "m" | "l" | "xl")),
             "network" => matches!(v.as_str(), Some("public" | "none")),
             "timeout_secs" => v.as_u64().is_some_and(|n| (1..=7200).contains(&n)),
             "source" => v.is_boolean(),
@@ -294,7 +294,8 @@ fn serve(c: Box<dyn Conn>, state: &Mutex<State>) -> std::io::Result<()> {
         ("GET", "/v1/usage") => (
             200,
             json!({"month": path.split("month=").nth(1).unwrap_or("2026-12"), "runs": 3,
-                "billed_secs": {"s": 0, "m": 3700, "l": 60}, "cost_microusd": 37000}),
+                "billed_secs": if path.contains("month=2026-10") { json!({"s": 0, "m": 3700, "l": 60, "xl": 120}) } else { json!({"s": 0, "m": 3700, "l": 60}) },
+                "cost_microusd": 37000}),
         ),
         _ => (404, serde_json::from_str(&refusal("not_found", "no such thing")).unwrap()),
     };

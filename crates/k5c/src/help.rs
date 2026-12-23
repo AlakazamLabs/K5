@@ -43,7 +43,8 @@ Runs CMD in a fresh Linux microVM and deletes it at the end. The job's stdout an
 come back as they are; k5c's own lines go to stderr behind [k5c]. The last one:
   [k5c] exit 0 · 4m 12s · M · $0.0025 · r_00112233aabbccdd
 
-  --size s|m|l           2, 4 or 8 CPUs with 4, 8 or 16 GB (default m)
+  --size s|m|l|xl        2, 4, 8 or 16 CPUs with 4, 8, 16 or 32 GB (default m; xl only
+                         with a token made for it)
   --timeout 30m          stop it after this long (90s, 30m, 1h30m; default 2h)
   --network public|none  default public
   --env K=V, --env K     a variable for it; K alone takes your value. Repeat for more

@@ -272,7 +272,8 @@ fn usage(v: &Value) -> String {
     rows(&[
         ("month", text(&v["month"])),
         ("runs", text(&v["runs"])),
-        ("billed", ["s", "m", "l"].map(by_size).join(" · ")),
+        // XL only when it has a part: most tokens can't run it.
+        ("billed", ["s", "m", "l", "xl"].into_iter().filter(|s| *s != "xl" || billed[s].as_u64().unwrap_or(0) > 0).map(by_size).collect::<Vec<_>>().join(" · ")),
         ("cost", out::money(v["cost_microusd"].as_u64().unwrap_or(0))),
     ])
 }
