@@ -158,6 +158,7 @@ mod tests {
         assert!(look(5_000).await.is_ok(), "it closed");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_query_is_known_by_its_path() {
         assert!(is_query("POST /cli/db/sql HTTP/1.1\r\nHost: x"));
