@@ -342,7 +342,7 @@ pub(crate) fn pid_path(cfg: &Path) -> PathBuf {
     cfg.with_extension("pid")
 }
 
-pub(crate) fn write_pid_record(rec: &PidRecord) {
+pub(crate) fn write_pid_record(rec: &PidRecord) -> Result<(), String> {
     let path = pid_path(&rec.cfg);
     let res = (|| -> std::io::Result<()> {
         let body = serde_json::to_vec(rec).map_err(std::io::Error::other)?;
@@ -355,9 +355,16 @@ pub(crate) fn write_pid_record(rec: &PidRecord) {
         }
         std::fs::rename(&tmp, &path)
     })();
-    if let Err(e) = res {
-        crate::log_debug!("[tunnel] WARN: write {}: {e}", path.display());
-    }
+    res.map_err(|e| format!("{} can't be written: {e}", path.display()))
+}
+
+/// Record the frpc just spawned as `pid` (its start-time `identity`, as
+/// [`proc_identity`] read it) for the next daemon to take up. `Err` says
+/// why there is no record: then a restart stops this frpc and starts
+/// another, a short break of remote access instead of none.
+pub(crate) fn record_spawn(pid: i32, identity: Option<String>, cfg: &Path, log_offset: u64) -> Result<(), String> {
+    let identity = identity.ok_or_else(|| format!("the start time of pid {pid} can't be read, not within {} ms either", crate::after_spawn::FOR.as_millis()))?;
+    write_pid_record(&PidRecord { pid, identity, cfg: cfg.to_path_buf(), log_offset })
 }
 
 pub(crate) fn read_pid_record(cfg: &Path) -> Option<PidRecord> {
@@ -506,10 +513,36 @@ pub(crate) fn spawn_logged(frpc: &Path, cfg: &Path, log: &Path) -> Result<(Child
     }
     let child = cmd.spawn().map_err(|e| format!("spawn frpc ({}): {e}", frpc.display()))?;
     let pid = child.id() as i32;
-    if let Some(identity) = proc_identity(pid) {
-        write_pid_record(&PidRecord { pid, identity, cfg: cfg.to_path_buf(), log_offset: offset });
+    match proc_identity(pid) {
+        Some(identity) => say_unrecorded(pid, record_spawn(pid, Some(identity), cfg, offset)),
+        None => {
+            // Just spawned, it can be missing from /proc for a few ms
+            // ([`crate::after_spawn`]): look again off the caller's lock (a
+            // tunnel start holds the state lock that status and stop wait
+            // for), and write the record unless a newer frpc's is there.
+            let cfg = cfg.to_path_buf();
+            let late = std::thread::Builder::new().name("k2-frpc-record".into()).spawn(move || {
+                let identity = crate::after_spawn::read(|| proc_identity(pid));
+                if read_pid_record(&cfg).is_some_and(|r| r.pid != pid) {
+                    return;
+                }
+                say_unrecorded(pid, record_spawn(pid, identity, &cfg, offset));
+            });
+            if let Err(e) = late {
+                say_unrecorded(pid, Err(format!("its start time can't be read now, and no thread to look again: {e}")));
+            }
+        }
     }
     Ok((child, pid, offset))
+}
+
+/// The log line for an frpc with no record for the next daemon.
+fn say_unrecorded(pid: i32, recorded: Result<(), String>) {
+    if let Err(why) = recorded {
+        crate::log_debug!(
+            "[tunnel] WARN: frpc pid {pid} has no record for the next daemon ({why}): a restart stops it and starts another, a short break of remote access"
+        );
+    }
 }
 
 /// Hand `on_line` the lines an adopted frpc already wrote this run (`log`
@@ -542,6 +575,22 @@ mod tests {
         assert!(!argv_is_our_frpc(&argv(voice), main));
         assert!(!argv_is_our_frpc(&argv(main), voice));
         assert!(argv_is_our_frpc(&argv(voice), voice));
+    }
+
+    #[test]
+    fn a_spawn_without_its_start_time_or_folder_has_no_record_and_says_why() {
+        let dir = crate::test_env::unique_temp_path("frpc-record");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("frpc.toml");
+        let why = record_spawn(4242, None, &cfg, 0).expect_err("no start time, no record");
+        assert!(why.contains("4242") && why.contains("start time"), "{why}");
+        assert!(!pid_path(&cfg).exists(), "nothing is written");
+        let gone = dir.join("missing").join("frpc.toml");
+        let why = record_spawn(4242, Some("st:1".into()), &gone, 0).expect_err("no folder, no record");
+        assert!(why.contains(&pid_path(&gone).display().to_string()), "{why}");
+        record_spawn(4242, Some("st:1".into()), &cfg, 7).expect("the record is written");
+        assert_eq!(read_pid_record(&cfg), Some(PidRecord { pid: 4242, identity: "st:1".into(), cfg: cfg.clone(), log_offset: 7 }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -628,7 +677,7 @@ mod tests {
 
         fn record(&self, identity: String) -> PidRecord {
             let rec = PidRecord { pid: self.child.id() as i32, identity, cfg: self.cfg.clone(), log_offset: 0 };
-            write_pid_record(&rec);
+            write_pid_record(&rec).expect("write the record");
             rec
         }
     }

@@ -1570,7 +1570,19 @@ pub fn start(
             );
             Some(rec)
         }
-        Err(frpc_proc::NoAdopt::NoRecord) => None,
+        Err(frpc_proc::NoAdopt::NoRecord) => {
+            // An frpc of this config that runs with no record to take it up
+            // is stopped below and a new one started: say so, it costs a
+            // short break of remote access. No frpc at all is the common case.
+            #[cfg(unix)]
+            if stray_frpc_alive(&frpc_config_path()) {
+                crate::log_debug!(
+                    "[tunnel] an frpc of this tunnel runs with no record of its start ({}): it is stopped and another started, a short break of remote access",
+                    frpc_proc::pid_path(&frpc_config_path()).display()
+                );
+            }
+            None
+        }
         // 0.46.6 (D7): the recorded frpc may dial another relay this box
         // knows — the old baked list now dialed as relay.k2.dev, a
         // fallback, a list k2.dev changed since. Adopt it as it is; the
