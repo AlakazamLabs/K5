@@ -31,7 +31,9 @@ impl kessel_term::ByteTap for OscByteTap {
 
 /// The environment naming a file where a test build writes one line per
 /// session start or adoption: `<engine> <sid> <why>` (a suite run on the
-/// new engine counts what ran where). A release build never writes it.
+/// new engine counts what ran where). Test builds only: a release build has
+/// neither the name nor any write.
+#[cfg(any(test, feature = "test-util"))]
 pub const TEST_ENGINE_TRACE_ENV: &str = "K5_TEST_ENGINE_TRACE";
 
 /// One line of [`TEST_ENGINE_TRACE_ENV`]'s file (test builds only).

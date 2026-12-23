@@ -102,7 +102,9 @@ pub use daemon_pty::{
     LabelSource, ScanRow, SubscriberViewport, ViewerRegistration, VisibleRow, RESIZE_DEBOUNCE_MS,
     SCROLLBACK_CAP,
 };
-pub use daemon_pty::{trace_engine, TEST_ENGINE_TRACE_ENV};
+pub use daemon_pty::trace_engine;
+#[cfg(any(test, feature = "test-util"))]
+pub use daemon_pty::TEST_ENGINE_TRACE_ENV;
 
 pub use sandbox::{
     build_worker_request, FailClosed, Microvm, Passthrough, SandboxBackend,

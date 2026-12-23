@@ -3997,7 +3997,9 @@ mod kessel_tests;
 #[path = "daemon_pty_kessel.rs"]
 mod kessel;
 use kessel::Planned;
-pub use kessel::{trace_engine, TEST_ENGINE_TRACE_ENV};
+pub use kessel::trace_engine;
+#[cfg(any(test, feature = "test-util"))]
+pub use kessel::TEST_ENGINE_TRACE_ENV;
 #[path = "daemon_pty_hosted.rs"]
 mod hosted;
 #[cfg(test)]
