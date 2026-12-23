@@ -122,7 +122,7 @@ pub(crate) fn rest_in(id: &str, abs: &Path) -> Option<String> {
 /// workspace holds it, whatever is on the disk there.
 pub(crate) fn placed_abs(path: &Path) -> Option<(String, String)> {
     let abs = lexical(path)?;
-    owner_of(&abs).or_else(|| target::nearest_placed_pub(&abs).map(|(id, _, rest)| (id, rest.to_string_lossy().replace('\\', "/"))))
+    owner_of(&abs).or_else(|| target::nearest_placed_pub(&abs).map(|(id, _, rest)| (id, k2_core::paths::slash_rel(&rest))))
 }
 
 /// The workspace whose root (any form) holds `abs`, innermost first, and

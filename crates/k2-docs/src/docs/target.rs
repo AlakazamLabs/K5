@@ -657,6 +657,12 @@ fn new_name_walls(rel: &str, shown: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Whether a path names `..` as one of its parts, with `/` or `\` between
+/// them: the text climbs, whichever separator the system it came from used.
+pub(crate) fn climbs(path: &str) -> bool {
+    path.split(['/', '\\']).any(|s| s == "..")
+}
+
 /// The new name `mv` asks for, from the request's text, before anything
 /// about it is looked up on the disk: relative to the doc's workspace, or
 /// absolute inside it (by a registered spelling of its root; a root reached
@@ -684,7 +690,7 @@ pub fn name_new(t: &Target, to: &str) -> Result<String, Refusal> {
                         for part in tail.iter().rev() {
                             rest.push(part);
                         }
-                        break rest.to_string_lossy().replace('\\', "/");
+                        break k2_core::paths::slash_rel(&rest);
                     }
                     tail.push(at.file_name().ok_or_else(outside)?.to_os_string());
                     at = at.parent().ok_or_else(outside)?;
@@ -693,11 +699,17 @@ pub fn name_new(t: &Target, to: &str) -> Result<String, Refusal> {
         }
     } else {
         // A relative name never climbs, as the jail has always refused.
-        if Path::new(to).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if climbs(to) {
             return Err(escapes());
         }
-        super::cross_gate::lexical_path(Path::new(to)).ok_or_else(escapes)?.to_string_lossy().replace('\\', "/")
+        // `/` between the parts; a `\` stays part of a name where the system
+        // allows one in a name.
+        k2_core::paths::slash_rel(&super::cross_gate::lexical_path(Path::new(to)).ok_or_else(escapes)?)
     };
+    // No part is `..`, by either separator (one inside a name, here).
+    if climbs(&rel) {
+        return Err(escapes());
+    }
     if rel.is_empty() {
         return Err(Refusal::bad("bad_request", "to names no file"));
     }

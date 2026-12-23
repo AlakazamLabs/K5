@@ -93,6 +93,11 @@ async fn a_new_name_without_the_right_answers_alike_whether_it_is_there() {
         std::fs::create_dir_all(&away).expect("away");
         symlink(&away, root.join("specs/out")).expect("a link out");
         cases.push(("specs/out/x.md".into(), Box::new({ let a = away.clone(); move || write(&a, "x.md", b"x") })));
+        // A `..` between backslashes: a name's parts on this system, a climb
+        // by its text. A link two folders up appears in between.
+        let up = rig.env.path().to_path_buf();
+        cases.push((r"specs\..\..\hostlink\x.md".into(), Box::new({ let (u, a) = (up.clone(), away.clone()); move || symlink(&a, u.join("hostlink")).expect("a link up there") })));
+        cases.push((abs(r"specs\..\..\hostlink2\x.md"), Box::new({ let (u, a) = (up.clone(), away.clone()); move || symlink(&a, u.join("hostlink2")).expect("a link up there") })));
     }
     let mut wrong = Vec::new();
     for (to, make) in &cases {
@@ -146,5 +151,17 @@ async fn moves_that_are_allowed_stay_allowed() {
         assert_eq!(r.json()["doc"]["path"], json!("notes/g.md"), "the answer names where it went: {}", r.body);
         assert!(root.join("notes/g.md").is_file(), "where the text says");
         assert!(!root.join("g.md").exists(), "not where the system would have gone");
+        // A backslash in a name is part of the name here: the file keeps it.
+        let r = rig.mv(OWNER, "notes/g.md", r"a\b.md").await;
+        assert_eq!((r.status, &r.json()["doc"]["path"]), (200, &json!(r"a\b.md")), "a name with a backslash: {}", r.body);
+        assert!(root.join(r"a\b.md").is_file() && !root.join("a").exists(), "one file named a\\b.md, no folder a");
+        // A `..` between backslashes climbs by its text, so it is refused
+        // even for the owner, whose right would let a plain name through.
+        for to in [r"specs\..\x.md".to_string(), root.join(r"specs\..\y.md").to_string_lossy().into_owned()] {
+            let r = rig.mv(OWNER, r"a\b.md", &to).await;
+            assert_eq!((r.status, r.code()), (400, "path_escapes".to_string()), "{to}: {}", r.body);
+        }
+        assert!(root.join(r"a\b.md").is_file(), "nothing moved");
+        assert!(!root.join(r"specs\..\x.md").exists() && !root.join(r"specs\..\y.md").exists(), "no file by that name");
     }
 }

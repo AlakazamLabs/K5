@@ -104,6 +104,10 @@ async fn an_output_without_the_right_answers_alike_whether_it_is_there() {
         symlink(&away, root.join("specs/away")).expect("a link out");
         let a = away.clone();
         rows.push(("a write share: a link out of the workspace".into(), "specs/away/e6.md".into(), Box::new(move || write(&a, "e6.md", b"x"))));
+        // A `..` between backslashes: a name's parts on this system, a climb
+        // by its text. A link two folders up appears in between.
+        let (up, away2) = (rig.env.path().to_path_buf(), away.clone());
+        rows.push(("a write share: a .. between backslashes".into(), r"specs\..\..\hostlink\e7.md".into(), Box::new(move || symlink(&away2, up.join("hostlink")).expect("a link up there"))));
     }
     let mut wrong = Vec::new();
     for (i, (what, out, make)) in rows.iter().enumerate() {
@@ -151,6 +155,19 @@ async fn exports_that_are_allowed_stay_allowed() {
     }
     let r = rig.export(OWNER, "notes/keep.md").await;
     assert_eq!((r.status, r.code()), (409, "exists".to_string()), "never over a file: {}", r.body);
+    // A backslash in a name is part of the name here: the output keeps it.
+    #[cfg(unix)]
+    {
+        let r = rig.export(OWNER, r"ex\ported.md").await;
+        assert_eq!(r.status, 200, "a name with a backslash: {}", r.body);
+        wait_until("the export lands", 30, || root.join(r"ex\ported.md").is_file()).await;
+        assert!(!root.join("ex").exists(), "one file, no folder ex");
+        // A `..` between backslashes climbs by its text: refused, owner too.
+        for out in [r"ex\..\x.md".to_string(), root.join(r"ex\..\y.md").to_string_lossy().into_owned()] {
+            let r = rig.export(OWNER, &out).await;
+            assert_eq!((r.status, r.code()), (400, "path_escapes".to_string()), "{out}: {}", r.body);
+        }
+    }
     let r = rig.export(&rig.pb, "specs/a.md").await;
     assert_eq!((r.status, r.code()), (409, "exists".to_string()), "a writer in the share, a name that is there: {}", r.body);
 }

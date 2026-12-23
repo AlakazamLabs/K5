@@ -431,13 +431,19 @@ fn place_out(out: &str, src: &Target, caller: &DocCaller) -> Result<Place, CliRe
         }
     } else {
         // A relative output never climbs, as the jail has always refused.
-        if Path::new(out).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if target::climbs(out) {
             return Err(target_refusal(target::Refusal { status: "400 Bad Request", code: "path_escapes", message: "out escapes its workspace".into() }));
         }
         let rel = super::cross_gate::lexical_path(Path::new(out))
             .ok_or_else(|| target_refusal(target::Refusal { status: "400 Bad Request", code: "path_escapes", message: "out escapes its workspace".into() }))?;
-        (src.project_id.clone(), src.root.clone(), rel.to_string_lossy().replace('\\', "/"))
+        // `/` between the parts; a `\` stays part of a name where the system
+        // allows one in a name.
+        (src.project_id.clone(), src.root.clone(), k2_core::paths::slash_rel(&rel))
     };
+    // No part is `..`, by either separator (one inside a name, here).
+    if target::climbs(&rel_in) {
+        return Err(target_refusal(target::Refusal { status: "400 Bad Request", code: "path_escapes", message: "out escapes its workspace".into() }));
+    }
     if rel_in.is_empty() {
         return Err(routes::bad("out names no file"));
     }
