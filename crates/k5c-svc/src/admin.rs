@@ -28,9 +28,10 @@ commands:
                                           10 minutes after its end
   account list
   token mint --account ACCOUNT [--scopes run,read,usage] [--expires-days N|never]
-             [--cap-microusd N] [--max-size s|m|l]
+             [--cap-microusd N] [--max-size s|m|l|xl]
                                           print the token, this once
-                                          (all scopes, 90 days, no cap, l)
+                                          (all scopes, 90 days, no cap, l;
+                                          xl only when asked for)
   token list
   token revoke TOKEN_ID
   close [--now]                           no new runs; --now stops every VM
@@ -221,7 +222,7 @@ fn admin(cfg: &Config, words: &[&str], mut a: Args) -> Result<(), Failed> {
                 // caps and prices comes near the database's largest number.
                 Some(c) => Some(c.parse::<u64>().ok().filter(|c| *c <= CAP_MAX).ok_or_else(|| format!("--cap-microusd: micro-dollars a month, at most {CAP_MAX}"))?),
             };
-            let max_size = a.take("--max-size").map_or(Some(VmSize::L), parse_size).ok_or_else(|| Some("--max-size: s, m or l".to_string()))?;
+            let max_size = a.take("--max-size").map_or(Some(VmSize::L), parse_size).ok_or_else(|| Some("--max-size: s, m, l or xl".to_string()))?;
             a.done()?;
             println!("{}", store.token_mint(&cfg.pepper()?, &Mint { account_id: account, scopes: &scopes, expires_at, cap_microusd, max_size }, now())?);
         }
@@ -259,7 +260,7 @@ fn admin(cfg: &Config, words: &[&str], mut a: Args) -> Result<(), Failed> {
             }
             for x in store.accounts()? {
                 let u = store.usage(&x.id, &month)?;
-                println!("{month}  {}  runs {}  s {}  m {}  l {} seconds  {} microusd", x.id, u.runs, u.secs[0], u.secs[1], u.secs[2], u.cost_microusd);
+                println!("{month}  {}  runs {}  s {}  m {}  l {}  xl {} seconds  {} microusd", x.id, u.runs, u.secs[0], u.secs[1], u.secs[2], u.secs[3], u.cost_microusd);
             }
         }
         _ => return Err(None),

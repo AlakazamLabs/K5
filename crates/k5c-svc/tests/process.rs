@@ -275,7 +275,7 @@ fn the_admin_commands() {
         (&["token", "mint", "--account", "nope"], 1),
         (&["token", "mint", "--account", &acct, "--scopes", "root"], 1),
         (&["token", "mint", "--account", &acct, "--expires-days", "0"], 1),
-        (&["token", "mint", "--account", &acct, "--max-size", "xl"], 1),
+        (&["token", "mint", "--account", &acct, "--max-size", "xxl"], 1),
         (&["token", "mint", "--account", &acct, "--cap-microusd", "1000000000001"], 1),
         (&["usage", "--month", "x"], 1),
         (&["token", "mint"], 2),

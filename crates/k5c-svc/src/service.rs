@@ -990,7 +990,7 @@ impl Service {
             return Err(err("closed", "the service is closed for now").retry(60));
         }
         let ask: Ask = serde_json::from_slice(body).map_err(|e| err("bad_request", parse_error(&e)))?;
-        let size = store::parse_size(&ask.size).ok_or_else(|| err("bad_request", "size: s, m or l"))?;
+        let size = store::parse_size(&ask.size).ok_or_else(|| err("bad_request", "size: s, m, l or xl"))?;
         let network = store::parse_network(&ask.network).ok_or_else(|| err("bad_request", "network: public or none"))?;
         if !(1..=TIMEOUT_MAX).contains(&ask.timeout_secs) {
             return Err(err("bad_request", format!("timeout_secs: 1-{TIMEOUT_MAX}")));

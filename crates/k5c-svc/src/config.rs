@@ -59,6 +59,10 @@ pub struct CapacityCfg {
     /// say. The default is root's own.
     #[serde(default = "default_max_vms")]
     pub max_vms: u64,
+    /// XL VMs at once (0: none here), so they can't take all the memory
+    /// the smaller sizes share. Each still needs its memory too.
+    #[serde(default = "default_max_xl")]
+    pub max_xl: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,13 +127,14 @@ impl Default for Limits {
     }
 }
 
-/// Micro-dollars per hour.
+/// Micro-dollars per hour. `xl` is twice `l`, set or not.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Prices {
     pub s: u64,
     pub m: u64,
     pub l: u64,
+    pub xl: Option<u64>,
 }
 
 impl Prices {
@@ -138,7 +143,7 @@ impl Prices {
             VmSize::S => self.s,
             VmSize::M => self.m,
             VmSize::L => self.l,
-            VmSize::Xl => self.l.saturating_mul(2),
+            VmSize::Xl => self.xl.unwrap_or(self.l.saturating_mul(2)),
         }
     }
 }
@@ -154,6 +159,9 @@ fn default_overhead() -> u64 {
 }
 fn default_max_vms() -> u64 {
     u64::from(k2_node::admin::vmlease::DEFAULT_MAX_VMS)
+}
+fn default_max_xl() -> u64 {
+    4
 }
 
 /// Where the service listens: never an address another machine can reach.
@@ -254,6 +262,9 @@ impl Config {
         if !(1..=u64::from(k2_node::admin::vmlease::MAX_VMS_MAX)).contains(&self.capacity.max_vms) {
             return Err(format!("capacity.max_vms: 1-{} (root's [microvm] max_vms)", k2_node::admin::vmlease::MAX_VMS_MAX));
         }
+        if self.capacity.max_xl > u64::from(k2_node::admin::vmlease::MAX_VMS_MAX) {
+            return Err(format!("capacity.max_xl: 0-{}", k2_node::admin::vmlease::MAX_VMS_MAX));
+        }
         if !(1..=8).contains(&self.capacity.cpu_oversub) {
             return Err("capacity.cpu_oversub: 1-8".into());
         }
@@ -282,8 +293,12 @@ impl Config {
         if !(1..=1_000_000).contains(&l.keep_runs) {
             return Err("limits.keep_runs: 1-1000000".into());
         }
-        if [self.prices.s, self.prices.m, self.prices.l].iter().any(|p| *p > 1_000_000_000) {
+        let prices = VmSize::ALL.map(|s| self.prices.of(s));
+        if prices.iter().any(|p| *p > 1_000_000_000) {
             return Err("prices: micro-dollars per hour, at most 1000 dollars".into());
+        }
+        if prices[3] != 2 * prices[2] {
+            return Err("prices.xl: twice l".into());
         }
         Ok(())
     }
@@ -294,6 +309,7 @@ impl Config {
             vcpus: self.capacity.vcpus * self.capacity.cpu_oversub,
             overhead_mib: self.capacity.vm_overhead_mib,
             max_vms: self.capacity.max_vms,
+            max_xl: self.capacity.max_xl,
         }
     }
 
@@ -367,13 +383,14 @@ mod tests {
     fn the_defaults_are_the_contract_s() {
         let c = Config::load(&file("cfg-ok", &text("127.0.0.1:8787"), 0o600)).unwrap();
         assert_eq!((c.limits.running, c.limits.queued, c.limits.source_bytes), (7, 50, 2 << 30));
-        assert_eq!(c.cap(), Capacity { mem_mib: 65536, vcpus: 96, overhead_mib: 128, max_vms: 32 });
+        assert_eq!(c.cap(), Capacity { mem_mib: 65536, vcpus: 96, overhead_mib: 128, max_vms: 32, max_xl: 4 });
         assert_eq!(c.capacity.max_vms, u64::from(k2_node::admin::vmlease::DEFAULT_MAX_VMS), "root's own default");
         for bad in ["0", "16385"] {
             let t = text("127.0.0.1:1").replace("vcpus = 48\n", &format!("vcpus = 48\nmax_vms = {bad}\n"));
             assert!(Config::load(&file("cfg-max-vms", &t, 0o600)).unwrap_err().contains("max_vms"), "{bad}");
         }
-        assert_eq!(c.prices.of(VmSize::L), 0);
+        assert_eq!((c.prices.of(VmSize::L), c.prices.of(VmSize::Xl)), (0, 0));
+        assert_eq!(c.capacity.max_xl, 4);
         assert_eq!((c.limits.keep_hours, c.limits.keep_run_days), (24, 30), "logs a day, records a month");
         for (days, ok) in [("0", false), ("1", true), ("3650", true), ("3651", false)] {
             let t = format!("{}[limits]\nkeep_run_days = {days}\n", text("127.0.0.1:1"));
@@ -421,6 +438,29 @@ mod tests {
         // Over the size limit: refused, never read in part.
         let long = format!("{base}#{}\n[prices]\ns = 18000\n", "x".repeat(64 * 1024));
         assert!(load(&long).unwrap_err().contains("over 65536 bytes"));
+    }
+
+    /// XL costs twice L, said or not; any other XL price is refused, and so
+    /// is an XL cap past root's bound.
+    #[test]
+    fn xl_costs_twice_l_and_its_cap_is_bounded() {
+        let load = |extra: &str| Config::load(&file("cfg-xl", &format!("{}{extra}", text("127.0.0.1:1")), 0o600));
+        let c = load("[prices]\ns = 18000\nm = 36000\nl = 72000\n").unwrap();
+        assert_eq!(VmSize::ALL.map(|s| c.prices.of(s)), [18000, 36000, 72000, 144000]);
+        assert_eq!(load("[prices]\nl = 72000\nxl = 144000\n").unwrap().prices.of(VmSize::Xl), 144000);
+        for bad in ["xl = 144001", "xl = 72000", "xl = 0"] {
+            assert!(load(&format!("[prices]\nl = 72000\n{bad}\n")).unwrap_err().ends_with(": prices.xl: twice l"), "{bad}");
+        }
+        assert!(load("[prices]\nl = 600000000\n").unwrap_err().contains("at most 1000 dollars"), "XL's price is bounded too");
+        for (cap, ok) in [("0", true), ("5", true), ("16384", true), ("16385", false)] {
+            let r = Config::load(&file("cfg-max-xl", &text("127.0.0.1:1").replace("vcpus = 48\n", &format!("vcpus = 48\nmax_xl = {cap}\n")), 0o600));
+            assert_eq!(r.is_ok(), ok, "{cap}: {:?}", r.as_ref().err());
+            if let Ok(c) = r {
+                assert_eq!(c.cap().max_xl, cap.parse::<u64>().unwrap());
+            } else {
+                assert!(r.unwrap_err().contains("capacity.max_xl"), "{cap}");
+            }
+        }
     }
 
     #[test]

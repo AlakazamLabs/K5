@@ -29,6 +29,7 @@ service starts **closed**: run `k5c-svc admin --config … open` once.
     cpu_oversub = 2
     vm_overhead_mib = 128                  # only for a root whose Ready doesn't say each size's memory: its mem_overhead_mib
     max_vms = 32                           # root's [microvm] max_vms (its default)
+    max_xl = 4                             # XL VMs at once (0-16384; 0: none)
 
     [limits]                               # the defaults
     running = 7                            # VMs at once, per account
@@ -52,6 +53,7 @@ service starts **closed**: run `k5c-svc admin --config … open` once.
     s = 0
     m = 0
     l = 0
+    # xl = 0                               # always twice l; another value is refused
 
 The proxy in front should limit connections and requests by address: a
 connection that never shows a good token counts only toward
@@ -203,7 +205,7 @@ Run them as the service's user, with the service running or not.
     k5c-svc admin --config F account set ACCOUNT --zero-retention on|off
     k5c-svc admin --config F account list
     k5c-svc admin --config F token mint --account ACCOUNT [--scopes run,read,usage]
-            [--expires-days N|never] [--cap-microusd N] [--max-size s|m|l]
+            [--expires-days N|never] [--cap-microusd N] [--max-size s|m|l|xl]
     k5c-svc admin --config F token list
     k5c-svc admin --config F token revoke TOKEN_ID
     k5c-svc admin --config F close [--now]
@@ -211,7 +213,8 @@ Run them as the service's user, with the service running or not.
     k5c-svc admin --config F status
     k5c-svc admin --config F usage [--month 2026-12]
 
-- `token mint` prints the token once; only its HMAC is stored.
+- `token mint` prints the token once; only its HMAC is stored. Its largest
+  size is `l` unless `--max-size` says otherwise: XL needs `--max-size xl`.
 - A run whose token is revoked or expires while it waits never starts: it
   ends as `cancelled` (`token_bad`). One that runs goes on. The token's
   open log streams end within a minute.
@@ -229,6 +232,10 @@ Run them as the service's user, with the service running or not.
   (`vm_host_full`), the run goes back to the front of its line, not failed,
   and nothing starts until a VM is released or 2 s have passed. Then runs ask
   root one at a time until it takes one, in the order they were first taken.
+- XL is offered only while root's Ready lists it (root lists it once its XL
+  scratch template is there). Never more XL VMs at once than `max_xl`; an XL
+  run waiting for one of those seats keeps its place, and runs of the smaller
+  sizes start past it. Each XL still needs its memory.
 - A restart ends every open run as `failed` (`service_restarted`), queued ones
   too: a run's env is never written to disk. One that had its whole time limit
   ends as its `timeout`.

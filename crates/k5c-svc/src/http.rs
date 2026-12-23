@@ -352,7 +352,7 @@ async fn handle(svc: &Arc<Service>, req: Request<Incoming>, route: Option<Route>
             }
             let m = month.clone();
             let u = blocking(svc, move |s| s.store.usage(&account, &m).map_err(internal)).await?;
-            Ok(reply(200, &json!({ "month": month, "runs": u.runs, "billed_secs": { "s": u.secs[0], "m": u.secs[1], "l": u.secs[2] }, "cost_microusd": u.cost_microusd })))
+            Ok(reply(200, &json!({ "month": month, "runs": u.runs, "billed_secs": { "s": u.secs[0], "m": u.secs[1], "l": u.secs[2], "xl": u.secs[3] }, "cost_microusd": u.cost_microusd })))
         }
         Route::RevokeSelf => {
             blocking(svc, move |s| s.store.token_revoke(&t.id).map_err(internal)).await?;

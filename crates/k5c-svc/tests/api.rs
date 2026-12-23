@@ -238,7 +238,7 @@ fn outcomes_and_their_bills() {
 
     let month = k5c_svc::store::month_of(k2_node::util::now());
     let u = t.api.get("/v1/usage").json();
-    assert_eq!(u, json!({ "month": month, "runs": 8, "billed_secs": { "s": 480, "m": 0, "l": 0 }, "cost_microusd": 480 }));
+    assert_eq!(u, json!({ "month": month, "runs": 8, "billed_secs": { "s": 480, "m": 0, "l": 0, "xl": 0 }, "cost_microusd": 480 }));
     assert_eq!(t.api.get("/v1/usage?month=2020-01").json()["runs"], 0);
 }
 
@@ -281,7 +281,7 @@ fn every_code_of_the_contract() {
     for bad in [
         json!({ "argv": [] }),
         json!({ "argv": ["x"], "surprise": 1 }),
-        json!({ "argv": ["x"], "size": "xl" }),
+        json!({ "argv": ["x"], "size": "xxl" }),
         json!({ "argv": ["x"], "network": "lan" }),
         json!({ "argv": ["x"], "timeout_secs": 0 }),
         json!({ "argv": ["x"], "timeout_secs": 7201 }),
@@ -1431,4 +1431,42 @@ fn connections_past_the_limit_are_closed() {
         let _ = s.read_to_end(&mut raw);
         split(&raw).is_some_and(|r| r.status == 200)
     });
+}
+
+/// XL: only with a token minted for it, only while root's Ready offers it,
+/// at twice L's price, and no more at once than `max_xl`. An XL waiting for
+/// that cap keeps its place, and the smaller sizes pass it.
+#[test]
+fn xl_needs_its_token_root_s_offer_and_a_seat_under_the_cap() {
+    let t = start("api-xl", 20, "max_xl = 1\n[prices]\ns = 3600\nm = 7200\nl = 14400", quick());
+    let acct = t.account_id();
+    let xl = |c: &Client, argv: &[&str]| c.post(&json!({ "argv": argv, "size": "xl", "network": "none" }));
+    assert_eq!(xl(&t.api, &["exit", "0"]).code(), (403, "size_too_big".to_string()), "the usual token's largest is l");
+    let big = t.mint(&acct, "run,read,usage", None, None, VmSize::Xl);
+    assert_eq!(big.get("/v1/me").json()["token"]["max_size"], "xl");
+    assert_eq!(xl(&big, &["exit", "0"]).code(), (503, "not_ready".to_string()), "root doesn't offer xl");
+    t.root.st().ready.as_mut().unwrap().sizes = VmSize::ALL.to_vec();
+    let r = xl(&big, &["hang"]);
+    assert_eq!(r.status, 201, "{r:?}");
+    let first = r.json()["id"].as_str().unwrap().to_string();
+    big.until_state(&first, "running");
+    let second = xl(&big, &["exit", "0"]).json()["id"].as_str().unwrap().to_string();
+    // Another account's S passes the XL waiting for its seat.
+    let other = t.account("xl-other");
+    let small = other.run(&["exit", "0"]);
+    assert_eq!(other.ended(&small)["outcome"], "exit");
+    let w = big.see(&second);
+    assert_eq!((&w["state"], &w["queue_position"]), (&json!("queued"), &json!(1)), "{w}");
+    assert_eq!(t.root.st().starts.len(), 2);
+    assert_eq!(big.call("POST", &format!("/v1/runs/{first}/cancel"), b"").status, 202);
+    let e = big.ended(&second);
+    assert_eq!((&e["outcome"], &e["size"], &e["billed_secs"], &e["cost_microusd"]), (&json!("exit"), &json!("xl"), &json!(60), &json!(480)), "60 s at 28800 a hour: {e}");
+    t.until("all released", |s| s.vms.is_empty());
+    let st = t.root.st();
+    assert_eq!(st.starts.iter().filter(|s| s.size == VmSize::Xl).count(), 2);
+    assert!(st.bad_grants.is_empty(), "{:?}", st.bad_grants);
+    drop(st);
+    let month = k5c_svc::store::month_of(k2_node::util::now());
+    let u = big.get(&format!("/v1/usage?month={month}")).json();
+    assert_eq!(u["billed_secs"]["xl"].as_u64().unwrap(), 60 + big.see(&first)["billed_secs"].as_u64().unwrap(), "{u}");
 }

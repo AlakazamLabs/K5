@@ -5,12 +5,14 @@
 //!   Ready says it: [`Sched::set_root_memory`]), its vCPUs and one of
 //!   root's `max_vms` seats from [`Sched::next`] until [`Sched::release`],
 //!   which comes only after root released the VM. Memory is never oversold;
-//!   the vCPU total already counts the oversubscription.
+//!   the vCPU total already counts the oversubscription. At most
+//!   [`Capacity::max_xl`] of the VMs held are XL.
 //! - **Order.** Round robin between accounts, first in first out within
 //!   one. The account whose turn it is waits for room and nobody passes it,
 //!   so small runs can't starve a large one. An account at its own limit,
-//!   held, or asking for a network root doesn't offer now is passed over
-//!   and keeps its turn.
+//!   held, asking for a network root doesn't offer now, or whose next run
+//!   is an XL while [`Capacity::max_xl`] are held, is passed over and keeps
+//!   its turn: XLs wait for each other, never the smaller sizes for them.
 //! - **Put back.** A run root had no seat for ([`Sched::put_back`]) goes to
 //!   the put-back line, which comes before every account's: in the order the
 //!   runs were first taken, however their refusals came back.
@@ -27,6 +29,8 @@ pub struct Capacity {
     pub overhead_mib: u64,
     /// VMs at once (root's `[microvm] max_vms`).
     pub max_vms: u64,
+    /// XL VMs at once.
+    pub max_xl: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +94,12 @@ impl Sched {
 
     /// Could this size ever start here?
     pub fn ever_fits(&self, size: VmSize) -> bool {
-        self.fits_beside((0, 0), size)
+        self.fits_beside((0, 0), size) && (size != VmSize::Xl || self.cap.max_xl > 0)
+    }
+
+    /// May a run of this size take a seat now, as far as the XL cap goes?
+    fn xl_seat(&self, size: VmSize) -> bool {
+        size != VmSize::Xl || (self.held.values().filter(|(_, s, _)| *s == VmSize::Xl).count() as u64) < self.cap.max_xl
     }
 
     pub fn push(&mut self, account: &str, item: Item) {
@@ -166,7 +175,7 @@ impl Sched {
         // for room, and nobody passes it.
         for i in 0..self.back.len() {
             let (_, account, head) = &self.back[i];
-            if self.running(account) >= self.per_account || !may(account, head) {
+            if self.running(account) >= self.per_account || !may(account, head) || !self.xl_seat(head.size) {
                 continue;
             }
             if !self.fits_beside(used, head.size) || self.held.len() as u64 >= self.cap.max_vms {
@@ -181,7 +190,7 @@ impl Sched {
         for i in 0..self.queues.len() {
             let (account, q) = &self.queues[i];
             let head = q.front()?;
-            if self.running(account) >= self.per_account || !may(account, head) {
+            if self.running(account) >= self.per_account || !may(account, head) || !self.xl_seat(head.size) {
                 continue;
             }
             if !self.fits_beside(used, head.size) || self.held.len() as u64 >= self.cap.max_vms {
@@ -233,7 +242,7 @@ mod tests {
     }
 
     fn sched(vms: u64, per_account: usize) -> Sched {
-        Sched::new(Capacity { mem_mib: vms * (4096 + 128), vcpus: 1000, overhead_mib: 128, max_vms: 1000 }, per_account)
+        Sched::new(Capacity { mem_mib: vms * (4096 + 128), vcpus: 1000, overhead_mib: 128, max_vms: 1000, max_xl: 4 }, per_account)
     }
 
     fn ids(s: &mut Sched) -> Vec<String> {
@@ -274,7 +283,7 @@ mod tests {
         s.release("a0");
         assert_eq!(ids(&mut s), ["a2"]);
         // One MiB short of two VMs: the overhead counts.
-        let mut s = Sched::new(Capacity { mem_mib: 2 * (4096 + 128) - 1, vcpus: 1000, overhead_mib: 128, max_vms: 1000 }, 9);
+        let mut s = Sched::new(Capacity { mem_mib: 2 * (4096 + 128) - 1, vcpus: 1000, overhead_mib: 128, max_vms: 1000, max_xl: 4 }, 9);
         s.push("a", item("x", VmSize::S));
         s.push("a", item("y", VmSize::S));
         assert_eq!(ids(&mut s), ["x"]);
@@ -289,7 +298,7 @@ mod tests {
             [(VmSize::S, s), (VmSize::M, m), (VmSize::L, l)].into_iter().map(|(size, o)| VmMemory { size, guest_mib: size.mem_mib().into(), overhead_mib: o.into() }).collect()
         };
         // Room for three S at root's 640, for four at 128.
-        let mut s = Sched::new(Capacity { mem_mib: 4 * (4096 + 128), vcpus: 1000, overhead_mib: 128, max_vms: 1000 }, 99);
+        let mut s = Sched::new(Capacity { mem_mib: 4 * (4096 + 128), vcpus: 1000, overhead_mib: 128, max_vms: 1000, max_xl: 4 }, 99);
         assert_eq!((s.mem_of(VmSize::S), s.mem_of(VmSize::L)), (4096 + 128, 16384 + 128));
         assert!(s.set_root_memory(&mem(640, 1152, 2176)));
         assert!(!s.set_root_memory(&mem(640, 1152, 2176)), "the same again: no change");
@@ -316,7 +325,7 @@ mod tests {
 
     #[test]
     fn the_vcpu_total_holds_too() {
-        let mut s = Sched::new(Capacity { mem_mib: 1 << 20, vcpus: 9, overhead_mib: 128, max_vms: 1000 }, 9);
+        let mut s = Sched::new(Capacity { mem_mib: 1 << 20, vcpus: 9, overhead_mib: 128, max_vms: 1000, max_xl: 4 }, 9);
         for id in ["x", "y", "z"] {
             s.push("a", item(id, VmSize::M));
         }
@@ -325,7 +334,7 @@ mod tests {
 
     #[test]
     fn never_more_vms_than_root_s_max_vms() {
-        let mut s = Sched::new(Capacity { mem_mib: 1 << 30, vcpus: 1 << 20, overhead_mib: 128, max_vms: 2 }, 99);
+        let mut s = Sched::new(Capacity { mem_mib: 1 << 30, vcpus: 1 << 20, overhead_mib: 128, max_vms: 2, max_xl: 4 }, 99);
         for id in ["x", "y", "z"] {
             s.push("a", item(id, VmSize::S));
         }
@@ -404,6 +413,49 @@ mod tests {
         assert!(ids(&mut s).is_empty(), "small waits behind big");
         s.release("x1");
         assert_eq!(ids(&mut s), ["big"]);
+    }
+
+    /// No more XLs at once than the cap; one waiting for it keeps its turn
+    /// and place, and the smaller sizes pass it, put back or not. With a
+    /// cap of 0 an XL never fits.
+    #[test]
+    fn xls_wait_for_each_other_under_their_cap() {
+        let mut s = Sched::new(Capacity { mem_mib: 1 << 30, vcpus: 1 << 20, overhead_mib: 128, max_vms: 1000, max_xl: 2 }, 99);
+        for id in ["x1", "x2", "x3"] {
+            s.push("a", item(id, VmSize::Xl));
+        }
+        s.push("b", item("b1", VmSize::S));
+        s.push("c", item("c1", VmSize::L));
+        assert_eq!(ids(&mut s), ["x1", "b1", "c1", "x2"]);
+        assert_eq!(s.position("x3"), Some(1), "x3 waits for an XL seat");
+        s.push("b", item("b2", VmSize::M));
+        assert_eq!(ids(&mut s), ["b2"], "and the smaller pass it");
+        s.release("b1");
+        assert!(ids(&mut s).is_empty(), "a smaller one ending frees no XL seat");
+        s.release("x1");
+        assert_eq!(ids(&mut s), ["x3"]);
+        // Put back at the cap: passed over too.
+        let (a, x4) = {
+            s.release("x3");
+            s.push("a", item("x4", VmSize::Xl));
+            s.next(|_, _| true).unwrap()
+        };
+        s.reserve("x5", "z", VmSize::Xl);
+        s.put_back(&a, x4);
+        s.push("d", item("d1", VmSize::S));
+        assert_eq!(ids(&mut s), ["d1"]);
+        assert_eq!(s.position("x4"), Some(1));
+        s.release("x5");
+        assert_eq!(ids(&mut s), ["x4"]);
+        // The XL cap counts XLs only, and memory still holds for them.
+        assert!(s.ever_fits(VmSize::Xl));
+        let none = Sched::new(Capacity { max_xl: 0, ..s.cap }, 99);
+        assert!(!none.ever_fits(VmSize::Xl) && none.ever_fits(VmSize::L));
+        let mut tight = Sched::new(Capacity { mem_mib: 32768 + 128 + 4096 + 128, vcpus: 1000, overhead_mib: 128, max_vms: 1000, max_xl: 4 }, 99);
+        tight.push("a", item("x", VmSize::Xl));
+        tight.push("a", item("y", VmSize::Xl));
+        tight.push("b", item("s", VmSize::S));
+        assert_eq!(ids(&mut tight), ["x", "s"], "y waits for memory, under the cap");
     }
 
     #[test]

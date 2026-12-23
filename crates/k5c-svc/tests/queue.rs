@@ -17,7 +17,7 @@ fn item(id: &str) -> Item {
 /// room has, counted among the ones that wait.
 #[test]
 fn only_a_run_that_waits_has_a_place_in_line() {
-    let mut s = Sched::new(Capacity { mem_mib: 2 * (4096 + OVERHEAD), vcpus: 1000, overhead_mib: OVERHEAD, max_vms: 32 }, 9);
+    let mut s = Sched::new(Capacity { mem_mib: 2 * (4096 + OVERHEAD), vcpus: 1000, overhead_mib: OVERHEAD, max_vms: 32, max_xl: 4 }, 9);
     for id in ["a1", "a2", "a3", "a4"] {
         s.push("a", item(id));
     }

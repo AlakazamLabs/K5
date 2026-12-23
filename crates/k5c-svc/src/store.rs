@@ -109,7 +109,7 @@ pub fn month_of(t: i64) -> String {
 }
 
 pub fn parse_size(s: &str) -> Option<VmSize> {
-    [VmSize::S, VmSize::M, VmSize::L].into_iter().find(|x| x.label() == s)
+    VmSize::ALL.into_iter().find(|x| x.label() == s)
 }
 
 pub fn parse_network(s: &str) -> Option<VmNetwork> {
@@ -284,7 +284,8 @@ pub struct End {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Usage {
     pub runs: u64,
-    pub secs: [u64; 3],
+    /// Seconds billed by size, in [`VmSize::ALL`]'s order.
+    pub secs: [u64; 4],
     pub cost_microusd: u64,
 }
 
@@ -765,7 +766,7 @@ impl Store {
     }
 
     /// An account's month from the ledger: runs billed, seconds by size
-    /// (s, m, l) and cost.
+    /// (s, m, l, xl) and cost.
     pub fn usage(&self, account: &str, month: &str) -> Result<Usage, String> {
         let c = self.c();
         let mut q = c.prepare("SELECT size, COUNT(*), SUM(billed_secs), SUM(cost_microusd) FROM ledger WHERE kind = 'end' AND account_id = ?1 AND month = ?2 AND billed_secs > 0 GROUP BY size").map_err(sql)?;
@@ -775,7 +776,7 @@ impl Store {
             let (size, runs, secs, cost) = row.map_err(sql)?;
             u.runs += runs;
             u.cost_microusd += cost;
-            u.secs[["s", "m", "l"].iter().position(|s| *s == size).ok_or("the ledger has an unknown size")?] += secs;
+            u.secs[VmSize::ALL.iter().position(|s| s.label() == size).ok_or("the ledger has an unknown size")?] += secs;
         }
         Ok(u)
     }
@@ -918,7 +919,7 @@ mod tests {
         }
         let ours: u64 = s.raw(|x| x.query_row("SELECT ran_ms FROM ledger WHERE run_id = 'r7' AND kind = 'end'", [], |r| r.get(0))).unwrap();
         assert_eq!(ours, 90_000, "what it ran is on record, unbilled");
-        assert_eq!(s.usage(&a.id, "2026-12").unwrap(), Usage { runs: 5, secs: [0, 391, 0], cost_microusd: 3910 });
+        assert_eq!(s.usage(&a.id, "2026-12").unwrap(), Usage { runs: 5, secs: [0, 391, 0, 0], cost_microusd: 3910 });
         assert_eq!(s.usage(&a.id, "2026-11").unwrap(), Usage::default());
         for q in ["UPDATE ledger SET billed_secs = 0", "DELETE FROM ledger"] {
             assert!(s.raw(|x| x.execute(q, [])).unwrap_err().to_string().contains("append-only"), "{q}");
