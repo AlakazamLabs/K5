@@ -61,21 +61,30 @@ pub const GUEST_CID: u32 = 3;
 /// The vsock port the guest dials for the job channel.
 pub const JOB_PORT: u32 = 52;
 
-/// The pool's sizes. Memory is never oversold; vCPUs are shared.
+/// The pool's sizes, each twice the one before. Memory is never oversold;
+/// vCPUs are shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VmSize {
     S,
     M,
     L,
+    Xl,
 }
 
 impl VmSize {
+    /// Every size, the smallest first.
+    pub const ALL: [VmSize; 4] = [VmSize::S, VmSize::M, VmSize::L, VmSize::Xl];
+    /// The sizes every host with a usable `[microvm]` offers. Xl only
+    /// where its scratch template is there ([`offered_sizes`]).
+    pub const ALWAYS: [VmSize; 3] = [VmSize::S, VmSize::M, VmSize::L];
+
     pub fn vcpus(self) -> u32 {
         match self {
             VmSize::S => 2,
             VmSize::M => 4,
             VmSize::L => 8,
+            VmSize::Xl => 16,
         }
     }
     pub fn mem_mib(self) -> u32 {
@@ -97,8 +106,27 @@ impl VmSize {
             VmSize::S => "s",
             VmSize::M => "m",
             VmSize::L => "l",
+            VmSize::Xl => "xl",
         }
     }
+
+    /// The scratch template a VM of this size copies, in `<data_dir>/templates`.
+    pub fn scratch_template(self) -> String {
+        format!("scratch-{}.ext4", self.label())
+    }
+}
+
+/// The sizes this host offers: S, M and L, and Xl once its scratch
+/// template is a regular file in `<data_dir>/templates`. Until then Ready
+/// says what a host without Xl says, so a reader that doesn't know Xl
+/// still reads it.
+pub fn offered_sizes(data_dir: &Path) -> Vec<VmSize> {
+    let mut sizes = VmSize::ALWAYS.to_vec();
+    let xl = data_dir.join("templates").join(VmSize::Xl.scratch_template());
+    if std::fs::symlink_metadata(xl).is_ok_and(|m| m.file_type().is_file()) {
+        sizes.push(VmSize::Xl);
+    }
+    sizes
 }
 
 /// The job's network: the pool's public-only default, or none at all (no
@@ -369,7 +397,8 @@ impl ReadyMicroVm {
 /// closed until it can. `net`: may VMs get `public`
 /// ([`super::vmnethost::net_ready`])? Its failure doesn't stop VMs with
 /// network `none`. `nested`: is nested virtualisation off
-/// ([`nested_off`])?
+/// ([`nested_off`])? `sizes`: what [`offered_sizes`] says.
+#[allow(clippy::too_many_arguments)]
 pub fn readiness(
     cfg: &MicroVmConfig,
     kvm: bool,
@@ -378,6 +407,7 @@ pub fn readiness(
     quota: Result<(), String>,
     launcher: Result<(), String>,
     net: Result<(), String>,
+    sizes: Vec<VmSize>,
 ) -> ReadyMicroVm {
     let mut why = Vec::new();
     let usable = cfg.check();
@@ -417,7 +447,6 @@ pub fn readiness(
             false
         }
     };
-    let sizes = vec![VmSize::S, VmSize::M, VmSize::L];
     let memory = match usable {
         Ok(()) => sizes.iter().map(|&size| VmMemory { size, guest_mib: size.mem_mib().into(), overhead_mib: cfg.overhead_mib(size) }).collect(),
         Err(_) => Vec::new(),
@@ -689,7 +718,7 @@ pub fn plan(g: &VerifiedGrant, cfg: &MicroVmConfig, image: &VerifiedImage, uids:
         },
         DiskPlan {
             drive_id: "scratch".into(),
-            source: cfg.data_dir.join("templates").join(format!("scratch-{}.ext4", size.label())),
+            source: cfg.data_dir.join("templates").join(size.scratch_template()),
             jail_name: "scratch.ext4".into(),
             read_only: false,
             keep: false,
@@ -961,7 +990,7 @@ mod tests {
         launcher: Result<(), String>,
         net: Result<(), String>,
     ) -> ReadyMicroVm {
-        super::readiness(cfg, kvm, Ok(()), clock, quota, launcher, net)
+        super::readiness(cfg, kvm, Ok(()), clock, quota, launcher, net, VmSize::ALWAYS.to_vec())
     }
 
     /// VMs start only while every KVM module there reads nested off. On, not
@@ -1018,7 +1047,7 @@ mod tests {
         }
         std::fs::remove_dir_all(&d).unwrap();
         // Ready: no VM of any network, and why.
-        let r = super::readiness(&cfg(), true, Err("nested virtualisation is on".into()), Ok(true), Ok(()), Ok(()), Ok(()));
+        let r = super::readiness(&cfg(), true, Err("nested virtualisation is on".into()), Ok(true), Ok(()), Ok(()), Ok(()), VmSize::ALWAYS.to_vec());
         assert!(!r.ready && r.kvm);
         assert_eq!(r.why.as_deref(), Some("nested virtualisation is on"));
     }
@@ -1296,6 +1325,8 @@ data_dir = "/srv/k2-vm"
             ..start()
         };
         check_golden("vm-plan-s-none-secret.txt", &plan(&granted(s), &cfg(), &image(), uids()).unwrap());
+        let xl = VmStart { size: VmSize::Xl, ..start() };
+        check_golden("vm-plan-xl-public.txt", &plan(&granted(xl), &cfg(), &image(), uids()).unwrap());
     }
 
     #[test]
@@ -1303,7 +1334,26 @@ data_dir = "/srv/k2-vm"
         assert_eq!((VmSize::S.vcpus(), VmSize::S.mem_mib(), VmSize::S.scratch_gib()), (2, 4096, 20));
         assert_eq!((VmSize::M.vcpus(), VmSize::M.mem_mib(), VmSize::M.scratch_gib()), (4, 8192, 40));
         assert_eq!((VmSize::L.vcpus(), VmSize::L.mem_mib(), VmSize::L.scratch_gib()), (8, 16384, 80));
+        assert_eq!((VmSize::Xl.vcpus(), VmSize::Xl.mem_mib(), VmSize::Xl.scratch_gib()), (16, 32768, 160));
         assert_eq!(VmSize::M.net_mbit(), 200);
+        assert_eq!((VmSize::Xl.net_mbit(), VmSize::Xl.disk_mbyte()), (800, 800));
+        // Each size is twice the one before, in all it has.
+        for w in VmSize::ALL.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            assert_eq!(
+                (2 * a.vcpus(), 2 * a.mem_mib(), 2 * a.scratch_gib(), 2 * a.net_mbit(), 2 * a.disk_mbyte()),
+                (b.vcpus(), b.mem_mib(), b.scratch_gib(), b.net_mbit(), b.disk_mbyte()),
+                "{a:?} -> {b:?}"
+            );
+        }
+        let labels: Vec<&str> = VmSize::ALL.iter().map(|s| s.label()).collect();
+        assert_eq!(labels, ["s", "m", "l", "xl"]);
+        for s in VmSize::ALL {
+            assert_eq!(serde_json::to_value(s).unwrap(), serde_json::json!(s.label()));
+            assert_eq!(serde_json::from_value::<VmSize>(serde_json::json!(s.label())).unwrap(), s);
+            assert_eq!(s.scratch_template(), format!("scratch-{}.ext4", s.label()));
+        }
+        assert!(serde_json::from_value::<VmSize>(serde_json::json!("XL")).is_err());
         let p = plan(&granted(start()), &cfg(), &image(), uids()).unwrap();
         assert!(p.argv.contains(&format!("MemoryMax={}", (8192u64 + 128 + 1024) << 20)));
         // No throttle under the limit, as for a job's unit (`memwatch`).
@@ -1315,10 +1365,10 @@ data_dir = "/srv/k2-vm"
     /// fixed part at its default and at both bounds.
     #[test]
     fn the_overhead_grows_with_the_size() {
-        for (fixed, want) in [(128, [640, 1152, 2176]), (OVERHEAD_MIB_MIN, [544, 1056, 2080]), (OVERHEAD_MIB_MAX, [1536, 2048, 3072])] {
+        for (fixed, want) in [(128, [640, 1152, 2176, 4224]), (OVERHEAD_MIB_MIN, [544, 1056, 2080, 4128]), (OVERHEAD_MIB_MAX, [1536, 2048, 3072, 5120])] {
             let c = MicroVmConfig { mem_overhead_mib: fixed, ..cfg() };
             assert_eq!(c.check(), Ok(()), "{fixed}");
-            for (size, want) in [VmSize::S, VmSize::M, VmSize::L].into_iter().zip(want) {
+            for (size, want) in VmSize::ALL.into_iter().zip(want) {
                 assert_eq!(c.overhead_mib(size), want, "{fixed} {size:?}");
                 assert_eq!(c.mem_max_mib(size), u64::from(size.mem_mib()) + want, "{fixed} {size:?}");
                 let s = VmStart { size, ..start() };
@@ -1354,6 +1404,67 @@ data_dir = "/srv/k2-vm"
         assert!(!no_kvm.ready && no_kvm.memory == want);
         let bad = MicroVmConfig { mem_overhead_mib: 0, ..cfg() };
         assert_eq!(readiness(&bad, true, Ok(true), Ok(()), Ok(()), no_net()).memory, vec![]);
+        // Xl, where it is offered: its memory too, MemoryMax 36992 MiB at the
+        // default fixed part.
+        let xl = super::readiness(&cfg(), true, Ok(()), Ok(true), Ok(()), Ok(()), no_net(), VmSize::ALL.to_vec());
+        assert_eq!(xl.sizes, VmSize::ALL);
+        assert_eq!(xl.memory.last(), Some(&VmMemory { size: VmSize::Xl, guest_mib: 32768, overhead_mib: 4224 }));
+        assert_eq!(cfg().mem_max_mib(VmSize::Xl), 36992);
+        assert_eq!(xl.memory.len(), 4);
+    }
+
+    /// Xl is offered only where its scratch template is a regular file;
+    /// S, M and L always.
+    #[test]
+    fn xl_is_offered_only_with_its_scratch_template() {
+        let d = crate::util::temp_dir("vm-xl-template");
+        let t = d.join("templates");
+        assert_eq!(offered_sizes(&d), VmSize::ALWAYS, "no templates folder");
+        std::fs::create_dir(&t).unwrap();
+        assert_eq!(offered_sizes(&d), VmSize::ALWAYS);
+        std::fs::create_dir(t.join("scratch-xl.ext4")).unwrap();
+        assert_eq!(offered_sizes(&d), VmSize::ALWAYS, "a folder");
+        std::fs::remove_dir(t.join("scratch-xl.ext4")).unwrap();
+        std::fs::write(d.join("elsewhere"), b"x").unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere"), t.join("scratch-xl.ext4")).unwrap();
+        assert_eq!(offered_sizes(&d), VmSize::ALWAYS, "a link");
+        std::fs::remove_file(t.join("scratch-xl.ext4")).unwrap();
+        std::fs::write(t.join("scratch-xl.ext4"), b"").unwrap();
+        assert_eq!(offered_sizes(&d), VmSize::ALL);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A reader that knows only S, M and L (an older k2-node or service)
+    /// refuses a start, a grant or a Ready that says xl, as a whole; a Ready
+    /// without Xl it reads as before.
+    #[test]
+    fn a_reader_without_xl_refuses_it_whole() {
+        #[derive(Deserialize, Debug)]
+        #[serde(rename_all = "lowercase")]
+        #[allow(dead_code)]
+        enum Older {
+            S,
+            M,
+            L,
+        }
+        #[derive(Deserialize, Debug)]
+        #[allow(dead_code)]
+        struct OlderStart {
+            size: Older,
+        }
+        #[derive(Deserialize, Debug)]
+        #[allow(dead_code)]
+        struct OlderReady {
+            sizes: Vec<Older>,
+        }
+        let xl = serde_json::to_value(VmStart { size: VmSize::Xl, ..start() }).unwrap();
+        assert_eq!(xl["size"], "xl");
+        assert!(serde_json::from_value::<OlderStart>(xl).is_err());
+        assert!(serde_json::from_value::<OlderStart>(serde_json::to_value(start()).unwrap()).is_ok());
+        let with = super::readiness(&cfg(), true, Ok(()), Ok(true), Ok(()), Ok(()), no_net(), offered_sizes(Path::new("/nonexistent")));
+        assert!(serde_json::from_value::<OlderReady>(serde_json::to_value(&with).unwrap()).is_ok(), "no template: as before");
+        let with = super::readiness(&cfg(), true, Ok(()), Ok(true), Ok(()), Ok(()), no_net(), VmSize::ALL.to_vec());
+        assert!(serde_json::from_value::<OlderReady>(serde_json::to_value(&with).unwrap()).is_err());
     }
 
     /// The field is optional both ways: a Ready without it reads as "not
@@ -1536,7 +1647,7 @@ data_dir = "/srv/k2-vm"
         v["uid"] = json!(0);
         assert!(serde_json::from_value::<VmStart>(v).is_err());
         let mut v = serde_json::to_value(start()).unwrap();
-        v["size"] = json!("xl");
+        v["size"] = json!("xxl");
         assert!(serde_json::from_value::<VmStart>(v).is_err());
         let mut v = serde_json::to_value(start()).unwrap();
         v["network"] = json!("on");

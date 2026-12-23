@@ -138,6 +138,7 @@ impl Prices {
             VmSize::S => self.s,
             VmSize::M => self.m,
             VmSize::L => self.l,
+            VmSize::Xl => self.l.saturating_mul(2),
         }
     }
 }

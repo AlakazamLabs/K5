@@ -438,6 +438,7 @@ mod tests {
             ("ws_key", Box::new(|g| g.ws_key = "fedcba9876543210".into())),
             ("caches", Box::new(|g| g.caches.push("npm".into()))),
             ("size", Box::new(|g| g.size = VmSize::L)),
+            ("size xl", Box::new(|g| g.size = VmSize::Xl)),
             ("image", Box::new(|g| g.image = "2026.12.04-1".into())),
             ("network", Box::new(|g| g.network = VmNetwork::Public)),
             ("max_secs", Box::new(|g| g.max_secs += 1)),
@@ -505,6 +506,7 @@ mod tests {
             ),
             ("no cache", VmStart { caches: vec![], ..start() }),
             ("a bigger size", VmStart { size: VmSize::L, ..start() }),
+            ("size xl", VmStart { size: VmSize::Xl, ..start() }),
             ("longer", VmStart { max_secs: 7200, ..start() }),
             (
                 "another image",

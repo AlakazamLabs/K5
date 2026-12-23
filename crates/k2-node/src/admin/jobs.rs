@@ -1946,6 +1946,7 @@ impl Executor {
             super::vmops::quota_ready(&cfg),
             super::vmops::launcher_ready(),
             self.vm_net_ready(&cfg),
+            super::vm::offered_sizes(&cfg.data_dir),
         ))
     }
 

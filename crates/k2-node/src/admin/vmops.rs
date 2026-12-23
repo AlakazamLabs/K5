@@ -582,6 +582,11 @@ pub fn start_vm(
     // The module may have been loaded again since Ready was asked; once a
     // VM runs, it can't be.
     (h.nested_off)().map_err(|e| refuse(VM_NOT_READY, e))?;
+    // A size Ready doesn't offer here: before the grant is spent.
+    let size = op.start.size;
+    if !super::vm::offered_sizes(&h.cfg.data_dir).contains(&size) {
+        return Err(refuse(VM_NOT_READY, format!("size {}: no templates/{} here", size.label(), size.scratch_template())));
+    }
     // 1. The grant: checked, then recorded before anything else happens.
     let used_path = h.state_dir.join(USED_FILE);
     let mut used = read_used(&used_path, h.root_started_at).map_err(|e| refuse(code::FAILED, e))?;
@@ -2513,6 +2518,35 @@ mod tests {
         assert!(matches!(rel(&h, &o.start.key).unwrap(), VmRelease::Released { .. }));
         assert_eq!(q.quota.limit_of(QuotaKind::User, ids.vmm), Some(0));
         assert_eq!(q.quota.project_of(ino), Some(0));
+    }
+
+    /// Xl only where its scratch template is: without it, refused before
+    /// the grant is spent and nothing is made; with it, the same grant
+    /// starts an Xl VM.
+    #[test]
+    fn an_xl_start_needs_its_scratch_template() {
+        let f = fx("xl");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let mut o = op(&f, &key(94));
+        o.start.size = VmSize::Xl;
+        o.grant.size = VmSize::Xl;
+        o.grant.sign(&f.grant_key).unwrap();
+        let e = start_vm(&h, &o, &f.image, NOW, &|_p: &VmPlan| panic!("no unit"), node(), &no_link).unwrap_err();
+        assert_eq!((e.code.as_str(), e.message.as_str()), (VM_NOT_READY, "size xl: no templates/scratch-xl.ext4 here"));
+        assert!(!std::fs::read_to_string(f.state.join(USED_FILE)).unwrap_or_default().contains(&o.grant.key));
+        assert!(!leased(&f, &o.start.key));
+        assert!(!f.cfg.data_dir.join("jail/firecracker").join(&o.start.key).exists());
+        put(&f.cfg.data_dir.join("templates/scratch-xl.ext4"), &[0u8; 4096], 0o644);
+        let planned = std::cell::Cell::new(false);
+        let spawn = |p: &VmPlan| {
+            planned.set(p.argv.contains(&format!("MemoryMax={}", 36992u64 << 20)));
+            Ok(())
+        };
+        start_vm(&h, &o, &f.image, NOW, &spawn, node(), &no_link).expect("with the template");
+        assert!(planned.get(), "the Xl unit's MemoryMax");
+        assert!(leased(&f, &o.start.key));
+        assert!(matches!(rel(&h, &o.start.key).unwrap(), VmRelease::Released { .. }));
     }
 
     /// Nested virtualisation turned on after Ready said yes: no VM starts,
