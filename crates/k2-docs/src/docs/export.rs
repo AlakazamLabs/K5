@@ -411,33 +411,44 @@ fn may_create(pid: &str, project_id: &str, rel: &str) -> bool {
 /// `out`: absolute (any folder), or relative to the source's workspace.
 /// Inside a workspace the caller must be able to edit there (X4); outside
 /// every workspace the CLI writes it (`Fetch`).
-fn place_out(out: &str, src: &Target, pid: &str) -> Result<Place, CliResponse> {
+fn place_out(out: &str, src: &Target, caller: &DocCaller) -> Result<Place, CliResponse> {
+    let pid = caller.pid();
+    let pid = pid.as_str();
     let out = out.trim();
     if out.is_empty() || out.contains('\0') {
         return Err(routes::bad("out is empty"));
     }
-    let p = Path::new(out);
-    let (project_id, root, rel_in) = if p.is_absolute() {
-        let parent = p
-            .parent()
-            .and_then(|d| dunce::canonicalize(d).ok())
-            .ok_or_else(|| target_refusal(target::Refusal { status: "404 Not Found", code: "folder_not_found", message: format!("no folder for {out}") }))?;
-        let name = p.file_name().ok_or_else(|| routes::bad("out names no file"))?;
-        match target::workspace_holding(&parent) {
-            Ok((id, root)) => {
-                let abs = parent.join(name);
-                let rel = abs
-                    .strip_prefix(&root)
-                    .map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join("/"))
-                    .map_err(|_| routes::bad("out escapes its workspace"))?;
-                (id, root, rel)
+    // By its text first: the workspace, the path inside it, the walls of the
+    // name and the right to make it there. Outside every workspace the CLI
+    // writes it with its own rights, whatever is on the disk there.
+    let (project_id, root, rel_in) = if Path::new(out).is_absolute() {
+        match super::cross_gate::placed_abs(Path::new(out)) {
+            Some((id, rel)) => {
+                let (_, root) = target::workspace_of_id(&id).map_err(target_refusal)?;
+                (id, PathBuf::from(root), rel)
             }
-            // Outside every workspace: the CLI writes it with its own rights.
-            Err(_) => return Ok(Place::Fetch),
+            None => return Ok(Place::Fetch),
         }
     } else {
-        (src.project_id.clone(), src.root.clone(), out.to_string())
+        // A relative output never climbs, as the jail has always refused.
+        if Path::new(out).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return Err(target_refusal(target::Refusal { status: "400 Bad Request", code: "path_escapes", message: "out escapes its workspace".into() }));
+        }
+        let rel = super::cross_gate::lexical_path(Path::new(out))
+            .ok_or_else(|| target_refusal(target::Refusal { status: "400 Bad Request", code: "path_escapes", message: "out escapes its workspace".into() }))?;
+        (src.project_id.clone(), src.root.clone(), rel.to_string_lossy().replace('\\', "/"))
     };
+    if rel_in.is_empty() {
+        return Err(routes::bad("out names no file"));
+    }
+    deny_output(&rel_in).map_err(target_refusal)?;
+    if !may_create(pid, &project_id, &rel_in) {
+        return Err(place_forbidden(&rel_in));
+    }
+    if matches!(caller, DocCaller::Agent { project_id: own, .. } if own != &project_id) && routes::through_a_link(&root, &rel_in) {
+        return Err(place_forbidden(&rel_in));
+    }
+    let root = dunce::canonicalize(&root).map_err(|e| target_refusal(target::Refusal { status: "404 Not Found", code: "workspace_not_found", message: format!("workspace root unavailable: {e}") }))?;
     let root_s = root.to_string_lossy().to_string();
     let abs = crate::path_jail::jail_rel_path(&root_s, &rel_in, true).map_err(|e| {
         target_refusal(target::Refusal { status: "400 Bad Request", code: "path_escapes", message: e })
@@ -800,7 +811,7 @@ pub(super) fn doc_route(path: &str, rt: &Arc<super::Runtime>, c: &Call) -> CliRe
         Place::Fetch
     } else {
         match c.input.str("out").filter(|o| !o.trim().is_empty()) {
-            Some(out) => match place_out(&out, c.target, &pid) {
+            Some(out) => match place_out(&out, c.target, c.caller) {
                 Ok(p) => p,
                 Err(r) => return audit_refusal(r, version, &target_id),
             },
@@ -1447,7 +1458,7 @@ mod tests {
         }
         let src = target::resolve(Some(&outer_id), "a.md", None).expect("the source");
         for out in ["sub/ws_inner/.k2/agent/out.md".to_string(), inner.join(".k2/agent/out2.md").to_string_lossy().into_owned()] {
-            match place_out(&out, &src, "person:owner") {
+            match place_out(&out, &src, &DocCaller::Person { key: "owner".into(), via: super::super::caller::VIA_CLI }) {
                 Ok(Place::Out { project_id, rel, .. }) => {
                     assert_eq!(project_id, inner_id, "{out}: the nested workspace's file");
                     assert!(rel.starts_with(".k2/agent/"), "{out}: keyed inside it: {rel}");

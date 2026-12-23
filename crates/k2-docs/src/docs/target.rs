@@ -919,6 +919,11 @@ fn cross_backstop(own: Option<&str>, named: Option<&str>, project_id: &str, root
     Ok(())
 }
 
+/// [`nearest_placed`], for the placing of an absolute path by its text.
+pub(crate) fn nearest_placed_pub(link: &Path) -> Option<(String, PathBuf, PathBuf)> {
+    nearest_placed(link)
+}
+
 /// For a path that doesn't exist: the workspace holding its nearest
 /// existing folder, that workspace's root, and the rest of the path
 /// below that root (lexical past the folder).

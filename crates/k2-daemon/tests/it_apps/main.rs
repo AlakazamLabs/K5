@@ -63,6 +63,7 @@ mod apps_static_integration;
 mod connections_resolve_integration;
 #[cfg(target_os = "linux")]
 mod db_query_client_integration;
+mod docs_export_out_integration;
 mod docs_mv_to_integration;
 mod docs_new_lands_integration;
 mod docs_rename_integration;

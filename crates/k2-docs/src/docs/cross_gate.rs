@@ -116,6 +116,15 @@ pub(crate) fn rest_in(id: &str, abs: &Path) -> Option<String> {
     roots().into_iter().filter(|(i, _)| i == id).flat_map(|(_, forms)| forms).find_map(|r| rest_under(abs, &r, FOLD_CASE))
 }
 
+/// An absolute path by its text: the workspace whose registered root (any
+/// spelling) holds it and the path inside it; else, for a root reached
+/// through a link, by its nearest folder that is there. `None`: no
+/// workspace holds it, whatever is on the disk there.
+pub(crate) fn placed_abs(path: &Path) -> Option<(String, String)> {
+    let abs = lexical(path)?;
+    owner_of(&abs).or_else(|| target::nearest_placed_pub(&abs).map(|(id, _, rest)| (id, rest.to_string_lossy().replace('\\', "/"))))
+}
+
 /// The workspace whose root (any form) holds `abs`, innermost first, and
 /// the path inside it.
 fn owner_of(abs: &Path) -> Option<(String, String)> {

@@ -1926,7 +1926,7 @@ pub(super) fn mv(store: Option<&DocStore>, c: &Call) -> CliResponse {
 }
 
 /// Whether a folder on the way to `rel` under `root` is a link.
-fn through_a_link(root: &Path, rel: &str) -> bool {
+pub(crate) fn through_a_link(root: &Path, rel: &str) -> bool {
     let mut at = root.to_path_buf();
     let parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
     for part in parts.iter().take(parts.len().saturating_sub(1)) {
