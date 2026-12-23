@@ -559,12 +559,14 @@ fn a_terminal_name_the_caller_set_is_kept_on_both_engines() {
 #[test]
 fn no_source_sets_a_fixed_terminal_name() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let old = format!("\"{}\"", "K2");
-    let shell_old = ["TERM_PROGRAM=".to_string() + "K2", "TERM_PROGRAM=\"".to_string() + "K2"];
+    // Built here, so this test's own lines never hold the old word.
+    let word = ["K", "2"].concat();
+    let old = format!("\"{word}\"");
+    let shell_old = [format!("TERM_PROGRAM={word}"), format!("TERM_PROGRAM=\"{word}")];
     let mut found = Vec::new();
     let mut stack = vec![root.join("crates"), root.join("cli/src"), root.join("src-tauri/src")];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let rd = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
@@ -577,7 +579,7 @@ fn no_source_sets_a_fixed_terminal_name() {
             if !matches!(ext, "rs" | "sh") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
             for (i, line) in text.lines().enumerate() {
                 let rust = line.contains("TERM_PROGRAM") && line.contains(&old);
                 let shell = shell_old.iter().any(|w| line.contains(w.as_str()));
