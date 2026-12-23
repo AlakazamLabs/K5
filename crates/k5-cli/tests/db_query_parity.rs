@@ -95,7 +95,8 @@ fn a_query_answers_as_the_shell_does() {
             "the workspace before the command",
             &["--workspace", "/tmp", "query", "SELECT $1", "--param", "--help"],
         ),
-        // covers: db query --csv
+        // --csv is the census's text form.
+        // covers: db query
         sent(
             "--csv --test --actor",
             &[
