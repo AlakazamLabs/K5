@@ -30,7 +30,7 @@ lane = "ci-standard"
 # which bakes it in too.
 [release.builds.linux-x86_64]
 argv = ["bash", "scripts/ci/build-linux-bins.sh", "x86_64"]
-needs = ["cmake@3", "sys:pkg-config", "sys:zlib1g-dev"]
+needs = ["cmake@3", "bun@1.2", "sys:pkg-config", "sys:zlib1g-dev"]
 artifacts = ["dist/*"]
 env = ["BUILD_COMMIT", "BUILD_TREE"]
 secrets = ["BUILD_GMAIL_CLIENT_ID", "BUILD_GMAIL_CLIENT_SECRET", "BUILD_MICROSOFT_CLIENT_ID"]
@@ -47,7 +47,7 @@ timeout_secs = 7200
 # job's build-info.json records both hashes and the signer checks them.
 [release.builds.linux-aarch64]
 argv = ["bash", "scripts/ci/build-linux-bins.sh", "aarch64"]
-needs = ["cmake@3", "sys:pkg-config", "sys:zlib1g-dev"]
+needs = ["cmake@3", "bun@1.2", "sys:pkg-config", "sys:zlib1g-dev"]
 artifacts = ["dist/*"]
 env = ["BUILD_COMMIT", "BUILD_TREE"]
 secrets = ["BUILD_GMAIL_CLIENT_ID", "BUILD_GMAIL_CLIENT_SECRET", "BUILD_MICROSOFT_CLIENT_ID"]

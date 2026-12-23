@@ -107,15 +107,16 @@ compute_argv = bash scripts/ci/build-linux-bins.sh x86_64
 compute_argv_aarch64 = bash scripts/ci/build-linux-bins.sh aarch64
 # Exactly what the plan of a release build job needs ({rust_pin}: the
 # channel rust-toolchain.toml pins at the tag, read from GitHub; the job's
-# rustc must be that version too). compute-release.sh's bins_needs; a test
-# keeps the two equal. Its sys: names are the only packages a plan may list.
-compute_needs = rust@{rust_pin} cmake@3 sys:pkg-config sys:zlib1g-dev
+# rustc must be that version too). compute-release.sh's bins_needs and k2cr_arm_needs;
+# k2sign-s3b.sh and release-compute-mode.sh keep them equal to these two lines.
+# Its sys: names are the only packages a plan may list.
+compute_needs = rust@{rust_pin} cmake@3 bun@1.2 sys:pkg-config sys:zlib1g-dev
 # aarch64: no rust@ need (an explicit one would drop rust-toolchain.toml's
 # aarch64 target, which a job can't add itself); the node installs the
 # file's channel and targets, and the receipt's rustc must still be the pin.
 # zig and cargo-zigbuild are not needs: build-linux-bins.sh fetches them
 # itself and refuses any bytes but scripts/ci/cross-pins.sh's hashes.
-compute_needs_aarch64 = cmake@3 sys:pkg-config sys:zlib1g-dev
+compute_needs_aarch64 = cmake@3 bun@1.2 sys:pkg-config sys:zlib1g-dev
 # The aarch64 cross toolchain, by hash (Steward 11-11; scripts/ci/
 # cross-pins.sh, which a test keeps equal): zig's x86_64 release tarball
 # and cargo-zigbuild's crates.io source. An aarch64 build (L2, V2) is

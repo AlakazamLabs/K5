@@ -149,8 +149,8 @@ out, key, files, over, commit, tree, ctl, started, ended = sys.argv[1:10]
 over = json.loads(over)
 arch = over.pop("arch", "x86_64")
 ARGV = ["bash", "scripts/ci/build-linux-bins.sh", arch]
-NEEDS = (["rust@1.99.1", "cmake@3", "sys:pkg-config", "sys:zlib1g-dev"] if arch == "x86_64"
-         else ["cmake@3", "sys:pkg-config", "sys:zlib1g-dev"])
+NEEDS = (["rust@1.99.1", "cmake@3", "bun@1.2", "sys:pkg-config", "sys:zlib1g-dev"] if arch == "x86_64"
+         else ["cmake@3", "bun@1.2", "sys:pkg-config", "sys:zlib1g-dev"])
 der = subprocess.run(["/usr/bin/openssl", "ec", "-in", key, "-pubout", "-outform", "DER"],
                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
 def canonical(v):
@@ -501,10 +501,10 @@ bundle plancache "$S2" build-a '{"plan.cache": "target"}'
 register "H1 a --cache in the plan" 3 "the plan mounts a --cache ('target')" 0.47.2 plancache
 bundle pkgs "$S2" build-a '{"plan.packages": ["evil-tools", "pkg-config", "zlib1g-dev"]}'
 register "H1 packages beyond the release needs" 3 "installs packages beyond the release needs: evil-tools" 0.47.2 pkgs
-bundle needstable "$S2" build-a '{"plan.needs": ["rust@stable", "cmake@3", "sys:pkg-config", "sys:zlib1g-dev"]}'
+bundle needstable "$S2" build-a '{"plan.needs": ["rust@stable", "cmake@3", "bun@1.2", "sys:pkg-config", "sys:zlib1g-dev"]}'
 register "H1 needs: rust@stable, not the pin" 3 "the plan needs rust@stable cmake@3" 0.47.2 needstable
-bundle needextra "$S2" build-a '{"plan.needs": ["rust@1.99.1", "cmake@3", "sys:pkg-config", "sys:zlib1g-dev", "node@22"]}'
-register "H1 needs: an extra tool" 3 "the release build needs rust@1.99.1 cmake@3 sys:pkg-config sys:zlib1g-dev" 0.47.2 needextra
+bundle needextra "$S2" build-a '{"plan.needs": ["rust@1.99.1", "cmake@3", "bun@1.2", "sys:pkg-config", "sys:zlib1g-dev", "node@22"]}'
+register "H1 needs: an extra tool" 3 "the release build needs rust@1.99.1 cmake@3 bun@1.2 sys:pkg-config sys:zlib1g-dev" 0.47.2 needextra
 bundle planenv "$S2" build-a "{\"plan.env\": {\"BUILD_COMMIT\": \"$C\", \"BUILD_TREE\": \"$TT\", \"BUILD_GMAIL_CLIENT_ID\": \"x\"}}"
 register "H1 a free-form BUILD_GMAIL_* value in the plan's env" 3 "the plan sets env the release build doesn't: BUILD_GMAIL_CLIENT_ID" 0.47.2 planenv
 bundle envval "$S2" build-a "{\"plan.env\": {\"BUILD_COMMIT\": \"$T\", \"BUILD_TREE\": \"$TT\"}}"
@@ -626,10 +626,10 @@ bundle_arm armv2node "$S7" '{}' '{"drop_art": ["k2-node-linux-aarch64"]}'
 register "V2 did not build the aarch64 k2-node: refused" 3 "V2 match missing: V2's receipt lists no k2-node-linux-aarch64" 0.47.7 armv2node
 bundle_arm armargv "$S7" "{\"argv_sha256\": \"$(printf '0%.0s' $(seq 64))\"}"
 register "L2 ran another command: refused" 3 "L2: the job did not run the release build command (bash scripts/ci/build-linux-bins.sh aarch64)" 0.47.7 armargv
-bundle_arm armneeds "$S7" '{"plan.needs": ["rust@1.99.1", "cmake@3", "sys:pkg-config", "sys:zlib1g-dev"]}'
-register "L2's plan has the x86_64 needs (an explicit rust@): refused" 3 "the release build needs cmake@3 sys:pkg-config sys:zlib1g-dev" 0.47.7 armneeds
-bundle_arm armzigneed "$S7" '{"plan.needs": ["cmake@3", "sys:pkg-config", "sys:zlib1g-dev", "zig@0.15.2"]}'
-register "L2's plan installs zig from --needs (not the hash-pinned tarball): refused" 3 "the plan needs cmake@3 sys:pkg-config sys:zlib1g-dev zig@0.15.2" 0.47.7 armzigneed
+bundle_arm armneeds "$S7" '{"plan.needs": ["rust@1.99.1", "cmake@3", "bun@1.2", "sys:pkg-config", "sys:zlib1g-dev"]}'
+register "L2's plan has the x86_64 needs (an explicit rust@): refused" 3 "the release build needs cmake@3 bun@1.2 sys:pkg-config sys:zlib1g-dev" 0.47.7 armneeds
+bundle_arm armzigneed "$S7" '{"plan.needs": ["cmake@3", "bun@1.2", "sys:pkg-config", "sys:zlib1g-dev", "zig@0.15.2"]}'
+register "L2's plan installs zig from --needs (not the hash-pinned tarball): refused" 3 "the plan needs cmake@3 bun@1.2 sys:pkg-config sys:zlib1g-dev zig@0.15.2" 0.47.7 armzigneed
 bundle_arm armrustc "$S7" '{"tools_used": {"rustc": "1.98.0"}}'
 register "L2's rustc is not the tag's pin (no rust@ need, still checked): refused" 3 "L2: the job's rustc was 1.98.0, the tag pins 1.99.1" 0.47.7 armrustc
 bundle_arm armrogue "$S7" '{}' '{}' rogue

@@ -453,7 +453,7 @@ out="$(run_arm arm)"
     && pass "L2 on k2n10-vin, V2 on k2n12-vin (the defaults)" || fail "arm jobs.tsv" "$(cat "$tmp/arm/jobs.tsv")"
 for lab_node in k2n10-vin k2n12-vin; do
     line="$(grep -m1 "k2 compute run $lab_node " "$tmp/calls-arm" || true)"
-    for want in "--needs cmake@3,sys:pkg-config,sys:zlib1g-dev " "--exclusive --why " \
+    for want in "--needs cmake@3,bun@1.2,sys:pkg-config,sys:zlib1g-dev " "--exclusive --why " \
         "--secret K2_GMAIL_CLIENT_ID=BUILD_GMAIL_CLIENT_ID" "--env BUILD_COMMIT=$COMMIT_ARM" "--cpus 8 " "--mem 32G " "-- bash scripts/ci/build-linux-bins.sh aarch64"; do
         [[ "$line" == *"$want"* ]] && pass "$lab_node aarch64 submit has $want" || fail "$lab_node aarch64 submit lacks $want" "$line"
     done

@@ -595,6 +595,26 @@ if used:
     sys.exit(1)
 PY
 
+echo "the signer's policy:"
+# The signer refuses a Linux build whose plan's --needs isn't exactly its
+# policy's compute_needs (L1, V1) or compute_needs_aarch64 (L2, V2)
+# (k2sign.py check_plan). 0.47.7-rc.3 added bun to the jobs and not to the
+# policy, and its Linux daemons went unsigned: the two lists change together.
+pol_needs() { sed -n "s/^$1 = //p" "$ROOT/scripts/k2sign/policy"; }
+bins_src="$(sed -n 's/^ *local bins_needs="\$rust,\([^"]*\)"$/\1/p' "$ROOT/scripts/lib/compute-release.sh")"
+[ -n "$bins_src" ] && [ "rust@{rust_pin} $(printf '%s' "$bins_src" | tr ',' ' ')" = "$(pol_needs compute_needs)" ] \
+    && pass "L1/V1's --needs (rust pin + $bins_src) is the policy's compute_needs" \
+    || fail "x86_64 needs vs policy" "compute-release.sh: ${bins_src:-not found}; policy: $(pol_needs compute_needs)"
+case "$arm_needs" in
+    failed:*|"") fail "aarch64 needs vs policy" "k2cr_arm_needs: $arm_needs" ;;
+    *) [ "$(printf '%s' "$arm_needs" | tr ',' ' ')" = "$(pol_needs compute_needs_aarch64)" ] \
+        && pass "L2/V2's --needs ($arm_needs) is the policy's compute_needs_aarch64" \
+        || fail "aarch64 needs vs policy" "k2cr_arm_needs: $arm_needs; policy: $(pol_needs compute_needs_aarch64)" ;;
+esac
+[ "$(grep -cE 'k2cr_submit (L1|V1) .*"\$bins_needs"' "$ROOT/scripts/lib/compute-release.sh")" = 2 ] && grep -qE 'k2cr_submit L1 ' "$ROOT/scripts/lib/compute-release.sh" \
+    && pass "L1 and V1 are submitted with bins_needs" \
+    || fail "L1/V1 submit" "$(grep -n 'k2cr_submit [LV]1' "$ROOT/scripts/lib/compute-release.sh")"
+
 echo "syntax:"
 grep -n "^submit\|^rolling-start" "$tmp/calls-st-c" | cut -d: -f2 | tr '\n' ' ' | grep -q "^submit arm=compute rolling-start $" \
     && pass "Step 1.6c starts the rolling fetch right after the submit (0.47.6)" || fail "rolling start" "$(cat "$tmp/calls-st-c")"

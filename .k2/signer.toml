@@ -39,7 +39,7 @@ tag_prefix = "v"
 
 [build.linux-x86_64]
 argv = ["bash", "scripts/ci/build-linux-bins.sh", "x86_64"]
-needs = ["cmake@3", "sys:pkg-config", "sys:zlib1g-dev"]
+needs = ["cmake@3", "bun@1.2", "sys:pkg-config", "sys:zlib1g-dev"]
 rust_pin = true
 artifacts = ["dist/*"]
 env = ["BUILD_COMMIT", "BUILD_TREE"]
@@ -52,7 +52,7 @@ independent = ["host"]
 
 [build.linux-aarch64]
 argv = ["bash", "scripts/ci/build-linux-bins.sh", "aarch64"]
-needs = ["cmake@3", "sys:pkg-config", "sys:zlib1g-dev"]
+needs = ["cmake@3", "bun@1.2", "sys:pkg-config", "sys:zlib1g-dev"]
 rust_pin = true
 artifacts = ["dist/*"]
 env = ["BUILD_COMMIT", "BUILD_TREE"]
