@@ -432,6 +432,29 @@ fn activity_row(port: u16, token: &str, sid: &str) -> serde_json::Value {
     find(&v, sid).unwrap_or_else(|| panic!("no activity row for session {sid}: {b}"))
 }
 
+/// The saved screen's file name for `sid` on the engine this run starts
+/// sessions on: kessel-term's `<sid>.ktsnap`, the classic path's `<sid>.snap`
+/// (a run with the test-run engine switch puts every new session on
+/// kessel-term).
+fn saved_screen_name(sid: &str) -> String {
+    if k2_core::app_settings::kessel_term_on_for_tests() {
+        format!("{sid}.ktsnap")
+    } else {
+        format!("{sid}.snap")
+    }
+}
+
+/// The adoption log's word for a screen brought back from its saved copy
+/// (`restored`) or from the ring alone (`replayed`), as either engine logs it.
+fn adopted_screen_was(log: &str, sid: &str, word: &str) -> bool {
+    let kessel = match word {
+        "restored" => "screen=Some(Restored)",
+        "replayed" => "screen=Some(Replayed)",
+        other => panic!("no such screen word {other}"),
+    };
+    log.lines().any(|l| l.contains(&format!("adopted session={sid} ")) && (l.contains(&format!("screen={word}")) || l.contains(kessel)))
+}
+
 fn now_ms() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()
 }
@@ -736,7 +759,7 @@ fn the_screen_comes_back_whole_after_a_restart_even_past_the_ring() {
     });
     let has_hist = |l: &[String]| (0..100).all(|i| l.iter().any(|x| x.trim_end() == format!("hist={i}")));
     assert!(has_hist(&before), "the live screen lost its scrollback before any restart");
-    let snap = h.k2.join(format!("run/term/{sid}.snap"));
+    let snap = h.k2.join("run/term").join(saved_screen_name(&sid));
 
     for (step, kill) in [("SIGTERM", libc::SIGTERM), ("kill -9", libc::SIGKILL)] {
         // SAFETY: the daemon this test started.
@@ -747,7 +770,7 @@ fn the_screen_comes_back_whole_after_a_restart_even_past_the_ring() {
         let port = h.start();
         let token = h.token();
         let log = std::fs::read_to_string(h.home.join(format!("daemon-{}.log", h.boots))).unwrap_or_default();
-        assert!(log.contains(&format!("adopted session={sid} ")) && log.contains("screen=restored"), "{step}: the screen was not restored");
+        assert!(adopted_screen_was(&log, &sid, "restored"), "{step}: the screen was not restored");
         assert!(adopted_ring_start(&log, &sid) > 0, "{step}: the ring never wrapped; the test proves nothing");
         let after = read_screen(port, &token, &sid);
         assert_eq!(after, before, "{step}: the restored screen differs from the one before the restart");
@@ -761,7 +784,7 @@ fn the_screen_comes_back_whole_after_a_restart_even_past_the_ring() {
     let port = h.start();
     let token = h.token();
     let log = std::fs::read_to_string(h.home.join(format!("daemon-{}.log", h.boots))).unwrap_or_default();
-    assert!(log.contains("screen=replayed"), "control: expected a ring replay");
+    assert!(adopted_screen_was(&log, &sid, "replayed"), "control: expected a ring replay");
     let replayed = read_screen(port, &token, &sid);
     assert!(replayed.iter().any(|x| x.starts_with("repaint-done")), "control: the replay lost the tail too");
     assert!(!has_hist(&replayed), "control: the ring alone still held hist=0..99; the restore steps prove nothing");
@@ -942,7 +965,7 @@ fn a_reboot_leaves_no_saved_screens_or_rows_behind() {
     unsafe { libc::kill(h.daemon_pid(), libc::SIGTERM) };
     h.wait_daemon_exit(Duration::from_secs(20));
     let (term, act) = (h.k2.join("run/term"), h.k2.join("run/activity"));
-    assert!(term.join(format!("{sid}.snap")).is_file(), "detach saved no screen");
+    assert!(term.join(saved_screen_name(&sid)).is_file(), "detach saved no screen");
     assert!(act.join(format!("{sid}.json")).is_file(), "detach carried no row");
     // ... then the OS ends everything else.
     unsafe {
@@ -989,7 +1012,7 @@ fn a_checkpoint_never_recreates_a_saved_screen_after_the_session_ends() {
     let (s, resp) = http(port, "POST", &format!("/cli/sessions/v2/spawn?token={token}"), &body);
     assert_eq!(s, 200, "spawn: {resp}");
     let sid = serde_json::from_str::<serde_json::Value>(&resp).unwrap()["sessionId"].as_str().expect("sessionId").to_string();
-    let snap = h.k2.join(format!("run/term/{sid}.snap"));
+    let snap = h.k2.join("run/term").join(saved_screen_name(&sid));
     wait_for("a checkpoint while the session runs", Duration::from_secs(10), || snap.is_file().then_some(()));
     let ptyd_log = h.k2.join("logs/ptyd.log");
     wait_for("the session to exit", Duration::from_secs(20), || {
