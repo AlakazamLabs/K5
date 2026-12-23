@@ -569,6 +569,34 @@ fn a_pid_that_exited_or_was_reused_gets_no_keys() {
     assert!(confirm_peer(None, None, no_identity()).is_ok(), "no identity stays no identity, not a refusal");
 }
 
+/// A job run whose start key reads only after the first tries (as right
+/// after a spawn) is still its workspace's on the passport agent, once it
+/// reads; one forgotten before it reads never is.
+#[test]
+fn a_root_whose_start_key_reads_late_counts_and_one_forgotten_meanwhile_does_not() {
+    let _env = k2_core::test_env::lock();
+    let w = ws();
+    let live = |pid: i64| ROOTS.lock().resolve(Some(pid), |k| crate::session_liveness::process_alive(k.pid, k.start), parent_pid);
+    let mut child = std::process::Command::new("sleep").arg("30").spawn().expect("a child");
+    let pid = i64::from(child.id());
+    k2_core::after_spawn::miss_next_for_tests(2);
+    note_job("run-late-key", &w, "job-late-key", "late", pid);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while live(pid).tag != "run-late-key" {
+        assert!(Instant::now() < deadline, "the late start key never made the run a root");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    forget_job("run-late-key");
+    assert_ne!(live(pid).tag, "run-late-key", "forgotten");
+    k2_core::after_spawn::miss_next_for_tests(2);
+    note_job("run-gone-key", &w, "job-gone-key", "gone", pid);
+    forget_job("run-gone-key");
+    std::thread::sleep(k2_core::after_spawn::FOR + Duration::from_millis(200));
+    assert_ne!(live(pid).tag, "run-gone-key", "a run forgotten before its key read gets no root");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// The child half of [`a_queued_connection_from_a_gone_process_is_refused`]:
 /// connect, send a listing, and exit at once.
 #[test]

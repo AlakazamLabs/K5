@@ -833,7 +833,33 @@ pub fn kept_dir(session_id: &str) -> Option<PathBuf> {
 /// a process the OS can't key: left unrecorded, and the dir goes with its
 /// session id, as before.
 pub fn note_process(session_id: &str, pid: Option<i32>) {
-    let Some(key) = pid.filter(|p| *p > 0).and_then(|p| crate::session_liveness::process_key(i64::from(p))) else { return };
+    let Some(pid) = pid.filter(|p| *p > 0).map(i64::from) else { return };
+    if let Some(key) = k2_core::after_spawn::now(|| crate::session_liveness::process_key(pid)) {
+        record_process(session_id, key);
+        return;
+    }
+    // Just started, its start key can be missing for a few ms
+    // (k2_core::after_spawn): read again off the caller, and count the key
+    // only for a process that was running already now, while the session
+    // still has its dir. Until then nothing is recorded, as before.
+    let at = crate::session_liveness::start_key_now();
+    let sid = session_id.to_string();
+    let r = std::thread::Builder::new().name("k2-vault-process".into()).spawn(move || {
+        let late = k2_core::after_spawn::read(|| crate::session_liveness::process_key(pid)).filter(|k| crate::session_liveness::started_by(k, at));
+        let has_dir = DIRS.lock().iter().any(|(s, _)| *s == sid);
+        match late {
+            Some(key) if has_dir => record_process(&sid, key),
+            Some(_) => {}
+            None => k2_core::log_debug!("[vault] pid {pid} of session {sid} can't be keyed: its secrets dir goes with its session id"),
+        }
+    });
+    if r.is_err() {
+        k2_core::log_debug!("[vault] pid {pid} of session {session_id} can't be keyed now: its secrets dir goes with its session id");
+    }
+}
+
+/// [`note_process`] once the process is keyed.
+fn record_process(session_id: &str, key: crate::session_liveness::ProcessKey) {
     // vault-ssh-passport: the session's processes are its workspace's on
     // the passport agent.
     #[cfg(unix)]

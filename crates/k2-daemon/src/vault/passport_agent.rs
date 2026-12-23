@@ -197,13 +197,38 @@ static ROOTS: std::sync::LazyLock<Mutex<Roots>> = std::sync::LazyLock::new(|| Mu
 /// The running socket.
 static SERVER: Mutex<Option<(PathBuf, Handle)>> = Mutex::new(None);
 
+/// Roots whose start key is being read again: noted, not forgotten since.
+static PENDING: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
 fn note(ws: &str, kind: RootKind, pid: i64) {
     let ws = ws.trim();
     if ws.is_empty() {
         return;
     }
-    let Some(process) = crate::session_liveness::process_key(pid) else { return };
-    ROOTS.lock().note(Root { workspace_id: ws.to_string(), kind, process });
+    if let Some(process) = k2_core::after_spawn::now(|| crate::session_liveness::process_key(pid)) {
+        ROOTS.lock().note(Root { workspace_id: ws.to_string(), kind, process });
+        return;
+    }
+    // Just spawned, its start key can be missing for a few ms
+    // (k2_core::after_spawn): until it reads, the root is no one's (lists
+    // nothing, signs nothing), and the late key counts only for a process
+    // that was running already now, while its session or run lives.
+    let at = crate::session_liveness::start_key_now();
+    let root = Root { workspace_id: ws.to_string(), kind, process: crate::session_liveness::ProcessKey { pid, start: 0 } };
+    let tag = root.tag().to_string();
+    PENDING.lock().insert(tag.clone());
+    let r = std::thread::Builder::new().name("k2-passport-root".into()).spawn(move || {
+        let late = k2_core::after_spawn::read(|| crate::session_liveness::process_key(pid)).filter(|k| crate::session_liveness::started_by(k, at));
+        let still = PENDING.lock().remove(&tag);
+        match late {
+            Some(process) if still => ROOTS.lock().note(Root { process, ..root }),
+            Some(_) => {}
+            None => k2_core::log_debug!("[vault] passport agent: pid {pid} of {tag} can't be keyed: it lists nothing and signs nothing"),
+        }
+    });
+    if r.is_err() {
+        k2_core::log_debug!("[vault] passport agent: pid {pid} can't be keyed now: it lists nothing and signs nothing");
+    }
 }
 
 /// Session `session_id` of workspace `ws` runs as `pid` (its first
@@ -213,6 +238,7 @@ pub fn note_session(session_id: &str, ws: &str, pid: i64) {
 }
 
 pub fn forget_session(session_id: &str) {
+    PENDING.lock().remove(session_id);
     ROOTS.lock().forget(session_id);
 }
 
@@ -223,6 +249,7 @@ pub fn note_job(run: &str, ws: &str, job_id: &str, name: &str, pid: i64) {
 }
 
 pub fn forget_job(run: &str) {
+    PENDING.lock().remove(run);
     ROOTS.lock().forget(run);
 }
 

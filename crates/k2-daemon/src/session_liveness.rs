@@ -74,6 +74,37 @@ pub fn process_alive(pid: i64, start: i64) -> bool {
     start_key(pid) == Some(start)
 }
 
+/// Now, in the units of a start key: clock ticks since boot on Linux (as
+/// `/proc/<pid>/stat` counts a start), microseconds since 1970 on macOS.
+/// `None` elsewhere.
+pub fn start_key_now() -> Option<i64> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: clock_gettime writes the struct it is given; sysconf reads a constant.
+        let (rc, hz) = unsafe { (libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts), libc::sysconf(libc::_SC_CLK_TCK)) };
+        if rc != 0 || hz <= 0 {
+            return None;
+        }
+        let hz = i64::from(hz as i32);
+        Some(ts.tv_sec * hz + ts.tv_nsec * hz / 1_000_000_000)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_micros() as i64)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// Was the process `key` names already running at `at` ([`start_key_now`]
+/// taken then)? A process that started later (a pid reused since) wasn't.
+pub fn started_by(key: &ProcessKey, at: Option<i64>) -> bool {
+    at.is_some_and(|at| key.start <= at)
+}
+
 fn start_key(pid: i64) -> Option<i64> {
     #[cfg(unix)]
     {
@@ -149,6 +180,17 @@ pub(crate) static SCAN_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_key_counts_as_started_by_a_moment_only_for_a_process_running_then() {
+        let me = process_key(i64::from(std::process::id())).expect("this process has a start key");
+        let now = start_key_now();
+        assert!(now.is_some(), "this OS says what time it is in start-key units");
+        assert!(started_by(&me, now), "this process was running already: {me:?} vs {now:?}");
+        assert!(!started_by(&ProcessKey { pid: me.pid, start: now.unwrap() + 1_000 }, now), "a process that started later wasn't");
+        assert!(!started_by(&me, None), "no time, no trust");
+    }
 
     #[test]
     fn a_spawning_session_is_live_until_the_grace_ends() {

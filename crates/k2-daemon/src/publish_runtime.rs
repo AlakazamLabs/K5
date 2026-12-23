@@ -118,7 +118,11 @@ struct LiveChild {
     name: String,
     pid: i32,
     /// When `pid` began ([`born`]), as it was recorded here.
-    born: Option<u64>,
+    born: Mutex<Option<u64>>,
+    /// Its start time didn't read straight after the spawn and is being
+    /// read again ([`read_born_late`]): until then the entry is no known
+    /// service's.
+    born_pending: AtomicBool,
     #[allow(dead_code)]
     port: u16,
     started: Instant,
@@ -131,6 +135,13 @@ struct LiveChild {
     child: Mutex<Option<Child>>,
     #[cfg(windows)]
     job: Mutex<Option<win_job::Job>>,
+}
+
+impl LiveChild {
+    /// When `pid` began, as recorded (`None`: not known).
+    fn born_known(&self) -> Option<u64> {
+        *self.born.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 type LiveMap = HashMap<(String, String), Arc<LiveChild>>;
@@ -175,7 +186,10 @@ pub fn live_children() -> Vec<(String, String, i32)> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .values()
-        .filter(|c| match (c.born, born(c.pid)) {
+        // An entry whose start time is still being read is no known
+        // service's yet: a start in flight holds the calls meanwhile.
+        .filter(|c| !c.born_pending.load(Ordering::SeqCst))
+        .filter(|c| match (c.born_known(), born(c.pid)) {
             (Some(then), Some(now)) => then == now,
             _ => !cfg!(target_os = "linux"),
         })
@@ -554,7 +568,8 @@ fn end_entry(entry: &LiveChild, row: Option<&ps::PublishedService>) -> Result<()
     #[cfg(unix)]
     {
         let readopted = entry.child.lock().unwrap_or_else(|e| e.into_inner()).is_none();
-        if readopted && entry.born.is_some() && entry.born != born(entry.pid) {
+        let recorded = entry.born_known();
+        if readopted && recorded.is_some() && recorded != born(entry.pid) {
             // Taken up, and its pid is another process by now: nothing to signal.
             entry.stop_requested.store(true, Ordering::SeqCst);
             return Ok(());
@@ -1369,11 +1384,17 @@ fn adopt_live(
     job: Option<WinJobSlot>,
     grace: Duration,
 ) -> Arc<LiveChild> {
+    // Just spawned, its start time can be missing from /proc for a few ms
+    // (k2_core::after_spawn): read again off this start, Linux only (where
+    // a service is known by it).
+    let first = k2_core::after_spawn::now(|| born(pid));
+    let pending = first.is_none() && cfg!(target_os = "linux");
     let entry = Arc::new(LiveChild {
         project_id: project_id.to_string(),
         name: name.to_string(),
         pid,
-        born: born(pid),
+        born: Mutex::new(first),
+        born_pending: AtomicBool::new(pending),
         port,
         started: Instant::now(),
         grace,
@@ -1391,7 +1412,44 @@ fn adopt_live(
         .name(format!("publish-wait-{name}"))
         .spawn(move || wait_child(watcher))
         .ok();
+    if pending {
+        read_born_late(Arc::clone(&entry));
+    }
     entry
+}
+
+/// The start time of a service just spawned, read again
+/// ([`k2_core::after_spawn::read`]) with a start held in flight, so a call
+/// it makes meanwhile waits to be known instead of counting as an
+/// outsider's. It counts only for the child this entry still holds: one
+/// that ended meanwhile gets nothing. When it doesn't read in time, the
+/// entry stays no known service's, and the log says so.
+fn read_born_late(entry: Arc<LiveChild>) {
+    let starting = StartInFlight::begin();
+    let pid = entry.pid;
+    let late_entry = Arc::clone(&entry);
+    let r = thread::Builder::new().name(format!("publish-born-{}", entry.name)).spawn(move || {
+        let _starting = starting;
+        let entry = late_entry;
+        let late = k2_core::after_spawn::read(|| born(pid));
+        let ours = entry.child.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        match late.filter(|_| ours) {
+            Some(b) => *entry.born.lock().unwrap_or_else(|e| e.into_inner()) = Some(b),
+            None => log_debug!(
+                "[publish] {}/{}: the start time of pid {} can't be read ({}, tried {} ms): its calls aren't known as the service's",
+                entry.project_id,
+                entry.name,
+                entry.pid,
+                if ours { "it runs" } else { "it ended" },
+                k2_core::after_spawn::FOR.as_millis()
+            ),
+        }
+        entry.born_pending.store(false, Ordering::SeqCst);
+    });
+    if let Err(e) = r {
+        entry.born_pending.store(false, Ordering::SeqCst);
+        log_debug!("[publish] {}/{}: no thread to read the start time of pid {} again: {e}", entry.project_id, entry.name, entry.pid);
+    }
 }
 
 fn adopt_reattach(project_id: &str, name: &str, port: u16, pid: i32) -> Arc<LiveChild> {
@@ -1399,7 +1457,8 @@ fn adopt_reattach(project_id: &str, name: &str, port: u16, pid: i32) -> Arc<Live
         project_id: project_id.to_string(),
         name: name.to_string(),
         pid,
-        born: born(pid),
+        born: Mutex::new(born(pid)),
+        born_pending: AtomicBool::new(false),
         port,
         started: Instant::now(),
         grace: probe_timeout(),
@@ -1431,7 +1490,8 @@ pub(crate) fn test_live_child_born(project_id: &str, name: &str, pid: i32, born:
         project_id: project_id.to_string(),
         name: name.to_string(),
         pid,
-        born,
+        born: Mutex::new(born),
+        born_pending: AtomicBool::new(false),
         port: 0,
         started: Instant::now(),
         grace: probe_timeout(),

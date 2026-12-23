@@ -417,6 +417,10 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
     before.0.kill().expect("the computer goes down");
     before.0.wait().unwrap();
     wait_until("its port is free", 20, || http_get(oport, "/").is_none()).await;
+    // Just spawned, a process can be missing from /proc for a few ms: its
+    // start time reads only on the third try here, and the service is
+    // still known as itself when it first asks.
+    k2_core::after_spawn::miss_next_for_tests(2);
     tokio::task::spawn_blocking(k2_daemon::publish_runtime::boot_desired_running).await.unwrap();
     wait_until("it started anew", 20, || http_get(oport, "/").is_some()).await;
     got_it(&service_says(oport, "/first").await, "at its next real start");
