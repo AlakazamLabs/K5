@@ -365,8 +365,8 @@ k2-sql	lib	tests::real_pg_lock::real_pg_principal_lock_owner_and_boot_pass	any	s
 k2-sql	lib	tests::real_pg_majors::real_pg_majors_side_by_side	any	unscripted-legacy	-	k2-sql	2026-12-14	real Postgres side-by-side majors drill without a checked-in drills script
 k2-sql	lib	tests::real_pg_migrate_dir::real_pg_migrate_runs_files_in_the_workspace	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
 k2-sql	lib	tests::real_pg_named::real_pg_named_cluster_beside_a_hand_made_one	any	unscripted-legacy	-	k2-sql	2026-12-19	real Postgres named cluster drill without a checked-in drills script
-k2-sql	lib	tests::real_pg_no_main::real_pg_an_upgrade_after_an_empty_main_was_added_by_hand	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres 16 and 17 drill run by db-restore-drills.sh nomain (REALPG_NOMAIN=1)
 k2-sql	lib	tests::real_pg_no_main::real_pg_named_clusters_and_no_5432_cluster	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres 16 and 17 drill run by db-restore-drills.sh nomain (REALPG_NOMAIN=1)
+k2-sql	lib	tests::real_pg_no_main::real_pg_no_main_upgrade_with_an_empty_main	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres 16 and 17 drill run by db-restore-drills.sh nomain (REALPG_NOMAIN=1)
 k2-sql	lib	tests::real_pg_query_errors::real_pg_query_errors_and_row_cap	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
 k2-sql	lib	tests::real_pg_server_role::real_pg_principal_helpers_are_the_server_logins	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
 k2-vault	test:handover_rekey_steps	child_rekeys_then_ends_the_process	any	child-helper	a_process_ended_at_each_rekey_step_leaves_one_live_key	-	-	child process that exits mid-rekey for crash-recovery test

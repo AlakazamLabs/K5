@@ -450,7 +450,7 @@ fn datnames(ops: &NoMainOps) -> BTreeMap<String, String> {
 /// M/one now.
 #[test]
 #[ignore = "runs only with REALPG_NOMAIN=1 and Postgres binaries (a Linux compute job)"]
-fn real_pg_an_upgrade_after_an_empty_main_was_added_by_hand() {
+fn real_pg_no_main_upgrade_with_an_empty_main() {
     let _home = k2_core::test_env::TempHome::new();
     let _g = sql_server_test_lock();
     let mut c = Checks(Vec::new());
