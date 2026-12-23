@@ -196,6 +196,10 @@ pub const PRODUCT_NAME: &str = product_name!();
 /// The command people and agents type.
 pub const CLI_NAME: &str = cli_name!();
 
+/// The terminal's name its programs read (`TERM_PROGRAM`): the command's
+/// name in capitals.
+pub const TERM_PROGRAM: &str = "AB";
+
 /// The account people sign in with, as people read it.
 pub const LOGIN_NAME: &str = login_name!();
 
@@ -2258,4 +2262,17 @@ fn write_if_changed_skips_identical_rewrites() {
         std::fs::read(&out).expect("read updated"),
         b"pub const X: &str = \"b\";\n"
     );
+}
+
+/// Each brand's terminal name is its command's name in capitals: K2 stays
+/// K2, k5 is K5, xy is XY, and the build writes it as the brand's
+/// TERM_PROGRAM. Bite: render a fixed name.
+#[test]
+fn each_brands_terminal_name_is_its_command_in_capitals() {
+    for (id, want) in [("k2", "K2"), ("k5", "K5"), ("xy", "XY")] {
+        let b = load(&repo(&format!("brand/{id}/brand.toml")), &default_file()).expect("the brand file loads");
+        assert_eq!(term_program(&b.cli_name), want, "{id}");
+        let out = render(&b);
+        assert!(out.contains(&format!("pub const TERM_PROGRAM: &str = {want:?};")), "{id}: {out}");
+    }
 }

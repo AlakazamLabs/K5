@@ -475,6 +475,14 @@ pub fn is_command_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
+/// The terminal's name a brand's terminals give their programs
+/// (`TERM_PROGRAM`): its command's name in capitals (`k5` is `K5`, `xy` is
+/// `XY`). A command name has no spaces or other characters a script would
+/// have to quote ([`is_command_name`]).
+pub fn term_program(cli: &str) -> String {
+    cli.to_ascii_uppercase()
+}
+
 /// The folder the command is installed in system-wide.
 pub const SYSTEM_BIN: &str = "/usr/local/bin";
 
@@ -1973,6 +1981,10 @@ pub const PRODUCT_NAME: &str = product_name!();
 /// The command people and agents type.
 pub const CLI_NAME: &str = cli_name!();
 
+/// The terminal's name its programs read (`TERM_PROGRAM`): the command's
+/// name in capitals.
+pub const TERM_PROGRAM: &str = {term_program:?};
+
 /// The account people sign in with, as people read it.
 pub const LOGIN_NAME: &str = login_name!();
 
@@ -2018,6 +2030,7 @@ pub const RETIRED: &[RetiredName] = &[{retired}];
 ",
         product = b.product,
         cli = b.cli_name,
+        term_program = term_program(&b.cli_name),
         login = b.fields.login,
         id = b.id,
         ours = b.ours,

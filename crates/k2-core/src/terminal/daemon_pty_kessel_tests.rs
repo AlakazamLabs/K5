@@ -493,3 +493,99 @@ fn the_exit_clears_the_osc_7501_hint() {
     f.host.fake.exit(&f.id, kessel_term::ExitStatus::code(0));
     until("the hint cleared", || f.s.osc_status().summary().hint.is_none());
 }
+
+/// What a program sees: its terminal's name and the version, printed on
+/// one line.
+#[cfg(unix)]
+fn printing(env: HashMap<String, String>) -> DaemonPtyConfig {
+    DaemonPtyConfig {
+        program: Some("/bin/sh".into()),
+        args: vec!["-c".into(), "printf 'T=%s V=%s\\n' \"$TERM_PROGRAM\" \"$TERM_PROGRAM_VERSION\"; sleep 30".into()],
+        env,
+        ..plain()
+    }
+}
+
+/// The classic engine's program: what it printed.
+#[cfg(unix)]
+fn classic_line(env: HashMap<String, String>) -> String {
+    let s = {
+        let _env = crate::test_env::lock();
+        DaemonPtySession::spawn(printing(env)).expect("a classic session")
+    };
+    let mut line = String::new();
+    until("the program's line", || {
+        line = s.visible_text_rows().into_iter().find(|r| r.starts_with("T=")).unwrap_or_default();
+        line.contains(" V=")
+    });
+    s.kill();
+    line.trim_end().to_string()
+}
+
+/// Both engines name the terminal by the brand: TERM_PROGRAM is the
+/// command's name in capitals and TERM_PROGRAM_VERSION this version. Bite:
+/// name the terminal with a fixed word again.
+#[cfg(unix)]
+#[test]
+fn both_engines_name_the_terminal_by_the_brand() {
+    let want_name = crate::brand::CLI_NAME.to_ascii_uppercase();
+    assert_eq!(crate::brand::TERM_PROGRAM, want_name, "the command's name in capitals");
+    let version = env!("CARGO_PKG_VERSION");
+    let f = spawn_fake(plain());
+    let spec = f.host.spec.lock().clone().expect("kessel-term was asked to spawn");
+    let env: HashMap<String, String> = spec.env.iter().cloned().collect();
+    assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some(want_name.as_str()));
+    assert_eq!(env.get("TERM_PROGRAM_VERSION").map(String::as_str), Some(version));
+    assert_eq!(classic_line(HashMap::new()), format!("T={want_name} V={version}"));
+}
+
+/// A terminal name the caller set is kept on both engines, with no version
+/// of ours beside it.
+#[cfg(unix)]
+#[test]
+fn a_terminal_name_the_caller_set_is_kept_on_both_engines() {
+    let theirs = HashMap::from([("TERM_PROGRAM".to_string(), "TheirTerm".to_string())]);
+    let f = spawn_fake(DaemonPtyConfig { env: theirs.clone(), ..plain() });
+    let spec = f.host.spec.lock().clone().expect("kessel-term was asked to spawn");
+    let env: HashMap<String, String> = spec.env.iter().cloned().collect();
+    assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some("TheirTerm"));
+    assert_eq!(env.get("TERM_PROGRAM_VERSION"), None, "no version of ours for their terminal");
+    assert_eq!(classic_line(theirs), "T=TheirTerm V=");
+}
+
+/// No source sets the terminal's name to a fixed word again: every place
+/// names it by the brand (`brand::TERM_PROGRAM`). A line that mentions
+/// TERM_PROGRAM next to the old literal fails here, with its file and line.
+#[test]
+fn no_source_sets_a_fixed_terminal_name() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let old = format!("\"{}\"", "K2");
+    let shell_old = ["TERM_PROGRAM=".to_string() + "K2", "TERM_PROGRAM=\"".to_string() + "K2"];
+    let mut found = Vec::new();
+    let mut stack = vec![root.join("crates"), root.join("cli/src"), root.join("src-tauri/src")];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n != "target") {
+                    stack.push(p);
+                }
+                continue;
+            }
+            let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+            if !matches!(ext, "rs" | "sh") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            for (i, line) in text.lines().enumerate() {
+                let rust = line.contains("TERM_PROGRAM") && line.contains(&old);
+                let shell = shell_old.iter().any(|w| line.contains(w.as_str()));
+                if rust || shell {
+                    found.push(format!("{}:{}", p.display(), i + 1));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "the terminal named by a fixed word: {found:?}");
+}

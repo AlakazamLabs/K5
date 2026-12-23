@@ -431,7 +431,8 @@ impl TerminalManager {
 
         // Environment variables
         pty_options.env.insert("TERM".to_string(), "xterm-256color".to_string());
-        pty_options.env.insert("TERM_PROGRAM".to_string(), "K2".to_string());
+        pty_options.env.insert("TERM_PROGRAM".to_string(), crate::brand::TERM_PROGRAM.to_string());
+        pty_options.env.insert("TERM_PROGRAM_VERSION".to_string(), env!("CARGO_PKG_VERSION").to_string());
         pty_options.env.insert("COLORTERM".to_string(), "truecolor".to_string());
         pty_options.env.insert("PROMPT_EOL_MARK".to_string(), String::new());
         // The session's brand, as on the v2 path (daemon_pty.rs).

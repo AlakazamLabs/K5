@@ -1441,7 +1441,7 @@ impl DaemonPtySession {
         // bash prompts, ls --color, vim — basically every TUI — turn
         // OFF colors. Mirror what `alacritty_backend.rs` does for the
         // legacy renderer (TERM=xterm-256color + COLORTERM=truecolor +
-        // TERM_PROGRAM=K2) so v2 children render the same colors as
+        // the brand's TERM_PROGRAM) so v2 children render the same colors as
         // legacy children.
         let mut child_env = cfg.env.clone();
 
@@ -1689,10 +1689,10 @@ impl DaemonPtySession {
 
         terminal_defaults(&mut child_env);
         // Claude Code turns synchronized output (DEC mode 2026) on only for
-        // terminals it recognises by XTVERSION or TERM_PROGRAM, and K2 is
+        // terminals it recognises by XTVERSION or TERM_PROGRAM, and ours is
         // neither, so its redraws went out unbracketed and a frame could
         // catch one half-parsed ("jelly" scrolling, worst on remote boxes).
-        // K2 honours 2026 (grid_emitter), so say so. A caller's value wins.
+        // We honour 2026 (grid_emitter), so say so. A caller's value wins.
         child_env
             .entry("CLAUDE_CODE_FORCE_SYNC_OUTPUT".to_string())
             .or_insert_with(|| "1".to_string());
@@ -3704,11 +3704,16 @@ impl Drop for ViewerRegistration {
     }
 }
 
-/// The terminal's names a child gets unless its env sets them.
+/// The terminal's names a child gets unless its env sets them: the brand's
+/// terminal name and this version, both only when it names no terminal of
+/// its own.
 fn terminal_defaults(child_env: &mut HashMap<String, String>) {
     child_env.entry("TERM".to_string()).or_insert_with(|| "xterm-256color".to_string());
     child_env.entry("COLORTERM".to_string()).or_insert_with(|| "truecolor".to_string());
-    child_env.entry("TERM_PROGRAM".to_string()).or_insert_with(|| "K2".to_string());
+    if !child_env.contains_key("TERM_PROGRAM") {
+        child_env.insert("TERM_PROGRAM".to_string(), crate::brand::TERM_PROGRAM.to_string());
+        child_env.entry("TERM_PROGRAM_VERSION".to_string()).or_insert_with(|| env!("CARGO_PKG_VERSION").to_string());
+    }
 }
 
 /// Remove PATH entries that fail [`crate::terminal::path_env::is_safe_entry`] from a
