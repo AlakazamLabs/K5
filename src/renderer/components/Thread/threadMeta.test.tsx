@@ -281,6 +281,15 @@ describe('guard: a short bubble hugs its words, not the name and time line over 
       }
     }
   })
+
+  it('yet is never wider than its row: the bubble, and the box that holds another sender’s, stop at 100 %', () => {
+    pane([agent('a1', T0), me('m1', T0 + 10)])
+    expect(bubbleOf('m1').style.maxWidth).toBe('100%')
+    expect(bubbleOf('m1').parentElement).toBe(row('m1'))
+    expect(bubbleOf('a1').style.maxWidth).toBe('100%')
+    expect(bubbleOf('a1').parentElement!.style.maxWidth).toBe('100%')
+    expect(bubbleOf('a1').parentElement!.parentElement).toBe(row('a1'))
+  })
 })
 
 describe('sender pictures: two or more other senders among the loaded messages', () => {

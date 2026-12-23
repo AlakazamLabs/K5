@@ -670,7 +670,7 @@ const MORE_SLOT_BASE: CSSProperties = {
 const MORE_SLOT_THEIRS: CSSProperties = { ...MORE_SLOT_BASE, left: '100%' }
 /** Holds the bubble with runs: the picture and the menu's button sit
  *  against the bubble itself, not the name line over it. */
-const BUBBLE_ROW_STYLE: CSSProperties = { position: 'relative', display: 'flex', flexDirection: 'column', minWidth: 0 }
+const BUBBLE_ROW_STYLE: CSSProperties = { position: 'relative', display: 'flex', flexDirection: 'column', minWidth: 0, maxWidth: '100%' }
 
 function shallowSame(a: object | null | undefined, b: object | null | undefined): boolean {
   if (a === b) return true
@@ -894,6 +894,10 @@ export const ThreadBubble = memo(function ThreadBubble({
         background: mine ? 'var(--zen-bubble-me)' : 'var(--zen-bubble-agent)',
         color: mine ? 'var(--zen-bubble-me-text)' : 'var(--zen-bubble-agent-text)',
         minWidth: 0,
+        // Fitted to its words, a box still never gets narrower than its
+        // longest unbreakable line (a reply's quote, a table's row): the
+        // row's width is the limit, and what is inside cuts or scrolls.
+        maxWidth: '100%',
         overflowWrap: 'anywhere',
         // Markdown inside reads Styles variables; here they are this bubble's text.
         ...zenBubbleShield(mine ? 'me' : 'agent'),

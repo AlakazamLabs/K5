@@ -23,6 +23,7 @@ import { useToastStore } from '@/stores/toast'
 import { daemonCliPost } from '@/lib/daemon-cli'
 import { daemonErrorText } from '@/lib/daemon-error'
 import { httpCodeOf } from '@/lib/daemon-http-error'
+import { THREAD_REPLY_QUOTE_LOOK } from './ThreadColumn'
 import { useFittedLine } from './replyFit'
 import {
   threadReplyComposerOpen,
@@ -418,12 +419,12 @@ export function ThreadReplyQuote({ reply, onJump }: { reply: ParsedThreadReply; 
         marginBottom: 4,
         paddingLeft: 8,
         borderLeft: '2px solid currentColor',
-        fontSize: '0.82em',
+        fontSize: THREAD_REPLY_QUOTE_LOOK.fontSize,
         whiteSpace: 'nowrap',
       }}
     >
       <ReplyGlyph size={11} />
-      <span data-reply-quote-who="" className="max-w-[55%] flex-shrink-0 truncate">
+      <span data-reply-quote-who="" className="flex-shrink-0 truncate" style={{ maxWidth: THREAD_REPLY_QUOTE_LOOK.nameMax }}>
         {reply.part ? `${reply.from} (part): ` : `${reply.from}: `}
       </span>
       {/* The slot's natural width is the whole line (a hidden, zero-height

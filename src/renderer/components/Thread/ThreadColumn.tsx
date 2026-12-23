@@ -30,6 +30,10 @@ export const THREAD_BUBBLE_MAX_WIDTH = 'min(78%, 46rem)'
 /** A message's max width in a narrow column. */
 export const THREAD_BUBBLE_MAX_WIDTH_NARROW = `calc(100% - ${THREAD_NARROW_INSET_PX}px)`
 
+/** A reply's quote strip, inside its bubble: one line, cut with "…". Its
+ *  type size, and how much of the line the quoted sender's name may take. */
+export const THREAD_REPLY_QUOTE_LOOK = { fontSize: '0.82em', nameMax: '55%' } as const
+
 /** Narrow after measuring `width`, given what it was. A 0 width (hidden,
  *  not laid out yet) keeps the old answer. */
 export function threadColumnNarrowNext(width: number, wasNarrow: boolean): boolean {
