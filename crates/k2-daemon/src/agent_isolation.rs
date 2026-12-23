@@ -2135,6 +2135,10 @@ mod tests {
                 "k2-sql/{m}.rs is listed as test-only (with the drills it holds), so k2-sql's ops.rs keeps its `mod {m};` under #[cfg(test)]"
             );
         }
+        assert!(
+            std::fs::read_to_string(sql_src.join("one_query.rs")).unwrap().contains("#[cfg(test)]\n#[path = \"one_query_real_pg.rs\"]\nmod real_pg;"),
+            "k2-sql/one_query_real_pg.rs is listed as test-only, so k2-sql's one_query.rs keeps its `mod real_pg;` under #[cfg(test)]"
+        );
         for (f, why) in SPAWN_SITES {
             if why.starts_with("WRAPPED") {
                 assert!(read(f).contains("agent_cgroup::wrap("), "{f} is named wrapped but never calls agent_cgroup::wrap");
@@ -2208,6 +2212,7 @@ mod tests {
         ("k2-sql/settle_after_restore_real_pg.rs", "test-only real-PG drill, not an agent command (#[cfg(test)] in k2-sql ops.rs; psql and K2's own Postgres tools)"),
         ("k2-sql/settle_starts_and_revokes_real_pg.rs", "test-only real-PG drill, not an agent command (#[cfg(test)] in k2-sql ops.rs; psql and K2's own Postgres tools)"),
         ("k2-sql/settle_members_real_pg.rs", "test-only real-PG drill, not an agent command (#[cfg(test)] in k2-sql ops.rs; psql and K2's own Postgres tools)"),
+        ("k2-sql/one_query_real_pg.rs", "test-only real-PG drill, not an agent command (#[cfg(test)] in k2-sql one_query.rs; the psql its reader is compared with)"),
         ("update_routes.rs", "the owner's update helper and hostname"),
         ("update_verifications.rs", "codesign --verify on K2's own app at a new version's first start (K2's own program, fixed arguments)"),
         ("bin/k2-vmm-worker.rs", "the setuid VM worker asks systemctl for the daemon unit's main pid (absolute path, environment cleared); not an agent's command"),
