@@ -6277,7 +6277,10 @@ if d.get("available") is False:
     print("New terminal engine: not in this build")
     sys.exit(0)
 print("New terminal engine: %s" % ("on" if d.get("on") is True else "off"))
-print("New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.")'
+print("New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.")
+n = d.get("identityNote")
+if isinstance(n, str) and n:
+    print(n)'
 }
 
 cmd_commit() {

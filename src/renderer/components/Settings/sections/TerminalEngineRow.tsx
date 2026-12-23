@@ -13,7 +13,9 @@ import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 // and the owner or an Admin changes it (`POST /cli/terminal/engine/set
 // ?on=…`, the same route `k5 terminal engine on|off` uses); everyone else
 // sees it read-only. A server without the route (older), or a build where
-// the new engine isn't wired in yet (`available: false`), shows nothing.
+// the new engine isn't wired in yet (`available: false`), shows nothing. A
+// server whose workspace terminals keep the current engine (it gives agents
+// their own identity) says so in `identityNote`, shown under the hint.
 
 export const TERMINAL_ENGINE_LABEL = 'New terminal engine'
 export const TERMINAL_ENGINE_HINT = 'New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.'
@@ -38,6 +40,15 @@ export interface TerminalEngine {
    *  switch can't be reached, so the row isn't shown. */
   available?: boolean
   note?: string
+  /** The server's own line when its workspace terminals keep the current
+   *  engine for now (null or absent: none). */
+  identityNote?: string | null
+}
+
+/** The server's identity line, or null when it sent none. */
+export function identityNoteOf(e: TerminalEngine | null): string | null {
+  const n = e?.identityNote
+  return typeof n === 'string' && n.trim() ? n.trim() : null
 }
 
 /** The server's switch, or null: an older server (404), a login that may
@@ -121,7 +132,8 @@ export function TerminalEngineRow({ scope }: { scope: ServerScope }): React.JSX.
     save.reset()
     daemonCliPostQuery<TerminalEngine>(scope, 'terminal/engine/set', { on: !on })
       .then((e) => {
-        if (e && typeof e.on === 'boolean') setEngine({ on: e.on, canChange: e.canChange !== false })
+        if (e && typeof e.on === 'boolean')
+          setEngine({ on: e.on, canChange: e.canChange !== false, identityNote: 'identityNote' in e ? e.identityNote : engine.identityNote })
         save.saved()
       })
       .catch((e: unknown) => save.failed(new Error(refusalText(e))))
@@ -143,6 +155,7 @@ export function TerminalEngineRow({ scope }: { scope: ServerScope }): React.JSX.
         {TERMINAL_ENGINE_LABEL} <BetaTag />
       </div>
       <div className={SETTING_ROW_HINT}>{TERMINAL_ENGINE_HINT}</div>
+      {identityNoteOf(engine) ? <div className={SETTING_ROW_HINT} data-testid="terminal-engine-identity-note">{identityNoteOf(engine)}</div> : null}
       {engine && !canChange ? <div className={SETTING_ROW_HINT}>{TERMINAL_ENGINE_MANAGERS_ONLY}</div> : null}
       <SaveError state={save.state} />
     </SettingSwitchRow>

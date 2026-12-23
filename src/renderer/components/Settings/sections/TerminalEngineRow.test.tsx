@@ -13,7 +13,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => undefined), listen: vi.fn(async () => () => undefined) }))
 vi.mock('@/lib/daemon-reconnect', () => ({ onDaemonConnected: vi.fn() }))
 
-type Engine = { on: boolean; canChange: boolean; note?: string; available?: boolean }
+type Engine = { on: boolean; canChange: boolean; note?: string; available?: boolean; identityNote?: string | null }
 
 const cli = vi.hoisted(() => ({
   engine: { on: false, canChange: true } as Engine,
@@ -73,6 +73,27 @@ describe('New terminal engine', () => {
     expect(screen.queryByText(TERMINAL_ENGINE_MANAGERS_ONLY)).toBeNull()
     expect(cli.posts).toEqual([])
   })
+
+  it('shows the server line when its workspace terminals keep the current engine, and keeps it across a flip', async () => {
+    const line = 'On this server, terminals in a workspace keep the current engine for now: it gives each agent its own identity.'
+    cli.engine = { on: false, canChange: true, identityNote: line }
+    cli.answer = (params) => ({ on: params.on === true, canChange: true, changed: true, identityNote: line })
+    render(<TerminalEngineRow scope={scope} />)
+    await waitFor(() => expect(screen.getByTestId('terminal-engine-identity-note').textContent).toBe(line))
+    expect(screen.getByText(TERMINAL_ENGINE_HINT)).toBeTruthy()
+    await act(async () => void fireEvent.click(toggle()))
+    await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'))
+    expect(screen.getByTestId('terminal-engine-identity-note').textContent).toBe(line)
+  })
+
+  for (const none of [null, '', undefined]) {
+    it(`no server line (${JSON.stringify(none)}): only the hint`, async () => {
+      cli.engine = { on: false, canChange: true, identityNote: none }
+      render(<TerminalEngineRow scope={scope} />)
+      await waitFor(() => expect(toggle()).toBeTruthy())
+      expect(screen.queryByTestId('terminal-engine-identity-note')).toBeNull()
+    })
+  }
 
   it('the owner or an admin turns it on: one write, the server answer shown', async () => {
     cli.answer = (params) => ({ on: params.on === true, canChange: true, changed: true })

@@ -90,11 +90,31 @@ fn both_doors_branch_once_at_the_call_and_off_is_the_old_call() {
 #[test]
 fn the_read_says_the_switch_and_who_may_change_it() {
     crate::test_support::with_temp_home(|| {
-        let r = handle_get_in(true, false);
+        let r = handle_get_in(true, false, false);
         assert_eq!(r.status, "200 OK");
-        assert_eq!(body(&r), json!({ "on": false, "available": true, "canChange": false, "note": NOTE }));
-        assert_eq!(body(&handle_get_in(true, true))["canChange"], json!(true));
+        assert_eq!(body(&r), json!({ "on": false, "available": true, "canChange": false, "note": NOTE, "identityNote": null }));
+        assert_eq!(body(&handle_get_in(true, true, false))["canChange"], json!(true));
         assert_eq!(NOTE, "New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.");
+    });
+}
+
+/// On a server that gives agents their own identity, the read says its
+/// workspace terminals keep the current engine (they're isolated, so they
+/// start on the classic path); without it, it says nothing more. A build
+/// that can't reach the switch says neither. Bite: leave `identityNote` out.
+#[test]
+fn the_read_says_when_this_server_keeps_workspace_terminals_on_the_current_engine() {
+    crate::test_support::with_temp_home(|| {
+        let with = body(&handle_get_in(true, true, true));
+        assert_eq!(with, json!({ "on": false, "available": true, "canChange": true, "note": NOTE, "identityNote": IDENTITY_NOTE }));
+        assert_eq!(IDENTITY_NOTE, "On this server, terminals in a workspace keep the current engine for now: it gives each agent its own identity.");
+        assert_eq!(body(&handle_get_in(true, true, false))["identityNote"], json!(null));
+        assert_eq!(body(&handle_get_in(false, true, true))["identityNote"], json!(null), "no switch, no note");
+        // The emergency off switch turns the identity off: no note.
+        let _off = k2_core::test_env::EnvVar::set(k2_core::agent_cgroup::ENV_SWITCH, "0");
+        assert_eq!(body(&handle_get(true))["identityNote"], json!(null));
+        // The change answers with the same note as the read.
+        assert_eq!(body(&handle_set(Some("owner-token"), Some("true")))["identityNote"], json!(null));
     });
 }
 
@@ -164,7 +184,8 @@ fn in_this_build_the_switch_can_be_reached() {
     let available = AVAILABLE;
     assert!(available, "kessel-term runs sessions in this build");
     crate::test_support::with_temp_home(|| {
-        assert_eq!(body(&handle_get(true)), json!({ "on": false, "available": true, "canChange": true, "note": NOTE }));
+        let _off = k2_core::test_env::EnvVar::set(k2_core::agent_cgroup::ENV_SWITCH, "0");
+        assert_eq!(body(&handle_get(true)), json!({ "on": false, "available": true, "canChange": true, "note": NOTE, "identityNote": null }));
         let r = handle_set(Some("owner-token"), Some("true"));
         assert_eq!(r.status, "200 OK", "{}", r.body);
         assert_eq!(body(&r)["on"], json!(true));
@@ -184,7 +205,7 @@ fn in_this_build_the_switch_can_be_reached() {
 #[test]
 fn a_build_without_kessel_term_cannot_reach_the_switch() {
     crate::test_support::with_temp_home(|| {
-        assert_eq!(body(&handle_get_in(false, true)), json!({ "on": false, "available": false, "canChange": false, "note": NOTE }));
+        assert_eq!(body(&handle_get_in(false, true, true)), json!({ "on": false, "available": false, "canChange": false, "note": NOTE, "identityNote": null }));
         for (by, on) in [(Some("owner-token"), Some("true")), (Some("user:bea"), Some("false")), (Some("owner-token"), Some("x"))] {
             let r = handle_set_in(false, by, on);
             assert_eq!(r.status, "409 Conflict", "{by:?} {on:?}: {}", r.body);
@@ -200,7 +221,7 @@ fn a_build_without_kessel_term_cannot_reach_the_switch() {
         handle_set_in(true, Some("owner-token"), Some("true"));
         assert!(k2_core::app_settings::load().kessel_term);
         assert_eq!(Engine::at_start_in(false), Engine::Classic, "every start stays on the classic path");
-        assert_eq!(body(&handle_get_in(false, true))["on"], json!(false));
+        assert_eq!(body(&handle_get_in(false, true, false))["on"], json!(false));
     });
 }
 

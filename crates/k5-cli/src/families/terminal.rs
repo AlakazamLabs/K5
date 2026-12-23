@@ -408,7 +408,8 @@ fn spawn(client: &mut Client, closing: &mut Closing, params: &str, shown: &str) 
 
 /// `engine`'s lines for the answer: [`ENGINE_NOT_IN_BUILD`] alone for
 /// `d.get("available") is False`, else on only for `d.get("on") is True`
-/// and [`ENGINE_NOTE`].
+/// and [`ENGINE_NOTE`], then the server's `identityNote` when it is a
+/// string that isn't empty.
 pub fn engine_lines(resp: &[u8]) -> String {
     let pairs = match json::parse(&String::from_utf8_lossy(resp)) {
         Ok(Value::Object(pairs)) => pairs,
@@ -418,7 +419,15 @@ pub fn engine_lines(resp: &[u8]) -> String {
         return format!("{ENGINE_NOT_IN_BUILD}\n");
     }
     let on = super::get(&pairs, "on") == Some(&Value::Bool(true));
-    format!("New terminal engine: {}\n{ENGINE_NOTE}\n", if on { "on" } else { "off" })
+    let mut lines = format!("New terminal engine: {}\n{ENGINE_NOTE}\n", if on { "on" } else { "off" });
+    // The server's word that its workspace terminals keep the current engine.
+    if let Some(Value::Str(t)) = super::get(&pairs, "identityNote") {
+        if let Some(n) = t.as_str().filter(|n| !n.is_empty()) {
+            lines.push_str(n);
+            lines.push('\n');
+        }
+    }
+    lines
 }
 
 /// `cmd_terminal_engine`: the read or the change (`|| exit 1` when the
@@ -770,6 +779,13 @@ mod tests {
         }
         assert_eq!(engine_lines(br#"{"on":true,"available":false}"#), format!("{ENGINE_NOT_IN_BUILD}\n"));
         assert_eq!(engine_lines(br#"{"on":true,"available":true}"#), format!("New terminal engine: on\n{ENGINE_NOTE}\n"));
+        assert_eq!(
+            engine_lines(br#"{"on":true,"available":true,"identityNote":"Kept here."}"#),
+            format!("New terminal engine: on\n{ENGINE_NOTE}\nKept here.\n")
+        );
+        for none in [&br#"{"on":false,"identityNote":null}"#[..], br#"{"on":false,"identityNote":""}"#, br#"{"on":false,"identityNote":1}"#] {
+            assert_eq!(engine_lines(none), format!("New terminal engine: off\n{ENGINE_NOTE}\n"));
+        }
     }
 
     /// `cmd_terminal_engine`'s lines, as this module says them.
@@ -793,6 +809,7 @@ mod tests {
             assert!(body.contains(shell), "cmd_terminal_engine no longer has {shell:?}");
         }
         assert!(body.contains(&format!("print(\"{ENGINE_NOTE}\")")), "the note");
+        assert!(body.contains("n = d.get(\"identityNote\")\nif isinstance(n, str) and n:\n    print(n)'"), "the server's identity note");
         assert!(body.contains(r#"if d.get("available") is False:"#), "the build check");
         assert!(body.contains(&format!("print(\"{ENGINE_NOT_IN_BUILD}\")")), "the build's line");
         assert!(ENGINE_USAGE.ends_with(" terminal engine [on|off]"));

@@ -11,7 +11,7 @@
 //! next start reads.
 //!
 //! ```text
-//! GET  /cli/terminal/engine                {"on", "canChange", "note"}
+//! GET  /cli/terminal/engine                {"on", "canChange", "note", "identityNote"}
 //! POST /cli/terminal/engine/set?on=true|false   the same, plus "changed"
 //! ```
 //!
@@ -32,7 +32,9 @@
 //! classic path gives (any isolation, the agents' own identity included, a
 //! sandbox, an overlay, a cell uid), and a launch whose plan is the agent
 //! pane, starts on the classic path even with the switch on, and the reason
-//! is logged (`DaemonPtySession::kessel_fallback_reason`). A build where
+//! is logged (`DaemonPtySession::kessel_fallback_reason`). On a server that
+//! gives agents their own identity that is every terminal in a workspace,
+//! so the read says so ([`IDENTITY_NOTE`]). A build where
 //! [`AVAILABLE`] is false can't reach the switch: the read says
 //! `"available": false` (and `on: false`), a change is refused with 409
 //! `not_in_this_build` ([`NOT_IN_THIS_BUILD`]), the app hides the row, and
@@ -52,6 +54,10 @@ pub const SETTING_KEY: &str = "kesselTerm";
 pub const AUDIT_EVENT: &str = "terminal_engine.switch";
 /// What the switch does, in the CLI's and the app's words.
 pub const NOTE: &str = "New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.";
+/// The read's `identityNote` on a server that gives agents their own
+/// identity (`agent_cgroup::availability`): its workspace terminals keep the
+/// current engine for now. The app shows it under the switch, both CLIs print it.
+pub const IDENTITY_NOTE: &str = "On this server, terminals in a workspace keep the current engine for now: it gives each agent its own identity.";
 /// kessel-term runs sessions in this build (see the module's notes): the
 /// one line that opens the switch. macOS and Linux only: on Windows its
 /// ConPTY path (the process-tree kill, no OSC 7501 tap) has been built but
@@ -116,21 +122,29 @@ pub fn spawn_on_kessel_term(
     }
 }
 
-/// The switch as the routes answer it.
-fn state(available: bool, can_change: bool) -> Value {
+/// Whether this server gives agents their own identity: its workspace
+/// sessions are isolated, so they start on the classic path.
+fn identity_here() -> bool {
+    k2_core::agent_cgroup::availability().is_ok()
+}
+
+/// The switch as the routes answer it. `identity`: [`identity_here`].
+fn state(available: bool, can_change: bool, identity: bool) -> Value {
     let on = available && k2_core::app_settings::load().kessel_term;
-    json!({ "on": on, "available": available, "canChange": available && can_change, "note": NOTE })
+    let identity_note = (available && identity).then_some(IDENTITY_NOTE);
+    json!({ "on": on, "available": available, "canChange": available && can_change, "note": NOTE, "identityNote": identity_note })
 }
 
 /// `GET /cli/terminal/engine` for a caller who passed the token check;
 /// `can_change`: the caller may change it.
 pub fn handle_get(can_change: bool) -> CliResponse {
-    handle_get_in(AVAILABLE, can_change)
+    handle_get_in(AVAILABLE, can_change, identity_here())
 }
 
-/// [`handle_get`] for a build where kessel-term is `available` or not.
-pub(crate) fn handle_get_in(available: bool, can_change: bool) -> CliResponse {
-    CliResponse::ok_json(state(available, can_change).to_string())
+/// [`handle_get`] for a build where kessel-term is `available` or not, on a
+/// server that gives agents their own `identity` or not.
+pub(crate) fn handle_get_in(available: bool, can_change: bool, identity: bool) -> CliResponse {
+    CliResponse::ok_json(state(available, can_change, identity).to_string())
 }
 
 /// `POST /cli/terminal/engine/set`. `by`: the owner (the owner token or
@@ -179,7 +193,7 @@ pub(crate) fn handle_set_in(available: bool, by: Option<&str>, on: Option<&str>)
         ));
         k2_core::log_debug!("[terminal-engine] {by} turned the new terminal engine {}", if on { "on" } else { "off" });
     }
-    let mut answer = state(true, true);
+    let mut answer = state(true, true, identity_here());
     answer["changed"] = json!(was != on);
     CliResponse::ok_json(answer.to_string())
 }

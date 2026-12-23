@@ -599,6 +599,25 @@ fn engine() {
             case("the switch, on", &["engine"], &[], vec![ok(on)], owner_and_port, 0, 1),
             case("the switch, off", &["engine"], &[], vec![ok(off)], owner_and_port, 0, 1),
             case("an empty word reads it", &["engine", ""], &[], vec![ok(off)], owner_and_port, 0, 1),
+            case(
+                "a server that keeps its workspace terminals on the current engine says so",
+                &["engine"],
+                &[],
+                vec![ok(r#"{"on":true,"canChange":true,"note":"n","identityNote":"On this server, terminals in a workspace keep the current engine for now: it gives each agent its own identity."}"#)],
+                owner_and_port,
+                0,
+                1,
+            ),
+            case(
+                "no identity line for null or an empty one",
+                &["engine"],
+                &[],
+                vec![ok(r#"{"on":false,"canChange":true,"note":"n","identityNote":null}"#)],
+                owner_and_port,
+                0,
+                1,
+            ),
+            case("or a word that isn't one", &["engine"], &[], vec![ok(r#"{"on":false,"identityNote":""}"#)], owner_and_port, 0, 1),
             // native: terminal engine on
             case(
                 "on",

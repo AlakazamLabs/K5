@@ -95,6 +95,7 @@ fn spawn_daemon() -> Daemon {
         .env("HOME", &home)
         .envs(rt.envs())
         .env("K2_HEARTBEAT_NO_SELF_HEAL", "1")
+        .env(k2_core::agent_cgroup::ENV_SWITCH, "0")
         .env("K2_TEST_AGENT_SHIM_DIR", &shim_dir)
         .env("K2SO_WATCHDOG_DISABLED", "1")
         .stdout(std::process::Stdio::null())
@@ -140,7 +141,8 @@ fn the_engine_switch_on_a_headless_daemon() {
     let d = spawn_daemon();
     let owner = d.owner.clone();
     let note = "New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.";
-    let state = |on: bool, can: bool| serde_json::json!({ "on": on, "available": true, "canChange": can, "note": note });
+    // The daemon runs with the agents' identity off (K2_AGENT_CGROUP_IDENTITY=0).
+    let state = |on: bool, can: bool| serde_json::json!({ "on": on, "available": true, "canChange": can, "note": note, "identityNote": null });
 
     let r = http(d.port, "GET", &format!("/cli/terminal/engine?token={owner}"), None);
     assert_eq!(r.status, 200, "{}", r.body);
