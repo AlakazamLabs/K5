@@ -6257,8 +6257,9 @@ cmd_terminal_spawn() {
 # k2 terminal engine [on|off]: which engine new terminals
 # on this server start on. No word: the switch as it is. on|off: the owner's
 # or an Admin's change (anyone else, an agent included, is refused). Running
-# terminals keep the engine they started on. A build where kessel-term isn't
-# wired in says "not in this build", and refuses on|off with its line.
+# terminals keep the engine they started on, and K5 Agent sessions keep the
+# current engine for now. A build where kessel-term isn't wired in says "not
+# in this build", and refuses on|off with its line.
 cmd_terminal_engine() {
     local usage="Usage: k2 terminal engine [on|off]"
     if _wants_help "$@"; then echo "$usage"; return 0; fi
@@ -6276,7 +6277,7 @@ if d.get("available") is False:
     print("New terminal engine: not in this build")
     sys.exit(0)
 print("New terminal engine: %s" % ("on" if d.get("on") is True else "off"))
-print("New terminals use the new engine; running ones keep theirs.")'
+print("New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.")'
 }
 
 cmd_commit() {
@@ -63314,7 +63315,7 @@ cmd_schema() {
     {
       "name": "terminal engine",
       "usage": "k2 terminal engine [on|off]",
-      "description": "Which engine new terminals on this server start on: the new one (kessel-term) or the one it always had. New terminals use the new engine; running ones keep theirs. Off by default. No word shows the switch; on|off is the owner's or an Admin's (anyone else, an agent included, is refused, exit 1). A build where the new engine isn't wired in yet says not in this build and refuses on|off (exit 1). GET /cli/terminal/engine, POST /cli/terminal/engine/set?on=true|false. Exit 0 ok, 1 error or refused, 2 bad usage.",
+      "description": "Which engine new terminals on this server start on: the new one (kessel-term) or the one it always had. New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now. Off by default. No word shows the switch; on|off is the owner's or an Admin's (anyone else, an agent included, is refused, exit 1). A build where the new engine isn't wired in yet says not in this build and refuses on|off (exit 1). GET /cli/terminal/engine, POST /cli/terminal/engine/set?on=true|false. Exit 0 ok, 1 error or refused, 2 bad usage.",
       "args": [],
       "flags": []
     },

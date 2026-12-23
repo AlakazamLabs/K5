@@ -68,7 +68,7 @@ describe('New terminal engine', () => {
     render(<TerminalEngineRow scope={scope} />)
     await waitFor(() => expect(toggle()).toBeTruthy())
     expect(toggle().getAttribute('aria-checked')).toBe('false')
-    expect(TERMINAL_ENGINE_HINT).toBe('New terminals use the new engine; running ones keep theirs.')
+    expect(TERMINAL_ENGINE_HINT).toBe('New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.')
     expect(screen.getByText(TERMINAL_ENGINE_HINT)).toBeTruthy()
     expect(screen.queryByText(TERMINAL_ENGINE_MANAGERS_ONLY)).toBeNull()
     expect(cli.posts).toEqual([])

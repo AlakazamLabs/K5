@@ -29,21 +29,52 @@ impl kessel_term::ByteTap for OscByteTap {
     }
 }
 
+/// The environment naming a file where a test build writes one line per
+/// session start or adoption: `<engine> <sid> <why>` (a suite run on the
+/// new engine counts what ran where). A release build never writes it.
+pub const TEST_ENGINE_TRACE_ENV: &str = "K5_TEST_ENGINE_TRACE";
+
+/// One line of [`TEST_ENGINE_TRACE_ENV`]'s file (test builds only).
+pub fn trace_engine(session_id: &str, engine: &str, why: &str) {
+    #[cfg(any(test, feature = "test-util"))]
+    if let Some(path) = std::env::var_os(TEST_ENGINE_TRACE_ENV).filter(|p| !p.is_empty()) {
+        use std::io::Write;
+        let line = format!("{engine} {session_id} {why}\n");
+        let written = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(line.as_bytes()));
+        if let Err(e) = written {
+            panic!("the engine trace {}: {e}", std::path::Path::new(&path).display());
+        }
+    }
+    #[cfg(not(any(test, feature = "test-util")))]
+    let _ = (session_id, engine, why);
+}
+
+/// What [`DaemonPtySession::plan_child`] decided, before anything is
+/// armed: the engine is chosen by its pane plan.
+pub(crate) struct Planned {
+    pub(super) spawn_args: Vec<String>,
+    pub(super) store_args: Vec<String>,
+    pub(super) child_env: HashMap<String, String>,
+    pub(super) path_for_resolve: String,
+    pub(super) sid_text: String,
+    /// [`crate::pane::launch::Plan::Pane`] starts the agent pane, which only
+    /// the classic path runs; typed keys or no pane at all run here too.
+    pub(super) pane_plan: crate::pane::launch::Plan,
+}
+
 impl DaemonPtySession {
     /// Why the session `cfg` describes doesn't start on kessel-term (it starts
-    /// on the classic path, [`Self::spawn`], instead), or `None` for a plain
-    /// session that does. kessel-term runs only an in-process PTY with no
-    /// pane, so a session that needs anything more keeps the path that gives
-    /// it. Never skips a fence: any isolation falls back.
+    /// on the classic path, [`Self::spawn`], instead), or `None` for a
+    /// session that does. A session that needs what only the classic path
+    /// gives keeps it. Never skips a fence: any isolation falls back. The
+    /// agent pane is no field here: [`Self::spawn_kessel`] decides it by the
+    /// launch's plan (a pane plan starts on the classic path).
     pub fn kessel_fallback_reason(cfg: &DaemonPtyConfig) -> Option<&'static str> {
         if cfg.isolation.is_some() {
             return Some("isolation");
         }
         if !matches!(cfg.sandbox, SandboxSpec::Passthrough) {
             return Some("sandbox");
-        }
-        if cfg.pane.is_some() {
-            return Some("pane");
         }
         if cfg.overlay.is_some() {
             return Some("overlay");
@@ -60,36 +91,71 @@ impl DaemonPtySession {
     /// Start the session `cfg` describes on kessel-term (the
     /// `terminal_engine` switch's new engine): the child's environment and
     /// program exactly as [`Self::spawn`] builds them
-    /// ([`Self::prepare_child`]), on kessel-term's in-process PTY. Refused
+    /// (the shared prelude, [`Self::plan_child`] and `finish_child`), on
+    /// kessel-term's in-process PTY or K5's terminal host. Refused
     /// for a session [`Self::kessel_fallback_reason`] names: the caller
     /// starts that one with [`Self::spawn`].
     /// A `survive` session the classic path would give to k2-ptyd runs on
     /// kessel-term on that host ([`crate::terminal::ptyd::kessel_host`]), so
     /// it outlives a daemon restart; any other on the in-process PTY.
+    ///
+    /// The agent pane runs only on the classic path: a launch the plan
+    /// gives the pane (the user chose the pane for that provider) starts
+    /// there, planned once ([`Self::spawn_planned`]); typed keys or no pane
+    /// at all (the vendor's own program) run here.
     pub fn spawn_kessel(cfg: DaemonPtyConfig) -> Result<Arc<Self>, io::Error> {
+        let planned = match Self::plan_kessel(&cfg)? {
+            Ok(planned) => planned,
+            Err(planned) => return Self::spawn_planned(cfg, *planned),
+        };
+        // Nothing is started or connected for a session that isn't kessel-term's.
         #[cfg(unix)]
-        // A session kessel-term refuses never reaches the host (nothing is
-        // started or connected for it): spawn_kessel_on says why.
-        if cfg.survive && Self::kessel_fallback_reason(&cfg).is_none() && Self::choose_backend(&cfg).0 == crate::terminal::ptyd::Backend::Ptyd {
+        if cfg.survive && Self::choose_backend(&cfg).0 == crate::terminal::ptyd::Backend::Ptyd {
             let host = crate::terminal::ptyd::kessel_host::K5HostBackend::global().map_err(io::Error::other)?;
-            return Self::spawn_kessel_on(cfg, Arc::new(host));
+            return Self::spawn_kessel_planned(cfg, planned, Arc::new(host));
         }
-        Self::spawn_kessel_on(cfg, Arc::new(kessel_term::backend::local::LocalPtyBackend::new()))
+        Self::spawn_kessel_planned(cfg, planned, Arc::new(kessel_term::backend::local::LocalPtyBackend::new()))
     }
 
-    /// [`Self::spawn_kessel`] on `backend` (the in-process PTY in
-    /// production; tests give kessel-term's in-memory one).
+    /// [`Self::spawn_kessel`] on `backend` (tests give kessel-term's
+    /// in-memory one).
+    #[cfg(test)]
     pub(crate) fn spawn_kessel_on(cfg: DaemonPtyConfig, backend: Arc<dyn kessel_term::PtyBackend>) -> Result<Arc<Self>, io::Error> {
-        if let Some(why) = Self::kessel_fallback_reason(&cfg) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("kessel-term starts plain sessions only (this one has {why})")));
+        match Self::plan_kessel(&cfg)? {
+            Ok(planned) => Self::spawn_kessel_planned(cfg, planned, backend),
+            Err(planned) => Self::spawn_planned(cfg, *planned),
         }
-        let Prepared { child_env, shell, store_args, pane_guard, pane_spec } = Self::prepare_child(&cfg)?;
-        // No pane field, so no pane plan: should one appear, its guard
-        // reports the refused start as it drops.
+    }
+
+    /// The child planned for kessel-term: `Ok` to start it here, `Err` with
+    /// the same plan when the agent pane starts it (the classic path). A
+    /// session kessel-term doesn't take is refused before anything is planned.
+    fn plan_kessel(cfg: &DaemonPtyConfig) -> Result<Result<Planned, Box<Planned>>, io::Error> {
+        if let Some(why) = Self::kessel_fallback_reason(cfg) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("kessel-term doesn't start this session (it has {why})")));
+        }
+        let planned = Self::plan_child(cfg)?;
+        // Whatever changes from here on (the K5 Agent switch turned on or
+        // off), this start goes the way its plan says, whole.
+        #[cfg(test)]
+        seam::after_plan();
+        if matches!(planned.pane_plan, crate::pane::launch::Plan::Pane(_)) {
+            log_debug!("[terminal-engine] session={} starts on the classic path: the agent pane", cfg.session_id);
+            trace_engine(&cfg.session_id.to_string(), "classic", "pane");
+            return Ok(Err(Box::new(planned)));
+        }
+        Ok(Ok(planned))
+    }
+
+    /// Start a child planned for kessel-term (typed keys or no pane) on `backend`.
+    fn spawn_kessel_planned(cfg: DaemonPtyConfig, planned: Planned, backend: Arc<dyn kessel_term::PtyBackend>) -> Result<Arc<Self>, io::Error> {
+        let Prepared { child_env, shell, store_args, pane_guard, pane_spec } = Self::finish_child(&cfg, planned)?;
+        // The plan was no pane, so nothing was minted or armed.
         if pane_guard.is_some() || pane_spec.is_some() {
             return Err(io::Error::other("kessel-term: a pane launch starts on the classic path"));
         }
         crate::agent_pty_hold::settle_before_spawn().map_err(io::Error::other)?;
+        trace_engine(&cfg.session_id.to_string(), "kessel-term", backend.name());
         let id = kessel_term::SessionId::new(cfg.session_id.to_string()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
         let spawn_prog = shell.as_ref().map(|s| s.program.clone()).unwrap_or_else(|| "(login-shell)".to_string());
         let path_entries = login_path::env_path_entry(&child_env).map(|(_, v)| crate::terminal::path_env::entry_count(v)).unwrap_or(0);
@@ -488,6 +554,16 @@ pub(crate) mod seam {
         pub(crate) static DEFERRED: RefCell<Option<kessel_term::EventSubscription>> = const { RefCell::new(None) };
         /// Run between `try_set_label_from_pty`'s check and its set.
         pub(crate) static BETWEEN_LABEL_CHECK_AND_SET: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+        /// Run once a kessel-term start has its plan, before it acts on it.
+        pub(crate) static AFTER_PLAN: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn after_plan() {
+        AFTER_PLAN.with(|f| {
+            if let Some(f) = f.borrow().as_ref() {
+                f();
+            }
+        });
     }
 
     pub(crate) fn wait_for_exit_before_subscribe(k: &kessel_term::Session) {

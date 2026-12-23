@@ -846,21 +846,22 @@ fn an_isolated_pane_start_carries_the_claim_to_the_pane_and_never_the_launch_env
 #[test]
 fn the_spawn_moves_the_launch_env_before_the_isolated_start_reads_the_child_env() {
     let src = std::fs::read_to_string(FsPath::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal/daemon_pty.rs")).unwrap();
-    // The spawn's first step is its prelude (`prepare_child`, which the
-    // kessel-term engine shares): the mint, the build and the stored
-    // LaunchSpec happen there, before the spawn goes on to the isolated start.
+    // The spawn's first step is its prelude's second half (`finish_child`,
+    // which the kessel-term engine shares, after the plan it shares too):
+    // the mint, the build and the stored LaunchSpec happen there, before the
+    // spawn goes on to the isolated start.
     let fn_body = |sig: &str| {
         let from = src.find(sig).unwrap_or_else(|| panic!("no {sig}"));
         let rest = &src[from..];
         &rest[..rest.find("\n    }\n").unwrap_or_else(|| panic!("{sig} doesn't end"))]
     };
-    let spawn = fn_body("pub fn spawn(mut cfg: DaemonPtyConfig)");
-    let prelude = fn_body("fn prepare_child(cfg: &DaemonPtyConfig)");
+    let spawn = fn_body("pub(crate) fn spawn_planned(mut cfg: DaemonPtyConfig, planned: Planned)");
+    let prelude = fn_body("fn finish_child(cfg: &DaemonPtyConfig, planned: Planned)");
     let at = |body: &str, n: &str| body.find(n).unwrap_or_else(|| panic!("no {n}"));
     let mint = at(prelude, "crate::pane::sessions::mint_claim(&sid_text)");
     let built = at(prelude, "crate::pane::launch_env::build(&inputs, &mut child_env, &mut spec)");
     let stored = at(prelude, "crate::pane::sessions::store_launch_spec(&sid_text, claim.as_str(), &spec)");
-    let prepared = at(spawn, "Self::prepare_child(&cfg)?");
+    let prepared = at(spawn, "Self::finish_child(&cfg, planned)?");
     let program_env = at(spawn, "let program_env = {");
     let wrap = at(spawn, "crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)");
     let helper = at(spawn, "child_env = wrapped.env.into_iter().collect();");

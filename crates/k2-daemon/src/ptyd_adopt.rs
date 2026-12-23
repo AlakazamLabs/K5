@@ -633,7 +633,10 @@ fn adopt_on_its_engine(
     let switch_on = crate::terminal_engine::Engine::at_start() == crate::terminal_engine::Engine::KesselTerm;
     if adopts_on_kessel_term(switch_on, &info.meta) {
         match DaemonPtySession::adopt_kessel(info, std::sync::Arc::clone(owner), wait) {
-            Ok(s) => return Ok(s),
+            Ok(s) => {
+                k2_core::terminal::trace_engine(&info.sid, "kessel-term", "adopted");
+                return Ok(s);
+            }
             Err(e) => log_debug!("[ptyd] B1: session={} not adopted on kessel-term ({e}); adopting it on the classic path", info.sid),
         }
     }
@@ -650,7 +653,11 @@ fn adopt_on_its_engine(
         }
         None => info,
     };
-    DaemonPtySession::adopt(info, std::sync::Arc::clone(owner), wait)
+    let adopted = DaemonPtySession::adopt(info, std::sync::Arc::clone(owner), wait);
+    if adopted.is_ok() {
+        k2_core::terminal::trace_engine(&info.sid, "classic", "adopted");
+    }
+    adopted
 }
 
 /// A live session the store has no passport for (the store was overwritten,

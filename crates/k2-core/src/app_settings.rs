@@ -2211,6 +2211,32 @@ impl Default for OrgChartNight {
 /// Legacy "projects" key is migrated in-memory to "projectSettings"
 /// matching the pre-Unit-7a Tauri reader.
 pub fn load() -> AppSettings {
+    load_file()
+}
+
+/// The environment a test run sets (`kessel-term`) to start every new
+/// session on the new terminal engine, as if the switch were on: a whole
+/// suite run on it. Read by test builds only.
+pub const TEST_ENGINE_ENV: &str = "K5_TEST_TERMINAL_ENGINE";
+
+/// Whether new sessions start on kessel-term: the server's `kesselTerm`
+/// switch. A test build also takes [`TEST_ENGINE_ENV`]; a release build
+/// never reads it.
+pub fn kessel_term_on() -> bool {
+    #[cfg(any(test, feature = "test-util"))]
+    if kessel_term_on_for_tests() {
+        return true;
+    }
+    load().kessel_term
+}
+
+/// A test build's run with [`TEST_ENGINE_ENV`] set to `kessel-term`.
+#[cfg(any(test, feature = "test-util"))]
+pub fn kessel_term_on_for_tests() -> bool {
+    std::env::var(TEST_ENGINE_ENV).as_deref() == Ok("kessel-term")
+}
+
+fn load_file() -> AppSettings {
     ensure_dir();
     let file = settings_file();
     if !file.exists() {

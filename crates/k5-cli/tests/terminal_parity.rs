@@ -590,8 +590,8 @@ fn help_on_a_line_is_the_shell_s() {
 #[test]
 fn engine() {
     let rig = Rig::new(VERB, "engine");
-    let on = r#"{"on":true,"canChange":true,"note":"New terminals use the new engine; running ones keep theirs."}"#;
-    let off = r#"{"on":false,"canChange":false,"note":"New terminals use the new engine; running ones keep theirs."}"#;
+    let on = r#"{"on":true,"canChange":true,"note":"New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now."}"#;
+    let off = r#"{"on":false,"canChange":false,"note":"New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now."}"#;
     check(
         &rig,
         vec![

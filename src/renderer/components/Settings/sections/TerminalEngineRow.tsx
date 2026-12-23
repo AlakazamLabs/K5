@@ -16,7 +16,7 @@ import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 // the new engine isn't wired in yet (`available: false`), shows nothing.
 
 export const TERMINAL_ENGINE_LABEL = 'New terminal engine'
-export const TERMINAL_ENGINE_HINT = 'New terminals use the new engine; running ones keep theirs.'
+export const TERMINAL_ENGINE_HINT = 'New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.'
 export const TERMINAL_ENGINE_MANAGERS_ONLY = 'Only the owner or an admin of this server can change this.'
 
 export const TERMINAL_ENGINE_MANIFEST: SettingEntry[] = [

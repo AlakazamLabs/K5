@@ -25,13 +25,14 @@
 //! Terminal say [`NOTE`].
 //!
 //! **In this build ([`AVAILABLE`] is true on macOS and Linux).** kessel-term
-//! runs plain sessions: `DaemonPtySession::spawn_kessel` (the facade over
-//! `kessel_term::Session`, the child built by the classic path's own
-//! prelude) and their grid socket (`kessel_ws`). A session that needs more
-//! than an in-process PTY (an isolated one, a sandbox, a pane, a ptyd-hosted
-//! survivor, an overlay, a cell uid) starts on the classic path even with
-//! the switch on, and the reason is logged
-//! (`DaemonPtySession::kessel_fallback_reason`). A build where
+//! runs plain terminals and agent chats: `DaemonPtySession::spawn_kessel`
+//! (the facade over `kessel_term::Session`, the child built by the classic
+//! path's own prelude), on the in-process PTY or K5's terminal host, and
+//! their grid socket (`kessel_ws`). A session that needs what only the
+//! classic path gives (any isolation, the agents' own identity included, a
+//! sandbox, an overlay, a cell uid), and a launch whose plan is the agent
+//! pane, starts on the classic path even with the switch on, and the reason
+//! is logged (`DaemonPtySession::kessel_fallback_reason`). A build where
 //! [`AVAILABLE`] is false can't reach the switch: the read says
 //! `"available": false` (and `on: false`), a change is refused with 409
 //! `not_in_this_build` ([`NOT_IN_THIS_BUILD`]), the app hides the row, and
@@ -50,7 +51,7 @@ pub const SETTING_KEY: &str = "kesselTerm";
 /// The Access Audit event a change writes.
 pub const AUDIT_EVENT: &str = "terminal_engine.switch";
 /// What the switch does, in the CLI's and the app's words.
-pub const NOTE: &str = "New terminals use the new engine; running ones keep theirs.";
+pub const NOTE: &str = "New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.";
 /// kessel-term runs sessions in this build (see the module's notes): the
 /// one line that opens the switch. macOS and Linux only: on Windows its
 /// ConPTY path (the process-tree kill, no OSC 7501 tap) has been built but
@@ -90,14 +91,17 @@ impl Engine {
     /// [`Engine::at_start`] for a build where kessel-term is `available`
     /// or not (tests prove both).
     pub(crate) fn at_start_in(available: bool) -> Engine {
-        Engine::from_setting(available && k2_core::app_settings::load().kessel_term)
+        Engine::from_setting(available && k2_core::app_settings::kessel_term_on())
     }
 }
 
 /// The kessel-term path: start the session `cfg` describes on kessel-term,
 /// or, for a session kessel-term doesn't take (it needs isolation, a
-/// sandbox, a pane, k2-ptyd, an overlay or a cell uid), on the classic path
-/// with the reason logged. Either way `cfg` is handed on as the door built
+/// sandbox, an overlay or a cell uid), on the classic path with the reason
+/// logged. A launch whose plan is the agent pane (the user chose it for that
+/// provider) starts on the classic path too, decided by the plan in
+/// `spawn_kessel`, never by the door's pane mark: every other agent chat,
+/// the vendor's own CLI, runs on kessel-term. Either way `cfg` is handed on as the door built
 /// it. Called only by the two spawn doors, after their checks.
 pub fn spawn_on_kessel_term(
     cfg: k2_core::terminal::DaemonPtyConfig,
@@ -105,6 +109,7 @@ pub fn spawn_on_kessel_term(
     match k2_core::terminal::DaemonPtySession::kessel_fallback_reason(&cfg) {
         Some(why) => {
             k2_core::log_debug!("[terminal-engine] session={} starts on the classic path: {why}", cfg.session_id);
+            k2_core::terminal::trace_engine(&cfg.session_id.to_string(), "classic", why);
             k2_core::terminal::DaemonPtySession::spawn(cfg)
         }
         None => k2_core::terminal::DaemonPtySession::spawn_kessel(cfg),

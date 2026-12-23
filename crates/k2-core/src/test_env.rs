@@ -1076,10 +1076,24 @@ impl Drop for AgentShim {
 /// 10-29 `apply_resize_now_same_dims_is_noop`, 10-30
 /// `setactive_claim_cannot_resize_a_pinned_session`). The guard stays strict;
 /// the test waits its turn.
+///
+/// A run with `K5_TEST_TERMINAL_ENGINE=kessel-term`
+/// ([`crate::app_settings::TEST_ENGINE_ENV`]) starts it on the new engine
+/// (`spawn_kessel`, the classic path for a session it doesn't take), so a
+/// suite built on this helper runs on kessel-term as a whole.
 pub fn spawn_plain_pty(
     cfg: crate::terminal::DaemonPtyConfig,
 ) -> std::io::Result<std::sync::Arc<crate::terminal::DaemonPtySession>> {
     let _env = lock();
+    if crate::app_settings::kessel_term_on_for_tests() {
+        return match crate::terminal::DaemonPtySession::kessel_fallback_reason(&cfg) {
+            Some(why) => {
+                crate::terminal::trace_engine(&cfg.session_id.to_string(), "classic", why);
+                crate::terminal::DaemonPtySession::spawn(cfg)
+            }
+            None => crate::terminal::DaemonPtySession::spawn_kessel(cfg),
+        };
+    }
     crate::terminal::DaemonPtySession::spawn(cfg)
 }
 

@@ -659,8 +659,8 @@ enum PtyIo {
     Kessel(kessel_term::Session),
 }
 
-/// What [`DaemonPtySession::prepare_child`] decided, for the engine that
-/// starts the child.
+/// What the shared prelude ([`DaemonPtySession::plan_child`], then
+/// `finish_child`) decided, for the engine that starts the child.
 struct Prepared {
     child_env: HashMap<String, String>,
     shell: Option<ShellSpec>,
@@ -1043,8 +1043,15 @@ impl DaemonPtySession {
     /// Returns an `Arc<Self>` because typical use has multiple
     /// owners (e.g. `session_map` + the WS handler). Returning Arc
     /// eagerly saves every caller from having to re-wrap.
-    pub fn spawn(mut cfg: DaemonPtyConfig) -> Result<Arc<Self>, io::Error> {
-        let Prepared { child_env, shell, store_args, pane_guard, pane_spec } = Self::prepare_child(&cfg)?;
+    pub fn spawn(cfg: DaemonPtyConfig) -> Result<Arc<Self>, io::Error> {
+        let planned = Self::plan_child(&cfg)?;
+        Self::spawn_planned(cfg, planned)
+    }
+
+    /// [`Self::spawn`] of a child [`Self::plan_child`] planned (kessel-term
+    /// hands a pane launch here, planned once).
+    pub(crate) fn spawn_planned(mut cfg: DaemonPtyConfig, planned: Planned) -> Result<Arc<Self>, io::Error> {
+        let Prepared { child_env, shell, store_args, pane_guard, pane_spec } = Self::finish_child(&cfg, planned)?;
         let mut child_env = child_env;
         let cols = cfg.cols.max(1);
         let rows = cfg.rows.max(1);
@@ -1407,8 +1414,18 @@ impl DaemonPtySession {
     /// child's environment (PATH, the agent-spawn guard, Codex
     /// `--no-daemon`, the tab marker, the agent's process name, TERM, the
     /// brand's session env, the locale, the browser and git shims) and the
-    /// pane launch. Nothing is started here.
+    /// pane launch. Nothing is started here. The engines call its two halves
+    /// ([`Self::plan_child`], then `finish_child`); tests call it whole.
+    #[cfg(test)]
     fn prepare_child(cfg: &DaemonPtyConfig) -> Result<Prepared, io::Error> {
+        let planned = Self::plan_child(cfg)?;
+        Self::finish_child(cfg, planned)
+    }
+
+    /// The first half of the shared prelude: the checks, the
+    /// environment so far and the pane plan, with nothing started, minted or
+    /// armed. Which engine starts the child can be chosen by the plan here.
+    pub(crate) fn plan_child(cfg: &DaemonPtyConfig) -> Result<Planned, io::Error> {
         // Runtime stage H: a daemon that handed off to its successor starts
         // no PTY — the successor resumes the sessions (two would double-
         // resume one conversation on the same tree).
@@ -1523,6 +1540,15 @@ impl DaemonPtySession {
             };
             crate::pane::launch::plan(crate::pane::launch::gates(), &facts, &crate::pane::launch::profile_for, &host)
         };
+        Ok(Planned { spawn_args, store_args, child_env, path_for_resolve: path_for_resolve_owned, sid_text, pane_plan })
+    }
+
+    /// The second half of the shared prelude: the plan carried out (a
+    /// pane's claim minted and its guard armed here) and the rest of the
+    /// child's environment and program.
+    fn finish_child(cfg: &DaemonPtyConfig, planned: Planned) -> Result<Prepared, io::Error> {
+        let Planned { spawn_args, store_args, mut child_env, path_for_resolve: path_for_resolve_owned, sid_text, pane_plan } = planned;
+        let path_for_resolve = path_for_resolve_owned.as_str();
         let runs_vendor_steps = pane_plan.runs_vendor_steps();
         let mut pane_guard: Option<PaneStartGuard> = None;
         let (exec_program, spawn_args) = match &pane_plan {
@@ -3970,6 +3996,8 @@ mod kessel_tests;
 /// start, the events bridge and the OSC 7501 tap.
 #[path = "daemon_pty_kessel.rs"]
 mod kessel;
+use kessel::Planned;
+pub use kessel::{trace_engine, TEST_ENGINE_TRACE_ENV};
 #[path = "daemon_pty_hosted.rs"]
 mod hosted;
 #[cfg(test)]

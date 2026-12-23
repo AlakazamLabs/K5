@@ -1787,3 +1787,28 @@ fn a_held_message_on_a_pane_whose_raw_cli_closes_is_queued_never_typed() {
     let r = deliveries::get(&conn, &id).expect("row");
     assert_eq!((r.state.as_deref(), r.delivered), (Some("held_in_pane"), false), "the row is the pane's now");
 }
+
+/// A message of several lines goes in as one paste (the agent turned
+/// bracketed paste on) and one Enter after it: the agent's box gets every
+/// line, and it submits once. On either terminal engine (a run with
+/// `K5_TEST_TERMINAL_ENGINE=kessel-term` starts the rig there). Bite: send
+/// the lines with no paste around them.
+#[test]
+fn a_message_of_several_lines_goes_in_as_one_paste_and_one_enter() {
+    let _db = k2_core::db::scoped_for_test();
+    let rig = Rig::start("claude");
+    let answer = send(&rig, "first line\nsecond line\nthird line");
+    assert_eq!(answer["success"].as_bool(), Some(true), "{answer}");
+    assert_eq!(rig.wait_received(1), vec!["[from sales] first line\nsecond line\nthird line".to_string()], "one submit, every line");
+    let hex = rig.bytes();
+    let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex")).collect();
+    let find = |needle: &[u8]| bytes.windows(needle.len()).position(|w| w == needle);
+    let start = find(b"\x1b[200~").expect("a paste opens");
+    let end = find(b"\x1b[201~").expect("and closes");
+    assert!(start < end, "{bytes:?}");
+    let inside = &bytes[start + 6..end];
+    assert!(inside.contains(&b'\n'), "the newlines are inside the paste: {bytes:?}");
+    assert!(!inside.contains(&b'\r'), "no Enter inside the paste: {bytes:?}");
+    assert!(!bytes[..start].contains(&b'\r'), "no Enter before it: {bytes:?}");
+    assert_eq!(bytes[end..].iter().filter(|b| **b == b'\r').count(), 1, "one Enter after the paste: {bytes:?}");
+}

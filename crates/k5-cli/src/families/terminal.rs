@@ -94,7 +94,7 @@ pub const SESSIONS: &str = "/cli/sessions/list-for-workspace";
 pub const ENGINE: &str = "/cli/terminal/engine";
 pub const ENGINE_SET: &str = "/cli/terminal/engine/set";
 /// The second line `engine` prints: the daemon's and the app's words.
-pub const ENGINE_NOTE: &str = "New terminals use the new engine; running ones keep theirs.";
+pub const ENGINE_NOTE: &str = "New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.";
 /// `engine`'s one line from a build where kessel-term isn't wired in.
 pub const ENGINE_NOT_IN_BUILD: &str = "New terminal engine: not in this build";
 

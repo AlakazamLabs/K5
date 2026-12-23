@@ -94,7 +94,7 @@ fn the_read_says_the_switch_and_who_may_change_it() {
         assert_eq!(r.status, "200 OK");
         assert_eq!(body(&r), json!({ "on": false, "available": true, "canChange": false, "note": NOTE }));
         assert_eq!(body(&handle_get_in(true, true))["canChange"], json!(true));
-        assert_eq!(NOTE, "New terminals use the new engine; running ones keep theirs.");
+        assert_eq!(NOTE, "New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.");
     });
 }
 
@@ -227,9 +227,9 @@ fn cat_cfg() -> k2_core::terminal::DaemonPtyConfig {
 }
 
 /// The kessel-term path starts a plain session on kessel-term (a survivor
-/// too, with k2-ptyd on or off), and every session it doesn't take on the
-/// classic path: a pane field. Bite: `spawn_on_kessel_term` starts every
-/// session on kessel-term.
+/// too, with k2-ptyd on or off), and a launch the door marked for the pane
+/// whose plan isn't the pane (here no provider's program) as well. Bite:
+/// fall back on the pane mark again.
 #[cfg(unix)]
 #[test]
 fn the_kessel_path_takes_plain_sessions_and_hands_the_rest_to_the_classic_one() {
@@ -242,9 +242,12 @@ fn the_kessel_path_takes_plain_sessions_and_hands_the_rest_to_the_classic_one() 
             name
         };
         assert_eq!(plain, "kessel-term", "a survivor ptyd won't host is plain");
+        // The door marks every workspace launch; the mark alone is no pane:
+        // only a plan that starts the pane keeps the classic path
+        // (k2-core's pane tests).
         let pane = k2_core::pane::launch::PaneLaunch { workspace_id: "ws-1".into(), identity_brief: None, first_prompt_line: None, env: Default::default() };
-        let s = spawn_on_kessel_term(k2_core::terminal::DaemonPtyConfig { pane: Some(pane), ..cat_cfg() }).expect("the classic start");
-        assert_eq!(s.backend_name(), "in-process", "a pane field: classic");
+        let s = spawn_on_kessel_term(k2_core::terminal::DaemonPtyConfig { pane: Some(pane), ..cat_cfg() }).expect("a marked launch");
+        assert_eq!(s.backend_name(), "kessel-term", "a pane mark with no pane plan: kessel-term");
         s.kill();
         let _ptyd = k2_core::test_env::EnvVar::set("K2_PTYD", "on");
         let s = spawn_on_kessel_term(k2_core::terminal::DaemonPtyConfig { survive: true, ..cat_cfg() }).expect("a survivor");

@@ -312,13 +312,14 @@ fn isolation() -> crate::agent_cgroup::SessionIsolation {
 /// uid and no drain on exit keep the classic path, with the reason; and
 /// `spawn_kessel` refuses them itself. Bite: drop the isolation check.
 #[test]
-fn only_plain_sessions_take_kessel_term() {
+fn sessions_that_need_the_classic_path_keep_it() {
     let reason = DaemonPtySession::kessel_fallback_reason;
     assert_eq!(reason(&plain()), None);
     assert_eq!(reason(&DaemonPtyConfig { isolation: Some(isolation()), ..plain() }), Some("isolation"));
     assert_eq!(reason(&DaemonPtyConfig { sandbox: SandboxSpec::Microvm, ..plain() }), Some("sandbox"));
+    // The door's pane mark is no reason: the launch's plan decides.
     let pane = crate::pane::launch::PaneLaunch { workspace_id: "ws-1".into(), identity_brief: None, first_prompt_line: None, env: Default::default() };
-    assert_eq!(reason(&DaemonPtyConfig { pane: Some(pane), ..plain() }), Some("pane"));
+    assert_eq!(reason(&DaemonPtyConfig { pane: Some(pane), ..plain() }), None);
     let overlay = WorkspaceMountSpec {
         workspace_ro: PathBuf::from("/home/k2/ai"),
         sandbox_home_rw: PathBuf::from("/home/k2/.k2/sandbox-homes/ai/.claude"),

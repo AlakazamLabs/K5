@@ -470,3 +470,113 @@ fn the_belt_refuses_a_pane_start_inside_the_isolation_fence() {
     assert_eq!(row(&sid2).and_then(|r| r.pty).map(|k| k.pid), plain.child_pid());
     plain.kill();
 }
+
+/// Turn this workspace's K5 Agent override `on` or `off`.
+fn set_override(ws: &str, value: &str) {
+    let db = crate::db::shared();
+    let conn = db.lock();
+    let n = conn.execute("UPDATE projects SET use_agent_pane = ?1 WHERE id = ?2", rusqlite::params![value, ws]).expect("update");
+    assert_eq!(n, 1, "the workspace's row");
+}
+
+/// Runs `f` once a kessel-term start on this thread has its plan.
+struct AfterPlan;
+impl AfterPlan {
+    fn set(f: impl Fn() + 'static) -> Self {
+        super::kessel::seam::AFTER_PLAN.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+        AfterPlan
+    }
+}
+impl Drop for AfterPlan {
+    fn drop(&mut self) {
+        super::kessel::seam::AFTER_PLAN.with(|h| *h.borrow_mut() = None);
+    }
+}
+
+/// With the new engine on, a launch the user gave K5 Agent (its plan is
+/// the pane) starts the pane on the classic path, planned once: the pane's
+/// line, its claim minted once, its child recorded, nothing reported. Bite:
+/// start a pane plan on kessel-term (or plan it a second time there).
+#[test]
+fn a_pane_plan_on_the_new_engine_starts_the_pane_on_the_classic_path() {
+    let pane = stub_pane();
+    let s = setup(&pane, true);
+    let id = SessionId::new();
+    let sid = id.to_string();
+    let session = DaemonPtySession::spawn_kessel(grok_cfg(&s, id, &[])).expect("the pane starts");
+    assert_eq!(session.backend_name(), "in-process", "the pane runs on the classic path");
+    assert!(session.kessel_session().is_none());
+    let r = row(&sid).expect("the one row the mint made");
+    assert_eq!(r.state, PaneState::Starting);
+    assert_eq!(r.pty.map(|k| k.pid), session.child_pid(), "the pane's own pid");
+    assert!(session.keeps_screen_on_resize());
+    assert!(s.bridge.reported.lock().unwrap().is_empty(), "no failed start");
+    session.kill();
+}
+
+/// The vendor's own CLI (the user didn't give this launch to K5 Agent: its
+/// override off, the gates closed, or no pane link on this box) runs on
+/// kessel-term with the door's mark set, and nothing is minted. Bite:
+/// fall back on the mark (`cfg.pane`).
+#[test]
+fn an_agent_chat_the_user_kept_on_the_vendor_cli_runs_on_kessel_term() {
+    let pane = stub_pane();
+    let s = setup(&pane, true);
+    let check = |what: &str| {
+        let id = SessionId::new();
+        let sid = id.to_string();
+        let cfg = grok_cfg(&s, id, &[]);
+        assert!(cfg.pane.is_some(), "the door's mark is set");
+        let session = DaemonPtySession::spawn_kessel(cfg).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(session.backend_name(), "kessel-term", "{what}");
+        assert_eq!(session.program.as_deref(), Some("grok"), "{what}: the vendor's program");
+        assert!(row(&sid).is_none(), "{what}: nothing minted");
+        assert!(!session.keeps_screen_on_resize(), "{what}");
+        session.kill();
+    };
+    set_override(&s.ws, "off");
+    check("the workspace's override off");
+    set_override(&s.ws, "on");
+    {
+        let _closed = TestOverride::set(Gates { rewrite_built: false, resume_taken: false }, vec![grok_profile()]);
+        check("the gates closed");
+    }
+    crate::pane::bridge::uninstall_for_tests();
+    check("no pane link on this box");
+    assert!(s.bridge.reported.lock().unwrap().is_empty(), "nothing reported");
+}
+
+/// The K5 Agent switch flipped while a start is under way changes nothing
+/// about that start: it runs the way its plan said, whole. Turned on
+/// after a vendor-CLI plan: kessel-term, nothing minted; turned off after a
+/// pane plan: the pane, minted once, never refused or reported as failed.
+/// Bite: decide the engine again after the plan.
+#[test]
+fn the_k5_agent_switch_flipped_mid_start_changes_nothing_about_that_start() {
+    let pane = stub_pane();
+    let s = setup(&pane, true);
+    set_override(&s.ws, "off");
+    let ws = s.ws.clone();
+    let id = SessionId::new();
+    let sid = id.to_string();
+    let vendor = {
+        let _flip = AfterPlan::set(move || set_override(&ws, "on"));
+        DaemonPtySession::spawn_kessel(grok_cfg(&s, id, &[])).expect("the vendor CLI")
+    };
+    assert_eq!(vendor.backend_name(), "kessel-term");
+    assert!(row(&sid).is_none(), "nothing minted for it");
+    vendor.kill();
+    let ws = s.ws.clone();
+    let id = SessionId::new();
+    let sid = id.to_string();
+    let pane_run = {
+        let _flip = AfterPlan::set(move || set_override(&ws, "off"));
+        DaemonPtySession::spawn_kessel(grok_cfg(&s, id, &[])).expect("the pane")
+    };
+    assert_eq!(pane_run.backend_name(), "in-process");
+    let r = row(&sid).expect("minted once");
+    assert_eq!(r.state, PaneState::Starting, "never refused");
+    assert_eq!(r.pty.map(|k| k.pid), pane_run.child_pid());
+    assert!(s.bridge.reported.lock().unwrap().is_empty(), "no failed start");
+    pane_run.kill();
+}
