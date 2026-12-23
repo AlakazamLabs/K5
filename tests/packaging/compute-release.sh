@@ -217,8 +217,8 @@ files = []
 for dp, _, names in os.walk(src):
     for n in sorted(names):
         rel = os.path.relpath(os.path.join(dp, n), src)
-        p = os.path.join(src, rel)
-        files.append({"name": rel, "path": os.path.join(out, rel), "bytes": os.path.getsize(p),
+        p = os.path.join(out, rel)  # what was written, as k2 compute fetch reports it
+        files.append({"name": rel, "path": p, "bytes": os.path.getsize(p),
                       "sha256": hashlib.sha256(open(p, "rb").read()).hexdigest()})
 print(json.dumps({"job": os.path.basename(os.environ["STUB_JOBDIR"]), "files": files}, indent=2))
 PY
@@ -515,6 +515,43 @@ rc="$(K2_COMPUTE_ARM=compute run_case arm-nopins)"
 [ "$rc" = 0 ] && grep -q 'no scripts/ci/cross-pins.sh at' "$tmp/arm-nopins.submit" && ! grep -q 'aarch64' "$tmp/arm-nopins/jobs.tsv" \
     && pass "no cross pins at the release commit: no aarch64 jobs, x86_64 unaffected" || fail "arm no pins" "rc=$rc $(cat "$tmp/arm-nopins.submit")"
 export K2_COMPUTE_ARM=github
+
+echo "a fetch that breaks off is tried again (0.47.7-rc.3: 3 of 5 broke off):"
+# One job's fetch alone, with `k2 compute fetch` replaced: FR_FAILS tries fail
+# outright, FR_SHORT tries "succeed" with a file shorter than fetch.json says.
+fr() { # <case> [env…]: prints "<rc> <fetch.status> <fetch calls>"
+    local c="$1"; shift
+    rm -rf "$tmp/fr-$c"; mkdir -p "$tmp/fr-$c"
+    ( cd "$repo"; source "$ROOT/scripts/lib/compute-release.sh"
+      export K2CR_STATE="$tmp/fr-$c/state" K2CR_FILES="$tmp/fr-$c/files" K2CR_FETCH_WAIT=0 "$@"
+      k2cr_k2() {
+          case "$1 $2" in
+              "compute get"|"compute receipt") echo '{}' ;;
+              "compute fetch")
+                  local out="$5" n; n=$(( $(cat "$tmp/fr-$c/calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$tmp/fr-$c/calls"
+                  [ "$n" -gt "${FR_FAILS:-0}" ] || { echo "fetch: node_offline (the node went away mid-transfer)" >&2; return 1; }
+                  mkdir -p "$out/dist"; printf 'DAEMONBYTES' > "$out/dist/k2-daemon-linux-x86_64"
+                  printf '{"files": [{"name": "dist/k2-daemon-linux-x86_64", "path": "%s", "bytes": 11, "sha256": "%s"}]}\n' \
+                      "$out/dist/k2-daemon-linux-x86_64" "$(printf 'DAEMONBYTES' | shasum -a 256 | awk '{print $1}')"
+                  [ "$n" -gt "$(( ${FR_FAILS:-0} + ${FR_SHORT:-0} ))" ] || printf 'DAEMON' > "$out/dist/k2-daemon-linux-x86_64"
+                  ;;
+          esac
+      }
+      rc=0; _k2cr_fetch_one L1 job1 2> "$tmp/fr-$c/err" || rc=$?
+      echo "$rc $(cat "$K2CR_STATE/L1/fetch.status") $(cat "$tmp/fr-$c/calls")" )
+}
+[ "$(fr two-down FR_FAILS=2)" = "0 ok 3" ] && grep -q 'L1: fetched on try 3 of 3' "$tmp/fr-two-down/err" \
+    && grep -q 'L1: the fetch broke off (try 1 of 3: fetch: node_offline' "$tmp/fr-two-down/err" \
+    && pass "two broken fetches, then the third gets it: ok, each retry said, the last try named" || fail "fetch retry" "$(fr two-down FR_FAILS=2) $(cat "$tmp/fr-two-down/err")"
+[ "$(fr all-down FR_FAILS=9)" = "1 fetch_failed 3" ] && grep -q '✗ L1: the fetch of job job1 failed 3 times; the last error: fetch: node_offline' "$tmp/fr-all-down/err" \
+    && [ -s "$tmp/fr-all-down/state/L1/fetch.err.1" ] && [ -s "$tmp/fr-all-down/state/L1/fetch.err.3" ] \
+    && pass "three broken fetches: fetch_failed, loud, after exactly 3 tries, each try's error kept" || fail "fetch gives up" "$(fr all-down FR_FAILS=9) $(cat "$tmp/fr-all-down/err")"
+[ "$(fr short FR_SHORT=1)" = "0 ok 2" ] && grep -q 'dist/k2-daemon-linux-x86_64: 6 bytes on disk, the fetch said 11' "$tmp/fr-short/state/L1/fetch.err.1" \
+    && [ "$(cat "$tmp/fr-short/files/L1/dist/k2-daemon-linux-x86_64")" = DAEMONBYTES ] \
+    && pass "a fetch that exits 0 with a short file is not taken: tried again, the whole file kept" || fail "short file" "$(fr short FR_SHORT=1) $(cat "$tmp/fr-short/err")"
+[ "$(fr short-all FR_SHORT=9)" = "1 fetch_failed 3" ] && pass "a file that never matches its size and sha256: fetch_failed after 3 tries" || fail "short always" "$(fr short-all FR_SHORT=9)"
+[ "$(fr one K2CR_FETCH_TRIES=1 FR_FAILS=1)" = "1 fetch_failed 1" ] && pass "K2CR_FETCH_TRIES=1: one try" || fail "tries=1" "$(fr one K2CR_FETCH_TRIES=1 FR_FAILS=1)"
+[ "$(fr clean)" = "0 ok 1" ] && [ ! -s "$tmp/fr-clean/err" ] && pass "a good fetch: one try, nothing said" || fail "clean fetch" "$(fr clean) $(cat "$tmp/fr-clean/err")"
 
 echo "dual build (V1, G12):"
 rc="$(run_case v-same)"

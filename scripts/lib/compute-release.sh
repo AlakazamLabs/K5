@@ -585,13 +585,58 @@ _k2cr_fetch_one() {
         printf 'receipt_failed\n' > "$d/fetch.status"
         return 1
     fi
-    rm -rf "${K2CR_FILES:?}/$label"
-    if ! k2cr_k2 compute fetch "$job" --out "$K2CR_FILES/$label" --over-relay --json > "$d/fetch.json" 2>"$d/fetch.err"; then
-        printf 'fetch_failed\n' > "$d/fetch.status"
-        return 1
-    fi
-    printf 'ok\n' > "$d/fetch.status"
-    return 0
+    # Up to K2CR_FETCH_TRIES tries (default 3), K2CR_FETCH_WAIT seconds apart
+    # (default 30). Each try is its own `compute fetch` (a new connection over
+    # the relay; the controller keeps what a broken transfer already got), and
+    # a try only counts when every file fetch.json names is on disk with its
+    # size and sha256. 0.47.7-rc.3: three of five fetches broke off mid-file
+    # (node_offline) and the release had to fetch them again.
+    local tries="${K2CR_FETCH_TRIES:-3}" try=1
+    case "$tries" in ''|*[!0-9]*|0) tries=3 ;; esac
+    while :; do
+        rm -rf "${K2CR_FILES:?}/$label"
+        if k2cr_k2 compute fetch "$job" --out "$K2CR_FILES/$label" --over-relay --json > "$d/fetch.json" 2>"$d/fetch.err" \
+            && _k2cr_fetched_files_ok "$d/fetch.json" 2>>"$d/fetch.err"; then
+            printf 'ok\n' > "$d/fetch.status"
+            [ "$try" = 1 ] || echo "  $label: fetched on try $try of $tries" >&2
+            return 0
+        fi
+        cp "$d/fetch.err" "$d/fetch.err.$try" 2>/dev/null || true
+        if [ "$try" -ge "$tries" ]; then
+            printf 'fetch_failed\n' > "$d/fetch.status"
+            echo "  ✗ $label: the fetch of job $job failed $tries times; the last error: $(tail -1 "$d/fetch.err" 2>/dev/null)" >&2
+            return 1
+        fi
+        echo "  $label: the fetch broke off (try $try of $tries: $(tail -1 "$d/fetch.err" 2>/dev/null | cut -c1-160)); trying again in ${K2CR_FETCH_WAIT:-30} s" >&2
+        try=$((try + 1))
+        sleep "${K2CR_FETCH_WAIT:-30}"
+    done
+}
+
+# _k2cr_fetched_files_ok <fetch.json>: every file the fetch names is on disk,
+# with the bytes and sha256 the fetch reported. Says which one isn't.
+_k2cr_fetched_files_ok() {
+    python3 -I - "$1" <<'PY'
+import hashlib, json, os, sys
+try:
+    files = json.load(open(sys.argv[1])).get("files")
+except (OSError, ValueError) as e:
+    sys.exit("fetch.json does not read: %s" % e)
+if not isinstance(files, list) or not files:
+    sys.exit("fetch.json names no files")
+for f in files:
+    p, want, size = f.get("path") or "", f.get("sha256") or "", f.get("bytes")
+    if not os.path.isfile(p):
+        sys.exit("%s: not on disk" % f.get("name"))
+    if os.path.getsize(p) != size:
+        sys.exit("%s: %d bytes on disk, the fetch said %s" % (f.get("name"), os.path.getsize(p), size))
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for b in iter(lambda: fh.read(1 << 20), b""):
+            h.update(b)
+    if h.hexdigest() != want:
+        sys.exit("%s: sha256 %s on disk, the fetch said %s" % (f.get("name"), h.hexdigest(), want))
+PY
 }
 
 # _k2cr_check_args <label> <job> <node> <kind> <arch> <argv-json>: the
