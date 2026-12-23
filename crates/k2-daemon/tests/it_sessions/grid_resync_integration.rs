@@ -286,9 +286,8 @@ fn term_text(session_id: &str) -> String {
     let sid = k2_core::session::SessionId::parse(session_id).expect("session uuid");
     let session = v2_session_map::lookup_by_session_id(&sid)
         .unwrap_or_else(|| panic!("session {session_id} not in v2_session_map"));
-    let tm = session.term();
-    let t = tm.lock();
-    let snap = k2_core::terminal::snapshot_term("resync-probe", &t, 0);
+    // The facade's snapshot, on either terminal engine.
+    let snap = session.grid_snapshot("resync-probe");
     format!("{}{}", runs_text(&snap.scrollback), runs_text(&snap.grid))
 }
 
@@ -300,9 +299,8 @@ fn session_state(session_id: &str) -> (u64, u64, usize, usize) {
         .unwrap_or_else(|| panic!("session {session_id} not in v2_session_map"));
     let active = session.active_subscriber.load(Ordering::SeqCst);
     let gen = session.resize_generation();
-    let tm = session.term();
-    let t = tm.lock();
-    (active, gen, t.columns(), t.screen_lines())
+    let (cols, rows) = session.dims();
+    (active, gen, usize::from(cols), usize::from(rows))
 }
 
 /// A refresh answers with one full frame in the asker's encoding, at or
@@ -577,9 +575,7 @@ fn term_lines(session_id: &str) -> Vec<String> {
     let sid = k2_core::session::SessionId::parse(session_id).expect("session uuid");
     let session = v2_session_map::lookup_by_session_id(&sid)
         .unwrap_or_else(|| panic!("session {session_id} not in v2_session_map"));
-    let tm = session.term();
-    let t = tm.lock();
-    let snap = k2_core::terminal::snapshot_term("resync-probe", &t, 0);
+    let snap = session.grid_snapshot("resync-probe");
     snap.scrollback.iter().chain(snap.grid.iter()).map(|r| row_text(r)).collect()
 }
 

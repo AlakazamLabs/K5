@@ -343,9 +343,8 @@ fn grid_text(session_id: &str) -> String {
     let sid = k2_core::session::SessionId::parse(session_id).expect("valid session uuid");
     let session = v2_session_map::lookup_by_session_id(&sid)
         .unwrap_or_else(|| panic!("session {session_id} not in v2_session_map"));
-    let tm = session.term();
-    let t = tm.lock();
-    let snap = k2_core::terminal::snapshot_term("f1-probe", &t, 0);
+    // The facade's snapshot, on either terminal engine.
+    let snap = session.grid_snapshot("f1-probe");
     let mut out = String::new();
     for row in snap.scrollback.iter().chain(snap.grid.iter()) {
         for run in row {

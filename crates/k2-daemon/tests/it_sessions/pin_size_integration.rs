@@ -205,9 +205,8 @@ fn live_dims(session_id: &str) -> (u16, u16) {
     let sid = k2_core::session::SessionId::parse(session_id).expect("valid session uuid");
     let session = v2_session_map::lookup_by_session_id(&sid)
         .unwrap_or_else(|| panic!("session {session_id} not in v2_session_map"));
-    let tm = session.term();
-    let t = tm.lock();
-    (t.columns() as u16, t.screen_lines() as u16)
+    // The facade's own size, on either terminal engine.
+    session.dims()
 }
 
 /// Poll until the live dims equal `want`; panic loudly otherwise.

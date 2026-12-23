@@ -74,10 +74,8 @@ fn session_arc(session_id: &str) -> std::sync::Arc<k2_core::terminal::DaemonPtyS
 }
 
 fn pty_dims(session_id: &str) -> (u16, u16) {
-    let s = session_arc(session_id);
-    let tm = s.term();
-    let t = tm.lock();
-    (t.columns() as u16, t.screen_lines() as u16)
+    // The facade's own size, on either terminal engine.
+    session_arc(session_id).dims()
 }
 
 fn claimer_dims(session_id: &str) -> (u16, u16) {
