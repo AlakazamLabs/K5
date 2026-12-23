@@ -438,11 +438,29 @@ describe('autoPairWithHost', () => {
     // (a) REMOTE pins LOCAL under LOCAL's own subdomain (carried in the offer).
     expect(steps[0].body).toMatchObject({ subdomain: 'mybox' })
     expect(steps[1].body).toMatchObject({ offer: { fingerprint: 'LOCALFP', subdomain: 'mybox' } })
-    // (b) LOCAL pins REMOTE under the host-derived subdomain (`rpm.k2.dev` → `rpm`).
-    expect(steps[2].body).toMatchObject({ answer: { fingerprint: 'REMOTEFP' }, peer_subdomain: 'rpm' })
+    // (b) LOCAL pins REMOTE under the full host this app reached it at.
+    expect(steps[2].body).toMatchObject({ answer: { fingerprint: 'REMOTEFP' }, peer_subdomain: 'rpm.k2.dev' })
     // Each side confirms the other's key with the code both computed.
     expect(steps[4].body).toEqual({ fingerprint: 'LOCALFP', sas: '424242' })
     expect(steps[5].body).toEqual({ fingerprint: 'REMOTEFP', sas: '424242' })
+  })
+
+  it('pins the remote under its full host in every box zone, never cut to a label', async () => {
+    for (const zone of BOX_NAME_ZONES) {
+      hosts = [{ ...signedInRemote()[0], hostname: `newbox.${zone}` }]
+      const rec = installFetch({ localPeers: [], remotePeers: [] })
+      await autoPairWithHost(`newbox.${zone}`)
+      const reveal = rec.find((r) => r.url.includes('/cli/federation/pair/v2/reveal'))
+      expect(reveal?.body, zone).toMatchObject({ peer_subdomain: `newbox.${zone}` })
+    }
+  })
+
+  it('pins a host typed with a trailing dot without it', async () => {
+    hosts = [{ ...signedInRemote()[0], hostname: `newbox.${ZONE}.` }]
+    const rec = installFetch({ localPeers: [], remotePeers: [] })
+    await autoPairWithHost(`newbox.${ZONE}.`)
+    const reveal = rec.find((r) => r.url.includes('/cli/federation/pair/v2/reveal'))
+    expect(reveal?.body).toMatchObject({ peer_subdomain: `newbox.${ZONE}` })
   })
 
   it('refuses to trust anything when the two codes differ', async () => {

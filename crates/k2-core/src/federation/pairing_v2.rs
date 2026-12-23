@@ -338,8 +338,11 @@ pub fn reveal(
     }
     let nb = sas::from_hex32(&answer.nonce).map_err(|e| PairV2Error::BadInput(format!("nonce: {e}")))?;
     let sub = peer_subdomain.filter(|s| !s.trim().is_empty()).unwrap_or(&answer.subdomain);
+    // An app that sends only the label doesn't lose the full name the
+    // other server gave in its answer.
+    let sub = super::pairing::fuller_name(sub, &answer.subdomain);
     let url = peer_base_url.filter(|s| !s.trim().is_empty()).unwrap_or(&answer.base_url);
-    pin_if_new(store, &answer.label, sub, url, &answer.public_key_pem)?;
+    pin_if_new(store, &answer.label, &sub, url, &answer.public_key_pem)?;
     let code = sas::sas_v2(&sess.local_fp, &fp_b, &sess.na, &nb);
     with_map(&CONFIRMS, |m| {
         m.retain(|_, p| !expired(p.created, now));

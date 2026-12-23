@@ -401,6 +401,20 @@ fn too_old(host: &str) -> VaultError {
     )
 }
 
+/// The signed request for `peer`'s vault-recipient statement
+/// (`POST /cli/federation/vault-recipient`), from this server (`me`).
+pub(crate) fn recipient_request(peer: &FederationPeer, me: &str) -> Result<Vec<u8>, VaultError> {
+    let signal = AgentSignal {
+        delivery: Delivery::Inbox,
+        ..AgentSignal::new(
+            AgentAddress::Agent { workspace: WorkspaceId(format!("peer:{me}")), name: "vault".into() },
+            AgentAddress::Agent { workspace: WorkspaceId(format!("peer:{}", peer.fingerprint)), name: "vault".into() },
+            SignalKind::Custom { kind: vr::REQUEST_KIND.to_string(), payload: json!({}) },
+        )
+    };
+    sign_signal(peer, &signal)
+}
+
 /// The peer's vault (cached 24 h, or fetched and verified now).
 fn peer_vault(vault: &LocalVault, peer: &FederationPeer, host: &str, refresh: bool) -> Result<PeerVault, VaultError> {
     if !refresh {
@@ -415,17 +429,18 @@ fn peer_vault(vault: &LocalVault, peer: &FederationPeer, host: &str, refresh: bo
     }
     let base = crate::federation_routes::gated_peer_base_url(peer).map_err(|e| VaultError::forbidden("not_connected", e))?;
     let me = local_fp();
-    let signal = AgentSignal {
-        delivery: Delivery::Inbox,
-        ..AgentSignal::new(
-            AgentAddress::Agent { workspace: WorkspaceId(format!("peer:{me}")), name: "vault".into() },
-            AgentAddress::Agent { workspace: WorkspaceId(format!("peer:{}", peer.fingerprint)), name: "vault".into() },
-            SignalKind::Custom { kind: vr::REQUEST_KIND.to_string(), payload: json!({}) },
-        )
+    let bytes = recipient_request(peer, &me)?;
+    let url = |base: &str| format!("{}/cli/federation/vault-recipient", crate::federation_other_zone::wire(base));
+    let (status, text) = match post_signed(&url(&base), bytes, host) {
+        Err(e) if e.code == "peer_unreachable" => {
+            // A peer saved by its label alone may be in the other zone.
+            let Some(p) = crate::federation_other_zone::find(&peer.fingerprint, &base, Duration::from_secs(10)) else {
+                return Err(e);
+            };
+            post_signed(&url(&crate::federation_routes::peer_base_url(&p)), recipient_request(&p, &me)?, host)?
+        }
+        sent => sent?,
     };
-    let bytes = sign_signal(peer, &signal)?;
-    let url = format!("{base}/cli/federation/vault-recipient");
-    let (status, text) = post_signed(&url, bytes, host)?;
     if status == 404 {
         return Err(too_old(host));
     }

@@ -670,6 +670,46 @@ pub fn resolve_peer_base_url(subdomain: &str, base_url: &str) -> String {
     }
 }
 
+/// The host to try for a peer saved by its bare label alone when
+/// `<label>.<`[`peer_label_zone`]`>` can't be reached: the same label in the
+/// brand's other box zone (`newbox.k5.dev` for `newbox` on a box whose
+/// labels are k2.dev's). A label saved by a pairing before servers gave
+/// their full name may be in either.
+///
+/// `None`, so nothing is tried: a peer with a base URL or a full host (it is
+/// dialed as given), a brand with one box zone, air-gap, a reserved label,
+/// k2.dev after its trust has ended, and a label that is this server's own
+/// (`own_name`) or that another peer in `peers` is saved under (ambiguous).
+/// The caller uses the host only once it proved the peer's pinned key.
+pub fn other_zone_host(peer: &super::FederationPeer, peers: &[super::FederationPeer], own_name: &str) -> Option<String> {
+    if crate::airgap::enabled() || !peer.base_url.trim().is_empty() || !is_connect_subdomain_label(&peer.subdomain) {
+        return None;
+    }
+    let label = crate::hosts::box_label_any_zone(&peer.subdomain)?;
+    // Never a server's name, in any brand (`www`, `relay`: a zone's own hosts).
+    if crate::brand::label_is_reserved(&label) {
+        return None;
+    }
+    let now = peer_label_zone();
+    if resolve_peer_base_url(&peer.subdomain, "") != format!("https://{label}.{now}") {
+        return None;
+    }
+    if !crate::hosts::BOX_NAME_ZONES.contains(&now.as_str()) {
+        return None;
+    }
+    let other = crate::hosts::BOX_NAME_ZONES.iter().find(|z| **z != now)?;
+    let host = format!("{label}.{other}");
+    if crate::hosts::names_k2_dev(&host) && !crate::hosts::k2_dev_trusted_now() {
+        return None;
+    }
+    let same = |name: &str| crate::hosts::box_label_any_zone(name).as_deref() == Some(label.as_str());
+    let taken = peers
+        .iter()
+        .filter(|p| p.fingerprint != peer.fingerprint)
+        .any(|p| same(&p.subdomain) || peer_alias_label(p).as_deref() == Some(label.as_str()));
+    (!taken && !same(own_name)).then_some(host)
+}
+
 /// Host string for `agent::<host>` (F5): saved host:port, not `name::lan`.
 pub fn peer_address_host(subdomain: &str, base_url: &str) -> String {
     let base = resolve_peer_base_url(subdomain, base_url);
@@ -881,6 +921,54 @@ mod tests {
         assert!(is_loopback_host("http://localhost:38471"));
         assert!(is_loopback_host("localhost"));
         assert!(!is_loopback_host("192.168.1.40:38471"));
+    }
+
+    /// Which peers may be tried under the brand's other zone, and where.
+    #[cfg(not(feature = "airgap"))]
+    #[test]
+    fn brand_rule_the_other_zone_is_tried_only_for_a_lone_label_in_our_zones() {
+        use super::super::FederationPeer;
+        let _lock = HOME_LOCK.lock();
+        let _env = AirgapEnv::set(Some("0"));
+        let ends = crate::hosts::K2_DEV_TRUST_ENDS_UNIX;
+        let _clock = crate::test_env::EnvVar::set(crate::hosts::NOW_ENV, (ends - 1).to_string());
+        let pin = |sub: &str, base: &str| {
+            let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+            FederationPeer::pin("peer", sub, k.public_key_pem()).unwrap().with_base_url(base)
+        };
+        let peer = pin("newbox", "");
+        if !crate::brand::IS_OURS {
+            assert_eq!(other_zone_host(&peer, &[peer.clone()], ""), None, "a brand with one zone");
+            return;
+        }
+        for own in ["k2.dev", "k5.dev"] {
+            let _names = hold_list_for_test(own, &["k2.dev", "k5.dev"]);
+            let other = if peer_label_zone() == "k2.dev" { "k5.dev" } else { "k2.dev" };
+            let host = format!("newbox.{other}");
+            assert_eq!(other_zone_host(&peer, &[peer.clone()], "alice"), Some(host.clone()));
+            // Dialed as given: a full host, a base URL, a LAN address.
+            for (sub, base) in [(host.as_str(), ""), ("newbox.k2.dev", ""), ("newbox", "https://newbox.k2.dev"), ("192.168.1.5:38471", "")] {
+                assert_eq!(other_zone_host(&pin(sub, base), &[], ""), None, "{sub} {base}");
+            }
+            // Ambiguous: another server under the label in any spelling, or us.
+            for (sub, base) in [("newbox", ""), ("newbox.k5.dev", ""), ("x.example.com", "https://newbox.k2.dev"), ("newbox", "http://10.0.0.9:1")] {
+                assert_eq!(other_zone_host(&peer, &[pin(sub, base), peer.clone()], ""), None, "{sub} {base}");
+            }
+            for us in ["newbox", "newbox.k2.dev", "newbox.k5.dev"] {
+                assert_eq!(other_zone_host(&peer, &[], us), None, "{us}");
+            }
+            for reserved in ["www", "mail", "relay"] {
+                assert!(crate::brand::label_is_reserved(reserved), "{reserved}");
+                assert_eq!(other_zone_host(&pin(reserved, ""), &[], ""), None, "{reserved}");
+            }
+            // k2.dev is never tried once its trust has ended.
+            {
+                let _after = crate::test_env::EnvVar::set(crate::hosts::NOW_ENV, ends.to_string());
+                assert_eq!(other_zone_host(&peer, &[], "").is_some(), other == "k5.dev");
+            }
+            let _air = crate::test_env::EnvVar::set(crate::airgap::ENV_VAR, "1");
+            assert_eq!(other_zone_host(&peer, &[], ""), None, "air-gap");
+        }
     }
 
     #[test]

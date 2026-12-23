@@ -29,6 +29,7 @@
 use std::path::Path;
 
 use crate::cli_response::CliResponse;
+use crate::federation_other_zone as other_zone;
 
 use k2_core::awareness::{AgentAddress, AgentSignal, Delivery, SignalKind, WorkspaceId};
 use k2_core::federation::{self, ingress, outbox, pairing, roster, PeerStore};
@@ -198,12 +199,12 @@ fn pair_v2_err(e: k2_core::federation::pairing_v2::PairV2Error) -> CliResponse {
     }
 }
 
-/// This server's own pairing identity: (SPKI PEM, tunnel subdomain,
+/// This server's own pairing identity: (SPKI PEM, its Connect name in full,
 /// advertised LAN base URL).
 fn local_pairing_identity() -> Result<(String, String, String), CliResponse> {
     let key = k2_core::federation::identity::load_or_create()
         .map_err(|e| json_err("500 Internal Server Error", format!("load identity key: {e}")))?;
-    let subdomain = k2_core::tunnel::config::load().map(|c| c.subdomain).unwrap_or_default();
+    let subdomain = k2_core::tunnel::config::load().map(|c| pairing::own_pairing_name(&c)).unwrap_or_default();
     Ok((key.public_key_pem(), subdomain, federation::advertised_federation_base()))
 }
 
@@ -238,7 +239,7 @@ pub fn handle_pair_v2_init(body: &[u8]) -> CliResponse {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let subdomain = pick(addr.subdomain, sub);
+    let subdomain = pairing::fuller_name(&pick(addr.subdomain, sub.clone()), &sub);
     let base_url = pick(addr.base_url, base);
     match k2_core::federation::pairing_v2::init(
         &pem,
@@ -275,7 +276,7 @@ pub fn handle_pair_v2_respond(body: &[u8]) -> CliResponse {
         Err(r) => return r,
     };
     let label = parsed.addr.label.unwrap_or_default();
-    let subdomain = pick(parsed.addr.subdomain, sub);
+    let subdomain = pairing::fuller_name(&pick(parsed.addr.subdomain, sub.clone()), &sub);
     let base_url = pick(parsed.addr.base_url, base);
     let tx = PeerStore::transact(|store| {
         k2_core::federation::pairing_v2::respond(
@@ -1930,7 +1931,9 @@ pub(crate) fn post_with_retries(
     deadline: std::time::Instant,
 ) -> Result<String, crate::federation_retry::SendFailed> {
     use crate::federation_retry::{run, SendFailed, Step};
-    let url = format!("{base}/cli/federation/inbound");
+    let mut base = base.to_string();
+    let mut tried_other_zone = false;
+    let mut url = format!("{}/cli/federation/inbound", other_zone::wire(&base));
     let mut builder = reqwest::blocking::Client::builder()
         // Never follow a redirect: a peer must not steer us to another host.
         .redirect(reqwest::redirect::Policy::none());
@@ -1981,6 +1984,16 @@ pub(crate) fn post_with_retries(
                 let text = format!("POST {url}: {}", error_chain(&e));
                 // Never left: always safe to send again.
                 if e.is_connect() {
+                    // A peer saved by its label alone may be in the other
+                    // zone: the next try goes to the host that proved its key.
+                    if !tried_other_zone {
+                        tried_other_zone = true;
+                        if let Some(p) = other_zone::find(peer_fp, &base, other_zone::budget(deadline)) {
+                            base = peer_base_url(&p);
+                            url = format!("{}/cli/federation/inbound", other_zone::wire(&base));
+                            return Step::Again(text);
+                        }
+                    }
                     return Step::Retry(text);
                 }
                 // It left (or may have): the peer may have it.
@@ -2431,7 +2444,12 @@ pub(crate) fn peer_base_url_from(subdomain: &str, base_url: &str) -> String {
 pub(crate) fn gated_peer_base_url(
     peer: &k2_core::federation::FederationPeer,
 ) -> Result<String, String> {
-    let base = peer_base_url(peer);
+    // A peer saved by its label alone may have been found in the other zone
+    // since the caller read it: dial the row as it is saved now.
+    let now = (peer.base_url.is_empty() && federation::dial::is_connect_subdomain_label(&peer.subdomain))
+        .then(|| PeerStore::load().ok()?.get(&peer.fingerprint).cloned())
+        .flatten();
+    let base = peer_base_url(now.as_ref().unwrap_or(peer));
     federation::assert_may_dial(&base)?;
     Ok(base)
 }
@@ -2768,7 +2786,7 @@ pub(crate) fn handle_peer_roster_until(peer_selector: &str, deadline: std::time:
         Ok(b) => b,
         Err(e) => return json_err("403 Forbidden", e),
     };
-    match fetch_roster_with_retries(&key, &roster_base, deadline) {
+    match fetch_roster_with_retries(&key, &peer.fingerprint, &roster_base, deadline) {
         Ok(body) => {
             let mut parsed: serde_json::Value =
                 serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
@@ -2825,19 +2843,33 @@ fn one_line_text(text: &str) -> String {
 /// ([`crate::federation_retry::run`]). Never a 4xx again.
 pub(crate) fn fetch_roster_with_retries(
     key: &rcgen::KeyPair,
+    peer_fp: &str,
     base: &str,
     deadline: std::time::Instant,
 ) -> Result<String, crate::federation_retry::Failed> {
     use crate::federation_retry::{run, status_can_pass, Step};
+    let mut base = base.to_string();
+    let mut tried_other_zone = false;
     run("roster fetch", deadline, |_attempt, cap| {
         let ts = chrono::Utc::now().timestamp();
         let (fp, sig) = match roster::sign_roster_request(key, ts) {
             Ok(v) => v,
             Err(e) => return Step::Stop(format!("sign roster request: {e}")),
         };
-        match get_peer_roster_once(base, &fp, ts, &sig, cap, None) {
+        match get_peer_roster_once(&base, &fp, ts, &sig, cap, None) {
             Ok(body) => Step::Done(body),
-            Err(e @ RosterFetchError::Transport { .. }) => Step::Retry(e.to_string()),
+            Err(e @ RosterFetchError::Transport { .. }) => {
+                // A peer saved by its label alone may be in the other zone:
+                // the next try goes to the host that proved its key.
+                if !tried_other_zone {
+                    tried_other_zone = true;
+                    if let Some(p) = other_zone::find(peer_fp, &base, other_zone::budget(deadline)) {
+                        base = peer_base_url(&p);
+                        return Step::Again(e.to_string());
+                    }
+                }
+                Step::Retry(e.to_string())
+            }
             Err(RosterFetchError::Status(code)) if status_can_pass(code) => {
                 Step::Retry(RosterFetchError::Status(code).to_string())
             }
@@ -2904,11 +2936,37 @@ fn fetch_peer_roster(
     let ts = chrono::Utc::now().timestamp();
     let (fp, sig) = roster::sign_roster_request(&key, ts)?;
     let base = gated_peer_base_url(peer)?;
-    let body = get_peer_roster(&base, &fp, ts, &sig, timeout)?;
+    let body = roster_or_other_zone(peer, &base, &fp, ts, &sig, timeout).map_err(|e| e.to_string())?;
     let parsed: serde_json::Value =
         serde_json::from_str(&body).map_err(|e| format!("parse peer roster: {e}"))?;
     crate::federation_retry::note_roster(&peer.fingerprint, &parsed);
     Ok(parsed)
+}
+
+/// [`get_peer_roster_typed`] at `base`; when nothing answers there and the
+/// peer is found in the other zone ([`other_zone::find`]), at that host. All
+/// within `timeout`.
+pub(crate) fn roster_or_other_zone(
+    peer: &k2_core::federation::FederationPeer,
+    base: &str,
+    fp: &str,
+    ts: i64,
+    sig: &str,
+    timeout: std::time::Duration,
+) -> Result<String, RosterFetchError> {
+    let deadline = std::time::Instant::now() + timeout;
+    let first = match get_peer_roster_typed(base, fp, ts, sig, timeout) {
+        Err(e @ RosterFetchError::Transport { .. }) => e,
+        other => return other,
+    };
+    let Some(moved) = other_zone::find(&peer.fingerprint, base, other_zone::budget(deadline)) else {
+        return Err(first);
+    };
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    if left.is_zero() {
+        return Err(first);
+    }
+    get_peer_roster_typed(&peer_base_url(&moved), fp, ts, sig, left)
 }
 
 /// A peer's roster entries with only handles in them: an entry whose
@@ -3468,6 +3526,7 @@ impl std::fmt::Display for RosterFetchError {
 
 /// GET `<base>/cli/federation/roster?fp&ts&sig` and return the body. Blocking
 /// (reqwest::blocking); a non-2xx or transport error returns `Err`.
+#[cfg(test)]
 fn get_peer_roster(
     base: &str,
     fp: &str,
@@ -3500,7 +3559,7 @@ fn get_peer_roster_once(
     timeout: std::time::Duration,
     quick_retry: Option<DialRetry>,
 ) -> Result<String, RosterFetchError> {
-    let url = format!("{base}/cli/federation/roster");
+    let url = format!("{}/cli/federation/roster", other_zone::wire(base));
     let mut builder = reqwest::blocking::Client::builder()
         // Never follow a redirect: a peer must not steer us to another host.
         .redirect(reqwest::redirect::Policy::none())

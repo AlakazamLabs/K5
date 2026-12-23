@@ -45,6 +45,31 @@ pub fn qualify_bare_labels(store: &mut PeerStore, zone: &str) -> usize {
     bare.len()
 }
 
+/// Save `host` as the address of `peer` (a row saved by its bare label
+/// alone), after `host` proved the peer's pinned key. Only while the row in
+/// `store` is still the one that was tried: the same key and address,
+/// Trusted, and `host` still the one [`super::dial::other_zone_host`] names.
+/// Changes the address only. Returns whether it was written.
+pub fn remember_host(store: &mut PeerStore, peer: &super::FederationPeer, host: &str, own_name: &str) -> bool {
+    let still = store.get(&peer.fingerprint).is_some_and(|row| {
+        row.public_key_pem == peer.public_key_pem
+            && row.trust == super::PeerTrust::Trusted
+            && row.subdomain == peer.subdomain
+            && row.base_url == peer.base_url
+            && super::dial::other_zone_host(row, store.list(), own_name).as_deref() == Some(host)
+    });
+    if !still {
+        return false;
+    }
+    match store.get_mut(&peer.fingerprint) {
+        Some(row) => {
+            row.subdomain = host.to_string();
+            true
+        }
+        None => false,
+    }
+}
+
 /// What [`settle`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settled {

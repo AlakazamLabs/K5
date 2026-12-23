@@ -32,8 +32,8 @@ use std::time::Duration;
 
 use crate::cli_response::CliResponse;
 use crate::federation_routes::{
-    gated_peer_base_url, get_peer_roster_typed, heal_rows_from_roster, peer_host,
-    peer_selector_matches, RosterFetchError,
+    gated_peer_base_url, heal_rows_from_roster, peer_host, peer_selector_matches,
+    roster_or_other_zone, RosterFetchError,
 };
 use k2_core::federation::{roster, FederationPeer, PeerStore, PeerTrust};
 
@@ -200,7 +200,7 @@ fn fetch_one(peer: &FederationPeer, fp: &str, ts: i64, sig: &str, timeout: Durat
         Ok(b) => b,
         Err(e) => return PeerOutcome::failed("error", e),
     };
-    let body = match get_peer_roster_typed(&base, fp, ts, sig, timeout) {
+    let body = match roster_or_other_zone(peer, &base, fp, ts, sig, timeout) {
         Ok(b) => b,
         Err(RosterFetchError::Transport { timed_out: true, .. }) => {
             return PeerOutcome::failed(
@@ -315,7 +315,10 @@ pub(crate) fn peer_rosters_body(
         };
         servers.push(local);
     }
-    for (peer, out) in peers.iter().zip(outcomes) {
+    // A server found in the other zone while asking is listed at that host.
+    let now = PeerStore::load().unwrap_or(store);
+    for (asked, out) in peers.iter().zip(outcomes) {
+        let peer = now.get(&asked.fingerprint).unwrap_or(asked);
         servers.push(serde_json::json!({
             "kind": "peer",
             "key": peer.fingerprint,

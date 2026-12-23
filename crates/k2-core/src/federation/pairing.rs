@@ -232,6 +232,36 @@ fn normalize_connect_label(raw: &str) -> String {
     n.strip_suffix(suffix.as_str()).unwrap_or(&n).to_string()
 }
 
+/// This server's Connect name as a pairing gives it to the other server: in
+/// full (`newbox.k5.dev`) once the zone its names are under is known, so
+/// the other server never has to guess it. As stored when it already is a
+/// full name, and when the zone isn't known yet
+/// (`dial::known_peer_label_zone`) or the box isn't paired with Connect.
+pub fn own_pairing_name(cfg: &crate::tunnel::config::TunnelConfig) -> String {
+    let name = cfg.subdomain.trim();
+    if !dial::is_connect_subdomain_label(name) || !super::label_zone::is_paired_name(cfg) {
+        return name.to_string();
+    }
+    match dial::known_peer_label_zone_with(cfg) {
+        Some(zone) => format!("{}.{zone}", name.to_lowercase()),
+        None => name.to_string(),
+    }
+}
+
+/// The name to keep of two given for one server: `full` (what the server
+/// itself says) when `given` is only its bare label, else `given`. A bare
+/// label never replaces the full name it is the label of.
+pub fn fuller_name(given: &str, full: &str) -> String {
+    let (given, full) = (given.trim(), full.trim());
+    if dial::is_connect_subdomain_label(given)
+        && crate::hosts::box_zone_suffix_of(full).is_some()
+        && crate::hosts::same_box_label(given, full)
+    {
+        return full.to_string();
+    }
+    given.to_string()
+}
+
 pub(crate) fn normalize_pair_routing(subdomain: &str, base_url: &str) -> Result<(String, String), String> {
     let mut url = base_url.trim().to_string();
     let mut sub = subdomain.trim().to_string();

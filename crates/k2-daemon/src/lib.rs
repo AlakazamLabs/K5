@@ -113,6 +113,8 @@ pub mod federation_address;
 pub mod federation_drain;
 // 0.47.1: the outbox's give-way rule, sender notes and owner surface.
 pub mod federation_outbox;
+// 0.47.7: a peer saved by its bare label, found in the brand's other zone.
+pub(crate) mod federation_other_zone;
 pub mod federation_peer_revoke;
 // 0.46.19: a workspace's new handle / display name, told to paired peers.
 pub mod federation_rename;

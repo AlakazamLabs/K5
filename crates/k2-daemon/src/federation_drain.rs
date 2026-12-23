@@ -281,7 +281,20 @@ pub fn drain_peer(fp: &str) -> DrainOutcome {
     if let Some(out) = crate::federation_peer_revoke::refuse_drain(fp) {
         return out;
     }
-    let out = drain_peer_with(fp, |base, bytes| crate::federation_peer_revoke::drain_dial(fp, base, bytes));
+    // A peer saved by its label alone may be in the other zone. When it is
+    // found there, the queue goes there in one more pass (each pass seals its
+    // messages afresh).
+    let mut found = false;
+    let mut out = drain_peer_with(fp, |base, bytes| {
+        let sent = crate::federation_peer_revoke::drain_dial(fp, base, bytes);
+        if sent.is_err() {
+            found = crate::federation_other_zone::find(fp, base, Duration::from_secs(10)).is_some();
+        }
+        sent
+    });
+    if found {
+        out = drain_peer_with(fp, |base, bytes| crate::federation_peer_revoke::drain_dial(fp, base, bytes));
+    }
     crate::federation_peer_revoke::refuse_drain(fp).unwrap_or(out)
 }
 
@@ -573,7 +586,7 @@ fn code_or<'a>(raw: Option<&'a serde_json::Value>, fallback: &'a str, what: &str
 /// AND body to tell a terminal 4xx reject from a retryable 5xx. `Err` here
 /// means TRANSPORT failure only (unreachable / timeout).
 pub(crate) fn post_inbound_status(base: &str, envelope_bytes: &[u8]) -> Result<(u16, String), String> {
-    let url = format!("{base}/cli/federation/inbound");
+    let url = format!("{}/cli/federation/inbound", crate::federation_other_zone::wire(base));
     let mut builder = reqwest::blocking::Client::builder()
         // Never follow a redirect: a peer must not steer us to another host.
         .redirect(reqwest::redirect::Policy::none())

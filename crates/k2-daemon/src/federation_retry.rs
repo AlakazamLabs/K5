@@ -59,6 +59,8 @@ pub(crate) enum Step<T> {
     Done(T),
     /// A failure that can pass: try again while tries and time are left.
     Retry(String),
+    /// This try failed, but the next one goes to another host: no pause.
+    Again(String),
     /// A failure that won't pass by trying again (a 4xx): stop now.
     Stop(String),
 }
@@ -127,15 +129,16 @@ pub(crate) fn run<T>(
         attempt += 1;
         let left = deadline.saturating_duration_since(Instant::now());
         let cap = PER_TRY.min(left).max(MIN_TRY);
-        let last = match try_once(attempt, cap) {
+        let (last, at_once) = match try_once(attempt, cap) {
             Step::Done(v) => return Ok(v),
             Step::Stop(e) => return Err(Failed { attempts: attempt, last: e, refused: true }),
-            Step::Retry(e) => e,
+            Step::Retry(e) => (e, false),
+            Step::Again(e) => (e, true),
         };
         if attempt >= ATTEMPTS {
             return Err(Failed { attempts: attempt, last, refused: false });
         }
-        let wait = real_pause(pause(attempt as usize - 1, jitter_r()));
+        let wait = if at_once { Duration::ZERO } else { real_pause(pause(attempt as usize - 1, jitter_r())) };
         let left = deadline.saturating_duration_since(Instant::now());
         if left < wait + MIN_TRY {
             return Err(Failed { attempts: attempt, last, refused: false });
@@ -291,6 +294,17 @@ mod tests {
         });
         assert_eq!(got, Err(Failed { attempts: 1, last: "HTTP 403".into(), refused: true }));
         assert_eq!(tries.get(), 1);
+    }
+
+    #[test]
+    fn a_try_at_another_host_starts_at_once() {
+        // Room for one more try, not for a pause before it.
+        let left = MIN_TRY + Duration::from_millis(20);
+        let run_with = |step: fn(String) -> Step<u32>| {
+            run("test", Instant::now() + left, |n, _| if n == 1 { step("first host".into()) } else { Step::Done(n) })
+        };
+        assert_eq!(run_with(Step::Again), Ok(2));
+        assert_eq!(run_with(Step::Retry), Err(Failed { attempts: 1, last: "first host".into(), refused: false }));
     }
 
     #[test]

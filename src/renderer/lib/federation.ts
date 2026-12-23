@@ -829,15 +829,15 @@ function findSavedHost(host: string) {
   })
 }
 
-/** A peer's pinned subdomain such that `<subdomain>.k2.dev === host`. Deriving
- *  it from the typed host (strip the `.k2.dev` zone) keeps the daemon-side
- *  send-gate — which reconstructs `<agent>::<subdomain>.k2.dev` — matching the
- *  literal `agent::host` we record. Off-zone hosts fall back to the daemon's
+/** The name to pin a peer under: the host this app reached it at, in full
+ *  (`acme.k5.dev`), for a name in any of our box zones. Never cut to its
+ *  label: the server that saves it reads a label in its own zone, where the
+ *  peer may have no name. Off-zone hosts fall back to the daemon's
  *  self-reported subdomain (then the raw host). LAN IPv4:port stays as-is. */
 function subdomainForHost(host: string, reported: string): string {
-  const SUFFIX = ZONE_SUFFIX
-  const h = stripAccidentalLanK2Dev(host).trim()
-  if (h.toLowerCase().endsWith(SUFFIX)) return h.slice(0, h.length - SUFFIX.length)
+  const h = stripAccidentalLanK2Dev(host).trim().toLowerCase()
+  const name = h.replace(/:443$/, '').replace(/\.+$/, '')
+  if (labelInBoxZones(name)) return name
   return reported || h
 }
 

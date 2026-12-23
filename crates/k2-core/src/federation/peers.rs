@@ -36,6 +36,15 @@ pub const STORE_VERSION: u32 = 1;
 /// ([`PeerStore::transact`]).
 static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// How many times this process has written the store ([`generation`]).
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A number that changes each time this process writes the peer store: what
+/// was concluded from the peers under an older one is out of date.
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// `~/.k2/` — honors `$HOME` so tests redirect it to a tempdir (matches
 /// `tunnel::tls::k2_dir` / `config::config_dir`).
 fn k2_dir() -> PathBuf {
@@ -294,6 +303,7 @@ impl PeerStore {
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         restrict_mode(&path)?;
         #[cfg(unix)]
         if let Ok(d) = fs::File::open(&dir) {
