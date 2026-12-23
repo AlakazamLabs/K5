@@ -147,6 +147,15 @@ fn help_skips_passport_probe_matches_the_shell() {
         &["heartbeat", "help"],
         &["heartbeat", "remind", "help"],
         &["heartbeat", "list"],
+        // `help` alone after `db query` is its help, as the shell reads it;
+        // beside SQL it is a word of the query, and the probe runs. A
+        // --help that is a --param's value skips the probe as any --help
+        // does; the query still runs (the shell's parser takes it as the
+        // value), so the daemon, not the probe, answers a stale passport.
+        &["db", "query", "help"],
+        &["db", "query", "help", "x"],
+        &["db", "query", "SELECT 1", "help"],
+        &["db", "query", "--param", "--help", "SELECT $1"],
         &["chat"],
         &["chat", "--help"],
         &["chat", "-h"],

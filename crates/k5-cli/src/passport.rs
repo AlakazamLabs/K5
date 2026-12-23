@@ -327,7 +327,7 @@ pub fn help_skips_passport_probe(args: &[OsString], sudo_shim: bool) -> bool {
                 )
                 | ("changes", "notes")
                 | ("daemon", "survive")
-                | ("db", "cap" | "home")
+                | ("db", "cap" | "home" | "query")
                 | ("heartbeat", "remind")
                 | ("hostchat", "meet" | "recording" | "users")
                 | ("llm", "tokens" | "token" | "accounts" | "account" | "pane")

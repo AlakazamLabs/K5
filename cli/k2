@@ -2830,7 +2830,7 @@ _cli_help_skips_passport_probe() {
         case "$v1 $v2" in
             "agent team"|"agent teams"|"agent instances"|"agent instance"|"agent pane") return 0 ;;
             "app auth"|"app box-service"|"app catalog"|"app compat"|"app cron"|"app data"|"app db"|"app egress"|"app email"|"app identity"|"app links"|"app pairing"|"app push"|"app sdk"|"app storage"|"app updates"|"app wallet") return 0 ;;
-            "changes notes"|"daemon survive"|"db cap"|"db home"|"heartbeat remind") return 0 ;;
+            "changes notes"|"daemon survive"|"db cap"|"db home"|"db query"|"heartbeat remind") return 0 ;;
             "hostchat meet"|"hostchat recording"|"hostchat users") return 0 ;;
             "llm tokens"|"llm token"|"llm accounts"|"llm account"|"llm pane") return 0 ;;
             "mail reader"|"publish secret"|"publish secrets"|"sources trigger"|"vault ssh-key") return 0 ;;
