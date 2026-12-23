@@ -4,7 +4,8 @@
 // Desktop mode's (components/DesktopMode, lib/desktop-mode) sets a timer, an
 // interval or an animation frame, adds a listener, or makes an observer or a
 // media query, at import or on render; nothing it reads re-renders the shell;
-// and the shared parts it changed subscribe to nothing new.
+// and the shared parts it changed (the top bar's left cluster, the focus
+// group picker) subscribe to nothing new.
 //
 // Every such call is recorded from before the first import (vi.hoisted) with
 // its stack, and a call counts as Desktop mode's when a frame of the stack is
@@ -130,6 +131,7 @@ vi.mock('@/stores/nav-mode', async (importOriginal) => ({
 
 import Layout from '../Layout/Layout'
 import { TopBarLeftCluster } from '../TopBar/TopBar'
+import FocusGroupDropdown from '../Sidebar/FocusGroupDropdown'
 import { usePageViewStore } from '@/stores/page-view'
 import { useHoverTipsStore } from '@/stores/hover-tips'
 import { useDesktopOverviewStore } from './DesktopOverview'
@@ -195,6 +197,9 @@ describe('Desktop mode off starts nothing', () => {
     { desktopMode: false, isWorkspaceRoom: true },
     { desktopMode: true, isWorkspaceRoom: false },
     { desktopMode: false, isWorkspaceRoom: false },
+    // The Agents view asks for the tiles; they come only with the mode on.
+    { desktopMode: false, isWorkspaceRoom: true, sidebarTiles: true },
+    { desktopMode: true, isWorkspaceRoom: false, sidebarTiles: true },
   ]) {
     it(`guard: the shell (${JSON.stringify(props)}) starts nothing of Desktop mode's and reads none of its stores`, () => {
       const from = rec.calls.length
@@ -204,7 +209,8 @@ describe('Desktop mode off starts nothing', () => {
         </Layout>,
       )
       const r = render(c.el)
-      expect(r.container.querySelector('[data-desktop-shell],[data-desktop-bar],[data-desktop-sidebar-top],[data-desktop-dock],[data-lights]')).toBeNull()
+      expect(r.container.querySelector('[data-desktop-shell],[data-desktop-bar],[data-desktop-sidebar-top],[data-desktop-dock],[data-lights],.dsl-root')).toBeNull()
+      expect(r.getByTestId('sidebar')).toBeTruthy()
       const after = c.commits()
       flipStores()
       flipStores()
@@ -231,4 +237,25 @@ describe('Desktop mode off starts nothing', () => {
       expect(rec.desktopCalls(from)).toEqual([])
     })
   }
+
+  it("guard: the nav's focus group picker, as the sidebar draws it, reads no hover-tip setting of its own", () => {
+    const options = [
+      { id: null, name: 'All', count: 3 },
+      { id: 'g1', name: 'Studio work', color: '#3b82f6', count: 2 },
+    ]
+    for (const extra of [{}, { fitRow: true }]) {
+      const from = rec.calls.length
+      const c = counted(<FocusGroupDropdown options={options} value="g1" onChange={() => {}} {...extra} />)
+      const r = render(c.el)
+      const trigger = r.container.querySelector('[data-focus-group-trigger]')!
+      expect(trigger.hasAttribute('title')).toBe(false)
+      expect(trigger.hasAttribute('aria-label')).toBe(false)
+      const after = c.commits()
+      flipStores()
+      flipStores()
+      expect(c.commits()).toBe(after)
+      r.unmount()
+      expect(rec.desktopCalls(from)).toEqual([])
+    }
+  })
 })
