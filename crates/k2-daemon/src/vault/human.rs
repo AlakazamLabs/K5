@@ -253,6 +253,21 @@ pub fn daemon_unit(cg: &str) -> &str {
     }
 }
 
+/// The process that connected on `fd`, pinned where the kernel can
+/// (Linux): its pid and uid, and its pidfd (`SO_PEERPIDFD`, else
+/// `pidfd_open`; `None` only on a kernel without pidfds). `None`: the peer
+/// is gone or unreadable. Shared with the passport agent.
+#[cfg(target_os = "linux")]
+pub(crate) fn pin_peer(fd: i32) -> Option<(u32, u32, Option<std::os::fd::OwnedFd>)> {
+    os::pin(fd)
+}
+
+/// A process [`pin_peer`] pinned is still alive, so its pid wasn't reused.
+#[cfg(target_os = "linux")]
+pub(crate) fn pinned_alive(pidfd: &std::os::fd::OwnedFd) -> bool {
+    os::alive(pidfd)
+}
+
 /// The same process through every read: still alive (its pidfd, where
 /// there is one), the same start time after the reads, and started no
 /// later than the connection was accepted.

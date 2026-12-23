@@ -644,7 +644,130 @@ fn a_queued_connection_from_a_gone_process_is_refused() {
     h.stop();
     let _ = std::fs::remove_file(&sock);
     let _ = std::fs::remove_dir(&dir);
-    assert!(after > before, "a connection whose process is gone is refused, audited as deny:peer_gone");
+    assert_eq!(after, before + 1, "a connection whose process is gone is refused, audited as deny:peer_gone, never served");
+}
+
+/// `deny:peer_gone` rows of a process that is no agent's, so far.
+fn gone_rows(v: &LocalVault) -> usize {
+    sign_rows(v, NO_IDENTITY).iter().filter(|(_, o)| o == "deny:peer_gone").count()
+}
+
+/// Wait up to 5 s for the `deny:peer_gone` rows to reach `want`.
+fn wait_gone_rows(v: &LocalVault, want: usize) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut n = gone_rows(v);
+    while n < want && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        n = gone_rows(v);
+    }
+    n
+}
+
+/// A connection whose pid is another process by the time of its walk (a
+/// pid reused, as the socket's pin says): whatever the walk finds, it gets
+/// no identity, audited. While it is still itself it is served.
+#[test]
+fn a_connection_whose_process_is_another_by_its_walk_is_refused_with_a_row() {
+    let _env = k2_core::test_env::lock();
+    let v = super::super::ensure_test_vault();
+    let w = ws();
+    put_key(&v, &w, "REUSE_KEY", &testkeys::ed25519(), Delivery::Agent);
+    let dir = std::path::PathBuf::from(format!("/tmp/k2pa-{}", k2_vault::crypto::base62(10)));
+    let sock = dir.join(SOCK_NAME);
+    let sid = uuid::Uuid::new_v4().to_string();
+    let found = session_root(&w, &sid, me()).peer();
+    let resolver: PeerResolver = Arc::new(move |_pid| found.clone());
+    let still = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let s2 = still.clone();
+    // As the socket would say it: pid 4242, started at 100, accepted at 200.
+    let facts: ssh_agent::PeerFacts = Arc::new(move |_s, _at| ssh_agent::PeerProcess::for_test(Some(4242), Some(100), Some(200), s2.clone()));
+    let h = start_at_with(&sock, resolver, Tuning::default(), facts).expect("start");
+    let before = gone_rows(&v);
+    assert_eq!(Client::connect(&sock).names(), vec!["REUSE_KEY"], "still itself: its session's key");
+    still.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(Client::connect(&sock).names().is_empty(), "another process by its walk: nothing listed");
+    let after = wait_gone_rows(&v, before + 1);
+    h.stop();
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir(&dir);
+    assert_eq!(after, before + 1, "refused with a row");
+}
+
+/// A connection whose process the socket can't name at its accept is
+/// closed, audited; it is never served as nobody without a row.
+#[test]
+fn a_connection_whose_process_is_gone_at_its_accept_is_closed_with_a_row() {
+    let _env = k2_core::test_env::lock();
+    let v = super::super::ensure_test_vault();
+    let w = ws();
+    let dir = std::path::PathBuf::from(format!("/tmp/k2pa-{}", k2_vault::crypto::base62(10)));
+    let sock = dir.join(SOCK_NAME);
+    let sid = uuid::Uuid::new_v4().to_string();
+    let found = session_root(&w, &sid, me()).peer();
+    let resolver: PeerResolver = Arc::new(move |_pid| found.clone());
+    let facts: ssh_agent::PeerFacts = Arc::new(|_s, at| ssh_agent::PeerProcess::for_test(None, None, at, Arc::new(std::sync::atomic::AtomicBool::new(false))));
+    let h = start_at_with(&sock, resolver, Tuning::default(), facts).expect("start");
+    let before = gone_rows(&v);
+    let mut s = UnixStream::connect(&sock).expect("connect");
+    s.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    // Closed with the request unread: an end of file, or (Linux) a reset on
+    // the read, or a broken pipe on the write if the close came first.
+    let closed = match s.write_all(&proto::frame(&client::identities())) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(format!("write: {e}")),
+        Ok(()) => {
+            let mut b = [0u8; 64];
+            match s.read(&mut b) {
+                Ok(0) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => Ok(()),
+                Ok(n) => Err(format!("{n} bytes answered")),
+                Err(e) => Err(format!("read: {e}")),
+            }
+        }
+    };
+    let after = wait_gone_rows(&v, before + 1);
+    h.stop();
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir(&dir);
+    assert_eq!(closed, Ok(()), "closed, nothing listed");
+    assert_eq!(after, before + 1, "with a row");
+}
+
+/// macOS: the socket's audit token names this process, and its pid version
+/// is the one the process table gives for it.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_socket_names_who_connected_with_its_pid_version() {
+    let dir = std::path::PathBuf::from(format!("/tmp/k2pt-{}", k2_vault::crypto::base62(10)));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let sock = dir.join("t.sock");
+    let l = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
+    let _c = UnixStream::connect(&sock).expect("connect");
+    let (s, _) = l.accept().expect("accept");
+    let (pid, version) = ssh_agent::peer_token(&s).expect("an audit token");
+    let now = ssh_agent::pid_version_now(pid);
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir(&dir);
+    assert_eq!(pid, i64::from(std::process::id()));
+    assert_eq!(now, Some(version), "the same pid version from the socket and from the process table");
+    assert!(ssh_agent::peer_process(&s, crate::session_liveness::start_key_now()).still_itself(), "still itself");
+}
+
+/// Linux: the socket pins this process (a pidfd), and it is still itself.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_socket_pins_who_connected() {
+    let dir = std::path::PathBuf::from(format!("/tmp/k2pt-{}", k2_vault::crypto::base62(10)));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let sock = dir.join("t.sock");
+    let l = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
+    let _c = UnixStream::connect(&sock).expect("connect");
+    let (s, _) = l.accept().expect("accept");
+    let p = ssh_agent::peer_process(&s, crate::session_liveness::start_key_now());
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir(&dir);
+    assert_eq!(p.pid, Some(i64::from(std::process::id())));
+    assert!(p.still_itself(), "still itself");
 }
 
 // ── host binding (item 5) ──────────────────────────────────────────────

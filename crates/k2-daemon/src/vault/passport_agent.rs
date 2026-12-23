@@ -274,6 +274,11 @@ pub fn sock_path(ns: &str) -> Option<PathBuf> {
 /// Bind `sock` (its dir made 0700 and ours; an old socket of ours there is
 /// replaced, anything else refuses) and serve it with `resolver`.
 pub fn start_at(sock: &Path, resolver: PeerResolver, tuning: Tuning) -> std::io::Result<Handle> {
+    start_at_with(sock, resolver, tuning, Arc::new(ssh_agent::peer_process))
+}
+
+/// [`start_at`] with what the OS says of a connecting process (tests).
+pub fn start_at_with(sock: &Path, resolver: PeerResolver, tuning: Tuning, facts: ssh_agent::PeerFacts) -> std::io::Result<Handle> {
     let dir = sock.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no socket dir"))?;
     ssh_agent::ensure_private(dir)?;
     if let Ok(m) = std::fs::symlink_metadata(sock) {
@@ -284,7 +289,7 @@ pub fn start_at(sock: &Path, resolver: PeerResolver, tuning: Tuning) -> std::io:
     }
     let l = UnixListener::bind(sock)?;
     std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600))?;
-    Ok(ssh_agent::serve(l, "passport-agent".into(), Serves::ByProcess(resolver), Deadlines::default(), tuning))
+    Ok(ssh_agent::serve_with(l, "passport-agent".into(), Serves::ByProcess(resolver), Deadlines::default(), tuning, facts))
 }
 
 /// Is the socket at `sock` still ours and served?

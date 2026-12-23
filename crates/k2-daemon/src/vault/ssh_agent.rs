@@ -176,6 +176,130 @@ impl Peer {
 /// (`None`: the OS didn't say).
 pub type PeerResolver = Arc<dyn Fn(Option<i64>) -> Peer + Send + Sync>;
 
+/// The process that connected, as the kernel recorded it at connect: its
+/// pid and start key, pinned where the OS can pin it, and the moment the
+/// connection was accepted ([`crate::session_liveness::start_key_now`]).
+pub struct PeerProcess {
+    pub pid: Option<i64>,
+    pub start: Option<i64>,
+    at: Option<i64>,
+    pin: Pin,
+}
+
+/// How [`PeerProcess`] knows it is still the process that connected.
+enum Pin {
+    /// Its pidfd (Linux): a reused pid can't be it.
+    #[cfg(target_os = "linux")]
+    Fd(std::os::fd::OwnedFd),
+    /// Its pid version from the socket's audit token (macOS): a reused pid
+    /// has another.
+    #[cfg(target_os = "macos")]
+    Version(u32),
+    /// Nothing pins it: the start-key bound alone.
+    Unpinned,
+    /// Tests: what "still that process" says.
+    #[cfg(test)]
+    Test(Arc<AtomicBool>),
+}
+
+impl PeerProcess {
+    /// Tests: a connecting process with these facts, still itself while
+    /// `still` says so.
+    #[cfg(test)]
+    pub fn for_test(pid: Option<i64>, start: Option<i64>, at: Option<i64>, still: Arc<AtomicBool>) -> Self {
+        PeerProcess { pid, start, at, pin: Pin::Test(still) }
+    }
+
+    /// Is it still the process that connected: pinned and alive, the same
+    /// start key, and started no later than the connection was accepted?
+    /// Anything that can't be told is no. Where nothing pins it (no pidfd,
+    /// no pid version), what remains is a pid reused between the connect
+    /// and the accept by a process that started in that gap.
+    pub fn still_itself(&self) -> bool {
+        let (Some(pid), Some(start)) = (self.pid, self.start) else { return false };
+        let pinned = match &self.pin {
+            #[cfg(target_os = "linux")]
+            Pin::Fd(fd) => super::human::pinned_alive(fd),
+            #[cfg(target_os = "macos")]
+            Pin::Version(v) => pid_version_now(pid).is_some_and(|now| now == *v),
+            Pin::Unpinned => true,
+            #[cfg(test)]
+            Pin::Test(still) => return still.load(Ordering::SeqCst),
+        };
+        pinned && process_start_key(pid) == Some(start) && self.at.is_some_and(|a| start <= a)
+    }
+}
+
+/// What the OS says of the process that connected on `s`.
+pub type PeerFacts = Arc<dyn Fn(&UnixStream, Option<i64>) -> PeerProcess + Send + Sync>;
+
+/// [`PeerProcess`] from the socket itself: Linux `SO_PEERPIDFD` (shared
+/// with [`super::human`]), macOS `LOCAL_PEERTOKEN`'s pid and pid version,
+/// elsewhere the pid alone.
+pub fn peer_process(s: &UnixStream, at: Option<i64>) -> PeerProcess {
+    #[cfg(target_os = "linux")]
+    {
+        let Some((pid, _uid, fd)) = super::human::pin_peer(s.as_raw_fd()) else {
+            return PeerProcess { pid: None, start: None, at, pin: Pin::Unpinned };
+        };
+        let pid = i64::from(pid);
+        let pin = fd.map_or(Pin::Unpinned, Pin::Fd);
+        PeerProcess { pid: Some(pid), start: process_start_key(pid), at, pin }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Some((pid, version)) = peer_token(s) else {
+            return PeerProcess { pid: None, start: None, at, pin: Pin::Unpinned };
+        };
+        // A pid version of 0: this macOS doesn't keep one to compare.
+        let pin = if version != 0 && pid_version_now(pid).is_some() { Pin::Version(version) } else { Pin::Unpinned };
+        PeerProcess { pid: Some(pid), start: process_start_key(pid), at, pin }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let pid = peer_pid(s);
+        PeerProcess { pid, start: pid.and_then(process_start_key), at, pin: Pin::Unpinned }
+    }
+}
+
+/// The pid and pid version in the audit token the kernel keeps for the
+/// connecting process (`LOCAL_PEERTOKEN`; `val[5]`, `val[7]`).
+#[cfg(target_os = "macos")]
+pub fn peer_token(s: &UnixStream) -> Option<(i64, u32)> {
+    let mut tok = [0u32; 8];
+    let mut len = std::mem::size_of_val(&tok) as libc::socklen_t;
+    // SAFETY: getsockopt writes at most `len` bytes into `tok`. SOL_LOCAL = 0.
+    let rc = unsafe { libc::getsockopt(s.as_raw_fd(), 0, libc::LOCAL_PEERTOKEN, tok.as_mut_ptr() as *mut libc::c_void, &mut len) };
+    (rc == 0 && len as usize == std::mem::size_of_val(&tok) && tok[5] > 0).then(|| (i64::from(tok[5]), tok[7]))
+}
+
+/// `struct proc_uniqidentifierinfo` (`<sys/proc_info.h>`).
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct UniqIdentifierInfo {
+    uuid: [u8; 16],
+    uniqueid: u64,
+    puniqueid: u64,
+    idversion: i32,
+    orig_ppidversion: i32,
+    reserve2: u64,
+    reserve3: u64,
+}
+
+/// The pid version of the process running as `pid` now
+/// (`PROC_PIDUNIQIDENTIFIERINFO`); `None` when it can't be read or this
+/// macOS keeps none (0).
+#[cfg(target_os = "macos")]
+pub fn pid_version_now(pid: i64) -> Option<u32> {
+    const PROC_PIDUNIQIDENTIFIERINFO: libc::c_int = 17;
+    // SAFETY: a zeroed plain C struct.
+    let mut info: UniqIdentifierInfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<UniqIdentifierInfo>() as libc::c_int;
+    // SAFETY: sized out-param.
+    let n = unsafe { libc::proc_pidinfo(pid as libc::c_int, PROC_PIDUNIQIDENTIFIERINFO, 0, &mut info as *mut _ as *mut libc::c_void, size) };
+    (n == size && info.idversion != 0).then_some(info.idversion as u32)
+}
+
 /// Who a socket serves.
 pub enum Serves {
     /// Every connection is this peer (a session's or job run's socket).
@@ -201,6 +325,8 @@ struct Ctx {
     /// connection closed before its peer is known.
     label: String,
     serves: Serves,
+    /// What the OS says of a connecting process ([`peer_process`]).
+    facts: PeerFacts,
     stop: AtomicBool,
     deadlines: Deadlines,
     tuning: Tuning,
@@ -657,9 +783,15 @@ fn run(l: UnixListener, who: Requester, tag: &str, dir: &Path, sock: &Path, fall
 
 /// Serve `l` on a thread of its own until the handle stops it.
 pub fn serve(l: UnixListener, label: String, serves: Serves, deadlines: Deadlines, tuning: Tuning) -> Handle {
+    serve_with(l, label, serves, deadlines, tuning, Arc::new(peer_process))
+}
+
+/// [`serve`] with what the OS says of a connecting process (tests).
+pub fn serve_with(l: UnixListener, label: String, serves: Serves, deadlines: Deadlines, tuning: Tuning, facts: PeerFacts) -> Handle {
     let ctx = Arc::new(Ctx {
         label,
         serves,
+        facts,
         stop: AtomicBool::new(false),
         deadlines,
         tuning,
@@ -832,16 +964,30 @@ fn accept_loop(l: UnixListener, ctx: Arc<Ctx>) {
                 continue;
             }
         };
-        if peer_uid(&s) != Some(me) {
-            k2_core::log_debug!("[vault] ssh-agent for {}: refused a connection from another user", ctx.label);
+        // The moment of the accept: a process that started after it isn't
+        // the one that connected.
+        let at = crate::session_liveness::start_key_now();
+        match peer_uid(&s) {
+            Some(uid) if uid == me => {}
+            Some(_) => {
+                k2_core::log_debug!("[vault] ssh-agent for {}: refused a connection from another user", ctx.label);
+                ctx.note(Some(&Peer::nobody()), None, "deny:other_user", None);
+                continue;
+            }
+            None => {
+                ctx.note(Some(&Peer::nobody()), None, "deny:peer_gone", None);
+                continue;
+            }
+        }
+        // The connecting process, from the socket itself (the Steward,
+        // 12-06: a queued connection waits up to the queue wait before its
+        // walk; by then the pid may be another process's).
+        let proc = (ctx.facts)(&s, at);
+        if proc.pid.is_none() && matches!(ctx.serves, Serves::ByProcess(_)) {
+            // Gone before it could be told: no identity, refused.
+            ctx.note(Some(&Peer::nobody()), None, "deny:peer_gone", None);
             continue;
         }
-        // The pid and its kernel start key now, while the connecting
-        // process is surely there (the Steward, 12-06: a queued connection
-        // waits up to the queue wait before its walk; by then the pid may
-        // be another process's).
-        let pid = peer_pid(&s);
-        let start = pid.and_then(process_start_key);
         // Served or waiting: past both, closed at once.
         {
             let mut g = ctx.slots.lock();
@@ -857,7 +1003,10 @@ fn accept_loop(l: UnixListener, ctx: Arc<Ctx>) {
             && s.set_read_timeout(Some(Duration::from_millis(250))).is_ok()
             && s.set_write_timeout(Some(Duration::from_secs(10))).is_ok();
         if !ok {
+            // The peer closed already (macOS: EINVAL on a socket whose peer
+            // is gone): nothing to serve, refused.
             ctx.slots.lock().waiting -= 1;
+            ctx.note(Some(&Peer::nobody()), None, "deny:peer_gone", None);
             continue;
         }
         let c2 = ctx.clone();
@@ -868,11 +1017,12 @@ fn accept_loop(l: UnixListener, ctx: Arc<Ctx>) {
             let peer = match &c2.serves {
                 Serves::Fixed(p) => p.clone(),
                 Serves::ByProcess(f) => {
-                    let walked = f(pid);
+                    let walked = f(proc.pid);
                     // The walk counts only if the process it started from
-                    // is still the one that connected (same pid, same
-                    // start key, after the walk).
-                    match confirm_peer(pid.zip(start), pid.and_then(process_start_key), walked) {
+                    // is still the one that connected (pinned and alive,
+                    // same start key, started by the accept), after the walk.
+                    let now = if proc.still_itself() { proc.start } else { None };
+                    match confirm_peer(proc.pid.zip(proc.start), now, walked) {
                         Ok(p) => p,
                         Err(nobody) => {
                             c2.note(Some(&nobody), None, "deny:peer_gone", None);
