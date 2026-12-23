@@ -829,7 +829,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
           data-dsl-picker-foot=""
         >
           <div className="flex-1 min-w-0">
-            <FocusGroupDropdown cut named options={picker.options} value={picker.value} triggerCount={picker.triggerCount} onChange={picker.onChange} />
+            <FocusGroupDropdown cut named tip={tip} options={picker.options} value={picker.value} triggerCount={picker.triggerCount} onChange={picker.onChange} />
           </div>
           {/* The footer's « size and gap, so the picker ends where Add does
               and this ends where « does. */}

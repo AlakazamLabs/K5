@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { floatMaterial, MENU_LIST, MENU_ROW } from '@/components/ui/float-material'
 import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
-import { useTip } from '@/lib/tip'
+import type { Tip } from '@/lib/tip'
 import { PickerOptionLabel, PickerTriggerLabel } from './picker-label'
 
 interface FocusGroupOption {
@@ -37,7 +37,14 @@ interface FocusGroupDropdownProps {
    *  count counts ("Studio work, 7 agents"; Desktop mode's sidebar foot).
    *  Off, the trigger is today's. */
   named?: boolean
+  /** With `named`: the hover-tip reader of the nav that names the trigger
+   *  (its own `useTip()`), so a trigger that isn't named reads no setting
+   *  and subscribes to nothing. */
+  tip?: Tip
 }
+
+/** No hover tip: an unnamed trigger has none. */
+const noTip: Tip = () => undefined
 
 export default function FocusGroupDropdown({
   options,
@@ -49,8 +56,8 @@ export default function FocusGroupDropdown({
   compact = false,
   cut = false,
   named = false,
+  tip = noTip,
 }: FocusGroupDropdownProps): React.JSX.Element {
-  const tip = useTip()
   const [isOpen, setIsOpen] = useState(false)
   const [search, setSearch] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
