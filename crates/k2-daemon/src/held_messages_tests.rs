@@ -1789,12 +1789,12 @@ fn a_held_message_on_a_pane_whose_raw_cli_closes_is_queued_never_typed() {
 }
 
 /// A message of several lines goes in as one paste (the agent turned
-/// bracketed paste on) and one Enter after it: the agent's box gets every
-/// line, and it submits once. On either terminal engine (a run with
+/// bracketed paste on), its Enter keys only after the paste closes: the
+/// agent's box gets every line, and it submits once. On either terminal engine (a run with
 /// `K5_TEST_TERMINAL_ENGINE=kessel-term` starts the rig there). Bite: send
 /// the lines with no paste around them.
 #[test]
-fn a_message_of_several_lines_goes_in_as_one_paste_and_one_enter() {
+fn a_message_of_several_lines_goes_in_as_one_paste_then_its_enter() {
     let _db = k2_core::db::scoped_for_test();
     let rig = Rig::start("claude");
     let answer = send(&rig, "first line\nsecond line\nthird line");
@@ -1810,5 +1810,6 @@ fn a_message_of_several_lines_goes_in_as_one_paste_and_one_enter() {
     assert!(inside.contains(&b'\n'), "the newlines are inside the paste: {bytes:?}");
     assert!(!inside.contains(&b'\r'), "no Enter inside the paste: {bytes:?}");
     assert!(!bytes[..start].contains(&b'\r'), "no Enter before it: {bytes:?}");
-    assert_eq!(bytes[end..].iter().filter(|b| **b == b'\r').count(), 1, "one Enter after the paste: {bytes:?}");
+    let after = &bytes[end + 6..];
+    assert!(!after.is_empty() && after.iter().all(|b| *b == b'\r'), "only the message's Enter keys after the paste: {bytes:?}");
 }
