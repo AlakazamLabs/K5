@@ -128,3 +128,37 @@ fn a_step_with_several_agents_leaves_nothing_off() {
     });
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// A hire's database access the gate leaves off: the answer's
+/// `set-db-access` step says "left off" with the gate's hint, never
+/// `done`, and the hire is not `changed` by it; nothing is written. The
+/// same level again, and a lower one, are "already" set.
+#[test]
+fn a_database_access_the_gate_leaves_off_is_reported_so() {
+    use super::presence::Credential;
+    let _home = crate::test_support::TempHome::new();
+    let ws = super::tests::seed("dbg");
+    let path = format!("/tmp/aa-{}", ws.handle);
+    let step = hire_gate::db_access_after(&Credential::Other, &ws.id, &path, "read");
+    assert_eq!(step.step, "set-db-access");
+    assert_eq!(step.status, "skipped", "{step:?}");
+    let why = step.reason.clone().unwrap_or_default();
+    assert!(why.starts_with("left off: "), "{why}");
+    assert!(why.contains("only a person turns an agent's permissions on"), "the gate's hint: {why}");
+    assert_eq!(k2_core::workspace::settings::db_agent_access_for_path(&path), "off", "nothing is written");
+    let answer = hire_gate::with_db_step(json!({ "ok": true, "changed": false, "steps": [{ "step": "register-workspace", "status": "skipped" }] }), step);
+    assert_eq!(answer["changed"], false, "{answer}");
+    let db: Vec<&Value> = answer["steps"].as_array().unwrap().iter().filter(|s| s["step"] == "set-db-access").collect();
+    assert_eq!(db.len(), 1, "{answer}");
+    assert_eq!(db[0]["status"], "skipped", "never done: {answer}");
+    // A person's raise is written, once; then the same level, or a lower
+    // one, is already there.
+    let done = hire_gate::db_access_after(&Credential::OwnerToken, &ws.id, &path, "write");
+    assert_eq!((done.status, done.reason.as_deref()), ("done", None));
+    let answer = hire_gate::with_db_step(json!({ "ok": true, "changed": false, "steps": [] }), done);
+    assert_eq!(answer["changed"], true, "{answer}");
+    let same = hire_gate::db_access_after(&Credential::OwnerToken, &ws.id, &path, "write");
+    assert_eq!((same.status, same.reason.as_deref()), ("skipped", Some("already set")));
+    let lower = hire_gate::db_access_after(&Credential::OwnerToken, &ws.id, &path, "read");
+    assert_eq!((lower.status, lower.reason.as_deref()), ("skipped", Some("already write")));
+}

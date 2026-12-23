@@ -1336,8 +1336,9 @@ fn cli_converge_steps(who: &Who, body: &[u8]) -> CliResponse {
         if let (Some(d), true) = (db_access.as_deref(), r.status.starts_with('2')) {
             let v: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_default();
             if v["dryRun"] != serde_json::json!(true) {
-                if let (Some(id), Some(path)) = (v["id"].as_str(), v["path"].as_str()) {
-                    crate::agent_access::hire_gate::db_access_after(&cred, id, path, d);
+                if let (Some(id), Some(path)) = (v["id"].as_str().map(str::to_string), v["path"].as_str().map(str::to_string)) {
+                    let step = crate::agent_access::hire_gate::db_access_after(&cred, &id, &path, d);
+                    return ok(crate::agent_access::hire_gate::with_db_step(v, step));
                 }
             }
         }
@@ -1376,9 +1377,7 @@ fn cli_converge_steps(who: &Who, body: &[u8]) -> CliResponse {
             if out.created {
                 ledger_hire(&caller, &hire_actor(who, &caller), &out.id, &out.handle, &out.path, "agent hire");
             }
-            if let Some(d) = db_access.as_deref() {
-                crate::agent_access::hire_gate::db_access_after(&cred, &out.id, &out.path, d);
-            }
+            let db_step = db_access.as_deref().map(|d| crate::agent_access::hire_gate::db_access_after(&cred, &out.id, &out.path, d));
             let mut v = serde_json::json!({
                 "ok": true,
                 "path": out.path,
@@ -1389,6 +1388,9 @@ fn cli_converge_steps(who: &Who, body: &[u8]) -> CliResponse {
                 "created": out.created,
                 "steps": out.steps,
             });
+            if let Some(step) = db_step {
+                v = crate::agent_access::hire_gate::with_db_step(v, step);
+            }
             if let Some(app) = take_app {
                 v["handover"] = match crate::apps::handover::hire_take(who, &app, &out.id, brief.as_deref(), out.created) {
                     Ok(h) => h,

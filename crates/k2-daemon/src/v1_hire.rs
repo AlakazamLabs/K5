@@ -307,9 +307,9 @@ fn v1_hire_steps(principal: &V1Principal, body: &[u8]) -> CliResponse {
         Ok(o) => o,
         Err(e) => return crate::hire_routes::hire_error_response(&e),
     };
-    if let Some(d) = owner_db.as_deref() {
-        crate::agent_access::hire_gate::db_access_after(&crate::agent_access::presence::Credential::OwnerToken, &out.id, &out.path, d);
-    }
+    let db_step = owner_db
+        .as_deref()
+        .map(|d| crate::agent_access::hire_gate::db_access_after(&crate::agent_access::presence::Credential::OwnerToken, &out.id, &out.path, d));
     if out.created && caller.api_key_id().is_some() {
         crate::hire_routes::ledger_single_hire(&caller, &out);
     }
@@ -336,6 +336,9 @@ fn v1_hire_steps(principal: &V1Principal, body: &[u8]) -> CliResponse {
         // when the folder already sat in a repo, or `git: false`).
         "steps": steps,
     });
+    if let Some(step) = db_step {
+        body = crate::agent_access::hire_gate::with_db_step(body, step);
+    }
     if !out.wiki_notes.is_empty() {
         body["wiki"] = serde_json::json!({ "notes": out.wiki_notes });
     }

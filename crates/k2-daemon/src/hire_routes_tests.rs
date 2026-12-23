@@ -1071,6 +1071,81 @@ fn template_hire_through_the_cli_door() {
     assert_eq!(st, 400);
 }
 
+/// Every file under `dir` (links as their target's name), by its path
+/// inside `dir`.
+fn files_under(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, at: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        for e in std::fs::read_dir(at).unwrap_or_else(|e| panic!("read {}: {e}", at.display())) {
+            let p = e.expect("entry").path();
+            let rel = p.strip_prefix(root).expect("inside").to_string_lossy().into_owned();
+            let meta = std::fs::symlink_metadata(&p).expect("stat");
+            if meta.file_type().is_symlink() {
+                let to = std::fs::read_link(&p).expect("link");
+                out.insert(rel, to.to_string_lossy().into_owned().into_bytes());
+            } else if meta.is_dir() {
+                walk(root, &p, out);
+            } else {
+                out.insert(rel, std::fs::read(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display())));
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// The files that differ between two snapshots, by name.
+fn differ(a: &std::collections::BTreeMap<String, Vec<u8>>, b: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    a.keys().chain(b.keys()).filter(|k| a.get(*k) != b.get(*k)).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+}
+
+fn step_of<'a>(v: &'a Value, step: &str) -> &'a Value {
+    v["steps"].as_array().and_then(|s| s.iter().find(|s| s["step"] == step)).unwrap_or_else(|| panic!("no {step} step: {v}"))
+}
+
+/// `k2 agent hire <dir> --template worker --db-access read`, twice: the
+/// second changes nothing and says so, its database step included.
+#[test]
+fn a_template_hire_with_database_access_converges() {
+    let _home = k2_core::test_env::TempHome::new();
+    let path = ensure_test_root().join(uniq("core")).to_string_lossy().into_owned();
+    let body = json!({ "template": "worker", "name": "Core Agent", "path": path, "dbAccess": "read", "launch": false });
+    let (st, first) = cli(CLI_HIRE, Who::Owner, true, body.clone(), &[]);
+    assert_eq!(st, 200, "{first}");
+    assert_eq!(first["changed"], true, "{first}");
+    assert_eq!(step_of(&first, "set-db-access")["status"], "done", "{first}");
+    assert_eq!(k2_core::workspace::settings::db_agent_access_for_path(&path), "read");
+    let before = files_under(Path::new(&path));
+    let (st, again) = cli(CLI_HIRE, Who::Owner, true, body, &[]);
+    assert_eq!(st, 200, "{again}");
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(step_of(&again, "set-db-access")["status"], "skipped", "{again}");
+    assert_eq!(step_of(&again, "set-db-access")["reason"], "already set", "{again}");
+    assert_eq!(differ(&before, &files_under(Path::new(&path))), Vec::<String>::new(), "a second hire wrote these");
+    assert_eq!(k2_core::workspace::settings::db_agent_access_for_path(&path), "read");
+}
+
+/// A ROLE.md the person edited after the hire: a second hire leaves it,
+/// and every other file, as it was.
+#[test]
+fn a_second_template_hire_keeps_a_role_the_person_edited() {
+    let _home = k2_core::test_env::TempHome::new();
+    let path = ensure_test_root().join(uniq("edited")).to_string_lossy().into_owned();
+    let body = json!({ "template": "worker", "name": "Core Agent", "path": path, "dbAccess": "read", "launch": false });
+    let (st, first) = cli(CLI_HIRE, Who::Owner, true, body.clone(), &[]);
+    assert_eq!(st, 200, "{first}");
+    let role = Path::new(&path).join(".k2/agent/ROLE.md");
+    let mut text = std::fs::read_to_string(&role).expect("ROLE.md");
+    text.push_str("\nMy own line: answer in French.\n");
+    std::fs::write(&role, &text).expect("edit ROLE.md");
+    let before = files_under(Path::new(&path));
+    let (st, again) = cli(CLI_HIRE, Who::Owner, true, body, &[]);
+    assert_eq!(st, 200, "{again}");
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(std::fs::read_to_string(&role).expect("ROLE.md"), text, "the person's ROLE.md is kept");
+    assert_eq!(differ(&before, &files_under(Path::new(&path))), Vec::<String>::new(), "a second hire wrote these");
+}
+
 /// First-conversation questions: `show` lists them for a hiring agent, the
 /// CLI door takes `answers` and reports which stay open, and an unknown
 /// question id is refused with the valid ids.

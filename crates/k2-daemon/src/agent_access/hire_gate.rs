@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use serde_json::{json, Value};
 
 use super::presence::{Credential, Loosening};
+use k2_core::hire::converge::StepReport;
 use crate::cli_response::CliResponse;
 
 /// The routes in `presence::DOORS` that are a person's hire or setup step:
@@ -186,15 +187,45 @@ fn db_rank(v: &str) -> u8 {
 
 /// The hire's `dbAccess` (`read`/`write`) on the agent at `path`: a raise
 /// goes through the gate, which in a hire step leaves it off and records
-/// it; outside one it is written only when the gate passes.
-pub(crate) fn db_access_after(cred: &Credential, workspace_id: &str, path: &str, value: &str) {
-    if db_rank(value) <= db_rank(&k2_core::workspace::settings::db_agent_access_for_path(path)) {
-        return;
+/// it; outside one it is written only when the gate passes. The answer is
+/// the hire's `set-db-access` step: `done` only when this call wrote it.
+pub(crate) fn db_access_after(cred: &Credential, workspace_id: &str, path: &str, value: &str) -> StepReport {
+    let current = k2_core::workspace::settings::db_agent_access_for_path(path);
+    if db_rank(value) <= db_rank(&current) {
+        let why = if db_rank(value) == db_rank(&current) { "already set".to_string() } else { format!("already {current}") };
+        return db_step("skipped", Some(why));
     }
     let act = Loosening::new(workspace_id, "db_agent_create", None);
-    if super::presence::require_for_loosening(cred, &act, super::presence::Proof::None).is_ok() {
-        if let Err(e) = k2_core::workspace::settings::update_project_setting(path, "db_agent_access", value) {
+    if let Err(r) = super::presence::require_for_loosening(cred, &act, super::presence::Proof::None) {
+        let hint = serde_json::from_str::<serde_json::Value>(&r.body)
+            .ok()
+            .and_then(|v| v["error"]["hint"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "a person turns it on in Settings".into());
+        return db_step("skipped", Some(format!("left off: {hint}")));
+    }
+    match k2_core::workspace::settings::update_project_setting(path, "db_agent_access", value) {
+        Ok(()) => db_step("done", None),
+        Err(e) => {
             k2_core::log_debug!("[hire] database access for {path}: {e}");
+            db_step("skipped", Some(format!("not saved: {e}")))
         }
     }
+}
+
+fn db_step(status: &'static str, reason: Option<String>) -> StepReport {
+    StepReport { step: "set-db-access", status, reason }
+}
+
+/// A hire's answer with its `set-db-access` step added: a step that wrote
+/// makes the answer `changed`.
+pub(crate) fn with_db_step(mut answer: serde_json::Value, step: StepReport) -> serde_json::Value {
+    if step.status == "done" {
+        answer["changed"] = serde_json::Value::Bool(true);
+    }
+    let step = serde_json::to_value(&step).unwrap_or_default();
+    match answer.get_mut("steps").and_then(|s| s.as_array_mut()) {
+        Some(steps) => steps.push(step),
+        None => answer["steps"] = serde_json::Value::Array(vec![step]),
+    }
+    answer
 }

@@ -64,6 +64,8 @@ conf="$(k2 agent conf "$dir" --json)"
 [ "$(jq -r .name <<<"$conf")" = "Core Agent" ] || fail "name: $conf"
 again="$(k2 agent hire "$dir" --name "Core Agent" --template worker --db-access read --json)"
 [ "$(jq -r .changed <<<"$again")" = "false" ] || fail "re-hire converges: $again"
+[ "$(step_status set-db-access <<<"$again")" = "skipped" ] || fail "re-hire: db access already set: $again"
+[ "$(jq -r '[.actions[] | select(.step == "set-db-access") | .reason] | first // ""' <<<"$again")" = "already set" ] || fail "re-hire: why: $again"
 ok "create + converge"
 
 echo "== a new agent's folder is a git repo (0.46.19) =="
