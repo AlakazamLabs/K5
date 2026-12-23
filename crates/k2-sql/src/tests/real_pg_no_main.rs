@@ -375,6 +375,17 @@ fn real_pg_named_clusters_and_no_5432_cluster() {
         );
     }
 
+    // A database whose record names no cluster, made before records named
+    // one (it is in M/two): before the next read it leads to the 5432
+    // cluster the box doesn't have, never to another; the read finds it.
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO sql_databases (id, project_id, name, status, created_at) VALUES ('d-old', 'p-old', 'ws_old', 'active', 1)", []).unwrap();
+    }
+    ops.psql(5434, &["-d", "postgres", "-v", "ON_ERROR_STOP=1"], Some(b"CREATE DATABASE ws_old;\n")).expect("ws_old in M/two");
+    c.check("no major: before the read, the 5432 cluster, not another", cluster::for_db("ws_old").and_then(|cl| want(cl.port == 5432 && cl.synthesized, cl.label())));
+    c.check("no major: the read finds it in M/two", cluster::reconcile(ops).and_then(|_| cluster::for_db("ws_old")).and_then(|cl| want(cl.label() == label("two"), cl.label())));
     // A plain `db create` from another workspace: never someone's named
     // cluster; K2's own M/main, made on 5432.
     let delta = ops::create_database(ops, &secrets, pd, 5, None, Some("delta"));

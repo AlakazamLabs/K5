@@ -797,7 +797,7 @@ fn refuse_other_major(
     matched: &str,
 ) -> Result<(), OpsError> {
     let Some(want) = major else { return Ok(()) };
-    let have = cluster::db_major_in(conn, &row.name).unwrap_or_else(|| cluster::primary_in(conn).major);
+    let have = cluster::db_major_in(conn, &row.name).unwrap_or_else(|| cluster::legacy_home_in(conn).major);
     if have == 0 || have == want {
         return Ok(());
     }

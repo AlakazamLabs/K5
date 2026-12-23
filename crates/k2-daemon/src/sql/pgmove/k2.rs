@@ -153,7 +153,7 @@ impl MoveEnv for K2Env {
             .map_err(|e| format!("database record: {e}"))?;
         let major = match major {
             Some(m) if m > 0 => m as u32,
-            _ => cluster::primary_in(&conn).major,
+            _ => cluster::legacy_home_in(&conn).major,
         };
         Ok(DbRecord {
             name: db.to_string(),
@@ -957,7 +957,7 @@ fn workspaces_on_major(major: Major) -> Vec<String> {
     let primary = {
         let k2db = k2_core::db::shared();
         let conn = k2db.lock();
-        cluster::primary_in(&conn).major
+        cluster::legacy_home_in(&conn).major
     };
     let k2db = k2_core::db::shared();
     let conn = k2db.lock();

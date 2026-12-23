@@ -343,6 +343,28 @@ pub fn primary() -> Cluster {
     primary_in(&conn)
 }
 
+/// Where a database that is already there lives when its record names no
+/// cluster (`cluster_major` NULL), as K2 has always read it: the record on
+/// 5432, else the legacy cluster of `installed_major` on 5432. Never the
+/// home cluster of a box without one on 5432 ([`primary_in`]): that is
+/// where `postgres`-database work and new choices go, not where an older
+/// database was made.
+pub fn legacy_home_in(conn: &rusqlite::Connection) -> Cluster {
+    conn.query_row(&format!("SELECT {COLS} FROM sql_clusters WHERE port = ?1"), rusqlite::params![pg_major::PRIMARY_PORT as i64], from_row)
+        .unwrap_or_else(|_| Cluster::legacy_primary(installed_major_in(conn).unwrap_or(0)))
+}
+
+/// The `<M>/main` a database recorded on major `m` lives on: its record,
+/// else, with no record on 5432 and `installed_major` = `m`, the legacy
+/// cluster of `m` on 5432, as K2 has always read it. A database's
+/// cluster, never a new one's ([`ensure_cluster`] stays with the record).
+fn lives_on_major_in(conn: &rusqlite::Connection, m: u32) -> Option<Cluster> {
+    for_major_in(conn, m).or_else(|| {
+        let p = legacy_home_in(conn);
+        (p.synthesized && p.major == m && m > 0).then_some(p)
+    })
+}
+
 /// The cluster recorded for `major` (`<major>/main`). The legacy primary
 /// counts when its major matches.
 pub fn for_major_in(conn: &rusqlite::Connection, major: u32) -> Option<Cluster> {
@@ -461,8 +483,8 @@ fn recorded_for(conn: &rusqlite::Connection, db_name: &str, major: Option<u32>, 
         return still_k2s(c, db_name);
     }
     match major {
-        None => Ok(primary_in(conn)),
-        Some(m) => for_major_in(conn, m).ok_or_else(|| {
+        None => Ok(legacy_home_in(conn)),
+        Some(m) => lives_on_major_in(conn, m).ok_or_else(|| {
             format!(
                 "database {db_name} lives on Postgres {m}, but {PRODUCT_NAME} has no record of a {m} cluster — see `{CLI_NAME} db clusters`"
             )
@@ -508,8 +530,8 @@ fn was_on(conn: &rusqlite::Connection, db_name: &str, major: Option<i64>, name: 
     let major = major.filter(|m| *m > 0).map(|m| m as u32);
     let was_on = match (major, name.filter(|n| !n.is_empty() && n != pg_major::CLUSTER_NAME)) {
         (m, Some(n)) => for_named_in(conn, m.unwrap_or(0), &n),
-        (Some(m), None) => for_major_in(conn, m),
-        (None, None) => Some(primary_in(conn)),
+        (Some(m), None) => lives_on_major_in(conn, m),
+        (None, None) => Some(legacy_home_in(conn)),
     };
     match was_on {
         Some(c) if c.is_named() => still_k2s(c, db_name).map(Some),
@@ -840,12 +862,23 @@ pub fn repair_strays(ops: &dyn SystemOps, seen: &[Cluster]) -> Vec<String> {
     let (rec, phantom, candidates, clusters, not_running) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let Ok(rec) = conn.query_row(
+        // The `<M>/main` on 5432 record; on a box with no record and no
+        // cluster on 5432, the legacy cluster the records of databases
+        // without a cluster of their own still lead to (`legacy_home_in`).
+        let rec = match conn.query_row(
             &format!("SELECT {COLS} FROM sql_clusters WHERE port = ?1 AND name = ?2"),
             rusqlite::params![pg_major::PRIMARY_PORT as i64, pg_major::CLUSTER_NAME],
             from_row,
-        ) else {
-            return Vec::new();
+        ) {
+            Ok(r) => r,
+            Err(_) if !seen.iter().any(|c| c.port == pg_major::PRIMARY_PORT) => {
+                let legacy = legacy_home_in(&conn);
+                if !legacy.synthesized {
+                    return Vec::new();
+                }
+                legacy
+            }
+            Err(_) => return Vec::new(),
         };
         let phantom = !seen.iter().any(|c| c.port == pg_major::PRIMARY_PORT || (c.major == rec.major && c.name == rec.name));
         let candidates: Vec<Rec> = conn
@@ -855,6 +888,13 @@ pub fn repair_strays(ops: &dyn SystemOps, seen: &[Cluster]) -> Vec<String> {
                     .map(|it| it.flatten().collect())
             })
             .unwrap_or_default();
+        // Only those whose record still leads there: a major with a record
+        // of its own `<M>/main` lives on it.
+        let candidates: Vec<Rec> = if rec.synthesized {
+            candidates.into_iter().filter(|(_, _, m, _)| m.filter(|m| *m > 0).is_none_or(|m| for_major_in(&conn, m as u32).is_none())).collect()
+        } else {
+            candidates
+        };
         // Every cluster of K2's the box has: each must answer.
         let mine: Vec<Cluster> = list_in(&conn)
             .into_iter()
@@ -944,12 +984,12 @@ pub fn repair_strays(ops: &dyn SystemOps, seen: &[Cluster]) -> Vec<String> {
                 ));
             }
         }
-        if phantom {
+        if phantom && !rec.synthesized {
             forget_phantom(&conn, &rec, &mut out);
         }
         return out;
     }
-    if phantom {
+    if phantom && !rec.synthesized {
         let db = k2_core::db::shared();
         let conn = db.lock();
         forget_phantom(&conn, &rec, &mut out);
@@ -1368,7 +1408,7 @@ pub fn k2_clusters() -> Vec<Cluster> {
 /// Per-database majors for status (`databases[].major`, the upgrades
 /// available today).
 pub fn database_majors_in(conn: &rusqlite::Connection) -> Vec<(String, String, u32)> {
-    let primary = primary_in(conn).major;
+    let primary = legacy_home_in(conn).major;
     let Ok(mut st) = conn.prepare(
         "SELECT id, name, cluster_major FROM sql_databases WHERE status != 'dropped' ORDER BY created_at",
     ) else {

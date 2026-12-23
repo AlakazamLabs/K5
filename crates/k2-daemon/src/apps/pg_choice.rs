@@ -110,7 +110,7 @@ pub fn known_db_in(conn: &rusqlite::Connection, name: &str) -> Option<(String, u
         .ok()?;
     let major = match major {
         Some(m) if m > 0 => m as u32,
-        _ => crate::sql::cluster::primary_in(conn).major,
+        _ => crate::sql::cluster::legacy_home_in(conn).major,
     };
     Some((project, major))
 }
