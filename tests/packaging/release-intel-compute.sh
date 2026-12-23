@@ -289,7 +289,7 @@ assert run_argv[:2] == ["compute", "run"], run_argv
 assert "--secret" not in run_argv, "a macOS node takes no --secret: %r" % run_argv
 assert pairs(run_argv, "--preset") == ["k2-release-intel"], run_argv
 assert pairs(run_argv, "--workspace") == ["k2-rel-ws"], run_argv
-assert pairs(run_argv, "--needs") == ["node@22,bun,cmake@3,rust@1.98.7+target:x86_64-apple-darwin"], run_argv
+assert pairs(run_argv, "--needs") == ["node@22,bun,python@3.12,cmake@3,rust@1.98.7+target:x86_64-apple-darwin"], run_argv
 assert pairs(run_argv, "--cpus") == ["7"] and pairs(run_argv, "--mem") == ["12G"], run_argv
 assert pairs(run_argv, "--artifact") == ["dist-intel-unsigned/*"], run_argv
 # Bounded and first in the queue (0.47.5): it must end well inside the 12 h approval.

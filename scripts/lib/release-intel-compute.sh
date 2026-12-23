@@ -58,7 +58,8 @@
 # Workspace & brand in compute mode, as scripts/lib/compute-release.sh:
 #   - --workspace "$K2_COMPUTE_WORKSPACE" (so the job runs as that workspace)
 #   - --env "BUILD_BRAND_DIR=<brand/id>" --env "BUILD_BRAND_TREE=<tree>"
-#   - --needs node@22,bun,cmake@3 (aws-lc-sys may want cmake; mise has it)
+#   - --needs node@22,bun,python@3.12,cmake@3 (aws-lc-sys may want cmake; mise has it;
+#     python@3.12: notices.py needs tomllib, and macOS's own python3 is 3.9)
 #     and rust@<pin>+target:x86_64-apple-darwin, the pin as that commit's
 #     rust-toolchain.toml has it: the node installs the compiler and the
 #     Intel standard library before the job starts, which a job can't (the
@@ -393,7 +394,7 @@ k2_intel_compute_start() {
     local -a args=(compute run "$K2_INTEL_MAC_NODE")
     # --mem: the node's cap must allow it (the fat-LTO link of the Intel app
     # peaks near 14 GB, and macOS swaps beyond).
-    args+=(--sha "$commit" --cpus 7 --mem "${K2_INTEL_COMPUTE_MEM:-12G}" --needs "node@22,bun,cmake@3,rust@${pin}+target:x86_64-apple-darwin" --detach --json --expect 25m)
+    args+=(--sha "$commit" --cpus 7 --mem "${K2_INTEL_COMPUTE_MEM:-12G}" --needs "node@22,bun,python@3.12,cmake@3,rust@${pin}+target:x86_64-apple-darwin" --detach --json --expect 25m)
     args+=(--exclusive --why "K2 release build: Intel Mac app, alone on the node while it holds the OAuth values")
     # Bounded, and first in the node's queue (header): it has to end well
     # inside the signing approval's 12 h, whatever the node is doing.

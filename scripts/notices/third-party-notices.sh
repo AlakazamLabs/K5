@@ -252,7 +252,8 @@ generate() {
     fi
     local work runs=() s dir pkg n=0
     work="$(mktemp -d "${TMPDIR:-/tmp}/k2-notices.XXXXXX")"
-    python3 "$PY" about-toml "$ROOT/deny.toml" "$work/about.toml"
+    python3 "$PY" about-toml "$ROOT/deny.toml" "$work/about.toml" \
+        || { echo "third-party-notices: notices.py about-toml failed (it needs a python3 with tomllib, 3.11 or newer; this one is $(python3 --version 2>&1))" >&2; rm -rf "$work"; return 1; }
     echo "── cargo fetch --locked (every target's sources) ──"
     (cd "$ROOT" && cargo fetch --locked)
     while IFS= read -r s; do

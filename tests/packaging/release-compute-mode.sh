@@ -615,6 +615,21 @@ esac
     && pass "L1 and V1 are submitted with bins_needs" \
     || fail "L1/V1 submit" "$(grep -n 'k2cr_submit [LV]1' "$ROOT/scripts/lib/compute-release.sh")"
 
+echo "python for the notices list:"
+# notices.py reads TOML with tomllib (Python 3.11+). The Intel Mac job asks for
+# python@3.12 (macOS's own python3 is 3.9); the Linux nodes' own python3 is 3.12,
+# and the Linux jobs' --needs stay the signer's policy (above), so no python@ there.
+# A python3 without tomllib fails the notices build loudly (third-party-notices.sh).
+grep -qE -- '--needs "[^"]*python@3\.1[1-9]' "$ROOT/scripts/lib/release-intel-compute.sh" \
+    && grep -q 'third-party-notices.sh build' "$ROOT/scripts/ci/build-macos-intel-unsigned.sh" \
+    && pass "the Intel Mac job, which makes the notices list, asks for python@3.12" \
+    || fail "python for the Intel Mac job" "$(grep -n -- '--needs' "$ROOT/scripts/lib/release-intel-compute.sh")"
+grep -q 'python@' "$ROOT/scripts/lib/compute-release.sh" \
+    && fail "a Linux job asks for python@ (the signer's policy pins L1-V2's needs)" "$(grep -n 'python@' "$ROOT/scripts/lib/compute-release.sh")" \
+    || pass "no Linux job asks for python@ (their nodes' python3 has tomllib)"
+grep -qF 'it needs a python3 with tomllib' "$ROOT/scripts/notices/third-party-notices.sh" \
+    && pass "a python3 without tomllib stops the notices build with a reason" || fail "about-toml failure message"
+
 echo "syntax:"
 grep -n "^submit\|^rolling-start" "$tmp/calls-st-c" | cut -d: -f2 | tr '\n' ' ' | grep -q "^submit arm=compute rolling-start $" \
     && pass "Step 1.6c starts the rolling fetch right after the submit (0.47.6)" || fail "rolling start" "$(cat "$tmp/calls-st-c")"
