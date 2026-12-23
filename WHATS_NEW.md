@@ -3,6 +3,12 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
+## 0.47.7-rc.3 — Test release
+
+- **The third test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. It isn't offered as an update; it's installed by hand.
+- **New since 0.47.7-rc.2:** on Mac and Linux, a new terminal engine you can switch on in Settings (off unless you turn it on), and terminals on it keep running when K5 restarts; an agent's sidecar can use any AI tool K5 lists, including models you've added and tools you've set up yourself; `k5 db query` runs one question on a database and shows the answer as a table, and it only reads unless you add `--write`; databases work on servers whose Postgres has no default cluster; Antigravity usage shows on Macs too; on Mac, your own picture appears in a call at once; Keep awake's Set up is one button.
+- **Fixed since rc.2:** short Thread messages fit their words, a choice's letters and an answer on its way are easier to read, and attachments sit inside the message box; a new document shows the folder it was really saved in; inbox items filed at the same moment each keep their own name; a restart of K5 and a restart of the terminal host wait for each other; Goose asks before it runs tools.
+
 ## 0.47.7-rc.2 — Test release
 
 - **The second test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. It isn't offered as an update; it's installed by hand.
