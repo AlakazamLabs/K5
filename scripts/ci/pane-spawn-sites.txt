@@ -44,15 +44,16 @@ rewrite crates/k2-daemon/src/workspace_msg.rs wake_sidecar_and_fire spawn_agent_
 rewrite crates/k2-daemon/src/workspace_sessions_routes.rs handle_open spawn_agent_session_v2_*  # door A: opening a workspace session
 
 # ── never rewritten ──
-never crates/k2-core/src/test_env.rs spawn_plain_pty DaemonPtySession::spawn  # a test helper for plain programs; no pane field
+never crates/k2-core/src/test_env.rs spawn_plain_pty DaemonPtySession::spawn x2  # a test helper for plain programs; no pane field (the classic start, and a test run's fallback)
+never crates/k2-core/src/test_env.rs spawn_plain_pty DaemonPtySession::spawn_kessel  # the same helper on the new engine when a test run asks for it; no pane field
 
 never crates/k2-daemon/src/llm_accounts_runtime.rs launch DaemonPtySession::spawn  # an LLM sign-in PTY: no pane field (launch, start_login's spawn)
 never crates/k2-daemon/src/model_test.rs spawn DaemonPtySession::spawn  # the test of a model a person is asked to add: no pane field (a custom model keeps typed keys at both doors)
 never crates/k2-daemon/src/person_wallet_runtime.rs start DaemonPtySession::spawn  # a person's wallet sign-in PTY: no pane field
 never crates/k2-daemon/src/remote_session_routes.rs spawn_remote_shell spawn_agent_session_v2_*  # the remote-session shell: door A says not an agent launch
-never crates/k2-daemon/src/terminal_engine.rs spawn_on_kessel_term DaemonPtySession::spawn  # kessel-term's fallback: it sets no pane field itself; doors A and B hand it their cfg, pane field already set, unchanged (a pane session always takes this call)
-never crates/k2-daemon/src/terminal_engine.rs spawn_on_kessel_term DaemonPtySession::spawn_kessel  # kessel-term: a plain session only (no pane field: kessel_fallback_reason sends a pane to the call above)
-never crates/k2-core/src/terminal/daemon_pty_kessel.rs spawn_kessel_on kessel_term::Session::spawn  # kessel-term, below spawn_kessel: refuses a pane field, and its prelude (prepare_child) plans none
+never crates/k2-daemon/src/terminal_engine.rs spawn_on_kessel_term DaemonPtySession::spawn  # kessel-term's fallback for a session kessel_fallback_reason names (isolation, a sandbox, an overlay, a cell uid): it sets no pane field itself; doors A and B hand it their cfg unchanged
+rewrite crates/k2-daemon/src/terminal_engine.rs spawn_on_kessel_term DaemonPtySession::spawn_kessel  # kessel-term: plans the launch with the choke point's own prelude (plan_child, once) and starts a pane plan on the classic path (spawn_planned); doors A and B hand it their cfg, pane field set
+never crates/k2-core/src/terminal/daemon_pty_kessel.rs spawn_kessel_planned kessel_term::Session::spawn  # kessel-term, below spawn_kessel: only a plan that is no pane (typed keys, or not an agent launch) reaches it, and it refuses a minted pane
 never crates/k2-daemon/src/v1_host_sessions.rs spawn_host_session_after_acquire spawn_session  # /v1 host sessions: an api-* name and a forced id, door B says no
 never crates/k2-daemon/src/v1_sandboxes.rs handle_v1_sandboxes spawn_session  # /v1 sandboxes: door B says no (forced id, api-* name or microVM)
 never crates/k2-daemon/src/v1_sandboxes.rs spawn_for_workspace_inner spawn_session  # /v1 workspace sandboxes: door B says no (forced id)
@@ -79,7 +80,11 @@ test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_pane_that_cannot_exe
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_takeover_whose_spawn_fails_cancels_only_the_takeover DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs with_no_grok_shim_it_is_no_vendor_cli_and_nothing_is_minted DaemonPtySession::spawn
 test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs with_the_gate_closed_the_launch_is_typed_keys_and_nothing_is_minted DaemonPtySession::spawn
-test crates/k2-core/src/terminal/daemon_pty_kessel_tests.rs only_plain_sessions_take_kessel_term DaemonPtySession::spawn_kessel  # it refuses an isolated session
+test crates/k2-core/src/terminal/daemon_pty_kessel_tests.rs sessions_that_need_the_classic_path_keep_it DaemonPtySession::spawn_kessel  # it refuses an isolated session
+test crates/k2-core/src/terminal/daemon_pty_kessel_tests.rs each_engine_names_itself_to_its_program DaemonPtySession::spawn  # a plain sh on the classic path
+test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs a_pane_plan_on_the_new_engine_starts_the_pane_on_the_classic_path DaemonPtySession::spawn_kessel
+test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs an_agent_chat_the_user_kept_on_the_vendor_cli_runs_on_kessel_term DaemonPtySession::spawn_kessel  # its closure, three times
+test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs the_k5_agent_switch_flipped_mid_start_changes_nothing_about_that_start DaemonPtySession::spawn_kessel x2
 test crates/k2-core/src/terminal/daemon_pty_kessel_tests.rs classic_line DaemonPtySession::spawn  # TERM_PROGRAM on the classic engine
 test crates/k2-core/src/terminal/ptyd/kessel_host_tests.rs the_spawn_request_carries_the_child_size_meta_and_hold Request::Spawn
 test crates/k2-daemon/src/v2_spawn_tests.rs a_child_that_ended_before_the_observer_subscribes_is_torn_down_once DaemonPtySession::spawn  # a program that ends at once, classic

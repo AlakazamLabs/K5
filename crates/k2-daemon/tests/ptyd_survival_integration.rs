@@ -437,7 +437,7 @@ fn activity_row(port: u16, token: &str, sid: &str) -> serde_json::Value {
 /// (a run with the test-run engine switch puts every new session on
 /// kessel-term).
 fn saved_screen_name(sid: &str) -> String {
-    if k2_core::app_settings::kessel_term_on_for_tests() {
+    if k2_core::test_run::kessel_term_on_for_tests() {
         format!("{sid}.ktsnap")
     } else {
         format!("{sid}.snap")

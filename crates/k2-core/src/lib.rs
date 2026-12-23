@@ -875,6 +875,8 @@ pub fn guard_test_store_home(store: &str) {
 
 // Quiet-gate PRD §5.3 (0.45.1): the ONE lock + RAII guards for env
 // mutation in tests (HOME, PATH, SHELL, K2_*). k2-daemon re-uses it.
+/// The engine switch as a start reads it (and a test run's way to put a suite on the new engine).
+pub mod test_run;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_env;
 // 0.47.6: switches only test builds honour (constants `false` otherwise).

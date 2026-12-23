@@ -97,7 +97,7 @@ impl Engine {
     /// [`Engine::at_start`] for a build where kessel-term is `available`
     /// or not (tests prove both).
     pub(crate) fn at_start_in(available: bool) -> Engine {
-        Engine::from_setting(available && k2_core::app_settings::kessel_term_on())
+        Engine::from_setting(available && k2_core::test_run::kessel_term_on())
     }
 }
 
