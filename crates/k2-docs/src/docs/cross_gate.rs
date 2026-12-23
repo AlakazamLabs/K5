@@ -105,6 +105,17 @@ fn roots() -> Vec<(String, Vec<PathBuf>)> {
         .collect()
 }
 
+/// [`lexical`], for a caller outside this module.
+pub(crate) fn lexical_path(path: &Path) -> Option<PathBuf> {
+    lexical(path)
+}
+
+/// `abs` under a registered spelling of workspace `id`'s root: the path
+/// inside it, `/`-joined; `None` when no spelling of that root holds it.
+pub(crate) fn rest_in(id: &str, abs: &Path) -> Option<String> {
+    roots().into_iter().filter(|(i, _)| i == id).flat_map(|(_, forms)| forms).find_map(|r| rest_under(abs, &r, FOLD_CASE))
+}
+
 /// The workspace whose root (any form) holds `abs`, innermost first, and
 /// the path inside it.
 fn owner_of(abs: &Path) -> Option<(String, String)> {

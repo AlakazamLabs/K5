@@ -1884,16 +1884,32 @@ pub(super) fn mv(store: Option<&DocStore>, c: &Call) -> CliResponse {
     let Some(to) = c.input.str("to") else {
         return bad("to is required: the new name (relative to the workspace)");
     };
-    let (new_rel, new_abs) = match target::resolve_new(t, &to) {
+    // The new name by its text, its walls and the right to make it there,
+    // before anything about it is looked up on the disk; the refusal names
+    // it as the request did.
+    let cant = || with_exit(refusal("403 Forbidden", "doc_forbidden", format!("you can't create {} there", to.trim())), k2_mpc_base::tools::exit::REFUSED);
+    let named = match target::name_new(t, &to) {
+        Ok(rel) => rel,
+        Err(r) => return target_refusal(r),
+    };
+    if !host::rights_for(&c.caller.pid(), &DocKey { space: t.project_id.clone(), path: named.clone() }, store).edit {
+        return cant();
+    }
+    // An agent of another workspace moves only through real folders: a link
+    // on the way could lead anywhere in the workspace.
+    if matches!(c.caller, DocCaller::Agent { project_id, .. } if project_id != &t.project_id) && through_a_link(&t.root, &named) {
+        return cant();
+    }
+    // Only the name checked above goes to the disk: never `to` as sent (a
+    // `..` after a link would lead the disk elsewhere than the text).
+    let (new_rel, new_abs) = match target::resolve_new(t, &named) {
         Ok(x) => x,
         Err(r) => return target_refusal(r),
     };
+    // And on the name the disk gives it.
     let new_key = DocKey { space: t.project_id.clone(), path: new_rel.clone() };
     if !host::rights_for(&c.caller.pid(), &new_key, store).edit {
-        return with_exit(
-            refusal("403 Forbidden", "doc_forbidden", format!("you can't create {new_rel} there")),
-            k2_mpc_base::tools::exit::REFUSED,
-        );
+        return cant();
     }
     match super::carry::rename(c.caller, &t.abs, &new_abs, || move_in(&t.root, &t.abs, &new_abs)) {
         Ok(moved_shares) => ok(json!({
@@ -1907,6 +1923,21 @@ pub(super) fn mv(store: Option<&DocStore>, c: &Call) -> CliResponse {
         ),
         Err(super::carry::Failed::Unsaved(_, e) | super::carry::Failed::Docs(e)) => session_error(&e),
     }
+}
+
+/// Whether a folder on the way to `rel` under `root` is a link.
+fn through_a_link(root: &Path, rel: &str) -> bool {
+    let mut at = root.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Most argv words a tool call may carry.

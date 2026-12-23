@@ -634,19 +634,75 @@ pub fn resolve_new(t: &Target, to: &str) -> Result<(String, PathBuf), Refusal> {
             },
         ));
     }
-    if is_vault(&rel) {
-        return Err(Refusal::declined("protected", format!("{rel} is in the vault folder")));
-    }
-    if is_generated(&rel) {
-        return Err(Refusal::declined("generated", format!("{PRODUCT_NAME} writes {rel} itself")));
-    }
-    if is_git_internal(&rel) || k2_protected(&rel).is_some() {
-        return Err(Refusal::declined("protected", format!("{rel} is protected (git's folder, or the vault, dumps or the daemon's own state)")));
-    }
-    if k2_core::secret_paths::is_secret_rel(&rel) {
-        return Err(Refusal::declined("secret", format!("{rel} is a secret's name; it is never a live doc")));
-    }
+    new_name_walls(&rel, &rel)?;
     Ok((rel, abs))
+}
+
+/// The walls a new name meets by its text alone: not the vault, not
+/// generated, not git's folder or another protected one, not a secret's
+/// name. `shown`: the name in the refusal's words.
+fn new_name_walls(rel: &str, shown: &str) -> Result<(), Refusal> {
+    if is_vault(rel) {
+        return Err(Refusal::declined("protected", format!("{shown} is in the vault folder")));
+    }
+    if is_generated(rel) {
+        return Err(Refusal::declined("generated", format!("{PRODUCT_NAME} writes {shown} itself")));
+    }
+    if is_git_internal(rel) || k2_protected(rel).is_some() {
+        return Err(Refusal::declined("protected", format!("{shown} is protected (git's folder, or the vault, dumps or the daemon's own state)")));
+    }
+    if k2_core::secret_paths::is_secret_rel(rel) {
+        return Err(Refusal::declined("secret", format!("{shown} is a secret's name; it is never a live doc")));
+    }
+    Ok(())
+}
+
+/// The new name `mv` asks for, from the request's text, before anything
+/// about it is looked up on the disk: relative to the doc's workspace, or
+/// absolute inside it (by a registered spelling of its root; a root reached
+/// through a link by its nearest folder that is there, and any path
+/// outside answers alike). `/`-joined, `.` dropped, no `..` above the
+/// root, past the walls a name alone decides.
+pub fn name_new(t: &Target, to: &str) -> Result<String, Refusal> {
+    let to = to.trim();
+    if to.is_empty() || to.contains('\0') {
+        return Err(Refusal::bad("bad_request", "to is required: the new name"));
+    }
+    let outside = || Refusal::bad("other_workspace", "mv stays inside the doc's workspace");
+    let escapes = || Refusal::bad("path_escapes", "path escapes the workspace");
+    let rel = if Path::new(to).is_absolute() {
+        let abs = super::cross_gate::lexical_path(Path::new(to)).ok_or_else(outside)?;
+        match super::cross_gate::rest_in(&t.project_id, &abs) {
+            Some(rest) => rest,
+            None => {
+                // The nearest folder that is there, as the disk names it.
+                let mut tail: Vec<std::ffi::OsString> = Vec::new();
+                let mut at = abs.as_path();
+                loop {
+                    if let Ok(dir) = dunce::canonicalize(at) {
+                        let mut rest = dir.strip_prefix(&t.root).map_err(|_| outside())?.to_path_buf();
+                        for part in tail.iter().rev() {
+                            rest.push(part);
+                        }
+                        break rest.to_string_lossy().replace('\\', "/");
+                    }
+                    tail.push(at.file_name().ok_or_else(outside)?.to_os_string());
+                    at = at.parent().ok_or_else(outside)?;
+                }
+            }
+        }
+    } else {
+        // A relative name never climbs, as the jail has always refused.
+        if Path::new(to).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return Err(escapes());
+        }
+        super::cross_gate::lexical_path(Path::new(to)).ok_or_else(escapes)?.to_string_lossy().replace('\\', "/")
+    };
+    if rel.is_empty() {
+        return Err(Refusal::bad("bad_request", "to names no file"));
+    }
+    new_name_walls(&rel, to)?;
+    Ok(rel)
 }
 
 /// A workspace by handle, name, id or root: `(project id, root path)`.
