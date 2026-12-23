@@ -334,19 +334,21 @@ struct HookSend {
 }
 
 /// Unix: the Authorization header as a curl config on fd 3, the payload on
-/// stdin.
+/// stdin. Fd 3 is a pipe: bash before 5.1 (macOS has 3.2) keeps a here-string
+/// or here-document in a file in the temp folder until it is read.
 const HOOK_SEND_UNIX: HookSend = HookSend {
     how: r#"# Tokens never ride curl's argv (any OS user can read argv with `ps`):
-# the Authorization header goes in a curl config on fd 3 (a here-string;
-# stdin carries the payload). Tokens hold no `"` or `\`, so no escaping."#,
+# the Authorization header goes in a curl config on fd 3, a pipe from the
+# printf builtin (a here-string can be a file; stdin carries the payload).
+# Tokens hold no `"` or `\`, so no escaping."#,
     sock: r#"printf '%s' "$BODY" | curl -sf --noproxy '*' -K /dev/fd/3 -X POST --unix-socket "$SOCK" \
         --connect-timeout 1 --max-time 2 "${HDR[@]}" \
         --data-binary @- "http://localhost/hook/event" >/dev/null 2>&1 \
-        3<<<"header = \"Authorization: Bearer $SCOPED\"""#,
+        3< <(printf 'header = "Authorization: Bearer %s"\n' "$SCOPED")"#,
     tcp: r#"printf '%s' "$BODY" | curl -s --noproxy '*' -K /dev/fd/3 -X POST --connect-timeout 1 --max-time 2 \
     "${HDR[@]}" \
     --data-binary @- "http://127.0.0.1:$PORT/hook/event" >/dev/null 2>&1 \
-    3<<<"header = \"Authorization: Bearer $SCOPED\"""#,
+    3< <(printf 'header = "Authorization: Bearer %s"\n' "$SCOPED")"#,
 };
 
 /// Windows (the CLIs run hooks in Git Bash): Git for Windows' curl is a
@@ -2234,10 +2236,12 @@ mod tests {
         assert!(s.contains("heartbeat.port"), "the TCP retry still reads the port");
         #[cfg(not(windows))]
         assert_eq!(
-            s.matches("Authorization: Bearer $SCOPED").count(),
+            s.matches(r#"3< <(printf 'header = "Authorization: Bearer %s"\n' "$SCOPED")"#).count(),
             2,
             "both arms carry only the session passport"
         );
+        #[cfg(not(windows))]
+        assert_eq!(s.lines().filter(|l| !l.trim_start().starts_with('#') && l.contains("Bearer")).count(), 2, "and nothing else sends one");
         // Windows: one config line carries the passport and both arms
         // send through it.
         #[cfg(windows)]
@@ -2273,6 +2277,28 @@ mod tests {
         assert_eq!((code, stdout.is_empty()), (0, true));
     }
 
+    /// The scripts K2 puts on a computer that call the daemon or could.
+    fn installed_scripts() -> Vec<(&'static str, String)> {
+        vec![
+            ("notify.sh", generate_hook_script("0.47.8", OWN_HOME)),
+            ("statusline.sh", generate_statusline_script("0.47.8")),
+            ("k2-open", crate::open_shim::SHIM_CONTENT.to_string()),
+        ]
+    }
+
+    /// A here-string or here-document is a file in the temp folder on bash
+    /// before 5.1, so one with the session's passport in it would put that on
+    /// disk for a moment. None of these scripts needs one for anything.
+    #[test]
+    fn no_script_has_a_here_string_or_document() {
+        for (name, text) in installed_scripts() {
+            let code: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
+            assert!(code.len() > 5, "{name}: {code:?}");
+            let bad: Vec<&&str> = code.iter().filter(|l| l.contains("<<")).collect();
+            assert!(bad.is_empty(), "{name}: {bad:?}");
+        }
+    }
+
     /// 0.45.1: neither the scoped passport nor the owner token is on
     /// curl's argv (world-readable via `ps`), yet both still reach the
     /// daemon as the Authorization header. A `curl` shim first on PATH
@@ -2289,8 +2315,9 @@ mod tests {
         std::fs::write(
             &shim,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec /usr/bin/curl \"$@\"\n",
-                argv_log.display()
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n[ -p /dev/fd/3 ] && echo pipe >> '{1}' || echo 'not a pipe' >> '{1}'\nexec /usr/bin/curl \"$@\"\n",
+                argv_log.display(),
+                home.path().join("curl-fd3.log").display()
             ),
         )
         .unwrap();
@@ -2345,6 +2372,8 @@ mod tests {
 
         let log = std::fs::read_to_string(&argv_log).expect("the shim must have run");
         assert_eq!(log.lines().count(), 2, "one curl per arm: {log}");
+        let fd3 = std::fs::read_to_string(home.path().join("curl-fd3.log")).expect("the shim looked at fd 3");
+        assert_eq!(fd3, "pipe\npipe\n", "the passport comes through a pipe, never a file");
         assert!(!log.contains("scoped-argv-secret"), "scoped token on curl argv: {log}");
         assert!(!log.contains("tcp-argv-secret"), "passport on curl argv: {log}");
         assert!(!log.contains("owner-argv-secret"), "owner token on curl argv: {log}");
