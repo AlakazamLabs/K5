@@ -26,12 +26,15 @@ import { DesktopDockHost } from './DesktopDockHost'
 import { DesktopOverviewControl } from './DesktopOverview'
 import { useWindowDesktop } from './window-desktop'
 import { useDesktopState } from '@/stores/desktop-mode'
+import { usePageViewStore } from '@/stores/page-view'
 import './desktop-bar.css'
 
 export function DesktopBottomBar(): React.JSX.Element {
   // Pinned: the bar keeps the dock's room (desktop-bar.css). An attribute on
   // the bar itself, never a :has() over its children.
   const pinned = useDesktopState(useWindowDesktop().key).dockPinned
+  // Home hides the server picker's trigger, as the top bar does.
+  const onHome = usePageViewStore((s) => s.page === 'home')
   return (
     <Surface
       role2="surface"
@@ -53,7 +56,7 @@ export function DesktopBottomBar(): React.JSX.Element {
         style={{ height: TOPBAR_HEIGHT_CSS, minHeight: TOPBAR_HEIGHT_CSS }}
       >
         <div className="flex min-w-0 items-center" data-desktop-bar-left="">
-          <TopBarLeftCluster osChrome={false} />
+          <TopBarLeftCluster osChrome={false} onHome={onHome} />
         </div>
         <div className="flex min-w-0 items-center justify-end gap-1" data-desktop-bar-right="">
           <DesktopOverviewControl />

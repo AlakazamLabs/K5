@@ -85,7 +85,7 @@ export default function TopBar({
         minHeight: TOPBAR_HEIGHT_CSS
       }}
     >
-      <TopBarLeftCluster />
+      <TopBarLeftCluster onHome={onHome} />
 
       {/* Center: [other server /] agent / branch */}
       <TopBarTitle agent={projectName} branch={workspaceName} remoteServer={remoteServer} homeChatOpen={onHome && chatOpen} />
@@ -117,9 +117,10 @@ export default function TopBar({
  * tabs, server. Shared with Desktop mode's bottom bar (the same components,
  * never a copy), which leaves out the window's own buttons (`osChrome`
  * false: they sit above the sidebar there) and their room (`minWidth`).
+ * `onHome` comes from the bar that draws it (each reads the page once), so
+ * the cluster subscribes to nothing of its own.
  */
-export function TopBarLeftCluster({ osChrome = true }: { osChrome?: boolean } = {}): React.JSX.Element {
-  const onHome = usePageViewStore((s) => s.page === 'home')
+export function TopBarLeftCluster({ osChrome = true, onHome }: { osChrome?: boolean; onHome: boolean }): React.JSX.Element {
   const leftMinWidth = osChrome ? topBarLeftClusterMinWidth() : undefined
   return (
     <div
