@@ -162,8 +162,8 @@ export default function AgentIcon({ agent, size = 14, className = '', unknown = 
         // tile with a spark.
         return (
           <svg width={s} height={s} viewBox="0 0 24 24" fill="none" className={className} style={{ flexShrink: 0 }} data-agent-icon="model">
-            <rect x="3.5" y="3.5" width="17" height="17" rx="4" stroke="#9CA3AF" strokeWidth="1.5"/>
-            <path d="M12 7.5L13.2 10.8L16.5 12L13.2 13.2L12 16.5L10.8 13.2L7.5 12L10.8 10.8Z" fill="#9CA3AF"/>
+            <rect x="3.5" y="3.5" width="17" height="17" rx="4" stroke="var(--color-text-secondary)" strokeWidth="1.5"/>
+            <path d="M12 7.5L13.2 10.8L16.5 12L13.2 13.2L12 16.5L10.8 13.2L7.5 12L10.8 10.8Z" fill="var(--color-text-secondary)"/>
           </svg>
         )
       }
