@@ -56,8 +56,7 @@ fn every_row_names_routes_once() {
     let twice: Vec<&String> = seen.iter().filter(|(_, n)| **n > 1).map(|(p, _)| p).collect();
     assert!(twice.is_empty(), "in two rows: {twice:?}");
     let routes: BTreeSet<&str> = ROUTES.iter().map(|r| r.path).collect();
-    // The handover to K5 has routes in some brands' builds only.
-    let gone: Vec<&String> = seen.keys().filter(|p| !routes.contains(p.as_str()) && !p.starts_with("/cli/k5-handover/")).collect();
+    let gone: Vec<&String> = seen.keys().filter(|p| !routes.contains(p.as_str())).collect();
     assert!(gone.is_empty(), "no such route: {gone:?}");
 }
 

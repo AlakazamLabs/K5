@@ -532,8 +532,11 @@ const ROWS: &[Row] = &[
     never(HOST, "/cli", &["trust-folders"]),
     never(PERSON, "/cli", &["agent-principal/set", "agents-create-connections", "agents-manage-skin", "dns-manage",
         "mail-manage", "remote-instruct", "reviews"]),
-    never(READS, "/cli", &["cli-usage", "feed", "heartbeat-log", "host-sessions/list", "k5-handover/status",
-        "overlay/events", "workbench/agents"]),
+    never(READS, "/cli", &["cli-usage", "feed", "heartbeat-log", "host-sessions/list", "overlay/events",
+        "workbench/agents"]),
+    // Only a build with the bridge has the route (`rows_k5_handover`).
+    #[cfg(k2_bridge_serve)]
+    never(READS, "/cli", &["k5-handover/status"]),
     never(SCREEN, "/cli", &["agentic", "checkin", "commit", "commit-merge", "done", "events", "link-preview/fetch",
         "scheduler-tick"]),
 ];
