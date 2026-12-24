@@ -258,3 +258,49 @@ fn links_of_both_kinds_are_removed_as_links() {
     }
     assert!(w.is("out/a.md", "theirs"));
 }
+
+/// Two folders of one name each get to the Trash, also with something of
+/// that name waiting there already. When K5's folder can't be made, nothing
+/// is moved.
+#[test]
+fn each_folder_gets_a_place_of_its_own_on_the_way() {
+    let home = crate::test_env::TempHome::new();
+    let w = Ws::new("fence");
+    KEEP.with(|k| k.set(true));
+    fs::create_dir_all(on_its_way().join("work")).unwrap();
+    fs::write(on_its_way().join("work/work"), "waits").unwrap();
+    for text in ["one", "two"] {
+        w.put("ws/.k2/work/a.md", text);
+        trash(&w.p(), &w.at("ws/.k2/work")).unwrap();
+        assert!(!w.at("ws/.k2/work").exists());
+    }
+    assert_eq!(fs::read_to_string(on_its_way().join("work/work")).unwrap(), "waits");
+    let mut trashed: Vec<_> = fs::read_dir(home.path().join(".Trash")).unwrap().flatten().map(|e| fs::read_to_string(e.path().join("a.md")).unwrap()).collect();
+    trashed.sort();
+    assert_eq!(trashed, ["one", "two"]);
+
+    fs::remove_dir_all(on_its_way()).unwrap();
+    fs::write(on_its_way(), "a file where the folder goes").unwrap();
+    w.put("ws/.k2/work/a.md", "three");
+    let r = trash(&w.p(), &w.at("ws/.k2/work"));
+    KEEP.with(|k| k.set(false));
+    assert!(r.is_err());
+    assert!(w.is("ws/.k2/work/a.md", "three"));
+}
+
+/// K5 is stopped after the move and before the Trash, or the Trash never
+/// answers: at each start the same one item waits, until it is taken.
+#[test]
+fn what_was_on_its_way_when_k5_stopped_is_finished_later() {
+    let home = crate::test_env::TempHome::new();
+    let at = on_its_way().join("one");
+    fs::create_dir_all(at.join("work")).unwrap();
+    fs::write(at.join("work/a.md"), "mine").unwrap();
+    for _start in 0..3 {
+        assert_eq!(still_to_trash(Vec::new()).len(), 1);
+    }
+    crate::safe_delete::trash_later(still_to_trash(Vec::new())).expect("it waits").join().unwrap();
+    let work = fs::read_dir(home.path().join(".Trash")).unwrap().flatten().next().expect("it is in the Trash");
+    assert_eq!(fs::read_to_string(work.path().join("a.md")).unwrap(), "mine");
+    assert!(still_to_trash(Vec::new()).is_empty() && !at.exists());
+}

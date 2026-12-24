@@ -237,7 +237,9 @@ fn thrown_away(real: &Path) -> bool {
 }
 
 /// What the Trash still has to take: what `deferred` says, and what an
-/// earlier start left on its way.
+/// earlier start left on its way. The log says how much and where, so a Trash
+/// that never answers is seen; an old folder gets here once, not at each
+/// start.
 pub fn still_to_trash(mut deferred: Vec<PathBuf>) -> Vec<PathBuf> {
     let children = |dir: &Path| fs::read_dir(dir).map(|all| all.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
     for at in children(&canon(&on_its_way())) {
@@ -245,6 +247,9 @@ pub fn still_to_trash(mut deferred: Vec<PathBuf>) -> Vec<PathBuf> {
         if fs::remove_dir(&at).is_err() {
             deferred.extend(children(&at).into_iter().filter(|p| !deferred.contains(p)).collect::<Vec<_>>());
         }
+    }
+    if !deferred.is_empty() {
+        crate::log_debug!("[old-layout] {} item(s) wait for the Trash in {}", deferred.len(), on_its_way().display());
     }
     deferred
 }
