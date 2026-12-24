@@ -1579,6 +1579,9 @@ mod folder {
             let p = self.real.join(name);
             match std::fs::symlink_metadata(&p)? {
                 m if m.is_dir() => std::fs::remove_dir(&p),
+                // A junction, or a link to a folder, goes like a folder;
+                // what it leads to stays.
+                m if m.file_type().is_symlink() => std::fs::remove_dir(&p).or_else(|_| std::fs::remove_file(&p)),
                 _ => std::fs::remove_file(&p),
             }
         }

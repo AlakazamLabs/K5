@@ -63,17 +63,23 @@ fn a_move_replaces_nothing_unless_it_is_meant_to() {
     }
 }
 
-#[cfg(unix)]
+/// A link to a folder: on Windows a junction, which needs no rights.
+fn link(to: PathBuf, at: PathBuf) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    crate::workspace::agent::old_folder_windows_tests::junction(&at, &to);
+}
+
 #[test]
 fn a_link_on_the_way() {
-    use std::os::unix::fs::symlink;
     for mode in ["off", "fence"] {
         let w = Ws::new(mode);
         let held = mode == "fence";
         w.put("out/a.md", "theirs");
         w.put("out/tree/deep/b.md", "theirs");
         let mine = w.put("ws/.k2/mine.md", "mine");
-        symlink(w.at("out"), w.at("ws/.k2/out")).unwrap();
+        link(w.at("out"), w.at("ws/.k2/out"));
 
         // Nothing is taken from there or replaced there, whoever asks.
         assert!(take(&w.p(), &w.at("ws/.k2/out/a.md"), &w.at("ws/.k2/x.md")).is_err());
@@ -90,7 +96,7 @@ fn a_link_on_the_way() {
 
         // A link is removed as a link, in a tree too, and moved as one.
         w.put("ws/.k2/made/sub/x.md", "x");
-        symlink(w.at("out"), w.at("ws/.k2/made/sub/link")).unwrap();
+        link(w.at("out"), w.at("ws/.k2/made/sub/link"));
         drop_made(&w.p(), &w.at("ws/.k2/made")).unwrap();
         assert!(!w.at("ws/.k2/made").exists() && w.is("out/a.md", "theirs"));
         take(&w.p(), &w.at("ws/.k2/out"), &w.at("ws/.k2/moved")).unwrap();
