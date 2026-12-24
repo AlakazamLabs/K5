@@ -17,6 +17,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
   - Moving or exporting a document checks the new place the way the document's own place is checked.
   - The tunnel, a published service and the vault recognise a program K5 has just started, even when the computer is slow to report it.
   - Long replies stay inside the Thread, and so do Home chats and wide tables.
+  - The usage bar shows Antigravity once, with its Gemini limit. Its limit for Claude and GPT models is in the panel that opens from the bar.
 
 **Desktop mode (experimental):** a bottom bar that runs the full width of the window: a dock with your open windows, and the server switcher and the rest of the top bar beside it. The dock tucks itself away to a slim strip and comes back when you move to the bottom edge, or you can pin it. The top bar's controls move into the new bottom bar, and the window's own buttons move to the top of the sidebar on Mac and Linux; on Windows they stay at the top right. In Desktop mode the collapsed sidebar shows your agents as tiles with their names, like pinned agents on the phone, and opens into a grid of your first nine with the rest below; agents you've retired wait in a folded Retired section at the bottom of the open sidebar, ready to bring back. Overview (⇧⌘O on a Mac, Ctrl+Shift+O elsewhere) shows all your Desktop mode workspaces on the server side by side. In a narrow window the focused window takes the whole space, and windows there can't be moved or resized.
 

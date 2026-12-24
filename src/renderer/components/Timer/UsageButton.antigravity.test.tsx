@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 
-// Antigravity in the top bar: one chip per limit group
-// (Gemini, Claude/GPT), from the daemon's `chipGroups`, beside Claude's and
-// Codex's; nothing when the daemon serves no `agy` row (the limits setting
+// Antigravity in the top bar: one chip with its Gemini limit, from the
+// daemon's `chipGroups`, beside Claude's and Codex's; nothing when the daemon serves no `agy` row (the limits setting
 // off, or agy not installed).
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -79,19 +78,18 @@ beforeEach(() => {
 })
 
 describe('Antigravity limits in the top bar', () => {
-  it('shows a Gemini line and a Claude/GPT line after Claude, in the same chip style', async () => {
+  it('shows one chip after Claude, with the Gemini limit; Claude/GPT, even when higher, is only in the menu', async () => {
     serve([claude, agyRow()])
     render(<UsageButton />)
-    await waitFor(() => expect(screen.getByTestId('usage-chip-agy-gemini').textContent).toBe('AntigravityGemini60%'))
-    expect(screen.getByTestId('usage-chip-agy-claude-gpt').textContent).toBe('AntigravityClaude/GPT90%')
+    await waitFor(() => expect(screen.getByTestId('usage-chip-agy').textContent).toBe('Antigravity60%'))
     expect(screen.getByTestId('usage-chip-claude').textContent).toBe('Claude31%')
     const order = [...screen.getByTestId('subscription-usage').querySelectorAll('[data-testid^="usage-chip-"]')].map((e) =>
       e.getAttribute('data-testid'),
     )
-    expect(order).toEqual(['usage-chip-claude', 'usage-chip-agy-gemini', 'usage-chip-agy-claude-gpt'])
-    expect(screen.getByTestId('usage-chip-agy-gemini').getAttribute('aria-label')).toBe('Antigravity Gemini 60%')
-    // Each chip carries the Antigravity mark, as Claude's carries its own.
-    expect(screen.getByTestId('usage-chip-agy-gemini').querySelector('svg')).toBeTruthy()
+    expect(order).toEqual(['usage-chip-claude', 'usage-chip-agy'])
+    expect(screen.getByTestId('usage-chip-agy').getAttribute('aria-label')).toBe('Antigravity 60%')
+    // It carries the Antigravity mark, as Claude's carries its own.
+    expect(screen.getByTestId('usage-chip-agy').querySelector('svg')).toBeTruthy()
     // The menu lists the four windows under "Antigravity".
     fireEvent.click(screen.getByTestId('subscription-usage'))
     await waitFor(() => expect(screen.getByText('Antigravity', { selector: 'header' })).toBeTruthy())
@@ -100,46 +98,44 @@ describe('Antigravity limits in the top bar', () => {
     }
   })
 
-  it('shows one line when only one group exists', async () => {
-    serve([agyRow({ chipGroups: [{ group: 'gemini', label: 'Gemini', percent: 12 }] })])
+  it('has no chip when only the Claude/GPT limit is known', async () => {
+    serve([claude, agyRow({ chipGroups: [{ group: '3p', label: 'Claude/GPT', percent: 12 }] })])
     render(<UsageButton />)
-    await waitFor(() => expect(screen.getByTestId('usage-chip-agy-gemini').textContent).toBe('AntigravityGemini12%'))
-    expect(screen.queryByTestId('usage-chip-agy-claude-gpt')).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('usage-chip-claude').textContent).toBe('Claude31%'))
+    expect(screen.queryByTestId('usage-chip-agy')).toBeNull()
   })
 
   it('shows nothing for Antigravity when the daemon serves no agy row (limits off, or agy not installed)', async () => {
     serve([claude])
     render(<UsageButton />)
     await waitFor(() => expect(screen.getByTestId('usage-chip-claude').textContent).toBe('Claude31%'))
-    expect(screen.queryByTestId('usage-chip-agy-gemini')).toBeNull()
-    expect(screen.queryByTestId('usage-chip-agy-claude-gpt')).toBeNull()
+    expect(screen.queryByTestId('usage-chip-agy')).toBeNull()
   })
 
   it('a signed-out agy or one too old for limits has no chip; the old one says why in the menu', async () => {
     serve([claude, agyRow({ status: 'Not signed in', state: 'not_signed_in', windows: [], chipGroups: [], maxPercent: null })])
     render(<UsageButton />)
     await waitFor(() => expect(screen.getByTestId('usage-chip-claude')).toBeTruthy())
-    expect(screen.queryByTestId('usage-chip-agy-gemini')).toBeNull()
+    expect(screen.queryByTestId('usage-chip-agy')).toBeNull()
     cleanup()
     resetSubscriptionUsageForTests()
     serve([claude, agyRow({ status: 'Needs agy 1.5.22 or newer', state: 'no_window', windows: [], chipGroups: [], maxPercent: null })])
     render(<UsageButton />)
     await waitFor(() => expect(screen.getByTestId('usage-chip-claude')).toBeTruthy())
-    expect(screen.queryByTestId('usage-chip-agy-gemini')).toBeNull()
+    expect(screen.queryByTestId('usage-chip-agy')).toBeNull()
     fireEvent.click(screen.getByTestId('subscription-usage'))
     await waitFor(() => expect(screen.getByText('Needs agy 1.5.22 or newer')).toBeTruthy())
   })
 })
 
 describe('the chip helpers', () => {
-  it('parse chipGroups, order agy after the others, and name the groups', () => {
+  it('parse chipGroups, order agy after the others, and take its Gemini number', () => {
     const doc = parseSubscriptionDoc({ harnesses: [agyRow(), claude] })
     expect(buttonChips(doc)).toEqual([
       { harness: 'claude', used: 31 },
-      { harness: 'agy', used: 60, label: 'Gemini' },
-      { harness: 'agy', used: 90, label: 'Claude/GPT' },
+      { harness: 'agy', used: 60 },
     ])
-    expect(buttonLabel(doc)).toBe('Claude 31% Antigravity Gemini 60% Antigravity Claude/GPT 90%')
+    expect(buttonLabel(doc)).toBe('Claude 31% Antigravity 60%')
     expect(harnessName('agy')).toBe('Antigravity')
     expect(menuRows(doc).map((r: HarnessUsage) => r.harness)).toEqual(['agy', 'claude'])
   })
@@ -148,6 +144,6 @@ describe('the chip helpers', () => {
     const doc = parseSubscriptionDoc({
       harnesses: [agyRow({ chipGroups: [{ group: 'gemini', label: 'Gemini', percent: 140 }, { group: '', label: 'x', percent: 1 }, 'junk'] })],
     })
-    expect(buttonChips(doc)).toEqual([{ harness: 'agy', used: 100, label: 'Gemini' }])
+    expect(buttonChips(doc)).toEqual([{ harness: 'agy', used: 100 }])
   })
 })

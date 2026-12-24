@@ -75,12 +75,13 @@ export interface HarnessUsage {
   chipWindow?: ChipWindow | null
   asOf?: string | null
   accountId?: string | null
-  /** Antigravity (`agy`) only: one top-bar number per limit group, Gemini
-   *  and Claude/GPT, computed by the daemon (the highest window of each). */
+  /** Antigravity (`agy`) only: one number per limit group, Gemini and
+   *  Claude/GPT, computed by the daemon (the highest window of each). The
+   *  top bar shows Gemini's. */
   chipGroups?: ChipGroup[]
 }
 
-/** One Antigravity limit group's top-bar number. */
+/** One Antigravity limit group's number. */
 export interface ChipGroup {
   /** `gemini` or `3p`. */
   group: string
@@ -310,17 +311,15 @@ function daemonChipPercent(row: HarnessUsage, nowMs?: number): number | null {
   return chipWins.reduce((max, w) => Math.max(max, windowPercent(w, nowMs)), 0)
 }
 
-/** One top-bar chip: the harness, its percent, and for Antigravity which
- *  limit group (`label`: Gemini or Claude/GPT). */
+/** One top-bar chip: the harness and its percent. */
 export interface ButtonChip {
   harness: ProbedHarness
   used: number
-  label?: string
 }
 
 /** One top-bar chip per signed-in harness that has a window. Highest window wins inside that harness. Claude, then Codex, then Grok, then Antigravity.
  *  The number is the daemon's `maxPercent`, which the phone's chat header also shows. An older daemon that does not send it gets the renderer's own calculation.
- *  Antigravity shows one chip per limit group (Gemini, then Claude/GPT), from the daemon's `chipGroups`.
+ *  Antigravity's chip is its Gemini limit, from the daemon's `chipGroups`; its Claude/GPT limit is only in the menu.
  *  With `nowMs`, a window past its reset counts 0 (Usage v2 P8: the old % is not shown as current). */
 export function buttonChips(doc: SubscriptionDoc | null, nowMs?: number): ButtonChip[] {
   if (!doc || isAirgapped(doc)) return []
@@ -329,7 +328,8 @@ export function buttonChips(doc: SubscriptionDoc | null, nowMs?: number): Button
     if (!isProbedHarness(row.harness)) continue
     if (row.harness === 'agy') {
       if (!isSignedIn(row)) continue
-      for (const g of row.chipGroups ?? []) chips.push({ harness: 'agy', used: g.percent, label: g.label })
+      const gemini = row.chipGroups?.find((g) => g.group === 'gemini')
+      if (gemini) chips.push({ harness: 'agy', used: gemini.percent })
       continue
     }
     const used = 'maxPercent' in row ? daemonChipPercent(row, nowMs) : legacyChipPercent(row.harness, row, nowMs)
@@ -337,14 +337,8 @@ export function buttonChips(doc: SubscriptionDoc | null, nowMs?: number): Button
     chips.push({ harness: row.harness, used })
   }
   const order = new Map(PROBED_HARNESSES.map((id, index) => [id, index]))
-  // A stable sort: Antigravity's groups keep the daemon's order.
   chips.sort((a, b) => (order.get(a.harness) ?? 99) - (order.get(b.harness) ?? 99))
   return chips
-}
-
-/** A chip's name: the harness, or for Antigravity its limit group. */
-export function chipName(chip: Pick<ButtonChip, 'harness' | 'label'>): string {
-  return chip.label ? `${harnessName(chip.harness)} ${chip.label}` : harnessName(chip.harness)
 }
 
 /** Highest used percent among signed-in windows. Null when nobody is signed in. */
@@ -366,7 +360,7 @@ export function buttonSummary(
 export function buttonLabel(doc: SubscriptionDoc | null): string {
   const chips = buttonChips(doc)
   if (chips.length === 0) return 'Usage'
-  return chips.map((chip) => `${chipName(chip)} ${chip.used}%`).join(' ')
+  return chips.map((chip) => `${harnessName(chip.harness)} ${chip.used}%`).join(' ')
 }
 
 /** Time until `resetsAt`: `3h`, `4d`, `45m`. */

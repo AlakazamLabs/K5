@@ -8,7 +8,6 @@ import { scopeMayWrite } from '@/kessel/server-scope'
 import { roomServerState, usePoolHostStatus, useTopBarScope } from '@/components/TopBar/top-bar-scope'
 import {
   buttonChips,
-  chipName,
   asOfAgo,
   harnessName,
   isAirgapped,
@@ -215,22 +214,17 @@ export default function UsageButton(): React.JSX.Element {
         ) : airgap ? (
           <span data-testid="usage-airgap" data-top-bar-label="usage">Off (air-gap)</span>
         ) : chips.length > 0 ? (
-          chips.map((chip) => {
-            // Antigravity: one chip per limit group (Gemini, Claude/GPT).
-            const group = chip.label ? `-${chip.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : ''
-            return (
-              <span
-                key={`${chip.harness}${group}`}
-                className="flex items-center gap-1"
-                data-testid={`usage-chip-${chip.harness}${group}`}
-                aria-label={`${chipName(chip)} ${chip.used}%`}
-              >
-                <AgentIcon agent={chip.harness} size={14} />
-                {chip.label ? <span data-top-bar-label="usage">{chip.label}</span> : null}
-                <span data-top-bar-label="usage">{chip.used}%</span>
-              </span>
-            )
-          })
+          chips.map((chip) => (
+            <span
+              key={chip.harness}
+              className="flex items-center gap-1"
+              data-testid={`usage-chip-${chip.harness}`}
+              aria-label={`${harnessName(chip.harness)} ${chip.used}%`}
+            >
+              <AgentIcon agent={chip.harness} size={14} />
+              <span data-top-bar-label="usage">{chip.used}%</span>
+            </span>
+          ))
         ) : (
           <span data-top-bar-label="usage">Usage</span>
         )}
