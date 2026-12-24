@@ -1419,7 +1419,7 @@ pub struct MigrationReport {
 pub fn migrate_work_to_inbox(workspace: &Path) -> MigrationReport {
     let marker = migration_marker(workspace);
     let project = workspace.to_string_lossy();
-    if marker.exists() {
+    if moves::is_file(&marker) {
         return MigrationReport {
             already_migrated: true,
             ..Default::default()
@@ -1438,6 +1438,7 @@ pub fn migrate_work_to_inbox(workspace: &Path) -> MigrationReport {
         let marked = own_file::write(&project, &marker, "v1");
         return MigrationReport {
             already_migrated: true,
+            unfinished: marked.is_err(),
             errors: marked.err().into_iter().collect(),
             ..Default::default()
         };
@@ -1481,44 +1482,42 @@ pub fn migrate_work_to_inbox(workspace: &Path) -> MigrationReport {
     // beyond the standard layout, the user can recover from Trash.
     match moves::trash(&project, &work_root) {
         Ok(()) => report.trashed_work_root = true,
-        Err(e) => report.errors.push(format!("trash {}: {}", work_root.display(), e)),
+        Err(e) => {
+            report.errors.push(format!("trash {}: {}", work_root.display(), e));
+            report.unfinished = true;
+            return report;
+        }
     }
 
     // Marker so we don't re-scan on every boot: every file is moved.
     if let Err(e) = own_file::write(&project, &marker, "v1") {
         report.errors.push(e);
+        report.unfinished = true;
     }
     report
 }
 
 fn move_md_files(project: &str, src_dir: &Path, dst_dir: &Path, errors: &mut Vec<String>) -> usize {
-    if !src_dir.exists() {
+    if !moves::taken(src_dir) {
         return 0;
     }
+    let names = match moves::list(project, src_dir) {
+        Ok(names) => names,
+        Err(e) => {
+            errors.push(e);
+            return 0;
+        }
+    };
     if let Err(e) = moves::folder(project, dst_dir) {
         errors.push(e);
         return 0;
     }
     let mut moved = 0;
-    let entries = match fs::read_dir(src_dir) {
-        Ok(e) => e,
-        Err(e) => {
-            errors.push(format!("read_dir {}: {}", src_dir.display(), e));
-            return 0;
-        }
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+    for (filename, is_folder) in names {
+        let path = src_dir.join(&filename);
+        if is_folder || !path.is_file() || !path.extension().map_or(false, |e| e == "md") {
             continue;
         }
-        if !path.extension().map_or(false, |e| e == "md") {
-            continue;
-        }
-        let filename = match path.file_name() {
-            Some(f) => f.to_owned(),
-            None => continue,
-        };
         // Don't clobber. Suffix with .legacy until free.
         let mut dst = dst_dir.join(&filename);
         let mut suffix = 2;

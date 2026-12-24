@@ -46,7 +46,7 @@ const ORPHANS: &str = include_str!("../../../k2-daemon/src/daemon_main_orphans.r
 fn body<'a>(source: &'a str, name: &str) -> &'a str {
     let at = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no fn {name}"));
     let rest = &source[at..];
-    &rest[..rest.find("\n}\n").unwrap_or_else(|| panic!("no end of fn {name}"))]
+    &rest[..rest.find("\n}\n").or_else(|| rest.find("\n}\r\n")).unwrap_or_else(|| panic!("no end of fn {name}"))]
 }
 
 /// `code` without its comments.
@@ -71,12 +71,13 @@ fn the_moves_take_no_step_of_their_own() {
         ("inbox", body(inbox, "migrate_work_to_inbox")),
         ("inbox files", body(inbox, "move_md_files")),
         ("old skill", body(regen, "reap_old_workspace_skill_shape")),
+        ("old notes", body(regen, "carry_notes_into_agent_md")),
         ("stray agent", body(agent, "repoint_stray_legacy_agent")),
         ("role file", body(agent, "heal_persona_role_md")),
         ("role backup", body(include_str!("agent_identity.rs"), "backup_sibling_legacy_persona")),
         ("heartbeats", body(ORPHANS, "migrate_orphaned_agent_heartbeats")),
     ];
-    let own_ways = ["fs::rename", "fs::write", "fs::remove", "fs::copy", "fs::create", "fs::symlink(", "fs::symlink_file", "fs::symlink_dir", "safe_trash", "safe_delete", "atomic_write", "File::create", "OpenOptions"];
+    let own_ways = ["fs::rename", "fs::write", "fs::remove", "fs::copy", "fs::create", "fs::symlink(", "fs::symlink_file", "fs::symlink_dir", "safe_trash", "safe_delete", "atomic_write", "File::create", "OpenOptions", "trash::", "fs::hard_link", "fs::soft_link", "use std::fs::", "unix::fs::symlink", "windows::fs::symlink"];
     for (what, code) in parts {
         for way in own_ways {
             assert!(!said(code).contains(way), "{what}: {way}: use own_file or own_file::moves");

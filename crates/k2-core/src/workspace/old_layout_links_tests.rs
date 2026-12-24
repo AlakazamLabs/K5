@@ -5,6 +5,7 @@
 
 use super::moves::{all, Ws};
 use super::*;
+use crate::workspace::own_file::moves;
 use std::os::unix::fs::symlink;
 
 const THEIRS: &str = "THEIRS";
@@ -177,11 +178,15 @@ fn nothing_outside_changes_whichever_name_is_a_link() {
                 if at.exists() {
                     fs::rename(&at, &out).unwrap();
                     sign(&out);
+                    if out.is_dir() {
+                        fs::create_dir_all(out.join(THEIRS).join("deep")).unwrap();
+                    }
                 }
                 if to_a_folder {
                     let _ = fs::remove_file(&out);
                     w.put("out/it/SKILL.md", THEIRS);
                     w.put("out/it/letter.txt", THEIRS);
+                    fs::create_dir_all(w.top.join("out/it").join(THEIRS)).unwrap();
                 }
                 symlink(&out, at.components().collect::<PathBuf>()).unwrap();
                 w.fence();
@@ -372,4 +377,70 @@ fn old_file_names_change_only_in_the_workspaces_own_folders() {
     w.link("ws/.k2/agents", "out");
     crate::workspace::migrations::migrate_filenames_to_uppercase(&w.path());
     assert_eq!(all(&w.top.join("out")), ["x /", "x/wakeup.md w"]);
+}
+
+/// In a home folder that is a workspace, `agents` and `agent-templates` are
+/// K5's own: nothing of them, not even a name, gets into the skills.
+#[test]
+fn a_home_workspace_leaves_the_products_folders_alone() {
+    let home = crate::test_env::TempHome::new();
+    let _db = crate::db::scoped_for_test();
+    let dot = crate::workspace_dot_dir(home.path());
+    assert_eq!(dunce::canonicalize(&dot).ok(), dunce::canonicalize(crate::paths::k2_home()).ok(), "one folder");
+    let p = home.path().to_string_lossy().into_owned();
+    crate::db::shared().lock().execute("INSERT INTO projects (id, name, path, isolation_mode) VALUES ('h', 'h', ?1, 'off')", [&p]).unwrap();
+    for d in ["agents/one/tmp", "agent-templates/qa/docs"] {
+        fs::create_dir_all(dot.join(d)).unwrap();
+    }
+    fs::create_dir_all(dot.join("skills")).unwrap();
+    fs::write(dot.join("skills/writing.md"), "w").unwrap();
+    let r = skills(&p);
+    assert!(r.errors.is_empty() && !r.unfinished, "{r:?}");
+    assert_eq!(all_plain(&dot.join("skills")), ["writing"]);
+    assert!(dot.join("agents/one/tmp").is_dir() && dot.join("agent-templates/qa/docs").is_dir());
+    assert!(moves::is_file(&dot.join(".skills-consolidation-v1-done")));
+    assert!(crate::migrations::unification_0_37_0::run_unification(&p, "manager").unwrap().already_done);
+}
+
+fn all_plain(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+}
+
+/// A folder that can't be listed, and a heartbeat whose place is taken: the
+/// agents stay, and nothing is marked.
+#[test]
+fn what_cant_be_read_or_placed_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = Ws::new();
+    w.put("ws/.k2/agents/x/notes.md", "n");
+    w.put("ws/.k2/skills/x/SKILL.md", "s");
+    let closed = w.ws.join(".k2/agents/x");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o300)).unwrap();
+    GATE_OFF.with(|g| g.set(true));
+    let r = skills(&w.path());
+    GATE_OFF.with(|g| g.set(false));
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(r.unfinished && !r.trashed_agents, "{r:?}");
+    assert!(w.ws.join(".k2/agents/x/notes.md").is_file() && !moves_taken(&w, ".skills-consolidation-v1-done"));
+
+    let w = Ws::new();
+    w.put("ws/.k2/agents/x/AGENT.md", "role");
+    w.put("ws/.k2/agents/x/heartbeats/nightly/WAKEUP.md", "mine");
+    w.put("ws/.k2/heartbeats/x-nightly/WAKEUP.md", "there");
+    let r = skills(&w.path());
+    assert!(r.unfinished && !r.trashed_agents && !moves_taken(&w, ".skills-consolidation-v1-done"), "{r:?}");
+    assert!(all(&w.ws.join(".k2")).iter().any(|l| l.ends_with("nightly/WAKEUP.md mine")));
+}
+
+/// An agent merged into a skill that is there: its heartbeats go to the
+/// workspace, not into the skill.
+#[test]
+fn heartbeats_of_a_merged_agent_get_to_their_place() {
+    let w = Ws::new();
+    w.put("ws/.k2/agents/x/AGENT.md", "role");
+    w.put("ws/.k2/agents/x/heartbeats/nightly/WAKEUP.md", "wake");
+    w.put("ws/.k2/skills/x/SKILL.md", "s");
+    let r = skills(&w.path());
+    assert!(!r.unfinished && r.heartbeats_migrated == 1, "{r:?}");
+    assert_eq!(fs::read_to_string(w.ws.join(".k2/heartbeats/x-nightly/WAKEUP.md")).unwrap(), "wake");
 }

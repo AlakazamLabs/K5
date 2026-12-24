@@ -10,7 +10,7 @@
 //! collision rule.
 
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::workspace::own_file::{self, moves};
@@ -86,6 +86,14 @@ impl ConsolidationOutcome {
         self.errors.push(why);
         self.unfinished = true;
     }
+
+    /// The names in `dir` ([`moves::list`]); what can't be listed is left.
+    fn names(&mut self, project: &str, dir: &Path) -> Vec<(OsString, bool)> {
+        moves::list(project, dir).unwrap_or_else(|e| {
+            self.left(e);
+            Vec::new()
+        })
+    }
 }
 
 /// One-shot first-boot migration. Consolidates the three legacy skill
@@ -101,7 +109,7 @@ impl ConsolidationOutcome {
 /// - Per-skill heartbeats moved to workspace-level with name prefix.
 pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
     let marker = consolidation_marker(workspace);
-    if marker.exists() {
+    if moves::is_file(&marker) {
         return ConsolidationOutcome {
             already_migrated: true,
             ..Default::default()
@@ -124,93 +132,68 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
     // Step 1: normalize bare-md `.k2so/skills/<x>.md` → `.k2so/skills/<x>/SKILL.md`.
     // Done first so instance/template moves treat the normalized
     // folder as a potential collision target.
-    if let Ok(entries) = fs::read_dir(&skills) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_md_file = path.is_file()
-                && path.extension().map_or(false, |e| e == "md");
-            if !is_md_file {
+    for (name, is_folder) in outcome.names(project, &skills) {
+        let path = skills.join(&name);
+        if is_folder || !path.is_file() || !path.extension().map_or(false, |e| e == "md") {
+            continue;
+        }
+        let stem = match path.file_stem().and_then(|s| s.to_str()) {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => {
+                outcome
+                    .errors
+                    .push(format!("bare-md missing stem: {}", path.display()));
                 continue;
             }
-            let stem = match path.file_stem().and_then(|s| s.to_str()) {
-                Some(s) if !s.is_empty() => s.to_string(),
-                _ => {
-                    outcome
-                        .errors
-                        .push(format!("bare-md missing stem: {}", path.display()));
-                    continue;
-                }
-            };
-            let target_dir = skills.join(&stem);
-            if moves::taken(&target_dir) {
-                outcome.errors.push(format!(
-                    "bare-md collision: {} vs existing {}; leaving bare file in place",
-                    path.display(),
-                    target_dir.display()
-                ));
-                continue;
-            }
-            match moves::take(project, &path, &target_dir.join("SKILL.md")) {
-                Ok(()) => outcome.bare_md_normalized += 1,
-                Err(e) => outcome.left(e),
-            }
+        };
+        let target_dir = skills.join(&stem);
+        if moves::taken(&target_dir) {
+            outcome.errors.push(format!(
+                "bare-md collision: {} vs existing {}; leaving bare file in place",
+                path.display(),
+                target_dir.display()
+            ));
+            continue;
+        }
+        match moves::take(project, &path, &target_dir.join("SKILL.md")) {
+            Ok(()) => outcome.bare_md_normalized += 1,
+            Err(e) => outcome.left(e),
         }
     }
 
+    let (agents, templates) = (agents_root(workspace), agent_templates_root(workspace));
+    // In K5's own folder they are K5's.
+    let theirs = |root: &Path| moves::taken(root) && !crate::workspace::old_layout::in_products_folder(project);
+    let (has_agents, has_templates) = (theirs(&agents), theirs(&templates));
+
     // Step 2: move instances (`.k2so/agents/<x>/` — highest priority).
-    let agents = agents_root(workspace);
-    if agents.exists() {
-        if let Ok(entries) = fs::read_dir(&agents) {
-            for entry in entries.flatten() {
-                let src = entry.path();
-                if !moves::is_folder(&src) {
-                    continue;
-                }
-                let name_os = match src.file_name() {
-                    Some(n) => n.to_owned(),
-                    None => continue,
-                };
-                let name_str = name_os.to_string_lossy().to_string();
-                // Preserve `.archive/` (and any other dotfile) inside
-                // the source so trash() picks it up as one unit — we
-                // don't promote retired-agent backups into the
-                // skill catalog.
-                if name_str.starts_with('.') {
-                    continue;
-                }
-                let dest = skills.join(&name_os);
-                migrate_instance_dir(project, &src, &dest, &mut outcome);
+    // `.archive/` (and any other dotfile) stays inside the source so
+    // trash() picks it up as one unit — we don't promote retired-agent
+    // backups into the skill catalog.
+    if has_agents {
+        for (name, is_folder) in outcome.names(project, &agents) {
+            if is_folder && !name.to_string_lossy().starts_with('.') {
+                migrate_instance_dir(project, &agents.join(&name), &skills.join(&name), &mut outcome);
             }
         }
     }
 
     // Step 3: move templates (`.k2so/agent-templates/<x>/` — lower
     // priority, suffix on collision).
-    let templates = agent_templates_root(workspace);
-    if templates.exists() {
-        if let Ok(entries) = fs::read_dir(&templates) {
-            for entry in entries.flatten() {
-                let src = entry.path();
-                if !moves::is_folder(&src) {
-                    continue;
-                }
-                let name_os = match src.file_name() {
-                    Some(n) => n.to_owned(),
-                    None => continue,
-                };
-                let name_str = name_os.to_string_lossy().to_string();
-                if name_str.starts_with('.') {
-                    continue;
-                }
-                let Some((dest, suffixed)) = resolve_template_dest(&skills, &name_str) else {
-                    outcome.left(format!("no free name for the template {name_str}"));
-                    continue;
-                };
-                if suffixed {
-                    outcome.templates_suffixed += 1;
-                }
-                migrate_template_dir(project, &src, &dest, &mut outcome);
+    if has_templates {
+        for (name, is_folder) in outcome.names(project, &templates) {
+            let name_str = name.to_string_lossy();
+            if !is_folder || name_str.starts_with('.') {
+                continue;
             }
+            let Some((dest, suffixed)) = resolve_template_dest(&skills, &name_str) else {
+                outcome.left(format!("no free name for the template {name_str}"));
+                continue;
+            };
+            if suffixed {
+                outcome.templates_suffixed += 1;
+            }
+            migrate_template_dir(project, &templates.join(&name), &dest, &mut outcome);
         }
     }
 
@@ -221,26 +204,25 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
     if outcome.unfinished {
         return outcome;
     }
-    if agents.exists() {
+    if has_agents {
         match moves::trash(project, &agents) {
             Ok(()) => outcome.trashed_agents = true,
-            Err(e) => outcome
-                .errors
-                .push(format!("trash {}: {}", agents.display(), e)),
+            Err(e) => outcome.left(format!("trash {}: {}", agents.display(), e)),
         }
     }
-    if templates.exists() {
+    if has_templates {
         match moves::trash(project, &templates) {
             Ok(()) => outcome.trashed_agent_templates = true,
-            Err(e) => outcome
-                .errors
-                .push(format!("trash {}: {}", templates.display(), e)),
+            Err(e) => outcome.left(format!("trash {}: {}", templates.display(), e)),
         }
     }
+    if outcome.unfinished {
+        return outcome;
+    }
 
-    // Step 5: marker file. Best-effort — a write failure just means
-    // we retry on the next boot (and the steps above are all
-    // idempotent on re-run because the source roots are gone).
+    // Step 5: marker file. A write failure just means we retry on the next
+    // boot (and the steps above are all idempotent on re-run because the
+    // source roots are gone).
     if let Err(e) = own_file::write(project, &marker, "v1") {
         outcome.left(e);
     }
@@ -272,6 +254,8 @@ fn migrate_instance_dir(project: &str, src: &Path, dest: &Path, outcome: &mut Co
     // Per PRD: instance wins. Move source children into dest,
     // overwriting any normalized SKILL.md.
     if moves::taken(dest) {
+        // Its heartbeats first: they go to the workspace, not into the skill.
+        handle_heartbeats_subdir(src, dest, outcome);
         // Merge files from src into dest (instance wins for any
         // collision). Then trash the now-empty src to avoid leaving
         // it for the bulk trash of `.k2so/agents/` (which still
@@ -284,16 +268,12 @@ fn migrate_instance_dir(project: &str, src: &Path, dest: &Path, outcome: &mut Co
         // Normalize AGENT.md after the merge so the file lands at
         // dest first then gets renamed.
         handle_agent_md_at(project, dest, outcome);
-        handle_heartbeats_subdir(src, dest, outcome);
         return;
     }
 
     // Fast path: rename the dir wholesale.
     if let Err(e) = moves::take(project, src, dest) {
-        outcome.errors.push(format!("{e} (falling back to merge)"));
-        // Fall back to merge so we still make progress on
-        // cross-filesystem boundaries.
-        merge_dir_source_wins(project, src, dest, outcome);
+        return outcome.left(e);
     }
     outcome.instances_moved += 1;
     // Heartbeats subdir handling has to happen on the DEST after the
@@ -307,8 +287,7 @@ fn migrate_instance_dir(project: &str, src: &Path, dest: &Path, outcome: &mut Co
 /// suffixed-fresh dir; never collide with an existing skill).
 fn migrate_template_dir(project: &str, src: &Path, dest: &Path, outcome: &mut ConsolidationOutcome) {
     if let Err(e) = moves::take(project, src, dest) {
-        outcome.errors.push(format!("{e} (falling back to merge)"));
-        merge_dir_source_wins(project, src, dest, outcome);
+        return outcome.left(e);
     }
     outcome.templates_moved += 1;
     // AGENT.md → SKILL.md normalization for templates too — every
@@ -317,31 +296,19 @@ fn migrate_template_dir(project: &str, src: &Path, dest: &Path, outcome: &mut Co
 }
 
 /// Recursive merge of `src/` into `dest/` where source wins on file
-/// collision. Used as the fall-back path when a wholesale rename
-/// can't happen (cross-FS or dest already populated).
+/// collision, for a dest that is there already. Nothing is made in `dest`
+/// before `src` is seen to be the workspace's own.
 fn merge_dir_source_wins(project: &str, src: &Path, dest: &Path, outcome: &mut ConsolidationOutcome) {
-    if !src.exists() {
+    let names = outcome.names(project, src);
+    if names.is_empty() {
         return;
     }
     if let Err(e) = moves::folder(project, dest) {
         outcome.left(e);
         return;
     }
-    let entries = match fs::read_dir(src) {
-        Ok(e) => e,
-        Err(e) => {
-            outcome.left(format!("read_dir {}: {}", src.display(), e));
-            return;
-        }
-    };
-    for entry in entries.flatten() {
-        let child_src = entry.path();
-        let child_name = match child_src.file_name() {
-            Some(n) => n.to_owned(),
-            None => continue,
-        };
-        let child_dest = dest.join(&child_name);
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+    for (name, is_dir) in names {
+        let (child_src, child_dest) = (src.join(&name), dest.join(&name));
         if is_dir {
             merge_dir_source_wins(project, &child_src, &child_dest, outcome);
             // After children moved, the src subdir should be empty;
@@ -375,7 +342,7 @@ fn handle_agent_md_at(project: &str, skill_dir: &Path, outcome: &mut Consolidati
         // content not captured in SKILL.md.
         match moves::trash(project, &agent_md) {
             Ok(()) => outcome.agent_md_discarded += 1,
-            Err(e) => outcome.errors.push(format!(
+            Err(e) => outcome.left(format!(
                 "trash duplicate AGENT.md at {}: {}",
                 agent_md.display(),
                 e
@@ -477,28 +444,16 @@ fn move_heartbeats(
         outcome.left(e);
         return;
     }
-    let entries = match fs::read_dir(src_hb_dir) {
-        Ok(e) => e,
-        Err(e) => {
-            outcome.left(format!("read_dir {}: {}", src_hb_dir.display(), e));
-            return;
-        }
-    };
-    for entry in entries.flatten() {
-        let src_child = entry.path();
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        if !is_dir {
+    for (sched_name, is_dir) in outcome.names(project, src_hb_dir) {
+        let Some(sched_name) = sched_name.to_str().filter(|_| is_dir) else {
             continue;
-        }
-        let sched_name = match src_child.file_name().and_then(|n| n.to_str()) {
-            Some(n) if !n.is_empty() => n.to_string(),
-            _ => continue,
         };
+        let src_child = src_hb_dir.join(sched_name);
         let prefixed = format!("{}-{}", skill_name, sched_name);
         let dest_child = dest_root.join(&prefixed);
         if moves::taken(&dest_child) {
-            outcome.errors.push(format!(
-                "workspace-level heartbeat collision: {} already exists (left {} in place; reconcile manually)",
+            outcome.left(format!(
+                "workspace-level heartbeat collision: {} already exists ({} is not moved there; reconcile manually)",
                 dest_child.display(),
                 src_child.display()
             ));
@@ -521,6 +476,7 @@ fn move_heartbeats(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);

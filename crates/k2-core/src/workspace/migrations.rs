@@ -712,7 +712,7 @@ pub fn migrate_or_scaffold_lead_heartbeat(project_path: &str) {
                 log_if_err(
                     "archive the old wakeup.md",
                     &legacy_path,
-                    moves::call(project_path, &legacy_path, "wakeup.md.migrated"),
+                    moves::take(project_path, &legacy_path, &moves::free(&legacy_path.with_file_name("wakeup.md.migrated"))),
                 );
                 log_debug!(
                     "[migrate] {}: moved .k2so/wakeup.md → triage heartbeat row for agent '{}'; legacy archived as wakeup.md.migrated",
@@ -772,18 +772,20 @@ pub fn detect_interrupted_regen(project_path: &str) -> bool {
 /// A workspace that never had the pre-0.32.7 `agents/` tree (hire/add
 /// today) is a no-op and must **not** plant the sentinel — that file is
 /// leftover migration receipt, not part of a new workspace.
-pub fn harvest_per_agent_claude_md_files(project_path: &str) {
+///
+/// `false`: something is left for the next start.
+pub fn harvest_per_agent_claude_md_files(project_path: &str) -> bool {
     if !crate::workspace::old_layout::may_move(project_path) {
-        return;
+        return false;
     }
     let sentinel = crate::workspace_dot_dir(project_path).join(".harvest-0.32.7-done");
     if sentinel.exists() {
-        return;
+        return true;
     }
 
     let agents_root = crate::workspace_dot_dir(project_path).join("agents");
     if !agents_root.is_dir() {
-        return;
+        return true;
     }
     let mut archived_paths: Vec<PathBuf> = Vec::new();
     let mut any_failure = false;
@@ -839,6 +841,7 @@ pub fn harvest_per_agent_claude_md_files(project_path: &str) {
             Err::<(), &str>("retry on next boot"),
         );
     }
+    !any_failure
 }
 
 // ══════════════════════════════════════════════════════════════════════

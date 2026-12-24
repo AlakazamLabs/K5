@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// The dot folder, under each of its names.
@@ -56,6 +56,15 @@ pub fn may_move(project_path: &str) -> bool {
         crate::log_debug!("[old-layout] {project_path}: its old folders are left as they are: {why}");
     }
     false
+}
+
+/// Is this workspace's dot folder K5's own (the home folder is the
+/// workspace)? Then `agents` and `agent-templates` in it are K5's too, and no
+/// old layout of the workspace's.
+pub fn in_products_folder(project_path: &str) -> bool {
+    let real = |p: &Path| dunce::canonicalize(p).ok();
+    let own = real(&crate::paths::k2_home());
+    own.is_some() && own == real(&crate::workspace_dot_dir(project_path))
 }
 
 /// What the moves of old heartbeat folders (`agent/heartbeats/<name>` to
@@ -116,8 +125,7 @@ impl Heartbeats {
     /// May the folder `name` be taken? One that isn't there may: there is
     /// nothing to take. Never one whose name is more than a name.
     pub fn take(&self, name: &std::ffi::OsStr) -> bool {
-        let mut parts = Path::new(name).components();
-        if !matches!((parts.next(), parts.next()), (Some(Component::Normal(n)), None) if n == name) {
+        if !super::own_file::moves::is_one_name(name) {
             return false;
         }
         let (in_folder, names) = match self {

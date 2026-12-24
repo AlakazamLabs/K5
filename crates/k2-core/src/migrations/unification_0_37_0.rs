@@ -93,8 +93,9 @@ pub fn run_unification(
     }
 
     // Fresh hire/add never had `.k2/agents/`. Don't scaffold
-    // agent-templates / migration/legacy or plant a 0.37 receipt.
-    if !agents_dir(project_path).is_dir() {
+    // agent-templates / migration/legacy or plant a 0.37 receipt. In K5's
+    // own folder they are K5's.
+    if !agents_dir(project_path).is_dir() || crate::workspace::old_layout::in_products_folder(project_path) {
         return Ok(UnificationOutcome {
             already_done: true,
             ..Default::default()
@@ -342,6 +343,7 @@ fn migrate_templates(
 
         let src = agents_root.join(&name);
         let dst = templates_dir.join(&name);
+        moves::list(project_path, &src)?;
         moves::folder(project_path, &dst)?;
 
         // Move AGENT.md (the only file templates need to keep).
