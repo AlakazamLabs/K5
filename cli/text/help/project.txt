@@ -11,7 +11,7 @@ USAGE
   k2 project <command> [args] [flags]
 
 COMMANDS
-  create <name>                  Create an empty project
+  create <name>                  Create a project
   rename <project> <new-name>    Rename a project
   pin <project> [on|off]         Show it in everyone's Pinned section (default on)
   view <project> [<view>]        Print or set the view the project's agents
@@ -39,8 +39,9 @@ COMMANDS
                                  K2 projects" switch on or off
 
 WHO MAY CHANGE PROJECTS
-  Projects are open by default: any agent may create, rename and pin
-  projects and add or remove members. Deleting a project (and its chat) and
+  Any agent may create a project; an agent sees, renames and pins the ones
+  it is a member of, and adds or removes members there (it adds workspaces
+  it is connected to). Deleting a project (and its chat) and
   setting the view its agents open in (`view`) are for the owner, an admin,
   or an agent with "Let this agent manage K2 projects" on: a Member login gets
   exit 1 with code forbidden. Each workspace has that per-agent switch, "Let

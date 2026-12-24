@@ -75,18 +75,18 @@ pub mod line {
     pub const DIE: u32 = 52;
     pub const CALL: u32 = 95;
     pub const CREATE: u32 = 180;
-    pub const LIST: u32 = 192;
-    pub const SHOW: u32 = 212;
-    pub const ADD: u32 = 249;
-    pub const REMOVE: u32 = 274;
-    pub const POC: u32 = 287;
-    pub const MSG: u32 = 316;
-    pub const READ: u32 = 382;
-    pub const RENAME: u32 = 415;
-    pub const DELETE: u32 = 423;
-    pub const PIN: u32 = 433;
-    pub const VIEW: u32 = 447;
-    pub const ACCESS: u32 = 522;
+    pub const LIST: u32 = 198;
+    pub const SHOW: u32 = 218;
+    pub const ADD: u32 = 255;
+    pub const REMOVE: u32 = 280;
+    pub const POC: u32 = 293;
+    pub const MSG: u32 = 322;
+    pub const READ: u32 = 388;
+    pub const RENAME: u32 = 421;
+    pub const DELETE: u32 = 429;
+    pub const PIN: u32 = 439;
+    pub const VIEW: u32 = 453;
+    pub const ACCESS: u32 = 528;
 }
 
 /// One verb and its words.
@@ -1376,6 +1376,13 @@ impl Py {
     fn create(&mut self, name: &str) -> R<()> {
         let l = line::CREATE;
         let d = self.post("/cli/project-group/create", obj(vec![("name", s(name))]))?;
+        // An agent that makes a project is its first member, and so its PoC.
+        let pn = if truthy(&at_v(&d, "pocWorkspaceId", l)?) {
+            let show = self.fetch_show(&at_v(&d, "id", l)?)?;
+            Self::poc_name(&show, l)?.unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
         if self.json {
             let members = int_of(&or(at_v(&d, "memberCount", l)?, Value::Int("0".into())), l)?;
             let out = obj(vec![
@@ -1383,11 +1390,17 @@ impl Py {
                 ("id", at_v(&d, "id", l)?),
                 ("name", at_v(&d, "name", l)?),
                 ("members", members),
-                ("poc", Value::Null),
+                ("poc", pn),
             ]);
             return self.print_json(&out, l);
         }
         let n = st(&at_v(&d, "name", l)?);
+        if truthy(&pn) {
+            let cli = k2_client::brand::CLI_NAME;
+            self.line(&format!("Created project {n}. {} is its first member and its point of contact (PoC).", st(&pn)));
+            self.line(&format!("Add another agent: {cli} project add {n} <workspace>. Hand the PoC over: {cli} project poc {n} <workspace>"));
+            return Ok(());
+        }
         self.line(&format!("Created project {n} (no members yet)."));
         self.line(&format!(
             "Add the first member \u{2014} it will become the PoC: {} project add {n} <workspace>",

@@ -15,12 +15,19 @@ A PROJECT CHAT IS A THREAD
 OPEN BY DEFAULT, WITH A PER-AGENT SWITCH
   Every workspace has "Let this agent manage K2 projects" (Settings →
   Workspaces / Agents → <ws> → Permissions → Projects and Gardens). It
-  starts ON: your agent may create, rename and delete
-  projects and add or remove members, its own or others'.
+  starts ON: your agent may create projects, and rename, delete and
+  change the ones it is a member of.
   Off: create, rename, delete, add, remove, poc, settings and setting a
   `view` fail with agent_permission_off (exit 1).
   list, show, read and msg still work, and so does printing a view.
   Ask your human with `k2 thread` if you need it on; don't work around it.
+
+AN AGENT AND ITS PROJECTS
+  An agent sees and changes the projects its workspace is a member of;
+  to get into another, ask one of its members or your human. The agent
+  that creates a project is its first member and PoC (hand it over with
+  `k2 project poc`). It adds workspaces it is connected to, and agents it
+  hired; for any other the refusal offers a card for your human.
 
 WHO MAY FLIP IT
   Only the owner or an admin (`k2 project access on|off --workspace

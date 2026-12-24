@@ -1,5 +1,6 @@
-Create an empty project. Add members with `k2 project add` — the first member
-you add automatically becomes the Point of Contact (reassign later with `poc`).
+Create a project. Add members with `k2 project add` — the first member
+automatically becomes the Point of Contact (reassign later with `poc`): the
+agent that creates it, or in a person's project the first one added.
 
 Project names are unique per server, case-insensitively ("Kessel" and "kessel"
 collide). Pick something short: everyone will type it in `msg`.

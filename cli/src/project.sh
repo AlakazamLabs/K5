@@ -227,9 +227,15 @@ def print_message_rows(msgs):
 
 if verb == "create":
     d = call("POST", "/cli/project-group/create", body={"name": os.environ["P_NAME"]})
+    # An agent that makes a project is its first member, and so its PoC.
+    pn = poc_name(fetch_show(d.get("id"))) if d.get("pocWorkspaceId") else None
     if as_json:
         print(dumps({"ok": True, "id": d.get("id"), "name": d.get("name"),
-                     "members": int(d.get("memberCount") or 0), "poc": None}))
+                     "members": int(d.get("memberCount") or 0), "poc": pn}))
+    elif pn:
+        print("Created project %s. %s is its first member and its point of contact (PoC)." % (d.get("name"), pn))
+        print("Add another agent: k2 project add %s <workspace>. Hand the PoC over: k2 project poc %s <workspace>"
+              % (d.get("name"), d.get("name")))
     else:
         print("Created project %s (no members yet)." % d.get("name"))
         print("Add the first member — it will become the PoC: k2 project add %s <workspace>"

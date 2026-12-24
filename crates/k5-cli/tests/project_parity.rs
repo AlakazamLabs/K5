@@ -269,6 +269,7 @@ fn create_list_rename_delete_pin() {
     let groups = ok(
         r#"{"ok":true,"groups":[{"id":"pg_1","name":"Acme","memberCount":2,"pocWorkspaceId":"ws_1","pinned":true},{"id":"pg_2","name":"Globex research","memberCount":0},{"id":"pg_3","memberCount":null}]}"#,
     );
+    let by_an_agent = ok(r#"{"ok":true,"id":"pg_1","name":"Acme","memberCount":1,"pocWorkspaceId":"ws_1","note":"n"}"#);
     let pg1 = show("pg_1", "Acme", "ws_1", &member("ws_1", "qa", "/srv/qa"));
     check(
         &rig,
@@ -292,6 +293,24 @@ fn create_list_rename_delete_pin() {
                 owner_and_port,
                 0,
                 1,
+            ),
+            case(
+                "create, by an agent",
+                &["create", "Acme"],
+                &[],
+                vec![by_an_agent.clone(), pg1.clone()],
+                owner_and_port,
+                0,
+                2,
+            ),
+            case(
+                "create --json, by an agent",
+                &["create", "--json", "Acme"],
+                &[],
+                vec![by_an_agent, pg1.clone()],
+                owner_and_port,
+                0,
+                2,
             ),
             // covers: project list
             case(
