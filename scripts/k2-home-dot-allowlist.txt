@@ -38,6 +38,8 @@ crates/k2-core/src/workspace/onboarding.rs :: .unwrap_or_else(|| ".k2".to_string
 crates/k2-core/src/workspace/dot_dir_migration.rs :: let new = root.join(".k2"); :: migration: the folder it renames .k2so to
 crates/k2-core/src/workspace/dot_dir_migration.rs :: let dot = root.join(".k2"); :: migration hygiene: the folder it sweeps
 crates/k2-core/src/workspace/dot_dir_migration.rs :: line.replacen(".k2so", ".k2", 1) :: migration: rewrites .gitignore lines from .k2so to .k2
+crates/k2-core/src/workspace/dot_dir_migration.rs :: moves::call(project, &old, ".k2") :: migration: the name .k2so is renamed to
+crates/k2-core/src/workspace/old_layout.rs :: const DOT: [&str; 2] = [".k2", ".k2so"]; :: migration: the folders an old layout is looked for in, each under its own name
 
 # ── k2-node reads a repo's workspace folder (the home names come from k2-brand).
 crates/k2-node/src/toolchain.rs :: root.join(".k2/compute.toml") :: a repo's compute.toml read on the node, which never links k2-core (CN26)
