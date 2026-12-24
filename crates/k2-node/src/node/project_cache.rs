@@ -40,7 +40,10 @@ const EVICTED_PREFIX: &str = ".evicted-";
 /// A job takes this project's caches now (best effort: without the stamp
 /// the folders' own times stand in).
 pub fn mark_used(project: &Path) {
-    let _ = std::fs::write(project.join(USED_STAMP), b"");
+    // A file of its own each time: whatever has the name is replaced.
+    if let Err(e) = crate::util::atomic_write(&project.join(USED_STAMP), b"", 0o644) {
+        crate::nlog!("project cache: {e}");
+    }
 }
 
 /// One project's caches, idle.

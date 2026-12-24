@@ -236,3 +236,23 @@ async fn caches_a_job_took_are_never_evicted_and_a_take_waits_for_an_eviction() 
     drop(held);
     assert!(taker.join().unwrap(), "made again after the eviction, whole");
 }
+
+/// The stamp is a plain file of its own, new at every use: a link at its
+/// name is replaced and what it leads to stays as it was.
+#[test]
+fn the_used_stamp_is_a_file_of_its_own() {
+    let d = crate::util::temp_dir("used-stamp");
+    let (project, other) = (d.join("pk"), d.join("other"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(&other, "as it was").unwrap();
+    let stamp = project.join(USED_STAMP);
+    std::os::unix::fs::symlink(&other, &stamp).unwrap();
+    super::project_cache::mark_used(&project);
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "as it was");
+    assert!(std::fs::symlink_metadata(&stamp).unwrap().is_file());
+    // Used again: its time moves on.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&stamp).unwrap().set_modified(old).unwrap();
+    super::project_cache::mark_used(&project);
+    assert!(std::fs::metadata(&stamp).unwrap().modified().unwrap() > old + std::time::Duration::from_secs(1800));
+}
