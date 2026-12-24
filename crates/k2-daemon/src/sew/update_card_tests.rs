@@ -110,6 +110,8 @@ fn server(old: bool, thread: bool) -> T {
     let home = crate::test_support::TempHome::new();
     crate::vault::ensure_test_vault();
     let db = k2_core::db::scoped_for_test();
+    // The Thread store outlives a test home: a card of the server before.
+    only("");
     let ops: &'static FakeOps = Box::leak(Box::new(FakeOps::new()));
     let (server, dir) = (Server::start(), Scratch::new("chat-update"));
     server.serve(CORE_PATH, Reply::Bytes(fixture()));
