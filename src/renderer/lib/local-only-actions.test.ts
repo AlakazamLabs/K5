@@ -8,7 +8,10 @@
 //    events — inside ROOM code is in ROOM_SITES, either gated (the file
 //    carries the named gate) or a TODO(M4-integrate) the file marks. A new
 //    room-code site fails here until someone decides it.
-// 3. The helpers: a room on another server may not run them; a room on
+// 3. The same call in any OTHER file (dialogs, Settings, stores) is in
+//    OTHER_SITES: gated, meant for this computer whatever the window shows, or
+//    only reading. One that changes something is never let off as reading.
+// 4. The helpers: a room on another server may not run them; a room on
 //    this computer may.
 
 import { describe, it, expect } from 'vitest'
@@ -111,6 +114,57 @@ const ROOM_SITES: Record<string, Site> = {
   'stores/tabs.ts k2_agents_list': { status: 'gated', gate: 'binding.localCommands' },
 }
 
+type OtherSite =
+  | { status: 'gated'; gate: string }
+  /** Meant for this computer, whatever server the window is on. */
+  | { status: 'here'; why: string }
+  /** Not gated yet: in a remote window it reads this computer's answer. */
+  | { status: 'reads' }
+
+/** Commands that only read. Nothing else may be `reads`. */
+const READ_ONLY = [
+  'fs_read_dir',
+  'k2_agents_get_editor_context',
+  'k2_agents_list',
+  'k2_agents_preview_schedule',
+  'k2_inbox_count',
+  'k2_skills_list',
+  'k2_workspace_get_show_heartbeat_sessions',
+]
+
+const OTHER_SITES: Record<string, OtherSite> = {
+  'App.tsx projects_open_focus_window': { status: 'gated', gate: 'room.localCommands' },
+  'components/AIFileEditor/AIFileEditor.tsx fs_read_dir': { status: 'reads' },
+  'components/AIFileEditor/AIFileEditor.tsx fs_unwatch_dir': { status: 'gated', gate: '!isRemoteScope(primaryScope())' },
+  'components/AIFileEditor/AIFileEditor.tsx fs_watch_dir': { status: 'gated', gate: '!isRemoteScope(primaryScope())' },
+  'components/AgentPersonaEditor/AgentPersonaEditor.tsx k2_agents_get_editor_context': { status: 'reads' },
+  'components/HeartbeatScheduleDialog/HeartbeatScheduleDialog.tsx k2_agents_install_heartbeat': { status: 'here', why: 'refreshes this computer’s own wake job; takes no path' },
+  'components/HeartbeatScheduleDialog/HeartbeatScheduleDialog.tsx k2_agents_preview_schedule': { status: 'reads' },
+  'components/HeartbeatScheduleDialog/HeartbeatScheduleDialog.tsx k2_agents_update_heartbeat_projects': { status: 'here', why: 'refreshes this computer’s own wake job; takes no path' },
+  'components/RemoveWorkspaceDialog/RemoveWorkspaceDialog.tsx k2_agents_teardown_workspace': { status: 'gated', gate: 'const filesElsewhere = remote || isWebClient()' },
+  'components/Settings/sections/CanonicalAgentModal.tsx fs_read_dir': { status: 'reads' },
+  'components/Settings/sections/EditorsSection.tsx projects_get_all_editors': { status: 'here', why: 'the editors installed here' },
+  'components/Settings/sections/EditorsSection.tsx projects_refresh_editors': { status: 'here', why: 'the editors installed here' },
+  'components/Settings/sections/ProjectsSection.tsx k2_agents_list': { status: 'reads' },
+  'components/Settings/sections/ProjectsSection.tsx k2_inbox_count': { status: 'reads' },
+  'components/Settings/sections/ProjectsSection.tsx k2_skills_list': { status: 'reads' },
+  'components/Settings/sections/ProjectsSection.tsx k2_workspace_get_show_heartbeat_sessions': { status: 'reads' },
+  'components/Settings/sections/WakeSchedulerSection.tsx k2_heartbeat_fires_list_all': { status: 'gated', gate: "!== 'local'" },
+  'components/Settings/sections/WakeSchedulerSection.tsx k2_heartbeat_list_all': { status: 'gated', gate: "!== 'local'" },
+  'components/Sidebar/IconRail.tsx projects_open_focus_window': { status: 'gated', gate: "activeHost === 'local'" },
+  'components/Sidebar/IconRail.tsx projects_open_in_editor': { status: 'gated', gate: "activeHost === 'local'" },
+  'components/Sidebar/IconRail.tsx projects_open_in_finder': { status: 'gated', gate: "activeHost === 'local'" },
+  'components/Sidebar/agent-row-menu.ts projects_open_focus_window': { status: 'gated', gate: "activeHost === 'local'" },
+  'components/Sidebar/agent-row-menu.ts projects_open_in_editor': { status: 'gated', gate: "activeHost === 'local'" },
+  'components/Sidebar/agent-row-menu.ts projects_open_in_finder': { status: 'gated', gate: "activeHost === 'local'" },
+  'lib/clone-pull.ts projects_pick_folder': { status: 'here', why: 'a pull always lands on this computer’s disk' },
+  'lib/heartbeat-delivery.ts k2_heartbeat_set_session': { status: 'gated', gate: "=== 'local'" },
+  'lib/installed-editors.ts projects_get_editors': { status: 'here', why: 'the editors installed here' },
+  'lib/pick-workspace-folder.ts projects_pick_folder': { status: 'gated', gate: "=== 'local'" },
+  'stores/active-agents.ts k2_workspace_get_show_heartbeat_sessions': { status: 'reads' },
+  'stores/heartbeat-sessions.ts k2_agents_list': { status: 'gated', gate: 'localCommands' },
+}
+
 describe('local-only actions catalog (MS67)', () => {
   const all = sites(SOURCE_FILES, false)
   const used = new Set([...all.values()].flat())
@@ -159,6 +213,26 @@ describe('room-code sites are each decided (MS67)', () => {
       const src = read(file)
       if (site.status === 'gated' && !src.includes(site.gate)) bad.push(`${key}: missing gate ${site.gate}`)
       if (site.status === 'todo' && !src.includes('TODO(M4-integrate)')) bad.push(`${key}: missing TODO(M4-integrate)`)
+    }
+    expect(bad).toEqual([])
+  })
+})
+
+describe('every other file’s sites are each decided', () => {
+  const found = sites(SOURCE_FILES.filter((f) => !ROOM_FILES.includes(f)), false)
+  const keys = [...found.entries()].flatMap(([f, names]) => names.map((n) => `${f} ${n}`)).sort()
+
+  it('every local call outside rooms is in OTHER_SITES, and nothing else is', () => {
+    expect(keys.filter((k) => !(k in OTHER_SITES))).toEqual([])
+    expect(Object.keys(OTHER_SITES).filter((k) => !keys.includes(k))).toEqual([])
+  })
+
+  it('a gated site’s file carries its gate; only a command that reads is let off as reading', () => {
+    const bad: string[] = []
+    for (const [key, site] of Object.entries(OTHER_SITES)) {
+      const [file, command] = key.split(' ')
+      if (site.status === 'gated' && !read(file).includes(site.gate)) bad.push(`${key}: missing gate ${site.gate}`)
+      if (site.status === 'reads' && !READ_ONLY.includes(command)) bad.push(`${key}: changes something`)
     }
     expect(bad).toEqual([])
   })

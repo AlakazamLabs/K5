@@ -56,6 +56,8 @@ vi.mock('../../stores/projects', () => ({
     }),
 }))
 
+import { PRODUCT_NAME } from '@/lib/brand'
+import { useConnectHostStore } from '@/stores/connect-host'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { useRemoveWorkspaceDialogStore } from '../../stores/remove-workspace-dialog'
 import RemoveWorkspaceDialog from './RemoveWorkspaceDialog'
@@ -187,5 +189,69 @@ describe('Remove Workspace teardown modes', () => {
     act(() => useRemoveWorkspaceDialogStore.getState().open({ projectId: 'ws-ops', projectName: 'Ops', projectPath: '/ws/ops' }))
     rerender(<RemoveWorkspaceDialog />)
     expect(screen.getByRole('button', { name: 'Remove workspace' })).toBeTruthy()
+  })
+})
+
+describe('Remove Workspace in a window on another server, or in the browser', () => {
+  const ONLY_THERE = `Only the ${PRODUCT_NAME} app on the computer that has this folder can do this.`
+  const here = useConnectHostStore.getState().activeHost
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    act(() => useConnectHostStore.setState({ activeHost: here }))
+  })
+  const elsewhere = {
+    'another server': () => useConnectHostStore.setState({ activeHost: { id: 'b', hostname: 'other.example.com', port: 443, token: 't' } as never }),
+    'the browser': () => vi.stubEnv('VITE_WEB', 'true'),
+  }
+
+  for (const [name, go] of Object.entries(elsewhere)) {
+    it(`${name}: the two choices about files are off, and this computer's command is never called`, async () => {
+      go()
+      render(<RemoveWorkspaceDialog />)
+      // By mouse, and as the keyboard does it: the arrow keys pick a radio.
+      for (const radio of screen.getAllByRole('radio').slice(1)) {
+        fireEvent.keyDown(radio, { key: 'ArrowDown' })
+        fireEvent.keyDown(radio, { key: ' ' })
+        fireEvent.click(radio)
+      }
+      for (const title of ['Keep current context', `Restore files from before ${PRODUCT_NAME}`]) fireEvent.click(screen.getByText(title))
+      const button = screen.getAllByRole('button').find((b) => /remove/i.test(b.textContent ?? '')) as HTMLButtonElement
+      fireEvent.click(button)
+      await waitFor(() => expect(h.calls).toContain('remove ws-sales'))
+      expect(h.invokes).toEqual([])
+      act(() => useRemoveWorkspaceDialogStore.getState().open({ projectId: 'ws-sales', projectName: 'Sales', projectPath: '/ws/sales' }))
+      expect((screen.getAllByRole('radio') as HTMLInputElement[]).map((r) => [r.value, r.checked, r.disabled])).toEqual([
+        ['deregister_only', true, false],
+        ['keep_current', false, true],
+        ['restore_original', false, true],
+      ])
+      expect(screen.getByText(ONLY_THERE)).toBeTruthy()
+    })
+  }
+
+  it('the window moves to another server after a choice: nothing is done here', async () => {
+    render(<RemoveWorkspaceDialog />)
+    fireEvent.click(screen.getByText(`Restore files from before ${PRODUCT_NAME}`))
+    act(elsewhere['another server'])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove workspace' }))
+    await waitFor(() => expect(h.calls).toContain('remove ws-sales'))
+    expect(h.invokes).toEqual([])
+  })
+
+  it('the window moves to another server after the click: no file step, nothing removed, and the dialog says why', async () => {
+    h.apps = []
+    render(<RemoveWorkspaceDialog />)
+    fireEvent.click(screen.getByText('Keep current context'))
+    fireEvent.click(screen.getByRole('button', { name: 'Freeze context & remove' }))
+    act(elsewhere['another server'])
+    await waitFor(() => expect(useRemoveWorkspaceDialogStore.getState().error).toBe(ONLY_THERE))
+    expect(h.invokes).toEqual([])
+    expect(h.calls).not.toContain('remove ws-sales')
+  })
+
+  it('on this computer nothing is said and all three can be chosen', () => {
+    render(<RemoveWorkspaceDialog />)
+    expect(screen.queryByText(ONLY_THERE)).toBeNull()
+    expect((screen.getAllByRole('radio') as HTMLInputElement[]).some((r) => r.disabled)).toBe(false)
   })
 })

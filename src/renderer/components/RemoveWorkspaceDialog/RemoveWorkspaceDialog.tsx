@@ -12,6 +12,8 @@ import { REMOVE_WORKSPACE_Z } from '@/lib/overlay-layers'
 import { uninstallWorkspaceApps, workspaceAppIds } from '../Settings/sections/app-access-api'
 import { runRemoval, type RemovalStep } from './remove-workspace-flow'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { isWebClient } from '@/lib/is-web'
+import { useConnectHostStore } from '@/stores/connect-host'
 
 interface ModeOption {
   id: RemoveWorkspaceMode
@@ -40,6 +42,8 @@ const MODE_OPTIONS: ModeOption[] = [
   },
 ]
 
+const ONLY_THERE = `Only the ${PRODUCT_NAME} app on the computer that has this folder can do this.`
+
 export default function RemoveWorkspaceDialog(): React.JSX.Element | null {
   const isOpen = useRemoveWorkspaceDialogStore((s) => s.isOpen)
   const isPending = useRemoveWorkspaceDialogStore((s) => s.isPending)
@@ -55,7 +59,14 @@ export default function RemoveWorkspaceDialog(): React.JSX.Element | null {
   const removeProject = useProjectsStore((s) => s.removeProject)
 
   const titleId = useId()
-  const [mode, setMode] = useState<RemoveWorkspaceMode>('deregister_only')
+  const [chosen, setMode] = useState<RemoveWorkspaceMode>('deregister_only')
+  // The app changes files only on this computer. In a window on another
+  // server, and in the browser, the folder is elsewhere: the same path here
+  // would be another workspace's. Only removing it is left there, whatever
+  // was chosen before the window went to that server.
+  const remote = useConnectHostStore((s) => s.activeHost !== 'local')
+  const filesElsewhere = remote || isWebClient()
+  const mode = filesElsewhere ? 'deregister_only' : chosen
   // 0.46.7: a workspace that maintains Apps. "apps": which ones (uninstall
   // them first?); "loss": what people would lose (remove anyway?).
   const [step, setStep] = useState<Exclude<RemovalStep, { kind: 'done' }> | null>(null)
@@ -84,6 +95,8 @@ export default function RemoveWorkspaceDialog(): React.JSX.Element | null {
           uninstallApps: uninstallWorkspaceApps,
           teardown: async () => {
             if (mode === 'deregister_only') return
+            // The window may have gone to another server since the click.
+            if (useConnectHostStore.getState().activeHost !== 'local') throw new Error(ONLY_THERE)
             const teardownResults = await invoke<RemoveWorkspaceResult[]>('k2_agents_teardown_workspace', {
               projectPath,
               mode,
@@ -188,7 +201,9 @@ export default function RemoveWorkspaceDialog(): React.JSX.Element | null {
               {MODE_OPTIONS.map((opt) => (
                 <label
                   key={opt.id}
-                  className={`flex gap-2.5 p-2.5 border cursor-pointer transition-colors ${
+                  className={`flex gap-2.5 p-2.5 border transition-colors ${
+                    filesElsewhere && opt.id !== 'deregister_only' ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                  } ${
                     mode === opt.id
                       ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10'
                       : 'border-[var(--color-border)] bg-[var(--color-bg)]/30 hover:bg-[var(--color-bg)]/50'
@@ -199,7 +214,7 @@ export default function RemoveWorkspaceDialog(): React.JSX.Element | null {
                     value={opt.id}
                     checked={mode === opt.id}
                     onChange={() => setMode(opt.id)}
-                    disabled={isPending}
+                    disabled={isPending || (filesElsewhere && opt.id !== 'deregister_only')}
                     className="mt-0.5"
                   />
                   <div className="flex-1 min-w-0">
@@ -213,6 +228,9 @@ export default function RemoveWorkspaceDialog(): React.JSX.Element | null {
                 </label>
               ))}
             </div>
+            {filesElsewhere ? (
+              <p className="mt-2 text-[11px] text-[var(--color-text-secondary)] leading-snug">{ONLY_THERE}</p>
+            ) : null}
             <div className="mt-3 text-[10px] text-[var(--color-text-muted)] leading-snug">
               <span className="text-[var(--color-text-secondary)]">Nothing is destroyed.</span>{' '}
               <span className="font-mono">.k2/</span> (including archives) is always preserved, so you can
