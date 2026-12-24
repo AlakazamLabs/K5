@@ -56,7 +56,8 @@ const PUSH_EVERY: Duration = Duration::from_secs(60 * 60);
 /// What a session's transcript last said, and the file it was read from.
 struct Seen {
     path: PathBuf,
-    stamp: Stamp,
+    /// `None`: look again, the desk hasn't got its word yet.
+    stamp: Option<Stamp>,
     since: i64,
     gone: Option<Gone>,
 }
@@ -93,7 +94,7 @@ pub(crate) fn look(session: &str, path: Option<&Path>, since: i64, project: Opti
         return;
     };
     let now = transcript_tail::stamp(path);
-    if seen().get(session).is_some_and(|s| s.path == path && Some(s.stamp) == now && s.since == since) {
+    if seen().get(session).is_some_and(|s| s.path == path && s.stamp.is_some() && s.stamp == now && s.since == since) {
         return;
     }
     // One that couldn't be read says nothing, and is looked at again.
@@ -106,18 +107,21 @@ pub(crate) fn look(session: &str, path: Option<&Path>, since: i64, project: Opti
         Some(Answer::Failed(gone, _)) => Some(gone),
         _ => None,
     };
-    seen().insert(session.to_string(), Seen { path: path.to_path_buf(), stamp, since, gone });
+    seen().insert(session.to_string(), Seen { path: path.to_path_buf(), stamp: Some(stamp), since, gone });
     let Some(answer) = answer else { return };
-    // A normal answer is news only while somebody was told.
-    let news = told_any(|told| match gone {
+    // From the first failure on, every session's normal answers go to the
+    // desk: an agent may answer again in a new session.
+    let news = ever_failed(|failed| match gone {
         Some(_) => {
-            told.store(true, Ordering::SeqCst);
+            failed.store(true, Ordering::SeqCst);
             true
         }
-        None => told.load(Ordering::SeqCst),
+        None => failed.load(Ordering::SeqCst),
     });
-    if news {
-        to_desk(Word { session: session.to_string(), project: project.map(str::to_string), answer });
+    if news && !to_desk(Word { session: session.to_string(), project: project.map(str::to_string), answer }) {
+        if let Some(s) = seen().get_mut(session) {
+            s.stamp = None;
+        }
     }
 }
 
@@ -134,24 +138,34 @@ pub(crate) fn hint(session: &str) -> Option<String> {
 
 // ── The desk ────────────────────────────────────────────────────────
 
-/// Is an agent's people told, or about to be?
+/// Has any session failed since this daemon started? Never false again, so
+/// no answer after a failure is lost.
 #[cfg(not(test))]
-fn told_any<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
-    static TOLD: AtomicBool = AtomicBool::new(false);
-    f(&TOLD)
+fn ever_failed<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
+    static FAILED: AtomicBool = AtomicBool::new(false);
+    f(&FAILED)
 }
 
-/// The desk's own thread: the follower only drops a word in its box.
+/// Every word to the desk, one after the other. A word it panics on is lost,
+/// not the ones after it.
+fn serve(words: impl IntoIterator<Item = Word>, mut hear: impl FnMut(&Word)) {
+    for word in words {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hear(&word))).is_err() {
+            log_debug!("[login-expired] a word about session {} failed", word.session);
+        }
+    }
+}
+
+/// The desk's own thread: the follower only drops a word in its box. False
+/// when the box is full: say it again later.
 #[cfg(not(test))]
-fn to_desk(word: Word) {
-    use std::sync::mpsc::{channel, Sender};
-    static BOX: LazyLock<Mutex<Option<Sender<Word>>>> = LazyLock::new(|| {
-        let (tx, rx) = channel::<Word>();
+fn to_desk(word: Word) -> bool {
+    use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+    static BOX: LazyLock<Mutex<Option<SyncSender<Word>>>> = LazyLock::new(|| {
+        let (tx, rx) = sync_channel::<Word>(256);
         let desk = move || {
             let mut desk = Desk::default();
-            for word in rx {
-                desk.hear(&word, Instant::now());
-            }
+            serve(rx, |word| desk.hear(word, Instant::now()));
         };
         let started = std::thread::Builder::new().name("login-expired".into()).spawn(desk);
         if let Err(e) = &started {
@@ -159,26 +173,44 @@ fn to_desk(word: Word) {
         }
         Mutex::new(started.ok().map(|_| tx))
     });
-    if let Some(tx) = BOX.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-        let _ = tx.send(word);
+    let full = match BOX.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        Some(tx) => matches!(tx.try_send(word), Err(TrySendError::Full(_))),
+        None => false,
+    };
+    if full {
+        log_debug!("[login-expired] the box is full; said again at the next look");
     }
+    !full
 }
 
 #[cfg(test)]
 thread_local! {
-    static TOLD: AtomicBool = const { AtomicBool::new(false) };
+    static FAILED: AtomicBool = const { AtomicBool::new(false) };
     /// What this test's looks said, for a desk of its own.
     static WORDS: std::cell::RefCell<Vec<Word>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FULL: AtomicBool = const { AtomicBool::new(false) };
+}
+
+/// Tests may share a thread: every one that looks starts with this.
+#[cfg(test)]
+pub(crate) fn reset_for_tests() {
+    FAILED.with(|f| f.store(false, Ordering::SeqCst));
+    FULL.with(|f| f.store(false, Ordering::SeqCst));
+    take_words();
 }
 
 #[cfg(test)]
-fn told_any<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
-    TOLD.with(f)
+fn ever_failed<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
+    FAILED.with(f)
 }
 
 #[cfg(test)]
-fn to_desk(word: Word) {
-    WORDS.with(|w| w.borrow_mut().push(word));
+fn to_desk(word: Word) -> bool {
+    let room = !FULL.with(|f| f.load(Ordering::SeqCst));
+    if room {
+        WORDS.with(|w| w.borrow_mut().push(word));
+    }
+    room
 }
 
 /// What the looks on this thread said since the last call.
@@ -193,6 +225,8 @@ struct Told {
     session: String,
     /// When the message failed (ms).
     at: i64,
+    /// When they were told.
+    told: Instant,
 }
 
 /// Tells an agent's people, one word after the other. It alone writes on
@@ -207,6 +241,12 @@ pub(crate) struct Desk {
 
 impl Desk {
     pub(crate) fn hear(&mut self, word: &Word, now: Instant) {
+        // Older ones keep nobody quiet any more, whether or not their agent
+        // is still there.
+        self.told.retain(|_, t| now.saturating_duration_since(t.told) < Duration::from_millis(AGAIN_AFTER_MS as u64));
+        if self.told.is_empty() && matches!(word.answer, Answer::Normal(_)) {
+            return;
+        }
         let Some(place) = LiveWorld.place(&word.session, word.project.as_deref()) else {
             log_debug!("[login-expired] session {} belongs to no agent", word.session);
             return;
@@ -215,8 +255,11 @@ impl Desk {
             Answer::Failed(gone, at) => self.failed(&place.addr, &word.session, gone, at, now),
             Answer::Normal(at) => self.answered(&place.addr, &word.session, at),
         }
-        let any = !self.told.is_empty();
-        told_any(|told| told.store(any, Ordering::SeqCst));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remembers(&self) -> usize {
+        self.told.len()
     }
 
     /// One line per agent, unless its people know, and one push an hour.
@@ -232,7 +275,7 @@ impl Desk {
                 return;
             }
         };
-        self.told.insert(addr.to_string(), Told { session: session.to_string(), at });
+        self.told.insert(addr.to_string(), Told { session: session.to_string(), at, told: now });
         if self.pushed.is_some_and(|last| now.saturating_duration_since(last) < PUSH_EVERY) {
             return;
         }

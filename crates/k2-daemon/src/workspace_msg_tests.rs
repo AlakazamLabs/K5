@@ -1011,6 +1011,7 @@ fn ok_response_serializes_to_canonical_shape() {
 /// nothing of it.
 #[test]
 fn only_a_sender_on_this_server_hears_of_a_missing_login() {
+    crate::login_expired::reset_for_tests();
     let sid = uuid::Uuid::new_v4().to_string();
     let scratch = crate::test_support::Scratch::new();
     let file = scratch.path().join("conv.jsonl");

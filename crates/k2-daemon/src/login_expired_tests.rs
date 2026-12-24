@@ -26,14 +26,14 @@ fn normal(text: &str) -> Value {
     line_for_tests(CONV, text, false, 1_000)
 }
 
-fn last(path: &Path) -> Option<Answer> {
+fn last_of(path: &Path) -> Option<Answer> {
     last_answer(path).expect("a readable transcript").1
 }
 
 #[test]
 fn only_claudes_own_error_on_the_main_thread_says_it() {
     let scratch = crate::test_support::Scratch::new();
-    let read = |last: Value| last(&write(scratch.path(), &[normal("hello"), last]));
+    let read = |last: Value| last_of(&write(scratch.path(), &[normal("hello"), last]));
     let with = |k: &str, to: Value| {
         let mut v = error();
         v[k] = to;
@@ -75,9 +75,9 @@ fn a_long_transcript_is_read_at_its_end_only() {
     f.set_len(300 * 1024 * 1024).expect("a sparse 300 MB");
     f.seek(SeekFrom::End(0)).expect("end");
     f.write_all(b"\n{\"type\":\"user\"}\n").expect("append");
-    assert_eq!(last(&path), None, "the start is out of reach");
+    assert_eq!(last_of(&path), None, "the start is out of reach");
     writeln!(f, "{}", error()).expect("append");
-    assert_eq!(last(&path), Some(Answer::Failed(Gone::Expired, 2_000)));
+    assert_eq!(last_of(&path), Some(Answer::Failed(Gone::Expired, 2_000)));
     assert!(last_answer(&scratch.path().join("gone.jsonl")).is_err());
 }
 
@@ -86,6 +86,7 @@ fn a_long_transcript_is_read_at_its_end_only() {
 #[test]
 fn it_ends_with_the_next_normal_answer() {
     let scratch = crate::test_support::Scratch::new();
+    reset_for_tests();
     let sid = uuid::Uuid::new_v4().to_string();
     let see = |lines: &[Value]| {
         look(&sid, Some(&write(scratch.path(), lines)), 0, None);
@@ -117,6 +118,7 @@ fn it_ends_with_the_next_normal_answer() {
 #[test]
 fn a_look_only_notices() {
     let scratch = crate::test_support::Scratch::new();
+    reset_for_tests();
     let sid = uuid::Uuid::new_v4().to_string();
     let see = |lines: &[Value]| look(&sid, Some(&write(scratch.path(), lines)), 0, Some("p"));
     see(&[normal("hello")]);
@@ -131,10 +133,43 @@ fn a_look_only_notices() {
     look(&sid, None, 0, None);
 }
 
+/// A full box: the hint stands, and the next look says it again though the
+/// file is the same.
+#[test]
+fn a_full_box_only_delays_the_word() {
+    reset_for_tests();
+    let scratch = crate::test_support::Scratch::new();
+    let sid = uuid::Uuid::new_v4().to_string();
+    let file = write(scratch.path(), &[error()]);
+    FULL.with(|f| f.store(true, Ordering::SeqCst));
+    look(&sid, Some(&file), 0, None);
+    assert_eq!(take_words(), vec![]);
+    assert!(hint(&sid).is_some());
+    FULL.with(|f| f.store(false, Ordering::SeqCst));
+    look(&sid, Some(&file), 0, None);
+    assert_eq!(take_words().len(), 1);
+    look(&sid, Some(&file), 0, None);
+    assert_eq!(take_words(), vec![], "once is enough");
+    look(&sid, None, 0, None);
+}
+
+/// A word the desk panics on doesn't end the desk.
+#[test]
+fn the_desk_goes_on_after_a_panic() {
+    let word = |session: &str| Word { session: session.into(), project: None, answer: Answer::Normal(1) };
+    let mut heard = Vec::new();
+    serve(vec![word("a"), word("b"), word("c")], |w| {
+        assert_ne!(w.session, "b", "a word it can't take");
+        heard.push(w.session.clone());
+    });
+    assert_eq!(heard, vec!["a".to_string(), "c".to_string()]);
+}
+
 /// The follower: an error from before this run of the session says nothing,
 /// one of a session kept over a restart does.
 #[test]
 fn an_error_from_before_the_session_started_says_nothing() {
+    reset_for_tests();
     let _home = crate::test_support::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     let home = std::env::var_os("HOME").map(PathBuf::from).expect("HOME");

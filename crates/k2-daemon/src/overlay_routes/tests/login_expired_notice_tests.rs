@@ -29,11 +29,16 @@ impl Agent {
         Self { handle, project, conv, sid: uuid::Uuid::new_v4().to_string(), dir: crate::test_support::Scratch::new() }
     }
 
-    /// Its last answer, as the follower sees it and the desk hears it.
-    fn says(&self, desk: &mut Desk, text: &str, error: bool, at: i64, now: Instant) {
+    /// Its last answer, as the follower sees it.
+    fn answers(&self, text: &str, error: bool, at: i64) {
         let file = self.dir.path().join(format!("{}.jsonl", self.conv));
         std::fs::write(&file, format!("{}\n", line(&self.conv, text, error, at))).expect("transcript");
         le::look(&self.sid, Some(&file), 0, Some(&self.project));
+    }
+
+    /// The same, and the desk hears it at once.
+    fn says(&self, desk: &mut Desk, text: &str, error: bool, at: i64, now: Instant) {
+        self.answers(text, error, at);
         for word in le::take_words() {
             desk.hear(&word, now);
         }
@@ -52,6 +57,7 @@ fn phone(login: &str) {
 
 #[test]
 fn ten_failed_messages_are_one_line_and_one_push() {
+    le::reset_for_tests();
     let _home = crate::test_support::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     phone("owner");
@@ -91,6 +97,7 @@ fn ten_failed_messages_are_one_line_and_one_push() {
 /// Agents that share a login: a line each, one push. An hour later another.
 #[test]
 fn agents_that_fail_together_are_a_line_each_and_one_push() {
+    le::reset_for_tests();
     let _home = crate::test_support::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     phone("owner");
@@ -109,9 +116,65 @@ fn agents_that_fail_together_are_a_line_each_and_one_push() {
     assert_eq!(fails("le", 60), (1, 1), "an hour later");
 }
 
+/// One agent answers again while the word of another's failure still waits:
+/// the other's next answer counts all the same.
+#[test]
+fn an_answer_counts_while_a_failure_waits() {
+    le::reset_for_tests();
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (a, b, mut desk) = (Agent::new("lwa"), Agent::new("lwb"), Desk::default());
+    let (t, now) = (chrono::Utc::now().timestamp_millis(), Instant::now());
+    a.says(&mut desk, WORDS, true, t, now);
+    b.answers(WORDS, true, t);
+    let waits = le::take_words();
+    a.says(&mut desk, "I am back", false, t + 1, now);
+    b.answers("so am I", false, t + 1);
+    for word in waits.into_iter().chain(le::take_words()) {
+        desk.hear(&word, now);
+    }
+    assert_eq!(b.lines().len(), 1);
+    b.says(&mut desk, WORDS, true, t + 2, now);
+    assert_eq!(b.lines().len(), 2, "it had answered: its next failure is news");
+}
+
+/// An agent that answers again in a new session, which never failed itself.
+#[test]
+fn a_new_session_of_the_agent_ends_it_too() {
+    le::reset_for_tests();
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (mut a, mut desk) = (Agent::new("lnew"), Desk::default());
+    let (t, now) = (chrono::Utc::now().timestamp_millis(), Instant::now());
+    a.says(&mut desk, WORDS, true, t, now);
+    le::look(&a.sid, None, 0, None);
+    a.sid = uuid::Uuid::new_v4().to_string();
+    a.says(&mut desk, "hello again", false, t + 1, now);
+    a.says(&mut desk, WORDS, true, t + 2, now);
+    assert_eq!(a.lines().len(), 2);
+}
+
+/// What the desk remembers of an agent goes after a day, also when nobody
+/// hears of that agent again.
+#[test]
+fn the_desk_forgets_after_a_day() {
+    le::reset_for_tests();
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (a, b, mut desk) = (Agent::new("lfa"), Agent::new("lfb"), Desk::default());
+    let (t, start) = (chrono::Utc::now().timestamp_millis(), Instant::now());
+    let day = Duration::from_millis(DAY as u64);
+    a.says(&mut desk, WORDS, true, t, start);
+    b.says(&mut desk, WORDS, true, t, start + day - Duration::from_secs(1));
+    assert_eq!(desk.remembers(), 2);
+    b.says(&mut desk, WORDS, true, t + 1, start + day);
+    assert_eq!(desk.remembers(), 1);
+}
+
 /// A push nobody got doesn't use up the hour.
 #[test]
 fn a_push_that_reached_nobody_does_not_count() {
+    le::reset_for_tests();
     let _home = crate::test_support::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     let (mut desk, now) = (Desk::default(), Instant::now());
@@ -137,6 +200,7 @@ fn a_push_that_reached_nobody_does_not_count() {
 /// Signing in is for Owners and Admins: no Member's phone rings for it.
 #[test]
 fn only_owners_and_admins_are_pushed() {
+    le::reset_for_tests();
     let _home = crate::test_support::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     for (name, role) in [("lexp-mem", Role::Member), ("lexp-adm", Role::Admin)] {
@@ -155,6 +219,7 @@ fn only_owners_and_admins_are_pushed() {
 /// the newest line, not live, not in a quote.
 #[test]
 fn an_apps_guest_never_sees_the_line() {
+    le::reset_for_tests();
     let _home = crate::test_support::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     let (a, mut desk) = (Agent::new("lgst"), Desk::default());
