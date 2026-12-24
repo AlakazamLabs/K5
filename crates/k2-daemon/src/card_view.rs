@@ -175,6 +175,26 @@ pub(crate) fn stub_at(doc: &OverlayDoc, now: i64) -> Value {
     })
 }
 
+/// The chat update card once it left the Thread (closed by the daemon, nobody
+/// dismissed it): the empty closed card every client leaves out, so nobody
+/// reads that an administrator answered it. `None`: still there, or any other
+/// card.
+fn left(doc: &OverlayDoc) -> Option<Value> {
+    let c = doc.choice.as_ref()?;
+    let ours = c.action.as_ref().is_some_and(|a| a.id == crate::sew::update_card::CARD_ACTION);
+    (ours && c.status == "voided" && c.closed_as.is_none()).then(|| {
+        json!({
+            "id": doc.id,
+            "kind": "choice",
+            "choice": { "prompt": "", "options": [], "allow_custom": false, "status": "voided" },
+            "cardTier": "admin",
+            "canAnswer": false,
+            "canAnswerWhy": "closed",
+            "createdAt": doc.created_at,
+        })
+    })
+}
+
 /// Add the `cards=3` fields to a serialized card doc (the stored doc
 /// `doc` is the source of truth; `out` is its JSON, possibly already
 /// projected for `cards=2`). Not a card: untouched.
@@ -205,7 +225,7 @@ pub(crate) fn decorate_at(out: &mut Value, doc: &OverlayDoc, looker: Looker<'_>,
 /// The doc JSON a `cards=3` looker gets: the stub, or the decorated doc.
 pub(crate) fn view(doc_json: Value, doc: &OverlayDoc, looker: Looker<'_>) -> Value {
     if stubbed(doc, looker) {
-        return stub(doc);
+        return left(doc).unwrap_or_else(|| stub(doc));
     }
     let mut out = doc_json;
     decorate(&mut out, doc, looker);

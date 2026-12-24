@@ -26,6 +26,35 @@ pub(super) fn answer_env() -> Option<Env<'static>> {
     ANSWER_ENV.with(|e| *e.borrow())
 }
 
+/// Where a test steps in while a tap runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Moment {
+    /// Everything is checked, the card isn't taken yet.
+    BeforeClaim,
+    /// The card is taken, the update isn't asked for yet.
+    BeforeStart,
+}
+
+type Step = Box<dyn FnOnce()>;
+
+thread_local! {
+    static STEP: RefCell<Option<(Moment, Step)>> = const { RefCell::new(None) };
+}
+
+pub(super) fn at(now: Moment) {
+    let step = STEP.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.as_ref().is_some_and(|(m, _)| *m == now) { s.take() } else { None }
+    });
+    if let Some((_, f)) = step {
+        f();
+    }
+}
+
+fn step_in(at: Moment, f: impl FnOnce() + 'static) {
+    STEP.with(|s| *s.borrow_mut() = Some((at, Box::new(f))));
+}
+
 struct Ws {
     id: String,
     handle: String,
@@ -354,14 +383,12 @@ fn the_tap_asks_once_more_then_updates_and_the_card_tells_how_it_went() {
     // Another admin sees the same card and settles it for everybody.
     let (st, v) = t.tap(&confirm, UPDATE_NOW, "ana");
     assert_eq!(st, "200 OK", "{v}");
-    assert_eq!(t.message(&confirm), updating_words());
+    // It was over before the answer was: the card says how it ended.
+    assert_eq!(t.message(&confirm), DONE);
     assert_eq!(store::load().unwrap().installed_version.as_deref(), Some("0.0.2"));
     let (st, _) = t.tap(&confirm, UPDATE_NOW, OWNER);
     assert_eq!((st.as_str(), t.updates()), ("409 Conflict", 1), "a second tap does nothing twice");
 
-    t.later(5);
-    t.tick();
-    assert_eq!(t.message(&confirm), DONE);
     t.later(DONE_FOR);
     t.tick();
     for id in [&first, &confirm] {
@@ -602,4 +629,305 @@ fn it_never_pushes() {
         .filter(|e| matches!(e, k2_core::push::PushEvent::ThreadPost(p) if p.conversation_id == t.ws.conv))
         .collect();
     assert!(rang.is_empty(), "{rang:?}");
+}
+
+// ── one tap, one update ──────────────────────────────────────────────
+
+/// Settings and the command line, and an agent that manages chat, may update
+/// there; on the card only the owner and admins count.
+#[test]
+fn nobody_else_answers_whatever_they_may_do_elsewhere() {
+    let t = t();
+    login("vic", k2_core::connect_users::Role::VoiceChat);
+    k2_core::db::shared().lock().execute("UPDATE projects SET agents_can_manage_chat = 1", []).expect("switch");
+    t.tick();
+    let (id, _) = t.card();
+    let mut agent = HashMap::new();
+    agent.insert("cell_session_id".to_string(), "s1".to_string());
+    let mut widget = HashMap::new();
+    widget.insert("origin".to_string(), "garden".to_string());
+    let body = json!({"addr": t.ws.handle, "id": id, "answer": UPDATE}).to_string();
+    for (params, who) in [(agent, OWNER), (widget, OWNER), (HashMap::new(), "vic"), (HashMap::new(), "agent")] {
+        let r = crate::overlay_routes::dispatch_post_as("/cli/thread/answer", &params, body.as_bytes(), who);
+        assert_eq!(r.status, "403 Forbidden", "{who} {params:?}: {}", r.body);
+    }
+    // An App user, even one who may post in that room.
+    let guest = k2_core::skin::SkinPass {
+        id: "guest-pass".into(),
+        principal_id: Some("p1".into()),
+        username: "guest".into(),
+        caps: vec!["thread:read".into(), "thread:post".into(), "chat:respond".into()],
+        rooms: vec![t.ws.id.clone()],
+        session: false,
+        room_policy: k2_core::skin::RoomPolicy::new(),
+        app: String::new(),
+        room_paths: Default::default(),
+        expires_at: None,
+        chat: false,
+    };
+    let r = crate::overlay_routes::with_request_skin(Some(guest), || crate::overlay_routes::dispatch_post_as("/cli/thread/answer", &HashMap::new(), body.as_bytes(), "guest"));
+    assert_eq!(r.status, "403 Forbidden", "a guest: {}", r.body);
+    // Past the route's own gate the tap asks again who it is.
+    for who in ["vic", "agent", "nobody"] {
+        assert!(matches!(answer(&t.ws.conv, &id, UPDATE, who, None), Err(Not::Now(_))), "{who}");
+    }
+    assert_eq!((t.card().0, t.updates()), (id, 0));
+}
+
+/// Two people at the same moment: one puts the card away while the other's
+/// tap is being checked. The card is closed, so nothing starts.
+#[test]
+fn a_card_put_away_during_the_tap_starts_nothing() {
+    for (first_step, label) in [(true, UPDATE), (false, UPDATE_NOW)] {
+        let t = t();
+        t.tick();
+        let (mut id, _) = t.card();
+        if !first_step {
+            assert_eq!(t.tap(&id, UPDATE, OWNER).0, "200 OK");
+            id = t.card().0;
+        }
+        let (addr, card) = (t.ws.handle.clone(), id.clone());
+        step_in(Moment::BeforeClaim, move || {
+            let b = json!({"addr": addr, "id": card}).to_string();
+            let r = crate::overlay_routes::dispatch_post_as("/cli/thread/void", &HashMap::new(), b.as_bytes(), OWNER);
+            assert_eq!(r.status, "200 OK", "{}", r.body);
+        });
+        let (st, v) = t.tap(&id, label, OWNER);
+        assert_eq!((st.as_str(), v["error"]["code"].as_str()), ("409 Conflict", Some("card_not_pending")), "{label}: {v}");
+        assert_eq!(t.updates(), 0, "{label}: nothing starts");
+        assert_eq!(t.choice(&id).closed_as.as_deref(), Some("dismissed"));
+        t.tick();
+        t.none("put away counts");
+        t.later(3 * DAY + 60);
+        t.tick();
+        assert_eq!(t.card().1.prompt, ready_words(), "and comes back as usual");
+    }
+}
+
+/// The other way round: once a tap has the card, it can't be put away.
+#[test]
+fn a_taken_card_cant_be_put_away() {
+    let t = t();
+    t.tick();
+    let (first, _) = t.card();
+    assert_eq!(t.tap(&first, UPDATE, OWNER).0, "200 OK");
+    let (id, _) = t.card();
+    let (addr, card, conv) = (t.ws.handle.clone(), id.clone(), t.ws.conv.clone());
+    step_in(Moment::BeforeStart, move || {
+        let c = overlay::get_thread_doc(&conv, &card).unwrap().unwrap().choice.unwrap();
+        assert_eq!(c.action.unwrap().result.unwrap()["message"], updating_words().as_str());
+        let b = json!({"addr": addr, "id": card}).to_string();
+        let r = crate::overlay_routes::dispatch_post_as("/cli/thread/void", &HashMap::new(), b.as_bytes(), OWNER);
+        assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    });
+    assert_eq!(t.tap(&id, UPDATE_NOW, OWNER).0, "200 OK");
+    assert_eq!((t.updates(), t.message(&id).as_str()), (1, DONE));
+}
+
+/// Another update has the server when this one asks: only this tap's own
+/// claim is undone.
+#[test]
+fn a_refused_start_gives_the_card_back() {
+    let t = t();
+    t.tick();
+    let (first, _) = t.card();
+    assert_eq!(t.tap(&first, UPDATE, OWNER).0, "200 OK");
+    let (id, _) = t.card();
+    let latch = t.env.latch;
+    step_in(Moment::BeforeStart, move || latch.store(true, std::sync::atomic::Ordering::SeqCst));
+    let (st, v) = t.tap(&id, UPDATE_NOW, OWNER);
+    assert_eq!((st.as_str(), v["error"]["hint"].as_str()), ("409 Conflict", Some(NOT_STARTED)), "{v}");
+    let (again, c) = t.card();
+    assert_eq!((again.as_str(), c.answer, t.message(&id).as_str()), (id.as_str(), None, ""), "it waits as before");
+    latch.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(t.tap(&id, UPDATE_NOW, OWNER).0, "200 OK");
+    assert_eq!(t.updates(), 1);
+}
+
+#[test]
+fn a_refused_start_never_undoes_newer_news() {
+    let t = t();
+    t.tick();
+    let (first, _) = t.card();
+    assert_eq!(t.tap(&first, UPDATE, OWNER).0, "200 OK");
+    let (id, _) = t.card();
+    let env = t.env;
+    step_in(Moment::BeforeStart, move || {
+        // Settings did it meanwhile, and the look after it wrote it down.
+        let r = handle_env(env, ROUTE, &Who::Owner, b"{}", &HashMap::new(), false);
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        env.latch.store(true, std::sync::atomic::Ordering::SeqCst);
+        store::update(1, |r| r.status = "upgrading".into()).unwrap();
+    });
+    let (st, _) = t.tap(&id, UPDATE_NOW, OWNER);
+    assert_eq!((st.as_str(), t.updates()), ("409 Conflict", 1), "once");
+    assert_eq!(t.message(&id), DONE, "the newer line stays");
+    assert_eq!(load(&t.env).unwrap().card.unwrap().kind, Kind::Done);
+}
+
+#[test]
+fn already_up_to_date_when_asked_says_so() {
+    let t = t();
+    t.tick();
+    let (first, _) = t.card();
+    assert_eq!(t.tap(&first, UPDATE, OWNER).0, "200 OK");
+    let (id, _) = t.card();
+    let ops = t.ops;
+    step_in(Moment::BeforeStart, move || *ops.on_disk.lock().unwrap() = Some("0.0.2".into()));
+    let (st, v) = t.tap(&id, UPDATE_NOW, OWNER);
+    assert_eq!((st.as_str(), t.updates()), ("200 OK", 0), "{v}");
+    assert_eq!(t.message(&id), DONE, "never left at updating");
+    t.later(DONE_FOR);
+    t.tick();
+    assert_eq!(t.choice(&id).status, "voided");
+}
+
+/// The daemon stops between noting the update and taking the card, or right
+/// after taking it: never two cards, never a card stuck at updating.
+#[test]
+fn a_stop_in_between_leaves_one_card() {
+    let t = t();
+    t.tick();
+    let (first, _) = t.card();
+    assert_eq!(t.tap(&first, UPDATE, OWNER).0, "200 OK");
+    let (id, _) = t.card();
+    let mut st = load(&t.env).unwrap();
+    let noted = Card { kind: Kind::Updating, at: t.env.ops.now(), ..st.card.clone().unwrap() };
+    st.card = Some(noted.clone());
+    save(&t.env, Some(&st)).unwrap();
+    t.tick();
+    assert_eq!(t.card().0, id, "not taken: it still waits");
+    assert_eq!(load(&t.env).unwrap().card.unwrap().kind, Kind::Confirm, "and can be tapped");
+
+    save(&t.env, Some(&st)).unwrap();
+    assert!(claim(&noted, UPDATE_NOW, None, &updating_words()).is_ok());
+    t.later(LOST_AFTER);
+    t.tick();
+    assert_eq!(t.message(&id), NOT_FINISHED);
+    let (new, c) = t.card();
+    assert_eq!((new != id, c.prompt), (true, ready_words()), "one fresh card");
+
+    // A card that was posted and never noted goes when the next one comes.
+    let stray = post(Some((&t.ws.id, &t.ws.conv)), Kind::Confirm, "stray", UPDATE_NOW, "0.0.2", t.env.ops.now()).unwrap();
+    let mut st = load(&t.env).unwrap();
+    st.card = None;
+    save(&t.env, Some(&st)).unwrap();
+    t.tick();
+    assert_ne!(t.card().0, stray.id);
+}
+
+#[test]
+fn a_seen_failure_leaves_with_the_cards_before_it() {
+    for how in ["answered", "put away"] {
+        let t = t();
+        t.tick();
+        let (first, _) = t.card();
+        assert_eq!(t.tap(&first, UPDATE, OWNER).0, "200 OK");
+        let now = t.env.ops.now();
+        store::update(1, |r| {
+            r.status = "error".into();
+            r.upgrade_progress = Some(json!({"to": "0.0.2", "result": "rollback_failed", "finishedAt": now}));
+        })
+        .unwrap();
+        t.tick();
+        let (failed, _) = t.card();
+        t.later(60);
+        t.tick();
+        assert_eq!(t.card().0, failed, "it stays until somebody has seen it");
+        assert_eq!(t.choice(&first).status, "answered");
+        let (st, v) = if how == "answered" { t.tap(&failed, GOT_IT, OWNER) } else { t.put_away(&failed, OWNER) };
+        assert_eq!(st, "200 OK", "{v}");
+        t.tick();
+        t.none(how);
+        assert_eq!(t.choice(&first).status, "voided", "{how}: the earlier card left too");
+        let left = load(&t.env).unwrap();
+        assert_eq!((left.card, left.answered.len()), (None, 0), "{how}");
+    }
+}
+
+// ── where it goes ────────────────────────────────────────────────────
+
+#[test]
+fn it_leaves_a_retired_agent_and_app_rooms_come_last() {
+    let t = t();
+    let second = workspace("second", true);
+    let mut policy = k2_core::skin::RoomPolicy::new();
+    policy.insert(t.ws.id.clone(), vec!["thread:read".into()]);
+    k2_core::skin::create_role_for_app("guests", &policy, None).expect("role");
+    t.tick();
+    let on = |id: &str| overlay::get_thread_doc(&second.conv, id).unwrap().is_some();
+    let (id, _) = t.card();
+    assert!(on(&id), "not in the room App users are let into");
+
+    // Its agent is retired: the card moves, in time not days.
+    let third = workspace("third", true);
+    let gone = k2_core::agent_retirement::Retirement {
+        project_id: second.id.clone(),
+        retired_at: 1_764_115_200_000,
+        retired_by: "owner-token".into(),
+        door: "owner-token".into(),
+        note: String::new(),
+        successor: String::new(),
+    };
+    k2_core::agent_retirement::set(&k2_core::db::shared().lock(), &gone, &[]).expect("retire");
+    t.later(60);
+    t.tick();
+    let (id, _) = t.card();
+    let on = |id: &str| overlay::get_thread_doc(&third.conv, id).unwrap().is_some();
+    assert!(on(&id), "never a retired agent's Thread");
+
+    // Its workspace is gone: a new one, at once, not after three days.
+    k2_core::db::shared().lock().execute("DELETE FROM projects WHERE id = ?1", [&third.id]).expect("delete");
+    t.later(60);
+    t.tick();
+    let (moved, _) = t.card();
+    assert!(moved != id && !on(&moved), "in the only Thread left");
+    assert_eq!(t.tap(&moved, UPDATE, OWNER).0, "200 OK");
+}
+
+#[test]
+fn a_member_reads_nothing_untrue_once_it_left() {
+    use crate::card_view::{view, Looker, STUB_KIND};
+    let t = t();
+    login("mia", k2_core::connect_users::Role::Member);
+    let member = crate::permission::view::viewer_of_login("mia");
+    let seen = |id: &str| {
+        let d = overlay::get_thread_doc(&t.ws.conv, id).unwrap().unwrap();
+        view(serde_json::to_value(&d).unwrap(), &d, Looker::Person(&member))
+    };
+    t.tick();
+    let (id, _) = t.card();
+    assert_eq!(seen(&id)["kind"], STUB_KIND);
+    let r = handle_env(t.env, ROUTE, &Who::Owner, b"{}", &HashMap::new(), false);
+    assert_eq!(r.status, "200 OK");
+    let gone = seen(&id);
+    assert_eq!((gone["kind"].as_str(), gone["choice"]["status"].as_str(), gone["choice"]["prompt"].as_str()), (Some("choice"), Some("voided"), Some("")), "{gone}");
+    assert!(!gone.to_string().contains("administrator") && !gone.to_string().contains(CARD_ACTION), "{gone}");
+
+    // Any other card the daemon takes down is drawn as before.
+    let other = overlay::CardAction { id: "tunnel.names-released".into(), params: json!({}), dedupe: "x".into(), result: None, view: None };
+    let posted = crate::overlay_routes::present_action_card(Some(&t.ws.conv), &t.ws.id, "q", &["ok"], other, false, overlay::now_secs() + 60, crate::overlay_routes::CardAudience::Logins(vec![])).unwrap();
+    let crate::overlay_routes::Presented::Card { id, .. } = posted else { panic!("{posted:?}") };
+    overlay::void_card(&t.ws.conv, &t.ws.id, &id, None).unwrap();
+    assert_eq!(seen(&id)["text"], crate::card_view::STUB_DONE);
+}
+
+/// An admin's paired watch acts as a Member; the phone it is paired through
+/// answers.
+#[test]
+fn a_paired_watch_never_answers() {
+    use k2_core::connect_users as cu;
+    use k2_core::terminal::write_floor::with_credential;
+    let t = t();
+    login("ana", cu::Role::Admin);
+    let epoch = cu::live_user_epoch("ana").expect("epoch");
+    let phone = cu::create_device_session("ana", epoch, "ios-c", "Phone", "user:ana", true).expect("phone");
+    let sid = cu::validate_device_session(&phone).expect("live").1;
+    let watch = cu::create_child_session("ana", epoch, &sid, "watch-c", "Watch", true).expect("watch").token;
+    t.tick();
+    let (id, _) = t.card();
+    let (st, v) = with_credential(Some(watch.as_str().into()), || t.tap(&id, UPDATE, "ana"));
+    assert_eq!(st, "403 Forbidden", "{v}");
+    assert_eq!(t.card().0, id);
+    assert_eq!(with_credential(Some(phone.as_str().into()), || t.tap(&id, UPDATE, "ana")).0, "200 OK");
 }

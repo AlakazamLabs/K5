@@ -1205,6 +1205,52 @@ pub fn shrink_closed_action_card(conversation_id: &str, card_id: &str, prompt: &
     Ok(CardCallback { conversation_id: conversation_id.to_string(), doc_id: doc.id.clone(), seq: item.seq, doc, inject_line: String::new() })
 }
 
+/// Answer a **pending** action card and write its first `result` in one step,
+/// before its action runs. Whoever closes the card first has it: a dismiss, an
+/// expiry or another answer before this refuses it (`CARD_NOT_PENDING`), and
+/// after it finds the card closed. `answer` is one of the card's options.
+pub fn claim_action_card(conversation_id: &str, card_id: &str, answer: &str, by: Option<PostAuthor>, result: serde_json::Value) -> Result<CardCallback, CardError> {
+    let _guard = WRITE.lock();
+    let item = thread_item(conversation_id, card_id)?;
+    let mut doc = item.doc;
+    if doc.imported.is_some() {
+        return Err(CardError::refused(IMPORTED_READ_ONLY));
+    }
+    if doc.is_due(doc::now_secs()) || !doc.is_pending_choice() {
+        return Err(CardError::refused(CARD_NOT_PENDING));
+    }
+    let choice = doc.choice.as_mut().expect("pending choice");
+    if !choice.options.iter().any(|o| o.label == answer) {
+        return Err(CardError::refused(format!("'{answer}' is not an option on this card")));
+    }
+    let action = choice.action.as_mut().ok_or_else(|| CardError::refused("the card has no action"))?;
+    action.result = Some(result);
+    choice.status = "answered".to_string();
+    choice.answer = Some(answer.to_string());
+    choice.answered_by = by;
+    choice.answered_at = Some(doc::now_secs());
+    store::put_card_doc(conversation_id, item.seq, &doc).map_err(CardError::Store)?;
+    Ok(CardCallback { conversation_id: conversation_id.to_string(), doc_id: doc.id.clone(), seq: item.seq, doc, inject_line: String::new() })
+}
+
+/// Undo a [`claim_action_card`] whose action didn't start: the card waits
+/// again. Only while `result` is still the one the claim wrote; `None`: the
+/// card moved on since, and stays as it is.
+pub fn release_action_card(conversation_id: &str, card_id: &str, result: &serde_json::Value) -> Result<Option<CardCallback>, String> {
+    let _guard = WRITE.lock();
+    let item = thread_item(conversation_id, card_id)?;
+    let mut doc = item.doc;
+    let Some(choice) = doc.choice.as_mut().filter(|c| c.status == "answered") else { return Ok(None) };
+    let Some(action) = choice.action.as_mut().filter(|a| a.result.as_ref() == Some(result)) else { return Ok(None) };
+    action.result = None;
+    choice.status = "pending".to_string();
+    choice.answer = None;
+    choice.answered_by = None;
+    choice.answered_at = None;
+    store::put_card_doc(conversation_id, item.seq, &doc)?;
+    Ok(Some(CardCallback { conversation_id: conversation_id.to_string(), doc_id: doc.id.clone(), seq: item.seq, doc, inject_line: String::new() }))
+}
+
 /// Take an **answered** action card out of the Thread: it becomes a card the
 /// daemon closed itself (`voided`, no `closedAs`), which clients don't draw.
 /// For a card whose answer is only news for a moment. Same id, same seq;

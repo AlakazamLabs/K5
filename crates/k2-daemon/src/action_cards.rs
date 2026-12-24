@@ -105,9 +105,6 @@ pub fn run(action: &CardAction, answer: &str, by: &str) -> Result<J, String> {
         crate::compute_reboot_card::CARD_ACTION => crate::compute_reboot_card::run_card(&action.params, answer, by),
         // prd-permission-card-tiers-v1 §2.5: the email approval card.
         crate::mail::send_card::ACTION => crate::mail::send_card::run_card(&action.params, answer, by),
-        // A newer chat server came with this build: the owner's or an
-        // admin's update, as in Settings.
-        crate::sew::update_card::CARD_ACTION => crate::sew::update_card::run_card(&action.params, answer, by),
         other => Err(format!("{PRODUCT_NAME} doesn't know the card action '{other}'")),
     }
 }

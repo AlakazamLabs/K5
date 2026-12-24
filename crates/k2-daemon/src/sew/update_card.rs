@@ -17,11 +17,15 @@
 //! - takes every card down once the server is up to date, whoever did it;
 //! - says when an update didn't finish, with the next step.
 //!
+//! One tap, one update: a tap first takes the card ([`overlay::claim_action_card`],
+//! the lock a dismiss needs too) and only then starts anything. If the start is
+//! refused, that tap's own claim is undone and nothing newer.
+//!
 //! It never pushes. What it remembers is one small record beside the chat
 //! server's others ([`RECORD`]), so a restart changes nothing.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
@@ -48,7 +52,7 @@ const AGAIN: i64 = 3 * 86_400;
 const HELPER_WAIT: i64 = 30 * 60;
 /// How long "Chat and calls are up to date." stays.
 const DONE_FOR: i64 = 5 * 60;
-/// An update that was started but left no trace (the daemon stopped in
+/// An update that was asked for and left no trace (the daemon stopped in
 /// between) stops counting as running after this.
 const LOST_AFTER: i64 = 10 * 60;
 
@@ -59,6 +63,8 @@ pub(crate) const GOT_IT: &str = "Got it";
 /// How long chat and calls are away, wherever a card says it.
 const AWAY: &str = "about 11 seconds";
 pub(crate) const DONE: &str = "Chat and calls are up to date.";
+const CONFIRM_BELOW: &str = "Confirm it on the next card.";
+const NOTED: &str = "Noted.";
 const NOT_FINISHED: &str = "The update didn’t finish.";
 const IN_USE: &str = "Not updated: a call or recording is running. Try again when it ends.";
 const ALREADY_RUNNING: &str = "Not updated twice: an update is already running.";
@@ -151,48 +157,82 @@ fn save(env: &Env, st: Option<&State>) -> Result<(), String> {
 
 // ── the cards ────────────────────────────────────────────────────────
 
-/// Post `kind` on `at` (a project and its conversation), or on the first
-/// workspace that has a Thread. No push.
+/// The Threads a card may go on, best first: never a retired agent's, and a
+/// workspace that App users are let into only when there is no other.
+fn places() -> Vec<(String, String)> {
+    let all = match k2_core::projects_ops::projects_list() {
+        Ok(all) => all,
+        Err(e) => {
+            log_debug!("[chat-update] no workspaces to post on: {e}");
+            return Vec::new();
+        }
+    };
+    let mut shared: HashSet<String> = HashSet::new();
+    shared.extend(k2_core::skin::list_roles().unwrap_or_default().into_iter().flat_map(|r| r.room_policy.into_keys()));
+    shared.extend(k2_core::skin::list_tokens().unwrap_or_default().into_iter().flat_map(|t| t.rooms));
+    let mut places: Vec<(String, String)> = all.into_iter().filter_map(|p| home_of(&p.id).map(|c| (p.id, c))).collect();
+    places.sort_by_key(|(p, _)| shared.contains(p));
+    places
+}
+
+/// The Thread people see for `project` now; none for a retired agent.
+fn home_of(project: &str) -> Option<String> {
+    crate::overlay_routes::pinned_chat_of(project).filter(|_| !k2_core::agent_retirement::is_retired(project))
+}
+
+/// Post `kind` on `at` (a project and its conversation), or on the best
+/// Thread there is. No push. No other card of ours is left waiting.
 fn post(at: Option<(&str, &str)>, kind: Kind, prompt: &str, option: &str, version: &str, now: i64) -> Option<Card> {
     let step = json!(kind);
     let action = overlay::CardAction {
         id: CARD_ACTION.into(),
         params: json!({"version": version, "step": step, "at": now, "subject": "the chat update"}),
-        dedupe: format!("chat-update-{}", step.as_str().unwrap_or_default()),
+        dedupe: "chat-update".into(),
         result: None,
         view: None,
     };
-    let places: Vec<(String, String)> = match at {
-        Some((p, c)) => vec![(p.into(), c.into())],
-        None => match k2_core::projects_ops::projects_list() {
-            Ok(all) => all.into_iter().filter_map(|p| crate::overlay_routes::pinned_chat_of(&p.id).map(|c| (p.id, c))).collect(),
-            Err(e) => {
-                log_debug!("[chat-update] no workspaces to post on: {e}");
-                return None;
-            }
-        },
+    let to = match at {
+        Some((p, c)) => vec![(p.to_string(), c.to_string())],
+        None => places(),
     };
-    for (project, conversation) in places {
+    for (project, conversation) in to {
         // The tick replaces it after AGAIN; the hour is slack for that.
         let expires = overlay::now_secs() + AGAIN + 3600;
         let audience = crate::overlay_routes::CardAudience::Logins(Vec::new());
         match crate::overlay_routes::present_action_card(Some(&conversation), &project, prompt, &[option], action.clone(), true, expires, audience) {
-            Ok(crate::overlay_routes::Presented::Card { id, .. }) => return Some(Card { kind, project, conversation, id, at: now }),
+            Ok(crate::overlay_routes::Presented::Card { id, .. }) => {
+                only(&id);
+                return Some(Card { kind, project, conversation, id, at: now });
+            }
             other => log_debug!("[chat-update] card on {project}: {other:?}"),
         }
     }
     None
 }
 
+/// Take down every waiting card of ours but `keep` (one a stopped daemon
+/// posted and never noted down).
+fn only(keep: &str) {
+    for (conversation, id) in overlay::waiting_cards(None, overlay::now_secs()).unwrap_or_default() {
+        let ours = id != keep
+            && matches!(overlay::get_thread_doc(&conversation, &id), Ok(Some(d)) if d.choice.as_ref().and_then(|c| c.action.as_ref()).is_some_and(|a| a.id == CARD_ACTION));
+        if ours {
+            void(&conversation, "", &id);
+        }
+    }
+}
+
+fn void(conversation: &str, project: &str, id: &str) {
+    match overlay::void_card(conversation, project, id, None) {
+        Ok(cb) => crate::overlay_routes::publish_action_frame(&cb),
+        Err(e) => log_debug!("[chat-update] take down {id}: {e}"),
+    }
+}
+
 /// Take a card nobody answered down.
 fn take_down(card: Option<Card>) {
-    let Some(c) = card else { return };
-    if !matches!(state_of(&c), Seen::Open) {
-        return;
-    }
-    match overlay::void_card(&c.conversation, &c.project, &c.id, None) {
-        Ok(cb) => crate::overlay_routes::publish_action_frame(&cb),
-        Err(e) => log_debug!("[chat-update] take down {}: {e}", c.id),
+    if let Some(c) = card.filter(|c| is_open(c)) {
+        void(&c.conversation, &c.project, &c.id);
     }
 }
 
@@ -207,32 +247,39 @@ fn clear_answered(cards: &mut Vec<Card>) {
 }
 
 /// Write the line under an answered card's button.
-fn say(c: &Card, message: &str) -> bool {
+fn say(c: &Card, message: &str) {
     match overlay::record_action_result(&c.conversation, &c.id, json!({"message": message})) {
-        Ok(cb) => {
-            crate::overlay_routes::publish_action_frame(&cb);
-            true
-        }
-        Err(e) => {
-            log_debug!("[chat-update] result on {}: {}", c.id, String::from(e));
-            false
-        }
+        Ok(cb) => crate::overlay_routes::publish_action_frame(&cb),
+        Err(e) => log_debug!("[chat-update] result on {}: {}", c.id, String::from(e)),
     }
 }
 
 enum Seen {
     Open,
-    /// Answered, dismissed, expired or gone, at this time.
+    /// Answered, dismissed or expired, at this time.
     Closed(i64),
+    /// Its workspace is gone or retired, or shows another Thread now.
+    Gone,
+}
+
+fn is_open(c: &Card) -> bool {
+    matches!(overlay::get_thread_doc(&c.conversation, &c.id), Ok(Some(d)) if d.is_pending_choice() && !d.is_due(overlay::now_secs()))
 }
 
 fn state_of(c: &Card) -> Seen {
-    match overlay::get_thread_doc(&c.conversation, &c.id) {
-        Ok(Some(d)) if d.is_pending_choice() && !d.is_due(overlay::now_secs()) => Seen::Open,
-        Ok(Some(d)) => Seen::Closed(d.choice.and_then(|c| c.answered_at).unwrap_or(c.at)),
-        Ok(None) => Seen::Closed(c.at),
+    let doc = match overlay::get_thread_doc(&c.conversation, &c.id) {
+        Ok(d) => d,
         // Unreadable now: leave it, the next tick looks again.
-        Err(_) => Seen::Open,
+        Err(_) => return Seen::Open,
+    };
+    let at_home = home_of(&c.project).as_deref() == Some(c.conversation.as_str());
+    match doc {
+        Some(d) if d.is_pending_choice() && !d.is_due(overlay::now_secs()) => {
+            if at_home { Seen::Open } else { Seen::Gone }
+        }
+        Some(d) => Seen::Closed(d.choice.and_then(|c| c.answered_at).unwrap_or(c.at)),
+        None if at_home => Seen::Closed(c.at),
+        None => Seen::Gone,
     }
 }
 
@@ -304,9 +351,8 @@ fn look(env: &Env) {
     let before = load(env);
     let (released, row) = (env.ops.sew_released(), store::load());
     let Some(row) = row.filter(|_| released) else {
-        if let Some(mut st) = before {
-            take_down(st.card.take());
-            clear_answered(&mut st.answered);
+        if let Some(st) = before {
+            leave(st);
             log_save(env, None);
         }
         return;
@@ -315,15 +361,21 @@ fn look(env: &Env) {
     let mut st = match before {
         Some(s) if s.version == version => s,
         other => {
-            if let Some(mut old) = other {
-                take_down(old.card.take());
-                clear_answered(&mut old.answered);
+            if let Some(old) = other {
+                leave(old);
             }
             State { version: version.into(), since: now, ..Default::default() }
         }
     };
     decide(env, &mut st, &row, now);
     log_save(env, Some(&st));
+}
+
+/// Every card of `st` leaves the Threads.
+fn leave(mut st: State) {
+    take_down(st.card.clone());
+    st.answered.extend(st.card.take());
+    clear_answered(&mut st.answered);
 }
 
 fn log_save(env: &Env, st: Option<&State>) {
@@ -334,6 +386,11 @@ fn log_save(env: &Env, st: Option<&State>) {
 
 fn decide(env: &Env, st: &mut State, row: &Row, now: i64) {
     let end = ended(row, &st.version, st.since);
+    // Noted as updating, but the card was never taken: the daemon stopped in
+    // between, and nothing was started.
+    if let Some(c) = st.card.as_mut().filter(|c| c.kind == Kind::Updating && is_open(c)) {
+        c.kind = Kind::Confirm;
+    }
     let started = st.card.clone().filter(|c| c.kind == Kind::Updating);
     if row.status == "upgrading" {
         if started.is_none() {
@@ -352,19 +409,14 @@ fn decide(env: &Env, st: &mut State, row: &Row, now: i64) {
     // The update this card started: say how it went.
     if let Some(c) = started {
         let mine = end.as_ref().filter(|e| e.at >= c.at);
-        let words = match mine {
-            Some(e) if e.done => DONE,
-            Some(_) => NOT_FINISHED,
-            None if current => DONE,
+        let done = match mine {
+            Some(e) => e.done,
+            None if current => true,
             None if now - c.at < LOST_AFTER => return,
-            None => NOT_FINISHED,
+            None => false,
         };
-        // Its answer is written right after the update starts: a very short
-        // update can end first, then the next tick says it.
-        if !say(&c, words) && now - c.at < LOST_AFTER {
-            return;
-        }
-        if words == DONE {
+        say(&c, if done { DONE } else { NOT_FINISHED });
+        if done {
             st.card = Some(Card { kind: Kind::Done, at: now, ..c });
         } else {
             st.answered.push(c);
@@ -377,6 +429,15 @@ fn decide(env: &Env, st: &mut State, row: &Row, now: i64) {
         }
         st.answered.push(c);
         st.card = None;
+    }
+
+    if let Some(c) = st.card.clone() {
+        if matches!(state_of(&c), Seen::Gone) {
+            if c.kind == Kind::Failed {
+                st.failure_told = None;
+            }
+            take_down(st.card.take());
+        }
     }
 
     if let Some(e) = end.as_ref().filter(|e| !e.done) {
@@ -394,10 +455,10 @@ fn decide(env: &Env, st: &mut State, row: &Row, now: i64) {
     }
 
     if !pending {
-        if !st.card.as_ref().is_some_and(|c| c.kind == Kind::Failed) {
-            take_down(st.card.take());
-        }
-        if st.card.is_none() {
+        // What went wrong stays until somebody has seen it.
+        if st.card.as_ref().is_none_or(|c| c.kind != Kind::Failed || !is_open(c)) {
+            take_down(st.card.clone());
+            st.answered.extend(st.card.take());
             clear_answered(&mut st.answered);
         }
         st.current |= current;
@@ -419,12 +480,14 @@ fn decide(env: &Env, st: &mut State, row: &Row, now: i64) {
                 helper_up = true;
             }
             // Left alone all that time: a fresh one takes its place.
-            Seen::Open => take_down(st.card.take()),
+            Seen::Open | Seen::Gone => take_down(st.card.take()),
             Seen::Closed(at) => {
                 st.not_before = Some(at + AGAIN);
                 st.helper_put_away = c.kind == Kind::Helper;
                 st.card = None;
                 st.answered.push(c);
+                // Nor one that a stopped daemon posted after it.
+                only("");
             }
         }
     }
@@ -461,7 +524,7 @@ fn person(by: &str) -> Option<Who> {
     if crate::session_author::is_owner_token(by) {
         return Some(Who::Owner);
     }
-    if k2_core::connect_users::is_reserved_username(by) {
+    if k2_core::connect_users::is_reserved_username(by) || !k2_core::connect_users::is_active_owner_or_admin(by) {
         return None;
     }
     k2_core::connect_users::role_for_user(by).map(|role| Who::Login { username: by.to_string(), role })
@@ -485,32 +548,81 @@ fn answer_env() -> (Env<'static>, bool) {
     (sup::live(), true)
 }
 
-/// A person's tap (the answer route already checked who, and the option).
-pub(crate) fn run_card(params: &Value, answer: &str, by: &str) -> Result<Value, String> {
-    if answer == GOT_IT {
-        return Ok(json!({"message": "Noted."}));
+/// Why a tap did nothing.
+pub(crate) enum Not {
+    /// Somebody closed the card first.
+    Taken,
+    /// In words, for the person; the card still waits.
+    Now(String),
+}
+
+impl From<&str> for Not {
+    fn from(why: &str) -> Self {
+        Not::Now(why.to_string())
     }
+}
+
+/// Take `c` for this tap, with the first line under its button.
+fn claim(c: &Card, label: &str, by: Option<overlay::PostAuthor>, words: &str) -> Result<overlay::CardCallback, Not> {
+    #[cfg(test)]
+    tests::at(tests::Moment::BeforeClaim);
+    match overlay::claim_action_card(&c.conversation, &c.id, label, by, json!({"message": words})) {
+        Ok(cb) => {
+            crate::overlay_routes::publish_action_frame(&cb);
+            Ok(cb)
+        }
+        Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => Err(Not::Taken),
+        Err(e) => {
+            log_debug!("[chat-update] take {}: {}", c.id, String::from(e));
+            Err(NOT_STARTED.into())
+        }
+    }
+}
+
+/// Undo this tap's claim; `false` when the card moved on since.
+fn release(c: &Card, words: &str) -> bool {
+    match overlay::release_action_card(&c.conversation, &c.id, &json!({"message": words})) {
+        Ok(Some(cb)) => {
+            crate::overlay_routes::publish_action_frame(&cb);
+            true
+        }
+        Ok(None) => false,
+        Err(e) => {
+            log_debug!("[chat-update] give back {}: {e}", c.id);
+            false
+        }
+    }
+}
+
+/// A person's tap on `label`: takes the card, then does what it says. The
+/// answer route checked the person and the option; the person is checked
+/// here again. Returns the answered card (its frames are out).
+pub(crate) fn answer(conversation: &str, card_id: &str, label: &str, by: &str, author: Option<overlay::PostAuthor>) -> Result<overlay::CardCallback, Not> {
+    may(by, "answers").map_err(Not::Now)?;
     let who = person(by).ok_or(OUT_OF_DATE)?;
     let (env, behind) = answer_env();
     let env = &env;
-    let before = {
+    let first = updating_words();
+    let (up, mine, taken) = {
         let _one = one();
-        let st = load(env).filter(|s| params["version"] == s.version.as_str() && s.version == pinned().version).ok_or(OUT_OF_DATE)?;
+        let mut st = load(env).filter(|s| s.version == pinned().version).ok_or(OUT_OF_DATE)?;
         let row = store::load().ok_or(OUT_OF_DATE)?;
-        let up = st.card.clone().ok_or(OUT_OF_DATE)?;
-        if row.status == "upgrading" || up.kind == Kind::Updating {
+        let ours = |c: &Card| c.id == card_id && c.conversation == conversation;
+        if label == GOT_IT {
+            let c = st.card.clone().filter(|c| ours(c) && matches!(c.kind, Kind::Helper | Kind::Failed)).ok_or(OUT_OF_DATE)?;
+            return claim(&c, label, author, NOTED);
+        }
+        if row.status == "upgrading" || st.card.as_ref().is_some_and(|c| c.kind == Kind::Updating) {
             return Err(ALREADY_RUNNING.into());
         }
         if sup::pin_pending_for(Some(&row), &st.version).is_none() {
             look(env);
             return Err(DONE.into());
         }
-        if params["step"] != json!(up.kind) || params["at"] != up.at {
-            return Err(OUT_OF_DATE.into());
-        }
+        let up = st.card.clone().filter(|c| ours(c) && matches!(state_of(c), Seen::Open)).ok_or(OUT_OF_DATE)?;
         match would_start(env) {
             Start::Would => {}
-            Start::HelperBehind => return Err(helper_words()),
+            Start::HelperBehind => return Err(Not::Now(helper_words())),
             Start::Not(why) => {
                 log_debug!("[chat-update] {by}: {why}");
                 return Err(NOT_STARTED.into());
@@ -522,32 +634,65 @@ pub(crate) fn run_card(params: &Value, answer: &str, by: &str) -> Result<Value, 
         })? {
             return Err(IN_USE.into());
         }
-        let mut next = st.clone();
         let now = env.ops.now();
-        match (answer, up.kind) {
+        match (label, up.kind) {
             (UPDATE, Kind::Ready | Kind::Failed) => {
-                let c = post(Some((&up.project, &up.conversation)), Kind::Confirm, &confirm_words(), UPDATE_NOW, &st.version, now).ok_or(NOT_STARTED)?;
-                next.answered.push(up);
-                next.card = Some(c);
-                save(env, Some(&next))?;
-                return Ok(json!({"message": "Confirm it on the next card."}));
+                let taken = claim(&up, label, author, CONFIRM_BELOW)?;
+                let Some(next) = post(Some((&up.project, &up.conversation)), Kind::Confirm, &confirm_words(), UPDATE_NOW, &st.version, now) else {
+                    release(&up, CONFIRM_BELOW);
+                    return Err(NOT_STARTED.into());
+                };
+                st.answered.push(up);
+                st.card = Some(next);
+                log_save(env, Some(&st));
+                return Ok(taken);
             }
-            (UPDATE_NOW, Kind::Confirm) => {
-                next.card = Some(Card { kind: Kind::Updating, at: now, ..up });
-                save(env, Some(&next))?;
-            }
+            (UPDATE_NOW, Kind::Confirm) => {}
             _ => return Err(OUT_OF_DATE.into()),
         }
-        st
+        // Noted first, then taken: a daemon that stops in between finds the
+        // card still waiting and knows that nothing was started.
+        let mine = Card { kind: Kind::Updating, at: now, ..up.clone() };
+        let before = st.clone();
+        st.card = Some(mine.clone());
+        save(env, Some(&st)).map_err(|e| {
+            log_debug!("[chat-update] record not saved: {e}");
+            NOT_STARTED
+        })?;
+        match claim(&up, label, author, &first) {
+            Ok(taken) => (up, mine, taken),
+            Err(no) => {
+                log_save(env, Some(&before));
+                return Err(no);
+            }
+        }
     };
+    #[cfg(test)]
+    tests::at(tests::Moment::BeforeStart);
     let r = handle_env(*env, ROUTE, &who, b"{}", &HashMap::new(), behind);
-    if r.status.starts_with('2') {
-        return Ok(json!({"message": updating_words()}));
+    let body: Value = serde_json::from_str(&r.body).unwrap_or_default();
+    let ok = r.status.starts_with('2');
+    if ok && body["alreadyCurrent"] != true {
+        return Ok(taken);
+    }
+    // Nothing was started. Only what this tap wrote is changed.
+    let _one = one();
+    let mut st = load(env).unwrap_or_default();
+    let still_mine = st.card.as_ref() == Some(&mine);
+    if ok {
+        if still_mine {
+            say(&mine, DONE);
+            st.card = Some(Card { kind: Kind::Done, at: env.ops.now(), ..mine });
+            log_save(env, Some(&st));
+        }
+        return Ok(taken);
     }
     log_debug!("[chat-update] {by}: {}", r.body);
-    let _one = one();
-    save(env, Some(&before))?;
-    Err(NOT_STARTED.into())
+    if still_mine && release(&up, &first) {
+        st.card = Some(up);
+        log_save(env, Some(&st));
+    }
+    Err(if store::load().is_some_and(|r| r.status == "upgrading") { ALREADY_RUNNING } else { NOT_STARTED }.into())
 }
 
 #[cfg(test)]

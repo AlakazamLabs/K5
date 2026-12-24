@@ -27,7 +27,7 @@ pub(crate) mod thread_reason; // thread-reasons-v1: `error.reason` on a failed r
 mod lead_fields; // the lead agent's empty conversation: `lead` and `helloPending` on a first page
 mod card_gates; // who answers or dismisses an action card (the person gates)
 pub(crate) use card_gates::require_action_card_person;
-use card_gates::{action_card_gate, action_card_person_only, fire_action_card, refuse_action_card_non_person};
+use card_gates::{action_card_gate, action_card_person_only, fire_action_card, refuse_action_card_non_person, run_action_card};
 mod body;
 pub(crate) mod sender;
 use sender::{is_owner_default_sender, shown_sender, ChatterFrom, RESERVED_SENDER};
@@ -3926,31 +3926,33 @@ fn answer_action_card(
             return error_json("409 Conflict", "email_not_shown", hint);
         }
     }
-    let result = match crate::action_cards::run(&action, &answer, session_author) {
-        Ok(r) => r,
-        Err(e) => {
+    let by = card_actor_author(params, session_author);
+    let (result, claimed) = match run_action_card(&action, resolved, card_id, &answer, session_author, by.clone()) {
+        Ok(ran) => ran,
+        Err(Some(e)) => {
             log(&format!("action failed: {e}"));
             return error_json("409 Conflict", "action_failed", e);
         }
+        Err(None) => {
+            log("closed before it could be taken");
+            return card_not_pending_response(&resolved.conversation_id, card_id);
+        }
     };
     log(&format!("ok: {}", result["message"].as_str().unwrap_or_default()));
-    match overlay::answer_card(
-        &resolved.conversation_id,
-        &resolved.project_id,
-        card_id,
-        Some(&answer),
-        None,
-        card_actor_author(params, session_author),
-    ) {
+    let taken = claimed.is_some();
+    let answered = claimed.map(Ok).unwrap_or_else(|| overlay::answer_card(&resolved.conversation_id, &resolved.project_id, card_id, Some(&answer), None, by));
+    match answered {
         Ok(mut cb) => {
             // The agent is told what the card was about, not only the choice.
             cb.inject_line = crate::action_card_echo::answer_line(&action, &answer, cb.seq, &choice.prompt);
             // The card keeps what the action did (`choice.action.result`,
             // whose `message` every client shows under the chosen option),
-            // and the frame that goes out carries it.
-            match overlay::record_action_result(&resolved.conversation_id, card_id, result.clone()) {
-                Ok(with_result) => cb.doc = with_result.doc,
-                Err(e) => k2_core::log_debug!("[overlay] action card {card_id}: result not stored: {e}"),
+            // and the frame that goes out carries it. A card taken before its
+            // action ran has it already, maybe a newer one.
+            match (!taken).then(|| overlay::record_action_result(&resolved.conversation_id, card_id, result.clone())) {
+                None => {}
+                Some(Ok(with_result)) => cb.doc = with_result.doc,
+                Some(Err(e)) => k2_core::log_debug!("[overlay] action card {card_id}: result not stored: {e}"),
             }
             if let Some(after) = crate::action_cards::after_close(&action, &resolved.conversation_id, card_id) {
                 cb.doc = after.doc;
@@ -3979,7 +3981,9 @@ fn answer_action_card(
             }
             let from = card_actor_from(params, resolved, session_author);
             note_card_reader(params, session_author, &cb);
-            fire_action_card(resolved, &action, &from, cb.clone());
+            if !taken {
+                fire_action_card(resolved, &action, &from, cb.clone());
+            }
             CliResponse::ok_json(with_moved_from(
                 serde_json::json!({
                     "ok": true,

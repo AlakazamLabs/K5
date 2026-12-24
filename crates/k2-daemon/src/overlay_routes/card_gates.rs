@@ -105,6 +105,31 @@ pub(super) fn action_card_gate(
     require_action_card_person(params, session_author, verb)
 }
 
+/// Run a tapped card's action: its result, and the answered card when the
+/// action took it before it ran (its frames are out then). `Err(None)`: the
+/// card was closed first.
+pub(super) fn run_action_card(
+    action: &overlay::CardAction,
+    resolved: &ResolvedOverlay,
+    card_id: &str,
+    answer: &str,
+    session_author: &str,
+    by: Option<overlay::PostAuthor>,
+) -> Result<(serde_json::Value, Option<CardCallback>), Option<String>> {
+    use crate::sew::update_card as chat;
+    if action.id != chat::CARD_ACTION {
+        return crate::action_cards::run(action, answer, session_author).map(|r| (r, None)).map_err(Some);
+    }
+    match chat::answer(&resolved.conversation_id, card_id, answer, session_author, by) {
+        Ok(cb) => {
+            let result = cb.doc.choice.as_ref().and_then(|c| c.action.as_ref()).and_then(|a| a.result.clone()).unwrap_or_default();
+            Ok((result, Some(cb)))
+        }
+        Err(chat::Not::Taken) => Err(None),
+        Err(chat::Not::Now(why)) => Err(Some(why)),
+    }
+}
+
 /// Send an answered or dismissed action card's frame, and tell the Thread's
 /// agent when the card is its business.
 pub(super) fn fire_action_card(resolved: &ResolvedOverlay, action: &overlay::CardAction, from: &str, cb: CardCallback) {
