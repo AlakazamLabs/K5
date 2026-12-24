@@ -3,9 +3,26 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
+## 0.47.7-rc.4 — Test release
+
+- **The fourth test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. K5 offers it as an update only where "Get beta updates" is on (Settings); everyone else stays on 0.47.6.
+- **New since 0.47.7-rc.3:**
+  - **New terminal engine** (Settings, off by default; the Owner or an Admin turns it on): agent chats now run on it too. K5 Agent's own sessions keep the current one. On a Linux server that gives each agent its own identity, that agent's terminals run on it as well; agents with a folder fence keep the current engine.
+  - **Programs in a K5 terminal can tell they run in K5:** TERM_PROGRAM is K5, TERM_PROGRAM_VERSION the version.
+  - **The Owner can allow an agent's use of a vault key on compute from any of their devices,** the phone included.
+- **Fixed since rc.3:**
+  - A key typed just as Settings opened could reach a hidden agent's terminal. It now goes nowhere, and Esc and your shortcuts still work.
+  - A server that has only a k5.dev address is reached again after pairing.
+  - A command that ended at once could leave its session behind. It's now cleaned up right away.
+  - Moving or exporting a document checks the new place the way the document's own place is checked.
+  - The tunnel, a published service and the vault recognise a program K5 has just started, even when the computer is slow to report it.
+  - Long replies stay inside the Thread, and so do Home chats and wide tables.
+
+**Desktop mode (experimental):** a bottom bar that runs the full width of the window: a dock with your open windows, and the server switcher and the rest of the top bar beside it. The dock tucks itself away to a slim strip and comes back when you move to the bottom edge, or you can pin it. The top bar's controls move into the new bottom bar, and the window's own buttons move to the top of the sidebar on Mac and Linux; on Windows they stay at the top right. In Desktop mode the collapsed sidebar shows your agents as tiles with their names, like pinned agents on the phone, and opens into a grid of your first nine with the rest below; agents you've retired wait in a folded Retired section at the bottom of the open sidebar, ready to bring back. Overview (⇧⌘O on a Mac, Ctrl+Shift+O elsewhere) shows all your Desktop mode workspaces on the server side by side. In a narrow window the focused window takes the whole space, and windows there can't be moved or resized.
+
 ## 0.47.7-rc.3 — Test release
 
-- **The third test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. It isn't offered as an update; it's installed by hand.
+- **The third test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. K5 offers it as an update where "Get beta updates" is on.
 - **New since 0.47.7-rc.2:** on Mac and Linux, a new terminal engine you can switch on in Settings (off unless you turn it on), and terminals on it keep running when K5 restarts; an agent's sidecar can use any AI tool K5 lists, including models you've added and tools you've set up yourself; `k5 db query` runs one question on a database and shows the answer as a table, and it only reads unless you add `--write`; databases work on servers whose Postgres has no default cluster; Antigravity usage shows on Macs too; on Mac, your own picture appears in a call at once; Keep awake's Set up is one button.
 - **Fixed since rc.2:** short Thread messages fit their words, a choice's letters and an answer on its way are easier to read, and attachments sit inside the message box; a new document shows the folder it was really saved in; inbox items filed at the same moment each keep their own name; a restart of K5 and a restart of the terminal host wait for each other; Goose asks before it runs tools; K5 recognises the new ways Claude Code asks whether to trust a folder or repository.
 
