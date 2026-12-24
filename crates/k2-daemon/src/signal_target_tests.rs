@@ -29,6 +29,9 @@ struct Fx {
     senders: Vec<(&'static str, HookPrincipal, String, String)>,
     dir: PathBuf,
     _queue: k2_core::test_env::EnvVar,
+    /// The stand-in AI program's folder is first on the server's path: a
+    /// Member may type only into the program found there by its name.
+    _path: k2_core::test_env::EnvVar,
     _runtime: tokio::runtime::EnterGuard<'static>,
     _db: k2_core::db::TestDbGuard,
     _home: k2_core::test_env::TempHome,
@@ -46,8 +49,9 @@ impl Drop for Fx {
 }
 
 impl Fx {
-    /// Two workspaces, each with a main session (`cat`: what is typed shows)
-    /// and a person's shell tab (`sh`: what is typed runs).
+    /// Two workspaces, each with a main session (what is typed shows: `cat`,
+    /// and for ELSE a stand-in AI program that is one) and a person's shell
+    /// tab (`sh`: what is typed runs).
     fn new() -> Fx {
         let home = k2_core::test_env::TempHome::new();
         let db = k2_core::db::scoped_for_test();
@@ -66,9 +70,14 @@ impl Fx {
             .expect("project");
         }
         crate::providers::register_all();
-        let mut f = Fx { sessions: vec![], senders: vec![], dir, _queue: queue, _runtime: RUNTIME.enter(), _db: db, _home: home };
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let ai = bin.join("opencode");
+        k2_core::test_env::write_executable(&ai, "#!/bin/sh\nexec cat\n");
+        let path = k2_core::test_env::EnvVar::set("PATH", k2_core::test_env::path_list_prepend(&bin, std::env::var_os("PATH").unwrap_or_default()));
+        let mut f = Fx { sessions: vec![], senders: vec![], dir, _queue: queue, _path: path, _runtime: RUNTIME.enter(), _db: db, _home: home };
         f.start(OWN, "cat", SessionOrigin::Agent);
-        f.start(ELSE, "cat", SessionOrigin::Agent);
+        f.start(ELSE, &ai.to_string_lossy(), SessionOrigin::Agent);
         f.start(OWN_TAB, "sh", SessionOrigin::PersonShellTab);
         f.start(ELSE_TAB, "sh", SessionOrigin::PersonShellTab);
         f.sender("the agent", OWN, false);
@@ -79,6 +88,9 @@ impl Fx {
     }
 
     fn start(&mut self, key: &str, program: &str, origin: SessionOrigin) {
+        // The temp-HOME belt refuses any program outside the system bin dirs;
+        // the stand-in is the test's own.
+        let allow = k2_core::test_env::EnvVar::set(k2_core::terminal::agent_spawn_guard::ALLOW_REAL_ENV, "1");
         let s = k2_core::test_env::spawn_plain_pty(DaemonPtyConfig {
             session_id: SessionId::new(),
             cwd: Some(self.dir.clone()),
@@ -87,6 +99,7 @@ impl Fx {
             ..Default::default()
         })
         .expect("start a session");
+        drop(allow);
         crate::session_origin::record(s.session_id, origin);
         crate::v2_session_map::register(key.to_string(), s.clone());
         self.sessions.push((key.to_string(), s));
@@ -307,7 +320,8 @@ fn http(port: u16, token: &str, body: &Value) -> (u16, String) {
 
 /// Over the network a passport reaches no session either. The owner and a
 /// login can signal any workspace's agent (logins have no list of
-/// workspaces); a Member cannot signal a shell tab.
+/// workspaces); a Member's signal is typed only where an AI program runs, in
+/// no other program and in no shell tab.
 #[test]
 fn over_the_network_a_passport_is_refused_and_people_can_signal() {
     let f = Fx::new();
@@ -333,12 +347,21 @@ fn over_the_network_a_passport_is_refused_and_people_can_signal() {
         assert_eq!(f.found("NETPASS"), Vec::<String>::new());
         assert!(!f.screen(OWN).contains("NETPASS"));
 
-        for (who, token) in [("the owner", d.owner_token.as_str()), ("a Member", member.as_str())] {
+        let send = |to: &str, token: &str| {
             let mark = format!("BY{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-            let (status, out) = http(d.port, token, &signal(&agent(ELSE, "x"), "live", &mark));
-            assert_eq!(status, 200, "{who}: {out}");
+            let (status, out) = http(d.port, token, &signal(&agent(to, "x"), "live", &mark));
+            assert_eq!(status, 200, "to {to}: {out}");
+            mark
+        };
+        for (who, token) in [("the owner", d.owner_token.as_str()), ("a Member", member.as_str())] {
+            let mark = send(ELSE, token);
             assert!(f.shows(ELSE, &mark), "{who}: {}", f.screen(ELSE));
         }
+        // OWN's main session runs no AI program. The owner's signal after the
+        // Member's shows that the Member's had its time.
+        let (by_member, by_owner) = (send(OWN, &member), send(OWN, &d.owner_token));
+        assert!(f.shows(OWN, &by_owner), "the owner: {}", f.screen(OWN));
+        assert!(!f.screen(OWN).contains(&by_member), "a Member, no AI program: {}", f.screen(OWN));
         let (status, out) = http(d.port, &member, &signal(&agent(ELSE_TAB, "x"), "live", "MEMBERTAB"));
         assert_eq!(status, 200, "{out}");
         assert!(!f.shows(ELSE_TAB, "MEMBERTAB"), "{}", f.screen(ELSE_TAB));

@@ -77,6 +77,15 @@ impl Fx {
         conn.execute(q, p).unwrap_or_else(|e| panic!("{q}: {e}"));
     }
 
+    /// The main session of `ws` is the live one: a message that names the
+    /// workspace finds it. Without this the workspace counts as asleep.
+    fn awake(&self, ws: &str) {
+        self.sql(
+            "INSERT INTO workspace_sessions (id, project_id, active_terminal_id, harness, owner, status, created_at) VALUES (?1, ?1, ?2, 'claude', 'user', 'running', unixepoch())",
+            rusqlite::params![ws, self.sid(ws)],
+        );
+    }
+
     fn start(&mut self, key: &str, handle: &str, program: &str, origin: SessionOrigin) {
         self.start_with(key, handle, program, &[], origin);
     }
@@ -177,6 +186,7 @@ fn a_message_to_a_session_by_its_id_goes_only_where_the_sender_may_type() {
 #[test]
 fn a_command_crosses_only_into_an_ai_program_and_only_the_four() {
     let f = Fx::new();
+    f.awake(PEER);
     for to in [PEER.to_string(), f.sid(PEER), "tr-peer".to_string()] {
         for (command, text, want) in [
             ("/compact", "go on", "command_target"),
