@@ -111,7 +111,7 @@ OPTIONS
                  An agent may use any command in its own workspace. For
                  another agent it is connected to: exactly /compact,
                  /clear, /new or /loop, with the message on one line, to
-                 its main chat or a sidecar that runs an AI program. For
+                 its Primary or a sidecar that runs an AI program. For
                  anything else, say in the message what to run.
                  Omitted (the default) leaves delivery unchanged:
                      [from <name>] <text>
