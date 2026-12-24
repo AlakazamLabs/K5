@@ -443,3 +443,23 @@ fn heartbeats_of_a_merged_agent_get_to_their_place() {
     assert!(!r.unfinished && r.heartbeats_migrated == 1, "{r:?}");
     assert_eq!(fs::read_to_string(w.ws.join(".k2/heartbeats/x-nightly/WAKEUP.md")).unwrap(), "wake");
 }
+
+/// K5's own folder put into a workspace that isn't the home folder: the same.
+#[test]
+fn a_workspace_that_holds_the_products_folder_leaves_it_alone() {
+    let _home = crate::test_env::TempHome::new();
+    let w = Ws::new();
+    w.put("ws/.k2/agents/one/tmp/x", "x");
+    w.put("ws/.k2/agents/one/AGENT.md", "---\nname: one\ntype: custom\n---\n");
+    w.put("ws/.k2/agent-templates/qa/AGENT.md", "qa");
+    assert!(!in_products_folder(&w.path()));
+    let _own = crate::test_env::EnvVar::set("K5_HOME_OVERRIDE", w.ws.join(".k2"));
+    assert!(in_products_folder(&w.path()));
+    let before = all(&w.ws.join(".k2/agents"));
+    let r = crate::migrations::unification_0_37_0::run_unification(&w.path(), "off");
+    assert!(r.is_ok_and(|r| r.already_done));
+    let r = skills(&w.path());
+    assert!(!r.trashed_agents && !r.trashed_agent_templates && r.instances_moved == 0 && r.templates_moved == 0, "{r:?}");
+    assert_eq!(all(&w.ws.join(".k2/agents")), before);
+    assert!(w.ws.join(".k2/agent-templates/qa/AGENT.md").is_file());
+}
