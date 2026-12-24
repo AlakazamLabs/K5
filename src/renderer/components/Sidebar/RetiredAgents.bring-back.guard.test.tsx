@@ -128,6 +128,22 @@ describe('retired agents: bring back from the row', () => {
     expect(opened).toHaveBeenLastCalledWith('docs-helper')
   })
 
+  it('guard: on a hovered or focused row the date line and "Ask an admin" turn secondary, so they keep 4.5:1 on the hover fill', () => {
+    rights.may = false
+    const section = unfolded()
+    const row = section.querySelector('[data-retired-row]') as HTMLElement
+    expect(row.className.split(' ')).toContain('group')
+    expect(row.className).toContain('hover:bg-[var(--color-row-hover)]')
+    const date = Array.from(row.querySelectorAll('span')).find((n) => n.textContent?.startsWith('Retired')) as HTMLElement
+    const ask = row.querySelector('[data-retired-ask-admin]') as HTMLElement
+    for (const el of [date, ask]) {
+      const cls = el.className.split(' ')
+      expect(cls).toContain('text-[var(--color-text-muted)]')
+      expect(cls).toContain('group-hover:text-[var(--color-text-secondary)]')
+      expect(cls).toContain('group-focus-within:text-[var(--color-text-secondary)]')
+    }
+  })
+
   it('guard: the row itself still opens the dialog for its agent', () => {
     const section = unfolded()
     fireEvent.click(section.querySelector('button[data-retired-agent="website-bot"]') as HTMLElement)

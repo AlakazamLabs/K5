@@ -83,7 +83,7 @@ function RetiredRows({
   return (
     <>
       {retired.map((p) => (
-        <div key={p.id} className="flex items-center hover:bg-[var(--color-row-hover)]">
+        <div key={p.id} data-retired-row="" className="group flex items-center hover:bg-[var(--color-row-hover)]">
           <button
             type="button"
             data-retired-agent={p.id}
@@ -96,7 +96,7 @@ function RetiredRows({
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs text-[var(--color-text-secondary)]">{p.name}</span>
-              <span className="block truncate text-[10px] text-[var(--color-text-muted)]">Retired {p.retired ? retiredOn(p.retired.at) : ''}</span>
+              <span className="block truncate text-[10px] text-[var(--color-text-muted)] group-hover:text-[var(--color-text-secondary)] group-focus-within:text-[var(--color-text-secondary)]">Retired {p.retired ? retiredOn(p.retired.at) : ''}</span>
             </span>
           </button>
           {rights.known && rights.may ? (
@@ -110,7 +110,7 @@ function RetiredRows({
               {BRING_BACK_ROW_LABEL}
             </button>
           ) : rights.known && rights.supported ? (
-            <span data-retired-ask-admin={p.id} title={ASK_ADMIN_TIP} className="flex-none mr-3 px-1.5 text-[10px] text-[var(--color-text-muted)]">
+            <span data-retired-ask-admin={p.id} title={ASK_ADMIN_TIP} className="flex-none mr-3 px-1.5 text-[10px] text-[var(--color-text-muted)] group-hover:text-[var(--color-text-secondary)] group-focus-within:text-[var(--color-text-secondary)]">
               {ASK_ADMIN_LABEL}
             </span>
           ) : null}
