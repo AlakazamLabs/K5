@@ -395,6 +395,9 @@ pub fn locate_continue_transcript(
 /// Newest `{id}.jsonl` under any Claude project dir. Used only when the
 /// caller has a conversation id and no workspace cwd.
 fn find_claude_by_id(session_id: &str) -> Option<PathBuf> {
+    if !crate::llm_accounts::pins::valid_conversation_id(session_id) {
+        return None;
+    }
     let name = format!("{session_id}.jsonl");
     let mut best: Option<(i64, PathBuf)> = None;
     for projects in crate::session_homes::roots(crate::llm_accounts::Tool::Claude, "projects") {
@@ -413,6 +416,9 @@ fn find_claude_by_id(session_id: &str) -> Option<PathBuf> {
 }
 
 fn find_claude(session_id: &str, project_path: &str) -> Option<PathBuf> {
+    if !crate::llm_accounts::pins::valid_conversation_id(session_id) {
+        return None;
+    }
     if let Some(live) = resolve_claude_session_file(session_id, project_path) {
         return Some(live);
     }
@@ -1440,6 +1446,26 @@ mod tests {
         let path = dir.join(format!("{session_id}.jsonl"));
         fs::write(&path, body).expect("write claude");
         path
+    }
+
+    /// A session file is looked up by an id, in its own folder: a path or a
+    /// name with a slash in it is no id, whatever file it would lead to.
+    #[test]
+    fn a_claude_file_is_found_by_a_valid_conversation_id_only() {
+        let home = HomeGuard::new("valid-id");
+        let project = project_dir(&home);
+        let at = project.to_string_lossy().into_owned();
+        let own = write_claude(&home, &project, "sess-1", "{}\n");
+        let elsewhere = home.path.join("elsewhere.jsonl");
+        fs::write(&elsewhere, "{}\n").expect("another file");
+        assert_eq!(locate_continue_transcript("claude", "sess-1", &at), Some(own.clone()));
+        assert_eq!(locate_continue_transcript("claude", "sess-1", ""), Some(own));
+        let absolute = home.path.join("elsewhere").to_string_lossy().into_owned();
+        for id in [absolute.as_str(), "../../../elsewhere", "a/b", ".hidden"] {
+            assert_eq!(crate::chat_history::resolve_claude_session_file(id, &at), None, "{id}");
+            assert_eq!(locate_continue_transcript("claude", id, &at), None, "{id}");
+            assert_eq!(locate_continue_transcript("claude", id, ""), None, "{id} in no project");
+        }
     }
 
     fn assert_err(result: Result<String, String>, expected: &str) {

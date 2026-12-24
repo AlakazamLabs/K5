@@ -330,8 +330,11 @@ pub fn claude_session_file_exists(session_id: &str, project_path: &str) -> bool 
 /// and each account's. With copies in several homes, the most recently
 /// written wins. A stat per home on the common path; the folder scan
 /// (`<hash>-<branch>` worktree folders) runs only when that misses.
+/// `None` for an id that isn't one ([`valid_conversation_id`]).
+///
+/// [`valid_conversation_id`]: crate::llm_accounts::pins::valid_conversation_id
 pub fn resolve_claude_session_file(session_id: &str, project_path: &str) -> Option<PathBuf> {
-    if session_id.is_empty() {
+    if !crate::llm_accounts::pins::valid_conversation_id(session_id) {
         return None;
     }
     let project_hash = claude_project_hash(resolve_root_project_path(project_path));
