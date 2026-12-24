@@ -22,7 +22,7 @@ fail() { echo "  FAIL: $1" >&2; [ -z "${2:-}" ] || printf '        %s\n' "$2" >&
 check() { if eval "$1"; then pass "$2"; else fail "$2" "${3:-}"; fi; }
 
 for v in $(env | grep -E '^K2(SO)?_' | cut -d= -f1); do unset "$v"; done
-tmp="$(mktemp -d -t k2-web-reuse-test)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/k2-web-reuse-test.XXXXXX")"
 tmp="$(cd "$tmp" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -30,6 +30,8 @@ R="$tmp/repo"
 mkdir -p "$R/scripts" "$R/web/loader" "$R/src/renderer/lib" "$R/brand/k5" "$tmp/bin"
 cp "$ROOT/scripts/publish-web-bundles.sh" "$ROOT/scripts/require-served-zones-build-env.sh" "$R/scripts/"
 printf '{"version": "9.9.9"}\n' > "$R/package.json"
+# The notices check on the built client is its own test (tests/packaging/third-party-notices*.sh): here it passes.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$R/scripts/check-third-party-notices.sh"
 printf '<html><head><script src="/loader.js" defer></script></head></html>\n' > "$R/web/loader/index.html"
 printf 'console.log("loader")\n' > "$R/web/loader/loader.js"
 printf 'ICO' > "$R/web/loader/favicon.ico"

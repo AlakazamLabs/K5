@@ -111,7 +111,7 @@ run() {
     # the same GH_LATEST_FLAG to its draft and its publish
     # (tests/packaging/release-upload.sh).
     PATH="$tmp/bin:$PATH" VERSION="$version" TAG="v$version" PROJECT_DIR="$tmp/proj" RELEASE_REPO="Alakazam-211/K2" K2RN_PRODUCT=K2 \
-        K2_RELEASE_UPLOAD_PARALLEL=0 \
+        K2_RELEASE_UPLOAD_PARALLEL=0 K2_NOTICES_MODE=generate \
         RELEASE_BRAND_ID="${STUB_BRAND:-k2}" STUB_MAIN_VERSION="${STUB_MAIN_VERSION-0.47.4}" \
         bash -c 'set -euo pipefail
             k2dry_on() { [ "${STUB_DRY:-0}" = 1 ]; }
