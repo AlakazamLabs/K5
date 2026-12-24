@@ -1498,6 +1498,8 @@ for key in ('claude', 'cursor', 'gemini', 'agy'):
         extra.append(f\"claude {d['detectedVersion']} ({d.get('eventSet') or '?'} set)\")
     if key == 'agy' and d.get('detectedVersion'):
         extra.append(f\"agy {d['detectedVersion']}\")
+    if c.get('note'):
+        extra.append(c['note'])
     if c.get('configUnreadable'):
         extra.append('config_unreadable: left untouched')
     events = d.get('installedEvents') or c.get('events') or []

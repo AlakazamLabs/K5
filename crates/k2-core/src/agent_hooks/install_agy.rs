@@ -45,6 +45,13 @@ pub fn entry_name(owner: &Owner) -> String {
     format!("{}-activity", owner.home_dir.trim_start_matches('.'))
 }
 
+/// Why this build installs no Antigravity hook here, if it doesn't: on
+/// Windows agy runs hook commands with `cmd.exe`, where the `{}` wrapper's
+/// shell words don't run; none until that is proven.
+pub fn unsupported_here() -> Option<&'static str> {
+    cfg!(windows).then_some("not installed on Windows yet")
+}
+
 /// Whether `version` (`agy --version`) is one this build installs into.
 pub fn supported(version: Option<&str>) -> Option<bool> {
     version.and_then(parse_version).map(|v| v >= FLOOR)
@@ -74,6 +81,8 @@ pub fn entry(command: &str) -> Value {
 /// uninstall), in place. Returns how many extra copies of this build's
 /// handlers were dropped (more than one per event).
 pub(super) fn apply(root: &mut Map<String, Value>, name: &str, entry: Option<&Value>, owner: &Owner) -> Result<usize, EditError> {
+    // A person who switched this build's hook off (`/hooks`) keeps it off.
+    let off = root.get(name).and_then(|v| v.get("enabled")).and_then(Value::as_bool) == Some(false);
     let mut found: Map<String, Value> = Map::new();
     let names: Vec<String> = root.keys().cloned().collect();
     for key in names {
@@ -102,7 +111,11 @@ pub(super) fn apply(root: &mut Map<String, Value>, name: &str, entry: Option<&Va
         if root.contains_key(name) {
             return Err(EditError::Unreadable);
         }
-        root.insert(name.to_string(), entry.clone());
+        let mut entry = entry.clone();
+        if off {
+            entry["enabled"] = Value::Bool(false);
+        }
+        root.insert(name.to_string(), entry);
     }
     Ok(found.values().filter_map(Value::as_u64).map(|n| n.saturating_sub(1) as usize).sum())
 }

@@ -242,3 +242,48 @@ fn a_hidden_footer_during_a_wait_is_no_interrupt() {
     r.apply(Evidence::Screen(false), 3_300);
     assert_eq!(r.display, Display::Waiting);
 }
+
+/// A payload over 1 MiB comes as its event's name alone (`notify.sh`):
+/// a cut `Stop` still ends the turn, a cut tool call keeps it working.
+#[test]
+fn a_cut_payload_still_counts_by_its_name() {
+    let cut = |event: &str| {
+        envelope::parse(
+            &HookHeaders {
+                pane: "s".into(),
+                agent_pid: Some(100),
+                source: HookSource::Agy,
+                hook_version: Some(2),
+                cli_version: None,
+                truncated: true,
+                event_hint: Some(event.into()),
+            },
+            b"",
+        )
+        .expect("a name-only envelope")
+    };
+    let mut r = row();
+    agy(&mut r, &invocation(0), 100);
+    r.apply(Evidence::Hook(&cut("PreToolUse")), 200);
+    assert_eq!(r.display, Display::Working);
+    r.apply(Evidence::Hook(&cut("Stop")), 300);
+    assert_eq!((r.display, r.lead.end_reason), (Display::Idle, Some(Reason::TurnDone)));
+}
+
+/// The backstop when every signal above is lost: the agent process gone
+/// (`OwnerReleased`) or its PTY (`PtyExited`) ends the turn; before that, a
+/// turn no evidence has confirmed for `STALE_AFTER_MS` reads unverifiable,
+/// never done.
+#[test]
+fn the_backstop_is_the_process_and_the_stale_time() {
+    for end in [Evidence::OwnerReleased, Evidence::PtyExited] {
+        let mut r = row();
+        agy(&mut r, &invocation(0), 100);
+        r.tick(100 + STALE_AFTER_MS - 1);
+        assert_eq!(r.display, Display::Working, "{end:?}: not yet stale");
+        r.tick(100 + STALE_AFTER_MS);
+        assert_eq!(r.display, Display::Unverifiable, "{end:?}");
+        r.apply(end, 100 + STALE_AFTER_MS + 1);
+        assert_eq!(r.display, Display::Idle, "{end:?}");
+    }
+}

@@ -1,0 +1,4 @@
+> write a short story
+  Running command...
+
+esc to cancel                                                   auto · model

@@ -581,6 +581,9 @@ pub fn status_text(data: &Value, now: f64, out: &mut String) -> R<()> {
                 extra.push(format!("agy {}", str_of(v)?));
             }
         }
+        if let Some(note) = get(&c, "note")?.filter(|v| py::truthy(v)) {
+            extra.push(str_of(note)?);
+        }
         if get(&c, "configUnreadable")?.is_some_and(py::truthy) {
             extra.push("config_unreadable: left untouched".into());
         }

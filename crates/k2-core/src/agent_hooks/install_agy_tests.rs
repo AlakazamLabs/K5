@@ -215,3 +215,43 @@ fn the_command_prints_an_empty_object_and_never_fails() {
     }
     assert_eq!(run_cmd(&agy::command(&script)), (true, "{}".to_string()), "a notify.sh that fails");
 }
+
+/// A person who switched this build's hook off in agy (`/hooks` writes
+/// `"enabled": false`) keeps it off through every later pass.
+#[test]
+fn a_switched_off_entry_stays_off() {
+    let home = TempHome::new("off");
+    let h = &home.0;
+    run(&req(h, Some("1.6.1"), false));
+    let mut v = read(h);
+    v[name(h).as_str()]["enabled"] = json!(false);
+    write(h, &v);
+    let r = run(&req(h, Some("1.6.1"), false));
+    assert_eq!(agy_report(&r).state, ConfigState::Unchanged, "nothing to fix");
+    assert_eq!(read(h)[name(h).as_str()]["enabled"], false);
+    // Its handlers renewed (a newer command) keep the switch as it was.
+    let mut v = read(h);
+    v[name(h).as_str()]["Stop"][0]["timeout"] = json!(99);
+    write(h, &v);
+    run(&req(h, Some("1.6.1"), false));
+    let v = read(h);
+    assert_eq!((v[name(h).as_str()]["enabled"].clone(), v[name(h).as_str()]["Stop"][0]["timeout"].clone()), (json!(false), json!(5)));
+}
+
+/// On Windows agy runs hooks with `cmd.exe`: nothing is installed there,
+/// and the status says why. Elsewhere there is no such note.
+#[test]
+fn windows_gets_no_hook_and_says_so() {
+    let home = TempHome::new("win");
+    let h = &home.0;
+    let r = run(&req(h, Some("1.6.1"), false));
+    let s = check_hook_injections(h);
+    if cfg!(windows) {
+        assert_eq!((agy_report(&r).state.clone(), agy_report(&r).error.as_deref()), (ConfigState::Absent, Some("not installed on Windows yet")));
+        assert!(!agy::hooks_path(h).exists());
+        assert_eq!(s["agy"]["note"], "not installed on Windows yet");
+    } else {
+        assert_eq!(agy_report(&r).state, ConfigState::Written);
+        assert!(s["agy"].get("note").is_none());
+    }
+}

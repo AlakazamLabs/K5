@@ -272,7 +272,7 @@ fi
 TRUNCATED=""
 if [ "${{#BODY}}" -gt "$MAX_BODY" ]; then
     TRUNCATED=1
-    for key in hook_event_name type event eventType; do
+    for key in hook_event_name hookEventName type event eventType; do
         if [[ "$BODY" =~ \"$key\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]]; then
             HINT="${{BASH_REMATCH[1]}}"
             break
@@ -998,6 +998,10 @@ fn run_agy(req: &InstallRequest<'_>, owner: &Owner, script: &Path, skip_newer: b
         report.state = ConfigState::SkippedNewer;
         return report;
     }
+    if let Some(why) = agy::unsupported_here() {
+        report.error = Some(why.to_string());
+        return report;
+    }
     let install = match (req.remove, agy::supported(req.agy_version.as_deref())) {
         (true, _) | (false, Some(false)) => false,
         (false, Some(true)) => true,
@@ -1371,6 +1375,9 @@ pub fn check_hook_injections(home: &Path) -> Value {
 fn check_agy(home: &Path) -> Value {
     let path = agy::hooks_path(home);
     let path_str = path.to_string_lossy().into_owned();
+    if let Some(why) = agy::unsupported_here() {
+        return json!({ "cli": "agy", "path": path_str, "exists": path.exists(), "injected": false, "events": [], "configUnreadable": false, "note": why });
+    }
     let Ok(bytes) = std::fs::read(&path) else {
         return json!({ "cli": "agy", "path": path_str, "exists": false, "injected": false, "events": [], "configUnreadable": false });
     };
@@ -1959,6 +1966,37 @@ mod tests {
         assert!(head.contains("x-k2-hook-truncated: 1"));
         assert!(head.contains("x-k2-hook-event: posttooluse"), "{head}");
         assert!(body.is_empty(), "a truncated post carries no body");
+    }
+
+    /// Antigravity's payloads name their event `hookEventName`: one over
+    /// 1 MiB (a `Stop`, a `PreToolUse` with a long command) still names it
+    /// in the header-only post, or its turn would never end.
+    #[cfg(unix)]
+    #[test]
+    fn a_huge_agy_payload_still_names_its_event() {
+        for event in ["Stop", "PreToolUse"] {
+            let home = TempHome::new("agy-cut");
+            write_script(&script_path(home.path()), "0.47.7", generate_hook_script("0.47.7", OWN_HOME)).expect("script");
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            std::fs::write(crate::paths::home_in_use(home.path()).join("heartbeat.port"), port.to_string()).unwrap();
+            let server = serve_one(ServerSock::Tcp(listener), "204 No Content");
+            let mut payload = format!("{{\"hookEventName\":\"{event}\",\"conversationId\":\"c\",\"lastUserInput\":\"");
+            payload.push_str(&"x".repeat(super::super::envelope::MAX_BODY_BYTES + 10));
+            payload.push_str("\"}");
+            let (code, stdout, _) = run_script(
+                home.path(),
+                &[("K2_PANE_ID", "pane-agy"), ("K2_HOOK_SOURCE", "agy"), ("K2_HOOK_AGENT_PID", "77"), ("K2_HOOK_TOKEN", "sid.scoped-agy")],
+                payload.as_bytes(),
+            );
+            let raw = server.join().expect("server");
+            assert_eq!((code, stdout.is_empty()), (0, true), "{event}");
+            let (head, body) = split_request(&raw);
+            assert!(head.contains("x-k2-hook-truncated: 1"), "{event}: {head}");
+            assert!(head.contains(&format!("x-k2-hook-event: {}", event.to_ascii_lowercase())), "{event}: {head}");
+            assert!(head.contains("x-k2-hook-source: agy"), "{event}: {head}");
+            assert!(body.is_empty());
+        }
     }
 
     /// Windows: the CLIs run notify.sh in Git Bash, whose curl is a native

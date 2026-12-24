@@ -1,0 +1,10 @@
+ Hooks
+   5 hook types
+
+ > PreToolUse      Before tool execution  1 hook
+   PostToolUse     After tool execution  1 hook
+   PreInvocation   Before each LLM invocation  1 hook
+   PostInvocation  After each LLM invocation  1 hook
+   Stop            When agent tries to exit  1 hook
+
+   ↑/↓ Navigate · enter Select

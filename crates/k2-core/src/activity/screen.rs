@@ -38,15 +38,72 @@ pub fn markers_for(harness: &str) -> &'static [&'static str] {
 }
 
 /// Antigravity's line after a turn cut short by Esc (1.6.1: "Interrupted ·
-/// What should Antigravity CLI do instead?"), in the rows the marker scan
-/// reads.
+/// What should Antigravity CLI do instead?"), standing over its idle
+/// prompt: below it only what an idle screen has (blank rows, the `>`
+/// input row, the `? for shortcuts` footer and its mode line, the
+/// `[hh:mm:ss] … running` rows of commands it left in the background, box
+/// rules), and the input row among them. A line an earlier turn left above
+/// a newer turn's output is none.
 pub fn agy_interrupted(rows: &[String]) -> bool {
     let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
     let from = end.saturating_sub(SCAN_WINDOW_ROWS);
-    rows[from..end].iter().any(|row| {
-        let lower = row.to_lowercase();
+    let view = &rows[from..end];
+    let Some(at) = view.iter().rposition(|r| {
+        let lower = r.to_lowercase();
         lower.contains("interrupted") && lower.contains("do instead")
-    })
+    }) else {
+        return false;
+    };
+    let below = &view[at + 1..];
+    below.iter().all(|r| agy_idle_row(r)) && below.iter().any(|r| r.trim_start().starts_with('>'))
+}
+
+/// A row of Antigravity's idle screen under its last answer.
+fn agy_idle_row(row: &str) -> bool {
+    let t = row.trim();
+    let lower = t.to_lowercase();
+    let after_glyph = t.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '[' && c != '>');
+    t.is_empty()
+        || t.starts_with('>')
+        || lower.contains("? for shortcuts")
+        || (t.contains('\u{00b7}') && t.chars().count() <= 80 && !lower.contains("interrupted"))
+        || is_task_row(after_glyph)
+        || t.chars().all(|c| matches!(c, '\u{2500}'..='\u{257f}' | ' '))
+}
+
+/// `[hh:mm:ss] <command> running` (or `done`): a background command's row.
+fn is_task_row(t: &str) -> bool {
+    let b = t.as_bytes();
+    b.len() > 10
+        && b[0] == b'['
+        && b[9] == b']'
+        && b[1..9].iter().enumerate().all(|(i, c)| if i == 2 || i == 5 { *c == b':' } else { c.is_ascii_digit() })
+}
+
+/// The Esc agy sends no `Stop` for, read off its screen on a hooked row
+/// that isn't idle: its busy footer gone and its "Interrupted" line over
+/// the idle prompt ([`agy_interrupted`]), both for [`MARKER_GONE_MS`]. On
+/// every scan, so neither an Esc before the first scan saw the footer nor
+/// one after a prompt that hid it is missed.
+#[derive(Debug, Clone, Default)]
+pub struct AgyEscWatch {
+    since: Option<i64>,
+}
+
+impl AgyEscWatch {
+    /// One scan at `now`. `true`: the turn was cut short (once per hold).
+    pub fn observe(&mut self, busy: bool, present: bool, interrupted: bool, now: i64) -> bool {
+        if !busy || present || !interrupted {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now - since >= MARKER_GONE_MS {
+            self.since = None;
+            return true;
+        }
+        false
+    }
 }
 
 /// Is any of `markers` in the last [`SCAN_WINDOW_ROWS`] non-blank-ended
@@ -158,5 +215,82 @@ mod tests {
         assert!(!agy_interrupted(&done), "a turn that ended on its own");
         assert!(!agy_interrupted(&screen(&["the word interrupted in an answer"])));
         assert!(markers_for("claude").is_empty() && markers_for("codex").is_empty(), "no other CLI gains a scan");
+    }
+
+    fn fixture(text: &str) -> Vec<String> {
+        let lines: Vec<&str> = text.lines().collect();
+        screen(&lines)
+    }
+
+    const ESC_IDLE: &str = include_str!("fixtures/agy-1.6.1/screens/esc-idle.txt");
+    const SECOND_TURN: &str = include_str!("fixtures/agy-1.6.1/screens/second-turn.txt");
+    const HOOKS_PANEL: &str = include_str!("fixtures/agy-1.6.1/screens/hooks-panel.txt");
+    const BUSY: &str = include_str!("fixtures/agy-1.6.1/screens/busy.txt");
+
+    /// Recorded screens: the "Interrupted" line over the idle prompt (a
+    /// background command's row between them) counts; the same line above
+    /// a newer turn's output doesn't; a panel or a busy turn has none.
+    #[test]
+    fn agy_interrupted_only_over_its_idle_prompt() {
+        assert!(agy_interrupted(&fixture(ESC_IDLE)));
+        assert!(!rows_show_marker(markers_for("agy"), &fixture(ESC_IDLE)));
+        assert!(!agy_interrupted(&fixture(SECOND_TURN)), "an earlier turn's line over newer output");
+        assert!(!agy_interrupted(&fixture(HOOKS_PANEL)));
+        assert!(!agy_interrupted(&fixture(BUSY)));
+        assert!(rows_show_marker(markers_for("agy"), &fixture(BUSY)));
+        let mut no_prompt: Vec<&str> = ESC_IDLE.lines().collect();
+        no_prompt.retain(|l| !l.trim_start().starts_with('>'));
+        assert!(!agy_interrupted(&screen(&no_prompt)), "no idle prompt under it");
+    }
+
+    /// Scans of one turn: (screen, ms). `true` once the turn reads as cut short.
+    fn watch(scans: &[(&str, i64)]) -> Option<i64> {
+        let mut w = AgyEscWatch::default();
+        scans.iter().find_map(|(text, at)| {
+            let rows = fixture(text);
+            w.observe(true, rows_show_marker(markers_for("agy"), &rows), agy_interrupted(&rows), *at).then_some(*at)
+        })
+    }
+
+    /// Esc before the first scan saw the busy footer: caught all the same,
+    /// once the line has stood 3 s.
+    #[test]
+    fn an_esc_before_the_first_scan_is_caught() {
+        let scans: Vec<(&str, i64)> = (0..6).map(|i| (ESC_IDLE, 1_000 * i)).collect();
+        assert_eq!(watch(&scans), Some(MARKER_GONE_MS));
+    }
+
+    /// A panel hid the footer for longer than 3 s, then Esc: caught once its
+    /// line stands; the panel alone never ends the turn.
+    #[test]
+    fn an_esc_after_a_panel_that_hid_the_footer_is_caught() {
+        let mut scans: Vec<(&str, i64)> = vec![(BUSY, 0)];
+        scans.extend((1..8).map(|i| (HOOKS_PANEL, 1_000 * i)));
+        assert_eq!(watch(&scans), None, "a panel is no interrupt");
+        scans.extend((8..14).map(|i| (ESC_IDLE, 1_000 * i)));
+        assert_eq!(watch(&scans), Some(8_000 + MARKER_GONE_MS));
+    }
+
+    /// A newer turn under an earlier "Interrupted", its footer hidden: never
+    /// ended; the same screen without the newer turn is.
+    #[test]
+    fn an_earlier_interrupted_line_never_ends_a_newer_turn() {
+        let scans: Vec<(&str, i64)> = (0..10).map(|i| (SECOND_TURN, 1_000 * i)).collect();
+        assert_eq!(watch(&scans), None);
+        let scans: Vec<(&str, i64)> = (0..10).map(|i| (ESC_IDLE, 1_000 * i)).collect();
+        assert!(watch(&scans).is_some());
+    }
+
+    /// An idle row is never read, and the line must hold: one scan, or a
+    /// footer back in between, starts the wait again.
+    #[test]
+    fn the_line_must_hold_on_a_busy_row() {
+        let mut w = AgyEscWatch::default();
+        assert!(!w.observe(false, false, true, 0) && !w.observe(false, false, true, 5_000), "an idle row");
+        assert!(!w.observe(true, false, true, 6_000));
+        assert!(!w.observe(true, true, true, 7_000), "the footer is back");
+        assert!(!w.observe(true, false, true, 8_000));
+        assert!(!w.observe(true, false, true, 10_999));
+        assert!(w.observe(true, false, true, 11_000));
     }
 }
