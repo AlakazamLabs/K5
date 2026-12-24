@@ -272,7 +272,8 @@ mod moves {
         assert!(w.ws.join(".k2/agent/heartbeats").is_symlink());
 
         // Not with a fence, not with a link above it, not a link in it.
-        let stays: [(&str, &dyn Fn(&Ws)); 4] = [
+        type Lay<'a> = &'a dyn Fn(&Ws);
+        let stays: [(&str, Lay); 4] = [
             ("fence", &|w| {
                 w.put("ws/.k2/agent/ROLE.md", "r");
                 w.link("ws/.k2/agent/heartbeats", "out");
