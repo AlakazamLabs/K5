@@ -3078,12 +3078,12 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
             .ok()
             .and_then(|v| v.get("sessionId").and_then(|s| s.as_str()).and_then(SessionId::parse));
         if let Some(sid) = sid {
-            std::thread::spawn(move || {
+            std::thread::spawn(crate::typing_rights::hand_over(move || {
                 let Some(live) = crate::session_lookup::lookup_by_session_id(&sid) else { return };
                 let profile = crate::session_preset::ready_profile(&live, "");
                 let ok = crate::workspace_msg::type_first_turn(&sid, &prompt, std::time::Duration::from_secs(60), &profile);
                 log_debug!("[v2-refresh] session={sid}: the fresh start's brief pointer delivered={ok}");
-            });
+            }));
         }
     }
     crate::sidecar_custom::refresh_answer(out, fresh_reason)

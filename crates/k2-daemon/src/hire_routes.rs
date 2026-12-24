@@ -656,6 +656,14 @@ fn deliver_recorded_inner(
             r.hint = Some("the delivery record couldn't be written, so nothing was delivered; try again".into());
             return (r, None);
         }
+        // An agent's either: its record says whose it is when it waits and
+        // goes in later (`typing_rights::sent_by`).
+        (false, None) if sender.workspace_id.is_some() || sender.via == "passport" => {
+            let mut r = crate::workspace_msg::MsgResponse::fail(crate::workspace_msg::MsgReason::SpawnFailed);
+            r.reason = Some("not_recorded".into());
+            r.hint = Some(crate::typing_rights::NOT_RECORDED.into());
+            return (r, None);
+        }
         // An unrecorded send: its text is the only copy, so a pane delivery
         // that fails late falls back to the inbox.
         (false, None) => {

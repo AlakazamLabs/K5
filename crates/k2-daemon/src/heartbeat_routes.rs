@@ -1037,6 +1037,28 @@ fn fires_json(rows: &[k2_core::db::schema::HeartbeatFire]) -> String {
     serde_json::to_string(&rows.iter().map(hb::fire_json).collect::<Vec<_>>()).unwrap_or_default()
 }
 
+/// A conversation chosen by its id must be one of this workspace's: a
+/// heartbeat goes on in it, and is typed into it while it runs. A handle
+/// (`sales/reviewer`) is looked up in the own workspace anyway.
+fn chosen_is_own(project_path: &str, id: &str) -> Result<(), String> {
+    let project_id = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::workspace::agent_identity::resolve_project_id(&conn, project_path)
+    }
+    .ok_or_else(|| format!("Project not found: {project_path}"))?;
+    if k2_core::workspace_session_handles::split_workspace_handle(id.trim()).is_some()
+        || crate::typing_rights::conversation_is_own(&project_id, id.trim())
+    {
+        return Ok(());
+    }
+    // As for one nobody has: whose it is isn't said.
+    Err(format!(
+        "no session '{}' found for this workspace: a heartbeat goes on only in one of its own conversations",
+        id.trim()
+    ))
+}
+
 pub fn dispatch_get(
     path: &str,
     project_path: &str,
@@ -1263,6 +1285,9 @@ pub fn dispatch_get(
             if name.is_empty() || mode.is_empty() {
                 return Err("Missing 'name' or 'mode' parameter".to_string());
             }
+            if let (true, Some(id)) = (mode == "session", session_id.as_deref()) {
+                chosen_is_own(project_path, id)?;
+            }
             let reason = format!("delivery set to {mode}");
             with_change(
                 project_path,
@@ -1418,6 +1443,9 @@ pub fn dispatch_get(
                 );
                 active_id = None;
             }
+            // Let go before the scan: whose a session is asks the live
+            // sessions too (`typing_rights`).
+            drop(conn);
             // Fallback: stamp was null or pointed at a corpse. Scan
             // argv for any live PTY running `--resume <last_session_id>`
             // and surface it. Avoids the duplicate-claude-process
@@ -1437,6 +1465,7 @@ pub fn dispatch_get(
                     // `find_live_for_resume` uses.
                     let mut matches: Vec<&(String, crate::session_lookup::LiveSession)> =
                         snap.iter()
+                            .filter(|(_n, live)| crate::typing_rights::is_of(&project_id, &live.0))
                             .filter(|(_n, live)| {
                                 let args = live.args();
                                 let mut i = 0;
@@ -1456,7 +1485,7 @@ pub fn dispatch_get(
                     if let Some((nm, live)) = matches.first() {
                         let new_tid = live.session_id().to_string();
                         let _ = k2_core::db::schema::AgentHeartbeat::save_active_terminal_id(
-                            &conn, &project_id, &name, &new_tid,
+                            &db.lock(), &project_id, &name, &new_tid,
                         );
                         // #677.1 — reconcile re-bound this heartbeat to a
                         // live PTY; broadcast the live flip.

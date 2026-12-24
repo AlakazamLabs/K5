@@ -576,6 +576,11 @@ pub fn deliver_bypassing(session_id: &str, text: &str) -> bool {
         log_debug!("[pane-deliver] session={session_id}: its agent is retired (or that can't be read); {} bytes of signals are not delivered", text.len());
         return true;
     }
+    // A workspace's own process sends it: only where that workspace may type.
+    if crate::typing_rights::may_reach_now(session_id).is_err() {
+        log_debug!("[pane-deliver] session={session_id}: not the sender's to write to; {} bytes are not delivered", text.len());
+        return true;
+    }
     match route(session_id) {
         Route::Typed => false,
         Route::Dead => {

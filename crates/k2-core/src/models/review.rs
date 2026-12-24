@@ -395,6 +395,11 @@ fn name_runs_text(path: &Path) -> Option<String> {
     })
 }
 
+/// `program` runs whatever command it is handed (`env`, `npx`, a shell).
+pub fn runs_what_it_is_handed(program: &str) -> bool {
+    name_runs_text(Path::new(program.trim())).is_some()
+}
+
 /// A shell or an interpreter as the program, under any of the names it is
 /// looked up by, hides what really runs.
 pub fn hides_what_runs(p: &Profile) -> Option<String> {

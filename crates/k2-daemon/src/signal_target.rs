@@ -35,7 +35,7 @@ pub(crate) fn publish(body: &[u8], principal: &HookPrincipal) -> CliResponse {
         return own_only("this session's workspace is not known");
     };
     match to_own_main_session(signal, &own) {
-        Some(s) => crate::awareness_ws::delivered(s),
+        Some(s) => crate::typing_rights::for_workspace(Some(&own.id), || crate::awareness_ws::delivered(s)),
         None => own_only(OWN_ONLY),
     }
 }

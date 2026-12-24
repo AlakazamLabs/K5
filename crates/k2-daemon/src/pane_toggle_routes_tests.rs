@@ -302,6 +302,12 @@ fn a_workspace_set_inherit_and_its_refusals() {
     let (_, v) = call(WORKSPACE, true, &[("workspace", ws), ("pane", "inherit")], &Caller::Owner, Gates::CURRENT);
     assert_eq!((&v["override"], &v["source"], &v["changed"]), (&Value::Null, &json!("unsupported"), &json!(true)), "{v}");
 
+    // Another workspace's shell tab.
+    let (other, _) = workspace(&home, "py", "grok");
+    let (s, v) = call(WORKSPACE, true, &[("workspace", ws), ("pane", "off")], &Caller::Shell { project_id: other }, BUILT);
+    assert_eq!((s.as_str(), &v["error"]["code"]), ("403 Forbidden", &json!("own_workspace_only")), "{v}");
+    assert_eq!(k2_core::pane::toggle::workspace_override(&id), Ok(None), "nothing was changed");
+
     // Fail-first: an agent's passport, its own workspace or another's.
     for caller in [agent_of(&id), agent_of("someone-else")] {
         let (s, v) = call(WORKSPACE, true, &[("workspace", ws), ("pane", "off")], &caller, BUILT);
@@ -328,7 +334,7 @@ fn a_workspace_set_inherit_and_its_refusals() {
 fn every_set_leaves_one_bounded_audit_line_with_no_token() {
     use k2_core::connect_users::Role;
     let home = crate::test_support::TempHome::new();
-    let (_, handle) = workspace(&home, "pa", "grok");
+    let (id, handle) = workspace(&home, "pa", "grok");
     let before = audit_lines().len();
     call(PROVIDER, true, &[("provider", "grok"), ("pane", "on")], &Caller::Owner, BUILT);
     let admin = login(Some(Role::Admin));
@@ -338,7 +344,8 @@ fn every_set_leaves_one_bounded_audit_line_with_no_token() {
     call(PROVIDER, true, &[("provider", "grok"), ("pane", "on")], &Caller::Owner, Gates::CURRENT);
     let long = "x/".repeat(3000);
     call(PROVIDER, true, &[("provider", &long), ("pane", "on")], &agent_of("ws-a"), BUILT);
-    call(WORKSPACE, true, &[("workspace", &handle), ("pane", "on")], &Caller::Shell { project_id: "w".into() }, BUILT);
+    call(WORKSPACE, true, &[("workspace", &handle), ("pane", "on")], &Caller::Shell { project_id: id }, BUILT);
+    call(WORKSPACE, true, &[("workspace", &handle), ("pane", "off")], &Caller::Shell { project_id: "w".into() }, BUILT);
     call(WORKSPACE, true, &[("workspace", "/home/alice/secret plans"), ("pane", "off")], &Caller::Owner, BUILT);
     call(WORKSPACE, true, &[("workspace", &long), ("pane", "off")], &Caller::Invalid, BUILT);
     call(WORKSPACE, true, &[("workspace", &handle), ("pane", "maybe")], &Caller::Owner, BUILT);
@@ -357,6 +364,7 @@ fn every_set_leaves_one_bounded_audit_line_with_no_token() {
             "refused:pane_unsupported:provider:grok:on".to_string(),
             "refused:pane_needs_person:provider:<unknown, over 1000 chars>".to_string(),
             format!("workspace:{handle}:inherit->on"),
+            format!("refused:own_workspace_only:workspace:{handle}"),
             "refused:not_found:workspace:<unknown, 24 chars>".to_string(),
             "refused:invalid_token:workspace:<unknown, over 1000 chars>".to_string(),
             format!("refused:usage:workspace:{handle}"),

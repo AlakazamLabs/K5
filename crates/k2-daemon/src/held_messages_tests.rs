@@ -235,6 +235,80 @@ fn a_held_messages_row_says_held_then_delivered() {
     assert_eq!(kept(&id), None, "the text goes with the outcome");
 }
 
+/// A connected agent's `/compact`, `/clear`, `/new` and `/loop` go into
+/// another workspace's AI program, at once and after a wait at a prompt; the
+/// rest of the line is the message.
+#[test]
+fn a_connected_agents_command_goes_into_an_ai_program() {
+    for (command, waits) in [("/compact", false), ("/clear", false), ("/new", false), ("/loop", true)] {
+        let _db = k2_core::db::scoped_for_test();
+        let (mut rig, dir) = workspace_rig("claude");
+        let ws = uuid::Uuid::new_v4().to_string();
+        connected_sender(&ws, &dir);
+        rig.scene(if waits { "rm" } else { "idle" });
+        let sender = crate::hire_routes::Sender { workspace_id: Some(ws.clone()), via: "passport", actor: "agent".into(), on_behalf_of: None };
+        let (r, id) = crate::typing_rights::for_workspace(Some(&ws), || {
+            crate::hire_routes::deliver_recorded(&rig.id(), "carry on", "sales", command, false, DEFAULT_WAKE_TIMEOUT, "msg", &sender)
+        });
+        assert!(r.success, "{command}: {r:?}");
+        if waits {
+            rig.scene("idle");
+        }
+        let id = id.expect("recorded");
+        assert_eq!(rig.wait_received(1), vec![format!("{command} [from sales · {id}] carry on")], "{command}");
+    }
+}
+
+/// Workspace `ws`, connected to the one in folder `dir`.
+fn connected_sender(ws: &str, dir: &std::path::Path) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", rusqlite::params![ws, format!("/nowhere/{ws}")]).expect("sender");
+    conn.execute(
+        "INSERT INTO workspace_relations (id, source_project_id, target_project_id, relation_type) SELECT 'held-rel', ?1, id, 'collaborator' FROM projects WHERE path = ?2",
+        rusqlite::params![ws, dir.to_string_lossy()],
+    )
+    .expect("connected");
+}
+
+/// A message that waits is asked about again when it goes in: its sender may
+/// not reach the agent by then. Then nothing is typed, nothing goes to the
+/// inbox, and the row says so; a restart keeps who sent it.
+#[test]
+fn a_held_message_goes_in_only_while_its_sender_may_type_there() {
+    for (connected, restarts) in [(true, false), (false, false), (true, true), (false, true)] {
+        let _db = k2_core::db::scoped_for_test();
+        let (mut rig, dir) = workspace_rig("claude");
+        let sender_ws = uuid::Uuid::new_v4().to_string();
+        connected_sender(&sender_ws, &dir);
+        rig.scene("rm");
+        let sender = crate::hire_routes::Sender { workspace_id: Some(sender_ws.clone()), via: "passport", actor: "agent".into(), on_behalf_of: None };
+        let (r, id) = crate::typing_rights::for_workspace(Some(&sender_ws), || {
+            crate::hire_routes::deliver_recorded(&rig.id(), "please rebase", "sales", "", false, DEFAULT_WAKE_TIMEOUT, "msg", &sender)
+        });
+        let id = id.expect("recorded");
+        assert_held(&serde_json::to_value(&r).expect("answer"));
+        if restarts {
+            restart(&rig);
+        }
+        if !connected {
+            let db = k2_core::db::shared();
+            db.lock().execute("DELETE FROM workspace_relations WHERE id = 'held-rel'", []).expect("disconnected");
+        }
+        rig.scene("idle");
+        let what = format!("connected={connected} restarts={restarts}");
+        if connected {
+            assert_eq!(rig.wait_received(1).len(), 1, "{what}");
+        } else {
+            wait_for("the message ends", || kept(&id).is_none());
+            assert_untouched(&rig, &what);
+            let d = row(&id);
+            assert!(!d.delivered, "{what}: {d:?}");
+            assert!(k2_core::inbox::search(&dir, "please rebase").is_empty(), "{what}: not in the inbox either");
+        }
+    }
+}
+
 #[test]
 fn a_restart_while_held_still_delivers_once_and_in_order() {
     let _db = k2_core::db::scoped_for_test();

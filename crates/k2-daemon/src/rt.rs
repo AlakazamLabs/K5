@@ -69,6 +69,8 @@ where
 pub fn carry_acting<R>(f: impl FnOnce() -> R) -> impl FnOnce() -> R {
     let acting = k2_core::terminal::write_floor::acting();
     let credential = k2_core::terminal::write_floor::carried();
+    // And the workspace whose own process started it.
+    let f = crate::typing_rights::hand_over(f);
     move || k2_core::terminal::write_floor::with_credential(credential, || k2_core::terminal::write_floor::with_acting(acting, f))
 }
 

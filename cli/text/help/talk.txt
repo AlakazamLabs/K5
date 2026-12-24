@@ -113,7 +113,8 @@ OPTIONS
   --lines N      Lines of the peer's screen to read first. Default 50.
   --agent <name> Read/target a specific agent's session in the workspace.
   --command "<text>"  Slash-command prepended to the delivered message
-                 (forwarded to `msg`).
+                 (forwarded to `msg`; to another agent only /compact,
+                 /clear, /new or /loop).
   --no-wake      Do NOT auto-wake a dormant canonical session (talk wakes
                  by default). With --no-wake a sleeping peer returns
                  `dormant_no_wake` instead of being spun up.

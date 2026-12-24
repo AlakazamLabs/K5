@@ -705,3 +705,73 @@ fn a_run_taking_over_is_heard_after_its_hand_over() {
     assert_eq!(super::routes::handle_batch_status_for_tests(quiet, &row, Role::Next, batch), Ok(base + 1));
     assert_eq!(seen(quiet), vec![format!("event {}", base + 1)]);
 }
+
+/// A pane polls for its messages while other work wants the database: it
+/// gets an answer in time, with the messages whose sender may write to this
+/// agent. The rest fail and say why.
+#[test]
+fn a_poll_answers_in_time_and_serves_only_messages_that_may_go() {
+    use k2_core::agent_hooks::owner::ProcKey;
+    use k2_core::hire::deliveries;
+    use k2_core::pane::{commands, sessions};
+    use k5_agent_link::{Command, DeliverySource};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+    let g = k2_core::db::scoped_for_test();
+    let db = g.handle();
+    let sid = uuid::Uuid::new_v4().to_string();
+    let run = "r-poll";
+    let ids: Vec<String> = {
+        let conn = db.lock();
+        for ws in ["w-here", "w-peer", "w-far"] {
+            conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, '/nowhere/' || ?1)", [ws]).expect("workspace");
+        }
+        conn.execute("INSERT INTO workspace_relations (id, source_project_id, target_project_id, relation_type) VALUES ('r-pp', 'w-peer', 'w-here', 'collaborator')", []).expect("connected");
+        k2_core::db::schema::WorkspaceSession::upsert(&conn, "ws-poll", "w-here", None, Some(&sid), "claude", "user", "running").expect("its row");
+        let claim = sessions::mint_claim_in(&conn, &sid, 1).unwrap();
+        sessions::record_pty_in(&conn, &sid, ProcKey { pid: 7301, start_time: 1 }, 1).unwrap();
+        sessions::redeem(&conn, &sid, Some(claim.as_str()), &"b".repeat(64), &k5_agent_link::PaneRunId::new(run).unwrap(), 3, 1).unwrap();
+        // The owner's, a connected agent's, one that isn't connected, and
+        // one whose record is gone.
+        [(None, "owner", true), (Some("w-peer"), "passport", true), (Some("w-far"), "passport", true), (Some("w-peer"), "passport", false)]
+            .map(|(ws, via, keep)| {
+                let id = deliveries::new_id();
+                let d = deliveries::Delivery { id: id.clone(), sender_workspace_id: ws.map(str::to_string), via: via.into(), target: "w-here".into(), ..Default::default() };
+                deliveries::record(&conn, &d).expect("recorded");
+                commands::queue_in(&conn, &sid, &Command::Deliver { delivery_id: id.clone(), text: "hello".into(), source: DeliverySource::Msg }, 1).expect("queued");
+                if !keep {
+                    conn.execute("DELETE FROM msg_deliveries WHERE id = ?1", [&id]).expect("gone");
+                }
+                id
+            })
+            .to_vec()
+    };
+    let done = Arc::new(AtomicBool::new(false));
+    let others = {
+        let (db, done) = (db.clone(), done.clone());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                drop(db.lock());
+                std::thread::yield_now();
+            }
+        })
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let poll = {
+        let (db, sid) = (db.clone(), sid.clone());
+        std::thread::spawn(move || {
+            let r = k2_core::db::with_scoped_handle(db, || super::routes::poll_for_tests(&sid, run, 1));
+            let _ = tx.send(r);
+        })
+    };
+    let answer = rx.recv_timeout(Duration::from_secs(20));
+    done.store(true, Ordering::Relaxed);
+    let (served, failed) = answer.expect("the poll answers within 20 s");
+    poll.join().expect("the poll's thread");
+    others.join().expect("the other work");
+    assert_eq!(served, ids[..2], "the owner's and the connected agent's");
+    assert_eq!(failed.len(), 2, "the other two failed: {failed:?}");
+    let conn = db.lock();
+    let why = commands::get(&conn, &sid, failed[1]).unwrap().unwrap().state_reason;
+    assert_eq!(why.as_deref(), Some(crate::typing_rights::NOT_RECORDED));
+}

@@ -1265,12 +1265,35 @@ fn take_for_poll(session_id: &str, run: &str, from: u64) -> Result<Taken, ()> {
     }
     let (taken, mut settled) =
         commands::take_unsent_reporting(&conn, session_id, from, run, k2_core::pane::now_ms()).map_err(|_| ())?;
+    drop(conn);
+    // A queued message is asked about again as the pane takes it, with the
+    // lock let go: the question looks at the live sessions too.
+    let asked: Vec<_> = taken
+        .into_iter()
+        .map(|cmd| {
+            let may = match &cmd.body {
+                k5_agent_link::Command::Deliver { delivery_id, .. } => crate::typing_rights::queued_may_go(delivery_id, session_id),
+                _ => Ok(()),
+            };
+            (cmd, may)
+        })
+        .collect();
+    let conn = db.lock();
     let gate = GateSession { socket_session: session_id, credential_session: &row.session_id };
-    let mut serve = Vec::with_capacity(taken.len());
+    let mut serve = Vec::with_capacity(asked.len());
     let mut too_large = 0;
-    for cmd in taken {
+    for (cmd, may) in asked {
         let deliver = matches!(cmd.body, k5_agent_link::Command::Deliver { .. });
         let len = k5_agent_link::encoded_len(&cmd.body).unwrap_or(usize::MAX);
+        if let Err(why) = may {
+            let mv = commands::Move::to(k5_agent_link::DeliveryState::Failed).reason(why);
+            if let Ok(commands::Settled::Moved { .. }) =
+                commands::settle(&conn, commands::Target::Seq { session_id, seq: cmd.seq }, &mv, k2_core::pane::now_ms())
+            {
+                settled.push(cmd.seq);
+            }
+            continue;
+        }
         match pane_gate::check(gate, Direction::TurnIn { deliver }, len) {
             Ok(()) => serve.push(cmd),
             Err(refusal) => {
@@ -1287,6 +1310,24 @@ fn take_for_poll(session_id: &str, run: &str, from: u64) -> Result<Taken, ()> {
         }
     }
     Ok(Taken::Commands(serve, too_large, settled))
+}
+
+/// A poll's look: the delivery ids it serves, and the commands it failed.
+#[cfg(test)]
+pub(crate) fn poll_for_tests(session_id: &str, run: &str, from: u64) -> (Vec<String>, Vec<u64>) {
+    match take_for_poll(session_id, run, from) {
+        Ok(Taken::Commands(serve, _, settled)) => {
+            let ids = serve
+                .into_iter()
+                .filter_map(|c| match c.body {
+                    k5_agent_link::Command::Deliver { delivery_id, .. } => Some(delivery_id),
+                    _ => None,
+                })
+                .collect();
+            (ids, settled)
+        }
+        _ => panic!("the poll took no commands"),
+    }
 }
 
 #[cfg(test)]

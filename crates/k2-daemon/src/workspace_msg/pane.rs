@@ -124,6 +124,7 @@ pub(super) fn reached(outcome: InjectOutcome) -> Result<Reached, &'static str> {
         InjectOutcome::Stalled => Err(MsgReason::PtyStalled.code()),
         InjectOutcome::GateHold => Err(MsgReason::HitlGateOpen.code()),
         InjectOutcome::MemberFloor => Err(MsgReason::ShellTabNeedsAdmin.code()),
+        InjectOutcome::NotAllowed(no) => Err(not_allowed(no).code()),
         // A prompt opened before the Enter, or bracketed paste is
         // off: not typed in (as `into_session` says).
         // `TypedStalled`: the text went in and a later step was refused; as
@@ -278,6 +279,8 @@ pub(super) fn held_tried(r: MsgResponse) -> crate::held_messages::Tried {
         return Tried::Typed { session: r.target_session_id.unwrap_or_default(), busy: r.recipient_busy, woke: r.woke, wake_ms: r.wake_ms };
     }
     match r.reason.as_deref() {
+        Some("shell_tab") => Tried::NotAllowed(MsgReason::ShellTab.hint()),
+        Some("command_target") => Tried::NotAllowed(MsgReason::CommandTarget.hint()),
         Some("workspace_not_found" | "no_agent_mode" | "main_chat_missing" | "folder_trust_denied" | "shell_tab_needs_admin") => {
             Tried::Never(format!("the agent can't be reached: {}", r.hint.or(r.reason).unwrap_or_default()), crate::held_messages::SAY_UNREACHABLE)
         }
@@ -486,7 +489,12 @@ pub(crate) fn type_kept_text(session_id: &str, k: &k2_core::pane::commands::Kept
     // The sender's type, stored at the queueing.
     let untrusted = k.untrusted;
     let turn = Turn { text: &text, tag: &tag, wait: DEFAULT_WAKE_TIMEOUT, fallback: true, whole: None };
-    match deliver_post_wake_as(&live, turn, DEFAULT_WAKE_TIMEOUT, &profile, untrusted) {
+    let sender = match k.delivery_id.as_deref().map(crate::typing_rights::sent_by) {
+        Some(crate::typing_rights::SentBy::NotKnown) => return KeptTyping::Failed,
+        Some(crate::typing_rights::SentBy::Workspace(ws)) => Some(ws),
+        Some(crate::typing_rights::SentBy::Others) | None => None,
+    };
+    match crate::typing_rights::for_workspace(sender.as_deref(), || deliver_post_wake_as(&live, turn, DEFAULT_WAKE_TIMEOUT, &profile, untrusted)) {
         InjectOutcome::Delivered => KeptTyping::Typed,
         // The raw CLI closed during the readiness wait.
         InjectOutcome::Pane(_) => KeptTyping::RawClosed,
@@ -806,6 +814,7 @@ pub fn first_prompt_answer(
             InjectOutcome::PtyDied => MsgResponse::fail(MsgReason::PtyDied),
             InjectOutcome::Stalled => MsgResponse::fail(MsgReason::PtyStalled),
             InjectOutcome::MemberFloor => MsgResponse::fail(MsgReason::ShellTabNeedsAdmin),
+            InjectOutcome::NotAllowed(no) => MsgResponse::fail(not_allowed(no)),
             InjectOutcome::Retired => retired_response(project_id, None),
             InjectOutcome::RetiredUnread => MsgResponse::fail(MsgReason::AgentStateUnreadable),
             // A prompt stopped it: its text went in and a prompt opened

@@ -45372,7 +45372,7 @@ provider's line. --json prints the daemon's answer as it came.
 WHO
   The switch is server-wide, so only the owner (the desktop app, or a
   terminal outside K2) or an Owner or Admin login sets it. A K2 shell tab
-  can't (exit 3, pane_needs_owner_or_admin); it may set one workspace with
+  can't (exit 3, pane_needs_owner_or_admin); it may set its own workspace with
   k2 agent pane. An agent can't either (exit 3, pane_needs_person): ask
   your person. Anyone may read.
   In the app: Settings → Providers / Models → the provider's preset row,
@@ -62778,6 +62778,11 @@ OPTIONS
                  slash-commands so the recipient's agent runs them on the
                  incoming line — e.g. --command "/loop" delivers:
                      /loop [from <name>] <text>
+                 An agent may use any command in its own workspace. For
+                 another agent it is connected to: exactly /compact,
+                 /clear, /new or /loop, with the message on one line, to
+                 its main chat or a sidecar that runs an AI program. For
+                 anything else, say in the message what to run.
                  Omitted (the default) leaves delivery unchanged:
                      [from <name>] <text>
   --no-wake      Suppress the default auto-wake: deliver only if the
@@ -63054,7 +63059,8 @@ OPTIONS
   --lines N      Lines of the peer's screen to read first. Default 50.
   --agent <name> Read/target a specific agent's session in the workspace.
   --command "<text>"  Slash-command prepended to the delivered message
-                 (forwarded to `msg`).
+                 (forwarded to `msg`; to another agent only /compact,
+                 /clear, /new or /loop).
   --no-wake      Do NOT auto-wake a dormant canonical session (talk wakes
                  by default). With --no-wake a sleeping peer returns
                  `dormant_no_wake` instead of being spun up.

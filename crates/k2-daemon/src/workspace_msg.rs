@@ -127,6 +127,13 @@ pub enum MsgReason {
     /// was written and nothing woke it; the answer carries `retired{}`
     /// (when, the note, the successor). Permanent.
     AgentRetired,
+    /// The target is a person's shell tab: no agent types there. Permanent.
+    ShellTab,
+    /// `command` to another workspace's agent that isn't one of the few
+    /// ([`crate::typing_rights::command_may_cross`]). Permanent.
+    CommandNotAllowed,
+    /// `command` to a session that takes none from another workspace.
+    CommandTarget,
     /// Nobody can say yet whether the recipient is retired (the database
     /// hasn't answered since this daemon started). Nothing was written; a
     /// later try may go through.
@@ -148,6 +155,9 @@ impl MsgReason {
             Self::FolderTrustDenied => "folder_trust_denied",
             Self::ShellTabNeedsAdmin => crate::v2_spawn::SHELL_TAB_NEEDS_ADMIN,
             Self::AgentRetired => k2_core::agent_retirement::REASON,
+            Self::ShellTab => "shell_tab",
+            Self::CommandNotAllowed => "command_not_allowed",
+            Self::CommandTarget => "command_target",
             Self::AgentStateUnreadable => k2_core::agent_retirement::REASON_UNREADABLE,
         }
     }
@@ -186,6 +196,9 @@ impl MsgReason {
             }
             Self::ShellTabNeedsAdmin => crate::v2_spawn::SHELL_TAB_NEEDS_ADMIN_WORDS,
             Self::AgentRetired => "This agent no longer works here (retired); nothing was delivered. Its note and successor, if any, are in `retired`.",
+            Self::ShellTab => "That is a person's shell tab: what is typed there runs as a command, so an agent's message never goes in. Send it to the workspace's agent, or ask your person.",
+            Self::CommandNotAllowed => "To another workspace's agent, --command takes exactly /compact, /clear, /new or /loop, with the message (and --from) on one line. For anything else, send the message without --command and say in it what to run.",
+            Self::CommandTarget => "--command goes to another workspace's main chat or a sidecar, and only one that runs an AI program. Name the agent (<agent> or <agent>/<sidecar>), or send the message without --command.",
             Self::AgentStateUnreadable => k2_core::agent_retirement::UNREADABLE_HINT,
         }
     }
@@ -205,6 +218,9 @@ impl MsgReason {
                 | Self::FolderTrustPending
                 | Self::FolderTrustDenied
                 | Self::ShellTabNeedsAdmin
+                | Self::ShellTab
+                | Self::CommandNotAllowed
+                | Self::CommandTarget
                 | Self::AgentRetired
         )
     }
@@ -417,6 +433,7 @@ impl MsgResponse {
             InjectOutcome::Stalled => Self::fail(MsgReason::PtyStalled),
             InjectOutcome::PasteOff => Self::fail(MsgReason::HitlGateOpen),
             InjectOutcome::MemberFloor => Self::fail(MsgReason::ShellTabNeedsAdmin),
+            InjectOutcome::NotAllowed(no) => Self::fail(not_allowed(no)),
             InjectOutcome::Retired => match crate::retire_guard::session_blocked(&live.0) {
                 Some(crate::retire_guard::Blocked::Retired(pid)) => retired_response(&pid, None),
                 _ => Self::fail(MsgReason::AgentRetired),
@@ -751,6 +768,9 @@ enum InjectOutcome {
     /// into this session ([`crate::session_origin::member_may_deliver`]).
     /// Nothing was written.
     MemberFloor,
+    /// The work is a workspace's own process, and it may not type here
+    /// ([`crate::typing_rights`]). Nothing was written.
+    NotAllowed(crate::typing_rights::No),
     /// prd-retire-agent-v1 S1: the session belongs to a retired agent.
     /// Nothing was written.
     Retired,
@@ -1086,6 +1106,20 @@ fn deliver_live_inner(
         }
     };
 
+    // An agent's send: is this its to reach at all? Before a session is
+    // looked for or started there (`typing_rights`).
+    if let Some(no) = crate::typing_rights::target_stop(&target) {
+        return MsgResponse::fail(not_allowed(no));
+    }
+    let crosses = !command.trim().is_empty() && !crate::typing_rights::target_is_own(&target);
+    if crosses && !crate::typing_rights::command_may_cross(command, text, from.name()) {
+        return MsgResponse::fail(MsgReason::CommandNotAllowed);
+    }
+    let _command = crosses.then(crate::typing_rights::as_command);
+    // Its session, when that is what was named: asked before anything else.
+    if let Some(no) = crate::typing_rights::target_stop(&target).filter(|_| crosses) {
+        return MsgResponse::fail(not_allowed(no));
+    }
     // prd-retire-agent-v1 S1 (the deliver funnel): a retired agent is
     // never woken or typed into. Every `deliver_live*` caller (k2 msg,
     // Thread, project chat, the journal replay, federation, Postal, ticket
@@ -1202,6 +1236,9 @@ fn deliver_live_inner(
                     | "folder_trust_denied"
                     | "agent_retired"
                     | "shell_tab_needs_admin"
+                    | "shell_tab"
+                    | "command_not_allowed"
+                    | "command_target"
             );
             if permanent {
                 return result;
@@ -1825,6 +1862,7 @@ fn into_session(
         InjectOutcome::PtyDied => MsgReason::PtyDied,
         InjectOutcome::Stalled => MsgReason::PtyStalled,
         InjectOutcome::MemberFloor => MsgReason::ShellTabNeedsAdmin,
+        InjectOutcome::NotAllowed(no) => not_allowed(no),
         InjectOutcome::Retired => MsgReason::AgentRetired,
         InjectOutcome::RetiredUnread => MsgReason::AgentStateUnreadable,
         _ => MsgReason::HitlGateOpen,
@@ -1921,12 +1959,29 @@ fn write_failed(e: &std::io::Error) -> MsgReason {
     }
 }
 
-/// Nothing is typed into a session of a retired agent (one that survived
-/// the retire's stop, or was adopted again after a restart): the refusal,
-/// counted. Every funnel here asks before it writes; `LiveSession::write`
-/// asks once more under all of them.
+/// Why the current work may not type there, for its sender.
+fn not_allowed(no: crate::typing_rights::No) -> MsgReason {
+    use crate::typing_rights::No;
+    match no {
+        No::ShellTab => MsgReason::ShellTab,
+        No::Command => MsgReason::CommandTarget,
+        // As for a target nobody has: whether it exists isn't said.
+        No::Unknown => MsgReason::WorkspaceNotFound,
+    }
+}
+
+/// What stops a write before it starts. Every funnel here asks it first;
+/// `LiveSession::write` asks both questions once more under all of them.
+/// - May the current work type there at all ([`crate::typing_rights`])?
+/// - Nothing is typed into a session of a retired agent (one that survived
+///   the retire's stop, or was adopted again after a restart): the refusal,
+///   counted.
 fn retired_stop(live: &session_lookup::LiveSession) -> Option<InjectOutcome> {
     use crate::retire_guard::Blocked;
+    if let Err(no) = crate::typing_rights::may_type_now(&live.0) {
+        log_debug!("[msg/inject] session={} not this workspace's to type into ({no:?})", live.session_id());
+        return Some(InjectOutcome::NotAllowed(no));
+    }
     Some(match crate::retire_guard::refuse_write(&live.0, "inject", k2_core::agent_retirement::path::INJECT)? {
         Blocked::Retired(_) => InjectOutcome::Retired,
         Blocked::Unreadable => InjectOutcome::RetiredUnread,
@@ -1936,6 +1991,7 @@ fn retired_stop(live: &session_lookup::LiveSession) -> Option<InjectOutcome> {
 pub(crate) fn type_signal(live: &session_lookup::LiveSession, line: &str) -> Result<(), &'static str> {
     match retired_stop(live) {
         Some(InjectOutcome::RetiredUnread) => return Err(MsgReason::AgentStateUnreadable.code()),
+        Some(InjectOutcome::NotAllowed(no)) => return Err(not_allowed(no).code()),
         Some(_) => return Err(MsgReason::AgentRetired.code()),
         None => {}
     }
@@ -2028,6 +2084,9 @@ pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untru
     if !crate::session_origin::member_may_deliver(&session, live.0.program.as_deref()) {
         return Tried::Never(MsgReason::ShellTabNeedsAdmin.hint().to_string(), crate::held_messages::SAY_NOT_ALLOWED);
     }
+    if let Err(no) = crate::typing_rights::may_type_now(&live.0) {
+        return Tried::NotAllowed(not_allowed(no).hint());
+    }
     if let Some(why) = crate::retire_guard::session_blocked(&live.0) {
         return held_for_retired(why);
     }
@@ -2064,6 +2123,7 @@ pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untru
         // The typed lock path never routes to a pane (`inject_framed_locked_as`).
         InjectOutcome::Pane(_) => Tried::Later("the agent's pane took the session"),
         InjectOutcome::MemberFloor => Tried::Never(MsgReason::ShellTabNeedsAdmin.hint().to_string(), crate::held_messages::SAY_NOT_ALLOWED),
+        InjectOutcome::NotAllowed(no) => Tried::NotAllowed(not_allowed(no).hint()),
         InjectOutcome::Retired => match crate::retire_guard::session_blocked(&live.0) {
             Some(why) => held_for_retired(why),
             None => Tried::Later("the agent isn't running"),
@@ -2097,6 +2157,9 @@ pub(crate) fn send_held(to: &str, payload: &str, untrusted: bool, wake: bool, de
     let Some(target) = resolve_msg_target(to) else {
         return Tried::Never(format!("the agent it was sent to ({to}) isn't there any more"), crate::held_messages::SAY_UNREACHABLE);
     };
+    if let Some(no) = crate::typing_rights::target_stop(&target) {
+        return Tried::NotAllowed(not_allowed(no).hint());
+    }
     if let Some(why) = retired_target(&target) {
         return held_for_retired(why);
     }
@@ -2682,6 +2745,7 @@ pub fn inject_cli_command(session_id: &SessionId, command: &str) -> Result<(), &
     // A retired agent's answer first.
     match retired_stop(&live) {
         Some(InjectOutcome::RetiredUnread) => return Err(MsgReason::AgentStateUnreadable.code()),
+        Some(InjectOutcome::NotAllowed(no)) => return Err(not_allowed(no).code()),
         Some(_) => return Err(MsgReason::AgentRetired.code()),
         None => {}
     }

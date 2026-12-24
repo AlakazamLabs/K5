@@ -1017,10 +1017,10 @@ pub fn handle_open(caller: &Caller, v: &Value, extra: OpenExtra) -> Result<Opene
             let sid = outcome.session_id;
             let payload = p.clone();
             let profile = k2_core::workspace::provider_resume::injection_profile_for_provider(preset.provider);
-            std::thread::spawn(move || {
+            std::thread::spawn(crate::typing_rights::hand_over(move || {
                 let ok = crate::workspace_msg::type_first_turn(&sid, &payload, Duration::from_secs(60), &profile);
                 log_debug!("[sessions-open] first-turn inject session={sid} delivered={ok}");
-            });
+            }));
             "inject"
         }
     };

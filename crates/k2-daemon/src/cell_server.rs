@@ -42,7 +42,7 @@ pub use unix_impl::{serve_cell, serve_cell_at};
 #[cfg(unix)]
 pub(crate) use unix_impl::peer_hung_up;
 #[cfg(all(test, unix))]
-pub(crate) use unix_impl::cell_verb_for_test;
+pub(crate) use unix_impl::{cell_verb_for_test, cell_verb_with_params_for_test};
 
 #[cfg(unix)]
 mod unix_impl {
@@ -1862,7 +1862,20 @@ mod unix_impl {
     /// A request on a session's own socket, past its door: (status, body).
     #[cfg(test)]
     pub(crate) fn cell_verb_for_test(method: &str, path: &str, body: &[u8], principal: &HookPrincipal, sid: &str) -> (String, String) {
-        let (status, _, out) = dispatch_cell_verb(method, path, &HashMap::new(), body, principal, sid);
+        cell_verb_with_params_for_test(method, path, &HashMap::new(), body, principal, sid)
+    }
+
+    /// [`cell_verb_for_test`] with the request's query or form.
+    #[cfg(test)]
+    pub(crate) fn cell_verb_with_params_for_test(
+        method: &str,
+        path: &str,
+        params: &HashMap<String, String>,
+        body: &[u8],
+        principal: &HookPrincipal,
+        sid: &str,
+    ) -> (String, String) {
+        let (status, _, out) = dispatch_cell_verb(method, path, params, body, principal, sid);
         (status, out)
     }
 

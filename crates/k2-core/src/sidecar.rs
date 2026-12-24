@@ -939,6 +939,21 @@ pub fn meta(conn: &Connection, project_id: &str, pane_group_id: &str) -> Option<
     .ok()
 }
 
+/// Was tab `agent_name` opened as a sidecar here, and does it run a harness
+/// now? By its row alone: who opened it as one (`created_by`, written only
+/// there) and what it last started from (`preset_id`, written at every
+/// start, empty for a shell). Both outlast a daemon restart; its name and
+/// its program say nothing.
+pub fn opened_as_sidecar(conn: &Connection, agent_name: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM workspace_tab_sessions \
+         WHERE agent_name = ?1 AND TRIM(COALESCE(created_by, '')) <> '' AND TRIM(COALESCE(preset_id, '')) <> '' LIMIT 1",
+        params![agent_name],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
 /// Write the sidecar columns (SC38). `None` leaves a column as it is.
 pub fn stamp_meta(
     conn: &Connection,

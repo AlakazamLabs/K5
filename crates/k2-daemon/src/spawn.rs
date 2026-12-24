@@ -210,7 +210,7 @@ pub(crate) fn type_off_line(session_id: k2_core::session::SessionId, off: OffLin
     }
     let provider = k2_core::workspace::provider_resume::provider_resume_for_command(program.unwrap_or("")).map_or("", |p| p.provider);
     let gate = crate::session_preset::brief_first(&session_id);
-    std::thread::spawn(move || {
+    std::thread::spawn(crate::typing_rights::hand_over(move || {
         let _typing = gate.typing();
         let Some(live) = crate::session_lookup::lookup_by_session_id(&session_id) else {
             log_debug!("[daemon/spawn] session={session_id}: not found; what came off its cmd.exe line is not typed");
@@ -222,7 +222,7 @@ pub(crate) fn type_off_line(session_id: k2_core::session::SessionId, off: OffLin
             let ok = crate::workspace_msg::type_first_turn(&session_id, &text, std::time::Duration::from_secs(60), &profile);
             log_debug!("[daemon/spawn] session={session_id}: {what} typed in (not on the cmd.exe line) delivered={ok}");
         }
-    });
+    }));
 }
 
 /// Resolve a workspace's filesystem path from its project_id.

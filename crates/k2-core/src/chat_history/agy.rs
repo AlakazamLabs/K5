@@ -45,6 +45,14 @@ pub(super) fn agy_session_file_exists_in(cli_dir: &Path, session_id: &str) -> bo
         && cli_dir.join("conversations").join(format!("{session_id}.db")).is_file()
 }
 
+/// The folder conversation `session_id` ran in; empty when agy has the
+/// conversation and names no folder, `None` when it doesn't have it.
+pub(super) fn agy_folder_of(session_id: &str) -> Option<String> {
+    let dir = agy_cli_dir()?;
+    let known = agy_session_file_exists_in(&dir, session_id);
+    known.then(|| agy_conversation_workspaces(&dir).remove(session_id).unwrap_or_default())
+}
+
 /// A `file://` URI from agy's `workspace_uris` as a local path:
 /// percent-decoded, and on Windows without the `/` before the drive.
 pub(super) fn agy_uri_path(uri: &str) -> Option<String> {

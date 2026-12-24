@@ -37,7 +37,8 @@
 //!   Admin login. A person's shell tab gets `pane_needs_owner_or_admin`; an
 //!   agent `pane_needs_person`; a Member login `admin_only` (the route
 //!   table's Admin floor stops it first).
-//! - The workspace switch: those, and a person's own shell tab.
+//! - The workspace switch: those, and a person's own shell tab for the
+//!   workspace it is in.
 //! - The support list: anyone past the Member floor, an agent included.
 //! - A workspace's state: whoever may open that workspace's terminals (the
 //!   terminal access check, `not_connected` when not); an agent always
@@ -175,6 +176,21 @@ fn needs_person(switch: Switch) -> CliResponse {
     refused("403 Forbidden", NEEDS_PERSON, hint)
 }
 
+/// A shell tab sets the switch of its own workspace.
+const OWN_WORKSPACE_ONLY: &str = "own_workspace_only";
+
+fn own_workspace_only() -> CliResponse {
+    refused(
+        "403 Forbidden",
+        OWN_WORKSPACE_ONLY,
+        concat!(
+            "A shell tab sets this for its own workspace only. For another one, use a shell tab of that workspace, or a terminal outside ",
+            product_name!(),
+            ". Nothing was changed."
+        ),
+    )
+}
+
 fn needs_owner_or_admin() -> CliResponse {
     refused(
         "403 Forbidden",
@@ -184,7 +200,7 @@ fn needs_owner_or_admin() -> CliResponse {
             product_name!(),
             ") or an Owner or Admin login sets it; a ",
             product_name!(),
-            " shell tab can't. From a shell tab you may set one workspace: `",
+            " shell tab can't. From a shell tab you may set its own workspace: `",
             cli_name!(),
             " agent pane <workspace> on|off|inherit`. Nothing was changed."
         ),
@@ -487,6 +503,9 @@ fn workspace_set(params: &HashMap<String, String>, caller: &Caller, pane: &dyn P
         Ok(t) => t,
         Err(r) => return (r, format!("refused:not_found:workspace:{}", unknown_label(raw))),
     };
+    if matches!(caller, Caller::Shell { project_id } if *project_id != t.id) {
+        return (own_workspace_only(), format!("refused:{OWN_WORKSPACE_ONLY}:workspace:{}", t.handle));
+    }
     match pane.set_workspace(&t.id, value) {
         Err(e) => (set_error(&e), format!("refused:{}:workspace:{}:{}", e.code(), t.handle, word(value))),
         Ok(change) => {

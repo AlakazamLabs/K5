@@ -281,6 +281,8 @@ pub mod passport_routes;
 // An agent's own workspace basics.
 pub mod own_workspace_routes;
 pub(crate) mod signal_target;
+/// May this workspace's own process have something typed into that session?
+pub(crate) mod typing_rights;
 // Who chose how a workspace's agent runs (Steward M1, 2026-12-04).
 pub mod agent_runtime_choice;
 // 0.47.2: the "Let agent" routes of the cannot-be-requested audit (server

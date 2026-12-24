@@ -46,6 +46,11 @@ impl LiveSession {
         if let Some(why) = crate::retire_guard::session_blocked(&self.0) {
             return Err(std::io::Error::other(why.error()));
         }
+        // An agent's, a sidecar's or a shell tab's work types only where its
+        // workspace may; most ask before and say more.
+        if crate::typing_rights::may_type_now(&self.0).is_err() {
+            return Err(std::io::Error::other("this workspace may not type into that session"));
+        }
         // What the session read last: reader content, unless these are
         // the open delivery's own bytes (`admin_agent::provenance`).
         crate::admin_agent::provenance::wrote(&self.0.session_id.to_string());

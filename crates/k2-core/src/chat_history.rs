@@ -1248,6 +1248,19 @@ fn hermes_session_exists_in_db(db_path: &Path, session_id: &str) -> bool {
     .is_ok()
 }
 
+/// The folder a conversation ran in, asked of the two stores that keep one
+/// place for every folder (hermes, agy). `None`: neither has it (the other
+/// providers keep a store per folder); `Some("")`: there, with no folder.
+pub fn folder_in_shared_store(session_id: &str) -> Option<String> {
+    let hermes = hermes_state_db_path().filter(|_| !session_id.is_empty()).and_then(|p| hermes_folder_in_db(&p, session_id));
+    hermes.or_else(|| agy::agy_folder_of(session_id))
+}
+
+fn hermes_folder_in_db(db_path: &Path, session_id: &str) -> Option<String> {
+    let conn = open_hermes_db_ro(db_path)?;
+    conn.query_row("SELECT COALESCE(cwd, '') FROM sessions WHERE id = ?1 LIMIT 1", rusqlite::params![session_id], |r| r.get(0)).ok()
+}
+
 mod agy;
 mod agy_presence;
 mod folders;

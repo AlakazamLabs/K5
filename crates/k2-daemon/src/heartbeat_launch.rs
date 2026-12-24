@@ -480,7 +480,7 @@ fn smart_launch_inner(
         match SessionId::parse(active_id_str)
             .and_then(|sid| session_lookup::lookup_by_session_id(&sid))
         {
-            Some(live) if live.is_child_alive() => active_candidate = Some(live),
+            Some(live) if live.is_child_alive() && crate::typing_rights::is_of(&project_id, &live.0) => active_candidate = Some(live),
             // Stamp pointed at a corpse, a dead/zombie child, or an
             // unparseable id — mark it for cleanup so we don't keep
             // stumbling on the same dead pointer next fire.
@@ -493,7 +493,7 @@ fn smart_launch_inner(
     // Only alive children are returned (filtered inside the helper).
     let argv_candidate = saved_session
         .as_deref()
-        .and_then(find_live_for_resume);
+        .and_then(|s| find_live_for_resume(s, &project_id));
 
     // On-disk existence for the self-heal branch — a saved session
     // whose on-disk conversation was never written (daemon restart in
@@ -528,6 +528,10 @@ fn smart_launch_inner(
         .filter(|s| !s.is_empty());
     let resolved_for_resume =
         resolve_session_provider_command(session_provider, &resolved_default);
+    // Checked at every fire: a heartbeat continues only a conversation of its own workspace.
+    if saved_session.as_deref().is_some_and(|saved| !crate::typing_rights::conversation_is_own(&project_id, saved)) {
+        return record_fire_failure(&project_id, &agent_name, &hb, OTHERS_CONVERSATION);
+    }
     let saved_jsonl_exists = saved_session
         .as_deref()
         .map(|s| {
@@ -885,9 +889,17 @@ fn resolve_row(
     Ok((hb, agent_name, project_id))
 }
 
-fn find_live_for_resume(session_id: &str) -> Option<(String, session_lookup::LiveSession)> {
+/// Why a heartbeat whose chosen conversation isn't its workspace's doesn't
+/// run: its history says it, and choosing another turns it right.
+pub(crate) const OTHERS_CONVERSATION: &str = concat!(
+    "the conversation chosen for this heartbeat isn't one of this workspace's, so nothing was sent; choose one of its own (",
+    k2_core::cli_name!(),
+    " heartbeat session <name> --auto starts a new one)"
+);
+
+fn find_live_for_resume(session_id: &str, project_id: &str) -> Option<(String, session_lookup::LiveSession)> {
     // Walk every live session in the daemon's two maps; collect every
-    // PTY whose args claim ownership of this session_id via either:
+    // PTY of this workspace whose args claim ownership of this session_id via either:
     //
     //   --session-id <uuid>   pinned at spawn time (fresh fire path,
     //                         post-P6 default — eliminates the
@@ -916,7 +928,7 @@ fn find_live_for_resume(session_id: &str) -> Option<(String, session_lookup::Liv
         // child is actually alive count. A registered-but-dead session
         // (ChildExit observed, unregister not yet run) must NOT be
         // chosen for inject — fall through to Branch 3 (resume) instead.
-        if found && live.is_child_alive() {
+        if found && live.is_child_alive() && crate::typing_rights::is_of(project_id, &live.0) {
             matches.push((agent, live));
         }
     }
@@ -1375,7 +1387,10 @@ fn run_inject(
     // write + 150ms + CR that raced a human composer and could not tell
     // a dead child from a delivered prompt). Not delivered → a recorded
     // failure, never `fired` (GH #61).
-    let whole_sent = match crate::workspace_msg::deliver_heartbeat_body(&live, &delivery.prompt, delivery.whole.as_deref(), None, &heartbeat_tag(project_id, hb)) {
+    let sent = crate::typing_rights::for_workspace(Some(project_id), || {
+        crate::workspace_msg::deliver_heartbeat_body(&live, &delivery.prompt, delivery.whole.as_deref(), None, &heartbeat_tag(project_id, hb))
+    });
+    let whole_sent = match sent {
         Ok((crate::workspace_msg::Reached::Delivered, whole)) => whole,
         // Held by a pane session: neither fired nor a counted failure; the
         // lease is kept until it settles (S4b).

@@ -620,10 +620,13 @@ fn handle_workspace_msg(params: &HashMap<String, String>) -> CliResponse {
     // Chatter shows the owner's name for the owner's default sender only
     // when the owner sent it; anyone else is who its credential says.
     let msg_sender = crate::overlay_routes::sender::MsgSender::of(params);
-    let (resp, delivery) = crate::hire_routes::deliver_recorded_with_summary(
-        &workspace, &text, &from, &command, wake, wake_timeout, &via, &sender,
-        summary.as_deref(), msg_sender.chatter(&from),
-    );
+    // An agent's message goes only where its workspace may type.
+    let (resp, delivery) = crate::typing_rights::for_workspace(principal.as_ref().map(|p| p.workspace_uuid.as_str()), || {
+        crate::hire_routes::deliver_recorded_with_summary(
+            &workspace, &text, &from, &command, wake, wake_timeout, &via, &sender,
+            summary.as_deref(), msg_sender.chatter(&from),
+        )
+    });
     let mut body = own_server_answer(&resp);
     if let Some(id) = delivery {
         body["deliveryId"] = serde_json::json!(id);

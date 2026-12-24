@@ -24,7 +24,7 @@ provider's line. --json prints the daemon's answer as it came.
 WHO
   The switch is server-wide, so only the owner (the desktop app, or a
   terminal outside K2) or an Owner or Admin login sets it. A K2 shell tab
-  can't (exit 3, pane_needs_owner_or_admin); it may set one workspace with
+  can't (exit 3, pane_needs_owner_or_admin); it may set its own workspace with
   k2 agent pane. An agent can't either (exit 3, pane_needs_person): ask
   your person. Anyone may read.
   In the app: Settings → Providers / Models → the provider's preset row,

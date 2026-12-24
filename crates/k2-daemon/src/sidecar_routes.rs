@@ -1361,7 +1361,7 @@ fn handle_new(
                     preset.provider,
                 ),
             };
-            std::thread::spawn(move || {
+            std::thread::spawn(crate::typing_rights::hand_over(move || {
                 let ok = crate::workspace_msg::type_first_turn(
                     &sid,
                     &payload,
@@ -1369,7 +1369,7 @@ fn handle_new(
                     &profile,
                 );
                 log_debug!("[sidecar] post-spawn pointer inject session={sid} delivered={ok}");
-            });
+            }));
             "inject"
         }
     };

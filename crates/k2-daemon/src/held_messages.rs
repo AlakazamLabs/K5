@@ -223,6 +223,18 @@ struct Item {
     via: String,
     #[serde(default)]
     delivery_id: Option<String>,
+    /// The workspace whose own process sent it ([`crate::typing_rights`]);
+    /// asked about again when it goes in.
+    #[serde(default)]
+    sender: Option<String>,
+    /// `sender` says it all: with none, it is a person's or the server's.
+    /// Unset: the delivery's record is asked.
+    #[serde(default)]
+    sender_known: bool,
+    /// It starts with a command for another workspace's agent
+    /// ([`crate::typing_rights::as_command`]).
+    #[serde(default)]
+    command: bool,
     #[serde(default)]
     acting: Option<String>,
     /// The agent's own person's post (`admin_agent::provenance`).
@@ -426,6 +438,9 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
             // A typed hold keeps its id (it still owns the row), even
             // for a caller that refuses holds.
             delivery_id: h.delivery_id.map(str::to_string).filter(|_| !ctx.refuse || h.typed),
+            sender: crate::typing_rights::sender(),
+            sender_known: true,
+            command: crate::typing_rights::is_command(),
             acting: k2_core::terminal::write_floor::acting(),
             person: crate::admin_agent::provenance::current_person(),
             thread: ctx.thread,
@@ -804,6 +819,9 @@ pub(crate) enum Tried {
     Never(String, &'static str),
     /// Never: the agent (this workspace) was retired. Its sender is told.
     Retired(String),
+    /// Never, and nothing of it goes to the recipient's inbox: its sender's
+    /// workspace may not type there ([`crate::typing_rights`]). Why.
+    NotAllowed(&'static str),
 }
 
 /// Type in what waits for `session`, in order, until a prompt opens.
@@ -823,9 +841,18 @@ fn release(session: &str) {
                 // Its Thread message, if any: a pane that takes it says so there.
                 |c| *c = Context { releasing: true, thread: e.item.thread.clone(), ..Context::default() },
                 || {
-                    k2_core::terminal::write_floor::with_acting(e.item.acting.clone(), || match e.item.person.as_deref() {
-                        Some(msg) => crate::admin_agent::provenance::as_person(msg, || type_in(&e.item)),
-                        None => type_in(&e.item),
+                    use crate::typing_rights::{as_command, for_workspace, SentBy, NOT_RECORDED};
+                    let ws = match sent_by(&e.item) {
+                        SentBy::NotKnown => return Tried::NotAllowed(NOT_RECORDED),
+                        SentBy::Workspace(ws) => Some(ws),
+                        SentBy::Others => None,
+                    };
+                    for_workspace(ws.as_deref(), || {
+                        let _command = e.item.command.then(as_command);
+                        k2_core::terminal::write_floor::with_acting(e.item.acting.clone(), || match e.item.person.as_deref() {
+                            Some(msg) => crate::admin_agent::provenance::as_person(msg, || type_in(&e.item)),
+                            None => type_in(&e.item),
+                        })
                     })
                 },
             )
@@ -937,7 +964,33 @@ fn release(session: &str) {
             Tried::Retired(workspace) => {
                 end_retired(&e, &workspace);
             }
+            Tried::NotAllowed(why) => {
+                log_debug!("[held] {}: its sender may not type there; dropped", e.id);
+                e.finish(|conn, id| {
+                    if let Err(err) = deliveries::finish_held(conn, id, why, Landed::Nowhere) {
+                        log_debug!("[held] {id}: {err}");
+                    }
+                    Ok(())
+                });
+                forget(&e.id);
+                e.on_its_db(|| {
+                    if let Some(t) = e.item.thread.as_ref() {
+                        show_on_thread(t, Some(doc::DELIVERY_FAILED), Some(SAY_UNREACHABLE));
+                    }
+                    tell_sender(&e, Landed::Nowhere);
+                });
+            }
         }
+    }
+}
+
+/// Who sent a held message.
+fn sent_by(item: &Item) -> crate::typing_rights::SentBy {
+    use crate::typing_rights::SentBy;
+    match (&item.sender, item.delivery_id.as_deref()) {
+        (Some(ws), _) => SentBy::Workspace(ws.clone()),
+        (None, Some(id)) if !item.sender_known => crate::typing_rights::sent_by(id),
+        (None, _) => SentBy::Others,
     }
 }
 

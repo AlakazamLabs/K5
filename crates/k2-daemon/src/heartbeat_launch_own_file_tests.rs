@@ -14,13 +14,13 @@ const ELSEWHERE: &str = "text-of-a-file-elsewhere";
 /// Makes WAKEUP.md (second) a given kind of name for the file there (first).
 type Make = fn(&Path, &Path);
 
-fn cat_session() -> session_lookup::LiveSession {
+fn cat_session(ws: &Ws) -> session_lookup::LiveSession {
     use k2_core::terminal::{DaemonPtyConfig, LabelSource};
     let cfg = DaemonPtyConfig {
         session_id: SessionId::new(),
         cols: 80,
         rows: 24,
-        cwd: Some(PathBuf::from("/tmp")),
+        cwd: Some(PathBuf::from(&ws.path)),
         program: Some("cat".to_string()),
         args: Vec::new(),
         durable_args: None,
@@ -87,7 +87,7 @@ fn a_live_wake_sends_only_the_workspaces_own_wakeup() {
         std::fs::write(&there, ELSEWHERE).expect("the file there");
         let _ = std::fs::remove_file(&wakeup);
         make(&there, &wakeup);
-        let live = cat_session();
+        let live = cat_session(&ws);
         let out = at_once(&wakeup, || inject(&ws, &wakeup, &live));
         assert_eq!(out["decision"], DECISION_WAKEUP_UNAVAILABLE, "{what}: a skip: {out}");
         std::thread::sleep(std::time::Duration::from_millis(300));
