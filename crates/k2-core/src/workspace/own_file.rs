@@ -568,7 +568,7 @@ const PRODUCT_PARTS: &[&str] = &[
     "external-agents", "federation", "federation-outbox", "git-made-repos", "heartbeats", "hooks", "jobs", "llm-accounts", "logs", "mail-outbound",
     "marker-rules", "models", "picked", "postal-inbound", "postal-outbox", "publish-homes", "publish-logs", "run", "run-sandboxed", "sandbox-homes",
     "sandbox-overlays", "sandbox-sessions", "sdk", "seeds", "session-archive", "sew", "sim", "skin", "stage", "stores", "templates", "themes",
-    "thread-secrets", "transfers", "tunnel-zone-certs", "update", "upload-parts", "usage", "vault", "voice-device", "voice-device-keys", "wiki",
+    "thread-secrets", "transfers", "trash-out", "tunnel-zone-certs", "update", "upload-parts", "usage", "vault", "voice-device", "voice-device-keys", "wiki",
     "wiki-public-chat", "zen", "zen-backups",
 ];
 /// Where the folders of agents that were retired go, each a folder in it: one

@@ -58,13 +58,13 @@ pub fn may_move(project_path: &str) -> bool {
     false
 }
 
-/// Is this workspace's dot folder K5's own (the home folder is the
-/// workspace)? Then `agents` and `agent-templates` in it are K5's too, and no
-/// old layout of the workspace's.
+/// Is this workspace the home folder? Its dot folder is K5's own (or was,
+/// under an earlier name), so `agents` and `agent-templates` in it are K5's
+/// too, and no old layout of the workspace's.
 pub fn in_products_folder(project_path: &str) -> bool {
     let real = |p: &Path| dunce::canonicalize(p).ok();
-    let own = real(&crate::paths::k2_home());
-    own.is_some() && own == real(&crate::workspace_dot_dir(project_path))
+    let home = crate::paths::home_dir().and_then(|h| real(&h));
+    home.is_some() && home == real(Path::new(project_path))
 }
 
 /// What the moves of old heartbeat folders (`agent/heartbeats/<name>` to

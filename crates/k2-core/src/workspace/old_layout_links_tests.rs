@@ -386,7 +386,6 @@ fn a_home_workspace_leaves_the_products_folders_alone() {
     let home = crate::test_env::TempHome::new();
     let _db = crate::db::scoped_for_test();
     let dot = crate::workspace_dot_dir(home.path());
-    assert_eq!(dunce::canonicalize(&dot).ok(), dunce::canonicalize(crate::paths::k2_home()).ok(), "one folder");
     let p = home.path().to_string_lossy().into_owned();
     crate::db::shared().lock().execute("INSERT INTO projects (id, name, path, isolation_mode) VALUES ('h', 'h', ?1, 'off')", [&p]).unwrap();
     for d in ["agents/one/tmp", "agent-templates/qa/docs"] {

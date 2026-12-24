@@ -3098,7 +3098,7 @@ fn run_workspace_unification_sweep() {
     // path is "orphaned" — the runtime can't find it on a fire.
     // Sweep moves them into place once at boot.
     let left = migrate_orphaned_agent_heartbeats(projects);
-    swept.retain(|path| !left.contains(path));
+    swept.retain(|p| !left.contains(p));
     plan.done(&swept);
 
     // (Pre-0.39.0d: `archive_legacy_unification_dirs()` ran here to
