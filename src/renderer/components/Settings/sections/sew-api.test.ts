@@ -103,11 +103,14 @@ describe('tables match the daemon', () => {
     }
   })
 
-  it('an unknown alarm keeps its name as the title, with the status command quietly', () => {
-    // Right after an update of the server its helper follows by itself.
+  it('right after an update of the server, its helper is said to follow by itself', () => {
     const helper = alarmInfo('k2_helper_pin_mismatch')
     expect(helper.title).toContain('system helper is still being updated')
-    expect(helper.fix).toContain('root-helper update on the server. Then update chat and calls.')
+    expect(helper.fix).toBe('That usually takes a few minutes. Then update chat and calls.')
+    expect([helper.ask, helper.command]).toEqual(['Ask an admin to run this on the server if it stays.', 'k2 root-helper update'])
+  })
+
+  it('an unknown alarm keeps its name as the title, with the status command quietly', () => {
     expect(alarmInfo('brand_new')).toEqual({
       severity: 'warn',
       title: 'brand_new',
