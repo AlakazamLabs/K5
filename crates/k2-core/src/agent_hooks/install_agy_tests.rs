@@ -32,6 +32,7 @@ fn agy_report(r: &InstallReport) -> &CliReport {
     r.clis.iter().find(|c| c.cli == "agy").expect("an agy report")
 }
 
+#[cfg(not(windows))]
 fn read(home: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(agy::hooks_path(home)).expect("hooks.json")).expect("valid json")
 }
@@ -57,6 +58,7 @@ fn theirs() -> Value {
 
 /// A fresh home with agy 1.6.1: one named entry, the four events, each
 /// running `notify.sh` with source `agy` and printing `{}`, in 5 s.
+#[cfg(not(windows))]
 #[test]
 fn installs_one_named_entry_with_the_four_events() {
     let home = TempHome::new("fresh");
@@ -87,6 +89,7 @@ fn installs_one_named_entry_with_the_four_events() {
 
 /// Other hooks stay as they are, and so does somebody else's handler in a
 /// mixed entry; an uninstall takes out this build's entry only.
+#[cfg(not(windows))]
 #[test]
 fn keeps_every_other_hook_and_uninstalls_only_its_own() {
     let home = TempHome::new("keep");
@@ -106,6 +109,7 @@ fn keeps_every_other_hook_and_uninstalls_only_its_own() {
 
 /// A file agy can't have written (or that isn't JSON) is left byte-identical;
 /// so is one where somebody else's hook has this build's name.
+#[cfg(not(windows))]
 #[test]
 fn an_unreadable_file_or_a_taken_name_is_left_byte_identical() {
     let home = TempHome::new("unreadable");
@@ -129,6 +133,7 @@ fn an_unreadable_file_or_a_taken_name_is_left_byte_identical() {
 /// Below 1.5.30 nothing goes in (agy would read the `{}` as a refusal), and
 /// an entry an earlier pass made comes out; with no version known nothing
 /// is touched.
+#[cfg(not(windows))]
 #[test]
 fn installs_from_1_5_30_on_and_takes_out_below_it() {
     let home = TempHome::new("floor");
@@ -151,6 +156,7 @@ fn installs_from_1_5_30_on_and_takes_out_below_it() {
 
 /// This build's handler found under somebody else's name (copied there) is
 /// taken out of it, once, after a backup of the file.
+#[cfg(not(windows))]
 #[test]
 fn its_own_handler_elsewhere_is_taken_out_after_a_backup() {
     let home = TempHome::new("dupes");
@@ -170,6 +176,7 @@ fn its_own_handler_elsewhere_is_taken_out_after_a_backup() {
 }
 
 /// `k5 hooks status` reads the same file the installer writes.
+#[cfg(not(windows))]
 #[test]
 fn status_reads_the_file_the_installer_writes() {
     let home = TempHome::new("status");
@@ -218,6 +225,7 @@ fn the_command_prints_an_empty_object_and_never_fails() {
 
 /// A person who switched this build's hook off in agy (`/hooks` writes
 /// `"enabled": false`) keeps it off through every later pass.
+#[cfg(not(windows))]
 #[test]
 fn a_switched_off_entry_stays_off() {
     let home = TempHome::new("off");
@@ -238,20 +246,40 @@ fn a_switched_off_entry_stays_off() {
     assert_eq!((v[name(h).as_str()]["enabled"].clone(), v[name(h).as_str()]["Stop"][0]["timeout"].clone()), (json!(false), json!(5)));
 }
 
-/// On Windows agy runs hooks with `cmd.exe`: nothing is installed there,
-/// and the status says why. Elsewhere there is no such note.
+/// On Windows agy runs hooks with `cmd.exe`, where the `{}` wrapper's
+/// shell words don't run: nothing is installed there. A fresh home gets no
+/// file, a `hooks.json` already there (somebody's hooks and an entry under
+/// this build's name) stays byte for byte as it was, an uninstall too, and
+/// the status says why.
+#[cfg(windows)]
 #[test]
-fn windows_gets_no_hook_and_says_so() {
+fn windows_writes_nothing_and_says_why() {
     let home = TempHome::new("win");
     let h = &home.0;
     let r = run(&req(h, Some("1.6.1"), false));
-    let s = check_hook_injections(h);
-    if cfg!(windows) {
-        assert_eq!((agy_report(&r).state.clone(), agy_report(&r).error.as_deref()), (ConfigState::Absent, Some("not installed on Windows yet")));
-        assert!(!agy::hooks_path(h).exists());
-        assert_eq!(s["agy"]["note"], "not installed on Windows yet");
-    } else {
-        assert_eq!(agy_report(&r).state, ConfigState::Written);
-        assert!(s["agy"].get("note").is_none());
+    assert_eq!((agy_report(&r).state.clone(), agy_report(&r).error.as_deref()), (ConfigState::Absent, Some("not installed on Windows yet")));
+    assert!(!agy::hooks_path(h).exists(), "a fresh home gets no file");
+    let mut there = theirs();
+    there[name(h).as_str()] = json!({ "Stop": [ { "type": "command", "command": "an earlier entry" } ] });
+    write(h, &there);
+    let before = std::fs::read(agy::hooks_path(h)).expect("read");
+    for remove in [false, true] {
+        let r = run(&req(h, Some("1.6.1"), remove));
+        assert_eq!(agy_report(&r).state, ConfigState::Absent, "remove={remove}");
+        assert_eq!(std::fs::read(agy::hooks_path(h)).expect("read"), before, "remove={remove}: byte for byte");
     }
+    let s = check_hook_injections(h);
+    assert_eq!(s["agy"]["note"], "not installed on Windows yet");
+    assert_eq!((s["agy"]["exists"].clone(), s["agy"]["injected"].clone()), (json!(true), json!(false)));
+}
+
+/// Elsewhere agy's hook goes in and its status carries no such note.
+#[cfg(not(windows))]
+#[test]
+fn elsewhere_there_is_no_windows_note() {
+    let home = TempHome::new("not-win");
+    let h = &home.0;
+    let r = run(&req(h, Some("1.6.1"), false));
+    assert_eq!(agy_report(&r).state, ConfigState::Written);
+    assert!(check_hook_injections(h)["agy"].get("note").is_none());
 }
