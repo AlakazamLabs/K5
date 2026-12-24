@@ -185,10 +185,16 @@ fn a_push_that_reached_nobody_does_not_count() {
     assert_eq!((nobody.lines().len(), thread_pushes(mark, &nobody.conv).len()), (1, 0), "no phone yet");
     phone("owner");
     let muted = Agent::new("lmut");
+    // A Thread can be muted once a person has written on it.
+    let r = post_json("/cli/thread/post", &HashMap::new(), serde_json::json!({ "addr": muted.handle, "text": "hi", "via": "compose" }));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(muted.lines().len(), 0, "a person's line is no notice");
     {
+        use k2_core::{notify_prefs::OWNER, read_state};
         let db = k2_core::db::shared();
         let conn = db.lock();
-        k2_core::read_state::set_mute(&conn, k2_core::notify_prefs::OWNER, "thread", &muted.conv, true, None).expect("mute");
+        read_state::set_mute(&conn, OWNER, "thread", &muted.conv, true, None).expect("mute");
+        assert!(read_state::is_muted(&conn, OWNER, "thread", &muted.conv, read_state::now_secs()).expect("read the mute"), "the mute is kept");
     }
     muted.says(&mut desk, WORDS, true, t, now);
     assert_eq!((muted.lines().len(), thread_pushes(mark, &muted.conv).len()), (1, 0), "muted");
