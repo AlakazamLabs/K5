@@ -276,7 +276,7 @@ reason = "Build/test time only (tailwind node, jsdom css-tree) on our own files;
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0717"
 ignoreUntil = 2027-01-15T00:00:00Z
-reason = "Linux and BSD only: on X11, the functions that return the raw display handle of an event loop or a window don't check the result of XOpenDisplay, so the process crashes if no display can be opened at that moment. The one caller in the Linux app is tauri-plugin-dialog, for a dialog with a parent window; K2's own dialogs set no parent and its interface doesn't call the plugin's save and message commands. Fix: tao 0.37.2, in third_party/tao and in the lock of third_party/tauri-runtime-wry."
+reason = "Linux and BSD only: on X11, the functions that return the raw display handle of an event loop or a window don't check the result of XOpenDisplay, so the process crashes if no display can be opened at that moment. The one caller in the Linux app is tauri-plugin-dialog, for a dialog with a parent window; K2's own dialogs set no parent and its interface doesn't call the plugin's save and message commands. Fix: tao 0.37.2 in third_party/tao."
 
 # tar 0.4.45
 [[IgnoredVulns]]
