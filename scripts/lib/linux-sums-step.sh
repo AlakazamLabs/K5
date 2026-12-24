@@ -95,7 +95,7 @@ k2_linux_sums_step() {
         # With no wait of its own the check ends each pass with "still
         # missing after 0 min". That line says nothing here.
         findings="$(printf '%s\n' "$out" | grep -v 'still missing after 0 min' || true)"
-        if printf '%s\n' "$out" | grep -q ' is wrong '; then
+        if grep -q ' is wrong ' <<<"$out"; then
             k2_wait_done
             printf '%s\n' "$findings" >&2
             LINUX_SUMS_FAILED=1
@@ -127,12 +127,12 @@ EOF
         others="$(printf '%s\n' "$out" \
             | grep -E 'not on the release yet|no .* line for |malformed SUMS line|more than one |SUMS says' \
             | grep -vF "$pkg" || true)"
-        if [ -n "$ARCH_PKG_FAILED" ] && [ -z "$others" ] && printf '%s\n' "$out" | grep -qF "$pkg"; then
+        if [ -n "$ARCH_PKG_FAILED" ] && [ -z "$others" ] && grep -qF "$pkg" <<<"$out"; then
             k2_wait_done
             echo "  ✓ deb, rpm and AppImage match SHA256SUMS-linux-x86_64.txt. Only the Arch package is missing." >&2
             return 0
         fi
-        if [ "$arch_mode" = arch-later ] && [ -z "$others" ] && printf '%s\n' "$out" | grep -qF "$pkg"; then
+        if [ "$arch_mode" = arch-later ] && [ -z "$others" ] && grep -qF "$pkg" <<<"$out"; then
             k2_wait_done
             ARCH_PKG_PENDING=1
             echo "  ✓ deb, rpm and AppImage match SHA256SUMS-linux-x86_64.txt. The Arch package (${pkg}) is still" >&2

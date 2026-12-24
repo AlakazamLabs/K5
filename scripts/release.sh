@@ -4339,7 +4339,7 @@ verify_manifest() {
     local label="$1" url="$2" ok="" body=""
     for attempt in $(seq 1 8); do
         body="$(curl -sL --max-time 20 "$url" 2>/dev/null)"
-        if printf '%s' "$body" | grep -q "\"version\"[[:space:]]*:[[:space:]]*\"${VERSION}\""; then
+        if grep -q "\"version\"[[:space:]]*:[[:space:]]*\"${VERSION}\"" <<<"$body"; then
             ok=1; break
         fi
         k2_wait_tick "    ${label}: not ready yet, retrying every 15s (up to 8 tries)"

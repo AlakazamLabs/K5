@@ -19,7 +19,7 @@ k2_compute_cli_has_tier() {
     if [ -z "${K2_COMPUTE_CLI_HAS_TIER:-}" ]; then
         local help
         help="$("${K2_BIN:-k2}" compute --help 2>/dev/null </dev/null || true)"
-        if [ -n "$help" ] && ! printf '%s' "$help" | grep -q -- '--tier'; then
+        if [ -n "$help" ] && ! grep -q -- '--tier' <<<"$help"; then
             K2_COMPUTE_CLI_HAS_TIER=0
         else
             K2_COMPUTE_CLI_HAS_TIER=1
@@ -57,7 +57,7 @@ k2_compute_avoid_args() {
     local want="${K2_COMPUTE_AVOID-k2-arch}" help nodes n
     [ -n "$want" ] || return 0
     help="$("${K2_BIN:-k2}" compute --help 2>/dev/null </dev/null || true)"
-    printf '%s' "$help" | grep -q -- '--avoid' || return 0
+    grep -q -- '--avoid' <<<"$help" || return 0
     nodes="$("${K2_BIN:-k2}" compute nodes --json 2>/dev/null </dev/null | python3 -c '
 import json, sys
 try:
@@ -65,7 +65,7 @@ try:
 except Exception:
     pass' || true)"
     for n in $(printf '%s' "$want" | tr ',' ' '); do
-        if printf '%s\n' "$nodes" | grep -qxF -- "$n"; then
+        if grep -qxF -- "$n" <<<"$nodes"; then
             printf '%s\n%s\n' --avoid "$n"
         fi
     done

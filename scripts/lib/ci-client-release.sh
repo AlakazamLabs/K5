@@ -123,7 +123,7 @@ PY
     fi
     sed 's/^/  /' "${K2CR_STATE:-${TMPDIR:-/tmp}}/ci-plan-x86.txt"
     if [ "$arm" = 1 ]; then
-        if printf '%s\n' "$out" | grep -q '^arm'; then
+        if grep -q '^arm' <<<"$out"; then
             printf '%s\n' "$out" | sed -n 's/^arm\t/ERROR: aarch64: /p' >&2
             rc=2
         elif ! k2ccr_ci release "$version" --sha "$head" --build "$arm_builds" --only-keys "$K2CCR_KEYS" --plan > "${K2CR_STATE:-${TMPDIR:-/tmp}}/ci-plan-arm.txt" 2>&1; then

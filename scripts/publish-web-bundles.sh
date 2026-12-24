@@ -562,7 +562,7 @@ run_with_tls_retry() {
       printf '%s\n' "$out"
       return 0
     fi
-    if printf '%s' "$out" | grep -qiE 'SSL|TLS|handshake|Connection reset|Connection refused|Could not connect|timeout|Timed out|Name or service not known|Temporary failure'; then
+    if grep -qiE 'SSL|TLS|handshake|Connection reset|Connection refused|Could not connect|timeout|Timed out|Name or service not known|Temporary failure' <<<"$out"; then
       echo "  ⚠ TLS/connection error (attempt ${attempt}/${max}):" >&2
       echo "    $(printf '%s' "$out" | head -c 400)" >&2
       if [ "$attempt" -lt "$max" ]; then

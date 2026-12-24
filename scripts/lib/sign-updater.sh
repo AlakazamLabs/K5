@@ -244,7 +244,7 @@ k2u_device_primary() {
             mine="$all"
         fi
     fi
-    printf '%s\n' "$all" | grep -qxF -- "$mine" \
+    grep -qxF -- "$mine" <<<"$all" \
         || { k2u_fail "this Mac's primary key $(k2u_key_id "$mine") is not one of the source tree's primary keys"; return 1; }
     if [ -n "$version" ]; then k2u_prev_trust_check "$mine" "$version" || return 1; fi
     printf '%s' "$mine"

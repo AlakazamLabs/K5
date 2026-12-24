@@ -242,7 +242,7 @@ _k2rg_vitest_placement() {
     local help json tier="${K2_RELEASE_GATES_TIER:-ci}" cant="  ✗ vitest: can't keep the vitest shards off the release's nodes"
     local -a nargs=(compute nodes --json)
     help="$(_k2rg_k2 compute --help 2>/dev/null </dev/null || true)"
-    if ! printf '%s' "$help" | grep -q -- '--avoid'; then
+    if ! grep -q -- '--avoid' <<<"$help"; then
         echo "$cant: this k2 CLI ($(_k2rg_k2 --version 2>/dev/null </dev/null || echo old)) has no --avoid (0.46.8+); update K2." >&2
         return 1
     fi

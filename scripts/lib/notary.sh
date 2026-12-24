@@ -29,7 +29,7 @@ k2_notary_wait_accepted() {
     while IFS= read -r a; do auth+=("$a"); done < <(notary_auth_args)
     out="$(xcrun notarytool wait "$id" "${auth[@]}" --output-format json)" \
         || { echo "FATAL: notarytool wait $id ($label) failed: $out" >&2; return 1; }
-    if ! printf '%s\n' "$out" | grep -Eq '"status" *: *"Accepted"'; then
+    if ! grep -Eq '"status" *: *"Accepted"' <<<"$out"; then
         echo "FATAL: $label notarization $id did not end Accepted: $out" >&2
         xcrun notarytool log "$id" "${auth[@]}" >&2 || true
         return 1

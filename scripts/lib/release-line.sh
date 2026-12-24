@@ -113,7 +113,7 @@ k2rl_preflight() {
         *) echo "FATAL: K2_RELEASE_MAKE_LATEST must be 0 or 1 (got ${K2_RELEASE_MAKE_LATEST})" >&2; return 1 ;;
     esac
     if ! out="$(gh api "repos/$repo/releases/latest" --jq .tag_name 2>&1)"; then
-        if printf '%s' "$out" | grep -qiE '404|Not Found'; then
+        if grep -qiE '404|Not Found' <<<"$out"; then
             out=""
         else
             echo "FATAL: release line: can't read $repo's releases/latest ($(printf '%s' "$out" | head -1)); a maintenance release checks it doesn't move" >&2
