@@ -15,6 +15,7 @@
 #
 # Tolerated occurrences (excluded by this grep):
 #   - tests/                — assertions / fixture data
+#   - *_tests.rs, *_test.rs — test code in a file of its own
 #   - drizzle_sql/0049_*    — the migration that rewrites the row data
 #   - drizzle_sql/0042_*    — historical migration prose
 #   - migrations/unification_0_37_0.rs — pre-0.37.0 layout migration
@@ -46,7 +47,8 @@ trap "rm -f '$HITS_FILE'" EXIT
 # Grep, then filter. Each remaining hit is a failure.
 # Walk every file matching `__lead__` and check each hit against the
 # excluded categories:
-#  - inside a `#[cfg(test)]` mod (test-only code)
+#  - inside a `#[cfg(test)]` mod, or in a `*_tests.rs` / `*_test.rs` file
+#    (test-only code)
 #  - a `//` / `///` / `#` comment line
 #  - a known migration / unification helper file
 exclude_file() {
@@ -55,17 +57,20 @@ exclude_file() {
         crates/k2-core/drizzle_sql/0049_drop_lead_sentinel_in_activity_feed.sql) return 0 ;;
         crates/k2-core/drizzle_sql/0042_canonical_key_drop_agent_suffix.sql) return 0 ;;
         crates/k2-core/src/migrations/unification_0_37_0.rs) return 0 ;;
+        *_tests.rs|*_test.rs) return 0 ;;
     esac
     return 1
 }
 
 # Pre-compute the line where each Rust file's `mod tests` block starts
-# (if any). Hits at or after that line are inside the test mod.
+# (if any; most files have none, and that is no error). Hits at or after that
+# line are inside the test mod.
 test_mod_line() {
     local f="$1"
     grep -n '^[[:space:]]*\(mod tests\|#\[cfg(test)\][[:space:]]*$\)' "$f" 2>/dev/null \
         | head -1 \
-        | awk -F: '{print $1}'
+        | awk -F: '{print $1}' \
+        || true
 }
 
 while IFS= read -r line; do
