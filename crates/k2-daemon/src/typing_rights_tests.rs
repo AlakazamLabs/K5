@@ -422,7 +422,7 @@ fn the_write_itself_asks() {
     }
     // A plain shell nobody's record calls a shell tab.
     let mut f = f;
-    f.start("tr-loose-shell", "tr-own", "sh", SessionOrigin::Agent);
+    f.start("tr-loose-shell", "tr-own", &k2_core::terminal::detect_shell(), SessionOrigin::Agent);
     assert_eq!(may_type(OWN, f.session("tr-loose-shell")), Err(No::ShellTab));
 }
 
@@ -781,7 +781,7 @@ fn a_heartbeat_with_another_workspaces_conversation_does_not_fire() {
         let id = uuid::Uuid::new_v4().to_string();
         conversation(&f, ws, &id);
         f.sql(
-            "UPDATE workspace_heartbeats SET last_session_id = ?1, session_provider = 'claude', active_terminal_id = ?2, in_flight_started_at = NULL WHERE id = 'tr-hb'",
+            "UPDATE workspace_heartbeats SET use_workspace_session = 0, last_session_id = ?1, session_provider = 'claude', active_terminal_id = ?2, in_flight_started_at = NULL WHERE id = 'tr-hb'",
             rusqlite::params![id, f.sid(ws)],
         );
         let v = crate::heartbeat_launch::smart_launch(&f.path("tr-own"), "daily");

@@ -113,7 +113,7 @@ fn a_live_wake_is_typed_only_into_a_session_of_its_workspace() {
         std::thread::sleep(std::time::Duration::from_millis(500));
         let screen = live.visible_text_rows().join("\n");
         live.0.kill();
-        assert_eq!(out["success"].as_bool(), Some(own), "own session {own}: {out}");
+        assert_eq!(out["branch"] == "injected", own, "own session {own}: {out}");
         assert_eq!(screen.contains("WAKEHERE"), own, "own session {own}:\n{screen}");
     }
 }
