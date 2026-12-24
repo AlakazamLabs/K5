@@ -284,6 +284,7 @@ part_web() {
         "bash tests/packaging/windows-nsis-build-flow.sh" \
         "bash tests/packaging/windows-sign-after-release.sh" \
         "bash tests/packaging/compute-release.sh" \
+        "bash tests/packaging/release-intel-fetch-retry.sh" \
         "bash tests/packaging/updater-signing.sh" \
         "bash tests/packaging/ci-gate.sh" \
         "bash tests/packaging/checks-collect.sh" \

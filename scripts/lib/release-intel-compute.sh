@@ -483,6 +483,32 @@ k2_intel_compute_cancel() {
     K2_INTEL_COMPUTE_JOB=""
 }
 
+# _k2ic_fetch <job> <stage>: `k2 compute fetch` of the job's artifacts into <stage>. When the node goes
+# offline during the transfer (error node_offline), the fetch is tried again into the same folder, where
+# the CLI continues from what it already has: up to K2_INTEL_COMPUTE_FETCH_TRIES tries in all (default 5),
+# K2_INTEL_COMPUTE_FETCH_WAIT_SECS apart (default 120, so at most 8 minutes of waiting). Any other error,
+# or a node still offline after the last try, returns non-zero and Step 7.2 builds locally, as before.
+_k2ic_fetch() {
+    local job="$1" stage="$2" tries="${K2_INTEL_COMPUTE_FETCH_TRIES:-5}" pause="${K2_INTEL_COMPUTE_FETCH_WAIT_SECS:-120}" n=1 rc
+    while :; do
+        # stdout (the --json answer) to fetch.json; stderr (progress, errors) shown and kept for the check
+        # below. The exit code goes through a file, so the pipe itself never fails (set -e, pipefail).
+        { _k2ic_k2 compute fetch "$job" --out "$stage" --over-relay --json 2>&1 >"$stage/fetch.json" \
+            && echo 0 > "$stage/fetch.rc" || echo "$?" > "$stage/fetch.rc"; } \
+            | tee "$stage/fetch.err" >&2
+        rc="$(cat "$stage/fetch.rc")"
+        [ "$rc" != 0 ] || return 0
+        grep -q '"node_offline"' "$stage/fetch.json" "$stage/fetch.err" 2>/dev/null || return "$rc"
+        if [ "$n" -ge "$tries" ]; then
+            echo "  ⚠ The node of Intel compute job ${job} was still offline after ${n} fetch tries." >&2
+            return "$rc"
+        fi
+        echo "  The node of Intel compute job ${job} went offline during the fetch (try ${n} of ${tries}): trying again in ${pause}s, from where it stopped." >&2
+        sleep "$pause"
+        n=$((n + 1))
+    done
+}
+
 # Wait for the unsigned Intel compute job, fetch via `k2 compute fetch`, verify
 # archive sha256 against BOTH the signed `k2 compute receipt` (verified, commit,
 # tree, clean, exit 0, exclusive plan, artifact sha256) AND SHA256SUMS.txt,
@@ -519,7 +545,7 @@ k2_intel_compute_collect() {
     local stage="$PROJECT_DIR/target/x86_64-apple-darwin/release/intel-compute-fetch"
     rm -rf "$stage"
     mkdir -p "$stage"
-    if ! _k2ic_k2 compute fetch "$job" --out "$stage" --over-relay --json >"$stage/fetch.json"; then
+    if ! _k2ic_fetch "$job" "$stage"; then
         echo "  ⚠ Could not fetch artifacts from Intel compute job ${job}; falling back to local build." >&2
         return 1
     fi
