@@ -51,8 +51,8 @@ const SAVE_POLL: Duration = Duration::from_millis(100);
 /// Session id → the `CLAUDE_CONFIG_DIR` its CLI started with (`None` = the
 /// live home).
 static HOMES: LazyLock<Mutex<HashMap<String, Option<PathBuf>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Session id → the model K2 last switched it to.
-static CURRENT: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Session id → the model K2 last switched it to, and when (ms).
+static CURRENT: LazyLock<Mutex<HashMap<String, (String, i64)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -213,19 +213,32 @@ fn harness_of(program: &str) -> &str {
     k2_core::workspace::model_splice::binary_token(program)
 }
 
-/// The model the session is on, when K2 knows: its last K2 switch, else
-/// the model its argv names.
+/// The model the session is on, when K2 knows ([`known_model`]).
 fn current_model(live: &Live) -> Option<String> {
     known_model(&live.sid.to_string(), &live.args)
 }
 
-/// The model a live session is on, when K2 knows (its last K2 switch, else
-/// the model its argv names); `None` otherwise. The Thread's `/model` menu
+/// The model a live session is on, when K2 knows; `None` otherwise. In order:
+/// its last K2 switch, or a hook of its own that came after it; the model
+/// its argv names, unless its hooks have named another since the start; the
+/// model its hooks named ([`crate::hook_ingest::model`]). The Thread's `/model` menu
 /// and the roster's optional `model` (Sessions in the Thread S2b) read it.
 pub(crate) fn known_model(session_id: &str, args: &[String]) -> Option<String> {
-    if let Some(m) = lock(&CURRENT).get(session_id) {
-        return Some(m.clone());
+    let hook = crate::hook_ingest::model(session_id);
+    if let Some((m, at)) = lock(&CURRENT).get(session_id) {
+        return Some(match hook {
+            Some(h) if h.at_ms > *at => h.name,
+            _ => m.clone(),
+        });
     }
+    if let Some(h) = hook.as_ref().filter(|h| h.moved) {
+        return Some(h.name.clone());
+    }
+    argv_model(args).or(hook.map(|h| h.name))
+}
+
+/// The model `--model` / `-m` names in a session's argv.
+fn argv_model(args: &[String]) -> Option<String> {
     let flags = k2_core::workspace::model_splice::existing_model_flag_indices(args);
     let f = flags.last()?;
     let picked = match args[f.index].strip_prefix("--model=") {
@@ -235,9 +248,9 @@ pub(crate) fn known_model(session_id: &str, args: &[String]) -> Option<String> {
     picked.map(|m| m.trim().to_string()).filter(|m| !m.is_empty())
 }
 
-/// Remember the model K2 just switched a live session to.
-pub(crate) fn note_switched(session_id: &str, model: &str) {
-    lock(&CURRENT).insert(session_id.to_string(), model.to_string());
+/// Remember the model K2 switched a live session to at `at` (ms).
+pub(crate) fn note_switched(session_id: &str, model: &str, at: i64) {
+    lock(&CURRENT).insert(session_id.to_string(), (model.to_string(), at));
 }
 
 fn project_of(cwd: &str) -> Option<(String, String)> {
@@ -320,10 +333,12 @@ pub(crate) fn handle_switch(caller: &Caller, body: &Value) -> Result<Value, Side
     let settings = cms::settings_path(&claude_home(&live.sid, live.map_key.as_deref()));
     let default = k2_core::app_settings::server_default_model(&live.program);
     let sid = live.sid;
+    // When the command goes in: the wait for Claude's save comes after it.
+    let switched_at = chrono::Utc::now().timestamp_millis();
     let restore = switch_live(display, who, &pick, &settings, default.as_deref(), SAVE_WAIT, |cmd| {
         crate::workspace_msg::inject_cli_command(&sid, cmd)
     })?;
-    note_switched(&live.sid.to_string(), &pick);
+    note_switched(&live.sid.to_string(), &pick, switched_at);
     let text = note_text(&pick, &restore);
     let noted = post_note(body.get("thread").and_then(Value::as_str), project.as_ref(), &text);
     k2_core::log_debug!("[sessions-model] session={} model={pick} restore={restore:?} noted={noted}", live.sid);

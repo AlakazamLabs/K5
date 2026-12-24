@@ -181,6 +181,10 @@ pub struct HookEnvelope {
     pub cwd: Option<String>,
     /// The CLI version the hook reported (`X-K2-Claude-Version`).
     pub cli_version: Option<String>,
+    /// The model the session runs, as its own hook names it: Claude's
+    /// `SessionStart` `model`, any Antigravity hook's `modelName`
+    /// ([`model_name`]). `None` when it names none K2 can use.
+    pub model: Option<String>,
     /// The body was over 1 MiB: a name-only envelope.
     pub truncated: bool,
     /// Set by the daemon's owner check, never by the wire: the sender is
@@ -247,6 +251,7 @@ pub fn parse(headers: &HookHeaders, body: &[u8]) -> Result<HookEnvelope, Envelop
         stopped_task_id: None,
         cwd: None,
         cli_version: headers.cli_version.clone(),
+        model: None,
         truncated: headers.truncated,
         from_descendant: false,
         stop_error: None,
@@ -283,6 +288,9 @@ pub fn parse(headers: &HookHeaders, body: &[u8]) -> Result<HookEnvelope, Envelop
     if env.event == "StopFailure" {
         env.stop_error = s("error").filter(|e| e.len() <= 40 && e.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
         env.stop_resets_at = s("error_details").as_deref().and_then(crate::llm_accounts::out_of_usage::reset_from_text);
+    }
+    if env.source == HookSource::Claude && env.event == "SessionStart" {
+        env.model = s("model").as_deref().and_then(model_name);
     }
     if env.source == HookSource::Agy {
         agy_fields(&mut env, obj);
@@ -323,13 +331,26 @@ pub fn parse(headers: &HookHeaders, body: &[u8]) -> Result<HookEnvelope, Envelop
     Ok(env)
 }
 
-/// Antigravity's own names (camelCase): its conversation, the tool call of
-/// a `PreToolUse` / `PostToolUse`, and why a `Stop` stopped
+/// Longest model name taken from a hook.
+pub const MAX_MODEL_NAME: usize = 128;
+
+/// A model name from a hook payload, which comes from outside K2: at most
+/// [`MAX_MODEL_NAME`] plain printable characters, starting with a letter or
+/// digit (`<synthetic>` or a flag is no model). Anything else is unknown.
+pub fn model_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    let plain = name.len() <= MAX_MODEL_NAME && name.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+    (plain && name.starts_with(|c: char| c.is_ascii_alphanumeric())).then(|| name.to_string())
+}
+
+/// Antigravity's own names (camelCase): its conversation, its model, the
+/// tool call of a `PreToolUse` / `PostToolUse`, and why a `Stop` stopped
 /// (`terminationReason`, kept in `source_field`; `USER_CANCELED` is an
 /// interrupt). The call's arguments and the prompt are never read.
 fn agy_fields(env: &mut HookEnvelope, obj: &serde_json::Map<String, Value>) {
     let s = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
     env.session_id = s(obj.get("conversationId"));
+    env.model = s(obj.get("modelName")).as_deref().and_then(model_name);
     if let Some(call) = obj.get("toolCall") {
         env.tool_name = s(call.get("name"));
         env.tool_use_id = s(call.get("id"));
@@ -470,6 +491,27 @@ mod tests {
         assert_eq!(env.tool_line.as_deref(), Some("Running `API_KEY=*** cargo test`"));
         let dbg = format!("{env:?}");
         assert!(!dbg.contains("sk-secret"), "raw tool input survived: {dbg}");
+    }
+
+    /// The model comes from Claude's `SessionStart` and any Antigravity hook,
+    /// and only as a short plain name.
+    #[test]
+    fn a_hook_names_the_model_only_as_a_short_plain_name() {
+        let start = |model: Value| parse_json(json!({ "hook_event_name": "SessionStart", "source": "startup", "model": model })).model;
+        assert_eq!(start(json!("claude-opus-test[1m]")).as_deref(), Some("claude-opus-test[1m]"));
+        let longest = "m".repeat(MAX_MODEL_NAME);
+        assert_eq!(start(json!(longest)), Some(longest.clone()));
+        for bad in [json!(format!("{longest}m")), json!("a\u{1b}[31mb"), json!("a\nb"), json!("mod\u{e8}le"), json!("<synthetic>"), json!("--flag"), json!("  "), json!(7), Value::Null] {
+            assert_eq!(start(bad.clone()), None, "{bad}");
+        }
+        assert_eq!(parse_json(json!({ "hook_event_name": "PreToolUse", "model": "m" })).model, None, "only SessionStart");
+
+        let mut agy = headers("pane-1");
+        agy.source = HookSource::Agy;
+        let read = |body: Value| parse(&agy, body.to_string().as_bytes()).expect("parses").model;
+        assert_eq!(read(json!({ "hookEventName": "PreInvocation", "modelName": "Model Test (High)" })).as_deref(), Some("Model Test (High)"));
+        assert_eq!(read(json!({ "hookEventName": "PreInvocation", "modelName": "a\u{7}b" })), None);
+        assert_eq!(read(json!({ "hookEventName": "PreInvocation" })), None);
     }
 
     #[test]

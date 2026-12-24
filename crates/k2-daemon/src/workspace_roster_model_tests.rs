@@ -86,7 +86,7 @@ async fn guard_roster_model_is_the_known_model_and_absent_otherwise() {
     assert_eq!(row.to_json()["model"], "opus-test");
 
     // K2's last live switch wins over the argv.
-    crate::session_model::note_switched(&sid, "sonnet-test");
+    crate::session_model::note_switched(&sid, "sonnet-test", 1);
     let row = main_row(&pid);
     crate::v2_session_map::unregister(&pid);
     flagged.kill();

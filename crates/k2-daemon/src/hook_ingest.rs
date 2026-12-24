@@ -131,6 +131,43 @@ struct PaneEntry {
     last_event: Option<String>,
     cli_version: Option<String>,
     source: Option<&'static str>,
+    model: Option<HookModel>,
+    /// The model the session's start named: what its start-up flag meant.
+    start_model: Option<String>,
+}
+
+/// The model a pane's own hooks last named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HookModel {
+    pub name: String,
+    pub at_ms: i64,
+    /// Not the model the session started with: its start-up flag is out of
+    /// date.
+    pub moved: bool,
+}
+
+impl PaneEntry {
+    /// Keep the model the pane's owner names. Never a subagent's or a nested
+    /// CLI's. A `SessionStart` replaces what was known: one that names no
+    /// model leaves it unknown, except after `/clear` or a compaction, where
+    /// the same process goes on with the model it had.
+    fn note_model(&mut self, env: &HookEnvelope, now: i64) {
+        if env.agent_id.is_some() || env.from_descendant {
+            return;
+        }
+        let same_run = matches!(env.source_field.as_deref(), Some("clear" | "compact"));
+        let Some(name) = env.model.clone() else {
+            if env.source == envelope::HookSource::Claude && env.event == "SessionStart" && !same_run {
+                self.model = None;
+            }
+            return;
+        };
+        if self.start_model.is_none() && self.model.is_none() && !same_run {
+            self.start_model = Some(name.clone());
+        }
+        let moved = self.start_model.as_ref() != Some(&name);
+        self.model = Some(HookModel { name, at_ms: now, moved });
+    }
 }
 
 #[derive(Debug, Default)]
@@ -302,6 +339,7 @@ pub fn ingest_with(
         entry.last_event = Some(env.event.clone());
         entry.cli_version = env.cli_version.clone().or(entry.cli_version.take());
         entry.source = Some(env.source.as_str());
+        entry.note_model(&env, now);
     }
     st.totals.bump(verdict);
     if env.from_descendant {
@@ -441,6 +479,12 @@ pub fn status_json() -> serde_json::Value {
     })
 }
 
+/// The model `pane`'s own hooks last named, if any did since this daemon
+/// started.
+pub(crate) fn model(pane: &str) -> Option<HookModel> {
+    state().lock().panes.get(pane)?.model.clone()
+}
+
 /// Last accepted envelope time for one hook source (`claude`, …).
 pub fn last_event_ms(source: &str) -> Option<i64> {
     state().lock().last_by_source.get(source).copied()
@@ -526,6 +570,90 @@ mod tests {
 
     fn counters(pane: &str) -> Counters {
         state().lock().panes.get(pane).map(|e| e.counters).expect("pane entry")
+    }
+
+    /// The model a pane's session runs, from its own hooks, against K2's
+    /// live switch and the start-up flag: the newer of switch and
+    /// `SessionStart` wins, the flag stands until a hook names another
+    /// model, and nobody but the pane's owner is heard.
+    #[test]
+    fn the_newest_word_on_the_model_wins_and_only_the_owners_counts() {
+        use crate::session_model::{known_model, note_switched};
+        let _g = LOCK.lock();
+        let procs = Procs::default();
+        procs.add(10, 1, 1).add(100, 10, 2).add(200, 100, 3).add(300, 200, 4).add(500, 1, 5);
+        let facts = |_: &str| Some(PaneFacts { child_pid: Some(100), known_conversation_id: None });
+        let send = |h: &HookHeaders, body: serde_json::Value, at: i64| {
+            ingest_with(h, body.to_string().as_bytes(), &procs, &facts, OwnerCheckMode::Ancestry, at).0
+        };
+        let start = |pane: &str, pid: i32, source: &str, model: Option<&str>, at: i64| {
+            let mut body = serde_json::json!({ "hook_event_name": "SessionStart", "session_id": format!("c-{at}"), "source": source });
+            if let Some(m) = model {
+                body["model"] = m.into();
+            }
+            send(&headers(pane, pid), body, at)
+        };
+        let flag = ["--model".to_string(), "flag".to_string()];
+
+        // No flag, as on a resume: the hook's value.
+        let pane = "33333333-3333-4333-8333-333333333331";
+        assert_eq!(known_model(pane, &[]), None);
+        start(pane, 100, "resume", Some("one"), 100);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("one"));
+        // A nested CLI, a stranger and a subagent don't change it.
+        assert_eq!(start(pane, 300, "startup", Some("nested"), 110), IngestVerdict::Accepted);
+        assert_eq!(start(pane, 500, "startup", Some("stranger"), 120), IngestVerdict::Foreign);
+        send(&headers(pane, 100), serde_json::json!({ "hook_event_name": "SessionStart", "agent_id": "a", "model": "sub" }), 130);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("one"));
+        // K2's switch wins over the older hook, and stays over a `/clear`
+        // that names no model.
+        note_switched(pane, "two", 200);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("two"));
+        start(pane, 100, "clear", None, 210);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("two"));
+        // A later SessionStart replaces the switch, and the next switch it.
+        start(pane, 100, "clear", Some("three"), 300);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("three"));
+        note_switched(pane, "four", 400);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("four"));
+
+        // With a flag: it stands while the hooks say what the start said,
+        // and never comes back once they name another model.
+        let pane = "33333333-3333-4333-8333-333333333332";
+        start(pane, 100, "startup", Some("flag-full-name"), 100);
+        assert_eq!(known_model(pane, &flag).as_deref(), Some("flag"));
+        start(pane, 100, "clear", Some("by-hand"), 200);
+        assert_eq!(known_model(pane, &flag).as_deref(), Some("by-hand"));
+        // No start seen (this daemon is newer than the session): a `/clear`
+        // says what runs now, the flag only what ran at the start.
+        let pane = "33333333-3333-4333-8333-333333333333";
+        start(pane, 100, "clear", Some("now"), 100);
+        assert_eq!(known_model(pane, &flag).as_deref(), Some("now"));
+        // The switch, then a hook newer than it, both over the flag.
+        let pane = "33333333-3333-4333-8333-333333333334";
+        note_switched(pane, "switched", 100);
+        assert_eq!(known_model(pane, &flag).as_deref(), Some("switched"));
+        start(pane, 100, "resume", Some("resumed"), 200);
+        assert_eq!(known_model(pane, &flag).as_deref(), Some("resumed"));
+
+        // A resume that names none is unknown again; a `/clear` keeps it.
+        let pane = "33333333-3333-4333-8333-333333333335";
+        start(pane, 100, "startup", Some("one"), 100);
+        start(pane, 100, "clear", None, 200);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("one"));
+        start(pane, 100, "resume", None, 300);
+        assert_eq!(known_model(pane, &[]), None);
+
+        // Antigravity: every hook names it; the last one counts.
+        let pane = "33333333-3333-4333-8333-333333333336";
+        let mut agy = headers(pane, 100);
+        agy.source = HookSource::Agy;
+        for (model, at) in [("Model A", 100), ("Model B", 200)] {
+            send(&agy, serde_json::json!({ "hookEventName": "PreInvocation", "conversationId": "c", "modelName": model }), at);
+            assert_eq!(known_model(pane, &[]).as_deref(), Some(model));
+        }
+        send(&agy, serde_json::json!({ "hookEventName": "Stop", "conversationId": "c" }), 300);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("Model B"));
     }
 
     #[test]

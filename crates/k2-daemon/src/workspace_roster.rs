@@ -59,7 +59,7 @@ pub struct RosterRow {
     pub attached: bool,
     pub you: bool,
     /// The model a live session is on, where K2 knows it (its last K2
-    /// switch, else its argv's `--model`); absent from the JSON otherwise
+    /// switch, its argv's `--model`, its own hooks); absent from the JSON otherwise
     /// (Sessions in the Thread S2b).
     pub model: Option<String>,
 }
