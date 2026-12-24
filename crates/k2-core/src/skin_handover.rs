@@ -5,7 +5,8 @@
 //! of each room on their pass. A handover moves the App's own room from A
 //! to B **for this App only**, in every place skin.db stores it:
 //!
-//! - the App's roles (`roles.app_id` = the service): `rooms`, `room_policy`;
+//! - the App's roles (`roles.app_id` = the service): `rooms`, `room_policy`
+//!   and the room's folder limits (`room_paths`);
 //! - its grants (`grants.kind = 'app'`, `target_id` = the service): `scope`;
 //! - its live sessions and platform tokens (`tokens.app_service_id`, never
 //!   a link pass: those are re-minted): `rooms`, `room_policy`;
@@ -27,7 +28,8 @@ use std::collections::BTreeSet;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
-use super::{parse_rooms_json, parse_room_policy_json, room_policy_json, rooms_json, with_conn, RoomPolicy, HOST_APP_ID};
+use super::paths::{parse_room_paths, room_paths_json};
+use super::{parse_rooms_json, parse_room_policy_json, room_policy_json, rooms_json, with_conn, RoomPaths, RoomPolicy, HOST_APP_ID};
 
 /// A `--skin` site's guests copied onto an App of the same workspace that
 /// takes its label (0.46.16, `k2 app label take`): the same-box,
@@ -327,6 +329,72 @@ pub fn swap_policy(p: &RoomPolicy, from: &str, to: &str) -> RoomPolicy {
     out
 }
 
+/// Why a role's folder limits can't move with its room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LimitsStuck {
+    /// The role names both workspaces and one of the two lines has folder
+    /// limits: one line can't hold both.
+    BothRooms,
+    /// The stored limits can't be read.
+    Unreadable,
+}
+
+/// A role of the App whose folder limits stop a move ([`limits_stuck`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StuckRole {
+    pub role: String,
+    pub why: LimitsStuck,
+}
+
+/// The App's own roles whose folder limits can't move `from` → `to`, by name.
+/// Empty: the move may go ahead. Callers ask before anything is written;
+/// [`move_rooms_conn`] asks again in its own transaction.
+pub fn limits_stuck(service_id: &str, from: &str, to: &str) -> Result<Vec<StuckRole>, String> {
+    with_conn(|conn| limits_stuck_conn(conn, service_id, from, to))
+}
+
+fn limits_stuck_conn(conn: &Connection, svc: &str, from: &str, to: &str) -> Result<Vec<StuckRole>, String> {
+    let mut out = Vec::new();
+    if from.is_empty() || to.is_empty() || from == to {
+        return Ok(out);
+    }
+    for (id, rooms, policy) in roles_of(conn, svc)? {
+        if !names(&rooms, from) && !policy.contains_key(from) {
+            continue;
+        }
+        let (role, raw) = stored_limits(conn, &id)?;
+        let has_to = names(&rooms, to) || policy.contains_key(to);
+        if let Err(why) = swap_limits(raw.as_deref(), from, to, has_to) {
+            out.push(StuckRole { role, why });
+        }
+    }
+    out.sort_by(|a, b| a.role.cmp(&b.role));
+    Ok(out)
+}
+
+/// One role's name and its folder limits as stored.
+fn stored_limits(conn: &Connection, role_id: &str) -> Result<(String, Option<String>), String> {
+    conn.query_row("SELECT name, room_paths FROM roles WHERE id = ?1", params![role_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| format!("handover role folders: {e}"))
+}
+
+/// `from` → `to` in a role's folder limits. `has_to`: the role names `to`
+/// already. A line without an entry is the whole room, so limits are never
+/// dropped: they move, or the move is refused. An entry for `to` on a role
+/// that doesn't name `to` stays when `from` has none.
+fn swap_limits(raw: Option<&str>, from: &str, to: &str, has_to: bool) -> Result<RoomPaths, LimitsStuck> {
+    let mut out = parse_room_paths(raw).map_err(|_| LimitsStuck::Unreadable)?;
+    if has_to && (out.contains_key(from) || out.contains_key(to)) {
+        return Err(LimitsStuck::BothRooms);
+    }
+    if let Some(limits) = out.remove(from) {
+        out.insert(to.to_string(), limits);
+    }
+    Ok(out)
+}
+
 /// What [`move_rooms`] rewrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -362,13 +430,21 @@ pub(crate) fn move_rooms_conn(conn: &Connection, svc: &str, from: &str, to: &str
         return Ok(rep);
     }
     let err = |e: rusqlite::Error| format!("handover rooms: {e}");
+    let stuck = limits_stuck_conn(conn, svc, from, to)?;
+    if !stuck.is_empty() {
+        let roles: Vec<String> = stuck.into_iter().map(|s| s.role).collect();
+        return Err(format!("handover rooms: the folder limits of these roles can't move with the room: {}", roles.join(", ")));
+    }
     for (id, rooms, policy) in roles_of(conn, svc)? {
         if !names(&rooms, from) && !policy.contains_key(from) {
             continue;
         }
+        let (role, raw) = stored_limits(conn, &id)?;
+        let has_to = names(&rooms, to) || policy.contains_key(to);
+        let limits = swap_limits(raw.as_deref(), from, to, has_to).map_err(|_| format!("handover rooms: the folder limits of role '{role}' can't move"))?;
         conn.execute(
-            "UPDATE roles SET rooms = ?2, room_policy = ?3 WHERE id = ?1",
-            params![id, rooms_json(&swap_room(&rooms, from, to)), room_policy_json(&swap_policy(&policy, from, to))],
+            "UPDATE roles SET rooms = ?2, room_policy = ?3, room_paths = ?4 WHERE id = ?1",
+            params![id, rooms_json(&swap_room(&rooms, from, to)), room_policy_json(&swap_policy(&policy, from, to)), room_paths_json(&limits)],
         )
         .map_err(err)?;
         rep.roles += 1;
@@ -436,6 +512,10 @@ pub(crate) fn move_rooms_conn(conn: &Connection, svc: &str, from: &str, to: &str
     }
     Ok(rep)
 }
+
+#[cfg(test)]
+#[path = "skin_handover_limits_tests.rs"]
+mod limits_tests;
 
 /// The host-login app id never moves (the box login is no App's).
 pub fn is_host(service_id: &str) -> bool {

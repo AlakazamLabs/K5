@@ -366,6 +366,21 @@ pub(super) fn approve(req: &str) -> (u16, J) {
     call("/cli/app/approve", &Who::Owner, json!({ "request": req }))
 }
 
+/// Approve a card that must apply. (The answer is 200 also when applying it
+/// failed; `status` says which.)
+pub(super) fn approved(req: &str) -> J {
+    let (st, v) = approve(req);
+    assert_eq!((st, v["status"].as_str()), (200, Some("approved")), "{v}");
+    v
+}
+
+/// Approve a card that can't apply. Answers why.
+pub(super) fn refused_at_approval(req: &str) -> String {
+    let (st, v) = approve(req);
+    assert_eq!((st, v["status"].as_str()), (200, Some("failed")), "{v}");
+    code(&v).to_string()
+}
+
 pub(super) fn ask(f: &Fx) -> (u16, J) {
     call("/cli/app/handover", &Who::Owner, json!({ "app": f.app, "to": f.b }))
 }
@@ -927,6 +942,90 @@ fn a_box_wide_role_naming_the_old_room_refuses_the_handover() {
     assert_eq!((st, v["status"].as_str()), (200, Some("approved")), "{v}");
     let pass = k2_core::skin::resolve_skin_token(&s.raw).expect("an owner's guest stays signed in");
     assert_eq!(pass.rooms, vec![f.b.clone()], "it talks to B");
+}
+
+/// A person on a role of this App that reads files in `rooms`; `limited`
+/// ones only in `jobs/`. Answers the open session.
+fn folder_guest(f: &Fx, name: &str, rooms: &[&str], limited: &[&str]) -> (String, String) {
+    let mut pol = k2_core::skin::RoomPolicy::new();
+    for r in rooms {
+        pol.insert((*r).to_string(), vec!["thread:read".into(), "files:read".into()]);
+    }
+    let role = k2_core::skin::create_role_for_app(&format!("{name}-role"), &pol, Some(&f.svc)).unwrap();
+    for r in limited {
+        limit_to(&role.id, r, "jobs");
+    }
+    k2_core::skin::add_principal_for_app(name, None, &f.svc, Some(&role.id), "owner").unwrap();
+    (role.id, k2_core::skin::create_app_session_token(name, &f.svc).unwrap().raw)
+}
+
+fn limit_to(role: &str, room: &str, folder: &str) {
+    let scope = k2_core::skin::RoomPathScope { read: vec![folder.into()], ..Default::default() };
+    k2_core::skin::paths::set_role_room_paths(role, room, &scope).unwrap();
+}
+
+fn folders(raw: &str, room: &str) -> Vec<String> {
+    let pass = k2_core::skin::resolve_skin_token(raw).expect("the session lives");
+    assert_eq!(pass.rooms, vec![room.to_string()]);
+    pass.path_scope(room).unwrap().read
+}
+
+#[test]
+fn a_roles_folder_limits_go_to_the_new_agent_and_come_back() {
+    let f = fx("flim1");
+    let (_, raw) = folder_guest(&f, "flim-u", &[&f.a], &[&f.a]);
+    let (_, v) = ask(&f);
+    approved(&req_id(&v));
+    assert_eq!(folders(&raw, &f.b), ["jobs"], "the same folders at the new agent");
+    let (_, v) = call("/cli/app/handover/undo", &Who::Owner, json!({ "app": f.app }));
+    approved(&req_id(&v));
+    assert_eq!(folders(&raw, &f.a), ["jobs"], "and back");
+}
+
+#[test]
+fn folder_limits_that_cant_move_refuse_the_handover_before_anything_moves() {
+    let f = fx("flim2");
+    let (_, raw) = folder_guest(&f, "flim2-u", &[&f.a, &f.b], &[&f.b]);
+    let before = k2_core::skin::resolve_skin_token(&raw).unwrap();
+    let (st, v) = ask(&f);
+    assert_eq!((st, code(&v)), (409, "handover_role_folders"), "{v}");
+    assert_eq!(v["error"]["blockers"][0]["names"], json!(["flim2-u-role"]), "{v}");
+    assert!(v.to_string().contains("role flim2-u-role covers both"), "{v}");
+    assert_eq!(app_row(&f.app).owner_workspace, f.a);
+    assert_eq!(k2_core::skin::resolve_skin_token(&raw).unwrap(), before);
+}
+
+/// The limits appear after the card was asked for: approving it moves nothing.
+#[test]
+fn folder_limits_added_after_the_card_stop_it() {
+    let f = fx("flim3");
+    let (role, raw) = folder_guest(&f, "flim3-u", &[&f.a, &f.b], &[]);
+    let (st, v) = ask(&f);
+    assert_eq!(st, 202, "{v}");
+    limit_to(&role, &f.b, "jobs");
+    let before = k2_core::skin::resolve_skin_token(&raw).unwrap();
+    assert_eq!(refused_at_approval(&req_id(&v)), "handover_stale");
+    assert_eq!(app_row(&f.app).owner_workspace, f.a, "the App stays");
+    assert_eq!(k2_core::skin::resolve_skin_token(&raw).unwrap(), before);
+}
+
+#[test]
+fn an_undo_that_cant_take_the_limits_back_changes_nothing() {
+    let f = fx("flim4");
+    let (role, raw) = folder_guest(&f, "flim4-u", &[&f.a], &[&f.a]);
+    let (_, v) = ask(&f);
+    approved(&req_id(&v));
+    let (st, card) = call("/cli/app/handover/undo", &Who::Owner, json!({ "app": f.app }));
+    assert_eq!(st, 202, "{card}");
+    // The owner gives the role the old room again, before the card is answered.
+    k2_core::skin::set_role_room(&role, &f.a, Some(&["thread:read".to_string()])).unwrap();
+    let before = k2_core::skin::resolve_skin_token(&raw).unwrap();
+    assert_eq!(refused_at_approval(&req_id(&card)), "handover_role_folders");
+    assert_eq!(app_row(&f.app).owner_workspace, f.b, "still the new agent's");
+    assert_eq!(k2_core::skin::resolve_skin_token(&raw).unwrap(), before);
+    // Asking anew says why.
+    let (st, v) = call("/cli/app/handover/undo", &Who::Owner, json!({ "app": f.app }));
+    assert_eq!((st, code(&v)), (409, "handover_role_folders"), "{v}");
 }
 
 /// T3.2: a shared guest stays A's; the owner may take it over instead.

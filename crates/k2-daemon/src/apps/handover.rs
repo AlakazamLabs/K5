@@ -845,6 +845,10 @@ fn run(id: &str, plan: &Plan, by: &str) -> R<J> {
     // §4.4: between the commit and the skin transaction a tie to A or B
     // counts as inside this App (no tied guest is refused in the gap).
     let _gap = k2_core::skin::handover::begin_handing_over(&plan.app.service_id, &plan.room_from, &plan.to.id);
+    if let Err(e) = hp::limits_free(&plan.app.service_id, &plan.room_from, &plan.to.id) {
+        let _ = hov_db(|c| hs::transition(c, id, &[hs::APPLYING], hs::ABORTED, deploy::now()));
+        return Err(e);
+    }
     // Step 1: B needs switch 1 to start, deploy or restart the App (the
     // card said "turns on"); the owner's approval is the raise.
     let raised = if !plan.to_build {
@@ -1523,7 +1527,9 @@ fn undo_route(who: &Who, body: &[u8]) -> R<J> {
     if app.owner_workspace != row.to_workspace {
         return Err(no(STALE, 409, format!("{} moved again since the handover: undo isn't possible", app.app_id)));
     }
-    let a = from_label(row.journal.as_ref().and_then(|j| j["roomFrom"].as_str()).unwrap_or(&row.from_workspace));
+    let room_from = row.journal.as_ref().and_then(|j| j["roomFrom"].as_str()).unwrap_or(&row.from_workspace).to_string();
+    hp::limits_free(&row.service_id, &row.to_workspace, &room_from)?;
+    let a = from_label(&room_from);
     let b = ws_handle(&row.to_workspace);
     let lines = vec![
         format!("Undo the handover of {} : it goes back to {a}.", app.app_id),
@@ -1566,6 +1572,7 @@ pub(crate) fn apply_undo(r: &reqs::AppRequest, by: &str) -> R<J> {
     let _busy = Busy::enter(&app.app_id, &to, &room_from);
     let _hold = hold_database(&to, j["db"]["name"].as_str().filter(|_| j["db"]["case"] == "sole"), j["db"]["databaseId"].as_str())?;
     let _gap = k2_core::skin::handover::begin_handing_over(&app.service_id, &to, &room_from);
+    hp::limits_free(&app.service_id, &to, &room_from)?;
     // The daemon DB, one transaction.
     {
         let now = deploy::now();

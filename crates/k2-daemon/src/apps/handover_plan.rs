@@ -46,6 +46,8 @@ pub const DB_HAS_LOGINS: &str = "handover_db_has_logins";
 pub const VAULT_CLOSED: &str = "handover_vault_closed";
 /// The App's guests hold box-wide roles that name the old agent's room.
 pub const SHARED_ROLES: &str = "handover_shared_roles";
+/// A role's folder limits can't move with its room.
+pub const ROLE_FOLDERS: &str = "handover_role_folders";
 
 /// The owner's choices on the card.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -530,6 +532,7 @@ pub(crate) fn compute(app: &AppRow, to: &Ws, options: &Options, brief: Option<&s
     let other_services: Vec<String> = others_of_a.iter().map(|a| a.service_id.clone()).collect();
     let guests = sh::guests(&app.service_id, &room_from, &other_services).map_err(|e| super::routes::no("skin_error", 500, e))?;
     let rooms = sh::room_footprint(&app.service_id, &room_from).map_err(|e| super::routes::no("skin_error", 500, e))?;
+    let limits_stuck = sh::limits_stuck(&app.service_id, &room_from, &to.id).map_err(|e| super::routes::no("skin_error", 500, e))?;
 
     // ── vault ────────────────────────────────────────────────────────
     let (secrets, refs_unresolved, vault_ok) = secrets_plan(app, &room_from, &to.id, &others_of_a);
@@ -571,7 +574,42 @@ pub(crate) fn compute(app: &AppRow, to: &Ws, options: &Options, brief: Option<&s
         blockers: Vec::new(),
     };
     plan.blockers = blockers(&plan, vault_ok);
+    if !limits_stuck.is_empty() {
+        plan.blockers.push(Blocker {
+            code: ROLE_FOLDERS,
+            hint: limits_words(&limits_stuck, &ws_handle(&plan.room_from), &ws_handle(&plan.to.id)),
+            names: limits_stuck.into_iter().map(|s| s.role).collect(),
+        });
+    }
     Ok(plan)
+}
+
+/// Why roles with folder limits stop a move from `a` to `b`, and what to do.
+pub(crate) fn limits_words(stuck: &[sh::StuckRole], a: &str, b: &str) -> String {
+    let named = |why: sh::LimitsStuck| stuck.iter().filter(|s| s.why == why).map(|s| s.role.as_str()).collect::<Vec<_>>().join(", ");
+    let (both, unreadable) = (named(sh::LimitsStuck::BothRooms), named(sh::LimitsStuck::Unreadable));
+    let mut out = Vec::new();
+    if !both.is_empty() {
+        out.push(format!(
+            "role {both} covers both {a} and {b}, with folder limits. After the move there is only {b}, and it can't have two sets of limits. Take one of the two rooms off the role ({CLI_NAME} app role room <role> <room> --clear)"
+        ));
+    }
+    if !unreadable.is_empty() {
+        out.push(format!(
+            "the folder limits of role {unreadable} can't be read, so they can't be moved. Make a new role with the folders it should have ({CLI_NAME} app role create, {CLI_NAME} app role paths), give it to the people who have this one, and remove this one"
+        ));
+    }
+    format!("{}. Then ask again. Nothing was moved", out.join(". "))
+}
+
+/// Refuse a move while a role's folder limits can't go with it. Asked right
+/// before the commit, where nothing has been written yet.
+pub(crate) fn limits_free(service_id: &str, from: &str, to: &str) -> R<()> {
+    let stuck = sh::limits_stuck(service_id, from, to).map_err(|e| super::routes::no("skin_error", 500, e))?;
+    if stuck.is_empty() {
+        return Ok(());
+    }
+    Err(super::routes::no(ROLE_FOLDERS, 409, limits_words(&stuck, &ws_handle(from), &ws_handle(to))))
 }
 
 /// What this build can't move yet, or what the owner must choose first.
