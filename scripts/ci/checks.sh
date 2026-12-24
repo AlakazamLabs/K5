@@ -277,6 +277,8 @@ part_web() {
         "bash tests/packaging/x11-tmpfiles.sh" \
         "bash tests/packaging/linux-sums.sh" \
         "bash tests/packaging/linux-sums-step.sh" \
+        "bash tests/packaging/release-line.sh" \
+        "bash tests/packaging/publish-web-bundles-reuse.sh" \
         "bash tests/packaging/release-lock.sh" \
         "bash tests/packaging/release-timer.sh" \
         "bash tests/packaging/release-ptyd-checks.sh" \
