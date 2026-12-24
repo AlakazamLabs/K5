@@ -771,6 +771,41 @@ fn a_refused_start_never_undoes_newer_news() {
     assert_eq!(load(&t.env).unwrap().card.unwrap().kind, Kind::Done);
 }
 
+/// The two halves of that, each alone. The card's line is newer: giving back
+/// leaves the card.
+#[test]
+fn giving_back_leaves_a_newer_line() {
+    let t = t();
+    t.tick();
+    let c = load(&t.env).unwrap().card.unwrap();
+    assert!(claim(&c, UPDATE, None, "first").is_ok());
+    say(&c, "newer");
+    assert!(!release(&c, "first"));
+    assert_eq!((t.choice(&c.id).status.as_str(), t.message(&c.id).as_str()), ("answered", "newer"));
+}
+
+/// The record is newer: a refused start leaves the record and the card.
+#[test]
+fn a_refused_start_leaves_a_newer_record() {
+    let t = t();
+    t.tick();
+    let (first, _) = t.card();
+    assert_eq!(t.tap(&first, UPDATE, OWNER).0, "200 OK");
+    let (id, _) = t.card();
+    let env = t.env;
+    step_in(Moment::BeforeStart, move || {
+        let mut st = load(&env).unwrap();
+        st.card = None;
+        st.not_before = Some(7);
+        save(&env, Some(&st)).unwrap();
+        env.latch.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert_eq!(t.tap(&id, UPDATE_NOW, OWNER).0, "409 Conflict");
+    let st = load(&t.env).unwrap();
+    assert_eq!((st.card, st.not_before), (None, Some(7)));
+    assert_eq!(t.choice(&id).status, "answered");
+}
+
 #[test]
 fn already_up_to_date_when_asked_says_so() {
     let t = t();
