@@ -137,6 +137,12 @@ id = "RUSTSEC-2026-0387"
 ignoreUntil = 2027-01-15T00:00:00Z
 reason = "Timing variability in constant-time operations; via p256 0.13 <- hpke in k2-core, for end-to-end push sealing (HPKE seals only in production; crypto-bigint only decodes and range-checks; scalar multiplication is p256's; long-term P-256 keys sign through ring). ssh-key 0.6.7 holds p256 at 0.13 (ssh-key 0.7 is a release candidate): revisit when ssh-key 0.7 ships."
 
+# es-toolkit 1.49.0
+[[IgnoredVulns]]
+id = "GHSA-mc5p-3gj7-h877"
+ignoreUntil = 2027-01-15T00:00:00Z
+reason = "The advisory is about template() in es-toolkit/compat. es-toolkit 1.49.0 is only the npm mermaid package's dependency, which the renderer never imports: DiagramViewer loads the vendored mermaid.min.js (Mermaid 11.16.1). Mermaid takes only clone, isEmpty, memoize and merge from es-toolkit/compat, and its built file doesn't contain template(). Fix: es-toolkit 1.53.1."
+
 # esbuild 0.19.12, esbuild 0.21.5
 [[IgnoredVulns]]
 id = "GHSA-67mh-4wv8-2f99"
@@ -181,6 +187,12 @@ reason = "postcss's internal id helper at build time; never ships, no attacker-c
 id = "GHSA-xwg4-73v4-xw9w"
 ignoreUntil = 2027-01-15T00:00:00Z
 reason = "postcss's internal id helper at build time; never ships, no attacker-controlled size argument. Fix with postcss."
+
+# parse5 8.0.1
+[[IgnoredVulns]]
+id = "GHSA-wp8c-jm64-5g84"
+ignoreUntil = 2027-01-15T00:00:00Z
+reason = "Test runs only: parse5 8.0.1 comes in only through jsdom 29.0.2 (a dev dependency), which parses our own test pages; not in the app's window. Fix: parse5 8.1.1."
 
 # picomatch 4.0.3
 [[IgnoredVulns]]
