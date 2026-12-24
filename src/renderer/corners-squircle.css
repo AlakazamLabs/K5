@@ -79,7 +79,8 @@
       [data-presence-chip] > span, [data-presence-more] > span, [data-pane-action], [data-compose-model],
       [data-limit-track], [data-sessions-count], [data-stash-row], [data-thread-system-notice], [data-notice-look], [data-notice-label], [data-thread-chat-chip], [data-thread-jump-pill], [data-thread-reply-bar], [data-reply-cancel],
       .k2-checkbox, .k2-radio, .k2-switch, .k2-switch-knob, .k2-segmented, .k2-segment, .k2-segment-thumb,
-      .k2-segment-tip, .k2-tag, .k2-row-band, .k2-file-link, .chat-md-copy, .chat-md-link-copy, .settings-search-pulse
+      .k2-segment-tip, .k2-tag, .k2-row-band, .k2-file-link, .chat-md-copy, .chat-md-link-copy, .settings-search-pulse,
+      .dsl-chip
     ):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *)) {
     corner-shape: var(--corner-shape-control);
   }
@@ -165,7 +166,7 @@
       [data-status-dot], [data-status-pill-dot], [data-recording-dot], [data-app-dot], [data-health-dot],
       [data-org-dot], [data-group-dot], [data-lv-dot], [data-garden-editor-dot], [data-zen-status-dot],
       [class*="radius-badge"], [class*="radius-status"], [style*="radius-badge"], [style*="radius-status"], .lv-av,
-      [class*="dot"], .lv-spin, .lv-pend, .animate-spin, input[type="radio"],
+      [class*="dot"], .lv-spin, .lv-pend, .animate-spin, input[type="radio"], .dsl-dot, .dsl-pulse,
       :is([class*="radius-pill"], [class*="rounded-full"], [style*="radius"]):is([class~="w-1.5"][class~="h-1.5"], [class~="w-2"][class~="h-2"], [class~="w-2.5"][class~="h-2.5"], [class~="w-3"][class~="h-3"], [style*="width: 5px"], [style*="width: 6px"], [style*="width: 7px"], [style*="width: 8px"], [style*="width: 9px"], [style*="width: 10px"], [style*="width: 11px"], [style*="width: 12px"])
     ):where(:empty:not(button)):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *)) {
     corner-shape: round;
