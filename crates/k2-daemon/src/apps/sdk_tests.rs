@@ -232,3 +232,45 @@ fn an_agents_folder_is_never_its_own_root() {
     h.lock().execute("UPDATE projects SET path = ?2 WHERE id = ?1", params![f.ws, s(&f.home.path().join("gone"))]).unwrap();
     assert!(super::routes::resolve_folder_in(&agent(&f.ws), &s(&app)).is_err(), "a workspace that isn't there");
 }
+
+/// An agent's App folder may be in a git worktree inside its workspace; a
+/// worktree beside the workspace is outside it.
+#[test]
+fn an_agent_vendors_in_a_worktree_inside_its_workspace() {
+    let f = fx("tree");
+    let me = agent(&f.ws);
+    set_build(&f.ws, true);
+    let inside = f.ws_path.join(".claude/worktrees/topic");
+    let beside = f.home.path().join("work").join("topic");
+    for tree in [&inside, &beside] {
+        std::fs::create_dir_all(tree.join("app")).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", f.ws_path.join(".git/worktrees/topic").display())).unwrap();
+    }
+    let (st, v) = post("/cli/app/sdk/add", &me, json!({"folder": s(&inside.join("app"))}));
+    assert_eq!(st, 200, "{v}");
+    assert!(inside.join("app/vendor").is_dir() && inside.join("app/package.json").is_file());
+    let (st, v) = post("/cli/app/sdk/add", &me, json!({"folder": s(&beside.join("app"))}));
+    assert_eq!((st, code(&v)), (403, "folder_outside_workspace"), "{v}");
+    // The workspace itself can be the App folder.
+    let (st, v) = post("/cli/app/sdk/add", &me, json!({"folder": s(&f.ws_path)}));
+    assert_eq!(st, 200, "{v}");
+}
+
+/// A package.json with a second name is refused with the reason, for a
+/// person as for an agent, and nothing is vendored.
+#[test]
+fn a_package_json_with_a_second_name_is_refused() {
+    let f = fx("second");
+    set_build(&f.ws, true);
+    let app = f.ws_path.join("app");
+    let pj = app.join("package.json");
+    std::fs::write(&pj, "{\"name\": \"app\"}\n").unwrap();
+    std::fs::hard_link(&pj, f.ws_path.join("same.json")).unwrap();
+    for who in [Who::Owner, agent(&f.ws)] {
+        let (st, v) = post("/cli/app/sdk/add", &who, json!({"folder": s(&app)}));
+        assert_eq!((st, code(&v)), (422, "sdk_package_json_invalid"), "{v}");
+        assert!(v["error"]["hint"].as_str().unwrap().contains("second name"), "{v}");
+        assert_eq!(std::fs::read_to_string(&pj).unwrap(), "{\"name\": \"app\"}\n");
+        assert!(!app.join("vendor").exists());
+    }
+}
