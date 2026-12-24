@@ -52,16 +52,10 @@ pub struct K2AgentInfo {
 
 // ── Helpers ───────────────────────────────────────────────────────────
 
-/// Does the name `m` was looked up for, without following it, lead on: a
-/// symlink, or on Windows any other reparse point (a junction)?
+/// Does the name `m` was looked up for, without following it, lead on? A
+/// symlink; on Windows Rust counts a junction too, and not a placeholder of
+/// a folder that is kept in a cloud.
 pub(super) fn is_link(m: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
     m.file_type().is_symlink()
 }
 

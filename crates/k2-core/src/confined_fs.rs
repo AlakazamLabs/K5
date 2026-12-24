@@ -275,14 +275,8 @@ mod by_path {
     use std::io;
     use std::path::Path;
 
+    /// A symlink; on Windows Rust counts a junction too.
     fn is_link(m: &Metadata) -> bool {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if m.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return true;
-            }
-        }
         m.file_type().is_symlink()
     }
 
@@ -720,12 +714,12 @@ mod imp {
     use super::{check_opened, linked};
     use std::fs::File;
     use std::io;
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT};
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
     fn is_link(m: &std::fs::Metadata) -> bool {
-        m.file_type().is_symlink() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        m.file_type().is_symlink()
     }
 
     pub(super) fn open_dirs(root: &Path, rel: &Path, n: usize, make: bool) -> io::Result<PathBuf> {

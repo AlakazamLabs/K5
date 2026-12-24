@@ -20,7 +20,8 @@ pub(in crate::workspace) fn junction(at: &Path, to: &Path) {
     let made = fs::symlink_metadata(at).unwrap();
     assert_ne!(made.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT, 0, "{}: made, and no junction", at.display());
     assert_eq!(fs::canonicalize(at).unwrap(), fs::canonicalize(to).unwrap(), "{}: it leads elsewhere", at.display());
-    assert!(is_link(&made), "a junction counts as a link");
+    assert!(made.file_type().is_symlink(), "Rust counts a junction as a link");
+    assert!(is_link(&made), "and so does K5");
 }
 
 /// A workspace, and beside it a folder with 25 notes, 25 files named like
