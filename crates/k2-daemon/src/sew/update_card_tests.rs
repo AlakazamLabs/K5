@@ -551,10 +551,14 @@ fn only_who_may_update_in_settings_answers_or_puts_it_away() {
 fn the_agent_of_the_thread_is_not_told() {
     let t = t();
     t.tick();
+    let (id, _) = t.card();
+    assert_eq!(t.put_away(&id, OWNER).0, "200 OK");
+    t.later(3 * DAY + 60);
+    t.tick();
     let (_, (st, _)) = t.update(OWNER);
     assert_eq!(st, "200 OK");
     let told = crate::overlay_routes::recorded_injects();
-    assert!(!told.iter().any(|l| l.contains(&t.ws.handle)), "{told:?}");
+    assert!(!told.iter().any(|l| l.contains(&t.ws.handle)), "neither put away nor answered: {told:?}");
 }
 
 #[test]
