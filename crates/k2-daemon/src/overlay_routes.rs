@@ -56,6 +56,10 @@ pub(crate) mod ticket_addr;
 pub(crate) mod project_addr;
 // A Thread line's delivery to its agent's session (typed keys or the pane).
 mod thread_delivery;
+mod test_injects; // what a test reads back of the lines typed into sessions
+use test_injects::record_test_inject;
+#[cfg(test)]
+pub(crate) use test_injects::recorded_injects;
 use thread_delivery::deliver_thread_to_pty;
 pub(crate) use thread_delivery::{post_k2_note_once, thread_tag, ThreadDelivery};
 #[cfg(test)]
@@ -83,22 +87,6 @@ pub fn with_request_skin<T>(pass: Option<SkinPass>, f: impl FnOnce() -> T) -> T 
 
 fn request_skin() -> Option<SkinPass> {
     REQUEST_SKIN.with(|slot| slot.borrow().clone())
-}
-
-#[cfg(test)]
-static TEST_INJECTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-fn record_test_inject(line: &str) {
-    #[cfg(test)]
-    if let Ok(mut g) = TEST_INJECTS.lock() {
-        g.push(line.to_string());
-    }
-    let _ = line;
-}
-
-#[cfg(test)]
-pub(crate) fn recorded_injects() -> Vec<String> {
-    TEST_INJECTS.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
 #[derive(Debug, Clone)]
