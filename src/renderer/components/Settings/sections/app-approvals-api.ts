@@ -58,8 +58,18 @@ export interface AppRequest {
   result: unknown
   /** Egress kinds: the hosts asked for, for display. */
   hosts?: string[]
+  /** The services on the server it asks to reach. */
+  services?: { name: string; hostPort?: number; preset?: string }[]
   /** 0.46.17: its permission card, when one went up (`null`: none). */
   card?: AppRequestCard | null
+}
+
+/** What reaching the chat server means, for a request whose words don't say
+ *  it (one asked before the server did, or an older server's). Else null. */
+export function chatReachNote(r: AppRequest): string | null {
+  const chat = Array.isArray(r.services) && r.services.some((s) => s.name === 'sew-api' || s.preset === 'sew-api')
+  if (!chat || r.summary.includes('uses the chat server directly')) return null
+  return 'This App then uses the chat server directly, with the rights of the people signed in to it: it can read and send messages, see call recordings and read their transcripts, and see who agreed to be recorded.'
 }
 
 /** The `apps.approve` permission card of a held request (0.46.17). */

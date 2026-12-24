@@ -94,6 +94,22 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('AppApprovalsSection', () => {
+  it('says what reaching the chat server means when the request’s own words don’t', async () => {
+    const service = (id: string, name: string, summary: string): AppRequest =>
+      req({ id, kind: 'box_service', diff: {}, summary, services: [{ name, hostPort: 8470 }] })
+    serve([
+      service('w_old', 'sew-api', 'let App shop reach sew-api (127.0.0.1:8470) on this box'),
+      service('w_new', 'sew-api', 'let App shop reach sew-api (127.0.0.1:8470) on this box. This App then uses the chat server directly'),
+      service('w_calls', 'sew-signal', 'let App shop reach sew-signal (127.0.0.1:7880) on this box'),
+    ])
+    render(<AppApprovalsSection />)
+    const says = async (id: string): Promise<number> =>
+      ((await screen.findByTestId(`app-request-${id}`)).textContent ?? '').split('uses the chat server directly').length - 1
+    expect([await says('w_old'), await says('w_new'), await says('w_calls')]).toEqual([1, 1, 0])
+    fireEvent.click(screen.getByTestId('app-approve-w_old'))
+    expect((await screen.findByTestId('app-approve-dialog-w_old')).textContent).toContain('read their transcripts')
+  })
+
   it('lists pending requests in plain words', async () => {
     serve([req(), req({ id: 'w_inst', kind: 'install', diff: { caps: { add: ['files:read'], approvedAfter: ['files:read'] }, first: true }, summary: 'install notes' })])
     render(<AppApprovalsSection />)

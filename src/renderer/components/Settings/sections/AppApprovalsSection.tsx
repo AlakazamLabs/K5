@@ -37,6 +37,7 @@ import {
   approveAppRequest,
   capsAfter,
   cardLine,
+  chatReachNote,
   denyAppRequest,
   diffLines,
   expiryText,
@@ -406,6 +407,7 @@ function RequestCard({
   identity?: ConfirmIdentity
   onDone: (notice: Notice) => Promise<void>
 }): React.JSX.Element {
+  const chatNote = chatReachNote(r)
   const [dialog, setDialog] = useState<'approve' | 'deny' | null>(null)
   const [confirm, setConfirm] = useState<ConfirmStep>({ step: 'review' })
   const [busy, setBusy] = useState(false)
@@ -545,6 +547,7 @@ function RequestCard({
             </span>
           </div>
           <div className="type-row text-[var(--color-text-primary)]">{r.summary}</div>
+          {chatNote ? <p className="type-row text-[var(--color-text-primary)]">{chatNote}</p> : null}
           <ChangeLines r={r} />
           {r.reason ? <p className={SETTING_ROW_HINT}>Why: {r.reason}</p> : null}
           <p className={SETTING_ROW_HINT}>
@@ -595,7 +598,7 @@ function RequestCard({
       {dialog === 'approve' ? (
         <AccessSheet
           title={`Approve this request from ${r.requestedBy}?`}
-          intro={`${r.appLabel}: ${r.summary}. It applies as soon as you confirm it’s you.`}
+          intro={`${r.appLabel}: ${r.summary}. ${chatNote ? `${chatNote} ` : ''}It applies as soon as you confirm it’s you.`}
           onClose={close}
           busy={working}
           testId={`app-approve-dialog-${r.id}`}
