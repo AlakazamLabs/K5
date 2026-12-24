@@ -9,9 +9,9 @@
 //! `/usr/local/bin/sew` the helper checks that the file on disk is a
 //! release this table knows ([`known_binary`]).
 //!
-//! **The pin is Sew 0.11.11 (for K2 0.47.6)**, x86_64 and aarch64,
+//! **The pin is Sew 0.11.13 (for K2 0.47.7)**, x86_64 and aarch64,
 //! with its media, transcriber and recorder sidecars and its App kit. The
-//! 0.1.0 placeholder and the 0.2.0 through 0.11.9 entries stay (a
+//! 0.1.0 placeholder and the 0.2.0 through 0.11.11 entries stay (a
 //! pin bump appends; the helper still recognises each release on a box as
 //! an upgrade or rollback source). While the last entry is a placeholder
 //! [`pinned_artifact`] refuses ("this build has no Sew pin"), so enable
@@ -306,6 +306,7 @@ mod pin_0_11_5;
 mod pin_0_11_7;
 mod pin_0_11_9;
 mod pin_0_11_11;
+mod pin_0_11_13;
 mod units;
 mod pin_0_9_3;
 pub use dfn3::{DFN3_BUNDLE_FILES, DFN3_WEIGHTS_PATH, SEW_DFN3, SewDfn3};
@@ -585,6 +586,7 @@ pub use units::{units_change, units_change_in, SEW_UNITS_CHANGED};
 /// - 0.11.7: the call device limit counts only live sign-ins, and a call ends with a reason when its connection closes for good; no migration (`sew/pin_0_11_7.rs`).
 /// - 0.11.9: link previews from the sender in messages (flag sender_link_previews); migration 1100801, 0.11.8's (`sew/pin_0_11_9.rs`).
 /// - 0.11.11: calls only (an enlarged screen share sharpens sooner, sharing again keeps the call), with 0.11.10's; no migration, no new flag (`sew/pin_0_11_11.rs`).
+/// - 0.11.13: 0.11.11 with small fixes in the chat server; the server alone moves (`sew/pin_0_11_13.rs`).
 pub const SEW_RELEASES: &[SewRelease] = &[
     SewRelease {
         version: "0.1.0",
@@ -1708,6 +1710,7 @@ pub const SEW_RELEASES: &[SewRelease] = &[
     pin_0_11_7::SEW_0_11_7,
     pin_0_11_9::SEW_0_11_9,
     pin_0_11_11::SEW_0_11_11,
+    pin_0_11_13::SEW_0_11_13,
 ];
 
 /// K2's fixture releases (`testdata/sew/*.tar.gz`, made by a deterministic
@@ -1881,7 +1884,7 @@ compile_error!("sew-test-pins-upgrade and sew-test-pin-next are two different Se
 /// (`k2-root-helper/tests/binary.rs` checks the built helper carries none
 /// of its hashes).
 ///
-/// **Placeholder until Sew's next test build (0.11.12) exists**:
+/// **Placeholder until Sew's next test build (0.11.14) exists**:
 /// while it is, a `sew-test-pin-next` build pins nothing it can install
 /// (`sew_not_released`). To drop the hashes in:
 /// 1. `gh release download <tag> -R Alakazam-211/sew-releases -p
@@ -1905,19 +1908,19 @@ compile_error!("sew-test-pins-upgrade and sew-test-pin-next are two different Se
 ///    the final release, clear `~/.k2/cache/sew/<version>/` there (the
 ///    final has new hashes).
 pub const SEW_TEST_NEXT: SewRelease = SewRelease {
-    version: "0.11.12",
+    version: "0.11.14",
     artifacts: &[
         SewArtifact {
             arch: "aarch64",
             triple: "aarch64-unknown-linux-gnu",
-            tarball_sha256: "PLACEHOLDER-sew-0.11.12-test-build-not-yet",
-            binary_sha256: "PLACEHOLDER-sew-0.11.12-test-build-not-yet",
+            tarball_sha256: "PLACEHOLDER-sew-0.11.14-test-build-not-yet",
+            binary_sha256: "PLACEHOLDER-sew-0.11.14-test-build-not-yet",
         },
         SewArtifact {
             arch: "x86_64",
             triple: "x86_64-unknown-linux-gnu",
-            tarball_sha256: "PLACEHOLDER-sew-0.11.12-test-build-not-yet",
-            binary_sha256: "PLACEHOLDER-sew-0.11.12-test-build-not-yet",
+            tarball_sha256: "PLACEHOLDER-sew-0.11.14-test-build-not-yet",
+            binary_sha256: "PLACEHOLDER-sew-0.11.14-test-build-not-yet",
         },
     ],
     media: None,
@@ -1927,7 +1930,7 @@ pub const SEW_TEST_NEXT: SewRelease = SewRelease {
 /// [`SEW_TEST_NEXT`]'s App kit (a placeholder is never a kit:
 /// [`app_kit`] wants 64 hex).
 pub const SEW_TEST_NEXT_APP_KIT: SewAppKit =
-    SewAppKit { version: "0.11.12", sha256: "PLACEHOLDER-sew-0.11.12-test-build-not-yet" };
+    SewAppKit { version: "0.11.14", sha256: "PLACEHOLDER-sew-0.11.14-test-build-not-yet" };
 
 /// [`SEW_RELEASES`] with [`SEW_TEST_NEXT`] appended (the pin).
 #[cfg(feature = "sew-test-pin-next")]
@@ -3131,6 +3134,7 @@ mod tests {
             assert_eq!(app_kit("0.11.5").map(|k| k.sha256), Some("d2182ca2420fe9cd5a4e488044c1d92ee39b94afd67ecd79e38298cdbdbec894"));
             assert_eq!(app_kit("0.11.7").map(|k| k.sha256), Some("0353a0711edaa60b7f75083de2d6750306de695ca741b97976f9acb6d3f86bb7"));
             assert_eq!(app_kit("0.11.11").map(|k| k.sha256), Some("889be00ecc4f32372be3a4e5830f46b85137a878ecdd4f30aaba9edc8589a485"));
+            assert_eq!(app_kit("0.11.13").map(|k| k.version), Some("0.11.11"), "0.11.13 keeps 0.11.11's kit");
             if cfg!(feature = "sew-test-pin-next") {
                 // The test pin's kit counts once its hash is dropped in.
                 assert_eq!(pinned().version, SEW_TEST_NEXT.version);
@@ -3481,7 +3485,7 @@ mod tests {
 
     #[test]
     fn release_pinned_follows_the_last_entry() {
-        assert!(release_is_pinned(SEW_RELEASES.last().unwrap()), "0.11.11 is pinned");
+        assert!(release_is_pinned(SEW_RELEASES.last().unwrap()), "0.11.13 is pinned");
         assert!(release_is_pinned(TEST_RELEASES.last().unwrap()));
         if cfg!(feature = "sew-test-pin-next") && !cfg!(feature = "test-signer") {
             // The test pin until its hashes are dropped in pins nothing.
@@ -3517,17 +3521,17 @@ mod tests {
             // A tarball sha is never a binary sha.
             assert_eq!(known_binary(pin.artifacts[0].tarball_sha256, "x86_64"), None);
         } else if !cfg!(feature = "sew-test-pins") {
-            assert_eq!(pinned().version, "0.11.11");
+            assert_eq!(pinned().version, "0.11.13");
             for a in pinned().artifacts {
                 assert_eq!(pinned_artifact(a.arch).expect("pinned").binary_sha256, a.binary_sha256);
-                assert_eq!(known_binary(a.binary_sha256, a.arch), Some("0.11.11"));
+                assert_eq!(known_binary(a.binary_sha256, a.arch), Some("0.11.13"));
                 // Another arch's binary is not this arch's release.
                 let other = if a.arch == "x86_64" { "aarch64" } else { "x86_64" };
                 assert_eq!(known_binary(a.binary_sha256, other), None);
                 assert_eq!(known_binary(a.tarball_sha256, a.arch), None, "a tarball sha is never a binary sha");
             }
             assert_eq!(pinned_media_artifact("x86_64").expect("media pinned").0, "0.11.11");
-            // 0.2.0 through 0.11.9 on a box are still recognised (upgrade sources).
+            // 0.2.0 through 0.11.11 on a box are still recognised (upgrade sources).
             for (r, v) in [
                 (&SEW_RELEASES[1], "0.2.0"),
                 (&SEW_RELEASES[2], "0.2.1"),
@@ -3558,6 +3562,7 @@ mod tests {
                 (&SEW_RELEASES[27], "0.11.5"),
                 (&SEW_RELEASES[28], "0.11.7"),
                 (&SEW_RELEASES[29], "0.11.9"),
+                (&SEW_RELEASES[30], "0.11.11"),
             ] {
                 assert_eq!(r.version, v);
                 for a in r.artifacts {
@@ -3701,8 +3706,8 @@ mod tests {
                 assert!(!checksum_is_placeholder(a), "{a:?}");
             }
         }
-        // The real pin (0.11.11) is never selected in a test-pins build.
-        assert_ne!(pinned().version, "0.11.11");
+        // The real pin (0.11.13) is never selected in a test-pins build.
+        assert_ne!(pinned().version, "0.11.13");
     }
 
     #[test]

@@ -205,7 +205,7 @@ impl SewAsrModel {
 /// and the two licence texts stay (`release.json` `models[]` and the vendored
 /// `testdata/sew/sew-0.11.7.SHA256SUMS`, held by a test).
 ///
-/// Sew 0.11.9's and 0.11.11's (the pin): 0.11.7's file and licence files again
+/// Sew 0.11.9's and 0.11.11's (the pin's too: 0.11.13 moved the server alone): 0.11.7's file and licence files again
 /// (the vendored `testdata/sew/sew-0.11.9.SHA256SUMS` and
 /// `sew-0.11.11.SHA256SUMS`, held by a test).
 pub const SEW_ASR_MODELS: &[SewAsrModel] = &[
@@ -531,7 +531,7 @@ mod tests {
         crate::sew::TEST_RELEASES.last().expect("fixture releases")
     }
 
-    /// The real pin's model: Sew 0.11.11's base-q8_0, exactly as its
+    /// The real pin's model (0.11.13): Sew 0.11.11's base-q8_0, exactly as its
     /// `SHA256SUMS` lists it (vendored, both ways for the model and its
     /// licence files): 0.11.7's file, which was new (quantized again since
     /// 0.11.6), its NOTICE new, the two licence texts the same. 0.11.5's, 0.11.4's, 0.11.3's, 0.11.1's, 0.10.6's, 0.10.5's, 0.10.4's, 0.10.3's, 0.10.2's, 0.10.0's, 0.9.3's and 0.9.2's rows are the same file, as their
@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn the_real_model_pin_is_sews_0_11_11_base_q8_0_and_equals_its_sums() {
         let pin = crate::sew::SEW_RELEASES.last().expect("real pins");
-        assert_eq!(pin.version, "0.11.11");
+        assert_eq!((pin.version, pin.parts_version()), ("0.11.13", "0.11.11"));
         let m = model_in(SEW_ASR_MODELS, pin.parts_version()).expect("the 0.11.11 model is pinned");
         assert_eq!((m.name, m.backend, m.file), ("base-q8_0", "candle", "sew-asr-base-q8_0.gguf"), "never auto");
         assert!(SEW_ASR_MODELS.iter().all(|m| m.name != "auto"));
@@ -563,7 +563,7 @@ mod tests {
             published.sort();
             published
         };
-        // 0.11.11, the pin.
+        // 0.11.11, the release the pin's model comes from.
         let sums = include_str!("../testdata/sew/sew-0.11.11.SHA256SUMS");
         assert_eq!(sha(sums), "c4183653aa8eaa987ba38f6b79a2135105f29ad2fe3297ec83f159bc351002ad", "the vendored SHA256SUMS is the published one");
         assert_eq!(rows(m), model_lines(sums), "the model and its licence files, both ways");

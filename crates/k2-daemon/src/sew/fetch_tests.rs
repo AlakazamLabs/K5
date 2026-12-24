@@ -214,19 +214,19 @@ fn a_loose_cache_dir_is_tightened() {
     assert!(matches!(private_dir(&link), Err(FetchError::Cache(ref m)) if m.contains("not a directory")));
 }
 
-/// The real pin (0.11.11, the release table, not the test fixtures): the URL
+/// The real pin (0.11.13, the release table, not the test fixtures): the URL
 /// a box downloads and the words an offline box gets.
 #[test]
 fn release_files_name_the_published_assets() {
     let rel = k2_root_proto::sew::SEW_RELEASES.last().unwrap();
-    assert_eq!(rel.version, "0.11.11");
+    assert_eq!(rel.version, "0.11.13");
     let a = rel.artifacts.iter().find(|a| a.arch == "x86_64").unwrap();
     let core = ReleaseFile::core(rel.version, a);
     assert_eq!(
         core.url(),
-        "https://github.com/Alakazam-211/sew-releases/releases/download/v0.11.11/sew-0.11.11-x86_64-unknown-linux-gnu.tar.gz"
+        "https://github.com/Alakazam-211/sew-releases/releases/download/v0.11.13/sew-0.11.13-x86_64-unknown-linux-gnu.tar.gz"
     );
-    assert_eq!(core.sha256, "006af9a3475da3f904f785fc7bfe41e9133a0a63605aa33ccefdd0908a9b4426");
+    assert_eq!(core.sha256, "c66276208497bca40f719f094744b0c9e23ca66ff810ddbf7d0fb8fac071f04c");
     let m = rel.media.as_ref().unwrap();
     let media = ReleaseFile::media(m.version, m.artifacts.iter().find(|a| a.arch == "x86_64").unwrap());
     assert_eq!(
@@ -241,9 +241,9 @@ fn release_files_name_the_published_assets() {
     assert_eq!(
         words,
         "On a box without internet: download \
-         https://github.com/Alakazam-211/sew-releases/releases/download/v0.11.11/sew-0.11.11-x86_64-unknown-linux-gnu.tar.gz \
-         (sha256 006af9a3475da3f904f785fc7bfe41e9133a0a63605aa33ccefdd0908a9b4426) on another machine, copy it here, \
-         then run k2 hostchat enable --tarball /path/to/sew-0.11.11-x86_64-unknown-linux-gnu.tar.gz"
+         https://github.com/Alakazam-211/sew-releases/releases/download/v0.11.13/sew-0.11.13-x86_64-unknown-linux-gnu.tar.gz \
+         (sha256 c66276208497bca40f719f094744b0c9e23ca66ff810ddbf7d0fb8fac071f04c) on another machine, copy it here, \
+         then run k2 hostchat enable --tarball /path/to/sew-0.11.13-x86_64-unknown-linux-gnu.tar.gz"
     );
     assert_eq!(size_words(24_667_386), "24.7 MB");
 }
