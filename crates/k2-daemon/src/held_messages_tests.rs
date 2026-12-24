@@ -364,14 +364,15 @@ fn a_held_message_goes_in_only_while_its_sender_may_type_there() {
 
 /// A held message's JSON in `delivery_journal` without an inline sender field:
 /// the delivery's record supplies the sender.
-const HELD_WITHOUT_SENDER: &str = r#"{"session":"SESSION","payload":"[from sales · DELIVERY] please rebase","untrusted":false,"typed":false,"submit_only":false,"submit_from":0,"address":"SESSION","wake":false,"workspace":"FOLDER","from":"sales · DELIVERY","via":"msg","delivery_id":"DELIVERY","acting":null,"person":null,"thread":null,"once":null,"gave_up":null}"#;
+const HELD_WITHOUT_SENDER: &str = r#"{"session":"SESSION","payload":"[from sales · DELIVERY] please rebase","untrusted":false,"typed":false,"submit_only":false,"submit_from":0,"address":"ADDRESS","wake":true,"workspace":"FOLDER","from":"sales · DELIVERY","via":"msg","delivery_id":"DELIVERY","acting":null,"person":null,"thread":null,"once":null,"gave_up":null}"#;
 
-/// The same for a person's Thread message: it has no record.
-const THREAD_HELD_WITHOUT_SENDER: &str = r#"{"session":"SESSION","payload":"[from Ada] [thread:held] good morning","untrusted":false,"typed":false,"submit_only":false,"submit_from":0,"address":"SESSION","wake":true,"workspace":"FOLDER","from":"Ada","via":"compose","delivery_id":null,"acting":null,"person":null,"thread":{"addr":"held","doc_id":"d1"},"once":null,"gave_up":null}"#;
+/// The same for a login's Thread message: it has no record.
+const THREAD_HELD_WITHOUT_SENDER: &str = r#"{"session":"SESSION","payload":"[from ben] [thread:ADDRESS] good morning","untrusted":false,"typed":false,"submit_only":false,"submit_from":0,"address":"ADDRESS","wake":true,"workspace":"FOLDER","from":"ben","via":"compose","delivery_id":null,"acting":"ben","person":null,"thread":{"addr":"ADDRESS","doc_id":"70f1233f-97a7-442a-a4ec-1725b94c7926"},"once":null,"gave_up":null}"#;
 
-/// Put `body` into the journal under `id`, for the next start to find.
-fn insert_journal_entry(rig: &Rig, dir: &std::path::Path, id: &str, body: &str) {
-    let body = body.replace("SESSION", &rig.id()).replace("FOLDER", &dir.to_string_lossy()).replace("DELIVERY", id);
+/// Put `body`, sent to `address`, into the journal under `id`, for the next
+/// start to find.
+fn insert_journal_entry(rig: &Rig, dir: &std::path::Path, address: &str, id: &str, body: &str) {
+    let body = body.replace("SESSION", &rig.id()).replace("ADDRESS", address).replace("FOLDER", &dir.to_string_lossy()).replace("DELIVERY", id);
     let db = k2_core::db::shared();
     let conn = db.lock();
     conn.execute(
@@ -381,34 +382,52 @@ fn insert_journal_entry(rig: &Rig, dir: &std::path::Path, id: &str, body: &str) 
     .expect("the kept text");
 }
 
+/// The delivery record of a message agent `sender_ws` sent to `target` while
+/// a question was open in the rig's session.
+fn insert_held_record(rig: &Rig, sender_ws: &str, target: &str, target_ws: Option<&str>, id: &str) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO msg_deliveries (id, sender_workspace_id, sender_label, via, actor, target_workspace_id, target, delivered, summary, state, attempts, target_session_id, reason) \
+         VALUES (?1, ?2, 'sales', 'passport', 'agent:sales', ?3, ?4, 0, 'please rebase', 'held_at_prompt', 1, ?5, 'waiting for a permission prompt to be answered')",
+        rusqlite::params![id, sender_ws, target_ws, target, rig.id()],
+    )
+    .expect("the record");
+}
+
+/// The id and the name of the workspace in folder `dir`.
+fn workspace_in(dir: &std::path::Path) -> (String, String) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT id, name FROM projects WHERE path = ?1", [dir.to_string_lossy()], |r| Ok((r.get(0)?, r.get(1)?))).expect("workspace")
+}
+
+fn disconnect() {
+    let db = k2_core::db::shared();
+    assert_eq!(db.lock().execute("DELETE FROM workspace_relations WHERE id = 'held-rel'", []).expect("not connected"), 1);
+}
+
 /// A held entry without an inline sender field reads its sender from the
 /// delivery record: it goes in when the two workspaces are connected;
 /// otherwise nothing is typed, and the record says it failed.
 #[test]
 fn a_held_entry_without_sender_field_is_judged_by_its_record() {
-    for connected in [true, false] {
+    for (connected, by_name) in [(true, true), (true, false), (false, true), (false, false)] {
         let _home = k2_core::test_env::TempHome::new();
         let _db = k2_core::db::scoped_for_test();
         let (mut rig, dir) = workspace_rig("claude");
+        let (ws, name) = workspace_in(&dir);
         let sender_ws = uuid::Uuid::new_v4().to_string();
         connected_sender(&sender_ws, &dir);
+        if !connected {
+            disconnect();
+        }
         rig.scene("rm");
         let id = deliveries::new_id();
-        {
-            let db = k2_core::db::shared();
-            let conn = db.lock();
-            if !connected {
-                conn.execute("DELETE FROM workspace_relations WHERE id = 'held-rel'", []).expect("not connected");
-            }
-            conn.execute(
-                "INSERT INTO msg_deliveries (id, sender_workspace_id, sender_label, via, actor, target, delivered, state, attempts, target_session_id, reason) \
-                 VALUES (?1, ?2, 'sales', 'passport', 'agent:sales', ?3, 0, 'held_at_prompt', 1, ?3, 'waiting for a permission prompt to be answered')",
-                rusqlite::params![id, sender_ws, rig.id()],
-            )
-            .expect("the record");
-        }
-        insert_journal_entry(&rig, &dir, &id, HELD_WITHOUT_SENDER);
-        assert_eq!(restart(&rig), 1, "connected={connected}: it waits again");
+        let (address, target_ws) = if by_name { (name, Some(ws.as_str())) } else { (rig.id(), None) };
+        insert_held_record(&rig, &sender_ws, &address, target_ws, &id);
+        insert_journal_entry(&rig, &dir, &address, &id, HELD_WITHOUT_SENDER);
+        assert_eq!(restart(&rig), 1, "connected={connected} by_name={by_name}: it waits again");
         assert_untouched(&rig, "a prompt is open");
         rig.scene("idle");
         if connected {
@@ -426,20 +445,123 @@ fn a_held_entry_without_sender_field_is_judged_by_its_record() {
     }
 }
 
-/// One held without a record, a person's Thread message, goes in.
+/// One held without a record, a login's Thread message, goes in.
 #[test]
 fn a_thread_entry_without_sender_field_goes_in() {
     let _home = k2_core::test_env::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     let (mut rig, dir) = workspace_rig("claude");
     rig.scene("rm");
+    // A login writes only to the program that is found under its name.
+    let _path = k2_core::test_env::EnvVar::set("PATH", k2_core::test_env::path_list_prepend(&rig.dir, std::env::var_os("PATH").unwrap_or_default()));
     let id = uuid::Uuid::new_v4().to_string();
-    insert_journal_entry(&rig, &dir, &id, THREAD_HELD_WITHOUT_SENDER);
+    let (_, name) = workspace_in(&dir);
+    insert_journal_entry(&rig, &dir, &name, &id, THREAD_HELD_WITHOUT_SENDER);
     assert_eq!(restart(&rig), 1, "it waits again");
     assert_untouched(&rig, "a prompt is open");
     rig.scene("idle");
-    assert_eq!(rig.wait_received(1), vec!["[from Ada] [thread:held] good morning".to_string()]);
+    assert_eq!(rig.wait_received(1), vec![format!("[from ben] [thread:{name}] good morning")]);
     wait_for("its text goes", || kept(&id).is_none());
+}
+
+/// `program` is what a woken agent runs here: it notes each start in
+/// `starts` and each line it gets in `got`.
+fn wake_program(dir: &std::path::Path, program: &str) -> [k2_core::test_env::EnvVar; 2] {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("folder");
+    let script = format!("#!/bin/sh\necho start >> '{0}/starts'\nexec /usr/bin/tee -a '{0}/got'\n", dir.display());
+    k2_core::test_env::write_executable(&bin.join(program), &script);
+    [k2_core::test_env::EnvVar::set("K2_TEST_AGENT_SHIM_DIR", &bin), k2_core::test_env::EnvVar::set("K5_WAKE_HEADLESS_TEST_COMMAND", program)]
+}
+
+fn lines_of(dir: &std::path::Path, file: &str) -> Vec<String> {
+    std::fs::read_to_string(dir.join(file)).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect()
+}
+
+/// The receiver's session has ended by the next start. Sent to it by name, a
+/// connected agent's message and a login's Thread message wake it and arrive
+/// once; an agent's that isn't connected starts and types nothing, its
+/// record says it failed, and the inbox stays empty.
+#[test]
+fn an_entry_without_sender_field_goes_to_the_name_once_its_session_ended() {
+    #[derive(Debug, PartialEq)]
+    enum From {
+        Connected,
+        Stranger,
+        Login,
+    }
+    for from in [From::Connected, From::Stranger, From::Login] {
+        let _home = k2_core::test_env::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let (rig, dir) = workspace_rig("claude");
+        // A login writes only to an AI program known by its name.
+        let _program = wake_program(&rig.dir, if from == From::Login { "claude" } else { "cat" });
+        let (ws, name) = workspace_in(&dir);
+        {
+            let db = k2_core::db::shared();
+            db.lock().execute("UPDATE projects SET agent_mode = 'manager', agent_enabled = 1 WHERE id = ?1", [&ws]).expect("it has an agent");
+        }
+        let (id, body, text) = if from == From::Login {
+            (uuid::Uuid::new_v4().to_string(), THREAD_HELD_WITHOUT_SENDER, format!("[from ben] [thread:{name}] good morning"))
+        } else {
+            let sender_ws = uuid::Uuid::new_v4().to_string();
+            connected_sender(&sender_ws, &dir);
+            if from == From::Stranger {
+                disconnect();
+            }
+            let id = deliveries::new_id();
+            insert_held_record(&rig, &sender_ws, &name, Some(&ws), &id);
+            let text = format!("[from sales · {id}] please rebase");
+            (id, HELD_WITHOUT_SENDER, text)
+        };
+        insert_journal_entry(&rig, &dir, &name, &id, body);
+        crate::v2_session_map::unregister(&rig.key);
+        rig.live.0.kill();
+        assert_eq!(restart(&rig), 1, "{from:?}: it waits again");
+        wait_for("the message ends", || kept(&id).is_none());
+        let woken = crate::session_lookup::lookup_any(&ws);
+        std::thread::sleep(Duration::from_millis(1500));
+        let (starts, got) = (lines_of(&rig.dir, "starts").len(), lines_of(&rig.dir, "got"));
+        if let Some(l) = &woken {
+            crate::v2_session_map::unregister(&ws);
+            l.0.kill();
+        }
+        if from == From::Stranger {
+            assert_eq!((woken.is_some(), starts, got), (false, 0, vec![]), "nobody is woken");
+            let d = row(&id);
+            assert_eq!((d.state.as_deref(), d.delivered), (Some("failed"), false), "{d:?}");
+            assert!(!deliveries::in_inbox(&d), "{d:?}");
+        } else {
+            assert_eq!((woken.is_some(), starts, got), (true, 1, vec![text]), "{from:?}: it arrives once");
+        }
+        if from == From::Connected {
+            let d = row(&id);
+            assert_eq!((d.state.as_deref(), d.delivered, d.woke), (Some("typed_in"), true, Some(true)), "{d:?}");
+        }
+        assert!(k2_core::inbox::search(&dir, "from").is_empty(), "{from:?}: nothing in the inbox");
+    }
+}
+
+/// Sent by the session's id: an ended session's id names nobody, so a
+/// connected agent's message is kept in the receiver's inbox.
+#[test]
+fn an_entry_without_sender_field_goes_to_the_inbox_when_its_address_ended() {
+    let _home = k2_core::test_env::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (rig, dir) = workspace_rig("claude");
+    let _program = wake_program(&rig.dir, "cat");
+    let sender_ws = uuid::Uuid::new_v4().to_string();
+    connected_sender(&sender_ws, &dir);
+    let id = deliveries::new_id();
+    insert_held_record(&rig, &sender_ws, &rig.id(), None, &id);
+    insert_journal_entry(&rig, &dir, &rig.id(), &id, HELD_WITHOUT_SENDER);
+    crate::v2_session_map::unregister(&rig.key);
+    rig.live.0.kill();
+    assert_eq!(restart(&rig), 1, "it waits again");
+    wait_for("the message ends", || kept(&id).is_none());
+    assert!(deliveries::in_inbox(&row(&id)), "{:?}", row(&id));
+    assert_eq!(k2_core::inbox::search(&dir, &format!("delivery-id: {id}")).len(), 1);
+    assert_eq!(lines_of(&rig.dir, "starts"), Vec::<String>::new(), "nobody is woken");
 }
 
 #[test]
