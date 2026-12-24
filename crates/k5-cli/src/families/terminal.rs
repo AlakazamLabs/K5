@@ -94,7 +94,7 @@ pub const SESSIONS: &str = "/cli/sessions/list-for-workspace";
 pub const ENGINE: &str = "/cli/terminal/engine";
 pub const ENGINE_SET: &str = "/cli/terminal/engine/set";
 /// The second line `engine` prints: the daemon's and the app's words.
-pub const ENGINE_NOTE: &str = "New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.";
+pub const ENGINE_NOTE: &str = concat!("New terminals use the new engine; running ones keep theirs. ", product_name!(), " Agent sessions keep the current engine for now.");
 /// `engine`'s one line from a build where kessel-term isn't wired in.
 pub const ENGINE_NOT_IN_BUILD: &str = "New terminal engine: not in this build";
 
@@ -808,7 +808,8 @@ mod tests {
         ] {
             assert!(body.contains(shell), "cmd_terminal_engine no longer has {shell:?}");
         }
-        assert!(body.contains(&format!("print(\"{ENGINE_NOTE}\")")), "the note");
+        // The shell's words name K2; its build writes the brand's name.
+        assert!(body.contains(&format!("print(\"{}\")", ENGINE_NOTE.replace(product_name!(), "K2"))), "the note");
         assert!(body.contains("n = d.get(\"identityNote\")\nif isinstance(n, str) and n:\n    print(n)'"), "the server's identity note");
         assert!(body.contains(r#"if d.get("available") is False:"#), "the build check");
         assert!(body.contains(&format!("print(\"{ENGINE_NOT_IN_BUILD}\")")), "the build's line");

@@ -91,7 +91,7 @@ cmd_terminal_spawn() {
 # k2 terminal engine [on|off]: which engine new terminals
 # on this server start on. No word: the switch as it is. on|off: the owner's
 # or an Admin's change (anyone else, an agent included, is refused). Running
-# terminals keep the engine they started on, and K5 Agent sessions keep the
+# terminals keep the engine they started on, and K2 Agent sessions keep the
 # current engine for now. A build where kessel-term isn't wired in says "not
 # in this build", and refuses on|off with its line.
 cmd_terminal_engine() {
@@ -111,7 +111,7 @@ if d.get("available") is False:
     print("New terminal engine: not in this build")
     sys.exit(0)
 print("New terminal engine: %s" % ("on" if d.get("on") is True else "off"))
-print("New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.")
+print("New terminals use the new engine; running ones keep theirs. K2 Agent sessions keep the current engine for now.")
 n = d.get("identityNote")
 if isinstance(n, str) and n:
     print(n)'

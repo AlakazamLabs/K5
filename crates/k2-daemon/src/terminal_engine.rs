@@ -53,7 +53,7 @@ pub const SETTING_KEY: &str = "kesselTerm";
 /// The Access Audit event a change writes.
 pub const AUDIT_EVENT: &str = "terminal_engine.switch";
 /// What the switch does, in the CLI's and the app's words.
-pub const NOTE: &str = "New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.";
+pub const NOTE: &str = concat!("New terminals use the new engine; running ones keep theirs. ", product_name!(), " Agent sessions keep the current engine for now.");
 /// The read's `identityNote` on a server that gives agents their own
 /// identity (`agent_cgroup::availability`): its workspace terminals keep the
 /// current engine for now. The app shows it under the switch, both CLIs print it.

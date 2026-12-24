@@ -471,7 +471,7 @@ fn the_belt_refuses_a_pane_start_inside_the_isolation_fence() {
     plain.kill();
 }
 
-/// Turn this workspace's K5 Agent override `on` or `off`.
+/// Turn this workspace's agent pane override `on` or `off`.
 fn set_override(ws: &str, value: &str) {
     let db = crate::db::shared();
     let conn = db.lock();
@@ -493,7 +493,7 @@ impl Drop for AfterPlan {
     }
 }
 
-/// With the new engine on, a launch the user gave K5 Agent (its plan is
+/// With the new engine on, a launch the user gave the agent pane (its plan is
 /// the pane) starts the pane on the classic path, planned once: the pane's
 /// line, its claim minted once, its child recorded, nothing reported. Bite:
 /// start a pane plan on kessel-term (or plan it a second time there).
@@ -514,7 +514,7 @@ fn a_pane_plan_on_the_new_engine_starts_the_pane_on_the_classic_path() {
     session.kill();
 }
 
-/// The vendor's own CLI (the user didn't give this launch to K5 Agent: its
+/// The vendor's own CLI (the user didn't give this launch to the agent pane: its
 /// override off, the gates closed, or no pane link on this box) runs on
 /// kessel-term with the door's mark set, and nothing is minted. Bite:
 /// fall back on the mark (`cfg.pane`).
@@ -546,7 +546,7 @@ fn an_agent_chat_the_user_kept_on_the_vendor_cli_runs_on_kessel_term() {
     assert!(s.bridge.reported.lock().unwrap().is_empty(), "nothing reported");
 }
 
-/// The K5 Agent switch flipped while a start is under way changes nothing
+/// The agent pane switch flipped while a start is under way changes nothing
 /// about that start: it runs the way its plan said, whole. Turned on
 /// after a vendor-CLI plan: kessel-term, nothing minted; turned off after a
 /// pane plan: the pane, minted once, never refused or reported as failed.

@@ -94,7 +94,7 @@ fn the_read_says_the_switch_and_who_may_change_it() {
         assert_eq!(r.status, "200 OK");
         assert_eq!(body(&r), json!({ "on": false, "available": true, "canChange": false, "note": NOTE, "identityNote": null }));
         assert_eq!(body(&handle_get_in(true, true, false))["canChange"], json!(true));
-        assert_eq!(NOTE, "New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.");
+        assert_eq!(NOTE, format!("New terminals use the new engine; running ones keep theirs. {} Agent sessions keep the current engine for now.", k2_core::brand::PRODUCT_NAME));
     });
 }
 

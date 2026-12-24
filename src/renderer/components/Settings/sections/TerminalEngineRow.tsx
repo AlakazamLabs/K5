@@ -5,6 +5,7 @@ import type { SettingEntry } from '../searchManifest'
 import { daemonCliGet, daemonCliPostQuery } from '@/lib/daemon-cli'
 import { DaemonHttpError, httpStatusOf } from '@/lib/daemon-http-error'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 // Settings → Terminal → Engine: "New terminal engine" (kessel-term, the
 // daemon's `kesselTerm` setting, `terminal_engine.rs`). On: terminals that
@@ -18,7 +19,7 @@ import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 // their own identity) says so in `identityNote`, shown under the hint.
 
 export const TERMINAL_ENGINE_LABEL = 'New terminal engine'
-export const TERMINAL_ENGINE_HINT = 'New terminals use the new engine; running ones keep theirs. K5 Agent sessions keep the current engine for now.'
+export const TERMINAL_ENGINE_HINT = `New terminals use the new engine; running ones keep theirs. ${PRODUCT_NAME} Agent sessions keep the current engine for now.`
 export const TERMINAL_ENGINE_MANAGERS_ONLY = 'Only the owner or an admin of this server can change this.'
 
 export const TERMINAL_ENGINE_MANIFEST: SettingEntry[] = [
