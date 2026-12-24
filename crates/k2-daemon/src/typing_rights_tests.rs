@@ -237,6 +237,86 @@ fn an_admin_agent_types_where_any_agent_may() {
     }
 }
 
+/// A pass whose workspace is empty is an agent's all the same: it reaches
+/// nothing, by a session's id, by a name, or by the write itself.
+#[test]
+fn a_pass_with_an_empty_workspace_reaches_nothing() {
+    let f = Fx::new();
+    for blank in ["", "  "] {
+        for to in [OWN, PEER, ELSE, OWN_TAB, ELSE_TAB] {
+            let m = mark();
+            let v = f.msg(Some(blank), &f.sid(to), &m, "");
+            assert_eq!((v["success"].as_bool(), v["reason"].as_str()), (Some(false), Some("workspace_not_found")), "{blank:?} to {to}: {v}");
+            assert_eq!(f.on_screens(&m), Vec::<String>::new(), "{blank:?} to {to}");
+        }
+        let m = mark();
+        let v = f.msg(Some(blank), "tr-own", &m, "");
+        assert_ne!(v["success"].as_bool(), Some(true), "{blank:?} by name: {v}");
+        assert_eq!(f.on_screens(&m), Vec::<String>::new(), "{blank:?} by name");
+        let theirs = live(&f.sid(OWN)).expect("live");
+        assert!(for_workspace(Some(blank), || theirs.write(b"x")).is_err(), "{blank:?}: the write");
+    }
+}
+
+/// Another workspace's heartbeat run and API session run an AI program too,
+/// and take no command from here; its sidecar does.
+#[test]
+fn a_command_goes_into_no_heartbeats_run_and_no_api_session() {
+    let mut f = Fx::new();
+    let claude = f.dir.join("claude");
+    k2_core::test_env::write_executable(&claude, "#!/bin/sh\nexec cat\n");
+    let claude = claude.to_string_lossy().into_owned();
+    let run = format!("{PEER}:hb:daily");
+    for (key, takes) in [(run.as_str(), false), ("api-tr-1", false), ("tab-tr-side", true)] {
+        f.start(key, "tr-peer", &claude, SessionOrigin::Agent);
+        let asked = for_workspace(Some(OWN), || {
+            let _command = as_command();
+            may_type_now(f.session(key))
+        });
+        assert_eq!(asked, if takes { Ok(()) } else { Err(No::Command) }, "{key}");
+        assert_eq!(for_workspace(Some(OWN), || may_type_now(f.session(key))), Ok(()), "{key}: a message without one");
+        if takes {
+            continue;
+        }
+        let m = mark();
+        let v = f.msg(Some(OWN), &f.sid(key), &m, "/compact");
+        assert_eq!((v["success"].as_bool(), v["reason"].as_str()), (Some(false), Some("command_target")), "{key}: {v}");
+        assert_eq!(f.on_screens(&m), Vec::<String>::new(), "{key}");
+    }
+}
+
+/// Two CLIs keep the conversations of every folder in one place: whose one
+/// is, their own record of the folder says.
+#[test]
+fn a_conversation_in_a_shared_store_is_its_folders() {
+    let f = Fx::new();
+    let (own, theirs) = (f.path("tr-own"), f.path("tr-else"));
+    let below = format!("{own}/src");
+    std::fs::create_dir_all(&below).expect("a folder below");
+    let cases = [(own.as_str(), true), (below.as_str(), true), (theirs.as_str(), false), ("/nowhere/tr", false), ("", false)];
+
+    let hermes = f._home.path().join(".hermes");
+    std::fs::create_dir_all(&hermes).expect("folder");
+    let db = rusqlite::Connection::open(hermes.join("state.db")).expect("its store");
+    db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT)").expect("table");
+    let agy = f._home.path().join(".gemini").join("antigravity-cli");
+    std::fs::create_dir_all(agy.join("conversations")).expect("folder");
+    let list = rusqlite::Connection::open(agy.join("conversation_summaries.db")).expect("its list");
+    list.execute_batch("CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT, parent_conversation_id TEXT)").expect("table");
+
+    for (folder, is_own) in cases {
+        let id = uuid::Uuid::new_v4().to_string();
+        db.execute("INSERT INTO sessions VALUES (?1, ?2)", [id.as_str(), folder]).expect("a session");
+        assert_eq!(conversation_is_own(OWN, &id), is_own, "hermes, {folder:?}");
+
+        let id = uuid::Uuid::new_v4().to_string();
+        std::fs::write(agy.join("conversations").join(format!("{id}.db")), "").expect("its file");
+        let uris = if folder.is_empty() { "[]".to_string() } else { format!("[\"file://{folder}\"]") };
+        list.execute("INSERT INTO conversation_summaries VALUES (?1, ?2, '')", [id.as_str(), uris.as_str()]).expect("a conversation");
+        assert_eq!(conversation_is_own(OWN, &id), is_own, "agy, {folder:?}");
+    }
+}
+
 // ── No record of who sent it ─────────────────────────────────────────
 
 fn no_records(f: &Fx) {
@@ -348,7 +428,7 @@ fn a_tab_that_runs_no_ai_program_is_a_shell_tab() {
     crate::session_origin::forget(&f.session("tab-tr-loose").session_id);
     let m = mark();
     let v = f.msg(Some(OWN), &f.sid("tab-tr-loose"), &m, "");
-    assert_eq!(v["reason"], "shell_tab", "{v}");
+    assert_eq!(v["reason"], "shell_tab", "a loose tab: {v}");
     assert_eq!(f.on_screens(&m), Vec::<String>::new());
     // A custom model's tab is a sidecar.
     k2_core::models::engine::set_agent_tab("tab-tr-loose", true);

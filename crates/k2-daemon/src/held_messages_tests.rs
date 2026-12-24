@@ -259,6 +259,56 @@ fn a_connected_agents_command_goes_into_an_ai_program() {
     }
 }
 
+/// A message held as a command is asked about as one when it goes in: here
+/// its session is one that takes none from another workspace. The same text
+/// held as a message goes in.
+#[test]
+fn a_held_command_is_still_a_command_when_it_goes_in() {
+    for command in [true, false] {
+        let _db = k2_core::db::scoped_for_test();
+        let (first, dir) = workspace_rig("claude");
+        let mut rig = Rig::start_in("claude", &format!("api-held-{}", uuid::Uuid::new_v4()), Some(dir.clone()));
+        let ws = uuid::Uuid::new_v4().to_string();
+        connected_sender(&ws, &dir);
+        rig.scene("rm");
+        let id = rig.id();
+        let held = crate::typing_rights::for_workspace(Some(&ws), || {
+            let _command = command.then(crate::typing_rights::as_command);
+            held_messages::hold(held_messages::Hold {
+                session: &id,
+                payload: "/compact carry on",
+                untrusted: false,
+                typed: false,
+                submit_only: false,
+                submit_from: 0,
+                address: None,
+                wake: false,
+                from: "sales",
+                via: "msg",
+                delivery_id: None,
+                attempts: None,
+                asks: true,
+                why: None,
+                known: false,
+            })
+        });
+        assert!(held.is_some(), "command={command}: held");
+        assert_untouched(&rig, "a prompt is open");
+        rig.scene("idle");
+        if command {
+            wait_for("the held command ends", || {
+                let db = k2_core::db::shared();
+                let conn = db.lock();
+                journal::pending(&conn).expect("pending").is_empty()
+            });
+            assert_untouched(&rig, "a command for a session that takes none");
+        } else {
+            assert_eq!(rig.wait_received(1), vec!["/compact carry on".to_string()], "as a message it goes in");
+        }
+        drop(first);
+    }
+}
+
 /// Workspace `ws`, connected to the one in folder `dir`.
 fn connected_sender(ws: &str, dir: &std::path::Path) {
     let db = k2_core::db::shared();

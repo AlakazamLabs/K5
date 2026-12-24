@@ -97,3 +97,23 @@ fn a_live_wake_sends_only_the_workspaces_own_wakeup() {
         live.0.kill();
     }
 }
+
+/// The wake itself is this workspace's work: it goes into a session of its
+/// own and not into another workspace's, whoever chose the session.
+#[test]
+fn a_live_wake_is_typed_only_into_a_session_of_its_workspace() {
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let (ws, other) = (workspace(&home), workspace(&home));
+    let wakeup = Path::new(&ws.path).join(".k2/heartbeats/wake/WAKEUP.md");
+    std::fs::write(&wakeup, "WAKEHERE\n").expect("wakeup");
+    for (whose, own) in [(&ws, true), (&other, false)] {
+        let live = cat_session(whose);
+        let out = inject(&ws, &wakeup, &live);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let screen = live.visible_text_rows().join("\n");
+        live.0.kill();
+        assert_eq!(out["success"].as_bool(), Some(own), "own session {own}: {out}");
+        assert_eq!(screen.contains("WAKEHERE"), own, "own session {own}:\n{screen}");
+    }
+}
