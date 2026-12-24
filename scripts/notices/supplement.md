@@ -1964,7 +1964,7 @@ with its header. The list is its own Source Code Form:
 - upstream: https://publicsuffix.org/list/public_suffix_list.dat
   (about the list: https://publicsuffix.org/)
 - the copy a release embeds, in K2's source tree at that release's tag:
-  `https://github.com/Alakazam-211/K2/blob/v0.47.7-rc.4/crates/k2-vault/data/public_suffix_list.dat`
+  `https://github.com/Alakazam-211/K2/blob/v0.47.7-rc.5/crates/k2-vault/data/public_suffix_list.dat`
   (each release writes its own tag into this link)
 
 This list holds the Mozilla Public License 2.0 text once, in section 2; the shiki
