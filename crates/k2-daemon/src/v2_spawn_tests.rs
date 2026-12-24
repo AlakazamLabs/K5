@@ -2036,13 +2036,17 @@ impl Teardowns {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_ended_before_the_observer_subscribes_is_torn_down_once() {
     let _quota = crate::sandbox_quota::test_quota_lock();
+    // A temp HOME held for the whole test, so the teardown (the passport
+    // store, the cell socket) runs against it to the end.
+    let _ = k2_core::db::init_for_tests();
+    let (_home, ws) = clean_spawn_dir();
     for kessel in [false, true] {
         let engine = if kessel { "kessel-term" } else { "classic" };
         let agent = uniq_agent_name();
         let cfg = k2_core::terminal::DaemonPtyConfig {
             program: Some("/bin/sh".into()),
             args: vec!["-c".into(), "exit 7".into()],
-            cwd: Some(std::env::temp_dir()),
+            cwd: Some(std::path::PathBuf::from(&ws)),
             cols: 80,
             rows: 24,
             ..Default::default()
@@ -2078,7 +2082,12 @@ async fn a_child_that_ended_before_the_observer_subscribes_is_torn_down_once() {
             assert!(std::time::Instant::now() < deadline, "{engine}: the ended session stayed in the live map");
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        // Long enough for a second teardown, should one come.
+        // The quota slot is the teardown's last step but the uid: wait for
+        // it, then long enough for a second teardown, should one come.
+        while crate::sandbox_quota::test_count_for(&principal) != 0 {
+            assert!(std::time::Instant::now() < deadline, "{engine}: its quota slot never came back");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         assert!(!crate::stream_token::authorizes_session(&token, &sid), "{engine}: its stream token was revoked");
         assert_eq!(crate::sandbox_quota::test_count_for(&principal), 0, "{engine}: its quota slot came back");
