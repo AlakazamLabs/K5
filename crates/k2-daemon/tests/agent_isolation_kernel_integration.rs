@@ -38,7 +38,7 @@ fn input(env: &str) -> Option<PathBuf> {
     static INPUTS: std::sync::OnceLock<HashMap<&'static str, PathBuf>> = std::sync::OnceLock::new();
     INPUTS
         .get_or_init(|| {
-            ["K2_ISO_DAEMON_BIN", "K2_PTYD_BIN", "K2_PTYD_TEST_AGENT", "K2_ISO_CLI", "K2_ISO_TOOLCHAIN_HOME", "K2_ISO_PERSIST_HOME", "K2_ISO_EXPECT", "K2_ISO_USER_BUS", "K2_ISO_TMUX_SOCK", "K2_ISO_SOCKBLOCK"]
+            ["K2_ISO_DAEMON_BIN", "K2_PTYD_BIN", "K2_PTYD_TEST_AGENT", "K2_ISO_CLI", "K2_ISO_TOOLCHAIN_HOME", "K2_ISO_PERSIST_HOME", "K2_ISO_UNIT", "K2_ISO_EXPECT", "K2_ISO_USER_BUS", "K2_ISO_TMUX_SOCK", "K2_ISO_SOCKBLOCK"]
                 .into_iter()
                 .filter_map(|k| std::env::var_os(k).filter(|v| !v.is_empty()).map(|v| (k, PathBuf::from(v))))
                 .collect()
@@ -1910,5 +1910,339 @@ echo "done" >> $R; exec sleep 3600
         assert!(!r["k2apps_unit"].starts_with('0'), "no unit in k2apps.slice under enforce: {}", r["k2apps_unit"]);
     } else {
         assert!(!bus_lines.is_empty(), "record mode logged the user-bus connects it would refuse: {logs}");
+    }
+}
+
+/// The session script of [`identity_rows_on_the_new_engine`]: its first
+/// command writes the cgroup it runs in; then its pid, its environment and a
+/// child in a session of its own (`setsid`); then it answers each `ask-N`
+/// with its passport on its own session socket, the vault's person check and
+/// its cgroup now.
+fn answering_script(ws: &Path, vault: &Path) -> String {
+    format!(
+        r#"cat /proc/self/cgroup > {d}/first; echo $$ > {d}/pid; env -0 > {d}/env.tmp && mv {d}/env.tmp {d}/env
+setsid sh -c 'echo $$ > {d}/dpid; exec sleep 3600' < /dev/null > /dev/null 2>&1 &
+i=1; while :; do if [ -e {d}/ask-$i ]; then
+code=$(curl -s -m 20 -o {d}/o -w '%{{http_code}}' --unix-socket "$K2_HOOK_SOCK" -H "Authorization: Bearer $K2_HOOK_TOKEN" http://localhost/cli/whoami)
+{{ echo "whoami $code $(head -c 200 {d}/o | tr '\n' ' ')"
+echo "vault $(curl -s -m 20 -o /dev/null -w '%{{http_code}}' --unix-socket {vault} -H 'X-K2-Tty: 1' http://localhost/cli/vault/status)"
+echo "cgroup $(cat /proc/self/cgroup)"; echo "answer done"; }} > {d}/ans-$i; i=$((i+1)); fi; sleep 0.2; done
+"#,
+        d = ws.display(),
+        vault = vault.display()
+    )
+}
+
+impl Daemon {
+    fn engine(&self, on: bool) {
+        let (s, b) = http(self.port, "POST", &format!("/cli/terminal/engine/set?token={}&on={on}", self.token()), "");
+        assert_eq!(s, 200, "terminal engine {on}: {b}");
+    }
+
+    /// The pinned chat of workspace `ws`: its backend, and whether this
+    /// daemon took it back from the terminal host.
+    fn pinned(&self, ws: &str) -> Option<(String, bool)> {
+        let (s, b) = http(self.port, "GET", &format!("/cli/agent/list?token={}", self.token()), "");
+        assert_eq!(s, 200, "agent list: {b}");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        let a = v["agents"].as_array().expect("agents").iter().find(|a| a["id"] == json!(ws))?.clone();
+        Some((a["backend"].as_str()?.to_string(), a["ptydAdopted"] == json!(true)))
+    }
+
+    /// The terminal host's sessions, read while no daemon runs (an owner
+    /// connection of the test's own).
+    fn hosted(&self) -> Vec<k2_ptyd::proto::SessionInfo> {
+        assert!(self.child.is_none() && !self.external, "only while no daemon runs");
+        let paths = k2_ptyd::paths::Paths::from_home(&self.k2, &k2_ptyd::NAMES);
+        let mut c = wait_for("an owner connection to k2-ptyd", Duration::from_secs(10), || k2_ptyd::client::Client::connect_owner(&paths, "test-reader", true).ok());
+        let k2_ptyd::proto::Reply::Sessions { sessions } = c.request(k2_ptyd::proto::Request::List).expect("list") else { panic!("list") };
+        sessions
+    }
+
+    /// The daemon again, its sessions left running on the terminal host.
+    fn restart(&mut self) {
+        if !self.external {
+            self.kill9();
+            return self.start();
+        }
+        let unit = input("K2_ISO_UNIT").expect("K2_ISO_UNIT: the persistent unit");
+        for f in ["daemon.port", "daemon.ready"] {
+            let _ = std::fs::remove_file(self.k2.join(f));
+        }
+        // A restart, as an update does: a plain stop ends the agents' sessions.
+        let st = Command::new("sudo").args(["-n", "systemctl", "restart"]).arg(&unit).status().expect("sudo systemctl");
+        assert!(st.success(), "systemctl restart {}: {st}", unit.display());
+        self.port = wait_for("the persistent daemon's port", Duration::from_secs(60), || std::fs::read_to_string(self.k2.join("daemon.port")).ok()?.trim().parse().ok());
+        let port = self.port;
+        wait_for("/boot-status phase=ready", Duration::from_secs(90), || {
+            let (s, b) = http(port, "GET", "/boot-status", "");
+            (s == 200 && b.contains("\"ready\"")).then_some(())
+        });
+    }
+}
+
+/// The persistent unit's daemon file, replaced as an update replaces it: a
+/// new file (these bytes and a mark, so another file) renamed over the one
+/// that runs. Returns its size.
+fn replace_daemon_file(home: &Path) -> u64 {
+    let bin = home.parent().expect("the unit's folder").join("bin/k2-daemon");
+    let mut bytes = std::fs::read(&bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
+    bytes.extend_from_slice(b"\nthe next version\n");
+    let new = bin.with_extension("next");
+    std::fs::write(&new, &bytes).unwrap();
+    std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::rename(&new, &bin).unwrap();
+    bytes.len() as u64
+}
+
+/// The size of the file the unit's main process runs.
+fn unit_runs_file_of() -> u64 {
+    let unit = input("K2_ISO_UNIT").expect("K2_ISO_UNIT: the persistent unit");
+    let out = Command::new("systemctl").args(["show", "-p", "MainPID", "--value"]).arg(&unit).output().expect("systemctl show");
+    let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().expect("the unit's main process");
+    std::fs::metadata(format!("/proc/{pid}/exe")).unwrap_or_else(|e| panic!("/proc/{pid}/exe: {e}")).len()
+}
+
+fn running(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.rsplit_once(')').is_some_and(|(_, r)| r.trim_start().starts_with(['Z', 'X'])))
+}
+
+/// Every process of the box whose folder is `ws`.
+fn processes_in(ws: &Path) -> Vec<i32> {
+    let ws = std::fs::canonicalize(ws).unwrap();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|p| std::fs::read_link(format!("/proc/{p}/cwd")).is_ok_and(|c| c == ws))
+        .collect()
+}
+
+/// Every file or folder under `dir` whose name holds `sid`.
+fn named_after(dir: &Path, sid: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(d) = left.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let kind = e.file_type().expect("file type");
+            if e.file_name().to_string_lossy().contains(sid) {
+                out.push(e.path());
+            } else if kind.is_dir() {
+                left.push(e.path());
+            }
+        }
+    }
+    out
+}
+
+/// Sessions with their agent's own identity whose command ends at once
+/// (`true`), several times on each engine, so an end that comes before
+/// anybody listens for it is among them: each one's passport is taken back
+/// and its socket and secrets are gone, no process of it is left, and its
+/// agent's cgroup is empty. That is the clean-up of its end, at once, not
+/// the daemon's regular sweep of dead sessions, which would get there later:
+/// so within a few seconds, and where the daemon's log can be read, from the
+/// end it saw. Returns the sessions and the agents.
+fn ends_at_once_leave_nothing(d: &mut Daemon, agents: &Path, name: &str) -> (Vec<String>, Vec<String>) {
+    const TIMES: usize = 10;
+    let (mut sids, mut ids, mut keys) = (Vec::new(), Vec::new(), Vec::new());
+    for on in [true, false] {
+        d.engine(on);
+        let (id, ws) = d.workspace(&format!("{name}-once-{on}"));
+        for i in 0..TIMES {
+            let key = format!("tab-once-{name}-{on}-{i}");
+            sids.push(d.spawn(&key, &ws, "true"));
+            keys.push(key);
+        }
+        wait_for("no process of the ended sessions", Duration::from_secs(20), || processes_in(&ws).is_empty().then_some(()));
+        let procs = agents.join(format!("a-{id}")).join("cgroup.procs");
+        let left = std::fs::read_to_string(&procs).unwrap_or_else(|e| panic!("{}: {e}", procs.display()));
+        assert!(left.trim().is_empty(), "new engine {on}: nothing left in its agent's cgroup: {left}");
+        ids.push(id);
+    }
+    let store = d.k2.join("hook-sessions.json");
+    let (home, k2) = (d.home.clone(), d.k2.clone());
+    for sid in &sids {
+        let mut last = String::new();
+        let t = Instant::now();
+        loop {
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(&store).expect("the passport store")).expect("the store is JSON");
+            let records = v["records"].as_object().expect("records");
+            let files: Vec<PathBuf> = [k2.join("cells"), k2.join("run"), home.join("xdg")].iter().flat_map(|p| named_after(p, sid)).collect();
+            if !records.contains_key(sid) && files.is_empty() {
+                break;
+            }
+            if t.elapsed() > Duration::from_secs(5) {
+                last = format!("its passport is still there: {}, files: {files:?}", records.contains_key(sid));
+            }
+            assert!(last.is_empty(), "session {sid} (number {} of {}) ended and wasn't cleaned up at once: {last}", sids.iter().position(|s| s == sid).unwrap() + 1, sids.len());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if !d.external {
+        let log = std::fs::read_to_string(d.home.join(format!("daemon-{}.log", d.boots))).expect("the daemon's log");
+        for key in &keys {
+            assert!(log.lines().any(|l| l.contains("ChildExit observed for agent=") && l.contains(&format!("agent={key} "))), "the daemon never saw the end of {key}");
+        }
+    }
+    println!("{} sessions that ended at once left nothing", sids.len());
+    (sids, ids)
+}
+
+/// A session with its agent's own identity, unfenced, on the new terminal
+/// engine: its cgroup from its first command on, its detached child's, its
+/// passport, the vault's check and whois, before and after a restart that
+/// takes it back on the new engine (with the persistent unit, an update: its
+/// daemon file replaced first) and one that takes it back on the classic
+/// path; what its end leaves; and sessions that end at once.
+fn identity_rows_on_the_new_engine(d: &mut Daemon, agents: &Path, name: &str) {
+    d.engine(true);
+    let (id, ws) = d.workspace(name);
+    let want = format!("/agents/a-{id}");
+    let script = answering_script(&ws, &d.k2.join("vault.sock"));
+    let sid = d.spawn(&id, &ws, &script);
+    let pid_in = |f: &str| -> i32 { wait_for(f, Duration::from_secs(60), || std::fs::read_to_string(ws.join(f)).ok()?.trim().parse().ok()) };
+    let env = env_dump(&ws.join("env"));
+    let (pid, child) = (pid_in("pid"), pid_in("dpid"));
+    d.pids.extend([pid, child]);
+    let first = std::fs::read_to_string(ws.join("first")).unwrap();
+    println!("session {sid}: pid {pid}, detached child {child}, first command in {}", first.trim());
+    assert!(first.trim().ends_with(&want), "its first command already ran in its agent's cgroup: {first}");
+    assert_eq!(d.pinned(&id), Some(("kessel-term".to_string(), false)), "it runs on the new engine");
+    assert_eq!(env.get("K5_TERMINAL_ENGINE").map(String::as_str), Some("kessel-term"), "the program is told its engine through the wrap");
+
+    let mut asked = 0;
+    let mut rows = |d: &Daemon, when: &str| {
+        for (what, p) in [("the program", pid), ("its detached child", child)] {
+            assert!(running(p), "{when}: {what} runs");
+            assert!(cgroup_of(p).ends_with(&want), "{when}: {what} is in its agent's cgroup: {}", cgroup_of(p));
+            let (s, b) = http(d.port, "GET", &format!("/cli/agent-whois?pid={p}&token={}", d.token()), "");
+            assert_eq!(serde_json::from_str::<Value>(&b).unwrap()["workspaceId"], json!(id), "{when}: whois {what}: {s} {b}");
+        }
+        asked += 1;
+        std::fs::write(ws.join(format!("ask-{asked}")), "").unwrap();
+        let a = results(&ws.join(format!("ans-{asked}")), "answer done");
+        let (code, said) = a["whoami"].split_once(' ').unwrap_or((a["whoami"].as_str(), ""));
+        assert!(served(code.parse().unwrap_or(0), said), "{when}: its passport on its own socket: {}", a["whoami"]);
+        assert_eq!(a["vault"], "403", "{when}: the vault knows it is an agent's session, not a person");
+        assert!(a["cgroup"].ends_with(&want), "{when}: {}", a["cgroup"]);
+        // The same passport from outside its cgroup: refused.
+        let (s, b) = over_cell(Path::new(&env["K2_HOOK_SOCK"]), &env["K2_HOOK_TOKEN"], "/cli/whoami");
+        assert!(s == 403 && b.contains("passport_wrong_cgroup"), "{when}: its passport from the test's own cgroup: {s} {b}");
+    };
+    rows(d, "started");
+    // The unit's own daemon: as on an update day, its file replaced first.
+    let next = d.external.then(|| replace_daemon_file(&d.home));
+    if let Some(next) = next {
+        assert_ne!(unit_runs_file_of(), next, "before the restart the old file still runs");
+    }
+    if d.external {
+        d.restart();
+    } else {
+        // Between two daemons: the host's record names the program as it was
+        // asked for, nothing of the helper in front of it.
+        d.kill9();
+        let meta = d.hosted().into_iter().find(|s| s.sid == sid).unwrap_or_else(|| panic!("the host has no session {sid}")).meta;
+        assert_eq!(meta["program"], "/bin/sh", "{meta}");
+        assert!(meta["durable_args"].as_array().is_some_and(|a| a.contains(&json!("-c")) && a.contains(&json!(script))), "{meta}");
+        for helpers in [k2_core::agent_fence::ARG, k2_core::agent_fence::ENV_SPEC] {
+            assert!(!meta.to_string().contains(helpers), "{helpers} in the host's record: {meta}");
+        }
+        d.start();
+    }
+    if let Some(next) = next {
+        assert_eq!(unit_runs_file_of(), next, "after it the new file runs");
+        println!("updated: the unit runs the new file ({next} bytes)");
+    }
+    wait_for("the session back on the new engine", Duration::from_secs(30), || (d.pinned(&id)? == ("kessel-term".to_string(), true)).then_some(()));
+    rows(d, "after a restart with the switch on");
+    d.engine(false);
+    d.restart();
+    wait_for("the session back on the classic path", Duration::from_secs(30), || (d.pinned(&id)? == ("ptyd".to_string(), true)).then_some(()));
+    rows(d, "after a restart with the switch off");
+
+    // Its end, on the new engine: a second session, closed.
+    d.engine(true);
+    let (id2, ws2) = d.workspace(&format!("{name}-end"));
+    d.spawn(&id2, &ws2, &idle_script(&ws2));
+    let pid2: i32 = wait_for("the second session's pid", Duration::from_secs(60), || std::fs::read_to_string(ws2.join("pid")).ok()?.trim().parse().ok());
+    d.pids.push(pid2);
+    assert!(cgroup_of(pid2).ends_with(&format!("/agents/a-{id2}")), "{}", cgroup_of(pid2));
+    assert_eq!(d.pinned(&id2), Some(("kessel-term".to_string(), false)));
+    for key in [&id2, &id] {
+        let (s, b) = http(d.port, "POST", &format!("/cli/sessions/v2/close?token={}", d.token()), &json!({"agent_name": key, "force": true, "clear_index": true}).to_string());
+        assert_eq!(s, 200, "close: {b}");
+    }
+    wait_for("both programs' end", Duration::from_secs(30), || (!running(pid) && !running(pid2)).then_some(()));
+    // SAFETY: the detached child this test's session started.
+    unsafe { libc::kill(child, libc::SIGKILL) };
+    for (i, w) in [(&id, &ws), (&id2, &ws2)] {
+        wait_for("no process of the session", Duration::from_secs(20), || processes_in(w).is_empty().then_some(()));
+        let left = std::fs::read_to_string(agents.join(format!("a-{i}")).join("cgroup.procs")).unwrap_or_else(|e| panic!("a-{i}/cgroup.procs: {e}"));
+        assert!(left.trim().is_empty(), "nothing left in its cgroup: {left}");
+    }
+    let (ended, once) = ends_at_once_leave_nothing(d, agents, name);
+    // An agent's cgroup is the agent's, not one session's: an empty one goes
+    // at the next start, as on the classic path.
+    d.engine(false);
+    if d.external {
+        d.restart();
+    } else {
+        // Between two daemons: the host keeps no record of an ended session.
+        d.kill9();
+        let kept = d.hosted();
+        for sid in ended.iter().chain([&sid]) {
+            assert!(!kept.iter().any(|s| s.sid == *sid), "the host still has the ended session {sid}: {kept:?}");
+        }
+        d.start();
+    }
+    for i in [&id, &id2].into_iter().chain(&once) {
+        assert!(!agents.join(format!("a-{i}")).exists(), "a-{i} is gone after the next start");
+    }
+}
+
+/// An unfenced session with its agent's own identity on the new terminal
+/// engine, where the daemon makes the agents' cgroups (no root helper for
+/// this daemon): [`identity_rows_on_the_new_engine`].
+#[test]
+#[ignore = "needs a delegated cgroup v2 system unit on Linux: scripts/agent-isolation-kernel-tests.sh"]
+fn an_identity_session_runs_on_the_new_engine_in_its_agents_cgroup() {
+    let unit = preflight();
+    let mut d = Daemon::new("kterm");
+    d.start();
+    assert_eq!(d.boot_status()["agentIsolation"]["traceable"], true, "{}", d.boot_status()["agentIsolation"]);
+    identity_rows_on_the_new_engine(&mut d, &unit.join("agents"), "K");
+}
+
+/// The same where the root helper places the sessions (the persistent
+/// unit), run by scripts/agent-isolation-m1b-kernel-tests.sh: with
+/// `K2_ISO_EXPECT=root` the rows; with `K2_ISO_EXPECT=refused` (the helper
+/// moved away under the running daemon) neither engine starts the session,
+/// its program never runs and no process of it stays.
+#[test]
+#[ignore = "needs the persistent test unit and the root helper: scripts/agent-isolation-m1b-kernel-tests.sh"]
+fn a_root_placed_identity_session_runs_on_the_new_engine() {
+    let mut d = Daemon::external();
+    let iso = d.boot_status()["agentIsolation"].clone();
+    assert_eq!(iso["identity"], "on", "the root helper places sessions: {iso}");
+    let tag = std::process::id();
+    let agents = Path::new("/sys/fs/cgroup").join(iso["agentsCgroup"].as_str().expect("agentsCgroup").trim_start_matches('/'));
+    match std::env::var("K2_ISO_EXPECT").as_deref() {
+        Ok("root") => identity_rows_on_the_new_engine(&mut d, &agents, &format!("R{tag}")),
+        Ok("refused") => {
+            for on in [true, false] {
+                d.engine(on);
+                let (id, ws) = d.workspace(&format!("X{on}{tag}"));
+                let body = json!({"agent_name": id, "cwd": ws.to_string_lossy(), "command": "/bin/sh", "args": ["-c", idle_script(&ws)], "cols": 100, "rows": 30}).to_string();
+                let (s, b) = http(d.port, "POST", &format!("/cli/sessions/v2/spawn?token={}", d.token()), &body);
+                println!("new engine {on}, not placed: {s} {b}");
+                assert!(s >= 400 && b.contains("the root helper didn't place the session"), "new engine {on}: the start is refused: {s} {b}");
+                assert_eq!(b.contains("kessel-term"), on, "refused by the engine that was asked, never tried on the other: {b}");
+                wait_for("no process of the refused start", Duration::from_secs(10), || processes_in(&ws).is_empty().then_some(()));
+                assert!(!ws.join("pid").exists(), "new engine {on}: its program never ran");
+                assert_eq!(d.pinned(&id), None, "new engine {on}: no session");
+            }
+        }
+        other => panic!("K2_ISO_EXPECT must be root or refused, got {other:?}"),
     }
 }

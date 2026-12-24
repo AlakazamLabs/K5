@@ -40,6 +40,7 @@ use serde_json::Value;
 use super::client::{self, Owner, Reconnect, SessionEvent};
 use super::env::{self as penv, ShellUser};
 use super::io::{attach_retrying, AttachGaveUp};
+use crate::agent_cgroup::SessionIsolation;
 
 /// [`K5HostBackend`]'s name ([`PtyBackend::name`], and
 /// `kessel_term::Session::backend_name` for its sessions).
@@ -95,6 +96,41 @@ pub fn spawn_request(sid: &str, child: HostChild, cols: u16, rows: u16, meta: Va
     }
 }
 
+/// Whether the daemon puts a started child into the agents' shared leaf: any
+/// but one with the agent's own identity, which is in its own cgroup (moving
+/// it to the shared leaf would undo that).
+fn joins_shared_leaf(iso: Option<&SessionIsolation>) -> bool {
+    !iso.is_some_and(|i| i.identity)
+}
+
+/// Right after k2-ptyd started `pid` (both engines), before anything else
+/// knows the session: it joins the agents' memory budget (a no-op unless the
+/// daemon's unit is delegated; what it forked before this move, and the
+/// sessions an older ptyd kept across a restart, follow on agents_leaf's
+/// sweep), or, with its agent's own identity, the root helper moves the
+/// waiting exec helper into the agent's cgroup (M1b; ptyd is its parent; the
+/// helper checks the process, never the parent). `Err`: it wasn't placed and
+/// its waiting helper was killed, so the program never ran.
+pub(crate) fn place_started(iso: Option<&SessionIsolation>, pid: i32, ptyd_start: Option<u64>) -> io::Result<()> {
+    if let (true, Ok(p)) = (joins_shared_leaf(iso), u32::try_from(pid)) {
+        crate::agents_leaf::join(p);
+    }
+    let Some(iso) = iso.filter(|i| i.root_placed) else { return Ok(()) };
+    let p = u32::try_from(pid).map_err(|_| io::Error::other("agent isolation: no pid to place"))?;
+    // ptyd is the parent: the start time it read at spawn, so a pid
+    // reused after the helper died isn't placed (review B5). An
+    // older ptyd sends none; the daemon reads it now, and says so
+    // (that read can be late: the B5 window stays open until that
+    // ptyd restarts).
+    if ptyd_start.is_none() && iso.identity {
+        crate::log_debug!(
+            "[agents] pid {p}: k2-ptyd sent no start time (it started before this daemon version), \
+             so the daemon reads it now; restart k2-ptyd to close that gap"
+        );
+    }
+    crate::agent_cgroup::place_spawned(iso, p, ptyd_start)
+}
+
 /// The old path's word for a kessel-term label source.
 fn classic_label_source(word: &str) -> &'static str {
     match word {
@@ -134,6 +170,9 @@ fn backend_err(what: &str, e: impl std::fmt::Display) -> Error {
 #[derive(Clone)]
 pub struct K5HostBackend {
     owner: Arc<Owner>,
+    /// The session it starts runs through the exec helper with its agent's
+    /// own identity ([`K5HostBackend::isolated`]).
+    isolation: Option<Arc<SessionIsolation>>,
 }
 
 impl std::fmt::Debug for K5HostBackend {
@@ -145,7 +184,15 @@ impl std::fmt::Debug for K5HostBackend {
 impl K5HostBackend {
     /// Over `owner` (the daemon's own connection: [`client::global`]).
     pub fn new(owner: Arc<Owner>) -> K5HostBackend {
-        K5HostBackend { owner }
+        K5HostBackend { owner, isolation: None }
+    }
+
+    /// The backend for one session with isolation `iso`: its spec is the
+    /// exec helper's start (`agent_cgroup::wrap`: that environment is passed
+    /// whole), and the child is placed before anything else sees it, or the
+    /// start fails.
+    pub fn isolated(self, iso: SessionIsolation) -> K5HostBackend {
+        K5HostBackend { isolation: Some(Arc::new(iso)), ..self }
     }
 
     /// Over the daemon's owner connection, connecting (and starting
@@ -189,13 +236,13 @@ impl PtyBackend for K5HostBackend {
         let sid = id.as_str().to_string();
         let user = ShellUser::from_env().map_err(Error::Io)?;
         let env: HashMap<String, String> = spec.env.iter().cloned().collect();
-        let child = host_child(&user, spec.argv.clone(), &env, false, spec.cwd.as_deref());
+        let child = host_child(&user, spec.argv.clone(), &env, self.isolation.is_some(), spec.cwd.as_deref());
         let (cols, rows) = (spec.cols.max(1), spec.rows.max(1));
         let meta = with_classic_keys(&spec.meta);
         // Before the spawn: k2-ptyd says a session exited once, at its reap.
         let events = self.owner.watch(&sid);
-        let pid = match self.owner.request(spawn_request(&sid, child, cols, rows, meta.clone(), false)) {
-            Ok(Reply::Spawned { pid, .. }) => pid,
+        let (pid, ptyd_start) = match self.owner.request(spawn_request(&sid, child, cols, rows, meta.clone(), false)) {
+            Ok(Reply::Spawned { pid, start, .. }) => (pid, start),
             Ok(Reply::Error { code, detail }) => {
                 self.owner.unwatch(&sid);
                 crate::log_debug!("[kessel-host] spawn failed session={sid} code={code}");
@@ -214,12 +261,18 @@ impl PtyBackend for K5HostBackend {
                 return Err(Error::Io(e));
             }
         };
-        // As the old path: the agent joins the agents' memory budget, and
-        // the vault binds this session's agent socket record to this
-        // k2-ptyd instance and process.
-        if let Ok(p) = u32::try_from(pid) {
-            crate::agents_leaf::join(p);
+        // As the old path: the shared leaf or the agent's own cgroup. Not
+        // placed: nothing of it stays (its helper, k2-ptyd's record, the
+        // watch), and the start fails; it is never tried another way.
+        if let Err(e) = place_started(self.isolation.as_deref(), pid, ptyd_start) {
+            let _ = self.owner.request(Request::Kill { sid: sid.clone(), grace_ms: Some(100) });
+            super::finished(&self.owner, &sid, None);
+            self.owner.unwatch(&sid);
+            crate::log_debug!("[kessel-host] session={sid} not started: {e}");
+            return Err(Error::Io(e));
         }
+        // Then the vault binds this session's agent socket record to this
+        // k2-ptyd instance and process.
         super::note_spawned(&sid, pid, &self.owner.boot_id);
         let gen = self.owner.generation();
         // A program that writes faster than an attach completes: retried as

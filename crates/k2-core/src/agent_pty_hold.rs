@@ -1240,7 +1240,11 @@ mod tests {
         let at = |n: &str| pty.find(n).unwrap_or_else(|| panic!("daemon_pty.rs has no {n}"));
         let gate = at("crate::agent_pty_hold::settle_before_spawn().map_err(io::Error::other)?;");
         assert!(gate < at("return Self::spawn_ptyd(cfg, req, store_args, pty_hold, pane_guard);") && gate < at("let SpawnedChild { pty, child_pid } = match backend.spawn(req)"), "the gate runs before either backend opens a pty");
-        assert!(at("crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)") > at("let (choice, device_ok) = Self::choose_backend(&cfg);"), "the backend's decision reaches the wrap");
+        assert!(at("crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)") > at("let (choice, device_ok) = Self::choose_backend(&cfg);") && at("Self::isolate_child(&cfg, shell, child_env, pane_spec.as_ref(), pane_guard.is_some(), device_ok)?") > at("let (choice, device_ok) = Self::choose_backend(&cfg);"), "the backend's decision reaches the wrap");
+        let kessel = read("terminal/daemon_pty_kessel.rs");
+        let k_at = |n: &str| kessel.find(n).unwrap_or_else(|| panic!("daemon_pty_kessel.rs has no {n}"));
+        let k_gate = k_at("crate::agent_pty_hold::settle_before_spawn().map_err(io::Error::other)?;");
+        assert!(k_gate < k_at("Self::isolate_child(&cfg, shell, child_env, None, false, false)?") && k_gate < k_at("kessel_term::Session::spawn(id, spec, backend, opts)"), "the gate, before kessel-term's start too");
         assert!(pty.contains("crate::agent_pty_hold::record(k);"), "a device-mode session is recorded");
         assert!(pty.contains("p.devices = true;"), "a device-mode session asks root for the program");
         assert!(read("terminal/ptyd/io.rs").contains("crate::agent_pty_hold::ptyd_lost(&self.sid);"), "a session's lost ptyd unsettles its scope");

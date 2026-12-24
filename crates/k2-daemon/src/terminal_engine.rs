@@ -28,13 +28,17 @@
 //! runs plain terminals and agent chats: `DaemonPtySession::spawn_kessel`
 //! (the facade over `kessel_term::Session`, the child built by the classic
 //! path's own prelude), on the in-process PTY or K5's terminal host, and
-//! their grid socket (`kessel_ws`). A session that needs what only the
-//! classic path gives (any isolation, the agents' own identity included, a
-//! sandbox, an overlay, a cell uid), and a launch whose plan is the agent
-//! pane, starts on the classic path even with the switch on, and the reason
-//! is logged (`DaemonPtySession::kessel_fallback_reason`). On a server that
-//! gives agents their own identity that is every terminal in a workspace,
-//! so the read says so ([`IDENTITY_NOTE`]). A build where
+//! their grid socket (`kessel_ws`). On K5's terminal host that includes a
+//! session with its agent's own identity: it starts through the same exec
+//! helper and is placed by the same step as on the classic path, and one
+//! that can't be placed doesn't start. A session that needs what only the
+//! classic path gives (a folder fence, a scope of its own, its identity
+//! outside the terminal host, a sandbox, an overlay, a cell uid), and a
+//! launch whose plan is the agent pane, starts on the classic path even with
+//! the switch on, and the reason is logged
+//! (`DaemonPtySession::kessel_fallback_reason`). The read says which
+//! workspace terminals that is here ([`FENCED_NOTE`], [`IDENTITY_NOTE`]). A
+//! build where
 //! [`AVAILABLE`] is false can't reach the switch: the read says
 //! `"available": false` (and `on: false`), a change is refused with 409
 //! `not_in_this_build` ([`NOT_IN_THIS_BUILD`]), the app hides the row, and
@@ -55,9 +59,13 @@ pub const SETTING_KEY: &str = "kesselTerm";
 pub const AUDIT_EVENT: &str = "terminal_engine.switch";
 /// What the switch does, in the CLI's and the app's words.
 pub const NOTE: &str = concat!("New terminals use the new engine; running ones keep theirs. ", product_name!(), " Agent sessions keep the current engine for now.");
+/// The read's `identityNote` where a folder fence is on for some agent: a
+/// fenced session starts on the classic path. The app shows the note under
+/// the switch, both CLIs print it.
+pub const FENCED_NOTE: &str = "On this server, terminals of agents with a folder fence keep the current engine for now.";
 /// The read's `identityNote` on a server that gives agents their own
-/// identity (`agent_cgroup::availability`): its workspace terminals keep the
-/// current engine for now. The app shows it under the switch, both CLIs print it.
+/// identity (`agent_cgroup::availability`) in a way the new engine can't
+/// start: its workspace terminals keep the current engine for now.
 pub const IDENTITY_NOTE: &str = "On this server, terminals in a workspace keep the current engine for now: it gives each agent its own identity.";
 /// kessel-term runs sessions in this build (see the module's notes): the
 /// one line that opens the switch. macOS and Linux only: on Windows its
@@ -123,42 +131,54 @@ pub fn spawn_on_kessel_term(
     }
 }
 
-/// Whether this server gives agents their own identity: its workspace
-/// sessions are isolated, so they start on the classic path.
-fn identity_here() -> bool {
-    k2_core::agent_cgroup::availability().is_ok()
+/// Which workspace terminals keep the current engine here, as a line, or
+/// `None`. `identity`: this server gives agents their own; `placed`: the new
+/// engine can start such a session (on the terminal host, in the agent's own
+/// cgroup and not a scope); `fenced`: some agent has a folder fence.
+fn kept_note(identity: bool, placed: bool, fenced: bool) -> Option<&'static str> {
+    if identity && !placed {
+        return Some(IDENTITY_NOTE);
+    }
+    fenced.then_some(FENCED_NOTE)
 }
 
-/// The switch as the routes answer it. `identity`: [`identity_here`].
-fn state(available: bool, can_change: bool, identity: bool) -> Value {
+/// [`kept_note`] of this server now.
+fn note_here() -> Option<&'static str> {
+    let placed = !k2_core::agent_scope::scope_placement() && k2_core::terminal::ptyd::Switch::resolve() == k2_core::terminal::ptyd::Switch::On;
+    kept_note(k2_core::agent_cgroup::availability().is_ok(), placed, crate::agent_isolation::fenced_as_read() == Some(true))
+}
+
+/// The switch as the routes answer it. `kept`: [`note_here`].
+fn state(available: bool, can_change: bool, kept: Option<&str>) -> Value {
     let on = available && k2_core::app_settings::load().kessel_term;
-    let identity_note = (available && identity).then_some(IDENTITY_NOTE);
+    let identity_note = kept.filter(|_| available);
     json!({ "on": on, "available": available, "canChange": available && can_change, "note": NOTE, "identityNote": identity_note })
 }
 
 /// `GET /cli/terminal/engine` for a caller who passed the token check;
 /// `can_change`: the caller may change it.
 pub fn handle_get(can_change: bool) -> CliResponse {
-    handle_get_in(AVAILABLE, can_change, identity_here())
+    handle_get_in(AVAILABLE, can_change, note_here())
 }
 
 /// [`handle_get`] for a build where kessel-term is `available` or not, on a
-/// server that gives agents their own `identity` or not.
-pub(crate) fn handle_get_in(available: bool, can_change: bool, identity: bool) -> CliResponse {
-    CliResponse::ok_json(state(available, can_change, identity).to_string())
+/// server that keeps some terminals on the current engine (`kept`) or none.
+pub(crate) fn handle_get_in(available: bool, can_change: bool, kept: Option<&str>) -> CliResponse {
+    CliResponse::ok_json(state(available, can_change, kept).to_string())
 }
 
 /// `POST /cli/terminal/engine/set`. `by`: the owner (the owner token or
 /// an Owner login) or an Admin login, as the audit names them; `None`:
 /// anyone else. `on`: the query's `on`.
 pub fn handle_set(by: Option<&str>, on: Option<&str>) -> CliResponse {
-    handle_set_in(AVAILABLE, by, on)
+    handle_set_in(AVAILABLE, by, on, note_here)
 }
 
 /// [`handle_set`] for a build where kessel-term is `available` or not: not,
 /// every change the owner or an Admin asks for is refused (409; anyone else
-/// gets 403 first) and nothing is saved or audited.
-pub(crate) fn handle_set_in(available: bool, by: Option<&str>, on: Option<&str>) -> CliResponse {
+/// gets 403 first) and nothing is saved or audited. `kept`: [`note_here`],
+/// asked only for a change that is taken.
+pub(crate) fn handle_set_in(available: bool, by: Option<&str>, on: Option<&str>, kept: fn() -> Option<&'static str>) -> CliResponse {
     // Who first: anyone else learns nothing about this build's switch.
     let Some(by) = by else {
         return CliResponse {
@@ -194,7 +214,7 @@ pub(crate) fn handle_set_in(available: bool, by: Option<&str>, on: Option<&str>)
         ));
         k2_core::log_debug!("[terminal-engine] {by} turned the new terminal engine {}", if on { "on" } else { "off" });
     }
-    let mut answer = state(true, true, identity_here());
+    let mut answer = state(true, true, kept());
     answer["changed"] = json!(was != on);
     CliResponse::ok_json(answer.to_string())
 }

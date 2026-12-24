@@ -40,11 +40,11 @@ fn each_start_reads_the_setting_as_it_is_then() {
     crate::test_support::with_temp_home(|| {
         assert_eq!(Engine::from_setting(false), Engine::Classic);
         assert_eq!(Engine::from_setting(true), Engine::KesselTerm);
-        let r = handle_set_in(true, Some("owner-token"), Some("true"));
+        let r = handle_set_in(true, Some("owner-token"), Some("true"), || None);
         assert_eq!(r.status, "200 OK", "{}", r.body);
         assert_eq!(settings_file().expect("a file")[SETTING_KEY], json!(true));
         assert_eq!(Engine::at_start_in(true), Engine::KesselTerm);
-        let r = handle_set_in(true, Some("owner-token"), Some("false"));
+        let r = handle_set_in(true, Some("owner-token"), Some("false"), || None);
         assert_eq!(r.status, "200 OK", "{}", r.body);
         assert_eq!(Engine::at_start_in(true), Engine::Classic);
         assert!(settings_file().expect("a file").get(SETTING_KEY).is_none(), "off is unwritten again");
@@ -90,31 +90,66 @@ fn both_doors_branch_once_at_the_call_and_off_is_the_old_call() {
 #[test]
 fn the_read_says_the_switch_and_who_may_change_it() {
     crate::test_support::with_temp_home(|| {
-        let r = handle_get_in(true, false, false);
+        let r = handle_get_in(true, false, None);
         assert_eq!(r.status, "200 OK");
         assert_eq!(body(&r), json!({ "on": false, "available": true, "canChange": false, "note": NOTE, "identityNote": null }));
-        assert_eq!(body(&handle_get_in(true, true, false))["canChange"], json!(true));
+        assert_eq!(body(&handle_get_in(true, true, None))["canChange"], json!(true));
         assert_eq!(NOTE, format!("New terminals use the new engine; running ones keep theirs. {} Agent sessions keep the current engine for now.", k2_core::brand::PRODUCT_NAME));
     });
 }
 
-/// On a server that gives agents their own identity, the read says its
-/// workspace terminals keep the current engine (they're isolated, so they
-/// start on the classic path); without it, it says nothing more. A build
-/// that can't reach the switch says neither. Bite: leave `identityNote` out.
+/// The read names the workspace terminals that keep the current engine:
+/// those of fenced agents, or all of them where the new engine can't start a
+/// session with its agent's own identity; else nothing more. A build that
+/// can't reach the switch says neither. Bites: leave `identityNote` out; note
+/// every server with the identity.
 #[test]
-fn the_read_says_when_this_server_keeps_workspace_terminals_on_the_current_engine() {
+fn the_read_says_which_workspace_terminals_keep_the_current_engine() {
+    assert_eq!(kept_note(true, true, false), None, "sessions with their agent's own identity start on the new engine");
+    assert_eq!(kept_note(true, true, true), Some(FENCED_NOTE));
+    assert_eq!(kept_note(false, true, true), Some(FENCED_NOTE));
+    assert_eq!(kept_note(true, false, true), Some(IDENTITY_NOTE), "it covers the fenced ones");
+    assert_eq!(kept_note(true, false, false), Some(IDENTITY_NOTE));
+    assert_eq!(kept_note(false, false, false), None);
+    assert_eq!(FENCED_NOTE, "On this server, terminals of agents with a folder fence keep the current engine for now.");
+    assert_eq!(IDENTITY_NOTE, "On this server, terminals in a workspace keep the current engine for now: it gives each agent its own identity.");
     crate::test_support::with_temp_home(|| {
-        let with = body(&handle_get_in(true, true, true));
-        assert_eq!(with, json!({ "on": false, "available": true, "canChange": true, "note": NOTE, "identityNote": IDENTITY_NOTE }));
-        assert_eq!(IDENTITY_NOTE, "On this server, terminals in a workspace keep the current engine for now: it gives each agent its own identity.");
-        assert_eq!(body(&handle_get_in(true, true, false))["identityNote"], json!(null));
-        assert_eq!(body(&handle_get_in(false, true, true))["identityNote"], json!(null), "no switch, no note");
-        // The emergency off switch turns the identity off: no note.
+        let with = body(&handle_get_in(true, true, Some(FENCED_NOTE)));
+        assert_eq!(with, json!({ "on": false, "available": true, "canChange": true, "note": NOTE, "identityNote": FENCED_NOTE }));
+        assert_eq!(body(&handle_get_in(true, true, None))["identityNote"], json!(null));
+        assert_eq!(body(&handle_get_in(false, true, Some(FENCED_NOTE)))["identityNote"], json!(null), "no switch, no note");
+    });
+}
+
+/// The note follows the agents of this server, in the read and in a
+/// change's answer: none without a fence, the fenced line once one agent has
+/// it, none again when it is taken off, and none when the agents can't be
+/// read. The identity is off here, so the answer is the same on every
+/// machine. Bites: note every server; note an unreadable table.
+#[test]
+fn the_note_is_there_exactly_while_some_agent_has_a_fence() {
+    crate::test_support::with_temp_home(|| {
+        let db = k2_core::db::scoped_for_test();
         let _off = k2_core::test_env::EnvVar::set(k2_core::agent_cgroup::ENV_SWITCH, "0");
-        assert_eq!(body(&handle_get(true))["identityNote"], json!(null));
-        // The change answers with the same note as the read.
-        assert_eq!(body(&handle_set(Some("owner-token"), Some("true")))["identityNote"], json!(null));
+        let sql = |q: &str| db.handle().lock().execute(q, []).unwrap_or_else(|e| panic!("{q}: {e}"));
+        let note = || {
+            // A build with the new engine, on every OS.
+            let read = body(&handle_get_in(true, true, note_here()))["identityNote"].clone();
+            let set = handle_set_in(true, Some("owner-token"), Some("true"), note_here);
+            assert_eq!(set.status, "200 OK", "{}", set.body);
+            assert_eq!(body(&set)["identityNote"], read, "the change says what the read says");
+            read
+        };
+        assert_eq!(note(), json!(null), "no agent");
+        sql("INSERT INTO projects (id, path, name, isolation_mode) VALUES ('ws-open', '/w/open', 'open', 'off'), ('ws-held', '/w/held', 'held', 'off')");
+        assert_eq!(note(), json!(null), "agents, none fenced");
+        sql("UPDATE projects SET isolation_mode = 'fence' WHERE id = 'ws-held'");
+        assert_eq!(note(), json!(FENCED_NOTE), "one agent fenced");
+        sql("UPDATE projects SET isolation_mode = 'off'");
+        assert_eq!(note(), json!(null), "its fence taken off");
+        sql("ALTER TABLE projects RENAME TO projects_away");
+        assert_eq!(note(), json!(null), "not known: nothing is claimed");
+        assert!(crate::agent_isolation::any_fenced(), "a check still takes it as fenced");
     });
 }
 
@@ -123,20 +158,21 @@ fn the_read_says_when_this_server_keeps_workspace_terminals_on_the_current_engin
 #[test]
 fn the_owner_or_an_admin_changes_it_and_each_change_is_audited() {
     crate::test_support::with_temp_home(|| {
-        // The agents' own identity off, whatever this box has: no identityNote.
-        let _off = k2_core::test_env::EnvVar::set(k2_core::agent_cgroup::ENV_SWITCH, "0");
-        let r = handle_set_in(true, Some("user:bea"), Some("true"));
+        let r = handle_set_in(true, Some("user:bea"), Some("true"), || None);
         assert_eq!(r.status, "200 OK", "{}", r.body);
         assert_eq!(body(&r), json!({ "on": true, "available": true, "canChange": true, "note": NOTE, "identityNote": null, "changed": true }));
         assert_eq!(flips().len(), 1);
         assert_eq!(flips()[0]["outcome"], "on");
-        let r = handle_set_in(true, Some("owner-token"), Some("true"));
+        let r = handle_set_in(true, Some("owner-token"), Some("true"), || None);
         assert_eq!(body(&r)["changed"], json!(false));
         assert_eq!(flips().len(), 1, "no change, no audit line");
-        let r = handle_set_in(true, Some("owner-token"), Some("false"));
+        let r = handle_set_in(true, Some("owner-token"), Some("false"), || None);
         assert_eq!(body(&r), json!({ "on": false, "available": true, "canChange": true, "note": NOTE, "identityNote": null, "changed": true }));
         assert_eq!(flips().len(), 2);
         assert_eq!(flips()[1]["outcome"], "off");
+        // The change answers with the read's note.
+        let r = handle_set_in(true, Some("owner-token"), Some("true"), || Some(FENCED_NOTE));
+        assert_eq!(body(&r)["identityNote"], json!(FENCED_NOTE));
     });
 }
 
@@ -145,11 +181,11 @@ fn the_owner_or_an_admin_changes_it_and_each_change_is_audited() {
 #[test]
 fn a_refusal_or_a_bad_word_changes_nothing() {
     crate::test_support::with_temp_home(|| {
-        let r = handle_set_in(true, None, Some("true"));
+        let r = handle_set_in(true, None, Some("true"), || None);
         assert_eq!(r.status, "403 Forbidden", "{}", r.body);
         assert_eq!(body(&r), json!({ "error": MANAGERS_ONLY, "code": "owner_or_admin_only" }));
         for bad in [None, Some(""), Some("on"), Some("1"), Some("TRUE")] {
-            let r = handle_set_in(true, Some("owner-token"), bad);
+            let r = handle_set_in(true, Some("owner-token"), bad, || None);
             assert_eq!(r.status, "400 Bad Request", "{bad:?}: {}", r.body);
         }
         assert!(!k2_core::app_settings::load().kessel_term);
@@ -168,7 +204,7 @@ fn only_this_route_changes_it_and_a_reset_turns_it_off() {
             assert!(r.body.contains(SET_PATH), "{}", r.body);
         }
         assert!(!k2_core::app_settings::load().kessel_term);
-        handle_set_in(true, Some("owner-token"), Some("true"));
+        handle_set_in(true, Some("owner-token"), Some("true"), || None);
         assert!(k2_core::app_settings::load().kessel_term);
         let r = handle_settings_reset(SettingsActor::Owner);
         assert_eq!(r.status, "200 OK", "{}", r.body);
@@ -186,6 +222,8 @@ fn in_this_build_the_switch_can_be_reached() {
     let available = AVAILABLE;
     assert!(available, "kessel-term runs sessions in this build");
     crate::test_support::with_temp_home(|| {
+        // A server of its own: no agent in the database, no identity.
+        let _db = k2_core::db::scoped_for_test();
         let _off = k2_core::test_env::EnvVar::set(k2_core::agent_cgroup::ENV_SWITCH, "0");
         assert_eq!(body(&handle_get(true)), json!({ "on": false, "available": true, "canChange": true, "note": NOTE, "identityNote": null }));
         let r = handle_set(Some("owner-token"), Some("true"));
@@ -207,23 +245,23 @@ fn in_this_build_the_switch_can_be_reached() {
 #[test]
 fn a_build_without_kessel_term_cannot_reach_the_switch() {
     crate::test_support::with_temp_home(|| {
-        assert_eq!(body(&handle_get_in(false, true, true)), json!({ "on": false, "available": false, "canChange": false, "note": NOTE, "identityNote": null }));
+        assert_eq!(body(&handle_get_in(false, true, Some(IDENTITY_NOTE))), json!({ "on": false, "available": false, "canChange": false, "note": NOTE, "identityNote": null }));
         for (by, on) in [(Some("owner-token"), Some("true")), (Some("user:bea"), Some("false")), (Some("owner-token"), Some("x"))] {
-            let r = handle_set_in(false, by, on);
+            let r = handle_set_in(false, by, on, || None);
             assert_eq!(r.status, "409 Conflict", "{by:?} {on:?}: {}", r.body);
             assert_eq!(body(&r), json!({ "error": NOT_IN_THIS_BUILD, "code": "not_in_this_build" }));
         }
         // Anyone else is refused as anyone else, before the build is said.
-        let r = handle_set_in(false, None, Some("true"));
+        let r = handle_set_in(false, None, Some("true"), || None);
         assert_eq!(r.status, "403 Forbidden", "{}", r.body);
         assert_eq!(body(&r)["code"], "owner_or_admin_only");
         assert!(settings_file().is_none_or(|f| f.get(SETTING_KEY).is_none()), "nothing saved");
         assert!(flips().is_empty(), "nothing audited");
         // A file that says on (written by hand, or by a later build) is not read.
-        handle_set_in(true, Some("owner-token"), Some("true"));
+        handle_set_in(true, Some("owner-token"), Some("true"), || None);
         assert!(k2_core::app_settings::load().kessel_term);
         assert_eq!(Engine::at_start_in(false), Engine::Classic, "every start stays on the classic path");
-        assert_eq!(body(&handle_get_in(false, true, false))["on"], json!(false));
+        assert_eq!(body(&handle_get_in(false, true, None))["on"], json!(false));
     });
 }
 

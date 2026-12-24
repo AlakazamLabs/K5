@@ -66,7 +66,7 @@ print("on" if s.get("on") else "off", "· loaded:", " ".join(sorted(l.get("links
 kernel_checks_line "before the run"
 # The M1b test runs against the persistent unit (agent-isolation-m1b-kernel-tests.sh);
 # the B4 pre-rows test runs from agent-isolation-b4-prerows.sh.
-args=(--ignored --test-threads=1 --nocapture --skip root_owned_agent_cgroups_refuse_a_sibling --skip b4_prerows_from_a_fenced_session --skip a2_fenced_regression_rows)
+args=(--ignored --test-threads=1 --nocapture --skip root_owned_agent_cgroups_refuse_a_sibling --skip a_root_placed_identity_session_runs_on_the_new_engine --skip b4_prerows_from_a_fenced_session --skip a2_fenced_regression_rows)
 [ -n "$filter" ] && args=("$filter" "${args[@]}")
 # The tests this run will run, from the binary itself (the same filter and
 # skips): the pass line must name exactly this many.

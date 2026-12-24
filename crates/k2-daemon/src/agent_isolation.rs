@@ -62,8 +62,13 @@ pub fn fenced_git_hint(what: &str) -> String {
 /// Does any workspace have its folder fence on? An unreadable table counts
 /// as yes (as [`workspace_and_fence`] reads a fence).
 pub fn any_fenced() -> bool {
-    k2_core::db::read(|conn| conn.query_row("SELECT COUNT(*) FROM projects WHERE TRIM(COALESCE(isolation_mode, '')) != 'off'", [], |r| r.get::<_, i64>(0)))
-        .map_or(true, |n| n > 0)
+    fenced_as_read().unwrap_or(true)
+}
+
+/// [`any_fenced`] as the table says it, or `None` when it can't be read (for
+/// words about this server, never for a check).
+pub fn fenced_as_read() -> Option<bool> {
+    k2_core::db::read(|conn| conn.query_row("SELECT COUNT(*) FROM projects WHERE TRIM(COALESCE(isolation_mode, '')) != 'off'", [], |r| r.get::<_, i64>(0))).ok().map(|n| n > 0)
 }
 
 /// Is `ws` (a passport's workspace) fenced? An unreadable fence counts as

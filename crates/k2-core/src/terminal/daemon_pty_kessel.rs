@@ -66,6 +66,42 @@ pub(crate) struct Planned {
     pub(super) pane_plan: crate::pane::launch::Plan,
 }
 
+/// Why isolation `iso` keeps a session on the classic path, or `None` for
+/// the one kind kessel-term starts: the agent's own identity and nothing
+/// else. Every field is named, so a new one doesn't compile until it is
+/// decided here.
+fn isolation_reason(iso: &crate::agent_cgroup::SessionIsolation) -> Option<&'static str> {
+    let crate::agent_cgroup::SessionIsolation {
+        ws: _,
+        identity,
+        // Who places it: the helper waits for either, on both engines.
+        root_placed: _,
+        fence,
+        // The fence's view only (nothing without one).
+        workspace: _,
+        start: _,
+        secrets_dir: _,
+        profile_reads: _,
+        given: _,
+        scope,
+        record,
+    } = iso;
+    if *fence {
+        return Some("isolation_fence");
+    }
+    if !*identity {
+        return Some("isolation");
+    }
+    // Record mode lets a session run unplaced: classic only.
+    if *record {
+        return Some("isolation_record");
+    }
+    if scope.is_some() {
+        return Some("isolation_scope");
+    }
+    None
+}
+
 impl DaemonPtySession {
     /// The part of a spawn both terminal engines share ([`Self::spawn`] and
     /// [`Self::spawn_kessel`]): the hand-off and `--resume` checks, the
@@ -83,12 +119,14 @@ impl DaemonPtySession {
     /// Why the session `cfg` describes doesn't start on kessel-term (it starts
     /// on the classic path, [`Self::spawn`], instead), or `None` for a
     /// session that does. A session that needs what only the classic path
-    /// gives keeps it. Never skips a fence: any isolation falls back. The
+    /// gives keeps it. Never skips a fence: of all isolation only the agent's
+    /// own identity runs here, and only on K5's terminal host
+    /// ([`Self::spawn_kessel`] starts one in this process classic). The
     /// agent pane is no field here: [`Self::spawn_kessel`] decides it by the
     /// launch's plan (a pane plan starts on the classic path).
     pub fn kessel_fallback_reason(cfg: &DaemonPtyConfig) -> Option<&'static str> {
-        if cfg.isolation.is_some() {
-            return Some("isolation");
+        if let Some(why) = cfg.isolation.as_ref().and_then(isolation_reason) {
+            return Some(why);
         }
         if !matches!(cfg.sandbox, SandboxSpec::Passthrough) {
             return Some("sandbox");
@@ -129,7 +167,18 @@ impl DaemonPtySession {
         #[cfg(unix)]
         if cfg.survive && Self::choose_backend(&cfg).0 == crate::terminal::ptyd::Backend::Ptyd {
             let host = crate::terminal::ptyd::kessel_host::K5HostBackend::global().map_err(io::Error::other)?;
+            let host = match cfg.isolation.clone() {
+                Some(iso) => host.isolated(iso),
+                None => host,
+            };
             return Self::spawn_kessel_planned(cfg, planned, Arc::new(host));
+        }
+        // In this process a session with its agent's own identity can't be
+        // placed before its first byte is read: the classic path starts it.
+        if cfg.isolation.is_some() {
+            log_debug!("[terminal-engine] session={} starts on the classic path: isolation_in_process", cfg.session_id);
+            trace_engine(&cfg.session_id.to_string(), "classic", "isolation_in_process");
+            return Self::spawn_planned(cfg, planned);
         }
         Self::spawn_kessel_planned(cfg, planned, Arc::new(kessel_term::backend::local::LocalPtyBackend::new()))
     }
@@ -172,11 +221,25 @@ impl DaemonPtySession {
         if pane_guard.is_some() || pane_spec.is_some() {
             return Err(io::Error::other("kessel-term: a pane launch starts on the classic path"));
         }
+        // On K5's terminal host: the identity a restarted daemon adopts it
+        // by (the classic spawn's), and its screen saved for that daemon.
+        let hosted = super::hosted::is_host_backend(backend.name());
+        // Only that host places a session in its agent's cgroup.
+        if cfg.isolation.is_some() && !hosted {
+            return Err(io::Error::other("kessel-term: an isolated session starts only on the terminal host"));
+        }
         crate::agent_pty_hold::settle_before_spawn().map_err(io::Error::other)?;
         trace_engine(&cfg.session_id.to_string(), "kessel-term", backend.name());
         let id = kessel_term::SessionId::new(cfg.session_id.to_string()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
         let spawn_prog = shell.as_ref().map(|s| s.program.clone()).unwrap_or_else(|| "(login-shell)".to_string());
         let path_entries = login_path::env_path_entry(&child_env).map(|(_, v)| crate::terminal::path_env::entry_count(v)).unwrap_or(0);
+        // The classic path's own wrap: the exec helper in front of an
+        // isolated session's program (never the fenced device mode here, so
+        // no terminal to hold).
+        let IsolatedChild { shell, child_env, helper_spec: _, pty_hold } = Self::isolate_child(&cfg, shell, child_env, None, false, false)?;
+        if pty_hold.is_some() {
+            return Err(io::Error::other("kessel-term: a session whose terminal is held starts on the classic path"));
+        }
         let argv: Vec<String> = match shell {
             Some(s) => std::iter::once(s.program).chain(s.args).collect(),
             None => Vec::new(),
@@ -187,9 +250,6 @@ impl DaemonPtySession {
         let cwd = cfg.cwd.clone().filter(|p| p.is_dir());
         #[cfg(not(windows))]
         let cwd = cfg.cwd.clone();
-        // On K5's terminal host: the identity a restarted daemon adopts it
-        // by (the classic spawn's), and its screen saved for that daemon.
-        let hosted = super::hosted::is_host_backend(backend.name());
         #[cfg(unix)]
         let meta = if hosted { Self::ptyd_spawn_meta(&cfg, &store_args, None) } else { serde_json::Value::Null };
         #[cfg(not(unix))]
@@ -240,7 +300,11 @@ impl DaemonPtySession {
                     path_entries,
                     e
                 );
-                return Err(io::Error::other(format!("kessel-term: {e}")));
+                let kind = match &e {
+                    kessel_term::Error::Io(io) => io.kind(),
+                    _ => io::ErrorKind::Other,
+                };
+                return Err(io::Error::new(kind, format!("kessel-term: {e}")));
             }
         };
         #[cfg(test)]

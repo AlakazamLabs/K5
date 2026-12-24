@@ -14,7 +14,9 @@
 #       helper (install-root-helper.sh --file) registered for it
 #   scripts/agent-isolation-m1b-kernel-tests.sh <artifact-dir>
 #       the run: new binaries into the unit, then the test with the helper
-#       (K2_ISO_EXPECT=root) and without it (K2_ISO_EXPECT=user, the bite)
+#       (K2_ISO_EXPECT=root) and without it (K2_ISO_EXPECT=user, the bite);
+#       and a session on the new terminal engine with the helper, and with
+#       it moved away under the running daemon (K2_ISO_EXPECT=refused)
 # <artifact-dir> holds agent_isolation_kernel_integration, k2-daemon,
 # k2-ptyd, k2-ptyd-test-agent, k2 and (for --setup) k2-root-helper and
 # install-root-helper.sh.
@@ -93,9 +95,9 @@ restart() {
     return 1
 }
 
-run_test() { # root|user
-    K2_ISO_PERSIST_HOME="$persist/home" K2_ISO_EXPECT="$1" RUST_BACKTRACE=1 \
-        "$dir/agent_isolation_kernel_integration" root_owned_agent_cgroups_refuse_a_sibling \
+run_test() { # root|user|refused [test]
+    K2_ISO_PERSIST_HOME="$persist/home" K2_ISO_UNIT="$unit" K2_ISO_EXPECT="$1" RUST_BACKTRACE=1 \
+        "$dir/agent_isolation_kernel_integration" "${2:-root_owned_agent_cgroups_refuse_a_sibling}" \
         --exact --ignored --nocapture --test-threads=1
 }
 
@@ -105,6 +107,9 @@ restart
 echo "== with the root helper (K2_ISO_EXPECT=root)"
 rc_root=0
 run_test root || rc_root=$?
+echo "== the new terminal engine, with the root helper"
+rc_engine=0
+run_test root a_root_placed_identity_session_runs_on_the_new_engine || rc_engine=$?
 
 # 2. The bite: the helper away, the daemon places them itself.
 put_back() {
@@ -114,6 +119,11 @@ put_back() {
 }
 trap put_back EXIT
 sudo mv "$helper" "$helper.m1b-off"
+# The daemon still runs with the helper it found at its start: every
+# placement fails now, and no session may start.
+echo "== the helper gone under the running daemon (K2_ISO_EXPECT=refused)"
+rc_refused=0
+run_test refused a_root_placed_identity_session_runs_on_the_new_engine || rc_refused=$?
 restart
 echo "== the bite: no root helper (K2_ISO_EXPECT=user)"
 rc_user=0
@@ -124,4 +134,6 @@ restart
 
 echo "m1b root-owned: $([ "$rc_root" = 0 ] && echo ok || echo "FAIL ($rc_root)")"
 echo "m1b bite (helper off): $([ "$rc_user" = 0 ] && echo ok || echo "FAIL ($rc_user)")"
-[ "$rc_root" = 0 ] && [ "$rc_user" = 0 ]
+echo "m1b new engine: $([ "$rc_engine" = 0 ] && echo ok || echo "FAIL ($rc_engine)")"
+echo "m1b not placed, not started: $([ "$rc_refused" = 0 ] && echo ok || echo "FAIL ($rc_refused)")"
+[ "$rc_root" = 0 ] && [ "$rc_user" = 0 ] && [ "$rc_engine" = 0 ] && [ "$rc_refused" = 0 ]

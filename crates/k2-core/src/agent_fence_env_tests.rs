@@ -102,10 +102,20 @@ fn an_entry_is_a_plain_name_and_is_unwrapped_once() {
 fn the_terminal_path_adds_nothing_to_the_wrapped_environment() {
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal/daemon_pty.rs")).unwrap();
     let from = src.find("child_env = wrapped.env.into_iter().collect();").expect("the wrapped environment");
-    let to = from + src[from..].find("let req = SpawnRequest {").expect("the request");
-    for adds in ["child_env.insert", "child_env.entry", "child_env.extend", "&mut child_env"] {
-        assert!(!src[from..to].contains(adds), "{adds} after the wrap");
+    let done = from + src[from..].find("Ok(IsolatedChild { shell, child_env, helper_spec, pty_hold })").expect("the wrapped child");
+    let taken = src.find("} = Self::isolate_child(&cfg, shell, child_env, pane_spec.as_ref(), pane_guard.is_some(), device_ok)?;").expect("the spawn takes it");
+    let to = taken + src[taken..].find("let req = SpawnRequest {").expect("the request");
+    // The new engine takes the same child, and hands it on whole.
+    let kessel = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal/daemon_pty_kessel.rs")).unwrap();
+    let k_from = kessel.find("} = Self::isolate_child(&cfg, shell, child_env, None, false, false)?;").expect("kessel-term's spawn takes it");
+    let k_to = k_from + kessel[k_from..].find("env: child_env.into_iter().collect(),").expect("its spec");
+    for adds in ["child_env.insert", "child_env.entry", "child_env.extend", "&mut child_env", "mut child_env"] {
+        for after in [&src[from..done], &src[taken..to], &kessel[k_from..k_to]] {
+            assert!(!after.contains(adds), "{adds} after the wrap");
+        }
     }
+    let host = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal/ptyd/kessel_host.rs")).unwrap();
+    assert!(host.contains("host_child(&user, spec.argv.clone(), &env, self.isolation.is_some(), spec.cwd.as_deref())"), "an isolated start's environment is passed whole");
     let req = &src[to..to + src[to..].find("};").unwrap()];
     assert!(req.contains("env: child_env,") && req.contains("env_is_whole: helper_spec.is_some(),"));
 }

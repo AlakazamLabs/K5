@@ -320,7 +320,7 @@ fn a_fenced_pane_launch_opens_its_vendor_clis_install_read_only() {
 fn the_spawn_path_hands_a_pane_launchs_vendor_line_to_the_fence_wrap() {
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal/daemon_pty.rs")).expect("daemon_pty.rs");
     let wrap = src.find("crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)").expect("the wrap takes the vendor line");
-    let line = src.find("let harness = cfg.program.as_deref().filter(|_| pane_guard.is_some()).map(|p| crate::agent_cgroup::Harness { program: p, args: cfg.args.as_slice(), env: pane_env_set });").expect("the vendor line is the launch's own program and args, for a pane launch only");
+    let line = src.find("let harness = cfg.program.as_deref().filter(|_| is_pane).map(|p| crate::agent_cgroup::Harness { program: p, args: cfg.args.as_slice(), env: pane_env_set });").expect("the vendor line is the launch's own program and args, for a pane launch only");
     assert!(line < wrap);
 }
 

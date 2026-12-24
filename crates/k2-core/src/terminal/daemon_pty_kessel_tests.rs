@@ -308,15 +308,59 @@ fn isolation() -> crate::agent_cgroup::SessionIsolation {
     }
 }
 
-/// Only a plain session takes kessel-term: an isolated one (never skip a
-/// fence), a sandbox, a pane, a ptyd-hosted survivor, an overlay, a cell
-/// uid and no drain on exit keep the classic path, with the reason; and
+fn fenced() -> crate::agent_cgroup::SessionIsolation {
+    crate::agent_cgroup::SessionIsolation { fence: true, ..isolation() }
+}
+
+/// Of all isolation only the agent's own identity takes kessel-term: a
+/// fence (whatever else is set), a scope, record mode and anything that
+/// isn't the identity keep the classic path, each with its reason. Bites:
+/// drop any one of the four checks.
+#[test]
+fn only_the_agents_own_identity_leaves_the_classic_path() {
+    use crate::agent_cgroup::SessionIsolation as Iso;
+    let reason = |iso: Iso| DaemonPtySession::kessel_fallback_reason(&DaemonPtyConfig { isolation: Some(iso), survive: true, ..plain() });
+    let scope = |fenced| Some(crate::agent_scope::ScopePlan::new(fenced).expect("a scope id"));
+    assert_eq!(reason(isolation()), None);
+    assert_eq!(reason(Iso { root_placed: true, ..isolation() }), None, "whoever places it");
+    assert_eq!(reason(Iso { fence: true, ..isolation() }), Some("isolation_fence"));
+    assert_eq!(reason(Iso { fence: true, identity: false, ..isolation() }), Some("isolation_fence"));
+    assert_eq!(reason(Iso { fence: true, scope: scope(true), record: true, ..isolation() }), Some("isolation_fence"));
+    assert_eq!(reason(Iso { identity: false, ..isolation() }), Some("isolation"));
+    assert_eq!(reason(Iso { scope: scope(false), ..isolation() }), Some("isolation_scope"));
+    assert_eq!(reason(Iso { scope: scope(true), ..isolation() }), Some("isolation_scope"));
+    assert_eq!(reason(Iso { scope: scope(false), record: true, ..isolation() }), Some("isolation_record"));
+    assert_eq!(reason(Iso { record: true, ..isolation() }), Some("isolation_record"));
+}
+
+/// Outside K5's terminal host a session with its agent's own identity never
+/// starts on kessel-term: in this process it goes to the classic path, which
+/// here refuses it (the identity is off, whatever helper another test set)
+/// in the classic path's words;
+/// and any other backend is refused before it is asked. Bite: let it through
+/// to the in-process PTY.
+#[test]
+fn an_identity_session_outside_the_terminal_host_is_never_kessel_terms() {
+    let _env = crate::test_env::lock();
+    let _off = crate::test_env::EnvVar::set(crate::agent_cgroup::ENV_SWITCH, "0");
+    let cfg = || DaemonPtyConfig { isolation: Some(isolation()), survive: false, ..plain() };
+    let e = DaemonPtySession::spawn_kessel(cfg()).err().expect("refused");
+    assert!(e.to_string().contains("agent isolation") && !e.to_string().contains("kessel-term"), "the classic path's refusal: {e}");
+    let host = Recording { fake: FakePtyBackend::new(), spec: Arc::new(Mutex::new(None)), exit_at_once: None };
+    let e = DaemonPtySession::spawn_kessel_on(cfg(), Arc::new(host.clone())).err().expect("refused");
+    assert!(e.to_string().contains("only on the terminal host"), "{e}");
+    assert!(host.spec.lock().is_none(), "nothing was started");
+}
+
+/// Only a plain session takes kessel-term: a fenced one (never skip a
+/// fence), a sandbox, an overlay, a cell uid and no drain on exit keep the
+/// classic path, with the reason; and
 /// `spawn_kessel` refuses them itself. Bite: drop the isolation check.
 #[test]
 fn sessions_that_need_the_classic_path_keep_it() {
     let reason = DaemonPtySession::kessel_fallback_reason;
     assert_eq!(reason(&plain()), None);
-    assert_eq!(reason(&DaemonPtyConfig { isolation: Some(isolation()), ..plain() }), Some("isolation"));
+    assert_eq!(reason(&DaemonPtyConfig { isolation: Some(fenced()), ..plain() }), Some("isolation_fence"));
     assert_eq!(reason(&DaemonPtyConfig { sandbox: SandboxSpec::Microvm, ..plain() }), Some("sandbox"));
     // The door's pane mark is no reason: the launch's plan decides.
     let pane = crate::pane::launch::PaneLaunch { workspace_id: "ws-1".into(), identity_brief: None, first_prompt_line: None, env: Default::default() };
@@ -332,7 +376,7 @@ fn sessions_that_need_the_classic_path_keep_it() {
     assert_eq!(reason(&DaemonPtyConfig { overlay: Some(overlay), ..plain() }), Some("overlay"));
     assert_eq!(reason(&DaemonPtyConfig { cell_uid: Some(61000), ..plain() }), Some("cell_uid"));
     assert_eq!(reason(&DaemonPtyConfig { drain_on_exit: false, ..plain() }), Some("no_drain_on_exit"));
-    let err = DaemonPtySession::spawn_kessel(DaemonPtyConfig { isolation: Some(isolation()), ..plain() }).err().expect("refused");
+    let err = DaemonPtySession::spawn_kessel(DaemonPtyConfig { isolation: Some(fenced()), ..plain() }).err().expect("refused");
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     assert!(err.to_string().contains("isolation"), "{err}");
 }

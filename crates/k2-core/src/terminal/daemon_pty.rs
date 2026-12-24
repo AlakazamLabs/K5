@@ -669,6 +669,17 @@ struct Prepared {
     pane_spec: Option<k5_agent_link::LaunchSpec>,
 }
 
+/// A child as its backend starts it ([`DaemonPtySession::isolate_child`]):
+/// the exec helper in front of an isolated one, whose environment is then
+/// the helper's whole own.
+struct IsolatedChild {
+    shell: Option<ShellSpec>,
+    child_env: HashMap<String, String>,
+    /// The helper's plan, for an isolated start.
+    helper_spec: Option<String>,
+    pty_hold: Option<crate::agent_pty_hold::HoldKey>,
+}
+
 #[cfg(unix)]
 struct PtydSession {
     sid: String,
@@ -1069,14 +1080,6 @@ impl DaemonPtySession {
             cell_height: 20,
         };
 
-        // Agent Isolation M1: an isolated session starts through the exec
-        // helper, which joins the agent's cgroup and applies its fence
-        // before the program runs (both backends; `agent_cgroup::wrap`).
-        // Anything it can't do fails the spawn here, with the reason:
-        // never a session outside its cgroup, never silently unfenced.
-        // A fenced session in the device mode: its terminal is freed only
-        // once its scope is empty (`agent_pty_hold`).
-        let mut pty_hold: Option<crate::agent_pty_hold::HoldKey> = None;
         // k2-ptyd backend selection (PRD §7.5), before the wrap: a fenced
         // session gets the device mode only where its terminal can be held
         // past the daemon's own exit (`terminal_device_mode`). With the
@@ -1090,61 +1093,7 @@ impl DaemonPtySession {
         let path_entries = login_path::env_path_entry(&child_env)
             .map(|(_, v)| crate::terminal::path_env::entry_count(v))
             .unwrap_or(0);
-        // The helper's plan, for an isolated start.
-        let mut helper_spec: Option<String> = None;
-        let shell = match cfg.isolation.as_ref() {
-            Some(iso) if matches!(cfg.sandbox, crate::terminal::SandboxSpec::Passthrough) => {
-                let (program, args) = match shell {
-                    Some(s) => (s.program, s.args),
-                    None => {
-                        #[cfg(unix)]
-                        {
-                            let user = crate::terminal::ptyd::env::ShellUser::from_env()?;
-                            let mut argv = crate::terminal::ptyd::env::default_shell_argv(&user).into_iter();
-                            (argv.next().unwrap_or_else(|| "/bin/sh".into()), argv.collect())
-                        }
-                        #[cfg(not(unix))]
-                        {
-                            return Err(io::Error::other("agent isolation is Linux only"));
-                        }
-                    }
-                };
-                // The program's complete environment, the same on both
-                // backends; the helper itself starts with its own.
-                #[cfg(unix)]
-                let program_env = {
-                    use crate::terminal::ptyd::env as penv;
-                    penv::child_env(std::env::vars_os(), &penv::ShellUser::from_env()?, &child_env).into_iter().collect()
-                };
-                #[cfg(not(unix))]
-                let program_env = child_env.clone();
-                // A pane launch's program is the pane: the fence opens the
-                // vendor CLI's own install from the vendor's line.
-                let pane_env_set = pane_spec.as_ref().map(|s| s.env_set.as_slice()).unwrap_or_default();
-                let harness = cfg.program.as_deref().filter(|_| pane_guard.is_some()).map(|p| crate::agent_cgroup::Harness { program: p, args: cfg.args.as_slice(), env: pane_env_set });
-                let wrapped = crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok).map_err(|e| {
-                    log_debug!("[agents] session={} not started: isolation refused: {e}", cfg.session_id);
-                    io::Error::new(io::ErrorKind::PermissionDenied, format!("{} agent isolation: {e}", crate::brand::PRODUCT_NAME))
-                })?;
-                pty_hold = crate::agent_pty_hold::hold_key(iso, &wrapped.spec);
-                // On disk until released after a confirmed empty: a crash
-                // before then is swept at the next start (MUST 3).
-                if let Some(k) = &pty_hold {
-                    crate::agent_pty_hold::record(k);
-                }
-                child_env = wrapped.env.into_iter().collect();
-                helper_spec = Some(wrapped.spec);
-                log_debug!(
-                    "[agents] session={} agent={} identity={} fence={}",
-                    cfg.session_id,
-                    iso.ws,
-                    iso.identity,
-                    iso.fence
-                );
-                Some(ShellSpec { program: wrapped.program, args: wrapped.args })
-            }
-            _ => shell,
-        };
+        let IsolatedChild { shell, child_env, helper_spec, pty_hold } = Self::isolate_child(&cfg, shell, child_env, pane_spec.as_ref(), pane_guard.is_some(), device_ok)?;
 
         // The device mode: root puts the terminal device program on this
         // session's scope only when asked (`devices`, SHOULD 7).
@@ -1409,6 +1358,82 @@ impl DaemonPtySession {
             osc,
         });
         Self::finish_pane_start(session, pane_guard)
+    }
+
+    /// Agent Isolation M1, for both terminal engines: an isolated session
+    /// starts through the exec helper, which joins the agent's cgroup and
+    /// applies its fence before the program runs (`agent_cgroup::wrap`).
+    /// Anything it can't do fails the spawn here, with the reason: never a
+    /// session outside its cgroup, never silently unfenced. A session
+    /// without isolation passes through as it is. `pane_spec` and `is_pane`:
+    /// an armed pane launch; `device_ok`: [`Self::choose_backend`]'s.
+    fn isolate_child(
+        cfg: &DaemonPtyConfig,
+        shell: Option<ShellSpec>,
+        mut child_env: HashMap<String, String>,
+        pane_spec: Option<&k5_agent_link::LaunchSpec>,
+        is_pane: bool,
+        device_ok: bool,
+    ) -> Result<IsolatedChild, io::Error> {
+        // A fenced session in the device mode: its terminal is freed only
+        // once its scope is empty (`agent_pty_hold`).
+        let mut pty_hold: Option<crate::agent_pty_hold::HoldKey> = None;
+        // The helper's plan, for an isolated start.
+        let mut helper_spec: Option<String> = None;
+        let shell = match cfg.isolation.as_ref() {
+            Some(iso) if matches!(cfg.sandbox, crate::terminal::SandboxSpec::Passthrough) => {
+                let (program, args) = match shell {
+                    Some(s) => (s.program, s.args),
+                    None => {
+                        #[cfg(unix)]
+                        {
+                            let user = crate::terminal::ptyd::env::ShellUser::from_env()?;
+                            let mut argv = crate::terminal::ptyd::env::default_shell_argv(&user).into_iter();
+                            (argv.next().unwrap_or_else(|| "/bin/sh".into()), argv.collect())
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            return Err(io::Error::other("agent isolation is Linux only"));
+                        }
+                    }
+                };
+                // The program's complete environment, the same on both
+                // backends; the helper itself starts with its own.
+                #[cfg(unix)]
+                let program_env = {
+                    use crate::terminal::ptyd::env as penv;
+                    penv::child_env(std::env::vars_os(), &penv::ShellUser::from_env()?, &child_env).into_iter().collect()
+                };
+                #[cfg(not(unix))]
+                let program_env = child_env.clone();
+                // A pane launch's program is the pane: the fence opens the
+                // vendor CLI's own install from the vendor's line.
+                let pane_env_set = pane_spec.map(|s| s.env_set.as_slice()).unwrap_or_default();
+                let harness = cfg.program.as_deref().filter(|_| is_pane).map(|p| crate::agent_cgroup::Harness { program: p, args: cfg.args.as_slice(), env: pane_env_set });
+                let wrapped = crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok).map_err(|e| {
+                    log_debug!("[agents] session={} not started: isolation refused: {e}", cfg.session_id);
+                    io::Error::new(io::ErrorKind::PermissionDenied, format!("{} agent isolation: {e}", crate::brand::PRODUCT_NAME))
+                })?;
+                pty_hold = crate::agent_pty_hold::hold_key(iso, &wrapped.spec);
+                // On disk until released after a confirmed empty: a crash
+                // before then is swept at the next start (MUST 3).
+                if let Some(k) = &pty_hold {
+                    crate::agent_pty_hold::record(k);
+                }
+                child_env = wrapped.env.into_iter().collect();
+                helper_spec = Some(wrapped.spec);
+                log_debug!(
+                    "[agents] session={} agent={} identity={} fence={}",
+                    cfg.session_id,
+                    iso.ws,
+                    iso.identity,
+                    iso.fence
+                );
+                Some(ShellSpec { program: wrapped.program, args: wrapped.args })
+            }
+            _ => shell,
+        };
+        Ok(IsolatedChild { shell, child_env, helper_spec, pty_hold })
     }
 
     /// The first half of the shared prelude: the checks, the
@@ -1976,43 +2001,16 @@ impl DaemonPtySession {
                 return Err(e);
             }
         };
-        // S17 / AR18 parity with the in-process path: the agent joins the
-        // agents' memory budget (a no-op unless the daemon's unit is
-        // delegated). ptyd is the child's parent; the child is still in the
-        // daemon unit's cgroup tree and owned by the same user. What the
-        // child forked before this move, and the sessions an older ptyd
-        // kept across a restart, follow on agents_leaf's sweep.
-        // An identity session joined its own cgroup itself (the helper);
-        // moving it to the shared leaf would undo that.
-        let self_placed = cfg.isolation.as_ref().is_some_and(|i| i.identity);
-        if let (false, Ok(p)) = (self_placed, u32::try_from(pid)) {
-            crate::agents_leaf::join(p);
-        }
-        // M1b: the root helper places the waiting exec helper (ptyd is its
-        // parent; the helper checks the process, never the parent).
-        if let Some(iso) = cfg.isolation.as_ref().filter(|i| i.root_placed) {
-            let p = u32::try_from(pid).map_err(|_| io::Error::other("agent isolation: no pid to place"))?;
-            // ptyd is the parent: the start time it read at spawn, so a pid
-            // reused after the helper died isn't placed (review B5). An
-            // older ptyd sends none; the daemon reads it now, and says so
-            // (that read can be late: the B5 window stays open until that
-            // ptyd restarts).
-            if ptyd_start.is_none() && iso.identity {
-                log_debug!(
-                    "[agents] pid {p}: k2-ptyd sent no start time (it started before this daemon version), \
-                     so the daemon reads it now; restart k2-ptyd to close that gap"
-                );
+        // S17 / AR18 parity with the in-process path, and M1b's placement.
+        if let Err(e) = crate::terminal::ptyd::kessel_host::place_started(cfg.isolation.as_ref(), pid, ptyd_start) {
+            // A held terminal is still freed only once its scope is
+            // empty (a refused placement stops the scope).
+            if pty_hold.is_some() {
+                let _ = owner.request(Request::Kill { sid: sid.clone(), grace_ms: Some(100) });
+                crate::terminal::ptyd::finished(&owner, &sid, None);
+                owner.unwatch(&sid);
             }
-            if let Err(e) = crate::agent_cgroup::place_spawned(iso, p, ptyd_start) {
-                // A held terminal is still freed only once its scope is
-                // empty (a refused placement stops the scope).
-                if pty_hold.is_some() {
-                    let _ = owner.request(Request::Kill { sid: sid.clone(), grace_ms: Some(100) });
-                    crate::terminal::ptyd::finished(&owner, &sid, None);
-                    owner.unwatch(&sid);
-                }
-                return Err(e);
-            }
+            return Err(e);
         }
         // The vault binds this session's agent socket record to this ptyd
         // instance and process.

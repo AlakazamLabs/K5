@@ -862,13 +862,15 @@ fn the_spawn_moves_the_launch_env_before_the_isolated_start_reads_the_child_env(
     let built = at(prelude, "crate::pane::launch_env::build(&inputs, &mut child_env, &mut spec)");
     let stored = at(prelude, "crate::pane::sessions::store_launch_spec(&sid_text, claim.as_str(), &spec)");
     let prepared = at(spawn, "Self::finish_child(&cfg, planned)?");
-    let program_env = at(spawn, "let program_env = {");
-    let wrap = at(spawn, "crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)");
-    let helper = at(spawn, "child_env = wrapped.env.into_iter().collect();");
-    let hold = at(spawn, "crate::agent_pty_hold::record(k);");
+    let isolated = at(spawn, "Self::isolate_child(&cfg, shell, child_env, pane_spec.as_ref(), pane_guard.is_some(), device_ok)?");
+    let isolate = fn_body("fn isolate_child(");
+    let program_env = at(isolate, "let program_env = {");
+    let wrap = at(isolate, "crate::agent_cgroup::wrap_with(iso, program, args, harness, &program_env, device_ok)");
+    let helper = at(isolate, "child_env = wrapped.env.into_iter().collect();");
+    let hold = at(isolate, "crate::agent_pty_hold::record(k);");
     assert!(mint < built && built < stored, "in the prelude: mint, build, LaunchSpec stored");
-    assert!(prepared < program_env && program_env < wrap && wrap < helper, "the prelude, then program env, wrap, helper env");
-    assert!(prepared < hold, "the LaunchSpec is stored (in the prelude) before the hold is recorded");
+    assert!(prepared < isolated && program_env < wrap && wrap < helper, "the prelude, then program env, wrap, helper env");
+    assert!(prepared < isolated && helper > hold, "the LaunchSpec is stored (in the prelude) before the hold is recorded");
 
     assert_eq!(src.matches("sessions::set_launch_spec(").count(), 0, "the spawn stores only under its claim");
     assert_eq!(src.matches("launch_env::build(").count(), 1, "one build, in the spawn");

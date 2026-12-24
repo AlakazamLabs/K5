@@ -168,3 +168,39 @@ fn a_stream_closed_at_the_other_end_is_still_taken() {
     (&a).read_to_end(&mut got).unwrap();
     assert_eq!(got, b"backlog");
 }
+
+/// A child without its agent's own identity joins the agents' shared leaf;
+/// one with it never does (that would take it out of its own cgroup). Bite:
+/// join every child.
+#[test]
+fn only_a_child_without_its_own_identity_joins_the_shared_leaf() {
+    let iso = |identity| SessionIsolation {
+        ws: "ws-1".into(),
+        identity,
+        root_placed: false,
+        fence: false,
+        workspace: None,
+        start: None,
+        scope: None,
+        secrets_dir: None,
+        profile_reads: Vec::new(),
+        given: Default::default(),
+        record: false,
+    };
+    assert!(joins_shared_leaf(None));
+    assert!(joins_shared_leaf(Some(&iso(false))));
+    assert!(!joins_shared_leaf(Some(&iso(true))));
+}
+
+/// The wiring, by source: k2-ptyd's own reading of the child's start time
+/// reaches the placement on both engines (a pid reused meanwhile is then
+/// refused; read late it would be the new process's). Bite: pass `None`.
+#[test]
+fn the_hosts_start_time_reaches_the_placement() {
+    let host = include_str!("kessel_host.rs");
+    assert_eq!(host.matches("Ok(Reply::Spawned { pid, start, .. }) => (pid, start),").count(), 1);
+    assert_eq!(host.matches("place_started(self.isolation.as_deref(), pid, ptyd_start)").count(), 1);
+    assert_eq!(host.matches("crate::agent_cgroup::place_spawned(iso, p, ptyd_start)").count(), 1);
+    let classic = include_str!("../daemon_pty.rs");
+    assert_eq!(classic.matches("kessel_host::place_started(cfg.isolation.as_ref(), pid, ptyd_start)").count(), 1);
+}

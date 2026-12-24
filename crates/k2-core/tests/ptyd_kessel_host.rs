@@ -413,3 +413,107 @@ fn a_survive_session_on_the_new_engine_is_let_go_and_taken_back_through_the_faca
     s2.kill();
     wait_for("the program's end", Duration::from_secs(10), || (!alive(pid)).then_some(()));
 }
+
+/// What the test's placer saw and answers (one placer per process). Linux
+/// only, as the placement is: elsewhere no process has a start time to place by.
+#[cfg(target_os = "linux")]
+static PLACED: Mutex<Vec<(String, u32, u64)>> = Mutex::new(Vec::new());
+#[cfg(target_os = "linux")]
+static PLACE_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The sessions the spawn hook was told of, with whether they were placed.
+#[cfg(target_os = "linux")]
+static TOLD: Mutex<Vec<(String, i32, bool)>> = Mutex::new(Vec::new());
+
+#[cfg(target_os = "linux")]
+fn install_placer() {
+    k2_core::agent_cgroup::set_placer(Box::new(|ws, pid, start| {
+        PLACED.lock().unwrap().push((ws.to_string(), pid, start));
+        if PLACE_FAILS.load(std::sync::atomic::Ordering::SeqCst) {
+            Err("refused by the test".into())
+        } else {
+            Ok(format!("/agents/a-{ws}"))
+        }
+    }));
+    k2_core::terminal::ptyd::set_spawned_hook(|sid, pid, _| {
+        let placed = PLACED.lock().unwrap().iter().any(|(_, p, _)| *p as i32 == pid);
+        TOLD.lock().unwrap().push((sid.to_string(), pid, placed));
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn identity_of(ws: &str) -> k2_core::agent_cgroup::SessionIsolation {
+    k2_core::agent_cgroup::SessionIsolation {
+        ws: ws.into(),
+        identity: true,
+        root_placed: true,
+        fence: false,
+        workspace: None,
+        start: None,
+        scope: None,
+        secrets_dir: None,
+        profile_reads: Vec::new(),
+        given: Default::default(),
+        record: false,
+    }
+}
+
+/// A session with its agent's own identity is placed right after k2-ptyd
+/// started it, by the start time k2-ptyd read, and only then told to the
+/// vault; its environment is exactly the one given. Bites: tell the
+/// vault first; skip the placement; add the daemon's environment.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_identity_session_is_placed_by_its_start_time_before_anything_knows_it() {
+    let _g = setup();
+    install_placer();
+    PLACE_FAILS.store(false, std::sync::atomic::Ordering::SeqCst);
+    let host = OwnHost::start("p");
+    let owner = host.daemon();
+    let id = new_id();
+    let ws = format!("ws-{id}");
+    let out = host.home.join("env");
+    let script = format!("env > '{0}.part'; mv '{0}.part' '{0}'; exec sleep 60", out.display());
+    let backend = K5HostBackend::new(Arc::clone(&owner)).isolated(identity_of(&ws));
+    let s = Session::spawn(id.clone(), spec(&id, &script, &host.home), Arc::new(backend), opts(&host.store())).expect("placed: it starts");
+    let pid = s.child_pid().expect("pid");
+    let placed: Vec<_> = PLACED.lock().unwrap().iter().filter(|(w, ..)| *w == ws).cloned().collect();
+    assert_eq!(placed.len(), 1, "placed once: {placed:?}");
+    assert_eq!(placed[0].1 as i32, pid);
+    assert_eq!(Some(placed[0].2), k2_core::agent_cgroup::proc_start_time(pid as u32), "k2-ptyd's own reading");
+    let told: Vec<_> = TOLD.lock().unwrap().iter().filter(|(s, ..)| s == id.as_str()).cloned().collect();
+    assert_eq!(told, vec![(id.to_string(), pid, true)], "the vault is told once, after the placement");
+    let env = wait_for("the program's environment", Duration::from_secs(10), || std::fs::read_to_string(&out).ok());
+    assert!(env.lines().any(|l| l == "PATH=/usr/bin:/bin"), "what the start was given: {env}");
+    assert!(!env.lines().any(|l| l.starts_with("HOME=")), "nothing but what the start was given: {env}");
+    s.kill().expect("kill");
+}
+
+/// A session that can't be placed doesn't start: the error says so and keeps
+/// its kind, the process is gone, k2-ptyd has no record of it (nothing for a
+/// restarted daemon to adopt), and the vault never hears of it. Bites: leave
+/// k2-ptyd's record; go on after the refusal.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_identity_session_that_cannot_be_placed_leaves_nothing() {
+    let _g = setup();
+    install_placer();
+    PLACE_FAILS.store(true, std::sync::atomic::Ordering::SeqCst);
+    let host = OwnHost::start("r");
+    let owner = host.daemon();
+    let id = new_id();
+    let ws = format!("ws-{id}");
+    let backend = K5HostBackend::new(Arc::clone(&owner)).isolated(identity_of(&ws));
+    let e = Session::spawn(id.clone(), spec(&id, "sleep 60", &host.home), Arc::new(backend), opts(&host.store())).err().expect("not placed: it doesn't start");
+    PLACE_FAILS.store(false, std::sync::atomic::Ordering::SeqCst);
+    match &e {
+        kessel_term::Error::Io(io) => assert_eq!(io.kind(), std::io::ErrorKind::PermissionDenied, "{e}"),
+        other => panic!("not the placement's refusal: {other}"),
+    }
+    assert!(e.to_string().contains("refused by the test"), "{e}");
+    let pid = PLACED.lock().unwrap().iter().find(|(w, ..)| *w == ws).expect("the placement was asked for").1 as i32;
+    wait_for("the helper's end", Duration::from_secs(10), || (!alive(pid)).then_some(()));
+    wait_for("k2-ptyd to have no record", Duration::from_secs(10), || listed(&owner, &id).is_none().then_some(()));
+    let Ok(Reply::Sessions { sessions }) = owner.request(Request::List) else { panic!("list") };
+    assert!(sessions.is_empty(), "nothing left on the host: {sessions:?}");
+    assert!(!TOLD.lock().unwrap().iter().any(|(s, ..)| s == id.as_str()), "the vault was never told");
+}
