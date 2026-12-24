@@ -6,7 +6,7 @@
 //     edge; the rail's small Active tiles don't;
 //   - its whole name is its own tip (through tip()), and the tile's
 //     accessible name ends ", on <server>";
-//   - a long name is cut at the phone's pill width, never widening the tile;
+//   - a long name is cut at the tile's width less a margin, never widening the tile;
 //   - a server with no name shows the first part of its host name; with
 //     neither, no pill and nothing added to the name;
 //   - a status mark moves up clear of the pill, still on the picture's
@@ -73,7 +73,7 @@ import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { useSidebarStore } from '@/stores/sidebar'
 import { useHoverTipsStore } from '@/stores/hover-tips'
 import { LOCAL_SCOPE_LABEL } from '@/kessel/server-scope'
-import { PILL_ABOVE, PILL_BELOW, PILL_HEIGHT, PILL_NAME_GAP, pillMarkPlace, pillMaxWidth, pillNameGap, railServerLabel, tileMetrics, railPicture } from '@/lib/desktop-mode/sidebar-tiles'
+import { PILL_ABOVE, PILL_BELOW, PILL_HEIGHT, PILL_NAME_GAP, PILL_TILE_MARGIN, pillMarkPlace, pillMaxWidth, pillNameGap, railServerLabel, tileMetrics, railPicture } from '@/lib/desktop-mode/sidebar-tiles'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const read = (rel: string): string => readFileSync(join(HERE, rel), 'utf8')
@@ -150,6 +150,14 @@ describe('desktop tiles: the server pill', () => {
     const cells = Array.from(container.querySelectorAll<HTMLElement>('[data-dsl-grid-cell] [data-sidebar-tile]'))
     expect(cells.length).toBeGreaterThan(0)
     for (const c of cells) expect(c.querySelector('[data-tile-server]')?.textContent).toBe('studio')
+    // Side by side in the grid: each pill stays inside its own tile, less the
+    // margin at each side, so it never reaches the tile beside it.
+    for (const c of cells) {
+      const tileW = Number.parseFloat(c.style.width)
+      const max = Number.parseFloat(c.querySelector<HTMLElement>('[data-tile-server]')!.style.maxWidth)
+      expect(max).toBe(pillMaxWidth(tileW))
+      expect(max + 2 * PILL_TILE_MARGIN).toBeLessThanOrEqual(tileW)
+    }
   })
 
   it('guard: the whole name is the pill\'s own tip (through tip()), and the tile says ", on <server>"', () => {
@@ -168,7 +176,7 @@ describe('desktop tiles: the server pill', () => {
     expect(read('DesktopSidebarTiles.tsx')).toContain('title={tip(server)}')
   })
 
-  it('guard: a long name is cut at the phone\'s pill width, never widening the tile', () => {
+  it('guard: a long name is cut at the tile\'s width less a margin, never widening the tile', () => {
     const long = 'build-box-in-the-back-office-rack'
     setServer(host(long))
     const { container } = render(<DesktopRailTiles />)
@@ -176,10 +184,12 @@ describe('desktop tiles: the server pill', () => {
     const pill = t.querySelector<HTMLElement>('[data-tile-server]')!
     expect(pill.textContent).toBe(long)
     const colW = Number.parseFloat(t.style.width)
-    // The phone's widest (84 on its 74px picture), scaled; never the tile's width.
+    // Wider than the picture if it needs (the phone's 84px at most), never
+    // past the tile less its margin at each side.
     const pic = railPicture(82)
-    expect(Number.parseFloat(pill.style.maxWidth)).toBe(pillMaxWidth(pic, colW))
-    expect(Number.parseFloat(pill.style.maxWidth)).toBeLessThan(colW)
+    expect(Number.parseFloat(pill.style.maxWidth)).toBe(pillMaxWidth(colW))
+    expect(Number.parseFloat(pill.style.maxWidth)).toBe(colW - 2 * PILL_TILE_MARGIN)
+    expect(Number.parseFloat(pill.style.maxWidth)).toBeGreaterThan(pic)
     const chip = cssRules().find((r) => r.sel === '.dsl-root .dsl-chip')!.body
     expect(chip).toMatch(/white-space:\s*nowrap/)
     expect(chip).toMatch(/overflow:\s*hidden/)

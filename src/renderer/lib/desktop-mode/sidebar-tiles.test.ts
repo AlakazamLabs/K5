@@ -12,6 +12,8 @@ import { workingAgents, type RetiredInfo } from '@/lib/agent-retire'
 import { DROP_LINE_CAP_PX } from '@/components/Sidebar/row-drag-reorder'
 import {
   PILL_ABOVE,
+  PILL_MAX,
+  PILL_TILE_MARGIN,
   RAIL_PLATE_INSET,
   dropMarkAt,
   gridLayout,
@@ -99,8 +101,8 @@ describe("sidebar tiles: sizes (the phone's Home tile)", () => {
     expect(tileMetrics(52)).toMatchObject({ mark: 10, ring: 2, dot: 7, dotPull: 10, name: 12, markInset: 0.5, pulse: 4 })
     expect(pillNameGap(74)).toBe(13)
     expect(pillNameGap(52)).toBe(12)
-    expect(pillMaxWidth(74, 110)).toBe(84)
-    expect(pillMaxWidth(52, 74)).toBe(59)
+    expect(pillMaxWidth(110)).toBe(PILL_MAX)
+    expect(pillMaxWidth(74)).toBe(68)
     expect(pillMarkPlace(74)).toEqual({ right: -2, bottom: 12 })
     for (const pic of [44, 49, 52, 63, 74]) expect(pillMarkPlace(pic).bottom, String(pic)).toBeGreaterThan(PILL_ABOVE)
   })
@@ -124,6 +126,22 @@ describe("sidebar tiles: sizes (the phone's Home tile)", () => {
       expect((g.tile - g.picture) / 2, String(w)).toBeGreaterThan(tileMetrics(g.picture).dotPull)
     }
     expect(gridPicture(240)).toBe(44)
+  })
+
+  it("guard: the server pill may be wider than the picture (its words keep 11px), never past the tile less its margin, so \"Studio\" shows whole", () => {
+    // "Studio" at 11px in Terminal's mono with the pill's 7px of room and
+    // its 1px edges is about 56px; Glass's face is narrower.
+    const STUDIO_TERMINAL = 56
+    const tiles = { rail78: 77 - 8, rail84: 82 - 8, grid240: gridLayout(240).tile, grid340: gridLayout(340).tile, grid238: gridLayout(238).tile }
+    for (const [where, tile] of Object.entries(tiles)) {
+      const max = pillMaxWidth(tile)
+      expect(max, where).toBeGreaterThanOrEqual(STUDIO_TERMINAL)
+      expect(max + 2 * PILL_TILE_MARGIN, where).toBeLessThanOrEqual(tile)
+      // Wider than the picture where the picture is small.
+      expect(max, where).toBeLessThanOrEqual(PILL_MAX)
+    }
+    expect(pillMaxWidth(tiles.rail78)).toBeGreaterThan(railPicture(77))
+    expect(pillMaxWidth(tiles.grid240)).toBeGreaterThan(gridLayout(240).picture)
   })
 
   it("guard: two letters by the phone's rule (the first two words' first letters)", () => {

@@ -491,9 +491,10 @@ function AgentTile({
         {mark && <TileMarkView mark={mark} m={m} title={markTitle} place={server ? pillMarkPlace(m.picture) : undefined} />}
         {server && (
           // The server pill: over the picture's bottom edge, centred, cut
-          // with an ellipsis at the phone's width (84 on its 74px picture;
-          // its tip and the tile's accessible name keep the whole name).
-          <span className="dsl-chip" data-tile-server="" data-k2-chamfer="chip" aria-hidden title={tip(server)} style={{ maxWidth: pillMaxWidth(m.picture, width) }}>
+          // with an ellipsis at the tile's width less a margin (the phone's
+          // 84px at most; its tip and the tile's accessible name keep the
+          // whole name).
+          <span className="dsl-chip" data-tile-server="" data-k2-chamfer="chip" aria-hidden title={tip(server)} style={{ maxWidth: pillMaxWidth(width) }}>
             {server}
           </span>
         )}

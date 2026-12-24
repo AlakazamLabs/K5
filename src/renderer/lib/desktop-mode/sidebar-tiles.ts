@@ -178,7 +178,7 @@ export function cutRing(avatarCut: number, out: number, width: number): { outer:
 // ── The server pill (the phone's Home grid) ──────────────────────────────
 
 /** The pill under a tile's picture: the phone's server chip (11px on a 15px
- *  line, 1px by 7px of room, as wide as the picture at most), centred on
+ *  line, 1px by 7px of room, at most pillMaxWidth wide), centred on
  *  the picture's bottom edge. It reaches `PILL_BELOW` px under the picture
  *  and `PILL_ABOVE` px up into it; the name starts `PILL_NAME_GAP` px under
  *  the pill. */
@@ -194,10 +194,18 @@ export function pillNameGap(picture: number): number {
   return PILL_BELOW + Math.max(PILL_NAME_GAP, half((4 * picture) / BASE_PICTURE))
 }
 
-/** The pill's widest: the phone's 84px on its 74px picture, scaled, and
- *  never past the tile less 2px a side. */
-export function pillMaxWidth(picture: number, tileWidth: number): number {
-  return Math.min(half((84 * picture) / BASE_PICTURE), tileWidth - 4)
+/** The pill's room inside the tile at each side. */
+export const PILL_TILE_MARGIN = 3
+
+/** The pill's widest: as on the phone it may be wider than the picture (its
+ *  11px words keep their size while the picture shrinks), up to the phone's
+ *  84px, and never past the tile less PILL_TILE_MARGIN a side, so it never
+ *  reaches the tile's edge or the tile beside it. A centred picture centres
+ *  the pill in the tile. Past that, its words end in an ellipsis (the
+ *  pill's tip keeps the whole name). */
+export const PILL_MAX = 84
+export function pillMaxWidth(tileWidth: number): number {
+  return Math.max(0, Math.min(PILL_MAX, tileWidth - 2 * PILL_TILE_MARGIN))
 }
 
 /** Where a status mark sits with a pill: the phone's place (up the picture's
