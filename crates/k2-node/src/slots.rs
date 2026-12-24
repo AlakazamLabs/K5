@@ -27,7 +27,7 @@ fn state_path(project_cache: &Path) -> PathBuf {
 }
 
 fn read_state(project_cache: &Path) -> BTreeMap<u32, String> {
-    std::fs::read_to_string(state_path(project_cache))
+    crate::util::read_regular(&state_path(project_cache))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
@@ -146,5 +146,20 @@ mod tests {
         let listed = s.list(&d);
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().any(|x| x.slot == 2 && x.busy && x.last_sha.as_deref() == Some("c1")));
+    }
+
+    /// The state is a plain file: a link or a pipe at its name reads as no
+    /// state, and never waits.
+    #[test]
+    fn a_state_that_isnt_a_plain_file_is_no_state() {
+        let d = crate::util::temp_dir("slot-state");
+        std::fs::write(d.join("real"), "{\"1\": \"c1\"}").unwrap();
+        for pipe in [false, true] {
+            crate::util::put_for_tests(&state_path(&d), (!pipe).then(|| d.join("real")).as_deref());
+            assert!(read_state(&d).is_empty());
+        }
+        std::fs::remove_file(state_path(&d)).unwrap();
+        std::fs::rename(d.join("real"), state_path(&d)).unwrap();
+        assert_eq!(read_state(&d).get(&1).map(String::as_str), Some("c1"), "the plain file is read");
     }
 }

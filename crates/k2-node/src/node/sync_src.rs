@@ -51,7 +51,7 @@ impl Node {
             let (tx, mut rx) = mpsc::unbounded_channel();
             t.hub.transfers.lock().unwrap().insert(key.clone(), tx);
             let _ = std::fs::remove_file(dest);
-            let mut file = std::fs::File::create(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
             if !t.hub.send(Frame::Need(need.clone())) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;

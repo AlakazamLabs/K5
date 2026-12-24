@@ -66,7 +66,7 @@ fn meta_path(ws_dir: &Path, name: &str) -> PathBuf {
 }
 
 pub fn read_meta(ws_dir: &Path, name: &str) -> Option<Meta> {
-    std::fs::read(meta_path(ws_dir, name)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    crate::util::read_regular(&meta_path(ws_dir, name)).ok().and_then(|b| serde_json::from_str(&b).ok())
 }
 
 pub(super) fn write_meta(ws_dir: &Path, name: &str, m: &Meta) -> Result<(), String> {

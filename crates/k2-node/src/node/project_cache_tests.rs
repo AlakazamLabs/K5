@@ -256,3 +256,23 @@ fn the_used_stamp_is_a_file_of_its_own() {
     super::project_cache::mark_used(&project);
     assert!(std::fs::metadata(&stamp).unwrap().modified().unwrap() > old + std::time::Duration::from_secs(1800));
 }
+
+/// The node's notes beside a warm slot and a job cache are plain files: a
+/// link or a pipe at their names reads as no note, and never waits.
+#[test]
+fn a_note_that_isnt_a_plain_file_is_no_note() {
+    let d = crate::util::temp_dir("notes");
+    let real = d.join("real");
+    let note = super::disk::SlotMeta { workspace: "ws".into(), ..Default::default() };
+    super::disk::write_slot_meta(&d, 1, &note);
+    assert_eq!(super::disk::read_slot_meta(&d, 1), Some(note), "the plain file is read");
+    std::fs::rename(d.join(".target-1.k2meta"), &real).unwrap();
+    for to in [Some(real.as_path()), None] {
+        for n in [".target-1.k2meta", ".target-1.growth", ".w.k2meta"] {
+            crate::util::put_for_tests(&d.join(n), to);
+        }
+        assert!(super::disk::read_slot_meta(&d, 1).is_none());
+        assert!(super::disk::read_slot_growth(&d, 1).is_empty());
+        assert!(super::job_cache::read_meta(&d, "w").is_none());
+    }
+}

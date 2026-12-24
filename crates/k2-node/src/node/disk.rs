@@ -319,7 +319,7 @@ fn slot_meta_path(project: &Path, n: u32) -> PathBuf {
 }
 
 pub fn read_slot_meta(project: &Path, n: u32) -> Option<SlotMeta> {
-    std::fs::read(slot_meta_path(project, n)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    crate::util::read_regular(&slot_meta_path(project, n)).ok().and_then(|b| serde_json::from_str(&b).ok())
 }
 
 pub(crate) fn write_slot_meta(project: &Path, n: u32, m: &SlotMeta) {
@@ -342,7 +342,7 @@ fn slot_growth_path(project: &Path, n: u32) -> PathBuf {
 
 /// Slot `n`'s recorded growths (none when there is no file).
 pub fn read_slot_growth(project: &Path, n: u32) -> Vec<u64> {
-    std::fs::read(slot_growth_path(project, n)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::util::read_regular(&slot_growth_path(project, n)).ok().and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default()
 }
 
 /// Add `g` as the newest of slot `n`'s growths.

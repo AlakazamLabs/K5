@@ -314,6 +314,20 @@ pub fn toml_error(p: &Path, text: &str, e: &toml::de::Error) -> String {
     format!("{} doesn't parse{}", p.display(), line.map(|n| format!(" (line {n})")).unwrap_or_default())
 }
 
+/// Tests: put a link to `to`, or a pipe, at `p` in place of what is there.
+#[cfg(test)]
+pub(crate) fn put_for_tests(p: &Path, to: Option<&Path>) {
+    let _ = std::fs::remove_file(p);
+    match to {
+        Some(to) => std::os::unix::fs::symlink(to, p).unwrap(),
+        None => {
+            let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: a valid C string.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo {}", p.display());
+        }
+    }
+}
+
 /// When process `pid` started, in the kernel's own units (Linux: clock
 /// ticks since boot from `/proc/<pid>/stat`; macOS: microseconds since the
 /// epoch from `proc_pidinfo`). Only ever compared with itself: a pid and
