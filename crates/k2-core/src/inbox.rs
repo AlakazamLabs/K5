@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::workspace::agent_identity::parse_frontmatter;
-use crate::workspace::own_file::create_in_dot_dir;
+use crate::workspace::own_file::{self, create_in_dot_dir, moves};
 use crate::workspace::work_item::{atomic_write, safe_read_to_string};
 use crate::brand::CLI_NAME;
 
@@ -1415,6 +1415,7 @@ pub struct MigrationReport {
 /// rest — bias toward making as much progress as possible.
 pub fn migrate_work_to_inbox(workspace: &Path) -> MigrationReport {
     let marker = migration_marker(workspace);
+    let project = workspace.to_string_lossy();
     if marker.exists() {
         return MigrationReport {
             already_migrated: true,
@@ -1438,15 +1439,14 @@ pub fn migrate_work_to_inbox(workspace: &Path) -> MigrationReport {
     let work_root = crate::workspace_dot_dir(&workspace).join("work");
     if !work_root.exists() {
         // Nothing to migrate — write marker so we don't keep checking.
-        let _ = fs::create_dir_all(crate::workspace_dot_dir(&workspace));
-        let _ = fs::write(&marker, "v1");
+        let marked = own_file::write(&project, &marker, "v1");
         return MigrationReport {
             already_migrated: true,
             moved_top_level: 0,
             moved_active: 0,
             moved_done: 0,
             trashed_work_root: false,
-            errors: Vec::new(),
+            errors: marked.err().into_iter().collect(),
         };
     }
 
@@ -1460,54 +1460,55 @@ pub fn migrate_work_to_inbox(workspace: &Path) -> MigrationReport {
     };
 
     let new_root = inbox_root(workspace);
-    if let Err(e) = fs::create_dir_all(&new_root) {
-        report.errors.push(format!("create new inbox root: {e}"));
+    if let Err(e) = moves::folder(&project, &new_root) {
+        report.errors.push(e);
         return report;
     }
 
     // .k2so/work/inbox/* → .k2so/inbox/*
-    report.moved_top_level = move_md_files(&work_root.join("inbox"), &new_root, &mut report.errors);
+    report.moved_top_level = move_md_files(&project, &work_root.join("inbox"), &new_root, &mut report.errors);
     // .k2so/work/active/* → .k2so/inbox/active/*
     report.moved_active = move_md_files(
+        &project,
         &work_root.join("active"),
         &new_root.join("active"),
         &mut report.errors,
     );
     // .k2so/work/done/* → .k2so/inbox/done/*
     report.moved_done = move_md_files(
+        &project,
         &work_root.join("done"),
         &new_root.join("done"),
         &mut report.errors,
     );
 
+    // What couldn't be moved stays, and so does the rest: tried again at the
+    // next start.
+    if !report.errors.is_empty() {
+        return report;
+    }
+
     // Send the entire .k2so/work/ to the macOS Recycle Bin (recoverable
     // for ~30 days). Per PRD A24.4: if there was unexpected user content
     // beyond the standard layout, the user can recover from Trash.
-    //
-    // SAFETY: routes through `scratch_safe_trash` so test scratch paths
-    // under std::env::temp_dir() bypass the trash crate (avoids macOS
-    // Touch ID prompts during cargo test + bash-CLI sandbox runs).
-    // Production workspace paths still go through `safe_delete::trash`.
-    match crate::safe_delete_scratch::scratch_safe_trash(&work_root) {
+    match moves::trash(&project, &work_root) {
         Ok(()) => report.trashed_work_root = true,
         Err(e) => report.errors.push(format!("trash {}: {}", work_root.display(), e)),
     }
 
-    // Marker so we don't re-scan on every boot. Write only if zero
-    // hard errors; partial-success still gets a marker (we did our
-    // best, and the user has Trash for recovery).
-    if let Err(e) = fs::write(&marker, "v1") {
-        report.errors.push(format!("write migration marker: {e}"));
+    // Marker so we don't re-scan on every boot: every file is moved.
+    if let Err(e) = own_file::write(&project, &marker, "v1") {
+        report.errors.push(e);
     }
     report
 }
 
-fn move_md_files(src_dir: &Path, dst_dir: &Path, errors: &mut Vec<String>) -> usize {
+fn move_md_files(project: &str, src_dir: &Path, dst_dir: &Path, errors: &mut Vec<String>) -> usize {
     if !src_dir.exists() {
         return 0;
     }
-    if let Err(e) = fs::create_dir_all(dst_dir) {
-        errors.push(format!("create {}: {}", dst_dir.display(), e));
+    if let Err(e) = moves::folder(project, dst_dir) {
+        errors.push(e);
         return 0;
     }
     let mut moved = 0;
@@ -1530,26 +1531,18 @@ fn move_md_files(src_dir: &Path, dst_dir: &Path, errors: &mut Vec<String>) -> us
             Some(f) => f.to_owned(),
             None => continue,
         };
-        let dst = dst_dir.join(&filename);
-        if dst.exists() {
-            // Don't clobber. Suffix with .legacy until free.
-            let mut alt = dst.clone();
-            let mut suffix = 2;
-            while alt.exists() {
-                let stem = filename.to_string_lossy();
-                let s = stem.strip_suffix(".md").unwrap_or(&stem);
-                alt = dst_dir.join(format!("{}-legacy-{}.md", s, suffix));
-                suffix += 1;
-            }
-            match fs::rename(&path, &alt) {
-                Ok(()) => moved += 1,
-                Err(e) => errors.push(format!("rename {} → {}: {}", path.display(), alt.display(), e)),
-            }
-        } else {
-            match fs::rename(&path, &dst) {
-                Ok(()) => moved += 1,
-                Err(e) => errors.push(format!("rename {} → {}: {}", path.display(), dst.display(), e)),
-            }
+        // Don't clobber. Suffix with .legacy until free.
+        let mut dst = dst_dir.join(&filename);
+        let mut suffix = 2;
+        while moves::taken(&dst) {
+            let stem = filename.to_string_lossy();
+            let s = stem.strip_suffix(".md").unwrap_or(&stem);
+            dst = dst_dir.join(format!("{}-legacy-{}.md", s, suffix));
+            suffix += 1;
+        }
+        match moves::take(project, &path, &dst) {
+            Ok(()) => moved += 1,
+            Err(e) => errors.push(e),
         }
     }
     moved
