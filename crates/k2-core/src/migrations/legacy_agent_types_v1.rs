@@ -27,6 +27,8 @@
 use std::fs;
 use std::path::Path;
 
+use crate::workspace::own_file;
+
 /// Stable id stored in the `code_migrations` table once this
 /// migration completes for the local DB. Used by the daemon-side
 /// boot caller; exposed as a `pub const` so call sites + tests agree.
@@ -57,6 +59,8 @@ pub fn rewrite_workspace(project_path: &Path) -> usize {
     if !agents_dir.exists() {
         return 0;
     }
+    let project = &*project_path.to_string_lossy();
+    let held = own_file::held(project);
     let mut rewritten = 0usize;
     let Ok(entries) = fs::read_dir(&agents_dir) else {
         return 0;
@@ -66,7 +70,13 @@ pub fn rewrite_workspace(project_path: &Path) -> usize {
         if !agent_md.exists() {
             continue;
         }
-        let Ok(content) = fs::read_to_string(&agent_md) else {
+        // A role somebody links to here is changed where it is; in a
+        // workspace that is held to its folder it is left alone.
+        let linked = agent_md.is_symlink();
+        if linked && held {
+            continue;
+        }
+        let Ok(Some(content)) = own_file::text(project, &agent_md, own_file::BODY_BYTES) else {
             continue;
         };
         let (updated, changed) = rewrite_string(&content);
@@ -80,12 +90,20 @@ pub fn rewrite_workspace(project_path: &Path) -> usize {
             // the workspace loop bails — but it does mark applied
             // unconditionally today, so a partial failure means
             // stale data. That's acceptable for legacy data.)
-            if fs::write(&agent_md, &updated).is_ok() {
+            if (if linked { write_linked(project, &agent_md, &updated) } else { own_file::write(project, &agent_md, &updated) }).is_ok() {
                 rewritten += 1;
             }
         }
     }
     rewritten
+}
+
+/// Put `text` in the file that the link `at` leads to.
+fn write_linked(project: &str, at: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let real = dunce::canonicalize(at).map_err(|e| e.to_string())?;
+    let (mut f, _) = own_file::open_linked_to_edit(project, &real)?.ok_or("it isn't there")?;
+    f.set_len(0).and_then(|()| f.write_all(text.as_bytes())).map_err(|e| e.to_string())
 }
 
 /// Run the migration across a list of project paths. Aggregates the

@@ -23,6 +23,8 @@
 use std::fs;
 use std::path::Path;
 
+use crate::workspace::own_file::{self, moves};
+
 /// The harness subdirectories the fan-out writes symlinks into. Scanned
 /// (shallow-recursive) for dangling `.k2so/` targets after a rename. We do
 /// NOT walk the whole workspace tree — that could wander into node_modules
@@ -45,6 +47,15 @@ pub struct DotDirMigration {
     pub skipped: Option<&'static str>,
 }
 
+const NONE_THERE: &str = "no legacy .k2so dir";
+
+impl DotDirMigration {
+    /// There is a `.k2so/` that wasn't moved: it is owed again.
+    pub fn left(&self) -> bool {
+        self.skipped.is_some_and(|why| why != NONE_THERE)
+    }
+}
+
 /// Migrate one workspace root from `.k2so/` → `.k2/` (idempotent).
 ///
 /// - No `.k2so/` dir → nothing to do (already converted, or never had one).
@@ -55,13 +66,22 @@ pub fn migrate_workspace_dot_dir(root: &Path) -> DotDirMigration {
     let old = root.join(".k2so");
     let new = root.join(".k2");
 
+    let project = &*root.to_string_lossy();
+    // A folder somebody keeps elsewhere keeps its link under the new name;
+    // in a workspace that is held to its folder a link is left alone.
     if !old.is_dir() {
         return DotDirMigration {
-            skipped: Some("no legacy .k2so dir"),
+            skipped: Some(NONE_THERE),
             ..Default::default()
         };
     }
-    if new.exists() {
+    if !moves::is_folder(&old) && own_file::held(project) {
+        return DotDirMigration {
+            skipped: Some(".k2so is a link — left as it is"),
+            ..Default::default()
+        };
+    }
+    if moves::taken(&new) {
         // Already-migrated workspaces don't reach here (old would be gone).
         // Both present = a genuine conflict — don't clobber the new dir.
         return DotDirMigration {
@@ -70,7 +90,7 @@ pub fn migrate_workspace_dot_dir(root: &Path) -> DotDirMigration {
         };
     }
 
-    if let Err(e) = fs::rename(&old, &new) {
+    if let Err(e) = moves::call(project, &old, ".k2") {
         crate::log_debug!(
             "[dot-dir-migration] rename {} -> {} failed: {e}",
             old.display(),
@@ -106,7 +126,7 @@ pub fn ensure_dot_dir_hygiene(root: &Path) -> usize {
     if !dot.is_dir() {
         return 0;
     }
-    sweep_stale_tempfiles(&dot)
+    sweep_stale_tempfiles(root, &dot)
 }
 
 /// Reap atomic-write tempfiles orphaned under `dot_dir` by a daemon killed
@@ -115,29 +135,31 @@ pub fn ensure_dot_dir_hygiene(root: &Path) -> usize {
 /// across crashes. Matches both the current `.k2-tmp.` infix and the legacy
 /// `.k2so-tmp.` one. Bounded walk — the dot-dir is small and never holds
 /// vendored trees. Returns the count removed.
-fn sweep_stale_tempfiles(dot_dir: &Path) -> usize {
+///
+/// Folders in it that are links are left out.
+fn sweep_stale_tempfiles(root: &Path, dot_dir: &Path) -> usize {
     fn is_orphan_temp(name: &str) -> bool {
         name.contains(".k2-tmp.") || name.contains(".k2so-tmp.")
     }
-    fn walk(dir: &Path, depth: u8, removed: &mut usize) {
+    fn walk(project: &str, dir: &Path, depth: u8, removed: &mut usize) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            if moves::is_folder(&path) {
                 if depth > 0 {
-                    walk(&path, depth - 1, removed);
+                    walk(project, &path, depth - 1, removed);
                 }
             } else if entry.file_name().to_str().map_or(false, is_orphan_temp)
-                && fs::remove_file(&path).is_ok()
+                && moves::drop_made(project, &path).is_ok()
             {
                 *removed += 1;
             }
         }
     }
     let mut removed = 0;
-    walk(dot_dir, 3, &mut removed);
+    walk(&root.to_string_lossy(), dot_dir, 3, &mut removed);
     removed
 }
 
@@ -157,8 +179,14 @@ fn sweep_stale_tempfiles(dot_dir: &Path) -> usize {
 /// file already has are not duplicated. Returns true if anything was added.
 fn rewrite_gitignore_dot_dir(root: &Path) -> bool {
     let gi = root.join(".gitignore");
-    let Ok(content) = fs::read_to_string(&gi) else {
-        return false;
+    let project = &*root.to_string_lossy();
+    let content = match own_file::text_linked(project, &gi, own_file::BODY_BYTES) {
+        Ok(Some(text)) => text,
+        Ok(None) => return false,
+        Err(e) => {
+            crate::log_debug!("[dot-dir-migration] {e}");
+            return false;
+        }
     };
     // Lines already in the file (trimmed) — so we never add a duplicate twin.
     let existing: std::collections::HashSet<String> =
@@ -182,7 +210,7 @@ fn rewrite_gitignore_dot_dir(root: &Path) -> bool {
     if content.ends_with('\n') {
         joined.push('\n');
     }
-    if let Err(e) = crate::fs_atomic::atomic_write_str(&gi, &joined) {
+    if let Err(e) = own_file::write(project, &gi, &joined) {
         crate::log_debug!("[dot-dir-migration] rewrite .gitignore failed: {e}");
         return false;
     }
@@ -209,22 +237,27 @@ fn line_is_dot_dir_rule(line: &str) -> bool {
 /// ever writes symlinks.
 fn repoint_fanout_symlinks(root: &Path, old_dir: &Path, new_dir: &Path) -> usize {
     let mut fixed = 0;
-    repoint_in_dir_shallow(root, old_dir, new_dir, &mut fixed);
+    repoint_in_dir_shallow(root, root, old_dir, new_dir, &mut fixed);
+    let held = own_file::held(&root.to_string_lossy());
     for sub in HARNESS_SYMLINK_SUBDIRS {
-        repoint_in_dir_recursive(&root.join(sub), old_dir, new_dir, &mut fixed);
+        let sub = root.join(sub);
+        if held && !moves::is_folder(&sub) {
+            continue;
+        }
+        repoint_in_dir_recursive(root, &sub, old_dir, new_dir, &mut fixed);
     }
     fixed
 }
 
 /// Re-point symlinks among the immediate entries of `dir` (no recursion).
-fn repoint_in_dir_shallow(dir: &Path, old_dir: &Path, new_dir: &Path, fixed: &mut usize) {
+fn repoint_in_dir_shallow(root: &Path, dir: &Path, old_dir: &Path, new_dir: &Path, fixed: &mut usize) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_symlink() {
-            if repoint_one(&path, old_dir, new_dir) {
+            if repoint_one(root, &path, old_dir, new_dir) {
                 *fixed += 1;
             }
         }
@@ -233,25 +266,25 @@ fn repoint_in_dir_shallow(dir: &Path, old_dir: &Path, new_dir: &Path, fixed: &mu
 
 /// Re-point symlinks under `dir`, recursing into real subdirectories
 /// (bounded to the K2SO-owned harness trees — they're tiny).
-fn repoint_in_dir_recursive(dir: &Path, old_dir: &Path, new_dir: &Path, fixed: &mut usize) {
+fn repoint_in_dir_recursive(root: &Path, dir: &Path, old_dir: &Path, new_dir: &Path, fixed: &mut usize) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_symlink() {
-            if repoint_one(&path, old_dir, new_dir) {
+            if repoint_one(root, &path, old_dir, new_dir) {
                 *fixed += 1;
             }
         } else if path.is_dir() {
-            repoint_in_dir_recursive(&path, old_dir, new_dir, fixed);
+            repoint_in_dir_recursive(root, &path, old_dir, new_dir, fixed);
         }
     }
 }
 
 /// If `link`'s target starts with `old_dir`, rewrite it to point under
 /// `new_dir`. Returns true when the symlink was re-pointed.
-fn repoint_one(link: &Path, old_dir: &Path, new_dir: &Path) -> bool {
+fn repoint_one(root: &Path, link: &Path, old_dir: &Path, new_dir: &Path) -> bool {
     let Ok(target) = fs::read_link(link) else {
         return false;
     };
@@ -259,16 +292,7 @@ fn repoint_one(link: &Path, old_dir: &Path, new_dir: &Path) -> bool {
         return false;
     };
     let new_target = new_dir.join(rel);
-    // Replace atomically-ish: remove the dangling link, recreate it.
-    if fs::remove_file(link).is_err() {
-        return false;
-    }
-    #[cfg(unix)]
-    let result = std::os::unix::fs::symlink(&new_target, link);
-    #[cfg(windows)]
-    let result = std::os::windows::fs::symlink_file(&new_target, link)
-        .or_else(|_| std::os::windows::fs::symlink_dir(&new_target, link));
-    match result {
+    match own_file::symlink(&root.to_string_lossy(), link, &new_target) {
         Ok(()) => true,
         Err(e) => {
             crate::log_debug!(

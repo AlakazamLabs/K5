@@ -40,7 +40,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::fs_atomic::log_if_err;
-use crate::workspace::own_file;
+use crate::workspace::own_file::{self, moves};
 #[cfg(test)]
 use crate::skills::version::skill_checksum_hex;
 use crate::skills::version::SKILL_VERSION_WORKSPACE;
@@ -1580,11 +1580,11 @@ pub(crate) fn reap_old_workspace_skill_shape(project_path: &str) {
     // 2. Reap the old composed skill dir.
     //    MANAGED ARTIFACT: the `.k2/skills/k2so` dir is K2-composed output
     //    (not user-authored) — direct remove is safe.
-    if old_skill_dir.exists() {
+    if moves::taken(&old_skill_dir) {
         log_if_err(
             "reap old skills/k2so dir",
             &old_skill_dir,
-            fs::remove_dir_all(&old_skill_dir),
+            moves::drop_made(project_path, &old_skill_dir),
         );
     }
 
@@ -1600,7 +1600,7 @@ pub(crate) fn reap_old_workspace_skill_shape(project_path: &str) {
             log_if_err(
                 "reap root SKILL.md symlink",
                 &root_skill,
-                fs::remove_file(&root_skill),
+                moves::drop_made(project_path, &root_skill),
             );
         }
     }
@@ -1614,22 +1614,22 @@ pub(crate) fn reap_old_workspace_skill_shape(project_path: &str) {
         root.join(".claude/skills/k2so"),
         root.join(".pi/skills/k2so"),
     ] {
-        if stale.exists() {
+        if moves::taken(&stale) {
             log_if_err(
                 "reap stale harness skill mirror",
                 &stale,
-                fs::remove_dir_all(&stale),
+                moves::drop_made(project_path, &stale),
             );
         }
     }
     // MANAGED ARTIFACT: K2-created mirror under `.opencode/` (our skill
     // fan-out target), not user-authored — direct remove is safe.
     let opencode_mirror = root.join(".opencode/agent/k2so.md");
-    if fs::symlink_metadata(&opencode_mirror).is_ok() {
+    if moves::taken(&opencode_mirror) {
         log_if_err(
             "reap stale opencode k2so mirror",
             &opencode_mirror,
-            fs::remove_file(&opencode_mirror),
+            moves::drop_made(project_path, &opencode_mirror),
         );
     }
 }
