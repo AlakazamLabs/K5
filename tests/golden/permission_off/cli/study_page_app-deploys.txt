@@ -270,6 +270,11 @@ BOX SERVICES (a service on this box's loopback, like Sew)
   opens it without a restart; asked for later, restart once. If the deploy
   itself is held for new caps, its card lists these services too: approving
   that one card allows them, and the App starts with them.
+  With sew-api the App uses the chat server directly, with the rights of
+  the people signed in to it: it can read and send messages, see call
+  recordings and read their transcripts, and see who agreed to be
+  recorded. With the session of an owner or admin, it can also download
+  the recordings. The request says so to the owner.
   k2 app box-service revoke <app-id> <name> shuts it at once. Never: ports
   below 1024 (ssh…), 38600-38999 (other Apps), 5432-5449 (Postgres), K2's own.
 

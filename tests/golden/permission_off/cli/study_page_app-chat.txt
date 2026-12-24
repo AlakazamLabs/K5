@@ -118,6 +118,11 @@ caps chat:read chat:post (K2 gates on Sew's flags, never on this number).
 Your next deploy is held until the owner approves them (k2 app approvals),
 unless the owner ticked your workspace's chat and voice core
 (k2 app access <ws> --core sew=on): then the chat caps go through at once.
+With sew-api your App uses the chat server directly, with the rights of the
+people signed in to it: it can read and send messages, see call recordings
+and read their transcripts, and see who agreed to be recorded. With the
+session of an owner or admin, it can also download the recordings. The
+request says so to the owner.
 
 CEILING. A person's pass caps = role chat caps ∩ your manifest's (as
 approved), chat:read added. It never grants: Sew's roles decide inside a Space. A

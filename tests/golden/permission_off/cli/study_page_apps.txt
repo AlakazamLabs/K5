@@ -786,7 +786,11 @@ WALLED APPS AND SERVICES ON THIS BOX
   signalling) declare it: "boxServices": [{"name": "sew-api"}] in the
   manifest, or k2 app box-service request <app-id> <name> [<port>].
   The owner approves it in person; then the App dials 127.0.0.1:<port>
-  in its wall (env K2_BOX_<NAME>). Details: k2 study app-deploys.
+  in its wall (env K2_BOX_<NAME>). With sew-api it uses the chat server
+  directly, with the rights of the people signed in to it: messages, the
+  list of call recordings and their transcripts, who agreed to be recorded;
+  with the session of an owner or admin, the recordings too. Details: k2 study
+  app-deploys.
 
 K2 is MIT-licensed open source. To change this box, `k2 feedback ask` with a brief (`k2 study ticket-brief`). To talk in this chat, `k2 thread`.
 --- stderr
