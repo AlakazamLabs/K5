@@ -235,6 +235,10 @@ pub fn handle_notes(params: &HashMap<String, String>, body: &[u8], caller: &Note
     if let Err(e) = remote_instruct_gate(caller, &path) {
         return e;
     }
+    // Asked before anything is written.
+    if let Err(e) = crate::overlay_routes::design_allowed(params, &addr, caller.session_author()) {
+        return e;
+    }
     // The details go to a file in the workspace; the Thread gets the
     // person's notes and a pointer (no DOM blob in the
     // Thread or the PTY). A file that cannot be written fails the Send:

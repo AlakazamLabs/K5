@@ -17,6 +17,8 @@ fn runner_guard() {
 
 #[cfg(unix)]
 mod agent_activity_integration;
+#[cfg(unix)]
+mod agent_scope_integration;
 mod agent_badge_everyday_integration;
 mod airgap_lan_integration;
 #[cfg(unix)]

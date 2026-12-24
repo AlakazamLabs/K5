@@ -5286,14 +5286,17 @@ pub(crate) struct DesignDelivery {
     pub from: String,
 }
 
+/// `(from, author, via)` of a Design-notes post.
+type DesignSender = (String, Option<overlay::PostAuthor>, &'static str);
+
 /// Who a Design-notes post is from, from the credential: a bound agent's
 /// stamp (author `agent`, 0.46.13), else the session (owner display name or
-/// Connect login). Never the body. Returns `(from, author, via)`.
+/// Connect login). Never the body.
 fn design_sender(
     params: &HashMap<String, String>,
     resolved: &ResolvedOverlay,
     session_author: &str,
-) -> (String, Option<overlay::PostAuthor>, &'static str) {
+) -> DesignSender {
     if principal_is_bound(params) {
         let from = overlay_sender_from(params, resolved);
         let author = (!from.trim().is_empty()).then(|| overlay::PostAuthor::agent(&from));
@@ -5327,6 +5330,24 @@ fn audit_design(event: &str, origin: &overlay::DesignOrigin, from: &str, addr: &
     ));
 }
 
+/// May this caller send Design notes to the Thread at `addr`? What
+/// `POST /cli/browser/notes` asks before it writes the details file.
+pub(crate) fn design_allowed(params: &HashMap<String, String>, addr: &str, session_author: &str) -> Result<(), CliResponse> {
+    design_writer(params, addr, session_author).map(drop)
+}
+
+/// The Thread at `addr` and who writes there: an agent only in its own
+/// workspace, an app pass nowhere.
+fn design_writer(params: &HashMap<String, String>, addr: &str, session_author: &str) -> Result<(ResolvedOverlay, DesignSender), CliResponse> {
+    if request_skin().is_some() {
+        return Err(forbidden("app passes cannot send design notes"));
+    }
+    let resolved = resolve_addr(addr)?;
+    let sender = design_sender(params, &resolved, session_author);
+    authorize_write(crate::caller_workspace::principal_from_params(params).as_ref(), &resolved, &sender.0)?;
+    Ok((resolved, sender))
+}
+
 /// `POST /cli/browser/notes` core (prd-browser-design-mode-v1 D-A9/D-A10):
 /// ONE Thread item with a `design` origin, then the same wake + inject a
 /// person's Thread post gets (`[from <name>] [thread:<addr>] …` into the
@@ -5341,16 +5362,10 @@ pub(crate) fn design_post(
     session_author: &str,
 ) -> Result<DesignDelivery, CliResponse> {
     let received_at = chrono::Utc::now().timestamp_millis();
-    if request_skin().is_some() {
-        return Err(forbidden("app passes cannot send design notes"));
-    }
     if text.trim().is_empty() {
         return Err(usage("missing text"));
     }
-    let resolved = resolve_addr(addr)?;
-    let principal = crate::caller_workspace::principal_from_params(params);
-    let (from, author, via) = design_sender(params, &resolved, session_author);
-    authorize_write(principal.as_ref(), &resolved, &from)?;
+    let (resolved, (from, author, via)) = design_writer(params, addr, session_author)?;
     let db = k2_core::db::shared();
     let conn = db.lock();
     let (item, links) = overlay::post_thread_design(
@@ -5413,17 +5428,11 @@ pub(crate) fn design_redeliver(
     session_author: &str,
 ) -> Result<DesignDelivery, CliResponse> {
     let started_at = chrono::Utc::now().timestamp_millis();
-    if request_skin().is_some() {
-        return Err(forbidden("app passes cannot send design notes"));
-    }
     let id = thread_item_id.trim();
     if id.is_empty() {
         return Err(usage("missing threadItemId"));
     }
-    let resolved = resolve_addr(addr)?;
-    let principal = crate::caller_workspace::principal_from_params(params);
-    let (caller_from, _, _) = design_sender(params, &resolved, session_author);
-    authorize_write(principal.as_ref(), &resolved, &caller_from)?;
+    let (resolved, (caller_from, _, _)) = design_writer(params, addr, session_author)?;
     let missing = || not_found(format!("no Thread item {id} in {}", resolved.addr));
     let (doc, seq) = match overlay::find_thread_item(&resolved.conversation_id, id)
         .map_err(|e| error_json("500 Internal Server Error", "store", e))?
