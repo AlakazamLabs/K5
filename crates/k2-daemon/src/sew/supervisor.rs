@@ -2063,10 +2063,9 @@ pub fn spawn_background() {
             if let Some(r) = super::s32::ship_tick(&env) {
                 k2_core::log_debug!("[sew] ship tick: {r}");
             }
-            // Voice rooms S6/S7 (0.46.8): both do nothing unless the voice
-            // rooms preview is on. Set-up on every Linux box and the Pro
-            // start (in their own thread), then the ports file for K2
-            // Web's host firewall.
+            // Voice rooms S6/S7 (0.46.8), only with the voice rooms preview on:
+            // set-up on every Linux box and the Pro start (in their own
+            // thread), then the ports file for K2 Web's host firewall.
             super::autosetup::tick(env);
             if let Some(p) = super::pro_gate::sync_ports_file(&env) {
                 k2_core::log_debug!("[sew] ports file: {p}");
