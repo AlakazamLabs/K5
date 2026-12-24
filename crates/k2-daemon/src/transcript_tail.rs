@@ -2,10 +2,11 @@
 //! ([`crate::session_model`]): a regular file, opened once, never through a
 //! link, and never waiting on what isn't a file.
 
-use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom};
 use std::path::Path;
 use std::time::SystemTime;
+
+use k2_core::transcript_follow::open_regular;
 
 /// How much of the end is read.
 pub(crate) const TAIL: u64 = 256 * 1024;
@@ -28,19 +29,7 @@ pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
 /// The whole lines in the last [`TAIL`] bytes (a line the window cuts is
 /// left out), and the stamp of the file they were read from.
 pub(crate) fn read(path: &Path) -> Result<(Stamp, Vec<u8>)> {
-    let mut o = std::fs::OpenOptions::new();
-    o.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        o.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
-    let mut file: File = o.open(path)?;
+    let mut file = open_regular(path)?;
     let stamp = stamp_of(&file.metadata()?)?;
     let from = stamp.0.saturating_sub(TAIL);
     file.seek(SeekFrom::Start(from))?;

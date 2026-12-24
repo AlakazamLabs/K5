@@ -18,7 +18,6 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -105,7 +104,7 @@ fn names_thread(name: &str, id: &str) -> bool {
 /// [`MAX_HEADER_BYTES`].
 pub fn header_payload(path: &Path) -> Option<Value> {
     HEADER_READS.with(|c| c.set(c.get() + 1));
-    let file = File::open(path).ok()?;
+    let file = crate::transcript_follow::open_regular(path).ok()?;
     let mut line = String::new();
     BufReader::new(file.take(MAX_HEADER_BYTES)).read_line(&mut line).ok()?;
     if !line.ends_with('\n') && line.len() as u64 >= MAX_HEADER_BYTES {

@@ -16,6 +16,8 @@
 //!   re-reads from byte 0, `FromEnd` and `CatchUp` re-seek to the end (an
 //!   activity reader must not replay old turn ends as new evidence);
 //! - a record longer than [`MAX_RECORD_BYTES`] is skipped, never buffered;
+//! - only a regular file is followed ([`open_regular`]): a link or anything
+//!   else in its place is a missing file, and nothing waits for it;
 //! - `FromEnd` attached in the middle of a record skips that record's tail.
 //!
 //! All I/O is plain blocking `std::fs`; async callers run [`TranscriptFollow::poll`]
@@ -32,6 +34,28 @@ pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
 pub const FINGERPRINT_BYTES: u64 = 64;
 
 const READ_CHUNK: usize = 256 * 1024;
+
+/// Open a session's own file for reading: a regular file, never through a
+/// link (a folder above it may be one), and never waiting for a writer.
+pub fn open_regular(path: &Path) -> std::io::Result<File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = o.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(file)
+}
 
 /// Where a freshly attached follower starts reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +129,7 @@ impl TranscriptFollow {
     /// Read whatever was appended since the last poll.
     pub fn poll(&mut self) -> FollowPoll {
         let mut out = FollowPoll::default();
-        let Ok(mut file) = File::open(&self.path) else {
+        let Ok(mut file) = open_regular(&self.path) else {
             self.detach();
             out.missing = true;
             return out;
@@ -425,6 +449,50 @@ mod tests {
         let p = f.poll();
         assert!(p.reset);
         assert_eq!(lines(&p), vec![r#"{"b":1}"#]);
+    }
+
+    /// A pipe or a link where the file was is a missing file, at once; the
+    /// file back in its place is followed again. A linked folder above it is
+    /// no matter.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_regular_file_is_followed_and_nothing_waits() {
+        let path = tmp("regular");
+        append(&path, b"{\"a\":1}\n");
+        let dir = path.parent().expect("folder").to_path_buf();
+        let mut f = TranscriptFollow::new(path.clone(), FollowStart::FromStart);
+        assert_eq!(f.poll().lines.len(), 1);
+
+        let aside = dir.join("aside.jsonl");
+        std::fs::rename(&path, &aside).expect("aside");
+        std::os::unix::fs::symlink(&aside, &path).expect("link");
+        let p = f.poll();
+        assert!(p.missing && p.lines.is_empty(), "a link: {p:?}");
+
+        std::fs::remove_file(&path).expect("rm link");
+        let name = std::ffi::CString::new(path.to_string_lossy().as_bytes()).expect("path");
+        // SAFETY: a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
+        // On a thread: one that waits for a writer would never come back.
+        let (done, waits) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let p = f.poll();
+            let _ = done.send((f, p));
+        });
+        let (mut f, p) = waits.recv_timeout(std::time::Duration::from_secs(10)).expect("a poll never waits for a pipe");
+        assert!(p.missing && p.lines.is_empty(), "a pipe: {p:?}");
+
+        std::fs::remove_file(&path).expect("rm pipe");
+        std::fs::rename(&aside, &path).expect("back");
+        let p = f.poll();
+        assert!(p.reset && !p.missing);
+        assert_eq!(lines(&p), vec![r#"{"a":1}"#]);
+
+        let linked = dir.with_extension("linked");
+        std::os::unix::fs::symlink(&dir, &linked).expect("a linked folder");
+        let mut f = TranscriptFollow::new(linked.join("t.jsonl"), FollowStart::FromStart);
+        assert_eq!(f.poll().lines.len(), 1, "the file itself is no link");
+        std::fs::remove_file(&linked).expect("rm folder link");
     }
 
     /// T-S3f (follower half): a Chat view follower and an activity

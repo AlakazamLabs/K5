@@ -13,6 +13,7 @@ use crate::chat_history::{
     matches_project_family, resolve_claude_session_file, resolve_root_project_path,
 };
 use crate::product_name;
+use crate::transcript_follow::open_regular;
 
 /// Each recent turn is capped at this many Unicode scalar values.
 pub const TURN_CHAR_CAP: usize = 4_000;
@@ -545,7 +546,7 @@ fn find_grok_in(root: &Path, session_id: &str, project_path: &str) -> Option<Pat
             continue;
         }
         let summary_path = session_dir.join("summary.json");
-        let Ok(summary_text) = fs::read_to_string(&summary_path) else {
+        let Ok(summary_text) = open_regular(&summary_path).and_then(std::io::read_to_string) else {
             continue;
         };
         let Ok(summary) = serde_json::from_str::<Value>(&summary_text) else {
@@ -608,7 +609,7 @@ fn codex_header_matches(path: &Path, session_id: &str, project_path: &str) -> bo
 }
 
 fn first_json(path: &Path) -> Option<Value> {
-    let file = File::open(path).ok()?;
+    let file = open_regular(path).ok()?;
     let mut reader = BufReader::new(file);
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
