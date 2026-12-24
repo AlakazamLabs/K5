@@ -132,7 +132,7 @@ struct PaneEntry {
     cli_version: Option<String>,
     source: Option<&'static str>,
     model: Option<HookModel>,
-    /// The model the session's start named: what its start-up flag meant.
+    /// The model the owner's own start named: what its start-up flag meant.
     start_model: Option<String>,
 }
 
@@ -147,6 +147,12 @@ pub(crate) struct HookModel {
 }
 
 impl PaneEntry {
+    /// The owner is gone: what it said says nothing about the next one.
+    fn forget_model(&mut self) {
+        self.model = None;
+        self.start_model = None;
+    }
+
     /// Keep the model the pane's owner names. Never a subagent's or a nested
     /// CLI's. A `SessionStart` replaces what was known: one that names no
     /// model leaves it unknown, except after `/clear` or a compaction, where
@@ -162,7 +168,8 @@ impl PaneEntry {
             }
             return;
         };
-        if self.start_model.is_none() && self.model.is_none() && !same_run {
+        // Only a fresh start: a resume or a later hook may be on another.
+        if env.event == "SessionStart" && env.source_field.as_deref() == Some("startup") {
             self.start_model = Some(name.clone());
         }
         let moved = self.start_model.as_ref() != Some(&name);
@@ -330,6 +337,9 @@ pub fn ingest_with(
     }
     entry.counters.bump(verdict);
     entry.last_envelope_ms = Some(now);
+    if out.released_previous {
+        entry.forget_model();
+    }
     if verdict == IngestVerdict::Accepted {
         // DA22: the owner's `SessionEnd` releases its claim; a `/clear`
         // re-claims at once with its `SessionStart` (same process).
@@ -340,6 +350,9 @@ pub fn ingest_with(
         entry.cli_version = env.cli_version.clone().or(entry.cli_version.take());
         entry.source = Some(env.source.as_str());
         entry.note_model(&env, now);
+        if env.event == "SessionEnd" && env.agent_id.is_none() && !env.from_descendant && env.source_field.as_deref() != Some("clear") {
+            entry.forget_model();
+        }
     }
     st.totals.bump(verdict);
     if env.from_descendant {
@@ -408,6 +421,7 @@ pub fn sweep(procs: &dyn ProcessTable, is_live: &dyn Fn(&str) -> bool) -> Vec<St
     st.panes.retain(|pane, _| is_live(pane));
     for (pane, entry) in st.panes.iter_mut() {
         if entry.owner.release_if_dead(procs) {
+            entry.forget_model();
             released.push(pane.clone());
         }
     }
@@ -636,9 +650,13 @@ mod tests {
         assert_eq!(known_model(pane, &flag).as_deref(), Some("by-hand"));
         // No start seen (this daemon is newer than the session): a `/clear`
         // says what runs now, the flag only what ran at the start.
-        let pane = "33333333-3333-4333-8333-333333333333";
+        let pane = "33333333-3333-4333-8333-333333333338";
         start(pane, 100, "clear", Some("now"), 100);
         assert_eq!(known_model(pane, &flag).as_deref(), Some("now"));
+        // A resume isn't the start either: its model may be another.
+        let pane = "33333333-3333-4333-8333-333333333337";
+        start(pane, 100, "resume", Some("resumed"), 100);
+        assert_eq!(known_model(pane, &flag).as_deref(), Some("resumed"));
         // The switch, then a hook newer than it, both over the flag.
         let pane = "33333333-3333-4333-8333-333333333334";
         note_switched(pane, "switched", 100);
@@ -664,6 +682,53 @@ mod tests {
         }
         send(&agy, serde_json::json!({ "hookEventName": "Stop", "conversationId": "c" }), 300);
         assert_eq!(known_model(pane, &[]).as_deref(), Some("Model B"));
+        // Its subagent's conversation has the lead's as its root.
+        let hook = |conversation: &str, model: &str| {
+            serde_json::json!({ "hookEventName": "PreInvocation", "conversationId": conversation, "rootConversationId": "c", "modelName": model })
+        };
+        send(&agy, hook("c-sub", "Model Sub"), 400);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("Model B"));
+        send(&agy, hook("c", "Model C"), 500);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("Model C"));
+    }
+
+    /// What the pane's owner said goes with it: its end (not a `/clear`, the
+    /// same process goes on), and its process found gone, by the sweep or by
+    /// the next one's hook.
+    #[test]
+    fn a_models_word_goes_with_the_owner_who_gave_it() {
+        use crate::session_model::known_model;
+        let _g = LOCK.lock();
+        let procs = Procs::default();
+        procs.add(10, 1, 1).add(100, 10, 2).add(200, 100, 3).add(201, 100, 4);
+        let facts = |_: &str| Some(PaneFacts { child_pid: Some(100), known_conversation_id: None });
+        let send = |procs: &Procs, pane: &str, pid: i32, event: &str, source: &str, model: Option<&str>, at: i64| {
+            let body = serde_json::json!({ "hook_event_name": event, "session_id": "c", "source": source, "model": model });
+            ingest_with(&headers(pane, pid), body.to_string().as_bytes(), procs, &facts, OwnerCheckMode::Ancestry, at).0
+        };
+        let flag = ["--model".to_string(), "flag".to_string()];
+
+        let pane = "44444444-4444-4444-8444-444444444441";
+        send(&procs, pane, 200, "SessionStart", "startup", Some("one"), 100);
+        send(&procs, pane, 200, "SessionEnd", "clear", None, 200);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("one"));
+        assert_eq!(known_model(pane, &flag).as_deref(), Some("flag"));
+        send(&procs, pane, 200, "SessionEnd", "prompt_input_exit", None, 300);
+        assert_eq!(known_model(pane, &[]), None);
+
+        // The next process speaks for itself.
+        let pane = "44444444-4444-4444-8444-444444444442";
+        send(&procs, pane, 200, "SessionStart", "startup", Some("one"), 100);
+        let gone = Procs::default();
+        gone.add(10, 1, 1).add(100, 10, 2).add(201, 100, 4);
+        assert_eq!(send(&gone, pane, 201, "UserPromptSubmit", "", None, 200), IngestVerdict::Accepted);
+        assert_eq!(known_model(pane, &[]), None);
+
+        let pane = "44444444-4444-4444-8444-444444444443";
+        send(&procs, pane, 200, "SessionStart", "startup", Some("one"), 100);
+        assert_eq!(known_model(pane, &[]).as_deref(), Some("one"));
+        sweep(&gone, &|p| p == pane);
+        assert_eq!(known_model(pane, &[]), None);
     }
 
     #[test]

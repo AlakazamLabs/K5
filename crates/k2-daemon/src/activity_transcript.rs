@@ -337,8 +337,9 @@ pub(crate) fn kept_bound(sid: &str) -> i64 {
 /// The session went away: stop following it.
 pub fn untrack(session_id: &str) {
     crate::agy_pairing::untrack(session_id, now_ms());
-    crate::session_model::note_transcript(session_id, None);
     let removed = slots().lock().remove(session_id);
+    // After the slot: a pass that still reads the file sees it is gone.
+    crate::session_model::note_transcript(session_id, None);
     if let Some(slot) = removed {
         let had_one = has_conversation(session_id, &claims_by_session()) || slot.follower.lock().conversation.is_some();
         release_claim(&slot.follower.lock());
@@ -652,6 +653,9 @@ fn poll_one(sid: &str, slot: &Slot, now: i64) {
         // Reads a file and asks the hook registry: never under the lock.
         drop(f);
         crate::session_model::note_transcript(sid, path.as_deref());
+        if path.is_some() && !is_tracked(sid) {
+            crate::session_model::note_transcript(sid, None);
+        }
     }
 }
 
@@ -885,6 +889,7 @@ pub fn clear_for_tests() {
     slots().lock().clear();
     claimed().lock().clear();
     kept().lock().clear();
+    crate::session_model::clear_answers();
 }
 
 /// Start the follower thread, once per process (from the store's spawn).

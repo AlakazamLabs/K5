@@ -350,7 +350,11 @@ pub fn model_name(raw: &str) -> Option<String> {
 fn agy_fields(env: &mut HookEnvelope, obj: &serde_json::Map<String, Value>) {
     let s = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
     env.session_id = s(obj.get("conversationId"));
-    env.model = s(obj.get("modelName")).as_deref().and_then(model_name);
+    // A subagent's hooks come from the same process, on a conversation of its
+    // own under the lead's: its model isn't the session's.
+    let root = s(obj.get("rootConversationId"));
+    let subagent = root.is_some() && env.session_id.is_some() && root != env.session_id;
+    env.model = s(obj.get("modelName")).as_deref().and_then(model_name).filter(|_| !subagent);
     if let Some(call) = obj.get("toolCall") {
         env.tool_name = s(call.get("name"));
         env.tool_use_id = s(call.get("id"));
