@@ -147,6 +147,9 @@ const NAMES: [&str; 48] = [
 /// The same, from the workspace's folder.
 const BESIDE: [&str; 6] = [".claude", ".claude/skills", ".pi/skills", ".opencode", ".opencode/agent", ".opencode/agent/k2so.md"];
 
+/// Names that lead to a folder of somebody's, whatever [`lay`] has there.
+const TO_A_FOLDER: [&str; 2] = ["wakeup.md", "skills/qa-template99-overflow"];
+
 /// Every file below `dir` says [`THEIRS`].
 fn sign(dir: &Path) {
     if dir.is_file() {
@@ -165,7 +168,8 @@ fn nothing_outside_changes_whichever_name_is_a_link() {
     for asked in [true, false] {
         for dot in [".k2", ".k2so"] {
             let names = NAMES.iter().map(|n| Path::new(dot).join(n)).chain(BESIDE.iter().map(PathBuf::from));
-            for name in names {
+            let to_a_folder = TO_A_FOLDER.iter().map(|n| (Path::new(dot).join(n), true));
+            for (name, to_a_folder) in names.map(|n| (n, false)).chain(to_a_folder) {
                 let w = Ws::new();
                 lay(&w, dot);
                 let (at, out) = (w.ws.join(&name), w.top.join("out/it"));
@@ -173,6 +177,11 @@ fn nothing_outside_changes_whichever_name_is_a_link() {
                 if at.exists() {
                     fs::rename(&at, &out).unwrap();
                     sign(&out);
+                }
+                if to_a_folder {
+                    let _ = fs::remove_file(&out);
+                    w.put("out/it/SKILL.md", THEIRS);
+                    w.put("out/it/letter.txt", THEIRS);
                 }
                 symlink(&out, at.components().collect::<PathBuf>()).unwrap();
                 w.fence();
@@ -182,7 +191,7 @@ fn nothing_outside_changes_whichever_name_is_a_link() {
                 start(&w.path());
                 GATE_OFF.with(|g| g.set(false));
                 let after = all(&w.top.join("out"));
-                let case = format!("{} (asked: {asked})", name.display());
+                let case = format!("{}{} (asked: {asked})", name.display(), if to_a_folder { " to a folder" } else { "" });
                 if before != after {
                     wrong.push(format!("{case}: changed outside"));
                 }
