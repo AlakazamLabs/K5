@@ -21,11 +21,12 @@
 
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::fs_atomic::log_if_err;
 use crate::workspace::own_file;
 use crate::workspace::harness::HARNESS_WORKSPACE_FILES;
+use crate::workspace::migrations::archive_path_for;
 use crate::product_name;
 
 // ══════════════════════════════════════════════════════════════════════
@@ -170,11 +171,11 @@ pub fn teardown_workspace_harness_files(
         let aider_path = root.join(".aider.conf.yml");
         if let Some(archive) = find_latest_archive(project_path, ".aider.conf.yml") {
             match read_archive(project_path, &archive) {
-                Ok(body) => match own_file::write(project_path, &aider_path, &body) {
-                    Ok(()) => results.push(TeardownResult {
+                Ok(body) => match replace_kept(project_path, &aider_path, Some(&body)) {
+                    Ok(kept) => results.push(TeardownResult {
                         action: "restored".to_string(),
                         path: ".aider.conf.yml".to_string(),
-                        note: format!("Restored from archive: {}", archive.display()),
+                        note: format!("Restored from archive: {}{}", archive.display(), kept),
                     }),
                     Err(e) => results.push(TeardownResult {
                         action: "failed".to_string(),
@@ -193,20 +194,35 @@ pub fn teardown_workspace_harness_files(
                 }),
             }
         } else if aider_path.exists() {
-            log_if_err(
-                "teardown trash aider.conf.yml",
-                &aider_path,
-                crate::safe_delete::trash_or_remove(&aider_path),
-            );
-            results.push(TeardownResult {
-                action: "removed".to_string(),
-                path: ".aider.conf.yml".to_string(),
-                note: concat!("No prior archive — ", product_name!(), " scaffolded this file fresh; sent to Trash.").to_string(),
-            });
+            let (action, note) = match replace_kept(project_path, &aider_path, None) {
+                Ok(kept) => ("removed", format!("No prior archive{kept}")),
+                Err(e) => ("failed", format!("Left as it is: {e}")),
+            };
+            results.push(TeardownResult { action: action.to_string(), path: ".aider.conf.yml".to_string(), note });
         }
     }
 
     results
+}
+
+/// Put `new` in `file` (`None`: take the file away). What is there now may
+/// hold a person's own lines, so it is first moved to `migration/replaced`
+/// (not looked at by [`find_latest_archive`]). An error leaves it as it is.
+/// The answer says where it went, to end a note with.
+fn replace_kept(project_path: &str, file: &Path, new: Option<&str>) -> Result<String, String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let kept = archive_path_for(project_path, &format!("replaced/{name}"));
+    let there = fs::symlink_metadata(file).is_ok();
+    if there {
+        own_file::rename(project_path, file, &kept)?;
+    }
+    if let Some(Err(e)) = new.map(|text| own_file::write(project_path, file, text)) {
+        return Err(match there.then(|| own_file::rename(project_path, &kept, file)) {
+            Some(Err(_)) => format!("{e}; the present file is now {}", kept.display()),
+            _ => e,
+        });
+    }
+    Ok(if there { format!("; the present file is now {}", kept.display()) } else { String::new() })
 }
 
 /// An archive in the workspace's own `migration` folder, read only when it
@@ -294,3 +310,7 @@ pub fn k2_agents_teardown_workspace(
     };
     Ok(teardown_workspace_harness_files(&project_path, m))
 }
+
+#[cfg(test)]
+#[path = "teardown_tests.rs"]
+mod tests;

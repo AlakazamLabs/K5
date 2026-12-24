@@ -894,7 +894,7 @@ fn own_text(project_path: &str, source: &Path) -> Option<String> {
 }
 
 /// A new name in `.k2/migration/<relative_id's folder>/` for `relative_id`.
-fn archive_path_for(project_path: &str, relative_id: &str) -> PathBuf {
+pub(crate) fn archive_path_for(project_path: &str, relative_id: &str) -> PathBuf {
     let (subdir, leaf) = match relative_id.rsplit_once('/') {
         Some((parent, leaf)) => (Some(parent), leaf),
         None => (None, relative_id),
