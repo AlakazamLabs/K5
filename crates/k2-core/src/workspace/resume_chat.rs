@@ -1611,7 +1611,9 @@ mod tests {
             let path = format!("/fixture/n2-shape-{i}-{}", uuid::Uuid::new_v4());
             let project_id = insert_project(&path, None);
             write_claude_session(&guard.home, &path, bad);
-            assert!(crate::chat_history::claude_session_file_exists(bad, &path), "{bad:?}: on disk");
+            let hash = crate::chat_history::claude_project_hash(crate::chat_history::resolve_root_project_path(&path));
+            let file = guard.home.join(".claude").join("projects").join(hash).join(format!("{bad}.jsonl"));
+            assert!(file.is_file(), "{bad:?}: on disk");
             set_saved_session(&project_id, bad, "claude");
             for explicit in [false, true] {
                 match resolve_resume_chat_args_ex(&path, explicit) {
