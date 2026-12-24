@@ -577,8 +577,9 @@ async fn a_watch_reads_and_posts_a_thread_and_reaches_nothing_else() {
     assert!(ended.iter().any(|e| e["user"] == "threadpc" && e["outcome"] == "parent_ended"), "{ended:?}");
 }
 
-/// A workspace with a live main session (`cat`): (id, handle, its session).
-fn live_agent(home: &std::path::Path, prefix: &str) -> (String, String, std::sync::Arc<k2_core::terminal::DaemonPtySession>) {
+/// A workspace with a live main session (`cat`): (id, handle, its session,
+/// the agent CLI stand-in, kept while the session runs).
+fn live_agent(home: &std::path::Path, prefix: &str) -> (String, String, std::sync::Arc<k2_core::terminal::DaemonPtySession>, k2_core::test_env::AgentShim) {
     let (handle, folder) = seed_thread(home, prefix);
     let id: String = {
         let db = k2_core::db::shared();
@@ -589,36 +590,38 @@ fn live_agent(home: &std::path::Path, prefix: &str) -> (String, String, std::syn
     // reads for no input box, so a message goes in as it is sent: the
     // shared stand-in, which echoes. Who wrote a line doesn't depend on
     // the CLI.
-    let s = {
-        let _shim = k2_core::test_env::AgentShim::install();
-        k2_core::test_env::spawn_plain_pty(k2_core::terminal::DaemonPtyConfig {
-            program: Some("opencode".into()),
-            cwd: Some(folder),
-            ..Default::default()
-        })
-        .expect("pty")
-    };
+    let shim = k2_core::test_env::AgentShim::install();
+    let s = k2_core::test_env::spawn_plain_pty(k2_core::terminal::DaemonPtyConfig {
+        program: Some("opencode".into()),
+        cwd: Some(folder),
+        ..Default::default()
+    })
+    .expect("pty");
     k2_daemon::v2_session_map::register(id.clone(), s.clone());
     // The main chat's live session, as a spawn stamps it.
     let db = k2_core::db::shared();
     WorkspaceSession::save_active_terminal_id(&db.lock(), &id, &s.session_id.to_string()).expect("stamp");
-    (id, handle, s)
+    (id, handle, s, shim)
 }
 
 /// An Admin Agent acts on its own person's words (`Input::Person`). A watch's
 /// post reaches the same session as any other line (`Input::Reader`), for an
 /// Owner with no principal set and for the agent's own principal; the same
-/// login's phone, posting the same way, is the person.
+/// login's phone, posting the same way, is the person. Each check waits for
+/// the record of that post's own delivery (its Thread id), never for any
+/// change. Bite: treat the watch's post as its login's and the watch's
+/// record says `Person`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_watchs_post_is_never_the_persons_words() {
-    use k2_daemon::admin_agent::provenance::{last, Input};
+    use k2_daemon::admin_agent::provenance::{record, Input};
     let _g = lock();
     let home = HomeEnv::set();
     let d = test_harness::start(OWNER_TOKEN).await;
     let port = d.port;
     for (login, role, principal) in [("provown", Role::Owner, false), ("provadm", Role::Admin, true)] {
         add_login(login, role);
-        let (id, h, session) = live_agent(&home.tmp_home, "prv");
+        // The stand-in stays installed until the session ends.
+        let (id, h, session, _shim) = live_agent(&home.tmp_home, "prv");
         if principal {
             let db = k2_core::db::shared();
             db.lock().execute("UPDATE projects SET principal_login = ?1 WHERE id = ?2", params![login, id]).expect("principal");
@@ -628,26 +631,32 @@ async fn a_watchs_post_is_never_the_persons_words() {
         let w = redeem(port, &child_code(port, &phone, &device), &device, &[]);
         let watch = w["token"].as_str().expect("token").to_string();
         let sid = session.session_id.to_string();
-        let mut seen = None;
         for (who, tok) in [("phone", &phone), ("watch", &watch)] {
             let text = format!("from the {who}");
             let body = json!({ "addr": h, "text": text, "via": "compose" }).to_string();
             let r = http(port, "POST", "/cli/thread/post", Some(&body), &[&bearer(tok)]);
             assert_eq!(r.status, 200, "{login} {who}: {}", r.body);
             let msg = r.json()["id"].as_str().expect("id").to_string();
+            // The phone: its own post's words. The watch: its own post's
+            // delivery, recorded as reader content.
+            let want = if who == "phone" { Input::Person { msg: msg.clone() } } else { Input::Reader };
             let until = std::time::Instant::now() + Duration::from_secs(40);
-            let got = loop {
-                match last(&sid) {
-                    Some(now) if Some(&now) != seen.as_ref() => break now,
-                    _ if std::time::Instant::now() > until => panic!("{login} {who}: the post never reached the session"),
+            loop {
+                match record(&sid) {
+                    Some(r) if r.post.as_deref() == Some(msg.as_str()) && (who == "watch" || r.input == want) => break,
+                    _ if std::time::Instant::now() > until => panic!("{login} {who}: its post's delivery never reached the session ({:?})", record(&sid)),
                     _ => std::thread::sleep(Duration::from_millis(50)),
                 }
-            };
-            let want = if who == "phone" { Input::Person { msg } } else { Input::Reader };
-            assert_eq!(got.0, want, "{login} {who}");
-            seen = Some(got);
-            // `last` is stamped in seconds: the next line gets its own.
-            std::thread::sleep(Duration::from_millis(1100));
+            }
+            // Its delivery's record stays what it is while its steps finish.
+            let settle = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < settle {
+                let r = record(&sid).expect("a record");
+                if r.post.as_deref() == Some(msg.as_str()) {
+                    assert_eq!(r.input, want, "{login} {who}");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
         k2_daemon::v2_session_map::unregister(&id);
         session.kill();

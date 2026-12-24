@@ -558,7 +558,7 @@ fn card_waits_for(person: &Person, card: &DocMeta) -> bool {
     let Some(floor) = card.permission_floor.as_deref() else { return true };
     // pair.child.v1: a watch is told of no card only an Owner or Admin
     // answers, the owner's own watch included.
-    if crate::terminal::write_floor::watch_login().is_some() {
+    if crate::terminal::write_floor::as_watch() {
         return false;
     }
     if person.key == OWNER {

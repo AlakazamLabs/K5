@@ -67,12 +67,36 @@ thread_local! {
 #[derive(Clone)]
 pub struct Credential {
     token: String,
-    watch: Option<String>,
+    device: Device,
+}
+
+/// What a credential's session pass said of its device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Device {
+    /// Not a watch: a password login, a phone, or no session at all.
+    Other,
+    /// A watch's session, for its login.
+    Watch(String),
+    /// A session token whose store couldn't be read: as a watch whose
+    /// login can't be told (every login at most Member, never the person).
+    Unsure,
 }
 
 impl Credential {
+    /// From its own session-store pass.
     pub fn of(token: &str) -> Self {
-        Credential { token: token.to_string(), watch: crate::connect_users::watch_login(token) }
+        Credential::of_pass(token, &crate::connect_users::session_pass(token))
+    }
+
+    /// From the pass that authenticated the request ([`crate::connect_users::session_pass`]).
+    pub fn of_pass(token: &str, pass: &crate::connect_users::SessionPass) -> Self {
+        use crate::connect_users::{SessionDevice, SessionPass};
+        let device = match pass {
+            SessionPass::Live { device: SessionDevice::Watch { username, .. }, .. } => Device::Watch(username.clone()),
+            SessionPass::Live { .. } | SessionPass::NotLive => Device::Other,
+            SessionPass::Unreadable => Device::Unsure,
+        };
+        Credential { token: token.to_string(), device }
     }
 }
 
@@ -86,7 +110,16 @@ impl From<&str> for Credential {
 /// asked (an agent start's record). Memory only. Outside a [`scope`], a
 /// no-op.
 pub fn set_credential(token: Option<&str>) {
-    let credential = token.map(Credential::of);
+    keep_credential(token.map(Credential::of));
+}
+
+/// [`set_credential`] with the device from the pass that authenticated the
+/// request, never a pass of its own.
+pub fn set_credential_from(token: Option<&str>, pass: &crate::connect_users::SessionPass) {
+    keep_credential(token.map(|t| Credential::of_pass(t, pass)));
+}
+
+fn keep_credential(credential: Option<Credential>) {
     let _ = CREDENTIAL.try_with(|c| *c.borrow_mut() = credential);
 }
 
@@ -102,10 +135,31 @@ pub fn credential() -> Option<String> {
 }
 
 /// The login whose watch made the request the current work belongs to;
-/// `None` when no watch did. A watch acts for its login as a Member, and is
-/// never "the person" where K2 trusts a person's own words more.
+/// `None` when no watch did, or when which login can't be told
+/// ([`as_watch`]). A watch acts for its login as a Member, and is never "the
+/// person" where K2 trusts a person's own words more.
 pub fn watch_login() -> Option<String> {
-    carried().and_then(|c| c.watch)
+    carried().and_then(|c| match c.device {
+        Device::Watch(login) => Some(login),
+        Device::Other | Device::Unsure => None,
+    })
+}
+
+/// The request the current work belongs to is a watch's, or a session's
+/// whose device couldn't be read (counted as a watch).
+pub fn as_watch() -> bool {
+    carried().is_some_and(|c| c.device != Device::Other)
+}
+
+/// Does a role read by name for `username` count as a watch's (at most
+/// Member) in the current work? Its own watch's login; every login when the
+/// device couldn't be read.
+pub fn capped_as_watch(username: &str) -> bool {
+    carried().is_some_and(|c| match c.device {
+        Device::Watch(login) => login.eq_ignore_ascii_case(username.trim()),
+        Device::Unsure => true,
+        Device::Other => false,
+    })
 }
 
 /// Run `f` on this thread for the request that carried `credential`; the

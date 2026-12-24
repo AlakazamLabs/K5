@@ -1907,8 +1907,7 @@ pub fn must_change_password_usernames() -> Result<std::collections::HashSet<Stri
 /// at most Member here ([`crate::terminal::write_floor::watch_login`]).
 pub fn role_for_user(username: &str) -> Option<Role> {
     let role = stored_role(username)?;
-    let watch = crate::terminal::write_floor::watch_login();
-    Some(if watch.is_some_and(|w| w.eq_ignore_ascii_case(username.trim())) { role.min(Role::Member) } else { role })
+    Some(if crate::terminal::write_floor::capped_as_watch(username) { role.min(Role::Member) } else { role })
 }
 
 /// The role in the login's row, whoever asks: for who a login IS (the
@@ -3167,7 +3166,7 @@ fn validate_session_record(token: &str) -> Option<ValidSession> {
         // name would read as the owner token or an agent (fail closed).
         Lookup::Live(v) if is_reserved_username(&v.username) => None,
         Lookup::Live(v) => Some(v),
-        Lookup::DeviceEnded | Lookup::Unknown => None,
+        Lookup::DeviceEnded | Lookup::Unknown | Lookup::StoreError => None,
     }
 }
 
@@ -3189,6 +3188,8 @@ enum Lookup {
     /// (its tombstone, or its record found invalid and removed just now).
     DeviceEnded,
     Unknown,
+    /// The store couldn't be read or written: nothing is known.
+    StoreError,
 }
 
 /// [`validate_session_record`] plus the ended-device check, in the SAME
@@ -3300,7 +3301,7 @@ fn lookup_session(token: &str) -> Lookup {
             }
         }
     });
-    result.unwrap_or(Lookup::Unknown)
+    result.unwrap_or(Lookup::StoreError)
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -3400,7 +3401,7 @@ pub fn token_state(token: &str) -> TokenState {
     match lookup_session(token) {
         Lookup::Live(_) => TokenState::Live,
         Lookup::DeviceEnded => TokenState::DeviceEnded,
-        Lookup::Unknown => TokenState::Unknown,
+        Lookup::Unknown | Lookup::StoreError => TokenState::Unknown,
     }
 }
 /// Live device sessions per person; pairing another phone past this ends

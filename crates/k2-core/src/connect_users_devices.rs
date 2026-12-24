@@ -311,8 +311,14 @@ pub enum SessionDevice {
 /// The live session `token` and what device it is; `None` for anything
 /// that isn't a live session. One session-store pass.
 pub fn session_device(token: &str) -> Option<SessionDevice> {
-    let v = validate_session_record(token)?;
-    Some(match v.device {
+    match lookup_session(token) {
+        Lookup::Live(v) if !is_reserved_username(&v.username) => Some(device_of(v)),
+        _ => None,
+    }
+}
+
+fn device_of(v: ValidSession) -> SessionDevice {
+    match v.device {
         None => SessionDevice::Password { username: v.username },
         Some(d) if d.is_child() => SessionDevice::Watch {
             username: v.username,
@@ -320,7 +326,50 @@ pub fn session_device(token: &str) -> Option<SessionDevice> {
             parent_id: d.parent.unwrap_or_default(),
         },
         Some(_) => SessionDevice::Phone { username: v.username, session_id: v.session_id },
-    })
+    }
+}
+
+/// What one pass over the session store says of a request's token: the
+/// role check, the login it writes for and its credential's device all read
+/// this one answer, so they never differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionPass {
+    /// A live session: its role (a watch's at most Member) and device.
+    Live { role: Role, device: SessionDevice },
+    /// Not a live session: not shaped like one, the owner token, unknown,
+    /// ended, or a login with a reserved name.
+    NotLive,
+    /// Shaped like a session token, and the session or login store couldn't
+    /// be read: nothing about it is known. Counts as a watch whose login
+    /// can't be told: never the person, never more than a Member.
+    Unreadable,
+}
+
+impl SessionPass {
+    /// The login and role of a live session.
+    pub fn login(&self) -> Option<(&str, Role)> {
+        match self {
+            SessionPass::Live { role, device: SessionDevice::Password { username } | SessionDevice::Phone { username, .. } | SessionDevice::Watch { username, .. } } => {
+                Some((username.as_str(), *role))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// [`SessionPass`] for `token`: one session-store pass.
+pub fn session_pass(token: &str) -> SessionPass {
+    let owner = crate::hook_config::get_token();
+    if !looks_like_session_token(token) || (!owner.is_empty() && bool::from(token.as_bytes().ct_eq(owner.as_bytes()))) {
+        return SessionPass::NotLive;
+    }
+    match lookup_session(token) {
+        Lookup::Live(v) if is_reserved_username(&v.username) => SessionPass::NotLive,
+        Lookup::Live(v) => SessionPass::Live { role: v.role, device: device_of(v) },
+        Lookup::StoreError => SessionPass::Unreadable,
+        Lookup::DeviceEnded | Lookup::Unknown if store_unreadable() => SessionPass::Unreadable,
+        Lookup::DeviceEnded | Lookup::Unknown => SessionPass::NotLive,
+    }
 }
 
 /// The login whose watch `token` is; `None` for anything but a live watch.

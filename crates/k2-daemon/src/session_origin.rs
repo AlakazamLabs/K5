@@ -441,10 +441,18 @@ pub fn register_write_check() {
 /// write into a live session the request makes. `token`: the request's one
 /// credential, the one every gate judged (`effective_auth_query`'s).
 pub fn name_request(token: Option<&str>) {
+    let pass = k2_core::connect_users::session_pass(token.unwrap_or(""));
+    name_request_pass(token, &pass);
+}
+
+/// [`name_request`] from the pass that authenticated the request: the login
+/// it acts for and its credential's device are that pass's, never another.
+pub fn name_request_pass(token: Option<&str>, pass: &k2_core::connect_users::SessionPass) {
     let token = token.filter(|t| !t.is_empty());
     register_write_check();
-    k2_core::terminal::write_floor::set_request(below_admin_login(token));
-    k2_core::terminal::write_floor::set_credential(token);
+    let below = pass.login().filter(|(_, role)| !k2_core::connect_users::can_manage_users(*role)).map(|(user, _)| user.to_string());
+    k2_core::terminal::write_floor::set_request(token.and(below));
+    k2_core::terminal::write_floor::set_credential_from(token, pass);
 }
 
 /// Who the current request is, when a person's credential made it: `owner`
@@ -877,6 +885,36 @@ mod tests {
             assert_eq!(below_admin_login(Some(&phone)), None, "the Admin's phone isn't held");
         });
     }
+    /// A request's credential and the login it writes for are the one pass
+    /// that authenticated it, never a later one: a watch's session that ends
+    /// after that pass still reads as a watch for the rest of the request,
+    /// and the route's own check refuses it. Bite: build the credential in
+    /// name_request_pass via a second lookup instead of pass.
+    #[test]
+    fn a_requests_credential_is_its_authenticating_pass_and_an_ended_session_is_refused() {
+        use k2_core::connect_users as cu;
+        use k2_core::terminal::write_floor;
+        crate::test_support::with_temp_home(|| {
+            cu::add_user("passpc", "password123").expect("add_user");
+            cu::set_role("passpc", cu::Role::Admin).expect("admin");
+            let epoch = cu::live_user_epoch("passpc").expect("epoch");
+            let phone = cu::create_device_session("passpc", epoch, "ios-b", "Phone", "user:passpc", true).expect("phone");
+            let sid = cu::validate_device_session(&phone).expect("live").1;
+            let watch = cu::create_child_session("passpc", epoch, &sid, "watch-b", "Watch", true).expect("watch").token;
+            let pass = cu::session_pass(&watch);
+            assert_eq!(pass.login(), Some(("passpc", cu::Role::Member)), "{pass:?}");
+            assert!(cu::logout_session(&watch).is_some(), "the watch's session ends after the pass");
+            let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+            rt.block_on(write_floor::scope(async {
+                name_request_pass(Some(&watch), &pass);
+                assert_eq!(write_floor::watch_login().as_deref(), Some("passpc"), "the pass's device");
+                assert!(write_floor::as_watch());
+                assert_eq!(write_floor::acting().as_deref(), Some("passpc"), "writes as a login below Admin");
+                assert!(!crate::routes::http::token_ok(&format!("token={watch}"), "not-the-owner"), "the route's own check refuses it");
+            }));
+        });
+    }
+
     use serde_json::json;
 
     fn args(a: &[&str]) -> Vec<String> {

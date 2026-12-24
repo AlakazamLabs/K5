@@ -20,7 +20,6 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use k2_core::inject_flow::compile_inject_flow;
 use k2_core::models::engine::{Level, TestResult, Tested, TestedLine};
 use k2_core::models::local::{self, Tried};
 use k2_core::models::profile::{Brief, ConversationId, Part, Profile, StopKey};
@@ -553,7 +552,8 @@ impl<'a> Test<'a> {
         let Some(live) = &self.live else { return false };
         let body = if live.bracketed_paste_active() { format!("\x1b[200~{text}\x1b[201~") } else { text.to_string() }.into_bytes();
         let mut t = Screen(live);
-        crate::inject_steps::run(compile_inject_flow(keys, &body), &body, false, 0, &mut t) == crate::inject_steps::StepsEnd::Delivered
+        let (actions, text_at) = crate::inject_steps::compile(keys, &body);
+        crate::inject_steps::run(actions, text_at, false, 0, &mut t) == crate::inject_steps::StepsEnd::Delivered
     }
 
     fn said(&self) -> usize {

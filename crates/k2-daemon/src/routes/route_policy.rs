@@ -311,14 +311,42 @@ pub fn watch_allows(method: &str, path: &str, query: &str) -> bool {
 /// live child session (a watch); everything else (no token, the owner
 /// token, a phone, a password login, a passport, a pass) is `None`.
 pub fn child_gate(method: &str, path: &str, query: &str, owner_token: &str) -> Option<CliResponse> {
+    child_gate_pass(method, path, query, owner_token, &request_pass(query, owner_token))
+}
+
+/// The request's one session-store pass ([`k2_core::connect_users::session_pass`]);
+/// no token, an empty one or the owner token never reaches the store.
+pub fn request_pass(query: &str, owner_token: &str) -> k2_core::connect_users::SessionPass {
+    match super::http::extract_token(query) {
+        Some(tok) if !tok.is_empty() && !super::http::ct_eq_token(tok, owner_token) => k2_core::connect_users::session_pass(tok),
+        _ => k2_core::connect_users::SessionPass::NotLive,
+    }
+}
+
+/// [`child_gate`] on the request's one session pass. A session token whose
+/// store can't be read is refused on every path (503
+/// `auth_store_unreadable`): nobody can tell whether it is a watch.
+pub fn child_gate_pass(method: &str, path: &str, query: &str, owner_token: &str, pass: &k2_core::connect_users::SessionPass) -> Option<CliResponse> {
+    use k2_core::connect_users::{SessionDevice, SessionPass};
     let tok = super::http::extract_token(query)?;
     if tok.is_empty() || super::http::ct_eq_token(tok, owner_token) {
         return None;
     }
-    if !k2_core::connect_users::is_live_child_session(tok) {
-        return None;
+    match pass {
+        SessionPass::Unreadable => Some(auth_store_unreadable()),
+        SessionPass::Live { device: SessionDevice::Watch { .. }, .. } => (!watch_allows(method, path, query)).then(watch_route_refused),
+        SessionPass::Live { .. } | SessionPass::NotLive => None,
     }
-    (!watch_allows(method, path, query)).then(watch_route_refused)
+}
+
+/// 503 `auth_store_unreadable`: a session token's store couldn't be read,
+/// so who or what device made the request is unknown.
+pub(crate) fn auth_store_unreadable() -> CliResponse {
+    CliResponse {
+        status: "503 Service Unavailable",
+        content_type: "application/json",
+        body: concat!(r#"{"error":"auth_store_unreadable","message":""#, product_name!(), r#" couldn't read its sign-in records just now; try again."}"#).to_string(),
+    }
 }
 
 // The rows of [`ROUTES`]: one file per busy first path segment
@@ -823,6 +851,18 @@ pub fn role_gate(
     query: &str,
     owner_token: &str,
 ) -> Option<CliResponse> {
+    role_gate_pass(method, path, query, owner_token, &request_pass(query, owner_token))
+}
+
+/// [`role_gate`] on the request's one session pass (the dispatcher's, which
+/// its credential reads too).
+pub fn role_gate_pass(
+    method: &str,
+    path: &str,
+    query: &str,
+    owner_token: &str,
+    pass: &k2_core::connect_users::SessionPass,
+) -> Option<CliResponse> {
     if !path.starts_with("/cli/") {
         return None;
     }
@@ -833,8 +873,8 @@ pub fn role_gate(
     // L6: the session and its role from ONE read of the login store. Not a
     // live session: the per-route gates decide, unless it is shaped like a
     // login session and the store can't be read (then 503, never through).
-    let Some((_username, role)) = k2_core::connect_users::validate_session_role(tok) else {
-        return session_shaped_and_unreadable(tok).then(role_unreadable);
+    let Some((_username, role)) = pass.login() else {
+        return (*pass == k2_core::connect_users::SessionPass::Unreadable).then(role_unreadable);
     };
     // The permission-cards rows are unclassified while that switch is off.
     let Some(route) = live_row(path) else {
@@ -2143,6 +2183,32 @@ mod tests {
             // Non-login credentials are not affected.
             assert!(role_gate("GET", "/cli/projects/list", &format!("token={OWNER}"), OWNER).is_none());
             assert!(role_gate("GET", "/cli/projects/list", "token=sid-1.secret", OWNER).is_none());
+        });
+    }
+
+    /// A session token whose session store can't be read is refused on
+    /// every path at the watch gate (503 `auth_store_unreadable`), never let
+    /// through as "no watch"; the dispatcher's own owner token never reaches
+    /// the store. Bites: answer `Unreadable` with `None` in
+    /// `child_gate_pass`; drop the owner check in `request_pass`.
+    #[test]
+    fn an_unreadable_session_store_refuses_a_session_token_on_every_path() {
+        use k2_core::connect_users::SessionPass;
+        crate::test_support::with_temp_home(|| {
+            let tok = session("rp_sess_unread", Role::Owner);
+            let q = format!("token={tok}");
+            assert!(child_gate("GET", "/events", &q, OWNER).is_none(), "readable: a password sign-in passes");
+            std::fs::write(connect_users::sessions_store_path(), "{ not json").expect("break the session store");
+            for (m, p) in [("GET", "/events"), ("GET", "/status"), ("GET", "/v1/sandboxes"), ("POST", "/hook/complete"), ("GET", "/cli/thread/unread")] {
+                let r = child_gate(m, p, &q, OWNER).unwrap_or_else(|| panic!("{m} {p} must not pass with an unreadable session store"));
+                assert_eq!(r.status, "503 Service Unavailable", "{m} {p}: {}", r.body);
+                assert!(r.body.contains("auth_store_unreadable"), "{}", r.body);
+            }
+            let owner = "ab".repeat(32);
+            let oq = format!("token={owner}");
+            assert_eq!(request_pass(&oq, &owner), SessionPass::NotLive, "the owner token never reaches the store");
+            assert!(child_gate("GET", "/events", &oq, &owner).is_none());
+            assert!(child_gate("GET", "/events", "token=k2sk_not_a_session", OWNER).is_none(), "not shaped like a session");
         });
     }
 

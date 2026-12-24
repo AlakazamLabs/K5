@@ -46,6 +46,9 @@ impl LiveSession {
         if let Some(why) = crate::retire_guard::session_blocked(&self.0) {
             return Err(std::io::Error::other(why.error()));
         }
+        // What the session read last: reader content, unless these are
+        // the open delivery's own bytes (`admin_agent::provenance`).
+        crate::admin_agent::provenance::wrote(&self.0.session_id.to_string());
         // DaemonPtySession::try_write takes Cow<'static, [u8]>.
         // We have a borrowed slice with no lifetime extension
         // available, so copy. Hot path is single-keystroke

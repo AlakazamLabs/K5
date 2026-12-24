@@ -72,7 +72,7 @@ pub enum Asker {
 /// Who the current request is, for `workspace_id`.
 pub fn asker(workspace_id: &str) -> Asker {
     let Some(p) = crate::caller_workspace::request_principal() else {
-        let watch = k2_core::terminal::write_floor::watch_login().is_some();
+        let watch = k2_core::terminal::write_floor::as_watch();
         return if !watch && crate::session_origin::request_opener().is_some() { Asker::Person } else { Asker::Server };
     };
     if p.workspace_uuid.trim() != workspace_id {

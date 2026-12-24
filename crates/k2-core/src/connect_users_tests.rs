@@ -3022,6 +3022,42 @@ fn a_watchs_login_reads_as_a_member_wherever_its_role_is_looked_up() {
     });
 }
 
+/// A session token whose session store can't be read counts as a watch, a
+/// password sign-in's and a phone's too: never the person, every login read
+/// as at most Member. A credential made from the pass that authenticated
+/// keeps that pass's device whatever the store says later. Bite: treat a
+/// store error as Lookup::Unknown in lookup_session.
+#[test]
+fn an_unreadable_session_store_makes_a_session_credential_count_as_a_watch() {
+    use crate::terminal::write_floor::{as_watch, watch_login, with_credential, Credential};
+    with_temp_home(|| {
+        add_user("pcunr", "password1").expect("add");
+        set_role("pcunr", Role::Owner).expect("role");
+        let p = phone("pcunr", "ios-u");
+        let w = watch("pcunr", &p, "watch-u");
+        let signed_in = create_session("pcunr");
+        let passed = session_pass(&w.token);
+        assert!(matches!(&passed, SessionPass::Live { device: SessionDevice::Watch { .. }, role: Role::Member }), "{passed:?}");
+        for tok in [p.as_str(), signed_in.as_str()] {
+            with_credential(Some(tok.into()), || assert!(!as_watch() && role_for_user("pcunr") == Some(Role::Owner), "readable: the person"));
+        }
+        let path = sessions_store_path();
+        std::fs::write(&path, b"{ not json").expect("break the session store");
+        for (who, tok) in [("watch", w.token.as_str()), ("phone", p.as_str()), ("sign-in", signed_in.as_str())] {
+            assert_eq!(session_pass(tok), SessionPass::Unreadable, "{who}");
+            with_credential(Some(tok.into()), || {
+                assert!(as_watch(), "{who}: counts as a watch");
+                assert_eq!(role_for_user("pcunr"), Some(Role::Member), "{who}: at most Member");
+                assert!(!is_active_owner_or_admin("pcunr"), "{who}");
+            });
+        }
+        // The authenticating pass's device, kept: still the watch's login.
+        with_credential(Some(Credential::of_pass(&w.token, &passed)), || assert_eq!(watch_login().as_deref(), Some("pcunr")));
+        // Not shaped like a session: no store, no watch.
+        with_credential(Some("k2sk_not_a_session".into()), || assert!(!as_watch()));
+    });
+}
+
 /// Nobody reads the unclamped role but the few places that ask who a login
 /// IS. A new caller has to be added here on purpose; a route that decides
 /// what a request may do uses `role_for_user`.

@@ -357,6 +357,8 @@ pub fn queue(session_id: &str, tag: &Tag, text: &str, stalled: bool, facts: &com
         Err(_) => return Err(PaneAnswer::failed_now(session_id, "the pane's queue could not be read")),
     }
     let command = Command::Deliver { delivery_id: tag.delivery_id.clone(), text: text.to_owned(), source: tag.source };
+    // A pane's turn is reader content for what the session read last.
+    crate::admin_agent::provenance::wrote(session_id);
     match commands::queue_for(session_id, &command, facts) {
         Ok(q) => {
             if facts.typed_form.is_some() {
@@ -586,6 +588,7 @@ pub fn deliver_bypassing(session_id: &str, text: &str) -> bool {
             let clean = crate::workspace_msg::pane_clean(text, false);
             let cmd = Command::Deliver { delivery_id: tag.delivery_id.clone(), text: clean, source: tag.source };
             let facts = commands::QueueFacts { workspace: workspace_of_live(session_id), untrusted: false, sidecar: None, typed_form: None };
+            crate::admin_agent::provenance::wrote(session_id);
             match commands::queue_for(session_id, &cmd, &facts) {
                 Ok(q) => {
                     log_debug!("[pane-deliver] session={session_id}: signals queued as command {} ({})", q.seq, q.state);

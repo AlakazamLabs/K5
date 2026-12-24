@@ -1654,9 +1654,11 @@ async fn handle_one_request(
     // (`/cli/*`, sockets, `/events`, `/status`, `/v1/*`, `/hook/*`): 403
     // `watch_route_refused` for the rest, before the role gate and the
     // route match. Nothing else is touched.
-    if let Some(r) =
-        super::route_policy::child_gate(&method, &path, &query, state.token.as_str())
-    {
+    // One pass over the session store for the request's token (never for
+    // the owner token): this gate, the role check, the login its writes act
+    // for and its credential's device all read it. Unreadable: 503 here.
+    let pass = super::route_policy::request_pass(&query, state.token.as_str());
+    if let Some(r) = super::route_policy::child_gate_pass(&method, &path, &query, state.token.as_str(), &pass) {
         let _ = stream.read(&mut buf).await;
         super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         return DispatchOutcome::Done;
@@ -1669,16 +1671,14 @@ async fn handle_one_request(
     // federation envelopes pass straight through to the per-route gates.
     // A login below the route's floor gets 403 `role_required`; a login
     // on a path missing from the table gets 404 `route_unclassified`.
-    if let Some(r) =
-        super::route_policy::role_gate(&method, &path, &query, state.token.as_str())
-    {
+    if let Some(r) = super::route_policy::role_gate_pass(&method, &path, &query, state.token.as_str(), &pass) {
         super::http::drain_request(&mut *stream, &mut buf).await;
         super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         return DispatchOutcome::Done;
     }
     // 0.46.20: every write into a live session this request makes acts
     // for its login when that is below Admin (`write_floor`).
-    crate::session_origin::name_request(super::http::extract_token(&query));
+    crate::session_origin::name_request_pass(super::http::extract_token(&query), &pass);
     crate::cli_usage::note_tcp(&headers_blob, &query, state.token.as_str()).await;
     // 0.47.7: which agent this change is by, for the record only.
     crate::agent_activity::note_tcp(&method, &path, &query, &headers_blob, state.token.as_str(), ingress == Ingress::Loopback);

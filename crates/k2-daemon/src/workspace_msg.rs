@@ -1852,7 +1852,8 @@ pub(crate) fn type_first_turn(session_id: &SessionId, payload: &str, ceiling: Du
 /// A live session as [`crate::inject_steps::Terminal`].
 struct LiveTerminal<'a> {
     live: &'a session_lookup::LiveSession,
-    untrusted: bool,
+    /// What the session reads from this delivery ([`crate::admin_agent::provenance`]).
+    delivery: crate::admin_agent::provenance::Delivery,
     /// Check for a prompt before each key after the text (0357 on).
     check_prompt: bool,
 }
@@ -1875,7 +1876,7 @@ impl crate::inject_steps::Terminal for LiveTerminal<'_> {
         std::thread::sleep(Duration::from_millis(ms));
     }
     fn text_accepted(&mut self) {
-        crate::admin_agent::provenance::note(&self.live.session_id().to_string(), self.untrusted);
+        self.delivery.text_in();
         // A turn went in: an open-ended sidecar's id counts (we-choose@1).
         crate::sidecar_custom::progressed(&self.live.session_id());
     }
@@ -2295,8 +2296,10 @@ fn submit_owed(live: &session_lookup::LiveSession, untrusted: bool, from: u32) -
         return Tried::Open { session: Some(session), progress: owed(from) };
     }
     let flow = crate::session_preset::message_keys(live).unwrap_or_else(|_| k2_core::inject_flow::default_inject_flow());
-    let mut term = LiveTerminal { live, untrusted, check_prompt: true };
-    match crate::inject_steps::run(crate::inject_steps::submit_steps(&flow, from), crate::inject_steps::TEXT_MARK, true, from, &mut term) {
+    // Its Returns only: never its person's words afresh.
+    let delivery = crate::admin_agent::provenance::Delivery::resume(&session, untrusted);
+    let mut term = LiveTerminal { live, delivery, check_prompt: true };
+    match crate::inject_steps::run(crate::inject_steps::submit_steps(&flow, from), None, true, from, &mut term) {
         StepsEnd::Delivered => Tried::Typed { session, busy: None, woke: false, wake_ms: None },
         StepsEnd::TypedAtPrompt { done } => Tried::Open { session: Some(session), progress: owed(done) },
         StepsEnd::TypedStalled { done } => Tried::LaterSubmitOnly("the terminal isn't reading its input", owed(done)),
@@ -2379,30 +2382,36 @@ fn inject_framed_locked_as(
             k2_core::inject_flow::default_inject_flow()
         }
     };
-    let mut actions = k2_core::inject_flow::compile_inject_flow(&flow, &body);
+    let (mut actions, mut text_at) = crate::inject_steps::compile(&flow, &body);
     // The text is in, its Enter isn't: where is it now?
     let mut text_in = false;
     if typed {
         match where_is(&clean, &look) {
             TextIs::InTheBox => {
                 // Enter alone: the steps after the paste.
-                let paste = actions.iter().position(|a| matches!(a, k2_core::inject_flow::InjectAction::Write(w) if *w == body));
-                if let Some(i) = paste {
+                if let Some(i) = text_at.take() {
                     actions.drain(..=i);
                 }
                 text_in = true;
             }
             // Someone sent it from the terminal meanwhile: never twice.
-            TextIs::Sent => return (InjectOutcome::Delivered, busy),
+            // What the session read: as for its Enter alone.
+            TextIs::Sent => {
+                drop(crate::admin_agent::provenance::Delivery::resume(&live.session_id().to_string(), untrusted));
+                return (InjectOutcome::Delivered, busy);
+            }
             // The prompt swallowed it: typed again, whole.
             TextIs::Gone => {}
         }
     }
     // What this session read last (a K5 Admin Agent's loosenings need its
-    // person's own words or its policy, never reader content): recorded
-    // when the text is accepted, never for a refused one.
-    let mut term = LiveTerminal { live, untrusted, check_prompt: true };
-    (outcome_of(crate::inject_steps::run(actions, &body, text_in, 0, &mut term)), busy)
+    // person's own words or its policy, never reader content): `Reader`
+    // before any byte; its person's words once its own text is accepted.
+    // An Enter alone keeps only its own delivery's record.
+    let sid = live.session_id().to_string();
+    let delivery = if text_in { crate::admin_agent::provenance::Delivery::resume(&sid, untrusted) } else { crate::admin_agent::provenance::Delivery::begin(&sid, untrusted) };
+    let mut term = LiveTerminal { live, delivery, check_prompt: true };
+    (outcome_of(crate::inject_steps::run(actions, text_at, text_in, 0, &mut term)), busy)
 }
 
 /// 0357 off: the chokepoint exactly as it was before 0.47.5 (c69abfea7c's
@@ -2496,10 +2505,11 @@ fn inject_framed_locked_before_0475(
             k2_core::inject_flow::default_inject_flow()
         }
     };
-    let actions = k2_core::inject_flow::compile_inject_flow(&flow, &body);
-    // What this session read last: recorded when the text is accepted.
-    let mut term = LiveTerminal { live, untrusted, check_prompt: false };
-    (outcome_of(crate::inject_steps::run(actions, &body, false, 0, &mut term)), busy)
+    let (actions, text_at) = crate::inject_steps::compile(&flow, &body);
+    // What this session read last: `Reader` before any byte.
+    let delivery = crate::admin_agent::provenance::Delivery::begin(&live.session_id().to_string(), untrusted);
+    let mut term = LiveTerminal { live, delivery, check_prompt: false };
+    (outcome_of(crate::inject_steps::run(actions, text_at, false, 0, &mut term)), busy)
 }
 
 /// "Messages wait while the agent asks something" (0357) for the workspace
@@ -3266,6 +3276,7 @@ fn wake_sidecar_and_fire(
     };
     if outcome.launch_prompt_attached() && !outcome.reused {
         log_debug!("[msg/wake] launch-param attached; skipping post-spawn inject");
+        crate::admin_agent::provenance::wrote(&outcome.session_id.to_string());
         crate::active_reaper::note_workspace_need(project_id);
         return MsgResponse::ok_woke(
             target_id,
@@ -3834,6 +3845,8 @@ fn wake_and_fire(
     if outcome.launch_prompt_attached() && !outcome.reused {
         let wake_ms = wake_start.elapsed().as_millis() as u64;
         log_debug!("[msg/wake] launch-param attached; skipping post-spawn inject");
+        // On its command line: reader content, as any line typed in.
+        crate::admin_agent::provenance::wrote(&outcome.session_id.to_string());
         crate::active_reaper::note_workspace_need(project_id);
         return MsgResponse::ok_woke(target_id, branch, wake_ms);
     }

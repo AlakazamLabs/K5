@@ -350,6 +350,7 @@ pub(super) fn type_kept(live: &session_lookup::LiveSession, k: &k2_core::pane::c
         // The raw CLI closed before it could be typed: a new command.
         let cmd = k5_agent_link::Command::Deliver { delivery_id: turn.tag.delivery_id.clone(), text: k.text.clone(), source: turn.tag.source };
         let facts = k2_core::pane::commands::QueueFacts { workspace: k.workspace.clone(), untrusted: k.untrusted, sidecar: k.sidecar.clone(), typed_form: None };
+        crate::admin_agent::provenance::wrote(&k.session_id);
         let requeued = k2_core::pane::commands::queue_for(&k.session_id, &cmd, &facts);
         let db = k2_core::db::shared();
         let conn = db.lock();

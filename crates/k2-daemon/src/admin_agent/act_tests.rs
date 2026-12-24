@@ -755,7 +755,7 @@ fn a_system_row_never_authorises_a_loosening() {
     assert!(!provenance::is_agents_person(&w.b, Some(&system)), "not even with a principal named k2");
     // The person's words, then K2's notice typed in after them.
     provenance::set_for_tests(w.me.session_id(), Input::Person { msg: "m1".into() });
-    provenance::note(w.me.session_id(), false);
+    provenance::wrote(w.me.session_id());
     let (s, v) = set_as(&w.me, json!({ "workspace": w.b, "switch": "gardens_manage", "value": true, "why": "x", "source": "person" }));
     assert_eq!((s, code(&v)), (409, code::SOURCE_NOT_PERSON), "{v}");
     assert!(!gardens(&w.b), "nothing changed");

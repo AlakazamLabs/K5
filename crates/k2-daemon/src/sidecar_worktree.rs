@@ -509,6 +509,7 @@ fn handle_interrupt(caller: &Caller, body: &[u8]) -> Result<Value, Refused> {
             // The raw CLI opened meanwhile: the key.
         }
     }
+    crate::admin_agent::provenance::wrote(&session.session_id.to_string());
     if let Err(e) = session.try_write(bytes) {
         return Err(Refused::new("not_delivered", 409, format!("the interrupt didn't reach the sidecar: {}", std::io::Error::from(e))));
     }

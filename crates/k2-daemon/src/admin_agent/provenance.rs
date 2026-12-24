@@ -3,14 +3,29 @@
 //! its accepted policy, never on content it reads (mail, tickets, App
 //! guests, web pages, files, other agents' messages, other servers).
 //!
-//! The daemon types every line into a session at one chokepoint
-//! (`workspace_msg`'s framed inject), so it knows the last thing each
-//! session was given. A line counts as its person's only when the Thread's
-//! compose arm marks it so ([`as_person`]; S2): the person's own post from
-//! the compose bar (unbound, no widget origin) by the agent's own person
+//! A line counts as its person's only when the Thread's compose arm marks
+//! it so ([`as_person`]; S2): the person's own post from the compose bar
+//! (unbound, no widget origin) by the agent's own person
 //! ([`is_agents_person`]). Card answers, Members' `/cli/thread` posts,
 //! widgets, guests and K2's own lines never are, whatever any env switch
 //! says. Every other line, and every untrusted one, is reader content.
+//!
+//! How the record stays true:
+//!
+//! - Each session has a generation that moves with every write into it.
+//!   A [`Delivery`] records `Reader` and moves the generation before any of
+//!   its bytes go in; every other write into the session
+//!   (`LiveSession::write`, a /v1 sandbox's prompt, a stop key, a pane's
+//!   command: [`wrote`]) does the same. A person's own keys in an open pane
+//!   (the grid socket) are not reader content and leave the record alone.
+//! - The delivery's own later writes (its Returns) keep its generation.
+//! - `Person{msg}` is set only when that delivery's text step is accepted
+//!   ([`Delivery::text_in`]), only for the post it carries, and only while
+//!   the generation is still the one it took: anything else that went in
+//!   meanwhile leaves `Reader`.
+//! - A retry that types no text (its Returns only: [`Delivery::resume`])
+//!   keeps `Person{msg}` only when that is still its own post's record with
+//!   nothing since; else it records `Reader`. It never sets `Person`.
 //!
 //! [`person_line`] gives that post's Thread message id for the record.
 
@@ -27,17 +42,34 @@ pub enum Input {
     Reader,
 }
 
+/// What a session read last, with the Thread post the delivery carried
+/// (`None` for a line no post carried) and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub input: Input,
+    pub post: Option<String>,
+    pub at: i64,
+}
+
 #[derive(Debug, Clone)]
 struct Last {
-    input: Input,
-    at: i64,
+    record: Record,
+    /// Moves with every write into the session but its open delivery's own.
+    gen: u64,
 }
 
 thread_local! {
     static PERSON: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The delivery this thread is typing now: its session and generation.
+    static OPEN: RefCell<Option<(String, u64)>> = const { RefCell::new(None) };
 }
 
 static LAST: Mutex<Option<HashMap<String, Last>>> = Mutex::new(None);
+
+fn with_last<R>(f: impl FnOnce(&mut HashMap<String, Last>) -> R) -> R {
+    let mut g = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    f(g.get_or_insert_with(HashMap::new))
+}
 
 /// Is `author` workspace `ws`'s own person, at the right role? Its
 /// principal login when one is set; else the owner (the owner token or an
@@ -46,7 +78,7 @@ static LAST: Mutex<Option<HashMap<String, Last>>> = Mutex::new(None);
 /// owner's included: it reads and writes as a Member.
 pub(crate) fn is_agents_person(ws: &str, author: Option<&k2_core::overlay::doc::PostAuthor>) -> bool {
     let Some(a) = author else { return false };
-    if k2_core::terminal::write_floor::watch_login().is_some() {
+    if k2_core::terminal::write_floor::as_watch() {
         return false;
     }
     // K2's own lines (`kind: system`, login `k2`: a delivery notice, the
@@ -91,28 +123,103 @@ pub(crate) fn current_person() -> Option<String> {
     PERSON.with(|p| p.borrow().clone())
 }
 
-/// The chokepoint typed a line into `session`.
-pub(crate) fn note(session: &str, untrusted: bool) {
-    let input = match PERSON.with(|p| p.borrow().clone()) {
-        Some(msg) if !untrusted => Input::Person { msg },
-        _ => Input::Reader,
-    };
-    let mut g = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    g.get_or_insert_with(HashMap::new).insert(session.to_string(), Last { input, at: now() });
+/// One delivery into a session, open while its steps are typed in.
+pub(crate) struct Delivery {
+    session: String,
+    gen: u64,
+    /// The post whose words its text step carries, when they are its
+    /// person's (never for an untrusted line).
+    person: Option<String>,
+    before: Option<(String, u64)>,
+}
+
+impl Delivery {
+    /// A delivery that types its text: `Reader` is recorded, and the
+    /// session's generation moves, before any of its bytes go in.
+    pub(crate) fn begin(session: &str, untrusted: bool) -> Delivery {
+        let person = if untrusted { None } else { current_person() };
+        // The Thread post this send carries (a held one's own, on release).
+        let post = crate::held_messages::thread_now().map(|t| t.doc_id).or_else(|| person.clone());
+        let gen = with_last(|m| {
+            let e = m.entry(session.to_string()).or_insert_with(|| Last { record: Record { input: Input::Reader, post: None, at: 0 }, gen: 0 });
+            e.gen += 1;
+            e.record = Record { input: Input::Reader, post, at: now() };
+            e.gen
+        });
+        Delivery::open(session, gen, person)
+    }
+
+    /// A retry that types no text (the Returns its text still owes): what
+    /// its own delivery left stays only while it is still its own post's
+    /// `Person` record with nothing written since; else `Reader`, as for
+    /// any delivery. It never sets `Person`.
+    pub(crate) fn resume(session: &str, untrusted: bool) -> Delivery {
+        let person = if untrusted { None } else { current_person() };
+        let kept = with_last(|m| match (m.get(session), person.as_deref()) {
+            (Some(l), Some(msg)) if matches!(&l.record.input, Input::Person { msg: own } if own == msg) => Some(l.gen),
+            _ => None,
+        });
+        match kept {
+            Some(gen) => Delivery::open(session, gen, None),
+            None => Delivery::begin(session, true),
+        }
+    }
+
+    fn open(session: &str, gen: u64, person: Option<String>) -> Delivery {
+        let before = OPEN.with(|o| o.borrow_mut().replace((session.to_string(), gen)));
+        Delivery { session: session.to_string(), gen, person, before }
+    }
+
+    /// Its text step was accepted: its person's words, if they are, and
+    /// only while nothing else went into the session since it began.
+    pub(crate) fn text_in(&self) {
+        let Some(msg) = self.person.clone() else { return };
+        with_last(|m| {
+            if let Some(l) = m.get_mut(&self.session).filter(|l| l.gen == self.gen) {
+                l.record.input = Input::Person { msg };
+                l.record.at = now();
+            }
+        });
+    }
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        let before = self.before.take();
+        OPEN.with(|o| *o.borrow_mut() = before);
+    }
+}
+
+/// Bytes are about to go into `session` (any writer but a person's own
+/// keys in an open pane): unless they are the open delivery's own, the
+/// session read reader content, and its generation moves.
+pub(crate) fn wrote(session: &str) {
+    let open = OPEN.with(|o| o.borrow().clone());
+    with_last(|m| {
+        let Some(e) = m.get_mut(session) else { return };
+        if open.as_ref().is_some_and(|(s, g)| s == session && *g == e.gen) {
+            return;
+        }
+        e.gen += 1;
+        e.record = Record { input: Input::Reader, post: None, at: now() };
+    });
 }
 
 /// What `session` read last, and when; `None` when nothing was typed in.
 pub fn last(session: &str) -> Option<(Input, i64)> {
-    let g = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    g.as_ref().and_then(|m| m.get(session)).map(|l| (l.input.clone(), l.at))
+    record(session).map(|r| (r.input, r.at))
+}
+
+/// [`last`] with the Thread post its delivery carried.
+pub fn record(session: &str) -> Option<Record> {
+    with_last(|m| m.get(session).map(|l| l.record.clone()))
 }
 
 /// The post id when the last thing `session` read is its person's own
 /// words from the compose bar; else `None`.
 pub fn person_line(session: &str) -> Option<String> {
-    let g = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    match &g.as_ref()?.get(session)?.input {
-        Input::Person { msg } => Some(msg.clone()),
+    match record(session)?.input {
+        Input::Person { msg } => Some(msg),
         Input::Reader => None,
     }
 }
@@ -124,26 +231,13 @@ fn now() -> i64 {
 /// Tests: set what `session` read last.
 #[cfg(test)]
 pub(crate) fn set_for_tests(session: &str, input: Input) {
-    let mut g = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    g.get_or_insert_with(HashMap::new).insert(session.to_string(), Last { input, at: now() });
+    with_last(|m| {
+        let e = m.entry(session.to_string()).or_insert_with(|| Last { record: Record { input: Input::Reader, post: None, at: 0 }, gen: 0 });
+        e.gen += 1;
+        e.record = Record { input, post: None, at: now() };
+    });
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Only a line typed in inside `as_person` (the compose arm's mark)
-    /// is the person's; an untrusted line never is.
-    #[test]
-    fn a_line_is_the_persons_only_inside_as_person_and_never_untrusted() {
-        let s = uuid::Uuid::new_v4().to_string();
-        assert_eq!(person_line(&s), None, "nothing read");
-        as_person("m1", || note(&s, false));
-        assert_eq!(person_line(&s).as_deref(), Some("m1"));
-        note(&s, false);
-        assert_eq!(person_line(&s), None, "a line outside as_person is reader content");
-        as_person("m2", || note(&s, true));
-        assert_eq!(person_line(&s), None, "an untrusted line is never a person's");
-        assert!(PERSON.with(|p| p.borrow().is_none()), "the mark ends with as_person");
-    }
-}
+#[path = "provenance_tests.rs"]
+mod tests;

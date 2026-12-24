@@ -69,6 +69,22 @@ pub(crate) fn submit_steps(flow: &[k2_core::inject_flow::InjectStep], done: u32)
 /// What stands for the text when a flow is compiled for its submit steps.
 pub(crate) const TEXT_MARK: &[u8] = b"\x00kessel-text\x00";
 
+/// A flow compiled to type `body`, with the index of its text step (its
+/// first paste): the one write [`run`] treats as the text, whatever bytes
+/// any other step writes.
+pub(crate) fn compile(flow: &[k2_core::inject_flow::InjectStep], body: &[u8]) -> (Vec<InjectAction>, Option<usize>) {
+    let mut a = k2_core::inject_flow::compile_inject_flow(flow, TEXT_MARK);
+    let text_at = a.iter().position(|x| matches!(x, InjectAction::Write(w) if w == TEXT_MARK));
+    for x in a.iter_mut() {
+        if let InjectAction::Write(w) = x {
+            if w == TEXT_MARK {
+                *w = body.to_vec();
+            }
+        }
+    }
+    (a, text_at)
+}
+
 /// How a held message is retried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Retry {
@@ -94,13 +110,13 @@ pub(crate) fn retry(submit_only: bool, hold_on: bool) -> Retry {
     }
 }
 
-/// Run `actions` (a compiled inject flow whose text step writes `body`).
-/// `text_in`: the text is already in (a retry of what follows it): the
-/// paste and the `done` steps already taken were left out of `actions` by
-/// [`submit_steps`].
-pub(crate) fn run(actions: Vec<InjectAction>, body: &[u8], mut text_in: bool, mut done: u32, t: &mut impl Terminal) -> StepsEnd {
+/// Run `actions` (a compiled inject flow; `text_at`: the index of its text
+/// step, from [`compile`]). `text_in`: the text is already in (a retry of
+/// what follows it): the paste and the `done` steps already taken were
+/// left out of `actions` by [`submit_steps`], and `text_at` is `None`.
+pub(crate) fn run(actions: Vec<InjectAction>, text_at: Option<usize>, mut text_in: bool, mut done: u32, t: &mut impl Terminal) -> StepsEnd {
     let mut entered = false;
-    for action in actions {
+    for (at, action) in actions.into_iter().enumerate() {
         match action {
             InjectAction::Write(bytes) => {
                 // After the text, each key is checked: a prompt that opened
@@ -108,7 +124,7 @@ pub(crate) fn run(actions: Vec<InjectAction>, body: &[u8], mut text_in: bool, mu
                 if text_in && t.prompt_open() {
                     return if entered { StepsEnd::Delivered } else { StepsEnd::TypedAtPrompt { done } };
                 }
-                let is_text = bytes == body;
+                let is_text = Some(at) == text_at;
                 if let Err(e) = t.write(&bytes) {
                     return if entered {
                         // Submitted already: an extra Return that didn't go
@@ -193,8 +209,12 @@ mod tests {
         }
     }
 
-    fn flow(body: &[u8]) -> Vec<InjectAction> {
-        k2_core::inject_flow::compile_inject_flow(&k2_core::inject_flow::default_inject_flow(), body)
+    fn flow(body: &[u8]) -> (Vec<InjectAction>, Option<usize>) {
+        compile(&k2_core::inject_flow::default_inject_flow(), body)
+    }
+
+    fn go(f: (Vec<InjectAction>, Option<usize>), t: &mut impl Terminal) -> StepsEnd {
+        run(f.0, f.1, false, 0, t)
     }
 
 
@@ -203,19 +223,19 @@ mod tests {
     #[test]
     fn a_refused_paste_writes_nothing_and_is_retried_whole() {
         let mut t = Fake::refusing(0, io::ErrorKind::WouldBlock);
-        assert_eq!(run(flow(BODY), BODY, false, 0, &mut t), StepsEnd::Stalled);
+        assert_eq!(go(flow(BODY), &mut t), StepsEnd::Stalled);
         assert!(t.got.is_empty());
         assert_eq!(t.accepted_text, 0, "nothing recorded for text that didn't go in");
         // The retry: whole, once.
         let mut t2 = Fake::open();
-        assert_eq!(run(flow(BODY), BODY, false, 0, &mut t2), StepsEnd::Delivered);
+        assert_eq!(go(flow(BODY), &mut t2), StepsEnd::Delivered);
         assert_eq!(t2.got.windows(BODY.len()).filter(|w| *w == BODY).count(), 1);
     }
 
     #[test]
     fn an_accepted_paste_with_a_refused_return_is_retried_with_the_return_only() {
         let mut t = Fake::refusing(1, io::ErrorKind::WouldBlock);
-        assert_eq!(run(flow(BODY), BODY, false, 0, &mut t), StepsEnd::TypedStalled { done: 0 });
+        assert_eq!(go(flow(BODY), &mut t), StepsEnd::TypedStalled { done: 0 });
         assert_eq!(t.got, BODY, "the paste went in, no Return");
         assert_eq!(t.accepted_text, 1);
         // The retry types the Return, never the paste again: the steps the
@@ -224,7 +244,7 @@ mod tests {
             assert_eq!(retry(true, hold_on), Retry::SubmitOnly);
         }
         let mut t2 = Fake::open();
-        assert_eq!(run(submit_steps(&k2_core::inject_flow::default_inject_flow(), 0), TEXT_MARK, true, 0, &mut t2), StepsEnd::Delivered);
+        assert_eq!(run(submit_steps(&k2_core::inject_flow::default_inject_flow(), 0), None, true, 0, &mut t2), StepsEnd::Delivered);
         assert!(!t2.got.windows(BODY.len()).any(|w| w == BODY), "the paste was sent twice: {:?}", t2.got);
         assert!(t2.got.starts_with(b"\r"));
         assert_eq!(t2.accepted_text, 0);
@@ -233,7 +253,7 @@ mod tests {
     #[test]
     fn a_refused_extra_return_after_the_submit_is_still_delivered() {
         let mut t = Fake::refusing(2, io::ErrorKind::WouldBlock);
-        assert_eq!(run(flow(BODY), BODY, false, 0, &mut t), StepsEnd::Delivered);
+        assert_eq!(go(flow(BODY), &mut t), StepsEnd::Delivered);
         let mut want = BODY.to_vec();
         want.push(b'\r');
         assert_eq!(t.got, want);
@@ -271,7 +291,7 @@ mod tests {
             fn text_accepted(&mut self) {}
         }
         let mut t = Dies(Fake::open(), 0);
-        assert_eq!(run(flow(BODY), BODY, false, 0, &mut t), StepsEnd::Delivered);
+        assert_eq!(go(flow(BODY), &mut t), StepsEnd::Delivered);
     }
 
     /// A custom flow with a Space between the text and the Return: the
@@ -285,24 +305,23 @@ mod tests {
             InjectStep { key: InjectKey::Space, wait_ms: 0 },
             InjectStep { key: InjectKey::Return, wait_ms: 0 },
         ];
-        let actions = k2_core::inject_flow::compile_inject_flow(&custom, BODY);
         let mut t = Fake::refusing(2, io::ErrorKind::WouldBlock);
-        assert_eq!(run(actions, BODY, false, 0, &mut t), StepsEnd::TypedStalled { done: 1 });
+        assert_eq!(go(compile(&custom, BODY), &mut t), StepsEnd::TypedStalled { done: 1 });
         let mut want = BODY.to_vec();
         want.push(b' ');
         assert_eq!(t.got, want);
         let mut t2 = Fake::open();
-        assert_eq!(run(submit_steps(&custom, 1), TEXT_MARK, true, 1, &mut t2), StepsEnd::Delivered);
+        assert_eq!(run(submit_steps(&custom, 1), None, true, 1, &mut t2), StepsEnd::Delivered);
         assert_eq!(t2.got, b"\r", "the retry repeated a step that had gone in");
         // A refusal on the retry keeps counting from where it started.
         let mut t3 = Fake::refusing(0, io::ErrorKind::WouldBlock);
-        assert_eq!(run(submit_steps(&custom, 1), TEXT_MARK, true, 1, &mut t3), StepsEnd::TypedStalled { done: 1 });
+        assert_eq!(run(submit_steps(&custom, 1), None, true, 1, &mut t3), StepsEnd::TypedStalled { done: 1 });
     }
 
     #[test]
     fn everything_accepted_is_delivered_once() {
         let mut t = Fake::open();
-        assert_eq!(run(flow(BODY), BODY, false, 0, &mut t), StepsEnd::Delivered);
+        assert_eq!(go(flow(BODY), &mut t), StepsEnd::Delivered);
         assert_eq!(t.got.windows(BODY.len()).filter(|w| *w == BODY).count(), 1);
         assert_eq!(t.accepted_text, 1);
     }
@@ -311,7 +330,7 @@ mod tests {
     fn a_closed_terminal_is_a_dead_session_at_any_step_before_the_submit() {
         for at in [0, 1] {
             let mut t = Fake::refusing(at, io::ErrorKind::BrokenPipe);
-            assert_eq!(run(flow(BODY), BODY, false, 0, &mut t), StepsEnd::PtyDied, "refused at step {at}");
+            assert_eq!(go(flow(BODY), &mut t), StepsEnd::PtyDied, "refused at step {at}");
             // What the session read is recorded only for text that went in.
             assert_eq!(t.accepted_text, at, "refused at step {at}");
         }

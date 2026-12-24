@@ -3,6 +3,7 @@
 //! typed, and the message goes in once, in order, when it is answered.
 
 pub(crate) mod rig;
+mod provenance;
 mod raw_fallback;
 mod retire_cascade;
 

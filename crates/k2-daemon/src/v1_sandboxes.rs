@@ -625,6 +625,7 @@ pub(crate) fn address_session(
                     body: serde_json::json!({ "delivered": false, "reason": "agent_busy", "agentStatus": "permission" }).to_string(),
                 };
             }
+            crate::admin_agent::provenance::wrote(&live.session_id.to_string());
             if let Err(refused) = live.try_write(bytes) {
                 use k2_core::terminal::daemon_pty::WriteRefused;
                 let (status, reason) = match refused {

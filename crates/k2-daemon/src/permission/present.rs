@@ -232,7 +232,7 @@ pub(crate) fn meets_floor(floor: Floor, who: &Answerer) -> bool {
         Answerer::OwnerToken => true,
         Answerer::Login { user, role } => match floor {
             Floor::GardenOwner => {
-                k2_core::terminal::write_floor::watch_login().is_none() && crate::zen_routes::login_is_owner_person(user)
+                !k2_core::terminal::write_floor::as_watch() && crate::zen_routes::login_is_owner_person(user)
             }
             Floor::Owner => role == "owner",
             Floor::Admin => role == "owner" || role == "admin",
