@@ -7,6 +7,7 @@ import { useSidebarDisplayWidth, useSidebarStore } from '../../stores/sidebar'
 import { usePanelsStore } from '../../stores/panels'
 import AnimatedDrawer from './AnimatedDrawer'
 import { useSidebarFloorMotion } from './sidebar-floor-motion'
+import { useSidebarMovesPages } from './sidebar-moves-pages'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
 import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
 import { DesktopRailTiles, DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
@@ -69,6 +70,8 @@ export default function Layout({
   const sidebarWidth = useSidebarDisplayWidth()
   const sidebarRef = useRef<HTMLDivElement>(null)
   const isCollapsed = useSidebarStore((s) => s.isCollapsed)
+  // Browser pages beside it are placed again when it opens, closes or resizes.
+  useSidebarMovesPages(isCollapsed, sidebarWidth)
 
   const leftPanelOpen = usePanelsStore((s) => s.leftPanelOpen)
   const rightPanelOpen = usePanelsStore((s) => s.rightPanelOpen)
