@@ -38,7 +38,6 @@ const NO_CLAIM_NEEDED: Record<string, string> = {
   'App.tsx': 'the app root frame itself',
   // Inline in the main column's Chat tab body, never over another column.
   'components/SessionsPane/SessionsPane.tsx': "the Sessions pane's lists: drawn inside the Chat tab's body (the tray, a portal, claims in SessionsTray.tsx)",
-  'components/RemoteSignIn.tsx': 'sign-in screen replaces the window before a room exists',
   'components/K5Bridge/K5BridgeScreen.tsx': 'the K5 bridge’s moved and interrupted screens render instead of the app (no room, no Browser)',
   // Hosted web only: the web client has no native Browser pane to cover.
   'web/WebBundleBar.tsx': 'hosted-web version bar; the web client has no native Browser pane',

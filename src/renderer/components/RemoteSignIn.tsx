@@ -53,6 +53,7 @@ import { SignInButton, SignInCard, SignInField } from './sign-in-look'
 import { SignInTerms } from './SignInTerms'
 import { useSingleFlight } from '@/lib/use-single-flight'
 import { autoSignIn, blockedNote, canForgetSaved, savedPasswordFor } from '@/lib/auto-sign-in'
+import { BrowserOverlayClaim } from '@/lib/browser-overlay'
 
 /** Shown when the host says "remember" but the keychain has no password
  *  (GH #42) — instead of a checked box over a silently empty field. */
@@ -290,7 +291,15 @@ export function RemoteSignIn({
     })
 
   // The pending bar for this server, only when signing in moves the window.
-  const bar = <GateChrome signInTo={swap && activate ? host : undefined} />
+  // The screen covers the window, and an App (with its Browser pages) may
+  // stay mounted under it through a re-auth: it claims the window, so those
+  // pages give way until it goes.
+  const bar = (
+    <>
+      <BrowserOverlayClaim />
+      <GateChrome signInTo={swap && activate ? host : undefined} />
+    </>
+  )
 
   if (rotation) {
     return (
