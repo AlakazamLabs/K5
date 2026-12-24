@@ -17600,6 +17600,11 @@ caps chat:read chat:post (K2 gates on Sew's flags, never on this number).
 Your next deploy is held until the owner approves them (k2 app approvals),
 unless the owner ticked your workspace's chat and voice core
 (k2 app access <ws> --core sew=on): then the chat caps go through at once.
+With sew-api your App uses the chat server directly, with the rights of the
+people signed in to it: it can read and send messages, see call recordings
+and read their transcripts, and see who agreed to be recorded. With the
+session of an owner or admin, it can also download the recordings. The
+request says so to the owner.
 
 CEILING. A person's pass caps = role chat caps ∩ your manifest's (as
 approved), chat:read added. It never grants: Sew's roles decide inside a Space. A
@@ -18655,6 +18660,11 @@ BOX SERVICES (a service on this box's loopback, like Sew)
   opens it without a restart; asked for later, restart once. If the deploy
   itself is held for new caps, its card lists these services too: approving
   that one card allows them, and the App starts with them.
+  With sew-api the App uses the chat server directly, with the rights of
+  the people signed in to it: it can read and send messages, see call
+  recordings and read their transcripts, and see who agreed to be
+  recorded. With the session of an owner or admin, it can also download
+  the recordings. The request says so to the owner.
   k2 app box-service revoke <app-id> <name> shuts it at once. Never: ports
   below 1024 (ssh…), 38600-38999 (other Apps), 5432-5449 (Postgres), K2's own.
 
@@ -83625,7 +83635,11 @@ WALLED APPS AND SERVICES ON THIS BOX
   signalling) declare it: "boxServices": [{"name": "sew-api"}] in the
   manifest, or k2 app box-service request <app-id> <name> [<port>].
   The owner approves it in person; then the App dials 127.0.0.1:<port>
-  in its wall (env K2_BOX_<NAME>). Details: k2 study app-deploys.
+  in its wall (env K2_BOX_<NAME>). With sew-api it uses the chat server
+  directly, with the rights of the people signed in to it: messages, the
+  list of call recordings and their transcripts, who agreed to be recorded;
+  with the session of an owner or admin, the recordings too. Details: k2 study
+  app-deploys.
 
 K2 is MIT-licensed open source. To change this box, `k2 feedback ask` with a brief (`k2 study ticket-brief`). To talk in this chat, `k2 thread`.
 EOF
