@@ -455,7 +455,7 @@ fn a_share_accepted_before_the_hire_split_still_posts() {
 fn every_risky_switch_makes_an_agent_not_a_demo_agent() {
     let _home = crate::test_support::TempHome::new();
     // 0299 (0.46.12): + "hire agents", split from "manage its sidecars".
-    assert_eq!(RISKY_SWITCHES.len(), 15);
+    assert_eq!(RISKY_SWITCHES.len(), 20);
     for (column, label) in RISKY_SWITCHES {
         let (a, _) = agent("shrw");
         assert_eq!(agent_risks(&a), Vec::<String>::new(), "fresh");
@@ -485,6 +485,138 @@ fn every_risky_switch_makes_an_agent_not_a_demo_agent() {
         conn.execute("UPDATE projects SET mail_agent_send = 'on' WHERE id = ?1", params![b]).expect("send");
     }
     assert!(agent_risks(&b).iter().any(|r| r.contains("mail_agent_send")), "{:?}", agent_risks(&b));
+}
+
+/// Every agent switch the database has is either one a shared demo agent must
+/// have off, or named with the reason why not: a new one can't be forgotten.
+#[test]
+fn the_list_of_switches_covers_every_agent_switch() {
+    let _home = crate::test_support::TempHome::new();
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let mut st = conn.prepare("SELECT name FROM pragma_table_info('projects')").expect("columns");
+    let columns: Vec<String> = st.query_map([], |r| r.get(0)).expect("rows").collect::<Result<_, _>>().expect("names");
+    let is_switch = |c: &&String| c.starts_with("agents_can_") || c.starts_with("allow_") || c.ends_with("_enabled");
+    let switches: Vec<&String> = columns.iter().filter(is_switch).collect();
+    assert!(switches.len() >= 25, "the columns were read: {switches:?}");
+    let named = |c: &str| RISKY_SWITCHES.iter().chain(OTHER_SWITCHES).filter(|(n, _)| *n == c).count();
+    for c in &switches {
+        assert_eq!(named(c), 1, "{c}: put it in RISKY_SWITCHES, or in OTHER_SWITCHES with the reason");
+    }
+    for (c, _) in RISKY_SWITCHES.iter().chain(OTHER_SWITCHES) {
+        assert!(switches.iter().any(|s| s == c), "{c} is no agent switch of the database");
+    }
+}
+
+/// Every switch of the agent's permissions page is looked at, wherever it is
+/// kept: a new one can't be forgotten. Bite: take a line out.
+#[test]
+fn every_toggle_of_the_permissions_page_is_accounted_for() {
+    const KEPT_IN: &[(&str, &str)] = &[
+        ("remote_instruct", "allow_remote_instruct"),
+        ("dns_manage", "dns_manage_enabled"),
+        ("mail_manage", "mail_manage_enabled"),
+        ("create_connections", "agents_can_create_connections"),
+        ("agents_manage", "agents_can_manage_agents"),
+        ("agents_hire", "agents_can_hire_agents"),
+        ("compute", "agents_can_use_compute"),
+        ("compute_operate", "agents_can_operate_compute"),
+        ("compute_manage", "agents_can_manage_compute"),
+        ("vault_manage", "agents_can_manage_vault"),
+        ("projects_manage", "agents_can_manage_projects"),
+        ("apps_manage", "agents_can_manage_skin"),
+        ("apps_build", "agents_can_manage_skin"),
+        ("apps_open", "agents_can_publish_open_apps"),
+        ("apps_manage_full", "agents_can_manage_apps_full"),
+        ("app_users", "agents_can_manage_app_users"),
+        ("chat_manage", "agents_can_manage_chat"),
+        ("chat_refresh", "agents_can_refresh_chat"),
+        ("gardens_manage", "agents_can_manage_gardens"),
+        ("db_upgrade", "agents_can_upgrade_postgres"),
+        ("permission_cards", "agents_can_request_permissions"),
+        ("general_cards", "agents_can_ask_person"),
+        ("sim", "agents_can_use_sim"),
+        ("desktop", "agents_can_use_desktop"),
+        ("org_chart_manage", "agents_can_manage_org_chart"),
+    ];
+    // Looked at by themselves in `agent_risks`, or no power of the agent.
+    const OTHERWISE: &[(&str, &str)] = &[
+        ("voice_transcripts", "kept beside the rooms: its own line"),
+        ("db_agent_create", "db_agent_access: its own line"),
+        ("app_core", "what its Apps may use, and it builds none"),
+        ("app_review", "a person reviews its Apps"),
+        ("fence", "a wall around it"),
+    ];
+    for t in crate::agent_access::ROUTE_TOGGLES.iter().chain(crate::sidecar_routes::AGENT_ACCESS_TOGGLES) {
+        let columns: Vec<&str> = KEPT_IN.iter().filter(|(n, _)| n == t).map(|(_, c)| *c).collect();
+        assert_eq!(columns.len() + OTHERWISE.iter().filter(|(n, _)| n == t).count(), 1, "{t}: say where agent_risks looks at it");
+        for c in columns {
+            assert!(RISKY_SWITCHES.iter().chain(OTHER_SWITCHES).any(|(n, _)| *n == c), "{t}: {c} is in neither list");
+        }
+    }
+}
+
+/// What an agent holds besides its switches, each alone: a demo agent has none
+/// of it, and what is over or somebody else's doesn't count. Bite: drop a line
+/// of `agent_risks`.
+#[test]
+fn what_an_agent_holds_makes_it_not_a_demo_agent() {
+    let _home = crate::test_support::TempHome::new();
+    let run = |sql: &str, id: &str| {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute_batch("PRAGMA foreign_keys = OFF").expect("rows of their own");
+        conn.execute(sql, params![id]).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    };
+    for (risk, sql) in [
+        ("connections to agents on other servers", "INSERT INTO workspace_remote_connections (id, source_project_id, remote_addr, host, agent) VALUES ('rc-' || ?1, ?1, 'a::b.example', 'b.example', 'a')"),
+        ("a place in a project group", "INSERT INTO project_group_members (group_id, workspace_id, created_at) VALUES ('g-demo', ?1, 1)"),
+        ("access to voice and chat", "INSERT INTO sew_chat_access (project_id, space_id, space_slug, level, updated_by, updated_at) VALUES (?1, 's', 's', 'read', 'owner', 1)"),
+        ("access to Gardens", "INSERT INTO zen_garden_access (garden_id, project_id, added_by, added_at) VALUES ('g-demo', ?1, 'owner', 1)"),
+        ("access to Garden data", "INSERT INTO zen_data_grants (space, subject_kind, subject_id, level, granted_by, granted_at) VALUES ('data:demo', 'workspace', ?1, 'read', 'owner', 1)"),
+        ("databases", "INSERT INTO sql_grants (database_id, project_id, level, created_at, updated_at) VALUES ('d-demo', ?1, 'read', 1, 1)"),
+        ("databases", "INSERT INTO sql_databases (id, project_id, name, created_at) VALUES ('d-' || ?1, ?1, 'd-' || ?1, 1)"),
+        ("sends notices by email", "INSERT INTO email_agent_senders (project_id, sender_id, enabled, granted_by, granted_at, updated_at) VALUES (?1, 's-' || ?1, 1, 'owner', 1, 1)"),
+        (concat!(product_name!(), " Admin Agent"), "INSERT INTO admin_agents (workspace_id, set_by, set_at) VALUES (?1, 'owner', 1)"),
+        ("creates databases (db_agent_access)", "UPDATE projects SET db_agent_access = 'write' WHERE id = ?1"),
+    ] {
+        let ((a, _), (other, _)) = (agent("shrh"), agent("shro"));
+        run(sql, &a);
+        assert_eq!(agent_risks(&a), [risk], "{sql}");
+        assert_eq!(agent_risks(&other), Vec::<String>::new(), "another agent's: {risk}");
+    }
+    let (a, _) = agent("shrh");
+    run("INSERT INTO email_agent_senders (project_id, sender_id, enabled, granted_by, granted_at, updated_at) VALUES (?1, 's-' || ?1, 0, 'owner', 1, 1)", &a);
+    run("INSERT INTO sql_databases (id, project_id, name, status, created_at) VALUES ('d-' || ?1, ?1, 'd-' || ?1, 'dropped', 1)", &a);
+    assert_eq!(agent_risks(&a), Vec::<String>::new(), "turned off, and dropped");
+    k2_core::voice_transcripts::set_reader(&a, true, "owner").expect("its switch");
+    assert_eq!(agent_risks(&a), ["switch on: read call transcripts"]);
+    k2_core::voice_transcripts::set_reader(&a, false, "owner").expect("its switch");
+    assert_eq!(agent_risks(&a), Vec::<String>::new());
+}
+
+/// A refused post names the switch it is refused for, the owner's list of
+/// shares does too, and sharing the agent again with force lets it go on.
+#[test]
+fn a_refused_post_names_the_switch() {
+    let _home = crate::test_support::TempHome::new();
+    for (column, risk) in [("agents_can_use_sim", "use mobile devices"), ("agents_can_use_desktop", "use a virtual desktop")] {
+        let (a, ha) = agent("shrb");
+        let login = reviewer(&format!("rev{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), &[a.as_str()]);
+        let mut shares = Shares { agents: vec![a.clone()], ..Default::default() };
+        assert!(shares_view(&shares)["agents"][0].get("blockedBy").is_none());
+        set_column(&a, column, 1);
+        let (s, v) = post_now(&login, json!({ "agent": ha, "text": "hello" }));
+        assert_eq!((s, code(&v)), (409, "agent_not_demo"), "{v}");
+        assert!(v["error"]["risks"].to_string().contains(risk), "{v}");
+        let shown = shares_view(&shares);
+        assert!(shown["agents"][0]["blockedBy"].to_string().contains(risk), "{shown}");
+
+        demo_agent_check(&mut shares, true).unwrap_or_else(|r| panic!("forced: {}", r.body));
+        assert!(shares_view(&shares)["agents"][0].get("blockedBy").is_none(), "accepted");
+        cu::set_shares(&login, shares).expect("set");
+        assert_eq!(post_now(&login, json!({ "agent": ha, "text": "again" })).0, 200);
+    }
 }
 
 /// Re-review M2: the agent is checked again on every shared post. A demo

@@ -259,6 +259,8 @@ pub fn resolve_shares(agents: &[String], gardens: &[String], sources: &[String])
 /// The per-agent switches a public demo agent must have off (re-review
 /// M2): each one lets the agent act beyond its own Thread, so anyone with
 /// a shared login could steer that power. `(column, what people call it)`.
+/// A new agent switch goes here or in [`OTHER_SWITCHES`]: a test reads the
+/// columns and fails on one in neither.
 pub const RISKY_SWITCHES: &[(&str, &str)] = &[
     ("agents_can_manage_vault", "manage server-wide secrets"),
     ("agents_can_manage_agents", "manage its sidecars"),
@@ -275,10 +277,32 @@ pub const RISKY_SWITCHES: &[(&str, &str)] = &[
     ("dns_manage_enabled", "manage DNS"),
     ("mail_manage_enabled", "manage hosted mail"),
     ("allow_remote_instruct", "take instructions from federated agents"),
+    ("agents_can_use_sim", "use mobile devices"),
+    ("agents_can_use_desktop", "use a virtual desktop"),
+    ("agents_can_manage_chat", "manage voice and chat"),
+    ("agents_can_manage_org_chart", "manage the Org Chart"),
+    ("agents_can_publish_open_apps", "publish Apps open to everyone"),
+];
+
+/// The switch-like columns of an agent that don't keep it from being
+/// shared, and why.
+#[cfg(test)]
+pub(crate) const OTHER_SWITCHES: &[(&str, &str)] = &[
+    ("agents_can_manage_projects", "on for every agent by default; a group it is in counts by itself, any other it can't reach"),
+    ("agents_can_ask_person", "on by default; it only puts a question to its own person"),
+    ("agents_can_request_permissions", "it only asks; a person decides"),
+    ("agents_can_refresh_chat", "its own pinned chat only"),
+    ("agent_enabled", "whether the workspace has an agent"),
+    ("heartbeat_enabled", "when it wakes, not what it may do"),
+    ("completion_sound_enabled", "a sound in the window"),
+    ("design_mode_enabled", "a tab in the window"),
+    ("mobile_tab_enabled", "a tab in the window"),
 ];
 
 /// What an agent holds that a public demo agent mustn't (security review
-/// H1, re-review M2): connections to other agents, vault grants, a
+/// H1, re-review M2): connections to other agents, here and on other
+/// servers, a place in a project group, access to voice and chat, call
+/// transcripts, Gardens, their data or a database, vault grants, a
 /// mailbox or linked inbox, compute grants, a harness that runs without
 /// permission prompts, any of [`RISKY_SWITCHES`] (or its server-wide
 /// master), or mail sending. A check that can't be made counts as a risk.
@@ -294,6 +318,14 @@ pub fn agent_risks(project_id: &str) -> Vec<String> {
             conn.query_row(sql, rusqlite::params![project_id], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())
         };
         for (what, sql) in [
+            (concat!(product_name!(), " Admin Agent"), "SELECT COUNT(*) FROM admin_agents WHERE workspace_id = ?1"),
+            ("connections to agents on other servers", "SELECT COUNT(*) FROM workspace_remote_connections WHERE source_project_id = ?1"),
+            ("a place in a project group", "SELECT COUNT(*) FROM project_group_members WHERE workspace_id = ?1"),
+            ("access to voice and chat", "SELECT COUNT(*) FROM sew_chat_access WHERE project_id = ?1"),
+            ("access to Gardens", "SELECT COUNT(*) FROM zen_garden_access WHERE project_id = ?1"),
+            ("access to Garden data", "SELECT COUNT(*) FROM zen_data_grants WHERE subject_kind = 'workspace' AND subject_id = ?1"),
+            ("databases", "SELECT (SELECT COUNT(*) FROM sql_grants WHERE project_id = ?1) + (SELECT COUNT(*) FROM sql_databases WHERE project_id = ?1 AND status = 'active')"),
+            ("sends notices by email", "SELECT COUNT(*) FROM email_agent_senders WHERE project_id = ?1 AND enabled = 1"),
             ("connections to other agents", "SELECT COUNT(*) FROM workspace_relations WHERE source_project_id = ?1 OR target_project_id = ?1"),
             ("a mailbox", "SELECT COUNT(*) FROM mail_addresses WHERE owner_project_id = ?1 AND status = 'active'"),
             ("a linked inbox", "SELECT COUNT(*) FROM mail_external_inboxes WHERE owner_project_id = ?1"),
@@ -337,6 +369,14 @@ pub fn agent_risks(project_id: &str) -> Vec<String> {
         if k2_core::workspace::settings::mail_agent_send_for_path(&path) != "off" {
             out.push("sends mail (mail_agent_send)".to_string());
         }
+        if k2_core::workspace::settings::db_agent_access_for_path(&path) == "write" {
+            out.push("creates databases (db_agent_access)".to_string());
+        }
+    }
+    match k2_core::voice_transcripts::can_read_now(project_id) {
+        Ok(false) => {}
+        Ok(true) => out.push("switch on: read call transcripts".to_string()),
+        Err(e) => out.push(format!("call transcripts: {PRODUCT_NAME} couldn't check ({e})")),
     }
     match crate::vault::get() {
         Ok(v) => match v.grants_to(&k2_vault::Consumer::workspace(project_id)) {
@@ -412,16 +452,21 @@ fn switch_column(risk: &str) -> Option<&str> {
     risk.strip_prefix("switch on: ")?.rsplit_once(" (")?.1.strip_suffix(')')
 }
 
+/// The agent's risks that nobody accepted when it was shared.
+fn unaccepted_risks(shares: &Shares, agent_id: &str) -> Vec<String> {
+    let accepted = shares.accepted_risks.get(agent_id);
+    agent_risks(agent_id).into_iter().filter(|r| !accepted.is_some_and(|a| accepted_covers(a, r))).collect()
+}
+
 /// M2, on every shared post: the agent's risks now, less those accepted
 /// when it was shared. Any left (the agent gained a switch, a grant, a
 /// mailbox…) refuses the post with 409 `agent_not_demo`.
 pub fn still_demo(shares: &Shares, agent_id: &str) -> Result<(), CliResponse> {
-    let accepted = shares.accepted_risks.get(agent_id);
-    let gained: Vec<String> = agent_risks(agent_id).into_iter().filter(|r| !accepted.is_some_and(|a| accepted_covers(a, r))).collect();
+    let gained = unaccepted_risks(shares, agent_id);
     if gained.is_empty() {
         return Ok(());
     }
-    Err(not_demo("this agent gained a power a shared demo agent mustn't have; an owner or Admin turns it off or shares the agent again", gained))
+    Err(not_demo("this agent has a power a shared demo agent mustn't have, and nobody accepted it when it was shared; an owner or Admin turns it off or shares the agent again", gained))
 }
 
 /// Re-review M1: what every answer that shares an agent says (users/add,
@@ -437,8 +482,20 @@ pub fn shared_context_notice(shares: &Shares) -> Option<&'static str> {
 
 /// Stored shares as people see them (`GET /cli/users`, the CLI): a share
 /// whose agent, Garden or source is gone shows `{id|name, missing: true}`.
+/// An agent whose shared posts are refused now carries why (`blockedBy`).
 pub fn shares_view(s: &Shares) -> J {
-    let agents: Vec<J> = s.agents.iter().map(|id| agent_view(id).unwrap_or_else(|| json!({ "id": id, "missing": true }))).collect();
+    let agents: Vec<J> = s
+        .agents
+        .iter()
+        .map(|id| {
+            let Some(mut v) = agent_view(id) else { return json!({ "id": id, "missing": true }) };
+            let blocked = unaccepted_risks(s, id);
+            if !blocked.is_empty() {
+                v["blockedBy"] = json!(blocked);
+            }
+            v
+        })
+        .collect();
     let gardens: Vec<J> = s.gardens.iter().map(|id| garden_view(id).unwrap_or_else(|| json!({ "id": id, "missing": true }))).collect();
     let sources: Vec<J> = s
         .sources
