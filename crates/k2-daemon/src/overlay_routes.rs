@@ -1341,7 +1341,12 @@ fn handle_get_chatter(params: &HashMap<String, String>) -> CliResponse {
 
 fn handle_get_chatterlog(params: &HashMap<String, String>) -> CliResponse {
     let since = parse_since(params);
-    match overlay::read_chatterlog(since) {
+    // An agent reads the lines its own workspace sent or got; people read all.
+    let items = match crate::caller_workspace::principal_from_params(params) {
+        Some(p) => overlay::read_chatterlog_of(p.workspace_uuid.trim(), since),
+        None => overlay::read_chatterlog(since),
+    };
+    match items {
         Ok(items) => CliResponse::ok_json(
             serde_json::json!({
                 "ok": true,

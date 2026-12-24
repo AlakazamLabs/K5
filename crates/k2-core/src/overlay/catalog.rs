@@ -48,6 +48,15 @@ pub const KIND_TICKET: &str = "ticket";
 /// `project_groups`, kind `project`).
 pub const KIND_PROJECT: &str = "project";
 
+/// Every conversation of workspace `project_id`, its sidecars' included.
+pub fn conversations_of(conn: &Connection, project_id: &str) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare("SELECT conversation_id FROM overlay_conversations WHERE project_id = ?1")
+        .map_err(|e| format!("overlay conversations_of: {e}"))?;
+    let rows = stmt.query_map([project_id], |r| r.get(0)).map_err(|e| format!("overlay conversations_of: {e}"))?;
+    rows.collect::<Result<_, _>>().map_err(|e| format!("overlay conversations_of: {e}"))
+}
+
 pub fn next_thread_seq(
     conn: &Connection,
     conversation_id: &str,

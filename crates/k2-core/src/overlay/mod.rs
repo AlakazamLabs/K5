@@ -1805,6 +1805,21 @@ pub fn read_chatterlog(since_seq: i64) -> Result<Vec<OverlayItem>, String> {
     store::read_chatterlog(since_seq).map(with_summaries)
 }
 
+/// [`read_chatterlog`], only the lines `project_id`'s workspace sent or got:
+/// those filed in the Chatter of one of its own conversations. A name on a
+/// line is no proof of whose it is, so none is read here.
+pub fn read_chatterlog_of(project_id: &str, since_seq: i64) -> Result<Vec<OverlayItem>, String> {
+    // The log first: a line written meanwhile is then in its Chatter too.
+    let mut items = store::read_chatterlog(since_seq)?;
+    let conversations = catalog::conversations_of(&crate::db::shared().lock(), project_id)?;
+    let mut own = std::collections::HashSet::new();
+    for c in &conversations {
+        own.extend(store::read_chatter(c, 0)?.into_iter().map(|i| i.id));
+    }
+    items.retain(|i| own.contains(&i.id));
+    Ok(with_summaries(items))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

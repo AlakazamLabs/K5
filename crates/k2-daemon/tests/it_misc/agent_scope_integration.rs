@@ -235,3 +235,53 @@ async fn browser_notes_to_the_own_workspace_and_from_a_person_are_written_and_po
     }
     send(&f.other, "the owner", &|b| f.person(OWNER, "POST", "/cli/browser/notes", b));
 }
+
+// ── the log of agents' messages ─────────────────────────────────────────
+
+/// One line between two conversations, as a message between agents files it.
+fn line(to: &Ws, to_conv: &str, from: Option<(&Ws, &str)>, from_name: &str) -> String {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let sender = from.map(|(w, conv)| (conv, w.id.as_str()));
+    let (doc, _) = k2_core::overlay::record_chatter(&conn, to_conv, &to.id, sender, from_name, &to.handle, &mark(), "msg", "accepted", None).expect("file a line");
+    doc.id
+}
+
+fn logged(answer: (u16, Value), what: &str) -> Vec<String> {
+    assert_eq!(answer.0, 200, "{what}: {}", answer.1);
+    answer.1["items"].as_array().unwrap_or_else(|| panic!("{what}: {}", answer.1)).iter().map(|i| i["id"].as_str().expect("id").to_string()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_reads_the_messages_its_own_workspace_sent_or_got_and_people_read_all() {
+    let mut f = Fx::new().await;
+    let ways = f.ways(&f.own.id.clone());
+    let (own, other, peer) = (&f.own, &f.other, &f.peer);
+    let sidecar = uuid::Uuid::new_v4().to_string();
+    let sent = line(peer, &peer.conv, Some((own, &own.conv)), &own.handle);
+    let got = line(own, &own.conv, Some((peer, &peer.conv)), &peer.handle);
+    let to_a_sidecar = line(own, &sidecar, Some((peer, &peer.conv)), &peer.handle);
+    let between_others = line(peer, &peer.conv, Some((other, &other.conv)), &other.handle);
+    // A line that only names the workspace isn't its own.
+    let named_only = line(other, &other.conv, None, &own.handle);
+
+    for w in &ways {
+        let ids = logged(f.ask(w, "GET", "/cli/chatterlog", &Value::Null), w.what);
+        assert_eq!(ids, vec![sent.clone(), got.clone(), to_a_sidecar.clone()], "{}", w.what);
+        let (_, all) = f.ask(w, "GET", "/cli/chatterlog", &Value::Null);
+        let first = all["items"][0]["seq"].as_i64().expect("seq");
+        let ids = logged(f.ask(w, "GET", &format!("/cli/chatterlog?since_seq={first}"), &Value::Null), w.what);
+        assert_eq!(ids, vec![got.clone(), to_a_sidecar.clone()], "{}: from a place on", w.what);
+        for q in [format!("project_id={}&principal_bound=1", other.id), format!("project={}", other.path.to_string_lossy()), format!("addr={}", other.handle)] {
+            let ids = logged(f.ask(w, "GET", &format!("/cli/chatterlog?{q}"), &Value::Null), w.what);
+            assert_eq!(ids.len(), 3, "{}: {q} changes nothing", w.what);
+        }
+    }
+    let everything = vec![sent, got, to_a_sidecar, between_others, named_only];
+    use k2_core::connect_users as cu;
+    cu::add_user("as-member", "a-long-password-1").expect("add");
+    cu::set_role("as-member", cu::Role::Member).expect("role");
+    for (who, token) in [("the owner", OWNER.to_string()), ("a Member", cu::create_session("as-member"))] {
+        assert_eq!(logged(f.person(&token, "GET", "/cli/chatterlog", &Value::Null), who), everything, "{who}");
+    }
+}
