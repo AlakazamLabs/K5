@@ -9,8 +9,10 @@
 //!
 //! Here every trash call in the daemon hangs (`K2_TEST_TRASH_HANG=1`, a
 //! test-build hook in `k2_core::safe_delete`). The daemon must still reach
-//! `ready` quickly, serve a real route, move the inbox files, and leave the
-//! `.k2/work/` folder exactly where it was (Trash, never delete).
+//! `ready` quickly, serve a real route and move the inbox files. The rest of
+//! `.k2/work/` waits for the Trash, whole, in K5's own folder (`trash-out`),
+//! and the log says so; a later start whose Trash works finishes it. It is
+//! never deleted.
 //!
 //! Spawn guards: temp HOME, own TMPDIR/XDG_RUNTIME_DIR under it,
 //! `K2_HEARTBEAT_NO_SELF_HEAL=1`, `K2SO_WATCHDOG_DISABLED=1` and an EMPTY
@@ -53,7 +55,8 @@ fn curl(args: &[&str]) -> (String, String) {
     (code.to_string(), body.to_string())
 }
 
-fn spawn(home: &Path, rt: &k2_core::test_env::DaemonRuntime, hang: bool) -> KillOnDrop {
+/// `log`: where the daemon's log goes.
+fn spawn(home: &Path, rt: &k2_core::test_env::DaemonRuntime, hang: bool, log: &Path) -> KillOnDrop {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_k2-daemon"));
     cmd.env("HOME", home)
         .envs(rt.envs())
@@ -61,8 +64,9 @@ fn spawn(home: &Path, rt: &k2_core::test_env::DaemonRuntime, hang: bool) -> Kill
         .env("K2_HEARTBEAT_NO_SELF_HEAL", "1")
         .env("K2SO_WATCHDOG_DISABLED", "1")
         .env("K2_SUBSCRIPTION_PROBE", "deny")
+        .env(k2_core::safe_delete::TEST_TRASH_DIR_ENV, home.join("test-trash"))
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(std::fs::File::create(log).expect("the daemon's log"));
     if hang {
         cmd.env(k2_core::safe_delete::TEST_TRASH_HANG_ENV, "1")
             .env(k2_core::safe_delete::TEST_BOOT_TRASH_TIMEOUT_MS_ENV, "1500");
@@ -100,6 +104,30 @@ fn wait_ready(home: &Path, started: Instant, budget: Duration) -> (String, Strin
     }
 }
 
+/// The names in `dir`; none when it isn't there.
+fn names(dir: &Path) -> Vec<PathBuf> {
+    match std::fs::read_dir(dir) {
+        Ok(all) => all.map(|e| e.expect("an entry").path()).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("list {}: {e}", dir.display()),
+    }
+}
+
+/// Wait until `done` says so, or fail with what `state` says.
+fn wait_until(what: &str, state: impl Fn() -> String, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}: {}", state());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn forget_the_port(home: &Path) {
+    for f in ["heartbeat.port", "heartbeat.token", "daemon.port", "daemon.token"] {
+        let _ = std::fs::remove_file(k2_core::paths::home_in_use(&home).join(f));
+    }
+}
+
 #[test]
 fn boot_reaches_ready_when_the_trash_never_answers() {
     let home = Home(std::env::temp_dir().join(format!("k2-boot-trash-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple())));
@@ -113,7 +141,7 @@ fn boot_reaches_ready_when_the_trash_never_answers() {
 
     // Boot 1 (normal): register the workspace.
     {
-        let _d = spawn(&home.0, &rt, false);
+        let _d = spawn(&home.0, &rt, false, &home.0.join("boot1.log"));
         let (port, token, _) = wait_ready(&home.0, Instant::now(), Duration::from_secs(60));
         let (code, body) = curl(&[
             "-X",
@@ -128,9 +156,7 @@ fn boot_reaches_ready_when_the_trash_never_answers() {
         assert_eq!(code, "200", "workspace add: {body}");
         assert!(!body.contains("\"error\""), "workspace add failed: {body}");
     }
-    for f in ["heartbeat.port", "heartbeat.token", "daemon.port", "daemon.token"] {
-        let _ = std::fs::remove_file(k2_core::paths::home_in_use(&home.0).join(f));
-    }
+    forget_the_port(&home.0);
 
     // An upgraded workspace's old layout: `.k2/work/inbox/a.md`, no marker.
     let dot = ws.join(".k2");
@@ -146,7 +172,8 @@ fn boot_reaches_ready_when_the_trash_never_answers() {
     // Boot 2: every trash call hangs. Boot must still reach ready, fast
     // (the bounded wait is 1.5 s here; 10 s in production).
     let started = Instant::now();
-    let _d = spawn(&home.0, &rt, true);
+    let boot2 = home.0.join("boot2.log");
+    let hung = spawn(&home.0, &rt, true, &boot2);
     let (port, token, took) = wait_ready(&home.0, started, Duration::from_secs(60));
     assert!(took < Duration::from_secs(45), "ready, but only after {took:?}");
 
@@ -160,8 +187,36 @@ fn boot_reaches_ready_when_the_trash_never_answers() {
         "keep me"
     );
     assert!(marker.is_file(), "migration marker written");
-    // …and the folder whose trash never answered is still there, contents
-    // intact: Trash, never delete.
-    assert!(work.is_dir(), ".k2/work left in place");
-    assert_eq!(std::fs::read_to_string(work.join("notes.txt")).expect("extra file kept"), "not a work item");
+    // …and the folder whose trash never answered waits in K5's own folder,
+    // whole and once: Trash, never delete.
+    let out = k2_core::paths::home_in_use(&home.0).join("trash-out");
+    assert!(!work.exists(), ".k2/work is out of the workspace");
+    let waiting: Vec<PathBuf> = names(&out).iter().flat_map(|at| names(at)).collect();
+    let [waits] = waiting.as_slice() else { panic!("one folder waits in {}: {waiting:?}", out.display()) };
+    assert_eq!(waits.file_name().expect("a name"), "work");
+    assert_eq!(std::fs::read_to_string(waits.join("notes.txt")).expect("extra file kept"), "not a work item");
+    assert!(waits.join("inbox").is_dir(), "the folder is whole");
+    let trash = home.0.join("test-trash");
+    assert!(names(&trash).is_empty(), "nothing got to the Trash: {:?}", names(&trash));
+    // The log says how much waits, and where.
+    let log = || std::fs::read_to_string(&boot2).expect("the log");
+    wait_until("the log says what waits", log, || {
+        log().lines().any(|l| l.contains("1 item(s) wait for the Trash in") && l.contains("trash-out"))
+    });
+
+    // Boot 3: the Trash works again and gets it.
+    drop(hung);
+    forget_the_port(&home.0);
+    let boot3 = home.0.join("boot3.log");
+    let _d = spawn(&home.0, &rt, false, &boot3);
+    wait_ready(&home.0, Instant::now(), Duration::from_secs(60));
+    let trashed = || names(&trash).into_iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("work-")));
+    wait_until("the folder gets to the Trash", || std::fs::read_to_string(&boot3).expect("the log"), || {
+        trashed().is_some_and(|at| at.join("notes.txt").is_file()) && !waits.exists()
+    });
+    let trashed = trashed().expect("it is in the Trash");
+    assert_eq!(std::fs::read_to_string(trashed.join("notes.txt")).expect("extra file in the Trash"), "not a work item");
+    assert!(names(&out).iter().all(|at| names(at).is_empty()), "nothing waits any more");
+    assert!(!work.exists(), "and nothing is put back");
+    assert_eq!(std::fs::read_to_string(dot.join("inbox").join("a.md")).expect("the inbox item stays"), "keep me");
 }
