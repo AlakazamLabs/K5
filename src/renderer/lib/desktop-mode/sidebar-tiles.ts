@@ -107,6 +107,44 @@ export function cutRing(avatarCut: number, out: number, width: number): { outer:
   return { outer: Number(outer.toFixed(3)), inner: Number((outer + width * (Math.SQRT2 - 1)).toFixed(3)) }
 }
 
+// ── The server pill (the phone's Home grid) ──────────────────────────────
+
+/** The pill under a tile's picture: the phone's server chip (11px on a 15px
+ *  line, 1px by 7px of room, as wide as the picture at most), centred on
+ *  the picture's bottom edge. It reaches `PILL_BELOW` px under the picture
+ *  and `PILL_ABOVE` px up into it; the name starts `PILL_NAME_GAP` px under
+ *  the pill. */
+export const PILL_HEIGHT = 17
+export const PILL_BELOW = 9
+export const PILL_ABOVE = PILL_HEIGHT - PILL_BELOW
+export const PILL_NAME_GAP = 2
+
+/** The name's gap under the picture with a pill (never less than without):
+ *  the phone's grows from 8 to 13 for the pill; here it clears the pill. */
+export function pillNameGap(nameGap: number): number {
+  return Math.max(nameGap, PILL_BELOW + PILL_NAME_GAP)
+}
+
+/** Where a status mark sits with a pill: the phone's place (up the picture's
+ *  right side, 12 up and 2 out on its 74px picture), scaled to the tile, so
+ *  the pill never covers it. */
+export function pillMarkPlace(picture: number): { right: number; bottom: number } {
+  return { right: half((-2 * picture) / BASE_PICTURE), bottom: half((12 * picture) / BASE_PICTURE) }
+}
+
+/** The server the tiles show, in the server picker's own words: its name,
+ *  else the first part of its host name (the whole of an IP address), else
+ *  nothing (no pill). This computer is the picker's label for it. */
+export function railServerLabel(active: 'local' | { label?: string | null; hostname?: string | null }, localLabel: string): string | null {
+  if (active === 'local') return localLabel
+  const name = (active.label ?? '').trim()
+  if (name) return name
+  const host = (active.hostname ?? '').trim().replace(/^\[|\]$/g, '')
+  if (!host) return null
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) return host
+  return host.split('.')[0] || null
+}
+
 // ── Order (today's nav's) ────────────────────────────────────────────────
 
 interface Orderable {

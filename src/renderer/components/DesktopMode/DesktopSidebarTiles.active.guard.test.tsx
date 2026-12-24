@@ -121,7 +121,7 @@ describe('desktop sidebar: the collapsed Active zone names itself', () => {
     const support = zone.querySelector<HTMLElement>('[data-sidebar-tile="support"]')!
     expect(support.getAttribute('aria-label')).toMatch(/^Active · support(,|$)/)
     const big = container.querySelector<HTMLElement>('[data-desktop-rail-scroll] [data-sidebar-tile="docs"]')!
-    expect(big.getAttribute('aria-label')).toBe('docs')
+    expect(big.getAttribute('aria-label')).toMatch(/^docs(,|$)/)
     expect(big.getAttribute('title')).toBe('docs')
   })
 

@@ -39,7 +39,8 @@ import { closeHomeChat } from '@/stores/home-chat'
 import { useRoomCovered } from '@/lib/room-covered'
 import { pickWorkspaceFolder } from '@/lib/pick-workspace-folder'
 import { addWorkspaceWithIngest } from '@/lib/add-workspace'
-import { primaryScope } from '@/kessel/server-scope'
+import { LOCAL_SCOPE_LABEL, primaryScope } from '@/kessel/server-scope'
+import { useConnectHostStore } from '@/stores/connect-host'
 import { useFirstRunStore } from '@/stores/first-run'
 import { leadAgentOf, tourAgentRowId } from '@/lib/tours/first-agent'
 import { useTip } from '@/lib/tip'
@@ -73,7 +74,10 @@ import {
   dropMarkAt,
   gridCell,
   gridPicture,
+  pillMarkPlace,
+  pillNameGap,
   railActivePicture,
+  railServerLabel,
   railPicture,
   readingOrderGap,
   tileMark,
@@ -108,6 +112,14 @@ function useSelectedAgentId(): string | null {
 function useTourAgentId(ids: readonly string[]): string | null {
   const leadAgentId = useFirstRunStore((s) => leadAgentOf(s.entries[primaryScope().id]?.doc)?.id ?? null)
   return tourAgentRowId(ids, leadAgentId)
+}
+
+/** The server the tiles are from: the one the server picker shows (this
+ *  window's server; the rail and grid list only its agents), in the
+ *  picker's words. Null when it has no name to show (no pill). */
+function useTileServer(): string | null {
+  const active = useConnectHostStore((s) => s.activeHost)
+  return railServerLabel(active, LOCAL_SCOPE_LABEL)
 }
 
 function useOpenAgent(): (p: ProjectWithWorkspaces) => void {
@@ -263,9 +275,9 @@ const TRIANGLE_CUT = 'M12 6.349 L19.256 18.3 L4.744 18.3 Z M10.2 10.2 h3.6 v4.2 
 /** One mark on the picture's lower right, in a ring of the page colour:
  *  the desktop's own glyph cut out of a status-coloured disc; needs-you is
  *  its triangle (the one mark that isn't round). */
-function TileMarkView({ mark, m, title }: { mark: NonNullable<ReturnType<typeof tileMark>>; m: TileMetrics; title: string }): React.JSX.Element {
+function TileMarkView({ mark, m, title, place }: { mark: NonNullable<ReturnType<typeof tileMark>>; m: TileMetrics; title: string; place?: { right: number; bottom: number } }): React.JSX.Element {
   const box = m.mark + 2 * m.ring
-  const pos: CSSProperties = { right: m.markInset, bottom: m.markInset, width: box, height: box }
+  const pos: CSSProperties = { right: place?.right ?? m.markInset, bottom: place?.bottom ?? m.markInset, width: box, height: box }
   if (mark === 'needs-you') {
     // The triangle's ink is about 0.6 of its 24 box: drawn 1.62x the
     // discs' box (same centre), so it reads as large as a disc.
@@ -364,6 +376,7 @@ function AgentTile({
   padY,
   extraLabel,
   zone,
+  server,
 }: {
   project: ProjectWithWorkspaces
   m: TileMetrics
@@ -382,6 +395,10 @@ function AgentTile({
    *  ("Active · docs"), so a kept tile never reads as a copy of the tile
    *  above it. */
   zone?: string
+  /** The server the tile's agent is on, as the server picker names it: a
+   *  pill under the picture (the phone's Home grid), its whole name its
+   *  own tip, and ", on <server>" in the tile's accessible name. */
+  server?: string | null
 }): React.JSX.Element {
   const tip = useTip()
   const view = useAgentStatus(primaryScope(), { projectId: project.id, path: project.path, heartbeatEnabled: project.heartbeatEnabled })
@@ -398,7 +415,8 @@ function AgentTile({
   // accessible name both carry it, so a hover says what the mark means.
   const said = [project.name, mark ? markTitle : '', hasUnread ? `${unread!.unread} unread${unread!.muted ? ' (muted)' : ''}` : ''].filter(Boolean)
   const lead = zone ? `${zone} · ` : ''
-  const label = lead + [...said, extraLabel ?? ''].filter(Boolean).join(', ')
+  const on = server ? `on ${server}` : ''
+  const label = lead + [...said, extraLabel ?? '', on].filter(Boolean).join(', ')
   const tipText = lead + said.join(' · ')
   return (
     <button
@@ -428,13 +446,21 @@ function AgentTile({
           letterScale={TILE_LETTER_SCALE}
         />
         {hasUnread && <UnreadDot m={m} muted={unread!.muted} count={unread!.unread} />}
-        {mark && <TileMarkView mark={mark} m={m} title={markTitle} />}
+        {mark && <TileMarkView mark={mark} m={m} title={markTitle} place={server ? pillMarkPlace(m.picture) : undefined} />}
+        {server && (
+          // The server pill: over the picture's bottom edge, centred, cut
+          // with an ellipsis at the picture's width (its tip and the tile's
+          // accessible name keep the whole name).
+          <span className="dsl-chip" data-tile-server="" data-k2-chamfer="chip" aria-hidden title={tip(server)} style={{ maxWidth: m.picture }}>
+            {server}
+          </span>
+        )}
       </span>
       {fit && (
         <span
           className="dsl-name"
           data-tile-name=""
-          style={{ fontSize: fit.size, lineHeight: `${Math.round(m.name * 1.25)}px`, fontWeight: weight, marginTop: nameGap, maxWidth: width - 8 }}
+          style={{ fontSize: fit.size, lineHeight: `${Math.round(m.name * 1.25)}px`, fontWeight: weight, marginTop: server ? pillNameGap(nameGap) : nameGap, maxWidth: width - 8 }}
         >
           {shown}
         </span>
@@ -497,6 +523,7 @@ export function DesktopRailTiles(): React.JSX.Element {
   const menu = useAgentMenu()
   const picker = useFocusPicker()
   const tourId = useTourAgentId([...pinned, ...rest].map((p) => p.id))
+  const server = useTileServer()
   const [ref, measured] = useWidth<HTMLDivElement>()
   const railWidth = measured || 84
   const m = tileMetrics(railPicture(railWidth))
@@ -550,6 +577,7 @@ export function DesktopRailTiles(): React.JSX.Element {
               width={colW}
               nameGap={nameGap}
               padY={padY}
+              server={server}
             />
           </div>
         ))}
@@ -692,6 +720,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
   const menu = useAgentMenu()
   const picker = useFocusPicker()
   const projects = useProjectsStore((s) => s.projects)
+  const server = useTileServer()
   const [ref, measured] = useWidth<HTMLDivElement>()
   const w = measured || 240
   const cell = gridCell(w)
@@ -783,6 +812,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
                     width={cell}
                     nameGap={nameGap}
                     padY={padY}
+                    server={server}
                   />
                 </div>
               ))}

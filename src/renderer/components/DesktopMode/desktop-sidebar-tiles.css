@@ -130,6 +130,48 @@ html[data-style="glass"] .dsl-root .dsl-tile[aria-current="true"]:focus-visible:
   letter-spacing: -0.01em;
 }
 
+/* The server pill (the phone's Home grid): the server's name across the
+   picture's bottom edge, centred, above the name; as wide as the picture
+   at most, then cut with an ellipsis (its tip keeps the whole name). Above
+   the marks and the needs-you ring. Its ink is the phone's chip ink (a step
+   under the name). Sizes in lib/desktop-mode/sidebar-tiles.ts (PILL_*). */
+.dsl-root .dsl-chip {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: -9px;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  height: 17px;
+  padding: 0 7px;
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: color-mix(in srgb, var(--color-text-primary) 82%, transparent);
+  background: var(--dsl-page);
+  border: 1px solid var(--color-border);
+}
+/* Glass: the phone's frosted pill, as the desktop's frost draws it (its
+   edge, sheen and blur), on the page colour at 82%: the picture shows
+   through, tinted, and the words still hold 4.5:1 over any picture. */
+html[data-style="glass"] .dsl-root .dsl-chip {
+  border: 0.5px solid var(--material-edge);
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklab, var(--dsl-page) 82%, transparent);
+  box-shadow: var(--material-sheen);
+  -webkit-backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
+  backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
+}
+/* Terminal: a chip, cut as chips are (data-k2-chamfer="chip"), on the solid
+   page colour, its edge the control edge so the cut draws a line; the face
+   is the app's mono. */
+html[data-style="terminal"] .dsl-root .dsl-chip {
+  border-color: var(--color-control-edge);
+  border-radius: 0;
+}
+
 /* The ring round marks and the unread dot: the page colour, with the plate's
    wash over it on a hovered or selected tile, so the cut reads the same
    there. Drawn circles (RingedDisc), so a mark stays round whatever the
