@@ -503,7 +503,7 @@ fn an_identity_session_that_cannot_be_placed_leaves_nothing() {
     let id = new_id();
     let ws = format!("ws-{id}");
     let backend = K5HostBackend::new(Arc::clone(&owner)).isolated(identity_of(&ws));
-    let e = Session::spawn(id.clone(), spec(&id, "sleep 60", &host.home), Arc::new(backend), opts(&host.store())).err().expect("not placed: it doesn't start");
+    let e = Session::spawn(id.clone(), spec(&id, "sleep 60", &host.home), Arc::new(backend), opts(&host.store())).expect_err("not placed: it doesn't start");
     PLACE_FAILS.store(false, std::sync::atomic::Ordering::SeqCst);
     match &e {
         kessel_term::Error::Io(io) => assert_eq!(io.kind(), std::io::ErrorKind::PermissionDenied, "{e}"),
