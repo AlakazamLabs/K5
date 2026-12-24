@@ -490,6 +490,12 @@ HANDOVER (moving Apps between workspaces and boxes)
       <app-id>, then k2 app grant role <grant-id> --role <name>), or take
       the room off those roles (k2 app role room <role> <handle> --clear),
       then ask again.
+  handover_role_folders (exit 3)
+      fix: If a role covers both rooms, take one of them off it (k2 app role
+      room <role> <room> --clear). If its limits can't be read, make a new
+      role with the folders it should have (k2 app role create, k2 app role
+      paths), give it to the people who have the old one, and remove the old
+      one. Then ask again.
   handover_vault_closed (exit 3)
       fix: Wait until K2 has finished starting (k2 vault status), then run
       it again.

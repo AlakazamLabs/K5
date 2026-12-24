@@ -315,6 +315,8 @@ pub(super) const ROWS: &[Refusal] = &[
         "Clear what it lists, or move the App by hand: the refusal's manual steps (a new App id, its data, labels and domains)."),
     r("handover_shared_roles", "handover", 409, Who::Agent, "The App's guests hold box-wide roles that name the old agent's room. After a hand-over they'd keep talking to the old agent.",
         concat!("Give them a role of this App (", cli_name!(), " app role create <name> --app <app-id>, then ", cli_name!(), " app grant role <grant-id> --role <name>), or take the room off those roles (", cli_name!(), " app role room <role> <handle> --clear), then ask again.")),
+    r("handover_role_folders", "handover", 409, Who::Agent, "A role's folder limits can't move with the App: the role covers both agents' rooms, or its limits can't be read. The refusal names the roles. Nothing was moved.",
+        concat!("If a role covers both rooms, take one of them off it (", cli_name!(), " app role room <role> <room> --clear). If its limits can't be read, make a new role with the folders it should have (", cli_name!(), " app role create, ", cli_name!(), " app role paths), give it to the people who have the old one, and remove the old one. Then ask again.")),
     r("handover_vault_closed", "handover", 503, Who::K2, "The vault isn't open, so the hand-over can't move the App's keys.",
         concat!("Wait until ", product_name!(), " has finished starting (", cli_name!(), " vault status), then run it again.")),
     r("move_step_failed", "handover", 409, Who::Agent, "A step of the move failed; the rest didn't run. The refusal names the step and why.",
