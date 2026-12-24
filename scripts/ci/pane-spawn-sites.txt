@@ -82,6 +82,8 @@ test crates/k2-core/src/terminal/daemon_pty_pane_tests.rs with_the_gate_closed_t
 test crates/k2-core/src/terminal/daemon_pty_kessel_tests.rs only_plain_sessions_take_kessel_term DaemonPtySession::spawn_kessel  # it refuses an isolated session
 test crates/k2-core/src/terminal/daemon_pty_kessel_tests.rs classic_line DaemonPtySession::spawn  # TERM_PROGRAM on the classic engine
 test crates/k2-core/src/terminal/ptyd/kessel_host_tests.rs the_spawn_request_carries_the_child_size_meta_and_hold Request::Spawn
+test crates/k2-daemon/src/v2_spawn_tests.rs a_child_that_ended_before_the_observer_subscribes_is_torn_down_once DaemonPtySession::spawn  # a program that ends at once, classic
+test crates/k2-daemon/src/v2_spawn_tests.rs a_child_that_ended_before_the_observer_subscribes_is_torn_down_once DaemonPtySession::spawn_kessel  # the same on kessel-term
 test crates/k2-core/src/terminal/daemon_pty_tests.rs spawn_with_an_overlong_multiline_path_entry_returns DaemonPtySession::spawn
 test crates/k2-daemon/src/codex_conversation_bind_tests.rs spawn_tab handle_v2_spawn*
 test crates/k2-daemon/src/codex_no_daemon_tests.rs extra_tab_fresh_codex_execs_with_no_daemon handle_v2_spawn*
