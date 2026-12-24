@@ -87,6 +87,10 @@ pub fn run_unification(
         });
     }
 
+    if !crate::workspace::old_layout::may_move(project_path) {
+        return Err("its old folders are left as they are".into());
+    }
+
     // Fresh hire/add never had `.k2/agents/`. Don't scaffold
     // agent-templates / migration/legacy or plant a 0.37 receipt.
     if !agents_dir(project_path).is_dir() {

@@ -38,6 +38,9 @@ use crate::workspace::wake_prompts::workspace_wakeup_path;
 /// agent_mode change takes effect.
 pub fn archive_orphan_top_tier_agents(project_path: &str) -> Vec<String> {
     let mut archived = Vec::new();
+    if !crate::workspace::old_layout::may_move(project_path) {
+        return archived;
+    }
     let agents_root = agents_dir(project_path);
     if !agents_root.exists() {
         return archived;
@@ -207,6 +210,10 @@ pub fn archive_agent_tree_orphan(project_path: &str, orphan_dir: &Path, canonica
 ///      semantics preserved), else a placeholder is scaffolded — always
 ///      at the canonical path.
 pub fn repair_mismigrated_heartbeats(project_path: &str) {
+    let may = crate::workspace::old_layout::heartbeats(project_path);
+    if may.is_nothing() {
+        return;
+    }
     let db = crate::db::shared();
     let conn = db.lock();
     let Some(project_id) = resolve_project_id(&conn, project_path) else { return };
@@ -223,6 +230,9 @@ pub fn repair_mismigrated_heartbeats(project_path: &str) {
     let legacy_root_wakeup = agent_root.join("WAKEUP.md");
 
     for hb in rows {
+        if !may.take(std::ffi::OsStr::new(&hb.name)) {
+            continue;
+        }
         let canonical_dir = canonical_root.join(&hb.name);
         let canonical_wakeup = canonical_dir.join("WAKEUP.md");
         let orphan_dir = agent_tree_root.join(&hb.name);
@@ -766,6 +776,9 @@ pub fn detect_interrupted_regen(project_path: &str) -> bool {
 /// today) is a no-op and must **not** plant the sentinel — that file is
 /// leftover migration receipt, not part of a new workspace.
 pub fn harvest_per_agent_claude_md_files(project_path: &str) {
+    if !crate::workspace::old_layout::may_move(project_path) {
+        return;
+    }
     let sentinel = crate::workspace_dot_dir(project_path).join(".harvest-0.32.7-done");
     if sentinel.exists() {
         return;

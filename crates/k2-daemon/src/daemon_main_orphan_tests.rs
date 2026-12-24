@@ -49,9 +49,8 @@ fn the_boot_move_of_old_heartbeat_folders_stays_in_the_workspace() {
     std::fs::write(ws.join(".k2/agent/heartbeats/mine/WAKEUP.md"), "Mine.\n").unwrap();
     let target = home.path().join("elsewhere-target");
     std::fs::create_dir_all(&target).unwrap();
-    // The first boot made the new folder in the workspace (empty): it is
-    // replaced by a link out of the workspace.
-    std::fs::remove_dir(ws.join(".k2/heartbeats")).unwrap();
+    // It is a link out of the workspace.
+    let _ = std::fs::remove_dir(ws.join(".k2/heartbeats"));
     symlink(&target, ws.join(".k2/heartbeats")).unwrap();
     migrate_orphaned_agent_heartbeats(&projects);
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0, "nothing is made there");
@@ -63,12 +62,23 @@ fn the_boot_move_of_old_heartbeat_folders_stays_in_the_workspace() {
     assert_eq!(std::fs::read_to_string(ws.join(".k2/heartbeats/mine/WAKEUP.md")).unwrap(), "Mine.\n");
 
     // Not held: out of the old folder kept elsewhere, and into the new one.
+    // Only the heartbeats K2 has in its list: another folder there stays, and
+    // so does the link.
     mode("off");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::AgentHeartbeat::insert(&conn, &format!("h-{short}"), &id, "hb", "daily", "{}", ".k2/heartbeats/hb/WAKEUP.md", true).unwrap();
+    }
+    std::fs::create_dir_all(there.join("photos")).unwrap();
+    std::fs::write(there.join("photos/WAKEUP.md"), "not a heartbeat").unwrap();
     let old = ws.join(".k2/agent/heartbeats");
     symlink(&there, &old).unwrap();
     migrate_orphaned_agent_heartbeats(&projects);
     assert_eq!(std::fs::read_to_string(ws.join(".k2/heartbeats/hb/WAKEUP.md")).unwrap(), ELSEWHERE, "moved to the new place");
     assert!(!there.join("hb").exists(), "and gone from the old one");
+    assert_eq!(std::fs::read_to_string(there.join("photos/WAKEUP.md")).unwrap(), "not a heartbeat");
+    assert!(!ws.join(".k2/heartbeats/photos").exists() && old.is_symlink());
     let _ = std::fs::remove_file(&old);
     std::fs::create_dir_all(old.join("next")).unwrap();
     std::fs::write(old.join("next/WAKEUP.md"), "Next.\n").unwrap();

@@ -3654,7 +3654,8 @@ fn run_workspace_legacy_migrations_sweep() {
             continue;
         }
         note_sweep_pass();
-        swept.push(project.path.clone());
+        let plain = k2_core::workspace::old_layout::may_move(&project.path); // no: owed again
+        if plain { swept.push(project.path.clone()) }
 
         workspace::migrate_filenames_to_uppercase(&project.path);
         workspace::detect_interrupted_regen(&project.path);
@@ -3720,7 +3721,7 @@ fn run_workspace_legacy_migrations_sweep() {
         // real work. Per-file errors are logged but don't halt the sweep
         // — the report's `errors` vec carries them for debugging.
         let report = k2_core::inbox::migrate_work_to_inbox(project_path);
-        if !report.already_migrated {
+        if plain && !report.already_migrated {
             work_to_inbox_runs += 1;
             log_debug!(
                 "[daemon/migrations] migrate_work_to_inbox({}): top={} active={} done={} trashed_root={} errors={}",
@@ -3743,7 +3744,7 @@ fn run_workspace_legacy_migrations_sweep() {
         let skill_outcome = k2_core::skills::consolidation::consolidate_skills_v1(
             project_path,
         );
-        if !skill_outcome.already_migrated {
+        if plain && !skill_outcome.already_migrated {
             skills_consolidation_runs += 1;
             log_debug!(
                 "[daemon/migrations] consolidate_skills_v1({}): bare={} inst={} tmpl={} suffixed={} agent_md_renamed={} agent_md_discarded={} hb={} trashed_agents={} trashed_templates={} errors={}",
@@ -3889,7 +3890,8 @@ fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema::Project]) 
         // `.k2/agent/heartbeats` (and never has a stray `.k2so/` rebuilt here).
         let dot_dir = k2_core::workspace_dot_dir(&project.path);
         let orphan_root = dot_dir.join("agent/heartbeats");
-        if !orphan_root.exists() {
+        let may = k2_core::workspace::old_layout::heartbeats(&project.path);
+        if !orphan_root.exists() || may.is_nothing() {
             continue;
         }
         // Every step as the workspace's own (`own_file`): nothing outside
@@ -3905,7 +3907,7 @@ fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema::Project]) 
         let Ok(entries) = fs::read_dir(&orphan_root) else { continue };
         for entry in entries.flatten() {
             let Ok(file_type) = entry.file_type() else { continue };
-            if !file_type.is_dir() {
+            if !file_type.is_dir() || !may.take(&entry.file_name()) {
                 continue;
             }
             let sched_name = entry.file_name();
@@ -3961,7 +3963,7 @@ fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema::Project]) 
             }
         }
         // Best-effort cleanup of the now-empty .k2so/agent/heartbeats/.
-        let _ = k2_core::workspace::own_file::remove(own, &orphan_root);
+        if may.is_all() { let _ = k2_core::workspace::own_file::remove(own, &orphan_root); }
     }
     if moved > 0 {
         log_debug!(

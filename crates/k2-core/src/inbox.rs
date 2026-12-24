@@ -1425,6 +1425,16 @@ pub fn migrate_work_to_inbox(workspace: &Path) -> MigrationReport {
             errors: Vec::new(),
         };
     }
+    if !crate::workspace::old_layout::may_move(&workspace.to_string_lossy()) {
+        return MigrationReport {
+            already_migrated: false,
+            moved_top_level: 0,
+            moved_active: 0,
+            moved_done: 0,
+            trashed_work_root: false,
+            errors: vec!["the old folders are left as they are: one is a link".into()],
+        };
+    }
     let work_root = crate::workspace_dot_dir(&workspace).join("work");
     if !work_root.exists() {
         // Nothing to migrate — write marker so we don't keep checking.

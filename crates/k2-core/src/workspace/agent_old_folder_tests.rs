@@ -113,8 +113,7 @@ fn a_plain_old_folder_is_moved_and_its_links_stay() {
     fs::write(old.join("docs/a.md"), "a").unwrap();
     symlink(w.top.join("outside"), old.join("agent-backups")).unwrap();
     symlink(w.top.join("none"), old.join("ROLE.md")).unwrap();
-    // Passed over: a link, and a folder whose role is a link.
-    symlink(&w.ws, w.ws.join(".k2/agents/a-link")).unwrap();
+    // Passed over: a folder whose role is a link.
     fs::create_dir_all(w.ws.join(".k2/agents/b")).unwrap();
     symlink(w.top.join("outside/AGENT.md"), w.ws.join(".k2/agents/b/AGENT.md")).unwrap();
     assert!(repoint_stray_legacy_agent(&w.path()));

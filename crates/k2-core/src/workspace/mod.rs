@@ -39,6 +39,8 @@ pub mod lifecycle;
 // the monolithic `agents/workspace.rs`.
 pub mod migrations;
 pub mod dot_dir_migration;
+// Whether the moves from an old layout may work on a workspace at all.
+pub mod old_layout;
 pub mod onboarding;
 // Agent de-generalization Slice 3: per-provider resume adapter
 // (grammar + premint + on-disk session model) + the post-hoc session

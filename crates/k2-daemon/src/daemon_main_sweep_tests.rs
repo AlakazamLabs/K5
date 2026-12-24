@@ -94,3 +94,31 @@ fn with_the_marks_off_every_boot_sweeps_every_workspace() {
     assert_eq!(boot_sweeps(), 3 * SWEEPS);
     assert_eq!(boot_sweeps(), 3 * SWEEPS, "as before the marks");
 }
+
+/// A workspace whose old folders lead elsewhere: they stay, its neighbour is
+/// swept, and it is owed again until the link is gone.
+#[cfg(unix)]
+#[test]
+fn old_folders_behind_a_link_stay_and_are_owed_again() {
+    let home = TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    add_workspaces(&home, 0, 2);
+    let (linked, plain, notes) = (home.path().join("ws000"), home.path().join("ws001"), home.path().join("notes"));
+    for d in [&notes.join("daily"), &linked.join(".k2/work"), &linked.join(".k2/agent"), &plain.join(".k2/work/inbox")] {
+        std::fs::create_dir_all(d).expect("folder");
+    }
+    std::fs::write(notes.join("a.md"), "mine").expect("note");
+    std::fs::write(notes.join("daily/WAKEUP.md"), "mine").expect("wakeup");
+    std::fs::write(plain.join(".k2/work/inbox/b.md"), "task").expect("task");
+    std::os::unix::fs::symlink(&notes, linked.join(".k2/work/inbox")).expect("link");
+    std::os::unix::fs::symlink(&notes, linked.join(".k2/agent/heartbeats")).expect("link");
+    boot_sweeps();
+    assert_eq!(std::fs::read_to_string(notes.join("a.md")).expect("the note stays"), "mine");
+    assert_eq!(std::fs::read_to_string(notes.join("daily/WAKEUP.md")).expect("the wakeup stays"), "mine");
+    assert!(plain.join(".k2/inbox/b.md").is_file(), "the neighbour's item moved");
+    assert_eq!(boot_sweeps(), 2, "unification and the old folders are owed again, for that workspace alone");
+    std::fs::remove_file(linked.join(".k2/work/inbox")).expect("unlink");
+    std::fs::remove_file(linked.join(".k2/agent/heartbeats")).expect("unlink");
+    assert_eq!(boot_sweeps(), 2);
+    assert_eq!(boot_sweeps(), 0, "done once the links are gone");
+}

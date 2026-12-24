@@ -54,7 +54,7 @@ pub struct K2AgentInfo {
 
 /// Does the name `m` was looked up for, without following it, lead on: a
 /// symlink, or on Windows any other reparse point (a junction)?
-fn is_link(m: &fs::Metadata) -> bool {
+pub(super) fn is_link(m: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -354,6 +354,9 @@ pub fn create(
 ///
 /// Returns `true` if it moved anything.
 pub fn repoint_stray_legacy_agent(project_path: &str) -> bool {
+    if !crate::workspace::old_layout::may_move(project_path) {
+        return false;
+    }
     let canonical = workspace_agent_path(project_path);
     if persona_present_in(&canonical) {
         return false; // canonical persona already present — nothing to do
