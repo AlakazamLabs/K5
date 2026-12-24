@@ -1084,4 +1084,4 @@ mod old_folder_tests;
 
 #[cfg(all(test, windows))]
 #[path = "agent_old_folder_windows_tests.rs"]
-mod old_folder_windows_tests;
+pub(super) mod old_folder_windows_tests;

@@ -431,8 +431,7 @@ fn a_junction_stops_the_moves() {
     fs::create_dir_all(&notes).unwrap();
     fs::write(notes.join("a.md"), "mine").unwrap();
     assert!(check(&ws).is_ok());
-    let out = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(ws.join(".k2/work/inbox")).arg(&notes).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    crate::workspace::agent::old_folder_windows_tests::junction(&ws.join(".k2/work/inbox"), &notes);
     assert!(check(&ws).unwrap_err().ends_with("is a link"));
     crate::inbox::migrate_work_to_inbox(&ws);
     assert!(notes.join("a.md").is_file());

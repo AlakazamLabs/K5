@@ -11,7 +11,7 @@ fn for_cmd(path: &Path) -> PathBuf {
 
 /// Make a junction at `at` to `to`, and see that it is one: a reparse point
 /// that leads there, not a folder.
-fn junction(at: &Path, to: &Path) {
+pub(in crate::workspace) fn junction(at: &Path, to: &Path) {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     fs::create_dir_all(at.parent().unwrap()).unwrap();
