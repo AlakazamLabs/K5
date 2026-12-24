@@ -370,6 +370,21 @@ impl Pane {
         sessions::get(&conn, &self.sid).unwrap().expect("row")
     }
 
+    /// Message `id` on record as an agent's: from a workspace connected to
+    /// the one this pane runs in. The pane is served a message with an `m_`
+    /// id of its own only when its sender may write to it.
+    fn record_message(&self, id: &str) {
+        let (here, from) = (format!("p-here-{}", self.sid), format!("p-from-{}", self.sid));
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        for (ws, path) in [(&here, self.dir.clone()), (&from, self.dir.join("sender"))] {
+            conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", rusqlite::params![ws, path.display().to_string()]).expect("a workspace");
+        }
+        k2_core::db::schema::WorkspaceRelation::create(&conn, &format!("rel-{}", self.sid), &from, &here, "collaborator").expect("connected");
+        let d = k2_core::hire::deliveries::Delivery { id: id.into(), sender_workspace_id: Some(from), via: "passport".into(), target: "x".into(), at: 1, ..Default::default() };
+        k2_core::hire::deliveries::record(&conn, &d).expect("on record");
+    }
+
     fn deliver(&self, id: &str, text: &str) -> u64 {
         k2_core::pane::commands::enqueue(
             &self.sid,
@@ -1481,6 +1496,7 @@ fn s4a_prd12_a_message_waiting_in_a_turn_is_typed_into_the_raw_cli_once_it_opens
     s4a();
     let p = Pane::start("s4a-12w", Opts { scenario: long_turn_then_quick(), ..Opts::default() });
     p.wait_call("new_session", 1, Duration::from_secs(30));
+    p.record_message("m_s4a12first");
     p.deliver("m_s4a12first", "first");
     p.wait_call("start_turn", 1, Duration::from_secs(20));
     let r = k2_daemon::workspace_msg::send_message_to_session(&p.sid, "alice", "typed after the turn");
@@ -1535,11 +1551,7 @@ fn s4a_prd29a_a_failed_turn_fails_the_delivery_and_keeps_delivered() {
     s4a();
     let p = Pane::start("s4a-29a", Opts { scenario: json!({"turns": [[{"end": "failed"}]]}), ..Opts::default() });
     p.wait_call("new_session", 1, Duration::from_secs(30));
-    {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        k2_core::hire::deliveries::record(&conn, &k2_core::hire::deliveries::Delivery { id: "m_s4a29a0001".into(), via: "passport".into(), target: "x".into(), at: 1, ..Default::default() }).unwrap();
-    }
+    p.record_message("m_s4a29a0001");
     let seq = p.deliver("m_s4a29a0001", "this turn fails");
     wait_until("failed", Duration::from_secs(20), || state_of(&p.sid, seq) == Some(k5_agent_link::DeliveryState::Failed));
     let d = {
