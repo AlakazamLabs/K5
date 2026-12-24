@@ -891,7 +891,7 @@ async fn owner_new_list_stop_resume_and_msg_wake() {
     let r = list_sidecars(d.port, OWNER, &ws);
     assert_eq!(r.status, 200, "{}", r.body);
     let l = json(&r.body);
-    assert_eq!(l["cap"], 8);
+    assert_eq!(l["cap"], 1000);
     assert_eq!(l["live"], 1);
     assert_eq!(l["agentsCanManage"], false);
     let rows = l["sidecars"].as_array().expect("sidecars");
