@@ -27,7 +27,7 @@ pub(crate) mod thread_reason; // thread-reasons-v1: `error.reason` on a failed r
 mod lead_fields; // the lead agent's empty conversation: `lead` and `helloPending` on a first page
 mod card_gates; // who answers or dismisses an action card (the person gates)
 pub(crate) use card_gates::require_action_card_person;
-use card_gates::{action_card_gate, action_card_person_only, refuse_action_card_non_person};
+use card_gates::{action_card_gate, action_card_person_only, fire_action_card, refuse_action_card_non_person};
 mod body;
 pub(crate) mod sender;
 use sender::{is_owner_default_sender, shown_sender, ChatterFrom, RESERVED_SENDER};
@@ -3689,9 +3689,10 @@ fn present_card_inner(
     let db = k2_core::db::shared();
     let conn = db.lock();
     let labels: Vec<String> = options.iter().map(|o| o.to_string()).collect();
+    let from = if crate::action_cards::agent_hears(&action) { addr.as_str() } else { PRODUCT_NAME };
     let (item, links) = match general {
         Some(g) => overlay::post_choice_with_action_general(&conn, &conversation_id, project_id, &addr, &addr, prompt, labels, Some(expires_at), action, g)?,
-        None => overlay::post_choice_with_action(&conn, &conversation_id, project_id, &addr, &addr, prompt, labels, false, Some(expires_at), Some(action))?,
+        None => overlay::post_choice_with_action(&conn, &conversation_id, project_id, from, &addr, prompt, labels, false, Some(expires_at), Some(action))?,
     };
     crate::overlay_ws::emit_links(&links, &item.doc);
     drop(conn);
@@ -3978,7 +3979,7 @@ fn answer_action_card(
             }
             let from = card_actor_from(params, resolved, session_author);
             note_card_reader(params, session_author, &cb);
-            fire_card_callbacks(resolved, &from, vec![cb.clone()], true);
+            fire_action_card(resolved, &action, &from, cb.clone());
             CliResponse::ok_json(with_moved_from(
                 serde_json::json!({
                     "ok": true,
@@ -4293,7 +4294,7 @@ fn dismiss_action_card(
             }
             let from = card_actor_from(params, resolved, session_author);
             note_card_reader(params, session_author, &cb);
-            fire_card_callbacks(resolved, &from, vec![cb.clone()], true);
+            fire_action_card(resolved, &action, &from, cb.clone());
             CliResponse::ok_json(with_moved_from(
                 serde_json::json!({
                     "ok": true,

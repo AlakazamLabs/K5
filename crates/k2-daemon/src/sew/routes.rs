@@ -722,8 +722,9 @@ fn route(env: Env<'static>, path: &str, who: &Who, body: &[u8], params: &HashMap
                     std::thread::Builder::new()
                         .name("sew-upgrade".into())
                         .spawn(move || {
-                            let _l = latch;
                             let _ = sup::upgrade_machine(&env, &req, &from);
+                            drop(latch);
+                            super::update_card::tick(&env);
                         })
                         .map_err(|e| no("spawn", 500, e.to_string()))?;
                     Ok(json!({"ok": true, "state": "upgrading", "hint": "poll GET /cli/sew/status (upgradeProgress)"}))
@@ -731,6 +732,7 @@ fn route(env: Env<'static>, path: &str, who: &Who, body: &[u8], params: &HashMap
                 Ok((latch, from)) => {
                     let p = sup::upgrade_machine(&env, &req, &from);
                     drop(latch);
+                    super::update_card::tick(&env);
                     Ok(json!({"ok": p["result"] == "done", "upgrade": p}))
                 }
             }

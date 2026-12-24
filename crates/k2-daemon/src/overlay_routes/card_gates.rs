@@ -82,7 +82,8 @@ pub(crate) fn require_garden_owner_card_person(
 }
 
 /// The person gate of a K2 action card (answer or dismiss): Keep as mine
-/// the Garden's owner; the email card an owner or admin; others the owner.
+/// the Garden's owner; the email card and the chat update an owner or admin;
+/// others the owner.
 pub(super) fn action_card_gate(
     action: &overlay::CardAction,
     params: &HashMap<String, String>,
@@ -97,7 +98,21 @@ pub(super) fn action_card_gate(
         return crate::mail::send_card::require_admin(session_author, verb)
             .map_err(|h| action_card_person_only(&h));
     }
+    if action.id == crate::sew::update_card::CARD_ACTION {
+        refuse_action_card_non_person(params, verb)?;
+        return crate::sew::update_card::may(session_author, verb).map_err(|h| action_card_person_only(&h));
+    }
     require_action_card_person(params, session_author, verb)
+}
+
+/// Send an answered or dismissed action card's frame, and tell the Thread's
+/// agent when the card is its business.
+pub(super) fn fire_action_card(resolved: &ResolvedOverlay, action: &overlay::CardAction, from: &str, cb: CardCallback) {
+    if crate::action_cards::agent_hears(action) {
+        fire_card_callbacks(resolved, from, vec![cb], true);
+    } else {
+        publish_card_frame(&cb);
+    }
 }
 
 /// Settings (action) cards are answered by people only (§6.1): an agent

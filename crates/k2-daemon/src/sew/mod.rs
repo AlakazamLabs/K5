@@ -73,6 +73,7 @@ pub mod sew_db_postgres;
 pub mod sew_wire;
 pub mod store;
 pub mod supervisor;
+pub(crate) mod update_card;
 pub mod media_path;
 pub mod users;
 pub mod voice;

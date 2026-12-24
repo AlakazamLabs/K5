@@ -1205,6 +1205,23 @@ pub fn shrink_closed_action_card(conversation_id: &str, card_id: &str, prompt: &
     Ok(CardCallback { conversation_id: conversation_id.to_string(), doc_id: doc.id.clone(), seq: item.seq, doc, inject_line: String::new() })
 }
 
+/// Take an **answered** action card out of the Thread: it becomes a card the
+/// daemon closed itself (`voided`, no `closedAs`), which clients don't draw.
+/// For a card whose answer is only news for a moment. Same id, same seq;
+/// the daemon publishes the frame.
+pub fn retire_answered_action_card(conversation_id: &str, card_id: &str) -> Result<CardCallback, String> {
+    let _guard = WRITE.lock();
+    let item = thread_item(conversation_id, card_id)?;
+    let mut doc = item.doc;
+    let choice = doc.choice.as_mut().filter(|c| c.action.is_some()).ok_or("not an action card")?;
+    if choice.status != "answered" {
+        return Err("the card isn't answered".to_string());
+    }
+    choice.status = "voided".to_string();
+    store::put_card_doc(conversation_id, item.seq, &doc)?;
+    Ok(CardCallback { conversation_id: conversation_id.to_string(), doc_id: doc.id.clone(), seq: item.seq, doc, inject_line: String::new() })
+}
+
 /// Permission cards (rev 3.1 §6.2, §17.2.4; lane A1): store the outcome on
 /// an action card in **any** status — `result` (when given) and the
 /// daemon-written `view` — so a closed card (answered, expired, voided)

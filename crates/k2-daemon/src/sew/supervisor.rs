@@ -2058,6 +2058,7 @@ pub fn spawn_background() {
                 jwks_done = jwks_settled(&j);
             }
             super::voice::tick(&env);
+            super::update_card::tick(&env);
             // S32: new-bundle signal + off-box copy (K26/K27).
             if let Some(r) = super::s32::ship_tick(&env) {
                 k2_core::log_debug!("[sew] ship tick: {r}");

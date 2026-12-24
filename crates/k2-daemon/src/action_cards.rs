@@ -72,6 +72,13 @@ pub fn decision_word(action: &CardAction, answer: &str) -> Option<&'static str> 
     }
 }
 
+/// Whether the card is the business of the agent whose Thread it is on. A
+/// question about the server itself isn't: it is from the product, by name,
+/// and that agent never hears the answer.
+pub fn agent_hears(action: &CardAction) -> bool {
+    action.id != crate::sew::update_card::CARD_ACTION
+}
+
 /// Run `action` for the person's `answer` (already checked to be one of the
 /// card's options). `by` is the answering person (`owner` or a login). The
 /// result is shown in the answer's JSON.
@@ -98,6 +105,9 @@ pub fn run(action: &CardAction, answer: &str, by: &str) -> Result<J, String> {
         crate::compute_reboot_card::CARD_ACTION => crate::compute_reboot_card::run_card(&action.params, answer, by),
         // prd-permission-card-tiers-v1 §2.5: the email approval card.
         crate::mail::send_card::ACTION => crate::mail::send_card::run_card(&action.params, answer, by),
+        // A newer chat server came with this build: the owner's or an
+        // admin's update, as in Settings.
+        crate::sew::update_card::CARD_ACTION => crate::sew::update_card::run_card(&action.params, answer, by),
         other => Err(format!("{PRODUCT_NAME} doesn't know the card action '{other}'")),
     }
 }
