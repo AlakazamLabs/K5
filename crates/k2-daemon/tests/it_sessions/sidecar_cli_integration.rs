@@ -19,7 +19,7 @@
 //! - agent permission refusals (switch off, sidecar caller, other workspace,
 //!   more power, human-made sidecar, --force) and the shell-tab / api-cell
 //!   passports;
-//! - the HTTP shape: Member login, 405, 413 + close, the cap of 8.
+//! - the HTTP shape: Member login, 405, 413 + close, the cap.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -2129,8 +2129,9 @@ async fn http_shape_member_405_413_and_cap() {
         "{}",
         third.body
     );
-    // Default cap is 8.
-    assert_eq!(k2_core::sidecar::cap(), 8);
+    // The default is only a stop, not a working limit.
+    assert_eq!(k2_core::sidecar::cap(), 1000);
+    std::env::set_var("K2_SIDECAR_CAP", "8");
     for i in 3..=8 {
         ok_new(&new_sidecar(
             d.port,
@@ -2151,6 +2152,9 @@ async fn http_shape_member_405_413_and_cap() {
     // Stop is how a slot comes back.
     assert_eq!(stop_sidecar(d.port, OWNER, &ws, "d8", false).status, 200);
     ok_new(&new_sidecar(d.port, OWNER, &ws, "d9", "claude", None));
+    // Without the setting the next one starts: 8 is no limit any more.
+    std::env::remove_var("K2_SIDECAR_CAP");
+    ok_new(&new_sidecar(d.port, OWNER, &ws, "d10", "claude", None));
 
     // Unknown workspace → 404; a missing harness binary → harness_not_installed.
     let ghost = Ws {

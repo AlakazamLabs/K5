@@ -45,8 +45,10 @@ use crate::workspace_session_handles as handles;
 use crate::brand::CLI_NAME;
 use crate::cli_name;
 
-/// Live sidecars allowed per workspace (SC14). `K2_SIDECAR_CAP` overrides.
-pub const DEFAULT_CAP: usize = 8;
+/// Live sidecars allowed per workspace (SC14): a stop for a runaway, not a
+/// working limit; the computer's memory is what limits them.
+/// `K2_SIDECAR_CAP` overrides.
+pub const DEFAULT_CAP: usize = 1000;
 /// Largest brief, in bytes (SC9).
 pub const BRIEF_MAX_BYTES: usize = 64 * 1024;
 /// Request body cap for `new` (SC9).

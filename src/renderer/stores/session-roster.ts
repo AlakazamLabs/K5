@@ -71,7 +71,7 @@ export interface RosterEntry {
   rows: RosterRow[]
   /** Rows seen since the pane opened that have left the roster. */
   ended: RosterRow[]
-  /** The roster's sidecar count and cap ("3 of 8 sidecars"). */
+  /** The roster's sidecar count and cap ("3 of 8 sidecars", or "3 sidecars" with no working limit). */
   sidecars: { live: number; cap: number } | null
 }
 

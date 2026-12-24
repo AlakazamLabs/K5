@@ -36,7 +36,7 @@ RULES
   and any you may not archive, and says which.
   The brief is saved to .k2/sidecars/<name>/BRIEF.md (0600, 64 KiB max);
   the sidecar gets one line pointing at it. No secrets in a brief.
-  At most 8 live sidecars per workspace.
+  No working limit on live sidecars (1000 is the stop); memory is the limit.
 
 WHO
   Agents: only Primary, only with "Let this agent manage its

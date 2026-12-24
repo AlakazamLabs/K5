@@ -210,9 +210,14 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
   }
 }
 
+/** From this limit on it's only a stop, not something to count against. */
+const LIMIT_WORTH_NAMING = 100
+
 /** "3 of 8 sidecars"; when more run than the limit allows (it was lowered
- *  after they started), "12 sidecars (limit 8)" instead of "12 of 8". */
+ *  after they started), "12 sidecars (limit 8)" instead of "12 of 8". With no
+ *  working limit (the default), "3 sidecars". */
 export function sidecarsFooter(live: number, cap: number): string {
+  if (cap >= LIMIT_WORTH_NAMING && live <= cap) return live === 1 ? '1 sidecar' : `${live} sidecars`
   return live > cap ? `${live} sidecars (limit ${cap})` : `${live} of ${cap} sidecars`
 }
 

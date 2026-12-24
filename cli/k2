@@ -83883,7 +83883,7 @@ RULES
   and any you may not archive, and says which.
   The brief is saved to .k2/sidecars/<name>/BRIEF.md (0600, 64 KiB max);
   the sidecar gets one line pointing at it. No secrets in a brief.
-  At most 8 live sidecars per workspace.
+  No working limit on live sidecars (1000 is the stop); memory is the limit.
 
 WHO
   Agents: only Primary, only with "Let this agent manage its
@@ -83940,8 +83940,8 @@ REOPEN (same history)
   k2 sessions open <id> [--name <name>]   reopen without a message; prints the address
   One conversation never runs twice: if something holds it, you get its address.
   Refused, exit 1: conversation_recently_active (written in the last 120 s,
-  maybe in a terminal outside K2: --force if it is closed), sidecar_cap (8
-  live), name_differs, folder_gone/worktree_gone (410), folder_trust_pending.
+  maybe in a terminal outside K2: --force if it is closed), sidecar_cap
+  (1000 live), name_differs, folder_gone/worktree_gone (410), folder_trust_pending.
 
 START AND STOP HELPERS
   k2 sessions new <name> --brief <file> [--cli <cli>]   prints <ws>/<name>; default: your CLI
