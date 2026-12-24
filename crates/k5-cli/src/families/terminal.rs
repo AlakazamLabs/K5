@@ -73,7 +73,7 @@ use crate::prelude::{self, Closing};
 use crate::python;
 use crate::transport::encode::quote;
 use crate::transport::{Call, Channel, Client, Error};
-use k2_client::cli_name;
+use k2_client::{cli_name, product_name};
 use std::ffi::OsString;
 
 /// The router arm's words: this family's row of [`crate::route::TABLE`].

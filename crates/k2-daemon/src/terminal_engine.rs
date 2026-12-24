@@ -40,6 +40,7 @@
 //! `not_in_this_build` ([`NOT_IN_THIS_BUILD`]), the app hides the row, and
 //! a start never reads kessel-term.
 
+use k2_core::product_name;
 use serde_json::{json, Value};
 
 use crate::cli_response::CliResponse;
