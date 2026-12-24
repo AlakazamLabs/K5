@@ -425,7 +425,8 @@ fn decorate_with(mut body: J, engine: Option<J>) -> J {
 }
 
 /// `GET /cli/app/engine/status` (R9): any credential that can read Apps.
-pub(crate) fn status_route() -> super::routes::R<J> {
+pub(crate) fn status_route(who: &super::routes::Who) -> super::routes::R<J> {
+    super::routes::need_credential(who)?;
     Ok(app_engine_json().unwrap_or_else(|| json!({ "state": "absent", "linger": Path::new(LINGER_FILE).exists() })))
 }
 
@@ -824,5 +825,27 @@ mod tests {
         assert_eq!(compose(&failed, &g3, true, 0, "0.46.4", false)["state"], "failed");
         let d = decorate_with(body, Some(v));
         assert_eq!(d["appRehost"], "/cli/app/rehost");
+    }
+
+    /// Asks who is there, as the other reads about Apps do.
+    #[test]
+    fn engine_status_needs_a_credential() {
+        use super::super::routes::Who;
+        use k2_core::connect_users::Role;
+        let _home = crate::test_support::TempHome::new();
+        for (who, code) in [(Who::Invalid, "forbidden"), (Who::Wrong, "wrong_credential")] {
+            let e = status_route(&who).expect_err("no credential for Apps");
+            assert_eq!((e.status, e.code), (403, code), "{who:?}");
+        }
+        let (project_id, session_id) = ("ws".to_string(), "s".to_string());
+        for who in [
+            Who::Owner,
+            Who::Login { username: "mo".into(), role: Role::Member },
+            Who::Agent { project_id: project_id.clone(), session_id: session_id.clone() },
+            Who::Shell { project_id, session_id },
+        ] {
+            let v = status_route(&who).unwrap_or_else(|e| panic!("{who:?}: {}", e.hint));
+            assert!(v["state"].is_string(), "{who:?}: {v}");
+        }
     }
 }

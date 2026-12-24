@@ -559,7 +559,7 @@ fn handle_inner(path: &str, who: Who, body: &[u8], params: &HashMap<String, Stri
         "/cli/app/engine/install" => json_body(body).and_then(|v| super::engine_install::install_route(&who, &v)),
         // 0.46.4 (update continuity R9): installed vs running vs this K2,
         // linger, the heal; read-only.
-        "/cli/app/engine/status" => super::engine_heal::status_route(),
+        "/cli/app/engine/status" => super::engine_heal::status_route(&who),
         // 0.46.4 (update continuity S2): the re-host wave, one App now, and
         // its per-App update settings.
         "/cli/app/rehost" => super::rehost::status_route(&who, params),
