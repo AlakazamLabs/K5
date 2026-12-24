@@ -67,6 +67,7 @@ is K2's own (`ZenIcon`), not Lucide.
 | **License** | **ISC** (Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.) — full text below |
 | **K2 code** | Is **MIT**. The ISC icons do **not** relicense the product. |
 | **Board widget** | Board's `crop` icon (`crates/k2-core/src/zen/builtin_widgets/board-1/icons.js`) is Lucide's; see the Board entry below. Board's other icons are its own drawing. |
+| **Desktop mode tiles** | The needs-you triangle on Desktop mode's agent tiles (`TRIANGLE_ROUND` in `src/renderer/components/DesktopMode/DesktopSidebarTiles.tsx`) is Lucide's `triangle-alert` (Feather's `alert-triangle`) path, edited with an even-odd `!` cutout. The tiles' check and cross are their own drawing. |
 
 > ISC License
 >
