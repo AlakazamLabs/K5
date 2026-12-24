@@ -362,6 +362,86 @@ fn a_held_message_goes_in_only_while_its_sender_may_type_there() {
     }
 }
 
+/// A held message's JSON in `delivery_journal` without an inline sender field:
+/// the delivery's record supplies the sender.
+const HELD_WITHOUT_SENDER: &str = r#"{"session":"SESSION","payload":"[from sales · DELIVERY] please rebase","untrusted":false,"typed":false,"submit_only":false,"submit_from":0,"address":"SESSION","wake":false,"workspace":"FOLDER","from":"sales · DELIVERY","via":"msg","delivery_id":"DELIVERY","acting":null,"person":null,"thread":null,"once":null,"gave_up":null}"#;
+
+/// The same for a person's Thread message: it has no record.
+const THREAD_HELD_WITHOUT_SENDER: &str = r#"{"session":"SESSION","payload":"[from Ada] [thread:held] good morning","untrusted":false,"typed":false,"submit_only":false,"submit_from":0,"address":"SESSION","wake":true,"workspace":"FOLDER","from":"Ada","via":"compose","delivery_id":null,"acting":null,"person":null,"thread":{"addr":"held","doc_id":"d1"},"once":null,"gave_up":null}"#;
+
+/// Put `body` into the journal under `id`, for the next start to find.
+fn insert_journal_entry(rig: &Rig, dir: &std::path::Path, id: &str, body: &str) {
+    let body = body.replace("SESSION", &rig.id()).replace("FOLDER", &dir.to_string_lossy()).replace("DELIVERY", id);
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO delivery_journal (id, lane, kind, body, queued_at) VALUES (?1, ?2, 'project', ?3, ?4)",
+        rusqlite::params![id, format!("held:{}", rig.id()), body, chrono::Utc::now().timestamp_millis()],
+    )
+    .expect("the kept text");
+}
+
+/// A held entry without an inline sender field reads its sender from the
+/// delivery record: it goes in when the two workspaces are connected;
+/// otherwise nothing is typed, and the record says it failed.
+#[test]
+fn a_held_entry_without_sender_field_is_judged_by_its_record() {
+    for connected in [true, false] {
+        let _home = k2_core::test_env::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let (mut rig, dir) = workspace_rig("claude");
+        let sender_ws = uuid::Uuid::new_v4().to_string();
+        connected_sender(&sender_ws, &dir);
+        rig.scene("rm");
+        let id = deliveries::new_id();
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            if !connected {
+                conn.execute("DELETE FROM workspace_relations WHERE id = 'held-rel'", []).expect("not connected");
+            }
+            conn.execute(
+                "INSERT INTO msg_deliveries (id, sender_workspace_id, sender_label, via, actor, target, delivered, state, attempts, target_session_id, reason) \
+                 VALUES (?1, ?2, 'sales', 'passport', 'agent:sales', ?3, 0, 'held_at_prompt', 1, ?3, 'waiting for a permission prompt to be answered')",
+                rusqlite::params![id, sender_ws, rig.id()],
+            )
+            .expect("the record");
+        }
+        insert_journal_entry(&rig, &dir, &id, HELD_WITHOUT_SENDER);
+        assert_eq!(restart(&rig), 1, "connected={connected}: it waits again");
+        assert_untouched(&rig, "a prompt is open");
+        rig.scene("idle");
+        if connected {
+            assert_eq!(rig.wait_received(1), vec![format!("[from sales · {id}] please rebase")]);
+            wait_for("the outcome", || row(&id).delivered);
+            assert_eq!(row(&id).state.as_deref(), Some("typed_in"));
+        } else {
+            wait_for("the message ends", || kept(&id).is_none());
+            assert_untouched(&rig, "not connected");
+            let d = row(&id);
+            assert_eq!((d.state.as_deref(), d.delivered), (Some("failed"), false), "{d:?}");
+            assert!(d.reason.as_deref().is_some_and(|r| !r.trim().is_empty()), "it says why: {d:?}");
+            assert!(k2_core::inbox::search(&dir, "please rebase").is_empty(), "not in the inbox either");
+        }
+    }
+}
+
+/// One held without a record, a person's Thread message, goes in.
+#[test]
+fn a_thread_entry_without_sender_field_goes_in() {
+    let _home = k2_core::test_env::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, dir) = workspace_rig("claude");
+    rig.scene("rm");
+    let id = uuid::Uuid::new_v4().to_string();
+    insert_journal_entry(&rig, &dir, &id, THREAD_HELD_WITHOUT_SENDER);
+    assert_eq!(restart(&rig), 1, "it waits again");
+    assert_untouched(&rig, "a prompt is open");
+    rig.scene("idle");
+    assert_eq!(rig.wait_received(1), vec!["[from Ada] [thread:held] good morning".to_string()]);
+    wait_for("its text goes", || kept(&id).is_none());
+}
+
 #[test]
 fn a_restart_while_held_still_delivers_once_and_in_order() {
     let _db = k2_core::db::scoped_for_test();
