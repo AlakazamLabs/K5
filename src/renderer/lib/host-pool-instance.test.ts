@@ -10,7 +10,7 @@
 //   - MS25: at most 4 requests in flight per server (the pool's own status
 //     checks share the cap); one quick retry on a connection-level failure.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
 
 const h = vi.hoisted(() => {
   const mem = new Map<string, string>()
@@ -51,6 +51,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 
 import { daemonCliGet, remoteCliInflightForTests } from './daemon-cli'
+import { resetServerCliForTests, serverCliName } from './server-cli'
 import { hostPool, postLogout, signOutOfHost, __resetHostPoolForTests } from './host-pool-instance'
 import { scopeForHost, __resetServerScopesForTests } from '@/kessel/server-scope'
 import {
@@ -135,6 +136,28 @@ describe('a pinned scope’s refused request (MS52 d)', () => {
     expect(hostPool.entry('b.k2.dev')?.auth).toBe('ok')
     expect(h.invokes.filter((i) => DELETES.includes(i.cmd))).toEqual([])
     expect(useConnectHostStore.getState().pendingSignIn).toBeNull()
+  })
+})
+
+describe('a server that is not the window\'s', () => {
+  afterEach(() => resetServerCliForTests())
+
+  it('its check notes the command it reports, for that server alone', async () => {
+    resetServerCliForTests()
+    validTokens.add('tok-old')
+    const answer = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) =>
+        new URL(url).pathname === '/boot-status'
+          ? json(200, { view: 'full', version: '0.47.7', protocol: 1, phase: 'ready', features: [], cliName: 'cli-b' })
+          : answer(url, init),
+      ),
+    )
+    const before = serverCliName({ hostKey: 'local' })
+    await hostPool.check('b.k2.dev', { bootOnly: true })
+    expect(serverCliName(scopeForHost('b.k2.dev'))).toBe('cli-b')
+    expect(serverCliName({ hostKey: 'local' })).toBe(before)
   })
 })
 

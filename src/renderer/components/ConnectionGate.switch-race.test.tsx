@@ -2,7 +2,7 @@
 // The window moves to another server while the last one's answer is still on
 // its way, through the real gate. The store moves at once; React runs the
 // gate's cleanup after it. In between, an answer from A must not be filed under
-// B: not its version, features, serverId or air-gap. React does
+// B: not its version, features, serverId, names or air-gap. React does
 // that work in a microtask it queues; the tests hold it back, which is that gap.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -45,6 +45,7 @@ import { createHomesStore, type KeyValueStorage } from '@/stores/homes'
 import type { AddedProject } from '@/stores/home-projects'
 import { FakeHomeServer } from '@/lib/homes-sync/fake-server'
 import { HomesSyncRunner } from '@/lib/homes-sync/runner'
+import { resetServerCliForTests, serverCliName } from '@/lib/server-cli'
 import { isAirgap, setConnectedAirgap } from '@/lib/airgap'
 
 const host = (name: string): ConnectHost =>
@@ -53,16 +54,16 @@ const LOCAL_ID = 'cccccccccccccccc'
 const A = host('alice')
 const B = host('bob')
 
-const body = (serverId: string, version: string, airgap: boolean): string =>
-  JSON.stringify({ view: 'full', version, protocol: 1, protocolMin: 1, phase: 'ready', detail: '', instanceId: serverId, serverId, features: ['daemon-activity'], airgap: { enabled: airgap } })
-const OF_A = body('aaaaaaaaaaaaaaaa', '0.47.1', true)
-const OF_B = body('bbbbbbbbbbbbbbbb', '0.47.7', false)
+const body = (serverId: string, version: string, cliName: string, airgap: boolean): string =>
+  JSON.stringify({ view: 'full', version, protocol: 1, protocolMin: 1, phase: 'ready', detail: '', instanceId: serverId, serverId, features: ['daemon-activity'], cliName, airgap: { enabled: airgap } })
+const OF_A = body('aaaaaaaaaaaaaaaa', '0.47.1', 'cli-a', true)
+const OF_B = body('bbbbbbbbbbbbbbbb', '0.47.7', 'cli-b', false)
 
 /** Everything a `/boot-status` answer leaves behind for `hostKey`. */
 const known = (hostKey: string): unknown[] => [
-  knownServerVersion(hostKey), reportedSupports(hostKey, 'daemon-activity'), serverIdForHost(hostKey),
+  knownServerVersion(hostKey), reportedSupports(hostKey, 'daemon-activity'), serverIdForHost(hostKey), serverCliName({ hostKey }).startsWith('cli-'),
 ]
-const NOTHING = [null, false, null]
+const NOTHING = [null, false, null, false]
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
 }
@@ -76,6 +77,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   resetServerIdsForTests()
+  resetServerCliForTests()
   for (const k of ['local', 'alice.k2.dev', 'bob.k2.dev']) noteServerVersion(k, null, [])
   setConnectedAirgap(false)
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
@@ -140,7 +142,8 @@ async function thenBAnswers(): Promise<void> {
     h.held.get('bob.k2.dev /boot-status')!(new Response(OF_B, { status: 200 }))
     await flush()
   })
-  await waitFor(() => expect(known('bob.k2.dev')).toEqual(['0.47.7', true, 'bbbbbbbbbbbbbbbb']))
+  await waitFor(() => expect(known('bob.k2.dev')).toEqual(['0.47.7', true, 'bbbbbbbbbbbbbbbb', true]))
+  expect(serverCliName({ hostKey: 'bob.k2.dev' })).toBe('cli-b')
   // A's id never stood under B, so nothing says B used to answer with it.
   expect(localStorage.getItem('k2.serverIds.v1') ?? '').not.toContain('aaaaaaaaaaaaaaaa":"bob')
 }

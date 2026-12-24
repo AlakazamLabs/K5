@@ -29,6 +29,7 @@ import { isWebClient } from '@/lib/is-web'
 import { onLoginLanded, onSavedHostRekey } from '@/lib/connect-host-hooks'
 import { CLI_CONNECTED_RETRY_DELAYS_MS, withRemoteRetry } from '@/lib/remote-retry'
 import { noteServerId } from '@/lib/server-ids'
+import { noteServerCli } from '@/lib/server-cli'
 import { bootStatusUrl, shouldRetryWithoutToken } from '@/lib/boot-status-view'
 import {
   connectHostsLoaded,
@@ -91,6 +92,7 @@ export const hostPool: HostPool = createHostPool({
             // homes-sync-v1: remember which box this host is (Home rows
             // sync as `handle::<serverId>`).
             noteServerId(hostKey, body?.serverId)
+            noteServerCli(hostKey, body)
             return body
           },
           { delaysMs: CLI_CONNECTED_RETRY_DELAYS_MS },

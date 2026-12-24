@@ -133,20 +133,22 @@ describe('inbox-browser helpers', () => {
     const tray = formatChatAboutPayload(
       { kind: 'tray', id: 'pkg-1', title: 'Wake\npackage' },
       'look at this',
+      'k2',
     )
     expect(tray).toBe(
       '[k2 inboxID:pkg-1] Wake package\nOpen: k2 inbox read pkg-1\n\nlook at this',
     )
     expect(chatAboutStampLine({ kind: 'tray', id: 'pkg-1', title: 'Wake package' }))
       .toBe('[k2 inboxID:pkg-1] Wake package')
-    expect(chatAboutOpenLine({ kind: 'tray', id: 'pkg-1', title: 'Wake package' }))
-      .toBe('Open: k2 inbox read pkg-1')
+    expect(chatAboutOpenLine({ kind: 'tray', id: 'pkg-1', title: 'Wake package' }, 'k5'))
+      .toBe('Open: k5 inbox read pkg-1')
     expect(tray).not.toMatch(/\[inbox:/)
     expect(tray.split('\n')[0]).not.toMatch(/[\r\n]/)
 
     const hosted = formatChatAboutPayload(
       { kind: 'hosted', id: 'm_host', title: 'Hello host' },
       'note',
+      'k2',
     )
     expect(hosted).toBe(
       '[hosted inboxID:m_host] Hello host\nOpen: k2 mail read m_host\n\nnote',
@@ -155,6 +157,7 @@ describe('inbox-browser helpers', () => {
     const linked = formatChatAboutPayload(
       { kind: 'linked', id: 'm_link', title: '' },
       'note',
+      'k2',
     )
     expect(linked).toBe(
       '[linked inboxID:m_link] (no subject)\nOpen: k2 mail read m_link\n\nnote',

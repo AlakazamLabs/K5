@@ -99,6 +99,7 @@ import { AppErrorBoundary } from './AppErrorBoundary'
 import GateChrome from './TopBar/GateChrome'
 import { noteServerVersion, primaryScope } from '@/kessel/server-scope'
 import { noteServerId } from '@/lib/server-ids'
+import { noteServerCli } from '@/lib/server-cli'
 import { homeHostKey } from '@/lib/host-key'
 import { useServerSwapCurtain } from '@/hooks/useServerSwapCurtain'
 import {
@@ -547,6 +548,7 @@ export function noteAcceptedBootStatus(
   // homes-sync-v1: which box this host is (`local` for this computer).
   // `noteServerId` ignores an absent id (never clears).
   noteServerId(hostKey, status?.serverId)
+  noteServerCli(hostKey, status)
   // The product's names and hosted zones, as this window's server reports
   // them (lib/brand). A body without them changes nothing.
   noteReportedBrand(status)

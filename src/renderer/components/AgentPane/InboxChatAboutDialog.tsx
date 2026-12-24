@@ -19,6 +19,7 @@ import {
   type ChatAboutStamp,
 } from './inbox-browser'
 import type { ServerScope } from '@/kessel/server-scope'
+import { serverCliName } from '@/lib/server-cli'
 import { useRoom } from '@/components/Room/RoomContext'
 import { stashChordLabel, stashSourceFor } from '@/lib/prompt-stash/compose'
 import { saveToStash } from '@/stores/prompt-stash'
@@ -38,7 +39,7 @@ export async function saveInboxChatAboutForLater(args: {
   const agent = args.projectPath.split('/').filter(Boolean).pop() || args.projectPath
   const r = await saveToStash({
     text: args.note.trim(),
-    quotes: [{ text: `${chatAboutStampLine(args.stamp)}\n${chatAboutOpenLine(args.stamp)}`, from: 'Inbox' }],
+    quotes: [{ text: `${chatAboutStampLine(args.stamp)}\n${chatAboutOpenLine(args.stamp, serverCliName(args.scope))}`, from: 'Inbox' }],
     source: await stashSourceFor(args.scope, agent, agent),
   })
   return r.status === 'saved'
@@ -80,7 +81,7 @@ export async function sendInboxChatAbout(args: {
   if (!sessionId) {
     throw new Error('Primary did not return sessionId')
   }
-  const text = formatChatAboutPayload(args.stamp, note)
+  const text = formatChatAboutPayload(args.stamp, note, serverCliName(args.scope))
   const resp = await daemonCliPost<MsgResponse>(args.scope, 'terminal/send-message', {
     session_id: sessionId,
     text,

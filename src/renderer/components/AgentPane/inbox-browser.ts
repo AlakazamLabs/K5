@@ -1,7 +1,7 @@
 // View-only Inbox browser helpers (prd-view-only-inbox-browser-v1).
 // Tray = `k2 inbox` packages. Mail = `k2 mail`. Postal is reserved, never fetched.
 
-import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 export const TRAY_SOURCE_ID = 'tray'
 export const MAIL_PAGE_LIMIT = 50
@@ -290,12 +290,13 @@ export function chatAboutStampLine(stamp: ChatAboutStamp): string {
   return title ? `${head} ${title}` : head
 }
 
-export function chatAboutOpenLine(stamp: ChatAboutStamp): string {
-  if (stamp.kind === 'tray') return `Open: ${CLI_NAME} inbox read ${stamp.id}`
-  return `Open: ${CLI_NAME} mail read ${stamp.id}`
+/** `cli`: the command on the agent's server (`serverCliName`), not this app's. */
+export function chatAboutOpenLine(stamp: ChatAboutStamp, cli: string): string {
+  if (stamp.kind === 'tray') return `Open: ${cli} inbox read ${stamp.id}`
+  return `Open: ${cli} mail read ${stamp.id}`
 }
 
 /** Stamp + Open: + blank + note. No body paste, no legacy `[inbox:]`. */
-export function formatChatAboutPayload(stamp: ChatAboutStamp, note: string): string {
-  return `${chatAboutStampLine(stamp)}\n${chatAboutOpenLine(stamp)}\n\n${note}`
+export function formatChatAboutPayload(stamp: ChatAboutStamp, note: string, cli: string): string {
+  return `${chatAboutStampLine(stamp)}\n${chatAboutOpenLine(stamp, cli)}\n\n${note}`
 }

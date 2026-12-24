@@ -107,7 +107,9 @@ let reported: ReportedBrand = {}
 /** Keep the hosted zones a full `/boot-status` body carries. A body without
  *  them (an older daemon, or a stranger's partial view) changes nothing, and
  *  a field of the wrong shape is ignored. The body's `productName` and
- *  `cliName` are not read: the renderer shows the names it was built with. */
+ *  `cliName` are not read here: the renderer shows the names it was built
+ *  with. A line for an agent on another server takes that server's command
+ *  (`lib/server-cli.ts`). */
 export function noteReportedBrand(body: { hostedZones?: unknown } | null | undefined): void {
   if (!body) return
   const next: ReportedBrand = { ...reported }
