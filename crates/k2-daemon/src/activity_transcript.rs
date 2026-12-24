@@ -616,12 +616,19 @@ fn poll_one(sid: &str, slot: &Slot, now: i64) {
         }
         read_due(&mut f, sid, &view, now);
     }
-    if !f.markers.is_empty() && !view.had_hook && !view.had_transcript && now >= f.next_screen_at {
+    // Antigravity's screen is read only on a hooked row: for the Esc it
+    // sends no `Stop` for. Its marker gone counts only with its
+    // "Interrupted" line there.
+    let agy = f.facts.harness == "agy";
+    let scans = if agy { view.had_hook } else { !view.had_hook && !view.had_transcript };
+    if !f.markers.is_empty() && scans && now >= f.next_screen_at {
         f.next_screen_at = now + screen::SCAN_EVERY_MS;
         if let Some(rows) = grid_rows(sid) {
             let present = screen::rows_show_marker(f.markers, &rows);
             if let Some(working) = f.screen.observe(present, now) {
-                crate::activity_store::apply_at(sid, Evidence::Screen(working), now);
+                if !agy || (!working && screen::agy_interrupted(&rows)) {
+                    crate::activity_store::apply_at(sid, Evidence::Screen(working), now);
+                }
             }
         }
     }

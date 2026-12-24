@@ -417,8 +417,20 @@ pub(crate) fn apply_transcript(row: &mut Row, signal: &TranscriptSignal, now: i6
 }
 
 /// The screen marker scan (A13): counts only while the row has had no
-/// hook and no transcript evidence, like the title.
+/// hook and no transcript evidence, like the title. Antigravity is the one
+/// hooked CLI it serves: its hooks say when it works and stops, but it
+/// sends no `Stop` on Esc (1.6.1). Its busy footer gone, with its
+/// "Interrupted" line on the screen (the daemon sends `false` only then:
+/// [`super::screen::agy_interrupted`]), ends a working turn interrupted;
+/// never a wait on a person, whose prompt may hide the footer.
 pub(crate) fn apply_screen(row: &mut Row, present: bool, now: i64) {
+    if row.had_hook && row.facts.harness == "agy" {
+        if !present && row.lead.state == LeadState::Working && row.waits_on_person().is_none() {
+            row.note_evidence(EvidenceSource::Screen, now);
+            commit_cancel(row, Reason::Interrupted, now);
+        }
+        return;
+    }
     if row.had_hook || row.had_transcript {
         return;
     }

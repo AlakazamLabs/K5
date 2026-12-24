@@ -29,8 +29,24 @@ pub fn markers_for(harness: &str) -> &'static [&'static str] {
         "hermes" => &["msg=interrupt"],
         // Mid-turn input bar.
         "cursor" | "cursor-agent" => &["ctrl+c to stop"],
+        // Antigravity's footer while a turn runs (`? for shortcuts` when
+        // not). Read only on a hooked row, for the Esc it sends no `Stop`
+        // for ([`agy_interrupted`]).
+        "agy" => &["esc to cancel"],
         _ => &[],
     }
+}
+
+/// Antigravity's line after a turn cut short by Esc (1.6.1: "Interrupted ·
+/// What should Antigravity CLI do instead?"), in the rows the marker scan
+/// reads.
+pub fn agy_interrupted(rows: &[String]) -> bool {
+    let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
+    let from = end.saturating_sub(SCAN_WINDOW_ROWS);
+    rows[from..end].iter().any(|row| {
+        let lower = row.to_lowercase();
+        lower.contains("interrupted") && lower.contains("do instead")
+    })
 }
 
 /// Is any of `markers` in the last [`SCAN_WINDOW_ROWS`] non-blank-ended
@@ -122,5 +138,25 @@ mod tests {
         assert_eq!(s.observe(false, 4_999), None);
         assert_eq!(s.observe(false, 5_000), Some(false));
         assert_eq!(s.observe(false, 9_000), None, "idle is said once");
+    }
+
+    /// Antigravity 1.6.1: its busy footer, and the line after Esc (from a
+    /// recorded screen, the prompt's text left out).
+    #[test]
+    fn agy_busy_footer_and_its_interrupted_line() {
+        let busy = screen(&["  Running command... 5s", "", "esc to cancel                                    auto \u{00b7} model"]);
+        assert!(rows_show_marker(markers_for("agy"), &busy));
+        let after = screen(&[
+            "  \u{23bf}  Interrupted \u{00b7} What should Antigravity CLI do instead?",
+            "",
+            ">",
+            "? for shortcuts",
+        ]);
+        assert!(!rows_show_marker(markers_for("agy"), &after));
+        assert!(agy_interrupted(&after));
+        let done = screen(&["  Done: 3 files", "", ">", "? for shortcuts"]);
+        assert!(!agy_interrupted(&done), "a turn that ended on its own");
+        assert!(!agy_interrupted(&screen(&["the word interrupted in an answer"])));
+        assert!(markers_for("claude").is_empty() && markers_for("codex").is_empty(), "no other CLI gains a scan");
     }
 }

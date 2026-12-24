@@ -261,15 +261,21 @@ pub(crate) fn apply_bucket(row: &mut Row, bucket: &str, source: EvidenceSource, 
     apply_bucket_inner(row, bucket, now);
 }
 
-/// Antigravity (`agy`): its model calls and tool calls say it works, its
-/// `Stop` that the turn is over (`USER_CANCELED`: interrupted, `ERROR`:
-/// failed). It never says it asks: a tool call may bring up its approval
-/// prompt, which only the screen shows (as Cursor's bar). `SessionStart`
-/// is a session, not work.
+/// Antigravity (`agy`): a model call starts its work, its tool calls and
+/// later model calls keep it working, its `Stop` ends the turn (`ERROR`:
+/// failed). Only a model call starts work: a command that ran on in the
+/// background reports its `PostToolUse` when it ends, long after its turn
+/// (agy 1.6.1), and an idle or interrupted session stays so. agy sends no
+/// `Stop` on Esc (1.6.1, against its documentation): its screen says it
+/// ([`super::ends::apply_screen`]). It never says it asks: a tool call may
+/// bring up its approval prompt, which only the screen shows (as Cursor's
+/// bar). `SessionStart` is a session, not work.
 fn apply_agy(row: &mut Row, env: &HookEnvelope, now: i64) {
+    let busy = row.lead.state != LeadState::Idle;
     match env.event.as_str() {
-        "PreInvocation" | "PostInvocation" | "PostToolUse" => lead_working(row, now),
-        "PreToolUse" => {
+        "PreInvocation" => lead_working(row, now),
+        "PostInvocation" | "PostToolUse" if busy => lead_working(row, now),
+        "PreToolUse" if busy => {
             lead_working(row, now);
             asks::may_ask(row, env.tool_name.as_deref().unwrap_or("tool"), now);
         }
@@ -285,8 +291,8 @@ fn apply_agy(row: &mut Row, env: &HookEnvelope, now: i64) {
         }
         _ => {}
     }
-    // After the lead, so a turn just started counts this call.
-    if let Some(command) = tools::foreign_hook_tool(env.source, &env.event, env.tool_name.as_deref()) {
+    // A call of this turn's, counted once.
+    if let Some(command) = tools::foreign_hook_tool(env.source, &env.event, env.tool_name.as_deref()).filter(|_| busy) {
         row.note_tool(env.tool_use_id.as_deref(), command);
     }
 }

@@ -158,3 +158,87 @@ fn the_envelope_reads_agys_names_and_keeps_no_arguments() {
     let env = envelope::parse(&headers, stop("NO_TOOL_CALL").as_bytes()).expect("parses");
     assert_eq!((env.is_interrupt, env.source_field.as_deref()), (Some(false), Some("NO_TOOL_CALL")));
 }
+
+// ── Recorded with agy 1.6.1 (texts, paths and ids stripped) ─────────────
+
+const TURN_DONE: &str = include_str!("fixtures/agy-1.6.1/turn-done.jsonl");
+const ESC_DURING_COMMAND: &str = include_str!("fixtures/agy-1.6.1/esc-during-command.jsonl");
+const ESC_THEN_LATE_TOOL: &str = include_str!("fixtures/agy-1.6.1/esc-during-answer-then-late-tool.jsonl");
+
+/// Each recorded event, one every 100 ms from `from`.
+fn replay(r: &mut Row, records: &str, from: i64) -> i64 {
+    let mut at = from;
+    for line in records.lines().filter(|l| !l.trim().is_empty()) {
+        agy(r, line, at);
+        at += 100;
+    }
+    at
+}
+
+/// A recorded turn: `SessionStart` (with the first prompt), model calls, a
+/// shell command, `Stop` `NO_TOOL_CALL`.
+#[test]
+fn a_recorded_turn_works_and_ends_done() {
+    let mut r = row();
+    let mut at = 100;
+    for (i, line) in TURN_DONE.lines().enumerate() {
+        agy(&mut r, line, at);
+        at += 100;
+        if (1..7).contains(&i) {
+            assert_eq!(r.display, Display::Working, "after record {i}");
+        }
+    }
+    assert_eq!(r.display, Display::Idle);
+    assert_eq!((r.lead.outcome, r.lead.end_reason), (Outcome::Success, Some(Reason::TurnDone)));
+    assert_eq!((r.turn_counts().tools, r.turn_counts().commands), (1, 1));
+}
+
+/// Esc while a command runs: agy's last word is a model call, no `Stop`.
+/// It stays working until its screen says it: the busy footer gone with
+/// "Interrupted" there (the daemon's scan sends `false` only then).
+#[test]
+fn esc_ends_the_turn_interrupted_by_its_screen() {
+    let mut r = row();
+    let at = replay(&mut r, ESC_DURING_COMMAND, 100);
+    assert_eq!(r.display, Display::Working, "no Stop came");
+    r.apply(Evidence::Screen(true), at);
+    assert_eq!(r.display, Display::Working, "its busy footer changes nothing while hooks drive");
+    r.apply(Evidence::Screen(false), at + 3_000);
+    assert_eq!(r.display, Display::Idle);
+    assert_eq!((r.lead.outcome, r.lead.end_reason), (Outcome::Cancelled, Some(Reason::Interrupted)));
+}
+
+/// Esc during the answer, then the command it had sent to the background
+/// reports its `PostToolUse` 45 s later: an interrupted session stays idle.
+#[test]
+fn a_late_tool_report_never_wakes_an_idle_session() {
+    let mut r = row();
+    let records: Vec<&str> = ESC_THEN_LATE_TOOL.lines().collect();
+    agy(&mut r, records[0], 100);
+    assert_eq!(r.display, Display::Working);
+    r.apply(Evidence::Screen(false), 3_100);
+    assert_eq!((r.display, r.lead.end_reason), (Display::Idle, Some(Reason::Interrupted)));
+    agy(&mut r, records[1], 45_000);
+    assert_eq!(r.display, Display::Idle, "the background command's late PostToolUse");
+    assert_eq!(r.turn_counts().tools, 0, "nor counts as this turn's call");
+    // A done turn too: only a model call starts work.
+    let mut r = row();
+    replay(&mut r, TURN_DONE, 100);
+    for line in [tool("PostToolUse", "t-9", "run_command"), tool("PreToolUse", "t-9", "run_command"), r#"{"hookEventName":"PostInvocation","invocationNum":2}"#.to_string()] {
+        agy(&mut r, &line, 50_000);
+        assert_eq!(r.display, Display::Idle, "{line}");
+    }
+}
+
+/// The footer gone while agy waits on a person (its prompt may hide it) is
+/// no interrupt: the wait stands.
+#[test]
+fn a_hidden_footer_during_a_wait_is_no_interrupt() {
+    let mut r = row();
+    agy(&mut r, &invocation(0), 100);
+    agy(&mut r, &tool("PreToolUse", "t-1", "run_command"), 200);
+    r.apply(Evidence::Prompt(Some(7)), 300);
+    assert_eq!(r.display, Display::Waiting);
+    r.apply(Evidence::Screen(false), 3_300);
+    assert_eq!(r.display, Display::Waiting);
+}
