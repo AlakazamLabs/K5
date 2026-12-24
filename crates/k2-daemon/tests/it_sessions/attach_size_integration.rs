@@ -20,7 +20,6 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
-use k2_core::terminal::Dimensions;
 use k2_daemon::test_harness;
 use k2_daemon::v2_session_map;
 

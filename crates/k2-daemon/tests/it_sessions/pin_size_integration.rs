@@ -201,7 +201,6 @@ async fn expect_event(ws: &mut WsClient, event: &str, who: &str) -> serde_json::
 
 /// Current live Term dims for a session, read in-process.
 fn live_dims(session_id: &str) -> (u16, u16) {
-    use k2_core::terminal::Dimensions;
     let sid = k2_core::session::SessionId::parse(session_id).expect("valid session uuid");
     let session = v2_session_map::lookup_by_session_id(&sid)
         .unwrap_or_else(|| panic!("session {session_id} not in v2_session_map"));

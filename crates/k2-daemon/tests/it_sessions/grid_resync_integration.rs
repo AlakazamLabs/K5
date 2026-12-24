@@ -293,7 +293,6 @@ fn term_text(session_id: &str) -> String {
 
 /// (active subscriber, resize generation, cols, rows), read in-process.
 fn session_state(session_id: &str) -> (u64, u64, usize, usize) {
-    use k2_core::terminal::Dimensions;
     let sid = k2_core::session::SessionId::parse(session_id).expect("session uuid");
     let session = v2_session_map::lookup_by_session_id(&sid)
         .unwrap_or_else(|| panic!("session {session_id} not in v2_session_map"));
