@@ -266,7 +266,11 @@ fn k2_3_a_failed_0359_rolls_back_the_boot_comes_up_and_the_retry_applies_it() {
     let f = soft_migration::soft_failure().expect("kept for the daemon");
     assert_eq!(f.name, M0359);
     assert!(f.reason.contains("DROP VIEW"), "{f:?}");
-    assert_eq!((checksum(&c), indexes(&c), names(&c)), (before.clone(), ix.clone(), migrations), "rolled back");
+    assert_eq!((checksum(&c), indexes(&c)), (before.clone(), ix.clone()), "rolled back");
+    // Not recorded; the ones after it in the list are applied all the same.
+    let at = MIGRATIONS_BY_HAND.iter().position(|(n, _)| *n == M0359).unwrap();
+    let after = MIGRATIONS_BY_HAND[at + 1..].iter().map(|(n, _)| n.to_string());
+    assert_eq!(names(&c), migrations.into_iter().chain(after).collect::<Vec<_>>(), "0359 alone is missing");
     assert!(!crate::hire::deliveries::rule::ready(&c), "the writers refuse");
     // Reading works at the old schema.
     assert!(crate::hire::deliveries::get(&c, "m_typedplain").is_some());
