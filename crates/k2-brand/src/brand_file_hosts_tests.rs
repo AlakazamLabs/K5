@@ -493,7 +493,7 @@ fn ours_name_boxes_under_one_of_our_zones() {
     assert!(k5.ours);
     assert_eq!(k5.fields.label_zone, "k5.dev", "brand/k5 names its boxes under our second zone");
     assert_eq!(k5.fields.app_zone, "app.k5.dev", "brand/k5 signs in through its own edge");
-    // The two relays' keys from K2 Web's custody records, primary first;
+    // The relays' keys from K2 Web's custody records (both sets), primary first;
     // never K2's edge key, by kid or by key, and never a placeholder.
     let k2_keys = default_fields().edge_keys;
     for (kid, key) in &k5.fields.edge_keys {
@@ -507,8 +507,10 @@ fn ours_name_boxes_under_one_of_our_zones() {
         [
             (s("k5-edge-app-k2e-02-2026-11"), s("5OfiZMoYdtI54M38byvkGMc6wvdHsSWZNpe2bVmjwBo=")),
             (s("k5-edge-app-k2e-03-2026-11"), s("cbRYcMPK+FcSgk5gD7IDRe1SxCKcMPSWyyEBd/VFfzg=")),
+            (s("k5-edge-app-k2e-02-2026-12"), s("8MoLZIJ0XxlvMkMbPVlOVjNbUlKdtapFtJtg2NosZFo=")),
+            (s("k5-edge-app-k2e-03-2026-12"), s("sIfg7F3w71or5Gf2S0g04SZlV+Nfosi+Zvdzd4iI708=")),
         ],
-        "the primary and standby relays' keys"
+        "the primary and standby relays' keys, the 2026-11 set and the 2026-12 set"
     );
     assert_eq!(k5.fields.app_updates.as_deref(), Some("https://dl.k5.dev"), "Apps' updates on K5's own host");
 }

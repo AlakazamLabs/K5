@@ -59,11 +59,15 @@ keys = [
 # K5's own sign-in edge: a <label>.k5.dev box signs in through
 # <label>.app.k5.dev, the relays' edge (K2 Web), never K2's app.k2.dev.
 # edge_keys: the two relays' keys (kids k5-edge-app-<relay>-<YYYY-MM>),
-# public halves only, from K2 Web's custody records: the primary relay
-# (k2e-02) first, then the standby (k2e-03). Each pubkey is the raw 32-byte
+# public halves only, from K2 Web's custody records: for each set, the
+# primary relay (k2e-02) first, then the standby (k2e-03). The 2026-11 set
+# and the 2026-12 set are both listed, so a box takes a login signed with
+# either and the relays can change over. Each pubkey is the raw 32-byte
 # Ed25519 key in standard base64, as brand/k2's is; sha256 of the decoded
-# bytes: k2e-02 81ec6fbb5bdfa6ef7be529e0403417be32205ca0c4780165b4bc538f68548335,
-# k2e-03 e8cb95eaf96011b26da6fc89339fd857c4f819b8f678ff757deaefc73946054f.
+# bytes: k2e-02-2026-11 81ec6fbb5bdfa6ef7be529e0403417be32205ca0c4780165b4bc538f68548335,
+# k2e-03-2026-11 e8cb95eaf96011b26da6fc89339fd857c4f819b8f678ff757deaefc73946054f,
+# k2e-02-2026-12 5d8fe43b38239795d2500e9cece1cfb1862884ab22c5678d77fdd084b9f32bfe,
+# k2e-03-2026-12 47948d14cd93235cf8e0cf4f87e7c6372b99010c5703b9d0456a728c851dc32a.
 # Never K2's edge key. A build to ship refuses a placeholder kid here
 # (scripts/brand/check-no-placeholder-key.sh), for good.
 # nameservers stay brand/k2's (ours serve both zones).
@@ -73,6 +77,8 @@ app = "app.k5.dev"
 edge_keys = [
     { kid = "k5-edge-app-k2e-02-2026-11", pubkey = "5OfiZMoYdtI54M38byvkGMc6wvdHsSWZNpe2bVmjwBo=" },
     { kid = "k5-edge-app-k2e-03-2026-11", pubkey = "cbRYcMPK+FcSgk5gD7IDRe1SxCKcMPSWyyEBd/VFfzg=" },
+    { kid = "k5-edge-app-k2e-02-2026-12", pubkey = "8MoLZIJ0XxlvMkMbPVlOVjNbUlKdtapFtJtg2NosZFo=" },
+    { kid = "k5-edge-app-k2e-03-2026-12", pubkey = "sIfg7F3w71or5Gf2S0g04SZlV+Nfosi+Zvdzd4iI708=" },
 ]
 
 # Our control endpoints under k5.dev (0.47.6): the same services as

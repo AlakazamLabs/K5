@@ -809,11 +809,14 @@ mod tests {
         });
     }
 
-    /// brand/k5's two relays' edge keys (public halves, K2 Web's custody
-    /// records), spelled out: the brand file test holds brand/k5 to them.
+    /// brand/k5's relays' edge keys (public halves, K2 Web's custody
+    /// records), both sets (2026-11 and 2026-12, primary then standby),
+    /// spelled out: the brand file test holds brand/k5 to them.
     const K5_RELAY_KEYS: &[crate::hosts::EdgeKey] = &[
         crate::hosts::EdgeKey { kid: "k5-edge-app-k2e-02-2026-11", pubkey: "5OfiZMoYdtI54M38byvkGMc6wvdHsSWZNpe2bVmjwBo=" },
         crate::hosts::EdgeKey { kid: "k5-edge-app-k2e-03-2026-11", pubkey: "cbRYcMPK+FcSgk5gD7IDRe1SxCKcMPSWyyEBd/VFfzg=" },
+        crate::hosts::EdgeKey { kid: "k5-edge-app-k2e-02-2026-12", pubkey: "8MoLZIJ0XxlvMkMbPVlOVjNbUlKdtapFtJtg2NosZFo=" },
+        crate::hosts::EdgeKey { kid: "k5-edge-app-k2e-03-2026-12", pubkey: "sIfg7F3w71or5Gf2S0g04SZlV+Nfosi+Zvdzd4iI708=" },
     ];
 
     /// A k5 box takes an edge signature from each relay's kid and refuses
@@ -865,7 +868,7 @@ mod tests {
             let mut want: Vec<(&str, &str)> = K5_RELAY_KEYS.iter().map(|k| (k.kid, k.pubkey)).collect();
             mine.sort();
             want.sort();
-            assert_eq!(mine, want, "brand k5 compiles in exactly the two relays' keys");
+            assert_eq!(mine, want, "brand k5 compiles in exactly the relays' keys, both sets");
         }
     }
 
@@ -873,7 +876,7 @@ mod tests {
     /// k2.dev sign-in edge's key, and the brand's own sign-in edge keys.
     /// Brand k2's is BAKED_KEYS exactly; brand k5's is the dashboard's, the
     /// k2.dev edge's (a Mac switched from K2 keeps its `<label>.k2.dev`
-    /// name and signs in through app.k2.dev) and its own two relays'. A
+    /// name and signs in through app.k2.dev) and its own relays'. A
     /// brand that isn't ours holds no `k2-edge-app-*` key, so a signature
     /// made with K2's app kid is UnknownKid on a partner box.
     #[test]
@@ -887,8 +890,8 @@ mod tests {
         baked.sort();
         assert_eq!(k2_set, baked, "brand k2 trusts exactly what it always did");
 
-        // Brand k5 (ours): the dashboard's, the k2.dev edge's and its own two
-        // relays', nothing else.
+        // Brand k5 (ours): the dashboard's, the k2.dev edge's and its own
+        // relays' (both sets), nothing else.
         let mut k5_set = brand_baked_keys_with(K5_RELAY_KEYS, true);
         k5_set.sort();
         let mut want: Vec<(&str, &str)> = BAKED_KEYS.to_vec();

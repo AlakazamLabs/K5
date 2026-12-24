@@ -48,17 +48,25 @@ src/renderer/lib/product-feedback.test.ts	468dab490e3b29511d5eaa9b23717b7178f302
 tests/cli/product_feedback_headless.sh	85e12abe106ce0251fccb066afe231fc457528da02055b4028093cb46af51ccf	a public endpoint the program reads
 
 # a relay edge key id, config the program reads
-brand/k5/brand.toml	4b8d48b3097bea0be5f25f8cd1de28db84a439921c649841c2d98faefb289c4e	a relay edge key id, config the program reads
 brand/k5/brand.toml	4c7d23763d7c482c63a1e5b38bb0e4473cc1e5ed9dc8dc4e76355d7e1ebec90a	a relay edge key id, config the program reads
-brand/k5/brand.toml	52a1440d8666f68aa596cc94eb067f97293f57405d6f3ee83806ea47468f9c21	a relay edge key id, config the program reads
 brand/k5/brand.toml	56c3901865b76bf010b3d248abd094224a964ca5b0e6d621822dafa1d2db9822	a relay edge key id, config the program reads
-brand/k5/brand.toml	f12b37b4fcd6c627f08a3d3956c4176f25eaaa6bc650494ce45e05d84344c450	a relay edge key id, config the program reads
 crates/k2-brand/src/brand_file_hosts_tests.rs	2de2d8db046ee504d244aa976da368bf51c062edd44b2885a27c23088e9ccbbe	a relay edge key id, config the program reads
 crates/k2-brand/src/brand_file_hosts_tests.rs	a1f3326df359467b6116a6fe1b1575b6f8c3c309adaddf2a5ff8b0aa8d8dbd1e	a relay edge key id, config the program reads
 crates/k2-core/src/edge_attest.rs	1fdb0be625f0f0e1baa36247f79cb94bbe97d4934da55177bf75094f3e674cde	a relay edge key id, config the program reads
 crates/k2-core/src/edge_attest.rs	ebefb153afe0760115939b5f9ceda4b6522fe6a9606835fa7273d60713cb4890	a relay edge key id, config the program reads
 tests/garden/no-placeholder-key.sh	b59ec56a0784d6d525587481f347b040c323cb013799494a83e0ab8ba57e2df2	a relay edge key id, config the program reads
 tests/garden/no-placeholder-key.sh	e2b7b289c825b1b4af777f64b70e317b2de9426a4c8fcaaa6e367b8d803fcee7	a relay edge key id, config the program reads
+brand/k5/brand.toml	af5e528478fafa3d4acabc2bb73f3d28dca2339d9d11faa6dd9f3b81045c31ef	a relay edge key id, config the program reads
+brand/k5/brand.toml	1139cfe9dc025fc5ad9b75432f77f790cf7685fb269c98afbb190130ef1b24ce	a relay edge key id, config the program reads
+brand/k5/brand.toml	f18bc6288d3530b3813848d31452b669a8104c47a82b88847406e1fb9d2b9e67	a relay edge key id, config the program reads
+brand/k5/brand.toml	54f6c4fac88d25ab2b46d28024ebe0048eb9eaadf655414f4224c8c4a3d4a59d	a relay edge key id, config the program reads
+brand/k5/brand.toml	9f3be27548c4724bef602e4f9de0de9f1ce5b8306722d5caac3bb954d01fe63e	a relay edge key id, config the program reads
+brand/k5/brand.toml	981cfccdfcbc0344548fc4bbebbd163cb8bf3ae888fd3099f68e3b0d5ff60e34	a relay edge key id, config the program reads
+brand/k5/brand.toml	61f07141bda1c657c6f15d3c7d5b31b0973d57c2e1282225864a6d8366c86a42	a relay edge key id, config the program reads
+crates/k2-brand/src/brand_file_hosts_tests.rs	4e5ade3a21af888210e0aeeb8032a1767a5fab6639711772407250dd1bf4f722	a relay edge key id, config the program reads
+crates/k2-brand/src/brand_file_hosts_tests.rs	76fc328614a234ff142349949ba7069ad07db9f70aea419391c5d77dc3b7f87e	a relay edge key id, config the program reads
+crates/k2-core/src/edge_attest.rs	ea81c4d01f7ee303355c850922e790f9f323de5ff5921c4212783dcf7ffe1532	a relay edge key id, config the program reads
+crates/k2-core/src/edge_attest.rs	368c1df1f8f4cbe93c17347b132990c6e3c48049e32e4a0ad9047d3b041952b9	a relay edge key id, config the program reads
 
 # a file name the root helper writes on a box
 crates/k2-root-helper/src/apps_tests.rs	4823a78718c4e06f99f6815e6d1169f19fb619c29bddc6e0f5b275a585d4eae3	a file name the root helper writes on a box
