@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::workspace::own_file::{self, moves};
+
 /// Marker file written after a successful (or no-op) consolidation
 /// pass. Subsequent calls short-circuit on this.
 fn consolidation_marker(workspace: &Path) -> PathBuf {
@@ -73,6 +75,17 @@ pub struct ConsolidationOutcome {
     /// Non-fatal per-step errors collected during the run. Best-effort
     /// migration: per-entry failures don't abort the rest.
     pub errors: Vec<String>,
+    /// Something couldn't be moved: nothing is trashed or marked as done,
+    /// and the next start tries again.
+    #[serde(skip)]
+    pub unfinished: bool,
+}
+
+impl ConsolidationOutcome {
+    fn left(&mut self, why: String) {
+        self.errors.push(why);
+        self.unfinished = true;
+    }
 }
 
 /// One-shot first-boot migration. Consolidates the three legacy skill
@@ -101,20 +114,10 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
         return outcome;
     }
 
-    // Ensure .k2so/ exists so we can at least write the marker on a
-    // fresh workspace.
-    if let Err(e) = fs::create_dir_all(crate::workspace_dot_dir(&workspace)) {
-        outcome.errors.push(format!(
-            "create .k2so/: {}",
-            e
-        ));
-        return outcome;
-    }
+    let project = &*workspace.to_string_lossy();
     let skills = skills_root(workspace);
-    if let Err(e) = fs::create_dir_all(&skills) {
-        outcome
-            .errors
-            .push(format!("create {}: {}", skills.display(), e));
+    if let Err(e) = moves::folder(project, &skills) {
+        outcome.left(e);
         return outcome;
     }
 
@@ -139,7 +142,7 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
                 }
             };
             let target_dir = skills.join(&stem);
-            if target_dir.exists() {
+            if moves::taken(&target_dir) {
                 outcome.errors.push(format!(
                     "bare-md collision: {} vs existing {}; leaving bare file in place",
                     path.display(),
@@ -147,21 +150,9 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
                 ));
                 continue;
             }
-            if let Err(e) = fs::create_dir_all(&target_dir) {
-                outcome
-                    .errors
-                    .push(format!("create {}: {}", target_dir.display(), e));
-                continue;
-            }
-            let dest = target_dir.join("SKILL.md");
-            match fs::rename(&path, &dest) {
+            match moves::take(project, &path, &target_dir.join("SKILL.md")) {
                 Ok(()) => outcome.bare_md_normalized += 1,
-                Err(e) => outcome.errors.push(format!(
-                    "rename {} → {}: {}",
-                    path.display(),
-                    dest.display(),
-                    e
-                )),
+                Err(e) => outcome.left(e),
             }
         }
     }
@@ -172,7 +163,7 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
         if let Ok(entries) = fs::read_dir(&agents) {
             for entry in entries.flatten() {
                 let src = entry.path();
-                if !src.is_dir() {
+                if !moves::is_folder(&src) {
                     continue;
                 }
                 let name_os = match src.file_name() {
@@ -188,7 +179,7 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
                     continue;
                 }
                 let dest = skills.join(&name_os);
-                migrate_instance_dir(&src, &dest, &mut outcome);
+                migrate_instance_dir(project, &src, &dest, &mut outcome);
             }
         }
     }
@@ -200,7 +191,7 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
         if let Ok(entries) = fs::read_dir(&templates) {
             for entry in entries.flatten() {
                 let src = entry.path();
-                if !src.is_dir() {
+                if !moves::is_folder(&src) {
                     continue;
                 }
                 let name_os = match src.file_name() {
@@ -211,11 +202,14 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
                 if name_str.starts_with('.') {
                     continue;
                 }
-                let (dest, suffixed) = resolve_template_dest(&skills, &name_str);
+                let Some((dest, suffixed)) = resolve_template_dest(&skills, &name_str) else {
+                    outcome.left(format!("no free name for the template {name_str}"));
+                    continue;
+                };
                 if suffixed {
                     outcome.templates_suffixed += 1;
                 }
-                migrate_template_dir(&src, &dest, &mut outcome);
+                migrate_template_dir(project, &src, &dest, &mut outcome);
             }
         }
     }
@@ -224,14 +218,11 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
     // the OS recycle bin. Recoverable for ~30 days if the user wants
     // the originals back. safe_delete::trash is the canonical path
     // for any deletion that could touch user content.
-    //
-    // SAFETY: routes through `scratch_safe_trash` so test scratch
-    // paths under std::env::temp_dir() bypass the trash crate (avoids
-    // macOS Touch ID prompts during cargo test + bash-CLI sandbox
-    // runs — `skills_consolidation_first_boot.sh` previously fired
-    // two prompts here). Production workspaces still trash.
+    if outcome.unfinished {
+        return outcome;
+    }
     if agents.exists() {
-        match crate::safe_delete_scratch::scratch_safe_trash(&agents) {
+        match moves::trash(project, &agents) {
             Ok(()) => outcome.trashed_agents = true,
             Err(e) => outcome
                 .errors
@@ -239,7 +230,7 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
         }
     }
     if templates.exists() {
-        match crate::safe_delete_scratch::scratch_safe_trash(&templates) {
+        match moves::trash(project, &templates) {
             Ok(()) => outcome.trashed_agent_templates = true,
             Err(e) => outcome
                 .errors
@@ -250,10 +241,8 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
     // Step 5: marker file. Best-effort — a write failure just means
     // we retry on the next boot (and the steps above are all
     // idempotent on re-run because the source roots are gone).
-    if let Err(e) = fs::write(&marker, "v1") {
-        outcome
-            .errors
-            .push(format!("write consolidation marker: {e}"));
+    if let Err(e) = own_file::write(project, &marker, "v1") {
+        outcome.left(e);
     }
     outcome
 }
@@ -262,24 +251,15 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
 /// (because an instance with the same name landed there or the bare
 /// layer normalization claimed it), apply a numeric suffix
 /// `-template01`, `-template02`, … until we find an unused slot.
-fn resolve_template_dest(skills_root: &Path, name: &str) -> (PathBuf, bool) {
+/// `None`: there is none up to 99. A link has its name, wherever it leads.
+fn resolve_template_dest(skills_root: &Path, name: &str) -> Option<(PathBuf, bool)> {
     let direct = skills_root.join(name);
-    if !direct.exists() {
-        return (direct, false);
+    if !moves::taken(&direct) {
+        return Some((direct, false));
     }
-    let mut suffix: u32 = 1;
-    loop {
-        let candidate = skills_root.join(format!("{}-template{:02}", name, suffix));
-        if !candidate.exists() {
-            return (candidate, true);
-        }
-        suffix += 1;
-        // Sanity bound: if the user has 99 templates with the same
-        // name we have bigger problems.
-        if suffix > 99 {
-            return (skills_root.join(format!("{}-template99-overflow", name)), true);
-        }
-    }
+    // If the user has 99 templates with the same name we have bigger
+    // problems.
+    (1..=99).map(|n| skills_root.join(format!("{name}-template{n:02}"))).find(|p| !moves::taken(p)).map(|p| (p, true))
 }
 
 /// Move an instance dir from `.k2so/agents/<name>/` to `dest`. Handles:
@@ -287,98 +267,70 @@ fn resolve_template_dest(skills_root: &Path, name: &str) -> (PathBuf, bool) {
 ///   sibling; discard AGENT.md when SKILL.md already exists).
 /// - `heartbeats/<sched>/WAKEUP.md` → `.k2so/heartbeats/<name>-<sched>/WAKEUP.md`.
 /// - Atomic-rename when possible (same filesystem).
-fn migrate_instance_dir(src: &Path, dest: &Path, outcome: &mut ConsolidationOutcome) {
+fn migrate_instance_dir(project: &str, src: &Path, dest: &Path, outcome: &mut ConsolidationOutcome) {
     // Special-case: dest exists from the bare-md normalization step.
     // Per PRD: instance wins. Move source children into dest,
     // overwriting any normalized SKILL.md.
-    if dest.exists() {
+    if moves::taken(dest) {
         // Merge files from src into dest (instance wins for any
         // collision). Then trash the now-empty src to avoid leaving
         // it for the bulk trash of `.k2so/agents/` (which still
         // happens, but the entries inside should be empty by then).
-        merge_dir_source_wins(src, dest, outcome);
+        merge_dir_source_wins(project, src, dest, outcome);
         // Don't increment instances_moved if dest was a normalized
         // bare layer — the layer existed, the instance overwrote it,
         // net count of instance dirs migrated stays at +1.
         outcome.instances_moved += 1;
         // Normalize AGENT.md after the merge so the file lands at
         // dest first then gets renamed.
-        handle_agent_md_at(dest, outcome);
+        handle_agent_md_at(project, dest, outcome);
         handle_heartbeats_subdir(src, dest, outcome);
         return;
     }
 
     // Fast path: rename the dir wholesale.
-    if let Err(e) = fs::rename(src, dest) {
-        outcome.errors.push(format!(
-            "rename {} → {}: {} (falling back to merge)",
-            src.display(),
-            dest.display(),
-            e
-        ));
+    if let Err(e) = moves::take(project, src, dest) {
+        outcome.errors.push(format!("{e} (falling back to merge)"));
         // Fall back to merge so we still make progress on
         // cross-filesystem boundaries.
-        if let Err(create_err) = fs::create_dir_all(dest) {
-            outcome.errors.push(format!(
-                "create {}: {}",
-                dest.display(),
-                create_err
-            ));
-            return;
-        }
-        merge_dir_source_wins(src, dest, outcome);
+        merge_dir_source_wins(project, src, dest, outcome);
     }
     outcome.instances_moved += 1;
     // Heartbeats subdir handling has to happen on the DEST after the
     // rename — the source dir is gone.
     handle_heartbeats_subdir_at_dest(dest, src, outcome);
-    handle_agent_md_at(dest, outcome);
+    handle_agent_md_at(project, dest, outcome);
 }
 
 /// Move a template dir from `.k2so/agent-templates/<name>/` to `dest`.
 /// No special-case merge (templates always go to a fresh dir or a
 /// suffixed-fresh dir; never collide with an existing skill).
-fn migrate_template_dir(src: &Path, dest: &Path, outcome: &mut ConsolidationOutcome) {
-    if let Err(e) = fs::rename(src, dest) {
-        outcome.errors.push(format!(
-            "rename {} → {}: {} (falling back to merge)",
-            src.display(),
-            dest.display(),
-            e
-        ));
-        if let Err(create_err) = fs::create_dir_all(dest) {
-            outcome.errors.push(format!(
-                "create {}: {}",
-                dest.display(),
-                create_err
-            ));
-            return;
-        }
-        merge_dir_source_wins(src, dest, outcome);
+fn migrate_template_dir(project: &str, src: &Path, dest: &Path, outcome: &mut ConsolidationOutcome) {
+    if let Err(e) = moves::take(project, src, dest) {
+        outcome.errors.push(format!("{e} (falling back to merge)"));
+        merge_dir_source_wins(project, src, dest, outcome);
     }
     outcome.templates_moved += 1;
     // AGENT.md → SKILL.md normalization for templates too — every
     // post-2.5b skill has the same shape (folder + SKILL.md).
-    handle_agent_md_at(dest, outcome);
+    handle_agent_md_at(project, dest, outcome);
 }
 
 /// Recursive merge of `src/` into `dest/` where source wins on file
 /// collision. Used as the fall-back path when a wholesale rename
 /// can't happen (cross-FS or dest already populated).
-fn merge_dir_source_wins(src: &Path, dest: &Path, outcome: &mut ConsolidationOutcome) {
+fn merge_dir_source_wins(project: &str, src: &Path, dest: &Path, outcome: &mut ConsolidationOutcome) {
     if !src.exists() {
         return;
     }
-    if let Err(e) = fs::create_dir_all(dest) {
-        outcome.errors.push(format!("create {}: {}", dest.display(), e));
+    if let Err(e) = moves::folder(project, dest) {
+        outcome.left(e);
         return;
     }
     let entries = match fs::read_dir(src) {
         Ok(e) => e,
         Err(e) => {
-            outcome
-                .errors
-                .push(format!("read_dir {}: {}", src.display(), e));
+            outcome.left(format!("read_dir {}: {}", src.display(), e));
             return;
         }
     };
@@ -391,24 +343,15 @@ fn merge_dir_source_wins(src: &Path, dest: &Path, outcome: &mut ConsolidationOut
         let child_dest = dest.join(&child_name);
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         if is_dir {
-            merge_dir_source_wins(&child_src, &child_dest, outcome);
+            merge_dir_source_wins(project, &child_src, &child_dest, outcome);
             // After children moved, the src subdir should be empty;
             // best-effort cleanup so the outer trash() has nothing
             // left to recover.
-            let _ = fs::remove_dir(&child_src);
+            let _ = moves::drop_empty(project, &child_src);
         } else {
-            // For files, source wins: remove dest if it exists, then
-            // rename src into place.
-            if child_dest.exists() {
-                let _ = fs::remove_file(&child_dest);
-            }
-            if let Err(e) = fs::rename(&child_src, &child_dest) {
-                outcome.errors.push(format!(
-                    "rename {} → {}: {}",
-                    child_src.display(),
-                    child_dest.display(),
-                    e
-                ));
+            // For files, source wins.
+            if let Err(e) = moves::take_over(project, &child_src, &child_dest) {
+                outcome.left(e);
             }
         }
     }
@@ -420,7 +363,7 @@ fn merge_dir_source_wins(src: &Path, dest: &Path, outcome: &mut ConsolidationOut
 /// - If both exist: keep SKILL.md, discard AGENT.md (route to trash
 ///   so the user can recover if needed).
 /// - If only SKILL.md exists: no-op.
-fn handle_agent_md_at(skill_dir: &Path, outcome: &mut ConsolidationOutcome) {
+fn handle_agent_md_at(project: &str, skill_dir: &Path, outcome: &mut ConsolidationOutcome) {
     let agent_md = skill_dir.join("AGENT.md");
     let skill_md = skill_dir.join("SKILL.md");
     if !agent_md.exists() {
@@ -430,10 +373,7 @@ fn handle_agent_md_at(skill_dir: &Path, outcome: &mut ConsolidationOutcome) {
         // Both exist. SKILL.md wins. Route AGENT.md to trash so the
         // user has a recovery path if their AGENT.md had unique
         // content not captured in SKILL.md.
-        //
-        // SAFETY: routes through `scratch_safe_trash` so test scratch
-        // paths bypass the trash crate (no Touch ID prompts).
-        match crate::safe_delete_scratch::scratch_safe_trash(&agent_md) {
+        match moves::trash(project, &agent_md) {
             Ok(()) => outcome.agent_md_discarded += 1,
             Err(e) => outcome.errors.push(format!(
                 "trash duplicate AGENT.md at {}: {}",
@@ -444,14 +384,9 @@ fn handle_agent_md_at(skill_dir: &Path, outcome: &mut ConsolidationOutcome) {
         return;
     }
     // Only AGENT.md exists: rename to SKILL.md.
-    match fs::rename(&agent_md, &skill_md) {
+    match moves::take(project, &agent_md, &skill_md) {
         Ok(()) => outcome.agent_md_renamed += 1,
-        Err(e) => outcome.errors.push(format!(
-            "rename {} → {}: {}",
-            agent_md.display(),
-            skill_md.display(),
-            e
-        )),
+        Err(e) => outcome.left(e),
     }
 }
 
@@ -468,7 +403,7 @@ fn handle_heartbeats_subdir_at_dest(
     outcome: &mut ConsolidationOutcome,
 ) {
     let hb_dir = dest.join("heartbeats");
-    if !hb_dir.exists() || !hb_dir.is_dir() {
+    if !moves::is_folder(&hb_dir) {
         return;
     }
     // Workspace root = the legacy src's grandparent (.k2so/agents/foo
@@ -507,7 +442,7 @@ fn handle_heartbeats_subdir(
     outcome: &mut ConsolidationOutcome,
 ) {
     let hb_dir = src.join("heartbeats");
-    if !hb_dir.exists() || !hb_dir.is_dir() {
+    if !moves::is_folder(&hb_dir) {
         return;
     }
     let workspace = src.parent().and_then(|p| p.parent()).and_then(|p| p.parent());
@@ -537,18 +472,15 @@ fn move_heartbeats(
     outcome: &mut ConsolidationOutcome,
 ) {
     let dest_root = workspace_heartbeats_root(workspace);
-    if let Err(e) = fs::create_dir_all(&dest_root) {
-        outcome
-            .errors
-            .push(format!("create {}: {}", dest_root.display(), e));
+    let project = &*workspace.to_string_lossy();
+    if let Err(e) = moves::folder(project, &dest_root) {
+        outcome.left(e);
         return;
     }
     let entries = match fs::read_dir(src_hb_dir) {
         Ok(e) => e,
         Err(e) => {
-            outcome
-                .errors
-                .push(format!("read_dir {}: {}", src_hb_dir.display(), e));
+            outcome.left(format!("read_dir {}: {}", src_hb_dir.display(), e));
             return;
         }
     };
@@ -564,7 +496,7 @@ fn move_heartbeats(
         };
         let prefixed = format!("{}-{}", skill_name, sched_name);
         let dest_child = dest_root.join(&prefixed);
-        if dest_child.exists() {
+        if moves::taken(&dest_child) {
             outcome.errors.push(format!(
                 "workspace-level heartbeat collision: {} already exists (left {} in place; reconcile manually)",
                 dest_child.display(),
@@ -572,21 +504,16 @@ fn move_heartbeats(
             ));
             continue;
         }
-        match fs::rename(&src_child, &dest_child) {
+        match moves::take(project, &src_child, &dest_child) {
             Ok(()) => outcome.heartbeats_migrated += 1,
-            Err(e) => outcome.errors.push(format!(
-                "rename {} → {}: {}",
-                src_child.display(),
-                dest_child.display(),
-                e
-            )),
+            Err(e) => outcome.left(e),
         }
     }
     // Best-effort: remove the now-empty per-skill heartbeats dir.
     // safe_delete::trash would be overkill — this is K2SO-owned
     // scaffolding, no user content (the user's WAKEUP.md files
     // moved out individually above).
-    let _ = fs::remove_dir(src_hb_dir);
+    let _ = moves::drop_empty(project, src_hb_dir);
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -851,7 +778,7 @@ mod tests {
         let ws = ScratchWs::new();
         let skills = skills_root(ws.path());
         fs::create_dir_all(&skills).unwrap();
-        let (dest, suffixed) = resolve_template_dest(&skills, "alpha");
+        let (dest, suffixed) = resolve_template_dest(&skills, "alpha").unwrap();
         assert!(!suffixed);
         assert_eq!(dest, skills.join("alpha"));
     }
@@ -863,7 +790,7 @@ mod tests {
         fs::create_dir_all(&skills).unwrap();
         fs::create_dir_all(skills.join("alpha")).unwrap();
         fs::create_dir_all(skills.join("alpha-template01")).unwrap();
-        let (dest, suffixed) = resolve_template_dest(&skills, "alpha");
+        let (dest, suffixed) = resolve_template_dest(&skills, "alpha").unwrap();
         assert!(suffixed);
         assert_eq!(dest, skills.join("alpha-template02"));
     }
