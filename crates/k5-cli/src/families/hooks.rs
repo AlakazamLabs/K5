@@ -556,7 +556,7 @@ pub fn status_text(data: &Value, now: f64, out: &mut String) -> R<()> {
     }
     line(out, "");
     line(out, "Config injections:");
-    for key in ["claude", "cursor", "gemini"] {
+    for key in ["claude", "cursor", "gemini", "agy"] {
         let c = get_or(&inj, key, empty())?;
         let d = get_or(&clis, key, empty())?;
         let unreadable = get(&c, "configUnreadable")?.is_some_and(py::truthy);
@@ -574,6 +574,11 @@ pub fn status_text(data: &Value, now: f64, out: &mut String) -> R<()> {
             if let Some(v) = get(&d, "detectedVersion")?.filter(|v| py::truthy(v)) {
                 let set = str_of(&get_truthy(&d, "eventSet", s("?"))?)?;
                 extra.push(format!("claude {} ({set} set)", str_of(v)?));
+            }
+        }
+        if key == "agy" {
+            if let Some(v) = get(&d, "detectedVersion")?.filter(|v| py::truthy(v)) {
+                extra.push(format!("agy {}", str_of(v)?));
             }
         }
         if get(&c, "configUnreadable")?.is_some_and(py::truthy) {

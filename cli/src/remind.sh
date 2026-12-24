@@ -1486,7 +1486,7 @@ elif last.get('report'):
     print(f\"Last install pass: {r.get('action')} ({last.get('trigger')}), agentHooks setting {'on' if last.get('agentHooksSetting') else 'off'}\")
 print()
 print('Config injections:')
-for key in ('claude', 'cursor', 'gemini'):
+for key in ('claude', 'cursor', 'gemini', 'agy'):
     c = inj.get(key, {})
     d = clis.get(key, {})
     if c.get('configUnreadable'):
@@ -1496,6 +1496,8 @@ for key in ('claude', 'cursor', 'gemini'):
     extra = []
     if key == 'claude' and d.get('detectedVersion'):
         extra.append(f\"claude {d['detectedVersion']} ({d.get('eventSet') or '?'} set)\")
+    if key == 'agy' and d.get('detectedVersion'):
+        extra.append(f\"agy {d['detectedVersion']}\")
     if c.get('configUnreadable'):
         extra.append('config_unreadable: left untouched')
     events = d.get('installedEvents') or c.get('events') or []

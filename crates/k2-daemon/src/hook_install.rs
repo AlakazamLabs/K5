@@ -94,10 +94,12 @@ pub fn run_once(trigger: Trigger, remove: bool) -> LastRun {
             Ok(()) => {
                 let remove = remove || !setting;
                 let claude_version = if remove { None } else { claude_version(trigger, at_ms) };
+                let agy_version = if remove { None } else { agy_version(trigger, at_ms) };
                 let report = install::run(&InstallRequest {
                     home: &home,
                     daemon_version: env!("CARGO_PKG_VERSION"),
                     claude_version,
+                    agy_version,
                     remove,
                 });
                 LastRun { at_ms, trigger, skipped: None, agent_hooks_setting: setting, report: Some(report) }
@@ -136,15 +138,27 @@ pub fn run_once(trigger: Trigger, remove: bool) -> LastRun {
 /// `claude --version`, reused for [`PROBE_REUSE_MS`] on a self-heal tick.
 fn claude_version(trigger: Trigger, now_ms: i64) -> Option<String> {
     static CACHE: Mutex<Option<(i64, Option<String>)>> = Mutex::new(None);
+    cached_probe(&CACHE, trigger, now_ms, install::probe_claude_version)
+}
+
+/// `agy --version`, cached as [`claude_version`] is.
+fn agy_version(trigger: Trigger, now_ms: i64) -> Option<String> {
+    static CACHE: Mutex<Option<(i64, Option<String>)>> = Mutex::new(None);
+    cached_probe(&CACHE, trigger, now_ms, install::probe_agy_version)
+}
+
+/// A tick reuses a probe younger than [`PROBE_REUSE_MS`]; any other
+/// trigger probes again.
+fn cached_probe(cache: &Mutex<Option<(i64, Option<String>)>>, trigger: Trigger, now_ms: i64, probe: fn() -> Option<String>) -> Option<String> {
     if trigger == Trigger::Tick {
-        if let Some((at, v)) = CACHE.lock().clone() {
+        if let Some((at, v)) = cache.lock().clone() {
             if now_ms - at < PROBE_REUSE_MS {
                 return v;
             }
         }
     }
-    let v = install::probe_claude_version();
-    *CACHE.lock() = Some((now_ms, v.clone()));
+    let v = probe();
+    *cache.lock() = Some((now_ms, v.clone()));
     v
 }
 

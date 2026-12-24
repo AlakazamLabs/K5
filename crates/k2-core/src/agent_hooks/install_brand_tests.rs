@@ -31,7 +31,7 @@ impl Drop for TempHome {
 }
 
 fn req(home: &Path, remove: bool) -> InstallRequest<'_> {
-    InstallRequest { home, daemon_version: "0.47.5", claude_version: Some(CLAUDE.to_string()), remove }
+    InstallRequest { home, daemon_version: "0.47.5", claude_version: Some(CLAUDE.to_string()), agy_version: None, remove }
 }
 
 fn brand() -> Owner {

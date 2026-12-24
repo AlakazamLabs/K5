@@ -1108,7 +1108,7 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
             // DA17: per CLI — installed events, the version the last install
             // pass detected, config_unreadable, last accepted event time.
             let last_report = crate::hook_install::last_report();
-            let clis: serde_json::Map<String, serde_json::Value> = ["claude", "cursor", "gemini"]
+            let clis: serde_json::Map<String, serde_json::Value> = ["claude", "cursor", "gemini", "agy"]
                 .iter()
                 .map(|cli| {
                     let disk = &injections[*cli];
@@ -1120,10 +1120,10 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
                         serde_json::json!({
                             "path": disk["path"],
                             "installedEvents": disk["events"],
-                            "detectedVersion": if *cli == "claude" {
-                                last_report.as_ref().and_then(|r| r.claude_version.clone())
-                            } else {
-                                None
+                            "detectedVersion": match *cli {
+                                "claude" => last_report.as_ref().and_then(|r| r.claude_version.clone()),
+                                "agy" => last_report.as_ref().and_then(|r| r.agy_version.clone()),
+                                _ => None,
                             },
                             "eventSet": if *cli == "claude" {
                                 last_report.as_ref().map(|r| r.claude_event_set)

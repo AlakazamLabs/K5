@@ -45,6 +45,10 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
     row.had_hook = true;
     // A custom program (`k2 hooks emit`, GL45) speaks Claude's event
     // names by contract, so it gets Claude's lead semantics.
+    if env.source == HookSource::Agy {
+        apply_agy(row, env, now);
+        return;
+    }
     if !matches!(env.source, HookSource::Claude | HookSource::Custom) {
         // Cursor / Gemini: today's three buckets (their own event names).
         if let Some(bucket) = map_event_type(&env.event) {
@@ -255,6 +259,36 @@ pub(crate) fn apply_bucket(row: &mut Row, bucket: &str, source: EvidenceSource, 
         row.had_hook = true;
     }
     apply_bucket_inner(row, bucket, now);
+}
+
+/// Antigravity (`agy`): its model calls and tool calls say it works, its
+/// `Stop` that the turn is over (`USER_CANCELED`: interrupted, `ERROR`:
+/// failed). It never says it asks: a tool call may bring up its approval
+/// prompt, which only the screen shows (as Cursor's bar). `SessionStart`
+/// is a session, not work.
+fn apply_agy(row: &mut Row, env: &HookEnvelope, now: i64) {
+    match env.event.as_str() {
+        "PreInvocation" | "PostInvocation" | "PostToolUse" => lead_working(row, now),
+        "PreToolUse" => {
+            lead_working(row, now);
+            asks::may_ask(row, env.tool_name.as_deref().unwrap_or("tool"), now);
+        }
+        // A descendant (DA14-4a) adds work; only the owner's own stop ends
+        // the lead.
+        "Stop" if !env.from_descendant && row.lead.state != LeadState::Idle => {
+            let (outcome, reason) = match env.source_field.as_deref() {
+                Some("USER_CANCELED") => (Outcome::Cancelled, Reason::Interrupted),
+                Some("ERROR") => (Outcome::Failure, Reason::TurnFailed),
+                _ => (Outcome::Success, Reason::TurnDone),
+            };
+            lead_end(row, outcome, reason, now);
+        }
+        _ => {}
+    }
+    // After the lead, so a turn just started counts this call.
+    if let Some(command) = tools::foreign_hook_tool(env.source, &env.event, env.tool_name.as_deref()) {
+        row.note_tool(env.tool_use_id.as_deref(), command);
+    }
 }
 
 fn apply_bucket_inner(row: &mut Row, bucket: &str, now: i64) {
@@ -471,6 +505,10 @@ pub(crate) fn lead_end(row: &mut Row, outcome: Outcome, reason: Reason, now: i64
 #[cfg(test)]
 #[path = "custom_hook_tests.rs"]
 mod custom_hook_tests;
+
+#[cfg(test)]
+#[path = "agy_hook_tests.rs"]
+mod agy_hook_tests;
 
 /// Phantom children (0.46.4 field bug, Bixby / appa: the Thread said the
 /// agent was working after its turn ended) and the children's labels.

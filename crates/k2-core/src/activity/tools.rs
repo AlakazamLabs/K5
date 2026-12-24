@@ -49,11 +49,14 @@ pub fn is_command_tool(name: &str) -> bool {
 ///
 /// - Gemini `AfterTool` (its only tool hook K2 installs): one call of
 ///   `tool_name`.
+/// - Antigravity `PreToolUse`: one call of `tool_name` (`run_command` is
+///   its shell).
 /// - Cursor `beforeShellExecution`: one shell command;
 ///   `beforeMCPExecution`: one tool.
 pub fn foreign_hook_tool(source: HookSource, event: &str, tool_name: Option<&str>) -> Option<bool> {
     match (source, event) {
         (HookSource::Gemini, "AfterTool") => Some(tool_name.is_some_and(is_command_tool)),
+        (HookSource::Agy, "PreToolUse") => Some(tool_name.is_some_and(is_command_tool)),
         (HookSource::Cursor, "beforeShellExecution") => Some(true),
         (HookSource::Cursor, "beforeMCPExecution") => Some(false),
         _ => None,

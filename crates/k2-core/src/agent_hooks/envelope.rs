@@ -22,6 +22,8 @@ pub enum HookSource {
     Claude,
     Cursor,
     Gemini,
+    /// Antigravity (`agy`), from its `hooks.json` (camelCase payloads).
+    Agy,
     /// A custom-preset program reporting through `k2 hooks emit` (GL45).
     /// The PTY child is the agent, so a verified descendant of it speaks
     /// for it (see `hook_ingest`).
@@ -35,6 +37,7 @@ impl HookSource {
             "claude" => Self::Claude,
             "cursor" => Self::Cursor,
             "gemini" => Self::Gemini,
+            "agy" => Self::Agy,
             "custom" => Self::Custom,
             _ => Self::Unknown,
         }
@@ -45,6 +48,7 @@ impl HookSource {
             Self::Claude => "claude",
             Self::Cursor => "cursor",
             Self::Gemini => "gemini",
+            Self::Agy => "agy",
             Self::Custom => "custom",
             Self::Unknown => "unknown",
         }
@@ -261,7 +265,7 @@ pub fn parse(headers: &HookHeaders, body: &[u8]) -> Result<HookEnvelope, Envelop
             .filter(|v| !v.is_empty())
             .map(str::to_string)
     };
-    env.event = ["hook_event_name", "type", "event", "eventType"]
+    env.event = ["hook_event_name", "hookEventName", "type", "event", "eventType"]
         .iter()
         .find_map(|k| s(k))
         .or_else(|| headers.event_hint.clone())
@@ -280,7 +284,10 @@ pub fn parse(headers: &HookHeaders, body: &[u8]) -> Result<HookEnvelope, Envelop
         env.stop_error = s("error").filter(|e| e.len() <= 40 && e.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
         env.stop_resets_at = s("error_details").as_deref().and_then(crate::llm_accounts::out_of_usage::reset_from_text);
     }
-    if let Some(name) = env.tool_name.as_deref() {
+    if env.source == HookSource::Agy {
+        agy_fields(&mut env, obj);
+    }
+    if let Some(name) = env.tool_name.as_deref().filter(|_| env.source != HookSource::Agy) {
         let input = obj.get("tool_input").cloned().unwrap_or(Value::Null);
         env.tool_line = Some(super::tool_line::describe(name, &input));
         if env.event == "PostToolUse" {
@@ -314,6 +321,24 @@ pub fn parse(headers: &HookHeaders, body: &[u8]) -> Result<HookEnvelope, Envelop
         env.task_notification_ids = task_notification_ids(prompt);
     }
     Ok(env)
+}
+
+/// Antigravity's own names (camelCase): its conversation, the tool call of
+/// a `PreToolUse` / `PostToolUse`, and why a `Stop` stopped
+/// (`terminationReason`, kept in `source_field`; `USER_CANCELED` is an
+/// interrupt). The call's arguments and the prompt are never read.
+fn agy_fields(env: &mut HookEnvelope, obj: &serde_json::Map<String, Value>) {
+    let s = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    env.session_id = s(obj.get("conversationId"));
+    if let Some(call) = obj.get("toolCall") {
+        env.tool_name = s(call.get("name"));
+        env.tool_use_id = s(call.get("id"));
+    }
+    if env.event == "Stop" {
+        let reason = s(obj.get("terminationReason")).filter(|r| r.len() <= 40 && r.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
+        env.is_interrupt = reason.as_deref().map(|r| r == "USER_CANCELED");
+        env.source_field = reason;
+    }
 }
 
 /// The address inside the first `[thread:<addr>]` stamp

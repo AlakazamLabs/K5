@@ -9,8 +9,9 @@
 //! - `~/.k2/hooks/notify.sh` — [`generate_hook_script`], stamped
 //!   `# k2-hook-version: <daemon version>`. An installer older than the
 //!   on-disk stamp writes nothing at all (A10).
-//! - K2 entries in `~/.claude/settings.json`, `~/.cursor/hooks.json` and
-//!   `~/.gemini/settings.json`.
+//! - K2 entries in `~/.claude/settings.json`, `~/.cursor/hooks.json`,
+//!   `~/.gemini/settings.json` and, for Antigravity from 1.5.30 on,
+//!   `~/.gemini/config/hooks.json` ([`agy`]).
 //!
 //! Config writes are safe (DA8 / A2): a file that doesn't parse, or whose
 //! root or `hooks` isn't an object, is left byte-identical and reported
@@ -554,6 +555,14 @@ pub fn claude_events_for(claude_version: Option<&str>) -> (&'static [&'static st
     }
 }
 
+/// `agy --version`, resolved as [`probe_claude_version`] resolves `claude`.
+pub fn probe_agy_version() -> Option<String> {
+    let inherited = crate::terminal::login_path::process_path();
+    let search = crate::terminal::login_path::augmented_path(&inherited);
+    let guard = crate::terminal::agent_spawn_guard::GuardEnv::from_process();
+    probe_version_with("agy", &search, &guard, VERSION_PROBE_TIMEOUT)
+}
+
 /// `claude --version`, resolved the way spawns resolve programs (A9): the
 /// augmented login PATH, then [`crate::terminal::agent_spawn_guard`]. Under
 /// a test shim dir only the shim runs; under a temp HOME a real `claude`
@@ -765,6 +774,9 @@ pub struct InstallReport {
     pub daemon_version: String,
     /// The detected Claude version (`None` = unknown → base set).
     pub claude_version: Option<String>,
+    /// The detected Antigravity version (`None` = unknown: its file is left).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agy_version: Option<String>,
     /// `full` | `base`.
     pub claude_event_set: &'static str,
     pub script: ScriptReport,
@@ -805,6 +817,9 @@ pub struct InstallRequest<'a> {
     pub daemon_version: &'a str,
     /// From [`probe_claude_version`] (the caller runs the probe).
     pub claude_version: Option<String>,
+    /// From [`probe_agy_version`]: Antigravity's hooks go in from
+    /// [`agy::FLOOR`] on; an older agy's are taken out, an unknown one's left.
+    pub agy_version: Option<String>,
     /// Remove K2 entries instead of installing (`k2 hooks uninstall`, or
     /// the `agent_hooks` setting off). The script is left in place.
     pub remove: bool,
@@ -824,6 +839,7 @@ pub fn run_for(req: &InstallRequest<'_>, owner: &Owner) -> InstallReport {
         action: if req.remove { "remove" } else { "install" },
         daemon_version: req.daemon_version.to_string(),
         claude_version: req.claude_version.clone(),
+        agy_version: req.agy_version.clone(),
         claude_event_set: if full { "full" } else { "base" },
         script: ScriptReport {
             path: script.to_string_lossy().into_owned(),
@@ -959,6 +975,51 @@ pub fn run_for(req: &InstallRequest<'_>, owner: &Owner) -> InstallReport {
                 r.error = Some(e);
                 report.clis.push(r);
             }
+        }
+    }
+    report.clis.push(run_agy(req, owner, &script, skip_newer));
+    report
+}
+
+/// Antigravity's pass: its entry in from [`agy::FLOOR`] on, out on an
+/// uninstall or below it; nothing done while its version is unknown.
+fn run_agy(req: &InstallRequest<'_>, owner: &Owner, script: &Path, skip_newer: bool) -> CliReport {
+    let path = agy::hooks_path(req.home);
+    let mut report = CliReport {
+        cli: "agy",
+        path: path.to_string_lossy().into_owned(),
+        state: ConfigState::Absent,
+        events: Vec::new(),
+        error: None,
+        duplicates_removed: 0,
+        backup: None,
+    };
+    if skip_newer {
+        report.state = ConfigState::SkippedNewer;
+        return report;
+    }
+    let install = match (req.remove, agy::supported(req.agy_version.as_deref())) {
+        (true, _) | (false, Some(false)) => false,
+        (false, Some(true)) => true,
+        // Not installed, or its version can't be read: its file stays as it is.
+        (false, None) => return report,
+    };
+    if !install && !path.exists() {
+        return report;
+    }
+    let name = agy::entry_name(owner);
+    let entry = install.then(|| agy::entry(&agy::command(script)));
+    match edit_config(&path, |root| agy::apply(root, &name, entry.as_ref(), owner)) {
+        Ok(edit) => {
+            report.state = edit.state;
+            report.events = agy::events(&edit.root, owner);
+            report.duplicates_removed = edit.duplicates_removed;
+            report.backup = edit.backup.map(|b| b.to_string_lossy().into_owned());
+        }
+        Err(EditError::Unreadable) => report.state = ConfigState::ConfigUnreadable,
+        Err(EditError::Io(e)) => {
+            report.state = ConfigState::Error;
+            report.error = Some(e);
         }
     }
     report
@@ -1302,7 +1363,24 @@ pub fn check_hook_injections(home: &Path) -> Value {
         "claude": check("claude", claude_settings_path(home), false),
         "cursor": check("cursor", cursor_hooks_path(home), true),
         "gemini": check("gemini", gemini_settings_path(home), false),
+        "agy": check_agy(home),
     })
+}
+
+/// Antigravity's file, as [`check_hook_injections`] reads the others.
+fn check_agy(home: &Path) -> Value {
+    let path = agy::hooks_path(home);
+    let path_str = path.to_string_lossy().into_owned();
+    let Ok(bytes) = std::fs::read(&path) else {
+        return json!({ "cli": "agy", "path": path_str, "exists": false, "injected": false, "events": [], "configUnreadable": false });
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(v) if v.is_object() => {
+            let events = agy::events(&v, &Owner::this_build(home));
+            json!({ "cli": "agy", "path": path_str, "exists": true, "injected": !events.is_empty(), "events": events, "configUnreadable": false })
+        }
+        _ => json!({ "cli": "agy", "path": path_str, "exists": true, "injected": false, "events": [], "configUnreadable": true }),
+    }
 }
 
 #[cfg(test)]
@@ -1370,6 +1448,7 @@ mod tests {
             home: Box::leak(home.to_path_buf().into_boxed_path()),
             daemon_version: Box::leak(version.to_string().into_boxed_str()),
             claude_version: claude.map(str::to_string),
+            agy_version: None,
             remove: false,
         }
     }
@@ -2507,6 +2586,13 @@ mod tests {
         assert_eq!(script_stamp(&generate_statusline_script("0.46.0")).as_deref(), Some("0.46.0"));
     }
 }
+
+#[path = "install_agy.rs"]
+pub mod agy;
+
+#[cfg(test)]
+#[path = "install_agy_tests.rs"]
+mod agy_tests;
 
 #[cfg(test)]
 #[path = "install_brand_tests.rs"]
