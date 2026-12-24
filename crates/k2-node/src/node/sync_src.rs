@@ -50,8 +50,7 @@ impl Node {
             let epoch = *connected.borrow();
             let (tx, mut rx) = mpsc::unbounded_channel();
             t.hub.transfers.lock().unwrap().insert(key.clone(), tx);
-            let _ = std::fs::remove_file(dest);
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+            let mut file = new_blob(dest)?;
             if !t.hub.send(Frame::Need(need.clone())) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
@@ -292,9 +291,16 @@ impl Node {
     }
 }
 
+/// The file a transfer arrives in, always a new one: what an earlier try
+/// left at `dest` goes first.
+fn new_blob(dest: &Path) -> Result<std::fs::File, String> {
+    let _ = std::fs::remove_file(dest);
+    std::fs::OpenOptions::new().write(true).create_new(true).open(dest).map_err(|e| format!("create {}: {e}", dest.display()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::failed_reason;
+    use super::{failed_reason, new_blob};
 
     #[test]
     fn a_refused_blob_keeps_the_servers_reason() {
@@ -304,5 +310,27 @@ mod tests {
         );
         assert_eq!(failed_reason("relay_cap", "  "), "relay_cap");
         assert_eq!(failed_reason("sync_failed", &"x".repeat(5000)).len(), "sync_failed: ".len() + 600);
+    }
+
+    /// A transfer starts in a new file whatever is at its name: a whole file,
+    /// a part of one, a link (what it leads to stays as it was).
+    #[test]
+    fn a_transfer_starts_in_a_new_file() {
+        let d = crate::util::temp_dir("blob");
+        let (dest, other) = (d.join("bundle"), d.join("other"));
+        std::fs::write(&other, "as it was").unwrap();
+        for before in [None, Some("a whole file, longer than the new one"), Some("a pa"), Some("link")] {
+            match before {
+                Some("link") => std::os::unix::fs::symlink(&other, &dest).unwrap(),
+                Some(text) => std::fs::write(&dest, text).unwrap(),
+                None => {}
+            }
+            let mut f = new_blob(&dest).unwrap_or_else(|e| panic!("{before:?}: {e}"));
+            std::io::Write::write_all(&mut f, b"the new one").unwrap();
+            assert!(std::fs::symlink_metadata(&dest).unwrap().is_file(), "{before:?}");
+            assert_eq!(std::fs::read_to_string(&dest).unwrap(), "the new one", "{before:?}");
+            assert_eq!(std::fs::read_to_string(&other).unwrap(), "as it was", "{before:?}");
+            std::fs::remove_file(&dest).unwrap();
+        }
     }
 }
