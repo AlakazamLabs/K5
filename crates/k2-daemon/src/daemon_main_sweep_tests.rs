@@ -143,3 +143,25 @@ fn a_workspace_moved_before_is_owed_again_while_a_link_stops_its_heartbeats() {
     assert!(ws.join(".k2/heartbeats/weekly/WAKEUP.md").is_file(), "moved once the link is gone");
     assert_eq!(boot_sweeps(), 0);
 }
+
+/// An item of the old work folder that has no place to go: the workspace is
+/// owed again until it is moved.
+#[test]
+fn an_item_that_cant_be_moved_is_owed_again() {
+    let home = TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    add_workspaces(&home, 0, 1);
+    let dot = home.path().join("ws000/.k2");
+    for d in ["work/done", "inbox"] {
+        std::fs::create_dir_all(dot.join(d)).expect("folder");
+    }
+    std::fs::write(dot.join("work/done/c.md"), "c").expect("item");
+    std::fs::write(dot.join("inbox/done"), "a file where the folder goes").expect("file");
+    boot_sweeps();
+    assert!(dot.join("work/done/c.md").is_file(), "it stays");
+    assert_eq!(boot_sweeps(), 1, "the old folders are owed again");
+    std::fs::remove_file(dot.join("inbox/done")).expect("make room");
+    assert_eq!(boot_sweeps(), 1);
+    assert_eq!(std::fs::read_to_string(dot.join("inbox/done/c.md")).expect("moved"), "c");
+    assert_eq!(boot_sweeps(), 0);
+}

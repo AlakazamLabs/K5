@@ -1390,7 +1390,7 @@ fn simple_date_now() -> String {
 // ── Migration ──────────────────────────────────────────────────────────
 
 /// Outcome of [`migrate_work_to_inbox`].
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationReport {
     pub already_migrated: bool,
@@ -1399,6 +1399,9 @@ pub struct MigrationReport {
     pub moved_done: usize,
     pub trashed_work_root: bool,
     pub errors: Vec<String>,
+    /// Something couldn't be moved: `work` stays, and nothing is marked.
+    #[serde(skip)]
+    pub unfinished: bool,
 }
 
 /// One-shot migration: `.k2so/work/{inbox,active,done}/*.md` →
@@ -1419,21 +1422,14 @@ pub fn migrate_work_to_inbox(workspace: &Path) -> MigrationReport {
     if marker.exists() {
         return MigrationReport {
             already_migrated: true,
-            moved_top_level: 0,
-            moved_active: 0,
-            moved_done: 0,
-            trashed_work_root: false,
-            errors: Vec::new(),
+            ..Default::default()
         };
     }
     if !crate::workspace::old_layout::may_move(&workspace.to_string_lossy()) {
         return MigrationReport {
-            already_migrated: false,
-            moved_top_level: 0,
-            moved_active: 0,
-            moved_done: 0,
-            trashed_work_root: false,
             errors: vec!["the old folders are left as they are: one is a link".into()],
+            unfinished: true,
+            ..Default::default()
         };
     }
     let work_root = crate::workspace_dot_dir(&workspace).join("work");
@@ -1442,26 +1438,17 @@ pub fn migrate_work_to_inbox(workspace: &Path) -> MigrationReport {
         let marked = own_file::write(&project, &marker, "v1");
         return MigrationReport {
             already_migrated: true,
-            moved_top_level: 0,
-            moved_active: 0,
-            moved_done: 0,
-            trashed_work_root: false,
             errors: marked.err().into_iter().collect(),
+            ..Default::default()
         };
     }
 
-    let mut report = MigrationReport {
-        already_migrated: false,
-        moved_top_level: 0,
-        moved_active: 0,
-        moved_done: 0,
-        trashed_work_root: false,
-        errors: Vec::new(),
-    };
+    let mut report = MigrationReport::default();
 
     let new_root = inbox_root(workspace);
     if let Err(e) = moves::folder(&project, &new_root) {
         report.errors.push(e);
+        report.unfinished = true;
         return report;
     }
 
@@ -1485,6 +1472,7 @@ pub fn migrate_work_to_inbox(workspace: &Path) -> MigrationReport {
     // What couldn't be moved stays, and so does the rest: tried again at the
     // next start.
     if !report.errors.is_empty() {
+        report.unfinished = true;
         return report;
     }
 

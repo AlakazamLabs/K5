@@ -3660,7 +3660,6 @@ fn run_workspace_legacy_migrations_sweep() {
         }
         note_sweep_pass();
         let plain = k2_core::workspace::old_layout::may_move(&project.path); // no: owed again
-        if plain { swept.push(project.path.clone()) }
 
         workspace::migrate_filenames_to_uppercase(&project.path);
         workspace::detect_interrupted_regen(&project.path);
@@ -3768,6 +3767,10 @@ fn run_workspace_legacy_migrations_sweep() {
             for err in &skill_outcome.errors {
                 log_debug!("[daemon/migrations]   skills-consolidation err: {err}");
             }
+        }
+        // What couldn't be moved is owed again.
+        if plain && !report.unfinished && !skill_outcome.unfinished {
+            swept.push(project.path.clone());
         }
     }
     plan.done(&swept);

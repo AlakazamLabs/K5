@@ -486,7 +486,8 @@ fn a_junction_stops_the_moves() {
     assert!(check(&ws).is_ok());
     crate::workspace::agent::old_folder_windows_tests::junction(&ws.join(".k2/work/inbox"), &notes);
     assert!(check(&ws).unwrap_err().ends_with("is a link"));
-    crate::inbox::migrate_work_to_inbox(&ws);
+    let r = crate::inbox::migrate_work_to_inbox(&ws);
+    assert!(!r.already_migrated && r.unfinished);
     assert!(notes.join("a.md").is_file());
     let _ = fs::remove_dir_all(&top);
 }

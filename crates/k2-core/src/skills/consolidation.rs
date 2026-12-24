@@ -110,7 +110,7 @@ pub fn consolidate_skills_v1(workspace: &Path) -> ConsolidationOutcome {
 
     let mut outcome = ConsolidationOutcome::default();
     if !crate::workspace::old_layout::may_move(&workspace.to_string_lossy()) {
-        outcome.errors.push("the old folders are left as they are: one is a link".into());
+        outcome.left("the old folders are left as they are: one is a link".into());
         return outcome;
     }
 
