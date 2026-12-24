@@ -352,7 +352,7 @@ done
 grep -q -- "--needs python@3.12 --mem 4G .*checks.sh help-native" "$tmp/c-ok" \
     && pass "help-native runs as its own job with python@3.12 and 4G" || fail "help-native submit" "$(grep help-native "$tmp/c-ok")"
 grep -q -- "--needs rust@1.98.7,cargo-nextest,.*checks.sh rust-test" "$tmp/c-ok" \
-    && grep -q -- "--needs rust@1.98.7,python@3.12,sys:pkg-config .*checks.sh audit" "$tmp/c-ok" \
+    && grep -q -- "--needs rust@1.98.7,bun@1.2,python@3.12,sys:pkg-config .*checks.sh audit" "$tmp/c-ok" \
     && ! grep -q "rust@stable\|rust@9.9.9" "$tmp/c-ok" \
     && pass "rust need = rust-toolchain.toml at the sha (not the tree, not stable)" || fail "pin at sha" "$(cat "$tmp/c-ok")"
 grep -q -- "--mem 24G" "$tmp/c-ok" && ! grep -q -- "--supersede" "$tmp/c-ok" \

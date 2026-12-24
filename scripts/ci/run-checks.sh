@@ -152,7 +152,7 @@ submit() {
     local rust_needs="${K2_CI_RUST_NEEDS:-$rust,cargo-nextest,cmake@3,node@22,sys:pkg-config,sys:zlib1g-dev,sys:libssl-dev,sys:libasound2-dev}"
     local web_needs="${K2_CI_WEB_NEEDS:-bun@1.2,node@22,python@3.12}"
     local help_native_needs="${K2_CI_HELP_NATIVE_NEEDS:-python@3.12}"
-    local audit_needs="${K2_CI_AUDIT_NEEDS:-$rust,python@3.12,sys:pkg-config}"
+    local audit_needs="${K2_CI_AUDIT_NEEDS:-$rust,bun@1.2,python@3.12,sys:pkg-config}"
     local -a parts
     IFS=',' read -r -a parts <<< "$PARTS"
     local p
