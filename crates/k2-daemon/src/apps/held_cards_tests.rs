@@ -367,3 +367,48 @@ fn the_card_approves_exactly_the_request_it_was_raised_for() {
     assert_eq!(row(&id).state, RequestState::Stale, "the words it was asked on changed");
     assert_eq!((app_status(&id).status.as_str(), app_status(&other).status.as_str()), (app_reqs::STATUS_PENDING, app_reqs::STATUS_PENDING));
 }
+
+/// `id`'s consequences as the owner's window and an older client draw its card.
+fn card_words(ws: &Ws, card: &str) -> String {
+    let doc = k2_core::overlay::get_thread_doc(&ws.conv, card).expect("read").expect("card");
+    let owner = crate::permission::view::viewer_of_login("owner");
+    let d = crate::permission::view::project(&doc, &owner, k2_core::permission::CARDS_CONTRACT);
+    let view = d.choice.expect("choice").action.expect("action").view.expect("view");
+    view["consequences"].as_str().expect("consequences").to_string()
+}
+
+/// A card for a request that reaches the chat server says on the card what the
+/// App can then read and send, also when it was already waiting. Every other
+/// card's words stay as stored, and what the answer is bound to never moves.
+#[test]
+fn a_card_that_reaches_the_chat_server_says_what_that_means_before_allow() {
+    use k2_core::deploy::box_service as bs;
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    quiet_apps();
+    let ws = seed("hc9");
+    let a = agent(&ws);
+    let held = |name: &str, port: u16| {
+        let id = app_request(&ws, app_reqs::KIND_DB_RAW);
+        let diff = json!({"boxServices": {"add": [{"name": name, "hostPort": port, "appPort": port}]}});
+        let db = k2_core::db::shared();
+        db.lock().execute("UPDATE app_widenings SET diff_json = ?2 WHERE id = ?1", rusqlite::params![id, diff.to_string()]).expect("diff");
+        id
+    };
+    let plain = app_request(&ws, app_reqs::KIND_DB_RAW);
+    let plain_card = card_id(&enrich(&a, &plain));
+    let stored = crate::permission::actions::held::tests::view(&ws, &plain_card)["consequences"].as_str().expect("stored").to_string();
+    assert_eq!(card_words(&ws, &plain_card), stored, "another request's card is as it was");
+
+    let calls = card_id(&enrich(&a, &held("sew-signal", 7880)));
+    assert_eq!(card_words(&ws, &calls), stored, "calls alone don't read chat");
+    for (name, port) in [("sew-api", 8470), ("notes", 8470)] {
+        let id = held(name, port);
+        let card = card_id(&enrich(&a, &id));
+        let hash = row(&id).params_hash.clone();
+        assert_eq!(card_words(&ws, &card), format!("{}. {stored}", bs::chat_reach()), "{name}");
+        assert_eq!(crate::permission::actions::held::tests::view(&ws, &card)["consequences"], stored.as_str(), "nothing is stored on the card");
+        let (st, v) = answer_as("owner", &ws, &card, json!({"answer": k2_core::permission::label::DENY}));
+        assert_eq!((st.as_str(), row(&id).params_hash), ("200 OK", hash), "still answered as asked: {v}");
+    }
+}

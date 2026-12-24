@@ -72,7 +72,7 @@ const CHAT_REACH_AUDIO = 'With the session of an owner or admin, it can also dow
 /** What reaching the chat server means, for a request whose words don't say
  *  it (one asked before the server did, or an older server's). Else null. */
 export function chatReachNote(r: AppRequest): string | null {
-  const chat = Array.isArray(r.services) && r.services.some((s) => s.name === 'sew-api' || s.preset === 'sew-api')
+  const chat = Array.isArray(r.services) && r.services.some((s) => s.name === 'sew-api' || s.preset === 'sew-api' || s.hostPort === 8470)
   if (!chat || r.summary.includes('the chat server directly')) return null
   return `${CHAT_REACH} ${CHAT_REACH_AUDIO}`
 }

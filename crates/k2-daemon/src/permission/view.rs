@@ -278,7 +278,15 @@ fn asked_item(item: &ItemView, f: &Facts) -> bool {
 /// A one-off request that has become an Owner's since it was asked shows an
 /// Owner as its approver, and why.
 fn as_it_stands(mut item: ItemView) -> ItemView {
-    use super::actions::request_once;
+    use super::actions::{held, request_once};
+    // Shown, never stored: a card already waiting says it too, and what its
+    // answer is bound to stays as it was.
+    if item.action == held::APPS_APPROVE.id {
+        if let Some(reach) = held::chat_reach(&item.request_id) {
+            item.consequences = format!("{reach} {}", item.consequences);
+        }
+        return item;
+    }
     if item.action != request_once::ACTION {
         return item;
     }

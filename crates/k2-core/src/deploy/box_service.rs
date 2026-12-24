@@ -318,13 +318,17 @@ pub fn summary_for(app: &str, ws: &[Want]) -> String {
 /// the places that show a request's words add their own.
 pub fn reach_words(ws: &[Want]) -> String {
     let list = ws.iter().map(Want::display).collect::<Vec<_>>().join(", ");
-    let chat = &PRESETS[0];
-    // By name, or by its port under another name.
-    if ws.iter().any(|w| w.name == chat.name || w.preset.as_deref() == Some(chat.name) || w.host_port == chat.default_port) {
+    if reaches_chat(ws) {
         format!("use {CHAT_REACH}. {CHAT_REACH_AUDIO}. It reaches {list} on this server")
     } else {
         format!("reach {list} on this server")
     }
+}
+
+/// Is the chat server one of `ws`, by name or by its port under another name?
+pub fn reaches_chat(ws: &[Want]) -> bool {
+    let chat = &PRESETS[0];
+    ws.iter().any(|w| w.name == chat.name || w.preset.as_deref() == Some(chat.name) || w.host_port == chat.default_port)
 }
 
 /// What using the chat server means for the people who use the App: the door

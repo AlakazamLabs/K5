@@ -95,17 +95,18 @@ afterEach(() => cleanup())
 
 describe('AppApprovalsSection', () => {
   it('says what reaching the chat server means when the request’s own words don’t', async () => {
-    const service = (id: string, name: string, summary: string): AppRequest =>
-      req({ id, kind: 'box_service', diff: {}, summary, services: [{ name, hostPort: 8470 }] })
+    const service = (id: string, name: string, summary: string, hostPort = 8470): AppRequest =>
+      req({ id, kind: 'box_service', diff: {}, summary, services: [{ name, hostPort }] })
     serve([
       service('w_old', 'sew-api', 'let App shop reach sew-api (127.0.0.1:8470) on this box'),
       service('w_new', 'sew-api', 'let App shop use the chat server directly, with …. It reaches sew-api (127.0.0.1:8470) on this server'),
-      service('w_calls', 'sew-signal', 'let App shop reach sew-signal (127.0.0.1:7880) on this box'),
+      service('w_calls', 'sew-signal', 'let App shop reach sew-signal (127.0.0.1:7880) on this box', 7880),
+      service('w_port', 'notes', 'let App shop reach notes (127.0.0.1:8470) on this box'),
     ])
     render(<AppApprovalsSection />)
     const says = async (id: string): Promise<number> =>
       ((await screen.findByTestId(`app-request-${id}`)).textContent ?? '').split('the chat server directly').length - 1
-    expect([await says('w_old'), await says('w_new'), await says('w_calls')]).toEqual([1, 1, 0])
+    expect([await says('w_old'), await says('w_new'), await says('w_calls'), await says('w_port')]).toEqual([1, 1, 0, 1])
     fireEvent.click(screen.getByTestId('app-approve-w_old'))
     expect((await screen.findByTestId('app-approve-dialog-w_old')).textContent).toMatch(/it can also download the recordings\. shop: let App shop reach .* It takes effect as soon as you confirm with /)
   })

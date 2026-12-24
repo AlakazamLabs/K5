@@ -203,6 +203,16 @@ fn app_request(id: &str) -> Option<app_reqs::AppRequest> {
     db(|c| app_reqs::get(c, id)).ok().flatten()
 }
 
+/// What the App can read and send, for a card whose held request reaches the
+/// chat server: the sentence Settings shows. By the card's request; none for
+/// any other.
+pub(crate) fn chat_reach(request_id: &str) -> Option<String> {
+    use k2_core::deploy::box_service as bs;
+    let req = crate::permission::store::get_by_display_id(request_id).ok().flatten()?;
+    let held = app_request(req.params.get("request").and_then(Value::as_str)?)?;
+    bs::reaches_chat(&held.box_services()).then(|| format!("{}.", bs::chat_reach()))
+}
+
 fn check_app(ctx: &Ctx) -> Check {
     let Some(id) = text_param(ctx, "request") else {
         return Check::Moved(concat!("name the held App request: request=<its w_… id> (", cli_name!(), " app approvals)").into());
