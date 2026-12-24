@@ -115,11 +115,11 @@ describe('the composer’s /model', () => {
   it('lists the server default first, this harness’s models, and checks the current one', async () => {
     renderBar()
     const chip = await screen.findByTestId('compose-model')
-    expect(chip.textContent).toBe('Haiku 5.5')
+    expect(chip.textContent).toBe('Haiku')
     fireEvent.click(chip)
     await screen.findByTestId('compose-model-picker')
     const options = screen.getAllByRole('option')
-    expect(options[0].textContent).toContain('Server default (Opus 5.5)')
+    expect(options[0].textContent).toContain('Server default (Opus)')
     expect(options.map((o) => o.getAttribute('data-value'))).toEqual(['', 'opus', 'sonnet', 'haiku'])
     const checked = options.filter((o) => o.getAttribute('aria-checked') === 'true')
     expect(checked.map((o) => o.getAttribute('data-value'))).toEqual(['haiku'])
@@ -129,7 +129,7 @@ describe('the composer’s /model', () => {
   it('the composer names the model on the server default too', async () => {
     h.options.current = 'opus'
     renderBar()
-    expect((await screen.findByTestId('compose-model')).textContent).toBe('Opus 5.5')
+    expect((await screen.findByTestId('compose-model')).textContent).toBe('Opus')
   })
 
   it('a refused switch says why under the composer, and nothing changes', async () => {
@@ -145,7 +145,7 @@ describe('the composer’s /model', () => {
     fireEvent.keyDown(search, { key: 'Enter' })
     const err = await screen.findByTestId('compose-model-error')
     expect(err.textContent).toContain('mid-turn')
-    expect(screen.getByTestId('compose-model').textContent).toBe('Haiku 5.5')
+    expect(screen.getByTestId('compose-model').textContent).toBe('Haiku')
   })
 })
 

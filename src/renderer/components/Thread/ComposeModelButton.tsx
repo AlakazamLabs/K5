@@ -1,5 +1,5 @@
 // The chat's model, named in the composer's own action row: quiet text
-// ("Opus 5.5 ⌄"), no border, left of the stash button. Like the stash
+// ("Opus 5.6 ⌄"), no border, left of the stash button. Like the stash
 // button it shows only while the box is empty (no text, no files); the
 // caller decides that. A click opens the model picker (the typed `/model`
 // opens the same one, shown or not). On a narrow composer it names the

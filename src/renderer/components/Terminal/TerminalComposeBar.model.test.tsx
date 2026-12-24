@@ -121,8 +121,8 @@ afterEach(() => {
 describe('the model in the Thread box', () => {
   it('names the server default, left of the stash button, with no chip', async () => {
     renderBar()
-    await waitFor(() => expect(model()?.textContent).toBe('Opus 5.5'))
-    expect(model()!.getAttribute('aria-label')).toBe('Model for this chat: Opus 5.5. Change')
+    await waitFor(() => expect(model()?.textContent).toBe('Opus'))
+    expect(model()!.getAttribute('aria-label')).toBe('Model for this chat: Opus. Change')
     // Left of the stash button, which is left of Send.
     const row = [...model()!.parentElement!.querySelectorAll('[data-testid="compose-model"], [data-testid="stash-button"], [data-zen-send]')]
     expect(row.map((el) => el.getAttribute('data-testid') ?? 'send')).toEqual(['compose-model', 'stash-button', 'send'])
@@ -132,7 +132,7 @@ describe('the model in the Thread box', () => {
   it('names a switched model, and still no chip', async () => {
     h.options.current = 'haiku'
     renderBar()
-    await waitFor(() => expect(model()?.textContent).toBe('Haiku 5.5'))
+    await waitFor(() => expect(model()?.textContent).toBe('Haiku'))
     expect(screen.queryByTestId('compose-model-chip')).toBeNull()
   })
 

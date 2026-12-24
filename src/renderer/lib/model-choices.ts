@@ -38,26 +38,60 @@ export function modelSuggestionsForAgent(command: string): string[] {
   }
 }
 
-/** A model's name for people ("Opus 5.5"); an id without one shows as itself. */
+/** The picker's short ids, as people say them. Each is a Claude Code alias
+ *  ("opus", "sonnet"…) that follows the CLI's current default, so its name
+ *  is the family alone: a version here would go stale the day the default
+ *  moves. Nothing in K2 knows that default (the daemon passes an alias
+ *  through as typed, and the usage ledger leaves aliases unpriced for the
+ *  same reason). "default" and "best" name no family and show as typed. */
 const LABELS: Record<string, { name: string; note?: string }> = {
-  opus: { name: 'Opus 5.5', note: 'Most capable' },
-  sonnet: { name: 'Sonnet 5.5', note: 'Balanced' },
-  haiku: { name: 'Haiku 5.5', note: 'Fastest' },
+  opus: { name: 'Opus', note: 'Most capable' },
+  sonnet: { name: 'Sonnet', note: 'Balanced' },
+  haiku: { name: 'Haiku', note: 'Fastest' },
+  fable: { name: 'Fable' },
+  opusplan: { name: 'Opus Plan' },
 }
 
+/** An alias's entry; never one of an object's own keys ("constructor"). */
+function aliasOf(id: string): { name: string; note?: string } | undefined {
+  return Object.prototype.hasOwnProperty.call(LABELS, id) ? LABELS[id] : undefined
+}
+
+/** A model as the picker and composer name it: an alias's family ("Opus"),
+ *  else the id as a person says it (`friendlyModelLabel`). */
 export function modelLabel(id: string): string {
-  return LABELS[id]?.name ?? id
+  return aliasOf(id)?.name ?? friendlyModelLabel(id)
+}
+
+/** Antigravity's own models go by a code name. Their ids carry a version,
+ *  an effort and sometimes a routing word ("gemini-4-neon-high",
+ *  "gemini-pro-orchestrator-neon"); agy's display names drop the version
+ *  ("Gemini Neon (High)"). People say the code name alone: "Neon". */
+const AGY_CODENAMES = ['argon', 'carbon', 'hydrogen', 'neon'] as const
+const AGY_VARIANT = '(?:-(?:extra-low|low|medium|high|tiered|thinking|agent|orchestrator|control|trial))*'
+const AGY_MODEL = new RegExp(`^gemini-(?:pro-orchestrator-|\\d+(?:\\.\\d+)?-)?(${AGY_CODENAMES.join('|')})${AGY_VARIANT}$`)
+
+function antigravityName(raw: string): string | null {
+  // "Gemini Neon (High)" and "Gemini Neon · high" read as "gemini-neon-high".
+  const s = raw
+    .toLowerCase()
+    .replace(/[\s·()]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+  const m = AGY_MODEL.exec(s)
+  return m ? m[1].charAt(0).toUpperCase() + m[1].slice(1) : null
 }
 
 /** A model id as a person says it, for lists that show whatever id a
- *  session reports: the picker's names for its short ids ("opus" →
- *  "Opus 5.5"); a full Claude id read as its family and version, with any
- *  date dropped ("claude-opus-5-5" → "Opus 5.5", "claude-opus-4-20250514" →
- *  "Opus 4", "claude-3-5-sonnet-20241022" → "Sonnet 3.5"), and a 1M-context
- *  id says so ("Opus 4.6 (1M)"). Any other id shows as itself. */
+ *  session reports: an alias reads as its family ("opus" → "Opus", never a
+ *  version that may be stale); a full Claude id as its family and version,
+ *  with any date dropped ("claude-opus-5-6" → "Opus 5.6",
+ *  "claude-opus-4-20250514" → "Opus 4", "claude-3-5-sonnet-20241022" →
+ *  "Sonnet 3.5"); an Antigravity model as its code name ("gemini-4-neon-high"
+ *  and "Gemini Neon (High)" → "Neon"); and a 1M-context id says so
+ *  ("Opus 4.6 (1M)"). Any other id shows as itself. */
 export function friendlyModelLabel(id: string): string {
   const raw = id.trim()
-  if (LABELS[raw]) return LABELS[raw].name
   const wide = /\[1m\]$/i.test(raw)
   const bare = raw.replace(/\[1m\]$/i, '').toLowerCase()
   const cap = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1)
@@ -66,19 +100,23 @@ export function friendlyModelLabel(id: string): string {
   const now = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(bare)
   // claude-<major>[-<minor>]-<family>[-<yyyymmdd>] (the older order)
   const old = now ? null : /^claude-(\d+)(?:-(\d{1,2}))?-([a-z]+)(?:-\d{8})?$/.exec(bare)
-  const name = now ? `${cap(now[1])} ${ver(now[2], now[3])}` : old ? `${cap(old[3])} ${ver(old[1], old[2])}` : null
+  const name =
+    aliasOf(bare)?.name ??
+    (now ? `${cap(now[1])} ${ver(now[2], now[3])}` : old ? `${cap(old[3])} ${ver(old[1], old[2])}` : null) ??
+    antigravityName(raw.replace(/\[1m\]$/i, ''))
   if (!name) return raw
   return wide ? `${name} (1M)` : name
 }
 
-/** The model's family ("Opus" for Opus 5.5): its name's first word; an id
+/** The model's family ("Opus" for "Opus 5.6"): its name's first word; an id
  *  without a name shows as itself. */
 export function modelFamilyLabel(id: string): string {
-  return LABELS[id] ? LABELS[id].name.split(' ')[0] : id
+  const name = modelLabel(id)
+  return name === id.trim() ? id : name.split(' ')[0]
 }
 
 export function modelNote(id: string): string | undefined {
-  return LABELS[id]?.note
+  return aliasOf(id)?.note
 }
 
 /** One picker row. `value` '' is the server default (Thread) or "Harness
@@ -90,7 +128,7 @@ export interface ModelRow {
 }
 
 /** The picker's rows. `harness` is the CLI binary; `serverDefault` names the
- *  first row (`thread` mode: "Server default (Opus 5.5)"; `setting` mode:
+ *  first row (`thread` mode: "Server default (Opus)"; `setting` mode:
  *  "Harness default"); `query` filters by id and name, case-insensitive. A
  *  current model that isn't a suggestion still gets its row. */
 export function modelPickerRows(input: {
