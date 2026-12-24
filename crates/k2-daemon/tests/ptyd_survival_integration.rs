@@ -445,14 +445,20 @@ fn saved_screen_name(sid: &str) -> String {
 }
 
 /// The adoption log's word for a screen brought back from its saved copy
-/// (`restored`) or from the ring alone (`replayed`), as either engine logs it.
+/// (`restored`) or from the ring alone (`replayed`), as the engine this run
+/// starts sessions on logs it: a kessel-term run's line must say kessel-term
+/// took it back, so a fall back to the classic path never passes.
 fn adopted_screen_was(log: &str, sid: &str, word: &str) -> bool {
-    let kessel = match word {
-        "restored" => "screen=Some(Restored)",
-        "replayed" => "screen=Some(Replayed)",
-        other => panic!("no such screen word {other}"),
+    let want = if k2_core::test_run::kessel_term_on_for_tests() {
+        match word {
+            "restored" => "screen=Some(Restored) engine=kessel-term".to_string(),
+            "replayed" => "screen=Some(Replayed) engine=kessel-term".to_string(),
+            other => panic!("no such screen word {other}"),
+        }
+    } else {
+        format!("screen={word}")
     };
-    log.lines().any(|l| l.contains(&format!("adopted session={sid} ")) && (l.contains(&format!("screen={word}")) || l.contains(kessel)))
+    log.lines().any(|l| l.contains(&format!("adopted session={sid} ")) && l.contains(&want))
 }
 
 fn now_ms() -> u128 {

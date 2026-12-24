@@ -43,8 +43,10 @@ pub fn trace_engine(session_id: &str, engine: &str, why: &str) {
         use std::io::Write;
         let line = format!("{engine} {session_id} {why}\n");
         let written = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(line.as_bytes()));
+        // A trace that can't be written is said, never a panic: a start or
+        // an adoption on another thread may outlive a test's temp folder.
         if let Err(e) = written {
-            panic!("the engine trace {}: {e}", std::path::Path::new(&path).display());
+            log_debug!("[terminal-engine] WARN the engine trace {} can't be written: {e}", std::path::Path::new(&path).display());
         }
     }
     #[cfg(not(any(test, feature = "test-util")))]
@@ -150,7 +152,7 @@ impl DaemonPtySession {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("kessel-term doesn't start this session (it has {why})")));
         }
         let planned = Self::plan_child(cfg)?;
-        // Whatever changes from here on (the K5 Agent switch turned on or
+        // Whatever changes from here on (the agent pane's switch turned on or
         // off), this start goes the way its plan says, whole.
         #[cfg(test)]
         seam::after_plan();

@@ -31,16 +31,18 @@ pub fn kessel_term_on_for_tests() -> bool {
 #[cfg(test)]
 #[test]
 fn the_test_run_names_exist_only_in_test_builds() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    // Every crate, and the desktop app's own Rust.
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let roots = [repo.join("crates"), repo.join("src-tauri")];
     let gate = "#[cfg(any(test, feature = \"test-util\"))]";
     // Built here, so this test's own text holds neither name.
     for name in [["K5_TEST_", "TERMINAL_ENGINE"].concat(), ["K5_TEST_", "ENGINE_TRACE"].concat()] {
         let quoted = format!("\"{name}\"");
         let mut found = Vec::new();
-        let mut stack = vec![root.clone()];
+        let mut stack = roots.to_vec();
         while let Some(dir) = stack.pop() {
-            for e in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())).flatten() {
-                let p = e.path();
+            for e in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
+                let p = e.unwrap_or_else(|e| panic!("read {}: {e}", dir.display())).path();
                 if p.is_dir() {
                     if p.file_name().is_some_and(|n| n != "target") {
                         stack.push(p);
