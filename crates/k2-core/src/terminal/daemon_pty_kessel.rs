@@ -65,6 +65,19 @@ pub(crate) struct Planned {
 }
 
 impl DaemonPtySession {
+    /// The part of a spawn both terminal engines share ([`Self::spawn`] and
+    /// [`Self::spawn_kessel`]): the hand-off and `--resume` checks, the
+    /// child's environment (PATH, the agent-spawn guard, Codex
+    /// `--no-daemon`, the tab marker, the agent's process name, TERM, the
+    /// brand's session env, the locale, the browser and git shims) and the
+    /// pane launch. Nothing is started here. The engines call its two halves
+    /// ([`Self::plan_child`], then `finish_child`); tests call it whole.
+    #[cfg(test)]
+    pub(super) fn prepare_child(cfg: &DaemonPtyConfig) -> Result<Prepared, io::Error> {
+        let planned = Self::plan_child(cfg)?;
+        Self::finish_child(cfg, planned)
+    }
+
     /// Why the session `cfg` describes doesn't start on kessel-term (it starts
     /// on the classic path, [`Self::spawn`], instead), or `None` for a
     /// session that does. A session that needs what only the classic path

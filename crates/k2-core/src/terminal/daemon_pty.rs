@@ -1411,19 +1411,6 @@ impl DaemonPtySession {
         Self::finish_pane_start(session, pane_guard)
     }
 
-    /// The part of a spawn both terminal engines share ([`Self::spawn`] and
-    /// [`Self::spawn_kessel`]): the hand-off and `--resume` checks, the
-    /// child's environment (PATH, the agent-spawn guard, Codex
-    /// `--no-daemon`, the tab marker, the agent's process name, TERM, the
-    /// brand's session env, the locale, the browser and git shims) and the
-    /// pane launch. Nothing is started here. The engines call its two halves
-    /// ([`Self::plan_child`], then `finish_child`); tests call it whole.
-    #[cfg(test)]
-    fn prepare_child(cfg: &DaemonPtyConfig) -> Result<Prepared, io::Error> {
-        let planned = Self::plan_child(cfg)?;
-        Self::finish_child(cfg, planned)
-    }
-
     /// The first half of the shared prelude: the checks, the
     /// environment so far and the pane plan, with nothing started, minted or
     /// armed. Which engine starts the child can be chosen by the plan here.
