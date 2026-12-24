@@ -165,3 +165,25 @@ fn an_item_that_cant_be_moved_is_owed_again() {
     assert_eq!(std::fs::read_to_string(dot.join("inbox/done/c.md")).expect("moved"), "c");
     assert_eq!(boot_sweeps(), 0);
 }
+
+/// Old heartbeats that can't get to their place, since that is a link and
+/// the workspace is held to its folder: owed again until it isn't one.
+#[cfg(unix)]
+#[test]
+fn heartbeats_that_cant_be_placed_are_owed_again() {
+    let home = TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    add_workspaces(&home, 0, 1);
+    k2_core::db::shared().lock().execute("UPDATE projects SET isolation_mode = 'fence'", []).expect("fence");
+    let (dot, out) = (home.path().join("ws000/.k2"), home.path().join("out"));
+    std::fs::create_dir_all(&out).expect("folder");
+    std::fs::create_dir_all(dot.join("agent/heartbeats/weekly")).expect("folder");
+    std::fs::write(dot.join("agent/heartbeats/weekly/WAKEUP.md"), "wake").expect("wakeup");
+    std::os::unix::fs::symlink(&out, dot.join("heartbeats")).expect("link");
+    boot_sweeps();
+    assert_eq!(std::fs::read_dir(&out).expect("out").count(), 0);
+    std::fs::remove_file(dot.join("heartbeats")).expect("unlink");
+    boot_sweeps();
+    assert_eq!(std::fs::read_to_string(dot.join("heartbeats/weekly/WAKEUP.md")).expect("moved"), "wake");
+    assert_eq!(boot_sweeps(), 0);
+}

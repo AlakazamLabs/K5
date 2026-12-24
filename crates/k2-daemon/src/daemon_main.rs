@@ -2151,7 +2151,7 @@ async fn async_main() {
     let _replayed = delivery_journal::replay_on_boot();
     // 0.46.4: the boot migrations' leftovers whose trash timed out, now off
     // the boot path (background thread, no Finder, never deleted).
-    let _deferred_trash = k2_core::safe_delete::trash_later(deferred_boot_trash);
+    let _deferred_trash = k2_core::safe_delete::trash_later(k2_core::workspace::own_file::moves::still_to_trash(deferred_boot_trash));
     // Speed pass P6: the unread summary's per-doc facts for Thread lines
     // written before this build (one background thread, after `ready`;
     // counts are exact before it finishes, only slower).
@@ -3097,7 +3097,8 @@ fn run_workspace_unification_sweep() {
     // point at .k2so/heartbeats/, so any file at the agent-relative
     // path is "orphaned" — the runtime can't find it on a fire.
     // Sweep moves them into place once at boot.
-    migrate_orphaned_agent_heartbeats(projects);
+    let left = migrate_orphaned_agent_heartbeats(projects);
+    swept.retain(|path| !left.contains(path));
     plan.done(&swept);
 
     // (Pre-0.39.0d: `archive_legacy_unification_dirs()` ran here to
@@ -3682,7 +3683,7 @@ fn run_workspace_legacy_migrations_sweep() {
                 project.path,
             );
         }
-        workspace::harvest_per_agent_claude_md_files(&project.path);
+        let harvested = workspace::harvest_per_agent_claude_md_files(&project.path);
         workspace::migrate_or_scaffold_lead_heartbeat(&project.path);
         workspace::ensure_workspace_wakeups(&project.path);
         workspace::promote_legacy_heartbeat(&project.path);
@@ -3769,7 +3770,7 @@ fn run_workspace_legacy_migrations_sweep() {
             }
         }
         // What couldn't be moved is owed again.
-        if plain && !report.unfinished && !skill_outcome.unfinished {
+        if plain && harvested && !report.unfinished && !skill_outcome.unfinished {
             swept.push(project.path.clone());
         }
     }

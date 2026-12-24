@@ -17,8 +17,11 @@ use k2_core::log_debug;
 /// orphan dir is preserved as `<name>.orphaned` (renamed aside, never
 /// deleted; diverging contents log a loud warning). Already-archived
 /// `*.orphaned` dirs are skipped so re-boots are no-ops.
-pub(super) fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema::Project]) {
+///
+/// The paths of the workspaces where something couldn't be moved.
+pub(super) fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema::Project]) -> Vec<String> {
     let mut moved = 0usize;
+    let mut left = Vec::new();
     for project in projects {
         if !std::path::Path::new(&project.path).exists() {
             continue;
@@ -42,9 +45,13 @@ pub(super) fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema:
             log_debug!(
                 "[daemon/unification] WARN: create {workspace_hb_root:?}: {e}"
             );
+            left.push(own.clone());
             continue;
         }
-        let Ok(entries) = fs::read_dir(&orphan_root) else { continue };
+        let Ok(entries) = fs::read_dir(&orphan_root) else {
+            left.push(own.clone());
+            continue;
+        };
         for entry in entries.flatten() {
             let Ok(file_type) = entry.file_type() else { continue };
             if !file_type.is_dir() || !may.take(&entry.file_name()) {
@@ -73,10 +80,14 @@ pub(super) fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema:
                             );
                             moved += 1;
                         }
-                        Err(e) => log_debug!(
-                            "[daemon/unification] WARN: adopt orphan WAKEUP.md \
-                             {orphan_wakeup:?} → {canonical_wakeup:?}: {e}"
-                        ),
+                        Err(e) => {
+                            log_debug!(
+                                "[daemon/unification] WARN: adopt orphan WAKEUP.md \
+                                 {orphan_wakeup:?} → {canonical_wakeup:?}: {e}"
+                            );
+                            left.push(own.clone());
+                            continue;
+                        }
                     }
                 }
                 if k2_core::workspace::own_file::remove(own, &from).is_ok() {
@@ -97,9 +108,12 @@ pub(super) fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema:
                     );
                     moved += 1;
                 }
-                Err(e) => log_debug!(
-                    "[daemon/unification] WARN: move orphan heartbeat {from:?} → {to:?}: {e}"
-                ),
+                Err(e) => {
+                    log_debug!(
+                        "[daemon/unification] WARN: move orphan heartbeat {from:?} → {to:?}: {e}"
+                    );
+                    left.push(own.clone());
+                }
             }
         }
         // Best-effort cleanup of the now-empty .k2so/agent/heartbeats/.
@@ -111,4 +125,5 @@ pub(super) fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema:
              .k2so/agent/heartbeats/ to workspace-level .k2so/heartbeats/"
         );
     }
+    left
 }
