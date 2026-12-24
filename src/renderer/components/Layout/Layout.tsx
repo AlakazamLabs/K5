@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import TopBar from '../TopBar/TopBar'
 import type { TopBarRemoteServer } from '../TopBar/TopBarTitle'
 import IconRail from '../Sidebar/IconRail'
@@ -8,6 +8,7 @@ import { usePanelsStore } from '../../stores/panels'
 import AnimatedDrawer from './AnimatedDrawer'
 import { useSidebarFloorMotion } from './sidebar-floor-motion'
 import { useSidebarMovesPages } from './sidebar-moves-pages'
+import { GapEdgeLayer } from './GapEdge'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
 import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
 import { DesktopRailTiles, DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
@@ -70,6 +71,8 @@ export default function Layout({
   const sidebarWidth = useSidebarDisplayWidth()
   const sidebarRef = useRef<HTMLDivElement>(null)
   const isCollapsed = useSidebarStore((s) => s.isCollapsed)
+  // The resize edges' layer, over the row (GapEdge).
+  const [edgeLayer, setEdgeLayer] = useState<HTMLDivElement | null>(null)
   // Browser pages beside it are placed again when it opens, closes or resizes.
   useSidebarMovesPages(isCollapsed, sidebarWidth)
 
@@ -104,11 +107,12 @@ export default function Layout({
 
       {/* Content area — ST3: sidebar | panes gap (0 in Terminal) */}
       <div
-        className={desktop ? DESKTOP_ROW_CLASS : 'flex flex-1 overflow-hidden gap-[var(--gap-pane)]'}
+        className={`relative ${desktop ? DESKTOP_ROW_CLASS : 'flex flex-1 overflow-hidden gap-[var(--gap-pane)]'}`}
         data-desktop-shell={desktop ? '' : undefined}
         data-sidebar-top={desktop && hasDesktopSidebarTop() ? '' : undefined}
         data-lights={desktop ? desktopLightsPlace() : undefined}
       >
+        <GapEdgeLayer value={edgeLayer}>
         {/* Primary sidebar: icon rail (always) + expanded panel (when not collapsed) */}
         {isCollapsed ? (
           // Desktop mode on Agents: the agents as tiles (DesktopSidebarTiles.tsx).
@@ -149,6 +153,9 @@ export default function Layout({
             after everything above so no element before them moves. */}
         {desktop && <DesktopSidebarTop />}
         {desktop && <DesktopBottomBar />}
+        </GapEdgeLayer>
+        {/* The resize edges, in the gaps between the tiles (GapEdge), last. */}
+        <div ref={setEdgeLayer} className="pointer-events-none absolute inset-0" data-gap-edge-layer="" />
       </div>
     </div>
   )

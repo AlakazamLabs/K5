@@ -122,7 +122,8 @@ describe('Agents and Home (one shell)', () => {
         <div />
       </Layout>,
     )
-    const edge = document.querySelector('[data-drawer-side="left"] .cursor-col-resize')
+    // The edge sits in the gap beside the drawer, in the row's edge layer (GapEdge).
+    const edge = document.querySelector('[data-gap-edge-layer] [data-gap-edge="right"]')
     if (!(edge instanceof HTMLElement)) throw new Error('no drawer resize edge')
     fireEvent.mouseDown(edge, { clientX: 300 })
     fireEvent.mouseMove(document, { clientX: 340 })

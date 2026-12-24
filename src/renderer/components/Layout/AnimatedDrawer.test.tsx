@@ -9,6 +9,7 @@ import { act, cleanup, render } from '@testing-library/react'
 import AnimatedDrawer from './AnimatedDrawer'
 import { DRAWER_ANIM_MS, DRAWER_TRANSITION, drawerMotionOn } from './drawer-motion'
 import { overlayClaims, resetBrowserOverlaysForTest } from '@/lib/browser-overlay'
+import { DESKTOP_WINDOW_MOVED } from '@/lib/desktop-mode/window-moved'
 
 function motionClaims(): number {
   return overlayClaims().filter((c) => c.kind === 'motion' && c.area === 'fullscreen').length
@@ -266,4 +267,30 @@ describe('AnimatedDrawer', () => {
     rerender(ui(true))
     expect(motionClaims()).toBe(0)
   })
+})
+
+describe('guard: a drawer that settles open tells the edge beside it and the pages', () => {
+  // GapEdge measures again (and gives a Browser page its strip back) on
+  // DESKTOP_WINDOW_MOVED; pages are placed once more.
+  for (const how of ['transitionend', 'the fallback timer'] as const) {
+    it(`once, when it ends by ${how}`, () => {
+      vi.useFakeTimers()
+      let moved = 0
+      const on = (): void => {
+        moved += 1
+      }
+      window.addEventListener(DESKTOP_WINDOW_MOVED, on)
+      try {
+        const { rerender } = render(ui(false))
+        rerender(ui(true))
+        expect(moved).toBe(0)
+        if (how === 'transitionend') endTransition(must(drawer()))
+        else act(() => { vi.advanceTimersByTime(DRAWER_ANIM_MS + 200) })
+        expect(must(drawer()).dataset.drawerAnim).toBeUndefined()
+        expect(moved).toBe(1)
+      } finally {
+        window.removeEventListener(DESKTOP_WINDOW_MOVED, on)
+      }
+    })
+  }
 })

@@ -2,6 +2,7 @@ import { useCallback, useRef } from 'react'
 import { chosenOrDefaultWidth, displayedSidebarWidth, setSidebarResizing, useSidebarStore } from '@/stores/sidebar'
 import { isSetupChecklistShowing } from '@/stores/first-run'
 import { useSidebarTilesExtraStore } from '@/stores/sidebar-tiles-extra'
+import { GapEdge } from '@/components/Layout/GapEdge'
 
 export default function ResizeHandle(): React.JSX.Element {
   const setWidth = useSidebarStore((s) => s.setWidth)
@@ -48,12 +49,6 @@ export default function ResizeHandle(): React.JSX.Element {
     useSidebarStore.getState().resetWidth()
   }, [])
 
-  return (
-    <div
-      data-resize-edge=""
-      className="no-drag absolute top-0 right-0 bottom-0 w-1 cursor-col-resize hover:bg-[var(--color-accent)] transition-colors duration-150 z-10"
-      onMouseDown={handleMouseDown}
-      onDoubleClick={handleDoubleClick}
-    />
-  )
+  // The gap between the nav tile and the room, and a little of each (GapEdge).
+  return <GapEdge column="[data-nav-tile]" side="right" onMouseDown={handleMouseDown} onDoubleClick={handleDoubleClick} />
 }

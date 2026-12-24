@@ -76,6 +76,7 @@ const NO_CLAIM_NEEDED: Record<string, string> = {
   'components/Feedback/HomeTicketsView.tsx': 'Home’s ticket list (a listbox, not a layer), inline on the Tickets page, where the room is hidden',
   'components/Feedback/TicketStatusMenu.tsx': 'the tickets status menu: portalled by its trigger’s anchored menu (TicketCard, FeedbackItemView) on the Feedback page or the Projects page, where the room is hidden',
   // A drag-capture layer: it exists only while the pointer holds the edge.
+  'components/Layout/GapEdge.tsx': "a resize edge's thin grab zone in the gap beside a column, portaled into Layout's row; where it reaches over a page it is in that page's minus (page-layers strips), not a claim",
   'components/Layout/ResizeEdge.tsx': 'the transparent layer that holds a column drag; gone when the pointer lets go',
   'components/Wiki/WikiPage.tsx': 'Wiki page: the room is hidden',
   'components/OrgChart/OrgChartPage.tsx': 'Org Chart page: the room is hidden',

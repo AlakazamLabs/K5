@@ -21,6 +21,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { flushSync } from 'react-dom'
 import { DRAWER_ANIM_MS, DRAWER_TRANSITION, drawerMotionOn } from './drawer-motion'
 import { beginBrowserMotion } from '@/lib/browser-overlay'
+import { announceDesktopWindowMoved } from '@/lib/desktop-mode/window-moved'
 
 export default function AnimatedDrawer({
   open,
@@ -98,6 +99,10 @@ export default function AnimatedDrawer({
       outer.style.width = ''
       outer.style.overflow = ''
       delete outer.dataset.drawerAnim
+      // Settled, by transitionend or the fallback timer: the resize edge
+      // beside it measures again (and gives a page its strip back), and a
+      // page beside it is placed once more.
+      announceDesktopWindowMoved()
     }
     const onEnd = (e: TransitionEvent): void => {
       if (e.target === outer && e.propertyName === 'width') finish()

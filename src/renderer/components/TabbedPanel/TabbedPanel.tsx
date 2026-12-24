@@ -1,3 +1,4 @@
+import { GapEdge } from '@/components/Layout/GapEdge'
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   SIDEBAR_MIN_WIDTH,
@@ -94,16 +95,8 @@ function PanelResizeHandle({
     onWidthChange(SIDEBAR_DEFAULT_WIDTH)
   }, [onWidthChange])
 
-  return (
-    <div
-      data-resize-edge=""
-      className={`absolute top-0 bottom-0 w-1 cursor-col-resize hover:bg-[var(--color-accent)] transition-colors duration-150 z-10 no-drag ${
-        side === 'left' ? 'left-0' : 'right-0'
-      }`}
-      onMouseDown={handleMouseDown}
-      onDoubleClick={handleDoubleClick}
-    />
-  )
+  // The gap between the drawer and the room, and a little of each (GapEdge).
+  return <GapEdge column="[data-drawer-side]" side={side} onMouseDown={handleMouseDown} onDoubleClick={handleDoubleClick} />
 }
 
 export default function TabbedPanel({

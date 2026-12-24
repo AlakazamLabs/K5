@@ -148,6 +148,7 @@ export function buildPageLayers(
     viewport: [input.viewport[0] / zoom, input.viewport[1] / zoom],
     pages: input.pages.map((p) => (p.rect ? { ...p, rect: { ...p.rect, ...css(p.rect) } } : p)),
     claims: input.claims.map((c) => (c.area === 'fullscreen' ? c : { ...c, area: css(c.area) })),
+    strips: (input.strips ?? []).map(css),
   })
   const out = toWindowPx(set, zoom)
   // Pages' edges on the device-pixel grid in window px, AFTER the zoom
@@ -204,6 +205,9 @@ function buildCssSet(input: {
   viewport: [number, number]
   pages: readonly PageEntry[]
   claims: readonly OverlayClaim[]
+  /** K2's resize grips that reach over the pages beside them (`setPageStrip`),
+   *  measured like claims' areas. */
+  strips?: readonly OverlayRect[]
   /** The shape reader; PageLayersSync keeps one so unchanged claims aren't re-read. */
   shapes?: ClaimShapes
 }): PageLayers {
@@ -235,7 +239,12 @@ function buildCssSet(input: {
     windowId: p.windowId,
     z: i + 1,
     rect: { ...p.rect },
-    minus: nested.filter((n) => !n.holds.has(p.windowId)).map((n) => ({ ...n.shape })),
+    // A resize grip over the page's edge first (a press there is K2's),
+    // then the claims that hold another page.
+    minus: [
+      ...(input.strips ?? []).map((r) => stripOver(r, p.rect)).filter((r): r is PageShape => r !== null),
+      ...nested.filter((n) => !n.holds.has(p.windowId)).map((n) => ({ ...n.shape })),
+    ],
     mode: p.mode,
   }))
   return {
@@ -247,6 +256,43 @@ function buildCssSet(input: {
     layers,
     claims,
   }
+}
+
+/** The part of a grip's strip over a page, or null when they don't meet. */
+export function stripOver(strip: OverlayRect, page: PageShape): PageShape | null {
+  const left = Math.max(strip.x, page.x)
+  const top = Math.max(strip.y, page.y)
+  const right = Math.min(strip.x + strip.width, page.x + page.width)
+  const bottom = Math.min(strip.y + strip.height, page.y + page.height)
+  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null
+}
+
+// ── Resize grips over pages ──────────────────────────────────────────────
+// The sidebar's and the drawers' resize edges reach a few px over the tile
+// beside them (GapEdge). Where a page lies under one, the strip goes into
+// the `minus` of every page it crosses, so on macOS a press there reaches
+// K2's edge, not the page. Not a claim: a claim is passing K2 UI and would
+// hold the page still. Only while the column is open and not moving.
+
+const strips = new Map<string, OverlayRect>()
+
+/** A grip's strip as measured (getBoundingClientRect), or null to drop it. */
+export function setPageStrip(id: string, rect: OverlayRect | null): void {
+  const prev = strips.get(id)
+  if (rect === null || !(rect.width > 0) || !(rect.height > 0)) {
+    if (!prev) return
+    strips.delete(id)
+  } else {
+    const next = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+    if (prev && prev.x === next.x && prev.y === next.y && prev.width === next.width && prev.height === next.height) return
+    strips.set(id, next)
+  }
+  pageLayersSync.frame()
+}
+
+/** The grips' strips now. */
+export function pageStrips(): OverlayRect[] {
+  return [...strips.values()]
 }
 
 /** Dock corners as a radius: `[tl, tr, br, bl]`, 0 where the corner is square. */
@@ -407,6 +453,7 @@ export class PageLayersSync {
       viewport: this.deps.viewport(),
       pages,
       claims: overlayClaims(),
+      strips: pageStrips(),
       shapes: this.shapes,
     })
   }
