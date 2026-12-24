@@ -1,11 +1,12 @@
 // The agent list's last section: the retired ones, folded by default. A row
 // says since when; a press opens what is known about it, with Bring back.
 // Each row also says so at its right: "Bring back…" for the owner or an
-// admin (it opens the same dialog), "Ask an admin" for anyone else.
+// admin (it opens the same dialog), "Ask an admin" for anyone else; neither
+// until the role is known. Only the unfolded rows ask who this is.
 
 import React, { useCallback, useState } from 'react'
 import { retiredAgents, retiredOn } from '@/lib/agent-retire'
-import { useProjectsStore } from '@/stores/projects'
+import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
 import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
 import { useRetireRights } from '@/components/RetireAgentDialog/retire-rights'
 import { NAV_SECTION_HOVER_CLASS, NavCountTag, NavSectionChevron, NavSectionLabel } from './NavSection'
@@ -32,7 +33,6 @@ export default function RetiredAgents({
 }): React.JSX.Element | null {
   const projects = useProjectsStore((s) => s.projects)
   const openDialog = useRetireAgentDialogStore((s) => s.open)
-  const rights = useRetireRights()
   const [open, setOpen] = useState(readOpen)
   const toggle = useCallback(() => {
     setOpen((was) => {
@@ -62,42 +62,60 @@ export default function RetiredAgents({
       </button>
       {open ? (
         <div id="sidebar-agents-retired">
-          {retired.map((p) => (
-            <div key={p.id} className="flex items-center hover:bg-[var(--color-row-hover)]">
-              <button
-                type="button"
-                data-retired-agent={p.id}
-                onClick={() => openDialog(p.id)}
-                onContextMenu={(e) => onContextMenu(e, p.id)}
-                className="no-drag min-w-0 flex-1 flex items-center gap-2 pl-4 pr-2 py-1.5 text-left cursor-pointer"
-              >
-                <span className="flex-shrink-0 grayscale opacity-60">
-                  <ProjectAvatar projectPath={p.path} projectName={p.name} projectColor={p.color} projectId={p.id} iconUrl={p.iconUrl} size={20} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs text-[var(--color-text-secondary)]">{p.name}</span>
-                  <span className="block truncate text-[10px] text-[var(--color-text-muted)]">Retired {p.retired ? retiredOn(p.retired.at) : ''}</span>
-                </span>
-              </button>
-              {rights.may ? (
-                <button
-                  type="button"
-                  data-retired-bring-back={p.id}
-                  aria-label={`Bring back ${p.name}…`}
-                  onClick={() => openDialog(p.id)}
-                  className="no-drag k2-focus flex-none mr-3 min-h-6 px-1.5 rounded-[var(--radius-selector)] text-[10px] text-[var(--color-accent-text)] hover:underline cursor-pointer"
-                >
-                  {BRING_BACK_ROW_LABEL}
-                </button>
-              ) : rights.supported ? (
-                <span data-retired-ask-admin={p.id} title={ASK_ADMIN_TIP} className="flex-none mr-3 px-1.5 text-[10px] text-[var(--color-text-muted)]">
-                  {ASK_ADMIN_LABEL}
-                </span>
-              ) : null}
-            </div>
-          ))}
+          <RetiredRows retired={retired} openDialog={openDialog} onContextMenu={onContextMenu} />
         </div>
       ) : null}
     </div>
+  )
+}
+
+/** The unfolded rows; the only part that asks the viewer's role. */
+function RetiredRows({
+  retired,
+  openDialog,
+  onContextMenu,
+}: {
+  retired: readonly ProjectWithWorkspaces[]
+  openDialog: (id: string) => void
+  onContextMenu: (e: React.MouseEvent, projectId: string) => void
+}): React.JSX.Element {
+  const rights = useRetireRights()
+  return (
+    <>
+      {retired.map((p) => (
+        <div key={p.id} className="flex items-center hover:bg-[var(--color-row-hover)]">
+          <button
+            type="button"
+            data-retired-agent={p.id}
+            onClick={() => openDialog(p.id)}
+            onContextMenu={(e) => onContextMenu(e, p.id)}
+            className="no-drag min-w-0 flex-1 flex items-center gap-2 pl-4 pr-2 py-1.5 text-left cursor-pointer"
+          >
+            <span className="flex-shrink-0 grayscale opacity-60">
+              <ProjectAvatar projectPath={p.path} projectName={p.name} projectColor={p.color} projectId={p.id} iconUrl={p.iconUrl} size={20} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs text-[var(--color-text-secondary)]">{p.name}</span>
+              <span className="block truncate text-[10px] text-[var(--color-text-muted)]">Retired {p.retired ? retiredOn(p.retired.at) : ''}</span>
+            </span>
+          </button>
+          {rights.known && rights.may ? (
+            <button
+              type="button"
+              data-retired-bring-back={p.id}
+              aria-label={`Bring back ${p.name}…`}
+              onClick={() => openDialog(p.id)}
+              className="no-drag k2-focus flex-none mr-3 min-h-6 px-1.5 rounded-[var(--radius-selector)] text-[10px] text-[var(--color-accent-text)] hover:underline cursor-pointer"
+            >
+              {BRING_BACK_ROW_LABEL}
+            </button>
+          ) : rights.known && rights.supported ? (
+            <span data-retired-ask-admin={p.id} title={ASK_ADMIN_TIP} className="flex-none mr-3 px-1.5 text-[10px] text-[var(--color-text-muted)]">
+              {ASK_ADMIN_LABEL}
+            </span>
+          ) : null}
+        </div>
+      ))}
+    </>
   )
 }

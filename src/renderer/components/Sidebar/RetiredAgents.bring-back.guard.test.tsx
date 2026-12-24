@@ -6,16 +6,18 @@
 //     keyboard part checks what makes the browser do it: a real button that
 //     takes focus);
 //   - anyone else sees "Ask an admin" there, with no button;
+//   - until the role is known, neither shows (no "Ask an admin" flash for an
+//     owner), and the row still opens the dialog;
 //   - the row itself still opens the dialog.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
 
-const rights = vi.hoisted(() => ({ supported: true, may: true }))
+const rights = vi.hoisted(() => ({ supported: true, may: true, known: true }))
 
 vi.mock('@/components/RetireAgentDialog/retire-rights', async (orig) => ({
   ...(await orig<object>()),
-  useRetireRights: () => ({ supported: rights.supported, may: rights.may }),
+  useRetireRights: () => ({ supported: rights.supported, may: rights.may, known: rights.known }),
 }))
 vi.mock('@/components/Sidebar/ProjectAvatar', () => ({ default: () => <span data-k2-avatar="" /> }))
 
@@ -55,6 +57,7 @@ describe('retired agents: bring back from the row', () => {
     localStorage.clear()
     rights.supported = true
     rights.may = true
+    rights.known = true
     opened = vi.fn()
     useRetireAgentDialogStore.setState({ open: opened } as never)
     useProjectsStore.setState({
@@ -112,6 +115,17 @@ describe('retired agents: bring back from the row', () => {
     }
     expect(ASK_ADMIN_LABEL).toBe('Ask an admin')
     expect(ASK_ADMIN_TIP).toBe("Only the server's owner or an admin can bring an agent back.")
+  })
+
+  it('guard: until the role is known neither Bring back… nor "Ask an admin" shows, and the row still opens the dialog', () => {
+    rights.known = false
+    rights.may = false
+    const section = unfolded()
+    expect(section.querySelectorAll('[data-retired-agent]')).toHaveLength(2)
+    expect(section.querySelector('[data-retired-bring-back]')).toBeNull()
+    expect(section.querySelector('[data-retired-ask-admin]')).toBeNull()
+    fireEvent.click(section.querySelector('button[data-retired-agent="docs-helper"]') as HTMLElement)
+    expect(opened).toHaveBeenLastCalledWith('docs-helper')
   })
 
   it('guard: the row itself still opens the dialog for its agent', () => {
