@@ -14,13 +14,13 @@
 //! answers, so the other server needs no update.
 //!
 //! What this relies on: the statement says who signed it, for whom and when,
-//! not which host it was asked at. A host that isn't the peer's could pass
-//! the request on to the peer and its answer back. So the signature shows
-//! that the paired server is alive and answers behind that name, not that
-//! the name is its own. That part rests on the control plane: a label is
-//! one server's in both of the brand's box zones, and a label given up in
-//! one is not given to anyone else in the other. Without that rule this
-//! look must not be used.
+//! not which host it was asked at. The rest comes from the control plane: a
+//! label has one owner in both of the brand's box zones at any moment. It
+//! can change hands, and then it does so in both zones together, so nobody
+//! holds it in one zone while its owner holds it in the other. A label that
+//! changed hands leads to a server with another key, so the key stored at
+//! pairing must always be proven at the second address before it is used or
+//! saved.
 //!
 //! An answer of any kind from the first host (a refusal included) ends it:
 //! nothing is tried. No key, trust or capability is ever changed. One look
