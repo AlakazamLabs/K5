@@ -13,7 +13,7 @@ thread_local! {
 /// The start-up moves that ask, each with the source it is in.
 const ASK: [(&str, &str); 8] = [
     ("run_unification", include_str!("../migrations/unification_0_37_0.rs")),
-    ("migrate_orphaned_agent_heartbeats", DAEMON),
+    ("migrate_orphaned_agent_heartbeats", ORPHANS),
     ("repoint_stray_legacy_agent", include_str!("agent.rs")),
     ("harvest_per_agent_claude_md_files", include_str!("migrations.rs")),
     ("repair_mismigrated_heartbeats", include_str!("migrations.rs")),
@@ -21,9 +21,14 @@ const ASK: [(&str, &str); 8] = [
     ("migrate_work_to_inbox", include_str!("../inbox.rs")),
     ("consolidate_skills_v1", include_str!("../skills/consolidation.rs")),
 ];
-/// The rest of what the sweeps call for a workspace. None of these moves or
-/// deletes files out of a folder that isn't the workspace's own.
-const DO_NOT_ASK: [&str; 10] = [
+/// The rest of what the start calls for a workspace. None of these is about
+/// the old folders as a whole; those that move or delete a file do it with
+/// `own_file::moves`.
+const DO_NOT_ASK: [&str; 14] = [
+    "run",
+    "migrate_workspace_dot_dir",
+    "ensure_dot_dir_hygiene",
+    "ensure_all_skills_up_to_date",
     "new",
     "may_move",
     "migrate_filenames_to_uppercase",
@@ -36,24 +41,67 @@ const DO_NOT_ASK: [&str; 10] = [
     "root_charter_problems",
 ];
 const DAEMON: &str = include_str!("../../../k2-daemon/src/daemon_main.rs");
+const ORPHANS: &str = include_str!("../../../k2-daemon/src/daemon_main_orphans.rs");
 
 fn body<'a>(source: &'a str, name: &str) -> &'a str {
     let at = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no fn {name}"));
     let rest = &source[at..];
-    &rest[..rest.find("\n}\n").unwrap_or(rest.len())]
+    &rest[..rest.find("\n}\n").unwrap_or_else(|| panic!("no end of fn {name}"))]
+}
+
+/// `code` without its comments.
+fn said(code: &str) -> String {
+    code.lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(|l| [l, "\n"]).collect()
+}
+
+/// No start-up move changes a file or folder in a way of its own: every step
+/// is one of `own_file`'s.
+#[test]
+fn the_moves_take_no_step_of_their_own() {
+    let before_tests = |s: &'static str| &s[..s.find("\n#[cfg(test)]").expect("tests at the end")];
+    let regen = include_str!("skill_regen.rs");
+    let inbox = include_str!("../inbox.rs");
+    let agent = include_str!("agent.rs");
+    let parts = [
+        ("unification", before_tests(include_str!("../migrations/unification_0_37_0.rs"))),
+        ("agent types", before_tests(include_str!("../migrations/legacy_agent_types_v1.rs"))),
+        ("skills", before_tests(include_str!("../skills/consolidation.rs"))),
+        ("dot folder", before_tests(include_str!("dot_dir_migration.rs"))),
+        ("migrations", before_tests(include_str!("migrations.rs"))),
+        ("inbox", body(inbox, "migrate_work_to_inbox")),
+        ("inbox files", body(inbox, "move_md_files")),
+        ("old skill", body(regen, "reap_old_workspace_skill_shape")),
+        ("stray agent", body(agent, "repoint_stray_legacy_agent")),
+        ("role file", body(agent, "heal_persona_role_md")),
+        ("role backup", body(include_str!("agent_identity.rs"), "backup_sibling_legacy_persona")),
+        ("heartbeats", body(ORPHANS, "migrate_orphaned_agent_heartbeats")),
+    ];
+    let own_ways = ["fs::rename", "fs::write", "fs::remove", "fs::copy", "fs::create", "fs::symlink(", "fs::symlink_file", "fs::symlink_dir", "safe_trash", "safe_delete", "atomic_write", "File::create", "OpenOptions"];
+    for (what, code) in parts {
+        for way in own_ways {
+            assert!(!said(code).contains(way), "{what}: {way}: use own_file or own_file::moves");
+        }
+    }
 }
 
 /// A new move in a sweep has to be put on one of the two lists above.
 #[test]
 fn every_start_up_move_asks_first() {
     for (name, source) in ASK {
-        let code = body(source, name);
+        let code = said(body(source, name));
         assert!(code.contains("old_layout::may_move(") || code.contains("old_layout::heartbeats("), "{name} doesn't ask");
     }
     let mut seen = Vec::new();
-    for sweep in ["run_workspace_unification_sweep", "run_workspace_legacy_migrations_sweep"] {
-        let code: String = body(DAEMON, sweep).lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(|l| l.chars()).filter(|c| !c.is_whitespace()).collect();
-        for arg in ["(&project.path", "(project_path", "(projects)"] {
+    let sweeps = [
+        "run_workspace_unification_sweep",
+        "run_workspace_legacy_migrations_sweep",
+        "run_migrate_k2so_dot_dirs",
+        "run_legacy_agent_types_v1_migration",
+        "after_ready_workspace_pass",
+    ];
+    for sweep in sweeps {
+        let code: String = said(body(DAEMON, sweep)).chars().filter(|c| !c.is_whitespace()).collect();
+        for arg in ["(&project.path", "(project_path", "(projects)", "(root)", "(path)"] {
             for (at, _) in code.match_indices(arg) {
                 let name: String = code[..at].chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
                 assert!(
@@ -70,13 +118,17 @@ fn every_start_up_move_asks_first() {
 }
 
 #[cfg(unix)]
+#[path = "old_layout_links_tests.rs"]
+mod links;
+
+#[cfg(unix)]
 mod moves {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    struct Ws {
-        top: PathBuf,
-        ws: PathBuf,
+    pub(super) struct Ws {
+        pub(super) top: PathBuf,
+        pub(super) ws: PathBuf,
         _db: crate::db::TestDbGuard,
     }
 
@@ -87,7 +139,7 @@ mod moves {
     }
 
     impl Ws {
-        fn new() -> Ws {
+        pub(super) fn new() -> Ws {
             let db = crate::db::scoped_for_test();
             let top = std::env::temp_dir().join(format!("k2-old-layout-{}", uuid::Uuid::new_v4()));
             let ws = top.join("ws");
@@ -103,18 +155,18 @@ mod moves {
             drop(conn);
             Ws { top, ws, _db: db }
         }
-        fn path(&self) -> String {
+        pub(super) fn path(&self) -> String {
             self.ws.to_string_lossy().into_owned()
         }
-        fn fence(&self) {
+        pub(super) fn fence(&self) {
             crate::db::shared().lock().execute("UPDATE projects SET isolation_mode = 'fence'", []).unwrap();
         }
-        fn put(&self, rel: &str, text: &str) {
+        pub(super) fn put(&self, rel: &str, text: &str) {
             let p = self.top.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, text).unwrap();
         }
-        fn link(&self, at: &str, to: &str) {
+        pub(super) fn link(&self, at: &str, to: &str) {
             let p = self.top.join(at);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             symlink(self.top.join(to), p).unwrap();
@@ -123,7 +175,7 @@ mod moves {
 
     /// Every name below `dir` with what it holds; digits as `#` (dates), and
     /// the test's own folder, which some texts name, as `TOP`.
-    fn all(dir: &Path) -> Vec<String> {
+    pub(super) fn all(dir: &Path) -> Vec<String> {
         fn walk(top: &Path, dir: &Path, out: &mut Vec<String>) {
             for e in fs::read_dir(dir).unwrap().flatten() {
                 let (p, t) = (e.path(), e.file_type().unwrap());

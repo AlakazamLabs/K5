@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 /// The dot folder, under each of its names.
@@ -33,16 +33,26 @@ const MERGED_FROM: [&str; 2] = ["agents", "agent-templates"];
 const MERGED_INTO: &str = "skills";
 
 /// May the moves from an old layout run for the workspace at `project_path`?
-/// If not, the log says why, once per workspace and start.
+/// If not, the log says why, once per workspace, reason and start.
+///
+/// It is the first look, so that nothing is left half done. That nothing
+/// behind a link changes doesn't rest on it: the moves take every step with
+/// [`super::own_file::moves`], and no other way (a test holds that too).
 pub fn may_move(project_path: &str) -> bool {
     #[cfg(test)]
     if tests::GATE_OFF.with(|g| g.get()) {
         return true;
     }
     let Err(why) = check(Path::new(project_path)) else { return true };
-    static SAID: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    static SAID: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
+    /// Then it starts over: a path can come from a request.
+    const AT_MOST: usize = 1000;
     let mut said = SAID.lock().unwrap_or_else(|p| p.into_inner());
-    if said.get_or_insert_with(HashSet::new).insert(project_path.to_string()) {
+    let said = said.get_or_insert_with(HashSet::new);
+    if said.len() >= AT_MOST {
+        said.clear();
+    }
+    if said.insert((project_path.to_string(), why.clone())) {
         crate::log_debug!("[old-layout] {project_path}: its old folders are left as they are: {why}");
     }
     false
@@ -53,7 +63,7 @@ pub fn may_move(project_path: &str) -> bool {
 pub enum Heartbeats {
     All,
     /// Only these: `in_folder/<name>`.
-    Listed { project_path: String, in_folder: PathBuf, names: HashSet<String> },
+    Listed { in_folder: PathBuf, names: HashSet<String> },
     Nothing,
 }
 
@@ -72,8 +82,8 @@ pub fn heartbeats(project_path: &str) -> Heartbeats {
         return Heartbeats::All;
     }
     let project = Path::new(project_path);
-    // As `workspace_dot_dir` picks it; a link isn't one of the two below.
-    let Some(dot) = DOT.iter().map(Path::new).find(|d| !matches!(is_there(project, d), Ok(false))) else { return Heartbeats::Nothing };
+    let dot = crate::workspace_dot_dir(project);
+    let Ok(dot) = dot.strip_prefix(project) else { return Heartbeats::Nothing };
     let (agent, folder) = (dot.join("agent"), dot.join("agent/heartbeats"));
     let plain = |name: &Path| matches!(is_there(project, name), Ok(true));
     let is_link = || fs::symlink_metadata(project.join(&folder)).is_ok_and(|m| super::agent::is_link(&m));
@@ -89,7 +99,7 @@ pub fn heartbeats(project_path: &str) -> Heartbeats {
             .map(|rows| rows.into_iter().map(|h| h.name).collect())
     };
     match names {
-        Some(names) => Heartbeats::Listed { project_path: project_path.to_string(), in_folder: project.join(folder), names },
+        Some(names) => Heartbeats::Listed { in_folder: project.join(folder), names },
         None => Heartbeats::Nothing,
     }
 }
@@ -104,26 +114,23 @@ impl Heartbeats {
     }
 
     /// May the folder `name` be taken? One that isn't there may: there is
-    /// nothing to take.
+    /// nothing to take. Never one whose name is more than a name.
     pub fn take(&self, name: &std::ffi::OsStr) -> bool {
-        let (project_path, in_folder, names) = match self {
+        let mut parts = Path::new(name).components();
+        if !matches!((parts.next(), parts.next()), (Some(Component::Normal(n)), None) if n == name) {
+            return false;
+        }
+        let (in_folder, names) = match self {
             Heartbeats::All => return true,
             Heartbeats::Nothing => return false,
-            Heartbeats::Listed { project_path, in_folder, names } => (project_path, in_folder, names),
+            Heartbeats::Listed { in_folder, names } => (in_folder, names),
         };
         if !name.to_str().is_some_and(|n| names.contains(n)) {
             return false;
         }
         match fs::symlink_metadata(in_folder.join(name)) {
             Ok(m) if super::agent::is_link(&m) => false,
-            Ok(_) => {
-                crate::log_debug!(
-                    "[old-layout] {project_path}: the heartbeat {} is taken from {}",
-                    name.to_string_lossy(),
-                    in_folder.display()
-                );
-                true
-            }
+            Ok(_) => true,
             Err(e) => e.kind() == ErrorKind::NotFound,
         }
     }
@@ -181,7 +188,7 @@ fn children(project: &Path, name: &Path) -> Result<Vec<OsString>, String> {
 fn no_link_below(project: &Path, name: &Path) -> Result<(), String> {
     let mut left: Vec<PathBuf> = vec![name.to_path_buf()];
     while let Some(at) = left.pop() {
-        if is_there(project, &at)? {
+        if is_there(project, &at)? && project.join(&at).is_dir() {
             left.extend(children(project, &at)?.into_iter().map(|c| at.join(c)));
         }
     }

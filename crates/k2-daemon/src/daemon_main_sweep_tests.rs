@@ -122,3 +122,24 @@ fn old_folders_behind_a_link_stay_and_are_owed_again() {
     assert_eq!(boot_sweeps(), 2);
     assert_eq!(boot_sweeps(), 0, "done once the links are gone");
 }
+
+/// The folders were moved long ago (the mark is there), but heartbeats still
+/// lie in the old place behind a link: not done until they are looked at.
+#[cfg(unix)]
+#[test]
+fn a_workspace_moved_before_is_owed_again_while_a_link_stops_its_heartbeats() {
+    let home = TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    add_workspaces(&home, 0, 1);
+    let ws = home.path().join("ws000");
+    std::fs::create_dir_all(ws.join(".k2/agent/heartbeats/weekly")).expect("folder");
+    std::fs::write(ws.join(".k2/agent/heartbeats/weekly/WAKEUP.md"), "wake").expect("wakeup");
+    std::fs::write(ws.join(".k2/.unification-0.37.0-done"), "version: 0.37.0\n").expect("mark");
+    std::os::unix::fs::symlink(home.path().join("none"), ws.join(".k2/agents")).expect("link");
+    boot_sweeps();
+    assert!(ws.join(".k2/agent/heartbeats/weekly/WAKEUP.md").is_file(), "not in the list: it stays");
+    std::fs::remove_file(ws.join(".k2/agents")).expect("unlink");
+    boot_sweeps();
+    assert!(ws.join(".k2/heartbeats/weekly/WAKEUP.md").is_file(), "moved once the link is gone");
+    assert_eq!(boot_sweeps(), 0);
+}

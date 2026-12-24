@@ -50,7 +50,7 @@ fn the_boot_move_of_old_heartbeat_folders_stays_in_the_workspace() {
     let target = home.path().join("elsewhere-target");
     std::fs::create_dir_all(&target).unwrap();
     // It is a link out of the workspace.
-    let _ = std::fs::remove_dir(ws.join(".k2/heartbeats"));
+    assert!(!ws.join(".k2/heartbeats").exists(), "none was made above");
     symlink(&target, ws.join(".k2/heartbeats")).unwrap();
     migrate_orphaned_agent_heartbeats(&projects);
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0, "nothing is made there");
