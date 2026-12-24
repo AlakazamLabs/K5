@@ -61,6 +61,7 @@ import { NAV_ROW_TEXT_INSET, RowDropLine, reorderedZoneIds, useRowDragReorder } 
 import { activeShortcutText } from '@/components/Sidebar/active-pins-reorder'
 import { SetupChecklist, SetupChecklistRailButton } from '@/components/SetupChecklist/SetupChecklist'
 import { GrokBotSidebarSection } from '@/components/GrokBots/GrokBotRows'
+import RetiredAgents from '@/components/Sidebar/RetiredAgents'
 import { chamferCutFor } from '@/components/Thread/chamfer'
 import { ELLIPSIS } from '@/components/FileTree/middleEllipsis'
 import {
@@ -811,6 +812,12 @@ export function DesktopSidebarTiles(): React.JSX.Element {
             </p>
           </div>
         )}
+
+        {/* Retired agents: folded, after the ones that work here, as the
+            nav draws them (Sidebar.tsx). The tiles leave them out, so this
+            is where Bring Back… is. The collapsed rail has none, as today's
+            rail (IconRail) has none: one » away. */}
+        <RetiredAgents onContextMenu={menu.onContextMenu} />
 
         {/* Local Grok Bots (0.45.7): only when the server has Show on. */}
         <GrokBotSidebarSection />
