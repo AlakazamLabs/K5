@@ -61,6 +61,13 @@ pub(crate) fn with_temp_home<F: FnOnce()>(f: F) {
     f();
 }
 
+/// One more line in a session's transcript, as its CLI writes it.
+pub(crate) fn append_line(path: &std::path::Path, line: &serde_json::Value) {
+    use std::io::Write;
+    let mut file = std::fs::File::options().create(true).append(true).open(path).expect("open the transcript");
+    writeln!(file, "{line}").expect("append to the transcript");
+}
+
 /// A scratch folder under the system temp dir, removed on drop (no
 /// `$HOME` change, no lock: for tests that only need a few files).
 pub(crate) struct Scratch(std::path::PathBuf);

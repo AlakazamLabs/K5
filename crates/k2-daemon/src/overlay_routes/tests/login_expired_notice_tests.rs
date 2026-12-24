@@ -29,10 +29,11 @@ impl Agent {
         Self { handle, project, conv, sid: uuid::Uuid::new_v4().to_string(), dir: crate::test_support::Scratch::new() }
     }
 
-    /// Its last answer, as the follower sees it.
+    /// Its next answer, as the follower sees it: one more line in its
+    /// transcript.
     fn answers(&self, text: &str, error: bool, at: i64) {
         let file = self.dir.path().join(format!("{}.jsonl", self.conv));
-        std::fs::write(&file, format!("{}\n", line(&self.conv, text, error, at))).expect("transcript");
+        crate::test_support::append_line(&file, &line(&self.conv, text, error, at));
         le::look(&self.sid, Some(&file), 0, Some(&self.project));
     }
 

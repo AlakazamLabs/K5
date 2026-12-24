@@ -88,26 +88,28 @@ fn it_ends_with_the_next_normal_answer() {
     let scratch = crate::test_support::Scratch::new();
     reset_for_tests();
     let sid = uuid::Uuid::new_v4().to_string();
-    let see = |lines: &[Value]| {
-        look(&sid, Some(&write(scratch.path(), lines)), 0, None);
+    let file = scratch.path().join(format!("{CONV}.jsonl"));
+    let see = |line: &Value| {
+        crate::test_support::append_line(&file, line);
+        look(&sid, Some(&file), 0, None);
         hint(&sid)
     };
-    assert_eq!(see(&[normal("hello")]), None);
-    let told = see(&[normal("hello"), error()]);
+    assert_eq!(see(&normal("hello")), None);
+    let told = see(&error());
     assert_eq!(told.as_deref(), Some("delivered, but its login has expired, so it can't answer"));
     let user = json!({ "type": "user", "sessionId": CONV, "message": { "content": "are you there?" } });
-    assert!(see(&[error(), user.clone()]).is_some(), "the next message doesn't end it");
+    assert!(see(&user).is_some(), "the next message doesn't end it");
     let back = line_for_tests(CONV, "I am back", false, 3_000);
-    assert_eq!(see(&[error(), user, back]), None);
-    assert!(see(&[error()]).is_some());
+    assert_eq!(see(&back), None);
+    assert!(see(&error()).is_some());
     #[cfg(unix)]
     {
         let link = scratch.path().join("link").join(format!("{CONV}.jsonl"));
         std::fs::create_dir_all(link.parent().expect("folder")).expect("folder");
-        std::os::unix::fs::symlink(scratch.path().join(format!("{CONV}.jsonl")), &link).expect("link");
+        std::os::unix::fs::symlink(&file, &link).expect("link");
         look(&sid, Some(&link), 0, None);
         assert_eq!(hint(&sid), None, "a link is no transcript");
-        assert!(see(&[error()]).is_some());
+        assert!(see(&error()).is_some());
     }
     look(&sid, None, 0, None);
     assert_eq!(hint(&sid), None, "no transcript, no claim");
@@ -120,15 +122,19 @@ fn a_look_only_notices() {
     let scratch = crate::test_support::Scratch::new();
     reset_for_tests();
     let sid = uuid::Uuid::new_v4().to_string();
-    let see = |lines: &[Value]| look(&sid, Some(&write(scratch.path(), lines)), 0, Some("p"));
-    see(&[normal("hello")]);
-    see(&[normal("hello again")]);
+    let file = scratch.path().join(format!("{CONV}.jsonl"));
+    let see = |line: &Value| {
+        crate::test_support::append_line(&file, line);
+        look(&sid, Some(&file), 0, Some("p"));
+    };
+    see(&normal("hello"));
+    see(&normal("hello again"));
     assert_eq!(take_words(), vec![], "no agent is out: nothing to say");
     let word = |answer| Word { session: sid.clone(), project: Some("p".into()), answer };
-    see(&[error()]);
-    look(&sid, Some(&scratch.path().join(format!("{CONV}.jsonl"))), 0, Some("p"));
+    see(&error());
+    look(&sid, Some(&file), 0, Some("p"));
     assert_eq!(take_words(), vec![word(Answer::Failed(Gone::Expired, 2_000))], "an unchanged file is read once");
-    see(&[error(), line_for_tests(CONV, "I am back", false, 3_000)]);
+    see(&line_for_tests(CONV, "I am back", false, 3_000));
     assert_eq!(take_words(), vec![word(Answer::Normal(3_000))]);
     look(&sid, None, 0, None);
 }
