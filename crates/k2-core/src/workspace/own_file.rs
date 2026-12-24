@@ -1330,6 +1330,15 @@ pub fn append(project_path: &str, file: &Path, text: &str) -> Result<(), String>
 #[path = "own_file_moves.rs"]
 pub mod moves;
 
+/// What has a name in an opened folder, looked at without following it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Folder,
+    File,
+    Link,
+    Other,
+}
+
 /// An open folder: files are put in the folder that was opened, whatever
 /// its name leads to by then.
 #[cfg(unix)]
@@ -1401,6 +1410,107 @@ mod folder {
             let dir = unsafe { File::from_raw_fd(d) };
             let real = crate::agent_fence::fd_path(&dir).ok_or_else(|| io::Error::other("where it is can't be read"))?;
             Ok(Folder { dir, real })
+        }
+
+        /// What `name` is here; `None`: nothing has it.
+        pub fn kind(&self, name: &OsStr) -> io::Result<Option<super::Kind>> {
+            let n = c(name)?;
+            // SAFETY: an all-zero stat is a valid one to be filled in.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: a live fd we own, a NUL-terminated name and a stat of ours.
+            if unsafe { libc::fstatat(self.dir.as_raw_fd(), n.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                let e = io::Error::last_os_error();
+                return if e.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(e) };
+            }
+            Ok(Some(match st.st_mode & libc::S_IFMT {
+                libc::S_IFDIR => super::Kind::Folder,
+                libc::S_IFREG => super::Kind::File,
+                libc::S_IFLNK => super::Kind::Link,
+                _ => super::Kind::Other,
+            }))
+        }
+
+        /// The names in this folder, all of them or an error.
+        pub fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
+            use std::os::fd::IntoRawFd;
+            #[cfg(target_os = "linux")]
+            // SAFETY: this thread's own errno.
+            let errno = || unsafe { libc::__errno_location() };
+            #[cfg(not(target_os = "linux"))]
+            // SAFETY: as above.
+            let errno = || unsafe { libc::__error() };
+            // Opened again from itself: a listing has a place of its own.
+            let fd = self.child(OsStr::new("."), false)?.dir.into_raw_fd();
+            // SAFETY: a directory fd we own; on success the stream owns it.
+            let dir = unsafe { libc::fdopendir(fd) };
+            if dir.is_null() {
+                let e = io::Error::last_os_error();
+                // SAFETY: fdopendir failed, so the fd is still ours.
+                unsafe { libc::close(fd) };
+                return Err(e);
+            }
+            let mut out = Ok(Vec::new());
+            while let Ok(all) = &mut out {
+                // SAFETY: errno is this thread's; a live stream only this call uses.
+                let e = unsafe {
+                    *errno() = 0;
+                    libc::readdir(dir)
+                };
+                if e.is_null() {
+                    let why = io::Error::last_os_error();
+                    if why.raw_os_error() != Some(0) {
+                        out = Err(why);
+                    }
+                    break;
+                }
+                // SAFETY: d_name of an entry readdir just gave is NUL-terminated.
+                let name = unsafe { std::ffi::CStr::from_ptr((*e).d_name.as_ptr()) }.to_bytes();
+                if name != b"." && name != b".." {
+                    all.push(OsStr::from_bytes(name).to_os_string());
+                }
+            }
+            // SAFETY: the stream from above, closed once.
+            unsafe { libc::closedir(dir) };
+            out
+        }
+
+        /// [`Self::rename_to`] only when nothing has the name `new` there, a
+        /// link or an empty folder included.
+        pub fn rename_new_to(&self, name: &OsStr, to: &Folder, new: &OsStr) -> io::Result<()> {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                let (from, into) = (c(name)?, c(new)?);
+                let (a, b) = (self.dir.as_raw_fd(), to.dir.as_raw_fd());
+                #[cfg(target_os = "linux")]
+                // SAFETY: live fds we own and NUL-terminated names.
+                let rc = unsafe { libc::syscall(libc::SYS_renameat2, a, from.as_ptr(), b, into.as_ptr(), libc::RENAME_NOREPLACE) as libc::c_int };
+                #[cfg(target_os = "macos")]
+                // SAFETY: as above.
+                let rc = unsafe { libc::renameatx_np(a, from.as_ptr(), b, into.as_ptr(), libc::RENAME_EXCL) };
+                if rc == 0 {
+                    return Ok(());
+                }
+                let e = io::Error::last_os_error();
+                if !matches!(e.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::ENOTSUP)) {
+                    return Err(e);
+                }
+            }
+            // A file system that has no such rename: looked at in the opened
+            // folder, right before.
+            match to.kind(new)? {
+                Some(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                None => self.rename_to(name, to, new),
+            }
+        }
+
+        /// Remove the folder `name` here if it is one and nothing is in it.
+        pub fn remove_folder(&self, name: &OsStr) -> io::Result<()> {
+            let n = c(name)?;
+            // SAFETY: a live fd we own and a NUL-terminated name.
+            match unsafe { libc::unlinkat(self.dir.as_raw_fd(), n.as_ptr(), libc::AT_REMOVEDIR) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
         }
 
         /// Move `name` here to `new` in `to` (both folders opened).
@@ -1571,6 +1681,45 @@ mod folder {
                 return Err(io::Error::other(super::too_big(max)));
             }
             self.replace(name, &bytes).map(|_| bytes.len() as u64)
+        }
+        pub fn kind(&self, name: &OsStr) -> io::Result<Option<super::Kind>> {
+            Ok(Some(match std::fs::symlink_metadata(self.real.join(name)) {
+                Ok(m) if m.file_type().is_symlink() => super::Kind::Link,
+                Ok(m) if m.is_dir() => super::Kind::Folder,
+                Ok(m) if m.is_file() => super::Kind::File,
+                Ok(_) => super::Kind::Other,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e),
+            }))
+        }
+        pub fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
+            std::fs::read_dir(&self.real)?.map(|e| e.map(|e| e.file_name())).collect()
+        }
+        /// [`Self::rename_to`] only when nothing has the name `new` there.
+        pub fn rename_new_to(&self, name: &OsStr, to: &Folder, new: &OsStr) -> io::Result<()> {
+            #[cfg(windows)]
+            {
+                use std::os::windows::ffi::OsStrExt;
+                let wide = |p: PathBuf| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+                let (from, into) = (wide(self.real.join(name)), wide(to.real.join(new)));
+                // SAFETY: two NUL-terminated paths; no flag: nothing is replaced or copied.
+                match unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), into.as_ptr(), 0) } {
+                    0 => Err(io::Error::last_os_error()),
+                    _ => Ok(()),
+                }
+            }
+            #[cfg(not(windows))]
+            match to.kind(new)? {
+                Some(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                None => self.rename_to(name, to, new),
+            }
+        }
+        /// Remove the folder `name` here if it is one and nothing is in it.
+        pub fn remove_folder(&self, name: &OsStr) -> io::Result<()> {
+            match self.kind(name)? {
+                Some(super::Kind::Folder) => std::fs::remove_dir(self.real.join(name)),
+                _ => Err(io::ErrorKind::NotADirectory.into()),
+            }
         }
         pub fn rename_to(&self, name: &OsStr, to: &Folder, new: &OsStr) -> io::Result<()> {
             std::fs::rename(self.real.join(name), to.real.join(new))

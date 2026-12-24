@@ -13,6 +13,8 @@
 //!   keeps elsewhere, by the rule every own file follows; nothing is ever
 //!   replaced there.
 //! - **What has the name itself** is moved or removed as a name, be it a link.
+//! - **Nothing is replaced**, by the same call that moves, but by
+//!   [`take_over`].
 
 use std::ffi::OsString;
 
@@ -30,6 +32,9 @@ fn no_link(project_path: &str, path: &Path, make: bool) -> Result<(Folder, OsStr
     let no = |why: String| refused(project_path, path, why);
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return Err(no("it has no folder".into())) };
     let below = dir.strip_prefix(project).map_err(|_| no("it isn't in the workspace".into()))?;
+    if below.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(no("it isn't a plain path".into()));
+    }
     // Asked before a folder is made.
     if let Some(why) = refusal(None, project, path, &canon(project).join(below).join(name), 1, true) {
         return Err(no(why));
@@ -65,6 +70,12 @@ pub fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+/// Is `path` a plain file by its own name? A mark that is a link marks
+/// nothing.
+pub fn is_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
 /// `path`, or `path-2` and so on: the first name that nothing has.
 pub fn free(path: &Path) -> PathBuf {
     let Some(name) = path.file_name().filter(|_| taken(path)) else { return path.to_path_buf() };
@@ -83,10 +94,10 @@ pub fn free(path: &Path) -> PathBuf {
 pub fn take(project_path: &str, from: &Path, to: &Path) -> Result<(), String> {
     let (src, name) = no_link(project_path, from, false)?;
     let (dst, new) = by_the_rule(project_path, to, true)?;
-    if taken(&dst.real.join(&new)) {
-        return Err(refused(project_path, to, "something has that name"));
-    }
-    src.rename_to(&name, &dst, &new).map_err(|e| refused(project_path, from, format!("it can't be moved ({e})")))
+    src.rename_new_to(&name, &dst, &new).map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => refused(project_path, to, "something has that name"),
+        _ => refused(project_path, from, format!("it can't be moved ({e})")),
+    })
 }
 
 /// [`take`] that replaces the file `to`: never through a link.
@@ -96,10 +107,26 @@ pub fn take_over(project_path: &str, from: &Path, to: &Path) -> Result<(), Strin
     src.rename_to(&name, &dst, &new).map_err(|e| refused(project_path, from, format!("it can't be moved ({e})")))
 }
 
-/// Give `path` another name in its folder.
+/// [`take`] to another name in the same folder.
 pub fn call(project_path: &str, path: &Path, new: &str) -> Result<(), String> {
-    let (dir, name) = by_the_rule(project_path, path, false)?;
-    dir.rename_to(&name, &dir, std::ffi::OsStr::new(new)).map_err(|e| refused(project_path, path, format!("it can't be renamed ({e})")))
+    if !is_one_name(std::ffi::OsStr::new(new)) {
+        return Err(refused(project_path, path, "its new name isn't a plain name"));
+    }
+    take(project_path, path, &path.with_file_name(new))
+}
+
+/// Is `name` one plain name, not a way to somewhere?
+pub fn is_one_name(name: &std::ffi::OsStr) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!((parts.next(), parts.next()), (Some(Component::Normal(n)), None) if n == name)
+}
+
+/// The names in the folder `dir`, each with whether it is a folder by itself:
+/// all of them, or an error. Never through a link.
+pub fn list(project_path: &str, dir: &Path) -> Result<Vec<(OsString, bool)>, String> {
+    let no = |e: std::io::Error| refused(project_path, dir, format!("it can't be listed ({e})"));
+    let (at, _) = no_link(project_path, &dir.join("x"), false)?;
+    at.names().map_err(no)?.into_iter().map(|n| at.kind(&n).map(|k| (n, k == Some(Kind::Folder))).map_err(no)).collect()
 }
 
 /// Make the folder `dir`.
@@ -110,20 +137,25 @@ pub fn folder(project_path: &str, dir: &Path) -> Result<(), String> {
 /// Remove what K5 made at `path`: a file, a link (not what it leads to), or a
 /// folder with all that is in it.
 pub fn drop_made(project_path: &str, path: &Path) -> Result<(), String> {
-    fn empty(dir: &Folder) -> std::io::Result<()> {
-        for entry in fs::read_dir(&dir.real)? {
-            gone(dir, &entry?.file_name())?;
-        }
-        Ok(())
-    }
-    fn gone(dir: &Folder, name: &std::ffi::OsStr) -> std::io::Result<()> {
-        if is_folder(&dir.real.join(name)) {
-            empty(&dir.child(name, false)?)?;
-        }
-        dir.remove(name)
-    }
     let (dir, name) = by_the_rule(project_path, path, false)?;
-    gone(&dir, &name).map_err(|e| refused(project_path, path, format!("it can't be removed ({e})")))
+    gone(&dir, &name, 0).map_err(|e| refused(project_path, path, format!("it can't be removed ({e})")))
+}
+
+/// Remove `name` in `dir`, a folder with what is in it. Each level holds an
+/// open folder, so there is an end to them.
+fn gone(dir: &Folder, name: &std::ffi::OsStr, depth: usize) -> std::io::Result<()> {
+    const DEEPEST: usize = 100;
+    if dir.kind(name)? != Some(Kind::Folder) {
+        return dir.remove(name);
+    }
+    if depth == DEEPEST {
+        return Err(std::io::Error::other("its folders go too deep"));
+    }
+    let below = dir.child(name, false)?;
+    for n in below.names()? {
+        gone(&below, &n, depth + 1)?;
+    }
+    dir.remove_folder(name)
 }
 
 /// [`drop_made`] for a file in a workspace's `.k2` folder, when only its
@@ -138,20 +170,83 @@ pub fn drop_in_dot_dir(file: &Path) -> Result<(), String> {
 /// Remove the folder `dir` if nothing is in it.
 pub fn drop_empty(project_path: &str, dir: &Path) -> Result<(), String> {
     let (at, name) = no_link(project_path, dir, false)?;
-    if !is_folder(&at.real.join(&name)) {
-        return Err(refused(project_path, dir, "it isn't a folder"));
-    }
-    at.remove(&name).map_err(|e| refused(project_path, dir, format!("it can't be removed ({e})")))
+    at.remove_folder(&name).map_err(|e| refused(project_path, dir, format!("it can't be removed ({e})")))
 }
 
-/// Send `path` to the Trash. The Trash takes a path: the folder it is in is
-/// checked right before, and named by where it really is.
+/// Where what goes to the Trash waits, in K5's own folder: the Trash takes a
+/// path, and may answer much later, and the way to a workspace's folder is
+/// the workspace's to change by then.
+fn on_its_way() -> PathBuf {
+    crate::paths::k2_home().join("trash-out")
+}
+
+/// Send `path` to the Trash: out of its opened folder into one of K5's own,
+/// and from there. `Ok`: it is gone from the workspace. What can't be moved
+/// there in one step (another disk), and a link, is put aside in the
+/// workspace instead.
 pub fn trash(project_path: &str, path: &Path) -> Result<(), String> {
-    if !taken(path) {
-        return Ok(());
-    }
+    let no = |e: std::io::Error| refused(project_path, path, format!("it can't go to the Trash ({e})"));
     let (dir, name) = no_link(project_path, path, false)?;
-    crate::safe_delete_scratch::scratch_safe_trash(dir.real.join(name))
+    match dir.kind(&name).map_err(no)? {
+        None => return Ok(()),
+        Some(Kind::Link) => return put_aside(project_path, path),
+        Some(_) => {}
+    }
+    if thrown_away(&dir.real) {
+        return gone(&dir, &name, 0).map_err(no);
+    }
+    let at = on_its_way().join(uuid::Uuid::new_v4().simple().to_string());
+    fs::create_dir_all(&at).map_err(no)?;
+    let waiting = Folder::open(&at).map_err(no)?;
+    if let Err(e) = dir.rename_new_to(&name, &waiting, &name) {
+        let _ = fs::remove_dir(&at);
+        return if e.kind() == ErrorKind::CrossesDevices { put_aside(project_path, path) } else { Err(no(e)) };
+    }
+    let there = waiting.real.join(&name);
+    match crate::safe_delete::trash(&there) {
+        Ok(()) => {
+            let _ = fs::remove_dir(&at);
+            Ok(())
+        }
+        // It goes once the daemon is ready.
+        Err(_) if crate::safe_delete::is_deferred(&there) => Ok(()),
+        Err(why) => Err(match waiting.rename_new_to(&name, &dir, &name) {
+            Ok(()) => {
+                let _ = fs::remove_dir(&at);
+                why
+            }
+            Err(e) => format!("{why}; it is in {} ({e})", there.display()),
+        }),
+    }
+}
+
+/// Keep `path` in the workspace, out of the way.
+fn put_aside(project_path: &str, path: &Path) -> Result<(), String> {
+    let Some(name) = path.file_name() else { return Err(refused(project_path, path, "it has no name")) };
+    take(project_path, path, &free(&crate::workspace_dot_dir(project_path).join("migration/legacy").join(name)))
+}
+
+/// Is a workspace whose folder is really `real` a throwaway one (the system's
+/// temp folder)? Nothing of it goes to the person's Trash.
+fn thrown_away(real: &Path) -> bool {
+    #[cfg(test)]
+    if tests::KEEP.with(|k| k.get()) {
+        return false;
+    }
+    real.starts_with(canon(&std::env::temp_dir()))
+}
+
+/// What the Trash still has to take: what `deferred` says, and what an
+/// earlier start left on its way.
+pub fn still_to_trash(mut deferred: Vec<PathBuf>) -> Vec<PathBuf> {
+    let children = |dir: &Path| fs::read_dir(dir).map(|all| all.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
+    for at in children(&canon(&on_its_way())) {
+        // An empty one is done.
+        if fs::remove_dir(&at).is_err() {
+            deferred.extend(children(&at).into_iter().filter(|p| !deferred.contains(p)).collect::<Vec<_>>());
+        }
+    }
+    deferred
 }
 
 #[cfg(test)]

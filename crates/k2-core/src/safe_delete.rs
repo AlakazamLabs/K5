@@ -170,6 +170,11 @@ fn boot_deferred(path: &Path, why: &str) -> String {
     format!("{why}; left in place, trashed in the background once the daemon is ready")
 }
 
+/// Is `path` one that this boot's [`BootTrashScope`] hands to [`trash_later`]?
+pub fn is_deferred(path: &Path) -> bool {
+    BOOT_SCOPE.with(|b| b.borrow().as_ref().is_some_and(|s| s.deferred.iter().any(|p| p == path)))
+}
+
 fn boot_trash(path: &Path) -> Result<(), String> {
     if BOOT_SCOPE.with(|b| b.borrow().as_ref().is_some_and(|s| s.tripped)) {
         return Err(boot_deferred(path, "the Trash did not answer earlier in this boot"));
