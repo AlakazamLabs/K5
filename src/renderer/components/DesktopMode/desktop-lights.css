@@ -24,7 +24,15 @@
 /* How far right of the top bar's place the macOS buttons go (keep in step
    with `desktopLightsNudge` in lib/desktop-mode/desktop-lights.ts). Glass
    brings them in from the tile's rounded corner. */
-[data-desktop-shell] { --dm-lights-dx: 0px; }
+[data-desktop-shell] {
+  --dm-lights-dx: 0px;
+  /* Where the green button ends, from the nav's left edge: the top bar's
+     px-3 (12), the spacer the buttons take (which follows app zoom), and
+     the nudge. The buttons' own gap (9): between two of them, and from
+     the window's edge to the red one. */
+  --dm-lights-end: calc(var(--k2-stoplight-spacer, 57px) + 12px + var(--dm-lights-dx));
+  --dm-lights-gap: 9px;
+}
 html[data-style="glass"] [data-desktop-shell] { --dm-lights-dx: 6px; }
 
 /* The nav runs to the top; its content starts under the strip. It ends
@@ -36,13 +44,14 @@ html[data-style="glass"] [data-desktop-shell] { --dm-lights-dx: 6px; }
 [data-desktop-shell] > [data-desktop-sidebar-top] { position: relative; z-index: 1; }
 [data-desktop-shell] > [data-desktop-sidebar-top] .k2-stoplight-spacer { margin-left: var(--dm-lights-dx); }
 
-/* A collapsed rail is narrower than the buttons: with them in it, it is as
-   wide as they need (the room for the buttons and the strip's padding at
-   each end), never narrower than the rail. The shell sets the width the
-   rails read (`--k2-rail-w`; IconRail and Home's rail fall back to their
-   own 48px), so no rule here has to beat their inline width. */
+/* A collapsed rail is as wide as the buttons: it ends the buttons' own
+   gap after the green one, never narrower than the rail's 48px. The shell
+   sets the width the rails read (`--k2-rail-w`; IconRail and Home's rail
+   fall back to their own 48px), so no rule here has to beat their inline
+   width. The tiles' rail takes the same width where the buttons are not
+   in it (Windows, the web), so it is one width everywhere. */
 [data-desktop-shell][data-lights="sidebar"] {
-  --k2-rail-w: max(48px, calc(var(--k2-stoplight-spacer, 57px) + 24px + var(--dm-lights-dx)));
+  --k2-rail-w: max(48px, calc(var(--dm-lights-end) + var(--dm-lights-gap)));
 }
 
 /* Windows: the buttons' strip across the top of the desktop column. */

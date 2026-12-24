@@ -72,7 +72,9 @@ describe('sidebar tiles: order', () => {
 })
 
 describe('sidebar tiles: sizes (the watch rule)', () => {
-  it('the collapsed rail at 87px (Glass) and 81px (Terminal), the open grid at 240px', () => {
+  it('the collapsed rail at 84px (Glass) and 78px (Terminal), the open grid at 240px', () => {
+    expect(railPicture(84)).toBe(63)
+    expect(railPicture(78)).toBe(58)
     expect(railPicture(87)).toBe(66)
     expect(railPicture(81)).toBe(61)
     expect(gridPicture(240)).toBe(54)

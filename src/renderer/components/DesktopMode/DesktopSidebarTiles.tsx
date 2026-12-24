@@ -480,11 +480,12 @@ function useFocusPicker(): {
 const RAIL_BTN =
   'no-drag flex items-center justify-center w-8 h-8 flex-shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] hover:bg-[var(--color-wash-1)] transition-colors'
 const RAIL_DROP_INSET = { left: 4, right: 4 } as const
-/** The rail is a watch column wide: the shell's rail width for the window
- *  buttons (`--k2-rail-w`, about 81px, 87px where they are nudged in from
- *  a rounded corner), else the same rule here (the Windows strip, the web),
- *  never under today's 48px. */
-const RAIL_WIDTH = 'var(--k2-rail-w, max(48px, calc(var(--k2-stoplight-spacer, 57px) + 24px + var(--dm-lights-dx, 0px))))'
+/** The rail is as wide as the window buttons (desktop-lights.css): the
+ *  shell's rail width, which ends the buttons' own gap after the green one
+ *  (`--k2-rail-w`, 78px, 84px where they are nudged in from a rounded
+ *  corner), else the same rule here (the Windows strip, the web), never
+ *  under today's 48px. */
+const RAIL_WIDTH = 'var(--k2-rail-w, max(48px, calc(var(--dm-lights-end, 69px) + var(--dm-lights-gap, 9px))))'
 
 export function DesktopRailTiles(): React.JSX.Element {
   const tip = useTip()
@@ -497,7 +498,7 @@ export function DesktopRailTiles(): React.JSX.Element {
   const picker = useFocusPicker()
   const tourId = useTourAgentId([...pinned, ...rest].map((p) => p.id))
   const [ref, measured] = useWidth<HTMLDivElement>()
-  const railWidth = measured || 87
+  const railWidth = measured || 84
   const m = tileMetrics(railPicture(railWidth))
   const am = tileMetrics(railActivePicture(railWidth))
   const colW = Math.max(0, railWidth - 8)
