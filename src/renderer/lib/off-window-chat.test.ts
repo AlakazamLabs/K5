@@ -2,7 +2,7 @@
 // A chat that is out of sight gets no key, no paste and no cursor, whoever sends them there.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dialogOpened } from './dialog-keys'
-import { guardOffWindowChats, PARKED_ATTR } from './off-window-chat'
+import { guardOffWindowChats, noteRoomCover, PARKED_ATTR } from './off-window-chat'
 
 let open: () => void
 let seen: string[]
@@ -169,5 +169,84 @@ describe('a chat out of sight', () => {
     expect(focus).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(el('offer'))
     open = guardOffWindowChats()
+  })
+})
+
+describe('an agent\'s terminal or box under Settings', () => {
+  // jsdom draws nothing: what the browser would say of each, with Settings over the room.
+  let drawn: Record<string, boolean>
+  let reached: string[]
+  const key = (id: string, k = 'z', more: KeyboardEventInit = {}): KeyboardEvent => {
+    const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...more })
+    el(id).dispatchEvent(e)
+    return e
+  }
+  const onWindow = (e: Event): void => void reached.push(`window ${(e as KeyboardEvent).key} from ${(e.target as Element).id || (e.target as Element).tagName.toLowerCase()}`)
+  beforeEach(() => {
+    document.body.insertAdjacentHTML('beforeend', `
+      <div data-retained-chat="p04"><div data-terminal-container=""><textarea id="term" data-k2-shadow-input=""></textarea></div>
+        <div data-compose-bar=""><textarea id="compose"></textarea></div></div>
+      <div id="settings"><input id="settings-search"></div>
+      <div role="dialog" data-compose-bar=""><textarea id="dialog-box"></textarea></div>`)
+    drawn = { term: false, compose: false, 'settings-search': true, 'dialog-box': true }
+    for (const id of Object.keys(drawn)) Object.assign(el(id), { checkVisibility: () => drawn[id] })
+    for (const id of Object.keys(drawn))
+      for (const type of ['keydown', 'compositionstart', 'beforeinput', 'paste']) el(id).addEventListener(type, () => seen.push(`${id} ${type}`))
+    reached = []
+    window.addEventListener('keydown', onWindow)
+    noteRoomCover('settings')
+  })
+  afterEach(() => {
+    window.removeEventListener('keydown', onWindow)
+    noteRoomCover(null)
+  })
+
+  it('guard: gets no key, and the cursor is put out; the key goes on to the page as if nothing had the cursor', () => {
+    for (const id of ['term', 'compose']) {
+      el(id).focus()
+      expect(key(id).defaultPrevented, id).toBe(true)
+      expect(document.activeElement, id).toBe(document.body)
+    }
+    // Esc, Command-W, Command-4: the page's own keys reach the page.
+    el('term').focus()
+    key('term', 'Escape')
+    key('term', 'w', { metaKey: true })
+    key('term', '4', { metaKey: true, code: 'Digit4' })
+    expect(seen).toEqual([])
+    expect(reached).toEqual(['window z from body', 'window z from body', 'window Escape from body', 'window w from body', 'window 4 from body'])
+  })
+
+  it('guard: gets no word begun with an input method, no paste and nothing written', () => {
+    for (const [type, make] of [['compositionstart', () => new CompositionEvent('compositionstart', { bubbles: true, cancelable: true })], ['beforeinput', () => new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'z' })], ['paste', () => new Event('paste', { bubbles: true, cancelable: true })]] as const) {
+      const e = make()
+      el('compose').dispatchEvent(e)
+      expect(e.defaultPrevented, type).toBe(true)
+    }
+    expect(seen).toEqual([])
+  })
+
+  it('guard: a field in Settings the person is typing in keeps the cursor and every key', () => {
+    el('settings-search').focus()
+    for (const k of ['z', 'Escape']) expect(key('settings-search', k).defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(el('settings-search'))
+    expect(seen).toEqual(['settings-search keydown', 'settings-search keydown'])
+  })
+
+  it('guard: an agent\'s box that is drawn (a dialog over Settings) takes keys as ever', () => {
+    el('dialog-box').focus()
+    expect(key('dialog-box').defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(el('dialog-box'))
+    expect(seen).toEqual(['dialog-box keydown'])
+  })
+
+  it('guard: with Settings closed, nothing changes, drawn or not (a terminal in a split, a box being shown)', () => {
+    noteRoomCover(null)
+    for (const id of ['term', 'compose']) {
+      el(id).focus()
+      expect(key(id).defaultPrevented, id).toBe(false)
+      expect(document.activeElement, id).toBe(el(id))
+      el(id).dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, cancelable: true }))
+    }
+    expect(seen).toEqual(['term keydown', 'term compositionstart', 'compose keydown', 'compose compositionstart'])
   })
 })

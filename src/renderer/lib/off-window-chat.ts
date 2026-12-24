@@ -7,6 +7,10 @@
 //     out of it: Tab, VoiceOver and `focus()` pass it by from then on. (The hidden host is `inert`.)
 //   - The gate below, for what neither stops. Dictation and words being composed go on in the box they were begun in,
 //     also after it lost the cursor: what was written there when the person left stays, and the rest goes nowhere.
+//   - The same for an agent's terminal or box that Settings (or Zen) hides. Opening one puts the cursor out, but a
+//     terminal can take it back in the moment before it is drawn, and the browser leaves the cursor where it is as it
+//     is hidden: what is typed in Settings' place would reach that agent. The key goes on to the page instead, as if
+//     nothing had the cursor (Esc, ⌘W, ⌘1–9 work as ever), and the cursor is put out.
 
 /** On a kept chat that isn't on screen. */
 export const PARKED_ATTR = 'data-pinned-chat-parked'
@@ -14,6 +18,18 @@ export const PARKED_ATTR = 'data-pinned-chat-parked'
 export const OFF_WINDOW_SELECTOR = `[data-pinned-chat-hidden-host], [${PARKED_ATTR}]`
 
 export const isOffWindow = (el: EventTarget | null): boolean => el instanceof Element && el.closest(OFF_WINDOW_SELECTOR) !== null
+
+/** What hides the room, as covered-room-focus.ts says: 'settings', 'zen', a page's name, or null. */
+let cover: string | null = null
+export function noteRoomCover(page: string | null): void {
+  cover = page
+}
+const AGENT_FIELD = '[data-retained-chat], [data-terminal-container], [data-compose-bar]'
+/** An agent's terminal or message box under Settings or Zen, which don't draw the room. Asked of what is aimed at an
+ *  agent while one of them is open, so the key path is never asked to work out styles otherwise. */
+const hidden = (el: EventTarget | null): el is HTMLElement =>
+  (cover === 'settings' || cover === 'zen') && el instanceof HTMLElement && el.closest(AGENT_FIELD) !== null &&
+  typeof el.checkVisibility === 'function' && !el.checkVisibility()
 
 /** What a person does to the thing that has the cursor, or that they press, and what the browser writes for them. */
 const INPUT_EVENTS = ['keydown', 'keypress', 'beforeinput', 'input', 'textInput', 'paste', 'cut', 'drop', 'compositionstart', 'compositionupdate', 'compositionend', 'pointerdown', 'mousedown', 'click', 'submit'] as const
@@ -37,7 +53,8 @@ function onFocusIn(e: FocusEvent): void {
 
 function onInput(e: Event): void {
   const el = e.target
-  if (!isOffWindow(el)) return
+  const covered = !isOffWindow(el) && hidden(el)
+  if (!covered && !isOffWindow(el)) return
   e.preventDefault()
   e.stopImmediatePropagation()
   if (isBox(el)) {
@@ -53,6 +70,7 @@ function onInput(e: Event): void {
     }
   }
   putCursorOut(el)
+  if (covered && e instanceof KeyboardEvent && e.type === 'keydown') document.body.dispatchEvent(new KeyboardEvent('keydown', e))
 }
 
 let guards = 0

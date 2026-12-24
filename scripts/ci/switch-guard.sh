@@ -15,4 +15,4 @@ export K2_BRAND_DIR="${K2_BRAND_DIR:-$PWD/brand/k5}"
 npx playwright install webkit >/dev/null
 npx vite build --config tests/switch/vite.config.ts --logLevel error
 # By name: the other specs here measure, they don't guard.
-npx playwright test --config tests/switch/playwright.config.ts switching.spec.ts counts.spec.ts wrong-agent.spec.ts
+npx playwright test --config tests/switch/playwright.config.ts switching.spec.ts counts.spec.ts wrong-agent.spec.ts settings-covers-keys.spec.ts

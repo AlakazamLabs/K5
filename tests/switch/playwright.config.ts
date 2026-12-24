@@ -1,7 +1,8 @@
 // Switching between agents, in the built app on a stand-in daemon (stub-daemon.ts).
 //
-// The guard (must pass): scripts/ci/switch-guard.sh, on a Mac, nightly and before a release. It runs switching, counts
-// and wrong-agent by name. measure, profile and typing-cost print numbers and take minutes: run those by hand.
+// The guard (must pass): scripts/ci/switch-guard.sh, on a Mac, nightly and before a release. It runs switching, counts,
+// wrong-agent and settings-covers-keys by name. measure, profile and typing-cost print numbers and take minutes: run
+// those by hand.
 //
 //   K2_BRAND_DIR=$PWD/brand/k5 npx vite build --config tests/switch/vite.config.ts
 //   npx playwright test --config tests/switch/playwright.config.ts          (npx playwright install webkit first)

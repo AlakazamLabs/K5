@@ -9,7 +9,7 @@ import { useEffect } from 'react'
 import { rememberFocus, type FocusReturn } from '@/lib/focus-return'
 import { noteCursorGivenBack } from '@/lib/workspace-switch-focus'
 import { inDialogOnTop, notePageOver } from '@/lib/dialog-keys'
-import { OFF_WINDOW_SELECTOR } from '@/lib/off-window-chat'
+import { noteRoomCover, OFF_WINDOW_SELECTOR } from '@/lib/off-window-chat'
 import { isRoomPage, usePageViewStore } from '@/stores/page-view'
 import { useSettingsStore } from '@/stores/settings'
 import { useZenWindowStore } from '@/lib/zen/zen-window'
@@ -31,7 +31,12 @@ function pageOver(): string | null {
 /** Remember the cursor as a page opens, before React draws it. */
 export function watchCoveredRoom(): () => void {
   let covered = pageOverRoom()
-  notePageOver(pageOver())
+  const note = (): void => {
+    const page = pageOver()
+    notePageOver(page)
+    noteRoomCover(page)
+  }
+  note()
   const look = (): void => {
     const now = pageOverRoom()
     if (now && !covered) {
@@ -40,10 +45,13 @@ export function watchCoveredRoom(): () => void {
       returnTo?.element.blur()
     }
     covered = now
-    notePageOver(pageOver())
+    note()
   }
   const offs = [usePageViewStore.subscribe(look), useSettingsStore.subscribe(look), useZenWindowStore.subscribe(look)]
-  return () => offs.forEach((off) => off())
+  return () => {
+    offs.forEach((off) => off())
+    noteRoomCover(null)
+  }
 }
 
 /** App's hook: `covered` is `pageOverRoom()` as App renders it. */
