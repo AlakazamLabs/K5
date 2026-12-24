@@ -485,6 +485,16 @@ pub(crate) fn model(pane: &str) -> Option<HookModel> {
     state().lock().panes.get(pane)?.model.clone()
 }
 
+/// Hold the guard while the model is asked for: another test's sweep would
+/// drop it.
+#[cfg(test)]
+pub(crate) fn set_model_for_tests(pane: &str, name: &str, at_ms: i64) -> parking_lot::MutexGuard<'static, ()> {
+    let guard = tests::LOCK.lock();
+    let model = HookModel { name: name.to_string(), at_ms, moved: false };
+    state().lock().panes.entry(pane.to_string()).or_default().model = Some(model);
+    guard
+}
+
 /// Last accepted envelope time for one hook source (`claude`, …).
 pub fn last_event_ms(source: &str) -> Option<i64> {
     state().lock().last_by_source.get(source).copied()
@@ -540,7 +550,7 @@ mod tests {
     use std::cell::RefCell;
 
     /// The ingest registry is process-wide; serialize these tests.
-    static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    pub(super) static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
     #[derive(Default)]
     struct Procs(RefCell<HashMap<i32, ProcInfo>>);

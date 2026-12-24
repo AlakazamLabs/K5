@@ -54,6 +54,19 @@ static HOMES: LazyLock<Mutex<HashMap<String, Option<PathBuf>>>> = LazyLock::new(
 /// Session id → the model K2 last switched it to, and when (ms).
 static CURRENT: LazyLock<Mutex<HashMap<String, (String, i64)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Session id → what its transcript said about its model, and the file's
+/// size and time when it was read.
+static ANSWERED: LazyLock<Mutex<HashMap<String, Answered>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct Answered {
+    path: PathBuf,
+    stamp: Option<(u64, std::time::SystemTime)>,
+    model: Option<String>,
+}
+
+/// How much of a transcript's end is read for its model.
+const TRANSCRIPT_TAIL: u64 = 256 * 1024;
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -221,9 +234,16 @@ fn current_model(live: &Live) -> Option<String> {
 /// The model a live session is on, when K2 knows; `None` otherwise. In order:
 /// its last K2 switch, or a hook of its own that came after it; the model
 /// its argv names, unless its hooks have named another since the start; the
-/// model its hooks named ([`crate::hook_ingest::model`]). The Thread's `/model` menu
+/// model its hooks named ([`crate::hook_ingest::model`]); with none of these
+/// (this daemon started after the session), the model that last answered in
+/// its transcript ([`note_transcript`]). Reads no file. The Thread's `/model` menu
 /// and the roster's optional `model` (Sessions in the Thread S2b) read it.
 pub(crate) fn known_model(session_id: &str, args: &[String]) -> Option<String> {
+    stated_model(session_id, args).or_else(|| lock(&ANSWERED).get(session_id)?.model.clone())
+}
+
+/// [`known_model`] without the transcript.
+fn stated_model(session_id: &str, args: &[String]) -> Option<String> {
     let hook = crate::hook_ingest::model(session_id);
     if let Some((m, at)) = lock(&CURRENT).get(session_id) {
         return Some(match hook {
@@ -235,6 +255,66 @@ pub(crate) fn known_model(session_id: &str, args: &[String]) -> Option<String> {
         return Some(h.name.clone());
     }
     argv_model(args).or(hook.map(|h| h.name))
+}
+
+/// The follower's look at the transcript of the conversation K2 bound to a
+/// live Claude session (`None`: it has none now). While nothing else names
+/// the session's model, the end of the file is read when its size or time
+/// changed. Call it with no lock held.
+pub(crate) fn note_transcript(session_id: &str, path: Option<&Path>) {
+    let Some(path) = path else {
+        lock(&ANSWERED).remove(session_id);
+        return;
+    };
+    let args = SessionId::parse(session_id)
+        .and_then(|id| crate::v2_session_map::lookup_by_session_id(&id))
+        .map(|s| s.args.clone())
+        .unwrap_or_default();
+    if stated_model(session_id, &args).is_some() {
+        return;
+    }
+    let stamp = std::fs::metadata(path).ok().filter(|m| m.is_file()).and_then(|m| Some((m.len(), m.modified().ok()?)));
+    if lock(&ANSWERED).get(session_id).is_some_and(|a| a.path == path && a.stamp == stamp) {
+        return;
+    }
+    let model = stamp.and_then(|_| last_answer_model(path));
+    lock(&ANSWERED).insert(session_id.to_string(), Answered { path: path.to_path_buf(), stamp, model });
+}
+
+/// The model of the last answer in the last [`TRANSCRIPT_TAIL`] bytes of a
+/// Claude transcript. A line the window cuts is skipped.
+fn last_answer_model(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let conversation = path.file_stem()?.to_str()?;
+    let mut file = std::fs::File::open(path).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(TRANSCRIPT_TAIL);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut tail = Vec::new();
+    file.take(TRANSCRIPT_TAIL).read_to_end(&mut tail).ok()?;
+    let whole = match from {
+        0 => 0,
+        _ => tail.iter().position(|b| *b == b'\n')? + 1,
+    };
+    let raw = tail[whole..].rsplit(|b| *b == b'\n').find_map(|line| answer_model(line, conversation))?;
+    k2_core::agent_hooks::envelope::model_name(&raw)
+}
+
+/// The model of one transcript line, if it is an answer of this
+/// conversation's main thread: not a subagent's or side conversation's, not
+/// an API error and not a `<synthetic>` line.
+fn answer_model(line: &[u8], conversation: &str) -> Option<String> {
+    let v: Value = serde_json::from_slice(line).ok()?;
+    let flag = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
+    let own = v.get("sessionId").and_then(Value::as_str).is_none_or(|s| s == conversation);
+    if v.get("type").and_then(Value::as_str) != Some("assistant")
+        || !own
+        || flag("isSidechain")
+        || flag("isApiErrorMessage")
+        || v.get("agentId").is_some_and(|a| !a.is_null())
+    {
+        return None;
+    }
+    v.pointer("/message/model").and_then(Value::as_str).filter(|m| *m != "<synthetic>").map(str::to_string)
 }
 
 /// The model `--model` / `-m` names in a session's argv.
@@ -611,5 +691,163 @@ mod tests {
         let gone = SessionId::new().to_string();
         let e = handle_switch(&Caller::Owner, &json!({"session_id": gone, "model": "opus"})).unwrap_err();
         assert_eq!((e.code, e.status), ("no_session", 404));
+    }
+
+    fn answer(model: &str) -> Value {
+        json!({ "type": "assistant", "sessionId": "conv", "isSidechain": false, "message": { "model": model, "content": [] } })
+    }
+
+    fn transcript(dir: &Path, lines: &[Value]) -> PathBuf {
+        let path = dir.join("conv.jsonl");
+        std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).expect("transcript");
+        path
+    }
+
+    /// Nothing known: the transcript's last answer. A hook or a switch
+    /// stands before it, whichever came first.
+    #[test]
+    fn the_transcript_names_the_model_only_when_nothing_else_does() {
+        let scratch = crate::test_support::Scratch::new();
+        let path = transcript(scratch.path(), &[answer("old"), answer("answered")]);
+        let sid = SessionId::new().to_string();
+        assert_eq!(known_model(&sid, &[]), None);
+        note_transcript(&sid, Some(&path));
+        assert_eq!(known_model(&sid, &[]).as_deref(), Some("answered"));
+        assert_eq!(known_model(&sid, &["--model".into(), "flag".into()]).as_deref(), Some("flag"));
+        // Read again when the file changed.
+        transcript(scratch.path(), &[answer("answered"), answer("answered-later")]);
+        note_transcript(&sid, Some(&path));
+        assert_eq!(known_model(&sid, &[]).as_deref(), Some("answered-later"));
+        // No conversation any more: unknown.
+        note_transcript(&sid, None);
+        assert_eq!(known_model(&sid, &[]), None);
+
+        note_transcript(&sid, Some(&path));
+        let _hooks = crate::hook_ingest::set_model_for_tests(&sid, "hooked", 100);
+        assert_eq!(known_model(&sid, &[]).as_deref(), Some("hooked"));
+        note_switched(&sid, "switched", 200);
+        note_transcript(&sid, Some(&path));
+        assert_eq!(known_model(&sid, &[]).as_deref(), Some("switched"));
+        let sid = SessionId::new().to_string();
+        note_transcript(&sid, Some(&path));
+        note_switched(&sid, "switched", 1);
+        assert_eq!(known_model(&sid, &[]).as_deref(), Some("switched"));
+    }
+
+    /// An unchanged file is not read again: with its size and time as they
+    /// were, other bytes in it go unseen.
+    #[test]
+    fn an_unchanged_transcript_is_not_read_again() {
+        let scratch = crate::test_support::Scratch::new();
+        let path = transcript(scratch.path(), &[answer("aaa")]);
+        let sid = SessionId::new().to_string();
+        note_transcript(&sid, Some(&path));
+        let time = std::fs::metadata(&path).expect("stat").modified().expect("mtime");
+        transcript(scratch.path(), &[answer("bbb")]);
+        std::fs::File::options().write(true).open(&path).expect("open").set_modified(time).expect("same time");
+        note_transcript(&sid, Some(&path));
+        assert_eq!(known_model(&sid, &[]).as_deref(), Some("aaa"));
+    }
+
+    /// Only an answer of the conversation's own main thread counts, and only
+    /// under a plain name.
+    #[test]
+    fn other_threads_errors_and_odd_names_are_not_the_sessions_model() {
+        let scratch = crate::test_support::Scratch::new();
+        let read = |last: Value| last_answer_model(&transcript(scratch.path(), &[answer("main"), last]));
+        let with = |k: &str, to: Value| {
+            let mut v = answer("other");
+            v[k] = to;
+            v
+        };
+        assert_eq!(read(answer("other")).as_deref(), Some("other"));
+        for (what, last) in [
+            ("a side conversation", with("isSidechain", json!(true))),
+            ("a subagent", with("agentId", json!("a1"))),
+            ("another conversation", with("sessionId", json!("else"))),
+            ("an API error", with("isApiErrorMessage", json!(true))),
+            ("a person", with("type", json!("user"))),
+            ("a synthetic line", answer("<synthetic>")),
+        ] {
+            assert_eq!(read(last).as_deref(), Some("main"), "{what} is skipped");
+        }
+        assert_eq!(read(answer("a\u{1b}[31mb")), None, "an odd name is unknown, never the model before it");
+        // A line still being written.
+        let path = transcript(scratch.path(), &[answer("main")]);
+        let half = answer("half").to_string();
+        std::fs::write(&path, format!("{}\n{}", answer("main"), &half[..half.len() - 9])).expect("half a line");
+        assert_eq!(last_answer_model(&path).as_deref(), Some("main"));
+    }
+
+    /// A 300 MB transcript: only its end is read, and the line the window
+    /// cuts is skipped.
+    #[test]
+    fn a_huge_transcript_is_read_at_its_end_only() {
+        use std::io::{Seek, SeekFrom, Write};
+        let scratch = crate::test_support::Scratch::new();
+        let path = transcript(scratch.path(), &[answer("at-the-start")]);
+        let mut f = std::fs::File::options().write(true).open(&path).expect("open");
+        f.set_len(300 * 1024 * 1024).expect("a sparse 300 MB");
+        f.seek(SeekFrom::End(0)).expect("end");
+        f.write_all(b"\n{\"type\":\"user\"}\n").expect("append");
+        assert_eq!(last_answer_model(&path), None, "the start is out of reach");
+        writeln!(f, "{}", answer("at-the-end")).expect("append");
+        assert_eq!(last_answer_model(&path).as_deref(), Some("at-the-end"));
+        // One line longer than the window: nothing whole to read.
+        let long = answer(&"m".repeat(TRANSCRIPT_TAIL as usize));
+        assert_eq!(last_answer_model(&transcript(scratch.path(), &[answer("before"), long])), None);
+    }
+
+    #[test]
+    fn an_unreadable_transcript_is_unknown() {
+        let scratch = crate::test_support::Scratch::new();
+        let sid = SessionId::new().to_string();
+        for (what, path) in [("missing", scratch.path().join("gone.jsonl")), ("a folder", scratch.path().to_path_buf())] {
+            note_transcript(&sid, Some(&path));
+            assert_eq!(known_model(&sid, &[]), None, "{what}");
+        }
+        let junk = scratch.path().join("conv.jsonl");
+        std::fs::write(&junk, b"\xff\xfe not json\n\n{\n").expect("junk");
+        note_transcript(&sid, Some(&junk));
+        assert_eq!(known_model(&sid, &[]), None, "junk");
+        // A file that became unreadable takes its answer along.
+        transcript(scratch.path(), &[answer("answered")]);
+        note_transcript(&sid, Some(&junk));
+        assert_eq!(known_model(&sid, &[]).as_deref(), Some("answered"));
+        std::fs::remove_file(&junk).expect("remove");
+        note_transcript(&sid, Some(&junk));
+        assert_eq!(known_model(&sid, &[]), None, "gone");
+    }
+
+    /// The follower: a session this daemon took over gets its model from the
+    /// file of the conversation bound to it, not from a newer one beside it,
+    /// and loses it with the session.
+    #[test]
+    fn the_follower_reads_the_bound_conversations_file() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let home = std::env::var_os("HOME").map(PathBuf::from).expect("HOME");
+        let cwd = home.join("ws");
+        std::fs::create_dir_all(&cwd).expect("workspace");
+        let cwd = dunce::canonicalize(&cwd).expect("canonical").to_string_lossy().into_owned();
+        let dir = home.join(".claude/projects").join(k2_core::chat_history::claude_project_hash(&cwd));
+        std::fs::create_dir_all(&dir).expect("project dir");
+        for (conv, model) in [("conv-own", "own"), ("conv-else", "else")] {
+            let line = json!({ "type": "assistant", "sessionId": conv, "cwd": cwd, "message": { "model": model } });
+            std::fs::write(dir.join(format!("{conv}.jsonl")), format!("{line}\n")).expect("transcript");
+        }
+        let sid = SessionId::new().to_string();
+        crate::activity_store::register(crate::activity_store::SessionFacts {
+            session_id: sid.clone(),
+            agent_name: "tab-model".into(),
+            cwd: Some(cwd),
+            program: Some("claude".into()),
+        });
+        crate::activity_transcript::note_conversation(&sid, "conv-own");
+        crate::activity_transcript::poll_all_once(chrono::Utc::now().timestamp_millis());
+        let followed = known_model(&sid, &[]);
+        crate::activity_store::unregister(&sid);
+        assert_eq!(followed.as_deref(), Some("own"));
+        assert_eq!(known_model(&sid, &[]), None, "gone with the session");
     }
 }

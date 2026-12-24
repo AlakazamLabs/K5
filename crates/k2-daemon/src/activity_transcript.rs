@@ -83,6 +83,11 @@ pub const RESOLVE_BACKOFF_MIN_MS: i64 = 5_000;
 /// …up to this.
 pub const RESOLVE_BACKOFF_MAX_MS: i64 = 60_000;
 
+/// How often a Claude session's file is looked at for its model
+/// ([`crate::session_model::note_transcript`]: a stat, a read only when it
+/// changed and nothing else names the model).
+const MODEL_CHECK_MS: i64 = 5_000;
+
 /// A transcript that began this much before the spawn still counts as
 /// born after it (clock and file-time granularity).
 pub const ADOPT_SLACK_MS: i64 = 2_000;
@@ -143,6 +148,7 @@ struct Follower {
     /// the transcript (any harness) and, hook-less, look for a newer one.
     rollout_watch_until: i64,
     next_rollout_check_at: i64,
+    next_model_at: i64,
 }
 
 struct Slot {
@@ -252,6 +258,7 @@ pub fn track(facts: TrackFacts, now: i64) {
         followed_born: 0,
         rollout_watch_until: 0,
         next_rollout_check_at: 0,
+        next_model_at: now,
     };
     if let Some(conversation) = carried.flatten().filter(|_| follower.reader.is_some()) {
         claim_conversation(&mut follower, conversation, ConversationSource::Adopted);
@@ -330,6 +337,7 @@ pub(crate) fn kept_bound(sid: &str) -> i64 {
 /// The session went away: stop following it.
 pub fn untrack(session_id: &str) {
     crate::agy_pairing::untrack(session_id, now_ms());
+    crate::session_model::note_transcript(session_id, None);
     let removed = slots().lock().remove(session_id);
     if let Some(slot) = removed {
         let had_one = has_conversation(session_id, &claims_by_session()) || slot.follower.lock().conversation.is_some();
@@ -605,6 +613,7 @@ fn poll_one(sid: &str, slot: &Slot, now: i64) {
             detach(&mut f, sid);
             f.next_resolve_at = now;
             f.backoff_ms = 0;
+            f.next_model_at = now;
         }
     }
     if f.reader.is_some() {
@@ -636,6 +645,13 @@ fn poll_one(sid: &str, slot: &Slot, now: i64) {
                 crate::activity_store::apply_at(sid, Evidence::Screen(working), now);
             }
         }
+    }
+    if f.facts.harness == "claude" && now >= f.next_model_at {
+        f.next_model_at = now + MODEL_CHECK_MS;
+        let path = f.follow.as_ref().map(|follow| follow.path().to_path_buf());
+        // Reads a file and asks the hook registry: never under the lock.
+        drop(f);
+        crate::session_model::note_transcript(sid, path.as_deref());
     }
 }
 
@@ -730,6 +746,7 @@ fn resolve(f: &mut Follower, sid: &str, takes_before: i64, now: i64) {
             }
             f.backoff_ms = 0;
             f.next_poll_at = now;
+            f.next_model_at = now;
             crate::activity_store::set_transcript_resolvable(sid, true);
         }
         None => {
