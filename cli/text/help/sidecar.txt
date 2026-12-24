@@ -38,7 +38,7 @@ Do not put secrets in a brief. --workspace defaults to this workspace.
 --worktree runs the sidecar in its own git worktree: folder .worktrees/k2-<name>
 under the workspace root (gitignored), branch k2/<name>, cut from --base (default:
 the workspace's default branch, e.g. main). It commits there; your checkout is
-untouched. At most 8 per workspace; stopped ones count until retired, and only a
+untouched. No working limit (1000 is the stop); stopped ones count until retired, and only a
 person retires. You can't move an existing sidecar into a worktree: start a new one.
   review   the commits not on the base yet, the files they change, uncommitted
            files, and whether land would work (and if not, why).
