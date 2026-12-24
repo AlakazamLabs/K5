@@ -2034,6 +2034,9 @@ impl Teardowns {
 /// the task again and wait only for a new event.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// The quota lock spans the whole test on purpose: the quota counters are
+// process-wide, and the observer's task releases this test's slot.
+#[allow(clippy::await_holding_lock)]
 async fn a_child_that_ended_before_the_observer_subscribes_is_torn_down_once() {
     let _quota = crate::sandbox_quota::test_quota_lock();
     // A temp HOME held for the whole test, so the teardown (the passport
