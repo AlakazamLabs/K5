@@ -229,6 +229,7 @@ mod tests {
         ("GET", "/cli/llm/accounts/for"),
         ("POST", "/cli/llm/accounts/for/refresh"),
         ("GET", "/cli/me/homes"),
+        ("POST", "/cli/me/homes/view"),
         ("GET", "/cli/me/stash"),
         ("POST", "/cli/me/stash/push"),
         ("GET", "/cli/settings/get"),

@@ -375,7 +375,7 @@ async fn homes_routes_sync_one_person_across_devices_and_refuse_everyone_else() 
 
         // ── Refusals ──
         // GET on the POST routes is 405 (with or without a token); POST on the reads too.
-        for p in ["/cli/me/homes/push", "/cli/me/homes/devices/register", "/cli/me/homes/devices/remove"] {
+        for p in ["/cli/me/homes/push", "/cli/me/homes/devices/register", "/cli/me/homes/devices/remove", "/cli/me/homes/view"] {
             for tok in [OWNER_TOKEN, ""] {
                 let r = http(port, "GET", &format!("{p}?token={tok}"), None);
                 assert_eq!(r.status, 405, "GET {p}: {}", r.body);
@@ -396,6 +396,7 @@ async fn homes_routes_sync_one_person_across_devices_and_refuse_everyone_else() 
                 ("POST", "/cli/me/homes/push", Some(r#"{"deviceId":"x","changes":[]}"#)),
                 ("POST", "/cli/me/homes/devices/register", Some(r#"{"deviceId":"x","name":"x","platform":"ios"}"#)),
                 ("POST", "/cli/me/homes/devices/remove", Some(r#"{"deviceId":"desk-1"}"#)),
+                ("POST", "/cli/me/homes/view", Some(r#"{"home":"list","server":"list"}"#)),
             ] {
                 let r = http(port, method, &format!("{p}?token={tok}&deviceId=x"), body);
                 assert_eq!(r.status, 403, "{who} {method} {p}: {}", r.body);
@@ -405,6 +406,8 @@ async fn homes_routes_sync_one_person_across_devices_and_refuse_everyone_else() 
         // Nothing the refused callers sent landed.
         let ol = ok(port, "GET", &format!("/cli/me/homes/devices?token={OWNER_TOKEN}"), None);
         assert_eq!(ol["devices"].as_array().unwrap().len(), 2, "desk-1 was not removed by an agent: {ol}");
+        let v = pull(port, OWNER_TOKEN, "desk-1", None).json();
+        assert_eq!(v["view"], json!({ "home": null, "server": null }), "nobody's view was set: {v}");
     });
 }
 
@@ -512,6 +515,82 @@ async fn device_removal_answers_410_and_frames_reach_only_that_person() {
         assert_eq!((v["device"]["syncing"].as_bool(), home_names(&v)), (Some(true), vec!["Home".to_string()]), "{v}");
         let r = push(port, &phone, "phone-1", json!([home_item("h1", "Back again", "V", now_ms() + 200)]));
         assert_eq!(r.status, 200, "{}", r.body);
+    });
+}
+
+/// homes-view-v1: agents as tiles or as a list, one choice per person on all
+/// their computers. No device needed; both places in one POST are one step
+/// and one frame; another person neither sees nor hears it; a linked login is
+/// the owner, and itself again once unlinked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_view_is_one_choice_per_person_on_all_their_computers() {
+    with_temp_home(|_home| {
+        let d = futures_block(test_harness::start(OWNER_TOKEN));
+        let port = d.port;
+        isolate_homes();
+        let _people_off = k2_core::test_env::EnvVar::set(k2_core::homes_sync::PEOPLE_SWITCH_ENV, "off");
+        let boot = ok(port, "GET", "/boot-status", None);
+        assert!(boot["features"].as_array().expect("features").iter().any(|f| f == "homes-view-v1"), "{boot}");
+        let gina = login(port, "hsvgina");
+        let post = |token: &str, body: &str| http(port, "POST", &format!("/cli/me/homes/view?token={token}"), Some(body));
+        let seen = |token: &str| {
+            let v = pull(port, token, "any-window", None).json();
+            (v["view"].clone(), v["cursor"].as_i64().expect("cursor"))
+        };
+        let none = json!({ "home": null, "server": null });
+        assert_eq!(seen(OWNER_TOKEN), (none.clone(), 0), "never chosen");
+
+        futures_block(async {
+            let mut one = events_socket(port, OWNER_TOKEN).await;
+            let mut two = events_socket(port, OWNER_TOKEN).await;
+            let mut hers = events_socket(port, &gina).await;
+            let set = |token: &str, body: &str| tokio::task::block_in_place(|| post(token, body));
+
+            // The app's one switch: both places in one go.
+            let r = set(OWNER_TOKEN, r#"{"home":"list","server":"list","person":"hsvgina"}"#);
+            assert_eq!(r.status, 200, "{}", r.body);
+            let both = json!({ "home": "list", "server": "list" });
+            assert_eq!((r.json()["view"].clone(), r.json()["cursor"].clone()), (both.clone(), json!(1)), "one step");
+            for ws in [&mut one, &mut two] {
+                let f = next_kind(ws, "homes_changed", Duration::from_secs(5)).await.expect("every window of theirs hears it");
+                assert_eq!(f, json!({ "kind": "homes_changed", "cursor": 1 }));
+            }
+            assert!(next_kind(&mut two, "homes_changed", Duration::from_millis(1200)).await.is_none(), "once");
+            // The same again: no step, no news.
+            let r = set(OWNER_TOKEN, r#"{"home":"list","server":"list"}"#);
+            assert_eq!((r.status, r.json()["cursor"].clone()), (200, json!(1)), "{}", r.body);
+            assert!(next_kind(&mut one, "homes_changed", Duration::from_millis(1200)).await.is_none(), "nothing changed");
+            assert!(next_kind(&mut hers, "homes_changed", Duration::from_millis(300)).await.is_none(), "never another person's");
+        });
+        let both = json!({ "home": "list", "server": "list" });
+        assert_eq!(seen(OWNER_TOKEN), (both.clone(), 1));
+        assert_eq!(seen(&gina), (none.clone(), 0), "the body names nobody");
+
+        // One alone, null, and what is refused.
+        assert_eq!(post(OWNER_TOKEN, r#"{"server":"tiles"}"#).json()["view"], json!({ "home": "list", "server": "tiles" }));
+        assert_eq!(post(OWNER_TOKEN, r#"{"home":null}"#).json()["view"], json!({ "home": null, "server": "tiles" }));
+        for (body, code) in [
+            (r#"{"home":"grid"}"#, "unknown_view"),
+            (r#"{"home":"list","server":7}"#, "unknown_view"),
+            ("{}", "usage"),
+            ("[]", "usage"),
+            ("not json", "usage"),
+        ] {
+            let r = post(OWNER_TOKEN, body);
+            assert_eq!((r.status, r.code().as_str()), (400, code), "{body}: {}", r.body);
+        }
+        assert_eq!(seen(OWNER_TOKEN), (json!({ "home": null, "server": "tiles" }), 3), "a refused one changes nothing, not even half");
+
+        // Her own; then linked to the owner, then not.
+        let phone = admin_login(port, "hsvphone");
+        assert_eq!(post(&phone, r#"{"home":"tiles"}"#).status, 200);
+        assert_eq!(post(&gina, r#"{"home":"list"}"#).status, 200);
+        let linked = |l: J| ok(port, "POST", &format!("/cli/owner/accounts?token={OWNER_TOKEN}"), Some(json!({ "accounts": l })));
+        linked(json!(["hsvphone"]));
+        assert_eq!(seen(&phone).0, json!({ "home": null, "server": "tiles" }), "the owner's");
+        linked(json!([]));
+        assert_eq!(seen(&phone).0, json!({ "home": "tiles", "server": null }), "its own again");
+        assert_eq!(seen(&gina).0, json!({ "home": "list", "server": null }));
     });
 }
 

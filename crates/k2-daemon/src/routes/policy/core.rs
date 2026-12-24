@@ -956,6 +956,7 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/me/homes/devices/register", Member),
     post("/cli/me/homes/devices/remove", Member),
     post("/cli/me/homes/push", Member),
+    post("/cli/me/homes/view", Member),
     // stash-sync-v1 (0.46.7): a person's own prompt stash, same rule.
     get("/cli/me/stash", Member),
     post("/cli/me/stash/push", Member),

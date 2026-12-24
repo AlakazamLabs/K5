@@ -1074,6 +1074,10 @@ pub const FEATURE_HOMES_PEOPLE_GROUP: &str = k2_core::homes_sync::PEOPLE_FEATURE
 /// items on the device.
 pub const FEATURE_HOMES_PROJECTS: &str = k2_core::homes_sync::PROJECTS_FEATURE;
 
+/// homes-view-v1 (migration 0410): agents as tiles or as a list, per person:
+/// `view` on `GET /cli/me/homes` and `POST /cli/me/homes/view`.
+pub const FEATURE_HOMES_VIEW: &str = k2_core::homes_sync::VIEW_FEATURE;
+
 /// home-badge-chats-v1 (0.47.7): the phone's badge counts CHATS. Every
 /// unread answer (`GET /cli/thread/unread`, the read, mute and read-all
 /// replies) and every Thread, project, Home chat and badge push carries
@@ -1117,6 +1121,12 @@ fn homes_keys(ready: bool, people_on: bool) -> Vec<&'static str> {
         (true, false) => vec![FEATURE_HOMES_SYNC, FEATURE_HOMES_PROJECTS],
         (true, true) => vec![FEATURE_HOMES_SYNC, FEATURE_HOMES_PEOPLE_GROUP, FEATURE_HOMES_PROJECTS],
     }
+}
+
+fn homes_view_ready() -> bool {
+    k2_core::db::try_shared()
+        .map(|db| k2_core::homes_sync::view_ready(&db.lock()))
+        .unwrap_or(false)
 }
 
 fn homes_sync_ready() -> bool {
@@ -1545,6 +1555,9 @@ pub fn features() -> Vec<&'static str> {
         out.push(FEATURE_THREAD_READ);
     }
     out.extend(homes_keys(homes_sync_ready(), k2_core::homes_sync::people_group_on()));
+    if homes_sync_ready() && homes_view_ready() {
+        out.push(FEATURE_HOMES_VIEW);
+    }
     if stash_sync_ready() {
         out.push(FEATURE_STASH_SYNC);
     }
@@ -1929,6 +1942,8 @@ mod tests {
                 "homes-people-group-v1",
                 // 0.47.5: projects added to Home (0349).
                 "homes-projects-v1",
+                // Agents as tiles or as a list, per person (0410).
+                "homes-view-v1",
                 "stash-sync-v1",
                 "inbox-catchup-v1",
                 "catchup-unchanged-v1",

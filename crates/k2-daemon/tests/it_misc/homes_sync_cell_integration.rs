@@ -80,6 +80,8 @@ async fn the_agent_cell_socket_refuses_every_homes_route() {
         ("POST", "/cli/me/homes/devices/register", r#"{"deviceId":"x","name":"x","platform":"ios"}"#),
         ("POST", "/cli/me/homes/devices/remove", r#"{"deviceId":"x"}"#),
         ("GET", "/cli/me/homes/push", ""),
+        ("POST", "/cli/me/homes/view", r#"{"home":"list"}"#),
+        ("GET", "/cli/me/homes/view", ""),
     ] {
         let raw = format!(
             "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\n\
@@ -94,5 +96,7 @@ async fn the_agent_cell_socket_refuses_every_homes_route() {
     let db = k2_core::db::shared();
     let n: i64 = db.lock().query_row("SELECT COUNT(*) FROM homes_devices", [], |r| r.get(0)).expect("count");
     assert_eq!(n, 0);
+    let n: i64 = db.lock().query_row("SELECT COUNT(*) FROM homes_people WHERE view_home IS NOT NULL", [], |r| r.get(0)).expect("count");
+    assert_eq!(n, 0, "nor a view");
     let _ = std::fs::remove_dir_all(&home);
 }

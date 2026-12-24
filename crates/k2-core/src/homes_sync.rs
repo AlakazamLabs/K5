@@ -78,6 +78,11 @@
 //! pushes. Removing it marks it removed: its pulls and pushes answer 410
 //! `device_removed` until it registers again.
 //!
+//! **The view** (homes-view-v1): whether the person sees their agents as
+//! tiles or as a list, in Home and in Server view ([`view`], [`set_view`]).
+//! One choice for all their computers, never chosen = each app's default. A
+//! change bumps the cursor like a push does.
+//!
 //! **The People group** (homes-people-group-v1, 0.46.16; spec
 //! `k2-dexter/.k2/prds/home-people-group-spec.md`). Every person has one
 //! built-in group with the fixed id [`PEOPLE_ID`]; the wire marks it
@@ -1158,6 +1163,91 @@ fn set_person_seq(conn: &Connection, person: &str, seq: i64, floor: i64) -> rusq
     Ok(())
 }
 
+// ── The view: tiles or a list (homes-view-v1) ──────────────────────────
+
+/// `/boot-status` feature key, listed once 0410's columns exist.
+pub const VIEW_FEATURE: &str = "homes-view-v1";
+/// What a view may be.
+pub const VIEWS: &[&str] = &["tiles", "list"];
+
+/// A person's choice per place; `None` = never chosen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct View {
+    pub home: Option<String>,
+    pub server: Option<String>,
+}
+
+impl View {
+    pub fn to_json(&self) -> Value {
+        json!({ "home": self.home, "server": self.server })
+    }
+}
+
+/// A change: `None` leaves a place as it is, `Some(None)` puts it back to
+/// never chosen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ViewChange {
+    pub home: Option<Option<String>>,
+    pub server: Option<Option<String>>,
+}
+
+/// One place of a change as the wire says it: left out, null, or a word of
+/// [`VIEWS`]. `Err`: anything else.
+pub fn view_word(v: Option<&Value>) -> Result<Option<Option<String>>, ()> {
+    match v {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) if VIEWS.contains(&s.as_str()) => Ok(Some(Some(s.clone()))),
+        Some(_) => Err(()),
+    }
+}
+
+/// True when migration 0410's columns exist.
+pub fn view_ready(conn: &Connection) -> bool {
+    conn.query_row("SELECT COUNT(*) FROM pragma_table_info('homes_people') WHERE name IN ('view_home', 'view_server')", [], |r| r.get::<_, i64>(0))
+        .is_ok_and(|n| n == 2)
+}
+
+/// The person's view. A word this build doesn't know (a newer one wrote it)
+/// reads as never chosen.
+pub fn view(conn: &Connection, person: &str) -> rusqlite::Result<View> {
+    let known = |w: Option<String>| w.filter(|w| VIEWS.contains(&w.as_str()));
+    Ok(conn
+        .query_row("SELECT view_home, view_server FROM homes_people WHERE person = ?1", params![person], |r| {
+            Ok(View { home: known(r.get(0)?), server: known(r.get(1)?) })
+        })
+        .optional()?
+        .unwrap_or_default())
+}
+
+/// Change the person's view: what it is now, and the cursor. The cursor moves
+/// one step when something changed, else not at all (`changed` false).
+pub fn set_view(conn: &Connection, person: &str, change: &ViewChange) -> rusqlite::Result<(View, i64, bool)> {
+    let tx = conn.unchecked_transaction()?;
+    let before = view(&tx, person)?;
+    let after = View {
+        home: change.home.clone().unwrap_or_else(|| before.home.clone()),
+        server: change.server.clone().unwrap_or_else(|| before.server.clone()),
+    };
+    let (seq, floor) = person_seq(&tx, person)?;
+    if after == before {
+        return Ok((after, seq, false));
+    }
+    set_person_seq(&tx, person, seq + 1, floor)?;
+    tx.execute("UPDATE homes_people SET view_home = ?2, view_server = ?3 WHERE person = ?1", params![person, after.home, after.server])?;
+    tx.commit()?;
+    Ok((after, seq + 1, true))
+}
+
+/// The person's login was removed: their view goes (never the owner's).
+pub fn forget_view(conn: &Connection, person: &str) -> rusqlite::Result<()> {
+    if person == crate::notify_prefs::OWNER || !view_ready(conn) {
+        return Ok(());
+    }
+    conn.execute("UPDATE homes_people SET view_home = NULL, view_server = NULL WHERE person = ?1", params![person])?;
+    Ok(())
+}
+
 // ── The People group (homes-people-group-v1) ───────────────────────────
 
 /// `/boot-status` feature key, listed while [`people_group_on`].
@@ -1734,6 +1824,8 @@ mod tests {
         conn.execute_batch(include_str!("../drizzle_sql/0306_home_chat_rows.sql").replace("--> statement-breakpoint", "").as_str())
             .expect("0306 applies");
         conn.execute_batch(sql_0307().as_str()).expect("0307 applies");
+        conn.execute_batch(include_str!("../drizzle_sql/0410_homes_view.sql").replace("--> statement-breakpoint", "").as_str())
+            .expect("0410 applies");
         conn.execute_batch(sql_0349().as_str()).expect("0349 applies");
         conn.execute_batch(include_str!("../drizzle_sql/0030_code_migrations.sql")).expect("0030 applies");
         assert!(tables_exist(&conn));
@@ -3132,5 +3224,111 @@ mod tests {
         push(&c, "owner", "phone", &[tomb(home("h3", "Workshop", "t", NOW + 6_000))], NOW).expect("drop group");
         assert_eq!(place_agent_row(&c, "owner", "h3", "atlas::aaaa", "Atlas", None, NOW + 40).expect("gone"), Placement::NoSuchGroup);
         assert_eq!(find_group(&c, "owner", "Workshop").expect("read"), Err(GroupMiss::NotFound));
+    }
+
+    // ── the view (homes-view-v1) ──
+
+    fn change(home: Option<Option<&str>>, server: Option<Option<&str>>) -> ViewChange {
+        let own = |w: Option<Option<&str>>| w.map(|w| w.map(str::to_string));
+        ViewChange { home: own(home), server: own(server) }
+    }
+
+    fn shown(c: &Connection, person: &str) -> (Option<String>, Option<String>) {
+        let v = view(c, person).expect("view");
+        (v.home, v.server)
+    }
+
+    /// One change is one cursor step, however many places it names; no
+    /// change is none; a place left out stays; null is never chosen.
+    #[test]
+    fn a_view_change_is_one_step_and_no_change_is_none() {
+        let c = db();
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(shown(&c, "owner"), (None, None), "never chosen");
+        // A person with no row yet, who has no device and no Home either.
+        let (v, cursor, changed) = set_view(&c, "owner", &change(Some(Some("list")), Some(Some("list")))).expect("both");
+        assert_eq!((v.home, v.server, cursor, changed), (some("list"), some("list"), 1, true), "both at once: one step");
+        let again = set_view(&c, "owner", &change(Some(Some("list")), Some(Some("list")))).expect("again");
+        assert_eq!((again.1, again.2), (1, false));
+        let (v, cursor, _) = set_view(&c, "owner", &change(None, Some(Some("tiles")))).expect("one");
+        assert_eq!((v.home, v.server, cursor), (some("list"), some("tiles"), 2), "home stays");
+        let (v, cursor, _) = set_view(&c, "owner", &change(Some(None), None)).expect("null");
+        assert_eq!((v.home, v.server, cursor), (None, some("tiles"), 3));
+        assert_eq!(shown(&c, "gina"), (None, None), "another person's is theirs");
+        assert_eq!(pull(&c, "owner", Some(1), None, NOW).expect("pull").cursor, 3, "a pull has the new cursor");
+        // A push goes on from there and leaves the view.
+        let r = push(&c, "owner", "desk", &[home("h1", "Home", "V", NOW)], NOW).expect("push");
+        assert_eq!((r.cursor, shown(&c, "owner")), (4, (None, some("tiles"))));
+    }
+
+    #[test]
+    fn a_view_is_tiles_list_or_null() {
+        assert_eq!(view_word(None), Ok(None));
+        assert_eq!(view_word(Some(&Value::Null)), Ok(Some(None)));
+        assert_eq!(view_word(Some(&json!("tiles"))), Ok(Some(Some("tiles".into()))));
+        for bad in [json!("grid"), json!("List"), json!(""), json!(1), json!(["list"])] {
+            assert_eq!(view_word(Some(&bad)), Err(()), "{bad}");
+        }
+        // A newer server's word, kept, reads as never chosen here.
+        let c = db();
+        set_view(&c, "owner", &change(Some(Some("list")), None)).expect("set");
+        c.execute("UPDATE homes_people SET view_home = 'orbit'", []).expect("newer");
+        assert_eq!(shown(&c, "owner"), (None, None));
+    }
+
+    /// Their login removed: the view goes, the owner's never.
+    #[test]
+    fn a_removed_logins_view_goes_and_the_owners_stays() {
+        let c = crate::db::isolated_test_connection();
+        for who in ["owner", "gina", "omar"] {
+            set_view(&c, who, &change(Some(Some("list")), Some(Some("list")))).expect("set");
+        }
+        crate::notify_prefs::cleanup_removed_user(&c, "Gina").expect("removed");
+        crate::notify_prefs::cleanup_removed_user(&c, "owner").expect("no-op");
+        assert_eq!(shown(&c, "gina"), (None, None), "a new login of that name starts afresh");
+        for who in ["owner", "omar"] {
+            assert_eq!(shown(&c, who), (Some("list".into()), Some("list".into())), "{who}");
+        }
+    }
+
+    /// A server that goes back to an older version: what 0.47.6 and the
+    /// 0.47.7 candidates before 0410 run on this table, word for word, works on
+    /// a database with the view in it and leaves it there; coming back finds it.
+    #[test]
+    fn an_older_server_reads_and_writes_homes_beside_the_view() {
+        let c = crate::db::isolated_test_connection();
+        assert!(view_ready(&c));
+        push(&c, "owner", "desk", &[home("h1", "Home", "V", NOW)], NOW).expect("push");
+        let (_, seq, _) = set_view(&c, "owner", &change(Some(Some("list")), Some(Some("tiles")))).expect("set");
+        // Older: is Home sync there (`tables_exist`)?
+        let n: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
+                 AND name IN ('homes_items', 'homes_chat_items', 'homes_project_items', 'homes_people', 'homes_devices')",
+                [],
+                |r| r.get(0),
+            )
+            .expect("older check");
+        assert_eq!(n, 5);
+        // Older: the cursor (`person_seq`), and a push's (`set_person_seq`),
+        // for a person with a row and for one without.
+        let at: (i64, i64) = c
+            .query_row("SELECT seq, floor FROM homes_people WHERE person = ?1", params!["owner"], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("older read");
+        assert_eq!(at, (seq, 0));
+        for (who, next) in [("owner", seq + 1), ("gina", 1)] {
+            c.execute(
+                "INSERT INTO homes_people (person, seq, floor) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (person) DO UPDATE SET seq = excluded.seq, floor = excluded.floor",
+                params![who, next, 0],
+            )
+            .expect("older write");
+        }
+        assert_eq!(shown(&c, "owner"), (Some("list".into()), Some("tiles".into())), "kept");
+        assert_eq!(shown(&c, "gina"), (None, None));
+        assert_eq!(person_seq(&c, "owner").expect("seq").0, seq + 1);
+        // Its boot only notes a migration it doesn't know; it refuses a
+        // database for a floor migration alone.
+        assert!(!crate::db::is_floor_migration("0410_homes_view"));
     }
 }

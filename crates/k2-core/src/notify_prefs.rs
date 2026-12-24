@@ -461,6 +461,9 @@ pub fn cleanup_removed_user(conn: &Connection, username: &str) -> Result<(), Str
     crate::push_devices::remove_devices_for_username(conn, &name).map_err(|e| format!("push device cleanup: {e}"))?;
     // Their read cursors and mutes go too (thread-read-v1).
     crate::read_state::delete_person(conn, &name)?;
+    // How they looked at their agents: a login made later under the same name
+    // starts with the app's default.
+    crate::homes_sync::forget_view(conn, &name).map_err(|e| format!("homes view delete: {e}"))?;
     Ok(())
 }
 

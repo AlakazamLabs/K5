@@ -3,9 +3,10 @@
 //!
 //! | Method | Path | Body / query | Answer |
 //! |---|---|---|---|
-//! | GET  | `/cli/me/homes` | `?deviceId=&since=<cursor>` | `{cursor, full, changes[], redirects{}, device{deviceId, syncing}, serverId, servers{}}` |
+//! | GET  | `/cli/me/homes` | `?deviceId=&since=<cursor>` | `{cursor, full, changes[], redirects{}, view{home, server}, device{deviceId, syncing}, serverId, servers{}}` |
 //! | POST | `/cli/me/homes/push` | `{deviceId, changes[]}` | `{cursor, applied, superseded, rejected[{item, reason}]}` |
 //! | POST | `/cli/me/homes/devices/register` | `{deviceId, name, platform}` | `{device}` |
+//! | POST | `/cli/me/homes/view` | `{home?, server?}`: `tiles`, `list` or null | `{view{home, server}, cursor}` |
 //! | GET  | `/cli/me/homes/devices` | `?deviceId=` (marks `current`) | `{devices[{deviceId, name, platform, registeredAt, lastSyncAt, current}]}` |
 //! | POST | `/cli/me/homes/devices/remove` | `{deviceId}` | `{removed: true}` |
 //!
@@ -22,6 +23,12 @@
 //! `device_not_registered` otherwise). Once removed, its pull and push
 //! answer 410 `device_removed` (and the person's sockets get
 //! `homes_device_removed {deviceId}`) until it registers again.
+//!
+//! **The view** (homes-view-v1): agents as tiles or as a list, the person's
+//! own choice on all their computers. No device needed; a place left out
+//! stays, null is never chosen, another word is 400 `unknown_view`. A change
+//! is one cursor step and one `homes_changed`, however many places it names;
+//! none for no change.
 //!
 //! **Frames.** A push that changed something emits `homes_changed
 //! {cursor}` to that person's `/cli/sessions/events` sockets only; so do a
@@ -54,6 +61,7 @@ pub const PUSH_PATH: &str = "/cli/me/homes/push";
 pub const DEVICES_PATH: &str = "/cli/me/homes/devices";
 pub const REGISTER_PATH: &str = "/cli/me/homes/devices/register";
 pub const REMOVE_PATH: &str = "/cli/me/homes/devices/remove";
+pub const VIEW_PATH: &str = "/cli/me/homes/view";
 
 /// Body cap for the POST routes (a push of [`homes_sync::MAX_CHANGES`]
 /// items fits well under it).
@@ -61,12 +69,12 @@ pub const MAX_BODY: usize = 1024 * 1024;
 
 /// Is `path` one of the Homes sync routes?
 pub fn is_homes_route(path: &str) -> bool {
-    matches!(path, HOMES_PATH | PUSH_PATH | DEVICES_PATH | REGISTER_PATH | REMOVE_PATH)
+    matches!(path, HOMES_PATH | PUSH_PATH | DEVICES_PATH | REGISTER_PATH | REMOVE_PATH | VIEW_PATH)
 }
 
 /// The POST-only ones (a GET is 405).
 pub fn is_post_only(path: &str) -> bool {
-    matches!(path, PUSH_PATH | REGISTER_PATH | REMOVE_PATH)
+    matches!(path, PUSH_PATH | REGISTER_PATH | REMOVE_PATH | VIEW_PATH)
 }
 
 fn error(status: &'static str, code: &str, hint: impl std::fmt::Display) -> CliResponse {
@@ -175,7 +183,7 @@ pub fn handle(is_post: bool, path: &str, body: &[u8], actor: &Actor, params: &Ha
         return CliResponse::not_found();
     }
     match (is_post, path) {
-        (false, PUSH_PATH | REGISTER_PATH | REMOVE_PATH) => return CliResponse::method_not_allowed(),
+        (false, PUSH_PATH | REGISTER_PATH | REMOVE_PATH | VIEW_PATH) => return CliResponse::method_not_allowed(),
         (true, HOMES_PATH | DEVICES_PATH) => return CliResponse::method_not_allowed(),
         _ => {}
     }
@@ -241,6 +249,10 @@ pub fn handle(is_post: bool, path: &str, body: &[u8], actor: &Actor, params: &Ha
                 Ok(p) => p,
                 Err(e) => return store(e),
             };
+            let view = match homes_sync::view(&conn, &person) {
+                Ok(v) => v,
+                Err(e) => return store(e),
+            };
             drop(conn);
             if let Some(cursor) = seeded {
                 // The person's other devices pull it too.
@@ -263,6 +275,7 @@ pub fn handle(is_post: bool, path: &str, body: &[u8], actor: &Actor, params: &Ha
                 "full": p.full,
                 "changes": p.changes.iter().map(homes_sync::Item::to_json).collect::<Vec<_>>(),
                 "redirects": redirects,
+                "view": view.to_json(),
                 "device": { "deviceId": device, "syncing": state == DeviceState::Active },
                 "servers": server_map(),
             }))
@@ -319,6 +332,25 @@ pub fn handle(is_post: bool, path: &str, body: &[u8], actor: &Actor, params: &Ha
                     v
                 }).collect::<Vec<_>>(),
             }))
+        }
+        VIEW_PATH => {
+            let word = |place: &str| {
+                homes_sync::view_word(body.get(place)).map_err(|()| error("400 Bad Request", "unknown_view", format!("{place} is \"tiles\", \"list\" or null")))
+            };
+            let change = match (word("home"), word("server")) {
+                (Ok(None), Ok(None)) => return error("400 Bad Request", "usage", "send home, server or both: \"tiles\", \"list\" or null"),
+                (Ok(home), Ok(server)) => homes_sync::ViewChange { home, server },
+                (Err(r), _) | (_, Err(r)) => return r,
+            };
+            let (view, cursor, changed) = match homes_sync::set_view(&conn, &person, &change) {
+                Ok(r) => r,
+                Err(e) => return store(e),
+            };
+            drop(conn);
+            if changed {
+                let _ = crate::session_events::emit(SessionEvent::HomesChanged { person: person.clone(), cursor });
+            }
+            ok(json!({ "ok": true, "view": view.to_json(), "cursor": cursor }))
         }
         REGISTER_PATH => {
             let device = match body_device(&body) {
@@ -427,13 +459,15 @@ mod tests {
 
     #[test]
     fn route_shape_and_doors() {
-        for p in [HOMES_PATH, PUSH_PATH, DEVICES_PATH, REGISTER_PATH, REMOVE_PATH] {
+        for p in [HOMES_PATH, PUSH_PATH, DEVICES_PATH, REGISTER_PATH, REMOVE_PATH, VIEW_PATH] {
             assert!(is_homes_route(p), "{p}");
         }
         assert!(!is_homes_route("/cli/me/homesx"));
         // The GET chain / cell socket: POST-only on GET → 405, else 403.
         assert_eq!(refuse_outside_person_arm(PUSH_PATH, false).unwrap().status, "405 Method Not Allowed");
         assert_eq!(refuse_outside_person_arm(PUSH_PATH, true).unwrap().status, "403 Forbidden");
+        assert_eq!(refuse_outside_person_arm(VIEW_PATH, false).unwrap().status, "405 Method Not Allowed");
+        assert_eq!(refuse_outside_person_arm(VIEW_PATH, true).unwrap().status, "403 Forbidden");
         let r = refuse_outside_person_arm(HOMES_PATH, false).unwrap();
         assert_eq!(r.status, "403 Forbidden");
         assert!(r.body.contains("homes_person_only"), "{}", r.body);

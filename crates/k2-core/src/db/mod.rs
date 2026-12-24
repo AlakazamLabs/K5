@@ -2451,6 +2451,9 @@ const MIGRATIONS_BY_HAND: &[(&str, &str)] = &[
         // wherever it sits; no migration after it may name `msg_deliveries`
         // or `pane_commands`.
         ("0359_msg_deliveries_owner", include_str!("../../drizzle_sql/0359_msg_deliveries_owner.sql")),
+        // 0410 — agents as tiles or as a list, per person (homes-view-v1):
+        // two nullable columns on `homes_people`. Store: `crate::homes_sync`.
+        ("0410_homes_view", include_str!("../../drizzle_sql/0410_homes_view.sql")),
     ];
 
 /// [`run_migrations`], stopping after `last` when given (tests build an
@@ -3787,9 +3790,31 @@ mod tests {
                 "0340_agent_pane",
                 // One owner per delivery row.
                 "0359_msg_deliveries_owner",
+                // Agents as tiles or as a list, per person.
+                "0410_homes_view",
             ],
             &format!("tail migrations out of order: {names:?}"),
         );
+    }
+
+    /// A database from before 0410 gets the view's columns, empty, and its
+    /// people keep their cursors; the older release's own migration run over
+    /// the newer database changes nothing.
+    #[test]
+    fn homes_view_columns_arrive_and_an_older_run_leaves_them() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations_through(&conn, Some("0359_msg_deliveries_owner")).unwrap();
+        assert!(!crate::homes_sync::view_ready(&conn), "an older database");
+        conn.execute("INSERT INTO homes_people (person, seq, floor) VALUES ('owner', 7, 2)", []).unwrap();
+        run_migrations(&conn).unwrap();
+        assert!(crate::homes_sync::view_ready(&conn));
+        assert_eq!(crate::homes_sync::view(&conn, "owner").unwrap(), crate::homes_sync::View::default());
+        let change = crate::homes_sync::ViewChange { home: Some(Some("list".into())), server: None };
+        assert_eq!(crate::homes_sync::set_view(&conn, "owner", &change).unwrap().1, 8, "their cursor goes on");
+        // The list as it was before 0410, run again over this database.
+        let older: Vec<(&str, &str)> = MIGRATIONS_BY_HAND.iter().copied().filter(|(n, _)| *n != "0410_homes_view").collect();
+        run_migration_list(&conn, &older, None).unwrap();
+        assert_eq!(crate::homes_sync::view(&conn, "owner").unwrap().home.as_deref(), Some("list"));
     }
 
     /// A 0.45.7 database (last migration 0164) upgrades to 0.46.0: the
@@ -4091,6 +4116,8 @@ mod tests {
                 "0340_agent_pane",
                 // One owner per delivery row.
                 "0359_msg_deliveries_owner",
+                // Agents as tiles or as a list, per person.
+                "0410_homes_view",
             ],
             &format!("0.46.0 tail on a 0.45.7 database: {tail:?}"),
         );
@@ -4592,6 +4619,8 @@ mod tests {
                 "0340_agent_pane",
                 // One owner per delivery row.
                 "0359_msg_deliveries_owner",
+                // Agents as tiles or as a list, per person.
+                "0410_homes_view",
             ],
             "0217 runs after 0220 and 0221 on a 0.46.3 database (then 0223, 0222, 0225, 0.46.5's 0226, 0227, 0230 and 0231, 0.46.6's 0233, 0232, 0234, 0240, 0241, 0242, 0244, 0245, 0246, 0247, 0248, then 0.46.7's 0250, 0251, 0252, 0253, 0254, 0255, 0256 and 0257, then 0.46.8's 0258, 0259, 0260 and 0262, then 0.46.9's 0268, 0269, 0270 and 0271, then 0.46.9's 0272, then 0.46.10's 0273, 0274 and 0275, then 0.46.11's 0276, 0277, 0278, 0279, 0280, 0281, 0282, 0283, 0284, 0285, 0286, 0287, 0288 and 0289, then the setup checklist's 0290, then 0292, then the K5 seat's 0293, then 0294, then 0295, 0296, 0297, 0299 and 0300, then 0.46.12's 0301, then 0302 and 0303, then suite Apps' 0304, then 0305, then 0306, then 0307, then 0.46.15's 0312, 0313 and 0315, then 0310, 0311 and 0319, then 0.46.17's 0316, 0318 and 0314, then 0308, then 0320, then 0321, then 0322, then 0333, then 0326, then 0328, then 0323, then 0330, then 0332, then 0331, then 0342, then 0343, then 0337, then 0338, then 0339, then 0.46.20's 0344, 0345, 0336, 0346 and 0347, then 0.47.0's 0341, then 0.47.4's 0354, then 0.47.5's 0355 and 0349, then the guided tours' 0350, then the join links' 0353, then the second-step factors' 0351, then the Sessions in the Thread switch's 0356, then the message hold's switch's 0357, then custom models' 0360, then each person's sounds' 0365, then the Desktop mode switch's 0363, then 0340)"
         );
@@ -5537,6 +5566,9 @@ mod tests {
             // 0359 (one owner per delivery row) came after 0340: its record
             // goes too (it rebuilds msg_deliveries again, keeping every row).
             conn.execute("DELETE FROM _migrations WHERE name = '0359_msg_deliveries_owner'", []).unwrap();
+            // 0410 (agents as tiles or as a list) came after it: its record goes
+            // (its table goes with 0193's).
+            conn.execute("DELETE FROM _migrations WHERE name = '0410_homes_view'", []).unwrap();
             // 0297 and 0296 (CI monitors, job stats) came before 0299: their records go (IF NOT EXISTS).
             conn.execute("DELETE FROM _migrations WHERE name IN ('0297_ci_monitors', '0296_compute_job_stats')", []).unwrap();
             // 0295 (CI test history) came before 0297: its record goes (IF NOT EXISTS).
