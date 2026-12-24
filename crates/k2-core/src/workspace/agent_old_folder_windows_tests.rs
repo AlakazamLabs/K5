@@ -4,11 +4,23 @@
 use super::*;
 use std::path::PathBuf;
 
+/// `path` with `\` alone: `mklink` takes what follows a `/` for a switch.
+fn for_cmd(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
+/// Make a junction at `at` to `to`, and see that it is one: a reparse point
+/// that leads there, not a folder.
 fn junction(at: &Path, to: &Path) {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     fs::create_dir_all(at.parent().unwrap()).unwrap();
-    let out = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(is_link(&fs::symlink_metadata(at).unwrap()), "a junction counts as a link");
+    let out = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(for_cmd(at)).arg(for_cmd(to)).output().unwrap();
+    assert!(out.status.success(), "{}: {}", at.display(), String::from_utf8_lossy(&out.stderr));
+    let made = fs::symlink_metadata(at).unwrap();
+    assert_ne!(made.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT, 0, "{}: made, and no junction", at.display());
+    assert_eq!(fs::canonicalize(at).unwrap(), fs::canonicalize(to).unwrap(), "{}: it leads elsewhere", at.display());
+    assert!(is_link(&made), "a junction counts as a link");
 }
 
 /// A workspace, and beside it a folder with 25 notes, 25 files named like
