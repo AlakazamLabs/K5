@@ -21,7 +21,8 @@
 //! Caller responsibility (daemon boot or CLI): pass `agent_mode`
 //! from `projects.agent_mode`. The module deliberately takes no DB
 //! handle so the migration is testable against ephemeral
-//! tempdirs without spinning the SQLite shared singleton.
+//! tempdirs without spinning the SQLite shared singleton. Every step is one
+//! of `own_file::moves`: in the workspace, never through a link, never a copy.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::workspace::agent_identity::{agent_dir, agent_type_for, agents_dir};
-use crate::fs_atomic::atomic_write_str;
+use crate::workspace::own_file::{self, moves};
 
 /// Sentinel filename. Presence under `.k2so/` / `.k2/` means the unification
 /// migration has already run for this workspace.
@@ -105,14 +106,15 @@ pub fn run_unification(
     // renamed to `.k2/` scaffolds there, never recreating a stray `.k2so/`.
     let dot_k2so = crate::workspace_dot_dir(project_path);
 
-    // Step 2: ensure the new top-level dirs exist before any moves.
-    // create_dir_all is idempotent.
+    // Step 2: ensure the new top-level dirs exist before any moves. One
+    // that can't be made (or is a link that isn't followed) ends it here,
+    // with everything where it was.
     let agent_dir_new = dot_k2so.join("agent");
     let agent_templates_dir = dot_k2so.join("agent-templates");
     let heartbeats_dir = dot_k2so.join("heartbeats");
     let legacy_dir = dot_k2so.join("migration").join("legacy");
     for d in [&agent_dir_new, &agent_templates_dir, &heartbeats_dir, &legacy_dir] {
-        fs::create_dir_all(d).map_err(|e| format!("create {}: {e}", d.display()))?;
+        moves::folder(project_path, d)?;
     }
 
     // Resolve primary BEFORE we start moving things — otherwise type
@@ -142,10 +144,10 @@ pub fn run_unification(
             .map(|rd| rd.flatten().next().is_none())
             .unwrap_or(false);
         if is_empty {
-            let _ = fs::remove_dir(&agents_root);
+            let _ = moves::drop_empty(project_path, &agents_root);
         } else {
             let dest = legacy_dir.join("agents-residue");
-            if let Err(e) = move_dir(&agents_root, &dest) {
+            if let Err(e) = to_legacy(project_path, &agents_root, &dest) {
                 return Err(format!("archive agents/ residue: {e}"));
             }
             outcome.legacy_archived.push("agents-residue".to_string());
@@ -178,13 +180,13 @@ fn migrate_primary_agent(
         outcome.primary_migrated = None;
         return Ok(());
     }
-    let dst_root = PathBuf::from(project_path).join(".k2so");
+    let dst_root = crate::workspace_dot_dir(project_path);
 
     // 3a: AGENT.md → .k2so/agent/AGENT.md
     let agent_md_src = src.join("AGENT.md");
     let agent_md_dst = dst_root.join("agent").join("AGENT.md");
     if agent_md_src.exists() {
-        fs::rename(&agent_md_src, &agent_md_dst)
+        moves::take_over(project_path, &agent_md_src, &agent_md_dst)
             .map_err(|e| format!("move AGENT.md: {e}"))?;
     }
 
@@ -192,25 +194,21 @@ fn migrate_primary_agent(
     let work_src = src.join("work");
     let work_dst = dst_root.join("work");
     if work_src.exists() {
-        outcome.work_items_merged += merge_work_dirs(&work_src, &work_dst, outcome)?;
+        outcome.work_items_merged += merge_work_dirs(project_path, &work_src, &work_dst, outcome)?;
         // 0.37.6: trash the now-empty (or post-merge) work dir
         // so any unmerged residue is recoverable.
-        //
-        // SAFETY: routes through `scratch_safe_trash` so test scratch
-        // paths under temp_dir() skip the trash crate (avoids macOS
-        // Touch ID prompts during cargo test).
-        let _ = crate::safe_delete_scratch::scratch_safe_trash(&work_src);
+        let _ = moves::trash(project_path, &work_src);
     }
 
     // 3c: heartbeats/<sched>/* → .k2so/heartbeats/<sched>/*
     let hb_src = src.join("heartbeats");
     let hb_dst = dst_root.join("heartbeats");
     if hb_src.exists() {
-        merge_heartbeats(&hb_src, &hb_dst)?;
+        merge_heartbeats(project_path, &hb_src, &hb_dst)?;
         // 0.37.6: trash post-merge — heartbeat content (WAKEUP.md
         // edits) was just copied to dst, but sending the source to
         // Trash gives recoverability if the merge missed something.
-        let _ = crate::safe_delete_scratch::scratch_safe_trash(&hb_src);
+        let _ = moves::trash(project_path, &hb_src);
     }
 
     // 3d: delete compiled outputs that regen.
@@ -220,7 +218,7 @@ fn migrate_primary_agent(
     for f in ["CLAUDE.md", "SKILL.md"] {
         let p = src.join(f);
         if p.exists() {
-            let _ = crate::safe_delete_scratch::scratch_safe_trash(&p);
+            let _ = moves::trash(project_path, &p);
         }
     }
 
@@ -236,11 +234,7 @@ fn migrate_primary_agent(
                 .join(format!("primary-{name}-residue"));
             for entry in &leftover {
                 let from = src.join(entry);
-                let to = dest.join(entry);
-                if let Some(parent) = to.parent() {
-                    fs::create_dir_all(parent).ok();
-                }
-                if let Err(e) = move_path(&from, &to) {
+                if let Err(e) = to_legacy(project_path, &from, &dest.join(entry)) {
                     return Err(format!("archive primary residue {entry}: {e}"));
                 }
             }
@@ -249,7 +243,7 @@ fn migrate_primary_agent(
                 .push(format!("primary-{name}-residue"));
         }
         // Now empty (modulo race) — try to remove the agents/<primary>/ dir.
-        let _ = fs::remove_dir(&src);
+        let _ = moves::drop_empty(project_path, &src);
     }
 
     Ok(())
@@ -263,6 +257,7 @@ fn collect_leftover_entries(dir: &Path) -> Vec<String> {
 }
 
 fn merge_work_dirs(
+    project_path: &str,
     work_src: &Path,
     work_dst: &Path,
     outcome: &mut UnificationOutcome,
@@ -274,13 +269,13 @@ fn merge_work_dirs(
         if !from_dir.exists() {
             continue;
         }
-        fs::create_dir_all(&to_dir).map_err(|e| format!("mkdir {}: {e}", to_dir.display()))?;
+        moves::folder(project_path, &to_dir)?;
         let Ok(rd) = fs::read_dir(&from_dir) else { continue };
         for entry in rd.flatten() {
             let name = entry.file_name();
             let from = from_dir.join(&name);
             let to = to_dir.join(&name);
-            if to.exists() {
+            if moves::taken(&to) {
                 // Conflict: workspace inbox already has a file with
                 // this name. Stash the agent-side copy in legacy
                 // so the user can resolve manually.
@@ -288,15 +283,13 @@ fn merge_work_dirs(
                     .parent()
                     .map(|p| p.join("migration").join("legacy").join("work-conflicts").join(sub))
                     .unwrap_or_else(|| PathBuf::from("work-conflicts").join(sub));
-                fs::create_dir_all(&conflict_dir)
-                    .map_err(|e| format!("mkdir conflicts: {e}"))?;
                 let stash = conflict_dir.join(&name);
-                move_path(&from, &stash).map_err(|e| format!("stash conflict: {e}"))?;
+                to_legacy(project_path, &from, &stash).map_err(|e| format!("stash conflict: {e}"))?;
                 outcome
                     .conflicts
                     .push(format!("{sub}/{}", name.to_string_lossy()));
             } else {
-                move_path(&from, &to).map_err(|e| format!("move work item: {e}"))?;
+                moves::take(project_path, &from, &to).map_err(|e| format!("move work item: {e}"))?;
                 merged += 1;
             }
         }
@@ -304,15 +297,15 @@ fn merge_work_dirs(
     Ok(merged)
 }
 
-fn merge_heartbeats(hb_src: &Path, hb_dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(hb_dst).map_err(|e| format!("mkdir heartbeats: {e}"))?;
+fn merge_heartbeats(project_path: &str, hb_src: &Path, hb_dst: &Path) -> Result<(), String> {
+    moves::folder(project_path, hb_dst)?;
     let Ok(rd) = fs::read_dir(hb_src) else { return Ok(()) };
     for entry in rd.flatten() {
         let name = entry.file_name();
         let from = hb_src.join(&name);
         let to = hb_dst.join(&name);
-        if !to.exists() {
-            move_path(&from, &to).map_err(|e| format!("move heartbeat: {e}"))?;
+        if !moves::taken(&to) {
+            moves::take(project_path, &from, &to).map_err(|e| format!("move heartbeat: {e}"))?;
         }
         // If destination already exists (workspace already has a
         // heartbeats/ from somewhere) — leave both, user resolves.
@@ -331,9 +324,7 @@ fn migrate_templates(
     if !agents_root.exists() {
         return Ok(());
     }
-    let templates_dir = PathBuf::from(project_path)
-        .join(".k2so")
-        .join("agent-templates");
+    let templates_dir = crate::workspace_dot_dir(project_path).join("agent-templates");
 
     let Ok(rd) = fs::read_dir(&agents_root) else { return Ok(()) };
     let entries: Vec<_> = rd.flatten().collect();
@@ -351,46 +342,37 @@ fn migrate_templates(
 
         let src = agents_root.join(&name);
         let dst = templates_dir.join(&name);
-        fs::create_dir_all(&dst).map_err(|e| format!("mkdir template {name}: {e}"))?;
+        moves::folder(project_path, &dst)?;
 
         // Move AGENT.md (the only file templates need to keep).
         let agent_md = src.join("AGENT.md");
         if agent_md.exists() {
             let to = dst.join("AGENT.md");
-            move_path(&agent_md, &to)
+            moves::take_over(project_path, &agent_md, &to)
                 .map_err(|e| format!("move template {name}/AGENT.md: {e}"))?;
         }
 
         // Templates have no inbox — drop work/, CLAUDE.md, SKILL.md.
         // 0.37.6: trash, not permanent. Same reasoning as the
         // primary-agent migration above.
-        //
-        // SAFETY: routes through `scratch_safe_trash` so test scratch
-        // paths under temp_dir() skip the trash crate (avoids macOS
-        // Touch ID prompts during cargo test).
-        let _ = crate::safe_delete_scratch::scratch_safe_trash(src.join("work"));
-        let _ = crate::safe_delete_scratch::scratch_safe_trash(src.join("CLAUDE.md"));
-        let _ = crate::safe_delete_scratch::scratch_safe_trash(src.join("SKILL.md"));
+        let _ = moves::trash(project_path, &src.join("work"));
+        let _ = moves::trash(project_path, &src.join("CLAUDE.md"));
+        let _ = moves::trash(project_path, &src.join("SKILL.md"));
 
         // Drop heartbeats/ on templates too — they don't run.
-        let _ = crate::safe_delete_scratch::scratch_safe_trash(src.join("heartbeats"));
+        let _ = moves::trash(project_path, &src.join("heartbeats"));
 
         // Anything else under the template dir that we don't
         // recognize → archive to legacy under the template name.
         let leftover = collect_leftover_entries(&src);
         if !leftover.is_empty() {
-            let legacy_target = PathBuf::from(project_path)
-                .join(".k2so")
+            let legacy_target = crate::workspace_dot_dir(project_path)
                 .join("migration")
                 .join("legacy")
                 .join(format!("template-{name}-residue"));
             for f in &leftover {
                 let from = src.join(f);
-                let to = legacy_target.join(f);
-                if let Some(parent) = to.parent() {
-                    fs::create_dir_all(parent).ok();
-                }
-                if let Err(e) = move_path(&from, &to) {
+                if let Err(e) = to_legacy(project_path, &from, &legacy_target.join(f)) {
                     return Err(format!("archive template residue {f}: {e}"));
                 }
             }
@@ -399,7 +381,7 @@ fn migrate_templates(
                 .push(format!("template-{name}-residue"));
         }
 
-        let _ = fs::remove_dir(&src);
+        let _ = moves::drop_empty(project_path, &src);
         outcome.templates_migrated.push(name);
     }
 
@@ -413,22 +395,21 @@ fn archive_special_dirs(
     outcome: &mut UnificationOutcome,
 ) -> Result<(), String> {
     let agents_root = agents_dir(project_path);
-    let legacy_dir = PathBuf::from(project_path)
-        .join(".k2so")
+    let legacy_dir = crate::workspace_dot_dir(project_path)
         .join("migration")
         .join("legacy");
 
     let lead_src = agents_root.join("__lead__");
     if lead_src.exists() {
         let dest = legacy_dir.join("__lead__");
-        move_dir(&lead_src, &dest).map_err(|e| format!("archive __lead__: {e}"))?;
+        to_legacy(project_path, &lead_src, &dest).map_err(|e| format!("archive __lead__: {e}"))?;
         outcome.legacy_archived.push("__lead__".to_string());
     }
 
     let archive_src = agents_root.join(".archive");
     if archive_src.exists() {
         let dest = legacy_dir.join("agent-archive");
-        move_dir(&archive_src, &dest).map_err(|e| format!("archive .archive: {e}"))?;
+        to_legacy(project_path, &archive_src, &dest).map_err(|e| format!("archive .archive: {e}"))?;
         outcome.legacy_archived.push("agent-archive".to_string());
     }
     Ok(())
@@ -438,7 +419,7 @@ fn archive_root_cruft(
     project_path: &str,
     outcome: &mut UnificationOutcome,
 ) -> Result<(), String> {
-    let dot_k2so = PathBuf::from(project_path).join(".k2so");
+    let dot_k2so = crate::workspace_dot_dir(project_path);
     let legacy_dir = dot_k2so.join("migration").join("legacy");
 
     for f in ["wakeup.md", "MIGRATION-0.32.7.md", ".harvest-0.32.7-done"] {
@@ -447,10 +428,7 @@ fn archive_root_cruft(
             continue;
         }
         let dest = legacy_dir.join(f);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).ok();
-        }
-        move_path(&src, &dest).map_err(|e| format!("archive root cruft {f}: {e}"))?;
+        to_legacy(project_path, &src, &dest).map_err(|e| format!("archive root cruft {f}: {e}"))?;
         outcome.legacy_archived.push(f.to_string());
     }
 
@@ -461,9 +439,6 @@ fn archive_root_cruft(
 
 fn write_sentinel(project_path: &str, outcome: &UnificationOutcome) -> Result<(), String> {
     let path = sentinel_path(project_path);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create sentinel parent: {e}"))?;
-    }
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -476,7 +451,7 @@ fn write_sentinel(project_path: &str, outcome: &UnificationOutcome) -> Result<()
         merged = outcome.work_items_merged,
         ccount = outcome.conflicts.len(),
     );
-    atomic_write_str(&path, &body).map_err(|e| format!("write sentinel: {e}"))
+    own_file::write(project_path, &path, &body).map_err(|e| format!("write sentinel: {e}"))
 }
 
 // ── Resolver (no DB; takes agent_mode as parameter) ────────────────
@@ -514,57 +489,10 @@ fn resolve_primary_for_migration(project_path: &str, agent_mode: &str) -> Option
 
 // ── Filesystem move helpers ────────────────────────────────────────
 
-/// Move a directory tree; falls back to copy+delete when rename
-/// fails (cross-device, e.g. when `.k2so/migration/legacy/` is on
-/// a different mount).
-fn move_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if fs::rename(src, dst).is_ok() {
-        return Ok(());
-    }
-    copy_dir_all(src, dst)?;
-    fs::remove_dir_all(src)
-}
-
-fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if fs::rename(src, dst).is_ok() {
-        return Ok(());
-    }
-    let meta = fs::metadata(src)?;
-    if meta.is_dir() {
-        copy_dir_all(src, dst)?;
-        fs::remove_dir_all(src)
-    } else {
-        fs::copy(src, dst)?;
-        fs::remove_file(src)
-    }
-}
-
-fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_all(&from, &to)?;
-        } else if ty.is_symlink() {
-            let target = fs::read_link(&from)?;
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(target, &to)?;
-            #[cfg(windows)]
-            std::os::windows::fs::symlink_file(target, &to)?;
-        } else {
-            fs::copy(&from, &to)?;
-        }
-    }
-    Ok(())
+/// Archive `src` as `dst`, or beside it under a new name when something has
+/// that one. A link is archived as a link.
+fn to_legacy(project_path: &str, src: &Path, dst: &Path) -> Result<(), String> {
+    moves::take(project_path, src, &moves::free(dst))
 }
 
 // ── Tests ──────────────────────────────────────────────────────────
