@@ -3988,9 +3988,8 @@ mod kessel;
 use kessel::Planned;
 pub use kessel::trace_engine;
 
-/// The engine a terminal's program runs on (`classic` or `kessel-term`),
-/// named where that engine starts it. A session adopted after a restart
-/// keeps what its program was started with.
+/// The engine a terminal's program runs on (`classic` or `kessel-term`), named
+/// where that engine starts it; an adopted session keeps what it started with.
 pub const TERMINAL_ENGINE_ENV: &str = "K5_TERMINAL_ENGINE";
 #[cfg(any(test, feature = "test-util"))]
 pub use kessel::TEST_ENGINE_TRACE_ENV;
