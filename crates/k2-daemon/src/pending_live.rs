@@ -121,9 +121,7 @@ pub fn enqueue(signal: &AgentSignal, target_agent: &str) -> io::Result<PathBuf> 
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let path = dir.join(format!("{ns:020}-{}.json", signal.id));
-    let json = serde_json::to_vec_pretty(signal).map_err(|e| {
-        io::Error::new(io::ErrorKind::InvalidData, format!("serialize: {e}"))
-    })?;
+    let json = file_bytes(signal)?;
 
     // Take the lock around both the file write AND the counter
     // bump so a concurrent drain can never observe an inconsistent
@@ -406,12 +404,8 @@ fn sweep_dir(dir: &Path, now: i64, take: bool) -> Vec<AgentSignal> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(files.len());
     for p in files {
-        let signal = match fs::read(&p).and_then(|b| {
-            serde_json::from_slice::<AgentSignal>(&b).map_err(|e| {
-                io::Error::new(io::ErrorKind::InvalidData, e.to_string())
-            })
-        }) {
-            Ok(signal) => signal,
+        let (signal, target_checked) = match fs::read(&p).and_then(|b| read_file_bytes(&b)) {
+            Ok(read) => read,
             Err(e) => {
                 log_debug!(
                     "[daemon/pending-live] parse {:?} failed: {} — leaving in place",
@@ -423,6 +417,8 @@ fn sweep_dir(dir: &Path, now: i64, take: bool) -> Vec<AgentSignal> {
         };
         let why_drop = if !seen.insert(signal.id.to_string()) {
             Some("a second file for this signal id".to_string())
+        } else if !target_checked && !from_own_workspace(&signal, dir) {
+            Some("unmarked queued signal whose sender is not this workspace".to_string())
         } else {
             let age = now.saturating_sub(signal.at.timestamp());
             (age > MAX_AGE_SECS).then(|| format!("queued {} min ago, over the {} min limit", age / 60, MAX_AGE_SECS / 60))
@@ -443,6 +439,32 @@ fn sweep_dir(dir: &Path, now: i64, take: bool) -> Vec<AgentSignal> {
         out.push(signal);
     }
     out
+}
+
+/// Beside the signal's own fields in a queued file: marks that the target
+/// was checked on enqueue (ignored when deserializing `AgentSignal` directly).
+const TARGET_CHECKED: &str = "targetChecked";
+
+fn file_bytes(signal: &AgentSignal) -> io::Result<Vec<u8>> {
+    let invalid = |e: serde_json::Error| io::Error::new(io::ErrorKind::InvalidData, format!("serialize: {e}"));
+    let mut v = serde_json::to_value(signal).map_err(invalid)?;
+    v[TARGET_CHECKED] = serde_json::Value::Bool(true);
+    serde_json::to_vec_pretty(&v).map_err(invalid)
+}
+
+/// A queued file's signal, and whether it carries the mark.
+fn read_file_bytes(b: &[u8]) -> io::Result<(AgentSignal, bool)> {
+    let invalid = |e: serde_json::Error| io::Error::new(io::ErrorKind::InvalidData, e.to_string());
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(invalid)?;
+    let checked = v.get(TARGET_CHECKED) == Some(&serde_json::Value::Bool(true));
+    Ok((serde_json::from_value(v).map_err(invalid)?, checked))
+}
+
+/// Did the workspace whose queue `dir` is send `signal` itself?
+fn from_own_workspace(signal: &AgentSignal, dir: &Path) -> bool {
+    use k2_core::awareness::AgentAddress;
+    let (AgentAddress::Agent { workspace, .. } | AgentAddress::Workspace { workspace }) = &signal.from else { return false };
+    !workspace.0.is_empty() && dir.file_name().and_then(|n| n.to_str()) == Some(sanitize(&workspace.0).as_str())
 }
 
 fn remove_logged(p: &Path) {
@@ -518,8 +540,46 @@ mod tests {
     fn write_queued(dir: &Path, ns: u128, s: &AgentSignal) -> PathBuf {
         fs::create_dir_all(dir).expect("dir");
         let p = dir.join(format!("{ns:020}-{}.json", s.id));
-        fs::write(&p, serde_json::to_vec(s).expect("json")).expect("write");
+        fs::write(&p, file_bytes(s).expect("json")).expect("write");
         p
+    }
+
+    /// Write a queued file without the `targetChecked` mark.
+    fn write_unmarked(dir: &Path, ns: u128, s: &AgentSignal) -> PathBuf {
+        let p = write_queued(dir, ns, s);
+        fs::write(&p, serde_json::to_vec_pretty(s).expect("json")).expect("write");
+        p
+    }
+
+    #[test]
+    fn an_unmarked_queued_signal_for_another_workspace_is_dropped() {
+        let root = k2_core::test_env::unique_temp_path("pending-live-unmarked");
+        // `signal` is from ws-from.
+        for (key, stays) in [("ws-from", 1), ("ws-to", 0), ("tab-1", 0)] {
+            for take in [false, true] {
+                let dir = root.join(format!("{take}")).join(key);
+                let p = write_unmarked(&dir, 1, &signal(5));
+                assert_eq!(sweep_dir(&dir, now_secs(), take).len(), stays, "{key} take={take}");
+                assert_eq!(p.exists(), stays == 1 && !take, "{key} take={take}: gone from the disk too");
+                // The same signal with the mark: checked when it was sent.
+                write_queued(&dir, 2, &signal(5));
+                assert_eq!(drain_directory(&dir).len(), 1 + usize::from(stays == 1 && !take), "{key} take={take}");
+            }
+        }
+        // A sender that names no workspace.
+        let mut s = signal(5);
+        s.from = k2_core::awareness::AgentAddress::Broadcast;
+        let dir = root.join("nobody").join("ws-from");
+        write_unmarked(&dir, 1, &s);
+        assert!(drain_directory(&dir).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn agent_signal_deserializes_a_marked_file() {
+        let s = signal(5);
+        let parsed: AgentSignal = serde_json::from_slice(&file_bytes(&s).expect("json")).expect("the signal's own fields");
+        assert_eq!(parsed.id, s.id);
     }
 
     fn names(dir: &Path) -> Vec<String> {

@@ -28,7 +28,8 @@ use k2_core::log_debug;
 // POST /cli/awareness/publish
 // ──────────────────────────────────────────────────────────────────────
 
-/// Handler for `POST /cli/awareness/publish`. Called by
+/// Handler for `POST /cli/awareness/publish` for a person (the owner token,
+/// a login); a workspace's own process goes through [`crate::signal_target`]. Called by
 /// `main.rs::handle_connection` after token auth + body read.
 ///
 /// Returns a JSON body describing the response. Errors come back
@@ -48,6 +49,12 @@ pub fn handle_publish(body: &[u8]) -> HandlerResult {
         }
     };
 
+    let r = delivered(signal);
+    HandlerResult { status: r.status, body: r.body }
+}
+
+/// Deliver `signal` and answer with what happened to it.
+pub(crate) fn delivered(signal: AgentSignal) -> crate::cli_response::CliResponse {
     let report = awareness::from_cli(signal);
 
     let json_body = serde_json::json!({
@@ -58,10 +65,7 @@ pub fn handle_publish(body: &[u8]) -> HandlerResult {
         "published_to_bus": report.published_to_bus,
     });
 
-    HandlerResult {
-        status: "200 OK",
-        body: serde_json::to_string(&json_body).unwrap_or_else(|_| "{}".into()),
-    }
+    crate::cli_response::CliResponse::ok_json(serde_json::to_string(&json_body).unwrap_or_else(|_| "{}".into()))
 }
 
 pub struct HandlerResult {

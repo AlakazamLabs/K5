@@ -41,6 +41,8 @@
 pub use unix_impl::{serve_cell, serve_cell_at};
 #[cfg(unix)]
 pub(crate) use unix_impl::peer_hung_up;
+#[cfg(all(test, unix))]
+pub(crate) use unix_impl::cell_verb_for_test;
 
 #[cfg(unix)]
 mod unix_impl {
@@ -195,59 +197,11 @@ mod unix_impl {
     /// route the recipient, not the operand. (`review-checklist` + awareness
     /// take the raw body, not this param map, so they are NOT pinned here —
     /// review-checklist is dropped from the scoped allowlist in P1; awareness
-    /// re-stamps `from` via `restamp_awareness_from`.)
+    /// takes sender and target from the passport, `crate::signal_target`.)
     /// Identity stamp — shared with HTTP mail/DNS via
     /// [`crate::caller_workspace::stamp_principal`].
     pub(crate) fn stamp_principal(params: &mut HashMap<String, String>, principal: &HookPrincipal) {
         crate::caller_workspace::stamp_principal(params, principal);
-    }
-
-    /// Re-stamp an awareness `AgentSignal` JSON body so `from.workspace` +
-    /// `from.name` reflect the connection's principal, never the body. Works
-    /// on the raw JSON `Value` (not the typed enum) so it's robust to the
-    /// `Agent` / `Workspace` / `Broadcast` shapes: it only sets the fields a
-    /// given `scope` actually carries. Returns the re-serialized bytes; if
-    /// the body doesn't parse as JSON it is returned unchanged (the handler
-    /// then 400s on its own typed parse).
-    pub(crate) fn restamp_awareness_from(body: &[u8], principal: &HookPrincipal) -> Vec<u8> {
-        let mut v: serde_json::Value = match serde_json::from_slice(body) {
-            Ok(v) => v,
-            Err(_) => return body.to_vec(),
-        };
-        if let Some(from) = v.get_mut("from").and_then(|f| f.as_object_mut()) {
-            let scope = from
-                .get("scope")
-                .and_then(|s| s.as_str())
-                .unwrap_or("")
-                .to_string();
-            let scope = scope.as_str();
-            // `workspace` is present on Agent + Workspace scopes.
-            if scope == "agent" || scope == "workspace" {
-                from.insert(
-                    "workspace".to_string(),
-                    serde_json::Value::String(principal.workspace_uuid.clone()),
-                );
-            }
-            // `name` only exists on the Agent scope — human display name,
-            // not the passport / agent_address (often the bare project UUID).
-            if scope == "agent" {
-                let name = crate::workspace_msg::resolve_workspace(
-                    principal.workspace_uuid.trim(),
-                )
-                .map(|path| k2_core::workspace::display::agent_display_name(&path))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    let addr = principal.agent_address.trim();
-                    if !addr.is_empty() {
-                        addr.to_string()
-                    } else {
-                        "agent".to_string()
-                    }
-                });
-                from.insert("name".to_string(), serde_json::Value::String(name));
-            }
-        }
-        serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec())
     }
 
     /// The daemon's effective uid — the bare-PTY child runs as the same user,
@@ -1732,10 +1686,13 @@ mod unix_impl {
                     from_cli(crate::browser_routes::handle_notes_redeliver(params, body, &caller))
                 }
             }
+            "/cli/awareness/publish" if !is_post => (
+                "405 Method Not Allowed".to_string(),
+                "application/json",
+                crate::routes::route_policy::post_required_body(path).to_string(),
+            ),
             "/cli/awareness/publish" => {
-                let restamped = restamp_awareness_from(body, principal);
-                let r = crate::awareness_ws::handle_publish(&restamped);
-                (r.status.to_string(), "application/json", r.body)
+                from_cli(crate::signal_target::publish(body, principal))
             }
             "/cli/review-checklist/write" if is_post => {
                 from_cli(crate::review_checklist_routes::handle_write(body))
@@ -1900,6 +1857,13 @@ mod unix_impl {
         NO_HANDLER_RAN.with(|f| f.set(false));
         let r = dispatch_cell_verb(method, path, params, body, principal, sid);
         (r, NO_HANDLER_RAN.with(|f| f.replace(false)))
+    }
+
+    /// A request on a session's own socket, past its door: (status, body).
+    #[cfg(test)]
+    pub(crate) fn cell_verb_for_test(method: &str, path: &str, body: &[u8], principal: &HookPrincipal, sid: &str) -> (String, String) {
+        let (status, _, out) = dispatch_cell_verb(method, path, &HashMap::new(), body, principal, sid);
+        (status, out)
     }
 
     /// Normalize a `CliResponse` into the `(status, content_type, body)`
@@ -3011,51 +2975,11 @@ mod unix_impl {
             }
         }
 
-        // ── awareness body re-stamp (identity from principal, not body) ──
-
         fn principal() -> HookPrincipal {
             HookPrincipal {
                 workspace_uuid: "ws-real-uuid".to_string(),
                 agent_address: "real-agent".to_string(),
             }
-        }
-
-        #[test]
-        fn restamp_overwrites_agent_from_workspace_and_name() {
-            // The body CLAIMS to be a different agent in a different
-            // workspace; the re-stamp must overwrite both with the principal.
-            let body = serde_json::json!({
-                "from": { "scope": "agent", "workspace": "forged-ws", "name": "forged-agent" },
-                "to":   { "scope": "broadcast" },
-                "kind": { "kind": "msg", "data": { "text": "hi" } }
-            })
-            .to_string();
-            let out = restamp_awareness_from(body.as_bytes(), &principal());
-            let v: serde_json::Value = serde_json::from_slice(&out).expect("valid json");
-            assert_eq!(v["from"]["workspace"], serde_json::json!("ws-real-uuid"));
-            assert_eq!(v["from"]["name"], serde_json::json!("real-agent"));
-            // Recipient is NOT touched.
-            assert_eq!(v["to"]["scope"], serde_json::json!("broadcast"));
-        }
-
-        #[test]
-        fn restamp_sets_workspace_for_workspace_scope_but_no_name() {
-            let body = serde_json::json!({
-                "from": { "scope": "workspace", "workspace": "forged-ws" },
-                "to":   { "scope": "broadcast" }
-            })
-            .to_string();
-            let out = restamp_awareness_from(body.as_bytes(), &principal());
-            let v: serde_json::Value = serde_json::from_slice(&out).expect("valid json");
-            assert_eq!(v["from"]["workspace"], serde_json::json!("ws-real-uuid"));
-            assert!(v["from"].get("name").is_none(), "workspace scope has no name");
-        }
-
-        #[test]
-        fn restamp_returns_original_on_non_json() {
-            let body = b"not json at all";
-            let out = restamp_awareness_from(body, &principal());
-            assert_eq!(out, body, "unparseable body is passed through unchanged");
         }
 
         // ── principal stamping into a param map ──────────────────────────
