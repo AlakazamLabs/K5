@@ -655,7 +655,7 @@ fn decide_one(
     }
     if d == Decision::Close {
         // `Close` answers an already-done card; this one isn't any more.
-        store::revert_applying(req.id.as_str(), prior).map_err(|e| err(500, "db", e))?;
+        put_back(req, prior, single)?;
         return Err(err(400, "usage", "'Close' is not an option on this card: it needs an answer again"));
     }
 
@@ -664,13 +664,7 @@ fn decide_one(
     // earlier flip told it when to swap the version under the check
     // (security review finding 1).
     if matches!(d, Decision::Allow | Decision::Always) {
-        if let Some(card) = single {
-            if let Some(view) = store::get(req.id.as_str()).ok().flatten().and_then(|r| present::view_for(&[r], false, None)) {
-                if let Err(e) = crate::overlay_routes::update_action_view(card.conversation_id, card.card_id, view) {
-                    k2_core::log_debug!("[permission] applying view for {}: {e}", req.id);
-                }
-            }
-        }
+        draw_single(req.id.as_str(), single);
     }
 
     // 3. The apply, through the route's own entry, as the answerer.
@@ -729,16 +723,16 @@ fn decide_one(
                 || c == REVEAL_NEEDS_SCREEN
                 || c == OWNER_IN_PERSON
                 || c == super::actions::owner_cards::PRINCIPAL_NOT_YOU
-                || (c == crate::agent_access::DESKTOP_ONLY && req.action == super::actions::models::APPROVE_WIDER) =>
+                || (c == crate::agent_access::DESKTOP_ONLY && [super::actions::models::APPROVE, super::actions::models::APPROVE_WIDER].contains(&req.action.as_str())) =>
         {
-            store::revert_applying(req.id.as_str(), prior).map_err(|e| err(500, "db", e))?;
+            put_back(req, prior, single)?;
             let status = if c == "rate_limited" { 429 } else { 403 };
             Err(err(status, &c, message))
         }
         // The login's role changed while it answered: the card stays open for
         // someone who may.
         Applied::Refused { code: c, message } if c == "role_required" && req.action == super::actions::request_once::ACTION => {
-            store::revert_applying(req.id.as_str(), prior).map_err(|e| err(500, "db", e))?;
+            put_back(req, prior, single)?;
             Err(err(403, &c, message))
         }
         // What a one-off request showed no longer holds: it never ran.
@@ -747,6 +741,26 @@ fn decide_one(
         }
         Applied::Refused { message, .. } => record(RequestState::Failed, Some(&message), None),
     }
+}
+
+/// A single card drawn as its request stands in the store now: "Applying…"
+/// once an Allow is under way, and open again, with its buttons, when the
+/// answer puts the request back. A batch card is never drawn as applying.
+fn draw_single(request_id: &str, single: Option<&CardRef<'_>>) {
+    let Some(card) = single else { return };
+    if let Some(view) = store::get(request_id).ok().flatten().and_then(|r| present::view_for(&[r], false, None)) {
+        if let Err(e) = crate::overlay_routes::update_action_view(card.conversation_id, card.card_id, view) {
+            k2_core::log_debug!("[permission] card view for {request_id}: {e}");
+        }
+    }
+}
+
+/// An answer that applies nothing puts the request back as it was, and its
+/// card with it: every answer that reverts goes through here.
+fn put_back(req: &PermissionRequest, prior: RequestState, single: Option<&CardRef<'_>>) -> Result<(), CliResponse> {
+    store::revert_applying(req.id.as_str(), prior).map_err(|e| err(500, "db", e))?;
+    draw_single(req.id.as_str(), single);
+    Ok(())
 }
 
 /// Close open requests for the daemon (no person): the agent withdrew

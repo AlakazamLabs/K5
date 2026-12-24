@@ -13,7 +13,7 @@ use k2_core::skin::app_chat_key as ck;
 use k2_core::tool_hook::{self as hook, CHAT_KIND};
 use serde_json::json;
 
-use super::super::held::tests::{answer_as, ask, ask_ok, ask_refused, below_floor, card_of, id_of, last_turn, login, row, seed, view, Ws};
+use super::super::held::tests::{answer_as, ask, ask_ok, ask_refused, below_floor, card_of, id_of, last_turn, login, row, seed, still_open_for, view, Ws};
 use super::*;
 
 struct Env {
@@ -144,6 +144,8 @@ fn the_owner_turns_the_key_on_from_the_card_and_an_admin_past_the_ceiling_leaves
     assert_eq!((s.as_str(), &a["error"]["code"]), ("403 Forbidden", &json!(OWNER_IN_PERSON)), "{a}");
     assert!(row(&id).is_answerable(), "still open for the owner");
     assert_eq!(ck::get(&svc).unwrap(), None, "no key yet");
+    // And drawn so: the owner finds the card waiting, with its buttons.
+    still_open_for("owner", &ws, &card);
 
     // The owner's click, no confirm (0.47.0; bite: put the card's token
     // check back in `take_confirm` and this answers 403).

@@ -15,7 +15,7 @@ use k2_core::permission::catalog::{ConfirmAction, Floor, Proof};
 use k2_vault::{AuditQuery, Kind, Namespace, PutRequest, Scope, SecretBytes};
 use serde_json::{json, Value};
 
-use super::super::held::tests::{answer_as, apply_as, ask, ask_ok, below_floor, card_of, id_of, last_turn, login, refused_code, row, seed, view, Ws};
+use super::super::held::tests::{answer_as, apply_as, ask, ask_ok, below_floor, card_of, id_of, last_turn, login, refused_code, row, seed, still_open_for, view, Ws};
 use super::*;
 use k2_core::brand::CLI_NAME;
 use crate::vault::actor::{Channel, VaultCaller};
@@ -283,6 +283,36 @@ async fn only_the_owner_allows_it_and_it_is_the_clis_grant() {
     // Asked again: already done, no card.
     let (s, v) = ask(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node }));
     assert_eq!((s.as_str(), v["status"].as_str()), ("200 OK", Some("already_done")), "{v}");
+}
+
+/// An Allow that applies nothing (no confirm, or one that has run out)
+/// leaves the card as the owner saw it: open, with its buttons, and they
+/// still work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_allow_without_a_live_confirm_leaves_the_card_open_with_its_buttons() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = fix("vgo");
+    let asked = ask_ok(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node }));
+    let (id, card) = (id_of(&asked), card_of(&asked));
+    still_open_for("owner", &f.ws, &card);
+
+    let (s, a) = answer_as("owner", &f.ws, &card, json!({ "answer": "Allow" }));
+    assert_eq!((s.as_str(), &a["error"]["code"]), ("403 Forbidden", &json!("vault_confirm_required")), "no confirm: {a}");
+    still_open_for("owner", &f.ws, &card);
+
+    let late = confirm_for(&f.v, &id, "owner", "local-auth");
+    f.v.confirm.expire_all();
+    let (s, a) = answer_as("owner", &f.ws, &card, json!({ "answer": "Allow", "confirmToken": late }));
+    assert_eq!((s.as_str(), &a["error"]["code"]), ("403 Forbidden", &json!("vault_confirm_required")), "a confirm that ran out: {a}");
+    still_open_for("owner", &f.ws, &card);
+    assert!(compute_grants(&f.v, &f.ws, &f.node_id, &f.secret).is_empty(), "nothing granted");
+    assert!(row(&id).is_answerable(), "the request is open too");
+
+    let (s, a) = answer_as("owner", &f.ws, &card, json!({ "answer": "Allow", "confirmToken": confirm_for(&f.v, &id, "owner", "local-auth") }));
+    assert_eq!(s, "200 OK", "{a}");
+    assert_eq!(compute_grants(&f.v, &f.ws, &f.node_id, &f.secret).len(), 1, "granted from the same card");
 }
 
 /// The phone's own requests, as the 5.0 and 5.1 apps send them: the confirm

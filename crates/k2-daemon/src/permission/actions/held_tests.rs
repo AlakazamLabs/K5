@@ -97,6 +97,25 @@ pub(crate) fn view(ws: &Ws, card: &str) -> Value {
     d["choice"]["action"]["view"].clone()
 }
 
+/// The buttons `login` sees on the card (`"owner"`: the owner token),
+/// through the projection every door draws it with.
+pub(crate) fn buttons(login: &str, ws: &Ws, card: &str) -> Vec<String> {
+    let doc = k2_core::overlay::get_thread_doc(&ws.conv, card).expect("doc read").expect("card doc");
+    let seen = crate::permission::view::project(&doc, &crate::permission::view::viewer_of_login(login), k2_core::permission::CARDS_CONTRACT);
+    seen.choice.as_ref().map(|c| c.options.iter().map(|o| o.label.clone()).collect()).unwrap_or_default()
+}
+
+/// The card as `login` finds it after an answer that applied nothing:
+/// still open, drawn as waiting, with Allow and Deny.
+pub(crate) fn still_open_for(login: &str, ws: &Ws, card: &str) {
+    let v = view(ws, card);
+    assert_eq!(v["state"], "pending", "the card's view: {v}");
+    assert_eq!(card_status(ws, card), "pending");
+    let b = buttons(login, ws, card);
+    let has = |l: &str| b.iter().any(|x| x == l);
+    assert!(has(k2_core::permission::label::ALLOW) && has(k2_core::permission::label::DENY), "{login} sees {b:?} on {v}");
+}
+
 /// The card's own status: `pending` while it takes an answer, then
 /// `answered`, `voided` or `expired`.
 pub(crate) fn card_status(ws: &Ws, card: &str) -> String {

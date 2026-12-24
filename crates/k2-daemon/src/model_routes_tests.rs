@@ -7,7 +7,7 @@ use k2_core::connect_users::Role;
 use k2_core::permission::request::RequestState;
 
 use super::*;
-use crate::permission::actions::held::tests::{answer_as, below_floor, card_status, login, row, seed, view, Ws};
+use crate::permission::actions::held::tests::{answer_as, ask, below_floor, card_status, login, row, seed, still_open_for, view, Ws};
 
 static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -499,6 +499,36 @@ fn the_owners_own_add_waits_for_a_computer_when_it_comes_from_a_phone() {
     assert_eq!(v["error"]["code"], crate::agent_access::DESKTOP_ONLY, "{v}");
     assert!(preset_now(&id).is_none(), "nothing was added from the phone");
     ok(&Who::Owner, &["add", &id]);
+    assert!(preset_now(&id).is_some(), "at a computer it is");
+}
+
+/// A phone's Allow on a card that is allowed at a computer applies nothing
+/// and leaves the card open, with its buttons, for the computer: the card
+/// `model add` raises and one the agent raised itself alike.
+#[test]
+fn a_phones_allow_on_a_computers_card_leaves_it_open_for_the_computer() {
+    use crate::permission::actions::models::{APPROVE, APPROVE_WIDER};
+    let _home = k2_core::test_env::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let _bin = Bin::new();
+    let (ws, id) = (seed("mq"), uid("helper"));
+    let me = agent(&ws);
+    ok(&me, &["draft", &id, "--command", "helper"]);
+    passed(&id);
+    let (card, request, _) = asked(&ws, &id);
+    assert_eq!(row(&request).action, APPROVE_WIDER);
+    let (s, v) = ask(&ws, APPROVE, json!({ "model": id, "draft": row(&request).params["draft"] }));
+    assert_eq!(s, "200 OK", "{v}");
+    let own = v["card"].as_str().unwrap_or_else(|| panic!("no card: {v}")).to_string();
+    for c in [&card, &own] {
+        let phone = crate::agent_access::Phone { username: "owner".into(), session_id: "s-mq".into(), device_id: "dev-mq".into() };
+        let (s, a) = crate::agent_access::presence::with_answer_phone(Some(phone), || answer_as("owner", &ws, c, json!({ "answer": "Allow" })));
+        assert_eq!((s.as_str(), &a["error"]["code"]), ("403 Forbidden", &json!(crate::agent_access::DESKTOP_ONLY)), "{a}");
+        still_open_for("owner", &ws, c);
+        assert!(preset_now(&id).is_none(), "nothing was added from the phone");
+    }
+    let (s, a) = answer_as("owner", &ws, &card, json!({ "answer": "Allow" }));
+    assert_eq!(s, "200 OK", "{a}");
     assert!(preset_now(&id).is_some(), "at a computer it is");
 }
 
