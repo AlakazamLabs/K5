@@ -3254,194 +3254,200 @@ pub fn spawn_child_exit_observer(
             .info(pid)
             .map(|info| k2_core::agent_hooks::owner::ProcKey { pid, start_time: info.start_time })
     });
+    // Subscribe here, before the task, then read the session's kept exit: a
+    // child that ended before this (a command that exits at once) sent its
+    // exit to no one, and the teardown below still runs for it, once.
+    let mut rx = session.subscribe_events();
+    let ended_before = session.exit_seen();
     let weak = std::sync::Arc::downgrade(&session);
     drop(session);
     tokio::spawn(async move {
-        // Re-acquire briefly to grab a receiver. If the session was
-        // already dropped, exit — nothing to observe.
-        let mut rx = match weak.upgrade() {
-            Some(s) => s.subscribe_events(),
-            None => return,
-        };
-        // Drop the temporary strong reference so we don't keep the
-        // Arc alive ourselves; the receiver alone is enough.
-        loop {
-            match rx.recv().await {
-                Ok(AlacEvent::ChildExit(status)) => {
-                    log_debug!(
-                        "[daemon/v2-exit] ChildExit observed for agent={} code={:?}",
-                        agent_name,
-                        status.code(),
-                    );
-                    // Flip the session's child_exited flag so any
-                    // subsequent lookup_by_agent_name caller (the
-                    // spawn-helper idempotency check, the agents
-                    // running reaping pass) sees the dead state
-                    // immediately. Without this, the small window
-                    // between ChildExit and unregister could surface
-                    // a stale Arc as "live" to a fast-following
-                    // lookup. Fix is cheap; race is rare; bug class
-                    // is high-impact.
-                    if let Some(s) = weak.upgrade() {
-                        s.mark_child_exited();
-                        // Before it leaves the live map: a sidecar's Thread
-                        // is found through it.
-                        if let Some(w) = start_watch.as_ref() {
-                            crate::start_exit_notice::on_child_exit(&agent_name, session_id, status.code(), w);
+        let status = match ended_before {
+            Some(status) => status,
+            None => loop {
+                match rx.recv().await {
+                    Ok(AlacEvent::ChildExit(status)) => break status,
+                    Ok(_) => continue,
+                    // An exit among the events this receiver lagged past is
+                    // still kept on the session.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if let Some(status) = weak.upgrade().and_then(|s| s.exit_seen()) {
+                            break status;
                         }
                     }
-                    // Host-session durable index: clear null-sid orphans always;
-                    // clear full api-% row when Grace (--final / done) is armed
-                    // so GUI residual tabs / workspace_tab_sessions ghosts do
-                    // not survive TUI exit (ChildExit often races Grace tick).
-                    crate::sandbox_reaper::on_api_host_child_exit(&session_id, &agent_name);
-                    // Refresh reuses agent_name for a new PTY before this
-                    // ChildExit is observed. Unregister only when the map
-                    // entry is still this session.
-                    unregister_if_same_session(&agent_name, session_id);
-
-                    // P3b — drop any per-session STREAM token for this session so
-                    // a torn-down API session's grid/bytes token stops
-                    // authorizing immediately (in-memory no-op for the vast
-                    // majority of sessions that never minted one).
-                    crate::stream_token::revoke_for_session(&session_id);
-
-                    // F2 (sandbox API) — evict this session's response log +
-                    // ownership entry so the in-memory maps don't accrete a key
-                    // per spawn for the daemon's lifetime. In-memory no-op for
-                    // any session that never spawned a sandbox cell.
-                    // `session_id` is a SessionId here; the F2 maps key on its
-                    // canonical string form (the same `sessionId` string
-                    // `record_owner` stored at create time — SessionId::Display).
-                    crate::sandbox_responses::evict(&session_id.to_string());
-
-                    // Agent pane (S1): a pane session whose PTY child (this
-                    // one) exited is dead and its claim void; its sinks hear
-                    // it once. A session with no `pane_sessions` row, or one
-                    // re-minted since, is untouched.
-                    crate::pane_link::on_pty_exit(session_id.to_string(), pane_child);
-
-                    // COMPAT-58 (#58 Phase 1) — flag-gated teardown. Revoke the
-                    // cell's scoped token (epoch bump → next call 403, no
-                    // restart) and remove its per-cell socket so the accept
-                    // loop stops. Default OFF → skipped → zero behavior change
-                    // (no hook-sessions.json write, no socket touch).
-                    #[cfg(unix)]
-                    if crate::session_token::scoped_hooks_enabled() {
-                        crate::session_token::revoke_session(&session_id);
-                        let _ =
-                            std::fs::remove_file(crate::cell_uds::cell_socket_path(&session_id));
-                        log_debug!(
-                            "[hook-scoped] revoked scoped token + removed UDS for session={}",
-                            session_id
-                        );
-                    }
-
-                    // A2/B3b — authoritative microVM teardown. The daemon is
-                    // the authority; the worker only cleans up best-effort as a
-                    // backstop. `cgroup.kill` (cgroup v2, kernel ≥5.14) atomically
-                    // kills any survivors = real crash-containment. Gated on
-                    // `is_microvm` so normal (Passthrough) sessions never stat
-                    // these paths on teardown (default-OFF parity). Best-effort /
-                    // ENOENT-tolerant throughout.
-                    #[cfg(all(target_os = "linux", feature = "sandbox-microvm"))]
-                    if is_microvm {
-                        // The worker names its cgroup leaf + NEWROOT with the
-                        // bare session id (k2-vmm-worker.rs); match it EXACTLY.
-                        let sid = session_id.to_string();
-                        let cg = format!("/sys/fs/cgroup/k2cells/{sid}");
-                        // Kill any survivors first (cgroup v2, kernel ≥5.14) =
-                        // real crash-containment, then rmdir the leaf. NOTE:
-                        // `remove_dir_all` does NOT work on a cgroup dir (it
-                        // tries to unlink the virtual control files and fails);
-                        // rmdir is the correct call, and it only succeeds once
-                        // the cgroup is empty. After a crash (`kill -9`) the
-                        // killed tasks vacate the cgroup ASYNCHRONOUSLY, so the
-                        // first rmdir can race with EBUSY — retry briefly until
-                        // it's empty (or already gone). Best-effort throughout.
-                        let _ = std::fs::write(format!("{cg}/cgroup.kill"), "1");
-                        for attempt in 0..20u32 {
-                            match std::fs::remove_dir(&cg) {
-                                Ok(_) => break,
-                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-                                Err(_) => {
-                                    // re-assert the kill in case a task was mid-fork
-                                    let _ = std::fs::write(format!("{cg}/cgroup.kill"), "1");
-                                    if attempt < 19 {
-                                        tokio::time::sleep(std::time::Duration::from_millis(100))
-                                            .await;
-                                    }
-                                }
-                            }
-                        }
-                        let _ = std::fs::remove_dir(format!("/run/k2cell-{sid}"));
-                    }
-
-                    // P3b — ephemeral workspace teardown. The `/v1/sandboxes`
-                    // policy-resolver provisions a throwaway per-session cwd
-                    // (`~/.k2/sandbox-sessions/<uuid>`) and stamps it here via
-                    // `SpawnRequest::ephemeral_cwd`; remove it now the cell has
-                    // exited so per-session disk doesn't accumulate. `None` for
-                    // EVERY v2 caller (no stat, default-OFF parity); the path is
-                    // daemon-minted (NEVER caller-supplied — `#[serde(skip)]`),
-                    // so this can only ever delete a dir the daemon created.
-                    // Best-effort / ENOENT-tolerant.
-                    if let Some(dir) = ephemeral_cwd.as_ref() {
-                        match std::fs::remove_dir_all(dir) {
-                            Ok(_) => log_debug!(
-                                "[v1-sandbox] removed ephemeral workspace {} for session={}",
-                                dir.display(),
-                                session_id
-                            ),
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(e) => log_debug!(
-                                "[v1-sandbox] WARN remove ephemeral workspace {} for session={} failed: {e}",
-                                dir.display(),
-                                session_id
-                            ),
-                        }
-                    }
-
-                    // P4-H4 — return this session's concurrent-cell QUOTA slot.
-                    // This is the SINGLE authoritative teardown point: it fires
-                    // on clean exit AND on crash/OOM/kill-9 (ChildExit always
-                    // arrives), so a counted slot can never leak. `None` for
-                    // EVERY non-API caller (no acquire happened) → no-op,
-                    // default-OFF parity. Saturating in `sandbox_quota::release`.
-                    if let Some(pk) = principal_key.as_ref() {
-                        crate::sandbox_quota::release_in_workspace(pk, quota_workspace.as_deref());
-                        log_debug!(
-                            "[v1-sandbox] released concurrent-cell quota slot for principal={} ws={:?} session={}",
-                            pk,
-                            quota_workspace,
-                            session_id
-                        );
-                    }
-
-                    // P4-H6 — FREE the per-session worker uid back to the pool +
-                    // REMOVE its per-session egress table. SAME authoritative
-                    // point as the quota release / cgroup kill above: fires on
-                    // clean exit AND on crash/OOM/kill-9, so the uid + nft rule
-                    // can never leak, and the freed uid is reusable by the next
-                    // spawn. `None` for every non-microVM session → no-op. Both
-                    // are idempotent/saturating (the pool free is range-checked;
-                    // the egress remove is `add table; delete table`), so a
-                    // double-fire is harmless. Egress remove is best-effort —
-                    // never block teardown on it.
-                    if let Some(uid) = cell_uid {
-                        let _ = crate::cell_egress::remove_egress_policy(uid);
-                        crate::cell_uid_pool::free(uid);
-                        log_debug!(
-                            "[sandbox] P4-H6 freed per-session uid {uid} + removed egress table for session={}",
-                            session_id
-                        );
-                    }
-                    return;
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }
-                Ok(_) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            },
+        };
+        #[cfg(test)]
+        tests::TEARDOWNS.with_session(session_id);
+        log_debug!(
+            "[daemon/v2-exit] ChildExit observed for agent={} code={:?}",
+            agent_name,
+            status.code(),
+        );
+        // Flip the session's child_exited flag so any
+        // subsequent lookup_by_agent_name caller (the
+        // spawn-helper idempotency check, the agents
+        // running reaping pass) sees the dead state
+        // immediately. Without this, the small window
+        // between ChildExit and unregister could surface
+        // a stale Arc as "live" to a fast-following
+        // lookup. Fix is cheap; race is rare; bug class
+        // is high-impact.
+        if let Some(s) = weak.upgrade() {
+            s.mark_child_exited();
+            // Before it leaves the live map: a sidecar's Thread
+            // is found through it.
+            if let Some(w) = start_watch.as_ref() {
+                crate::start_exit_notice::on_child_exit(&agent_name, session_id, status.code(), w);
             }
+        }
+        // Host-session durable index: clear null-sid orphans always;
+        // clear full api-% row when Grace (--final / done) is armed
+        // so GUI residual tabs / workspace_tab_sessions ghosts do
+        // not survive TUI exit (ChildExit often races Grace tick).
+        crate::sandbox_reaper::on_api_host_child_exit(&session_id, &agent_name);
+        // Refresh reuses agent_name for a new PTY before this
+        // ChildExit is observed. Unregister only when the map
+        // entry is still this session.
+        unregister_if_same_session(&agent_name, session_id);
+
+        // P3b — drop any per-session STREAM token for this session so
+        // a torn-down API session's grid/bytes token stops
+        // authorizing immediately (in-memory no-op for the vast
+        // majority of sessions that never minted one).
+        crate::stream_token::revoke_for_session(&session_id);
+
+        // F2 (sandbox API) — evict this session's response log +
+        // ownership entry so the in-memory maps don't accrete a key
+        // per spawn for the daemon's lifetime. In-memory no-op for
+        // any session that never spawned a sandbox cell.
+        // `session_id` is a SessionId here; the F2 maps key on its
+        // canonical string form (the same `sessionId` string
+        // `record_owner` stored at create time — SessionId::Display).
+        crate::sandbox_responses::evict(&session_id.to_string());
+
+        // Agent pane (S1): a pane session whose PTY child (this
+        // one) exited is dead and its claim void; its sinks hear
+        // it once. A session with no `pane_sessions` row, or one
+        // re-minted since, is untouched.
+        crate::pane_link::on_pty_exit(session_id.to_string(), pane_child);
+
+        // COMPAT-58 (#58 Phase 1) — flag-gated teardown. Revoke the
+        // cell's scoped token (epoch bump → next call 403, no
+        // restart) and remove its per-cell socket so the accept
+        // loop stops. Default OFF → skipped → zero behavior change
+        // (no hook-sessions.json write, no socket touch).
+        #[cfg(unix)]
+        if crate::session_token::scoped_hooks_enabled() {
+            crate::session_token::revoke_session(&session_id);
+            let _ =
+                std::fs::remove_file(crate::cell_uds::cell_socket_path(&session_id));
+            log_debug!(
+                "[hook-scoped] revoked scoped token + removed UDS for session={}",
+                session_id
+            );
+        }
+
+        // A2/B3b — authoritative microVM teardown. The daemon is
+        // the authority; the worker only cleans up best-effort as a
+        // backstop. `cgroup.kill` (cgroup v2, kernel ≥5.14) atomically
+        // kills any survivors = real crash-containment. Gated on
+        // `is_microvm` so normal (Passthrough) sessions never stat
+        // these paths on teardown (default-OFF parity). Best-effort /
+        // ENOENT-tolerant throughout.
+        #[cfg(all(target_os = "linux", feature = "sandbox-microvm"))]
+        if is_microvm {
+            // The worker names its cgroup leaf + NEWROOT with the
+            // bare session id (k2-vmm-worker.rs); match it EXACTLY.
+            let sid = session_id.to_string();
+            let cg = format!("/sys/fs/cgroup/k2cells/{sid}");
+            // Kill any survivors first (cgroup v2, kernel ≥5.14) =
+            // real crash-containment, then rmdir the leaf. NOTE:
+            // `remove_dir_all` does NOT work on a cgroup dir (it
+            // tries to unlink the virtual control files and fails);
+            // rmdir is the correct call, and it only succeeds once
+            // the cgroup is empty. After a crash (`kill -9`) the
+            // killed tasks vacate the cgroup ASYNCHRONOUSLY, so the
+            // first rmdir can race with EBUSY — retry briefly until
+            // it's empty (or already gone). Best-effort throughout.
+            let _ = std::fs::write(format!("{cg}/cgroup.kill"), "1");
+            for attempt in 0..20u32 {
+                match std::fs::remove_dir(&cg) {
+                    Ok(_) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(_) => {
+                        // re-assert the kill in case a task was mid-fork
+                        let _ = std::fs::write(format!("{cg}/cgroup.kill"), "1");
+                        if attempt < 19 {
+                            tokio::time::sleep(std::time::Duration::from_millis(100))
+                                .await;
+                        }
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir(format!("/run/k2cell-{sid}"));
+        }
+
+        // P3b — ephemeral workspace teardown. The `/v1/sandboxes`
+        // policy-resolver provisions a throwaway per-session cwd
+        // (`~/.k2/sandbox-sessions/<uuid>`) and stamps it here via
+        // `SpawnRequest::ephemeral_cwd`; remove it now the cell has
+        // exited so per-session disk doesn't accumulate. `None` for
+        // EVERY v2 caller (no stat, default-OFF parity); the path is
+        // daemon-minted (NEVER caller-supplied — `#[serde(skip)]`),
+        // so this can only ever delete a dir the daemon created.
+        // Best-effort / ENOENT-tolerant.
+        if let Some(dir) = ephemeral_cwd.as_ref() {
+            match std::fs::remove_dir_all(dir) {
+                Ok(_) => log_debug!(
+                    "[v1-sandbox] removed ephemeral workspace {} for session={}",
+                    dir.display(),
+                    session_id
+                ),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => log_debug!(
+                    "[v1-sandbox] WARN remove ephemeral workspace {} for session={} failed: {e}",
+                    dir.display(),
+                    session_id
+                ),
+            }
+        }
+
+        // P4-H4 — return this session's concurrent-cell QUOTA slot.
+        // This is the SINGLE authoritative teardown point: it fires
+        // on clean exit AND on crash/OOM/kill-9 (ChildExit always
+        // arrives), so a counted slot can never leak. `None` for
+        // EVERY non-API caller (no acquire happened) → no-op,
+        // default-OFF parity. Saturating in `sandbox_quota::release`.
+        if let Some(pk) = principal_key.as_ref() {
+            crate::sandbox_quota::release_in_workspace(pk, quota_workspace.as_deref());
+            log_debug!(
+                "[v1-sandbox] released concurrent-cell quota slot for principal={} ws={:?} session={}",
+                pk,
+                quota_workspace,
+                session_id
+            );
+        }
+
+        // P4-H6 — FREE the per-session worker uid back to the pool +
+        // REMOVE its per-session egress table. SAME authoritative
+        // point as the quota release / cgroup kill above: fires on
+        // clean exit AND on crash/OOM/kill-9, so the uid + nft rule
+        // can never leak, and the freed uid is reusable by the next
+        // spawn. `None` for every non-microVM session → no-op. Both
+        // are idempotent/saturating (the pool free is range-checked;
+        // the egress remove is `add table; delete table`), so a
+        // double-fire is harmless. Egress remove is best-effort —
+        // never block teardown on it.
+        if let Some(uid) = cell_uid {
+            let _ = crate::cell_egress::remove_egress_policy(uid);
+            crate::cell_uid_pool::free(uid);
+            log_debug!(
+                "[sandbox] P4-H6 freed per-session uid {uid} + removed egress table for session={}",
+                session_id
+            );
         }
     });
 }

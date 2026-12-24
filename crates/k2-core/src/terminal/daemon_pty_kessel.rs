@@ -187,6 +187,7 @@ impl DaemonPtySession {
         drop(initial_rx);
         let listener = DaemonEventListener::new(events_tx.clone(), Arc::new(std::sync::OnceLock::new()));
         let active_subscriber = Arc::clone(&listener.active);
+        let exit_latch = Arc::clone(&listener.exited);
         let clipboard_tx = listener.clip_tx.clone();
         // Never fed: kessel-term keeps the screen. Only the classic grid
         // socket and emitter read `term()`, and a kessel-term session never
@@ -210,6 +211,7 @@ impl DaemonPtySession {
             events_tx,
             child_exited: std::sync::atomic::AtomicBool::new(false),
             active_subscriber,
+            exit_latch,
             clipboard_tx,
             ever_attached: std::sync::atomic::AtomicBool::new(false),
             viewer_count: std::sync::atomic::AtomicUsize::new(0),
@@ -262,7 +264,7 @@ impl DaemonPtySession {
                     Err(kessel_term::RecvError::Closed) => {
                         if let Some(s) = weak.upgrade() {
                             if let Some(st) = s.kessel_session().and_then(kessel_term::Session::exit_status) {
-                                let _ = s.events_tx.send(AlacEvent::ChildExit(exit_status_of(st)));
+                                s.send_child_exit(exit_status_of(st));
                             }
                         }
                         return;
@@ -330,7 +332,7 @@ impl DaemonPtySession {
                 self.resize_generation.fetch_add(1, Ordering::Release);
             }
             E::Exited(st) => {
-                let _ = self.events_tx.send(AlacEvent::ChildExit(exit_status_of(st)));
+                self.send_child_exit(exit_status_of(st));
                 return false;
             }
             E::Detached => return false,

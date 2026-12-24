@@ -406,6 +406,12 @@ pub(crate) fn test_quota_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Test-only: the live cells `principal_key` holds now.
+#[cfg(test)]
+pub(crate) fn test_count_for(principal_key: &str) -> usize {
+    QUOTA.lock().expect("sandbox quota mutex poisoned").count_for(principal_key)
+}
+
 /// Test-only: drop all process-global quota counters (isolate unit tests).
 /// Callers hold [`test_quota_lock`].
 #[cfg(test)]

@@ -2010,3 +2010,78 @@ async fn a_worktree_tab_of_a_workspace_without_a_fence_is_unchanged() {
         }
     }
 }
+
+/// Each run of the exit observer's teardown, by session: a test counts them.
+pub(super) static TEARDOWNS: Teardowns = Teardowns(std::sync::Mutex::new(Vec::new()));
+
+pub(super) struct Teardowns(std::sync::Mutex<Vec<k2_core::session::SessionId>>);
+
+impl Teardowns {
+    pub(super) fn with_session(&self, id: k2_core::session::SessionId) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(id);
+    }
+
+    fn count(&self, id: k2_core::session::SessionId) -> usize {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|s| **s == id).count()
+    }
+}
+
+/// A child that has ended before the exit observer subscribes (its exit
+/// went to no subscriber at all) is still torn down, exactly once, on both
+/// engines: the session leaves the live map, its stream token stops
+/// working and its quota slot comes back. The exit is provably over before
+/// the observer starts (the session has kept it). Bite: subscribe inside
+/// the task again and wait only for a new event.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_that_ended_before_the_observer_subscribes_is_torn_down_once() {
+    let _quota = crate::sandbox_quota::test_quota_lock();
+    for kessel in [false, true] {
+        let engine = if kessel { "kessel-term" } else { "classic" };
+        let agent = uniq_agent_name();
+        let cfg = k2_core::terminal::DaemonPtyConfig {
+            program: Some("/bin/sh".into()),
+            args: vec!["-c".into(), "exit 7".into()],
+            cwd: Some(std::env::temp_dir()),
+            cols: 80,
+            rows: 24,
+            ..Default::default()
+        };
+        let session = {
+            let _env = k2_core::test_env::lock();
+            if kessel {
+                DaemonPtySession::spawn_kessel(cfg).expect("a kessel-term session")
+            } else {
+                DaemonPtySession::spawn(cfg).expect("a classic session")
+            }
+        };
+        assert_eq!(session.backend_name() == "kessel-term", kessel, "{engine}");
+        let sid = session.session_id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while session.exit_seen().is_none() {
+            assert!(std::time::Instant::now() < deadline, "{engine}: the child never ended");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(session.exit_seen().and_then(|st| st.code()), Some(7), "{engine}: its own exit");
+        crate::v2_session_map::register(agent.clone(), std::sync::Arc::clone(&session));
+        let token = crate::stream_token::mint(&sid);
+        assert!(crate::stream_token::authorizes_session(&token, &sid), "{engine}: the token works while it is registered");
+        let principal = format!("test-principal-{agent}");
+        crate::sandbox_quota::try_acquire_in_workspace(&principal, None).expect("a quota slot");
+        assert_eq!(crate::sandbox_quota::test_count_for(&principal), 1);
+
+        spawn_child_exit_observer(agent.clone(), std::sync::Arc::clone(&session), None, Some(principal.clone()), None, None, None);
+        drop(session);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while crate::v2_session_map::lookup_by_session_id(&sid).is_some() {
+            assert!(std::time::Instant::now() < deadline, "{engine}: the ended session stayed in the live map");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // Long enough for a second teardown, should one come.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!crate::stream_token::authorizes_session(&token, &sid), "{engine}: its stream token was revoked");
+        assert_eq!(crate::sandbox_quota::test_count_for(&principal), 0, "{engine}: its quota slot came back");
+        assert_eq!(TEARDOWNS.count(sid), 1, "{engine}: the teardown ran exactly once");
+    }
+}

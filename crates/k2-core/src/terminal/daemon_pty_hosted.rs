@@ -42,6 +42,21 @@ pub(super) fn kessel_screen_store(hosted: bool) -> Option<Arc<dyn kessel_term::S
 }
 
 impl DaemonPtySession {
+    /// The child's exit as it was sent to the session's event subscribers,
+    /// once one was: an observer that subscribed after it (the child ended
+    /// at once) still sees it here. Both engines and every backend keep it,
+    /// set before the event goes out.
+    pub fn exit_seen(&self) -> Option<std::process::ExitStatus> {
+        self.exit_latch.get().copied()
+    }
+
+    /// Send the child's exit to the event subscribers, kept first for
+    /// [`Self::exit_seen`].
+    pub(super) fn send_child_exit(&self, st: std::process::ExitStatus) {
+        let _ = self.exit_latch.set(st);
+        let _ = self.events_tx.send(AlacEvent::ChildExit(st));
+    }
+
     /// A session kessel-term started on K5's terminal host
     /// ([`Self::spawn_kessel`]), left running by a previous daemon, taken
     /// back on kessel-term: its saved screen (or the host's ring), label,

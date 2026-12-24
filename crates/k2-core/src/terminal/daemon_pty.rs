@@ -306,6 +306,8 @@ pub struct DaemonEventListener {
     /// copy or a bell the previous daemon already handled is never
     /// signalled again (to a viewer, or to activity as "waiting").
     history_muted: Arc<std::sync::atomic::AtomicBool>,
+    /// The child's exit, kept once it is sent ([`DaemonPtySession::exit_seen`]).
+    exited: Arc<std::sync::OnceLock<std::process::ExitStatus>>,
 }
 
 impl DaemonEventListener {
@@ -324,6 +326,7 @@ impl DaemonEventListener {
             active: Default::default(),
             clip_tx,
             history_muted: Default::default(),
+            exited: Default::default(),
         }
     }
 
@@ -340,6 +343,9 @@ impl DaemonEventListener {
 
 impl EventListener for DaemonEventListener {
     fn send_event(&self, event: AlacEvent) {
+        if let AlacEvent::ChildExit(st) = &event {
+            let _ = self.exited.set(*st);
+        }
         if self.muted.load(std::sync::atomic::Ordering::SeqCst)
             && matches!(
                 event,
@@ -867,6 +873,8 @@ pub struct DaemonPtySession {
     /// Shared with the event listener, which reads it to address OSC 52
     /// copies ([`ClipboardCopy`]).
     pub active_subscriber: Arc<std::sync::atomic::AtomicU64>,
+    /// The child's exit once it was sent, whoever was listening then.
+    exit_latch: Arc<std::sync::OnceLock<std::process::ExitStatus>>,
     /// Addressed OSC 52 copies ([`Self::subscribe_clipboard`]).
     clipboard_tx: broadcast::Sender<ClipboardCopy>,
 
@@ -1262,6 +1270,7 @@ impl DaemonPtySession {
         let query_reply = Arc::new(std::sync::OnceLock::new());
         let listener = DaemonEventListener::new(events_tx.clone(), Arc::clone(&query_reply));
         let active_subscriber = Arc::clone(&listener.active);
+        let exit_latch = Arc::clone(&listener.exited);
         let clipboard_tx = listener.clip_tx.clone();
 
         // Term config — scrollback + cursor + colors. Start from
@@ -1362,6 +1371,7 @@ impl DaemonPtySession {
             events_tx,
             child_exited: std::sync::atomic::AtomicBool::new(false),
             active_subscriber,
+            exit_latch,
             clipboard_tx,
             ever_attached: std::sync::atomic::AtomicBool::new(false),
             viewer_count: std::sync::atomic::AtomicUsize::new(0),
@@ -2096,6 +2106,7 @@ impl DaemonPtySession {
         let query_reply = Arc::new(std::sync::OnceLock::new());
         let listener = DaemonEventListener::new(events_tx.clone(), Arc::clone(&query_reply));
         let active_subscriber = Arc::clone(&listener.active);
+        let exit_latch = Arc::clone(&listener.exited);
         let clipboard_tx = listener.clip_tx.clone();
         let term_config = TermConfig { scrolling_history: SCROLLBACK_CAP, ..TermConfig::default() };
         let live_cols = parts.cols.max(1) as usize;
@@ -2180,6 +2191,7 @@ impl DaemonPtySession {
             events_tx,
             child_exited: std::sync::atomic::AtomicBool::new(false),
             active_subscriber,
+            exit_latch,
             clipboard_tx,
             ever_attached: std::sync::atomic::AtomicBool::new(false),
             viewer_count: std::sync::atomic::AtomicUsize::new(0),
@@ -3493,7 +3505,7 @@ impl DaemonPtySession {
             if end.is_some_and(|e| !e.exited) {
                 use std::os::unix::process::ExitStatusExt;
                 let st = std::process::ExitStatus::from_raw(libc::SIGHUP);
-                let _ = self.events_tx.send(AlacEvent::ChildExit(st));
+                self.send_child_exit(st);
                 self.term.lock().exit();
                 let _ = self.events_tx.send(AlacEvent::Wakeup);
             }
