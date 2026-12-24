@@ -1028,6 +1028,136 @@ fn an_undo_that_cant_take_the_limits_back_changes_nothing() {
     assert_eq!((st, code(&v)), (409, "handover_role_folders"), "{v}");
 }
 
+/// A sign-in link that works, tied to `ws` when used.
+fn open_link(pid: &str, svc: &str, ws: &str) {
+    use k2_core::skin::invites as inv;
+    let m = inv::mint(pid, svc, inv::PURPOSE_RESET, 3600, None, false, Some((ws, k2_core::skin::ties::REASON_INVITE)), "agent:test").unwrap();
+    inv::activate(&m.id).unwrap().expect("active");
+}
+
+/// The notices about ended links and closed rooms on the Tickets board.
+fn ended_notices(f: &Fx) -> Vec<k2_core::feedback::FeedbackItem> {
+    k2_core::feedback::list_for_project(k2_core::db::AUDIT_SENTINEL_IDS[0], &k2_core::feedback::ListFilter::All)
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.title.starts_with(&format!("{}: ", f.app)) && (n.title.contains("links ended") || n.title.contains("logins closed")))
+        .collect()
+}
+
+/// A test login A's agent made, with a room opened to it.
+fn opened_test_login(f: &Fx, name: &str) {
+    let mut pol = k2_core::skin::RoomPolicy::new();
+    for r in [&f.a, &f.c] {
+        pol.insert(r.clone(), vec!["thread:read".into()]);
+    }
+    let role = k2_core::skin::create_role_for_app(&format!("{name}-role"), &pol, Some(&f.svc)).unwrap();
+    let pid = k2_core::skin::add_principal_for_app(name, None, &f.svc, Some(&role.id), "agent:test").unwrap().id;
+    k2_core::skin::creators::stamp(&pid, &f.a).unwrap();
+    k2_core::skin::creators::tie(&pid, &f.a, "agent:test", k2_core::skin::ties::REASON_CREATED).unwrap();
+    k2_core::skin::test_guests::record(&pid, &f.svc, &f.a, "agent:test", k2_core::deploy::now() + 3600).unwrap();
+    k2_core::skin::test_guests::open_rooms(&pid, &f.svc, &role.id, &[f.c.clone()], "owner").unwrap();
+}
+
+#[test]
+fn the_owner_hears_whose_links_ended_with_the_handover_and_with_its_undo() {
+    let f = fx("lnk1");
+    let ann = guest("ann-lnk1", &f.svc, &[&f.a]);
+    let bo = guest("bo-lnk1", &f.svc, &[&f.a]);
+    open_link(&ann, &f.svc, &f.a);
+    let (_, v) = ask(&f);
+    approved(&req_id(&v));
+    let n = ended_notices(&f);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].title, format!("{}: open sign-in links ended", f.app));
+    let body = n[0].body.clone().unwrap();
+    assert!(body.contains("1 unused sign-in link(s)") && body.contains("ann-lnk1 (new password)") && !body.contains("bo-lnk1"), "{body}");
+    assert!(!body.contains("test logins"), "{body}");
+    open_link(&bo, &f.svc, &f.b);
+    let (_, v) = call("/cli/app/handover/undo", &Who::Owner, json!({ "app": f.app }));
+    approved(&req_id(&v));
+    let n = ended_notices(&f);
+    assert_eq!(n.len(), 2, "{n:?}");
+    let bodies: Vec<String> = n.into_iter().map(|n| n.body.unwrap()).collect();
+    assert_eq!(bodies.iter().filter(|b| b.contains("bo-lnk1") && !b.contains("ann-lnk1")).count(), 1, "{bodies:?}");
+}
+
+/// The notice names people: it is assigned and pushed to the Owner logins,
+/// never to an Admin.
+#[test]
+fn the_notice_about_ended_links_goes_to_owners_only() {
+    use k2_core::connect_users::{add_user, set_role, Role};
+    let f = fx("lnk3");
+    for (name, role) in [("olga", Role::Owner), ("ana", Role::Admin), ("mo", Role::Member)] {
+        add_user(name, "password123").unwrap();
+        set_role(name, role).unwrap();
+    }
+    let ann = guest("ann-lnk3", &f.svc, &[&f.a]);
+    open_link(&ann, &f.svc, &f.a);
+    let mark = crate::push_routes::test_push_capture::mark();
+    let (_, v) = ask(&f);
+    approved(&req_id(&v));
+    let n = ended_notices(&f);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].assignees, ["olga"]);
+    let pushed: Vec<Vec<String>> = crate::push_routes::test_push_capture::since(mark)
+        .into_iter()
+        .filter_map(|e| match e {
+            k2_core::push::PushEvent::FeedbackCreated { feedback_id, assignees, .. } if feedback_id == n[0].id => Some(assignees),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pushed, [vec!["olga".to_string()]], "one push, to the Owner");
+}
+
+#[test]
+fn the_notice_says_what_ended() {
+    let f = fx("lnk4");
+    opened_test_login(&f, "tess-lnk4");
+    let (_, v) = ask(&f);
+    approved(&req_id(&v));
+    let n = ended_notices(&f);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].title, format!("{}: extra rooms of test logins closed", f.app));
+    let body = n[0].body.clone().unwrap();
+    assert!(body.contains("tess-lnk4") && !body.contains("sign-in link"), "{body}");
+
+    let g = fx("lnk5");
+    opened_test_login(&g, "tess-lnk5");
+    let ann = guest("ann-lnk5", &g.svc, &[&g.a]);
+    open_link(&ann, &g.svc, &g.a);
+    let (_, v) = ask(&g);
+    approved(&req_id(&v));
+    let n = ended_notices(&g);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].title, format!("{}: open sign-in links ended, extra rooms of test logins closed", g.app));
+}
+
+/// Somebody may hold two working links for a new password.
+#[test]
+fn a_person_with_two_links_is_named_once() {
+    use k2_core::skin::invites as inv;
+    let f = fx("lnk6");
+    let ann = guest("ann-lnk6", &f.svc, &[&f.a]);
+    for _ in 0..2 {
+        let m = inv::mint_requested(&ann, &f.svc, 3600, None, None, "app").unwrap();
+        inv::activate(&m.id).unwrap().expect("active");
+    }
+    let (_, v) = ask(&f);
+    approved(&req_id(&v));
+    let body = ended_notices(&f)[0].body.clone().unwrap();
+    assert!(body.contains("2 unused sign-in link(s)"), "{body}");
+    assert_eq!(body.matches("ann-lnk6").count(), 1, "{body}");
+}
+
+#[test]
+fn a_handover_with_nothing_open_says_nothing() {
+    let f = fx("lnk2");
+    guest("ann-lnk2", &f.svc, &[&f.a]);
+    let (_, v) = ask(&f);
+    approved(&req_id(&v));
+    assert!(ended_notices(&f).is_empty());
+}
+
 /// T3.2: a shared guest stays A's; the owner may take it over instead.
 #[test]
 fn a_shared_guest_stays_a_s_unless_the_owner_resets_it() {

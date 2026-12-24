@@ -1092,6 +1092,7 @@ pub(crate) fn finish_steps(id: &str, by: &str) -> J {
         let reset_shared = row.options.get("resetShared").and_then(J::as_bool).unwrap_or(false);
         match k2_core::skin::handover::apply_guests(&row.service_id, &room_from, &to, &others, &row.id, reset_shared) {
             Ok(rep) => {
+                tell_ended(&row.service_id, &rep.ended);
                 out.insert("rooms".into(), json!(rep));
                 step(3);
             }
@@ -1658,6 +1659,7 @@ pub(crate) fn apply_undo(r: &reqs::AppRequest, by: &str) -> R<J> {
     // guest hasn't set a new one since (compare-and-set).
     match k2_core::skin::handover::undo_guests(&app.service_id, &room_from, &to, &row.id) {
         Ok(rep) => {
+            tell_ended(&app.service_id, &rep.ended);
             out.insert("guests".into(), json!(rep));
         }
         Err(e) => {
@@ -1684,6 +1686,35 @@ pub(crate) fn apply_undo(r: &reqs::AppRequest, by: &str) -> R<J> {
     super::ownership::note(&to, &format!("App {} went back", app.app_id), &format!("{by} undid the handover of {}: it is {}'s again. Your work on it stays with the App.", app.app_id, from_label(&room_from)));
     k2_core::auth_audit::record(&k2_core::auth_audit::AuditEvent::new("app-handover-undo", by, format!("undone {} {}", row.id, app.app_id), "cli", "-", "apps"));
     Ok(json!({ "applied": "handover_undo", "app": app.app_id, "to": from_label(&room_from), "steps": J::Object(out) }))
+}
+
+/// Tell the Owners, and nobody else (it names people), whose links and opened
+/// rooms ended because the App changed hands, so they can send or approve
+/// them anew.
+fn tell_ended(service_id: &str, ended: &k2_core::skin::handover::Ended) {
+    if ended.links.is_empty() && ended.test_guests.is_empty() {
+        return;
+    }
+    let name = hov_db(|c| k2_core::published_services::get_by_id(c, service_id)).ok().flatten().map(|s| s.name).unwrap_or_else(|| service_id.to_string());
+    let mut body = format!("**{name}** is with another agent now. What was open under the agent before ended with that:\n");
+    if !ended.links.is_empty() {
+        let mut who: Vec<String> = ended.links.iter().map(|(u, p)| format!("{u} ({})", if p == "invite" { "invitation" } else { "new password" })).collect();
+        who.dedup();
+        body.push_str(&format!("\n- {} unused sign-in link(s) no longer work: {}. Send new ones to whoever still needs one.", ended.links.len(), who.join(", ")));
+    }
+    if !ended.test_guests.is_empty() {
+        body.push_str(&format!("\n- Extra rooms opened to test logins are closed: {}. If the agent asks for them, that is a new decision.", ended.test_guests.join(", ")));
+    }
+    let what = match (ended.links.is_empty(), ended.test_guests.is_empty()) {
+        (false, true) => "open sign-in links ended",
+        (true, _) => "extra rooms of test logins closed",
+        (false, false) => "open sign-in links ended, extra rooms of test logins closed",
+    };
+    if let Err(e) =
+        crate::feedback_routes::file_owners_only_notice(k2_core::db::AUDIT_SENTINEL_IDS[0], super::runtime_notes::AGENT_NAME, &format!("{name}: {what}"), &body)
+    {
+        k2_core::log_debug!("[apps/handover] {service_id}: notice not filed: {e}");
+    }
 }
 
 /// The vault half of an undo, from step 4's journal.

@@ -15,6 +15,10 @@
 //!   on this App;
 //! - its owner-made test guests (`app_test_guests.workspace_id`).
 //!
+//! What was given while A led the App ends with the move, both ways: unused
+//! invite and reset links, and rooms opened to its test guests
+//! ([`end_pending_conn`]).
+//!
 //! Room A on other Apps' grants, and box-wide roles (no `app_id`) other
 //! Apps share, are untouched: those are A's (the plan lists the roles).
 //! Every rewrite is idempotent ("already B" is a no-op), so the apply rolls
@@ -516,6 +520,9 @@ pub(crate) fn move_rooms_conn(conn: &Connection, svc: &str, from: &str, to: &str
 #[cfg(test)]
 #[path = "skin_handover_limits_tests.rs"]
 mod limits_tests;
+#[cfg(test)]
+#[path = "skin_handover_pending_tests.rs"]
+mod pending_tests;
 
 /// The host-login app id never moves (the box login is no App's).
 pub fn is_host(service_id: &str) -> bool {
@@ -626,6 +633,55 @@ pub struct GuestReport {
     pub reset_links_voided: usize,
     pub shared_kept: usize,
     pub shared_reset: usize,
+    pub ended: Ended,
+}
+
+/// What ended because the App changed hands ([`end_pending_conn`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ended {
+    /// Links that still worked: whose, and `invite` or `reset`.
+    #[serde(skip)]
+    pub links: Vec<(String, String)>,
+    /// Test guests that had rooms opened to them.
+    #[serde(skip)]
+    pub test_guests: Vec<String>,
+    pub links_voided: usize,
+    pub test_rooms_closed: usize,
+}
+
+/// End what was given for the App before it changed hands: every unused
+/// invite and reset link (it would tie whoever uses it to the workspace that
+/// sent it; the owner's own reset links stay), and every room opened to one
+/// of its test guests (approved for the agent that had it then). `links`:
+/// [`working_links_conn`], read before anything else ended some of them.
+fn end_pending_conn(conn: &Connection, svc: &str, links: Vec<(String, String)>) -> Result<Ended, String> {
+    let err = |e: rusqlite::Error| format!("handover pending: {e}");
+    conn.execute("DELETE FROM app_user_invites WHERE app = ?1 AND used_at IS NULL AND purpose != 'owner_reset'", params![svc]).map_err(err)?;
+    let test_guests: Vec<String> = {
+        let mut st = conn
+            .prepare("SELECT DISTINCT p.username FROM app_test_guest_rooms r JOIN principals p ON p.id = r.principal_id WHERE r.app_id = ?1 ORDER BY p.username")
+            .map_err(err)?;
+        let it = st.query_map(params![svc], |r| r.get(0)).map_err(err)?;
+        it.collect::<rusqlite::Result<_>>().map_err(err)?
+    };
+    let test_rooms_closed = conn.execute("DELETE FROM app_test_guest_rooms WHERE app_id = ?1", params![svc]).map_err(err)?;
+    Ok(Ended { links_voided: links.len(), links, test_guests, test_rooms_closed })
+}
+
+/// The App's invite and reset links that would still work (or whose mail
+/// hasn't left yet), without the owner's own.
+fn working_links_conn(conn: &Connection, svc: &str) -> Result<Vec<(String, String)>, String> {
+    let err = |e: rusqlite::Error| format!("handover links: {e}");
+    let mut st = conn
+        .prepare(
+            "SELECT p.username, i.purpose FROM app_user_invites i JOIN principals p ON p.id = i.principal_id \
+             WHERE i.app = ?1 AND i.used_at IS NULL AND i.purpose != 'owner_reset' AND (i.expires_at IS NULL OR i.expires_at > ?2) \
+             ORDER BY p.username, i.purpose",
+        )
+        .map_err(err)?;
+    let it = st.query_map(params![svc, super::now_secs()], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+    it.collect::<rusqlite::Result<_>>().map_err(err)
 }
 
 /// The skin transaction of a handover (step 3): rooms (§4.3), ties and
@@ -638,6 +694,7 @@ pub fn apply_guests(service_id: &str, from: &str, to: &str, others_of_from: &[St
     let (rep, released) = with_conn(|conn| {
         let tx = conn.unchecked_transaction().map_err(|e| format!("handover guests: {e}"))?;
         let mut rep = GuestReport::default();
+        let links = working_links_conn(&tx, service_id)?;
         let mut released = Vec::new();
         let guests = guests_conn(&tx, service_id, from, others_of_from)?;
         for g in &guests {
@@ -676,6 +733,7 @@ pub fn apply_guests(service_id: &str, from: &str, to: &str, others_of_from: &[St
                 _ => {}
             }
         }
+        rep.ended = end_pending_conn(&tx, service_id, links)?;
         rep.rooms = move_rooms_conn(&tx, service_id, from, to, true)?;
         tx.commit().map_err(|e| format!("handover guests commit: {e}"))?;
         Ok((rep, released))
@@ -815,6 +873,8 @@ pub struct UndoReport {
     pub passwords_restored: usize,
     /// Guests who set a new password since: theirs is kept (CAS).
     pub passwords_kept: usize,
+    /// What was given since the handover; what the handover ended stays ended.
+    pub ended: Ended,
 }
 
 /// Undo a handover's skin half (§4.9): rooms B → A, ties and stamps back,
@@ -848,6 +908,8 @@ pub fn undo_guests(service_id: &str, from: &str, to: &str, handover_id: &str) ->
                 }
             }
         }
+        let links = working_links_conn(&tx, service_id)?;
+        rep.ended = end_pending_conn(&tx, service_id, links)?;
         rep.rooms = move_rooms_conn(&tx, service_id, to, from, false)?;
         tx.commit().map_err(|e| format!("handover undo commit: {e}"))?;
         Ok(rep)
