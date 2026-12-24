@@ -519,6 +519,11 @@ impl LoginSource for Table {
     }
 }
 
+/// A fake daemon's "answer" that closes the connection without one.
+const NO_ANSWER: u16 = 0;
+/// A fake daemon's "answer" that never comes.
+const NEVER: u16 = 1;
+
 /// A fake daemon: answers each request in turn and hands the raw requests back.
 async fn fake_daemon(answers: Vec<(u16, Value)>) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
     let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -544,6 +549,16 @@ async fn fake_daemon(answers: Vec<(u16, Value)>) -> (String, tokio::sync::mpsc::
                         break;
                     }
                 }
+            }
+            if status == NO_ANSWER {
+                continue;
+            }
+            if status == NEVER {
+                tokio::spawn(async move {
+                    let _open = s;
+                    std::future::pending::<()>().await
+                });
+                continue;
             }
             let text = body.to_string();
             let msg = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
@@ -1014,3 +1029,6 @@ fn an_undecided_k5_puts_its_voice_folders_outside_every_home() {
     assert_eq!(held, tmp.join("k5-voice-held-42"));
     assert_eq!(super::voice_base(false, || PathBuf::from("/h/.k5"), tmp, 42), PathBuf::from("/h/.k5"));
 }
+
+#[path = "kept_no_tests.rs"]
+mod kept_no;

@@ -19,7 +19,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri_plugin_sew_voice::sew_call_client::Recording;
+use tauri_plugin_sew_voice::sew_call_client::{Recording, RecordingRef};
 use tauri_plugin_sew_voice::{
     BoxFuture, ConsentAnswer, ConsentRequired, JoinAnswer, JoinProvider, JoinRequest, ProviderError, RecordingControl, RecordingRequest,
 };
@@ -77,6 +77,96 @@ impl K2Calls {
     }
 }
 
+/// What the provider remembers of the person's answers to a recording notice,
+/// per target, so the desktop keeps a person's no to a recording across a
+/// re-join. [`Self::settle`] decides what a join carries. Per target, not per
+/// room: the engine has one call at a time, and a move renames the call's room.
+/// In memory only, one small entry for each saved server.
+#[derive(Default)]
+pub(super) struct KeptAnswers(std::sync::Mutex<std::collections::HashMap<String, Kept>>);
+
+#[derive(Default)]
+struct Kept {
+    /// The last join was answered with the notice. The engine then holds the
+    /// call, so the answer in its next join is one the person just gave.
+    asked: bool,
+    /// The person's no, while it stands.
+    no: Option<KeptNo>,
+    /// How many noes there were: a yes sent before a no never lifts it.
+    noes: u64,
+}
+
+struct KeptNo {
+    recording: RecordingRef,
+    /// `None` when the person took back a yes: that names no notice.
+    notice_version: Option<u32>,
+}
+
+impl Kept {
+    fn say_no(&mut self, recording: RecordingRef, notice_version: Option<u32>) {
+        self.noes += 1;
+        self.no = Some(KeptNo { recording, notice_version });
+    }
+}
+
+impl KeptAnswers {
+    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Kept>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// An answer given in the call is about to be sent. A no counts from here
+    /// on, whether or not it gets through. The number is for [`Self::confirmed`].
+    pub(super) fn sending(&self, a: &ConsentAnswer) -> u64 {
+        let mut map = self.map();
+        let kept = map.entry(a.target.clone()).or_default();
+        if !a.consent {
+            kept.say_no(RecordingRef::Id(a.recording_id), a.notice_version);
+        }
+        kept.noes
+    }
+
+    /// The server confirmed that answer: a yes lifts the noes before it.
+    pub(super) fn confirmed(&self, a: &ConsentAnswer, noes: u64) {
+        if let Some(kept) = self.map().get_mut(&a.target).filter(|k| a.consent && k.noes == noes) {
+            kept.no = None;
+        }
+    }
+
+    /// A join was answered with the notice. Not for a consent answered that way:
+    /// only a held join's next answer is surely a new one.
+    fn asked(&self, target: &str) {
+        self.map().entry(target.to_string()).or_default().asked = true;
+    }
+
+    /// The answer a join carries: the person's last. While a no stands it is
+    /// that no when the join's notice is about the same recording and version,
+    /// else none, and the server asks. An answer to `"auto"` is for the join it
+    /// was given for. A first join (never one while a call lives) starts anew.
+    fn settle(&self, req: &mut JoinRequest) {
+        let mut map = self.map();
+        if req.recording_notice.is_none() && req.rejoin.is_none() {
+            map.remove(&req.target);
+        }
+        let kept = map.entry(req.target.clone()).or_default();
+        let just_given = std::mem::take(&mut kept.asked);
+        let Some(notice) = &mut req.recording_notice else { return };
+        if notice.consent == Some(false) {
+            kept.say_no(notice.recording_id, notice.notice_version);
+        } else if just_given {
+            kept.no = None;
+        } else if notice.recording_id == RecordingRef::Auto {
+            req.recording_notice = None;
+        } else if let Some(no) = &kept.no {
+            let same_notice = no.notice_version.is_none() || no.notice_version == notice.notice_version;
+            if no.recording == notice.recording_id && same_notice {
+                notice.consent = Some(false);
+            } else {
+                req.recording_notice = None;
+            }
+        }
+    }
+}
+
 /// What [`K2Provider::session_leave`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionLeave {
@@ -90,20 +180,27 @@ pub struct SessionLeave {
 pub const SESSION_LEAVE_ROUTE: &str = "session/leave";
 
 pub struct K2Provider<L: LoginSource> {
-    logins: std::sync::Arc<L>,
+    pub(super) logins: std::sync::Arc<L>,
     /// For loopback and plain http: no proxy setting applies.
     pub(super) direct: reqwest::Client,
     /// For HTTPS to a remote K2 host: the person's proxy settings apply.
     pub(super) proxied: reqwest::Client,
     calls: std::sync::Arc<K2Calls>,
+    pub(super) answers: std::sync::Arc<KeptAnswers>,
 }
 
 /// The plugin holds one; the app keeps another for the leave
-/// ([`Self::session_leave`]). They share the logins, the client and the
-/// call ids.
+/// ([`Self::session_leave`]). They share the logins, the client, the call
+/// ids and the kept answers.
 impl<L: LoginSource> Clone for K2Provider<L> {
     fn clone(&self) -> Self {
-        Self { logins: std::sync::Arc::clone(&self.logins), direct: self.direct.clone(), proxied: self.proxied.clone(), calls: std::sync::Arc::clone(&self.calls) }
+        Self {
+            logins: std::sync::Arc::clone(&self.logins),
+            direct: self.direct.clone(),
+            proxied: self.proxied.clone(),
+            calls: std::sync::Arc::clone(&self.calls),
+            answers: std::sync::Arc::clone(&self.answers),
+        }
     }
 }
 
@@ -122,7 +219,7 @@ impl<L: LoginSource> K2Provider<L> {
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(JOIN_TIMEOUT)
             .build()?;
-        Ok(Self { logins: std::sync::Arc::new(logins), direct, proxied, calls: Default::default() })
+        Ok(Self { logins: std::sync::Arc::new(logins), direct, proxied, calls: Default::default(), answers: Default::default() })
     }
 
     /// The client for a login's `base_url`. Loopback (127.0.0.1, ::1,
@@ -151,7 +248,7 @@ impl<L: LoginSource> K2Provider<L> {
         Ok(SessionLeave { posted: true, status: Some(status) })
     }
 
-    async fn join_inner(&self, req: JoinRequest) -> Result<JoinAnswer, ProviderError> {
+    async fn join_inner(&self, mut req: JoinRequest) -> Result<JoinAnswer, ProviderError> {
         if req.target == LOCAL_TARGET {
             return Err(refused("owner_token_cannot_join", "this computer's K2 has no login of yours to join with"));
         }
@@ -160,6 +257,7 @@ impl<L: LoginSource> K2Provider<L> {
         let login = tokio::task::spawn_blocking(move || logins.login(&target))
             .await
             .map_err(|_| ProviderError::Other("reading the saved login failed".into()))??;
+        self.answers.settle(&mut req);
         let body = join_body(&req);
         let url = format!("{}/cli/voice/join", login.base_url);
         let answer = self.http_for(&login.base_url).post(&url).bearer_auth(&login.token).json(&body).send().await;
@@ -176,7 +274,11 @@ impl<L: LoginSource> K2Provider<L> {
             Err(e) if e.is_timeout() => return Err(refused("join_timeout", "the server didn't answer in time")),
             Err(_) => return Err(ProviderError::Unavailable { retry_after_ms: None }),
         };
-        let answer = answer_from(status, retry_after, &bytes, &login)?;
+        let answer = answer_from(status, retry_after, &bytes, &login).inspect_err(|e| {
+            if matches!(e, ProviderError::ConsentRequired(_)) {
+                self.answers.asked(&req.target);
+            }
+        })?;
         self.calls.note(&req.target, k2_call_id(&bytes).as_deref());
         Ok(answer)
     }
@@ -205,8 +307,11 @@ impl<L: LoginSource> K2Provider<L> {
     }
 
     async fn consent_inner(&self, answer: ConsentAnswer) -> Result<Recording, ProviderError> {
+        let noes = self.answers.sending(&answer);
         let (status, retry, body, login) = self.post_person(&answer.target, "recording/consent", consent_body(&answer)).await?;
-        recording_from(status, retry, &body, &login)
+        let recording = recording_from(status, retry, &body, &login)?;
+        self.answers.confirmed(&answer, noes);
+        Ok(recording)
     }
 
     async fn recording_inner(&self, req: RecordingRequest) -> Result<Recording, ProviderError> {
