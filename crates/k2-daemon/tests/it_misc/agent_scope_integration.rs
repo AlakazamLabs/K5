@@ -78,6 +78,8 @@ impl Fx {
     async fn new() -> Fx {
         let home = k2_core::test_env::TempHome::short();
         k2_core::db::init_for_tests();
+        // As a started server has it: a refusal can offer a card.
+        k2_core::permission::gate::set_server_switch(true);
         let d = test_harness::start(OWNER).await;
         let mut keys = vec![];
         let mut ws = |name: &str| {
@@ -97,6 +99,16 @@ impl Fx {
                 k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{conv}"), &id, None, Some(&conv), "claude", "system", "running").expect("pin");
             }
             let screen = session(&path, &id, SessionOrigin::Agent);
+            {
+                // The session that runs the main conversation, and its
+                // agent may ask for cards.
+                let db = k2_core::db::shared();
+                let conn = db.lock();
+                let live = screen.session_id.to_string();
+                let n = conn.execute("UPDATE workspace_sessions SET active_terminal_id = ?1 WHERE project_id = ?2", [&live, &id]).expect("live session");
+                assert_eq!(n, 1);
+                conn.execute("UPDATE projects SET agents_can_request_permissions = 1 WHERE id = ?1", [&id]).expect("cards");
+            }
             keys.push((id.clone(), screen.clone()));
             Ws { id, handle, path, conv, screen }
         };
@@ -167,10 +179,15 @@ fn on_socket(sock: &Path, method: &str, path: &str, passport: &str, body: &str) 
     (status, raw.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default())
 }
 
+/// All a workspace's screen shows, a line that runs over two rows in one.
+fn on_screen(ws: &Ws) -> String {
+    ws.screen.visible_text_rows().concat()
+}
+
 /// `mark` on the workspace's screen within five seconds.
 fn shows(ws: &Ws, mark: &str) -> bool {
     let end = Instant::now() + Duration::from_secs(5);
-    while !ws.screen.visible_text_rows().join("\n").contains(mark) {
+    while !on_screen(ws).contains(mark) {
         if Instant::now() > end {
             return false;
         }
@@ -228,7 +245,7 @@ async fn browser_notes_to_the_own_workspace_and_from_a_person_are_written_and_po
         let now = files(&ws.path);
         assert_eq!(now.len(), before + 1, "{what}: one details file: {now:?}");
         assert!(now.iter().any(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains(&m))), "{what}: with the notes");
-        assert!(shows(ws, &m), "{what}: typed in its main session");
+        assert!(shows(ws, &m), "{what}: typed in its main session: {out}: {}", on_screen(ws));
     };
     for w in &ways {
         send(&f.own, w.what, &|b| f.ask(w, "POST", "/cli/browser/notes", b));
@@ -339,7 +356,7 @@ async fn an_agent_reaches_no_workspace_through_a_project_it_may_not_add_it_to() 
     let (status, out) = f.person(OWNER, "POST", &format!("{PG}/msg"), &json!({ "group": theirs, "body": last }));
     assert_eq!(status, 200, "{out}");
     assert!(shows(&f.other, &last), "a person's line arrives");
-    let screen = f.other.screen.visible_text_rows().join("\n");
+    let screen = on_screen(&f.other);
     assert!(marks.iter().all(|m| !screen.contains(m)), "{screen}");
 }
 
@@ -359,8 +376,8 @@ async fn an_agent_makes_a_project_with_a_connected_agent_and_talks_in_it() {
         ok("add-member", json!({ "group": name, "workspace": f.peer.handle }));
         ok("set-poc", json!({ "group": name, "workspace": f.peer.handle }));
         let m = mark();
-        ok("msg", json!({ "group": name, "body": m }));
-        assert!(shows(&f.peer, &m), "{}: the point of contact gets the line", w.what);
+        let posted = ok("msg", json!({ "group": name, "body": m }));
+        assert!(shows(&f.peer, &m), "{}: the point of contact gets the line: {posted}: {}", w.what, on_screen(&f.peer));
         let (status, out) = f.ask(w, "GET", &format!("{PG}/messages?group={}", made["id"].as_str().expect("id")), &Value::Null);
         assert!(status == 200 && out.to_string().contains(&m), "{}: {out}", w.what);
         ok("delete", json!({ "group": name }));
