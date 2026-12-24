@@ -53,6 +53,7 @@ import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
 import { NAV_COLLAPSE_GAP_PX } from '@/components/Sidebar/SidebarCollapseButton'
 import { NavCountTag } from '@/components/Sidebar/NavSection'
 import { useProjectsStore } from '@/stores/projects'
+import { gridLayout } from '@/lib/desktop-mode/sidebar-tiles'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { useSidebarStore } from '@/stores/sidebar'
 import { useHoverTipsStore } from '@/stores/hover-tips'
@@ -170,14 +171,20 @@ describe('desktop sidebar tiles: the rail names what it shows', () => {
 })
 
 describe('desktop sidebar tiles: the open sidebar shares its edges', () => {
-  it("guard: the grid's plates run the rows' 12px edges (a tile is its whole cell)", () => {
+  it("guard: the grid keeps the phone's spacing, scaled: a tile is its whole cell, equal room left and right", () => {
     const { container } = render(<DesktopSidebarTiles />)
     const metrics = JSON.parse(container.querySelector('[data-desktop-sidebar-tiles]')!.getAttribute('data-dsl-metrics')!)
-    const cell = metrics.cell as number
+    const g = gridLayout(metrics.sidebarWidth as number)
+    expect(metrics.cell).toBe(g.tile)
+    expect(metrics.picture).toBe(g.picture)
     const tiles = Array.from(container.querySelectorAll<HTMLElement>('[data-desktop-sidebar-grid] [data-sidebar-tile]'))
     expect(tiles.length).toBeGreaterThan(0)
-    for (const t of tiles) expect(parseFloat(t.style.width)).toBeCloseTo(cell, 1)
-    expect((container.querySelector('[data-desktop-sidebar-grid]') as HTMLElement).style.paddingLeft).toBe('12px')
+    for (const t of tiles) expect(parseFloat(t.style.width)).toBeCloseTo(g.tile, 1)
+    const grid = container.querySelector('[data-desktop-sidebar-grid]') as HTMLElement
+    expect(parseFloat(grid.style.paddingLeft)).toBe(g.side)
+    expect(parseFloat(grid.style.paddingRight)).toBe(g.side)
+    expect(parseFloat(grid.style.columnGap)).toBe(g.colGap)
+    expect(parseFloat(grid.style.rowGap || '0')).toBe(g.rowGap)
   })
 
   it("guard: the picker row shares the footer's right edges: the footer's gap, a 32px button", () => {

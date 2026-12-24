@@ -120,12 +120,15 @@ describe('the collapsed rail: as wide as the window buttons', () => {
     expect(px(resolve(tilesRail, {}))).toBe(78)
   })
 
-  it('guard: the pictures shrink with it (58px, 63px) and each tile keeps a 44px target', () => {
+  it('guard: the pictures shrink with it (49px, 52px: equal room each side, the unread dot in it) and each tile keeps a 44px target', () => {
     const terminal = px(resolve('var(--k2-rail-w)', { ...looks.terminal, ...macShell }))
     const glass = px(resolve('var(--k2-rail-w)', { ...looks.glass, ...macShell }))
-    expect(railPicture(terminal)).toBe(58)
-    expect(railPicture(glass)).toBe(63)
-    for (const w of [terminal, glass]) {
+    // Inside the edge lines: Terminal's rail draws one at its right, Glass's
+    // tile edge runs round it.
+    const inner = { terminal: terminal - 1, glass: glass - 2 }
+    expect(railPicture(inner.terminal)).toBe(49)
+    expect(railPicture(inner.glass)).toBe(52)
+    for (const w of [inner.terminal, inner.glass]) {
       // The tile is the column (the rail less 4px a side); its picture with
       // the plate's 6px above and below.
       expect(w - 8).toBeGreaterThanOrEqual(44)

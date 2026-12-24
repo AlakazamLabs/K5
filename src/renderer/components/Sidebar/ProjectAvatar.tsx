@@ -5,6 +5,7 @@ import { useState, useEffect, type CSSProperties } from 'react'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { primaryScope } from '@/kessel/server-scope'
 import { chamferCutFor } from '@/components/Thread/chamfer'
+import { tileInitials } from '@/lib/desktop-mode/sidebar-tiles'
 
 // Cache icon results across component instances
 type IconResult = { found: boolean; dataUrl: string | null }
@@ -54,6 +55,11 @@ interface ProjectAvatarProps {
   /** The initial's size as a share of `size` (default 0.5; Desktop mode's
    *  agent tiles use the phone's 26/74). */
   letterScale?: number
+  /** Desktop mode's agent tiles: the phone's Home picture. No project-colour
+   *  border; a rim layer over the picture or the letters (its look is the
+   *  tiles' stylesheet's: Glass the tile edge and sheen, Terminal none);
+   *  white letters, two of them by the phone's rule. Off everywhere else. */
+  tile?: boolean
 }
 
 export default function ProjectAvatar({
@@ -64,7 +70,8 @@ export default function ProjectAvatar({
   iconUrl: iconUrlProp,
   size = 28,
   fetchIcon = true,
-  letterScale = 0.5
+  letterScale = 0.5,
+  tile = false
 }: ProjectAvatarProps): React.JSX.Element {
   const [iconUrl, setIconUrl] = useState<string | null>(() => {
     if (iconUrlProp) return iconUrlProp
@@ -115,10 +122,12 @@ export default function ProjectAvatar({
     }
   }, [projectPath, iconUrlProp, projectId, fetchIcon])
 
-  const firstLetter = projectName.charAt(0).toUpperCase()
+  const firstLetter = tile ? tileInitials(projectName) : projectName.charAt(0).toUpperCase()
   // Terminal's cut, sized like every other control. `--k2-ch-bw` tells the
-  // shared edge how thick this border is, so the diagonal matches it.
-  const cutVars = { '--k2-ch-cut': `${chamferCutFor(size)}px`, '--k2-ch-bw': '2px' } as CSSProperties
+  // shared edge how thick this border is, so the diagonal matches it (a
+  // tile's picture: the 1px edge its stylesheet draws).
+  const cutVars = { '--k2-ch-cut': `${chamferCutFor(size)}px`, '--k2-ch-bw': tile ? '1px' : '2px' } as CSSProperties
+  const rim = tile ? <span className="dsl-rim" aria-hidden /> : null
 
   if (iconUrl) {
     return (
@@ -126,11 +135,12 @@ export default function ProjectAvatar({
         className="flex-shrink-0"
         data-k2-chamfer="surface"
         data-k2-avatar=""
+        data-tile-avatar={tile ? 'picture' : undefined}
         style={{
           ...cutVars,
           width: size,
           height: size,
-          border: `2px solid ${projectColor}`,
+          border: tile ? undefined : `2px solid ${projectColor}`,
           display: 'block',
         }}
       >
@@ -145,6 +155,7 @@ export default function ProjectAvatar({
             display: 'block',
           }}
         />
+        {rim}
       </span>
     )
   }
@@ -155,13 +166,14 @@ export default function ProjectAvatar({
         className="flex items-center justify-center"
         data-k2-chamfer="surface"
         data-k2-avatar=""
+        data-tile-avatar={tile ? 'letter' : undefined}
         style={{
           ...cutVars,
           '--k2-ch-bw': '0px',
           width: size,
           height: size,
           backgroundColor: loaded ? projectColor : 'var(--color-bg-elevated)',
-          color: 'var(--color-on-accent)',
+          color: tile ? 'white' : 'var(--color-on-accent)',
           fontSize: size * letterScale,
           fontWeight: 700,
           lineHeight: 1,
@@ -170,6 +182,7 @@ export default function ProjectAvatar({
         } as CSSProperties}
       >
         {firstLetter}
+        {rim}
       </span>
     </span>
   )

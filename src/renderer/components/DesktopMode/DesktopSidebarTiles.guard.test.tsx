@@ -89,7 +89,8 @@ describe('desktop sidebar tiles: styles', () => {
     const css = noComments(read('desktop-sidebar-tiles.css'))
     for (const rule of css.split('}')) {
       const sel = rule.split('{')[0].trim()
-      if (!sel || sel.startsWith('@')) continue
+      // A keyframe step (the working pulse's) is not a selector.
+      if (!sel || sel.startsWith('@') || /^(\d+(\.\d+)?%|from|to)$/.test(sel)) continue
       for (const part of sel.split(',')) expect(part, part).toMatch(/\.dsl-root(\s|$)/)
     }
   })

@@ -6,8 +6,9 @@
 //   - Open: the phone's Home grid on top (the first 9 agents, 3 columns),
 //     today's rows for the rest.
 //
-// Sizes follow the watch's TileMetrics rule: every size on a tile scales
-// from its picture, with the phone's 74px picture as the base.
+// Every size on a tile is the phone's Home tile scaled from its picture,
+// with the phone's 74px picture as the base; the open grid keeps the
+// phone's spacing, scaled to the sidebar's width.
 
 /** To the nearest half pixel. */
 export function half(x: number): number {
@@ -22,13 +23,14 @@ export const TILE_LETTER_SCALE = 26 / 74
 
 export interface TileMetrics {
   picture: number
-  /** The mark's colour, ring outside it. */
+  /** The mark's colour, ring outside it (the disc). */
   mark: number
-  /** The page-colour ring round marks and the unread dot. */
+  /** The page-colour ring round a mark. */
   ring: number
+  /** The unread dot: a plain dot, no ring (the phone's). */
   dot: number
   rowGap: number
-  /** The name's font size (semibold, one line). */
+  /** The name's font size (semibold, one line): the phone's 12px. */
   name: number
   /** The needs-you ring round the picture: its width and how far out its
    *  outer edge sits. */
@@ -38,33 +40,49 @@ export interface TileMetrics {
   markInset: number
   /** How far left of the picture the unread dot's box starts. */
   dotPull: number
+  /** The working pulse: the band that breathes out round the mark. */
+  pulse: number
 }
 
-/** TileMetrics (the watch's HomeView rule): scaled(x) = x * picture / 74. */
+/** The phone's Home tile, scaled to the picture: scaled(x) = x * picture / 74.
+ *  A mark's box is the phone's 20px (its 2.5px page-colour ring inside), the
+ *  unread dot its 10px plain dot 14px left of the picture, centred on it;
+ *  the working pulse its 6px band. The name is the phone's 12px at every
+ *  size. */
 export function tileMetrics(picture: number): TileMetrics {
   const s = (x: number): number => (x * picture) / BASE_PICTURE
   const ring = Math.max(1.5, half(s(2.5)))
-  const dot = half(s(12))
   return {
     picture,
-    mark: half(s(16)),
+    mark: half(s(20)) - 2 * ring,
     ring,
-    dot,
+    dot: Math.max(6, half(s(10))),
     rowGap: half(s(12)),
-    name: Math.max(12, half(s(13.6))),
+    name: 12,
     nyWidth: ring,
     nyOut: ring * 2,
     markInset: half(s(1)),
-    // The watch pulls the dot left by 0.68 x its size with the ring, so it
-    // cuts into the picture's edge.
-    dotPull: half(0.68 * (dot + 2 * ring)),
+    dotPull: half(s(14)),
+    pulse: half(s(6)),
   }
 }
 
-/** The collapsed rail's picture: one watch column the rail's width, 4px
- *  in at each side, the picture 0.835 of it. */
-export function railPicture(railWidth: number): number {
-  return Math.round(Math.max(40, railWidth - 8) * 0.835)
+/** The plate's inset from the column's edge (the rail's column sits 4px in
+ *  at each side). */
+export const RAIL_PLATE_INSET = 4
+
+/** The collapsed rail's picture, from the rail's width inside its edge
+ *  lines: centred, with equal room at the left and right, and the left room
+ *  holding the unread dot clear of the picture and inside the plate (half a
+ *  pixel in from the plate's edge). Whole-pixel gaps. 82px (Glass's 84px
+ *  rail) gives 52; 77px (Terminal's 78px) gives 49. */
+export function railPicture(innerWidth: number): number {
+  for (let p = Math.floor(innerWidth); p >= 24; p--) {
+    const side = (innerWidth - p) / 2
+    if (!Number.isInteger(side)) continue
+    if (side - tileMetrics(p).dotPull >= RAIL_PLATE_INSET + 0.5) return p
+  }
+  return 24
 }
 
 /** The rail's Active zone: the watch's own two columns (4px edges, a 6px
@@ -73,20 +91,70 @@ export function railActivePicture(railWidth: number): number {
   return Math.round(Math.max(24, (railWidth - 2 * 4 - 6) / 2) * 0.835)
 }
 
-/** The open grid: 3 columns across the sidebar, 12px in at each side (the
- *  rows' own inset); the picture 0.75 of a column so the unread dot and the
- *  selected plate keep room, never past the phone's 74. */
-export const GRID_SIDE = 12
+/** The phone's Home grid holds the first 9 rows, 3 columns. */
 export const GRID_COLS = 3
-/** The phone's Home grid holds the first 9 rows. */
 export const GRID_COUNT = 9
 
-export function gridCell(sidebarWidth: number): number {
-  return (sidebarWidth - 2 * GRID_SIDE) / GRID_COLS
+/** The phone's Home grid (pinGrid.ts): 74px pictures, a 37px column gap and
+ *  a 14px row gap, 6px from the screen's edge to the cells. Here each tile
+ *  is its picture plus the phone's 14px dot room and 4px of plate at each
+ *  side (110px), so the tiles sit 29px apart and the plate never reaches the
+ *  dot; the grid keeps 4px from the sidebar's edges. Wide enough (396px),
+ *  it is the phone's at its size, centred; narrower, every measure scales
+ *  down together, so the picture keeps the phone's share of the width. */
+export const GRID_EDGE = 4
+const GRID_TILE = BASE_PICTURE + 2 * (14 + 4)
+const GRID_GAP = 37 - 2 * 4
+
+export interface GridLayout {
+  /** The scale against the phone (1 at 396px and up). */
+  scale: number
+  picture: number
+  /** A tile's width (its plate). */
+  tile: number
+  /** The gap between two tiles' plates. */
+  colGap: number
+  /** The room at each side, left and right the same. */
+  side: number
+  /** The plate's room above and below the picture and name. */
+  padY: number
+  /** The gap between two rows' plates (the phone's 14px less the plates'). */
+  rowGap: number
+  /** Picture to name: the phone's 8px; 13px with the server pill. */
+  nameGap: number
+}
+
+export function gridLayout(sidebarWidth: number): GridLayout {
+  const scale = Math.max(0.3, Math.min(1, (sidebarWidth - 2 * GRID_EDGE) / (GRID_COLS * GRID_TILE + (GRID_COLS - 1) * GRID_GAP)))
+  const tile = GRID_TILE * scale
+  const colGap = GRID_GAP * scale
+  const picture = Math.round(BASE_PICTURE * scale)
+  const side = (sidebarWidth - GRID_COLS * tile - (GRID_COLS - 1) * colGap) / 2
+  const m = tileMetrics(picture)
+  const padY = Math.max(m.nyOut + 1, Math.round(4 * scale))
+  return {
+    scale,
+    picture,
+    tile: Number(tile.toFixed(2)),
+    colGap: Number(colGap.toFixed(2)),
+    side: Number(side.toFixed(2)),
+    padY,
+    rowGap: Math.max(0, Math.round(14 * scale) - 2 * padY),
+    nameGap: Math.round(8 * scale),
+  }
 }
 
 export function gridPicture(sidebarWidth: number): number {
-  return Math.min(BASE_PICTURE, Math.floor(gridCell(sidebarWidth) * 0.75))
+  return gridLayout(sidebarWidth).picture
+}
+
+/** A tile's letters: the phone's rule (agentRow.ts skinInitials): the first
+ *  letter of the first two words, split at spaces, hyphens and underscores. */
+export function tileInitials(name: string): string {
+  const parts = String(name).trim().split(/[\s\-_]+/).filter(Boolean)
+  const first = Array.from(parts[0] || '?')[0] ?? '?'
+  const second = parts[1] ? (Array.from(parts[1])[0] ?? '') : ''
+  return (first + second).toUpperCase()
 }
 
 /** The one mark a tile shows, by the desktop's rank: needs-you > failed >
@@ -119,17 +187,27 @@ export const PILL_BELOW = 9
 export const PILL_ABOVE = PILL_HEIGHT - PILL_BELOW
 export const PILL_NAME_GAP = 2
 
-/** The name's gap under the picture with a pill (never less than without):
- *  the phone's grows from 8 to 13 for the pill; here it clears the pill. */
-export function pillNameGap(nameGap: number): number {
-  return Math.max(nameGap, PILL_BELOW + PILL_NAME_GAP)
+/** The name's gap under the picture with a pill: the phone's grows from 8
+ *  to 13 for the pill (its 9px under the picture, then 4px), scaled to the
+ *  picture, never less than the pill plus PILL_NAME_GAP. */
+export function pillNameGap(picture: number): number {
+  return PILL_BELOW + Math.max(PILL_NAME_GAP, half((4 * picture) / BASE_PICTURE))
+}
+
+/** The pill's widest: the phone's 84px on its 74px picture, scaled, and
+ *  never past the tile less 2px a side. */
+export function pillMaxWidth(picture: number, tileWidth: number): number {
+  return Math.min(half((84 * picture) / BASE_PICTURE), tileWidth - 4)
 }
 
 /** Where a status mark sits with a pill: the phone's place (up the picture's
- *  right side, 12 up and 2 out on its 74px picture), scaled to the tile, so
- *  the pill never covers it. */
+ *  right side, 12 up and 2 out on its 74px picture, 4px over the pill),
+ *  scaled to the tile, so the pill never covers it. */
 export function pillMarkPlace(picture: number): { right: number; bottom: number } {
-  return { right: half((-2 * picture) / BASE_PICTURE), bottom: half((12 * picture) / BASE_PICTURE) }
+  const s = picture / BASE_PICTURE
+  // The pill keeps its size as the picture shrinks: the mark keeps the
+  // phone's 4px over the pill's top, scaled, whatever the picture.
+  return { right: half(-2 * s), bottom: Math.max(half(12 * s), PILL_ABOVE + half(4 * s)) }
 }
 
 /** The server the tiles show, in the server picker's own words: its name,

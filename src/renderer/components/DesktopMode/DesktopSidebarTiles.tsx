@@ -15,16 +15,19 @@
 // today's Active drawer, the focus group picker (when groups are on) and
 // today's footer, at the foot.
 //
-// Each tile: the agent's own avatar (Terminal's cut square, Glass round),
-// one mark on its lower right by the desktop's rank, the unread dot cut
-// into its left edge, the steady needs-you ring round it, and a calm plate
-// (the rows' selected wash, with a 3:1 edge) behind the selected one. Sizes
-// scale from the picture (the watch's TileMetrics,
-// lib/desktop-mode/sidebar-tiles.ts).
+// Each tile is the phone's Home tile: the agent's own picture (Terminal's
+// cut square, Glass round with the phone's rim and sheen), one mark on its
+// lower right by the desktop's rank (working a green dot that pulses,
+// monitoring an accent dot, done and failed a check or cross, needs-you a
+// triangle), the plain unread dot in the gap left of it, the steady
+// needs-you ring round it, and a calm plate (the rows' selected wash, with
+// a 3:1 edge) behind the selected one. Sizes scale from the picture, and
+// the open grid keeps the phone's spacing (lib/desktop-mode/sidebar-tiles.ts).
 // Right-click opens the row's own menu (agent-row-menu.ts); a drag reorders
 // with the rows' gesture and writes the same canonical order (pins stay
 // among pins). Nothing moves but the working grid's own cells (opacity
-// only, still under Reduce motion). No :has(), and no style element per tile.
+// only, still under Reduce motion) and the working mark's pulse (off under
+// Reduce motion). No :has(), and no style element per tile.
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
@@ -46,7 +49,6 @@ import { leadAgentOf, tourAgentRowId } from '@/lib/tours/first-agent'
 import { useTip } from '@/lib/tip'
 import { useAgentStatus } from '@/components/AgentStatus/useAgentStatus'
 import { showsNeedsYouRing } from '@/lib/agent-status'
-import { StatusGlyph, WorkingGrid } from '@/components/AgentStatus/StatusGlyphs'
 import ProjectAvatar from '@/components/Sidebar/ProjectAvatar'
 import ResizeHandle from '@/components/Sidebar/ResizeHandle'
 import WorktreeDialog from '@/components/Sidebar/WorktreeDialog'
@@ -68,13 +70,12 @@ import { ELLIPSIS } from '@/components/FileTree/middleEllipsis'
 import {
   GRID_COLS,
   GRID_COUNT,
-  GRID_SIDE,
   TILE_LETTER_SCALE,
   cutRing,
   dropMarkAt,
-  gridCell,
-  gridPicture,
+  gridLayout,
   pillMarkPlace,
+  pillMaxWidth,
   pillNameGap,
   railActivePicture,
   railServerLabel,
@@ -180,21 +181,26 @@ function useZoneDrop(zones: Record<Zone, string[]>): (zone: Zone, projectId: str
   )
 }
 
-/** The element's laid-out width (0 until measured). */
-function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
+/** The element's laid-out width (0 until measured), and its width inside
+ *  its edge lines (clientWidth; 0 until measured). */
+function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number, number] {
   const ref = useRef<T>(null)
   const [w, setW] = useState(0)
+  const [inner, setInner] = useState(0)
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    const update = (): void => setW(el.getBoundingClientRect().width)
+    const update = (): void => {
+      setW(el.getBoundingClientRect().width)
+      setInner(el.clientWidth)
+    }
     update()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(update)
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  return [ref, w]
+  return [ref, w, inner]
 }
 
 // ── The name: shrunk, then cut at its end ───────────────────────────────
@@ -267,25 +273,42 @@ const MARK_FILL: Record<'failed' | 'done' | 'working' | 'monitoring', string> = 
   monitoring: 'var(--dsl-mon)',
 }
 
-/** Needs-you's triangle without its "!" (the page-colour backing, and
- *  the plate's wash over it as on the discs' rings). */
+/** Terminal's needs-you: its sharp triangle without its "!" (the
+ *  page-colour backing, and the plate's wash over it as on the discs'
+ *  rings), and with its heavy "!" cut out. */
 const TRIANGLE_SOLID = 'M12 6.349 L19.256 18.3 L4.744 18.3 Z'
 const TRIANGLE_CUT = 'M12 6.349 L19.256 18.3 L4.744 18.3 Z M10.2 10.2 h3.6 v4.2 h-3.6 Z M10.2 14.8 h3.6 v3.2 h-3.6 Z'
+/** Glass's needs-you: the phone's (ActivityMark.tsx), lucide's TriangleAlert
+ *  outline with its rounded corners and its lighter "!" cut out (even-odd),
+ *  full size in its 24-unit box; and the outline alone for its backing. */
+const TRIANGLE_ROUND = 'M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3z'
+const TRIANGLE_ROUND_CUT = TRIANGLE_ROUND + 'M13 9a1 1 0 0 0-2 0v4a1 1 0 0 0 2 0z' + 'M13 17a1 1 0 0 0-2 0a1 1 0 0 0 2 0z'
+/** Done and failed: the phone's check and cross, cut out of the badge disc
+ *  (scaled 0.62 about the centre, 2.6 units of weight, square caps, mitred). */
+const CHECK_PATH = 'M4.5 12.5 L9.5 17.5 L19.5 6.5'
+const CROSS_PATH = 'M6.5 6.5 L17.5 17.5 M17.5 6.5 L6.5 17.5'
+const GLYPH_SCALE = 0.62
+const GLYPH_STROKE = 2.6
 
-/** One mark on the picture's lower right, in a ring of the page colour:
- *  the desktop's own glyph cut out of a status-coloured disc; needs-you is
- *  its triangle (the one mark that isn't round). */
+/** One mark on the picture's lower right, the phone's: a plain disc in a
+ *  ring of the page colour (working green with its pulse, monitoring the
+ *  accent), done and failed a disc with the check or cross cut out, needs-you
+ *  the triangle (Glass the phone's rounded one, Terminal its own sharp one).
+ *  The box is the phone's 20px, its ring inside it. */
 function TileMarkView({ mark, m, title, place }: { mark: NonNullable<ReturnType<typeof tileMark>>; m: TileMetrics; title: string; place?: { right: number; bottom: number } }): React.JSX.Element {
   const box = m.mark + 2 * m.ring
   const pos: CSSProperties = { right: place?.right ?? m.markInset, bottom: place?.bottom ?? m.markInset, width: box, height: box }
   if (mark === 'needs-you') {
-    // The triangle's ink is about 0.6 of its 24 box: drawn 1.62x the
-    // discs' box (same centre), so it reads as large as a disc.
+    // Terminal: the triangle's ink is about 0.6 of its 24 box: drawn 1.62x
+    // the discs' box (same centre), so it reads as large as a disc.
     const big = box * 1.62
     const units = (24 / big) * m.ring * 2
+    // Glass: the phone's, its box the disc's, the ring stroked outside it.
+    const ringUnits = (2 * m.ring * 24) / box
     return (
       <span className="dsl-mark" data-tile-mark="needs-you" role="img" aria-label={title} style={pos}>
         <svg
+          className="dsl-tri-t"
           width={big}
           height={big}
           viewBox="0 0 24 24"
@@ -296,15 +319,34 @@ function TileMarkView({ mark, m, title, place }: { mark: NonNullable<ReturnType<
           <path className="dsl-tri-wash" d={TRIANGLE_SOLID} strokeWidth={units} />
           <path d={TRIANGLE_CUT} fillRule="evenodd" fill="var(--dsl-ny)" />
         </svg>
+        <svg className="dsl-tri-g" width={box} height={box} viewBox="0 0 24 24" aria-hidden style={{ position: 'absolute', inset: 0, overflow: 'visible' }}>
+          <path className="dsl-tri-back" d={TRIANGLE_ROUND} strokeWidth={ringUnits} />
+          <path className="dsl-tri-wash" d={TRIANGLE_ROUND} strokeWidth={ringUnits} />
+          <path d={TRIANGLE_ROUND_CUT} fillRule="evenodd" fill="var(--dsl-ny)" />
+        </svg>
       </span>
     )
   }
+  const glyph = mark === 'done' ? CHECK_PATH : mark === 'failed' ? CROSS_PATH : null
+  // The phone's glyph sits in its 18-unit badge; here the badge is the disc.
+  const glyphScale = GLYPH_SCALE * ((m.mark * 24) / box / 18)
   return (
     <span className="dsl-mark" data-tile-mark={mark} role="img" aria-label={title} style={pos}>
+      {mark === 'working' && <span className="dsl-pulse" aria-hidden style={{ inset: -m.pulse, borderWidth: m.pulse }} />}
       <RingedDisc box={box} disc={m.mark} fill={MARK_FILL[mark]} />
-      <span className="dsl-glyph" style={{ inset: m.ring }}>
-        {mark === 'working' ? <WorkingGrid size={m.mark} /> : <StatusGlyph status={mark} size={Math.round(m.mark * 0.92)} />}
-      </span>
+      {glyph && (
+        <svg className="dsl-disc-svg" width={box} height={box} viewBox="0 0 24 24" aria-hidden>
+          <path
+            className="dsl-glyph-cut"
+            d={glyph}
+            transform={`translate(12 12) scale(${glyphScale.toFixed(4)}) translate(-12 -12)`}
+            fill="none"
+            strokeWidth={GLYPH_STROKE / GLYPH_SCALE}
+            strokeLinecap="square"
+            strokeLinejoin="miter"
+          />
+        </svg>
+      )}
     </span>
   )
 }
@@ -323,19 +365,17 @@ function RingedDisc({ box, disc, fill }: { box: number; disc: number; fill: stri
   )
 }
 
-/** The unread dot, cut into the picture's left edge (the watch's). */
+/** The unread dot, the phone's: a plain dot (no ring) in the gap left of the
+ *  picture, clear of it, centred on it. Accent unread, grey muted. */
 function UnreadDot({ m, muted, count }: { m: TileMetrics; muted: boolean; count: number }): React.JSX.Element {
-  const box = m.dot + 2 * m.ring
   return (
     <span
       className="dsl-dot"
       data-tile-unread={muted ? 'muted' : 'unread'}
       role="img"
       aria-label={muted ? `${count} unread (muted)` : `${count} unread`}
-      style={{ left: -m.dotPull, top: (m.picture - box) / 2, width: box, height: box }}
-    >
-      <RingedDisc box={box} disc={m.dot} fill={muted ? 'var(--dsl-muted)' : 'var(--dsl-unread)'} />
-    </span>
+      style={{ left: -m.dotPull, top: (m.picture - m.dot) / 2, width: m.dot, height: m.dot, background: muted ? 'var(--dsl-muted)' : 'var(--dsl-unread)' }}
+    />
   )
 }
 
@@ -406,7 +446,8 @@ function AgentTile({
   const mark = tileMark(view)
   const markTitle = mark === 'working' ? view.workingTitle || 'Working' : view.title
   const hasUnread = !!unread && unread.unread > 0
-  const weight = hasUnread && !unread!.muted ? 700 : 600
+  // The phone's name: semibold whatever is unread (the dot says it).
+  const weight = 600
   const fit = named ? fittedName(project.name, m.name, weight, width - 8) : null
   // What the tile shows of the name ('' with no name drawn): the tip then
   // carries the whole name whatever the setting, as a cut-off name's does.
@@ -444,14 +485,15 @@ function AgentTile({
           iconUrl={project.iconUrl}
           size={m.picture}
           letterScale={TILE_LETTER_SCALE}
+          tile
         />
         {hasUnread && <UnreadDot m={m} muted={unread!.muted} count={unread!.unread} />}
         {mark && <TileMarkView mark={mark} m={m} title={markTitle} place={server ? pillMarkPlace(m.picture) : undefined} />}
         {server && (
           // The server pill: over the picture's bottom edge, centred, cut
-          // with an ellipsis at the picture's width (its tip and the tile's
-          // accessible name keep the whole name).
-          <span className="dsl-chip" data-tile-server="" data-k2-chamfer="chip" aria-hidden title={tip(server)} style={{ maxWidth: m.picture }}>
+          // with an ellipsis at the phone's width (84 on its 74px picture;
+          // its tip and the tile's accessible name keep the whole name).
+          <span className="dsl-chip" data-tile-server="" data-k2-chamfer="chip" aria-hidden title={tip(server)} style={{ maxWidth: pillMaxWidth(m.picture, width) }}>
             {server}
           </span>
         )}
@@ -460,7 +502,7 @@ function AgentTile({
         <span
           className="dsl-name"
           data-tile-name=""
-          style={{ fontSize: fit.size, lineHeight: `${Math.round(m.name * 1.25)}px`, fontWeight: weight, marginTop: server ? pillNameGap(nameGap) : nameGap, maxWidth: width - 8 }}
+          style={{ fontSize: fit.size, lineHeight: `${Math.round(m.name * 1.25)}px`, fontWeight: weight, marginTop: server ? Math.max(nameGap, pillNameGap(m.picture)) : nameGap, maxWidth: width - 8 }}
         >
           {shown}
         </span>
@@ -524,15 +566,19 @@ export function DesktopRailTiles(): React.JSX.Element {
   const picker = useFocusPicker()
   const tourId = useTourAgentId([...pinned, ...rest].map((p) => p.id))
   const server = useTileServer()
-  const [ref, measured] = useWidth<HTMLDivElement>()
+  const [ref, measured, measuredInner] = useWidth<HTMLDivElement>()
   const railWidth = measured || 84
-  const m = tileMetrics(railPicture(railWidth))
+  // Inside the rail's edge lines: the tiles centre in it, with the same room
+  // at the left and the right, the left holding the unread dot.
+  const inner = measuredInner || railWidth - 2
+  const m = tileMetrics(railPicture(inner))
   const am = tileMetrics(railActivePicture(railWidth))
-  const colW = Math.max(0, railWidth - 8)
+  const colW = Math.max(0, inner - 8)
   // The plate's room above and below the picture comes out of the row gap;
   // enough that the needs-you ring (2 rings out) clears the plate's edge.
   const padY = 6
-  const nameGap = Math.max(3, Math.round((3 * m.picture) / 74))
+  // Picture to name: the phone's 8px, scaled to the picture.
+  const nameGap = Math.max(3, Math.round((8 * m.picture) / 74))
   const gap = Math.max(0, m.rowGap - 2 * padY)
   const activePadY = Math.ceil(am.nyOut + 2)
   const activeNameGap = Math.max(2, Math.round((3 * am.picture) / 74))
@@ -590,7 +636,7 @@ export function DesktopRailTiles(): React.JSX.Element {
       data-material="tile"
       data-nav-rail=""
       data-desktop-rail-tiles=""
-      data-dsl-metrics={metricsAttr(m, { railWidth, column: colW, nameGap, tileGap: gap, padY, activePicture: am.picture })}
+      data-dsl-metrics={metricsAttr(m, { railWidth, inner, column: colW, nameGap, tileGap: gap, padY, activePicture: am.picture })}
       className="dsl-root flex flex-col items-center h-full bg-[var(--color-bg-surface)] border-r border-[var(--color-border)] flex-shrink-0"
       style={{ width: RAIL_WIDTH }}
     >
@@ -723,10 +769,12 @@ export function DesktopSidebarTiles(): React.JSX.Element {
   const server = useTileServer()
   const [ref, measured] = useWidth<HTMLDivElement>()
   const w = measured || 240
-  const cell = gridCell(w)
-  const m = tileMetrics(gridPicture(w))
-  const padY = 6
-  const nameGap = Math.round((8 * m.picture) / 74)
+  // The phone's Home grid, scaled to the sidebar (lib/desktop-mode/sidebar-tiles.ts).
+  const g = gridLayout(w)
+  const cell = g.tile
+  const m = tileMetrics(g.picture)
+  const padY = g.padY
+  const nameGap = g.nameGap
   const all = useMemo(() => [...pinned.map((p) => ({ p, zone: 'pinned' as Zone })), ...rest.map((p) => ({ p, zone: 'unpinned' as Zone }))], [pinned, rest])
   const tourId = useTourAgentId(all.map(({ p }) => p.id))
   const grid = all.slice(0, GRID_COUNT)
@@ -775,7 +823,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
       ref={ref}
       className="dsl-root relative flex flex-col h-full"
       data-desktop-sidebar-tiles=""
-      data-dsl-metrics={metricsAttr(m, { sidebarWidth: w, cell: Number(cell.toFixed(2)), nameGap, padY })}
+      data-dsl-metrics={metricsAttr(m, { sidebarWidth: w, cell, colGap: g.colGap, side: g.side, gridRowGap: g.rowGap, nameGap, padY })}
     >
       <ResizeHandle />
       <div ref={scrollRef} className="flex-1 overflow-y-auto overflow-x-hidden" data-agents-nav-list="">
@@ -790,7 +838,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
               data-desktop-sidebar-grid=""
               role="group"
               aria-label="Workspaces"
-              style={{ gridTemplateColumns: `repeat(${GRID_COLS}, ${cell}px)`, padding: `8px ${GRID_SIDE}px 10px`, rowGap: 2 }}
+              style={{ gridTemplateColumns: `repeat(${GRID_COLS}, ${cell}px)`, padding: `8px ${g.side}px 10px`, columnGap: g.colGap, rowGap: g.rowGap }}
             >
               {grid.map(({ p, zone }) => (
                 <div

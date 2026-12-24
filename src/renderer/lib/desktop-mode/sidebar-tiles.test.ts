@@ -2,7 +2,7 @@
 // Desktop mode's sidebar as agent tiles: the pure rules, fail loud.
 //   - the order is today's nav order (pins, then the list under the focus
 //     group picker), by the nav's own rule; status never moves an agent;
-//   - sizes follow the watch's TileMetrics rule;
+//   - sizes are the phone's Home tile, scaled; the open grid its spacing;
 //   - one mark by the desktop's rank;
 //   - the open form's drag reads a grid then rows in reading order.
 
@@ -11,12 +11,19 @@ import { navListedProjects } from '@/components/Sidebar/Sidebar'
 import { workingAgents, type RetiredInfo } from '@/lib/agent-retire'
 import { DROP_LINE_CAP_PX } from '@/components/Sidebar/row-drag-reorder'
 import {
+  PILL_ABOVE,
+  RAIL_PLATE_INSET,
   dropMarkAt,
+  gridLayout,
   gridPicture,
+  pillMarkPlace,
+  pillMaxWidth,
+  pillNameGap,
   railActivePicture,
   railPicture,
   readingOrderGap,
   tileMark,
+  tileInitials,
   tileMetrics,
   tileZones,
   type ZoneItemBox,
@@ -71,18 +78,61 @@ describe('sidebar tiles: order', () => {
   })
 })
 
-describe('sidebar tiles: sizes (the watch rule)', () => {
-  it('the collapsed rail at 84px (Glass) and 78px (Terminal), the open grid at 240px', () => {
-    expect(railPicture(84)).toBe(63)
-    expect(railPicture(78)).toBe(58)
-    expect(railPicture(87)).toBe(66)
-    expect(railPicture(81)).toBe(61)
-    expect(gridPicture(240)).toBe(54)
-    expect(gridPicture(400)).toBe(74)
+describe("sidebar tiles: sizes (the phone's Home tile)", () => {
+  it('guard: the collapsed rail at 84px (Glass, 82 inside its edges) and 78px (Terminal, 77): equal room each side, the dot clear of the picture inside the plate', () => {
+    expect(railPicture(82)).toBe(52)
+    expect(railPicture(77)).toBe(49)
+    for (const inner of [77, 78, 80, 81, 82, 83, 86, 90]) {
+      const p = railPicture(inner)
+      const side = (inner - p) / 2
+      expect(Number.isInteger(side), String(inner)).toBe(true)
+      const m = tileMetrics(p)
+      // The dot's box starts inside the plate (4px in) and ends before the picture.
+      expect(side - m.dotPull, String(inner)).toBeGreaterThanOrEqual(RAIL_PLATE_INSET + 0.5)
+      expect(m.dotPull - m.dot, String(inner)).toBeGreaterThan(0)
+    }
     expect(railActivePicture(87)).toBe(30)
-    expect(tileMetrics(66)).toMatchObject({ mark: 14.5, ring: 2, dot: 10.5, rowGap: 10.5, name: 12, nyOut: 4, dotPull: 10 })
-    expect(tileMetrics(61)).toMatchObject({ mark: 13, ring: 2, dot: 10, rowGap: 10, name: 12 })
-    expect(tileMetrics(74)).toMatchObject({ mark: 16, ring: 2.5, dot: 12, rowGap: 12, name: 13.5 })
+  })
+
+  it("guard: a tile's measures are the phone's on its 74px picture: a 20px mark box with a 2.5px ring, a 10px plain dot 14px out, 12px names, a 6px pulse", () => {
+    expect(tileMetrics(74)).toMatchObject({ mark: 15, ring: 2.5, dot: 10, dotPull: 14, name: 12, markInset: 1, pulse: 6 })
+    expect(tileMetrics(52)).toMatchObject({ mark: 10, ring: 2, dot: 7, dotPull: 10, name: 12, markInset: 0.5, pulse: 4 })
+    expect(pillNameGap(74)).toBe(13)
+    expect(pillNameGap(52)).toBe(12)
+    expect(pillMaxWidth(74, 110)).toBe(84)
+    expect(pillMaxWidth(52, 74)).toBe(59)
+    expect(pillMarkPlace(74)).toEqual({ right: -2, bottom: 12 })
+    for (const pic of [44, 49, 52, 63, 74]) expect(pillMarkPlace(pic).bottom, String(pic)).toBeGreaterThan(PILL_ABOVE)
+  })
+
+  it("guard: the open grid is the phone's (74px pictures, 37px between, 14px rows) when wide enough, and scales down together", () => {
+    const wide = gridLayout(400)
+    expect(wide).toMatchObject({ scale: 1, picture: 74, tile: 110, colGap: 29, side: 6, nameGap: 8 })
+    // The phone's cell is its picture and 14px of dot room each side, the
+    // cells 37px apart; each tile here is that cell and 4px of plate.
+    expect(wide.tile - 2 * 4 - wide.picture).toBe(2 * 14)
+    expect(wide.colGap + 2 * 4).toBe(37)
+    expect(wide.rowGap + 2 * wide.padY).toBe(14)
+    expect(gridLayout(240)).toMatchObject({ picture: 44, side: 4, nameGap: 5 })
+    expect(gridLayout(340)).toMatchObject({ picture: 63, side: 4, nameGap: 7 })
+    for (const w of [200, 240, 280, 340, 396, 480]) {
+      const g = gridLayout(w)
+      // Equal room left and right, and the three tiles fill the width.
+      expect(g.side * 2 + 3 * g.tile + 2 * g.colGap, String(w)).toBeCloseTo(w, 1)
+      expect(g.side, String(w)).toBeGreaterThanOrEqual(4)
+      // The plate holds the dot clear of the picture.
+      expect((g.tile - g.picture) / 2, String(w)).toBeGreaterThan(tileMetrics(g.picture).dotPull)
+    }
+    expect(gridPicture(240)).toBe(44)
+  })
+
+  it("guard: two letters by the phone's rule (the first two words' first letters)", () => {
+    expect(tileInitials('design-system-library')).toBe('DS')
+    expect(tileInitials('website')).toBe('W')
+    expect(tileInitials('research notes')).toBe('RN')
+    expect(tileInitials('my_agent')).toBe('MA')
+    expect(tileInitials('  ')).toBe('?')
+    expect(tileInitials('\u{1F680} launch')).toBe('\u{1F680}L')
   })
 })
 

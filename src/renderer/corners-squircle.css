@@ -140,7 +140,7 @@
       [data-status-dot], [data-status-pill-dot], [data-recording-dot], [data-app-dot], [data-health-dot],
       [data-org-dot], [data-group-dot], [data-lv-dot], [data-garden-editor-dot], [data-zen-status-dot],
       [class*="radius-badge"], [class*="radius-status"], [style*="radius-badge"], [style*="radius-status"],
-      .dsl-ny-ring
+      .dsl-ny-ring, .dsl-rim
     ):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *)) {
     corner-shape: var(--corner-shape-avatar);
   }
