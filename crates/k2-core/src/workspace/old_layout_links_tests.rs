@@ -331,7 +331,7 @@ fn a_heartbeat_is_taken_only_by_a_plain_name() {
         let db = crate::db::shared();
         let conn = db.lock();
         for n in names {
-            crate::db::schema::AgentHeartbeat::insert(&conn, &format!("h{n}"), "w", n, "daily", "{}", ".k2/x/WAKEUP.md", true).unwrap();
+            crate::db::schema::AgentHeartbeat::insert(&conn, &format!("odd {n}"), "w", n, "daily", "{}", ".k2/x/WAKEUP.md", true).unwrap();
         }
     }
     let may = heartbeats(&w.path());
