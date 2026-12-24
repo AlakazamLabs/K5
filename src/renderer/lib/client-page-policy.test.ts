@@ -1,6 +1,7 @@
-// The client page's own policy: its frames show only what the client puts in
-// them (`HtmlFrame`). One directive, because every sealed page inherits the
-// rest: a script or default rule here would leave them all empty.
+// The client page's own policy: its frames show only pages of the client's own
+// address and what the client puts in them (`HtmlFrame`). One directive, because
+// every sealed page inherits the rest: a script or default rule here would leave
+// them all empty.
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { expect, it } from 'vitest'
