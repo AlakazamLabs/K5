@@ -84,9 +84,9 @@ pub const RESOLVE_BACKOFF_MIN_MS: i64 = 5_000;
 pub const RESOLVE_BACKOFF_MAX_MS: i64 = 60_000;
 
 /// How often a Claude session's file is looked at for its model
-/// ([`crate::session_model::note_transcript`]: a stat, a read only when it
-/// changed and nothing else names the model).
-const MODEL_CHECK_MS: i64 = 5_000;
+/// ([`crate::session_model::note_transcript`]) and an expired login
+/// ([`crate::login_expired::look`]): a stat, a read only when it changed.
+const FILE_LOOK_MS: i64 = 5_000;
 
 /// A transcript that began this much before the spawn still counts as
 /// born after it (clock and file-time granularity).
@@ -148,7 +148,10 @@ struct Follower {
     /// the transcript (any harness) and, hook-less, look for a newer one.
     rollout_watch_until: i64,
     next_rollout_check_at: i64,
-    next_model_at: i64,
+    next_file_look_at: i64,
+    /// When the session moved to its current conversation (0: it began on
+    /// it): what the file says from before isn't about now.
+    moved_at: i64,
 }
 
 struct Slot {
@@ -258,7 +261,8 @@ pub fn track(facts: TrackFacts, now: i64) {
         followed_born: 0,
         rollout_watch_until: 0,
         next_rollout_check_at: 0,
-        next_model_at: now,
+        next_file_look_at: now,
+        moved_at: 0,
     };
     if let Some(conversation) = carried.flatten().filter(|_| follower.reader.is_some()) {
         claim_conversation(&mut follower, conversation, ConversationSource::Adopted);
@@ -340,6 +344,7 @@ pub fn untrack(session_id: &str) {
     let removed = slots().lock().remove(session_id);
     // After the slot: a pass that still reads the file sees it is gone.
     crate::session_model::note_transcript(session_id, None);
+    crate::login_expired::look(session_id, None, 0, None);
     if let Some(slot) = removed {
         let had_one = has_conversation(session_id, &claims_by_session()) || slot.follower.lock().conversation.is_some();
         release_claim(&slot.follower.lock());
@@ -610,11 +615,14 @@ fn poll_one(sid: &str, slot: &Slot, now: i64) {
     if let Some(conv) = slot.note.lock().take() {
         let same = f.conversation.as_ref().is_some_and(|(c, _)| *c == conv);
         if !same {
+            if f.conversation.is_some() {
+                f.moved_at = now;
+            }
             set_conversation(&mut f, conv, ConversationSource::Hook);
             detach(&mut f, sid);
             f.next_resolve_at = now;
             f.backoff_ms = 0;
-            f.next_model_at = now;
+            f.next_file_look_at = now;
         }
     }
     if f.reader.is_some() {
@@ -647,14 +655,19 @@ fn poll_one(sid: &str, slot: &Slot, now: i64) {
             }
         }
     }
-    if f.facts.harness == "claude" && now >= f.next_model_at {
-        f.next_model_at = now + MODEL_CHECK_MS;
+    if f.facts.harness == "claude" && now >= f.next_file_look_at {
+        f.next_file_look_at = now + FILE_LOOK_MS;
         let path = f.follow.as_ref().map(|follow| follow.path().to_path_buf());
+        let began = if slot.kept { 0 } else { f.registered_at };
+        let since = began.max(f.moved_at) - ADOPT_SLACK_MS;
+        let project = f.facts.project_id.clone();
         // Reads a file and asks the hook registry: never under the lock.
         drop(f);
         crate::session_model::note_transcript(sid, path.as_deref());
+        crate::login_expired::look(sid, path.as_deref(), since, project.as_deref());
         if path.is_some() && !is_tracked(sid) {
             crate::session_model::note_transcript(sid, None);
+            crate::login_expired::look(sid, None, 0, None);
         }
     }
 }
@@ -750,7 +763,7 @@ fn resolve(f: &mut Follower, sid: &str, takes_before: i64, now: i64) {
             }
             f.backoff_ms = 0;
             f.next_poll_at = now;
-            f.next_model_at = now;
+            f.next_file_look_at = now;
             crate::activity_store::set_transcript_resolvable(sid, true);
         }
         None => {

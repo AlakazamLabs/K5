@@ -1231,6 +1231,12 @@ impl OverlayDoc {
         self.choice.as_ref().is_some_and(|c| c.action.is_some()) || self.kind == super::approval::KIND
     }
 
+    /// K2's own line about an agent's LLM login (`llm.*`): for the server's
+    /// people. App guests never see one, in a list, a preview or live.
+    pub fn is_login_notice(&self) -> bool {
+        self.system_notice.as_ref().is_some_and(|n| n.code.starts_with("llm."))
+    }
+
     pub fn text(id: String, from: String, to: String, body: String, via: &str) -> Self {
         Self {
             id,

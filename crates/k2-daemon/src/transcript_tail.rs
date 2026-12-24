@@ -1,5 +1,5 @@
 //! The end of a Claude transcript, for what its last answer says
-//! ([`crate::session_model`]): a regular file, opened once, never through a
+//! ([`crate::session_model`], [`crate::login_expired`]): a regular file, opened once, never through a
 //! link, and never waiting on what isn't a file.
 
 use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom};

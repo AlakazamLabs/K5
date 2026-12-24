@@ -624,12 +624,25 @@ fn handle_workspace_msg(params: &HashMap<String, String>) -> CliResponse {
         &workspace, &text, &from, &command, wake, wake_timeout, &via, &sender,
         summary.as_deref(), msg_sender.chatter(&from),
     );
-    let mut body = serde_json::to_value(&resp)
-        .unwrap_or_else(|_| serde_json::json!({ "success": false }));
+    let mut body = own_server_answer(&resp);
     if let Some(id) = delivery {
         body["deliveryId"] = serde_json::json!(id);
     }
     CliResponse::ok_json(body.to_string())
+}
+
+/// A delivery's answer to a sender on this server: with the hint that the
+/// agent's Claude has no login, when it was delivered to one. Added here, not
+/// to the result itself: other servers and API keys get that one.
+pub(crate) fn own_server_answer(resp: &crate::workspace_msg::MsgResponse) -> serde_json::Value {
+    let mut body = serde_json::to_value(resp)
+        .unwrap_or_else(|_| serde_json::json!({ "success": false }));
+    if resp.delivered() && resp.hint.is_none() {
+        if let Some(hint) = resp.target_session_id.as_deref().and_then(crate::login_expired::hint) {
+            body["hint"] = serde_json::json!(hint);
+        }
+    }
+    body
 }
 
 // ── 0.40.24 S2 — the settings plane's write door ─────────────────────

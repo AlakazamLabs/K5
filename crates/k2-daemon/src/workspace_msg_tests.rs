@@ -1006,6 +1006,32 @@ fn ok_response_serializes_to_canonical_shape() {
     assert!(json["hint"].is_null());
 }
 
+/// A sender on this server hears that the agent's Claude has no login, in
+/// the field that was there. The result other servers and API keys get says
+/// nothing of it.
+#[test]
+fn only_a_sender_on_this_server_hears_of_a_missing_login() {
+    let sid = uuid::Uuid::new_v4().to_string();
+    let scratch = crate::test_support::Scratch::new();
+    let file = scratch.path().join("conv.jsonl");
+    let error = crate::login_expired::line_for_tests("conv", "Login expired \u{b7} Please run /login", true, 1_000);
+    std::fs::write(&file, format!("{error}\n")).expect("transcript");
+    let r = MsgResponse::ok(sid.clone(), "active_terminal_id");
+    let before = crate::workspace_routes::own_server_answer(&r);
+    assert!(before["hint"].is_null(), "{before}");
+    crate::login_expired::look(&sid, Some(&file), 0, None);
+    let own = crate::workspace_routes::own_server_answer(&r);
+    let federated = serde_json::to_value(&r).expect("json");
+    let api_key = crate::v1_ws_message::public_result(&r);
+    let failed = crate::workspace_routes::own_server_answer(&MsgResponse::fail(MsgReason::PtyDied));
+    crate::login_expired::look(&sid, None, 0, None);
+    assert_eq!(own["success"], true, "{own}");
+    assert_eq!(own["hint"], "delivered, but its login has expired, so it can't answer");
+    assert_eq!(own.as_object().map(|o| o.len()), before.as_object().map(|o| o.len()), "no new field");
+    assert!(federated["hint"].is_null() && api_key["hint"].is_null(), "{federated} {api_key}");
+    assert_eq!(failed["hint"], MsgReason::PtyDied.hint(), "a failure keeps its own");
+}
+
 #[test]
 fn fail_response_serializes_to_canonical_shape() {
     let r = MsgResponse::fail(MsgReason::NoAgentMode);

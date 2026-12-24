@@ -4350,6 +4350,10 @@ mod system_notice;
 #[path = "out_of_usage_notice_tests.rs"]
 mod out_of_usage_notice;
 
+// An agent whose Claude login has expired gets one K2 system row and push.
+#[path = "login_expired_notice_tests.rs"]
+mod login_expired_notice;
+
 // 0.46.17: a heartbeat turned off after repeated failures gets one K2
 // system row on its agent's Thread, with Turn it back on.
 #[path = "heartbeat_turned_off_notice_tests.rs"]

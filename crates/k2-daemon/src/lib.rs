@@ -740,6 +740,8 @@ pub mod llm_auto_next;
 pub mod llm_out_notice;
 /// The end of a Claude transcript, read safely.
 mod transcript_tail;
+/// A Claude session whose login is gone: its people are told once.
+mod login_expired;
 /// Mobile dev (prd-mobile-dev-v1, 0.46.6): `/cli/sim/*`.
 pub mod sim_routes;
 /// Mobile dev S3: `/cli/sim/stream` (JPEG frames + people's input).

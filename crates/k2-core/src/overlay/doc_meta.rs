@@ -25,7 +25,8 @@ pub struct DocMeta {
     pub author: Option<(String, String)>,
     /// Imported history or a collected line (never unread).
     pub history: bool,
-    /// [`OverlayDoc::is_action_card`].
+    /// [`OverlayDoc::is_action_card`], or a line App guests don't see either
+    /// ([`OverlayDoc::is_login_notice`]).
     pub action_card: bool,
     /// [`super::store::is_waiting_card`]: a pending choice / secret card
     /// that is not history.
@@ -63,7 +64,7 @@ impl DocMeta {
         Self {
             author: doc.author.as_ref().map(|a| (a.kind.clone(), a.login.clone())),
             history: doc.imported.is_some() || doc.external.is_some() || doc.via.as_deref() == Some("import"),
-            action_card: doc.is_action_card(),
+            action_card: doc.is_action_card() || doc.is_login_notice(),
             waiting_card: super::store::is_waiting_card(doc),
             expires_at,
             permission_floor: permission_floor(doc).map(str::to_string),

@@ -751,6 +751,10 @@ pub fn skin_may_see_frame_v3(frame: &OverlayFrame, conversation: &str, skin: boo
     if skin && !v3 && frame.doc.as_ref().is_some_and(|d| d.is_action_card()) {
         return false;
     }
+    // Nor K2's lines about the agent's login, in any form.
+    if skin && frame.doc.as_ref().is_some_and(|d| d.is_login_notice()) {
+        return false;
+    }
     match &frame.conversation_id {
         Some(cid) => cid == conversation && (!skin || frame.collection == "thread"),
         None => !skin, // chatterlog is host-wide — never a skin room

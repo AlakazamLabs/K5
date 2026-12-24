@@ -439,12 +439,13 @@ fn guest_doc(raw: &str, link: Option<&LinkCtx>, frame: &OverlayFrame, room: &str
     if !pass.has_room(room) || !pass.has_cap_in_room(room, crate::skin_routes::THREAD_READ) {
         return Ok(None);
     }
-    // An action (settings) card is an owner/admin ask: never a guest's
-    // (with `cards=3`, only as the stub that names nothing).
-    if !v3 && frame.doc.as_ref().is_some_and(|d| d.is_action_card()) {
+    // What no guest sees, by the per-room socket's own rule: an action
+    // (settings) card (with `cards=3`, only as the stub that names nothing)
+    // and K2's lines about the agent's login.
+    let conv = frame.conversation_id.as_deref().unwrap_or_default();
+    if !overlay_ws::skin_may_see_frame_v3(frame, conv, true, v3) {
         return Ok(None);
     }
-    let conv = frame.conversation_id.as_deref().unwrap_or_default();
     let still_pinned = {
         let db = k2_core::db::shared();
         let conn = db.lock();

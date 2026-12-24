@@ -194,14 +194,21 @@ impl Coalescer {
 
     /// An agent posted. Leading edges flush at once; others are held.
     pub fn post(&mut self, env: &dyn PushEnv, post: Post, now: Instant) {
+        self.post_to(env, post, now, &|_| true);
+    }
+
+    /// [`Self::post`] to the people `who` names only: how many of them a
+    /// push went to, or waits for in their open window.
+    pub fn post_to(&mut self, env: &dyn PushEnv, post: Post, now: Instant, who: &dyn Fn(&str) -> bool) -> usize {
+        let mut reached = 0;
         if env.airgap() {
-            return;
+            return reached;
         }
         let recipients = match &post.project {
             Some(t) => env.project_recipients(t),
             None => env.recipients(&post.project_id),
         };
-        for r in recipients {
+        for r in recipients.into_iter().filter(|r| who(&r.person)) {
             if env.muted(&r.person, &post.conversation_id) {
                 // Muted: never an alert, but the phone's copy is stale.
                 env.stale(&r.person, &post.conversation_id);
@@ -223,7 +230,10 @@ impl Coalescer {
             if !held {
                 self.flush(env, &key, now);
             }
+            let sent = |w: &Window| w.pending > 0 || w.last_push == Some(now);
+            reached += usize::from(self.windows.get(&key).is_some_and(sent));
         }
+        reached
     }
 
     /// Flush every window whose hold time is over.
@@ -716,7 +726,7 @@ pub fn on_agent_post(
     if kind == ThreadMsgKind::Text {
         crate::app_push::agent_reply::on_agent_post(conversation_id, project_id, &agent_name_for(from), seq, &preview);
     }
-    enqueue(conversation_id, project_id, addr, agent_name_for(from), seq, kind, preview, msg);
+    enqueue(conversation_id, project_id, addr, agent_name_for(from), seq, kind, preview, msg, &|_| true);
 }
 
 /// 0.46.18: one of K2's own lines on an agent's Thread that the people
@@ -724,7 +734,8 @@ pub fn on_agent_post(
 /// coalescer as the agent's replies, so each person's bell, mute and
 /// workspace switch, the budget and air-gap decide, under the AGENT's name
 /// (`agent_addr`); the message itself stays K2's (`from`). Never an App
-/// guest's push (K2's notices are the server's business).
+/// guest's push (K2's notices are the server's business). Only to the people
+/// `who` names; returns how many it reached ([`Coalescer::post_to`]).
 #[allow(clippy::too_many_arguments)]
 pub fn on_system_post(
     conversation_id: &str,
@@ -736,15 +747,16 @@ pub fn on_system_post(
     text: &str,
     item_id: &str,
     created_at: i64,
-) {
+    who: &dyn Fn(&str) -> bool,
+) -> usize {
     if crate::push_routes::airgap_blocks() {
-        return;
+        return 0;
     }
     let kind = ThreadMsgKind::Text;
     let msg = k2_core::push::ThreadMsg::new(item_id, seq, conversation_id, from, created_at, kind, text);
     let preview = post_preview(kind, text, 0);
     note_last_preview(conversation_id, &preview);
-    enqueue(conversation_id, project_id, addr, agent_name_for(agent_addr), seq, kind, preview, msg);
+    enqueue(conversation_id, project_id, addr, agent_name_for(agent_addr), seq, kind, preview, msg, who)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -757,7 +769,8 @@ fn enqueue(
     kind: ThreadMsgKind,
     preview: String,
     msg: k2_core::push::ThreadMsg,
-) {
+    who: &dyn Fn(&str) -> bool,
+) -> usize {
     // The same rev `GET /cli/projects/list` shows as this row's `iconRev`.
     let (agent_color, avatar_rev) = k2_core::projects_ops::project_push_look(project_id);
     let post = Post {
@@ -774,7 +787,7 @@ fn enqueue(
         project: None,
     };
     ensure_ticker();
-    lock().post(&DaemonEnv, post, Instant::now());
+    lock().post_to(&DaemonEnv, post, Instant::now(), who)
 }
 
 #[cfg(test)]

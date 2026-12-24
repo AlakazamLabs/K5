@@ -851,6 +851,9 @@ fn authorize_write(
 /// fallback: owner/admin asks are none of a guest's business. Those items
 /// are dropped (a guest already gets seq gaps for hidden items).
 ///
+/// Nor does it see K2's lines about the agent's login
+/// ([`overlay::OverlayDoc::is_login_notice`]).
+///
 /// Permission cards (prd-agent-settings-cards-v1 rev 3.1 §4.2, C9) are
 /// projected for `seen`'s viewer (`permission::view::project`): the
 /// `cards=2` view for a person who asked, else the text fallback. Every
@@ -866,7 +869,7 @@ fn thread_items_view(
     // today's drop.
     let kept: Vec<&overlay::OverlayItem> = items
         .iter()
-        .filter(|i| pass.is_none() || seen.v3 || !i.doc.is_action_card())
+        .filter(|i| pass.is_none() || (!i.doc.is_login_notice() && (seen.v3 || !i.doc.is_action_card())))
         .collect();
     let visible: Vec<std::borrow::Cow<'_, overlay::OverlayItem>> = kept.iter().map(|i| seen.item(i)).collect();
     let mut v = serde_json::to_value(visible).unwrap_or_else(|_| serde_json::json!([]));
@@ -1260,7 +1263,7 @@ fn handle_get_thread_latest(params: &HashMap<String, String>) -> CliResponse {
                         "attachmentCount": 0,
                     })
                 }
-                Ok(page) => match page.items.iter().rev().find(|i| !guest || !i.doc.is_action_card()).map(|i| seen.item(i)) {
+                Ok(page) => match page.items.iter().rev().find(|i| !guest || !(i.doc.is_action_card() || i.doc.is_login_notice())).map(|i| seen.item(i)) {
                     Some(item) => {
                         let mut row = serde_json::json!({
                             "addr": addr,
@@ -1766,6 +1769,12 @@ pub(crate) fn post_workspace_notice(addr: &str, text: &str, notice: overlay::Sys
 /// (`thread_push::on_system_post`: their bell, mutes and workspace switch
 /// decide). The preview is the stored body, redacted.
 pub(crate) fn push_system_notice(addr: &str, doc_id: &str) -> Result<(), String> {
+    push_system_notice_to(addr, doc_id, &|_| true).map(|_| ())
+}
+
+/// [`push_system_notice`] to the people `who` names only: how many of them a
+/// push went to (or waits for, in an open window).
+pub(crate) fn push_system_notice_to(addr: &str, doc_id: &str, who: &dyn Fn(&str) -> bool) -> Result<usize, String> {
     let resolved = resolve_addr(addr).map_err(|e| e.body)?;
     let seq = overlay::store::thread_seq_of(&resolved.conversation_id, doc_id)?
         .ok_or_else(|| format!("notice {doc_id} is not on {addr}'s Thread"))?;
@@ -1774,7 +1783,7 @@ pub(crate) fn push_system_notice(addr: &str, doc_id: &str) -> Result<(), String>
         return Err(format!("{doc_id} is not a {} notice", k2_core::brand::PRODUCT_NAME));
     }
     let text = push_preview_text(k2_core::push::ThreadMsgKind::Text, &doc);
-    crate::thread_push::on_system_post(
+    Ok(crate::thread_push::on_system_post(
         &resolved.conversation_id,
         &resolved.project_id,
         &resolved.addr,
@@ -1784,8 +1793,8 @@ pub(crate) fn push_system_notice(addr: &str, doc_id: &str) -> Result<(), String>
         &text,
         doc_id,
         doc.created_at,
-    );
-    Ok(())
+        who,
+    ))
 }
 
 fn handle_post(params: &HashMap<String, String>, session_author: &str) -> CliResponse {
