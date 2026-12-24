@@ -811,7 +811,7 @@ pub fn harvest_per_agent_claude_md_files(project_path: &str) {
                         log_if_err::<(), _>(
                             "harvest trash original",
                             &claude_md,
-                            Err::<(), _>(format!("{e}")),
+                            Err::<(), _>(e),
                         );
                         any_failure = true;
                     }
