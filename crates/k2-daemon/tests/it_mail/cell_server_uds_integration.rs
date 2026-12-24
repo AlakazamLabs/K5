@@ -959,9 +959,12 @@ async fn project_chat_over_the_cell_socket_is_for_member_agents_only() {
         assert_eq!(v["error"]["code"], "not_a_member", "outsider {q:?}: {body}");
         assert!(!body.contains("cell-secret"), "a refusal carries no message text: {body}");
     }
-    // Other project reads are unchanged for the outsider.
-    let (status, body) = uds(&out_sock, &get(&format!("/cli/project-group/show?group={gid}"), Some(&out_tok))).await;
-    assert_eq!(status, 200, "show is unchanged: {body}");
+    // The project itself is its members' too.
+    let show = format!("/cli/project-group/show?group={gid}");
+    let (status, body) = uds(&member_sock, &get(&show, Some(&member_tok))).await;
+    assert_eq!(status, 200, "a member's show: {body}");
+    let (status, body) = uds(&out_sock, &get(&show, Some(&out_tok))).await;
+    assert_eq!(status, 403, "an outsider's show: {body}");
 
     // The member (the PoC) posts as itself even when the body says owner.
     let msg = format!(r#"{{"group":"{gid}","body":"cell member line","author":"owner"}}"#);

@@ -25,11 +25,11 @@
 //! 0.46.2 (project-chat-paging-v1): `messages?before_seq=N` pages a chat
 //! back by seq for K2 Companion, through the same dispatcher auth arm and
 //! the same [`messages_view`] as the plain read.
-//! 0.46.2: an agent passport reads and posts only in
-//! the chats of projects its workspace is a member of, and posts as its
-//! own workspace ([`chat_read_refusal`], [`handle_msg_as`], one check in
-//! [`agent_chat_refusal`]). Owner, Connect logins and shell tabs are
-//! unchanged; app passes and API sessions stay refused.
+//! An agent passport lists, reads and changes only the projects its
+//! workspace is a member of, and posts as its own workspace
+//! ([`crate::project_group_access`], the one place that asks). Owner and
+//! Connect logins see and do what their role allows; app passes and API
+//! sessions are refused.
 //! Project chat post (`msg`) is open to every login. The
 //! `dashboard/*` mutations — and the §6.7.7 `set-icon` / `set-color`
 //! appearance mutations, and `set-default-view` (prd-projects-threads-v1
@@ -303,60 +303,22 @@ pub(crate) fn messages_read(group_id: &str, params: &HashMap<String, String>) ->
 /// The project chat read path (`k2 project read`, the drawer, K2 Companion).
 pub const MESSAGES_PATH: &str = "/cli/project-group/messages";
 
-// ── Who may read and post in a project chat ───────
-//
-// An agent passport reads and posts only in the chats of projects its
-// workspace is a member of (the point of contact is always a member).
-// The owner token, Connect logins and a person in a K2 shell tab are
-// unchanged; app passes and API sessions stay refused. Every chat read
-// (plain, `after_seq`, `before_seq`) goes through [`chat_read_refusal`]
-// and the chat post through [`handle_msg_as`]; both ask
-// [`agent_chat_refusal`], the one membership check.
-
-/// `Some(403)` when the agent whose workspace is `workspace_id` may not
-/// use the chat of project `group_id`. A membership read that fails
-/// refuses too (fail closed). The refusal names neither the project's
-/// members nor any message.
-pub fn agent_chat_refusal(workspace_id: &str, group_id: &str) -> Option<CliResponse> {
-    match project_groups::list_members(group_id) {
-        Ok(members) if members.iter().any(|m| m.workspace_id == workspace_id) => None,
-        Ok(_) => Some(error_response(
-            "403 Forbidden",
-            "not_a_member",
-            "this agent's workspace is not a member of this project, so it can't read or post in \
-             the project's chat. Ask your human to add this workspace to the project.",
-        )),
-        Err(e) => Some(core_error(e)),
-    }
-}
-
-/// The refusal (if any) for one `/cli/project-group/*` GET, given the
-/// classified caller (`sidecar_routes::caller_from_tcp` /
-/// `caller_from_session`). Only [`MESSAGES_PATH`] is gated: the other
-/// reads (list, show, resources, icon) are unchanged. A missing or
-/// unknown project is left to the read, which answers every caller the
-/// same `usage` / `not_found` (agents can list every project's name).
+/// What stands in for one `/cli/project-group/*` GET's own answer, given
+/// the classified caller (`sidecar_routes::caller_from_tcp` /
+/// `caller_from_session`): an agent, a K2 shell tab included, sees its own
+/// projects ([`crate::project_group_access`]); app passes and API sessions
+/// none. `None`: the read answers, as it does for people.
 pub fn chat_read_refusal(
     path: &str,
     params: &HashMap<String, String>,
     caller: &crate::sidecar_routes::Caller,
 ) -> Option<CliResponse> {
     use crate::sidecar_routes::Caller;
-    if path != MESSAGES_PATH {
-        return None;
-    }
     match caller {
         Caller::Owner | Caller::Login { .. } => None,
-        // An API session's passport: the read arm's plain refusal.
         Caller::AdminAgent(_) | Caller::WrongCredential | Caller::Invalid => Some(CliResponse::forbidden()),
-        // A K2 shell tab is its workspace's agent (0.46.20).
         Caller::Agent(crate::sidecar_routes::AgentCaller { project_id, .. }) | Caller::Shell { project_id } => {
-            let selector = str_param(params, "group");
-            if selector.is_empty() {
-                return None;
-            }
-            let group_id = project_groups::resolve_group(&selector).ok()?;
-            agent_chat_refusal(project_id, &group_id)
+            crate::project_group_access::read(path, params, project_id)
         }
     }
 }
@@ -564,7 +526,7 @@ fn audit_event(path: &str) -> Option<&'static str> {
     }
 }
 
-fn workspace_label(workspace_id: &str) -> String {
+pub(crate) fn workspace_label(workspace_id: &str) -> String {
     k2_core::workspace_session_handles::workspace_address_name_shared(workspace_id)
         .unwrap_or_else(|_| workspace_id.to_string())
 }
@@ -657,10 +619,10 @@ fn outcome_of(resp: &CliResponse) -> String {
 ///   rules below.
 /// - An agent passport: every mutation except `msg` needs its
 ///   workspace's "Manage K2 projects" switch (0162, DEFAULT ON) → else
-///   403 `agent_permission_off`. With the switch on it may do what the
-///   owner token let it do before (today's behaviour). `msg` needs its
-///   workspace to be a member of the project (403 `not_a_member`) and is
-///   authored as that workspace ([`handle_msg_as`]).
+///   403 `agent_permission_off`. Whatever it changes or posts in is a
+///   project its workspace is a member of (403 `not_a_member`,
+///   [`crate::project_group_access`]); a post is authored as that workspace
+///   ([`handle_msg_as`]).
 /// - App passes, API keys/cells, bad tokens: 403.
 ///
 /// Project create/delete and member add/remove write an audit line
@@ -673,6 +635,7 @@ pub fn dispatch_post_as(
     ingress: &str,
 ) -> CliResponse {
     use crate::sidecar_routes::Caller;
+    let shell_tab = matches!(caller, Caller::Shell { .. });
     // A K2 shell tab is its workspace's agent (0.46.20): anything started
     // in it carries the tab's passport.
     let as_agent;
@@ -730,6 +693,18 @@ pub fn dispatch_post_as(
             }
         }
     }
+    // An agent changes the projects it is a member of.
+    let asked;
+    let body = match caller {
+        Caller::Agent(a) => match crate::project_group_access::change(path, body, &a.project_id, shell_tab) {
+            Ok(b) => {
+                asked = b;
+                asked.as_slice()
+            }
+            Err(r) => return refuse(r),
+        },
+        _ => body,
+    };
     if is_admin_only(path) {
         if let Caller::Login { username } = caller {
             use k2_core::connect_users::Role;
@@ -776,6 +751,7 @@ pub fn dispatch_post_as(
         Caller::Agent(a) if path == "/cli/project-group/msg" => {
             handle_msg_as(body, &session_author, Some(&a.project_id))
         }
+        Caller::Agent(a) if path == "/cli/project-group/create" => crate::project_group_access::create(body, &a.project_id),
         _ => dispatch_post(path, body, &session_author),
     };
     if let Some(event) = audit_event(path) {
@@ -856,7 +832,7 @@ pub(crate) fn core_error(e: String) -> CliResponse {
 
 /// `ok:true` + the group's full wire fields (the shape `create` /
 /// `rename` / `pin` / `sort` / `set-poc` respond with).
-fn group_ok_json(group: &project_groups::ProjectGroup) -> CliResponse {
+pub(crate) fn group_ok_json(group: &project_groups::ProjectGroup) -> CliResponse {
     let mut v = serde_json::to_value(group).unwrap_or_else(|_| serde_json::json!({}));
     if let Some(map) = v.as_object_mut() {
         map.insert("ok".to_string(), serde_json::json!(true));
@@ -1026,7 +1002,7 @@ fn emit_groups_changed(group_id: &str) {
 /// Resolve a `workspace` body field (name | absolute path | UUID, via
 /// [`crate::workspace_msg::resolve_workspace`] — the feedback `project`
 /// field's resolver) to its `projects.id` + path.
-fn resolve_member_workspace(token: &str) -> Result<(String, String), CliResponse> {
+pub(crate) fn resolve_member_workspace(token: &str) -> Result<(String, String), CliResponse> {
     let Some(path) = crate::workspace_msg::resolve_workspace(token) else {
         return Err(crate::workspace_routes::workspace_not_found_response(token));
     };
@@ -1557,7 +1533,7 @@ pub fn handle_msg(body: &[u8], session_author: &str) -> CliResponse {
 /// workspace of an agent passport (`None` for the owner token, a Connect
 /// login, a shell tab, and the trusted in-process callers). For an agent
 /// the project must have its workspace as a member
-/// ([`agent_chat_refusal`]), and the line is authored as that workspace
+/// ([`crate::project_group_access`]), and the line is authored as that workspace
 /// whatever `author` the body names: an agent never posts as the owner,
 /// a person, or another agent.
 pub fn handle_msg_as(body: &[u8], session_author: &str, agent_workspace: Option<&str>) -> CliResponse {
@@ -1594,7 +1570,7 @@ pub fn handle_msg_as(body: &[u8], session_author: &str, agent_workspace: Option<
     let author_given = b.author.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let pinned_agent = match agent_workspace {
         Some(ws) => {
-            if let Some(refusal) = agent_chat_refusal(ws, &group_id) {
+            if let Some(refusal) = crate::project_group_access::member_refusal(ws, &group_id) {
                 return refusal;
             }
             // The workspace's registry name: what `k2 project msg` sends.

@@ -12,7 +12,7 @@
 //! - a person (the owner token, a Connect login at Member or above, a
 //!   person in a K2 shell tab) reads and posts every project;
 //! - an agent passport reads and posts only in projects its workspace is a
-//!   member of (`project_group_routes::agent_chat_refusal`, `not_a_member`),
+//!   member of (`project_group_access::member_refusal`, `not_a_member`),
 //!   always as its own workspace;
 //! - an App pass reads under the all-members rule (`thread:read` in
 //!   **every** member room, else the uniform `skin_room`) and posts with
@@ -124,7 +124,7 @@ pub(super) fn pass_cap(resolved: &ResolvedOverlay, pass: &SkinPass, cap: &str) -
 /// `None` for any other Thread (the own-workspace rule applies there).
 pub(super) fn agent_gate(principal: &HookPrincipal, resolved: &ResolvedOverlay) -> Option<Result<(), CliResponse>> {
     let gid = group_of(resolved)?;
-    Some(match crate::project_group_routes::agent_chat_refusal(principal.workspace_uuid.trim(), gid) {
+    Some(match crate::project_group_access::member_refusal(principal.workspace_uuid.trim(), gid) {
         None => Ok(()),
         Some(r) => Err(r),
     })
@@ -198,7 +198,7 @@ pub(super) fn post(params: &HashMap<String, String>, session_author: &str, resol
         ),
         (None, Some(p)) => {
             let ws = p.workspace_uuid.trim().to_string();
-            if let Some(r) = crate::project_group_routes::agent_chat_refusal(&ws, gid) {
+            if let Some(r) = crate::project_group_access::member_refusal(&ws, gid) {
                 return r;
             }
             let name = {

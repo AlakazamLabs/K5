@@ -192,12 +192,18 @@ pub fn project_icon(params: &HashMap<String, String>) -> CliResponse {
 /// `GET /cli/project-group/list`: all projects with member counts, PoC and
 /// pin/sort metadata, in nav order, plus the caller's read state.
 pub fn group_list(params: &HashMap<String, String>) -> CliResponse {
+    group_list_of(params, |_| true)
+}
+
+/// [`group_list`], only the projects `shown` takes.
+pub(crate) fn group_list_of(params: &HashMap<String, String>, shown: impl Fn(&project_groups::ProjectGroup) -> bool) -> CliResponse {
     let mode = match mode(params) {
         Ok(m) => m,
         Err(e) => return groups::usage_error(e),
     };
     match project_groups::list_groups() {
-        Ok(list) => {
+        Ok(mut list) => {
+            list.retain(shown);
             let mut rows = groups::with_read_state(list);
             if mode == Icons::Rev {
                 for row in &mut rows {

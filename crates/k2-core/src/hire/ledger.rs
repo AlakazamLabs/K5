@@ -287,11 +287,22 @@ pub fn creator_key_of(conn: &Connection, workspace_id: &str) -> Option<String> {
 /// person to change that workspace's compute node list). Never true for a
 /// workspace and itself.
 pub fn hired_by_agent(conn: &Connection, hirer_workspace_id: &str, workspace_id: &str) -> bool {
+    hired_by(conn, "agent", hirer_workspace_id, workspace_id)
+}
+
+/// [`hired_by_agent`] for a hire a person typed in a shell tab of
+/// `hirer_workspace_id` (the instance's actor is `shell:<hirer id>`). Never
+/// the agent's own hire.
+pub fn hired_in_shell_tab(conn: &Connection, hirer_workspace_id: &str, workspace_id: &str) -> bool {
+    hired_by(conn, "shell", hirer_workspace_id, workspace_id)
+}
+
+fn hired_by(conn: &Connection, kind: &str, hirer_workspace_id: &str, workspace_id: &str) -> bool {
     let (hirer, ws) = (hirer_workspace_id.trim(), workspace_id.trim());
     if hirer.is_empty() || ws.is_empty() || hirer == ws {
         return false;
     }
-    let actor = HireCaller::Agent { workspace_id: hirer.to_string() }.actor();
+    let actor = format!("{kind}:{hirer}");
     conn.query_row(
         "SELECT 1 FROM agent_instance_members m JOIN agent_instances i ON i.id = m.instance_id \
          WHERE m.workspace_id = ?1 AND m.status = 'live' AND i.status <> 'failed' AND i.actor = ?2 LIMIT 1",

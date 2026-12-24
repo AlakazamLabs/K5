@@ -19,6 +19,12 @@ fn insert_workspace(label: &str) -> (String, String, String) {
     (id, name, path)
 }
 
+fn connect(a: &str, b: &str) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    k2_core::db::schema::WorkspaceRelation::create(&conn, &uuid::Uuid::new_v4().to_string(), a, b, "collaborator").expect("connect");
+}
+
 fn agent(project_id: &str) -> Caller {
     Caller::Agent(AgentCaller {
         project_id: project_id.to_string(),
@@ -76,15 +82,17 @@ fn switch_defaults_on_and_an_agent_can_add_a_member_audited() {
     );
     let name = format!("pgs-on-{}", uuid::Uuid::new_v4());
     let me = agent(&a_id);
+    connect(&a_id, &b_id);
     let created = ok(post("/cli/project-group/create", serde_json::json!({ "name": name }), &me));
     let gid = created["id"].as_str().expect("id").to_string();
+    assert_eq!(member_ids(&gid), vec![a_id.clone()], "who makes it is its first member");
     let added = ok(post(
         "/cli/project-group/add-member",
         serde_json::json!({ "group": name, "workspace": b_name }),
         &me,
     ));
     assert_eq!(added["workspaceId"], b_id.as_str());
-    assert_eq!(member_ids(&gid), vec![b_id.clone()]);
+    assert_eq!(member_ids(&gid), vec![a_id.clone(), b_id.clone()]);
 
     let lines = audit_lines(&name);
     let who = me.audit_user();
@@ -107,9 +115,9 @@ fn switch_defaults_on_and_an_agent_can_add_a_member_audited() {
     assert!(outcome.contains(&format!("project={name:?}")), "{add}");
     assert!(outcome.contains("workspace="), "{add}");
 
-    // Owner remove + delete are audited as the owner. (B is the PoC,
-    // so remove a second member.)
-    let (_, c_name, _) = insert_workspace("on-second");
+    // Owner remove + delete are audited as the owner.
+    let (c_id, c_name, _) = insert_workspace("on-second");
+    connect(&a_id, &c_id);
     ok(post(
         "/cli/project-group/add-member",
         serde_json::json!({ "group": name, "workspace": c_name }),
@@ -120,7 +128,7 @@ fn switch_defaults_on_and_an_agent_can_add_a_member_audited() {
         serde_json::json!({ "group": name, "workspace": c_name }),
         &Caller::Owner,
     ));
-    assert_eq!(member_ids(&gid), vec![b_id.clone()]);
+    assert_eq!(member_ids(&gid), vec![a_id, b_id]);
     ok(post("/cli/project-group/delete", serde_json::json!({ "group": name }), &Caller::Owner));
     let lines = audit_lines(&name);
     let rm = lines
@@ -319,11 +327,11 @@ fn project_chat_is_for_member_agents_only() {
     let outsider_shell = Caller::Shell { project_id: out_id.clone() };
     let r = chat_read_refusal(MESSAGES_PATH, &read_params(&[]), &outsider_shell).expect("an outsider's shell tab is refused");
     assert_eq!(r.body, bodies[0], "the outsider's refusal");
-    // Only the chat read is gated; an unknown project is the read's own 404.
-    assert!(chat_read_refusal("/cli/project-group/show", &read_params(&[]), &outsider).is_none());
+    // The project itself is its members' too; an unknown one is a 404.
+    assert_eq!(chat_read_refusal("/cli/project-group/show", &read_params(&[]), &outsider).expect("refused").body, bodies[0]);
     let mut unknown = read_params(&[]);
     unknown.insert("group".to_string(), "no-such-project-zz".to_string());
-    assert!(chat_read_refusal(MESSAGES_PATH, &unknown, &outsider).is_none());
+    assert_eq!(chat_read_refusal(MESSAGES_PATH, &unknown, &outsider).expect("answered").status, "404 Not Found");
     // An API session's passport is refused with the read arm's 403.
     let r = chat_read_refusal(MESSAGES_PATH, &read_params(&[]), &Caller::WrongCredential).expect("api refused");
     assert_eq!((r.status, r.body.as_str()), ("403 Forbidden", CliResponse::forbidden().body.as_str()));
@@ -451,7 +459,10 @@ fn members_cannot_delete_a_project_but_admins_and_managing_agents_can() {
     assert_eq!(r.status, "403 Forbidden", "agent with the switch off: {}", r.body);
     assert!(r.body.contains("agent_permission_off"), "{}", r.body);
     assert!(project_groups::get_group_by_id(&gids[0]).is_some(), "refusals delete nothing");
-    // An agent with the switch on may delete.
+    // An agent with the switch on may delete a project it is in.
+    for gid in [&gids[1], &gids[3]] {
+        project_groups::add_member(gid, &a_id).expect("member");
+    }
     ok(post("/cli/project-group/delete", serde_json::json!({ "group": gids[3] }), &agent(&a_id)));
     // A Member may still rename.
     ok(post(
@@ -504,6 +515,7 @@ fn only_admins_and_managing_agents_set_a_projects_default_view() {
     let name = format!("pgs-view-{}", uuid::Uuid::new_v4());
     let created = ok(post("/cli/project-group/create", serde_json::json!({ "name": name }), &Caller::Owner));
     let gid = created["id"].as_str().expect("id").to_string();
+    project_groups::add_member(&gid, &on_id).expect("member");
     let set = |view: &str, caller: &Caller| {
         post(SET_DEFAULT_VIEW_PATH, serde_json::json!({ "group": gid, "view": view }), caller)
     };

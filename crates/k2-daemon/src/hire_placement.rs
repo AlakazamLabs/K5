@@ -79,6 +79,12 @@ pub(crate) fn own_hire(hirer: &str, target: &str) -> Option<String> {
     ledger::instance_of_workspace(&conn, target)
 }
 
+/// Did a person hire `target` in a shell tab of workspace `ws`? Asked only
+/// for what is typed in such a tab.
+pub(crate) fn hired_in_shell_tab(ws: &str, target: &str) -> bool {
+    ledger::hired_in_shell_tab(&k2_core::db::shared().lock(), ws, target)
+}
+
 /// One placement on the hire's record (`hire_events`, read with the
 /// instance) and one audit line.
 pub(crate) fn record(hirer: &str, instance: &str, action: &str, what: &str) {

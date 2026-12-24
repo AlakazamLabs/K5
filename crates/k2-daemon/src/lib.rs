@@ -310,6 +310,7 @@ pub mod product_feedback_drain;
 pub mod product_feedback_replies;
 pub mod product_feedback_routes;
 pub mod project_config_routes;
+mod project_group_access;
 pub mod project_group_member_view_routes;
 pub mod project_group_routes;
 pub mod project_icons;

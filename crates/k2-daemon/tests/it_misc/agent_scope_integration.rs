@@ -285,3 +285,84 @@ async fn an_agent_reads_the_messages_its_own_workspace_sent_or_got_and_people_re
         assert_eq!(logged(f.person(&token, "GET", "/cli/chatterlog", &Value::Null), who), everything, "{who}");
     }
 }
+
+// ── projects ────────────────────────────────────────────────────────────
+
+const PG: &str = "/cli/project-group";
+
+fn members(gid: &str) -> Vec<String> {
+    k2_core::project_groups::list_members(gid).expect("members").into_iter().map(|m| m.workspace_id).collect()
+}
+
+fn lines(gid: &str) -> usize {
+    k2_core::project_groups::list_messages(gid, None, Some(500)).expect("messages").messages.len()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_reaches_no_workspace_through_a_project_it_may_not_add_it_to() {
+    let mut f = Fx::new().await;
+    let ways = f.ways(&f.own.id.clone());
+    let theirs = f.person(OWNER, "POST", &format!("{PG}/create"), &json!({ "name": "theirs" })).1["id"].as_str().expect("id").to_string();
+    let (status, out) = f.person(OWNER, "POST", &format!("{PG}/add-member"), &json!({ "group": theirs, "workspace": f.other.handle }));
+    assert_eq!(status, 200, "{out}");
+    let mut marks = vec![];
+    for (i, w) in ways.iter().enumerate() {
+        // Into a project of its own: refused, with the card that asks a person.
+        let (status, made) = f.ask(w, "POST", &format!("{PG}/create"), &json!({ "name": format!("mine {i}") }));
+        assert_eq!(status, 200, "{}: {made}", w.what);
+        let mine = made["id"].as_str().expect("id").to_string();
+        for name in [&f.other.handle, &f.other.id] {
+            let (status, out) = f.ask(w, "POST", &format!("{PG}/add-member"), &json!({ "group": mine, "workspace": name }));
+            assert_eq!((status, out["error"]["code"].as_str()), (403, Some("not_connected")), "{}: {out}", w.what);
+            let card = out["permission"].to_string();
+            assert!(card.contains("connections.add") && card.contains(name.as_str()), "{}: the card is offered: {out}", w.what);
+        }
+        assert_eq!(members(&mine), [f.own.id.clone()], "{}", w.what);
+        // Into the other's project: neither itself, nor a line, nor a look.
+        let (status, out) = f.ask(w, "POST", &format!("{PG}/add-member"), &json!({ "group": theirs, "workspace": f.own.id }));
+        assert_eq!((status, out["error"]["code"].as_str()), (403, Some("not_a_member")), "{}: {out}", w.what);
+        let m = mark();
+        for group in [theirs.as_str(), "theirs", "thei"] {
+            let (status, out) = f.ask(w, "POST", &format!("{PG}/msg"), &json!({ "group": group, "body": m }));
+            assert_eq!(status, 403, "{}: {out}", w.what);
+            let (status, out) = f.ask(w, "GET", &format!("{PG}/show?group={group}"), &Value::Null);
+            assert_eq!(status, 403, "{}: {out}", w.what);
+            assert!(!out.to_string().contains(&f.other.handle), "{}: {out}", w.what);
+        }
+        marks.push(m);
+        let (_, listed) = f.ask(w, "GET", &format!("{PG}/list"), &Value::Null);
+        assert_eq!(listed["groups"].as_array().expect("groups").len(), i + 1, "{}: its own: {listed}", w.what);
+    }
+    assert_eq!((members(&theirs), lines(&theirs)), (vec![f.other.id.clone()], 0));
+    // A person's line is typed there; none of the others came before it.
+    let last = mark();
+    let (status, out) = f.person(OWNER, "POST", &format!("{PG}/msg"), &json!({ "group": theirs, "body": last }));
+    assert_eq!(status, 200, "{out}");
+    assert!(shows(&f.other, &last), "a person's line arrives");
+    let screen = f.other.screen.visible_text_rows().join("\n");
+    assert!(marks.iter().all(|m| !screen.contains(m)), "{screen}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_makes_a_project_with_a_connected_agent_and_talks_in_it() {
+    let mut f = Fx::new().await;
+    let ways = f.ways(&f.own.id.clone());
+    for (i, w) in ways.iter().enumerate() {
+        let ok = |route: &str, body: Value| {
+            let (status, out) = f.ask(w, "POST", &format!("{PG}/{route}"), &body);
+            assert_eq!(status, 200, "{}: {route}: {out}", w.what);
+            out
+        };
+        let name = format!("ours {i}");
+        let made = ok("create", json!({ "name": name }));
+        assert_eq!(made["pocWorkspaceId"].as_str(), Some(f.own.id.as_str()), "{made}");
+        ok("add-member", json!({ "group": name, "workspace": f.peer.handle }));
+        ok("set-poc", json!({ "group": name, "workspace": f.peer.handle }));
+        let m = mark();
+        ok("msg", json!({ "group": name, "body": m }));
+        assert!(shows(&f.peer, &m), "{}: the point of contact gets the line", w.what);
+        let (status, out) = f.ask(w, "GET", &format!("{PG}/messages?group={}", made["id"].as_str().expect("id")), &Value::Null);
+        assert!(status == 200 && out.to_string().contains(&m), "{}: {out}", w.what);
+        ok("delete", json!({ "group": name }));
+    }
+}
