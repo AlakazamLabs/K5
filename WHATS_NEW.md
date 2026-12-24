@@ -3,6 +3,21 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
+## 0.47.7-rc.5 — Test release
+
+- **The fifth test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. K5 offers it as an update only where "Get beta updates" is on (Settings).
+- **New since 0.47.7-rc.4:**
+  - **A narrower rail:** the collapsed sidebar is now as wide as the window buttons.
+  - **Tiles show their server:** each agent tile names its server in a small pill, as on the phone's Home.
+  - **Agent tiles look like the phone's:** the desktop's agent tiles now match the phone's Home tiles.
+  - **As many sidecars as your computer's memory allows:** a workspace no longer stops at 8 sidecars.
+  - **Each session shows its model:** the model a Claude or Antigravity session is using appears with the session, also after the server restarts.
+  - **A clear notice when an agent's login has expired:** the session says it isn't signed in, and the people who run that agent get one push.
+- **Fixed since rc.4:**
+  - Frames inside K5 show only K5's own pages.
+  - In Glass, the keyboard focus on the selected tile is easy to see.
+  - Model names read clearly: an alias names its model family, and an Antigravity model its own name.
+
 ## 0.47.7-rc.4 — Test release
 
 - **The fourth test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. K5 offers it as an update only where "Get beta updates" is on (Settings); everyone else stays on 0.47.6.
