@@ -241,6 +241,7 @@ fn a_held_messages_row_says_held_then_delivered() {
 #[test]
 fn a_connected_agents_command_goes_into_an_ai_program() {
     for (command, waits) in [("/compact", false), ("/clear", false), ("/new", false), ("/loop", true)] {
+        let _home = k2_core::test_env::TempHome::new();
         let _db = k2_core::db::scoped_for_test();
         let (mut rig, dir) = workspace_rig("claude");
         let ws = uuid::Uuid::new_v4().to_string();
@@ -265,6 +266,7 @@ fn a_connected_agents_command_goes_into_an_ai_program() {
 #[test]
 fn a_held_command_is_still_a_command_when_it_goes_in() {
     for command in [true, false] {
+        let _home = k2_core::test_env::TempHome::new();
         let _db = k2_core::db::scoped_for_test();
         // Dropped after `rig`: each holds the runtime it entered.
         let (_first, dir) = workspace_rig("claude");
@@ -327,6 +329,7 @@ fn connected_sender(ws: &str, dir: &std::path::Path) {
 #[test]
 fn a_held_message_goes_in_only_while_its_sender_may_type_there() {
     for (connected, restarts) in [(true, false), (false, false), (true, true), (false, true)] {
+        let _home = k2_core::test_env::TempHome::new();
         let _db = k2_core::db::scoped_for_test();
         let (mut rig, dir) = workspace_rig("claude");
         let sender_ws = uuid::Uuid::new_v4().to_string();

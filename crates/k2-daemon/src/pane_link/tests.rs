@@ -717,6 +717,7 @@ fn a_poll_answers_in_time_and_serves_only_messages_that_may_go() {
     use k5_agent_link::{Command, DeliverySource};
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
+    let _home = k2_core::test_env::TempHome::new();
     let g = k2_core::db::scoped_for_test();
     let db = g.handle();
     let sid = uuid::Uuid::new_v4().to_string();
