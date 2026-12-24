@@ -266,7 +266,8 @@ fn a_connected_agents_command_goes_into_an_ai_program() {
 fn a_held_command_is_still_a_command_when_it_goes_in() {
     for command in [true, false] {
         let _db = k2_core::db::scoped_for_test();
-        let (first, dir) = workspace_rig("claude");
+        // Dropped after `rig`: each holds the runtime it entered.
+        let (_first, dir) = workspace_rig("claude");
         let mut rig = Rig::start_in("claude", &format!("api-held-{}", uuid::Uuid::new_v4()), Some(dir.clone()));
         let ws = uuid::Uuid::new_v4().to_string();
         connected_sender(&ws, &dir);
@@ -305,7 +306,6 @@ fn a_held_command_is_still_a_command_when_it_goes_in() {
         } else {
             assert_eq!(rig.wait_received(1), vec!["/compact carry on".to_string()], "as a message it goes in");
         }
-        drop(first);
     }
 }
 

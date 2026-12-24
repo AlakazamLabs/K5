@@ -19,12 +19,17 @@ const OWN_TAB: &str = "tab-st-own";
 const ELSE_TAB: &str = "tab-st-else";
 const PUBLISH: &str = "/cli/awareness/publish";
 
+/// Registering a session starts watchers on the daemon's runtime.
+static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
+    std::sync::LazyLock::new(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime"));
+
 struct Fx {
     sessions: Vec<(String, Arc<DaemonPtySession>)>,
     /// (what, principal, session id, passport)
     senders: Vec<(&'static str, HookPrincipal, String, String)>,
     dir: PathBuf,
     _queue: k2_core::test_env::EnvVar,
+    _runtime: tokio::runtime::EnterGuard<'static>,
     _db: k2_core::db::TestDbGuard,
     _home: k2_core::test_env::TempHome,
 }
@@ -61,7 +66,7 @@ impl Fx {
             .expect("project");
         }
         crate::providers::register_all();
-        let mut f = Fx { sessions: vec![], senders: vec![], dir, _queue: queue, _db: db, _home: home };
+        let mut f = Fx { sessions: vec![], senders: vec![], dir, _queue: queue, _runtime: RUNTIME.enter(), _db: db, _home: home };
         f.start(OWN, "cat", SessionOrigin::Agent);
         f.start(ELSE, "cat", SessionOrigin::Agent);
         f.start(OWN_TAB, "sh", SessionOrigin::PersonShellTab);

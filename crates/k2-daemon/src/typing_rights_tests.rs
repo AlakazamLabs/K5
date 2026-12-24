@@ -20,9 +20,14 @@ const OWN_TAB: &str = "tab-tr-own";
 const PEER_TAB: &str = "tab-tr-peer";
 const ELSE_TAB: &str = "tab-tr-else";
 
+/// Registering a session starts watchers on the daemon's runtime.
+static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
+    std::sync::LazyLock::new(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime"));
+
 struct Fx {
     sessions: Vec<(String, Arc<DaemonPtySession>)>,
     dir: PathBuf,
+    _runtime: tokio::runtime::EnterGuard<'static>,
     _db: k2_core::db::TestDbGuard,
     _home: k2_core::test_env::TempHome,
 }
@@ -44,7 +49,7 @@ impl Fx {
         let home = k2_core::test_env::TempHome::new();
         let db = k2_core::db::scoped_for_test();
         let dir = k2_core::test_env::unique_temp_path("typing-rights");
-        let mut f = Fx { sessions: vec![], dir, _db: db, _home: home };
+        let mut f = Fx { sessions: vec![], dir, _runtime: RUNTIME.enter(), _db: db, _home: home };
         for (id, handle, tab) in [(OWN, "tr-own", OWN_TAB), (PEER, "tr-peer", PEER_TAB), (ELSE, "tr-else", ELSE_TAB)] {
             let path = f.path(handle);
             std::fs::create_dir_all(&path).expect("workspace");
@@ -77,6 +82,9 @@ impl Fx {
     }
 
     fn start_with(&mut self, key: &str, handle: &str, program: &str, args: &[&str], origin: SessionOrigin) {
+        // The temp-HOME belt refuses any program outside the system bin dirs;
+        // these are the test's own.
+        let allow = k2_core::test_env::EnvVar::set(k2_core::terminal::agent_spawn_guard::ALLOW_REAL_ENV, "1");
         let s = k2_core::test_env::spawn_plain_pty(DaemonPtyConfig {
             session_id: SessionId::new(),
             cwd: Some(self.dir.join(handle)),
@@ -86,6 +94,7 @@ impl Fx {
             ..Default::default()
         })
         .expect("start a session");
+        drop(allow);
         crate::session_origin::record(s.session_id, origin);
         crate::v2_session_map::register(key.to_string(), s.clone());
         self.sessions.push((key.to_string(), s));
