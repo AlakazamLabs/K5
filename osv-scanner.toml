@@ -29,6 +29,12 @@ id = "GHSA-qxg6-89mg-rqv8"
 ignoreUntil = 2027-01-15T00:00:00Z
 reason = "Test runner only (vitest 2.1.9 internals); never ships, runs on our own test files. Fix: vitest 3+."
 
+# ammonia 4.2.5
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0716"
+ignoreUntil = 2027-01-15T00:00:00Z
+reason = "Applies only to a cleaner that allows the math and set tags together with the href attribute on set. K2's two cleaners (k2-core mail_html.rs and feedback_brief.rs) start from Builder::empty(), allow none of set, math and svg, and allow href on a only; math and svg are removed with their contents. Fix: bump to 4.2.7."
+
 # baseline-browser-mapping 2.10.9
 [[IgnoredVulns]]
 id = "GHSA-w5vr-8v7q-w6rv"
@@ -265,6 +271,12 @@ reason = "Unmaintained advisory only; reached through the vendored yrs fork (in 
 id = "GHSA-68fv-2mgg-jv7q"
 ignoreUntil = 2027-01-15T00:00:00Z
 reason = "Build/test time only (tailwind node, jsdom css-tree) on our own files; never ships. Fix with the build-tool refresh."
+
+# tao 0.37.1
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0717"
+ignoreUntil = 2027-01-15T00:00:00Z
+reason = "Linux and BSD only: on X11, the functions that return the raw display handle of an event loop or a window don't check the result of XOpenDisplay, so the process crashes if no display can be opened at that moment. The one caller in the Linux app is tauri-plugin-dialog, for a dialog with a parent window; K2's own dialogs set no parent and its interface doesn't call the plugin's save and message commands. Fix: tao 0.37.2, in third_party/tao and in the lock of third_party/tauri-runtime-wry."
 
 # tar 0.4.45
 [[IgnoredVulns]]
