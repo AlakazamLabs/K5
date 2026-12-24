@@ -493,7 +493,8 @@ fn through_its_folders(project: &Path, file: &Path, real: &Path) -> bool {
 const HOME_WORKSPACE_FILES: &[&str] = &[
     "agent", "PROJECT.md", "AGENTS.md", "CLAUDE.md", "skills", "heartbeats", "context", "inbox", "done", "reviews", "wiki",
     "review-checklist.md", "reservations.json", "migration", "backups", "prds", ".last-skill-regen", ".regen-in-flight",
-    ".skip-harness-management", ".harness-fanout-enabled", ".agents-md-generate", ".harvest-0.32.7-done", "sidecars", "CLAUDE.md.disabled",
+    ".skip-harness-management", ".harness-fanout-enabled", ".agents-md-generate", ".harvest-0.32.7-done", ".unification-0.37.0-done",
+    ".work-to-inbox-migration-v1-done", ".skills-consolidation-v1-done", "sidecars", "CLAUDE.md.disabled",
     // What K2 puts there for people, and what people and agents keep there:
     // received files, design notes, both sides of a conflict, a chat's
     // handoff, work pages.
@@ -1325,6 +1326,10 @@ pub fn append(project_path: &str, file: &Path, text: &str) -> Result<(), String>
         .map_err(|e| String::from(Refused { file: shown(project, file), why: format!("{e}"), writing: true }))
 }
 
+/// The steps of the moves at the start of the daemon.
+#[path = "own_file_moves.rs"]
+pub mod moves;
+
 /// An open folder: files are put in the folder that was opened, whatever
 /// its name leads to by then.
 #[cfg(unix)]
@@ -1357,30 +1362,45 @@ mod folder {
         /// The folder `rel` below this one, its missing parts made, each
         /// opened from the one above without following a link.
         pub fn make(self, rel: &Path) -> io::Result<Folder> {
+            self.walk(rel, true)
+        }
+
+        /// [`Self::make`] that makes nothing.
+        pub fn below(self, rel: &Path) -> io::Result<Folder> {
+            self.walk(rel, false)
+        }
+
+        fn walk(self, rel: &Path, make: bool) -> io::Result<Folder> {
             let mut cur = self;
             for part in rel.components() {
                 let std::path::Component::Normal(name) = part else { return Err(io::Error::other("not a plain folder name")) };
-                let n = c(name)?;
-                let fd = cur.dir.as_raw_fd();
-                // SAFETY: a live fd we own and a NUL-terminated name.
-                if unsafe { libc::mkdirat(fd, n.as_ptr(), 0o777 as libc::mode_t) } != 0 {
-                    let e = io::Error::last_os_error();
-                    if e.kind() != io::ErrorKind::AlreadyExists {
-                        return Err(e);
-                    }
-                }
-                let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
-                // SAFETY: a live fd we own and a NUL-terminated name.
-                let d = unsafe { libc::openat(fd, n.as_ptr(), flags) };
-                if d < 0 {
-                    return Err(io::Error::other("a part of its folder is a link or not a folder"));
-                }
-                // SAFETY: openat just returned this fd to us.
-                let dir = unsafe { File::from_raw_fd(d) };
-                let real = crate::agent_fence::fd_path(&dir).ok_or_else(|| io::Error::other("where it is can't be read"))?;
-                cur = Folder { dir, real };
+                cur = cur.child(name, make)?;
             }
             Ok(cur)
+        }
+
+        /// The folder `name` in this one (made when missing, with `make`),
+        /// opened without following a link.
+        pub fn child(&self, name: &OsStr, make: bool) -> io::Result<Folder> {
+            let n = c(name)?;
+            let fd = self.dir.as_raw_fd();
+            // SAFETY: a live fd we own and a NUL-terminated name.
+            if make && unsafe { libc::mkdirat(fd, n.as_ptr(), 0o777 as libc::mode_t) } != 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(e);
+                }
+            }
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+            // SAFETY: a live fd we own and a NUL-terminated name.
+            let d = unsafe { libc::openat(fd, n.as_ptr(), flags) };
+            if d < 0 {
+                return Err(io::Error::other("a part of its folder is a link or not a folder"));
+            }
+            // SAFETY: openat just returned this fd to us.
+            let dir = unsafe { File::from_raw_fd(d) };
+            let real = crate::agent_fence::fd_path(&dir).ok_or_else(|| io::Error::other("where it is can't be read"))?;
+            Ok(Folder { dir, real })
         }
 
         /// Move `name` here to `new` in `to` (both folders opened).
@@ -1508,8 +1528,32 @@ mod folder {
             Ok(Folder { real: dunce::canonicalize(dir)? })
         }
         pub fn make(self, rel: &Path) -> io::Result<Folder> {
-            let at = self.real.join(rel);
-            std::fs::create_dir_all(&at)?;
+            self.walk(rel, true)
+        }
+        pub fn below(self, rel: &Path) -> io::Result<Folder> {
+            self.walk(rel, false)
+        }
+        fn walk(self, rel: &Path, make: bool) -> io::Result<Folder> {
+            let mut cur = self;
+            for part in rel.components() {
+                let std::path::Component::Normal(name) = part else { return Err(io::Error::other("not a plain folder name")) };
+                cur = cur.child(name, make)?;
+            }
+            Ok(cur)
+        }
+        /// The folder `name` in this one (made when missing, with `make`),
+        /// never through a link or a junction.
+        pub fn child(&self, name: &OsStr, make: bool) -> io::Result<Folder> {
+            let at = self.real.join(name);
+            if make {
+                match std::fs::create_dir(&at) {
+                    Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                    _ => {}
+                }
+            }
+            if !std::fs::symlink_metadata(&at)?.is_dir() {
+                return Err(io::Error::other("a part of its folder is a link or not a folder"));
+            }
             Folder::open(&at)
         }
         pub fn replace(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
