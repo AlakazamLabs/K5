@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use crate::db::schema::{AgentHeartbeat, WorkspaceSession};
 use crate::fs_atomic::{log_if_err, unique_archive_path};
-use crate::workspace::own_file;
+use crate::workspace::own_file::{self, moves};
 use crate::heartbeats::control::ensure_agent_wakeup;
 use crate::heartbeats::k2_heartbeat_add;
 use crate::workspace::agent_identity::{
@@ -87,11 +87,8 @@ pub fn archive_orphan_top_tier_agents(project_path: &str) -> Vec<String> {
     for orphan in orphans {
         let src = agents_root.join(&orphan);
         let dst = archive_root.join(format!("{}-{}", orphan, stamp));
-        // Moved by name: only between folders really in the workspace.
-        if crate::workspace::own_file::own_dir(project_path, &src).is_err() || crate::workspace::own_file::own_dir(project_path, &archive_root).is_err() {
-            continue;
-        }
-        if fs::rename(&src, &dst).is_err() {
+        if let Err(e) = moves::take(project_path, &src, &dst) {
+            log_debug!("[agent-archive] {project_path}: {e}");
             continue;
         }
         if let Some(ref pid) = project_id {
@@ -434,7 +431,7 @@ pub fn promote_legacy_heartbeat(project_path: &str) {
                 log_if_err(
                     "promote_legacy_heartbeat legacy remove",
                     &legacy_wakeup,
-                    fs::remove_file(&legacy_wakeup),
+                    moves::drop_made(project_path, &legacy_wakeup),
                 );
             }
         }
@@ -572,10 +569,6 @@ fn case_rename(project_path: &str, from: &std::path::Path, to: &std::path::Path)
     if !from.exists() {
         return;
     }
-    // Renamed by name: only in a folder really in the workspace.
-    if from.parent().is_none_or(|d| crate::workspace::own_file::own_dir(project_path, d).is_err()) {
-        return;
-    }
     if to.exists() {
         let from_meta = fs::metadata(from).ok();
         let to_meta = fs::metadata(to).ok();
@@ -610,11 +603,12 @@ fn case_rename(project_path: &str, from: &std::path::Path, to: &std::path::Path)
         }
     }
     let tmp = from.with_extension(format!("md.tmp-case-rename-{}", uuid::Uuid::new_v4()));
-    if fs::rename(from, &tmp).is_err() {
+    if let Err(e) = moves::take(project_path, from, &tmp) {
+        log_debug!("[filename-migrate] {project_path}: {e}");
         return;
     }
-    if fs::rename(&tmp, to).is_err() {
-        let _ = fs::rename(&tmp, from);
+    if moves::take(project_path, &tmp, to).is_err() {
+        let _ = moves::take(project_path, &tmp, from);
         log_debug!(
             "[filename-migrate] second-step rename failed for {} → {}",
             from.display(),
@@ -715,8 +709,11 @@ pub fn migrate_or_scaffold_lead_heartbeat(project_path: &str) {
             );
 
             if migrated_content.is_some() {
-                let migrated_to = legacy_path.with_file_name("wakeup.md.migrated");
-                let _ = fs::rename(&legacy_path, &migrated_to);
+                log_if_err(
+                    "archive the old wakeup.md",
+                    &legacy_path,
+                    moves::call(project_path, &legacy_path, "wakeup.md.migrated"),
+                );
                 log_debug!(
                     "[migrate] {}: moved .k2so/wakeup.md → triage heartbeat row for agent '{}'; legacy archived as wakeup.md.migrated",
                     project_path,
@@ -761,7 +758,7 @@ pub fn detect_interrupted_regen(project_path: &str) -> bool {
          if your workspace context looks unexpectedly stale.",
         project_path
     );
-    log_if_err("clear stale regen marker", &marker, fs::remove_file(&marker));
+    log_if_err("clear stale regen marker", &marker, moves::drop_made(project_path, &marker));
     true
 }
 
@@ -793,7 +790,7 @@ pub fn harvest_per_agent_claude_md_files(project_path: &str) {
     if let Ok(read_dir) = fs::read_dir(&agents_root) {
         for entry in read_dir.flatten() {
             let path = entry.path();
-            if !path.is_dir() {
+            if !moves::is_folder(&path) {
                 continue;
             }
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
@@ -810,13 +807,7 @@ pub fn harvest_per_agent_claude_md_files(project_path: &str) {
                 &format!("agents/{}/CLAUDE.md", name),
             ) {
                 Some(archive_path) => {
-                    // SAFETY: routes through `scratch_safe_trash` so
-                    // test scratch paths under temp_dir() skip the
-                    // trash crate (avoids macOS Touch ID prompts
-                    // during cargo test).
-                    if let Err(e) =
-                        crate::safe_delete_scratch::scratch_safe_trash(&claude_md)
-                    {
+                    if let Err(e) = moves::trash(project_path, &claude_md) {
                         log_if_err::<(), _>(
                             "harvest trash original",
                             &claude_md,
@@ -938,7 +929,7 @@ pub(crate) fn move_to_migration(
         log_if_err::<(), _>("move_to_migration write", &dest, Err::<(), _>(e));
         return None;
     }
-    if let Err(e) = fs::remove_file(source) {
+    if let Err(e) = moves::drop_made(project_path, source) {
         log_if_err::<(), _>("move_to_migration remove-original", source, Err::<(), _>(e));
     }
     log_adoption_event(

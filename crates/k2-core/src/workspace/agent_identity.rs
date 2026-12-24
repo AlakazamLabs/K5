@@ -114,7 +114,9 @@ pub fn backup_sibling_legacy_persona(dir: impl AsRef<Path>) {
     }
     match crate::workspace::own_file::write_in_dot_dir(&dest, &text) {
         Ok(()) => {
-            let _ = fs::remove_file(&legacy);
+            if let Err(e) = crate::workspace::own_file::moves::drop_in_dot_dir(&legacy) {
+                crate::log_debug!("[agent-identity] {} stays beside its backup: {e}", legacy.display());
+            }
         }
         Err(e) => crate::log_debug!("[agent-identity] {} left as it is: {e}", legacy.display()),
     }
