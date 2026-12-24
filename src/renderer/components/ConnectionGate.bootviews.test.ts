@@ -14,7 +14,8 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => {}), listen: vi.fn(async () => () => {}) }))
 
 import { noteAcceptedBootStatus, remoteHostPolicy } from './ConnectionGate'
-import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
+import { serverIdForHost } from '@/lib/server-ids'
+import { activeHostKey, useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { primaryScope } from '@/kessel/server-scope'
 import { serverSupports } from '@/lib/server-capabilities'
 import {
@@ -68,7 +69,7 @@ const COMPAT = {
   airgap: { enabled: false },
 }
 
-const REMOTE = { isRemote: true, appVersion: '0.46.3', tokenSent: true }
+const REMOTE = { isRemote: true, appVersion: '0.46.3', tokenSent: true, asked: activeHostKey(HOST) }
 
 function gates(): Record<string, boolean> {
   const s = primaryScope()
@@ -123,9 +124,18 @@ describe('R1 no clobber (B3) + stale-token signal (B4)', () => {
     expect(useConnectHostStore.getState().serverVersion).toBeNull()
   })
 
+  it('an answer from a server the window has left changes nothing', () => {
+    noteAcceptedBootStatus(FULL as never, REMOTE)
+    const other = { ...FULL, version: '0.40.0', features: [], serverId: 'fedcba9876543210' }
+    expect(noteAcceptedBootStatus(other as never, { ...REMOTE, asked: 'id-other:other.k2.dev:443' })).toBe(false)
+    expect(useConnectHostStore.getState().serverVersion).toBe('0.46.3')
+    expect(gates()).toEqual({ remoteUpdate: true, spawnAttachOnly: true, ticketsListAll: true, daemonActivity: true })
+    expect(serverIdForHost('rosita.k2.dev')).toBe(FULL.serverId)
+  })
+
   it('local: the bundled app version stands in when the body has none', () => {
     useConnectHostStore.setState({ activeHost: 'local', serverVersion: null })
-    expect(noteAcceptedBootStatus(PUBLIC as never, { isRemote: false, appVersion: '0.46.3', tokenSent: false })).toBe(false)
+    expect(noteAcceptedBootStatus(PUBLIC as never, { isRemote: false, appVersion: '0.46.3', tokenSent: false, asked: 'local' })).toBe(false)
     expect(useConnectHostStore.getState().serverVersion).toBe('0.46.3')
   })
 })

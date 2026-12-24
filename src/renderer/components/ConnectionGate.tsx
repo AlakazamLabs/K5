@@ -439,6 +439,8 @@ export type BootProbeResult =
  *  unit tests (the http-vs-network discrimination is what the wedge
  *  detector keys on). */
 export async function fetchBootStatus(timeoutMs = 2000): Promise<BootProbeResult> {
+  // Which server is asked, before anything waits.
+  const asked = activeHostKey(useConnectHostStore.getState().activeHost)
   try {
     // Host-aware (K2 Connect step #1): polls the ACTIVE host's
     // /boot-status. For 'local' this is byte-identical to before
@@ -477,7 +479,8 @@ export async function fetchBootStatus(timeoutMs = 2000): Promise<BootProbeResult
     noteRemoteBootOk()
     // No clobber (B3): a stranger's view without `airgap` keeps the flag.
     const airgap = nextAirgap(status)
-    if (airgap !== undefined) setConnectedAirgap(airgap)
+    // Never an answer from the server the window has left meanwhile.
+    if (airgap !== undefined && activeHostKey(useConnectHostStore.getState().activeHost) === asked) setConnectedAirgap(airgap)
     return { kind: 'ok', status, tokenSent: sentToken }
   } catch (err) {
     // Network error, timeout, port file missing, unparseable body — daemon
@@ -507,9 +510,18 @@ export async function fetchBootStatus(timeoutMs = 2000): Promise<BootProbeResult
  */
 export function noteAcceptedBootStatus(
   status: DaemonBootStatus | null,
-  opts: { isRemote: boolean; appVersion: string | null; tokenSent: boolean },
+  opts: {
+    isRemote: boolean
+    appVersion: string | null
+    tokenSent: boolean
+    /** The connection (`activeHostKey`) that was asked, taken before the
+     *  request. An answer from a server the window has left is dropped: it
+     *  must never be filed under the one it is on now. */
+    asked: string
+  },
 ): boolean {
   const store = useConnectHostStore.getState()
+  if (activeHostKey(store.activeHost) !== opts.asked) return false
   const partialView = isPartialBootView(status)
   store.setServerInfo({
     version: opts.isRemote
@@ -1005,6 +1017,10 @@ export function ConnectionGate(): React.ReactElement {
   // the active host changes (hostKey dep).
   useEffect(() => {
     let cancelled = false
+    // The store moves to another server before React runs this effect's
+    // cleanup, so `cancelled` alone can miss a switch: an answer still on
+    // its way would be taken for the new server's.
+    const left = (): boolean => cancelled || activeHostKey(useConnectHostStore.getState().activeHost) !== hostKey
     let timeoutId: ReturnType<typeof setTimeout> | null = null
     // Closure-local poll counter. `attempts` state is frozen at effect
     // setup (deps = [hostKey]); this tracks attempts since the last
@@ -1123,7 +1139,7 @@ export function ConnectionGate(): React.ReactElement {
       // RemoteSignIn). Park in 'wait' until a token lands — selectHost /
       // setHostToken re-key this effect when the session is obtained.
       if (remoteNeedsAuth) {
-        if (cancelled) return
+        if (left()) return
         setDecision({ kind: 'wait', reason: 'remote-needs-auth' })
         useConnectHostStore.getState().setConnectionStatus('connecting')
         return
@@ -1142,6 +1158,7 @@ export function ConnectionGate(): React.ReactElement {
         return
       }
       const policy = await ensurePolicy()
+      if (left()) return
       // Remote health-polls get a looser timeout (a tunnel round-trip is
       // higher-latency than a localhost hit); local keeps the tight 2s.
       // 0.46.10: once mounted, a network-class miss is retried once at once
@@ -1152,7 +1169,7 @@ export function ConnectionGate(): React.ReactElement {
         isRemote && acceptedOnce
           ? await probeBootStatusWithEviction(probeOnce)
           : await probeOnce()
-      if (cancelled) return
+      if (left()) return
       // Evidence from failed requests / sockets since the last tick, read
       // AFTER the probe so a failure reported while it ran is weighed by it.
       // Read on every tick (first connect too) so it can't go stale.
@@ -1204,7 +1221,7 @@ export function ConnectionGate(): React.ReactElement {
         const active = useConnectHostStore.getState().activeHost
         if (active !== 'local') {
           const verdict = await arbiterBootProbe(active)
-          if (cancelled) return
+          if (left()) return
           if (arbiterProvesHostReady(verdict)) {
             logRemotePath('arbiter-ready-webview-fail', {
               webview: probe.kind,
@@ -1257,7 +1274,7 @@ export function ConnectionGate(): React.ReactElement {
         let cli: CliReadiness | null = null
         if (next.kind === 'accept') {
           cli = await probeCliReadiness(localProbeTimeoutMs(localSlowStreak))
-          if (cancelled) return
+          if (left()) return
         }
         const step = localFirstConnectStep({ slowStreak: localSlowStreak, boot: probe, cli, decision: next })
         localSlowStreak = step.slowStreak
@@ -1287,6 +1304,7 @@ export function ConnectionGate(): React.ReactElement {
           // Retry on 'unknown' so a real network blip resolves to 'alive'; a
           // token confirmed dead ('dead') short-circuits the loop immediately.
           let read = await probeRemoteSession()
+          if (left()) return
           let probe = read.probe
           for (
             let i = 0;
@@ -1296,11 +1314,12 @@ export function ConnectionGate(): React.ReactElement {
             await new Promise((r) =>
               setTimeout(r, FIRST_CONNECT_PROBE_RETRY_DELAY_MS),
             )
-            if (cancelled) return
+            if (left()) return
             read = await probeRemoteSession()
+            if (left()) return
             probe = read.probe
           }
-          if (cancelled) return
+          if (left()) return
           if (probe !== 'alive') {
             // 'dead' (401/403) OR persistent 'unknown' (the session could not
             // be confirmed after retries — a dead remembered token wiped by a
@@ -1420,6 +1439,7 @@ export function ConnectionGate(): React.ReactElement {
           isRemote,
           appVersion: appVersionRef.current ?? null,
           tokenSent: probe.kind === 'ok' && probe.tokenSent,
+          asked: hostKey,
         })
         // B4: we sent this host's token and still got a stranger's view —
         // the session is stale (the daemon restarted / it expired). Start
