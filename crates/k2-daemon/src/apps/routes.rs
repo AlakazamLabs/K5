@@ -1478,7 +1478,7 @@ fn hold_new_caps(who: &Who, app: &AppRow, seed: &str, v: &J) -> R<Option<J>> {
     // them and the App starts with them (no second card, no second restart).
     let box_wants = super::box_service_routes::manifest_wants(&app.app_id, seed);
     let box_list: Vec<String> = box_wants.iter().map(k2_core::deploy::box_service::Want::display).collect();
-    let summary = if box_wants.is_empty() { summary } else { format!("{summary}; and let it reach {} on this box", box_list.join(", ")) };
+    let summary = if box_wants.is_empty() { summary } else { format!("{summary}; and let it reach {} on this box{}", box_list.join(", "), k2_core::deploy::box_service::chat_reach_note(&box_wants)) };
     if !box_wants.is_empty() {
         diff["boxServices"] = json!({ "add": box_wants });
         if let Some(lines) = diff["lines"].as_array_mut() {

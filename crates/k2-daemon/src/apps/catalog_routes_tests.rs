@@ -385,7 +385,7 @@ fn what_deploying_approves_is_in_plain_words() {
         }
     }
     let sew_api = approves.iter().find(|a| a["name"] == "sew-api").unwrap();
-    assert_eq!(sew_api["why"], "This App can talk to the chat service on this server, for chat");
+    assert_eq!(sew_api["why"], k2_core::deploy::box_service::CHAT_REACH);
     for line in v["plan"]["willDo"].as_array().unwrap() {
         let line = line.as_str().unwrap();
         assert!(!line.contains("guarded wall") && !line.contains("Sew's"), "{line}");
