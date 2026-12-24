@@ -184,7 +184,7 @@ fn active_jobs() -> R<Vec<JobRow>> {
 /// Sew's voice signalling (calls).
 pub(crate) fn box_service_why(name: &str) -> String {
     match name {
-        "sew-api" => k2_core::deploy::box_service::CHAT_REACH.into(),
+        "sew-api" => k2_core::deploy::box_service::chat_reach(),
         "sew-signal" => "This App can talk to the call service on this server, for voice and video calls".into(),
         other => format!("This App can reach the {other} service on this server"),
     }

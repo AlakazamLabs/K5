@@ -77,6 +77,7 @@ function nowSec(): number {
 
 /** What a kind of request asks for, in plain words. */
 const KIND_WORDS: Record<string, string> = {
+  box_service: 'Reach a service on this server',
   config: 'Change its settings',
   publish_run: 'Run a published service',
   app_key: 'Use an App key',
@@ -147,7 +148,7 @@ export function AppApprovalsSection(): React.JSX.Element {
           </h2>
           <p className={SETTING_ROW_HINT}>
             Changes to an App that only the server&rsquo;s owner or an admin may allow wait here: new permissions, outside
-            sites, higher limits and more. Agents can only ask. You approve each one in person, with {touchIdOrPassword()}
+            sites, higher limits and more. Agents can only ask. You approve each one in person, with {touchIdOrPassword()}{' '}
             (an admin types their own login password). Requests expire after 7 days.
             {multi ? ' Every server you own or admin is listed; each one is approved on its own server.' : ''}
           </p>
@@ -546,8 +547,8 @@ function RequestCard({
               <span className="sr-only"> ({kindLabel(r.kind)})</span>
             </span>
           </div>
-          <div className="type-row text-[var(--color-text-primary)]">{r.summary}</div>
           {chatNote ? <p className="type-row text-[var(--color-text-primary)]">{chatNote}</p> : null}
+          <div className="type-row text-[var(--color-text-primary)]">{r.summary}</div>
           <ChangeLines r={r} />
           {r.reason ? <p className={SETTING_ROW_HINT}>Why: {r.reason}</p> : null}
           <p className={SETTING_ROW_HINT}>
@@ -598,7 +599,7 @@ function RequestCard({
       {dialog === 'approve' ? (
         <AccessSheet
           title={`Approve this request from ${r.requestedBy}?`}
-          intro={`${r.appLabel}: ${r.summary}. ${chatNote ? `${chatNote} ` : ''}It applies as soon as you confirm it’s you.`}
+          intro={`${chatNote ? `${chatNote} ` : ''}${r.appLabel}: ${r.summary}. It takes effect as soon as you confirm with ${touchIdOrPassword()}.`}
           onClose={close}
           busy={working}
           testId={`app-approve-dialog-${r.id}`}
@@ -628,9 +629,6 @@ function RequestCard({
         >
           <ChangeLines r={r} />
           {r.reason ? <p className={SETTING_ROW_HINT}>Why: {r.reason}</p> : null}
-          {confirm.step === 'review' ? (
-            <p className={SETTING_ROW_HINT}>You confirm it&rsquo;s you with {touchIdOrPassword()} next.</p>
-          ) : null}
           {confirm.step === 'mac' ? <p className={SETTING_ROW_LABEL}>Confirm on your Mac to approve.</p> : null}
           {confirm.step === 'password' ? (
             <form

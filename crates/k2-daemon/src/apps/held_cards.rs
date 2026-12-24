@@ -160,7 +160,8 @@ pub(crate) fn present_for(r: &reqs::AppRequest) -> J {
         Some(super::agent_grants::COPY_HOST_APPLY) => r.diff.pointer("/lines/0").and_then(J::as_str).unwrap_or(&r.summary),
         _ => r.summary.as_str(),
     };
-    let mut text = format!("{prompt}\n{detail}");
+    let stop = if detail.contains(k2_core::deploy::box_service::CHAT_REACH_AUDIO) { "." } else { "" };
+    let mut text = format!("{prompt}\n{detail}{stop}");
     if options.iter().any(|o| o == k2_core::permission::label::ALWAYS) {
         text.push_str(&format!(
             "\n\"{}\" also turns on \"Let this agent manage its Apps' users\" for {handle}: {SWITCH_COVERS}",

@@ -310,23 +310,36 @@ impl reqs::AppRequest {
 }
 
 pub fn summary_for(app: &str, ws: &[Want]) -> String {
-    let list: Vec<String> = ws.iter().map(Want::display).collect();
-    format!("let App {app} reach {} on this box{}", list.join(", "), chat_reach_note(ws))
+    format!("let App {app} {}", reach_words(ws))
 }
 
-/// What reaching the chat server means for the people who use the App. The
-/// door is a plain forward of everything a signed-in person can do there, and
-/// the App holds those people's sessions. No full stop: the places that show
-/// a request's words add their own.
-pub const CHAT_REACH: &str = "This App then uses the chat server directly, with the rights of the people signed in to it: \
+/// What a request for `ws` lets the App do, after "let it": for the chat
+/// server first what that means for people, then the addresses. No full stop:
+/// the places that show a request's words add their own.
+pub fn reach_words(ws: &[Want]) -> String {
+    let list = ws.iter().map(Want::display).collect::<Vec<_>>().join(", ");
+    let chat = &PRESETS[0];
+    // By name, or by its port under another name.
+    if ws.iter().any(|w| w.name == chat.name || w.preset.as_deref() == Some(chat.name) || w.host_port == chat.default_port) {
+        format!("use {CHAT_REACH}. {CHAT_REACH_AUDIO}. It reaches {list} on this server")
+    } else {
+        format!("reach {list} on this server")
+    }
+}
+
+/// What using the chat server means for the people who use the App: the door
+/// is a plain forward of everything a signed-in person can do there, and the
+/// App holds those people's sessions.
+pub const CHAT_REACH: &str = "the chat server directly, with the rights of the people signed in to it: \
      it can read and send messages, see call recordings and read their transcripts, and see who agreed to be recorded";
 
-/// [`CHAT_REACH`] after a request's words when one of `ws` is the chat server
-/// (by name, or by its port under another name); else nothing.
-pub fn chat_reach_note(ws: &[Want]) -> String {
-    let chat = &PRESETS[0];
-    let reaches = ws.iter().any(|w| w.name == chat.name || w.preset.as_deref() == Some(chat.name) || w.host_port == chat.default_port);
-    if reaches { format!(". {CHAT_REACH}") } else { String::new() }
+/// The recordings themselves: only with the session of someone who may download them.
+pub const CHAT_REACH_AUDIO: &str = "With the session of an owner or admin, it can also download the recordings";
+
+/// [`CHAT_REACH`] and [`CHAT_REACH_AUDIO`] as sentences, without the last
+/// full stop.
+pub fn chat_reach() -> String {
+    format!("This App then uses {CHAT_REACH}. {CHAT_REACH_AUDIO}")
 }
 
 /// Who asks, and why (mirrors `egress::Ask`).
@@ -396,7 +409,7 @@ pub fn request(conn: &Connection, app: &str, wants: &[Want], ask: &Ask<'_>, now:
                     summary: summary_for(app, &new),
                     reasons: vec![
                         "always per event: a fresh owner confirm, even from the owner token".into(),
-                        "it opens a door from the App's wall to a service on this box".into(),
+                        "it opens a door from the App's wall to a service on this server".into(),
                     ],
                     reason: ask.reason,
                     deployment_id: ask.deployment_id,
@@ -591,11 +604,12 @@ mod tests {
     fn only_a_request_for_the_chat_server_says_what_it_can_read() {
         assert_eq!(PRESETS[0].name, "sew-api");
         for w in [want("sew-api", 8471, 8471), want("notes", 8470, 9000)] {
-            assert!(summary_for("a", &[want("third", 9100, 9100), w]).ends_with(&format!(" on this box. {CHAT_REACH}")));
+            let said = summary_for("a", &[want("third", 9100, 9100), w]);
+            assert!(said.starts_with(&format!("let App a use {CHAT_REACH}. {CHAT_REACH_AUDIO}. It reaches third (127.0.0.1:9100), ")), "{said}");
         }
         assert_eq!(
             summary_for("a", &[want("sew-signal", 7880, 7880), want("third", 9000, 9000)]),
-            "let App a reach sew-signal (127.0.0.1:7880), third (127.0.0.1:9000) on this box"
+            "let App a reach sew-signal (127.0.0.1:7880), third (127.0.0.1:9000) on this server"
         );
     }
 
@@ -627,7 +641,7 @@ mod tests {
         assert_eq!(w.kind, KIND_BOX_SERVICE);
         assert_eq!(w.status, reqs::STATUS_PENDING);
         assert_eq!(w.box_services().len(), 2);
-        assert_eq!(w.summary, format!("let App hearth reach sew-api (127.0.0.1:8470), sew-signal (127.0.0.1:7880) on this box. {CHAT_REACH}"));
+        assert_eq!(w.summary, format!("let App hearth use {CHAT_REACH}. {CHAT_REACH_AUDIO}. It reaches sew-api (127.0.0.1:8470), sew-signal (127.0.0.1:7880) on this server"));
         // Pending: forwarded (the door is shut), not admitted.
         assert_eq!(forwards(&c, "hearth").unwrap().len(), 2);
         assert!(allowed_host_ports(&c, "hearth").unwrap().is_empty());

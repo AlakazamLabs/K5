@@ -64,12 +64,17 @@ export interface AppRequest {
   card?: AppRequestCard | null
 }
 
+const CHAT_REACH =
+  'This App then uses the chat server directly, with the rights of the people signed in to it: it can read and send messages, see call recordings and read their transcripts, and see who agreed to be recorded.'
+/** Recording downloads (owner or admin sessions). */
+const CHAT_REACH_AUDIO = 'With the session of an owner or admin, it can also download the recordings.'
+
 /** What reaching the chat server means, for a request whose words don't say
  *  it (one asked before the server did, or an older server's). Else null. */
 export function chatReachNote(r: AppRequest): string | null {
   const chat = Array.isArray(r.services) && r.services.some((s) => s.name === 'sew-api' || s.preset === 'sew-api')
-  if (!chat || r.summary.includes('uses the chat server directly')) return null
-  return 'This App then uses the chat server directly, with the rights of the people signed in to it: it can read and send messages, see call recordings and read their transcripts, and see who agreed to be recorded.'
+  if (!chat || r.summary.includes('the chat server directly')) return null
+  return `${CHAT_REACH} ${CHAT_REACH_AUDIO}`
 }
 
 /** The `apps.approve` permission card of a held request (0.46.17). */
@@ -167,6 +172,7 @@ export async function denyAppRequest(
 // ── plain words ──────────────────────────────────────────────────────
 
 export const KIND_LABELS: Record<string, string> = {
+  box_service: 'Service',
   config: 'Config',
   publish_run: 'Publish run',
   app_key: 'App key',
