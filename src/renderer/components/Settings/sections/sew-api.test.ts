@@ -104,6 +104,10 @@ describe('tables match the daemon', () => {
   })
 
   it('an unknown alarm keeps its name as the title, with the status command quietly', () => {
+    // Right after an update of the server its helper follows by itself.
+    const helper = alarmInfo('k2_helper_pin_mismatch')
+    expect(helper.title).toContain('system helper is still being updated')
+    expect(helper.fix).toContain('root-helper update on the server. Then update chat and calls.')
     expect(alarmInfo('brand_new')).toEqual({
       severity: 'warn',
       title: 'brand_new',

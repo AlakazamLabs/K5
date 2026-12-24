@@ -357,7 +357,7 @@ export const SEW_ALARMS: Record<string, SewAlarmInfo> = {
   k2_recovery_key_not_saved: { severity: 'warn', title: 'Recovery key isn’t in the vault yet', fix: `${PRODUCT_NAME} copies it into the vault on its own, at start or when you show it. If this stays, check that the vault is open.`, action: 'recovery-key' },
   k2_master_key_due: { severity: 'warn', title: 'Time to change the encryption key', fix: 'Changing it now and then keeps old messages safe if a key ever leaks.', ask: 'Ask an admin to change the key on the server.', command: cli('rotate-master') },
   k2_vault_key_mismatch: { severity: 'error', title: `${PRODUCT_NAME}’s key doesn’t match chat’s`, fix: 'Don’t change anything yet.', ...HEALTH },
-  k2_helper_pin_mismatch: { severity: 'warn', title: `${PRODUCT_NAME}’s system helper is out of date`, fix: `Update ${PRODUCT_NAME} on this server, then update chat.` },
+  k2_helper_pin_mismatch: { severity: 'warn', title: `${PRODUCT_NAME}’s system helper is still being updated`, fix: `That usually takes a few minutes. If this stays, run ${CLI_NAME} root-helper update on the server. Then update chat and calls.` },
   k2_jwks_url_drift: { severity: 'error', title: `Chat can’t check ${PRODUCT_NAME} sign-ins`, fix: `${PRODUCT_NAME}’s network port changed.`, ...HEALTH },
   k2_owner_blocked: { severity: 'warn', title: 'Setting you up as owner failed', fix: 'Try again from User Access, where it syncs people to chat.' },
   k2_backup_offbox_none: { severity: 'warn', title: 'Backups stay on this server', fix: 'Choose where copies of the backups go, so a disk loss doesn’t take them too.', action: 'offbox' },
