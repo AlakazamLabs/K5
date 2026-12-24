@@ -392,7 +392,7 @@ struct Loop<L: EventListener> {
 pub const CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
 
 /// [`CHECKPOINT_EVERY`], or (debug builds only, tests) `K2_PTYD_TEST_CKPT_MS`.
-fn checkpoint_every() -> Duration {
+pub(crate) fn checkpoint_every() -> Duration {
     if cfg!(debug_assertions) {
         if let Some(ms) = std::env::var("K2_PTYD_TEST_CKPT_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
             return Duration::from_millis(ms);

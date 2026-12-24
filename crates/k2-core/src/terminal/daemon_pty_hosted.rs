@@ -91,6 +91,7 @@ impl DaemonPtySession {
             pane_id: Some(format!("kessel-{session_id}")),
             taps,
             snapshots: kessel_screen_store(true),
+            checkpoint_every: crate::terminal::ptyd::io::checkpoint_every(),
             replay_wait,
             ..kessel_term::SessionOptions::default()
         };

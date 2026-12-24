@@ -209,6 +209,10 @@ impl DaemonPtySession {
             pane_id: Some(format!("kessel-{}", cfg.session_id)),
             taps,
             snapshots: super::hosted::kessel_screen_store(hosted),
+            // The classic path's checkpoint period (and its debug builds'
+            // test knob), so both engines save a running screen alike.
+            #[cfg(unix)]
+            checkpoint_every: crate::terminal::ptyd::io::checkpoint_every(),
             ..kessel_term::SessionOptions::default()
         };
         let kessel = match kessel_term::Session::spawn(id, spec, backend, opts) {
