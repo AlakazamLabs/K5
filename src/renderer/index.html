@@ -2,6 +2,9 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- Frames in the client hold only what the client itself puts in them.
+         Nothing else belongs in this policy: sealed pages inherit it. -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'self'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- Absolute origin path: edge Worker serves /favicon.ico from R2 loader/. -->
     <link rel="icon" href="/favicon.ico" sizes="any" />
