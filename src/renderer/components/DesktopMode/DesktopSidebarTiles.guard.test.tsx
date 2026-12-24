@@ -106,6 +106,37 @@ describe('desktop sidebar tiles: styles', () => {
   })
 })
 
+describe('desktop sidebar tiles: keyboard focus on the selected tile', () => {
+  const css = noComments(read('desktop-sidebar-tiles.css'))
+  const rules = css.split('}').map((r) => r.split('{')).filter((r) => r.length === 2).map(([sel, body]) => ({ sel: sel.trim(), body }))
+  const px = (body: string, prop: string): number | null => {
+    const m = new RegExp(`(?:^|;|\\s)${prop}:\\s*(-?\\d+(?:\\.\\d+)?)px`).exec(body)
+    return m ? Number(m[1]) : null
+  }
+
+  it("guard: in Glass the focused selected tile's ring is its own, outside the selected edge with a gap", () => {
+    const ring = rules.filter((r) => r.sel.split(',').some((p) => /html\[data-style="glass"\]/.test(p) && p.includes('.dsl-tile[aria-current="true"]:focus-visible::after')))
+    expect(ring).toHaveLength(1)
+    const body = ring[0].body
+    // The app's ring: 2px in the accent's text strength.
+    expect(body).toMatch(/box-shadow:\s*inset 0 0 0 2px var\(--color-accent-text\)/)
+    // Moved out past the selected edge (1px, on the plate at the tile's box), leaving a gap of the page between.
+    const out = -(px(body, 'inset') ?? 0)
+    const edge = rules.find((r) => r.sel === '.dsl-root .dsl-tile[aria-current="true"] > .dsl-plate')?.body ?? ''
+    expect(edge).toMatch(/border-color:\s*var\(--dsl-sel-edge\)/)
+    expect(edge).toMatch(/--k2-ch-bw:\s*1px/)
+    expect(out - 2).toBeGreaterThanOrEqual(1)
+    // ...and never past the rail: the column sits 3.5px in from each side.
+    expect(out).toBeLessThanOrEqual(3.5)
+    // Concentric with the plate's corner.
+    expect(body).toMatch(new RegExp(`border-radius:\\s*calc\\(var\\(--radius-box, 12px\\) \\+ ${out}px\\)`))
+  })
+
+  it('guard: Terminal keeps its own frame (no focus rule for it here)', () => {
+    expect(rules.filter((r) => r.sel.includes(':focus-visible') && r.sel.includes('terminal'))).toEqual([])
+  })
+})
+
 describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
   const reorderProjects = vi.fn(async () => {})
   const rect = (top: number, bottom: number, left = 0, right = 87): DOMRect =>

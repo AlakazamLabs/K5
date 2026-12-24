@@ -94,6 +94,19 @@ html[data-style="terminal"] .dsl-root .dsl-rail-list { padding-bottom: 18px; }
   pointer-events: none;
 }
 html[data-style="terminal"] .dsl-root .dsl-plate { border-radius: 0; }
+/* Glass: keyboard focus on the selected tile is its own ring, outside the
+   selected edge with a gap of the page between them, so selected and
+   selected-and-focused never read as one edge drawn thicker. The app's
+   Glass ring (2px, the accent's text strength, 3:1 on the sidebar), on the
+   tile's own ::after (globals.css), moved out 3px: 1px of page, then the
+   ring, concentric with the plate's corner. It stays inside the rail: the
+   column sits 3.5px in from each side (the rail's edge line included).
+   Terminal keeps its cut frame. */
+html[data-style="glass"] .dsl-root .dsl-tile[aria-current="true"]:focus-visible::after {
+  inset: -3px;
+  border-radius: calc(var(--radius-box, 12px) + 3px);
+  box-shadow: inset 0 0 0 2px var(--color-accent-text);
+}
 .dsl-root .dsl-tile:hover > .dsl-plate { background: var(--dsl-plate-hover); }
 /* Selected: the wash plus the 3:1 edge (Terminal's cut draws it too). */
 .dsl-root .dsl-tile[aria-current="true"] > .dsl-plate {
