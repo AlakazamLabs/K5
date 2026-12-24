@@ -221,6 +221,10 @@ mod moves {
     fn repoint(p: &str) {
         crate::workspace::agent::repoint_stray_legacy_agent(p);
     }
+    fn harvest(p: &str) {
+        let done = crate::workspace::migrations::harvest_per_agent_claude_md_files(p);
+        assert!(!done);
+    }
     fn archive(p: &str) {
         crate::workspace::migrations::archive_orphan_top_tier_agents(p);
     }
@@ -286,7 +290,7 @@ mod moves {
                 w.link("ws/.k2/agent/heartbeats", "out");
                 w.fence();
             }),
-            ("harvest: an agent folder that is the workspace", crate::workspace::migrations::harvest_per_agent_claude_md_files, |w, _| {
+            ("harvest: an agent folder that is the workspace", harvest, |w, _| {
                 w.put("ws/CLAUDE.md", "mine");
                 w.link("ws/.k2/agents/x", "ws");
             }),
