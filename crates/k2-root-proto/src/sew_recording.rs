@@ -315,7 +315,7 @@ pub const MODEL_UNPINNED: &str = "recording_model_unpinned";
 
 /// The model K2 installs with the pinned Sew release.
 pub fn pinned_asr_model() -> Result<&'static SewAsrModel, String> {
-    model_in(asr_models(), pinned().version)
+    model_in(asr_models(), pinned().parts_version())
 }
 
 /// The model `models` pins for Sew `version` (pure).
@@ -421,7 +421,7 @@ pub fn classify_in(rel: &'static SewRelease, models: &'static [SewAsrModel], sha
             return Some(Blob::Sidecar(s));
         }
     }
-    let m = model_in(models, rel.version).ok()?;
+    let m = model_in(models, rel.parts_version()).ok()?;
     if m.sha256.eq_ignore_ascii_case(sha256_hex) {
         return Some(Blob::Model);
     }
@@ -541,7 +541,7 @@ mod tests {
     fn the_real_model_pin_is_sews_0_11_11_base_q8_0_and_equals_its_sums() {
         let pin = crate::sew::SEW_RELEASES.last().expect("real pins");
         assert_eq!(pin.version, "0.11.11");
-        let m = model_in(SEW_ASR_MODELS, pin.version).expect("the 0.11.11 model is pinned");
+        let m = model_in(SEW_ASR_MODELS, pin.parts_version()).expect("the 0.11.11 model is pinned");
         assert_eq!((m.name, m.backend, m.file), ("base-q8_0", "candle", "sew-asr-base-q8_0.gguf"), "never auto");
         assert!(SEW_ASR_MODELS.iter().all(|m| m.name != "auto"));
         assert_eq!((m.sha256, m.size, m.memory_max_mib), ("1e5914d503b4137767e6019f01d822390262bff814e2aa1bdaab3023af6d41b8", 82_578_976, 704));

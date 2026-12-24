@@ -841,7 +841,7 @@ pub(crate) fn stage_media_bytes(env: &Env, path: Option<&std::path::Path>, cmd: 
     let p = match path {
         Some(p) => p,
         None => {
-            let f = super::fetch::ReleaseFile::media(pin::pinned().version, v, art);
+            let f = super::fetch::ReleaseFile::media(v, art);
             fetched = sup::obtain_release(env, &f, cmd, note).map_err(|e| no("media_tarball_needed", 409, e))?;
             fetched.as_path()
         }

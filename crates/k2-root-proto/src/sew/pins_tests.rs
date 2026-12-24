@@ -993,12 +993,63 @@ fn real_table_pins_sew_0_11_11_and_keeps_the_old_entries() {
         assert!(!checksum_is_placeholder(a), "{a:?}");
     }
     // Every hash is distinct (no copy-paste slip between rows), across
-    // all thirty real releases.
+    // all thirty real releases. A sidecar taken from an older release is
+    // that release's own row, so it counts there.
     let mut seen = std::collections::HashSet::new();
     for r in &SEW_RELEASES[1..] {
-        for a in all_artifacts(r) {
+        let own = |s: &Option<SewSidecar>| s.filter(|s| s.version == r.version).map_or(&[][..], |s| s.artifacts);
+        for a in r.artifacts.iter().chain(own(&r.media)).chain(own(&r.transcriber)).chain(own(&r.recorder)) {
             assert!(seen.insert(a.tarball_sha256) && seen.insert(a.binary_sha256), "{a:?}");
         }
     }
     assert_eq!(seen.len(), 480);
+}
+
+/// A sidecar with another version than its release is an older release's own,
+/// file for file, and all three come from that one release, which K2 knows
+/// (its files are downloaded from there).
+#[test]
+fn a_sidecar_of_another_version_is_that_releases_own() {
+    for r in &SEW_RELEASES[1..] {
+        let from = r.parts_version();
+        if from == r.version {
+            continue;
+        }
+        assert_eq!(version_cmp(from, r.version), Some(std::cmp::Ordering::Less), "{}: parts from {from}", r.version);
+        let parts = SEW_RELEASES.iter().find(|p| p.version == from).unwrap_or_else(|| panic!("{}: {from} is no known release", r.version));
+        assert_eq!(parts.parts_version(), from, "{from} is a full release");
+        for (name, ours, theirs) in [
+            ("media", &r.media, &parts.media),
+            ("transcriber", &r.transcriber, &parts.transcriber),
+            ("recorder", &r.recorder, &parts.recorder),
+        ] {
+            let (ours, theirs) = (ours.as_ref().expect("pinned"), theirs.as_ref().expect("pinned"));
+            let rows = |s: &SewSidecar| s.artifacts.iter().map(|a| (a.arch, a.tarball_sha256, a.binary_sha256)).collect::<Vec<_>>();
+            assert_eq!((ours.version, rows(ours)), (theirs.version, rows(theirs)), "{}: {name}", r.version);
+        }
+    }
+}
+
+/// A release that moved the server alone names the release its other parts
+/// come from; its App kit and speech model are found there.
+#[test]
+fn a_server_only_release_takes_its_parts_from_the_release_it_names() {
+    let full = SEW_RELEASES.iter().find(|r| r.version == "0.11.11").expect("0.11.11 is known");
+    assert_eq!(full.parts_version(), "0.11.11", "a full release's parts are its own");
+    static ALONE: SewRelease = SewRelease {
+        version: "0.99.0",
+        artifacts: &[],
+        media: Some(SewSidecar { version: "0.11.11", artifacts: &[] }),
+        transcriber: None,
+        recorder: None,
+    };
+    assert_eq!(ALONE.parts_version(), "0.11.11");
+    let models = crate::sew_recording::SEW_ASR_MODELS;
+    let model = crate::sew_recording::model_in(models, "0.11.11").expect("0.11.11's model");
+    assert_eq!(
+        crate::sew_recording::classify_in(&ALONE, models, model.sha256, "x86_64"),
+        Some(crate::sew_recording::Blob::Model),
+        "0.11.11's model is this release's too"
+    );
+    assert_eq!(SEW_RELEASES[0].parts_version(), "0.1.0", "no voice engine pinned: its own");
 }

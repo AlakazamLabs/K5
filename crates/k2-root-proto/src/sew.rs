@@ -267,6 +267,16 @@ pub struct SewRelease {
     pub recorder: Option<SewSidecar>,
 }
 
+impl SewRelease {
+    /// The release this one's other parts come from: the voice engine's
+    /// version. Its own version for a full release; an older one for a
+    /// release that moved the server alone and kept that release's voice
+    /// engine, recorder, transcriber, speech model and App kit.
+    pub fn parts_version(&self) -> &'static str {
+        self.media.as_ref().map_or(self.version, |m| m.version)
+    }
+}
+
 /// The PostgreSQL major Sew's private `sew-db` runs on, for the pinned
 /// releases (0.2.x, 0.3.x). Always passed as a first `sew install`'s
 /// `pg_major` (never on `install --reconfigure`: there the install's own
@@ -2129,9 +2139,12 @@ pub fn app_kits() -> &'static [SewAppKit] {
     }
 }
 
-/// The pinned App kit of Sew `version`, if that release has one.
+/// The pinned App kit of Sew `version`, if that release has one: its own,
+/// or (a release that moved the server alone) the one of the release its
+/// parts come from ([`SewRelease::parts_version`]).
 pub fn app_kit(version: &str) -> Option<&'static SewAppKit> {
-    app_kits().iter().find(|k| k.version == version && hex64(k.sha256))
+    let from = release(version).map_or(version, |r| r.parts_version());
+    app_kits().iter().find(|k| k.version == from && hex64(k.sha256))
 }
 
 /// front443: the first Sew release whose `sew media install` knows the
@@ -3401,7 +3414,8 @@ mod tests {
         }
         for (bin, side) in [("sew-media", &r.media), ("sew-transcriber", &r.transcriber), ("sew-recorder", &r.recorder)] {
             let side = side.as_ref().unwrap_or_else(|| panic!("{version} pins every sidecar"));
-            for a in side.artifacts {
+            // An older release's sidecar is held to that release's SUMS.
+            for a in side.artifacts.iter().filter(|_| side.version == version) {
                 put(bin, side.version, a);
             }
         }

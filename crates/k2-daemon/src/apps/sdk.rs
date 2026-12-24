@@ -78,7 +78,7 @@ fn box_kit() -> R<SewKit> {
             format!(
                 "Sew's App kit {v} isn't on this box yet. {CLI_NAME} hostchat enable and upgrade fetch it with Sew's release \
                  (or take it from beside --tarball). To add it now: {}",
-                crate::sew::fetch::ReleaseFile::app_kit(pin, k).by_hand(concat!(cli_name!(), " app sdk kit")),
+                crate::sew::fetch::ReleaseFile::app_kit(k).by_hand(concat!(cli_name!(), " app sdk kit")),
                 v = k.version,
             ),
         )),

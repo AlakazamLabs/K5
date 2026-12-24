@@ -471,7 +471,7 @@ pub struct Files {
 fn sidecar_file(which: Sidecar, arch: &str) -> R<ReleaseFile> {
     let (v, a) = rec::pinned_sidecar(which, arch).map_err(|e| no("recording_unpinned", 409, e))?;
     Ok(ReleaseFile {
-        tag: k2_root_proto::sew::pinned().version.into(),
+        tag: v.into(),
         name: format!("{}-{v}-{}.tar.gz", which.member(), a.triple),
         sha256: a.tarball_sha256.into(),
         cap: k2_root_proto::sew::MAX_TARBALL as u64,

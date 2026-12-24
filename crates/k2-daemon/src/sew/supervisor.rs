@@ -894,12 +894,11 @@ fn stage_tarball(env: &Env, path: Option<&std::path::Path>, cmd: &str, save: &dy
 /// `k2 app sdk add --sew` says how to add it); bytes that are not the
 /// pinned kit stop the install before any change.
 fn fetch_app_kit(env: &Env, save: &dyn Fn(Value)) -> Result<(), String> {
-    let pin_v = pinned().version;
-    let Some(kit) = pin::app_kit(pin_v) else { return Ok(()) };
+    let Some(kit) = pin::app_kit(pinned().version) else { return Ok(()) };
     if matches!(k2_core::app_sdk::load_kit(kit.version, kit.sha256), Ok(Some(_))) {
         return Ok(());
     }
-    let f = ReleaseFile::app_kit(pin_v, kit);
+    let f = ReleaseFile::app_kit(kit);
     let o = match fetch::obtain(&env.ops.release_source(), &f, &download_note(&f, save)) {
         Ok(o) => o,
         Err(e @ (FetchError::Mismatch(_) | FetchError::Refused(_))) => return Err(fetch_refusal(&f, &e, concat!(cli_name!(), " app sdk kit"))),
@@ -3044,7 +3043,7 @@ fn rollback_media_source(env: &Env, prev: Option<&str>, req: &RollbackRequest) -
     };
     if !kept_now() {
         // 0.46.7: neither kept nor named: K2's cache, else Sew's release.
-        let f = ReleaseFile::media(prev, mv, art);
+        let f = ReleaseFile::media(mv, art);
         let fetched = obtain_release(env, &f, concat!(cli_name!(), " hostchat rollback --media-tarball"), &|_: Value| {}).and_then(|p| {
             let bytes = env.ops.read_file(&p, MAX_TARBALL)?;
             if !crate::update_routes::verify_sha256(&bytes, art.tarball_sha256) {

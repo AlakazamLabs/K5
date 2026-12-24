@@ -117,7 +117,9 @@ impl Source {
 /// One pinned file of a Sew release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseFile {
-    /// The sew-releases tag, without the `v` (the core version).
+    /// The sew-releases tag, without the `v`: the version of the part itself,
+    /// so a Sew release that moves the server alone takes the rest from the
+    /// release that published it.
     pub tag: String,
     pub name: String,
     /// The sha256 pinned in K2's code: the only one that counts.
@@ -138,10 +140,10 @@ impl ReleaseFile {
         }
     }
 
-    /// Sew release `core_version`'s voice engine (its own version).
-    pub fn media(core_version: &str, media_version: &str, a: &SewArtifact) -> Self {
+    /// The voice engine `media_version`, from the release of that version.
+    pub fn media(media_version: &str, a: &SewArtifact) -> Self {
         ReleaseFile {
-            tag: core_version.into(),
+            tag: media_version.into(),
             name: format!("sew-media-{media_version}-{}.tar.gz", a.triple),
             sha256: a.tarball_sha256.into(),
             cap: MAX_TARBALL as u64,
@@ -149,10 +151,10 @@ impl ReleaseFile {
         }
     }
 
-    /// Sew release `core_version`'s App kit.
-    pub fn app_kit(core_version: &str, kit: &SewAppKit) -> Self {
+    /// A Sew App kit, from the release of its version.
+    pub fn app_kit(kit: &SewAppKit) -> Self {
         ReleaseFile {
-            tag: core_version.into(),
+            tag: kit.version.into(),
             name: k2_core::app_sdk::sew_kit::file_name(kit.version),
             sha256: kit.sha256.into(),
             cap: k2_core::app_sdk::sew_kit::MAX_KIT as u64,
