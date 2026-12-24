@@ -215,3 +215,20 @@ fn the_kit_door_keeps_an_agent_in_its_workspace() {
     assert_eq!(v["kept"], true);
     assert!(v.get("path").is_none(), "no host path for a passport");
 }
+
+/// An agent's folder comes with the workspace it was checked against, never
+/// with itself as the root; without a workspace there is no folder.
+#[test]
+fn an_agents_folder_is_never_its_own_root() {
+    let f = fx("root");
+    let app = f.ws_path.join("app");
+    let got = super::routes::resolve_folder_in(&agent(&f.ws), &s(&app)).unwrap_or_else(|_| panic!("its own folder"));
+    assert_eq!((got.path, got.root, got.rel), (app.clone(), f.ws_path.clone(), PathBuf::from("app")));
+    let got = super::routes::resolve_folder_in(&Who::Owner, &s(&app)).unwrap_or_else(|_| panic!("a person's folder"));
+    assert_eq!((got.root, got.rel), (app.clone(), PathBuf::new()));
+    assert!(super::routes::resolve_folder_in(&agent("ws-nobody"), &s(&app)).is_err(), "an agent without a workspace");
+    // Its workspace's folder is gone: refused, not taken as it was named.
+    let h = k2_core::db::shared();
+    h.lock().execute("UPDATE projects SET path = ?2 WHERE id = ?1", params![f.ws, s(&f.home.path().join("gone"))]).unwrap();
+    assert!(super::routes::resolve_folder_in(&agent(&f.ws), &s(&app)).is_err(), "a workspace that isn't there");
+}

@@ -426,25 +426,44 @@ pub(crate) fn target_ws(who: &Who, requested: Option<&str>) -> R<Ws> {
     ws_by_token(req).ok_or_else(|| no(codes::BAD_REQUEST, 404, format!("no workspace '{req}'")))
 }
 
+/// A folder a caller names, and what K5 trusts on the way to it.
+pub(crate) struct Folder {
+    /// The folder, links resolved.
+    pub(crate) path: PathBuf,
+    /// For an agent its workspace; for a person the folder itself.
+    pub(crate) root: PathBuf,
+    /// `path` seen from `root` (empty when they are the same).
+    pub(crate) rel: PathBuf,
+}
+
 /// A folder an agent names must be inside its own workspace.
 pub(crate) fn resolve_folder(who: &Who, raw: &str) -> R<PathBuf> {
+    resolve_folder_in(who, raw).map(|f| f.path)
+}
+
+/// [`resolve_folder`] with the root it was checked against, from the same
+/// lookup: whoever writes there follows no link after `root`, which an agent
+/// can change at any time. An agent's folder never stands as its own root
+/// unless it is the workspace: no workspace, no folder.
+pub(crate) fn resolve_folder_in(who: &Who, raw: &str) -> R<Folder> {
     let p = Path::new(raw.trim());
     if !p.is_absolute() {
         return Err(no(codes::BAD_REQUEST, 400, "give the folder as an absolute path"));
     }
-    let canon = dunce::canonicalize(&p).map_err(|e| no(codes::BAD_REQUEST, 400, format!("{}: {e}", p.display())))?;
-    if let Some(ws) = agent_ws(who) {
-        let w = ws_by_id(ws).ok_or_else(|| no(codes::FORBIDDEN, 404, "your workspace is not registered"))?;
-        let root = dunce::canonicalize(&w.path).unwrap_or_else(|_| PathBuf::from(&w.path));
-        if !canon.starts_with(&root) {
-            return Err(no(
-                codes::FOLDER_OUTSIDE_WORKSPACE,
-                403,
-                format!("an agent builds Apps only from folders inside its workspace ({})", root.display()),
-            ));
-        }
-    }
-    Ok(canon)
+    let path = dunce::canonicalize(p).map_err(|e| no(codes::BAD_REQUEST, 400, format!("{}: {e}", p.display())))?;
+    let Some(ws) = agent_ws(who) else {
+        return Ok(Folder { root: path.clone(), rel: PathBuf::new(), path });
+    };
+    let w = ws_by_id(ws).ok_or_else(|| no(codes::FORBIDDEN, 404, "your workspace is not registered"))?;
+    let root = dunce::canonicalize(&w.path).map_err(|e| no(codes::FORBIDDEN, 404, format!("your workspace's folder can't be read ({}): {e}", w.path)))?;
+    let Ok(rel) = path.strip_prefix(&root).map(Path::to_path_buf) else {
+        return Err(no(
+            codes::FOLDER_OUTSIDE_WORKSPACE,
+            403,
+            format!("an agent builds Apps only from folders inside its workspace ({})", root.display()),
+        ));
+    };
+    Ok(Folder { path, root, rel })
 }
 
 /// The signer recorded on a Seed (§9.1 `seeds.signer`).

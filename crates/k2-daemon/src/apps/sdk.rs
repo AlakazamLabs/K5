@@ -23,7 +23,7 @@ use k2_core::app_sdk::{self, codes as sdk_codes, SewKit};
 use k2_core::deploy::codes;
 use serde_json::{json, Value as J};
 
-use super::routes::{json_body, need_build, no, resolve_folder, s, Refusal, Who, R};
+use super::routes::{json_body, need_build, no, resolve_folder, resolve_folder_in, s, Folder, Refusal, Who, R};
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 use k2_core::cli_name;
 
@@ -47,13 +47,13 @@ fn refusal(e: app_sdk::SdkError) -> Refusal {
     no(e.code, status, e.hint)
 }
 
-fn folder_of(who: &Who, raw: Option<&str>) -> R<std::path::PathBuf> {
+fn folder_of(who: &Who, raw: Option<&str>) -> R<Folder> {
     let raw = raw.ok_or_else(|| no(codes::BAD_REQUEST, 400, "folder is required (the App folder, an absolute path)"))?;
-    let p = resolve_folder(who, raw)?;
-    if !p.is_dir() {
-        return Err(no(codes::BAD_REQUEST, 400, format!("{} is not a folder", p.display())));
+    let f = resolve_folder_in(who, raw)?;
+    if !f.path.is_dir() {
+        return Err(no(codes::BAD_REQUEST, 400, format!("{} is not a folder", f.path.display())));
     }
-    Ok(p)
+    Ok(f)
 }
 
 /// The box's Sew kit for `--sew`: the pinned Sew release's, kept by K2.
@@ -98,10 +98,12 @@ fn add(who: &Who, body: &[u8]) -> R<J> {
     let v = json_body(body)?;
     let folder = folder_of(who, s(&v, "folder"))?;
     let sew = if v.get("sew").and_then(J::as_bool).unwrap_or(false) { Some(box_kit()?) } else { None };
-    let r = app_sdk::add(&folder, sew.as_ref()).map_err(refusal)?;
+    // An agent's App folder is in its workspace, which it can change while
+    // this runs: from the workspace on, no link is followed.
+    let r = app_sdk::add_in(&folder.root, &folder.rel, sew.as_ref()).map_err(refusal)?;
     k2_core::log_debug!(
         "[apps] sdk add {} by {}: {} ({} removed)",
-        folder.display(),
+        folder.path.display(),
         super::routes::actor(who),
         r.vendored.iter().map(|x| format!("{}@{}", x.name, x.version)).collect::<Vec<_>>().join(", "),
         r.removed.len()
@@ -115,11 +117,11 @@ fn status(who: &Who, params: &HashMap<String, String>) -> R<J> {
     need_build(who)?;
     let folder = folder_of(who, params.get("folder").map(String::as_str).map(str::trim).filter(|x| !x.is_empty()))?;
     let sew = box_kit_version();
-    let rows = app_sdk::status(&folder, sew.as_deref()).map_err(refusal)?;
+    let rows = app_sdk::status(&folder.path, sew.as_deref()).map_err(refusal)?;
     let pin = k2_root_proto::sew::pinned().version;
     Ok(json!({
         "ok": true,
-        "folder": folder.display().to_string(),
+        "folder": folder.path.display().to_string(),
         "box": {
             "k2Server": app_sdk::k2_server::version(),
             "sewKit": sew,

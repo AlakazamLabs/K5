@@ -19,7 +19,6 @@ pub mod sew_kit;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -109,7 +108,7 @@ pub fn store_kit(bytes: &[u8], version: &str, sha256: &str) -> Result<SewKit, Sd
             }
         }
     }
-    write_atomic(&path, bytes, true).map_err(io)?;
+    write_read_only(&path, bytes).map_err(io)?;
     Ok(kit)
 }
 
@@ -183,27 +182,43 @@ fn make_writable(p: &Path) -> std::io::Result<()> {
     fs::set_permissions(p, perm)
 }
 
-/// Write `bytes` to `path` through a temp file in the same folder + rename.
-fn write_atomic(path: &Path, bytes: &[u8], read_only: bool) -> std::io::Result<()> {
-    let dir = path.parent().expect("a file in a folder");
-    let tmp = dir.join(format!(".{}.k2-tmp-{}", path.file_name().unwrap().to_string_lossy(), std::process::id()));
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
-    if read_only {
-        let mut perm = fs::metadata(&tmp)?.permissions();
-        perm.set_readonly(true);
-        fs::set_permissions(&tmp, perm)?;
-    }
+/// A read-only file in K5's own folder, replaced in one step.
+fn write_read_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if fs::symlink_metadata(path).is_ok() {
         // Windows can't rename over a read-only file.
         let _ = make_writable(path);
     }
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    crate::fs_atomic::atomic_write(path, bytes)?;
+    let mut perm = fs::metadata(path)?.permissions();
+    perm.set_readonly(true);
+    fs::set_permissions(path, perm)
+}
+
+/// The App folder: `rel` below `root`. The folder's own agent can change
+/// whatever is in `root` at any moment, so every file is read, replaced and
+/// removed from there by its names, never through a link
+/// ([`crate::confined_fs`]).
+struct AppFolder<'a> {
+    root: &'a Path,
+    rel: &'a Path,
+}
+
+impl AppFolder<'_> {
+    fn err(&self, file: &str, e: std::io::Error) -> SdkError {
+        folder_err(format!("{}: {e}", self.root.join(self.rel).join(file).display()))
+    }
+
+    fn read(&self, file: &str, max: u64) -> std::io::Result<Option<Vec<u8>>> {
+        crate::confined_fs::read_file(self.root, &self.rel.join(file), max)
+    }
+
+    fn replace(&self, file: &str, bytes: &[u8]) -> Result<(), SdkError> {
+        crate::confined_fs::replace_file(self.root, &self.rel.join(file), bytes).map_err(|e| self.err(file, e))
+    }
+
+    fn remove(&self, file: &str) -> Result<bool, SdkError> {
+        crate::confined_fs::remove_file(self.root, &self.rel.join(file)).map_err(|e| self.err(file, e))
+    }
 }
 
 /// A path inside the folder that must not be a symlink (or other odd
@@ -248,6 +263,14 @@ struct Item<'a> {
 /// Vendor `@k2/server` (and the Sew kit's packages) into `folder` and point
 /// its package.json at them. `folder` is an existing, already-jailed folder.
 pub fn add(folder: &Path, sew: Option<&SewKit>) -> Result<AddReport, SdkError> {
+    add_in(folder, Path::new(""), sew)
+}
+
+/// [`add`] for the App folder `rel` in the workspace `root`: what is on the
+/// way from `root` is its agent's to change, so no link in it is followed.
+pub fn add_in(root: &Path, rel: &Path, sew: Option<&SewKit>) -> Result<AddReport, SdkError> {
+    let files = AppFolder { root, rel };
+    let folder = &root.join(rel);
     if !plain(folder, true)? {
         return Err(folder_err(format!("{} is not a folder", folder.display())));
     }
@@ -258,11 +281,12 @@ pub fn add(folder: &Path, sew: Option<&SewKit>) -> Result<AddReport, SdkError> {
 
     // Read package.json first: a bad one changes nothing.
     let (mut pj, indent, before) = if has_pj {
-        let meta = fs::metadata(&pj_path).map_err(|e| folder_err(format!("{}: {e}", pj_path.display())))?;
-        if meta.len() > MAX_PACKAGE_JSON {
-            return Err(pj_err("package.json is larger than 1 MiB"));
-        }
-        let text = fs::read_to_string(&pj_path).map_err(|e| pj_err(format!("package.json: {e}")))?;
+        let bytes = match files.read("package.json", MAX_PACKAGE_JSON) {
+            Ok(b) => b.unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => return Err(pj_err("package.json is larger than 1 MiB")),
+            Err(e) => return Err(pj_err(format!("package.json: {e}"))),
+        };
+        let text = String::from_utf8(bytes).map_err(|_| pj_err("package.json: it isn't UTF-8 text"))?;
         let v: J = serde_json::from_str(&text).map_err(|e| pj_err(format!("package.json is not valid JSON ({e}); fix it and run again")))?;
         if v.as_obj().is_none() {
             return Err(pj_err("package.json is not a JSON object"));
@@ -303,7 +327,7 @@ pub fn add(folder: &Path, sew: Option<&SewKit>) -> Result<AddReport, SdkError> {
 
     // vendor/: write what's new, remove the older versions of the same
     // packages (and only those).
-    fs::create_dir_all(&vendor).map_err(|e| folder_err(format!("{}: {e}", vendor.display())))?;
+    crate::confined_fs::create_dir_all(root, &rel.join(VENDOR_DIR)).map_err(|e| files.err(VENDOR_DIR, e))?;
     let mut vendored = Vec::new();
     let mut removed = Vec::new();
     let keep: Vec<String> = items.iter().map(|i| vendored_file_name(i.name, i.version)).collect();
@@ -316,9 +340,10 @@ pub fn add(folder: &Path, sew: Option<&SewKit>) -> Result<AddReport, SdkError> {
         let file = vendored_file_name(it.name, it.version);
         let path = vendor.join(&file);
         let present = plain(&path, false)?;
-        let same = present && fs::read(&path).map(|b| b == it.bytes).unwrap_or(false);
+        let in_folder = format!("{VENDOR_DIR}/{file}");
+        let same = present && files.read(&in_folder, it.bytes.len() as u64).is_ok_and(|b| b.as_deref() == Some(it.bytes));
         if !same {
-            write_atomic(&path, it.bytes, false).map_err(|e| folder_err(format!("{}: {e}", path.display())))?;
+            files.replace(&in_folder, it.bytes)?;
         }
         for old in &existing {
             // `<stem><version>.tgz` where the version starts with a digit:
@@ -329,8 +354,7 @@ pub fn add(folder: &Path, sew: Option<&SewKit>) -> Result<AddReport, SdkError> {
                 .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
             if is_family && !keep.contains(old) && !removed.contains(&format!("{VENDOR_DIR}/{old}")) {
                 let p = vendor.join(old);
-                if plain(&p, false)? {
-                    fs::remove_file(&p).map_err(|e| folder_err(format!("{}: {e}", p.display())))?;
+                if plain(&p, false)? && files.remove(&format!("{VENDOR_DIR}/{old}"))? {
                     removed.push(format!("{VENDOR_DIR}/{old}"));
                 }
             }
@@ -347,8 +371,9 @@ pub fn add(folder: &Path, sew: Option<&SewKit>) -> Result<AddReport, SdkError> {
     if let Some(notes) = sew.and_then(|k| k.notices.as_ref()) {
         let p = vendor.join("sew-NOTICES");
         plain(&p, false)?;
-        if fs::read(&p).ok().as_ref() != Some(notes) {
-            write_atomic(&p, notes, false).map_err(|e| folder_err(format!("{}: {e}", p.display())))?;
+        let in_folder = format!("{VENDOR_DIR}/sew-NOTICES");
+        if files.read(&in_folder, notes.len() as u64).ok().flatten().as_ref() != Some(notes) {
+            files.replace(&in_folder, notes)?;
         }
     }
 
@@ -383,7 +408,7 @@ pub fn add(folder: &Path, sew: Option<&SewKit>) -> Result<AddReport, SdkError> {
         None => "created",
     };
     if package_json != "unchanged" {
-        write_atomic(&pj_path, text.as_bytes(), false).map_err(|e| folder_err(format!("{}: {e}", pj_path.display())))?;
+        files.replace("package.json", text.as_bytes())?;
     }
 
     let join = |m: BTreeMap<String, std::collections::BTreeSet<String>>| -> BTreeMap<String, String> {

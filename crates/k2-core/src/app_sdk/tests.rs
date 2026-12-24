@@ -348,3 +348,28 @@ fn status_compares_vendored_with_the_box() {
     let rows = status(&d.0, Some("0.6.0")).unwrap();
     assert!(rows.iter().filter(|r| r.name.starts_with("@sew/")).all(|r| r.state == "older"));
 }
+
+/// `add` changes files in the App folder only, whatever else is in it: a
+/// link beside its files stays a link to a file that stays as it was.
+#[cfg(unix)]
+#[test]
+fn add_writes_only_inside_the_app_folder() {
+    let d = tmp("links");
+    let (app, outside) = (d.0.join("app"), d.0.join("outside"));
+    fs::create_dir_all(app.join("vendor")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let theirs = outside.join("other.json");
+    fs::write(&theirs, "{\"kept\": true}\n").unwrap();
+    fs::write(app.join("package.json"), "{\n  \"name\": \"app\",\n  \"version\": \"1.0.0\"\n}\n").unwrap();
+    for f in ["package.json", "vendor/sew-NOTICES"] {
+        let f = Path::new(f);
+        let name = format!(".{}.k2-tmp-{}", f.file_name().unwrap().to_string_lossy(), std::process::id());
+        std::os::unix::fs::symlink(&theirs, app.join(f).with_file_name(name)).unwrap();
+    }
+    let done = add(&app, None);
+    let now = fs::read_to_string(&theirs).unwrap();
+    assert_eq!(now, "{\"kept\": true}\n", "a file outside the App folder stays as it was ({done:?})");
+    let pj = app.join("package.json");
+    assert!(fs::symlink_metadata(&pj).unwrap().is_file(), "package.json is a file, not a link");
+    assert!(fs::read_to_string(&pj).unwrap().contains("@k2/server"), "and it was updated: {done:?}");
+}
