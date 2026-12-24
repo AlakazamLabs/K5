@@ -1051,7 +1051,7 @@ fn old_backups_are_pruned_only_in_the_workspace() {
     let own = p.ws.join(".k2/backups/own");
     fs::create_dir_all(&own).unwrap();
     for d in [&out, &own] {
-        for n in ["1.md", "2.md", "3.md"] {
+        for n in ["agent-1.md", "agent-2.md", "agent-3.md"] {
             fs::write(d.join(n), "x").unwrap();
         }
     }

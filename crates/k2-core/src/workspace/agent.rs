@@ -19,7 +19,7 @@
 
 
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -52,16 +52,50 @@ pub struct K2AgentInfo {
 
 // ── Helpers ───────────────────────────────────────────────────────────
 
+/// Does the name `m` was looked up for, without following it, lead on: a
+/// symlink, or on Windows any other reparse point (a junction)?
+fn is_link(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+
+/// A file, or with `folders` a folder too, by its own name.
+fn is_plain(path: &Path, folders: bool) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !is_link(&m) && (m.is_file() || folders && m.is_dir()))
+}
+
+/// Is `dir` a folder of the workspace by its own name: no link at it, nor on
+/// the way to it from the workspace down?
+fn is_plain_folder(project_path: &str, dir: &Path) -> bool {
+    let Ok(rel) = dir.strip_prefix(project_path) else { return false };
+    let mut at = Path::new(project_path).to_path_buf();
+    rel.components().all(|part| {
+        at.push(part);
+        matches!(part, Component::Normal(_)) && fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir() && !is_link(&m))
+    })
+}
+
 /// Prune an agent-backups dir down to the most-recent `keep` files.
 /// Sorts by filename (which embeds the date stamp from `simple_date`)
-/// so "oldest" means lexicographically smallest. Only files really in the
-/// workspace go.
+/// so "oldest" means lexicographically smallest. Only backups go
+/// (`agent-*.md`, files and not links), and only from a folder that is the
+/// workspace's by its own name ([`is_plain_folder`]).
 pub fn cleanup_agent_backups(project_path: &str, backup_dir: &Path, keep: usize) {
+    if !is_plain_folder(project_path, backup_dir) {
+        return;
+    }
     if let Ok(entries) = fs::read_dir(backup_dir) {
         let mut files: Vec<std::path::PathBuf> = entries
             .flatten()
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("agent-") && n.ends_with(".md")))
             .map(|e| e.path())
-            .filter(|p| p.extension().map_or(false, |ext| ext == "md"))
+            .filter(|p| is_plain(p, false))
             .collect();
         files.sort();
         if files.len() > keep {
@@ -307,10 +341,12 @@ pub fn create(
 /// Conservative + idempotent:
 /// - No-op if canonical `.k2/agent/ROLE.md` **or** pre-heal `AGENT.md`
 ///   already exists (never clobber a real persona).
-/// - No-op if there's no legacy `.k2so/agents/` directory.
+/// - No-op if there's no legacy `.k2so/agents/` directory, or a link is on
+///   the way to it. An agent dir that is a link is passed over, and nothing
+///   is moved where `.k2/agent` is one.
 /// - Picks the first non-`.archive` legacy agent dir that has an
-///   `AGENT.md`, then moves ALL its entries (AGENT.md + any docs/subdirs
-///   the user added) into `.k2so/agent/`. Per-entry: skip if a
+///   `AGENT.md`, then moves its files and folders (AGENT.md + any docs/
+///   subdirs the user added; a link stays) into `.k2so/agent/`. Per-entry: skip if a
 ///   same-named target already exists (don't clobber). Leaves the now-
 ///   emptied legacy dir in place — harmless once canonical wins
 ///   resolution, and NOT trashed to avoid macOS Finder Touch-ID prompts
@@ -323,7 +359,9 @@ pub fn repoint_stray_legacy_agent(project_path: &str) -> bool {
         return false; // canonical persona already present — nothing to do
     }
     let legacy_root = agents_dir(project_path);
-    if !legacy_root.exists() {
+    // Only a folder of the workspace by its own name is an old agent folder:
+    // what a link leads to is somebody's folder, not one to empty.
+    if !is_plain_folder(project_path, &legacy_root) {
         return false;
     }
 
@@ -341,7 +379,7 @@ pub fn repoint_stray_legacy_agent(project_path: &str) -> bool {
             .to_str()
             .map(|n| n.starts_with('.'))
             .unwrap_or(true);
-        if p.is_dir() && !is_dotdir && p.join("AGENT.md").exists() {
+        if !is_dotdir && is_plain_folder(project_path, &p) && is_plain(&p.join("AGENT.md"), false) {
             legacy_agent = Some(p);
             break;
         }
@@ -357,8 +395,14 @@ pub fn repoint_stray_legacy_agent(project_path: &str) -> bool {
         );
         return false;
     }
+    // The same for where it goes: a link there leads to a folder that isn't
+    // the agent's by its own name.
+    if !is_plain_folder(project_path, &canonical) {
+        return false;
+    }
 
-    // Move each top-level entry; a single rename moves whole subtrees.
+    // Move each top-level entry; a single rename moves whole subtrees. Links
+    // stay where they are.
     let inner = match fs::read_dir(&src_dir) {
         Ok(e) => e,
         Err(_) => return false,
@@ -366,9 +410,12 @@ pub fn repoint_stray_legacy_agent(project_path: &str) -> bool {
     let mut moved = 0usize;
     for entry in inner.flatten() {
         let src = entry.path();
+        if !is_plain(&src, true) {
+            continue;
+        }
         let Some(fname) = src.file_name() else { continue };
         let dst = canonical.join(fname);
-        if dst.exists() {
+        if fs::symlink_metadata(&dst).is_ok() {
             continue; // don't clobber an existing canonical file
         }
         match own_file::rename(project_path, &src, &dst) {
@@ -1027,3 +1074,11 @@ mod tests {
         let _ = fs::remove_dir_all(&ws);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "agent_old_folder_tests.rs"]
+mod old_folder_tests;
+
+#[cfg(all(test, windows))]
+#[path = "agent_old_folder_windows_tests.rs"]
+mod old_folder_windows_tests;
