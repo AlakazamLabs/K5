@@ -10,6 +10,8 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
   - **New terminal engine** (Settings, off by default; the Owner or an Admin turns it on): agent chats now run on it too. K5 Agent's own sessions keep the current one. On a Linux server that gives each agent its own identity, that agent's terminals run on it as well; agents with a folder fence keep the current engine.
   - **Programs in a K5 terminal can tell they run in K5:** TERM_PROGRAM is K5, TERM_PROGRAM_VERSION the version.
   - **The Owner can allow an agent's use of a vault key on compute from any of their devices,** the phone included.
+  - Antigravity sessions show when they're working, like the other agents: in the tabs, the workspace list and the Thread. It needs Antigravity 1.5.30 or newer, and works on Mac and Linux servers for now.
+  - A retired agent now has a Bring back… button on its row in the sidebar, so you can bring it back without right-clicking. People who aren't allowed see Ask an admin instead.
 - **Fixed since rc.3:**
   - A key typed just as Settings opened could reach a hidden agent's terminal. It now goes nowhere, and Esc and your shortcuts still work.
   - A server that has only a k5.dev address is reached again after pairing.
@@ -18,6 +20,10 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
   - The tunnel, a published service and the vault recognise a program K5 has just started, even when the computer is slow to report it.
   - Long replies stay inside the Thread, and so do Home chats and wide tables.
   - The usage bar shows Antigravity once, with its Gemini limit. Its limit for Claude and GPT models is in the panel that opens from the bar.
+  - After switching servers, an answer from the server before no longer counts for the new one.
+  - "Chat about this" gives an agent the command name its own server uses.
+  - A permission card stays open with its buttons when an answer changed nothing.
+  - Tidying up an agent's folder only touches files K5 made itself.
 
 **Desktop mode (experimental):** a bottom bar that runs the full width of the window: a dock with your open windows, and the server switcher and the rest of the top bar beside it. The dock tucks itself away to a slim strip and comes back when you move to the bottom edge, or you can pin it. The top bar's controls move into the new bottom bar, and the window's own buttons move to the top of the sidebar on Mac and Linux; on Windows they stay at the top right. In Desktop mode the collapsed sidebar shows your agents as tiles with their names, like pinned agents on the phone, and opens into a grid of your first nine with the rest below; agents you've retired wait in a folded Retired section at the bottom of the open sidebar, ready to bring back. Overview (⇧⌘O on a Mac, Ctrl+Shift+O elsewhere) shows all your Desktop mode workspaces on the server side by side. In a narrow window the focused window takes the whole space, and windows there can't be moved or resized.
 
