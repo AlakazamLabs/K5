@@ -9,6 +9,7 @@ import { retiredAgents, retiredOn } from '@/lib/agent-retire'
 import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
 import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
 import { useRetireRights } from '@/components/RetireAgentDialog/retire-rights'
+import { useTip } from '@/lib/tip'
 import { NAV_SECTION_HOVER_CLASS, NavCountTag, NavSectionChevron, NavSectionLabel } from './NavSection'
 import ProjectAvatar from './ProjectAvatar'
 
@@ -80,6 +81,7 @@ function RetiredRows({
   onContextMenu: (e: React.MouseEvent, projectId: string) => void
 }): React.JSX.Element {
   const rights = useRetireRights()
+  const tip = useTip()
   return (
     <>
       {retired.map((p) => (
@@ -110,7 +112,7 @@ function RetiredRows({
               {BRING_BACK_ROW_LABEL}
             </button>
           ) : rights.known && rights.supported ? (
-            <span data-retired-ask-admin={p.id} title={ASK_ADMIN_TIP} className="flex-none mr-3 px-1.5 text-[10px] text-[var(--color-text-muted)] group-hover:text-[var(--color-text-secondary)] group-focus-within:text-[var(--color-text-secondary)]">
+            <span data-retired-ask-admin={p.id} title={tip(ASK_ADMIN_TIP)} className="flex-none mr-3 px-1.5 text-[10px] text-[var(--color-text-muted)] group-hover:text-[var(--color-text-secondary)] group-focus-within:text-[var(--color-text-secondary)]">
               {ASK_ADMIN_LABEL}
             </span>
           ) : null}

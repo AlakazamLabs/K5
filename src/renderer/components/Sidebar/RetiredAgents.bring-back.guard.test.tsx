@@ -24,6 +24,7 @@ vi.mock('@/components/Sidebar/ProjectAvatar', () => ({ default: () => <span data
 import RetiredAgents, { ASK_ADMIN_LABEL, ASK_ADMIN_TIP, BRING_BACK_ROW_LABEL } from './RetiredAgents'
 import { useProjectsStore } from '@/stores/projects'
 import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
+import { useHoverTipsStore } from '@/stores/hover-tips'
 
 const GONE = { at: Date.UTC(2026, 11, 18), note: '', successor: '' }
 const agent = (id: string, name: string) => ({
@@ -58,6 +59,7 @@ describe('retired agents: bring back from the row', () => {
     rights.supported = true
     rights.may = true
     rights.known = true
+    useHoverTipsStore.setState({ shown: true })
     opened = vi.fn()
     useRetireAgentDialogStore.setState({ open: opened } as never)
     useProjectsStore.setState({
