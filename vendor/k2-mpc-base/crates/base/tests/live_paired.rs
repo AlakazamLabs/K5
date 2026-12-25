@@ -959,6 +959,45 @@ fn the_planted_pairing_missing_on_version_is_caught_by_name() {
     });
 }
 
+// ---------- a save that changes only opaque bytes ----------
+
+/// An app's save that changes only padding and opaque lines, on a doc whose live insert isn't
+/// written yet: the save's version is the doc spliced into the save, by its own pairing; the
+/// version before it keeps its file; and the write that follows is the save's version's file.
+#[test]
+fn a_save_of_only_opaque_bytes_pairs_the_versions_on_both_sides() {
+    let f = fx("opaque-save");
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    insert_after(&s, bot, Some("r1"), "n1", "fig");
+    f.advance(1_000);
+    let save = F0
+        .replace("rows v1", "rows v2")
+        .replace(" cherry", "   cherry");
+    app_save(&f.path(), &save);
+    assert_eq!(s.file_changed().unwrap(), DiskCheck::Unchanged);
+    let merged = save.replace("banana\n#", "fig\nbanana\n#");
+    let before = F0.replace("banana\n#", "fig\nbanana\n#");
+    let files = || -> Vec<(VersionReason, String)> {
+        let all = s.versions(bot).unwrap();
+        let file = |v| match s.file_at(bot, v) {
+            Ok(b) => String::from_utf8(b.bytes).unwrap(),
+            Err(e) => format!("no file: {e}"),
+        };
+        all.iter().map(|v| (v.reason, file(v.id))).collect()
+    };
+    let want = [
+        (VersionReason::Import, F0.to_owned()),
+        (VersionReason::BeforeExternal, before),
+        (VersionReason::External, merged.clone()),
+    ];
+    assert_eq!(files(), want, "after the save");
+    assert!(s.flush(bot).unwrap().written, "the insert is written");
+    assert_eq!(f.bytes(), merged, "into the save");
+    assert_eq!(files(), want, "after the write");
+}
+
 // ---------- a pairing that doesn't fit ----------
 
 /// The pack makes a pairing that leaves out a key (a pack bug) at a kit write; the next

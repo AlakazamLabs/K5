@@ -3924,6 +3924,8 @@ impl Session {
             // the same content in other bytes, or a save the doc already holds: adopt the
             // file's format; the doc doesn't change
             let held = self.holds_save(st, bytes, &rec.codec, target.as_deref())?;
+            // the doc before the save, when no version holds it (`live/carrier.rs`)
+            let mut versions: Vec<Cut> = self.cut_file_before(st, now)?.into_iter().collect();
             let state = match self.grid_replica_to_file(st, held, &file_edits) {
                 Ok(s) => s,
                 Err(e) => {
@@ -3945,26 +3947,14 @@ impl Session {
             // a re-save that changed only the codec settings (a BOM, CRLF, another
             // delimiter) is an attributed outside change, never silent: a version by
             // the external participant holding the new settings; the doc's log doesn't move
-            // (no change record without an engine update)
+            // (no change record without an engine update). For a pack that keeps a carrier every
+            // save is one: its bytes are the version's, and the version before keeps its own
             let old_codec = std::mem::replace(&mut st.codec, rec.codec.clone());
             let settings = (old_codec != rec.codec)
                 .then(|| self.pack.describe_codec_change(&old_codec, &rec.codec));
-            let versions = match &settings {
-                Some(_) => {
-                    let (content, codec) = self.snapshot(st)?;
-                    let version = Version {
-                        seq: st.version,
-                        at_ms: now,
-                        reason: VersionReason::External,
-                        name: None,
-                        authors: vec![EXTERNAL_PID.to_owned()],
-                        content,
-                        codec,
-                    };
-                    vec![self.cut_with_authors(st, version)]
-                }
-                None => Vec::new(),
-            };
+            if settings.is_some() || self.save_is_a_version() {
+                versions.push(self.cut_unchanging_save(st, now)?);
+            }
             if let Err(e) = store.commit_disk(
                 self.doc_id,
                 st.next_seq(),
@@ -3991,8 +3981,10 @@ impl Session {
                     key: st.key.clone(),
                 });
             }
-            if let Some(description) = settings {
+            if !versions.is_empty() {
                 st.last_version_seq = st.version;
+            }
+            if let Some(description) = settings {
                 let version = self
                     .version_where(st, Order::Newest, |v| {
                         v.seq == st.version && v.reason == VersionReason::External

@@ -165,7 +165,7 @@ pub(crate) fn full() -> String {
 pub(crate) use incarnation::Rotation;
 #[cfg(feature = "native")]
 pub(crate) use incarnation::{store_device_key, Incarnation};
-pub(crate) use live_carrier::{Released, LIVE_SLOT};
+pub(crate) use live_carrier::{CarrierOf, Released, LIVE_SLOT};
 pub use live_copies::LiveCopyRow;
 #[cfg(all(test, feature = "native"))]
 pub(crate) use lives::SHARED_PUTS;
@@ -2872,9 +2872,24 @@ fn put_versions(
     for ((vid, seq), c) in new.iter().zip(versions) {
         version_authors::put_in(w, id, *vid, *seq, c, keep)?;
     }
-    // each takes the live carrier, if the doc has one
-    live_carrier::carry_new_versions(w, id, &new)?;
+    // each takes the live carrier, if the doc has one; an outside save's takes only its own bytes,
+    // once they are stored ([`live_carrier::CarrierOf::Save`])
+    let carried = new.iter().zip(versions).filter(|(_, c)| {
+        c.version.reason != VersionReason::External || planted_save_takes_the_file_before()
+    });
+    let carried: Vec<_> = carried.map(|(n, _)| *n).collect();
+    live_carrier::carry_new_versions(w, id, &carried)?;
     Ok(last)
+}
+
+/// The planted fault [`crate::differential::KeyedMutant::SaveTakesTheFileBefore`].
+fn planted_save_takes_the_file_before() -> bool {
+    #[cfg(any(test, feature = "differential"))]
+    let on = crate::differential::keyed_mutant()
+        == Some(crate::differential::KeyedMutant::SaveTakesTheFileBefore);
+    #[cfg(not(any(test, feature = "differential")))]
+    let on = false;
+    on
 }
 
 fn enc_snapshot(seq: Seq, state: &[u8]) -> Vec<u8> {

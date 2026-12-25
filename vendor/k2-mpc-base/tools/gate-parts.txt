@@ -59,9 +59,9 @@ landing,release|every-test|steps|!gate-text
 # ---- against other releases and other machines ---------------------------------------------------
 # a row for each earlier release a host may still run (tools/tests/n1.sh, N1_PREV): a release
 # changes these rows to its own list, and a release left out of it is a line gone here
+release|n1:v0.29.1|tests|crates client vendor tools/n1 Cargo.toml Cargo.lock .cargo tools/job.sh tools/tests/n1.sh
 release|n1:v0.29.0|tests|crates client vendor tools/n1 Cargo.toml Cargo.lock .cargo tools/job.sh tools/tests/n1.sh
 release|n1:v0.28.4|tests|crates client vendor tools/n1 Cargo.toml Cargo.lock .cargo tools/job.sh tools/tests/n1.sh
-release|n1:v0.28.3|tests|crates client vendor tools/n1 Cargo.toml Cargo.lock .cargo tools/job.sh tools/tests/n1.sh
 landing|n1|not run: it runs programs built on each earlier release's kit, laid out and built in the job: a release runs it (tools/tests/n1.sh)|
 landing,release,cut|windows-check|compiled|crates vendor Cargo.toml Cargo.lock .cargo
 landing,release,cut|windows-tests|not run: no Windows machine takes our jobs yet|

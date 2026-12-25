@@ -150,9 +150,9 @@ use crate::engine::{reads_stamp, ENGINE_FORMAT, ENGINE_NAME};
 use crate::hash::{file_hash, hex, hmac, legacy_matches};
 use crate::schema::{Kind, Schema};
 use crate::store::{
-    Approval, ApprovalState, BlobRefScan, ChangeInfo, ChangeKind, ClockSpan, Cut, DocId, DocKey,
-    DocMeta, DocStore, ElemCounts, ElemRoot, EntryBody, HunkRoots, LogEntry, NewChange, ProvRow,
-    RecordHunk, RecordRoot, RevertRecord, RootRuns, Seq, StepWindow, SyncState, Version,
+    Approval, ApprovalState, BlobRefScan, CarrierOf, ChangeInfo, ChangeKind, ClockSpan, Cut, DocId,
+    DocKey, DocMeta, DocStore, ElemCounts, ElemRoot, EntryBody, HunkRoots, LogEntry, NewChange,
+    ProvRow, RecordHunk, RecordRoot, RevertRecord, RootRuns, Seq, StepWindow, SyncState, Version,
     VersionReason, WriteAs,
 };
 use crate::text::diff::{self, Hunk};
@@ -1330,6 +1330,9 @@ struct State {
     /// The carrier (`live/carrier.rs`): the bytes the kit last read from the file or wrote
     /// to it, for a pack that opts in. `None` until the store's is loaded or the file is read.
     carrier: Option<Arc<[u8]>>,
+    /// The stored carrier isn't `carrier`: an outside save's bytes couldn't be stored. No kit
+    /// write counts as made on the stored one until a carrier is stored again.
+    stored_stale: bool,
     /// The carrier's pairing (`live/carrier.rs`), for a pack that mints its keys
     /// (`Pack::wants_pairing`): the carrier's keys, with the sync seq it was made at. Set with
     /// the carrier at every sync point; `None` beside a carrier only when it couldn't be made
@@ -2395,6 +2398,7 @@ impl Session {
                 last_copy_cleanup_ms: None,
                 copies_edited: HashMap::new(),
                 carrier: None,
+                stored_stale: false,
                 pairing: None,
                 view_carrier: None,
                 view_cache: None,
@@ -7483,6 +7487,7 @@ impl Session {
                 // the pack's verb state is built again from the reloaded doc
                 st.verb_state = None;
                 self.reload_disk(st);
+                self.check_stored_carrier(st);
                 self.emit(match why {
                     Reload::Failed(error) => AuditEvent::Recovered {
                         key: st.key.clone(),
@@ -9829,6 +9834,11 @@ impl Session {
                 Ok(read) => texts_after(&st.texts, &[], read).0,
                 Err(e) => return Err(self.recovered(st, e)),
             };
+            // for a pack that keeps a carrier the save is a version (`live/carrier.rs`)
+            let mut versions: Vec<Cut> = self.cut_file_before(st, now)?.into_iter().collect();
+            if self.save_is_a_version() {
+                versions.push(self.cut_unchanging_save(st, now)?);
+            }
             let (state, held) = match self.replica_to_file(st, &roots, &file_edits, in_step) {
                 Ok(s) => s,
                 Err(e) => {
@@ -9850,7 +9860,7 @@ impl Session {
             d.replica_bytes = sync.state.len() as u64;
             // (no entries: the next version as `State::next_seq`, field by field, `d` held)
             let next = st.version.max(st.lost_through) + 1;
-            store.commit_disk(self.doc_id, next, &[], &[], &[], &meta, &sync, wa)?;
+            store.commit_disk(self.doc_id, next, &[], &[], &versions, &meta, &sync, wa)?;
             d.synced_hash = h;
             // a person saved since the kit's recent writes: one of them coming back now is
             // their save, not an echo (v0.9.5)
@@ -9858,6 +9868,9 @@ impl Session {
             d.echoed = None;
             d.kit_wrote = Some(false);
             st.codec = content.codec;
+            if !versions.is_empty() {
+                st.last_version_seq = st.version;
+            }
             if was_declined {
                 st.declined = None;
                 self.emit(AuditEvent::FileRestored {
@@ -10443,14 +10456,6 @@ impl Session {
         Ok(())
     }
 
-    /// The outside save taken in (`bytes`, the file at the sync point) is the carrier at the
-    /// sync point's seq, with its pairing made from the replica, which holds the save.
-    fn keep_saved_carrier(&self, st: &mut State, bytes: &[u8], now: u64) {
-        if let Some(seq) = st.disk.as_ref().map(|d| d.synced_seq) {
-            self.keep_carrier(st, bytes, seq, now);
-        }
-    }
-
     /// After the sync point moved: dirty when the doc differs from the file, clean if not.
     /// `content` as [`Session::settle_saved`] takes it: made from the session's texts, which
     /// nothing changes while this call has the session's state lock (`st`); a test build compares.
@@ -10876,7 +10881,8 @@ impl Session {
                 true => self.content(st).ok(),
                 false => None,
             };
-            self.keep_carrier_held(st, &bytes, st.version, now, held.as_deref());
+            let of = CarrierOf::Written;
+            self.keep_carrier_held(st, &bytes, st.version, now, held.as_deref(), of);
         }
         replica?;
         Ok(true)

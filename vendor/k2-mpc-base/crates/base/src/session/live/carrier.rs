@@ -33,10 +33,11 @@
 //! rendering hands it to [`Pack::encode_from_paired`]; a pairing that doesn't fit is refused
 //! ([`SessionError::PairingMismatch`]), never spliced by guess. Keys only: nothing to erase.
 
+use super::heads::Order;
 use super::*;
 use crate::blob::{BlobId, BlobStore};
 use crate::session::pack::{Pairing, SpliceError};
-use crate::store::{Released, VersionId, LIVE_SLOT};
+use crate::store::{CarrierOf, Indexed, Released, VersionId, LIVE_SLOT};
 
 /// The planted fault [`crate::differential::KeyedMutant::SyncedContentStale`].
 fn planted_synced_content_stale() -> bool {
@@ -66,6 +67,34 @@ pub(super) fn planted_settle_before_carrier() -> bool {
     plant_on!(
         crate::differential::keyed_mutant()
             == Some(crate::differential::KeyedMutant::SettleBeforeCarrier)
+    )
+}
+
+/// The planted faults [`crate::differential::KeyedMutant::UnchangingSaveCutsNoVersion`] and
+/// [`crate::differential::KeyedMutant::UnchangingSaveReplacesFiles`].
+fn planted_save_cuts_no_version() -> bool {
+    plant_on!(matches!(
+        crate::differential::keyed_mutant(),
+        Some(
+            crate::differential::KeyedMutant::UnchangingSaveCutsNoVersion
+                | crate::differential::KeyedMutant::UnchangingSaveReplacesFiles
+        )
+    ))
+}
+
+/// The planted fault [`crate::differential::KeyedMutant::UnstoredSaveKeepsTheStoredCarrier`].
+fn planted_unstored_save_keeps_the_stored() -> bool {
+    plant_on!(
+        crate::differential::keyed_mutant()
+            == Some(crate::differential::KeyedMutant::UnstoredSaveKeepsTheStoredCarrier)
+    )
+}
+
+/// The planted fault [`crate::differential::KeyedMutant::StaleStoredCarrierTrusted`].
+fn planted_stale_stored_trusted() -> bool {
+    plant_on!(
+        crate::differential::keyed_mutant()
+            == Some(crate::differential::KeyedMutant::StaleStoredCarrierTrusted)
     )
 }
 
@@ -267,13 +296,58 @@ impl Session {
                 }
             }
             None => {
-                if let Ok(gone) = store.set_live_carrier(self.doc_id, None, 0, now, None, st.wa()) {
-                    let _ = blobs.remove_unreferenced_now(&gone, st.wa());
-                }
+                self.drop_stored_carrier(st, now);
             }
         }
         // versions an older kit's retention dropped give their carriers' counts back
         let _ = store.sweep_version_carriers(self.doc_id, now, st.wa());
+    }
+
+    /// The stored carrier isn't the file's: its row goes (its count given back, the blob removed if
+    /// nothing else holds it), so no version cut from here on takes it, and no kit write counts as
+    /// made on it. Never fails: where the store can't, that is reported, the session remembers
+    /// that the stored one is stale (`State::stored_stale`), and the next load or reload does it.
+    /// No version cut meanwhile takes it: a failure at the disk refuses every write until the
+    /// reload, and where the carrier's own rows can't be read, the version's transaction reads the
+    /// same rows to take it, and is refused too.
+    fn drop_stored_carrier(&self, st: &mut State, now: u64) {
+        let drop = || -> Result<()> {
+            let store = self.store(st)?;
+            if store.live_carrier(self.doc_id)?.is_none() {
+                return Ok(());
+            }
+            let of = CarrierOf::Read;
+            let gone = store.set_live_carrier(self.doc_id, None, of, 0, now, None, st.wa())?;
+            if let Some(blobs) = self.blobs.get() {
+                blobs.remove_unreferenced_now(&gone, st.wa())?;
+            }
+            Ok(())
+        };
+        if let Err(e) = drop() {
+            st.stored_stale = true;
+            self.disk_error(st, "letting go of the carrier before", e);
+        }
+    }
+
+    /// After the doc was loaded again from the store in place (a store write failed, or a commit at
+    /// the disk, `Session::reload`): the session goes on from the bytes it holds in memory, which
+    /// every rendering is made on, and the stored carrier may be another file's. One that isn't
+    /// those bytes goes.
+    pub(super) fn check_stored_carrier(&self, st: &mut State) {
+        let (Some(held), Some(blobs)) = (st.carrier.clone(), self.blobs.get()) else {
+            return;
+        };
+        if planted_stale_stored_trusted() {
+            return;
+        }
+        let stored = self
+            .store(st)
+            .and_then(|s| Ok(s.live_carrier(self.doc_id)?));
+        let id = blobs.id_of(&st.key.space, &mut &held[..]);
+        if !matches!((&stored, &id), (Ok(Some(row)), Ok((id, _))) if row.id == *id) {
+            st.stored_stale = true;
+            self.drop_stored_carrier(st, self.host.now_ms());
+        }
     }
 
     /// The stored carrier's pairing, at a load: the stored live row when it names the
@@ -323,22 +397,83 @@ impl Session {
         st.pairing = pairing.map(|p| (synced.seq, Arc::new(p)));
     }
 
+    /// The version of an outside save that leaves the doc as it is, by the outside participant: the
+    /// doc now, with its codec settings. It takes the save's bytes once they are the carrier
+    /// ([`CarrierOf::Save`]).
+    pub(super) fn cut_unchanging_save(&self, st: &mut State, now: u64) -> Result<Cut> {
+        let (content, codec) = self.snapshot(st)?;
+        let version = Version {
+            seq: st.version,
+            at_ms: now,
+            reason: VersionReason::External,
+            name: None,
+            authors: vec![EXTERNAL_PID.to_owned()],
+            content,
+            codec,
+        };
+        Ok(self.cut_with_authors(st, version))
+    }
+
+    /// Before an outside save that leaves the doc as it is, for a pack that keeps a carrier: the doc
+    /// now, on the file as it was, as a version when none holds it, as before a save that changes the
+    /// doc. The save changes the bytes, so nothing else would keep them.
+    pub(super) fn cut_file_before(&self, st: &mut State, now: u64) -> Result<Option<Cut>> {
+        if !self.pack.wants_carrier() || st.last_version_seq == st.version {
+            return Ok(None);
+        }
+        let snap = self.snapshot(st)?;
+        let reason = VersionReason::BeforeExternal;
+        let version = Self::version_of(st, st.version, reason, None, snap, now);
+        Ok(Some(self.cut_with_authors(st, version)))
+    }
+
+    /// Whether an outside save that leaves the doc as it is is a version: for a pack that keeps a
+    /// carrier, always. The file holds other bytes than at the last sync point (the caller
+    /// compared them), which only the version's carrier keeps.
+    pub(super) fn save_is_a_version(&self) -> bool {
+        self.pack.wants_carrier() && !planted_save_cuts_no_version()
+    }
+
     /// The file holds `bytes` at sync point `seq`, as the kit last read or wrote them: they
-    /// become the carrier, and every version at `seq` takes them, in the blob store when there
-    /// is one. A blob a carrier leaves with no reference goes at once (a put still waiting to
-    /// reference it stays). Never fails: what can't be stored is reported
-    /// ([`AuditEvent::DiskError`]) and kept in memory (the stored one, no longer the sync
-    /// point's, is dropped at the next load).
+    /// become the carrier, and the versions whose file they are take them ([`CarrierOf`]: here a
+    /// read of the file as last synced), in the blob store when there is one. A blob a carrier
+    /// leaves with no reference goes at once (a put still waiting to reference it stays). Never
+    /// fails: what can't be stored is reported
+    /// ([`AuditEvent::DiskError`]) and kept in memory; the stored one goes at once where the bytes are
+    /// an outside save's ([`Session::drop_stored_carrier`]), else at the next load.
     ///
     /// For a pack that pairs, the carrier's pairing is made here too, once per sync point:
     /// from `held` (the content the bytes hold, when the caller has it: a kit write) or else from
     /// the disk replica, which holds the file's content at the sync point; then kept with the
     /// carrier (the same bytes at a new sync point store only the pairing).
     pub(super) fn keep_carrier(&self, st: &mut State, bytes: &[u8], seq: Seq, now: u64) {
-        self.keep_carrier_held(st, bytes, seq, now, None)
+        self.keep_carrier_held(st, bytes, seq, now, None, CarrierOf::Read)
     }
 
-    /// [`Session::keep_carrier`], with the content `bytes` hold when the caller has it.
+    /// The outside save taken in (`bytes`, the file at the sync point) is the carrier at the sync
+    /// point's seq, with its pairing made from the replica, which holds the save. Of the versions,
+    /// only the save's own takes it: every outside save on such a pack's doc cuts one, the newest
+    /// by that reason.
+    pub(super) fn keep_saved_carrier(&self, st: &mut State, bytes: &[u8], now: u64) {
+        let Some(seq) = st.disk.as_ref().map(|d| d.synced_seq) else {
+            return;
+        };
+        if !self.pack.wants_carrier() {
+            return;
+        }
+        let external = |v: &Indexed| v.reason == VersionReason::External;
+        let save = match self.version_where(st, Order::Newest, external) {
+            Ok(v) => v.map(|v| v.id),
+            Err(e) => {
+                self.disk_error(st, "finding the save's version", e);
+                None
+            }
+        };
+        self.keep_carrier_held(st, bytes, seq, now, None, CarrierOf::Save(save))
+    }
+
+    /// [`Session::keep_carrier`], with the content `bytes` hold when the caller has it, and what
+    /// the carrier is.
     pub(super) fn keep_carrier_held(
         &self,
         st: &mut State,
@@ -346,12 +481,21 @@ impl Session {
         seq: Seq,
         now: u64,
         held: Option<&[(String, Neutral)]>,
+        of: CarrierOf,
     ) {
         if !self.pack.wants_carrier() {
             return;
         }
         let pairs = self.pack.wants_pairing();
-        let same = st.carrier.as_deref() == Some(bytes);
+        // a kit write while the stored carrier isn't the file's replaces none: no version takes it
+        let stale = st.stored_stale && !planted_stale_stored_trusted();
+        let of = match of {
+            CarrierOf::Written if stale => CarrierOf::Save(None),
+            of => of,
+        };
+        // an outside save is stored whatever is held: the store may have lost it (a reload)
+        let save = matches!(of, CarrierOf::Save(_));
+        let same = !save && st.carrier.as_deref() == Some(bytes);
         let paired_here = st.pairing.as_ref().is_some_and(|(s, _)| *s == seq);
         if same && (!pairs || paired_here) {
             return;
@@ -390,17 +534,30 @@ impl Session {
             }
             return;
         }
+        let mut stored = false;
         if let Some(blobs) = self.blobs.get() {
-            match self.store_carrier(st, blobs, bytes, seq, now, keys.as_deref()) {
-                Ok(gone) if !planted_purge_keeps_carrier() => {
+            match self.store_carrier(st, blobs, bytes, seq, now, keys.as_deref(), of) {
+                Ok(gone) => {
+                    stored = true;
+                    st.stored_stale = false;
+                    let gone = match planted_purge_keeps_carrier() {
+                        true => Vec::new(),
+                        false => gone,
+                    };
                     if let Err(e) = blobs.remove_unreferenced_now(&gone, st.wa()) {
                         self.disk_error(st, "removing the replaced carrier", e);
                     }
                 }
-                Ok(_) => {}
                 Err(e) => {
                     self.disk_error(st, "keeping the file's bytes (the carrier)", e);
                 }
+            }
+        }
+        // an outside save's bytes that aren't in the store: the stored ones are another file's now
+        if save && !stored {
+            st.stored_stale = true;
+            if !planted_unstored_save_keeps_the_stored() {
+                self.drop_stored_carrier(st, now);
             }
         }
         st.carrier = Some(Arc::from(bytes));
@@ -417,6 +574,7 @@ impl Session {
 
     /// Put `bytes` in the doc's space and make them the stored carrier at `seq`. Returns the
     /// blobs the carriers they replace leave with no reference.
+    #[allow(clippy::too_many_arguments)]
     fn store_carrier(
         &self,
         st: &State,
@@ -425,6 +583,7 @@ impl Session {
         seq: Seq,
         now: u64,
         pairing: Option<&[u8]>,
+        of: CarrierOf,
     ) -> std::result::Result<Vec<Released>, String> {
         let store = self.store(st).map_err(|e| e.to_string())?;
         let space = &st.key.space;
@@ -434,6 +593,7 @@ impl Session {
         let set = store.set_live_carrier(
             self.doc_id,
             Some((space, info.id, info.size)),
+            of,
             seq,
             now,
             pairing,

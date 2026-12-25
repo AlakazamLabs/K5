@@ -1040,6 +1040,27 @@ pub enum KeyedMutant {
     /// settle has rendered the doc that took it, as before, so that rendering splices into the
     /// bytes, and pairs with the keys, of the sync point before the save.
     SettleBeforeCarrier,
+    /// "unchanging save cuts no version": an outside save that changes only bytes the pack
+    /// doesn't model is taken in with no version of its own.
+    UnchangingSaveCutsNoVersion,
+    /// "carrier moves older versions": a new carrier goes to every version at the sync point's
+    /// seq, one cut before the save that brought it too.
+    CarrierMovesOlderVersions,
+    /// "unchanging save replaces files": the two above at once, as v0.29.1 takes such a save: no
+    /// version for it, and every version at the seq takes its file. For the rows on a store left so.
+    UnchangingSaveReplacesFiles,
+    /// "save takes the file before": an outside save's version holds the file before the save
+    /// until the save's bytes are stored, and for good when they can't be.
+    SaveTakesTheFileBefore,
+    /// "unstored save keeps the stored carrier": when an outside save's bytes can't be stored, the
+    /// stored carrier stays, and a version cut after it takes the file from before the save.
+    UnstoredSaveKeepsTheStoredCarrier,
+    /// "stale stored carrier trusted": the session forgets that the stored carrier isn't the file's,
+    /// and a reload doesn't look, so the next kit write counts as made on it.
+    StaleStoredCarrierTrusted,
+    /// "read overwrites files": the file read at an open goes to the newest outside save's version
+    /// and the ones after it, whatever file they have or a purge took from them.
+    ReadOverwritesFiles,
     /// "edit check dropped": a live change commits without the pack's check
     /// (`Pack::check_edit`), as before the hook, so a change the write-back can't write is
     /// taken.

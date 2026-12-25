@@ -1,5 +1,45 @@
 # Changelog
 
+## v0.29.2
+
+A release on v0.29.1. The crate version is `0.29.2`; the client's stays `0.27.2`, unchanged. The live
+wire stays version 3. No store needs a migration: `STORE_FORMAT` stays 6, `STORE_FORMAT_BASE` 5 and
+`STORE_FORMAT_READ` 8, and v0.29.1, v0.29.0 and v0.28.4 open a store it wrote (what going back to
+v0.29.1 costs is below). Nothing here breaks a host or a pack: no public type or call changes.
+Works with the pack tags of v0.29.1; no pack changes.
+
+Saves of a file the kit models only in part (a deck, a timeline, a scene) are versions with their own
+files, and a named version keeps the file it was named on.
+
+### Fixed
+
+- **A named version keeps its file.** A version of a deck, a timeline or a scene that somebody named
+  gives the file as it was when it was named, whatever another program saves afterwards: export
+  it, and those are the bytes. A version from a store of an earlier release gives the file that
+  store holds for it, which can be a later save's; there is no other copy, and nothing in the
+  store tells the two apart.
+- **A save whose bytes can't be stored leaves a version without a file, and that is refused**
+  (`MPC-E208`), never given with another save's bytes. The disk is full, or the file is over the
+  store's size cap: the host is told as before (`AuditEvent::DiskError`), the versions before the
+  save keep their files, and the save's gets its bytes at the doc's next load if the file is still
+  that save. In v0.29.1 the version of such a save that changes the document gives the file from
+  before the save, as if it were its own. **One rare step back:** where v0.29.1 stops between taking in
+  such a save and storing its bytes, its own next open repairs that version, and this release
+  leaves it as it is, since nothing stored tells it from a version whose file is right.
+- **Every save of a file the kit models only in part is a version, with its own file**
+  (`docs/SESSIONS.md`, "The carrier"). For a pack that keeps a carrier (a deck, a timeline, a
+  scene), a save by another program that changes only bytes the pack doesn't model cuts a version,
+  reason `External`, by the outside participant: it is in the version list and `file_at` gives it
+  byte for byte. The version before it keeps its own file, also where the two share a doc version;
+  a new file goes only to the versions whose file it is. The document as it was before such a save, on
+  the file it had, is a version too (`BeforeExternal`) when no version holds it. The doc itself doesn't change:
+  `DiskCheck::Unchanged`, no change record, no undo step, no change event. A save of the bytes the
+  file already holds is no version. **Hosts:** a program that saves such a file often adds a version,
+  and one whole file, each time; version retention thins them as any others. No API change and no
+  change to what is stored. Going back to v0.29.1 needs no migration, but its next save of that kind
+  overwrites the files of the versions at that point, the ones this release keeps included. So does
+  its opening a document whose last save couldn't be stored.
+
 ## v0.29.1
 
 A release on v0.29.0. The crate version is `0.29.1`; the client's is `0.27.2` (its own `CHANGELOG.md`).

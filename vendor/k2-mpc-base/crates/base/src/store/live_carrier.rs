@@ -13,10 +13,13 @@
 //! carrier while a row names it. Many rows may name one blob.
 //!
 //! - **A version takes its carrier when it is cut** ([`carry_new_versions`], in the transaction
-//!   that stores it): the live carrier then. When the live carrier becomes the file's bytes at
-//!   a sync point (`seq`), every version at that seq takes them ([`DocStore::set_live_carrier`]):
-//!   the file then is exactly that version's file. The doc's first carrier also goes to the
-//!   versions at its seq that have none (the import's).
+//!   that stores it): the live carrier then, but for an outside save's version, which has none
+//!   until the save's own bytes are stored, so it is refused, never given the file before it, when
+//!   they can't be. When the file becomes other bytes at a sync point
+//!   (`seq`), the versions whose file they are take them ([`DocStore::set_live_carrier`]): an
+//!   outside save's own version, or the versions a kit write is the file of. A version cut before
+//!   an outside save keeps its file, also when the save moved no seq. The doc's first carrier
+//!   also goes to the versions at its seq that have none (the import's).
 //! - **A version that goes gives its count back:** retention, a purge (the session drops the
 //!   carriers of the versions it erased, and removes their blobs at once), a doc delete.
 //!   Rows whose version is gone (an older kit's retention) are swept at the next load.
@@ -27,7 +30,7 @@
 //! pairs, the sync seq it was made at, and the pack's keys (`Pairing::to_bytes`). The live slot
 //! is [`LIVE_SLOT`]; a version's slot is its id. **Keys only, no values**: a purge has nothing in
 //! it to erase. A row follows its carrier row: set with the live carrier (and with the versions
-//! at its seq), copied to a version when the version takes the live carrier, dropped with a
+//! that take it), copied to a version when the version takes the live carrier, dropped with a
 //! version's carrier. A row naming another blob than its carrier row (an older kit's write) is
 //! read as none.
 //!
@@ -46,7 +49,7 @@ use super::blob::{adjust_ref, dec_row as dec_blob_row, space_in, BLOBS};
 use super::enc::{R, W};
 use super::history::{dec_version_head, has_table};
 use super::WriteAs;
-use super::{DocId, DocStore, Seq, StoreError, VersionId, VERSIONS};
+use super::{DocId, DocStore, Seq, StoreError, VersionId, VersionReason, VERSIONS};
 use crate::blob::BlobId;
 
 /// `doc` → [`CarrierRow`] (record version 1).
@@ -102,12 +105,18 @@ fn prow_in(w: &WriteTransaction, id: DocId, slot: u64) -> Result<Option<PairingR
     Ok(v.and_then(|v| dec_prow(v.value())))
 }
 
-/// Write `row` at `slot`, and at every version of `id` at `row.seq` whose carrier is
-/// `row.blob` (the file then is that version's file, so its keys are these), in `w`.
-fn put_pairing_in(w: &WriteTransaction, id: DocId, row: &PairingRow) -> Result<(), StoreError> {
+/// Write `row` at `slot`, at the versions `taken` (they just took its blob) and at every version of
+/// `id` at `row.seq` whose carrier is `row.blob` (the file then is that version's file, so its keys
+/// are these), in `w`.
+fn put_pairing_in(
+    w: &WriteTransaction,
+    id: DocId,
+    row: &PairingRow,
+    taken: &[VersionId],
+) -> Result<(), StoreError> {
     let versions: Vec<VersionId> = vrows_in(w, id)?
         .into_iter()
-        .filter(|(_, r, at)| *at == row.seq && r.id == row.blob)
+        .filter(|(vid, r, at)| r.id == row.blob && (*at == row.seq || taken.contains(vid)))
         .map(|(vid, _, _)| vid)
         .collect();
     let b = enc_prow(row);
@@ -242,7 +251,7 @@ fn vrows_in(
 }
 
 /// The versions just stored (`(id, seq)`, in `w`) take the live carrier, if the doc has one. Run
-/// by every transaction that stores a doc's versions.
+/// by every transaction that stores a doc's versions, for all of them but an outside save's.
 pub(super) fn carry_new_versions(
     w: &WriteTransaction,
     id: DocId,
@@ -424,6 +433,103 @@ fn orphan_unread(
     });
 }
 
+/// The planted fault [`crate::differential::KeyedMutant::ReadOverwritesFiles`].
+fn planted_read_overwrites() -> bool {
+    plant_on!(
+        crate::differential::keyed_mutant()
+            == Some(crate::differential::KeyedMutant::ReadOverwritesFiles)
+    )
+}
+
+/// What a new live carrier is ([`DocStore::set_live_carrier`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CarrierOf {
+    /// An outside save, by the version cut for it. `None`: no version takes the bytes (the save's
+    /// can't be told; a kit write while the stored carrier isn't the file's).
+    Save(Option<VersionId>),
+    /// The file as the kit wrote it.
+    Written,
+    /// The file read as last synced.
+    Read,
+}
+
+/// The versions of `doc` whose file the new live carrier is, each with its seq (in `w`). An outside
+/// save that changes only what the pack doesn't model moves no seq, so several versions can share
+/// one and each hold another file: **a version never takes the file of a save made after it**.
+///
+/// - After an outside save, the version cut for it alone.
+/// - After a kit write at `seq`, the versions at `seq` that hold the live carrier it replaces
+///   (`old`): the write is their content spliced into it. With none to replace (nothing was ever
+///   stored), as the file read. A write made while the stored carrier isn't the file's is
+///   [`CarrierOf::Save`] with no version.
+/// - The file read as last synced: only versions that have none, never one a purge took from, by the
+///   newest outside save's version at `seq` or after it: it and the versions cut since. With no
+///   such save, those at `seq` (the import's).
+fn takers_in(
+    w: &WriteTransaction,
+    doc: DocId,
+    rows: &[(VersionId, CarrierRow, Seq)],
+    old: Option<&CarrierRow>,
+    of: CarrierOf,
+    seq: Seq,
+) -> Result<Vec<(VersionId, Seq)>, StoreError> {
+    // the plant: every version at the seq, older than the save or not
+    #[cfg(any(test, feature = "differential"))]
+    if old.is_some()
+        && matches!(
+            crate::differential::keyed_mutant(),
+            Some(
+                crate::differential::KeyedMutant::CarrierMovesOlderVersions
+                    | crate::differential::KeyedMutant::UnchangingSaveReplacesFiles
+            )
+        )
+    {
+        let at_seq = rows.iter().filter(|(_, _, at)| *at == seq);
+        return Ok(at_seq.map(|(vid, _, at)| (*vid, *at)).collect());
+    }
+    let t = w.open_table(VERSIONS)?;
+    match of {
+        CarrierOf::Save(save) => {
+            let Some(save) = save else {
+                return Ok(Vec::new());
+            };
+            let head = t.get((doc, save))?;
+            let head = head.and_then(|b| dec_version_head(save, b.value()).ok());
+            return Ok(head.map(|h| (h.id, h.seq)).into_iter().collect());
+        }
+        CarrierOf::Written if old.is_some() => {
+            let took = rows
+                .iter()
+                .filter(|(_, row, at)| *at == seq && Some(row) == old);
+            return Ok(took.map(|(vid, _, at)| (*vid, *at)).collect());
+        }
+        CarrierOf::Written | CarrierOf::Read => {}
+    }
+    let mut at_or_after = Vec::new();
+    let mut last_save = None;
+    for kv in t.range((doc, 0)..=(doc, u64::MAX))? {
+        let (k, v) = kv?;
+        // one that can't be read takes no carrier
+        let Ok(h) = dec_version_head(k.value().1, v.value()) else {
+            continue;
+        };
+        if h.seq >= seq {
+            if h.reason == VersionReason::External {
+                last_save = Some(h.id);
+            }
+            if h.redacted.is_empty() || planted_read_overwrites() {
+                at_or_after.push((h.id, h.seq));
+            }
+        }
+    }
+    let has_none = |vid: VersionId| rows.iter().all(|(v, ..)| *v != vid);
+    at_or_after.retain(|(vid, at)| match last_save {
+        Some(save) => *vid >= save && (has_none(*vid) || planted_read_overwrites()),
+        None => *at == seq && has_none(*vid),
+    });
+    Ok(at_or_after)
+}
+
 impl DocStore {
     /// Doc `id`'s carrier, if it has one this kit can read.
     pub(crate) fn live_carrier(&self, id: DocId) -> Result<Option<CarrierRow>, StoreError> {
@@ -476,16 +582,17 @@ impl DocStore {
 
     /// Make the blob `id` holds in `space` doc `doc`'s carrier, the file's bytes at sync point
     /// `seq` (`None`: it has none), in one durable transaction: the live row takes a count on the
-    /// new blob and gives the old one's back at `now`; every version at `seq` takes the new blob
-    /// too (the file then is that version's file), and on the doc's first carrier so do the
-    /// versions at `seq` that have none. With `pairing` (the pack's keys for these bytes,
+    /// new blob and gives the old one's back at `now`; the versions whose file they are, by `of`,
+    /// take the new blob too ([`takers_in`]). With `pairing` (the pack's keys for these bytes,
     /// `Pairing::to_bytes`), the live pairing row and those versions' take it in the same
     /// transaction; dropping the carrier drops the live pairing. Returns the blobs that now have
     /// no reference, for the caller to remove at once ([`crate::blob::BlobStore`]'s removal).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn set_live_carrier(
         &self,
         doc: DocId,
         new: Option<(&str, BlobId, u64)>,
+        of: CarrierOf,
         seq: Seq,
         now: u64,
         pairing: Option<&[u8]>,
@@ -501,6 +608,7 @@ impl DocStore {
             }),
             None => None,
         };
+        let mut taken = Vec::new();
         let mut released = Vec::new();
         if old != new {
             if let Some(n) = &new {
@@ -523,39 +631,20 @@ impl DocStore {
             }
         }
         if let Some(n) = &new {
-            let mut have = BTreeSet::new();
-            for (vid, row, at) in vrows_in(&w, doc)? {
-                have.insert(vid);
-                if at != seq || row == *n {
+            let rows = vrows_in(&w, doc)?;
+            for (vid, at) in takers_in(&w, doc, &rows, old.as_ref(), of, seq)? {
+                let had = rows.iter().find(|(v, ..)| *v == vid).map(|(_, r, _)| *r);
+                if had == Some(*n) {
                     continue;
                 }
                 adjust_ref(&w, n.no, &n.id, 1, now)?;
-                release(&w, &row, Some(now))?;
-                released.push(row);
-                w.open_table(VERSION_CARRIERS)?
-                    .insert((doc, vid), enc_vrow(n, seq).as_slice())?;
-            }
-            if old.is_none() {
-                let heads: Vec<(VersionId, Seq)> = {
-                    let t = w.open_table(VERSIONS)?;
-                    let mut out = Vec::new();
-                    for kv in t.range((doc, 0)..=(doc, u64::MAX))? {
-                        let (k, v) = kv?;
-                        // one that can't be read takes no carrier
-                        let Ok(h) = dec_version_head(k.value().1, v.value()) else {
-                            continue;
-                        };
-                        if h.seq == seq && !have.contains(&h.id) {
-                            out.push((h.id, h.seq));
-                        }
-                    }
-                    out
-                };
-                let mut t = w.open_table(VERSION_CARRIERS)?;
-                for (vid, at) in heads {
-                    adjust_ref(&w, n.no, &n.id, 1, now)?;
-                    t.insert((doc, vid), enc_vrow(n, at).as_slice())?;
+                if let Some(had) = had {
+                    release(&w, &had, Some(now))?;
+                    released.push(had);
                 }
+                w.open_table(VERSION_CARRIERS)?
+                    .insert((doc, vid), enc_vrow(n, at).as_slice())?;
+                taken.push(vid);
             }
         }
         match (&new, pairing) {
@@ -567,6 +656,7 @@ impl DocStore {
                     seq,
                     keys: keys.to_vec(),
                 },
+                &taken,
             )?,
             (None, _) if has_table(&w, CARRIER_PAIRINGS.name())? => {
                 w.open_table(CARRIER_PAIRINGS)?.remove((doc, LIVE_SLOT))?;
@@ -616,6 +706,7 @@ impl DocStore {
                     seq,
                     keys: keys.to_vec(),
                 },
+                &[],
             )?;
         }
         w.commit()?;

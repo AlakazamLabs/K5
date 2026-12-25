@@ -1262,6 +1262,7 @@ A **version** is an engine-neutral snapshot (each root's text) at a log position
 | idle | `idle_version_ms` (2 min) after the last change, on `tick` | `Idle` |
 | before an agent edit | an Agent's edit changing more than `agent_version_lines` (20) lines or `agent_version_percent` (10 %) of both the doc's lines (max of added, removed) and its bytes (max of written, taken out), or more than half of its bytes whatever the lines say, in the edit's transaction | `BeforeAgent` |
 | outside edit | before (when the doc moved since the last version) and after it | `BeforeExternal`, `External` |
+| outside save that leaves the doc as it is, for a pack that keeps a [carrier](#the-carrier) (its file differs from the last one in bytes the pack doesn't model) | the save; before it, the doc as it was when no version holds it | `External`, `BeforeExternal` |
 | restore | before it, in its transaction | `BeforeRestore` |
 | named | `name_version(conn, name, None)` cuts one of the live doc; `Some(v)` names version `v` (needs edit); `remove_version_name(conn, v)` takes the name off | `Named` |
 
@@ -6388,16 +6389,52 @@ bytes, the **carrier**, and hands them to the pack (`session/live/carrier.rs`,
 - **Each version keeps its carrier**, the file's bytes as of that version: one row of the
   additive table `version_carriers` (`(doc, version)` → the blob and the version's seq), with
   one count on the blob (many rows share one blob). A version takes the live carrier in the
-  transaction that stores it; when the carrier becomes the file's bytes at a sync point (a
-  write-back, an outside save taken in, a read of the file as last synced), every version at
-  that point's seq takes them, since the file then is exactly that version's file (an outside
-  save's version takes the save; the version before it keeps the kit's write); the doc's first
-  carrier also goes to the versions at its seq that have none (the import's). A version's
+  transaction that stores it, but for an outside save's: it has none until the save's own bytes are
+  stored. When the carrier becomes the file's bytes at a sync point, the
+  versions whose file they are take them:
+  - **an outside save:** the version cut for it, and no other. The version before it keeps the
+    file as it was before the save;
+  - **a write-back:** the versions at that point's seq that hold the carrier it replaces (the write
+    is their content spliced into it). With none stored, as the file read, below; but no version,
+    while the file stands on a save whose bytes couldn't be stored;
+  - **a read of the file as last synced** (the first open, a load after bytes that couldn't be
+    stored), only versions that have none, and never one a purge took from: the newest outside
+    save's version at that point's seq or after it, and the ones cut since; with no such save, those
+    at that seq (the import's).
+
+  **A version never gives bytes that aren't its own.** When a save's bytes can't be stored (a full
+  disk, a file over the store's size cap), the host is told (`AuditEvent::DiskError`), the save's
+  version has no file and is refused (`MPC-E208`), and so is a version cut after it, until the kit
+  has stored the file again; the versions before it keep theirs. If the file is still that save's
+  at the doc's next load, those versions get it then.
+
+  A version's
   carrier gives its count back when the version goes: retention, a purge that erased it, a doc
   delete; rows whose version an older kit dropped are swept at the next load.
+- **Every outside save is a version**, also one that changes only bytes the pack doesn't model (a
+  program's autosave): the doc, its log and its version number stay as they are
+  (`DiskCheck::Unchanged`, no change record, no undo step, no change event), and a version
+  (`External`, by `EXTERNAL_PID`) at the doc's version holds the save's bytes. So the file a
+  person saved before stays reachable: every save is in the version list, with its own
+  `file_at`. Several versions then share a `seq`; their ids say which came first.
+  - Where the doc holds a change the file doesn't, the save's version is the doc as it is on the
+    save's bytes, which is what the kit writes next.
+  - Where no version holds the doc as it was before the save, it is a version too
+    (`BeforeExternal`), on the file as it was, cut just before the save's: so a file the kit wrote
+    keeps its opaque bytes there, also under an edit made since and not written yet.
+  - A save with the bytes the file already holds is no version, nor is an echo of a kit write.
+  - `restore` puts back a version's content, never its opaque bytes: between two versions that
+    differ only in those it changes nothing. `file_at` gives the file itself.
+  - **Stored size:** each such version keeps one whole file (equal files share one). They compete
+    in version retention as any version does (`version_keep_all_ms`, `version_hourly_until_ms`,
+    `version_max_count`); `version_max_bytes` counts versions' records, not their carriers. A
+    file is at most `disk_read_max_bytes`, and a thinned version's blob goes with blob GC. At the
+    defaults (500 versions, files of up to 64 MiB) the worst case is about 31 GiB a doc, beside
+    the versions retention never removes.
 - **A version's file** (`Session::file_at`) is that version spliced into its carrier, byte for
   byte, also after later edits and after an app's save that changed the opaque bytes. A version
-  with no carrier (cut by an older kit, or before the doc had one, or one a purge erased) is
+  with no carrier (cut by an older kit, or before the doc had one, one a purge erased, or one
+  whose bytes couldn't be stored) is
   refused, **`MPC-E208` `version_no_carrier`** (exit 4; its content is still readable with
   `show --version`), never `encode`'s file without its opaque bytes.
 - **Conflict copies** of a live doc of such a pack are compared, on `tick` and by a purge, with
@@ -6497,6 +6534,13 @@ drops it with the doc; its own syncs leave it naming an older position or hash, 
 then doesn't take for the sync point's, and renders to compare. This kit on an older store finds
 no row, renders to compare once, and records it.
 
+- **A store of v0.29.1 or before** has no version for a save that changed only opaque bytes, and the
+  versions at that point's seq can hold that save's file in place of their own. It opens as any
+  other; such a version's `file_at` is the file the store holds, and nothing stored says that it
+  is a later one, so nothing is claimed or made up about it. Every save taken in here keeps
+  the files before it.
+  A save that changed the doc and whose bytes that release couldn't store, or was stopped before
+  storing, has the file from before it, and that can't be told either: it stays as it is.
 - **This kit on an older store:** no table, no carrier: the first read of the file at the sync
   point is the carrier, and the versions at that point take it. The versions the older kit cut
   elsewhere have none: their `file_at` is `MPC-E208`.

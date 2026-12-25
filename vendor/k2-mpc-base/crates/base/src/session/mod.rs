@@ -290,6 +290,8 @@ mod undo_rebuild_tests;
 #[cfg(test)]
 mod unread_write_tests;
 #[cfg(test)]
+mod unstored_carrier_tests;
+#[cfg(test)]
 mod version_author_tests;
 #[cfg(test)]
 mod versions_kept_tests;

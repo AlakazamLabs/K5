@@ -412,19 +412,24 @@ fn a_file_an_app_just_saved_is_still_the_first_docs() {
 }
 
 /// The kit's own write-backs, one after another while the file is opened under another key.
+/// Each write is held to the one just before it: the new file is made while the old one is still
+/// there, so those two never share an identity, while an earlier one may come round again.
 #[test]
 fn write_backs_during_an_open_let_nobody_in() {
     let f = fx("write-backs");
     let p = f.write("a.md");
     let s = f.text("first-doc", &p);
     let c = s.join(person("a"), Stay::Held).unwrap().conn;
-    let before = file_identity(&p).unwrap();
     std::thread::scope(|t| {
         let writer = t.spawn(|| {
+            let mut before = file_identity(&p).unwrap();
             for n in 0..60 {
                 let text = format!("line {n}\n");
                 s.replace_text(c, TextFilePack::ROOT, &text).unwrap();
                 assert!(s.flush(c).unwrap().written, "control: written");
+                let now = file_identity(&p).unwrap();
+                assert_ne!(now, before, "control: write {n} made the file another");
+                before = now;
             }
         });
         let mut tries = 0;
@@ -439,11 +444,6 @@ fn write_backs_during_an_open_let_nobody_in() {
         writer.join().unwrap();
         println!("ONE-FILE write-backs: {tries} opens refused meanwhile");
     });
-    assert_ne!(
-        file_identity(&p).unwrap(),
-        before,
-        "control: each one made the file another"
-    );
 }
 
 /// `other` beside `name`, two spellings of one name. Where the file system takes them for one, the

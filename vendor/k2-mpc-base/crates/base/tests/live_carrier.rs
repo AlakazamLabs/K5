@@ -43,9 +43,10 @@ use k2_mpc_base::session::test_support::{carrier_judge, CarrierVerdict};
 use k2_mpc_base::session::{
     AuditEvent, Config, ConnId, Declined, DiskCheck, DiskState, EditOptions, Host, Pack,
     PackContent, PackError, Participant, ParticipantKind, PurgeRequest, PurgeScope, Reconciled,
-    Rights, Session, SessionManager, Stay, View,
+    Rights, Session, SessionError, SessionManager, Stay, View, EXTERNAL_PID,
 };
-use k2_mpc_base::store::{scan_file, DocKey, DocStore};
+use k2_mpc_base::store::VersionReason::{self, BeforeExternal, External, Import, Named};
+use k2_mpc_base::store::{scan_file, DocKey, DocStore, VersionId};
 use k2_mpc_base::tools::{PackVerb, StructEdit, StructOutput, ToolError};
 
 // ---------- the test pack ----------
@@ -1328,6 +1329,783 @@ fn file_at_of_a_version_with_no_carrier_is_refused_typed() {
     let rep = e.report();
     assert_eq!(rep.id(), "MPC-E208", "{e}");
     assert_eq!(rep.exit(), 4);
+}
+
+// ---------- a save that changes only opaque bytes ----------
+
+/// `F0` with other opaque bytes: the shapes are the same.
+const O1: &str =
+    "# deck v2 (opaque)\ns1\ttitle=A\n# speaker note for s1\ns2\tz=9\ttitle=B\n# end\n";
+/// `O1` with other opaque bytes again.
+const O2: &str =
+    "# deck v3 (opaque)\ns1\ttitle=A\n# another note for s1\ns2\tz=9\ttitle=B\n# end\n";
+
+/// Version `v`'s file, or why there is none.
+fn file_of(s: &Session, c: ConnId, v: VersionId) -> String {
+    match s.file_at(c, v) {
+        Ok(b) => String::from_utf8(b.bytes).expect("UTF-8"),
+        Err(e) => format!("no file: {e}"),
+    }
+}
+
+/// The doc's versions, oldest first, each with why it was cut and its file.
+fn history_of(s: &Session, c: ConnId) -> Vec<(VersionReason, String)> {
+    let all = s.versions(c).unwrap();
+    all.iter()
+        .map(|v| (v.reason, file_of(s, c, v.id)))
+        .collect()
+}
+
+/// `history_of` is `want`, oldest first.
+fn history_is(
+    row: &str,
+    at: &str,
+    s: &Session,
+    c: ConnId,
+    want: &[(VersionReason, &str)],
+) -> Result<(), String> {
+    let got = history_of(s, c);
+    let same = got.len() == want.len()
+        && got
+            .iter()
+            .zip(want)
+            .all(|((r, f), (wr, wf))| r == wr && f == wf);
+    need(same, row, || {
+        format!("{at}: the versions and their files: {got:?}")
+    })
+}
+
+/// An app's save of `bytes`, whose shapes are the doc's: nothing of the doc changes.
+fn opaque_save(row: &str, f: &Fx, s: &Session, bytes: &str) -> Result<(), String> {
+    let before = s.status().unwrap().version;
+    f.advance(1_000);
+    app_save(&f.path(), bytes);
+    let out = s.file_changed().map_err(|e| format!("{row}: {e}"))?;
+    need(out == DiskCheck::Unchanged, row, || {
+        format!("control: the save changes nothing of the doc: {out:?}")
+    })?;
+    let after = s.status().unwrap().version;
+    need(after == before, row, || {
+        format!("control: the doc's version doesn't move: {before} to {after}")
+    })
+}
+
+/// An app's save that changes only bytes the pack doesn't model is a version of its own, the
+/// outside participant's, and the version before it keeps its file; two in a row keep three
+/// files; so does the doc opened again. A save with the same bytes as the file is no version.
+fn row_a_save_of_only_opaque_bytes_keeps_the_file_before() -> Result<(), String> {
+    const ROW: &str = "row_a_save_of_only_opaque_bytes_keeps_the_file_before";
+    let mut f = fx("opaque", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    let first = s.versions(bot).unwrap()[0].id;
+    opaque_save(ROW, &f, &s, O1)?;
+    let got = file_of(&s, bot, first);
+    need(got == F0, ROW, || {
+        format!("file_at of the version before the save is the file before it: {got:?}")
+    })?;
+    history_is(ROW, "one save", &s, bot, &[(Import, F0), (External, O1)])?;
+    let last = s.versions(bot).unwrap().pop().unwrap();
+    need(last.authors == [EXTERNAL_PID.to_owned()], ROW, || {
+        format!("the save is the outside participant's: {:?}", last.authors)
+    })?;
+    // the same bytes again: no version
+    opaque_save(ROW, &f, &s, O1)?;
+    history_is(
+        ROW,
+        "the same bytes",
+        &s,
+        bot,
+        &[(Import, F0), (External, O1)],
+    )?;
+    need(matches!(s.flush(bot), Ok(o) if !o.written), ROW, || {
+        "nothing to write after the save".into()
+    })?;
+    // the doc loaded again from the store, then a second save
+    drop(s);
+    f.restart();
+    let s = f.open();
+    let bot = f.agent(&s);
+    history_is(
+        ROW,
+        "opened again",
+        &s,
+        bot,
+        &[(Import, F0), (External, O1)],
+    )?;
+    opaque_save(ROW, &f, &s, O2)?;
+    let three = [(Import, F0), (External, O1), (External, O2)];
+    history_is(ROW, "two saves", &s, bot, &three)?;
+    // back to the first bytes: that is a save too
+    opaque_save(ROW, &f, &s, F0)?;
+    let four = [(Import, F0), (External, O1), (External, O2), (External, F0)];
+    history_is(ROW, "back to the first bytes", &s, bot, &four)
+}
+
+#[test]
+fn a_save_of_only_opaque_bytes_keeps_the_file_before() {
+    row_a_save_of_only_opaque_bytes_keeps_the_file_before().unwrap();
+}
+
+/// Two such saves in a row with nothing in between: three files.
+#[test]
+fn two_saves_of_only_opaque_bytes_keep_three_files() {
+    const ROW: &str = "two_saves_of_only_opaque_bytes_keep_three_files";
+    let f = fx("opaque-two", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    opaque_save(ROW, &f, &s, O1).unwrap();
+    opaque_save(ROW, &f, &s, O2).unwrap();
+    let three = [(Import, F0), (External, O1), (External, O2)];
+    history_is(ROW, "two saves", &s, bot, &three).unwrap();
+}
+
+/// A save made while the doc isn't loaded, taken in at the open.
+#[test]
+fn a_save_of_only_opaque_bytes_while_the_doc_is_closed_keeps_the_file_before() {
+    const ROW: &str = "a_save_of_only_opaque_bytes_while_the_doc_is_closed";
+    let mut f = fx("opaque-closed", true);
+    f.write(F0);
+    drop(f.open());
+    f.restart();
+    f.advance(1_000);
+    app_save(&f.path(), O1);
+    let s = f.open();
+    let bot = f.agent(&s);
+    history_is(ROW, "opened", &s, bot, &[(Import, F0), (External, O1)]).unwrap();
+}
+
+/// A save that comes back to the bytes the file already holds makes no version.
+#[test]
+fn a_save_of_the_same_bytes_makes_no_version() {
+    const ROW: &str = "a_save_of_the_same_bytes_makes_no_version";
+    let f = fx("same-bytes", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    opaque_save(ROW, &f, &s, F0).unwrap();
+    history_is(ROW, "the same bytes", &s, bot, &[(Import, F0)]).unwrap();
+}
+
+/// The save lands on a change the file doesn't have: it is a version (the doc as it is, on the
+/// save's bytes, which is what the kit writes next), and so is the doc before it, on the file it had.
+#[test]
+fn a_save_of_only_opaque_bytes_on_an_unwritten_change_keeps_the_file_before() {
+    const ROW: &str = "a_save_of_only_opaque_bytes_on_an_unwritten_change";
+    let f = fx("opaque-pending", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    set_field(&s, bot, "s1", "title", "A2");
+    opaque_save(ROW, &f, &s, O1).unwrap();
+    let merged = O1.replace("title=A\n", "title=A2\n");
+    let three = [
+        (Import, F0),
+        (BeforeExternal, F1),
+        (External, merged.as_str()),
+    ];
+    history_is(ROW, "after the save", &s, bot, &three).unwrap();
+    assert!(s.flush(bot).unwrap().written, "the change is written");
+    assert_eq!(f.bytes(), merged, "onto the save's bytes");
+    history_is(ROW, "after the write", &s, bot, &three).unwrap();
+}
+
+/// A named version of the file as it was keeps it.
+#[test]
+fn a_named_version_keeps_its_file_through_a_save_of_only_opaque_bytes() {
+    const ROW: &str = "a_named_version_keeps_its_file";
+    let f = fx("opaque-named", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    s.name_version(bot, "as it was", None).unwrap();
+    opaque_save(ROW, &f, &s, O1).unwrap();
+    let three = [(Import, F0), (Named, F0), (External, O1)];
+    history_is(ROW, "after the save", &s, bot, &three).unwrap();
+}
+
+/// The file the kit wrote, which no version holds yet, is a version before the save, as it is
+/// before a save that changes the doc.
+#[test]
+fn a_save_of_only_opaque_bytes_over_a_kit_write_keeps_the_file_written() {
+    const ROW: &str = "a_save_of_only_opaque_bytes_over_a_kit_write";
+    let f = fx("opaque-over-write", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    set_field(&s, bot, "s1", "title", "A2");
+    assert!(s.flush(bot).unwrap().written, "control: the kit wrote F1");
+    let save = F1.replace("# deck v1", "# deck v2");
+    opaque_save(ROW, &f, &s, &save).unwrap();
+    let three = [(Import, F0), (BeforeExternal, F1), (External, &save)];
+    history_is(ROW, "after the save", &s, bot, &three).unwrap();
+}
+
+/// The save's bytes couldn't be kept when it was taken in (here: no blob store then), and the doc
+/// is opened again: they go to the save's version, never to the version before it.
+#[test]
+fn bytes_kept_only_at_the_next_open_go_to_the_saves_version() {
+    const ROW: &str = "bytes_kept_only_at_the_next_open";
+    let mut f = fx("opaque-late", true);
+    f.write(F0);
+    drop(f.open());
+    // the same store with no blob store: the save is taken in, its bytes in memory only
+    f.mgr = SessionManager::new(f.store.clone(), f.host.clone(), f.mgr.config().clone());
+    let s = f.open();
+    opaque_save(ROW, &f, &s, O1).unwrap();
+    drop(s);
+    f.restart();
+    let s = f.open();
+    let bot = f.agent(&s);
+    history_is(
+        ROW,
+        "opened again",
+        &s,
+        bot,
+        &[(Import, F0), (External, O1)],
+    )
+    .unwrap();
+}
+
+/// A purge after such a save still reaches every file that holds what it erases.
+#[test]
+fn a_purge_reaches_the_files_kept_through_saves_of_only_opaque_bytes() {
+    let f = fx("opaque-purge", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    let own = f.owner(&s);
+    set_field(&s, bot, "s1", "title", SECRET);
+    assert!(s.flush(bot).unwrap().written);
+    s.name_version(own, "with the secret", None).unwrap();
+    let held = f.bytes();
+    f.advance(1_000);
+    app_save(&f.path(), &held.replace("# deck v1", "# deck v2"));
+    s.file_changed().unwrap();
+    set_field(&s, own, "s1", "title", "clean");
+    assert!(s.flush(own).unwrap().written);
+    assert!(f.blob_findings(SECRET) > 0, "control: the versions hold it");
+    s.purge(own, PurgeRequest::new(PurgeScope::History))
+        .unwrap();
+    assert_eq!(f.blob_findings(SECRET), 0, "no blob holds it");
+    assert_eq!(f.store_findings(SECRET), 0, "nor the store");
+}
+
+/// A text file type that keeps a carrier: lines starting with `#` are opaque and first in the
+/// file, the rest is the text.
+struct Notes;
+
+const NOTES: Schema = Schema {
+    name: "notes-carrier",
+    roots: &[("text", Kind::Text)],
+};
+
+/// The opaque lines, then the text.
+fn note_parts(b: &[u8]) -> Result<(String, String), Declined> {
+    let s = std::str::from_utf8(b).map_err(|e| bad(e.to_string()))?;
+    let (opaque, text): (Vec<&str>, Vec<&str>) =
+        s.split_inclusive('\n').partition(|l| l.starts_with('#'));
+    Ok((opaque.concat(), text.concat()))
+}
+
+impl Pack for Notes {
+    fn schema(&self) -> Schema {
+        NOTES
+    }
+    fn decode(&self, b: &[u8]) -> Result<PackContent, Declined> {
+        Ok(PackContent {
+            roots: vec![("text".into(), Neutral::Text(note_parts(b)?.1))],
+            codec: Vec::new(),
+        })
+    }
+    fn encode(&self, c: &[(String, Neutral)], _: &[u8]) -> Result<Vec<u8>, PackError> {
+        let text = c.first().and_then(|(_, n)| n.as_text());
+        Ok(text.unwrap_or_default().as_bytes().to_vec())
+    }
+    fn verbs(&self) -> &'static [PackVerb] {
+        &[]
+    }
+    fn wants_carrier(&self) -> bool {
+        true
+    }
+    fn encode_from(
+        &self,
+        carrier: &[u8],
+        c: &[(String, Neutral)],
+        codec: &[u8],
+    ) -> Result<Vec<u8>, PackError> {
+        let (opaque, _) = note_parts(carrier).map_err(|d| PackError(d.message))?;
+        Ok([opaque.into_bytes(), self.encode(c, codec)?].concat())
+    }
+}
+
+/// The same for a text doc whose pack keeps a carrier.
+#[test]
+fn a_text_docs_saves_of_only_opaque_bytes_keep_every_file() {
+    const ROW: &str = "a_text_docs_saves_of_only_opaque_bytes";
+    let f = fx("opaque-text", true);
+    let (one, two, three) = ("# v1\na\nb\n", "# v2\na\nb\n", "# v3\n# more\na\nb\n");
+    f.write(one);
+    let s = f
+        .mgr
+        .open_file(Arc::new(Notes), &key(), &f.path(), &f.ws)
+        .unwrap();
+    let bot = f.agent(&s);
+    opaque_save(ROW, &f, &s, two).unwrap();
+    opaque_save(ROW, &f, &s, three).unwrap();
+    let all = [(Import, one), (External, two), (External, three)];
+    history_is(ROW, "two saves", &s, bot, &all).unwrap();
+    opaque_save(ROW, &f, &s, three).unwrap();
+    history_is(ROW, "the same bytes", &s, bot, &all).unwrap();
+}
+
+/// The planted fault "unchanging save cuts no version": the row goes red, by name, at the version
+/// list.
+#[test]
+fn the_planted_unchanging_save_cuts_no_version_is_caught_by_name() {
+    differential::with_keyed_mutant(KeyedMutant::UnchangingSaveCutsNoVersion, || {
+        let name = "row_a_save_of_only_opaque_bytes_keeps_the_file_before";
+        let e = row_a_save_of_only_opaque_bytes_keeps_the_file_before()
+            .expect_err(&format!("planted, {name} must fail"));
+        assert!(e.starts_with(&format!("{name}: ")), "{e}");
+        assert!(e.contains("one save: the versions and their files"), "{e}");
+    });
+}
+
+/// The planted fault "carrier moves older versions": the row goes red, by name, at the file of the
+/// version before the save.
+#[test]
+fn the_planted_carrier_moves_older_versions_is_caught_by_name() {
+    differential::with_keyed_mutant(KeyedMutant::CarrierMovesOlderVersions, || {
+        let name = "row_a_save_of_only_opaque_bytes_keeps_the_file_before";
+        let e = row_a_save_of_only_opaque_bytes_keeps_the_file_before()
+            .expect_err(&format!("planted, {name} must fail"));
+        assert!(e.starts_with(&format!("{name}: ")), "{e}");
+        assert!(e.contains("file_at of the version before the save"), "{e}");
+    });
+}
+
+/// A store in which a version's file was replaced by a later save's and the save made no version
+/// (as v0.29.1 leaves one): it opens, nothing is made up for the save that has no version, the
+/// version gives the only file there is, and from here on every save keeps the files before it.
+#[test]
+fn a_store_whose_versions_file_was_replaced_opens_and_keeps_what_it_has() {
+    const ROW: &str = "a_store_whose_versions_file_was_replaced";
+    let mut f = fx("replaced", true);
+    f.write(F0);
+    let s = f.open();
+    let own = f.owner(&s);
+    s.name_version(own, "as it was", None).unwrap();
+    differential::with_keyed_mutant(KeyedMutant::UnchangingSaveReplacesFiles, || {
+        opaque_save(ROW, &f, &s, O1).unwrap();
+    });
+    let had = [(Import, O1), (Named, O1)];
+    history_is(ROW, "control: the files are replaced", &s, own, &had).unwrap();
+    drop(s);
+    f.restart();
+    let s = f.open();
+    let own = f.owner(&s);
+    history_is(ROW, "opened", &s, own, &had).unwrap();
+    assert_eq!(s.status().unwrap().disk, Some(DiskState::Clean));
+    opaque_save(ROW, &f, &s, O2).unwrap();
+    let now = [(Import, O1), (Named, O1), (External, O2)];
+    history_is(ROW, "the next save", &s, own, &now).unwrap();
+}
+
+// ---------- a save whose bytes can't be stored ----------
+
+/// Run `f` while the blob store can store nothing (its temp folder is away): every put fails.
+fn storing_fails<R>(fx: &Fx, f: impl FnOnce() -> R) -> R {
+    let tmp = fx.dir.0.join("blobs").join("tmp");
+    let away = fx.dir.0.join("tmp-away");
+    fs::rename(&tmp, &away).unwrap();
+    let r = f();
+    fs::rename(&away, &tmp).unwrap();
+    r
+}
+
+/// What `file_of` gives for a version that has no file: the refusal (`MPC-E208`), by its number.
+fn refused(v: VersionId) -> String {
+    let e = SessionError::VersionNoCarrier { version: v };
+    assert_eq!(e.report().id(), "MPC-E208");
+    format!("no file: {e}")
+}
+
+/// A save whose bytes can't be stored is a version without a file: it is refused, never another
+/// save's bytes, after the next save, and with the doc opened again. The next save has its own.
+fn row_a_save_that_isnt_stored_gives_no_other_saves_bytes() -> Result<(), String> {
+    const ROW: &str = "row_a_save_that_isnt_stored_gives_no_other_saves_bytes";
+    let mut f = fx("unstored", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    storing_fails(&f, || opaque_save(ROW, &f, &s, O1))?;
+    let none = refused(2);
+    let two = [(Import, F0), (External, none.as_str())];
+    history_is(ROW, "the save that isn't stored", &s, bot, &two)?;
+    opaque_save(ROW, &f, &s, O2)?;
+    let three = [(Import, F0), (External, none.as_str()), (External, O2)];
+    history_is(ROW, "the next save", &s, bot, &three)?;
+    drop(s);
+    f.restart();
+    let s = f.open();
+    let bot = f.agent(&s);
+    history_is(ROW, "opened again", &s, bot, &three)
+}
+
+#[test]
+fn a_save_that_isnt_stored_gives_no_other_saves_bytes() {
+    row_a_save_that_isnt_stored_gives_no_other_saves_bytes().unwrap();
+}
+
+/// The same with the file changed again before the next open, and with no blob store at all when
+/// the save is taken in: the later file is the later save's alone.
+#[test]
+fn a_file_changed_again_before_the_open_isnt_the_unstored_saves() {
+    const ROW: &str = "a_file_changed_again_before_the_open";
+    for blob_store in [true, false] {
+        let mut f = fx("unstored-closed", true);
+        f.write(F0);
+        drop(f.open());
+        if !blob_store {
+            f.mgr = SessionManager::new(f.store.clone(), f.host.clone(), f.mgr.config().clone());
+        }
+        let s = f.open();
+        storing_fails(&f, || opaque_save(ROW, &f, &s, O1)).unwrap();
+        drop(s);
+        f.advance(1_000);
+        app_save(&f.path(), O2);
+        f.restart();
+        let s = f.open();
+        let bot = f.agent(&s);
+        let none = refused(2);
+        let three = [(Import, F0), (External, none.as_str()), (External, O2)];
+        let at = format!("blob store {blob_store}");
+        history_is(ROW, &at, &s, bot, &three).unwrap();
+    }
+}
+
+/// A save that changes the doc too: its version is the doc as saved, without a file.
+#[test]
+fn a_save_that_changes_the_doc_and_isnt_stored_gives_no_other_saves_bytes() {
+    const ROW: &str = "a_save_that_changes_the_doc_and_isnt_stored";
+    let f = fx("unstored-content", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    f.advance(1_000);
+    app_save(&f.path(), &O1.replace("title=A\n", "title=Person\n"));
+    let out = storing_fails(&f, || s.file_changed()).unwrap();
+    assert!(
+        matches!(out, DiskCheck::Ingested { .. }),
+        "control: {out:?}"
+    );
+    let none = refused(2);
+    let two = [(Import, F0), (External, none.as_str())];
+    history_is(ROW, "the save that isn't stored", &s, bot, &two).unwrap();
+}
+
+/// A file over the store's size cap: the version is refused, the ones before it keep theirs.
+#[test]
+fn a_save_over_the_stores_size_cap_gives_no_other_saves_bytes() {
+    const ROW: &str = "a_save_over_the_stores_size_cap";
+    let mut f = fx("unstored-cap", true);
+    f.write(F0);
+    drop(f.open());
+    let mut cap = BlobConfig::default();
+    cap.max_blob_bytes = F0.len() as u64;
+    let h = f.host.clone();
+    let blobs = BlobStore::open(
+        f.store.clone(),
+        f.dir.0.join("blobs"),
+        cap,
+        Arc::new(move || h.now_ms()),
+    );
+    f.blobs = Arc::new(blobs.unwrap());
+    f.restart();
+    let s = f.open();
+    let bot = f.agent(&s);
+    let long = O1.replace("# end\n", "# end\n# and more than the store takes\n");
+    opaque_save(ROW, &f, &s, &long).unwrap();
+    let none = refused(2);
+    let two = [(Import, F0), (External, none.as_str())];
+    history_is(ROW, "a file over the cap", &s, bot, &two).unwrap();
+}
+
+/// An unwritten edit, a version named, a save that isn't stored, then a write-back that is: the
+/// named version gives what it gave. The save's version, and one named after the save, are
+/// refused: the store never had the bytes they stand on.
+fn row_a_named_version_keeps_its_file_past_a_save_that_isnt_stored() -> Result<(), String> {
+    const ROW: &str = "row_a_named_version_keeps_its_file_past_a_save_that_isnt_stored";
+    let f = fx("unstored-named", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    set_field(&s, bot, "s1", "title", "A2");
+    let named = s.name_version(bot, "as it was", None).unwrap();
+    let was = file_of(&s, bot, named);
+    need(was == F1, ROW, || {
+        format!("control: the named file: {was:?}")
+    })?;
+    storing_fails(&f, || opaque_save(ROW, &f, &s, O1))?;
+    let after = s.name_version(bot, "after the save", None).unwrap();
+    need(s.flush(bot).unwrap().written, ROW, || {
+        "control: the kit writes the edit".into()
+    })?;
+    let written = O1.replace("title=A\n", "title=A2\n");
+    need(f.bytes() == written, ROW, || {
+        format!("control: onto the save's bytes: {:?}", f.bytes())
+    })?;
+    let got = file_of(&s, bot, named);
+    need(got == F1, ROW, || {
+        format!("file_at of the version named before the save: {got:?}")
+    })?;
+    let (save, last) = (refused(3), refused(after));
+    let all = [
+        (Import, F0),
+        (Named, F1),
+        (External, save.as_str()),
+        (Named, last.as_str()),
+    ];
+    history_is(ROW, "after the write", &s, bot, &all)
+}
+
+#[test]
+fn a_named_version_keeps_its_file_past_a_save_that_isnt_stored() {
+    row_a_named_version_keeps_its_file_past_a_save_that_isnt_stored().unwrap();
+}
+
+/// The planted fault "save takes the file before": the row goes red, by name, at the save's
+/// version.
+#[test]
+fn the_planted_save_takes_the_file_before_is_caught_by_name() {
+    differential::with_keyed_mutant(KeyedMutant::SaveTakesTheFileBefore, || {
+        let name = "row_a_save_that_isnt_stored_gives_no_other_saves_bytes";
+        let e = row_a_save_that_isnt_stored_gives_no_other_saves_bytes()
+            .expect_err(&format!("planted, {name} must fail"));
+        assert!(e.starts_with(&format!("{name}: ")), "{e}");
+        assert!(e.contains("the save that isn't stored: the"), "{e}");
+    });
+}
+
+/// The planted fault "unstored save keeps the stored carrier": the row goes red, by name, at the
+/// file of the version named after the save.
+#[test]
+fn the_planted_unstored_save_keeps_the_stored_carrier_is_caught_by_name() {
+    differential::with_keyed_mutant(KeyedMutant::UnstoredSaveKeepsTheStoredCarrier, || {
+        let name = "row_a_named_version_keeps_its_file_past_a_save_that_isnt_stored";
+        let e = row_a_named_version_keeps_its_file_past_a_save_that_isnt_stored()
+            .expect_err(&format!("planted, {name} must fail"));
+        assert!(e.starts_with(&format!("{name}: ")), "{e}");
+        assert!(e.contains("after the write: the versions"), "{e}");
+    });
+}
+
+/// The file unchanged at the next open: the save's version gets its bytes then, and so does one
+/// named after the save.
+#[test]
+fn a_save_that_isnt_stored_gets_its_bytes_at_the_next_open() {
+    const ROW: &str = "a_save_that_isnt_stored_gets_its_bytes";
+    let mut f = fx("unstored-repair", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    storing_fails(&f, || opaque_save(ROW, &f, &s, O1)).unwrap();
+    s.name_version(bot, "after the save", None).unwrap();
+    drop(s);
+    f.restart();
+    let s = f.open();
+    let bot = f.agent(&s);
+    let three = [(Import, F0), (External, O1), (Named, O1)];
+    history_is(ROW, "opened again", &s, bot, &three).unwrap();
+}
+
+/// Delete the doc's version `v` from the store, as a host may one that nobody named.
+fn delete_version(f: &Fx, v: VersionId) {
+    let doc = f.store.find(&key()).unwrap().expect("the doc");
+    f.store.delete_version(doc, v).unwrap();
+}
+
+/// A save (2) with a version named on it (3), then a save (4) that isn't stored and whose version
+/// is deleted: at the next open the file is no version's, and both keep theirs.
+#[test]
+fn a_file_no_version_is_of_overwrites_none_at_the_open() {
+    const ROW: &str = "a_file_no_version_is_of";
+    let mut f = fx("unstored-deleted", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    opaque_save(ROW, &f, &s, O1).unwrap();
+    s.name_version(bot, "approved-O1", None).unwrap();
+    storing_fails(&f, || opaque_save(ROW, &f, &s, O2)).unwrap();
+    drop(s);
+    delete_version(&f, 4);
+    f.restart();
+    let s = f.open();
+    let bot = f.agent(&s);
+    let three = [(Import, F0), (External, O1), (Named, O1)];
+    history_is(ROW, "opened again", &s, bot, &three).unwrap();
+}
+
+/// The same with the save's version and the named one purged before: a file taken out on purpose
+/// never comes back, as the later file or any other.
+#[test]
+fn a_purged_versions_file_never_comes_back_at_the_open() {
+    let mut f = fx("unstored-purged", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    let own = f.owner(&s);
+    opaque_save("setup", &f, &s, O1).unwrap();
+    s.name_version(bot, "approved-O1", None).unwrap();
+    let scope = PurgeScope::Versions { from: 2, to: 3 };
+    s.purge(own, PurgeRequest::new(scope)).unwrap();
+    let gone = [refused(2), refused(3)];
+    let now = [file_of(&s, own, 2), file_of(&s, own, 3)];
+    assert_eq!(now, gone, "control: the purge takes both files");
+    storing_fails(&f, || opaque_save("setup", &f, &s, O2)).unwrap();
+    let last = s.versions(own).unwrap().pop().unwrap();
+    assert_eq!(last.reason, External, "control: the save's version");
+    drop(s);
+    delete_version(&f, last.id);
+    f.restart();
+    let s = f.open();
+    let own = f.owner(&s);
+    let now = [file_of(&s, own, 2), file_of(&s, own, 3)];
+    assert_eq!(now, gone, "opened again: the purged versions have no file");
+}
+
+/// Two saves and a version named between them, all without a blob store, then the doc opened with
+/// one: the file is the last save's alone.
+#[test]
+fn saves_taken_in_with_no_blob_store_share_no_file() {
+    const ROW: &str = "saves_taken_in_with_no_blob_store";
+    let mut f = fx("unstored-none", true);
+    f.write(F0);
+    drop(f.open());
+    f.mgr = SessionManager::new(f.store.clone(), f.host.clone(), f.mgr.config().clone());
+    let s = f.open();
+    let bot = f.agent(&s);
+    opaque_save(ROW, &f, &s, O1).unwrap();
+    s.name_version(bot, "between", None).unwrap();
+    opaque_save(ROW, &f, &s, O2).unwrap();
+    drop(s);
+    f.restart();
+    let s = f.open();
+    let bot = f.agent(&s);
+    let (one, two) = (refused(2), refused(3));
+    let all = [
+        (Import, F0),
+        (External, one.as_str()),
+        (Named, two.as_str()),
+        (External, O2),
+    ];
+    history_is(ROW, "opened with a blob store", &s, bot, &all).unwrap();
+}
+
+/// A kit write no version holds, then an edit not written yet, then a save of only opaque bytes:
+/// the doc before the save, on the file the kit wrote, is a version, as before a save that changes
+/// the doc.
+#[test]
+fn a_kit_write_before_an_unwritten_edit_isnt_lost_to_a_save() {
+    const ROW: &str = "a_kit_write_before_an_unwritten_edit";
+    let f = fx("opaque-write-edit", true);
+    f.write(F0);
+    let s = f.open();
+    let bot = f.agent(&s);
+    set_field(&s, bot, "s1", "title", "A2");
+    assert!(s.flush(bot).unwrap().written, "control: the kit wrote F1");
+    set_field(&s, bot, "s2", "title", "B2");
+    let save = F1.replace("# deck v1", "# deck v2");
+    opaque_save(ROW, &f, &s, &save).unwrap();
+    let after = F2.replace("# deck v1", "# deck v2");
+    let three = [(Import, F0), (BeforeExternal, F2), (External, &after)];
+    history_is(ROW, "after the save", &s, bot, &three).unwrap();
+}
+
+/// The planted fault "read overwrites files": the row goes red at the files after the open.
+#[test]
+#[should_panic(expected = "opened again: the versions and their files")]
+fn the_planted_read_overwrites_files_is_caught() {
+    let row = a_file_no_version_is_of_overwrites_none_at_the_open;
+    differential::with_keyed_mutant(KeyedMutant::ReadOverwritesFiles, row);
+}
+
+/// A store as an earlier release leaves one when it stops between a save that changes the doc and
+/// keeping its bytes: the save's version holds the file before it. That can't be told, so it stays
+/// as it is, no other version changes, and the next save has its own file.
+#[test]
+fn a_save_an_earlier_release_left_half_stored_gets_no_worse() {
+    const ROW: &str = "a_save_an_earlier_release_left_half_stored";
+    let mut f = fx("unstored-earlier", true);
+    f.write(F0);
+    let s = f.open();
+    let person = O1.replace("title=A\n", "title=Person\n");
+    f.advance(1_000);
+    app_save(&f.path(), &person);
+    differential::with_keyed_mutant(KeyedMutant::SaveTakesTheFileBefore, || {
+        storing_fails(&f, || s.file_changed()).unwrap();
+    });
+    drop(s);
+    f.restart();
+    let s = f.open();
+    let bot = f.agent(&s);
+    let before = F0.replace("title=A\n", "title=Person\n");
+    let two = [(Import, F0), (External, before.as_str())];
+    history_is(ROW, "opened again", &s, bot, &two).unwrap();
+    let next = O2.replace("title=A\n", "title=Person\n");
+    opaque_save(ROW, &f, &s, &next).unwrap();
+    let three = [two[0], two[1], (External, next.as_str())];
+    history_is(ROW, "the next save", &s, bot, &three).unwrap();
+}
+
+/// The file read at the first open can't be stored, and the kit's first write can: the version cut
+/// since on that file is the write's, as the first stored file goes to the versions that have none.
+#[test]
+fn a_kit_write_is_the_first_file_stored() {
+    const ROW: &str = "a_kit_write_is_the_first_file_stored";
+    let f = fx("first-write", true);
+    f.write(F0);
+    let s = storing_fails(&f, || f.open());
+    let bot = f.agent(&s);
+    set_field(&s, bot, "s1", "title", "A2");
+    s.name_version(bot, "before the write", None).unwrap();
+    assert!(s.flush(bot).unwrap().written, "control: the kit wrote F1");
+    let none = refused(1);
+    let two = [(Import, none.as_str()), (Named, F1)];
+    history_is(ROW, "after the write", &s, bot, &two).unwrap();
+}
+
+/// The same past a save that isn't stored either, the doc opened again in between: the write is made
+/// on the save's bytes, so it is the save's version's file, and never the one's named before.
+#[test]
+fn a_first_file_stored_is_no_version_from_before_the_save() {
+    const ROW: &str = "a_first_file_stored_is_no_version_from_before";
+    let mut f = fx("first-write-save", true);
+    f.write(F0);
+    let s = storing_fails(&f, || f.open());
+    let bot = f.agent(&s);
+    set_field(&s, bot, "s1", "title", "A2");
+    s.name_version(bot, "before the save", None).unwrap();
+    storing_fails(&f, || opaque_save(ROW, &f, &s, O1)).unwrap();
+    drop(s);
+    f.restart();
+    let s = storing_fails(&f, || f.open());
+    let bot = f.agent(&s);
+    assert!(
+        s.flush(bot).unwrap().written,
+        "control: the edit is written"
+    );
+    let written = O1.replace("title=A\n", "title=A2\n");
+    let (one, two) = (refused(1), refused(2));
+    let three = [
+        (Import, one.as_str()),
+        (Named, two.as_str()),
+        (External, written.as_str()),
+    ];
+    history_is(ROW, "after the write", &s, bot, &three).unwrap();
 }
 
 // ---------- the removal race ----------
