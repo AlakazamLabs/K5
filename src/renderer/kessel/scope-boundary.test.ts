@@ -119,6 +119,8 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   // A Home row's facts (moved out of HomeSidebar.tsx): its people's
   // pictures on the window's server.
   'components/Home/other-row-facts.ts',
+  // The hidden sidebar's edge names who needs you on the window's own server, whose sidebar it is.
+  'components/Layout/edge-peek-needs-you.ts',
   // Setup checklist: the window's own server's list, in both sidebars.
   'components/SetupChecklist/SetupChecklist.tsx',
   // Kessel at first run: the Kessel sheet makes Kessel on the window's own server.
