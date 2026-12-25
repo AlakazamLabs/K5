@@ -334,7 +334,9 @@ fn write_hosts(home: &Path, key: &str, add: bool) -> std::io::Result<()> {
     let old = match std::fs::symlink_metadata(&f) {
         Ok(m) if m.is_file() => std::fs::read_to_string(&f)?,
         Ok(_) => return Err(std::io::ErrorKind::InvalidInput.into()),
-        Err(_) => String::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Can't be read: an error, never empty.
+        Err(e) => return Err(e),
     };
     let mut text: String = old.lines().filter(|l| *l != key).map(|l| format!("{l}\n")).collect();
     if add {
@@ -745,6 +747,10 @@ pub fn allow_host(s: &Settings, words: &[String]) -> Exit {
     let Some(at) = Address::parse(url, None).map(|a| a.key()) else {
         return usage(not_an_address("this"));
     };
+    if file.is_file() && std::fs::File::open(&file).is_err() {
+        crate::out::stderr_line(&format!("Error: couldn't read {}, so nothing was changed", file.display()));
+        return Exit::Error;
+    }
     if remove && !allowed(&s.home, &at) {
         return say(format!("Not allowed before: {}", at));
     }

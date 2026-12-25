@@ -1155,24 +1155,27 @@ _k2_owner_host_allowed() {
 
 # _k2_owner_hosts_write add|remove KEY: the file with KEY in it once, or not.
 _k2_owner_hosts_write() {
-    local f tmp l
+    local f tmp l old=""
     case "$2" in ""|*[!][abcdefghijklmnopqrstuvwxyz0123456789._:/-]*) return 1 ;; esac
     # A container or a new computer, with no server here yet.
     [ -d "$K2_HOME" ] || (umask 077; mkdir -p "$K2_HOME") 2>/dev/null || return 1
     f="$(_k2_owner_hosts_file)"
     [ ! -L "$f" ] && { [ ! -e "$f" ] || [ -f "$f" ]; } || return 1
+    # Read whole first: a list that can't be read is an error, never empty.
+    # And only one that was written whole takes its place.
+    if [ -e "$f" ]; then old="$(cat "$f" 2>/dev/null)" || return 1; fi
     tmp="$f.$$.$RANDOM"
     (
         umask 077
         # A new file, never one that is there.
         set -C
-        { if [ -f "$f" ]; then
+        { if [ -n "$old" ]; then
               while IFS= read -r l || [ -n "$l" ]; do
                   l="${l%$'\r'}"
-                  if [ "$l" != "$2" ]; then printf '%s\n' "$l"; fi
-              done <"$f"
+                  if [ "$l" != "$2" ]; then printf '%s\n' "$l" || exit 1; fi
+              done <<<"$old" || exit 1
           fi
-          if [ "$1" = add ]; then printf '%s\n' "$2"; fi; } >"$tmp"
+          if [ "$1" = add ]; then printf '%s\n' "$2" || exit 1; fi; } >"$tmp"
     ) 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null && return 0
     rm -f "$tmp" 2>/dev/null
     return 1

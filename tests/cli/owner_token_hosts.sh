@@ -201,6 +201,26 @@ printf 'http://127.0.0.1:%s/cli/feed\n' "$HERE" >"$WORK/there.log.redirect"
 for w in "${SENDERS[@]}"; do run "$w" K2_HOST=0.0.0.0 K2_PORT="$THERE"; [ "$(sent there)" = O ] && [ ! -s "$WORK/here.log" ] && ok "$w: no request follows a redirect" || bad "$w: after a redirect: here '$(cat "$WORK/here.log")', there '$(sent there)'"; done
 rm -f "$WORK/there.log.redirect" "$HOMEDIR/.curlrc"
 
+# A list that can't be read is no empty one.
+[ "$(id -u)" != 0 ] || { echo "FAIL: run it as a user, root may read everything" >&2; exit 1; }
+KEPT="$(cat "$HOSTS")"
+for w in "daemon allow-host http://192.0.2.12:1" "daemon allow-host --remove http://0.0.0.0:$THERE"; do
+    chmod 000 "$HOSTS"; run "$w"; chmod 600 "$HOSTS"
+    [ "$RC" = 1 ] && [ -z "$OUT" ] && [[ "$ERR" == *"couldn't read $HOSTS"* ]] && ok "$w, a list it can't read: exit 1, and it says so" || bad "$w, a list it can't read: exit $RC: $OUT $ERR"
+    [ "$(cat "$HOSTS")" = "$KEPT" ] && [ -z "$(find "$HOMEDIR/.k2" -name 'owner-token-hosts.*')" ] && ok "$w, a list it can't read: as it was" || bad "$w, a list it can't read: now $(tr '\n' ' ' <"$HOSTS")"
+done
+# A list that can't be written whole: files are limited to 40 KB here, the list
+# is 100 KB (more than a pipe holds, so bash puts the text into a file on its
+# way, as an older bash always does).
+cp "$HOSTS" "$WORK/short"; for i in $(seq 1 2500); do printf 'http://many-%s.box.example.invalid:38471\n' "$i"; done >>"$HOSTS"; cp "$HOSTS" "$WORK/long"
+for w in "daemon allow-host http://192.0.2.12:1" "daemon allow-host --remove http://0.0.0.0:$THERE"; do
+    # shellcheck disable=SC2086
+    RC=0; (trap '' XFSZ; ulimit -f 40; env -i PATH="$PATH" HOME="$HOMEDIR" TMPDIR="$WORK/tmp" "$CLI" $w >"$WORK/out" 2>"$WORK/err" </dev/null) || RC=$?
+    [ "$RC" = 1 ] && grep -q "couldn't write $HOSTS" "$WORK/err" && ok "$w, no room for the list: exit 1, and it says so" || bad "$w, no room for the list: exit $RC: $(cat "$WORK/out" "$WORK/err")"
+    cmp -s "$HOSTS" "$WORK/long" && [ -z "$(find "$HOMEDIR/.k2" -name 'owner-token-hosts.*')" ] && ok "$w, no room for the list: as it was" || bad "$w, no room for the list: now $(wc -l <"$HOSTS") lines"
+    cp "$WORK/long" "$HOSTS"
+done
+cp "$WORK/short" "$HOSTS"
 run "daemon allow-host --remove http://0.0.0.0:$THERE"; [ "$RC" = 0 ] && [ ! -s "$HOSTS" ] && ok "allow-host --remove" || bad "allow-host --remove: exit $RC: $OUT $ERR"
 run activity K2_HOST=0.0.0.0 K2_PORT="$THERE"; want "removed: not allowed" "" "" 1
 for w in "daemon allow-host nope:x" "daemon allow-host gopher://box.example" "daemon allow-host u@box.example" "daemon allow-host http://box.example?x" "daemon allow-host --remove" "daemon allow-host https://" "daemon allow-host a b" "daemon allow-host --x"; do run "$w"; [ "$RC" = 2 ] && [ ! -s "$HOSTS" ] && ok "$w: exit 2" || bad "$w: exit $RC: $OUT $ERR"; done

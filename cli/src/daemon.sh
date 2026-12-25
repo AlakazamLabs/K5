@@ -298,6 +298,7 @@ cmd_daemon_allow_host() {
         exit 3
     fi
     _k2_address "$url" || { _k2_not_an_address "this"; exit 2; }
+    if [ -f "$f" ] && [ ! -r "$f" ]; then echo "Error: couldn't read $f, so nothing was changed" >&2; exit 1; fi
     if [ "$remove" = 1 ]; then
         _k2_owner_host_allowed "$_K2_ADDR_KEY" || { echo "Not allowed before: $_K2_ADDR_KEY"; return 0; }
         _k2_owner_hosts_write remove "$_K2_ADDR_KEY" || { echo "Error: couldn't write $f" >&2; exit 1; }
