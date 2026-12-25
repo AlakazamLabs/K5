@@ -1150,22 +1150,71 @@ struct Probe {
     args: Vec<&'static str>,
 }
 
-/// CE-4: what the job's PATH really resolves to, run with the job's env in
-/// its working directory (so a `rust-toolchain.toml` override counts),
-/// 5 s per tool, after the toolchains are resolved and before the command
-/// starts. Never installs anything (`RUSTUP_AUTO_INSTALL=0`). A tool not on
-/// the PATH, or one whose probe fails, is absent.
-pub async fn tools_used(env: &[(String, String)], cwd: &Path, explicit: &[Need]) -> BTreeMap<String, String> {
-    let limit = Duration::from_secs(5);
-    let mut env: Vec<(String, String)> = env.to_vec();
-    env.retain(|(k, _)| k != "RUSTUP_AUTO_INSTALL");
+/// The environment the node asks a tool for its version with: the names only
+/// the node sets ([`k2_node_proto::env::NODE_SET_VARS`]), and of those only
+/// what finds the tools the node knows ([`known_path`]). Nothing of the job's
+/// own (`--env`, its caches, its home).
+fn probe_env(job_env: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = job_env
+        .iter()
+        .filter(|(k, _)| matches!(k.as_str(), "PATH" | "RUSTUP_HOME" | "RUSTUP_TOOLCHAIN" | "LANG") || (k.starts_with("MISE_") && k != "MISE_CACHE_DIR" && k != "MISE_STATE_DIR"))
+        .map(|(k, v)| (k.clone(), if k == "PATH" { known_path(v) } else { v.clone() }))
+        .collect();
+    env.push(("HOME".into(), "/nonexistent".into()));
     env.push(("RUSTUP_AUTO_INSTALL".into(), "0".into()));
-    let cwd = cwd.is_dir().then_some(cwd);
-    let mut probes = vec![
-        Probe { key: "rustc".into(), prog: "rustc".into(), args: vec!["-V"] },
-        Probe { key: "cargo".into(), prog: "cargo".into(), args: vec!["-V"] },
-    ];
-    if crate::sysinfo::which("cargo-nextest", &env).is_some() {
+    env
+}
+
+/// A job's PATH without the folders of tools installed by a backend's name
+/// (`aqua:owner/repo`): the base folders and the tools the node knows
+/// ([`needs::SUPPORTED_TOOLS`]) stay.
+fn known_path(path: &str) -> String {
+    let known = |dir: &str| {
+        let parts: Vec<&str> = dir.split('/').collect();
+        !parts.windows(2).any(|w| w[0] == "installs" && !needs::SUPPORTED_TOOLS.iter().any(|(t, _)| *t == w[1]))
+    };
+    path.split(':').filter(|d| known(d)).collect::<Vec<_>>().join(":")
+}
+
+/// The Rust a checkout's own file asks for, seen from `cwd` upwards to `top`:
+/// `Some(channel)`, or `None` for a file that names no channel (a folder of
+/// its own, say): the node can't tell its version.
+fn checkout_rust(cwd: &Path, top: &Path) -> Option<Option<String>> {
+    cwd.ancestors()
+        .take_while(|d| d.starts_with(top))
+        .find(|d| ["rust-toolchain.toml", "rust-toolchain"].iter().any(|n| std::fs::symlink_metadata(d.join(n)).is_ok()))
+        .map(|d| rust_toolchain_file(d).map(|r| r.channel))
+}
+
+/// CE-4: what the job's PATH really resolves to, 5 s per tool, after the
+/// toolchains are resolved and before the command starts. The node asks, so
+/// it asks in its own environment ([`probe_env`]) and never in the job's
+/// folders; the channel a checkout's `rust-toolchain` file names counts
+/// (`cwd`, inside the checkout `top`). Never installs anything
+/// (`RUSTUP_AUTO_INSTALL=0`). A tool not on the PATH, one whose probe fails,
+/// or one the job gets from a tool the node doesn't know ([`known_path`]) is
+/// absent.
+pub async fn tools_used(env: &[(String, String)], cwd: &Path, top: &Path, explicit: &[Need]) -> BTreeMap<String, String> {
+    let limit = Duration::from_secs(5);
+    let job_env = env;
+    let mut env = probe_env(job_env);
+    // The program the job gets, when it's one the node asks.
+    let find = |prog: &str, env: &[(String, String)]| crate::sysinfo::which(prog, env).filter(|p| crate::sysinfo::which(prog, job_env).as_ref() == Some(p));
+    let mut rust = true;
+    if !env.iter().any(|(k, _)| k == "RUSTUP_TOOLCHAIN") {
+        match checkout_rust(cwd, top) {
+            Some(Some(channel)) => env.push(("RUSTUP_TOOLCHAIN".into(), channel)),
+            Some(None) => rust = false,
+            None => {}
+        }
+    }
+    let cwd = Some(Path::new("/"));
+    let mut probes = Vec::new();
+    if rust {
+        probes.push(Probe { key: "rustc".into(), prog: "rustc".into(), args: vec!["-V"] });
+        probes.push(Probe { key: "cargo".into(), prog: "cargo".into(), args: vec!["-V"] });
+    }
+    if rust && find("cargo-nextest", &env).is_some() {
         probes.push(Probe { key: "cargo-nextest".into(), prog: "cargo".into(), args: vec!["nextest", "--version"] });
     }
     // 0.46.17: the everyday tools a script leans on (python3, curl, bash).
@@ -1182,7 +1231,7 @@ pub async fn tools_used(env: &[(String, String)], cwd: &Path, explicit: &[Need])
     }
     let mut out = BTreeMap::new();
     for p in probes {
-        let Some(path) = crate::sysinfo::which(&p.prog, &env) else { continue };
+        let Some(path) = find(&p.prog, &env) else { continue };
         if let Ok(o) = run_cmd(&path, &p.args, &env, cwd, limit).await {
             if o.ok {
                 if let Some(v) = tool_version(&o.stdout).or_else(|| tool_version(&o.stderr)) {
@@ -1192,7 +1241,7 @@ pub async fn tools_used(env: &[(String, String)], cwd: &Path, explicit: &[Need])
         }
     }
     // The active Rust toolchain and its components.
-    if let Some(rustup) = crate::sysinfo::which("rustup", &env) {
+    if let Some(rustup) = find("rustup", &env).filter(|_| rust) {
         if let Ok(o) = run_cmd(&rustup, &["show", "active-toolchain"], &env, cwd, limit).await {
             if let Some(tc) = o.stdout.split_whitespace().next().filter(|t| o.ok && plain_word(t)) {
                 out.insert("rust-toolchain".into(), tc.to_string());
@@ -1648,8 +1697,10 @@ fn first_line(s: &str) -> Option<String> {
     s.lines().map(|l| l.split('#').next().unwrap_or("").trim()).find(|l| !l.is_empty()).map(str::to_string)
 }
 
+/// A name: letters and digits, with `.`, `_` and `-` inside it. Never a
+/// folder (`..`, a path) or an option.
 fn plain_word(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    s.starts_with(|c: char| c.is_ascii_alphanumeric()) && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// `rust-toolchain.toml` / `rust-toolchain` at the repo root.
@@ -1997,13 +2048,101 @@ mod tests {
         }
         let env = vec![("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display()))];
         let explicit = needs::parse_all(&["node@22", "python@3.12"]).unwrap();
-        let t = tools_used(&env, &d, &explicit).await;
+        let t = tools_used(&env, &d, &d, &explicit).await;
         assert_eq!(t.get("rustc").map(String::as_str), Some("1.99.0"), "{t:?}");
         assert_eq!(t.get("node").map(String::as_str), Some("22.23.4"), "{t:?}");
         assert!(!t.contains_key("python") && !t.contains_key("python3"), "a failing probe is absent: {t:?}");
         assert!(!t.contains_key("cargo-nextest"), "{t:?}");
         // 0.46.17: curl and bash on every job's tools line.
         assert_eq!((t.get("curl").map(String::as_str), t.get("bash").map(String::as_str)), (Some("8.7.1"), Some("3.2.57")), "{t:?}");
+    }
+
+    /// The node asks the tools in its own environment and place: nothing of
+    /// the job's (its `--env`, its home and caches, its checkout) reaches
+    /// them; the channel its checkout names does.
+    #[tokio::test]
+    async fn the_node_asks_the_tools_in_its_own_environment() {
+        let d = crate::util::temp_dir("tc-own-env");
+        let (bin, src) = (d.join("bin"), d.join("src"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        let said = d.join("said");
+        let tell = format!("#!/bin/sh\n{{ pwd; env; }} >> {}\necho \"rustc 1.99.0 ($RUSTUP_TOOLCHAIN)\"\n", said.display());
+        for t in ["rustc", "cargo", "bash"] {
+            crate::util::write_executable(&bin.join(t), &tell);
+        }
+        let env: Vec<(String, String)> = [
+            ("PATH", format!("{}:/usr/bin:/bin", bin.display())),
+            ("HOME", d.join("job-home").display().to_string()),
+            ("CARGO_HOME", d.join("job-cache").display().to_string()),
+            ("TMPDIR", d.join("job-tmp").display().to_string()),
+            ("JOB_LIB_DIR", "/of/the/job".into()),
+            ("THEIRS", "from --env".into()),
+        ]
+        .map(|(k, v)| (k.to_string(), v))
+        .to_vec();
+        let ask = |cwd: PathBuf| {
+            let (env, src) = (env.clone(), src.clone());
+            async move { tools_used(&env, &cwd, &src, &[]).await }
+        };
+        assert_eq!(ask(src.clone()).await.get("rustc").map(String::as_str), Some("1.99.0"));
+        let heard = std::fs::read_to_string(&said).unwrap();
+        for theirs in [d.join("job-").display().to_string(), src.display().to_string(), "/of/the/job".into(), "THEIRS".into()] {
+            assert!(!heard.contains(&theirs), "{theirs}: {heard}");
+        }
+        assert!(heard.lines().next() == Some("/") && heard.contains("RUSTUP_AUTO_INSTALL=0"), "{heard}");
+        // The channel of the nearest file in the checkout, by its name.
+        write(&src, "rust-toolchain.toml", "[toolchain]\nchannel = \"1.98.0\"\n");
+        ask(src.join("sub")).await;
+        assert!(std::fs::read_to_string(&said).unwrap().contains("RUSTUP_TOOLCHAIN=1.98.0"));
+        // A file that names no channel: the node doesn't ask Rust at all.
+        write(&src, "sub/rust-toolchain.toml", &format!("[toolchain]\npath = \"{}\"\n", bin.display()));
+        std::fs::remove_file(&said).unwrap();
+        let t = ask(src.join("sub")).await;
+        assert!(!t.contains_key("rustc") && !t.contains_key("cargo") && t.contains_key("bash"), "{t:?}");
+        assert!(!std::fs::read_to_string(&said).unwrap().contains(&src.display().to_string()));
+        // Neither does one whose channel is a folder, in either file.
+        let own = src.join("own");
+        std::fs::create_dir_all(own.join("bin")).unwrap();
+        crate::util::write_executable(&own.join("bin/rustc"), &tell);
+        for channel in [own.display().to_string(), "..".into(), ".".into(), "../own".into(), "-V".into()] {
+            for (name, text) in [("rust-toolchain.toml", format!("[toolchain]\nchannel = \"{channel}\"\n")), ("rust-toolchain", format!("{channel}\n"))] {
+                let _ = std::fs::remove_dir_all(src.join("sub"));
+                write(&src, &format!("sub/{name}"), &text);
+                std::fs::remove_file(&said).unwrap();
+                let t = ask(src.join("sub")).await;
+                assert!(!t.contains_key("rustc") && !t.contains_key("cargo") && t.contains_key("bash"), "{name} {channel}: {t:?}");
+                assert!(!std::fs::read_to_string(&said).unwrap().contains("RUSTUP_TOOLCHAIN"), "{name} {channel}");
+            }
+        }
+    }
+
+    /// A tool installed by a backend's name brings its own programs to the
+    /// job, not to the node: none of them is asked, whatever it is called.
+    #[tokio::test]
+    async fn the_node_asks_only_the_tools_it_knows() {
+        let d = crate::util::temp_dir("tc-known");
+        let installs = d.join("mise/installs");
+        let (other, node, base) = (installs.join("aqua-owner-repo/1.0/bin"), installs.join("node/22.23.4/bin"), d.join("base"));
+        let said = d.join("said");
+        for dir in [&other, &node, &base] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for t in ["bash", "rustc", "cargo-nextest", "rustup"] {
+            crate::util::write_executable(&other.join(t), &format!("#!/bin/sh\necho \"$0\" >> {}\necho 9.9.9\n", said.display()));
+        }
+        for t in ["bash", "rustc", "cargo", "curl"] {
+            crate::util::write_executable(&base.join(t), "#!/bin/sh\necho 1.2.3\n");
+        }
+        crate::util::write_executable(&node.join("node"), "#!/bin/sh\necho v22.23.4\n");
+        let path = [&other, &node, &base].map(|p| p.display().to_string()).join(":");
+        let explicit = needs::parse_all(&["node@22", "aqua:owner/repo@1.0"]).unwrap();
+        let t = tools_used(&[("PATH".to_string(), path.clone())], &d, &d, &explicit).await;
+        assert!(!said.exists(), "{}", std::fs::read_to_string(&said).unwrap());
+        assert_eq!((t.get("node").map(String::as_str), t.get("curl").map(String::as_str), t.get("cargo").map(String::as_str)), (Some("22.23.4"), Some("1.2.3"), Some("1.2.3")), "{t:?}");
+        // The job gets the other one: no version rather than a wrong one.
+        assert!(!t.contains_key("bash") && !t.contains_key("rustc") && !t.contains_key("cargo-nextest"), "{t:?}");
+        assert_eq!(known_path(&path), format!("{}:{}", node.display(), base.display()));
     }
 
     /// CE-18: over the cap, the least recently used versions no job needs

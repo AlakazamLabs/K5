@@ -1172,7 +1172,7 @@ impl Node {
         let mut tools_used = std::collections::BTreeMap::new();
         let explicit_needs = k2_node_proto::needs::parse_all(&a.plan.needs).unwrap_or_default();
         if easy {
-            tools_used = crate::toolchain::tools_used(&env, &cwd, &explicit_needs).await;
+            tools_used = crate::toolchain::tools_used(&env, &cwd, &dirs.src, &explicit_needs).await;
             sys(&mut journal, &crate::toolchain::tools_line(&tools_used));
         }
         if easy {
