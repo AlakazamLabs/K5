@@ -115,7 +115,7 @@ async fn a_yes_to_another_notice_or_an_auto_room_is_left_out() {
     }
 }
 
-/// Asked again on a join, the person's new yes goes out, and stays theirs.
+/// Asked again on a join, the person's new yes goes out with it, and only once.
 #[tokio::test]
 async fn a_yes_after_the_notice_was_shown_again_counts() {
     let (base, mut seen) = fake_daemon(vec![confirmed(), asks(), joined(), joined()]).await;
@@ -124,9 +124,10 @@ async fn a_yes_after_the_notice_was_shown_again_counts() {
     consent_sent(&mut seen).await;
     is_asked(&p, rejoin_with(notice("auto", true, 3141))).await;
     assert_eq!(join_notice(&mut seen).await, None);
-    for _ in 0..2 {
+    // The second is a re-join by itself: it carries no yes.
+    for want in [Some(notice("77", true, 3141)), None] {
         joins(&p, rejoin_with(notice("77", true, 3141))).await;
-        assert_eq!(join_notice(&mut seen).await, Some(notice("77", true, 3141)));
+        assert_eq!(join_notice(&mut seen).await, want);
     }
 }
 
@@ -169,7 +170,8 @@ async fn only_a_confirmed_yes_in_the_call_lifts_the_no() {
     p.consent(in_call(true, Some(3141))).await.unwrap_or_else(|e| panic!("{e}"));
     consent_sent(&mut seen).await;
     joins(&p, rejoin_with(notice("77", true, 3141))).await;
-    assert_eq!(join_notice(&mut seen).await, Some(notice("77", true, 3141)), "a confirmed yes");
+    // The no is lifted, and a re-join by itself carries no yes.
+    assert_eq!(join_notice(&mut seen).await, None, "a confirmed yes");
 }
 
 /// A yes confirmed only after the person has said no is the older answer.
@@ -186,7 +188,8 @@ async fn a_late_confirmation_of_an_earlier_yes_does_not_lift_the_no() {
     let after = p.answers.sending(&yes);
     p.answers.confirmed(&yes, after);
     joins(&p, rejoin_with(notice("77", true, 3141))).await;
-    assert_eq!(join_notice(&mut seen).await, Some(notice("77", true, 3141)));
+    // The no is lifted, and a re-join by itself carries no yes.
+    assert_eq!(join_notice(&mut seen).await, None);
 }
 
 /// A room that records by itself: a yes to `"auto"` is for the join it was
@@ -210,20 +213,47 @@ async fn a_yes_to_an_auto_room_goes_out_once() {
     assert_eq!(join_notice(&mut seen).await, None, "and only once");
 }
 
-/// With no no in between, a yes to a recording by its id goes with every
-/// re-join, and a no before any yes stays a no.
+/// In a room and in a direct call: a yes goes with the join it was given for
+/// and with no re-join after it, so the person is asked again after a gap. A no
+/// goes with every one.
 #[tokio::test]
-async fn an_answer_to_a_recording_by_its_id_is_sent_as_it_is() {
-    for consent in [true, false] {
-        let (base, mut seen) = fake_daemon(vec![asks(), joined(), joined()]).await;
-        let p = provider_for(&base);
-        is_asked(&p, request(None)).await;
-        assert_eq!(join_notice(&mut seen).await, None);
-        for _ in 0..2 {
-            joins(&p, rejoin_with(notice("77", consent, 3141))).await;
-            assert_eq!(join_notice(&mut seen).await, Some(notice("77", consent, 3141)));
+async fn a_yes_goes_with_the_join_it_was_given_for_and_a_no_with_every_one() {
+    for (room, sent_as) in [("room-1", "room"), ("dm:900", "dm")] {
+        for consent in [true, false] {
+            let what = format!("{room}, {consent}");
+            let (base, mut seen) = fake_daemon(vec![asks(), joined(), joined(), joined()]).await;
+            let p = provider_for(&base);
+            let at = |mut req: JoinRequest| {
+                req.room = room.into();
+                req
+            };
+            is_asked(&p, at(request(None))).await;
+            let got = seen.recv().await.expect("a request");
+            assert!(sent_body(&got).get(sent_as).is_some(), "{got}");
+            let mut answered = at(rejoin_with(notice("77", consent, 3141)));
+            answered.rejoin = None;
+            joins(&p, answered).await;
+            assert_eq!(join_notice(&mut seen).await, Some(notice("77", consent, 3141)), "just given: {what}");
+            for _ in 0..2 {
+                joins(&p, at(rejoin_with(notice("77", consent, 3141)))).await;
+                let want = (!consent).then(|| notice("77", false, 3141));
+                assert_eq!(join_notice(&mut seen).await, want, "after a gap: {what}");
+            }
         }
     }
+}
+
+/// The same for a yes given in the call, not to a held join.
+#[tokio::test]
+async fn a_yes_given_in_the_call_goes_with_no_rejoin() {
+    let (base, mut seen) = fake_daemon(vec![confirmed(), asks(), joined()]).await;
+    let p = provider_for(&base);
+    p.consent(in_call(true, Some(3141))).await.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(consent_sent(&mut seen).await, json!(true));
+    is_asked(&p, rejoin_with(notice("77", true, 3141))).await;
+    assert_eq!(join_notice(&mut seen).await, None);
+    joins(&p, rejoin_with(notice("77", true, 3141))).await;
+    assert_eq!(join_notice(&mut seen).await, Some(notice("77", true, 3141)), "asked again, and answered");
 }
 
 /// Two servers: a no on one says nothing about the other.
@@ -238,7 +268,8 @@ async fn a_no_is_for_its_own_server() {
     let mut there = rejoin_with(notice("77", true, 3141));
     there.target = "host-2".into();
     joins(&p, there).await;
-    assert_eq!(join_notice(&mut other_seen).await, Some(notice("77", true, 3141)));
+    // The other server's no isn't sent there, and no yes by itself.
+    assert_eq!(join_notice(&mut other_seen).await, None);
     joins(&p, rejoin_with(notice("77", true, 3141))).await;
     assert_eq!(join_notice(&mut seen).await, Some(notice("77", false, 3141)));
 }
@@ -257,7 +288,8 @@ async fn joining_anew_forgets_the_no_and_a_rejoin_does_not() {
     joins(&p, request(None)).await;
     assert_eq!(join_notice(&mut seen).await, None);
     joins(&p, rejoin_with(notice("77", true, 3141))).await;
-    assert_eq!(join_notice(&mut seen).await, Some(notice("77", true, 3141)), "in the new call");
+    // The no is forgotten, and a re-join by itself carries no yes.
+    assert_eq!(join_notice(&mut seen).await, None, "in the new call");
 }
 
 // ── the real engine, its connection lost ──
@@ -335,4 +367,54 @@ async fn the_real_engines_rejoin_carries_the_no_and_a_refusal_ends_the_call() {
     while let Ok(more) = seen.try_recv() {
         assert!(!more.starts_with("POST /cli/voice/join "), "a join after the refusal: {more}");
     }
+}
+
+/// Sew's engine by itself: they agreed, and the connection is lost for good.
+/// Its own re-join carries no answer; asked again, the call is held with the
+/// notice for the window to show, and their new yes joins.
+#[tokio::test]
+async fn the_real_engine_asks_again_after_a_gap() {
+    let media = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let mut answer = daemon_answer();
+    answer["join"]["url"] = json!(format!("ws://{}", media.local_addr().expect("addr")));
+    answer["join"]["call_credential"]["expires_at"] = json!("2099-01-01T00:00:00Z");
+    let mut recording = sew_recording();
+    recording["id"] = json!("77");
+    recording["channel_id"] = answer["join"]["state"]["channel_id"].clone();
+    answer["join"]["recording"] = recording;
+    let (base, mut seen) = fake_daemon(vec![asks(), (200, answer.clone()), asks(), (200, answer)]).await;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let client = engine::CallClient::new(engine::ClientConfig::new("dev.k2.asked-again-test", dir.path().to_path_buf()), Arc::new(NoKeys));
+    let call = client
+        .join(Arc::new(provider_for(&base)), request(None))
+        .await
+        .unwrap_or_else(|e| panic!("held: {e}"));
+    assert_eq!(join_notice(&mut seen).await, None);
+    call.consent(true, 3141).await.unwrap_or_else(|e| panic!("the yes: {e}"));
+    assert_eq!(join_notice(&mut seen).await, Some(notice("77", true, 3141)));
+
+    let (lost, _) = media.accept().await.expect("the engine connects");
+    drop(lost);
+    let (mut again, _) = media.accept().await.expect("the engine tries again");
+    let mut buf = [0u8; 8192];
+    assert!(again.read(&mut buf).await.expect("read") > 0);
+    again
+        .write_all(b"HTTP/1.1 401 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write");
+    assert_eq!(join_notice(&mut seen).await, None, "the engine's own re-join");
+
+    let held = || matches!(call.snapshot().state, engine::CallState::ConsentRequired { .. });
+    for _ in 0..500 {
+        if held() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(held(), "{:?}", call.snapshot().state);
+    let shown = call.snapshot().recording.and_then(|r| r.consent_prompt).expect("the notice to show");
+    assert_eq!(shown.notice_version, 3141);
+    call.consent(true, 3141).await.unwrap_or_else(|e| panic!("the new yes: {e}"));
+    assert_eq!(join_notice(&mut seen).await, Some(notice("77", true, 3141)), "the answer just given");
 }

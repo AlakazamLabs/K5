@@ -138,10 +138,11 @@ impl KeptAnswers {
         self.map().entry(target.to_string()).or_default().asked = true;
     }
 
-    /// The answer a join carries: the person's last. While a no stands it is
-    /// that no when the join's notice is about the same recording and version,
-    /// else none, and the server asks. An answer to `"auto"` is for the join it
-    /// was given for. A first join (never one while a call lives) starts anew.
+    /// The answer a join carries. A yes is for the join it was given for: the
+    /// engine's own re-join never carries the one it kept, and the server asks.
+    /// While a no stands it is that no when the join's notice is about the same
+    /// recording and version, else none. A first join (never one while a call
+    /// lives) starts anew.
     fn settle(&self, req: &mut JoinRequest) {
         let mut map = self.map();
         if req.recording_notice.is_none() && req.rejoin.is_none() {
@@ -163,6 +164,8 @@ impl KeptAnswers {
             } else {
                 req.recording_notice = None;
             }
+        } else {
+            req.recording_notice = None;
         }
     }
 }
