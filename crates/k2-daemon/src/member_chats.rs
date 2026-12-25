@@ -49,7 +49,7 @@ impl MemberChats {
     pub fn has(&self, provider: &str, id: &str) -> bool {
         let (provider, id) = (provider.trim(), id.trim());
         let places = self.places.of(provider, id);
-        places.iter().any(|p| self.has_place(provider, p)) || (places.iter().all(|p| p.folder.is_none()) && self.known(provider, id))
+        places.iter().any(|p| self.has_place(provider, p)) || (places.iter().all(|p| p.folder.is_none() && provider != "cursor") && self.known(provider, id))
     }
 
     /// `provider:id`, as the names and pins are kept.
@@ -58,9 +58,9 @@ impl MemberChats {
     }
 
     /// A listed chat. The list has read its folder already, or has it by the
-    /// same rule ([`ClaudeFolders`]).
+    /// same rule ([`ClaudeFolders`]); an archived one's is where it was archived.
     pub fn has_row(&self, row: &ChatSession) -> bool {
-        if !row.project.is_empty() {
+        if !row.project.is_empty() && !row.archived {
             return self.in_a_workspace(&row.project);
         }
         self.has(&row.provider, &row.session_id)

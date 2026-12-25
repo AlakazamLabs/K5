@@ -52,6 +52,11 @@ impl ChatPlaces {
             return Vec::new();
         }
         let files = |of: &Files, all: fn() -> HashMap<String, Vec<PathBuf>>, key: &str| of.get_or_init(all).get(key).cloned().unwrap_or_default();
+        // An id of another length than a UUID's has no entry of its own.
+        let by_end = |of: &Files, all: fn() -> HashMap<String, Vec<PathBuf>>, id: &str| match id.len() {
+            UUID_LEN => files(of, all, id),
+            _ => of.get_or_init(all).values().flatten().filter(|f| ends_with_id(&stem_of(f), id)).cloned().collect(),
+        };
         match provider {
             "claude" => {
                 let found = files(&self.claude, claude_files, id);
@@ -67,7 +72,7 @@ impl ChatPlaces {
                 real.map(|d| Place { folder: None, filed_as: d.parent().map(name_of), file: Some(d.join("store.db")) }).collect()
             }
             "grok" => files(&self.grok, || dirs_two_down(grok_sessions_roots()), id).iter().flat_map(|d| named(grok_folder(d))).collect(),
-            "codex" => files(&self.codex, codex_files, id_at_the_end(id)).iter().flat_map(|f| named(codex_folder(f, id))).collect(),
+            "codex" => by_end(&self.codex, codex_files, id).iter().flat_map(|f| named(codex_folder(f, id))).collect(),
             // The name has the start of the id only.
             "gemini" => files(&self.gemini, gemini_files, id.get(..8).unwrap_or(id))
                 .iter()
@@ -77,7 +82,7 @@ impl ChatPlaces {
                     named(Some(self.gemini_folders.get_or_init(gemini_slug_to_cwd_map).get(&slug).cloned().unwrap_or_default()))
                 })
                 .collect(),
-            "pi" => files(&self.pi, pi_files, id_at_the_end(id))
+            "pi" => by_end(&self.pi, pi_files, id)
                 .iter()
                 .filter_map(|f| first_line(f))
                 .filter(|h| h.get("id").and_then(|v| v.as_str()) == Some(id))
@@ -103,9 +108,31 @@ fn text(v: &serde_json::Value, at: &str) -> String {
     v.pointer(at).and_then(|v| v.as_str()).unwrap_or_default().to_string()
 }
 
-/// The last 36 characters, a UUID's: what Codex' and Pi's names end with.
-fn id_at_the_end(id: &str) -> &str {
-    id.len().checked_sub(36).and_then(|from| id.get(from..)).unwrap_or(id)
+const UUID_LEN: usize = 36;
+
+fn stem_of(file: &Path) -> String {
+    file.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Does `stem` end with `id`, or with `<id>_<rollout>` (a Codex thread that
+/// was taken back to an earlier turn)?
+fn ends_with_id(stem: &str, id: &str) -> bool {
+    stem.match_indices(id).any(|(at, _)| stem[..at].ends_with(['-', '_']) && matches!(stem[at + id.len()..].chars().next(), None | Some('_')))
+}
+
+/// The files by the UUIDs their names end with ([`ends_with_id`]); one with
+/// none is kept too, for the ids of another length.
+fn by_uuid(all: impl Iterator<Item = PathBuf>) -> HashMap<String, Vec<PathBuf>> {
+    let mut out: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let last = |s: &str| s.len().checked_sub(UUID_LEN).and_then(|from| s.get(from..)).unwrap_or(s).to_string();
+    for file in all.filter(|f| f.extension().is_some_and(|e| e == "jsonl")) {
+        let stem = stem_of(&file);
+        if let Some((thread, _)) = stem.rsplit_once('_') {
+            out.entry(last(thread)).or_default().push(file.clone());
+        }
+        out.entry(last(&stem)).or_default().push(file);
+    }
+    out
 }
 
 fn first_line(file: &Path) -> Option<serde_json::Value> {
@@ -126,7 +153,7 @@ fn listed(dir: &Path) -> Vec<PathBuf> {
 fn by_name(all: impl Iterator<Item = PathBuf>, key: fn(&str) -> &str) -> HashMap<String, Vec<PathBuf>> {
     let mut out: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for file in all.filter(|f| f.extension().is_some_and(|e| e == "jsonl")) {
-        let stem = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let stem = stem_of(&file);
         out.entry(key(&stem).to_string()).or_default().push(file);
     }
     out
@@ -136,13 +163,13 @@ fn claude_files() -> HashMap<String, Vec<PathBuf>> {
     by_name(crate::session_homes::roots(Tool::Claude, "projects").iter().flat_map(|p| listed(p)).flat_map(|d| listed(&d)), |stem| stem)
 }
 
-/// `rollout-<time>-<id>.jsonl`.
+/// `rollout-<time>-<id>[_<rollout>].jsonl`.
 fn codex_files() -> HashMap<String, Vec<PathBuf>> {
     let mut all = Vec::new();
     for root in crate::session_homes::roots(Tool::Codex, "sessions") {
         for_each_codex_rollout(&root, &mut |f| all.push(f.path()));
     }
-    by_name(all.into_iter(), id_at_the_end)
+    by_uuid(all.into_iter())
 }
 
 /// `<slug>/chats/session-<time>-<first 8 of the id>.jsonl`.
@@ -154,7 +181,7 @@ fn gemini_files() -> HashMap<String, Vec<PathBuf>> {
 /// `<folder>/<time>_<id>.jsonl`.
 fn pi_files() -> HashMap<String, Vec<PathBuf>> {
     let root = crate::paths::home_dir().map(|h| h.join(".pi").join("agent").join("sessions"));
-    by_name(root.iter().flat_map(|r| listed(r)).flat_map(|d| listed(&d)), id_at_the_end)
+    by_uuid(root.iter().flat_map(|r| listed(r)).flat_map(|d| listed(&d)))
 }
 
 /// `<root>/<folder>/<id>`, by the id.

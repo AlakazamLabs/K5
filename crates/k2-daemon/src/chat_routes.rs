@@ -190,8 +190,27 @@ pub fn handle_session_exists(params: &HashMap<String, String>) -> CliResponse {
         );
     }
     let seen = MemberChats::of(params).is_none_or(|c| c.has("claude", &session_id));
-    let exists = seen && ch::resolve_claude_session_file(&session_id, &project_path).is_some();
+    let exists = seen && ch::resolve_claude_session_file(&session_id, &project_path).is_some()
+        || recorded_for(&project_path, &session_id) && ch::claude_session_file_exists(&session_id, &project_path);
     CliResponse::ok_json(serde_json::json!({ "exists": exists }).to_string())
+}
+
+/// Is this conversation on record as the workspace's: its main chat, a tab's
+/// or a heartbeat's? One begun in a folder inside the workspace is found by
+/// that alone.
+fn recorded_for(project_path: &str, session_id: &str) -> bool {
+    k2_core::db::read(|conn| {
+        k2_core::workspace::agent_identity::resolve_project_id(conn, project_path).is_some_and(|project| {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM workspace_sessions WHERE project_id = ?1 AND session_id = ?2) \
+                 OR EXISTS (SELECT 1 FROM workspace_tab_sessions WHERE project_id = ?1 AND session_id = ?2) \
+                 OR EXISTS (SELECT 1 FROM workspace_heartbeats WHERE project_id = ?1 AND last_session_id = ?2)",
+                rusqlite::params![project, session_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+        })
+    })
 }
 
 /// GET chat/session-path — resolve the on-disk storage path for a listed chat
