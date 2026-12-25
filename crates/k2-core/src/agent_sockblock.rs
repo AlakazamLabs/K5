@@ -163,11 +163,10 @@ pub fn spec_for(ws_dir: &Path, tmp_dir: &Path, hook_sock: Option<&str>) -> Optio
     }
     let mode = mode()?;
     let resolve = |p: &Path| -> String {
-        let r = match (p.parent(), p.file_name()) {
-            (Some(dir), Some(name)) => std::fs::canonicalize(dir).map(|d| d.join(name)).unwrap_or_else(|_| p.to_path_buf()),
-            _ => p.to_path_buf(),
-        };
-        r.to_string_lossy().into_owned()
+        // A server's first session starts before the sockets' folder is there:
+        // then by the nearest folder above it that is.
+        let real = p.ancestors().skip(1).find_map(|a| Some(std::fs::canonicalize(a).ok()?.join(p.strip_prefix(a).ok()?)));
+        real.unwrap_or_else(|| p.to_path_buf()).to_string_lossy().into_owned()
     };
     #[cfg(unix)]
     // SAFETY: geteuid has no failure mode.

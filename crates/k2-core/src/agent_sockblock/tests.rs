@@ -223,6 +223,59 @@ fn the_switch_and_paths() {
     assert_eq!(serde_json::from_value::<BlockSpec>(serde_json::to_value(&spec).unwrap()).unwrap(), spec);
 }
 
+/// A server's home reached by a link, as `~/.k2` is one to `~/.k5`: the folder,
+/// and the names a session's socket has by the link and really.
+#[cfg(target_os = "linux")]
+fn linked_home(tag: &str) -> (std::path::PathBuf, [std::path::PathBuf; 2]) {
+    let root = crate::test_env::short_tmp(format!("k2sb{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("real/agents/a/tmp")).unwrap();
+    std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+    let real = std::fs::canonicalize(&root).unwrap().join("real/run/cells/s.sock");
+    let asked = root.join("link/run/cells/s.sock");
+    (root, [asked, real])
+}
+
+/// The plan of a session that is about to start there, and what the rule says
+/// about its own socket once the server has made it: by the name in the plan,
+/// and by the one with the link.
+#[cfg(target_os = "linux")]
+fn session_there(root: &Path, asked: &Path) -> (String, [bool; 2]) {
+    use super::supervisor::{prepare, Check};
+    let ws = root.join("real/agents/a");
+    let spec = spec_for(&ws, &ws.join("tmp"), asked.to_str()).expect("the block is on unless it is switched off");
+    std::fs::create_dir_all(asked.parent().unwrap()).unwrap();
+    let _l = std::os::unix::net::UnixListener::bind(asked).unwrap();
+    let rules = prepare(&spec).expect("prepared").expect("this kernel has the block").rules;
+    let named = spec.hook_sock.expect("its socket");
+    let may = [named.as_bytes(), asked.as_os_str().as_encoded_bytes()].map(|p| matches!(rules.check(p), Check::Allowed(..)));
+    std::fs::remove_file(asked).unwrap();
+    (named, may)
+}
+
+/// The first session of a server is planned before there is a folder for its socket.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_first_sessions_socket_is_named_without_the_link() {
+    let (root, [asked, real]) = linked_home("f");
+    assert!(!real.parent().unwrap().exists());
+    let (named, may) = session_there(&root, &asked);
+    assert_eq!(named, real.to_str().unwrap(), "by its real path");
+    assert_eq!(may, [true, false], "allowed by that name, and never by the one with the link");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Every later one finds the folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_later_sessions_socket_is_named_without_the_link() {
+    let (root, [asked, real]) = linked_home("n");
+    session_there(&root, &asked);
+    let (named, may) = session_there(&root, &asked);
+    assert_eq!((named.as_str(), may), (real.to_str().unwrap(), [true, false]));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// The owner's allow list: exact plain paths; comments and blanks skipped;
 /// the buses and K2's own folder never taken, with why.
 #[test]
