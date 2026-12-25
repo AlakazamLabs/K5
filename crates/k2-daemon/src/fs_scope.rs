@@ -537,6 +537,17 @@ impl Reach {
         Reach { home, k2_home, old_homes, roots, write: false }
     }
 
+    /// Is `folder` a registered workspace's, or in one? For what is about a
+    /// folder without opening it (which chat ran where).
+    pub fn has_folder(&self, folder: &str) -> bool {
+        Path::new(folder).is_absolute() && resolve(folder).is_some_and(|real| self.roots.iter().any(|root| real.starts_with(root)))
+    }
+
+    /// The registered workspaces' folders, resolved.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
     /// Why `real` (already resolved) is out of reach; `None`: in reach.
     pub fn refusal_for(&self, real: &Path) -> Option<Category> {
         self.refusal_from(real, None)

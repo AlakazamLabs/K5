@@ -1264,10 +1264,12 @@ fn hermes_folder_in_db(db_path: &Path, session_id: &str) -> Option<String> {
 mod agy;
 mod agy_presence;
 mod folders;
+mod places;
 mod unclaimed;
 pub use agy_presence::{agy_conversations_held, agy_keeps_presence_locks};
 pub use agy::{agy_conversation_workspaces, agy_session_file_exists, detect_agy_session, parse_agy_sessions};
 pub use folders::{same_folder, without_end_slash, Family};
+pub use places::{ChatPlaces, Place};
 pub use unclaimed::{newest_in_folder, newest_to_resume, newest_unless_held, skip_held};
 
 /// Provider dispatcher used by the daemon's post-spawn session-save
@@ -2726,6 +2728,12 @@ fn parse_hermes_sessions_in_db(
 //    hermes) ──────────────────────────────────────────────────────────
 
 pub fn list_all_sessions(project_filter: Option<&str>) -> Result<Vec<ChatSession>, String> {
+    list_all_sessions_where(project_filter, |_| true)
+}
+
+/// [`list_all_sessions`] of the chats `keep` says yes to. Asked before the
+/// list is cut to its newest, so what is left out takes no place in it.
+pub fn list_all_sessions_where(project_filter: Option<&str>, keep: impl Fn(&ChatSession) -> bool) -> Result<Vec<ChatSession>, String> {
     let mut all = parse_claude_sessions(project_filter)?;
     all.extend(parse_cursor_sessions(project_filter)?);
     all.extend(parse_gemini_sessions(project_filter)?);
@@ -2793,6 +2801,8 @@ pub fn list_all_sessions(project_filter: Option<&str>) -> Result<Vec<ChatSession
             custom_name: None,
         });
     }
+
+    all.retain(|s| keep(s));
 
     // Split: top-100 non-archived by timestamp desc; then ALL archived
     // (also newest-first). Archived always appended so they are never

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use crate::cli_response::CliResponse;
+use crate::member_chats::MemberChats;
 use k2_core::chat_history as ch;
 
 // ── GET handlers ──────────────────────────────────────────────────────
@@ -19,7 +20,8 @@ pub fn handle_list(params: &HashMap<String, String>) -> CliResponse {
         .get("project_path")
         .or_else(|| params.get("project"))
         .map(String::as_str);
-    match ch::list_all_sessions(project_filter) {
+    let chats = MemberChats::of(params);
+    match ch::list_all_sessions_where(project_filter, |s| chats.as_ref().is_none_or(|c| c.has_row(s))) {
         Ok(sessions) => CliResponse::ok_json(
             serde_json::to_string(&sessions).unwrap_or_else(|_| "[]".to_string()),
         ),
@@ -44,20 +46,24 @@ pub fn handle_storage_paths(params: &HashMap<String, String>) -> CliResponse {
     }
 }
 
-pub fn handle_custom_names(_params: &HashMap<String, String>) -> CliResponse {
+pub fn handle_custom_names(params: &HashMap<String, String>) -> CliResponse {
+    let chats = MemberChats::of(params);
     match ch::get_custom_names() {
-        Ok(map) => CliResponse::ok_json(
-            serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string()),
-        ),
+        Ok(mut map) => CliResponse::ok_json({
+            map.retain(|key, _| chats.as_ref().is_none_or(|c| c.has_key(key)));
+            serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string())
+        }),
         Err(e) => CliResponse::bad_request(e),
     }
 }
 
-pub fn handle_pinned(_params: &HashMap<String, String>) -> CliResponse {
+pub fn handle_pinned(params: &HashMap<String, String>) -> CliResponse {
+    let chats = MemberChats::of(params);
     match ch::get_pinned() {
-        Ok(list) => CliResponse::ok_json(
-            serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string()),
-        ),
+        Ok(mut list) => CliResponse::ok_json({
+            list.retain(|key| chats.as_ref().is_none_or(|c| c.has_key(key)));
+            serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
+        }),
         Err(e) => CliResponse::bad_request(e),
     }
 }
@@ -183,7 +189,8 @@ pub fn handle_session_exists(params: &HashMap<String, String>) -> CliResponse {
             "Missing 'project_path' or 'session_id' parameter",
         );
     }
-    let exists = ch::claude_session_file_exists(&session_id, &project_path);
+    let seen = MemberChats::of(params).is_none_or(|c| c.has("claude", &session_id));
+    let exists = seen && ch::claude_session_file_exists(&session_id, &project_path);
     CliResponse::ok_json(serde_json::json!({ "exists": exists }).to_string())
 }
 
@@ -207,7 +214,14 @@ pub fn handle_session_path(params: &HashMap<String, String>) -> CliResponse {
         );
     }
     // Prefer the session's own project field; fall back to list filter path.
-    let path = ch::resolve_session_storage_path(&provider, &session_id, &project_path);
+    let path = match MemberChats::of(params) {
+        None => ch::resolve_session_storage_path(&provider, &session_id, &project_path),
+        Some(chats) if !chats.has(&provider, &session_id) => None,
+        // The general search takes a Gemini file by the start of its id.
+        Some(_) if provider == "gemini" => k2_core::chat_continue::locate_continue_transcript(&provider, &session_id, &project_path)
+            .map(|p| p.to_string_lossy().into_owned()),
+        Some(_) => ch::resolve_session_storage_path(&provider, &session_id, &project_path),
+    };
     CliResponse::ok_json(
         serde_json::json!({
             "path": path,
