@@ -484,6 +484,37 @@ pub fn register_root_placement() {
     refresh_terminal_devices(&crate::root_helper::state());
 }
 
+/// How often, and how many times, a successor asks whether it is the unit's
+/// main process: five seconds in all.
+const MAIN_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+const MAIN_TRIES: u32 = 25;
+
+/// A hand-off's successor, right after it took over: systemd names it the
+/// unit's main process a moment later, and until then the root helper
+/// refuses it. Wait for that, so that [`register_root_placement`] gets the
+/// answer a plain start gets. No agent session can start meanwhile. Nothing
+/// to wait for where the root helper places nothing.
+pub fn wait_until_main_process() {
+    if agent_cgroup::switch_off() || !agentcg_ok(&crate::root_helper::state()) {
+        return;
+    }
+    let check = ["agents".to_string(), "check".to_string()];
+    ask_until_main(&|| crate::root_helper::call(&check, None).map(|_| ()), MAIN_TRIES, MAIN_EVERY);
+}
+
+/// Ask until the answer isn't `caller_not_daemon` any more, at most `tries`
+/// times; how often it asked. Every other refusal is an answer: asking again
+/// changes nothing. The answer itself is the registration's to act on.
+fn ask_until_main(ask: &dyn Fn() -> Result<(), String>, tries: u32, every: std::time::Duration) -> u32 {
+    for n in 1..tries {
+        match ask() {
+            Err(e) if e.contains("caller_not_daemon") => std::thread::sleep(every),
+            _ => return n,
+        }
+    }
+    tries
+}
+
 fn register_root_placement_inner() {
     if agent_cgroup::switch_off() {
         agent_cgroup::set_no_placer(format!("the emergency off-switch ({}=0)", agent_cgroup::ENV_SWITCH));
@@ -1882,9 +1913,10 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let main = std::fs::read_to_string(src.join("daemon_main.rs")).unwrap();
         let at = |needle: &str| main.find(needle).unwrap_or_else(|| panic!("daemon_main.rs has no {needle}"));
-        let placement = at("crate::agent_isolation::register_root_placement();");
         let db = at("k2_core::db::init_home_database(");
-        assert!(placement < db, "the placement is registered before the database opens (as today)");
+        let placements: Vec<usize> = main.match_indices("crate::agent_isolation::register_root_placement();").map(|(i, _)| i).collect();
+        assert_eq!(placements.len(), 2, "a plain start's, and a successor's");
+        assert!(placements.iter().all(|p| *p < db), "both register the placement before the database opens");
         let adopt = main.find("crate::agent_isolation::adopt_after_db();").expect("boot adopts the survivors (adopt_after_db) once the database is open");
         assert!(adopt > db, "adoption runs after init_home_database, not before");
         let me = std::fs::read_to_string(src.join("agent_isolation.rs")).unwrap();
@@ -1899,6 +1931,42 @@ mod tests {
                 assert!(!b.contains(reads), "{f} runs before the database opens and must not call {reads}");
             }
         }
+    }
+
+    /// The root helper answers the unit's main process only. A plain start
+    /// is that from the beginning and asks early; a hand-off's successor
+    /// becomes it just after the take-over, so it asks then, and waits for
+    /// it first.
+    #[test]
+    fn a_successor_asks_for_the_placement_after_it_took_over() {
+        let main = include_str!("daemon_main.rs");
+        let at = |needle: &str| main.find(needle).unwrap_or_else(|| panic!("daemon_main.rs has no {needle}"));
+        let ask = "crate::agent_isolation::register_root_placement();";
+        let early = at(&format!("if !crate::handoff::is_successor() {{\n        {ask}\n    }}\n"));
+        let late = at(&format!("if handed_off {{\n        crate::agent_isolation::wait_until_main_process();\n        {ask}\n    }}\n"));
+        assert_eq!(main.matches(ask).count(), 2, "and nowhere else");
+        let (took_over, lock) = (at("crate::handoff::successor_receive()"), at("acquire_daemon_singleton(&k2_dir, inherited_lock)"));
+        assert!(early < took_over && took_over < lock && lock < late, "early {early}, taken over {took_over}, lock {lock}, late {late}");
+        assert!(late < at("k2_core::db::init_home_database("), "before the database opens");
+        assert!(late < at("crate::agent_isolation::adopt_after_db();"), "the survivors are adopted after it, as at any start");
+    }
+
+    /// The first answers come from before systemd knows this process.
+    #[test]
+    fn a_successor_waits_for_the_helpers_yes_but_not_for_ever() {
+        let every = std::time::Duration::from_millis(1);
+        let not_yet = || Err("root helper refused `agents check`: caller_not_daemon — this daemon is not the process named".to_string());
+        // `answers` in turn, the last one for good; how often it was asked.
+        let asked = |answers: Vec<Result<(), String>>| {
+            let n = std::cell::Cell::new(0usize);
+            let said = ask_until_main(&|| { let i = n.get(); n.set(i + 1); answers[i.min(answers.len() - 1)].clone() }, 6, every);
+            (said, n.get())
+        };
+        assert_eq!(asked(vec![Ok(())]), (1, 1), "main process already: no waiting");
+        assert_eq!(asked(vec![not_yet(), not_yet(), Ok(())]), (3, 3), "a no that turns into a yes");
+        assert_eq!(asked(vec![not_yet()]), (6, 5), "a no that stays: the registration itself asks the last time");
+        assert_eq!(asked(vec![Err("root helper refused `agents check`: the unit isn't delegated".into())]), (1, 1), "another no is an answer");
+        assert_eq!(asked(vec![not_yet(), Err("root helper: sudo: a password is required".into())]), (2, 2));
     }
 
     /// A fenced agent's passport never gets K2's git: its git writes on the

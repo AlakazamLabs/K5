@@ -646,6 +646,12 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ── Successor: receive ──────────────────────────────────────────────────
 
+/// Was this daemon started to take over from a running one? True from its
+/// first moment, before it has taken anything over.
+pub fn is_successor() -> bool {
+    HANDOFF_FD.get().is_some_and(|fd| fd.is_some())
+}
+
 /// Called at boot right before the singleton lock. When this process was
 /// started by a hand-off (`K2_HANDOFF_FD`), say HELLO, receive the lock
 /// and the listeners, store the listeners for [`take_inherited`], ACK, and

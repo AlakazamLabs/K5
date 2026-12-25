@@ -790,8 +790,12 @@ async fn async_main() {
         k2_core::agent_cgroup::set_exec_helper(exe);
     }
     k2_core::agent_cgroup::init();
-    // M1b: root-owned agent cgroups when the root helper places them.
-    crate::agent_isolation::register_root_placement();
+    // M1b: root-owned agent cgroups when the root helper places them. It
+    // does so only for the unit's main process, which a hand-off's successor
+    // isn't yet: that one asks once it has taken over (below).
+    if !crate::handoff::is_successor() {
+        crate::agent_isolation::register_root_placement();
+    }
     crate::agent_isolation::sweep_agent_reads();
     // The vault's secrets root exists before any spawn, so a fenced
     // session's view leaves it out from the first one (secrets-view review).
@@ -914,6 +918,12 @@ async fn async_main() {
     // daemon.lock is ours: a home move may run again (it finds this daemon
     // by daemon.lock now).
     release_boot_move_lock();
+    // The successor's placement, before the database opens and before
+    // anything can start for an agent. From here on as at any start.
+    if handed_off {
+        crate::agent_isolation::wait_until_main_process();
+        crate::agent_isolation::register_root_placement();
+    }
 
     // K2 Cloud S2: consume-once ~/.k2/seed-users.json — golden-image /
     // cloud-init user provisioning without HTTP and without a password

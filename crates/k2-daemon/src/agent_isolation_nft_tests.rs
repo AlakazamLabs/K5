@@ -154,7 +154,8 @@ fn ports_for_apply_are_distinct_unprivileged_and_at_most_two() {
 fn the_boot_hook_comes_after_the_layout_check_and_the_port() {
     let src = include_str!("daemon_main.rs");
     let at = |needle: &str| src.find(needle).unwrap_or_else(|| panic!("daemon_main.rs has no {needle}"));
-    let layout = at("crate::agent_isolation::register_root_placement();");
+    // The later of the two places: a hand-off's successor asks after it took over.
+    let layout = src.rfind("crate::agent_isolation::register_root_placement();").expect("the layout check");
     let port = at("k2_core::hook_config::set_port(port);");
     let hook = at("crate::agent_isolation_nft::spawn_at_boot();");
     assert!(layout < port && port < hook, "register_root_placement {layout} < set_port {port} < the agents table {hook}");
