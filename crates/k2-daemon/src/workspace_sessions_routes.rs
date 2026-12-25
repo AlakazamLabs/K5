@@ -87,6 +87,7 @@ pub fn handle(
     params: &HashMap<String, String>,
     ingress: &str,
 ) -> CliResponse {
+    let _held = k2_core::chat_history::Strictly::when(crate::fs_scope::scoped_login_in(params).is_some());
     let result = match path {
         ROSTER => handle_roster(&caller, params),
         PAST => handle_past(&caller, params),

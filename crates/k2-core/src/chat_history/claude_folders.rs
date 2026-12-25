@@ -16,6 +16,26 @@ use super::*;
 /// name, at most.
 const ENTRIES_MAX: usize = 20_000;
 
+thread_local! {
+    static STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, on this thread: a chat that names no folder isn't taken
+/// for a workspace's when nobody can tell whose it is ([`ClaudeFolders::has`]).
+pub struct Strictly(bool);
+
+impl Strictly {
+    pub fn when(yes: bool) -> Self {
+        Self(STRICT.replace(yes || STRICT.get()))
+    }
+}
+
+impl Drop for Strictly {
+    fn drop(&mut self) {
+        STRICT.set(self.0);
+    }
+}
+
 /// The folder at `root` and its worktrees, as Claude Code files them.
 pub struct ClaudeFolders {
     root: String,
@@ -65,7 +85,8 @@ impl ClaudeFolders {
 
     /// Is the chat in `file` this workspace's? One in a folder of its name
     /// that names another folder of that name isn't. A chat that names no
-    /// folder is, when no other folder on this computer has the name.
+    /// folder is, when no other folder on this computer has the name; where
+    /// that can't be told, it counts where it is filed, but not [`Strictly`].
     pub fn has(&self, file: &Path) -> bool {
         let Some(name) = file.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()) else { return false };
         if !self.fits(&name) {
@@ -83,7 +104,7 @@ impl ClaudeFolders {
                 .alone
                 .borrow_mut()
                 .entry(name)
-                .or_insert_with_key(|name| folders_named(name).is_some_and(|found| found.iter().all(|f| self.holds(&f.to_string_lossy())))),
+                .or_insert_with_key(|name| folders_named(name).map_or(!STRICT.get(), |found| found.iter().all(|f| self.holds(&f.to_string_lossy())))),
         }
     }
 

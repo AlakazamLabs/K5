@@ -21,6 +21,7 @@ pub fn handle_list(params: &HashMap<String, String>) -> CliResponse {
         .or_else(|| params.get("project"))
         .map(String::as_str);
     let chats = MemberChats::of(params);
+    let _held = ch::Strictly::when(chats.is_some());
     match ch::list_all_sessions_where(project_filter, |s| chats.as_ref().is_none_or(|c| c.has_row(s))) {
         Ok(sessions) => CliResponse::ok_json(
             serde_json::to_string(&sessions).unwrap_or_else(|_| "[]".to_string()),
@@ -78,6 +79,7 @@ pub fn handle_detect_active(params: &HashMap<String, String>) -> CliResponse {
     if provider.is_empty() || project_path.is_empty() {
         return CliResponse::bad_request("Missing 'provider' or 'project_path' parameter");
     }
+    let _held = ch::Strictly::when(crate::fs_scope::scoped_login_in(params).is_some());
     // Two questions (0.47.7), each for the tab `pane`. An app that asks
     // neither gets the newest conversation, as it always has.
     let pane = params.get("pane").map(|p| p.trim()).filter(|p| !p.is_empty());
