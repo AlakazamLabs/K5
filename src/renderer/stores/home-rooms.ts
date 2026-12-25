@@ -46,11 +46,12 @@ import { activeHomeHostKey, findWorkspaceForRow, homeAddress } from '@/lib/home-
 import { homeAvatarSync } from '@/lib/home-avatars'
 import { requestHostSelect } from '@/lib/home-pending-select'
 import { homeRoomVerdict, oldServerToastText } from '@/lib/home-room-floor'
+import { roomFailure, type RoomFailureKind } from '@/lib/room-failure'
 import { serverLabelForKey, switchWindowToRow, toastOldServerOnce } from '@/lib/home-switch'
 import { createStore } from 'zustand/vanilla'
 import type { HomeRow } from '@/stores/homes'
 import { onActiveHostChange, useConnectHostStore } from '@/stores/connect-host'
-import type { KeepAliveResult } from '@/lib/host-pool'
+import type { HostPool, KeepAliveResult } from '@/lib/host-pool'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { onAgentIdentityChanged, onProjectsChanged, type AgentIdentityChangedEvent } from '@/stores/session-events'
@@ -82,6 +83,14 @@ export type HomeRoomAccess =
 /** How long a Home room may stay "Opening…" before it shows the failure
  *  (Retry, switch to that server). A slow server's answer still opens it. */
 export const HOME_ROOM_OPEN_TIMEOUT_MS = 12_000
+
+/** An open that failed (an error, not a time out) tries again by itself
+ *  after these pauses, and at once when the server's state changes, all
+ *  inside the same HOME_ROOM_OPEN_TIMEOUT_MS from the click. */
+export const HOME_ROOM_AUTO_RETRY_MS: readonly number[] = [500, 1500, 4000]
+
+/** Never two of those tries closer than this. */
+export const HOME_ROOM_RETRY_GAP_MS = 250
 
 export interface HomeRoomEntry {
   /** The Home row address (`handle::host`). */
@@ -167,6 +176,28 @@ export interface HomeRoomsDeps {
   serverLabel?(hostKey: string): string
   /** Why a server below the floor can't open a room here (the Z5 words). */
   belowFloorText?(hostKey: string, version: string | null): string
+  /** That server's state in the connection pool changed (reach, sign-in,
+   *  version): an open that failed tries again at once. Returns the unsub. */
+  onServerChange?(hostKey: string, fn: () => void): () => void
+  /** Has that server really said no (a revoked or needed sign-in, a new
+   *  password, removed, no access, too old)? Then an open that failed stops
+   *  trying at once and the room's failure view says why. Offline,
+   *  restarting, connecting and signing in are not a no: those try again. */
+  serverRefused?(hostKey: string): boolean
+  /** A room opened on a server the pool says needs a sign-in, and its
+   *  first read was refused: sign in ONCE now with the saved password
+   *  (never when the server refused that password before, nor without
+   *  one). Every open shows its room; `fromPerson` says whether a person
+   *  asked (a click, a shortcut, a link, Retry) or Home showed the agent by
+   *  itself after a load (home-auto-select, open() without it): the pool
+   *  limits each its own way (host-login-coord, OpenSignInKind). There is
+   *  no hidden or warm open through open().
+   *  'landed': signed in, or already fine; 'waiting': another window is
+   *  signing in, the open goes on when the server's state changes. */
+  signInForOpen?(hostKey: string, opts: { fromPerson: boolean }): Promise<'landed' | 'waiting' | 'no'>
+  /** That server's state as far as an open cares (reach, login, version),
+   *  as one comparable word; a change to it is worth a try. */
+  serverState?(hostKey: string): string
   /** One-shot timer (tests pass a fake clock). Default: setTimeout. */
   setTimer?(fn: () => void, ms: number): unknown
   clearTimer?(handle: unknown): void
@@ -178,7 +209,7 @@ export interface HomeRooms {
   readonly store: UseBoundStore<StoreApi<HomeRoomsState>>
   /** Open (or show again) the row's room on `hostKey`. Resolves when the
    *  room's layout is loaded, or the row resolved to not-found / error. */
-  open(row: HomeRow, hostKey: string): Promise<HomeRoomEntry>
+  open(row: HomeRow, hostKey: string, opts?: { fromPerson?: boolean }): Promise<HomeRoomEntry>
   /** Show the window's own room (a local row, or leaving a remote row). */
   showPrimary(): void
   /** The room was focused (pointer or keyboard inside it). */
@@ -196,7 +227,7 @@ export interface HomeRooms {
   onWindowHostChanged(prevHomeKey: string, nextHomeKey: string): Promise<void>
   /** Retry a room that failed to resolve, or one open but stalled (built
    *  again from the start). */
-  retry(address: string): Promise<HomeRoomEntry | null>
+  retry(address: string, opts?: { fromPerson?: boolean }): Promise<HomeRoomEntry | null>
   /** The room's view has something on screen (a pane, or its empty state). */
   markShown(address: string): void
   /** The room's view while not shown yet: `missing` (certain) or `uncertain`. */
@@ -235,6 +266,8 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     const entry = store.getState().entries[address]
     if (!entry) return
     stopWatch(address)
+    stopAutoRetry(address)
+    opens.delete(address)
     const ka = keepAlives.get(address)
     keepAlives.delete(address)
     ka?.dispose()
@@ -303,18 +336,153 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
   /** A room that has not opened after HOME_ROOM_OPEN_TIMEOUT_MS shows the
    *  failure (Retry, switch to that server) instead of "Opening…" for good;
    *  its build goes on, and still opens the room if the answer comes. */
+  /** One open's tries: the deadline from the click (or the person's Retry),
+   *  how many timed tries so far, the pending ones, when the last try began
+   *  and the server's state (reach, login, version) when it last failed. */
+  interface OpenTries {
+    deadline: number
+    tries: number
+    timer: unknown | null
+    changeTimer: unknown | null
+    unsub: (() => void) | null
+    lastTryAt: number
+    lastState: string | null
+    /** This open already signed in once (signInForOpen). */
+    signedIn: boolean
+    /** A person asked for this open (or for it again). */
+    fromPerson: boolean
+  }
+  const opens = new Map<string, OpenTries>()
+  const stopAutoRetry = (address: string): void => {
+    const o = opens.get(address)
+    if (!o) return
+    if (o.timer !== null) clearTimer(o.timer)
+    if (o.changeTimer !== null) clearTimer(o.changeTimer)
+    o.unsub?.()
+    o.timer = null
+    o.changeTimer = null
+    o.unsub = null
+  }
+  const startOpen = (address: string, fromPerson: boolean): void => {
+    stopAutoRetry(address)
+    opens.set(address, {
+      deadline: deps.now() + HOME_ROOM_OPEN_TIMEOUT_MS,
+      tries: 0,
+      timer: null,
+      changeTimer: null,
+      unsub: null,
+      lastTryAt: deps.now(),
+      lastState: null,
+      signedIn: false,
+      fromPerson,
+    })
+  }
+
+  /** The build ended in an error (not a time out). A build only READS
+   *  (the pool's check, the project list, the layout probe): nothing is
+   *  written twice. Until the one limit from the click, "Opening…" stays and
+   *  it tries again:
+   *    - after HOME_ROOM_AUTO_RETRY_MS (three timed tries), and
+   *    - when that server's state (reach, login or version) differs from
+   *      when it last failed: a server that was offline answers again, a
+   *      login renewal ends. These don't count against the three (a renewal
+   *      moves through several states in a moment); the limit ends them.
+   *  Never two tries closer than HOME_ROOM_RETRY_GAP_MS. Never once the
+   *  server has really said no (serverRefused: a revoked login …): the error
+   *  stands at once, the room's failure view (sign in …) covers it, and
+   *  PendingRoom tries again when that failure is gone. At the limit the
+   *  error stands. False: no tries (the error stands now). */
+  const autoRetry = (address: string, hostKey: string, error: string | null): boolean => {
+    const o = opens.get(address)
+    if (!o) return false
+    const left = o.deadline - deps.now()
+    const refused = deps.serverRefused?.(hostKey) === true
+    // Refused only for want of a sign-in the saved password can still make
+    // (the pool's automatic logins may be spent for minutes): the open signs
+    // in once, now; the room opens without the error.
+    const signIn = refused && !o.signedIn && !!deps.signInForOpen && left > HOME_ROOM_RETRY_GAP_MS
+    if (refused && !signIn) return false
+    if (left <= HOME_ROOM_RETRY_GAP_MS) return false
+    const pause = o.tries < HOME_ROOM_AUTO_RETRY_MS.length ? HOME_ROOM_AUTO_RETRY_MS[o.tries] : null
+    const timed = pause !== null && pause < left
+    if (!signIn && !timed && !deps.onServerChange) return false
+    console.warn(
+      `[home-rooms] ${address} open failed (${error ?? 'no reason'}); ${signIn ? 'signing in with the saved password' : `trying again${timed ? ` in ${pause} ms` : ''} or when the server’s state changes`}`,
+    )
+    patch(address, { phase: 'resolving', error: null, timedOut: false })
+    o.lastState = deps.serverState?.(hostKey) ?? null
+    const stand = (): void => {
+      // A later open (Retry, close and open again) owns the entry now.
+      if (opens.get(address) !== o) return
+      stopAutoRetry(address)
+      if (store.getState().entries[address]?.phase === 'resolving') patch(address, { phase: 'error', error })
+    }
+    const tryNow = (countsAsTry: boolean): void => {
+      stopAutoRetry(address)
+      const e = store.getState().entries[address]
+      if (!e || e.phase !== 'resolving' || opens.get(address) !== o) return
+      if (deps.now() >= o.deadline || deps.serverRefused?.(hostKey)) {
+        // Out of time, or the server has said no meanwhile (its view shows
+        // at once): the error stands, nothing more is sent.
+        patch(address, { phase: 'error', error })
+        return
+      }
+      if (countsAsTry) o.tries += 1
+      o.lastTryAt = deps.now()
+      void build(address)
+    }
+    let signingIn = false
+    if (signIn && deps.signInForOpen) {
+      o.signedIn = true
+      signingIn = true
+      deps.signInForOpen(hostKey, { fromPerson: o.fromPerson }).then(
+        (r) => {
+          signingIn = false
+          if (r === 'landed') tryNow(false)
+          else if (r === 'no') stand()
+          // 'waiting': another window's login; its outcome is a change.
+        },
+        () => stand(),
+      )
+    }
+    o.timer = timed && !signIn ? setTimer(() => tryNow(true), pause) : setTimer(stand, left)
+    o.unsub =
+      deps.onServerChange?.(hostKey, () => {
+        // Our own login moves the state as it goes: its outcome decides.
+        if (signingIn) return
+        if (deps.serverRefused?.(hostKey)) return stand()
+        if (o.changeTimer !== null) return
+        const state = deps.serverState?.(hostKey) ?? null
+        if (state !== null && state === o.lastState) return
+        const wait = o.lastTryAt + HOME_ROOM_RETRY_GAP_MS - deps.now()
+        if (wait <= 0) return tryNow(false)
+        o.changeTimer = setTimer(() => {
+          o.changeTimer = null
+          tryNow(false)
+        }, wait)
+      }) ?? null
+    return true
+  }
+
   const build = async (address: string): Promise<HomeRoomEntry> => {
     const id = ++buildSeq
     builds.set(address, id)
     const progress = { step: 'server' }
+    // The whole open (with its automatic tries) has one limit from the click.
+    const deadline = opens.get(address)?.deadline ?? deps.now() + HOME_ROOM_OPEN_TIMEOUT_MS
     const timer = setTimer(() => {
       const e = store.getState().entries[address]
       if (builds.get(address) !== id || e?.phase !== 'resolving') return
+      stopAutoRetry(address)
       console.warn(`[home-rooms] ${address} no answer after ${Math.round(HOME_ROOM_OPEN_TIMEOUT_MS / 1000)} s at ${progress.step}`)
       patch(address, { phase: 'error', timedOut: true, error: `${deps.serverLabel?.(e.hostKey) ?? e.hostKey} didn’t answer in time.` })
-    }, HOME_ROOM_OPEN_TIMEOUT_MS)
+    }, Math.max(0, deadline - deps.now()))
     try {
-      return await buildSteps(address, () => builds.get(address) === id && !!store.getState().entries[address], progress)
+      const result = await buildSteps(address, () => builds.get(address) === id && !!store.getState().entries[address], progress)
+      if (builds.get(address) === id && result.phase === 'error' && !result.timedOut && store.getState().entries[address]?.phase === 'error') {
+        if (autoRetry(address, result.hostKey, result.error)) return store.getState().entries[address] ?? result
+      }
+      return result
     } finally {
       clearTimer(timer)
     }
@@ -437,7 +605,8 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
 
   const api: HomeRooms = {
     store,
-    async open(row, hostKey) {
+    async open(row, hostKey, opts) {
+      const fromPerson = opts?.fromPerson === true
       const address = row.address
       rows.set(address, row)
       const prevShown = store.getState().shown
@@ -452,7 +621,13 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
         void keepAlives.get(address)?.focused()
         return existing
       }
-      if (existing?.phase === 'resolving') return existing
+      if (existing?.phase === 'resolving') {
+        // A person asks for an open Home began by itself: theirs now.
+        const o = opens.get(address)
+        if (o && fromPerson) o.fromPerson = true
+        return existing
+      }
+      startOpen(address, fromPerson)
       store.setState((s) => ({
         entries: {
           ...s.entries,
@@ -534,7 +709,7 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
       else if (entry.quiet && view === 'missing') patch(address, { view, quiet: false, stalled: true })
       else patch(address, { view })
     },
-    async retry(address) {
+    async retry(address, opts) {
       const entry = store.getState().entries[address]
       if (entry?.phase === 'open' && (entry.stalled || entry.quiet)) {
         // Open but nothing showed: build it again from the start.
@@ -544,9 +719,10 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
         // The person moved to another row meanwhile: don't pull it back.
         const now = store.getState().shown
         if (now !== null && now !== address) return null
-        return api.open(row, entry.hostKey)
+        return api.open(row, entry.hostKey, opts)
       }
       if (!entry || entry.phase === 'open' || entry.phase === 'resolving') return entry ?? null
+      startOpen(address, opts?.fromPerson === true)
       patch(address, { phase: 'resolving', timedOut: false, error: null })
       return build(address)
     },
@@ -583,15 +759,65 @@ export function promoteToPrimary(row: HomeRow): void {
   requestHostSelect(active === 'local' ? 'local' : active.id, row)
 }
 
+/** An open's one sign-in, through the pool: one login per server (rooms and
+ *  windows share it), 'signing-in' meanwhile, and every row and room
+ *  follows it. Only "Sign in" for want of a login the saved password can
+ *  make tries: a refused or blocked password and every other no stay with
+ *  the sign-in view. Already fine (the login came back since the refused
+ *  read, or a revive found it alive): 'landed', try again now. */
+export async function signInForOpenWith(
+  pool: Pick<HostPool, 'entry' | 'signInForPerson'>,
+  hostKey: string,
+  opts: { fromPerson: boolean } = { fromPerson: false },
+): Promise<'landed' | 'waiting' | 'no'> {
+  const auth = pool.entry(hostKey)?.auth
+  if (auth === 'ok') return 'landed'
+  if (auth !== 'signin-required' || !pool.signInForPerson) return 'no'
+  const outcome = await pool.signInForPerson(hostKey, opts)
+  return outcome === 'revived' || outcome === 'still-valid' ? 'landed' : outcome === 'waiting' ? 'waiting' : 'no'
+}
+
+/** Reach, login and version: what an open's tries compare. */
+function poolStateWord(e: { reach: string; auth: string; boot?: { version?: string | null } | null } | undefined): string {
+  return e ? `${e.reach}/${e.auth}/${e.boot?.version ?? ''}` : 'none'
+}
+
+/** The pool's failures that are a real no from the server: an open stops
+ *  trying at once. The others (connecting, offline, restarting, signing in)
+ *  pass, so an open tries again through them. */
+const REFUSED_KINDS: ReadonlySet<RoomFailureKind> = new Set<RoomFailureKind>([
+  'signin-required',
+  'rotate-required',
+  'kicked',
+  'no-access',
+  'removed',
+  'version-too-old',
+])
+
 /** This window's Home rooms. */
 export const homeRooms: HomeRooms = createHomeRooms({
   tiers: roomTiers,
   createRoom: createPinnedRoom,
   listProjects: fetchServerProjects,
   knowServer: async (hostKey) => {
-    if (hostPool.entry(hostKey)?.boot?.version) return
-    await hostPool.check(hostKey)
+    const known = hostPool.entry(hostKey)
+    if (known?.boot?.version && known.reach === 'live') return
+    // The check's own answer: a server that did not answer it is not run into
+    // with the project list (the open tries again shortly, by itself).
+    const checked = await hostPool.check(hostKey)
+    if (checked.reach === 'offline' || checked.reach === 'unknown') throw new Error('no answer from the server (offline)')
+    if (checked.reach === 'starting') throw new Error('the server is restarting')
   },
+  serverRefused: (hostKey) => {
+    const kind = roomFailure({ serverLabel: hostKey, entry: hostPool.entry(hostKey), saved: true, now: Date.now(), nextCheckAt: null })?.kind
+    return kind !== undefined && REFUSED_KINDS.has(kind)
+  },
+  serverState: (hostKey) => poolStateWord(hostPool.entry(hostKey)),
+  signInForOpen: (hostKey, opts) => signInForOpenWith(hostPool, hostKey, opts),
+  onServerChange: (hostKey, fn) =>
+    hostPool.store.subscribe((s, prev) => {
+      if (poolStateWord(s.entries[hostKey]) !== poolStateWord(prev.entries[hostKey])) fn()
+    }),
   floorCheck: (hostKey) => {
     const boot = hostPool.entry(hostKey)?.boot ?? null
     if (!boot) return null

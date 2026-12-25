@@ -22,7 +22,7 @@
 import type { ConnectHost, LoginResult } from '@/stores/connect-host'
 import { loginToHost, resolvePassword } from '@/stores/connect-host'
 import { homeHostKey } from '@/lib/host-key'
-import { loginCoordinator } from '@/lib/host-login-coord'
+import { loginCoordinator, type OpenSignInKind } from '@/lib/host-login-coord'
 import { authNoteFor } from '@/lib/host-pool'
 import { onLoginLanded } from '@/lib/connect-host-hooks'
 
@@ -67,9 +67,9 @@ async function run(
   key: string,
   host: ConnectHost,
   password: string,
-  opts: { revival?: boolean; leased?: boolean },
+  opts: { revival?: boolean; leased?: boolean; forOpen?: OpenSignInKind },
 ): Promise<AutoSignInResult> {
-  const block = loginCoordinator.block(key)
+  const block = opts.forOpen && loginCoordinator.blockForOpen ? loginCoordinator.blockForOpen(key, opts.forOpen) : loginCoordinator.block(key)
   if (block) {
     return { ok: false, kind: 'skipped', why: 'blocked', reason: authNoteFor(block, label(host), Date.now()) ?? '' }
   }
@@ -104,7 +104,7 @@ async function run(
 export function autoSignIn(
   host: ConnectHost,
   password: string,
-  opts: { revival?: boolean; leased?: boolean } = {},
+  opts: { revival?: boolean; leased?: boolean; forOpen?: OpenSignInKind } = {},
 ): Promise<AutoSignInResult> {
   const key = homeHostKey(host)
   const existing = inflight.get(key)
@@ -130,8 +130,12 @@ onLoginLanded((event) => {
  * not even read again, so nothing can hold or re-send it until the person
  * signs in by hand.
  */
-export async function savedPasswordFor(host: ConnectHost): Promise<string | null> {
-  if (loginCoordinator.block(homeHostKey(host))) return null
+export async function savedPasswordFor(host: ConnectHost, forOpen?: OpenSignInKind): Promise<string | null> {
+  const key = homeHostKey(host)
+  // A sign-in for a room opened on screen reads only past the blocks that
+  // stand for it (a person's click passes a 'failed' one).
+  const stands = forOpen && loginCoordinator.blockForOpen ? loginCoordinator.blockForOpen(key, forOpen) : loginCoordinator.block(key)
+  if (stands) return null
   return resolvePassword(host.id)
 }
 

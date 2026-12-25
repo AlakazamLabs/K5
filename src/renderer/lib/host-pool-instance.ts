@@ -104,15 +104,15 @@ export const hostPool: HostPool = createHostPool({
     }
   },
   // Through the gate: a refused saved password is not read again.
-  resolvePassword: async (hostId) => {
+  resolvePassword: async (hostId, forOpen) => {
     const saved = useConnectHostStore.getState().hosts.find((h) => h.id === hostId)
-    return saved ? savedPasswordFor(saved) : null
+    return saved ? savedPasswordFor(saved, forOpen) : null
   },
   // Through the one automatic sign-in gate: the pool already holds the
   // lease and spent the budget (`leased`), and shares the in-flight try
   // with any other caller in this window. A skipped try reads as no answer.
-  login: async (host, password): Promise<LoginResult> => {
-    const r = await autoSignIn(host, password, { leased: true })
+  login: async (host, password, forOpen): Promise<LoginResult> => {
+    const r = await autoSignIn(host, password, forOpen ? { leased: true, forOpen } : { leased: true })
     return !r.ok && r.kind === 'skipped' ? { ok: false, kind: 'server', reason: r.reason } : (r as LoginResult)
   },
   dropSessionInMemory: (hostId) => useConnectHostStore.getState().dropSessionInMemory(hostId),

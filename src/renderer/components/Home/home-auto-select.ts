@@ -97,7 +97,8 @@ export function trySelectTopHomeRow(): boolean {
   if (selection === 'selected') return true
   if (selection === 'unknown') return false
   if (!homeRowOpenableNow(row)) return false
-  openHomeRow(row)
+  // Home's own pick, not a click: a sign-in it needs has its own limits.
+  openHomeRow(row, { fromPerson: false })
   return true
 }
 

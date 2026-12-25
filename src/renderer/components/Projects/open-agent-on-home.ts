@@ -63,7 +63,7 @@ export function openAgentOnHome(m: ProjectGroupMemberInfo, hostKey: string, serv
   }
   if (roomRefused(row, hostKey, serverLabel)) return 'refused'
   usePageViewStore.getState().setPage('home')
-  void homeRooms.open(row, hostKey)
+  void homeRooms.open(row, hostKey, { fromPerson: true })
   return 'room'
 }
 
@@ -87,6 +87,6 @@ export async function remoteFileRoom(
   const row: HomeRow = { address: homeAddress(handle, hostKey), workspaceId: agent.workspaceId, label: agent.label ?? agent.name ?? handle }
   if (roomRefused(row, hostKey, serverLabelFor(hostKey))) return null
   usePageViewStore.getState().setPage('home')
-  const entry = await homeRooms.open(row, hostKey)
+  const entry = await homeRooms.open(row, hostKey, { fromPerson: true })
   return entry.room
 }

@@ -1633,7 +1633,7 @@ export async function openZenConversation(
       projectId = ws.id
     } else {
       // In place, whatever "Open other servers' agents in Home" says.
-      const entry = await homeRooms.open(row, current.hostKey)
+      const entry = await homeRooms.open(row, current.hostKey, { fromPerson: true })
       if (stale()) return rowFor(row, index, view)
       if (entry.phase !== 'open' || !entry.room) {
         const note =
@@ -1694,7 +1694,7 @@ async function openInAgents(row: HomeRow): Promise<void> {
   usePageViewStore.getState().setPage('home')
   if (!hostPool.entry(hostKey)?.boot?.version) await hostPool.check(hostKey)
   if (homeRoomVerdict(hostPool.entry(hostKey)?.boot) === 'switch') return
-  await homeRooms.open(row, hostKey)
+  await homeRooms.open(row, hostKey, { fromPerson: true })
 }
 
 /** `agents.openTerminal` (0.46.7 Workbench, desktop only): leave Zen for

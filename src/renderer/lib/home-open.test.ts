@@ -128,7 +128,7 @@ describe('openHomeRow — the setting on (M4, the 0.43.2 default)', () => {
   it('a row on another server opens its room on Home and never switches the window', () => {
     expect(openHomeRow(remoteRow)).toBe('room')
     expect(h.open).toHaveBeenCalledTimes(1)
-    expect(h.open.mock.calls[0]).toEqual([remoteRow, 'b.k2.dev'])
+    expect(h.open.mock.calls[0]).toEqual([remoteRow, 'b.k2.dev', { fromPerson: true }])
     expect(pickHost).not.toHaveBeenCalled()
     expect(h.requestHostSelect).not.toHaveBeenCalled()
     expect(useConnectHostStore.getState().activeHost).toBe('local')

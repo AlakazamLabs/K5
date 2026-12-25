@@ -39,7 +39,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla'
 import type { ConnectHost, LoginResult } from '@/stores/connect-host'
 import { LOCAL_HOME_HOST, savedHostForKey } from '@/lib/host-key'
 import { bootViewOf, isPartialBootView } from '@/lib/boot-status-view'
-import type { LoginCoordinator, LoginBlock } from '@/lib/host-login-coord'
+import type { LoginCoordinator, LoginBlock, OpenSignInKind } from '@/lib/host-login-coord'
 import type { PresenceActivity, PresenceWorkspace } from '@/lib/home-status'
 import type { ActivityDisplay } from '@/stores/session-events'
 import { isRoleRequired, isVoiceChatOnly } from '@/lib/voice-chat-only'
@@ -203,10 +203,13 @@ export interface HostPoolDeps {
    *  for a signed-in remote) rides `?token=` so the server answers its full
    *  body (PRD boot-status-ghost). */
   bootStatus: (hostKey: string, base: string, token: string) => Promise<BootBody | null>
-  resolvePassword: (hostId: string) => Promise<string | null>
+  /** The saved password, or null. `forOpen`: for a sign-in of that kind
+   *  (the blocks that stand for it, `LoginCoordinator.blockForOpen`). */
+  resolvePassword: (hostId: string, forOpen?: OpenSignInKind) => Promise<string | null>
   /** `loginToHost`: commits the token to the store and the keychain, and
    *  fires the login-landed broadcast. */
-  login: (host: ConnectHost, password: string) => Promise<LoginResult>
+  /** `forOpen`: a sign-in for a room opened on screen (its blocks). */
+  login: (host: ConnectHost, password: string, forOpen?: OpenSignInKind) => Promise<LoginResult>
   /** MS36/MS59: forget a dead token in MEMORY only. */
   dropSessionInMemory: (hostId: string) => void
   /** Resolves once the saved logins are in memory (the app: the keychain
@@ -314,6 +317,16 @@ export interface HostPool {
   check(hostKey: string, opts?: { bootOnly?: boolean }): Promise<HostEntry>
   /** One revive for a server whose login was refused (MS10). */
   revive(hostKey: string): Promise<ReviveResult>
+  /** A Home room of this server was opened on screen (a click, a link, or
+   *  Home showing the agent by itself after a load) while it reads "Sign
+   *  in" with a password saved: ONE login with it now, under the app-wide
+   *  lease (shared by every room and window) but outside the automatic
+   *  budget, like a click. The entry says 'signing-in' meanwhile and
+   *  everything of that server follows its outcome. A refused password (or
+   *  any block) is never tried again by this: the sign-in view. Resolves to
+   *  'revived', 'still-valid' (a revive in flight found the login alive),
+   *  'waiting' (another window is signing in) or why not. */
+  signInForPerson?(hostKey: string, opts?: { fromPerson?: boolean }): Promise<ReviveResult>
   /** Voice & Chat only (§7): a route answered 403 `role_required`, so this
    *  login's role there changed. Re-read whoami with the saved token and
    *  keep the role; never a revive, never a sign-in (the login is alive).
@@ -519,9 +532,10 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
 
   /** The automatic-login half of a revive (also used when no token is held
    *  but a password is remembered). */
-  const autoLogin = async (hostKey: string, saved: ConnectHost): Promise<ReviveResult> => {
+  const autoLogin = async (hostKey: string, saved: ConnectHost, opts?: { click?: OpenSignInKind }): Promise<ReviveResult> => {
     const label = labelOf(hostKey)
-    const block = deps.coord.block(hostKey)
+    const click = opts?.click && deps.coord.tryBeginClick && deps.coord.blockForOpen ? opts.click : null
+    const block = click ? deps.coord.blockForOpen?.(hostKey, click) ?? null : deps.coord.block(hostKey)
     if (block) {
       write(hostKey, signedOutState(hostKey))
       return block.reason === 'kicked' ? 'kicked' : 'signin-required'
@@ -530,12 +544,12 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       write(hostKey, { auth: 'signin-required', authNote: null, presence: null })
       return 'signin-required'
     }
-    const password = await deps.resolvePassword(saved.id)
+    const password = click ? await deps.resolvePassword(saved.id, click) : await deps.resolvePassword(saved.id)
     if (!password) {
       write(hostKey, { auth: 'signin-required', authNote: null, presence: null })
       return 'signin-required'
     }
-    const begin = await deps.coord.tryBegin(hostKey)
+    const begin = click && deps.coord.tryBeginClick ? await deps.coord.tryBeginClick(hostKey, click) : await deps.coord.tryBegin(hostKey)
     if (!begin.ok) {
       if (begin.why === 'lease-held') {
         write(hostKey, { auth: 'signing-in', authNote: null })
@@ -552,12 +566,14 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     write(hostKey, { auth: 'signing-in', authNote: null })
     let result: LoginResult
     try {
-      result = await deps.login(saved, password)
+      result = click ? await deps.login(saved, password, click) : await deps.login(saved, password)
     } finally {
       deps.coord.end(hostKey)
     }
     if (result.ok) {
       if (result.mustChangePassword) {
+        // A temporary password: never posted again by itself.
+        deps.coord.setBlock(hostKey, 'must-change')
         write(hostKey, { auth: 'rotate-required', authNote: `${label} needs a new password.`, presence: null })
         return 'rotate-required'
       }
@@ -580,6 +596,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       return 'signin-required'
     }
     write(hostKey, { auth: 'signin-required', authNote: null })
+    if (click) deps.coord.noteOpenSignInUnreachable?.(hostKey)
     return 'unreachable'
   }
 
@@ -595,6 +612,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       const who = await whoami(hostKey, base, saved.token)
       if (who.kind === 'unknown') return 'unreachable'
       if (who.kind === 'alive') {
+        if (who.mustChange) deps.coord.setBlock(hostKey, 'must-change')
         write(hostKey, {
           auth: who.mustChange ? 'rotate-required' : 'ok',
           authNote: who.mustChange ? `${labelOf(hostKey)} needs a new password.` : null,
@@ -621,6 +639,48 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       reviving.delete(hostKey)
     })
     reviving.set(hostKey, p)
+    return p
+  }
+
+  const personLogins = new Map<string, Promise<ReviveResult>>()
+  const signInForPerson = (hostKey: string, opts?: { fromPerson?: boolean }): Promise<ReviveResult> => {
+    const existing = personLogins.get(hostKey)
+    if (existing) return existing
+    const p = (async (): Promise<ReviveResult> => {
+      if (hostKey === LOCAL_HOME_HOST || hostKey === deps.windowHostKey()) return 'not-applicable'
+      const saved = savedHostForKey(deps.hosts(), hostKey)
+      if (!saved) return 'signin-required'
+      // One login at a time per server in this window: wait for a revive in
+      // flight first; it may be the login (or find the token alive).
+      const kind: OpenSignInKind = opts?.fromPerson === true ? 'person' : 'restore'
+      const inFlight = reviving.get(hostKey)
+      if (inFlight) {
+        const first = await inFlight
+        // Only a login the automatic budget held back is made here; any
+        // other outcome (signed in, alive, waiting, a new password needed,
+        // removed, no answer) is the answer.
+        if (first !== 'signin-required') {
+          if (first === 'unreachable') deps.coord.noteOpenSignInUnreachable?.(hostKey)
+          return first
+        }
+      }
+      const now = savedHostForKey(deps.hosts(), hostKey) ?? saved
+      const login = autoLogin(hostKey, now, { click: kind }).finally(() => {
+        if (reviving.get(hostKey) === login) reviving.delete(hostKey)
+      })
+      reviving.set(hostKey, login)
+      const outcome = await login
+      if (outcome === 'revived') {
+        // The login half (role, presence) with the new token, so every row
+        // and room of this server reads it.
+        const fresh = savedHostForKey(deps.hosts(), hostKey)
+        if (fresh && fresh.token.length > 0) await loginHalf(hostKey, baseOf(fresh), fresh.token, false)
+      }
+      return outcome
+    })().finally(() => {
+      personLogins.delete(hostKey)
+    })
+    personLogins.set(hostKey, p)
     return p
   }
 
@@ -846,6 +906,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       return p
     },
     revive,
+    signInForPerson,
     refreshRole,
     noteSocketClose(hostKey, code) {
       const list = (closes.get(hostKey) ?? []).filter((c) => deps.now() - c.at <= KICK_EVIDENCE_WINDOW_MS)

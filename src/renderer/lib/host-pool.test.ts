@@ -179,6 +179,10 @@ function makeWindow(id: string, savedHosts: ConnectHost[], opts: WindowOpts = {}
     const d = daemons.get(new URL(`https://${host.hostname}`).origin)
     if (!d || !d.up) return { ok: false, kind: 'unreachable', reason: 'down' }
     d.loginPosts += 1
+    if (d.nextLoginStatus === 503) {
+      // Posted, but no usable answer (it may have counted on the server).
+      return { ok: false, kind: 'unreachable', reason: 'no answer' }
+    }
     if (d.nextLoginStatus === 429) {
       return { ok: false, kind: 'throttled', reason: 'Too many sign-ins from this network. Try again in 2 min.', retryAfterSec: 120 }
     }
@@ -681,6 +685,148 @@ describe('automatic login (MS28, MS31, MS36)', () => {
     w.hosts = w.hosts.map((h) => (h.hostname === 'd1.k2.dev' ? { ...h, token: '' } : h))
     await w.pool.check('d1.k2.dev')
     expect((daemons.get('https://d1.k2.dev') as FakeDaemon).loginPosts).toBe(1)
+  })
+})
+
+describe('a person opens a room of a server that reads Sign in (signInForPerson)', () => {
+  /** B with no login in memory and this server's automatic budget spent
+   *  (a reload a minute after the last automatic login). */
+  const spent = async (w: FakeWindow): Promise<void> => {
+    w.hosts = w.hosts.map((h) => ({ ...h, token: '' }))
+    shared.setItem('k2.hostLogin.attempts', JSON.stringify([{ h: 'b.k2.dev', at: now - 60_000 }]))
+    await w.pool.check('b.k2.dev')
+  }
+
+  it('the spent budget reads Sign in, and the click signs in once with the saved password; every view of B follows', async () => {
+    passwords.set('id-b.k2.dev', 'pw')
+    const w = makeWindow('w1', [hostFor(B_BASE)])
+    await spent(w)
+    expect(entryOf(w, 'b.k2.dev').auth).toBe('signin-required')
+    expect(B().loginPosts).toBe(0)
+    const seen: string[] = []
+    const off = w.pool.store.subscribe((st) => {
+      const a = st.entries['b.k2.dev']?.auth
+      if (a && seen[seen.length - 1] !== a) seen.push(a)
+    })
+    if (!w.pool.signInForPerson) throw new Error('no signInForPerson')
+    expect(await w.pool.signInForPerson('b.k2.dev', { fromPerson: true })).toBe('revived')
+    off()
+    expect(B().loginPosts).toBe(1)
+    // Signing in while it ran, then ok with the role read (the pool's entry
+    // is what every row, badge and room reads).
+    expect(seen).toEqual(['signing-in', 'ok'])
+    expect(entryOf(w, 'b.k2.dev').role).toBe('member')
+    expect(w.hosts[0]!.token).toBe('tok-1')
+  })
+
+  it('several rooms and windows at once: one login', async () => {
+    passwords.set('id-b.k2.dev', 'pw')
+    const w1 = makeWindow('w1', [hostFor(B_BASE)])
+    const w2 = makeWindow('w2', [hostFor(B_BASE)])
+    await spent(w1)
+    await spent(w2)
+    const out = await Promise.all([
+      w1.pool.signInForPerson?.('b.k2.dev'),
+      w1.pool.signInForPerson?.('b.k2.dev'),
+      w2.pool.signInForPerson?.('b.k2.dev'),
+    ])
+    expect(B().loginPosts).toBe(1)
+    expect(out.filter((o) => o === 'revived').length).toBeGreaterThanOrEqual(2)
+    for (const w of [w1, w2]) expect([w.id, entryOf(w, 'b.k2.dev').auth]).toEqual([w.id, 'ok'])
+  })
+
+  it('a wrong or changed password: one try, then the sign-in view; no click tries it again', async () => {
+    passwords.set('id-b.k2.dev', 'old-password')
+    const w = makeWindow('w1', [hostFor(B_BASE)])
+    await spent(w)
+    expect(await w.pool.signInForPerson?.('b.k2.dev')).toBe('signin-required')
+    expect(B().loginPosts).toBe(1)
+    expect(await w.pool.signInForPerson?.('b.k2.dev')).toBe('signin-required')
+    now += 10 * 60_000
+    expect(await w.pool.signInForPerson?.('b.k2.dev')).toBe('signin-required')
+    expect(B().loginPosts).toBe(1)
+    expect(entryOf(w, 'b.k2.dev').auth).toBe('signin-required')
+  })
+
+  const person = { fromPerson: true }
+
+  it('Home’s own pick after a load: at most 3 sign-ins per 5 min per server, through a loop of reloads', async () => {
+    passwords.set('id-b.k2.dev', 'pw')
+    for (let i = 0; i < 5; i++) {
+      const w = makeWindow(`reload-${i}`, [hostFor(B_BASE, { token: '' })])
+      await spent(w)
+      const out = await w.pool.signInForPerson?.('b.k2.dev')
+      expect([i, out]).toEqual([i, i < 3 ? 'revived' : 'signin-required'])
+      now += 20_000
+    }
+    expect(B().loginPosts).toBe(3)
+  })
+
+  it('a person’s clicks: at most one sign-in per 15 s per server; a refused one is a clean no, and a click after 15 s works', async () => {
+    passwords.set('id-b.k2.dev', 'pw')
+    const w = makeWindow('w1', [hostFor(B_BASE)])
+    await spent(w)
+    expect(await w.pool.signInForPerson?.('b.k2.dev', person)).toBe('revived')
+    // The login is lost again at once (say the server restarted its logins).
+    w.hosts = w.hosts.map((h) => ({ ...h, token: '' }))
+    await w.pool.check('b.k2.dev')
+    now += 5_000
+    expect(await w.pool.signInForPerson?.('b.k2.dev', person)).toBe('signin-required')
+    expect(entryOf(w, 'b.k2.dev').auth).toBe('signin-required')
+    expect(B().loginPosts).toBe(1)
+    now += 11_000
+    expect(await w.pool.signInForPerson?.('b.k2.dev', person)).toBe('revived')
+    expect(B().loginPosts).toBe(2)
+  })
+
+  it('a temporary password is never posted twice (the must-change block stands for clicks)', async () => {
+    passwords.set('id-b.k2.dev', 'pw')
+    B().mustChange = true
+    const w = makeWindow('w1', [hostFor(B_BASE)])
+    await spent(w)
+    expect(await w.pool.signInForPerson?.('b.k2.dev', person)).toBe('rotate-required')
+    expect(B().loginPosts).toBe(1)
+    w.hosts = w.hosts.map((h) => ({ ...h, token: '' }))
+    now += 60_000
+    expect(await w.pool.signInForPerson?.('b.k2.dev', person)).not.toBe('revived')
+    await w.pool.check('b.k2.dev')
+    expect(B().loginPosts).toBe(1)
+  })
+
+  it('a revive in flight that ends with no answer is the answer: no second POST', async () => {
+    passwords.set('id-b.k2.dev', 'pw')
+    const w = makeWindow('w1', [hostFor(B_BASE)])
+    B().tokens.clear()
+    B().nextLoginStatus = 503
+    const [revived, clicked] = await Promise.all([w.pool.revive('b.k2.dev'), w.pool.signInForPerson?.('b.k2.dev', person)])
+    expect([revived, clicked]).toEqual(['unreachable', 'unreachable'])
+    expect(B().loginPosts).toBe(1)
+  })
+
+  it('no answer to a sign-in: Home’s own pick waits 60 s, kept across a reload; a person may click after 15 s', async () => {
+    passwords.set('id-b.k2.dev', 'pw')
+    const w1 = makeWindow('w1', [hostFor(B_BASE, { token: '' })])
+    await spent(w1)
+    B().nextLoginStatus = 503
+    expect(await w1.pool.signInForPerson?.('b.k2.dev')).toBe('unreachable')
+    expect(B().loginPosts).toBe(1)
+    B().nextLoginStatus = null
+    // A reload 20 s later: the pause is stored, so no try.
+    now += 20_000
+    const w2 = makeWindow('w2', [hostFor(B_BASE, { token: '' })])
+    await spent(w2)
+    expect(await w2.pool.signInForPerson?.('b.k2.dev')).toBe('signin-required')
+    expect(B().loginPosts).toBe(1)
+    // A person's click may.
+    expect(await w2.pool.signInForPerson?.('b.k2.dev', person)).toBe('revived')
+    expect(B().loginPosts).toBe(2)
+  })
+
+  it('no saved password: no login, Sign in', async () => {
+    const w = makeWindow('w1', [hostFor(B_BASE)])
+    await spent(w)
+    expect(await w.pool.signInForPerson?.('b.k2.dev')).toBe('signin-required')
+    expect(B().loginPosts).toBe(0)
   })
 })
 

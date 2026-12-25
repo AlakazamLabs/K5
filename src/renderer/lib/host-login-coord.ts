@@ -36,6 +36,22 @@ export const AUTO_LOGINS_PER_HOST = 1
 export const AUTO_LOGINS_GLOBAL = 3
 export const LOGIN_LEASE_MS = 30_000
 
+/** A sign-in made because a room of that server was opened on screen (not
+ *  the pool's own automatic logins, which keep their budget above):
+ *    - 'person': a click, a shortcut, a link, Retry. Outside the automatic
+ *      budget, but at most one per CLICK_BURST_MS per server;
+ *    - 'restore': Home showing the agent by itself after a load. A budget
+ *      of its own, RESTORE_LOGINS_PER_HOST per AUTO_LOGIN_WINDOW_MS per
+ *      server (kept with the others, so it survives reloads), and none
+ *      within RESTORE_AFTER_FAILED_MS of a try that got no usable answer.
+ *  Every block stands for both (refused, must-change, kicked, throttled,
+ *  signed-out), except a 'failed' one (no usable answer) for a person. */
+export type OpenSignInKind = 'person' | 'restore'
+export const CLICK_BURST_MS = 15_000
+export const RESTORE_LOGINS_PER_HOST = 3
+export const RESTORE_AFTER_FAILED_MS = 60_000
+const OPEN_SIGN_INS_KEY = 'k2.hostLogin.openSignIns'
+
 const LEASE_PREFIX = 'k2.hostLogin.lease.'
 const BLOCK_PREFIX = 'k2.hostLogin.block.'
 const ATTEMPTS_KEY = 'k2.hostLogin.attempts'
@@ -90,6 +106,18 @@ export interface LoginCoordinator {
   /** Take the lease and spend budget for ONE automatic login, or say why
    *  not. On `ok`, call `end(hostKey)` when the login settles. */
   tryBegin(hostKey: string): Promise<BeginResult>
+  /** The block that stands for a sign-in of that kind (OpenSignInKind), or
+   *  null when it may go on. */
+  blockForOpen?(hostKey: string, kind: OpenSignInKind): LoginBlock | null
+  /** The same lease for a sign-in made because a room was opened on screen
+   *  (OpenSignInKind): never the automatic budget, but its own limits; a
+   *  standing block stops it and another window's login is shared, never
+   *  doubled. */
+  tryBeginClick?(hostKey: string, kind: OpenSignInKind): Promise<BeginResult>
+  /** A sign-in for an open got no usable answer (unreachable): kept with
+   *  the open sign-ins (survives a reload), so no restore tries again for
+   *  RESTORE_AFTER_FAILED_MS. */
+  noteOpenSignInUnreachable?(hostKey: string): void
   end(hostKey: string): void
   /** Automatic login POSTs in the last 5 min (test seam and diagnostics). */
   recentAttempts(hostKey?: string): number
@@ -103,6 +131,15 @@ interface Lease {
 interface Attempt {
   h: string
   at: number
+}
+
+interface OpenSignIn {
+  h: string
+  at: number
+  k: OpenSignInKind
+  /** It (or a login it waited for) got no usable answer: no restore try
+   *  for RESTORE_AFTER_FAILED_MS after `at`. */
+  u?: true
 }
 
 function readJson<T>(storage: CoordStorage | null, key: string): T | null {
@@ -166,6 +203,31 @@ export function createLoginCoordinator(deps: LoginCoordinatorDeps): LoginCoordin
     )
   }
 
+  const openSignIns = (): OpenSignIn[] => {
+    const raw = readJson<unknown>(storage, OPEN_SIGN_INS_KEY)
+    if (!Array.isArray(raw)) return []
+    const cutoff = now() - AUTO_LOGIN_WINDOW_MS
+    return raw.filter(
+      (a): a is OpenSignIn =>
+        typeof a === 'object' &&
+        a !== null &&
+        typeof (a as OpenSignIn).h === 'string' &&
+        typeof (a as OpenSignIn).at === 'number' &&
+        ((a as OpenSignIn).k === 'person' || (a as OpenSignIn).k === 'restore') &&
+        (a as OpenSignIn).at > cutoff,
+    )
+  }
+
+  /** The stored block as written (a throttle past its wait still says
+   *  'throttled' here, so it stands). */
+  const blockForOpen = (hostKey: string, kind: OpenSignInKind): LoginBlock | null => {
+    const b = readJson<unknown>(storage, BLOCK_PREFIX + hostKey)
+    if (!isBlock(b)) return null
+    if (b.reason !== 'failed') return b
+    if (kind === 'person') return null
+    return now() - b.at < RESTORE_AFTER_FAILED_MS ? b : null
+  }
+
   const lease = (hostKey: string): Lease | null => {
     const l = readJson<unknown>(storage, LEASE_PREFIX + hostKey)
     if (!isLease(l)) return null
@@ -203,6 +265,33 @@ export function createLoginCoordinator(deps: LoginCoordinatorDeps): LoginCoordin
       if (!after || after.holder !== windowId) return { ok: false, why: 'lease-held' }
       write(ATTEMPTS_KEY, [...attempts(), { h: hostKey, at: now() } satisfies Attempt])
       return { ok: true }
+    },
+    blockForOpen(hostKey, kind) {
+      return blockForOpen(hostKey, kind)
+    },
+    async tryBeginClick(hostKey, kind) {
+      const b = blockForOpen(hostKey, kind)
+      if (b) return { ok: false, why: 'blocked', block: b }
+      const held = lease(hostKey)
+      if (held && held.holder !== windowId) return { ok: false, why: 'lease-held' }
+      const mine = openSignIns().filter((a) => a.h === hostKey)
+      if (mine.some((a) => now() - a.at < CLICK_BURST_MS)) return { ok: false, why: 'host-budget' }
+      if (kind === 'restore') {
+        if (mine.filter((a) => a.k === 'restore').length >= RESTORE_LOGINS_PER_HOST) return { ok: false, why: 'host-budget' }
+        if (mine.some((a) => a.u === true && now() - a.at < RESTORE_AFTER_FAILED_MS)) return { ok: false, why: 'host-budget' }
+      }
+      write(LEASE_PREFIX + hostKey, { holder: windowId, exp: now() + LOGIN_LEASE_MS } satisfies Lease)
+      await deps.settle()
+      const after = lease(hostKey)
+      if (!after || after.holder !== windowId) return { ok: false, why: 'lease-held' }
+      write(OPEN_SIGN_INS_KEY, [...openSignIns(), { h: hostKey, at: now(), k: kind } satisfies OpenSignIn])
+      return { ok: true }
+    },
+    noteOpenSignInUnreachable(hostKey) {
+      // A new entry at the time it ended (its own kind does not count
+      // toward a budget: 'person' entries only feed the burst, and this one
+      // ends a burst at the same moment).
+      write(OPEN_SIGN_INS_KEY, [...openSignIns(), { h: hostKey, at: now(), k: 'person', u: true } satisfies OpenSignIn])
     },
     end(hostKey) {
       const l = lease(hostKey)

@@ -257,6 +257,50 @@ describe('remote rooms in Home (M4)', () => {
     retry.mockRestore()
   })
 
+  it('guard: an error tries again when the server’s failure goes away, once; never in a loop while the server is fine', () => {
+    hostPool.store.setState({ entries: { [KEY]: poolEntry({ reach: 'offline' }) } })
+    const retry = vi.spyOn(homeRooms, 'retry').mockResolvedValue(null)
+    const entry: HomeRoomEntry = {
+      address: `anna::${KEY}`,
+      hostKey: KEY,
+      label: 'Anna',
+      phase: 'error',
+      error: 'connection refused',
+      timedOut: false,
+      room: null,
+      access: null,
+      generation: 0,
+    }
+    useHomeRoomsStore.setState({ entries: { [entry.address]: entry }, shown: entry.address })
+    render()
+    expect(retry).not.toHaveBeenCalled()
+    act(() => hostPool.store.setState({ entries: { [KEY]: poolEntry({}) } }))
+    expect(retry).toHaveBeenCalledTimes(1)
+    // The retry failed again with the server fine: the error stays for the
+    // person's Retry (the store's own tries are spent), no new try.
+    act(() => useHomeRoomsStore.setState({ entries: { [entry.address]: { ...entry, phase: 'resolving', error: null } } }))
+    act(() => useHomeRoomsStore.setState({ entries: { [entry.address]: { ...entry } } }))
+    expect(retry).toHaveBeenCalledTimes(1)
+    retry.mockRestore()
+  })
+
+  it('guard: moving from a row whose server failed to a row of a fine server is not that server coming back', () => {
+    const C: ConnectHost = { ...B, id: 'id-c', label: 'Box C', hostname: 'c.k2.dev' }
+    useConnectHostStore.setState({ hosts: [B, C] } as never)
+    hostPool.store.setState({
+      entries: { [KEY]: poolEntry({ reach: 'offline' }), 'c.k2.dev': { ...poolEntry({}), hostKey: 'c.k2.dev', hostId: 'id-c' } },
+    })
+    const retry = vi.spyOn(homeRooms, 'retry').mockResolvedValue(null)
+    const base = { phase: 'error' as const, error: 'x', timedOut: false, room: null, access: null, generation: 0 }
+    const a: HomeRoomEntry = { ...base, address: `anna::${KEY}`, hostKey: KEY, label: 'Anna' }
+    const c: HomeRoomEntry = { ...base, address: 'carl::c.k2.dev', hostKey: 'c.k2.dev', label: 'Carl' }
+    useHomeRoomsStore.setState({ entries: { [a.address]: a, [c.address]: c }, shown: a.address })
+    render()
+    act(() => useHomeRoomsStore.setState({ shown: c.address }))
+    expect(retry).not.toHaveBeenCalled()
+    retry.mockRestore()
+  })
+
   it('guard: what the room’s view says: shown, certainly missing, or not sure (never a guess from words)', () => {
     const el = document.createElement('div')
     const sized = (e: HTMLElement): void => {

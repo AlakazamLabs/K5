@@ -256,7 +256,7 @@ function StalledRoom({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
     >
       <div className="text-center">
         <p className="text-xs text-[var(--color-text-muted)]">{`Couldn’t show ${entry.label}: its tabs didn’t load in time.`}</p>
-        <Button variant="default" size="md" className={PENDING_BUTTON_CLASS} onClick={() => void homeRooms.retry(entry.address)}>
+        <Button variant="default" size="md" className={PENDING_BUTTON_CLASS} onClick={() => void homeRooms.retry(entry.address, { fromPerson: true })}>
           Retry
         </Button>
         <Button
@@ -284,7 +284,7 @@ function QuietRoomBar({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
       role="status"
     >
       <span className="text-xs text-[var(--color-text-secondary)]">Nothing here yet?</span>
-      <Button variant="default" size="sm" onClick={() => void homeRooms.retry(entry.address)}>
+      <Button variant="default" size="sm" onClick={() => void homeRooms.retry(entry.address, { fromPerson: true })}>
         Retry
       </Button>
       <Button variant="default" size="sm" data-room-quiet-switch="" onClick={() => roomFailureActions(entry.hostKey).openServer()}>
@@ -310,11 +310,16 @@ const PENDING_BUTTON_CLASS = 'mt-2'
 /** The shown row while it is not an open room yet (or could not open). */
 function PendingRoom({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
   const failure = useRoomFailure(entry.hostKey)
-  // The server came back: try the list again once it is usable. Not after a
-  // server that did not answer in time (that would wait again): the person
-  // retries or switches the window to it.
+  // The server came back (its failure, say a sign-in, just went away): try
+  // the list again. Only on that change: an error with the server fine all
+  // along is the store's own few tries (HOME_ROOM_AUTO_RETRY_MS), then the
+  // person's Retry, never a loop. Not after a server that did not answer in
+  // time (that would wait again): the person retries or switches to it.
+  const hadFailure = useRef(failure !== null)
   useEffect(() => {
-    if (entry.phase === 'error' && failure === null && !entry.timedOut) void homeRooms.retry(entry.address)
+    const cameBack = hadFailure.current && failure === null
+    hadFailure.current = failure !== null
+    if (cameBack && entry.phase === 'error' && !entry.timedOut) void homeRooms.retry(entry.address)
   }, [entry.phase, entry.address, failure, entry.timedOut])
   const text =
     entry.phase === 'resolving'
@@ -329,7 +334,7 @@ function PendingRoom({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
           <div className="text-center">
             <p className="text-xs text-[var(--color-text-muted)]">{text}</p>
             {entry.phase !== 'resolving' && (
-              <Button variant="default" size="md" className={PENDING_BUTTON_CLASS} onClick={() => void homeRooms.retry(entry.address)}>
+              <Button variant="default" size="md" className={PENDING_BUTTON_CLASS} onClick={() => void homeRooms.retry(entry.address, { fromPerson: true })}>
                 Retry
               </Button>
             )}
@@ -372,7 +377,7 @@ export function HomeRemoteRooms(): React.JSX.Element {
           <HotRoom key={entry.address} entry={entry} shown={onHome && shown === entry.address} />
         ) : null,
       )}
-      {onHome && shownEntry && shownEntry.phase !== 'open' && <PendingRoom entry={shownEntry} />}
+      {onHome && shownEntry && shownEntry.phase !== 'open' && <PendingRoom key={shownEntry.address} entry={shownEntry} />}
     </>
   )
 }

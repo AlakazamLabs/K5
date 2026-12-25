@@ -52,7 +52,11 @@ function unknownServer(host: string): OpenResult {
   return 'unknown-server'
 }
 
-export function openHomeRow(row: HomeRow): OpenResult {
+/** `fromPerson` (default true): a click, a shortcut or a link opened it;
+ *  Home's own pick on entry (home-auto-select) says false, which limits a
+ *  sign-in it may make (host-login-coord, OpenSignInKind). */
+export function openHomeRow(row: HomeRow, opts: { fromPerson?: boolean } = {}): OpenResult {
+  const fromPerson = opts.fromPerson !== false
   const parsed = parseHomeAddress(row.address)
   if (!parsed) return 'not-found'
   // People and channels (prd-home-people-channels-v1): the chat in the main
@@ -113,7 +117,7 @@ export function openHomeRow(row: HomeRow): OpenResult {
       return switchWindowToRow(row)
     }
     usePageViewStore.getState().setPage('home')
-    void homeRooms.open(row, parsed.host)
+    void homeRooms.open(row, parsed.host, { fromPerson })
     applyWorkspaceSwitchFocus()
     return 'room'
   }

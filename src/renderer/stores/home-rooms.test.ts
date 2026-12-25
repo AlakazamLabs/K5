@@ -19,7 +19,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   throw new Error(`no network in this test: ${String(input)}`)
 }) as typeof fetch
 
-import { createHomeRooms, HOME_ROOM_OPEN_TIMEOUT_MS, installWindowHostSwitch, promoteToPrimary, type HomeRooms } from '@/stores/home-rooms'
+import { createHomeRooms, signInForOpenWith, HOME_ROOM_AUTO_RETRY_MS, HOME_ROOM_RETRY_GAP_MS, HOME_ROOM_OPEN_TIMEOUT_MS, installWindowHostSwitch, promoteToPrimary, type HomeRooms } from '@/stores/home-rooms'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { clearHostSelect, peekHostSelect, takeHostSelect } from '@/lib/home-pending-select'
 import { createRoomTierManager, type RoomTierManager } from '@/lib/room-tiers'
@@ -69,6 +69,21 @@ function harness() {
   const knownServers: string[] = []
   /** host key → knowServer waits on this (a server that answers late, or never). */
   const serverGates = new Map<string, Promise<void>>()
+  /** host key → how many project-list reads fail (with a passing error) before one answers. */
+  const listFailures = new Map<string, number>()
+  /** host key → its pool-state listeners (onServerChange). */
+  const serverChange = new Map<string, Set<() => void>>()
+  /** host key → a sign-in for an open: lands (or fails) after ms. */
+  const signInPlans = new Map<string, { ms: number; ok: boolean }>()
+  const signIns: string[] = []
+  /** Whether each sign-in was asked by a person. */
+  const signInFromPerson: boolean[] = []
+  /** host key → its state word (serverState); absent = 'live'. */
+  const states = new Map<string, string>()
+  /** Servers that have really said no (a revoked sign-in …). */
+  const failing = new Set<string>()
+  /** host key → how many checks find it offline (knowServer throws) before one answers. */
+  const offlineChecks = new Map<string, number>()
   /** host key → its projects_changed handlers. */
   const projectsChanged = new Map<string, Set<() => void>>()
   /** host key → its agent_identity_changed handlers. */
@@ -122,6 +137,11 @@ function harness() {
       return fake.room
     },
     listProjects: async (scope) => {
+      const f = listFailures.get(scope.hostKey) ?? 0
+      if (f > 0) {
+        listFailures.set(scope.hostKey, f - 1)
+        throw new Error('HTTP 403: Invalid or missing auth token')
+      }
       const l = lists.get(scope.hostKey)
       if (!l) throw new Error(`no list for ${scope.hostKey}`)
       if (l instanceof Error) throw l
@@ -135,8 +155,40 @@ function harness() {
     knowServer: async (hostKey) => {
       knownServers.push(hostKey)
       await serverGates.get(hostKey)
+      const off = offlineChecks.get(hostKey) ?? 0
+      if (off > 0) {
+        offlineChecks.set(hostKey, off - 1)
+        throw new Error('no answer from the server (offline)')
+      }
     },
     serverLabel: (hostKey) => `label-of-${hostKey}`,
+    serverRefused: (hostKey) => failing.has(hostKey),
+    serverState: (hostKey) => states.get(hostKey) ?? 'live',
+    signInForOpen: (hostKey, opts) =>
+      new Promise<'landed' | 'waiting' | 'no'>((resolve) => {
+        signIns.push(hostKey)
+        signInFromPerson.push(opts.fromPerson)
+        const plan = signInPlans.get(hostKey)
+        if (!plan) return resolve('no')
+        timers.push({
+          at: now + plan.ms,
+          every: null,
+          id: nextId++,
+          fn: () => {
+            if (plan.ok) {
+              failing.delete(hostKey)
+              listFailures.set(hostKey, 0)
+            }
+            resolve(plan.ok ? 'landed' : 'no')
+          },
+        })
+      }),
+    onServerChange: (hostKey, fn) => {
+      const set = serverChange.get(hostKey) ?? new Set()
+      set.add(fn)
+      serverChange.set(hostKey, set)
+      return () => set.delete(fn)
+    },
     belowFloorText: (hostKey, version) => `old-${hostKey}-${version}`,
     setTimer: (fn, ms) => {
       const id = nextId++
@@ -214,6 +266,14 @@ function harness() {
     revisionProbes,
     knownServers,
     serverGates,
+    listFailures,
+    serverChange,
+    failing,
+    states,
+    signInPlans,
+    signIns,
+    signInFromPerson,
+    offlineChecks,
     projectsChanged,
     identityChanged,
     repairs,
@@ -382,8 +442,14 @@ describe('Home rooms (M4, M5)', () => {
   })
 
   it('a server that cannot list its projects leaves the row in error, with no room; retry builds it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
     h.lists.set('b.test', new Error('B is offline'))
-    const failed = await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+    await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+    // It tries again by itself a few times first (HOME_ROOM_AUTO_RETRY_MS).
+    await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+    const failed = h.homeRooms.store.getState().entries['anna::b.test']
+    if (!failed) throw new Error('no entry')
+    vi.restoreAllMocks()
     expect(failed.phase).toBe('error')
     expect(failed.error).toBe('B is offline')
     expect(h.rooms.length).toBe(0)
@@ -405,8 +471,13 @@ describe('Home rooms (M4, M5)', () => {
   })
 
   it('a revision probe that fails leaves the row in error with no room', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
     h.revisions.set('b.test', new Error('B went away'))
-    const entry = await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+    await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+    await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+    const entry = h.homeRooms.store.getState().entries['anna::b.test']
+    if (!entry) throw new Error('no entry')
+    vi.restoreAllMocks()
     expect(entry.phase).toBe('error')
     expect(entry.error).toBe('B went away')
     expect(h.rooms.length).toBe(0)
@@ -514,6 +585,272 @@ describe('Home rooms (M4, M5)', () => {
       expect(h.rooms.length).toBe(0)
       vi.restoreAllMocks()
     })
+  })
+
+  describe('guard: an open that fails while the server is fine tries again by itself', () => {
+    const phase = (): string | undefined => h.homeRooms.store.getState().entries['anna::b.test']?.phase
+    const listReads = (): number => h.knownServers.filter((k) => k === 'b.test').length
+    const fire = (): void => {
+      for (const fn of [...(h.serverChange.get('b.test') ?? [])]) fn()
+    }
+
+    it('a passing error (the server and the pool fine all along) opens after a short pause, never stays an error', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.listFailures.set('b.test', 1)
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(0)
+      // Still "Opening…", not the failure.
+      expect(phase()).toBe('resolving')
+      await h.advance(HOME_ROOM_AUTO_RETRY_MS[0])
+      expect(phase()).toBe('open')
+      expect(h.rooms.length).toBe(1)
+      vi.restoreAllMocks()
+    })
+
+    it('a server that looked offline for a moment (its check failed fast): checked again shortly, opens, no error shown', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.offlineChecks.set('b.test', 2)
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(0)
+      expect(phase()).toBe('resolving')
+      await h.advance(HOME_ROOM_AUTO_RETRY_MS[0])
+      expect(phase()).toBe('resolving')
+      await h.advance(HOME_ROOM_AUTO_RETRY_MS[1])
+      expect(phase()).toBe('open')
+      // Checked three times; listed once it answered.
+      expect(listReads()).toBe(3)
+      vi.restoreAllMocks()
+    })
+
+    it('at once when the pool’s state for that server changes', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.listFailures.set('b.test', 1)
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(HOME_ROOM_RETRY_GAP_MS)
+      expect(phase()).toBe('resolving')
+      // A new object with the same reach, login and version: not a reason.
+      fire()
+      await h.advance(0)
+      expect(listReads()).toBe(1)
+      h.states.set('b.test', 'live/ok/0.47.6')
+      fire()
+      await h.advance(0)
+      expect(phase()).toBe('open')
+      vi.restoreAllMocks()
+    })
+
+    it('a login renewal moving through several states: those tries don’t use up the three, and stay apart', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.offlineChecks.set('b.test', 99)
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(0)
+      // Five changes 300 ms apart; the server is good only after the fifth.
+      for (let i = 1; i <= 5; i++) {
+        await h.advance(300 - 1)
+        h.states.set('b.test', `state-${i}`)
+        if (i === 5) h.offlineChecks.set('b.test', 0)
+        fire()
+        await h.advance(1)
+        expect(phase()).toBe(i === 5 ? 'open' : 'resolving')
+      }
+      vi.restoreAllMocks()
+    })
+
+    it('changes closer than the gap: one try, at the gap', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.offlineChecks.set('b.test', 99)
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(0)
+      for (let i = 1; i <= 3; i++) {
+        h.states.set('b.test', `burst-${i}`)
+        fire()
+        await h.advance(10)
+      }
+      expect(listReads()).toBe(1)
+      await h.advance(HOME_ROOM_RETRY_GAP_MS)
+      expect(listReads()).toBe(2)
+      vi.restoreAllMocks()
+    })
+
+    it('a lasting error: a few tries, then the failure (no loop), and the person’s Retry starts again', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.listFailures.set('b.test', 99)
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      for (let t = 0; t < 24; t++) await h.advance(1000)
+      expect(phase()).toBe('error')
+      expect(h.homeRooms.store.getState().entries['anna::b.test']?.timedOut).toBeFalsy()
+      expect(listReads()).toBe(1 + HOME_ROOM_AUTO_RETRY_MS.length)
+      h.listFailures.set('b.test', 0)
+      const again = await h.homeRooms.retry('anna::b.test')
+      expect(again?.phase).toBe('open')
+      vi.restoreAllMocks()
+    })
+
+    it('a revoked login (the pool reports the failure): the error stands at once, no tries', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.listFailures.set('b.test', 99)
+      h.failing.add('b.test')
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(0)
+      expect(phase()).toBe('error')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS * 2)
+      expect(listReads()).toBe(1)
+      vi.restoreAllMocks()
+    })
+
+    it('after a page load the pool says Sign in though a password is saved: the click signs in once, the room opens, never the error', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.failing.add('b.test')
+      h.listFailures.set('b.test', 99)
+      h.signInPlans.set('b.test', { ms: 10_000, ok: true })
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(0)
+      expect(h.signIns).toEqual(['b.test'])
+      for (let t = 0; t < 10; t++) {
+        expect(phase()).toBe('resolving')
+        await h.advance(990)
+      }
+      await h.advance(200)
+      expect(phase()).toBe('open')
+      expect(h.signIns).toEqual(['b.test'])
+      vi.restoreAllMocks()
+    })
+
+    it('the saved password can’t sign in (refused before, blocked, none): the error and the sign-in view at once, one ask', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.failing.add('b.test')
+      h.listFailures.set('b.test', 99)
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(0)
+      expect(phase()).toBe('error')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS * 2)
+      expect(h.signIns).toEqual(['b.test'])
+      expect(listReads()).toBe(1)
+      vi.restoreAllMocks()
+    })
+
+    it('the pool reports a failure while a try waits: the error at once, nothing more sent', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.listFailures.set('b.test', 99)
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(0)
+      expect(phase()).toBe('resolving')
+      h.failing.add('b.test')
+      for (const fn of [...(h.serverChange.get('b.test') ?? [])]) fn()
+      await h.advance(0)
+      expect(phase()).toBe('error')
+      expect(h.homeRooms.store.getState().entries['anna::b.test']?.error).toContain('403')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS * 2)
+      expect(listReads()).toBe(1)
+      vi.restoreAllMocks()
+    })
+
+    it('the tries stay inside the one limit from the click', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      let answer = (): void => {}
+      h.serverGates.set('b.test', new Promise<void>((r) => { answer = r }))
+      h.listFailures.set('b.test', 99)
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      // The first answer (a failure) comes with less time left than the first pause.
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS - HOME_ROOM_AUTO_RETRY_MS[0] + 1)
+      h.serverGates.delete('b.test')
+      answer()
+      await h.advance(0)
+      // No timed try fits; it waits for a change until the limit.
+      expect(phase()).toBe('resolving')
+      await h.advance(HOME_ROOM_AUTO_RETRY_MS[0])
+      expect(phase()).toBe('error')
+      expect(h.homeRooms.store.getState().entries['anna::b.test']?.timedOut).toBeFalsy()
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(listReads()).toBe(1)
+      vi.restoreAllMocks()
+    })
+  })
+
+  it('the sign-in says who asked: Home’s own open (no flag) is not a person; Retry and a click are', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    h.failing.add('b.test')
+    h.listFailures.set('b.test', 99)
+    void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+    await h.advance(0)
+    expect(h.homeRooms.store.getState().entries['anna::b.test']?.phase).toBe('error')
+    await h.homeRooms.retry('anna::b.test', { fromPerson: true })
+    await h.advance(0)
+    void h.homeRooms.open(row('bert', 'b.test'), 'b.test', { fromPerson: true })
+    await h.advance(0)
+    expect(h.signInFromPerson).toEqual([false, true, true])
+    vi.restoreAllMocks()
+  })
+
+  it('a late sign-in answer of an earlier open never marks a newer open of the row as failed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    h.failing.add('b.test')
+    h.listFailures.set('b.test', 99)
+    h.signInPlans.set('b.test', { ms: 1000, ok: false })
+    void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+    await h.advance(0)
+    expect(h.signIns).toEqual(['b.test'])
+    // Closed and opened again while that sign-in runs; the server is fine
+    // now but answers the new open slowly.
+    await h.homeRooms.close('anna::b.test')
+    h.failing.delete('b.test')
+    h.listFailures.set('b.test', 0)
+    let answer = (): void => {}
+    h.serverGates.set('b.test', new Promise<void>((r) => { answer = r }))
+    void h.homeRooms.open(row('anna', 'b.test'), 'b.test', { fromPerson: true })
+    await h.advance(1100)
+    // The old sign-in said no at 1 s: the new open is still opening.
+    expect(h.homeRooms.store.getState().entries['anna::b.test']?.phase).toBe('resolving')
+    h.serverGates.delete('b.test')
+    answer()
+    await h.advance(0)
+    expect(h.homeRooms.store.getState().entries['anna::b.test']?.phase).toBe('open')
+    vi.restoreAllMocks()
+  })
+
+  describe('guard: an open’s one sign-in reads the pool’s outcome', () => {
+    const pool = (auth: string, outcome: string | null) => {
+      const calls: string[] = []
+      return {
+        calls,
+        p: {
+          entry: () => ({ auth }) as never,
+          signInForPerson: async (k: string) => {
+            calls.push(k)
+            return outcome as never
+          },
+        },
+      }
+    }
+    it('a revive in flight found the login alive: landed (the open tries again and opens)', async () => {
+      const f = pool('signin-required', 'still-valid')
+      expect(await signInForOpenWith(f.p, 'b.test')).toBe('landed')
+    })
+    it('the login came back between the refused read and the sign-in: landed, no login', async () => {
+      const f = pool('ok', 'revived')
+      expect(await signInForOpenWith(f.p, 'b.test')).toBe('landed')
+      expect(f.calls).toEqual([])
+    })
+    it('signed in: landed; another window signing in: waiting; refused or not possible: no', async () => {
+      expect(await signInForOpenWith(pool('signin-required', 'revived').p, 'b.test')).toBe('landed')
+      expect(await signInForOpenWith(pool('signin-required', 'waiting').p, 'b.test')).toBe('waiting')
+      expect(await signInForOpenWith(pool('signin-required', 'signin-required').p, 'b.test')).toBe('no')
+      const kicked = pool('kicked', 'revived')
+      expect(await signInForOpenWith(kicked.p, 'b.test')).toBe('no')
+      expect(kicked.calls).toEqual([])
+    })
+  })
+
+  it('an open whose sign-in comes back landed (alive already) opens', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    h.failing.add('b.test')
+    h.listFailures.set('b.test', 99)
+    h.signInPlans.set('b.test', { ms: 50, ok: true })
+    void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+    await h.advance(0)
+    await h.advance(100)
+    expect(h.homeRooms.store.getState().entries['anna::b.test']?.phase).toBe('open')
+    vi.restoreAllMocks()
   })
 
   describe('guard: an open room that shows nothing is not left blank', () => {
