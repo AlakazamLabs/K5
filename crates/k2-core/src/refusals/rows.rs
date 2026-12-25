@@ -50,6 +50,8 @@ pub(super) const ROWS: &[Refusal] = &[
         .exit(1),
     r("seed_not_found", "deploy", 404, Who::Agent, "No Seed with that hash (or prefix) on this box.",
         concat!("Build one and use the hash it prints: ", cli_name!(), " app build <folder>")),
+    r("types_not_here", "deploy", 409, Who::Agent, "Types aren't checked here while an agent on this server is held to its folder, except in the folders of other workspaces.",
+        "Run the type check in a terminal in that folder (npx tsc --noEmit), then try again without types."),
     r("uninstall_drops_access", "deploy", 409, Who::Agent, "Uninstalling the App would drop who may use it (logins, roles, chat, shared secrets); a reinstall is a new App and gets none of it back. The refusal lists what.",
         concat!("To add a public URL, don't reinstall: ", cli_name!(), " app expose <app-id> --tunnel. To uninstall anyway: ", cli_name!(), " app uninstall <app-id> --drop-access")),
     // ── catalog (k2 app catalog, k2 app install --catalog) ──

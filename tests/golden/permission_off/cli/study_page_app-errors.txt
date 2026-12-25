@@ -75,6 +75,9 @@ DEPLOY (validate, build, deploy, rollback)
       build and deploy again.
   seed_not_found (exit 3)
       fix: Build one and use the hash it prints: k2 app build <folder>
+  types_not_here (exit 3)
+      fix: Run the type check in a terminal in that folder (npx tsc
+      --noEmit), then try again without types.
   uninstall_drops_access (exit 3)
       fix: To add a public URL, don't reinstall: k2 app expose <app-id>
       --tunnel. To uninstall anyway: k2 app uninstall <app-id> --drop-access
