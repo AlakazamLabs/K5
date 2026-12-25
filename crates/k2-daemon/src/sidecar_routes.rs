@@ -2215,6 +2215,9 @@ fn handle_access(
             ));
         }
         k2_core::voice_transcripts::set_reader(&ws.id, value, &caller.audit_user()).map_err(|e| err("store_unavailable", 503, e))?;
+        // What the recording notice says of agents comes with the rooms'
+        // list: every client is told to read it again, before this answers.
+        crate::voice::occupancy::emit_rooms_changed();
         k2_core::auth_audit::record(&k2_core::auth_audit::AuditEvent::new(
             "voice.transcripts_read_switch",
             &caller.audit_user(),

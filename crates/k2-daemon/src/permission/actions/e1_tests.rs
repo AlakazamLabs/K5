@@ -420,6 +420,34 @@ fn every_switch_turns_on_through_the_card_and_off_through_its_twin() {
 
 // ── floors at the click ─────────────────────────────────────────────
 
+/// "Read call transcripts" changes what the recording notice says: by card and
+/// in Settings, on and off, every client is told to read the rooms' list again.
+#[test]
+fn reading_transcripts_on_or_off_moves_the_rooms_list_for_everybody() {
+    use crate::session_events::{subscribe, SessionEvent};
+    let _env = env();
+    k2_core::voice_preview::set_enabled(true);
+    let mut events = subscribe();
+    // Since the last look.
+    let mut moved = || std::iter::from_fn(|| events.try_recv().ok()).filter(|e| matches!(e, SessionEvent::VoiceRoomsChanged { .. })).count() > 0;
+    let ws = seed("scribe");
+    let names = || !k2_core::voice_transcripts::readers().expect("the switches").is_empty();
+    moved();
+    ask_and_allow(&ws, "voice.transcripts-read", json!({}), "owner");
+    assert_eq!((moved(), names()), (true, true), "on by card");
+    ask_and_allow(&ws, "voice.transcripts-read-off", json!({}), "owner");
+    assert_eq!((moved(), names()), (true, false), "off by card");
+    let r = crate::sidecar_routes::handle(
+        "/cli/agent-access/set",
+        Caller::Owner,
+        json!({ "toggle": "voice_transcripts", "workspace": ws.id, "value": false }).to_string().as_bytes(),
+        &HashMap::new(),
+        "test",
+    );
+    assert!(r.status.starts_with("200") && moved(), "off in Settings, {}: {}", r.status, r.body);
+    k2_core::voice_preview::set_enabled(false);
+}
+
 #[test]
 fn an_admin_answers_admin_rows_and_lowers_the_owners_but_never_raises_them() {
     let _env = env();

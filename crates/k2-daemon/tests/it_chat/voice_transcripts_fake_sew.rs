@@ -151,6 +151,11 @@ fn seed_ws(env: &Env, handle: &str) -> (String, String) {
     (id, path.to_string_lossy().to_string())
 }
 
+/// Did every client hear that the rooms' list has moved?
+fn rooms_changed(events: &mut tokio::sync::broadcast::Receiver<k2_daemon::session_events::SessionEvent>) -> bool {
+    std::iter::from_fn(|| events.try_recv().ok()).filter(|e| matches!(e, k2_daemon::session_events::SessionEvent::VoiceRoomsChanged { .. })).count() > 0
+}
+
 fn passport(ws_id: &str) -> String {
     let sid = SessionId::new();
     k2_daemon::session_token::mint_session_token(
@@ -208,8 +213,14 @@ async fn agents_review_the_k5_rooms_transcripts_on_their_switch() {
     };
     let r = call(d.port, "POST", "/cli/agent-access/set", &admin, "", Some(set("connect:ada"))).await;
     assert_eq!((r.status, code(&r)), (403, "owner_only"), "{}", r.body);
+    // Turning it on tells every client in the rooms at once to read their list
+    // again, and that list says it already.
+    let mut events = k2_daemon::session_events::subscribe();
     let r = call(d.port, "POST", "/cli/agent-access/set", OWNER, "", Some(set("owner"))).await;
     assert_eq!(r.status, 200, "{}", r.body);
+    assert!(rooms_changed(&mut events), "the rooms' list has moved");
+    let r = call(d.port, "GET", "/cli/voice/rooms", OWNER, "", None).await;
+    assert_eq!(r.body["agentReaders"], true);
 
     // Now it reads, as k2:owner on Sew's compliance view, and the read is logged.
     let r = call(d.port, "GET", "/cli/voice/transcript", &p_scribe, "id=71", None).await;
