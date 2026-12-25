@@ -197,6 +197,7 @@ k2-node	test:job_wall_linux	file_cache_never_gets_a_job_killed	linux	script	scri
 k2-node	test:job_wall_linux	network_none_blocks_sockets	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
 k2-node	test:job_wall_linux	only_a_userns_no_addr_filter_job_writes_proc_sys_net_and_only_its_own_namespaces	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
 k2-node	test:job_wall_linux	root_makes_and_removes_a_job_namespace_with_dummies	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	the_next_job_gets_a_shared_target_with_its_own_mark	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
 k2-node	test:owner_change_linux	a_crash_after_each_step_resumes	linux	script	scripts/test-gate-linux.sh	-	-	root systemd owner change suite run by test-gate-linux.sh
 k2-node	test:owner_change_linux	a_revoked_old_owner_is_wiped_for_real	linux	script	scripts/test-gate-linux.sh	-	-	root systemd owner change suite run by test-gate-linux.sh
 k2-node	test:owner_change_linux	abort_rehomes_back_with_real_users	linux	script	scripts/test-gate-linux.sh	-	-	root systemd owner change suite run by test-gate-linux.sh
