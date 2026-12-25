@@ -1,8 +1,8 @@
 // The Sessions pane's rhythm: it hovers with its middle 3/8 of the way down
-// the chat area (from the header's buttons to the message box), keeping one
+// the chat area (from the header's buttons to the column's foot), keeping one
 // 12px gap under the header's buttons, from the right edge and above the
-// message box; always 200px wide, kept 32px clear of the Thread's message
-// column, which never moves for it.
+// foot; always 200px wide, kept 32px clear of the Thread's message column,
+// which never moves for it.
 
 export const PANE_GAP = 12
 export const PANE_W = 200
@@ -35,10 +35,10 @@ export const PANE_CENTRE = 3 / 8
 export const PANE_MIN_H = 120
 
 /** The pane's top and height cap, px from the dock's top. The chat area runs
- *  from the header's button row (`headerBottom`) to the message box
+ *  from the header's button row (`headerBottom`) to the column's foot
  *  (`floor`). The pane's middle sits PANE_CENTRE of the way down it; a pane
  *  too tall for that slides up until it meets the 12px gap under the header,
- *  and it never reaches nearer than 12px to the message box (`maxHeight`;
+ *  and it never reaches nearer than 12px to the foot (`maxHeight`;
  *  its list scrolls). The gap under the header wins when both can't hold. */
 export function sessionsPanePlace(o: { headerBottom: number; floor: number; paneHeight: number }): { top: number; maxHeight: number } {
   const minTop = o.headerBottom + PANE_GAP

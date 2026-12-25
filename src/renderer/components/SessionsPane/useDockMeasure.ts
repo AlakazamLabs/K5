@@ -1,7 +1,8 @@
 // Where the Sessions pane may float, measured from the Chat tab's shown body:
 //   - the bottom of the header's button row (its right group): the pane sits
 //     12px under it;
-//   - the top of the message box: the pane stops 12px above it;
+//   - the top of the message box (the pane's place no longer reads it:
+//     useSessionsPanePlace);
 //   - the free margin right of the Thread's message column, which never
 //     moves for the pane.
 // Re-measured when the column resizes and when the body's contents change
