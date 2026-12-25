@@ -250,6 +250,7 @@ describe('remote rooms in Home (M4)', () => {
     expect(retry).not.toHaveBeenCalled()
     const buttons = [...container.querySelectorAll('[data-home-room-phase="error"] button')].map((b) => b.textContent)
     expect(buttons).toEqual(['Retry', 'Switch to Box B'])
+    expect([...container.querySelectorAll('[data-home-room-phase="error"] button')].map((b) => b.getAttribute('data-k2-chamfer'))).toEqual(['control', 'control'])
     act(() => (q('[data-room-timeout-switch]') as HTMLButtonElement).click())
     expect(pickHost).toHaveBeenCalledTimes(1)
     expect(pickHost.mock.calls[0][0]).toBe(B)
@@ -352,6 +353,9 @@ describe('remote rooms in Home (M4)', () => {
     const view = q('[data-home-room-stalled]')
     expect(view.textContent).toContain('Couldn’t show Anna: its tabs didn’t load in time.')
     expect([...view.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Retry', 'Switch to Box B'])
+    // The look's own control shape (Terminal's cut corners, the focus ring along them) and hover.
+    expect([...view.querySelectorAll('button')].map((b) => b.getAttribute('data-k2-chamfer'))).toEqual(['control', 'control'])
+    expect([...view.querySelectorAll('button')].every((b) => !b.className.includes('white/[0.05]'))).toBe(true)
     act(() => useHomeRoomsStore.setState({ entries: { [entry.address]: { ...entry, stalled: false, shown: true } } }))
     expect(container.querySelector('[data-home-room-stalled]')).toBe(null)
   })

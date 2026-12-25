@@ -256,17 +256,18 @@ function StalledRoom({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
     >
       <div className="text-center">
         <p className="text-xs text-[var(--color-text-muted)]">{`Couldn’t show ${entry.label}: its tabs didn’t load in time.`}</p>
-        <button type="button" className={PENDING_BUTTON_CLASS} onClick={() => void homeRooms.retry(entry.address)}>
+        <Button variant="default" size="md" className={PENDING_BUTTON_CLASS} onClick={() => void homeRooms.retry(entry.address)}>
           Retry
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="default"
+          size="md"
           className={`${PENDING_BUTTON_CLASS} ml-2`}
           data-room-stalled-switch=""
           onClick={() => roomFailureActions(entry.hostKey).openServer()}
         >
           Switch to {serverLabelForKey(entry.hostKey)}
-        </button>
+        </Button>
       </div>
     </div>
   )
@@ -301,8 +302,10 @@ function HotRoom({ entry, shown }: { entry: HomeRoomEntry; shown: boolean }): Re
   return <PinnedRoomShell key={`${entry.address}#${entry.generation}`} entry={entry} shown={shown} />
 }
 
-/** The pending row's buttons (Retry, Switch to). */
-const PENDING_BUTTON_CLASS = 'mt-2 border border-[var(--color-border)] px-3 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-white/[0.05] no-drag cursor-pointer'
+/** The pending and stalled rows' buttons (Retry, Switch to): the shared
+ *  Button, so each look gives them its shape (Terminal's cut corners, the
+ *  focus ring along them) and its hover; only the spacing is theirs. */
+const PENDING_BUTTON_CLASS = 'mt-2'
 
 /** The shown row while it is not an open room yet (or could not open). */
 function PendingRoom({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
@@ -326,23 +329,20 @@ function PendingRoom({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
           <div className="text-center">
             <p className="text-xs text-[var(--color-text-muted)]">{text}</p>
             {entry.phase !== 'resolving' && (
-              <button
-                type="button"
-                className={PENDING_BUTTON_CLASS}
-                onClick={() => void homeRooms.retry(entry.address)}
-              >
+              <Button variant="default" size="md" className={PENDING_BUTTON_CLASS} onClick={() => void homeRooms.retry(entry.address)}>
                 Retry
-              </button>
+              </Button>
             )}
             {entry.phase === 'error' && entry.timedOut && (
-              <button
-                type="button"
+              <Button
+                variant="default"
+                size="md"
                 className={`${PENDING_BUTTON_CLASS} ml-2`}
                 data-room-timeout-switch=""
                 onClick={() => roomFailureActions(entry.hostKey).openServer()}
               >
                 Switch to {serverLabelForKey(entry.hostKey)}
-              </button>
+              </Button>
             )}
           </div>
         </div>
