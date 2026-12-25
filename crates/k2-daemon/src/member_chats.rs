@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use k2_core::chat_history::{claude_project_hash, md5_hex, ChatPlaces, ChatSession, Place};
+use k2_core::chat_history::{md5_hex, ChatPlaces, ChatSession, ClaudeFolders, Place};
 use serde_json::Value;
 
 use crate::cli_response::CliResponse;
@@ -26,6 +26,9 @@ pub struct MemberChats {
     reach: Reach,
     /// The workspaces' folders, as a tool may have been given them.
     folders: Vec<String>,
+    claude: std::cell::OnceCell<Vec<ClaudeFolders>>,
+    /// The folders asked about, each looked up once.
+    asked: std::cell::RefCell<HashMap<String, bool>>,
     places: ChatPlaces,
 }
 
@@ -39,20 +42,14 @@ impl MemberChats {
         let reach = Reach::now();
         let listed = k2_core::projects_ops::projects_list().unwrap_or_default().into_iter().map(|p| p.path).filter(|p| reach.has_folder(p));
         let folders = listed.chain(reach.roots().iter().map(|r| r.to_string_lossy().into_owned())).collect();
-        MemberChats { reach, folders, places: ChatPlaces::default() }
+        MemberChats { reach, folders, claude: Default::default(), asked: Default::default(), places: ChatPlaces::default() }
     }
 
     /// Is this chat a registered workspace's?
     pub fn has(&self, provider: &str, id: &str) -> bool {
         let (provider, id) = (provider.trim(), id.trim());
         let places = self.places.of(provider, id);
-        // Cursor files by folder alone. Claude's name for a folder fits more
-        // than one: without the chat's own word it tells nothing.
-        let mut told = places.iter().filter(|p| p.folder.is_some() || provider == "cursor").peekable();
-        match told.peek() {
-            Some(_) => told.any(|p| self.has_place(provider, p)),
-            None => self.known(provider, id),
-        }
+        places.iter().any(|p| self.has_place(provider, p)) || (places.iter().all(|p| p.folder.is_none()) && self.known(provider, id))
     }
 
     /// `provider:id`, as the names and pins are kept.
@@ -60,31 +57,34 @@ impl MemberChats {
         key.split_once(':').is_some_and(|(provider, id)| self.has(provider, id))
     }
 
-    /// A listed chat. The row's folder counts where it is the chat's own
-    /// word; Claude's may be the folder the list was asked for.
+    /// A listed chat. The list has read its folder already, or has it by the
+    /// same rule ([`ClaudeFolders`]).
     pub fn has_row(&self, row: &ChatSession) -> bool {
-        if row.provider != "claude" && !row.archived && !row.project.is_empty() {
-            return self.reach.has_folder(&row.project);
+        if !row.project.is_empty() {
+            return self.in_a_workspace(&row.project);
         }
         self.has(&row.provider, &row.session_id)
     }
 
-    fn has_place(&self, provider: &str, place: &Place) -> bool {
-        match (&place.folder, &place.filed_as) {
-            // A chat that came with a cloned workspace may name a folder of
-            // the computer it came from: then its place here counts.
-            (Some(f), Some(filed)) if !std::path::Path::new(f).exists() => self.reach.has_folder(f) || self.filed(provider, filed),
-            (Some(f), _) => self.reach.has_folder(f),
-            (None, Some(filed)) => self.filed(provider, filed),
-            (None, None) => false,
-        }
+    fn in_a_workspace(&self, folder: &str) -> bool {
+        *self.asked.borrow_mut().entry(folder.to_string()).or_insert_with(|| self.reach.has_folder(folder))
     }
 
-    fn filed(&self, provider: &str, filed: &str) -> bool {
-        self.folders.iter().any(|f| match provider {
-            "cursor" => md5_hex(f.as_bytes()) == filed,
-            _ => claude_project_hash(f) == filed,
-        })
+    fn has_place(&self, provider: &str, place: &Place) -> bool {
+        if place.folder.as_ref().is_some_and(|f| self.in_a_workspace(f)) {
+            return true;
+        }
+        match (&place.filed_as, &place.file) {
+            // A chat that names no folder, or one of another computer, is
+            // where Claude filed it, when that can only be here.
+            (Some(filed), Some(file)) if provider == "claude" => {
+                let ours = self.claude.get_or_init(|| self.folders.iter().map(|f| ClaudeFolders::of(f)).collect());
+                ours.iter().any(|w| w.fits(filed) && w.has(file))
+            }
+            // Cursor files by folder alone.
+            (Some(filed), _) => self.folders.iter().any(|f| md5_hex(f.as_bytes()) == *filed),
+            _ => false,
+        }
     }
 
     /// What K2 itself recorded, for a chat its tool says no folder of: a
