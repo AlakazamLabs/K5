@@ -152,6 +152,13 @@ html[data-style="glass"] .dsl-root .dsl-tile[aria-current="true"]:focus-visible:
 .dsl-root .dsl-tile[data-sel-line="picture"] .dsl-sel-pic { display: block; }
 .dsl-root .dsl-tile[data-sel-line="picture"] .dsl-sel-name { display: none; }
 
+/* Offline, gone or out of reach (another server's agent, a person or
+   channel whose server can't be reached): the rows' one fade, on the
+   picture and its marks; the name in the secondary ink, so it still holds
+   4.5:1 (a faded name wouldn't). */
+.dsl-root .dsl-tile[data-tile-dimmed] > .dsl-pic { opacity: 0.55; }
+.dsl-root .dsl-tile[data-tile-dimmed] .dsl-name { color: var(--color-text-secondary); }
+
 .dsl-root .dsl-name {
   display: block;
   white-space: nowrap;

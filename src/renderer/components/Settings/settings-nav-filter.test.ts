@@ -86,9 +86,10 @@ describe('the cog with the panel on', () => {
     expect(kept).toEqual(back.map((e) => e.id).filter((id) => id !== 'general.keep-daemon-on-quit'))
   })
 
-  it('Preferences lists Themes, Key Bindings, Voice and Accessibility, and This Device Home Sync, Gardens and Background, in that order', () => {
+  it('Preferences lists Themes, Sidebar, Key Bindings, Voice and Accessibility, and This Device Home Sync, Gardens and Background, in that order', () => {
     expect(COMPUTER_PAGES.map((p) => [p.id, p.group])).toEqual([
       ['themes', 'preferences'],
+      ['sidebar', 'preferences'],
       ['keybindings', 'preferences'],
       ['voice', 'preferences'],
       ['accessibility', 'preferences'],

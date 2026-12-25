@@ -18,11 +18,11 @@
 // play (`showHereChip`). People wear the same picture without the agents'
 // marks; a channel its # or lock on the picture.
 
-import { memo, useMemo, type CSSProperties } from 'react'
+import { memo, useEffect, useMemo, type CSSProperties } from 'react'
 import { useHomesStore, type Home, type HomeRow } from '@/stores/homes'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
-import { useHomeChatHost, homeChatRowBadge, homeChatRowInviteOnly } from '@/stores/home-chat'
+import { useHomeChatHost, homeChatRowBadge, homeChatRowInviteOnly, refreshHomeChatPeople } from '@/stores/home-chat'
 import { useGrokBotsStore } from '@/stores/grokbots'
 import { activeHomeHostKey, findWorkspaceForRow, parseHomeAddress } from '@/lib/home-address'
 import { homeChatTarget, isHomeChatRow } from '@/lib/home-chat/address'
@@ -30,6 +30,10 @@ import { matchesElsewhere } from '@/lib/home-chat/people'
 import { grokBotIdFromAddress, isGrokBotAddress } from '@/lib/grokbots'
 import { useHomeRowAvatar, useHomeRowColor } from '@/lib/home-avatars'
 import { openHomeRow } from '@/lib/home-open'
+import { isWebClient } from '@/lib/is-web'
+import { showContextMenu } from '@/lib/context-menu'
+import { moveToGroupItem, runMoveToGroup } from './groups/move-to-group'
+import { removeFromGroupLabel } from './groups/group-copy'
 import { isPinned } from '@/lib/home-row-order'
 import { LOCAL_SCOPE_LABEL } from '@/kessel/server-scope'
 import { showsNeedsYouRing } from '@/lib/agent-status'
@@ -106,7 +110,7 @@ function useHereWorkspace(row: HomeRow): ProjectWithWorkspaces | null {
 
 function HomeRowTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; box: TileBox; hereChip: string | null }): React.JSX.Element {
   if (isHomeChatRow(row)) return <ChatTile home={home} row={row} box={box} hereChip={hereChip} />
-  if (isGrokBotAddress(row.address)) return <GrokTile home={home} row={row} box={box} />
+  if (isGrokBotAddress(row.address)) return <GrokTile home={home} row={row} box={box} hereChip={hereChip} />
   return <AgentRowTile home={home} row={row} box={box} hereChip={hereChip} />
 }
 
@@ -183,6 +187,13 @@ function ChatTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; box:
   const connectedKey = useConnectHostStore((s) => activeHomeHostKey(s.activeHost))
   const hosts = useConnectHostStore((s) => s.hosts)
   const peopleByHost = usePeopleByHost()
+  // As its row: a person's tile reads that server's people (their picture,
+  // name and colour, and "Also on").
+  const personKind = target?.kind === 'person'
+  const chatOn = !!host?.status?.on
+  useEffect(() => {
+    if (hostKey && personKind && chatOn) void refreshHomeChatPeople(hostKey)
+  }, [hostKey, personKind, chatOn])
   if (!target || !hostKey) return null
   const person = target.kind === 'person' ? (host?.people?.people.find((p) => p.ext === target.ext) ?? null) : null
   const name = person?.displayName ?? row.label
@@ -237,13 +248,19 @@ function ChatTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; box:
   )
 }
 
-/** A Grok Bot: its picture and name; it opens its chat. */
-function GrokTile({ home, row, box }: { home: Home; row: HomeRow; box: TileBox }): React.JSX.Element {
+/** A Grok Bot: its picture and name; it opens its chat (as its row: never
+ *  from the web page for another server's), its row's menu (move to a
+ *  group, remove), and another server's pill. */
+function GrokTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; box: TileBox; hereChip: string | null }): React.JSX.Element {
   const hostKey = parseHomeAddress(row.address)?.host ?? ''
   const agentId = grokBotIdFromAddress(row.address) ?? ''
   const selected = useHomeRowOnScreen(row, null)
   const avatarUrl = useHomeRowAvatar(row.address)
   const color = useHomeRowColor(row.address) ?? OTHER_SERVER_AVATAR_COLOR
+  const connectedKey = useConnectHostStore((s) => activeHomeHostKey(s.activeHost))
+  const hosts = useConnectHostStore((s) => s.hosts)
+  const onConnected = hostKey === connectedKey
+  const remoteOnWeb = isWebClient() && !onConnected
   return (
     <TileView
       id={row.address}
@@ -254,12 +271,21 @@ function GrokTile({ home, row, box }: { home: Home; row: HomeRow; box: TileBox }
       unread={null}
       needsYou={false}
       selected={selected}
+      dimmed={remoteOnWeb}
+      server={onConnected ? hereChip : serverLabelFor(hostKey, hosts)}
       color={color}
-      attrs={{ 'data-home-tile': row.address }}
+      action={remoteOnWeb ? 'Open this Grok Bot from the desktop app' : null}
+      attrs={{ 'data-home-tile': row.address, 'data-home-tile-grok': '' }}
       onOpen={() => {
-        if (agentId) useGrokBotsStore.getState().openChat({ hostKey, agentId })
+        if (!remoteOnWeb && agentId) useGrokBotsStore.getState().openChat({ hostKey, agentId })
       }}
-      onContextMenu={(e) => void homeRowContextMenu(e, home, row)}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        void showContextMenu([moveToGroupItem(useHomesStore.getState().homes, home, row), { id: 'home-remove', label: removeFromGroupLabel(home.name) }]).then((clicked) => {
+          if (runMoveToGroup(clicked, home, row)) return
+          if (clicked === 'home-remove') useHomesStore.getState().removeRow(home.id, row.address)
+        })
+      }}
       avatar={
         <ProjectAvatar projectPath={`home:${row.address}`} projectName={row.label} projectColor={color} iconUrl={avatarUrl} size={box.m.picture} letterScale={TILE_LETTER_SCALE} fetchIcon={false} tile />
       }

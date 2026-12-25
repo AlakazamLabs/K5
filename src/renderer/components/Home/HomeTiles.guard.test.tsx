@@ -319,9 +319,10 @@ describe('guard: the tiles rail\'s foot', () => {
     expect(rail).toContain("data-rail-foot-frost={tiles ? '' : undefined}")
     // The foot hides what's under it: 16px of fade, then the nav's fill at full strength (Glass frosted, Terminal solid).
     const css = readFileSync(join(HERE, 'home-rail-foot.css'), 'utf8')
-    expect(css).toMatch(/\[data-rail-foot-frost\] \{\s*background: linear-gradient\(to bottom, transparent 0, var\(--tile-fill, var\(--color-bg-surface\)\) 16px\)/)
-    expect(css).toMatch(/html\[data-style="glass"\] \[data-rail-foot-frost\] \{[^}]*backdrop-filter: blur\(var\(--material-blur\)\)/)
-    expect(css).toMatch(/html\[data-style="terminal"\] \[data-rail-foot-frost\] \{[^}]*var\(--color-bg-surface\) 16px/)
+    // On a layer behind the foot (::before), so the fade mask never clips what the foot holds.
+    expect(css).toMatch(/\[data-rail-foot-frost\]::before \{[^}]*background: linear-gradient\(to bottom, transparent 0, var\(--tile-fill, var\(--color-bg-surface\)\) 16px\)/)
+    expect(css).toMatch(/html\[data-style="glass"\] \[data-rail-foot-frost\]::before \{[^}]*backdrop-filter: blur\(var\(--material-blur\)\)/)
+    expect(css).toMatch(/html\[data-style="terminal"\] \[data-rail-foot-frost\]::before \{[^}]*var\(--color-bg-surface\) 16px/)
   })
 })
 

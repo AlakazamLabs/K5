@@ -141,6 +141,9 @@ export interface GroupSwipeStripProps {
   groupId: string
   /** A neighbouring group's cheap rows (inert, drawn ahead of a swipe). */
   renderNeighbour(group: Home): React.ReactNode
+  /** What `renderNeighbour` draws by (tiles or the list): a change redraws
+   *  the neighbouring groups, which are otherwise drawn once. */
+  renderKey?: string
   /** The list itself. */
   children: React.ReactNode
 }
@@ -155,6 +158,8 @@ const Neighbour = memo(function Neighbour({
   group: Home
   side: -1 | 1
   render: (group: Home) => React.ReactNode
+  /** Read by the memo only: a new key redraws the group. */
+  renderKey?: string
 }): React.JSX.Element {
   return (
     <div
@@ -168,10 +173,10 @@ const Neighbour = memo(function Neighbour({
       {render(group)}
     </div>
   )
-}, (a, b) => a.group === b.group && a.side === b.side)
+}, (a, b) => a.group === b.group && a.side === b.side && a.renderKey === b.renderKey)
 
 /** The agent list, with the groups either side of it beside it. */
-export function GroupSwipeStrip({ variant, groupId, renderNeighbour, children }: GroupSwipeStripProps): React.JSX.Element {
+export function GroupSwipeStrip({ variant, groupId, renderNeighbour, renderKey, children }: GroupSwipeStripProps): React.JSX.Element {
   const homes = useHomesStore((s) => s.homes)
   const ref = useRef<HTMLDivElement>(null)
   useStripMotion(ref, groupId)
@@ -181,8 +186,8 @@ export function GroupSwipeStrip({ variant, groupId, renderNeighbour, children }:
   return (
     <div ref={ref} className="relative flex min-h-0 w-full flex-1 flex-col" data-group-swipe-strip={variant}>
       {children}
-      {prev && <Neighbour key={prev.id} group={prev} side={-1} render={renderNeighbour} />}
-      {next && <Neighbour key={next.id} group={next} side={1} render={renderNeighbour} />}
+      {prev && <Neighbour key={prev.id} group={prev} side={-1} render={renderNeighbour} renderKey={renderKey} />}
+      {next && <Neighbour key={next.id} group={next} side={1} render={renderNeighbour} renderKey={renderKey} />}
     </div>
   )
 }

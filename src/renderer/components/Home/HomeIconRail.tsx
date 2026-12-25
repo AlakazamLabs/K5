@@ -306,6 +306,7 @@ export default function HomeIconRail({ tiles = false }: { tiles?: boolean } = {}
         <GroupSwipeStrip
           variant="rail"
           groupId={home.id}
+          renderKey={tiles ? 'tiles' : 'list'}
           renderNeighbour={(g) => (tiles && g.rows.length > 0 ? <HomeRailTiles home={g} rows={displayRows(g)} preview /> : <RailRowShells home={g} />)}
         >
           {tiles && home.rows.length > 0 ? (

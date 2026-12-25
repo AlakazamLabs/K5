@@ -640,7 +640,7 @@ export default function HomeSidebar({ tiles = false }: { tiles?: boolean } = {})
           bottom edge (a little above the row, per Style), not all above it. The sideways swipe moves it as one strip with the
           group it heads to (groups/GroupSwipeSlide). */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden" data-home-list-stage="" data-group-swipe-stage="">
-      <GroupSwipeStrip variant="nav" groupId={home.id} renderNeighbour={(g) => <HomeRowShells home={g} tiles={tiles} />}>
+      <GroupSwipeStrip variant="nav" groupId={home.id} renderKey={tiles ? 'tiles' : 'list'} renderNeighbour={(g) => <HomeRowShells home={g} tiles={tiles} />}>
       <ScrollEdgeFrame
         className="flex-1 min-h-0"
         scrollClassName="overflow-y-auto overflow-x-hidden pt-1"

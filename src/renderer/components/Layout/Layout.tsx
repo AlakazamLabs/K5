@@ -8,6 +8,7 @@ import { usePanelsStore } from '../../stores/panels'
 import AnimatedDrawer from './AnimatedDrawer'
 import { useSidebarFloorMotion } from './sidebar-floor-motion'
 import { useSidebarMovesPages } from './sidebar-moves-pages'
+import { useFirstChildWidth } from './first-child-width'
 import { GapEdgeLayer } from './GapEdge'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
 import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
@@ -73,8 +74,12 @@ export default function Layout({
   const isCollapsed = useSidebarStore((s) => s.isCollapsed)
   // The resize edges' layer, over the row (GapEdge).
   const [edgeLayer, setEdgeLayer] = useState<HTMLDivElement | null>(null)
-  // Browser pages beside it are placed again when it opens, closes or resizes.
-  useSidebarMovesPages(isCollapsed, sidebarWidth)
+  // Browser pages beside it are placed again when it opens, closes or resizes;
+  // collapsed, when the rail's own width changes (48px, or the tiles rail's
+  // wider column: tiles on or off, Home or Server view).
+  const rowRef = useRef<HTMLDivElement>(null)
+  const railWidth = useFirstChildWidth(rowRef, isCollapsed)
+  useSidebarMovesPages(isCollapsed, isCollapsed ? railWidth : sidebarWidth)
 
   const leftPanelOpen = usePanelsStore((s) => s.leftPanelOpen)
   const rightPanelOpen = usePanelsStore((s) => s.rightPanelOpen)
@@ -107,6 +112,7 @@ export default function Layout({
 
       {/* Content area — ST3: sidebar | panes gap (0 in Terminal) */}
       <div
+        ref={rowRef}
         className={`relative ${desktop ? DESKTOP_ROW_CLASS : 'flex flex-1 overflow-hidden gap-[var(--gap-pane)]'}`}
         data-desktop-shell={desktop ? '' : undefined}
         data-sidebar-top={desktop && hasDesktopSidebarTop() ? '' : undefined}
