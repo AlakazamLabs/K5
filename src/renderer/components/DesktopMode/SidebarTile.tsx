@@ -332,8 +332,12 @@ export interface TileViewProps {
    *  the picture (the phone's Home grid), its whole name its own tip, and
    *  ", on <server>" in the tile's accessible name. */
   server?: string | null
-  /** Offline or gone: drawn at the rows' dimmed strength. */
+  /** Offline or gone: the picture drawn at the rows' dimmed strength (the
+   *  pill and the name stay readable). */
   dimmed?: boolean
+  /** Why it can't be reached now ("Depot is offline"): in place of the
+   *  action in the tip and of ", on <server>" in the accessible name. */
+  why?: string | null
   /** What a click does, when it isn't plainly "open" (another server's row):
    *  after the state in the tip. */
   action?: string | null
@@ -367,8 +371,8 @@ export function TileView(p: TileViewProps): React.JSX.Element {
   const said = [p.name, mark ? markTitle : '', unread && unread.count > 0 ? `${unread.count} unread${unread.muted ? ' (muted)' : ''}` : '', waiting > 0 ? `${waiting} waiting on you` : ''].filter(Boolean)
   const lead = p.zone ? `${p.zone} · ` : ''
   const on = server ? `on ${server}` : ''
-  const label = lead + [...said, p.extraLabel ?? '', on].filter(Boolean).join(', ')
-  const tipText = lead + [...said, p.action ?? ''].filter(Boolean).join(' · ')
+  const label = lead + [...said, p.extraLabel ?? '', p.why || on].filter(Boolean).join(', ')
+  const tipText = lead + [...said, p.why || p.action || ''].filter(Boolean).join(' · ')
   return (
     <button
       type="button"

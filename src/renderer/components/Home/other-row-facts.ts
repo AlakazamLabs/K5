@@ -17,6 +17,19 @@ import { homeRooms } from '@/stores/home-rooms'
 import { useHomeRowOnScreen } from './home-row-on-screen'
 import { useRoomRowFacts, useRowStatus } from './home-room'
 import { OTHER_SERVER_AVATAR_COLOR, otherRowOpenTitle } from './HomeSidebar'
+import { useConnectHostStore } from '@/stores/connect-host'
+import { LOCAL_SCOPE_LABEL } from '@/kessel/server-scope'
+import { railServerLabel } from '@/lib/desktop-mode/sidebar-tiles'
+import type { RowStatusKind } from '@/lib/home-status'
+
+/** Why an agent that can't be reached can't (its server offline, or the
+ *  agent gone from its server), in the words its row's tip and its tile's
+ *  tip and name all use; null when it can be. Never an "Open". */
+export function unreachableWhy(kind: RowStatusKind, server: string): string | null {
+  if (kind === 'offline') return `${server} is offline`
+  if (kind === 'not-found') return `gone from ${server}`
+  return null
+}
 
 export function useOtherRowFacts(row: HomeRow) {
   const { status, place, onConnected } = useRowStatus(row)
@@ -68,7 +81,12 @@ export function useOtherRowFacts(row: HomeRow) {
           : status.kind === 'not-found'
             ? `${row.label} is not on this server any more`
             : `Open ${row.label}`
-  const title = status.note ? `${base} (${status.note})` : base
+  // This window's server by name when the row is on it (a gone agent says
+  // where it was), else the row's own server.
+  const hereName = useConnectHostStore((s) => railServerLabel(s.activeHost, LOCAL_SCOPE_LABEL))
+  const why = unreachableWhy(status.kind, place ?? hereName ?? 'this server')
+  const said = why === null ? base : status.kind === 'not-found' ? `${row.label} is ${why}` : why
+  const title = status.note ? `${said} (${status.note})` : said
   // The agent's picture from this computer's cache (data URL), or null.
   const avatarUrl = useHomeRowAvatar(row.address)
   // The people on this row are that server's: their pictures are the ones
@@ -80,5 +98,5 @@ export function useOtherRowFacts(row: HomeRow) {
   }, [onConnected, rowHost])
   // Its own color (a validated `#rrggbb` from that server's listing), else muted.
   const color = useHomeRowColor(row.address) ?? OTHER_SERVER_AVATAR_COLOR
-  return { status, place, onConnected, isActive, view, badges, reach, canOpen, title, avatarUrl, peopleScope, color }
+  return { status, place, hereName, onConnected, isActive, view, badges, reach, canOpen, title, why, avatarUrl, peopleScope, color }
 }

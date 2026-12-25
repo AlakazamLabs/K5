@@ -154,9 +154,10 @@ html[data-style="glass"] .dsl-root .dsl-tile[aria-current="true"]:focus-visible:
 
 /* Offline, gone or out of reach (another server's agent, a person or
    channel whose server can't be reached): the rows' one fade, on the
-   picture and its marks; the name in the secondary ink, so it still holds
-   4.5:1 (a faded name wouldn't). */
-.dsl-root .dsl-tile[data-tile-dimmed] > .dsl-pic { opacity: 0.55; }
+   picture only. The server pill and the marks keep their own strength and
+   the name takes the secondary ink, so both still hold 4.5:1 (faded, the
+   pill fell under it). */
+.dsl-root .dsl-tile[data-tile-dimmed] [data-tile-avatar] { opacity: 0.55; }
 .dsl-root .dsl-tile[data-tile-dimmed] .dsl-name { color: var(--color-text-secondary); }
 
 .dsl-root .dsl-name {

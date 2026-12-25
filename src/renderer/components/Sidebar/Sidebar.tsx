@@ -245,7 +245,7 @@ export function AgentRowButton({
   onClick: () => void
   onContextMenu: (e: React.MouseEvent) => void
   title?: string
-  /** Paint the row muted (an agent whose server is offline). */
+  /** Muted (offline, gone, unreachable): the picture fades; the name in the secondary ink and the chip hold 4.5:1. */
   dimmed?: boolean
   /** The agent needs you: its avatar wears the steady needs-you ring
    *  (`showsNeedsYouRing` of the view its status cluster draws;
@@ -259,9 +259,9 @@ export function AgentRowButton({
     rowTip === undefined ? showTitleIfCutOff(e) : e.currentTarget.removeAttribute('title')
   return (
     <button
-      className={`w-full flex items-stretch gap-2.5 px-3 py-2 text-left text-sm text-[var(--color-text-primary)] transition-colors ${
+      className={`w-full flex items-stretch gap-2.5 px-3 py-2 text-left text-sm ${dimmed ? 'text-[var(--color-text-secondary)]' : 'text-[var(--color-text-primary)]'} transition-colors ${
         isActive ? 'bg-white/[0.06]' : 'hover:bg-white/[0.04]'
-      }${dimmed ? ' opacity-60' : ''}`}
+      }`}
       style={{
         borderLeft: isActive ? `2px solid ${color}` : '2px solid transparent'
       }}
@@ -271,9 +271,9 @@ export function AgentRowButton({
       aria-current={isActive ? 'true' : undefined}
       data-agent-row=""
       data-nav-agent-row=""
-      data-needs-you={needsYou ? '' : undefined}
+      data-needs-you={needsYou ? '' : undefined} data-row-dimmed={dimmed ? '' : undefined}
     >
-      <div className="flex items-center flex-shrink-0 self-center" data-agent-row-avatar="">{avatar}</div>
+      <div className={`flex items-center flex-shrink-0 self-center${dimmed ? ' opacity-60' : ''}`} data-agent-row-avatar="">{avatar}</div>
       <div className="flex flex-col justify-center min-w-0 flex-1">
         <div className="flex items-center gap-2 w-full leading-4">
           {/* The full name on hover when it is cut off, tips on or off,

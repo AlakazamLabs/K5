@@ -117,6 +117,16 @@ export async function homeChatRowMenu(
  *  column, so people and channels carry their number like agents, and "-"
  *  like them when there is no slot (past ten, unpinned in a pinned group,
  *  or no index given). */
+/** Why a person or channel can't be reached now (no chat on its server, the
+ *  server not answering, chat unavailable there), in the words its row's tip
+ *  and its tile's tip and name both use; null when it can be. */
+export function homeChatWhy(host: { statusError?: unknown; status?: { on: boolean } | null; summary?: { chat?: string } | null } | null | undefined, place: string): string | null {
+  if (host?.status !== null && host?.status !== undefined && !host.status.on) return `No chat on ${place}`
+  if (host?.statusError) return `${place} can’t be reached`
+  if (host?.summary?.chat === 'unavailable') return `Chat isn’t available on ${place}`
+  return null
+}
+
 export function HomeChatHomeRow({ home, row, index }: { home: Home; row: HomeRow; index?: number }): JSX.Element | null {
   const target = homeChatTarget(row)
   const hostKey = target?.hostKey ?? null
@@ -144,13 +154,11 @@ export function HomeChatHomeRow({ home, row, index }: { home: Home; row: HomeRow
   // one of your servers.
   const showChip = hostKey !== connectedKey || also.length > 0
   const place = serverLabelFor(hostKey, hosts)
-  const title = noChat
-    ? `No chat on ${place}`
-    : unreachable
-      ? `${place} can’t be reached`
-      : target.kind === 'person'
-        ? `Message ${name} on ${place}`
-        : `Open ${inviteOnly ? 'invite-only channel' : 'channel'} ${name} on ${place}`
+  const title =
+    homeChatWhy(host, place) ??
+    (target.kind === 'person'
+      ? `Message ${name} on ${place}`
+      : `Open ${inviteOnly ? 'invite-only channel' : 'channel'} ${name} on ${place}`)
 
   return (
     <div

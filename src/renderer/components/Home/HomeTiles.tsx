@@ -55,7 +55,7 @@ import {
 import { AgentTile, TileView, useWidth } from '@/components/DesktopMode/SidebarTile'
 import ProjectAvatar, { cachedProjectIcon } from '@/components/Sidebar/ProjectAvatar'
 import { HomeChatChannelGlyph, HomeChatPersonAvatar } from '@/components/HomeChat/HomeChatGlyphs'
-import { homeChatRowMenu, openHomeChatRow, usePeopleByHost } from '@/components/HomeChat/HomeChatRow'
+import { homeChatRowMenu, homeChatWhy, openHomeChatRow, usePeopleByHost } from '@/components/HomeChat/HomeChatRow'
 import { serverLabelFor } from '@/components/HomeChat/serverLabel'
 import { chamferCutFor } from '@/components/Thread/chamfer'
 import { NAV_ROW_TEXT_INSET, RowDropLine, type RowDragReorder } from '@/components/Sidebar/row-drag-reorder'
@@ -133,11 +133,11 @@ function AgentRowTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; 
       />
     )
   }
-  return <OtherAgentTile home={home} row={row} box={box} />
+  return <OtherAgentTile home={home} row={row} box={box} hereChip={hereChip} />
 }
 
 /** An agent on another server (or not live here): its server's facts. */
-function OtherAgentTile({ home, row, box }: { home: Home; row: HomeRow; box: TileBox }): React.JSX.Element {
+function OtherAgentTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; box: TileBox; hereChip: string | null }): React.JSX.Element {
   const f = useOtherRowFacts(row)
   const mark = tileMark(f.view)
   const unread = f.badges && (f.badges.unread > 0 || f.badges.waiting > 0) ? { count: f.badges.unread, muted: !!f.badges.muted, waiting: f.badges.waiting } : null
@@ -153,8 +153,11 @@ function OtherAgentTile({ home, row, box }: { home: Home; row: HomeRow; box: Til
       needsYou={showsNeedsYouRing(f.view)}
       selected={f.isActive}
       dimmed={f.status.kind === 'offline' || f.status.kind === 'not-found'}
-      server={f.place}
+      // A gone agent of this server keeps this server's pill, as its
+      // neighbours do, so the names share one line.
+      server={f.place ?? (f.status.kind === 'not-found' ? hereChip : null)}
       color={f.color}
+      why={f.why}
       action={f.title}
       attrs={{ 'data-home-tile': row.address, 'data-row-status': f.status.kind }}
       onOpen={() => {
@@ -218,6 +221,7 @@ function ChatTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; box:
       needsYou={false}
       selected={selected}
       dimmed={greyed}
+      why={homeChatWhy(host, place)}
       server={server}
       action={target.kind === 'person' ? null : inviteOnly ? 'Invite-only channel' : 'Channel'}
       attrs={{ 'data-home-tile': row.address, 'data-home-tile-chat': target.kind }}

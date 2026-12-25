@@ -192,10 +192,16 @@ describe('nav rows never dim their text for being unselected', () => {
 })
 
 describe('states that still look different, through their own rules', () => {
-  it('a row whose server is unreachable still fades', () => {
-    expect(row('rest', true).className).toMatch(/\bopacity-60\b/)
+  it('a row whose server is unreachable still fades its picture; its name takes the secondary ink', () => {
+    const pic = (b: HTMLElement): string => b.querySelector('[data-agent-row-avatar]')!.className
+    let b = row('rest', true)
+    expect(pic(b)).toMatch(/\bopacity-60\b/)
+    expect(b.className).not.toMatch(/\bopacity-/)
+    expect(b.className).toContain('text-[var(--color-text-secondary)]')
     cleanup()
-    expect(row('selected', true).className).toMatch(/\bopacity-60\b/)
+    b = row('selected', true)
+    expect(pic(b)).toMatch(/\bopacity-60\b/)
+    expect(b.className).not.toMatch(/\bopacity-/)
     cleanup()
     expect(row('rest').className).not.toMatch(/\bopacity-/)
     cleanup()

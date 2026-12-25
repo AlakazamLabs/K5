@@ -1468,8 +1468,10 @@ describe('the color of a row on another server', () => {
     // Offline keeps its own color and its dimming.
     expect(rowOf('Dee').querySelector('[data-row-status]')?.getAttribute('data-row-status')).toBe('offline')
     expect(fillOf(rowOf('Dee'))).toBe('rgb(170, 187, 204)')
-    expect(rowOf('Dee').className).toContain('opacity-60')
-    expect(rowOf('Bee').className).not.toContain('opacity-60')
+    // The picture fades; the name and chip keep 4.5:1 (secondary ink, no fade).
+    expect(rowOf('Dee').querySelector('[data-agent-row-avatar]')!.className).toContain('opacity-60')
+    expect(rowOf('Dee').className).not.toContain('opacity-60')
+    expect(rowOf('Bee').querySelector('[data-agent-row-avatar]')!.className).not.toContain('opacity-60')
   })
 
   it('icon rail: the same colors, and the offline icon stays dimmed', async () => {

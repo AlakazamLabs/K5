@@ -92,7 +92,7 @@ describe('guard: the collapsed rail\'s width re-places the pages beside it', () 
 describe('guard: offline, gone or unreachable tiles dim', () => {
   it('the picture fades and the name takes the secondary ink', () => {
     const css = noComments(read('../DesktopMode/desktop-sidebar-tiles.css'))
-    expect(rule(css, '.dsl-root .dsl-tile[data-tile-dimmed] > .dsl-pic')).toMatch(/opacity:\s*0\.55/)
+    expect(rule(css, '.dsl-root .dsl-tile[data-tile-dimmed] [data-tile-avatar]')).toMatch(/opacity:\s*0\.55/)
     expect(rule(css, '.dsl-root .dsl-tile[data-tile-dimmed] .dsl-name')).toMatch(/color:\s*var\(--color-text-secondary\)/)
   })
 })
