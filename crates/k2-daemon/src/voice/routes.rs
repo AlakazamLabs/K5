@@ -573,7 +573,8 @@ fn rooms_view(c: &Caller, owner_token: &str) -> CliResponse {
         // 0.46.11: an agent on this server holds "Read call transcripts", so
         // K2's recording notice says "Agents on this server may read the
         // transcript." (every login's client reads it, Voice & Chat only too).
-        "agentReaders": super::transcripts::any_reader(),
+        // Always there, true or false: a client says nothing without it.
+        "agentReaders": super::transcripts::notice_names_agents(),
     }))
 }
 
@@ -639,7 +640,7 @@ fn recording_view() -> Value {
         "consentSheet": k2_core::recording::consent_sheet(),
         // 0.46.11: agents that may read the rooms' transcripts (the notice
         // says so while any does), and the line K2's notice shows.
-        "agentReaders": super::transcripts::any_reader(),
+        "agentReaders": super::transcripts::notice_names_agents(),
         "agentReadersLine": k2_core::voice_transcripts::AGENT_READERS_LINE,
     })
 }
@@ -1179,7 +1180,7 @@ fn recording_controls(c: &Caller, owner_token: &str, b: &Value) -> CliResponse {
             let facts = ControlsFacts {
                 dm,
                 voice_chat: p.role == Role::VoiceChat,
-                agent_readers: super::transcripts::any_reader(),
+                agent_readers: super::transcripts::notice_names_agents(),
                 recording_enabled: seen(k2_core::tool_hook::sew_wire::recording::POLICY_ENABLED),
                 recording_dm_enabled: seen(k2_core::tool_hook::sew_wire::recording::POLICY_DM_ENABLED),
             };

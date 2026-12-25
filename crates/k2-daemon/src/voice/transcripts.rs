@@ -74,10 +74,11 @@ pub fn is_post_route(p: &str) -> bool {
     POST_ROUTES.contains(&p)
 }
 
-/// Does any agent on this server hold the switch? The K2 recording notice
-/// then says "Agents on this server may read the transcript."
-pub fn any_reader() -> bool {
-    store::any_reader()
+/// Does K2's recording notice say "Agents on this server may read the
+/// transcript."? Also while the switches can't be read. For what people are
+/// told only; an agent's right is `store::can_read`.
+pub fn notice_names_agents() -> bool {
+    store::notice_names_agents()
 }
 
 fn error(status: u16, code: &str, hint: impl Into<String>) -> CliResponse {

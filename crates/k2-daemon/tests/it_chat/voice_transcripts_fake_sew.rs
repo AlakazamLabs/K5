@@ -237,6 +237,20 @@ async fn agents_review_the_k5_rooms_transcripts_on_their_switch() {
     // Every client's notice now names agents.
     let r = call(d.port, "GET", "/cli/voice/rooms", OWNER, "", None).await;
     assert_eq!(r.body["agentReaders"], true);
+    // While the switches can't be read: the notice names agents, and none may read.
+    let table = |s: &str| k2_core::voice_transcripts::with_store(|c| c.execute_batch(s).map_err(|e| e.to_string())).unwrap();
+    table("ALTER TABLE voice_transcript_readers RENAME TO set_aside");
+    let r = call(d.port, "GET", "/cli/voice/rooms", OWNER, "", None).await;
+    assert_eq!((r.status, r.body["agentReaders"].clone()), (200, json!(true)), "{}", r.body);
+    let r = call(d.port, "GET", "/cli/voice/status", OWNER, "", None).await;
+    assert_eq!((r.status, r.body["recording"]["agentReaders"].clone()), (200, json!(true)), "{}", r.body);
+    let asked = env.sew.log().matches("/mgmt/v1/recordings/71/transcript").count();
+    let r = call(d.port, "GET", "/cli/voice/transcript", &p_scribe, "id=71", None).await;
+    assert_eq!((r.status, code(&r)), (403, "transcripts_read_off"), "{}", r.body);
+    assert_eq!(env.sew.log().matches("/mgmt/v1/recordings/71/transcript").count(), asked, "nothing was asked for");
+    table("ALTER TABLE set_aside RENAME TO voice_transcript_readers");
+    let r = call(d.port, "GET", "/cli/voice/transcript", &p_scribe, "id=71", None).await;
+    assert_eq!(r.status, 200, "as before: {}", r.body);
 
     // A Voice & Chat only login never records.
     let vc = login("vic", Role::VoiceChat);

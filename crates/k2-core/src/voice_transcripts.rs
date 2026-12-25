@@ -81,7 +81,9 @@ fn store_exists() -> bool {
 
 // ── the switch ───────────────────────────────────────────────────────
 
-/// Does this workspace's agent hold "Read call transcripts"?
+/// Does this workspace's agent hold "Read call transcripts"? The RIGHT: what
+/// can't be read is no. What people are told is a question of its own
+/// ([`notice_names_agents`]), and there it is yes.
 pub fn can_read(workspace_id: &str) -> bool {
     if !store_exists() {
         return false;
@@ -96,12 +98,17 @@ pub fn can_read_in(conn: &Connection, workspace_id: &str) -> Result<bool, String
         .map_err(|e| e.to_string())
 }
 
-/// Does any agent on this server hold the switch? (The recording notice says so.)
-pub fn any_reader() -> bool {
-    if !store_exists() {
+/// Does the recording notice say that agents may read the transcript? Yes
+/// while an agent holds the switch, and also while that can't be read: people
+/// are never told "No agent" on a guess. Only what people are told goes by
+/// this; whether an agent may read is [`can_read`], and there it is no.
+pub fn notice_names_agents() -> bool {
+    // No store yet is known: nobody ever turned the switch on. A store that
+    // can't be looked at isn't.
+    if matches!(crate::paths::k2_home().join("skin.db").try_exists(), Ok(false)) {
         return false;
     }
-    crate::skin::with_skin_conn(any_reader_in).unwrap_or(false)
+    crate::skin::with_skin_conn(any_reader_in).unwrap_or(true)
 }
 
 pub fn any_reader_in(conn: &Connection) -> Result<bool, String> {
@@ -335,6 +342,55 @@ mod tests {
         assert!(set_reader_in(&c, "ws-a", false, "admin:ada", 4).unwrap());
         assert!(!can_read_in(&c, "ws-a").unwrap());
         assert!(subscriptions_in(&c).unwrap().is_empty(), "an agent that can't read gets no notes");
+    }
+
+    /// While the switches can't be read, people are told that agents may read,
+    /// and no agent may.
+    #[test]
+    fn what_cant_be_read_is_yes_for_the_notice_and_no_for_the_right() {
+        let _home = crate::test_env::TempHome::new();
+        let said = || (notice_names_agents(), can_read("ws-a"));
+        assert_eq!(said(), (false, false), "no store yet");
+        assert!(set_reader("ws-b", true, "owner").unwrap() && set_reader("ws-b", false, "owner").unwrap());
+        assert_eq!(said(), (false, false), "a store, and no agent holds the switch");
+        set_reader("ws-a", true, "owner").unwrap();
+        assert_eq!(said(), (true, true));
+        // The table can't be read, first with a holder in it, then without.
+        let sql = |s: &str| crate::skin::with_skin_conn(|c| c.execute_batch(s).map_err(|e| e.to_string())).unwrap();
+        for empty in [false, true] {
+            if empty {
+                set_reader("ws-a", false, "owner").unwrap();
+            }
+            sql("ALTER TABLE voice_transcript_readers RENAME TO set_aside");
+            assert_eq!(said(), (true, false), "unreadable, empty: {empty}");
+            sql("ALTER TABLE set_aside RENAME TO voice_transcript_readers");
+            assert_eq!(said(), (!empty, !empty), "readable again");
+        }
+        // The whole store can't be read.
+        crate::skin::close_cached_connection();
+        let db = crate::paths::k2_home().join("skin.db");
+        for side in ["skin.db-wal", "skin.db-shm"] {
+            let _ = std::fs::remove_file(crate::paths::k2_home().join(side));
+        }
+        std::fs::write(&db, "not a database, and long enough to be looked at as one. ".repeat(40)).unwrap();
+        assert_eq!(said(), (true, false), "a store that isn't one");
+        crate::skin::close_cached_connection();
+    }
+
+    /// Its folder can't be looked into: that is no "there is none".
+    #[cfg(unix)]
+    #[test]
+    fn a_store_that_cant_be_looked_at_isnt_a_missing_one() {
+        let _home = crate::test_env::TempHome::new();
+        crate::skin::close_cached_connection();
+        let home = crate::paths::k2_home();
+        if home.exists() {
+            std::fs::remove_dir_all(&home).unwrap();
+        }
+        std::fs::write(&home, "a file where the folder belongs").unwrap();
+        assert_eq!((notice_names_agents(), can_read("ws-a")), (true, false));
+        std::fs::remove_file(&home).unwrap();
+        assert_eq!((notice_names_agents(), can_read("ws-a")), (false, false), "no folder, no store");
     }
 
     #[test]
