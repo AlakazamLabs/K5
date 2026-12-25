@@ -3,96 +3,44 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
-## 0.47.7-rc.6 — Test release
-
-- **The sixth test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. K5 offers it as an update only where "Get beta updates" is on (Settings).
-- **New since 0.47.7-rc.5:**
-  - **Agents as tiles or as a list:** under Preferences > Sidebar in Settings, "Show agents as tiles" is now your own choice, for Home and for a single server. It follows you to your other computers. The first nine agents appear as tiles, as on the phone.
-  - **Calmer tiles:** they're a little larger, a dot means there are unread messages, and a line in the agent's color marks the one you have selected.
-  - **Groups and search right under the tiles:** with tiles on, the sidebar of a single server shows the first nine agents as tiles, then the focus group picker with the search, then your other agents as a list that scrolls by itself.
-  - **More room in the Server view:** a collapsed sidebar now hides completely. Move the mouse to the left edge and it slides in; a thin orange line there means somebody needs you.
-  - **Desktop mode with Sessions in the Thread:** with both on, the Chat window shows the agent's sessions, and you swap between them there. They're no longer windows of their own. With either one off, your windows are back where they were.
-  - **Notifications in Desktop mode** appear at the bottom right, above the bar.
-  - **Calls:** when a call is waiting for your recording answer while K5 isn't in front, K5 shows a desktop notification.
-  - **Chat 0.11.13:** the chat program is updated. When a newer one is ready, owners and admins get a card in Thread that updates it with one tap.
-  - **Projects:** when an agent creates a project with `k5 project create`, its workspace is added as the first member and point of contact.
-  - **Handing over a Service:** roles keep their folder limits on the new workspace.
-  - **Remove workspace:** saves a copy of your current Aider settings aside when restoring earlier files.
-- **Fixed since rc.5:**
-  - The sidebar and the drawers can be resized at the gap beside them, also next to a web page.
-  - A web page no longer covers the sign-in screen.
-  - Home: opening an agent on another server signs you in with your saved password when that's all that's missing, and tries again by itself. If it still hasn't opened after 12 seconds, K5 says so, with Retry and a button to switch to that server.
-  - An agent, person or channel that can't be reached says why when you point at it, and its name stays readable.
-  - Notifications stay where they appeared, and a click beside one reaches what's under it.
-  - Desktop mode: a window with a web page no longer flashes black while you drag it.
-  - The report window opens only when both Shift keys are pressed close together, no longer while you take a screenshot.
-
-## 0.47.7-rc.5 — Test release
-
-- **The fifth test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. K5 offers it as an update only where "Get beta updates" is on (Settings).
-- **New since 0.47.7-rc.4:**
-  - **A narrower rail:** the collapsed sidebar is now as wide as the window buttons.
-  - **Tiles show their server:** each agent tile names its server in a small pill, as on the phone's Home.
-  - **Agent tiles look like the phone's:** the desktop's agent tiles now match the phone's Home tiles.
-  - **As many sidecars as your computer's memory allows:** a workspace no longer stops at 8 sidecars.
-  - **Each session shows its model:** the model a Claude or Antigravity session is using appears with the session, also after the server restarts.
-  - **A clear notice when an agent's login has expired:** the session says it isn't signed in, and the people who run that agent get one push.
-- **Fixed since rc.4:**
-  - Frames inside K5 show only K5's own pages.
-  - In Glass, the keyboard focus on the selected tile is easy to see.
-  - Model names read clearly: an alias names its model family, and an Antigravity model its own name.
-
-## 0.47.7-rc.4 — Test release
-
-- **The fourth test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. K5 offers it as an update only where "Get beta updates" is on (Settings); everyone else stays on 0.47.6.
-- **New since 0.47.7-rc.3:**
-  - **New terminal engine** (Settings, off by default; the Owner or an Admin turns it on): agent chats now run on it too. K5 Agent's own sessions keep the current one. On a Linux server that gives each agent its own identity, that agent's terminals run on it as well; agents with a folder fence keep the current engine.
-  - **Programs in a K5 terminal can tell they run in K5:** TERM_PROGRAM is K5, TERM_PROGRAM_VERSION the version.
-  - **The Owner can allow an agent's use of a vault key on compute from any of their devices,** the phone included.
-  - Antigravity sessions show when they're working, like the other agents: in the tabs, the workspace list and the Thread. It needs Antigravity 1.5.30 or newer, and works on Mac and Linux servers for now.
-  - A retired agent now has a Bring back… button on its row in the sidebar, so you can bring it back without right-clicking. People who aren't allowed see Ask an admin instead.
-- **Fixed since rc.3:**
-  - A key typed just as Settings opened could reach a hidden agent's terminal. It now goes nowhere, and Esc and your shortcuts still work.
-  - A server that has only a k5.dev address is reached again after pairing.
-  - A command that ended at once could leave its session behind. It's now cleaned up right away.
-  - Moving or exporting a document checks the new place the way the document's own place is checked.
-  - The tunnel, a published service and the vault recognise a program K5 has just started, even when the computer is slow to report it.
-  - Long replies stay inside the Thread, and so do Home chats and wide tables.
-  - The usage bar shows Antigravity once, with its Gemini limit. Its limit for Claude and GPT models is in the panel that opens from the bar.
-  - After switching servers, an answer from the server before no longer counts for the new one.
-  - "Chat about this" gives an agent the command name its own server uses.
-  - A permission card stays open with its buttons when an answer changed nothing.
-  - Tidying up an agent's folder only touches files K5 made itself.
-
-**Desktop mode (experimental):** a bottom bar that runs the full width of the window: a dock with your open windows, and the server switcher and the rest of the top bar beside it. The dock tucks itself away to a slim strip and comes back when you move to the bottom edge, or you can pin it. The top bar's controls move into the new bottom bar, and the window's own buttons move to the top of the sidebar on Mac and Linux; on Windows they stay at the top right. In Desktop mode the collapsed sidebar shows your agents as tiles with their names, like pinned agents on the phone, and opens into a grid of your first nine with the rest below; agents you've retired wait in a folded Retired section at the bottom of the open sidebar, ready to bring back. Overview (⇧⌘O on a Mac, Ctrl+Shift+O elsewhere) shows all your Desktop mode workspaces on the server side by side. In a narrow window the focused window takes the whole space, and windows there can't be moved or resized.
-
-## 0.47.7-rc.3 — Test release
-
-- **The third test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. K5 offers it as an update where "Get beta updates" is on.
-- **New since 0.47.7-rc.2:** on Mac and Linux, a new terminal engine you can switch on in Settings (off unless you turn it on), and terminals on it keep running when K5 restarts; an agent's sidecar can use any AI tool K5 lists, including models you've added and tools you've set up yourself; `k5 db query` runs one question on a database and shows the answer as a table, and it only reads unless you add `--write`; databases work on servers whose Postgres has no default cluster; Antigravity usage shows on Macs too; on Mac, your own picture appears in a call at once; Keep awake's Set up is one button.
-- **Fixed since rc.2:** short Thread messages fit their words, a choice's letters and an answer on its way are easier to read, and attachments sit inside the message box; a new document shows the folder it was really saved in; inbox items filed at the same moment each keep their own name; a restart of K5 and a restart of the terminal host wait for each other; Goose asks before it runs tools; K5 recognises the new ways Claude Code asks whether to trust a folder or repository.
-
-## 0.47.7-rc.2 — Test release
-
-- **The second test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. It isn't offered as an update; it's installed by hand.
-- **New since 0.47.7-rc.1:** agents can add AI models that run on your own computer, and manage the roles of their own databases; one list shows what an agent did; a question an agent asks stays marked until it's answered, and nothing is typed into it; a button shows the documents agents have open; an optional folder fence for each agent on Linux; a workspace can show its tabs as windows (experimental); hosted mail's spam filter learns from what people mark.
-
-## 0.47.7-rc.1 — Test release
-
-- **The first test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. It isn't offered as an update; it's installed by hand.
-- **New since 0.47.6:** your agents' sounds are your own, with the server's switches as everyone's default; a database change no longer stops at a table that belongs to another role, and taking a database away from a workspace reports any failure; Cursor starts without asking before each command; an agent that can't start because K5's terminal host can't be reached says so at once; the command line asks once before it uses this computer's key with another address.
-
 ## 0.47.7
 
 This version contains security fixes for agents. Updating is recommended.
+
+### Home, the sidebar and tiles
+- **Agents as tiles or as a list:** in your own settings (your avatar → Settings… → Preferences → Sidebar), "Show agents as tiles" is your choice, for Home and for a single server. It follows you to your other computers. The first nine agents appear as tiles, as on the phone.
+- **Tiles look like the phone's:** with more than one server, each tile names its server in a small pill, a dot means there are unread messages, and a line in the agent's color marks the one you have selected.
+- **Groups and search right under the tiles:** with tiles on, a single server's sidebar shows the first nine agents as tiles, then the search, with the focus group picker if you use groups, then your other agents as a list.
+- **More room in the Server view:** a collapsed sidebar hides completely. Move the mouse to the left edge and it slides in; a thin orange line there means somebody needs you.
+- **Up to ten recently visited chats are kept ready** when you switch agents, five on a server elsewhere.
+- **A retired agent has a Bring back… button** on its row in the sidebar. People who aren't allowed see Ask an admin instead.
+
+### Desktop mode (experimental)
+- **A workspace's tabs and drawers as windows on a desktop,** for everyone who uses that workspace. It's off by default; the Owner and Admins turn it on in the workspace's settings.
+- **A bottom bar the full width of the window:** a dock with your open windows, and the server switcher and the rest of the top bar beside it. The dock hides into the bar and comes back when you move to the bottom edge, or you can pin it. The window's own buttons move to the top of the sidebar on Mac and Linux; on Windows they stay at the top right.
+- **The sidebar shows your agents as tiles:** your first nine in a grid, the rest below; retired agents wait in a folded Retired section, ready to bring back. Collapsed, it hides, and slides in from the left edge.
+- **Overview** (⇧⌘O on a Mac, Ctrl+Shift+O elsewhere) shows all your Desktop mode workspaces on the server side by side. In a narrow window the focused window takes the whole space.
+- **With Sessions in the Thread,** the Chat window shows the agent's sessions and you swap between them there.
+- **Notifications** appear at the bottom right, above the bar.
+
+### Terminals
+- **A new terminal engine** on Mac and Linux (Settings, off by default; the Owner or an Admin turns it on). Terminals on it keep running when K5 restarts, and agent chats run on it too. K5 Agent's own sessions, and agents with a folder fence, keep the current engine.
+- **On a Mac switched from K2,** K5 notices when the old app started the terminal host and can restart it (`k5 daemon host-restart`), so screen and accessibility permissions count for K5.
+- **Programs in a K5 terminal can tell they run in K5:** TERM_PROGRAM is K5, TERM_PROGRAM_VERSION the version.
 
 ### Databases
 - **Taking a database away from a workspace reports any failure and keeps the grant record until PostgreSQL confirms revocation.**
 - **A database change no longer stops at a table that belongs to another role.**
 - **Older Apps that ask K5 for their database address when they start get it complete again.**
-- **Agents can manage the roles of their own databases:** `k5 db role add`, `set`, `password`, `join`, `leave`, `drop` and `list`, with rights on tables (`--read`, `--write`, `--no-access`). K5 makes each password and keeps it in the workspace's vault; nobody sees it. `k5 db run --role <name> -- <command>` uses it. It needs the workspace's Database switch, and no person.
+- **Agents can manage the roles of their own databases:** `k5 db role add`, `set`, `password`, `join`, `leave`, `drop` and `list`, with rights on tables (`--read`, `--write`, `--no-access`). K5 makes each password and keeps it in the workspace's vault; nobody sees it. `k5 db run --role <name> -- <command>` uses it. It needs the switch "Let this agent create databases", and no person.
+- **`k5 db query` runs one question on a database** and shows the answer as a table. It only reads unless you add `--write`.
 - **`k5 db history` shows each of these steps** and what it changed.
 - **One change to a database at a time:** a second one waits a few seconds for its turn, and is then told to try again.
+- **Databases work on servers whose Postgres has no default cluster.**
+- **`k5 db upgrade --live` and `--switch` say how long writes will pause.**
+- **`k5 db restore` leaves out the entries in K5's own dumps that only a superuser may restore.**
+- **A query on K5's Postgres stops after 60 seconds by default,** and so does a transaction left idle.
+- **`k5 db migrate` warns about a row-security policy that calls a function once per row.**
 - **`k5 db run` leaves `PGSERVICE` and `PGHOSTADDR` out of the command's environment,** so the command always reaches the server its URL names.
 - **Known issue: after going back from a database upgrade,** an App connected since that upgrade can't sign in to the database until you connect it once more: `k5 app db connect <app> --db <db>`. A role an agent added since the upgrade isn't there either: remove it with `k5 db role drop <name> --yes` and add it again.
 
@@ -103,30 +51,50 @@ This version contains security fixes for agents. Updating is recommended.
 - **A sound a Member turns off in an older app** counts as their own choice. It fully applies once that app is updated.
 
 ### Agents
+- **`k5 agent retire` now keeps the agent:** it stops the agent and keeps its folder, Threads and history, and `k5 agent unretire` undoes it. To remove an agent and archive its folder, as `retire` did in 0.47.6, use `k5 agent remove`. A script that calls `k5 agent retire` should check which of the two it means.
 - **Cursor now starts without asking before each command, like the other tools:** to have it ask again, take `--force` out of its command in Settings → Language Models → Providers / Models → Launch presets → Cursor Agent → Edit. It doesn't ask about a project's own MCP servers either: the ones you approved stay on, and a new one stays off until you run `cursor-agent mcp enable <name>` in that project's folder.
+- **Goose as a sidecar asks before it runs tools,** unless the agent may skip approvals.
 - **Heartbeat sessions now know which agent they are:** `k5 whoami` answers, and Claude, Pi and Grok heartbeats get their identity brief. Both say it is that heartbeat's scheduled run, not the agent's main session: messages to the agent's address reach the main session, and what only the main session may do is refused in the run (`k5 whoami --json` adds `heartbeat`, the heartbeat's name). A ticket a heartbeat's run opens is marked as the heartbeat's, and with agent names in Activity Monitor on, a run shows as `<agent>.hb-<name>`.
 - **Agents can add AI models that run on your own computer.** `k5 model find` lists the programs K5 can run and the models in Ollama, LM Studio, llama.cpp and vLLM; `draft` and `test` try one, and `add` puts it on the server for everyone. When an agent adds one, a card asks you first and names exactly what will run. None of the local models we tried has passed K5's own test yet, so test yours before you rely on it. More: `k5 model --help`.
+- **Sidecars:** an agent's sidecar can use any AI tool that `k5 sidecar harnesses` lists, including models you've added. The limit of 8 per workspace is gone; the stop is 1000.
+- **Claude and Antigravity sessions show their model,** Claude's also after the server restarts. Model names read clearly: an alias names its model family, and an Antigravity model its own name.
+- **A clear notice when an agent's Claude login has expired:** its Thread says so, and the server's Owner and Admins get a push.
+- **Codex and Gemini tabs keep their own conversation and name when K5 restarts.**
+- **Antigravity sessions show when they're working,** like the other agents: in the tabs, the workspace list and the Thread (Antigravity 1.5.30 or newer, Mac and Linux servers for now). Its usage shows on Macs too, once in the usage bar with its Gemini limit; its limit for Claude and GPT models is in the panel that opens from the bar.
 - **An agent's question stays marked until it's answered.** It's cleared as soon as you answer, also in the terminal, and it no longer runs out by itself. A second question in a row and a subagent's question count too.
 - **K5 recognises the new ways Claude Code asks whether to trust a folder or repository,** so it never types a message into that question.
 - **Nothing is typed where a question may still be open.** Messages, wake-ups and heartbeats wait until it's answered, also after a restart, and the sender is told why.
 - **`k5 activity --agent <name>` shows what one agent did, newest first:** the changes it made with `k5` commands, who it messaged, the permission cards it asked for and the vault secrets it used. Names only, never what was said. An agent reads its own; the Owner and Admins read any agent's. It's kept for 90 days.
 - **Folder fence (Beta), for one agent at a time, on Linux.** A fenced agent sees only its own workspace and temp folder, not other agents' folders. It's off unless you turn it on in the agent's Permissions, and turning it on ends what the agent runs now.
+- **Review notes:** a note on a file over 10 MB is saved without the line's text.
+- **The Admin Agent works without a folder fence,** on Mac, Windows and Linux.
+- **The Owner can allow an agent's use of a vault key on compute from any of their devices,** the phone included.
 - **A program of yours that says it waits for a person** stays shown as waiting until it goes on.
 - **An agent's instructions start with K5's command line,** so an agent whose tool reads only the start of `AGENTS.md` still knows it.
+- **Known issue:** when several heartbeats are due at the same moment and the agent has to be started for them, for example after a computer slept, only the first may reach it, although all are listed as run. Have each heartbeat's instructions check what else is due.
 
-### Servers and agents
+### Servers, projects and Services
 - **An agent that can't start because K5's terminal host can't be reached says so at once,** and names what's missing. It used to wait two seconds and blame the agent's output.
+- **Projects:** an agent can create a project with `k5 project create` (unless its "Manage projects" switch is off); its workspace is added as the first member and point of contact.
+- **Handing over a Service:** roles keep their folder limits on the new workspace, and a handover is refused if a role covers both agents' rooms.
 - **Hosted mail's spam filter learns from what people mark as Junk or Not junk.** While it learns it never moves mail, and its verdict alone never sends a message to Junk. A mail server that already runs keeps its filter as it is until the Owner or an Admin chooses: `k5 hostmail spam filter`.
+- **Chat 0.11.13:** the chat program is updated. When a newer one is ready, owners and admins get a card in Thread that updates it with one tap.
+
+### Calls
+- **On Mac, your own picture appears in a call at once.** It can be turned off in Settings → Voice → Instant self-view.
+- **A call waiting for your recording answer** while K5 isn't in front shows a desktop notification.
 
 ### Files
-- **K5 reads a service's env file, a `.env` for an import and `--body-file` only if the file has one name.** If it has a second one (a hard link), K5 says so: make a copy and use that.
+- **K5 reads a service's env file, a `.env` for a vault import and a file sent with `k5 vault fetch -d @file` or `--json @file` only if the file has one name.** If it has a second one (a hard link), K5 says so: make a copy and use that.
+- **Remove workspace** saves a copy of your current Aider settings aside when restoring earlier files.
 
 ### Documents
 - **A button in the tab bar shows the documents agents have open without a tab.** An agent can also add its document as a tab: `k5 doc open --tab`.
-- **A new Untitled document stays in the plain editor until you save it for the first time.**
-- **Opening a file that's already open under another spelling of its name** says so, instead of opening it twice.
+- **A new Untitled document stays in the plain editor until you save it for the first time,** and shows the folder it was really saved in.
+- **Opening a file that's already open under another spelling of its name** says so and opens it the usual way, without live editing.
 - **The first version of a text document is kept** and called Original.
 - **Checkboxes and lists in Markdown** look the same in documents and chats.
+- **Markdown:** if a file has hidden comments (`<!-- … -->`) with lines that start with `#`, don't use `k5 doc replace-section` on it; edit the text itself instead. Otherwise the hidden comment can become visible text.
 
 ### Command line
 - **The command line asks once before it uses this computer's key with another address.**
@@ -134,19 +102,48 @@ This version contains security fixes for agents. Updating is recommended.
 - **`k5 db` commands refused because people are being removed** end with exit code 3.
 
 ### Settings
-- **The licences of the open-source code K2 is built with are in the app and every download.** Settings → General → Third-party notices shows the list read-only: every third-party crate in K2's programs and every JavaScript package its interface bundles, once each, with its licence and where its source is, every licence, copyright and NOTICE file they ship, and the licences of the C code some of them build in. The app carries it as `third-party-notices.txt` in its resources (`_up_/resources/` in the Mac app's Resources and in the Windows install folder), and the Linux packages as `THIRD-PARTY-NOTICES.txt` in their `/usr/share/doc` folder, and each release has it beside its downloads. `k2 --third-party-notices` (and `k5`), `k2-daemon --third-party-notices` and `k2-node --third-party-notices` print the same list with no running daemon and no network.
+- **The licences of the open-source code K5 is built with are in the app and every download.** Settings → General → Third-party notices shows the list read-only: every third-party crate in K5's programs and every JavaScript package its interface bundles, once each, with its licence and where its source is, every licence, copyright and NOTICE file they ship, and the licences of the C code some of them build in. The app carries it as `third-party-notices.txt` in its resources (`_up_/resources/` in the Mac app's Resources and in the Windows install folder), and the Linux packages as `THIRD-PARTY-NOTICES.txt` in their `/usr/share/doc` folder, and each release has it beside its downloads. `k5 --third-party-notices`, `k2-daemon --third-party-notices` and `k2-node --third-party-notices` print the same list with no running daemon and no network.
 - **One third-party notices file.** `THIRD-PARTY-NOTICES.txt` now also carries what the separate `THIRD-PARTY-NOTICES.md` held (NOTICE.md, the libgit2 source offer for earlier releases, the fonts' licence and authors' files, Mermaid's bundled list), and it is the one file every download ships: the app, the server `.deb` (`/usr/share/doc/k2-daemon/`), the Arch package (`/usr/share/licenses/`) and the hosted web app's notices page. It names each MPL-2.0 crate's exact source (its crates.io page, upstream repository and commit), carries the licence notices of the C files the PostgreSQL parser builds in and SQLite's dedication to the public domain, and prints each licence text once.
-- **Desktop mode (experimental): a workspace's tabs and drawers as windows on a desktop,** for everyone who uses that workspace. It's off by default; the Owner and Admins turn it on in the workspace's settings.
+- **Keep awake's Set up is one button.**
 - **A paired watch shows under its phone in the list of paired phones,** and either can be ended there. `k5 users phones` lists them, and `k5 users unpair-phone` ends one.
 
 ### Messages
-- **Messages pause, and say so, if the message log can't be upgraded.** 0.47.7 upgrades the table behind `k2 msg log` once, at its first start. If that fails (a full disk, for one), K2 still starts: sends answer `msg_log_upgrading` with what is wrong and what to check, messages from other servers wait with their senders, the log still reads, and the owner gets a notice. K2 tries again every minute, and messages work again the moment it succeeds, with no restart; the notice then closes itself.
+- **Messages pause, and say so, if the message log can't be upgraded.** 0.47.7 upgrades the table behind `k5 msg log` once, at its first start. If that fails (a full disk, for one), K5 still starts: sends answer `msg_log_upgrading` with what is wrong and what to check, messages from other servers wait with their senders, the log still reads, and the Owner and Admins get a notice. K5 tries again every minute, and messages work again the moment it succeeds, with no restart; the notice then closes itself.
+- **Thread:** system messages and answered cards show their time, and three or more notices in a row about jobs, reminders, heartbeats or side chats fold into one line.
 - **A Thread message that waits says what it waits for, with the agent's name.** It reads "Waiting: Ada has a question open" while the agent asks something, and "Waiting for Ada to start" while the agent is starting. The name is the one the Thread's header shows: the agent's name, or a side chat's address (`sales/reviewer`). The line goes when the message is typed in, or says "In Ada’s inbox" or "Not delivered", with why.
 - **A project's dashboard and chat name the agent as its own Thread does.** An agent tile on a project dashboard, and the project chat's point of contact, show the agent's name as the header of its own Thread shows it, and follow a rename at once.
-- **`k2 msg show` says when a message from another server went to the inbox or a Thread:** it reads `landed`. If a restart ends a held message from another server, it goes to the inbox with a note that it may already be typed at the agent's prompt, so check the terminal before acting on it.
-- **`k2 msg verify` says when a held message is still waiting.** A message held because a permission prompt is open on the agent's screen reads "typed in  not yet: waiting for a permission prompt to be answered", not "typed in  no".
-- **The number on the app's icon counts chats, not messages:** one for each agent and one for each project chat with something new.
-- **An agent's Thread messages reach your phone only when that agent is on your Home,** on a server that keeps your Homes. Project chats and permission cards always reach it.
+- **`k5 msg show` says when a Postal message went to the inbox or a Thread:** it reads `landed`. If a restart ends a held Postal message, it goes to the inbox with a note that it may already be typed at the agent's prompt, so check the terminal before acting on it.
+- **`k5 msg verify` says when a held message is still waiting.** A message held because a permission prompt is open on the agent's screen reads "typed in  not yet: waiting for a permission prompt to be answered", not "typed in  no".
+- **The number on the phone app's icon counts chats, not messages:** one for each agent and one for each project chat with something new.
+- **An agent's Thread messages reach your phone only when that agent is on your Home,** on a server that keeps your Homes. This doesn't change project chats and permission cards.
+
+### Fixed
+- Thread: a numbered list that goes on under a line of text stays a list.
+- The Sessions tray opens at its button, not at the window's left edge. The Sessions pane keeps its place in every Thread and when you swap sessions, and the row you pick with the keyboard reads as clearly as a hovered one.
+- The line an agent gets when its chat is renamed ("This chat's address is now …") starts with `[k5]`.
+- **Folder fence (Beta):** on Linux 6.16 and newer, programs under the fence connect from any of their threads, and the first fenced session on a new server reaches K5 at once.
+- Chat lists, the archive and clones match a workspace's own Claude Code folders and worktrees.
+- Decks, video timelines and 3D scenes: every save from another program now keeps its own version, and a version you named keeps its file.
+- The sidebar and the drawers can be resized at the gap beside them, also next to a web page, and a web page no longer covers the sign-in screen.
+- Home: opening an agent on another server signs you in with your saved password when that's all that's missing, and tries again by itself. If it still hasn't opened after 12 seconds, K5 says so, with Retry and a button to switch to that server.
+- An agent, person or channel that can't be reached says why when you point at it, and its name stays readable.
+- Notifications stay where they appeared, and a click beside one reaches what's under it.
+- Desktop mode: a window with a web page no longer flashes black while you drag it.
+- The report window opens only when both Shift keys are pressed close together, no longer while you take a screenshot.
+- Frames inside K5 show only K5's own pages.
+- In Glass, the keyboard focus on the selected tile is easy to see.
+- A key typed just as Settings opened could reach a hidden agent's terminal. It now goes nowhere, and Esc and your shortcuts still work.
+- A server that has only a k5.dev address is reached again after pairing.
+- A command that ended at once could leave its session behind. It's now cleaned up right away.
+- Moving or exporting a document checks the new place the way the document's own place is checked.
+- The tunnel, a published service and the vault recognise a program K5 has just started, even when the computer is slow to report it.
+- Long replies stay inside the Thread, and so do Home chats and wide tables. Short Thread messages fit their words, a choice's letters and an answer on its way are easier to read, and attachments sit inside the message box.
+- After switching servers, an answer from the server before no longer counts for the new one.
+- "Chat about this" gives an agent the command name its own server uses.
+- A permission card stays open with its buttons when an answer changed nothing.
+- Tidying up old agents, templates and work leaves what it can't list, move or put in the Trash where it is, and tries again at the next start. In a home folder that is a workspace, K5's own folders are left alone.
+- Inbox items filed at the same moment each keep their own name.
+- A restart of K5 and a restart of the terminal host wait for each other.
 
 ## 0.47.6 — Agents share documents, and servers can move to K5
 
