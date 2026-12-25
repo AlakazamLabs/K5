@@ -4,7 +4,7 @@
 
 use super::scrub::classify_secret;
 use super::{CloneInventory, CloneOptions, DestinationClass, InventoryEntry};
-use crate::chat_history::claude_project_hash;
+use crate::chat_history::{claude_project_hash, ClaudeFolders};
 use std::path::{Path, PathBuf};
 
 /// Bulk directories never worth migrating — build outputs, dependency
@@ -82,7 +82,7 @@ pub fn inventory(project_path: &str, opts: CloneOptions) -> Result<CloneInventor
     let slug_dir = projects_dir.join(&slug);
 
     collect_memory(&slug_dir, &mut entries);
-    collect_sessions(&projects_dir, &slug, &opts, &mut entries)?;
+    collect_sessions(&projects_dir, &project_str, &opts, &mut entries)?;
 
     // ── 4. Multi-provider sessions (C1–C3) ───────────────────────────
     // Gemini / Pi / Codex / Grok / Cursor / Hermes under providers/.
@@ -458,14 +458,14 @@ fn collect_memory(slug_dir: &Path, entries: &mut Vec<InventoryEntry>) {
 
 /// Collect session `.jsonl`(s). Default: the newest-mtime live session in
 /// the slug dir. With `include_all_history`: every `*.jsonl` in the slug
-/// dir AND in each `<slug>-<branch>/` worktree variant dir.
+/// dir AND in each worktree's ([`ClaudeFolders`]).
 ///
 /// `rel_path` for a session is relative to `projects_dir` (i.e. it
-/// includes the `<slug>/` or `<slug>-<branch>/` prefix) so the remote can
+/// includes the `<slug>/` or `<slug>--worktrees-<branch>/` prefix) so the remote can
 /// place it under its recomputed slug while preserving the branch suffix.
 fn collect_sessions(
     projects_dir: &Path,
-    slug: &str,
+    project: &str,
     opts: &CloneOptions,
     entries: &mut Vec<InventoryEntry>,
 ) -> Result<(), String> {
@@ -473,22 +473,14 @@ fn collect_sessions(
         return Ok(());
     }
 
-    // Candidate dirs: the slug dir + any `<slug>-<branch>/` variant.
-    let mut session_dirs: Vec<PathBuf> = Vec::new();
-    let slug_dir = projects_dir.join(slug);
-    if slug_dir.is_dir() {
-        session_dirs.push(slug_dir);
-    }
-    if opts.include_all_history {
-        if let Ok(rd) = std::fs::read_dir(projects_dir) {
-            for ent in rd.flatten() {
-                let name = ent.file_name().to_string_lossy().to_string();
-                if name.starts_with(&format!("{slug}-")) && ent.path().is_dir() {
-                    session_dirs.push(ent.path());
-                }
-            }
-        }
-    }
+    // Candidate dirs: the slug dir, and with all history its worktrees'.
+    let folders = ClaudeFolders::of(project);
+    let own = projects_dir.join(folders.own_name());
+    let session_dirs: Vec<PathBuf> = if opts.include_all_history {
+        folders.dirs(projects_dir)
+    } else {
+        Some(own).filter(|d| d.is_dir()).into_iter().collect()
+    };
 
     // (abs_path, rel_to_projects_dir, mtime)
     let mut found: Vec<(PathBuf, String, std::time::SystemTime)> = Vec::new();
@@ -502,7 +494,7 @@ fn collect_sessions(
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
-            if !path.is_file() {
+            if !path.is_file() || !folders.has(&path) {
                 continue;
             }
             let mtime = ent

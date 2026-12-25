@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chat_history::{
-    claude_project_hash, matches_project_family, resolve_claude_session_file,
+    claude_project_hash, matches_project_family, resolve_claude_session_file, ClaudeFolders,
     resolve_root_project_path,
 };
 
@@ -304,31 +304,12 @@ fn primary_claude_project_dir(project_path: &str) -> Result<PathBuf, String> {
     Ok(home.join(".claude").join("projects").join(hash))
 }
 
-/// Is `parent` a plausible Claude projects dir for this project family?
+/// Is `parent` one of this workspace's folders of Claude Code's?
 fn source_parent_valid_for_project(parent: &Path, project_path: &str) -> bool {
-    let home = match crate::paths::home_dir() {
-        Some(h) => h,
-        None => return false,
-    };
-    let projects = home.join(".claude").join("projects");
-    let Ok(parent_canon) = dunce::canonicalize(&parent) else {
-        // Parent may not exist yet — still accept if it sits under the hash prefix.
-        let s = parent.to_string_lossy();
-        let hash = claude_project_hash(resolve_root_project_path(project_path));
-        return s.contains(&hash);
-    };
-    let Ok(projects_canon) = dunce::canonicalize(&projects) else {
-        return false;
-    };
-    if !parent_canon.starts_with(&projects_canon) {
-        return false;
-    }
-    let hash = claude_project_hash(resolve_root_project_path(project_path));
-    parent_canon
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|name| name == hash || name.starts_with(&format!("{hash}-")))
-        .unwrap_or(false)
+    let Some(projects) = crate::paths::home_dir().map(|h| h.join(".claude").join("projects")) else { return false };
+    let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    parent.parent().is_some_and(|p| real(p) == real(&projects))
+        && parent.file_name().is_some_and(|n| ClaudeFolders::of(resolve_root_project_path(project_path)).fits(&n.to_string_lossy()))
 }
 
 /// TR6b: before a restore clears the archive flag, check whether the

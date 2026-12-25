@@ -129,11 +129,17 @@ fn build_fixture() -> Fixture {
     let wt_dir = home
         .join(".claude")
         .join("projects")
-        .join(format!("{slug}-feature-x"));
+        .join(format!("{slug}--worktrees-feature-x"));
     fs::create_dir_all(&wt_dir).unwrap();
     write(
         &wt_dir.join("33333333-3333-3333-3333-333333333333.jsonl"),
         "{\"type\":\"worktree\"}\n",
+    );
+
+    // A folder next door whose name only begins like this one's.
+    write(
+        &home.join(".claude/projects").join(format!("{slug}-prod")).join("44444444-4444-4444-4444-444444444444.jsonl"),
+        "{\"type\":\"next door\"}\n",
     );
 
     // The user-level credentials file — must NEVER be enumerated.
@@ -503,12 +509,12 @@ fn include_all_history_picks_both_and_worktree() {
     assert!(sessions
         .iter()
         .any(|p| p.ends_with("22222222-2222-2222-2222-222222222222.jsonl")));
-    // worktree variant keeps its `<slug>-<branch>/` prefix
+    // worktree variant keeps its `<slug>--worktrees-<branch>/` prefix
     assert!(
         sessions
             .iter()
-            .any(|p| p.starts_with(&format!("{}-feature-x/", fx.slug))),
-        "worktree session under <slug>-feature-x/, got {sessions:?}"
+            .any(|p| p.starts_with(&format!("{}--worktrees-feature-x/", fx.slug))),
+        "worktree session under <slug>--worktrees-feature-x/, got {sessions:?}"
     );
 }
 

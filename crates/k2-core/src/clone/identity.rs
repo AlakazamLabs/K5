@@ -7,8 +7,8 @@
 
 use super::{ChatPinEntry, CloneManifest, PinnedChatIdentity};
 use crate::chat_history::{
-    claude_project_hash, claude_session_file_exists, newest_claude_session_on_disk,
-    resolve_root_project_path,
+    claude_session_file_exists, newest_claude_session_on_disk, newest_session_in_projects_dir,
+    resolve_root_project_path, ClaudeFolders,
 };
 use crate::db::schema::WorkspaceSession;
 use rusqlite::Connection;
@@ -230,73 +230,16 @@ fn session_exists_on_dest(
 /// [`claude_session_file_exists`] but roots under `home` so hermetic
 /// unpacks (tests + home_override) pin correctly.
 fn claude_session_exists_under_home(session_id: &str, project_path: &str, home: &Path) -> bool {
-    let project_hash = claude_project_hash(resolve_root_project_path(project_path));
-    let projects_dir = home.join(".claude").join("projects");
-    let Ok(entries) = std::fs::read_dir(&projects_dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name == project_hash || name.starts_with(&format!("{project_hash}-")) {
-            if entry
-                .path()
-                .join(format!("{session_id}.jsonl"))
-                .exists()
-            {
-                return true;
-            }
-        }
-    }
-    false
+    let folders = ClaudeFolders::of(resolve_root_project_path(project_path));
+    let file = format!("{session_id}.jsonl");
+    folders.dirs(&home.join(".claude").join("projects")).iter().map(|dir| dir.join(&file)).any(|f| f.exists() && folders.has(&f))
 }
 
 /// Home-parameterized newest Claude session — mirrors
 /// [`newest_claude_session_on_disk`] under `home`.
 fn newest_claude_session_under_home(project_path: &str, home: &Path) -> Option<String> {
-    let project_hash = claude_project_hash(resolve_root_project_path(project_path));
-    let projects_dir = home.join(".claude").join("projects");
-    let entries = std::fs::read_dir(projects_dir).ok()?;
-    let mut best: Option<(std::time::SystemTime, String)> = None;
-
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !(name == project_hash || name.starts_with(&format!("{project_hash}-"))) {
-            continue;
-        }
-        let Ok(session_files) = std::fs::read_dir(entry.path()) else {
-            continue;
-        };
-        for sf in session_files.flatten() {
-            let path = sf.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Ok(meta) = sf.metadata() else {
-                continue;
-            };
-            // Skip zero-byte pre-allocated files (same as chat_history).
-            if meta.len() == 0 {
-                continue;
-            }
-            let Ok(mtime) = meta.modified() else {
-                continue;
-            };
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if stem.is_empty() {
-                continue;
-            }
-            let better = match &best {
-                None => true,
-                Some((prev, _)) => mtime > *prev,
-            };
-            if better {
-                best = Some((mtime, stem.to_string()));
-            }
-        }
-    }
-    best.map(|(_, id)| id)
+    let folders = ClaudeFolders::of(resolve_root_project_path(project_path));
+    newest_session_in_projects_dir(&home.join(".claude").join("projects"), &folders).map(|(_, id)| id)
 }
 
 /// Path-normalized project id lookup (exact / trim slash / with slash).
