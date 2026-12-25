@@ -91,6 +91,8 @@ fn canon(p: &Path) -> PathBuf {
 struct Place {
     id: String,
     path: PathBuf,
+    /// As it is registered, links not resolved.
+    named: PathBuf,
     fenced: bool,
     /// Sandboxed sessions are set up for it, or it has had one.
     sandboxed: bool,
@@ -159,7 +161,7 @@ fn registered(conn: Option<&Connection>) -> Result<(Vec<Place>, bool), ()> {
             continue;
         }
         let sandboxed = sandboxed || (crate::agent_cgroup::valid_ws(&id) && marks.join(&id).exists());
-        out.push(Place { id, path: canon(p), fenced, sandboxed, worktree });
+        out.push(Place { id, path: canon(p), named: p.to_path_buf(), fenced, sandboxed, worktree });
     }
     Ok((out, whole))
 }
@@ -211,6 +213,50 @@ pub fn workspace_of_folder(folder: &Path) -> Result<Option<FolderWorkspace>, Str
     let Some(found) = fenced.or_else(|| holder(&folder)) else { return Ok(None) };
     let root = all.iter().find(|p| !p.worktree && p.id == found.id);
     Ok(Some(FolderWorkspace { id: found.id.clone(), fenced: found.fenced, outside: !root.is_some_and(|r| under(&folder, &r.path)) }))
+}
+
+/// Whose files these are for sure: with no workspace on this server held to
+/// its folder, everybody's as they are. While one is, only those in the
+/// folders of workspaces that aren't, for a `caller` (a workspace's id; `None`:
+/// a person) that isn't held itself. `folder`: as it was named and as it is
+/// used; `None` when it isn't known. What can't be told is a no.
+pub fn free_of_the_held(caller: Option<&str>, folder: Option<(&Path, &Path)>) -> bool {
+    let Ok(all) = places(None) else { return false };
+    if !all.iter().any(Place::held) {
+        return true;
+    }
+    let caller_free = caller.is_none_or(|c| all.iter().any(|p| p.id == c && !p.held()));
+    caller_free && folder.is_some_and(|(named, real)| [named, real].iter().all(|f| all_in_free_ones(&all, f)))
+}
+
+/// Does the way to `folder` stay in workspaces that aren't held: as it is
+/// written, every link on it, and where it ends? A link above a workspace is
+/// fine when that workspace is registered by a path through it.
+fn all_in_free_ones(all: &[Place], folder: &Path) -> bool {
+    if !folder.is_absolute() || folder.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return false;
+    }
+    let Ok((real, links)) = way_to(folder) else { return false };
+    let written = |p: &Place| under(folder, &p.path) || under(folder, &p.named);
+    let above = |l: &PathBuf| all.iter().any(|p| !p.held() && under(&real, &p.path) && way_to(&p.named).is_ok_and(|(_, way)| way.contains(l)));
+    let in_held = |at: &Path| all.iter().any(|p| p.held() && under(at, &p.path));
+    all.iter().any(|p| !p.held() && written(p))
+        && !all.iter().any(|p| p.held() && written(p))
+        && in_free_one(all, &real)
+        && links.iter().all(|l| in_free_one(all, l) || (!in_held(l) && above(l)))
+}
+
+/// Is the real place `at` in a workspace, and every workspace around it not
+/// held? Never K2's own folder nor a dot folder of the home, also where the
+/// home itself is a workspace: agents keep files of their own there.
+fn in_free_one(all: &[Place], at: &Path) -> bool {
+    let home = crate::paths::home_dir().map(|h| canon(&h));
+    let dot = home.and_then(|h| at.strip_prefix(&h).ok().and_then(|r| r.components().next()).map(|c| c.as_os_str().to_string_lossy().starts_with('.')));
+    if dot == Some(true) || under(at, &canon(&crate::paths::k2_home())) {
+        return false;
+    }
+    let around: Vec<&Place> = all.iter().filter(|p| under(at, &p.path)).collect();
+    !around.is_empty() && !around.iter().any(|p| p.held())
 }
 
 /// The fence over the workspace at `ws` (resolved), or the sandbox that

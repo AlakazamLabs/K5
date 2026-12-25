@@ -222,6 +222,8 @@ mod project_chat_tests;
 /// Slices D, F, G of prd-agent-app-permissions-v1 (0.46.3).
 #[cfg(test)]
 mod ownership_tests;
+#[cfg(all(test, unix))]
+mod types_check_tests;
 #[cfg(test)]
 mod handover_tests;
 

@@ -2119,3 +2119,24 @@ fn a_folder_that_goes_up_in_a_missing_part_is_refused() {
     fs::create_dir_all(p.ws.join("there")).unwrap();
     assert_eq!(workspace_of_folder(&p.ws.join("there/..")).unwrap().map(|w| w.id), Some("billing".into()));
 }
+
+/// Beside a held workspace, one that isn't: free to a person and to its own
+/// agent, never to a held one, nor to one that isn't registered.
+#[test]
+fn a_held_agent_finds_no_folder_free() {
+    let p = Place::new("fence");
+    let open = p.home.path().join("agents/open");
+    fs::create_dir_all(open.join("app")).unwrap();
+    crate::db::shared()
+        .lock()
+        .execute("INSERT INTO projects (id, path, name, isolation_mode) VALUES ('open', ?1, 'open', 'off')", [open.to_string_lossy()])
+        .unwrap();
+    let (app, own) = (open.join("app"), p.ws.clone());
+    let free = |caller, folder: Option<&Path>| free_of_the_held(caller, folder.map(|f| (f, f)));
+    assert!(free(None, Some(&app)) && free(Some("open"), Some(&app)));
+    assert!(!free(Some("billing"), Some(&app)), "a held agent");
+    assert!(!free(Some("nobody"), Some(&app)), "an agent of no workspace");
+    assert!(!free(None, Some(&own)) && !free(None, None), "a held folder, and an unknown one");
+    // Named one way and used another: both count.
+    assert!(!free_of_the_held(None, Some((&own, &app))) && !free_of_the_held(None, Some((&app, &own))));
+}

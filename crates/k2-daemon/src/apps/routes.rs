@@ -497,8 +497,28 @@ pub(crate) fn b(v: &J, k: &str) -> bool {
     v.get(k).and_then(|x| x.as_bool()).unwrap_or(false)
 }
 
-fn validate_opts(v: &J) -> deploy::validate::Options {
-    deploy::validate::Options { types: b(v, "types"), checker: None }
+/// The code of [`validate_opts`]'s refusal.
+const TYPES_NOT_HERE: &str = "types_not_here";
+
+/// What a validate or a build is asked to check. `folder`: as it was named and
+/// as it is used, before any copy of it is made; `None` for a Seed.
+///
+/// For a workspace that is held to its folder, type checking runs in the
+/// agent's own terminal rather than here, whoever asks; the same for a Seed
+/// while any workspace is held. While a workspace is held, types are checked
+/// only in the folders of workspaces that aren't.
+fn validate_opts(who: &Who, v: &J, folder: Option<(&str, &Path)>) -> R<deploy::validate::Options> {
+    let types = b(v, "types");
+    let folder = folder.map(|(named, real)| (Path::new(named.trim()), real));
+    if types && !k2_core::workspace::own_file::free_of_the_held(agent_ws(who), folder) {
+        return Err(no(
+            TYPES_NOT_HERE,
+            409,
+            "types aren't checked here while an agent on this server is held to its folder, except in the folders of other workspaces. \
+             Run the type check in a terminal in that folder (npx tsc --noEmit), then try again without types",
+        ));
+    }
+    Ok(deploy::validate::Options { types, checker: None })
 }
 
 // ── entry ────────────────────────────────────────────────────────────
@@ -675,7 +695,9 @@ fn handle_inner(path: &str, who: Who, body: &[u8], params: &HashMap<String, Stri
 fn build(who: &Who, body: &[u8]) -> R<J> {
     need_build(who)?;
     let v = json_body(body)?;
-    let folder = resolve_folder(who, s(&v, "folder").ok_or_else(|| no(codes::BAD_REQUEST, 400, "folder is required"))?)?;
+    let named = s(&v, "folder").ok_or_else(|| no(codes::BAD_REQUEST, 400, "folder is required"))?;
+    let folder = resolve_folder(who, named)?;
+    let opts = validate_opts(who, &v, Some((named, &folder)))?;
     // C1 (disk guard): a new Seed on ~/.k2 (and the wall's tree).
     let label = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "(folder)".into());
     let ws = folder_ws(who, &folder);
@@ -685,7 +707,7 @@ fn build(who: &Who, body: &[u8]) -> R<J> {
         super::resources::Gate::Go(x) => x,
         super::resources::Gate::Held(h) => return Ok(h),
     };
-    let (built, wall) = build_seed_with_manifest(who, &folder, &v, super::wall_build::BUILD_SLOT, false)?;
+    let (built, wall) = build_seed_with_manifest(who, &folder, &v, &opts, super::wall_build::BUILD_SLOT, false)?;
     let size = seed_size(&built.seed.hash);
     let mut out = json!({ "ok": true, "seed": built.seed, "reused": built.reused, "entries": built.entries, "build": wall, "seedSize": size });
     super::resources::decorate(&mut out, extra);
@@ -789,11 +811,11 @@ fn keep_source_ref(built: &mut deploy::build::Built, folder: &Path) {
 
 /// [`build_seed`] for `folder`, packed with the body's `manifest` when it
 /// names one (TC-3).
-fn build_seed_with_manifest(who: &Who, folder: &Path, v: &J, slot: &str, scripts: bool) -> R<(deploy::build::Built, J)> {
+fn build_seed_with_manifest(who: &Who, folder: &Path, v: &J, opts: &deploy::validate::Options, slot: &str, scripts: bool) -> R<(deploy::build::Built, J)> {
     match stage_manifest(who, folder, v)? {
-        None => build_seed(who, folder, v, slot, scripts),
+        None => build_seed(who, folder, opts, slot, scripts),
         Some(staged) => {
-            let (mut b, wall) = build_seed(who, staged.path(), v, slot, scripts)?;
+            let (mut b, wall) = build_seed(who, staged.path(), opts, slot, scripts)?;
             keep_source_ref(&mut b, folder);
             Ok((b, wall))
         }
@@ -803,13 +825,13 @@ fn build_seed_with_manifest(who: &Who, folder: &Path, v: &J, slot: &str, scripts
 /// The Seed for a folder: built in the wall when the manifest declares a
 /// build and the box has the wall (S16), else the folder as it is (stage
 /// 1; `build.inWall: false` says why).
-fn build_seed(who: &Who, folder: &Path, v: &J, slot: &str, scripts: bool) -> R<(deploy::build::Built, J)> {
-    match super::wall_build::build_and_store(slot, folder, &signer(who), &validate_opts(v), scripts)? {
+fn build_seed(who: &Who, folder: &Path, opts: &deploy::validate::Options, slot: &str, scripts: bool) -> R<(deploy::build::Built, J)> {
+    match super::wall_build::build_and_store(slot, folder, &signer(who), opts, scripts)? {
         Ok(done) => Ok(done),
         Err(why) => {
             let db = k2_core::db::shared();
             let conn = db.lock();
-            match deploy::build::build_folder(&conn, folder, &signer(who), &validate_opts(v)) {
+            match deploy::build::build_folder(&conn, folder, &signer(who), opts) {
                 Ok(b) => {
                     let declared = !b.seed.manifest["build"].as_array().map(Vec::is_empty).unwrap_or(true);
                     let wall = if declared {
@@ -834,13 +856,13 @@ fn build_seed(who: &Who, folder: &Path, v: &J, slot: &str, scripts: bool) -> R<(
 fn validate(who: &Who, body: &[u8]) -> R<J> {
     need_credential(who)?;
     let v = json_body(body)?;
-    let opts = validate_opts(&v);
     // TC-3: `manifest` with a folder validates the folder as it would be
     // packed (the staged copy, removed when this returns).
-    let (root, hash, _staged) = if let Some(f) = s(&v, "folder") {
+    let (opts, root, hash, _staged) = if let Some(f) = s(&v, "folder") {
         let folder = resolve_folder(who, f)?;
+        let opts = validate_opts(who, &v, Some((f, &folder)))?;
         let staged = stage_manifest(who, &folder, &v)?;
-        (staged.as_ref().map(|st| st.path().to_path_buf()).unwrap_or(folder), None, staged)
+        (opts, staged.as_ref().map(|st| st.path().to_path_buf()).unwrap_or(folder), None, staged)
     } else if let Some(t) = s(&v, "seed") {
         let row = {
             let db = k2_core::db::shared();
@@ -849,7 +871,7 @@ fn validate(who: &Who, body: &[u8]) -> R<J> {
         }
         .ok_or_else(|| no(codes::SEED_NOT_FOUND, 404, format!("no Seed '{t}' ({CLI_NAME} app build prints the hash)")))?;
         deploy::seed::verify(&row.hash).map_err(|e| no(e.code, 409, e.message))?;
-        (deploy::seed::seed_path(&row.hash), Some(row.hash), None)
+        (validate_opts(who, &v, None)?, deploy::seed::seed_path(&row.hash), Some(row.hash), None)
     } else {
         return Err(no(codes::BAD_REQUEST, 400, "give a folder or a seed"));
     };
@@ -1239,9 +1261,10 @@ fn install_isolation(who: &Who, v: &J) -> R<Result<&'static str, J>> {
 fn seed_for_deploy(who: &Who, app: &AppRow, v: &J) -> R<String> {
     if let Some(f) = s(v, "folder") {
         let folder = resolve_folder(who, f)?;
+        let opts = validate_opts(who, v, Some((f, &folder)))?;
         let scripts = app.path == "open";
         let slot = if k2_root_proto::apps::AppId::parse(&app.app_id).is_some() { app.app_id.as_str() } else { super::wall_build::BUILD_SLOT };
-        return build_seed_with_manifest(who, &folder, v, slot, scripts).map(|(b, _)| b.seed.hash).map_err(|r| {
+        return build_seed_with_manifest(who, &folder, v, &opts, slot, scripts).map(|(b, _)| b.seed.hash).map_err(|r| {
             // The failure history, and the App's agent hears (0.46.3).
             let extra = r.extra.as_ref();
             super::failures::build_failed(&super::failures::BuildFail {
