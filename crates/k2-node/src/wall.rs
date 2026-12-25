@@ -969,6 +969,49 @@ pub fn open_dir_path(p: &Path) -> Result<OwnedFd, String> {
     Ok(cur)
 }
 
+/// Open the folder `rel` (plain names) below the open folder `top`, one step
+/// at a time and never through a link; with `make`, a missing step is made.
+/// What comes back is the folder itself, held open: nothing that happens to
+/// its path afterwards changes it. A missing step is `NotFound`.
+pub(crate) fn open_below(top: &OwnedFd, rel: &Path, make: bool) -> std::io::Result<OwnedFd> {
+    use std::path::Component;
+    let mut names: Vec<CString> = Vec::new();
+    for c in rel.components() {
+        match c {
+            Component::CurDir => {}
+            Component::Normal(n) => names.push(CString::new(n.as_bytes()).map_err(|_| std::io::Error::other("a NUL in a name"))?),
+            _ => return Err(std::io::Error::other(format!("{} is not a plain relative path", rel.display()))),
+        }
+    }
+    let mut cur = open_dir_at(top.as_raw_fd(), c".")?;
+    for (i, name) in names.iter().enumerate() {
+        let said = |e: std::io::Error| match (e.kind(), lstat_at(&cur, name)) {
+            (std::io::ErrorKind::NotFound, _) | (_, Err(_)) => e,
+            (_, Ok(st)) if mode_of(&st) & S_IFMT == S_IFLNK => std::io::Error::other(format!("{} is a link", name.to_string_lossy())),
+            (_, Ok(st)) if mode_of(&st) & S_IFMT != S_IFDIR => std::io::Error::other(format!("{} is not a folder", name.to_string_lossy())),
+            _ => e,
+        };
+        // SAFETY: valid dir fd and C string. One that is there already is
+        // for the open below to judge.
+        if make && unsafe { libc::mkdirat(cur.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
+            let e = errno();
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+        }
+        let open = if i + 1 == names.len() { open_dir_at } else { open_way_at };
+        let next = open(cur.as_raw_fd(), name).map_err(said)?;
+        cur = next;
+    }
+    Ok(cur)
+}
+
+/// Open the folder at `p` itself (its last name is no link).
+pub(crate) fn open_folder(p: &Path) -> std::io::Result<OwnedFd> {
+    let c = CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("a NUL in a path"))?;
+    open_dir_at(libc::AT_FDCWD, &c)
+}
+
 fn open_root(p: &Path) -> Result<OwnedFd, String> {
     open_dir_path(p)
 }
@@ -1627,6 +1670,39 @@ pub fn probe(read: &[String], list: &[String], connect: &[String]) -> serde_json
 #[cfg(test)]
 mod tests {
     /// 0.46.17: on a working loopback the shim's check passes, fast.
+    /// [`open_below`]: real folders only, a missing one made when asked, and
+    /// the folder it gives is held whatever its path becomes.
+    #[test]
+    fn a_folder_below_another_is_opened_step_by_step() {
+        let d = crate::util::temp_dir("wall-below");
+        let (top, other) = (d.join("top"), d.join("other"));
+        std::fs::create_dir_all(top.join("a/b")).unwrap();
+        std::fs::create_dir_all(other.join("b")).unwrap();
+        std::fs::write(top.join("a/file"), "").unwrap();
+        for at in ["link", "a/link"] {
+            std::os::unix::fs::symlink(&other, top.join(at)).unwrap();
+        }
+        let held = open_folder(&top).unwrap();
+        for ok in ["", "a", "a/b", "./a/./b"] {
+            open_below(&held, Path::new(ok), false).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for (bad, why) in [("link", "link is a link"), ("link/b", "link is a link"), ("a/link/b", "link is a link"), ("a/link", "link is a link"), ("a/file", "file is not a folder"), ("a/../a", "not a plain"), ("/a", "not a plain")] {
+            for make in [false, true] {
+                let e = open_below(&held, Path::new(bad), make).unwrap_err();
+                assert!(e.to_string().contains(why), "{bad}: {e}");
+            }
+        }
+        assert_eq!(open_below(&held, Path::new("a/new/x"), false).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(!top.join("a/new").exists());
+        let made = open_below(&held, Path::new("a/new/x"), true).unwrap();
+        // Its path is another folder now: the one it opened is still the one.
+        std::fs::rename(top.join("a/new"), top.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&other, top.join("a/new")).unwrap();
+        open_below(&made, Path::new("in"), true).unwrap();
+        assert!(top.join("moved/x/in").is_dir() && !other.join("x").exists());
+        assert!(open_folder(&top.join("link")).is_err() && std::fs::read_dir(&other).unwrap().count() == 1);
+    }
+
     #[test]
     fn the_loopback_check_passes_on_a_working_loopback() {
         let t0 = std::time::Instant::now();

@@ -398,11 +398,23 @@ impl Git {
     /// the middle of it; and `Err` unless `dir` is a checkout when it's
     /// done (a job never starts in a folder that isn't there).
     pub async fn worktree_add(&self, mirror: &Path, dir: &Path, sha: &str) -> Result<(), String> {
+        let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else { return Err(format!("git worktree add: {} has no parent", dir.display())) };
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        let held = crate::wall::open_folder(parent).map_err(|e| format!("open {}: {e}", parent.display()))?;
+        self.worktree_add_in(mirror, &held, name, dir, sha).await
+    }
+
+    /// [`Self::worktree_add`] as `name` in the open folder `parent`; `dir` is
+    /// how its path reads in an error.
+    pub async fn worktree_add_in(&self, mirror: &Path, parent: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, dir: &Path, sha: &str) -> Result<(), String> {
         let m = mirror.display().to_string();
-        let d = dir.display().to_string();
+        // `./`: a name is never an option.
+        let d = format!("./{}", name.to_str().ok_or_else(|| format!("git worktree add: {} is not UTF-8", dir.display()))?);
         let lock = mirror_lock(mirror);
         let _held = lock.lock().await;
-        check("git worktree add", self.git(&["--git-dir", &m, "worktree", "add", "-q", "--detach", &d, sha], None, LOCAL_LIMIT).await?)?;
+        let mut all: Vec<&str> = HARDEN.to_vec();
+        all.extend_from_slice(&["--git-dir", &m, "worktree", "add", "-q", "--detach", &d, sha]);
+        check("git worktree add", crate::util::run_cmd_in(&self.program, &all, &self.env, parent, LOCAL_LIMIT).await?)?;
         checkout_there(dir)
     }
 

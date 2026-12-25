@@ -169,12 +169,36 @@ pub async fn run_cmd(
     limit: Duration,
 ) -> Result<CmdOut, String> {
     let mut cmd = tokio::process::Command::new(program);
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    run_prepared(program, cmd, args, env, limit).await
+}
+
+/// [`run_cmd`] in an open folder (`dir`), wherever its path leads by now.
+#[cfg(unix)]
+pub async fn run_cmd_in(
+    program: &str,
+    args: &[&str],
+    env: &[(String, String)],
+    dir: &std::os::fd::OwnedFd,
+    limit: Duration,
+) -> Result<CmdOut, String> {
+    use std::os::fd::AsRawFd;
+    let mut cmd = tokio::process::Command::new(program);
+    let fd = dir.as_raw_fd();
+    // SAFETY: fchdir is async-signal-safe; `dir` is open until the child is
+    // done (borrowed for the whole call).
+    unsafe {
+        cmd.pre_exec(move || if libc::fchdir(fd) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) });
+    }
+    run_prepared(program, cmd, args, env, limit).await
+}
+
+async fn run_prepared(program: &str, mut cmd: tokio::process::Command, args: &[&str], env: &[(String, String)], limit: Duration) -> Result<CmdOut, String> {
     cmd.args(args).env_clear().kill_on_drop(true);
     for (k, v) in env {
         cmd.env(k, v);
-    }
-    if let Some(d) = cwd {
-        cmd.current_dir(d);
     }
     cmd.stdin(std::process::Stdio::null());
     let fut = cmd.output();

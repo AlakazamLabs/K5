@@ -874,6 +874,55 @@ async fn a_with_repo_on_a_path_of_the_main_checkout_is_refused() {
     assert!(text(&logs_of(&fr, "wn1"), LogStream::Out).is_empty(), "the command never ran");
 }
 
+/// A `--with` path's folders are the checkout's own: below a link of the
+/// checkout nothing is made or removed (the job ends before the sibling is
+/// asked for); in a real folder of it, or one that isn't there yet, the
+/// sibling lands as named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_with_repo_lands_in_real_folders_of_the_checkout() {
+    let mut fake = Fake::start().await;
+    let n = start_node(&fake, "e2e-with-real", "", |_| {}).await;
+    let (md, _, _) = temp_repo();
+    let elsewhere = n.dir.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("kept")).unwrap();
+    std::fs::write(elsewhere.join("kept/note"), "kept").unwrap();
+    std::fs::create_dir_all(md.join("real")).unwrap();
+    std::fs::write(md.join("real/r.txt"), "r\n").unwrap();
+    for at in ["link", "real/link"] {
+        std::os::unix::fs::symlink(&elsewhere, md.join(at)).unwrap();
+    }
+    git_out(&md, &["add", "."]);
+    git_out(&md, &["commit", "-q", "-m", "folders"]);
+    let md_head = git_out(&md, &["rev-parse", "HEAD"]);
+    let (other, _, other_head) = temp_repo();
+    let mut c = fake.next_conn().await;
+    ready(&mut c).await;
+    let ask = |id: &str, path: &str| {
+        let mut p = plan(id, &["/bin/sh", "-c", &format!("cat {path}/a.txt")]);
+        p.src = Some(Src { project_key: "pk-real".into(), remote_url: Some(md.display().to_string()), commit: md_head.clone(), dirty: None, slots: 1, cold_slot: false });
+        p.src_path = Some(String::new());
+        p.with = vec![frames::SrcWith { path: path.into(), project_key: "pk-real-other".into(), remote_url: Some(other.display().to_string()), commit: other_head.clone() }];
+        Frame::Assign(assign(p, 1))
+    };
+    for (id, path) in [("wr1", "link/new"), ("wr2", "real/link/new"), ("wr3", "link/kept/new"), ("wr4", "link/kept")] {
+        c.send(ask(id, path));
+        let fr = run_to_receipt(&mut c, id).await;
+        let last = states_of(&fr, id).into_iter().last().unwrap();
+        let sys = text(&logs_of(&fr, id), LogStream::Sys);
+        assert_eq!((last.state, last.reason.as_deref()), (JobState::Failed, Some("sync_failed")), "{path}: {sys}");
+        assert!(!n.layout.mirror(&fk(&n, "pk-real-other")).exists(), "{path}: the sibling isn't fetched");
+        let there: Vec<_> = std::fs::read_dir(&elsewhere).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!((there, std::fs::read_to_string(elsewhere.join("kept/note")).unwrap()), (vec!["kept".into()], "kept".to_string()), "{path}");
+        assert_eq!(std::fs::read_dir(elsewhere.join("kept")).unwrap().count(), 1, "{path}");
+    }
+    for (id, path) in [("wr5", "real/new"), ("wr6", "far/down/new"), ("wr7", "new")] {
+        c.send(ask(id, path));
+        let fr = run_to_receipt(&mut c, id).await;
+        assert_eq!(states_of(&fr, id).last().unwrap().state, JobState::Done, "{path}: {}", text(&logs_of(&fr, id), LogStream::Sys));
+        assert_eq!(text(&logs_of(&fr, id), LogStream::Out), "two\n", "{path}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn dirty_blob_is_applied_and_a_bad_digest_fails_the_job() {
     let mut fake = Fake::start().await;

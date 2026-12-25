@@ -103,7 +103,7 @@ impl Node {
         }
     }
 
-    /// One repo into `dest`: the tenant's mirror for `project_key`, fetched
+    /// One repo into `dest`, a path below the job's folder `root`: the tenant's mirror for `project_key`, fetched
     /// from `remote_url` or the server's bundle of `commit`, then a
     /// worktree at `commit`. Returns its tree. `Err((code, detail))`.
     #[allow(clippy::too_many_arguments)]
@@ -203,11 +203,15 @@ impl Node {
             // The job can still run; only tools that open the repo with gix may fail.
             Err(e) => sys(format!("couldn't fold the mirror's packs: {e}")),
         }
-        let _ = std::fs::remove_dir_all(dest);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| fail("sync_failed", format!("create {}: {e}", parent.display())))?;
-        }
-        git.worktree_add(&mirror, dest, commit).await.map_err(|e| fail("sync_failed", e))?;
+        // From the job's folder down, each step held open and none a link:
+        // the old one goes and the new one comes in that very folder.
+        let rel = dest.strip_prefix(root).ok().and_then(|r| Some((r.parent()?.to_path_buf(), r.file_name()?.to_os_string())));
+        let Some((above, name)) = rel else { return Err(fail("sync_failed", format!("{} is not below the job's folder", dest.display()))) };
+        let bad = |e: std::io::Error| fail("sync_failed", format!("folder {}: {e}", dest.display()));
+        let held = crate::wall::open_folder(root).and_then(|top| crate::wall::open_below(&top, &above, true)).map_err(bad)?;
+        let cname = std::ffi::CString::new(name.as_encoded_bytes()).map_err(|e| bad(e.into()))?;
+        crate::wall::remove_tree_at(&held, &cname).map_err(|e| fail("sync_failed", e))?;
+        git.worktree_add_in(&mirror, &held, &name, dest, commit).await.map_err(|e| fail("sync_failed", e))?;
         git.tree_of(&mirror, commit).await.map_err(|e| fail("sync_failed", e))
     }
 
@@ -268,6 +272,16 @@ impl Node {
         if let Some(sp) = a.plan.src_path.as_deref() {
             k2_node_proto::frames::check_with_in_main_checkout(sp, &a.plan.with, |p| main_dir.join(p).symlink_metadata().is_ok())
                 .map_err(|e| fail("sync_failed", e))?;
+        }
+        // Before any of them is asked for: what a `--with` path has above it is
+        // a folder of the checkout or not there yet, never a link.
+        for w in &a.plan.with {
+            let above = Path::new(&w.path).parent().unwrap_or(Path::new(""));
+            match crate::wall::open_folder(&dirs.src).and_then(|top| crate::wall::open_below(&top, above, false)) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(fail("sync_failed", format!("--with {:?}: {e} in the job's folder", w.path))),
+            }
         }
         for w in &a.plan.with {
             let dest = dirs.src.join(&w.path);
