@@ -113,6 +113,10 @@ html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius:
 [data-session-row][aria-selected="true"] { background: var(--color-row-hover); }
 [data-session-row][data-state="ended"] { opacity: 0.55; }
 [data-sessions-list]:focus-visible [data-session-row][data-active] { box-shadow: inset 0 0 0 2px var(--color-accent); }
+/* The keyboard's row is lit as a hovered one is (globals.css: a lit row's
+   muted grey steps up to the secondary one). The list has the focus, not the
+   row, so the app-wide rule doesn't see it. */
+[data-sessions-list]:focus-visible [data-session-row][data-active] { --color-text-muted: var(--color-text-secondary); }
 
 /* The picture slot: Primary's own face, clipped to the avatar shape; any
    other row's AI tool icon, bare in the same slot so every name starts on one
