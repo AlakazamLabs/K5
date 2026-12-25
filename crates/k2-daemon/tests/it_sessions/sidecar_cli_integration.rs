@@ -2268,7 +2268,7 @@ async fn rename_keeps_old_addresses_notifies_the_live_chat_and_reserves_the_name
 
     // TR8: the live session gets exactly the notice line (the shim is cat).
     // Grid rows wrap at the PTY width; match a short, unwrapped prefix.
-    let notice = "[k2] This chat's address is now";
+    let notice = format!("[{}] This chat's address is now", k2_core::brand::CLI_NAME);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !grid_contains(&agent, &notice) {
         assert!(Instant::now() < deadline, "the live sidecar never got the rename notice");

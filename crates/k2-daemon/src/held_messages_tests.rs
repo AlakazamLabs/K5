@@ -851,7 +851,8 @@ fn notices_and_signals_wait_too() {
     let _db = k2_core::db::scoped_for_test();
     let mut rig = Rig::start("claude");
     rig.scene("rm");
-    assert!(workspace_msg::inject_notice(&rig.live, "[k2] This chat's address is now sales/reviewer"));
+    let notice = format!("[{}] This chat's address is now sales/reviewer", k2_core::brand::CLI_NAME);
+    assert!(workspace_msg::inject_notice(&rig.live, &notice));
     assert_eq!(workspace_msg::type_signal(&rig.live, "[ops] [status] deployed"), Ok(()));
     let said = workspace_msg::send_message_to_session(&rig.id(), "owner", "the handoff");
     assert!(said.success && said.held(), "{said:?}");
@@ -859,7 +860,7 @@ fn notices_and_signals_wait_too() {
     rig.scene("idle");
     assert_eq!(
         rig.wait_received(3),
-        vec!["[k2] This chat's address is now sales/reviewer".to_string(), "[ops] [status] deployed".to_string(), "[from owner] the handoff".to_string()]
+        vec![notice, "[ops] [status] deployed".to_string(), "[from owner] the handoff".to_string()]
     );
 }
 

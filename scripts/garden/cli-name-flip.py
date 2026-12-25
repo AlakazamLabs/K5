@@ -93,6 +93,7 @@ COMMAND_PHRASES = (
     ("Do not sudo ", " — that is not", "the program a person must not run under sudo (apps)"),
     ("(", ": Python 3, for a command", "the program that names what it needs (errors, exit 69; the page spells it k5, brand_text's PROGRAM_PHRASES)"),
     ("(", " keeps working)", "the command that keeps answering beside k5 after the switch (the bridge's k5-move page)"),
+    ("[", "] This chat's address is now", "the rename notice's tag, the brand's command in the daemon too (identity)"),
 )
 EXTRA_VERBS = {"help", "version", "study", "update", "setup", "explain", "capabilities", "whoami", "cli", "command", "commands", "verb", "verbs"}
 
@@ -313,7 +314,7 @@ def classify(line, m, where, known, next_line=None):
     that ends a wrapped line can be the command (wraps_to_command)."""
     before = line[:m.start()]
     after = line[m.end():]
-    if is_stamp(before, after):
+    if is_stamp(before, after) and not in_command_phrase(before, after):
         return "kept", "a [k2 ...] prefix or stamp"
     if where == "comment":
         return "comment", "comment"

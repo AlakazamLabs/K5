@@ -85,6 +85,7 @@ const COMMAND_PHRASES: &[(&str, &str)] = &[
     ("Do not sudo ", " — that is not"),
     ("(", ": Python 3, for a command"),
     ("(", " keeps working)"),
+    ("[", "] This chat's address is now"),
 ];
 
 /// Words that, with spaces after them, put the command after them (the
@@ -254,7 +255,11 @@ fn rewrite_line(
 
 /// The flip's `classify` for printed text: `text` (true) or not.
 fn is_command(before: &str, after: &str, next: Option<&str>, known: &BTreeSet<String>) -> bool {
-    // A `[k2 ...]` or `[k2]` stamp.
+    // A `[k2 ...]` or `[k2]` stamp, but for the one a phrase names: the
+    // rename notice's tag is the brand's command.
+    if in_command_phrase(before, after) {
+        return true;
+    }
     if before.ends_with('[') && (after.starts_with(']') || after.starts_with(' ')) {
         return false;
     }
@@ -268,7 +273,6 @@ fn is_command(before: &str, after: &str, next: Option<&str>, known: &BTreeSet<St
         _ => {}
     }
     reads_as_command(before, after, known)
-        || in_command_phrase(before, after)
         || wraps_to_command(after, next, known)
 }
 
@@ -1183,6 +1187,11 @@ mod tests {
                 "where xy uses the owner's token;",
             ),
             ("No k2 hostdb.", "No xy hostdb."),
+            // The rename notice (chat_routes.rs), as the identity page names it.
+            (
+                "  `[k2] This chat's address is now \u{2026}` line when it is renamed.",
+                "  `[xy] This chat's address is now \u{2026}` line when it is renamed.",
+            ),
             (
                 "Over ~600 characters without one, k2 prints a hint",
                 "Over ~600 characters without one, xy prints a hint",

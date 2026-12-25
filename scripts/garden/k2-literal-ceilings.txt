@@ -50,4 +50,11 @@ keep crates/k2-daemon/src/vault_handoff_routes.rs "To give it: k2 vault send" se
 keep crates/k2-daemon/src/mail/calendar_share.rs "k2 group (shared calendars)" outside: a tag in a Stalwart group's description
 keep crates/k2-daemon/src/permission/actions/postal.rs "p5 k2 link" outside: p5's own subcommand, a word of p5's
 keep crates/k2-daemon/src/handoff_setup.rs "RuntimeDirectory=k2" outside: systemd's RuntimeDirectory value, a folder name
+keep crates/k2-daemon/src/apps/audit.rs "[k2]" App log lines (the refusals an App's log shows): the log's own tag
+keep crates/k2-daemon/src/apps/guarded.rs "[k2]" App log lines: the log's own tag
+keep crates/k2-daemon/src/apps/process_engine.rs "[k2]" App log lines: the log's own tag
+keep crates/k2-daemon/src/apps/routes.rs "[k2]" a line put in an App's log text: the log's own tag
+keep crates/k2-daemon/src/jobs/routes.rs "[k2]" the job log's line, read back (START_ERROR_PREFIX)
+keep crates/k2-daemon/src/jobs/runner.rs "[k2]" job log lines: the log's own tag, one read back by jobs/routes.rs
+keep crates/k2-daemon/src/publish_runtime.rs "[k2]" service log lines: the log's own tag
 

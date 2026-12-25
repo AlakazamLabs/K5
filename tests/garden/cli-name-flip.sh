@@ -240,9 +240,10 @@ python3 "$FLIP" --apply --to xy --root "$X" | grep -q "rewrote 1 uses of k2 to x
 # says so (COMMAND_PHRASES) are rewritten; the same words elsewhere, and a
 # value such as the widget API's k2 object, are not.
 printf '%s\n' "or where you ran k2 from inside it" "No k2 hostdb." "  terminal), k2 asks for the confirm." \
+    "a \`[k2] This chat's address is now …\` line" "a [k2] line" \
     "ran k2." "No k2" "            k2 object's helpers." > "$X/cli/text/study/a.txt"
-python3 "$FLIP" --apply --to xy --root "$X" | grep -q "rewrote 3 uses of k2 to xy in 1 files" || die "--apply --to xy on the phrases: $(cat "$X/cli/text/study/a.txt")"; ok
-[ "$(cat "$X/cli/text/study/a.txt")" = "$(printf '%s\n' "or where you ran xy from inside it" "No xy hostdb." "  terminal), xy asks for the confirm." "ran k2." "No k2" "            k2 object's helpers.")" ] || die "the phrases file: $(cat "$X/cli/text/study/a.txt")"; ok
+python3 "$FLIP" --apply --to xy --root "$X" | grep -q "rewrote 4 uses of k2 to xy in 1 files" || die "--apply --to xy on the phrases: $(cat "$X/cli/text/study/a.txt")"; ok
+[ "$(cat "$X/cli/text/study/a.txt")" = "$(printf '%s\n' "or where you ran xy from inside it" "No xy hostdb." "  terminal), xy asks for the confirm." "a \`[xy] This chat's address is now …\` line" "a [k2] line" "ran k2." "No k2" "            k2 object's helpers.")" ] || die "the phrases file: $(cat "$X/cli/text/study/a.txt")"; ok
 set +e
 out="$(python3 "$FLIP" --apply --to X-Y --root "$X" 2>&1)"; code=$?
 set -e

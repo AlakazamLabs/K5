@@ -206,6 +206,11 @@ f="$C/crates/k2-daemon/src/app_push/mod.rs"
 { printf 'pub const PLANTED: &str = "ask with k2 msg k2";\n'; cat "$HERE/crates/k2-daemon/src/app_push/mod.rs"; } > "$f"
 crun 1 "FAIL apps has 1 lines with a literal 'k2 <word>', its ceiling is 0"
 crun 1 "git can't tell which lines are new; --list 'apps' prints them all"
+# The bare tag of a line typed into a session is counted; the brand's own is not.
+{ printf 'fn n(a: &str) -> String { format!("[k2] This is now {a}") }\n'; cat "$HERE/crates/k2-daemon/src/app_push/mod.rs"; } > "$f"
+crun 1 "FAIL apps has 1 lines with a literal 'k2 <word>', its ceiling is 0"
+{ printf 'fn n(a: &str) -> String { format!("[{CLI_NAME}] This is now {a}") } // [k2] before\n'; cat "$HERE/crates/k2-daemon/src/app_push/mod.rs"; } > "$f"
+crun 0 "k2-literal-gate: ok (0 lines in 0 families"
 # A planted stamp and a kept line's text are not counted.
 { printf 'pub const STAMP: &str = "[k2 apps] crashed";\n'; cat "$HERE/crates/k2-daemon/src/app_push/mod.rs"; } > "$f"
 crun 0 "k2-literal-gate: ok (0 lines in 0 families"

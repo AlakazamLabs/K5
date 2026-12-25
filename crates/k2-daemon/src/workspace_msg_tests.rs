@@ -2411,7 +2411,7 @@ fn a_composer_message_is_typed_in_clean() {
 fn a_notice_is_typed_in_as_one_clean_line() {
     let s = notice_payload(&crate::chat_routes::rename_notice_line("old", &format!("new{DIRTY}")));
     assert!(!s.chars().any(|c| c.is_control() || matches!(c, '\u{202e}' | '\u{200b}')), "{s:?}");
-    assert!(s.starts_with("[k2] This chat's address is now new"), "{s:?}");
+    assert!(s.starts_with(&format!("[{}] This chat's address is now new", k2_core::brand::CLI_NAME)), "{s:?}");
 }
 
 /// 0.46.20: the approval turn's device name is one clean line (a later

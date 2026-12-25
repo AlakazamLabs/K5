@@ -267,9 +267,10 @@ pub fn handle_rename(body: &[u8]) -> CliResponse {
     }
 }
 
-/// TR8: the one line a live session gets when its chat is renamed.
+/// TR8: the one line a live session gets when its chat is renamed. Its tag
+/// is the brand's command (`[k5]`).
 pub fn rename_notice_line(previous: &str, address: &str) -> String {
-    format!("[k2] This chat's address is now {address} (was {previous}). Old addresses still reach you.")
+    format!("[{}] This chat's address is now {address} (was {previous}). Old addresses still reach you.", k2_core::brand::CLI_NAME)
 }
 
 #[cfg(test)]
@@ -947,9 +948,15 @@ mod tests {
     /// session) gets nothing — a rename never wakes.
     #[test]
     fn rename_notice_is_one_line_and_never_reaches_a_dormant_chat() {
+        // The two brands we ship, spelled out: never the constant alone.
+        let tag = match k2_core::brand::BRAND_ID {
+            "k5" => "[k5]".to_string(),
+            "k2" => "[k2]".to_string(),
+            _ => format!("[{}]", k2_core::brand::CLI_NAME),
+        };
         assert_eq!(
-            rename_notice_line("k2/3", "k2/reviewer"),
-            "[k2] This chat's address is now k2/reviewer (was k2/3). Old addresses still reach you."
+            rename_notice_line("sales/3", "sales/reviewer"),
+            format!("{tag} This chat's address is now sales/reviewer (was sales/3). Old addresses still reach you.")
         );
         let (_pid, path, _handle, conv) = seed_rename_sidecar("chrnnt");
         let resp = handle_rename(&rename_body(&conv, "Reviewer", &path));

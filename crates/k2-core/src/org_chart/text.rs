@@ -7,7 +7,7 @@
 //! so it can't pose as a message from K2 or a person.
 
 use super::OrgError;
-use crate::brand::PRODUCT_NAME;
+use crate::brand::{CLI_NAME, PRODUCT_NAME};
 use crate::cli_name;
 
 /// At most this many lines in an org bulletin.
@@ -26,7 +26,9 @@ pub const ASK_MAX_CHARS: usize = 500;
 pub const WHY_MAX_CHARS: usize = 300;
 
 /// Stamps K2 and people's messages start with. A bulletin line, a purpose
-/// or an org name may not start with one.
+/// or an org name may not start with one. `[k2` in every brand (older text
+/// and the `[k2 apps]` tags have it); the brand's own command is refused
+/// beside it ([`starts_with_stamp`]).
 const STAMPS: &[&str] = &["[thread:", "[from ", "[from:", "[org:", "[org ", "[project:", "[feedback:", "[guest", "[k2", "[mail", "[permission"];
 
 /// Drop ANSI escape sequences and every control character but `\n`.
@@ -65,7 +67,9 @@ pub fn single_line(raw: &str) -> String {
 
 fn starts_with_stamp(line: &str) -> bool {
     let l = line.trim_start().to_ascii_lowercase();
-    STAMPS.iter().any(|s| l.starts_with(s))
+    // `[k5]` or `[k5 …`: the rename notice's tag (chat_routes.rs).
+    let own = l.strip_prefix('[').and_then(|r| r.strip_prefix(CLI_NAME)).is_some_and(|r| r.starts_with([']', ' ']));
+    own || STAMPS.iter().any(|s| l.starts_with(s))
 }
 
 fn stamp_error(what: &str) -> OrgError {

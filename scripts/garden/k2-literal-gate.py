@@ -25,7 +25,9 @@ Not counted, so the count is the text a CLI prints for a person:
     `#[cfg(test)] mod name;` declares, whatever its name (with the folder
     of its own modules);
   - a `[k2 ...]` stamp: a notice's or a log's tag, not the command (the
-    CLI-name flip's is_stamp; the brand gate does not count it either);
+    CLI-name flip's is_stamp; the brand gate does not count it either).
+    The bare `[k2] ` tag is counted: a line typed into a session says the
+    brand's command. The App and job log files' own lines have keep rows;
   - comments, doc comments and code outside strings;
   - a line whose statement writes to a log or the audit trail:
     log_debug!, log_info!, log_warn!, log_error!, eprintln!, println!,
@@ -62,6 +64,8 @@ import sys
 
 CRATES = ("crates/k2-daemon/src", "crates/k2-daemon-ctx/src", "crates/k2-docs/src", "crates/k2-sql/src", "crates/k2-desktop/src", "crates/k2-core/src", "crates/k2-client/src")
 LITERAL = re.compile(r"(?:^|[^A-Za-z0-9_./$-])(k2 [a-z])")
+# A tag that is the bare name: `[k2] <text>`.
+BARE_TAG = re.compile(r"\[(k2)\] ")
 TEST_FILE = re.compile(r"(^tests?\.rs$|_tests?\.rs$|^tests?_.*\.rs$|^testkit\.rs$)")
 TEST_DECL = re.compile(r"#\[cfg\((?:all\()?test[,)][^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+(\w+)\s*;")
 KEEP_ROW = re.compile(r'^keep (\S+) "([^"]+)" (\S.*)$')
@@ -127,7 +131,7 @@ def file_hits(path):
     applied)."""
     with open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
-    if not LITERAL.search(text):
+    if not LITERAL.search(text) and not BARE_TAG.search(text):
         return []
     lines = text.split("\n")
     skip, open_at = flip.test_mod_lines(text)
@@ -146,6 +150,8 @@ def file_hits(path):
             if ctx[starts[i] + k] == "string" and not flip.is_stamp(line[:k], line[k + 2:]):
                 seen.add(i)
                 break
+        if any(ctx[starts[i] + m.start(1)] == "string" for m in BARE_TAG.finditer(line)):
+            seen.add(i)
     return [(i + 1, lines[i].strip()) for i in sorted(seen) if not logged(lines, i)]
 
 
