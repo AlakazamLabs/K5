@@ -202,7 +202,7 @@ pub fn connect_with(
             curl: SSL_CONNECT_ERROR,
             why: format!("TLS: set a timeout: {e}"),
         })?;
-        if let Err(e) = conn.complete_io(&mut tcp) {
+        if let Err(e) = conn.complete_io(&mut Below(&mut tcp)) {
             return Err(handshake_failure(&e));
         }
     }
@@ -302,11 +302,63 @@ pub fn stream_timeouts(s: &Stream, d: Duration) -> io::Result<()> {
 }
 
 /// A read where a peer that closed without `close_notify` is the end of
-/// the stream, as in plain HTTP.
+/// the stream, as in plain HTTP. What is already decrypted comes first,
+/// with no wait.
 pub fn read(s: &mut Stream, buf: &mut [u8]) -> io::Result<usize> {
-    match io::Read::read(s, buf) {
+    let mut below = Below(&mut s.sock);
+    match io::Read::read(&mut rustls::Stream::new(&mut s.conn, &mut below), buf) {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
         r => r,
+    }
+}
+
+/// The connection under a TLS session, whose reads end at their limit
+/// ([`super::wait`]). The wait is below TLS, for the bytes of the network
+/// alone: inside an `https://` proxy's TLS too.
+struct Below<'a>(&'a mut ProxyStream);
+
+impl io::Read for Below<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match &mut *self.0 {
+            ProxyStream::Tcp(s) => super::wait::read_tcp(s, buf),
+            ProxyStream::Tls(s) => {
+                let mut tcp = BelowProxy(&mut s.sock);
+                match io::Read::read(&mut rustls::Stream::new(&mut s.conn, &mut tcp), buf) {
+                    // As [`ProxyStream`] itself reads it.
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
+                    r => r,
+                }
+            }
+            // A kind this crate doesn't know: under the socket's own limit.
+            other => io::Read::read(other, buf),
+        }
+    }
+}
+
+impl io::Write for Below<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        io::Write::write(self.0, buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        io::Write::flush(self.0)
+    }
+}
+
+/// The TCP connection to an `https://` proxy.
+struct BelowProxy<'a>(&'a mut std::net::TcpStream);
+
+impl io::Read for BelowProxy<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        super::wait::read_tcp(self.0, buf)
+    }
+}
+
+impl io::Write for BelowProxy<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        io::Write::write(self.0, buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        io::Write::flush(self.0)
     }
 }
 
@@ -705,6 +757,99 @@ mod tests {
         // Unset: the OS's roots alone; none at all is an error.
         assert_eq!(roots_with(found(), None, None).unwrap().len(), 1);
         assert!(roots_with(Vec::new(), None, None).is_err());
+    }
+
+    /// A TLS server for one connection that sends `text` as one record,
+    /// then `more` bytes of a record it never finishes, and holds the
+    /// connection open until the client goes.
+    #[cfg(unix)]
+    fn stops_midway(pki: &Pki, text: &'static [u8], more: usize) -> u16 {
+        let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![pki.leaf.clone()], pki.key.clone_key())
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().unwrap();
+            let mut conn = rustls::ServerConnection::new(Arc::new(cfg)).unwrap();
+            while conn.is_handshaking() {
+                conn.complete_io(&mut tcp).unwrap();
+            }
+            conn.writer().write_all(text).unwrap();
+            while conn.wants_write() {
+                conn.write_tls(&mut tcp).unwrap();
+            }
+            conn.writer().write_all(&[b'x'; 100]).unwrap();
+            let mut rest = Vec::new();
+            conn.write_tls(&mut rest).unwrap();
+            tcp.write_all(&rest[..more]).unwrap();
+            let mut end = Vec::new();
+            let _ = tcp.read_to_end(&mut end);
+        });
+        port
+    }
+
+    #[cfg(unix)]
+    fn open(pki: &Pki, port: u16) -> Stream {
+        let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        connect_with(config(roots(&pki.ca)).unwrap(), tcp, "localhost", limit()).unwrap()
+    }
+
+    /// The bytes of one record, taken two at a time: what is decrypted
+    /// already comes with no wait for a server that says nothing more.
+    /// The same inside the TLS to an `https://` proxy.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_decrypted_already_is_read_with_no_wait() {
+        let pki = pki();
+        for in_proxy in [false, true] {
+            let mut s = open(&pki, stops_midway(&pki, b"whole", 0));
+            stream_timeouts(&s, Duration::from_secs(20)).unwrap();
+            let start = Instant::now();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 2];
+            if in_proxy {
+                let Stream { conn, sock } = s;
+                let ProxyStream::Tcp(tcp) = sock else {
+                    panic!("a plain TCP connection");
+                };
+                let mut p = ProxyStream::Tls(Box::new(StreamOwned::new(conn, tcp)));
+                while got.len() < 5 {
+                    let n = Below(&mut p).read(&mut buf).unwrap();
+                    got.extend_from_slice(&buf[..n]);
+                }
+            } else {
+                while got.len() < 5 {
+                    let n = read(&mut s, &mut buf).unwrap();
+                    got.extend_from_slice(&buf[..n]);
+                }
+            }
+            assert_eq!(got, b"whole");
+            assert!(start.elapsed() < Duration::from_secs(10), "{in_proxy}");
+        }
+    }
+
+    /// A server that stops in the middle of a record: bytes came, none to
+    /// hand out, and the read ends at its limit.
+    #[cfg(unix)]
+    #[test]
+    fn a_tls_server_that_stops_midway_is_given_up_at_the_limit() {
+        let pki = pki();
+        crate::transport::wait::tests::ends_at_its_limit(
+            |d| {
+                let mut s = open(&pki, stops_midway(&pki, b"whole", 40));
+                let mut buf = [0u8; 5];
+                stream_timeouts(&s, d).unwrap();
+                assert_eq!(read(&mut s, &mut buf).unwrap(), 5);
+                s
+            },
+            |s| read(s, &mut [0; 8]),
+        );
     }
 
     #[test]

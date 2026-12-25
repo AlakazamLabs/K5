@@ -44,7 +44,7 @@
 use super::wire::{curl, Failure};
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
@@ -297,7 +297,7 @@ pub fn tunnel_head(
         if let Err(f) = timeouts(&s) {
             return Err((f, got));
         }
-        match s.read(&mut byte) {
+        match super::wait::read_tcp(&s, &mut byte) {
             Ok(0) => return Err((tunnel_failed("proxy: CONNECT aborted"), got)),
             Ok(_) => got.push(byte[0]),
             Err(e) if is_timeout(&e) => return Err((Failure::ConnectTimedOut, got)),

@@ -212,6 +212,7 @@ pub mod remote;
 pub mod skew;
 pub mod tls;
 pub mod urllib;
+mod wait;
 pub mod wire;
 
 #[cfg(test)]

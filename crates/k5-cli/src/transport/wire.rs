@@ -237,13 +237,14 @@ impl Conn {
     }
 }
 
+/// Each read within the connection's read limit ([`super::wait`]).
 impl Read for Conn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
-            Conn::Tcp(s) => s.read(buf),
+            Conn::Tcp(s) => super::wait::read_tcp(s, buf),
             Conn::Tls(s) => super::tls::read(s, buf),
             #[cfg(unix)]
-            Conn::Unix(s) => s.read(buf),
+            Conn::Unix(s) => super::wait::read_unix(s, buf),
         }
     }
 }

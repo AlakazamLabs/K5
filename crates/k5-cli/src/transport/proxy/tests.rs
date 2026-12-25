@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::HashMap;
+use std::io::Read;
 use std::net::TcpListener;
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
