@@ -204,11 +204,22 @@ fn inside(child: &str, parent: &str) -> bool {
     canon(child).starts_with(canon(parent))
 }
 
+/// The folder a note's file must be in, where the workspace is held to its
+/// folder ([`k2_core::workspace::own_file::Way::held`]): the workspace's, or
+/// the worktree's own when that is elsewhere. None where nothing holds it.
+fn held_to(ws: &str) -> Option<std::path::PathBuf> {
+    if !k2_core::workspace::own_file::Way::of(ws).held() {
+        return None;
+    }
+    let root = owning_project(ws).map(|(_, root)| root).filter(|root| inside(ws, root));
+    Some(root.unwrap_or_else(|| ws.to_string()).into())
+}
+
 /// Note JSON plus where it is now (`outdated`, `currentStartLine`,
 /// `currentEndLine`). `texts` caches each file side's texts per call.
 fn annotated(n: &ReviewNote, texts: &mut HashMap<(String, String), Vec<String>>) -> serde_json::Value {
     let key = (n.path.clone(), n.side.clone());
-    let t = texts.entry(key).or_insert_with(|| git_notes::side_texts(&n.workspace_path, &n.path, &n.side));
+    let t = texts.entry(key).or_insert_with(|| git_notes::side_texts(held_to(&n.workspace_path).as_deref(), &n.workspace_path, &n.path, &n.side));
     let place = git_notes::place(n, t);
     let mut v = serde_json::to_value(n).unwrap_or_else(|_| serde_json::json!({}));
     if let (Some(obj), Ok(serde_json::Value::Object(p))) = (v.as_object_mut(), serde_json::to_value(place)) {
@@ -455,7 +466,8 @@ fn handle_add(body: &[u8], caller: &Caller) -> CliResponse {
     // lines), else the lines from the side's current text.
     let span = (end - start + 1) as usize;
     let given = b.anchor_text.filter(|a| a.split('\n').count() == span && a.len() <= git_notes::MAX_BODY_CHARS * 10);
-    let texts = git_notes::side_texts(&root, &rel, &side);
+    let held = held_to(&ws);
+    let texts = git_notes::side_texts(held.as_deref(), &root, &rel, &side);
     let anchor = match given {
         Some(a) => Some(a),
         None => {
@@ -486,7 +498,7 @@ fn handle_add(body: &[u8], caller: &Caller) -> CliResponse {
         resolved_at: None,
         resolved_by: None,
         rev: b.rev.filter(|r| !r.trim().is_empty()).or_else(|| Some(git_changes::current_rev(&rev_key))),
-        blob: git_notes::side_blob_id(&root, &rel, &side),
+        blob: git_notes::side_blob_id(held.as_deref(), &root, &rel, &side),
         anchor_text: anchor,
     };
     {

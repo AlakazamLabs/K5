@@ -107,6 +107,20 @@ pub fn read_file(root: &Path, rel: &Path, max: u64) -> io::Result<Option<Vec<u8>
     Ok(Some(out))
 }
 
+/// Open the plain file `<root>/<rel>` to read, walked as [`read_file`] does:
+/// no link at any part is followed, and what is checked is the open file. A
+/// file with a second name is one too (pnpm and others put packages into a
+/// project as hard links). `Ok(None)` when nothing is there; an error for a
+/// link, a pipe or a folder.
+pub fn open_plain(root: &Path, rel: &Path) -> io::Result<Option<File>> {
+    check_rel(rel)?;
+    let Some(f) = imp::open_read(root, rel)? else { return Ok(None) };
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::other(format!("{}: not a regular file", rel.display())));
+    }
+    Ok(Some(f))
+}
+
 /// Replace the file `<root>/<rel>` (or make it) with `bytes` atomically:
 /// a reader sees the old bytes or the new, never a cut-off file. An
 /// existing target must be a regular file with one name (not a link).

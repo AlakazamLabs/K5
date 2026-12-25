@@ -12,6 +12,8 @@
 //! (`File / Line(s) / comment` blocks, MIT, Lovecast Inc. 2026); the code
 //! here is K2's own, nothing is copied.
 
+use std::path::{Path, PathBuf};
+
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use crate::cli_name;
@@ -318,10 +320,12 @@ pub fn locate(anchor: Option<&str>, start: i64, end: i64, text: &str) -> Option<
 /// `new` = the working-tree file, then the index copy (a staged row's new
 /// side); `old` = HEAD, then the index (an unstaged row's old side). Only
 /// UTF-8 text up to the Changes caps; missing, binary or huge sides are
-/// left out. `rel` is repo-relative.
-pub fn side_texts(repo_path: &str, rel: &str, side: &str) -> Vec<String> {
+/// left out. `rel` is repo-relative. `within`: the folder the work tree must
+/// be in, or there are no texts; None where nothing holds the workspace to
+/// its folder.
+pub fn side_texts(within: Option<&Path>, repo_path: &str, rel: &str, side: &str) -> Vec<String> {
     use crate::git_changes::{looks_binary, MAX_BLOB_BYTES};
-    let Ok(repo) = crate::gitx::discover(repo_path) else {
+    let Some((repo, held, tree)) = repo_in(within, repo_path) else {
         return Vec::new();
     };
     let text_of = |bytes: &[u8]| -> Option<String> {
@@ -343,12 +347,10 @@ pub fn side_texts(repo_path: &str, rel: &str, side: &str) -> Vec<String> {
         text_of(&crate::gitx::blob_bytes(&repo, id)?)
     };
     let work_text = || -> Option<String> {
-        let full = repo.workdir()?.join(rel);
-        let meta = std::fs::symlink_metadata(&full).ok()?;
-        if !meta.is_file() || meta.len() > MAX_BLOB_BYTES {
-            return None;
-        }
-        text_of(&std::fs::read(&full).ok()?)
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        work_file(&held, &tree, rel)?.take(MAX_BLOB_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        text_of(&bytes)
     };
     let mut out: Vec<String> = Vec::new();
     let candidates = if side == "old" { [head_text(), index_text()] } else { [work_text(), index_text()] };
@@ -360,19 +362,38 @@ pub fn side_texts(repo_path: &str, rel: &str, side: &str) -> Vec<String> {
     out
 }
 
+/// The repository at or above `path` when its work tree is in `within`, the
+/// folder its files are opened from, and the work tree below that one.
+fn repo_in(within: Option<&Path>, path: &str) -> Option<(gix::Repository, PathBuf, PathBuf)> {
+    let repo = crate::gitx::discover(path).ok()?;
+    let tree = dunce::canonicalize(repo.workdir()?).ok()?;
+    let Some(within) = within else { return Some((repo, tree, PathBuf::new())) };
+    let held = dunce::canonicalize(within).ok()?;
+    let below = tree.strip_prefix(&held).ok()?.to_path_buf();
+    Some((repo, held, below))
+}
+
+/// The work tree's file `rel`, open: a plain file of at most
+/// [`crate::git_changes::MAX_BLOB_BYTES`]. A linked folder on the way counts
+/// while it stays in the work tree (as for a file's diff); a link as the file
+/// itself isn't one. Opened from `held` down with no link followed.
+fn work_file(held: &Path, tree: &Path, rel: &str) -> Option<std::fs::File> {
+    let root = held.join(tree);
+    let (_, at) = crate::confined_fs::below(&root, &root.join(rel)).ok()?;
+    let f = crate::confined_fs::open_plain(held, &tree.join(at)).ok()??;
+    (f.metadata().ok()?.len() <= crate::git_changes::MAX_BLOB_BYTES).then_some(f)
+}
+
 /// The git blob id of a side's text as it is now (`new` = the working-tree
-/// file, `old` = HEAD's copy), or None.
-pub fn side_blob_id(repo_path: &str, rel: &str, side: &str) -> Option<String> {
-    let repo = crate::gitx::discover(repo_path).ok()?;
+/// file, up to the Changes cap; `old` = HEAD's copy), or None. `within` as in
+/// [`side_texts`].
+pub fn side_blob_id(within: Option<&Path>, repo_path: &str, rel: &str, side: &str) -> Option<String> {
+    let (repo, held, tree) = repo_in(within, repo_path)?;
     if side == "old" {
         return crate::gitx::tree_entry(&repo, crate::gitx::head_tree_id(&repo)?, rel).map(|(_, id)| id.to_string());
     }
-    let full = repo.workdir()?.join(rel);
-    if !full.is_file() {
-        return None;
-    }
     // Raw bytes, no filters (as git2's `Oid::hash_file`).
-    crate::gitx::hash_file(&full).map(|o| o.to_string())
+    crate::gitx::hash_open(work_file(&held, &tree, rel)?).map(|o| o.to_string())
 }
 
 /// Where a note is now against the texts its side may show: the first

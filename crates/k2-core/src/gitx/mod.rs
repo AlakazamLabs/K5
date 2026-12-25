@@ -340,8 +340,12 @@ pub fn hash_blob(bytes: &[u8]) -> Option<gix::ObjectId> {
 
 /// git's blob id for the file at `path`, streamed (big files).
 pub fn hash_file(path: &Path) -> Option<gix::ObjectId> {
-    let meta = std::fs::metadata(path).ok()?;
-    let mut f = std::fs::File::open(path).ok()?;
+    hash_open(std::fs::File::open(path).ok()?)
+}
+
+/// [`hash_file`] of an open file, from where it stands.
+pub fn hash_open(mut f: std::fs::File) -> Option<gix::ObjectId> {
+    let meta = f.metadata().ok()?;
     gix::objs::compute_stream_hash(
         gix::hash::Kind::Sha1,
         gix::objs::Kind::Blob,

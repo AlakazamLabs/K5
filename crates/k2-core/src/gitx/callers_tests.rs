@@ -74,13 +74,13 @@ fn note_sides_match_git_blob_ids_and_texts() {
     write(&d, "f.txt", "index\n");
     fx::stage(&d, "f.txt");
     write(&d, "f.txt", "work\r\nline\n");
-    let new_id = crate::git_notes::side_blob_id(s(&d), "f.txt", "new").expect("new id");
+    let new_id = crate::git_notes::side_blob_id(None, s(&d), "f.txt", "new").expect("new id");
     assert_eq!(new_id, fx::git(&d, &["hash-object", "--no-filters", "f.txt"]), "raw bytes, no filters");
-    let old_id = crate::git_notes::side_blob_id(s(&d), "f.txt", "old").expect("old id");
+    let old_id = crate::git_notes::side_blob_id(None, s(&d), "f.txt", "old").expect("old id");
     assert_eq!(old_id, fx::git(&d, &["rev-parse", "HEAD:f.txt"]));
-    assert_eq!(crate::git_notes::side_texts(s(&d), "f.txt", "new"), vec!["work\r\nline\n".to_string(), "index\n".to_string()]);
-    assert_eq!(crate::git_notes::side_texts(s(&d), "f.txt", "old"), vec!["head\n".to_string(), "index\n".to_string()]);
-    assert!(crate::git_notes::side_blob_id(s(&d), "missing.txt", "old").is_none());
+    assert_eq!(crate::git_notes::side_texts(None, s(&d), "f.txt", "new"), vec!["work\r\nline\n".to_string(), "index\n".to_string()]);
+    assert_eq!(crate::git_notes::side_texts(None, s(&d), "f.txt", "old"), vec!["head\n".to_string(), "index\n".to_string()]);
+    assert!(crate::git_notes::side_blob_id(None, s(&d), "missing.txt", "old").is_none());
 }
 
 #[test]
