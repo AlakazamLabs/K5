@@ -83,6 +83,23 @@ export function anchorEdgesOf(button: HTMLElement | null): { right: number; bott
   return { right: r.right / scale, bottom: r.bottom / scale }
 }
 
+/** The last place each dock's tray hung from a button on screen. */
+const lastEdges = new Map<string, { right: number; bottom: number }>()
+
+/** Where dock `key`'s tray hangs from: the button on screen (`dockAnchor`), else the last one it hung from (no
+ *  button on screen for a moment, mid-swap), else the window's top right. Never from a button out of the window,
+ *  nor past its right edge. */
+export function trayAnchorEdges(key: string, button: HTMLElement | null): { right: number; bottom: number } {
+  if (button) {
+    const edges = anchorEdgesOf(button)
+    lastEdges.set(key, edges)
+    return edges
+  }
+  const last = lastEdges.get(key)
+  // The window may have got narrower since: still under the window's right edge.
+  return last ? { right: Math.min(last.right, cssViewport().width - PANE_GAP), bottom: last.bottom } : anchorEdgesOf(null)
+}
+
 export function useDockMeasure(host: RefObject<HTMLElement | null>, bodyTabId: string | null, enabled: boolean): DockMeasure | null {
   const [m, setM] = useState<DockMeasure | null>(null)
   // The chat can come into its place after the tab has (a first visit): measure that one then.

@@ -12,6 +12,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from '
 import { drawerMotionOn } from '@/components/Layout/drawer-motion'
 import { cssTimeMs } from '@/lib/motion-timing'
 import { focusThreadComposeSlotTextarea } from '@/lib/workspace-switch-focus'
+import { isOffWindow } from '@/lib/off-window-chat'
 import { threadFloatsIn } from './threadFloats'
 import type { ThreadDrawerKind } from './threadPanels'
 
@@ -325,10 +326,11 @@ function targetGroup(t: RevealTarget): number | null {
 }
 
 /** Act on the pane holding focus, else the active column's pane. False when
- *  there is no Thread view to act on (Terminal view keeps the key). */
+ *  there is no Thread view to act on (Terminal view keeps the key). A kept
+ *  chat parked out of the window is still laid out: never its pane. */
 export function toggleRevealForFocus(room: unknown, activeGroupIndex: number): boolean {
   const candidates = Array.from(targets).filter(
-    (t) => t.room === room && t.enabled() && t.element.getClientRects().length > 0,
+    (t) => t.room === room && t.enabled() && t.element.getClientRects().length > 0 && !isOffWindow(t.element),
   )
   const active = document.activeElement
   const hit =

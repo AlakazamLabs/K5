@@ -515,6 +515,14 @@ describe('toggleRevealForFocus', () => {
     expect(toggled).toEqual([])
   })
 
+  it('passes by a kept chat parked out of the window (still laid out), for the one shown', () => {
+    target('parked', 0)
+    document.querySelector('[data-pane="parked"]')!.setAttribute('data-pinned-chat-parked', '')
+    target('shown', 0)
+    expect(toggleRevealForFocus(room, 0)).toBe(true)
+    expect(toggled).toEqual(['shown'])
+  })
+
   it('does nothing when only another column shows Thread view', () => {
     target('a', 1)
     expect(toggleRevealForFocus(room, 0)).toBe(false)

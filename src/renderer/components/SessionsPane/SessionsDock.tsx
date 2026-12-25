@@ -21,7 +21,7 @@ import { useRoom } from '@/components/Room/RoomContext'
 import { useSessionsWorkspace, type SessionsWorkspace } from './useSessionsInThread'
 import { useSessionsModel } from './useSessionsModel'
 import { useSessionsActions } from './useSessionsActions'
-import { anchorEdgesOf, useDockMeasure } from './useDockMeasure'
+import { trayAnchorEdges, useDockMeasure } from './useDockMeasure'
 import { SessionsPaneView } from './SessionsPane'
 import { clearEndedSessions, refreshSessionRoster } from '@/stores/session-roster'
 import { setSessionsPaneMinimized, useSessionsPaneMinimized, useSessionsViewing } from '@/stores/sessions-in-thread-prefs'
@@ -209,7 +209,8 @@ function usePaneHeight(ref: RefObject<HTMLElement | null>, shown: boolean): numb
   return h
 }
 
-/** The button's right and bottom edges (CSS px), or the window's top right. */
+/** The on-screen button's right and bottom edges (CSS px), else the last
+ *  good ones, else the window's top right. */
 function anchorEdges(key: string): { right: number; bottom: number } {
-  return anchorEdgesOf(dockAnchor(key))
+  return trayAnchorEdges(key, dockAnchor(key))
 }

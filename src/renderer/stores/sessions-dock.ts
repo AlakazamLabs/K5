@@ -5,6 +5,7 @@
 
 import { create } from 'zustand'
 import { primaryLabel } from '@/lib/primary-label'
+import { isOnScreen } from '@/lib/off-window-chat'
 
 export interface DockEntry {
   /** The pane floats, or the header's Sessions button stands in for it. */
@@ -76,8 +77,9 @@ export function registerDockAnchor(key: string, el: HTMLElement): () => void {
   }
 }
 
-/** The button on screen (a hidden header's measures 0 wide). */
+/** The button on screen. A hidden header's measures 0 wide; the main session's, while a sidecar is shown, is in its
+ *  kept chat parked out of the window, laid out but 20,000 px to the left. */
 export function dockAnchor(key: string): HTMLElement | null {
-  for (const el of anchors.get(key) ?? []) if (el.getBoundingClientRect().width > 0) return el
+  for (const el of anchors.get(key) ?? []) if (isOnScreen(el)) return el
   return null
 }
