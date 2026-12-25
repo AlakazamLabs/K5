@@ -27,6 +27,9 @@ import { allDesktopTabs, dockModel, type DockApp } from '@/lib/desktop-mode/dock
 import { desktopDockActions, focusedTabId, type DockActionContext } from '@/lib/desktop-mode/dock-actions'
 import { DOCK_DRAWER_APPS, DOCK_KIND_ICONS, DOCK_KIND_LABELS } from '@/lib/desktop-mode/dock-kinds'
 import type { DesktopState } from '@/lib/desktop-mode/types'
+import { withoutHiddenTabs } from '@/lib/desktop-mode/desktop-sessions'
+import { useDesktopSessions } from './useDesktopSessions'
+import { useDockChatNeedsYou } from './useDockChatNeedsYou'
 
 const DOCK_GLYPH_PX = 20
 
@@ -35,13 +38,14 @@ const DOCK_GLYPH_PX = 20
  *  background follows, with the count only when it isn't all of them
  *  ("Chat: 1 window, in the background"; "Chat: 2 windows, 1 in the
  *  background"), so it reads one way. */
-export function dockAppLabel(app: DockApp): string {
+export function dockAppLabel(app: DockApp, needsYou = false): string {
   const name = DOCK_KIND_LABELS[app.kind]
   const total = app.open + app.minimised + app.background
-  if (!total) return name
+  if (!total) return needsYou ? `${name}: needs you` : name
   const parts = [total === 1 ? '1 window' : `${total} windows`]
   if (app.minimised) parts.push(app.minimised === total ? 'minimised' : `${app.minimised} minimised`)
   if (app.background) parts.push(app.background === total ? 'in the background' : `${app.background} in the background`)
+  if (needsYou) parts.push('needs you')
   return `${name}: ${parts.join(', ')}`
 }
 
@@ -128,7 +132,15 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
   // The focused window, a drawer app's included; the active tab before any.
   const focusedTab = useStore(room.tabs, focusedTabId)
   const focused = useDesktopStack(storeKey).focused ?? focusedTab
-  const apps = useMemo(() => dockModel(allDesktopTabs(tabs, extraGroups), state), [tabs, extraGroups, state])
+  // Sessions in the Chat window (that switch on too) are no dock windows;
+  // one that needs the person lights the Chat app instead.
+  const layoutKey = useStore(room.tabs, (s) => s.activeWorkspaceKey)
+  const sessions = useDesktopSessions(room, layoutKey, tabs)
+  const apps = useMemo(
+    () => dockModel(withoutHiddenTabs(allDesktopTabs(tabs, extraGroups), sessions.hiddenIds), state),
+    [tabs, extraGroups, state, sessions.hiddenIds],
+  )
+  const chatNeedsYou = useDockChatNeedsYou(room, sessions, tabs, state, focused)
   const focusedApp = apps.find((a) => a.windows.some((w) => w.id === focused && w.placed && !w.minimised))?.kind ?? null
   const ctx = useMemo<DockActionContext>(() => ({ room, key: storeKey }), [room, storeKey])
   // A menu waits on the person: what it picks goes to the workspace shown then.
@@ -210,6 +222,8 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
       {apps.map((app) => {
         const Icon = DOCK_KIND_ICONS[app.kind]
         const count = app.open + app.minimised
+        const needsYou = app.kind === 'chat' && chatNeedsYou
+        const label = dockAppLabel(app, needsYou)
         return (
           <span key={app.kind} data-dock-app-wrap="">
             <button
@@ -219,13 +233,14 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
               data-k2-chamfer="control"
               className="k2-focus"
               data-cur={app.kind === focusedApp ? '' : undefined}
-              aria-label={dockAppLabel(app)}
-              title={tip(dockAppLabel(app))}
+              data-dock-needs={needsYou ? '' : undefined}
+              aria-label={label}
+              title={tip(label)}
               onClick={() => desktopDockActions().activate(ctx, app)}
               onContextMenu={(e) => void openAppMenu(e, app)}
             >
               <Icon size={DOCK_GLYPH_PX} />
-              {count > 0 ? <span data-dock-run="" aria-hidden="true" /> : null}
+              {count > 0 || needsYou ? <span data-dock-run="" aria-hidden="true" /> : null}
             </button>
             {app.background > 0 ? (
               <span data-dock-badge="background" className="rounded-[var(--radius-badge)]" aria-hidden="true">{app.background}</span>

@@ -59,6 +59,12 @@ vi.mock('@/stores/connect-host', async (orig) => ({
     return () => void h.hostChange.delete(fn)
   },
 }))
+// The roster is seeded by hand (Sessions in the Thread's case).
+vi.mock('@/stores/session-roster', async (orig) => ({
+  ...(await orig<typeof import('@/stores/session-roster')>()),
+  attachSessionRoster: () => () => {},
+  refreshSessionRoster: async () => {},
+}))
 vi.mock('@/lib/desktop-chrome', async () => {
   const actual = await vi.importActual<typeof import('@/lib/desktop-chrome')>('@/lib/desktop-chrome')
   return { ...actual, isMacPlatform: () => true }
@@ -70,6 +76,7 @@ import { useDesktopStackingStore } from '@/stores/desktop-stacking'
 import { useSettingsStore } from '@/stores/settings'
 import { usePageViewStore } from '@/stores/page-view'
 import * as zenView from '@/lib/zen/zen-view'
+import { rosterKey, useSessionRosterStore } from '@/stores/session-roster'
 
 const zenStore = (zenView as unknown as { __zen: { setState: (p: { on: boolean }) => void } }).__zen
 
@@ -335,6 +342,59 @@ describe('Overview, its size, focus and server', () => {
     expect(count()).toBe(2)
     act(() => (h.room as { tabs: { setState: (p: object) => void } }).tabs.setState({ extraGroups: [{ tabs: [term('t-3', 'logs')], activeTabId: 't-3' }] }))
     expect(count()).toBe(3)
+  })
+})
+
+describe('desktop overview: Sessions in the Thread', () => {
+  it("guard: with that switch on too, a session in the Chat window is no box, even with a saved window; with it off, it is", async () => {
+    const KEY = 'primary|p-website:w-website'
+    const chat = { id: 'chat', title: 'Chat', isSystemAgent: true, mosaicTree: null, paneGroups: new Map([['a', { items: [{ type: 'agent', data: { section: 'chat' } }], activeItemIndex: 0 }]]) }
+    const sidecar = { id: 's-1', title: 'reviewer', isSystemAgent: false, mosaicTree: null, paneGroups: new Map([['pg1', { items: [{ type: 'terminal', data: { terminalId: 'pg1', command: 'claude' } }], activeItemIndex: 0 }]]) }
+    const room = h.room as { tabs: { setState: (p: object) => void } }
+    room.tabs.setState({ tabs: [chat, sidecar, term('t-1', 'build')] })
+    const projects = create(() => ({ projects: [{ id: 'p-website', path: '/work/website', name: 'website', desktopMode: 1, sessionsInThread: 1, workspaces: [ws('w-website')] }] }))
+    h.room = { ...(h.room as object), projects }
+    useSessionRosterStore.setState({
+      byKey: { [rosterKey({ id: 'primary' }, 'p-website')]: { loaded: true, error: null, ended: [], sidecars: null, rows: [{ role: 'sidecar', agentName: 'tab-pg1', paneGroupId: 'pg1' } as never] } },
+    })
+    const r = (x: number) => ({ r: [x, 0, 0.3, 0.5] })
+    useDesktopModeStore.getState().receive(KEY, { state: desktopStateFromWire({ v: 1, dockPinned: false, windows: { chat: r(0), 's-1': r(0.3), 't-1': r(0.6) } }), revision: 9 })
+    useDesktopOverviewStore.setState({ open: true })
+    withCanvas(<DesktopOverviewControl />)
+    await act(async () => {})
+    const titles = () => Array.from(document.querySelectorAll('[data-overview-desktop="p-website:w-website"] [data-overview-window]')).map((w) => w.textContent)
+    expect(titles()).toEqual(['Chat', 'build'])
+    act(() => projects.setState({ projects: [{ ...projects.getState().projects[0], sessionsInThread: 0 }] }))
+    expect(titles()).toEqual(['Chat', 'reviewer', 'build'])
+    useSessionRosterStore.setState({ byKey: {} })
+  })
+
+  it("guard: a workspace nobody has opened here yet (read from its saved layout, flat items) with that switch on: no crash, and its session is no box", async () => {
+    const r = (x: number) => ({ r: [x, 0, 0.3, 0.5] })
+    const room = h.room as { tabs: { setState: (p: object) => void } }
+    room.tabs.setState({
+      workspaceLayouts: {
+        'p-atlas:w-atlas': {
+          tabs: [
+            { id: 'a-chat', title: 'Chat', mosaicTree: 'a', isSystemAgent: true, paneGroups: { a: { id: 'a', activeItemIndex: 0, items: [{ id: 'agent-chat', type: 'agent', section: 'chat', agentName: 'p-atlas' }] } } },
+            { id: 'a-side', title: 'helper', mosaicTree: 'pg5', paneGroups: { pg5: { id: 'pg5', activeItemIndex: 0, items: [{ id: 'item-pg5', type: 'terminal', paneGroupId: 'pg5', commandHint: 'claude' }] } } },
+            { id: 't-9', title: 'server', mosaicTree: 'g', paneGroups: { g: { id: 'g', activeItemIndex: 0, items: [{ id: 'item-g', type: 'terminal', paneGroupId: 'g' }] } } },
+          ],
+        },
+      },
+    })
+    const projects = create(() => ({ projects: [{ id: 'p-atlas', path: '/work/atlas', name: 'atlas', desktopMode: 1, sessionsInThread: 1, workspaces: [ws('w-atlas')] }] }))
+    h.room = { ...(h.room as object), projects }
+    useSessionRosterStore.setState({
+      byKey: { [rosterKey({ id: 'primary' }, 'p-atlas')]: { loaded: true, error: null, ended: [], sidecars: null, rows: [{ role: 'sidecar', agentName: 'tab-pg5', paneGroupId: 'pg5' } as never] } },
+    })
+    useDesktopModeStore.getState().receive('primary|p-atlas:w-atlas', { state: desktopStateFromWire({ v: 1, dockPinned: false, windows: { 'a-chat': r(0), 'a-side': r(0.3), 't-9': r(0.6) } }), revision: 3 })
+    useDesktopOverviewStore.setState({ open: true })
+    withCanvas(<DesktopOverviewControl />)
+    await act(async () => {})
+    const titles = Array.from(document.querySelectorAll('[data-overview-desktop="p-atlas:w-atlas"] [data-overview-window]')).map((w) => w.textContent)
+    expect(titles).toEqual(['Chat', 'server'])
+    useSessionRosterStore.setState({ byKey: {} })
   })
 })
 

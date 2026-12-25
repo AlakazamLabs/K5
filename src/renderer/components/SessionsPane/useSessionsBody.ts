@@ -8,7 +8,7 @@
 import { useEffect, useMemo } from 'react'
 import type { Room } from '@/stores/room'
 import type { Tab } from '@/stores/tabs-types'
-import { sessionsBodyOf, sessionOfHiddenTab } from '@/lib/sessions-in-thread'
+import { sessionsBodyOf, sessionOfHiddenTab, type HiddenSessions } from '@/lib/sessions-in-thread'
 import { setSessionsViewing, useSessionsViewing } from '@/stores/sessions-in-thread-prefs'
 import { useSessionRoster } from '@/stores/session-roster'
 import { useHiddenSessions, useSessionsWorkspace } from '@/components/SessionsPane/useSessionsInThread'
@@ -21,10 +21,15 @@ export function useSessionsBody(
   cwd: string,
   tabs: readonly Tab[],
   activeTabId: string | null,
+  /** Desktop mode's Chat window: the sessions it swaps between, which can
+   *  include one just started that the list doesn't show yet. Absent: the
+   *  list's own (the tab view). */
+  sessions?: HiddenSessions,
 ): { bodyTabId: string | null; swappedTabId: string | null; swap: SessionsSwap | null; primaryName: string | null } {
   const ws = useSessionsWorkspace(cwd)
   const main = groupIndex === 0 ? ws : null
-  const hidden = useHiddenSessions(room, main)
+  const listed = useHiddenSessions(room, main)
+  const hidden = sessions ?? listed
   const projectId = main?.on ? main.projectId : null
   const viewing = useSessionsViewing(room.scope, projectId)
   const roster = useSessionRoster(room.scope, projectId)
@@ -39,12 +44,13 @@ export function useSessionsBody(
   )
 
   // The session shown has ended (the server no longer lists it): back to
-  // Primary, so it doesn't come back by surprise.
+  // Primary, so it doesn't come back by surprise. One just started that
+  // the list doesn't show yet hasn't.
   useEffect(() => {
     if (!projectId || !viewing || !roster.loaded) return
-    if (roster.rows.some((r) => r.agentName === viewing)) return
+    if (roster.rows.some((r) => r.agentName === viewing) || (hidden !== listed && hidden.agentNames.has(viewing))) return
     setSessionsViewing(room.scope, projectId, null)
-  }, [room.scope, projectId, viewing, roster])
+  }, [room.scope, projectId, viewing, roster, hidden, listed])
 
   const swappedTab = body.swappedTabId ? tabs.find((t) => t.id === body.swappedTabId) : undefined
   const swappedAgent = swappedTab ? sessionOfHiddenTab(swappedTab, hidden)?.agentName ?? null : null

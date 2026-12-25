@@ -3,7 +3,8 @@
 // strip only picks which one shows). Every tab of the room, then the drawer
 // apps that are open, in the dock's words and glyphs. A pick brings that
 // window up as the dock does (it opens one waiting in the background, brings
-// back a minimised one, and focuses it).
+// back a minimised one, and focuses it). With "Sessions in the Thread" on
+// too, the sessions in the Chat window aren't listed (the Chat tab is).
 
 import { useMemo } from 'react'
 import { useRoom, useRoomTabs } from '@/components/Room/RoomContext'
@@ -15,6 +16,8 @@ import { DOCK_DRAWER_APPS, DOCK_KIND_ICONS, DOCK_KIND_LABELS } from '@/lib/deskt
 import { desktopWindowOf } from '@/lib/desktop-mode/apply-ops'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { useTip } from '@/lib/tip'
+import { withoutHiddenTabs } from '@/lib/desktop-mode/desktop-sessions'
+import { useDesktopSessions } from './useDesktopSessions'
 
 export function DesktopTabStrip(): React.JSX.Element {
   const tip = useTip()
@@ -27,11 +30,13 @@ export function DesktopTabStrip(): React.JSX.Element {
   // The focused window, a drawer app's included; the active tab before any.
   const focused = useDesktopStack(key).focused ?? focusedTab
   const state = useDesktopState(key)
+  // Sessions in the Chat window (that switch on too) are no tabs here.
+  const { hiddenIds } = useDesktopSessions(room, layoutKey, tabs)
   const items = useMemo(() => {
-    const out = allDesktopTabs(tabs, extraGroups).map((t) => ({ id: t.id, title: t.title, kind: desktopKindOfTab(t) }))
+    const out = withoutHiddenTabs(allDesktopTabs(tabs, extraGroups), hiddenIds).map((t) => ({ id: t.id, title: t.title, kind: desktopKindOfTab(t) }))
     for (const app of DOCK_DRAWER_APPS) if (desktopWindowOf(state, app.id)) out.push({ id: app.id, title: '', kind: app.kind })
     return out
-  }, [tabs, extraGroups, state])
+  }, [tabs, extraGroups, state, hiddenIds])
 
   return (
     <div

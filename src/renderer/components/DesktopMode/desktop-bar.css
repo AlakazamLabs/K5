@@ -118,6 +118,12 @@ html[data-style="terminal"] [data-desktop-dock] [data-dock-plus] { border-style:
 }
 [data-dock-item][data-cur] [data-dock-run] { width: 10px; background: var(--color-accent-text); }
 
+/* Needs you (the Chat app, while a session in its window waits on the person
+   and the window isn't in front): the sidebar's steady needs-you ring round
+   the button, and its running mark in the same colour. No pulse. */
+[data-dock-item][data-dock-needs] { box-shadow: inset 0 0 0 1.5px var(--ny-edge, var(--color-status-needs-you)); }
+[data-dock-item][data-dock-needs] [data-dock-run] { width: 10px; background: var(--ny-edge, var(--color-status-needs-you)); }
+
 /* The count sits beside the button, not inside it, so Terminal's cut corner
    never bites it. A window waiting in the background is the primary
    button's pair (its fill under its label colour, 4.5:1 or more). Its

@@ -10,10 +10,8 @@
 
 import { useEffect, useRef } from 'react'
 import { useRoom } from '@/components/Room/RoomContext'
-import { installHiddenTabRedirect, type HiddenSessions } from '@/lib/sessions-in-thread'
-import { setSessionsViewing } from '@/stores/sessions-in-thread-prefs'
 import { useToastStore } from '@/stores/toast'
-import { useHiddenSessions, useSessionsWorkspace } from '@/components/SessionsPane/useSessionsInThread'
+import { useHiddenSessions, useHiddenTabRedirect, useSessionsWorkspace } from '@/components/SessionsPane/useSessionsInThread'
 import { openSessionsInThreadSetting } from '@/components/SessionsPane/open-sessions-setting'
 
 export const SESSIONS_ON_TOAST = "Agent sessions now list in the Chat tab's Sessions pane"
@@ -23,32 +21,10 @@ export function SessionsInThreadController({ cwd }: { cwd: string }): null {
   const room = useRoom()
   const ws = useSessionsWorkspace(cwd)
   const hidden = useHiddenSessions(room, ws)
-  const hiddenRef = useRef<HiddenSessions>(hidden)
-  hiddenRef.current = hidden
-  const checkRef = useRef<(() => void) | null>(null)
+  useHiddenTabRedirect(room, ws, hidden)
 
   const projectId = ws?.projectId ?? null
   const on = ws?.on === true
-  useEffect(() => {
-    if (!on || !projectId) return
-    const r = installHiddenTabRedirect(room.tabs, {
-      hidden: () => hiddenRef.current,
-      onView: (agentName) => setSessionsViewing(room.scope, projectId, agentName),
-    })
-    checkRef.current = r.check
-    r.check()
-    return () => {
-      checkRef.current = null
-      r.dispose()
-    }
-  }, [room, projectId, on])
-
-  // The roster changed (a session started, or the first answer arrived)
-  // while a now-hidden tab is the active one.
-  useEffect(() => {
-    checkRef.current?.()
-  }, [hidden])
-
   const last = useRef<{ projectId: string | null; on: boolean | null }>({ projectId, on: ws ? on : null })
   useEffect(() => {
     const prev = last.current

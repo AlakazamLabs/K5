@@ -22,6 +22,11 @@
 //     wholly behind a window above) is `inert` and aria-hidden: Tab never
 //     walks into it and no code can focus its terminal. Shown again, it is
 //     the same element (the attribute only), so nothing remounts.
+//   - With the workspace's "Sessions in the Thread" switch on too, the agent
+//     sessions the tab strip leaves out are no windows: the Chat window
+//     holds them and swaps its body between them (`DesktopChatBody`,
+//     `lib/desktop-mode/desktop-sessions.ts`). Their saved windows stay as
+//     they are.
 //   - Native pages and GPU surfaces: a browser page in a window that another
 //     window overlaps shows a still until it is clear; only the topmost few
 //     visible windows' terminals hold a GPU surface (`DESKTOP_GL_SLOTS`), the
@@ -67,6 +72,9 @@ import ChatHistory from '@/components/ChatHistory/ChatHistory'
 import WorkspacePanel from '@/components/WorkspacePanel/WorkspacePanel'
 import { DesktopWindowFrame } from './DesktopWindowFrame'
 import { useDesktopNarrow } from './DesktopNarrowFrame'
+import { DesktopChatBody } from './DesktopChatBody'
+import { useDesktopSessionGate, useDesktopSessions } from './useDesktopSessions'
+import { redirectHiddenSession, withoutHiddenTabs } from '@/lib/desktop-mode/desktop-sessions'
 
 const NO_TABS: Tab[] = []
 
@@ -90,7 +98,9 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
   const mainTabs = useRoomTabs((s) => s.tabs) ?? NO_TABS
   const extraGroups = useRoomTabs((s) => s.extraGroups)
   const workspaceKey = useRoomTabs((s) => s.activeWorkspaceKey)
-  const tabs = useMemo(() => allDesktopTabs(mainTabs, extraGroups), [mainTabs, extraGroups])
+  // Sessions in the Chat window are no windows (with that switch on).
+  const sessions = useDesktopSessions(room, workspaceKey, mainTabs)
+  const tabs = useMemo(() => withoutHiddenTabs(allDesktopTabs(mainTabs, extraGroups), sessions.hiddenIds), [mainTabs, extraGroups, sessions.hiddenIds])
   const state = useDesktopState(desktopKey)
   const loaded = useDesktopModeStore((s) => desktopKey in s.desktops)
   const stack = useDesktopStack(desktopKey)
@@ -156,14 +166,18 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
   // The person's active tab is the window in front: place it when it has
   // no place yet, bring it back when minimised, raise it otherwise. Once
   // per active tab and room (the pair last handled), never because the
-  // layout loaded again or the area came back.
+  // layout loaded again or the area came back. A tab that lives in the
+  // Chat window brings the Chat window up showing it, never a window of
+  // its own, and nothing is shown before the saved layout is there.
   const handled = useRef<string | null>(null)
   const hasArea = area.w > 0 && area.h > 0
+  useDesktopSessionGate(ctx, sessions, workspaceKey, loaded && hasArea)
   useEffect(() => {
     if (!loaded || !focusedTab || !hasArea) return
     const pair = `${desktopKey}\n${focusedTab}`
     if (handled.current === pair) return
     handled.current = pair
+    if (redirectHiddenSession(desktopKey, focusedTab)) return
     const entry = desktopWindowOf(state, focusedTab)
     const s = useDesktopStackingStore.getState().get(desktopKey)
     if (!entry || entry.min) showWindow(ctx, focusedTab)
@@ -269,7 +283,8 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
   )
   useEffect(() => onCount?.(pxOf.size), [pxOf.size, onCount])
 
-  const tabIds = useMemo(() => tabs.map((t) => t.id), [tabs])
+  // The Chat window's sessions load like any other body.
+  const tabIds = useMemo(() => [...tabs.map((t) => t.id), ...sessions.hiddenIds], [tabs, sessions.hiddenIds])
   const isLoaded = useBackgroundTabLoad(tabIds, stack.focused ?? focusedTab, workspaceKey)
 
   return (
@@ -312,7 +327,11 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
               <FrontWindowContext.Provider value={front}>
                 <DesktopGlSlotContext.Provider value={glSlots.has(tab.id)}>
                   <DesktopWindowOverlappedContext.Provider value={overlapped.has(tab.id)}>
-                    {isLoaded(tab.id) ? <PaneLayout tabId={tab.id} /> : null}
+                    {tab.id === sessions.chatTabId ? (
+                      <DesktopChatBody chatTabId={tab.id} cwd={rootPath} mainTabs={mainTabs} hiddenIds={sessions.hiddenIds} sessions={sessions.chatSessions} isLoaded={isLoaded} visible={visible.has(tab.id)} />
+                    ) : isLoaded(tab.id) ? (
+                      <PaneLayout tabId={tab.id} />
+                    ) : null}
                   </DesktopWindowOverlappedContext.Provider>
                 </DesktopGlSlotContext.Provider>
               </FrontWindowContext.Provider>

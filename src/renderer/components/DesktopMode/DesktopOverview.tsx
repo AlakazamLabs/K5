@@ -25,12 +25,13 @@ import { DOCK_KIND_ICONS, DOCK_KIND_LABELS } from '@/lib/desktop-mode/dock-kinds
 import {
   overviewDesktops,
   overviewTabOfLive,
-  overviewTabOfSaved,
   overviewWindows,
   type OverviewDesktop,
-  type OverviewTab,
 } from '@/lib/desktop-mode/overview-model'
 import { emptyDesktopState } from '@/lib/desktop-mode/types'
+import { liveTabOfSaved, withoutHiddenTabs } from '@/lib/desktop-mode/desktop-sessions'
+import type { Tab } from '@/stores/tabs-types'
+import { useDesktopSessions } from './useDesktopSessions'
 import { effectiveKeybinding, formatKeyCombo, keyEventMatchesCombo, type KeyComboEventLike } from '@shared/hotkeys'
 import { useSettingsStore } from '@/stores/settings'
 import { isMacPlatform } from '@/lib/desktop-chrome'
@@ -51,16 +52,18 @@ export const useDesktopOverviewStore = create<OverviewStore>((set) => ({
   close: () => set({ open: false }),
 }))
 
-/** The tabs a desktop's windows show: live for the shown workspace, else the
- *  room's kept copy (running in the background, or as last saved). */
-function tabsFor(room: Room, layoutKey: string): OverviewTab[] {
+const NO_DESK_TABS: { main: Tab[]; extra: Array<{ tabs: Tab[] }> } = { main: [], extra: [] }
+
+/** The tabs a desktop's windows show, its main strip and split columns:
+ *  live for the shown workspace, else the room's kept copy (running in the
+ *  background, or as last saved, read as live tabs). */
+function tabsFor(room: Room, layoutKey: string): { main: Tab[]; extra: Array<{ tabs: Tab[] }> } {
   const s = room.tabs.getState()
-  if (s.activeWorkspaceKey === layoutKey) return allDesktopTabs(s.tabs, s.extraGroups).map(overviewTabOfLive)
-  const live = s.backgroundWorkspaces[layoutKey]
-  if (live) return allDesktopTabs(live.tabs, live.extraGroups).map(overviewTabOfLive)
+  const live = s.activeWorkspaceKey === layoutKey ? s : s.backgroundWorkspaces[layoutKey]
+  if (live) return { main: live.tabs, extra: live.extraGroups }
   const saved = s.workspaceLayouts[layoutKey]
-  if (saved) return allDesktopTabs(saved.tabs, saved.extraGroups ?? []).map(overviewTabOfSaved)
-  return []
+  if (!saved) return NO_DESK_TABS
+  return { main: saved.tabs.map(liveTabOfSaved), extra: (saved.extraGroups ?? []).map((g) => ({ tabs: g.tabs.map(liveTabOfSaved) })) }
 }
 
 /** Every desktop layout on the room's server (`desktop/load-all`), into the
@@ -101,10 +104,18 @@ function Thumbnail({ room, desktop, current, size, onPick }: { room: Room; deskt
     s.activeWorkspaceKey === desktop.layoutKey ? s.tabs : (s.backgroundWorkspaces[desktop.layoutKey] ?? s.workspaceLayouts[desktop.layoutKey]),
   )
   const groupsVersion = useStore(room.tabs, (s) => (s.activeWorkspaceKey === desktop.layoutKey ? s.extraGroups : null))
-  const windows = useMemo(
-    () => overviewWindows(state, tabsFor(room, desktop.layoutKey), order),
+  const desk = useMemo(
+    () => tabsFor(room, desktop.layoutKey),
     // The versions say when the room's tabs changed; `tabsFor` reads them.
-    [state, room, desktop.layoutKey, order, tabsVersion, groupsVersion],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [room, desktop.layoutKey, tabsVersion, groupsVersion],
+  )
+  // Tabs in the Chat window (Sessions in the Thread on) are no windows, so
+  // no boxes either: the window layer's own rule.
+  const { hiddenIds } = useDesktopSessions(room, desktop.layoutKey, desk.main)
+  const windows = useMemo(
+    () => overviewWindows(state, withoutHiddenTabs(allDesktopTabs(desk.main, desk.extra), hiddenIds).map(overviewTabOfLive), order),
+    [state, desk, hiddenIds, order],
   )
   const label = desktop.workspace ? `${desktop.name} / ${desktop.workspace}` : desktop.name
   const count = windows.length

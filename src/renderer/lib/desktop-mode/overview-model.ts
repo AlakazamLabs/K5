@@ -13,6 +13,7 @@ import type { ProjectWithWorkspaces } from '@/stores/projects'
 import type { SerializedTab, Tab } from '@/stores/tabs-types'
 import { desktopKindOfTab, type DesktopKind } from './dock-model'
 import { desktopWindowOf } from './apply-ops'
+import { liveTabOfSaved } from './desktop-sessions'
 import type { DesktopRect, DesktopSlot, DesktopState } from './types'
 
 /** Where each slot sits, as fractions of the work area. */
@@ -57,9 +58,9 @@ export interface OverviewTab {
   kind: DesktopKind
 }
 
-/** A saved tab's kind (its pane groups are a plain object, not a Map). */
+/** A saved tab's kind. */
 export function overviewTabOfSaved(t: SerializedTab): OverviewTab {
-  return { id: t.id, title: t.title, kind: desktopKindOfTab({ isSystemAgent: t.isSystemAgent ?? false, mosaicTree: t.mosaicTree, paneGroups: new Map(Object.entries(t.paneGroups ?? {})) } as unknown as Pick<Tab, 'isSystemAgent' | 'mosaicTree' | 'paneGroups'>) }
+  return overviewTabOfLive(liveTabOfSaved(t))
 }
 
 export function overviewTabOfLive(t: Pick<Tab, 'id' | 'title' | 'isSystemAgent' | 'mosaicTree' | 'paneGroups'>): OverviewTab {

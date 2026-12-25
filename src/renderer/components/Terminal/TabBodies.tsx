@@ -8,7 +8,8 @@
 // The shown body is the active tab's, except while the Chat tab shows
 // another session (Sessions in the Thread): then it is that session's own
 // tab body, which also gets the swap context, and Chat's body is hidden like
-// any other. Keys stay the tab ids, so swapping remounts nothing.
+// any other. Keys stay the tab ids, so swapping remounts nothing. Desktop
+// mode's Chat window holds the same bodies (DesktopChatBody.tsx).
 
 import { PaneLayout } from '@/components/PaneLayout/PaneLayout'
 import { TabVisibilityContext } from '@/contexts/TabVisibilityContext'
@@ -21,19 +22,23 @@ export function TabBodies({
   swappedTabId,
   isLoaded,
   swap,
+  visible = true,
 }: {
   tabs: readonly Tab[]
   bodyTabId: string | null
   swappedTabId: string | null
   isLoaded: (tabId: string) => boolean
   swap: SessionsSwap | null
+  /** Whether the place they sit in can be seen at all (Desktop mode's Chat
+   *  window: false while minimised or covered). */
+  visible?: boolean
 }): React.JSX.Element {
   return (
     <>
       {tabs.map((tab) => {
         const shown = tab.id === bodyTabId
         return (
-          <TabVisibilityContext.Provider key={tab.id} value={shown}>
+          <TabVisibilityContext.Provider key={tab.id} value={shown && visible}>
             <SessionsSwapContext.Provider value={tab.id === swappedTabId ? swap : null}>
               <div
                 data-tab-id={tab.id}

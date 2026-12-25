@@ -3,7 +3,7 @@
 // the workspace's switch and keep its roster attached while the switch is on;
 // with it off they return what they were given, unchanged.
 
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import { useOptionalRoom, useRoom, useRoomProjects } from '@/components/Room/RoomContext'
@@ -12,13 +12,15 @@ import {
   NO_HIDDEN,
   hiddenSessionsOf,
   hiddenTerminalsOf,
+  installHiddenTabRedirect,
   storeReorderIndexes,
   stripTabs,
   type HiddenSessions,
 } from '@/lib/sessions-in-thread'
 import { attachSessionRoster, useSessionRoster } from '@/stores/session-roster'
+import { setSessionsViewing } from '@/stores/sessions-in-thread-prefs'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
-import type { Room } from '@/stores/room'
+import type { Room, RoomProjectsStore } from '@/stores/room'
 import type { Tab } from '@/stores/tabs-types'
 import type { StatusTerminal } from '@/components/TabBar/TabStatus'
 
@@ -48,6 +50,60 @@ function unsig(s: string): SessionsWorkspace | null {
 export function useSessionsWorkspace(cwd: string): SessionsWorkspace | null {
   const s = useRoomProjects((projects) => sig(projectForCwd(projects, cwd)))
   return useMemo(() => unsig(s), [s])
+}
+
+/** A room's workspace by project id (null before projects load, or with no
+ *  id). */
+export function useSessionsWorkspaceOf(
+  projects: RoomProjectsStore | null | undefined,
+  projectId: string | null | undefined,
+): SessionsWorkspace | null {
+  const s = useStore(projects ?? NO_PROJECTS, (st) => (projectId ? sig(st.projects.find((p) => p.id === projectId)) : ''))
+  return useMemo(() => unsig(s), [s])
+}
+
+/** While the workspace's switch is on, a hidden session's tab that becomes
+ *  the main strip's active tab (a click in a split column's menu, a key, a
+ *  notification, a focus request, or the switch or roster changing under
+ *  it) lands on the Chat tab showing that session. `onLand` runs after
+ *  (Desktop mode: bring the Chat window up). With `layoutKey`, only while
+ *  that workspace is the room's (another workspace of the same project
+ *  shares the session list, and its own layer redirects for it). */
+export function useHiddenTabRedirect(
+  room: Pick<Room, 'scope' | 'tabs'>,
+  ws: SessionsWorkspace | null,
+  hidden: HiddenSessions,
+  onLand?: () => void,
+  layoutKey?: string | null,
+): void {
+  const hiddenRef = useRef<HiddenSessions>(hidden)
+  hiddenRef.current = hidden
+  const landRef = useRef(onLand)
+  landRef.current = onLand
+  const checkRef = useRef<(() => void) | null>(null)
+  const projectId = ws?.projectId ?? null
+  const on = ws?.on === true
+  useEffect(() => {
+    if (!on || !projectId) return
+    const r = installHiddenTabRedirect(room.tabs, {
+      hidden: () => (layoutKey && room.tabs.getState().activeWorkspaceKey !== layoutKey ? NO_HIDDEN : hiddenRef.current),
+      onView: (agentName) => {
+        setSessionsViewing(room.scope, projectId, agentName)
+        landRef.current?.()
+      },
+    })
+    checkRef.current = r.check
+    r.check()
+    return () => {
+      checkRef.current = null
+      r.dispose()
+    }
+  }, [room.tabs, room.scope, projectId, on, layoutKey])
+  // The roster changed (a session started, or the first answer arrived)
+  // while a now-hidden tab is the active one.
+  useEffect(() => {
+    checkRef.current?.()
+  }, [hidden])
 }
 
 /** The sessions whose tabs leave the strip (NO_HIDDEN with the switch off).
@@ -103,10 +159,7 @@ const NO_TABS_STORE = createStore<{ tabs: Tab[] }>(() => ({ tabs: [] }))
  *  and with the switch off. */
 export function useHiddenSessionTerminals(chatProjectId: string | null | undefined): readonly StatusTerminal[] {
   const room = useOptionalRoom()
-  const s = useStore(room?.projects ?? NO_PROJECTS, (st) =>
-    chatProjectId ? sig(st.projects.find((p) => p.id === chatProjectId)) : '',
-  )
-  const ws = useMemo(() => unsig(s), [s])
+  const ws = useSessionsWorkspaceOf(room?.projects, chatProjectId)
   const hidden = useHiddenSessions(room ?? { scope: NULL_SCOPE }, room ? ws : null)
   const tabs = useStore((room?.tabs ?? NO_TABS_STORE) as typeof NO_TABS_STORE, (st) => st.tabs)
   return useMemo(() => {

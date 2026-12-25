@@ -20,6 +20,7 @@ import { desktopWindowOf } from './apply-ops'
 import type { DockApp } from './dock-model'
 import { cascadePx, pxToRect, windowPx, type Px } from './geometry'
 import { slotForKey, type DesktopKeyAction } from './snap'
+import { redirectHiddenSession } from './desktop-sessions'
 import { emptyDesktopState, type DesktopOp, type DesktopRect, type DesktopSlot, type DesktopState } from './types'
 
 export interface WindowActionContext {
@@ -97,8 +98,11 @@ export function openOps(key: string, id: string): DesktopOp[] {
 }
 
 /** Bring one window up for this person: placed or restored as needed, on
- *  top here, focused. */
+ *  top here, focused. A session that lives in the Chat window (both
+ *  switches on) brings the Chat window up showing it instead, and its own
+ *  saved window is left as it is (`desktop-sessions.ts`). */
 export function showWindow(ctx: WindowActionContext, id: string): void {
+  if (redirectHiddenSession(ctx.key, id)) return
   send(ctx, openOps(ctx.key, id))
   useDesktopStackingStore.getState().openOnTop(ctx.key, id)
   if (!id.startsWith('app:')) focusTab(ctx.room, id)
