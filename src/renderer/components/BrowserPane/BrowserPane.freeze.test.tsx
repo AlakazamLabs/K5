@@ -125,9 +125,12 @@ describe('Browser pane under overlays', () => {
     expect(img?.getAttribute('src')).toBe('blob:freeze-1')
     expect(img?.style.width).toBe(`${DOCK.width}px`)
     expect(img?.style.height).toBe(`${DOCK.height}px`)
-    // Not hidden until the picture has painted.
+    // Not hidden until the picture has painted: a frame drawn with it.
     expect(since(start).map((c) => c[0])).not.toContain('browser_set_visible')
     fireEvent.load(img as HTMLImageElement)
+    await flush()
+    await frames(1)
+    expect(since(start).map((c) => c[0])).not.toContain('browser_set_visible')
     await frames(1)
     await flush()
     expect(since(start)).toContainEqual(['browser_set_visible', { itemId: 'fz', visible: false, parentWindow: 'main' }])

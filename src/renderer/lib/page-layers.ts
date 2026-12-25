@@ -89,6 +89,10 @@ export interface PageEntry {
   mode: PageMode
   /** The pane's dock element, for the nesting rule. */
   element: Element | null
+  /** K2 draws over the page from its top-left corner, this big (its
+   *  picture, while the page comes back and draws; measured like `rect`):
+   *  that part of the page goes into its `minus`, first. */
+  cover?: { width: number; height: number } | null
 }
 
 /** Overlay kinds that are claims over pages. `drag` / `motion` are not. */
@@ -146,7 +150,15 @@ export function buildPageLayers(
   const set = buildCssSet({
     ...input,
     viewport: [input.viewport[0] / zoom, input.viewport[1] / zoom],
-    pages: input.pages.map((p) => (p.rect ? { ...p, rect: { ...p.rect, ...css(p.rect) } } : p)),
+    pages: input.pages.map((p) =>
+      p.rect
+        ? {
+            ...p,
+            rect: { ...p.rect, ...css(p.rect) },
+            cover: p.cover ? { width: p.cover.width / measured, height: p.cover.height / measured } : null,
+          }
+        : p,
+    ),
     claims: input.claims.map((c) => (c.area === 'fullscreen' ? c : { ...c, area: css(c.area) })),
     strips: (input.strips ?? []).map(css),
   })
@@ -239,9 +251,11 @@ function buildCssSet(input: {
     windowId: p.windowId,
     z: i + 1,
     rect: { ...p.rect },
-    // A resize grip over the page's edge first (a press there is K2's),
-    // then the claims that hold another page.
+    // The cover first (a set over the caps is cut from the end of minus),
+    // then a resize grip over the page's edge (a press there is K2's), then
+    // the claims that hold another page.
     minus: [
+      ...(p.cover && p.cover.width > 0 && p.cover.height > 0 ? [{ x: p.rect.x, y: p.rect.y, width: Math.min(p.rect.width, p.cover.width), height: Math.min(p.rect.height, p.cover.height) }] : []),
       ...(input.strips ?? []).map((r) => stripOver(r, p.rect)).filter((r): r is PageShape => r !== null),
       ...nested.filter((n) => !n.holds.has(p.windowId)).map((n) => ({ ...n.shape })),
     ],
@@ -331,6 +345,8 @@ export interface PageSource {
   element: () => Element | null
   measure: () => PageShape | null
   mode: () => PageMode
+  /** K2 draws over the page now, this big (see `PageEntry.cover`). */
+  cover?: () => { width: number; height: number } | null
 }
 
 export interface PageLayersDeps {
@@ -380,7 +396,8 @@ export class PageLayersSync {
   private dprWatch: (() => void) | null = null
   private reportedEpoch: string | null = null
   private frameQueued = false
-  private nowQueued = false
+  /** The send queued by `now()`, shared by every caller in this task. */
+  private nowSend: Promise<void> | null = null
   private sentEmpty = true
   private failed = false
   private unsubscribe: (() => void) | null = null
@@ -424,14 +441,18 @@ export class PageLayersSync {
     })
   }
 
-  /** Claims or modes changed: send now (this task). */
-  now(): void {
-    if (this.nowQueued) return
-    this.nowQueued = true
-    this.deps.microtask(() => {
-      this.nowQueued = false
-      void this.flush()
+  /** Claims or modes changed: send now (this task). Resolves once the set
+   *  is applied natively (or refused), so a page can be shown only after
+   *  it is in its new place. */
+  now(): Promise<void> {
+    if (this.nowSend) return this.nowSend
+    this.nowSend = new Promise<void>((resolve) => {
+      this.deps.microtask(() => {
+        this.nowSend = null
+        void this.flush().then(resolve, resolve)
+      })
     })
+    return this.nowSend
   }
 
   /** The set that would be sent now (also for tests). */
@@ -442,6 +463,7 @@ export class PageLayersSync {
       rect: src.measure(),
       mode: src.mode(),
       element: src.element(),
+      cover: src.cover?.() ?? null,
     }))
     return buildPageLayers({
       parentWindow: this.deps.parentWindow(),

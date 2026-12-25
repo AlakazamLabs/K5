@@ -236,4 +236,83 @@ describe('Browser pane in the macOS underlay', () => {
     expect(after).not.toContain('browser_set_bounds')
     expect(sets(start).at(-1)?.layers[0].mode).toBe('live')
   })
+
+  // A window dragged in Desktop mode: the native page can't move with it.
+  // With a slow picture the window used to move at once, leaving the page
+  // behind and a dark hole; at the end the page showed before it was placed
+  // and the picture went before the page had drawn.
+  it('guard: a slow picture: on screen until the picture has painted and the hide landed; back, placed with its hole shut before it shows; the picture stays until the page has drawn', async () => {
+    let giveSnapshot: (bytes: ArrayBuffer) => void = () => {
+      throw new Error('no snapshot asked for')
+    }
+    // After the drag: was the picture still in the dock when the set that
+    // opens the page's hole was applied natively (a few frames later)?
+    let watching = false
+    const imgWhenOpened: boolean[] = []
+    const applied = (): Promise<null> => new Promise((r) => setTimeout(() => r(null), 50))
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'browser_snapshot') return new Promise<ArrayBuffer>((r) => (giveSnapshot = r))
+      if (cmd === 'browser_set_page_layers') {
+        const set = (args as { layers: PageLayers }).layers
+        if (watching && set.layers[0]?.minus.length === 0) {
+          await applied()
+          imgWhenOpened.push(document.querySelector('img[data-browser-freeze]') !== null)
+          return null
+        }
+        return layersImpl()
+      }
+      return null
+    })
+    await mount()
+    const onScreen = (): boolean => document.querySelector('[data-browser-live]') !== null
+    expect(onScreen()).toBe(true)
+    let drag = { release: (): void => {} }
+    act(() => {
+      drag = claimBrowserOverlay({ kind: 'drag', area: 'fullscreen' })
+    })
+    await flush()
+    await frames(2)
+    // The picture is slow: the page is still on screen (a dragged window holds).
+    expect(onScreen()).toBe(true)
+    act(() => giveSnapshot(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]).buffer))
+    await flush()
+    const img = document.querySelector('img[data-browser-freeze]') as HTMLImageElement
+    expect(img).not.toBeNull()
+    expect(onScreen()).toBe(true)
+    act(() => {
+      img.dispatchEvent(new Event('load'))
+    })
+    await frames(5)
+    expect(since(0)).toContainEqual(['browser_set_visible', { itemId: 'ul', visible: false, parentWindow: 'main' }])
+    expect(onScreen()).toBe(false)
+
+    const start = calls().length
+    watching = true
+    act(() => drag.release())
+    await flush()
+    await frames(1)
+    const after = since(start)
+    const placed = after.findIndex((c) => c[0] === 'browser_set_page_layers')
+    const shown = after.findIndex((c) => c[0] === 'browser_set_visible' && (c[1] as { visible: boolean }).visible)
+    expect(placed).toBeGreaterThan(-1)
+    expect(shown).toBeGreaterThan(placed)
+    const set = (after[placed][1] as { layers: PageLayers }).layers
+    expect(set.layers[0].mode).toBe('live')
+    expect(set.layers[0].minus).toEqual([expect.objectContaining({ x: DOCK.x, y: DOCK.y, width: DOCK.width, height: DOCK.height })])
+    expect(onScreen()).toBe(true)
+    // The picture stays over the page while it draws, then goes and the hole opens.
+    expect(document.querySelector('img[data-browser-freeze]')).not.toBeNull()
+    // In short steps, so React commits as it would in the app (one long
+    // act would hold every commit to its end).
+    for (let t = 0; t < 650; t += 10) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
+    await flush()
+    expect(document.querySelector('img[data-browser-freeze]')).toBeNull()
+    expect(sets(start).at(-1)?.layers[0].minus).toEqual([])
+    // The hole opened while the picture was still there: never a frame with neither.
+    expect(imgWhenOpened[0]).toBe(true)
+  })
 })

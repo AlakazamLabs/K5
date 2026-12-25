@@ -5,8 +5,10 @@
  * covers it (see `lib/browser-overlay.ts`), the page must leave the screen.
  * Instead of a blank hole, this takes a snapshot of the native page first,
  * shows it as an `<img>` in the same rect, and only then hides the native
- * view. Uncovering shows the native view again and drops the picture one
- * frame later (the native view paints above it, so there is no flash).
+ * view. Uncovering places the native view first (`beforeShow`), then shows
+ * it, and drops the picture only after the shown page has drawn
+ * (`afterPaint`), so the end of a drag or a slide never shows a blank hole
+ * or the page at its old place.
  *
  * Budget: the snapshot never blocks the UI. If it is not on screen within
  * `budgetMs`, the native view hides anyway (the old blank hide). A late
@@ -31,15 +33,20 @@ export interface FrozenFrame {
 export interface BrowserFreezeDeps {
   /** Picture of the native page, or null when there is none. */
   snapshot(): Promise<FrozenFrame | null>
-  /** `browser_set_visible`. Fire and forget. */
-  setNativeVisible(visible: boolean): void
-  /** Push current bounds before the native view shows again. */
-  beforeShow?(): void
+  /** `browser_set_visible`. May resolve once the call returns. */
+  setNativeVisible(visible: boolean): Promise<unknown> | void
+  /** Place the native view at the dock's current rect before it shows
+   *  again. A promise: the view shows once it resolves (the page is in its
+   *  new place), or after `SHOW_WAIT_MS` at most. */
+  beforeShow?(): Promise<unknown> | void
   /** Show this picture (or none). Resolves once it is painted. The
    *  callee owns the frame from here and releases the previous one. */
   showFrame(frame: FrozenFrame | null): Promise<void> | void
   /** Run after the next painted frame (rAF in the app). */
   afterPaint(fn: () => void): void
+  /** How long the picture stays once the page shows again, while the page
+   *  draws under it (the macOS underlay); 0: a painted frame. */
+  dropDelayMs?(): number
   setTimer(fn: () => void, ms: number): unknown
   clearTimer(handle: unknown): void
   budgetMs: number
@@ -47,6 +54,14 @@ export interface BrowserFreezeDeps {
 
 /** Snapshot plus paint must land in this long, or the page hides blank. */
 export const FREEZE_BUDGET_MS = 150
+
+/** Uncovering waits this long at most for the page to be placed before it
+ *  shows anyway (a busy main thread must not strand the page hidden). */
+export const SHOW_WAIT_MS = 600
+
+function isThenable(v: unknown): v is PromiseLike<unknown> {
+  return typeof (v as PromiseLike<unknown> | null | undefined)?.then === 'function'
+}
 
 export class BrowserFreeze {
   private face: BrowserFace
@@ -56,6 +71,8 @@ export class BrowserFreeze {
   /** Bumped on every face change; stale snapshots compare against it. */
   private token = 0
   private timer: unknown = null
+  /** The picture's removal after the page shows again (`dropDelayMs`). */
+  private dropTimer: unknown = null
 
   constructor(
     private readonly deps: BrowserFreezeDeps,
@@ -67,6 +84,11 @@ export class BrowserFreeze {
 
   get current(): BrowserFace {
     return this.face
+  }
+
+  /** The native page is on screen (as last told). */
+  get nativeOnScreen(): boolean {
+    return this.nativeShown
   }
 
   /** The native view was just created (add_child shows it). */
@@ -85,6 +107,7 @@ export class BrowserFreeze {
     this.face = next
     this.token++
     this.cancelTimer()
+    this.cancelDrop()
     if (next === 'live') {
       this.goLive()
     } else if (next === 'hidden') {
@@ -103,24 +126,59 @@ export class BrowserFreeze {
   dispose(): void {
     this.token++
     this.cancelTimer()
+    this.cancelDrop()
     this.dropFrame()
   }
 
   private goLive(): void {
-    this.deps.beforeShow?.()
+    const token = this.token
+    let placed: Promise<unknown> | void
+    try {
+      placed = this.deps.beforeShow?.()
+    } catch {
+      placed = undefined
+    }
+    if (!isThenable(placed)) {
+      this.show(token)
+      return
+    }
+    // Show the page only once it is in its new place: shown first, it would
+    // appear at its old place (where the window was before a drag) while
+    // the picture still stands in the new one.
+    let done = false
+    const go = (): void => {
+      if (done || token !== this.token) return
+      done = true
+      this.cancelTimer()
+      this.show(token)
+    }
+    this.timer = this.deps.setTimer(go, SHOW_WAIT_MS)
+    placed.then(go, go)
+  }
+
+  private show(token: number): void {
+    if (token !== this.token) return
+    let shown: Promise<unknown> | void = undefined
     if (!this.nativeShown) {
       this.nativeShown = true
-      this.deps.setNativeVisible(true)
+      shown = this.deps.setNativeVisible(true)
     }
-    if (this.frameShown) {
-      const token = this.token
-      // The native view paints above the picture; drop it a frame later so
-      // the switch never shows a blank hole.
-      this.deps.afterPaint(() => {
-        if (token !== this.token) return
-        this.dropFrame()
-      })
+    if (!this.frameShown) return
+    // Drop the picture once the shown page has drawn, so the switch never
+    // shows a blank hole or a page still repainting.
+    const dropNow = (): void => {
+      if (token !== this.token) return
+      this.dropTimer = null
+      this.dropFrame()
     }
+    const drop = (): void => {
+      if (token !== this.token) return
+      const wait = this.deps.dropDelayMs?.() ?? 0
+      if (wait > 0) this.dropTimer = this.deps.setTimer(dropNow, wait)
+      else this.deps.afterPaint(dropNow)
+    }
+    if (isThenable(shown)) shown.then(drop, drop)
+    else drop()
   }
 
   private freeze(token: number): void {
@@ -170,6 +228,13 @@ export class BrowserFreeze {
     if (!this.frameShown) return
     this.frameShown = false
     void this.deps.showFrame(null)
+  }
+
+  private cancelDrop(): void {
+    if (this.dropTimer !== null) {
+      this.deps.clearTimer(this.dropTimer)
+      this.dropTimer = null
+    }
   }
 
   private cancelTimer(): void {

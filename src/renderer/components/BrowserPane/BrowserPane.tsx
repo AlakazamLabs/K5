@@ -24,8 +24,9 @@ import {
   type BrowserFace,
   type FrozenFrame,
 } from './browserFreeze'
+import { BROWSER_PREFETCH, BROWSER_PREFETCH_DROP, StillCache } from './stillCache'
 import { dockAppearance, nativeAppearance, sameAppearance, snapRect, type DockAppearance } from './dockGeometry'
-import { appZoom } from '@/lib/app-zoom'
+import { appZoom, measuredScale } from '@/lib/app-zoom'
 import { freezesInUnderlay, pageLayersSync, type PageMode } from '@/lib/page-layers'
 import { layeringStatus, underlayActive, useBrowserLayeringStore, useBrowserUnderlay } from '@/stores/browser-layering'
 import { listenPagePointerDown } from '@/lib/page-pointer-down'
@@ -217,6 +218,20 @@ export async function takeBrowserSnapshot(
   }
 }
 
+/** Underlay: how long the picture stays over a page shown again, until a
+ *  report that the page has drawn exists. */
+const STILL_AFTER_SHOW_MS = 400
+
+/** Run `fn` after `n` animation frames (a timer where there are none). */
+function afterFrames(n: number, fn: () => void): void {
+  if (typeof requestAnimationFrame !== 'function') {
+    setTimeout(fn, 16 * n)
+    return
+  }
+  if (n <= 1) requestAnimationFrame(() => fn())
+  else requestAnimationFrame(() => afterFrames(n - 1, fn))
+}
+
 /** FNV-1a 32-bit of a host key, as 8 hex chars (Home M4, MS69). */
 export function hostHash(hostKey: string): string {
   let h = 0x811c9dc5
@@ -344,6 +359,26 @@ export function BrowserPane({
   const [frame, setFrame] = useState<FrozenFrame | null>(null)
   const frameRef = useRef<FrozenFrame | null>(null)
   const framePaintedRef = useRef<(() => void) | null>(null)
+  // The page is on screen (`data-browser-live` on the dock): a Desktop
+  // window holds its drag until this goes, i.e. until the picture stands
+  // in for the page (DesktopWindowFrame). Off only once the hide has
+  // landed: its call returned, then a painted frame.
+  const visibleSeqRef = useRef(0)
+  const markLive = useCallback((on: boolean) => {
+    contentRef.current?.toggleAttribute('data-browser-live', on)
+  }, [])
+  // A picture taken ahead of a drag (Desktop mode), keyed by the address.
+  const stillCacheRef = useRef<StillCache | null>(null)
+  if (stillCacheRef.current === null) {
+    stillCacheRef.current = new StillCache(() => {
+      const { itemId: id, parentWindow: parent, measureRect: measure } = freezeCtx.current
+      return takeBrowserSnapshot(id, parent, measure())
+    })
+  }
+  const stillCache = stillCacheRef.current
+  // Bumped whenever the picture shown changes, so a late removal of an old
+  // one never takes a newer one down.
+  const frameSeqRef = useRef(0)
 
   // ── Bounds bridge ───────────────────────────────────────────────────
   const rafRef = useRef<number | null>(null)
@@ -427,6 +462,7 @@ export function BrowserPane({
       createdRef.current = true
       setCreated(true)
       freezeRef.current?.adoptCreatedView()
+      markLive(freezeRef.current?.nativeOnScreen ?? false)
       setUnavailable(false)
       lastKnownUrlRef.current = normalized
       pendingUrlRef.current = ''
@@ -440,7 +476,7 @@ export function BrowserPane({
     } finally {
       createInFlightRef.current = false
     }
-  }, [itemId, measureRect, parentWindow, readAppearance, design])
+  }, [itemId, measureRect, parentWindow, readAppearance, design, markLive])
 
   const scheduleBoundsPush = useCallback(() => {
     if (rafRef.current !== null) return
@@ -545,6 +581,7 @@ export function BrowserPane({
       return
     }
     setError(null)
+    stillCache.drop()
     try {
       const loadUrl = await siteUrlForTab(room.scope, targetUrl)
       await invoke('browser_navigate', { itemId, url: loadUrl, parentWindow })
@@ -553,7 +590,7 @@ export function BrowserPane({
     } catch (e) {
       setError(String(e))
     }
-  }, [itemId, parentWindow, refreshHistory])
+  }, [itemId, parentWindow, refreshHistory, stillCache])
 
   // ── Visibility bridge: live / frozen / hidden ───────────────────────
   // The freeze controller owns browser_set_visible once the view exists.
@@ -566,46 +603,67 @@ export function BrowserPane({
       {
         budgetMs: FREEZE_BUDGET_MS,
         setNativeVisible: (show) => {
-          if (!createdRef.current) return
+          const seq = ++visibleSeqRef.current
+          if (!createdRef.current) {
+            markLive(false)
+            return
+          }
+          if (show) markLive(true)
           const { itemId: id, parentWindow: parent } = freezeCtx.current
-          void invoke('browser_set_visible', { itemId: id, visible: show, parentWindow: parent }).catch(() => {})
+          const sent = invoke('browser_set_visible', { itemId: id, visible: show, parentWindow: parent }).catch(() => {})
+          if (!show) {
+            void sent.then(() =>
+              afterFrames(1, () => {
+                if (seq === visibleSeqRef.current) markLive(false)
+              }),
+            )
+          }
+          return sent
         },
         beforeShow: () => {
           // Bounds may have gone stale while hidden (mosaic resizes under
-          // display:none, a drawer slide) — re-assert before showing.
+          // display:none, a drawer slide, a window dragged) — re-assert
+          // before showing; the page shows once this resolves.
           if (!createdRef.current) return
           if (underlayRef.current) {
-            // Underlay: the live set places the page in the same native
-            // turn (Tauri's deferred set_bounds could land after it).
-            pageLayersSync.now()
-            return
+            // Underlay: the live set places the page (Tauri's deferred
+            // set_bounds could land after it); it shows once that is applied.
+            return pageLayersSync.now()
           }
           const { itemId: id, parentWindow: parent, measureRect: measure } = freezeCtx.current
           const rect = measure()
           if (!rect) return
-          void invoke('browser_set_bounds', { itemId: id, rect, parentWindow: parent }).catch(() => {})
+          return invoke('browser_set_bounds', { itemId: id, rect, parentWindow: parent }).catch(() => {})
         },
-        snapshot: () => {
-          const { itemId: id, parentWindow: parent, measureRect: measure } = freezeCtx.current
-          return takeBrowserSnapshot(id, parent, measure())
-        },
+        snapshot: () => stillCache.snapshot(freezeCtx.current.measureRect(), lastKnownUrlRef.current),
         showFrame: (next) =>
           new Promise<void>((resolve) => {
             const prev = frameRef.current
             frameRef.current = next
-            if (prev && prev !== next) prev.release()
+            const seq = ++frameSeqRef.current
             framePaintedRef.current?.()
             framePaintedRef.current = next ? resolve : null
-            setFrame(next)
-            if (!next) resolve()
+            if (next) {
+              if (prev && prev !== next) prev.release()
+              setFrame(next)
+              return
+            }
+            resolve()
+            const clear = (): void => {
+              if (seq === frameSeqRef.current) setFrame(null)
+              prev?.release()
+            }
+            // Underlay: the picture held the page's hole shut (`cover`).
+            // Open the hole first, then take the picture away a frame
+            // later: never a frame with neither.
+            if (underlayRef.current && createdRef.current) void pageLayersSync.now().then(() => afterFrames(1, clear))
+            else clear()
           }),
-        afterPaint: (fn) => {
-          if (typeof requestAnimationFrame !== 'function') {
-            setTimeout(fn, 32)
-            return
-          }
-          requestAnimationFrame(() => requestAnimationFrame(fn))
-        },
+        afterPaint: (fn) => afterFrames(2, fn),
+        // Underlay: the shown page sits under K2 and the picture covers it
+        // (its hole is shut while the picture stays), so keep the picture
+        // until the page has surely drawn. Legacy: the page paints above.
+        dropDelayMs: () => (underlayRef.current ? STILL_AFTER_SHOW_MS : 0),
         setTimer: (fn, ms) => setTimeout(fn, ms),
         clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
       },
@@ -622,7 +680,8 @@ export function BrowserPane({
 
   useEffect(() => {
     freezeRef.current?.set(face)
-  }, [face])
+    if (face === 'hidden') stillCache.drop()
+  }, [face, stillCache])
 
   // ── Underlay: this pane is one layer of the window's PageLayers ─────
   // Live while the page shows; still while a dialog, drag or motion
@@ -648,8 +707,29 @@ export function BrowserPane({
         return { ...rect, radius: radius.every((r) => r === radius[0]) ? radius[0] : radius }
       },
       mode: () => layerModeRef.current,
+      // Back live with the picture still up: the hole stays shut under the
+      // picture (only there: a grown dock shows the page beyond it).
+      cover: () => {
+        const f = frameRef.current
+        return layerModeRef.current === 'live' && f ? { width: f.width, height: f.height } : null
+      },
     })
   }, [underlay, created, faceHidden, itemId, measureRawRect])
+  // A Desktop window's title bar: take a picture ahead of a drag.
+  useEffect(() => {
+    const el = contentRef.current
+    if (!el) return
+    const onPrefetch = (): void => {
+      if (createdRef.current && freezeRef.current?.nativeOnScreen) stillCache.prefetch(lastKnownUrlRef.current)
+    }
+    const onDrop = (): void => stillCache.drop()
+    el.addEventListener(BROWSER_PREFETCH, onPrefetch)
+    el.addEventListener(BROWSER_PREFETCH_DROP, onDrop)
+    return () => {
+      el.removeEventListener(BROWSER_PREFETCH, onPrefetch)
+      el.removeEventListener(BROWSER_PREFETCH_DROP, onDrop)
+    }
+  }, [stillCache])
   useEffect(() => {
     if (underlay && created) pageLayersSync.now()
   }, [underlay, created, face])
@@ -730,8 +810,11 @@ export function BrowserPane({
   // (or a remount) hard-colliding.
   useEffect(() => {
     return () => {
-      freezeRef.current?.dispose()
+      // Not created first: the freeze's last hide must not reach a view
+      // being closed.
       createdRef.current = false
+      freezeRef.current?.dispose()
+      stillCacheRef.current?.drop()
       createInFlightRef.current = false
       void invoke('browser_close', { itemId, parentWindow }).catch(() => {})
     }
@@ -748,6 +831,8 @@ export function BrowserPane({
           const current = await invoke<string>('browser_current_url', { itemId, parentWindow })
           if (current && current !== lastKnownUrlRef.current) {
             lastKnownUrlRef.current = current
+            // A picture taken ahead is of the old address.
+            stillCacheRef.current?.drop()
             if (!addressFocusedRef.current) setAddress(current)
             // Stamp the store so serialize captures in-page navigation.
             // Standalone embeds (Settings OAuth) are not tab items.
@@ -802,6 +887,7 @@ export function BrowserPane({
 
   const stepHistory = useCallback((command: 'browser_back' | 'browser_forward') => {
     if (!webFeatures.browserPane || unavailable || !createdRef.current) return
+    stillCache.drop()
     void (async () => {
       try {
         await invoke(command, { itemId, parentWindow })
@@ -814,7 +900,7 @@ export function BrowserPane({
       await readCurrentUrl()
       await refreshHistory()
     })()
-  }, [itemId, parentWindow, unavailable, readCurrentUrl, refreshHistory])
+  }, [itemId, parentWindow, unavailable, readCurrentUrl, refreshHistory, stillCache])
 
   // A new browser tab opens with the address selected, ready to type.
   // Programmatic focus must not lock the field, or a later URL poll
@@ -976,6 +1062,7 @@ export function BrowserPane({
         {frame && (
           // Freeze-frame: the page as it was, pinned top-left at its own
           // size so a shrinking dock (drawer slide) clips it, never squashes.
+          // Its size is as measured: in CSS px under the app zoom.
           <img
             src={frame.url}
             alt=""
@@ -983,13 +1070,16 @@ export function BrowserPane({
             draggable={false}
             data-browser-freeze=""
             className="pointer-events-none absolute left-0 top-0 select-none"
-            style={{ width: frame.width, height: frame.height, maxWidth: 'none' }}
-            onLoad={() => {
+            style={{ width: frame.width / measuredScale(), height: frame.height / measuredScale(), maxWidth: 'none' }}
+            onLoad={(e) => {
               const done = framePaintedRef.current
               framePaintedRef.current = null
               if (!done) return
-              if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => done())
-              else done()
+              // Decoded, then a frame painted with it: only then may the
+              // page hide (a rAF alone runs before that frame's paint).
+              const img = e.currentTarget
+              const decoded = typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve()
+              void decoded.then(() => afterFrames(2, done))
             }}
             onError={() => {
               const done = framePaintedRef.current

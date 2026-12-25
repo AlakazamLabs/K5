@@ -521,4 +521,73 @@ describe('PageLayersSync', () => {
     await h.run(h.frames)
     expect(h.fail).toHaveBeenCalledTimes(1)
   })
+
+  it('guard: a page whose picture still covers it has that part in its minus, only there, first', async () => {
+    const h = harness()
+    let cover: { width: number; height: number } | null = { width: 400, height: 760 }
+    h.sync.register({ ...src('a', 0), cover: () => cover })
+    await h.run(h.frames)
+    expect(h.sent.at(-1)?.layers[0].minus).toEqual([{ x: 0, y: 40, width: 400, height: 760 }])
+    // The dock grew past the picture: only the picture's part stays shut.
+    cover = { width: 300, height: 900 }
+    h.sync.now()
+    await h.run(h.tasks)
+    expect(h.sent.at(-1)?.layers[0].minus).toEqual([{ x: 0, y: 40, width: 300, height: 760 }])
+    cover = null
+    h.sync.now()
+    await h.run(h.tasks)
+    expect(h.sent.at(-1)?.layers[0].minus).toEqual([])
+  })
+
+  it('guard: the cover goes first in minus (a set over the caps is cut from the end)', () => {
+    const holder = document.createElement('div')
+    const inner = document.createElement('div')
+    holder.appendChild(inner)
+    const set = buildPageLayers({
+      parentWindow: 'main',
+      epoch: 'e1',
+      generation: 1,
+      dpr: 1,
+      viewport: VIEW,
+      pages: [{ ...page('a', 1, 0), cover: { width: 200, height: 100 } }, page('b', 2, 600, 'live', inner)],
+      claims: [claim(1, 'modal', { x: 600, y: 40, width: 400, height: 760 }, holder)],
+    })
+    expect(set.layers[0].minus[0]).toEqual({ x: 0, y: 40, width: 200, height: 100 })
+    expect(set.layers[0].minus).toHaveLength(2)
+  })
+
+  it('guard: a page with a cover and a resize strip sends minus as cover, then strip, then the claims', () => {
+    const holder = document.createElement('div')
+    const inner = document.createElement('div')
+    holder.appendChild(inner)
+    const set = buildPageLayers({
+      parentWindow: 'main',
+      epoch: 'e1',
+      generation: 1,
+      dpr: 1,
+      viewport: VIEW,
+      pages: [{ ...page('a', 1, 0), cover: { width: 200, height: 100 } }, page('b', 2, 600, 'live', inner)],
+      claims: [claim(1, 'modal', { x: 600, y: 40, width: 400, height: 760 }, holder)],
+      strips: [{ x: 394, y: 0, width: 12, height: 800 }],
+    })
+    const minus = set.layers[0].minus
+    expect(minus).toHaveLength(3)
+    expect(minus[0]).toEqual({ x: 0, y: 40, width: 200, height: 100 })
+    expect(minus[1]).toEqual({ x: 394, y: 40, width: 6, height: 760 })
+    expect(minus[2]).toMatchObject({ x: 600, y: 40, width: 400, height: 760 })
+  })
+
+  it('guard: now() resolves once the set is sent, one send for every caller in the task', async () => {
+    const h = harness()
+    h.sync.register(src('a', 0))
+    await h.run(h.frames)
+    const n = h.sent.length
+    let done = 0
+    void h.sync.now().then(() => done++)
+    void h.sync.now().then(() => done++)
+    expect(done).toBe(0)
+    await h.run(h.tasks)
+    expect(h.sent).toHaveLength(n + 1)
+    expect(done).toBe(2)
+  })
 })

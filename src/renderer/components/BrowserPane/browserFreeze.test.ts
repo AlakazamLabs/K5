@@ -1,7 +1,7 @@
 // Fail loud: freeze shows a picture before hiding, never blocks past the
 // budget, and never leaks or shows a stale picture.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BrowserFreeze, type BrowserFreezeDeps, type FrozenFrame } from './browserFreeze'
+import { BrowserFreeze, SHOW_WAIT_MS, type BrowserFreezeDeps, type FrozenFrame } from './browserFreeze'
 
 interface Harness {
   freeze: BrowserFreeze
@@ -40,8 +40,8 @@ function harness(initial: { face: 'live' | 'frozen' | 'hidden'; nativeShown: boo
         rejectSnapshot = rej
       })
     },
-    setNativeVisible: (v) => log.push(v ? 'show' : 'hide'),
-    beforeShow: () => log.push('bounds'),
+    setNativeVisible: (v) => void log.push(v ? 'show' : 'hide'),
+    beforeShow: () => void log.push('bounds'),
     showFrame: (f) => {
       shown.push(f)
       log.push(f ? `frame:${f.url}` : 'frame:none')
@@ -202,5 +202,120 @@ describe('BrowserFreeze', () => {
     vi.advanceTimersByTime(1000)
     expect(h.log).toEqual(['snapshot'])
     expect(h.released).toEqual(['gone'])
+  })
+
+  // The end of a drag: the page must come back in its new place. Shown
+  // before it was placed, it appeared at the old place for a frame or more,
+  // and the picture went before the page was back.
+  describe('uncovering waits for the page to be placed', () => {
+    function placing(dropDelay = 0): { freeze: BrowserFreeze; log: string[]; placed: () => void; shown: () => void; paint: (() => void)[] } {
+      const log: string[] = []
+      const paint: (() => void)[] = []
+      let placed: () => void = () => {}
+      let shown: () => void = () => {}
+      let snap: (f: FrozenFrame | null) => void = () => {}
+      const deps: BrowserFreezeDeps = {
+        budgetMs: 150,
+        snapshot: () => new Promise((r) => (snap = r)),
+        setNativeVisible: (v) => {
+          log.push(v ? 'show' : 'hide')
+          return new Promise<void>((r) => (shown = r))
+        },
+        beforeShow: () => {
+          log.push('place')
+          return new Promise<void>((r) => (placed = r))
+        },
+        showFrame: (f) => void log.push(f ? 'frame' : 'frame:none'),
+        afterPaint: (fn) => void paint.push(fn),
+        dropDelayMs: () => dropDelay,
+        setTimer: (fn, ms) => setTimeout(fn, ms),
+        clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      }
+      const freeze = new BrowserFreeze(deps, { face: 'live', nativeShown: true })
+      freeze.set('frozen')
+      snap({ url: 'blob:p', width: 1, height: 1, release: () => {} })
+      return { freeze, log, placed: () => placed(), shown: () => shown(), paint }
+    }
+
+    it('guard: shows only once placed, and drops the picture only once shown and drawn', async () => {
+      const h = placing()
+      await settle()
+      expect(h.log).toEqual(['frame', 'hide'])
+      h.log.length = 0
+      h.freeze.set('live')
+      await settle()
+      expect(h.log).toEqual(['place'])
+      h.placed()
+      await settle()
+      expect(h.log).toEqual(['place', 'show'])
+      expect(h.paint).toHaveLength(0)
+      h.shown()
+      await settle()
+      expect(h.paint).toHaveLength(1)
+      h.paint.shift()?.()
+      expect(h.log).toEqual(['place', 'show', 'frame:none'])
+    })
+
+    it('a placement that never answers shows the page after the wait', async () => {
+      const h = placing()
+      await settle()
+      h.log.length = 0
+      h.freeze.set('live')
+      vi.advanceTimersByTime(SHOW_WAIT_MS - 1)
+      expect(h.log).toEqual(['place'])
+      vi.advanceTimersByTime(1)
+      expect(h.log).toEqual(['place', 'show'])
+    })
+
+    it('covered again while it waits: stays hidden behind the picture it has', async () => {
+      const h = placing()
+      await settle()
+      h.log.length = 0
+      h.freeze.set('live')
+      h.freeze.set('frozen')
+      h.placed()
+      await settle()
+      vi.advanceTimersByTime(1000)
+      expect(h.log).toEqual(['place'])
+      expect(h.freeze.nativeOnScreen).toBe(false)
+    })
+
+    it('guard: a picture held while the page draws (underlay) goes after the wait, and a re-freeze or dispose cancels that removal', async () => {
+      const h = placing(400)
+      await settle()
+      h.log.length = 0
+      h.freeze.set('live')
+      h.placed()
+      await settle()
+      h.shown()
+      await settle()
+      expect(h.paint).toHaveLength(0)
+      vi.advanceTimersByTime(399)
+      expect(h.log).toEqual(['place', 'show'])
+      vi.advanceTimersByTime(1)
+      expect(h.log).toEqual(['place', 'show', 'frame:none'])
+
+      const again = placing(400)
+      await settle()
+      again.freeze.set('live')
+      again.placed()
+      await settle()
+      again.shown()
+      await settle()
+      again.log.length = 0
+      again.freeze.set('frozen')
+      vi.advanceTimersByTime(1000)
+      expect(again.log).not.toContain('frame:none')
+
+      const gone = placing(400)
+      await settle()
+      gone.freeze.set('live')
+      gone.placed()
+      await settle()
+      gone.shown()
+      await settle()
+      gone.freeze.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+    })
   })
 })

@@ -220,6 +220,8 @@ describe('browser show and hide commands', () => {
     act(() => {
       useSettingsStore.setState({ settingsOpen: false })
     })
+    // Shown once placed (the bounds call answered).
+    for (let i = 0; i < 3; i++) await flush()
     const shown = namesSince(beforeShow)
     expect(shown).toContain('browser_set_visible')
     expect(shown).not.toContain('browser_navigate')
