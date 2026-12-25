@@ -739,6 +739,37 @@ describe("recording in K2's own rooms (Sew 0.9.0): told, not asked", () => {
     expect(s.ctl.store.getState().call?.recordingNotice).toBeNull()
   })
 
+  it('a call that was connected and waits for the answer says so once each time; a first join never', async () => {
+    const callWaits = vi.fn()
+    const waits = { ...sewContract.state_snapshot.consent_required, target: 'host-1', room: 'room-1' }
+    const first = setup({ callWaits, plugin: { joinResult: { call_id: '' }, state: waits } })
+    await first.ctl.join(SEW, room1)
+    first.fire('state', waits)
+    first.fire('recording', held.recording)
+    await settle()
+    expect(first.ctl.store.getState().call?.recordingNotice).not.toBeNull()
+    expect(callWaits).not.toHaveBeenCalled()
+
+    const s = setup({ callWaits })
+    s.plugin.state = { state: 'connected', participants: [], call_id: 'r_x' }
+    await s.ctl.join(SEW, room1)
+    s.plugin.call = { target: 'host-1', room: 'room-1' }
+    await settle()
+    for (const times of [1, 2]) {
+      s.fire('state', { state: 'reconnecting', attempt: 1, target: 'host-1', room: 'room-1' })
+      expect(callWaits).toHaveBeenCalledTimes(times - 1)
+      s.fire('state', waits)
+      s.fire('recording', held.recording)
+      // The same question, told again with another version of its notice.
+      s.fire('state', waits)
+      s.fire('recording', { ...held.recording, consent_prompt: { ...held.recording.consent_prompt, notice_version: 3142 } })
+      expect(s.ctl.store.getState().call).toMatchObject({ phase: 'joining', recordingNotice: { ask: 'join' } })
+      expect(callWaits).toHaveBeenCalledTimes(times)
+      await s.ctl.answerRecordingNotice('ok')
+      s.fire('state', { state: 'connected', target: 'host-1', room: 'room-1' })
+    }
+  })
+
   it("Don't join gives the held join up and sends no answer", async () => {
     const s = setup({ plugin: { joinResult: { call_id: '' }, state: sewContract.state_snapshot.consent_required } })
     await s.ctl.join(SEW, room1)

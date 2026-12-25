@@ -184,6 +184,9 @@ export interface VoiceDeps {
   }
   makeEngine: () => VoiceEngine
   toast: (text: string, kind: 'error' | 'info') => void
+  /** A call the person was in now waits for their answer to the recording
+   *  notice: said outside the window when nobody sees it there. */
+  callWaits?: () => void
   loadReported: () => Set<string>
   saveReported: (keys: Set<string>) => void
   loadPrefs: () => VoicePrefs
@@ -714,7 +717,10 @@ export function createVoiceController(deps: VoiceDeps): VoiceController {
       // answer is never a yes, and Sew drops a silent person in K2's rooms.
       if (nativeJoining) return
       const held = store.getState().call
-      if (held && held.phase !== 'joining') store.setState({ call: { ...held, phase: 'joining' } })
+      if (held && held.phase !== 'joining') {
+        store.setState({ call: { ...held, phase: 'joining' } })
+        if (held.connectedAt !== null) deps.callWaits?.()
+      }
       return
     }
     const c = store.getState().call

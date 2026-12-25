@@ -111,7 +111,7 @@ usePageViewStore.subscribe((s) => {
 
 /** Desktop notification via tauri-plugin-notification: agent name +
  *  ask title. Permission is requested lazily on the first send. */
-async function notifyDesktop(agentName: string, title: string): Promise<void> {
+export async function notifyDesktop(agentName: string, title: string): Promise<void> {
   try {
     const { isPermissionGranted, requestPermission, sendNotification } =
       await import('@tauri-apps/plugin-notification')

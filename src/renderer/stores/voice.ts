@@ -22,6 +22,7 @@ import { makeVoiceEngine } from '@/lib/voice/voice-engine'
 import { NativeVoiceEngine, type NativeStatus, type NativeVoiceBridge } from '@/lib/voice/native-voice-engine'
 import { setUpdateInstallGuard } from '@/stores/update'
 import { createVoiceController, type VoicePrefs, type VoiceState } from './voice-core'
+import { tellCallWaits } from '@/lib/voice/call-waits-notice'
 import { subscribeVoiceEvents } from '@/lib/voice/voice-events-socket'
 import { hostIsVoiceChatOnly, isVoiceChatOnly } from '@/lib/voice-chat-only'
 import { callPersonName, dmCallRoomName } from '@/lib/home-chat/call-names'
@@ -156,6 +157,7 @@ export const voice = createVoiceController({
   },
   makeEngine: makeVoiceEngine,
   toast: (text, kind) => useToastStore.getState().addToast(text, kind === 'error' ? 'error' : 'info'),
+  callWaits: () => void tellCallWaits(async (title, body) => (await import('@/stores/feedback')).notifyDesktop(title, body)),
   loadReported: () => new Set(readJson<string[]>(REPORTED_KEY, [])),
   saveReported: (keys) => writeJson(REPORTED_KEY, [...keys]),
   loadPrefs: () => {
