@@ -576,7 +576,7 @@ fn a_session_that_connects_from_threads() {
     let w = world("t");
     let (status, r, text) = run(&w, Some(Mode::Enforce), "agent_sockblock::run_tests::role_threads");
     let get = |k: &str| r.get(k).map(String::as_str).unwrap_or_else(|| panic!("row {k} missing:\n{text}"));
-    assert_eq!(get("main_hook"), "ok hi", "the main thread");
+    assert_eq!(get("main_thread"), "0", "the hook socket, from a program's main thread");
     assert_eq!(get("not_main"), "true", "the rows below are another thread's");
     assert_eq!(get("hook"), "ok hi", "its own hook socket, from a thread");
     assert_eq!(get("hook_again"), "ok hi", "and again from the same one");
@@ -610,7 +610,14 @@ fn role_threads() {
     let root = PathBuf::from(env("K2_SB_ROOT"));
     let tcp: u16 = env("K2_SB_TCP").parse().unwrap();
     let hook = root.join("cells/hook.sock");
-    out("main_hook", talk(&hook));
+    // The harness runs this test on a thread of its own. A forked child has
+    // one thread, and that is its main one.
+    let addr = sys::unix_addr(hook.to_str().unwrap().as_bytes());
+    out("main_thread", in_child(|| {
+        // SAFETY: neither has a failure mode.
+        let main = unsafe { libc::syscall(libc::SYS_gettid) == libc::c_long::from(libc::getpid()) };
+        if main { raw_connect(&addr) } else { 255 }
+    }));
     let (h, r) = (hook.clone(), root.clone());
     in_thread(move || {
         // SAFETY: neither has a failure mode.
