@@ -173,7 +173,7 @@ describe('desktop tiles: the server pill', () => {
     const t2 = off.querySelector<HTMLElement>('[data-desktop-rail-scroll] [data-sidebar-tile="build-bot"]')!
     expect(t2.querySelector('[data-tile-server]')!.hasAttribute('title')).toBe(false)
     expect(t2.getAttribute('aria-label')).toBe('build-bot, Working, on studio')
-    expect(read('DesktopSidebarTiles.tsx')).toContain('title={tip(server)}')
+    expect(read('SidebarTile.tsx')).toContain('title={tip(server)}')
   })
 
   it('guard: a long name is cut at the tile\'s width less a margin, never widening the tile', () => {
@@ -245,6 +245,6 @@ describe('desktop tiles: the server pill', () => {
     const term = rules.find((r) => r.sel === 'html[data-style="terminal"] .dsl-root .dsl-chip')!.body
     expect(term).toMatch(/border-radius:\s*0/)
     expect(term).toMatch(/border-color:\s*var\(--color-control-edge\)/)
-    expect(read('DesktopSidebarTiles.tsx')).toMatch(/className="dsl-chip" data-tile-server="" data-k2-chamfer="chip"/)
+    expect(read('SidebarTile.tsx')).toMatch(/className="dsl-chip" data-tile-server="" data-k2-chamfer="chip"/)
   })
 })

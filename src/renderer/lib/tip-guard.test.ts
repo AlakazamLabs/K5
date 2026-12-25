@@ -43,7 +43,7 @@ const ALLOWED_HOST: Record<string, string> = {
   'components/FileTree/FileTree.tsx: <div title={short !== dirPath ? dirPath : tip(dirPath)}>': 'a path cut down in code: the full path, whatever the setting, while the text shows only part of it',
   'components/Settings/sections/ProjectsSection.tsx: <div title={wt.path.length > 50 ? wt.path : tip(wt.path)}>': 'a path cut down in code: the full path, whatever the setting, while the text shows only its end',
   'components/Projects/ProjectSettings.tsx: <span title={short !== path ? path : tip(path)}>': 'a path cut down in code (~ for home): the full path, whatever the setting',
-  'components/DesktopMode/DesktopSidebarTiles.tsx: <button title={shown !== project.name ? tipText : tip(tipText)}>': "an agent's name cut down in code, or not drawn (a small Active tile): the full name and its state, whatever the setting",
+  'components/DesktopMode/SidebarTile.tsx: <button title={shown !== p.name ? tipText : tip(tipText)}>': "an agent's, person's or channel's name cut down in code, or not drawn (a small Active tile): the full name and its state, whatever the setting",
   'components/Sidebar/FocusGroupDropdown.tsx: <button title={compactName}>': "a focus group's name not drawn (Desktop mode's collapsed rail shows its initial): the full name, whatever the setting",
 }
 

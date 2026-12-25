@@ -93,7 +93,7 @@ const shell = decls('[data-desktop-shell]')
 const glassShell = decls('html[data-style="glass"] [data-desktop-shell]')
 const macShell = decls('[data-desktop-shell][data-lights="sidebar"]')
 const looks = { terminal: shell, glass: { ...shell, ...glassShell } } as const
-const tilesRail = /const RAIL_WIDTH = '([^']+)'/.exec(read('DesktopSidebarTiles.tsx'))?.[1] ?? ''
+const tilesRail = /export const TILE_RAIL_WIDTH = '([^']+)'/.exec(read('SidebarTile.tsx'))?.[1] ?? ''
 
 describe('the collapsed rail: as wide as the window buttons', () => {
   it('guard: on macOS the rail is 78px in Terminal and 84px in Glass at 100%', () => {

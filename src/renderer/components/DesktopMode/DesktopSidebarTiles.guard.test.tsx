@@ -79,7 +79,7 @@ const project = (id: string, pinned: number, tabOrder: number) => ({
 describe('desktop sidebar tiles: styles', () => {
   it('guard: no :has() and no !important in the tiles, no <style> in the tiles', () => {
     expect(noComments(read('desktop-sidebar-tiles.css'))).not.toContain('!important')
-    for (const f of ['desktop-sidebar-tiles.css', 'DesktopSidebarTiles.tsx']) {
+    for (const f of ['desktop-sidebar-tiles.css', 'DesktopSidebarTiles.tsx', 'SidebarTile.tsx']) {
       expect(noComments(read(f)), f).not.toContain(':has(')
     }
     expect(noComments(read('DesktopSidebarTiles.tsx'))).not.toMatch(/<style[\s>]/)
@@ -96,7 +96,7 @@ describe('desktop sidebar tiles: styles', () => {
   })
 
   it("guard: the needs-you triangle's backing takes the plate's wash, as the discs' rings", () => {
-    const src = noComments(read('DesktopSidebarTiles.tsx'))
+    const src = noComments(read('DesktopSidebarTiles.tsx') + read('SidebarTile.tsx'))
     expect(src).toMatch(/<path className="dsl-tri-wash" d=\{TRIANGLE_SOLID\} strokeWidth=\{units\} \/>/)
     const css = noComments(read('desktop-sidebar-tiles.css'))
     const rules = css.split('}').map((r) => r.split('{')).filter((r) => r.length === 2)
@@ -202,7 +202,7 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
   })
 
   it('guard: the open form wires the same menu and drag on its grid cells and rows', () => {
-    const src = noComments(read('DesktopSidebarTiles.tsx'))
+    const src = noComments(read('DesktopSidebarTiles.tsx') + read('SidebarTile.tsx'))
     expect(src).toContain('openAgentRowMenu(')
     expect(src).toContain('onContextMenu={(e) => onContextMenu(e, project.id)}')
     expect(src).toContain('<SingleProjectItem project={project} isActive={selected} onContextMenu={onContextMenu} />')
@@ -216,8 +216,9 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
   })
 
   it("guard: a tile wears the sidebar's own needs-you ring rule and colour; the rows keep theirs", () => {
-    const src = noComments(read('DesktopSidebarTiles.tsx'))
-    expect(src).toContain('{showsNeedsYouRing(view) && <NeedsYouRing m={m} />}')
+    const src = noComments(read('DesktopSidebarTiles.tsx') + read('SidebarTile.tsx'))
+    expect(src).toContain('{p.needsYou && <NeedsYouRing m={m} />}')
+    expect(src).toContain('needsYou={showsNeedsYouRing(view)}')
     expect(src).not.toMatch(/status === 'needs-you'/)
     const css = noComments(read('desktop-sidebar-tiles.css'))
     expect(css).toMatch(/--dsl-ny:\s*var\(--ny-edge/)

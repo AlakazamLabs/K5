@@ -325,6 +325,9 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   // Desktop mode's sidebar as tiles: the window server's agents, as the
   // nav rows it stands in for.
   'components/DesktopMode/DesktopSidebarTiles.tsx',
+  // The tile itself (moved out of DesktopSidebarTiles.tsx; Home draws it
+  // too): an agent on the window's server reads its status there.
+  'components/DesktopMode/SidebarTile.tsx',
   // The agent row's menu (moved out of Sidebar.tsx; Desktop mode's tiles
   // open it too).
   'components/Sidebar/agent-row-menu.ts',
