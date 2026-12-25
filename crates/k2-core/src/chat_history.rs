@@ -316,20 +316,25 @@ fn nearest_in_claude_history_tail(path: &Path, project_path: &str, target_ms: i6
     best
 }
 
-/// Does a Claude session `.jsonl` file exist on disk for this
-/// `session_id` + `project_path` (including any worktree siblings)?
+/// Is the conversation K2 recorded for `project_path` still on disk?
 /// Used before a `--resume` to avoid "No conversation found" when
 /// the DB holds a stale session_id (workspace remove+readd,
 /// Claude-side pruning, migrations, etc.).
+///
+/// Only for an id K2 has on record for this workspace: one recorded from a
+/// folder inside it, whose name [`ClaudeFolders`] doesn't take, stays its
+/// chat. To find or read a chat: [`resolve_claude_session_file`].
 pub fn claude_session_file_exists(session_id: &str, project_path: &str) -> bool {
     resolve_claude_session_file(session_id, project_path).is_some()
+        || (crate::llm_accounts::pins::valid_conversation_id(session_id)
+            && ClaudeFolders::of(resolve_root_project_path(project_path)).begins_with_a_folder_of(&format!("{session_id}.jsonl")))
 }
 
 /// On-disk path of a Claude session `.jsonl` for this id + project family,
 /// searched in every Claude home ([`crate::session_homes`]): the live one
 /// and each account's. With copies in several homes, the most recently
-/// written wins. A stat per home on the common path; the folder scan
-/// (`<hash>-<branch>` worktree folders) runs only when that misses.
+/// written wins. The folder scan ([`ClaudeFolders`]: the worktrees') runs
+/// only when the workspace's own folder has none.
 /// `None` for an id that isn't one ([`valid_conversation_id`]).
 ///
 /// [`valid_conversation_id`]: crate::llm_accounts::pins::valid_conversation_id
@@ -337,11 +342,14 @@ pub fn resolve_claude_session_file(session_id: &str, project_path: &str) -> Opti
     if !crate::llm_accounts::pins::valid_conversation_id(session_id) {
         return None;
     }
-    let project_hash = claude_project_hash(resolve_root_project_path(project_path));
+    let folders = ClaudeFolders::of(resolve_root_project_path(project_path));
     let file = format!("{session_id}.jsonl");
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     let mut consider = |candidate: PathBuf| -> bool {
         let Ok(meta) = fs::metadata(&candidate) else { return false };
+        if !folders.has(&candidate) {
+            return false;
+        }
         let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
         if best.as_ref().map_or(true, |(t, _)| mtime > *t) {
             best = Some((mtime, candidate));
@@ -349,15 +357,11 @@ pub fn resolve_claude_session_file(session_id: &str, project_path: &str) -> Opti
         true
     };
     for projects_dir in crate::session_homes::roots(Tool::Claude, "projects") {
-        if consider(projects_dir.join(&project_hash).join(&file)) {
+        if consider(projects_dir.join(folders.own_name()).join(&file)) {
             continue;
         }
-        let Ok(entries) = fs::read_dir(&projects_dir) else { continue };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with(&format!("{project_hash}-")) {
-                consider(entry.path().join(&file));
-            }
+        for dir in folders.dirs(&projects_dir) {
+            consider(dir.join(&file));
         }
     }
     best.map(|(_, path)| path)
@@ -510,8 +514,7 @@ fn find_named_jsonl_under(root: &Path, session_id: &str) -> Option<PathBuf> {
 }
 
 /// The most-recently-modified Claude session `.jsonl` on disk for this
-/// `project_path` (the bare `<hash>` dir + any `<hash>-<branch>`
-/// worktree siblings) — i.e. the session a running `claude` is
+/// `project_path` (its own folder and its worktrees', [`ClaudeFolders`]) — i.e. the session a running `claude` is
 /// actively appending to, or the latest prior conversation. Returns the
 /// session id (file stem), or `None` when the workspace has no on-disk
 /// session at all (a genuinely brand-new workspace).
@@ -532,10 +535,10 @@ fn find_named_jsonl_under(root: &Path, session_id: &str) -> Option<PathBuf> {
 /// pre-allocated but never run leaves an empty file that `--resume`
 /// would reject with "No conversation found".
 pub fn newest_claude_session_on_disk(project_path: &str) -> Option<String> {
-    let project_hash = claude_project_hash(resolve_root_project_path(project_path));
+    let folders = ClaudeFolders::of(resolve_root_project_path(project_path));
     crate::session_homes::roots(Tool::Claude, "projects")
         .iter()
-        .filter_map(|projects_dir| newest_session_in_projects_dir(projects_dir, &project_hash))
+        .filter_map(|projects_dir| newest_session_in_projects_dir(projects_dir, &folders))
         .max_by_key(|(mtime, _)| *mtime)
         .map(|(_, id)| id)
 }
@@ -543,46 +546,15 @@ pub fn newest_claude_session_on_disk(project_path: &str) -> Option<String> {
 /// Inner, dependency-free core of [`newest_claude_session_on_disk`] —
 /// takes the `~/.claude/projects` dir explicitly so it's testable
 /// without mutating the process `$HOME`.
-fn newest_session_in_projects_dir(
-    projects_dir: &Path,
-    project_hash: &str,
-) -> Option<(std::time::SystemTime, String)> {
-    let entries = fs::read_dir(projects_dir).ok()?;
-    let mut best: Option<(std::time::SystemTime, String)> = None;
-
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !(name == *project_hash || name.starts_with(&format!("{}-", project_hash))) {
-            continue;
-        }
-        let Ok(session_files) = fs::read_dir(entry.path()) else {
-            continue;
-        };
-        for sf in session_files.flatten() {
-            let path = sf.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Ok(meta) = sf.metadata() else {
-                continue;
-            };
-            if meta.len() == 0 {
-                continue;
-            }
-            let Ok(mtime) = meta.modified() else {
-                continue;
-            };
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            match &best {
-                Some((best_mtime, _)) if mtime <= *best_mtime => {}
-                _ => best = Some((mtime, stem.to_string())),
-            }
-        }
-    }
-
-    best
+pub(crate) fn newest_session_in_projects_dir(projects_dir: &Path, folders: &ClaudeFolders) -> Option<(std::time::SystemTime, String)> {
+    let files = folders.dirs(projects_dir).into_iter().flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten());
+    let mut chats: Vec<(std::time::SystemTime, PathBuf)> = files
+        .filter(|f| f.path().extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|f| f.metadata().ok().filter(|m| m.len() > 0).and_then(|m| Some((m.modified().ok()?, f.path()))))
+        .collect();
+    chats.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let (at, file) = chats.into_iter().find(|(_, file)| folders.has(file))?;
+    Some((at, file.file_stem()?.to_str()?.to_string()))
 }
 
 /// Return the most recent Cursor chat ID for a project path (by
@@ -1263,12 +1235,14 @@ fn hermes_folder_in_db(db_path: &Path, session_id: &str) -> Option<String> {
 
 mod agy;
 mod agy_presence;
+mod claude_folders;
 mod folders;
 mod places;
 mod unclaimed;
 pub use agy_presence::{agy_conversations_held, agy_keeps_presence_locks};
 pub use agy::{agy_conversation_workspaces, agy_session_file_exists, detect_agy_session, parse_agy_sessions};
 pub use folders::{same_folder, without_end_slash, Family};
+pub use claude_folders::ClaudeFolders;
 pub use places::{ChatPlaces, Place};
 pub use unclaimed::{newest_in_folder, newest_to_resume, newest_unless_held, skip_held};
 
@@ -1442,23 +1416,12 @@ fn cheap_jsonl_line_count(path: &Path) -> usize {
         .count()
 }
 
-/// Branch suffix from a Claude project dir name (`<hash>` or `<hash>-<branch>`).
-fn branch_from_claude_slug_dir(dir_name: &str, project_hash: &str) -> Option<String> {
-    if dir_name == project_hash {
-        return None;
-    }
-    dir_name
-        .strip_prefix(&format!("{project_hash}-"))
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
-}
-
 /// Discover Claude session `.jsonl` files on disk for `project_filter` and
 /// insert any session ids not already present (Clone-to / history.jsonl gap).
 ///
 /// Mirrors the slug family of [`newest_claude_session_on_disk`] /
-/// [`claude_session_file_exists`]: `~/.claude/projects/<hash>` and
-/// `<hash>-*`. Zero-byte files are skipped.
+/// [`claude_session_file_exists`] ([`ClaudeFolders`]). Zero-byte files are
+/// skipped.
 /// The first `cwd` a Claude transcript records (within its first 64
 /// lines), or `None`.
 pub fn claude_transcript_cwd(path: &Path) -> Option<String> {
@@ -1479,9 +1442,9 @@ pub fn claude_transcript_cwd(path: &Path) -> Option<String> {
 
 fn union_claude_disk_sessions(sessions: &mut HashMap<String, ChatSession>, project_filter: &str) {
     let root = resolve_root_project_path(project_filter);
-    let project_hash = claude_project_hash(root);
+    let folders = ClaudeFolders::of(root);
     for projects_dir in crate::session_homes::roots(Tool::Claude, "projects") {
-        union_claude_disk_sessions_in(sessions, project_filter, &projects_dir, root, &project_hash);
+        union_claude_disk_sessions_in(sessions, project_filter, &projects_dir, &folders);
     }
 }
 
@@ -1492,26 +1455,18 @@ fn union_claude_disk_sessions_in(
     sessions: &mut HashMap<String, ChatSession>,
     project_filter: &str,
     projects_dir: &Path,
-    root: &str,
-    project_hash: &str,
+    folders: &ClaudeFolders,
 ) {
-    let Ok(entries) = fs::read_dir(projects_dir) else {
-        return;
-    };
-
     // Prefer the filter path for project identity; fall back to root.
     let project = project_filter.to_string();
     let filter_branch = extract_worktree_branch(project_filter);
 
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !(name == project_hash || name.starts_with(&format!("{project_hash}-"))) {
-            continue;
-        }
-        let dir_branch = branch_from_claude_slug_dir(&name, project_hash);
-        let origin_branch = filter_branch.clone().or(dir_branch);
+    for dir in folders.dirs(projects_dir) {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let worktree = folders.worktree_of(&name).map(str::to_string);
+        let origin_branch = filter_branch.clone().or_else(|| worktree.clone());
 
-        let Ok(session_files) = fs::read_dir(entry.path()) else {
+        let Ok(session_files) = fs::read_dir(&dir) else {
             continue;
         };
         for sf in session_files.flatten() {
@@ -1538,22 +1493,14 @@ fn union_claude_disk_sessions_in(
                 known.timestamp = known.timestamp.max(written);
                 continue;
             }
-            // The `<slug>-*` prefix also matches a sibling folder
-            // (`/x/K2-other` for `/x/K2`): the transcript's own `cwd` decides
-            // (prd-workspace-sessions-cli-v1 WS-P3). A file with no cwd
-            // line keeps the folder's word for it. The exact `<slug>` folder
-            // is unambiguous and keeps it too (a cloned workspace's copied
-            // transcripts still name the source folder).
-            let transcript_cwd = if name == project_hash {
-                None
-            } else {
-                claude_transcript_cwd(&path)
-            };
-            if let Some(cwd) = transcript_cwd.as_deref() {
-                if !matches_project_family(cwd, root) {
-                    continue;
-                }
+            // Another folder's chat can lie in a folder of this name
+            // (prd-workspace-sessions-cli-v1 WS-P3).
+            if !folders.has(&path) {
+                continue;
             }
+            // In the workspace's own folder a chat may still name the folder
+            // it was cloned from: the row shows the workspace.
+            let transcript_cwd = worktree.as_ref().and_then(|_| claude_transcript_cwd(&path));
             let timestamp = meta
                 .modified()
                 .ok()

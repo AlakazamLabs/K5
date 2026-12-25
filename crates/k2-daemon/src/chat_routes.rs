@@ -190,7 +190,7 @@ pub fn handle_session_exists(params: &HashMap<String, String>) -> CliResponse {
         );
     }
     let seen = MemberChats::of(params).is_none_or(|c| c.has("claude", &session_id));
-    let exists = seen && ch::claude_session_file_exists(&session_id, &project_path);
+    let exists = seen && ch::resolve_claude_session_file(&session_id, &project_path).is_some();
     CliResponse::ok_json(serde_json::json!({ "exists": exists }).to_string())
 }
 

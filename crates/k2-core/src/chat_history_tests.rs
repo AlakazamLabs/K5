@@ -236,7 +236,7 @@ fn newest_session_picks_latest_nonempty_and_skips_empty() {
     set_mtime(&empty, base + std::time::Duration::from_secs(20));
 
     assert_eq!(
-        newest_session_in_projects_dir(&projects, hash).map(|(_, id)| id).as_deref(),
+        newest_session_in_projects_dir(&projects, &ClaudeFolders::of("/Users/z/proj/acme")).map(|(_, id)| id).as_deref(),
         Some("new-bbbb")
     );
 }
@@ -246,7 +246,7 @@ fn newest_session_includes_worktree_siblings_and_ignores_other_projects() {
     let tmp = U6TempDir::new("newest-session-wt");
     let projects = tmp.path.join(".claude").join("projects");
     let hash = "-Users-z-proj-acme";
-    let wt_dir = projects.join(format!("{hash}-feature-x"));
+    let wt_dir = projects.join(format!("{hash}--worktrees-feature-x"));
     let other_dir = projects.join("-Users-z-proj-OTHER");
     std::fs::create_dir_all(&wt_dir).unwrap();
     std::fs::create_dir_all(&other_dir).unwrap();
@@ -262,7 +262,7 @@ fn newest_session_includes_worktree_siblings_and_ignores_other_projects() {
     set_mtime(&other, base + std::time::Duration::from_secs(99));
 
     assert_eq!(
-        newest_session_in_projects_dir(&projects, hash).map(|(_, id)| id).as_deref(),
+        newest_session_in_projects_dir(&projects, &ClaudeFolders::of("/Users/z/proj/acme")).map(|(_, id)| id).as_deref(),
         Some("wt-1111")
     );
 }
@@ -276,7 +276,7 @@ fn newest_session_none_for_brand_new_workspace() {
     // (the resolver then mints a fresh `--session-id`, preserving the
     // brand-new-workspace behavior from #681).
     assert_eq!(
-        newest_session_in_projects_dir(&projects, "-Users-z-proj-acme"),
+        newest_session_in_projects_dir(&projects, &ClaudeFolders::of("/Users/z/proj/acme")),
         None
     );
 }
