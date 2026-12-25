@@ -21,7 +21,7 @@ vi.mock('@/components/Terminal/TerminalArea', () => ({
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { createStore } from 'zustand/vanilla'
-import { HomeRemoteRooms } from './HomeRemoteRooms'
+import { HomeRemoteRooms, roomTabsView, roomViewState } from './HomeRemoteRooms'
 import { homeRooms, useHomeRoomsStore, type HomeRoomEntry } from '@/stores/home-rooms'
 import { DEFAULT_ROOM_TIER_CONFIG, roomTiers } from '@/lib/room-tiers'
 import { hostPool } from '@/lib/host-pool-instance'
@@ -254,6 +254,124 @@ describe('remote rooms in Home (M4)', () => {
     expect(pickHost).toHaveBeenCalledTimes(1)
     expect(pickHost.mock.calls[0][0]).toBe(B)
     retry.mockRestore()
+  })
+
+  it('guard: what the room’s view says: shown, certainly missing, or not sure (never a guess from words)', () => {
+    const el = document.createElement('div')
+    const sized = (e: HTMLElement): void => {
+      e.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 300, bottom: 200, width: 300, height: 200, toJSON: () => ({}) }) as DOMRect
+    }
+    const pane = (tabId: string, html: string): HTMLElement => {
+      const p = document.createElement('div')
+      p.setAttribute('data-pane-group-id', `pg-${tabId}`)
+      p.setAttribute('data-tab-id', tabId)
+      p.innerHTML = html
+      el.appendChild(p)
+      return p
+    }
+    expect(roomViewState(el, { count: 0, active: null })).toBe('shown')
+    // Tabs but none active (a layout without activeTabId): not sure.
+    expect(roomViewState(el, { count: 11, active: null })).toBe('uncertain')
+    // The active tab's pane missing, or without a size: certain.
+    expect(roomViewState(el, { count: 11, active: { tabId: 't5', kind: 'terminal' } })).toBe('missing')
+    const t5 = pane('t5', '')
+    expect(roomViewState(el, { count: 11, active: { tabId: 't5', kind: 'terminal' } })).toBe('missing')
+    sized(t5)
+    expect(roomViewState(el, { count: 11, active: { tabId: 't5', kind: 'terminal' } })).toBe('shown')
+    // A chat pane that hosts a live terminal (a canvas, no text): shown.
+    const t1 = pane('t1', '<div data-pane-tab-bar="">Chat</div><div data-terminal-container=""><canvas></canvas></div>')
+    sized(t1)
+    expect(roomViewState(el, { count: 11, active: { tabId: 't1', kind: 'agent' } })).toBe('shown')
+    // Its first real words, whatever they are: shown.
+    t1.innerHTML = '<div data-pane-tab-bar="">Chat</div><p>Starting the build now</p>'
+    expect(roomViewState(el, { count: 11, active: { tabId: 't1', kind: 'agent' } })).toBe('shown')
+    t1.innerHTML = '<div data-pane-tab-bar="">Chat</div><p>Loading the config</p>'
+    expect(roomViewState(el, { count: 11, active: { tabId: 't1', kind: 'agent' } })).toBe('shown')
+    // Looks empty (only its tab bar): not sure, never certain.
+    t1.innerHTML = '<div data-pane-tab-bar="">Chat</div><div></div>'
+    expect(roomViewState(el, { count: 11, active: { tabId: 't1', kind: 'agent' } })).toBe('uncertain')
+  })
+
+  it('guard: the Chat tab showing another session (Sessions in the Thread): that body on screen counts, not the hidden Chat body', () => {
+    const el = document.createElement('div')
+    // TabBodies: the Chat body hidden, the swapped session's body shown.
+    el.innerHTML =
+      '<div data-tab-id="t1" style="display:none"><div data-pane-group-id="pg-t1" data-tab-id="t1"></div></div>' +
+      '<div data-tab-id="t12" data-sessions-swapped=""><div data-pane-group-id="pg-t12" data-tab-id="t12"><div data-terminal-container=""><canvas></canvas></div></div></div>'
+    const swapped = el.querySelector('[data-pane-group-id="pg-t12"]') as HTMLElement
+    swapped.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 300, bottom: 200, width: 300, height: 200, toJSON: () => ({}) }) as DOMRect
+    expect(roomViewState(el, { count: 12, active: { tabId: 't1', kind: 'agent' } })).toBe('shown')
+  })
+
+  it('guard: an active tab in a split column (an extra group) is found', () => {
+    const tab = (id: string, type: string) => ({ id, mosaicTree: `pg-${id}`, paneGroups: new Map([[`pg-${id}`, { id: `pg-${id}`, items: [{ id: `i-${id}`, type }], activeItemIndex: 0 }]]) })
+    const view = roomTabsView({
+      tabs: { getState: () => ({ tabs: [tab('t1', 'agent')], extraGroups: [{ tabs: [tab('t5', 'terminal')], activeTabId: 't5' }], activeTabId: 't5' }) },
+    } as never)
+    expect(view).toEqual({ count: 2, active: { tabId: 't5', kind: 'terminal' } })
+    const onlySplit = roomTabsView({
+      tabs: { getState: () => ({ tabs: [], extraGroups: [{ tabs: [tab('t5', 'terminal')], activeTabId: 't5' }], activeTabId: null }) },
+    } as never)
+    expect(onlySplit).toEqual({ count: 1, active: { tabId: 't5', kind: 'terminal' } })
+  })
+
+  it('guard: while the server’s own failure (sign in, offline) has the room, neither the cover nor the bar shows over it', () => {
+    hostPool.store.setState({ entries: { [KEY]: poolEntry({ reach: 'offline' }) } })
+    const room = fakeRoom()
+    roomTiers.show(room.key)
+    const entry: HomeRoomEntry = { ...openEntry(room), stalled: true }
+    useHomeRoomsStore.setState({ entries: { [entry.address]: entry }, shown: entry.address })
+    render()
+    expect(container.querySelector('[data-room-failure]')).not.toBe(null)
+    expect(container.querySelector('[data-home-room-stalled]')).toBe(null)
+    act(() => useHomeRoomsStore.setState({ entries: { [entry.address]: { ...entry, stalled: false, quiet: true } } }))
+    expect(container.querySelector('[data-home-room-quiet]')).toBe(null)
+  })
+
+  it('guard: the room on screen tells homeRooms once something shows; a hidden room is not watched', () => {
+    hostPool.store.setState({ entries: { [KEY]: poolEntry({}) } })
+    const markShown = vi.spyOn(homeRooms, 'markShown').mockImplementation(() => {})
+    const room = { ...fakeRoom(), tabs: { getState: () => ({ tabs: [], extraGroups: [], activeTabId: null }) } } as unknown as PinnedRoom
+    const entry: HomeRoomEntry = { ...openEntry(room), tabsReady: true }
+    roomTiers.show(room.key)
+    useHomeRoomsStore.setState({ entries: { [entry.address]: entry }, shown: null })
+    render()
+    expect(markShown).not.toHaveBeenCalled()
+    act(() => useHomeRoomsStore.setState({ shown: entry.address }))
+    expect(markShown).toHaveBeenCalledWith(entry.address)
+    markShown.mockRestore()
+  })
+
+  it('guard: a stalled room shows why over it, with Retry and Switch to', () => {
+    hostPool.store.setState({ entries: { [KEY]: poolEntry({}) } })
+    const room = fakeRoom()
+    roomTiers.show(room.key)
+    const entry: HomeRoomEntry = { ...openEntry(room), stalled: true }
+    useHomeRoomsStore.setState({ entries: { [entry.address]: entry }, shown: entry.address })
+    render()
+    const view = q('[data-home-room-stalled]')
+    expect(view.textContent).toContain('Couldn’t show Anna: its tabs didn’t load in time.')
+    expect([...view.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Retry', 'Switch to Box B'])
+    act(() => useHomeRoomsStore.setState({ entries: { [entry.address]: { ...entry, stalled: false, shown: true } } }))
+    expect(container.querySelector('[data-home-room-stalled]')).toBe(null)
+  })
+
+  it('guard: not sure, the room stays usable: a slim bar at its edge, gone once something shows', () => {
+    hostPool.store.setState({ entries: { [KEY]: poolEntry({}) } })
+    const room = fakeRoom()
+    roomTiers.show(room.key)
+    const entry: HomeRoomEntry = { ...openEntry(room), quiet: true }
+    useHomeRoomsStore.setState({ entries: { [entry.address]: entry }, shown: entry.address })
+    render()
+    expect(container.querySelector('[data-home-room-stalled]')).toBe(null)
+    const bar = q('[data-home-room-quiet]')
+    expect(bar.textContent).toContain('Nothing here yet?')
+    expect([...bar.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Retry', 'Switch to Box B'])
+    expect([...bar.querySelectorAll('button')].map((b) => b.getAttribute('data-k2-chamfer'))).toEqual(['control', 'control'])
+    // The room is still there under it.
+    expect(q('[data-stub-terminal-area]')).toBeTruthy()
+    act(() => useHomeRoomsStore.setState({ entries: { [entry.address]: { ...entry, quiet: false, shown: true } } }))
+    expect(container.querySelector('[data-home-room-quiet]')).toBe(null)
   })
 
   it('a warm room is not mounted (its grids are closed); a hidden hot room is mounted but hidden', () => {

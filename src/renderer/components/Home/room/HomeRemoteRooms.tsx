@@ -15,7 +15,7 @@
 // App, through `HomeRoomsHost.tsx`'s portal, so a top-switcher change keeps
 // them mounted. The Agents shell only holds the slot they appear in.
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useStore } from 'zustand'
 import { RoomProvider } from '@/components/Room/RoomContext'
 import { TerminalArea } from '@/components/Terminal/TerminalArea'
@@ -33,6 +33,7 @@ import { useRemoteWarmPing } from '@/lib/remote-warm-ping'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
 import { serverLabelForKey } from '@/lib/home-switch'
+import { Button } from '@/components/ui'
 
 /** Keeps the shown room's connection to its server warm (no UI). */
 function RoomWarmPing({ scope, shown }: { scope: ServerScope; shown: boolean }): null {
@@ -112,13 +113,108 @@ export function RoomAccessNotice({
   )
 }
 
+/** How often the shown room is checked for something on screen. */
+const SHOWN_CHECK_MS = 250
+
+/** What the room's tabs store says: how many tabs, and the tab on screen
+ *  (its id and the kind of its active item), or null when it can't say. */
+export interface RoomTabsView {
+  count: number
+  active: { tabId: string; kind: string } | null
+}
+
+/** What the room's view says while it is checked: something of it is on
+ *  screen (`shown`), certainly nothing (`missing`: no pane for the active
+ *  tab, or one without a size), or not sure (`uncertain`). */
+export type RoomViewState = 'shown' | 'missing' | 'uncertain'
+
+/** Is something of the room on screen?
+ *  - Restored with no tabs: its empty state shows.
+ *  - Tabs but none active: not sure (a tab may still be drawn).
+ *  - The active tab's pane missing or without a size: certainly nothing.
+ *  - A terminal, browser or file pane with a size: shown (they draw their own
+ *    connecting and error states).
+ *  - A chat (agent) pane with a size: shown once it draws a terminal, a frame
+ *    or any text besides its tab bar; looking empty is only "not sure" (its
+ *    chat may live in the Thread, or be on its way). */
+export function roomViewState(el: Element | null, tabs: RoomTabsView | null): RoomViewState {
+  if (!el || !tabs) return 'uncertain'
+  if (tabs.count === 0) return 'shown'
+  if (!tabs.active) return 'uncertain'
+  const sized = (p: Element): boolean => {
+    const r = (p as HTMLElement).getBoundingClientRect()
+    return r.width > 0 && r.height > 0
+  }
+  // With Sessions in the Thread, the Chat tab may show another session's own
+  // body (TabBodies: `data-sessions-swapped`): that body is what is on screen.
+  const swapped = [...el.querySelectorAll('[data-sessions-swapped] [data-pane-group-id]')].find(sized)
+  if (swapped) return paneContent(swapped)
+  const pane = [...el.querySelectorAll('[data-pane-group-id]')].find((p) => p.getAttribute('data-tab-id') === tabs.active?.tabId)
+  if (!pane || !sized(pane)) return 'missing'
+  if (tabs.active.kind !== 'agent') return 'shown'
+  return paneContent(pane)
+}
+
+/** A pane on screen that may hold nothing yet: shown once it draws a
+ *  terminal, a frame or any text besides its tab bar; else not sure. */
+function paneContent(pane: Element): RoomViewState {
+  if (pane.querySelector('[data-terminal-container], canvas, iframe')) return 'shown'
+  const bar = pane.querySelector('[data-pane-tab-bar]')
+  const text = (pane.textContent ?? '').replace(bar?.textContent ?? '', '').trim()
+  return text.length > 0 ? 'shown' : 'uncertain'
+}
+
+export function roomTabsView(room: Pick<PinnedRoom, 'tabs'>): RoomTabsView | null {
+  try {
+    const st = room.tabs?.getState?.()
+    if (!st) return null
+    const count = st.tabs.length + st.extraGroups.reduce((n, g) => n + g.tabs.length, 0)
+    // The active tab may sit in a split column (an extra group).
+    const all = [...st.tabs, ...st.extraGroups.flatMap((g) => g.tabs)]
+    const extraActive = st.extraGroups.map((g) => g.activeTabId).find((id) => id !== null) ?? null
+    const tab = all.find((t) => t.id === st.activeTabId) ?? (st.tabs.length === 0 ? all.find((t) => t.id === extraActive) : undefined)
+    if (!tab) return { count, active: null }
+    const leaf = typeof tab.mosaicTree === 'string' ? tab.mosaicTree : null
+    const group = (leaf ? tab.paneGroups.get(leaf) : undefined) ?? [...tab.paneGroups.values()][0]
+    const item = group?.items[group.activeItemIndex] ?? group?.items[0]
+    return { count, active: { tabId: tab.id, kind: item?.type ?? 'unknown' } }
+  } catch {
+    return null
+  }
+}
+
+/** While this row is the one on screen and nothing of it showed yet, look
+ *  for it (homeRooms' "shown" watch: open is not enough). */
+function useShownWatch(ref: React.RefObject<HTMLDivElement | null>, entry: HomeRoomEntry, shown: boolean): void {
+  const room = entry.room
+  const done = entry.shown === true && !entry.stalled && !entry.quiet
+  useEffect(() => {
+    // Until the saved tabs are restored there is nothing to look at (homeRooms
+    // knows that on its own).
+    if (!shown || done || !room || entry.tabsReady !== true) return
+    const check = (): void => {
+      const view = roomViewState(ref.current, roomTabsView(room))
+      if (view === 'shown') homeRooms.markShown(entry.address)
+      else homeRooms.noteView(entry.address, view)
+    }
+    check()
+    const t = setInterval(check, SHOWN_CHECK_MS)
+    return () => clearInterval(t)
+  }, [ref, shown, done, room, entry.address, entry.tabsReady])
+}
+
 /** One remote room, mounted while hot. Hidden (not focused) unless shown. */
 function PinnedRoomShell({ entry, shown }: { entry: HomeRoomEntry; shown: boolean }): React.JSX.Element | null {
   const room = entry.room
+  const ref = useRef<HTMLDivElement | null>(null)
+  useShownWatch(ref, entry, shown)
+  // The server's own failure (sign in, offline) has the room: never cover it.
+  const failure = useRoomFailure(room?.scope.hostKey ?? entry.hostKey)
   if (!room) return null
   return (
     <div
-      className="h-full w-full flex-col"
+      ref={ref}
+      className="relative h-full w-full flex-col"
       style={{ display: shown ? 'flex' : 'none' }}
       aria-hidden={shown ? undefined : true}
       data-home-room={entry.address}
@@ -143,6 +239,56 @@ function PinnedRoomShell({ entry, shown }: { entry: HomeRoomEntry; shown: boolea
           </div>
         </RoomFailureGate>
       </RoomProvider>
+      {failure === null && entry.stalled && !entry.shown && <StalledRoom entry={entry} />}
+      {failure === null && entry.quiet && !entry.stalled && !entry.shown && <QuietRoomBar entry={entry} />}
+    </div>
+  )
+}
+
+/** A room that is open but showed nothing in time: the failure view over it,
+ *  until it shows (then this goes and the room is there). */
+function StalledRoom({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
+  return (
+    <div
+      className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--color-bg)]"
+      data-home-room-stalled=""
+      data-toast-host="workspace"
+    >
+      <div className="text-center">
+        <p className="text-xs text-[var(--color-text-muted)]">{`Couldn’t show ${entry.label}: its tabs didn’t load in time.`}</p>
+        <button type="button" className={PENDING_BUTTON_CLASS} onClick={() => void homeRooms.retry(entry.address)}>
+          Retry
+        </button>
+        <button
+          type="button"
+          className={`${PENDING_BUTTON_CLASS} ml-2`}
+          data-room-stalled-switch=""
+          onClick={() => roomFailureActions(entry.hostKey).openServer()}
+        >
+          Switch to {serverLabelForKey(entry.hostKey)}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Not shown in time, but not certain (a pane is there and may just look
+ *  empty): a slim bar at the room's top edge, never over the room, that
+ *  goes by itself as soon as something shows. */
+function QuietRoomBar({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
+  return (
+    <div
+      className="absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-1.5"
+      data-home-room-quiet=""
+      role="status"
+    >
+      <span className="text-xs text-[var(--color-text-secondary)]">Nothing here yet?</span>
+      <Button variant="default" size="sm" onClick={() => void homeRooms.retry(entry.address)}>
+        Retry
+      </Button>
+      <Button variant="default" size="sm" data-room-quiet-switch="" onClick={() => roomFailureActions(entry.hostKey).openServer()}>
+        {`Switch to ${serverLabelForKey(entry.hostKey)}`}
+      </Button>
     </div>
   )
 }

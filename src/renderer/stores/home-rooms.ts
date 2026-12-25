@@ -98,6 +98,21 @@ export interface HomeRoomEntry {
   /** The error is a server that did not answer in time
    *  (HOME_ROOM_OPEN_TIMEOUT_MS): no automatic retry, the person picks. */
   timedOut?: boolean
+  /** The room's saved tabs are restored (`room.tabs.room.open()` resolved). */
+  tabsReady?: boolean
+  /** Something of the room is on screen: a tab's pane, or its empty state
+   *  when it has no tabs (`markShown`, from HomeRemoteRooms). */
+  shown?: boolean
+  /** Open, on screen as the shown row, but nothing of it shown after
+   *  HOME_ROOM_OPEN_TIMEOUT_MS: the failure view covers it until it shows. */
+  stalled?: boolean
+  /** What the room's view last said while not shown: certain that nothing
+   *  of it is there (`missing`: no pane for the active tab, or one without
+   *  a size), or not sure (`uncertain`: a pane is there but looks empty). */
+  view?: 'missing' | 'uncertain'
+  /** Not shown in time, but not certain: a slim bar asks "Nothing here
+   *  yet?" at the room's edge; it never covers the room. */
+  quiet?: boolean
 }
 
 interface HomeRoomsState {
@@ -179,8 +194,13 @@ export interface HomeRooms {
    *  `nextHomeKey` close (the shown one is promoted first); every other
    *  room is kept as it is. Resolves when those rooms are disposed. */
   onWindowHostChanged(prevHomeKey: string, nextHomeKey: string): Promise<void>
-  /** Retry a room that failed to resolve. */
+  /** Retry a room that failed to resolve, or one open but stalled (built
+   *  again from the start). */
   retry(address: string): Promise<HomeRoomEntry | null>
+  /** The room's view has something on screen (a pane, or its empty state). */
+  markShown(address: string): void
+  /** The room's view while not shown yet: `missing` (certain) or `uncertain`. */
+  noteView(address: string, view: 'missing' | 'uncertain'): void
   /** Home itself left / came back on screen (another page, Settings): the
    *  shown room's off-screen clock starts / stops. */
   setPageVisible(visible: boolean): void
@@ -214,6 +234,7 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
   const teardown = async (address: string): Promise<void> => {
     const entry = store.getState().entries[address]
     if (!entry) return
+    stopWatch(address)
     const ka = keepAlives.get(address)
     keepAlives.delete(address)
     ka?.dispose()
@@ -247,6 +268,37 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
   let buildSeq = 0
   const setTimer = deps.setTimer ?? ((fn: () => void, ms: number): unknown => setTimeout(fn, ms))
   const clearTimer = deps.clearTimer ?? ((h: unknown): void => clearTimeout(h as ReturnType<typeof setTimeout>))
+
+  /** The "shown" watch of the row on screen: open is not enough, a pane (or
+   *  the empty state of a room with no tabs) has to appear. Runs only while
+   *  the row is the shown one; showing it again starts it afresh. */
+  const watches = new Map<string, unknown>()
+  const stopWatch = (address: string): void => {
+    const t = watches.get(address)
+    if (t === undefined) return
+    clearTimer(t)
+    watches.delete(address)
+  }
+  const startWatch = (address: string): void => {
+    stopWatch(address)
+    if (store.getState().entries[address]?.shown) return
+    watches.set(
+      address,
+      setTimer(() => {
+        watches.delete(address)
+        const s = store.getState()
+        const e = s.entries[address]
+        if (!e || s.shown !== address || e.shown || e.phase !== 'open' || e.stalled || e.quiet) return
+        // Covered only when certain: the tabs never restored, or the view
+        // says the active tab has no pane on screen. Otherwise the slim bar.
+        const certain = !e.tabsReady || e.view === 'missing'
+        console.warn(
+          `[home-rooms] ${address} open but nothing shown after ${Math.round(HOME_ROOM_OPEN_TIMEOUT_MS / 1000)} s (tabs ${e.tabsReady ? 'loaded' : 'not loaded'}, view ${e.view ?? 'unknown'})`,
+        )
+        patch(address, certain ? { stalled: true, quiet: false } : { quiet: true, stalled: false })
+      }, HOME_ROOM_OPEN_TIMEOUT_MS),
+    )
+  }
 
   /** A room that has not opened after HOME_ROOM_OPEN_TIMEOUT_MS shows the
    *  failure (Retry, switch to that server) instead of "Opening…" for good;
@@ -365,12 +417,15 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     keepAlives.set(address, ka)
     generation += 1
     const opened = patch(address, { phase: 'open', timedOut: false, error: null, room, access, generation })
+    // Open now (maybe after the first limit): the shown watch starts afresh.
+    if (store.getState().shown === address && pageVisible) startWatch(address)
     // Register with the tier manager either way; a room the user already
     // moved away from starts its off-screen clock right away.
     deps.tiers.show(room.key)
     if (!(store.getState().shown === address && pageVisible)) deps.tiers.hide(room.key)
     ka.setHot(deps.tiers.tier(room.key) === 'hot')
     await room.tabs.room.open()
+    if (current() && store.getState().entries[address]?.room === room) patch(address, { tabsReady: true })
     // The room's pinned Chat and Inbox tabs, as the window's own room gets
     // them after a workspace restore (R3). Agent names come from the room's
     // server (`agents/list`). A usable room saves them like B's own window
@@ -380,7 +435,7 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     return opened
   }
 
-  return {
+  const api: HomeRooms = {
     store,
     async open(row, hostKey) {
       const address = row.address
@@ -388,8 +443,10 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
       const prevShown = store.getState().shown
       const prevRoom = prevShown && prevShown !== address ? store.getState().entries[prevShown]?.room : null
       if (prevRoom) deps.tiers.hide(prevRoom.key)
+      if (prevShown && prevShown !== address) stopWatch(prevShown)
       const existing = store.getState().entries[address]
       store.setState({ shown: address })
+      if (pageVisible && existing?.phase === 'open' && !existing.shown && !existing.stalled && !existing.quiet) startWatch(address)
       if (existing?.phase === 'open' && existing.room) {
         if (pageVisible) deps.tiers.show(existing.room.key)
         void keepAlives.get(address)?.focused()
@@ -416,6 +473,7 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     showPrimary() {
       const shown = store.getState().shown
       if (shown === null) return
+      stopWatch(shown)
       const room = store.getState().entries[shown]?.room
       if (room) deps.tiers.hide(room.key)
       store.setState({ shown: null })
@@ -451,18 +509,49 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     setPageVisible(visible) {
       pageVisible = visible
       const shown = store.getState().shown
+      // The shown watch pauses while Home is hidden (Settings, another
+      // page) and starts afresh when it is back, so it never stalls unseen.
+      if (shown) {
+        if (visible) startWatch(shown)
+        else stopWatch(shown)
+      }
       const room = shown ? store.getState().entries[shown]?.room : null
       if (!room) return
       if (visible) deps.tiers.show(room.key)
       else deps.tiers.hide(room.key)
     },
+    markShown(address) {
+      stopWatch(address)
+      const entry = store.getState().entries[address]
+      if (!entry || entry.phase !== 'open' || (entry.shown && !entry.stalled && !entry.quiet)) return
+      patch(address, { shown: true, stalled: false, quiet: false, view: undefined })
+    },
+    noteView(address, view) {
+      const entry = store.getState().entries[address]
+      if (!entry || entry.phase !== 'open' || entry.shown || entry.view === view) return
+      // Once the limit has passed, the cover follows what is certain.
+      if (entry.stalled && view === 'uncertain') patch(address, { view, stalled: false, quiet: true })
+      else if (entry.quiet && view === 'missing') patch(address, { view, quiet: false, stalled: true })
+      else patch(address, { view })
+    },
     async retry(address) {
       const entry = store.getState().entries[address]
+      if (entry?.phase === 'open' && (entry.stalled || entry.quiet)) {
+        // Open but nothing showed: build it again from the start.
+        const row = rows.get(address)
+        if (!row) return entry
+        await teardown(address)
+        // The person moved to another row meanwhile: don't pull it back.
+        const now = store.getState().shown
+        if (now !== null && now !== address) return null
+        return api.open(row, entry.hostKey)
+      }
       if (!entry || entry.phase === 'open' || entry.phase === 'resolving') return entry ?? null
       patch(address, { phase: 'resolving', timedOut: false, error: null })
       return build(address)
     },
   }
+  return api
 }
 
 /** MS43: B answers `workspace-layouts/load?with_revision=1` with

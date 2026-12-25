@@ -516,6 +516,158 @@ describe('Home rooms (M4, M5)', () => {
     })
   })
 
+  describe('guard: an open room that shows nothing is not left blank', () => {
+    const st = (): { phase?: string; stalled?: boolean; quiet?: boolean; shown?: boolean; tabsReady?: boolean } => h.homeRooms.store.getState().entries['anna::b.test'] ?? {}
+
+    it(`open but nothing shown: stalled after ${HOME_ROOM_OPEN_TIMEOUT_MS / 1000} s while it is the row on screen, one log line`, async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const entry = await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      expect(entry.phase).toBe('open')
+      expect(st().tabsReady).toBe(true)
+      h.homeRooms.noteView('anna::b.test', 'missing')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS - 1)
+      expect(st().stalled).toBeFalsy()
+      await h.advance(1)
+      expect(st().stalled).toBe(true)
+      expect(st().phase).toBe('open')
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/^\[home-rooms\] anna::b\.test open but nothing shown after \d+ s \(tabs loaded, view missing\)$/)])
+      warn.mockRestore()
+    })
+
+    it('shown within the limit: never stalled', async () => {
+      await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(9_000)
+      h.homeRooms.markShown('anna::b.test')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(st().shown).toBe(true)
+      expect(st().stalled).toBeFalsy()
+    })
+
+    it('a row not on screen is not watched; shown again, it gets a fresh limit', async () => {
+      await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      h.homeRooms.noteView('anna::b.test', 'missing')
+      await h.advance(5_000)
+      h.homeRooms.showPrimary()
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS * 2)
+      expect(st().stalled).toBeFalsy()
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS - 1)
+      expect(st().stalled).toBeFalsy()
+      await h.advance(1)
+      expect(st().stalled).toBe(true)
+      vi.restoreAllMocks()
+    })
+
+    it('a room that opens late (after the first limit) gets its own fresh limit to show', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      let answer = (): void => {}
+      h.serverGates.set('b.test', new Promise<void>((r) => { answer = r }))
+      const opening = h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(st().phase).toBe('error')
+      await h.advance(3_000)
+      answer()
+      await opening
+      expect(st().phase).toBe('open')
+      h.homeRooms.noteView('anna::b.test', 'missing')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS - 1)
+      expect(st().stalled).toBeFalsy()
+      await h.advance(1)
+      expect(st().stalled).toBe(true)
+      vi.restoreAllMocks()
+    })
+
+    it('Home hidden (Settings, another page): the watch pauses, and starts afresh when Home is back', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      h.homeRooms.noteView('anna::b.test', 'missing')
+      await h.advance(5_000)
+      h.homeRooms.setPageVisible(false)
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS * 3)
+      expect(st().stalled).toBeFalsy()
+      h.homeRooms.setPageVisible(true)
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS - 1)
+      expect(st().stalled).toBeFalsy()
+      await h.advance(1)
+      expect(st().stalled).toBe(true)
+      vi.restoreAllMocks()
+    })
+
+    it('a stalled room that shows later clears by itself', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      h.homeRooms.noteView('anna::b.test', 'missing')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(st().stalled).toBe(true)
+      await h.advance(3_000)
+      h.homeRooms.markShown('anna::b.test')
+      expect(st().stalled).toBe(false)
+      expect(st().shown).toBe(true)
+      vi.restoreAllMocks()
+    })
+
+    it('Retry on a stalled room builds it again from the start', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      h.homeRooms.noteView('anna::b.test', 'missing')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(st().stalled).toBe(true)
+      const again = await h.homeRooms.retry('anna::b.test')
+      expect(again?.phase).toBe('open')
+      expect(again?.stalled).toBeFalsy()
+      expect(h.rooms.length).toBe(2)
+      expect(h.rooms[0].disposed).toBe(1)
+      vi.restoreAllMocks()
+    })
+
+    it('Retry on a stalled room never pulls the window back from a row the person moved to', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      h.homeRooms.noteView('anna::b.test', 'missing')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(st().stalled).toBe(true)
+      const retrying = h.homeRooms.retry('anna::b.test')
+      // While the stalled room is being disposed, the person opens another row.
+      const other = h.homeRooms.open(row('appa', 'c.test'), 'c.test')
+      await retrying
+      await other
+      expect(h.homeRooms.store.getState().shown).toBe('appa::c.test')
+      expect(h.homeRooms.store.getState().entries['anna::b.test']).toBeUndefined()
+      vi.restoreAllMocks()
+    })
+
+    it('not certain (the view said a pane is there but looks empty, or said nothing): the slim bar, never the cover', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      h.homeRooms.noteView('anna::b.test', 'uncertain')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(st().quiet).toBe(true)
+      expect(st().stalled).toBeFalsy()
+      // It turns certain later: the cover; and back when not sure again.
+      h.homeRooms.noteView('anna::b.test', 'missing')
+      expect(st().stalled).toBe(true)
+      expect(st().quiet).toBe(false)
+      h.homeRooms.noteView('anna::b.test', 'uncertain')
+      expect(st().quiet).toBe(true)
+      expect(st().stalled).toBe(false)
+      // Content appears: both go.
+      h.homeRooms.markShown('anna::b.test')
+      expect(st().quiet).toBe(false)
+      expect(st().stalled).toBe(false)
+      vi.restoreAllMocks()
+    })
+
+    it('the view said nothing at all: not certain either', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(st().quiet).toBe(true)
+      expect(st().stalled).toBeFalsy()
+      vi.restoreAllMocks()
+    })
+  })
+
   it('the room’s project list follows its server’s projects_changed; closing the room stops listening', async () => {
     await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
     const fake = h.rooms[0]
