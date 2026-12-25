@@ -1,0 +1,123 @@
+/* The hidden sidebar's edge peek (EdgePeek.tsx, rules in edge-peek.ts).
+   Layout puts it first in its row, in place of the collapsed rail, while the
+   view hides its rail (`data-rail-hidden` on the row). It takes no width:
+   the page starts at the window's left, and the open sidebar slides in over
+   it with nothing moving behind. */
+
+/* The slot: no width, the row's height; what it holds draws over the page. */
+[data-edge-peek] {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+}
+
+/* The zone the pointer rests in: a couple of px in from the window's edge
+   (macOS's own resize edge takes the outermost ones) unless the window's
+   edge is its screen's. Measured, its top and height are the room's area's
+   (inline, from EdgePeek): never over the top or bottom bar. Until then, the
+   window's full height, so it never has no height. */
+[data-edge-peek-zone] {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+}
+
+/* Somebody needs you: a thin steady line at the edge, the needs-you
+   colour (globals.css, the needs-you ring), no pulse. As tall as the zone. */
+[data-edge-peek-line] {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--ny-edge);
+  pointer-events: none;
+}
+
+/* The open sidebar's box (claimed over Browser pages) and the panel that
+   slides in inside it, from fully past the window's edge. */
+[data-edge-peek-box] {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+}
+/* Closing: it takes no pointer while it slides out (it is inert too). */
+[data-edge-peek-box][data-closing] {
+  pointer-events: none;
+}
+[data-edge-peek-panel] {
+  height: 100%;
+  transform: translateX(calc(-100% - var(--inset-window, 0px) - 24px));
+  transition: transform var(--motion-duration-medium) var(--motion-ease-standard);
+  box-shadow: var(--shadow-3);
+}
+[data-edge-peek-panel][data-shown] {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-edge-peek-panel] {
+    transition: none;
+  }
+}
+
+/* Touch has no hover (and a touch screen beside a pointer has a coarse
+   one): a small handle at the edge, half way down the zone, opens it. */
+[data-edge-peek-handle] {
+  display: none;
+}
+@media (hover: none), (pointer: coarse) {
+  [data-edge-peek-handle] {
+    display: block;
+    position: fixed;
+    left: 0;
+    top: 50%;
+    width: 20px;
+    height: 56px;
+    margin-top: -28px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  [data-edge-peek-handle]::before {
+    content: '';
+    position: absolute;
+    left: 3px;
+    top: 8px;
+    bottom: 8px;
+    width: 4px;
+    border-radius: var(--radius-pill);
+    background: var(--color-text-muted);
+  }
+}
+
+/* Desktop mode's grid (desktop-mode.css, desktop-lights.css): the sidebar's
+   column is empty, so no gap after it either. The slot spans every row
+   above the bottom bar. */
+[data-desktop-shell][data-rail-hidden] {
+  column-gap: 0;
+}
+[data-desktop-shell][data-rail-hidden] > [data-edge-peek]:first-child {
+  grid-area: 1 / 1 / -2 / 2;
+}
+/* The window buttons' strip (macOS, Linux) goes over the desktop, as
+   Windows' strip does, so a window at the desktop's top never lies under
+   the traffic lights. */
+[data-desktop-shell][data-rail-hidden][data-sidebar-top] > [data-desktop-sidebar-top] {
+  grid-area: 1 / 2 / 2 / 3;
+  width: auto;
+  min-width: 0;
+  /* Above the open peek (EDGE_PEEK_Z, 140): Linux's own window buttons
+     stay pressable over it. */
+  z-index: 141;
+}
+[data-desktop-shell][data-rail-hidden][data-sidebar-top] > [data-call-tile-area] {
+  grid-area: 2 / 2 / 3 / 3;
+}
+/* Open over it, the sidebar's content starts under the buttons, as the
+   pinned sidebar's does. */
+[data-desktop-shell][data-lights="sidebar"] [data-edge-peek-panel] > [data-nav-tile] {
+  padding-top: var(--k2-topbar-height, 38px);
+}

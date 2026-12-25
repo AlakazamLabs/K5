@@ -9,6 +9,7 @@ import PageTabs from './PageTabs'
 import DesktopChromeLeft from './DesktopChromeLeft'
 import DesktopChromeRight from './DesktopChromeRight'
 import K2MarkButton from './K2MarkButton'
+import { ShowSidebarButton } from '@/components/Layout/ShowSidebarButton'
 import TopBarUtilities from './TopBarUtilities'
 import { K5ReadyPillLazy } from '@/lib/k5-bridge/entry'
 import TopBarTitle, { type TopBarRemoteServer } from './TopBarTitle'
@@ -129,6 +130,8 @@ export function TopBarLeftCluster({ osChrome = true, onHome }: { osChrome?: bool
     >
       <DesktopChromeLeft osChrome={osChrome} />
       <K2MarkButton />
+      {/* While the collapsed sidebar draws no rail: the way back. */}
+      <ShowSidebarButton />
       {/* §6.0 — Home | Agents | Projects | Tickets | Wiki | ⚙ (cog last, 0.46.3). */}
       <PageTabs />
       {/* K2 Connect server switcher (This Mac / saved servers / add). No

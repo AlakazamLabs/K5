@@ -10,6 +10,8 @@ import { useSidebarFloorMotion } from './sidebar-floor-motion'
 import { useSidebarMovesPages } from './sidebar-moves-pages'
 import { useFirstChildWidth } from './first-child-width'
 import { GapEdgeLayer } from './GapEdge'
+import { EdgePeek } from './EdgePeek'
+import { RailHiddenContext } from './rail-hidden'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
 import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
 import { DesktopRailTiles, DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
@@ -51,6 +53,9 @@ interface LayoutProps {
   /** Home's own sidebar draws tiles (the open default width grows as the
    *  Server view's tiles do). */
   homeTiles?: boolean
+  /** Collapsed, the view draws no rail: the open sidebar peeks from the
+   *  window's left edge (EdgePeek.tsx; per view in edge-peek.ts). */
+  edgePeek?: boolean
 }
 
 export default function Layout({
@@ -66,12 +71,14 @@ export default function Layout({
   isWorkspaceRoom = false,
   sidebarTiles = rail === undefined,
   tilesChosen = null,
-  homeTiles = false
+  homeTiles = false,
+  edgePeek = false
 }: LayoutProps): React.JSX.Element {
   // The saved width, raised to the setup checklist's floor while it shows.
   const sidebarWidth = useSidebarDisplayWidth()
   const sidebarRef = useRef<HTMLDivElement>(null)
   const isCollapsed = useSidebarStore((s) => s.isCollapsed)
+  const railHidden = isCollapsed && edgePeek
   // The resize edges' layer, over the row (GapEdge).
   const [edgeLayer, setEdgeLayer] = useState<HTMLDivElement | null>(null)
   // Browser pages beside it are placed again when it opens, closes or resizes;
@@ -100,6 +107,8 @@ export default function Layout({
 
   // App shell — ST3: window inset + canvas layer (both flush/0 in Terminal)
   return (
+    // The bars show "Show sidebar" while the rail is hidden (rail-hidden.ts).
+    <RailHiddenContext.Provider value={railHidden}>
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--color-bg-canvas)] p-[var(--inset-window)]">
       {/* TopBar (Desktop mode: the bar is at the bottom instead) */}
       {desktop ? null : (
@@ -117,10 +126,14 @@ export default function Layout({
         data-desktop-shell={desktop ? '' : undefined}
         data-sidebar-top={desktop && hasDesktopSidebarTop() ? '' : undefined}
         data-lights={desktop ? desktopLightsPlace() : undefined}
+        data-rail-hidden={railHidden ? '' : undefined}
       >
         <GapEdgeLayer value={edgeLayer}>
         {/* Primary sidebar: icon rail (always) + expanded panel (when not collapsed) */}
-        {isCollapsed ? (
+        {railHidden ? (
+          // No rail: the open sidebar peeks from the edge, over the page.
+          <EdgePeek width={sidebarWidth}>{tiles ? <DesktopSidebarTiles /> : sidebar}</EdgePeek>
+        ) : isCollapsed ? (
           // Desktop mode on Agents: the agents as tiles (DesktopSidebarTiles.tsx).
           tiles ? <DesktopRailTiles /> : (rail ?? <IconRail />)
         ) : (
@@ -164,5 +177,6 @@ export default function Layout({
         <div ref={setEdgeLayer} className="pointer-events-none absolute inset-0" data-gap-edge-layer="" />
       </div>
     </div>
+    </RailHiddenContext.Provider>
   )
 }

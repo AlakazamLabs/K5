@@ -22,6 +22,7 @@
 // shell holds only their slot; the drawers stay here (Z10).
 
 import Layout from './Layout'
+import { EDGE_PEEK_VIEWS } from './edge-peek'
 import Sidebar from '@/components/Sidebar/Sidebar'
 import { TerminalArea } from '@/components/Terminal/TerminalArea'
 import HomeSidebar from '@/components/Home/HomeSidebar'
@@ -166,6 +167,7 @@ export default function AgentsShell({
       sidebarTiles={!onHome}
       tilesChosen={view.server === null ? null : view.server === 'tiles'}
       homeTiles={onHome && homeTiles}
+      edgePeek={EDGE_PEEK_VIEWS[onHome ? 'home' : 'server']}
     >
       <RoomSlot visible={remote !== null && overlay === null} />
       {grok !== null && <GrokBotChatView key={`${grok.hostKey}|${grok.agentId}`} hostKey={grok.hostKey} agentId={grok.agentId} />}
