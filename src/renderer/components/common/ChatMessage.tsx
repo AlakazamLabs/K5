@@ -23,6 +23,7 @@ import { MarkdownSpan, rehypeFileLinks, useFileLinkPrefixes } from './file-links
 import { rehypeThreadRefs, ThreadRef, useThreadRefsOn } from './thread-refs'
 import { ChatCodeBlock, ChatLink } from './chat-copy'
 import { BalancedTable } from './BalancedTable'
+import { chatFencedLines, chatListRuns } from './chat-list-runs'
 
 const CHAT_REMARK = [remarkGfm]
 
@@ -66,21 +67,11 @@ const CHAT_COMPONENTS_WITH_REFS: Components = {
  *  is consumed rather than shown. */
 export function chatHardBreaks(text: string): string {
   const lines = text.split('\n')
-  let fence: { char: string; len: number } | null = null
+  const fenced = chatFencedLines(lines)
   let out = ''
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    // CommonMark fences: up to 3 spaces, then 3+ backticks or tildes; a
-    // backtick fence's info string has no backtick; the closing fence is the
-    // same character, at least as long, and nothing after it but spaces.
-    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
-    let inCode = fence !== null
-    if (fence) {
-      if (m && m[1][0] === fence.char && m[1].length >= fence.len && m[2].trim() === '') fence = null
-    } else if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
-      fence = { char: m[1][0], len: m[1].length }
-      inCode = true
-    }
+    const inCode = fenced[i]
     // A line that already ends in a hard break of its own (a backslash, the
     // last of an odd run, so not an escaped one) keeps it as is: two spaces
     // after it would leave the backslash as text before the break.
@@ -135,7 +126,7 @@ export const ChatMessageBody = memo(function ChatMessageBody({
         rehypePlugins={rehypePlugins}
         components={refs ? CHAT_COMPONENTS_WITH_REFS : fileLinks.enabled ? CHAT_COMPONENTS_WITH_FILE_LINKS : CHAT_COMPONENTS}
       >
-        {chatHardBreaks(text)}
+        {chatHardBreaks(chatListRuns(text))}
       </Markdown>
     </div>
   )
