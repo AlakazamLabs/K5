@@ -3,6 +3,30 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
+## 0.47.7-rc.6 — Test release
+
+- **The sixth test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. K5 offers it as an update only where "Get beta updates" is on (Settings).
+- **New since 0.47.7-rc.5:**
+  - **Agents as tiles or as a list:** under Preferences > Sidebar in Settings, "Show agents as tiles" is now your own choice, for Home and for a single server. It follows you to your other computers. The first nine agents appear as tiles, as on the phone.
+  - **Calmer tiles:** they're a little larger, a dot means there are unread messages, and a line in the agent's color marks the one you have selected.
+  - **Groups and search right under the tiles:** with tiles on, the sidebar of a single server shows the first nine agents as tiles, then the focus group picker with the search, then your other agents as a list that scrolls by itself.
+  - **More room in the Server view:** a collapsed sidebar now hides completely. Move the mouse to the left edge and it slides in; a thin orange line there means somebody needs you.
+  - **Desktop mode with Sessions in the Thread:** with both on, the Chat window shows the agent's sessions, and you swap between them there. They're no longer windows of their own. With either one off, your windows are back where they were.
+  - **Notifications in Desktop mode** appear at the bottom right, above the bar.
+  - **Calls:** when a call is waiting for your recording answer while K5 isn't in front, K5 shows a desktop notification.
+  - **Chat 0.11.13:** the chat program is updated. When a newer one is ready, owners and admins get a card in Thread that updates it with one tap.
+  - **Projects:** when an agent creates a project with `k5 project create`, its workspace is added as the first member and point of contact.
+  - **Handing over a Service:** roles keep their folder limits on the new workspace.
+  - **Remove workspace:** saves a copy of your current Aider settings aside when restoring earlier files.
+- **Fixed since rc.5:**
+  - The sidebar and the drawers can be resized at the gap beside them, also next to a web page.
+  - A web page no longer covers the sign-in screen.
+  - Home: opening an agent on another server signs you in with your saved password when that's all that's missing, and tries again by itself. If it still hasn't opened after 12 seconds, K5 says so, with Retry and a button to switch to that server.
+  - An agent, person or channel that can't be reached says why when you point at it, and its name stays readable.
+  - Notifications stay where they appeared, and a click beside one reaches what's under it.
+  - Desktop mode: a window with a web page no longer flashes black while you drag it.
+  - The report window opens only when both Shift keys are pressed close together, no longer while you take a screenshot.
+
 ## 0.47.7-rc.5 — Test release
 
 - **The fifth test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. K5 offers it as an update only where "Get beta updates" is on (Settings).
