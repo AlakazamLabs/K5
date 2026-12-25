@@ -434,12 +434,19 @@ impl Git {
         let b = blob.display().to_string();
         let x = extract.display().to_string();
         check("tar", run_cmd(&tar, &["-xf", &b, "-C", &x], &self.env, None, LOCAL_LIMIT).await?)?;
+        // The archive's own folders, never a link it brought.
+        let own = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
         let root = extract.join("k2-dirty");
-        if !root.is_dir() {
+        if !own(&root) {
             return Err("dirty blob has no k2-dirty/ folder".into());
         }
         let patch = root.join("patch.diff");
-        if patch.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+        let has_patch = match std::fs::symlink_metadata(&patch) {
+            Ok(m) if m.is_file() => m.len() > 0,
+            Ok(_) => return Err("the dirty blob's patch.diff is not a plain file".into()),
+            Err(_) => false,
+        };
+        if has_patch {
             let p = patch.display().to_string();
             check(
                 "git apply",
@@ -447,8 +454,10 @@ impl Git {
             )?;
         }
         let untracked = root.join("untracked");
-        if untracked.is_dir() {
+        if own(&untracked) {
             copy_tree(&untracked, worktree)?;
+        } else if std::fs::symlink_metadata(&untracked).is_ok() {
+            return Err("the dirty blob's untracked/ is not a folder".into());
         }
         Ok(())
     }
@@ -699,6 +708,36 @@ pub mod tests {
             .status()
             .unwrap();
         assert!(st.success());
+    }
+
+    /// What a dirty blob brings is its own: a link in place of one of its
+    /// folders, or of its patch, is refused and nothing is taken from there.
+    #[tokio::test]
+    async fn a_dirty_blob_brings_its_own_folders() {
+        let (repo, _first, second) = repo_with_commits("sync-own");
+        let home = crate::util::temp_dir("sync-own-home");
+        let g = git(&home);
+        let mirror = home.join("m.git");
+        g.ensure_mirror(&mirror).await.unwrap();
+        g.fetch_remote(&mirror, repo.to_str().unwrap()).await.unwrap();
+        let other = home.join("other");
+        std::fs::create_dir_all(other.join("untracked")).unwrap();
+        std::fs::write(other.join("untracked/note"), "elsewhere").unwrap();
+        std::fs::write(other.join("note"), "elsewhere").unwrap();
+        for (n, at) in ["k2-dirty", "k2-dirty/untracked", "k2-dirty/patch.diff"].into_iter().enumerate() {
+            let stage = home.join(format!("stage-{n}"));
+            std::fs::create_dir_all(stage.join(at).parent().unwrap()).unwrap();
+            let to = if at.ends_with("patch.diff") { other.join("note") } else { other.clone() };
+            std::os::unix::fs::symlink(&to, stage.join(at)).unwrap();
+            let blob = home.join(format!("{n}.tar"));
+            let st = std::process::Command::new("tar").args(["-cf", blob.to_str().unwrap(), "-C", stage.to_str().unwrap(), "k2-dirty"]).status().unwrap();
+            assert!(st.success());
+            let wt = home.join(format!("wt-{n}"));
+            g.worktree_add(&mirror, &wt, &second).await.unwrap();
+            let e = g.apply_dirty(&wt, &blob, &home.join(format!("x-{n}"))).await.unwrap_err();
+            assert!(e.contains("k2-dirty") || e.contains("untracked") || e.contains("patch.diff"), "{at}: {e}");
+            assert!(!wt.join("note").exists() && !wt.join("untracked").exists(), "{at}: nothing came from there");
+        }
     }
 
     #[tokio::test]
