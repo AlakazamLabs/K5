@@ -1585,6 +1585,44 @@ async fn a_job_with_code_runs_in_work_src_every_time() {
     assert_eq!(text(&logs_of(&fr, "wsrc3"), LogStream::Out), "/work/src/sub\nb\n");
 }
 
+/// The mark in a warm target folder is that folder's own file: whatever a job
+/// leaves by its name, the next job gets a shared folder with a plain mark, and
+/// nothing is made or changed outside.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "root + systemd: run on a Linux box with --ignored"]
+async fn the_next_job_gets_a_shared_target_with_its_own_mark() {
+    use k2_node_proto::frames::{Src, Transfer, TransferKind};
+    let r = rig("mark");
+    let mut fake = Fake::start().await;
+    let _n = walled_node(&fake, &r, "").await;
+    let mut c = fake.next_conn().await;
+    ready(&mut c).await;
+    let other = r.base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("file"), "other").unwrap();
+    let o = other.display();
+    let (sha, bundle) = work_repo(&r.base, "mk0");
+    let look = "M=$CARGO_TARGET_DIR/.k2-job-wall; test -f $M; test ! -L $M; echo x > $CARGO_TARGET_DIR/w; rm -rf $M; ";
+    let steps = [format!("ln -s {o}/new $M"), format!("ln -s {o}/file $M"), "mkdir -p $M/in/it".to_string(), "true".into()];
+    for (i, leave) in steps.iter().enumerate() {
+        let job = format!("mk{i}");
+        let mut p = plan(&job, &["/bin/sh", "-ec", &format!("{look}{leave}")]);
+        p.src = Some(Src { project_key: "pkmark".into(), remote_url: None, commit: sha.clone(), dirty: None, slots: 1, cold_slot: false });
+        c.send(Frame::Assign(assign(p, 1)));
+        if i == 0 {
+            c.until(|f| matches!(f, Frame::Need(_))).await;
+            let digest = k2_node_proto::crypto::sha256_hex(&bundle);
+            c.send(Frame::Transfer(Transfer { job_id: job.clone(), generation: 1, kind: TransferKind::Bundle, seq: 0, data: k2_node_proto::crypto::b64(&bundle), last: true, total_bytes: bundle.len() as u64, sha256: digest }));
+        }
+        let fr = run_to_receipt(&mut c, &job).await;
+        let s = last(&fr, &job);
+        let logs = logs_of(&fr, &job);
+        assert_eq!((s.state, s.exit.as_ref().and_then(|e| e.code)), (JobState::Done, Some(0)), "{job}: {}\n{}", text(&logs, LogStream::Err), text(&logs, LogStream::Sys));
+        assert!(!other.join("new").exists(), "{job}");
+        assert_eq!(std::fs::read_to_string(other.join("file")).unwrap(), "other", "{job}");
+    }
+}
+
 /// The workspace id `plan` gives every job (common::plan).
 fn p_ws() -> String {
     plan("x", &["/bin/true"]).workspace_id

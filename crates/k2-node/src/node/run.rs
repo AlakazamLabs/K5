@@ -513,18 +513,14 @@ pub(crate) fn cwd_missing_detail(rel: Option<&str>, commit: Option<&str>, why: &
 
 fn prepare_for_job_user(target: &Path, caches: &[&Path], src: Option<&Path>) -> Result<(), String> {
     crate::wall::group_dir(target)?;
-    let mark = target.join(crate::wall::SHARED_MARK);
-    if !mark.exists() {
-        crate::wall::share_with_jobs(target)?;
-        std::fs::write(&mark, "").map_err(|e| format!("write {}: {e}", mark.display()))?;
-    }
+    let shared = crate::wall::share_once(target);
     for c in caches {
         crate::wall::group_dir(c)?;
     }
     if let Some(s) = src {
         crate::wall::share_with_jobs(s)?;
     }
-    Ok(())
+    shared
 }
 
 /// The first protocol whose servers see `BUN_INSTALL_CACHE_DIR` in a
@@ -3317,6 +3313,52 @@ pub(super) const WALK_MAX_DEPTH: u32 = 256;
 pub(super) mod tests {
     use super::*;
     use crate::cgroup::Cgroups;
+
+    /// A warm target folder is shared once, and its mark is a file of its own:
+    /// anything else by that name goes, nothing is made or changed where a link
+    /// leads, and the folder is shared again.
+    #[test]
+    fn the_mark_of_a_warm_target_is_its_own_file() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let d = crate::util::temp_dir("run-mark");
+        let (target, cache, other) = (d.join("target"), d.join("cache"), d.join("other"));
+        std::fs::create_dir_all(target.join("debug")).unwrap();
+        std::fs::create_dir_all(other.join("folder")).unwrap();
+        std::fs::write(other.join("file"), "other").unwrap();
+        std::fs::set_permissions(other.join("file"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (built, mark) = (target.join("debug/built"), target.join(crate::wall::SHARED_MARK));
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let private = || {
+            std::fs::write(&built, "x").unwrap();
+            std::fs::set_permissions(&built, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let next_job = || prepare_for_job_user(&target, &[&cache], None).unwrap();
+        private();
+        next_job();
+        assert_eq!((mode(&built), mode(&cache) & 0o070), (0o660, 0o070));
+        // Marked (an empty file): no second walk.
+        std::fs::write(&mark, "").unwrap();
+        private();
+        next_job();
+        assert_eq!(mode(&built), 0o600);
+        let set: [(&str, &dyn Fn()); 5] = [
+            ("a link to nothing", &|| symlink(other.join("new"), &mark).unwrap()),
+            ("a link to a file", &|| symlink(other.join("file"), &mark).unwrap()),
+            ("a link to a folder", &|| symlink(other.join("folder"), &mark).unwrap()),
+            ("a folder", &|| std::fs::create_dir_all(mark.join("in/it")).unwrap()),
+            ("nothing", &|| ()),
+        ];
+        for (what, make) in set {
+            std::fs::remove_file(&mark).unwrap();
+            make();
+            private();
+            next_job();
+            assert!(std::fs::symlink_metadata(&mark).unwrap().is_file(), "{what}");
+            assert_eq!(mode(&built), 0o660, "{what}: shared again");
+            assert!(!other.join("new").exists() && std::fs::read_dir(other.join("folder")).unwrap().count() == 0, "{what}");
+            assert_eq!((std::fs::read_to_string(other.join("file")).unwrap().as_str(), mode(&other.join("file"))), ("other", 0o600), "{what}");
+        }
+    }
 
     /// 0.46.14: a job that asked for no network says what it has (its own
     /// namespace, its dummy interfaces) and what fails.

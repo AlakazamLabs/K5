@@ -1370,12 +1370,40 @@ fn strip_acls(_fd: &OwnedFd, _is_dir: bool) -> bool {
 /// Files are changed through an fd opened with `O_NOFOLLOW`, so a symlink
 /// a job planted never redirects the chmod.
 pub fn share_with_jobs(root: &Path) -> Result<WalkStats, String> {
-    let fd = open_root(root)?;
+    Ok(share_open(&open_root(root)?))
+}
+
+/// [`share_with_jobs`] for an open folder.
+fn share_open(fd: &OwnedFd) -> WalkStats {
     let me = unsafe { libc::geteuid() };
     let mut s = WalkStats::default();
-    share_fd(&fd, me, true, &mut s);
-    share_in(&fd, me, 0, &mut s);
-    Ok(s)
+    share_fd(fd, me, true, &mut s);
+    share_in(fd, me, 0, &mut s);
+    s
+}
+
+/// [`share_with_jobs`] once for a warm target folder: [`SHARED_MARK`] in it, a
+/// plain file, says it was. The mark is about this very folder (a new one or
+/// a copy has its own), so it is looked for, and made, in the folder held
+/// open; anything else by that name goes and the folder is shared again.
+pub fn share_once(target: &Path) -> Result<(), String> {
+    let held = open_root(target)?;
+    let mark = CString::new(SHARED_MARK).unwrap();
+    match entry_at(&held, std::ffi::OsStr::new(SHARED_MARK)) {
+        Ok(Entry::File(_)) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // One that can't go is met by the open below; the folder is shared.
+        _ => drop(remove_tree_at(&held, &mark)),
+    }
+    share_open(&held);
+    // SAFETY: valid dir fd and C string; the fd is owned below.
+    let fd = unsafe { libc::openat(held.as_raw_fd(), mark.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o666 as libc::c_uint) };
+    if fd < 0 {
+        return Err(format!("make {}: {}", target.join(SHARED_MARK).display(), errno()));
+    }
+    // SAFETY: a fresh fd nothing else owns.
+    drop(unsafe { OwnedFd::from_raw_fd(fd) });
+    Ok(())
 }
 
 fn share_fd(fd: &OwnedFd, me: u32, is_dir: bool, s: &mut WalkStats) {
