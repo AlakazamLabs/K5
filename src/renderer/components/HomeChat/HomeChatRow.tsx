@@ -62,7 +62,7 @@ export function openHomeChatRow(row: HomeRow): boolean {
 }
 
 /** Every saved server's cached people, for "Also on" and the chip. */
-function usePeopleByHost(): Record<string, HomeChatPerson[] | undefined> {
+export function usePeopleByHost(): Record<string, HomeChatPerson[] | undefined> {
   const byHost = useHomeChatStore((s) => s.byHost)
   return useMemo(() => {
     const out: Record<string, HomeChatPerson[] | undefined> = {}
@@ -71,7 +71,7 @@ function usePeopleByHost(): Record<string, HomeChatPerson[] | undefined> {
   }, [byHost])
 }
 
-async function homeChatRowMenu(
+export async function homeChatRowMenu(
   e: React.MouseEvent,
   home: Home,
   row: HomeRow,

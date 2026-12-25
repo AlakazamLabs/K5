@@ -132,7 +132,8 @@ describe('desktop-lights.css', () => {
     expect(rule('[data-desktop-shell][data-lights="sidebar"]')).toMatch(/--k2-rail-w:\s*max\(48px,/)
     // The rails read it, falling back to their own 48px; nothing forces it.
     for (const f of ['../Sidebar/IconRail.tsx', '../Home/HomeIconRail.tsx']) {
-      expect(readFileSync(join(__dirname, f), 'utf8'), f).toContain('style={{ width: `var(--k2-rail-w, ${RAIL_WIDTH}px)` }}')
+      // Home's rail as tiles is the tiles' rail (SidebarTile's TILE_RAIL_WIDTH, the same rule).
+      expect(readFileSync(join(__dirname, f), 'utf8'), f).toMatch(/style=\{\{ width: (tiles \? TILE_RAIL_WIDTH : )?`var\(--k2-rail-w, \$\{RAIL_WIDTH\}px\)` \}\}/)
     }
     expect(css).not.toContain('!important')
   })

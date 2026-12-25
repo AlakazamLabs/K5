@@ -11,6 +11,8 @@ import { openAgent } from '@/lib/page-selection'
 import { useCurrentHomeGroup } from './current-home-group'
 import { webFeatures } from '@/web/features'
 import ProjectAvatar from '../Sidebar/ProjectAvatar'
+import { requestProfilePanel } from '../Settings/ProfilePanel/panel-open'
+import { AGENTS_VIEW_SETTING_ID } from '../Settings/ProfilePanel/pages/AgentsViewPage'
 
 interface FocusGroupResult {
   type: 'focus-group'
@@ -41,7 +43,24 @@ interface UrlResult {
   url: string
 }
 
-type Result = FocusGroupResult | ProjectResult | UrlResult
+/** A setting the palette opens (it changes nothing itself). */
+interface SettingResult {
+  type: 'setting'
+  id: string
+  label: string
+  hint: string
+}
+
+type Result = FocusGroupResult | ProjectResult | UrlResult | SettingResult
+
+/** Agents as tiles or a list: opens its row in your settings. */
+export const AGENTS_VIEW_COMMAND: SettingResult & { keywords: string } = {
+  type: 'setting',
+  id: 'agents-view',
+  label: 'Show agents as tiles or as a list',
+  hint: 'Opens Settings, Sidebar',
+  keywords: 'tiles list grid sidebar agents view layout phone',
+}
 
 /** Normalize a palette query into an openable https URL, or null when
  *  it doesn't look like one. Accepts explicit http(s):// URLs and bare
@@ -176,6 +195,13 @@ export default function CommandPalette(): React.JSX.Element | null {
       })
     }
 
+    // Settings the palette opens: only for words that ask for them.
+    const words = `${AGENTS_VIEW_COMMAND.label} ${AGENTS_VIEW_COMMAND.keywords}`
+    if (q.length >= 3 && q.toLowerCase().split(/\s+/).every((t) => words.toLowerCase().includes(t))) {
+      const { keywords: _k, ...setting } = AGENTS_VIEW_COMMAND
+      items.push(setting)
+    }
+
     return items
   }, [query, focusGroups, projects, focusGroupsEnabled, groupIds])
 
@@ -191,6 +217,11 @@ export default function CommandPalette(): React.JSX.Element | null {
         // Window-level: the focused room (MS18).
         focusedRoom()?.tabs.getState().openUrlInNewTab(result.url)
         close()
+        return
+      }
+      if (result.type === 'setting') {
+        close()
+        requestProfilePanel('sidebar', AGENTS_VIEW_SETTING_ID)
         return
       }
       if (result.type === 'focus-group') {
@@ -263,10 +294,12 @@ export default function CommandPalette(): React.JSX.Element | null {
   const urlResults = results.filter((r): r is UrlResult => r.type === 'url')
   const focusGroupResults = results.filter((r): r is FocusGroupResult => r.type === 'focus-group')
   const projectResults = results.filter((r): r is ProjectResult => r.type === 'project')
+  const settingResults = results.filter((r): r is SettingResult => r.type === 'setting')
 
   // Global index offsets per section (results order: url, groups, projects)
   const focusGroupIndexOffset = urlResults.length
   const projectIndexOffset = urlResults.length + focusGroupResults.length
+  const settingIndexOffset = projectIndexOffset + projectResults.length
 
   return (
     <DialogScrim
@@ -462,6 +495,31 @@ export default function CommandPalette(): React.JSX.Element | null {
               })}
             </>
           )}
+          {/* Settings section: opens the setting's row */}
+          {settingResults.map((result, i) => {
+            const globalIndex = settingIndexOffset + i
+            const isSelected = globalIndex === selectedIndex
+            return (
+              <div key={`setting-${result.id}`}>
+                {i === 0 && (
+                  <div className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-wider text-[var(--color-text-muted)]" data-palette-section="settings">
+                    Settings
+                  </div>
+                )}
+                <div
+                  className={rowClass(isSelected)}
+                  data-palette-setting={result.id}
+                  onClick={() => selectResult(result)}
+                  onMouseEnter={() => setSelectedIndex(globalIndex)}
+                >
+                  <div className={wordsClass(isSelected)}>
+                    <span className="text-xs truncate block">{result.label}</span>
+                    <span className="text-[10px] truncate block text-[var(--color-text-muted)]">{result.hint}</span>
+                  </div>
+                </div>
+              </div>
+            )
+          })}
         </div>
 
         {/* Footer hint */}

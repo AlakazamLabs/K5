@@ -37,6 +37,7 @@ export function HomeChatPersonAvatar({
   size = 32,
   color: given = null,
   names = null,
+  tile = false,
 }: {
   /** Their username on that server (their colour comes from it). */
   username: string
@@ -48,13 +49,17 @@ export function HomeChatPersonAvatar({
   color?: string | null
   /** Their first and last name when known: the initials come from them. */
   names?: PersonNames | null
+  /** The sidebar's tiles: the agents' tile picture (its rim layer, the
+   *  phone's letter size), never an agent's marks. */
+  tile?: boolean
 }): JSX.Element {
   const color = resolvePersonColor(username || name, given)
   const shape = { '--k2-ch-cut': `${chamferCutFor(size)}px`, '--k2-ch-bw': '0px', width: size, height: size } as CSSProperties
   if (picture) {
     return (
-      <span className="block flex-shrink-0" data-k2-chamfer="surface" data-k2-avatar="" data-home-chat-avatar="picture" style={shape}>
+      <span className="block flex-shrink-0" data-k2-chamfer="surface" data-k2-avatar="" data-home-chat-avatar="picture" data-tile-avatar={tile ? 'picture' : undefined} style={shape}>
         <img src={picture} alt="" className="block h-full w-full object-cover" />
+        {tile && <span className="dsl-rim" aria-hidden />}
       </span>
     )
   }
@@ -65,9 +70,11 @@ export function HomeChatPersonAvatar({
       data-k2-chamfer="surface"
       data-k2-avatar=""
       data-home-chat-avatar="initials"
-      style={{ ...shape, backgroundColor: color, color: personInk(color), fontSize: Math.round(size * (size >= 20 ? 0.4 : 0.5)) }}
+      data-tile-avatar={tile ? 'letter' : undefined}
+      style={{ ...shape, backgroundColor: color, color: personInk(color), fontSize: tile ? Math.round((size * 26) / 74) : Math.round(size * (size >= 20 ? 0.4 : 0.5)) }}
     >
       {chipInitials(name, size, names)}
+      {tile && <span className="dsl-rim" aria-hidden />}
     </span>
   )
 }

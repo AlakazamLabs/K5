@@ -126,6 +126,11 @@ export const REPORTED_FEATURES = {
    *  `homes_device_removed` frames and `serverId` on `/boot-status`. The
    *  desktop syncs its Homes with its own daemon only when it lists this. */
   'homes-sync-v1': 'homes-sync-v1',
+  /** homes-view-v1: `/cli/me/homes` answers the person's agents view
+   *  (`view: {home, server}`, tiles / list / null) and `POST
+   *  /cli/me/homes/view` sets it. Without it the choice stays on the
+   *  computer it was made on (stores/agents-view.ts). */
+  'homes-view-v1': 'homes-view-v1',
   /** stash-sync-v1 (0.46.7): `/cli/me/stash*` (a person's prompt stash
    *  synced between their devices, records only, no file bytes) and the
    *  person-scoped `stash_changed` frame. Devices are the Homes registry.

@@ -13,6 +13,8 @@ import type { ProfilePanelPage } from './profile-panel-types'
 export const COMPUTER_PAGES: ProfilePanelPage[] = [
   // Preferences
   { id: 'themes', group: 'preferences', label: 'Themes', page: lazy(() => import('./pages/ThemesPage')), layout: 'fill', takes: [{ section: 'styles' }] },
+  // Agents as tiles or a list: the person's own (kept on their home server).
+  { id: 'sidebar', group: 'preferences', label: 'Sidebar', page: lazy(() => import('./pages/AgentsViewPage')) },
   { id: 'keybindings', group: 'preferences', label: 'Key Bindings', page: lazy(() => import('./pages/KeybindingsPage')), takes: [{ section: 'keybindings' }] },
   // Voice, plus Voice Rooms' Join muted (this device's; the cog keeps the
   // rooms and recording).

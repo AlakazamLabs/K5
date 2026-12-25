@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 //
 // The profile panel's Preferences and This Device groups (the owner's
-// shape, 12-02): Preferences is Notifications, Themes, Key Bindings, Voice
+// shape, 12-02): Preferences is Notifications, Themes, Sidebar (agents as
+// tiles or a list, the person's own), Key Bindings, Voice
 // (with Voice Rooms' Join muted) and Accessibility; This Device is Home
 // Sync, Gardens and Background (desktop only). Kept on this device
 // whichever server the window is on. No line under either heading.
@@ -44,6 +45,7 @@ vi.mock('@/stores/voice', async (orig) => {
 vi.mock('./pages/OwnProfilePage', () => ({ default: () => <div data-testid="own-profile-stub" /> }))
 vi.mock('./pages/HomeSyncPage', () => ({ default: () => <div data-testid="home-sync-stub" /> }))
 vi.mock('./pages/ThemesPage', () => ({ default: () => <div data-testid="themes-stub" /> }))
+vi.mock('./pages/AgentsViewPage', () => ({ default: () => <div data-testid="sidebar-stub" /> }))
 vi.mock('../sections/VoiceSection', async (orig) => ({
   ...(await orig<typeof import('../sections/VoiceSection')>()),
   VoiceSection: () => <div data-testid="voice-stub" />,
@@ -91,6 +93,7 @@ function rows(panel: HTMLElement): Array<[string | null, string | null]> {
 
 const ALL: Array<[string, string]> = [
   ['themes', 'Themes'],
+  ['sidebar', 'Sidebar'],
   ['keybindings', 'Key Bindings'],
   ['voice', 'Voice'],
   ['accessibility', 'Accessibility'],
@@ -109,14 +112,14 @@ describe('Preferences and This Device', () => {
     expect(PANEL_GROUP_TITLES).toEqual({ profile: 'Profile', preferences: 'Preferences', device: 'This Device' })
   })
 
-  it('Preferences: Notifications, Themes, Key Bindings, Voice, Accessibility; This Device: Home Sync, Gardens, Background; no Across group', () => {
+  it('Preferences: Notifications, Themes, Sidebar, Key Bindings, Voice, Accessibility; This Device: Home Sync, Gardens, Background; no Across group', () => {
     const panel = open()
     const prefsGroup = panel.querySelector<HTMLElement>('[data-profile-group="preferences"]')!
     const device = panel.querySelector<HTMLElement>('[data-profile-group="device"]')!
     expect(prefsGroup.firstElementChild?.textContent).toBe('Preferences')
     expect(device.firstElementChild?.textContent).toBe('This Device')
     expect(Array.from(prefsGroup.querySelectorAll('[data-profile-nav]')).map((r) => r.getAttribute('data-profile-nav'))).toEqual([
-      'notifications', 'themes', 'keybindings', 'voice', 'accessibility',
+      'notifications', 'themes', 'sidebar', 'keybindings', 'voice', 'accessibility',
     ])
     expect(Array.from(device.querySelectorAll('[data-profile-nav]')).map((r) => r.getAttribute('data-profile-nav'))).toEqual([
       'home-sync', 'gardens', 'background',
@@ -150,10 +153,10 @@ describe('Preferences and This Device', () => {
     expect(panelTargetFor('permissions')).toBeNull()
   })
 
-  it('without either: Themes, Key Bindings, Voice, Home Sync and Background', () => {
+  it('without either: Themes, Sidebar, Key Bindings, Voice, Home Sync and Background', () => {
     client.zen = false
     client.permissions = false
-    expect(rows(open()).map(([id]) => id)).toEqual(['themes', 'keybindings', 'voice', 'home-sync', 'background'])
+    expect(rows(open()).map(([id]) => id)).toEqual(['themes', 'sidebar', 'keybindings', 'voice', 'home-sync', 'background'])
   })
 
   it('each row opens its page', async () => {
@@ -161,6 +164,7 @@ describe('Preferences and This Device', () => {
     for (const [id, stub] of [
       ['home-sync', 'home-sync-stub'],
       ['themes', 'themes-stub'],
+      ['sidebar', 'sidebar-stub'],
       ['voice', 'voice-stub'],
       ['keybindings', 'keybindings-stub'],
       ['accessibility', 'accessibility-stub'],

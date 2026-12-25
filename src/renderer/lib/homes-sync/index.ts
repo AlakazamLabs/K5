@@ -39,6 +39,16 @@ import {
 } from './runner'
 import type { WireItem } from './engine'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { linkAgentsView, useAgentsViewStore } from '@/stores/agents-view'
+import { HOMES_VIEW_FEATURE } from '@/lib/agents-view'
+
+/** The person's agents view on the desktop's home server (homes-view-v1). */
+export function localAgentsViewLink(): { supported(): boolean; send(view: unknown): Promise<unknown> } {
+  return {
+    supported: () => localScope().serverSupports(HOMES_VIEW_FEATURE),
+    send: (view) => daemonCliPost(localScope(), 'me/homes/view', view as Record<string, unknown>),
+  }
+}
 
 function localScope(): ServerScope {
   return scopeForHost('local')
@@ -48,8 +58,12 @@ function localScope(): ServerScope {
 export function localTransport(): HomesSyncTransport {
   return {
     supported: () => localScope().serverSupports(HOMES_SYNC_FEATURE),
+    // Every read also carries the person's agents view (homes-view-v1).
     pull: (deviceId: string, since: number | null) =>
-      daemonCliGet(localScope(), 'me/homes', since === null ? { deviceId } : { deviceId, since }),
+      daemonCliGet(localScope(), 'me/homes', since === null ? { deviceId } : { deviceId, since }).then((raw) => {
+        useAgentsViewStore.getState().noteServer(raw)
+        return raw
+      }),
     push: (deviceId: string, changes: WireItem[]) => daemonCliPost(localScope(), 'me/homes/push', { deviceId, changes }),
     register: (deviceId: string, name: string, platform: string) =>
       daemonCliPost(localScope(), 'me/homes/devices/register', { deviceId, name, platform }),
@@ -96,6 +110,7 @@ export function homesSyncRunner(): HomesSyncRunner | null {
 export function startHomesSync(): () => void {
   if (started || typeof window === 'undefined') return () => {}
   started = true
+  linkAgentsView(localAgentsViewLink())
   const kv = localKv()
   const cleanups: Array<() => void> = []
 

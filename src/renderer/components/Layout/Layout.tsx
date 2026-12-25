@@ -39,6 +39,10 @@ interface LayoutProps {
    *  rail: the Agents view's only. Home keeps its own sidebar and rail.
    *  Unset: tiles only when no page rail is given. */
   sidebarTiles?: boolean
+  /** The person's agents view for that sidebar (lib/agents-view.ts): true
+   *  tiles, false the list, with or without Desktop mode. Unset (never
+   *  chosen): Desktop mode decides, as above. */
+  tilesChosen?: boolean | null
 }
 
 export default function Layout({
@@ -52,7 +56,8 @@ export default function Layout({
   remoteServer,
   desktopMode = false,
   isWorkspaceRoom = false,
-  sidebarTiles = rail === undefined
+  sidebarTiles = rail === undefined,
+  tilesChosen = null
 }: LayoutProps): React.JSX.Element {
   // The saved width, raised to the setup checklist's floor while it shows.
   const sidebarWidth = useSidebarDisplayWidth()
@@ -67,7 +72,7 @@ export default function Layout({
   // (DesktopShell.tsx), so the room and the sidebar never remount when it
   // turns on or off. With it off, every element and attribute is today's.
   const desktop = desktopMode && isWorkspaceRoom
-  const tiles = desktop && sidebarTiles
+  const tiles = sidebarTiles && (tilesChosen ?? desktop)
 
   // App shell — ST3: window inset + canvas layer (both flush/0 in Terminal)
   return (

@@ -116,6 +116,9 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   // 0.46.5 Mark all as read: a Home row on the window's own server reads and
   // marks through it (a row on another server goes through a room scope).
   'components/Home/HomeSidebar.tsx',
+  // A Home row's facts (moved out of HomeSidebar.tsx): its people's
+  // pictures on the window's server.
+  'components/Home/other-row-facts.ts',
   // Setup checklist: the window's own server's list, in both sidebars.
   'components/SetupChecklist/SetupChecklist.tsx',
   // Kessel at first run: the Kessel sheet makes Kessel on the window's own server.

@@ -39,6 +39,8 @@ import { openHomeRow } from '@/lib/home-open'
 import { useTip } from '@/lib/tip'
 import { homeRowShowsNeedsYouRing } from '@/lib/home-agent-status'
 import { isHomeChatRow } from '@/lib/home-chat/address'
+import { TILE_RAIL_WIDTH } from '@/components/DesktopMode/SidebarTile'
+import { HomeRailTiles } from './HomeTiles'
 
 const RAIL_WIDTH = 48
 
@@ -211,7 +213,9 @@ const RailRowShells = memo(function RailRowShells({ home }: { home: Home }): Rea
 export const RAIL_BUTTON_CLASS =
   'no-drag flex h-8 w-8 flex-shrink-0 items-center justify-center text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-row-hover)] hover:text-[var(--color-text-secondary)] [[data-style=glass]_&]:rounded-[var(--radius-selector)]'
 
-export default function HomeIconRail(): React.JSX.Element {
+/** `tiles`: the person's agents as tiles (lib/agents-view.ts): one column
+ *  of tiles the window buttons' width (HomeTiles.tsx). Off: today's icons. */
+export default function HomeIconRail({ tiles = false }: { tiles?: boolean } = {}): React.JSX.Element {
   const tip = useTip()
   // As the nav: the icons draw a switched-to group in the background.
   const home = useDeferredValue(useHomesStore(selectedHome))
@@ -221,7 +225,7 @@ export default function HomeIconRail(): React.JSX.Element {
       data-material="tile"
       className="flex flex-col items-center h-full bg-[var(--color-bg-surface)] border-r border-[var(--color-border)] pb-2 flex-shrink-0"
       // Desktop mode's shell may widen it for the window buttons (--k2-rail-w).
-      style={{ width: `var(--k2-rail-w, ${RAIL_WIDTH}px)` }}
+      style={{ width: tiles ? TILE_RAIL_WIDTH : `var(--k2-rail-w, ${RAIL_WIDTH}px)` }}
       data-home-rail=""
       data-group-swipe-zone=""
     >
@@ -256,9 +260,13 @@ export default function HomeIconRail(): React.JSX.Element {
       </div>
 
       <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden" data-home-rail-stage="" data-group-swipe-stage="">
-        <GroupSwipeStrip variant="rail" groupId={home.id} renderNeighbour={(g) => <RailRowShells home={g} />}>
+        <GroupSwipeStrip
+          variant="rail"
+          groupId={home.id}
+          renderNeighbour={(g) => (tiles && g.rows.length > 0 ? <HomeRailTiles home={g} rows={displayRows(g)} preview /> : <RailRowShells home={g} />)}
+        >
           <div className="flex-1 flex flex-col items-center gap-0.5 overflow-y-auto overflow-x-hidden w-full" data-group-swipe-scroller="">
-            <RailRows home={home} />
+            {tiles && home.rows.length > 0 ? <HomeRailTiles home={home} rows={displayRows(home)} /> : <RailRows home={home} />}
           </div>
         </GroupSwipeStrip>
       </div>

@@ -23,7 +23,7 @@
 //     the floor up to that). Off, or below the floor, it switches this
 //     window's server (H15) and lands on Home.
 
-import { memo, useCallback, useDeferredValue, useMemo, useRef } from 'react'
+import { memo, useCallback, useDeferredValue, useRef } from 'react'
 import { useHomesStore, selectedHome, type Home, type HomeRow } from '@/stores/homes'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { useProjectsStore } from '@/stores/projects'
@@ -34,11 +34,10 @@ import { showContextMenu } from '@/lib/context-menu'
 import type { ContextMenuItemDef } from '@/stores/context-menu'
 import { activeHomeHostKey, findWorkspaceForRow, parseHomeAddress } from '@/lib/home-address'
 import { switchWindowToRow } from '@/lib/home-switch'
-import { homeRoomVerdict, type HomeRoomVerdict } from '@/lib/home-room-floor'
+import type { HomeRoomVerdict } from '@/lib/home-room-floor'
 import { hostPool } from '@/lib/host-pool-instance'
-import { useStore } from 'zustand'
 import type { RowStatus } from '@/lib/home-status'
-import { remoteAgentStatus, remoteRowBadges, rowActionWord, rowReach, summaryHit } from '@/lib/home-agent-status'
+import { rowActionWord, summaryHit } from '@/lib/home-agent-status'
 import { showsNeedsYouRing } from '@/lib/agent-status'
 import { remoteRoomScope, scopeForHost, primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { threadSumForProject, useUnreadStore } from '@/stores/unread'
@@ -51,9 +50,10 @@ import { AgentStatusCluster } from '@/components/AgentStatus/AgentStatusCluster'
 import { openHomeRow } from '@/lib/home-open'
 import { homeRowHoverPrefetch } from '@/lib/home-row-prefetch'
 import { useHomeRowAvatar, useHomeRowColor } from '@/lib/home-avatars'
-import { useRemoteRoomsPreview } from '@/lib/remote-rooms-preview'
 import { homeRooms } from '@/stores/home-rooms'
 import { useHomeRowOnScreen } from './home-row-on-screen'
+import { useOtherRowFacts } from './other-row-facts'
+import { HomeTileDropMark, HomeTileGrid, homeTileCount, homeTileGapAt } from './HomeTiles'
 import { AgentRowButton, NavRowDivider, SingleProjectItem } from '@/components/Sidebar/Sidebar'
 import ProjectAvatar, { cachedProjectIcon } from '@/components/Sidebar/ProjectAvatar'
 import ResizeHandle from '@/components/Sidebar/ResizeHandle'
@@ -72,7 +72,7 @@ import { MAX_PINS, displayRows, isPinned, pinnedRows, planRowDrop, rowDropLandin
 import { HomeAddButton, HomeNavFooterRow } from './HomeNavFooter'
 import { AddToHomeHost } from './AddToHomeModal'
 import { roomFailureActions } from './room/RoomFailure'
-import { useConnectedRowNote, useHomeAddPickerStore, useRoomRowFacts, useRowStatus } from './home-room'
+import { useConnectedRowNote, useHomeAddPickerStore } from './home-room'
 import { SetupChecklist } from '@/components/SetupChecklist/SetupChecklist'
 import { GrokBotHomeRow } from '@/components/GrokBots/GrokBotRows'
 import { isGrokBotAddress } from '@/lib/grokbots'
@@ -289,67 +289,7 @@ export function openOtherHomeRow(row: HomeRow, kind: RowStatus['kind']): void {
 
 /** A row that does not paint as a live Agents row. */
 function OtherHomeRow({ home, row, index }: { home: Home; row: HomeRow; index: number }): React.JSX.Element {
-  const { status, place, onConnected } = useRowStatus(row)
-  const preview = useRemoteRoomsPreview()
-  const isActive = useHomeRowOnScreen(row, null)
-  const rowHost = parseHomeAddress(row.address)?.host ?? ''
-  const boot = useStore(hostPool.store, (s) => s.entries[rowHost]?.boot ?? null)
-  const verdict = homeRoomVerdict(boot)
-  const summary = useStore(hostPool.store, (s) => s.entries[rowHost]?.activity ?? null)
-  const room = useStore(homeRooms.store, (s) => s.entries[row.address]?.room ?? null)
-  const roomFacts = useRoomRowFacts(room)
-  // plan-agent-status-unify-v1 S4: the same cluster as a connected row.
-  const view = useMemo(
-    () =>
-      remoteAgentStatus({
-        status,
-        row,
-        activity: summary,
-        room: roomFacts,
-        serverLiveBusy: boot?.features.includes('activity-live-busy') ?? false,
-      }),
-    [status, row, summary, roomFacts, boot],
-  )
-  // agent-unread-tickets-v1: your unread / waiting on this agent's Threads
-  // and its waiting tickets, from that server's summary (read with your
-  // login there). An older server reports neither: no badges.
-  const badges = useMemo(
-    () =>
-      remoteRowBadges({
-        status,
-        row,
-        activity: summary,
-        serverReports: boot?.features.includes('agent-unread-tickets-v1') ?? false,
-      }),
-    [status, row, summary, boot],
-  )
-  const reach = rowReach(status.kind)
-  const remoteOnWeb = isWebClient() && !onConnected
-  // MS83: "No access" rows never open a room.
-  const canOpen = !remoteOnWeb && status.kind !== 'not-found' && status.kind !== 'no-access'
-  const base = remoteOnWeb
-    ? 'Open this agent from the desktop app — the web page has no server switcher'
-    : status.kind === 'no-access'
-      ? (status.detail ?? `Your login on ${place} cannot open agents there`)
-      : status.kind === 'sign-in'
-        ? `${status.detail ? `${status.detail} ` : ''}Sign in to ${place} and open ${row.label}`
-        : !onConnected
-          ? otherRowOpenTitle(preview, verdict, row.label, place)
-          : status.kind === 'not-found'
-            ? `${row.label} is not on this server any more`
-            : `Open ${row.label}`
-  const title = status.note ? `${base} (${status.note})` : base
-  // The agent's picture from this computer's cache (data URL), or null.
-  const avatarUrl = useHomeRowAvatar(row.address)
-  // The people on this row are that server's: their pictures are the ones
-  // that server keeps (0.46.8, per-server pictures), read with its login.
-  const peopleScope = useMemo((): ServerScope | null => {
-    if (onConnected) return primaryScope()
-    if (!rowHost || isWebClient()) return null
-    return scopeForHost(rowHost)
-  }, [onConnected, rowHost])
-  // Its own color (a validated `#rrggbb` from that server's listing), else muted.
-  const color = useHomeRowColor(row.address) ?? OTHER_SERVER_AVATAR_COLOR
+  const { status, place, isActive, view, badges, reach, canOpen, title, avatarUrl, peopleScope, color } = useOtherRowFacts(row)
 
   return (
     <AgentRowButton
@@ -481,12 +421,37 @@ interface HomeRowDrag {
   reorder: RowDragReorder<'home'>
   listRef: React.RefObject<HTMLDivElement | null>
   onDrop(from: number, gap: number): void
+  /** Tiles: the gap in reading order over the grid and the rows. */
+  gapAt?: (container: Element, x: number, y: number) => number
+}
+
+/** A live entry's drag and read-ahead, as a row or a tile (index in the
+ *  group's shown order). */
+function entryDragProps(row: HomeRow, idx: number, drag: HomeRowDrag): React.HTMLAttributes<HTMLDivElement> {
+  return {
+    style: { opacity: drag.reorder.isDragging('home', idx) ? 0.4 : 1 },
+    onMouseDown: (e) =>
+      drag.reorder.onRowMouseDown(e, {
+        zone: 'home',
+        index: idx,
+        container: () => drag.listRef.current,
+        rowSelector: '[data-home-row]',
+        gapAt: drag.gapAt,
+        landingGap: (from, gap) => rowDropLanding(selectedHome(useHomesStore.getState()), from, gap),
+        bounds: () => drag.listRef.current?.closest('[data-home-list-stage]') ?? null,
+        onDrop: drag.onDrop,
+      }),
+    onClickCapture: drag.reorder.onRowClickCapture,
+    // Read a remote row's Thread ahead (remote Thread load Fix 4).
+    onMouseEnter: !isHomeChatRow(row) ? () => homeRowHoverPrefetch.enter(row.address) : undefined,
+    onMouseLeave: () => homeRowHoverPrefetch.leave(),
+  }
 }
 
 /** A group's rows as the nav draws them, live: pins first under "Pinned",
  *  then "Agents", with reorder and the hover read-ahead. (A neighbouring
  *  group beside the list during a swipe is `HomeRowShells`.) */
-function HomeRowItems({ home, drag }: { home: Home; drag: HomeRowDrag }): React.JSX.Element {
+function HomeRowItems({ home, drag, skip = 0 }: { home: Home; drag: HomeRowDrag; skip?: number }): React.JSX.Element {
   const rows = displayRows(home)
   const pinCount = rows.filter(isPinned).length
   // "Pinned" over the pins; "Agents" over the rest once there are pins or
@@ -498,9 +463,9 @@ function HomeRowItems({ home, drag }: { home: Home; drag: HomeRowDrag }): React.
   const justAdded = useHomeAddPickerStore((s) => s.justAdded)
   return (
     <>
-      {pinCount > 0 && <HomeRowCaption kind="pinned" />}
-      {rows.map((row, idx) => [
-        agentsCaption && idx === pinCount ? <HomeRowCaption key="agents-caption" kind="agents" recentFirst={!!home.recentFirst} /> : null,
+      {pinCount > skip && <HomeRowCaption kind="pinned" />}
+      {rows.map((row, idx) => idx < skip ? null : [
+        agentsCaption && idx === pinCount && pinCount >= skip ? <HomeRowCaption key="agents-caption" kind="agents" recentFirst={!!home.recentFirst} /> : null,
         <div
           key={row.address}
           data-home-row={row.address}
@@ -508,22 +473,7 @@ function HomeRowItems({ home, drag }: { home: Home; drag: HomeRowDrag }): React.
           data-pinned={isPinned(row) ? '' : undefined}
           data-just-added={justAdded === row.address ? '' : undefined}
           className={justAdded === row.address ? 'bg-[var(--color-row-hover)]' : undefined}
-          style={{ opacity: drag.reorder.isDragging('home', idx) ? 0.4 : 1 }}
-          onMouseDown={(e) =>
-            drag.reorder.onRowMouseDown(e, {
-              zone: 'home',
-              index: idx,
-              container: () => drag.listRef.current,
-              rowSelector: '[data-home-row]',
-              landingGap: (from, gap) => rowDropLanding(selectedHome(useHomesStore.getState()), from, gap),
-              bounds: () => drag.listRef.current?.closest('[data-home-list-stage]') ?? null,
-              onDrop: drag.onDrop,
-            })
-          }
-          onClickCapture={drag.reorder.onRowClickCapture}
-          // Read a remote row's Thread ahead (remote Thread load Fix 4).
-          onMouseEnter={!isHomeChatRow(row) ? () => homeRowHoverPrefetch.enter(row.address) : undefined}
-          onMouseLeave={() => homeRowHoverPrefetch.leave()}
+          {...entryDragProps(row, idx, drag)}
         >
           <HomeRowView home={home} row={row} index={shortcutIndexFor(home, idx)} />
           {idx < rows.length - 1 && idx !== pinCount - 1 && <NavRowDivider />}
@@ -594,13 +544,14 @@ function HomeRowShell({ row, project }: { row: HomeRow; project: { name: string;
 /** A neighbouring group, drawn ahead of a swipe just out of view: its rows
  *  from the top as cheap shells (`HomeRowShell`), with the list's captions
  *  and lines, so it lands looking like the list it becomes. */
-const HomeRowShells = memo(function HomeRowShells({ home }: { home: Home }): React.JSX.Element {
+const HomeRowShells = memo(function HomeRowShells({ home, tiles = false }: { home: Home; tiles?: boolean }): React.JSX.Element {
   const connectedKey = useConnectHostStore((s) => activeHomeHostKey(s.activeHost))
   const connected = useConnectHostStore((s) => s.connectionStatus === 'connected')
   const projects = useProjectsStore((s) => s.projects)
   const rows = displayRows(home)
   const pinCount = rows.filter(isPinned).length
   const agentsCaption = pinCount > 0 || !!home.recentFirst
+  const skip = tiles ? homeTileCount(rows) : 0
   return (
     <ScrollEdgeFrame
       className="flex-1 min-h-0"
@@ -609,13 +560,15 @@ const HomeRowShells = memo(function HomeRowShells({ home }: { home: Home }): Rea
       tint={HOME_NAV_EDGE_TINT}
       bottomEdgeHeight={HOME_NAV_FOOT_FADE}
     >
+      {tiles && <HomeTileGrid home={home} rows={rows} preview />}
       <div data-home-rows-shell="">
-        {pinCount > 0 && <HomeRowCaption kind="pinned" />}
+        {pinCount > skip && <HomeRowCaption kind="pinned" />}
         {rows.map((row, idx) => {
+          if (idx < skip) return null
           const onHere = connected && parseHomeAddress(row.address)?.host === connectedKey
           const ws = onHere && !isHomeChatRow(row) && !isGrokBotAddress(row.address) ? findWorkspaceForRow(projects, row) : null
           return [
-            agentsCaption && idx === pinCount ? <HomeRowCaption key="agents-caption" kind="agents" recentFirst={!!home.recentFirst} /> : null,
+            agentsCaption && idx === pinCount && pinCount >= skip ? <HomeRowCaption key="agents-caption" kind="agents" recentFirst={!!home.recentFirst} /> : null,
             <div key={row.address} data-home-row-preview={row.address} data-nav-row="" data-pinned={isPinned(row) ? '' : undefined}>
               <HomeRowShell row={row} project={ws} />
               {idx < rows.length - 1 && idx !== pinCount - 1 && <NavRowDivider />}
@@ -628,7 +581,10 @@ const HomeRowShells = memo(function HomeRowShells({ home }: { home: Home }): Rea
   )
 })
 
-export default function HomeSidebar(): React.JSX.Element {
+/** `tiles`: the person's agents as tiles (lib/agents-view.ts): the group's
+ *  first nine as the phone's Home grid (HomeTiles.tsx), the rest as rows.
+ *  Off: today's rows, untouched. */
+export default function HomeSidebar({ tiles = false }: { tiles?: boolean } = {}): React.JSX.Element {
   const selected = useHomesStore(selectedHome)
   // The list draws a switched-to group a moment later, in the background
   // (React yields to the swipe and to input meanwhile): mounting a group's
@@ -684,7 +640,7 @@ export default function HomeSidebar(): React.JSX.Element {
           bottom edge (a little above the row, per Style), not all above it. The sideways swipe moves it as one strip with the
           group it heads to (groups/GroupSwipeSlide). */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden" data-home-list-stage="" data-group-swipe-stage="">
-      <GroupSwipeStrip variant="nav" groupId={home.id} renderNeighbour={(g) => <HomeRowShells home={g} />}>
+      <GroupSwipeStrip variant="nav" groupId={home.id} renderNeighbour={(g) => <HomeRowShells home={g} tiles={tiles} />}>
       <ScrollEdgeFrame
         className="flex-1 min-h-0"
         scrollClassName="overflow-y-auto overflow-x-hidden pt-1"
@@ -694,8 +650,18 @@ export default function HomeSidebar(): React.JSX.Element {
         testId="home-nav-list"
       >
         <div ref={listRef} className="relative" data-home-list="">
-          <RowDropLine top={rowDrag.dropLineTop('home')} inset={NAV_ROW_TEXT_INSET} />
-          <HomeRowItems home={home} drag={{ reorder: rowDrag, listRef, onDrop: dropHomeRow }} />
+          {tiles ? (
+            <>
+              <HomeTileDropMark reorder={rowDrag} listRef={listRef} count={rows.length} />
+              <HomeTileGrid home={home} rows={rows} cellProps={(row, idx) => entryDragProps(row, idx, { reorder: rowDrag, listRef, onDrop: dropHomeRow, gapAt: homeTileGapAt })} />
+              <HomeRowItems home={home} skip={homeTileCount(rows)} drag={{ reorder: rowDrag, listRef, onDrop: dropHomeRow, gapAt: homeTileGapAt }} />
+            </>
+          ) : (
+            <>
+              <RowDropLine top={rowDrag.dropLineTop('home')} inset={NAV_ROW_TEXT_INSET} />
+              <HomeRowItems home={home} drag={{ reorder: rowDrag, listRef, onDrop: dropHomeRow }} />
+            </>
+          )}
         </div>
         {rows.length === 0 && <EmptyGroupNote name={home.name} />}
       </ScrollEdgeFrame>
