@@ -22,8 +22,9 @@ async fn a_setsid_stray_left_by_a_job_is_ended_and_logged() {
     let _ = c.until(|f| matches!(f, Frame::Offer(_))).await;
 
     // The job forks a child that leaves its group (setsid), ignores SIGTERM
-    // and keeps the job's folder as its cwd; the job itself exits 0.
-    let perl = r#"use POSIX; my $p = fork; if ($p) { print "stray $p\n"; exit 0 } POSIX::setsid(); open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; exec "/bin/sh", "-c", "trap \"\" TERM; while :; do sleep 1; done""#;
+    // and keeps the job's folder as its cwd; the job itself exits 0, once the
+    // child has its trap (it says so with a file): a SIGTERM before that ends it.
+    let perl = r#"use POSIX; my $p = fork; if ($p) { print "stray $p\n"; for (1..500) { last if -e "trapped"; select(undef, undef, undef, 0.02) } exit 0 } POSIX::setsid(); open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; exec "/bin/sh", "-c", "trap \"\" TERM; : > trapped; while :; do sleep 1; done""#;
     c.send(Frame::Assign(assign(plan("s1", &["/usr/bin/perl", "-e", perl]), 1)));
     let fr = run_to_receipt(&mut c, "s1").await;
     let end = states_of(&fr, "s1").into_iter().last().unwrap();
