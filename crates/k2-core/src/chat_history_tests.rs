@@ -991,7 +991,8 @@ fn parse_claude_sessions_unions_disk_when_history_missing() {
     let _scoped_db = crate::db::scoped_for_test();
     let _h = U6HomeGuard::new("claude-disk-only");
     let home = crate::paths::home_dir().unwrap();
-    let project = "/Users/z/proj-disk-only";
+    let project = home.join("z/proj-disk-only").to_string_lossy().into_owned();
+    let project = project.as_str();
     let hash = claude_project_hash(project);
     let sess_dir = home
         .join(".claude")
@@ -1033,7 +1034,8 @@ fn parse_claude_sessions_unions_history_and_disk() {
     let _scoped_db = crate::db::scoped_for_test();
     let _h = U6HomeGuard::new("claude-hist-disk");
     let home = crate::paths::home_dir().unwrap();
-    let project = "/Users/z/proj-hist-disk";
+    let project = home.join("z/proj-hist-disk").to_string_lossy().into_owned();
+    let project = project.as_str();
     let hash = claude_project_hash(project);
 
     let claude_dir = home.join(".claude");
