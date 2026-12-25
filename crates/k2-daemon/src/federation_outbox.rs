@@ -62,17 +62,19 @@ pub(crate) const DROP_AUDIT: &str = "federation-outbox-drop";
 /// again can't change: dead-letter at once (rule 1). Every other reason,
 /// a code we don't know too, may pass (rule 2).
 pub(crate) fn live_reason_is_permanent(code: &str) -> bool {
-    matches!(
-        code,
-        // No single agent by that name there (none, or two whose names
-        // differ only by case: the 12-06 field report).
-        "workspace_not_found"
-            | "no_agent_mode"
-            | "main_chat_missing"
-            | "folder_trust_denied"
-            | "shell_tab_needs_admin"
-    )
+    crate::workspace_msg::stopped_by(code) == crate::workspace_msg::Stopped::ForGood
 }
+
+/// The baseline permanent refusal codes recognized across peer versions.
+pub(crate) const FINAL_FOR_OLDER: &[&str] = &[
+    // No single agent by that name there (none, or two whose names
+    // differ only by case).
+    "workspace_not_found",
+    "no_agent_mode",
+    "main_chat_missing",
+    "folder_trust_denied",
+    "shell_tab_needs_admin",
+];
 
 /// An HTTP 4xx that may pass: a timeout, too early, too many requests.
 /// The peer is busy, not refusing this message (rule 3).

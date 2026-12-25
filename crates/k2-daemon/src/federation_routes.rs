@@ -563,7 +563,7 @@ pub fn handle_inbound(body: &[u8]) -> CliResponse {
         // Nobody can say yet: a 5xx, so the sender's drain tries again.
         return crate::retire_guard::unreadable_response();
     }
-    if standing == k2_core::agent_retirement::Standing::Retired {
+    let retired_agent = || {
         let peer = store.get(&ingested.peer_fingerprint);
         let trusted = peer.is_some_and(|p| p.trust == k2_core::federation::peers::PeerTrust::Trusted);
         let sender_name = match &signal.from {
@@ -571,8 +571,11 @@ pub fn handle_inbound(body: &[u8]) -> CliResponse {
             _ => "peer".to_string(),
         };
         let label = format!("{}::{}", sender_name, peer.map(peer_host).unwrap_or_default());
-        return crate::agent_retirement_routes::federated_refusal(&ws_id, &ingested.peer_fingerprint, trusted, to_ws_name, &label)
-            .unwrap_or_else(unknown_agent_response);
+        crate::agent_retirement_routes::federated_refusal(&ws_id, &ingested.peer_fingerprint, trusted, to_ws_name, &label)
+            .unwrap_or_else(unknown_agent_response)
+    };
+    if standing == k2_core::agent_retirement::Standing::Retired {
+        return retired_agent();
     }
     if !roster::accepts_inbound(&ws_id, &project_path, to_ws_name) {
         k2_core::log_debug!(
@@ -683,16 +686,23 @@ pub fn handle_inbound(body: &[u8]) -> CliResponse {
         if result.reason.as_deref() == Some(k2_core::hire::deliveries::rule::MSG_LOG_UPGRADING) {
             return msg_log_upgrading_response();
         }
-        CliResponse::ok_json(
-            serde_json::json!({
-                "delivered": result.delivered(),
-                "state": result.state,
-                "mode": "live",
-                "signal_id": signal.id.to_string(),
-                "result": result,
-            })
-            .to_string(),
-        )
+        if let Some(reason) = final_refusal(&result) {
+            // Retired while it was on its way: the same answer as above.
+            if reason == k2_core::agent_retirement::REASON {
+                return retired_agent();
+            }
+            return CliResponse::ok_json(
+                serde_json::json!({
+                    "delivered": false,
+                    "mode": "declined",
+                    "reason": reason,
+                    "signal_id": signal.id.to_string(),
+                    "result": result,
+                })
+                .to_string(),
+            );
+        }
+        live_answer(&result, &signal.id.to_string())
     } else {
         // Opt-in OFF: "allow remote instruction = OFF" means remote messages
         // must NOT instruct this agent. The `.k2/inbox/` is inherently TRUSTED
@@ -757,28 +767,35 @@ pub(crate) const ALREADY_RECEIVED: &str = "already_received";
 pub(crate) const DELIVERY_UNKNOWN: &str = "unknown";
 
 /// True when a failed live delivery's reason means nothing was typed into
-/// any terminal and nothing will be later: no session to reach, a refusal
-/// before any write, or a send held before it started. Its claim on the
-/// msg_uuid is given back so the sender's outbox can deliver it. Any other
-/// reason (`pty_died` may have typed part of it; `folder_trust_pending`
-/// delivers it once the folder is trusted; one this list doesn't know)
-/// keeps the claim, so a repeat is "already received".
+/// any terminal and nothing will be later ([`crate::workspace_msg::Stopped`]).
+/// Its claim on the msg_uuid is given back, so a repeat is never told
+/// "already received" for a message nobody got. Any other reason (`pty_died`
+/// may have typed part of it; `folder_trust_pending` delivers it once the
+/// folder is trusted; one nobody listed) keeps the claim.
 pub(crate) fn typed_nothing(reason: Option<&str>) -> bool {
-    matches!(
-        reason,
-        Some(
-            "workspace_not_found"
-                | "no_agent_mode"
-                | "spawn_failed"
-                | "main_chat_missing"
-                | "pty_stalled"
-                | "dormant_no_wake"
-                | "hitl_gate_open"
-                | "folder_trust_denied"
-                | "not_recorded"
-                | "msg_log_upgrading"
-        )
-    )
+    reason.is_some_and(|r| crate::workspace_msg::stopped_by(r) != crate::workspace_msg::Stopped::MayHaveIt)
+}
+
+/// The answer to a message for a live agent. While it is held (taken, and on
+/// its way) `delivered` is left out: `false` reads as "declined" to a sender
+/// of any version, which may then send it again, and `true` isn't so yet.
+/// `state` says where it is.
+pub(crate) fn live_answer(result: &crate::workspace_msg::MsgResponse, signal_id: &str) -> CliResponse {
+    let mut answer = serde_json::json!({ "state": result.state, "mode": "live", "signal_id": signal_id, "result": result });
+    if !result.success || result.delivered() {
+        answer["delivered"] = result.delivered().into();
+    }
+    CliResponse::ok_json(answer.to_string())
+}
+
+/// A refusal no later try can change, as its sender is told: a decline, which
+/// a sender's outbox of any version drops at once with this reason. `None`: it
+/// may pass, or senders of every version know the reason as final already
+/// ([`crate::federation_outbox::FINAL_FOR_OLDER`]).
+fn final_refusal(result: &crate::workspace_msg::MsgResponse) -> Option<&str> {
+    use crate::workspace_msg::{stopped_by, Stopped};
+    let reason = result.reason.as_deref().filter(|_| !result.success)?;
+    (stopped_by(reason) == Stopped::ForGood && !crate::federation_outbox::FINAL_FOR_OLDER.contains(&reason)).then_some(reason)
 }
 
 /// The sender-facing hint for a peer's decline. `remote_instruction_disabled`

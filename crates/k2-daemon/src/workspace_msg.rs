@@ -67,6 +67,8 @@ use k5_agent_link::{DeliverySource, DeliveryState};
 mod pane;
 pub use pane::*;
 mod stamp;
+mod stopped;
+pub(crate) use stopped::{stopped_by, Stopped};
 pub use stamp::*;
 
 // ─────────────────────────────────────────────────────────────────────

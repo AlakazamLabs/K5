@@ -232,10 +232,10 @@ fn gives_way_needs_both_the_count_and_the_hour() {
     assert!(gives_way(&t(GIVE_WAY_REFUSALS, 60), now));
     let none = outbox_tries::Tries { first_refused_at: None, ..t(50, 0) };
     assert!(!gives_way(&none, now), "no refusal yet");
-    for code in ["workspace_not_found", "no_agent_mode", "main_chat_missing", "folder_trust_denied", "shell_tab_needs_admin"] {
+    for code in ["workspace_not_found", "no_agent_mode", "main_chat_missing", "folder_trust_denied", "shell_tab_needs_admin", "shell_tab", "command_not_allowed", "command_target", "agent_retired"] {
         assert!(live_reason_is_permanent(code), "{code}");
     }
-    for code in ["spawn_failed", "pty_died", "pty_stalled", "hitl_gate_open", "dormant_no_wake", "not_recorded", "something_new"] {
+    for code in ["spawn_failed", "pty_died", "pty_stalled", "hitl_gate_open", "dormant_no_wake", "not_recorded", "agent_state_unreadable", "something_new"] {
         assert!(!live_reason_is_permanent(code), "{code}");
     }
     for s in [408, 425, 429] {

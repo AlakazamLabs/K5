@@ -729,14 +729,53 @@ fn which_live_failures_typed_nothing() {
         "hitl_gate_open",
         "folder_trust_denied",
         "not_recorded",
+        "msg_log_upgrading",
+        "agent_state_unreadable",
+        "agent_retired",
+        "shell_tab",
+        "shell_tab_needs_admin",
+        "command_not_allowed",
+        "command_target",
     ] {
         assert!(typed_nothing(Some(r)), "{r}");
     }
     // pty_died may have typed part of it; folder_trust_pending delivers it
     // once trusted; an unknown reason is not assumed safe.
-    for r in [Some("pty_died"), Some("folder_trust_pending"), Some("something_new"), None] {
+    for r in [Some("pty_died"), Some("folder_trust_pending"), Some("pane_failed"), Some("something_new"), None] {
         assert!(!typed_nothing(r), "{r:?}");
     }
+}
+
+/// Each final refusal ends a sender's tries: as a decline with its reason, or
+/// as one of the baseline permanent refusal codes recognized across peer
+/// versions.
+#[test]
+fn a_final_refusal_is_one_for_every_sender() {
+    use crate::workspace_msg::{MsgReason, MsgResponse};
+    let of = |r: MsgReason| final_refusal(&MsgResponse::fail(r)).map(str::to_string);
+    for (r, code) in [(MsgReason::ShellTab, "shell_tab"), (MsgReason::CommandNotAllowed, "command_not_allowed"), (MsgReason::CommandTarget, "command_target"), (MsgReason::AgentRetired, "agent_retired")] {
+        assert_eq!(of(r).as_deref(), Some(code));
+    }
+    // Known to them, or it may pass, or it may be in.
+    for r in [MsgReason::NoAgentMode, MsgReason::ShellTabNeedsAdmin, MsgReason::AgentStateUnreadable, MsgReason::SpawnFailed, MsgReason::PtyDied, MsgReason::FolderTrustPending] {
+        assert_eq!(of(r), None);
+    }
+}
+
+/// A held message is no refusal and not delivered yet: its answer claims
+/// neither. A failure still says `delivered: false`.
+#[test]
+fn a_held_message_is_answered_neither_delivered_nor_refused() {
+    use crate::workspace_msg::{MsgReason, MsgResponse};
+    let answer = |r: &MsgResponse| serde_json::from_str::<serde_json::Value>(&live_answer(r, "s1").body).expect("json");
+    let mut held = MsgResponse::fail(MsgReason::HitlGateOpen);
+    assert_eq!(answer(&held)["delivered"], false, "a failure");
+    (held.success, held.reason) = (true, None);
+    assert_eq!(answer(&held)["delivered"], true, "typed in");
+    held.state = Some("held_at_prompt".into());
+    let v = answer(&held);
+    assert!(held.held() && v.get("delivered").is_none(), "{v}");
+    assert_eq!((v["state"].as_str(), v["mode"].as_str()), (Some("held_at_prompt"), Some("live")), "{v}");
 }
 
 // ── P3 receive: a message addressed to a workspace NOT on this server is
