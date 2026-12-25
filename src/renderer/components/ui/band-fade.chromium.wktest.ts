@@ -23,7 +23,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { SQUIRCLE_STYLE } from '../../test-utils/squircle-pick'
 import { THREAD_FOOTER_FADE_CSS, ThreadFooterFade } from '../Thread/ThreadZenKit'
 import { ProgressiveHeaderBlur } from './ProgressiveHeaderBlur'
-import { ScrollEdgeFrame } from './ScrollEdgeFade'
+import { SCROLL_EDGE_CSS, ScrollEdgeFrame } from './ScrollEdgeFade'
 
 const require = createRequire(import.meta.url)
 const renderer = resolve(__dirname, '../..')
@@ -112,7 +112,8 @@ describe.each([1, 2])('Glass’s bands fade out in a rounded layer, at a device 
     browser = await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: [`--force-device-scale-factor=${scale}`, '--window-size=1500,1300', '--hide-scrollbars'] })
     page = await (await browser.newContext({ viewport: null })).newPage()
     // Far from the page's top left, in a box that clips to a curve too.
-    await page.setContent(`<!doctype html><html data-style="glass" data-squircle="native" style="${SQUIRCLE_STYLE}"><head><style>${await appCss()}</style><style>${THREAD_FOOTER_FADE_CSS}</style><style>body{margin:0!important}</style></head><body><div data-material="tile" data-outer style="position:absolute;left:calc(640px / var(--z, 1));top:calc(380px / var(--z, 1));width:420px;height:320px;overflow:hidden;border-radius:28px"><div id="at" style="position:absolute;inset:8px"></div></div></body></html>`)
+    // The lists' rules, last in <body>: SharedStyle adds them there once the app runs, and static markup runs nothing.
+    await page.setContent(`<!doctype html><html data-style="glass" data-squircle="native" style="${SQUIRCLE_STYLE}"><head><style>${await appCss()}</style><style>${THREAD_FOOTER_FADE_CSS}</style><style>body{margin:0!important}</style></head><body><div data-material="tile" data-outer style="position:absolute;left:calc(640px / var(--z, 1));top:calc(380px / var(--z, 1));width:420px;height:320px;overflow:hidden;border-radius:28px"><div id="at" style="position:absolute;inset:8px"></div></div><style>${SCROLL_EDGE_CSS}</style></body></html>`)
     expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-outer]')!).getPropertyValue('corner-top-left-shape'))).toMatch(/superellipse/)
   }, 120_000)
   afterAll(async () => browser?.close())
