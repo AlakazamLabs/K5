@@ -254,7 +254,7 @@ describe("desktop sidebar tiles: the open picker's name", () => {
     const { container } = render(<DesktopSidebarTiles />)
     const trigger = container.querySelector<HTMLElement>('[data-dsl-picker-foot] [data-focus-group-trigger]')!
     const count = Number(trigger.querySelector('[data-picker-count]')!.textContent)
-    const want = `Studio work, ${count} ${count === 1 ? 'agent' : 'agents'}`
+    const want = `Studio work: ${count} ${count === 1 ? 'agent' : 'agents'}`
     expect(trigger.getAttribute('title')).toBe(want)
     expect(trigger.getAttribute('aria-label')).toBe(want)
   })
@@ -266,7 +266,7 @@ describe("desktop sidebar tiles: the open picker's name", () => {
     const { container } = render(<DesktopSidebarTiles />)
     const trigger = container.querySelector<HTMLElement>('[data-dsl-picker-foot] [data-focus-group-trigger]')!
     expect(trigger.hasAttribute('title')).toBe(false)
-    expect(trigger.getAttribute('aria-label') ?? '(none)').toMatch(/^Studio work, \d+ agents?$/)
+    expect(trigger.getAttribute('aria-label') ?? '(none)').toMatch(/^Studio work: \d+ agents?$/)
     cleanup()
     useHoverTipsStore.setState({ shown: true })
     const plain = render(<FocusGroupDropdown options={[{ id: 'g1', name: 'Studio work', count: 2 }]} value="g1" onChange={() => {}} />)

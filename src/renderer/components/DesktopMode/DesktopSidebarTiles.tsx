@@ -52,6 +52,8 @@ import ActiveBar, { useActiveBarItems } from '@/components/Sidebar/ActiveBar'
 import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
 import { NAV_COLLAPSE_GAP_PX, SidebarCollapseButton } from '@/components/Sidebar/SidebarCollapseButton'
 import { RAIL_FOOT_ROW_CLASS } from '@/components/Sidebar/IconRail'
+import { ScrollEdgeFrame } from '@/components/ui/ScrollEdgeFade'
+import { GRID_FOOT_PX, gridCueLabel, useGridSnap } from './useGridSnap'
 import { ADD_MENU_LABEL, ADD_MENU_TITLE, AddMenu } from '@/components/Sidebar/add-menu'
 import { NAV_FOOTER_ROW_CLASS, NavFooterButton, NavFooterPlus } from '@/components/Sidebar/NavFooterButton'
 import { NavRowDivider, SingleProjectItem, navListedProjects } from '@/components/Sidebar/Sidebar'
@@ -89,6 +91,22 @@ function useTileZones(): { pinned: ProjectWithWorkspaces[]; rest: ProjectWithWor
   const activeFocusGroupId = useFocusGroupsStore((s) => s.activeFocusGroupId)
   return useMemo(() => tileZones(projects, focusGroupsEnabled ? activeFocusGroupId : null), [projects, focusGroupsEnabled, activeFocusGroupId])
 }
+
+/** Pins, then every other agent (no focus group): the open grid's nine
+ *  come from here unless TILES_FOLLOW_FOCUS_GROUP. */
+function useWholeTileZones(): { pinned: ProjectWithWorkspaces[]; rest: ProjectWithWorkspaces[] } {
+  const projects = useProjectsStore((s) => s.projects)
+  return useMemo(() => tileZones(projects, null), [projects])
+}
+
+/** With a focus group picked, the open grid keeps the nine of the whole
+ *  list (false) and the group's agents show as rows under the bar; true:
+ *  the grid takes the group's first nine instead. One switch. */
+export const TILES_FOLLOW_FOCUS_GROUP = false
+
+/** The rows' least height under the bar (about two rows): on a short window
+ *  the tiles scroll in their own area instead, so neither collapses. */
+export const OPEN_ROWS_MIN_PX = 96
 
 /** Selected only for what the main area shows (a Grok Bot or Home chat
  *  covering the room selects its own row), as the rows. */
@@ -434,18 +452,41 @@ export function DesktopSidebarTiles(): React.JSX.Element {
   const m = tileMetrics(g.picture)
   const padY = g.padY
   const nameGap = g.nameGap
+  const whole = useWholeTileZones()
+  // The focus group's list (pins, then the group's agents and the ungrouped).
   const all = useMemo(() => [...pinned.map((p) => ({ p, zone: 'pinned' as Zone })), ...rest.map((p) => ({ p, zone: 'unpinned' as Zone }))], [pinned, rest])
-  const tourId = useTourAgentId(all.map(({ p }) => p.id))
-  const grid = all.slice(0, GRID_COUNT)
-  const rows = all.slice(GRID_COUNT)
-  const indexIn = (zone: Zone, id: string): number => (zone === 'pinned' ? pinned : rest).findIndex((p) => p.id === id)
+  // The grid: the first nine of the whole list (or of the group's, by the
+  // switch); under the bar, the group's agents the grid doesn't show.
+  const { grid, rows } = useMemo(() => {
+    const wholeAll = [...whole.pinned.map((p) => ({ p, zone: 'pinned' as Zone })), ...whole.rest.map((p) => ({ p, zone: 'unpinned' as Zone }))]
+    const tiles = (TILES_FOLLOW_FOCUS_GROUP ? all : wholeAll).slice(0, GRID_COUNT)
+    const inGrid = new Set(tiles.map(({ p }) => p.id))
+    return { grid: tiles, rows: all.filter(({ p }) => !inGrid.has(p.id)) }
+  }, [all, whole])
+  const shown = useMemo(() => [...grid, ...rows], [grid, rows])
+  // A group picked: how many of its own agents (not the pins) are among the
+  // tiles above the bar, said at the top of its rows.
+  const groupInTiles = useMemo(() => {
+    if (!picker.enabled || picker.value === null || TILES_FOLLOW_FOCUS_GROUP) return 0
+    const inGrid = new Set(grid.map(({ p }) => p.id))
+    return all.filter(({ p, zone }) => zone === 'unpinned' && inGrid.has(p.id)).length
+  }, [picker.enabled, picker.value, grid, all])
+  const tourId = useTourAgentId(shown.map(({ p }) => p.id))
+  // Each zone in the order shown (pins among pins), for the drag.
+  const zonePinned = useMemo(() => shown.filter(({ zone }) => zone === 'pinned').map(({ p }) => p), [shown])
+  const zoneRest = useMemo(() => shown.filter(({ zone }) => zone === 'unpinned').map(({ p }) => p), [shown])
+  const indexIn = (zone: Zone, id: string): number => (zone === 'pinned' ? zonePinned : zoneRest).findIndex((p) => p.id === id)
 
   // Drag: one list holds the grid and the rows; each zone reads its own
   // items in reading order (pins among pins).
   const drag = useRowDragReorder<Zone>()
   const scrollRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
-  const drop = useZoneDrop({ pinned: pinned.map((p) => p.id), unpinned: rest.map((p) => p.id) })
+  // A short window: the tiles' area keeps whole rows, with a cue for the
+  // tiles below (useGridSnap).
+  const gridAreaRef = useRef<HTMLDivElement>(null)
+  const snap = useGridSnap(gridAreaRef, listRef, `${grid.length}|${w}`)
+  const drop = useZoneDrop({ pinned: zonePinned.map((p) => p.id), unpinned: zoneRest.map((p) => p.id) })
   const startDrag = drag.onRowMouseDown
   const dragProps = (zone: Zone, p: ProjectWithWorkspaces): React.HTMLAttributes<HTMLDivElement> => {
     const index = indexIn(zone, p.id)
@@ -468,7 +509,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
   const dragZone: Zone | null = drag.draggingIn('pinned') ? 'pinned' : drag.draggingIn('unpinned') ? 'unpinned' : null
   let mark: ReturnType<typeof dropMarkAt> = null
   if (dragZone && drag.dropLineTop(dragZone) !== null && listRef.current) {
-    const count = dragZone === 'pinned' ? pinned.length : rest.length
+    const count = dragZone === 'pinned' ? zonePinned.length : zoneRest.length
     for (let g = 0; g <= count; g++) {
       if (!drag.showsDropLineAt(dragZone, g)) continue
       const origin = listRef.current.getBoundingClientRect()
@@ -485,13 +526,32 @@ export function DesktopSidebarTiles(): React.JSX.Element {
       data-dsl-metrics={metricsAttr(m, { sidebarWidth: w, cell, colGap: g.colGap, side: g.side, gridRowGap: g.rowGap, nameGap, padY })}
     >
       <ResizeHandle />
-      <div ref={scrollRef} className="flex-1 overflow-y-auto overflow-x-hidden" data-agents-nav-list="">
-        <div ref={listRef} className="relative" data-dsl-list="">
+      {/* One list for the drag: the grid (it never scrolls away), the bar
+          under it, then the rows in their own scroll area. */}
+      <div ref={listRef} className="relative flex min-h-0 flex-1 flex-col" data-dsl-list="">
           {mark?.kind === 'v' && (
             <div aria-hidden="true" data-row-drop-line="" className="dsl-drop-v" style={{ left: mark.left - 1, top: mark.top, height: mark.height }} />
           )}
           {mark?.kind === 'h' && <RowDropLine top={mark.top} inset={NAV_ROW_TEXT_INSET} />}
           {grid.length > 0 && (
+            // The tiles' own area: as tall as the tiles, and it scrolls only
+            // when the window can't fit them, the bar, the rows' least
+            // height and the footer.
+            <div ref={gridAreaRef} className="relative flex min-h-0 flex-shrink flex-col" data-dsl-grid-scroll="">
+            {/* While more tiles are below, the room under the last whole row
+                fades (the nav's own band; never over a name) and holds the
+                cue. The scroll stops on whole rows. */}
+            <ScrollEdgeFrame
+              fit
+              className="min-h-0"
+              scrollClassName="overflow-y-auto overflow-x-hidden [scroll-snap-type:y_proximity]"
+              // A tile reached by keyboard scrolls into the rows above the
+              // cue's room, never under it.
+              // The scroll's end leaves the last row above the cue's room too.
+              scrollStyle={{ scrollPaddingTop: 8, scrollPaddingBottom: snap.snapped ? snap.room : 0, paddingBottom: snap.snapped ? snap.room - GRID_FOOT_PX : 0 }}
+              tint="var(--tile-fill, var(--color-bg-surface))"
+              bottomEdgeHeight={`${snap.room}px`}
+            >
             <div
               className="grid"
               data-desktop-sidebar-grid=""
@@ -502,7 +562,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
               {grid.map(({ p, zone }) => (
                 <div
                   key={p.id}
-                  className="flex justify-center"
+                  className="flex justify-center [scroll-snap-align:start]"
                   data-project-id={p.id}
                   data-dsl-zone-item={zone}
                   data-dsl-grid-cell=""
@@ -524,8 +584,79 @@ export function DesktopSidebarTiles(): React.JSX.Element {
                 </div>
               ))}
             </div>
+            </ScrollEdgeFrame>
+            {snap.hidden > 0 && (
+              // The room under the last whole row, solid: the next row's
+              // peek never shows behind the cue.
+              <span aria-hidden="true" className="dsl-more-cover" style={{ height: snap.room }} />
+            )}
+            {snap.hidden > 0 && (
+              // The tiles below: their count and their strongest mark; a
+              // press scrolls on to them.
+              <button
+                type="button"
+                data-k2-chamfer="control"
+                data-k2-focus=""
+                data-dsl-grid-more={snap.hidden}
+                className="dsl-more no-drag"
+                aria-label={gridCueLabel(snap.hidden, snap.mark, snap.marked)}
+                title={tip(gridCueLabel(snap.hidden, snap.mark, snap.marked))}
+                style={{ bottom: GRID_FOOT_PX }}
+                onClick={snap.more}
+              >
+                {snap.mark && (
+                  <span
+                    aria-hidden="true"
+                    data-dsl-grid-more-mark={snap.mark}
+                    className="dsl-more-mark"
+                  />
+                )}
+                {snap.hidden} more
+                <svg aria-hidden="true" className="h-2.5 w-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+            )}
+            </div>
           )}
-          {rows.length > 0 && <NavRowDivider />}
+          {/* The bar: the focus group picker (when groups are on) and the
+              command palette, right under the tiles, always there; it is
+              the divider between the tiles and the rows. */}
+          <div className="flex flex-shrink-0 items-center px-3 py-2 no-drag" style={{ gap: NAV_COLLAPSE_GAP_PX }} data-nav-picker-row="" data-dsl-picker-foot="" data-dsl-focus-bar="">
+            <div className="flex-1 min-w-0">
+              {picker.enabled && (
+                <FocusGroupDropdown cut named tip={tip} options={picker.options} value={picker.value} triggerCount={picker.triggerCount} onChange={picker.onChange} />
+              )}
+            </div>
+            {/* The footer's « size and gap, so the picker ends where Add does
+                and this ends where « does. */}
+            <button
+              type="button"
+              data-material="frost"
+              data-frost-shape="round"
+              data-nav-control=""
+              data-k2-chamfer="control"
+              className={`${RAIL_BTN} cursor-pointer`}
+              onClick={() => useCommandPaletteStore.getState().toggle()}
+              aria-label="Command Palette (⌘K)"
+              title={tip('Command Palette (⌘K)')}
+            >
+              {SEARCH_ICON}
+            </button>
+          </div>
+          <div
+            ref={scrollRef}
+            className="flex-1 overflow-y-auto overflow-x-hidden"
+            style={{ minHeight: rows.length > 0 ? OPEN_ROWS_MIN_PX : 0, flexBasis: 0 }}
+            data-agents-nav-list=""
+          >
+          {groupInTiles > 0 && rows.length > 0 && (
+            // The group's agents that are tiles: said once, calmly, so its
+            // count and its rows agree.
+            <p className="px-3 pb-1 pt-0.5 text-[11px] leading-4 text-[var(--color-text-secondary)]" data-dsl-group-in-tiles="">
+              {groupInTiles} more among your tiles
+            </p>
+          )}
           <div className="relative" data-nav-rows="">
             {rows.map(({ p, zone }, idx) => (
               <OpenRow
@@ -540,9 +671,8 @@ export function DesktopSidebarTiles(): React.JSX.Element {
               />
             ))}
           </div>
-        </div>
 
-        {all.length === 0 && (
+        {shown.length === 0 && (
           <div className="px-3 py-6 text-center">
             <p className="text-xs text-[var(--color-text-muted)]">{projects.length === 0 ? 'No workspaces yet' : 'No workspaces in this group'}</p>
             <p className="text-xs text-[var(--color-text-muted)] mt-1 opacity-60">
@@ -559,39 +689,11 @@ export function DesktopSidebarTiles(): React.JSX.Element {
 
         {/* Local Grok Bots (0.45.7): only when the server has Show on. */}
         <GrokBotSidebarSection />
+          </div>
       </div>
 
       {/* Today's Active drawer. */}
       <ActiveBar cutCount />
-
-      {/* The focus group picker (when groups are on), at the foot: the grid
-          keeps its place under the window buttons. */}
-      {picker.enabled && (
-        <div
-          className="flex items-center px-3 py-2 border-t border-[var(--color-border)] no-drag"
-          style={{ gap: NAV_COLLAPSE_GAP_PX }}
-          data-nav-picker-row=""
-          data-dsl-picker-foot=""
-        >
-          <div className="flex-1 min-w-0">
-            <FocusGroupDropdown cut named tip={tip} options={picker.options} value={picker.value} triggerCount={picker.triggerCount} onChange={picker.onChange} />
-          </div>
-          {/* The footer's « size and gap, so the picker ends where Add does
-              and this ends where « does. */}
-          <button
-            type="button"
-            data-material="frost"
-            data-frost-shape="round"
-            data-nav-control=""
-            className={`${RAIL_BTN} cursor-pointer`}
-            onClick={() => useCommandPaletteStore.getState().toggle()}
-            aria-label="Command Palette (⌘K)"
-            title={tip('Command Palette (⌘K)')}
-          >
-            {SEARCH_ICON}
-          </button>
-        </div>
-      )}
 
       {/* Workspace limit warning (as today's nav). */}
       {!picker.enabled && projects.length >= 15 && (

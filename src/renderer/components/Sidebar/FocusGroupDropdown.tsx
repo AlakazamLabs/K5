@@ -75,7 +75,8 @@ export default function FocusGroupDropdown({
   const compactName = `Focus group: ${selected.name}`
   const compactCount = triggerCount ?? selected.count
   const countWords = compactCount !== undefined ? `${compactCount} ${compactCount === 1 ? 'agent' : 'agents'}` : ''
-  const namedLabel = named ? [selected.name, countWords].filter(Boolean).join(', ') : undefined
+  // Named: the group and what its count counts ("Client work: 5 agents").
+  const namedLabel = named ? [selected.name, countWords].filter(Boolean).join(': ') : undefined
 
   // The menu is portalled and fixed to the trigger, so no clipping
   // ancestor (a sidebar scroller, a Zen card) cuts it off. It closes on an

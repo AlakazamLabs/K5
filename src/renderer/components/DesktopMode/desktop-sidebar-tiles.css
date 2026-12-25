@@ -378,3 +378,49 @@ html[data-style="terminal"] .dsl-root [data-nav-footer] [data-nav-collapse]:hove
 .dsl-root [data-active-bar] [data-slot="number"] {
   font-size: var(--type-sm);
 }
+
+/* The open grid on a short window (useGridSnap): the room under its last
+   whole row holds the cue for the tiles below, centred, at the tiles' row
+   gap under the last names and the grid's own foot above the bar (code),
+   so it closes the grid. Both solid, whatever is under them: the sidebar's fill laid
+   over the window's own colour (Glass's fill alone is see-through). The
+   cover is only as tall as that room and fades in over its first 8px,
+   under the last row's names, never over them. The cue: the secondary ink (4.5:1 on that fill) with the
+   sidebar's line; Terminal cuts its corners (data-k2-chamfer). Its dot is
+   the hidden tiles' strongest mark: needs-you, failed, then unread. */
+.dsl-root .dsl-more-cover {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(to bottom, transparent 0, var(--dsl-page) 8px),
+    linear-gradient(to bottom, transparent 0, var(--color-bg) 8px);
+}
+.dsl-root .dsl-more {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+  background-color: var(--color-bg);
+  background-image: linear-gradient(var(--dsl-page), var(--dsl-page));
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+}
+html[data-style="terminal"] .dsl-root .dsl-more { border-radius: 0; }
+.dsl-root .dsl-more:hover { color: var(--color-text-primary); }
+.dsl-root .dsl-more-mark { display: block; width: 6px; height: 6px; border-radius: 50%; background: var(--dsl-unread); }
+.dsl-root .dsl-more-mark[data-dsl-grid-more-mark="needs-you"] { background: var(--dsl-ny); }
+.dsl-root .dsl-more-mark[data-dsl-grid-more-mark="failed"] { background: var(--dsl-err); }
