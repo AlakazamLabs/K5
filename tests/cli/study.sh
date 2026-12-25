@@ -736,7 +736,7 @@ pass=$((pass + 1))
 # for --help (it never dials).
 pj_help="$(K2_PORT=1 K2_HOOK_TOKEN=test-token "$K2" project --help)"
 assert_contains "project help: switch section" "$pj_help" "WHO MAY CHANGE PROJECTS"
-assert_contains "project help: open by default" "$pj_help" "Projects are open by default"
+assert_contains "project help: who may create and see" "$pj_help" "Any agent may create a project; an agent sees, renames and pins the ones"
 assert_contains "project help: access verb" "$pj_help" "access on|off [--workspace <ws>]"
 assert_contains "project access help" "$(K2_PORT=1 K2_HOOK_TOKEN=test-token "$K2" project access --help)" "an agent can never flip its own switch"
 echo "== k2 study garden-data (contract-garden-data-v1 §8) =="
