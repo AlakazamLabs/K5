@@ -1157,6 +1157,8 @@ pub fn msg_session(
     wake: bool,
 ) -> SessionTarget {
     let caller = msg_caller(params);
+    let _held = k2_core::chat_history::Strictly::when(matches!(&caller, Caller::Login { username }
+        if !k2_core::connect_users::role_for_user(username).is_some_and(k2_core::connect_users::can_manage_users)));
     if let Err(e) = sc::require_credential(&caller) {
         return SessionTarget::Done(msg_refusal(&e));
     }

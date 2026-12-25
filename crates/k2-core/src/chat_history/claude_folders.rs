@@ -42,8 +42,8 @@ pub struct ClaudeFolders {
     family: Family,
     own: String,
     /// The names already looked for on the disk: is each this workspace's
-    /// alone?
-    alone: std::cell::RefCell<HashMap<String, bool>>,
+    /// alone? `None`: it can't be told.
+    alone: std::cell::RefCell<HashMap<String, Option<bool>>>,
 }
 
 impl ClaudeFolders {
@@ -100,11 +100,12 @@ impl ClaudeFolders {
             // Another folder of the same name, unless it is this one under
             // the name it had before.
             Some(cwd) => same_name(&name, &self.own) && !Path::new(resolve_root_project_path(&cwd)).exists(),
-            None => *self
+            None => self
                 .alone
                 .borrow_mut()
                 .entry(name)
-                .or_insert_with_key(|name| folders_named(name).map_or(!STRICT.get(), |found| found.iter().all(|f| self.holds(&f.to_string_lossy())))),
+                .or_insert_with_key(|name| folders_named(name).map(|found| found.iter().all(|f| self.holds(&f.to_string_lossy()))))
+                .unwrap_or(!STRICT.get()),
         }
     }
 
