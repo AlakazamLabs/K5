@@ -565,6 +565,141 @@ fn nonblocking_tcp(port: u16) -> String {
     }
 }
 
+// ── connects from other threads ──────────────────────────────
+
+/// Programs connect from threads of their own (a client with a time limit, a
+/// pool). The kernel names the thread, and how it answers for one changed in
+/// Linux 6.16.
+#[test]
+fn a_session_that_connects_from_threads() {
+    preflight();
+    let w = world("t");
+    let (status, r, text) = run(&w, Some(Mode::Enforce), "agent_sockblock::run_tests::role_threads");
+    let get = |k: &str| r.get(k).map(String::as_str).unwrap_or_else(|| panic!("row {k} missing:\n{text}"));
+    assert_eq!(get("main_hook"), "ok hi", "the main thread");
+    assert_eq!(get("not_main"), "true", "the rows below are another thread's");
+    assert_eq!(get("hook"), "ok hi", "its own hook socket, from a thread");
+    assert_eq!(get("hook_again"), "ok hi", "and again from the same one");
+    assert_eq!(get("tcp"), "ok", "TCP, from a thread");
+    assert_eq!(get("tcp_nonblock"), "ok", "and without waiting");
+    for row in ["other", "vault", "abstract"] {
+        assert_eq!(get(row), REFUSED, "{row}: a thread is refused what the main one is");
+    }
+    assert_eq!(get("many"), "0", "threads that come and go, eight at once");
+    assert_eq!((get("child_is"), get("child")), (THREAD_CHILD, "0"), "a thread of a program it started");
+    // Callers killed in the middle of a connect: nobody hangs, nothing else is
+    // connected in their place, and the session goes on.
+    assert_eq!(get("killed"), "300");
+    assert_eq!(get("bystanders"), "0", "sockets of others that were connected");
+    assert_eq!(get("after"), "ok hi");
+    assert_eq!(status, 0);
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+fn in_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::spawn(f).join().expect("the thread")
+}
+
+#[test]
+#[ignore = "a role for the thread test; does nothing on its own"]
+fn role_threads() {
+    if !role_is("client") {
+        return;
+    }
+    println!();
+    let root = PathBuf::from(env("K2_SB_ROOT"));
+    let tcp: u16 = env("K2_SB_TCP").parse().unwrap();
+    let hook = root.join("cells/hook.sock");
+    out("main_hook", talk(&hook));
+    let (h, r) = (hook.clone(), root.clone());
+    in_thread(move || {
+        // SAFETY: neither has a failure mode.
+        out("not_main", unsafe { libc::syscall(libc::SYS_gettid) != libc::c_long::from(libc::getpid()) });
+        out("hook", talk(&h));
+        out("hook_again", talk(&h));
+        out("tcp", res(std::net::TcpStream::connect(("127.0.0.1", tcp))));
+        out("tcp_nonblock", nonblocking_tcp(tcp));
+        out("other", talk(&r.join("out/other.sock")));
+        out("vault", talk(&r.join("k2/vault.sock")));
+        use std::os::linux::net::SocketAddrExt;
+        let a = std::os::unix::net::SocketAddr::from_abstract_name(env("K2_SB_ABS").as_bytes()).unwrap();
+        out("abstract", UnixStream::connect_addr(&a).map_or_else(|e| format!("err {}", e.raw_os_error().unwrap_or(-1)), |_| "ok".into()));
+    });
+    let bad = std::sync::atomic::AtomicUsize::new(0);
+    for _ in 0..50 {
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    if talk(&hook) != "ok hi" || !std::net::TcpStream::connect(("127.0.0.1", tcp)).is_ok_and(|s| { linger0(&s); true }) {
+                        bad.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+    }
+    out("many", bad.into_inner());
+    // This binary again: a process of its own, whose test runs beside its main thread.
+    let kid = |how: &str| {
+        let mut c = me(THREAD_CHILD);
+        c.env(ROLE, "thread-child").env("K2_SB_HOW", how).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        c.spawn().expect("the child")
+    };
+    out("child_is", THREAD_CHILD);
+    out("child", kid("once").wait().expect("its end").code().unwrap_or(-1));
+    // Sockets nobody connects, at the numbers the killed ones use too.
+    // SAFETY: plain sockets, held to the end.
+    let bystanders: Vec<i32> = (0..60).map(|_| unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) }).collect();
+    let mut killed = 0;
+    for i in 0..300u64 {
+        let mut p = kid("forever");
+        // From here on it does nothing but connect.
+        let mut said = std::io::BufReader::new(p.stdout.take().unwrap());
+        let up = std::io::BufRead::lines(&mut said).map_while(Result::ok).any(|l| l.ends_with(CONNECTING));
+        assert!(up, "the child never connected");
+        std::thread::sleep(Duration::from_micros(i * 37 % 2_000));
+        p.kill().expect("kill it");
+        p.wait().expect("reap it");
+        killed += 1;
+    }
+    out("killed", killed);
+    let connected = bystanders.iter().filter(|s| {
+        // SAFETY: an all-zero address is valid; a sized out-param.
+        unsafe {
+            let mut a: libc::sockaddr_un = std::mem::zeroed();
+            let mut len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+            libc::getpeername(**s, (&mut a as *mut libc::sockaddr_un).cast(), &mut len) == 0
+        }
+    });
+    out("bystanders", connected.count());
+    out("after", in_thread(move || talk(&hook)));
+    out("done", 1);
+}
+
+const CONNECTING: &str = "connecting";
+const THREAD_CHILD: &str = "agent_sockblock::run_tests::role_thread_child";
+
+/// Connects from a thread: once, or until it is killed.
+#[test]
+#[ignore = "a role for the thread test; does nothing on its own"]
+fn role_thread_child() {
+    if !role_is("thread-child") {
+        return;
+    }
+    let hook = PathBuf::from(env("K2_SB_ROOT")).join("cells/hook.sock");
+    let forever = env("K2_SB_HOW") == "forever";
+    let mut up = false;
+    let said = in_thread(move || loop {
+        let said = talk(&hook);
+        if forever && said == "ok hi" && !std::mem::replace(&mut up, true) {
+            println!("{CONNECTING}");
+        }
+        if !forever || said != "ok hi" {
+            break said;
+        }
+    });
+    std::process::exit(if said == "ok hi" { 0 } else { 3 });
+}
+
 // ── who the listener sees (S5a) ──────────────────────────────
 
 /// The pid on the far side of an accepted Unix stream (`SO_PEERCRED`), as

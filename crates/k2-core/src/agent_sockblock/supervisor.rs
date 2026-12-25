@@ -499,13 +499,14 @@ impl Sup {
     }
 
     /// The caller's descriptor `fd`, by a copy. A process's main thread:
-    /// its own id. Another thread (6.8 opens no pidfd on a thread): its
+    /// its own id. Another thread (no pidfd opens on a thread: EINVAL, since
+    /// Linux 6.16 ENOENT): its
     /// process, from /proc once, then from the cache while `tgkill` says the
     /// thread is still in that process (the caller waits in its call, so its
     /// id can't be reused meanwhile).
     fn fetch(&self, tid: u32, fd: RawFd) -> io::Result<OwnedFd> {
         let pidfd = match sys::pidfd_open(tid as i32) {
-            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOENT)) => {
                 let cached = self.tgids.lock().unwrap_or_else(|e| e.into_inner()).get(&tid).copied();
                 // SAFETY: signal 0 only checks that tid is a thread of tgid.
                 let tgid = match cached.filter(|g| unsafe { libc::syscall(libc::SYS_tgkill, *g, tid as i32, 0) } == 0) {
@@ -895,3 +896,7 @@ fn exit_like(st: i32) -> ! {
     }
     std::process::exit(1)
 }
+
+#[cfg(test)]
+#[path = "fetch_tests.rs"]
+mod fetch_tests;

@@ -46,6 +46,8 @@ k2-core	lib	agent_sockblock::run_tests::role_bench	linux	child-helper	cost_bench
 k2-core	lib	agent_sockblock::run_tests::role_client	linux	child-helper	a_session_under_the_block_enforced	-	-	client role process for agent_sockblock tests
 k2-core	lib	agent_sockblock::run_tests::role_helper	linux	child-helper	a_session_under_the_block_enforced	-	-	exec helper role process for agent_sockblock tests
 k2-core	lib	agent_sockblock::run_tests::role_peer	linux	child-helper	under_the_block_the_listener_sees_the_helper_not_the_caller	-	-	peer role child process for agent_sockblock listener-pid test
+k2-core	lib	agent_sockblock::run_tests::role_thread_child	linux	child-helper	a_session_that_connects_from_threads	-	-	program that connects from a thread of its own for agent_sockblock tests
+k2-core	lib	agent_sockblock::run_tests::role_threads	linux	child-helper	a_session_that_connects_from_threads	-	-	session role process connecting from threads for agent_sockblock tests
 k2-core	lib	cli_folder_trust::gate::tests::a5_child_tracked_with_a_failing_git	unix	child-helper	committed_local_settings_are_flagged_when_git_cannot_run	-	-	child process with failing git binary for folder trust check
 k2-core	lib	git::write_tests::child_commit_without_identity	any	child-helper	commit_matches_git_and_needs_an_identity	-	-	child process verifying git commit identity requirement
 k2-core	lib	git::write_tests::child_writes_without_git	unix	child-helper	every_write_refuses_without_git_and_runs_nothing	-	-	child process verifying git writes run no external git binary
