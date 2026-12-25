@@ -21,7 +21,7 @@ pub fn handle_list(params: &HashMap<String, String>) -> CliResponse {
         .or_else(|| params.get("project"))
         .map(String::as_str);
     let chats = MemberChats::of(params);
-    let _held = ch::Strictly::when(chats.is_some());
+    let _held = ch::AsFiled::when(chats.is_none());
     match ch::list_all_sessions_where(project_filter, |s| chats.as_ref().is_none_or(|c| c.has_row(s))) {
         Ok(sessions) => CliResponse::ok_json(
             serde_json::to_string(&sessions).unwrap_or_else(|_| "[]".to_string()),
@@ -79,7 +79,6 @@ pub fn handle_detect_active(params: &HashMap<String, String>) -> CliResponse {
     if provider.is_empty() || project_path.is_empty() {
         return CliResponse::bad_request("Missing 'provider' or 'project_path' parameter");
     }
-    let _held = ch::Strictly::when(crate::fs_scope::scoped_login_in(params).is_some());
     // Two questions (0.47.7), each for the tab `pane`. An app that asks
     // neither gets the newest conversation, as it always has.
     let pane = params.get("pane").map(|p| p.trim()).filter(|p| !p.is_empty());
@@ -191,7 +190,9 @@ pub fn handle_session_exists(params: &HashMap<String, String>) -> CliResponse {
             "Missing 'project_path' or 'session_id' parameter",
         );
     }
-    let seen = MemberChats::of(params).is_none_or(|c| c.has("claude", &session_id));
+    let chats = MemberChats::of(params);
+    let _held = ch::AsFiled::when(chats.is_none());
+    let seen = chats.is_none_or(|c| c.has("claude", &session_id));
     let exists = seen && ch::resolve_claude_session_file(&session_id, &project_path).is_some()
         || recorded_for(&project_path, &session_id) && ch::claude_session_file_exists(&session_id, &project_path);
     CliResponse::ok_json(serde_json::json!({ "exists": exists }).to_string())
@@ -235,7 +236,9 @@ pub fn handle_session_path(params: &HashMap<String, String>) -> CliResponse {
         );
     }
     // Prefer the session's own project field; fall back to list filter path.
-    let path = match MemberChats::of(params) {
+    let chats = MemberChats::of(params);
+    let _held = ch::AsFiled::when(chats.is_none());
+    let path = match chats {
         None => ch::resolve_session_storage_path(&provider, &session_id, &project_path),
         Some(chats) if !chats.has(&provider, &session_id) => None,
         // The general search takes a Gemini file by the start of its id.

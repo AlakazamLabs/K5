@@ -17,22 +17,24 @@ use super::*;
 const ENTRIES_MAX: usize = 20_000;
 
 thread_local! {
-    static STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AS_FILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// While it lives, on this thread: a chat that names no folder isn't taken
-/// for a workspace's when nobody can tell whose it is ([`ClaudeFolders::has`]).
-pub struct Strictly(bool);
+/// While it lives, on this thread: a chat that names no folder counts where
+/// it is filed when nobody can tell whose it is ([`ClaudeFolders::has`]). For
+/// a door where an owner, an Admin or the workspace's agent looks at chats;
+/// never where one is chosen, saved, resumed or started.
+pub struct AsFiled(bool);
 
-impl Strictly {
+impl AsFiled {
     pub fn when(yes: bool) -> Self {
-        Self(STRICT.replace(yes || STRICT.get()))
+        Self(AS_FILED.replace(yes))
     }
 }
 
-impl Drop for Strictly {
+impl Drop for AsFiled {
     fn drop(&mut self) {
-        STRICT.set(self.0);
+        AS_FILED.set(self.0);
     }
 }
 
@@ -86,7 +88,7 @@ impl ClaudeFolders {
     /// Is the chat in `file` this workspace's? One in a folder of its name
     /// that names another folder of that name isn't. A chat that names no
     /// folder is, when no other folder on this computer has the name; where
-    /// that can't be told, it counts where it is filed, but not [`Strictly`].
+    /// that can't be told, it isn't, except [`AsFiled`].
     pub fn has(&self, file: &Path) -> bool {
         let Some(name) = file.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()) else { return false };
         if !self.fits(&name) {
@@ -105,7 +107,7 @@ impl ClaudeFolders {
                 .borrow_mut()
                 .entry(name)
                 .or_insert_with_key(|name| folders_named(name).map(|found| found.iter().all(|f| self.holds(&f.to_string_lossy()))))
-                .unwrap_or(!STRICT.get()),
+                .unwrap_or(AS_FILED.get()),
         }
     }
 

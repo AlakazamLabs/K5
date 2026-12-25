@@ -9877,7 +9877,14 @@ async fn handle_one_request(
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
-            let result = crate::read_routes::with_read_login(if p == "/cli/fs/resolve-links" { read_person_login(&query, bearer_token.as_deref(), state.token.as_str()) } else { None }, || dispatch_unit6_post(p, &body_bytes, &crate::sandbox_chat_routes::ReopenCaller::of(&query, state.token.as_str())));
+            let result = {
+                // An owner or an Admin reaches a chat they are shown.
+                let _held = k2_core::chat_history::AsFiled::when(
+                    matches!(p, "/cli/chat/archive" | "/cli/chat/restore" | "/cli/chat/continue-seed")
+                        && super::http::token_is_owner_or_admin(&query, state.token.as_str()),
+                );
+                crate::read_routes::with_read_login(if p == "/cli/fs/resolve-links" { read_person_login(&query, bearer_token.as_deref(), state.token.as_str()) } else { None }, || dispatch_unit6_post(p, &body_bytes, &crate::sandbox_chat_routes::ReopenCaller::of(&query, state.token.as_str())))
+            };
             super::http::send_response(&mut *stream, result.status, "application/json", &result.body)
                 .await;
         }

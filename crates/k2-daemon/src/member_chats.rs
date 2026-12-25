@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use k2_core::chat_history::{md5_hex, ChatPlaces, ChatSession, ClaudeFolders, Place, Strictly};
+use k2_core::chat_history::{md5_hex, ChatPlaces, ChatSession, ClaudeFolders, Place};
 use serde_json::Value;
 
 use crate::cli_response::CliResponse;
@@ -78,7 +78,6 @@ impl MemberChats {
             // A chat that names no folder, or one of another computer, is
             // where Claude filed it, when that surely can only be here.
             (Some(filed), Some(file)) if provider == "claude" => {
-                let _held = Strictly::when(true);
                 let ours = self.claude.get_or_init(|| self.folders.iter().map(|f| ClaudeFolders::of(f)).collect());
                 ours.iter().any(|w| w.fits(filed) && w.has(file))
             }

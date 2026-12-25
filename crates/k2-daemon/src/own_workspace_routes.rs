@@ -28,6 +28,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use k2_core::chat_history::AsFiled;
 use serde_json::{Map, Value};
 
 use crate::caller_workspace::CLIENT_PROJECT_KEY;
@@ -589,6 +590,7 @@ fn own_chats(own: &Own) -> Vec<(String, String)> {
 }
 
 fn chat_is_own(provider: &str, session_id: &str, own: &Own) -> bool {
+    let _held = AsFiled::when(true);
     own_chats(own).iter().any(|(p, s)| p == provider && s == session_id)
 }
 
@@ -626,10 +628,16 @@ fn run(path: &str, params: &HashMap<String, String>, body: &[u8]) -> CliResponse
         "/cli/agents/run-workspace-ingest" => crate::agents_routes::handle_run_workspace_ingest(body),
         "/cli/agents/save-agent-md" => crate::agents_routes::handle_save_agent_md(body),
         "/cli/canonical/detect-state" => crate::skills_routes::handle_detect_canonical_state(body),
-        "/cli/chat/archive" => crate::chat_routes::handle_archive(body),
+        "/cli/chat/archive" => {
+            let _held = AsFiled::when(true);
+            crate::chat_routes::handle_archive(body)
+        }
         "/cli/chat/release-names" => crate::chat_routes::handle_release_names(true, body),
         "/cli/chat/rename" => crate::chat_routes::handle_rename(body),
-        "/cli/chat/restore" => crate::chat_routes::handle_restore(body),
+        "/cli/chat/restore" => {
+            let _held = AsFiled::when(true);
+            crate::chat_routes::handle_restore(body)
+        }
         "/cli/chat/toggle-pin" => crate::chat_routes::handle_toggle_pin(body),
         p if p.starts_with("/cli/context/") => crate::context_routes::dispatch_post(p, body),
         "/cli/heartbeat/set-show-sessions" => crate::heartbeat_routes::handle_set_show_heartbeat_sessions(body),

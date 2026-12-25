@@ -547,6 +547,7 @@ pub fn newest_claude_session_on_disk(project_path: &str) -> Option<String> {
 /// takes the `~/.claude/projects` dir explicitly so it's testable
 /// without mutating the process `$HOME`.
 pub(crate) fn newest_session_in_projects_dir(projects_dir: &Path, folders: &ClaudeFolders) -> Option<(std::time::SystemTime, String)> {
+    let _held = AsFiled::when(false);
     let files = folders.dirs(projects_dir).into_iter().flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten());
     let mut chats: Vec<(std::time::SystemTime, PathBuf)> = files
         .filter(|f| f.path().extension().is_some_and(|e| e == "jsonl"))
@@ -1242,7 +1243,7 @@ mod unclaimed;
 pub use agy_presence::{agy_conversations_held, agy_keeps_presence_locks};
 pub use agy::{agy_conversation_workspaces, agy_session_file_exists, detect_agy_session, parse_agy_sessions};
 pub use folders::{same_folder, without_end_slash, Family};
-pub use claude_folders::{ClaudeFolders, Strictly};
+pub use claude_folders::{AsFiled, ClaudeFolders};
 pub use places::{ChatPlaces, Place};
 pub use unclaimed::{newest_in_folder, newest_to_resume, newest_unless_held, skip_held};
 

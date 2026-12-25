@@ -87,11 +87,10 @@ pub fn handle(
     params: &HashMap<String, String>,
     ingress: &str,
 ) -> CliResponse {
-    let _held = k2_core::chat_history::Strictly::when(crate::fs_scope::scoped_login_in(params).is_some());
     let result = match path {
         ROSTER => handle_roster(&caller, params),
-        PAST => handle_past(&caller, params),
-        SHOW => handle_show(&caller, params),
+        PAST => looking(&caller, || handle_past(&caller, params)),
+        SHOW => looking(&caller, || handle_show(&caller, params)),
         OPEN => {
             let out = sc::json_body(body).and_then(|v| {
                 handle_open(&caller, &v, OpenExtra::default()).map(|o| o.body)
@@ -107,7 +106,7 @@ pub fn handle(
             sc::audit("sessions-open", &caller, &outcome, ingress);
             out
         }
-        MAIN => handle_main(&caller, params),
+        MAIN => looking(&caller, || handle_main(&caller, params)),
         MAIN_SET => {
             let out = sc::json_body(body).and_then(|v| handle_main_set(&caller, &v));
             let outcome = match &out {
@@ -137,6 +136,17 @@ pub fn handle(
         Ok(v) => CliResponse::ok_json(v.to_string()),
         Err(e) => refusal_with_candidates(&e),
     }
+}
+
+/// `read` for an owner, an Admin or an agent: a chat nobody can place counts
+/// where it is filed. Never around a door that saves or starts one.
+fn looking<T>(caller: &Caller, read: impl FnOnce() -> T) -> T {
+    let _held = k2_core::chat_history::AsFiled::when(match caller {
+        Caller::Owner | Caller::Agent(_) => true,
+        Caller::Login { username } => k2_core::connect_users::role_for_user(username).is_some_and(k2_core::connect_users::can_manage_users),
+        _ => false,
+    });
+    read()
 }
 
 /// `SidecarError` as JSON; `id_ambiguous` carries its candidates in the hint.
@@ -459,6 +469,20 @@ fn resolve(ws: &Workspace, token: &str) -> Result<Resolved, SidecarError> {
 
 // ── main ──────────────────────────────────────────────────────────────
 
+/// [`resolve`] for a door that saves, starts or writes to the conversation.
+/// One that `sessions --past` shows the caller but nobody can place is refused
+/// with the way that opens it.
+fn resolve_to_use(caller: &Caller, ws: &Workspace, token: &str) -> Result<Resolved, SidecarError> {
+    resolve(ws, token).map_err(|e| match looking(caller, || resolve(ws, token)) {
+        Ok(_) if e.code == "conversation_not_found" => err(
+            "conversation_not_found",
+            404,
+            format!("conversation '{token}' names no folder, and nothing tells whether it is this workspace's; a person can open it from the Chats list, or choose \"Continue in a new chat\" there"),
+        ),
+        _ => e,
+    })
+}
+
 fn main_json(ws: &Workspace) -> Value {
     let status = k2_core::workspace::resume_chat::main_chat_status(&ws.path);
     let path = status.conversation_id.as_deref().and_then(|id| {
@@ -493,7 +517,7 @@ fn handle_main_set(caller: &Caller, body: &Value) -> Result<Value, SidecarError>
         .ok_or_else(|| err("bad_request", 400, concat!("name a conversation: an id from ", cli_name!(), " sessions --past")))?;
     let thread = parse_main_thread(body.get("thread").and_then(Value::as_str))?;
     let previous = k2_core::workspace::resume_chat::main_chat_status(&ws.path).conversation_id;
-    let row = resolve(&ws, id)?.row;
+    let row = resolve_to_use(caller, &ws, id)?.row;
     if let Some(tree) = row.worktree.as_deref() {
         return Err(err(
             "conversation_in_worktree",
@@ -769,7 +793,7 @@ pub fn handle_open(caller: &Caller, v: &Value, extra: OpenExtra) -> Result<Opene
     let lock = sc::workspace_lock(&ws.id);
     let _guard = lock.lock();
 
-    let row = resolve(&ws, &token)?.row;
+    let row = resolve_to_use(caller, &ws, &token)?.row;
     let cid = row.conversation_id.clone();
     let cli = row.cli.clone();
     if cli.is_empty() || core::SUPPORTED_PROVIDERS.iter().all(|p| *p != cli) {
@@ -1157,8 +1181,6 @@ pub fn msg_session(
     wake: bool,
 ) -> SessionTarget {
     let caller = msg_caller(params);
-    let _held = k2_core::chat_history::Strictly::when(matches!(&caller, Caller::Login { username }
-        if !k2_core::connect_users::role_for_user(username).is_some_and(k2_core::connect_users::can_manage_users)));
     if let Err(e) = sc::require_credential(&caller) {
         return SessionTarget::Done(msg_refusal(&e));
     }
@@ -1170,7 +1192,7 @@ pub fn msg_session(
     if let Err(e) = deny_sandboxed(&caller) {
         return SessionTarget::Done(msg_refusal(&e));
     }
-    let row = match resolve(&ws, token) {
+    let row = match resolve_to_use(&caller, &ws, token) {
         Ok(r) => r.row,
         Err(e) => return SessionTarget::Done(msg_refusal(&e)),
     };
