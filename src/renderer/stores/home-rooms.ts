@@ -45,8 +45,8 @@ import { fetchServerProjects, primaryWorkspaceOf } from '@/lib/server-projects'
 import { activeHomeHostKey, findWorkspaceForRow, homeAddress } from '@/lib/home-address'
 import { homeAvatarSync } from '@/lib/home-avatars'
 import { requestHostSelect } from '@/lib/home-pending-select'
-import { homeRoomVerdict } from '@/lib/home-room-floor'
-import { switchWindowToRow, toastOldServerOnce } from '@/lib/home-switch'
+import { homeRoomVerdict, oldServerToastText } from '@/lib/home-room-floor'
+import { serverLabelForKey, switchWindowToRow, toastOldServerOnce } from '@/lib/home-switch'
 import { createStore } from 'zustand/vanilla'
 import type { HomeRow } from '@/stores/homes'
 import { onActiveHostChange, useConnectHostStore } from '@/stores/connect-host'
@@ -79,6 +79,10 @@ export type HomeRoomAccess =
    *  until it updates (MS43). */
   | 'view-older-server'
 
+/** How long a Home room may stay "Opening…" before it shows the failure
+ *  (Retry, switch to that server). A slow server's answer still opens it. */
+export const HOME_ROOM_OPEN_TIMEOUT_MS = 12_000
+
 export interface HomeRoomEntry {
   /** The Home row address (`handle::host`). */
   address: string
@@ -91,6 +95,9 @@ export interface HomeRoomEntry {
   access: HomeRoomAccess | null
   /** Bumped on every (re)build, so React remounts a rebuilt room. */
   generation: number
+  /** The error is a server that did not answer in time
+   *  (HOME_ROOM_OPEN_TIMEOUT_MS): no automatic retry, the person picks. */
+  timedOut?: boolean
 }
 
 interface HomeRoomsState {
@@ -141,6 +148,13 @@ export interface HomeRoomsDeps {
    *  synchronously inside the host-change subscriber pass. */
   promote(row: HomeRow): void
   now(): number
+  /** The server's name for the person (its saved label). Default: the host key. */
+  serverLabel?(hostKey: string): string
+  /** Why a server below the floor can't open a room here (the Z5 words). */
+  belowFloorText?(hostKey: string, version: string | null): string
+  /** One-shot timer (tests pass a fake clock). Default: setTimeout. */
+  setTimer?(fn: () => void, ms: number): unknown
+  clearTimer?(handle: unknown): void
   setInterval(fn: () => void, ms: number): unknown
   clearInterval(handle: unknown): void
 }
@@ -227,7 +241,34 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     ka?.setHot(change.to === 'hot')
   })
 
+  /** The newest build of each row: only its answers change the entry, so a
+   *  Retry never waits behind a request that hangs. */
+  const builds = new Map<string, number>()
+  let buildSeq = 0
+  const setTimer = deps.setTimer ?? ((fn: () => void, ms: number): unknown => setTimeout(fn, ms))
+  const clearTimer = deps.clearTimer ?? ((h: unknown): void => clearTimeout(h as ReturnType<typeof setTimeout>))
+
+  /** A room that has not opened after HOME_ROOM_OPEN_TIMEOUT_MS shows the
+   *  failure (Retry, switch to that server) instead of "Opening…" for good;
+   *  its build goes on, and still opens the room if the answer comes. */
   const build = async (address: string): Promise<HomeRoomEntry> => {
+    const id = ++buildSeq
+    builds.set(address, id)
+    const progress = { step: 'server' }
+    const timer = setTimer(() => {
+      const e = store.getState().entries[address]
+      if (builds.get(address) !== id || e?.phase !== 'resolving') return
+      console.warn(`[home-rooms] ${address} no answer after ${Math.round(HOME_ROOM_OPEN_TIMEOUT_MS / 1000)} s at ${progress.step}`)
+      patch(address, { phase: 'error', timedOut: true, error: `${deps.serverLabel?.(e.hostKey) ?? e.hostKey} didn’t answer in time.` })
+    }, HOME_ROOM_OPEN_TIMEOUT_MS)
+    try {
+      return await buildSteps(address, () => builds.get(address) === id && !!store.getState().entries[address], progress)
+    } finally {
+      clearTimer(timer)
+    }
+  }
+
+  const buildSteps = async (address: string, current: () => boolean, progress: { step: string }): Promise<HomeRoomEntry> => {
     const row = rows.get(address)
     if (!row) throw new Error(`home rooms: no row for ${address}`)
     const entry = store.getState().entries[address]
@@ -236,10 +277,17 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     let projects: ProjectWithWorkspaces[]
     try {
       await deps.knowServer(entry.hostKey)
-      if (!store.getState().entries[address]) return entry
+      if (!current()) return entry
+      progress.step = 'list'
       // Z42: a row opened before the pool knew this server's version. Below
       // the floor, the room gives way to today's switch (Z5).
       const floor = deps.floorCheck(entry.hostKey)
+      if (floor?.belowFloor && store.getState().entries[address]?.timedOut) {
+        // A late answer after the row already showed it did not answer in
+        // time: the person may be elsewhere now. Never switch the window on
+        // its own; the failure says why and keeps Switch to.
+        return patch(address, { phase: 'error', timedOut: true, error: deps.belowFloorText?.(entry.hostKey, floor.version) ?? null })
+      }
       if (floor?.belowFloor) {
         const wasShown = store.getState().shown === address
         await teardown(address)
@@ -248,22 +296,23 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
       }
       projects = await deps.listProjects(scope)
     } catch (err) {
-      if (!store.getState().entries[address]) return entry
-      return patch(address, { phase: 'error', error: err instanceof Error ? err.message : String(err) })
+      if (!current()) return entry
+      return patch(address, { phase: 'error', timedOut: false, error: err instanceof Error ? err.message : String(err) })
     }
-    if (!store.getState().entries[address]) return entry
+    if (!current()) return entry
     const project = findWorkspaceForRow(projects, row)
     const ws = project ? primaryWorkspaceOf(project) : null
-    if (!project || !ws) return patch(address, { phase: 'not-found', error: null })
+    if (!project || !ws) return patch(address, { phase: 'not-found', timedOut: false, error: null })
 
     let usable: boolean
+    progress.step = 'layout'
     try {
       usable = await deps.layoutRevisionSupported(scope, project.id, ws.id)
     } catch (err) {
-      if (!store.getState().entries[address]) return entry
-      return patch(address, { phase: 'error', error: err instanceof Error ? err.message : String(err) })
+      if (!current()) return entry
+      return patch(address, { phase: 'error', timedOut: false, error: err instanceof Error ? err.message : String(err) })
     }
-    if (!store.getState().entries[address]) return entry
+    if (!current()) return entry
     const access: HomeRoomAccess = usable ? 'use' : 'view-older-server'
 
     const projectsStore = createStore<{ projects: ProjectWithWorkspaces[] }>(() => ({ projects }))
@@ -315,7 +364,7 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     })
     keepAlives.set(address, ka)
     generation += 1
-    const opened = patch(address, { phase: 'open', error: null, room, access, generation })
+    const opened = patch(address, { phase: 'open', timedOut: false, error: null, room, access, generation })
     // Register with the tier manager either way; a room the user already
     // moved away from starts its off-screen clock right away.
     deps.tiers.show(room.key)
@@ -410,7 +459,7 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     async retry(address) {
       const entry = store.getState().entries[address]
       if (!entry || entry.phase === 'open' || entry.phase === 'resolving') return entry ?? null
-      patch(address, { phase: 'resolving', error: null })
+      patch(address, { phase: 'resolving', timedOut: false, error: null })
       return build(address)
     },
   }
@@ -459,6 +508,8 @@ export const homeRooms: HomeRooms = createHomeRooms({
     if (!boot) return null
     return { belowFloor: homeRoomVerdict(boot) === 'switch', version: boot.version }
   },
+  serverLabel: (hostKey) => serverLabelForKey(hostKey),
+  belowFloorText: (hostKey, version) => oldServerToastText(serverLabelForKey(hostKey), version),
   belowFloor: (row, hostKey, version, switchWindow) => {
     toastOldServerOnce(hostKey, version)
     if (switchWindow) switchWindowToRow(row)

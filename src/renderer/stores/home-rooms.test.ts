@@ -19,7 +19,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   throw new Error(`no network in this test: ${String(input)}`)
 }) as typeof fetch
 
-import { createHomeRooms, installWindowHostSwitch, promoteToPrimary, type HomeRooms } from '@/stores/home-rooms'
+import { createHomeRooms, HOME_ROOM_OPEN_TIMEOUT_MS, installWindowHostSwitch, promoteToPrimary, type HomeRooms } from '@/stores/home-rooms'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { clearHostSelect, peekHostSelect, takeHostSelect } from '@/lib/home-pending-select'
 import { createRoomTierManager, type RoomTierManager } from '@/lib/room-tiers'
@@ -67,6 +67,8 @@ function harness() {
   const revisions = new Map<string, boolean | Error>()
   const revisionProbes: Array<[string, string, string]> = []
   const knownServers: string[] = []
+  /** host key → knowServer waits on this (a server that answers late, or never). */
+  const serverGates = new Map<string, Promise<void>>()
   /** host key → its projects_changed handlers. */
   const projectsChanged = new Map<string, Set<() => void>>()
   /** host key → its agent_identity_changed handlers. */
@@ -132,6 +134,18 @@ function harness() {
     scopeFor,
     knowServer: async (hostKey) => {
       knownServers.push(hostKey)
+      await serverGates.get(hostKey)
+    },
+    serverLabel: (hostKey) => `label-of-${hostKey}`,
+    belowFloorText: (hostKey, version) => `old-${hostKey}-${version}`,
+    setTimer: (fn, ms) => {
+      const id = nextId++
+      timers.push({ at: now + ms, fn, every: null, id })
+      return id
+    },
+    clearTimer: (h) => {
+      const i = timers.findIndex((t) => t.id === h)
+      if (i >= 0) timers.splice(i, 1)
     },
     layoutRevisionSupported: async (scope, projectId, workspaceId) => {
       revisionProbes.push([scope.hostKey, projectId, workspaceId])
@@ -199,6 +213,7 @@ function harness() {
     revisions,
     revisionProbes,
     knownServers,
+    serverGates,
     projectsChanged,
     identityChanged,
     repairs,
@@ -395,6 +410,110 @@ describe('Home rooms (M4, M5)', () => {
     expect(entry.phase).toBe('error')
     expect(entry.error).toBe('B went away')
     expect(h.rooms.length).toBe(0)
+  })
+
+  describe('guard: a server that does not answer never leaves the row opening', () => {
+    const never = (): Promise<void> => new Promise<void>(() => {})
+    const late = (): { gate: Promise<void>; answer: () => void } => {
+      let answer = (): void => {}
+      const gate = new Promise<void>((r) => {
+        answer = r
+      })
+      return { gate, answer }
+    }
+    const phase = (): string | undefined => h.homeRooms.store.getState().entries['anna::b.test']?.phase
+
+    it(`no answer: an error after ${HOME_ROOM_OPEN_TIMEOUT_MS / 1000} s that names the server, and one log line with the step`, async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.serverGates.set('b.test', never())
+      void h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS - 1)
+      expect(phase()).toBe('resolving')
+      await h.advance(1)
+      const e = h.homeRooms.store.getState().entries['anna::b.test']
+      expect(e?.phase).toBe('error')
+      expect(e?.timedOut).toBe(true)
+      expect(e?.error).toBe('label-of-b.test didn’t answer in time.')
+      expect(h.rooms.length).toBe(0)
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/^\[home-rooms\] anna::b\.test no answer after \d+ s at server$/)])
+      warn.mockRestore()
+    })
+
+    it('a slow server that answers within the limit still opens', async () => {
+      const slow = late()
+      h.serverGates.set('b.test', slow.gate)
+      const opening = h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(9_000)
+      expect(phase()).toBe('resolving')
+      slow.answer()
+      const entry = await opening
+      expect(entry.phase).toBe('open')
+      expect(entry.timedOut).toBeFalsy()
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(phase()).toBe('open')
+    })
+
+    it('an answer after the limit still opens the room, from the error, by itself', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const slow = late()
+      h.serverGates.set('b.test', slow.gate)
+      const opening = h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(phase()).toBe('error')
+      await h.advance(3_000)
+      slow.answer()
+      const entry = await opening
+      expect(entry.phase).toBe('open')
+      expect(phase()).toBe('open')
+      expect(h.homeRooms.store.getState().entries['anna::b.test']?.timedOut).toBeFalsy()
+      expect(h.homeRooms.store.getState().entries['anna::b.test']?.error).toBeNull()
+      expect(h.rooms.length).toBe(1)
+      vi.restoreAllMocks()
+    })
+
+    it('Retry does not wait behind the hanging request: a fresh build opens, and the old one answering late is ignored', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const stuck = late()
+      h.serverGates.set('b.test', stuck.gate)
+      const first = h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(phase()).toBe('error')
+      h.serverGates.delete('b.test')
+      const retried = await h.homeRooms.retry('anna::b.test')
+      expect(retried?.phase).toBe('open')
+      expect(retried?.timedOut).toBeFalsy()
+      expect(h.rooms.length).toBe(1)
+      const generation = h.homeRooms.store.getState().entries['anna::b.test']?.generation
+      stuck.answer()
+      await first
+      await h.advance(0)
+      expect(phase()).toBe('open')
+      expect(h.rooms.length).toBe(1)
+      expect(h.homeRooms.store.getState().entries['anna::b.test']?.generation).toBe(generation)
+      expect(h.knownServers).toEqual(['b.test', 'b.test'])
+      vi.restoreAllMocks()
+    })
+
+    it('a late answer that turns out below the floor never switches the window: the failure keeps Switch to', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const slow = late()
+      h.serverGates.set('b.test', slow.gate)
+      h.floors.set('b.test', { belowFloor: true, version: '0.40.0' })
+      const opening = h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+      await h.advance(HOME_ROOM_OPEN_TIMEOUT_MS)
+      expect(phase()).toBe('error')
+      slow.answer()
+      await opening
+      await h.advance(0)
+      const e = h.homeRooms.store.getState().entries['anna::b.test']
+      expect(e?.phase).toBe('error')
+      expect(e?.timedOut).toBe(true)
+      expect(e?.error).toBe('old-b.test-0.40.0')
+      expect(h.belowFloor).toEqual([])
+      expect(h.promoted).toEqual([])
+      expect(h.rooms.length).toBe(0)
+      vi.restoreAllMocks()
+    })
   })
 
   it('the room’s project list follows its server’s projects_changed; closing the room stops listening', async () => {

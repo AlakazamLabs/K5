@@ -32,6 +32,7 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { useRemoteWarmPing } from '@/lib/remote-warm-ping'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
+import { serverLabelForKey } from '@/lib/home-switch'
 
 /** Keeps the shown room's connection to its server warm (no UI). */
 function RoomWarmPing({ scope, shown }: { scope: ServerScope; shown: boolean }): null {
@@ -154,13 +155,18 @@ function HotRoom({ entry, shown }: { entry: HomeRoomEntry; shown: boolean }): Re
   return <PinnedRoomShell key={`${entry.address}#${entry.generation}`} entry={entry} shown={shown} />
 }
 
+/** The pending row's buttons (Retry, Switch to). */
+const PENDING_BUTTON_CLASS = 'mt-2 border border-[var(--color-border)] px-3 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-white/[0.05] no-drag cursor-pointer'
+
 /** The shown row while it is not an open room yet (or could not open). */
 function PendingRoom({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
   const failure = useRoomFailure(entry.hostKey)
-  // The server came back: try the list again once it is usable.
+  // The server came back: try the list again once it is usable. Not after a
+  // server that did not answer in time (that would wait again): the person
+  // retries or switches the window to it.
   useEffect(() => {
-    if (entry.phase === 'error' && failure === null) void homeRooms.retry(entry.address)
-  }, [entry.phase, entry.address, failure])
+    if (entry.phase === 'error' && failure === null && !entry.timedOut) void homeRooms.retry(entry.address)
+  }, [entry.phase, entry.address, failure, entry.timedOut])
   const text =
     entry.phase === 'resolving'
       ? `Opening ${entry.label}…`
@@ -176,10 +182,20 @@ function PendingRoom({ entry }: { entry: HomeRoomEntry }): React.JSX.Element {
             {entry.phase !== 'resolving' && (
               <button
                 type="button"
-                className="mt-2 border border-[var(--color-border)] px-3 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-white/[0.05] no-drag cursor-pointer"
+                className={PENDING_BUTTON_CLASS}
                 onClick={() => void homeRooms.retry(entry.address)}
               >
                 Retry
+              </button>
+            )}
+            {entry.phase === 'error' && entry.timedOut && (
+              <button
+                type="button"
+                className={`${PENDING_BUTTON_CLASS} ml-2`}
+                data-room-timeout-switch=""
+                onClick={() => roomFailureActions(entry.hostKey).openServer()}
+              >
+                Switch to {serverLabelForKey(entry.hostKey)}
               </button>
             )}
           </div>

@@ -22,7 +22,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { createStore } from 'zustand/vanilla'
 import { HomeRemoteRooms } from './HomeRemoteRooms'
-import { useHomeRoomsStore, type HomeRoomEntry } from '@/stores/home-rooms'
+import { homeRooms, useHomeRoomsStore, type HomeRoomEntry } from '@/stores/home-rooms'
 import { DEFAULT_ROOM_TIER_CONFIG, roomTiers } from '@/lib/room-tiers'
 import { hostPool } from '@/lib/host-pool-instance'
 import type { HostEntry } from '@/lib/host-pool'
@@ -226,6 +226,34 @@ describe('remote rooms in Home (M4)', () => {
     render()
     expect(q(`[data-home-room-phase="error"] [data-room-failure]`).getAttribute('data-room-failure')).toBe('offline')
     expect(container.textContent).toContain('Couldn’t open Anna: connection refused')
+  })
+
+  it('guard: a server that did not answer in time: the reason, Retry and Switch to, and no retry by itself', () => {
+    hostPool.store.setState({ entries: { [KEY]: poolEntry({}) } })
+    const pickHost = vi.fn()
+    useConnectHostStore.setState({ pickHost } as never)
+    const retry = vi.spyOn(homeRooms, 'retry').mockResolvedValue(null)
+    const entry: HomeRoomEntry = {
+      address: `anna::${KEY}`,
+      hostKey: KEY,
+      label: 'Anna',
+      phase: 'error',
+      error: 'Box B didn’t answer in time.',
+      timedOut: true,
+      room: null,
+      access: null,
+      generation: 0,
+    }
+    useHomeRoomsStore.setState({ entries: { [entry.address]: entry }, shown: entry.address })
+    render()
+    expect(container.textContent).toContain('Couldn’t open Anna: Box B didn’t answer in time.')
+    expect(retry).not.toHaveBeenCalled()
+    const buttons = [...container.querySelectorAll('[data-home-room-phase="error"] button')].map((b) => b.textContent)
+    expect(buttons).toEqual(['Retry', 'Switch to Box B'])
+    act(() => (q('[data-room-timeout-switch]') as HTMLButtonElement).click())
+    expect(pickHost).toHaveBeenCalledTimes(1)
+    expect(pickHost.mock.calls[0][0]).toBe(B)
+    retry.mockRestore()
   })
 
   it('a warm room is not mounted (its grids are closed); a hidden hot room is mounted but hidden', () => {
