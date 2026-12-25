@@ -499,7 +499,19 @@ pub fn wait_until_main_process() {
         return;
     }
     let check = ["agents".to_string(), "check".to_string()];
-    ask_until_main(&|| crate::root_helper::call(&check, None).map(|_| ()), MAIN_TRIES, MAIN_EVERY);
+    let since = std::time::Instant::now();
+    let asked = ask_until_main(&|| crate::root_helper::call(&check, None).map(|_| ()), MAIN_TRIES, MAIN_EVERY);
+    let ms = since.elapsed().as_millis();
+    if asked < MAIN_TRIES {
+        log_debug!("[agents] the root helper answers this daemon after the take-over (asked {asked} time(s), {ms} ms)");
+    } else {
+        log_debug!(
+            "ERROR [agents] {ms} ms after the take-over this daemon still isn't the unit's main process for the root helper: \
+             agents that run already can't start anything new until {} is restarted (sudo systemctl restart {})",
+            k2_core::brand::PRODUCT_NAME,
+            crate::root_helper::own_unit().1
+        );
+    }
 }
 
 /// Ask until the answer isn't `caller_not_daemon` any more, at most `tries`
@@ -1949,6 +1961,49 @@ mod tests {
         assert!(early < took_over && took_over < lock && lock < late, "early {early}, taken over {took_over}, lock {lock}, late {late}");
         assert!(late < at("k2_core::db::init_home_database("), "before the database opens");
         assert!(late < at("crate::agent_isolation::adopt_after_db();"), "the survivors are adopted after it, as at any start");
+    }
+
+    /// Nothing starts for an agent before the successor's placement is
+    /// settled. Each of these can begin a session, a terminal, a job run, a
+    /// service or an App, or gives a held one back; all come later in the
+    /// start. (Every start for an agent also reads its fence from the
+    /// database, which isn't open yet.)
+    #[test]
+    fn nothing_starts_for_an_agent_before_the_placement_is_settled() {
+        let main = include_str!("daemon_main.rs");
+        let at = |needle: &str| main.find(needle).unwrap_or_else(|| panic!("daemon_main.rs has no {needle}"));
+        let settled = main.rfind("crate::agent_isolation::register_root_placement();").expect("the successor's");
+        for starts in [
+            "k2_core::db::init_home_database(",
+            // requests: the inherited listener isn't accepted from before this
+            "res = listener.accept() =>",
+            // agents that lived on, and their held terminals and sockets
+            "crate::ptyd_adopt::b0();",
+            "crate::ptyd_adopt::b1();",
+            "crate::ptyd_adopt::serve_adopted_cells();",
+            // messages that waited, and the pass that wakes workspaces
+            "delivery_journal::replay_on_boot();",
+            "after_ready_workspace_pass)",
+            // heartbeats and jobs
+            "heartbeat_monitor::spawn();",
+            "heartbeat_wait::spawn();",
+            "crate::jobs::boot();",
+            "crate::jobs::spawn_loop();",
+            // services, Apps, their schedules, desktops, other watchers
+            "publish_runtime::spawn();",
+            "crate::apps::supervisor::ensure_started();",
+            "crate::apps::cron::spawn_loop();",
+            "crate::grokbots_watch::start();",
+            "crate::desktop::managed::boot();",
+            "crate::desktop::virtual_desktop::boot();",
+        ] {
+            assert!(settled < at(starts), "{starts} comes before the placement is settled");
+        }
+        // The one door: a start's isolation is decided in this module only.
+        let me = include_str!("agent_isolation.rs");
+        let of = me.find("agent_cgroup::intent(ws, passthrough, fence,").expect("the session start");
+        let fence = me[..of].rfind("workspace_and_fence(").expect("its fence");
+        assert!(fence < of);
     }
 
     /// The first answers come from before systemd knows this process.
