@@ -228,11 +228,12 @@ describe('desktop tiles: the unread dot and the name', () => {
     expect(rule('.dsl-root .dsl-dot')).toMatch(/border-radius:\s*50%/)
   })
 
-  it('guard: the name is semibold whether or not something is unread, with no tracking', () => {
+  it('guard: the name is semibold whether or not something is unread (bold when selected), with no tracking', () => {
     const { container } = render(<DesktopRailTiles />)
     for (const id of ['new-notes', 'quiet-bot', 'work-bot']) {
-      const name = tile(container, id).querySelector<HTMLElement>('[data-tile-name]')!
-      expect(name.style.fontWeight, id).toBe('600')
+      const t = tile(container, id)
+      const name = t.querySelector<HTMLElement>('[data-tile-name]')!
+      expect(name.style.fontWeight, id).toBe(t.getAttribute('aria-current') === 'true' ? '700' : '600')
     }
     expect(rule('.dsl-root .dsl-name')).not.toMatch(/letter-spacing/)
   })

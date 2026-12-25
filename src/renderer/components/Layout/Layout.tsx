@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import TopBar from '../TopBar/TopBar'
 import type { TopBarRemoteServer } from '../TopBar/TopBarTitle'
 import IconRail from '../Sidebar/IconRail'
@@ -10,6 +10,8 @@ import { useSidebarFloorMotion } from './sidebar-floor-motion'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
 import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
 import { DesktopRailTiles, DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
+import { TILE_OPEN_EXTRA_PX } from '@/lib/desktop-mode/sidebar-tiles'
+import { useSidebarTilesExtraStore } from '@/stores/sidebar-tiles-extra'
 
 interface LayoutProps {
   /** Content for the primary sidebar (projects list) — shown when expanded */
@@ -43,6 +45,9 @@ interface LayoutProps {
    *  tiles, false the list, with or without Desktop mode. Unset (never
    *  chosen): Desktop mode decides, as above. */
   tilesChosen?: boolean | null
+  /** Home's own sidebar draws tiles (the open default width grows as the
+   *  Server view's tiles do). */
+  homeTiles?: boolean
 }
 
 export default function Layout({
@@ -57,13 +62,12 @@ export default function Layout({
   desktopMode = false,
   isWorkspaceRoom = false,
   sidebarTiles = rail === undefined,
-  tilesChosen = null
+  tilesChosen = null,
+  homeTiles = false
 }: LayoutProps): React.JSX.Element {
   // The saved width, raised to the setup checklist's floor while it shows.
   const sidebarWidth = useSidebarDisplayWidth()
-  // Moves to and from that floor with the list's fold (not at boot or on a drag).
   const sidebarRef = useRef<HTMLDivElement>(null)
-  useSidebarFloorMotion(sidebarRef, sidebarWidth)
   const isCollapsed = useSidebarStore((s) => s.isCollapsed)
 
   const leftPanelOpen = usePanelsStore((s) => s.leftPanelOpen)
@@ -73,6 +77,15 @@ export default function Layout({
   // turns on or off. With it off, every element and attribute is today's.
   const desktop = desktopMode && isWorkspaceRoom
   const tiles = sidebarTiles && (tilesChosen ?? desktop)
+  // Tiles a tiny bit larger: the default width is TILE_OPEN_EXTRA_PX wider
+  // while the open sidebar draws tiles (the store's default, so a drag
+  // starts from it); a width the person dragged is theirs.
+  const tilesExtra = tiles || homeTiles ? TILE_OPEN_EXTRA_PX : 0
+  useLayoutEffect(() => {
+    useSidebarTilesExtraStore.getState().set(tilesExtra)
+  }, [tilesExtra])
+  // Moves to and from the checklist's floor with the list's fold (not at boot or on a drag).
+  useSidebarFloorMotion(sidebarRef, sidebarWidth)
 
   // App shell — ST3: window inset + canvas layer (both flush/0 in Terminal)
   return (

@@ -17,7 +17,7 @@ import { showsNeedsYouRing } from '@/lib/agent-status'
 import ProjectAvatar from '@/components/Sidebar/ProjectAvatar'
 import { chamferCutFor } from '@/components/Thread/chamfer'
 import { ELLIPSIS } from '@/components/FileTree/middleEllipsis'
-import { TILE_LETTER_SCALE, cutRing, pillMarkPlace, pillMaxWidth, pillNameGap, tileMark, type TileMark, type TileMetrics } from '@/lib/desktop-mode/sidebar-tiles'
+import { PILL_BELOW, SELECTED_LINE_AT, TILE_LETTER_SCALE, underlineLength, TILE_RAIL_EXTRA_PX, cutRing, selectedLineColour, pillMarkPlace, pillMaxWidth, pillNameGap, tileMark, type TileMark, type TileMetrics } from '@/lib/desktop-mode/sidebar-tiles'
 import './desktop-sidebar-tiles.css'
 
 /** The rail is as wide as the window buttons (desktop-lights.css): the
@@ -25,7 +25,10 @@ import './desktop-sidebar-tiles.css'
  *  (`--k2-rail-w`, 78px, 84px where they are nudged in from a rounded
  *  corner), else the same rule here (the Windows strip, the web), never
  *  under today's 48px. */
-export const TILE_RAIL_WIDTH = 'var(--k2-rail-w, max(48px, calc(var(--dm-lights-end, 69px) + var(--dm-lights-gap, 9px))))'
+export const TILE_RAIL_BASE = 'var(--k2-rail-w, max(48px, calc(var(--dm-lights-end, 69px) + var(--dm-lights-gap, 9px))))'
+/** The tiles' rail: that width and TILE_RAIL_EXTRA_PX more (the window
+ *  buttons keep their place at its left). */
+export const TILE_RAIL_WIDTH = `calc(${TILE_RAIL_BASE} + ${TILE_RAIL_EXTRA_PX}px)`
 
 /** The element's laid-out width (0 until measured), and its width inside
  *  its edge lines (clientWidth; 0 until measured). */
@@ -47,6 +50,42 @@ export function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, n
     return () => ro.disconnect()
   }, [])
   return [ref, w, inner]
+}
+
+// ── The page colour (the selected line's contrast) ──────────────────────
+
+/** The sidebar's own fill as RGB, read once per look (a probe on the
+ *  nav's fill token; a translucent fill laid over the window colour).
+ *  Null where there is no page to read (tests). */
+let pageCache: { key: string; rgb: [number, number, number] | null } | null = null
+function readRgb(css: string): [number, number, number, number] | null {
+  const m = /rgba?\(([^)]+)\)/.exec(css)
+  if (!m) return null
+  const [r, g, b, a] = m[1].split(/[ ,/]+/).filter(Boolean).map(Number)
+  return [r, g, b, Number.isFinite(a) ? a : 1]
+}
+function pageRgb(): [number, number, number] | null {
+  if (typeof document === 'undefined') return null
+  const h = document.documentElement
+  const key = `${h.getAttribute('data-style')}|${h.getAttribute('data-scheme')}|${h.getAttribute('data-palette')}`
+  if (pageCache?.key === key) return pageCache.rgb
+  const probe = (bg: string): [number, number, number, number] | null => {
+    const el = document.createElement('span')
+    el.style.background = bg
+    document.body.appendChild(el)
+    const got = readRgb(getComputedStyle(el).backgroundColor)
+    el.remove()
+    return got
+  }
+  const fill = probe('var(--tile-fill, var(--color-bg-surface))')
+  const under = probe('var(--color-bg)')
+  let rgb: [number, number, number] | null = null
+  if (fill) {
+    const [r, g, b, a] = fill
+    rgb = a >= 1 || !under ? [r, g, b] : ([0, 1, 2].map((i) => Math.round(fill[i] * a + under[i] * (1 - a))) as [number, number, number])
+  }
+  pageCache = { key, rgb }
+  return rgb
 }
 
 // ── The name: shrunk, then cut at its end ───────────────────────────────
@@ -211,16 +250,27 @@ function RingedDisc({ box, disc, fill }: { box: number; disc: number; fill: stri
   )
 }
 
-/** The unread dot, the phone's: a plain dot (no ring) in the gap left of the
- *  picture, clear of it, centred on it. Accent unread, grey muted. */
-function UnreadDot({ m, muted, count }: { m: TileMetrics; muted: boolean; count: number }): React.JSX.Element {
+/** What the tile says is waiting: Thread messages unread (`count`, all
+ *  muted or not) and cards waiting on you (`waiting`), as the rows' badge. */
+export interface TileUnread {
+  count: number
+  muted: boolean
+  waiting?: number
+}
+
+/** The unread dot, the phone's: a plain dot (no ring) in the gap left of
+ *  the picture, clear of it, centred on it, for any number unread (accent;
+ *  grey muted). No figures and no orange on a tile: cards waiting on you
+ *  are the needs-you mark (open sidebar), and every count is words in the
+ *  tile's tip and accessible name. */
+function UnreadDot({ m, unread }: { m: TileMetrics; unread: TileUnread }): React.JSX.Element | null {
+  if (unread.count <= 0) return null
   return (
     <span
       className="dsl-dot"
-      data-tile-unread={muted ? 'muted' : 'unread'}
-      role="img"
-      aria-label={muted ? `${count} unread (muted)` : `${count} unread`}
-      style={{ left: -m.dotPull, top: (m.picture - m.dot) / 2, width: m.dot, height: m.dot, background: muted ? 'var(--dsl-muted)' : 'var(--dsl-unread)' }}
+      data-tile-unread={unread.muted ? 'muted' : 'unread'}
+      aria-hidden
+      style={{ left: -m.dotPull, top: (m.picture - m.dot) / 2, width: m.dot, height: m.dot, background: unread.muted ? 'var(--dsl-muted)' : 'var(--dsl-unread)' }}
     />
   )
 }
@@ -261,7 +311,7 @@ export interface TileViewProps {
   mark: TileMark | null
   /** The mark's own words (its tip and accessible name). */
   markTitle?: string
-  unread: { count: number; muted: boolean } | null
+  unread: TileUnread | null
   needsYou: boolean
   /** The name under the picture; without it the name is the tip. */
   named: boolean
@@ -289,6 +339,12 @@ export interface TileViewProps {
   action?: string | null
   /** More attributes for the tile's own button (the Home row's address). */
   attrs?: Record<string, string | undefined>
+  /** In a collapsed rail (by the rail's own style rule, no needs-you mark
+   *  or ring there). */
+  rail?: boolean
+  /** The row's own colour (the agent's avatar colour): the selected line's.
+   *  None: the accent. */
+  color?: string | null
 }
 
 /** One tile, from what it shows: the Server view's agents and every kind of
@@ -296,17 +352,19 @@ export interface TileViewProps {
 export function TileView(p: TileViewProps): React.JSX.Element {
   const tip = useTip()
   const { m, mark, unread, server, width, named } = p
-  // The phone's name: semibold whatever is unread (the dot says it).
-  const weight = 600
+  // The phone's name: semibold whatever is unread (the dot says it); the
+  // selected tile's a touch stronger.
+  const weight = p.selected ? 700 : 600
   const fit = named ? fittedName(p.name, m.name, weight, width - 8) : null
   // What the tile shows of the name ('' with no name drawn): the tip then
   // carries the whole name whatever the setting, as a cut-off name's does.
   const shown = fit ? fit.text : ''
   const markTitle = p.markTitle ?? ''
-  const hasUnread = !!unread && unread.count > 0
+  const waiting = unread?.waiting ?? 0
+  const hasUnread = !!unread && (unread.count > 0 || waiting > 0)
   // The state in the marks' own words (the rows' tips): the tip and the
   // accessible name both carry it, so a hover says what the mark means.
-  const said = [p.name, mark ? markTitle : '', hasUnread ? `${unread!.count} unread${unread!.muted ? ' (muted)' : ''}` : ''].filter(Boolean)
+  const said = [p.name, mark ? markTitle : '', unread && unread.count > 0 ? `${unread.count} unread${unread.muted ? ' (muted)' : ''}` : '', waiting > 0 ? `${waiting} waiting on you` : ''].filter(Boolean)
   const lead = p.zone ? `${p.zone} · ` : ''
   const on = server ? `on ${server}` : ''
   const label = lead + [...said, p.extraLabel ?? '', on].filter(Boolean).join(', ')
@@ -320,20 +378,24 @@ export function TileView(p: TileViewProps): React.JSX.Element {
       data-tile-dimmed={p.dimmed ? '' : undefined}
       data-row-drag-handle=""
       data-k2-focus=""
+      data-sel-line={SELECTED_LINE_AT}
       {...p.attrs}
       aria-current={p.selected ? 'true' : undefined}
       aria-label={label}
       title={shown !== p.name ? tipText : tip(tipText)}
       onClick={p.onOpen}
       onContextMenu={p.onContextMenu}
-      style={{ width, paddingTop: p.padY, paddingBottom: p.padY }}
+      style={{ width, paddingTop: p.padY, paddingBottom: p.padY, '--dsl-sel': p.color ? selectedLineColour(p.color, pageRgb()) : 'var(--color-accent-text)' } as CSSProperties}
     >
       <span className="dsl-plate" data-k2-chamfer="surface" aria-hidden />
       <span className="dsl-pic" style={{ width: m.picture, height: m.picture }}>
         {p.needsYou && <NeedsYouRing m={m} />}
         {p.avatar}
-        {hasUnread && <UnreadDot m={m} muted={unread!.muted} count={unread!.count} />}
+        {hasUnread && <UnreadDot m={m} unread={unread!} />}
         {mark && <TileMarkView mark={mark} m={m} title={markTitle} place={server ? pillMarkPlace(m.picture) : undefined} />}
+        {/* The selected line under the picture (SELECTED_LINE_AT 'picture'):
+            in the gap above the name, under the pill when there is one. */}
+        <span className="dsl-sel dsl-sel-pic" aria-hidden style={{ top: m.picture + (server ? PILL_BELOW + 1.5 : 2) }} />
         {server && (
           // The server pill: over the picture's bottom edge, centred, cut
           // with an ellipsis at the tile's width less a margin (the phone's
@@ -345,12 +407,16 @@ export function TileView(p: TileViewProps): React.JSX.Element {
         )}
       </span>
       {fit && (
-        <span
-          className="dsl-name"
-          data-tile-name=""
-          style={{ fontSize: fit.size, lineHeight: `${Math.round(m.name * 1.25)}px`, fontWeight: weight, marginTop: server ? Math.max(p.nameGap, pillNameGap(m.picture)) : p.nameGap, maxWidth: width - 8 }}
-        >
-          {shown}
+        // The name, and the selected line under it: as wide as the name.
+        <span className="dsl-label" style={{ maxWidth: width - 8 }}>
+          <span
+            className="dsl-name"
+            data-tile-name=""
+            style={{ fontSize: fit.size, lineHeight: `${Math.round(m.name * 1.25)}px`, fontWeight: weight, marginTop: server ? Math.max(p.nameGap, pillNameGap(m.picture)) : p.nameGap, maxWidth: width - 8 }}
+          >
+            {shown}
+          </span>
+          <span className="dsl-sel dsl-sel-name" aria-hidden style={{ width: underlineLength(m.picture) }} />
         </span>
       )}
     </button>
@@ -379,10 +445,11 @@ export function AgentTile({
       name={project.name}
       mark={mark}
       markTitle={mark === 'working' ? view.workingTitle || 'Working' : view.title}
-      unread={unread && unread.unread > 0 ? { count: unread.unread, muted: !!unread.muted } : null}
+      unread={unread && (unread.unread > 0 || unread.waiting > 0) ? { count: unread.unread, muted: !!unread.muted, waiting: unread.waiting } : null}
       needsYou={showsNeedsYouRing(view)}
       onOpen={() => onOpen(project)}
       onContextMenu={(e) => onContextMenu(e, project.id)}
+      color={project.color}
       avatar={
         <ProjectAvatar
           projectPath={project.path}

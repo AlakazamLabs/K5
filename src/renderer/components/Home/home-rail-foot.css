@@ -1,0 +1,26 @@
+/* Home's collapsed rail with tiles: its foot (the group icons, then the
+   search and + row) drawn over the end of the tile list, as the open nav's
+   foot is. The list runs on beneath it and is hidden there: the first
+   16px fade in, then the nav's own fill at full strength, so nothing under
+   the group icons can be read. Glass frosts it as the open nav's foot does
+   (the material's blur and saturation over a tint of the nav's fill);
+   Terminal draws its fill solid. Only on that foot (data-rail-foot-frost),
+   which only the tiles rail sets. */
+[data-rail-foot-frost] {
+  background: linear-gradient(to bottom, transparent 0, var(--tile-fill, var(--color-bg-surface)) 16px);
+}
+html[data-style="glass"] [data-rail-foot-frost] {
+  background: linear-gradient(to bottom, transparent 0, color-mix(in oklab, var(--tile-fill, var(--color-bg-surface)) 72%, transparent) 16px);
+  -webkit-backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
+  backdrop-filter: blur(var(--material-blur)) saturate(var(--material-saturate));
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 16px);
+  mask-image: linear-gradient(to bottom, transparent 0, black 16px);
+}
+html[data-style="terminal"] [data-rail-foot-frost] {
+  background: linear-gradient(to bottom, transparent 0, var(--color-bg-surface) 16px);
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-style="glass"] [data-rail-foot-frost] {
+    background: linear-gradient(to bottom, transparent 0, var(--color-bg-surface) 16px);
+  }
+}

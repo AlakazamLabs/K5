@@ -7,6 +7,7 @@ import {
 } from '../../shared/constants'
 import { isSetupChecklistShowing, isSetupNotFinished, useSetupChecklistShowing } from '@/stores/first-run'
 import { settingsGet } from '@/lib/daemon-settings'
+import { useSidebarTilesExtraStore } from '@/stores/sidebar-tiles-extra'
 import {
   getWindowLabel,
   isFocusWindowLabel,
@@ -21,9 +22,14 @@ interface SidebarState {
    *  `displayedSidebarWidth`: never under the setup checklist's floor
    *  while the checklist shows. */
   width: number
+  /** The person set `width` (a drag). False: the default, which is
+   *  `tilesExtra` wider while the open sidebar draws tiles. */
+  widthChosen: boolean
 
   toggle: () => void
   setWidth: (width: number) => void
+  /** The edge's double-click: back to the default (tiles' while they show). */
+  resetWidth: () => void
   collapse: () => void
   expand: () => void
   initFromSettings: () => Promise<void>
@@ -61,10 +67,19 @@ export function isSidebarResizing(): boolean {
   return resizing
 }
 
+/** The width before the checklist's floor: the person's own, else the
+ *  default (a little wider while the open sidebar draws tiles). Layout
+ *  draws this and a drag starts from it, so both read one number. */
+export function chosenOrDefaultWidth(s: Pick<SidebarState, 'width' | 'widthChosen'>, tilesExtra: number): number {
+  // A width set some other way than a drag (not the default) is kept too.
+  return s.widthChosen || s.width !== SIDEBAR_DEFAULT_WIDTH ? s.width : SIDEBAR_DEFAULT_WIDTH + tilesExtra
+}
+
 /** The sidebar's drawn width for this window. */
 export function useSidebarDisplayWidth(): number {
-  const saved = useSidebarStore((s) => s.width)
-  return displayedSidebarWidth(saved, useSetupChecklistShowing())
+  const extra = useSidebarTilesExtraStore((s) => s.px)
+  const base = useSidebarStore((s) => chosenOrDefaultWidth(s, extra))
+  return displayedSidebarWidth(base, useSetupChecklistShowing())
 }
 
 /** First chrome hydrate. Later sync:settings must not restamp collapsed
@@ -87,6 +102,7 @@ export function __resetSidebarChromeForTests(): void {
 export const useSidebarStore = create<SidebarState>((set, get) => ({
   isCollapsed: bootChrome?.sidebarCollapsed ?? false,
   width: SIDEBAR_DEFAULT_WIDTH,
+  widthChosen: false,
 
   // Until setup is finished (every step done or skipped), the nav doesn't
   // collapse (⌘B, the button, any caller), whether the list is open or
@@ -100,7 +116,10 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   },
 
   setWidth: (width: number) =>
-    set({ width: nextSavedSidebarWidth(get().width, width, isSetupChecklistShowing()) }),
+    set({ width: nextSavedSidebarWidth(chosenOrDefaultWidth(get(), useSidebarTilesExtraStore.getState().px), width, isSetupChecklistShowing()), widthChosen: true }),
+
+  resetWidth: () => set({ width: SIDEBAR_DEFAULT_WIDTH, widthChosen: false }),
+
 
   collapse: () => {
     if (isSetupNotFinished()) return

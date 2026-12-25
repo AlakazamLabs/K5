@@ -89,6 +89,8 @@ interface TileBox {
   width: number
   nameGap: number
   padY: number
+  /** The collapsed rail: no orange (TileView's `rail`). */
+  rail?: boolean
 }
 
 /** The workspace on this window's server a Home row is, or null. */
@@ -134,7 +136,7 @@ function AgentRowTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; 
 function OtherAgentTile({ home, row, box }: { home: Home; row: HomeRow; box: TileBox }): React.JSX.Element {
   const f = useOtherRowFacts(row)
   const mark = tileMark(f.view)
-  const unread = f.badges && f.badges.unread > 0 ? { count: f.badges.unread, muted: !!f.badges.muted } : null
+  const unread = f.badges && (f.badges.unread > 0 || f.badges.waiting > 0) ? { count: f.badges.unread, muted: !!f.badges.muted, waiting: f.badges.waiting } : null
   return (
     <TileView
       id={row.address}
@@ -148,6 +150,7 @@ function OtherAgentTile({ home, row, box }: { home: Home; row: HomeRow; box: Til
       selected={f.isActive}
       dimmed={f.status.kind === 'offline' || f.status.kind === 'not-found'}
       server={f.place}
+      color={f.color}
       action={f.title}
       attrs={{ 'data-home-tile': row.address, 'data-row-status': f.status.kind }}
       onOpen={() => {
@@ -251,6 +254,7 @@ function GrokTile({ home, row, box }: { home: Home; row: HomeRow; box: TileBox }
       unread={null}
       needsYou={false}
       selected={selected}
+      color={color}
       attrs={{ 'data-home-tile': row.address }}
       onOpen={() => {
         if (agentId) useGrokBotsStore.getState().openChat({ hostKey, agentId })
@@ -402,7 +406,7 @@ export const HomeRailTiles = memo(function HomeRailTiles({ home, rows, preview =
   const inner = measuredInner || 76
   const m = tileMetrics(railPicture(inner))
   const padY = 6
-  const box: TileBox = { m, width: Math.max(0, inner - 8), nameGap: Math.max(3, Math.round((8 * m.picture) / BASE_PICTURE)), padY }
+  const box: TileBox = { m, width: Math.max(0, inner - 8), nameGap: Math.max(3, Math.round((8 * m.picture) / BASE_PICTURE)), padY, rail: true }
   const gap = Math.max(0, m.rowGap - 2 * padY)
   const pinCount = rows.filter(isPinned).length
   return (
@@ -411,6 +415,7 @@ export const HomeRailTiles = memo(function HomeRailTiles({ home, rows, preview =
       className="dsl-root flex w-full flex-col items-center"
       style={{ gap, paddingTop: 4, paddingBottom: 8 }}
       data-home-rail-tiles={preview ? 'preview' : ''}
+      data-tiles-rail=""
       data-dsl-metrics={JSON.stringify({ ...m, inner, column: box.width, tileGap: gap })}
     >
       {rows.map((row, i) => [

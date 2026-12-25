@@ -1,7 +1,7 @@
 import { useCallback, useRef } from 'react'
-import { displayedSidebarWidth, setSidebarResizing, useSidebarStore } from '@/stores/sidebar'
+import { chosenOrDefaultWidth, displayedSidebarWidth, setSidebarResizing, useSidebarStore } from '@/stores/sidebar'
 import { isSetupChecklistShowing } from '@/stores/first-run'
-import { SIDEBAR_DEFAULT_WIDTH } from '../../../shared/constants'
+import { useSidebarTilesExtraStore } from '@/stores/sidebar-tiles-extra'
 
 export default function ResizeHandle(): React.JSX.Element {
   const setWidth = useSidebarStore((s) => s.setWidth)
@@ -16,7 +16,9 @@ export default function ResizeHandle(): React.JSX.Element {
       const startX = e.clientX
       // From the width on screen (the checklist's floor may be drawn over a
       // narrower saved width); the store clamps and keeps the saved width.
-      const startWidth = displayedSidebarWidth(useSidebarStore.getState().width, isSetupChecklistShowing())
+      // The width Layout draws (the default is a little wider while tiles
+      // show), so a drag never jumps.
+      const startWidth = displayedSidebarWidth(chosenOrDefaultWidth(useSidebarStore.getState(), useSidebarTilesExtraStore.getState().px), isSetupChecklistShowing())
 
       const handleMouseMove = (moveEvent: MouseEvent): void => {
         if (!isDragging.current) return
@@ -41,9 +43,10 @@ export default function ResizeHandle(): React.JSX.Element {
     [setWidth]
   )
 
+  // Back to the default (the tiles' default while they show).
   const handleDoubleClick = useCallback(() => {
-    setWidth(SIDEBAR_DEFAULT_WIDTH)
-  }, [setWidth])
+    useSidebarStore.getState().resetWidth()
+  }, [])
 
   return (
     <div

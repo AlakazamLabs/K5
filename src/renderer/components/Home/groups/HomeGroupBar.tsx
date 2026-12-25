@@ -60,6 +60,11 @@ import { GROUPS_LABEL } from './group-copy'
 import './home-groups.css'
 import { useTip } from '@/lib/tip'
 
+/** The two-column bar's side room: the pair rows' 8px, then half of their
+ *  32px buttons less half a group target, so both columns share their
+ *  centres (8 + 16 - 11 = 13). */
+const GROUP_PAIR_INSET_PX = 8 + 32 / 2 - GROUP_BAR_TARGET_PX / 2
+
 export interface GroupBarItem {
   id: string
   name: string
@@ -113,6 +118,11 @@ export interface HomeGroupBarProps {
   swipe?: SwipeProgress
   /** `vertical` in the collapsed rail. */
   orientation?: 'horizontal' | 'vertical'
+  /** Upright only: two groups to a row (the tiles' wider rail), each
+   *  column centred on the pair rows' controls (… / search, » / +), in
+   *  reading order, an odd last one at the left; ↑/↓ move a row, ←/→ one
+   *  group. */
+  columns?: 1 | 2
   /** Controlled dialog state (the nav header's "…" opens it too). */
   editing?: GroupEditing | null
   onEditingChange?(next: GroupEditing | null): void
@@ -176,6 +186,7 @@ export default function HomeGroupBar({
   onReorderGroups,
   swipe: swipeProp,
   orientation = 'horizontal',
+  columns = 1,
   editing: editingProp,
   onEditingChange,
   shortcutLabel,
@@ -196,6 +207,7 @@ export default function HomeGroupBar({
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [groupTip, setGroupTip] = useState<{ id: string; el: HTMLElement; keyboard: boolean } | null>(null)
   const vertical = orientation === 'vertical'
+  const grid = vertical && columns === 2
   const liveSwipe = useGroupSwipeStore((s) => s.swipe)
   const swipe = swipeProp !== undefined ? swipeProp : liveSwipe
   const armed = swipeArmed(swipe)
@@ -285,10 +297,29 @@ export default function HomeGroupBar({
       >
         <div
           ref={scrollerRef}
-          className={`relative flex min-h-0 min-w-0 items-center [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
-            vertical ? 'flex-col overflow-y-auto overflow-x-hidden' : 'h-[var(--k2-group-target)] flex-row overflow-x-auto overflow-y-hidden'
-          }`}
-          style={vertical ? { maxHeight: GROUP_RAIL_MAX_PX, gap: GROUP_BAR_TARGET_GAP_PX } : { gap: GROUP_BAR_TARGET_GAP_PX }}
+          className={
+            grid
+              ? 'relative grid w-full min-h-0 min-w-0 justify-items-center overflow-y-auto overflow-x-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+              : `relative flex min-h-0 min-w-0 items-center [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+                  vertical ? 'flex-col overflow-y-auto overflow-x-hidden' : 'h-[var(--k2-group-target)] flex-row overflow-x-auto overflow-y-hidden'
+                }`
+          }
+          style={
+            grid
+              ? {
+                  maxHeight: GROUP_RAIL_MAX_PX,
+                  rowGap: GROUP_BAR_TARGET_GAP_PX,
+                  gridTemplateColumns: `repeat(2, ${GROUP_BAR_TARGET_PX}px)`,
+                  justifyContent: 'space-between',
+                  // Each column's centre on the pair rows' controls' centres
+                  // (their 32px buttons RAIL_PAIR_PAD_PX in from each side).
+                  paddingInline: GROUP_PAIR_INSET_PX,
+                }
+              : vertical
+                ? { maxHeight: GROUP_RAIL_MAX_PX, gap: GROUP_BAR_TARGET_GAP_PX }
+                : { gap: GROUP_BAR_TARGET_GAP_PX }
+          }
+          data-group-bar-columns={grid ? '2' : undefined}
           data-group-bar-scroller=""
         >
           {groups.map((g, i) => {
@@ -334,7 +365,14 @@ export default function HomeGroupBar({
                 onKeyDown={(e) => {
                   const back = vertical ? 'ArrowUp' : 'ArrowLeft'
                   const fwd = vertical ? 'ArrowDown' : 'ArrowRight'
-                  if (e.key === back || e.key === fwd) {
+                  if (grid && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+                    // Two to a row: ←/→ one group, ↑/↓ a row (reading order).
+                    e.preventDefault()
+                    focusSibling(e.currentTarget, e.key === 'ArrowRight' ? 1 : -1)
+                  } else if (grid && (e.key === back || e.key === fwd)) {
+                    e.preventDefault()
+                    focusSibling(e.currentTarget, e.key === fwd ? 2 : -2)
+                  } else if (e.key === back || e.key === fwd) {
                     e.preventDefault()
                     focusSibling(e.currentTarget, e.key === fwd ? 1 : -1)
                   } else if (e.key === 'Home' || e.key === 'End') {

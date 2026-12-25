@@ -165,6 +165,7 @@ export default function AgentsShell({
       isWorkspaceRoom={isWorkspaceRoom}
       sidebarTiles={!onHome}
       tilesChosen={view.server === null ? null : view.server === 'tiles'}
+      homeTiles={onHome && homeTiles}
     >
       <RoomSlot visible={remote !== null && overlay === null} />
       {grok !== null && <GrokBotChatView key={`${grok.hostKey}|${grok.agentId}`} hostKey={grok.hostKey} agentId={grok.agentId} />}

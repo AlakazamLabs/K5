@@ -18,7 +18,10 @@ import { useCommandPaletteStore } from '@/stores/command-palette'
 import { isWebClient } from '@/lib/is-web'
 import { activeHomeHostKey, findWorkspaceForRow, parseHomeAddress } from '@/lib/home-address'
 import { useHomeRowAvatar, useHomeRowColor } from '@/lib/home-avatars'
-import { ProjectIcon, RAIL_TOP_ROW_CLASS } from '@/components/Sidebar/IconRail'
+import { ProjectIcon, RAIL_FOOT_ROW_CLASS, RAIL_PAIR_TOP_CLASS, RAIL_TOP_ROW_CLASS } from '@/components/Sidebar/IconRail'
+import { ScrollEdgeFrame } from '@/components/ui/ScrollEdgeFade'
+import './home-rail-foot.css'
+import { GROUP_BAR_TARGET_PX, GROUP_RAIL_VISIBLE_MAX } from './groups/group-bar-look'
 import ProjectAvatar, { cachedProjectIcon } from '@/components/Sidebar/ProjectAvatar'
 import { DoubleChevron } from '@/components/Sidebar/SidebarCollapseButton'
 import { NavFooterPlus } from '@/components/Sidebar/NavFooterButton'
@@ -28,7 +31,7 @@ import { NAV_PALETTE_LABEL } from './HomeNavFooter'
 import { AddToHomeHost } from './AddToHomeModal'
 import { useHomeAddPickerStore, useRowStatus } from './home-room'
 import { SetupChecklistRailButton } from '@/components/SetupChecklist/SetupChecklist'
-import { OTHER_SERVER_AVATAR_COLOR, homeRowContextMenu, openOtherHomeRow } from './HomeSidebar'
+import { HOME_NAV_EDGE_TINT, OTHER_SERVER_AVATAR_COLOR, homeRowContextMenu, openOtherHomeRow } from './HomeSidebar'
 import HomeGroupBar from './groups/HomeGroupBar'
 import GroupNameFlash from './groups/GroupNameFlash'
 import { displayRows, isPinned } from '@/lib/home-row-order'
@@ -43,6 +46,9 @@ import { TILE_RAIL_WIDTH } from '@/components/DesktopMode/SidebarTile'
 import { HomeRailTiles } from './HomeTiles'
 
 const RAIL_WIDTH = 48
+/** The tiles rail's foot fades in over this many px above the group icons,
+ *  then hides the list under them (home-rail-foot.css). */
+const FOOT_FADE_PX = 16
 
 /** A row that isn't a workspace on the connected server: another server's
  *  agent, a person or channel, a Grok Bot. Lit like `ProjectIcon` while it
@@ -220,6 +226,10 @@ export default function HomeIconRail({ tiles = false }: { tiles?: boolean } = {}
   // As the nav: the icons draw a switched-to group in the background.
   const home = useDeferredValue(useHomesStore(selectedHome))
   const groups = useHomeGroups()
+  // With tiles the group icons sit over the list's foot: as tall as their
+  // rows (two to a row, five rows at most) and their padding.
+  const footOverlap = 8 + Math.min(GROUP_RAIL_VISIBLE_MAX, Math.ceil(groups.bar.groups.length / 2)) * GROUP_BAR_TARGET_PX
+  // The foot's own fade above them (home-rail-foot.css: 16px, then solid).
   return (
     <div
       data-material="tile"
@@ -231,6 +241,38 @@ export default function HomeIconRail({ tiles = false }: { tiles?: boolean } = {}
     >
       {/* Top: » (open the nav) in the tab strip's top row, as the open
           nav's « is; … (the Groups dialog) under the row's line. */}
+      {tiles ? (
+        // The tiles' rail is wide enough for one row, as the open nav's top
+        // row: … (the Groups dialog) at the left, » (open the nav) at the
+        // right; the tiles start under it.
+        <div className="flex w-full flex-shrink-0 flex-col items-center mb-1" data-home-rail-top="">
+          <div className={RAIL_PAIR_TOP_CLASS} data-rail-top-row="" data-home-rail-top-row="tiles">
+            <button
+              type="button"
+              data-k2-focus=""
+              data-group-edit-open=""
+              className={RAIL_BUTTON_CLASS}
+              onClick={() => groups.editCurrent()}
+              title={tip(`Edit groups (${groups.current.name})`)}
+              aria-label={`Edit groups (${groups.current.name})`}
+              aria-haspopup="dialog"
+            >
+              <EllipsisIcon size={K2_ICON_PX} strokeWidth={K2_ICON_STROKE} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true" focusable="false" />
+            </button>
+            <button
+              type="button"
+              data-k2-focus=""
+              data-home-rail-open=""
+              className={RAIL_BUTTON_CLASS}
+              onClick={() => useSidebarStore.getState().expand()}
+              title={tip('Open workspaces sidebar')}
+              aria-label="Open workspaces sidebar"
+            >
+              <DoubleChevron direction="right" className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      ) : (
       <div className="flex w-full flex-shrink-0 flex-col items-center mb-1" data-home-rail-top="">
         <div className={RAIL_TOP_ROW_CLASS} data-rail-top-row="">
           <button
@@ -258,6 +300,7 @@ export default function HomeIconRail({ tiles = false }: { tiles?: boolean } = {}
           <EllipsisIcon size={K2_ICON_PX} strokeWidth={K2_ICON_STROKE} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true" focusable="false" />
         </button>
       </div>
+      )}
 
       <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden" data-home-rail-stage="" data-group-swipe-stage="">
         <GroupSwipeStrip
@@ -265,22 +308,44 @@ export default function HomeIconRail({ tiles = false }: { tiles?: boolean } = {}
           groupId={home.id}
           renderNeighbour={(g) => (tiles && g.rows.length > 0 ? <HomeRailTiles home={g} rows={displayRows(g)} preview /> : <RailRowShells home={g} />)}
         >
-          <div className="flex-1 flex flex-col items-center gap-0.5 overflow-y-auto overflow-x-hidden w-full" data-group-swipe-scroller="">
-            {tiles && home.rows.length > 0 ? <HomeRailTiles home={home} rows={displayRows(home)} /> : <RailRows home={home} />}
-          </div>
+          {tiles && home.rows.length > 0 ? (
+            // The tiles run on under the group icons and fade out there, as
+            // the open nav's list does (its bottom band, each Style's own).
+            <ScrollEdgeFrame
+              className="flex-1 min-h-0 w-full"
+              scrollClassName="overflow-y-auto overflow-x-hidden"
+              scrollStyle={{ paddingBottom: footOverlap + FOOT_FADE_PX + 4, scrollPaddingBottom: footOverlap + FOOT_FADE_PX }}
+              tint={HOME_NAV_EDGE_TINT}
+              bottomEdgeHeight={`${FOOT_FADE_PX}px`}
+            >
+              <HomeRailTiles home={home} rows={displayRows(home)} />
+            </ScrollEdgeFrame>
+          ) : (
+            <div className="flex-1 flex flex-col items-center gap-0.5 overflow-y-auto overflow-x-hidden w-full" data-group-swipe-scroller="">
+              <RailRows home={home} />
+            </div>
+          )}
         </GroupSwipeStrip>
       </div>
 
-      <div className="flex flex-col items-center mt-1 flex-shrink-0" data-nav-rail-actions="">
+      <div
+        className={tiles ? 'relative z-[1] flex w-full flex-shrink-0 flex-col items-center' : 'flex flex-col items-center mt-1 flex-shrink-0'}
+        style={tiles ? { marginTop: -(footOverlap + FOOT_FADE_PX), paddingTop: FOOT_FADE_PX } : undefined}
+        data-nav-rail-actions=""
+        data-rail-foot-frost={tiles ? '' : undefined}
+      >
         {/* The group icons, upright (no divider). The name
-            flashes beside it after a switch (no room for it here). */}
-        <div className="relative mb-1 w-full pt-1 flex justify-center">
-          <HomeGroupBar {...groups.bar} orientation="vertical" />
+            flashes beside it after a switch (no room for it here). With
+            tiles: drawn over the list's foot, the list fading under them. */}
+        <div className={tiles ? 'relative w-full pt-1 pb-1 flex justify-center' : 'relative mb-1 w-full pt-1 flex justify-center'}>
+          <HomeGroupBar {...groups.bar} orientation="vertical" columns={tiles ? 2 : 1} />
           <GroupNameFlash id={groups.current.id} name={groups.current.name} />
         </div>
         <SetupChecklistRailButton />
         {/* Bottom: the one search (the command palette), then + (Add to Home). */}
-        <div className="flex flex-col items-center gap-0.5 mt-1" data-home-rail-bottom="">
+        {/* The tiles' wider rail: the top row mirrored, search at the left
+            and + at the right, under the group icons' two columns. */}
+        <div className={tiles ? RAIL_FOOT_ROW_CLASS : 'flex flex-col items-center gap-0.5 mt-1'} data-home-rail-bottom={tiles ? 'row' : ''} data-rail-foot-row={tiles ? '' : undefined}>
           <button
             type="button"
             data-k2-focus=""

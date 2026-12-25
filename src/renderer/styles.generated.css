@@ -1745,6 +1745,19 @@ html[data-style="glass"][data-squircle="native"]:not([data-zen-root]) {
   background: var(--color-border);
   pointer-events: none;
 }
+/* The tiles rails' foot row, the top row mirrored: the same short line,
+   above it. */
+[data-style="glass"] [data-rail-foot-row]:not([data-zen-root] *) { position: relative; border-top-width: 0; }
+[data-style="glass"] [data-rail-foot-row]:not([data-zen-root] *)::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 0;
+  height: 1px;
+  background: var(--color-border);
+  pointer-events: none;
+}
 /* The nav's bottom band floats its controls; no rule above them. */
 [data-style="glass"] [data-nav-footer]:not([data-zen-root] *) { border-top-color: transparent; border-image: none; }
 

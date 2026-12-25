@@ -340,11 +340,14 @@ function selEdgeFor(style: string, scheme: string): string | null {
 }
 
 describe('desktop sidebar tiles: the selected tile stands out', () => {
-  it("guard: the selected tile's plate draws the selection edge, its width given to Terminal's cut", () => {
-    const rule = tilesCss().find(([sel]) => sel.split(',').some((p) => /\.dsl-root \.dsl-tile\[aria-current="true"\] > \.dsl-plate$/.test(p.trim())))
-    expect(rule, 'the selected plate rule').toBeTruthy()
-    expect(rule![1]).toMatch(/border-color:\s*var\(--dsl-sel-edge\)/)
-    expect(rule![1]).toMatch(/--k2-ch-bw:\s*1px/)
+  it("guard: the selected tile keeps the hover's fill with no edge, and a line in the agent's colour under its name", () => {
+    const plate = tilesCss().find(([sel]) => sel.split(',').some((p) => /\.dsl-root \.dsl-tile\[aria-current="true"\] > \.dsl-plate$/.test(p.trim())))
+    expect(plate, 'the selected plate rule').toBeTruthy()
+    expect(plate![1]).toMatch(/background:\s*var\(--dsl-plate-hover\)/)
+    expect(plate![1]).not.toMatch(/border/)
+    const line = tilesCss().find(([sel]) => sel.trim() === '.dsl-root .dsl-tile[aria-current="true"] .dsl-sel')
+    expect(line, 'the selected line rule').toBeTruthy()
+    expect(line![1]).toMatch(/background:\s*var\(--dsl-sel\)/)
   })
 
   const LOOKS: Array<[string, string, string, string]> = [

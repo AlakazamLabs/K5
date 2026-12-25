@@ -42,6 +42,18 @@ const RAIL_WIDTH = 48
  *  as the tab strip's own », and the line runs on from the room's tab bar.
  *  The rail has no top padding, so nothing sits above it. */
 export const RAIL_TOP_ROW_CLASS = `flex ${TAB_STRIP_HEIGHT} w-full flex-shrink-0 items-center justify-center border-b border-[var(--color-border)]`
+/** The tiles rails' two-control rows (… and » at the top, search and + at
+ *  the foot): ONE layout for both, so their controls share x positions:
+ *  the tab strip's height, RAIL_PAIR_PAD_PX in from each side, each control
+ *  centred in a 32px slot at its end (whatever its own width: Glass's
+ *  frost buttons draw narrower). */
+export const RAIL_PAIR_PAD_PX = 8
+export const RAIL_PAIR_ROW_CLASS = `grid ${TAB_STRIP_HEIGHT} w-full flex-shrink-0 grid-cols-[32px_1fr_32px] items-center justify-items-center px-2 [&>:nth-child(2)]:col-start-3`
+/** The top pair row: its line under it (the rails' top row line). */
+export const RAIL_PAIR_TOP_CLASS = `${RAIL_PAIR_ROW_CLASS} border-b border-[var(--color-border)]`
+/** The foot pair row, the top row mirrored: its line above it, the same
+ *  colour, inset and length (Glass draws both short: data-rail-foot-row). */
+export const RAIL_FOOT_ROW_CLASS = `${RAIL_PAIR_ROW_CLASS} border-t border-[var(--color-border)]`
 
 export function ProjectIcon({
   project,

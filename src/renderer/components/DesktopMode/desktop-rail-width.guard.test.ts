@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { TRAFFIC_LIGHT_CLUSTER_RIGHT_PX } from '@/lib/desktop-chrome'
 import { desktopLightsNudge } from '@/lib/desktop-mode/desktop-lights'
-import { railPicture } from '@/lib/desktop-mode/sidebar-tiles'
+import { TILE_RAIL_EXTRA_PX, railPicture } from '@/lib/desktop-mode/sidebar-tiles'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const read = (rel: string): string => readFileSync(join(HERE, rel), 'utf8')
@@ -93,7 +93,7 @@ const shell = decls('[data-desktop-shell]')
 const glassShell = decls('html[data-style="glass"] [data-desktop-shell]')
 const macShell = decls('[data-desktop-shell][data-lights="sidebar"]')
 const looks = { terminal: shell, glass: { ...shell, ...glassShell } } as const
-const tilesRail = /export const TILE_RAIL_WIDTH = '([^']+)'/.exec(read('SidebarTile.tsx'))?.[1] ?? ''
+const tilesRail = /export const TILE_RAIL_BASE = '([^']+)'/.exec(read('SidebarTile.tsx'))?.[1] ?? ''
 
 describe('the collapsed rail: as wide as the window buttons', () => {
   it('guard: on macOS the rail is 78px in Terminal and 84px in Glass at 100%', () => {
@@ -118,6 +118,16 @@ describe('the collapsed rail: as wide as the window buttons', () => {
     }
     // Nothing set at all (no shell): still the Terminal width, never under 48px.
     expect(px(resolve(tilesRail, {}))).toBe(78)
+  })
+
+  it('guard: the tiles\' rail is TILE_RAIL_EXTRA_PX (8px) wider than the buttons need (86px Terminal, 92px Glass on macOS), its pictures with it', () => {
+    expect(TILE_RAIL_EXTRA_PX).toBe(8)
+    expect(read('SidebarTile.tsx')).toContain('export const TILE_RAIL_WIDTH = `calc(${TILE_RAIL_BASE} + ${TILE_RAIL_EXTRA_PX}px)`')
+    const terminal = px(resolve(tilesRail, { ...looks.terminal, ...macShell })) + TILE_RAIL_EXTRA_PX
+    const glass = px(resolve(tilesRail, { ...looks.glass, ...macShell })) + TILE_RAIL_EXTRA_PX
+    expect([terminal, glass]).toEqual([86, 92])
+    expect(railPicture(terminal - 1)).toBe(55)
+    expect(railPicture(glass - 2)).toBe(58)
   })
 
   it('guard: the pictures shrink with it (49px, 52px: equal room each side, the unread dot in it) and each tile keeps a 44px target', () => {

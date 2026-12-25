@@ -15,6 +15,14 @@ export function half(x: number): number {
   return Math.round(x * 2) / 2
 }
 
+/** Tiles a tiny bit larger than the window buttons' rail and the list's
+ *  sidebar (the owner, 12-24): the collapsed rail with tiles is this much
+ *  wider than the buttons need, and the open sidebar's default width this
+ *  much wider while it draws tiles (a width the person dragged is kept).
+ *  0 turns either back. */
+export const TILE_RAIL_EXTRA_PX = 8
+export const TILE_OPEN_EXTRA_PX = 8
+
 /** The phone's picture, the base every tile size scales from. */
 export const BASE_PICTURE = 74
 
@@ -298,4 +306,60 @@ export function dropMarkAt(items: readonly ZoneItemBox[], gap: number, origin: {
   if (at && before) return { kind: 'h', top: (before.bottom + at.top) / 2 - origin.top }
   if (at) return { kind: 'h', top: Math.max(at.top - origin.top, DROP_CAP_HALF) }
   return before ? { kind: 'h', top: before.bottom - origin.top - DROP_CAP_HALF } : null
+}
+
+// ── The selected tile's line (the owner, 12-24) ──────────────────────────
+
+/** Where the selected tile's line sits: under the name (the default) or
+ *  under the picture. One switch (TileView's `data-sel-line`). */
+export type SelectedLineAt = 'name' | 'picture'
+export const SELECTED_LINE_AT: SelectedLineAt = 'name'
+
+type Rgb = [number, number, number]
+
+function hexRgb(hex: string): Rgb | null {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
+  if (!m) return null
+  const n = parseInt(m[1], 16)
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+function lum([r, g, b]: Rgb): number {
+  const ch = (c: number): number => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+}
+
+/** WCAG contrast of two colours. */
+export function contrastOf(a: Rgb, b: Rgb): number {
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p)
+  return (x + 0.05) / (y + 0.05)
+}
+
+/** The agent's own colour for the selected line, at 3:1 on the page: as
+ *  it is when it holds 3:1, else moved toward white on a dark page and
+ *  toward black on a light one, 10% at a time, until it does. A colour
+ *  that isn't `#rrggbb` (a token) or an unknown page is used as it is. */
+export function selectedLineColour(colour: string, page: Rgb | null): string {
+  const c = hexRgb(colour)
+  if (!c || !page) return colour
+  const toward: Rgb = lum(page) < 0.5 ? [255, 255, 255] : [0, 0, 0]
+  for (let t = 0; t <= 10; t++) {
+    const mix = c.map((v, i) => Math.round(v + ((toward[i] - v) * t) / 10)) as Rgb
+    if (contrastOf(mix, page) >= 3) return `#${mix.map((v) => v.toString(16).padStart(2, '0')).join('')}`
+  }
+  return colour
+}
+
+/** The selected line's one length, the same for every agent: UNDERLINE_PX
+ *  on the open grid's tile at the sidebar's default width (with tiles) and
+ *  never longer anywhere (the rails' larger pictures too); a smaller
+ *  picture (a narrow grid, the small Active tiles) shortens it in
+ *  proportion, never under 20px. 2px thick, round ends (the stylesheet). */
+export const UNDERLINE_PX = 32
+export const UNDERLINE_REF_PICTURE = 46
+export function underlineLength(picture: number): number {
+  return Math.max(20, Math.min(UNDERLINE_PX, Math.round((UNDERLINE_PX * picture) / UNDERLINE_REF_PICTURE)))
 }

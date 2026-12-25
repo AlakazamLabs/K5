@@ -103,7 +103,8 @@ describe('desktop sidebar tiles: styles', () => {
     const washed = (state: string, token: string): boolean =>
       rules.some(([sel, body]) => sel.split(',').some((p) => p.includes(state) && p.includes('.dsl-tri-wash')) && body.includes(`fill: var(${token})`) && body.includes(`stroke: var(${token})`))
     expect(washed(':hover', '--dsl-plate-hover')).toBe(true)
-    expect(washed('[aria-current="true"]', '--dsl-plate')).toBe(true)
+    // Selected keeps the hover's fill, so the hover's wash over the backing.
+    expect(washed('[aria-current="true"]', '--dsl-plate-hover')).toBe(true)
   })
 })
 
@@ -115,17 +116,16 @@ describe('desktop sidebar tiles: keyboard focus on the selected tile', () => {
     return m ? Number(m[1]) : null
   }
 
-  it("guard: in Glass the focused selected tile's ring is its own, outside the selected edge with a gap", () => {
+  it("guard: in Glass the focused selected tile's ring is its own, out from the tile with a gap", () => {
     const ring = rules.filter((r) => r.sel.split(',').some((p) => /html\[data-style="glass"\]/.test(p) && p.includes('.dsl-tile[aria-current="true"]:focus-visible::after')))
     expect(ring).toHaveLength(1)
     const body = ring[0].body
     // The app's ring: 2px in the accent's text strength.
     expect(body).toMatch(/box-shadow:\s*inset 0 0 0 2px var\(--color-accent-text\)/)
-    // Moved out past the selected edge (1px, on the plate at the tile's box), leaving a gap of the page between.
+    // Moved out from the tile's box (the selected plate is the hover's fill,
+    // with no edge), leaving a gap of the page between.
     const out = -(px(body, 'inset') ?? 0)
-    const edge = rules.find((r) => r.sel === '.dsl-root .dsl-tile[aria-current="true"] > .dsl-plate')?.body ?? ''
-    expect(edge).toMatch(/border-color:\s*var\(--dsl-sel-edge\)/)
-    expect(edge).toMatch(/--k2-ch-bw:\s*1px/)
+    expect(rules.find((r) => r.sel === '.dsl-root .dsl-tile[aria-current="true"] > .dsl-plate')?.body ?? '').not.toMatch(/border-color/)
     expect(out - 2).toBeGreaterThanOrEqual(1)
     // ...and never past the rail: the column sits 3.5px in from each side.
     expect(out).toBeLessThanOrEqual(3.5)

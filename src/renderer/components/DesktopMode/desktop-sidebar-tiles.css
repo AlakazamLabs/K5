@@ -114,12 +114,10 @@ html[data-style="glass"] .dsl-root .dsl-tile[aria-current="true"]:focus-visible:
   box-shadow: inset 0 0 0 2px var(--color-accent-text);
 }
 .dsl-root .dsl-tile:hover > .dsl-plate { background: var(--dsl-plate-hover); }
+/* Selected: the hover's light fill, kept (no edge), and the line under the
+   name. Hovering it changes nothing. */
+.dsl-root .dsl-tile[aria-current="true"] > .dsl-plate { background: var(--dsl-plate-hover); }
 /* Selected: the wash plus the 3:1 edge (Terminal's cut draws it too). */
-.dsl-root .dsl-tile[aria-current="true"] > .dsl-plate {
-  background: var(--dsl-plate);
-  border-color: var(--dsl-sel-edge);
-  --k2-ch-bw: 1px;
-}
 
 .dsl-root .dsl-pic {
   position: relative;
@@ -127,6 +125,32 @@ html[data-style="glass"] .dsl-root .dsl-tile[aria-current="true"]:focus-visible:
   flex: none;
 }
 .dsl-root .dsl-pic > [data-k2-avatar], .dsl-root .dsl-pic > span:not([class^="dsl-"]) { position: relative; z-index: 0; }
+
+/* Selected: the hover's fill (above) and no edge; a line in the agent's own colour
+   (moved to 3:1 on the sidebar in code, --dsl-sel; the accent's text
+   strength when it has none), 2px, round ends, centred under the name at
+   one length for every agent (underlineLength), and the name a touch stronger
+   (code). Keyboard focus keeps its own ring. `data-sel-line="picture"`
+   moves the line under the picture. */
+.dsl-root .dsl-label {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  max-width: 100%;
+}
+.dsl-root .dsl-sel {
+  display: block;
+  height: 2px;
+  min-width: 20px;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  pointer-events: none;
+}
+.dsl-root .dsl-sel-name { margin-top: 2px; align-self: center; }
+.dsl-root .dsl-sel-pic { display: none; position: absolute; z-index: 3; left: 30%; right: 30%; }
+.dsl-root .dsl-tile[aria-current="true"] .dsl-sel { background: var(--dsl-sel); }
+.dsl-root .dsl-tile[data-sel-line="picture"] .dsl-sel-pic { display: block; }
+.dsl-root .dsl-tile[data-sel-line="picture"] .dsl-sel-name { display: none; }
 
 .dsl-root .dsl-name {
   display: block;
@@ -217,8 +241,7 @@ html[data-style="terminal"] .dsl-root .dsl-chip {
 .dsl-root .dsl-disc-svg { position: absolute; inset: 0; display: block; overflow: visible; }
 .dsl-root .dsl-ring-page { fill: var(--dsl-page); }
 .dsl-root .dsl-ring-wash { fill: transparent; }
-.dsl-root .dsl-tile:hover .dsl-ring-wash { fill: var(--dsl-plate-hover); }
-.dsl-root .dsl-tile[aria-current="true"] .dsl-ring-wash { fill: var(--dsl-plate); }
+.dsl-root .dsl-tile:hover .dsl-ring-wash, .dsl-root .dsl-tile[aria-current="true"] .dsl-ring-wash { fill: var(--dsl-plate-hover); }
 /* Done's check and failed's cross, cut out of the disc: the page colour. */
 .dsl-root .dsl-glyph-cut { stroke: var(--dsl-page); }
 
@@ -255,8 +278,14 @@ html[data-style="glass"] .dsl-root .dsl-tri-t { display: none; }
 html[data-style="glass"] .dsl-root .dsl-tri-back, html[data-style="glass"] .dsl-root .dsl-tri-wash { stroke-linejoin: round; }
 .dsl-root .dsl-tri-back { fill: var(--dsl-page); stroke: var(--dsl-page); }
 .dsl-root .dsl-tri-wash { fill: transparent; stroke: transparent; }
-.dsl-root .dsl-tile:hover .dsl-tri-wash { fill: var(--dsl-plate-hover); stroke: var(--dsl-plate-hover); }
-.dsl-root .dsl-tile[aria-current="true"] .dsl-tri-wash { fill: var(--dsl-plate); stroke: var(--dsl-plate); }
+.dsl-root .dsl-tile:hover .dsl-tri-wash, .dsl-root .dsl-tile[aria-current="true"] .dsl-tri-wash { fill: var(--dsl-plate-hover); stroke: var(--dsl-plate-hover); }
+
+/* The collapsed rails draw no orange: no needs-you mark and no needs-you
+   ring there (the tile's tip and accessible name still say it; the open
+   sidebar keeps both). THE one switch: delete this rule to bring the
+   warning sign and its ring back to the rails. */
+[data-tiles-rail].dsl-root { --dsl-ny-ring: none; --dsl-ny-mark: none; }
+.dsl-root .dsl-mark[data-tile-mark="needs-you"] { display: var(--dsl-ny-mark, block); }
 
 /* The steady needs-you ring round the picture, the sidebar's own ring
    (globals.css) at tile size: Glass a circle, Terminal the avatar's cut

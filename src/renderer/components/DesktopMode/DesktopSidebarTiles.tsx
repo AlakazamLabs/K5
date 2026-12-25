@@ -51,6 +51,7 @@ import WorktreeDialog from '@/components/Sidebar/WorktreeDialog'
 import ActiveBar, { useActiveBarItems } from '@/components/Sidebar/ActiveBar'
 import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
 import { NAV_COLLAPSE_GAP_PX, SidebarCollapseButton } from '@/components/Sidebar/SidebarCollapseButton'
+import { RAIL_FOOT_ROW_CLASS } from '@/components/Sidebar/IconRail'
 import { ADD_MENU_LABEL, ADD_MENU_TITLE, AddMenu } from '@/components/Sidebar/add-menu'
 import { NAV_FOOTER_ROW_CLASS, NavFooterButton, NavFooterPlus } from '@/components/Sidebar/NavFooterButton'
 import { NavRowDivider, SingleProjectItem, navListedProjects } from '@/components/Sidebar/Sidebar'
@@ -277,6 +278,7 @@ export function DesktopRailTiles(): React.JSX.Element {
               nameGap={nameGap}
               padY={padY}
               server={server}
+              rail
             />
           </div>
         ))}
@@ -289,6 +291,7 @@ export function DesktopRailTiles(): React.JSX.Element {
       data-material="tile"
       data-nav-rail=""
       data-desktop-rail-tiles=""
+      data-tiles-rail=""
       data-dsl-metrics={metricsAttr(m, { railWidth, inner, column: colW, nameGap, tileGap: gap, padY, activePicture: am.picture })}
       className="dsl-root flex flex-col items-center h-full bg-[var(--color-bg-surface)] border-r border-[var(--color-border)] flex-shrink-0"
       style={{ width: RAIL_WIDTH }}
@@ -338,6 +341,7 @@ export function DesktopRailTiles(): React.JSX.Element {
                 nameGap={activeNameGap}
                 padY={activePadY}
                 extraLabel={activeShortcutText(i, shortcutLayout)}
+                rail
                 zone="Active"
               />
             ))}
@@ -347,8 +351,10 @@ export function DesktopRailTiles(): React.JSX.Element {
 
       {/* The foot: search and + side by side; the focus group (when groups
           are on) and » under them. */}
-      <div className="flex flex-shrink-0 flex-col items-center gap-1.5 pt-1.5 pb-2" data-desktop-rail-controls="">
-        <div className="flex items-center gap-1.5">
+      <div className="flex w-full flex-shrink-0 flex-col items-center gap-1.5 pb-2" data-desktop-rail-controls="">
+        {/* The top row's line mirrored, then search at the left and + at
+            the right, one in each half, as Home's tiles rail. */}
+        <div className={RAIL_FOOT_ROW_CLASS} data-desktop-rail-bottom="" data-rail-foot-row="">
           <button
             type="button"
             data-material="frost"
