@@ -160,7 +160,7 @@ describe('Toast stack placement', () => {
     expectTopRightOf(screen.getByTestId('file-pane'))
   })
 
-  it('keeps a single stack on the focused pane when two grids are visible', () => {
+  it('keeps a single stack on the focused pane when two grids are visible; it stays there when focus moves on', () => {
     render(
       <>
         <div data-pane-item-id="a">
@@ -172,12 +172,17 @@ describe('Toast stack placement', () => {
         <Toast />
       </>,
     )
-    show('Split')
-    expect(document.querySelectorAll('[data-toast-stack]')).toHaveLength(1)
-
     act(() => {
       screen.getByTestId('grid-b').focus()
-      screen.getByTestId('grid-b').dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    })
+    show('Split')
+    expect(document.querySelectorAll('[data-toast-stack]')).toHaveLength(1)
+    expectTopRightOf(screen.getByTestId('grid-b'))
+
+    act(() => {
+      screen.getByTestId('grid-a').focus()
+      screen.getByTestId('grid-a').dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+      vi.advanceTimersByTime(1000)
     })
 
     expectTopRightOf(screen.getByTestId('grid-b'))

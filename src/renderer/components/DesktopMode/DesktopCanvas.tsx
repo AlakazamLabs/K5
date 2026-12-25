@@ -42,7 +42,9 @@ export function DesktopCanvas({ cwd }: { cwd: string }): React.JSX.Element {
   return (
     <div
       role="region"
-      className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden"
+      // Its own layer (isolate): what it holds (the windows, the toasts over
+      // them) never paints over the bottom bar, its dock or its menus.
+      className="relative isolate flex min-h-0 flex-1 items-center justify-center overflow-hidden"
       aria-label="Desktop"
       data-desktop-canvas=""
       data-desktop-key={key ?? undefined}

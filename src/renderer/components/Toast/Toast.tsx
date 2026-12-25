@@ -7,6 +7,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { usePageViewStore, type AppPage } from '@/stores/page-view'
 import { isEffectivelyHidden } from '@/lib/workspace-switch-focus'
 import { useBrowserOverlay } from '@/lib/browser-overlay'
+import { boxScale } from '@/lib/app-zoom'
 import type { Toast as ToastData } from '@/stores/toast'
 
 const ACCENT_COLORS: Record<ToastData['type'], string> = {
@@ -40,7 +41,7 @@ function ToastItem({ toast }: { toast: ToastData }): React.JSX.Element {
   // carries the drop shadow: a box-shadow can't follow a cut); the kind
   // shows as a dot before the words and in the time bar along the bottom.
   return (
-    <div data-k2-chamfer-float="menu" data-toast-item={toast.type}>
+    <div data-k2-chamfer-float="menu" data-toast-item={toast.type} className="pointer-events-auto">
       <div
         {...floatMaterial('toast')}
         data-k2-chamfer="surface"
@@ -95,24 +96,45 @@ type ToastAnchor = HTMLElement | 'settings'
 
 // Home is the Agents room shell (same panes + workspace host), so it is
 // not listed: its toasts land where Agents' do.
+// The Org Chart lies over the (inert) room: toasts wait for it to close
+// rather than sit unclickable under it.
 const PAGE_HOST: Partial<Record<AppPage, string>> = {
   projects: 'projects',
   feedback: 'feedback',
   wiki: 'wiki',
   mail: 'mail',
+  orgChart: 'org-chart',
+}
+
+/** A host's own number, so a claim keyed on it re-measures when the stack
+ *  moves to another host. */
+const HOST_IDS = new WeakMap<HTMLElement, number>()
+let nextHostId = 1
+function hostId(el: HTMLElement): number {
+  let id = HOST_IDS.get(el)
+  if (id === undefined) {
+    id = nextHostId++
+    HOST_IDS.set(el, id)
+  }
+  return id
+}
+
+/** Drawn and reachable: not hidden, and not inside an inert part. */
+function shown(el: HTMLElement): boolean {
+  return !isEffectivelyHidden(el) && el.closest('[inert]') === null
 }
 
 function firstVisible(root: ParentNode, selector: string): HTMLElement | null {
   const nodes = root.querySelectorAll(selector)
   for (const el of nodes) {
-    if (el instanceof HTMLElement && !isEffectivelyHidden(el)) return el
+    if (el instanceof HTMLElement && shown(el)) return el
   }
   return null
 }
 
 /** Most specific visible anchor inside `root`. A display:none grid is skipped. */
 function bestHostWithin(root: ParentNode): HTMLElement | null {
-  if (root instanceof HTMLElement && root.matches('[data-terminal-container]') && !isEffectivelyHidden(root)) {
+  if (root instanceof HTMLElement && root.matches('[data-terminal-container]') && shown(root)) {
     return root
   }
   const terminal = firstVisible(root, '[data-terminal-container]')
@@ -121,7 +143,7 @@ function bestHostWithin(root: ParentNode): HTMLElement | null {
   if (
     root instanceof HTMLElement &&
     root.getAttribute('data-testid') === 'agent-session-terminal' &&
-    !isEffectivelyHidden(root)
+    shown(root)
   ) {
     return root
   }
@@ -131,7 +153,7 @@ function bestHostWithin(root: ParentNode): HTMLElement | null {
   if (
     root instanceof HTMLElement &&
     root.getAttribute('data-toast-host') === 'pane' &&
-    !isEffectivelyHidden(root)
+    shown(root)
   ) {
     return root
   }
@@ -142,7 +164,7 @@ function bestHostWithin(root: ParentNode): HTMLElement | null {
   if (
     root instanceof HTMLElement &&
     root.getAttribute('data-toast-host') === 'workspace' &&
-    !isEffectivelyHidden(root)
+    shown(root)
   ) {
     return root
   }
@@ -159,7 +181,7 @@ function focusedScope(focus: Element): HTMLElement | null {
   ]
   for (const selector of selectors) {
     const el = focus.closest(selector)
-    if (el instanceof HTMLElement && !isEffectivelyHidden(el)) return el
+    if (el instanceof HTMLElement && shown(el)) return el
   }
   return null
 }
@@ -174,7 +196,7 @@ function findWorkspaceToastHost(): HTMLElement | null {
       if (host) return host
       if (scope.hasAttribute('data-pane-item-id')) {
         const pane = scope.closest('[data-toast-host="pane"]')
-        if (pane instanceof HTMLElement && !isEffectivelyHidden(pane)) {
+        if (pane instanceof HTMLElement && shown(pane)) {
           const within = bestHostWithin(pane)
           if (within) return within
         }
@@ -182,6 +204,17 @@ function findWorkspaceToastHost(): HTMLElement | null {
     }
   }
   return bestHostWithin(document)
+}
+
+/** Desktop mode's work area (the canvas the windows sit on), when it shows.
+ *  A remote desktop's own drawing canvas carries the same attribute, so the
+ *  region is matched by its role. */
+function visibleDesktopCanvas(): HTMLElement | null {
+  return firstVisible(document, '[data-desktop-canvas][role="region"]')
+}
+
+function isDesktopCanvas(el: ToastAnchor): boolean {
+  return el !== 'settings' && el.matches('[data-desktop-canvas][role="region"]')
 }
 
 function resolveToastAnchor(settingsOpen: boolean, page: AppPage): ToastAnchor | null {
@@ -197,14 +230,79 @@ function resolveToastAnchor(settingsOpen: boolean, page: AppPage): ToastAnchor |
     if (canvas) return canvas
   }
   const pageHost = PAGE_HOST[page]
+  if (!pageHost) {
+    // Desktop mode: one place, the work area's bottom right (never inside
+    // a window's pane), wide or narrow (windows as tabs).
+    const desktop = visibleDesktopCanvas()
+    if (desktop) return desktop
+  }
   if (pageHost) {
     const el = document.querySelector(`[data-toast-host="${pageHost}"]`)
-    if (el instanceof HTMLElement && !isEffectivelyHidden(el)) return el
+    if (el instanceof HTMLElement && shown(el)) return el
     // Page is the front surface. Do not fall through into a pane buried
     // under isolation:isolate.
     return null
   }
   return findWorkspaceToastHost()
+}
+
+/** What decides the front surface: Settings, the page, and what lies over
+ *  the room (a sheet, the Projects dashboard's canvas, the desktop). */
+interface ToastFront {
+  settingsOpen: boolean
+  page: AppPage
+  over: HTMLElement | null
+}
+
+function toastFront(settingsOpen: boolean, page: AppPage): ToastFront {
+  const over =
+    firstVisible(document, '[data-toast-host="sheet"]') ??
+    (page === 'projects' ? firstVisible(document, '[data-toast-host="projects-canvas"]') : null) ??
+    (PAGE_HOST[page] ? null : visibleDesktopCanvas())
+  return { settingsOpen, page, over }
+}
+
+/** Where the stack goes now. Its place is chosen once, when the stack goes
+ *  from empty to filled, and kept while that host is still there and
+ *  showing and the front surface hasn't changed: it never follows focus or
+ *  a click into another pane, so a click there lands there. A new place
+ *  only when the host is gone, hidden or covered by another page. */
+export function placeToastStack(
+  prev: { at: ToastAnchor; front: ToastFront } | null,
+  settingsOpen: boolean,
+  page: AppPage,
+): { at: ToastAnchor; front: ToastFront } | null {
+  const front = toastFront(settingsOpen, page)
+  if (prev && prev.front.settingsOpen === front.settingsOpen && prev.front.page === front.page && prev.front.over === front.over) {
+    if (prev.at === 'settings' || (prev.at.isConnected && shown(prev.at))) return prev
+  }
+  const at = resolveToastAnchor(settingsOpen, page)
+  return at === null ? null : { at, front }
+}
+
+/** How far the dock, shown over the work area, reaches up into it (CSS
+ *  px), so the stack sits above it. Where it rests, not where a slide has
+ *  it now (its layout box: a slide only moves it with `translate`). A dock
+ *  hiding or hidden counts as none. Boxes are window px: `scale` is the
+ *  app zoom's `boxScale`. */
+export function dockOverlap(canvas: HTMLElement, scale: number): number {
+  const dock = firstVisible(document, '[data-desktop-dock]')
+  if (!dock || dock.getAttribute('data-dock-state') === 'hidden') return 0
+  const d = dock.getBoundingClientRect()
+  const c = canvas.getBoundingClientRect()
+  if (d.height === 0 || d.right < c.left || d.left > c.right) return 0
+  const parent = dock.offsetParent
+  const restTop = parent instanceof HTMLElement ? parent.getBoundingClientRect().top + dock.offsetTop * scale : d.top
+  return Math.max(0, Math.round((c.bottom - restTop) / scale))
+}
+
+/** The work area's height left for the column (CSS px): the area less the
+ *  margins and the dock. Unmeasured (no height yet) is null; never under a
+ *  toast's height. */
+export function workRoom(canvas: HTMLElement, lift: number, scale: number): number | null {
+  const h = canvas.getBoundingClientRect().height / scale
+  if (!(h > 0)) return null
+  return Math.max(48, Math.round(h - 32 - lift))
 }
 
 /** Whether a toast added now has a visible place to show. */
@@ -247,83 +345,164 @@ const CORNER_STACK_STYLE: React.CSSProperties = {
   zIndex: 30,
 }
 
+/** Desktop mode: the work area's bottom right, as on the Projects page,
+ *  above the dock when it shows over the area. Over every window (their
+ *  z-index counts up from 1 in the canvas) and under the Overview (1000)
+ *  and what is drawn outside the canvas (menus, dialogs). The newest at the
+ *  bottom, older ones above; past the area's height the column scrolls,
+ *  the newest kept in view (none is cut off: an older one's Undo still
+ *  matters). */
+const DESKTOP_STACK_Z = 900
+function desktopStackStyle(lift: number): React.CSSProperties {
+  return {
+    position: 'absolute',
+    bottom: 16 + lift,
+    right: 16,
+    zIndex: DESKTOP_STACK_Z,
+    // A narrow work area: never wider than it, less the margins.
+    maxWidth: 'calc(100% - 32px)',
+  }
+}
+
 export default function Toast(): React.JSX.Element | null {
   const toasts = useToastStore((s) => s.toasts)
   const installing = useCliInstallStore((s) => s.installing)
   const settingsOpen = useSettingsStore((s) => s.settingsOpen)
   const page = usePageViewStore((s) => s.page)
   const [anchor, setAnchor] = useState<ToastAnchor | null>(null)
+  const [lift, setLift] = useState(0)
+  // Desktop mode: the work area's height left for the column (px), or null.
+  const [room, setRoom] = useState<number | null>(null)
+  // The column's place in the window: the Browser claim follows it when it
+  // moves without changing size (the dock, a divider, the sidebar).
+  const [spot, setSpot] = useState('')
+  const [overflowing, setOverflowing] = useState(false)
   const installNotice = installing ? installingCliLabel(installing) : null
   const stackRef = useRef<HTMLDivElement>(null)
-  const stackLive = settingsOpen ? 'settings' : anchor
-  // The stack docks in the visible pane; over a Browser page it claims its
-  // own box so the page freezes under it instead of hiding the toast.
-  useBrowserOverlay({
-    active: (toasts.length > 0 || installNotice !== null) && stackLive != null,
-    ref: stackRef,
-    kind: 'toast',
-    watch: stackLive,
-  })
+  const placed = useRef<{ at: ToastAnchor; front: ToastFront } | null>(null)
+  const active = toasts.length > 0 || installNotice !== null
 
   useLayoutEffect(() => {
-    if (toasts.length === 0 && !installNotice) return
+    // An empty stack keeps nothing: the next toast picks its place afresh.
+    if (!active) {
+      placed.current = null
+      setAnchor(null)
+      setLift(0)
+      setRoom(null)
+      setSpot('')
+      setOverflowing(false)
+      return
+    }
     const publish = (): void => {
-      const next = resolveToastAnchor(settingsOpen, page)
+      placed.current = placeToastStack(placed.current, settingsOpen, page)
+      const next = placed.current?.at ?? null
       setAnchor((prev) => (prev === next ? prev : next))
+      const desk = next !== null && isDesktopCanvas(next) ? (next as HTMLElement) : null
+      const scale = boxScale() || 1
+      const over = desk ? dockOverlap(desk, scale) : 0
+      setLift((prev) => (prev === over ? prev : over))
+      const left = desk ? workRoom(desk, over, scale) : null
+      setRoom((prev) => (prev === left ? prev : left))
+      const col = stackRef.current
+      if (col) {
+        const r = col.getBoundingClientRect()
+        const at = `${Math.round(r.left)},${Math.round(r.top)}`
+        setSpot((prev) => (prev === at ? prev : at))
+        const over2 = col.scrollHeight > col.clientHeight + 1
+        setOverflowing((prev) => (prev === over2 ? prev : over2))
+      }
     }
     publish()
     const id = window.setInterval(publish, 200)
     // View-menu clicks commit the grid's display:none before the event
     // reaches document, so the stack leaves a hidden grid in the same turn.
     document.addEventListener('click', publish)
-    document.addEventListener('focusin', publish)
+    // The dock comes to rest.
+    document.addEventListener('transitionend', publish, true)
     return () => {
       window.clearInterval(id)
       document.removeEventListener('click', publish)
-      document.removeEventListener('focusin', publish)
+      document.removeEventListener('transitionend', publish, true)
     }
-  }, [toasts.length, installNotice, settingsOpen, page])
+  }, [active, settingsOpen, page])
+
+  // A new toast in a scrolled column: keep the newest (the bottom) in view.
+  useLayoutEffect(() => {
+    const col = stackRef.current
+    if (!col) return
+    const over = col.scrollHeight > col.clientHeight + 1
+    setOverflowing((prev) => (prev === over ? prev : over))
+    if (over) col.scrollTop = col.scrollHeight
+  }, [toasts.length, room])
+
+  const stackLive = settingsOpen ? 'settings' : anchor
+  // The stack docks in the visible pane; over a Browser page it claims the
+  // toasts' own box (after the placement above, and only while that host
+  // is in the page), so the page freezes under them instead of hiding them.
+  useBrowserOverlay({
+    active: active && stackLive != null && (stackLive === 'settings' || stackLive.isConnected),
+    ref: stackRef,
+    kind: 'toast',
+    watch: `${stackLive === 'settings' ? 'settings' : stackLive ? hostId(stackLive) : ''}|${lift}|${room ?? ''}|${spot}`,
+  })
 
   if (toasts.length === 0 && !installNotice) return null
 
   const live = settingsOpen ? 'settings' : anchor
   if (live == null) return null
 
+  const desktop = isDesktopCanvas(live)
   const paneStack =
     live !== 'settings' &&
+    !desktop &&
     !BOTTOM_HOSTS.has(live.getAttribute('data-toast-host') ?? '') &&
     !CORNER_HOSTS.has(live.getAttribute('data-toast-host') ?? '')
+  // The stack only places; its empty room passes clicks through to what is
+  // under it, and only the toasts take them. A Browser page under the
+  // toasts gives up just their box (the inner column, as wide as the
+  // widest toast), not the stack's whole width.
   const stack = (
     <div
-      ref={stackRef}
       data-toast-stack=""
       data-toast-pane={paneStack ? '' : undefined}
+      data-toast-desktop={desktop ? '' : undefined}
       className={
         live === 'settings'
-          ? 'fixed bottom-4 z-[9999] flex flex-col items-end gap-2 pointer-events-auto'
-          : 'flex flex-col items-end gap-2 pointer-events-auto'
+          ? 'fixed bottom-4 z-[9999] flex flex-col items-end gap-2 pointer-events-none'
+          : 'flex flex-col items-end gap-2 pointer-events-none'
       }
       style={
         live === 'settings'
           ? { left: '50%', transform: 'translateX(-50%)' }
-          : BOTTOM_HOSTS.has(live.getAttribute('data-toast-host') ?? '')
-            ? SHEET_STACK_STYLE
-            : CORNER_HOSTS.has(live.getAttribute('data-toast-host') ?? '')
-              ? CORNER_STACK_STYLE
-              : PANE_STACK_STYLE
+          : desktop
+            ? desktopStackStyle(lift)
+            : BOTTOM_HOSTS.has(live.getAttribute('data-toast-host') ?? '')
+              ? SHEET_STACK_STYLE
+              : CORNER_HOSTS.has(live.getAttribute('data-toast-host') ?? '')
+                ? CORNER_STACK_STYLE
+                : PANE_STACK_STYLE
       }
     >
-      {installNotice && (
-        <div
-          {...floatMaterial('toast')} className="relative bg-[var(--color-bg-elevated)] text-[var(--color-text-primary)] text-xs shadow-lg min-w-[240px] max-w-[360px] px-3 py-2.5"
-          data-cli-install-notice=""
-        >
-          {installNotice}
-        </div>
-      )}
-      {toasts.map((toast) => (
-        <ToastItem key={toast.id} toast={toast} />
-      ))}
+      <div
+        ref={stackRef}
+        data-toast-column=""
+        // Desktop mode: scrolls past the area's height, and only then takes
+        // the wheel (its only empty room is the gap between toasts).
+        className={`flex min-w-0 max-w-full flex-col items-end gap-2 ${desktop && room !== null && overflowing ? 'pointer-events-auto' : 'pointer-events-none'}`}
+        style={desktop && room !== null ? { maxHeight: room, overflowY: 'auto' } : undefined}
+      >
+        {installNotice && (
+          <div
+            {...floatMaterial('toast')} className="pointer-events-auto relative bg-[var(--color-bg-elevated)] text-[var(--color-text-primary)] text-xs shadow-lg min-w-[240px] max-w-[360px] px-3 py-2.5"
+            data-cli-install-notice=""
+          >
+            {installNotice}
+          </div>
+        )}
+        {toasts.map((toast) => (
+          <ToastItem key={toast.id} toast={toast} />
+        ))}
+      </div>
     </div>
   )
 
