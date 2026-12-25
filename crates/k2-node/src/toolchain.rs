@@ -131,6 +131,10 @@ pub struct Toolchains {
     /// Protocol 7 (`pkg-map`): the plan's system names, profiles expanded
     /// by the server. Empty from an older server.
     pub plan_packages: Vec<String>,
+    /// The job's server is the owner's own (the node's server, or one its
+    /// `servers.toml` line calls `own`): any registry package is installed.
+    /// Off unless the caller says so: then only [`REGISTRY_PACKAGES`].
+    pub own_server: bool,
 }
 
 /// Rust channels that move to a new release over time.
@@ -165,6 +169,7 @@ impl Toolchains {
             server: crate::packages::RequestServer::owner(),
             pkg_installer: crate::packages::installer_present(),
             plan_packages: Vec::new(),
+            own_server: false,
         }
     }
 
@@ -667,6 +672,21 @@ impl Toolchains {
             if !explicit_keys.contains(&n.key()) && !work.iter().any(|(w, _)| w.key() == n.key()) {
                 work.push((n.clone(), Some(src.clone())));
             }
+        }
+        // A registry's package the node doesn't install: said before
+        // anything is, a note when only the checkout names it.
+        let mut left: Option<String> = None;
+        work.retain(|(n, src)| {
+            let Need::Tool { tool, .. } = n else { return true };
+            let Some(why) = left_to_the_job(tool).filter(|_| !self.own_server) else { return true };
+            match src {
+                None => left = left.take().or_else(|| Some(format!("{}: {why}", n.token()))),
+                Some(f) => out.notes.push(format!("{} (from {f}): {why}", n.token())),
+            }
+            false
+        });
+        if let Some(why) = left {
+            return Err((codes::TOOL_UNSUPPORTED, why));
         }
         // System packages first, all at once (one root call).
         let mut sys: Vec<String> = work
@@ -1393,9 +1413,30 @@ pub struct ToolVersion {
     pub last_used: i64,
 }
 
-/// Does a need ask for this version? `node@22` keeps `node@22.23.4`;
-/// `latest`/`lts`, a backend tool and an unknown form keep every version
-/// of that tool (doubt keeps); `rust@stable` keeps `stable-<host>`.
+/// Packages of the language registries (`cargo:`, `npm:`, `pipx:`, `go:`) the
+/// node installs itself for another person's server, any version. Another one
+/// the job installs in its own folders.
+const REGISTRY_PACKAGES: &[&str] = &["cargo:cargo-fuzz"];
+
+/// Why the node leaves this tool to such a server's job, or `None` when it
+/// installs it.
+fn left_to_the_job(tool: &str) -> Option<String> {
+    let (backend, _) = tool.split_once(':')?;
+    let how = match backend {
+        "cargo" => "cargo install <crate>",
+        "npm" => "npx <package>",
+        "pipx" => "uv tool install <package>",
+        "go" => "go install <module>",
+        _ => return None,
+    };
+    (!REGISTRY_PACKAGES.contains(&tool)).then(|| {
+        format!(
+            "of the cargo:, npm:, pipx: and go: packages the node installs only {} for this server. Install this one inside the job ({how}; --cache NAME keeps it for the next job)",
+            REGISTRY_PACKAGES.join(", ")
+        )
+    })
+}
+
 /// More words for a failed `mise install` of a registry tool: aqua, ubi
 /// and github names are case-sensitive (agent feedback 828905dc: the
 /// lower-case `aqua:embarkstudios/cargo-deny` isn't in the registry).
@@ -1408,6 +1449,9 @@ pub fn install_hint(tool: &str) -> String {
     }
 }
 
+/// Does a need ask for this version? `node@22` keeps `node@22.23.4`;
+/// `latest`/`lts`, a backend tool and an unknown form keep every version
+/// of that tool (doubt keeps); `rust@stable` keeps `stable-<host>`.
 pub fn version_needed(key: &str, needs: &[Need]) -> bool {
     needs.iter().any(|n| match n {
         Need::Rust { channel, .. } => key.strip_prefix("rust:").is_some_and(|tc| tc == channel || tc.starts_with(&format!("{channel}-"))),
@@ -2331,6 +2375,85 @@ mod tests {
             assert!(e.contains(why), "{e}");
             assert!(!stage.exists() && !tc.ndk_dir("rtest").exists(), "nothing left: {e}");
         }
+    }
+
+    /// A stand-in mise in `home`: notes what it was asked to install, and
+    /// from which folder with which environment it was called.
+    fn stand_in_mise(home: &Path) -> Toolchains {
+        let tc = Toolchains::new(home, vec![("PATH".into(), "/usr/bin:/bin".into()), ("HOME".into(), home.display().to_string())]);
+        let bin = home.join("tool-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::util::write_executable(&bin.join("node"), "#!/bin/sh\n");
+        std::fs::create_dir_all(tc.mise_bin().parent().unwrap()).unwrap();
+        std::fs::write(home.join("asked"), "").unwrap();
+        // `bin-paths` knows a tool once it was installed.
+        let script = r#"#!/bin/sh
+{ pwd; env; } >> HERE/called
+case "$1" in
+--version) echo VERSION ;;
+install) echo "$2" >> HERE/asked ;;
+bin-paths) grep -qxF "$2" HERE/asked && echo HERE/tool-bin ;;
+esac
+exit 0
+"#;
+        crate::util::write_executable(&tc.mise_bin(), &script.replace("HERE", &home.display().to_string()).replace("VERSION", MISE_VERSION));
+        tc
+    }
+
+    /// Which registry packages the node installs for another person's server
+    /// (what [`Toolchains::new`] starts with): a named one yes, another one
+    /// never, and it says so before anything else is installed.
+    #[tokio::test]
+    async fn the_node_installs_the_registry_packages_it_names() {
+        let home = crate::util::temp_dir("tc-registry");
+        let tc = stand_in_mise(&home);
+        let heard = || std::fs::read_to_string(home.join("asked")).unwrap();
+        for other in ["cargo:cargo-fuzz-more@1", "cargo:tokei@12", "npm:prettier@3", "pipx:black@24", "go:example.com/cmd/x@1"] {
+            let need = needs::parse_all(&["node@22", other]).unwrap();
+            let (code, msg) = tc.resolve(&need, &[], None, &mut |_| {}).await.unwrap_err();
+            assert_eq!(code, codes::TOOL_UNSUPPORTED, "{msg}");
+            assert!(msg.starts_with(other) && msg.contains("inside the job") && msg.contains("--cache"), "{msg}");
+            assert_eq!(heard(), "", "{other}: nothing was installed, node neither");
+        }
+        // Named by a checkout's file: a note, and the rest is installed.
+        let repo: Vec<(Need, String)> = needs::parse_all(&["npm:prettier@3", "node@22"]).unwrap().into_iter().map(|n| (n, "mise.toml".to_string())).collect();
+        let r = tc.resolve(&[], &repo, None, &mut |_| {}).await.unwrap();
+        assert!(r.notes.iter().any(|n| n.starts_with("npm:prettier@3 (from mise.toml)")), "{:?}", r.notes);
+        assert_eq!(heard(), "node@22\n");
+        // One the node names, in any version; the other backends install directly.
+        for named in ["cargo:cargo-fuzz@0.12", "cargo:cargo-fuzz@0.13", "aqua:cli/cli@2", "ubi:cli/cli@2", "github:cli/cli@2"] {
+            tc.resolve(&needs::parse_all(&[named]).unwrap(), &[], None, &mut |_| {}).await.unwrap();
+            assert!(heard().ends_with(&format!("{named}\n")), "{}", heard());
+        }
+    }
+
+    /// For the owner's own servers, every backend installs.
+    #[tokio::test]
+    async fn an_own_server_gets_every_registry_package() {
+        let home = crate::util::temp_dir("tc-registry-own");
+        let mut tc = stand_in_mise(&home);
+        tc.own_server = true;
+        let all = ["cargo:tokei@12", "npm:prettier@3", "pipx:black@24", "go:example.com/cmd/x@1"];
+        tc.resolve(&needs::parse_all(&all).unwrap(), &[], None, &mut |_| {}).await.unwrap();
+        assert_eq!(std::fs::read_to_string(home.join("asked")).unwrap().lines().collect::<Vec<_>>(), all);
+    }
+
+    /// mise runs in the node's own folder with the node's own settings: of a
+    /// checkout's `mise.toml` it gets a tool's name and version, no more.
+    #[tokio::test]
+    async fn mise_gets_names_and_versions_from_a_checkout() {
+        let home = crate::util::temp_dir("tc-mise-place");
+        let tc = stand_in_mise(&home);
+        let src = home.join("jobs/j1/src");
+        write(&src, "mise.toml", "[tools]\nnode = { version = \"22\", note = \"theirs\" }\n[env]\nTHEIRS = \"theirs\"\n[hooks]\npostinstall = \"theirs\"\n[tasks.x]\nrun = \"theirs\"\n");
+        let (repo, skipped) = declared_in_repo(&src);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        tc.resolve(&[], &repo, None, &mut |_| {}).await.unwrap();
+        assert_eq!(std::fs::read_to_string(home.join("asked")).unwrap(), "node@22\n");
+        let called = std::fs::read_to_string(home.join("called")).unwrap();
+        assert!(!called.to_lowercase().contains("theirs") && !called.contains(&src.display().to_string()), "{called}");
+        assert!(called.starts_with(&format!("{}\n", tc.root.display())), "{called}");
+        assert!(called.contains(&format!("MISE_CONFIG_DIR={}\n", tc.root.join("mise-config").display())), "{called}");
     }
 
     #[tokio::test]

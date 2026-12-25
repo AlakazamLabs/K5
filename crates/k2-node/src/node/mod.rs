@@ -1232,6 +1232,14 @@ impl Node {
         crate::toolchain::Toolchains::new(&self.layout().home, self.job_env_base())
     }
 
+    /// [`Self::toolchains`] for a job of `t`'s server.
+    pub(crate) fn toolchains_for(&self, t: &Tenant) -> crate::toolchain::Toolchains {
+        let mut tc = self.toolchains();
+        tc.own_server = Self::trusts_own(t);
+        tc.server = crate::packages::RequestServer { owner: t.is_owner(), fp: t.pin.lock().unwrap().as_ref().map(|p| p.controller_fp.clone()).unwrap_or_default() };
+        tc
+    }
+
     pub async fn probe_tools(self: &Arc<Self>) {
         let mut tools = crate::sysinfo::probe_tools(&self.job_env_base()).await;
         tools.extend(self.toolchains().installed_tools());

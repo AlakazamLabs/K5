@@ -1001,8 +1001,7 @@ impl Node {
                 self.note_pkg_asked(t.slot, &asked);
             }
         }
-        let server = crate::packages::RequestServer { owner: t.is_owner(), fp: t.pin.lock().unwrap().as_ref().map(|p| p.controller_fp.clone()).unwrap_or_default() };
-        let resolved = match self.resolve_toolchains(&a, &dirs, &mut journal, &mut stop, server).await {
+        let resolved = match self.resolve_toolchains(&a, &dirs, &mut journal, &mut stop, self.toolchains_for(&t)).await {
             Ok(r) => r,
             Err((state, code, detail)) => {
                 sys(&mut journal, &format!("toolchains: {detail}"));
@@ -2447,7 +2446,7 @@ impl Node {
         dirs: &JobDirs,
         journal: &mut JournalWriter,
         stop: &mut watch::Receiver<Option<StopReason>>,
-        server: crate::packages::RequestServer,
+        mut tc: crate::toolchain::Toolchains,
     ) -> Result<crate::toolchain::Resolved, (JobState, String, String)> {
         use crate::toolchain;
         // Same parser as the controller: an unsupported or malformed need
@@ -2478,12 +2477,10 @@ impl Node {
             .collect();
         log(&format!("toolchains: {}", wanted.join(", ")));
         let _guard = self.tool_lock.lock().await;
-        let mut tc = self.toolchains();
         // A moving channel isn't moved under another running job (this
         // job's own entry doesn't count).
         let me = (a.plan.job_id.clone(), a.fence.generation);
         tc.busy_channels = self.jobs.lock().unwrap().iter().filter(|((_, id), j)| !(*id == me.0 && j.generation == me.1)).flat_map(|(_, j)| j.rust.clone()).collect();
-        tc.server = server;
         tc.plan_packages = a.plan.packages.clone();
         let r = {
             let fut = tc.resolve(&explicit, &repo, rust_file.as_ref(), &mut log);

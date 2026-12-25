@@ -197,8 +197,9 @@ impl Node {
         }
     }
 
-    /// Does `t` trust this node as its own (`servers.toml`)?
-    fn trusts_own(t: &Tenant) -> bool {
+    /// Does `t` trust this node as its own (`servers.toml`)? A server
+    /// without a line that says so doesn't.
+    pub(super) fn trusts_own(t: &Tenant) -> bool {
         t.is_owner() || t.share().is_some_and(|s| s.entry.trust == Trust::Own)
     }
 
@@ -316,7 +317,7 @@ mod tests {
     use k2_node_proto::frames::{Frame, JobState};
     use k2_node_proto::queue::UidShare;
     use k2_node_proto::secret::{codes, FEATURE_SECRET_ENV};
-    use k2_node_proto::share::{Network, ServersFile, ShareLimits, Trust};
+    use k2_node_proto::share::{Network, ServerEntry, ServersFile, ShareLimits, Trust};
 
     use super::{LaneRule, StaticLanes};
     use crate::node::tenant::ShareInfo;
@@ -384,6 +385,24 @@ mod tests {
             ts.push(t);
         }
         (n, ts)
+    }
+
+    /// Whose jobs get every registry package: the node's own server and one
+    /// whose line says `own`; never one without a line.
+    #[tokio::test]
+    async fn only_an_own_server_gets_every_registry_package() {
+        let (n, ts) = node_in(None, false, Some(1), 13, None).await;
+        let own = |t: &Tenant| n.toolchains_for(t).own_server;
+        assert_eq!(ts.iter().map(|t| own(t)).collect::<Vec<_>>(), [true, false, false]);
+        assert!(own(&n.owner()) && !n.toolchains().own_server);
+        *ts[0].share.lock().unwrap() = None;
+        assert!(!own(&ts[0]), "no line: not an own server");
+        // A line needs its mark, and one of the two words.
+        let line = toml::to_string(&ts[1].share().unwrap().entry).unwrap();
+        assert!(toml::from_str::<ServerEntry>(&line).is_ok() && line.contains("trust = \"team\"\n"), "{line}");
+        for other in ["", "trust = \"other\"\n"] {
+            assert!(toml::from_str::<ServerEntry>(&line.replace("trust = \"team\"\n", other)).is_err(), "{other:?}");
+        }
     }
 
     fn feats(n: &Node, t: &Tenant) -> (bool, bool) {

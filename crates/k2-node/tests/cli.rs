@@ -49,6 +49,35 @@ fn the_join_script_parses_and_refuses_an_unknown_option() {
     assert!(err.contains("Unknown option: --binary"), "{err}");
 }
 
+/// `k2-node tools install`, typed at the machine, takes every registry
+/// package (a stand-in mise notes what it was asked); root is told to run it
+/// as the node's user, and nothing is installed.
+#[test]
+fn tools_install_at_the_machine_takes_every_registry_package() {
+    let home = k2_node::util::temp_dir("cli-tools");
+    let (mise, asked) = (home.join("toolchains/mise-bin/mise/bin/mise"), home.join("asked"));
+    std::fs::create_dir_all(mise.parent().unwrap()).unwrap();
+    std::fs::write(&asked, "").unwrap();
+    k2_node::util::write_executable(
+        &mise,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo {v} ;;\ninstall) echo \"$2\" >> {a} ;;\nbin-paths) grep -qxF \"$2\" {a} && echo {h} ;;\nesac\nexit 0\n",
+            v = k2_node::toolchain::MISE_VERSION,
+            a = asked.display(),
+            h = home.display()
+        ),
+    );
+    let (ok, out, err) = run(&["tools", "install", "--home", home.to_str().unwrap(), "cargo:tokei@12", "npm:prettier@3"]);
+    let heard = std::fs::read_to_string(&asked).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        assert!(!ok && err.contains("as the node user, not root") && heard.is_empty(), "{out}{err}{heard}");
+    } else {
+        assert!(ok, "{out}{err}");
+        assert_eq!(heard, "cargo:tokei@12\nnpm:prettier@3\n");
+    }
+}
+
 #[test]
 fn every_installer_script_parses_and_is_executable() {
     use std::os::unix::fs::PermissionsExt;

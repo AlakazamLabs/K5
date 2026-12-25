@@ -1128,7 +1128,9 @@ async fn cmd_tools(a: &Args) -> Result<(), String> {
         ("HOME".to_string(), layout.git_home().display().to_string()),
         ("LANG".to_string(), "C".to_string()),
     ];
-    let tc = k2_node::toolchain::Toolchains::new(&layout.home, base);
+    let mut tc = k2_node::toolchain::Toolchains::new(&layout.home, base);
+    // Typed at the machine as the node's own user: the owner's choice.
+    tc.own_server = true;
     match a.positional.get(1).map(String::as_str) {
         Some("list") | None => {
             let t = tc.installed_tools();
