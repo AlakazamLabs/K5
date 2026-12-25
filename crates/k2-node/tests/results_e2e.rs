@@ -10,7 +10,7 @@ mod common;
 
 use common::*;
 use k2_node_proto::crypto;
-use k2_node_proto::frames::{ArtifactGet, Frame, JobState};
+use k2_node_proto::frames::{ArtifactGet, Frame, JobState, LogStream, Src};
 use k2_node_proto::results;
 
 const JUNIT: &str = r#"<testsuites><testsuite name="k2-core"><testcase name="ok_one" classname="k2-core"/><testcase name="bad_one" classname="k2-core"><failure type="test failure">thread bad_one panicked at src/x.rs:1:1:
@@ -99,6 +99,70 @@ async fn artifacts_and_junit_come_back_with_the_result() {
         .collect();
     assert_eq!(bytes, JUNIT.as_bytes()[10..], "the rest of the file from byte 10");
     drop(n);
+}
+
+/// `**` finds files at every depth, for each glob of a job.
+#[tokio::test(flavor = "multi_thread")]
+async fn artifacts_are_found_at_every_depth_for_every_glob() {
+    let mut fake = Fake::start().await;
+    let _n = start_node(&fake, "e2e-artifact-depth", "", |_| {}).await;
+    let mut c = fake.next_conn().await;
+    ready(&mut c).await;
+    let mut p = plan("ad1", &["/bin/sh", "-ec", "mkdir -p out/a/b; for d in . out out/a out/a/b; do printf x > $d/r.xml; printf y > $d/n.txt; done"]);
+    p.artifacts = vec!["**/*.xml".into(), "**/*.txt".into(), "out/**/n.txt".into()];
+    c.send(Frame::Assign(assign(p, 1)));
+    let fr = run_to_receipt(&mut c, "ad1").await;
+    let o = states_of(&fr, "ad1").into_iter().last().unwrap().outputs.unwrap();
+    let mut names: Vec<&str> = o.artifacts.iter().map(|a| a.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["n.txt", "out/a/b/n.txt", "out/a/b/r.xml", "out/a/n.txt", "out/a/r.xml", "out/n.txt", "out/r.xml", "r.xml"], "{:?}", o.notes);
+    assert!(!o.notes.iter().any(|n| n.contains("matched nothing")), "{:?}", o.notes);
+}
+
+/// `--cwd` on a link the repository carries: the artifacts come from the
+/// folder it led to when the job was prepared. One that leads out of the
+/// checkout gives none; one the job points elsewhere changes nothing; a real
+/// folder the job puts a link in place of gives none.
+#[tokio::test(flavor = "multi_thread")]
+async fn artifacts_come_from_the_folder_the_job_was_given() {
+    use std::os::unix::fs::symlink;
+    let mut fake = Fake::start().await;
+    let n = start_node(&fake, "e2e-artifact-cwd", "", |_| {}).await;
+    let other = n.dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("r.txt"), "theirs").unwrap();
+    let (repo, _, _) = temp_repo();
+    std::fs::create_dir_all(repo.join("packages/web")).unwrap();
+    std::fs::write(repo.join("packages/web/w.txt"), "w").unwrap();
+    symlink("packages/web", repo.join("web")).unwrap();
+    symlink(&other, repo.join("out")).unwrap();
+    git_out(&repo, &["add", "."]);
+    git_out(&repo, &["commit", "-q", "-m", "folders"]);
+    let head = git_out(&repo, &["rev-parse", "HEAD"]);
+    let mut c = fake.next_conn().await;
+    ready(&mut c).await;
+    let o = other.display().to_string();
+    let cases = [
+        ("ac1", "web", "printf own > r.txt".to_string(), vec!["r.txt"]),
+        ("ac2", "packages/web", "printf own > r.txt".into(), vec!["r.txt"]),
+        ("ac3", "out", "true".into(), vec![]),
+        ("ac4", "web", format!("printf own > r.txt; cd -P ../..; rm web; ln -s {o} web"), vec!["r.txt"]),
+        ("ac5", "packages/web", format!("cd .. && mv web was && ln -s {o} web"), vec![]),
+    ];
+    for (id, cwd, run, want) in cases {
+        let mut p = plan(id, &["/bin/sh", "-ec", &run]);
+        p.src = Some(Src { project_key: "pk-cwd".into(), remote_url: Some(repo.display().to_string()), commit: head.clone(), dirty: None, slots: 1, cold_slot: false });
+        p.cwd = Some(cwd.into());
+        p.artifacts = vec!["r.txt".into()];
+        c.send(Frame::Assign(assign(p, 1)));
+        let fr = run_to_receipt(&mut c, id).await;
+        let last = states_of(&fr, id).into_iter().last().unwrap();
+        let sys = text(&logs_of(&fr, id), LogStream::Sys);
+        assert_eq!((last.state, last.exit.as_ref().and_then(|e| e.code)), (JobState::Done, Some(0)), "{id}: {sys}");
+        let got: Vec<(String, u64)> = last.outputs.unwrap().artifacts.into_iter().map(|a| (a.name, a.bytes)).collect();
+        assert_eq!(got, want.iter().map(|w| (w.to_string(), 3)).collect::<Vec<_>>(), "{id}: {sys}");
+        assert_eq!(sys.contains("isn't a plain folder"), want.is_empty(), "{id}: {sys}");
+    }
 }
 
 /// A job that prints nothing for `stall_secs` ends as `timeout/stalled`

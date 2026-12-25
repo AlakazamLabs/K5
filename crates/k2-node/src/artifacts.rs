@@ -9,10 +9,13 @@
 //! [`results::KEEP_SECS`] (7 days).
 //!
 //! Symlinks are never followed or kept: a job can't make the node read
-//! outside its own tree.
+//! outside its own tree. Both folders it looks in are opened step by step,
+//! none of the steps a link ([`crate::wall::open_dir_path`]), and held open;
+//! everything below is reached from there, never by its path.
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -22,6 +25,7 @@ use k2_node_proto::frames::{ArtifactChunk, ArtifactFailed, ArtifactGet, Frame, T
 use k2_node_proto::results::{self, ArtifactInfo, Outputs, TestSummary};
 
 use crate::paths::safe_relative;
+use crate::wall::{entries, entry_at, open_below, open_file_below, Entry};
 
 /// Where to look.
 pub struct Roots<'a> {
@@ -32,6 +36,9 @@ pub struct Roots<'a> {
     /// How the job's working directory reads in a note (`<job>/src/sub`,
     /// CE-23); `None`: the note names no folder (older wording).
     pub cwd_label: Option<&'a str>,
+    /// The job ran as a user of its own, not as the node's: a file of the
+    /// node's with a second name somewhere isn't the job's to give.
+    pub own_user: bool,
 }
 
 /// CE-23: the no-match note names the folders searched, and that a glob
@@ -47,70 +54,106 @@ pub fn no_match_note(glob: &str, cwd_label: Option<&str>, target_too: bool) -> S
     }
 }
 
+/// The folder a job's working directory really is, when that lies inside its
+/// checkout `src` (a link the repository carries leads there); else `cwd` as
+/// it is. Asked before the job runs.
+pub fn real_cwd(cwd: &Path, src: &Path) -> PathBuf {
+    let real = cwd.canonicalize().and_then(|c| Ok((c, src.canonicalize()?)));
+    real.ok().and_then(|(c, s)| Some(src.join(c.strip_prefix(s).ok()?))).unwrap_or_else(|| cwd.to_path_buf())
+}
+
+/// Folders a `**` goes down at most: each one on the way is held open.
+const MAX_DOWN: usize = 256;
+
 /// One matched file before it is kept.
 struct Hit {
     name: String,
-    path: PathBuf,
+    /// The held folder it was found in, and its path below that.
+    top: std::rc::Rc<OwnedFd>,
+    rel: PathBuf,
     bytes: u64,
 }
 
-/// Walk `dir` for the glob `segs`, adding files to `out` as `prefix/…`.
-fn walk(dir: &Path, prefix: &str, segs: &[&str], out: &mut Vec<Hit>, visits: &mut usize) {
-    if *visits >= results::MAX_VISITS {
-        return;
+/// One glob's search below one held folder.
+struct Search {
+    top: std::rc::Rc<OwnedFd>,
+    out: Vec<Hit>,
+    visits: usize,
+    /// It met folders below [`MAX_DOWN`].
+    deep: bool,
+}
+
+impl Search {
+    fn full(&self) -> bool {
+        self.visits >= results::MAX_VISITS
     }
-    let Some((seg, rest)) = segs.split_first() else { return };
-    let join = |p: &str, n: &str| if p.is_empty() { n.to_string() } else { format!("{p}/{n}") };
-    if *seg == "**" {
-        // Zero directories, then each subdirectory with `**` still in front.
-        walk(dir, prefix, rest, out, visits);
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        for e in rd.flatten() {
-            *visits += 1;
-            if *visits >= results::MAX_VISITS {
-                return;
-            }
-            let Ok(ft) = e.file_type() else { continue };
-            let name = e.file_name().to_string_lossy().into_owned();
-            if ft.is_dir() && !name.starts_with('.') {
-                walk(&e.path(), &join(prefix, &name), segs, out, visits);
-            }
-        }
-        return;
+
+    fn hit(&mut self, name: String, rel: PathBuf, bytes: u64) {
+        self.out.push(Hit { name, top: self.top.clone(), rel, bytes });
     }
-    if results::is_literal(seg) {
-        let p = dir.join(seg);
-        *visits += 1;
-        let Ok(m) = std::fs::symlink_metadata(&p) else { return };
-        if rest.is_empty() {
-            if m.file_type().is_file() {
-                out.push(Hit { name: join(prefix, seg), path: p, bytes: m.len() });
-            }
-        } else if m.file_type().is_dir() {
-            walk(&p, &join(prefix, seg), rest, out, visits);
-        }
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = rd.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
-        *visits += 1;
-        if *visits >= results::MAX_VISITS {
+
+    /// Into the folder `name` of `dir` for the rest of the glob.
+    fn down(&mut self, dir: &OwnedFd, name: &std::ffi::OsStr, rel: PathBuf, prefix: &str, segs: &[&str], depth: usize) {
+        if depth >= MAX_DOWN {
+            self.deep = true;
             return;
         }
-        let name = e.file_name().to_string_lossy().into_owned();
-        if !results::segment_match(seg, &name) {
-            continue;
+        if let Ok(d) = open_below(dir, Path::new(name), false) {
+            self.walk(&d, &rel, prefix, segs, depth + 1);
         }
-        let Ok(ft) = e.file_type() else { continue };
-        if rest.is_empty() {
-            if ft.is_file() {
-                let bytes = e.metadata().map(|m| m.len()).unwrap_or(0);
-                out.push(Hit { name: join(prefix, &name), path: e.path(), bytes });
+    }
+
+    /// Walk the open folder `dir` (at `rel` below the top) for the glob
+    /// `segs`, adding files as `prefix/…`.
+    fn walk(&mut self, dir: &OwnedFd, rel: &Path, prefix: &str, segs: &[&str], depth: usize) {
+        if self.full() {
+            return;
+        }
+        let Some((seg, rest)) = segs.split_first() else { return };
+        let join = |n: &str| if prefix.is_empty() { n.to_string() } else { format!("{prefix}/{n}") };
+        let left = |s: &Self| results::MAX_VISITS.saturating_sub(s.visits).saturating_add(1);
+        if *seg == "**" {
+            // Zero directories, then each subdirectory with `**` still in front.
+            self.walk(dir, rel, prefix, rest, depth);
+            let Ok(all) = entries(dir, left(self)) else { return };
+            for n in all {
+                self.visits += 1;
+                if self.full() {
+                    return;
+                }
+                let name = n.to_string_lossy();
+                if !name.starts_with('.') && matches!(entry_at(dir, &n), Ok(Entry::Folder)) {
+                    self.down(dir, &n, rel.join(&n), &join(&name), segs, depth);
+                }
             }
-        } else if ft.is_dir() {
-            walk(&e.path(), &join(prefix, &name), rest, out, visits);
+            return;
+        }
+        if results::is_literal(seg) {
+            self.visits += 1;
+            let n = std::ffi::OsStr::new(seg);
+            match entry_at(dir, n) {
+                Ok(Entry::File(bytes)) if rest.is_empty() => self.hit(join(seg), rel.join(n), bytes),
+                Ok(Entry::Folder) if !rest.is_empty() => self.down(dir, n, rel.join(n), &join(seg), rest, depth),
+                _ => {}
+            }
+            return;
+        }
+        let Ok(mut all) = entries(dir, left(self)) else { return };
+        all.sort();
+        for n in all {
+            self.visits += 1;
+            if self.full() {
+                return;
+            }
+            let name = n.to_string_lossy();
+            if !results::segment_match(seg, &name) {
+                continue;
+            }
+            match entry_at(dir, &n) {
+                Ok(Entry::File(bytes)) if rest.is_empty() => self.hit(join(&name), rel.join(&n), bytes),
+                Ok(Entry::Folder) if !rest.is_empty() => self.down(dir, &n, rel.join(&n), &join(&name), rest, depth),
+                _ => {}
+            }
         }
     }
 }
@@ -118,6 +161,20 @@ fn walk(dir: &Path, prefix: &str, segs: &[&str], out: &mut Vec<Hit>, visits: &mu
 /// Match every glob; files in glob order, each name once.
 fn matches(globs: &[String], roots: &Roots<'_>, notes: &mut Vec<String>) -> Vec<Hit> {
     let mut out: Vec<Hit> = Vec::new();
+    // Both folders once, for every glob: held open until the last file is
+    // copied. A missing one matches nothing; one behind a link says so.
+    let mut hold = |p: &Path, what: &str| match crate::wall::open_dir_path(p) {
+        Ok(fd) => Some(std::rc::Rc::new(fd)),
+        Err(_) if std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => None,
+        Err(e) => {
+            crate::nlog!("artifacts: {what}: {e}");
+            notes.push(format!("{what} isn't a plain folder (a link on the way to it, or not readable): nothing is kept from there"));
+            None
+        }
+    };
+    let cwd = hold(roots.cwd, "the job's working directory");
+    let wants_target = globs.iter().any(|g| results::segments(g).first() == Some(&"target"));
+    let target = roots.target.filter(|t| wants_target && *t != roots.cwd.join("target")).and_then(|t| hold(t, "the node's cargo target dir"));
     for g in globs {
         if let Some(code) = results::glob_refusal(g) {
             notes.push(format!("{code}: {g}"));
@@ -125,15 +182,26 @@ fn matches(globs: &[String], roots: &Roots<'_>, notes: &mut Vec<String>) -> Vec<
         }
         let segs = results::segments(g);
         let mut hits = Vec::new();
-        let mut visits = 0usize;
-        walk(roots.cwd, "", &segs, &mut hits, &mut visits);
+        let (mut visits, mut deep) = (0usize, false);
+        let mut look = |top: &std::rc::Rc<OwnedFd>, prefix: &str, segs: &[&str]| {
+            let mut s = Search { top: top.clone(), out: Vec::new(), visits, deep };
+            s.walk(top, Path::new(""), prefix, segs, 0);
+            hits.append(&mut s.out);
+            (visits, deep) = (s.visits, s.deep);
+        };
+        if let Some(c) = &cwd {
+            look(c, "", &segs);
+        }
         if segs.first() == Some(&"target") {
-            if let Some(t) = roots.target.filter(|t| *t != roots.cwd.join("target")) {
-                walk(t, "target", &segs[1..], &mut hits, &mut visits);
+            if let Some(t) = &target {
+                look(t, "target", &segs[1..]);
             }
         }
         if visits >= results::MAX_VISITS {
             notes.push(format!("{g}: stopped after {} directory entries", results::MAX_VISITS));
+        }
+        if deep {
+            notes.push(format!("{g}: folders more than {MAX_DOWN} deep were left out"));
         }
         if hits.is_empty() {
             let target_too = segs.first() == Some(&"target") && roots.target.is_some();
@@ -155,16 +223,26 @@ pub fn dir(root: &Path, job: &str, generation: u32) -> PathBuf {
     root.join(format!("{job}-g{generation}"))
 }
 
-/// Copy `src` to `dst` and hash it (one read).
-fn copy_hash(src: &Path, dst: &Path) -> Result<(String, u64), String> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+/// Copy the matched file to `dst` and hash it (one read, at most `max`
+/// bytes: what the open file says it has, not what the search saw).
+fn copy_hash(src: &Hit, dst: &Path, max: u64, own_user: bool) -> Result<(String, u64), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    let f = open_file_below(&src.top, &src.rel).map_err(|e| format!("open {}: {e}", src.name))?;
+    let m = f.metadata().map_err(|e| format!("read {}: {e}", src.name))?;
+    // SAFETY: geteuid has no preconditions.
+    if own_user && m.nlink() > 1 && m.uid() == unsafe { libc::geteuid() } {
+        return Err(format!("{}: a second name of a file that isn't the job's", src.name));
+    }
+    if m.len() > max {
+        return Err(format!("{}: grew over the size cap while it was collected", src.name));
+    }
+    let mut f = f.take(max);
     // Kept artifacts are the node's alone (0700 dirs, 0600 files): the
     // owner's `artifacts/` sits in the node home every owner-slot job
     // (another workspace's included) can traverse (review B-H1).
     if let Some(p) = dst.parent() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p).map_err(|e| format!("create {}: {e}", p.display()))?;
     }
-    let mut f = std::fs::File::open(src).map_err(|e| format!("open {}: {e}", src.display()))?;
     let mut w = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -176,7 +254,7 @@ fn copy_hash(src: &Path, dst: &Path) -> Result<(String, u64), String> {
     let mut buf = vec![0u8; 1 << 16];
     let mut n_total = 0u64;
     loop {
-        let n = f.read(&mut buf).map_err(|e| format!("read {}: {e}", src.display()))?;
+        let n = f.read(&mut buf).map_err(|e| format!("read {}: {e}", src.name))?;
         if n == 0 {
             break;
         }
@@ -213,7 +291,7 @@ pub fn collect(globs: &[String], roots: &Roots<'_>, keep: &Path) -> Outputs {
             continue;
         };
         let dst = keep.join(rel);
-        match copy_hash(&h.path, &dst) {
+        match copy_hash(&h, &dst, results::MAX_FILE_BYTES.min(results::MAX_TOTAL_BYTES - total), roots.own_user) {
             Ok((sha, bytes)) => {
                 total += bytes;
                 if h.name.ends_with(".xml") && bytes <= results::MAX_JUNIT_BYTES {
@@ -560,7 +638,7 @@ mod tests {
         let keep = d.join("keep");
         let o = collect(
             &["dist/*.tar.gz".into(), "target/nextest/**/junit.xml".into(), "nothing/*".into(), "../escape".into()],
-            &Roots { cwd: &cwd, target: Some(&target), cwd_label: None },
+            &Roots { cwd: &cwd, target: Some(&target), cwd_label: None, own_user: false },
             &keep,
         );
         let names: Vec<&str> = o.artifacts.iter().map(|a| a.name.as_str()).collect();
@@ -574,7 +652,7 @@ mod tests {
         assert!(o.notes.iter().any(|n| n == "nothing/* matched nothing"), "{:?}", o.notes);
         assert!(o.notes.iter().any(|n| n.starts_with("artifact_glob_escapes")), "{:?}", o.notes);
         // CE-23: with a label the note says where it looked.
-        let o2 = collect(&["out/*.json".into(), "target/x/*.xml".into()], &Roots { cwd: &cwd, target: Some(&target), cwd_label: Some("<job>/src/sub") }, &d.join("keep2"));
+        let o2 = collect(&["out/*.json".into(), "target/x/*.xml".into()], &Roots { cwd: &cwd, target: Some(&target), cwd_label: Some("<job>/src/sub"), own_user: false }, &d.join("keep2"));
         assert_eq!(
             o2.notes,
             vec![
@@ -589,6 +667,129 @@ mod tests {
         assert_eq!(mode(&keep.join("target/nextest/ci/junit.xml")), 0o600);
         assert_eq!(mode(&keep.join("target/nextest/ci")), 0o700);
         assert_eq!(mode(&keep.join("dist/k2.tar.gz")), 0o600);
+    }
+
+    /// Where it looks is the folder itself: with a link as its last part or on
+    /// the way, for the working directory and the target dir, nothing is kept
+    /// from there and a note says so; the other folder still counts.
+    #[test]
+    fn it_looks_only_in_real_folders() {
+        use std::os::unix::fs::symlink;
+        let d = crate::util::temp_dir("artifacts-real");
+        let (job, other) = (d.join("job"), d.join("other"));
+        touch(&job.join("src/sub/in/a.txt"), "a");
+        touch(&job.join("target/rel/b.txt"), "b");
+        touch(&other.join("in/a.txt"), "theirs");
+        touch(&other.join("in/in/a.txt"), "theirs");
+        touch(&other.join("rel/b.txt"), "theirs");
+        touch(&other.join("in/rel/b.txt"), "theirs");
+        symlink(&other, job.join("src/last")).unwrap();
+        symlink(&other, job.join("way")).unwrap();
+        let globs = ["**/a.txt".to_string(), "in/*".into(), "target/rel/*.txt".into()];
+        let (cwd, target) = (job.join("src/sub"), job.join("target"));
+        let mut n = 0;
+        let mut kept = |cwd: &Path, target: &Path| {
+            n += 1;
+            let keep = d.join(format!("keep{n}"));
+            let o = collect(&globs, &Roots { cwd, target: Some(target), cwd_label: None, own_user: false }, &keep);
+            for a in &o.artifacts {
+                assert_ne!(std::fs::read_to_string(keep.join(&a.name)).unwrap(), "theirs", "{o:?}");
+            }
+            (o.artifacts.iter().map(|a| a.name.clone()).collect::<Vec<_>>(), o.notes.iter().filter(|n| n.contains("isn't a plain folder")).count())
+        };
+        let (a, b) = ("in/a.txt".to_string(), "target/rel/b.txt".to_string());
+        assert_eq!(kept(&cwd, &target), (vec![a.clone(), b.clone()], 0));
+        for linked in [job.join("src/last"), job.join("way/in"), job.join("src/last/in")] {
+            assert_eq!(kept(&linked, &target), (vec![b.clone()], 1), "{}", linked.display());
+            assert_eq!(kept(&cwd, &linked), (vec![a.clone()], 1), "{}", linked.display());
+        }
+        // One that isn't there matches nothing.
+        assert_eq!(kept(&job.join("src/gone"), &target), (vec![b], 0));
+    }
+
+    /// Every glob sees the whole folder, however many looked there before.
+    #[test]
+    fn each_glob_finds_its_files_in_the_same_folder() {
+        let d = crate::util::temp_dir("artifacts-again");
+        let (cwd, target) = (d.join("cwd"), d.join("slot"));
+        for f in ["a.txt", "b.json", "in/c.xml", "in/deep/d.xml"] {
+            touch(&cwd.join(f), "x");
+        }
+        for f in ["e.txt", "f.json"] {
+            touch(&target.join(f), "x");
+        }
+        let globs = ["*.txt", "*.json", "*/*.xml", "**/*.xml", "target/*.txt", "target/*.json"].map(String::from);
+        let o = collect(&globs, &Roots { cwd: &cwd, target: Some(&target), cwd_label: None, own_user: false }, &d.join("keep"));
+        let mut names: Vec<&str> = o.artifacts.iter().map(|a| a.name.as_str()).collect();
+        names.sort();
+        assert_eq!((names, o.notes.len()), (vec!["a.txt", "b.json", "in/c.xml", "in/deep/d.xml", "target/e.txt", "target/f.json"], 0), "{:?}", o.notes);
+    }
+
+    #[test]
+    fn a_working_directory_is_settled_inside_the_checkout() {
+        use std::os::unix::fs::symlink;
+        let d = crate::util::temp_dir("artifacts-cwd");
+        let src = d.join("job/src");
+        touch(&src.join("packages/web/a.txt"), "a");
+        touch(&d.join("other/a.txt"), "theirs");
+        symlink("packages/web", src.join("web")).unwrap();
+        symlink("web", src.join("again")).unwrap();
+        symlink("../../other", src.join("out")).unwrap();
+        for (at, real) in [("web", "packages/web"), ("again", "packages/web"), ("packages/web", "packages/web"), ("packages/../web", "packages/web"), ("", ""), ("out", "out"), ("gone", "gone")] {
+            assert_eq!(real_cwd(&src.join(at), &src).components().collect::<PathBuf>(), src.join(real).components().collect::<PathBuf>(), "{at}");
+        }
+        // A job without a checkout runs in its own folder.
+        assert_eq!(real_cwd(&d.join("job"), &d.join("job/none")), d.join("job"));
+    }
+
+    /// A file of the node's with a second name isn't kept from a job that ran
+    /// as another user; where jobs run as the node's user (cargo links its own
+    /// outputs) it is, and so is a file with one name.
+    #[test]
+    fn a_second_name_of_the_nodes_file_is_not_kept() {
+        let d = crate::util::temp_dir("artifacts-names");
+        touch(&d.join("other/file"), "other");
+        touch(&d.join("cwd/one.txt"), "one");
+        std::fs::hard_link(d.join("other/file"), d.join("cwd/two.txt")).unwrap();
+        for (own_user, want) in [(true, vec!["one.txt"]), (false, vec!["one.txt", "two.txt"])] {
+            let o = collect(&["*.txt".into()], &Roots { cwd: &d.join("cwd"), target: None, cwd_label: None, own_user }, &d.join("keep"));
+            assert_eq!(o.artifacts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), want, "{o:?}");
+            assert_eq!(o.notes.iter().any(|n| n.starts_with("two.txt: a second name")), own_user, "{o:?}");
+        }
+    }
+
+    /// The folder it opened stays the one it reads: its path, a folder on the
+    /// way to a match and the match itself become something else between the
+    /// search and the copy, and no other file is kept in their place.
+    #[test]
+    fn a_match_is_read_from_the_folder_it_was_found_in() {
+        use std::os::unix::fs::symlink;
+        let d = crate::util::temp_dir("artifacts-held");
+        let (cwd, other) = (d.join("cwd"), d.join("other"));
+        for f in ["way/a.txt", "file/b.txt", "pipe/c.txt", "top.txt"] {
+            touch(&cwd.join(f), "own");
+            touch(&other.join(f), "theirs");
+        }
+        let mut notes = Vec::new();
+        let hits = matches(&["**/*.txt".into()], &Roots { cwd: &cwd, target: None, cwd_label: None, own_user: false }, &mut notes);
+        assert_eq!((hits.len(), notes.len()), (4, 0), "{notes:?}");
+        std::fs::rename(cwd.join("way"), cwd.join("way-was")).unwrap();
+        symlink(other.join("way"), cwd.join("way")).unwrap();
+        std::fs::remove_file(cwd.join("file/b.txt")).unwrap();
+        symlink(other.join("file/b.txt"), cwd.join("file/b.txt")).unwrap();
+        std::fs::remove_file(cwd.join("pipe/c.txt")).unwrap();
+        let pipe = std::ffi::CString::new(cwd.join("pipe/c.txt").to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        std::fs::rename(&cwd, d.join("cwd-was")).unwrap();
+        symlink(&other, &cwd).unwrap();
+        for h in &hits {
+            let dst = d.join("keep").join(&h.name);
+            match copy_hash(h, &dst, 1 << 20, false) {
+                Ok(_) => assert_eq!((h.name.as_str(), std::fs::read_to_string(&dst).unwrap().as_str()), ("top.txt", "own")),
+                Err(e) => assert!(h.name != "top.txt" && !dst.exists() && e.contains(&h.name), "{e}"),
+            }
+        }
     }
 
     #[test]

@@ -969,6 +969,9 @@ impl Node {
             self.finish_job(&t, &a, Some(&dirs), JobState::Failed, Some(CWD_MISSING), Some(&detail), src_ran, None, Some(journal), lease, None).await;
             return;
         }
+        // Where its artifacts are looked for: settled before anything of the
+        // job runs, whatever its paths become.
+        let kept_cwd = crate::artifacts::real_cwd(&cwd, &dirs.src);
         // Protocol 7 (§4.3): what this node is, first in the log.
         if t.speaks_host() {
             let line = self.host.lock().unwrap().line();
@@ -1263,7 +1266,7 @@ impl Node {
             holder: None,
             out: Some(o.facts.clone()),
             err: Some(e.facts.clone()),
-            cwd: cwd.clone(),
+            cwd: kept_cwd.clone(),
             target: target.clone(),
             lease: lease.as_ref().map(LeaseFacts::of),
             mem_limit,
@@ -1460,7 +1463,7 @@ impl Node {
         }
         let live = Live {
             dirs,
-            cwd,
+            cwd: kept_cwd,
             target,
             src_ran,
             lease,
@@ -1928,8 +1931,9 @@ impl Node {
                 Err(_) => "the job's working directory".to_string(),
             };
             let (globs, cwd, target, keep) = (a.plan.artifacts.clone(), cwd.clone(), target.clone(), crate::artifacts::dir(&t.paths.artifacts(), &job, gen));
+            let own_user = matches!(self.wall, Wall::JobUser { .. });
             let o = tokio::task::spawn_blocking(move || {
-                crate::artifacts::collect(&globs, &crate::artifacts::Roots { cwd: &cwd, target: Some(&target), cwd_label: easy.then_some(label.as_str()) }, &keep)
+                crate::artifacts::collect(&globs, &crate::artifacts::Roots { cwd: &cwd, target: Some(&target), cwd_label: easy.then_some(label.as_str()), own_user }, &keep)
             })
             .await
             .ok();

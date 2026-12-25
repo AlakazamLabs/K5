@@ -1006,6 +1006,50 @@ pub(crate) fn open_below(top: &OwnedFd, rel: &Path, make: bool) -> std::io::Resu
     Ok(cur)
 }
 
+/// What one entry of a folder is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Folder,
+    /// A plain file and its size.
+    File(u64),
+    /// A link, a pipe, a socket, a device.
+    Other,
+}
+
+/// What `name` in the open folder `dir` is (a link is a link).
+pub(crate) fn entry_at(dir: &OwnedFd, name: &std::ffi::OsStr) -> std::io::Result<Entry> {
+    let c = CString::new(name.as_bytes()).map_err(|_| std::io::Error::other("a NUL in a name"))?;
+    let st = lstat_at(dir, &c)?;
+    Ok(match mode_of(&st) & S_IFMT {
+        S_IFDIR => Entry::Folder,
+        S_IFREG => Entry::File(st.st_size.max(0) as u64),
+        _ => Entry::Other,
+    })
+}
+
+/// The first `max` entry names of the open folder `dir`.
+pub(crate) fn entries(dir: &OwnedFd, max: usize) -> std::io::Result<Vec<std::ffi::OsString>> {
+    Ok(names_up_to(dir, max)?.into_iter().map(|n| std::ffi::OsStr::from_bytes(n.to_bytes()).to_os_string()).collect())
+}
+
+/// Open the plain file at `rel` below the open folder `top` for reading:
+/// every step as in [`open_below`], the file itself no link, pipe or device.
+pub(crate) fn open_file_below(top: &OwnedFd, rel: &Path) -> std::io::Result<std::fs::File> {
+    let name = rel.file_name().ok_or_else(|| std::io::Error::other("no file name"))?;
+    let dir = open_below(top, rel.parent().unwrap_or(Path::new("")), false)?;
+    let c = CString::new(name.as_bytes()).map_err(|_| std::io::Error::other("a NUL in a name"))?;
+    // SAFETY: valid dir fd and C string; the fd is owned by the File.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(errno());
+    }
+    let f = unsafe { std::fs::File::from_raw_fd(fd) };
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a plain file"));
+    }
+    Ok(f)
+}
+
 /// Open the folder at `p` itself (its last name is no link).
 pub(crate) fn open_folder(p: &Path) -> std::io::Result<OwnedFd> {
     let c = CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("a NUL in a path"))?;
@@ -1036,6 +1080,11 @@ fn lstat_at(dirfd: &OwnedFd, name: &CStr) -> std::io::Result<libc::stat> {
 
 /// Entry names of an open directory (not `.`/`..`).
 fn names(dir: &OwnedFd) -> std::io::Result<Vec<CString>> {
+    names_up_to(dir, usize::MAX)
+}
+
+/// The first `max` of [`names`].
+fn names_up_to(dir: &OwnedFd, max: usize) -> std::io::Result<Vec<CString>> {
     // fdopendir owns the fd it gets: hand it a dup.
     // SAFETY: valid fd; the dup is closed by closedir.
     let dup = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
@@ -1048,8 +1097,12 @@ fn names(dir: &OwnedFd) -> std::io::Result<Vec<CString>> {
         unsafe { libc::close(dup) };
         return Err(e);
     }
+    // A dup shares its reading position with `dir`: every listing starts at
+    // the beginning.
+    // SAFETY: d is a live DIR*.
+    unsafe { libc::rewinddir(d) };
     let mut out = Vec::new();
-    loop {
+    while out.len() < max {
         // SAFETY: d is a live DIR*.
         let ent = unsafe { libc::readdir(d) };
         if ent.is_null() {
@@ -1694,6 +1747,13 @@ mod tests {
         }
         assert_eq!(open_below(&held, Path::new("a/new/x"), false).unwrap_err().kind(), std::io::ErrorKind::NotFound);
         assert!(!top.join("a/new").exists());
+        // A held folder lists the same each time, whole or in part.
+        for _ in 0..2 {
+            let mut all = entries(&held, usize::MAX).unwrap();
+            all.sort();
+            assert_eq!(all, ["a", "link"]);
+            assert_eq!(entries(&held, 1).unwrap().len(), 1);
+        }
         let made = open_below(&held, Path::new("a/new/x"), true).unwrap();
         // Its path is another folder now: the one it opened is still the one.
         std::fs::rename(top.join("a/new"), top.join("moved")).unwrap();
