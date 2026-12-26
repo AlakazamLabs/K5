@@ -437,7 +437,7 @@ pub fn boot_exe() -> Option<PathBuf> {
     BOOT_EXE.get().cloned().flatten()
 }
 
-fn under_systemd() -> bool {
+pub(crate) fn under_systemd() -> bool {
     std::env::var_os("INVOCATION_ID").is_some()
 }
 
@@ -645,6 +645,12 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(120);
 const ACK_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ── Successor: receive ──────────────────────────────────────────────────
+
+/// Does systemd name this process as its unit's main one? The same question
+/// the root helper asks. An answer that can't be had counts as no.
+pub fn is_main_process() -> bool {
+    systemctl_show("MainPID").is_some_and(|p| p == std::process::id().to_string())
+}
 
 /// Was this daemon started to take over from a running one? True from its
 /// first moment, before it has taken anything over.

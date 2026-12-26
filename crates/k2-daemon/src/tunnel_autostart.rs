@@ -13,7 +13,9 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use k2_core::brand::PRODUCT_NAME;
 use k2_core::log_debug;
+use k2_core::tunnel::config::TunnelConfig;
 
 /// Waits after the 1st, 2nd, … failed auto-start: 15 s, 30 s, 1 m, 2 m,
 /// then every 5 m (the last step repeats).
@@ -196,6 +198,66 @@ pub(crate) async fn start_with_retry(daemon_port: u16) {
     }
 }
 
+/// The vault, which holds the tunnel's token, has opened late. A permit
+/// stays when nobody waits just then, so it can't fall between two looks.
+static VAULT_OPENED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Let a waiting auto-start look at once. It wakes nothing else: a tunnel that
+/// is off, paused or released, and a server under air-gap, stay as they are.
+pub(crate) fn vault_opened() {
+    VAULT_OPENED.notify_one();
+}
+
+/// `tunnel.json` with its token, once both can be read; at once where the
+/// auto-start wants nothing. Looks again after 15 s, 30 s, … 5 min, and when
+/// the vault opens. Changes nothing.
+pub(crate) async fn readable_config(load: impl Fn() -> Result<TunnelConfig, String>) -> TunnelConfig {
+    readable_config_woken(load, &VAULT_OPENED).await
+}
+
+async fn readable_config_woken(load: impl Fn() -> Result<TunnelConfig, String>, opened: &tokio::sync::Notify) -> TunnelConfig {
+    let mut wait = Duration::from_secs(15);
+    let mut logged_unreadable = false;
+    let mut file_unreadable = false;
+    loop {
+        match load() {
+            Err(e) => {
+                if !file_unreadable {
+                    log_debug!("[daemon/tunnel] auto-start waiting: tunnel.json can't be read ({e}); looking again");
+                    file_unreadable = true;
+                }
+            }
+            Ok(cfg) => {
+                if std::mem::take(&mut file_unreadable) {
+                    // What the start left out without the server's name.
+                    if let Some(n) = k2_core::tunnel::subdomains::load_persisted(&cfg.subdomain) {
+                        log_debug!("[daemon/e2e] restored the persisted routing map ({n} nested target(s))");
+                    }
+                }
+                let token = if cfg.auto_start && cfg.enabled { cfg.token_read_error.as_deref() } else { None };
+                let Some(e) = token else {
+                    if logged_unreadable {
+                        log_debug!("[daemon/tunnel] auto-start: the tunnel token reads from the {PRODUCT_NAME} vault again");
+                    }
+                    return cfg;
+                };
+                if !logged_unreadable {
+                    log_debug!(
+                        "[daemon/tunnel] auto-start waiting: the tunnel token could not be read from \
+                         the {PRODUCT_NAME} vault ({e}); retrying (the stored token is kept)"
+                    );
+                    logged_unreadable = true;
+                }
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = opened.notified() => {}
+        }
+        wait = (wait * 2).min(Duration::from_secs(300));
+    }
+}
+
 fn names_released_now() -> bool {
     k2_core::tunnel::config::load()
         .is_ok_and(|cfg| k2_core::tunnel::names_release::released(&cfg))
@@ -224,6 +286,77 @@ pub(crate) fn install_names_hooks(daemon_port: u16) {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// The second at which the auto-start goes on: the vault opens at
+    /// `opens`, `woken` or not; `cfg` is what the owner wants.
+    async fn goes_on_at(cfg: TunnelConfig, opens: u64, woken: bool) -> (u64, u32) {
+        let t0 = tokio::time::Instant::now();
+        let (bell, looks) = (tokio::sync::Notify::new(), std::cell::Cell::new(0));
+        let load = || {
+            looks.set(looks.get() + 1);
+            let closed = t0.elapsed().as_secs() < opens;
+            Ok(TunnelConfig { token_read_error: closed.then(|| "the vault isn't open".to_string()), ..cfg.clone() })
+        };
+        let ring = async {
+            tokio::time::sleep(Duration::from_secs(opens)).await;
+            if woken {
+                bell.notify_one();
+            }
+        };
+        tokio::join!(readable_config_woken(load, &bell), ring);
+        // The join ends with the later of the two.
+        (t0.elapsed().as_secs(), looks.get())
+    }
+
+    fn wanted() -> TunnelConfig {
+        TunnelConfig { subdomain: "example".into(), auto_start: true, enabled: true, ..Default::default() }
+    }
+
+    /// The vault opens late: the waiting auto-start goes on at once, not at
+    /// its next look, which can be five minutes later.
+    #[tokio::test(start_paused = true)]
+    async fn a_vault_that_opens_late_wakes_the_waiting_auto_start() {
+        assert_eq!(goes_on_at(wanted(), 470, true).await, (470, 7), "0, 15, 45, 105, 225, 465 and then");
+        assert_eq!(goes_on_at(wanted(), 470, false).await.0, 765, "without it, at the next look");
+        // Opened between two looks, before anybody waited: not lost.
+        let bell = tokio::sync::Notify::new();
+        bell.notify_one();
+        let (t0, looks) = (tokio::time::Instant::now(), std::cell::Cell::new(0));
+        let load = || {
+            looks.set(looks.get() + 1);
+            Ok(TunnelConfig { token_read_error: (looks.get() < 2).then(|| "closed".to_string()), ..wanted() })
+        };
+        readable_config_woken(load, &bell).await;
+        assert_eq!(t0.elapsed(), Duration::ZERO);
+    }
+
+    /// Only what waits: a tunnel somebody turned off doesn't wait for the
+    /// vault, comes back as it is, and the caller starts nothing; air-gap is
+    /// refused where it always is.
+    #[tokio::test(start_paused = true)]
+    async fn the_wake_starts_no_tunnel_that_is_off() {
+        for off in [TunnelConfig { enabled: false, ..wanted() }, TunnelConfig { auto_start: false, ..wanted() }] {
+            let t0 = tokio::time::Instant::now();
+            let load = || Ok(TunnelConfig { token_read_error: Some("closed".into()), ..off.clone() });
+            let bell = tokio::sync::Notify::new();
+            let got = tokio::time::timeout(Duration::from_secs(1), readable_config_woken(load, &bell)).await.expect("it waits for nothing");
+            assert_eq!((got.enabled, got.auto_start, t0.elapsed()), (off.enabled, off.auto_start, Duration::ZERO));
+        }
+        let main = include_str!("daemon_main.rs");
+        let f = &main[main.find("fn maybe_autostart_tunnel(").expect("the auto-start")..];
+        let at = |n: &str| f.find(n).unwrap_or_else(|| panic!("no {n}"));
+        let (waits, off, paused, start) = (at("readable_config("), at("if !cfg.auto_start {"), at("if !cfg.enabled {"), at("start_with_retry(daemon_port)"));
+        assert!(waits < off && off < paused && paused < start);
+        // It is rung when the token's holder is in, not before.
+        let vault = include_str!("vault/mod.rs");
+        let f = &vault[vault.find("fn on_late_open(").expect("the late open")..];
+        assert!(f.find("tunnel::adopt(v)").expect("the holder") < f.find("tunnel_autostart::vault_opened();").expect("the bell"));
+        let _home = crate::test_support::TempHome::new();
+        k2_core::tunnel::config::save(&TunnelConfig { token: "tok".into(), server_addr: "relay.example".into(), ..wanted() }).expect("tunnel.json");
+        let _air = k2_core::test_env::EnvVar::set("K2_AIRGAP", "1");
+        assert!(k2_core::tunnel::start_tunnel(None, 57839).is_err(), "air-gap refuses the start itself");
+        assert!(!k2_core::tunnel::tunnel_status().running);
+    }
 
     #[test]
     fn backoff_steps_then_caps() {

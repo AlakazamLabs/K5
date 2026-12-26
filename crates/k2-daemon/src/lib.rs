@@ -442,6 +442,7 @@ pub mod compliance_reads;
 pub mod agent_isolation_delegation;
 // … the agents table, stage 1 (log-only): `agents nft` (root helper protocol 20).
 pub mod agent_isolation_nft;
+mod agent_isolation_not_yet;
 // 0.47.1 walls: record mode (every agent session scoped; what the walls
 // would refuse is counted, nothing refused).
 pub mod agent_walls_record;

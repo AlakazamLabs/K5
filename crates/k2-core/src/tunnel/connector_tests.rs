@@ -2231,6 +2231,45 @@ fn a_restarted_daemon_adopts_the_running_frpc() {
     });
 }
 
+/// The next daemon's vault opens late. Until then a start changes nothing.
+/// Then an frpc that lived on is taken over, the same process; one that died
+/// meanwhile is started again. One runs either way.
+#[test]
+fn after_a_late_vault_the_running_frpc_is_taken_over_and_a_dead_one_started() {
+    for lives in [true, false] {
+        with_temp_home(|| {
+            let dir = stub_dir(if lives { "late-vault-alive" } else { "late-vault-dead" });
+            std::fs::create_dir_all(&dir).expect("mk dir");
+            let bin = FrpcBinary::Explicit(registering_frpc(&dir));
+            let vault = config::MemTokenVault::holding(None);
+            let _v = config::TestTokenVault::install(vault.clone());
+            config::save(&TunnelConfig { token: "tok".to_string(), subdomain: "myserver".to_string(), e2e: false, ..Default::default() }).expect("seed config");
+            super::super::ingress::register_ensure_tunnel_ingress(Box::new(|| Ok(46124)));
+            let _lease = crate::test_env::EnvVar::set(super::super::lease::LEASE_ENV_VAR, "off");
+            start(None, 57839, &bin).expect("start");
+            let old = hand_off_and_forget();
+            if !lives {
+                let _ = std::process::Command::new("kill").args(["-9", &old.to_string()]).status().expect("kill");
+                wait_until("the stand-in is gone", 5, || !frpc_proc::pid_alive(old));
+            }
+
+            vault.set_fail_reads(true);
+            assert!(start(None, 57839, &bin).is_err(), "no token, no start");
+            assert_eq!(frpc_proc::pid_alive(old), lives, "and the running one is left alone");
+
+            vault.set_fail_reads(false);
+            assert!(start(None, 57839, &bin).expect("the vault is open").running);
+            let now = frpc_proc::read_pid_record(&frpc_config_path()).expect("record").pid;
+            assert_eq!(now == old, lives, "taken over if it lives, a new one if not");
+            assert!(frpc_proc::pid_alive(now));
+            assert!(start(None, 57839, &bin).expect("again").running);
+            assert_eq!(frpc_proc::read_pid_record(&frpc_config_path()).expect("record").pid, now, "never a second one");
+            stop("test").expect("stop");
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+}
+
 /// A changed config (here: a moved `localPort`) is never adopted: the
 /// old frpc is reaped and a fresh one dials with the new config.
 #[test]

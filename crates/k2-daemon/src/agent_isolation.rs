@@ -393,6 +393,10 @@ pub fn for_job(run_sid: &str, ws: &str, root: &Path, env: &mut std::collections:
     let ws = ws.trim();
     let (path, fence) = workspace_and_fence(ws);
     let workspace = path.unwrap_or_else(|| root.to_path_buf());
+    // Before the run gets a socket that would outlive the refusal.
+    if agent_cgroup::not_yet().is_some() {
+        return Err(agent_cgroup::not_yet_line());
+    }
     let Some(iso) = agent_cgroup::intent(ws, true, fence, Some(&workspace)) else { return Ok(None) };
     if iso.identity {
         use std::os::unix::fs::PermissionsExt;
@@ -493,25 +497,23 @@ const MAIN_TRIES: u32 = 25;
 /// unit's main process a moment later, and until then the root helper
 /// refuses it. Wait for that, so that [`register_root_placement`] gets the
 /// answer a plain start gets. No agent session can start meanwhile. Nothing
-/// to wait for where the root helper places nothing.
-pub fn wait_until_main_process() {
+/// to wait for where the root helper places nothing. False: no answer came
+/// ([`crate::agent_isolation_not_yet`]).
+pub fn wait_until_main_process() -> bool {
     if agent_cgroup::switch_off() || !agentcg_ok(&crate::root_helper::state()) {
-        return;
+        return true;
     }
     let check = ["agents".to_string(), "check".to_string()];
     let since = std::time::Instant::now();
     let asked = ask_until_main(&|| crate::root_helper::call(&check, None).map(|_| ()), MAIN_TRIES, MAIN_EVERY);
     let ms = since.elapsed().as_millis();
-    if asked < MAIN_TRIES {
+    let answered = asked < MAIN_TRIES;
+    if answered {
         log_debug!("[agents] the root helper answers this daemon after the take-over (asked {asked} time(s), {ms} ms)");
     } else {
-        log_debug!(
-            "ERROR [agents] {ms} ms after the take-over this daemon still isn't the unit's main process for the root helper: \
-             agents that run already can't start anything new until {} is restarted (sudo systemctl restart {})",
-            k2_core::brand::PRODUCT_NAME,
-            crate::root_helper::own_unit().1
-        );
+        log_debug!("ERROR [agents] {ms} ms after the take-over this daemon still isn't the unit's main process for the root helper");
     }
+    answered
 }
 
 /// Ask until the answer isn't `caller_not_daemon` any more, at most `tries`
@@ -1955,7 +1957,7 @@ mod tests {
         let at = |needle: &str| main.find(needle).unwrap_or_else(|| panic!("daemon_main.rs has no {needle}"));
         let ask = "crate::agent_isolation::register_root_placement();";
         let early = at(&format!("if !crate::handoff::is_successor() {{\n        {ask}\n    }}\n"));
-        let late = at(&format!("if handed_off {{\n        crate::agent_isolation::wait_until_main_process();\n        {ask}\n    }}\n"));
+        let late = at(&format!("if handed_off {{\n        if crate::agent_isolation::wait_until_main_process() || !crate::agent_isolation_not_yet::hold() {{\n            {ask}\n        }}\n    }}\n"));
         assert_eq!(main.matches(ask).count(), 2, "and nowhere else");
         let (took_over, lock) = (at("crate::handoff::successor_receive()"), at("acquire_daemon_singleton(&k2_dir, inherited_lock)"));
         assert!(early < took_over && took_over < lock && lock < late, "early {early}, taken over {took_over}, lock {lock}, late {late}");

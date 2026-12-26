@@ -13,6 +13,7 @@
 
 pub mod actor;
 pub mod adopt;
+pub mod after_hand_off;
 // Second-step sign-in factors' seeds and recovery key (0.47.2 F0, dark).
 pub mod auth_factors;
 pub mod human;
@@ -444,25 +445,28 @@ pub fn run_open_retry(
 /// it fails for a reason waiting can't fix. On success the vault is
 /// served at once ([`get`]) with its runtime steps; the boot-only steps
 /// (moving old stores in, the R8 upgrade, the secrets-dir sweep) wait for
-/// the next daemon start, because services are already running.
+/// the next daemon start, because services are already running. After a
+/// hand-off a wait can end earlier ([`after_hand_off`]).
 fn spawn_open_retry(home: PathBuf) {
     let rt = tokio::runtime::Handle::try_current().ok();
+    let due = after_hand_off::Due::now();
     let _ = std::thread::Builder::new().name("vault-open-retry".into()).spawn(move || {
         let _enter = rt.as_ref().map(|h| h.enter());
-        let opened = run_open_retry(
-            || open_with_upgrade(&vault_dir(&home), &home, select_key_store(&home)),
-            std::thread::sleep,
-            || get().is_ok(),
-            |e| {
-                let mut c = cell().write();
-                if c.is_err() {
-                    *c = Err(e.clone());
-                }
-            },
-        );
-        if let Some(v) = opened {
-            publish_late(v);
-        }
+        let mut waits = after_hand_off::Waits::here();
+        let open = || {
+            run_open_retry(
+                || open_with_upgrade(&vault_dir(&home), &home, select_key_store(&home)),
+                |d| waits.wait(d, crate::handoff::is_main_process, std::thread::sleep),
+                || get().is_ok(),
+                |e| {
+                    let mut c = cell().write();
+                    if c.is_err() {
+                        *c = Err(e.clone());
+                    }
+                },
+            )
+        };
+        due.until(open, publish_late);
     });
 }
 
@@ -490,8 +494,11 @@ pub fn open_now() -> Result<Arc<LocalVault>, VaultError> {
 }
 
 /// Serve a vault that opened after boot and start its runtime steps,
-/// once (the retry and `k2 vault open` can race).
+/// once (the retry and `k2 vault open` can race). Returns when those steps are
+/// done, also to the one that came second.
 fn publish_late(v: Arc<LocalVault>) {
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = ONE.lock();
     let mut c = cell().write();
     if c.is_ok() {
         return;
@@ -513,6 +520,7 @@ fn on_late_open(v: &Arc<LocalVault>) {
     if let Err(e) = tunnel::adopt(v) {
         k2_core::log_debug!("[vault] tunnel token after a late open: {}", e.code);
     }
+    crate::tunnel_autostart::vault_opened();
     let _ = k2_core::secret_refs::install(Box::new(mainrefs::Holder));
     let _ = k2_core::redaction::install(Box::new(|s: &str| redact_str_counted(s)));
     #[cfg(unix)]

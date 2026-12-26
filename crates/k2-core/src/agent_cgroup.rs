@@ -336,6 +336,46 @@ pub fn set_no_placer(why: String) {
     let _ = NO_PLACER_WHY.set(why);
 }
 
+// ── not yet: a daemon that took over and isn't known as the main one ───
+
+/// Since when (unix seconds), and what the root helper said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotYet {
+    pub since: i64,
+    pub why: String,
+    /// The systemd unit whose restart helps.
+    pub unit: String,
+}
+
+static NOT_YET: std::sync::Mutex<Option<NotYet>> = std::sync::Mutex::new(None);
+
+/// While this holds no agent start goes through ([`wrap`]): who places it
+/// isn't known, and it never runs unplaced for that. Only a hand-off's
+/// successor ever sets it, and settles the placement before it clears it.
+pub fn set_not_yet(n: Option<NotYet>) {
+    *NOT_YET.lock().unwrap_or_else(|e| e.into_inner()) = n;
+}
+
+pub fn not_yet() -> Option<NotYet> {
+    NOT_YET.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// What whoever asked for a start reads: one text, wherever it is shown.
+pub fn not_yet_line() -> String {
+    let unit = not_yet().map(|n| n.unit);
+    format!(
+        "{} has just been updated and this server isn't ready to start agents yet. It keeps asking by itself; running sessions go on.{}",
+        crate::brand::PRODUCT_NAME,
+        unit.map_or_else(|| " Try again.".to_string(), |u| format!(" If this stays: sudo systemctl restart {u}"))
+    )
+}
+
+/// A start decided before the placement was settled and carried out after:
+/// it would run where nobody placed it.
+fn decided_too_early(iso: &SessionIsolation, root_places: bool) -> bool {
+    iso.identity && !iso.root_placed && root_places
+}
+
 /// The root helper places sessions here (identity on).
 pub fn root_placement() -> bool {
     PLACER.get().is_some()
@@ -708,7 +748,9 @@ pub fn intent(ws: &str, passthrough: bool, fence_on: bool, workspace: Option<&Pa
     if !passthrough || !valid_ws(ws.trim()) {
         return None;
     }
-    let identity = availability().is_ok();
+    // Not yet: every start gets an isolation, so that every one reaches
+    // `wrap`, which refuses it.
+    let identity = availability().is_ok() || not_yet().is_some();
     let scoped = identity && crate::agent_scope::scope_placement();
     // A fresh scope id per spawn; with no randomness the spawn fails at
     // `wrap` rather than run unplaced.
@@ -819,6 +861,9 @@ pub fn wrap_with(
     device_ok: bool,
 ) -> Result<Wrapped, String> {
     use crate::agent_fence::{default_view, fence_env, landlock_abi, ExecSpec, ViewInputs, ARG};
+    if not_yet().is_some() || decided_too_early(iso, root_placement() || crate::agent_scope::scope_placement()) {
+        return Err(not_yet_line());
+    }
     let launch_env = harness.map(|h| h.env).unwrap_or_default();
     let harness = harness.map(|h| (h.program, h.args));
     let helper = exec_helper().ok_or("the daemon has no exec helper for isolated sessions")?;
@@ -1104,6 +1149,12 @@ pub fn status_json() -> serde_json::Value {
             "passports": "accepted as before (no cgroup check)",
         }),
     };
+    if let Some(n) = not_yet() {
+        v["identity"] = serde_json::json!("waiting");
+        v["why"] = serde_json::json!(n.why);
+        v["waitingSince"] = serde_json::json!(n.since);
+        v["waiting"] = serde_json::json!(not_yet_line());
+    }
     v["switch"] = serde_json::json!(format!("{ENV_SWITCH}={}", if switch_off() { "0 (emergency off)" } else { "unset (on)" }));
     // A2 ruling: what is held, said plainly, and which kind of box this is
     // (a server: the daemon a system unit under its own user; else a

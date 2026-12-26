@@ -31,6 +31,10 @@ use serde_json::{json, Value};
 /// What the daemon needs for the table, so the tests run on stubs (never a
 /// root call, never this box's placement).
 pub(crate) trait NftHost {
+    /// Why it isn't known yet who places agents here.
+    fn not_settled(&self) -> Option<String> {
+        None
+    }
     /// Agent scopes are placed on this daemon now.
     fn placing(&self) -> bool;
     /// `Err(why)` unless the root helper serves `agents nft` here.
@@ -135,7 +139,15 @@ pub(crate) fn status_with(host: &dyn NftHost) -> Value {
 /// Boot: apply while scopes are placed; while they aren't, a table an
 /// earlier start loaded (naming that start's cgroups) is removed. The
 /// answer is what `/boot-status` shows.
+///
+/// Not while it isn't known who places agents
+/// (`crate::agent_isolation_not_yet`): "not placed" isn't true then, only
+/// not settled, and the table that's there belongs to the agents that run.
+/// It is applied when that is settled.
 pub(crate) fn boot_with(host: &dyn NftHost) -> Value {
+    if let Some(v) = waiting_with(host) {
+        return v;
+    }
     let mut v = apply_with(host);
     if !host.placing() && host.helper().is_ok() {
         let left = host.agents_nft(&["status".to_string()]).is_ok_and(|s| s["table"].as_bool() == Some(true));
@@ -144,6 +156,11 @@ pub(crate) fn boot_with(host: &dyn NftHost) -> Value {
         }
     }
     v
+}
+
+/// The state while it isn't known who places agents.
+fn waiting_with(host: &dyn NftHost) -> Option<Value> {
+    host.not_settled().map(|why| json!({ "state": "waiting", "mode": "log", "why": [why] }))
 }
 
 /// The table removed (scopes turned off). `off` with why, and whether a
@@ -241,6 +258,9 @@ pub fn poke_limited(why: &'static str) {
 pub(crate) struct Live;
 
 impl NftHost for Live {
+    fn not_settled(&self) -> Option<String> {
+        k2_core::agent_cgroup::not_yet().map(|n| n.why)
+    }
     fn placing(&self) -> bool {
         k2_core::agent_walls::enforcing_scopes()
     }
@@ -281,11 +301,17 @@ pub fn applying() -> Value {
 }
 
 /// Boot: `applying` at once (so `/boot-status` never reads an earlier
-/// state as this start's), then [`apply_at_boot`] on its own thread.
+/// state as this start's), then [`apply_at_boot`] on its own thread. "waiting"
+/// is set here, not on that thread: the settling, which applies the table,
+/// waits until the start is done, so nothing newer is written over.
 pub fn spawn_at_boot() {
-    k2_core::agent_scope::set_nft_state(applying());
-    let boot = std::thread::Builder::new().name("agents-nft".into()).spawn(|| {
-        apply_at_boot();
+    let waits = waiting_with(&Live);
+    let settled = waits.is_none();
+    k2_core::agent_scope::set_nft_state(waits.unwrap_or_else(applying));
+    let boot = std::thread::Builder::new().name("agents-nft".into()).spawn(move || {
+        if settled {
+            apply_at_boot();
+        }
         // Review F1: the minute watch (it asks only while scopes are placed).
         loop {
             std::thread::sleep(WATCH_PERIOD);

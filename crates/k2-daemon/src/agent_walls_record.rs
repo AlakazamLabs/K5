@@ -148,22 +148,41 @@ pub(crate) fn start_with(host: &dyn Host) -> Result<Value, String> {
     Ok(layout)
 }
 
+/// Pure: as far as a daemon can tell without the root helper's answer
+/// (`badge_status`), would it ask for record mode here?
+pub(crate) fn may_record(f: &Facts) -> bool {
+    f.linux && f.switch && f.owner == OwnerChoice::NotSet && f.helper.is_ok()
+}
+
+/// [`may_record`] on this server. Asks root nothing.
+pub(crate) fn may_record_here() -> bool {
+    may_record(&local_facts())
+}
+
+/// What needs no root call: `badge_status` is "not asked".
+fn local_facts() -> Facts {
+    let st = crate::root_helper::state();
+    let flag = st.version_json.as_ref().and_then(|v| v.pointer(&format!("/namespaces/{NAMESPACE}"))).and_then(Value::as_bool);
+    Facts {
+        linux: cfg!(target_os = "linux"),
+        switch: record_switch_on(std::env::var(ENV_RECORD).ok().as_deref()),
+        owner: k2_core::agent_scope::owner_choice(),
+        helper: helper_why(st.usable(MIN_PROTOCOL), flag),
+        badge_status: Err("not asked".into()),
+    }
+}
+
 pub(crate) struct Live;
 
 impl Host for Live {
     fn facts(&self) -> Facts {
-        let st = crate::root_helper::state();
-        let flag = st.version_json.as_ref().and_then(|v| v.pointer(&format!("/namespaces/{NAMESPACE}"))).and_then(Value::as_bool);
-        let helper = helper_why(st.usable(MIN_PROTOCOL), flag);
-        let switch = record_switch_on(std::env::var(ENV_RECORD).ok().as_deref());
+        let mut f = local_facts();
         // No root call at all while record mode is held back.
-        let badge_status = if switch && helper.is_ok() {
-            crate::root_helper::call(&["agents".into(), "badge".into(), "status".into()], None)
-                .and_then(|out| serde_json::from_slice(&out).map_err(|e| format!("agents badge status: not JSON: {e}")))
-        } else {
-            Err("not asked".into())
-        };
-        Facts { linux: cfg!(target_os = "linux"), switch, owner: k2_core::agent_scope::owner_choice(), helper, badge_status }
+        if f.switch && f.helper.is_ok() {
+            f.badge_status = crate::root_helper::call(&["agents".into(), "badge".into(), "status".into()], None)
+                .and_then(|out| serde_json::from_slice(&out).map_err(|e| format!("agents badge status: not JSON: {e}")));
+        }
+        f
     }
 
     fn agents(&self, argv: &[&str]) -> Result<Value, String> {

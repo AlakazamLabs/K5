@@ -921,8 +921,9 @@ async fn async_main() {
     // The successor's placement, before the database opens and before
     // anything can start for an agent. From here on as at any start.
     if handed_off {
-        crate::agent_isolation::wait_until_main_process();
-        crate::agent_isolation::register_root_placement();
+        if crate::agent_isolation::wait_until_main_process() || !crate::agent_isolation_not_yet::hold() {
+            crate::agent_isolation::register_root_placement();
+        }
     }
 
     // K2 Cloud S2: consume-once ~/.k2/seed-users.json — golden-image /
@@ -2094,7 +2095,11 @@ async fn async_main() {
     crate::ptyd_adopt::b1();
     // Fenced terminals' scopes left from before this start (a crash freed
     // their terminals): emptied before the first new spawn.
-    crate::agent_isolation::sweep_terminal_scopes_at_boot();
+    // Not before it is known who empties them (`agent_isolation_not_yet`
+    // sweeps then, still before the first new spawn).
+    if k2_core::agent_cgroup::not_yet().is_none() {
+        crate::agent_isolation::sweep_terminal_scopes_at_boot();
+    }
     // The kernel checks: the default (on where the server supports them and
     // an agent's folder fence is on, unless the owner turned them off), then
     // the root helper's record is followed before the first fenced placement,
@@ -2881,33 +2886,8 @@ fn maybe_autostart_tunnel(daemon_port: u16) {
         // token that can't be read yet (locked / unavailable right after
         // boot or a wake) is a soft failure (0.45.7): log once, re-read on
         // a backoff until it reads, and never clear or rewrite anything.
-        let mut wait = std::time::Duration::from_secs(15);
-        let mut logged_unreadable = false;
-        let cfg = loop {
-            let cfg = match k2_core::tunnel::config::load() {
-                Ok(c) => c,
-                Err(e) => {
-                    log_debug!("[daemon/tunnel] auto-start: skipped (load tunnel.json failed: {e})");
-                    return;
-                }
-            };
-            if !cfg.auto_start || !cfg.enabled {
-                break cfg;
-            }
-            let Some(e) = cfg.token_read_error.as_deref() else { break cfg };
-            if !logged_unreadable {
-                log_debug!(
-                    "[daemon/tunnel] auto-start waiting: the tunnel token could not be read from \
-                     the {PRODUCT_NAME} vault ({e}); retrying (the stored token is kept)"
-                );
-                logged_unreadable = true;
-            }
-            tokio::time::sleep(wait).await;
-            wait = (wait * 2).min(std::time::Duration::from_secs(300));
-        };
-        if logged_unreadable {
-            log_debug!("[daemon/tunnel] auto-start: the tunnel token reads from the {PRODUCT_NAME} vault again");
-        }
+        // A vault that opens late ends the wait at once.
+        let cfg = crate::tunnel_autostart::readable_config(k2_core::tunnel::config::load).await;
         if !cfg.auto_start {
             return; // not opted in — the common case, no log noise
         }

@@ -10,6 +10,7 @@ use crate::root_helper::{Kind, RootHelperState};
 
 /// The helper and the placement, recorded.
 struct Stub {
+    not_settled: Option<String>,
     placing: bool,
     helper: Result<(), String>,
     ports: Vec<u16>,
@@ -20,6 +21,7 @@ struct Stub {
 impl Stub {
     fn new(placing: bool) -> Self {
         Stub {
+            not_settled: None,
             placing,
             helper: Ok(()),
             ports: vec![41234, 41234],
@@ -30,6 +32,9 @@ impl Stub {
 }
 
 impl NftHost for Stub {
+    fn not_settled(&self) -> Option<String> {
+        self.not_settled.clone()
+    }
     fn placing(&self) -> bool {
         self.asked.borrow_mut().push("placing".into());
         self.placing
@@ -162,6 +167,34 @@ fn the_boot_hook_comes_after_the_layout_check_and_the_port() {
     assert_eq!(src.matches("agent_isolation_nft::").count(), 1, "applied once per start");
     // `applying` until the thread answers: never `off` read as this start's.
     assert_eq!(applying()["state"], "applying");
+}
+
+/// After a hand-off whose root helper doesn't answer yet, scopes aren't
+/// "off": the table of the agents that run stays, nothing is asked, and the
+/// state says that it waits. Settled, it is applied, also when it still
+/// loads as it was, so the state doesn't stay at "waiting".
+#[test]
+fn the_boot_leaves_the_table_alone_until_it_is_settled_who_places_agents() {
+    let mut s = Stub::new(false);
+    s.not_settled = Some("not the main process yet".into());
+    let v = boot_with(&s);
+    assert_eq!((v["state"].as_str(), why0(&v).as_str()), (Some("waiting"), "not the main process yet"));
+    assert!(s.asked.borrow().is_empty(), "nothing asked, nothing removed: {:?}", s.asked.borrow());
+
+    let settled = Stub::new(true);
+    assert_eq!(refresh_with(&settled), None, "a refresh says nothing about a table that is right");
+    assert_eq!(apply_with(&settled)["state"], "logging", "an apply does");
+    // "waiting" is written before the daemon is ready, which the settling
+    // waits for: never over the state it wrote.
+    let (main, nft) = (include_str!("daemon_main.rs"), include_str!("agent_isolation_nft.rs"));
+    let at = |n: &str| main.find(n).unwrap_or_else(|| panic!("no {n}"));
+    assert!(at("agent_isolation_nft::spawn_at_boot();") < at("boot_status::set_ready();"));
+    assert!(nft.contains("        if settled {\n            apply_at_boot();"), "its thread writes nothing while it waits");
+    let not_yet = include_str!("agent_isolation_not_yet.rs");
+    assert!(not_yet.contains("db::try_shared().is_some() && crate::boot_status::is_ready()"), "the settling waits for the start");
+    let settle = &not_yet[not_yet.find("    fn settle(&self) {\n").expect("settle")..];
+    let settle = &settle[..settle.find("\n    }\n").expect("its end")];
+    assert!(settle.contains("agent_isolation_nft::apply_now(") && !settle.contains("refresh_now("), "{settle}");
 }
 
 /// `/boot-status` `agentIsolation.nft`: before any apply, `off` with why;
