@@ -136,7 +136,7 @@ html[data-style="glass"] [data-rail-panel] { --rail-corner: var(--radius-box); }
 /* (Hidden, slid in: under the pins, over the group picker, in the column.) */
 :is([data-dsl-list], [data-server-sidebar]) > [data-rail-joined] { flex: none; }
 [data-rail-joined-rows] {
-  max-height: calc(var(--rail-h, 100vh) * 0.35);
+  max-height: calc(var(--rail-h, var(--k2-vh)) * 0.35);
   overflow: hidden auto;
 }
 
