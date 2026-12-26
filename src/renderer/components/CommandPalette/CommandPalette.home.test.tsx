@@ -39,6 +39,7 @@ vi.mock('@/stores/home-rooms', async () => {
 })
 
 import CommandPalette from './CommandPalette'
+import { GLASS_PICKED_NO_EDGE, SECOND_LINE } from './palette-row-parts'
 import { __resetPageSelectionForTests, installPageSelectionMemory } from '@/lib/page-selection'
 import { openHomeRow } from '@/lib/home-open'
 import { useRemoteRoomsPreviewStore } from '@/lib/remote-rooms-preview'
@@ -84,7 +85,7 @@ function page(): string {
 /** Open the palette, type `query`, press Enter on the first result. */
 function pick(query: string): void {
   act(() => useCommandPaletteStore.getState().open())
-  const input = screen.getByPlaceholderText(/Search agents and workspaces/)
+  const input = screen.getByPlaceholderText(/Search agents/)
   fireEvent.change(input, { target: { value: query } })
   fireEvent.keyDown(input, { key: 'Enter' })
 }
@@ -207,7 +208,7 @@ describe('the palette from the Home nav (K2 Design: the ⌘K field)', () => {
     expect(sections()).toEqual(['In Home', 'Workspaces'])
     expect(projectsShown()).toEqual(['pa', 'pb', 'pc'])
     // Enter picks the first: an agent of this group.
-    fireEvent.keyDown(screen.getByPlaceholderText(/Search agents and workspaces/), { key: 'Enter' })
+    fireEvent.keyDown(screen.getByPlaceholderText(/Search agents/), { key: 'Enter' })
     expect(active().projectId).toBe('pa')
   })
 
@@ -221,7 +222,7 @@ describe('the palette from the Home nav (K2 Design: the ⌘K field)', () => {
   it('opens with the text the field carried over, the caret after it', async () => {
     usePageViewStore.getState().setPage('home')
     act(() => useCommandPaletteStore.getState().open('be'))
-    const input = screen.getByPlaceholderText(/Search agents and workspaces/) as HTMLInputElement
+    const input = screen.getByPlaceholderText(/Search agents/) as HTMLInputElement
     expect(input.value).toBe('be')
     expect(projectsShown()).toEqual(['pb'])
     await act(async () => {
@@ -232,7 +233,7 @@ describe('the palette from the Home nav (K2 Design: the ⌘K field)', () => {
     // Closing drops the text: the next open (⌘K) starts empty.
     act(() => useCommandPaletteStore.getState().close())
     act(() => useCommandPaletteStore.getState().toggle())
-    expect((screen.getByPlaceholderText(/Search agents and workspaces/) as HTMLInputElement).value).toBe('')
+    expect((screen.getByPlaceholderText(/Search agents/) as HTMLInputElement).value).toBe('')
   })
 })
 
@@ -241,7 +242,7 @@ describe('the palette from the Home nav (K2 Design: the ⌘K field)', () => {
 describe('Cmd+K scrim', () => {
   it('dims without a blur in Terminal and in Glass', () => {
     act(() => useCommandPaletteStore.getState().open())
-    const scrim = screen.getByPlaceholderText(/Search agents and workspaces/).closest('[data-scrim]') as HTMLElement
+    const scrim = screen.getByPlaceholderText(/Search agents/).closest('[data-scrim]') as HTMLElement
     expect(scrim).not.toBeNull()
     for (const style of ['terminal', 'glass'] as const) {
       const { inline, drawn } = scrimBlurIn(style, scrim)
@@ -262,10 +263,10 @@ describe('the picked row', () => {
 
   it('guard: every word on it is the ink made for its fill, and the other rows keep the page’s quiet text', () => {
     act(() => useCommandPaletteStore.getState().open())
-    const paths = screen.getAllByText(/^\/ws\//)
+    const paths = Array.from(document.querySelectorAll<HTMLElement>('[data-palette-project] [data-palette-line]'))
     expect(paths).toHaveLength(3)
     const rows = paths.map((p) => p.closest<HTMLElement>('[data-palette-project]')!)
-    fireEvent.mouseEnter(rows[1])
+    fireEvent.mouseMove(rows[1], { clientX: 10, clientY: 10 })
     for (const [i, p] of paths.entries()) {
       expect(p.className).toContain('text-[var(--color-text-muted)]')
       expect(p.getAttribute('style')).toBeNull()
@@ -276,7 +277,7 @@ describe('the picked row', () => {
 
   it('guard: the icon beside an address keeps the page’s ink on the page’s ground', () => {
     act(() => useCommandPaletteStore.getState().open())
-    fireEvent.change(screen.getByPlaceholderText(/Search agents and workspaces/), { target: { value: 'https://example.com' } })
+    fireEvent.change(screen.getByPlaceholderText(/Search agents/), { target: { value: 'https://example.com' } })
     const words = screen.getByText('Open in browser tab').parentElement!
     const tile = words.previousElementSibling as HTMLElement
     expect(words.classList.contains(SWAP)).toBe(true)
@@ -312,13 +313,16 @@ describe('Home’s agents in the palette', () => {
     expect(homeRows()).toEqual(['alpha::local', 'bee::local', 'zed::b.k2.dev', 'cee::local'])
     expect(Array.from(document.querySelectorAll('[data-palette-project]')).map((el) => el.getAttribute('data-palette-project'))).toEqual(['pa', 'pb', 'pc', 'pd'])
     const zed = document.querySelector('[data-palette-home-row="zed::b.k2.dev"]')!
-    expect(zed.querySelector('[data-machine-chip]')?.textContent).toBe('B box')
-    expect(document.querySelectorAll('[data-machine-chip]')).toHaveLength(1)
+    expect(zed.querySelector('[data-palette-place]')?.textContent).toBe('B box')
+    // Agents from two servers: every agent row names its server.
+    expect(Array.from(document.querySelectorAll('[data-palette-place]')).map((e) => e.textContent)).toEqual([
+      'This computer', 'This computer', 'B box', 'This computer', 'This computer',
+    ])
   })
 
   it('guard: finds another server’s agent by that server’s name', () => {
     act(() => useCommandPaletteStore.getState().open())
-    fireEvent.change(screen.getByPlaceholderText(/Search agents and workspaces/), { target: { value: 'b box' } })
+    fireEvent.change(screen.getByPlaceholderText(/Search agents/), { target: { value: 'b box' } })
     expect(homeRows()).toEqual(['zed::b.k2.dev'])
   })
 
@@ -378,7 +382,7 @@ describe('Home’s agents in the palette', () => {
     Element.prototype.scrollIntoView = () => {}
     try {
       act(() => useCommandPaletteStore.getState().open())
-      const input = screen.getByPlaceholderText(/Search agents and workspaces/)
+      const input = screen.getByPlaceholderText(/Search agents/)
       for (let i = 0; i < 4; i++) fireEvent.keyDown(input, { key: 'ArrowDown' })
       const picked = document.querySelectorAll('[data-picked]')
       expect(picked).toHaveLength(1)
@@ -392,5 +396,117 @@ describe('Home’s agents in the palette', () => {
     } finally {
       Element.prototype.scrollIntoView = scroll
     }
+  })
+})
+
+// The server's name on another server's row, the pointer and the scroll.
+describe('the palette’s rows, read and walked', () => {
+  const scroll = Element.prototype.scrollIntoView
+  let scrolled: Element[] = []
+  beforeEach(() => {
+    scrolled = []
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+  })
+  afterEach(() => { Element.prototype.scrollIntoView = scroll })
+  const pickedRow = (): Element | null => document.querySelector('[data-picked]')
+  const input = (): HTMLElement => screen.getByPlaceholderText(/Search agents/)
+
+  const line = (sel: string): HTMLElement => document.querySelector(`${sel} [data-palette-line]`) as HTMLElement
+
+  it('guard: with agents from two servers, every agent row says its server first, this one’s by its name, then the folder', () => {
+    act(() => useCommandPaletteStore.getState().open())
+    const zed = line('[data-palette-home-row="zed::b.k2.dev"]')
+    const alpha = line('[data-palette-home-row="alpha::local"]')
+    const cee = line('[data-palette-project="pc"]')
+    expect(document.querySelector('[data-machine-chip]')).toBeNull()
+    for (const l of [zed, alpha, cee]) expect(l.className).toBe(SECOND_LINE)
+    expect(zed.textContent).toBe('B box')
+    expect(alpha.textContent).toBe('This computer\u00a0·\u00a0/ws/alpha')
+    expect(cee.textContent).toBe('This computer\u00a0·\u00a0/ws/cee')
+    // The server icon before the name, in the line's own ink.
+    for (const l of [zed, alpha]) expect(l.querySelector('[data-palette-place] svg')?.getAttribute('stroke')).toBe('currentColor')
+    // Each row's accessible name: the agent and its server.
+    expect(document.querySelector('[data-palette-home-row="zed::b.k2.dev"]')?.getAttribute('aria-label')).toBe('Zed, B box')
+    expect(document.querySelector('[data-palette-project="pc"]')?.getAttribute('aria-label')).toBe('cee, This computer')
+  })
+
+  it('guard: with every agent on one server, the line is the folder alone, its end kept, the whole folder in the tip', () => {
+    useHomesStore.setState({ homes: [{ id: 'h1', name: 'Home', rows: [rowA, rowB] }], selectedId: 'h1' } as never)
+    act(() => useCommandPaletteStore.getState().open())
+    const alpha = line('[data-palette-home-row="alpha::local"]')
+    expect(alpha.textContent).toBe('/ws/alpha')
+    expect(alpha.querySelector('[data-palette-place]')).toBeNull()
+    // Shortened at its start, never its end: right to left outside, the
+    // path itself left to right.
+    const folder = alpha.querySelector('[data-palette-folder]') as HTMLElement
+    expect(folder.getAttribute('dir')).toBe('rtl')
+    expect(folder.firstElementChild?.getAttribute('dir')).toBe('ltr')
+    expect(document.querySelector('[data-palette-home-row="alpha::local"]')?.getAttribute('title')).toBe('/ws/alpha')
+    expect(document.querySelector('[data-palette-home-row="alpha::local"]')?.getAttribute('aria-label')).toBe('alpha')
+  })
+
+  it('guard: no match says so where the rows’ words start, with the typed text in quotes, and hides the keys to pick', () => {
+    act(() => useCommandPaletteStore.getState().open())
+    fireEvent.change(input(), { target: { value: 'zzzz' } })
+    const empty = document.querySelector('[data-palette-empty]') as HTMLElement
+    expect(empty.textContent).toBe('No agent or workspace matches “zzzz”.')
+    expect(empty.className).toContain('pl-[52px]')
+    expect(empty.className).not.toContain('text-center')
+    expect(screen.queryByText('navigate')).toBeNull()
+    expect(screen.queryByText('select')).toBeNull()
+    fireEvent.change(input(), { target: { value: 'alpha' } })
+    expect(screen.getByText('navigate')).toBeTruthy()
+  })
+
+  it('guard: the picked row drops its edge in Glass only (Terminal keeps the bar)', () => {
+    act(() => useCommandPaletteStore.getState().open())
+    const rows = Array.from(document.querySelectorAll('[data-palette-home-row]'))
+    expect(rows[0].className).toContain(GLASS_PICKED_NO_EDGE)
+    expect(rows[1].className).not.toContain(GLASS_PICKED_NO_EDGE)
+    expect(GLASS_PICKED_NO_EDGE.startsWith('[html[data-style=glass]_&]:')).toBe(true)
+  })
+
+  it('guard: the typed words are marked in the name; scattered letters are not', () => {
+    act(() => useCommandPaletteStore.getState().open())
+    fireEvent.change(input(), { target: { value: 'lph' } })
+    const marked = Array.from(document.querySelectorAll('[data-palette-match]')).map((m) => m.textContent)
+    expect(marked).toEqual(['lph'])
+    fireEvent.change(input(), { target: { value: 'aha' } })
+    expect(document.querySelector('[data-palette-home-row="alpha::local"]')).not.toBeNull()
+    expect(document.querySelectorAll('[data-palette-match]')).toHaveLength(0)
+  })
+
+  it('guard: a mouse event without movement picks nothing; a move picks the row under the pointer', () => {
+    act(() => useCommandPaletteStore.getState().open())
+    const rows = Array.from(document.querySelectorAll('[data-palette-home-row]'))
+    fireEvent.mouseMove(rows[0], { clientX: 40, clientY: 40 })
+    expect(pickedRow()).toBe(rows[0])
+    fireEvent.keyDown(input(), { key: 'ArrowDown' })
+    fireEvent.keyDown(input(), { key: 'ArrowDown' })
+    expect(pickedRow()).toBe(rows[2])
+    // The list scrolled under the resting pointer: same spot, another row.
+    fireEvent.mouseEnter(rows[1])
+    fireEvent.mouseOver(rows[1], { clientX: 40, clientY: 40 })
+    fireEvent.mouseMove(rows[1], { clientX: 40, clientY: 40 })
+    expect(pickedRow()).toBe(rows[2])
+    // The pointer really moves.
+    fireEvent.mouseMove(rows[1], { clientX: 40, clientY: 44 })
+    expect(pickedRow()).toBe(rows[1])
+  })
+
+  it('guard: the first row of a section brings its heading into view with it', () => {
+    act(() => useCommandPaletteStore.getState().open())
+    const heads = Array.from(document.querySelectorAll('[data-palette-section]'))
+    expect(heads.map((h) => h.textContent)).toEqual(['In Home', 'Workspaces'])
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(input(), { key: 'ArrowDown' })
+    // Row 4 is cee, the first of Workspaces.
+    expect(pickedRow()?.getAttribute('data-palette-project')).toBe('pc')
+    expect(scrolled.slice(-2)).toEqual([heads[1], pickedRow()])
+    scrolled = []
+    fireEvent.keyDown(input(), { key: 'ArrowUp' })
+    expect(scrolled).toEqual([pickedRow()])
+    for (let i = 0; i < 2; i++) fireEvent.keyDown(input(), { key: 'ArrowUp' })
+    expect(pickedRow()?.getAttribute('data-palette-home-row')).toBe('alpha::local')
+    expect(scrolled.slice(-2)).toEqual([heads[0], pickedRow()])
   })
 })

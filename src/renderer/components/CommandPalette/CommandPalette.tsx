@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { floatMaterial } from '@/components/ui/float-material'
-import { ACCENT_ROW, ON_ACCENT_QUIET } from '@/components/ui/on-accent'
+import { ON_ACCENT_QUIET } from '@/components/ui/on-accent'
 import { cx, DialogCloseButton, DialogScrim, Surface, useDialogCancel } from '@/components/ui'
 import { useCommandPaletteStore } from '../../stores/command-palette'
 import { useProjectsStore } from '../../stores/projects'
@@ -9,7 +9,11 @@ import { useSidebarStore } from '../../stores/sidebar'
 import { focusedRoom } from '../../stores/window-room'
 import { openAgent } from '@/lib/page-selection'
 import { fuzzyMatch, HomeAgentAvatar, openHomeAgent, useHomeResults, type HomeAgentResult } from './home-results'
-import { MachineChip } from '../Home/MachineChip'
+import { MatchedName, rowClass, SecondLine, wordsClass } from './palette-row-parts'
+import { useTip } from '@/lib/tip'
+import { useConnectHostStore } from '@/stores/connect-host'
+import { railServerLabel } from '@/lib/desktop-mode/sidebar-tiles'
+import { LOCAL_SCOPE_LABEL } from '@/kessel/server-scope'
 import { webFeatures } from '@/web/features'
 import ProjectAvatar from '../Sidebar/ProjectAvatar'
 import { requestProfilePanel } from '../Settings/ProfilePanel/panel-open'
@@ -78,12 +82,6 @@ export function queryAsUrl(raw: string): string | null {
   return null
 }
 
-/** A result's row; the picked one is filled with the accent. */
-const rowClass = (picked: boolean): string =>
-  cx('flex items-center gap-3 px-4 py-2 cursor-pointer', picked ? ACCENT_ROW : 'text-[var(--color-text-primary)]')
-/** Its words: a name, and a quieter line under it. */
-const wordsClass = (picked: boolean): string => cx('flex-1 min-w-0', picked && ON_ACCENT_QUIET)
-
 export default function CommandPalette(): React.JSX.Element | null {
   const isOpen = useCommandPaletteStore((s) => s.isOpen)
   const close = useCommandPaletteStore((s) => s.close)
@@ -101,6 +99,21 @@ export default function CommandPalette(): React.JSX.Element | null {
   const home = useHomeResults(query)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const tip = useTip()
+  // This window's server, by the name the app shows for it.
+  const hereName = useConnectHostStore((s) => railServerLabel(s.activeHost, LOCAL_SCOPE_LABEL))
+  // The pointer picks a row only when it really moves. A list scrolled
+  // under a resting pointer (by the arrow keys) puts a new row under it and
+  // may send it mouse events at the same spot; those pick nothing.
+  const pointerAt = useRef<{ x: number; y: number } | null>(null)
+  const notePointer = (e: React.MouseEvent): void => {
+    pointerAt.current = { x: e.clientX, y: e.clientY }
+  }
+  const pointTo = (index: number) => (e: React.MouseEvent): void => {
+    const was = pointerAt.current
+    if (was && was.x === e.clientX && was.y === e.clientY) return
+    setSelectedIndex(index)
+  }
 
   // Reset state when opening, with any text an entry field carried over
   // (the Home nav's search field), the caret after it.
@@ -109,6 +122,7 @@ export default function CommandPalette(): React.JSX.Element | null {
       const prefill = useCommandPaletteStore.getState().prefill
       setQuery(prefill)
       setSelectedIndex(0)
+      pointerAt.current = null
       // Focus input after mount
       requestAnimationFrame(() => {
         const input = inputRef.current
@@ -252,10 +266,12 @@ export default function CommandPalette(): React.JSX.Element | null {
   )
 
   // Scroll the picked row into view (found by its mark: section heads sit
-  // between the rows).
+  // between the rows), and its section's heading too when it is the first.
   useEffect(() => {
     const item = listRef.current?.querySelector<HTMLElement>('[data-picked]')
     if (item) {
+      const head = item.previousElementSibling
+      if (head?.hasAttribute('data-palette-section')) head.scrollIntoView({ block: 'nearest' })
       item.scrollIntoView({ block: 'nearest' })
     }
   }, [selectedIndex])
@@ -269,6 +285,23 @@ export default function CommandPalette(): React.JSX.Element | null {
   const projectResults = results.filter((r): r is ProjectResult => r.type === 'project')
   const settingResults = results.filter((r): r is SettingResult => r.type === 'setting')
 
+  // Agents from more than one server: every agent row names its server.
+  const manyServers = homeResults.some((r) => r.place !== null)
+  const q = query.trim()
+  const serverOf = (place: string | null): string | null => place ?? (manyServers ? hereName : null)
+  /** An agent row's accessible name (the agent and its server when shown)
+   *  and its tip (the whole folder, or the server it is on). */
+  const agentProps = (name: string, place: string | null, path: string | null) => {
+    const server = serverOf(place)
+    return { role: 'button', 'aria-label': server ? `${name}, ${server}` : name, title: tip(path ?? (place ? `On ${place}` : undefined)) }
+  }
+  const agentWords = (name: string, place: string | null, path: string | null, picked: boolean): React.JSX.Element => (
+    <div className={wordsClass(picked)}>
+      <MatchedName name={name} query={q} />
+      <SecondLine server={serverOf(place)} folder={path} />
+    </div>
+  )
+
   // Global index offsets per section (results order: url, groups, Home, projects)
   const focusGroupIndexOffset = urlResults.length
   const homeIndexOffset = urlResults.length + focusGroupResults.length
@@ -280,6 +313,7 @@ export default function CommandPalette(): React.JSX.Element | null {
       zIndex={9999}
       className="flex items-start justify-center pt-[calc(var(--k2-vh)*0.15)] no-drag"
       onKeyDown={handleKeyDown}
+      onMouseMove={notePointer}
     >
       <Surface
         {...cancel}
@@ -311,14 +345,10 @@ export default function CommandPalette(): React.JSX.Element | null {
               setQuery(e.target.value)
               setSelectedIndex(0)
             }}
-            placeholder={
-              webFeatures.browserPane
-                ? 'Search agents and workspaces, or type a URL to open a browser tab...'
-                : 'Search agents and workspaces...'
-            }
+            placeholder={webFeatures.browserPane ? 'Search agents, or type a URL' : 'Search agents...'}
             spellCheck={false}
             autoComplete="off"
-            className="flex-1 bg-transparent text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] outline-none"
+            className="flex-1 min-w-0 text-ellipsis bg-transparent text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] outline-none"
             style={{ fontFamily: 'inherit' }}
           />
           <kbd
@@ -332,9 +362,19 @@ export default function CommandPalette(): React.JSX.Element | null {
 
         {/* Results */}
         <div ref={listRef} className="overflow-y-auto flex-1" style={{ scrollbarWidth: 'thin' }}>
+          {/* Nothing to pick: said where the rows' words start, on one line,
+              the typed text cut inside its quotes. */}
           {results.length === 0 && (
-            <div className="px-4 py-8 text-center text-xs text-[var(--color-text-muted)]">
-              No results found
+            <div className="flex min-w-0 whitespace-nowrap pl-[52px] pr-4 py-8 text-xs text-[var(--color-text-muted)]" data-palette-empty="">
+              {q ? (
+                <>
+                  <span className="shrink-0">No agent or workspace matches “</span>
+                  <span className="truncate min-w-0">{q}</span>
+                  <span className="shrink-0">”.</span>
+                </>
+              ) : (
+                'No results found'
+              )}
             </div>
           )}
 
@@ -343,14 +383,14 @@ export default function CommandPalette(): React.JSX.Element | null {
             const isSelected = i === selectedIndex
             return (
               <div key={`url-${result.url}`}>
-                <div className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-wider text-[var(--color-text-muted)]">
+                <div className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-wider text-[var(--color-text-muted)]" data-palette-section="browser">
                   Browser
                 </div>
                 <div
                   className={rowClass(isSelected)}
                   data-picked={isSelected ? '' : undefined}
                   onClick={() => selectResult(result)}
-                  onMouseEnter={() => setSelectedIndex(i)}
+                  onMouseMove={pointTo(i)}
                 >
                   <div
                     className="w-6 h-6 flex items-center justify-center flex-shrink-0 border border-[var(--color-border)] text-[var(--color-text-primary)]"
@@ -380,7 +420,7 @@ export default function CommandPalette(): React.JSX.Element | null {
           {/* Focus Groups section */}
           {focusGroupResults.length > 0 && (
             <>
-              <div className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-wider text-[var(--color-text-muted)]">
+              <div className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-wider text-[var(--color-text-muted)]" data-palette-section="focus-groups">
                 Focus Groups
               </div>
               {focusGroupResults.map((result, i) => {
@@ -392,7 +432,7 @@ export default function CommandPalette(): React.JSX.Element | null {
                     className={rowClass(isSelected)}
                     data-picked={isSelected ? '' : undefined}
                     onClick={() => selectResult(result)}
-                    onMouseEnter={() => setSelectedIndex(globalIndex)}
+                    onMouseMove={pointTo(globalIndex)}
                   >
                     {/* Group icon */}
                     <div
@@ -433,7 +473,7 @@ export default function CommandPalette(): React.JSX.Element | null {
               i === 0 || homeResults[i - 1].homeId !== result.homeId ? (
                 <div
                   key={`home-head-${result.homeId}`}
-                  className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-wider text-[var(--color-text-muted)]"
+                  className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-wider text-[var(--color-text-muted)] truncate"
                   data-palette-section="group"
                 >
                   {`In ${result.homeName}`}
@@ -448,19 +488,11 @@ export default function CommandPalette(): React.JSX.Element | null {
                 data-picked={isSelected ? '' : undefined}
                 className={rowClass(isSelected)}
                 onClick={() => selectResult(result)}
-                onMouseEnter={() => setSelectedIndex(globalIndex)}
+                onMouseMove={pointTo(globalIndex)}
+                {...agentProps(result.name, result.place, result.path)}
               >
                 <HomeAgentAvatar result={result} />
-                <div className={wordsClass(isSelected)}>
-                  <span className="text-xs truncate block">{result.name}</span>
-                  {result.place !== null ? (
-                    <span className="flex min-w-0" data-palette-place="">
-                      <MachineChip place={result.place} />
-                    </span>
-                  ) : result.path ? (
-                    <span className="text-[10px] truncate block text-[var(--color-text-muted)]">{result.path}</span>
-                  ) : null}
-                </div>
+                {agentWords(result.name, result.place, result.path, isSelected)}
               </div>
             ]
           })}
@@ -489,7 +521,8 @@ export default function CommandPalette(): React.JSX.Element | null {
                     data-picked={isSelected ? '' : undefined}
                     className={rowClass(isSelected)}
                     onClick={() => selectResult(result)}
-                    onMouseEnter={() => setSelectedIndex(globalIndex)}
+                    onMouseMove={pointTo(globalIndex)}
+                    {...agentProps(result.name, null, result.path)}
                   >
                     <ProjectAvatar
                       projectPath={result.path}
@@ -499,14 +532,7 @@ export default function CommandPalette(): React.JSX.Element | null {
                       iconUrl={result.iconUrl}
                       size={24}
                     />
-                    <div className={wordsClass(isSelected)}>
-                      <span className="text-xs truncate block">{result.name}</span>
-                      <span
-                        className="text-[10px] truncate block text-[var(--color-text-muted)]"
-                      >
-                        {result.path}
-                      </span>
-                    </div>
+                    {agentWords(result.name, null, result.path, isSelected)}
                   </div>
                 ]
               })}
@@ -528,7 +554,7 @@ export default function CommandPalette(): React.JSX.Element | null {
                   data-palette-setting={result.id}
                   data-picked={isSelected ? '' : undefined}
                   onClick={() => selectResult(result)}
-                  onMouseEnter={() => setSelectedIndex(globalIndex)}
+                  onMouseMove={pointTo(globalIndex)}
                 >
                   <div className={wordsClass(isSelected)}>
                     <span className="text-xs truncate block">{result.label}</span>
@@ -540,8 +566,8 @@ export default function CommandPalette(): React.JSX.Element | null {
           })}
         </div>
 
-        {/* Footer hint */}
-        <div
+        {/* Footer hint, while there is something to pick */}
+        {results.length > 0 && <div
           className="px-4 py-2 border-t border-[var(--color-border)] flex items-center gap-4 text-[10px] text-[var(--color-text-muted)]"
         >
           <span>
@@ -553,7 +579,7 @@ export default function CommandPalette(): React.JSX.Element | null {
             <kbd className="px-1 py-0.5 border border-[var(--color-border)] mr-1" style={{ background: 'var(--color-bg)' }}>&crarr;</kbd>
             select
           </span>
-        </div>
+        </div>}
       </Surface>
     </DialogScrim>
   )

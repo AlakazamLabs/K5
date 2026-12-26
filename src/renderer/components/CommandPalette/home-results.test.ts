@@ -10,6 +10,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 
 import { buildHomeResults, fuzzyMatch } from './home-results'
+import { matchRanges } from './palette-row-parts'
 import type { Home, HomeRow } from '@/stores/homes'
 import type { ConnectHost } from '@/stores/connect-host'
 
@@ -93,5 +94,17 @@ describe('the palette’s Home agents', () => {
     expect(fuzzyMatch('k2so-website', 'kweb')).toBe(true)
     expect(fuzzyMatch('k2so-website', 'bew')).toBe(false)
     expect(fuzzyMatch('anything', '')).toBe(true)
+  })
+})
+
+describe('the words a row is marked for', () => {
+  it('guard: each typed word where it appears as typed, any case, overlaps merged', () => {
+    expect(matchRanges('Storefront', 'store')).toEqual([[0, 5]])
+    expect(matchRanges('Recipe book', 'BOOK rec')).toEqual([[0, 3], [7, 11]])
+    expect(matchRanges('banana', 'an na')).toEqual([[1, 6]])
+  })
+  it('guard: letters that only appear scattered mark nothing', () => {
+    expect(matchRanges('k2so-website', 'kweb')).toEqual([])
+    expect(matchRanges('anything', '')).toEqual([])
   })
 })
