@@ -15,11 +15,12 @@
 #                   the jobs (its target/ is warm and Step 2 builds here
 #                   anyway); --gates-only sends it to K2_RELEASE_MAC_CHECK_NODE.
 #                   K2_RELEASE_MAC_CHECK=local|compute picks. On the Mac lane
-#                   (12 GB share) it runs one crate at a time
+#                   (18 GB share) it runs one crate at a time
 #                   (CARGO_BUILD_JOBS=1, K2_RELEASE_MAC_CHECK_JOBS): 4 and 2
 #                   went over 8 GB, and 1 still peaked at 7.8 GB (4m49s
 #                   warm, 11-11); brand k5's check went past 8 GB at 1
-#                   (8.2 GB, 12-07), so it asks --mem 12G. A release keeps
+#                   (8.2 GB, 12-07), and k2-daemon's check needs 13.6 GB
+#                   (12-26), so it asks --mem 18G. A release keeps
 #                   it here: it never goes to that lane unless asked, and a
 #                   node problem there (mem_cap) reruns it here.
 #   vitest          the full suite on Linux x86 nodes K2 places, in
@@ -548,7 +549,7 @@ k2rg_submit_all() {
                 # a check needs only a file there, so a stand-in is staged.
                 _k2rg_submit cargo-macos "macOS, cargo check -D warnings" \
                     "${K2_RELEASE_MAC_CHECK_NODE:-$K2RG_MAC_CHECK_NODE_DEFAULT}" ${cache[@]+"${cache[@]}"} \
-                    --needs "$rust,cmake@3" --cpus 2 --mem 12G --env CARGO_BUILD_JOBS="${K2_RELEASE_MAC_CHECK_JOBS:-1}" --timeout 90m \
+                    --needs "$rust,cmake@3" --cpus 2 --mem 18G --env CARGO_BUILD_JOBS="${K2_RELEASE_MAC_CHECK_JOBS:-1}" --timeout 90m \
                     -- "set -euo pipefail; $target; FRPC_SRC=/usr/bin/true ./scripts/fetch-frpc.sh; source scripts/lib/build-binaries.sh; k2_mac_build_env; if [ -n \"\${K2_JOB_CACHE:-}\" ]; then (cd \"\$K2_JOB_CACHE\" && k2_clear_failed_cmake_dirs); else k2_clear_failed_cmake_dirs; fi; CARGO_INCREMENTAL=0 RUSTFLAGS='-D warnings' cargo check --workspace --all-targets" || rc=1
                 ;;
             vitest|vitest-*)
