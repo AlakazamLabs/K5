@@ -3,7 +3,7 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
-## 0.47.7
+## 0.47.7 — Your agents' pictures at the side, Desktop mode, and your own sounds
 
 This version contains security fixes for agents. Updating is recommended.
 
@@ -101,6 +101,7 @@ This version contains security fixes for agents. Updating is recommended.
 - **The first version of a text document is kept** and called Original.
 - **Checkboxes and lists in Markdown** look the same in documents and chats.
 - **Markdown:** if a file has hidden comments (`<!-- … -->`) with lines that start with `#`, don't use `k5 doc replace-section` on it; edit the text itself instead. Otherwise the hidden comment can become visible text.
+- **Known issue:** in a video timeline or a presentation that's open live (both are Betas, off by default), if you delete something, the file is saved, and you then undo, it comes back on screen but not in the file, and later changes don't reach the file either. K5 keeps your changes in the open document, also after you close and reopen it or restart K5, but the file on disk may be out of date; `k5 doc flush <file>` tells you. Delete what came back once more, and the file catches up. If the document doesn't open the first time after a restart, open it again.
 
 ### Command line
 - **The command line asks once before it uses this computer's key with another address.**
