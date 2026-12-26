@@ -79,6 +79,8 @@ import { EmptyRow, LoadingRow } from './settingsListRows'
 import { VIRTUAL_DESKTOP_FEATURE } from '@/components/Desktop/desktop-state'
 import { RemoteInstructToggle } from '../shared/RemoteInstructToggle'
 import { BetaTag, Button, Callout, Input, OverflowMenu, SearchField, Spinner, Surface, Tag, Toggle } from '@/components/ui'
+import { ArrowUpDownIcon } from 'lucide-react'
+import { K2_ICON_STROKE, SettingsIcon } from '@/components/icons/K2Icons'
 import { WorkspaceLlmTokens } from '../shared/LlmLoginPicker'
 import { computeErrorMessage, setWorkspaceComputeManage, setWorkspaceComputeOperate, setWorkspaceComputeSwitch } from './compute-api'
 import { metaChordLabel } from '@/lib/shortcut-label'
@@ -169,6 +171,10 @@ export const PROJECTS_MANIFEST: SettingEntry[] = [
  *  list column is 18rem; what's left keeps a settings row (label and hint,
  *  then a 15rem field) readable. The same in every theme. */
 export const WORKSPACES_TWO_COLUMN_MIN_PX = 840
+/** The list's top row (Workspace settings, sort) in the primary ink, so it reads "press me"; chosen,
+ *  Workspace settings adds the accent edge and a tint, as a picked Style. */
+const WORKSPACE_TOP_INK = 'text-[var(--color-text-primary)]!'
+const WORKSPACE_SETTINGS_CHOSEN = `border-[var(--color-accent-text)]! bg-[color-mix(in_srgb,var(--color-accent)_12%,transparent)]! ${WORKSPACE_TOP_INK}`
 
 export function ProjectsSection(): React.JSX.Element {
   const tip = useTip()
@@ -844,11 +850,13 @@ export function ProjectsSection(): React.JSX.Element {
     />
   )
 
-  /** The list's ⋯ menu. `className` sizes its button to the row it sits in. */
-  const sortMenu = (className?: string): React.JSX.Element => (
+  /** The sort menu: up/down arrows, so it reads as sorting. `className` sizes its button: a square as
+   *  tall as the button beside it (one line of its text plus padding and edge, beside a plain one). */
+  const sortMenu = (className: string): React.JSX.Element => (
     <OverflowMenu
       label="Sort workspaces"
-      className={className}
+      className={`inline-flex items-center justify-center ${className}`}
+      trigger={<ArrowUpDownIcon size={14} strokeWidth={K2_ICON_STROKE} className="flex-shrink-0" aria-hidden="true" />}
       items={[
         {
           id: 'sort-groups',
@@ -1057,28 +1065,20 @@ export function ProjectsSection(): React.JSX.Element {
           className="w-72 flex-shrink-0 min-h-0 flex flex-col border-r border-[var(--color-border)]"
         >
           <div className="flex-shrink-0 px-4 pt-6 pb-4 space-y-3">
-            {/* Settings for every workspace (selectable like a workspace),
-                and the list's ⋯ menu on the same line. */}
+            {/* Settings for every workspace (selectable like a workspace), and
+                the sort menu on the same line. */}
             <div className="flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="quiet"
               data-testid="workspace-settings-entry"
               aria-current={showWorkspaceSettings ? 'true' : undefined}
               onClick={() => setShowWorkspaceSettings(true)}
-              data-k2-chamfer="control"
-              className={`relative flex-1 min-w-0 h-8 flex items-center gap-3 px-3 rounded-[var(--radius-selector)] text-left type-control no-drag cursor-pointer transition-colors k2-focus ${
-                showWorkspaceSettings
-                  ? 'bg-[var(--color-accent)]/15 text-[var(--color-text-primary)]'
-                  : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-wash-1)]'
-              }`}
+              className={`flex-1 min-w-0 h-8 flex items-center gap-2 text-left ${showWorkspaceSettings ? WORKSPACE_SETTINGS_CHOSEN : WORKSPACE_TOP_INK}`}
             >
-              <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75} aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-              </svg>
+              <SettingsIcon size={14} className="flex-shrink-0" />
               <span className="flex-1 truncate">Workspace settings</span>
-            </button>
-            {sortMenu('h-8 w-8 inline-flex items-center justify-center')}
+            </Button>
+            {sortMenu(`h-8 w-8 ${WORKSPACE_TOP_INK}`)}
             </div>
             {searchField}
           </div>
@@ -1168,14 +1168,10 @@ export function ProjectsSection(): React.JSX.Element {
             </p>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
-            <Button
-              variant="quiet"
-              data-testid="workspace-settings-entry"
-              onClick={() => setShowWorkspaceSettings(true)}
-            >
-              Workspace settings
+            <Button variant="quiet" data-testid="workspace-settings-entry" className="inline-flex items-center gap-2" onClick={() => setShowWorkspaceSettings(true)}>
+              <SettingsIcon size={14} className="flex-shrink-0" />Workspace settings
             </Button>
-            {!nothingYet && sortMenu()}
+            {!nothingYet && sortMenu('h-[calc(1lh+10px)] w-[calc(1lh+10px)]')}
             {/* The empty state has its own; one primary action per screen. */}
             {/* Accent only once the list is here: while it loads or fails,
                 the wait or Try again is the next step. "+ Group" only with
