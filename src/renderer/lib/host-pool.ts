@@ -495,6 +495,10 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
   const newSession = (hostKey: string, patch: Partial<HostEntry> = {}): void => {
     sessions.set(hostKey, sessionOf(hostKey) + 1)
     loginOf.set(hostKey, tokenFingerprint(tokenFor(hostKey)))
+    // What the old session's sockets and keep-alives said is theirs too: a
+    // close of theirs is no evidence against the next login.
+    closes.delete(hostKey)
+    clearKeepAlive(hostKey)
     // A sign-out or a kick says so even before any check; another login
     // only empties an entry that is there.
     if (Object.keys(patch).length > 0 || store.getState().entries[hostKey]) write(hostKey, { role: null, presence: null, ...patch })
@@ -547,8 +551,12 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
   ): Promise<{ kind: 'alive'; role: string | null; mustChange: boolean } | { kind: 'dead' } | { kind: 'unknown'; unreachable?: boolean }> => {
     // Whether this token is a login or the owner key, for Home: unknown
     // until a whoami with THIS token answers `owner` as a boolean.
+    // What it says is for the session it was asked in: a sign-out or
+    // another login meanwhile drops it (and what it would save on the host).
+    const session = sessionOf(hostKey)
+    const live = (): boolean => sessionOf(hostKey) === session
     const noteOwner = (owner: boolean | null): void => {
-      if (hostKey !== LOCAL_HOME_HOST) write(hostKey, { ownerKey: owner, ownerKeyToken: tokenFingerprint(token) })
+      if (hostKey !== LOCAL_HOME_HOST && live()) write(hostKey, { ownerKey: owner, ownerKeyToken: tokenFingerprint(token) })
     }
     let res: Response
     try {
@@ -578,7 +586,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     // without it is unknown, never a login.
     noteOwner(typeof body.owner === 'boolean' ? body.owner : null)
     const role = str(body.role)
-    if (hostKey !== LOCAL_HOME_HOST && deps.noteRole) deps.noteRole(hostKey, role)
+    if (hostKey !== LOCAL_HOME_HOST && deps.noteRole && live()) deps.noteRole(hostKey, role)
     return { kind: 'alive', role, mustChange: body.mustChangePassword === true }
   }
 
@@ -586,6 +594,11 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
    *  but a password is remembered). */
   const autoLogin = async (hostKey: string, saved: ConnectHost, opts?: { click?: OpenSignInKind }): Promise<ReviveResult> => {
     const label = labelOf(hostKey)
+    // Begun for one session: when another begins meanwhile (a sign-out,
+    // another login), nothing of this one is written or dropped.
+    const session = sessionOf(hostKey)
+    const write = (k: string, patch: Partial<HostEntry>, o?: { provisional?: boolean }): HostEntry | undefined =>
+      sessionOf(k) === session ? writeEntry(k, patch, o) : undefined
     const click = opts?.click && deps.coord.tryBeginClick && deps.coord.blockForOpen ? opts.click : null
     const block = click ? deps.coord.blockForOpen?.(hostKey, click) ?? null : deps.coord.block(hostKey)
     if (block) {
@@ -626,15 +639,19 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       ownLogin.delete(hostKey)
     }
     if (result.ok) {
+      // This login's own token, if it is still the one held (a person's
+      // sign-in may have landed meanwhile: then that one stands).
+      const mine = tokenFor(hostKey) === result.token
       if (result.mustChangePassword) {
         // A temporary password: never posted again by itself.
         deps.coord.setBlock(hostKey, 'must-change')
-        write(hostKey, { auth: 'rotate-required', authNote: `${label} needs a new password.`, presence: null })
+        if (mine) writeEntry(hostKey, { auth: 'rotate-required', authNote: `${label} needs a new password.`, presence: null })
         return 'rotate-required'
       }
-      write(hostKey, { auth: 'ok', authNote: null })
+      if (mine) writeEntry(hostKey, { auth: 'ok', authNote: null })
       return 'revived'
     }
+    if (sessionOf(hostKey) !== session) return 'not-applicable'
     if (result.kind === 'auth' || result.kind === 'not-found') {
       // Never a second automatic wrong attempt (MS31).
       deps.coord.setBlock(hostKey, 'refused')
@@ -657,6 +674,10 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
 
   const doRevive = async (hostKey: string): Promise<ReviveResult> => {
     if (hostKey === LOCAL_HOME_HOST || hostKey === deps.windowHostKey()) return 'not-applicable'
+    // For the session it began in only (see autoLogin).
+    const session = sessionOf(hostKey)
+    const write = (k: string, patch: Partial<HostEntry>): HostEntry | undefined =>
+      sessionOf(k) === session ? writeEntry(k, patch) : undefined
     const saved = savedHostForKey(deps.hosts(), hostKey)
     if (!saved) {
       write(hostKey, { saved: false, auth: 'signin-required', presence: null })
@@ -665,6 +686,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     const base = baseOf(saved)
     if (saved.token.length > 0) {
       const who = await whoami(hostKey, base, saved.token)
+      if (sessionOf(hostKey) !== session) return 'not-applicable'
       if (who.kind === 'unknown') return 'unreachable'
       if (who.kind === 'alive') {
         if (who.mustChange) deps.coord.setBlock(hostKey, 'must-change')
@@ -683,17 +705,24 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
         return 'kicked'
       }
       deps.dropSessionInMemory(saved.id)
+      // The refused token's session is over now, before the sign-in below
+      // begins its own.
+      syncLogin(hostKey)
     }
     return autoLogin(hostKey, savedHostForKey(deps.hosts(), hostKey) ?? saved)
   }
 
+  /** One revive per server and session: one begun for an older session is
+   *  never another login's answer. */
+  const reviveKey = (hostKey: string): string => `${hostKey}\u0000${sessionOf(hostKey)}`
   const revive = (hostKey: string): Promise<ReviveResult> => {
-    const existing = reviving.get(hostKey)
+    const key = reviveKey(hostKey)
+    const existing = reviving.get(key)
     if (existing) return existing
     const p = doRevive(hostKey).finally(() => {
-      reviving.delete(hostKey)
+      reviving.delete(key)
     })
-    reviving.set(hostKey, p)
+    reviving.set(key, p)
     return p
   }
 
@@ -708,7 +737,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       // One login at a time per server in this window: wait for a revive in
       // flight first; it may be the login (or find the token alive).
       const kind: OpenSignInKind = opts?.fromPerson === true ? 'person' : 'restore'
-      const inFlight = reviving.get(hostKey)
+      const inFlight = reviving.get(reviveKey(hostKey))
       if (inFlight) {
         const first = await inFlight
         // Only a login the automatic budget held back is made here; any
@@ -720,10 +749,11 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
         }
       }
       const now = savedHostForKey(deps.hosts(), hostKey) ?? saved
+      const key = reviveKey(hostKey)
       const login = autoLogin(hostKey, now, { click: kind }).finally(() => {
-        if (reviving.get(hostKey) === login) reviving.delete(hostKey)
+        if (reviving.get(key) === login) reviving.delete(key)
       })
-      reviving.set(hostKey, login)
+      reviving.set(key, login)
       const outcome = await login
       if (outcome === 'revived') {
         // The login half (role, presence) with the new token, so every row
@@ -741,7 +771,8 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
 
   const refreshing = new Map<string, Promise<string | null>>()
   const refreshRole = (hostKey: string): Promise<string | null> => {
-    const existing = refreshing.get(hostKey)
+    const key = reviveKey(hostKey)
+    const existing = refreshing.get(key)
     if (existing) return existing
     const p = (async (): Promise<string | null> => {
       const saved = hostKey === LOCAL_HOME_HOST ? null : savedHostForKey(deps.hosts(), hostKey)
@@ -754,9 +785,9 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       write(hostKey, { role: who.role, ...(isVoiceChatOnly(who.role) ? { presence: null } : {}) })
       return who.role
     })().finally(() => {
-      refreshing.delete(hostKey)
+      refreshing.delete(key)
     })
-    refreshing.set(hostKey, p)
+    refreshing.set(key, p)
     return p
   }
 
@@ -771,6 +802,8 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
         write(hostKey, { auth: 'signin-required', presence: null })
         return
       }
+      // Refused under a session that has ended: not this login's to revive.
+      if (sessionOf(hostKey) !== session) return
       const outcome = await revive(hostKey)
       if (outcome !== 'revived') return
       const fresh = savedHostForKey(deps.hosts(), hostKey)
@@ -887,7 +920,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       // duplicate getting the login). Treat it as a new login: forget the
       // old role and auth before reading them again.
       if (prev.hostId !== null && prev.hostId !== saved.id) {
-        write(hostKey, { hostId: saved.id, role: null, presence: null, ...signedOutState(hostKey) })
+        newSession(hostKey, { hostId: saved.id, role: null, presence: null, ...signedOutState(hostKey) })
       } else if (prev.hostId === null) {
         const pending = authRead.has(hostKey) ? {} : { auth: pendingAuth(hostKey, saved) }
         write(hostKey, { hostId: saved.id, saved: true, ...pending }, { provisional: true })
@@ -1033,6 +1066,9 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       return p
     },
     forget(hostKey) {
+      // Its session ends with it: answers on their way are dropped, and what
+      // others kept for it goes (onSessionChange).
+      newSession(hostKey)
       closes.delete(hostKey)
       authRead.delete(hostKey)
       clearKeepAlive(hostKey)

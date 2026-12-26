@@ -152,6 +152,9 @@ setOwnerKeyProbe((hostKey, token) => homeLoginUnconfirmed(hostPool.entry(hostKey
 // change (a sign-in as someone else, a sign-out, an expired session) that
 // server starts a new session at once, before any answer, and what its Grok
 // Bots told the old login goes with it.
+// At start, the logins already held are the ones the entries will be read
+// with (so their first change is seen as one).
+hostPool.syncLogins()
 useConnectHostStore.subscribe((state, prev) => {
   if (state.hosts !== prev.hosts) hostPool.syncLogins()
 })

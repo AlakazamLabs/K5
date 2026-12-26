@@ -47,3 +47,14 @@ describe('Grok Bots across logins', () => {
     expect(useGrokBotsStore.getState().byHost[KEY]?.list).toEqual(list)
   })
 })
+
+describe('Grok Bots: an open chat across logins', () => {
+  it('guard: a chat with one of that server’s Grok Bots on screen closes with its session; another server’s stays', () => {
+    useGrokBotsStore.setState({ open: { hostKey: KEY, agentId: 'helper' } } as never)
+    useGrokBotsStore.getState().forgetHost(KEY)
+    expect(useGrokBotsStore.getState().open).toBeNull()
+    useGrokBotsStore.setState({ open: { hostKey: 'c.example.k2.dev', agentId: 'helper' } } as never)
+    useGrokBotsStore.getState().forgetHost(KEY)
+    expect(useGrokBotsStore.getState().open?.hostKey).toBe('c.example.k2.dev')
+  })
+})

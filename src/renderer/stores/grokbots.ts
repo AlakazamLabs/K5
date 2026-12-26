@@ -79,11 +79,13 @@ export const useGrokBotsStore = create<GrokBotsStore>((set, get) => ({
   forgetHost: (hostKey) => {
     sessions.set(hostKey, (sessions.get(hostKey) ?? 0) + 1)
     inflight.delete(hostKey)
-    if (!(hostKey in get().byHost)) return
+    // A chat with one of its Grok Bots on screen was the old login's too.
+    const open = get().open?.hostKey === hostKey ? null : get().open
+    if (!(hostKey in get().byHost) && open === get().open) return
     set((s) => {
       const byHost = { ...s.byHost }
       delete byHost[hostKey]
-      return { byHost }
+      return { byHost, open }
     })
   },
   openChat: (target) => {
