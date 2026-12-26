@@ -1,6 +1,7 @@
 // Desktop mode's shell (0363, experimental): `Layout` with the mode on. No
-// top bar; the sidebar on the left with the window buttons in its top; the
-// room (the desktop) beside it, the full height; one bar at the bottom. The
+// top bar; the window buttons in the top left corner and the sidebar under
+// them; the room (the desktop) beside it, the full height; one bar at the
+// bottom. The
 // side drawers aren't drawn: they become dock apps (a later slice).
 //
 // `Layout` keeps the SAME element tree in both shells and only swaps the
@@ -14,12 +15,12 @@
 // and `[data-call-tile-area]` are the same elements as today.
 
 import { desktopLightsPlace } from './DesktopWindowButtons'
-import { getDesktopChrome } from '@/lib/desktop-chrome'
 import './desktop-mode.css'
 
 export { DesktopBottomBar } from './DesktopBottomBar'
-/** The window's own buttons: in the sidebar's top on macOS and Linux, at the
- *  top right on Windows, none on the web (DesktopWindowButtons.tsx). */
+/** The window's own buttons: in the window's top left corner, above the
+ *  sidebar, on macOS and Linux; at the top right on Windows; none on the web
+ *  (DesktopWindowButtons.tsx). */
 export { DesktopSidebarTop, desktopLightsPlace } from './DesktopWindowButtons'
 
 /** The content row's class with the mode on (the grid is in the CSS). */
@@ -30,12 +31,4 @@ export const DESKTOP_ROW_CLASS = 'flex-1 overflow-hidden gap-[var(--gap-pane)]'
  *  needs no `:has()`. */
 export function hasDesktopSidebarTop(): boolean {
   return desktopLightsPlace() === 'sidebar'
-}
-
-/** Do the window's buttons stay over the collapsed sidebar's rail of pictures
- *  (macOS's native ones)? Then the rail is as wide as they need
- *  (Layout/pictures-rail.css). Linux's go over the desktop, Windows' are at
- *  the top right. */
-export function desktopLightsOverSidebar(): boolean {
-  return getDesktopChrome().trafficLightSpacer
 }

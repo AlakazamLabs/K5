@@ -135,23 +135,25 @@ describe('Layout: collapsed as pictures', () => {
     expect(render(server({ desktopMode: true })).getByTestId('probe').getAttribute('data-rail-hidden-seen')).toBe('no')
   })
 
-  it('guard: Desktop mode: the shell says how the strip goes with the rail: macOS keeps the buttons over it, Linux and Windows not', () => {
+  it('guard: Desktop mode: the rail is the same on every system (no wider column under the buttons); the shell carries its width for the desktop\'s edge', () => {
     state.collapsed = true
-    const said = (): string | null => render(server({ desktopMode: true })).container.querySelector('[data-desktop-shell]')!.getAttribute('data-rail-pictures')
-    expect(said()).toBe('buttons')
-    cleanup()
     for (const chrome of [
+      { trafficLightSpacer: true, linuxStoplights: false, windowControls: false },
       { trafficLightSpacer: false, linuxStoplights: true, windowControls: false },
       { trafficLightSpacer: false, linuxStoplights: false, windowControls: true },
       { trafficLightSpacer: false, linuxStoplights: false, windowControls: false },
     ]) {
       state.chrome = chrome
-      expect(said(), JSON.stringify(chrome)).toBe('')
+      const shell = render(server({ desktopMode: true })).container.querySelector('[data-desktop-shell]') as HTMLElement
+      expect(shell.getAttribute('data-rail-pictures'), JSON.stringify(chrome)).toBe('')
+      expect(shell.style.getPropertyValue('--rail-pictures-w'), JSON.stringify(chrome)).toBe("61px")
       cleanup()
     }
-    // The normal view on macOS: the buttons are in the top bar.
+    // The normal view: the same attribute, and nothing on the row.
     state.chrome = { trafficLightSpacer: true, linuxStoplights: false, windowControls: false }
-    expect(render(server({ desktopMode: false })).container.querySelector('[data-rail-pictures]')!.getAttribute('data-rail-pictures')).toBe('')
+    const row = render(server({ desktopMode: false })).container.querySelector('[data-rail-pictures]') as HTMLElement
+    expect(row.getAttribute('data-rail-pictures')).toBe('')
+    expect(row.getAttribute('style')).toBeNull()
   })
 
   it('guard: it folds from open only when collapsed by hand, not at start', () => {

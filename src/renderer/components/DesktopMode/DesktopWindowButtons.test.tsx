@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 //
-// Desktop mode's window buttons, per system: macOS lights in the sidebar's
-// top (the strip tells the lights' controller, and lets go when it goes),
+// Desktop mode's window buttons, per system: macOS lights in the window's
+// top left corner, above the sidebar (in its strip, the top bar's place),
 // Linux's squares in the same place, Windows' controls at the top right in
 // their own strip (never in the bottom bar), nothing on the web. And the
-// grid rules that put the nav under the buttons and widen a collapsed rail.
+// grid rules that put the sidebar's tile under the buttons.
 
 import { readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
-import { act, cleanup, render } from '@testing-library/react'
+import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({ chrome: { trafficLightSpacer: false, linuxStoplights: false, windowControls: false } }))
@@ -18,45 +18,26 @@ vi.mock('@/lib/titlebar-drag', () => ({ titleBarDragOnMouseDown: () => {}, title
 vi.mock('@/components/TopBar/TrafficLightSpacer', () => ({ default: () => <div data-testid="lights" className="k2-stoplight-spacer" /> }))
 vi.mock('@/components/TopBar/LinuxStoplights', () => ({ default: () => <div data-testid="squares" /> }))
 vi.mock('@/components/TopBar/WindowControls', () => ({ default: () => <div data-testid="controls" /> }))
-vi.mock('@/stores/settings', async () => {
-  const { create } = await import('zustand')
-  return { useSettingsStore: create(() => ({ keybindings: {} as Record<string, string>, settingsOpen: false })) }
-})
-// Zen shown in this window, by hand.
-vi.mock('@/lib/zen/zen-view', async (orig) => {
-  const { create } = await import('zustand')
-  const zen = create(() => ({ on: false }))
-  return { ...(await orig<typeof import('@/lib/zen/zen-view')>()), zenShownNow: () => zen.getState().on, useZenShown: () => zen((s) => s.on), __zen: zen }
-})
 
 import { DesktopSidebarTop, desktopLightsPlace } from './DesktopWindowButtons'
-import { desktopLightsOn } from '@/lib/desktop-mode/desktop-lights'
-import { useSettingsStore } from '@/stores/settings'
-import { usePageViewStore } from '@/stores/page-view'
-import * as zenView from '@/lib/zen/zen-view'
-
-const zenStore = (zenView as unknown as { __zen: { setState: (p: { on: boolean }) => void } }).__zen
 
 const set = (c: Partial<typeof h.chrome>) => (h.chrome = { trafficLightSpacer: false, linuxStoplights: false, windowControls: false, ...c })
 
 afterEach(() => cleanup())
 
 describe('where the buttons go', () => {
-  it('guard: macOS: the lights\' strip, and the lights move into the sidebar while it is drawn', () => {
+  it('guard: macOS: the lights\' strip, the native buttons\' room in it, a handle for the window', () => {
     set({ trafficLightSpacer: true })
-    expect(desktopLightsOn()).toBe(false)
-    const { container, getByTestId, unmount } = render(<DesktopSidebarTop />)
-    expect(container.querySelector('[data-desktop-sidebar-top]')?.contains(getByTestId('lights'))).toBe(true)
-    expect(desktopLightsOn()).toBe(true)
-    unmount()
-    expect(desktopLightsOn()).toBe(false)
+    const { container, getByTestId } = render(<DesktopSidebarTop />)
+    const strip = container.querySelector('[data-desktop-sidebar-top]') as HTMLElement
+    expect(strip.contains(getByTestId('lights'))).toBe(true)
+    expect(strip.hasAttribute('data-stoplight-spacer')).toBe(true)
   })
 
-  it('Linux: the square buttons in the same place, and the lights\' source stays off', () => {
+  it('Linux: the square buttons in the same place', () => {
     set({ linuxStoplights: true })
     const { container, getByTestId } = render(<DesktopSidebarTop />)
     expect(container.querySelector('[data-desktop-sidebar-top]')?.contains(getByTestId('squares'))).toBe(true)
-    expect(desktopLightsOn()).toBe(false)
   })
 
   it('guard: Windows: the controls in their own strip at the top right, not above the sidebar', () => {
@@ -83,26 +64,6 @@ describe('where the buttons go', () => {
   })
 })
 
-describe('the lights while the desktop is parked', () => {
-  it('guard: macOS: under Settings, Zen or another page the lights are not nudged; back on screen they are', () => {
-    set({ trafficLightSpacer: true })
-    usePageViewStore.setState({ page: 'agents' })
-    render(<DesktopSidebarTop />)
-    expect(desktopLightsOn()).toBe(true)
-    const parked: Array<[string, () => void, () => void]> = [
-      ['Settings', () => useSettingsStore.setState({ settingsOpen: true }), () => useSettingsStore.setState({ settingsOpen: false })],
-      ['Zen', () => zenStore.setState({ on: true }), () => zenStore.setState({ on: false })],
-      ['another page', () => usePageViewStore.setState({ page: 'projects' }), () => usePageViewStore.setState({ page: 'agents' })],
-    ]
-    for (const [name, on, off] of parked) {
-      act(on)
-      expect(desktopLightsOn(), name).toBe(false)
-      act(off)
-      expect(desktopLightsOn(), name).toBe(true)
-    }
-  })
-})
-
 describe('the stylesheets', () => {
   // A :has() on a big container makes WebKit recompute styles on every
   // workspace switch, and so does a <style> inside a repeated component: the
@@ -121,11 +82,18 @@ describe('desktop-lights.css', () => {
   const rules = Array.from(css.matchAll(/([^{}]+)\{([^}]*)\}/g), (m) => ({ sel: m[1].trim(), body: m[2] }))
   const rule = (sel: string): string => rules.find((r) => r.sel === sel)?.body ?? ''
 
-  it('guard: the nav runs to the top under the buttons\' strip, which lies over it, and ends above the full-width bar', () => {
-    const nav = rule('[data-desktop-shell][data-lights="sidebar"] > :first-child[data-nav-tile]')
-    expect(nav).toMatch(/grid-area:\s*1 \/ 1 \/ 3 \/ 2/)
-    expect(nav).toMatch(/padding-top:\s*var\(--k2-topbar-height, 38px\)/)
+  it('guard: macOS and Linux: nothing lifts the sidebar into the buttons\' row; the strip\'s ground reaches their corner', () => {
+    // The sidebar keeps the shell's own place under the strip (desktop-mode.css): no rule here moves it up or pads it under the buttons.
+    expect(rules.some((r) => /data-lights="sidebar"\]\s*>\s*:first-child/.test(r.sel))).toBe(false)
+    expect(css).not.toMatch(/padding-top/)
     expect(rule('[data-desktop-shell] > [data-desktop-sidebar-top]')).toMatch(/z-index:\s*1/)
+    const ground = rule('[data-desktop-shell][data-lights="sidebar"] > [data-desktop-sidebar-top]::after')
+    expect(ground).toMatch(/width:\s*max\(100%, var\(--dm-lights-corner\)\)/)
+    // The corner: the green button's end (the strip's 12px and the spacer, which follows app zoom) and the buttons' own gap; no nudge.
+    const shell = rule('[data-desktop-shell]')
+    expect(shell).toMatch(/--dm-lights-end:\s*calc\(var\(--k2-stoplight-spacer, 57px\) \+ 12px\)/)
+    expect(shell).toMatch(/--dm-lights-corner:\s*calc\(var\(--dm-lights-end\) \+ var\(--dm-lights-gap\)\)/)
+    expect(css).not.toMatch(/--dm-lights-dx/)
   })
 
   it('guard: Windows: the strip across the top of the desktop column, the desktop under it', () => {

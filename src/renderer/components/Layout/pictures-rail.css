@@ -5,8 +5,8 @@
 [data-pictures-rail] {
   position: relative;
   flex: none;
-  /* As wide as the pictures' column (PicturesRail.tsx); wider only under
-     macOS's window buttons, in Desktop mode (below). */
+  /* As wide as the pictures' column (PicturesRail.tsx), in Desktop mode
+     too (below). */
   --rail-w: var(--rail-pictures-w);
   width: var(--rail-w);
   /* What fades with the move (picture-flight.ts has the move itself). */
@@ -280,7 +280,6 @@ html[data-scheme="dark"] [data-rail-unread] { background: var(--color-accent); }
   left: 100%;
   pointer-events: none;
 }
-[data-desktop-shell][data-lights="sidebar"] [data-rail-aside] { top: var(--k2-topbar-height, 38px); }
 
 /* The tiles' move (picture-flight.ts): over the sidebar, cut off by the
    tile; the real pictures wait unseen where they land. */
@@ -317,25 +316,11 @@ html[data-scheme="dark"] [data-rail-unread] { background: var(--color-accent); }
   [data-rail-joined-caption] { transition: none; animation: none; }
 }
 
-/* Desktop mode's grid: the rail runs to the top, its content under the
-   window buttons' strip, as the pinned sidebar's does (desktop-lights.css). */
-[data-desktop-shell][data-rail-pictures][data-rail-pictures] > [data-pictures-rail]:first-child { grid-area: 1 / 1 / -2 / 2; }
-[data-desktop-shell][data-lights="sidebar"] [data-rail-panel] > [data-nav-tile] { padding-top: var(--k2-topbar-height, 38px); }
-/* The strip. macOS: over the top of the rail, where the native buttons stay
-   (nothing hides them), so there, and only there, the rail is as wide as
-   they need: it ends their own gap after the green one (78px in Terminal,
-   84px in Glass at 100%, desktop-lights.css). The button and the pictures
-   start below them, at the places they have in the open sidebar. Slid out,
-   the sidebar lies over the strip, under the buttons. */
-[data-desktop-shell][data-rail-pictures="buttons"] [data-pictures-rail] {
-  --rail-w: max(var(--rail-pictures-w), calc(var(--dm-lights-end) + var(--dm-lights-gap)));
+/* Desktop mode: the rail sits in the sidebar's place (desktop-mode.css),
+   under the window buttons' strip on macOS and Linux, as wide as outside
+   Desktop mode. The buttons reach past it: the desktop starts after their
+   corner (desktop-lights.css, `--dm-lights-corner`), so no window lies
+   under them. The rail's own width comes from Layout, on the shell. */
+[data-desktop-shell][data-sidebar-top][data-rail-pictures] > [data-call-tile-area] {
+  margin-left: max(0px, calc(var(--dm-lights-corner) - var(--rail-pictures-w) - var(--gap-pane, 0px)));
 }
-/* Linux: over the desktop, as with the peek, above the slid-out sidebar
-   (EDGE_PEEK_Z). */
-[data-desktop-shell][data-rail-pictures=""][data-sidebar-top] > [data-desktop-sidebar-top] {
-  grid-area: 1 / 2 / 2 / 3;
-  width: auto;
-  min-width: 0;
-  z-index: 141;
-}
-[data-desktop-shell][data-rail-pictures=""][data-sidebar-top] > [data-call-tile-area] { grid-area: 2 / 2 / 3 / 3; }

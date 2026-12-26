@@ -9,7 +9,7 @@
 //   - the needs-you ring and the unread dot are whole;
 //   - the Server view: one that isn't pinned joins under the last pin while
 //     it needs you, never under a resting pointer; with nobody pinned, all;
-//   - Desktop mode on macOS: the column is as wide as the window's buttons;
+//   - Desktop mode: the column keeps its width under the window's buttons;
 //   - turned round half way, nothing jumps; with reduced motion nothing slides.
 //
 //   bun run test:chromium   (npx playwright install chromium first)
@@ -1830,42 +1830,35 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
   // ── Desktop mode ─────────────────────────────────────────────────────────
 
   for (const style of ['terminal', 'glass'] as const)
-    it(`guard: ${style}: Desktop mode on macOS: the column is as wide as the window's buttons, and » and the pictures start below them, where the open sidebar has them; Linux keeps 61`, async () => {
-      const page = await open({ view: 'server', style, desktop: 'mac' })
-      const at = (): Promise<{ rail: number; strip: { w: number; h: number; seen: boolean }; button: number; tops: number }> =>
-        page.evaluate(() => {
-          const strip = document.querySelector('[data-desktop-sidebar-top]')!
-          const s = strip.getBoundingClientRect()
+    it(`guard: ${style}: Desktop mode on macOS and Linux: the column keeps its width (61) under the window buttons' strip; » and the pictures keep their places slim, slid out and pinned open; the desktop starts clear of the buttons`, async () => {
+      for (const os of ['mac', 'linux'] as const) {
+        const page = await open({ view: 'server', style, desktop: os })
+        const m = await page.evaluate(() => {
+          const r = (sel: string): DOMRect => document.querySelector(sel)!.getBoundingClientRect()
           return {
-            rail: document.querySelector('[data-pictures-rail]')!.getBoundingClientRect().width,
-            strip: { w: s.width, h: s.height, seen: getComputedStyle(strip).display !== 'none' },
-            button: document.querySelector('[data-show-sidebar]')!.getBoundingClientRect().top,
-            tops: Math.min(...Array.from(document.querySelectorAll('[data-rail-inner] [data-agent-row-avatar]')).map((el) => el.getBoundingClientRect().top)),
+            rail: r('[data-pictures-rail]').width,
+            strip: r('[data-desktop-sidebar-top]').bottom,
+            tile: r('[data-rail-panel] > [data-nav-tile]').top,
           }
         })
-      const wide = style === 'glass' ? 84 : 78
-      const m = await at()
-      expect(m.rail).toBe(wide)
-      expect([m.strip.w, m.strip.seen]).toEqual([wide, true])
-      expect(m.strip.h).toBeGreaterThan(20)
-      expect(m.button).toBeGreaterThanOrEqual(m.strip.h)
-      expect(m.tops).toBeGreaterThan(m.button)
-      const slim = await pictures(page)
-      const left = await pageLeft(page)
-      expect(left).toBeGreaterThanOrEqual(wide)
-      await rest(page)
-      await settled(page)
-      const out = await pictures(page)
-      for (const [id, b] of Object.entries(slim)) near(b, out[id], `${id} slid out`)
-      expect(await pageLeft(page)).toBe(left)
-      await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
-      await page.waitForTimeout(500)
-      const pinned = await pictures(page)
-      for (const [id, b] of Object.entries(slim)) near(b, { ...pinned[id], y: pinned[id].y + 36 }, `${id} pinned open`)
-      await page.close()
-      const linux = await open({ view: 'server', style, desktop: 'linux' })
-      expect(await linux.evaluate(() => document.querySelector('[data-pictures-rail]')!.getBoundingClientRect().width)).toBe(61)
-      await linux.close()
+        expect(m.rail, os).toBe(61)
+        expect(m.tile, os).toBeGreaterThanOrEqual(m.strip)
+        const slim = await pictures(page)
+        const left = await pageLeft(page)
+        // The desktop starts after the buttons' corner (green button and its gap), past the narrow column.
+        const shell = await page.evaluate(() => document.querySelector('[data-desktop-shell]')!.getBoundingClientRect().left)
+        expect(left - shell, os).toBeGreaterThanOrEqual(69 + 9 - 0.5)
+        await rest(page)
+        await settled(page)
+        const out = await pictures(page)
+        for (const [id, b] of Object.entries(slim)) near(b, out[id], `${os} ${id} slid out`)
+        expect(await pageLeft(page)).toBe(left)
+        await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
+        await page.waitForTimeout(500)
+        const pinned = await pictures(page)
+        for (const [id, b] of Object.entries(slim)) near(b, { ...pinned[id], y: pinned[id].y + 36 }, `${os} ${id} pinned open`)
+        await page.close()
+      }
       const normal = await open({ view: 'server', style })
       expect(await normal.evaluate(() => document.querySelector('[data-pictures-rail]')!.getBoundingClientRect().width)).toBe(61)
       await normal.close()

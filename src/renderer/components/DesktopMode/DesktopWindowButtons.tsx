@@ -1,24 +1,19 @@
 // Desktop mode: where the window's own buttons go, per system
 // (`desktop-lights.css` places them on the shell's grid).
 //
-//   - macOS: the red, yellow and green buttons sit in the sidebar's top,
-//     inside its tile (the nav runs to the window's top and this strip lies
-//     over it). The strip says so to the lights' controller, which moves the
-//     native buttons in from the tile's corner (`desktopLightsNudge`), only
-//     while the desktop is on screen (parked under Settings, Zen or another
-//     page, the lights go back to where that page has them). The strip is
-//     also a handle to drag the window.
+//   - macOS: the red, yellow and green buttons stand in the window's top
+//     left corner, on the window's own ground, above the sidebar's tile (in
+//     this strip, as tall as the top bar), where the top bar has them
+//     outside Desktop mode: the same native place in both. The strip, and
+//     its ground up to the buttons' corner, is a handle to drag the window.
 //   - Linux: the square buttons in the same place.
 //   - Windows: minimise, maximise and close keep the top right, where they
 //     live today, in a slim drag strip across the top of the desktop.
 //   - The web: no window buttons, nothing drawn.
 
-import { useEffect } from 'react'
 import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
 import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'
 import { getDesktopChrome } from '@/lib/desktop-chrome'
-import { setDesktopLights } from '@/lib/desktop-mode/desktop-lights'
-import { useDesktopOnScreen } from '@/lib/desktop-mode/on-screen'
 import TrafficLightSpacer from '@/components/TopBar/TrafficLightSpacer'
 import LinuxStoplights from '@/components/TopBar/LinuxStoplights'
 import WindowControls from '@/components/TopBar/WindowControls'
@@ -45,12 +40,6 @@ export function desktopLightsPlace(): 'sidebar' | 'strip' | undefined {
 export function DesktopSidebarTop(): React.JSX.Element | null {
   const chrome = getDesktopChrome()
   const mac = chrome.trafficLightSpacer
-  const onScreen = useDesktopOnScreen()
-  useEffect(() => {
-    if (!mac || !onScreen) return
-    setDesktopLights(true)
-    return () => setDesktopLights(false)
-  }, [mac, onScreen])
 
   if (chrome.windowControls) {
     return (

@@ -134,7 +134,6 @@ import FocusGroupDropdown from '../Sidebar/FocusGroupDropdown'
 import { usePageViewStore } from '@/stores/page-view'
 import { useHoverTipsStore } from '@/stores/hover-tips'
 import { useDesktopOverviewStore } from './DesktopOverview'
-import { desktopLightsOn } from '@/lib/desktop-mode/desktop-lights'
 import { DockAutoHide } from '@/lib/desktop-mode/dock-auto-hide'
 
 // Every module above is loaded: anything Desktop mode's code starts as it
@@ -217,7 +216,6 @@ describe('Desktop mode off starts nothing', () => {
       expect(c.commits()).toBe(after)
       r.unmount()
       expect(rec.desktopCalls(from)).toEqual([])
-      expect(desktopLightsOn()).toBe(false)
     })
   }
 

@@ -4,18 +4,20 @@
    grid and the pieces move by placement only.
 
      ┌──────────┬──────────────────────┐
-     │ top strip│                      │  row 1: the window buttons' strip
-     ├──────────┤  call band + room    │         (macOS and Linux only)
-     │ sidebar  │  (the desktop)       │  row 2
+     │ ● ● ●    │                      │  row 1: the window buttons' strip
+     ├──────────┤  call band + room    │         (macOS and Linux only), on
+     │ sidebar  │  (the desktop)       │         the window's ground
+     │          │                      │  row 2: the sidebar's tile
      ├──────────┴──────────────────────┤
      │  the bottom bar, end to end     │  row 3
      └─────────────────────────────────┘
 
    With no strip (Windows, the web) there is no row 1 at all, so no gap
    sits above the sidebar. The bottom bar runs the window's full width,
-   under the sidebar too; the open sidebar ends above it (collapsed, it
-   peeks over the page: edge-peek.css). The desktop's own area is the same either way, so windows,
-   snapping and Overview keep the space above the bar. Every rule sits under `data-desktop-shell`, which
+   under the sidebar too; the sidebar ends above it (collapsed, as its
+   pictures or peeking: pictures-rail.css, edge-peek.css). The desktop's own
+   area is the same either way, so windows, snapping and Overview keep the
+   space above the bar. Every rule sits under `data-desktop-shell`, which
    only the mode draws, so with it off nothing here matches. Gardens never
    match. */
 [data-desktop-shell] {
@@ -23,8 +25,8 @@
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
 }
-/* The sidebar, or the collapsed sidebar's peek slot: whatever `Layout` puts
-   first, untouched. */
+/* The sidebar (open, its pictures, or the peek's slot): whatever `Layout`
+   puts first, untouched. */
 [data-desktop-shell] > :first-child { grid-area: 1 / 1 / 2 / 2; min-height: 0; }
 [data-desktop-shell] > [data-call-tile-area] { grid-area: 1 / 2 / 2 / 3; min-height: 0; }
 [data-desktop-shell] > [data-desktop-bar] { grid-area: 2 / 1 / 3 / 3; }
@@ -35,8 +37,8 @@
 [data-desktop-shell][data-sidebar-top] > :first-child { grid-area: 2 / 1 / 3 / 2; }
 [data-desktop-shell][data-sidebar-top] > [data-call-tile-area] { grid-area: 1 / 2 / 3 / 3; }
 [data-desktop-shell][data-sidebar-top] > [data-desktop-bar] { grid-area: 3 / 1 / 4 / 3; }
-/* The strip takes the open sidebar's width and never sets it (collapsed,
-   edge-peek.css places it). */
+/* The strip takes the sidebar's width and never sets it; the buttons may
+   reach past a narrow one (desktop-lights.css keeps their corner clear). */
 [data-desktop-shell] > [data-desktop-sidebar-top] { grid-area: 1 / 1 / 2 / 2; width: 0; min-width: 100%; overflow: visible; }
 
 /* Glass: the bar sits on the canvas with no hairline, like the top bar, but

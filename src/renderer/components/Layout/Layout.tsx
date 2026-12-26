@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import TopBar from '../TopBar/TopBar'
 import type { TopBarRemoteServer } from '../TopBar/TopBarTitle'
 import { NavTile } from './NavTile'
@@ -13,7 +13,7 @@ import { PICTURES_RAIL_PX, PicturesRail } from './PicturesRail'
 import { RailHiddenContext } from './rail-hidden'
 import { collapsedHidesSidebar, useCollapsedStyle } from './collapsed-style'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
-import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsOverSidebar, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
+import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
 import { DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
 import { TILE_OPEN_EXTRA_PX } from '@/lib/desktop-mode/sidebar-tiles'
 import { useSidebarTilesExtraStore } from '@/stores/sidebar-tiles-extra'
@@ -136,7 +136,10 @@ export default function Layout({
         data-sidebar-top={desktop && hasDesktopSidebarTop() ? '' : undefined}
         data-lights={desktop ? desktopLightsPlace() : undefined}
         data-rail-hidden={railHidden ? '' : undefined}
-        data-rail-pictures={railPictures ? (desktop && desktopLightsOverSidebar() ? 'buttons' : '') : undefined}
+        data-rail-pictures={railPictures ? '' : undefined}
+        // Desktop mode: the rail's width, so the desktop can start clear of
+        // the window buttons' corner beside it (pictures-rail.css).
+        style={desktop && railPictures ? ({ '--rail-pictures-w': `${PICTURES_RAIL_PX}px` } as CSSProperties) : undefined}
       >
         <GapEdgeLayer value={edgeLayer}>
         {/* Primary sidebar: pinned open, or collapsed (its pictures, or peeking from the edge) */}
