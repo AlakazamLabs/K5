@@ -175,12 +175,13 @@ html[data-style="glass"] [data-rail-slim] [data-scroll-edges] > [data-scroll-edg
 [data-rail-rule="pins"] { margin-top: -13px; }
 [data-rail-rule="joined"] { top: 13px; }
 [data-rail-rule="section"] { top: calc(50% - 0.5px); }
-[data-rail-rule="active"] { top: 13px; }
 
 /* Active while slim: each row's picture and its number, side by side in the
    middle of the column, at the height it has in the open bar. The row is as
    wide as the rail to press. */
-[data-rail-slim] [data-active-bar] { border-color: transparent; border-image: none !important; }
+/* Its line is the open bar's, across the whole column; folded, nothing is
+   under it here, so no line either. */
+[data-rail-slim] [data-active-bar][data-folded] { border-color: transparent; }
 [data-rail-slim] [data-active-rows] { padding-inline: 0; }
 [data-rail-slim] [data-active-row] {
   width: calc(var(--rail-w) - 1px);

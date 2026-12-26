@@ -34,7 +34,6 @@ import { create } from 'zustand'
 import { shortcutLabel, showsNeedsYouRing } from '@/lib/agent-status'
 import { useWorkspaceThreadUnread } from '@/stores/unread'
 import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
-import { RailRule } from '@/components/Layout/RailRule'
 import { RowDropLine, reorderedZoneIds, useRowDragReorder } from './row-drag-reorder'
 import { ACTIVE_ROW_TEXT_INSET, keyboardMoveGap, movedAnnouncement } from './active-pins-reorder'
 import { CountTag } from '@/components/ui/CountTag'
@@ -588,9 +587,9 @@ export default function ActiveBar(): React.JSX.Element | null {
   if (items.length === 0) return null
 
   return (
-    <div ref={barRef} data-active-bar="" data-rail-keep={rail ? '' : undefined} className="relative border-t border-[var(--color-border)] flex flex-col flex-shrink-0 min-h-0 max-h-[min(320px,45%)]">
-      {/* The slim rail: a short rule where the bar's line is. */}
-      {rail && !collapsed && <RailRule place="active" />}
+    // Its line runs edge to edge, open and slim alike: it closes the list
+    // above, so Glass's short hairline (a border image) is off here.
+    <div ref={barRef} data-active-bar="" data-folded={collapsed ? '' : undefined} data-rail-keep={rail ? '' : undefined} className="relative border-t border-[var(--color-border)] flex flex-col flex-shrink-0 min-h-0 max-h-[min(320px,45%)]" style={{ borderImage: 'none' }}>
       {/* Where a moved agent landed, for screen readers. */}
       <div data-active-move-status="" role="status" aria-live="polite" className="sr-only">{moveStatus}</div>
       <button

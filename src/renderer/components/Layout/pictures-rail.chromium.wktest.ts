@@ -767,7 +767,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         search: (await boxes(page, '[data-rail-slim] [data-rail-part="search"]'))[0],
         list: Object.values(await pictures(page)),
         section: (await boxes(page, '[data-rail-rule="section"]'))[0],
-        bar: (await boxes(page, '[data-rail-rule="active"]'))[0],
+        bar: { ...(await boxes(page, '[data-active-bar]'))[0], h: 1 },
         active: await boxes(page, '[data-active-avatar]'),
         rows: await boxes(page, '[data-active-row]'),
         numbers: await boxes(page, '[data-active-row] [data-slot="number"]'),
@@ -775,10 +775,12 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       }
       const what = JSON.stringify(slim)
       const down = [slim.show, slim.more, ...slim.list.slice(0, 4), slim.section, ...slim.list.slice(4), slim.bar, ...slim.active, slim.search, slim.add]
-      for (let i = 1; i < down.length; i++) expect(down[i].y, `${i}: ${what}`).toBeGreaterThan(down[i - 1].y + down[i - 1].h - 0.5)
+      // The list scrolls: its last picture may run on under Active's line.
+      const end = (b: Box): number => (b === slim.list.at(-1) ? b.y : b.y + b.h)
+      for (let i = 1; i < down.length; i++) expect(down[i].y, `${i}: ${what}`).toBeGreaterThan(end(down[i - 1]) - 0.5)
       expect(slim.list).toHaveLength(9)
       const centre = mid(slim.list[0])
-      for (const b of [slim.show, slim.more, ...slim.list, slim.section, slim.bar, slim.search, slim.add]) expect(Math.abs(mid(b) - centre), what).toBeLessThan(0.51)
+      for (const b of [slim.show, slim.more, ...slim.list, slim.section, slim.search, slim.add]) expect(Math.abs(mid(b) - centre), what).toBeLessThan(0.51)
       for (const b of slim.list) expect([b.w, b.h]).toEqual([32, 32])
       expect(slim.active.map((b) => [b.w, b.h])).toEqual([[18, 18], [18, 18], [18, 18]])
       slim.active.forEach((a, i) => {
@@ -789,16 +791,18 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         expect([slim.rows[i].w, slim.rows[i].h >= 24]).toEqual([60, true])
       })
       expect(slim.rows.map((b) => b.name)).toEqual(['agent 1, Shortcut 1', 'agent 2, Shortcut 2', 'agent 9, Shortcut 3'])
-      // One line over Active, the short one; and a short one under the kept agent.
+      // One line over Active, edge to edge (no hairline cut short); and a short one under the kept agent.
       const lines = await page.evaluate(() => {
         const seen = (sel: string): { w: number; shown: boolean } => {
           const el = document.querySelector(sel)!
           const s = getComputedStyle(el)
           return { w: el.getBoundingClientRect().width, shown: s.borderTopStyle === 'solid' && parseFloat(s.borderTopWidth) > 0 && (s.borderImageSource !== 'none' || !/^(transparent|rgba\(.*, 0\))$/.test(s.borderTopColor)) }
         }
-        return { bar: seen('[data-active-bar]').shown, split: seen('[data-active-split]'), image: getComputedStyle(document.querySelector('[data-active-split]')!).borderImageSource }
+        const bar = document.querySelector('[data-active-bar]')!.getBoundingClientRect()
+        const panel = document.querySelector('[data-rail-panel]')!.getBoundingClientRect()
+        return { bar: seen('[data-active-bar]').shown, whole: bar.left <= panel.left + 1.5 && bar.right >= panel.right - 1.5 && getComputedStyle(document.querySelector('[data-active-bar]')!).borderImageSource === 'none', split: seen('[data-active-split]'), image: getComputedStyle(document.querySelector('[data-active-split]')!).borderImageSource }
       })
-      expect(lines).toEqual({ bar: false, split: { w: 20, shown: true }, image: 'none' })
+      expect(lines).toEqual({ bar: true, whole: true, split: { w: 20, shown: true }, image: 'none' })
       // No line between Active and the foot: the open sidebar shows none there.
       expect(await page.evaluate(() => document.querySelectorAll('[data-rail-foot] [data-rail-rule]').length)).toBe(0)
       await rest(page)
