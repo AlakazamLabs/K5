@@ -659,6 +659,26 @@ describe('EdgePeek: the handle, the way back for the keyboard and screen readers
     expect(handle().tabIndex).toBe(0)
   })
 
+  it('guard: Esc in the search field, which never holds text, closes it; in any other field it is the field\'s', () => {
+    render(
+      <div>
+        <EdgePeek width={260}>
+          <input data-home-palette-input="" aria-label="Search" readOnly />
+          <input aria-label="Rename" />
+        </EdgePeek>
+        <div data-call-tile-area="" />
+      </div>,
+    )
+    openIt()
+    act(() => document.querySelector<HTMLElement>('[aria-label="Rename"]')!.focus())
+    esc()
+    wait(50)
+    expect(document.querySelector('[data-edge-peek-panel][data-shown]')).not.toBeNull()
+    act(() => document.querySelector<HTMLElement>('[aria-label="Search"]')!.focus())
+    esc()
+    expectClosed()
+  })
+
   it('guard: opened by the pointer (resting at the edge), focus stays where it was', () => {
     render(<PeekWithPin />)
     const before = extra('button')

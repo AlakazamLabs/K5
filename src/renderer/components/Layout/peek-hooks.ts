@@ -145,9 +145,10 @@ export function usePeekClosers(
     const onUp = (): void => {
       pressInPanel.current = false
     }
-    // Esc in a text field of it (a rename) is the field's.
+    // Esc in a text field of it (a rename) is the field's; the search field
+    // never holds text (typing opens the palette), so there it closes too.
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !isEditable(document.activeElement) && ctl.dismiss()) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !(isEditable(document.activeElement) && !document.activeElement!.matches('[data-home-palette-input]')) && ctl.dismiss()) {
         closedByEscape.current = true
       }
     }

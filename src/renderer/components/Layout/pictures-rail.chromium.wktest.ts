@@ -1709,6 +1709,29 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       await page.close()
     })
 
+  it('guard: the keyboard on search, the + or "…" slides it out; Esc closes it, back on the same control, slim', async () => {
+    for (const view of ['server', 'home'] as const) {
+      const page = await open({ view, active: ['p1'] })
+      for (const part of ['search', 'add', 'edit']) {
+        const where = (): Promise<{ part: string | null | undefined; slim: boolean; open: boolean }> =>
+          page.evaluate(() => {
+            const a = document.activeElement
+            return { part: a?.closest('[data-rail-part]')?.getAttribute('data-rail-part'), slim: !!a?.closest('[data-rail-foot], [data-rail-second]'), open: document.querySelector('[data-pictures-rail]')!.hasAttribute('data-rail-open') }
+          })
+        await page.keyboard.press('Shift')
+        await page.evaluate((p) => (Array.from(document.querySelectorAll(`[data-rail-slim] button[data-rail-part="${p}"]`)).find((b) => getComputedStyle(b).visibility !== 'hidden') as HTMLElement).focus(), part)
+        await settled(page)
+        expect(await where(), `${view} ${part}`).toEqual({ part, slim: false, open: true })
+        await page.keyboard.press('Escape')
+        await settled(page)
+        await page.waitForTimeout(400)
+        expect(await where(), `${view} ${part}, Esc`).toEqual({ part, slim: true, open: false })
+        await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+      }
+      await page.close()
+    }
+  })
+
   it('guard: » pressed over the slid-out Server list: it opens for good, its lists glide up from where they were, and nothing under the pointer opens; with reduced motion they are there at once', async () => {
     for (const reduced of [false, true]) {
       const page = await open({ view: 'server', reduced, active: ['p1', 'p2'] })
