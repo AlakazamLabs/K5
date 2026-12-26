@@ -22,11 +22,16 @@
 //     nobody is left standing where the row was. It goes once another agent is
 //     open. Being open alone brings nobody in. With nobody asking any more and
 //     the sidebar left alone the caption's line closes (`quiet`).
+//   - All of this is one login's. When it ends, or another server is shown,
+//     nobody is kept: not one that lingers, is held or is open, nor what one
+//     form hands to the next. The next login starts from its own answers.
 //   - One that comes to the rail some other way (its group is picked, it
 //     becomes active) goes the same way, once the pointer has left. One that
 //     is pinned, retired or removed is out at once.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { connectedLogin } from '@/lib/connected-login'
+import { useConnectHostStore } from '@/stores/connect-host'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { useRoomCovered } from '@/lib/room-covered'
@@ -87,28 +92,31 @@ function usePlaces(on: boolean): { rest: readonly { id: string; path: string }[]
 }
 
 /** Who has joined in the form of the sidebar that is drawn now: the one that
- *  takes its place (kept open, slid out) starts with them. */
-let handed: { owner: object; joined: Joined; quiet: boolean } | null = null
+ *  takes its place (kept open, slid out) starts with them, for the same login. */
+let handed: { owner: object; login: string | null; joined: Joined; quiet: boolean } | null = null
 
 /** `needing` (ids, one a line) with those that stopped needing you less than
- *  `ms` ago: a state that flips back and forth never makes one come and go. */
-function useLingering(needing: string, ms: number): string {
-  const [late, setLate] = useState<readonly string[]>([])
-  const was = useRef(needing)
+ *  `ms` ago: a state that flips back and forth never makes one come and go.
+ *  Only within one login. */
+function useLingering(needing: string, ms: number, login: string | null): string {
+  const [kept, setKept] = useState<{ login: string | null; ids: readonly string[] }>({ login, ids: NOBODY_JOINED.ids })
+  const late = kept.login === login ? kept.ids : NOBODY_JOINED.ids
+  const was = useRef({ login, needing })
   useLayoutEffect(() => {
     const now = needing.split('\n').filter(Boolean)
-    const dropped = ms > 0 ? was.current.split('\n').filter((id) => id && !now.includes(id)) : []
-    was.current = needing
-    setLate((l) => {
-      const next = [...new Set([...l, ...dropped])].filter((id) => !now.includes(id))
-      return same(next, l) ? l : next
+    const dropped = ms > 0 && was.current.login === login ? was.current.needing.split('\n').filter((id) => id && !now.includes(id)) : []
+    was.current = { login, needing }
+    setKept((k) => {
+      const ids = k.login === login ? k.ids : NOBODY_JOINED.ids
+      const next = [...new Set([...ids, ...dropped])].filter((id) => !now.includes(id))
+      return k.login === login && same(next, k.ids) ? k : { login, ids: next }
     })
-  }, [needing, ms])
+  }, [needing, ms, login])
   useEffect(() => {
     if (late.length === 0) return
-    const t = setTimeout(() => setLate([]), ms)
+    const t = setTimeout(() => setKept({ login, ids: NOBODY_JOINED.ids }), ms)
     return () => clearTimeout(t)
-  }, [late, ms])
+  }, [late, ms, login])
   return useMemo(() => (late.length === 0 ? needing : [...needing.split('\n').filter(Boolean), ...late].join('\n')), [needing, late])
 }
 
@@ -123,20 +131,29 @@ export function useJoinedAgents(o: { on: boolean; busy: boolean; still: boolean;
   const selected = useRoomCovered() ? null : active
   const open = selected !== null && !listed.has(selected) ? selected : null
   // One string, so a change elsewhere on the server redraws nothing.
-  const needing = useLingering(useIdsNeedingYou(rest), o.linger ?? 0)
+  const login = useConnectHostStore(connectedLogin)
+  const needing = useLingering(useIdsNeedingYou(rest), o.linger ?? 0, login)
   const now = useMemo(
     () => ({ may: rest.map((p) => p.id), needs: new Set(needing.split('\n').filter((id) => id && !shown.has(id))), busy: o.busy, open }),
     [rest, shown, needing, o.busy, open],
   )
-  const [joined, setJoined] = useState<Joined>(() => (o.on && handed ? handed.joined : nextJoined(NOBODY_JOINED, { ...now, busy: false })))
+  const before = o.on && handed?.login === login ? handed : null
+  const [joined, setJoined] = useState<Joined>(() => before?.joined ?? nextJoined(NOBODY_JOINED, { ...now, busy: false }))
   // Before the next paint: a pointer that has just come in finds them held.
   useLayoutEffect(() => setJoined((was) => nextJoined(was, now)), [now])
   const [owner] = useState(() => ({}))
   const { on } = o
-  const [quiet, setQuiet] = useState(() => !!(o.on && handed?.quiet))
+  const [quiet, setQuiet] = useState(() => !!before?.quiet)
+  // Another login, or none: from nothing, in this very render.
+  const [whose, setWhose] = useState(login)
+  if (whose !== login) {
+    setWhose(login)
+    setJoined(nextJoined(NOBODY_JOINED, { ...now, busy: false }))
+    setQuiet(false)
+  }
   useLayoutEffect(() => {
-    if (on) handed = { owner, joined, quiet }
-  }, [on, owner, joined, quiet])
+    if (on) handed = { owner, login, joined, quiet }
+  }, [on, owner, login, joined, quiet])
   useLayoutEffect(
     () => () => {
       if (handed?.owner === owner) handed = null
