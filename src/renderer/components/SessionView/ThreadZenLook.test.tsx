@@ -362,6 +362,13 @@ describe('the Thread\'s message box (Zen look)', () => {
     const actions = failed.querySelector('[data-thread-pending-actions]') as HTMLElement
     expect(actions.textContent).toBe('Retry · Delete')
     expect(actions.getAttribute('title')).toBe('Load failed')
+    // Nobody can say who wrote it: the state alone, no name, nothing to press.
+    const unnamed = item('failed')
+    rerender(<ThreadItemRow item={{ ...unnamed, pending: { clientMsgId: 'abc', state: 'failed', unnamed: true }, doc: { ...unnamed.doc, body: '…' } }} />)
+    const quiet = document.querySelector('[data-zen-message="pending:abc"]') as HTMLElement
+    expect(quiet.querySelector('[data-zen-message-meta]')?.textContent).toBe('Not sent')
+    expect(quiet.querySelector('[data-thread-pending-actions]')).toBeNull()
+    expect(quiet.querySelector('button')).toBeNull()
   })
 
   it('Esc, Ctrl+C, Ctrl+B and an empty Enter reach the agent\'s PTY; the draft stays', () => {

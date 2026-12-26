@@ -7,6 +7,7 @@ import {
   threadErrorText,
 } from '@/lib/thread-address-bus'
 import type { ServerScope } from '@/kessel/server-scope'
+import { sessionMarkOf } from '@/lib/signed-in-as'
 import { httpCodeOf, httpStatusOf } from '@/lib/daemon-http-error'
 import { threadAttachmentRefusalText } from '@/lib/thread-compose-attachments'
 import { THREAD_POST_WORDS, threadReasonGiven } from './threadReason'
@@ -23,6 +24,7 @@ import {
   outboxMark,
   outboxRetry,
   POST_IDEMPOTENCY_FEATURE,
+  scopeForSend,
   scopeLogin,
   threadNewestSeq,
   type OutboxEntry,
@@ -910,6 +912,7 @@ export async function postThreadCompose(
   // server confirmed it. The post always carries the id: a server with
   // post-idempotency-v1 never posts it twice; an older one ignores it.
   const login = scopeLogin(scope)
+  const session = sessionMarkOf(scope)
   const clientMsgId = newClientMsgId()
   body.clientMsgId = clientMsgId
   const key = outboxKey(scope, addr)
@@ -925,10 +928,11 @@ export async function postThreadCompose(
     body,
     keyed: scope.serverSupports(POST_IDEMPOTENCY_FEATURE),
     createdAtSec: Math.floor(Date.now() / 1000),
-    state: outboxHasEarlier(key, clientMsgId) ? 'waiting' : 'sending',
+    state: outboxHasEarlier(key, clientMsgId, scope) ? 'waiting' : 'sending',
     attempts: 0,
     nextAttemptAtMs: 0,
     login: login ?? '',
+    ...(session !== null ? { session } : {}),
     ...(afterSeq !== undefined ? { afterSeq } : {}),
   }
   const saved = outboxAdd(entry)
@@ -999,7 +1003,7 @@ export async function sendOutboxEntry(e: OutboxEntry): Promise<OutboxSendOutcome
   if (!scope) return { kind: 'transient', error: 'The server is out of reach.' }
   let resp: Record<string, unknown>
   try {
-    resp = await daemonCliPost<Record<string, unknown>>(scope, 'thread/post', e.body)
+    resp = await daemonCliPost<Record<string, unknown>>(scopeForSend(e, scope), 'thread/post', e.body)
   } catch (err) {
     // The server's copy already showed (a frame beat the failed answer).
     if (!outboxGet(e.clientMsgId)) return { kind: 'sent', item: null }

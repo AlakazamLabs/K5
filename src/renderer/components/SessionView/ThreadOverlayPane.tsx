@@ -1185,7 +1185,7 @@ export function ThreadItemRow({
       item={item}
       // A pending bubble is always this window's own send.
       mine={pending ? true : mine}
-      author={pending ? 'You' : author}
+      author={pending ? (pending.unnamed ? '' : 'You') : author}
       timeLabel={pending ? pendingTimeLabel(pending.state) : formatRelativeTime(item.doc.created_at, now)}
       viewer={viewer}
       nowSec={now}
@@ -1205,7 +1205,7 @@ export function ThreadItemRow({
       delivery={delivery}
       highlighted={highlighted}
       pending={pending ? (pending.state === 'failed' ? 'failed' : 'sending') : undefined}
-      footer={pending && pending.state !== 'sending' ? <PendingSendActions clientMsgId={pending.clientMsgId} error={pending.error} waiting={pending.state === 'waiting'} /> : undefined}
+      footer={pending && pending.state !== 'sending' && !pending.unnamed ? <PendingSendActions clientMsgId={pending.clientMsgId} error={pending.error} waiting={pending.state === 'waiting'} /> : undefined}
     />
   )
 }

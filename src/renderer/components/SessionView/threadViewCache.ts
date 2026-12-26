@@ -336,6 +336,8 @@ export interface PendingSendRow {
   attempts: number
   /** The login it was written under (`''` for this computer). */
   login: string
+  /** The web session that wrote it (`webSessionMark`). */
+  session?: string
   afterSeq?: number
   v: number
 }

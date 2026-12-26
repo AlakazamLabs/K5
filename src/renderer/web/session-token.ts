@@ -20,6 +20,9 @@ import { isWebClient } from '@/lib/is-web'
 /** sessionStorage key for the live session bearer after login. */
 export const WEB_SESSION_TOKEN_KEY = 'k2_web.session_token'
 
+/** sessionStorage key for this session's mark ({@link webSessionMark}). */
+const WEB_SESSION_MARK_KEY = 'k2_web.session_mark'
+
 /** CSRF / client-identity header required by the daemon on cookie-only
  *  mutating `/cli/*` requests (PRD §2.3). */
 export const K2_WEB_CLIENT_HEADER = 'X-K2-Client'
@@ -67,6 +70,7 @@ export function persistWebSessionToken(token: string): void {
   if (!isWebClient()) return
   try {
     if (typeof sessionStorage === 'undefined') return
+    if (token !== readWebSessionToken()) sessionStorage.removeItem(WEB_SESSION_MARK_KEY)
     if (token.length > 0) sessionStorage.setItem(WEB_SESSION_TOKEN_KEY, token)
     else sessionStorage.removeItem(WEB_SESSION_TOKEN_KEY)
   } catch {
@@ -85,6 +89,25 @@ export function readWebSessionToken(): string {
     /* ignore */
   }
   return ''
+}
+
+/**
+ * A random mark for the session `token` of this page: the same after a reload,
+ * another one after every sign-in, and nothing of the token in it. What is
+ * saved in this browser carries it to say which session wrote it. Null when
+ * this tab doesn't hold that session.
+ */
+export function webSessionMark(token: string): string | null {
+  if (!token || readWebSessionToken() !== token) return null
+  try {
+    const had = sessionStorage.getItem(WEB_SESSION_MARK_KEY)
+    if (had) return had
+    const made = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+    sessionStorage.setItem(WEB_SESSION_MARK_KEY, made)
+    return made
+  } catch {
+    return null
+  }
 }
 
 /**

@@ -1139,7 +1139,12 @@ export const ThreadBubble = memo(function ThreadBubble({
             color: 'var(--zen-text-muted)',
           }}
         >
-          <span data-thread-author="">{author}</span> · <span data-thread-time="">{timeLabel}</span>
+          {author ? (
+            <>
+              <span data-thread-author="">{author}</span> ·{' '}
+            </>
+          ) : null}
+          <span data-thread-time="">{timeLabel}</span>
           {more}
         </span>
       )}

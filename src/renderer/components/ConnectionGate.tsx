@@ -101,6 +101,7 @@ import { noteServerVersion, primaryScope } from '@/kessel/server-scope'
 import { noteServerId } from '@/lib/server-ids'
 import { noteServerCli } from '@/lib/server-cli'
 import { homeHostKey } from '@/lib/host-key'
+import { noteSignedInAs } from '@/lib/signed-in-as'
 import { useServerSwapCurtain } from '@/hooks/useServerSwapCurtain'
 import {
   IDLE_DAEMON_UPDATE,
@@ -903,7 +904,11 @@ async function probeRemoteSession(): Promise<{ probe: SessionProbe; role: string
     )
     const probe = classifyWhoamiStatus(resp.status)
     // vs-live V17: the body's `role` matters too (Voice & Chat only, §8.3).
-    return { probe, role: probe === 'alive' ? await whoamiRole(resp) : null }
+    if (probe !== 'alive') return { probe, role: null }
+    const body: unknown = await resp.json().catch(() => null)
+    // Whose session this is, known before the app is drawn.
+    noteSignedInAs(creds.token, body)
+    return { probe, role: await whoamiRole({ json: async () => body }) }
   } catch {
     // Network error / timeout / abort — a blip, not an authoritative
     // "dead token". Do NOT expire the session on this.

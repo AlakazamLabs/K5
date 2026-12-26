@@ -14,7 +14,7 @@
 //     with backoff, and at once on a reconnect (the Thread's socket opening,
 //     this computer's daemon coming back), on window focus and on `online`.
 //   - "Not sent" with Retry / Delete: a refusal on a later try, a reused id
-//     (409 `client_msg_id_reused`), another login, or still out of reach
+//     (409 `client_msg_id_reused`), or still out of reach
 //     after OUTBOX_AUTO_RETRY_MAX_AGE_SEC (the daemon keeps an id ≥ 24 h;
 //     past that a retry could post twice, so the person decides).
 //
@@ -27,6 +27,12 @@
 // at send time), or when the person deletes it. A catch-up never drops
 // one: the bubbles are drawn after whatever the list holds.
 //
+// An entry belongs to who wrote it (`isOwn`): the login, or in a browser the
+// page session, whose name the server may not have said yet (the entry gets it
+// when it does). While somebody else is signed in on that server the entry
+// stays as it is, neither shown nor sent, and holds up nobody's sends; it goes
+// when its own login is back.
+//
 // Sends to one Thread go oldest first: a send made while older ones wait
 // waits behind them.
 //
@@ -37,7 +43,9 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import type { ServerScope } from '@/kessel/server-scope'
 import { LOCAL_HOME_HOST } from '@/lib/host-key'
+import { isWebClient } from '@/lib/is-web'
 import { onDaemonConnected } from '@/lib/daemon-reconnect'
+import { sessionMarkOf, signedInAs, useWhoIsHere } from '@/lib/signed-in-as'
 // A cycle (overlayThread imports this module): only used at call time.
 import { sendOutboxEntry, type OverlayThreadItem } from './overlayThread'
 import { deletePendingSend, readPendingSends, savePendingSend, type PendingSendRow } from './threadViewCache'
@@ -84,8 +92,11 @@ export interface OutboxEntry {
   attempts: number
   /** Not before this (ms) for an automatic retry; a reconnect ignores it. */
   nextAttemptAtMs: number
-  /** The login it was written under (`''` for this computer's daemon). */
+  /** The login it was written under (`''` for this computer's daemon, and
+   *  while a page doesn't know the name). */
   login: string
+  /** The web session that wrote it. */
+  session?: string
   /** The newest seq the Thread held at send time, when known: only a newer
    *  item can be an older server's copy of it. */
   afterSeq?: number
@@ -93,6 +104,9 @@ export interface OutboxEntry {
 
 /** On a display item: this is an unconfirmed send. */
 export interface PendingMark {
+  /** Nobody can say who wrote it ({@link useUnnamedUnsent}): no words, and
+   *  nothing to press. */
+  unnamed?: true
   clientMsgId: string
   state: OutboxState
   error?: string
@@ -145,12 +159,32 @@ export function outboxKey(scope: Pick<ServerScope, 'hostKey'>, addr: string): st
 }
 
 /** The login a scope posts as right now (`''` for this computer), or null
- *  when its server is no longer saved here. */
+ *  when its server is no longer saved here or a page doesn't know the name. */
 export function scopeLogin(scope: ServerScope): string | null {
-  if (!scope.isRemote) return ''
-  const host = scope.connectHost()
-  if (!host) return null
-  return (host.username ?? '').trim().toLowerCase()
+  return signedInAs(scope)
+}
+
+/** Did whoever is signed in on `scope`'s server now write this entry? */
+export function isOwn(e: Pick<OutboxEntry, 'login' | 'session'>, scope: ServerScope): boolean {
+  const mark = sessionMarkOf(scope)
+  if (mark !== null && e.session === mark) return true
+  const login = signedInAs(scope)
+  // In a browser '' is nobody: a page that didn't know wrote it.
+  return login === e.login && (login !== '' || !isWebClient())
+}
+
+/** `scope` for one send of `e`: a request asks its scope for the key right
+ *  before it leaves, also after waiting for a free connection and on every
+ *  further try. Somebody else is signed in by then: it doesn't leave.
+ *  Nobody signs in on this computer's own server: that scope stays as it is. */
+export function scopeForSend(e: OutboxEntry, scope: ServerScope): ServerScope {
+  if (!scope.isRemote) return scope
+  const creds: ServerScope['creds'] = async () => {
+    const key = await scope.creds()
+    if (!isOwn(e, scope)) throw new Error('Waiting to send.')
+    return key
+  }
+  return Object.create(scope, { creds: { value: creds, enumerable: true } }) as ServerScope
 }
 
 function toRow(e: OutboxEntry): PendingSendRow {
@@ -166,6 +200,7 @@ function toRow(e: OutboxEntry): PendingSendRow {
     ...(e.error !== undefined ? { error: e.error } : {}),
     attempts: e.attempts,
     login: e.login,
+    ...(e.session !== undefined ? { session: e.session } : {}),
     ...(e.afterSeq !== undefined ? { afterSeq: e.afterSeq } : {}),
     v: OUTBOX_ROW_VERSION,
   }
@@ -191,6 +226,7 @@ function fromRow(r: PendingSendRow): OutboxEntry | null {
     attempts: typeof r.attempts === 'number' ? r.attempts : 0,
     nextAttemptAtMs: 0,
     login: typeof r.login === 'string' ? r.login : '',
+    ...(typeof r.session === 'string' ? { session: r.session } : {}),
     ...(typeof r.afterSeq === 'number' ? { afterSeq: r.afterSeq } : {}),
   }
 }
@@ -283,9 +319,15 @@ export function outboxBind(scope: ServerScope, addrs: readonly string[]): void {
   const hostKey = scope.hostKey
   const keys = new Set(addrs.filter((a) => a.trim()).map((a) => `${hostKey}|${a.trim()}`))
   let any = false
+  const login = signedInAs(scope)
   for (const e of entries.values()) {
-    if (!keys.has(e.key) || e.scope === scope) continue
-    entries.set(e.clientMsgId, { ...e, scope })
+    if (!keys.has(e.key)) continue
+    // Written before the server had said the name, by this very session.
+    const nameIt = !!login && !e.login && isOwn(e, scope)
+    if (e.scope === scope && !nameIt) continue
+    const next = { ...e, scope, ...(nameIt ? { login } : {}) }
+    entries.set(e.clientMsgId, next)
+    if (nameIt) void persist(next)
     any = true
   }
   if (any) changed()
@@ -302,9 +344,13 @@ export function threadNewestSeq(key: string): number | undefined {
 
 // ── Sending ────────────────────────────────────────────────────────────────
 
+/** What waits for one Thread from whoever is signed in there now. */
 function queued(key: string): OutboxEntry[] {
-  return [...entries.values()]
-    .filter((e) => e.key === key && e.state !== 'failed')
+  const here = [...entries.values()].filter((e) => e.key === key && e.state !== 'failed')
+  const scope = here.find((e) => e.scope?.hostKey === e.hostKey)?.scope
+  if (!scope) return []
+  return here
+    .filter((e) => isOwn(e, scope))
     .sort((a, b) => a.createdAtSec - b.createdAtSec || 0)
 }
 
@@ -313,10 +359,11 @@ function hasQueued(key: string): boolean {
   return false
 }
 
-/** Older unconfirmed sends to this Thread (a new one waits behind them). */
-export function outboxHasEarlier(key: string, clientMsgId: string): boolean {
+/** The same writer's older unconfirmed sends to this Thread (a new one waits
+ *  behind them). */
+export function outboxHasEarlier(key: string, clientMsgId: string, scope: ServerScope): boolean {
   for (const e of entries.values()) {
-    if (e.key === key && e.clientMsgId !== clientMsgId && e.state !== 'failed') return true
+    if (e.key === key && e.clientMsgId !== clientMsgId && e.state !== 'failed' && isOwn(e, scope)) return true
   }
   return false
 }
@@ -333,7 +380,7 @@ function nowSec(): number {
  * One try of one entry. `first`: the send the person just made (a refusal
  * then drops it: the words go back to the box). Null when it could not be
  * tried now (no scope, the scope names another server now, the
- * server is not saved, already on its way).
+ * server is not saved, somebody else is signed in there, already on its way).
  */
 export async function outboxAttempt(clientMsgId: string, first = false): Promise<OutboxSendOutcome | null> {
   const e = entries.get(clientMsgId)
@@ -343,13 +390,7 @@ export async function outboxAttempt(clientMsgId: string, first = false): Promise
     entries.set(clientMsgId, { ...e, scope: null })
     return null
   }
-  const login = scopeLogin(e.scope)
-  if (login === null) return null
-  if (login !== e.login) {
-    const error = 'Written while signed in as someone else on this server: not sent.'
-    update(clientMsgId, { state: 'failed', error })
-    return { kind: 'final', error }
-  }
+  if (!isOwn(e, e.scope)) return null
   inFlight.add(clientMsgId)
   update(clientMsgId, { state: 'sending', error: undefined })
   let out: OutboxSendOutcome
@@ -412,7 +453,7 @@ async function drain(key: string, force: boolean): Promise<void> {
     if (again !== undefined) {
       drainAgain.delete(key)
       void drain(key, again)
-    }
+    } else scheduleTimer()
   }
 }
 
@@ -440,11 +481,16 @@ export async function outboxRetry(clientMsgId: string): Promise<OutboxSendOutcom
   return out
 }
 
+/** The next automatic try: when the first in some Thread's line may go. Only
+ *  the first, as `drain` takes it: whatever stands behind it, or belongs to
+ *  somebody else, says nothing about when. Set anew after every drain. */
 function scheduleTimer(): void {
   if (!autoTimers) return
   let soonest = Infinity
-  for (const e of entries.values()) {
-    if (e.state === 'waiting' && e.scope) soonest = Math.min(soonest, e.nextAttemptAtMs)
+  for (const key of new Set([...entries.values()].map((e) => e.key))) {
+    const e = queued(key)[0]
+    if (!e?.scope || e.scope.hostKey !== e.hostKey || !isOwn(e, e.scope) || inFlight.has(e.clientMsgId)) continue
+    soonest = Math.min(soonest, e.nextAttemptAtMs)
   }
   if (timer !== null) clearTimeout(timer)
   timer = null
@@ -484,12 +530,38 @@ function subscribe(fn: () => void): () => void {
 
 const getVersion = (): number => version
 
-/** The Thread's unsent bubbles, kept current (one array per change). */
-export function useOutbox(keys: readonly string[]): OutboxEntry[] {
+/** The Thread's unsent bubbles, kept current (one array per change): only
+ *  those of whoever is signed in on `scope`'s server. */
+export function useOutbox(keys: readonly string[], scope: ServerScope): OutboxEntry[] {
   const v = useSyncExternalStore(subscribe, getVersion, getVersion)
   const id = keys.join('\n')
+  const who = useWhoIsHere(scope)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => outboxEntriesFor(id.split('\n')), [id, v])
+  return useMemo(() => outboxEntriesFor(id.split('\n')).filter((e) => isOwn(e, scope)), [id, v, scope, who])
+}
+
+/** Saved here without a name (a page that didn't know who was signed in), and
+ *  not by this session: somebody's words, maybe not this person's. */
+function isUnnamed(e: OutboxEntry, scope: ServerScope): boolean {
+  if (!scope.isRemote || e.login !== '' || isOwn(e, scope)) return false
+  // Only for somebody who is signed in here.
+  return isWebClient() ? sessionMarkOf(scope) !== null : signedInAs(scope) !== null
+}
+
+/** One "Not sent" bubble when unnamed posts wait for this Thread: they are
+ *  never sent by themselves and their words are never shown, but they don't
+ *  stay unsent without a sign either. Null: there are none. */
+export function useUnnamedUnsent(keys: readonly string[], scope: ServerScope): OverlayThreadItem | null {
+  const v = useSyncExternalStore(subscribe, getVersion, getVersion)
+  const id = keys.join('\n')
+  const who = useWhoIsHere(scope)
+  return useMemo(() => {
+    const e = outboxEntriesFor(id.split('\n')).find((x) => isUnnamed(x, scope))
+    if (!e) return null
+    const item = pendingItem({ ...e, text: '…', state: 'failed', error: undefined })
+    return { ...item, pending: { clientMsgId: e.clientMsgId, state: 'failed', unnamed: true } }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, v, scope, who])
 }
 
 /** A server item is this entry's post. */

@@ -10,7 +10,7 @@ const h = vi.hoisted(() => {
   // Stores evaluated on import fetch at once; nothing here reaches a network.
   globalThis.fetch = (async () => new Response('{}', { status: 200 })) as typeof fetch
   return {
-    app: { mounts: 0 },
+    app: { mounts: 0, onRender: (): unknown => undefined },
     role: 'voice_chat',
     whoamis: 0,
     logins: 0,
@@ -32,6 +32,7 @@ vi.mock('@/components/TopBar/GateChrome', () => ({ default: () => null }))
 vi.mock('@/App', async () => {
   const React = await import('react')
   function App(): React.JSX.Element {
+    h.app.onRender()
     React.useEffect(() => {
       h.app.mounts += 1
     }, [])
@@ -45,6 +46,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { ConnectionGate } from './ConnectionGate'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { useVoiceOpenRequest } from '@/stores/voice-open-request'
+import { signedInAs } from '@/lib/signed-in-as'
 import { hostPool } from '@/lib/host-pool-instance'
 import { VOICE_CHAT_GATE_RECHECK_MS, VoiceChatOnlyGate } from './VoiceChatOnlyGate'
 
@@ -145,6 +147,21 @@ describe('the Voice & Chat only gate screen', () => {
     expect(screen.queryByTestId('voice-chat-only-gate')).toBeNull()
     expect(h.logins).toBe(0)
   })
+})
+
+it('the gate says whose session it is, as the server named it, before the app is drawn (the web client)', async () => {
+  vi.stubEnv('VITE_WEB', 'true')
+  try {
+    h.role = 'member'
+    const at: Array<string | null> = []
+    h.app.onRender = () => at.push(signedInAs({ isRemote: true, connectHost: () => ({ ...R, username: undefined }) }))
+    render(<ConnectionGate />)
+    await waitFor(() => expect(h.app.mounts).toBe(1), { timeout: 5_000 })
+    expect(at[0]).toBe('reviewer')
+  } finally {
+    h.app.onRender = () => {}
+    vi.unstubAllEnvs()
+  }
 })
 
 describe('the gate screen on the web client', () => {

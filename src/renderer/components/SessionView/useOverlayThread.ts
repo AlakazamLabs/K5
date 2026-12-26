@@ -118,6 +118,7 @@ import {
 } from './overlayThread'
 import type { ServerScope } from '@/kessel/server-scope'
 import { openQueuedWebSocket } from '@/lib/grid-dial-queue'
+import { askSignedInAs, useWhoIsHere } from '@/lib/signed-in-as'
 import { createViewingSender, windowIsLookedAt, type ViewingSender } from './threadViewing'
 import { useAutoMarkRead, type UnreadKind } from '@/stores/unread'
 import { createTurnFrameBatch } from './turnFrameBatch'
@@ -147,6 +148,7 @@ import {
   outboxSettle,
   reconcileOutbox,
   useOutbox,
+  useUnnamedUnsent,
 } from './threadOutbox'
 import {
   isThreadAddressMiss,
@@ -1280,11 +1282,13 @@ export function useOverlayThread(opts: {
     const all = [addr, addressInfo.currentAddr ?? '', ...addressInfo.pastAddresses].map((a) => a.trim()).filter(Boolean)
     return [...new Set(all)]
   }, [addr, addressInfo.currentAddr, addressInfo.pastAddresses])
+  const who = useWhoIsHere(scope)
   const outboxKeys = useMemo(() => outboxAddrs.map((a) => outboxKey(scope, a)), [outboxAddrs, scope])
   // Saved unsent posts (a restart) load, and this view's scope carries them.
   useEffect(() => {
     if (!enabled || outboxAddrs.length === 0) return
     let live = true
+    void askSignedInAs(scope)
     void loadOutbox().then(() => {
       if (!live) return
       outboxBind(scope, outboxAddrs)
@@ -1293,14 +1297,16 @@ export function useOverlayThread(opts: {
     return () => {
       live = false
     }
-  }, [enabled, scope, outboxAddrs])
+    // `who`: what somebody wrote goes as soon as they are known to be here.
+  }, [enabled, scope, outboxAddrs, who])
   // What this view holds now: a send made next is newer than this (an older
   // server's copy is matched only past it).
   useEffect(() => {
     if (fromCache || !serverReadRef.current) return
     noteThreadNewestSeq(outboxKey(scope, addr), newestSeq(items))
   }, [items, fromCache, scope, addr])
-  const outboxEntries = useOutbox(outboxKeys)
+  const outboxEntries = useOutbox(outboxKeys, scope)
+  const unnamed = useUnnamedUnsent(outboxKeys, scope)
   const baselinesRef = useRef(new Map<string, Set<string>>())
   const reconciled = useMemo(() => {
     const baselines = baselinesRef.current
@@ -1309,6 +1315,7 @@ export function useOverlayThread(opts: {
     }
     return reconcileOutbox(outboxEntries, items, baselines)
   }, [outboxEntries, items])
+  const outboxItems = useMemo(() => (unnamed ? [unnamed, ...reconciled.pending] : reconciled.pending), [unnamed, reconciled])
   useEffect(() => {
     for (const m of reconciled.matched) outboxSettle(m.entry.clientMsgId, m.id)
     const live = new Set(outboxEntries.map((e) => e.clientMsgId))
@@ -1359,7 +1366,7 @@ export function useOverlayThread(opts: {
     loadingOlder,
     loaded,
     fromCache,
-    outbox: reconciled.pending,
+    outbox: outboxItems,
     turn,
     turnsReported: scope.serverSupports('daemon-activity'),
     currentAddr: addressInfo.currentAddr,
