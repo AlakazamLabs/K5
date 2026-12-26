@@ -1,4 +1,4 @@
-// The view's collapsed sidebar draws no rail right now (Layout sets it): the
+// The collapsed sidebar draws no rail, in every view (Layout sets it): the
 // bars show their "Show sidebar" button then (ShowSidebarButton.tsx), the one
 // visible way back on every system and in the browser. Outside Layout (other
 // pages' own bars) it is false.

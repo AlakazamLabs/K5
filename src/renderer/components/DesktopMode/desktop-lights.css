@@ -1,10 +1,10 @@
 /* Desktop mode: the window's own buttons (0363, experimental). Every rule
    sits under `data-desktop-shell`, which only the mode draws.
 
-   macOS and Linux: the sidebar (or its collapsed rail) runs to the top of
-   the window, and the buttons' strip lies over its top, so the red, yellow
-   and green buttons sit inside the nav's own tile. The desktop beside it
-   keeps the full height.
+   macOS and Linux: the open sidebar runs to the top of the window, and the
+   buttons' strip lies over its top, so the red, yellow and green buttons
+   sit inside the nav's own tile. The desktop beside it keeps the full
+   height.
 
      ┌──────────┬──────────────────────┐
      │ ● ● ●    │                      │
@@ -37,7 +37,7 @@ html[data-style="glass"] [data-desktop-shell] { --dm-lights-dx: 6px; }
 
 /* The nav runs to the top; its content starts under the strip. It ends
    above the bottom bar, which runs the window's full width. */
-[data-desktop-shell][data-lights="sidebar"] > :first-child:is([data-nav-tile], [data-nav-rail], [data-home-rail]) {
+[data-desktop-shell][data-lights="sidebar"] > :first-child:is([data-nav-tile], [data-nav-rail]) {
   grid-area: 1 / 1 / 3 / 2;
   padding-top: var(--k2-topbar-height, 38px);
 }
@@ -46,9 +46,8 @@ html[data-style="glass"] [data-desktop-shell] { --dm-lights-dx: 6px; }
 
 /* A collapsed rail is as wide as the buttons: it ends the buttons' own
    gap after the green one, never narrower than the rail's 48px. The shell
-   sets the width the rails read (`--k2-rail-w`; IconRail and Home's rail
-   fall back to their own 48px), so no rule here has to beat their inline
-   width. The tiles' rail takes the same width where the buttons are not
+   sets the width the rails read (`--k2-rail-w`; IconRail falls back to its
+   own 48px), so no rule here has to beat their inline width. The tiles' rail takes the same width where the buttons are not
    in it (Windows, the web), so it is one width everywhere. */
 [data-desktop-shell][data-lights="sidebar"] {
   --k2-rail-w: max(48px, calc(var(--dm-lights-end) + var(--dm-lights-gap)));

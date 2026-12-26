@@ -31,14 +31,23 @@ export interface GroupNameHeaderProps {
 
 /** « in the top row. Like the footer's « it was: gone until setup is
  *  finished (every Get started step done or skipped), when ⌘B can't
- *  collapse the nav either. */
+ *  collapse the nav either. Collapsed, the nav peeks from the window's
+ *  edge (EdgePeek) and this is » there, pinning it open, as the Server
+ *  view's nav does (SidebarCollapseButton). */
 function NavCollapseHeaderButton(): React.JSX.Element | null {
+  const collapsed = useSidebarStore((s) => s.isCollapsed)
   const toggle = useSidebarStore((s) => s.toggle)
   const setupNotFinished = useSetupNotFinished()
-  if (setupNotFinished) return null
+  if (setupNotFinished && !collapsed) return null
   return (
-    <DrawerHeaderButton label="Collapse workspaces sidebar" shape="glyph" data-nav-collapse="" className="-ml-2" onClick={() => toggle()}>
-      <DoubleChevron direction="left" className="h-4 w-4" />
+    <DrawerHeaderButton
+      label={collapsed ? 'Open workspaces sidebar' : 'Collapse workspaces sidebar'}
+      shape="glyph"
+      data-nav-collapse=""
+      className="-ml-2"
+      onClick={() => toggle()}
+    >
+      <DoubleChevron direction={collapsed ? 'right' : 'left'} className="h-4 w-4" />
     </DrawerHeaderButton>
   )
 }

@@ -1,13 +1,10 @@
 // @vitest-environment jsdom
 // guard: the tiles in the rail and the rows, each red without its fix:
-//   - the collapsed rail's own width feeds the pages beside it (Layout:
-//     useFirstChildWidth into useSidebarMovesPages), so a rail swapped or
-//     widened places Browser pages and the resize strip again;
+//   - collapsed, the sidebar takes no width (it peeks from the edge, over
+//     the page), so the pages beside it are told 0, not a rail's width;
 //   - offline, gone or unreachable tiles dim (the picture faded, the name
 //     in the secondary ink);
 //   - a person's tile reads that server's people, as its row does;
-//   - Glass's fade mask on the rail's foot sits on a layer behind it, so it
-//     never clips the group name that flashes beside the rail;
 //   - a neighbouring group drawn beside a swipe redraws when the list turns
 //     to tiles or back;
 //   - a Grok Bot tile keeps its row's rules: no opening another server's
@@ -18,7 +15,6 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { useRef } from 'react'
 
 const fake = vi.hoisted(() => ({ web: false, menu: [] as unknown[] }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
@@ -38,7 +34,6 @@ vi.mock('@/components/Sidebar/ProjectAvatar', async (orig) => ({ ...(await orig<
 
 import { HomeTileGrid } from './HomeTiles'
 import { GroupSwipeStrip } from './groups/GroupSwipeSlide'
-import { useFirstChildWidth } from '../Layout/first-child-width'
 import { useHomesStore, type Home, type HomeRow } from '@/stores/homes'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { useGrokBotsStore } from '@/stores/grokbots'
@@ -58,34 +53,11 @@ afterEach(() => {
   fake.menu = []
 })
 
-describe('guard: the collapsed rail\'s width re-places the pages beside it', () => {
-  it('Layout hands the rail\'s own width to the pages while collapsed', () => {
+describe('guard: collapsed, the pages beside the sidebar are told it takes no width', () => {
+  it('Layout hands 0 while collapsed (no rail in any view) and the open width otherwise', () => {
     const layout = read('../Layout/Layout.tsx')
-    expect(layout).toContain('const railWidth = useFirstChildWidth(rowRef, isCollapsed)')
-    expect(layout).toContain('useSidebarMovesPages(isCollapsed, isCollapsed ? railWidth : sidebarWidth)')
-    expect(layout).toMatch(/<div\s+ref=\{rowRef\}/)
-  })
-
-  it('the width follows the row\'s first child, swapped or not', () => {
-    const widths: number[] = []
-    function Probe({ wide }: { wide: boolean }): React.JSX.Element {
-      const row = useRef<HTMLDivElement>(null)
-      widths.push(useFirstChildWidth(row, true))
-      return <div ref={row}>{wide ? <span key="tiles" data-w="92" /> : <span key="icons" data-w="48" />}</div>
-    }
-    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const w = Number(this.getAttribute('data-w') ?? 0)
-      return { width: w, height: 10, top: 0, left: 0, right: w, bottom: 10, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
-    })
-    const r = render(<Probe wide={false} />)
-    expect(widths.at(-1)).toBe(48)
-    r.rerender(<Probe wide />)
-    // The swap is heard (MutationObserver), then read.
-    return new Promise<void>((done) => setTimeout(() => {
-      expect(widths.at(-1)).toBe(92)
-      rect.mockRestore()
-      done()
-    }, 0))
+    expect(layout).toContain('useSidebarMovesPages(isCollapsed, railHidden ? 0 : sidebarWidth)')
+    expect(layout).not.toContain('useFirstChildWidth')
   })
 })
 
@@ -106,16 +78,6 @@ describe('guard: a person\'s tile reads that server\'s people', () => {
     refresh.mockClear()
     render(<HomeTileGrid home={home} rows={[person]} />)
     expect(refresh).toHaveBeenCalledWith(here)
-  })
-})
-
-describe('guard: Glass\'s fade mask never clips the flashing group name', () => {
-  it('the fill, frost and mask are a layer behind the foot', () => {
-    const css = noComments(read('home-rail-foot.css'))
-    expect(rule(css, 'html[data-style="glass"] [data-rail-foot-frost]')).toBeNull()
-    expect(rule(css, 'html[data-style="glass"] [data-rail-foot-frost]::before')).toMatch(/mask-image:/)
-    expect(css).not.toMatch(/\[data-rail-foot-frost\]\s*\{[^}]*mask-image/)
-    expect(rule(css, '[data-rail-foot-frost]::before')).toMatch(/z-index:\s*-1/)
   })
 })
 

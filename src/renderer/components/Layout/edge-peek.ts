@@ -1,7 +1,8 @@
-// The hidden sidebar's edge peek: with the sidebar collapsed in a view that
-// hides its rail, nothing is drawn at the left; the pointer resting at the
-// window's left edge slides today's open sidebar in over the page, and it
-// goes again a moment after the pointer leaves it. This file is the rules,
+// The hidden sidebar's edge peek: with the sidebar collapsed, in every view
+// (Home and the Server view; there is no small rail), nothing is drawn at
+// the left; the pointer resting at the window's left edge slides the open
+// sidebar in over the page, and it goes again a moment after the pointer
+// leaves it. This file is the rules,
 // pure and on injected timers (EdgePeek.tsx wires them to the DOM):
 //
 //   - Opening: the pointer rests in the edge zone for EDGE_DWELL_MS. Passing
@@ -20,10 +21,6 @@
 //     stays until the pointer leaves it, or one of the below.
 //   - Esc, a click into the page and a click on an agent close it at once
 //     (`close`; Esc not while a menu of it is open: `dismiss`).
-
-/** Which views hide their collapsed rail and peek from the edge. One switch
- *  per view: Home is built for it and stays off. */
-export const EDGE_PEEK_VIEWS = { server: true, home: false } as const
 
 /** The zone's left edge, in from the window's: macOS's own resize edge takes
  *  the outermost pixels. Where the window's left edge is its screen's (in

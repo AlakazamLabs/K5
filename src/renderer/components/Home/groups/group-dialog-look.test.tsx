@@ -135,6 +135,6 @@ describe('Terminal looks (round mp-4)', () => {
 
   it('the CSS: a cut float drops its box-shadow; the Home rows’ dot is round in Terminal only, never in a Garden', () => {
     expect(homeCss).toContain('html[data-style="terminal"] [data-group-float][data-k2-chamfer] { box-shadow: none; }')
-    expect(homeCss).toContain('html[data-style="terminal"] :is([data-home-sidebar], [data-home-rail]):not([data-zen-root] *) { --k2-live-square-radius: 50%; }')
+    expect(homeCss).toContain('html[data-style="terminal"] [data-home-sidebar]:not([data-zen-root] *) { --k2-live-square-radius: 50%; }')
   })
 })

@@ -122,7 +122,7 @@ describe('desktop-lights.css', () => {
   const rule = (sel: string): string => rules.find((r) => r.sel === sel)?.body ?? ''
 
   it('guard: the nav runs to the top under the buttons\' strip, which lies over it, and ends above the full-width bar', () => {
-    const nav = rule('[data-desktop-shell][data-lights="sidebar"] > :first-child:is([data-nav-tile], [data-nav-rail], [data-home-rail])')
+    const nav = rule('[data-desktop-shell][data-lights="sidebar"] > :first-child:is([data-nav-tile], [data-nav-rail])')
     expect(nav).toMatch(/grid-area:\s*1 \/ 1 \/ 3 \/ 2/)
     expect(nav).toMatch(/padding-top:\s*var\(--k2-topbar-height, 38px\)/)
     expect(rule('[data-desktop-shell] > [data-desktop-sidebar-top]')).toMatch(/z-index:\s*1/)
@@ -131,10 +131,7 @@ describe('desktop-lights.css', () => {
   it('guard: a collapsed rail is as wide as the buttons need, never under the rail\'s own 48px', () => {
     expect(rule('[data-desktop-shell][data-lights="sidebar"]')).toMatch(/--k2-rail-w:\s*max\(48px,/)
     // The rails read it, falling back to their own 48px; nothing forces it.
-    for (const f of ['../Sidebar/IconRail.tsx', '../Home/HomeIconRail.tsx']) {
-      // Home's rail as tiles is the tiles' rail (SidebarTile's TILE_RAIL_WIDTH, the same rule).
-      expect(readFileSync(join(__dirname, f), 'utf8'), f).toMatch(/style=\{\{ width: (tiles \? TILE_RAIL_WIDTH : )?`var\(--k2-rail-w, \$\{RAIL_WIDTH\}px\)` \}\}/)
-    }
+    expect(readFileSync(join(__dirname, '../Sidebar/IconRail.tsx'), 'utf8')).toMatch(/style=\{\{ width: `var\(--k2-rail-w, \$\{RAIL_WIDTH\}px\)` \}\}/)
     expect(css).not.toContain('!important')
   })
 

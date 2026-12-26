@@ -247,19 +247,6 @@ describe('guard: tiles a tiny bit larger, and the rail\'s one top row', () => {
     expect(layout).toContain('const tilesExtra = tiles || homeTiles ? TILE_OPEN_EXTRA_PX : 0')
     expect(readFileSync(join(HERE, '../Layout/AgentsShell.tsx'), 'utf8')).toContain('homeTiles={onHome && homeTiles}')
   })
-
-  it('the tiles rail\'s top is one row: … at the left, » at the right; the list\'s rail keeps » over …', async () => {
-    const { readFileSync } = await import('node:fs')
-    const rail = readFileSync(join(HERE, 'HomeIconRail.tsx'), 'utf8')
-    const start = rail.indexOf('data-home-rail-top-row="tiles"')
-    expect(start).toBeGreaterThan(-1)
-    const row = rail.slice(start, rail.indexOf(') : (', start))
-    expect(row.indexOf('data-group-edit-open')).toBeGreaterThan(-1)
-    expect(row.indexOf('data-group-edit-open')).toBeLessThan(row.indexOf('data-home-rail-open'))
-    expect(rail).toContain('className={RAIL_PAIR_TOP_CLASS}')
-    // Today's (the list's) top: » in the row, … under it.
-    expect(rail).toContain('className={`${RAIL_BUTTON_CLASS} mt-2`}')
-  })
 })
 
 describe('guard: the tiles rail\'s foot', () => {
@@ -286,9 +273,6 @@ describe('guard: the tiles rail\'s foot', () => {
     expect(document.activeElement).toBe(btn('g3'))
     fireEvent.keyDown(btn('g3'), { key: 'ArrowUp' })
     expect(document.activeElement).toBe(btn('g1'))
-    const { readFileSync } = await import('node:fs')
-    const rail = readFileSync(join(HERE, 'HomeIconRail.tsx'), 'utf8')
-    expect(rail).toContain('<HomeGroupBar {...groups.bar} orientation="vertical" columns={tiles ? 2 : 1} />')
   })
 
   it('the foot row is the top row mirrored: one pair-row layout for both, the line on the other side (Glass: the same short line)', async () => {
@@ -300,29 +284,10 @@ describe('guard: the tiles rail\'s foot', () => {
     const glass = readFileSync(join(HERE, '../../../../styles/glass/overrides.css'), 'utf8')
     expect(glass).toMatch(/\[data-rail-foot-row\][^{]*::before \{[^}]*left: 12px;[^}]*right: 12px;[^}]*top: 0;/)
     expect(glass).toMatch(/\[data-rail-top-row\][^{]*::after \{[^}]*left: 12px;[^}]*right: 12px;[^}]*bottom: 0;/)
-    const rail = readFileSync(join(HERE, 'HomeIconRail.tsx'), 'utf8')
-    expect(rail).toContain("className={tiles ? RAIL_FOOT_ROW_CLASS : 'flex flex-col items-center gap-0.5 mt-1'}")
-    expect(rail).toContain('<div className={RAIL_PAIR_TOP_CLASS} data-rail-top-row="" data-home-rail-top-row="tiles">')
-    const bottom = rail.slice(rail.indexOf('data-home-rail-bottom='))
-    expect(bottom.indexOf('data-home-rail-search')).toBeLessThan(bottom.indexOf('data-home-add-open="rail"'))
     const desk = readFileSync(join(HERE, '../DesktopMode/DesktopSidebarTiles.tsx'), 'utf8')
     expect(desk).toContain('<div className={RAIL_FOOT_ROW_CLASS} data-desktop-rail-bottom="" data-rail-foot-row="">')
     const row = desk.slice(desk.indexOf('data-desktop-rail-bottom=""'))
     expect(row.indexOf('Search Workspaces')).toBeLessThan(row.indexOf('<AddMenu'))
-  })
-
-  it('the tiles run on under the foot, which hides them (16px of fade, then the nav\'s fill; Glass frosted)', async () => {
-    const { readFileSync } = await import('node:fs')
-    const rail = readFileSync(join(HERE, 'HomeIconRail.tsx'), 'utf8')
-    expect(rail).toMatch(/<ScrollEdgeFrame[\s\S]*tint=\{HOME_NAV_EDGE_TINT\}/)
-    expect(rail).toContain('style={tiles ? { marginTop: -(footOverlap + FOOT_FADE_PX), paddingTop: FOOT_FADE_PX } : undefined}')
-    expect(rail).toContain("data-rail-foot-frost={tiles ? '' : undefined}")
-    // The foot hides what's under it: 16px of fade, then the nav's fill at full strength (Glass frosted, Terminal solid).
-    const css = readFileSync(join(HERE, 'home-rail-foot.css'), 'utf8')
-    // On a layer behind the foot (::before), so the fade mask never clips what the foot holds.
-    expect(css).toMatch(/\[data-rail-foot-frost\]::before \{[^}]*background: linear-gradient\(to bottom, transparent 0, var\(--tile-fill, var\(--color-bg-surface\)\) 16px\)/)
-    expect(css).toMatch(/html\[data-style="glass"\] \[data-rail-foot-frost\]::before \{[^}]*backdrop-filter: blur\(var\(--material-blur\)\)/)
-    expect(css).toMatch(/html\[data-style="terminal"\] \[data-rail-foot-frost\]::before \{[^}]*var\(--color-bg-surface\) 16px/)
   })
 })
 
@@ -380,15 +345,11 @@ describe('guard: the selected tile: a line in the agent\'s colour, no plate', ()
 })
 
 describe('guard: Home with tiles off is today\'s', () => {
-  it('HomeSidebar and HomeIconRail draw tiles only when asked', async () => {
+  it('HomeSidebar draws tiles only when asked', async () => {
     const { readFileSync } = await import('node:fs')
     const read = (f: string): string => readFileSync(join(HERE, f), 'utf8')
     const side = read('./HomeSidebar.tsx')
-    const rail = read('./HomeIconRail.tsx')
     expect(side).toContain('export default function HomeSidebar({ tiles = false }')
     expect(side).toMatch(/\{tiles \? \([\s\S]*<HomeTileGrid[\s\S]*\) : \([\s\S]*<HomeRowItems home=\{home\} drag=\{\{ reorder: rowDrag, listRef, onDrop: dropHomeRow \}\} \/>/)
-    expect(rail).toContain('export default function HomeIconRail({ tiles = false }')
-    expect(rail).toContain("width: tiles ? TILE_RAIL_WIDTH : `var(--k2-rail-w, ${RAIL_WIDTH}px)`")
-    expect(rail).toMatch(/\{tiles && home\.rows\.length > 0 \? \([\s\S]*<HomeRailTiles home=\{home\}[\s\S]*\) : \([\s\S]*<RailRows home=\{home\} \/>/)
   })
 })

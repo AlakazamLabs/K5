@@ -173,19 +173,6 @@ describe('the Home rail\'s icons for other servers\' agents and Grok Bots', () =
       expect([state, homeRowShowsNeedsYouRing({ kind })]).toEqual([state, showsNeedsYouRing(grokAgentStatus(state as keyof typeof grokKind))])
     }
   })
-
-  it('guard: the icon sets the ring through the helper, never for people or channels, in the rail\'s 32px box', () => {
-    const src = read('src/renderer/components/Home/HomeIconRail.tsx')
-    const icon = src.slice(src.indexOf('function OtherRowIcon'), src.indexOf('function RailRow'))
-    expect(icon).toContain("const needsYou = !isHomeChatRow(row) && homeRowShowsNeedsYouRing(status)")
-    expect(icon).toContain("data-rail-needs-you={needsYou ? '' : undefined}")
-    // The rail rule's box: a 32px positioned button around a 20px avatar,
-    // the same as the Agents rail's icon (the ring's geometry assumes it).
-    expect(icon).toMatch(/className=\{`no-drag relative flex items-center justify-center w-8 h-8 /)
-    expect(icon).toContain('size={20}')
-    const agents = read('src/renderer/components/Sidebar/IconRail.tsx')
-    expect(agents).toMatch(/className=\{`no-drag relative flex items-center justify-center w-8 h-8 /)
-  })
 })
 
 describe('the rail\'s answer costs nothing per update', () => {
@@ -243,9 +230,8 @@ describe('one helper decides the ring', () => {
       expect([f, src.includes('showsNeedsYouRing(')]).toEqual([f, true])
     }
     expect(read('src/renderer/components/Sidebar/IconRail.tsx')).toContain('useNeedsYouRing(')
-    expect(read('src/renderer/components/Home/HomeIconRail.tsx')).toContain('homeRowShowsNeedsYouRing(')
     // Nothing else spells out the rule for the ring.
-    for (const f of [...files, 'src/renderer/components/Sidebar/IconRail.tsx', 'src/renderer/components/Home/HomeIconRail.tsx']) {
+    for (const f of [...files, 'src/renderer/components/Sidebar/IconRail.tsx']) {
       expect([f, /data-(?:rail-)?needs-you=\{[^}]*status\s*===/.test(read(f))]).toEqual([f, false])
     }
   })

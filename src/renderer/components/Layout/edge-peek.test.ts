@@ -1,7 +1,7 @@
 // The hidden sidebar's edge peek, its rules on fake timers (edge-peek.ts).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EDGE_CLOSE_MS, EDGE_DWELL_MS, EDGE_PEEK_VIEWS, EdgePeekController, HOLD_CLAIM, HOLD_FOCUS, edgeZoneLeft } from './edge-peek'
+import { EDGE_CLOSE_MS, EDGE_DWELL_MS, EdgePeekController, HOLD_CLAIM, HOLD_FOCUS, edgeZoneLeft } from './edge-peek'
 
 let changes: boolean[]
 let busy: boolean
@@ -95,10 +95,6 @@ describe('edge peek: opening', () => {
 
   it('fullscreen: the zone starts at 0', () => {
     expect(edgeZoneLeft({ fullscreen: true, windowLeft: 240, screenLeft: 0 })).toBe(0)
-  })
-
-  it('the Server view hides its rail; Home is built for it and stays off', () => {
-    expect(EDGE_PEEK_VIEWS).toEqual({ server: true, home: false })
   })
 })
 

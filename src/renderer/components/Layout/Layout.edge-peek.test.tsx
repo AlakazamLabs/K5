@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-// The hidden rail: in a view that hides it (the Server view; edge-peek.ts's
-// one switch per view), the collapsed sidebar draws no rail and the open
-// sidebar peeks from the edge (EdgePeek). Open, or in a view that keeps its
-// rail (Home), the nav is today's.
+// The hidden rail: in every view (Home and the Server view), the collapsed
+// sidebar draws no rail and the open sidebar peeks from the edge (EdgePeek).
+// Open, the nav is today's.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
@@ -57,7 +56,6 @@ vi.mock('./EdgePeek', () => ({
 }))
 
 import Layout from './Layout'
-import { EDGE_PEEK_VIEWS } from './edge-peek'
 import { useRailHidden } from './rail-hidden'
 
 /** Reads what the bars read: is the rail hidden? */
@@ -67,17 +65,18 @@ function Probe(): React.JSX.Element {
 
 function server(props: { desktopMode?: boolean; tilesChosen?: boolean | null }): React.JSX.Element {
   return (
-    <Layout sidebar={<div data-testid="todays-sidebar" />} isWorkspaceRoom edgePeek={EDGE_PEEK_VIEWS.server} {...props}>
+    <Layout sidebar={<div data-testid="todays-sidebar" />} isWorkspaceRoom {...props}>
       <div data-testid="room" />
       <Probe />
     </Layout>
   )
 }
 
-function home(): React.JSX.Element {
+function home(props: { desktopMode?: boolean } = {}): React.JSX.Element {
   return (
-    <Layout sidebar={<div data-testid="home-sidebar" />} rail={<nav data-testid="home-rail" />} sidebarTiles={false} edgePeek={EDGE_PEEK_VIEWS.home}>
+    <Layout sidebar={<div data-testid="home-sidebar" />} sidebarTiles={false} isWorkspaceRoom {...props}>
       <div data-testid="room" />
+      <Probe />
     </Layout>
   )
 }
@@ -134,19 +133,44 @@ describe('Layout: the hidden rail', () => {
     expect(r.container.querySelector('[data-rail-hidden]')).toBeNull()
   })
 
-  it('guard: Home keeps its rail (built for it, switched off)', () => {
+  it('guard: Home collapsed: no rail either; its own open sidebar peeks from the edge, and the bars show "Show sidebar"', () => {
     state.collapsed = true
-    const r = render(home())
-    expect(r.getByTestId('home-rail')).toBeTruthy()
-    expect(r.queryByTestId('edge-peek')).toBeNull()
-    expect(r.container.querySelector('[data-rail-hidden]')).toBeNull()
+    for (const desktopMode of [false, true]) {
+      const what = `desktopMode=${desktopMode}`
+      const r = render(home({ desktopMode }))
+      expect(r.queryByTestId('icon-rail'), what).toBeNull()
+      expect(r.queryByTestId('rail-tiles'), what).toBeNull()
+      const peek = r.getByTestId('edge-peek')
+      expect(peek.getAttribute('data-width'), what).toBe('240')
+      // Home's own sidebar, never the Server view's tiles.
+      expect(peek.querySelector('[data-testid="home-sidebar"]'), what).not.toBeNull()
+      expect(peek.querySelector('[data-testid="sidebar-tiles"]'), what).toBeNull()
+      expect(peek.parentElement?.firstElementChild, what).toBe(peek)
+      expect(peek.parentElement?.hasAttribute('data-rail-hidden'), what).toBe(true)
+      expect(r.getByTestId('probe').getAttribute('data-rail-hidden-seen'), what).toBe('yes')
+      cleanup()
+    }
   })
 
-  it('guard: the shell switches it per view from the one table', () => {
-    expect(EDGE_PEEK_VIEWS.server).toBe(true)
-    expect(EDGE_PEEK_VIEWS.home).toBe(false)
+  it("guard: Home open: its sidebar is today's nav tile, with no peek", () => {
+    state.collapsed = false
+    const r = render(home())
+    expect(r.getByTestId('nav-tile').contains(r.getByTestId('home-sidebar'))).toBe(true)
+    expect(r.queryByTestId('edge-peek')).toBeNull()
+    expect(r.getByTestId('probe').getAttribute('data-rail-hidden-seen')).toBe('no')
+  })
+
+  it('guard: one rule for every view: the shell passes no rail and no per-view switch', () => {
     const here = dirname(fileURLToPath(import.meta.url))
-    const src = readFileSync(join(here, 'AgentsShell.tsx'), 'utf8')
-    expect(src).toContain("edgePeek={EDGE_PEEK_VIEWS[onHome ? 'home' : 'server']}")
+    const shell = readFileSync(join(here, 'AgentsShell.tsx'), 'utf8')
+    expect(shell).not.toMatch(/\brail=\{/)
+    expect(shell).not.toContain('edgePeek')
+    expect(shell).not.toContain('HomeIconRail')
+    const layout = readFileSync(join(here, 'Layout.tsx'), 'utf8')
+    expect(layout).not.toMatch(/\bedgePeek\b/)
+    // How it is shown collapsed is asked in one place (collapsed-style.ts).
+    expect(layout).toContain('const railHidden = isCollapsed && collapsedHidesSidebar(collapsedStyle)')
+    expect(layout).not.toContain('<IconRail')
+    expect(layout).not.toContain('<DesktopRailTiles')
   })
 })

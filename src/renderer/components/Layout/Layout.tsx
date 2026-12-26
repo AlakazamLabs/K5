@@ -1,29 +1,26 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import TopBar from '../TopBar/TopBar'
 import type { TopBarRemoteServer } from '../TopBar/TopBarTitle'
-import IconRail from '../Sidebar/IconRail'
 import { NavTile } from './NavTile'
 import { useSidebarDisplayWidth, useSidebarStore } from '../../stores/sidebar'
 import { usePanelsStore } from '../../stores/panels'
 import AnimatedDrawer from './AnimatedDrawer'
 import { useSidebarFloorMotion } from './sidebar-floor-motion'
 import { useSidebarMovesPages } from './sidebar-moves-pages'
-import { useFirstChildWidth } from './first-child-width'
 import { GapEdgeLayer } from './GapEdge'
 import { EdgePeek } from './EdgePeek'
 import { RailHiddenContext } from './rail-hidden'
+import { collapsedHidesSidebar, useCollapsedStyle } from './collapsed-style'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
 import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
-import { DesktopRailTiles, DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
+import { DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
 import { TILE_OPEN_EXTRA_PX } from '@/lib/desktop-mode/sidebar-tiles'
 import { useSidebarTilesExtraStore } from '@/stores/sidebar-tiles-extra'
 
 interface LayoutProps {
-  /** Content for the primary sidebar (projects list) — shown when expanded */
+  /** Content for the primary sidebar (projects list): pinned open, or
+   *  peeking from the window's left edge while collapsed (EdgePeek.tsx). */
   sidebar?: ReactNode
-  /** Collapsed-sidebar rail. Defaults to the workspaces IconRail; Home
-   *  passes its roster rail (same chrome, Home rows). */
-  rail?: ReactNode
   /** Content for the left auxiliary panel */
   leftPanel?: ReactNode
   /** Content for the right auxiliary panel */
@@ -42,9 +39,8 @@ interface LayoutProps {
   /** The window's own workspace room fills the main area (not another
    *  server's room, a chat or a Grok Bot). Desktop mode needs both. */
   isWorkspaceRoom?: boolean
-  /** Desktop mode draws the agents as tiles in place of the sidebar and
-   *  rail: the Agents view's only. Home keeps its own sidebar and rail.
-   *  Unset: tiles only when no page rail is given. */
+  /** Desktop mode draws the agents as tiles in place of the sidebar: the
+   *  Agents view's only. Home keeps its own sidebar. */
   sidebarTiles?: boolean
   /** The person's agents view for that sidebar (lib/agents-view.ts): true
    *  tiles, false the list, with or without Desktop mode. Unset (never
@@ -53,14 +49,10 @@ interface LayoutProps {
   /** Home's own sidebar draws tiles (the open default width grows as the
    *  Server view's tiles do). */
   homeTiles?: boolean
-  /** Collapsed, the view draws no rail: the open sidebar peeks from the
-   *  window's left edge (EdgePeek.tsx; per view in edge-peek.ts). */
-  edgePeek?: boolean
 }
 
 export default function Layout({
   sidebar,
-  rail,
   leftPanel,
   rightPanel,
   children,
@@ -69,24 +61,24 @@ export default function Layout({
   remoteServer,
   desktopMode = false,
   isWorkspaceRoom = false,
-  sidebarTiles = rail === undefined,
+  sidebarTiles = true,
   tilesChosen = null,
-  homeTiles = false,
-  edgePeek = false
+  homeTiles = false
 }: LayoutProps): React.JSX.Element {
   // The saved width, raised to the setup checklist's floor while it shows.
   const sidebarWidth = useSidebarDisplayWidth()
   const sidebarRef = useRef<HTMLDivElement>(null)
+  // Collapsed, in every view, the sidebar is shown in the collapsed style
+  // (collapsed-style.ts): today 'hidden', no rail; the open sidebar peeks
+  // from the window's left edge (EdgePeek.tsx) and the page starts at x 0.
   const isCollapsed = useSidebarStore((s) => s.isCollapsed)
-  const railHidden = isCollapsed && edgePeek
+  const collapsedStyle = useCollapsedStyle()
+  const railHidden = isCollapsed && collapsedHidesSidebar(collapsedStyle)
   // The resize edges' layer, over the row (GapEdge).
   const [edgeLayer, setEdgeLayer] = useState<HTMLDivElement | null>(null)
-  // Browser pages beside it are placed again when it opens, closes or resizes;
-  // collapsed, when the rail's own width changes (48px, or the tiles rail's
-  // wider column: tiles on or off, Home or Server view).
-  const rowRef = useRef<HTMLDivElement>(null)
-  const railWidth = useFirstChildWidth(rowRef, isCollapsed)
-  useSidebarMovesPages(isCollapsed, isCollapsed ? railWidth : sidebarWidth)
+  // Browser pages beside it are placed again when it opens, closes or
+  // resizes. Hidden it takes no width (the peek is over the page).
+  useSidebarMovesPages(isCollapsed, railHidden ? 0 : sidebarWidth)
 
   const leftPanelOpen = usePanelsStore((s) => s.leftPanelOpen)
   const rightPanelOpen = usePanelsStore((s) => s.rightPanelOpen)
@@ -121,7 +113,6 @@ export default function Layout({
 
       {/* Content area — ST3: sidebar | panes gap (0 in Terminal) */}
       <div
-        ref={rowRef}
         className={`relative ${desktop ? DESKTOP_ROW_CLASS : 'flex flex-1 overflow-hidden gap-[var(--gap-pane)]'}`}
         data-desktop-shell={desktop ? '' : undefined}
         data-sidebar-top={desktop && hasDesktopSidebarTop() ? '' : undefined}
@@ -129,13 +120,10 @@ export default function Layout({
         data-rail-hidden={railHidden ? '' : undefined}
       >
         <GapEdgeLayer value={edgeLayer}>
-        {/* Primary sidebar: icon rail (always) + expanded panel (when not collapsed) */}
+        {/* Primary sidebar: pinned open, or collapsed and peeking from the edge */}
         {railHidden ? (
           // No rail: the open sidebar peeks from the edge, over the page.
           <EdgePeek width={sidebarWidth}>{tiles ? <DesktopSidebarTiles /> : sidebar}</EdgePeek>
-        ) : isCollapsed ? (
-          // Desktop mode on Agents: the agents as tiles (DesktopSidebarTiles.tsx).
-          tiles ? <DesktopRailTiles /> : (rail ?? <IconRail />)
         ) : (
           <>
             {/* The Sidebar's painted surface — Sidebar.tsx's own root is

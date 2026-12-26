@@ -1,8 +1,8 @@
 /* The hidden sidebar's edge peek (EdgePeek.tsx, rules in edge-peek.ts).
-   Layout puts it first in its row, in place of the collapsed rail, while the
-   view hides its rail (`data-rail-hidden` on the row). It takes no width:
-   the page starts at the window's left, and the open sidebar slides in over
-   it with nothing moving behind. */
+   Layout puts it first in its row while the sidebar is collapsed, in every
+   view (`data-rail-hidden` on the row; there is no small rail). It takes
+   no width: the page starts at the window's left, and the open sidebar
+   slides in over it with nothing moving behind. */
 
 /* The slot: no width, the row's height; what it holds draws over the page. */
 [data-edge-peek] {

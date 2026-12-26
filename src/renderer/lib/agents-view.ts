@@ -5,8 +5,8 @@
 // change it for each other. One switch sets both views.
 //
 // Tiles: the first nine entries of the list (pins first, the Home order of
-// lib/home-row-order) as the phone's Home tiles, the rest as rows; the
-// collapsed rail as tiles. List: today's rows and today's icon rail.
+// lib/home-row-order) as the phone's Home tiles, the rest as rows. List:
+// today's rows. Collapsed, either one peeks from the window's edge (no rail).
 // Never chosen (null): today's look: Server view as tiles where the agent's
 // Desktop mode is on, else the list; Home as the list.
 

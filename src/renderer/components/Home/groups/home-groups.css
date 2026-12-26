@@ -78,9 +78,9 @@ html[data-style="glass"] [data-group-float] {
 html[data-style="terminal"] [data-group-float][data-k2-chamfer] { box-shadow: none; }
 
 /* Terminal: the Home rows' status dot (the live square) is round, as in
-   K2 Design's mock. Only the Home nav and rail set it; everywhere else the
-   square keeps --radius-status. */
-html[data-style="terminal"] :is([data-home-sidebar], [data-home-rail]):not([data-zen-root] *) { --k2-live-square-radius: 50%; }
+   K2 Design's mock. Only the Home nav sets it; everywhere else the square
+   keeps --radius-status. */
+html[data-style="terminal"] [data-home-sidebar]:not([data-zen-root] *) { --k2-live-square-radius: 50%; }
 
 /* The dialog list's selected row: a 2px edge in Terminal. */
 html[data-style="terminal"] [data-group-list-row][aria-selected="true"]:not([data-one-pane] *)::before {

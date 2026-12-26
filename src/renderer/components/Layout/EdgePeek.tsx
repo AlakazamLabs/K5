@@ -1,10 +1,11 @@
 // The hidden sidebar (edge-peek.ts has the rules). With the sidebar collapsed
-// in a view that hides its rail, Layout puts this first in its row in place
-// of the rail: it takes no width, so the page starts at the window's left.
+// (in every view), Layout puts this first in its row where the open sidebar
+// was: it takes no width, so the page starts at the window's left.
 //
-//   - Only while a server's room is really in front (not under Settings, Zen,
-//     another page or Desktop mode's Overview): otherwise the slot is empty,
-//     so no timer, strip, line or listener is left behind.
+//   - Only while Home or the Server view is really in front (not under
+//     Settings, Zen, another page or Desktop mode's Overview): otherwise
+//     the slot is empty, so no timer, strip, line or listener is left
+//     behind.
 //   - The edge zone: a thin strip at the window's left edge (in a couple of
 //     px from it unless the window's edge is its screen's), as tall as the
 //     content row: never over the top or bottom bar. A Browser page lying

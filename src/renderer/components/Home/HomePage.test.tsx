@@ -483,21 +483,6 @@ describe('Home — the Agents page shell', () => {
     expect(document.activeElement).toBe(plus)
   })
 
-  it('an empty group in the rail shows only a +, its title saying the group is empty', () => {
-    const home = useHomesStore.getState().homes[0]
-    for (const r of [...home.rows]) useHomesStore.getState().removeRow(home.id, r.address)
-    useSidebarStore.setState({ isCollapsed: true })
-    render(<Shell />)
-    const stage = document.querySelector('[data-home-rail-stage]') as HTMLElement
-    const buttons = within(stage).getAllByRole('button')
-    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Group 1 is empty. Add to Home'])
-    expect(buttons[0].getAttribute('title')).toBe('Group 1 is empty: add agents')
-    fireEvent.click(buttons[0])
-    expect(screen.getByRole('dialog', { name: 'Add to Home' })).toBeTruthy()
-    fireEvent.click(screen.getByTestId('dialog-close'))
-    expect(document.activeElement).toBe(buttons[0])
-  })
-
   it('the roster scrolls between the Home picker and the bottom bar, its ends fading in the nav\'s own colour', () => {
     render(<Shell />)
     const nav = homeSidebar()
@@ -689,30 +674,6 @@ describe('Home — the Agents page shell', () => {
       })
       expect(homeRooms.store.getState().shown).toBe('bee::b.k2.dev')
       expect(signInForManagement).toHaveBeenCalledTimes(1)
-    } finally {
-      await act(async () => {
-        await homeRooms.closeAll()
-      })
-    }
-  })
-
-  it('the collapsed rail: a Sign in row\'s icon opens the sign-in for that server too', async () => {
-    useRemoteRoomsPreviewStore.setState({ enabled: true })
-    useSidebarStore.setState({ isCollapsed: true })
-    const signInForManagement = vi.fn()
-    const pickHost = vi.fn()
-    useConnectHostStore.setState({ signInForManagement, pickHost })
-    try {
-      render(<Shell />)
-      const icon = document.querySelector('[data-home-rail-row="cee::c.k2.dev"]')
-      if (!(icon instanceof HTMLElement)) throw new Error('no rail icon for Cee')
-      expect(icon.getAttribute('data-row-status')).toBe('sign-in')
-      await act(async () => {
-        fireEvent.click(icon)
-      })
-      expect(signInForManagement).toHaveBeenCalledTimes(1)
-      expect(signInForManagement.mock.calls[0][0]).toMatchObject({ id: 'c', hostname: 'c.k2.dev' })
-      expect(pickHost).not.toHaveBeenCalled()
     } finally {
       await act(async () => {
         await homeRooms.closeAll()
@@ -1324,63 +1285,49 @@ describe('Home — the Agents page shell', () => {
     }
   })
 
-  it('the rail: « then … at the top; one search (the palette) then + at the bottom; + opens Add to Home', () => {
+  it('collapsed: no rail; nothing at the left, the top bar shows "Show sidebar", and the open nav peeks in from the edge', () => {
     useSidebarStore.setState({ isCollapsed: true })
     render(<Shell />)
-    const rail = document.querySelector('[data-home-rail]') as HTMLElement
-    const top = rail.querySelector('[data-home-rail-top]') as HTMLElement
-    expect(Array.from(top.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Open workspaces sidebar',
-      'Edit groups (Group 1)',
-    ])
-    const bottom = rail.querySelector('[data-home-rail-bottom]') as HTMLElement
-    expect(Array.from(bottom.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Search workspaces (⌘K)',
-      'Add to Home',
-    ])
-    // One search entry only, below the group icons.
-    expect(rail.querySelectorAll('[aria-label="Search workspaces (⌘K)"], [title="Search Workspaces (⌘K)"]').length).toBe(1)
-    const bar = rail.querySelector('[data-home-group-bar]') as HTMLElement
-    expect(bar.compareDocumentPosition(bottom) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    fireEvent.click(within(bottom).getByRole('button', { name: 'Search workspaces (⌘K)' }))
-    expect(useCommandPaletteStore.getState().isOpen).toBe(true)
-    act(() => useCommandPaletteStore.getState().close())
-    // + opens Add to Home right here, without opening the nav.
-    const plus = within(bottom).getByRole('button', { name: 'Add to Home' })
-    fireEvent.click(plus)
-    expect(screen.getByRole('dialog', { name: 'Add to Home' })).toBeTruthy()
+    // No rail of any kind, and no nav until it peeks.
+    expect(document.querySelector('[data-home-rail], [data-nav-rail], [data-tiles-rail]')).toBeNull()
+    expect(document.querySelector('[data-home-sidebar]')).toBeNull()
+    const row = document.querySelector('[data-rail-hidden]') as HTMLElement
+    expect(row.firstElementChild?.hasAttribute('data-edge-peek')).toBe(true)
+    // The way back for the keyboard and touch: the bar's button.
+    expect(screen.getByRole('button', { name: 'Show sidebar' })).toBeTruthy()
+    // A click on the edge zone opens Home's own nav over the page.
+    const zone = document.querySelector('[data-edge-peek-zone]') as HTMLElement
+    act(() => {
+      fireEvent.pointerDown(zone, { button: 0 })
+    })
+    const box = document.querySelector('[data-edge-peek-box]') as HTMLElement
+    expect(box.contains(homeSidebar())).toBe(true)
     expect(useSidebarStore.getState().isCollapsed).toBe(true)
-    fireEvent.click(screen.getByTestId('dialog-close'))
-    expect(screen.queryByRole('dialog', { name: 'Add to Home' })).toBeNull()
-    expect(document.activeElement).toBe(plus)
-    // « opens the nav.
-    fireEvent.click(within(top).getByRole('button', { name: 'Open workspaces sidebar' }))
+    // Esc closes it at once.
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Escape' })
+    })
+    expect(box.hasAttribute('data-closing')).toBe(true)
+    // Open again: its top row's » pins it open, as the Server view's does.
+    act(() => {
+      fireEvent.pointerDown(zone, { button: 0 })
+    })
+    act(() => {
+      fireEvent.click(within(homeSidebar()).getByRole('button', { name: 'Open workspaces sidebar' }))
+    })
+    expect(useSidebarStore.getState().isCollapsed).toBe(false)
+    expect(document.querySelector('[data-edge-peek]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show sidebar' })).toBeNull()
+    // Collapsed again, the bar's button pins it too.
+    act(() => useSidebarStore.setState({ isCollapsed: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show sidebar' }))
     expect(useSidebarStore.getState().isCollapsed).toBe(false)
   })
 
-  it('the rail opens with a top row the tab strip\'s height: » centred in it over the strip\'s line, … under the line', () => {
-    useSidebarStore.setState({ isCollapsed: true })
+  it('open: the nav\'s top row says « Collapse, and nothing peeks', () => {
     render(<Shell />)
-    const rail = document.querySelector('[data-home-rail]') as HTMLElement
-    // Nothing above the row: the rail's own padding is only at the bottom.
-    expect(rail.className).not.toMatch(/\bpy-|\bpt-/)
-    const top = rail.querySelector('[data-home-rail-top]') as HTMLElement
-    expect(rail.firstElementChild).toBe(top)
-    // The row is the first thing in the rail's top block, with the shared
-    // tab-strip token and line, its contents centred, no padding that
-    // would push » off centre.
-    const row = top.firstElementChild as HTMLElement
-    expect(row.hasAttribute('data-rail-top-row')).toBe(true)
-    const cls = row.className.split(/\s+/)
-    expect(cls).toContain(TAB_STRIP_HEIGHT)
-    expect(row.className).toContain('border-b border-[var(--color-border)]')
-    expect(cls).toContain('items-center')
-    expect(cls).toContain('flex-shrink-0')
-    expect(row.className).not.toMatch(/min-h-|\bpy-|\bpt-|\bpb-|\bmt-|\bmy-/)
-    expect(Array.from(row.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'))).toEqual(['Open workspaces sidebar'])
-    // … sits under the line, outside the row.
-    const edit = top.querySelector('[data-group-edit-open]') as HTMLElement
-    expect(row.contains(edit)).toBe(false)
+    expect(within(homeSidebar()).getByRole('button', { name: 'Collapse workspaces sidebar' })).toBeTruthy()
+    expect(document.querySelector('[data-edge-peek]')).toBeNull()
   })
 
   it('Add to Home is 560 × 540 at most, 16px from the sides and 24px from the top and bottom, a full sheet under 640px across', () => {
@@ -1441,12 +1388,6 @@ describe('the color of a row on another server', () => {
     return letter.style.backgroundColor
   }
 
-  function railRow(address: string): HTMLElement {
-    const el = document.querySelector(`[data-home-rail-row="${address}"]`)
-    if (!(el instanceof HTMLElement)) throw new Error(`no rail icon for ${address}`)
-    return el
-  }
-
   beforeEach(() => {
     // Dee's server is not saved on this computer: its row is offline.
     useHomesStore.getState().addRow(useHomesStore.getState().homes[0].id, {
@@ -1472,17 +1413,6 @@ describe('the color of a row on another server', () => {
     expect(rowOf('Dee').querySelector('[data-agent-row-avatar]')!.className).toContain('opacity-60')
     expect(rowOf('Dee').className).not.toContain('opacity-60')
     expect(rowOf('Bee').querySelector('[data-agent-row-avatar]')!.className).not.toContain('opacity-60')
-  })
-
-  it('icon rail: the same colors, and the offline icon stays dimmed', async () => {
-    useSidebarStore.setState({ isCollapsed: true })
-    render(<Shell />)
-    await waitFor(() => expect(fillOf(railRow('bee::b.k2.dev'))).toBe('rgb(18, 52, 86)'))
-    expect(fillOf(railRow('cee::c.k2.dev'))).toBe(MUTED)
-    expect(railRow('dee::d.k2.dev').getAttribute('data-row-status')).toBe('offline')
-    expect(fillOf(railRow('dee::d.k2.dev'))).toBe('rgb(170, 187, 204)')
-    expect(railRow('dee::d.k2.dev').className).toContain('opacity-60')
-    expect(railRow('bee::b.k2.dev').className).not.toContain('opacity-60')
   })
 
   it('a stored color that is not hex never reaches a style: the row paints muted', async () => {
@@ -1807,154 +1737,5 @@ describe('the selected agent row drops the dividers around it (Home nav)', () =>
     expect(lines()).toEqual(['hidden', 'hidden', 'hidden'])
     rowOf('Bee').removeAttribute('data-test-hover')
     expect(lines()).toEqual(['hidden', 'shown', 'shown'])
-  })
-})
-
-// Before the fix, on the collapsed rail: the pane showed one agent (a
-// room from another server), the rail lit a different one (the window's
-// own agent behind that room), and clicking the right icon did nothing.
-// The rail and the nav read one answer for "which row is on screen" and
-// open a row the same way (lib/home-open's `openHomeRow`, as ⌘N does).
-describe('the collapsed rail and the nav agree on the agent on screen', () => {
-  afterEach(async () => {
-    await act(async () => {
-      await homeRooms.closeAll()
-    })
-    const st = useHomesStore.getState()
-    for (const g of st.homes.slice(1)) st.deleteHome(g.id)
-  })
-
-  function railStage(): HTMLElement {
-    const el = document.querySelector('[data-home-rail-stage]')
-    if (!(el instanceof HTMLElement)) throw new Error('the collapsed rail is not mounted')
-    return el
-  }
-
-  /** A rail icon by its row's label (the first part of its tooltip). */
-  function railIcon(label: string): HTMLElement {
-    const hit = Array.from(railStage().querySelectorAll('button')).find(
-      (b) => (b.getAttribute('title') ?? '').split(' • ')[0] === label,
-    )
-    if (!hit) throw new Error(`no rail icon for ${label}`)
-    return hit
-  }
-
-  /** The labels the rail lights as selected, in rail order. */
-  function railSelected(): string[] {
-    return Array.from(railStage().querySelectorAll('button'))
-      .filter((b) => b.classList.contains('icon-rail-active') || b.getAttribute('aria-current') === 'true')
-      .map((b) => (b.getAttribute('title') ?? '').split(' • ')[0])
-  }
-
-  /** The labels the nav marks as selected, in nav order. */
-  function navSelected(): string[] {
-    return Array.from(homeSidebar().querySelectorAll('[data-agent-row][aria-current="true"]')).map((r) => {
-      const name = r.querySelector('span.truncate')
-      if (!name) throw new Error('a selected nav row has no name')
-      return name.textContent ?? ''
-    })
-  }
-
-  function collapse(collapsed: boolean): void {
-    act(() => useSidebarStore.setState({ isCollapsed: collapsed }))
-  }
-
-  async function openBeeRoomFromNav(): Promise<void> {
-    await act(async () => {
-      fireEvent.click(rowOf('Bee'))
-    })
-    expect(homeRooms.store.getState().shown).toBe('bee::b.k2.dev')
-  }
-
-  it('a room from another server on screen: the rail lights that agent, not the window\'s own agent behind it', async () => {
-    useRemoteRoomsPreviewStore.setState({ enabled: true })
-    render(<Shell />)
-    // Entering Home opened the top row: Corvina, the window's own agent.
-    expect(useProjectsStore.getState().activeProjectId).toBe('pl')
-    await openBeeRoomFromNav()
-    expect(navSelected()).toEqual(['Bee'])
-
-    collapse(true)
-    expect(railSelected()).toEqual(['Bee'])
-    expect(railIcon('Bee').getAttribute('aria-current')).toBe('true')
-    expect(railIcon('Corvina').getAttribute('aria-current')).toBeNull()
-  })
-
-  it('a rail click on another server\'s agent opens its room and lights it', async () => {
-    useRemoteRoomsPreviewStore.setState({ enabled: true })
-    useSidebarStore.setState({ isCollapsed: true })
-    render(<Shell />)
-    expect(railSelected()).toEqual(['Corvina'])
-    await act(async () => {
-      fireEvent.click(railIcon('Bee'))
-    })
-    expect(homeRooms.store.getState().shown).toBe('bee::b.k2.dev')
-    expect(railSelected()).toEqual(['Bee'])
-  })
-
-  it('a rail click on the window\'s own agent while a room is on screen gives the pane back to it', async () => {
-    useRemoteRoomsPreviewStore.setState({ enabled: true })
-    render(<Shell />)
-    await openBeeRoomFromNav()
-    collapse(true)
-    await act(async () => {
-      fireEvent.click(railIcon('Corvina'))
-    })
-    expect(homeRooms.store.getState().shown).toBeNull()
-    expect(useProjectsStore.getState().activeProjectId).toBe('pl')
-    expect(railSelected()).toEqual(['Corvina'])
-    collapse(false)
-    expect(navSelected()).toEqual(['Corvina'])
-  })
-
-  it('across collapse, expand and group switches, the rail lights what the nav marks', async () => {
-    useRemoteRoomsPreviewStore.setState({ enabled: true })
-    // Group "Work": Corvina again, under a top row that can't open now (its
-    // agent is gone), so entering Work keeps Bee's room on screen: the
-    // agent on screen is then in Group 1, not in the group shown.
-    const st = useHomesStore.getState()
-    const first = st.homes[0].id
-    const work = st.createHome('Work')
-    if (!work) throw new Error('createHome refused')
-    useHomesStore.getState().addRow(work, { address: 'ghost::local', workspaceId: 'px', label: 'Ghost' })
-    useHomesStore.getState().addRow(work, { address: 'corvina::local', workspaceId: 'pl', label: 'Corvina' })
-    useHomesStore.getState().addRow(work, { address: 'nova::local', workspaceId: 'pn', label: 'Nova' })
-    useHomesStore.getState().selectHome(first)
-
-    render(<Shell />)
-    await openBeeRoomFromNav()
-    expect(navSelected()).toEqual(['Bee'])
-    collapse(true)
-    expect(railSelected()).toEqual(['Bee'])
-
-    // The agent on screen (Bee's room) is not in Work: nothing is lit in
-    // either, never Corvina (the window's own agent, behind the room).
-    act(() => useHomesStore.getState().selectHome(work))
-    expect(homeRooms.store.getState().shown).toBe('bee::b.k2.dev')
-    expect(railSelected()).toEqual([])
-    collapse(false)
-    expect(navSelected()).toEqual([])
-    collapse(true)
-    expect(railSelected()).toEqual([])
-
-    // A rail click in Work opens and lights that agent, in both.
-    await act(async () => {
-      fireEvent.click(railIcon('Nova'))
-    })
-    expect(homeRooms.store.getState().shown).toBeNull()
-    expect(useProjectsStore.getState().activeProjectId).toBe('pn')
-    expect(railSelected()).toEqual(['Nova'])
-    collapse(false)
-    expect(navSelected()).toEqual(['Nova'])
-
-    // Back to Group 1 (Nova is not on it): the agent it had on screen,
-    // Bee's room, opens again (2026-11-24), not its top row.
-    await act(async () => {
-      useHomesStore.getState().selectHome(first)
-    })
-    expect(homeRooms.store.getState().shown).toBe('bee::b.k2.dev')
-    expect(navSelected()).toEqual(['Bee'])
-    collapse(true)
-    expect(railSelected()).toEqual(['Bee'])
   })
 })
