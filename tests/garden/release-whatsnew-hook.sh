@@ -20,12 +20,25 @@ fresh() {
     printf '# What'"'"'s New\n\n## 1.0.0 — The first one\n\n### Fixes\n- An old fix.\n\n' > "$T/root/WHATS_NEW.md"
 }
 # run <version> <want exit> <want text>
+# The function ends with Step 1.7's call (tests/packaging/release-notices.sh
+# tests that step); a stand-in writes down each call, with where the section
+# stood by then. A good version calls it once, a refused one never.
 run() {
-    local version="$1" want="$2" text="$3" code
-    set +e; OUT="$(cd "$T/root" && VERSION="$version" NOTES_FILE="" bash -c 'set -euo pipefail; source "$1"' _ "$T/step.sh" 2>&1)"; code=$?; set -e
+    local version="$1" want="$2" text="$3" code calls=""
+    [ "$want" != 0 ] || calls="Step 1.7 for $version, its section is there"
+    : > "$T/calls"
+    set +e; OUT="$(cd "$T/root" && VERSION="$version" NOTES_FILE="" CALLS="$T/calls" bash -c '
+        set -euo pipefail
+        k2_release_notices_list() {
+            local section="is missing"
+            ! grep -q "^## $VERSION " WHATS_NEW.md || section="is there"
+            echo "Step 1.7 for $VERSION, its section $section" >> "$CALLS"
+        }
+        source "$1"' _ "$T/step.sh" 2>&1)"; code=$?; set -e
     if [ "$code" != "$want" ]; then echo "FAIL ($version): exit $code, wanted $want: $OUT" >&2; exit 1; fi
     case "$OUT" in *"$text"*) ;; *) echo "FAIL ($version): output lacks '$text': $OUT" >&2; exit 1 ;; esac
     pass=$((pass + 1))
+    same "$(cat "$T/calls")" "$calls" "$version: the calls of the step after it"
 }
 same() { if [ "$1" != "$2" ]; then echo "FAIL: $3" >&2; printf '%s\n--- wanted ---\n%s\n' "$1" "$2" >&2; exit 1; fi; pass=$((pass + 1)); }
 

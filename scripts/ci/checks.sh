@@ -360,6 +360,7 @@ part_web() {
         "bash tests/garden/no-placeholder-key.sh" \
         "bash tests/garden/k2-literal-gate.sh" \
         "bash tests/garden/distributor-template.sh" \
+        "bash tests/garden/release-whatsnew-hook.sh" \
         "python3 -B tests/interop/test_wire_compare.py" \
         "python3 -B tests/interop/test_postal_plane.py" \
         "bash scripts/private-docs-gate.sh"

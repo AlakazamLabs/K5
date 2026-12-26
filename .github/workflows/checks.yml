@@ -333,6 +333,9 @@ jobs:
       - name: Distributor pipeline template, offline
         run: bash tests/garden/distributor-template.sh
 
+      - name: Release step 1.5 (What's New) in a throwaway tree
+        run: bash tests/garden/release-whatsnew-hook.sh
+
       # The interop step's comparer (C4), on fixture captures, no sockets;
       # the two-brand run itself is tests/interop/two-brands.sh, on K2
       # Compute.
