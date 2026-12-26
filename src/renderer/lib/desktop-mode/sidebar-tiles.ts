@@ -1,8 +1,6 @@
 // Desktop mode's sidebar as agent tiles: the pure rules
 // (components/DesktopMode/DesktopSidebarTiles.tsx draws them).
 //
-//   - Collapsed: one column of tiles the rail's width, the picture with the
-//     name under it (the companion watch's Home column).
 //   - Open: the phone's Home grid on top (the first 9 agents, 3 columns),
 //     today's rows for the rest.
 //
@@ -15,12 +13,9 @@ export function half(x: number): number {
   return Math.round(x * 2) / 2
 }
 
-/** Tiles a tiny bit larger than the window buttons' rail and the list's
- *  sidebar (the owner, 12-24): the collapsed rail with tiles is this much
- *  wider than the buttons need, and the open sidebar's default width this
- *  much wider while it draws tiles (a width the person dragged is kept).
- *  0 turns either back. */
-export const TILE_RAIL_EXTRA_PX = 8
+/** Tiles a tiny bit larger than the list's sidebar (the owner, 12-24): the
+ *  open sidebar's default width is this much wider while it draws tiles (a
+ *  width the person dragged is kept). 0 turns it back. */
 export const TILE_OPEN_EXTRA_PX = 8
 
 /** The phone's picture, the base every tile size scales from. */
@@ -73,30 +68,6 @@ export function tileMetrics(picture: number): TileMetrics {
     dotPull: half(s(14)),
     pulse: half(s(6)),
   }
-}
-
-/** The plate's inset from the column's edge (the rail's column sits 4px in
- *  at each side). */
-export const RAIL_PLATE_INSET = 4
-
-/** The collapsed rail's picture, from the rail's width inside its edge
- *  lines: centred, with equal room at the left and right, and the left room
- *  holding the unread dot clear of the picture and inside the plate (half a
- *  pixel in from the plate's edge). Whole-pixel gaps. 82px (Glass's 84px
- *  rail) gives 52; 77px (Terminal's 78px) gives 49. */
-export function railPicture(innerWidth: number): number {
-  for (let p = Math.floor(innerWidth); p >= 24; p--) {
-    const side = (innerWidth - p) / 2
-    if (!Number.isInteger(side)) continue
-    if (side - tileMetrics(p).dotPull >= RAIL_PLATE_INSET + 0.5) return p
-  }
-  return 24
-}
-
-/** The rail's Active zone: the watch's own two columns (4px edges, a 6px
- *  gap), the picture 0.835 of a column. */
-export function railActivePicture(railWidth: number): number {
-  return Math.round(Math.max(24, (railWidth - 2 * 4 - 6) / 2) * 0.835)
 }
 
 /** The phone's Home grid holds the first 9 rows, 3 columns. */

@@ -48,30 +48,6 @@ html[data-style="glass"][data-scheme="light"] .dsl-root {
   --dsl-err: color-mix(in oklab, var(--color-status-error) 85%, var(--color-text-primary));
 }
 
-/* The collapsed column scrolls under a soft fade at each end: under the
-   window buttons and above the foot's controls. A mask, so whatever is
-   under the rail shows through as itself; never a painted bar. The bottom
-   band is one number the list's end reads. */
-.dsl-root .dsl-rail-scroll {
-  --dsl-fade-end: 22px;
-  scrollbar-width: none;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 12px, black calc(100% - var(--dsl-fade-end)), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, black 12px, black calc(100% - var(--dsl-fade-end)), transparent 100%);
-}
-/* Scrolled to the end, the last tile and its name clear the fade band and
-   the foot's gap (6px) above search and +, so the last name is never left
-   under the fade. */
-.dsl-root .dsl-rail-list { padding-bottom: calc(var(--dsl-fade-end) + 6px); }
-/* Terminal's tiles are square and sit edge to edge, so the last few pixels
-   of a fade still showed the next tile's top as a hard line. Its fade ends
-   in a clear band at each end: the same fade, with nothing under the edge. */
-html[data-style="terminal"] .dsl-root .dsl-rail-scroll {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 2px, black 14px, black calc(100% - 26px), transparent calc(100% - 4px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, transparent 2px, black 14px, black calc(100% - 26px), transparent calc(100% - 4px), transparent 100%);
-}
-/* Its square tiles already end clear of that band: the end stays as it was. */
-html[data-style="terminal"] .dsl-root .dsl-rail-list { padding-bottom: 18px; }
-
 /* A tile: picture, then the name. */
 .dsl-root .dsl-tile {
   position: relative;
@@ -288,13 +264,6 @@ html[data-style="glass"] .dsl-root .dsl-tri-back, html[data-style="glass"] .dsl-
 .dsl-root .dsl-tri-wash { fill: transparent; stroke: transparent; }
 .dsl-root .dsl-tile:hover .dsl-tri-wash, .dsl-root .dsl-tile[aria-current="true"] .dsl-tri-wash { fill: var(--dsl-plate-hover); stroke: var(--dsl-plate-hover); }
 
-/* The collapsed rails draw no orange: no needs-you mark and no needs-you
-   ring there (the tile's tip and accessible name still say it; the open
-   sidebar keeps both). THE one switch: delete this rule to bring the
-   warning sign and its ring back to the rails. */
-[data-tiles-rail].dsl-root { --dsl-ny-ring: none; --dsl-ny-mark: none; }
-.dsl-root .dsl-mark[data-tile-mark="needs-you"] { display: var(--dsl-ny-mark, block); }
-
 /* The steady needs-you ring round the picture, the sidebar's own ring
    (globals.css) at tile size: Glass a circle, Terminal the avatar's cut
    square grown outward. */
@@ -366,10 +335,6 @@ html[data-style="terminal"] .dsl-root [data-nav-footer] [data-nav-collapse]:hove
   color: var(--color-text-secondary);
   background: var(--color-wash-1);
 }
-
-/* The rail's Active zone: its label under the rule, one line, centred in
-   the column (the nav's section label sets its size and ink). */
-.dsl-root .dsl-active-label { display: block; line-height: 1.4; text-align: center; }
 
 /* The open Active drawer: its shortcut hint and its row numbers take the
    small-label size (the type scale's hint size), so neither is the smallest

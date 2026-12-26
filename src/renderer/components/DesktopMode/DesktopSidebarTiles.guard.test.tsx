@@ -49,11 +49,10 @@ vi.mock('@/components/Sidebar/Sidebar', async (orig) => ({
 vi.mock('@/components/SetupChecklist/SetupChecklist', async (orig) => ({
   ...(await orig<object>()),
   SetupChecklist: () => null,
-  SetupChecklistRailButton: () => null,
 }))
 vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<object>()), GrokBotSidebarSection: () => null }))
 
-import { DesktopRailTiles, DesktopSidebarTiles } from './DesktopSidebarTiles'
+import { DesktopSidebarTiles } from './DesktopSidebarTiles'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 
@@ -147,10 +146,10 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
     reorderProjects.mockClear()
     menu.open.mockClear()
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
-    // Lay the column out: the scroller is tall; each item is 100px down
-    // from the one before it in its own list.
+    // Lay the tiles out as one column: the drag's bounds are tall; each item
+    // is 100px down from the one before it in its own list.
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-      if (this.hasAttribute('data-desktop-rail-scroll')) return rect(0, 1000)
+      if (this.hasAttribute('data-agents-nav-list')) return rect(0, 1000)
       const zone = this.getAttribute('data-dsl-zone-item')
       if (zone && this.parentElement) {
         const i = Array.from(this.parentElement.querySelectorAll(`[data-dsl-zone-item="${zone}"]`)).indexOf(this)
@@ -173,7 +172,7 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
   const tile = (c: HTMLElement, id: string): HTMLElement => c.querySelector(`[data-sidebar-tile="${id}"]`) as HTMLElement
 
   it("guard: right-click on a tile opens the row's own menu for that agent", () => {
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     fireEvent.contextMenu(tile(container, 'c'))
     expect(menu.open).toHaveBeenCalledTimes(1)
     const [, id, opts] = menu.open.mock.calls[0] as unknown as [unknown, string, { onNewWorktree: unknown }]
@@ -182,11 +181,11 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
   })
 
   it('guard: a drag writes the canonical order, the agent moving within its own list', () => {
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     // c (first of the rest) to the end of the rest.
     fireEvent.mouseDown(tile(container, 'c'), { button: 0, clientX: 40, clientY: 10 })
-    fireEvent.mouseMove(document, { clientX: 40, clientY: 280 })
-    fireEvent.mouseUp(document, { clientX: 40, clientY: 280 })
+    fireEvent.mouseMove(document, { clientX: 60, clientY: 280 })
+    fireEvent.mouseUp(document, { clientX: 60, clientY: 280 })
     expect(reorderProjects).toHaveBeenLastCalledWith(['a', 'b', 'd', 'e', 'c'])
     // A pin dragged far down stays among the pins.
     fireEvent.mouseDown(tile(container, 'a'), { button: 0, clientX: 40, clientY: 10 })
@@ -196,7 +195,7 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
   })
 
   it('guard: the tiles keep the order: pins, then the rest', () => {
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     const ids = Array.from(container.querySelectorAll('[data-sidebar-tile]')).map((n) => n.getAttribute('data-sidebar-tile'))
     expect(ids).toEqual(['a', 'b', 'c', 'd', 'e'])
   })
@@ -206,7 +205,7 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
     expect(src).toContain('openAgentRowMenu(')
     expect(src).toContain('onContextMenu={(e) => onContextMenu(e, project.id)}')
     expect(src).toContain('<SingleProjectItem project={project} isActive={selected} onContextMenu={onContextMenu} />')
-    expect(src.match(/useRowDragReorder<Zone>\(\)/g)).toHaveLength(2)
+    expect(src.match(/useRowDragReorder<Zone>\(\)/g)).toHaveLength(1)
     expect(src).toContain('reorderedZoneIds(allIds, zonesRef.current[zone], projectId, gap)')
     expect(src).toContain('gapAt: (container, x, y) => readingOrderGap(zoneBoxes(container, zone), x, y)')
     expect(src.match(/\{\.\.\.dragProps\(zone, p\)\}/g)?.length).toBe(1)
@@ -218,7 +217,8 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
   it("guard: a tile wears the sidebar's own needs-you ring rule and colour; the rows keep theirs", () => {
     const src = noComments(read('DesktopSidebarTiles.tsx') + read('SidebarTile.tsx'))
     expect(src).toContain('{p.needsYou && <NeedsYouRing m={m} />}')
-    expect(src).toContain('needsYou={showsNeedsYouRing(view)}')
+    // And for cards waiting on you, as the row's.
+    expect(src).toContain('needsYou={showsNeedsYouRing(view) || (unread?.waiting ?? 0) > 0}')
     expect(src).not.toMatch(/status === 'needs-you'/)
     const css = noComments(read('desktop-sidebar-tiles.css'))
     expect(css).toMatch(/--dsl-ny:\s*var\(--ny-edge/)
@@ -248,7 +248,7 @@ describe('desktop sidebar tiles: names, the tour anchor and the empty list', () 
     useProjectsStore.setState({
       projects: [{ ...project('a', 0, 0), name: '\u{1F680}'.repeat(12) }, { ...project('b', 0, 1), name: 'x\u{1F98A}'.repeat(9) }],
     } as unknown as Partial<ReturnType<typeof useProjectsStore.getState>>)
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     const names = Array.from(container.querySelectorAll('[data-tile-name]')).map((n) => n.textContent ?? '')
     expect(names).toHaveLength(2)
     for (const n of names) {
@@ -258,21 +258,18 @@ describe('desktop sidebar tiles: names, the tour anchor and the empty list', () 
   })
 
   it("guard: a tile's name is fitted once, not on every render (no style read per render)", () => {
-    const r = render(<DesktopRailTiles />)
+    const r = render(<DesktopSidebarTiles />)
     const spy = vi.spyOn(window, 'getComputedStyle')
-    r.rerender(<DesktopRailTiles />)
-    r.rerender(<DesktopRailTiles />)
+    r.rerender(<DesktopSidebarTiles />)
+    r.rerender(<DesktopSidebarTiles />)
     expect(spy.mock.calls.filter(([el]) => el === document.body)).toHaveLength(0)
   })
 
   it("guard: the tour's agent anchor is on one tile, the first shown, as on today's rows", () => {
-    for (const View of [DesktopRailTiles, DesktopSidebarTiles]) {
-      const { container } = render(<View />)
-      const anchors = container.querySelectorAll('[data-tour="sidebar-agent"]')
-      expect(anchors, View.name).toHaveLength(1)
-      expect(anchors[0].getAttribute('data-project-id'), View.name).toBe('a')
-      cleanup()
-    }
+    const { container } = render(<DesktopSidebarTiles />)
+    const anchors = container.querySelectorAll('[data-tour="sidebar-agent"]')
+    expect(anchors).toHaveLength(1)
+    expect(anchors[0].getAttribute('data-project-id')).toBe('a')
   })
 
   it('guard: the open form draws no empty grid above the empty state', () => {

@@ -10,7 +10,8 @@
 // server's summary and its open room (`computeRowStatus` and
 // `remoteAgentStatus`, as other-row-facts); a Grok Bot by its row's status
 // (`computeRowStatus`: what its server last listed, unless that server is
-// offline, signed out, out of reach or has Grok Bots off). People and
+// offline, signed out, out of reach or has Grok Bots off); and, for an
+// agent, the cards waiting on you. People and
 // channels have no ring.
 
 import { useCallback, useSyncExternalStore } from 'react'
@@ -19,13 +20,14 @@ import { useConnectHostStore } from '@/stores/connect-host'
 import { useProjectsStore } from '@/stores/projects'
 import { activityStore, workspaceRollup, type ScopeActivity } from '@/stores/activity'
 import { useGrokBotsStore, grokAgentOn } from '@/stores/grokbots'
+import { threadSumForProject, useUnreadStore } from '@/stores/unread'
 import { homeRooms } from '@/stores/home-rooms'
 import type { ServerScope } from '@/kessel/server-scope'
 import { hostPool } from '@/lib/host-pool-instance'
 import { activeHomeHostKey, findWorkspaceForRow, parseHomeAddress } from '@/lib/home-address'
 import { isHomeChatRow } from '@/lib/home-chat/address'
 import { grokBotIdFromAddress } from '@/lib/grokbots'
-import { remoteAgentStatus, roomFactsOf } from '@/lib/home-agent-status'
+import { remoteAgentStatus, remoteRowBadges, roomFactsOf } from '@/lib/home-agent-status'
 import { roomRowActivity } from '@/lib/home-status'
 import { showsNeedsYouRing } from '@/lib/agent-status'
 import { displayRows } from '@/lib/home-row-order'
@@ -42,6 +44,8 @@ export interface HomeNeedsYouInputs {
   entries: ReturnType<typeof hostPool.store.getState>['entries']
   rooms: ReturnType<typeof homeRooms.store.getState>['entries']
   grok: ReturnType<typeof useGrokBotsStore.getState>['byHost']
+  /** This window's server's unread and waiting counts. */
+  unread: Pick<ReturnType<typeof useUnreadStore.getState>, 'byKey'>
 }
 
 /** The names of the selected group's rows whose ring the open sidebar
@@ -74,7 +78,7 @@ export function homeNeedsYouNames(i: HomeNeedsYouInputs): string[] {
     // An agent of this server: its row is today's Agents row.
     const ws = parsed && connected && hostKey === connectedKey ? findWorkspaceForRow(i.projects, row) : null
     if (ws) {
-      if (rollupShowsNeedsYouRing(workspaceRollup(i.activity, { projectId: ws.id, path: ws.path }))) out.push(ws.name)
+      if (rollupShowsNeedsYouRing(workspaceRollup(i.activity, { projectId: ws.id, path: ws.path })) || (threadSumForProject(i.unread, ws.id)?.waiting ?? 0) > 0) out.push(ws.name)
       continue
     }
     // Another server's agent (or one gone from this server).
@@ -97,7 +101,13 @@ export function homeNeedsYouNames(i: HomeNeedsYouInputs): string[] {
       room: room && view ? roomFactsOf(view, room.cwd()) : null,
       serverLiveBusy: entry?.boot?.features.includes('activity-live-busy') ?? false,
     })
-    if (showsNeedsYouRing(agent)) out.push(row.label)
+    const badges = remoteRowBadges({
+      status,
+      row,
+      activity: entry?.activity ?? null,
+      serverReports: entry?.boot?.features.includes('agent-unread-tickets-v1') ?? false,
+    })
+    if (showsNeedsYouRing(agent) || (badges?.waiting ?? 0) > 0) out.push(row.label)
   }
   return out
 }
@@ -112,6 +122,7 @@ function readInputs(scope: Pick<ServerScope, 'id'>): HomeNeedsYouInputs {
     entries: hostPool.store.getState().entries,
     rooms: homeRooms.store.getState().entries,
     grok: useGrokBotsStore.getState().byHost,
+    unread: useUnreadStore.getState(),
   }
 }
 
@@ -139,6 +150,7 @@ export function useHomeNeedsYouNames(scope: Pick<ServerScope, 'id'>): string {
         activityStore({ id }).subscribe(onChange),
         hostPool.store.subscribe(onChange),
         useGrokBotsStore.subscribe(onChange),
+        useUnreadStore.subscribe(onChange),
         homeRooms.store.subscribe(() => {
           followRooms()
           onChange()

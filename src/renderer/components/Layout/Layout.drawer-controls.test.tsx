@@ -30,7 +30,6 @@ vi.mock('@/components/TopBar/TopBarUtilities', () => ({
   ),
 }))
 vi.mock('@/components/TopBar/K2MarkButton', () => ({ default: () => null }))
-vi.mock('@/components/Sidebar/IconRail', () => ({ default: () => <div data-testid="rail" /> }))
 vi.mock('@/lib/titlebar-drag', () => ({
   titleBarDragOnMouseDown: () => undefined,
   titleBarOnContextMenu: () => undefined,

@@ -22,9 +22,7 @@ vi.mock('@/lib/daemon-cli', () => ({
 }))
 vi.mock('@/lib/context-menu', () => ({ showContextMenu: vi.fn(async () => null) }))
 vi.mock('../TopBar/TopBar', () => ({ default: () => <header data-testid="top-bar" /> }))
-vi.mock('../Sidebar/IconRail', () => ({ default: () => <nav data-testid="icon-rail" /> }))
 vi.mock('@/components/DesktopMode/DesktopSidebarTiles', () => ({
-  DesktopRailTiles: () => <nav data-testid="rail-tiles" />,
   DesktopSidebarTiles: () => <div data-testid="sidebar-tiles" />,
 }))
 vi.mock('./AnimatedDrawer', () => ({

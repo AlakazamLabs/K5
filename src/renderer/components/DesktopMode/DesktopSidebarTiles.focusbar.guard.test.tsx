@@ -62,7 +62,6 @@ vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<o
 vi.mock('@/components/SetupChecklist/SetupChecklist', async (orig) => ({
   ...(await orig<object>()),
   SetupChecklist: () => null,
-  SetupChecklistRailButton: () => null,
 }))
 
 import { DesktopSidebarTiles, OPEN_ROWS_MIN_PX, TILES_FOLLOW_FOCUS_GROUP } from './DesktopSidebarTiles'

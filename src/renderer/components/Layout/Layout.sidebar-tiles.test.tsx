@@ -5,7 +5,7 @@
 // from the edge; no rail in any view). Home keeps its own sidebar in Desktop
 // mode: the tiles are the Agents view's only.
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
 import { forwardRef } from 'react'
 import { readFileSync } from 'node:fs'
@@ -22,9 +22,7 @@ vi.mock('../TopBar/TopBar', () => ({
 vi.mock('@/components/DesktopMode/DesktopDockHost', () => ({ DesktopDockHost: () => <nav data-testid="dock" /> }))
 vi.mock('@/components/DesktopMode/DesktopOverview', () => ({ DesktopOverviewControl: () => null }))
 vi.mock('@/components/DesktopMode/window-desktop', () => ({ useWindowDesktop: () => ({ room: null, key: null }) }))
-vi.mock('../Sidebar/IconRail', () => ({ default: () => <nav data-testid="icon-rail" /> }))
 vi.mock('@/components/DesktopMode/DesktopSidebarTiles', () => ({
-  DesktopRailTiles: () => <nav data-testid="rail-tiles" />,
   DesktopSidebarTiles: () => <div data-testid="sidebar-tiles" />,
 }))
 vi.mock('./NavTile', () => ({
@@ -55,6 +53,7 @@ vi.mock('./EdgePeek', () => ({
 }))
 
 import Layout from './Layout'
+import { useCollapsedStyleStore } from './collapsed-style'
 
 function homeShell(props: { sidebarTiles?: boolean }): React.JSX.Element {
   return (
@@ -76,6 +75,9 @@ function shell(props: { desktopMode?: boolean; isWorkspaceRoom?: boolean; sideba
     </Layout>
   )
 }
+
+// Collapsed as pictures has its own test (Layout.pictures-rail.test.tsx).
+beforeEach(() => useCollapsedStyleStore.setState({ style: 'hidden' }))
 
 afterEach(() => {
   cleanup()

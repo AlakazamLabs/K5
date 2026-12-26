@@ -17,18 +17,8 @@ import { showsNeedsYouRing } from '@/lib/agent-status'
 import ProjectAvatar from '@/components/Sidebar/ProjectAvatar'
 import { chamferCutFor } from '@/components/Thread/chamfer'
 import { ELLIPSIS } from '@/components/FileTree/middleEllipsis'
-import { PILL_BELOW, SELECTED_LINE_AT, TILE_LETTER_SCALE, underlineLength, TILE_RAIL_EXTRA_PX, cutRing, selectedLineColour, pillMarkPlace, pillMaxWidth, pillNameGap, tileMark, type TileMark, type TileMetrics } from '@/lib/desktop-mode/sidebar-tiles'
+import { PILL_BELOW, SELECTED_LINE_AT, TILE_LETTER_SCALE, underlineLength, cutRing, selectedLineColour, pillMarkPlace, pillMaxWidth, pillNameGap, tileMark, type TileMark, type TileMetrics } from '@/lib/desktop-mode/sidebar-tiles'
 import './desktop-sidebar-tiles.css'
-
-/** The rail is as wide as the window buttons (desktop-lights.css): the
- *  shell's rail width, which ends the buttons' own gap after the green one
- *  (`--k2-rail-w`, 78px, 84px where they are nudged in from a rounded
- *  corner), else the same rule here (the Windows strip, the web), never
- *  under today's 48px. */
-export const TILE_RAIL_BASE = 'var(--k2-rail-w, max(48px, calc(var(--dm-lights-end, 69px) + var(--dm-lights-gap, 9px))))'
-/** The tiles' rail: that width and TILE_RAIL_EXTRA_PX more (the window
- *  buttons keep their place at its left). */
-export const TILE_RAIL_WIDTH = `calc(${TILE_RAIL_BASE} + ${TILE_RAIL_EXTRA_PX}px)`
 
 /** The element's laid-out width (0 until measured), and its width inside
  *  its edge lines (clientWidth; 0 until measured). */
@@ -322,12 +312,6 @@ export interface TileViewProps {
   width: number
   nameGap: number
   padY: number
-  /** More for the accessible name (the Active zone's shortcut). */
-  extraLabel?: string | null
-  /** The zone's word before the name in the tip and the accessible name
-   *  ("Active · docs"), so a kept tile never reads as a copy of the tile
-   *  above it. */
-  zone?: string
   /** The server the row is on, as the server picker names it: a pill under
    *  the picture (the phone's Home grid), its whole name its own tip, and
    *  ", on <server>" in the tile's accessible name. */
@@ -343,9 +327,6 @@ export interface TileViewProps {
   action?: string | null
   /** More attributes for the tile's own button (the Home row's address). */
   attrs?: Record<string, string | undefined>
-  /** In a collapsed rail (by the rail's own style rule, no needs-you mark
-   *  or ring there). */
-  rail?: boolean
   /** The row's own colour (the agent's avatar colour): the selected line's.
    *  None: the accent. */
   color?: string | null
@@ -369,10 +350,9 @@ export function TileView(p: TileViewProps): React.JSX.Element {
   // The state in the marks' own words (the rows' tips): the tip and the
   // accessible name both carry it, so a hover says what the mark means.
   const said = [p.name, mark ? markTitle : '', unread && unread.count > 0 ? `${unread.count} unread${unread.muted ? ' (muted)' : ''}` : '', waiting > 0 ? `${waiting} waiting on you` : ''].filter(Boolean)
-  const lead = p.zone ? `${p.zone} · ` : ''
   const on = server ? `on ${server}` : ''
-  const label = lead + [...said, p.extraLabel ?? '', p.why || on].filter(Boolean).join(', ')
-  const tipText = lead + [...said, p.why || p.action || ''].filter(Boolean).join(' · ')
+  const label = [...said, p.why || on].filter(Boolean).join(', ')
+  const tipText = [...said, p.why || p.action || ''].filter(Boolean).join(' · ')
   return (
     <button
       type="button"
@@ -450,7 +430,7 @@ export function AgentTile({
       mark={mark}
       markTitle={mark === 'working' ? view.workingTitle || 'Working' : view.title}
       unread={unread && (unread.unread > 0 || unread.waiting > 0) ? { count: unread.unread, muted: !!unread.muted, waiting: unread.waiting } : null}
-      needsYou={showsNeedsYouRing(view)}
+      needsYou={showsNeedsYouRing(view) || (unread?.waiting ?? 0) > 0}
       onOpen={() => onOpen(project)}
       onContextMenu={(e) => onContextMenu(e, project.id)}
       color={project.color}

@@ -1,9 +1,10 @@
-// The hidden sidebar's edge peek: with the sidebar collapsed, in every view
-// (Home and the Server view; there is no small rail), nothing is drawn at
-// the left; the pointer resting at the window's left edge slides the open
-// sidebar in over the page, and it goes again a moment after the pointer
-// leaves it. This file is the rules,
-// pure and on injected timers (EdgePeek.tsx wires them to the DOM):
+// The collapsed sidebar's opening and closing, in every view (Home and the
+// Server view). Hidden (EdgePeek.tsx), nothing is drawn at the left and the
+// zone is a strip at the window's left edge; as pictures (PicturesRail.tsx),
+// the zone is the whole slim rail. The pointer resting in the zone slides the
+// open sidebar over the page, and it goes again a moment after the pointer
+// leaves it. This file is the rules, pure and on injected timers
+// (peek-hooks.ts wires them to the DOM):
 //
 //   - Opening: the pointer rests in the edge zone for EDGE_DWELL_MS. Passing
 //     through (in and out before that), or moving fast inside it, doesn't
@@ -117,6 +118,7 @@ export class EdgePeekController {
   private readonly holds = new Set<string>()
   private last: EdgeSample | null = null
   private pickedAt: number | null = null
+  private pressing = false
   private readonly timers: EdgePeekTimers
   private readonly busy: () => boolean
 
@@ -200,6 +202,26 @@ export class EdgePeekController {
     this.setOpen(true)
   }
 
+  /** Open because of `key` (focus came into it): held as long as it is. */
+  openFor(key: string): void {
+    this.stopDwell()
+    this.holds.add(key)
+    this.setOpen(true)
+  }
+
+  /** A press in the zone, before it opened: it doesn't open under it. Let go
+   *  with the pointer still resting there, the wait starts again. */
+  pressed(): void {
+    this.pressing = true
+    this.stopDwell()
+  }
+
+  released(): void {
+    if (!this.pressing) return
+    this.pressing = false
+    if (this.inZone && !this.isOpen && !this.dismissedInZone) this.startDwell()
+  }
+
   /** An agent was picked. `mouse`: the last press wasn't a finger's or a
    *  pen's. Over it, a mouse keeps it open, and nothing else does. */
   picked(mouse = true, now = performance.now()): void {
@@ -250,6 +272,7 @@ export class EdgePeekController {
 
   private startDwell(): void {
     this.stopDwell()
+    if (this.pressing) return
     this.dwell = this.timers.set(() => {
       this.dwell = null
       if (this.inZone) this.setOpen(true)

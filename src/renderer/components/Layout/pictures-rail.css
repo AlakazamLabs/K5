@@ -1,0 +1,338 @@
+/* The collapsed sidebar as pictures (PicturesRail.tsx has the rules). The
+   slot takes the slim rail's width in Layout's row; the panel in it grows
+   over the page. The sidebar inside is laid out at its open width all the
+   time, so growing the panel moves nothing in it. */
+[data-pictures-rail] {
+  position: relative;
+  flex: none;
+  /* As wide as the pictures' column (PicturesRail.tsx); wider only under
+     macOS's window buttons, in Desktop mode (below). */
+  --rail-w: var(--rail-pictures-w);
+  width: var(--rail-w);
+  /* What fades with the move (picture-flight.ts has the move itself). */
+  --rail-slide: var(--motion-duration-medium);
+}
+
+/* What is claimed over Browser pages: its final size from the first frame.
+   Only the panel takes the pointer. */
+[data-rail-box] {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--rail-w);
+  pointer-events: none;
+}
+:is([data-rail-open], [data-rail-moving]) > [data-rail-box] { width: var(--rail-open-w); }
+
+[data-rail-panel] {
+  position: relative;
+  height: 100%;
+  width: var(--rail-w);
+  pointer-events: auto;
+}
+[data-rail-open] [data-rail-panel] { width: var(--rail-open-w); }
+
+/* The tile cuts the sidebar off at its own edge and never scrolls sideways
+   (focus and scrollIntoView would move an `overflow: hidden` box). Over the
+   page it is raised, and nothing of the page shows through it. */
+[data-rail-panel] > [data-nav-tile] {
+  overflow: hidden;
+  overflow: clip;
+}
+[data-rail-panel]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--rail-corner, 0px);
+  box-shadow: var(--shadow-3);
+  background: var(--color-bg);
+  opacity: 0;
+  transition: opacity var(--rail-slide) var(--motion-ease-standard);
+}
+html[data-style="glass"] [data-rail-panel] { --rail-corner: var(--radius-box); }
+[data-rail-open] [data-rail-panel]::before { opacity: 1; }
+
+[data-rail-host] {
+  position: relative;
+  height: 100%;
+  width: var(--rail-inner-w);
+}
+[data-rail-inner] {
+  position: relative;
+  height: 100%;
+}
+
+/* The one button, centred over the pictures in the sidebar's top row (36px,
+   lib/tab-strip.ts); the row's own words start after it. */
+[data-rail-host] > [data-show-sidebar] {
+  position: absolute;
+  z-index: 2;
+  top: 2px;
+  left: calc((var(--rail-pictures-w) - 1px - 32px) / 2);
+}
+/* The top row's line, the same one slim and slid out (there the row draws it
+   too, in the same place). */
+[data-rail-host]::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  top: 35px;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--color-border);
+  pointer-events: none;
+}
+/* The control in the row under it: search, or Home's "…". */
+[data-rail-second] {
+  position: absolute;
+  z-index: 2;
+  top: 38px;
+  left: calc((var(--rail-pictures-w) - 1px - 32px) / 2);
+}
+[data-rail-inner] :is([data-rail-search-row], [data-desktop-sidebar-tiles] [data-nav-top-row], [data-group-name-header]) { padding-left: calc(var(--rail-pictures-w) - 8px); }
+[data-rail-inner] > [data-desktop-sidebar-tiles] { padding-top: 36px; }
+/* That button is the sidebar's » here. */
+[data-rail-inner] :is([data-nav-collapse-slot], [data-home-header] [data-nav-collapse]) { display: none; }
+
+/* Slim (`data-rail-slim`, on the sidebar's own box, so a copy of it keeps the
+   look): only the pictures. What is left out keeps its room, fades, and is
+   out of the tab order and the accessibility tree. */
+[data-rail-slim] :is(
+  [data-server-sidebar] > :not([data-rail-keep]),
+  [data-rail-section-head] > :not([data-rail-rule]),
+  [data-active-bar] > button,
+  [data-home-sidebar] > :not([data-home-list-stage], [data-rail-keep]),
+  [data-server-sidebar] [data-rail-out],
+  [data-home-row-caption],
+  [data-rail-joined-caption],
+  [data-home-empty],
+  [data-same-server],
+  [data-nav-worktree-row],
+  [data-row-divider],
+  [data-resize-edge]
+) {
+  opacity: 0;
+  visibility: hidden;
+}
+[data-rail-slim] [data-agent-row] > :not([data-agent-row-avatar]) { opacity: 0; }
+/* One that joined under the pins (Sidebar/JoinedPictures.tsx): a short fade
+   in, and out before it goes. */
+@keyframes rail-join { from { opacity: 0; } }
+[data-rail-joined-agent] {
+  animation: rail-join var(--motion-duration-fast) var(--motion-ease-standard);
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
+}
+[data-rail-joined-agent][data-leaving] { opacity: 0; }
+/* They keep to the list's visible part, clear of its fading ends, whichever
+   way it is scrolled; the list's own colour under them. */
+[data-rail-joined] {
+  position: sticky;
+  z-index: 2;
+  top: 40px;
+  bottom: 40px;
+  background: var(--tile-fill, var(--color-bg-surface));
+}
+[data-rail-joined-caption] { transition: opacity var(--motion-duration-fast) var(--motion-ease-standard); }
+[data-rail-joined-caption][data-answered] { opacity: 0; }
+[data-dsl-list] > [data-rail-joined] { flex: none; }
+[data-rail-joined-rows] {
+  max-height: calc(var(--rail-h, 0px) * 0.35);
+  overflow: hidden auto;
+}
+
+/* The slim list's ends in Glass: a plain fade. The open list's blur would
+   smear a cut picture into a glow. */
+html[data-style="glass"] [data-rail-slim] [data-scroll-edges]:is([data-edge-top], [data-edge-bottom]) > [data-scroll-edge] { display: none; }
+html[data-style="glass"] [data-rail-slim] [data-scroll-edges] {
+  --rail-fade-top: 0px;
+  --rail-fade-bottom: 0px;
+}
+html[data-style="glass"] [data-rail-slim] [data-scroll-edges][data-edge-top="1"] { --rail-fade-top: 40px; }
+html[data-style="glass"] [data-rail-slim] [data-scroll-edges][data-edge-bottom="1"] { --rail-fade-bottom: 40px; }
+html[data-style="glass"] [data-rail-slim] [data-scroll-edges] > [data-scroll-edges-list] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black var(--rail-fade-top), black calc(100% - var(--rail-fade-bottom)), transparent);
+  mask-image: linear-gradient(to bottom, transparent, black var(--rail-fade-top), black calc(100% - var(--rail-fade-bottom)), transparent);
+}
+
+/* The upright group icons: whole ones only, the chevrons say there are more. */
+[data-rail-foot] [data-group-bar-fade] { display: none; }
+[data-rail-foot] [data-group-bar-scroller] { scroll-snap-type: y mandatory; }
+[data-rail-foot] [data-group-id] { scroll-snap-align: start; }
+
+/* The short rules of the column (RailRule.tsx), over the pictures' centre.
+   Slid out, the open list's own lines are there instead. */
+[data-rail-rule] {
+  position: absolute;
+  z-index: 1;
+  left: calc((var(--rail-pictures-w) - 1px - 20px) / 2);
+  opacity: 0;
+  pointer-events: none;
+}
+[data-rail-slim] [data-rail-rule] { opacity: 1; }
+[data-rail-slim] [data-leaving] > [data-rail-rule] {
+  opacity: 0;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
+}
+[data-rail-rule="pins"] { margin-top: -13px; }
+[data-rail-rule="joined"] { top: 13px; }
+[data-rail-rule="section"] { top: calc(50% - 0.5px); }
+[data-rail-rule="active"] { top: 13px; }
+
+/* Active while slim: each row's picture and its number, side by side in the
+   middle of the column, at the height it has in the open bar. The row is as
+   wide as the rail to press. */
+[data-rail-slim] [data-active-bar] { border-color: transparent; border-image: none !important; }
+[data-rail-slim] [data-active-rows] { padding-inline: 0; }
+[data-rail-slim] [data-active-row] {
+  width: calc(var(--rail-w) - 1px);
+  padding-inline: 15px 0;
+  gap: 6px;
+}
+/* Slid out, the picture is at the same place: 15px in (the rows' own 4). */
+[data-rail-inner]:not([data-rail-slim]) [data-active-row] { padding-left: 11px; }
+[data-rail-slim] [data-active-row] :is([data-active-name], [data-slot]:not([data-slot="number"])) { display: none !important; }
+[data-rail-slim] [data-active-row] [data-slot="number"] {
+  width: auto !important;
+  min-width: 1ch;
+  margin-left: 0 !important;
+  opacity: 1 !important;
+  color: var(--color-text-primary);
+}
+/* The line under the kept ones, short here (Glass's own fades out at its ends:
+   nothing would be left of it). */
+[data-rail-slim] [data-active-split] {
+  width: 20px;
+  margin-inline: 20px;
+  border-color: var(--color-divider) !important;
+  border-image: none !important;
+}
+/* A window too short for all of it: the list keeps three pictures, Active
+   gives way and scrolls. */
+[data-rail-inner] [data-server-sidebar] > [data-active-bar] { flex-shrink: 1; min-height: 53px; }
+
+/* A slim row's button is as wide as the rail, so its focus ring is whole
+   (the words cut off, or the ring would go round them). It
+   narrows once the panel has closed, so nothing in it is seen to change. */
+[data-rail-slim] [data-agent-row] {
+  width: calc(var(--rail-w) - 1px);
+  overflow: hidden;
+  overflow: clip;
+}
+
+/* The keyboard's ring round a slim row: whole, and centred on the picture
+   (inside the tile's edge lines; an agent's row starts after its 2px bar). */
+[data-rail-slim] :is([data-agent-row], [data-active-row])[data-k2-focus]:focus-visible::after {
+  right: auto;
+  width: calc(var(--rail-pictures-w) - 1px - 4px);
+}
+[data-rail-slim] [data-active-row][data-k2-focus]:focus-visible::after { left: 2px; }
+
+/* The foot while slim, centred on the pictures; the + is as high as the open
+   footer's. Home's is in the column, under its list (HomeRailFoot.tsx); the
+   Server view's lies over the open footer, which keeps its place unseen, so
+   Active above it doesn't move (ServerRailParts.tsx). */
+[data-rail-foot] {
+  z-index: 2;
+  flex: none;
+  width: calc(var(--rail-pictures-w) - 1px);
+  padding-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+[data-rail-foot="server"] {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+}
+[data-rail-slim] [data-home-list-stage] { min-height: 147px; }
+/* Slid out, Home's list may be shorter to scroll than it was over the rail's
+   taller foot: it keeps the room to stay where it is (PicturesRail.tsx). */
+[data-rail-inner] [data-home-list] { margin-bottom: var(--rail-scroll-room, 0px); }
+
+/* The unread dot on a slim picture: the tiles' plain dot, in the gap left of
+   the picture, clear of the needs-you ring (3px out). */
+[data-rail-inner] [data-agent-row-avatar] { position: relative; }
+[data-rail-unread] {
+  position: absolute;
+  left: -11px;
+  top: 13px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-accent-fill);
+  opacity: 0;
+  pointer-events: none;
+}
+html[data-scheme="dark"] [data-rail-unread] { background: var(--color-accent); }
+[data-rail-inner] [data-agent-row-avatar] > [data-rail-unread="muted"] { background: var(--color-text-muted); }
+[data-rail-slim] [data-rail-unread] { opacity: 1; }
+[data-rail-moving] [data-rail-unread] { transition: opacity var(--rail-slide) var(--motion-ease-standard); }
+
+/* Beside the slim rail, over the page: level with the sidebar's top row. */
+[data-rail-aside] {
+  position: absolute;
+  z-index: 140;
+  top: 0;
+  left: 100%;
+  pointer-events: none;
+}
+[data-desktop-shell][data-lights="sidebar"] [data-rail-aside] { top: var(--k2-topbar-height, 38px); }
+
+/* The tiles' move (picture-flight.ts): over the sidebar, cut off by the
+   tile; the real pictures wait unseen where they land. */
+[data-picture-flight] {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+[data-picture-flight-still],
+[data-picture-flight-list] {
+  position: absolute;
+  inset: 0;
+}
+[data-picture-flying] { visibility: hidden !important; }
+/* The open agent's band and bar in a list: drawn once, under the words, all
+   the way (picture-flight.ts). */
+[data-picture-flight-bands] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+[data-band-flying] {
+  background: transparent !important;
+  border-left-color: transparent !important;
+}
+:is([data-band-flying], [data-band-landed]) { transition: none !important; }
+/* A tile's server and status go with the words, before its picture leaves. */
+[data-picture-flight-still] [data-picture-flying] :is(.dsl-chip, .dsl-mark) { visibility: visible; }
+
+/* Reduced motion: nothing slides; what comes and goes fades. */
+@media (prefers-reduced-motion: reduce) {
+  [data-rail-joined-agent],
+  [data-rail-joined-caption] { transition: none; animation: none; }
+}
+
+/* Desktop mode's grid: the rail runs to the top, its content under the
+   window buttons' strip, as the pinned sidebar's does (desktop-lights.css). */
+[data-desktop-shell][data-rail-pictures][data-rail-pictures] > [data-pictures-rail]:first-child { grid-area: 1 / 1 / -2 / 2; }
+[data-desktop-shell][data-lights="sidebar"] [data-rail-panel] > [data-nav-tile] { padding-top: var(--k2-topbar-height, 38px); }
+/* The strip. macOS: over the top of the rail, where the native buttons stay
+   (nothing hides them), so there, and only there, the rail is as wide as
+   they need: it ends their own gap after the green one (78px in Terminal,
+   84px in Glass at 100%, desktop-lights.css). The button and the pictures
+   start below them, at the places they have in the open sidebar. Slid out,
+   the sidebar lies over the strip, under the buttons. */
+[data-desktop-shell][data-rail-pictures="buttons"] [data-pictures-rail] {
+  --rail-w: max(var(--rail-pictures-w), calc(var(--dm-lights-end) + var(--dm-lights-gap)));
+}
+/* Linux: over the desktop, as with the peek, above the slid-out sidebar
+   (EDGE_PEEK_Z). */
+[data-desktop-shell][data-rail-pictures=""][data-sidebar-top] > [data-desktop-sidebar-top] {
+  grid-area: 1 / 2 / 2 / 3;
+  width: auto;
+  min-width: 0;
+  z-index: 141;
+}
+[data-desktop-shell][data-rail-pictures=""][data-sidebar-top] > [data-call-tile-area] { grid-area: 2 / 2 / 3 / 3; }

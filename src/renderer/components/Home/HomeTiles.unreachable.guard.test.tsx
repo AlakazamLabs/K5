@@ -108,7 +108,7 @@ describe('guard: an unreachable entry fades its picture only', () => {
     const src = read('../Sidebar/Sidebar.tsx')
     expect(read('../../globals.css')).toMatch(/\[data-nav-agent-row\]:not\(\[data-zen-root\] \*, \[data-k2-thread-zen\] \*\),[\s\S]{0,900}--color-text-muted: var\(--color-text-secondary\);/)
     expect(src).not.toMatch(/\$\{dimmed \? ' opacity-60' : ''\}`\}\n\s+style=\{\{\n\s+borderLeft/)
-    expect(src).toContain("<div className={`flex items-center flex-shrink-0 self-center${dimmed ? ' opacity-60' : ''}`} data-agent-row-avatar=\"\">{avatar}</div>")
+    expect(src).toContain("<div className={`flex items-center flex-shrink-0 self-center${faded ? ' opacity-60' : ''}`} data-agent-row-avatar=\"\">{avatar}")
     expect(src).toContain("${dimmed ? 'text-[var(--color-text-secondary)]' : 'text-[var(--color-text-primary)]'}")
   })
 

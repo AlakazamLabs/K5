@@ -57,11 +57,10 @@ vi.mock('@/components/Sidebar/Sidebar', async (orig) => ({
 vi.mock('@/components/SetupChecklist/SetupChecklist', async (orig) => ({
   ...(await orig<object>()),
   SetupChecklist: () => null,
-  SetupChecklistRailButton: () => null,
 }))
 vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<object>()), GrokBotSidebarSection: () => null }))
 
-import { DesktopRailTiles, DesktopSidebarTiles } from './DesktopSidebarTiles'
+import { DesktopSidebarTiles } from './DesktopSidebarTiles'
 import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
@@ -125,39 +124,6 @@ const groupsOn = (): void => {
   } as unknown as ProjectsPatch)
 }
 
-// ── The end of Glass's collapsed rail ───────────────────────────────────
-
-describe("desktop sidebar tiles: the collapsed rail's end", () => {
-  it('guard: the bottom fade is one band the list reads (a custom property in the mask)', () => {
-    const body = tilesCss().find(([sel]) => sel === '.dsl-root .dsl-rail-scroll')?.[1]
-    expect(body, "the rail's fade rule").toBeTruthy()
-    expect(prop(body!, '--dsl-fade-end') ?? '(none)').toMatch(/^\d+px$/)
-    for (const p of ['-webkit-mask-image', 'mask-image']) expect(prop(body!, p) ?? '(none)', p).toContain('calc(100% - var(--dsl-fade-end))')
-  })
-
-  it('guard: Glass: the list ends past the fade band plus the foot\'s gap, so the last tile and its name clear it', () => {
-    const band = Number(/^(\d+)px$/.exec(prop(tilesCss().find(([sel]) => sel === '.dsl-root .dsl-rail-scroll')![1], '--dsl-fade-end') ?? '')?.[1])
-    const body = tilesCss().find(([sel]) => sel === '.dsl-root .dsl-rail-list')?.[1]
-    expect(body, "the rail list's end rule").toBeTruthy()
-    const m = /^calc\(var\(--dsl-fade-end\) \+ (\d+)px\)$/.exec(prop(body!, 'padding-bottom') ?? '')
-    expect(m, 'padding-bottom: the fade band plus a gap').toBeTruthy()
-    // The foot's own top gap (pt-1.5, 6px).
-    expect(Number(m![1])).toBeGreaterThanOrEqual(6)
-    expect(band + Number(m![1])).toBeGreaterThan(18)
-    const { container } = render(<DesktopRailTiles />)
-    const list = container.querySelector<HTMLElement>('[data-desktop-rail-scroll] > div')!
-    expect(list.classList.contains('dsl-rail-list')).toBe(true)
-    // The end comes from the stylesheet, not a fixed number on the element.
-    expect(list.style.paddingBottom).toBe('')
-  })
-
-  it("guard: Terminal keeps its rail's end (18px)", () => {
-    const body = tilesCss().find(([sel]) => sel === 'html[data-style="terminal"] .dsl-root .dsl-rail-list')?.[1]
-    expect(body, "Terminal's rail list rule").toBeTruthy()
-    expect(prop(body!, 'padding-bottom')).toBe('18px')
-  })
-})
-
 // ── A tile's tip carries its state ──────────────────────────────────────
 
 describe("desktop sidebar tiles: a tile's tip says its state", () => {
@@ -166,7 +132,7 @@ describe("desktop sidebar tiles: a tile's tip says its state", () => {
       website: { ...IDLE, status: 'needs-you', title: 'Needs you' },
       docs: { ...IDLE, working: true, workingTitle: 'Working' },
     }
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     const tile = (id: string): HTMLElement => container.querySelector<HTMLElement>(`[data-sidebar-tile="${id}"]`)!
     expect(tile('website').getAttribute('title')).toBe('website · Needs you')
     expect(tile('docs').getAttribute('title')).toBe('docs · Working')
@@ -178,7 +144,7 @@ describe("desktop sidebar tiles: a tile's tip says its state", () => {
   it('guard: unread counts are in the tip too, as in the accessible name', () => {
     state.views = { docs: { ...IDLE, working: true, workingTitle: 'Working' } }
     state.unread = { docs: { unread: 2, muted: false } }
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     const docs = container.querySelector<HTMLElement>('[data-sidebar-tile="docs"]')!
     expect(docs.getAttribute('title')).toBe('docs · Working · 2 unread')
     expect(docs.getAttribute('aria-label')).toContain('2 unread')
@@ -189,7 +155,7 @@ describe("desktop sidebar tiles: a tile's tip says its state", () => {
     const full = 'research-notes-archive'
     useProjectsStore.setState({ projects: [project('docs', 0, 0), { ...project('r', 0, 1), name: full }] } as unknown as ProjectsPatch)
     state.views = { docs: { ...IDLE, working: true, workingTitle: 'Working' }, r: { ...IDLE, working: true, workingTitle: 'Working' } }
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     expect(container.querySelector('[data-sidebar-tile="docs"]')!.hasAttribute('title')).toBe(false)
     expect(container.querySelector('[data-sidebar-tile="r"]')!.getAttribute('title')).toBe(`${full} · Working`)
   })
@@ -218,30 +184,6 @@ describe('Glass: one selection look in both schemes', () => {
   it("guard: the selected tile's edge is the same token in dark and light: the accent as text", () => {
     expect(selEdgeFor('glass', 'dark')).toBe('var(--color-accent-text)')
     expect(selEdgeFor('glass', 'light')).toBe('var(--color-accent-text)')
-  })
-
-  const modeCss = (): Array<[string, string]> => cssRules('desktop-mode.css')
-  const RAIL_SEL = 'html[data-style="glass"] [data-desktop-shell] .icon-rail-active[aria-current="true"]'
-
-  it("guard: Home's rail in the mode: one rounded plate with the accent edge, no agent bar, in both schemes", () => {
-    const body = modeCss().find(([sel]) => sel === RAIL_SEL)?.[1]
-    expect(body, "Glass's selected rail item rule").toBeTruthy()
-    expect(prop(body!, 'border-left-width')).toBe('0')
-    expect(prop(body!, 'border-radius')).toBe('var(--radius-selector)')
-    expect(prop(body!, 'background')).toBe('var(--color-wash-2)')
-    expect(prop(body!, 'box-shadow')).toBe('inset 0 0 0 1px var(--color-accent-text)')
-    // Light: the rows' light wash (as the tiles' plate); the edge is the same.
-    const light = modeCss().find(([sel]) => sel === RAIL_SEL.replace('[data-style="glass"]', '[data-style="glass"][data-scheme="light"]'))?.[1]
-    expect(light, "Glass light's plate rule").toBeTruthy()
-    expect(prop(light!, 'background')).toBe('var(--color-wash-3)')
-    expect(light!).not.toMatch(/box-shadow|border/)
-  })
-
-  it("guard: with no bar, the needs-you ring stays round on the selected rail item (3px in, as unselected)", () => {
-    const body = modeCss().find(([sel]) => sel === 'html[data-style="glass"] [data-desktop-shell] [data-rail-needs-you][aria-current="true"]::after')?.[1]
-    expect(body, "Glass's selected needs-you ring rule").toBeTruthy()
-    expect(prop(body!, 'left')).toBe('3px')
-    expect(prop(body!, 'right')).toBe('3px')
   })
 })
 

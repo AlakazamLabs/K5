@@ -1,6 +1,6 @@
 // Add and Remove Workspace go through their dialogs. The dialogs are
 // mounted once, in App, and every "Add Workspace" / "Remove Workspace" in
-// the sidebar, the icon rail and Settings opens them through their stores
+// the sidebar and Settings opens them through their stores
 // (the dialogs then add or remove; their own tests cover that). Source
 // inspection: a render of App would need its whole mock surface to show
 // that a JSX mount point exists.
@@ -21,10 +21,10 @@ describe('Add / Remove Workspace dialogs', () => {
     expect(count(app, '<RemoveWorkspaceDialog />')).toBe(1)
   })
 
-  it('the sidebar and the icon rail open both dialogs through their stores', () => {
-    for (const file of ['components/Sidebar/Sidebar.tsx', 'components/Sidebar/IconRail.tsx']) {
+  it('the sidebar opens both dialogs through their stores', () => {
+    for (const file of ['components/Sidebar/Sidebar.tsx']) {
       // The sidebar's row menu (Remove Workspace) is its own module.
-      const s = file === 'components/Sidebar/Sidebar.tsx' ? src(file) + src('components/Sidebar/agent-row-menu.ts') : src(file)
+      const s = src(file) + src('components/Sidebar/agent-row-menu.ts')
       expect(s, file).toContain('useAddWorkspaceDialogStore.getState().open({')
       expect(s, file).toContain('useRemoveWorkspaceDialogStore.getState().open({')
       // The removal itself is the dialog's, after the person picks a mode.

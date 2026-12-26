@@ -129,11 +129,9 @@ function connectedWorkspaceFor(row: HomeRow): { id: string } | null {
   return findWorkspaceForRow(useProjectsStore.getState().projects, row)
 }
 
-/** Bring a row into view: the nav's row, else the collapsed rail's icon. */
+/** Bring a row into view (in the open nav and in the slim rail alike). */
 export function scrollHomeRowIntoView(address: string, doc: Document = document): void {
-  const match = (attr: string): Element | null =>
-    Array.from(doc.querySelectorAll(`[${attr}]`)).find((el) => el.getAttribute(attr) === address) ?? null
-  const el = match('data-home-row') ?? match('data-home-rail-row')
+  const el = Array.from(doc.querySelectorAll('[data-home-row]')).find((r) => r.getAttribute('data-home-row') === address)
   el?.scrollIntoView?.({ block: 'nearest' })
 }
 

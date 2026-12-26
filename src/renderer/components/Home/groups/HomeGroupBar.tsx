@@ -41,6 +41,7 @@ import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon } fro
 import { K2_ICON_STROKE } from '@/components/icons/K2Icons'
 import { SWIPE_COMMIT_AT, type SwipeProgress } from '@/lib/group-swipe'
 import { useGroupSwipeStore } from '@/hooks/useGroupSwipe'
+import { RailGlyph } from '@/components/Layout/RailButton'
 import { GroupGlyph } from './GroupGlyph'
 import {
   GROUP_BAR_GAP_PX,
@@ -330,6 +331,7 @@ export default function HomeGroupBar({
                 key={g.id}
                 type="button"
                 data-group-id={g.id}
+                data-rail-part={`group:${g.id}`}
                 data-current={current ? '' : undefined}
                 data-pending={g.id === pendingId ? '' : undefined}
                 data-swipe-role={headingId ? (current ? 'from' : g.id === headingId ? 'to' : undefined) : undefined}
@@ -385,7 +387,9 @@ export default function HomeGroupBar({
                   }
                 }}
               >
-                <GroupGlyph icon={g.icon} index={i} size={iconPx} bare />
+                <RailGlyph>
+                  <GroupGlyph icon={g.icon} index={i} size={iconPx} bare />
+                </RailGlyph>
               </button>
             )
           })}

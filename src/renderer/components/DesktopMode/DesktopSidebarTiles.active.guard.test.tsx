@@ -40,10 +40,8 @@ vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<o
 vi.mock('@/components/SetupChecklist/SetupChecklist', async (orig) => ({
   ...(await orig<object>()),
   SetupChecklist: () => null,
-  SetupChecklistRailButton: () => null,
 }))
 
-import { DesktopRailTiles } from './DesktopSidebarTiles'
 import { ShortcutRangeHint } from '@/components/Sidebar/ShortcutRangeHint'
 import { NumberColumn } from '@/components/AgentStatus/AgentStatusCluster'
 import { useProjectsStore } from '@/stores/projects'
@@ -91,46 +89,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
-})
-
-describe('desktop sidebar: the collapsed Active zone names itself', () => {
-  it('guard: the rail\'s Active zone sits under a rule with a small "Active" label before its tiles', () => {
-    const { container } = render(<DesktopRailTiles />)
-    const zone = container.querySelector<HTMLElement>('[data-desktop-rail-active]')!
-    expect(zone).not.toBeNull()
-    expect(zone.className).toMatch(/(^|\s)border-t(\s|$)/)
-    const label = zone.querySelector<HTMLElement>('[data-dsl-active-label]')
-    expect(label, 'a visible label in the zone').not.toBeNull()
-    // The nav's own section label (its small-label size and muted ink).
-    const word = label!.querySelector<HTMLElement>('[data-nav-section-label]')
-    expect(word?.textContent).toBe('Active')
-    // The group already says "Active" to a screen reader: the label is not read twice.
-    expect(label!.getAttribute('aria-hidden')).toBe('true')
-    // Above the first tile, in the same column.
-    const first = zone.querySelector<HTMLElement>('[data-sidebar-tile]')!
-    expect(label!.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(label!.parentElement).toBe(first.parentElement)
-  })
-
-  it('guard: an Active tile says "Active · <name>" in its tip and its accessible name; the big tiles do not', () => {
-    const { container } = render(<DesktopRailTiles />)
-    const zone = container.querySelector<HTMLElement>('[data-desktop-rail-active]')!
-    const docs = zone.querySelector<HTMLElement>('[data-sidebar-tile="docs"]')!
-    expect(docs.getAttribute('title')).toBe('Active · docs')
-    expect(docs.getAttribute('aria-label')).toMatch(/^Active · docs(,|$)/)
-    const support = zone.querySelector<HTMLElement>('[data-sidebar-tile="support"]')!
-    expect(support.getAttribute('aria-label')).toMatch(/^Active · support(,|$)/)
-    const big = container.querySelector<HTMLElement>('[data-desktop-rail-scroll] [data-sidebar-tile="docs"]')!
-    expect(big.getAttribute('aria-label')).toMatch(/^docs(,|$)/)
-    expect(big.getAttribute('title')).toBe('docs')
-  })
-
-  it('guard: with tips off, an Active tile keeps "Active · <name>" in its accessible name', () => {
-    useHoverTipsStore.setState({ shown: false })
-    const { container } = render(<DesktopRailTiles />)
-    const docs = container.querySelector<HTMLElement>('[data-desktop-rail-active] [data-sidebar-tile="docs"]')!
-    expect(docs.getAttribute('aria-label')).toMatch(/^Active · docs(,|$)/)
-  })
 })
 
 describe("desktop sidebar: the open Active drawer's hint and numbers", () => {

@@ -178,6 +178,11 @@ export function HomeChatHomeRow({ home, row, index }: { home: Home; row: HomeRow
         }}
         onContextMenu={(e) => void homeChatRowMenu(e, home, row, target, also, hosts)}
         title={title}
+        picture={{
+          server: showChip ? place : null,
+          why: homeChatWhy(host, place),
+          unread: badge.kind === 'none' ? null : { count: badge.kind === 'count' ? badge.n : 1, muted: false },
+        }}
         avatar={
           target.kind === 'person' ? (
             // Their initials in their colour, an agent avatar's shape.

@@ -15,6 +15,7 @@ import { forwardRef, useRef } from 'react'
 import { Button, cx } from '@/components/ui'
 import { SearchField } from '@/components/ui/SearchField'
 import { NAV_FOOTER_ROW_CLASS, NavFooterPlus } from '@/components/Sidebar/NavFooterButton'
+import { RailGlyph } from '@/components/Layout/RailButton'
 import { useCommandPaletteStore } from '@/stores/command-palette'
 import { useHomeAddPickerStore } from './home-room'
 
@@ -42,10 +43,10 @@ function openPaletteFrom(field: HTMLElement | null, text: string): void {
 }
 
 /** The ⌘K field: looks like a search field, opens the palette. */
-export function NavPaletteField({ className }: { className?: string }): React.JSX.Element {
+export function NavPaletteField({ className, height = 32 }: { className?: string; height?: number }): React.JSX.Element {
   const ref = useRef<HTMLInputElement>(null)
   return (
-    <span className={cx('relative flex min-w-0 flex-1 items-center', className)} data-home-palette-field="">
+    <span className={cx('relative flex min-w-0 flex-1 items-center', className)} data-home-palette-field="" data-rail-part="search">
       <SearchField
         ref={ref}
         type="text"
@@ -59,7 +60,7 @@ export function NavPaletteField({ className }: { className?: string }): React.JS
         spellCheck={false}
         escapeClears={false}
         className="w-full"
-        style={NAV_PALETTE_FIELD_STYLE}
+        style={height === 32 ? NAV_PALETTE_FIELD_STYLE : ({ ...NAV_PALETTE_FIELD_STYLE, '--control-search-height': `${height}px` } as React.CSSProperties)}
         data-home-palette-input=""
         onChange={(e) => {
           const text = e.target.value
@@ -102,6 +103,7 @@ export const HomeAddButton = forwardRef<
       data-frost-shape="round"
       data-nav-control=""
       data-home-add-open={place}
+      data-rail-part={place === 'footer' ? 'add' : undefined}
       data-tour={place === 'footer' ? 'home-add' : undefined}
       aria-label={label}
       title={title}
@@ -109,7 +111,9 @@ export const HomeAddButton = forwardRef<
       className={cx('flex h-8 w-8 flex-shrink-0 items-center justify-center p-0!', className)}
       onClick={(e) => useHomeAddPickerStore.getState().setOpen(true, e.currentTarget)}
     >
-      <NavFooterPlus />
+      <RailGlyph>
+        <NavFooterPlus />
+      </RailGlyph>
     </Button>
   )
 })

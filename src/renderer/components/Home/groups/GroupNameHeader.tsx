@@ -12,6 +12,7 @@
 
 import { EllipsisIcon } from 'lucide-react'
 import { K2_ICON_PX, K2_ICON_STROKE } from '@/components/icons/K2Icons'
+import { RailGlyph } from '@/components/Layout/RailButton'
 import { DrawerHeaderButton } from '@/components/Layout/DrawerTabBarToggle'
 import { DoubleChevron } from '@/components/Sidebar/SidebarCollapseButton'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
@@ -77,8 +78,10 @@ export default function GroupNameHeader({ name, count, onEdit }: GroupNameHeader
           {count}
         </span>
       </span>
-      <DrawerHeaderButton label={`Edit groups (${name})`} shape="glyph" aria-haspopup="dialog" data-group-edit-open="" onClick={() => onEdit()}>
-        <EllipsisIcon size={K2_ICON_PX} strokeWidth={K2_ICON_STROKE} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true" focusable="false" />
+      <DrawerHeaderButton label={`Edit groups (${name})`} shape="glyph" aria-haspopup="dialog" data-group-edit-open="" data-rail-part="edit" onClick={() => onEdit()}>
+        <RailGlyph>
+          <EllipsisIcon size={K2_ICON_PX} strokeWidth={K2_ICON_STROKE} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true" focusable="false" />
+        </RailGlyph>
       </DrawerHeaderButton>
       <NavCollapseHeaderButton />
     </div>

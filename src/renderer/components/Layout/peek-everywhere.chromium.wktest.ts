@@ -48,12 +48,16 @@ const STUBS: Record<string, string> = {
     export const DesktopSidebarTop = () => h('div', { 'data-desktop-sidebar-top': '', 'data-stoplight-spacer': '', style: { height: '38px' } })
     export const desktopLightsPlace = () => 'sidebar'
     export const hasDesktopSidebarTop = () => true
+    export const desktopLightsOverSidebar = () => true
   `,
   '@/components/DesktopMode/DesktopSidebarTiles': `import { createElement as h } from 'react'; export const DesktopSidebarTiles = () => h('div', { 'data-tiles': '' })`,
   '@/lib/desktop-mode/sidebar-tiles': `export const TILE_OPEN_EXTRA_PX = 8`,
   '@/stores/sidebar-tiles-extra': `export const useSidebarTilesExtraStore = { getState: () => ({ set: () => {} }) }`,
   './edge-peek-needs-you': `export const useNeedsYouNames = () => ''; export const needsYouTip = () => undefined`,
   '@/lib/page-layers': `export const setPageStrip = () => {}`,
+  // Hidden is the style measured here; the pictures rail has its own page.
+  './collapsed-style': `export const useCollapsedStyle = () => 'hidden'; export const collapsedHidesSidebar = () => true`,
+  './PicturesRail': `export const PICTURES_RAIL_PX = 61; export const PicturesRail = () => null`,
   '@/lib/home-pick': `export const useHomePick = () => {}`,
   '@/stores/projects': `export const useProjectsStore = (sel) => sel({ activeWorkspaceId: null })`,
   '@/lib/desktop-mode/on-screen': `export const useDesktopOnScreen = () => true`,

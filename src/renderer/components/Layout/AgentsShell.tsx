@@ -25,6 +25,7 @@ import Layout from './Layout'
 import Sidebar from '@/components/Sidebar/Sidebar'
 import { TerminalArea } from '@/components/Terminal/TerminalArea'
 import HomeSidebar from '@/components/Home/HomeSidebar'
+import { CurrentGroupFlash } from '@/components/Home/groups/GroupNameFlash'
 import { useHomeRoomSelected } from '@/components/Home/home-room'
 import { useHomesStore, selectedHome } from '@/stores/homes'
 import { useGroupSwipe } from '@/hooks/useGroupSwipe'
@@ -164,6 +165,7 @@ export default function AgentsShell({
       sidebarTiles={!onHome}
       tilesChosen={view.server === null ? null : view.server === 'tiles'}
       homeTiles={onHome && homeTiles}
+      railAside={onHome ? <CurrentGroupFlash /> : undefined}
     >
       <RoomSlot visible={remote !== null && overlay === null} />
       {grok !== null && <GrokBotChatView key={`${grok.hostKey}|${grok.agentId}`} hostKey={grok.hostKey} agentId={grok.agentId} />}

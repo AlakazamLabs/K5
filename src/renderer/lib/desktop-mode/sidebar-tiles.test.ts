@@ -14,15 +14,12 @@ import {
   PILL_ABOVE,
   PILL_MAX,
   PILL_TILE_MARGIN,
-  RAIL_PLATE_INSET,
   dropMarkAt,
   gridLayout,
   gridPicture,
   pillMarkPlace,
   pillMaxWidth,
   pillNameGap,
-  railActivePicture,
-  railPicture,
   readingOrderGap,
   tileMark,
   tileInitials,
@@ -81,21 +78,6 @@ describe('sidebar tiles: order', () => {
 })
 
 describe("sidebar tiles: sizes (the phone's Home tile)", () => {
-  it('guard: the collapsed rail at 84px (Glass, 82 inside its edges) and 78px (Terminal, 77): equal room each side, the dot clear of the picture inside the plate', () => {
-    expect(railPicture(82)).toBe(52)
-    expect(railPicture(77)).toBe(49)
-    for (const inner of [77, 78, 80, 81, 82, 83, 86, 90]) {
-      const p = railPicture(inner)
-      const side = (inner - p) / 2
-      expect(Number.isInteger(side), String(inner)).toBe(true)
-      const m = tileMetrics(p)
-      // The dot's box starts inside the plate (4px in) and ends before the picture.
-      expect(side - m.dotPull, String(inner)).toBeGreaterThanOrEqual(RAIL_PLATE_INSET + 0.5)
-      expect(m.dotPull - m.dot, String(inner)).toBeGreaterThan(0)
-    }
-    expect(railActivePicture(87)).toBe(30)
-  })
-
   it("guard: a tile's measures are the phone's on its 74px picture: a 20px mark box with a 2.5px ring, a 10px plain dot 14px out, 12px names, a 6px pulse", () => {
     expect(tileMetrics(74)).toMatchObject({ mark: 15, ring: 2.5, dot: 10, dotPull: 14, name: 12, markInset: 1, pulse: 6 })
     expect(tileMetrics(52)).toMatchObject({ mark: 10, ring: 2, dot: 7, dotPull: 10, name: 12, markInset: 0.5, pulse: 4 })
@@ -132,7 +114,7 @@ describe("sidebar tiles: sizes (the phone's Home tile)", () => {
     // "Studio" at 11px in Terminal's mono with the pill's 7px of room and
     // its 1px edges is about 56px; Glass's face is narrower.
     const STUDIO_TERMINAL = 56
-    const tiles = { rail78: 77 - 8, rail84: 82 - 8, grid240: gridLayout(240).tile, grid340: gridLayout(340).tile, grid238: gridLayout(238).tile }
+    const tiles = { grid240: gridLayout(240).tile, grid340: gridLayout(340).tile, grid238: gridLayout(238).tile }
     for (const [where, tile] of Object.entries(tiles)) {
       const max = pillMaxWidth(tile)
       expect(max, where).toBeGreaterThanOrEqual(STUDIO_TERMINAL)
@@ -140,7 +122,6 @@ describe("sidebar tiles: sizes (the phone's Home tile)", () => {
       // Wider than the picture where the picture is small.
       expect(max, where).toBeLessThanOrEqual(PILL_MAX)
     }
-    expect(pillMaxWidth(tiles.rail78)).toBeGreaterThan(railPicture(77))
     expect(pillMaxWidth(tiles.grid240)).toBeGreaterThan(gridLayout(240).picture)
   })
 

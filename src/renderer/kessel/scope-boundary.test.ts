@@ -336,7 +336,6 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   // The agent row's menu (moved out of Sidebar.tsx; Desktop mode's tiles
   // open it too).
   'components/Sidebar/agent-row-menu.ts',
-  'components/Sidebar/IconRail.tsx',
   'components/Sidebar/ProjectAvatar.tsx',
   'components/Sidebar/Sidebar.tsx',
   'components/Sidebar/WorktreeDialog.tsx',

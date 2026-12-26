@@ -1798,7 +1798,6 @@ html[data-style="glass"][data-squircle="native"]:not([data-zen-root]) {
   width: 30px;
   padding: 0;
 }
-[data-style="glass"] [data-nav-rail-actions]:not([data-zen-root] *) { gap: 6px; }
 [data-style="glass"] [data-nav-control]:hover:not(:disabled):not([data-zen-root] *) {
   background: var(--k2-float-fill-hover);
   color: var(--color-text-primary);

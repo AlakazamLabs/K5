@@ -64,16 +64,15 @@ vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<o
 vi.mock('@/components/SetupChecklist/SetupChecklist', async (orig) => ({
   ...(await orig<object>()),
   SetupChecklist: () => null,
-  SetupChecklistRailButton: () => null,
 }))
 
-import { DesktopRailTiles, DesktopSidebarTiles } from './DesktopSidebarTiles'
+import { DesktopSidebarTiles } from './DesktopSidebarTiles'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { useSidebarStore } from '@/stores/sidebar'
 import { useHoverTipsStore } from '@/stores/hover-tips'
 import { LOCAL_SCOPE_LABEL } from '@/kessel/server-scope'
-import { PILL_ABOVE, PILL_BELOW, PILL_HEIGHT, PILL_NAME_GAP, PILL_TILE_MARGIN, pillMarkPlace, pillMaxWidth, pillNameGap, railServerLabel, tileMetrics, railPicture } from '@/lib/desktop-mode/sidebar-tiles'
+import { PILL_ABOVE, PILL_BELOW, PILL_HEIGHT, PILL_NAME_GAP, PILL_TILE_MARGIN, pillMarkPlace, pillMaxWidth, pillNameGap, railServerLabel, tileMetrics, gridPicture } from '@/lib/desktop-mode/sidebar-tiles'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const read = (rel: string): string => readFileSync(join(HERE, rel), 'utf8')
@@ -111,7 +110,7 @@ const setServer = (active: unknown): void => {
   fake.host = active
   seedProjects()
 }
-const bigTiles = (root: ParentNode): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>('[data-desktop-rail-scroll] [data-sidebar-tile]'))
+const bigTiles = (root: ParentNode): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>('[data-desktop-sidebar-grid] [data-sidebar-tile]'))
 
 beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
@@ -128,8 +127,8 @@ afterEach(() => {
 })
 
 describe('desktop tiles: the server pill', () => {
-  it('guard: every big rail tile shows the picked server in a pill; the small Active tiles do not', () => {
-    const { container } = render(<DesktopRailTiles />)
+  it('guard: every tile shows the picked server in a pill', () => {
+    const { container } = render(<DesktopSidebarTiles />)
     const tiles = bigTiles(container)
     expect(tiles.length).toBe(3)
     for (const t of tiles) {
@@ -140,8 +139,6 @@ describe('desktop tiles: the server pill', () => {
       // Over the picture's bottom edge: inside the picture's box, after it.
       expect(pill!.parentElement?.classList.contains('dsl-pic')).toBe(true)
     }
-    const small = container.querySelectorAll('[data-desktop-rail-active] [data-sidebar-tile] [data-tile-server]')
-    expect(small.length).toBe(0)
   })
 
   it('guard: the open grid\'s tiles show it too', () => {
@@ -161,16 +158,16 @@ describe('desktop tiles: the server pill', () => {
   })
 
   it('guard: the whole name is the pill\'s own tip (through tip()), and the tile says ", on <server>"', () => {
-    const { container } = render(<DesktopRailTiles />)
-    const t = container.querySelector<HTMLElement>('[data-desktop-rail-scroll] [data-sidebar-tile="build-bot"]')!
+    const { container } = render(<DesktopSidebarTiles />)
+    const t = container.querySelector<HTMLElement>('[data-desktop-sidebar-grid] [data-sidebar-tile="build-bot"]')!
     expect(t.getAttribute('aria-label')).toBe('build-bot, Working, on studio')
     expect(t.querySelector('[data-tile-server]')!.getAttribute('title')).toBe('studio')
     // The tile's own tip stays the agent's.
     expect(t.getAttribute('title')).toBe('build-bot · Working')
     cleanup()
     useHoverTipsStore.setState({ shown: false })
-    const off = render(<DesktopRailTiles />).container
-    const t2 = off.querySelector<HTMLElement>('[data-desktop-rail-scroll] [data-sidebar-tile="build-bot"]')!
+    const off = render(<DesktopSidebarTiles />).container
+    const t2 = off.querySelector<HTMLElement>('[data-desktop-sidebar-grid] [data-sidebar-tile="build-bot"]')!
     expect(t2.querySelector('[data-tile-server]')!.hasAttribute('title')).toBe(false)
     expect(t2.getAttribute('aria-label')).toBe('build-bot, Working, on studio')
     expect(read('SidebarTile.tsx')).toContain('title={tip(server)}')
@@ -179,14 +176,14 @@ describe('desktop tiles: the server pill', () => {
   it('guard: a long name is cut at the tile\'s width less a margin, never widening the tile', () => {
     const long = 'build-box-in-the-back-office-rack'
     setServer(host(long))
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     const t = bigTiles(container)[0]
     const pill = t.querySelector<HTMLElement>('[data-tile-server]')!
     expect(pill.textContent).toBe(long)
     const colW = Number.parseFloat(t.style.width)
     // Wider than the picture if it needs (the phone's 84px at most), never
     // past the tile less its margin at each side.
-    const pic = railPicture(82)
+    const pic = gridPicture(240)
     expect(Number.parseFloat(pill.style.maxWidth)).toBe(pillMaxWidth(colW))
     expect(Number.parseFloat(pill.style.maxWidth)).toBe(colW - 2 * PILL_TILE_MARGIN)
     expect(Number.parseFloat(pill.style.maxWidth)).toBeGreaterThan(pic)
@@ -200,31 +197,31 @@ describe('desktop tiles: the server pill', () => {
 
   it('guard: no name: the host name\'s first part; neither: no pill and nothing added; this computer: the picker\'s label', () => {
     setServer(host('', 'build-box.example.k2.dev'))
-    let c = render(<DesktopRailTiles />).container
+    let c = render(<DesktopSidebarTiles />).container
     expect(bigTiles(c)[0].querySelector('[data-tile-server]')!.textContent).toBe('build-box')
     cleanup()
     setServer(host('  ', ''))
-    c = render(<DesktopRailTiles />).container
+    c = render(<DesktopSidebarTiles />).container
     expect(c.querySelectorAll('[data-tile-server]').length).toBe(0)
     expect(bigTiles(c)[0].getAttribute('aria-label')).toBe('website-bot')
     cleanup()
     setServer('local')
-    c = render(<DesktopRailTiles />).container
+    c = render(<DesktopSidebarTiles />).container
     expect(bigTiles(c)[0].querySelector('[data-tile-server]')!.textContent).toBe(LOCAL_SCOPE_LABEL)
     expect(railServerLabel({ label: '', hostname: '10.20.0.7' }, LOCAL_SCOPE_LABEL)).toBe('10.20.0.7')
     expect(railServerLabel({ label: ' studio ', hostname: 'x.y' }, LOCAL_SCOPE_LABEL)).toBe('studio')
   })
 
   it('guard: a status mark moves up clear of the pill (still on the right); the name moves down under it', () => {
-    const { container } = render(<DesktopRailTiles />)
-    const t = container.querySelector<HTMLElement>('[data-desktop-rail-scroll] [data-sidebar-tile="build-bot"]')!
-    const m = tileMetrics(railPicture(82))
+    const { container } = render(<DesktopSidebarTiles />)
+    const t = container.querySelector<HTMLElement>('[data-desktop-sidebar-grid] [data-sidebar-tile="build-bot"]')!
+    const m = tileMetrics(gridPicture(240))
     const mark = t.querySelector<HTMLElement>('[data-tile-mark]')!
     const place = pillMarkPlace(m.picture)
     expect(Number.parseFloat(mark.style.right)).toBe(place.right)
     expect(Number.parseFloat(mark.style.bottom)).toBe(place.bottom)
     // The phone's place, scaled (12 up, 2 out on 74px), 4px (scaled) over the pill's top.
-    expect(place).toEqual({ right: -1.5, bottom: 11 })
+    expect(pillMarkPlace(52)).toEqual({ right: -1.5, bottom: 11 })
     expect(place.bottom).toBeGreaterThan(PILL_ABOVE)
     const name = t.querySelector<HTMLElement>('[data-tile-name]')!
     expect(Number.parseFloat(name.style.marginTop)).toBeGreaterThanOrEqual(PILL_BELOW + PILL_NAME_GAP)

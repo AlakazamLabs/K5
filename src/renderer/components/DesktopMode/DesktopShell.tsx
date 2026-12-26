@@ -14,6 +14,7 @@
 // and `[data-call-tile-area]` are the same elements as today.
 
 import { desktopLightsPlace } from './DesktopWindowButtons'
+import { getDesktopChrome } from '@/lib/desktop-chrome'
 import './desktop-mode.css'
 
 export { DesktopBottomBar } from './DesktopBottomBar'
@@ -29,4 +30,12 @@ export const DESKTOP_ROW_CLASS = 'flex-1 overflow-hidden gap-[var(--gap-pane)]'
  *  needs no `:has()`. */
 export function hasDesktopSidebarTop(): boolean {
   return desktopLightsPlace() === 'sidebar'
+}
+
+/** Do the window's buttons stay over the collapsed sidebar's rail of pictures
+ *  (macOS's native ones)? Then the rail is as wide as they need
+ *  (Layout/pictures-rail.css). Linux's go over the desktop, Windows' are at
+ *  the top right. */
+export function desktopLightsOverSidebar(): boolean {
+  return getDesktopChrome().trafficLightSpacer
 }

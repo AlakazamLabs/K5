@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
+import { RailGlyph } from '@/components/Layout/RailButton'
 import { NAV_SECTION_HOVER_CLASS, NavCountTag, NavSectionChevron, NavSectionLabel } from './NavSection'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
@@ -42,7 +43,14 @@ import { useRoomCovered } from '@/lib/room-covered'
 import { WorkspaceThreadUnreadBadge } from '@/components/common/UnreadBadge'
 import { workingAgents } from '@/lib/agent-retire'
 import RetiredAgents from './RetiredAgents'
+import { ScrollEdgeFrame } from '@/components/ui/ScrollEdgeFade'
 import { useTip } from '@/lib/tip'
+import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
+import { useWorkspaceThreadUnread } from '@/stores/unread'
+import { JoinedPictures } from './JoinedPictures'
+import { RailSearch, ServerRailFoot } from './ServerRailParts'
+import { RailRule } from '@/components/Layout/RailRule'
+import { RailUnreadDot, pictureName, pictureNeedsYou, type RowPicture } from './rail-picture'
 import { showTitleIfCutOff } from '@/lib/cut-off-title'
 
 // ── Nav-visible worktrees (DB-backed via workspace.navVisible field) ─────────
@@ -98,9 +106,11 @@ export function AgentRowStatus({
   lead?: React.ReactNode
 }): React.JSX.Element {
   const view = useAgentStatus(primaryScope(), { projectId, path, heartbeatEnabled })
+  const sum = useWorkspaceThreadUnread(projectId)
   return (
     <AgentRowButton
       {...row}
+      picture={{ unread: sum ? { count: sum.unread, muted: sum.muted } : null, waiting: !!sum && sum.waiting > 0 }}
       needsYou={showsNeedsYouRing(view)}
       subline={
         <>
@@ -138,6 +148,7 @@ export const NavWorktreeRow = React.memo(function NavWorktreeRow({
     <>
       <NavRowDivider />
       <button
+        data-nav-worktree-row=""
         // Like the agent row above it: the text never dims for being
         // unselected; hover and selection show in the background.
         className={`w-full flex items-center gap-2 px-3 text-left text-[11px] text-[var(--color-text-primary)] transition-colors cursor-default no-drag ${
@@ -233,6 +244,7 @@ export function AgentRowButton({
   title,
   dimmed = false,
   needsYou = false,
+  picture,
 }: {
   isActive: boolean
   color: string
@@ -251,8 +263,20 @@ export function AgentRowButton({
    *  (`showsNeedsYouRing` of the view its status cluster draws;
    *  globals.css, the needs-you ring). */
   needsYou?: boolean
+  /** What its picture says when it stands alone (the pictures rail), and
+   *  whether cards of it wait on you. */
+  picture?: RowPicture
 }): React.JSX.Element {
   const tip = useTip()
+  // Collapsed to its picture, the row's words are not drawn: its name and
+  // what its marks mean are the button's name and hover text.
+  const rail = usePicturesRail()
+  const slim = !!rail?.slim
+  const ring = pictureNeedsYou(picture, needsYou)
+  const alone = slim ? pictureName(name, picture, ring) : undefined
+  // Signed out or no access: the open row's words say so; alone, the picture
+  // fades as an offline one does.
+  const faded = dimmed || (slim && (!!picture?.action || !!picture?.faded))
   // The row's own tip, when it shows (the name's title steps aside for it).
   const rowTip = tip(title)
   const onNameEnter = (e: React.MouseEvent<HTMLElement>): void =>
@@ -267,13 +291,14 @@ export function AgentRowButton({
       }}
       onClick={onClick}
       onContextMenu={onContextMenu}
-      title={tip(title)}
+      title={alone ?? tip(title)}
+      aria-label={alone}
       aria-current={isActive ? 'true' : undefined}
       data-agent-row=""
       data-nav-agent-row=""
-      data-needs-you={needsYou ? '' : undefined} data-row-dimmed={dimmed ? '' : undefined}
+      data-needs-you={ring ? '' : undefined} data-row-dimmed={dimmed ? '' : undefined}
     >
-      <div className={`flex items-center flex-shrink-0 self-center${dimmed ? ' opacity-60' : ''}`} data-agent-row-avatar="">{avatar}</div>
+      <div className={`flex items-center flex-shrink-0 self-center${faded ? ' opacity-60' : ''}`} data-agent-row-avatar="">{avatar}{rail && <RailUnreadDot unread={picture?.unread} />}</div>
       <div className="flex flex-col justify-center min-w-0 flex-1">
         <div className="flex items-center gap-2 w-full leading-4">
           {/* The full name on hover when it is cut off, tips on or off,
@@ -318,7 +343,10 @@ export function SingleProjectItem({
   const activeWorkspaceId = useProjectsStore((s) => s.activeWorkspaceId)
   // Only poll git info for the active project to avoid hammering git on all repos
   const firstWorkspace = project.workspaces[0]
-  const isItemActive = isActive && firstWorkspace && activeWorkspaceId === firstWorkspace.id
+  // In the pictures rail its worktrees' rows aren't drawn: the agent's picture
+  // is the selected one for them too.
+  const rail = usePicturesRail()
+  const isItemActive = isActive && firstWorkspace && (rail?.slim || activeWorkspaceId === firstWorkspace.id)
 
   // Worktrees visible in the nav for this project (DB-backed via navVisible field)
   const visibleWorktrees = useMemo(() =>
@@ -471,6 +499,27 @@ function FocusGroupSelector({ topRow }: { topRow: boolean }): React.JSX.Element 
 
 // ── Sidebar ──────────────────────────────────────────────────────────────────
 
+/** The list under the focus group picker. In the pictures rail
+ *  (Layout/PicturesRail.tsx) it holds the pins too, slim and slid out alike:
+ *  one list that scrolls between the rows that stay put, its ends fading as
+ *  Home's do. It keeps room for three pictures; then Active gives way. */
+function AgentsList({ inRail, children }: { inRail: boolean; children: React.ReactNode }): React.JSX.Element {
+  if (!inRail) {
+    return (
+      <div className="flex-1 overflow-y-auto overflow-x-hidden py-1" data-agents-nav-list="">
+        {children}
+      </div>
+    )
+  }
+  return (
+    <div className="flex min-h-[147px] flex-1 flex-col" data-agents-nav-list="" data-rail-keep="">
+      <ScrollEdgeFrame className="min-h-0 flex-1" scrollClassName="overflow-y-auto overflow-x-hidden" tint="var(--tile-fill, var(--color-bg-surface))">
+        {children}
+      </ScrollEdgeFrame>
+    </div>
+  )
+}
+
 /** The nav's two reorderable lists. */
 type NavZone = 'pinned' | 'unpinned'
 
@@ -502,6 +551,18 @@ export default function Sidebar(): React.JSX.Element {
     })
   }, [])
 
+  // In the pictures rail (Layout/PicturesRail.tsx) the pins always start
+  // unfolded, slim and slid out: their pictures are the rail. Folding them in
+  // the slid-out sidebar lasts until it closes; the saved fold is the pinned
+  // sidebar's.
+  const rail = usePicturesRail()
+  const slim = !!rail?.slim
+  const [railPinsFolded, setRailPinsFolded] = useState(false)
+  useEffect(() => {
+    if (slim) setRailPinsFolded(false)
+  }, [slim])
+  const pinsFolded = rail ? railPinsFolded && !slim : agentsPinnedCollapsed
+
   // 0.39.0: retired forced floating of agent-mode workspaces to the top
   // (was a separate `agentProjects` zone above `pinnedProjects`). Agent-mode
   // workspaces now flow through the same Pinned / focus group / ungrouped
@@ -515,11 +576,19 @@ export default function Sidebar(): React.JSX.Element {
     [projects, focusGroupsEnabled, activeFocusGroupId],
   )
 
+  // One that has joined the pins in the rail is there and not here too, until
+  // it goes back (Layout/joined-agents.ts).
+  const joinedIds = rail?.joined?.ids
+  const listed = useMemo(
+    () => (joinedIds?.length ? filteredProjects.filter((p) => !joinedIds.includes(p.id)) : filteredProjects),
+    [filteredProjects, joinedIds],
+  )
+
   // The row the workspace tour opens (`data-tour="sidebar-agent"`): the lead
   // agent's when it's listed, else the first row shown (lib/tours/first-agent).
   const leadAgentId = useFirstRunStore((s) => leadAgentOf(s.entries[primaryScope().id]?.doc)?.id ?? null)
   const tourRowId = tourAgentRowId(
-    [...(agentsPinnedCollapsed ? [] : pinnedProjects), ...filteredProjects].map((p) => p.id),
+    [...(pinsFolded ? [] : pinnedProjects), ...filteredProjects].map((p) => p.id),
     leadAgentId,
   )
 
@@ -616,49 +685,28 @@ export default function Sidebar(): React.JSX.Element {
     []
   )
 
-  return (
-    <div className="relative flex flex-col h-full">
-      <ResizeHandle />
-
-      {/* Pinned workspaces — always visible above focus groups.
-          0.37.13: collapsible header + inner scroll when > 10 items so the
-          section doesn't push focus groups + active dock off-screen.
-          0.39.0: agent-mode workspaces now flow through this single Pinned
-          section (no dedicated Agents zone above). */}
-      {pinnedProjects.length > 0 && (() => {
-        const totalCount = pinnedProjects.length
-        const SCROLL_THRESHOLD = 10
-        const SCROLL_MAX_HEIGHT = 360 // ~7-8 items visible before scrolling
-        const useScroll = totalCount > SCROLL_THRESHOLD
-        return (
-        <div data-nav-section="pinned">
+  // The pins: their header and their rows. 0.37.13: collapsible header +
+  // inner scroll when > 10 items so the section doesn't push focus groups +
+  // active dock off-screen. 0.39.0: agent-mode workspaces now flow through
+  // this single Pinned section (no dedicated Agents zone above).
+  const hasPins = pinnedProjects.length > 0
+  const pinnedHeader = (
           <button
             type="button"
-            onClick={() => setAgentsPinnedCollapsed((v) => !v)}
+            onClick={() => (rail ? setRailPinsFolded((v) => !v) : setAgentsPinnedCollapsed((v) => !v))}
             className={`${NAV_TOP_ROW_CLASS} no-drag w-full gap-1.5 px-4 text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS}`}
             data-nav-top-row=""
-            aria-expanded={!agentsPinnedCollapsed}
+            aria-expanded={!pinsFolded}
             aria-controls="sidebar-agents-pinned-content"
           >
             <NavSectionLabel>Pinned</NavSectionLabel>
-            <NavCountTag count={totalCount} />
+            <NavCountTag count={pinnedProjects.length} />
             <ShortcutRangeHint combo={useTerminalSettingsStore.getState().shortcutLayout === 'cmd-active-cmdshift-pinned' ? '⌥⌘ 1-9' : '⌘ 1-9'} />
             <span className="flex-1" />
-            <NavSectionChevron collapsed={agentsPinnedCollapsed} />
+            <NavSectionChevron collapsed={pinsFolded} />
           </button>
-          <div
-            id="sidebar-agents-pinned-content"
-            data-nav-section-body=""
-            style={{
-              overflow: 'hidden',
-              maxHeight: agentsPinnedCollapsed ? 0 : 1200,
-              transition: 'max-height 0.2s ease',
-            }}
-          >
-            <div style={useScroll ? { maxHeight: SCROLL_MAX_HEIGHT, overflowY: 'auto' } : undefined}>
-          {/* Pinned zone — reorderable. 0.39.0: includes ALL pinned
-              workspaces regardless of agentMode (the separate Agents
-              zone above this was retired). */}
+  )
+  const pinnedRows = (
           <div ref={pinnedRef} className="relative" data-nav-rows="">
             <RowDropLine top={rowDrag.dropLineTop('pinned')} inset={NAV_ROW_TEXT_INSET} />
             {(() => {
@@ -689,26 +737,67 @@ export default function Sidebar(): React.JSX.Element {
               })
             })()}
           </div>
-            </div>{/* scroll wrapper */}
-          {/* The section's end rule: a row line, so it drops under a
-              selected last pin like the lines between rows. It folds away
-              with the pins: folded, the header's own bottom line closes
-              the section (two lines would stack under it). */}
-          <NavRowDivider />
-          </div>{/* collapse wrapper */}
+  )
+  // In the rail they are at the top of its one list, which scrolls.
+  const PINS_SCROLL_PAST = 10
+  const PINS_MAX_HEIGHT = 360 // ~7-8 items visible before scrolling
+  const pinnedBody = (
+    <div
+      id="sidebar-agents-pinned-content"
+      data-nav-section-body=""
+      style={{
+        overflow: 'hidden',
+        maxHeight: pinsFolded ? 0 : rail ? undefined : 1200,
+        transition: 'max-height 0.2s ease',
+      }}
+    >
+      <div style={!rail && pinnedProjects.length > PINS_SCROLL_PAST ? { maxHeight: PINS_MAX_HEIGHT, overflowY: 'auto' } : undefined}>{pinnedRows}</div>
+      {/* The section's end rule: a row line, so it drops under a
+          selected last pin like the lines between rows. It folds away
+          with the pins: folded, the header's own bottom line closes
+          the section (two lines would stack under it). */}
+      <NavRowDivider />
+    </div>
+  )
+  const addDisabled = !focusGroupsEnabled && projects.length >= 15
+
+  return (
+    <div className="relative flex flex-col h-full" data-server-sidebar="">
+      <ResizeHandle />
+
+      {/* The pictures rail: search, in a row of its own. */}
+      {rail && <RailSearch slim={slim} />}
+
+      {/* Pinned workspaces — always visible above focus groups. */}
+      {hasPins && (
+        <div data-nav-section="pinned">
+          {pinnedHeader}
+          {!rail && pinnedBody}
         </div>
-        )
-      })()}
+      )}
 
       {/* Focus Group Selector (replaces branding area): the top row when
           nothing is pinned. */}
-      <FocusGroupSelector topRow={pinnedProjects.length === 0} />
+      {!(rail && hasPins) && <FocusGroupSelector topRow={!hasPins} />}
 
       {/* Workspace list */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden py-1" data-agents-nav-list="">
-        <div ref={unpinnedRef} className="relative" data-nav-rows="">
+      <AgentsList inRail={!!rail}>
+        {rail && (
+          <>
+            {hasPins && pinnedBody}
+            {/* Those that are nowhere else here and need you now. */}
+            <JoinedPictures projects={projects} activeProjectId={activeProjectId} onContextMenu={handleContextMenu} />
+            {hasPins && (
+              <div className="relative" data-rail-section-head="">
+                {listed.length > 0 && <RailRule place="section" />}
+                <FocusGroupSelector topRow={false} />
+              </div>
+            )}
+          </>
+        )}
+        <div ref={unpinnedRef} className={rail ? 'relative my-1' : 'relative'} data-nav-rows="">
           <RowDropLine top={rowDrag.dropLineTop('unpinned')} inset={NAV_ROW_TEXT_INSET} />
-          {filteredProjects.map((project, idx) => (
+          {listed.map((project, idx) => (
             <div
               key={project.id}
               data-project-id={project.id}
@@ -723,13 +812,13 @@ export default function Sidebar(): React.JSX.Element {
                 isActive={project.id === activeProjectId}
                 onContextMenu={handleContextMenu}
               />
-              {idx < filteredProjects.length - 1 && <NavRowDivider />}
+              {idx < listed.length - 1 && <NavRowDivider />}
             </div>
           ))}
         </div>
 
         {filteredProjects.length === 0 && (
-          <div className="px-3 py-6 text-center">
+          <div className="px-3 py-6 text-center" data-rail-out="">
             <p className="text-xs text-[var(--color-text-muted)]">
               {projects.length === 0 ? 'No workspaces yet' : 'No workspaces in this group'}
             </p>
@@ -740,11 +829,13 @@ export default function Sidebar(): React.JSX.Element {
         )}
 
         {/* Retired agents: folded, after the ones that work here. */}
-        <RetiredAgents onContextMenu={handleContextMenu} />
+        <div data-rail-out="">
+          <RetiredAgents onContextMenu={handleContextMenu} />
 
-        {/* Local Grok Bots (0.45.7): only when the server has Show on. */}
-        <GrokBotSidebarSection />
-      </div>
+          {/* Local Grok Bots (0.45.7): only when the server has Show on. */}
+          <GrokBotSidebarSection />
+        </div>
+      </AgentsList>
 
       {/* Active workspaces dock */}
       <ActiveBar />
@@ -767,6 +858,8 @@ export default function Sidebar(): React.JSX.Element {
       {/* Setup checklist (renders nothing while off, hidden or finished) */}
       <SetupChecklist />
 
+      {slim && <ServerRailFoot addWorkspace={() => void handleAddProject()} disabled={addDisabled} />}
+
       {/* Add (Create an agent, Add Workspace) + collapse the nav */}
       <div className="p-3 border-t border-[var(--color-border)]" data-nav-footer="">
         <div className={NAV_FOOTER_ROW_CLASS}>
@@ -777,13 +870,14 @@ export default function Sidebar(): React.JSX.Element {
                 data-tour="sidebar-add"
                 label={ADD_MENU_LABEL}
                 title={ADD_MENU_TITLE}
-                icon={<NavFooterPlus />}
-                disabled={!focusGroupsEnabled && projects.length >= 15}
+                data-rail-part="add"
+                icon={<RailGlyph><NavFooterPlus /></RailGlyph>}
+                disabled={addDisabled}
                 {...t}
               />
             )}
           />
-          <SidebarCollapseButton footer />
+          <SidebarCollapseButton />
         </div>
       </div>
 

@@ -1,7 +1,7 @@
 // Glue between the workspace context-menu "Clone to ▸ <host>" action and
 // the orchestration (`cloneWorkspaceTo`) + the progress modal store.
 //
-// The context-menu handlers (IconRail / Sidebar) call `startCloneTo` with
+// The context-menu handlers (the sidebar's rows) call `startCloneTo` with
 // the source workspace + the chosen destination host. This opens the modal
 // at its pre-flight OPTIONS phase (the "Include secrets" toggle). Only when
 // the user clicks Clone does the store's `confirm()` invoke our `onConfirm`

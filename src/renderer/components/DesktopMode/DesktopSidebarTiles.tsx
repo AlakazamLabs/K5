@@ -1,14 +1,6 @@
 // Desktop mode's sidebar as agent tiles (0363, experimental): `Layout` draws
-// these in place of today's rail and list while the mode is on. With the
+// these in place of today's list while the mode is on. With the
 // mode off nothing here is drawn.
-//
-// Collapsed (`DesktopRailTiles`): one column of tiles the rail's width,
-// after the companion watch's Home. The agents start right under the window
-// buttons, in today's order (pins, then the rest), and scroll under a soft
-// fade at each end. The rail's Active zone follows as small named tiles in
-// the same column, on the big tiles' axis. Search, +, the focus group (when
-// groups are on, drawn as a group) and » sit at the rail's foot, so nothing
-// comes between the window buttons and the agents.
 //
 // Open (`DesktopSidebarTiles`): the phone's Home grid on top (the first 9
 // agents, 3 columns, names under), then today's rows for the rest; then
@@ -29,13 +21,13 @@
 // only, still under Reduce motion) and the working mark's pulse (off under
 // Reduce motion). No :has(), and no style element per tile.
 
+import { RailGlyph } from '@/components/Layout/RailButton'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { useCommandPaletteStore } from '@/stores/command-palette'
 import { useAddWorkspaceDialogStore } from '@/stores/add-workspace-dialog'
 import { useSettingsStore } from '@/stores/settings'
-import { useTerminalSettingsStore } from '@/stores/terminal-settings'
 import { closeGrokChat } from '@/stores/grokbots'
 import { closeHomeChat } from '@/stores/home-chat'
 import { useRoomCovered } from '@/lib/room-covered'
@@ -48,10 +40,9 @@ import { leadAgentOf, tourAgentRowId } from '@/lib/tours/first-agent'
 import { useTip } from '@/lib/tip'
 import ResizeHandle from '@/components/Sidebar/ResizeHandle'
 import WorktreeDialog from '@/components/Sidebar/WorktreeDialog'
-import ActiveBar, { useActiveBarItems } from '@/components/Sidebar/ActiveBar'
+import ActiveBar from '@/components/Sidebar/ActiveBar'
 import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
 import { NAV_COLLAPSE_GAP_PX, SidebarCollapseButton } from '@/components/Sidebar/SidebarCollapseButton'
-import { RAIL_FOOT_ROW_CLASS } from '@/components/Sidebar/IconRail'
 import { ScrollEdgeFrame } from '@/components/ui/ScrollEdgeFade'
 import { GRID_FOOT_PX, gridCueLabel, useGridSnap } from './useGridSnap'
 import { ADD_MENU_LABEL, ADD_MENU_TITLE, AddMenu } from '@/components/Sidebar/add-menu'
@@ -60,8 +51,7 @@ import { NavRowDivider, SingleProjectItem, navListedProjects } from '@/component
 import { NavSectionLabel } from '@/components/Sidebar/NavSection'
 import { openAgentRowMenu } from '@/components/Sidebar/agent-row-menu'
 import { NAV_ROW_TEXT_INSET, RowDropLine, reorderedZoneIds, useRowDragReorder } from '@/components/Sidebar/row-drag-reorder'
-import { activeShortcutText } from '@/components/Sidebar/active-pins-reorder'
-import { SetupChecklist, SetupChecklistRailButton } from '@/components/SetupChecklist/SetupChecklist'
+import { SetupChecklist } from '@/components/SetupChecklist/SetupChecklist'
 import { GrokBotSidebarSection } from '@/components/GrokBots/GrokBotRows'
 import RetiredAgents from '@/components/Sidebar/RetiredAgents'
 import {
@@ -69,16 +59,17 @@ import {
   GRID_COUNT,
   dropMarkAt,
   gridLayout,
-  railActivePicture,
   railServerLabel,
-  railPicture,
   readingOrderGap,
   tileMetrics,
   tileZones,
   type TileMetrics,
   type ZoneItemBox,
 } from '@/lib/desktop-mode/sidebar-tiles'
-import { AgentTile, TILE_RAIL_WIDTH as RAIL_WIDTH, useWidth } from './SidebarTile'
+import { PALETTE_BUTTON_LABEL } from '@/components/Sidebar/ServerRailParts'
+import { JoinedPictures } from '@/components/Sidebar/JoinedPictures'
+import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
+import { AgentTile, useWidth } from './SidebarTile'
 
 type Zone = 'pinned' | 'unpinned'
 
@@ -221,209 +212,8 @@ function useFocusPicker(): {
   return { enabled, options, value, triggerCount: navListedProjects(projects, value).length, onChange }
 }
 
-// ── Collapsed: the watch's column ───────────────────────────────────────
-
-const RAIL_BTN =
+const BAR_BTN =
   'no-drag flex items-center justify-center w-8 h-8 flex-shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] hover:bg-[var(--color-wash-1)] transition-colors'
-const RAIL_DROP_INSET = { left: 4, right: 4 } as const
-
-export function DesktopRailTiles(): React.JSX.Element {
-  const tip = useTip()
-  const { pinned, rest } = useTileZones()
-  const active = useActiveBarItems()
-  const shortcutLayout = useTerminalSettingsStore((s) => s.shortcutLayout)
-  const selectedId = useSelectedAgentId()
-  const open = useOpenAgent()
-  const menu = useAgentMenu()
-  const picker = useFocusPicker()
-  const tourId = useTourAgentId([...pinned, ...rest].map((p) => p.id))
-  const server = useTileServer()
-  const [ref, measured, measuredInner] = useWidth<HTMLDivElement>()
-  const railWidth = measured || 84
-  // Inside the rail's edge lines: the tiles centre in it, with the same room
-  // at the left and the right, the left holding the unread dot.
-  const inner = measuredInner || railWidth - 2
-  const m = tileMetrics(railPicture(inner))
-  const am = tileMetrics(railActivePicture(railWidth))
-  const colW = Math.max(0, inner - 8)
-  // The plate's room above and below the picture comes out of the row gap;
-  // enough that the needs-you ring (2 rings out) clears the plate's edge.
-  const padY = 6
-  // Picture to name: the phone's 8px, scaled to the picture.
-  const nameGap = Math.max(3, Math.round((8 * m.picture) / 74))
-  const gap = Math.max(0, m.rowGap - 2 * padY)
-  const activePadY = Math.ceil(am.nyOut + 2)
-  const activeNameGap = Math.max(2, Math.round((3 * am.picture) / 74))
-
-  // Drag: each zone is its own column (pins among pins).
-  const drag = useRowDragReorder<Zone>()
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const zoneRefs = { pinned: useRef<HTMLDivElement>(null), unpinned: useRef<HTMLDivElement>(null) }
-  const drop = useZoneDrop({ pinned: pinned.map((p) => p.id), unpinned: rest.map((p) => p.id) })
-  const startDrag = drag.onRowMouseDown
-
-  const zone = (z: Zone, list: ProjectWithWorkspaces[]): React.JSX.Element | null =>
-    list.length === 0 ? null : (
-      <div ref={zoneRefs[z]} className="relative flex flex-col items-center" style={{ gap }} data-dsl-zone={z}>
-        <RowDropLine top={drag.dropLineTop(z)} inset={RAIL_DROP_INSET} />
-        {list.map((p, index) => (
-          <div
-            key={p.id}
-            data-project-id={p.id}
-            data-dsl-zone-item={z}
-            data-tour={p.id === tourId ? 'sidebar-agent' : undefined}
-            style={{ opacity: drag.isDragging(z, index) ? 0.4 : 1 }}
-            onMouseDown={(e) =>
-              startDrag(e, {
-                zone: z,
-                index,
-                container: () => zoneRefs[z].current,
-                rowSelector: `[data-dsl-zone-item="${z}"]`,
-                bounds: () => scrollRef.current,
-                onDrop: (_from, g) => drop(z, p.id, g),
-              })
-            }
-            onClickCapture={drag.onRowClickCapture}
-          >
-            <AgentTile
-              project={p}
-              m={m}
-              named
-              selected={p.id === selectedId}
-              onOpen={open}
-              onContextMenu={menu.onContextMenu}
-              width={colW}
-              nameGap={nameGap}
-              padY={padY}
-              server={server}
-              rail
-            />
-          </div>
-        ))}
-      </div>
-    )
-
-  return (
-    <div
-      ref={ref}
-      data-material="tile"
-      data-nav-rail=""
-      data-desktop-rail-tiles=""
-      data-tiles-rail=""
-      data-dsl-metrics={metricsAttr(m, { railWidth, inner, column: colW, nameGap, tileGap: gap, padY, activePicture: am.picture })}
-      className="dsl-root flex flex-col items-center h-full bg-[var(--color-bg-surface)] border-r border-[var(--color-border)] flex-shrink-0"
-      style={{ width: RAIL_WIDTH }}
-    >
-      <div
-        ref={scrollRef}
-        className="dsl-rail-scroll hide-scrollbar flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden"
-        data-desktop-rail-scroll=""
-        role="group"
-        aria-label="Workspaces"
-      >
-        {/* The list's end clears the bottom fade (desktop-sidebar-tiles.css). */}
-        <div className="dsl-rail-list flex flex-col items-center" style={{ gap, paddingTop: 6 }}>
-          {zone('pinned', pinned)}
-          {zone('unpinned', rest)}
-        </div>
-      </div>
-
-      {/* The rail's Active zone (today: small icons under a rule, at most
-          40% of the rail): under the rule its "Active" label, then small
-          tiles with their names, in the column on the big tiles' axis and
-          at their width. Each says "Active · <name>", so a kept agent that
-          is also in the list reads as the kept set, not a copy. */}
-      {active.length > 0 && (
-        <div
-          className="dsl-rail-active hide-scrollbar w-full flex-shrink min-h-0 max-h-[40%] overflow-y-auto overflow-x-hidden border-t border-[var(--color-border)]"
-          data-desktop-rail-active=""
-          role="group"
-          aria-label="Active"
-        >
-          <div className="flex flex-col items-center" style={{ gap: 2, padding: '6px 0 4px' }}>
-            {/* Its name under the rule, the nav's section label (the group
-                already says it to a screen reader). */}
-            <span className="dsl-active-label" data-dsl-active-label="" aria-hidden="true">
-              <NavSectionLabel>Active</NavSectionLabel>
-            </span>
-            {active.map((p, i) => (
-              <AgentTile
-                key={p.id}
-                project={p}
-                m={am}
-                named
-                selected={p.id === selectedId}
-                onOpen={open}
-                onContextMenu={menu.onContextMenu}
-                width={colW}
-                nameGap={activeNameGap}
-                padY={activePadY}
-                extraLabel={activeShortcutText(i, shortcutLayout)}
-                rail
-                zone="Active"
-              />
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* The foot: search and + side by side; the focus group (when groups
-          are on) and » under them. */}
-      <div className="flex w-full flex-shrink-0 flex-col items-center gap-1.5 pb-2" data-desktop-rail-controls="">
-        {/* The top row's line mirrored, then search at the left and + at
-            the right, one in each half, as Home's tiles rail. */}
-        <div className={RAIL_FOOT_ROW_CLASS} data-desktop-rail-bottom="" data-rail-foot-row="">
-          <button
-            type="button"
-            data-material="frost"
-            data-frost-shape="round"
-            data-nav-control=""
-            className={RAIL_BTN}
-            onClick={() => useCommandPaletteStore.getState().toggle()}
-            aria-label="Search Workspaces (⌘K)"
-            title={tip('Search Workspaces (⌘K)')}
-          >
-            {SEARCH_ICON}
-          </button>
-          <AddMenu
-            addWorkspace={addWorkspace}
-            trigger={(t) => (
-              <button
-                {...t}
-                type="button"
-                data-tour="sidebar-add"
-                data-material="frost"
-                data-frost-shape="round"
-                data-nav-control=""
-                className={RAIL_BTN}
-                title={tip(ADD_MENU_TITLE)}
-                aria-label={ADD_MENU_TITLE}
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-                </svg>
-              </button>
-            )}
-          />
-        </div>
-        <SetupChecklistRailButton />
-        <div className="flex items-center gap-1.5">
-          {picker.enabled && (
-            <FocusGroupDropdown
-              compact
-              options={picker.options}
-              value={picker.value}
-              triggerCount={picker.triggerCount}
-              onChange={picker.onChange}
-            />
-          )}
-          <SidebarCollapseButton railClassName={RAIL_BTN} />
-        </div>
-      </div>
-      {menu.dialog}
-    </div>
-  )
-}
 
 // ── Open: the phone's Home grid, then rows ──────────────────────────────
 
@@ -457,12 +247,16 @@ export function DesktopSidebarTiles(): React.JSX.Element {
   const all = useMemo(() => [...pinned.map((p) => ({ p, zone: 'pinned' as Zone })), ...rest.map((p) => ({ p, zone: 'unpinned' as Zone }))], [pinned, rest])
   // The grid: the first nine of the whole list (or of the group's, by the
   // switch); under the bar, the group's agents the grid doesn't show.
+  // In the pictures rail, those that have joined because they need you: under
+  // the tiles, unless they have one, and not in the rows too.
+  const joined = usePicturesRail()?.joined?.ids
   const { grid, rows } = useMemo(() => {
     const wholeAll = [...whole.pinned.map((p) => ({ p, zone: 'pinned' as Zone })), ...whole.rest.map((p) => ({ p, zone: 'unpinned' as Zone }))]
     const tiles = (TILES_FOLLOW_FOCUS_GROUP ? all : wholeAll).slice(0, GRID_COUNT)
     const inGrid = new Set(tiles.map(({ p }) => p.id))
-    return { grid: tiles, rows: all.filter(({ p }) => !inGrid.has(p.id)) }
-  }, [all, whole])
+    return { grid: tiles, rows: all.filter(({ p }) => !inGrid.has(p.id) && !joined?.includes(p.id)) }
+  }, [all, whole, joined])
+  const gridIds = useMemo(() => grid.map(({ p }) => p.id), [grid])
   const shown = useMemo(() => [...grid, ...rows], [grid, rows])
   // A group picked: how many of its own agents (not the pins) are among the
   // tiles above the bar, said at the top of its rows.
@@ -619,6 +413,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
             )}
             </div>
           )}
+          {joined && <JoinedPictures projects={projects} activeProjectId={selectedId} onContextMenu={menu.onContextMenu} except={gridIds} />}
           {/* The bar: the focus group picker (when groups are on) and the
               command palette, right under the tiles, always there; it is
               the divider between the tiles and the rows. */}
@@ -635,11 +430,12 @@ export function DesktopSidebarTiles(): React.JSX.Element {
               data-material="frost"
               data-frost-shape="round"
               data-nav-control=""
+              data-rail-part="search"
               data-k2-chamfer="control"
-              className={`${RAIL_BTN} cursor-pointer`}
+              className={`${BAR_BTN} cursor-pointer`}
               onClick={() => useCommandPaletteStore.getState().toggle()}
-              aria-label="Command Palette (⌘K)"
-              title={tip('Command Palette (⌘K)')}
+              aria-label={PALETTE_BUTTON_LABEL}
+              title={tip(PALETTE_BUTTON_LABEL)}
             >
               {SEARCH_ICON}
             </button>
@@ -683,8 +479,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
 
         {/* Retired agents: folded, after the ones that work here, as the
             nav draws them (Sidebar.tsx). The tiles leave them out, so this
-            is where Bring Back… is. The collapsed rail has none, as today's
-            rail (IconRail) has none: one » away. */}
+            is where Bring Back… is. */}
         <RetiredAgents onContextMenu={menu.onContextMenu} />
 
         {/* Local Grok Bots (0.45.7): only when the server has Show on. */}
@@ -722,13 +517,14 @@ export function DesktopSidebarTiles(): React.JSX.Element {
                 data-tour="sidebar-add"
                 label={ADD_MENU_LABEL}
                 title={ADD_MENU_TITLE}
-                icon={<NavFooterPlus />}
+                data-rail-part="add"
+                icon={<RailGlyph><NavFooterPlus /></RailGlyph>}
                 disabled={!picker.enabled && projects.length >= 15}
                 {...t}
               />
             )}
           />
-          <SidebarCollapseButton footer />
+          <SidebarCollapseButton />
         </div>
       </div>
       {menu.dialog}

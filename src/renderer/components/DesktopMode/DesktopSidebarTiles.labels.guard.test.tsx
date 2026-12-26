@@ -44,11 +44,10 @@ vi.mock('@/components/Sidebar/Sidebar', async (orig) => ({
 vi.mock('@/components/SetupChecklist/SetupChecklist', async (orig) => ({
   ...(await orig<object>()),
   SetupChecklist: () => null,
-  SetupChecklistRailButton: () => null,
 }))
 vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<object>()), GrokBotSidebarSection: () => null }))
 
-import { DesktopRailTiles, DesktopSidebarTiles } from './DesktopSidebarTiles'
+import { DesktopSidebarTiles } from './DesktopSidebarTiles'
 import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
 import { NAV_COLLAPSE_GAP_PX } from '@/components/Sidebar/SidebarCollapseButton'
 import { NavCountTag } from '@/components/Sidebar/NavSection'
@@ -112,43 +111,13 @@ const groupsOn = (): void => {
   } as unknown as ProjectsPatch)
 }
 
-describe('desktop sidebar tiles: the rail names what it shows', () => {
-  it("guard: the rail's Active tiles carry their names, one column on the big tiles' axis", () => {
-    active.list = [project('analytics', 0, 5), project('support', 0, 6), project('infra', 0, 7)]
-    const { container } = render(<DesktopRailTiles />)
-    const zone = container.querySelector('[data-desktop-rail-active]') as HTMLElement
-    expect(zone).not.toBeNull()
-    const tiles = Array.from(zone.querySelectorAll<HTMLElement>('[data-sidebar-tile]'))
-    expect(tiles.map((t) => t.querySelector('[data-tile-name]')?.textContent)).toEqual(['analytics', 'support', 'infra'])
-    const big = container.querySelector<HTMLElement>('[data-desktop-rail-scroll] [data-sidebar-tile]')!
-    for (const t of tiles) expect(t.style.width, t.getAttribute('data-sidebar-tile')!).toBe(big.style.width)
-    const column = zone.firstElementChild as HTMLElement
-    expect(column.className).toMatch(/(^|\s)flex-col(\s|$)/)
-    expect(column.className).toMatch(/(^|\s)items-center(\s|$)/)
-    expect(column.style.gridTemplateColumns).toBe('')
-  })
-
-  it('guard: the collapsed focus group reads as a group and names it, tips on or off', () => {
-    groupsOn()
-    useHoverTipsStore.setState({ shown: false })
-    const { container } = render(<DesktopRailTiles />)
-    const g = container.querySelector<HTMLElement>('[data-focus-group-compact]')!
-    expect(g).not.toBeNull()
-    expect(g.getAttribute('aria-label')).toMatch(/^Focus group: Studio work/)
-    expect(g.getAttribute('title')).toBe('Focus group: Studio work')
-    // A group's glyph and an edge, never an agent tile's avatar.
-    expect(g.querySelector('[data-focus-group-glyph]')).not.toBeNull()
-    expect(g.querySelector('[data-k2-avatar]')).toBeNull()
-    expect(g.className).toMatch(/(^|\s)border(\s|$)/)
-    expect(g.getAttribute('data-k2-chamfer')).toBe('control')
-  })
-
+describe('desktop sidebar tiles: a tile names what it shows', () => {
   it('guard: a long name is cut at its end; the full name stays in the tip and the accessible name', () => {
     const full = 'research-notes-archive'
     useProjectsStore.setState({ projects: [{ ...project('r', 0, 0), name: full }] } as unknown as ProjectsPatch)
     for (const shown of [true, false]) {
       useHoverTipsStore.setState({ shown })
-      const { container } = render(<DesktopRailTiles />)
+      const { container } = render(<DesktopSidebarTiles />)
       const tile = container.querySelector<HTMLElement>('[data-sidebar-tile="r"]')!
       const name = tile.querySelector('[data-tile-name]')?.textContent ?? ''
       expect(name.endsWith('…'), name).toBe(true)
@@ -160,14 +129,6 @@ describe('desktop sidebar tiles: the rail names what it shows', () => {
     }
   })
 
-  it('guard: » is drawn as search and + are (no filled plate)', () => {
-    const { container } = render(<DesktopRailTiles />)
-    const open = container.querySelector<HTMLElement>('[aria-label="Open workspaces sidebar"]')!
-    const search = container.querySelector<HTMLElement>('[aria-label="Search Workspaces (⌘K)"]')!
-    expect(open).not.toBeNull()
-    expect(open.className).toBe(search.className)
-    expect(open.className).not.toMatch(/(^|\s)bg-/)
-  })
 })
 
 describe('desktop sidebar tiles: the open sidebar shares its edges', () => {
@@ -401,7 +362,7 @@ describe('desktop sidebar tiles: the foot and the count chips', () => {
     expect(body).toMatch(/border-color:\s*var\(--color-control-edge\)/)
   })
 
-  it('guard: Terminal: the open foot draws « bare, as search beside the picker and the rail\'s foot are', () => {
+  it('guard: Terminal: the open foot draws « bare, as search beside the picker is', () => {
     const body = ruleFor('terminal', ['[data-nav-footer] [data-nav-collapse]'])
     expect(body, 'a Terminal rule for the footer\'s «').toBeTruthy()
     expect(body).toMatch(/border-color:\s*transparent/)
@@ -413,17 +374,4 @@ describe('desktop sidebar tiles: the foot and the count chips', () => {
     expect(container.querySelector('[data-nav-footer] [data-nav-collapse]')).not.toBeNull()
   })
 
-  it("guard: Terminal: the rail's scroll fades at each end into a clear band, so no slice of a square tile shows", () => {
-    const body = tilesCss().find(([sel]) => sel.includes('html[data-style="terminal"]') && sel.includes('.dsl-rail-scroll'))?.[1]
-    expect(body, "a Terminal rule for the rail's fade").toBeTruthy()
-    for (const prop of ['-webkit-mask-image', 'mask-image']) {
-      const m = body!.match(new RegExp(`(?:^|[;\\s])${prop.replace(/-/g, '\\-')}:\\s*([^;]+);`))
-      expect(m, prop).toBeTruthy()
-      const g = m![1]
-      expect(g).toMatch(/^linear-gradient\(to bottom,/)
-      // A clear band at the top, then the fade; the fade, then a clear band at the bottom.
-      expect(g).toMatch(/transparent 0, transparent [1-9]\d*px, black \d+px/)
-      expect(g).toMatch(/black calc\(100% - \d+px\), transparent calc\(100% - [1-9]\d*px\), transparent 100%\)$/)
-    }
-  })
 })

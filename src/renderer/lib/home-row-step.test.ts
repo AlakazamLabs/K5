@@ -255,15 +255,6 @@ describe('on Home', () => {
     expect(scrolled).toEqual(['c::local'])
   })
 
-  it('the collapsed rail: its icon scrolls into view', () => {
-    const icon = document.createElement('button')
-    icon.setAttribute('data-home-rail-row', 'a::local')
-    icon.scrollIntoView = vi.fn()
-    document.body.appendChild(icon)
-    press('ArrowDown')
-    expect(icon.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
-  })
-
   it('works from the compose box and keeps the keys from a terminal', () => {
     const compose = document.createElement('textarea')
     document.body.appendChild(compose)

@@ -3,7 +3,7 @@
 // sidebar draws no rail and the open sidebar peeks from the edge (EdgePeek).
 // Open, the nav is today's.
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
 import { forwardRef } from 'react'
 import { readFileSync } from 'node:fs'
@@ -20,9 +20,7 @@ vi.mock('../TopBar/TopBar', () => ({
 vi.mock('@/components/DesktopMode/DesktopDockHost', () => ({ DesktopDockHost: () => <nav data-testid="dock" /> }))
 vi.mock('@/components/DesktopMode/DesktopOverview', () => ({ DesktopOverviewControl: () => null }))
 vi.mock('@/components/DesktopMode/window-desktop', () => ({ useWindowDesktop: () => ({ room: null, key: null }) }))
-vi.mock('../Sidebar/IconRail', () => ({ default: () => <nav data-testid="icon-rail" /> }))
 vi.mock('@/components/DesktopMode/DesktopSidebarTiles', () => ({
-  DesktopRailTiles: () => <nav data-testid="rail-tiles" />,
   DesktopSidebarTiles: () => <div data-testid="sidebar-tiles" />,
 }))
 vi.mock('./NavTile', () => ({
@@ -56,6 +54,7 @@ vi.mock('./EdgePeek', () => ({
 }))
 
 import Layout from './Layout'
+import { useCollapsedStyleStore } from './collapsed-style'
 import { useRailHidden } from './rail-hidden'
 
 /** Reads what the bars read: is the rail hidden? */
@@ -80,6 +79,9 @@ function home(props: { desktopMode?: boolean } = {}): React.JSX.Element {
     </Layout>
   )
 }
+
+// Collapsed as pictures has its own test (Layout.pictures-rail.test.tsx).
+beforeEach(() => useCollapsedStyleStore.setState({ style: 'hidden' }))
 
 afterEach(() => {
   cleanup()
@@ -170,7 +172,5 @@ describe('Layout: the hidden rail', () => {
     expect(layout).not.toMatch(/\bedgePeek\b/)
     // How it is shown collapsed is asked in one place (collapsed-style.ts).
     expect(layout).toContain('const railHidden = isCollapsed && collapsedHidesSidebar(collapsedStyle)')
-    expect(layout).not.toContain('<IconRail')
-    expect(layout).not.toContain('<DesktopRailTiles')
   })
 })

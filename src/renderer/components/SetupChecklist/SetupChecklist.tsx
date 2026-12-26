@@ -930,7 +930,7 @@ export function SetupChecklistRailButton(): React.JSX.Element | null {
       <span
         aria-hidden="true"
         data-testid="setup-rail-count"
-        className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 flex items-center justify-center text-[8px] font-bold tabular-nums text-[var(--color-on-accent)] bg-[var(--color-accent)] rounded-[var(--radius-badge)]"
+        className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 flex items-center justify-center text-[8px] font-bold tabular-nums text-[var(--color-on-accent)] bg-[var(--color-accent-fill)] rounded-[var(--radius-badge)]"
       >
         {left}
       </span>

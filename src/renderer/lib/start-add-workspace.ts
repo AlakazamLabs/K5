@@ -1,5 +1,5 @@
 // Add a workspace the way the nav's Add Workspace button does
-// (`Sidebar.tsx` / `IconRail.tsx` `handleAddProject`, kept in step with
+// (`Sidebar.tsx` `handleAddProject`, kept in step with
 // them): the folder pick on the window's server, then the Add Workspace
 // dialog, whose confirm adds it and runs the ingest. Used by the setup
 // checklist's first-agent row.

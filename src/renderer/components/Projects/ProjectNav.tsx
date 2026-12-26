@@ -62,7 +62,7 @@ import { unreadKey, unreadSupported, useUnreadStore } from '@/stores/unread'
 import { useTip } from '@/lib/tip'
 
 export const PROJECT_NAV_WIDTH = 296
-/** Collapsed-rail width (IconRail's RAIL_WIDTH). */
+/** Collapsed-rail width. */
 export const PROJECT_NAV_RAIL_WIDTH = 48
 
 
@@ -300,7 +300,7 @@ export function ProjectNavCollapseButton({ placement = 'rail' }: { placement?: '
   )
 }
 
-// ── Collapsed icon rail (§6.7.1 — the IconRail idiom, group-shaped) ──────
+// ── Collapsed icon rail (§6.7.1 — group-shaped) ────────────────────────
 
 function RailIcon({
   group,

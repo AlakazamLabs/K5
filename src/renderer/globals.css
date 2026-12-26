@@ -1760,17 +1760,20 @@ html[data-style="terminal"] :is([data-agent-row][aria-current="true"], [data-age
 html[data-scheme="light"] [data-agent-row][aria-current="true"]:not([data-zen-root] *) {
   background: var(--color-wash-3);
 }
+/* Its row in the Active list too. */
+html[data-scheme="light"] [data-active-row][data-active-current]:not([data-zen-root] *) {
+  background: var(--color-wash-3);
+}
 html[data-scheme="light"] [data-agent-row]:not([aria-current="true"]):hover:not([data-zen-root] *) {
   background: var(--color-wash-1);
 }
 
 /* The needs-you ring, every Style: an agent that needs you wears a steady ring around
    its avatar, in the needs-you orange, beside the small triangle its status
-   cluster already shows. The same mark on the open nav's rows (Agents and
-   Home) and on the collapsed rail's icons.
+   cluster already shows. The same mark on every nav row (Agents and Home),
+   slim or open.
 
-   - Where: a row carries `data-needs-you`, a rail icon
-     `data-rail-needs-you`, exactly when its status shows needs-you
+   - Where: a row carries `data-needs-you` exactly when its status shows needs-you
      (`showsNeedsYouRing`). The selectors key on those attributes only;
      nothing here looks inside the row for the status.
    - What: a 1.5px ring whose outer edge sits 3px out from the avatar.
@@ -1792,10 +1795,10 @@ html[data-scheme="light"] [data-agent-row]:not([aria-current="true"]):hover:not(
 
 /* The open nav's row: the ring sits on the avatar's 32px box (the avatar
    draws its own layers, so it can't carry one). */
-[data-agent-row][data-needs-you]:not([data-zen-root] *) > [data-agent-row-avatar] {
+[data-needs-you]:not([data-zen-root] *) > :is([data-agent-row-avatar], [data-active-avatar]) {
   position: relative;
 }
-[data-agent-row][data-needs-you]:not([data-zen-root] *) > [data-agent-row-avatar]::after {
+[data-needs-you]:not([data-zen-root] *) > :is([data-agent-row-avatar], [data-active-avatar])::after {
   content: '';
   position: absolute;
   inset: -3px;
@@ -1803,41 +1806,19 @@ html[data-scheme="light"] [data-agent-row]:not([aria-current="true"]):hover:not(
   border: 1.5px solid var(--ny-edge);
   border-radius: 9999px;
 }
-/* Terminal: a 5px cut at 32px grows to 6.757px; the frame's inner edge is
+/* Terminal: a 5px cut at 32px grows to 6.757px (--ny-cut); the frame's inner edge is
    1.5px in (its cut point 1.5 × tan 22.5° further along). */
-html[data-style="terminal"] [data-agent-row][data-needs-you]:not([data-zen-root] *) > [data-agent-row-avatar]::after {
+html[data-style="terminal"] [data-needs-you]:not([data-zen-root] *) > :is([data-agent-row-avatar], [data-active-avatar])::after {
+  --ny-cut: 6.757px;
   border: 0;
   border-radius: 0;
   background: var(--ny-edge);
   clip-path: polygon(evenodd,
-    6.757px 0, calc(100% - 6.757px) 0, 100% 6.757px, 100% calc(100% - 6.757px), calc(100% - 6.757px) 100%, 6.757px 100%, 0 calc(100% - 6.757px), 0 6.757px, 6.757px 0,
-    7.379px 1.5px, calc(100% - 7.379px) 1.5px, calc(100% - 1.5px) 7.379px, calc(100% - 1.5px) calc(100% - 7.379px), calc(100% - 7.379px) calc(100% - 1.5px), 7.379px calc(100% - 1.5px), 1.5px calc(100% - 7.379px), 1.5px 7.379px, 7.379px 1.5px);
+    var(--ny-cut) 0, calc(100% - var(--ny-cut)) 0, 100% var(--ny-cut), 100% calc(100% - var(--ny-cut)), calc(100% - var(--ny-cut)) 100%, var(--ny-cut) 100%, 0 calc(100% - var(--ny-cut)), 0 var(--ny-cut), var(--ny-cut) 0,
+    calc(var(--ny-cut) + 0.622px) 1.5px, calc(100% - calc(var(--ny-cut) + 0.622px)) 1.5px, calc(100% - 1.5px) calc(var(--ny-cut) + 0.622px), calc(100% - 1.5px) calc(100% - calc(var(--ny-cut) + 0.622px)), calc(100% - calc(var(--ny-cut) + 0.622px)) calc(100% - 1.5px), calc(var(--ny-cut) + 0.622px) calc(100% - 1.5px), 1.5px calc(100% - calc(var(--ny-cut) + 0.622px)), 1.5px calc(var(--ny-cut) + 0.622px), calc(var(--ny-cut) + 0.622px) 1.5px);
 }
-
-/* The collapsed rail: the icon is a 32px box around a 20px avatar, so the
-   ring's box is the icon inset 3px. A selected icon's 2px accent border
-   moves its padding box, so the ring moves back over the avatar. */
-[data-rail-needs-you]:not([data-zen-root] *)::after {
-  content: '';
-  position: absolute;
-  inset: 3px;
-  pointer-events: none;
-  border: 1.5px solid var(--ny-edge);
-  border-radius: 9999px;
-}
-[data-rail-needs-you][aria-current="true"]:not([data-zen-root] *)::after {
-  left: 2px;
-  right: 2px;
-}
-/* Terminal: a 4px cut at 20px grows to 5.757px. */
-html[data-style="terminal"] [data-rail-needs-you]:not([data-zen-root] *)::after {
-  border: 0;
-  border-radius: 0;
-  background: var(--ny-edge);
-  clip-path: polygon(evenodd,
-    5.757px 0, calc(100% - 5.757px) 0, 100% 5.757px, 100% calc(100% - 5.757px), calc(100% - 5.757px) 100%, 5.757px 100%, 0 calc(100% - 5.757px), 0 5.757px, 5.757px 0,
-    6.379px 1.5px, calc(100% - 6.379px) 1.5px, calc(100% - 1.5px) 6.379px, calc(100% - 1.5px) calc(100% - 6.379px), calc(100% - 6.379px) calc(100% - 1.5px), 6.379px calc(100% - 1.5px), 1.5px calc(100% - 6.379px), 1.5px 6.379px, 6.379px 1.5px);
-}
+/* Active's 18px pictures: a 4px cut. */
+html[data-style="terminal"] [data-needs-you]:not([data-zen-root] *) > [data-active-avatar]::after { --ny-cut: 5.757px; }
 
 /* Row dividers beside the selected agent row, every Style.
    The Home and Agents navs drop the hairlines that touch the
@@ -1874,9 +1855,12 @@ html[data-style="terminal"] [data-rail-needs-you]:not([data-zen-root] *)::after 
    Settings' own list rows do it through SETTING_LIST_ROW_HOVER and
    SETTING_LIST_ROW_BAND. The Home and Agents navs' rows (data-nav-agent-row)
    take the step at rest too: a row's text never dims for being unselected,
-   hover and selection show only in its background.
+   hover and selection show only in its background. The open agent's row in
+   the Active list takes it where its number was under 4.5:1 on its fill: the
+   light looks and Charcoal.
    Gardens keep their own look. */
 [data-nav-agent-row]:not([data-zen-root] *, [data-k2-thread-zen] *),
+html:is([data-scheme="light"], [data-style="terminal"][data-palette="charcoal"]) [data-active-row][data-active-current]:not([data-zen-root] *),
 :is([data-agent-row],[role="option"], [role="treeitem"], :is([role="menu"], [role="listbox"], [data-context-menu], [data-setting-dropdown-menu]) :is(button, [role^="menuitem"], [role="option"])):is(:hover, :focus-visible, [data-highlighted], [data-selected]):not(:disabled, [aria-disabled="true"]):not([data-zen-root], [data-zen-root] *, [data-k2-thread-zen] *),
 :is([aria-current="true"], [aria-current="page"], :is([role="option"], [role="treeitem"], [role="row"])[aria-selected="true"]):not([data-zen-root], [data-zen-root] *, [data-k2-thread-zen] *) {
   --color-text-muted: var(--color-text-secondary);
@@ -2031,12 +2015,6 @@ html[data-style="glass"] [data-status-shape="triangle"]:not([data-zen-root] *) {
    `data-doc-hidden` comes from lib/doc-hidden.ts. */
 html[data-doc-hidden] .agent-working > i.e {
   animation-play-state: paused;
-}
-
-/* ── Icon rail active indicator ───────────────────────────────────── */
-
-.icon-rail-active {
-  border-left: 2px solid var(--accent-color, var(--color-accent));
 }
 
 /* ── Context menu fade-in ─────────────────────────────────────── */

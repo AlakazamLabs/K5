@@ -53,11 +53,10 @@ vi.mock('@/components/Sidebar/Sidebar', async (orig) => ({
 vi.mock('@/components/SetupChecklist/SetupChecklist', async (orig) => ({
   ...(await orig<object>()),
   SetupChecklist: () => null,
-  SetupChecklistRailButton: () => null,
 }))
 vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<object>()), GrokBotSidebarSection: () => <div data-testid="grok-bots" /> }))
 
-import { DesktopRailTiles, DesktopSidebarTiles } from './DesktopSidebarTiles'
+import { DesktopSidebarTiles } from './DesktopSidebarTiles'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
@@ -99,13 +98,7 @@ describe('desktop sidebar tiles: a retired agent', () => {
     vi.restoreAllMocks()
   })
 
-  it('guard: is never a tile, on the collapsed rail or in the open grid and rows', () => {
-    const rail = render(<DesktopRailTiles />)
-    const railIds = Array.from(rail.container.querySelectorAll('[data-sidebar-tile]')).map((n) => n.getAttribute('data-sidebar-tile'))
-    expect(railIds).toEqual(['a', 'c'])
-    // The collapsed rail has no Retired section, as today's rail has none.
-    expect(rail.container.querySelector('[data-nav-section="retired"]')).toBeNull()
-    rail.unmount()
+  it('guard: is never a tile, in the open grid and rows', () => {
     const open = render(<DesktopSidebarTiles />)
     const shown = [
       ...Array.from(open.container.querySelectorAll('[data-sidebar-tile]')).map((n) => n.getAttribute('data-sidebar-tile')),

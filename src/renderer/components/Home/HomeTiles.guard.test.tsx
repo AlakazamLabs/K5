@@ -49,7 +49,7 @@ vi.mock('./other-row-facts', () => ({
   }),
 }))
 
-import { HomeRailTiles, HomeTileGrid, homeTileCount, showHereChip } from './HomeTiles'
+import { HomeTileGrid, homeTileCount, showHereChip } from './HomeTiles'
 import { useHomesStore, type Home, type HomeRow } from '@/stores/homes'
 import { useProjectsStore } from '@/stores/projects'
 import { useConnectHostStore } from '@/stores/connect-host'
@@ -123,15 +123,6 @@ describe('guard: Home tiles', () => {
     expect(agent.querySelector('.dsl-ny-ring')).not.toBeNull()
   })
 
-  it('the rail draws every entry as a tile, the pins first under the rule', async () => {
-    const { home } = setup(true)
-    const { displayRows } = await import('@/lib/home-row-order')
-    const shown = displayRows(home)
-    const { container } = render(<HomeRailTiles home={home} rows={shown} />)
-    expect(container.querySelectorAll('[data-home-tile]')).toHaveLength(shown.length)
-    const kids = Array.from(container.querySelector('[data-home-rail-tiles]')!.children)
-    expect(kids[1].hasAttribute('data-home-rail-pin-rule')).toBe(true)
-  })
 })
 
 const cssBody = async (sel: string): Promise<string> => {
@@ -153,31 +144,8 @@ describe('guard: another server\'s agent that needs you', () => {
     expect(tile.querySelector('[data-tile-mark="needs-you"]')).not.toBeNull()
     expect(tile.querySelector('.dsl-ny-ring')).not.toBeNull()
     expect(tile.querySelector('[data-tile-unread="unread"]')).not.toBeNull()
-    expect(container.querySelector('[data-home-tiles]')!.hasAttribute('data-tiles-rail')).toBe(false)
   })
 
-  it('collapsed: no orange (the rail\'s one rule hides the mark and the ring), the words still in its name', async () => {
-    remote.view = { heartbeat: false, live: true, working: false, status: 'needs-you', title: 'Needs you', workingTitle: '' }
-    remote.badges = { unread: 1, waiting: 2, muted: false, tickets: 0, ticketsMine: 0 }
-    const { home } = setup(true)
-    const { displayRows } = await import('@/lib/home-row-order')
-    const { container } = render(<HomeRailTiles home={home} rows={displayRows(home)} />)
-    expect(container.querySelector('[data-home-rail-tiles]')!.hasAttribute('data-tiles-rail')).toBe(true)
-    const tile = container.querySelector('[data-home-tile="ledger::harbor.example"]')!
-    expect(tile.querySelector('[data-tile-count]')).toBeNull()
-    expect(tile.querySelector('[data-tile-unread="unread"]')).not.toBeNull()
-    const name = tile.getAttribute('aria-label')!
-    expect(name).toContain('Needs you')
-    expect(name).toContain('1 unread')
-    expect(name).toContain('2 waiting on you')
-    expect(await cssBody('[data-tiles-rail].dsl-root')).toMatch(/--dsl-ny-ring:\s*none;\s*--dsl-ny-mark:\s*none/)
-    expect(await cssBody('.dsl-root .dsl-mark[data-tile-mark="needs-you"]')).toMatch(/display:\s*var\(--dsl-ny-mark, block\)/)
-    expect(await cssBody('.dsl-root .dsl-ny-ring')).toMatch(/display:\s*var\(--dsl-ny-ring\)/)
-    // Both rails carry it.
-    const { readFileSync } = await import('node:fs')
-    const desk = readFileSync(join(HERE, '../DesktopMode/DesktopSidebarTiles.tsx'), 'utf8')
-    expect(desk).toMatch(/data-desktop-rail-tiles=""\s+data-tiles-rail=""/)
-  })
 })
 
 describe('guard: the open tile\'s counts', () => {
@@ -249,8 +217,8 @@ describe('guard: tiles a tiny bit larger, and the rail\'s one top row', () => {
   })
 })
 
-describe('guard: the tiles rail\'s foot', () => {
-  it('two group icons to a row, in reading order: ←/→ one group, ↑/↓ a row; the list\'s rail keeps one column', async () => {
+describe('guard: the group icons upright, two to a row', () => {
+  it('two group icons to a row, in reading order: ←/→ one group, ↑/↓ a row; one column by default', async () => {
     const { default: HomeGroupBar } = await import('./groups/HomeGroupBar')
     const { fireEvent } = await import('@testing-library/react')
     const groups = Array.from({ length: 5 }, (_, i) => ({ id: `g${i}`, name: `Group ${i}`, icon: null, order: i, recentFirst: false, pinned: [] }))
@@ -275,20 +243,6 @@ describe('guard: the tiles rail\'s foot', () => {
     expect(document.activeElement).toBe(btn('g1'))
   })
 
-  it('the foot row is the top row mirrored: one pair-row layout for both, the line on the other side (Glass: the same short line)', async () => {
-    const { RAIL_FOOT_ROW_CLASS, RAIL_PAIR_ROW_CLASS, RAIL_PAIR_TOP_CLASS } = await import('@/components/Sidebar/IconRail')
-    expect(RAIL_PAIR_TOP_CLASS).toBe(`${RAIL_PAIR_ROW_CLASS} border-b border-[var(--color-border)]`)
-    expect(RAIL_FOOT_ROW_CLASS).toBe(`${RAIL_PAIR_ROW_CLASS} border-t border-[var(--color-border)]`)
-    expect(RAIL_PAIR_ROW_CLASS).toContain('grid-cols-[32px_1fr_32px]')
-    expect(RAIL_PAIR_ROW_CLASS).toContain('px-2')
-    const glass = readFileSync(join(HERE, '../../../../styles/glass/overrides.css'), 'utf8')
-    expect(glass).toMatch(/\[data-rail-foot-row\][^{]*::before \{[^}]*left: 12px;[^}]*right: 12px;[^}]*top: 0;/)
-    expect(glass).toMatch(/\[data-rail-top-row\][^{]*::after \{[^}]*left: 12px;[^}]*right: 12px;[^}]*bottom: 0;/)
-    const desk = readFileSync(join(HERE, '../DesktopMode/DesktopSidebarTiles.tsx'), 'utf8')
-    expect(desk).toContain('<div className={RAIL_FOOT_ROW_CLASS} data-desktop-rail-bottom="" data-rail-foot-row="">')
-    const row = desk.slice(desk.indexOf('data-desktop-rail-bottom=""'))
-    expect(row.indexOf('Search Workspaces')).toBeLessThan(row.indexOf('<AddMenu'))
-  })
 })
 
 describe('guard: the selected tile: a line in the agent\'s colour, no plate', () => {
@@ -349,7 +303,7 @@ describe('guard: Home with tiles off is today\'s', () => {
     const { readFileSync } = await import('node:fs')
     const read = (f: string): string => readFileSync(join(HERE, f), 'utf8')
     const side = read('./HomeSidebar.tsx')
-    expect(side).toContain('export default function HomeSidebar({ tiles = false }')
-    expect(side).toMatch(/\{tiles \? \([\s\S]*<HomeTileGrid[\s\S]*\) : \([\s\S]*<HomeRowItems home=\{home\} drag=\{\{ reorder: rowDrag, listRef, onDrop: dropHomeRow \}\} \/>/)
+    expect(side).toContain('export default function HomeSidebar({ tiles: tilesOn = false }')
+    expect(side).toMatch(/\{tiles \? \([\s\S]*<HomeTileGrid[\s\S]*\) : \([\s\S]*<HomeRowItems home=\{home\} captioned=\{!!rail\} drag=\{\{ reorder: rowDrag, listRef, onDrop: dropHomeRow \}\} \/>/)
   })
 })

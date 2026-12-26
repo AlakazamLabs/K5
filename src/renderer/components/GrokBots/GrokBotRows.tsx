@@ -34,10 +34,12 @@ import {
 import { primaryScope } from '@/kessel/server-scope'
 import { AgentRowButton } from '@/components/Sidebar/Sidebar'
 import { AgentStatusCluster } from '@/components/AgentStatus/AgentStatusCluster'
-import { grokAgentStatus } from '@/lib/home-agent-status'
+import { grokAgentStatus, rowActionWord } from '@/lib/home-agent-status'
 import { showsNeedsYouRing } from '@/lib/agent-status'
 import { MachineChip } from '@/components/Home/MachineChip'
 import { useHomeRowOnScreen } from '@/components/Home/home-row-on-screen'
+import { useRowStatus } from '@/components/Home/home-room'
+import { unreachableWhy } from '@/components/Home/other-row-facts'
 import { moveToGroupItem, runMoveToGroup } from '@/components/Home/groups/move-to-group'
 import ProjectAvatar from '@/components/Sidebar/ProjectAvatar'
 import { useHomeRowAvatar } from '@/lib/home-avatars'
@@ -171,6 +173,11 @@ export function GrokBotHomeRow({ home, row, index }: { home: Home; row: HomeRow;
   // The window's server gets events; other servers are polled while shown.
   useGrokBotsSync(scope, onConnected ? 0 : 15000, !(isWebClient() && !onConnected))
   const hostState = useGrokBotsStore((s) => s.byHost[hostKey])
+  // Its server first, as every other row: offline, signed out or no access
+  // there says more than what it last listed.
+  const { status, place } = useRowStatus(row)
+  const away = status.kind === 'offline' ? unreachableWhy(status.kind, place ?? 'its server') : null
+  const action = status.kind === 'sign-in' || status.kind === 'no-access' ? rowActionWord(status) : null
   // The same answer as the collapsed rail's icon.
   const isActive = useHomeRowOnScreen(row, null)
   const cachedAvatar = useHomeRowAvatar(row.address)
@@ -206,6 +213,15 @@ export function GrokBotHomeRow({ home, row, index }: { home: Home; row: HomeRow;
             if (runMoveToGroup(clicked, home, row)) return
             if (clicked === 'home-remove') useHomesStore.getState().removeRow(home.id, row.address)
           })
+        }}
+        // Alone it says it needs you only while its row's status does (as Home's
+        // edge line): not from a list its server can't stand by now.
+        picture={{
+          server: place,
+          stale: status.kind !== 'permission',
+          faded: away !== null,
+          action,
+          why: away ?? (action ? null : (unavailable ?? (state === 'not-running' ? GROK_STATE_LABEL[state] : null))),
         }}
         title={unavailable ?? (agent ? rowTitle(row.label, agent) : `Open ${row.label}`)}
         avatar={

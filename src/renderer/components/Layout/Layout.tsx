@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import TopBar from '../TopBar/TopBar'
 import type { TopBarRemoteServer } from '../TopBar/TopBarTitle'
 import { NavTile } from './NavTile'
@@ -9,17 +9,19 @@ import { useSidebarFloorMotion } from './sidebar-floor-motion'
 import { useSidebarMovesPages } from './sidebar-moves-pages'
 import { GapEdgeLayer } from './GapEdge'
 import { EdgePeek } from './EdgePeek'
+import { PICTURES_RAIL_PX, PicturesRail } from './PicturesRail'
 import { RailHiddenContext } from './rail-hidden'
 import { collapsedHidesSidebar, useCollapsedStyle } from './collapsed-style'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
-import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
+import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsOverSidebar, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
 import { DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
 import { TILE_OPEN_EXTRA_PX } from '@/lib/desktop-mode/sidebar-tiles'
 import { useSidebarTilesExtraStore } from '@/stores/sidebar-tiles-extra'
 
 interface LayoutProps {
   /** Content for the primary sidebar (projects list): pinned open, or
-   *  peeking from the window's left edge while collapsed (EdgePeek.tsx). */
+   *  collapsed: its pictures (PicturesRail.tsx) or peeking from the window's
+   *  left edge (EdgePeek.tsx). */
   sidebar?: ReactNode
   /** Content for the left auxiliary panel */
   leftPanel?: ReactNode
@@ -46,6 +48,9 @@ interface LayoutProps {
    *  tiles, false the list, with or without Desktop mode. Unset (never
    *  chosen): Desktop mode decides, as above. */
   tilesChosen?: boolean | null
+  /** Drawn beside the slim rail of pictures (Home: its group's name, for a
+   *  moment after a switch). */
+  railAside?: ReactNode
   /** Home's own sidebar draws tiles (the open default width grows as the
    *  Server view's tiles do). */
   homeTiles?: boolean
@@ -63,22 +68,32 @@ export default function Layout({
   isWorkspaceRoom = false,
   sidebarTiles = true,
   tilesChosen = null,
-  homeTiles = false
+  homeTiles = false,
+  railAside
 }: LayoutProps): React.JSX.Element {
   // The saved width, raised to the setup checklist's floor while it shows.
   const sidebarWidth = useSidebarDisplayWidth()
   const sidebarRef = useRef<HTMLDivElement>(null)
   // Collapsed, in every view, the sidebar is shown in the collapsed style
-  // (collapsed-style.ts): today 'hidden', no rail; the open sidebar peeks
-  // from the window's left edge (EdgePeek.tsx) and the page starts at x 0.
+  // (collapsed-style.ts): a slim rail of the agents' pictures that slides out
+  // over the page (PicturesRail.tsx), or hidden, peeking from the window's
+  // left edge with the page from x 0 (EdgePeek.tsx).
   const isCollapsed = useSidebarStore((s) => s.isCollapsed)
   const collapsedStyle = useCollapsedStyle()
   const railHidden = isCollapsed && collapsedHidesSidebar(collapsedStyle)
+  const railPictures = isCollapsed && !railHidden
+  // Collapsed just now, by hand: the rail is drawn open first and folds away.
+  const wasCollapsed = useRef(isCollapsed)
+  const justCollapsed = isCollapsed && !wasCollapsed.current
+  useEffect(() => {
+    wasCollapsed.current = isCollapsed
+  }, [isCollapsed])
   // The resize edges' layer, over the row (GapEdge).
   const [edgeLayer, setEdgeLayer] = useState<HTMLDivElement | null>(null)
   // Browser pages beside it are placed again when it opens, closes or
-  // resizes. Hidden it takes no width (the peek is over the page).
-  useSidebarMovesPages(isCollapsed, railHidden ? 0 : sidebarWidth)
+  // resizes. Collapsed it takes the rail's width or none (slid out or
+  // peeking, it is over the page).
+  useSidebarMovesPages(isCollapsed, railHidden ? 0 : railPictures ? PICTURES_RAIL_PX : sidebarWidth)
 
   const leftPanelOpen = usePanelsStore((s) => s.leftPanelOpen)
   const rightPanelOpen = usePanelsStore((s) => s.rightPanelOpen)
@@ -99,7 +114,8 @@ export default function Layout({
 
   // App shell — ST3: window inset + canvas layer (both flush/0 in Terminal)
   return (
-    // The bars show "Show sidebar" while the rail is hidden (rail-hidden.ts).
+    // The bars show "Show sidebar" while nothing is drawn at the left
+    // (rail-hidden.ts).
     <RailHiddenContext.Provider value={railHidden}>
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--color-bg-canvas)] p-[var(--inset-window)]">
       {/* TopBar (Desktop mode: the bar is at the bottom instead) */}
@@ -118,12 +134,18 @@ export default function Layout({
         data-sidebar-top={desktop && hasDesktopSidebarTop() ? '' : undefined}
         data-lights={desktop ? desktopLightsPlace() : undefined}
         data-rail-hidden={railHidden ? '' : undefined}
+        data-rail-pictures={railPictures ? (desktop && desktopLightsOverSidebar() ? 'buttons' : '') : undefined}
       >
         <GapEdgeLayer value={edgeLayer}>
-        {/* Primary sidebar: pinned open, or collapsed and peeking from the edge */}
+        {/* Primary sidebar: pinned open, or collapsed (its pictures, or peeking from the edge) */}
         {railHidden ? (
           // No rail: the open sidebar peeks from the edge, over the page.
           <EdgePeek width={sidebarWidth}>{tiles ? <DesktopSidebarTiles /> : sidebar}</EdgePeek>
+        ) : railPictures ? (
+          // The agents' pictures; slid out, the open sidebar (its tiles too).
+          <PicturesRail width={sidebarWidth} fold={tiles || homeTiles} view={sidebarTiles ? 'server' : 'home'} fromOpen={justCollapsed} aside={railAside}>
+            {(slim) => (tiles && !slim ? <DesktopSidebarTiles /> : sidebar)}
+          </PicturesRail>
         ) : (
           <>
             {/* The Sidebar's painted surface — Sidebar.tsx's own root is

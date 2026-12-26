@@ -26,10 +26,6 @@ interface FocusGroupDropdownProps {
    *  shorter trigger, so it clears the row's edges. Glass sets the pill's
    *  own height, so this only changes Terminal. */
   fitRow?: boolean
-  /** A 32px trigger with an edge, a group glyph in the group's colour and
-   *  its initial (Desktop mode's collapsed rail), so it never reads as one
-   *  more agent; the menu then opens at its own width. */
-  compact?: boolean
   /** Terminal's cut on the full trigger (Desktop mode's sidebar foot, beside
    *  the bar's cut server picker). Off, the trigger is today's. */
   cut?: boolean
@@ -53,7 +49,6 @@ export default function FocusGroupDropdown({
   triggerCount,
   menuAttributes,
   fitRow = false,
-  compact = false,
   cut = false,
   named = false,
   tip = noTip,
@@ -70,11 +65,8 @@ export default function FocusGroupDropdown({
     : allOptions
 
   const selected = allOptions.find((o) => o.id === value) ?? allOptions[0] ?? { id: null, name: 'Focus Groups' }
-  // Compact, the name isn't drawn (only its initial), so the tip carries it
-  // whatever the setting, as a cut-off name's does.
-  const compactName = `Focus group: ${selected.name}`
-  const compactCount = triggerCount ?? selected.count
-  const countWords = compactCount !== undefined ? `${compactCount} ${compactCount === 1 ? 'agent' : 'agents'}` : ''
+  const shownCount = triggerCount ?? selected.count
+  const countWords = shownCount !== undefined ? `${shownCount} ${shownCount === 1 ? 'agent' : 'agents'}` : ''
   // Named: the group and what its count counts ("Client work: 5 agents").
   const namedLabel = named ? [selected.name, countWords].filter(Boolean).join(': ') : undefined
 
@@ -87,7 +79,6 @@ export default function FocusGroupDropdown({
       setIsOpen(false)
       setSearch('')
     },
-    ...(compact ? { width: 'min' as const, minWidth: 200, prefer: 'up' as const } : {}),
   })
 
   // Focus input when opening
@@ -129,53 +120,32 @@ export default function FocusGroupDropdown({
 
   return (
     <div ref={menu.anchorRef} className="relative no-drag">
-      {/* Trigger button: compact (a rail's square), or today's full row */}
-      {compact ? (
-        <button
-          type="button"
-          data-focus-group-trigger=""
-          data-focus-group-compact=""
-          data-k2-chamfer="control"
-          data-material="frost"
-          data-frost-shape="round"
-          data-nav-control=""
-          aria-haspopup="listbox"
-          aria-expanded={isOpen}
-          aria-label={[compactName, countWords].filter(Boolean).join(', ')}
-          title={compactName}
-          onClick={() => setIsOpen(!isOpen)}
-          className="flex h-8 w-8 flex-shrink-0 items-center justify-center gap-[3px] border border-[var(--color-border)] text-[11px] font-semibold text-[var(--color-text-secondary)] hover:bg-[var(--color-wash-1)] hover:text-[var(--color-text-primary)] transition-colors cursor-pointer"
+      {/* Trigger button */}
+      <button
+        type="button"
+        data-focus-group-trigger=""
+        data-material="frost"
+        data-frost-shape="pill"
+        data-nav-picker=""
+        data-k2-chamfer={cut ? 'control' : undefined}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-label={namedLabel}
+        title={tip(namedLabel)}
+        onClick={() => setIsOpen(!isOpen)}
+        className={`w-full flex items-center gap-2 px-2 ${fitRow ? 'py-1' : 'py-1.5'} text-left bg-[var(--color-bg)] border border-[var(--color-border)] hover:border-[var(--color-text-muted)] transition-colors cursor-pointer`}
+      >
+        {selected.color && (
+          <span className="w-2 h-2 flex-shrink-0" style={{ backgroundColor: selected.color }} />
+        )}
+        <PickerTriggerLabel name={selected.name} count={triggerCount ?? selected.count} cut={cut} />
+        <svg
+          className={`w-3 h-3 text-[var(--color-text-muted)] flex-shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+          fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}
         >
-          <GroupGlyph color={selected.color} />
-          <span aria-hidden="true">{selected.name.charAt(0).toUpperCase()}</span>
-        </button>
-      ) : (
-        <button
-          type="button"
-          data-focus-group-trigger=""
-          data-material="frost"
-          data-frost-shape="pill"
-          data-nav-picker=""
-          data-k2-chamfer={cut ? 'control' : undefined}
-          aria-haspopup="listbox"
-          aria-expanded={isOpen}
-          aria-label={namedLabel}
-          title={tip(namedLabel)}
-          onClick={() => setIsOpen(!isOpen)}
-          className={`w-full flex items-center gap-2 px-2 ${fitRow ? 'py-1' : 'py-1.5'} text-left bg-[var(--color-bg)] border border-[var(--color-border)] hover:border-[var(--color-text-muted)] transition-colors cursor-pointer`}
-        >
-          {selected.color && (
-            <span className="w-2 h-2 flex-shrink-0" style={{ backgroundColor: selected.color }} />
-          )}
-          <PickerTriggerLabel name={selected.name} count={triggerCount ?? selected.count} cut={cut} />
-          <svg
-            className={`w-3 h-3 text-[var(--color-text-muted)] flex-shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
-            fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-          </svg>
-        </button>
-      )}
+          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
 
       {/* Dropdown panel */}
       {isOpen && menu.portal(
@@ -245,15 +215,5 @@ export default function FocusGroupDropdown({
         </div>
       )}
     </div>
-  )
-}
-
-/** A group: two stacked squares, the front one in the group's colour. */
-function GroupGlyph({ color }: { color?: string | null }): React.JSX.Element {
-  return (
-    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" data-focus-group-glyph="" className="flex-shrink-0">
-      <rect x="3.5" y="0.5" width="8" height="8" fill="none" stroke="currentColor" strokeWidth="1" />
-      <rect x="0" y="3" width="9" height="9" fill={color ?? 'currentColor'} />
-    </svg>
   )
 }

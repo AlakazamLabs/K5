@@ -19,17 +19,16 @@ vi.mock('@/lib/daemon-cli', () => ({
   daemonCliPost: vi.fn(() => new Promise(() => {})),
 }))
 vi.mock('../TopBar/TopBar', () => ({ default: () => <header data-testid="top-bar" /> }))
-vi.mock('../Sidebar/IconRail', () => ({ default: () => <nav data-testid="icon-rail" /> }))
 vi.mock('@/components/DesktopMode/DesktopSidebarTiles', () => ({
-  DesktopRailTiles: () => <nav data-testid="rail-tiles" />,
   DesktopSidebarTiles: () => <div data-testid="sidebar-tiles" />,
 }))
 vi.mock('./AnimatedDrawer', () => ({ default: ({ children, side }: { children: React.ReactNode; side: string }) => <aside data-testid={`drawer-${side}`}>{children}</aside> }))
 vi.mock('./sidebar-floor-motion', () => ({ useSidebarFloorMotion: () => {} }))
 vi.mock('@/components/Voice/CallPlace', () => ({ RoomCallBand: () => <div data-testid="call-band" /> }))
-// Collapsed, the sidebar peeks from the edge (EdgePeek announces its own
-// moves when it opens and closes): here only the Layout's own are counted.
+// Collapsed, the sidebar slides over the page (EdgePeek and PicturesRail
+// announce their own moves when it opens and closes): here only the Layout's own are counted.
 vi.mock('./EdgePeek', () => ({ EdgePeek: () => <div data-testid="edge-peek" /> }))
+vi.mock('./PicturesRail', () => ({ PICTURES_RAIL_PX: 61, PicturesRail: () => <div data-testid="pictures-rail" /> }))
 
 import { act } from 'react'
 import { cleanup, fireEvent, render } from '@testing-library/react'

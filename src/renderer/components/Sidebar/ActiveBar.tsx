@@ -30,6 +30,11 @@ import { ShortcutRangeHint } from './ShortcutRangeHint'
 import { NAV_SECTION_HOVER_CLASS, NavCountTag, NavSectionChevron, NavSectionLabel } from './NavSection'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import { primaryScope } from '@/kessel/server-scope'
+import { create } from 'zustand'
+import { shortcutLabel, showsNeedsYouRing } from '@/lib/agent-status'
+import { useWorkspaceThreadUnread } from '@/stores/unread'
+import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
+import { RailRule } from '@/components/Layout/RailRule'
 import { RowDropLine, reorderedZoneIds, useRowDragReorder } from './row-drag-reorder'
 import { ACTIVE_ROW_TEXT_INSET, keyboardMoveGap, movedAnnouncement } from './active-pins-reorder'
 
@@ -365,6 +370,13 @@ export function ActiveBarItem({
     path: project.path,
     heartbeatEnabled: hasEnabledHeartbeat(project.heartbeatEnabled),
   })
+  const unread = useWorkspaceThreadUnread(project.id)
+  const ring = showsNeedsYouRing(view) || (unread?.waiting ?? 0) > 0
+  // In the slim pictures rail only its picture and number show
+  // (Layout/pictures-rail.css): the button says the rest.
+  const rail = usePicturesRail()
+  const shortcut = shortcutLabel(index)
+  const alone = rail?.slim ? [project.name, shortcut === '-' ? '' : `Shortcut ${shortcut}`, ring ? 'needs you' : ''].filter(Boolean).join(', ') : undefined
 
   return (
     <button
@@ -372,6 +384,12 @@ export function ActiveBarItem({
       onContextMenu={onContextMenu}
       onKeyDown={onKeyDown}
       data-active-row={project.id}
+      data-active-current={isCurrentProject ? '' : undefined}
+      data-k2-focus=""
+      data-rail-part={rail ? `active:${project.id}` : undefined}
+      data-needs-you={ring ? '' : undefined}
+      aria-label={alone}
+      title={alone}
       // A kept row is its own drag handle (the shared gesture skips buttons
       // that aren't marked).
       data-row-drag-handle={onKeyDown ? '' : undefined}
@@ -381,20 +399,26 @@ export function ActiveBarItem({
           : 'text-[var(--color-text-secondary)] hover:bg-white/[0.04] hover:text-[var(--color-text-primary)]'
       }`}
     >
-      <ProjectAvatar
-        projectPath={project.path}
-        projectName={project.name}
-        projectColor={project.color}
-        projectId={project.id}
-        iconUrl={project.iconUrl}
-        size={18}
-      />
+      <span className="relative flex flex-shrink-0" data-active-avatar="" data-rail-part-picture={rail ? '' : undefined}>
+        <ProjectAvatar
+          projectPath={project.path}
+          projectName={project.name}
+          projectColor={project.color}
+          projectId={project.id}
+          iconUrl={project.iconUrl}
+          size={18}
+        />
+      </span>
       {/* The full name on hover when it is cut off, tips on or off. */}
-      <span className="text-[11px] truncate flex-1" onMouseEnter={showTitleIfCutOff}>{project.name}</span>
+      <span className="text-[11px] truncate flex-1" data-active-name="" onMouseEnter={showTitleIfCutOff}>{project.name}</span>
       <AgentStatusCluster view={view} index={index} />
     </button>
   )
 }
+
+/** The section folded to its header. One for every bar in this window: the
+ *  pinned sidebar, its tiles and the collapsed one agree. */
+export const useActiveBarFold = create(() => ({ folded: false }))
 
 /** `cutCount`: the count chip takes Terminal's chip cut (Desktop mode's
  *  sidebar); without it the drawer is today's. */
@@ -507,7 +531,8 @@ export default function ActiveBar({ cutCount = false }: { cutCount?: boolean } =
     }
   }, [activeProjectId, setManuallyActive])
 
-  const [collapsed, setCollapsed] = useState(false)
+  const collapsed = useActiveBarFold((s) => s.folded)
+  const rail = usePicturesRail()
 
   // Boundary index for the pinned↔rest separator. Items are already sorted
   // pinned-first by sortPinnedFirst, so this is just the pinned count.
@@ -564,12 +589,14 @@ export default function ActiveBar({ cutCount = false }: { cutCount?: boolean } =
   if (items.length === 0) return null
 
   return (
-    <div ref={barRef} data-active-bar="" className="border-t border-[var(--color-border)] flex flex-col flex-shrink-0 min-h-0 max-h-[min(320px,45%)]">
+    <div ref={barRef} data-active-bar="" data-rail-keep={rail ? '' : undefined} className="relative border-t border-[var(--color-border)] flex flex-col flex-shrink-0 min-h-0 max-h-[min(320px,45%)]">
+      {/* The slim rail: a short rule where the bar's line is. */}
+      {rail && !collapsed && <RailRule place="active" />}
       {/* Where a moved agent landed, for screen readers. */}
       <div data-active-move-status="" role="status" aria-live="polite" className="sr-only">{moveStatus}</div>
       <button
         className={`no-drag w-full flex items-center gap-1.5 px-3 pt-2 pb-1 text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS} flex-shrink-0`}
-        onClick={() => setCollapsed((prev) => !prev)}
+        onClick={() => useActiveBarFold.setState((s) => ({ folded: !s.folded }))}
       >
         <NavSectionLabel>Active</NavSectionLabel>
         <NavCountTag count={items.length} cut={cutCount} />
@@ -589,7 +616,7 @@ export default function ActiveBar({ cutCount = false }: { cutCount?: boolean } =
           transition: collapsed ? 'max-height 0.2s ease' : undefined,
         }}
       >
-        <div className="px-1 pb-1">
+        <div className="px-1 pb-1" data-active-rows="">
         {/* The kept agents (floated to the top): drag or Option+↑/↓ to
             reorder, which reorders their shortcuts. No row moves while
             dragging; the drop line shows where the row will land. */}
@@ -619,7 +646,7 @@ export default function ActiveBar({ cutCount = false }: { cutCount?: boolean } =
         {/* Single separator at the pinned↔rest boundary. Only renders when
             both groups are non-empty. */}
         {pinnedCount > 0 && rest.length > 0 && (
-          <div className="mx-2 my-1 border-t border-[var(--color-border)]" />
+          <div className="mx-2 my-1 border-t border-[var(--color-border)]" data-active-split="" />
         )}
         {rest.map((project, i) => (
           <ActiveBarItem

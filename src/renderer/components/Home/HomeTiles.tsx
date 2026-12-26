@@ -1,15 +1,13 @@
 // Home's agents as tiles (the person's tiles or list choice,
 // lib/agents-view.ts): the Server view's tile (DesktopMode/SidebarTile.tsx)
-// for every kind of Home row, in Home's own sidebar and rail, with or
-// without Desktop mode.
+// for every kind of Home row, in Home's own sidebar, with or without
+// Desktop mode.
 //
 //   - Open (`HomeTileGrid`): the group's first nine entries in Home's order
 //     (pins first, lib/home-row-order) as the phone's Home grid, under the
 //     list's own Pinned and Agents captions; HomeSidebar draws the rest as
 //     its rows. Tiles carry no pin mark; a pinned entry past the nine keeps
 //     its row's.
-//   - Collapsed (`HomeRailTiles`): every entry as a tile in one column, the
-//     pins first under a short rule, as the rail's icons were.
 //
 // An agent on this window's server is the Server view's tile itself. An
 // agent on another server reads its row's facts (other-row-facts.ts) and
@@ -18,7 +16,7 @@
 // play (`showHereChip`). People wear the same picture without the agents'
 // marks; a channel its # or lock on the picture.
 
-import { memo, useEffect, useMemo, type CSSProperties } from 'react'
+import { useEffect, useMemo, type CSSProperties } from 'react'
 import { openHomeGrokBot } from '@/lib/home-pick'
 import { useHomesStore, type Home, type HomeRow } from '@/stores/homes'
 import { useConnectHostStore } from '@/stores/connect-host'
@@ -43,7 +41,6 @@ import {
   GRID_COLS,
   TILE_LETTER_SCALE,
   gridLayout,
-  railPicture,
   railServerLabel,
   dropMarkAt,
   readingOrderGap,
@@ -93,8 +90,6 @@ interface TileBox {
   width: number
   nameGap: number
   padY: number
-  /** The collapsed rail: no orange (TileView's `rail`). */
-  rail?: boolean
 }
 
 /** The workspace on this window's server a Home row is, or null. */
@@ -150,7 +145,7 @@ function OtherAgentTile({ home, row, box, hereChip }: { home: Home; row: HomeRow
       mark={mark}
       markTitle={mark === 'working' ? f.view.workingTitle || 'Working' : f.view.title}
       unread={unread}
-      needsYou={showsNeedsYouRing(f.view)}
+      needsYou={showsNeedsYouRing(f.view) || (f.badges?.waiting ?? 0) > 0}
       selected={f.isActive}
       dimmed={f.status.kind === 'offline' || f.status.kind === 'not-found'}
       // A gone agent of this server keeps this server's pill, as its
@@ -420,40 +415,3 @@ export function HomeTileGrid({ home, rows, preview = false, cellProps }: HomeTil
     </div>
   )
 }
-
-// ── Collapsed: one column ────────────────────────────────────────────────
-
-/** The short rule under a group's pinned tiles (the rail's own). */
-function RailPinRule(): React.JSX.Element {
-  return <span aria-hidden="true" data-home-rail-pin-rule="" className="mx-auto h-px w-5 flex-shrink-0 bg-[var(--color-divider)]" />
-}
-
-/** A group's entries as one column of tiles the rail's width, the pins
- *  first under the short rule. `preview`: a neighbouring group, as shells. */
-export const HomeRailTiles = memo(function HomeRailTiles({ home, rows, preview = false }: { home: Home; rows: HomeRow[]; preview?: boolean }): React.JSX.Element {
-  const [ref, , measuredInner] = useWidth<HTMLDivElement>()
-  const hereChip = useHereChip()
-  const inner = measuredInner || 76
-  const m = tileMetrics(railPicture(inner))
-  const padY = 6
-  const box: TileBox = { m, width: Math.max(0, inner - 8), nameGap: Math.max(3, Math.round((8 * m.picture) / BASE_PICTURE)), padY, rail: true }
-  const gap = Math.max(0, m.rowGap - 2 * padY)
-  const pinCount = rows.filter(isPinned).length
-  return (
-    <div
-      ref={ref}
-      className="dsl-root flex w-full flex-col items-center"
-      style={{ gap, paddingTop: 4, paddingBottom: 8 }}
-      data-home-rail-tiles={preview ? 'preview' : ''}
-      data-tiles-rail=""
-      data-dsl-metrics={JSON.stringify({ ...m, inner, column: box.width, tileGap: gap })}
-    >
-      {rows.map((row, i) => [
-        <div key={row.address} data-home-rail-row={preview ? undefined : row.address} data-pinned={isPinned(row) ? '' : undefined}>
-          {preview ? <ShellTile row={row} box={box} /> : <HomeRowTile home={home} row={row} box={box} hereChip={hereChip} />}
-        </div>,
-        pinCount > 0 && i === pinCount - 1 && i < rows.length - 1 ? <RailPinRule key="pin-rule" /> : null,
-      ])}
-    </div>
-  )
-})

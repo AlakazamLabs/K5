@@ -1,0 +1,1543 @@
+// The collapsed sidebar as pictures on REAL boxes, in full Chromium: the live
+// Layout with the app's own sidebars in it (the Server view's list and tiles,
+// Home's list and tiles), their stylesheets and tokens, in both Styles. jsdom
+// has no layout, and this is all about where things are:
+//   - each picture is at the same place and size slim, slid out and with the
+//     sidebar pinned open (as a list), and the page beside it never moves;
+//   - slim, nothing shows but the pictures and the column's controls;
+//   - with tiles, slim is one straight column of 32px pictures;
+//   - the needs-you ring and the unread dot are whole;
+//   - the Server view: one that isn't pinned joins under the last pin while
+//     it needs you, never under a resting pointer; with nobody pinned, all;
+//   - Desktop mode on macOS: the column is as wide as the window's buttons;
+//   - turned round half way, nothing jumps; with reduced motion nothing slides.
+//
+//   bun run test:chromium   (npx playwright install chromium first)
+//
+// CHROMIUM_PATH runs it in another build of Chrome.
+
+import { readFileSync, readdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
+import { build, type Plugin } from 'esbuild'
+import { chromium, type Browser, type Page } from 'playwright'
+import { compile } from 'tailwindcss'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const require = createRequire(import.meta.url)
+const renderer = resolve(__dirname, '../..')
+const root = resolve(renderer, '../..')
+
+/** Only what is beside the sidebar is held still. */
+const STUBS: Record<string, string> = {
+  '../TopBar/TopBar': `import { createElement as h } from 'react'; export default () => h('header', { 'data-top-bar': '', style: { height: '38px', flex: 'none' } }); export const TopBarLeftCluster = () => null; export const TopBarRightCluster = () => null`,
+  './AnimatedDrawer': `export default () => null`,
+  '@/components/Voice/CallPlace': `export const RoomCallBand = () => null`,
+}
+const plugin: Plugin = {
+  name: 'pictures-rail-page',
+  setup(b) {
+    b.onResolve({ filter: /.*/ }, (a) => (a.path in STUBS && /components\/Layout\/Layout\.tsx$/.test(a.importer) ? { path: a.path, namespace: 'stub' } : undefined))
+    b.onLoad({ filter: /.*/, namespace: 'stub' }, (a) => ({ contents: STUBS[a.path], loader: 'js', resolveDir: __dirname }))
+    // A file asked for as text, as Vite gives it; one asked for by its
+    // address (`x.woff?url`) isn't needed here.
+    b.onResolve({ filter: /\?raw$/ }, async (a) => {
+      const r = await b.resolve(a.path.replace(/\?raw$/, ''), { resolveDir: a.resolveDir, kind: a.kind })
+      return r.errors.length ? { errors: r.errors } : { path: r.path, namespace: 'raw' }
+    })
+    b.onLoad({ filter: /.*/, namespace: 'raw' }, (a) => ({ contents: readFileSync(a.path, 'utf8'), loader: 'text' }))
+    b.onResolve({ filter: /\?(url|worker)/ }, (a) => ({ path: a.path, namespace: 'none' }))
+    b.onLoad({ filter: /.*/, namespace: 'none' }, () => ({ contents: `export default ''`, loader: 'js' }))
+  },
+}
+
+const ENTRY = `
+  import { createElement as h } from 'react'
+  import { createRoot } from 'react-dom/client'
+  import Layout from '@/components/Layout/Layout'
+  import Sidebar from '@/components/Sidebar/Sidebar'
+  import HomeSidebar from '@/components/Home/HomeSidebar'
+  import { useProjectsStore } from '@/stores/projects'
+  import { useHomesStore } from '@/stores/homes'
+  import { useConnectHostStore } from '@/stores/connect-host'
+  import { useSidebarStore } from '@/stores/sidebar'
+  import { usePageViewStore } from '@/stores/page-view'
+  import { useUnreadStore } from '@/stores/unread'
+  import { useFocusGroupsStore } from '@/stores/focus-groups'
+  import { useActiveStore } from '@/stores/active'
+  import { useFirstRunStore } from '@/stores/first-run'
+  import { useCollapsedStyleStore } from '@/components/Layout/collapsed-style'
+  import { __seedActivityForTests } from '@/stores/activity'
+  import { primaryScope as here } from '@/kessel/server-scope'
+  const counts = { working: 0, monitoring: 0, waiting: 0, idle: 0, unverifiable: 0 }
+  window.pinAllAndSelect = (i) => useProjectsStore.setState((s) => ({ projects: s.projects.map((p) => ({ ...p, pinned: 1 })), activeProjectId: 'p' + i, activeWorkspaceId: 'w' + i }))
+  // These agents wait on you now (the first by a card, the others by a question).
+  window.needs = (ids) => {
+    __seedActivityForTests(here(), { workspaces: Array.from({ length: 14 }, (_, i) => 'p' + i).map((id) => ({ projectId: id, workspacePath: null, display: ids.slice(1).includes(id) ? 'waiting' : 'idle', counts: { ...counts, waiting: ids.slice(1).includes(id) ? 1 : 0 }, since: null })) })
+    useUnreadStore.setState({ byKey: ids[0] ? { 'thread:c': { kind: 'thread', id: 'c', projectId: ids[0], lastReadSeq: 1, lastSeq: 1, unread: 0, waiting: 1, muted: false, mutedUntil: null } } : {}, total: 0, waitingTotal: ids[0] ? 1 : 0, loaded: true })
+  }
+  window.active = () => useProjectsStore.getState().activeProjectId
+  window.collapse = (on) => useSidebarStore.setState({ isCollapsed: on })
+  window.mountRail = ({ view, tiles, pins, collapsed, n, desktop, away, active, groups }) => {
+    const projects = Array.from({ length: n }, (_, i) => ({
+      id: 'p' + i, name: 'agent ' + i, handle: 'agent-' + i, path: '/w/a' + i, color: 'var(--color-accent)', tabOrder: i, worktreeMode: 0, iconUrl: null, focusGroupId: away.length === 0 ? null : away.includes('p' + i) ? 'g2' : 'g1',
+      pinned: i < pins ? 1 : 0, manuallyActive: active[0] === 'p' + i ? 1 : 0, heartbeatEnabled: 0, agentMode: 'agent',
+      workspaces: [{ id: 'w' + i, projectId: 'p' + i, type: 'branch', name: 'main', tabOrder: 0, navVisible: 1 }],
+    }))
+    useProjectsStore.setState({ projects, activeProjectId: 'p1', activeWorkspaceId: 'w1' })
+    useConnectHostStore.setState({ connectionStatus: 'connected' })
+    useFocusGroupsStore.setState({ focusGroupsEnabled: away.length > 0, activeFocusGroupId: away.length > 0 ? 'g1' : null, focusGroups: [{ id: 'g1', name: 'One', color: null }, { id: 'g2', name: 'Two', color: null }] })
+    useActiveStore.setState({ activeProjectIds: new Set(active) })
+    window.elsewhere = () => useHomesStore.setState((s) => ({ homes: s.homes.map((g) => g.id === 'g' ? { ...g, rows: [{ address: 'ledger::harbor.example.k2.dev', workspaceId: 'r1', label: 'ledger', pinOrder: 'a' }, ...g.rows] } : g) }))
+    window.setup = () => useFirstRunStore.setState({ entries: { [here().id]: { doc: { enabled: true, hidden: false, finished: false, rows: [{ id: 'tunnel', state: 'done' }, { id: 'phone', state: 'todo' }, { id: 'tour', state: 'todo' }] }, error: null } } })
+    window.group = (id) => useFocusGroupsStore.setState({ activeFocusGroupId: id })
+    useHomesStore.setState({ homes: [{ id: 'g', name: 'Studio', icon: null, rows: projects.map((p, i) => ({ address: p.handle + '::local', workspaceId: p.id, label: p.name, ...(i < pins ? { pinOrder: 'a' + i } : {}) })) }, ...Array.from({ length: groups - 1 }, (_, i) => ({ id: 'h' + i, name: 'Home ' + i, icon: ['star', 'heart', 'flag'][i % 3], rows: [] }))], selectedId: 'g' })
+    __seedActivityForTests(here(), { workspaces: [{ projectId: 'p0', workspacePath: null, display: 'waiting', counts: { ...counts, waiting: 1 }, since: null }] })
+    useUnreadStore.setState({ byKey: { 'thread:c': { kind: 'thread', id: 'c', projectId: 'p0', lastReadSeq: 1, lastSeq: 3, unread: 2, waiting: 0, muted: false, mutedUntil: null } }, total: 2, waitingTotal: 0, loaded: true })
+    usePageViewStore.getState().setPage(view === 'home' ? 'home' : 'agents')
+    useSidebarStore.setState({ isCollapsed: collapsed, width: 260, widthChosen: true })
+    useCollapsedStyleStore.setState({ style: 'pictures' })
+    createRoot(document.getElementById('root')).render(
+      h(Layout, {
+        sidebar: view === 'home' ? h(HomeSidebar, { tiles }) : h(Sidebar),
+        sidebarTiles: view !== 'home', tilesChosen: tiles, homeTiles: view === 'home' && tiles, isWorkspaceRoom: true, desktopMode: desktop,
+      }, h('div', { 'data-room': '', style: { height: '100%' } })),
+    )
+  }
+`
+
+async function bundle(): Promise<string> {
+  const out = await build({
+    stdin: { contents: ENTRY, resolveDir: renderer, loader: 'ts' },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    target: 'es2022',
+    jsx: 'automatic',
+    logLevel: 'silent',
+    outdir: root,
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl', '.wasm': 'empty', '.woff': 'empty', '.woff2': 'empty' },
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': JSON.stringify({ DEV: false, PROD: true, MODE: 'production' }), 'import.meta.url': '"http://app.test/"', 'import.meta.hot': 'undefined' },
+    alias: {
+      '@': renderer,
+      '@shared': resolve(root, 'src/shared'),
+      '@k2/activity': resolve(root, 'sdk/activity/src/core.ts'),
+      '@k2/mail-reader': resolve(root, 'sdk/mail-reader/src/index.ts'),
+      '@k2/mpc-client': resolve(root, 'vendor/k2-mpc-base/client/src/index.ts'),
+    },
+    plugins: [plugin],
+  })
+  return out.outputFiles.find((f) => f.path.endsWith('.js'))!.text
+}
+
+/** The app's stylesheet for the parts drawn here: every class word in their
+ *  sources, as Tailwind's own scan would find them. */
+async function appCss(): Promise<string> {
+  const compiler = await compile(readFileSync(resolve(renderer, 'globals.css'), 'utf8'), {
+    base: renderer,
+    loadStylesheet: async (id: string, base: string) => {
+      const path = id === 'tailwindcss' ? require.resolve('tailwindcss/index.css') : resolve(base, id)
+      return { path, base: dirname(path), content: readFileSync(path, 'utf8') }
+    },
+  })
+  const words = new Set<string>()
+  const own: string[] = []
+  for (const dir of ['Layout', 'Sidebar', 'Home', 'Home/groups', 'DesktopMode', 'icons', 'ui', 'AgentStatus', 'SetupChecklist', 'common'])
+    for (const f of readdirSync(join(renderer, 'components', dir))) {
+      const path = join(renderer, 'components', dir, f)
+      if (/\.tsx?$/.test(f) && !/test\.tsx?$/.test(f)) for (const w of readFileSync(path, 'utf8').split(/[\s"'`]+/)) words.add(w)
+      else if (/\.css$/.test(f)) own.push(readFileSync(path, 'utf8'))
+    }
+  for (const w of readFileSync(join(renderer, 'lib/tab-strip.ts'), 'utf8').split(/[\s"'`]+/)) words.add(w)
+  return [compiler.build([...words]).replace(/@font-face\s*\{[^}]*\}/g, ''), ...own].join('\n')
+}
+
+interface Box { x: number; y: number; w: number; h: number }
+type Boxes = Record<string, Box>
+const PICTURES = '[data-rail-inner] :is(.dsl-pic, [data-agent-row-avatar]), [data-nav-tile] [data-agent-row-avatar]'
+
+/** Every agent's picture that shows, by agent. */
+const pictures = (page: Page): Promise<Boxes> =>
+  page.evaluate((sel) => {
+    const out: Boxes = {}
+    for (const el of Array.from(document.querySelectorAll(sel))) {
+      if (el.closest('[data-picture-flight]') || getComputedStyle(el).visibility === 'hidden') continue
+      const owner = el.closest('[data-home-row], [data-project-id]')
+      const id = owner?.getAttribute('data-home-row') ?? owner?.getAttribute('data-project-id')
+      const r = el.getBoundingClientRect()
+      if (id && r.width > 0) out[id] = { x: r.x, y: r.y, w: r.width, h: r.height }
+    }
+    return out
+  }, PICTURES)
+const pageLeft = (page: Page): Promise<number> => page.evaluate(() => document.querySelector('[data-call-tile-area]')!.getBoundingClientRect().left)
+const railOpen = (page: Page): Promise<boolean> => page.evaluate(() => document.querySelector('[data-pictures-rail]')!.hasAttribute('data-rail-open'))
+const settled = (page: Page): Promise<unknown> => page.waitForFunction(() => !document.querySelector('[data-rail-moving], [data-picture-flight]'))
+async function rest(page: Page, y = 600): Promise<void> {
+  await page.mouse.move(700, y)
+  await page.mouse.move(34, y, { steps: 3 })
+  await page.waitForTimeout(30)
+  await page.mouse.move(34, y + 1)
+  await page.waitForFunction(() => document.querySelector('[data-rail-open]'))
+}
+
+describe('the collapsed sidebar as pictures, on real boxes', () => {
+  let browser: Browser
+  let script: string
+  let css: string
+  beforeAll(async () => {
+    const exe = process.env.CHROMIUM_PATH
+    browser = await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=1200,800'] })
+    ;[script, css] = await Promise.all([bundle(), appCss()])
+  }, 120_000)
+  afterAll(async () => browser?.close())
+
+  interface Opts { view: 'server' | 'home'; tiles?: boolean; style?: 'terminal' | 'glass'; light?: boolean; pins?: number; agents?: number; reduced?: boolean; collapsed?: boolean; desktop?: 'mac' | 'linux'; away?: string[]; active?: string[]; groups?: number }
+  async function open(o: Opts): Promise<Page> {
+    const context = await browser.newContext({ viewport: { width: 1200, height: 800 }, reducedMotion: o.reduced ? 'reduce' : 'no-preference' })
+    const page = await context.newPage()
+    page.on('close', () => void context.close().catch(() => {}))
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(String(e.stack ?? e).slice(0, 600)))
+    await page.route('**/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><html><body></body></html>' }))
+    await page.goto('http://app.test/')
+    const style = o.style ?? 'terminal'
+    const scheme = o.light ? 'light' : 'dark'
+    const palette = { terminal: { dark: 'charcoal', light: 'paper' }, glass: { dark: 'obsidian', light: 'veil' } }[style][scheme]
+    // The look as the app keeps it: its own store puts it on the page.
+    await page.evaluate(([style, palette, scheme]) => {
+      for (const [k, v] of Object.entries({ 'k2.style.migrated-0-46-11-glass': '1', 'k2.style.migrated': '1', 'k2.style': style, 'k2.palette': palette, [`k2.palette.${scheme}`]: palette, 'k2.scheme': scheme })) localStorage.setItem(k, v)
+    }, [style, palette, scheme])
+    await page.setContent(`<!doctype html><html data-style="${style}" data-scheme="${scheme}" data-palette="${palette}"><head><style>html,body,#root{height:100%;margin:0} ${css}</style></head><body><div id="root"></div></body></html>`)
+    await page.evaluate(() => {
+      const never = (): Promise<never> => new Promise(() => {})
+      Object.assign(window, {
+        __TAURI_INTERNALS__: { invoke: never, transformCallback: () => 0, metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } } },
+        fetch: never,
+      })
+    })
+    if (o.desktop)
+      await page.evaluate((os) => {
+        const [platform, agent] = os === 'mac' ? ['MacIntel', 'Macintosh; Intel Mac OS X 10_15_7'] : ['Linux x86_64', 'X11; Linux x86_64']
+        Object.defineProperty(navigator, 'platform', { value: platform })
+        Object.defineProperty(navigator, 'userAgent', { value: `Mozilla/5.0 (${agent})` })
+      }, o.desktop)
+    await page.addScriptTag({ content: script })
+    expect(errors, 'the page loads').toEqual([])
+    await page.evaluate((a) => (window as unknown as { mountRail: (a: unknown) => void }).mountRail(a), { view: o.view, tiles: !!o.tiles, pins: o.pins ?? 4, n: o.agents ?? 14, collapsed: o.collapsed ?? true, desktop: !!o.desktop, away: o.away ?? [], active: o.active ?? [], groups: o.groups ?? 1 })
+    await page.waitForSelector('[data-agent-row-avatar], .dsl-pic')
+    await page.waitForTimeout(150)
+    expect(errors).toEqual([])
+    expect(await page.evaluate(() => [document.documentElement.dataset.style, document.documentElement.dataset.palette])).toEqual([style, palette])
+    return page
+  }
+  const near = (a: Box, b: Box, what: string): void => {
+    for (const k of ['x', 'y', 'w', 'h'] as const) expect(Math.abs(a[k] - b[k]), `${what} ${k}: ${JSON.stringify([a, b])}`).toBeLessThan(0.51)
+  }
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const view of ['server', 'home'] as const)
+      it(`guard: ${style}, ${view}: a list's pictures are 32px and in the same place slim and slid out, in the same column pinned open; the page keeps its place`, async () => {
+        const page = await open({ view, style })
+        const slim = await pictures(page)
+        expect(Object.keys(slim)).toHaveLength(14)
+        for (const b of Object.values(slim)) expect([b.w, b.h]).toEqual([32, 32])
+        expect(new Set(Object.values(slim).map((b) => b.x)).size).toBe(1)
+        const left = await pageLeft(page)
+        // Every frame of the slide.
+        const watch = page.evaluate(async () => {
+          const lefts = new Set<number>()
+          const xs = new Set<number>()
+          const until = performance.now() + 1500
+          while (performance.now() < until && !(document.querySelector('[data-rail-open]') && !document.querySelector('[data-rail-moving]'))) {
+            await new Promise((r) => requestAnimationFrame(r))
+            lefts.add(document.querySelector('[data-call-tile-area]')!.getBoundingClientRect().left)
+            const r = document.querySelector('[data-rail-inner] [data-agent-row-avatar]')!.getBoundingClientRect()
+            xs.add(r.x * 10000 + r.y)
+          }
+          return { lefts: [...lefts], places: xs.size }
+        })
+        await rest(page)
+        const seen = await watch
+        expect(seen.lefts).toEqual([left])
+        expect(seen.places).toBe(1)
+        await settled(page)
+        const out = await pictures(page)
+        for (const [id, b] of Object.entries(slim)) near(b, out[id], `${id} slid out`)
+        await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
+        await page.waitForTimeout(100)
+        const pinned = await pictures(page)
+        // Pinned open, the same column of pictures; the list starts higher, as
+        // the row over it (search, or "…") is the rail's alone.
+        const up = Object.values(slim)[0].y - Object.values(pinned)[0].y
+        expect(up).toBeCloseTo(view === 'server' ? 36 : 9, 0)
+        for (const [id, b] of Object.entries(slim)) near(b, { ...pinned[id], y: pinned[id].y + up }, `${id} pinned open`)
+        await page.close()
+      })
+
+  for (const view of ['server', 'home'] as const)
+    it(`guard: ${view}: slim, nothing shows but the pictures and the column's controls; slid out, the rest does`, async () => {
+      const page = await open({ view, active: ['p1'] })
+      const shown = (): Promise<{ words: string[]; buttons: string[] }> =>
+        page.evaluate(() => {
+          const visible = (el: Element): boolean => {
+            const s = getComputedStyle(el)
+            if (s.visibility === 'hidden' || s.display === 'none') return false
+            for (let p: Element | null = el; p && !p.hasAttribute('data-rail-box'); p = p.parentElement) if (Number(getComputedStyle(p).opacity) < 0.05) return false
+            return el.getBoundingClientRect().width > 0
+          }
+          const rail = document.querySelector('[data-rail-box]')!
+          const words: string[] = []
+          const walk = document.createTreeWalker(rail, NodeFilter.SHOW_TEXT)
+          for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+            const el = n.parentElement!
+            if (n.textContent!.trim() && !el.closest('[data-k2-avatar], style') && visible(el)) words.push(n.textContent!.trim())
+          }
+          const buttons = Array.from(rail.querySelectorAll('button, input')).filter((b) => !b.matches('[data-agent-row]') && visible(b)).map((b) => b.getAttribute('aria-label') ?? '')
+          return { words, buttons }
+        })
+      const slim = await shown()
+      if (view === 'server') expect(slim).toEqual({ words: ['1'], buttons: ['Show sidebar', 'Command Palette (⌘K)', 'agent 1, Shortcut 1', 'Add'] })
+      else expect(slim).toEqual({ words: ['1'], buttons: ['Show sidebar', 'Edit groups (Studio)', 'Studio', 'Search agents (⌘K)', 'Add to Home'] })
+      await rest(page)
+      await settled(page)
+      const out = await shown()
+      expect(out.words).toContain('agent 0')
+      expect(out.buttons.filter((b) => b === 'Show sidebar')).toHaveLength(1)
+      expect(out.buttons.length).toBeGreaterThan(1)
+      await page.close()
+    })
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const view of ['server', 'home'] as const)
+      it(`guard: ${style}, ${view}: slim is the same with tiles as with the list: place, size, letters, edge`, async () => {
+        const look = async (tiles: boolean): Promise<unknown> => {
+          const page = await open({ view, tiles, style })
+          const got = await page.evaluate(() =>
+            Array.from(document.querySelectorAll('[data-rail-inner] [data-agent-row-avatar]'))
+              .filter((el) => getComputedStyle(el).visibility !== 'hidden')
+              .map((el) => {
+                const face = el.querySelector('[data-k2-avatar]')!
+                const [r, s] = [face.getBoundingClientRect(), getComputedStyle(face)]
+                return [r.x, r.y, r.width, r.height, face.textContent, s.fontSize, s.boxShadow, s.borderRadius, s.clipPath, face.querySelectorAll('.dsl-rim').length]
+              }),
+          )
+          await page.close()
+          return got
+        }
+        const list = (await look(false)) as unknown[][]
+        expect(list.length).toBeGreaterThan(3)
+        for (const f of list) expect([f[2], f[3], f[4]]).toEqual([32, 32, 'A'])
+        expect(await look(true)).toEqual(list)
+      })
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const view of ['server', 'home'] as const) for (const tiles of [true, false])
+      it(`guard: ${style}, ${view}: the ${tiles ? "tiles'" : "list's"} move, its controls too: each ends in its place; no word lies across a picture, no two pictures cross, none is cut off, both ways`, async () => {
+        const page = await open({ view, tiles, style, groups: 4, active: ['p1', 'p2'], away: view === 'server' ? ['p7', 'p10'] : [] })
+        // Two joined: one that has a tile of its own, one that hasn't.
+        if (view === 'server') await needs(page, 'p10', 'p7')
+        const parts = view === 'home' ? ['part:edit', 'part:group:g', 'part:group:h0', 'part:group:h1', 'part:group:h2', 'part:search', 'part:add'] : ['p7', 'p10', ...(tiles ? [] : ['part:search']), 'part:add', 'part:active:p1', 'part:active:p2']
+        // Held at each moment: every word that can be seen, against every picture that isn't its own.
+        const at = (share: number): Promise<{ bad: string[]; pictures: number; words: number; ids: string[]; off: string[] }> =>
+          page.evaluate((share) => {
+            const rail = document.querySelector('[data-pictures-rail]')!
+            const anims = rail.getAnimations({ subtree: true }).filter((a) => Number(a.effect!.getComputedTiming().duration) < 1000)
+            const end = Math.max(...anims.map((a) => Number(a.effect!.getComputedTiming().endTime)))
+            for (const a of anims) {
+              a.pause()
+              a.currentTime = end * share
+            }
+            const seen = (el: Element): number => {
+              let o = 1
+              for (let p: Element | null = el; p && p !== rail; p = p.parentElement) {
+                const s = getComputedStyle(p)
+                if (p === el && s.visibility === 'hidden') return 0
+                o *= Number(s.opacity)
+              }
+              return o
+            }
+            // What shows of it: a list cuts off what it scrolls.
+            const seenPart = (el: Element, r = el.getBoundingClientRect()): DOMRect => {
+              const list = el.closest('[data-picture-flight-list]')
+              if (!list) {
+                let [y0, y1] = [r.top, r.bottom]
+                for (let p: Element | null = el; p && p !== rail; p = p.parentElement) {
+                  if (getComputedStyle(p).overflowY === 'visible') continue
+                  const b = p.getBoundingClientRect()
+                  // Home's open list runs on under the group icons, faded.
+                  const under = p.matches('[data-home-list-stage]') && !p.closest('[data-rail-slim]') ? 26 : 0
+                  ;[y0, y1] = [Math.max(y0, b.top), Math.min(y1, b.bottom - under)]
+                }
+                return new DOMRect(r.x, y0, r.width, Math.max(0, y1 - y0))
+              }
+              const [top, , bottom] = getComputedStyle(list).clipPath.match(/-?[\d.]+(?=px)/g)!.map(Number)
+              const l = list.getBoundingClientRect()
+              const [y0, y1] = [Math.max(r.top, l.top + top), Math.min(r.bottom, l.bottom - bottom)]
+              return new DOMRect(r.x, y0, r.width, Math.max(0, y1 - y0))
+            }
+            const own = (el: Element): Element | null => el.closest('[data-picture-flyer]') ?? el.closest('.dsl-pic, [data-agent-row-avatar]')
+            const pics = [
+              ...Array.from(document.querySelectorAll('[data-picture-flyer]')).map((el) => ({ el, r: seenPart(el) })).filter((p) => p.r.height > 0),
+              ...Array.from(document.querySelectorAll('[data-rail-inner] :is(.dsl-pic, [data-agent-row-avatar])'))
+                .filter((el) => !el.closest('[data-picture-flyer]') && seen(el) > 0.05)
+                .map((el) => ({ el, r: seenPart(el) }))
+                .filter((p) => p.r.height > 0),
+            ]
+            const cross = (a: DOMRect, b: DOMRect): number => Math.min(Math.min(a.right, b.right) - Math.max(a.left, b.left), Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
+            const bad: string[] = []
+            const panel = document.querySelector('[data-rail-panel]')!.getBoundingClientRect()
+            const flyers = pics.filter((p) => p.el.hasAttribute('data-picture-flyer'))
+            flyers.forEach((p, i) => {
+              if (p.r.right > panel.right + 1) bad.push(`${p.el.getAttribute('data-picture-flyer')} is cut off by ${p.r.right - panel.right}`)
+              flyers.slice(i + 1).forEach((q, j) => cross(p.r, q.r) > 1 && bad.push(`${p.el.getAttribute('data-picture-flyer')} and ${q.el.getAttribute('data-picture-flyer')} cross by ${cross(p.r, q.r)}`))
+            })
+            // Its letters are the one look's or the other's, never part of both.
+            for (const el of Array.from(document.querySelectorAll('[data-picture-flyer]'))) {
+              const looks = Array.from(el.children).map((c) => Number(getComputedStyle(c).opacity)).sort()
+              if (looks.join() !== '0,1') bad.push(`${el.getAttribute('data-picture-flyer')} shows looks ${looks}`)
+            }
+            let words = 0
+            const walk = document.createTreeWalker(rail, NodeFilter.SHOW_TEXT)
+            for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+              const el = n.parentElement!
+              if (!n.textContent!.trim() || el.closest('style, [data-k2-avatar], [data-show-sidebar]') || seen(el) < 0.05) continue
+              words++
+              const range = document.createRange()
+              range.selectNodeContents(n)
+              const r = seenPart(el, range.getBoundingClientRect())
+              if (r.height <= 0) continue
+              // A label going out with the old tiles is on its own picture only while that hasn't left its tile.
+              const tile = el.closest('[data-picture-flight-still] .dsl-pic')?.getBoundingClientRect()
+              const its = (p: { el: Element; r: DOMRect }): boolean => own(el) === p.el || (!!tile && ['left', 'top', 'width'].every((k) => Math.abs(tile[k as 'left'] - p.r[k as 'left']) < 1))
+              for (const p of pics) if (!its(p) && cross(r, p.r) > 1) bad.push(`"${n.textContent}" lies across ${p.el.getAttribute('data-picture-flyer') ?? 'a picture'} by ${cross(r, p.r)}`)
+            }
+            // Where each is going: its real one, unseen until it is there.
+            const centre = (r: DOMRect): number[] => [r.x + r.width / 2, r.y + r.height / 2]
+            const real = Array.from(document.querySelectorAll('[data-rail-inner]:not([data-picture-flight-still]) [data-picture-flying]')).map((el) => centre(el.getBoundingClientRect()))
+            const all = Array.from(document.querySelectorAll('[data-picture-flyer]'))
+            const off = all.filter((el) => !real.some((c) => Math.hypot(c[0] - centre(el.getBoundingClientRect())[0], c[1] - centre(el.getBoundingClientRect())[1]) < 0.75)).map((el) => el.getAttribute('data-picture-flyer')!)
+            return { bad, pictures: flyers.length, words, ids: all.map((el) => el.getAttribute('data-picture-flyer')!), off }
+          }, share)
+        const go = (): Promise<void> =>
+          page.evaluate(() => {
+            for (const a of document.querySelector('[data-pictures-rail]')!.getAnimations({ subtree: true })) if (a.playState === 'paused') a.finish()
+          })
+        const through = async (way: string): Promise<void> => {
+          await page.waitForSelector('[data-picture-flight]', { state: 'attached' })
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+          let some = 0
+          for (const share of [0, 0.1, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1]) {
+            const m = await at(share)
+            expect(m.bad.join('; '), `${way} at ${share}`).toBe('')
+            expect(m.pictures, `${way} at ${share}`).toBeGreaterThan(3)
+            expect(m.ids, `${way} at ${share}`).toEqual(expect.arrayContaining(parts))
+            if (share === 1) expect(m.off, `${way}: at its place at the end`).toEqual([])
+            some += m.words
+          }
+          expect(some, 'words were seen at some moment').toBeGreaterThan(0)
+          await go()
+          await settled(page)
+        }
+        await rest(page)
+        await through('growing back')
+        await page.keyboard.press('Escape')
+        await through('folding')
+        await page.close()
+      })
+
+  for (const view of ['server', 'home'] as const)
+    it(`guard: ${view}: tiles fold into one straight column of 32px pictures, evenly spaced, and grow back`, async () => {
+      const page = await open({ view, tiles: true, style: 'glass' })
+      const slim = Object.values(await pictures(page))
+      expect(slim).toHaveLength(14)
+      expect(new Set(slim.map((b) => `${b.x}|${b.w}|${b.h}`)).size).toBe(1)
+      expect(slim[0].w).toBe(32)
+      const pins = slim.slice(0, 4).map((b) => b.y)
+      const steps = pins.slice(1).map((y, i) => y - pins[i])
+      expect(Math.max(...steps) - Math.min(...steps), steps.join()).toBeLessThan(1.5)
+      const left = await pageLeft(page)
+      await rest(page)
+      await settled(page)
+      const out = Object.values(await pictures(page))
+      expect(new Set(out.slice(0, 3).map((b) => Math.round(b.x))).size).toBe(3)
+      expect(out[0].w).toBeGreaterThan(40)
+      expect(await pageLeft(page)).toBe(left)
+      await page.keyboard.press('Escape')
+      await settled(page)
+      expect(Object.values(await pictures(page))).toEqual(slim)
+      await page.close()
+    })
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: the needs-you ring and the unread dot are whole, inside the rail and clear of each other`, async () => {
+      const page = await open({ view: 'home', style })
+      const m = await page.evaluate(() => {
+        const row = document.querySelector('[data-rail-inner] [data-needs-you]')!
+        const a = row.querySelector('[data-agent-row-avatar]')!
+        const ring = getComputedStyle(a, '::after')
+        const pic = a.getBoundingClientRect()
+        const out = -parseFloat(ring.top)
+        const dot = a.querySelector('[data-rail-unread]')!
+        // The nearest edges that cut things off: the row, the list, the tile.
+        let clip = { left: -1e9, top: -1e9, right: 1e9, bottom: 1e9 }
+        for (let p: Element | null = a.parentElement; p; p = p.parentElement) {
+          const s = getComputedStyle(p)
+          if (s.overflowX === 'visible' && s.overflowY === 'visible') continue
+          const r = p.getBoundingClientRect()
+          clip = { left: Math.max(clip.left, r.left), top: Math.max(clip.top, r.top), right: Math.min(clip.right, r.right), bottom: Math.min(clip.bottom, r.bottom) }
+        }
+        const d = dot.getBoundingClientRect()
+        return { content: ring.content, ring: { left: pic.left - out, top: pic.top - out, right: pic.right + out, bottom: pic.bottom + out }, dot: { left: d.left, top: d.top, right: d.right, bottom: d.bottom, opacity: getComputedStyle(dot).opacity, width: d.width }, clip }
+      })
+      const what = JSON.stringify(m)
+      expect(m.content, what).not.toBe('none')
+      expect(m.dot.opacity, what).toBe('1')
+      expect(m.dot.width, what).toBe(6)
+      for (const b of [m.ring, m.dot]) {
+        expect(b.left, what).toBeGreaterThanOrEqual(m.clip.left)
+        expect(b.top, what).toBeGreaterThanOrEqual(m.clip.top)
+        expect(b.right, what).toBeLessThanOrEqual(m.clip.right)
+        expect(b.bottom, what).toBeLessThanOrEqual(m.clip.bottom)
+      }
+      expect(m.dot.right, what).toBeLessThanOrEqual(m.ring.left)
+      await page.close()
+    })
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const light of [false, true])
+      it(`guard: ${style}, ${light ? 'light' : 'dark'}: a muted agent's unread dot is grey, not the accent`, async () => {
+        const page = await open({ view: 'server', style, light })
+        const dots = await page.evaluate(() => {
+          const dot = document.querySelector('[data-rail-inner] [data-rail-unread]')!
+          const colour = (as: string): string => {
+            dot.setAttribute('data-rail-unread', as)
+            return getComputedStyle(dot).backgroundColor
+          }
+          const probe = document.createElement('i')
+          probe.style.color = 'var(--color-text-muted)'
+          // Beside it: the sidebar has its own muted grey.
+          dot.parentElement!.appendChild(probe)
+          return { unread: colour('unread'), muted: colour('muted'), grey: getComputedStyle(probe).color }
+        })
+        expect(dots.muted).toBe(dots.grey)
+        expect(dots.unread).not.toBe(dots.grey)
+        await page.close()
+      })
+
+  for (const view of ['home', 'server'] as const) for (const tiles of [false, true])
+    it(`guard: ${view}: turned round half way (${tiles ? 'tiles' : 'a list'}): the panel, the pictures and every control go back from where they are`, async () => {
+      const page = await open({ view, tiles, groups: 4, active: ['p1', 'p2'], away: view === 'server' ? ['p7', 'p10'] : [] })
+      if (view === 'server') await needs(page, 'p10', 'p7')
+      // Every frame: the panel's width and each travelling part. Half open,
+      // Esc, in that same frame.
+      type Frame = Record<string, number[]>
+      await page.evaluate(() => {
+        const w = window as unknown as { __track: Record<string, number[]>[]; __turn: number }
+        w.__track = []
+        w.__turn = -1
+        const tick = (): void => {
+          const f: Record<string, number[]> = { panel: [document.querySelector('[data-rail-panel]')!.getBoundingClientRect().width] }
+          for (const el of Array.from(document.querySelectorAll('[data-picture-flyer]'))) {
+            const r = el.getBoundingClientRect()
+            f[el.getAttribute('data-picture-flyer')!] = [r.x + r.width / 2, r.y + r.height / 2, r.width]
+          }
+          w.__track.push(f)
+          if (w.__turn < 0 && f.panel[0] > 150) {
+            w.__turn = w.__track.length - 1
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+            // The next frame is read after the move's own hold on its clock
+            // (holdClock), as it is painted: WebKit's has run on before it.
+            setTimeout(() => requestAnimationFrame(tick))
+            return
+          }
+          requestAnimationFrame(tick)
+        }
+        requestAnimationFrame(tick)
+      })
+      await rest(page)
+      await page.waitForFunction(() => (window as unknown as { __turn: number }).__turn >= 0)
+      await settled(page)
+      expect(await railOpen(page)).toBe(false)
+      const { track, turn } = (await page.evaluate(() => {
+        const w = window as unknown as { __track: unknown; __turn: number }
+        return { track: w.__track, turn: w.__turn }
+      })) as { track: Frame[]; turn: number }
+      const mid = track[turn]
+      expect(mid.panel[0]).toBeLessThan(245)
+      const names = Object.keys(mid)
+      for (const part of view === 'home' ? ['part:edit', 'part:group:h2', 'part:search', 'part:add'] : ['p7', 'p10', 'part:add', 'part:active:p1']) expect(names).toContain(part)
+      const start = track.find((f) => names.every((n) => n in f))!
+      const back = track.slice(turn + 1).filter((f) => names.some((n) => n !== 'panel' && n in f))
+      expect(back.length).toBeGreaterThan(3)
+      for (const n of names)
+        mid[n].forEach((at, k) => {
+          const home = start[n][k]
+          const what = `${n} ${'xyw'[k]}: ${JSON.stringify({ home, at, next: back.slice(0, 3).map((f) => f[n]?.[k]) })}`
+          const away = (v: number): number => (v - home) * Math.sign(at - home)
+          // It turns where it is: the app reads its places a moment after this
+          // test does (WebKit's clock runs on between the two), so no further
+          // on than one more frame of the same movement; from there nothing
+          // goes further out, and the next frame is still on the way, not
+          // already home.
+          const step = Math.abs(at - (track[turn - 1]?.[n]?.[k] ?? home))
+          if (back[0][n]) expect(away(back[0][n][k]), what).toBeLessThanOrEqual(away(at) + step + 1)
+          for (const f of back) if (f[n] && back[0][n]) expect(away(f[n][k]), what).toBeLessThanOrEqual(Math.max(away(back[0][n][k]), 0) + 1)
+          if (back[0][n]) expect(away(back[0][n][k]), what).toBeGreaterThanOrEqual(away(at) * 0.4 - 1)
+        })
+      // They were on their way: neither end of it.
+      if (view === 'home') expect(mid['part:add'][0] - start['part:add'][0]).toBeGreaterThan(10)
+      await page.close()
+    })
+
+  for (const tiles of [false, true])
+    it(`guard: reduced motion (${tiles ? 'tiles' : 'a list'}): nothing slides or flies, only a fade`, async () => {
+      const page = await open({ view: 'home', tiles, reduced: true })
+      const watch = page.evaluate(async () => {
+        const widths = new Set<number>()
+        let moved = 0
+        let faded = 0
+        const until = performance.now() + 900
+        while (performance.now() < until) {
+          await new Promise((r) => requestAnimationFrame(r))
+          widths.add(document.querySelector('[data-rail-panel]')!.getBoundingClientRect().width)
+          const rail = document.querySelector('[data-pictures-rail]')!
+          for (const a of document.getAnimations()) {
+            const e = a.effect as KeyframeEffect
+            if (!e.target || !rail.contains(e.target) || Number(e.getComputedTiming().duration) > 900) continue
+            if (e.getKeyframes().some((k) => 'transform' in k || 'width' in k)) moved++
+            if (e.getKeyframes().some((k) => 'opacity' in k)) faded++
+          }
+        }
+        return { widths: [...widths], moved, faded }
+      })
+      await rest(page)
+      const seen = await watch
+      expect(seen.widths).toEqual([61, 260])
+      expect(seen.moved).toBe(0)
+      expect(seen.faded).toBeGreaterThan(0)
+      await page.close()
+    })
+
+  it('guard: ten pins in a window too short for them: every one can be scrolled to, slim and slid out, and the foot stays on screen', async () => {
+    const page = await open({ view: 'server', pins: 10 })
+    await page.setViewportSize({ width: 1200, height: 440 })
+    await page.waitForTimeout(100)
+    const last = (): Promise<{ pin: boolean; foot: boolean }> =>
+      page.evaluate(() => {
+        const el = document.querySelector('[data-rail-inner] [data-project-id="p9"] [data-agent-row-avatar]')!
+        const seen = (el: Element, x: number): boolean => {
+          const r = el.getBoundingClientRect()
+          const hit = document.elementFromPoint(r.left + x, r.bottom - 2)
+          return !!hit && (el.contains(hit) || !!el.closest('button')?.contains(hit))
+        }
+        for (let p = el.parentElement; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowY)) p.scrollTop = 9999
+        const foot = document.querySelector('[data-rail-inner] [data-nav-footer]')!.getBoundingClientRect()
+        return { pin: seen(el, 16), foot: foot.bottom <= document.querySelector('[data-rail-panel]')!.getBoundingClientRect().bottom + 0.5 }
+      })
+    expect(await last(), 'slim').toEqual({ pin: true, foot: true })
+    await rest(page, 300)
+    await settled(page)
+    expect(await last(), 'slid out').toEqual({ pin: true, foot: true })
+    await page.close()
+  })
+
+  it('guard: many pinned agents: the selected one is in view, and the list keeps its scroll as it opens', async () => {
+    const page = await open({ view: 'server', pins: 9 })
+    await page.setViewportSize({ width: 1200, height: 560 })
+    const at = (): Promise<{ y: number; bottom: number; top: number; end: number }> =>
+      page.evaluate(() => {
+        // The long list's own scroll area.
+        const list = document.querySelector('[data-rail-inner] [data-agents-nav-list] [data-scroll-edges-list]')!
+        const r = document.querySelector('[data-rail-inner] [data-project-id="p12"] [data-agent-row-avatar]')!.getBoundingClientRect()
+        return { y: r.y, bottom: r.bottom, top: list.scrollTop, end: list.getBoundingClientRect().bottom }
+      })
+    // Past ten the list gets its own scroll area, its rows drawn anew, as the selection changes.
+    await page.evaluate(() => (window as unknown as { pinAllAndSelect: (i: number) => void }).pinAllAndSelect(12))
+    await page.waitForTimeout(100)
+    const slim = await at()
+    expect(slim.top).toBeGreaterThan(0)
+    expect(slim.bottom).toBeLessThanOrEqual(slim.end)
+    await rest(page, 500)
+    await settled(page)
+    expect(await at()).toEqual(slim)
+    await page.close()
+  })
+
+  // ── The Server view's column ────────────────────────────────────────────
+
+  /** Boxes of what a selector finds, in the live sidebar. */
+  const boxes = (page: Page, sel: string): Promise<Array<Box & { name: string }>> =>
+    page.evaluate(
+      (sel) =>
+        Array.from(document.querySelectorAll(sel))
+          .filter((el) => !el.closest('[data-picture-flight]') && getComputedStyle(el).visibility !== 'hidden')
+          .map((el) => {
+            const r = el.getBoundingClientRect()
+            return { x: r.x, y: r.y, w: r.width, h: r.height, name: el.getAttribute('aria-label') ?? el.textContent!.trim() }
+          }),
+      sel,
+    )
+  const mid = (b: Box): number => b.x + b.w / 2
+  const ACTIVE = ['p1', 'p2', 'p9']
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: the Server view's column: », search, the pins, a rule, the group, a rule, Active with its numbers, +; all on one centre; sizes, places and numbers are the open sidebar's`, async () => {
+      const page = await open({ view: 'server', style, active: ACTIVE, away: ['p9', 'p10'], agents: 11 })
+      const slim = {
+        show: (await boxes(page, '[data-show-sidebar]'))[0],
+        search: (await boxes(page, '[data-rail-slim] [data-rail-part="search"]'))[0],
+        list: Object.values(await pictures(page)),
+        section: (await boxes(page, '[data-rail-rule="section"]'))[0],
+        bar: (await boxes(page, '[data-rail-rule="active"]'))[0],
+        active: await boxes(page, '[data-active-avatar]'),
+        rows: await boxes(page, '[data-active-row]'),
+        numbers: await boxes(page, '[data-active-row] [data-slot="number"]'),
+        add: (await boxes(page, '[data-rail-slim] [data-rail-part="add"]'))[0],
+      }
+      const what = JSON.stringify(slim)
+      const down = [slim.show, slim.search, ...slim.list.slice(0, 4), slim.section, ...slim.list.slice(4), slim.bar, ...slim.active, slim.add]
+      for (let i = 1; i < down.length; i++) expect(down[i].y, `${i}: ${what}`).toBeGreaterThan(down[i - 1].y + down[i - 1].h - 0.5)
+      expect(slim.list).toHaveLength(9)
+      const centre = mid(slim.list[0])
+      for (const b of [slim.show, slim.search, ...slim.list, slim.section, slim.bar, slim.add]) expect(Math.abs(mid(b) - centre), what).toBeLessThan(0.51)
+      for (const b of slim.list) expect([b.w, b.h]).toEqual([32, 32])
+      expect(slim.active.map((b) => [b.w, b.h])).toEqual([[18, 18], [18, 18], [18, 18]])
+      slim.active.forEach((a, i) => {
+        const n = slim.numbers[i]
+        expect(Math.abs((a.x + n.x + n.w) / 2 - centre), what).toBeLessThan(1)
+        // Side by side, nothing between them.
+        expect(n.x - a.x - a.w, what).toBeCloseTo(6, 0)
+        expect([slim.rows[i].w, slim.rows[i].h >= 24]).toEqual([60, true])
+      })
+      expect(slim.rows.map((b) => b.name)).toEqual(['agent 1, Shortcut 1', 'agent 2, Shortcut 2', 'agent 9, Shortcut 3'])
+      // One line over Active, the short one; and a short one under the kept agent.
+      const lines = await page.evaluate(() => {
+        const seen = (sel: string): { w: number; shown: boolean } => {
+          const el = document.querySelector(sel)!
+          const s = getComputedStyle(el)
+          return { w: el.getBoundingClientRect().width, shown: s.borderTopStyle === 'solid' && parseFloat(s.borderTopWidth) > 0 && (s.borderImageSource !== 'none' || !/^(transparent|rgba\(.*, 0\))$/.test(s.borderTopColor)) }
+        }
+        return { bar: seen('[data-active-bar]').shown, split: seen('[data-active-split]'), image: getComputedStyle(document.querySelector('[data-active-split]')!).borderImageSource }
+      })
+      expect(lines).toEqual({ bar: false, split: { w: 20, shown: true }, image: 'none' })
+      // No line between Active and the +: the open sidebar shows none there.
+      expect(await page.evaluate(() => document.querySelectorAll('[data-rail-foot] [data-rail-rule]').length)).toBe(0)
+      await rest(page)
+      await settled(page)
+      const out = { active: await boxes(page, '[data-active-avatar]'), numbers: await boxes(page, '[data-active-row] [data-slot="number"]') }
+      expect(out.numbers.map((b) => b.name)).toEqual(slim.numbers.map((b) => b.name))
+      out.active.forEach((b, i) => near(slim.active[i], b, `active ${i} slid out`))
+      await page.close()
+    })
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const light of [false, true])
+      it(`guard: ${style}, ${light ? 'light' : 'dark'}: Active's numbers are 4.5:1, on the selected row too, at the open bar's size`, async () => {
+        const page = await open({ view: 'server', style, light, active: ACTIVE })
+        const size = (): Promise<string[]> => page.evaluate(() => Array.from(document.querySelectorAll('[data-active-row] [data-slot="number"]')).map((el) => getComputedStyle(el).fontSize))
+        const slim = await size()
+        const ratios = await page.evaluate(() => {
+          const rgba = (c: string): number[] => {
+            const g = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+            g.fillStyle = c
+            g.fillRect(0, 0, 1, 1)
+            const d = g.getImageData(0, 0, 1, 1).data
+            return [d[0], d[1], d[2], d[3] / 255]
+          }
+          const over = (a: number[], b: number[]): number[] => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3])).concat(1)
+          const lum = (c: number[]): number => c.slice(0, 3).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0)
+          return Array.from(document.querySelectorAll('[data-active-row] [data-slot="number"]')).map((n) => {
+            const chain: Element[] = []
+            for (let e: Element | null = n; e; e = e.parentElement) chain.unshift(e)
+            let bg = [255, 255, 255, 1]
+            for (const e of chain) bg = over(rgba(getComputedStyle(e).backgroundColor), bg)
+            const ink = rgba(getComputedStyle(n).color)
+            ink[3] *= Number(getComputedStyle(n).opacity)
+            const [a, b] = [lum(over(ink, bg)), lum(bg)]
+            return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+          })
+        })
+        expect(ratios).toHaveLength(3)
+        for (const x of ratios) expect(x, JSON.stringify(ratios)).toBeGreaterThanOrEqual(4.5)
+        await rest(page)
+        await settled(page)
+        expect(await size()).toEqual(slim)
+        await page.close()
+      })
+
+  it('guard: the focus group picked decides the list', async () => {
+    const page = await open({ view: 'server', away: ['p7', 'p8'] })
+    expect(Object.keys(await pictures(page))).not.toContain('p7')
+    await page.evaluate(() => (window as unknown as { group: (id: string) => void }).group('g2'))
+    await page.waitForTimeout(100)
+    expect(Object.keys(await pictures(page))).toEqual(['p0', 'p1', 'p2', 'p3', 'p7', 'p8'])
+    await page.close()
+  })
+
+  for (const slid of [false, true])
+    it(`guard: 60 agents and 9 active ones in a short window, ${slid ? 'slid out' : 'slim'}: only the list scrolls; the selected one is in view, and the rest stays put`, async () => {
+      const page = await open({ view: 'server', agents: 60, active: Array.from({ length: 9 }, (_, i) => `p${i + 1}`) })
+      await page.setViewportSize({ width: 1200, height: 500 })
+      await page.evaluate(() => (window as unknown as { pinAllAndSelect: (i: number) => void }).pinAllAndSelect(40))
+      await page.waitForTimeout(150)
+      if (slid) {
+        await rest(page, 200)
+        await settled(page)
+      }
+      const read = (top: number | null): Promise<{ list: { top: number; h: number }; fades: string[]; still: number[]; inView: boolean; foot: number; end: number }> =>
+        page.evaluate((top) => {
+          const frame = document.querySelector('[data-rail-inner] [data-agents-nav-list] [data-scroll-edges]') as HTMLElement
+          const list = frame.querySelector('[data-scroll-edges-list]')!
+          if (top !== null) list.scrollTop = top
+          const l = list.getBoundingClientRect()
+          const sel = document.querySelector('[data-agent-row][aria-current="true"] [data-agent-row-avatar]')!.getBoundingClientRect()
+          const y = (s: string): number => document.querySelector(s)!.getBoundingClientRect().y
+          return new Promise((done) =>
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() =>
+                done({
+                  list: { top: list.scrollTop, h: l.height },
+                  fades: [frame.dataset.edgeTop!, frame.dataset.edgeBottom!],
+                  still: [y('[data-show-sidebar]'), y('[data-rail-inner] [data-rail-part="search"]'), y('[data-active-bar]'), y('[data-rail-inner] [data-rail-part="add"]')],
+                  inView: sel.top >= l.top && sel.bottom <= l.bottom,
+                  foot: document.querySelector('[data-active-bar]')!.getBoundingClientRect().bottom,
+                  end: document.querySelector('[data-rail-panel]')!.getBoundingClientRect().bottom,
+                }),
+              ),
+            ),
+          )
+        }, top)
+      const first = await read(null)
+      expect(first.inView, JSON.stringify(first)).toBe(true)
+      expect(first.list.h).toBeGreaterThanOrEqual(144)
+      expect(first.foot, JSON.stringify(first)).toBeLessThanOrEqual(first.end - 40)
+      const middle = await read(300)
+      expect(middle.fades).toEqual(['1', '1'])
+      const end = await read(99999)
+      expect(end.list.top).toBeGreaterThan(300)
+      expect(middle.still).toEqual(first.still)
+      expect(end.still).toEqual(first.still)
+      await page.close()
+    })
+
+  // ── One that is nowhere in the column, while it needs you ───────────────
+
+  const needs = async (page: Page, ...ids: string[]): Promise<void> => {
+    await page.evaluate((ids) => (window as unknown as { needs: (ids: string[]) => void }).needs(ids), ids)
+    await page.waitForTimeout(400)
+  }
+  /** Who joined, top to bottom, and whether each has its ring. */
+  const joined = (page: Page): Promise<Array<[string, boolean]>> =>
+    page.evaluate(() =>
+      Array.from(document.querySelectorAll('[data-rail-inner]:not([data-picture-flight-still]) [data-rail-joined-agent]')).map((el) => [el.getAttribute('data-rail-joined-agent')!, !!el.querySelector('[data-needs-you]')] as [string, boolean]),
+    )
+  const away = (page: Page): Promise<void> => page.mouse.move(700, 600)
+  const active = (page: Page): Promise<string> => page.evaluate(() => (window as unknown as { active: () => string }).active())
+  const OTHER = ['p7', 'p8', 'p9']
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: one from another focus group joins under the last pin while it needs you, in order, named and ringed; one already in the column only gets its ring; answered, it leaves`, async () => {
+      const page = await open({ view: 'server', style, away: OTHER })
+      await needs(page)
+      const before = await pictures(page)
+      expect(Object.keys(before)).toHaveLength(11)
+      await needs(page, 'p9', 'p7', 'p5')
+      expect(await joined(page)).toEqual([['p7', true], ['p9', true]])
+      expect(await page.evaluate(() => !!document.querySelector('[data-project-id="p5"] [data-needs-you]'))).toBe(true)
+      const now = await pictures(page)
+      for (const id of ['p0', 'p1', 'p2', 'p3']) near(before[id], now[id], `${id}, a pin`)
+      expect([now.p7.x, now.p7.w]).toEqual([now.p0.x, 32])
+      expect(now.p7.y).toBeGreaterThan(now.p3.y + 32)
+      expect(now.p9.y).toBeGreaterThan(now.p7.y + 32)
+      expect(now.p4.y).toBeGreaterThan(now.p9.y + 32)
+      expect(await page.evaluate(() => document.querySelector('[data-rail-joined-agent="p7"] button')!.getAttribute('aria-label'))).toBe('agent 7, needs you')
+      // The short rule over them, while they are there.
+      expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-rail-rule="joined"]')!).opacity)).toBe('1')
+      await needs(page, 'p9')
+      expect(await joined(page)).toEqual([['p9', true]])
+      await needs(page)
+      expect(await joined(page)).toEqual([])
+      expect(await page.evaluate(() => document.querySelector('[data-rail-rule="joined"]'))).toBeNull()
+      expect(await pictures(page)).toEqual(before)
+      await page.close()
+    })
+
+  it('guard: a list: hovered, it slides out and the joined one stays where it was, a whole row, nowhere else; a press without moving opens it; answered, it stays until the pointer has left', async () => {
+    const page = await open({ view: 'server', away: OTHER })
+    await needs(page, 'p7')
+    const slim = await pictures(page)
+    await page.mouse.move(700, slim.p7.y + 16)
+    await page.mouse.move(slim.p7.x + 16, slim.p7.y + 16)
+    await page.waitForFunction(() => document.querySelector('[data-rail-open]'))
+    await settled(page)
+    const out = await pictures(page)
+    for (const [id, b] of Object.entries(slim)) near(b, out[id], `${id} slid out`)
+    expect(await page.evaluate(() => document.querySelectorAll('[data-rail-inner] [data-project-id="p7"]').length)).toBe(1)
+    await page.mouse.down()
+    await page.mouse.up()
+    expect(await active(page)).toBe('p7')
+    await needs(page)
+    expect(await railOpen(page)).toBe(true)
+    expect(await joined(page)).toEqual([['p7', false]])
+    // A new one waits meanwhile: it would push the list down.
+    await needs(page, 'p9')
+    expect(await joined(page)).toEqual([['p7', false]])
+    near((await pictures(page)).p7, slim.p7, 'under the pointer')
+    await away(page)
+    await page.waitForTimeout(1200)
+    expect(await joined(page)).toEqual([['p9', true]])
+    await page.close()
+  })
+
+  it('guard: answered while the keyboard is on it: it stays until focus has left', async () => {
+    const page = await open({ view: 'server', away: OTHER })
+    await needs(page, 'p7')
+    await page.evaluate(() => (document.querySelector('[data-rail-joined-agent="p7"] button') as HTMLElement).focus())
+    await page.waitForFunction(() => document.querySelector('[data-rail-open]'))
+    await settled(page)
+    await page.keyboard.press('Escape')
+    await settled(page)
+    await needs(page)
+    expect(await joined(page)).toEqual([['p7', false]])
+    expect(await page.evaluate(() => document.activeElement!.closest('[data-project-id]')!.getAttribute('data-project-id'))).toBe('p7')
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+    await page.waitForTimeout(400)
+    expect(await joined(page)).toEqual([])
+    await page.close()
+  })
+
+  it('guard: many pins, scrolled either way: the joined ones stay in view', async () => {
+    const page = await open({ view: 'server', pins: 11, away: ['p12', 'p13'] })
+    await page.setViewportSize({ width: 1200, height: 560 })
+    await needs(page, 'p12', 'p13')
+    for (const top of [0, 9999]) {
+      const got = await page.evaluate((top) => {
+        document.querySelector('[data-rail-inner] [data-agents-nav-list] [data-scroll-edges-list]')!.scrollTop = top
+        return Array.from(document.querySelectorAll('[data-rail-joined-agent] [data-agent-row-avatar]')).map((el) => {
+          const r = el.getBoundingClientRect()
+          return [r.top + 1, r.bottom - 1].every((y) => {
+            const hit = document.elementFromPoint(r.x + 16, y)
+            return !!hit && el.closest('button')!.contains(hit)
+          })
+        })
+      }, top)
+      expect(got, String(top)).toEqual([true, true])
+    }
+    await page.close()
+  })
+
+  /** The block's caption: its words, whether they show, and what it is to a
+   *  screen reader. */
+  const caption = (page: Page): Promise<{ count: number; words: string; shown: boolean; y: number; h: number }> =>
+    page.evaluate(() => {
+      const all = Array.from(document.querySelectorAll('[data-rail-inner]:not([data-picture-flight-still]) [data-rail-joined-caption]'))
+      const s = getComputedStyle(all[0])
+      const r = all[0].getBoundingClientRect()
+      return { count: all.length, words: all[0].textContent!, shown: s.visibility === 'visible' && s.opacity === '1', y: r.y, h: r.height }
+    })
+  const named = (page: Page): Promise<number> => page.getByRole('group', { name: 'Needs you' }).count()
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: tiles: the joined ones are whole rows under the tiles and over the group picker, under one "Needs you", nowhere else; and back`, async () => {
+      // p7 is of the other group too, but has a tile.
+      const page = await open({ view: 'server', style, tiles: true, away: ['p7', 'p10', 'p11'] })
+      await needs(page, 'p11', 'p10', 'p7')
+      expect((await joined(page)).map(([id]) => id)).toEqual(['p7', 'p10', 'p11'])
+      const slim = await pictures(page)
+      await rest(page, 400)
+      await settled(page)
+      const once = (): Promise<number[]> => page.evaluate(() => ['p7', 'p10', 'p11'].map((id) => document.querySelectorAll(`[data-rail-inner] [data-project-id="${id}"]`).length))
+      expect(await joined(page)).toEqual([['p10', true], ['p11', true]])
+      expect(await once()).toEqual([1, 1, 1])
+      const at = await page.evaluate(() => {
+        const y = (sel: string): DOMRect => document.querySelector(sel)!.getBoundingClientRect()
+        return { grid: y('[data-dsl-grid-scroll]').bottom, bar: y('[data-dsl-focus-bar]').top, rows: Array.from(document.querySelectorAll('[data-rail-joined-agent]')).map((el) => [el.getBoundingClientRect().top, el.getBoundingClientRect().bottom, el.getBoundingClientRect().width]) }
+      })
+      const c = await caption(page)
+      expect([c.count, c.words, c.shown, await named(page)]).toEqual([1, 'Needs you', true, 1])
+      expect(c.y, JSON.stringify({ at, c })).toBeGreaterThanOrEqual(at.grid - 0.5)
+      expect(at.rows[0][0]).toBeGreaterThanOrEqual(c.y + c.h - 0.5)
+      expect(at.rows[1][1]).toBeLessThanOrEqual(at.bar + 0.5)
+      expect(at.rows[0][2]).toBeGreaterThan(200)
+      // Their own group picked: still there, and only there.
+      await page.evaluate(() => (window as unknown as { group: (id: string) => void }).group('g2'))
+      await page.waitForTimeout(100)
+      expect(await once()).toEqual([1, 1, 1])
+      await page.evaluate(() => (window as unknown as { group: (id: string) => void }).group('g1'))
+      await page.keyboard.press('Escape')
+      await settled(page)
+      expect(await pictures(page)).toEqual(slim)
+      await page.close()
+    })
+
+  for (const tiles of [false, true])
+    it(`guard: ${tiles ? 'tiles' : 'a list'}: the caption stands only while one of them needs you; all answered under the pointer, its words and its name go and nothing moves`, async () => {
+      const page = await open({ view: 'server', tiles, away: ['p10', 'p11'] })
+      await needs(page, 'p10', 'p11')
+      const slim = await caption(page)
+      const before = await pictures(page)
+      // Slim: no words; the short rule in the middle of their band.
+      expect([slim.shown, await named(page)]).toEqual([false, 1])
+      const rule = await page.evaluate(() => {
+        const el = document.querySelector('[data-rail-rule="joined"]')!
+        return { y: el.getBoundingClientRect().y, shown: getComputedStyle(el).opacity }
+      })
+      expect(rule.shown).toBe('1')
+      expect(rule.y).toBeGreaterThan(slim.y + 8)
+      expect(rule.y).toBeLessThan(slim.y + slim.h - 8)
+      await rest(page, 400)
+      await settled(page)
+      const out = await caption(page)
+      if (!tiles) {
+        expect(out.y).toBeCloseTo(slim.y, 0)
+        near(before.p10, (await pictures(page)).p10, 'p10 slid out')
+      }
+      await needs(page, 'p11')
+      expect([(await caption(page)).shown, await named(page)]).toEqual([true, 1])
+      const held = (await pictures(page)).p10
+      await needs(page)
+      const quiet = await caption(page)
+      expect([quiet.shown, await named(page), quiet.y, quiet.h]).toEqual([false, 0, out.y, out.h])
+      expect((await pictures(page)).p10).toEqual(held)
+      expect((await joined(page)).map(([id]) => id)).toEqual(['p10', 'p11'])
+      await page.close()
+    })
+
+  /** The contrast of a text's ink, or of `ink`, on what it is painted on. */
+  const contrast = (page: Page, sel: string, ink?: string): Promise<number> =>
+    page.evaluate(
+      ([sel, ink]) => {
+        const el = document.querySelector(sel!)!
+        const rgba = (c: string): number[] => {
+          const g = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+          g.fillStyle = c
+          g.fillRect(0, 0, 1, 1)
+          const d = g.getImageData(0, 0, 1, 1).data
+          return [d[0], d[1], d[2], d[3] / 255]
+        }
+        const over = (a: number[], b: number[]): number[] => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3])).concat(1)
+        const lum = (c: number[]): number => c.slice(0, 3).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0)
+        const chain: Element[] = []
+        for (let e: Element | null = el; e; e = e.parentElement) chain.unshift(e)
+        let bg = [255, 255, 255, 1]
+        for (const e of chain) bg = over(rgba(getComputedStyle(e).backgroundColor), bg)
+        const probe = document.createElement('i')
+        probe.style.color = ink ?? ''
+        el.appendChild(probe)
+        const [a, b] = [lum(over(rgba(getComputedStyle(probe).color), bg)), lum(bg)]
+        probe.remove()
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+      },
+      [sel, ink] as const,
+    )
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const light of [false, true])
+      it(`guard: ${style}, ${light ? 'light' : 'dark'}: the setup button's count is 4.5:1; the open agent's Active row has a fill, its words 4.5:1 and its ring 3:1 on it, slim and slid out`, async () => {
+        const home = await open({ view: 'home', style, light, groups: 3, agents: 5 })
+        await home.evaluate(() => (window as unknown as { setup: () => void }).setup())
+        await home.waitForSelector('[data-testid="setup-rail-count"]')
+        const badge = await contrast(home, '[data-testid="setup-rail-count"]')
+        console.log('BADGE', style, light ? 'light' : 'dark', badge.toFixed(2))
+        expect(badge).toBeGreaterThanOrEqual(4.5)
+        await home.close()
+        const page = await open({ view: 'server', style, light, active: ['p1', 'p2'] })
+        await needs(page, 'p1')
+        for (const out of [false, true]) {
+          if (out) {
+            await rest(page)
+            await settled(page)
+          }
+          // Its colours have arrived.
+          await page.waitForTimeout(400)
+          const fill = await page.evaluate(() => {
+            const bg = (sel: string): string => getComputedStyle(document.querySelector(sel)!).backgroundColor
+            return [bg('[data-active-row][data-active-current]'), bg('[data-agent-row][aria-current="true"]'), bg('[data-active-row]:not([data-active-current])')]
+          })
+          if (light) expect(fill[0]).toBe(fill[1])
+          expect(fill[0]).not.toBe(fill[2])
+          const got = [await contrast(page, '[data-active-current] [data-slot="number"]'), ...(out ? [await contrast(page, '[data-active-current] [data-active-name]')] : [])]
+          const ring = await contrast(page, '[data-active-current]', 'var(--ny-edge)')
+          console.log('ACTIVE', style, light ? 'light' : 'dark', out, got.map((x) => x.toFixed(2)).join(), 'ring', ring.toFixed(2))
+          for (const x of got) expect(x, JSON.stringify({ out, got })).toBeGreaterThanOrEqual(4.5)
+          expect(ring).toBeGreaterThanOrEqual(3)
+        }
+        // Pinned open: the open agent's number in Active and in its upper row.
+        await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
+        await page.waitForTimeout(400)
+        const open2 = [await contrast(page, '[data-active-current] [data-slot="number"]'), await contrast(page, '[data-agent-row][aria-current="true"] [data-slot="number"]')]
+        console.log('OPEN', style, light ? 'light' : 'dark', open2.map((x) => x.toFixed(2)).join())
+        for (const x of open2) expect(x, JSON.stringify(open2)).toBeGreaterThanOrEqual(4.5)
+        await page.close()
+      })
+
+  it("guard: a list: the open agent's band and bar stand all the way, once, both ways", async () => {
+    for (const view of ['home', 'server'] as const) {
+      const page = await open({ view, active: ['p1', 'p2'] })
+      const rest0 = await page.evaluate(() => {
+        const s = getComputedStyle(document.querySelector('[data-agent-row][aria-current="true"]')!)
+        return [s.backgroundColor, s.borderLeftColor]
+      })
+      const through = async (way: string): Promise<void> => {
+        await page.waitForSelector('[data-picture-flight]', { state: 'attached' })
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+        for (const share of [0, 0.5, 1]) {
+          const got = await page.evaluate((share) => {
+            const anims = document.querySelector('[data-pictures-rail]')!.getAnimations({ subtree: true }).filter((a) => Number(a.effect!.getComputedTiming().duration) < 1000)
+            const end = Math.max(...anims.map((a) => Number(a.effect!.getComputedTiming().endTime)))
+            for (const a of anims) {
+              a.pause()
+              a.currentTime = end * share
+            }
+            const bands = Array.from(document.querySelectorAll('[data-picture-flight-bands] > *'))
+            const s = getComputedStyle(bands[0])
+            const real = document.querySelector('[data-rail-inner]:not([data-picture-flight-still]) [data-agent-row][aria-current="true"]')!
+            return { n: bands.length, paint: [s.backgroundColor, s.borderLeftColor], dy: bands[0].getBoundingClientRect().y - real.getBoundingClientRect().y, twice: getComputedStyle(real).backgroundColor }
+          }, share)
+          expect(got, `${way} at ${share}`).toEqual({ n: view === 'server' ? 2 : 1, paint: rest0, dy: 0, twice: 'rgba(0, 0, 0, 0)' })
+        }
+        await page.evaluate(() => {
+          for (const a of document.querySelector('[data-pictures-rail]')!.getAnimations({ subtree: true })) if (a.playState === 'paused') a.finish()
+        })
+        await settled(page)
+        expect(await page.evaluate(() => document.querySelectorAll('[data-picture-flight-bands], [data-band-flying]').length)).toBe(0)
+      }
+      await rest(page)
+      await through('growing')
+      await page.keyboard.press('Escape')
+      await through('folding')
+      await page.close()
+    }
+  })
+
+  // ── A press as the tiles set off, and after a pick ──────────────────────
+
+  it('guard: tiles: a press just as they set off, the pointer still, opens the picture it rested on; after a move, or later, what is under it', async () => {
+    for (const how of ['still', 'joined', 'moved', 'late'] as const) {
+      const page = await open({ view: 'server', tiles: true, away: ['p10'] })
+      await needs(page, 'p10')
+      const me = how === 'joined' ? 'p10' : 'p3'
+      const at = (await pictures(page))[me]
+      const [x, y] = [at.x + 16, at.y + 16]
+      await page.mouse.move(700, y)
+      await page.mouse.move(x, y)
+      await page.waitForFunction(() => document.querySelector('[data-rail-open]'))
+      if (how === 'moved') await page.mouse.move(x + 6, y)
+      if (how === 'late') await page.waitForTimeout(700)
+      const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-project-id]')?.getAttribute('data-project-id') ?? null, [how === 'moved' ? x + 6 : x, y])
+      expect(under, 'another tile, or none, is there now').not.toBe(me)
+      await page.mouse.down()
+      await page.mouse.up()
+      expect(await active(page), how).toBe(how === 'still' || how === 'joined' ? me : (under ?? 'p1'))
+      expect(await railOpen(page), how).toBe(true)
+      await page.close()
+    }
+  })
+
+  for (const view of ['server', 'home'] as const)
+    it(`guard: ${view}: picking with the mouse leaves it open over the page, several in turn; it goes once the pointer has left, whatever has focus`, async () => {
+      const page = await open({ view })
+      await rest(page)
+      await settled(page)
+      for (const i of [2, 5]) {
+        const b = await page.evaluate((i) => {
+          const r = document.querySelectorAll('[data-rail-inner] [data-agent-row]')[i].getBoundingClientRect()
+          return { x: r.x + 120, y: r.y + 20 }
+        }, i)
+        await page.mouse.click(b.x, b.y)
+        await page.waitForTimeout(600)
+        expect(await active(page)).toBe(`p${i}`)
+        expect(await railOpen(page)).toBe(true)
+      }
+      // The room under it never takes the pointer there.
+      expect(await page.evaluate(() => {
+        const b = document.querySelector('[data-rail-panel]')!.getBoundingClientRect()
+        return [0.05, 0.5, 0.95].every((x) => [0.05, 0.5, 0.95].every((y) => !!document.elementFromPoint(b.left + b.width * x, b.top + b.height * y)?.closest('[data-rail-panel]')))
+      })).toBe(true)
+      await away(page)
+      await page.waitForFunction(() => !document.querySelector('[data-rail-open]'))
+      await page.close()
+    })
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: needs you by a card or by a question: the same ring slim, as a row, as a tile and in the open sidebar, and in Active`, async () => {
+      const ring = (page: Page, sel: string): Promise<string> =>
+        page.evaluate((sel) => {
+          const el = document.querySelector(sel)!
+          const ny = el.querySelector('.dsl-ny-ring')
+          const s = ny ? getComputedStyle(ny) : getComputedStyle(el, '::after')
+          const paint = s.backgroundColor === 'rgba(0, 0, 0, 0)' ? s.borderTopColor : s.backgroundColor
+          return `${s.position} ${paint}`
+        }, sel)
+      for (const id of ['p0', 'p5']) {
+        const seen: string[] = []
+        const page = await open({ view: 'server', style, active: [id] })
+        await page.evaluate((id) => (window as unknown as { needs: (ids: string[]) => void }).needs(id === 'p0' ? ['p0'] : ['p1', 'p5']), id)
+        await page.waitForTimeout(100)
+        const row = `[data-project-id="${id}"] [data-agent-row-avatar]`
+        const bar = `[data-active-row="${id}"] [data-active-avatar]`
+        seen.push(await ring(page, row), await ring(page, bar))
+        await rest(page)
+        await settled(page)
+        seen.push(await ring(page, row), await ring(page, bar))
+        await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
+        await page.waitForTimeout(100)
+        seen.push(await ring(page, row), await ring(page, bar))
+        await page.close()
+        const tiles = await open({ view: 'server', style, tiles: true, collapsed: false })
+        await tiles.evaluate((id) => (window as unknown as { needs: (ids: string[]) => void }).needs(id === 'p0' ? ['p0'] : ['p1', 'p5']), id)
+        await tiles.waitForTimeout(100)
+        expect(await tiles.evaluate((id) => !!document.querySelector(`[data-project-id="${id}"] .dsl-ny-ring`), id)).toBe(true)
+        await tiles.close()
+        expect(new Set(seen).size, seen.join(' | ')).toBe(1)
+        expect(seen[0]).toMatch(/^absolute (?!rgba\(0, 0, 0, 0\))/)
+      }
+    })
+
+  for (const view of ['server', 'home'] as const)
+    it(`guard: ${view}: resting on a control that would move away does not slide it out; empty space and » do; once out, moving onto a control keeps it`, async () => {
+      const page = await open({ view, groups: 3, agents: 5, active: ['p1'] })
+      const spot = (sel: string): Promise<{ x: number; y: number }> =>
+        page.evaluate((sel) => {
+          const r = Array.from(document.querySelectorAll(sel)).find((el) => getComputedStyle(el).visibility !== 'hidden')!.getBoundingClientRect()
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+        }, sel)
+      const restOn = async (p: { x: number; y: number }): Promise<void> => {
+        await page.mouse.move(700, p.y)
+        await page.waitForFunction(() => !document.querySelector('[data-rail-open]'))
+        await settled(page)
+        await page.mouse.move(p.x, p.y)
+        await page.waitForTimeout(400)
+      }
+      const parts = view === 'server' ? ['search', 'add'] : ['edit', 'group:h1', 'search', 'add']
+      for (const part of parts) {
+        await restOn(await spot(`[data-rail-slim] [data-rail-part="${part}"]`))
+        expect(await railOpen(page), part).toBe(false)
+      }
+      await restOn(await spot('[data-show-sidebar]'))
+      expect(await railOpen(page), '»').toBe(true)
+      await settled(page)
+      const last = Object.values(await pictures(page)).at(-1)!
+      await restOn({ x: 30, y: last.y + 90 })
+      expect(await railOpen(page), 'empty space').toBe(true)
+      for (const part of parts) {
+        const p = await spot(`[data-rail-inner] [data-rail-part="${part}"]`)
+        await page.mouse.move(p.x, p.y, { steps: 5 })
+        await page.waitForTimeout(500)
+        expect(await railOpen(page), `out, on ${part}`).toBe(true)
+      }
+      await page.close()
+    })
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: slim, a cut picture fades plainly, with no blur; the group icons that show are whole`, async () => {
+      const page = await open({ view: 'home', style, groups: 9, agents: 30 })
+      const got = await page.evaluate(async () => {
+        const list = document.querySelector('[data-home-list-stage] [data-scroll-edges-list]')!
+        const blurs = Array.from(document.querySelectorAll('[data-home-list-stage] [data-edge-blur]')).filter((el) => el.getClientRects().length > 0).length
+        const bar = document.querySelector('[data-rail-foot] [data-group-bar-scroller]')!
+        const whole = async (): Promise<boolean> => {
+          await new Promise((r) => setTimeout(r, 300))
+          const b = bar.getBoundingClientRect()
+          const icons = Array.from(bar.children).map((c) => c.getBoundingClientRect())
+          return icons.every((r) => r.bottom <= b.top + 0.5 || r.top >= b.bottom - 0.5 || (r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5))
+        }
+        const at = [await whole()]
+        bar.scrollTop = 31
+        at.push(await whole())
+        const fades = Array.from(document.querySelectorAll('[data-rail-foot] [data-group-bar-fade]')).filter((el) => el.getClientRects().length > 0).length
+        return { mask: getComputedStyle(list).maskImage !== 'none', blurs, at, fades }
+      })
+      expect(got).toEqual({ mask: style === 'glass', blurs: 0, at: [true, true], fades: 0 })
+      await page.close()
+    })
+
+  it('guard: Home slim: ↑/↓, Home and End go along the upright group icons without sliding it out; Enter switches', async () => {
+    const page = await open({ view: 'home', groups: 4, agents: 5 })
+    const at = (): Promise<string | null> => page.evaluate(() => document.activeElement!.getAttribute('data-group-id'))
+    // The keyboard comes to it: it slides out, focus on the same group; Esc
+    // puts it back, focus on that icon.
+    await page.evaluate(() => (document.querySelector('[data-rail-foot] [data-group-id="g"]') as HTMLElement).focus())
+    await page.waitForFunction(() => document.querySelector('[data-rail-open]'))
+    await settled(page)
+    expect(await at()).toBe('g')
+    await page.keyboard.press('Escape')
+    await settled(page)
+    await page.waitForTimeout(300)
+    expect([await at(), await railOpen(page)]).toEqual(['g', false])
+    for (const [key, id] of [['ArrowDown', 'h0'], ['ArrowDown', 'h1'], ['ArrowUp', 'h0'], ['End', 'h2'], ['Home', 'g'], ['ArrowDown', 'h0']]) {
+      await page.keyboard.press(key)
+      await page.waitForTimeout(150)
+      expect([key, await at(), await railOpen(page)]).toEqual([key, id, false])
+    }
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(150)
+    expect(await page.evaluate(() => document.querySelector('[data-rail-foot] [aria-current="true"]')!.getAttribute('data-group-id'))).toBe('h0')
+    expect(await railOpen(page)).toBe(false)
+    await page.close()
+  })
+
+  it('guard: Home slim, setup not finished: its button, with the steps left, between the group icons and search; it opens the sidebar for good; finished, none', async () => {
+    const page = await open({ view: 'home', groups: 3, agents: 5 })
+    expect(await boxes(page, '[data-testid="setup-rail"]')).toEqual([])
+    await page.evaluate(() => (window as unknown as { setup: () => void }).setup())
+    await page.waitForTimeout(100)
+    const [setup] = await boxes(page, '[data-testid="setup-rail"]')
+    const groups = await boxes(page, '[data-rail-foot] [data-group-id]')
+    const [search] = await boxes(page, '[data-rail-foot] [data-rail-part="search"]')
+    expect(setup.name).toBe('Get started: 2 left')
+    expect(Math.abs(mid(setup) - mid(search))).toBeLessThan(0.51)
+    expect(setup.y).toBeGreaterThanOrEqual(groups[2].y + groups[2].h)
+    expect(setup.y + setup.h).toBeLessThanOrEqual(search.y)
+    await page.locator('[data-testid="setup-rail"]').click()
+    await page.waitForFunction(() => !document.querySelector('[data-pictures-rail]'))
+    await page.close()
+  })
+
+  it('guard: with reduced motion no control travels either', async () => {
+    for (const view of ['home', 'server'] as const) {
+      const page = await open({ view, reduced: true, groups: 3, active: ['p1'] })
+      const watch = page.evaluate(async () => {
+        let flyers = 0
+        const until = performance.now() + 900
+        while (performance.now() < until) {
+          await new Promise((r) => requestAnimationFrame(r))
+          flyers += document.querySelectorAll('[data-picture-flyer]').length
+        }
+        return flyers
+      })
+      await rest(page)
+      expect(await watch, view).toBe(0)
+      await page.close()
+    }
+  })
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const light of [false, true])
+      it(`guard: ${style}, ${light ? 'light' : 'dark'}: a picture with no colour of its own is painted the same slim, on its way and landed, both ways`, async () => {
+        for (const tiles of [false, true]) {
+          const page = await open({ view: 'home', style, light, tiles })
+          await page.evaluate(() => (window as unknown as { elsewhere: () => void }).elsewhere())
+          await page.waitForTimeout(200)
+          const ID = 'ledger::harbor.example.k2.dev'
+          /** What is painted now: the look that shows, on its way or at rest. */
+          const paint = (): Promise<string> =>
+            page.evaluate((id) => {
+              const flyer = document.querySelector(`[data-picture-flyer="${id}"]`)
+              const look = flyer ? Array.from(flyer.children).find((c) => getComputedStyle(c).opacity === '1')! : Array.from(document.querySelectorAll(`[data-rail-inner] [data-home-row="${id}"], [data-rail-inner] [data-home-tile="${id}"]`))[0]
+              const all = [look, ...Array.from(look.querySelectorAll('*'))].filter((el) => el.closest('[data-k2-avatar]') || el.matches('[data-k2-avatar]'))
+              const cs = all.map((el) => getComputedStyle(el).backgroundColor).find((c) => c !== 'rgba(0, 0, 0, 0)')
+              return cs ?? 'none'
+            }, ID)
+          const at = (share: number): Promise<void> =>
+            page.evaluate((share) => {
+              const anims = document.querySelector('[data-pictures-rail]')!.getAnimations({ subtree: true }).filter((a) => Number(a.effect!.getComputedTiming().duration) < 1000)
+              const end = Math.max(...anims.map((a) => Number(a.effect!.getComputedTiming().endTime)))
+              for (const a of anims) {
+                a.pause()
+                a.currentTime = end * share
+              }
+            }, share)
+          const through = async (): Promise<string[]> => {
+            await page.waitForSelector('[data-picture-flight]', { state: 'attached' })
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+            const seen: string[] = []
+            for (const share of [0, 0.25, 0.5, 0.75, 1]) {
+              await at(share)
+              seen.push(await paint())
+            }
+            await page.evaluate(() => {
+              for (const a of document.querySelector('[data-pictures-rail]')!.getAnimations({ subtree: true })) if (a.playState === 'paused') a.finish()
+            })
+            await settled(page)
+            return seen
+          }
+          const slim = await paint()
+          expect(slim).toMatch(/^(rgb|color|oklab)/)
+          await rest(page)
+          const out = await through()
+          const landed = await paint()
+          await page.keyboard.press('Escape')
+          const back = await through()
+          const what = JSON.stringify({ tiles, slim, out, landed, back })
+          // As a list it has one shade in both; a tile has its own, taken half way.
+          if (!tiles) expect(landed, what).toBe(slim)
+          for (const c of [...out, ...back]) expect([slim, landed], what).toContain(c)
+          expect([out[0], out[4], back[0], back[4]], what).toEqual([slim, landed, landed, slim])
+          expect(await paint(), what).toBe(slim)
+          await page.close()
+        }
+      })
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: the keyboard's ring on every slim picture and control is whole, inside the column, and centred on it`, async () => {
+      for (const view of ['server', 'home'] as const) {
+        const page = await open({ view, style, active: ['p1', 'p2'], away: view === 'server' ? ['p7'] : [], agents: 9, groups: 3 })
+        if (view === 'server') await needs(page, 'p7')
+        else {
+          await page.evaluate(() => (window as unknown as { setup: () => void }).setup())
+          await page.waitForTimeout(100)
+        }
+        const rings = await page.evaluate(async () => {
+          const rail = document.querySelector('[data-rail-panel] > [data-nav-tile]') as HTMLElement
+          const t = rail.getBoundingClientRect()
+          const clip = { left: t.left + rail.clientLeft, right: t.left + rail.clientLeft + rail.clientWidth }
+          const out: Array<{ name: string; left: number; right: number; off: number }> = []
+          const all = Array.from(document.querySelectorAll<HTMLElement>('[data-rail-panel] button:not([data-group-bar-chevron])')).filter((b) => getComputedStyle(b).visibility !== 'hidden')
+          // Focus shown, but the sidebar kept slim: the rail doesn't hear it.
+          const deaf = (e: Event): void => e.stopImmediatePropagation()
+          for (const n of ['focusin', 'focusout', 'focus', 'blur']) window.addEventListener(n, deaf, true)
+          for (const b of all) {
+            b.focus({ preventScroll: true })
+            const s = getComputedStyle(b, '::after')
+            const r = b.getBoundingClientRect()
+            const drawn = s.content !== 'none' && s.position === 'absolute'
+            const left = r.left + b.clientLeft + parseFloat(s.left)
+            const pic = (b.querySelector('[data-agent-row-avatar]') ?? null)?.getBoundingClientRect()
+            const c = pic ? pic.left + pic.width / 2 : t.left + rail.clientLeft + 30
+            const right = left + parseFloat(s.width)
+            out.push({ name: b.getAttribute('aria-label') ?? '?', left: drawn && b.matches(':focus-visible') ? left - clip.left : NaN, right: clip.right - right, off: (left + right) / 2 - c })
+          }
+          for (const n of ['focusin', 'focusout', 'focus', 'blur']) window.removeEventListener(n, deaf, true)
+          return out
+        })
+        expect(rings.length).toBeGreaterThan(9)
+        for (const r of rings) {
+          expect(r.left, JSON.stringify(r)).toBeGreaterThanOrEqual(0)
+          expect(r.right, JSON.stringify(r)).toBeGreaterThanOrEqual(0)
+          expect(Math.abs(r.off), JSON.stringify(r)).toBeLessThan(0.51)
+        }
+        await page.close()
+      }
+    })
+
+  // ── Home's column ───────────────────────────────────────────────────────
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: Home's column: », "…", the pins, a rule, the rest, the group icons upright, search, +; all on one centre, at their sizes`, async () => {
+      const page = await open({ view: 'home', style, groups: 4, agents: 8 })
+      const list = Object.values(await pictures(page))
+      const got = {
+        show: (await boxes(page, '[data-show-sidebar]'))[0],
+        edit: (await boxes(page, '[data-rail-slim] [data-rail-part="edit"]'))[0],
+        rule: (await boxes(page, '[data-rail-rule="pins"]'))[0],
+        groups: await boxes(page, '[data-home-group-bar="vertical"] [data-group-id]'),
+        search: (await boxes(page, '[data-rail-slim] [data-rail-part="search"]'))[0],
+        add: (await boxes(page, '[data-rail-slim] [data-rail-part="add"]'))[0],
+      }
+      const what = JSON.stringify(got)
+      const down = [got.show, got.edit, ...list.slice(0, 4), got.rule, ...list.slice(4), ...got.groups, got.search, got.add]
+      for (let i = 1; i < down.length; i++) expect(down[i].y, `${i}: ${what}`).toBeGreaterThanOrEqual(down[i - 1].y + down[i - 1].h - 0.5)
+      const centre = mid(list[0])
+      for (const b of down) expect(Math.abs(mid(b) - centre), what).toBeLessThan(0.51)
+      for (const b of list) expect([b.w, b.h]).toEqual([32, 32])
+      for (const b of [got.show, got.edit, got.search, got.add]) expect([b.w, b.h]).toEqual([32, 32])
+      expect(got.groups.map((b) => [b.w, b.h, b.name])).toEqual([[22, 22, 'Studio'], [22, 22, 'Home 0'], [22, 22, 'Home 1'], [22, 22, 'Home 2']])
+      expect([got.search.name, got.add.name, got.edit.name]).toEqual(['Search agents (⌘K)', 'Add to Home', 'Edit groups (Studio)'])
+      await page.close()
+    })
+
+  it('guard: Home slim: the group icons switch and take the arrow keys and the menu; resting on them, on search or the + does not slide it out; a scrolled list keeps its place as it slides out', async () => {
+    const page = await open({ view: 'home', groups: 4, agents: 30 })
+    const foot = (await boxes(page, '[data-rail-slim] [data-rail-part="add"]'))[0]
+    await page.mouse.move(700, foot.y + 16)
+    await page.mouse.move(foot.x + 16, foot.y + 16)
+    await page.waitForTimeout(500)
+    expect(await railOpen(page)).toBe(false)
+    await page.locator('[data-rail-slim] [data-group-id="h1"]').click({ button: 'right' })
+    await page.waitForSelector('[data-group-edit-modal], [data-group-edit-scrim]')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('[data-group-edit-scrim]', { state: 'detached' })
+    await page.locator('[data-rail-slim] [data-group-id="h1"]').click()
+    await page.waitForTimeout(200)
+    expect(await page.evaluate(() => document.querySelector('[data-rail-slim] [data-group-id][aria-current="true"]')!.getAttribute('data-group-id'))).toBe('h1')
+    await page.locator('[data-rail-slim] [data-group-id="g"]').click()
+    await page.waitForTimeout(300)
+    await away(page)
+    const end = await page.evaluate(() => {
+      const list = document.querySelector('[data-home-list-stage] [data-scroll-edges-list]')!
+      list.scrollTop = 99999
+      return list.scrollTop
+    })
+    expect(end).toBeGreaterThan(100)
+    const slim = await pictures(page)
+    await rest(page, 400)
+    await settled(page)
+    const out = await pictures(page)
+    for (const [id, b] of Object.entries(slim)) near(b, out[id], `${id} slid out`)
+    await page.close()
+  })
+
+  // ── Nobody pinned ────────────────────────────────────────────────────────
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const tiles of [false, true])
+      it(`guard: ${style}: nobody pinned, ${tiles ? 'tiles' : 'a list'}: slim shows the Server view's agents, all of them, at their places in the open list, and scrolls`, async () => {
+        const page = await open({ view: 'server', style, tiles, pins: 0 })
+        const slim = await pictures(page)
+        expect(Object.keys(slim)).toHaveLength(14)
+        for (const b of Object.values(slim)) expect([b.x, b.w, b.h]).toEqual([slim.p0.x, 32, 32])
+        if (!tiles) {
+          await rest(page)
+          await settled(page)
+          const out = await pictures(page)
+          for (const [id, b] of Object.entries(slim)) near(b, out[id], `${id} slid out`)
+        }
+        await page.close()
+        const low = await open({ view: 'server', style, tiles, pins: 0 })
+        await low.setViewportSize({ width: 1200, height: 420 })
+        expect(
+          await low.evaluate(() => {
+            const list = document.querySelector('[data-agents-nav-list] [data-scroll-edges-list]')!
+            list.scrollTop = 9999
+            const [r, b] = [document.querySelector('[data-project-id="p13"] [data-agent-row-avatar]')!.getBoundingClientRect(), list.getBoundingClientRect()]
+            return list.scrollTop > 0 && r.bottom <= b.bottom + 0.5
+          }),
+        ).toBe(true)
+        await low.close()
+      })
+
+  // ── Desktop mode ─────────────────────────────────────────────────────────
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: Desktop mode on macOS: the column is as wide as the window's buttons, and » and the pictures start below them, where the open sidebar has them; Linux keeps 61`, async () => {
+      const page = await open({ view: 'server', style, desktop: 'mac' })
+      const at = (): Promise<{ rail: number; strip: { w: number; h: number; seen: boolean }; button: number; tops: number }> =>
+        page.evaluate(() => {
+          const strip = document.querySelector('[data-desktop-sidebar-top]')!
+          const s = strip.getBoundingClientRect()
+          return {
+            rail: document.querySelector('[data-pictures-rail]')!.getBoundingClientRect().width,
+            strip: { w: s.width, h: s.height, seen: getComputedStyle(strip).display !== 'none' },
+            button: document.querySelector('[data-show-sidebar]')!.getBoundingClientRect().top,
+            tops: Math.min(...Array.from(document.querySelectorAll('[data-rail-inner] [data-agent-row-avatar]')).map((el) => el.getBoundingClientRect().top)),
+          }
+        })
+      const wide = style === 'glass' ? 84 : 78
+      const m = await at()
+      expect(m.rail).toBe(wide)
+      expect([m.strip.w, m.strip.seen]).toEqual([wide, true])
+      expect(m.strip.h).toBeGreaterThan(20)
+      expect(m.button).toBeGreaterThanOrEqual(m.strip.h)
+      expect(m.tops).toBeGreaterThan(m.button)
+      const slim = await pictures(page)
+      const left = await pageLeft(page)
+      expect(left).toBeGreaterThanOrEqual(wide)
+      await rest(page)
+      await settled(page)
+      const out = await pictures(page)
+      for (const [id, b] of Object.entries(slim)) near(b, out[id], `${id} slid out`)
+      expect(await pageLeft(page)).toBe(left)
+      await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
+      await page.waitForTimeout(100)
+      const pinned = await pictures(page)
+      for (const [id, b] of Object.entries(slim)) near(b, { ...pinned[id], y: pinned[id].y + 36 }, `${id} pinned open`)
+      await page.close()
+      const linux = await open({ view: 'server', style, desktop: 'linux' })
+      expect(await linux.evaluate(() => document.querySelector('[data-pictures-rail]')!.getBoundingClientRect().width)).toBe(61)
+      await linux.close()
+      const normal = await open({ view: 'server', style })
+      expect(await normal.evaluate(() => document.querySelector('[data-pictures-rail]')!.getBoundingClientRect().width)).toBe(61)
+      await normal.close()
+    })
+})

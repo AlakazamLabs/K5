@@ -425,7 +425,7 @@ export function AddToHomeModal({ home, section, onClose, onAdded, onAddRow, avat
 export const JUST_ADDED_WASH_MS = 1600
 
 /** Close Add to Home and put focus back on what opened it (else the nav's
- *  +, else the rail's). */
+ *  +). */
 export function closeAddToHome(): void {
   const st = useHomeAddPickerStore.getState()
   const opener = st.opener
@@ -433,7 +433,7 @@ export function closeAddToHome(): void {
   const back =
     opener && opener.isConnected
       ? opener
-      : document.querySelector<HTMLElement>('[data-home-add-open="footer"], [data-home-add-open="rail"]')
+      : document.querySelector<HTMLElement>('[data-home-add-open="footer"]')
   back?.focus()
 }
 

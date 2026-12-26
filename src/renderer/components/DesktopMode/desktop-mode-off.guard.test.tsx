@@ -101,7 +101,6 @@ vi.mock('@/components/TopBar/TopBarUtilities', () => ({ default: () => null }))
 vi.mock('@/components/TopBar/TopBarTitle', () => ({ default: () => null }))
 vi.mock('@/lib/k5-bridge/entry', () => ({ K5ReadyPillLazy: null }))
 vi.mock('@/lib/daemon-cli', () => ({ daemonCliGet: vi.fn(async () => ({})), daemonCliPost: vi.fn(async () => ({})) }))
-vi.mock('../Sidebar/IconRail', () => ({ default: () => <nav data-testid="icon-rail" /> }))
 vi.mock('../Layout/NavTile', () => ({
   NavTile: forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(function NavTile(props, ref) {
     return <div ref={ref} data-testid="nav-tile" {...props} />

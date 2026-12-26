@@ -44,7 +44,8 @@ const ALLOWED_HOST: Record<string, string> = {
   'components/Settings/sections/ProjectsSection.tsx: <div title={wt.path.length > 50 ? wt.path : tip(wt.path)}>': 'a path cut down in code: the full path, whatever the setting, while the text shows only its end',
   'components/Projects/ProjectSettings.tsx: <span title={short !== path ? path : tip(path)}>': 'a path cut down in code (~ for home): the full path, whatever the setting',
   'components/DesktopMode/SidebarTile.tsx: <button title={shown !== p.name ? tipText : tip(tipText)}>': "an agent's, person's or channel's name cut down in code, or not drawn (a small Active tile): the full name and its state, whatever the setting",
-  'components/Sidebar/FocusGroupDropdown.tsx: <button title={compactName}>': "a focus group's name not drawn (Desktop mode's collapsed rail shows its initial): the full name, whatever the setting",
+  'components/Sidebar/ActiveBar.tsx: <button title={alone}>': "an active agent's name when only its picture and number are drawn (the collapsed sidebar's rail); none with the words drawn",
+  'components/Sidebar/Sidebar.tsx: <button title={alone ?? tip(title)}>': "an agent's name when only its picture is drawn (the collapsed sidebar's rail): the full name and its state, whatever the setting; with the words drawn it is a tip",
 }
 
 function walk(dir: string, out: string[]): string[] {

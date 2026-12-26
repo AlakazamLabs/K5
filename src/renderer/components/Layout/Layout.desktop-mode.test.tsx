@@ -20,9 +20,7 @@ vi.mock('../TopBar/TopBar', () => ({
 vi.mock('@/components/DesktopMode/DesktopDockHost', () => ({ DesktopDockHost: () => <nav data-testid="dock" /> }))
 vi.mock('@/components/DesktopMode/DesktopOverview', () => ({ DesktopOverviewControl: () => null }))
 vi.mock('@/components/DesktopMode/window-desktop', () => ({ useWindowDesktop: () => ({ room: null, key: null }) }))
-vi.mock('../Sidebar/IconRail', () => ({ default: () => <nav data-testid="icon-rail" /> }))
 vi.mock('@/components/DesktopMode/DesktopSidebarTiles', () => ({
-  DesktopRailTiles: () => <nav data-testid="rail-tiles" />,
   DesktopSidebarTiles: () => <div data-testid="sidebar-tiles" />,
 }))
 vi.mock('./NavTile', () => ({

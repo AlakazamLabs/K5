@@ -9,6 +9,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
+const rowStatus = vi.hoisted(() => ({ now: null as null | Record<string, unknown> }))
+vi.mock('@/components/Home/home-room', async (original) => {
+  const real = (await original()) as typeof import('@/components/Home/home-room')
+  return { ...real, useRowStatus: (row: Parameters<typeof real.useRowStatus>[0]) => {
+    const is = real.useRowStatus(row)
+    return rowStatus.now ?? is
+  } }
+})
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({
   emit: vi.fn(async () => undefined),
@@ -53,6 +61,8 @@ vi.mock('@/lib/home-avatars', async (orig) => ({
   putHomeAvatarOnAdd: vi.fn(),
 }))
 
+import { PicturesRailContext } from '@/components/Layout/pictures-rail-context'
+import type { RowStatusKind } from '@/lib/home-status'
 import { GrokBotSidebarSection, GrokBotHomeRow } from './GrokBotRows'
 import GrokBotChatView from './GrokBotChatView'
 import { useGrokBotsStore } from '@/stores/grokbots'
@@ -198,6 +208,34 @@ describe('My Home', () => {
     expect(line2.classList.contains('mt-0.5')).toBe(true)
     fireEvent.click(screen.getByText('Corvina'))
     expect(useGrokBotsStore.getState().open).toEqual({ hostKey: 'local', agentId: ID })
+  })
+
+  it("guard: collapsed to its picture: it fades and says why while its server is offline, signed out or has no access, as other rows do", async () => {
+    const row = { address: `grokbot-${ID}::local`, workspaceId: ID, label: 'Corvina' }
+    const home = { id: 'h1', name: 'Home', rows: [row] }
+    const cases: Array<[RowStatusKind, string | null]> = [
+      ['offline', 'Harbor is offline'],
+      ['sign-in', 'Sign in'],
+      ['no-access', 'No access'],
+      ['idle', null],
+    ]
+    for (const [kind, words] of cases) {
+      rowStatus.now = { status: { kind, label: '' }, place: 'Harbor', onConnected: false }
+      for (const slim of [true, false]) {
+        const r = render(
+          <PicturesRailContext.Provider value={{ slim }}>
+            <GrokBotHomeRow home={home} row={row} index={0} />
+          </PicturesRailContext.Provider>,
+        )
+        const button = r.container.querySelector('[data-agent-row]')!
+        const what = `${kind}, ${slim ? 'slim' : 'open'}`
+        await waitFor(() => expect(button.querySelector('[data-agent-row-avatar]')!.className.includes('opacity-60'), what).toBe(slim && words !== null))
+        if (slim && words) expect(button.getAttribute('aria-label'), what).toContain(words)
+        if (slim && !words) expect(button.getAttribute('aria-label'), what).not.toMatch(/offline|Sign in|No access/)
+        cleanup()
+      }
+    }
+    rowStatus.now = null
   })
 
   it('openHomeRow (⌘1–9, the rail, Garden) opens a Grok Bot row as its chat', () => {

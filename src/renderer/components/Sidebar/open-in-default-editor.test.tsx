@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 //
 // Settings → Editors / Fonts → Defaults → Default editor feeds the "Open in"
-// items of a workspace's right-click menu, in the nav (Sidebar) and on the
-// icon rail: the picked editor is the first editor offered, and a new pick
+// items of a workspace's right-click menu in the nav (Sidebar): the picked
+// editor is the first editor offered, and a new pick
 // changes it. The real settings store and its setter (the one the Defaults
 // page calls) are used; only the server and the native menu are faked.
 
@@ -103,7 +103,6 @@ vi.mock('@/stores/focus-groups', async () => {
 })
 
 import Sidebar from './Sidebar'
-import IconRail from './IconRail'
 import { showContextMenu } from '@/lib/context-menu'
 import { useSettingsStore } from '@/stores/settings'
 
@@ -151,19 +150,4 @@ describe('Default editor → Open in menus', () => {
     expect((await editorItems(rightClick)).map((i) => i.label)).toEqual(['Open in VS Code', 'Open in Cursor', 'Open in Zed'])
   })
 
-  it('the icon rail: the default editor is the first Open in item, and a new pick changes it', async () => {
-    const { container } = render(<IconRail />)
-    const icon = (): Element => {
-      const el = container.querySelector('[title^="Agent a"]')
-      if (!el) throw new Error('no rail icon for Agent a')
-      return el
-    }
-    const rightClick = (): void => void fireEvent.contextMenu(icon())
-
-    await pickDefault('Zed')
-    expect((await editorItems(rightClick)).map((i) => i.label)).toEqual(['Open in Zed', 'Open in Cursor', 'Open in VS Code'])
-
-    await pickDefault('VS Code')
-    expect((await editorItems(rightClick))[0].label).toBe('Open in VS Code')
-  })
 })

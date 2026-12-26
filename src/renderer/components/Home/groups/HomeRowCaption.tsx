@@ -8,11 +8,16 @@ import { ArrowUpDownIcon } from 'lucide-react'
 import { K2_ICON_STROKE, PinIcon } from '@/components/icons/K2Icons'
 import { useTip } from '@/lib/tip'
 
+/** The list captions' look (the pictures rail's "Needs you" too,
+ *  Sidebar/JoinedPictures.tsx). */
+export const ROW_CAPTION_CLASS =
+  'flex items-center gap-1.5 px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--color-text-muted)] [[data-style=glass]_&]:px-3.5'
+
 export function HomeRowCaption({ kind, recentFirst = false }: { kind: 'pinned' | 'agents'; recentFirst?: boolean }): React.JSX.Element {
   const tip = useTip()
   return (
     <div
-      className="flex items-center gap-1.5 px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--color-text-muted)] [[data-style=glass]_&]:px-3.5"
+      className={ROW_CAPTION_CLASS}
       data-home-row-caption={kind}
     >
       {kind === 'pinned' ? 'Pinned' : 'Agents'}

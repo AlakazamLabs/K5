@@ -27,9 +27,10 @@ const EDGE_PX = 8
 export default function GroupBarTip({ anchor, name, chord, keyboard, vertical }: GroupBarTipProps): React.ReactPortal {
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
-  // Beside the rail it can reach over the room: claim its box over a live
-  // Browser page.
-  useBrowserOverlay({ active: true, ref, kind: 'popover', watch: pos })
+  // It can reach over the room: claim its box over a live Browser page. A
+  // toast: it says something and holds nothing, so a collapsed sidebar still
+  // opens and closes with the tip up.
+  useBrowserOverlay({ active: true, ref, kind: 'toast', watch: pos })
 
   useLayoutEffect(() => {
     const tip = ref.current

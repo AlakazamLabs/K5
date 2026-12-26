@@ -232,7 +232,7 @@ describe('sidebar collapse button', () => {
     expect(collapse()).not.toBeNull()
   })
 
-  it("leaves an already collapsed nav collapsed, with the rail's open button", () => {
+  it("leaves an already collapsed nav collapsed, with its open button", () => {
     useSidebarStore.setState({ isCollapsed: true })
     showChecklist()
     render(<SidebarCollapseButton />)
@@ -261,7 +261,7 @@ describe('sidebar collapse button', () => {
       render(
         <div className={NAV_FOOTER_ROW_CLASS}>
           <NavFooterButton label="Add Workspace" icon={<NavFooterPlus />} />
-          <SidebarCollapseButton footer />
+          <SidebarCollapseButton />
         </div>,
       )
     }

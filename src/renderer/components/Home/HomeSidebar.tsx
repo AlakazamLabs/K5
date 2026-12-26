@@ -61,6 +61,9 @@ import ResizeHandle from '@/components/Sidebar/ResizeHandle'
 import { ScrollEdgeFrame } from '@/components/ui/ScrollEdgeFade'
 import { PresenceAvatarCluster } from '@/components/Presence/PresenceWorkspaceAvatars'
 import { NAV_ROW_TEXT_INSET, RowDropLine, dropTargetIndex, useRowDragReorder, type RowDragReorder } from '@/components/Sidebar/row-drag-reorder'
+import { HomeRailFoot } from './HomeRailFoot'
+import { RailRule } from '@/components/Layout/RailRule'
+import { RailEditGroupsButton } from '@/components/Layout/RailButton'
 import HomeGroupBar from './groups/HomeGroupBar'
 import GroupNameHeader from './groups/GroupNameHeader'
 import { useHomeGroups } from './groups/useHomeGroups'
@@ -82,6 +85,7 @@ import { HomeChatHomeRow } from '@/components/HomeChat/HomeChatRow'
 import { HomesSyncNote } from './HomesSyncNote'
 import { HOME_ICON_ROW_OVERLAP_STYLE, HOME_NAV_FOOT_FADE, HOME_NAV_SCROLL_STYLE } from './home-nav-foot'
 import { useTip } from '@/lib/tip'
+import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
 
 /** Avatar color for an agent on another server whose own color this
  *  computer doesn't know yet (`useHomeRowColor` is null). A known color
@@ -290,7 +294,7 @@ export function openOtherHomeRow(row: HomeRow, kind: RowStatus['kind']): void {
 
 /** A row that does not paint as a live Agents row. */
 function OtherHomeRow({ home, row, index }: { home: Home; row: HomeRow; index: number }): React.JSX.Element {
-  const { status, place, isActive, view, badges, reach, canOpen, title, avatarUrl, peopleScope, color } = useOtherRowFacts(row)
+  const { status, place, isActive, view, badges, reach, canOpen, title, why, avatarUrl, peopleScope, color } = useOtherRowFacts(row)
 
   return (
     <AgentRowButton
@@ -303,6 +307,13 @@ function OtherHomeRow({ home, row, index }: { home: Home; row: HomeRow; index: n
       }}
       onContextMenu={(e) => void homeRowContextMenu(e, home, row)}
       title={title}
+      picture={{
+        server: place,
+        why,
+        action: rowActionWord(status),
+        unread: badges ? { count: badges.unread, muted: !!badges.muted } : null,
+        waiting: !!badges && badges.waiting > 0,
+      }}
       avatar={
         <ProjectAvatar
           projectPath={`home:${row.address}`}
@@ -458,8 +469,9 @@ function entryDragProps(row: HomeRow, idx: number, drag: HomeRowDrag): React.HTM
 
 /** A group's rows as the nav draws them, live: pins first under "Pinned",
  *  then "Agents", with reorder and the hover read-ahead. (A neighbouring
- *  group beside the list during a swipe is `HomeRowShells`.) */
-function HomeRowItems({ home, drag, skip = 0 }: { home: Home; drag: HomeRowDrag; skip?: number }): React.JSX.Element {
+ *  group beside the list during a swipe is `HomeRowShells`.) `captioned`:
+ *  the first caption is drawn above the list. */
+function HomeRowItems({ home, drag, skip = 0, captioned = false }: { home: Home; drag: HomeRowDrag; skip?: number; captioned?: boolean }): React.JSX.Element {
   const rows = displayRows(home)
   const pinCount = rows.filter(isPinned).length
   // "Pinned" over the pins; "Agents" over the rest once there are pins or
@@ -471,9 +483,10 @@ function HomeRowItems({ home, drag, skip = 0 }: { home: Home; drag: HomeRowDrag;
   const justAdded = useHomeAddPickerStore((s) => s.justAdded)
   return (
     <>
-      {pinCount > skip && <HomeRowCaption kind="pinned" />}
+      {pinCount > skip && !captioned && <HomeRowCaption kind="pinned" />}
       {rows.map((row, idx) => idx < skip ? null : [
-        agentsCaption && idx === pinCount && pinCount >= skip ? <HomeRowCaption key="agents-caption" kind="agents" recentFirst={!!home.recentFirst} /> : null,
+        agentsCaption && idx === pinCount && pinCount >= skip && !(captioned && pinCount === 0) ? <HomeRowCaption key="agents-caption" kind="agents" recentFirst={!!home.recentFirst} /> : null,
+        captioned && pinCount > 0 && idx === pinCount ? <RailRule key="pin-rule" place="pins" /> : null,
         <div
           key={row.address}
           data-home-row={row.address}
@@ -592,7 +605,11 @@ const HomeRowShells = memo(function HomeRowShells({ home, tiles = false }: { hom
 /** `tiles`: the person's agents as tiles (lib/agents-view.ts): the group's
  *  first nine as the phone's Home grid (HomeTiles.tsx), the rest as rows.
  *  Off: today's rows, untouched. */
-export default function HomeSidebar({ tiles = false }: { tiles?: boolean } = {}): React.JSX.Element {
+export default function HomeSidebar({ tiles: tilesOn = false }: { tiles?: boolean } = {}): React.JSX.Element {
+  // Collapsed to its pictures, the tiles are the rows' one column of them
+  // (Layout/PicturesRail.tsx).
+  const rail = usePicturesRail()
+  const tiles = tilesOn && !rail?.slim
   const selected = useHomesStore(selectedHome)
   // The list draws a switched-to group a moment later, in the background
   // (React yields to the swipe and to input meanwhile): mounting a group's
@@ -641,6 +658,20 @@ export default function HomeSidebar({ tiles = false }: { tiles?: boolean } = {})
       {/* Only when Home sync has a real problem: a plain note and a link. */}
       <HomesSyncNote />
 
+      {/* The pictures rail: the list's first caption in a row of its own
+          above it, and slim, "…" there. So the list starts at the same place
+          slim and slid out, clear of the button however far it is scrolled. */}
+      {rail && !tiles && (
+        <div className="flex h-9 flex-shrink-0 items-end" data-home-rail-caption="">
+          {rows.length > 0 && <HomeRowCaption kind={isPinned(rows[0]) ? 'pinned' : 'agents'} recentFirst={!isPinned(rows[0]) && !!home.recentFirst} />}
+        </div>
+      )}
+      {rail?.slim && (
+        <div data-rail-second="" data-rail-keep="">
+          <RailEditGroupsButton name={groups.current.name} onEdit={groups.editCurrent} />
+        </div>
+      )}
+
       {/* Home roster. When it scrolls, its ends fade softly under the Home
           picker and the group icons, as the Thread's do,
           tinted with the nav's own fill. Its stage runs on under the icon
@@ -667,7 +698,7 @@ export default function HomeSidebar({ tiles = false }: { tiles?: boolean } = {})
           ) : (
             <>
               <RowDropLine top={rowDrag.dropLineTop('home')} inset={NAV_ROW_TEXT_INSET} />
-              <HomeRowItems home={home} drag={{ reorder: rowDrag, listRef, onDrop: dropHomeRow }} />
+              <HomeRowItems home={home} captioned={!!rail} drag={{ reorder: rowDrag, listRef, onDrop: dropHomeRow }} />
             </>
           )}
         </div>
@@ -676,6 +707,10 @@ export default function HomeSidebar({ tiles = false }: { tiles?: boolean } = {})
       </GroupSwipeStrip>
       </div>
 
+      {rail?.slim ? (
+        <HomeRailFoot groups={groups} />
+      ) : (
+      <>
       {/* The footer, with no divider: the group icons on their own row,
           then Get started (the setup checklist; nothing while it is off,
           hidden or finished), then the ⌘K field and + (« is in the top
@@ -708,6 +743,8 @@ export default function HomeSidebar({ tiles = false }: { tiles?: boolean } = {})
       <div className="relative flex flex-col gap-2 px-3 pb-3 pt-2" data-nav-footer="">
         <HomeNavFooterRow />
       </div>
+      </>
+      )}
       <AddToHomeHost />
     </div>
   )

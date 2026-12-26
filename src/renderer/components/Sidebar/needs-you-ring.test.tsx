@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // The needs-you ring: an agent that needs you wears a steady ring around its
-// avatar, on its nav row (Agents and Home) and on the collapsed rail's icon.
+// avatar, on its nav row (Agents and Home), slim or open.
 //   - The row carries `data-needs-you` exactly when its status cluster shows
 //     the needs-you triangle: both come from one read of the status.
 //   - One helper (`showsNeedsYouRing`) decides the ring everywhere, so a
@@ -34,7 +34,6 @@ vi.mock('@/lib/context-menu', () => ({ showContextMenu: vi.fn(async () => null) 
 vi.mock('./ProjectAvatar', () => ({ default: () => <span data-test-avatar="" /> }))
 
 import { AgentRowStatus, AgentRowButton } from './Sidebar'
-import { ProjectIcon } from './IconRail'
 import { __resetActivityForTests, __seedActivityForTests, type ActivityWorkspace } from '@/stores/activity'
 import { primaryScope } from '@/kessel/server-scope'
 import { agentStatus, showsNeedsYouRing, type AgentRollupInput } from '@/lib/agent-status'
@@ -136,18 +135,7 @@ describe('the row wears the ring exactly when its triangle shows needs you', () 
   })
 })
 
-describe('the collapsed rail reads the same answer', () => {
-  const project = { id: PROJECT.projectId, path: PROJECT.path, name: 'Sample', color: '#888888', workspaces: [] } as unknown as ProjectWithWorkspaces
-  for (const c of CASES) {
-    it(`guard: ${c.name}`, () => {
-      seed(c.rollup)
-      const { container } = render(<ProjectIcon project={project} isActive={false} onClick={() => {}} onContextMenu={() => {}} />)
-      expect(container.querySelector('button')!.hasAttribute('data-rail-needs-you')).toBe(c.needsYou)
-    })
-  }
-})
-
-describe('the Home rail\'s icons for other servers\' agents and Grok Bots', () => {
+describe('Home\'s status word and its open row agree for other servers\' agents and Grok Bots', () => {
   const KINDS: RowStatusKind[] = ['working', 'permission', 'monitoring', 'unverifiable', 'review', 'idle', 'live', 'starting', 'offline', 'signing-in', 'sign-in', 'no-access', 'checking', 'not-found']
   const row = { address: 'k2::agent@other.example', workspaceId: 'w-1' } as Parameters<typeof remoteAgentStatus>[0]['row']
 
@@ -175,7 +163,7 @@ describe('the Home rail\'s icons for other servers\' agents and Grok Bots', () =
   })
 })
 
-describe('the rail\'s answer costs nothing per update', () => {
+describe('the ring\'s answer without a status view costs nothing per update', () => {
   it('guard: no clock read, the same answer as the fold, worked out once per rollup', () => {
     const now = vi.spyOn(Date, 'now')
     try {
@@ -215,7 +203,7 @@ describe('one helper decides the ring', () => {
     }
   })
 
-  it('guard: every row and rail icon sets the ring through it, never from a copy of the rule', () => {
+  it('guard: every row sets the ring through it, never from a copy of the rule', () => {
     const files = [
       'src/renderer/components/Sidebar/Sidebar.tsx',
       'src/renderer/components/Home/HomeSidebar.tsx',
@@ -229,10 +217,9 @@ describe('one helper decides the ring', () => {
       for (const s of sets) expect([f, s.startsWith('showsNeedsYouRing(')]).toEqual([f, true])
       expect([f, src.includes('showsNeedsYouRing(')]).toEqual([f, true])
     }
-    expect(read('src/renderer/components/Sidebar/IconRail.tsx')).toContain('useNeedsYouRing(')
     // Nothing else spells out the rule for the ring.
-    for (const f of [...files, 'src/renderer/components/Sidebar/IconRail.tsx']) {
-      expect([f, /data-(?:rail-)?needs-you=\{[^}]*status\s*===/.test(read(f))]).toEqual([f, false])
+    for (const f of files) {
+      expect([f, /data-needs-you=\{[^}]*status\s*===/.test(read(f))]).toEqual([f, false])
     }
   })
 })
@@ -240,12 +227,11 @@ describe('one helper decides the ring', () => {
 describe('the ring\'s styles', () => {
   const css = strip(read('src/renderer/globals.css'))
   const rules = Array.from(css.matchAll(/([^{}]+)\{([^{}]*)\}/g), (m) => ({ selector: m[1].trim(), body: m[2] }))
-  const ring = rules.filter((r) => /data-(?:rail-)?needs-you/.test(r.selector))
-  const row = ring.filter((r) => r.selector.includes('[data-agent-row-avatar]::after'))
-  const rail = ring.filter((r) => r.selector.includes('[data-rail-needs-you]') && r.selector.endsWith('::after'))
+  const ring = rules.filter((r) => /data-needs-you/.test(r.selector))
+  const row = ring.filter((r) => r.selector.includes('[data-agent-row-avatar]') && r.selector.endsWith('::after'))
 
   it('guard: the rules key on the attribute, with no :has(), and stop at a Garden', () => {
-    expect(ring.length).toBeGreaterThanOrEqual(6)
+    expect(ring.length).toBeGreaterThanOrEqual(3)
     for (const r of ring) {
       expect([r.selector, r.selector.includes(':has(')]).toEqual([r.selector, false])
       expect([r.selector, r.selector.includes(':not([data-zen-root] *)')]).toEqual([r.selector, true])
@@ -264,9 +250,6 @@ describe('the ring\'s styles', () => {
     expect(glassRow.body).toMatch(/inset:\s*-3px/)
     expect(glassRow.body).toMatch(/border:\s*1\.5px solid var\(--ny-edge\)/)
     expect(glassRow.body).toMatch(/border-radius:\s*9999px/)
-    const glassRail = rail.find((r) => !r.selector.includes('terminal') && !r.selector.includes('aria-current'))!
-    expect(glassRail.body).toMatch(/inset:\s*3px/)
-    expect(glassRail.body).toMatch(/border:\s*1\.5px solid var\(--ny-edge\)/)
     expect(css).toMatch(/--ny-edge:\s*var\(--color-status-needs-you\)/)
   })
 
@@ -274,23 +257,28 @@ describe('the ring\'s styles', () => {
     const exact = (c: number): number => c + 3 * (2 - Math.SQRT2)
     const cut = (c: number): number => Math.round(exact(c) * 1000) / 1000
     const inner = (c: number): number => Math.round((exact(c) + 1.5 * (Math.SQRT2 - 1)) * 1000) / 1000
-    for (const [rules, avatarCut] of [[row, 5], [rail, 4]] as const) {
+    for (const [rules, avatarCut] of [[row, 5]] as const) {
       const t = rules.find((r) => r.selector.startsWith('html[data-style="terminal"]'))!
       expect(t, 'a Terminal rule').toBeTruthy()
       expect(t.body).toMatch(/border-radius:\s*0/)
       expect(t.body).toMatch(/background:\s*var\(--ny-edge\)/)
       expect(t.body).toContain('clip-path: polygon(evenodd,')
-      expect(t.body).toContain(`${cut(avatarCut)}px 0`)
-      expect(t.body).toContain(`${inner(avatarCut)}px 1.5px`)
+      expect(t.body).toContain(`--ny-cut: ${cut(avatarCut)}px`)
+      expect(t.body).toContain('var(--ny-cut) 0')
+      expect(inner(avatarCut) - cut(avatarCut)).toBeCloseTo(0.622, 2)
+      expect(t.body).toContain('calc(var(--ny-cut) + 0.622px) 1.5px')
     }
+    // Active's 18px pictures have a 4px cut.
+    const small = ring.find((r) => r.selector.endsWith('[data-active-avatar]::after') && !r.selector.includes('agent-row-avatar'))
+    expect(small?.body).toContain(`--ny-cut: ${cut(4)}px`)
   })
 
   it('guard: with Squircle picked, the ring takes the avatar\'s shape', () => {
     const sq = strip(read('src/renderer/corners-squircle.css'))
     const r = Array.from(sq.matchAll(/([^{}]+)\{([^{}]*)\}/g), (m) => ({ selector: m[1], body: m[2] })).find((x) =>
-      x.selector.includes('[data-rail-needs-you]'),
+      x.selector.includes('[data-needs-you]'),
     )
-    expect(r?.selector).toContain('[data-agent-row][data-needs-you] > [data-agent-row-avatar]')
+    expect(r?.selector).toContain('[data-needs-you] > [data-agent-row-avatar], [data-needs-you] > [data-active-avatar]')
     expect(r?.selector.trim().endsWith('::after')).toBe(true)
     expect(r?.body).toMatch(/corner-shape:\s*var\(--corner-shape-avatar\)/)
   })

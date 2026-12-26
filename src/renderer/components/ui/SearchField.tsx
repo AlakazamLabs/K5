@@ -51,6 +51,7 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
     <span data-k2-search-field="" className={cx('relative inline-flex items-center', className)}>
       <svg
         aria-hidden="true"
+        data-k2-search-glyph=""
         viewBox="0 0 16 16"
         fill="none"
         stroke="currentColor"

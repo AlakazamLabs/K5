@@ -13,15 +13,11 @@
 //     the edge is a press in it.
 //   - Closing, it is inert and takes no pointer: nothing invisible blocks.
 
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { type ReactNode, type RefObject } from 'react'
 import { NavTile } from './NavTile'
 import { GapEdgeLayer } from './GapEdge'
 import { HOLD_FOCUS, type EdgePeekController } from './edge-peek'
-
-/** A click on one of these in the panel switches agent: a pick. */
-const AGENT_PICK = '[data-project-id], [data-agent-row], [data-active-row]'
-/** Home's rows and tiles say so themselves when they open (lib/home-pick). */
-const HOME_PICK = '[data-home-row], [data-home-tile]'
+import { isAgentPick, usePeekDrag } from './peek-hooks'
 
 export function PeekBox({
   boxRef,
@@ -46,20 +42,7 @@ export function PeekBox({
   children: ReactNode
 }): React.JSX.Element {
   // A drag over it (a file, an agent) counts as the pointer over it.
-  const drags = useRef(0)
-  useEffect(() => {
-    const end = (): void => {
-      if (drags.current === 0) return
-      drags.current = 0
-      ctl.panelLeave()
-    }
-    window.addEventListener('drop', end, true)
-    window.addEventListener('dragend', end, true)
-    return () => {
-      window.removeEventListener('drop', end, true)
-      window.removeEventListener('dragend', end, true)
-    }
-  }, [ctl])
+  const drag = usePeekDrag(ctl)
   return (
     <div
       ref={boxRef}
@@ -73,17 +56,11 @@ export function PeekBox({
       onPointerLeave={(e) => {
         if (e.pointerType !== 'touch') ctl.panelLeave()
       }}
-      onDragEnter={() => {
-        if (drags.current++ === 0) ctl.panelEnter()
-      }}
-      onDragLeave={() => {
-        if (drags.current > 0 && --drags.current === 0) ctl.panelLeave()
-      }}
+      {...drag}
       onFocus={() => ctl.hold(HOLD_FOCUS, true)}
       onBlur={(e) => ctl.hold(HOLD_FOCUS, !!e.relatedTarget && !!boxRef.current?.contains(e.relatedTarget as Node))}
       onClick={(e) => {
-        const t = e.target as Element
-        if (!t.closest?.(HOME_PICK) && t.closest?.(AGENT_PICK)) ctl.picked(mouse.current)
+        if (isAgentPick(e.target)) ctl.picked(mouse.current)
       }}
     >
       <div

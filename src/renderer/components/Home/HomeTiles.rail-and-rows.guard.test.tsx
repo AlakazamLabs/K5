@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // guard: the tiles in the rail and the rows, each red without its fix:
-//   - collapsed, the sidebar takes no width (it peeks from the edge, over
-//     the page), so the pages beside it are told 0, not a rail's width;
+//   - collapsed, the pages beside it are told what the sidebar takes: 0
+//     hidden (it peeks over the page), the slim rail's width as pictures;
 //   - offline, gone or unreachable tiles dim (the picture faded, the name
 //     in the secondary ink);
 //   - a person's tile reads that server's people, as its row does;
@@ -53,10 +53,10 @@ afterEach(() => {
   fake.menu = []
 })
 
-describe('guard: collapsed, the pages beside the sidebar are told it takes no width', () => {
-  it('Layout hands 0 while collapsed (no rail in any view) and the open width otherwise', () => {
+describe('guard: collapsed, the pages beside the sidebar are told what it takes', () => {
+  it('Layout hands 0 while it is hidden, the slim rail\'s width as pictures, and the open width otherwise', () => {
     const layout = read('../Layout/Layout.tsx')
-    expect(layout).toContain('useSidebarMovesPages(isCollapsed, railHidden ? 0 : sidebarWidth)')
+    expect(layout).toContain('useSidebarMovesPages(isCollapsed, railHidden ? 0 : railPictures ? PICTURES_RAIL_PX : sidebarWidth)')
     expect(layout).not.toContain('useFirstChildWidth')
   })
 })

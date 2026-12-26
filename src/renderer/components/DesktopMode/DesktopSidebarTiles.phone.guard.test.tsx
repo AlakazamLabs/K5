@@ -55,14 +55,13 @@ vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<o
 vi.mock('@/components/SetupChecklist/SetupChecklist', async (orig) => ({
   ...(await orig<object>()),
   SetupChecklist: () => null,
-  SetupChecklistRailButton: () => null,
 }))
 
-import { DesktopRailTiles } from './DesktopSidebarTiles'
+import { DesktopSidebarTiles } from './DesktopSidebarTiles'
 import ProjectAvatar from '@/components/Sidebar/ProjectAvatar'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
-import { railPicture, tileMetrics } from '@/lib/desktop-mode/sidebar-tiles'
+import { gridPicture, tileMetrics } from '@/lib/desktop-mode/sidebar-tiles'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const read = (rel: string): string => readFileSync(join(HERE, rel), 'utf8')
@@ -120,7 +119,7 @@ describe("desktop tiles: the phone's picture", () => {
     useProjectsStore.setState({
       projects: [{ ...project('design-system-library', 0), name: 'design-system-library' }, project('pic-bot', 1, PICTURE)],
     } as unknown as Partial<ReturnType<typeof useProjectsStore.getState>>)
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     const letters = tile(container, 'design-system-library').querySelector<HTMLElement>('[data-k2-avatar]')!
     expect(letters.getAttribute('data-tile-avatar')).toBe('letter')
     expect(letters.textContent).toBe('DS')
@@ -162,7 +161,7 @@ describe("desktop tiles: the phone's picture", () => {
 
 describe("desktop tiles: the phone's marks", () => {
   it('guard: working is a plain dot with the pulse; monitoring a plain dot; done and failed a cut check and cross', () => {
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     const work = tile(container, 'work-bot').querySelector('[data-tile-mark]')!
     expect(work.getAttribute('data-tile-mark')).toBe('working')
     expect(work.querySelector('.dsl-pulse')).not.toBeNull()
@@ -177,7 +176,7 @@ describe("desktop tiles: the phone's marks", () => {
       expect(mark.querySelector('.dsl-pulse'), id).toBeNull()
     }
     // The phone's 20px box on its 74px picture, scaled.
-    const m = tileMetrics(railPicture(82))
+    const m = tileMetrics(gridPicture(240))
     expect(parseFloat((work as HTMLElement).style.width)).toBe(m.mark + 2 * m.ring)
   })
 
@@ -199,7 +198,7 @@ describe("desktop tiles: the phone's marks", () => {
   })
 
   it("guard: needs-you: Glass the phone's rounded triangle, Terminal its own sharp one", () => {
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     const mark = tile(container, 'ask-bot').querySelector('[data-tile-mark="needs-you"]')!
     expect(mark.querySelector('svg.dsl-tri-g path[fill="var(--dsl-ny)"]')!.getAttribute('d')).toMatch(/^M21\.73 18l-8-14a2 2 0 0 0-3\.48 0/)
     expect(mark.querySelector('svg.dsl-tri-t')).not.toBeNull()
@@ -211,8 +210,8 @@ describe("desktop tiles: the phone's marks", () => {
 
 describe('desktop tiles: the unread dot and the name', () => {
   it('guard: a plain dot (no ring) left of the picture, clear of it and centred on it; grey when muted', () => {
-    const { container } = render(<DesktopRailTiles />)
-    const m = tileMetrics(railPicture(82))
+    const { container } = render(<DesktopSidebarTiles />)
+    const m = tileMetrics(gridPicture(240))
     const dot = tile(container, 'new-notes').querySelector<HTMLElement>('[data-tile-unread]')!
     expect(dot.getAttribute('data-tile-unread')).toBe('unread')
     expect(dot.querySelector('svg')).toBeNull()
@@ -229,7 +228,7 @@ describe('desktop tiles: the unread dot and the name', () => {
   })
 
   it('guard: the name is semibold whether or not something is unread (bold when selected), with no tracking', () => {
-    const { container } = render(<DesktopRailTiles />)
+    const { container } = render(<DesktopSidebarTiles />)
     for (const id of ['new-notes', 'quiet-bot', 'work-bot']) {
       const t = tile(container, id)
       const name = t.querySelector<HTMLElement>('[data-tile-name]')!

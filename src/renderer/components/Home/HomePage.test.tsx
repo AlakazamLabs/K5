@@ -201,6 +201,7 @@ import { HOME_NAV_EDGE_TINT, HOME_SETUP_SLOT_CLASS, otherRowOpenTitle } from './
 import { HOME_ICON_ROW_PX } from './home-nav-foot'
 import { GROUP_BAR_TARGET_PX } from './groups/group-bar-look'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
+import { useCollapsedStyleStore } from '@/components/Layout/collapsed-style'
 import { NAV_COLLAPSE_GAP_PX } from '@/components/Sidebar/SidebarCollapseButton'
 import { DRAWER_HEADER_BUTTON_CLASS, GLYPH_HEADER_BUTTON_CLASS } from '@/components/Layout/DrawerTabBarToggle'
 import { __resetAddPickerListingsForTests } from './HomeAddPanels'
@@ -355,6 +356,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  useCollapsedStyleStore.setState({ style: 'pictures' })
   fetchMock.mockClear()
   delete boxBState.features
   delete boxBState.agentActivity
@@ -1291,7 +1293,93 @@ describe('Home — the Agents page shell', () => {
     }
   })
 
-  it('collapsed: no rail; nothing at the left, the top bar shows "Show sidebar", and the open nav peeks in from the edge', () => {
+  it('collapsed: its pictures stay at the side, by default: this group\'s rows by name and state, one button, and a switch of group says its name', async () => {
+    boxBState.features = ['agent-unread-tickets-v1']
+    boxBState.agentActivity = [{ workspaceId: 'pb', status: 'permission', display: 'waiting', live: true, counts: { waiting: 1 }, unread: 2 }]
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    const nav = screen.getByRole('navigation', { name: 'Agents' })
+    expect(nav.contains(homeSidebar())).toBe(true)
+    expect(document.querySelector('[data-edge-peek]')).toBeNull()
+    const button = (name: string): HTMLElement => within(nav).getByRole('button', { name })
+    // Another server's agent that needs you, with unread; and one whose server can't be reached.
+    await waitFor(() => expect(button('Bee, on Box B, needs you, unread')).toBeTruthy())
+    const bee = button('Bee, on Box B, needs you, unread')
+    expect(bee.hasAttribute('data-needs-you')).toBe(true)
+    expect(bee.querySelector('[data-rail-unread="unread"]')).not.toBeNull()
+    expect(button('Corvina')).toBeTruthy()
+    // One way back, in the rail and not in the bar.
+    expect(screen.getAllByRole('button', { name: 'Show sidebar' })).toHaveLength(1)
+    // Another group: its name shows beside the rail for a moment.
+    expect(document.querySelector('[data-group-name-flash]')).toBeNull()
+    const id = useHomesStore.getState().homes[0].id
+    act(() => {
+      useHomesStore.setState((s) => ({ homes: [...s.homes, { ...s.homes[0], id: 'g-two', name: 'Second group', rows: s.homes[0].rows }] }))
+      useHomesStore.getState().selectHome('g-two')
+    })
+    const flash = document.querySelector('[data-group-name-flash]')!
+    expect(flash.textContent).toBe('Second group')
+    expect(flash.getAttribute('role')).toBe('status')
+    act(() => {
+      useHomesStore.getState().selectHome(id)
+      useHomesStore.setState((s) => ({ homes: s.homes.filter((h) => h.id !== 'g-two') }))
+    })
+    fireEvent.click(button('Show sidebar'))
+    expect(useSidebarStore.getState().isCollapsed).toBe(false)
+  })
+
+  it('collapsed to pictures: signed out, no access and a card waiting say so, in the open row\'s words', async () => {
+    boxBState.features = ['agent-unread-tickets-v1']
+    boxBState.agentActivity = [{ workspaceId: 'pb', status: 'working', display: 'idle', live: true, counts: { idle: 1 }, unread: 0, waiting: 1 }]
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    const nav = screen.getByRole('navigation', { name: 'Agents' })
+    const picture = (address: string): HTMLElement => nav.querySelector(`[data-home-row="${address}"] [data-agent-row]`) as HTMLElement
+    // A card waiting, nothing unread, the agent itself idle: the ring, said once.
+    await waitFor(() => expect(picture('bee::b.k2.dev').getAttribute('aria-label')).toBe('Bee, on Box B, needs you'))
+    expect(picture('bee::b.k2.dev').hasAttribute('data-needs-you')).toBe(true)
+    const entry = (key: string, over: object): void =>
+      act(() => {
+        hostPool.store.setState((s) => ({ entries: { ...s.entries, [key]: { ...s.entries['b.k2.dev'], hostKey: key, ...over } as never } }))
+      })
+    // Box C holds no login.
+    entry('c.k2.dev', { auth: 'none', activity: null })
+    const cee = picture('cee::c.k2.dev')
+    expect(cee.getAttribute('aria-label')).toBe('Cee, on Box C, Sign in')
+    expect(cee.textContent).toContain('Sign in')
+    expect(cee.querySelector('[data-agent-row-avatar]')!.className).toContain('opacity-60')
+    // Box B gives this login nothing any more: the ring goes with it.
+    entry('b.k2.dev', { role: 'viewer' })
+    const bee = picture('bee::b.k2.dev')
+    expect(bee.getAttribute('aria-label')).toBe('Bee, on Box B, No access')
+    expect(bee.textContent).toContain('No access')
+    expect(bee.hasAttribute('data-needs-you')).toBe(false)
+  })
+
+  it('collapsed to pictures: a Grok Bot needs you only while its server stands by it', () => {
+    useHomesStore.getState().addRow(useHomesStore.getState().homes[0].id, { address: 'grokbot-helper::local', workspaceId: null, label: 'helper' })
+    const grok = (enabled: boolean): void =>
+      act(() => {
+        useGrokBotsStore.setState({
+          byHost: {
+            local: { list: { enabled, sendEnabled: true, installed: true, status: { reachable: true, busy: false, activeAgentId: null }, agents: [{ id: 'helper', name: 'Helper', needsYou: true }] } },
+          } as never,
+        })
+      })
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    const bot = (): HTMLElement => document.querySelector('[data-rail-inner] [data-grokbot-home-row] [data-agent-row]') as HTMLElement
+    grok(true)
+    expect(bot().hasAttribute('data-needs-you')).toBe(true)
+    expect(bot().getAttribute('aria-label')).toBe('Helper, needs you')
+    grok(false)
+    expect(bot().hasAttribute('data-needs-you')).toBe(false)
+    expect(bot().getAttribute('aria-label')).toBe('Helper, Local Grok Bots are off on that server')
+    act(() => useGrokBotsStore.setState({ open: null, byHost: {} }))
+  })
+
+  it('collapsed and hidden: no rail; nothing at the left, the top bar shows "Show sidebar", and the open nav peeks in from the edge', () => {
+    useCollapsedStyleStore.setState({ style: 'hidden' })
     useSidebarStore.setState({ isCollapsed: true })
     render(<Shell />)
     // No rail of any kind, and no nav until it peeks.
@@ -1388,9 +1476,11 @@ describe('Home — the Agents page shell', () => {
 // pointer is over it, and closes it otherwise (a row or tile
 // that opens, on any server, a person or channel, a Grok Bot, the agent
 // already open; a key or ⌘K that changes what Home has open), a row or tile
-// that can't open keeps it.
-// Its edge line names Home's rows that need you, on any server.
-describe('Home: the peek after every pick, and its edge names who needs you in Home', () => {
+// that can't open keeps it. The same hidden (peeking from the edge) and as
+// pictures (the slim rail sliding out).
+for (const style of ['hidden', 'pictures'] as const) describe(`Home, collapsed (${style}): the sidebar over the page after a pick`, () => {
+  const BOX = style === 'hidden' ? '[data-edge-peek-box]' : '[data-rail-box]'
+  beforeEach(() => useCollapsedStyleStore.setState({ style }))
   afterEach(async () => {
     act(() => {
       useAgentsViewStore.setState({ view: { home: null, server: null } })
@@ -1403,22 +1493,24 @@ describe('Home: the peek after every pick, and its edge names who needs you in H
   })
 
   function openPeek(): HTMLElement {
-    const zone = document.querySelector('[data-edge-peek-zone]') as HTMLElement
-    act(() => {
-      fireEvent.pointerDown(zone, { button: 0 })
-    })
-    const box = document.querySelector('[data-edge-peek-box]') as HTMLElement
-    expect(box.hasAttribute('data-closing')).toBe(false)
-    return box
+    if (style === 'hidden') {
+      const zone = document.querySelector('[data-edge-peek-zone]') as HTMLElement
+      act(() => {
+        fireEvent.pointerDown(zone, { button: 0 })
+      })
+    } else fireEvent.click(document.querySelector('[data-rail-panel]') as HTMLElement)
+    expect(peekOpen()).toBe(true)
+    return document.querySelector(BOX) as HTMLElement
   }
 
   function peekOpen(): boolean {
-    const box = document.querySelector('[data-edge-peek-box]')
+    if (style === 'pictures') return document.querySelector('[data-pictures-rail]')!.hasAttribute('data-rail-open')
+    const box = document.querySelector(BOX)
     return !!box && !box.hasAttribute('data-closing')
   }
 
   function tile(address: string): HTMLElement {
-    const el = document.querySelector(`[data-edge-peek-box] [data-home-tile="${address}"]`)
+    const el = document.querySelector(`${BOX} [data-home-tile="${address}"]`)
     if (!(el instanceof HTMLElement)) throw new Error(`no tile for ${address}`)
     return el
   }
@@ -1431,13 +1523,13 @@ describe('Home: the peek after every pick, and its edge names who needs you in H
     openPeek()
     const bee = tile('bee::b.k2.dev')
     await act(async () => {
-      fireEvent.pointerEnter(bee.closest('[data-edge-peek-box]') as Element, { pointerType: 'mouse' })
+      fireEvent.pointerEnter(bee.closest(style === 'hidden' ? BOX : '[data-rail-panel]') as Element, { pointerType: 'mouse' })
       bee.focus()
       fireEvent.click(bee, { clientX: 120, clientY: 300 })
     })
     expect(peekOpen()).toBe(true)
     act(() => {
-      fireEvent.pointerLeave(document.querySelector('[data-edge-peek-box]') as Element, { pointerType: 'mouse' })
+      fireEvent.pointerLeave(document.querySelector(style === 'hidden' ? BOX : '[data-rail-panel]') as Element, { pointerType: 'mouse' })
       window.dispatchEvent(new MouseEvent('pointermove', { clientX: 700, clientY: 300 }))
     })
     await waitFor(() => expect(peekOpen()).toBe(false))
@@ -1499,6 +1591,14 @@ describe('Home: the peek after every pick, and its edge names who needs you in H
       fireEvent.click(ghost)
     })
     expect(peekOpen()).toBe(true)
+  })
+})
+
+// The hidden sidebar's edge line names Home's rows that need you, on any server.
+describe('Home: the edge names who needs you in Home', () => {
+  beforeEach(() => useCollapsedStyleStore.setState({ style: 'hidden' }))
+  afterEach(() => {
+    act(() => useGrokBotsStore.setState({ open: null, byHost: {} }))
   })
 
   it('guard: the edge names a Grok Bot of Home that needs you, and not this server\'s agents that aren\'t in Home', async () => {
@@ -1620,6 +1720,15 @@ describe('the color of a row on another server', () => {
       HOME_AGENT_COLORS_KEY,
       JSON.stringify({ version: 1, colors: { 'bee::b.k2.dev': '#123456', 'dee::d.k2.dev': '#AbC' } }),
     )
+  })
+
+  it('collapsed to its picture: offline fades it and its name says so', async () => {
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    const dee = (await screen.findAllByRole('button')).find((b) => /^Dee, .* is offline$/.test(b.getAttribute('aria-label') ?? ''))
+    expect(dee, 'a picture named "Dee, <server> is offline"').toBeTruthy()
+    expect(dee!.hasAttribute('data-row-dimmed')).toBe(true)
+    expect(dee!.getAttribute('title')).toBe(dee!.getAttribute('aria-label'))
   })
 
   it('sidebar: its agent color when known, muted when unknown, dimmed when offline', async () => {
