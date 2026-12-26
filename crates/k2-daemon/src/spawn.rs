@@ -1050,6 +1050,9 @@ fn spawn_agent_session_v2_with_inner(
     crate::session_token::activate_cell_uds_for(&session);
 
     crate::retire_guard::before_register(&canonical_key, &session);
+    if attached {
+        crate::prompt_gate::starts_with_message(&session.session_id);
+    }
     v2_session_map::register(canonical_key.clone(), session.clone());
     // Retire S1: the workspace may have been retired while this spawn ran
     // (retire holds only the canonical key's lock; a heartbeat or sidecar

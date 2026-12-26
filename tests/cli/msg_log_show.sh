@@ -105,7 +105,7 @@ class H(BaseHTTPRequestHandler):
             # The record's state as the daemon answers it (0355, S4a).
             states = {"m_PANEHELD1": ("held_in_pane", False, None), "m_PANEREF01": ("refused", False, "the agent declined"),
                       "m_TYPEDIN01": ("typed_in", True, None), "m_TYPEBUSY1": ("typed_in_busy", True, None),
-                      "m_HELDPROM1": ("held_at_prompt", False, "a prompt is open"), "m_OLDROW001": (None, True, None)}
+                      "m_HELDPROM1": ("held_at_prompt", False, "a prompt is open"), "m_HELDSTART": ("held_at_prompt", False, "waiting for the agent to start"), "m_OLDROW001": (None, True, None)}
             st, delivered, why = states[q.get("code")]
             self._send(200, {"code": q.get("code"), "kind": "msg", "sender": {"label": "ops"}, "via": "msg",
                              "target": {"token": "ws"}, "at": 0, "delivered": delivered, "state": st,
@@ -273,6 +273,8 @@ exit 0"
 assert_eq "typed_in_busy is typed in" "$(verify_line m_TYPEBUSY1)" "typed in  yes
 exit 0"
 assert_eq "held at a prompt" "$(verify_line m_HELDPROM1)" "typed in  not yet: waiting for a permission prompt to be answered
+exit 0"
+assert_eq "held while it starts" "$(verify_line m_HELDSTART)" "typed in  not yet: waiting for the agent to start
 exit 0"
 assert_eq "a row from before 0355" "$(verify_line m_OLDROW001)" "typed in  yes
 exit 0"

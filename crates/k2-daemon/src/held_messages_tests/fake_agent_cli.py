@@ -148,6 +148,8 @@ def input_box():
     if KIND == "codex":
         first = lines[0] if box else "Ask Codex to do anything"
         return ["", "› " + first] + ["  " + l for l in lines[1:]] + ["", "  gpt-5, high" if new else "  gpt-5 · 97% context left"]
+    if KIND in ("gemini", "agy"):
+        return [RULE, "> " + lines[0]] + ["  " + l for l in lines[1:]] + [RULE, " " * 60 + "auto · model-3"]
     if KIND == "cursor-agent":
         rows = [("  → " if i == 0 else "    ") + l for i, l in enumerate(lines if box else ["Add a follow-up"])]
         return ["  " + "▄" * 96] + rows + ["  " + "▀" * 96, "  Composer 2 · 12%"]

@@ -35,6 +35,9 @@ pub const HELD_AT_PROMPT: &str = "a question is open";
 /// ready.
 pub const HELD_WHILE_STARTING: &str = "waiting for the agent to start";
 
+/// ... and it has taken longer than a CLI does to start.
+pub const HELD_NOT_STARTED: &str = "the agent still hasn't shown that it has started";
+
 /// Why a message waits, and what its sender is told. `asks`: a question is open
 /// there; otherwise the agent is still starting. The one place that words it:
 /// everything that shows a waiting message shows this.
@@ -55,7 +58,7 @@ pub const STARTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(15
 pub const HELD_WHILE_STARTING_HINT: &str = concat!(
     "the agent is new and hasn't shown that it is ready yet, so nothing was typed; ",
     product_name!(),
-    " delivers the message when it has, or after 15 seconds when no question is open there. Don't send it again. `",
+    " delivers the message when it has. An agent that was opened without a first message gets it after 15 seconds at the latest, when no question is open there; any other keeps it waiting, for 24 hours at most, and then it goes to the recipient's inbox. Don't send it again. `",
     cli_name!(),
     " msg show <id>` says where it is."
 );

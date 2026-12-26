@@ -115,6 +115,9 @@ pub enum Reached {
     Delivered,
     /// Held: queued, starting, or waiting for the agent's turn to end.
     Held(DeliveryState),
+    /// Waits to be typed in ([`crate::held_messages`]): a question is open, or
+    /// the agent is still starting.
+    Waits,
 }
 
 pub(super) fn reached(outcome: InjectOutcome) -> Result<Reached, &'static str> {
@@ -766,8 +769,16 @@ pub(crate) fn deliver_heartbeat_body(
         let whole_sent = matches!(&outcome, InjectOutcome::Pane(a) if a.success()) && whole.is_some_and(pane_deliveries::whole_fits);
         return reached(outcome).map(|r| (r, whole_sent));
     }
-    // The same prompt waits once, however often it fires meanwhile.
-    crate::held_messages::once(payload, || into_session(live, outcome, payload, "heartbeat", "heartbeat")).map(|()| (Reached::Delivered, false))
+    // The same prompt waits once, however often it fires meanwhile. With a
+    // lease that is the lease's doing, never the text's.
+    let held = crate::held_messages::once(payload, || into_session_as(live, outcome, payload, "heartbeat", "heartbeat", fire_id(tag)))?;
+    Ok((if held { Reached::Waits } else { Reached::Delivered }, false))
+}
+
+/// The id a heartbeat's wake waits under: its occurrence's, which its lease
+/// and its run row go by.
+pub(super) fn fire_id(tag: &Tag) -> Option<&str> {
+    matches!(Origin::of(&tag.delivery_id), Origin::Heartbeat { .. }).then_some(tag.delivery_id.as_str())
 }
 
 /// What a pane delivery's `deliver` carries, cleaned, and its typed form

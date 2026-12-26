@@ -43,6 +43,11 @@ pub fn record_held(conn: &Connection, id: &str, session_id: &str, body: &str, se
     record(conn, id, &format!("{HELD_LANE}{session_id}"), KIND_PROJECT, body, sent_at)
 }
 
+/// Does message `id` still wait to be typed in?
+pub fn holds(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM delivery_journal WHERE id = ?1 AND substr(lane, 1, length(?2)) = ?2)", params![id, HELD_LANE], |r| r.get(0))
+}
+
 /// A held message's changed record, and whether its typing has begun.
 pub fn update_held(conn: &Connection, id: &str, body: &str, started_at: Option<i64>) -> rusqlite::Result<bool> {
     let n = conn.execute("UPDATE delivery_journal SET body = ?2, started_at = ?3 WHERE id = ?1", params![id, body, started_at])?;

@@ -1015,7 +1015,7 @@ fn run_fresh_fire(
             // S4b: not while a pane holds the wake: its
             // delivery settles the occurrence, once (an exit fails it
             // through the deliveries' worker).
-            if stale.is_some() && fired.held.is_none() {
+            if stale.is_some() && fired.held.is_none() && !fired.waits {
                 if let Err(e) = confirm_restart(&fired) {
                     return fail(format!("the new session {e}; {}", delivery.audit_note()));
                 }
@@ -1026,6 +1026,9 @@ fn run_fresh_fire(
             crate::active_reaper::note_workspace_need(project_id);
             // S4b: a pane holding the wake prompt is not fired; the lease
             // is kept until the delivery settles.
+            if fired.waits {
+                return record_held(project_id, agent_name, hb, crate::held_messages::STATE, &format!("session {}; {}", fired.terminal_id, delivery.audit_note()));
+            }
             if let Some(state) = fired.held {
                 return record_held(project_id, agent_name, hb, state.as_str(), &format!("session {}; {}", fired.terminal_id, delivery.audit_note_sent(fired.whole_sent)));
             }
@@ -1263,7 +1266,8 @@ fn run_workspace_session_delivery(
     // readiness timeout.
     let pinned_tag = pinned_chat_tag(project_id, hb, &delivery);
     let pinned_id = pinned_tag.delivery_id.clone();
-    // A prompt left open holds one copy of this, not one per fire.
+    // A prompt left open holds one copy of this, not one per fire: this
+    // occurrence's own (`held_messages::an_occurrence`).
     let result = crate::held_messages::once(&delivery.prompt, || if hb.kind != k2_core::db::schema::HEARTBEAT_KIND {
         // W14: one stamp, not `[from heartbeat] [reminder:…]`. The live
         // path frames the note as `[from <stamp>] <text>`, so the stamp
@@ -1298,7 +1302,7 @@ fn run_workspace_session_delivery(
     // A pane session that holds the prompt (the agent hasn't taken it
     // yet): neither fired nor a counted failure; the lease is kept until it
     // settles (S4b).
-    if result.success && result.pane.as_ref().is_some_and(|p| p.held) {
+    if result.success && (result.held() || result.pane.as_ref().is_some_and(|p| p.held)) {
         return record_held(project_id, agent_name, hb, result.state.as_deref().unwrap_or("queued"), &delivery.audit_note_sent(whole_sent));
     }
 
@@ -1396,6 +1400,9 @@ fn run_inject(
         // lease is kept until it settles (S4b).
         Ok((crate::workspace_msg::Reached::Held(state), whole)) => {
             return record_held(project_id, agent_name, hb, state.as_str(), &delivery.audit_note_sent(whole));
+        }
+        Ok((crate::workspace_msg::Reached::Waits, _)) => {
+            return record_held(project_id, agent_name, hb, crate::held_messages::STATE, &delivery.audit_note());
         }
         Err(reason) => {
             return record_fire_failure(
@@ -1651,6 +1658,9 @@ fn run_resume_and_fire(
                     // delivery settles.
                     Ok((crate::workspace_msg::Reached::Held(state), whole)) => {
                         return record_held(project_id, agent_name, hb, state.as_str(), &delivery.audit_note_sent(whole));
+                    }
+                    Ok((crate::workspace_msg::Reached::Waits, _)) => {
+                        return record_held(project_id, agent_name, hb, crate::held_messages::STATE, &delivery.audit_note());
                     }
                     Err(reason) => {
                         return record_fire_failure(
@@ -2013,7 +2023,7 @@ fn skipped_held(project_id: &str, name: &str) -> serde_json::Value {
     serde_json::json!({
         "success": false,
         "decision": "skipped_held",
-        "reason": "the agent pane still holds this heartbeat's last wake",
+        "reason": "this heartbeat's last wake still waits for the agent to take it",
         "name": name,
     })
 }
@@ -2038,7 +2048,11 @@ pub(crate) const FIRED_BY_PANE: &str = "fired_by_pane";
 pub(crate) fn record_held(project_id: &str, agent_name: &str, hb: &AgentHeartbeat, state: &str, note: &str) -> serde_json::Value {
     let id = heartbeat_tag(project_id, hb).delivery_id;
     let actor = fire_actor();
-    let reason = format!("the agent pane holds the wake prompt ({state}); fired once the agent takes it; {note}");
+    let reason = if state == crate::held_messages::STATE {
+        format!("the wake prompt waits: a question is open, or the agent is still starting; fired once it is typed in; {note}")
+    } else {
+        format!("the agent pane holds the wake prompt ({state}); fired once the agent takes it; {note}")
+    };
     let (still_ours, fired_by_pane) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -2073,7 +2087,7 @@ pub(crate) fn record_held(project_id: &str, agent_name: &str, hb: &AgentHeartbea
         return serde_json::json!({
             "success": false,
             "decision": "error",
-            "reason": "the agent pane did not take the wake prompt; its failure is already recorded",
+            "reason": "the agent did not take the wake prompt; that is already recorded",
             "name": hb.name,
             "agent": agent_name,
             "deliveryId": id,
@@ -2133,10 +2147,54 @@ fn current_occurrence(delivery_id: &str) -> Option<(String, String, String, Agen
 /// command untold for the next try (the boot reconcile), and the lease
 /// sweeps keep its lease meanwhile.
 pub(crate) fn pane_fire_accepted(delivery_id: &str, how: &str, by_protocol: bool) -> bool {
+    let whole = if by_protocol && crate::pane_deliveries::whole_was_sent(delivery_id) { "; wake prompt sent whole to the agent pane" } else { "" };
+    fire_taken(delivery_id, format!("smart_launch: the agent pane {how} the wake prompt{whole}"))
+}
+
+/// A wake prompt that waited ([`crate::held_messages`]) has been typed in:
+/// fired now, as [`pane_fire_accepted`]. Nothing for any other message's id.
+pub(crate) fn waiting_fire_typed(delivery_id: &str) {
+    fire_taken(delivery_id, "smart_launch: the wake prompt was typed in after it had waited".to_string());
+}
+
+/// A wake prompt that waited never went in, and never will: its text is in the
+/// agent's inbox, or gone (`why`). The occurrence is over, as one that was
+/// missed: `last_fired` moves past it, so it never fires again, its lease ends
+/// and the schedule goes on. No failure is counted, and a digest's notices stay
+/// pending. Nothing for any other message's id.
+pub(crate) fn waiting_fire_missed(delivery_id: &str, why: &str) {
+    let Some((project_id, path, agent, hb)) = current_occurrence(delivery_id) else { return };
+    let lease = hb.in_flight_started_at.clone().unwrap_or_default();
+    let reason = format!("the wake prompt never went in: {why}");
+    let over = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        AgentHeartbeat::stamp_fired_at_lease_start_with_row(&conn, &project_id, &hb.name, &lease, true, &|conn: &rusqlite::Connection, _: &k2_core::db::schema::Stamped| {
+            HeartbeatFire::insert_with_actor(conn, &project_id, Some(&agent), Some(&hb.name), &hb.frequency, "skipped_missed", Some(&reason), None, None, None, None)?;
+            // The stamp retires a reminder as fired; this one wasn't.
+            conn.execute("UPDATE workspace_heartbeats SET retired_reason = 'missed' WHERE project_id = ?1 AND name = ?2 AND kind = 'reminder'", rusqlite::params![project_id, hb.name])?;
+            Ok(())
+        })
+    };
+    match over {
+        Ok(Some(_)) => {}
+        Ok(None) => return,
+        Err(e) => {
+            k2_core::log_debug!("[heartbeat] ERROR: hb={} project={project_id}: its missed wake is not recorded: {e}", hb.name);
+            release_own_lease(&project_id, &hb);
+            return;
+        }
+    }
+    if hb.is_reminder() && k2_core::heartbeats::reminders::set_by_a_person(&hb.created_by) {
+        use k2_core::heartbeats::reminders;
+        reminders::post_note(&path, reminders::NOTE_MISSED, &reminders::missed_note(&hb, why));
+    }
+    crate::heartbeat_wait::refresh_and_emit(&path);
+}
+
+fn fire_taken(delivery_id: &str, base_reason: String) -> bool {
     let Some((project_id, path, agent, hb)) = current_occurrence(delivery_id) else { return true };
     let lease = hb.in_flight_started_at.clone().unwrap_or_default();
-    let whole = if by_protocol && crate::pane_deliveries::whole_was_sent(delivery_id) { "; wake prompt sent whole to the agent pane" } else { "" };
-    let base_reason = format!("smart_launch: the agent pane {how} the wake prompt{whole}");
     let actor = fire_actor();
     // Everything the winner writes to the store goes in the
     // stamp's own transaction, or none of it.

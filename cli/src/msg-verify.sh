@@ -145,7 +145,9 @@ pane = {
 if isinstance(st, str) and st in pane:
     print("state     %s" % pane[st])
 elif st == "held_at_prompt":
-    print("typed in  not yet: waiting for a permission prompt to be answered")
+    # An agent that is still starting has no prompt open.
+    starts = why in ("waiting for the agent to start", "the agent still hasn'"'"'t shown that it has started")
+    print("typed in  not yet: %s" % (why if starts else "waiting for a permission prompt to be answered"))
 else:
     print("typed in  %s" % ("yes" if d.get("delivered") else "no (the delivery did not reach the agent)"))
 if d.get("badge") and d.get("badge") != d.get("code"): print("badge     %s" % d["badge"])

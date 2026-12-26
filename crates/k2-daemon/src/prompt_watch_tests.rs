@@ -266,7 +266,7 @@ fn nothing_is_typed_while_a_question_may_still_be_open() {
             assert_eq!((said["state"].as_str(), said["state_reason"].as_str()), (Some("held_at_prompt"), Some(why.as_str())), "{said}");
             assert!(said["hint"].as_str().is_some_and(|h| h.starts_with(&why)), "{said}");
         }
-        assert_eq!(heartbeats, [Ok(Reached::Delivered), Ok(Reached::Delivered)]);
+        assert_eq!(heartbeats, [Ok(Reached::Waits), Ok(Reached::Waits)]);
         assert_eq!(command, Err("hitl_gate_open"), "refused, and its caller is told");
         assert_eq!(row(&rig)["messagesHeld"], Value::Null, "not for half an hour yet");
         testing::age(&rig.id(), k2_core::msg_hold::ROW_SAYS_HELD_AFTER_MS);

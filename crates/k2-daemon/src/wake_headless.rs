@@ -127,6 +127,8 @@ pub struct WakeFired {
     /// An agent pane holds the prompt (S4b): queued, starting, or waiting
     /// for a turn to end. Not delivered yet, so not fired.
     pub held: Option<k5_agent_link::DeliveryState>,
+    /// The wake prompt waits to be typed in ([`crate::held_messages`]).
+    pub waits: bool,
     /// The pane took (or holds) the whole body, not its pointer.
     pub whole_sent: bool,
 }
@@ -515,7 +517,7 @@ fn spawn_wake_headless_with(
     // The Arc dropping silently retires the unused outcome metadata.
     let _ = Arc::new(outcome);
 
-    let mut fired = WakeFired { terminal_id: terminal_id.clone(), reused, conversation_id, held: None, whole_sent: false };
+    let mut fired = WakeFired { terminal_id: terminal_id.clone(), reused, conversation_id, held: None, waits: false, whole_sent: false };
     let tag = tag.unwrap_or_else(headless_tag);
     let whole = whole.map(str::to_owned);
     let Some((live, prompt, profile, ceiling)) = delivery_job else {
@@ -560,6 +562,10 @@ fn spawn_wake_headless_with(
             Ok((crate::workspace_msg::Reached::Held(state), whole_sent)) => {
                 fired.held = Some(state);
                 fired.whole_sent = whole_sent;
+                Ok(fired)
+            }
+            Ok((crate::workspace_msg::Reached::Waits, _)) => {
+                fired.waits = true;
                 Ok(fired)
             }
             Err(reason) => Err(WakeFireError::NotDelivered { terminal_id, reason }),

@@ -172,10 +172,21 @@ pub(crate) fn thread_now() -> Option<ThreadDoc> {
 
 /// Run `f` (something that fires again and again, a heartbeat) so that the
 /// same `text` waits at most once for a session: a prompt left open all
-/// night must not end in a hundred copies.
+/// night must not end in a hundred copies. Not an occurrence of a schedule or
+/// reminder ([`an_occurrence`]), however alike their texts are.
 pub(crate) fn once<R>(text: &str, f: impl FnOnce() -> R) -> R {
     let key = deliveries::body_sha256(text);
     in_context(|c| c.once = Some(key), f)
+}
+
+/// Is `delivery_id` a schedule's or reminder's occurrence? It holds a lease,
+/// and what ends that lease goes by a message that waits under this very id:
+/// taken for another one's copy it would wait nowhere, and fire again. The
+/// same one never waits twice: a fire that finds its occurrence held is
+/// skipped before it sends (`AgentHeartbeat::occurrence_held`).
+fn an_occurrence(delivery_id: Option<&str>) -> bool {
+    use k2_core::pane::origin::Origin;
+    delivery_id.is_some_and(|id| matches!(Origin::of(id), Origin::Heartbeat { .. }))
 }
 
 // ── The store ─────────────────────────────────────────────────────────
@@ -256,6 +267,15 @@ struct Item {
     /// ([`recall_question`]).
     #[serde(default)]
     known: bool,
+    /// Its agent started with its first message on its command line and that
+    /// turn hadn't begun ([`crate::prompt_gate`]): a daemon that was away waits
+    /// for it too.
+    #[serde(default)]
+    first: bool,
+    /// Its row says that the agent is slow to start
+    /// ([`msg_hold::HELD_NOT_STARTED`]).
+    #[serde(default)]
+    late: bool,
 }
 
 fn yes() -> bool {
@@ -300,6 +320,16 @@ impl Entry {
         if let Err(e) = done {
             log_debug!("[held] {}: outcome not written: {e}", self.id);
         }
+    }
+
+    /// A heartbeat's wake prompt has stopped waiting: typed in, or never
+    /// (`missed`: why). Nothing for any other message.
+    fn fire_over(&self, missed: Option<&str>) {
+        let Some(id) = self.item.delivery_id.as_deref() else { return };
+        self.on_its_db(|| match missed {
+            None => crate::heartbeat_launch::waiting_fire_typed(id),
+            Some(why) => crate::heartbeat_launch::waiting_fire_missed(id, why),
+        });
     }
 
     /// Run `f` on this message's database (a test's own, on another thread).
@@ -411,7 +441,8 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
     }
     let first = waiting().entries.iter().find(|e| e.item.session == h.session && e.item.gave_up.is_none()).map(|e| e.item.asks);
     let asks = first.filter(|_| !h.typed).unwrap_or(h.asks);
-    if let Some(key) = ctx.once.as_deref().filter(|_| !h.typed) {
+    let once = ctx.once.filter(|_| !an_occurrence(h.delivery_id));
+    if let Some(key) = once.as_deref().filter(|_| !h.typed) {
         let twice = waiting().entries.iter().any(|e| e.item.session == h.session && e.item.once.as_deref() == Some(key) && e.item.gave_up.is_none());
         if twice {
             log_debug!("[held] session={} the same text already waits; not held twice via={}", h.session, h.via);
@@ -444,10 +475,12 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
             acting: k2_core::terminal::write_floor::acting(),
             person: crate::admin_agent::provenance::current_person(),
             thread: ctx.thread,
-            once: ctx.once,
+            once,
             gave_up: None,
             asks,
             known: h.known,
+            first: SessionId::parse(h.session).is_some_and(|s| crate::prompt_gate::waits_for_its_first_turn(&s)),
+            late: false,
         },
         db,
         // One text, one home: a Postal message's stored file is its
@@ -524,21 +557,44 @@ fn note_asks(session: &str, asks: bool) {
             .filter(due)
             .map(|e| {
                 e.item.asks = asks;
+                e.item.late = false;
                 e.clone()
             })
             .collect()
     };
-    let (why, _) = msg_hold::why_held(asks);
-    for e in changed {
-        e.save(None);
-        if let Some(id) = e.item.delivery_id.as_deref() {
-            if let Err(err) = deliveries::hold_at_prompt(&e.db.lock(), id, deliveries::rule::Writer::HoldWhy, None, why, None) {
-                log_debug!("[held] {id}: its row doesn't say why: {err}");
-            }
+    changed.iter().for_each(|e| say_why(e, msg_hold::why_held(asks).0));
+}
+
+/// The agent is slow to start: what waits there says so, and goes on waiting.
+fn note_late(session: &str) {
+    let changed: Vec<Entry> = {
+        let mut w = waiting();
+        if w.busy.contains(session) {
+            return;
         }
-        if let Some(t) = e.item.thread.as_ref() {
-            e.on_its_db(|| show_on_thread(t, Some(STATE), Some(why)));
+        let due = |e: &&mut Entry| e.item.session == session && !e.item.late && e.item.gave_up.is_none();
+        w.entries
+            .iter_mut()
+            .filter(due)
+            .map(|e| {
+                e.item.late = true;
+                e.clone()
+            })
+            .collect()
+    };
+    changed.iter().for_each(|e| say_why(e, msg_hold::HELD_NOT_STARTED));
+}
+
+/// Message `e`'s record and Thread message say `why` it waits.
+fn say_why(e: &Entry, why: &str) {
+    e.save(None);
+    if let Some(id) = e.item.delivery_id.as_deref() {
+        if let Err(err) = deliveries::hold_at_prompt(&e.db.lock(), id, deliveries::rule::Writer::HoldWhy, None, why, None) {
+            log_debug!("[held] {id}: its row doesn't say why: {err}");
         }
+    }
+    if let Some(t) = e.item.thread.as_ref() {
+        e.on_its_db(|| show_on_thread(t, Some(STATE), Some(why)));
     }
 }
 
@@ -748,6 +804,9 @@ fn may_go(e: &Entry) -> bool {
         if look.asks || !matches!(look.says, k2_core::activity::prompt_screen::ScreenSays::InputBox { .. }) {
             note_asks(session, look.asks);
         }
+        if look.late {
+            note_late(session);
+        }
         // Should only the screen have shown it, and that can't be read any
         // more, the row still knows. Only a question K5 knows, of an agent
         // that has shown it is ready: what only looks like a menu, or a new
@@ -884,6 +943,9 @@ fn release(session: &str) {
                     recipient_busy: busy,
                     chatter_doc_id: None,
                 };
+                // Before its text goes: a lease with nothing behind it would let
+                // the same slot fire again.
+                e.fire_over(None);
                 e.finish(|conn, id| {
                     if let Err(why) = deliveries::finish(conn, id, deliveries::rule::Writer::ReleaseTyped, &outcome) {
                         log_debug!("[held] {why}");
@@ -966,6 +1028,7 @@ fn release(session: &str) {
             }
             Tried::NotAllowed(why) => {
                 log_debug!("[held] {}: its sender may not type there; dropped", e.id);
+                e.fire_over(Some(why));
                 e.finish(|conn, id| {
                     if let Err(err) = deliveries::finish_held(conn, id, why, Landed::Nowhere) {
                         log_debug!("[held] {id}: {err}");
@@ -1088,6 +1151,7 @@ fn end_retired(e: &Entry, project_id: &str) -> Option<Ended> {
     };
     #[cfg(all(test, unix))]
     testing::at_retire_settle(&e.id);
+    e.fire_over(Some(reason));
     if e.memory_only {
         // A Postal message held typed at a prompt: its row says what the
         // retire answers (as below, never "reached nowhere"),
@@ -1176,6 +1240,7 @@ fn give_up(id: &str, now: i64) {
             e.land_again(row.to_owned());
         }
         log_debug!("[held] {id}: given up ({}); its sender keeps its own copy", owed.why);
+        e.fire_over(Some(&owed.why));
         forget(id);
         return;
     }
@@ -1197,6 +1262,7 @@ fn give_up(id: &str, now: i64) {
         }
     };
     log_debug!("[held] {}: {} ({landed:?})", e.id, owed.why);
+    e.fire_over(Some(&landed.reason(&owed.why)));
     // A row the pane owns keeps the pane's refusal (finish_held leaves it),
     // so its sender is told here, wherever the message landed.
     let pane_owned = e.item.delivery_id.as_deref().is_some_and(|row| deliveries::pane_owned(&e.db.lock(), row));
@@ -1357,6 +1423,9 @@ pub(crate) fn restore(db: &Arc<DbLock>, rows: Vec<journal::JournalRow>) -> usize
         }
         let entry = Entry { id: row.id, sent_at: row.queued_at, item, db: db.clone(), memory_only: false, not_before: None };
         entry.save(None);
+        if let Some(s) = SessionId::parse(&entry.item.session).filter(|_| entry.item.first) {
+            crate::prompt_gate::starts_with_message(&s);
+        }
         sessions.insert(entry.item.session.clone());
         waiting().entries.push(entry);
         n += 1;

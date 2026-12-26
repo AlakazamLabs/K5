@@ -31,6 +31,11 @@ pub const ENDPOINT: &str = "/cli/msg/verify";
 
 const P: &str = concat!(cli_name!(), " msg verify: ");
 
+/// Why a message waits for an agent that is still starting (k2-core's
+/// `msg_hold::HELD_WHILE_STARTING` and `HELD_NOT_STARTED`; a test holds them
+/// together).
+pub(super) const STARTING: [&str; 2] = ["waiting for the agent to start", "the agent still hasn't shown that it has started"];
+
 /// What the words ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
@@ -363,7 +368,10 @@ fn lines(d: &Value, json: bool, clock: Clock, p: &mut Printed) -> Result<i32, Ra
     if let Some(words) = shown {
         p.line(&format!("state     {words}"));
     } else if eq(&st, &s("held_at_prompt")) {
-        p.line("typed in  not yet: waiting for a permission prompt to be answered");
+        // An agent that is still starting has no prompt open.
+        let starts = STARTING.iter().any(|w| eq(&why, &s(w)));
+        let words = if starts { str_of(&why) } else { "waiting for a permission prompt to be answered".to_owned() };
+        p.line(&format!("typed in  not yet: {words}"));
     } else {
         let typed = if truthy(&get_or_null(d, "delivered", 49)?) {
             "yes"

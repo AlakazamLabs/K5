@@ -42,10 +42,19 @@ impl Rig {
     /// A session registered under `key` (a tab, or a workspace's own), in
     /// `cwd` (its own temp folder when `None`).
     pub fn start_in(kind: &str, key: &str, cwd: Option<PathBuf>) -> Self {
+        Self::start_with(kind, kind, key, cwd)
+    }
+
+    /// A program called `name` that shows `kind`'s screens.
+    pub fn start_as(name: &str, kind: &str) -> Self {
+        Self::start_with(name, kind, &format!("held-{}", uuid::Uuid::new_v4().simple()), None)
+    }
+
+    fn start_with(name: &str, kind: &str, key: &str, cwd: Option<PathBuf>) -> Self {
         use k2_core::terminal::{DaemonPtyConfig, LabelSource};
         let dir = std::env::temp_dir().join(format!("k2-held-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).expect("rig dir");
-        let program = dir.join(kind);
+        let program = dir.join(name);
         k2_core::test_env::write_executable(&program, HARNESS);
         let cfg = DaemonPtyConfig {
             session_id: k2_core::session::SessionId::new(),

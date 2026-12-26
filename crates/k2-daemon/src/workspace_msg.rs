@@ -361,6 +361,8 @@ pub struct AtPrompt {
     cant_tell: bool,
     /// A question K5 knows is open there.
     known: bool,
+    /// It should have started by now ([`crate::prompt_gate::Look::late`]).
+    late: bool,
 }
 
 /// serde `skip_serializing_if` helper — keep `woke: false` out of the wire.
@@ -466,6 +468,7 @@ impl MsgResponse {
                     asks: outcome != InjectOutcome::GateHold || look.asks || !look.unclear,
                     cant_tell: outcome == InjectOutcome::GateHold && look.cant_tell(),
                     known: look.open.is_some() && crate::prompt_gate::proven(live),
+                    late: outcome == InjectOutcome::GateHold && look.late,
                 }));
                 f
             }
@@ -504,6 +507,8 @@ impl MsgResponse {
             Some(why) => (why, k2_core::msg_hold::cant_tell_hint(agent)),
             None => {
                 let (why, hint) = k2_core::msg_hold::why_held(asks);
+                // Its row and Thread message say so with the hold's next look.
+                let why = if p.late && !asks { k2_core::msg_hold::HELD_NOT_STARTED } else { why };
                 (why.to_string(), hint.to_string())
             }
         };
@@ -1170,7 +1175,7 @@ fn deliver_live_inner(
         if result.at_prompt.is_some() {
             // A prompt is open on the agent's screen: the message waits for
             // its answer, or (a caller that can't wait) is refused below.
-            let delivery_id = receipt.and_then(|r| r.delivery_id);
+            let delivery_id = receipt.and_then(|r| r.delivery_id).or_else(|| fire_id(&tag));
             result = result.or_held(Some(workspace_token), wake, from.name(), via, delivery_id);
         }
         if let MsgTarget::Sidecar { handle, current_handle, .. } = &target {
@@ -1856,9 +1861,21 @@ fn into_session(
     from: &str,
     via: &str,
 ) -> Result<(), &'static str> {
-    let r = MsgResponse::of_inject(live, outcome.clone(), None, via, payload, false).or_held(None, false, from, via, None);
+    into_session_as(live, outcome, payload, from, via, None).map(|_| ())
+}
+
+/// [`into_session`], held under `delivery_id`. True: it waits to be typed in.
+fn into_session_as(
+    live: &session_lookup::LiveSession,
+    outcome: InjectOutcome,
+    payload: &str,
+    from: &str,
+    via: &str,
+    delivery_id: Option<&str>,
+) -> Result<bool, &'static str> {
+    let r = MsgResponse::of_inject(live, outcome.clone(), None, via, payload, false).or_held(None, false, from, via, delivery_id);
     if r.success {
-        return Ok(());
+        return Ok(r.held());
     }
     Err(match outcome {
         InjectOutcome::PtyDied => MsgReason::PtyDied,
@@ -2581,7 +2598,9 @@ fn inject_framed_locked_before_0475(
 /// `live` runs in: on unless that workspace turned it off. A session K2
 /// can't place in a workspace: on.
 pub(crate) fn hold_on(live: &session_lookup::LiveSession) -> bool {
-    hold_on_for_cwd(&live.cwd())
+    // The switch is about open questions: what an agent that is still starting
+    // would drop waits either way.
+    crate::prompt_gate::is_starting(live) || hold_on_for_cwd(&live.cwd())
 }
 
 /// [`hold_on`] for a session's folder.

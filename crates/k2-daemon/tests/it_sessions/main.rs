@@ -68,4 +68,6 @@ mod transport_truncation_integration;
 mod triage_integration;
 mod unit_writers_killmode;
 mod v2_spawn_bare_tab_cap;
+#[cfg(unix)]
+mod wake_after_sleep_integration;
 mod web_client_layer0_integration;

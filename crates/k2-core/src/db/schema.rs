@@ -3309,7 +3309,8 @@ impl AgentHeartbeat {
         Ok(n)
     }
 
-    /// S4b: is the occurrence holding this lease held by an
+    /// S4b: is the occurrence holding this lease waiting to be typed in
+    /// (a held message under its delivery id), or held by an
     /// agent pane (its newest command for the occurrence's delivery id is
     /// still open)? No lease, nothing held. The lease sweeps skip such a
     /// row, and a fire that meets one is a silent skip. A store that can't
@@ -3317,7 +3318,7 @@ impl AgentHeartbeat {
     pub fn occurrence_held(conn: &Connection, project_id: &str, name: &str, lease_start: Option<&str>) -> bool {
         let Some(lease) = lease_start else { return false };
         let id = crate::pane::origin::Origin::heartbeat_occurrence_id(project_id, name, lease);
-        match crate::pane::commands::occurrence_open(conn, &id) {
+        match crate::pane::commands::occurrence_open(conn, &id).and_then(|open| Ok(open || crate::delivery_journal::holds(conn, &id)?)) {
             Ok(open) => open,
             Err(e) => {
                 crate::log_debug!("[heartbeat] hb={name} project={project_id}: could not read its pane delivery ({e}); the lease is not kept for it");

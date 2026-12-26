@@ -935,6 +935,15 @@ impl verify::Stdin for NoStdin {
     }
 }
 
+/// The words `msg verify` knows a starting agent by are the daemon's.
+#[test]
+fn verify_knows_the_daemons_words_for_a_starting_agent() {
+    let core = include_str!("../../../../k2-core/src/msg_hold.rs");
+    for (name, words) in ["HELD_WHILE_STARTING", "HELD_NOT_STARTED"].iter().zip(verify::STARTING) {
+        assert!(core.contains(&format!("pub const {name}: &str = \"{words}\";")), "{name}: {words}");
+    }
+}
+
 #[test]
 fn verify_words_hashes_and_reader() {
     let p = |w: &[&str]| verify::parse(w, &mut NoStdin);
@@ -1020,6 +1029,12 @@ fn verify_words_hashes_and_reader() {
         (r#"{"state":"typed_in","delivered":true}"#, "typed in  yes"),
         (r#"{"state":"typed_in_busy","delivered":true}"#, "typed in  yes"),
         (r#"{"state":"held_at_prompt"}"#, "typed in  not yet: waiting for a permission prompt to be answered"),
+        (r#"{"state":"held_at_prompt","stateReason":"a question is open"}"#, "typed in  not yet: waiting for a permission prompt to be answered"),
+        (r#"{"state":"held_at_prompt","stateReason":"waiting for the agent to start"}"#, "typed in  not yet: waiting for the agent to start"),
+        (
+            r#"{"state":"held_at_prompt","stateReason":"the agent still hasn't shown that it has started"}"#,
+            "typed in  not yet: the agent still hasn't shown that it has started",
+        ),
         (r#"{"state":"pending"}"#, "typed in  no (the delivery did not reach the agent)"),
     ] {
         let r = verify::reader(format!(r#"{{"content":"match",{}"#, &answer[1..]).as_bytes(), false, clock);

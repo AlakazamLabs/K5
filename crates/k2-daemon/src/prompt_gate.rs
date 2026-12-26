@@ -37,6 +37,15 @@
 //! time doesn't run, and starts again when it is gone. An agent this daemon
 //! didn't start, and a program K2 has no screen rules for, never waits for this.
 //!
+//! **Started with its first message on the command line** (a wake), a session is
+//! starting until that first turn has begun ([`begun`]), whatever its screen
+//! shows: a CLI that reads an old conversation can draw its input box and still
+//! drop what is typed. What else comes for it waits, and the time above doesn't
+//! end that ([`Look::late`]): its first turn always comes, so the sign does too.
+//! Should the sign fail, its input box counts after [`STARTS_WITHIN`]. A CLI
+//! that gives no sign, or whose input box can't be read, waits no longer than
+//! that ([`waits_for_its_sign`]).
+//!
 //! [`look`] is the one place that decides whether K2 may type.
 //!
 //! It takes a session id, so an agent's pane, which has its own way to
@@ -114,6 +123,56 @@ struct Start {
     in_box: Option<std::time::Instant>,
     /// Its input box was seen twice in a row: it is ready, for good.
     ready: bool,
+    /// Its first message was on its command line.
+    first: bool,
+}
+
+/// Session `id` starts with its first message on its command line. Said
+/// before anybody can find the session.
+pub(crate) fn starts_with_message(id: &SessionId) {
+    let now = std::time::Instant::now();
+    STARTS.lock().entry(*id).or_insert(Start { quiet: now, in_box: None, ready: false, first: false }).first = true;
+}
+
+/// Did session `id` start with its first message on its command line, and
+/// hasn't been seen past it?
+pub(crate) fn waits_for_its_first_turn(id: &SessionId) -> bool {
+    let first = STARTS.lock().get(id).is_some_and(|s| s.first);
+    first && !session_lookup::lookup_by_session_id(id).is_some_and(|live| proven(&live))
+}
+
+/// Is `live`, started with its first message on its command line, still before
+/// that turn: would it drop what is typed now?
+pub(crate) fn is_starting(live: &LiveSession) -> bool {
+    let first = STARTS.lock().get(&live.session_id()).is_some_and(|s| s.first);
+    first && !proven(live) && (quiet_for(live) < STARTS_WITHIN || waits_for_its_sign(&harness_of(live)))
+}
+
+/// Has a turn of `live` begun since it started, by its CLI's own hook or
+/// transcript? (An old conversation's turns don't count: its transcript is
+/// read from its end.)
+fn begun(live: &LiveSession) -> bool {
+    crate::activity_store::with_row(&live.session_id().to_string(), |r| r.turn_seq > 0 && (r.had_hook() || r.had_transcript())).unwrap_or(false)
+}
+
+/// Every CLI K5 starts, and whether its hook or transcript says that a turn has
+/// begun. A test holds it to the list of CLIs.
+const TELLS_ITS_TURNS: &[(&str, bool)] = &[
+    ("claude", true),
+    ("codex", true),
+    ("gemini", true),
+    ("agy", true),
+    ("cursor", true),
+    ("grok", true),
+    ("pi", false),
+    ("hermes", false),
+];
+
+/// Does a session of `harness` that started with its first message wait for the
+/// sign of its first turn without a time limit? Only where its input box can be
+/// read too: a sign that fails must not keep messages for a day.
+fn waits_for_its_sign(harness: &str) -> bool {
+    prompt_screen::reads_input_box(harness) && TELLS_ITS_TURNS.contains(&(harness, true))
 }
 
 static STARTS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<SessionId, Start>>> = std::sync::LazyLock::new(Default::default);
@@ -123,7 +182,7 @@ pub(crate) fn note_look(live: &LiveSession, says: ScreenSays, asks: bool) {
     let (id, now) = (live.session_id(), std::time::Instant::now());
     let mut starts = STARTS.lock();
     let new = !starts.contains_key(&id);
-    let s = starts.entry(id).or_insert(Start { quiet: live.0.started, in_box: None, ready: false });
+    let s = starts.entry(id).or_insert(Start { quiet: live.0.started, in_box: None, ready: false, first: false });
     if asks {
         s.quiet = now;
     }
@@ -143,6 +202,17 @@ fn quiet_for(live: &LiveSession) -> std::time::Duration {
     STARTS.lock().get(&live.session_id()).map_or(live.0.started, |s| s.quiet).elapsed()
 }
 
+#[cfg(test)]
+pub(crate) fn listed_for_signs() -> Vec<&'static str> {
+    TELLS_ITS_TURNS.iter().map(|(h, _)| *h).collect()
+}
+
+/// What a stopped daemon forgets of a session's start.
+#[cfg(test)]
+pub(crate) fn forget_start(id: &SessionId) {
+    STARTS.lock().remove(id);
+}
+
 /// `live` has asked nothing for `ago` longer.
 #[cfg(test)]
 pub(crate) fn quiet_longer(live: &LiveSession, ago: std::time::Duration) {
@@ -153,15 +223,21 @@ pub(crate) fn quiet_longer(live: &LiveSession, ago: std::time::Duration) {
 }
 
 /// Has this session got past its CLI's start, once? A hook of it came, its
-/// transcript has a turn, its input box was recognized twice in a row, it
-/// goes on with an earlier conversation, or it ran before this daemon did.
+/// transcript has a turn, its input box was recognized twice in a row, or it
+/// ran before this daemon did. One that goes on with an earlier conversation:
+/// its input box, or a turn since (its hooks come before it reads what is
+/// typed). One with its first message on its command line: that turn has begun.
 /// Never a title: a CLI that checks for updates or signs in shows a spinner
 /// there too.
 pub(crate) fn proven(live: &LiveSession) -> bool {
     let s = &live.0;
     let resumed = || s.program.as_deref().is_some_and(|p| k2_core::workspace::provider_resume::resumes_conversation(p, &s.args));
     let ran = || crate::activity_store::with_row(&live.session_id().to_string(), |r| r.had_hook() || r.had_transcript());
-    STARTS.lock().get(&live.session_id()).is_some_and(|s| s.ready) || s.is_ptyd_adopted() || resumed() || ran().unwrap_or(false)
+    let (ready, first, quiet) = STARTS.lock().get(&live.session_id()).map_or((false, false, s.started), |s| (s.ready, s.first, s.quiet));
+    if first {
+        return begun(live) || ready && quiet.elapsed() >= STARTS_WITHIN;
+    }
+    ready || s.is_ptyd_adopted() || if resumed() { begun(live) } else { ran().unwrap_or(false) }
 }
 
 /// Does a just-started agent's first message wait for this screen: one of
@@ -182,6 +258,8 @@ pub(crate) struct Look {
     /// A new session of a CLI whose input box is known, with no prompt on its
     /// screen and that box not there (or seen only once so far).
     pub unclear: bool,
+    /// Its first turn hasn't begun, longer than a CLI takes to start.
+    pub late: bool,
     pub rows: Vec<String>,
     pub says: ScreenSays,
 }
@@ -208,11 +286,14 @@ pub(crate) fn look(live: &LiveSession) -> Look {
     let says = prompt_screen::read(&harness, &rows);
     let open = known_menu(&harness, &rows, says).or_else(|| decide(says, || waiting_ms(&live.session_id().to_string())));
     let menu = || !matches!(says, ScreenSays::InputBox { .. }) && prompt_screen::menu_at_the_bottom(&rows);
-    let starting = || prompt_screen::reads_input_box(&harness) && !proven(live);
-    let asks = open.is_some() || starting() && menu();
+    let known = prompt_screen::reads_input_box(&harness);
+    let first = STARTS.lock().get(&live.session_id()).is_some_and(|s| s.first);
+    let starting = || (known || first) && !proven(live);
+    let asks = open.is_some() || known && starting() && menu();
     note_look(live, says, asks);
-    let unclear = open.is_none() && starting() && (asks || quiet_for(live) < STARTS_WITHIN);
-    Look { open, asks, unclear, rows, says }
+    let (soon, sign) = (quiet_for(live) < STARTS_WITHIN, first && waits_for_its_sign(&harness));
+    let unclear = open.is_none() && starting() && (asks || soon || sign);
+    Look { open, asks, unclear, late: unclear && !asks && !soon, rows, says }
 }
 
 /// Rows with words under the last answer of a dialog, at most: its key hints,

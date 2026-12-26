@@ -31437,7 +31437,9 @@ pane = {
 if isinstance(st, str) and st in pane:
     print("state     %s" % pane[st])
 elif st == "held_at_prompt":
-    print("typed in  not yet: waiting for a permission prompt to be answered")
+    # An agent that is still starting has no prompt open.
+    starts = why in ("waiting for the agent to start", "the agent still hasn'"'"'t shown that it has started")
+    print("typed in  not yet: %s" % (why if starts else "waiting for a permission prompt to be answered"))
 else:
     print("typed in  %s" % ("yes" if d.get("delivered") else "no (the delivery did not reach the agent)"))
 if d.get("badge") and d.get("badge") != d.get("code"): print("badge     %s" % d["badge"])
@@ -62831,10 +62833,10 @@ RESPONSE (JSON)
   `"state": "held_at_prompt"` (still success) means the agent has a
   permission prompt or a question open on its screen, or has just started
   and shows something K2 doesn't recognize. A message never answers it: K2
-  typed nothing and delivers when it is answered or the agent is ready (at
-  the latest after 15 seconds when nothing is asked), or puts the message in
-  the recipient's inbox after 24 hours. `state_reason` says which. Don't
-  send it again.
+  typed nothing and delivers when it is answered or the agent is ready, or
+  puts the message in the recipient's inbox after 24 hours. An agent that
+  was opened without a first message gets it after 15 seconds at the latest
+  when nothing is asked. `state_reason` says which. Don't send it again.
 
   Failures include `reason` + `hint` fields:
     workspace_not_found  — token didn't match a registered workspace
