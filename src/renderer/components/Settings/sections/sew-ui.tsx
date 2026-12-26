@@ -10,7 +10,7 @@ import { AccessSheet, ConfirmSheet, DIALOG_FIELD, DIALOG_LABEL, DIALOG_MUTED } f
 import { RevealPanel } from './RevealPanel'
 import { REVEAL_SHOW_MS } from './vault-copy'
 import { finishSewConfirm, sewStateChip, startSewConfirm, type SewConfirmAction, type SewFailure } from './sew-api'
-import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
+import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, scopeServerName, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
 import { primaryScope } from '@/kessel/server-scope'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { NO_CONFIRM_YET, passwordMethodOf } from '@/lib/confirm-methods'
@@ -274,7 +274,7 @@ export function usePersonConfirm(): {
   }
   if (state.step === 'password') {
     const method = state.method
-    const what = confirmPasswordLabel(method, state.who)
+    const what = confirmPasswordLabel(method, state.who, scopeServerName(primaryScope()))
     ui = (
       <AccessSheet
         title="Confirm it’s you"

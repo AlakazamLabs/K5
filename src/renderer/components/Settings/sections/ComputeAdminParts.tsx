@@ -32,7 +32,7 @@ import {
   type NodeHealthView,
 } from './compute-admin-api'
 import { touchIdOrPassword } from '@/lib/desktop-words'
-import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, readConfirmIdentity, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
+import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, readConfirmIdentity, scopeServerName, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
 import { primaryScope } from '@/kessel/server-scope'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 import { NO_CONFIRM_YET, passwordMethodOf } from '@/lib/confirm-methods'
@@ -262,7 +262,7 @@ function RequestCard({
         >
           <LoginUsernameField method={confirm.method} who={confirm.who} testId="compute-approve-username" />
           <label className={`type-hint ${muted}`}>
-            {confirmPasswordLabel(confirm.method, confirm.who)}
+            {confirmPasswordLabel(confirm.method, confirm.who, scopeServerName(primaryScope()))}
             <Input
               ref={pwRef}
               type="password"

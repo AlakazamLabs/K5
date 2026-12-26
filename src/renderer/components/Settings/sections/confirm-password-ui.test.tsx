@@ -66,13 +66,14 @@ describe('the password confirm names the server and the login', () => {
   it('the words: the daemon’s server name, else the window’s name for a remote server', () => {
     expect(confirmPasswordLabel('connect-password', { server: 'box.k2.dev', login: 'ada' })).toBe('Your sign-in password for box.k2.dev (login ada)')
     expect(confirmPasswordLabel('connect-password', { login: 'ada' }, 'Shop server')).toBe('Your sign-in password for Shop server (login ada)')
+    expect(confirmPasswordLabel('connect-password', { server: 'box.k2.dev', login: 'ada' }, 'Shop server')).toBe('Your sign-in password for Shop server (login ada)')
     expect(confirmPasswordLabel('connect-password', {})).toBe('Your sign-in password for this server')
     expect(confirmPasswordLabel('vault-password', { login: 'ada' })).toBe('Your vault password')
     expect(confirmPasswordLabel('owner-login-password', { server: 'box.k2.dev', login: 'ada' })).toBe('Your sign-in password for box.k2.dev (owner login ada)')
     expect(readConfirmIdentity({ server: ' box.k2.dev ', login: '' })).toEqual({ server: 'box.k2.dev', login: null })
     expect(scopeServerName(PRIMARY)).toBeUndefined()
-    expect(scopeServerName({ isPrimary: true, isRemote: true, hostKey: 'box.k2.dev', label: 'x' })).toBe('box.k2.dev')
-    expect(scopeServerName({ isPrimary: false, isRemote: true, hostKey: 'box.k2.dev', label: 'Shop server' })).toBe('Shop server')
+    expect(scopeServerName({ isRemote: true, label: 'x' })).toBe('x')
+    expect(scopeServerName({ isRemote: true, label: 'Shop server' })).toBe('Shop server')
   })
 })
 
@@ -107,5 +108,18 @@ describe('a password goes only to the server its confirm began on', () => {
     send(await show(scope, onToken))
     await waitFor(() => expect(onToken).toHaveBeenCalledWith('tok'))
     expect(h.sentTo.at(-1)).toEqual(['orchard.example', 'vault/confirm/finish'])
+  })
+
+  it('the name shown is the one the person gave it, also after a rename, and never one the server claims', async () => {
+    const scope = server('garden.example', 'Garden')
+    await show(scope)
+    expect(screen.getByText('Your sign-in password for Garden (owner login ana)')).toBeTruthy()
+    cleanup()
+    scope.label = 'Allotment'
+    const pw = await show(scope)
+    expect(screen.getByText('Your sign-in password for Allotment (owner login ana)')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('orchard')
+    await act(async () => send(pw))
+    expect(h.sentTo.at(-1)).toEqual(['garden.example', 'vault/confirm/finish'])
   })
 })

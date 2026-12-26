@@ -22,7 +22,7 @@ import { siteLabel } from '@/components/SessionView/SecretCard'
 import { SettingDropdown, SETTING_ROW_HINT, SETTING_ROW_LABEL } from '../controls/SettingControls'
 import { RevealPanel } from './RevealPanel'
 import { AccessSheet as Sheet, CopyLine, DIALOG_FIELD as FIELD, DIALOG_LABEL as LABEL, DIALOG_MUTED as MUTED, FailedNote, Field } from './AccessDialogs'
-import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, readConfirmIdentity, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
+import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, readConfirmIdentity, scopeServerName, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
 import { primaryScope } from '@/kessel/server-scope'
 import { fromBase64, toBase64, vaultApi, type VaultAuditRow, type VaultPreset, type VaultRecoveryChallenge, type VaultSecret } from './vault-api'
 import {
@@ -263,7 +263,7 @@ function ConfirmStep({ c, testId, other }: { c: Confirm; testId: string; other?:
   if (c.ask.step === 'password') {
     const field = (
       <Field
-        label={confirmPasswordLabel(c.ask.method, c.ask.who)}
+        label={confirmPasswordLabel(c.ask.method, c.ask.who, scopeServerName(primaryScope()))}
         hint={`${PRODUCT_NAME} checks it once and doesn’t keep it.`}
         htmlFor={id}
       >

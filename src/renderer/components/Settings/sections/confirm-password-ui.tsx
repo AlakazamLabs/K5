@@ -31,26 +31,23 @@ export function readConfirmIdentity(res: unknown): ConfirmIdentity {
 
 /** The password field's label. A login's own password: "Your sign-in
  *  password for <server> (login <name>)"; the vault password: as before.
- *  `fallbackServer` (the window's name for that server) stands in when the
- *  daemon didn't name it. */
-export function confirmPasswordLabel(method: string, who: ConfirmIdentity, fallbackServer?: string): string {
+ *  `windowName` (the window's name for the server the password is sent to)
+ *  comes first: a server must not be able to say it is another one. */
+export function confirmPasswordLabel(method: string, who: ConfirmIdentity, windowName?: string): string {
   if (method !== 'connect-password' && method !== 'owner-login-password') return 'Your vault password'
-  const server = text(who.server) ?? text(fallbackServer) ?? 'this server'
+  const server = text(windowName) ?? text(who.server) ?? 'this server'
   const login = text(who.login)
   const kind = method === 'owner-login-password' ? 'owner login' : 'login'
   return login ? `Your sign-in password for ${server} (${kind} ${login})` : `Your sign-in password for ${server}`
 }
 
-/** The window's own name for a server, when the daemon didn't name itself:
- *  a pinned server's label; the window's server by its host when it is
- *  another machine; nothing for this computer ("This computer" says nothing
- *  about which sign-in it is). */
+/** The window's own name for a server: its label (its address when it has
+ *  none); nothing for this computer ("This computer" says nothing about
+ *  which sign-in it is). */
 export function scopeServerName(
-  scope: Pick<ServerScope, 'isPrimary' | 'isRemote' | 'hostKey' | 'label'> | null | undefined,
+  scope: Pick<ServerScope, 'isRemote' | 'label'> | null | undefined,
 ): string | undefined {
-  if (!scope) return undefined
-  if (!scope.isPrimary) return scope.label
-  return scope.isRemote ? scope.hostKey : undefined
+  return scope?.isRemote ? scope.label : undefined
 }
 
 /** The server a confirm began on: is `scope` still it? The window's own
