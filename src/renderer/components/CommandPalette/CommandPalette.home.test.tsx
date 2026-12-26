@@ -84,7 +84,7 @@ function page(): string {
 /** Open the palette, type `query`, press Enter on the first result. */
 function pick(query: string): void {
   act(() => useCommandPaletteStore.getState().open())
-  const input = screen.getByPlaceholderText(/Search workspaces/)
+  const input = screen.getByPlaceholderText(/Search agents and workspaces/)
   fireEvent.change(input, { target: { value: query } })
   fireEvent.keyDown(input, { key: 'Enter' })
 }
@@ -207,21 +207,21 @@ describe('the palette from the Home nav (K2 Design: the ⌘K field)', () => {
     expect(sections()).toEqual(['In Home', 'Workspaces'])
     expect(projectsShown()).toEqual(['pa', 'pb', 'pc'])
     // Enter picks the first: an agent of this group.
-    fireEvent.keyDown(screen.getByPlaceholderText(/Search workspaces/), { key: 'Enter' })
+    fireEvent.keyDown(screen.getByPlaceholderText(/Search agents and workspaces/), { key: 'Enter' })
     expect(active().projectId).toBe('pa')
   })
 
-  it('off Home nothing ranks: one Workspaces list in its own order', () => {
+  it('off Home too, Home’s agents come first, then the rest in their own order', () => {
     useProjectsStore.setState({ projects: [project('pc', 'cee'), project('pa', 'alpha'), project('pb', 'bee')] } as never)
     act(() => useCommandPaletteStore.getState().open())
-    expect(sections()).toEqual(['Workspaces'])
-    expect(projectsShown()).toEqual(['pc', 'pa', 'pb'])
+    expect(sections()).toEqual(['In Home', 'Workspaces'])
+    expect(projectsShown()).toEqual(['pa', 'pb', 'pc'])
   })
 
   it('opens with the text the field carried over, the caret after it', async () => {
     usePageViewStore.getState().setPage('home')
     act(() => useCommandPaletteStore.getState().open('be'))
-    const input = screen.getByPlaceholderText(/Search workspaces/) as HTMLInputElement
+    const input = screen.getByPlaceholderText(/Search agents and workspaces/) as HTMLInputElement
     expect(input.value).toBe('be')
     expect(projectsShown()).toEqual(['pb'])
     await act(async () => {
@@ -232,7 +232,7 @@ describe('the palette from the Home nav (K2 Design: the ⌘K field)', () => {
     // Closing drops the text: the next open (⌘K) starts empty.
     act(() => useCommandPaletteStore.getState().close())
     act(() => useCommandPaletteStore.getState().toggle())
-    expect((screen.getByPlaceholderText(/Search workspaces/) as HTMLInputElement).value).toBe('')
+    expect((screen.getByPlaceholderText(/Search agents and workspaces/) as HTMLInputElement).value).toBe('')
   })
 })
 
@@ -241,7 +241,7 @@ describe('the palette from the Home nav (K2 Design: the ⌘K field)', () => {
 describe('Cmd+K scrim', () => {
   it('dims without a blur in Terminal and in Glass', () => {
     act(() => useCommandPaletteStore.getState().open())
-    const scrim = screen.getByPlaceholderText(/Search workspaces/).closest('[data-scrim]') as HTMLElement
+    const scrim = screen.getByPlaceholderText(/Search agents and workspaces/).closest('[data-scrim]') as HTMLElement
     expect(scrim).not.toBeNull()
     for (const style of ['terminal', 'glass'] as const) {
       const { inline, drawn } = scrimBlurIn(style, scrim)
@@ -276,7 +276,7 @@ describe('the picked row', () => {
 
   it('guard: the icon beside an address keeps the page’s ink on the page’s ground', () => {
     act(() => useCommandPaletteStore.getState().open())
-    fireEvent.change(screen.getByPlaceholderText(/Search workspaces/), { target: { value: 'https://example.com' } })
+    fireEvent.change(screen.getByPlaceholderText(/Search agents and workspaces/), { target: { value: 'https://example.com' } })
     const words = screen.getByText('Open in browser tab').parentElement!
     const tile = words.previousElementSibling as HTMLElement
     expect(words.classList.contains(SWAP)).toBe(true)
@@ -284,5 +284,113 @@ describe('the picked row', () => {
     expect(tile.style.background).toBe('var(--color-bg)')
     expect(tile.className).toContain('text-[var(--color-text-primary)]')
     expect(tile.classList.contains(SWAP)).toBe(false)
+  })
+})
+
+// Cmd+K lists Home's agents (every group, other servers too) and opens
+// them on Home, on their group, from any page.
+describe('Home’s agents in the palette', () => {
+  const rowCee: HomeRow = { address: 'cee::local', workspaceId: 'pc', label: 'Cee' }
+  const homeRows = (): string[] =>
+    Array.from(document.querySelectorAll('[data-palette-home-row]')).map((el) => el.getAttribute('data-palette-home-row') ?? '')
+  const sections = (): string[] => Array.from(document.querySelectorAll('[data-palette-section]')).map((el) => el.textContent ?? '')
+
+  beforeEach(() => {
+    useHomesStore.setState({
+      homes: [
+        { id: 'h1', name: 'Home', rows: [rowA, rowB, rowRemote] },
+        { id: 'h2', name: 'Second', rows: [rowCee, rowB] },
+      ],
+      selectedId: 'h1',
+    } as never)
+  })
+
+  it('guard: lists every group’s agents first, each once, then this server’s others; another server’s row says which server', () => {
+    useProjectsStore.setState({ projects: [project('pa', 'alpha'), project('pb', 'bee'), project('pc', 'cee'), project('pd', 'dee')] } as never)
+    act(() => useCommandPaletteStore.getState().open())
+    expect(sections()).toEqual(['In Home', 'In Second', 'Workspaces'])
+    expect(homeRows()).toEqual(['alpha::local', 'bee::local', 'zed::b.k2.dev', 'cee::local'])
+    expect(Array.from(document.querySelectorAll('[data-palette-project]')).map((el) => el.getAttribute('data-palette-project'))).toEqual(['pa', 'pb', 'pc', 'pd'])
+    const zed = document.querySelector('[data-palette-home-row="zed::b.k2.dev"]')!
+    expect(zed.querySelector('[data-machine-chip]')?.textContent).toBe('B box')
+    expect(document.querySelectorAll('[data-machine-chip]')).toHaveLength(1)
+  })
+
+  it('guard: finds another server’s agent by that server’s name', () => {
+    act(() => useCommandPaletteStore.getState().open())
+    fireEvent.change(screen.getByPlaceholderText(/Search agents and workspaces/), { target: { value: 'b box' } })
+    expect(homeRows()).toEqual(['zed::b.k2.dev'])
+  })
+
+  it('guard: from Agents, a Home agent in another group opens on Home, on that group, selected', () => {
+    useProjectsStore.getState().setActiveProject('pa')
+    pick('cee')
+    expect(page()).toBe('home')
+    expect(useHomesStore.getState().selectedId).toBe('h2')
+    expect(active()).toEqual({ projectId: 'pc', workspaceId: 'pc-main' })
+    expect(useCommandPaletteStore.getState().isOpen).toBe(false)
+  })
+
+  it('guard: an agent in several groups stays on the current group', () => {
+    useHomesStore.getState().selectHome('h2')
+    usePageViewStore.getState().setPage('feedback')
+    pick('bee')
+    expect(page()).toBe('home')
+    expect(useHomesStore.getState().selectedId).toBe('h2')
+    expect(active().projectId).toBe('pb')
+  })
+
+  it('guard: an agent in several groups, none of them current, opens on the first that has it', () => {
+    useHomesStore.setState({
+      homes: [
+        { id: 'h1', name: 'Home', rows: [rowA] },
+        { id: 'h2', name: 'Second', rows: [rowCee, rowB] },
+        { id: 'h3', name: 'Third', rows: [rowB] },
+      ],
+      selectedId: 'h1',
+    } as never)
+    pick('bee')
+    expect(useHomesStore.getState().selectedId).toBe('h2')
+    expect(active().projectId).toBe('pb')
+  })
+
+  it('guard: another server’s agent opens its room on Home, from any page', () => {
+    usePageViewStore.getState().setPage('feedback')
+    pick('zed')
+    expect(page()).toBe('home')
+    expect(useHomesStore.getState().selectedId).toBe('h1')
+    expect(h.open).toHaveBeenCalledTimes(1)
+    expect(useHomeRoomsStore.getState().shown).toBe(rowRemote.address)
+  })
+
+  it('guard: an agent that isn’t on Home still opens on the Agents page', () => {
+    useProjectsStore.setState({ projects: [project('pa', 'alpha'), project('pb', 'bee'), project('pc', 'cee'), project('pd', 'dee')] } as never)
+    usePageViewStore.getState().setPage('home')
+    pick('dee')
+    expect(page()).toBe('agents')
+    expect(useHomesStore.getState().selectedId).toBe('h1')
+    expect(active().projectId).toBe('pd')
+  })
+
+  it('guard: the arrow keys walk from the Home section into the server list, and Enter opens the picked row', () => {
+    useProjectsStore.setState({ projects: [project('pa', 'alpha'), project('pb', 'bee'), project('pc', 'cee'), project('pd', 'dee')] } as never)
+    const scroll = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = () => {}
+    try {
+      act(() => useCommandPaletteStore.getState().open())
+      const input = screen.getByPlaceholderText(/Search agents and workspaces/)
+      for (let i = 0; i < 4; i++) fireEvent.keyDown(input, { key: 'ArrowDown' })
+      const picked = document.querySelectorAll('[data-picked]')
+      expect(picked).toHaveLength(1)
+      expect(picked[0].getAttribute('data-palette-project')).toBe('pd')
+      fireEvent.keyDown(input, { key: 'ArrowUp' })
+      expect(document.querySelector('[data-picked]')?.getAttribute('data-palette-home-row')).toBe('cee::local')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(page()).toBe('home')
+      expect(useHomesStore.getState().selectedId).toBe('h2')
+      expect(active().projectId).toBe('pc')
+    } finally {
+      Element.prototype.scrollIntoView = scroll
+    }
   })
 })

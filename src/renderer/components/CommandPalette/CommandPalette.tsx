@@ -8,7 +8,8 @@ import { useFocusGroupsStore } from '../../stores/focus-groups'
 import { useSidebarStore } from '../../stores/sidebar'
 import { focusedRoom } from '../../stores/window-room'
 import { openAgent } from '@/lib/page-selection'
-import { useCurrentHomeGroup } from './current-home-group'
+import { fuzzyMatch, HomeAgentAvatar, openHomeAgent, useHomeResults, type HomeAgentResult } from './home-results'
+import { MachineChip } from '../Home/MachineChip'
 import { webFeatures } from '@/web/features'
 import ProjectAvatar from '../Sidebar/ProjectAvatar'
 import { requestProfilePanel } from '../Settings/ProfilePanel/panel-open'
@@ -30,8 +31,6 @@ interface ProjectResult {
   color: string
   focusGroupId: string | null
   iconUrl?: string | null
-  /** On Home: the agent is in the current group (they rank first). */
-  inGroup?: boolean
 }
 
 /** Browser-pane arc — the ONLY manual way to mint a browser tab (every
@@ -51,7 +50,7 @@ interface SettingResult {
   hint: string
 }
 
-type Result = FocusGroupResult | ProjectResult | UrlResult | SettingResult
+type Result = FocusGroupResult | HomeAgentResult | ProjectResult | UrlResult | SettingResult
 
 /** Agents as tiles or a list: opens its row in your settings. */
 export const AGENTS_VIEW_COMMAND: SettingResult & { keywords: string } = {
@@ -99,8 +98,7 @@ export default function CommandPalette(): React.JSX.Element | null {
 
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
-  const group = useCurrentHomeGroup()
-  const groupIds = group.ids
+  const home = useHomeResults(query)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -120,30 +118,6 @@ export default function CommandPalette(): React.JSX.Element | null {
       })
     }
   }, [isOpen])
-
-  // Fuzzy match: each space-separated token must appear somewhere in the target.
-  // "k2 web" matches "k2so-website", "my proj" matches "my-cool-project".
-  // Also supports sequential character matching as fallback:
-  // "kweb" matches "k2so-website" (k...w...e...b in order).
-  const fuzzyMatch = useCallback((target: string, query: string): boolean => {
-    if (!query) return true
-    const t = target.toLowerCase()
-    const tokens = query.toLowerCase().split(/\s+/).filter(Boolean)
-
-    // Token match: every token must appear as a substring
-    const tokenMatch = tokens.every((tok) => t.includes(tok))
-    if (tokenMatch) return true
-
-    // Sequential character match: each char of query appears in order in target
-    const chars = query.toLowerCase().replace(/\s+/g, '')
-    let ti = 0
-    for (let ci = 0; ci < chars.length; ci++) {
-      const idx = t.indexOf(chars[ci], ti)
-      if (idx === -1) return false
-      ti = idx + 1
-    }
-    return true
-  }, [])
 
   // Build results list
   const results = useMemo((): Result[] => {
@@ -175,13 +149,11 @@ export default function CommandPalette(): React.JSX.Element | null {
       }
     }
 
-    // Projects. On Home, the current group's agents first.
-    const matching = projects.filter(
-      (p) => fuzzyMatch(p.name, q) || fuzzyMatch(p.path, q)
+    // Home's agents first (home-results), then this server's other agents.
+    items.push(...home.results)
+    const matchingProjects = projects.filter(
+      (p) => !home.homeProjectIds.has(p.id) && (fuzzyMatch(p.name, q) || fuzzyMatch(p.path, q))
     )
-    const matchingProjects = groupIds.size > 0
-      ? [...matching.filter((p) => groupIds.has(p.id)), ...matching.filter((p) => !groupIds.has(p.id))]
-      : matching
     for (const p of matchingProjects) {
       items.push({
         type: 'project',
@@ -190,8 +162,7 @@ export default function CommandPalette(): React.JSX.Element | null {
         path: p.path,
         color: p.color,
         focusGroupId: p.focusGroupId,
-        iconUrl: p.iconUrl,
-        inGroup: groupIds.has(p.id)
+        iconUrl: p.iconUrl
       })
     }
 
@@ -203,7 +174,7 @@ export default function CommandPalette(): React.JSX.Element | null {
     }
 
     return items
-  }, [query, focusGroups, projects, focusGroupsEnabled, groupIds])
+  }, [query, focusGroups, projects, focusGroupsEnabled, home])
 
   // Clamp selected index when results change
   useEffect(() => {
@@ -224,7 +195,9 @@ export default function CommandPalette(): React.JSX.Element | null {
         requestProfilePanel('sidebar', AGENTS_VIEW_SETTING_ID)
         return
       }
-      if (result.type === 'focus-group') {
+      if (result.type === 'home-agent') {
+        openHomeAgent(result)
+      } else if (result.type === 'focus-group') {
         // autoActivate: false — we pick + activate the first project
         // ourselves below; the store's nested activation would switch
         // to it TWICE (stash/restore churn + pinned-tab race).
@@ -278,11 +251,10 @@ export default function CommandPalette(): React.JSX.Element | null {
     [close, results, selectedIndex, selectResult]
   )
 
-  // Scroll selected item into view
+  // Scroll the picked row into view (found by its mark: section heads sit
+  // between the rows).
   useEffect(() => {
-    const list = listRef.current
-    if (!list) return
-    const item = list.children[selectedIndex] as HTMLElement | undefined
+    const item = listRef.current?.querySelector<HTMLElement>('[data-picked]')
     if (item) {
       item.scrollIntoView({ block: 'nearest' })
     }
@@ -293,12 +265,14 @@ export default function CommandPalette(): React.JSX.Element | null {
   // Split results into sections for rendering
   const urlResults = results.filter((r): r is UrlResult => r.type === 'url')
   const focusGroupResults = results.filter((r): r is FocusGroupResult => r.type === 'focus-group')
+  const homeResults = results.filter((r): r is HomeAgentResult => r.type === 'home-agent')
   const projectResults = results.filter((r): r is ProjectResult => r.type === 'project')
   const settingResults = results.filter((r): r is SettingResult => r.type === 'setting')
 
-  // Global index offsets per section (results order: url, groups, projects)
+  // Global index offsets per section (results order: url, groups, Home, projects)
   const focusGroupIndexOffset = urlResults.length
-  const projectIndexOffset = urlResults.length + focusGroupResults.length
+  const homeIndexOffset = urlResults.length + focusGroupResults.length
+  const projectIndexOffset = homeIndexOffset + homeResults.length
   const settingIndexOffset = projectIndexOffset + projectResults.length
 
   return (
@@ -339,8 +313,8 @@ export default function CommandPalette(): React.JSX.Element | null {
             }}
             placeholder={
               webFeatures.browserPane
-                ? 'Search workspaces, or type a URL to open a browser tab...'
-                : 'Search workspaces...'
+                ? 'Search agents and workspaces, or type a URL to open a browser tab...'
+                : 'Search agents and workspaces...'
             }
             spellCheck={false}
             autoComplete="off"
@@ -374,6 +348,7 @@ export default function CommandPalette(): React.JSX.Element | null {
                 </div>
                 <div
                   className={rowClass(isSelected)}
+                  data-picked={isSelected ? '' : undefined}
                   onClick={() => selectResult(result)}
                   onMouseEnter={() => setSelectedIndex(i)}
                 >
@@ -415,6 +390,7 @@ export default function CommandPalette(): React.JSX.Element | null {
                   <div
                     key={`fg-${result.id}`}
                     className={rowClass(isSelected)}
+                    data-picked={isSelected ? '' : undefined}
                     onClick={() => selectResult(result)}
                     onMouseEnter={() => setSelectedIndex(globalIndex)}
                   >
@@ -449,20 +425,60 @@ export default function CommandPalette(): React.JSX.Element | null {
             </>
           )}
 
-          {/* Projects section: on Home, "In <group>" first, then the rest */}
+          {/* Home section: each Home group's agents under "In <group>" */}
+          {homeResults.map((result, i) => {
+            const globalIndex = homeIndexOffset + i
+            const isSelected = globalIndex === selectedIndex
+            const head =
+              i === 0 || homeResults[i - 1].homeId !== result.homeId ? (
+                <div
+                  key={`home-head-${result.homeId}`}
+                  className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-wider text-[var(--color-text-muted)]"
+                  data-palette-section="group"
+                >
+                  {`In ${result.homeName}`}
+                </div>
+              ) : null
+            return [
+              head,
+              <div
+                key={`home-${result.address}`}
+                data-palette-home-row={result.address}
+                data-palette-project={result.projectId ?? undefined}
+                data-picked={isSelected ? '' : undefined}
+                className={rowClass(isSelected)}
+                onClick={() => selectResult(result)}
+                onMouseEnter={() => setSelectedIndex(globalIndex)}
+              >
+                <HomeAgentAvatar result={result} />
+                <div className={wordsClass(isSelected)}>
+                  <span className="text-xs truncate block">{result.name}</span>
+                  {result.place !== null ? (
+                    <span className="flex min-w-0" data-palette-place="">
+                      <MachineChip place={result.place} />
+                    </span>
+                  ) : result.path ? (
+                    <span className="text-[10px] truncate block text-[var(--color-text-muted)]">{result.path}</span>
+                  ) : null}
+                </div>
+              </div>
+            ]
+          })}
+
+          {/* Projects section: this server's agents that aren't on Home */}
           {projectResults.length > 0 && (
             <>
               {projectResults.map((result, i) => {
                 const globalIndex = projectIndexOffset + i
                 const isSelected = globalIndex === selectedIndex
                 const head =
-                  i === 0 || projectResults[i - 1].inGroup !== result.inGroup ? (
+                  i === 0 ? (
                     <div
-                      key={`proj-head-${result.inGroup ? 'group' : 'all'}`}
+                      key="proj-head"
                       className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-wider text-[var(--color-text-muted)]"
-                      data-palette-section={result.inGroup ? 'group' : 'workspaces'}
+                      data-palette-section="workspaces"
                     >
-                      {result.inGroup ? `In ${group.name}` : 'Workspaces'}
+                      Workspaces
                     </div>
                   ) : null
                 return [
@@ -470,6 +486,7 @@ export default function CommandPalette(): React.JSX.Element | null {
                   <div
                     key={`proj-${result.id}`}
                     data-palette-project={result.id}
+                    data-picked={isSelected ? '' : undefined}
                     className={rowClass(isSelected)}
                     onClick={() => selectResult(result)}
                     onMouseEnter={() => setSelectedIndex(globalIndex)}
@@ -509,6 +526,7 @@ export default function CommandPalette(): React.JSX.Element | null {
                 <div
                   className={rowClass(isSelected)}
                   data-palette-setting={result.id}
+                  data-picked={isSelected ? '' : undefined}
                   onClick={() => selectResult(result)}
                   onMouseEnter={() => setSelectedIndex(globalIndex)}
                 >
