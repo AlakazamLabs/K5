@@ -559,7 +559,8 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
           clip = { left: Math.max(clip.left, r.left), top: Math.max(clip.top, r.top), right: Math.min(clip.right, r.right), bottom: Math.min(clip.bottom, r.bottom) }
         }
         const d = dot.getBoundingClientRect()
-        return { content: ring.content, ring: { left: pic.left - out, top: pic.top - out, right: pic.right + out, bottom: pic.bottom + out }, dot: { left: d.left, top: d.top, right: d.right, bottom: d.bottom, opacity: getComputedStyle(dot).opacity, width: d.width }, clip }
+        const b = parseFloat(getComputedStyle(row).borderLeftWidth)
+        return { bar: { w: b, right: row.getBoundingClientRect().left + b }, content: ring.content, ring: { left: pic.left - out, top: pic.top - out, right: pic.right + out, bottom: pic.bottom + out }, dot: { left: d.left, top: d.top, right: d.right, bottom: d.bottom, opacity: getComputedStyle(dot).opacity, width: d.width }, clip }
       })
       const what = JSON.stringify(m)
       expect(m.content, what).not.toBe('none')
@@ -572,6 +573,10 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         expect(b.bottom, what).toBeLessThanOrEqual(m.clip.bottom)
       }
       expect(m.dot.right, what).toBeLessThanOrEqual(m.ring.left)
+      // At least 2px between the row's bar and the dot.
+      expect(m.bar.w, what).toBe(2)
+      expect(m.dot.left - m.bar.right, what).toBeGreaterThanOrEqual(2)
+      console.log('GAP', style, m.dot.left - m.bar.right)
       await page.close()
     })
 
@@ -1163,7 +1168,8 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
               a.pause()
               a.currentTime = end * share
             }
-            const bands = Array.from(document.querySelectorAll('[data-picture-flight-bands] > *'))
+            // The open ones', which have a fill; one that only needs you has just its bar.
+            const bands = Array.from(document.querySelectorAll('[data-picture-flight-bands] > *')).filter((b) => getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)')
             const s = getComputedStyle(bands[0])
             const real = document.querySelector('[data-rail-inner]:not([data-picture-flight-still]) [data-agent-row][aria-current="true"]')!
             return { n: bands.length, paint: [s.backgroundColor, s.borderLeftColor], dy: bands[0].getBoundingClientRect().y - real.getBoundingClientRect().y, twice: getComputedStyle(real).backgroundColor }
@@ -1182,6 +1188,108 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       await through('folding')
       await page.close()
     }
+  })
+
+  for (const [style, light, palette] of [['glass', false, ''], ['glass', true, ''], ['glass', false, 'yellow'], ['terminal', false, ''], ['terminal', true, '']] as const)
+    it(`guard: ${style}, ${palette || (light ? 'light' : 'dark')}: one that needs you has the selected row's bar in the ring's colour, 3:1 at rest, hovered and selected, slim and open; answered, it is the selected colour or none again`, async () => {
+      const page = await open({ view: 'server', style, light })
+      if (palette) await page.evaluate((p) => document.documentElement.setAttribute('data-palette', p), palette)
+      type Row = { bar: string; w: string; style: string; fill: string; y: number; h: number; edge: string; ratio: number }
+      const look = (id: string): Promise<Row> =>
+        page.evaluate((id) => {
+          const row = document.querySelector(`[data-rail-inner] [data-project-id="${id}"] [data-agent-row], [data-server-sidebar] [data-project-id="${id}"] [data-agent-row]`) as HTMLElement
+          const g = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+          const rgba = (c: string): number[] => {
+            g.clearRect(0, 0, 1, 1)
+            g.fillStyle = c
+            g.fillRect(0, 0, 1, 1)
+            const d = g.getImageData(0, 0, 1, 1).data
+            return [d[0], d[1], d[2], d[3] / 255]
+          }
+          const over = (a: number[], b: number[]): number[] => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3])).concat(1)
+          const lum = (c: number[]): number => c.slice(0, 3).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0)
+          let bg = document.documentElement.dataset.scheme === 'light' ? [255, 255, 255, 1] : [0, 0, 0, 1]
+          const chain: Element[] = []
+          for (let e: Element | null = row; e; e = e.parentElement) chain.unshift(e)
+          for (const e of chain) bg = over(rgba(getComputedStyle(e).backgroundColor), bg)
+          const s = getComputedStyle(row)
+          const probe = document.createElement('i')
+          probe.style.color = 'var(--ny-edge)'
+          row.append(probe)
+          const edge = getComputedStyle(probe).color
+          probe.remove()
+          const [a, b] = [lum(over(rgba(s.borderLeftColor), bg)), lum(bg)]
+          const r = row.getBoundingClientRect()
+          return { bar: s.borderLeftColor, w: s.borderLeftWidth, style: s.borderLeftStyle, fill: s.backgroundColor, y: r.y, h: r.height, edge, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) }
+        }, id)
+      const needs = async (ids: string[]): Promise<void> => {
+        await page.evaluate((ids) => (window as unknown as { needs: (ids: string[]) => void }).needs(ids), ids)
+        await page.waitForTimeout(400)
+      }
+      const open0 = await page.evaluate(() => (window as unknown as { active: () => string }).active())
+      const other = open0 === 'p2' ? 'p3' : 'p2'
+      for (const state of ['slim', 'open']) {
+        if (state === 'open') {
+          await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
+          // Slid out, then the open sidebar in its place, its lists glided up.
+          await page.waitForFunction(() => !document.querySelector('[data-pictures-rail]'))
+          await page.waitForTimeout(700)
+        }
+        await needs([])
+        const [sel, none] = [await look(open0), await look(other)]
+        const clear = /^(transparent|rgba\(.*, 0\)|color\(.* \/ 0\))$/
+        expect(none.bar).toMatch(clear)
+        expect(sel.bar).not.toMatch(clear)
+        await needs(['', open0, other])
+        const [both, waits] = [await look(open0), await look(other)]
+        for (const [was, now] of [[sel, both], [none, waits]]) {
+          expect({ bar: now.bar, w: now.w, style: now.style, fill: now.fill, y: now.y, h: now.h }, state).toEqual({ bar: now.edge, w: sel.w, style: sel.style, fill: was.fill, y: was.y, h: was.h })
+        }
+        const b = (await boxes(page, `[data-project-id="${other}"] [data-agent-row]`))[0]
+        await page.mouse.move(b.x + 20, b.y + 10)
+        await page.waitForTimeout(state === 'slim' ? 0 : 400)
+        const hover = await look(other)
+        const ratios = { rest: waits.ratio, hover: hover.ratio, selected: both.ratio }
+        console.log('BAR', style, palette || (light ? 'light' : 'dark'), state, Object.values(ratios).map((r) => r.toFixed(2)).join(' '), 'selected bar', sel.bar, 'waiting', waits.bar)
+        for (const r of Object.values(ratios)) expect(r, JSON.stringify(ratios)).toBeGreaterThanOrEqual(3)
+        await page.mouse.move(900, 300)
+        await page.waitForTimeout(700)
+        await settled(page)
+        await needs([])
+        expect([(await look(open0)).bar, (await look(other)).bar]).toEqual([sel.bar, none.bar])
+      }
+      await page.close()
+    })
+
+  it('guard: a list: the bar of one that needs you stands all the way too, once, beside the open one\'s', async () => {
+    const page = await open({ view: 'server' })
+    await page.evaluate(() => (window as unknown as { needs: (ids: string[]) => void }).needs(['', 'p2']))
+    await page.waitForTimeout(400)
+    const at = await page.evaluate(() => {
+      const r = document.querySelector('[data-rail-inner] [data-project-id="p2"] [data-agent-row]')!
+      return { y: r.getBoundingClientRect().y, bar: getComputedStyle(r).borderLeftColor }
+    })
+    for (const way of ['growing', 'folding']) {
+      if (way === 'growing') await rest(page)
+      else await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-picture-flight-bands]', { state: 'attached' })
+      const got = await page.evaluate((y) => {
+        const bands = Array.from(document.querySelectorAll('[data-picture-flight-bands] > *')).filter((b) => Math.abs(b.getBoundingClientRect().y - y) < 0.6)
+        const rows = Array.from(document.querySelectorAll('button[data-agent-row][data-needs-you]')).map((r) => getComputedStyle(r).borderLeftColor)
+        return { bars: bands.map((b) => getComputedStyle(b).borderLeftColor), rows: [...new Set(rows)] }
+      }, at.y)
+      expect(got, way).toEqual({ bars: [at.bar], rows: ['rgba(0, 0, 0, 0)'] })
+      await settled(page)
+      await page.waitForTimeout(100)
+    }
+    await page.close()
+  })
+
+  it('guard: with reduced motion the bar comes and goes at once', async () => {
+    const page = await open({ view: 'server', reduced: true })
+    const got = await page.evaluate(() => getComputedStyle(document.querySelector('[data-rail-inner] [data-agent-row]')!).transitionProperty)
+    expect(got).toBe('none')
+    await page.close()
   })
 
   // ── A press as the tiles set off, and after a pick ──────────────────────

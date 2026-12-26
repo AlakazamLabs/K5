@@ -260,7 +260,8 @@ export function AgentRowButton({
   title?: string
   /** Muted (offline, gone, unreachable): the picture fades; the name in the secondary ink and the chip hold 4.5:1. */
   dimmed?: boolean
-  /** The agent needs you: its avatar wears the steady needs-you ring
+  /** The agent needs you: its avatar wears the steady needs-you ring and
+   *  the row's bar takes its colour
    *  (`showsNeedsYouRing` of the view its status cluster draws;
    *  globals.css, the needs-you ring). */
   needsYou?: boolean
@@ -288,7 +289,8 @@ export function AgentRowButton({
         isActive ? 'bg-white/[0.06]' : 'hover:bg-white/[0.04]'
       }`}
       style={{
-        borderLeft: isActive ? `2px solid ${color}` : '2px solid transparent'
+        // One bar, by state: waiting on you (globals.css sets --row-bar), else selected.
+        borderLeft: `2px solid var(--row-bar, ${isActive ? color : 'transparent'})`
       }}
       onClick={onClick}
       onContextMenu={onContextMenu}

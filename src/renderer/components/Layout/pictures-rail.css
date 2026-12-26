@@ -253,11 +253,12 @@ html[data-style="glass"] [data-rail-slim] [data-scroll-edges] > [data-scroll-edg
 [data-rail-inner] [data-home-list] { margin-bottom: var(--rail-scroll-room, 0px); }
 
 /* The unread dot on a slim picture: the tiles' plain dot, in the gap left of
-   the picture, clear of the needs-you ring (3px out). */
+   the picture: 2px clear of the row's bar, and clear of the needs-you ring
+   (3px out). */
 [data-rail-inner] [data-agent-row-avatar] { position: relative; }
 [data-rail-unread] {
   position: absolute;
-  left: -11px;
+  left: -10px;
   top: 13px;
   width: 6px;
   height: 6px;

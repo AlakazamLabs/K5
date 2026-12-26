@@ -1780,8 +1780,10 @@ html[data-scheme="light"] [data-agent-row]:not([aria-current="true"]):hover:not(
      Glass: a circle, as its avatars are. Terminal: the avatar's cut square
      grown by the same 3px, its cut moved out parallel (a cut c grows to
      c + 3 × (2 − √2)), drawn as a 1.5px frame with a clip-path polygon.
-   - Nothing else: no tint, no edge bar, and it never moves. A selected row
-     keeps its normal selected look and adds only the ring.
+   - The bar at the row's left, the selected row's own, takes the ring's
+     colour (--row-bar), selected or not. A selected row keeps its fill, which
+     says it is selected. No tint, and nothing moves. The Active list's rows
+     and the tiles have no bar.
    - Colour: the needs-you orange on dark; on light, mixed toward the ink so
      the ring holds 3:1 on a white list (the bare orange is about 2:1).
    - Gardens keep their own look. */
@@ -1791,6 +1793,11 @@ html[data-scheme="light"] [data-agent-row]:not([aria-current="true"]):hover:not(
 }
 :root[data-scheme="light"] {
   --ny-edge: color-mix(in oklab, var(--color-status-needs-you) 70%, var(--color-text-primary));
+}
+
+[data-nav-agent-row][data-needs-you]:not([data-zen-root] *) { --row-bar: var(--ny-edge); }
+@media (prefers-reduced-motion: reduce) {
+  [data-nav-agent-row]:not([data-zen-root] *) { transition: none; }
 }
 
 /* The open nav's row: the ring sits on the avatar's 32px box (the avatar

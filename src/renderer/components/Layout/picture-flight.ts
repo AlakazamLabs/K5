@@ -191,7 +191,9 @@ function cutOff([top, bottom]: [number, number]): string {
 }
 
 /** The rows of what is open now, whose band stands all the way in a list. */
-const BAND = '[data-agent-row][aria-current="true"], [data-active-row][data-active-current]'
+const OPEN_BAND = '[data-agent-row][aria-current="true"], [data-active-row][data-active-current]'
+/** And the waiting ones', whose bar does. */
+const BAND = `${OPEN_BAND}, [data-agent-row][data-needs-you]`
 const BAND_FLYING = 'data-band-flying'
 
 interface From {
@@ -249,7 +251,8 @@ export class PictureFlight {
   private wasWide = 0
   /** Where the list was, from the sidebar's top and bottom. */
   private wasCut: [number, number] = [0, 0]
-  private wasBands: Box[] = []
+  /** By owner, with the row's copy in `still`. */
+  private wasBands = new Map<string, { box: Box; copy: Element | undefined }>()
   private bands: HTMLElement | null = null
   private anims: Animation[] = []
   private turn = 0
@@ -297,20 +300,25 @@ export class PictureFlight {
 
   /** A list: the bands on a layer of their own under the words, as wide as in
    *  the open one (the panel cuts them off). */
-  private standBands(inner: HTMLElement, still: HTMLElement, host: DOMRect, scale: number): void {
-    const rows = this.bandRows(inner)
-    if (rows.length === 0 || rows.length !== this.wasBands.length) return
-    const drawn = rows.map((el, i) => {
-      const [now, was, s] = [this.box(el, host, scale), this.wasBands[i], getComputedStyle(el)]
+  private standBands(inner: HTMLElement, host: DOMRect, scale: number): void {
+    const flying: Element[] = []
+    const drawn = this.bandRows(inner).flatMap((el) => {
+      const then = this.wasBands.get(pictureOwner(el) ?? '')
+      if (!then) return []
+      const [now, was, s] = [this.box(el, host, scale), then.box, getComputedStyle(el)]
+      // One that only waits and changes its place goes with its row.
+      if (!el.matches(OPEN_BAND) && Math.abs(now.top - was.top) >= 1) return []
+      flying.push(el, ...(then.copy ? [then.copy] : []))
       const wide = now.width > was.width ? now : was
       const band = document.createElement('div')
       Object.assign(band.style, {
         position: 'absolute', boxSizing: 'border-box', left: `${wide.left}px`, top: `${now.top}px`, width: `${wide.width}px`, height: `${now.height}px`,
         background: s.backgroundColor, borderLeft: `${s.borderLeftWidth} ${s.borderLeftStyle} ${s.borderLeftColor}`,
       })
-      return band
+      return [band]
     })
-    for (const el of [...rows, ...Array.from(still.querySelectorAll(BAND))]) el.setAttribute(BAND_FLYING, '')
+    if (drawn.length === 0) return
+    for (const el of flying) el.setAttribute(BAND_FLYING, '')
     const layer = document.createElement('div')
     layer.setAttribute('data-picture-flight-bands', '')
     layer.setAttribute('aria-hidden', 'true')
@@ -334,7 +342,8 @@ export class PictureFlight {
     const scale = boxScale()
     this.wasWide = (this.panel()?.getBoundingClientRect().width ?? 0) / scale
     this.wasCut = this.cut(inner, hostBox, scale)
-    this.wasBands = this.bandRows(inner).map((el) => this.box(el, hostBox, scale))
+    const bands = this.bandRows(inner)
+    this.wasBands = new Map(bands.map((el) => [pictureOwner(el) ?? '', { box: this.box(el, hostBox, scale), copy: undefined }]))
     const from = new Map<string, From>()
     for (const [id, el] of this.pictures(inner)) {
       const flyer = this.flyers.get(id)
@@ -367,6 +376,7 @@ export class PictureFlight {
       if (el.scrollTop > 0) scrolled.push([i, el.scrollTop])
       const id = el.matches(PICTURE) ? pictureOwner(el) : null
       if (id !== null && copy[i]) this.stillOwners.set(copy[i], id)
+      if (bands.includes(el as HTMLElement)) this.wasBands.get(pictureOwner(el) ?? '')!.copy = copy[i]
       copy[i]?.removeAttribute('id')
       // Never announced or picked up as the real row.
       for (const a of ['data-home-row', 'data-project-id', 'data-rail-part', 'data-tour']) copy[i]?.removeAttribute(a)
@@ -465,7 +475,7 @@ export class PictureFlight {
     })
     // In the still copy the pictures that travel are gone from their places.
     this.hideFlown(still, new Set(now.map(([id]) => id)))
-    if (o.quick && o.move) this.standBands(inner, still, hostBox, scale)
+    if (o.quick && o.move) this.standBands(inner, hostBox, scale)
     host.appendChild(layer)
     this.layer = layer
     const copies = still.querySelectorAll('*')

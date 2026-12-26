@@ -120,7 +120,7 @@ describe('the row wears the ring exactly when its triangle shows needs you', () 
     expect(box.className.split(/\s+/)).toContain('flex-shrink-0')
   })
 
-  it('guard: a selected needs-you row keeps its selected look and adds only the attribute', () => {
+  it('guard: a selected needs-you row keeps its selected look; the attribute alone adds the ring and the bar\'s colour', () => {
     const plain = render(
       <AgentRowButton isActive color="#888888" avatar={<span />} name="Sample" onClick={() => {}} onContextMenu={() => {}} />,
     ).container.querySelector<HTMLElement>('[data-agent-row]')!
@@ -132,6 +132,21 @@ describe('the row wears the ring exactly when its triangle shows needs you', () 
     expect(ny.className).toBe(plain.className)
     expect(ny.getAttribute('style')).toBe(plain.getAttribute('style'))
     expect(ny.getAttribute('aria-current')).toBe('true')
+  })
+
+  it('guard: the needs-you bar is the selected row\'s own bar, coloured by state', () => {
+    const bar = (isActive: boolean): string => {
+      const row = render(<AgentRowButton isActive={isActive} needsYou color="#888888" avatar={<span />} name="Sample" onClick={() => {}} onContextMenu={() => {}} />).container.querySelector<HTMLElement>('[data-agent-row]')!
+      expect(row.querySelector('[data-row-bar]')).toBeNull()
+      return row.getAttribute('style')!
+    }
+    expect(bar(true)).toMatch(/border-left:\s*2px solid var\(--row-bar, (#888888|rgb\(136, 136, 136\))\)/)
+    expect(bar(false)).toMatch(/border-left:\s*2px solid var\(--row-bar, transparent\)/)
+    const css = strip(read('src/renderer/globals.css'))
+    // One rule sets it, to the ring's colour, on the nav's rows: not the Active list, not a tile, not a Garden.
+    expect(Array.from(css.matchAll(/([^{}]*)\{([^{}]*--row-bar:[^{}]*)\}/g)).map((m) => [m[1].trim(), m[2].trim()])).toEqual([
+      ['[data-nav-agent-row][data-needs-you]:not([data-zen-root] *)', '--row-bar: var(--ny-edge);'],
+    ])
   })
 })
 
