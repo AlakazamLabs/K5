@@ -1123,9 +1123,10 @@ pub fn write_upload_chunk(
 // ── move / copy / delete / rename / create / duplicate ────────────────
 
 /// Is `name` one an entry can have for itself in a folder? The folder and the
-/// one above it are not, on `windows` also with dots and spaces behind them.
+/// one above it are not, on `windows` also with dots and spaces behind them,
+/// and a `:` is no part of one there.
 pub(crate) fn is_own_name(name: &str, windows: bool) -> bool {
-    !matches!(name, "" | "." | "..") && !(windows && name.trim_end_matches(['.', ' ']).is_empty())
+    !matches!(name, "" | "." | "..") && !(windows && (name.contains(':') || name.trim_end_matches(['.', ' ']).is_empty()))
 }
 
 /// The name `source` brings along to the folder it is copied or moved to.
