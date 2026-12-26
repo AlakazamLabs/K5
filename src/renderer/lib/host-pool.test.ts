@@ -311,7 +311,8 @@ describe('the owner key held as a login', () => {
       d.whoamiFault = fault
       const w = makeWindow('w1', [hostFor(B_BASE)])
       const e = await w.pool.check('b.k2.dev')
-      expect(e.ownerKey).toBeNull()
+      // Unknown: null, or (no answer at all) never learnt.
+      expect(e.ownerKey ?? null).toBeNull()
       expect(homeLoginUnconfirmed(e, 'tok-0')).toBe(true)
       expect(d.paths).not.toContain('/cli/presence/summary')
     })

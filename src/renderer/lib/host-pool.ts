@@ -544,7 +544,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     hostKey: string,
     base: string,
     token: string,
-  ): Promise<{ kind: 'alive'; role: string | null; mustChange: boolean } | { kind: 'dead' } | { kind: 'unknown' }> => {
+  ): Promise<{ kind: 'alive'; role: string | null; mustChange: boolean } | { kind: 'dead' } | { kind: 'unknown'; unreachable?: boolean }> => {
     // Whether this token is a login or the owner key, for Home: unknown
     // until a whoami with THIS token answers `owner` as a boolean.
     const noteOwner = (owner: boolean | null): void => {
@@ -554,8 +554,9 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     try {
       res = await deps.http(hostKey, withToken(base, '/cli/auth/whoami', token), { method: 'GET' })
     } catch {
-      noteOwner(null)
-      return { kind: 'unknown' }
+      // No answer at all (a dropped line): nothing new is known about this
+      // token, so what its last whoami said stands.
+      return { kind: 'unknown', unreachable: true }
     }
     if (res.status === 401 || res.status === 403) {
       noteOwner(null)
@@ -780,6 +781,10 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     // server the summary is read only with a token its whoami just confirmed
     // as a login (below).
     const who = await whoami(hostKey, base, token)
+    // The line dropped before whoami answered: the server is out of reach
+    // for now, and its last word (presence, who is busy or waiting) stands,
+    // its 24 hours running from when it came.
+    if (who.kind === 'unknown' && who.unreachable) return
     if (who.kind === 'dead') return onDead()
     if (who.kind === 'alive' && who.mustChange) {
       write(hostKey, {
@@ -808,8 +813,10 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     try {
       res = await deps.http(hostKey, withToken(base, '/cli/presence/summary', token), { method: 'GET' })
     } catch {
-      // Network miss on the summary only: the login stands if whoami said so.
-      write(hostKey, who.kind === 'alive' ? { auth: 'ok', authNote: null, role, presence: null } : { presence: null })
+      // The line dropped before the summary came: the login stands if whoami
+      // said so, and the last summary stands too (its 24 hours run from when
+      // it came, `activityAt`), as for a server out of reach.
+      if (who.kind === 'alive') write(hostKey, { auth: 'ok', authNote: null, role })
       return
     }
     if (res.status === 403) {
