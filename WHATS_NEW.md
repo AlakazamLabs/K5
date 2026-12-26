@@ -8,17 +8,23 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 This version contains security fixes for agents. Updating is recommended.
 
 ### Home, the sidebar and tiles
-- **Agents as tiles or as a list:** in your own settings (your avatar → Settings… → Preferences → Sidebar), "Show agents as tiles" is your choice, for Home and for a single server. It follows you to your other computers. The first nine agents appear as tiles, as on the phone.
+- **Agents as tiles or as a list:** in your own settings (click your picture at the top right, then Sidebar, under Preferences), "Show agents as tiles" is your choice, for Home and for a single server. It follows you to your other computers. The first nine agents appear as tiles, as on the phone.
 - **Tiles look like the phone's:** with more than one server, each tile names its server in a small pill, a dot means there are unread messages, and a line in the agent's color marks the one you have selected.
 - **Groups and search right under the tiles:** with tiles on, a single server's sidebar shows the first nine agents as tiles, then the search, with the focus group picker if you use groups, then your other agents as a list.
-- **More room in the Server view:** a collapsed sidebar hides completely. Move the mouse to the left edge and it slides in; a thin orange line there means somebody needs you.
+- **A collapsed sidebar keeps your agents' pictures at the side.** Move the mouse over them and the whole sidebar slides out. Pick an agent, and it stays open until the mouse leaves. In the Server view, an agent that isn't shown there joins the pictures while it needs you.
+- **If you'd rather have it gone completely, choose Hidden.** Click your picture at the top right, then Sidebar, under Preferences. The sidebar then slides in from the window's left edge, and an orange line there means an agent needs you. In Home, the line covers all your groups.
+- **The Server view's sidebar looks more like Home's:** search and + at the bottom, « at the top right.
+- **An agent that needs you has an orange bar beside it** in the sidebar, as well as the ring around its picture.
+- **⌘K / Ctrl+K finds the agents in your Home too,** also those on other servers, and opens them in Home.
+- **On a Mac in full screen, the top bar uses the window buttons' space.**
+- **Settings → Workspaces / Agents:** Workspace settings is a button now, and sorting has its own arrows.
 - **Up to ten recently visited chats are kept ready** when you switch agents, five on a server elsewhere.
 - **A retired agent has a Bring back… button** on its row in the sidebar. People who aren't allowed see Ask an admin instead.
 
 ### Desktop mode (experimental)
 - **A workspace's tabs and drawers as windows on a desktop,** for everyone who uses that workspace. It's off by default; the Owner and Admins turn it on in the workspace's settings.
-- **A bottom bar the full width of the window:** a dock with your open windows, and the server switcher and the rest of the top bar beside it. The dock hides into the bar and comes back when you move to the bottom edge, or you can pin it. The window's own buttons move to the top of the sidebar on Mac and Linux; on Windows they stay at the top right.
-- **The sidebar shows your agents as tiles:** your first nine in a grid, the rest below; retired agents wait in a folded Retired section, ready to bring back. Collapsed, it hides, and slides in from the left edge.
+- **A bottom bar the full width of the window:** a dock with your open windows, and the server switcher and the rest of the top bar beside it. The dock hides into the bar and comes back when you move to the bottom edge, or you can pin it. On Mac and Linux, the window's own buttons are in the top left corner, above the sidebar. On a Mac with the sidebar set to Hidden, they hide with it, and come back when it slides in. On Windows they stay at the top right.
+- **The sidebar shows your agents as tiles:** your first nine in a grid, the rest below; retired agents wait in a folded Retired section, ready to bring back. Collapsed, it follows your choice: pictures at the side, or hidden.
 - **Overview** (⇧⌘O on a Mac, Ctrl+Shift+O elsewhere) shows all your Desktop mode workspaces on the server side by side. In a narrow window the focused window takes the whole space.
 - **With Sessions in the Thread,** the Chat window shows the agent's sessions and you swap between them there.
 - **Notifications** appear at the bottom right, above the bar.
@@ -118,6 +124,9 @@ This version contains security fixes for agents. Updating is recommended.
 - **An agent's Thread messages reach your phone only when that agent is on your Home,** on a server that keeps your Homes. This doesn't change project chats and permission cards.
 
 ### Fixed
+- In the web version, a message still waiting to be sent, and the chats kept ready, belong to the login that wrote them.
+- Home remembers who needs you when the connection to a server drops, for up to a day.
+- Closing the sidebar slides it away, instead of making it vanish.
 - Thread: a numbered list that goes on under a line of text stays a list.
 - The Sessions tray opens at its button, not at the window's left edge. The Sessions pane keeps its place in every Thread and when you swap sessions, and the row you pick with the keyboard reads as clearly as a hovered one.
 - The line an agent gets when its chat is renamed ("This chat's address is now …") starts with `[k5]`.
