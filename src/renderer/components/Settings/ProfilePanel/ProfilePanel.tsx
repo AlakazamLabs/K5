@@ -31,6 +31,7 @@ import { SettingsLoadState } from '../controls/SettingControls'
 import { revealSetting } from '../settings-reveal'
 import type { SettingEntry } from '../searchManifest'
 import { DrillBackBar, DrillChevron, drillRowClass, useSettingsDrill } from '../settings-drill'
+import { NAV_LIST, NAV_ROW_PAD_NESTED, NAV_ROW_PLACE } from '../settings-nav-row'
 import { ProfilePanelContext, type ProfilePanelActions } from './profile-panel-context'
 import { FOCUSABLE, focusablesIn, useCloseWhenSettingsOpens, useDialogsOver } from './panel-layers'
 import { profilePanelNav } from './profile-panel-pages'
@@ -255,7 +256,7 @@ export default function ProfilePanel({
                   </svg>
                 </button>
               </div>
-              <nav aria-label="Your settings" className="settings-nav-scroll flex-1 py-1 overflow-y-scroll overflow-x-hidden">
+              <nav aria-label="Your settings" className={NAV_LIST}>
                 {nav.map((group) => (
                   <div key={group.id} data-profile-group={group.id} className="mt-2 first:mt-0">
                     <div className={`px-4 ${narrow ? 'pt-3' : 'pt-2'} pb-1 type-section uppercase tracking-wider text-[var(--color-text-muted)]`}>
@@ -343,7 +344,7 @@ function PanelNavButton({
       aria-current={active ? 'page' : undefined}
       data-k2-chamfer="control"
       onClick={onClick}
-      className={`ml-1.5 w-[calc(100%-6px)] border-transparent rounded-[var(--radius-selector)] text-left flex items-center justify-between pl-[22px] pr-2.5 ${drillRowClass(narrow)} no-drag cursor-pointer transition-colors ${
+      className={`${NAV_ROW_PLACE} border-transparent rounded-[var(--radius-selector)] text-left flex items-center justify-between ${NAV_ROW_PAD_NESTED} ${drillRowClass(narrow)} no-drag cursor-pointer transition-colors ${
         active && !narrow
           ? 'bg-[var(--color-bg-elevated)] text-[var(--color-text-primary)]'
           : `${narrow ? 'text-[var(--color-text-primary)]' : 'text-[var(--color-text-secondary)]'} hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-elevated)]`

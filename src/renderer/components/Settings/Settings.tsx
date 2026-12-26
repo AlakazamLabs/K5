@@ -112,6 +112,7 @@ import { profilePanelOn } from './ProfilePanel/profile-panel-flag'
 import { visibleSettingsNav, type CogNavOptions } from './settings-nav-filter'
 import { pickPanelEntry, searchBoth } from './settings-search-both'
 import { DrillBackBar, DrillChevron, drillRowClass, useSettingsDrill } from './settings-drill'
+import { NAV_LIST, NAV_ROW_PAD, NAV_ROW_PAD_NESTED, NAV_ROW_PLACE } from './settings-nav-row'
 import { lastOpenedSection } from './settings-open-route'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { useTip } from '@/lib/tip'
@@ -634,7 +635,7 @@ export default function Settings(): React.JSX.Element {
             </svg>
           </button>
         </div>
-        <nav className="settings-nav-scroll flex-1 py-1 overflow-y-scroll overflow-x-hidden">
+        <nav className={NAV_LIST}>
           {navForRole(visibleSettingsNav(settingsNav({ zenGardens: zenGardensShown, notifications: notificationsShown }), cogNav), cogRole).map((block) => {
             if (block.kind === 'item') {
               return (
@@ -1036,10 +1037,9 @@ function SettingsNavButton({
       aria-current={active ? 'page' : undefined}
       data-k2-chamfer="control"
       onClick={onClick}
-      // The left margin and the scrollbar lane (.settings-nav-scroll) are the
-      // same width, so the highlight is a whole shape with even insets. The
-      // padding is 6px less than the header's, which keeps the labels aligned.
-      className={`ml-1.5 w-[calc(100%-6px)] border-transparent rounded-[var(--radius-selector)] text-left flex items-center justify-between ${nested ? 'pl-[22px] pr-2.5' : 'px-2.5'} ${drillRowClass(narrow)} no-drag cursor-pointer transition-colors ${
+      // Its place in the column (settings-nav-row.ts): even insets beside the
+      // scroll bar's lane, room for the focus ring, labels in line.
+      className={`${NAV_ROW_PLACE} border-transparent rounded-[var(--radius-selector)] text-left flex items-center justify-between ${nested ? NAV_ROW_PAD_NESTED : NAV_ROW_PAD} ${drillRowClass(narrow)} no-drag cursor-pointer transition-colors ${
         active
           ? 'bg-[var(--color-bg-elevated)] text-[var(--color-text-primary)]'
           : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-elevated)]'
