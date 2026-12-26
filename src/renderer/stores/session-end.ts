@@ -24,7 +24,21 @@ import { refreshActivity, resetActivity } from '@/stores/activity'
 import { clearWindowSessionFacts, forgetOtherServerRead, readWindowSessionFacts } from '@/stores/unread'
 import { useGrokBotsStore } from '@/stores/grokbots'
 
-const tokenFor = (hostKey: string): string => savedHostForKey(useConnectHostStore.getState().hosts, hostKey)?.token ?? ''
+/** A login this window may read with now: a token, not a temporary
+ *  password's (restricted), and not one the pool knows is signed out,
+ *  kicked or must change its password. A sign-out from another window, a
+ *  kick or a temporary password leaves the token in memory, but nothing of
+ *  it may be read again. */
+function usableLogin(hostKey: string): boolean {
+  const c = useConnectHostStore.getState()
+  const saved = savedHostForKey(c.hosts, hostKey)
+  if (!saved || saved.token.length === 0 || c.restrictedHosts.includes(saved.id)) return false
+  const auth = hostPool.entry(hostKey)?.auth
+  const ended = auth === 'signin-required' || auth === 'kicked' || auth === 'rotate-required'
+  // The pool's word counts only for the token it saw: a token since (a
+  // sign-in again, a new password) is a login of its own.
+  return !(ended && hostPool.authIsForLogin(hostKey))
+}
 const isWindowServer = (hostKey: string): boolean => hostKey === activeHomeHostKey(useConnectHostStore.getState().activeHost)
 
 /** Session changes heard per server: a read-again waits only for a newer
@@ -39,11 +53,14 @@ function sessionEnded(hostKey: string): void {
   forgetOtherServerRead(hostKey)
   useGrokBotsStore.getState().forgetHost(hostKey)
   if (isWindowServer(hostKey)) clearWindowSessionFacts()
-  // Nobody signed in after it: nothing to read, nothing sent.
-  if (!tokenFor(hostKey)) return
-  // After the change's other listeners (a reset of its own, a socket's).
+  // Nobody usable signed in after it: nothing to read, nothing sent. (A
+  // later sign-in, a new password or a token renewed by hand is a session
+  // change of its own, and reads again then.)
+  if (!usableLogin(hostKey)) return
+  // After the change's other listeners (a reset of its own, a socket's),
+  // and only if the login is still usable then.
   setTimeout(() => {
-    if (changes.get(hostKey) !== change || !tokenFor(hostKey)) return
+    if (changes.get(hostKey) !== change || !usableLogin(hostKey)) return
     if (isWindowServer(hostKey)) {
       readWindowSessionFacts()
     } else {

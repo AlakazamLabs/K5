@@ -2919,6 +2919,9 @@ export function subscribeToActiveState(scope: ServerScope): UnsubscribeFn {
     }
 
     ws.onmessage = (ev) => {
+      // Unsubscribed (the window moved to another server or login): a
+      // frame the old socket still delivers is the old one's.
+      if (stopped) return
       const raw = typeof ev.data === 'string' ? ev.data : null
       if (raw === null) return
       let msg: SessionEventMessage

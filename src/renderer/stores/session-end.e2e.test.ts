@@ -10,7 +10,7 @@
 // its activity and unread go with an ended session, and are read again for
 // the login that stands next, with or without a socket saying hello.
 
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The keychain holds Alice's saved password (the one she signed in with).
 vi.mock('@tauri-apps/api/core', () => ({
@@ -168,6 +168,69 @@ describe('a server’s session ends, through the real stores', () => {
   })
 })
 
+describe('another server: the pool says the login ended, then a new login stands: read once for it', () => {
+  // The saved logins are in memory (the keychain answered), so a check of a
+  // remembered server with no token reads it at once.
+  beforeAll(async () => {
+    await useConnectHostStore.getState().hydrateFromDisk().catch(() => {})
+  })
+  const tick = async () => {
+    await new Promise((r) => setTimeout(r, 0))
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  }
+  const summariesFor = (token: string) =>
+    fetchMock.mock.calls.filter(([url]) => {
+      const u = new URL(String(url))
+      return u.pathname === '/cli/presence/summary' && u.searchParams.get('token') === token
+    }).length
+
+  it('guard: 401, the saved password refused (the pool says signin-required, the token gone), Bob by hand: read once for him', async () => {
+    sessionsOnB.clear()
+    alicePassword = 'changed'
+    await hostPool.check(KEY)
+    expect(useConnectHostStore.getState().hosts[0]!.token).toBe('')
+    // The next check (the poll) says so for the login held now: none.
+    await hostPool.check(KEY)
+    expect(hostPool.entry(KEY)?.auth).toBe('signin-required')
+    fetchMock.mockClear()
+    sessionsOnB.set('tok-bob', 'bob')
+    useConnectHostStore.setState({ hosts: [host('', 'bob')] } as never)
+    useConnectHostStore.getState().setHostToken('b', 'tok-bob', { signIn: true })
+    await tick()
+    expect(summariesFor('tok-bob')).toBe(1)
+  })
+
+  it('the pool says rotate-required (a temporary password), then the new full token: read once for it', async () => {
+    hostPool.store.setState((st) => ({ entries: { ...st.entries, [KEY]: { ...st.entries[KEY]!, auth: 'ok' } } }))
+    useConnectHostStore.getState().setHostToken('b', 'tok-temp', { restricted: true })
+    // The pool's word about that login (as its sign-in writes it).
+    sessionsOnB.set('tok-temp', 'alice')
+    await hostPool.check(KEY)
+    hostPool.store.setState((st) => ({ entries: { ...st.entries, [KEY]: { ...st.entries[KEY]!, auth: 'rotate-required' } } }))
+    expect(hostPool.entry(KEY)?.auth).toBe('rotate-required')
+    fetchMock.mockClear()
+    sessionsOnB.set('tok-full', 'alice')
+    useConnectHostStore.getState().setHostToken('b', 'tok-full', { signIn: true })
+    await tick()
+    expect(summariesFor('tok-full')).toBe(1)
+  })
+
+  it('guard: a server with no token from the start (the pool says signin-required), then a sign-in: read once for it', async () => {
+    // Its saved password is no longer right: no sign-in by itself.
+    alicePassword = 'changed'
+    useConnectHostStore.setState({ hosts: [host('', 'alice')] } as never)
+    hostPool.syncLogins()
+    await hostPool.check(KEY)
+    await hostPool.check(KEY)
+    expect(hostPool.entry(KEY)?.auth).toBe('signin-required')
+    fetchMock.mockClear()
+    sessionsOnB.set('tok-new', 'alice')
+    useConnectHostStore.getState().setHostToken('b', 'tok-new', { signIn: true })
+    await tick()
+    expect(summariesFor('tok-new')).toBe(1)
+  })
+})
+
 describe('the window’s own server’s session ends, through the real stores', () => {
   const seedOwn = (): void => {
     __seedActivityForTests(primaryScope(), {
@@ -269,6 +332,45 @@ describe('a login stands again after the session ended: read again for it', () =
     await tick()
     expect([...activityStore(primaryScope()).getState().workspaces.values()].map((w) => w.projectId)).toEqual(['pd'])
     expect(Object.keys(useUnreadStore.getState().byKey)).toEqual(['thread:c-bob'])
+    detach()
+  })
+
+  it('guard: signed out in another window (its token still here): nothing of hers is read again; signing in again reads for the new login', async () => {
+    const detach = await aliceOnTheWindowServer()
+    vi.mocked(daemonCliGet).mockClear()
+    hostPool.noteSignedOut(KEY)
+    await tick()
+    expect(useConnectHostStore.getState().hosts[0]!.token).toBe('tok-alice')
+    expect(ownReads()).toBe(0)
+    expect(activityStore(primaryScope()).getState().workspaces.size).toBe(0)
+    own.answers = { 'activity/snapshot': waitsIn('pd'), 'thread/unread': { ok: true, total: 1, waitingTotal: 1, byConversation: [thread('c-again')] } }
+    useConnectHostStore.getState().setHostToken('b', 'tok-alice-again', { signIn: true })
+    await tick()
+    expect([...activityStore(primaryScope()).getState().workspaces.values()].map((w) => w.projectId)).toEqual(['pd'])
+    expect(Object.keys(useUnreadStore.getState().byKey)).toEqual(['thread:c-again'])
+    detach()
+  })
+
+  it('guard: kicked (4001) on the window’s own server: nothing is read again', async () => {
+    const detach = await aliceOnTheWindowServer()
+    vi.mocked(daemonCliGet).mockClear()
+    hostPool.noteSocketClose(KEY, 4001)
+    await tick()
+    expect(ownReads()).toBe(0)
+    expect(Object.keys(useUnreadStore.getState().byKey)).toEqual([])
+    detach()
+  })
+
+  it('guard: a temporary password (must change it): nothing is read; the new password’s login is read again', async () => {
+    const detach = await aliceOnTheWindowServer()
+    vi.mocked(daemonCliGet).mockClear()
+    useConnectHostStore.getState().setHostToken('b', 'tok-temp', { restricted: true })
+    await tick()
+    expect(ownReads()).toBe(0)
+    own.answers = { 'activity/snapshot': waitsIn('pd'), 'thread/unread': { ok: true, total: 1, waitingTotal: 1, byConversation: [thread('c-new')] } }
+    useConnectHostStore.getState().setHostToken('b', 'tok-full', { signIn: true })
+    await tick()
+    expect(Object.keys(useUnreadStore.getState().byKey)).toEqual(['thread:c-new'])
     detach()
   })
 

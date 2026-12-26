@@ -312,6 +312,10 @@ const KICK_EVIDENCE_WINDOW_MS = 5_000
 export interface HostPool {
   readonly store: StoreApi<{ entries: Record<string, HostEntry> }>
   entry(hostKey: string): HostEntry | undefined
+  /** Is the entry's auth word about the login held now (its token)? A
+   *  signed-out, kicked or must-change word is about the token it saw; a
+   *  token since is another login, until it is checked. */
+  authIsForLogin(hostKey: string): boolean
   /** The status check: `/boot-status`, then whoami (role) and the presence
    *  summary with that server's own login. `bootOnly` skips the login half
    *  (the window's own server). Never throws. Single-flight per server: a
@@ -489,8 +493,13 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       ? 'signing-in'
       : 'signin-required'
 
+  /** Per server: the fingerprint of the token held when its auth was last
+   *  written (never the token). */
+  const authFor = new Map<string, string>()
   const write = (hostKey: string, patch: Partial<HostEntry>, opts?: { provisional?: boolean }): HostEntry => {
     if ('auth' in patch && opts?.provisional !== true) authRead.add(hostKey)
+    // Which login the auth word is about (its token's fingerprint).
+    if ('auth' in patch) authFor.set(hostKey, tokenFingerprint(tokenFor(hostKey)))
     const prev = read(hostKey)
     const next: HostEntry = { ...prev, ...patch, hostKey }
     // Home 0.43.2: the summary's activity fields live and die with
@@ -1031,6 +1040,10 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
   return {
     store,
     entry: (hostKey) => store.getState().entries[hostKey],
+    authIsForLogin: (hostKey) => {
+      const noted = authFor.get(hostKey)
+      return noted !== undefined && noted === tokenFingerprint(tokenFor(hostKey))
+    },
     check(hostKey, opts) {
       syncLogin(hostKey)
       const bootOnly = opts?.bootOnly === true
@@ -1140,6 +1153,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       newSession(hostKey)
       closes.delete(hostKey)
       authRead.delete(hostKey)
+      authFor.delete(hostKey)
       clearKeepAlive(hostKey)
       store.setState((s) => {
         if (!(hostKey in s.entries)) return s

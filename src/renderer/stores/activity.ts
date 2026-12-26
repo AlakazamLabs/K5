@@ -40,6 +40,8 @@ import { asArray } from '@/lib/as-array'
 import { perfCount } from '@/lib/perf/perf-count'
 import { rowWithAgentName, rowsOfWorkspace, sameWorkspace } from '@/stores/activity-index'
 import type { ServerScope } from '@/kessel/server-scope'
+import { connectedLoginHeld } from '@/lib/connected-login'
+import { useConnectHostStore } from '@/stores/connect-host'
 import {
   onActivityChanged,
   onAgentStatusChanged,
@@ -935,8 +937,12 @@ export function attachActivity(scope: ServerScope): () => void {
       screenTimers: new Map(),
       epoch: 0,
     }
+    // The window's own server with no login held (signed out, expired, a
+    // temporary password): a frame still arriving on the old socket is the
+    // old login's, and writes nothing.
+    const held = (): boolean => !scope.isPrimary || connectedLoginHeld(useConnectHostStore.getState())
     created.unsubs.push(
-      onActivityChanged(scope, (e) => onFrame(created, e)),
+      onActivityChanged(scope, (e) => held() && onFrame(created, e)),
       onAppHello(scope, () => {
         if (serverHasDaemonActivity(created)) void pullSnapshot(created)
         else void seedLegacy(created)
@@ -944,15 +950,15 @@ export function attachActivity(scope: ServerScope): () => void {
       onAppResync(scope, () => {
         if (serverHasDaemonActivity(created)) void pullSnapshot(created)
       }),
-      onSessionActivityChanged(scope, (e) => onLegacyObserver(created, e)),
-      onAgentStatusChanged(scope, (e) => onLegacyHook(created, e)),
+      onSessionActivityChanged(scope, (e) => held() && onLegacyObserver(created, e)),
+      onAgentStatusChanged(scope, (e) => held() && onLegacyHook(created, e)),
       onSessionAddedApp(scope, (e) => {
-        if (!legacyLive(created)) return
+        if (!held() || !legacyLive(created)) return
         learnLegacySession(created, e.agent_name, e.session_id, e.workspace_path)
         recomputeLegacy(created)
       }),
       onSessionRemovedApp(scope, (e) => {
-        if (!legacyLive(created)) return
+        if (!held() || !legacyLive(created)) return
         forgetLegacySession(created, e.agent_name)
         recomputeLegacy(created)
       }),

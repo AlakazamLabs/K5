@@ -35,6 +35,7 @@ import { create } from 'zustand'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { onDaemonConnected } from '@/lib/daemon-reconnect'
 import { activeHostKey, onActiveHostChange, useConnectHostStore } from '@/stores/connect-host'
+import { connectedLoginHeld } from '@/lib/connected-login'
 import {
   onAppHello,
   onReadStateChanged,
@@ -560,6 +561,9 @@ export function useAutoMarkRead(opts: {
 let eventsInitialized = false
 
 function applyFrame(e: ThreadReadEvent | ProjectReadEvent): void {
+  // No login held (signed out, expired, a temporary password): a frame
+  // still arriving on the old socket is the old login's.
+  if (!connectedLoginHeld(useConnectHostStore.getState())) return
   const entry = parseUnreadEntry(e, e.kind === 'thread_read' ? 'thread' : 'project')
   if (!entry) return
   useUnreadStore.getState().applyState(entry, parseTotals(e))

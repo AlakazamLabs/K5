@@ -44,7 +44,7 @@ export interface HostSessionSyncDeps {
   /** The window's own server key. */
   windowHostKey: () => string
   resolveToken: (hostId: string) => Promise<string | null>
-  setHostToken: (hostId: string, token: string, opts?: { silent?: boolean }) => void
+  setHostToken: (hostId: string, token: string, opts?: { silent?: boolean; signIn?: boolean }) => void
   dropSessionInMemory: (hostId: string) => void
   coord: Pick<LoginCoordinator, 'clearBlock'>
   pool: Pick<HostPool, 'noteSessionRefreshed' | 'noteSignedOut'> & Partial<Pick<HostPool, 'beginSilentLogin' | 'endSilentLogin'>>
@@ -101,7 +101,9 @@ export function createHostSessionSync(deps: HostSessionSyncDeps): HostSessionSyn
     const silent = event.silent === true
     const begun = silent ? deps.pool.beginSilentLogin?.(event.hostKey) : undefined
     try {
-      if (now.token !== token) deps.setHostToken(now.id, token, silent ? { silent: true } : undefined)
+      // A person's own sign-in in another window is one here too: on this
+      // window's own server its socket reconnects as the new person.
+      if (now.token !== token) deps.setHostToken(now.id, token, silent ? { silent: true } : { signIn: true })
     } finally {
       if (begun !== undefined) deps.pool.endSilentLogin?.(event.hostKey, begun)
     }

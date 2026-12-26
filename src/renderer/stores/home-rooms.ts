@@ -605,7 +605,10 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     if (!(store.getState().shown === address && pageVisible)) deps.tiers.hide(room.key)
     ka.setHot(deps.tiers.tier(room.key) === 'hot')
     await room.tabs.room.open()
-    if (current() && store.getState().entries[address]?.room === room) patch(address, { tabsReady: true })
+    // Closed meanwhile (its session ended, or it was closed and opened
+    // again): this room is disposed and nothing more is done with it.
+    if (!current() || store.getState().entries[address]?.room !== room) return opened
+    patch(address, { tabsReady: true })
     // The room's pinned Chat and Inbox tabs, as the window's own room gets
     // them after a workspace restore (R3). Agent names come from the room's
     // server (`agents/list`). A usable room saves them like B's own window

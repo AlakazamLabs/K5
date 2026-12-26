@@ -69,6 +69,8 @@ function harness() {
   const knownServers: string[] = []
   /** host key → knowServer waits on this (a server that answers late, or never). */
   const serverGates = new Map<string, Promise<void>>()
+  /** A room's tabs open (`room.tabs.room.open`) held until the test lets it go. */
+  const openGates = new Map<string, Promise<void>>()
   /** host key → how many project-list reads fail (with a passing error) before one answers. */
   const listFailures = new Map<string, number>()
   /** host key → its pool-state listeners (onServerChange). */
@@ -122,6 +124,7 @@ function harness() {
             open: async () => {
               fake.opened += 1
               fake.sockets += 1
+              await openGates.get(input.scope.hostKey)
             },
             ensurePinnedAgentTabForMode: (mode: string, path: string) => {
               fake.pinned.push([mode, path])
@@ -266,6 +269,7 @@ function harness() {
     revisionProbes,
     knownServers,
     serverGates,
+    openGates,
     listFailures,
     serverChange,
     failing,
@@ -1019,6 +1023,27 @@ describe('Home rooms (M4, M5)', () => {
     expect(fake.input.projects.getState().projects[0].workspaces.map((w) => w.id)).toEqual(['pb-ws', 'pb-wt'])
     await h.homeRooms.close('anna::b.test')
     expect(handlers.size).toBe(0)
+  })
+
+  it('guard: the session ends while a room is still opening: no throw, no pinned agent tabs, no keep-alive; another server’s open room stays', async () => {
+    await h.homeRooms.open(row('appa', 'c.test'), 'c.test')
+    const other = h.homeRooms.store.getState().entries['appa::c.test']
+    expect(other?.phase).toBe('open')
+    let letGo: () => void = () => {}
+    h.openGates.set('b.test', new Promise<void>((r) => (letGo = r)))
+    const opening = h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+    await vi.waitFor(() => expect(h.rooms.length).toBe(2))
+    const fake = h.rooms[1]
+    await h.homeRooms.onSessionEnded('b.test')
+    expect(fake.disposed).toBe(1)
+    const sentBefore = h.keepAlives.length
+    letGo()
+    await expect(opening).resolves.toBeTruthy()
+    expect(fake.pinned).toEqual([])
+    expect(h.keepAlives.length).toBe(sentBefore)
+    expect(h.homeRooms.store.getState().entries['anna::b.test']).toBeUndefined()
+    expect(h.homeRooms.store.getState().entries['appa::c.test']).toBe(other)
+    expect(h.rooms[0].disposed).toBe(0)
   })
 
   it('guard: a project list still on its way when the room closes (its session ended) repairs no Home row', async () => {
