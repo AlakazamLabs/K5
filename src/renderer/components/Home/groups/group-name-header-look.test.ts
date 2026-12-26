@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DRAWER_HEADER_BUTTON_CLASS, GLYPH_HEADER_BUTTON_CLASS } from '@/components/Layout/DrawerTabBarToggle'
 import { chamferCutFor } from '@/components/Thread/chamfer'
-import { GROUP_COUNT_TAG_CLASS } from '@/components/Sidebar/NavHeader'
+import { COUNT_TAG_CLASS } from '@/components/ui/CountTag'
 
 const repo = join(__dirname, '..', '..', '..', '..', '..')
 const strip = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, ' ')
@@ -90,7 +90,7 @@ describe('the glyph shape in CSS', () => {
 })
 
 type Rgb = [number, number, number]
-const LOOKS = [['terminal', 'charcoal'], ['terminal', 'paper'], ['glass', 'obsidian'], ['glass', 'veil']] as const
+const LOOKS = [['terminal', 'charcoal'], ['terminal', 'paper'], ['glass', 'obsidian'], ['glass', 'veil'], ['glass', 'yellow'], ['terminal', 'yellow']] as const
 
 function palette(style: string, id: string): Record<string, string> {
   const json = JSON.parse(readFileSync(join(repo, 'styles', style, 'palettes', `${id}.json`), 'utf8'))
@@ -120,15 +120,15 @@ function contrast(a: Rgb, b: Rgb): number {
 
 describe('the count tag', () => {
   it('a quiet wash and secondary text on the tokens, cut in Terminal, never shrinking', () => {
-    const c = GROUP_COUNT_TAG_CLASS.split(/\s+/)
+    const c = COUNT_TAG_CLASS.split(/\s+/)
     expect(c).toContain('flex-shrink-0')
     expect(c).toContain('bg-[var(--color-wash-2)]')
     expect(c).toContain('text-[var(--color-text-secondary)]')
     expect(c).toContain('rounded-[var(--radius-pill)]')
     expect(c).toContain('border-transparent')
     expect(c).toContain('tabular-nums')
-    expect(GROUP_COUNT_TAG_CLASS).not.toMatch(/#[0-9a-f]{3,6}\b|white\/|black\//i)
-    expect(header).toMatch(/<span className=\{GROUP_COUNT_TAG_CLASS\} data-k2-chamfer="chip"/)
+    expect(COUNT_TAG_CLASS).not.toMatch(/#[0-9a-f]{3,6}\b|white\/|black\//i)
+    expect(header).toMatch(/<CountTag count=\{count\} label=/)
   })
 
   it.each(LOOKS)('%s / %s: its text reads at 4.5:1 on the wash, on every nav ground', (style, id) => {

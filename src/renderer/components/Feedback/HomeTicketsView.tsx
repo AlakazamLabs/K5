@@ -52,6 +52,7 @@ import { TicketScopeProvider } from './ticket-scope'
 import { TicketClockContext, TicketNow, useTicketClock } from './ticket-clock'
 import { ticketListKeyTarget } from './TicketListBody'
 import { useKeptPageHidden } from '@/contexts/KeptPageContext'
+import { CountTag } from '@/components/ui/CountTag'
 
 /** The scope a Home ticket runs on: its server's Home ticket scope, pinned
  *  to that server by host key (`scopeForHost`), for every row, the window's
@@ -278,9 +279,7 @@ export function HomeTicketsView(): React.JSX.Element {
             style={{ height: PROJECT_BAR_ROW_HEIGHT }}
           >
             <span className="type-heading text-[var(--color-text-primary)]">Assigned to you</span>
-            <span data-testid="home-tickets-count" className="type-badge tabular-nums px-1.5 rounded-[var(--radius-pill)] bg-[var(--color-wash-2)]">
-              {shownCount}
-            </span>
+            <CountTag count={shownCount} data-testid="home-tickets-count" />
           </div>
           <div className="flex items-center px-2 pt-2 pb-1 flex-shrink-0">
             <SearchField

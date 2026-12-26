@@ -289,34 +289,6 @@ html[data-style="terminal"] .dsl-root .dsl-ny-ring { border-radius: 0; }
   background: var(--color-accent);
 }
 
-/* Terminal: the count chips beside ACTIVE and the focus group's name are one
-   box in both schemes (the wash, where today's white tint vanishes on
-   paper), cut as chips (data-k2-chamfer="chip", passed in here only) as
-   the picker beside them is cut. No edge, so the cut draws no line. */
-html[data-style="terminal"] .dsl-root [data-nav-count-tag],
-html[data-style="terminal"] .dsl-root [data-picker-count] {
-  background: var(--color-wash-2);
-  border-color: transparent;
-}
-
-/* Glass: the same two chips are the Glass badge (the badge radius on the
-   wash, which reads on the dark tile and on white alike), the digit centred
-   in the app's face. */
-html[data-style="glass"] .dsl-root [data-nav-count-tag],
-html[data-style="glass"] .dsl-root [data-picker-count] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 16px;
-  padding: 0 6px;
-  box-sizing: border-box;
-  border-radius: var(--radius-badge);
-  background: var(--color-wash-2);
-  font-family: inherit;
-  line-height: 1;
-}
-
 /* Terminal's open foot: the focus group picker draws the control edge
    (the cut draws it too), and its quiet hover fill. */
 html[data-style="terminal"] .dsl-root [data-dsl-picker-foot] [data-nav-picker] {

@@ -1,17 +1,13 @@
 // @vitest-environment jsdom
-// Two small counts a new person meets on the first screens, measured in the
-// four shipped looks: the number beside Active in the nav, and the work bar's
-// counts over the message box (files read, searches, files edited). Colours
+// The small counts a new person meets on the first screens, measured in the
+// four shipped looks: the work bar's over the message box (files read,
+// searches, files edited). (The count tag's: Home/groups/group-name-header-look.test.ts.)
+// Colours
 // come from the palettes, the mixes from the component's own CSS.
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
-import { NavCountTag } from './NavSection'
-import { PickerTriggerLabel } from './picker-label'
-
-afterEach(cleanup)
+import { describe, expect, it } from 'vitest'
 
 const repo = join(__dirname, '..', '..', '..', '..')
 const ZEN_DRAWER_CSS = readFileSync(join(repo, 'src/renderer/components/Zen/widgets/zen-activity-drawer.css'), 'utf8')
@@ -47,22 +43,6 @@ const found = (re: RegExp): string => {
   if (!m) throw new Error(`no rule for ${re}`)
   return m[1]
 }
-
-describe('the nav’s count tag', () => {
-  const classes = (el: Element | null): string[] => [...(el?.classList ?? [])]
-
-  it.each(LOOKS)('guard: its number reads at 4.5:1 on its own wash (%s %s)', (style, palette) => {
-    const tag = classes(render(<NavCountTag count={3} />).container.querySelector('[data-nav-count-tag]'))
-    expect(tag).toEqual(expect.arrayContaining(['text-[var(--color-text-secondary)]', 'bg-white/[0.06]']))
-    const wash = mix([255, 255, 255], rgb(colour(style, palette, 'bg-surface')), 0.06)
-    expect(contrast(rgb(colour(style, palette, 'text-secondary')), wash)).toBeGreaterThanOrEqual(4.5)
-  })
-
-  it('guard: the picker’s count is drawn the same', () => {
-    const count = classes(render(<PickerTriggerLabel name="Work" count={3} />).container.querySelector('[data-picker-count]'))
-    expect(count).toEqual(expect.arrayContaining(['text-[var(--color-text-secondary)]', 'bg-white/[0.06]']))
-  })
-})
 
 describe('the work bar’s counts', () => {
   const fill = Number(found(/\.zen-drawer-tag \{[^}]*background: color-mix\(in srgb, var\(--zen-tag-hue\) (\d+)%, transparent\)/)) / 100

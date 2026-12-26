@@ -49,7 +49,6 @@ vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<o
 
 import { DesktopSidebarTiles } from './DesktopSidebarTiles'
 import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
-import { NavCountTag } from '@/components/Sidebar/NavSection'
 import { useProjectsStore } from '@/stores/projects'
 import { gridLayout } from '@/lib/desktop-mode/sidebar-tiles'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
@@ -169,31 +168,11 @@ describe('desktop sidebar tiles: the open sidebar shares its edges', () => {
     expect(plain.container.querySelector('[data-focus-group-trigger]')!.hasAttribute('data-k2-chamfer')).toBe(false)
   })
 
-  it('guard: Terminal: the count chips beside ACTIVE and the group name are one cut box in both schemes', () => {
-    const rules = tilesCss()
-    const rule = rules.find(
-      ([sel]) =>
-        sel.split(',').some((p) => p.includes('html[data-style="terminal"]') && p.includes('.dsl-root') && p.includes('[data-nav-count-tag]')) &&
-        sel.split(',').some((p) => p.includes('html[data-style="terminal"]') && p.includes('.dsl-root') && p.includes('[data-picker-count]')),
-    )
-    expect(rule, 'a Terminal rule for both chips').toBeTruthy()
-    const body = rule![1]
-    expect(body).toMatch(/background:\s*var\(--color-wash-2\)/)
-    expect(body).toMatch(/border-color:\s*transparent/)
-    // The cut is the shared chamfer's chip cut, asked for here only.
-    expect(body).not.toContain('clip-path')
-    expect(noComments(read('DesktopSidebarTiles.tsx'))).toContain('<ActiveBar cutCount />')
+  it('guard: the counts beside ACTIVE and the group name are the shared count tag, with no look of their own here', () => {
     groupsOn()
     const { container } = render(<DesktopSidebarTiles />)
-    expect(container.querySelector('[data-dsl-picker-foot] [data-picker-count]')!.getAttribute('data-k2-chamfer')).toBe('chip')
-    cleanup()
-    const tag = render(<NavCountTag count={3} />).container.querySelector('[data-nav-count-tag]')!
-    expect(tag.hasAttribute('data-k2-chamfer')).toBe(false)
-    cleanup()
-    expect(render(<NavCountTag count={3} cut />).container.querySelector('[data-nav-count-tag]')!.getAttribute('data-k2-chamfer')).toBe('chip')
-    cleanup()
-    const plain = render(<FocusGroupDropdown options={[{ id: 'g1', name: 'Studio work', count: 2 }]} value="g1" onChange={() => {}} />)
-    expect(plain.container.querySelector('[data-picker-count]')!.hasAttribute('data-k2-chamfer')).toBe(false)
+    expect(container.querySelector('[data-dsl-picker-foot] [data-picker-count]')!.hasAttribute('data-count-tag')).toBe(true)
+    expect(tilesCss().filter(([sel]) => /data-(count-tag|picker-count)/.test(sel))).toEqual([])
   })
 })
 
@@ -342,19 +321,7 @@ const ruleFor = (look: string, parts: string[]): string | undefined =>
     parts.every((want) => sel.split(',').some((p) => p.includes(`html[data-style="${look}"]`) && p.includes('.dsl-root') && p.includes(want))),
   )?.[1]
 
-describe('desktop sidebar tiles: the foot and the count chips', () => {
-  it("guard: Glass: the count chips beside ACTIVE and the group name are the Glass badge, the digit centred", () => {
-    const body = ruleFor('glass', ['[data-nav-count-tag]', '[data-picker-count]'])
-    expect(body, 'a Glass rule for both chips').toBeTruthy()
-    expect(body).toMatch(/border-radius:\s*var\(--radius-badge\)/)
-    expect(body).toMatch(/background:\s*var\(--color-wash-2\)/)
-    expect(body).toMatch(/display:\s*inline-flex/)
-    expect(body).toMatch(/align-items:\s*center/)
-    expect(body).toMatch(/justify-content:\s*center/)
-    expect(body).toMatch(/line-height:\s*1(;|\s|$)/)
-    expect(body).toMatch(/font-family:\s*inherit/)
-  })
-
+describe('desktop sidebar tiles: the foot', () => {
   it("guard: Terminal: the open foot's picker draws the control edge", () => {
     const body = ruleFor('terminal', ['[data-dsl-picker-foot] [data-nav-picker]'])
     expect(body, "a Terminal rule for the foot's picker").toBeTruthy()

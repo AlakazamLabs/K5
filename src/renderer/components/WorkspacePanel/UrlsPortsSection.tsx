@@ -42,6 +42,7 @@ import { scopeMayWrite, scopedKey } from '@/kessel/server-scope'
 import { appServiceIds } from './workspace-apps'
 import { DRAWER_SECTION_HEADER } from './drawer-section'
 import { useTip } from '@/lib/tip'
+import { CountTag } from '@/components/ui/CountTag'
 
 const DETAILS_BTN =
   'px-2 py-0.5 text-[9px] font-medium text-[var(--color-on-accent)] bg-[var(--color-accent)] hover:opacity-90 transition-opacity no-drag cursor-pointer flex-shrink-0'
@@ -311,9 +312,7 @@ export function UrlsPortsSection({ projectId }: { projectId: string }): React.JS
           </svg>
           Published
           {rowCount > 0 && (
-            <span className="text-[9px] tabular-nums font-medium px-1 py-0.5 bg-[var(--color-wash-1)] text-[var(--color-text-muted)]">
-              {rowCount}
-            </span>
+            <CountTag count={rowCount} />
           )}
         </span>
       </button>

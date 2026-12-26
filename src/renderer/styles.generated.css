@@ -1822,11 +1822,6 @@ html[data-style="glass"][data-squircle="native"]:not([data-zen-root]) {
   font-size: var(--type-md);
   font-weight: 500;
 }
-[data-style="glass"] [data-nav-picker] [data-picker-count]:not([data-zen-root] *) {
-  border-radius: var(--radius-pill);
-  font-family: inherit;
-  padding: 1px 7px;
-}
 /* The Home menu: the same raised tile as every menu, a little off its pill,
    and no empty colour-dot column. */
 [data-style="glass"] :is([data-home-picker-menu], [data-focus-group-menu])[data-placement="down"]:not([data-zen-root] *) { margin-top: 4px; }

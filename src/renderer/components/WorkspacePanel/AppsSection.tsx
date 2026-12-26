@@ -21,6 +21,7 @@ import {
   type WorkspaceApp,
 } from './workspace-apps'
 import { useTip } from '@/lib/tip'
+import { CountTag } from '@/components/ui/CountTag'
 
 // Apps: a collapsible Workspace-drawer section listing the Apps this
 // workspace's agent maintains (agents oversee
@@ -170,9 +171,7 @@ export function AppsSection({ projectId }: { projectId: string }): React.JSX.Ele
           <AppsIcon size={DRAWER_HEADER_GLYPH_PX} className="text-[var(--color-accent)] flex-shrink-0" />
           Apps
           {count > 0 && (
-            <span className="text-[9px] tabular-nums font-medium px-1 py-0.5 bg-[var(--color-wash-1)] text-[var(--color-text-muted)]">
-              {count}
-            </span>
+            <CountTag count={count} />
           )}
         </span>
         {/* Settings → Apps is the window's server's (as Connected Agents' cog). */}
@@ -296,14 +295,12 @@ function AppRow({
             {addr.first}
           </button>
           {addr.more > 0 ? (
-            <span
-              className="flex-shrink-0 text-[9px] tabular-nums font-medium px-1 py-0.5 bg-[var(--color-wash-1)] text-[var(--color-text-muted)]"
+            <CountTag
+              count={`+${addr.more}`}
+              label={`${addr.more} more ${addr.more === 1 ? 'address' : 'addresses'}: ${addr.all.slice(1).join(', ')}`}
               title={tip(everyAddress)}
-              aria-label={`${addr.more} more ${addr.more === 1 ? 'address' : 'addresses'}: ${addr.all.slice(1).join(', ')}`}
               data-testid="app-more-hosts"
-            >
-              +{addr.more}
-            </span>
+            />
           ) : null}
         </div>
       ) : null}

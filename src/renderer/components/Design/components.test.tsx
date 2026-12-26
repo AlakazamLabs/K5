@@ -189,7 +189,7 @@ describe('NoteTray', () => {
     expect(first.querySelector('[data-k2-icon="trash-2"]')).toBeTruthy()
     // The count tag, nav style; the limit is never shown.
     expect(screen.getByTestId('design-note-count').textContent).toBe('2')
-    expect(screen.getByTestId('design-note-count').hasAttribute('data-nav-count-tag')).toBe(true)
+    expect(screen.getByTestId('design-note-count').hasAttribute('data-count-tag')).toBe(true)
     expect(screen.getByTestId('design-tray').textContent).not.toContain('9')
     // The tile shows its kind.
     expect(first.querySelector('[data-testid="design-tile-kind"]')?.getAttribute('data-kind')).toBe('change')

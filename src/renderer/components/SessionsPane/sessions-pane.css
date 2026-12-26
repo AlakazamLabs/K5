@@ -30,15 +30,6 @@ html:not([data-style="glass"]) [data-sessions-pane] {
   padding: 0 8px 0 14px;
 }
 [data-sessions-head] [data-sessions-title] { font-size: 13px; font-weight: 600; }
-[data-sessions-head] [data-sessions-count] {
-  font-size: 11px;
-  line-height: 16px;
-  padding: 0 6px;
-  border-radius: var(--radius-badge);
-  background: var(--color-wash-2);
-  color: var(--color-text-secondary);
-  font-variant-numeric: tabular-nums;
-}
 [data-sessions-head] [data-sessions-spacer] { flex: 1; }
 [data-sessions-icon-button] {
   width: 26px;

@@ -22,6 +22,7 @@ import { GroupGlyph } from './GroupGlyph'
 import type { GroupBarItem } from './HomeGroupBar'
 import { GROUP_DIALOG_FOOT_CLASS } from './group-bar-look'
 import { GROUPS_LABEL, NEW_GROUP_LABEL } from './group-copy'
+import { CountTag } from '@/components/ui/CountTag'
 
 export interface GroupListProps {
   groups: readonly GroupBarItem[]
@@ -200,13 +201,7 @@ export default function GroupList({
                     </span>
                   )}
                   {g.count !== undefined && (
-                    <span
-                      aria-hidden="true"
-                      data-group-list-count=""
-                      className={`flex-shrink-0 text-[10px] font-normal tabular-nums ${lit ? 'text-[var(--color-text-secondary)]' : 'text-[var(--color-text-muted)]'}`}
-                    >
-                      {g.count}
-                    </span>
+                    <CountTag count={g.count} aria-hidden="true" data-group-list-count="" />
                   )}
                   {drill && (
                     <ChevronRightIcon size={14} strokeWidth={K2_ICON_STROKE} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true" className="flex-shrink-0 text-[var(--color-text-muted)]" />

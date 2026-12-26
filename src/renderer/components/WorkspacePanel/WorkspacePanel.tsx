@@ -27,6 +27,7 @@ import { InboxIcon, WikiIcon } from '@/components/icons/K2Icons'
 import { DRAWER_HEADER_GLYPH_PX } from './drawer-glyph'
 import { DRAWER_SECTION_HEADER } from './drawer-section'
 import { useTip } from '@/lib/tip'
+import { CountTag } from '@/components/ui/CountTag'
 
 // Phase 2.1c Item 2 — `WorkItem` interface removed. The badge fetch
 // now uses `invoke<number>('k2_inbox_count', ...)` so the only
@@ -261,9 +262,7 @@ export default function WorkspacePanel(): React.JSX.Element {
           </svg>
           Worktrees
           {worktrees.length > 0 && (
-            <span className="text-[9px] tabular-nums font-medium px-1 py-0.5 bg-[var(--color-wash-1)] text-[var(--color-text-muted)]">
-              {worktrees.length}
-            </span>
+            <CountTag count={worktrees.length} />
           )}
         </span>
         <span

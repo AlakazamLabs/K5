@@ -25,6 +25,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useSidebarStore } from '@/stores/sidebar'
 import { useSetupNotFinished } from '@/stores/first-run'
 import { useTip } from '@/lib/tip'
+import { CountTag } from '@/components/ui/CountTag'
 
 /** « in the top row. Gone until setup is
  *  finished (every Get started step done or skipped), when ⌘B can't
@@ -49,14 +50,6 @@ export function NavCollapseHeaderButton(): React.JSX.Element | null {
   )
 }
 
-/** The count tag: the nav's count-tag look (the Agents nav's `NavCountTag`,
- *  a plain number) on the theme's tokens, so it reads in light schemes too:
- *  the quiet wash (`--color-wash-2`) under secondary text, a pill in Glass
- *  and a chip cut in Terminal (`data-k2-chamfer="chip"`; the transparent
- *  border keeps the cut's diagonal edge invisible). */
-export const GROUP_COUNT_TAG_CLASS =
-  'flex-shrink-0 rounded-[var(--radius-pill)] border border-transparent bg-[var(--color-wash-2)] px-1.5 type-hint font-medium leading-4 tabular-nums text-[var(--color-text-secondary)]'
-
 export function NavHeader({
   name,
   count,
@@ -78,9 +71,7 @@ export function NavHeader({
         <span className="min-w-0 truncate type-heading text-[var(--color-text-primary)]" data-group-name="" data-picker-name="" title={tip(name)}>
           {name}
         </span>
-        <span className={GROUP_COUNT_TAG_CLASS} data-k2-chamfer="chip" aria-label={`${count} agents`} data-group-count="" data-picker-count="">
-          {count}
-        </span>
+        <CountTag count={count} label={`${count} agents`} data-group-count="" data-picker-count="" />
       </span>
       <DrawerHeaderButton label={label} shape="glyph" data-rail-part="edit" onClick={() => onClick()} {...moreAttrs}>
         <RailGlyph>

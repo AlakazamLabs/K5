@@ -12,10 +12,11 @@
 
 import { useState } from 'react'
 import { ArrowUpIcon, PencilIcon, TrashIcon } from '@/components/icons/K2Icons'
-import { NAV_SECTION_HOVER_CLASS, NavCountTag, NavSectionChevron, NavSectionLabel } from '@/components/Sidebar/NavSection'
+import { NAV_SECTION_HOVER_CLASS, NavSectionChevron, NavSectionLabel } from '@/components/Sidebar/NavSection'
 import { elementChipLabel } from './NotePopover'
 import type { DesignNoteDraft } from './types'
 import { useTip } from '@/lib/tip'
+import { CountTag } from '@/components/ui/CountTag'
 
 export interface NoteTrayProps {
   notes: readonly DesignNoteDraft[]
@@ -78,7 +79,7 @@ export function NoteTray({
           className={`flex min-w-0 flex-1 items-center gap-1.5 self-stretch pr-[11px] text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS}`}
         >
           <NavSectionLabel>Notes</NavSectionLabel>
-          <NavCountTag count={notes.length} testId="design-note-count" />
+          <CountTag count={notes.length} data-testid="design-note-count" />
           <span className="flex-1" />
           <NavSectionChevron collapsed={collapsed} />
         </button>

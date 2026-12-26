@@ -69,6 +69,7 @@ import { DrawerToggleButton } from '@/components/Layout/DrawerTabBarToggle'
 import { useKeptPageHidden } from '@/contexts/KeptPageContext'
 import { anchoredMenuOpen } from '@/hooks/anchored-menu-open'
 import { TicketClockContext, TicketNow, useTicketClock } from './ticket-clock'
+import { CountTag } from '@/components/ui/CountTag'
 
 export interface TicketBoardProps {
   /** Rows to show (the caller's own scoping — workspace filter, project
@@ -371,9 +372,7 @@ export function TicketBoard({
               <span className="inline-flex items-center gap-1.5">
                 <span>{s.label}</span>{' '}
                 {countsKnown(s.value) && (
-                  <span data-scope-count="" className="type-badge tabular-nums px-1.5 rounded-[var(--radius-pill)] bg-[var(--color-wash-2)]">
-                    {scopeCounts[s.value]}
-                  </span>
+                  <CountTag count={scopeCounts[s.value]} data-scope-count="" />
                 )}
               </span>
             ),

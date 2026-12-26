@@ -460,7 +460,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
       </div>
 
       {/* Today's Active drawer. */}
-      <ActiveBar cutCount />
+      <ActiveBar />
 
       {/* Workspace limit warning (as today's nav). */}
       {!picker.enabled && projects.length >= 15 && (

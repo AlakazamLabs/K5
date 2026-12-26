@@ -72,6 +72,7 @@ import {
 } from './wiki-api'
 import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
 import { useTip } from '@/lib/tip'
+import { CountTag } from '@/components/ui/CountTag'
 
 /** The 3D chunk failed to load (F5), as opposed to the 3D view crashing (F6). */
 class Wiki3dLoadError extends Error {}
@@ -718,9 +719,7 @@ export default function WikiPage(): React.JSX.Element | null {
             title={tip('Notes matching the current scope and search')}
           >
             <span>Articles</span>
-            <span className="inline-flex items-center justify-center min-w-[1.25rem] px-1.5 py-0.5 text-[10px] font-medium tabular-nums border border-[var(--color-border)] bg-white/[0.06] text-[var(--color-text-secondary)]">
-              {articleCount}
-            </span>
+            <CountTag count={articleCount} />
           </div>
         )}
 

@@ -15,6 +15,7 @@ import { ApiIcon } from '@/components/icons/K2Icons'
 import { DRAWER_HEADER_GLYPH_PX } from './drawer-glyph'
 import { DRAWER_SECTION_HEADER } from './drawer-section'
 import { useTip } from '@/lib/tip'
+import { CountTag } from '@/components/ui/CountTag'
 
 type ListResponse = { keys?: ApiKeyRow[] }
 
@@ -102,9 +103,7 @@ export function WorkspaceApiSection({
           <ApiIcon size={DRAWER_HEADER_GLYPH_PX} className="text-[var(--color-accent)] flex-shrink-0" />
           API
           {activeCount > 0 && (
-            <span className="text-[9px] tabular-nums font-medium px-1 py-0.5 bg-[var(--color-wash-1)] text-[var(--color-text-muted)]">
-              {activeCount}
-            </span>
+            <CountTag count={activeCount} />
           )}
         </span>
         {/* Workspace settings are the window's server's (plan decision 6). */}

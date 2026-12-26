@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
-import { NAV_SECTION_HOVER_CLASS, NavCountTag, NavSectionChevron, NavSectionLabel } from './NavSection'
+import { NAV_SECTION_HOVER_CLASS, NavSectionChevron, NavSectionLabel } from './NavSection'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { useSettingsStore } from '@/stores/settings'
@@ -52,6 +52,7 @@ import { RailMoreButton } from '@/components/Layout/RailButton'
 import { RailRule } from '@/components/Layout/RailRule'
 import { RailUnreadDot, pictureName, pictureNeedsYou, type RowPicture } from './rail-picture'
 import { showTitleIfCutOff } from '@/lib/cut-off-title'
+import { CountTag } from '@/components/ui/CountTag'
 
 // ── Nav-visible worktrees (DB-backed via workspace.navVisible field) ─────────
 
@@ -704,7 +705,7 @@ export default function Sidebar(): React.JSX.Element {
             aria-controls="sidebar-agents-pinned-content"
           >
             <NavSectionLabel>Pinned</NavSectionLabel>
-            <NavCountTag count={pinnedProjects.length} />
+            <CountTag count={pinnedProjects.length} />
             {/* Beside « a narrow nav has no room for it. */}
             <span className={over ? 'contents' : 'flex items-center whitespace-nowrap @max-[12.5rem]:hidden'}>
               <ShortcutRangeHint combo={useTerminalSettingsStore.getState().shortcutLayout === 'cmd-active-cmdshift-pinned' ? '⌥⌘ 1-9' : '⌘ 1-9'} />

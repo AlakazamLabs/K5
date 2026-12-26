@@ -27,7 +27,7 @@ import { dismissMidTaskConfirm, paneMidTask } from '@/lib/pane-dismiss'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import ProjectAvatar from './ProjectAvatar'
 import { ShortcutRangeHint } from './ShortcutRangeHint'
-import { NAV_SECTION_HOVER_CLASS, NavCountTag, NavSectionChevron, NavSectionLabel } from './NavSection'
+import { NAV_SECTION_HOVER_CLASS, NavSectionChevron, NavSectionLabel } from './NavSection'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import { primaryScope } from '@/kessel/server-scope'
 import { create } from 'zustand'
@@ -37,6 +37,7 @@ import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
 import { RailRule } from '@/components/Layout/RailRule'
 import { RowDropLine, reorderedZoneIds, useRowDragReorder } from './row-drag-reorder'
 import { ACTIVE_ROW_TEXT_INSET, keyboardMoveGap, movedAnnouncement } from './active-pins-reorder'
+import { CountTag } from '@/components/ui/CountTag'
 
 const TWENTY_FOUR_HOURS = 24 * 60 * 60
 
@@ -420,9 +421,7 @@ export function ActiveBarItem({
  *  pinned sidebar, its tiles and the collapsed one agree. */
 export const useActiveBarFold = create(() => ({ folded: false }))
 
-/** `cutCount`: the count chip takes Terminal's chip cut (Desktop mode's
- *  sidebar); without it the drawer is today's. */
-export default function ActiveBar({ cutCount = false }: { cutCount?: boolean } = {}): React.JSX.Element | null {
+export default function ActiveBar(): React.JSX.Element | null {
   const items = useActiveBarItems()
   const activeProjectId = useProjectsStore((s) => s.activeProjectId)
   const setActiveWorkspace = useProjectsStore((s) => s.setActiveWorkspace)
@@ -599,7 +598,7 @@ export default function ActiveBar({ cutCount = false }: { cutCount?: boolean } =
         onClick={() => useActiveBarFold.setState((s) => ({ folded: !s.folded }))}
       >
         <NavSectionLabel>Active</NavSectionLabel>
-        <NavCountTag count={items.length} cut={cutCount} />
+        <CountTag count={items.length} />
         <ShortcutRangeHint combo={shortcutLayout === 'cmd-active-cmdshift-pinned' ? '⌘ 1-9' : '⌥⌘ 1-9'} />
         <span className="flex-1" />
         <NavSectionChevron collapsed={collapsed} />

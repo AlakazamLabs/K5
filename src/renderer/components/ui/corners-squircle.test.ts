@@ -420,8 +420,8 @@ describe('continuous corners only where the engine draws them', () => {
     expect(glass.radius.thread.$value).toBe('calc(var(--radius-base) * 0.875)')
   })
 
-  it('guard: the reply bar and the sessions\' count take the shape too', () => {
-    for (const n of ['[data-thread-reply-bar]', '[data-sessions-count]']) expect([n, squircleCss.includes(n)]).toEqual([n, true])
+  it('guard: the reply bar and the count tag take the shape too', () => {
+    for (const n of ['[data-thread-reply-bar]', '[data-count-tag]']) expect([n, squircleCss.includes(n)]).toEqual([n, true])
   })
 
   // A round rectangle inside a squircle takes the round corner nearest it: a

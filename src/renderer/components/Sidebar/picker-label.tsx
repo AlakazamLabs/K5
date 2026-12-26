@@ -6,11 +6,10 @@
 // at the right. A cut-off name shows in full on hover, tips on or off.
 
 import { showTitleIfCutOff } from '@/lib/cut-off-title'
+import { CountTag } from '@/components/ui/CountTag'
 
-/** The picker button's label: name, then the count chip. `cut`: the chip
- *  takes Terminal's chip cut (Desktop mode's sidebar foot, whose picker is
- *  cut); without it the chip is today's. */
-export function PickerTriggerLabel({ name, count, cut = false }: { name: string; count?: number; cut?: boolean }): React.JSX.Element {
+/** The picker button's label: name, then its count. */
+export function PickerTriggerLabel({ name, count }: { name: string; count?: number }): React.JSX.Element {
   return (
     <span className="flex-1 min-w-0 flex items-center gap-1.5" data-picker-label="">
       <span
@@ -21,13 +20,7 @@ export function PickerTriggerLabel({ name, count, cut = false }: { name: string;
         {name}
       </span>
       {count !== undefined && (
-        <span
-          className="flex-shrink-0 text-[10px] text-[var(--color-text-secondary)] tabular-nums px-1.5 py-0.5 bg-white/[0.06] font-mono"
-          data-picker-count=""
-          data-k2-chamfer={cut ? 'chip' : undefined}
-        >
-          {count}
-        </span>
+        <CountTag count={count} data-picker-count="" />
       )}
     </span>
   )
@@ -41,9 +34,7 @@ export function PickerOptionLabel({ name, count }: { name: string; count?: numbe
         {name}
       </span>
       {count !== undefined && (
-        <span className="flex-shrink-0 text-[10px] text-[var(--color-text-muted)] tabular-nums" data-picker-count="">
-          {count}
-        </span>
+        <CountTag count={count} data-picker-count="" />
       )}
     </span>
   )

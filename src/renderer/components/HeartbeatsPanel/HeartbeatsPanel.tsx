@@ -10,6 +10,7 @@ import { SectionManageCog } from '@/components/WorkspacePanel/SectionManageCog'
 import { DRAWER_SECTION_HEADER } from '@/components/WorkspacePanel/drawer-section'
 import { scopedKey } from '@/kessel/server-scope'
 import { useTip } from '@/lib/tip'
+import { CountTag } from '@/components/ui/CountTag'
 
 /**
  * Heartbeats section — workspace-scoped audit surface for scheduled
@@ -168,9 +169,7 @@ export function HeartbeatsPanel(): React.JSX.Element {
               section inside the panel; counting them here would
               inflate the visible "you have N heartbeats" cue. */}
           {active.length > 0 && (
-            <span className="text-[9px] tabular-nums font-medium px-1 py-0.5 bg-[var(--color-wash-1)] text-[var(--color-text-muted)]">
-              {active.length}
-            </span>
+            <CountTag count={active.length} />
           )}
         </span>
         {/* Workspace settings open about the WINDOW's server: not from a

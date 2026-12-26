@@ -1677,6 +1677,34 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       await page.close()
     })
 
+  for (const [style, light, palette] of [['terminal', false, 'charcoal'], ['terminal', true, 'paper'], ['glass', false, 'obsidian'], ['glass', true, 'veil'], ['glass', false, 'yellow']] as const)
+    it(`guard: ${style}, ${palette}: every count tag in the sidebar is 4.5:1 and 18px high, at rest, with the pointer on the picker and with its menu open`, async () => {
+      const page = await open({ view: 'server', style, light, collapsed: false, active: ACTIVE, away: ['p9', 'p10'] })
+      await page.evaluate((p) => document.documentElement.setAttribute('data-palette', p), palette)
+      await page.waitForTimeout(400)
+      const all = async (when: string, least: number): Promise<void> => {
+        const n = await page.evaluate(() => {
+          const tags = Array.from(document.querySelectorAll('[data-count-tag]')).filter((t) => t.getBoundingClientRect().width > 0)
+          tags.forEach((t, i) => t.setAttribute('data-test-tag', String(i)))
+          return tags.length
+        })
+        expect(n, when).toBeGreaterThanOrEqual(least)
+        for (let i = 0; i < n; i++) {
+          const [ratio, h] = [await contrast(page, `[data-test-tag="${i}"]`), (await boxes(page, `[data-test-tag="${i}"]`))[0].h]
+          expect({ when, i, h, ok: ratio >= 4.5 }, String(ratio)).toEqual({ when, i, h: 18, ok: true })
+        }
+      }
+      await all('rest', 3)
+      await page.hover('[data-focus-group-trigger]')
+      await page.waitForTimeout(400)
+      await all('hover', 3)
+      await page.click('[data-focus-group-trigger]')
+      await page.waitForSelector('[data-focus-group-menu]')
+      await page.waitForTimeout(400)
+      await all('open', 4)
+      await page.close()
+    })
+
   it('guard: » pressed over the slid-out Server list: it opens for good, its lists glide up from where they were, and nothing under the pointer opens; with reduced motion they are there at once', async () => {
     for (const reduced of [false, true]) {
       const page = await open({ view: 'server', reduced, active: ['p1', 'p2'] })

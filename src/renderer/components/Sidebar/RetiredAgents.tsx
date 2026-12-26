@@ -10,8 +10,9 @@ import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
 import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
 import { useRetireRights } from '@/components/RetireAgentDialog/retire-rights'
 import { useTip } from '@/lib/tip'
-import { NAV_SECTION_HOVER_CLASS, NavCountTag, NavSectionChevron, NavSectionLabel } from './NavSection'
+import { NAV_SECTION_HOVER_CLASS, NavSectionChevron, NavSectionLabel } from './NavSection'
 import ProjectAvatar from './ProjectAvatar'
+import { CountTag } from '@/components/ui/CountTag'
 
 const OPEN_KEY = 'k2:sidebar:retiredOpen'
 
@@ -57,7 +58,7 @@ export default function RetiredAgents({
         className={`no-drag w-full flex items-center gap-1.5 pl-4 pr-[11px] py-2 text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS}`}
       >
         <NavSectionLabel>Retired</NavSectionLabel>
-        <NavCountTag count={retired.length} testId="retired-count" />
+        <CountTag count={retired.length} data-testid="retired-count" />
         <span className="flex-1" />
         <NavSectionChevron collapsed={!open} />
       </button>

@@ -12,6 +12,7 @@ import type { SessionItem, SessionsModel } from '@/lib/sessions-model'
 import { SessionRow, TrayRow, type SessionPictureOf } from './SessionRow'
 import { useTip } from '@/lib/tip'
 import { PRIMARY_FALLBACK } from '@/lib/primary-label'
+import { CountTag } from '@/components/ui/CountTag'
 import './sessions-pane.css'
 
 /** The rows a keyboard walks, in order (Other only while open). */
@@ -180,7 +181,7 @@ export function SessionsPaneView({
     <>
       <div data-sessions-head="">
         <span data-sessions-title="">Sessions</span>
-        <span data-sessions-count="">{model.all.length}</span>
+        <CountTag count={model.all.length} data-sessions-count="" />
         <span data-sessions-spacer="" />
         <button type="button" data-sessions-icon-button="" data-k2-chamfer="chip" title={tip('New session')} aria-label="New session" onClick={onNew}>
           <PlusIcon size={15} aria-hidden="true" />

@@ -1708,6 +1708,12 @@ html[data-style="terminal"] :is([data-k2-glyph-button]:focus-visible, .k2-sectio
 /* A section header's caret steps up as « does. */
 .k2-section-head:hover [data-nav-section-caret]:not([data-zen-root] *, [data-k2-thread-zen] *) { color: var(--color-text-secondary); }
 
+/* The count tag (ui/CountTag.tsx) on a lit control: its number steps up, as
+   the secondary ink falls under 4.5:1 there. On the accent it takes the
+   segment's own ink, and no wash, which would pale the accent under it. */
+:is([data-nav-picker]:is(:hover, [aria-expanded="true"]), [data-k2-menu-row]:is(:hover, [data-lit])) [data-count-tag]:not([data-zen-root] *) { color: var(--color-text-primary); }
+.k2-segment[aria-checked="true"] [data-count-tag]:not([data-zen-root] *) { color: inherit; background: transparent; }
+
 /* Line-2 chips on agent rows (project tags, the Home machine chip) in K2's
    square Style: chamfered rectangles, like the presence chips and the
    Thread. The cut follows the Thread's rule for a 14px

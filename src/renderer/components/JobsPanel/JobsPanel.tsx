@@ -14,6 +14,7 @@ import { JobGlyph, toneColor } from '@/components/Jobs/JobGlyph'
 import { JobSheet, ScheduleWords } from '@/components/Jobs/JobSheet'
 import { useNow } from '@/components/Jobs/useNow'
 import { useTip } from '@/lib/tip'
+import { CountTag } from '@/components/ui/CountTag'
 
 /**
  * The drawer's Jobs section (K2 Design, jobs-beside-heartbeats, as placed
@@ -79,9 +80,7 @@ export function JobsPanel(): React.JSX.Element | null {
             <ClockIcon size={12} />
           </span>
           Jobs
-          <span className="text-[9px] tabular-nums font-medium px-1 py-0.5 bg-[var(--color-wash-1)] text-[var(--color-text-muted)]" data-jobs-count="">
-            {list.jobs.length}
-          </span>
+          <CountTag count={list.jobs.length} data-jobs-count="" />
         </span>
         {/* Settings is about the window's server: no cog in a room on
             another server (as Heartbeats). */}
