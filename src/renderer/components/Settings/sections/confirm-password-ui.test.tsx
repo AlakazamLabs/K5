@@ -8,11 +8,14 @@
 // password so a password manager picks this site's entry.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react'
 
-const h = vi.hoisted(() => ({ post: vi.fn() }))
+const h = vi.hoisted(() => ({ post: vi.fn(), sentTo: [] as unknown[] }))
 vi.mock('@/lib/daemon-cli', () => ({
-  daemonCliPost: (_scope: unknown, route: string, body?: unknown) => h.post(route, body),
+  daemonCliPost: (scope: { connectionKey?: string }, route: string, body?: unknown) => {
+    h.sentTo.push([scope.connectionKey, route])
+    return h.post(route, body)
+  },
 }))
 
 import { ConfirmStep } from './DataSourceConfirm'
@@ -21,7 +24,10 @@ import type { ServerScope } from '@/kessel/server-scope'
 
 const PRIMARY = { id: 'primary', isPrimary: true, isRemote: false, hostKey: 'local', label: 'This computer' } as unknown as ServerScope
 
-beforeEach(() => h.post.mockReset())
+beforeEach(() => {
+  h.post.mockReset()
+  h.sentTo.length = 0
+})
 afterEach(() => cleanup())
 
 describe('the password confirm names the server and the login', () => {
@@ -67,5 +73,39 @@ describe('the password confirm names the server and the login', () => {
     expect(scopeServerName(PRIMARY)).toBeUndefined()
     expect(scopeServerName({ isPrimary: true, isRemote: true, hostKey: 'box.k2.dev', label: 'x' })).toBe('box.k2.dev')
     expect(scopeServerName({ isPrimary: false, isRemote: true, hostKey: 'box.k2.dev', label: 'Shop server' })).toBe('Shop server')
+  })
+})
+
+describe('a password goes only to the server its confirm began on', () => {
+  const server = (key: string, label: string): Record<string, unknown> => ({ id: 'primary', isPrimary: true, isRemote: true, hostKey: key, connectionKey: key, label })
+  const show = async (scope: Record<string, unknown>, onToken = vi.fn()): Promise<HTMLInputElement> => {
+    render(<ConfirmStep scope={scope as unknown as ServerScope} action="agent-access-on" secretId="x" label="x" onToken={onToken} onCancel={() => {}} />)
+    return (await screen.findByTestId('sources-confirm-password')) as HTMLInputElement
+  }
+  const send = (pw: HTMLInputElement): void => {
+    fireEvent.change(pw, { target: { value: 'typed' } })
+    fireEvent.submit(pw.form as HTMLFormElement)
+  }
+  beforeEach(() =>
+    // A server that says it is another one.
+    h.post.mockImplementation(async (route: string) =>
+      route === 'vault/confirm/start' ? { methods: ['owner-login-password'], server: 'orchard.example', login: 'ana' } : { token: 'tok' },
+    ),
+  )
+
+  it('a window that moved to a second server sends it to neither', async () => {
+    const scope = server('garden.example', 'Garden')
+    const onToken = vi.fn()
+    const pw = await show(scope, onToken)
+    Object.assign(scope, server('orchard.example', 'Orchard'))
+    await act(async () => send(pw))
+    expect(h.sentTo).toEqual([['garden.example', 'vault/confirm/start']])
+    expect(screen.getByRole('alert').textContent).toContain('moved to another server')
+    expect(onToken).not.toHaveBeenCalled()
+    cleanup()
+    // Started again, it goes to the second one.
+    send(await show(scope, onToken))
+    await waitFor(() => expect(onToken).toHaveBeenCalledWith('tok'))
+    expect(h.sentTo.at(-1)).toEqual(['orchard.example', 'vault/confirm/finish'])
   })
 })

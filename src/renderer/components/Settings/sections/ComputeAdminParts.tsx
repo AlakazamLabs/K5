@@ -32,7 +32,8 @@ import {
   type NodeHealthView,
 } from './compute-admin-api'
 import { touchIdOrPassword } from '@/lib/desktop-words'
-import { confirmPasswordLabel, LoginUsernameField, readConfirmIdentity, type ConfirmIdentity } from './confirm-password-ui'
+import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, readConfirmIdentity, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
+import { primaryScope } from '@/kessel/server-scope'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 import { NO_CONFIRM_YET, passwordMethodOf } from '@/lib/confirm-methods'
 
@@ -118,7 +119,7 @@ export function ApprovalsPanel({ onChanged, onCount }: { onChanged?: () => void;
   )
 }
 
-type ConfirmStep = { step: 'idle' } | { step: 'starting' } | { step: 'mac' } | { step: 'password'; method: string; who: ConfirmIdentity }
+type ConfirmStep = { step: 'idle' } | { step: 'starting' } | { step: 'mac' } | { step: 'password'; method: string; who: ConfirmIdentity; place: ConfirmPlace }
 
 function RequestCard({
   request: r,
@@ -165,6 +166,7 @@ function RequestCard({
       }
     }
     try {
+      const place = confirmPlace(primaryScope())
       const started = await startAdminConfirm(r.id)
       const { methods } = started
       if (methods.includes('local-auth')) {
@@ -174,7 +176,7 @@ function RequestCard({
       }
       const pw = passwordMethodOf(methods)
       if (pw) {
-        setConfirm({ step: 'password', method: pw, who: readConfirmIdentity(started) })
+        setConfirm({ step: 'password', method: pw, who: readConfirmIdentity(started), place })
         return
       }
       setConfirm({ step: 'idle' })
@@ -185,7 +187,7 @@ function RequestCard({
     }
   }
 
-  const submitPassword = async (method: string): Promise<void> => {
+  const submitPassword = async (method: string, place: ConfirmPlace): Promise<void> => {
     const el = pwRef.current
     if (!el) return
     const pw = el.value
@@ -193,6 +195,7 @@ function RequestCard({
     setHasPw(false)
     setError(null)
     try {
+      if (!place.still()) throw new Error(CONFIRM_MOVED)
       await finish(method, pw)
     } catch (e) {
       setConfirm({ step: 'idle' })
@@ -254,7 +257,7 @@ function RequestCard({
           className="flex flex-col gap-1.5 max-w-sm"
           onSubmit={(e) => {
             e.preventDefault()
-            void submitPassword(confirm.method)
+            void submitPassword(confirm.method, confirm.place)
           }}
         >
           <LoginUsernameField method={confirm.method} who={confirm.who} testId="compute-approve-username" />

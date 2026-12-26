@@ -22,7 +22,8 @@ import { siteLabel } from '@/components/SessionView/SecretCard'
 import { SettingDropdown, SETTING_ROW_HINT, SETTING_ROW_LABEL } from '../controls/SettingControls'
 import { RevealPanel } from './RevealPanel'
 import { AccessSheet as Sheet, CopyLine, DIALOG_FIELD as FIELD, DIALOG_LABEL as LABEL, DIALOG_MUTED as MUTED, FailedNote, Field } from './AccessDialogs'
-import { confirmPasswordLabel, LoginUsernameField, readConfirmIdentity, type ConfirmIdentity } from './confirm-password-ui'
+import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, readConfirmIdentity, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
+import { primaryScope } from '@/kessel/server-scope'
 import { fromBase64, toBase64, vaultApi, type VaultAuditRow, type VaultPreset, type VaultRecoveryChallenge, type VaultSecret } from './vault-api'
 import {
   ADD_KINDS,
@@ -194,6 +195,8 @@ type Ask =
  *  (`needsUser`), and `hasPw` waits for both. */
 function useVaultConfirm(action: string, secretId: string | undefined, label: string) {
   const [ask, setAsk] = useState<Ask>({ step: 'idle' })
+  /** The server this confirm began on. */
+  const place = useRef<ConfirmPlace | null>(null)
   const pwRef = useRef<HTMLInputElement>(null)
   const userRef = useRef<HTMLInputElement>(null)
   const [hasPw, setHasPw] = useState(false)
@@ -211,6 +214,7 @@ function useVaultConfirm(action: string, secretId: string | undefined, label: st
     return token
   }
   const begin = async (): Promise<string | null> => {
+    place.current = confirmPlace(primaryScope())
     setAsk({ step: 'asking' })
     try {
       const started = await vaultApi.confirmStart(action, secretId)
@@ -238,6 +242,7 @@ function useVaultConfirm(action: string, secretId: string | undefined, label: st
     setHasPw(false)
     const typed = userRef.current?.value.trim() || undefined
     const login = ask.method === 'owner-login-password' ? (ask.who.login ?? typed) : undefined
+    if (!place.current?.still()) throw new Error(CONFIRM_MOVED)
     const token = await finish(ask.method, pw, login)
     setAsk({ step: 'idle' })
     return token

@@ -53,6 +53,22 @@ export function scopeServerName(
   return scope.isRemote ? scope.hostKey : undefined
 }
 
+/** The server a confirm began on: is `scope` still it? The window's own
+ *  scope follows the window, so a password typed for one server must never
+ *  be sent by it to the next. */
+export interface ConfirmPlace {
+  still: () => boolean
+}
+
+export function confirmPlace(scope: Pick<ServerScope, 'id' | 'connectionKey'>): ConfirmPlace {
+  const now = (): string => `${scope.id}|${scope.connectionKey}`
+  const began = now()
+  return { still: () => now() === began }
+}
+
+/** Said when the window moved on before the password was sent. */
+export const CONFIRM_MOVED = 'This window moved to another server, so your password wasn\u2019t sent. Start again.'
+
 /** The hidden username beside the password field, for password managers.
  *  Nothing when the login isn't known (the vault password has none). */
 export function LoginUsernameField({ method, who, testId }: { method: string; who: ConfirmIdentity; testId?: string }): React.JSX.Element | null {

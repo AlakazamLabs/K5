@@ -10,7 +10,8 @@ import { AccessSheet, ConfirmSheet, DIALOG_FIELD, DIALOG_LABEL, DIALOG_MUTED } f
 import { RevealPanel } from './RevealPanel'
 import { REVEAL_SHOW_MS } from './vault-copy'
 import { finishSewConfirm, sewStateChip, startSewConfirm, type SewConfirmAction, type SewFailure } from './sew-api'
-import { confirmPasswordLabel, LoginUsernameField, type ConfirmIdentity } from './confirm-password-ui'
+import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
+import { primaryScope } from '@/kessel/server-scope'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { NO_CONFIRM_YET, passwordMethodOf } from '@/lib/confirm-methods'
 
@@ -170,7 +171,7 @@ export function OnceSecret({ title, note, secret, warning, onDone }: { title: st
   )
 }
 
-type ConfirmStep = { step: 'idle' } | { step: 'starting' } | { step: 'mac' } | { step: 'password'; method: string; who: ConfirmIdentity }
+type ConfirmStep = { step: 'idle' } | { step: 'starting' } | { step: 'mac' } | { step: 'password'; method: string; who: ConfirmIdentity; place: ConfirmPlace }
 
 interface Pending {
   action: SewConfirmAction
@@ -211,6 +212,7 @@ export function usePersonConfirm(): {
         setState({ step: 'starting' })
         void (async () => {
           try {
+            const place = confirmPlace(primaryScope())
             const { methods, who } = await startSewConfirm(action, secretId)
             if (methods.includes('local-auth')) {
               setState({ step: 'mac' })
@@ -222,7 +224,7 @@ export function usePersonConfirm(): {
             }
             const pw = passwordMethodOf(methods)
             if (pw) {
-              setState({ step: 'password', method: pw, who })
+              setState({ step: 'password', method: pw, who, place })
               return
             }
             throw new Error(NO_CONFIRM_YET)
@@ -236,7 +238,7 @@ export function usePersonConfirm(): {
     [],
   )
 
-  const submit = async (method: string): Promise<void> => {
+  const submit = async (method: string, place: ConfirmPlace): Promise<void> => {
     const p = pending.current
     const el = pwRef.current
     if (!p || !el) return
@@ -244,6 +246,7 @@ export function usePersonConfirm(): {
     el.value = ''
     setHasPw(false)
     try {
+      if (!place.still()) throw new Error(CONFIRM_MOVED)
       const { token } = await finishSewConfirm(p.action, p.secretId, method, p.label, password)
       setState({ step: 'idle' })
       pending.current = null
@@ -293,7 +296,7 @@ export function usePersonConfirm(): {
           id={formId}
           onSubmit={(e) => {
             e.preventDefault()
-            void submit(method)
+            void submit(method, state.place)
           }}
         >
           <LoginUsernameField method={method} who={state.who} testId="sew-confirm-username" />

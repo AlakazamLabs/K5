@@ -51,7 +51,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { SETTING_LIST_ROW_HOVER, SETTING_ROW_HINT, SETTING_ROW_LABEL, SETTING_SERVER_REASON, SettingsGroup, SettingsLoadState } from '../controls/SettingControls'
 import { AccessSheet, DIALOG_FIELD, Field } from './AccessDialogs'
 import { AppMonogram, StatusDot, type DotTone } from './apps-ui'
-import { confirmPasswordLabel, LoginUsernameField, readConfirmIdentity, scopeServerName, type ConfirmIdentity } from './confirm-password-ui'
+import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, readConfirmIdentity, scopeServerName, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { NO_CONFIRM_YET, passwordMethodOf } from '@/lib/confirm-methods'
 
@@ -417,6 +417,8 @@ function RequestCard({
   const [badPassword, setBadPassword] = useState(false)
   const [note, setNote] = useState('')
   const [who, setWho] = useState<ConfirmIdentity>(identity ?? {})
+  /** The server the confirm began on. */
+  const place = useRef<ConfirmPlace | null>(null)
   const firstStep = (): ConfirmStep => ({ step: 'review' })
   const pwRef = useRef<HTMLInputElement>(null)
   const [hasPw, setHasPw] = useState(false)
@@ -477,6 +479,7 @@ function RequestCard({
       // An older server still asks for a confirm: the old path below.
     }
     try {
+      place.current = confirmPlace(scope)
       const started = await vaultConfirmOn(scope).start(APP_APPROVE_CONFIRM_ACTION, r.id)
       const { methods } = started
       const named = readConfirmIdentity(started)
@@ -508,6 +511,7 @@ function RequestCard({
     setError(null)
     setBadPassword(false)
     try {
+      if (!place.current?.still()) throw new Error(CONFIRM_MOVED)
       if (!started) await vaultConfirmOn(scope).start(APP_APPROVE_CONFIRM_ACTION, r.id)
       await finish(method, pw)
     } catch (e) {

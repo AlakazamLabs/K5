@@ -13,7 +13,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { daemonCliPost } from '@/lib/daemon-cli'
 import type { ServerScope } from '@/kessel/server-scope'
 import { btn, input, muted, danger, sourcesErrorText } from './data-sources-ui'
-import { confirmPasswordLabel, LoginUsernameField, readConfirmIdentity, scopeServerName, type ConfirmIdentity } from './confirm-password-ui'
+import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, readConfirmIdentity, scopeServerName, type ConfirmIdentity } from './confirm-password-ui'
 import { NO_CONFIRM_YET, passwordMethodOf } from '@/lib/confirm-methods'
 
 type Step = { step: 'starting' } | { step: 'mac' } | { step: 'password'; method: string; who: ConfirmIdentity } | { step: 'failed'; text: string }
@@ -79,6 +79,8 @@ export function ConfirmStep({ scope, action, secretId, label, onToken, onCancel,
   const [approves, setApproves] = useState<string | null>(null)
   const pwRef = useRef<HTMLInputElement>(null)
   const started = useRef(false)
+  // The server this confirm is for.
+  const [place] = useState(() => confirmPlace(scope))
 
   const finish = async (method: string, password?: string): Promise<void> => {
     const r = await daemonCliPost<{ token: string }>(scope, 'vault/confirm/finish', {
@@ -97,6 +99,10 @@ export function ConfirmStep({ scope, action, secretId, label, onToken, onCancel,
     void (async () => {
       try {
         const res = await daemonCliPost<{ methods: string[]; confirmText?: unknown }>(scope, 'vault/confirm/start', { action, secretId })
+        if (!place.still()) {
+          setState({ step: 'failed', text: CONFIRM_MOVED })
+          return
+        }
         const { methods } = res
         if (typeof res.confirmText === 'string' && res.confirmText.trim() !== '') setApproves(res.confirmText.trim())
         if (methods.includes('local-auth')) {
@@ -131,6 +137,10 @@ export function ConfirmStep({ scope, action, secretId, label, onToken, onCancel,
     const pw = el.value
     el.value = ''
     setHasPw(false)
+    if (!place.still()) {
+      setState({ step: 'failed', text: CONFIRM_MOVED })
+      return
+    }
     try {
       await finish(method, pw)
     } catch (e) {
