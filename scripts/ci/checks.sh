@@ -282,6 +282,7 @@ part_web() {
         "bash tests/packaging/release-lock.sh" \
         "bash tests/packaging/release-timer.sh" \
         "bash tests/packaging/release-ptyd-checks.sh" \
+        "bash tests/packaging/release-r1-parallel-k5cli.sh" \
         "bash tests/packaging/windows-sign-broker.sh" \
         "bash tests/packaging/windows-nsis-build-flow.sh" \
         "bash tests/packaging/windows-sign-after-release.sh" \

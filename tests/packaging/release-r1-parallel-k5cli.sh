@@ -12,12 +12,12 @@ pass() { echo "  PASS: $1"; pass=$((pass + 1)); }
 fail() { echo "  FAIL: $1" >&2; [ -z "${2:-}" ] || printf '        %s\n' "$2" >&2; fail=$((fail + 1)); }
 
 for v in $(env | grep -E '^K2(SO)?_' | cut -d= -f1); do unset "$v"; done
-tmp="$(mktemp -d -t k2-r1-test)"
+tmp="$(mktemp -d -t k2-r1-test.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "== Linux build-linux-bins.sh parallel k5-cli wiring =="
 python3 -I - "$ROOT/scripts/ci/build-linux-bins.sh" <<'PY' && pass "build-linux-bins.sh: k5-cli runs in background with own TARGET_DIR/k5-cli, isolated zig cache, waited before cp" || fail "build-linux-bins.sh wiring"
-import sys
+import re, sys
 s = open(sys.argv[1]).read()
 assert 'K5_TARGET_DIR="$TARGET_DIR/k5-cli"' in s, "k5-cli must live under $TARGET_DIR so k2_repro_build_env remaps it"
 assert 'K5_REL="$K5_TARGET_DIR/$TRIPLE/release"' in s
@@ -27,7 +27,12 @@ assert 'export XDG_CACHE_HOME="${TMPDIR:-/tmp}/k2-zigbuild-cache-k5-cli"' in s
 assert 'trap _k5_cleanup EXIT' in s
 bg_start = s.index('K5_PID=$!')
 ptyd = s.index('k2_ptyd_build_for_embed "$TRIPLE"')
-daemon = s.index('cargo build --release --target "$TRIPLE" --bin k2-daemon --bin k2-node')
+# The daemon's build, and the guard right before it that reads the very same call.
+builds = re.findall(r'^\s*&& (cargo build (--release --target "\$TRIPLE"[^\n|&]* --bin k2-daemon --bin k2-node)) \|\| exit 1$', s, re.M)
+assert len(builds) == 1, builds
+guard = s.index('bash scripts/ci/pane-dep-guard.sh release --expect workspace ' + builds[0][1])
+daemon = s.index(builds[0][0])
+assert guard < daemon
 wait_k5 = s.index('wait "$K5_PID"')
 cp_k5 = s.index('cp "$K5_REL/k5-cli" "$OUT/$K5CLI"')
 assert bg_start < ptyd < daemon < wait_k5 < cp_k5, (bg_start, ptyd, daemon, wait_k5, cp_k5)
@@ -46,16 +51,18 @@ bg = s.index('k5_pid=$!')
 ptyd = s.index('k2_ptyd_build_for_embed')
 export_h = s.index('k2_export_build_for_embed')
 deskd = s.index('k2_deskd_build_for_embed')
+pane = s.index('k2_pane_build_for_embed')
+guard = s.index('bash scripts/ci/pane-dep-guard.sh release --expect daemon --release -p k2-daemon --bin k2-daemon')
 daemon = s.index('cargo build --release -p k2-daemon --bin k2-daemon')
 node = s.index('cargo build --release -p k2-node --bin k2-node')
 wt = s.index('wait "${k5_pid}"')
 cp = s.index('cp "${k5_target}/release/k5-cli" "${CARGO_TARGET_DIR}/release/k5-cli"')
-assert tauri < bg < ptyd < export_h < deskd < daemon < node < wt < cp, (
-    tauri, bg, ptyd, export_h, deskd, daemon, node, wt, cp
+assert tauri < bg < ptyd < export_h < deskd < pane < guard < daemon < node < wt < cp, (
+    tauri, bg, ptyd, export_h, deskd, pane, guard, daemon, node, wt, cp
 )
 # Ensure no two shipped binaries share a cargo build invocation in PKGBUILD.
 joined = re.sub(r'\\\n\s*', ' ', s)
-isolated = ("k2-ptyd", "k2-export", "k2-deskd", "k2-daemon", "k2-node", "k5-cli")
+isolated = ("k2-ptyd", "k2-export", "k2-deskd", "k5-agent", "k2-daemon", "k2-node", "k5-cli")
 for line in joined.splitlines():
     code = line.split('#', 1)[0]
     for seg in code.split('&&'):
@@ -109,9 +116,11 @@ case " $* " in
             printf 'stub-k2-daemon\n'
             printf '%s\n' "${K2_GMAIL_CLIENT_ID:-}"
             printf '%s\n' "${K2_GMAIL_CLIENT_SECRET:-}"
-            sha256_of "$K2_PTYD_EMBED"
-            sha256_of "$K2_EXPORT_EMBED"
-            sha256_of "$K2_DESKD_EMBED"
+            # As the real build: each helper's bytes, and one record that names and hashes it.
+            for h in "ptyd $K2_PTYD_EMBED" "export $K2_EXPORT_EMBED" "deskd $K2_DESKD_EMBED" "pane $K2_PANE_EMBED"; do
+                cat "${h#* }"
+                printf 'K5_HELPER_REC v=1 name=%s sha256=%s;\n' "${h%% *}" "$(sha256_of "${h#* }")"
+            done
         } > "$CARGO_TARGET_DIR/release/k2-daemon"
         chmod +x "$CARGO_TARGET_DIR/release/k2-daemon"
         exit 0
@@ -134,7 +143,8 @@ case " $* " in
         prev=""
         for a in "$@"; do
             if [ "$prev" = "--bin" ]; then
-                printf 'stub-%s\n' "$a" > "$CARGO_TARGET_DIR/release/$a"
+                case "$a" in k5-agent) mark=pane ;; *) mark="${a#k2-}" ;; esac
+                printf 'stub-%s\nK5HELPER:v1:%s\0\n' "$a" "$mark" > "$CARGO_TARGET_DIR/release/$a"
                 chmod +x "$CARGO_TARGET_DIR/release/$a"
             fi
             prev="$a"
@@ -148,7 +158,9 @@ chmod +x "$tmp/arch-stub/bun" "$tmp/arch-stub/bunx" "$tmp/arch-stub/cargo"
 run_arch_build_case() {
     local name="$1" shell_opts="$2" fail_pkg="$3" k5_sleep="$4"
     local cdir="$tmp/arch-$name"
-    mkdir -p "$cdir/src/k2/scripts/lib" "$cdir/src/k2/cli" "$cdir/start"
+    mkdir -p "$cdir/src/k2/scripts/lib" "$cdir/src/k2/scripts/ci" "$cdir/src/k2/cli" "$cdir/start"
+    # The guard's place among the calls is what counts here; what it finds is tests of its own.
+    printf '#!/usr/bin/env bash\nprintf "guard | %%s\\n" "$*" >> "$ARCH_CARGO_LOG"\n[ "${ARCH_FAIL_PKG:-}" != guard ]\n' > "$cdir/src/k2/scripts/ci/pane-dep-guard.sh"
     cp "$ROOT/scripts/require-mail-oauth-build-env.sh" "$cdir/src/k2/scripts/"
     if [ "$shell_opts" = "set +e" ]; then
         grep -v '^set -euo pipefail$' "$ROOT/scripts/require-mail-oauth-build-env.sh" \
@@ -234,22 +246,33 @@ fi
 
 # 4. Happy path: build() returns 0, preserves K2_*_EMBED exports across the
 # brace group so embed assertions pass, and invokes k2-ptyd, k2-export,
-# k2-deskd, k2-daemon, k2-node, and k5-cli in 6 separate cargo calls
+# k2-deskd, the pane, k2-daemon, k2-node, and k5-cli in 7 separate cargo calls
 # (k5-cli in cargo-target/k5-cli).
 run_arch_build_case happy "set -euo pipefail" "" 0
 rc="$(cat "$tmp/arch-happy/rc")"
 if [ "$rc" = 0 ] \
     && [ -x "$tmp/arch-happy/src/cargo-target/release/k5-cli" ] \
-    && [ "$(wc -l < "$tmp/arch-happy/cargo.log" | tr -d ' ')" = 6 ] \
+    && [ "$(grep -vc '^guard ' "$tmp/arch-happy/cargo.log")" = 7 ] \
+    && [ "$(grep -v 'k5-cli$' "$tmp/arch-happy/cargo.log" | grep -A1 '^guard ' | sed 's/^.*| //')" = "$(printf 'release --expect daemon --release -p k2-daemon --bin k2-daemon\nbuild --release -p k2-daemon --bin k2-daemon')" ] \
+    && grep -q -- "cargo-target | build --release -p k5-agent --bin k5-agent$" "$tmp/arch-happy/cargo.log" \
     && grep -q -- "cargo-target/k5-cli | build --release -p k5-cli --bin k5-cli$" "$tmp/arch-happy/cargo.log" \
     && grep -q -- "cargo-target | build --release -p k2-ptyd --bin k2-ptyd$" "$tmp/arch-happy/cargo.log" \
     && grep -q -- "cargo-target | build --release -p k2-export --bin k2-export$" "$tmp/arch-happy/cargo.log" \
     && grep -q -- "cargo-target | build --release -p k2-deskd --bin k2-deskd$" "$tmp/arch-happy/cargo.log" \
     && grep -q -- "cargo-target | build --release -p k2-daemon --bin k2-daemon$" "$tmp/arch-happy/cargo.log" \
     && grep -q -- "cargo-target | build --release -p k2-node --bin k2-node$" "$tmp/arch-happy/cargo.log"; then
-    pass "PKGBUILD build() happy path passes embed assertions and runs all 6 binaries in separate cargo calls"
+    pass "PKGBUILD build() happy path passes embed assertions and runs all 7 binaries in separate cargo calls, the guard right before the daemon"
 else
     fail "PKGBUILD build() happy path" "rc=$rc log=$(cat "$tmp/arch-happy/cargo.log") out=$(cat "$tmp/arch-happy/out.log")"
+fi
+
+# 5. A guard that refuses stops the build before the daemon.
+run_arch_build_case guard-refuses "set -euo pipefail" "guard" 0
+rc="$(cat "$tmp/arch-guard-refuses/rc")"
+if [ "$rc" != 0 ] && grep -q '^guard ' "$tmp/arch-guard-refuses/cargo.log" && ! grep -q -- "-p k2-daemon --bin k2-daemon$" <(grep -v '^guard ' "$tmp/arch-guard-refuses/cargo.log"); then
+    pass "PKGBUILD build() stops when the pane guard refuses; the daemon is never built"
+else
+    fail "PKGBUILD build() with a refusing guard" "rc=$rc log=$(cat "$tmp/arch-guard-refuses/cargo.log")"
 fi
 
 echo "== Windows build-nsis-release.ps1 + k5 stage.ps1 parallel wiring =="

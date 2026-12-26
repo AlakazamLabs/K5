@@ -85,6 +85,11 @@ jobs:
       - name: Release k2-ptyd checks (dry)
         run: bash tests/packaging/release-ptyd-checks.sh
 
+      # k5-cli is built beside the others in a folder of its own, one cargo
+      # call for each program, and the cross toolchain's cache (stub cargo).
+      - name: Parallel k5-cli build and the cross toolchain's cache (stubbed)
+        run: bash tests/packaging/release-r1-parallel-k5cli.sh
+
       # The Windows signing broker's rules, with a stub box and signer.
       - name: Windows signing broker (stubbed)
         run: bash tests/packaging/windows-sign-broker.sh
