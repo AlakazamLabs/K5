@@ -45,6 +45,7 @@ import { emitSoftResync, shouldEmitSoftResync } from '@/lib/soft-resync'
 import { homeHostKey } from '@/lib/host-key'
 import { VOICE_CHAT_ROLE, accessForRole, type HostAccess } from '@/lib/voice-chat-only'
 import {
+  fireHostTokenSet,
   fireLoginLanded,
   fireSavedHostRekey,
   fireSavedHostSessionChange,
@@ -197,6 +198,9 @@ export interface SetHostTokenOpts {
   /** A person's own sign-in (not the silent revival): when it replaces
    *  the ACTIVE host's full token, host-scoped stores reload. */
   signIn?: boolean
+  /** The silent revival: an automatic sign-in with the saved name and
+   *  password (the same person; connect-host-hooks `onHostTokenSet`). */
+  silent?: boolean
 }
 
 /**
@@ -1025,7 +1029,7 @@ export async function loginToHost(
   // 0.46.8: a restricted session is kept (the rotation step and the
   // revival read it) but marked, so it is not "signed in" for the stores
   // that reload on a mint; the full token after rotation is the mint.
-  store.setHostToken(host.id, body.token, { restricted: mustChangePassword, signIn: !opts.revival })
+  store.setHostToken(host.id, body.token, { restricted: mustChangePassword, signIn: !opts.revival, silent: opts.revival === true })
   const existing = store.hosts.find((h) => h.id === host.id)
   if (existing) {
     store.addHost({ ...existing, token: body.token, lastConnectedAt: Date.now() })
@@ -1035,6 +1039,7 @@ export async function loginToHost(
     host: useConnectHostStore.getState().hosts.find((h) => h.id === host.id) ?? { ...host, token: body.token },
     token: body.token,
     mustChangePassword,
+    ...(opts.revival ? { silent: true } : {}),
   }
   fireLoginLanded(landed)
   return { ok: true, token: body.token, mustChangePassword }
@@ -1420,6 +1425,8 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
   setHostToken: (id, token, opts) => {
     const { hosts, activeHost, restrictedHosts, sessionEpoch } = get()
     const prev = hosts.find((h) => h.id === id)
+    // Whose the new token is, before the store says it changed.
+    if (prev) fireHostTokenSet({ hostKey: homeHostKey(prev), token, silent: opts?.silent === true })
     const hosts2 = hosts.map((h) => (h.id === id ? { ...h, token } : h))
     const restricted = opts?.restricted === true && token.length > 0
     const wasRestricted = restrictedHosts.includes(id)

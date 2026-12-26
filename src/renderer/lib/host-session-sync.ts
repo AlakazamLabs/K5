@@ -30,6 +30,10 @@ export interface HostSessionEvent {
   kind: 'signed-in' | 'signed-out'
   /** The emitting window, so it can ignore its own echo. */
   from: string
+  /** signed-in: an automatic sign-in with the saved name and password (the
+   *  same person), not a person's own sign-in. Absent: a person's, or an
+   *  older window's (a new session). */
+  silent?: boolean
 }
 
 export interface HostSessionSyncDeps {
@@ -40,10 +44,10 @@ export interface HostSessionSyncDeps {
   /** The window's own server key. */
   windowHostKey: () => string
   resolveToken: (hostId: string) => Promise<string | null>
-  setHostToken: (hostId: string, token: string) => void
+  setHostToken: (hostId: string, token: string, opts?: { silent?: boolean }) => void
   dropSessionInMemory: (hostId: string) => void
   coord: Pick<LoginCoordinator, 'clearBlock'>
-  pool: Pick<HostPool, 'noteSessionRefreshed' | 'noteSignedOut'>
+  pool: Pick<HostPool, 'noteSessionRefreshed' | 'noteSignedOut'> & Partial<Pick<HostPool, 'beginSilentLogin' | 'endSilentLogin'>>
 }
 
 export interface HostSessionSync {
@@ -92,8 +96,16 @@ export function createHostSessionSync(deps: HostSessionSyncDeps): HostSessionSyn
     if (!token) return
     const now = savedHostForKey(deps.hosts(), event.hostKey)
     if (!now) return
-    if (now.token !== token) deps.setHostToken(now.id, token)
-    deps.pool.noteSessionRefreshed(event.hostKey)
+    // Another window's silent sign-in (the same saved login signing in
+    // again) is the same person here too; a person's own is a new session.
+    const silent = event.silent === true
+    if (silent) deps.pool.beginSilentLogin?.(event.hostKey)
+    try {
+      if (now.token !== token) deps.setHostToken(now.id, token, silent ? { silent: true } : undefined)
+    } finally {
+      if (silent) deps.pool.endSilentLogin?.(event.hostKey)
+    }
+    deps.pool.noteSessionRefreshed(event.hostKey, silent ? { silent: true } : undefined)
   }
 
   return {
@@ -102,8 +114,9 @@ export function createHostSessionSync(deps: HostSessionSyncDeps): HostSessionSyn
       if (event.mustChangePassword) return
       const hostKey = homeHostKey(event.host)
       deps.coord.clearBlock(hostKey)
-      deps.pool.noteSessionRefreshed(hostKey)
-      send({ hostKey, hostId: event.host.id, kind: 'signed-in', from: deps.windowId })
+      const silent = event.silent === true
+      deps.pool.noteSessionRefreshed(hostKey, silent ? { silent: true } : undefined)
+      send({ hostKey, hostId: event.host.id, kind: 'signed-in', from: deps.windowId, ...(silent ? { silent: true } : {}) })
     },
     signedOut(host) {
       send({ hostKey: homeHostKey(host), hostId: host.id, kind: 'signed-out', from: deps.windowId })

@@ -340,7 +340,15 @@ export interface HostPool {
   /** A daemon socket for this server closed with `code` (MS71). */
   noteSocketClose(hostKey: string, code: number): void
   /** Another window's login landed and this window re-read the token. */
-  noteSessionRefreshed(hostKey: string): void
+  noteSessionRefreshed(hostKey: string, opts?: { silent?: boolean }): void
+  /** An automatic sign-in with this server's saved name and password begins
+   *  (`begin`) and ends (`end`): a token it brings while the session it
+   *  began in still stands is the same person's. */
+  beginSilentLogin(hostKey: string): void
+  endSilentLogin(hostKey: string): void
+  /** That token is about to be stored by such a sign-in (`setHostToken`'s
+   *  `silent`), before the saved list says it changed. */
+  noteSilentToken(hostKey: string, token: string): void
   /** The user signed out of this server (here or in another window). */
   noteSignedOut(hostKey: string): void
   /** The saved logins changed (a sign-in, a sign-out, a token dropped or
@@ -439,10 +447,14 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
   const sessionOf = (hostKey: string): number => sessions.get(hostKey) ?? 0
   const loginOf = new Map<string, string>()
   const sessionListeners = new Set<(k: string) => void>()
-  // This pool's own login with a server's remembered password is under way:
-  // the token it brings is the same account's (that saved server's), not
-  // another person's, so it starts no new session.
-  const ownLogin = new Set<string>()
+  // A silent sign-in (an automatic one with the saved name and password) is
+  // the same person, bound to that request: the session it began in (by
+  // number), and the fingerprint of the very token it brought. A token
+  // stored by anything else (a person signing in, by hand, under any name;
+  // another window; a sign-out) starts a new session. Never a flag on the
+  // server: a person's sign-in landing meanwhile is always a new session.
+  const silentBegun = new Map<string, number[]>()
+  const silentToken = new Map<string, { fingerprint: string; session: number }>()
   const closes = new Map<string, Array<{ code: number; at: number }>>()
   const restartListeners = new Set<(k: string, a: string, b: string) => void>()
   const authListeners = new Set<(k: string, a: PoolAuth) => void>()
@@ -505,14 +517,24 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     for (const fn of [...sessionListeners]) fn(hostKey)
   }
   /** The login held for this server now isn't the one its entry was read
-   *  with: a new session. Same person or not, a new token can't be told
-   *  apart safely here, so it is cleared too (the next check refills it). */
+   *  with: a new session, unless it is the very token a silent sign-in of
+   *  the same session brought (the same person). */
   const syncLogin = (hostKey: string): void => {
     if (hostKey === LOCAL_HOME_HOST) return
     const now = tokenFingerprint(tokenFor(hostKey))
     const was = loginOf.get(hostKey)
-    if (was === undefined || (ownLogin.has(hostKey) && now !== '')) loginOf.set(hostKey, now)
-    else if (was !== now) newSession(hostKey)
+    if (was === undefined) {
+      loginOf.set(hostKey, now)
+      return
+    }
+    if (was === now) return
+    const silent = silentToken.get(hostKey)
+    silentToken.delete(hostKey)
+    if (now !== '' && was !== '' && silent && silent.fingerprint === now && silent.session === sessionOf(hostKey)) {
+      loginOf.set(hostKey, now)
+      return
+    }
+    newSession(hostKey)
   }
 
   const labelOf = (hostKey: string): string => {
@@ -630,25 +652,25 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     }
     write(hostKey, { auth: 'signing-in', authNote: null })
     let result: LoginResult
-    ownLogin.add(hostKey)
     try {
       result = click ? await deps.login(saved, password, click) : await deps.login(saved, password)
     } finally {
       deps.coord.end(hostKey)
-      syncLogin(hostKey)
-      ownLogin.delete(hostKey)
     }
     if (result.ok) {
       // This login's own token, if it is still the one held (a person's
       // sign-in may have landed meanwhile: then that one stands).
       const mine = tokenFor(hostKey) === result.token
+      // A person's own sign-in landed meanwhile: theirs stands, nothing of
+      // this one's (a block, its state) touches it.
+      if (!mine) return 'not-applicable'
       if (result.mustChangePassword) {
         // A temporary password: never posted again by itself.
         deps.coord.setBlock(hostKey, 'must-change')
-        if (mine) writeEntry(hostKey, { auth: 'rotate-required', authNote: `${label} needs a new password.`, presence: null })
+        writeEntry(hostKey, { auth: 'rotate-required', authNote: `${label} needs a new password.`, presence: null })
         return 'rotate-required'
       }
-      if (mine) writeEntry(hostKey, { auth: 'ok', authNote: null })
+      writeEntry(hostKey, { auth: 'ok', authNote: null })
       return 'revived'
     }
     if (sessionOf(hostKey) !== session) return 'not-applicable'
@@ -1024,7 +1046,28 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
         newSession(hostKey, signedOutState(hostKey))
       }
     },
-    noteSessionRefreshed(hostKey) {
+    beginSilentLogin(hostKey) {
+      silentBegun.set(hostKey, [...(silentBegun.get(hostKey) ?? []), sessionOf(hostKey)])
+    },
+    endSilentLogin(hostKey) {
+      const left = (silentBegun.get(hostKey) ?? []).slice(1)
+      if (left.length > 0) silentBegun.set(hostKey, left)
+      else silentBegun.delete(hostKey)
+    },
+    noteSilentToken(hostKey, token) {
+      // Only for a silent sign-in begun in the session that still stands.
+      const session = sessionOf(hostKey)
+      if (!token || !(silentBegun.get(hostKey) ?? []).includes(session)) return
+      silentToken.set(hostKey, { fingerprint: tokenFingerprint(token), session })
+    },
+    noteSessionRefreshed(hostKey, opts) {
+      if (opts?.silent === true) {
+        // The silent sign-in's own token was taken in as the same person's
+        // when it was stored (syncLogin); anything else started a session.
+        syncLogin(hostKey)
+        write(hostKey, { auth: 'ok', authNote: null })
+        return
+      }
       // Another window's login landed: maybe another person's. What the
       // old session read goes now, before the next answer.
       newSession(hostKey, { auth: 'ok', authNote: null })

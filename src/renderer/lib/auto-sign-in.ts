@@ -24,7 +24,7 @@ import { loginToHost, resolvePassword } from '@/stores/connect-host'
 import { homeHostKey } from '@/lib/host-key'
 import { loginCoordinator, type OpenSignInKind } from '@/lib/host-login-coord'
 import { authNoteFor } from '@/lib/host-pool'
-import { onLoginLanded } from '@/lib/connect-host-hooks'
+import { onLoginLanded, asSilentLogin } from '@/lib/connect-host-hooks'
 
 /** No automatic try was made. `reason` is what to show (may be empty). */
 export interface AutoSignInSkipped {
@@ -88,7 +88,11 @@ async function run(
     }
   }
   try {
-    const result = await loginToHost(host, password, undefined, { revival: opts.revival })
+    // A revival is this saved login signing in again by itself: the pool
+    // keeps what it knew for the same person (connect-host-hooks).
+    const result = opts.revival
+      ? await asSilentLogin(key, () => loginToHost(host, password, undefined, { revival: true }))
+      : await loginToHost(host, password, undefined, { revival: opts.revival })
     blockAfter(key, result)
     return result
   } finally {

@@ -27,7 +27,7 @@ import { loginCoordinator, WINDOW_INSTANCE_ID } from '@/lib/host-login-coord'
 import { autoSignIn, savedPasswordFor } from '@/lib/auto-sign-in'
 import { createHostSessionSync, type HostSessionEvent } from '@/lib/host-session-sync'
 import { isWebClient } from '@/lib/is-web'
-import { onLoginLanded, onSavedHostRekey } from '@/lib/connect-host-hooks'
+import { onLoginLanded, onSavedHostRekey, onHostTokenSet, onSilentLogin } from '@/lib/connect-host-hooks'
 import { CLI_CONNECTED_RETRY_DELAYS_MS, withRemoteRetry } from '@/lib/remote-retry'
 import { noteServerId } from '@/lib/server-ids'
 import { noteServerCli } from '@/lib/server-cli'
@@ -113,7 +113,9 @@ export const hostPool: HostPool = createHostPool({
   // lease and spent the budget (`leased`), and shares the in-flight try
   // with any other caller in this window. A skipped try reads as no answer.
   login: async (host, password, forOpen): Promise<LoginResult> => {
-    const r = await autoSignIn(host, password, forOpen ? { leased: true, forOpen } : { leased: true })
+    // The saved name and password signing in again: a silent sign-in (the
+    // same person), bound to this request (connect-host-hooks).
+    const r = await autoSignIn(host, password, forOpen ? { leased: true, forOpen, revival: true } : { leased: true, revival: true })
     return !r.ok && r.kind === 'skipped' ? { ok: false, kind: 'server', reason: r.reason } : (r as LoginResult)
   },
   dropSessionInMemory: (hostId) => useConnectHostStore.getState().dropSessionInMemory(hostId),
@@ -159,6 +161,13 @@ useConnectHostStore.subscribe((state, prev) => {
   if (state.hosts !== prev.hosts) hostPool.syncLogins()
 })
 hostPool.onSessionChange((hostKey) => useGrokBotsStore.getState().forgetHost(hostKey))
+// A silent sign-in (the saved name and password) is the same person, bound
+// to its own request and token: the pool hears it begin, and whose the
+// token is before the saved list changes.
+onSilentLogin({ begin: (k) => hostPool.beginSilentLogin(k), end: (k) => hostPool.endSilentLogin(k) })
+onHostTokenSet((e) => {
+  if (e.silent) hostPool.noteSilentToken(e.hostKey, e.token)
+})
 
 // MS10 / MS77: a pinned scope's refused request revives through the pool.
 setPinnedAuthRecovery(async (scope) =>
@@ -182,7 +191,7 @@ const sessionSync = createHostSessionSync({
   hosts: () => useConnectHostStore.getState().hosts,
   windowHostKey,
   resolveToken,
-  setHostToken: (hostId, token) => useConnectHostStore.getState().setHostToken(hostId, token),
+  setHostToken: (hostId, token, opts) => useConnectHostStore.getState().setHostToken(hostId, token, opts),
   dropSessionInMemory: (hostId) => useConnectHostStore.getState().dropSessionInMemory(hostId),
   coord: loginCoordinator,
   pool: hostPool,

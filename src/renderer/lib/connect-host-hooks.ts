@@ -29,6 +29,57 @@ export interface LoginLanded {
   host: ConnectHost
   token: string
   mustChangePassword: boolean
+  /** An automatic sign-in with the saved name and password (a revival), not
+   *  a person's own sign-in. */
+  silent?: boolean
+}
+
+/** A saved server's token is about to be replaced (`setHostToken`). `silent`:
+ *  by an automatic sign-in with its saved name and password. Fired before
+ *  the store changes, so a listener knows whose the new token is when the
+ *  change arrives. */
+export interface HostTokenSet {
+  hostKey: string
+  token: string
+  silent: boolean
+}
+type HostTokenSetListener = (event: HostTokenSet) => void
+const hostTokenSetListeners = new Set<HostTokenSetListener>()
+
+export function onHostTokenSet(fn: HostTokenSetListener): () => void {
+  hostTokenSetListeners.add(fn)
+  return () => {
+    hostTokenSetListeners.delete(fn)
+  }
+}
+
+export function fireHostTokenSet(event: HostTokenSet): void {
+  for (const fn of [...hostTokenSetListeners]) fn(event)
+}
+
+/** An automatic sign-in with a server's saved name and password is under way
+ *  (lib/auto-sign-in.ts): `begin` before it, `end` after. The connection
+ *  pool binds what it brings to the session it began in. */
+interface SilentLoginListener {
+  begin(hostKey: string): void
+  end(hostKey: string): void
+}
+const silentLoginListeners = new Set<SilentLoginListener>()
+
+export function onSilentLogin(fn: SilentLoginListener): () => void {
+  silentLoginListeners.add(fn)
+  return () => {
+    silentLoginListeners.delete(fn)
+  }
+}
+
+export async function asSilentLogin<T>(hostKey: string, run: () => Promise<T>): Promise<T> {
+  for (const l of [...silentLoginListeners]) l.begin(hostKey)
+  try {
+    return await run()
+  } finally {
+    for (const l of [...silentLoginListeners]) l.end(hostKey)
+  }
 }
 
 type LoginLandedListener = (event: LoginLanded) => void
