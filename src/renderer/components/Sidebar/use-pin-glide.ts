@@ -8,7 +8,7 @@ import { useLayoutEffect, type RefObject } from 'react'
 import { mediumMotionTiming } from '@/lib/motion-timing'
 
 /** What moves: the lists and what stands between them, and Active. */
-const PARTS = ['[data-nav-section-body], [data-nav-picker-row], [data-agents-nav-list]', '[data-active-bar]'] as const
+const PARTS = ['[data-nav-section-body], [data-rail-joined], [data-nav-picker-row], [data-agents-nav-list]', '[data-active-bar]'] as const
 /** Where each part is measured. */
 const MARKS = ['[data-project-id]', '[data-active-bar]'] as const
 /** Longer ago than this (ms) it isn't the same press. */

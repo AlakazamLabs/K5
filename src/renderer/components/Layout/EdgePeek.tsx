@@ -118,13 +118,8 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
   const [mounted, setMounted] = useState(arrive)
   const [shown, setShown] = useState(arrive)
   // Who the line speaks for and the sidebar shows nowhere else, held while it
-  // is drawn (joined-agents.ts). Not while it takes the kept-open sidebar's
-  // place or gives it back, which has no such block: nothing in it jumps.
+  // is drawn (joined-agents.ts); the kept-open sidebar has the same block.
   const joined = useJoinedAgents({ on: view === 'server', busy: mounted, still: true })
-  const [block, setBlock] = useState(!arrive)
-  useLayoutEffect(() => {
-    if (!mounted) setBlock(!pin)
-  }, [mounted, pin])
   // Shown and at rest (the slide in has ended): opening to stay may end.
   const [still, setStill] = useState(false)
   // Closed under a resting pointer: the zone and the panel don't open it
@@ -383,7 +378,7 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
             announceDesktopWindowMoved()
           }}
         >
-          <JoinedContext.Provider value={block && view === 'server' ? joined : null}>{children}</JoinedContext.Provider>
+          <JoinedContext.Provider value={view === 'server' ? joined : null}>{children}</JoinedContext.Provider>
         </PeekBox>
       )}
     </>

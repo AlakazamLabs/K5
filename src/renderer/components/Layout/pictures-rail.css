@@ -131,6 +131,8 @@ html[data-style="glass"] [data-rail-panel] { --rail-corner: var(--radius-box); }
   bottom: 40px;
   background: var(--tile-fill, var(--color-bg-surface));
 }
+/* Nobody pinned, it is the list's first: at its top, over nobody. */
+[data-rail-joined]:first-child { top: 0; }
 [data-rail-joined-caption] { transition: opacity var(--motion-duration-fast) var(--motion-ease-standard); }
 [data-rail-joined-caption][data-answered] { opacity: 0; }
 /* (Hidden, slid in: under the pins, over the group picker, in the column.) */
@@ -175,6 +177,8 @@ html[data-style="glass"] [data-rail-slim] [data-scroll-edges] > [data-scroll-edg
 }
 [data-rail-rule="pins"] { margin-top: -13px; }
 [data-rail-rule="joined"] { top: 13px; }
+/* Its caption's line closed: between the two pictures. */
+[data-rail-joined][data-quiet] > [data-rail-rule] { top: 0; }
 [data-rail-rule="section"] { top: calc(50% - 0.5px); }
 
 /* Active while slim: each row's picture and its number, side by side in the

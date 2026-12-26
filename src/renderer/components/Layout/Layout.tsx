@@ -9,6 +9,7 @@ import { useSidebarFloorMotion } from './sidebar-floor-motion'
 import { useSidebarMovesPages } from './sidebar-moves-pages'
 import { GapEdgeLayer } from './GapEdge'
 import { EdgePeek } from './EdgePeek'
+import { KeptOpenNeedsYou } from './KeptOpenNeedsYou'
 import { PICTURES_RAIL_PX, PicturesRail } from './PicturesRail'
 import { RailHiddenContext } from './rail-hidden'
 import { collapsedHidesSidebar, useCollapsedStyle } from './collapsed-style'
@@ -180,9 +181,11 @@ export default function Layout({
             {/* The Sidebar's painted surface — Sidebar.tsx's own root is
                 transparent; this wrapper is the chrome container Glass
                 paints with material (the Projects nav wears it too). */}
-            <NavTile ref={sidebarRef} style={{ width: sidebarWidth }}>
-              {tiles ? <DesktopSidebarTiles /> : sidebar}
-            </NavTile>
+            <KeptOpenNeedsYou on={sidebarTiles} tile={sidebarRef}>
+              <NavTile ref={sidebarRef} style={{ width: sidebarWidth }}>
+                {tiles ? <DesktopSidebarTiles /> : sidebar}
+              </NavTile>
+            </KeptOpenNeedsYou>
           </>
         )}
 

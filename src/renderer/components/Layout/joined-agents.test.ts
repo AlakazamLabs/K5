@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { NOBODY_JOINED, nextJoined, withoutLeaving, type Joined } from './joined-agents'
 
 const LIST = ['a', 'b', 'c', 'd']
-const step = (was: Joined, needs: string[], busy = false, may = LIST): Joined => nextJoined(was, { may, needs: new Set(needs), busy })
+const step = (was: Joined, needs: string[], busy = false, may = LIST, open: string | null = null): Joined => nextJoined(was, { may, needs: new Set(needs), busy, open })
 
 describe('agents that join while they need you', () => {
   it("guard: in the list's order, together or one after the other", () => {
@@ -35,6 +35,25 @@ describe('agents that join while they need you', () => {
   it('guard: pinned, retired or removed: out at once, even under the pointer', () => {
     const two = step(NOBODY_JOINED, ['a', 'b'])
     expect(step(two, ['a', 'b'], true, ['b', 'c', 'd'])).toEqual({ ids: ['b'], leaving: [] })
+  })
+
+  it('guard: the open agent stays, answered, nobody using the sidebar; it goes once another is open', () => {
+    const two = step(NOBODY_JOINED, ['b', 'd'])
+    const answered = step(two, [], false, LIST, 'b')
+    expect(answered).toEqual({ ids: ['b', 'd'], leaving: ['d'] })
+    const alone = withoutLeaving(answered)
+    expect(alone).toEqual({ ids: ['b'], leaving: [] })
+    expect(step(alone, [], false, LIST, 'b')).toBe(alone)
+    expect(step(alone, [], false, LIST, 'c')).toEqual({ ids: ['b'], leaving: ['b'] })
+  })
+
+  it('guard: being open brings nobody in: not one that never asked, nor, after a reload, one that no longer does', () => {
+    expect(step(NOBODY_JOINED, [], false, LIST, 'b')).toEqual(NOBODY_JOINED)
+    expect(step(NOBODY_JOINED, ['b'], false, LIST, 'b').ids).toEqual(['b'])
+  })
+
+  it('guard: the open one retired, removed or pinned meanwhile: gone at once', () => {
+    expect(step(step(NOBODY_JOINED, ['b']), [], false, ['a', 'c', 'd'], 'b')).toEqual(NOBODY_JOINED)
   })
 
   it('guard: nothing changed is the same answer (nothing is drawn again)', () => {

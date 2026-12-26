@@ -43,6 +43,7 @@ import { NavTile } from './NavTile'
 import { GapEdgeLayer } from './GapEdge'
 import { RailPinButton } from './ShowSidebarButton'
 import { JoinedContext, PicturesRailContext } from './pictures-rail-context'
+import { focusIsVisible } from './focus-visible'
 import { useJoinedAgents } from './joined-agents'
 import { PictureFlight, pictureOwner } from './picture-flight'
 import { PeekKeys } from './peek-keys'
@@ -92,15 +93,6 @@ const HAND_BACK_MS = 250
  *  elsewhere on the page, and React hands its events up here too. */
 function isOwn(e: { currentTarget: Element; target: EventTarget }): boolean {
   return e.target instanceof Node && e.currentTarget.contains(e.target)
-}
-
-/** Focus that shows its ring: the keyboard's, or a text field's. */
-function focusIsVisible(el: Element): boolean {
-  try {
-    return el.matches(':focus-visible')
-  } catch {
-    return true
-  }
 }
 
 /** Keep a list's own element in view, moving only that list. */

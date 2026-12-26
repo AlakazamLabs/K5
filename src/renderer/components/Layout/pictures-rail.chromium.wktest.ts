@@ -59,6 +59,7 @@ const ENTRY = `
   import HomeSidebar from '@/components/Home/HomeSidebar'
   import { useProjectsStore } from '@/stores/projects'
   import { useHomesStore } from '@/stores/homes'
+  import { useGrokBotsStore } from '@/stores/grokbots'
   import { useConnectHostStore } from '@/stores/connect-host'
   import { useSidebarStore } from '@/stores/sidebar'
   import { usePageViewStore } from '@/stores/page-view'
@@ -90,7 +91,11 @@ const ENTRY = `
     useActiveStore.setState({ activeProjectIds: new Set(active) })
     window.elsewhere = () => useHomesStore.setState((s) => ({ homes: s.homes.map((g) => g.id === 'g' ? { ...g, rows: [{ address: 'ledger::harbor.example.k2.dev', workspaceId: 'r1', label: 'ledger', pinOrder: 'a' }, ...g.rows] } : g) }))
     window.setup = () => useFirstRunStore.setState({ entries: { [here().id]: { doc: { enabled: true, hidden: false, finished: false, rows: [{ id: 'tunnel', state: 'done' }, { id: 'phone', state: 'todo' }, { id: 'tour', state: 'todo' }] }, error: null } } })
-    window.hide = () => useCollapsedStyleStore.setState({ style: 'hidden' })
+    window.bot = (on) => useGrokBotsStore.setState({ open: on ? { hostKey: 'here', agentId: 'bot' } : null })
+  window.select = (id) => useProjectsStore.setState({ activeProjectId: id, activeWorkspaceId: 'w' + id.slice(1) })
+  window.showGroup = (id) => useFocusGroupsStore.setState({ activeFocusGroupId: id })
+  window.drop = (id, how) => useProjectsStore.setState((s) => ({ projects: how === 'removed' ? s.projects.filter((p) => p.id !== id) : s.projects.map((p) => (p.id === id ? { ...p, retired: { at: 1, by: 'alex' } } : p)) }))
+  window.hide = () => useCollapsedStyleStore.setState({ style: 'hidden' })
   window.widen = (width) => useSidebarStore.setState({ width })
     window.group = (id) => useFocusGroupsStore.setState({ activeFocusGroupId: id })
     useHomesStore.setState({ homes: [{ id: 'g', name: 'Studio', icon: null, rows: projects.map((p, i) => ({ address: p.handle + '::local', workspaceId: p.id, label: p.name, ...(i < pins ? { pinOrder: 'a' + i } : {}) })) }, ...Array.from({ length: groups - 1 }, (_, i) => ({ id: 'h' + i, name: 'Home ' + i, icon: ['star', 'heart', 'flag'][i % 3], rows: [] }))], selectedId: 'g' })
@@ -946,7 +951,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       await page.close()
     })
 
-  it('guard: a list: hovered, it slides out and the joined one stays where it was, a whole row, nowhere else; a press without moving opens it; answered, it stays until the pointer has left', async () => {
+  it('guard: a list: hovered, it slides out and the joined one stays where it was, a whole row, nowhere else; a press without moving opens it; answered, it stays while it is open, and until the pointer has left after that', async () => {
     const page = await open({ view: 'server', away: OTHER })
     await needs(page, 'p7')
     const slim = await pictures(page)
@@ -967,8 +972,12 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
     await needs(page, 'p9')
     expect(await joined(page)).toEqual([['p7', false]])
     near((await pictures(page)).p7, slim.p7, 'under the pointer')
+    // Left, it is still the open one: it stays, beside the new one.
     await away(page)
     await page.waitForTimeout(1200)
+    expect(await joined(page)).toEqual([['p7', false], ['p9', true]])
+    await page.evaluate(() => (window as unknown as { select: (id: string) => void }).select('p0'))
+    await page.waitForTimeout(600)
     expect(await joined(page)).toEqual([['p9', true]])
     await page.close()
   })
@@ -1761,9 +1770,9 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
   })
 
   for (const tiles of [false, true])
-    it(`guard: hidden, slid in from the edge (${tiles ? 'tiles' : 'a list'}): who needs you and is nowhere else stands under "Needs you", over the group picker, once; held while it is drawn, gone after; kept open there is no such block, nor on the way there or back`, async () => {
+    it(`guard: hidden, slid in from the edge (${tiles ? 'tiles' : 'a list'}): who needs you and is nowhere else stands under "Needs you", over the group picker, once; held while it is drawn, gone after`, async () => {
       const page = await open({ view: 'server', tiles, pins: 2, away: ['p10', 'p11'], agents: 12 })
-      type W = { needs: (ids: string[]) => void; hide: () => void; collapse: (on: boolean) => void }
+      type W = { needs: (ids: string[]) => void; hide: () => void }
       const needs = (ids: string[]): Promise<void> => page.evaluate((ids) => (window as unknown as W).needs(['', ...ids]), ids)
       await page.evaluate(() => (window as unknown as W).hide())
       await needs(['p10'])
@@ -1807,26 +1816,8 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       await away()
       await slideIn()
       expect(await now()).toEqual({ ...there, who: ['p11'] })
-      // Kept open: no block. Then closed again: none slides away either.
-      const frames = (on: boolean): Promise<number[]> =>
-        page.evaluate(async (on) => {
-          const seen: number[] = []
-          ;(window as unknown as W).collapse(on)
-          for (let i = 0; i < 50; i++) {
-            await new Promise((r) => requestAnimationFrame(r))
-            seen.push(document.querySelectorAll('[data-rail-joined-agent]').length)
-          }
-          return seen
-        }, on)
-      expect((await frames(false)).at(-1)).toBe(0)
-      await page.mouse.move(900, 400)
-      expect(new Set(await frames(true))).toEqual(new Set([0]))
-      // From closed straight to kept open: none on the way.
-      await page.waitForFunction(() => !document.querySelector('[data-edge-peek-box]'))
-      expect(new Set(await frames(false))).toEqual(new Set([0]))
-      await frames(true)
       await needs([])
-      await page.waitForFunction(() => !document.querySelector('[data-edge-peek-box]'))
+      await away()
       await slideIn()
       expect(await now()).toEqual(none)
       await page.close()
@@ -1864,6 +1855,339 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         }
         await page.close()
       }
+    })
+
+  /** The live sidebar's "Needs you" block, wherever the sidebar is drawn. */
+  type Block = { who: string[]; words: string | null; once: boolean; under: boolean; over: boolean; active: number; first: number; block: number; picker: number }
+  const needsBlock = (page: Page): Promise<Block> =>
+    page.evaluate(() => {
+      const root = Array.from(document.querySelectorAll('[data-server-sidebar], [data-desktop-sidebar-tiles]')).find((e) => !e.closest('[data-picture-flight], [data-picture-flight-still]'))!
+      const y = (e: Element | null | undefined): number => (e ? Math.round(e.getBoundingClientRect().y * 10) / 10 : NaN)
+      const rows = Array.from(root.querySelectorAll('[data-rail-joined-agent]'))
+      const caption = root.querySelector('[data-rail-joined-caption]')
+      const block = root.querySelector('[data-rail-joined]')
+      const picker = root.querySelector('[data-nav-picker-row]')
+      const above = root.querySelector('[data-nav-section-body], [data-desktop-sidebar-grid]')
+      return {
+        who: rows.map((r) => r.getAttribute('data-rail-joined-agent')!),
+        words: caption && !caption.hasAttribute('data-answered') ? caption.textContent!.trim() : null,
+        once: rows.every((r) => root.querySelectorAll(`[data-nav-row][data-project-id="${r.getAttribute('data-rail-joined-agent')}"]`).length === 1),
+        under: !block || !above || y(block) >= y(above),
+        over: !block || y(block) < y(picker),
+        active: y(root.querySelector('[data-active-bar]')),
+        first: y(root.querySelector('[data-project-id]')),
+        block: y(block),
+        picker: y(picker),
+      }
+    })
+  const ask = (page: Page, ids: string[]): Promise<void> => page.evaluate((ids) => (window as unknown as { needs: (ids: string[]) => void }).needs(['', ...ids]), ids)
+
+  for (const tiles of [false, true])
+    it(`guard: kept open (${tiles ? 'tiles' : 'a list'}): who needs you in a group that isn't shown stands under "Needs you", between ${tiles ? 'the tiles' : 'the pins'} and the group picker, once; nothing in it changes while the sidebar is in use, and Active never moves`, async () => {
+      const page = await open({ view: 'server', tiles, pins: 2, away: ['p10', 'p11'], agents: 12, collapsed: false, active: ['p1'] })
+      await page.mouse.move(900, 300)
+      await page.waitForTimeout(200)
+      const calm = await needsBlock(page)
+      expect(calm.who).toEqual([])
+      await ask(page, ['p10'])
+      await page.waitForTimeout(400)
+      const there = await needsBlock(page)
+      expect(there).toMatchObject({ who: ['p10'], words: 'Needs you', once: true, under: true, over: true, active: calm.active, first: calm.first })
+      expect(there.picker).toBeGreaterThan(calm.picker + 40)
+      // In use by the pointer: one answered stays, a new one waits.
+      await page.mouse.move(120, 300)
+      await page.waitForTimeout(50)
+      await ask(page, ['p11'])
+      await page.waitForTimeout(1500)
+      expect(await needsBlock(page)).toMatchObject({ who: ['p10'], words: null, picker: there.picker })
+      // A press that began in it and went on over the page (a row dragged).
+      const row = (await boxes(page, '[data-rail-joined-agent="p10"] [data-agent-row]'))[0]
+      await page.mouse.move(row.x + 60, row.y + 20)
+      await page.mouse.down()
+      await page.mouse.move(900, 300, { steps: 4 })
+      await page.waitForTimeout(1500)
+      expect((await needsBlock(page)).who).toEqual(['p10'])
+      await page.mouse.up()
+      await page.waitForTimeout(1700)
+      expect(await needsBlock(page)).toMatchObject({ who: ['p11'], words: 'Needs you', once: true })
+      // The keyboard in it holds as well; a pointer resting on the page doesn't.
+      await page.keyboard.press('Shift')
+      // As Tab gives it (after a press, WebKit counts a script's focus as the mouse's).
+      await page.evaluate(() => (document.querySelector('[data-rail-joined-agent="p11"] [data-agent-row]') as HTMLElement).focus({ focusVisible: true } as FocusOptions))
+      await ask(page, [])
+      await page.waitForTimeout(1500)
+      expect((await needsBlock(page)).who).toEqual(['p11'])
+      await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+      await page.waitForTimeout(1700)
+      expect(await needsBlock(page)).toMatchObject({ who: [], picker: calm.picker, active: calm.active, first: calm.first })
+      await page.close()
+    })
+
+  /** Every number shown, by whose it is and where. */
+  const numbers = (page: Page): Promise<string[]> =>
+    page.evaluate(() => {
+      const root = Array.from(document.querySelectorAll('[data-server-sidebar], [data-desktop-sidebar-tiles]')).find((e) => !e.closest('[data-picture-flight], [data-picture-flight-still]'))!
+      return Array.from(root.querySelectorAll('[data-slot="number"], [data-shortcut-badge]')).flatMap((n) => {
+        const text = n.textContent!.trim()
+        const active = n.closest('[data-active-row]')
+        const who = active?.getAttribute('data-active-row') ?? n.closest('[data-project-id]')?.getAttribute('data-project-id')
+        return text && getComputedStyle(n).visibility !== 'hidden' ? [`${active ? 'active' : 'list'} ${who} ${text}`] : []
+      })
+    })
+  const openNow = (page: Page): Promise<string> => page.evaluate(() => (window as unknown as { active: () => string }).active())
+
+  for (const tiles of [false, true])
+    it(`guard: kept open (${tiles ? 'tiles' : 'a list'}): the open agent keeps its row in the block, answered, for as long as it is open; the caption's line closes once the sidebar is left alone; it goes once another is open and the sidebar left. Nobody's number changes, and it is no tile`, async () => {
+      const page = await open({ view: 'server', tiles, pins: 2, away: ['p10', 'p11'], agents: 12, collapsed: false, active: ['p1', 'p3'] })
+      await page.mouse.move(900, 300)
+      await page.waitForTimeout(200)
+      const before = await numbers(page)
+      expect(before.length).toBeGreaterThan(1)
+      await ask(page, ['p10'])
+      await page.waitForTimeout(400)
+      expect(await numbers(page)).toEqual(before)
+      const b = (await boxes(page, '[data-rail-joined-agent="p10"] [data-agent-row]'))[0]
+      await page.mouse.click(b.x + 80, b.y + 20)
+      await page.waitForTimeout(200)
+      expect(await openNow(page)).toBe('p10')
+      expect((await needsBlock(page)).words).toBe('Needs you')
+      // Answered (here, by somebody else or on another device: the same word from the server).
+      await ask(page, [])
+      await page.waitForTimeout(1400)
+      const held = await needsBlock(page)
+      expect(held).toMatchObject({ who: ['p10'], words: null })
+      await page.mouse.move(900, 300)
+      await page.waitForTimeout(3000)
+      const later = await needsBlock(page)
+      expect(later).toMatchObject({ who: ['p10'], words: null, once: true, active: held.active, block: held.block })
+      expect(held.picker - later.picker).toBeGreaterThan(15)
+      expect(await page.evaluate(() => document.querySelector('[data-rail-joined-agent="p10"] [data-agent-row]')!.getAttribute('aria-current'))).toBe('true')
+      expect(await page.evaluate(() => document.querySelectorAll('[data-desktop-sidebar-grid] [data-project-id="p10"]').length)).toBe(0)
+      expect((await numbers(page)).filter((n) => !n.includes(' p10 '))).toEqual(before)
+      // Another one opened: it goes once the pointer has left, not under it.
+      await page.click(tiles ? '[data-desktop-sidebar-grid] [data-project-id="p1"]' : '[data-project-id="p1"] [data-agent-row]')
+      await page.waitForTimeout(1500)
+      expect(await openNow(page)).toBe('p1')
+      expect((await needsBlock(page)).who).toEqual(['p10'])
+      // Its line stays closed as it fades: what is under it only glides up.
+      const dip = page.evaluate(async (y) => {
+        const picker = document.querySelector('[data-nav-picker-row]')!
+        let low = -Infinity
+        const end = performance.now() + 700
+        while (performance.now() < end) {
+          await new Promise((r) => requestAnimationFrame(() => setTimeout(r)))
+          low = Math.max(low, picker.getBoundingClientRect().y - y)
+        }
+        return low
+      }, later.picker)
+      await page.mouse.move(900, 300)
+      expect(await dip).toBeLessThanOrEqual(1)
+      expect((await needsBlock(page)).who).toEqual([])
+      expect((await numbers(page)).filter((n) => !n.includes(' p10 '))).toEqual(before)
+      await page.close()
+    })
+
+  for (const form of ['slim', 'hidden', 'kept open'] as const)
+    it(`guard: ${form}: the open agent stays in the block, answered; its group shown, it is in its own place, once; removed or retired, it is gone at once; being open alone brings nobody in`, async () => {
+      type W = { hide: () => void; select: (id: string) => void; showGroup: (id: string | null) => void; drop: (id: string, how: 'removed' | 'retired') => void }
+      const start = async (): Promise<Page> => {
+        const page = await open({ view: 'server', pins: 2, away: ['p9', 'p10', 'p11'], agents: 12, collapsed: form !== 'kept open' })
+        if (form === 'hidden') await page.evaluate(() => (window as unknown as W).hide())
+        await page.mouse.move(900, 300)
+        return page
+      }
+      const w = (page: Page, f: 'select' | 'showGroup' | 'drop', ...a: Array<string | null>): Promise<void> => page.evaluate(([f, a]) => (window as unknown as Record<string, (...a: unknown[]) => void>)[f as string](...(a as unknown[])), [f, a] as const)
+      const slideIn = async (page: Page): Promise<void> => {
+        if (form !== 'hidden') return
+        await page.mouse.move(600, 400)
+        await page.mouse.move(4, 400, { steps: 4 })
+        await page.waitForTimeout(40)
+        await page.mouse.move(4, 401)
+        await page.waitForSelector('[data-edge-peek-panel][data-shown]')
+        await page.waitForTimeout(400)
+      }
+      const leave = async (page: Page): Promise<void> => {
+        await page.mouse.move(900, 300)
+        if (form === 'hidden') await page.waitForFunction(() => !document.querySelector('[data-edge-peek-box]'))
+        await page.waitForTimeout(500)
+      }
+      const who = async (page: Page): Promise<string[]> => {
+        await slideIn(page)
+        const got = (await needsBlock(page)).who
+        await leave(page)
+        return got
+      }
+      // Open, never asked: not there.
+      let page = await start()
+      await w(page, 'select', 'p11')
+      await page.waitForTimeout(1300)
+      expect(await who(page)).toEqual([])
+      // Asked, opened, answered: there, for long.
+      await ask(page, ['p10'])
+      await page.waitForTimeout(300)
+      await w(page, 'select', 'p10')
+      await ask(page, [])
+      await page.waitForTimeout(2500)
+      expect(await who(page)).toEqual(['p10'])
+      // A Grok Bot opened over its room is another one: it goes. Asked and answered again, it is back.
+      await page.evaluate(() => (window as unknown as { bot: (on: boolean) => void }).bot(true))
+      await page.waitForTimeout(600)
+      expect(await who(page), 'a Grok Bot open').toEqual([])
+      await page.evaluate(() => (window as unknown as { bot: (on: boolean) => void }).bot(false))
+      await ask(page, ['p9'])
+      await w(page, 'showGroup', 'g1')
+      await page.waitForTimeout(300)
+      await w(page, 'select', 'p9')
+      await ask(page, [])
+      await page.waitForTimeout(1500)
+      expect(await who(page)).toEqual(['p9'])
+      // Its own group shown: there, once.
+      await w(page, 'showGroup', 'g2')
+      await page.waitForTimeout(600)
+      await slideIn(page)
+      expect(await page.evaluate(() => {
+        const root = Array.from(document.querySelectorAll('[data-server-sidebar]')).find((e) => !e.closest('[data-picture-flight], [data-picture-flight-still]'))!
+        return [root.querySelectorAll('[data-rail-joined-agent]').length, root.querySelectorAll('[data-nav-row][data-project-id="p9"]').length]
+      })).toEqual([0, 1])
+      await page.close()
+      for (const how of ['removed', 'retired'] as const) {
+        page = await start()
+        await ask(page, ['p10'])
+        await page.waitForTimeout(300)
+        await w(page, 'select', 'p10')
+        await ask(page, [])
+        await page.waitForTimeout(500)
+        expect(await who(page), how).toEqual(['p10'])
+        await w(page, 'drop', 'p10', how)
+        await page.waitForTimeout(100)
+        expect(await who(page), how).toEqual([])
+        await page.close()
+      }
+    })
+
+  it('guard: kept open: a menu opened from it holds the block; nobody pinned, it stands where slid out has it', async () => {
+    const page = await open({ view: 'server', pins: 0, away: ['p10', 'p11'], agents: 12, collapsed: false })
+    await page.mouse.move(900, 300)
+    await ask(page, ['p10'])
+    await page.waitForTimeout(400)
+    const list = await page.evaluate(() => {
+      const block = document.querySelector('[data-rail-joined]')!
+      return { inList: !!block.closest('[data-agents-nav-list]'), underPicker: block.getBoundingClientRect().y > document.querySelector('[data-nav-picker-row]')!.getBoundingClientRect().y, first: block.closest('[data-agents-nav-list]')!.querySelector('[data-project-id]')!.getAttribute('data-project-id') }
+    })
+    expect(list).toEqual({ inList: true, underPicker: true, first: 'p10' })
+    // At the list's top, over nobody; slid out and slim too.
+    const covers = (): Promise<{ gap: number; into: number }> =>
+      page.evaluate(() => {
+        const block = Array.from(document.querySelectorAll('[data-rail-joined]')).find((b) => !b.closest('[data-picture-flight], [data-picture-flight-still]'))!
+        const list = block.closest('[data-agents-nav-list]')!
+        const next = Array.from(list.querySelectorAll('[data-nav-row]')).find((r) => !block.contains(r))!
+        const b = block.getBoundingClientRect()
+        return { gap: Math.round(b.top - list.getBoundingClientRect().top), into: Math.round(b.bottom - next.getBoundingClientRect().top) }
+      })
+    const free = async (what: string): Promise<void> => {
+      const c = await covers()
+      expect(Math.abs(c.gap), what).toBeLessThanOrEqual(5)
+      expect(c.into, what).toBeLessThanOrEqual(0)
+    }
+    await free('kept open')
+    await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(true))
+    await page.waitForTimeout(900)
+    await free('slim')
+    await rest(page)
+    await settled(page)
+    await free('slid out')
+    await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
+    await page.waitForTimeout(900)
+    await page.mouse.move(900, 300)
+    await page.click('[data-focus-group-trigger]')
+    await page.waitForSelector('[data-focus-group-menu]')
+    await page.mouse.move(900, 300)
+    await ask(page, [])
+    await page.waitForTimeout(1500)
+    expect((await needsBlock(page)).who).toEqual(['p10'])
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+    await page.waitForTimeout(1800)
+    expect((await needsBlock(page)).who).toEqual([])
+    await page.close()
+  })
+
+  it('guard: kept open: a state that flips back and forth never makes the block come and go; it leaves once, after a moment', async () => {
+    const page = await open({ view: 'server', pins: 2, away: ['p10'], agents: 12, collapsed: false })
+    await page.mouse.move(900, 300)
+    await ask(page, ['p10'])
+    await page.waitForTimeout(300)
+    const seen = await page.evaluate(async () => {
+      const w = window as unknown as { needs: (ids: string[]) => void }
+      const at: string[] = []
+      let on = true
+      const flip = setInterval(() => w.needs(['', ...((on = !on) ? ['p10'] : [])]), 90)
+      const end = performance.now() + 1800
+      while (performance.now() < end) {
+        await new Promise((r) => requestAnimationFrame(r))
+        const b = document.querySelector('[data-rail-joined-agent="p10"]')
+        at.push(b ? `${Math.round(b.getBoundingClientRect().y)} ${getComputedStyle(b).opacity} ${document.querySelector('[data-rail-joined-caption]')!.hasAttribute('data-answered')}` : 'gone')
+      }
+      clearInterval(flip)
+      w.needs([''])
+      return [...new Set(at)]
+    })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatch(/ 1 false$/)
+    await page.waitForTimeout(600)
+    expect((await needsBlock(page)).who).toEqual(['p10'])
+    await page.waitForTimeout(1100)
+    expect((await needsBlock(page)).who).toEqual([])
+    await page.close()
+  })
+
+  for (const hidden of [false, true])
+    it(`guard: ${hidden ? 'hidden' : 'pictures'}: on » and « the block is there in every frame, once, and keeps its place between the pins and the picker`, async () => {
+      const page = await open({ view: 'server', pins: 2, away: ['p10'], agents: 12 })
+      if (hidden) await page.evaluate(() => (window as unknown as { hide: () => void }).hide())
+      await ask(page, ['p10'])
+      await page.waitForTimeout(300)
+      const way = (on: boolean): Promise<number[]> =>
+        page.evaluate(async (on) => {
+          const seen: number[] = []
+          ;(window as unknown as { collapse: (on: boolean) => void }).collapse(on)
+          for (let i = 0; i < 70; i++) {
+            await new Promise((r) => requestAnimationFrame(r))
+            const roots = Array.from(document.querySelectorAll('[data-server-sidebar]')).filter((e) => !e.closest('[data-picture-flight], [data-picture-flight-still]'))
+            if (roots.length > 0) seen.push(roots.reduce((n, e) => n + e.querySelectorAll('[data-rail-joined-agent="p10"]').length, 0))
+          }
+          return [...new Set(seen)]
+        }, on)
+      // Slid out first, then » : the same block, 36px higher with the rest.
+      if (hidden) {
+        await page.mouse.move(600, 400)
+        await page.mouse.move(4, 400, { steps: 4 })
+        await page.waitForTimeout(40)
+        await page.mouse.move(4, 401)
+        await page.waitForSelector('[data-edge-peek-panel][data-shown]')
+        await page.mouse.move(60, 400, { steps: 3 })
+      } else await rest(page)
+      await page.waitForTimeout(700)
+      const out = await needsBlock(page)
+      expect(out.who).toEqual(['p10'])
+      expect(await way(false)).toEqual([1])
+      await page.waitForTimeout(500)
+      const kept = await needsBlock(page)
+      expect(kept.who).toEqual(['p10'])
+      const what = JSON.stringify({ out, kept })
+      expect(Math.abs(out.first - kept.first - 36), what).toBeLessThanOrEqual(1)
+      expect(Math.abs(out.block - out.first - (kept.block - kept.first)), what).toBeLessThanOrEqual(1)
+      await page.mouse.move(900, 300)
+      expect(await way(true)).toEqual([1])
+      // The open one, answered long ago: the same, both ways.
+      await page.evaluate(() => (window as unknown as { select: (id: string) => void }).select('p10'))
+      await ask(page, [])
+      await page.waitForTimeout(1500)
+      expect(await way(false), 'answered, »').toEqual([1])
+      await page.waitForTimeout(1500)
+      expect((await needsBlock(page)).who).toEqual(['p10'])
+      expect(await way(true), 'answered, «').toEqual([1])
+      await page.close()
     })
 
   it('guard: » pressed over the slid-out Server list: it opens for good, its lists glide up from where they were, and nothing under the pointer opens; with reduced motion they are there at once', async () => {

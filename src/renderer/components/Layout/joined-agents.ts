@@ -1,3 +1,6 @@
+// Kept open the Server view's sidebar has them too (KeptOpenNeedsYou.tsx), and
+// who has joined is handed on as one form of the sidebar takes another's place.
+//
 // The Server view's pictures rail shows the pins, the focus group's agents and
 // the active ones. An agent that is in none of them joins, under the last pin,
 // while it needs you (as its picture's ring says it: a wait, or cards waiting
@@ -14,13 +17,19 @@
 //   - Hidden, the sidebar that slides in from the edge has them too
 //     (EdgePeek.tsx): there everything is held from its first frame to its
 //     last, so nothing changes while it is drawn.
+//   - The one that is open (selected) stays, answered or not, by you, by
+//     somebody else or on another device, for as long as it is the open one:
+//     nobody is left standing where the row was. It goes once another agent is
+//     open. Being open alone brings nobody in. With nobody asking any more and
+//     the sidebar left alone the caption's line closes (`quiet`).
 //   - One that comes to the rail some other way (its group is picked, it
 //     becomes active) goes the same way, once the pointer has left. One that
 //     is pinned, retired or removed is out at once.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
+import { useRoomCovered } from '@/lib/room-covered'
 import { useActiveBarFold, useActiveBarItems } from '@/components/Sidebar/ActiveBar'
 import { tileZones } from '@/lib/desktop-mode/sidebar-tiles'
 import { fastMotionTiming } from '@/lib/motion-timing'
@@ -34,9 +43,11 @@ export interface Joined {
 }
 
 /** With whether any of them needs you still: held by the pointer or the
- *  keyboard, all of them may have been answered. */
+ *  keyboard, or open, all of them may have been answered. `quiet`: that, and
+ *  the caption's room is closed, until somebody asks again. */
 export interface JoinedNow extends Joined {
   asking: boolean
+  quiet: boolean
 }
 
 export const NOBODY_JOINED: Joined = { ids: [], leaving: [] }
@@ -44,12 +55,13 @@ export const NOBODY_JOINED: Joined = { ids: [], leaving: [] }
 const same = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((v, i) => v === b[i])
 
 /** Who is there now. `may`: every agent that isn't pinned, in the list's
- *  order; `needs`: those that need you and are nowhere in the rail. */
-export function nextJoined(was: Joined, now: { may: readonly string[]; needs: ReadonlySet<string>; busy: boolean }): Joined {
+ *  order; `needs`: those that need you and are nowhere in the rail; `open`:
+ *  the open agent, which stays if it is there. */
+export function nextJoined(was: Joined, now: { may: readonly string[]; needs: ReadonlySet<string>; busy: boolean; open?: string | null }): Joined {
   const there = was.ids.filter((id) => now.may.includes(id))
   const next: Joined = now.busy
     ? { ids: there, leaving: [] }
-    : { ids: now.may.filter((id) => now.needs.has(id) || there.includes(id)), leaving: now.may.filter((id) => there.includes(id) && !now.needs.has(id)) }
+    : { ids: now.may.filter((id) => now.needs.has(id) || there.includes(id)), leaving: now.may.filter((id) => there.includes(id) && !now.needs.has(id) && id !== now.open) }
   return same(next.ids, was.ids) && same(next.leaving, was.leaving) ? was : next
 }
 
@@ -61,32 +73,76 @@ export function withoutLeaving(was: Joined): Joined {
 const NO_AGENTS: readonly { id: string; path: string }[] = []
 
 /** The agents that aren't pinned, and those of them the rail shows. */
-function usePlaces(on: boolean): { rest: readonly { id: string; path: string }[]; shown: ReadonlySet<string> } {
+function usePlaces(on: boolean): { rest: readonly { id: string; path: string }[]; shown: ReadonlySet<string>; listed: ReadonlySet<string> } {
   const projects = useProjectsStore((s) => s.projects)
   const grouped = useFocusGroupsStore((s) => s.focusGroupsEnabled)
   const group = useFocusGroupsStore((s) => s.activeFocusGroupId)
   const active = useActiveBarItems()
   const folded = useActiveBarFold((s) => s.folded)
   return useMemo(() => {
-    if (!on) return { rest: NO_AGENTS, shown: new Set<string>() }
+    if (!on) return { rest: NO_AGENTS, shown: new Set<string>(), listed: new Set<string>() }
     const listed = tileZones(projects, grouped ? group : null).rest
-    return { rest: tileZones(projects, null).rest, shown: new Set([...listed, ...(folded ? [] : active)].map((p) => p.id)) }
+    return { rest: tileZones(projects, null).rest, shown: new Set([...listed, ...(folded ? [] : active)].map((p) => p.id)), listed: new Set(listed.map((p) => p.id)) }
   }, [on, projects, grouped, group, active, folded])
 }
 
-/** React: who has joined. `on`: the Server view, collapsed. `still`: with reduced
- *  motion nothing fades, an answered one just goes. */
-export function useJoinedAgents(o: { on: boolean; busy: boolean; still: boolean }): JoinedNow {
-  const { rest, shown } = usePlaces(o.on)
+/** Who has joined in the form of the sidebar that is drawn now: the one that
+ *  takes its place (kept open, slid out) starts with them. */
+let handed: { owner: object; joined: Joined; quiet: boolean } | null = null
+
+/** `needing` (ids, one a line) with those that stopped needing you less than
+ *  `ms` ago: a state that flips back and forth never makes one come and go. */
+function useLingering(needing: string, ms: number): string {
+  const [late, setLate] = useState<readonly string[]>([])
+  const was = useRef(needing)
+  useLayoutEffect(() => {
+    const now = needing.split('\n').filter(Boolean)
+    const dropped = ms > 0 ? was.current.split('\n').filter((id) => id && !now.includes(id)) : []
+    was.current = needing
+    setLate((l) => {
+      const next = [...new Set([...l, ...dropped])].filter((id) => !now.includes(id))
+      return same(next, l) ? l : next
+    })
+  }, [needing, ms])
+  useEffect(() => {
+    if (late.length === 0) return
+    const t = setTimeout(() => setLate([]), ms)
+    return () => clearTimeout(t)
+  }, [late, ms])
+  return useMemo(() => (late.length === 0 ? needing : [...needing.split('\n').filter(Boolean), ...late].join('\n')), [needing, late])
+}
+
+/** React: who has joined. `on`: the Server view. `still`: with reduced
+ *  motion nothing fades, an answered one just goes. `linger` (ms): how long an
+ *  answered one stays at least, nobody using the sidebar. */
+export function useJoinedAgents(o: { on: boolean; busy: boolean; still: boolean; linger?: number }): JoinedNow {
+  const { rest, shown, listed } = usePlaces(o.on)
+  // In the group that is shown it has its own place, and goes there.
+  // A Grok Bot or a Home chat over its room is another one open.
+  const active = useProjectsStore((s) => s.activeProjectId)
+  const selected = useRoomCovered() ? null : active
+  const open = selected !== null && !listed.has(selected) ? selected : null
   // One string, so a change elsewhere on the server redraws nothing.
-  const needing = useIdsNeedingYou(rest)
+  const needing = useLingering(useIdsNeedingYou(rest), o.linger ?? 0)
   const now = useMemo(
-    () => ({ may: rest.map((p) => p.id), needs: new Set(needing.split('\n').filter((id) => id && !shown.has(id))), busy: o.busy }),
-    [rest, shown, needing, o.busy],
+    () => ({ may: rest.map((p) => p.id), needs: new Set(needing.split('\n').filter((id) => id && !shown.has(id))), busy: o.busy, open }),
+    [rest, shown, needing, o.busy, open],
   )
-  const [joined, setJoined] = useState<Joined>(() => nextJoined(NOBODY_JOINED, { ...now, busy: false }))
+  const [joined, setJoined] = useState<Joined>(() => (o.on && handed ? handed.joined : nextJoined(NOBODY_JOINED, { ...now, busy: false })))
   // Before the next paint: a pointer that has just come in finds them held.
   useLayoutEffect(() => setJoined((was) => nextJoined(was, now)), [now])
+  const [owner] = useState(() => ({}))
+  const { on } = o
+  const [quiet, setQuiet] = useState(() => !!(o.on && handed?.quiet))
+  useLayoutEffect(() => {
+    if (on) handed = { owner, joined, quiet }
+  }, [on, owner, joined, quiet])
+  useLayoutEffect(
+    () => () => {
+      if (handed?.owner === owner) handed = null
+    },
+    [owner],
+  )
   const gone = useCallback(() => setJoined(withoutLeaving), [])
   const { leaving } = joined
   useEffect(() => {
@@ -100,5 +156,14 @@ export function useJoinedAgents(o: { on: boolean; busy: boolean; still: boolean 
     const now = new Set(needing.split('\n'))
     return ids.some((id) => now.has(id))
   }, [ids, needing])
-  return useMemo(() => ({ ...joined, asking }), [joined, asking])
+  // Its line closes over the open one when nobody uses the sidebar, and opens
+  // when one asks.
+  // It stays closed while the last one fades out.
+  const held = !asking && ids.length > 0
+  const staying = held && open !== null && ids.includes(open)
+  useLayoutEffect(() => {
+    if (!held) setQuiet(false)
+    else if (!o.busy && staying) setQuiet(true)
+  }, [held, staying, o.busy])
+  return useMemo(() => ({ ...joined, asking, quiet: quiet && held }), [joined, asking, quiet, held])
 }

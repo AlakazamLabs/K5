@@ -13,9 +13,9 @@ export interface PicturesRailState {
 
 export const PicturesRailContext = createContext<PicturesRailState | null>(null)
 
-/** The Server view's sidebar over the page, slid out of its pictures or in from
- *  the edge: the agents there beside the pinned ones while they need you
- *  (joined-agents.ts). Null where there is no such block (kept open, Home). */
+/** The Server view's sidebar, slid out of its pictures, in from the edge or
+ *  kept open: the agents there beside the pinned ones while they need you
+ *  (joined-agents.ts). Null where there is no such block (Home). */
 export const JoinedContext = createContext<JoinedNow | null>(null)
 
 export function useJoined(): JoinedNow | null {
