@@ -8,6 +8,7 @@
 // Finder, worktrees, clone, pin).
 
 import { showContextMenu } from '@/lib/context-menu'
+import { openHomeGrokBot } from '@/lib/home-pick'
 import { addAgentToHomeFromMenu } from '@/lib/add-to-home'
 import { ADD_TO_HOME_MENU_ID, addToHomeMenuItem } from '@/stores/add-to-home-dialog'
 import { useHomesStore, type Home, type HomeRow } from '@/stores/homes'
@@ -194,7 +195,7 @@ export function GrokBotHomeRow({ home, row, index }: { home: Home; row: HomeRow;
         dimmed={unavailable !== null || state === 'not-running'}
         needsYou={showsNeedsYouRing(grokAgentStatus(state))}
         onClick={() => {
-          if (unavailable === null && agentId) useGrokBotsStore.getState().openChat({ hostKey, agentId: agent?.id ?? agentId })
+          if (unavailable === null && agentId) openHomeGrokBot(hostKey, agent?.id ?? agentId)
         }}
         onContextMenu={(e) => {
           e.preventDefault()

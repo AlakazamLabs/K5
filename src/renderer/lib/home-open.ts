@@ -42,6 +42,7 @@ import { applyWorkspaceSwitchFocus } from '@/lib/workspace-switch-focus'
 import { homeChatTarget } from '@/lib/home-chat/address'
 import { closeHomeChat, useHomeChatStore } from '@/stores/home-chat'
 import { homeAvatarSync } from '@/lib/home-avatars'
+import { announceHomePick } from '@/lib/home-pick'
 
 export { switchTargetForHost } from '@/lib/home-switch'
 
@@ -56,7 +57,14 @@ function unknownServer(host: string): OpenResult {
  *  Home's own pick on entry (home-auto-select) says false, which limits a
  *  sign-in it may make (host-login-coord, OpenSignInKind). */
 export function openHomeRow(row: HomeRow, opts: { fromPerson?: boolean } = {}): OpenResult {
-  const fromPerson = opts.fromPerson !== false
+  const result = openRow(row, opts.fromPerson !== false)
+  // A person's pick that opens (not Home's own pick on entry, not a row
+  // that can't open): what goes on a pick hears it (lib/home-pick).
+  if (opts.fromPerson !== false && (result === 'selected' || result === 'room' || result === 'switching')) announceHomePick()
+  return result
+}
+
+function openRow(row: HomeRow, fromPerson: boolean): OpenResult {
   const parsed = parseHomeAddress(row.address)
   if (!parsed) return 'not-found'
   // People and channels (prd-home-people-channels-v1): the chat in the main

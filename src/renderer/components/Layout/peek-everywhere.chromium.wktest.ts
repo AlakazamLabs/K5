@@ -54,6 +54,7 @@ const STUBS: Record<string, string> = {
   '@/stores/sidebar-tiles-extra': `export const useSidebarTilesExtraStore = { getState: () => ({ set: () => {} }) }`,
   './edge-peek-needs-you': `export const useNeedsYouNames = () => ''; export const needsYouTip = () => undefined`,
   '@/lib/page-layers': `export const setPageStrip = () => {}`,
+  '@/lib/home-pick': `export const useHomePick = () => {}`,
   '@/stores/projects': `export const useProjectsStore = (sel) => sel({ activeWorkspaceId: null })`,
   '@/lib/desktop-mode/on-screen': `export const useDesktopOnScreen = () => true`,
   '@/components/DesktopMode/DesktopOverview': `export const useDesktopOverviewStore = (sel) => sel({ open: false })`,
@@ -159,8 +160,8 @@ describe("Home's collapsed sidebar on real boxes: no rail, the page from x 0, th
   }, 120_000)
   afterAll(async () => browser?.close())
 
-  async function open(desktop: boolean): Promise<Page> {
-    const page = await (await browser.newContext({ viewport: { width: 1200, height: 800 } })).newPage()
+  async function open(desktop: boolean, width = 1200): Promise<Page> {
+    const page = await (await browser.newContext({ viewport: { width, height: 800 } })).newPage()
     const errors: string[] = []
     page.on('pageerror', (e) => errors.push(String(e)))
     await page.setContent(`<!doctype html><html data-style="terminal"><head><style>html,body,#root{height:100%;margin:0} ${css}</style></head><body><div id="root"></div></body></html>`)
@@ -196,4 +197,25 @@ describe("Home's collapsed sidebar on real boxes: no rail, the page from x 0, th
       expect(Math.abs(after.area.left - m.area.left), JSON.stringify(after)).toBeLessThan(1)
       await page.close()
     })
+
+  it('guard: a window narrower than the sidebar: the peek is never wider than the window, its right edge on screen', async () => {
+    const page = await open(false, 220)
+    const m = await measure(page)
+    const y = m.area.top + m.area.height / 2
+    await page.mouse.move(150, y)
+    await page.mouse.move(3, y)
+    await page.waitForTimeout(400)
+    const boxes = await page.evaluate(() => {
+      const r = (sel: string): { left: number; right: number } => {
+        const b = document.querySelector(sel)!.getBoundingClientRect()
+        return { left: b.left, right: b.right }
+      }
+      return { box: r('[data-edge-peek-box]'), nav: r('[data-edge-peek-panel] > [data-nav-tile]'), width: document.documentElement.clientWidth }
+    })
+    const what = JSON.stringify(boxes)
+    expect(boxes.box.right, what).toBeLessThanOrEqual(boxes.width)
+    expect(boxes.nav.right, what).toBeLessThanOrEqual(boxes.width)
+    expect(boxes.nav.right - boxes.nav.left, what).toBeGreaterThan(150)
+    await page.close()
+  })
 })

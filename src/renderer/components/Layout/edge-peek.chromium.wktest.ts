@@ -26,6 +26,7 @@ const STUBS: Record<string, string> = {
   './edge-peek-needs-you': `export const useNeedsYouNames = () => ''; export const needsYouTip = () => undefined`,
   '@/lib/page-layers': `export const setPageStrip = () => {}`,
   '@/stores/sidebar': `export const isSidebarResizing = () => false`,
+  '@/lib/home-pick': `export const useHomePick = () => {}`,
   '@/stores/projects': `export const useProjectsStore = (sel) => sel({ activeWorkspaceId: null })`,
   '@/lib/desktop-mode/on-screen': `export const useDesktopOnScreen = () => true`,
   '@/components/DesktopMode/DesktopOverview': `export const useDesktopOverviewStore = (sel) => sel({ open: false })`,

@@ -33,7 +33,7 @@ import { isModalOpen } from '@/lib/workspace-switch-focus'
 import { useDesktopOverviewStore } from '@/components/DesktopMode/DesktopOverview'
 import { boxScale, clientToCssPx } from '@/lib/app-zoom'
 import { isSidebarResizing } from '@/stores/sidebar'
-import { useProjectsStore } from '@/stores/projects'
+import { useHomePick } from '@/lib/home-pick'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useTip } from '@/lib/tip'
 import './edge-peek.css'
@@ -105,7 +105,7 @@ export function EdgePeek({ width, children }: { width: number; children: ReactNo
   )
 }
 
-function EdgePeekLive({ width, children }: { width: number; children: ReactNode }): React.JSX.Element {
+function EdgePeekLive({ width: savedWidth, children }: { width: number; children: ReactNode }): React.JSX.Element {
   const tip = useTip()
   const names = useNeedsYouNames()
   const reduced = useReducedMotion()
@@ -132,6 +132,12 @@ function EdgePeekLive({ width, children }: { width: number; children: ReactNode 
   )
   useEffect(() => () => ctl.dispose(), [ctl])
 
+  // The content row's width (CSS px): in a window narrower than the saved
+  // width the panel is the row's width, so its right edge and its resize
+  // edge stay on screen. Unmeasured, the saved width.
+  const [rowWidth, setRowWidth] = useState<number | null>(null)
+  const width = rowWidth !== null && rowWidth < savedWidth ? rowWidth : savedWidth
+
   // The content row's band, followed on resize and zoom: the room's own area
   // beside it (in Desktop mode under the window buttons' strip), else the slot.
   // The slot is read through the zone (its child, drawn on every render): a
@@ -142,6 +148,8 @@ function EdgePeekLive({ width, children }: { width: number; children: ReactNode 
     const row = slot.parentElement
     const area = (row && Array.from(row.children).find((el) => el.hasAttribute('data-call-tile-area'))) ?? slot
     const measure = (): void => {
+      const r = row ? cssBox(row) : null
+      setRowWidth(r ? Math.floor(r.right - r.left) : null)
       const b = cssBox(area, true)
       setBand((cur) => {
         const next = b && b.bottom - b.top > 0 ? { top: b.top, height: b.bottom - b.top } : null
@@ -151,6 +159,7 @@ function EdgePeekLive({ width, children }: { width: number; children: ReactNode 
     measure()
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
     ro?.observe(area)
+    if (row) ro?.observe(row)
     window.addEventListener('resize', measure)
     const offZoom = onZoomChange(measure)
     return () => {
@@ -286,14 +295,12 @@ function EdgePeekLive({ width, children }: { width: number; children: ReactNode 
     if (!a || a === document.body || !!boxRef.current?.contains(a)) saved.focus({ preventScroll: true })
   }, [open])
 
-  // Switching agent (a click, a key) closes it.
-  const active = useProjectsStore((s) => s.activeWorkspaceId)
-  const lastActive = useRef(active)
-  useEffect(() => {
-    if (lastActive.current === active) return
-    lastActive.current = active
+  // A pick closes it: switching agent (a click, a key), and in Home any row
+  // or tile that opens (another server's agent, a person or channel, a Grok
+  // Bot, the one already open), ⌘1–9 and ⌘K (lib/home-pick).
+  useHomePick(() => {
     if (ctl.open) ctl.close()
-  }, [active, ctl])
+  })
 
   // Mount on open; slide in from a drawn closed place; out, then unmount
   // (at once under reduced motion: nothing slides, so nothing to wait for).

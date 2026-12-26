@@ -100,7 +100,7 @@ export function rowPlace(hostKey: string, connectedKey: string, hosts: ReturnTyp
 }
 
 /** Row host keys of the selected Home, in row order, without repeats. */
-function homeHostKeys(home: Home): string[] {
+export function homeHostKeys(home: Home): string[] {
   const keys: string[] = []
   for (const r of home.rows) {
     const p = parseHomeAddress(r.address)
@@ -115,13 +115,21 @@ function useSameServerAs(hostKey: string): string | null {
   const home = useHomesStore(selectedHome)
   const hosts = useConnectHostStore((s) => s.hosts)
   const entries = useStore(hostPool.store, (s) => s.entries)
-  return useMemo(() => {
-    const earlier = sameServerPairs(homeHostKeys(home), entries)[hostKey]
-    if (!earlier) return null
-    if (earlier === LOCAL_HOME_HOST) return 'This computer'
-    const saved = savedHostForKey(hosts, earlier)
-    return saved ? saved.label || saved.hostname : earlier
-  }, [home, entries, hostKey, hosts])
+  return useMemo(() => sameServerAsLabel(home, hosts, entries, hostKey), [home, entries, hostKey, hosts])
+}
+
+/** `useSameServerAs` from plain store values. */
+export function sameServerAsLabel(
+  home: Home,
+  hosts: ReturnType<typeof useConnectHostStore.getState>['hosts'],
+  entries: Parameters<typeof sameServerPairs>[1],
+  hostKey: string,
+): string | null {
+  const earlier = sameServerPairs(homeHostKeys(home), entries)[hostKey]
+  if (!earlier) return null
+  if (earlier === LOCAL_HOME_HOST) return 'This computer'
+  const saved = savedHostForKey(hosts, earlier)
+  return saved ? saved.label || saved.hostname : earlier
 }
 
 /** Status of a row that does not paint as a live Agents row: a row on

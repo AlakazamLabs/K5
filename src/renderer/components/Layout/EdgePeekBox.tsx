@@ -6,7 +6,8 @@
 //     pointer (not a finger) leaving it starts the close.
 //   - Focus anywhere in it keeps it open (Tab through it with the pointer
 //     elsewhere).
-//   - A click on an agent switches and closes.
+//   - A click on an agent switches and closes. In Home a row or tile closes
+//     it only when it opens (lib/home-pick): one that can't open keeps it.
 //   - Its resize edge is drawn inside it (no gap layer here), so a press on
 //     the edge is a press in it.
 //   - Closing, it is inert and takes no pointer: nothing invisible blocks.
@@ -18,6 +19,8 @@ import { HOLD_FOCUS, type EdgePeekController } from './edge-peek'
 
 /** A click on one of these in the panel switches agent: it closes. */
 const AGENT_PICK = '[data-project-id], [data-agent-row], [data-active-row]'
+/** Home's rows and tiles say so themselves when they open (lib/home-pick). */
+const HOME_PICK = '[data-home-row], [data-home-tile]'
 
 export function PeekBox({
   boxRef,
@@ -75,7 +78,8 @@ export function PeekBox({
       onFocus={() => ctl.hold(HOLD_FOCUS, true)}
       onBlur={(e) => ctl.hold(HOLD_FOCUS, !!e.relatedTarget && !!boxRef.current?.contains(e.relatedTarget as Node))}
       onClick={(e) => {
-        if ((e.target as Element).closest?.(AGENT_PICK)) ctl.close()
+        const t = e.target as Element
+        if (!t.closest?.(HOME_PICK) && t.closest?.(AGENT_PICK)) ctl.close()
       }}
     >
       <div

@@ -19,11 +19,11 @@
 // marks; a channel its # or lock on the picture.
 
 import { memo, useEffect, useMemo, type CSSProperties } from 'react'
+import { openHomeGrokBot } from '@/lib/home-pick'
 import { useHomesStore, type Home, type HomeRow } from '@/stores/homes'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
 import { useHomeChatHost, homeChatRowBadge, homeChatRowInviteOnly, refreshHomeChatPeople } from '@/stores/home-chat'
-import { useGrokBotsStore } from '@/stores/grokbots'
 import { activeHomeHostKey, findWorkspaceForRow, parseHomeAddress } from '@/lib/home-address'
 import { homeChatTarget, isHomeChatRow } from '@/lib/home-chat/address'
 import { matchesElsewhere } from '@/lib/home-chat/people'
@@ -281,7 +281,7 @@ function GrokTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; box:
       action={remoteOnWeb ? 'Open this Grok Bot from the desktop app' : null}
       attrs={{ 'data-home-tile': row.address, 'data-home-tile-grok': '' }}
       onOpen={() => {
-        if (!remoteOnWeb && agentId) useGrokBotsStore.getState().openChat({ hostKey, agentId })
+        if (!remoteOnWeb && agentId) openHomeGrokBot(hostKey, agentId)
       }}
       onContextMenu={(e) => {
         e.preventDefault()

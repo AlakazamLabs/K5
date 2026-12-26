@@ -48,6 +48,7 @@ import { TicketCountBadge, UnreadBadge } from '@/components/common/UnreadBadge'
 import { MachineChip } from './MachineChip'
 import { AgentStatusCluster } from '@/components/AgentStatus/AgentStatusCluster'
 import { openHomeRow } from '@/lib/home-open'
+import { announceHomePick } from '@/lib/home-pick'
 import { homeRowHoverPrefetch } from '@/lib/home-row-prefetch'
 import { useHomeRowAvatar, useHomeRowColor } from '@/lib/home-avatars'
 import { homeRooms } from '@/stores/home-rooms'
@@ -366,6 +367,13 @@ function HomeRowView({ home, row, index }: { home: Home; row: HomeRow; index: nu
   return <WorkspaceHomeRowView home={home} row={row} index={index} />
 }
 
+/** A click on a row of this server's agent: the main area back from a
+ *  room, and a pick (lib/home-pick), also for the agent already open. */
+function pickHereRow(): void {
+  homeRooms.showPrimary()
+  announceHomePick()
+}
+
 function WorkspaceHomeRowView({ home, row, index }: { home: Home; row: HomeRow; index: number }): React.JSX.Element {
   const tip = useTip()
   const connectedKey = useConnectHostStore((s) => activeHomeHostKey(s.activeHost))
@@ -383,7 +391,7 @@ function WorkspaceHomeRowView({ home, row, index }: { home: Home; row: HomeRow; 
   const isActive = useHomeRowOnScreen(row, ws)
   if (ws && !note) {
     return (
-      <div onClickCapture={() => homeRooms.showPrimary()}>
+      <div onClickCapture={pickHereRow}>
         <SingleProjectItem
           project={ws}
           isActive={isActive}
@@ -396,7 +404,7 @@ function WorkspaceHomeRowView({ home, row, index }: { home: Home; row: HomeRow; 
   }
   if (ws && note) {
     return (
-      <div className="relative" title={tip(note)} onClickCapture={() => homeRooms.showPrimary()}>
+      <div className="relative" title={tip(note)} onClickCapture={pickHereRow}>
         <SingleProjectItem
           project={ws}
           isActive={isActive}

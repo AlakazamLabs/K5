@@ -14,6 +14,7 @@
 // Sew: removing hides the row, D10).
 
 import { useEffect, useMemo, type CSSProperties, type JSX } from 'react'
+import { announceHomePick } from '@/lib/home-pick'
 import { chamferCutFor } from '@/components/Thread/chamfer'
 import { showContextMenu } from '@/lib/context-menu'
 import type { ContextMenuItemDef } from '@/stores/context-menu'
@@ -58,6 +59,7 @@ export function openHomeChatRow(row: HomeRow): boolean {
   const t = homeChatTarget(row)
   if (!t) return false
   useHomeChatStore.getState().openChat(t)
+  announceHomePick()
   return true
 }
 

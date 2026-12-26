@@ -168,6 +168,8 @@ vi.mock('@/stores/session-events', () => ({
   // Subscriptions answer their unsubscribe, as the real ones do.
   onAppHello: vi.fn(() => () => undefined),
   onPresenceChanged: vi.fn(() => () => undefined),
+  // A Grok Bot's chat (the peek's pick tests open one) follows its list.
+  onGrokbotsChanged: vi.fn(() => () => undefined),
   // 0.46.8: person chips follow their server's picture changes.
   onPersonPictureChanged: vi.fn(() => () => undefined),
   // The setup checklist in the Home sidebar and rail re-reads on these.
@@ -204,6 +206,10 @@ import { DRAWER_HEADER_BUTTON_CLASS, GLYPH_HEADER_BUTTON_CLASS } from '@/compone
 import { __resetAddPickerListingsForTests } from './HomeAddPanels'
 import { ADD_TO_HOME_MARGIN, ADD_TO_HOME_MAX, ADD_TO_HOME_SHEET_BELOW_PX, ADD_TO_HOME_SIZE_CLASS } from './AddToHomeModal'
 import { useCommandPaletteStore } from '@/stores/command-palette'
+import { useAgentsViewStore } from '@/stores/agents-view'
+import { useGrokBotsStore } from '@/stores/grokbots'
+import { useHomeChatStore } from '@/stores/home-chat'
+import { openHomeRow } from '@/lib/home-open'
 import { HOME_AGENT_COLORS_KEY, useHomeAvatarStore } from '@/lib/home-avatars'
 import { HOME_GROUP_FOCUS_KEY, __resetGroupFocusCacheForTests } from '@/lib/home-group-focus'
 
@@ -1378,6 +1384,182 @@ describe('Home — the Agents page shell', () => {
 // machine chip already says where it lives). The color is data from that
 // server's listing, validated as `#rrggbb`; unknown → the muted color;
 // offline / not-found rows keep their dimming.
+// The collapsed sidebar's peek in Home: any pick closes it (a row or tile
+// that opens, on any server, a person or channel, a Grok Bot, the agent
+// already open; a key or ⌘K that changes what Home has open), a row or tile
+// that can't open keeps it, and it doesn't come back while the pointer stays.
+// Its edge line names Home's rows that need you, on any server.
+describe('Home: the peek closes on every pick, and its edge names who needs you in Home', () => {
+  afterEach(async () => {
+    act(() => {
+      useAgentsViewStore.setState({ view: { home: null, server: null } })
+      useGrokBotsStore.setState({ open: null, byHost: {} })
+      useHomeChatStore.getState().closeChat?.()
+    })
+    await act(async () => {
+      await homeRooms.closeAll()
+    })
+  })
+
+  function openPeek(): HTMLElement {
+    const zone = document.querySelector('[data-edge-peek-zone]') as HTMLElement
+    act(() => {
+      fireEvent.pointerDown(zone, { button: 0 })
+    })
+    const box = document.querySelector('[data-edge-peek-box]') as HTMLElement
+    expect(box.hasAttribute('data-closing')).toBe(false)
+    return box
+  }
+
+  function peekOpen(): boolean {
+    const box = document.querySelector('[data-edge-peek-box]')
+    return !!box && !box.hasAttribute('data-closing')
+  }
+
+  function tile(address: string): HTMLElement {
+    const el = document.querySelector(`[data-edge-peek-box] [data-home-tile="${address}"]`)
+    if (!(el instanceof HTMLElement)) throw new Error(`no tile for ${address}`)
+    return el
+  }
+
+  it('guard: tiles: another server\'s agent closes it, and the pointer resting where it was doesn\'t bring it back', async () => {
+    useRemoteRoomsPreviewStore.setState({ enabled: true })
+    useAgentsViewStore.setState({ view: { home: 'tiles', server: null } })
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    openPeek()
+    const bee = tile('bee::b.k2.dev')
+    await act(async () => {
+      fireEvent.pointerEnter(bee.closest('[data-edge-peek-box]') as Element, { pointerType: 'mouse' })
+      bee.focus()
+      fireEvent.click(bee, { clientX: 120, clientY: 300 })
+    })
+    expect(peekOpen()).toBe(false)
+    // The pointer stays where it clicked: nothing opens it again.
+    act(() => {
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 120, clientY: 300 }))
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 121, clientY: 301 }))
+    })
+    expect(peekOpen()).toBe(false)
+  })
+
+  it('guard: tiles: the agent already open closes it too', async () => {
+    useAgentsViewStore.setState({ view: { home: 'tiles', server: null } })
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    // Entering Home opened Corvina.
+    expect(useProjectsStore.getState().activeProjectId).toBe('pl')
+    openPeek()
+    await act(async () => {
+      fireEvent.click(tile('corvina::local'))
+    })
+    expect(peekOpen()).toBe(false)
+  })
+
+  it('guard: tiles: a Grok Bot closes it', async () => {
+    const home = useHomesStore.getState().homes[0]
+    useHomesStore.getState().addRow(home.id, { address: 'grokbot-helper::local', workspaceId: null, label: 'helper' })
+    useAgentsViewStore.setState({ view: { home: 'tiles', server: null } })
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    openPeek()
+    await act(async () => {
+      fireEvent.click(tile('grokbot-helper::local'))
+    })
+    expect(useGrokBotsStore.getState().open).toMatchObject({ agentId: 'helper' })
+    expect(peekOpen()).toBe(false)
+  })
+
+  it('guard: what Home has open changing by a key or ⌘K closes it (another server\'s room, a chat, a Grok Bot)', async () => {
+    useRemoteRoomsPreviewStore.setState({ enabled: true })
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    // As ⌘1–9 does: openHomeRow on another server's row.
+    openPeek()
+    await act(async () => {
+      openHomeRow({ address: 'bee::b.k2.dev', workspaceId: 'pb', label: 'Bee' })
+    })
+    expect(peekOpen()).toBe(false)
+    // As ⌘K may: the stores alone change what is open.
+    openPeek()
+    act(() => {
+      useGrokBotsStore.getState().openChat({ hostKey: 'local', agentId: 'helper' })
+    })
+    expect(peekOpen()).toBe(false)
+  })
+
+  it('guard: a row that can\'t open (gone from this server) keeps it open', async () => {
+    const home = useHomesStore.getState().homes[0]
+    useHomesStore.getState().addRow(home.id, { address: 'ghost::local', workspaceId: 'px', label: 'Ghost' })
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    const box = openPeek()
+    const ghost = within(box).getByText('Ghost').closest('[data-agent-row]') as HTMLElement
+    await act(async () => {
+      fireEvent.click(ghost)
+    })
+    expect(peekOpen()).toBe(true)
+  })
+
+  it('guard: the edge names a Grok Bot of Home that needs you, and not this server\'s agents that aren\'t in Home', async () => {
+    const home = useHomesStore.getState().homes[0]
+    useHomesStore.getState().addRow(home.id, { address: 'grokbot-helper::local', workspaceId: null, label: 'helper' })
+    // Nova is on this server, needs you, and is not in this Home.
+    __seedActivityForTests(primaryScope(), {
+      workspaces: [
+        {
+          projectId: 'pn',
+          workspacePath: '/w/nova',
+          display: 'waiting',
+          counts: { working: 0, monitoring: 0, waiting: 1, unverifiable: 0, idle: 0 },
+          since: null,
+        },
+      ],
+    })
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    expect(document.querySelector('[data-edge-peek-line]')).toBeNull()
+    act(() => {
+      useGrokBotsStore.setState({
+        byHost: {
+          local: {
+            list: {
+              enabled: true,
+              sendEnabled: true,
+              installed: true,
+              status: { reachable: true, busy: false, activeAgentId: null },
+              agents: [{ id: 'helper', name: 'Helper', needsYou: true }],
+            },
+          },
+        } as never,
+      })
+    })
+    expect(document.querySelector('[data-edge-peek-line]')).not.toBeNull()
+    const zone = document.querySelector('[data-edge-peek-zone]') as HTMLElement
+    expect(zone.getAttribute('title')).toBe('Needs you: Helper')
+  })
+
+  it('guard: the edge names another server\'s agent of Home that needs you', async () => {
+    boxBState.features = ['activity-live-busy']
+    boxBState.agentActivity = [
+      {
+        workspaceId: 'pb',
+        status: 'waiting',
+        display: 'waiting',
+        heartbeat: false,
+        live: true,
+        busy: false,
+        counts: { working: 0, monitoring: 0, waiting: 1, unverifiable: 0, idle: 0 },
+      },
+    ]
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    await waitFor(() => expect(document.querySelector('[data-edge-peek-line]')).not.toBeNull())
+    const zone = document.querySelector('[data-edge-peek-zone]') as HTMLElement
+    expect(zone.getAttribute('title')).toBe('Needs you: Bee')
+  })
+})
+
 describe('the color of a row on another server', () => {
   const MUTED = 'var(--color-text-muted)'
 
