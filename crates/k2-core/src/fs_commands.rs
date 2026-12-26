@@ -605,22 +605,26 @@ pub fn ensure_downloads_dir(workspace_path: &str) -> Result<PathBuf, String> {
 
 /// Reduce an arbitrary client-supplied `filename` to a safe basename so
 /// it can never escape its destination directory. Strips any path
-/// components (`../`, `/`, `\\`, drive prefixes) and NUL bytes, keeping
-/// only the final path segment. Returns a fallback when the result would
-/// be empty or a relative marker (`.` / `..`).
+/// components (`../`, `/`, `\\`, on Windows drive prefixes) and NUL bytes,
+/// keeping only the final path segment. Returns a fallback when the result
+/// isn't one ordinary name (empty, `.`, `..`).
 pub(crate) fn sanitize_filename(filename: &str) -> String {
+    sanitize_filename_for(filename, cfg!(windows))
+}
+
+fn sanitize_filename_for(filename: &str, windows: bool) -> String {
     // Split on BOTH separators so a Windows-style `..\\x` path supplied
-    // to a unix daemon is still reduced to its last segment.
-    let last = filename
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(filename);
+    // to a unix daemon is still reduced to its last segment. A `:` is a
+    // drive's or a stream's on Windows, and a letter elsewhere.
+    let last = filename.rsplit(|c| matches!(c, '/' | '\\') || (windows && c == ':')).next().unwrap_or(filename);
     let cleaned: String = last.chars().filter(|c| *c != '\0').collect();
     let cleaned = cleaned.trim();
-    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-        "upload".to_string()
-    } else {
+    let mut parts = Path::new(cleaned).components();
+    let one = matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None));
+    if one && is_own_name(cleaned, windows) {
         cleaned.to_string()
+    } else {
+        "upload".to_string()
     }
 }
 
@@ -1118,9 +1122,35 @@ pub fn write_upload_chunk(
 
 // ── move / copy / delete / rename / create / duplicate ────────────────
 
-fn disambiguate_path(target: &Path) -> PathBuf {
-    if !target.exists() {
-        return target.to_path_buf();
+/// Is `name` one an entry can have for itself in a folder? The folder and the
+/// one above it are not, on `windows` also with dots and spaces behind them.
+pub(crate) fn is_own_name(name: &str, windows: bool) -> bool {
+    !matches!(name, "" | "." | "..") && !(windows && name.trim_end_matches(['.', ' ']).is_empty())
+}
+
+/// The name `source` brings along to the folder it is copied or moved to.
+fn own_name(source: &Path) -> Result<&std::ffi::OsStr, String> {
+    source
+        .file_name()
+        .filter(|n| is_own_name(&n.to_string_lossy(), cfg!(windows)))
+        .ok_or_else(|| format!("This path doesn't end in a name of its own: {}", source.display()))
+}
+
+/// Every source is named. Checked before the first one is copied or moved.
+fn all_named(sources: &[String]) -> Result<(), String> {
+    sources.iter().try_for_each(|s| own_name(Path::new(s)).map(|_| ()))
+}
+
+/// How many copies of one name a folder takes: `name copy 99.ext`.
+const MAX_COPIES: usize = 99;
+
+/// `target`, or the first free `name copy.ext`, `name copy 2.ext`, … beside
+/// it. "Taken" never follows a link (a dangling one is taken too). `Err` after
+/// [`MAX_COPIES`], never a taken name.
+fn disambiguate_path(target: &Path) -> Result<PathBuf, String> {
+    let free = |p: &Path| fs::symlink_metadata(p).is_err();
+    if free(target) {
+        return Ok(target.to_path_buf());
     }
     let stem = target
         .file_stem()
@@ -1131,17 +1161,14 @@ fn disambiguate_path(target: &Path) -> PathBuf {
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
     let parent = target.parent().unwrap_or(Path::new("/"));
-    let copy_name = parent.join(format!("{stem} copy{ext}"));
-    if !copy_name.exists() {
-        return copy_name;
-    }
-    for i in 2..100 {
-        let numbered = parent.join(format!("{stem} copy {i}{ext}"));
-        if !numbered.exists() {
-            return numbered;
+    for i in 1..=MAX_COPIES {
+        let number = if i == 1 { String::new() } else { format!(" {i}") };
+        let copy = parent.join(format!("{stem} copy{number}{ext}"));
+        if free(&copy) {
+            return Ok(copy);
         }
     }
-    target.to_path_buf()
+    Err(format!("no free name for {:?} after {MAX_COPIES} copies; rename or remove some", target.file_name().unwrap_or_default()))
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
@@ -1178,13 +1205,21 @@ fn copy_dir_inner(
     Ok(())
 }
 
-fn resolve_destination(source: &Path, destination: &Path) -> PathBuf {
-    if destination.is_dir() {
-        if let Some(name) = source.file_name() {
-            return destination.join(name);
-        }
+/// The folder things are copied or moved into.
+fn destination_folder(destination: &str) -> Result<&Path, String> {
+    let dest = Path::new(destination);
+    if !dest.exists() {
+        return Err(format!("Destination does not exist: {destination}"));
     }
-    destination.to_path_buf()
+    if !dest.is_dir() {
+        return Err(format!("Destination is not a folder: {destination}"));
+    }
+    Ok(dest)
+}
+
+/// Where `source` goes: under its own name into the folder `destination`.
+fn resolve_destination(source: &Path, destination: &Path) -> Result<PathBuf, String> {
+    own_name(source).map(|name| destination.join(name))
 }
 
 pub fn move_files(sources: &[String], destination: &str) -> Result<(), String> {
@@ -1210,16 +1245,14 @@ pub type EachMove<'a> = dyn FnMut(&Path, &Path, &dyn Fn() -> Result<(), String>)
 /// Stops at the first error; the entries before it have moved.
 pub fn move_files_each(sources: &[String], destination: &str, no_follow: bool, each: &mut EachMove<'_>) -> Result<(), String> {
     use crate::fs_link_free_copy as lf;
-    let dest = Path::new(destination);
-    if !dest.exists() {
-        return Err(format!("Destination does not exist: {destination}"));
-    }
+    let dest = destination_folder(destination)?;
+    all_named(sources)?;
     for source in sources {
         let src = Path::new(source);
         if !src.exists() {
             return Err(format!("Source does not exist: {source}"));
         }
-        let target = resolve_destination(src, dest);
+        let target = resolve_destination(src, dest)?;
         if let (Ok(s), Some(parent)) = (dunce::canonicalize(&src), target.parent()) {
             if let Ok(dp) = dunce::canonicalize(&parent) {
                 if dp.starts_with(&s) {
@@ -1227,7 +1260,7 @@ pub fn move_files_each(sources: &[String], destination: &str, no_follow: bool, e
                 }
             }
         }
-        let target = disambiguate_path(&target);
+        let target = disambiguate_path(&target)?;
         each(src, &target, &|| {
             if fs::rename(src, &target).is_err() {
                 if no_follow {
@@ -1263,17 +1296,15 @@ pub fn copy_files(sources: &[String], destination: &str) -> Result<(), String> {
 
 /// [`copy_files`], telling `landed` each copy as it is made.
 pub fn copy_files_each(sources: &[String], destination: &str, landed: &mut dyn FnMut(&Path)) -> Result<(), String> {
-    let dest = Path::new(destination);
-    if !dest.exists() {
-        return Err(format!("Destination does not exist: {destination}"));
-    }
+    let dest = destination_folder(destination)?;
+    all_named(sources)?;
     for source in sources {
         let src = Path::new(source);
         if !src.exists() {
             return Err(format!("Source does not exist: {source}"));
         }
-        let target = resolve_destination(src, dest);
-        let target = disambiguate_path(&target);
+        let target = resolve_destination(src, dest)?;
+        let target = disambiguate_path(&target)?;
         if src.is_dir() {
             copy_dir_recursive(src, &target)?;
         } else {
@@ -1302,15 +1333,13 @@ pub fn copy_files_no_follow_each(
     landed: &mut dyn FnMut(&Path),
 ) -> Result<crate::fs_link_free_copy::Counts, String> {
     use crate::fs_link_free_copy as lf;
-    let dest = Path::new(destination);
-    if !dest.exists() {
-        return Err(format!("Destination does not exist: {destination}"));
-    }
+    let dest = destination_folder(destination)?;
+    all_named(sources)?;
     let mut count = lf::Counts::default();
     for source in sources {
         let src = Path::new(source);
         let md = fs::symlink_metadata(src).map_err(|_| format!("Source does not exist: {source}"))?;
-        let target = disambiguate_path(&resolve_destination(src, dest));
+        let target = disambiguate_path(&resolve_destination(src, dest)?)?;
         if md.is_dir() {
             let c = lf::copy_dir(src, &target, lf::OtherEntry::Skip)?;
             count.copied += c.copied;
@@ -1427,7 +1456,7 @@ pub fn duplicate(path: &str) -> Result<String, String> {
         return Err(format!("Does not exist: {path}"));
     }
     let parent = src.parent().unwrap_or(Path::new("/"));
-    let target = disambiguate_path(&resolve_destination(src, parent));
+    let target = disambiguate_path(&resolve_destination(src, parent)?)?;
     if src.is_dir() {
         copy_dir_recursive(src, &target)?;
     } else {
@@ -2061,6 +2090,68 @@ mod tests {
     }
 
     // ── copy / move / delete (permanent only) ──────────────────────
+
+    /// `out/ws` with `sub/a/x.txt`, in a throwaway folder.
+    fn throwaway(label: &str) -> (TempDir, PathBuf) {
+        let tmp = TempDir::new(label);
+        let ws = tmp.path().join("out/ws");
+        fs::create_dir_all(ws.join("sub/a")).unwrap();
+        fs::write(ws.join("sub/a/x.txt"), "x").unwrap();
+        (tmp, ws)
+    }
+
+    /// Every path below `dir`, sorted; no link is followed.
+    fn tree(dir: &Path) -> Vec<PathBuf> {
+        let mut all = Vec::new();
+        let mut folders = vec![dir.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    folders.push(entry.path());
+                }
+                all.push(entry.path());
+            }
+        }
+        all.sort();
+        all
+    }
+
+    /// The destination of a copy or a move is a folder.
+    #[test]
+    fn copies_need_a_folder_as_destination() {
+        let (tmp, ws) = throwaway("no-folder");
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        let place = ws.join("place");
+        fs::write(&place, "a file").unwrap();
+        let before = tree(tmp.path());
+        for source in [&place, &ws.join("sub/a/x.txt"), &ws.join("sub")] {
+            let said = [
+                ("copy", copy_files(&[s(source)], &s(&place))),
+                ("copy without links", copy_files_no_follow(&[s(source)], &s(&place)).map(|_| ())),
+                ("move", move_files(&[s(source)], &s(&place))),
+                ("move without links", move_files_no_follow(&[s(source)], &s(&place))),
+            ];
+            assert_eq!(tree(tmp.path()), before, "{}: {said:?}", source.display());
+            for (what, r) in said {
+                assert!(r.as_ref().is_err_and(|e| e.contains("not a folder")), "{what} {}: {r:?}", source.display());
+            }
+        }
+        fs::remove_file(&place).unwrap();
+        fs::create_dir(&place).unwrap();
+        copy_files(&[s(&ws.join("sub/a/x.txt"))], &s(&place)).expect("into the folder");
+        assert!(place.join("x.txt").is_file());
+    }
+
+    #[test]
+    fn own_names_on_each_system() {
+        for name in ["", ".", ".."] {
+            assert!(!is_own_name(name, false) && !is_own_name(name, true), "{name:?}");
+        }
+        for name in ["a", ".git"] {
+            assert!(is_own_name(name, false) && is_own_name(name, true), "{name:?}");
+        }
+    }
 
     #[test]
     fn copy_files_into_destination_directory() {

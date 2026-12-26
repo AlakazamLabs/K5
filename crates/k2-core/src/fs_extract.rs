@@ -129,21 +129,22 @@ fn zip_stem(file_name: &str) -> String {
     }
 }
 
-/// Sibling dest folder: `<parent>/<stem>/`, then `<stem> (1)/`, ….
-fn sibling_dest_dir(parent: &Path, stem: &str) -> PathBuf {
-    let first = parent.join(stem);
-    if !first.exists() {
-        return first;
-    }
-    for i in 1..10_000u32 {
-        let candidate = parent.join(format!("{stem} ({i})"));
-        if !candidate.exists() {
-            return candidate;
+/// How far an unpacked folder's name is numbered: `<stem> (9999)`.
+const MAX_SIBLINGS: u32 = 9_999;
+
+/// Make the folder an archive is unpacked to: `<parent>/<stem>/`, else the
+/// first of `<stem> (1)/` … `<stem> (last)/` that isn't there. It is always
+/// a new one. `Err` when all are taken.
+fn make_sibling_dir(parent: &Path, stem: &str, last: u32) -> Result<PathBuf, String> {
+    for i in 0..=last {
+        let dir = parent.join(if i == 0 { stem.to_string() } else { format!("{stem} ({i})") });
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed to create extract destination {}: {e}", dir.display())),
         }
     }
-    // Pathological (10k siblings) — caller's create_dir will fail loudly
-    // rather than overwrite silently.
-    first
+    Err(format!("no free name for the folder {stem:?} after {last} tries; rename or remove some"))
 }
 
 /// Reject absolute paths and `..` components in a raw zip member name
@@ -279,6 +280,16 @@ pub fn extract_from_zip(
     progress: &(dyn Fn(u64, u64) + Sync),
     cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
+    extract_numbered(src, progress, cancel, MAX_SIBLINGS)
+}
+
+/// [`extract_from_zip`], its folder's name numbered up to `last`.
+fn extract_numbered(
+    src: &str,
+    progress: &(dyn Fn(u64, u64) + Sync),
+    cancel: &AtomicBool,
+    last: u32,
+) -> Result<PathBuf, String> {
     let src_path = validate_path(src)?;
     if !src_path.is_file() {
         return Err(format!("Not a regular file: {src}"));
@@ -296,8 +307,8 @@ pub fn extract_from_zip(
         .ok_or_else(|| "Cannot extract at filesystem root".to_string())?
         .to_path_buf();
     let stem = zip_stem(&file_name);
-    if stem.is_empty() {
-        return Err("Archive name has empty stem".to_string());
+    if !crate::fs_commands::is_own_name(&stem, cfg!(windows)) {
+        return Err(format!("This archive's name leaves none for its folder: {file_name}"));
     }
 
     let file = fs::File::open(&src_path)
@@ -352,18 +363,12 @@ pub fn extract_from_zip(
         }
     }
 
-    let dest = sibling_dest_dir(&parent, &stem);
-    fs::create_dir_all(&dest).map_err(|e| {
-        format!(
-            "Failed to create extract destination {}: {e}",
-            dest.display()
-        )
-    })?;
-
+    let dest = make_sibling_dir(&parent, &stem, last)?;
     let result = extract_entries(&mut archive, &dest, total as u64, progress, cancel);
     match result {
         Ok(()) => Ok(dest),
         Err(e) => {
+            // Made above, by this run.
             let _ = fs::remove_dir_all(&dest);
             Err(e)
         }
