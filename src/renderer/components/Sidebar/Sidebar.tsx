@@ -747,8 +747,8 @@ export default function Sidebar(): React.JSX.Element {
           </div>
   )
   // In the rail they are at the top of its one list, which scrolls.
+  // Kept open, more than these scroll by themselves in 360px (7 to 8 rows).
   const PINS_SCROLL_PAST = 10
-  const PINS_MAX_HEIGHT = 360 // ~7-8 items visible before scrolling
   const pinnedBody = (
     <div
       id="sidebar-agents-pinned-content"
@@ -759,7 +759,13 @@ export default function Sidebar(): React.JSX.Element {
         transition: 'max-height 0.2s ease',
       }}
     >
-      <div style={!rail && pinnedProjects.length > PINS_SCROLL_PAST ? { maxHeight: PINS_MAX_HEIGHT, overflowY: 'auto' } : undefined}>{pinnedRows}</div>
+      {!rail && pinnedProjects.length > PINS_SCROLL_PAST ? (
+        <ScrollEdgeFrame fit blur={false} className="max-h-[360px]" scrollClassName="overflow-y-auto overflow-x-hidden" tint="var(--tile-fill, var(--color-bg-surface))">
+          {pinnedRows}
+        </ScrollEdgeFrame>
+      ) : (
+        <div>{pinnedRows}</div>
+      )}
       {/* The section's end rule: a row line, so it drops under a
           selected last pin like the lines between rows. It folds away
           with the pins: folded, the header's own bottom line closes

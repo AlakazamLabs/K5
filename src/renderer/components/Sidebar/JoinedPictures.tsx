@@ -10,15 +10,52 @@
 // than fit they scroll by themselves (Layout/pictures-rail.css). Each fades in
 // as it joins and out as it leaves; what is under it closes up.
 
-import { useId, useLayoutEffect, useRef } from 'react'
+import { useId, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { useProjectsStore } from '@/stores/projects'
 import { useJoined } from '@/components/Layout/pictures-rail-context'
 import { RailRule } from '@/components/Layout/RailRule'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { ROW_CAPTION_CLASS } from '@/components/Home/groups/HomeRowCaption'
 import { useRowFlip } from '@/components/Home/groups/useRowFlip'
+import { boxScale } from '@/lib/app-zoom'
 import { fastMotionTiming } from '@/lib/motion-timing'
 import { NavRowDivider, SingleProjectItem } from './Sidebar'
+
+/** The fade over a row that runs on under the block, at most this high (px). */
+const FADE_PX = 20
+
+/** Held at an edge of the list, the block lies over rows: how far they run on
+ *  under it, past either end, up to the fade's height (pictures-rail.css draws it). It grows
+ *  with the scrolling, and there is none where nothing lies beneath. */
+function useFades(box: RefObject<HTMLDivElement | null>, key: string): void {
+  useLayoutEffect(() => {
+    const el = box.current
+    const scroller = el?.closest<HTMLElement>('[data-scroll-edges-list]')
+    if (!el || !scroller) return
+    let raf = 0
+    const read = (): void => {
+      raf = 0
+      const scale = boxScale()
+      const b = el.getBoundingClientRect()
+      const [over, under] = [el.previousElementSibling, el.nextElementSibling].map((n) => n?.getBoundingClientRect())
+      const px = (by: number): string => `${b.height > 0 ? Math.round(Math.max(0, Math.min(FADE_PX, by / scale)) * 10) / 10 : 0}px`
+      el.style.setProperty('--joined-fade-over', px(Math.max(over && over.height > 0 ? over.bottom - b.top : 0, under ? b.top - under.top : 0)))
+      el.style.setProperty('--joined-fade-under', px(Math.max(under ? b.bottom - under.top : 0, over && over.height > 0 ? over.bottom - b.bottom : 0)))
+    }
+    const soon = (): void => {
+      if (raf === 0) raf = requestAnimationFrame(read)
+    }
+    read()
+    scroller.addEventListener('scroll', soon, { passive: true })
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(soon)
+    for (const n of [scroller, el, el.previousElementSibling, el.nextElementSibling]) if (n) ro?.observe(n)
+    return () => {
+      scroller.removeEventListener('scroll', soon)
+      ro?.disconnect()
+      if (raf !== 0) cancelAnimationFrame(raf)
+    }
+  }, [box, key])
+}
 
 const CLOSE_UP = 'transform var(--motion-duration-fast) var(--motion-ease-standard)'
 const NOBODY: readonly string[] = []
@@ -47,6 +84,7 @@ export function JoinedPictures({
   const was = useRef<number | null>(null)
   const quiet = !!joined?.quiet
   const key = `${quiet} ${ids.join('\n')}`
+  useFades(box, key)
   const wasQuiet = useRef(quiet)
   useLayoutEffect(() => {
     const el = box.current

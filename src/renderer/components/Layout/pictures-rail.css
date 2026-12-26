@@ -131,6 +131,26 @@ html[data-style="glass"] [data-rail-panel] { --rail-corner: var(--radius-box); }
   bottom: 40px;
   background: var(--tile-fill, var(--color-bg-surface));
 }
+/* Rows that run on under it fade towards it, as at the list's ends; no blur,
+   which would smear a cut picture (Sidebar/JoinedPictures.tsx measures). */
+[data-rail-joined]::before,
+[data-rail-joined]::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+[data-rail-joined]::before {
+  bottom: 100%;
+  height: var(--joined-fade-over, 0px);
+  background: linear-gradient(to top, var(--tile-fill, var(--color-bg-surface)), transparent);
+}
+[data-rail-joined]::after {
+  top: 100%;
+  height: var(--joined-fade-under, 0px);
+  background: linear-gradient(to bottom, var(--tile-fill, var(--color-bg-surface)), transparent);
+}
 /* Nobody pinned, it is the list's first: at its top, over nobody. */
 [data-rail-joined]:first-child { top: 0; }
 [data-rail-joined]:first-child > [data-rail-rule] { display: none; }

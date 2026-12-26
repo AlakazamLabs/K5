@@ -2661,7 +2661,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
     await page.close()
   })
 
-  // ── Active's rows as the nav's own; the foot as Home's ──
+  // ── Active's rows as the nav's own; the held block's fades; the foot as Home's ──
 
   for (const style of ['terminal', 'glass'] as const)
     for (const light of [false, true])
@@ -2692,6 +2692,67 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
           expect(await hovered('[data-active-row="p2"]')).toEqual(over)
           await page.close()
         })
+
+  /** The held block's fades (px), and how much of a row it cuts at each end is beneath it. */
+  const fades = (page: Page): Promise<{ drawn: number[]; under: number[] }> =>
+    page.evaluate(() => {
+      const block = document.querySelector('[data-rail-inner]:not([data-picture-flight-still]) [data-rail-joined]')!
+      const b = block.getBoundingClientRect()
+      const rows = Array.from(block.closest('[data-scroll-edges-list]')!.querySelectorAll('[data-nav-row]')).filter((e) => !block.contains(e)).map((e) => e.getBoundingClientRect())
+      const cut = (y: number, way: 1 | -1): number => Math.max(0, ...rows.filter((r) => r.top < y - 0.5 && r.bottom > y + 0.5).map((r) => (way === 1 ? r.bottom - y : y - r.top)))
+      return { drawn: ['::before', '::after'].map((p) => parseFloat(getComputedStyle(block, p).height)), under: [cut(b.top, 1), cut(b.bottom, -1)] }
+    })
+  for (const style of ['terminal', 'glass'] as const)
+    for (const light of [false, true]) it(`guard: ${style}, ${light ? 'light' : 'dark'}: rows that run on under a held "Needs you" fade towards it, at both ends, slim and slid out; where none does, there is no fade`, async () => {
+      const page = await open({ view: 'server', style, light, active: ACTIVE, pins: 10, away: ['p13'] })
+      await page.setViewportSize({ width: 1200, height: 560 })
+      await ask(page, ['p13'])
+      await page.waitForTimeout(500)
+      for (const slid of [false, true]) {
+        if (slid) {
+          await rest(page, 300)
+          await settled(page)
+        }
+        const seen: number[][] = []
+        for (const top of [0, 60, 120, 180, 240, 300, 360, 420, 99999]) {
+          await scrollList(page, top)
+          await page.waitForTimeout(60)
+          const f = await fades(page)
+          seen.push(f.drawn)
+          // A row cut by an end is faded there, all of the fade once enough of it is beneath.
+          f.under.forEach((by, i) => by > 1 && expect(f.drawn[i], JSON.stringify([slid, top, f])).toBeGreaterThanOrEqual(Math.min(20, i === 0 ? by : 1) - 0.6))
+        }
+        // Held at the lower edge, over pins; at the upper one, over the group's.
+        expect(seen[0], JSON.stringify(seen)).toEqual([20, 20])
+        // Where it stands in its own place, nothing is beneath it.
+        await page.evaluate(() => {
+          const list = document.querySelector('[data-rail-inner] [data-agents-nav-list] [data-scroll-edges-list]')!
+          const block = list.querySelector('[data-rail-joined]')!
+          list.scrollTop = block.previousElementSibling!.getBoundingClientRect().bottom - list.getBoundingClientRect().top + list.scrollTop - 80
+        })
+        await page.waitForTimeout(60)
+        expect((await fades(page)).drawn).toEqual([0, 0])
+        await scrollList(page, 0)
+      }
+      await page.close()
+    })
+
+  it('guard: kept open: more pins than fit fade at the ends they run on past; fewer have no fade', async () => {
+    const edges = (page: Page): Promise<Array<string | undefined>> =>
+      page.evaluate(() => {
+        const f = document.querySelector('[data-nav-section-body] [data-scroll-edges]') as HTMLElement | null
+        return [f?.dataset.edgeTop, f?.dataset.edgeBottom, f ? String(f.getBoundingClientRect().height) : undefined]
+      })
+    const page = await open({ view: 'server', pins: 12, collapsed: false })
+    expect(await edges(page)).toEqual(['0', '1', '360'])
+    await page.evaluate(() => (document.querySelector('[data-nav-section-body] [data-scroll-edges-list]')!.scrollTop = 99999))
+    await page.waitForTimeout(100)
+    expect(await edges(page)).toEqual(['1', '0', '360'])
+    await page.close()
+    const few = await open({ view: 'server', pins: 4, collapsed: false })
+    expect(await edges(few)).toEqual([undefined, undefined, undefined])
+    await few.close()
+  })
 
   for (const style of ['terminal', 'glass'] as const)
     it(`guard: ${style}: search and + go the same way in the Server view as in Home, slim, all through the slide and slid out`, async () => {
