@@ -115,3 +115,18 @@ html[data-style="glass"] [data-home-row][data-row-lift] { box-shadow: var(--shad
   z-index: 3;
   background: var(--color-bg-elevated);
 }
+
+/* A group other than the one shown that holds somebody who needs you: a
+   small steady mark at its icon's top right, in the needs-you colour (the
+   avatars' ring's, globals.css), upright and lying alike. Round in Glass,
+   square in Terminal (--radius-status). Its name says "needs you" too. */
+[data-home-group-bar] [data-group-needs-you-mark] {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-status);
+  background: var(--ny-edge);
+  pointer-events: none;
+}

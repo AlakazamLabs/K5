@@ -139,7 +139,7 @@
   html[data-style="glass"]:where(:not([data-plain-corners])) :where(
       [data-k2-avatar], [data-avatar], [data-sender-avatar], [data-home-chat-avatar], [data-session-avatar], [data-conn-avatar], [data-zen-avatar],
       [data-status-dot], [data-status-pill-dot], [data-recording-dot], [data-app-dot], [data-health-dot],
-      [data-org-dot], [data-group-dot], [data-lv-dot], [data-garden-editor-dot], [data-zen-status-dot],
+      [data-org-dot], [data-group-dot], [data-group-needs-you-mark], [data-lv-dot], [data-garden-editor-dot], [data-zen-status-dot],
       [class*="radius-badge"], [class*="radius-status"], [style*="radius-badge"], [style*="radius-status"],
       .dsl-ny-ring, .dsl-rim
     ):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *)) {
@@ -164,7 +164,7 @@
      or less, sized by a class or inline. */
   html[data-style="glass"]:where(:not([data-plain-corners])) :where(
       [data-status-dot], [data-status-pill-dot], [data-recording-dot], [data-app-dot], [data-health-dot],
-      [data-org-dot], [data-group-dot], [data-lv-dot], [data-garden-editor-dot], [data-zen-status-dot],
+      [data-org-dot], [data-group-dot], [data-group-needs-you-mark], [data-lv-dot], [data-garden-editor-dot], [data-zen-status-dot],
       [class*="radius-badge"], [class*="radius-status"], [style*="radius-badge"], [style*="radius-status"], .lv-av,
       [class*="dot"], .lv-spin, .lv-pend, .animate-spin, input[type="radio"], .dsl-dot, .dsl-pulse,
       :is([class*="radius-pill"], [class*="rounded-full"], [style*="radius"]):is([class~="w-1.5"][class~="h-1.5"], [class~="w-2"][class~="h-2"], [class~="w-2.5"][class~="h-2.5"], [class~="w-3"][class~="h-3"], [style*="width: 5px"], [style*="width: 6px"], [style*="width: 7px"], [style*="width: 8px"], [style*="width: 9px"], [style*="width: 10px"], [style*="width: 11px"], [style*="width: 12px"])

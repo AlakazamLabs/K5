@@ -20,7 +20,8 @@ import { OTHER_SERVER_AVATAR_COLOR, otherRowOpenTitle } from './HomeSidebar'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { LOCAL_SCOPE_LABEL } from '@/kessel/server-scope'
 import { railServerLabel } from '@/lib/desktop-mode/sidebar-tiles'
-import type { RowStatusKind } from '@/lib/home-status'
+import { rowOnItsServer, type RowStatusKind } from '@/lib/home-status'
+import { useHomeRowKept } from './home-needs-you'
 
 /** Why an agent that can't be reached can't (its server offline, or the
  *  agent gone from its server), in the words its row's tip and its tile's
@@ -39,6 +40,11 @@ export function useOtherRowFacts(row: HomeRow) {
   const boot = useStore(hostPool.store, (s) => s.entries[rowHost]?.boot ?? null)
   const verdict = homeRoomVerdict(boot)
   const summary = useStore(hostPool.store, (s) => s.entries[rowHost]?.activity ?? null)
+  // The row by the id its server gives it (a row kept by its address only).
+  const presence = useStore(hostPool.store, (s) => s.entries[rowHost]?.presence ?? null)
+  const known = useMemo(() => rowOnItsServer(row, presence), [row, presence])
+  // Its server out of reach: what it last said, as the edge keeps it.
+  const kept = useHomeRowKept(row, primaryScope())
   const room = useStore(homeRooms.store, (s) => s.entries[row.address]?.room ?? null)
   const roomFacts = useRoomRowFacts(room)
   // plan-agent-status-unify-v1 S4: the same cluster as a connected row.
@@ -46,12 +52,12 @@ export function useOtherRowFacts(row: HomeRow) {
     () =>
       remoteAgentStatus({
         status,
-        row,
+        row: known,
         activity: summary,
         room: roomFacts,
         serverLiveBusy: boot?.features.includes('activity-live-busy') ?? false,
       }),
-    [status, row, summary, roomFacts, boot],
+    [status, known, summary, roomFacts, boot],
   )
   // agent-unread-tickets-v1: your unread / waiting on this agent's Threads
   // and its waiting tickets, from that server's summary (read with your
@@ -60,11 +66,11 @@ export function useOtherRowFacts(row: HomeRow) {
     () =>
       remoteRowBadges({
         status,
-        row,
+        row: known,
         activity: summary,
         serverReports: boot?.features.includes('agent-unread-tickets-v1') ?? false,
       }),
-    [status, row, summary, boot],
+    [status, known, summary, boot],
   )
   const reach = rowReach(status.kind)
   const remoteOnWeb = isWebClient() && !onConnected
@@ -98,5 +104,5 @@ export function useOtherRowFacts(row: HomeRow) {
   }, [onConnected, rowHost])
   // Its own color (a validated `#rrggbb` from that server's listing), else muted.
   const color = useHomeRowColor(row.address) ?? OTHER_SERVER_AVATAR_COLOR
-  return { status, place, hereName, onConnected, isActive, view, badges, reach, canOpen, title, why, avatarUrl, peopleScope, color }
+  return { status, place, hereName, onConnected, isActive, view, badges, kept, reach, canOpen, title, why, avatarUrl, peopleScope, color }
 }

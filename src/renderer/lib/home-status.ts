@@ -244,7 +244,7 @@ export function resolveRowStatus(input: RowStatusInput): RowStatus {
   // are live; otherwise the server's folded summary (a closed row lags by
   // at most HOME_POLL_MS). An older server sends no activity: "Live".
   const busy =
-    input.roomActivity != null ? input.roomActivity : activityForRow(e.activity ?? null, input.row)
+    input.roomActivity != null ? input.roomActivity : activityForRow(e.activity ?? null, rowOnItsServer(input.row, e.presence))
   if (busy !== null && busy !== 'idle') return status(busy, people, { note })
   return status('live', people, { note })
 }
@@ -275,9 +275,18 @@ export function presenceForRow(
   row: HomeRowRef,
   self: string,
 ): PresencePerson[] {
-  if (!summary) return []
+  const hit = presenceHitForRow(summary, row)
+  if (!hit) return []
+  return hit.people.filter((p) => p.user !== self)
+}
+
+/** The summary's workspace for a row: by the id the row keeps, else by
+ *  its address's handle (the row's identity), or by its name for a server
+ *  that sends no handle. */
+function presenceHitForRow(summary: PresenceWorkspace[] | null, row: HomeRowRef): PresenceWorkspace | undefined {
+  if (!summary) return undefined
   const parsed = parseHomeAddress(row.address)
-  const hit =
+  return (
     (row.workspaceId ? summary.find((w) => w.workspaceId === row.workspaceId) : undefined) ??
     (parsed
       ? summary.find(
@@ -286,8 +295,16 @@ export function presenceForRow(
             (w.handle === null && w.name !== null && workspaceHandle({ name: w.name }) === parsed.handle),
         )
       : undefined)
-  if (!hit) return []
-  return hit.people.filter((p) => p.user !== self)
+  )
+}
+
+/** The row with the workspace id its server gives it: a row added by its
+ *  address keeps none, and one kept from before a rename may keep an id
+ *  the server no longer has. The summary's activity is by id, so without
+ *  this such a row never showed what its agent was doing. */
+export function rowOnItsServer<R extends HomeRowRef>(row: R, summary: PresenceWorkspace[] | null | undefined): R {
+  const id = presenceHitForRow(summary ?? null, row)?.workspaceId ?? null
+  return id && id !== row.workspaceId ? { ...row, workspaceId: id } : row
 }
 
 /** Initials for a presence chip (`anna` → `A`, `Rosita Long` → `RL`). */

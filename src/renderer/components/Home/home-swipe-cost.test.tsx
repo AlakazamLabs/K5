@@ -221,7 +221,9 @@ describe('a swipe through the real Home nav (12 agents a group)', () => {
         <Shell />
       </Profiler>,
     )
-    act(() => vi.advanceTimersByTime(500))
+    // Settled: Home's first checks of every group's servers (spread out
+    // HOME_POLL_STAGGER_MS apart) are done before the fingers move.
+    act(() => vi.advanceTimersByTime(5_000))
     const target = (): Element => {
       const el = document.querySelector('[data-home-list] [data-agent-row]')
       if (!el) throw new Error('no row')

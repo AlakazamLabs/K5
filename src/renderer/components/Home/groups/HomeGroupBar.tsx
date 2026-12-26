@@ -134,6 +134,9 @@ export interface HomeGroupBarProps {
   /** The glyph size (px); GROUP_BAR_ICON_PX unless a side-by-side look
    *  check asks for another. */
   iconPx?: number
+  /** Groups other than the current one that hold somebody who needs you:
+   *  each wears the needs-you mark, and its name says so. */
+  needsYou?: ReadonlySet<string>
 }
 
 const LONG_PRESS_MS = 500
@@ -193,6 +196,7 @@ export default function HomeGroupBar({
   shortcutLabel,
   emptyNameFallback,
   iconPx = GROUP_BAR_ICON_PX,
+  needsYou,
 }: HomeGroupBarProps): React.JSX.Element {
   const tip = useTip()
   const [editingOwn, setEditingOwn] = useState<GroupEditing | null>(null)
@@ -326,6 +330,7 @@ export default function HomeGroupBar({
           {groups.map((g, i) => {
             const current = g.id === currentId
             const chord = shortcutLabel?.(i) ?? null
+            const asks = !current && !!needsYou?.has(g.id)
             return (
               <button
                 key={g.id}
@@ -336,10 +341,11 @@ export default function HomeGroupBar({
                 data-pending={g.id === pendingId ? '' : undefined}
                 data-swipe-role={headingId ? (current ? 'from' : g.id === headingId ? 'to' : undefined) : undefined}
                 data-recent-first={g.recentFirst ? '' : undefined}
+                data-group-needs-you={asks ? '' : undefined}
                 data-k2-focus=""
                 // One tab stop, the current group; the arrows reach the rest.
                 tabIndex={current ? 0 : -1}
-                aria-label={g.name}
+                aria-label={asks ? `${g.name}, needs you` : g.name}
                 aria-description={g.recentFirst ? 'Most recent at the top' : undefined}
                 aria-keyshortcuts={chord ? chordToAria(chord) : undefined}
                 aria-current={current ? 'true' : undefined}
@@ -390,6 +396,7 @@ export default function HomeGroupBar({
                 <RailGlyph>
                   <GroupGlyph icon={g.icon} index={i} size={iconPx} bare />
                 </RailGlyph>
+                {asks && <span aria-hidden="true" data-group-needs-you-mark="" />}
               </button>
             )
           })}

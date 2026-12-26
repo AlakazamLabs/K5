@@ -649,14 +649,15 @@ describe('Home — the Agents page shell', () => {
     expect(within(rowOf('Bee')).getByTitle('anna')).toBeTruthy()
     expect(within(rowOf('Bee')).queryByTitle(/rosita/)).toBeNull()
 
-    const urls = fetchMock.mock.calls.map((c) => c[0])
-    expect(urls).toContain('https://b.k2.dev/boot-status?token=tok-b')
-    expect(urls).toContain('https://b.k2.dev/cli/presence/summary?token=tok-b')
-    // No login held for C: only its PUBLIC readiness is read (Home M2
-    // pool) — never an authed route, and never a login POST.
-    const cUrls = urls.filter((u) => u.includes('c.k2.dev'))
-    expect(cUrls.length).toBeGreaterThan(0)
-    expect(cUrls.every((u) => u === 'https://c.k2.dev/boot-status')).toBe(true)
+    const urls = (): string[] => fetchMock.mock.calls.map((c) => c[0])
+    expect(urls()).toContain('https://b.k2.dev/boot-status?token=tok-b')
+    expect(urls()).toContain('https://b.k2.dev/cli/presence/summary?token=tok-b')
+    // No login held for C (one remembered, not in memory yet): only its
+    // PUBLIC readiness is read (Home M2 pool) — never an authed route, and
+    // never a login POST. Its first check comes a moment after the others'.
+    const cUrls = (): string[] => urls().filter((u) => u.includes('c.k2.dev'))
+    await waitFor(() => expect(cUrls().length).toBeGreaterThan(0))
+    expect(cUrls().every((u) => u === 'https://c.k2.dev/boot-status')).toBe(true)
   })
 
   it('a row that says Sign in opens the sign-in for THAT server, as the room\'s Sign in button does', async () => {
@@ -1661,7 +1662,6 @@ describe('Home: the edge names who needs you in Home', () => {
     ['signing out of its server', () => useConnectHostStore.setState({ hosts: [{ ...boxB, token: '' }, boxC] })],
     ['no access there (Voice & Chat only)', () => poolEntry({ role: 'voice_chat' })],
     ['removing its server', () => useConnectHostStore.setState({ hosts: [boxC] })],
-    ['its server going offline', () => poolEntry({ reach: 'offline' })],
     ['Grok Bots switched off there', () => useGrokBotsStore.setState({ byHost: { 'b.k2.dev': { list: { ...grokNeedsYou['b.k2.dev'].list, enabled: false } } } as never })],
   ]
   for (const [what, cut] of unreachable)
@@ -1676,6 +1676,157 @@ describe('Home: the edge names who needs you in Home', () => {
       expect(document.querySelector('[data-edge-peek-line]')).toBeNull()
       expect(document.querySelector('[data-edge-peek-zone]')?.getAttribute('title') ?? null).toBeNull()
     })
+
+  it('guard: a Grok Bot on another server that needs you stays named while its server is offline (its last word)', async () => {
+    const home = useHomesStore.getState().homes[0]
+    useHomesStore.getState().addRow(home.id, { address: 'grokbot-helper::b.k2.dev', workspaceId: null, label: 'helper' })
+    useGrokBotsStore.setState({ byHost: grokNeedsYou as never })
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    await waitFor(() => expect(document.querySelector('[data-edge-peek-zone]')?.getAttribute('title')).toBe('Needs you: Helper'))
+    act(() => poolEntry({ reach: 'offline' }))
+    expect(document.querySelector('[data-edge-peek-line]')).not.toBeNull()
+    expect(document.querySelector('[data-edge-peek-zone]')?.getAttribute('title')).toBe('Needs you: Helper')
+  })
+
+  const beeWaiting = (): void => {
+    boxBState.features = ['activity-live-busy']
+    boxBState.agentActivity = [
+      {
+        workspaceId: 'pb',
+        status: 'waiting',
+        display: 'waiting',
+        heartbeat: false,
+        live: true,
+        busy: false,
+        counts: { working: 0, monitoring: 0, waiting: 1, unverifiable: 0, idle: 0 },
+      },
+    ]
+  }
+  const line = (): Element | null => document.querySelector('[data-edge-peek-line]')
+  const edgeTip = (): string | null => document.querySelector('[data-edge-peek-zone]')?.getAttribute('title') ?? null
+
+  it('guard: the edge counts every group: one in another group is named with it, and that group wears the mark in the bar and the slim column', async () => {
+    beeWaiting()
+    const first = useHomesStore.getState().homes[0].id
+    const bakery = useHomesStore.getState().createHome('Bakery')!
+    try {
+      useHomesStore.getState().moveRowToHome(first, bakery, 'bee::b.k2.dev')
+      // Box B holds no row of the group shown: Home asks it all the same.
+      useHomesStore.getState().selectHome(first)
+      useSidebarStore.setState({ isCollapsed: true })
+      render(<Shell />)
+      await waitFor(() => expect(edgeTip()).toBe('Needs you: Bee (in Bakery)'))
+      expect(line()).not.toBeNull()
+      const icon = (id: string, bar: string): HTMLElement =>
+        document.querySelector(`[data-home-group-bar="${bar}"] [data-group-id="${id}"]`) as HTMLElement
+      // The slim column of pictures: Bakery's icon wears the mark, upright.
+      act(() => useCollapsedStyleStore.setState({ style: 'pictures' }))
+      expect(icon(bakery, 'vertical').hasAttribute('data-group-needs-you')).toBe(true)
+      expect(icon(bakery, 'vertical').getAttribute('aria-label')).toBe('Bakery, needs you')
+      expect(icon(bakery, 'vertical').querySelector('[data-group-needs-you-mark]')).not.toBeNull()
+      expect(icon(first, 'vertical').hasAttribute('data-group-needs-you')).toBe(false)
+      // The sidebar open: the same, lying.
+      act(() => useSidebarStore.setState({ isCollapsed: false }))
+      expect(icon(bakery, 'horizontal').hasAttribute('data-group-needs-you')).toBe(true)
+      expect(icon(bakery, 'horizontal').getAttribute('aria-label')).toBe('Bakery, needs you')
+      expect(icon(first, 'horizontal').hasAttribute('data-group-needs-you')).toBe(false)
+    } finally {
+      cleanup()
+      useHomesStore.getState().selectHome(first)
+      useHomesStore.getState().deleteHome(bakery)
+    }
+  })
+
+  it('guard: a group out of sight is asked too: a wait its server no longer reports goes, as the group shown\'s would', async () => {
+    // Box B answers that nobody waits (an older summary said Bee did).
+    boxBState.features = ['activity-live-busy']
+    boxBState.agentActivity = []
+    const first = useHomesStore.getState().homes[0].id
+    const bakery = useHomesStore.getState().createHome('Bakery')!
+    try {
+      useHomesStore.getState().moveRowToHome(first, bakery, 'bee::b.k2.dev')
+      useHomesStore.getState().selectHome(first)
+      const stale = {
+        workspaceId: 'pb', status: 'waiting', display: 'waiting', heartbeat: false, live: true, busy: false,
+        counts: { working: 0, monitoring: 0, waiting: 1, unverifiable: 0, idle: 0 },
+      }
+      hostPool.store.setState((st) => ({
+        entries: {
+          ...st.entries,
+          'b.k2.dev': {
+            hostKey: 'b.k2.dev', saved: true, hostId: 'b', reach: 'live', auth: 'ok', authNote: null, role: 'member', offlineStreak: 0, checkedAt: 1,
+            boot: { phase: 'ready', ready: true, version: '0.41.6', protocol: 1, instanceId: null, features: ['activity-live-busy'], at: 1 },
+            presence: [{ workspaceId: 'pb', handle: 'bee', name: 'Bee', path: '/srv/bee', count: 0, people: [] }],
+            activity: [stale],
+          } as never,
+        },
+      }))
+      useSidebarStore.setState({ isCollapsed: true })
+      render(<Shell />)
+      expect(edgeTip()).toBe('Needs you: Bee (in Bakery)')
+      // Home asks Box B (it holds no row of the group shown) and hears the truth.
+      await waitFor(() => expect(line()).toBeNull())
+      expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('https://b.k2.dev/cli/presence/summary'))).toBe(true)
+    } finally {
+      cleanup()
+      useHomesStore.getState().selectHome(first)
+      useHomesStore.getState().deleteHome(bakery)
+    }
+  })
+
+  it('guard: another server\'s agent keeps its ring and the line while its server is out of reach; answered, both go', async () => {
+    beeWaiting()
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    await waitFor(() => expect(edgeTip()).toBe('Needs you: Bee'))
+    act(() => poolEntry({ reach: 'offline' }))
+    expect(edgeTip()).toBe('Needs you: Bee')
+    expect(line()).not.toBeNull()
+    // The open sidebar's row agrees, and still says its server is offline.
+    act(() => useSidebarStore.setState({ isCollapsed: false }))
+    expect(rowOf('Bee').hasAttribute('data-needs-you')).toBe(true)
+    expect(rowOf('Bee').querySelector('[data-row-status="offline"]')).not.toBeNull()
+    // Back, and answered meanwhile: the server's word at once.
+    act(() => poolEntry({ reach: 'live', activity: [] }))
+    expect(rowOf('Bee').hasAttribute('data-needs-you')).toBe(false)
+    act(() => useSidebarStore.setState({ isCollapsed: true }))
+    expect(line()).toBeNull()
+  })
+
+  it('guard: this server\'s agent keeps the line while the connection comes back, in Home and in the Server view', async () => {
+    __seedActivityForTests(primaryScope(), {
+      workspaces: [
+        {
+          projectId: 'pl',
+          workspacePath: '/w/corvina',
+          display: 'waiting',
+          counts: { working: 0, monitoring: 0, waiting: 1, unverifiable: 0, idle: 0 },
+          since: null,
+        },
+      ],
+    })
+    useSidebarStore.setState({ isCollapsed: true })
+    render(<Shell />)
+    for (const page of ['home', 'agents'] as const) {
+      act(() => {
+        usePageViewStore.getState().setPage(page)
+        useConnectHostStore.setState({ connectionStatus: 'connected' })
+      })
+      await waitFor(() => expect(edgeTip(), page).toBe('Needs you: Corvina'))
+      act(() => useConnectHostStore.setState({ connectionStatus: 'connecting' }))
+      expect(edgeTip(), `${page}, connecting again`).toBe('Needs you: Corvina')
+      act(() => useConnectHostStore.setState({ connectionStatus: 'connected' }))
+      expect(edgeTip(), `${page}, back`).toBe('Needs you: Corvina')
+    }
+    // Home's open row agrees while the connection comes back.
+    act(() => {
+      usePageViewStore.getState().setPage('home')
+      useSidebarStore.setState({ isCollapsed: false })
+      useConnectHostStore.setState({ connectionStatus: 'connecting' })
+    })
+    expect(rowOf('Corvina').hasAttribute('data-needs-you')).toBe(true)
+  })
 
   it('guard: the edge names another server\'s agent of Home that needs you', async () => {
     boxBState.features = ['activity-live-busy']

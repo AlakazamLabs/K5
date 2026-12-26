@@ -294,14 +294,15 @@ export function openOtherHomeRow(row: HomeRow, kind: RowStatus['kind']): void {
 
 /** A row that does not paint as a live Agents row. */
 function OtherHomeRow({ home, row, index }: { home: Home; row: HomeRow; index: number }): React.JSX.Element {
-  const { status, place, isActive, view, badges, reach, canOpen, title, why, avatarUrl, peopleScope, color } = useOtherRowFacts(row)
+  const { status, place, isActive, view, badges, kept, reach, canOpen, title, why, avatarUrl, peopleScope, color } = useOtherRowFacts(row)
 
   return (
     <AgentRowButton
       isActive={isActive}
       color={color}
       dimmed={status.kind === 'offline' || status.kind === 'not-found'}
-      needsYou={showsNeedsYouRing(view)}
+      // Out of reach, the ring its server last showed (the edge's line agrees).
+      needsYou={showsNeedsYouRing(view) || kept.ring}
       onClick={() => {
         if (canOpen) openOtherHomeRow(row, status.kind)
       }}
@@ -616,7 +617,7 @@ export default function HomeSidebar({ tiles: tilesOn = false }: { tiles?: boolea
   // live rows never blocks a frame. The header and the bar switch at once.
   const home = useDeferredValue(selected)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const groups = useHomeGroups()
+  const groups = useHomeGroups(primaryScope())
 
   // ── Drag-to-reorder (shared with the Agents sidebar: same ghost, line, cursor) ──
   const rowDrag = useRowDragReorder<'home'>()

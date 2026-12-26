@@ -40,6 +40,7 @@ vi.mock('./other-row-facts', () => ({
     isActive: false,
     view: remote.view,
     badges: remote.badges,
+    kept: { ring: false, cards: false },
     reach: 'live',
     canOpen: true,
     title: `Open ${row.label} from Harbor here`,

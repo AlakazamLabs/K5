@@ -22,6 +22,8 @@ import { HOME_SWITCH_LIMIT, homeSwitchCombo } from '@/lib/home-shortcuts'
 import { pinnedRows } from '@/lib/home-row-order'
 import { readRecentGroupIcons } from '@/lib/group-icon-recents'
 import type { GroupBarItem, GroupEditing, HomeGroupBarProps } from './HomeGroupBar'
+import { useHomeGroupsNeedingYou } from '../home-needs-you'
+import type { ServerScope } from '@/kessel/server-scope'
 
 export interface HomeGroups {
   bar: HomeGroupBarProps
@@ -45,7 +47,9 @@ export function emptyNameFallback(homes: readonly { id: string; name: string }[]
   return nextGroupName(homes.filter((h) => h.id !== id))
 }
 
-export function useHomeGroups(): HomeGroups {
+/** `scope`: this window's server, whose activity tells which groups hold
+ *  somebody who needs you (left out: no marks). */
+export function useHomeGroups(scope: Pick<ServerScope, 'id'> | null = null): HomeGroups {
   const homes = useHomesStore((s) => s.homes)
   const current = useHomesStore(selectedHome)
   const [editing, setEditing] = useState<GroupEditing | null>(null)
@@ -67,6 +71,10 @@ export function useHomeGroups(): HomeGroups {
     [homes],
   )
   const index = Math.max(0, homes.findIndex((h) => h.id === current.id))
+  // The other groups holding somebody who needs you (one string: redrawn
+  // only when it changes).
+  const asking = useHomeGroupsNeedingYou(scope)
+  const needsYou = useMemo(() => new Set(asking ? asking.split('\n') : []), [asking])
   const lastMessagedAt = useMemo(() => {
     const out: Record<string, number> = {}
     for (const r of current.rows) if (typeof r.lastMessagedAt === 'number') out[r.address] = r.lastMessagedAt
@@ -76,6 +84,7 @@ export function useHomeGroups(): HomeGroups {
   const bar: HomeGroupBarProps = {
     groups,
     currentId: current.id,
+    needsYou,
     editing,
     onEditingChange: setEditing,
     shortcutLabel: groupShortcutLabel,
