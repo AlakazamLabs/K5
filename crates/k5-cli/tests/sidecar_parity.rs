@@ -62,6 +62,9 @@ fn stdin(bytes: &'static [u8], c: Case) -> Case {
     }
 }
 
+/// A list with one sidecar that resumes its conversation (`restart`).
+const RESTART_LIST: &str = r#"{"workspace":"acme","sidecars":[{"address":"acme/alice","handle":"alice","name":"alice","harness":"claude","resumable":true}]}"#;
+
 fn list() -> String {
     r#"{"workspace":"acme é","live":1,"cap":4,"agentsCanManage":true,"sidecars":[
         {"address":"acme/alice","name":"alice with a very long name indeed","harness":"claude","state":"live","createdBy":"agent acme/main","lastSeenAt":1763600000,
@@ -472,6 +475,61 @@ fn sidecar_verbs_answer_as_the_shell_does() {
             vec![ok(r#"{"address":"acme/alice","stopped":false}"#)],
             owner_and_port,
             0,
+            1,
+        ),
+        // covers: sidecar restart
+        case(
+            "restart: the list, the stop, then the wake through the msg path",
+            &["restart", "alice"],
+            &[],
+            vec![
+                ok(RESTART_LIST),
+                ok(r#"{"address":"acme/alice","stopped":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"success":true,"woke":true,"state":"accepted"}"#),
+            ],
+            owner_and_port,
+            0,
+            6,
+        ),
+        // covers: sidecar restart --json
+        case(
+            "restart --json",
+            &["restart", "alice", "--json"],
+            &[],
+            vec![
+                ok(RESTART_LIST),
+                ok(r#"{"address":"acme/alice","stopped":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"success":true,"woke":true,"state":"accepted"}"#),
+            ],
+            owner_and_port,
+            0,
+            6,
+        ),
+        case(
+            "restart, viewed: the stop's refusal and no wake",
+            &["restart", "alice"],
+            &[],
+            vec![
+                ok(RESTART_LIST),
+                Reply::Answer(409, r#"{"error":{"code":"sidecar_viewed","hint":"someone is viewing it"}}"#.into()),
+            ],
+            owner_and_port,
+            1,
+            2,
+        ),
+        case(
+            "restart, no such sidecar: nothing stopped",
+            &["restart", "bob"],
+            &[],
+            vec![ok(RESTART_LIST)],
+            owner_and_port,
+            4,
             1,
         ),
         // covers: sidecar archive

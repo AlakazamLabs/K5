@@ -5,6 +5,7 @@ k2 sidecar — open extra AI sessions (sidecars) in a workspace
   k2 sidecar list [--workspace <ws>] [--json]
   k2 sidecar harnesses [--workspace <ws>] [--json]
   k2 sidecar stop <name> [--workspace <ws>] [--force] [--json]
+  k2 sidecar restart <name>|<number> [--workspace <ws>] [--force] [--json]
   k2 sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]
   k2 sidecar interrupt <name> [--workspace <ws>] [--json]
   k2 sidecar access on|off|status [--workspace <ws>]      owner/admin
@@ -20,6 +21,11 @@ A sidecar shares this workspace's role, skills and inbox. Its address is
 new on a stopped name resumes the same conversation.
 interrupt stops the sidecar's current turn (its Esc / Ctrl+C); the process keeps
 running. stop ends the process.
+restart stops a sidecar's terminal and wakes it in the same chat, with one short
+message it needs no answer to (a sleeping one is only woken). It refuses the
+workspace's Primary (k2 agent restart <name>), a sidecar restarting itself, and
+a harness that can't resume its conversation. If the wake fails, it exits 1 and
+says how to wake it.
 archive takes stopped sidecars off this list. Its conversation stays: new on that
 name with the same harness resumes it, and k2 sessions --past finds it. It refuses a
 running sidecar, and a worktree sidecar (that's retire). --all-stopped skips running

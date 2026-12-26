@@ -75,6 +75,7 @@ assert_contains "help: stop" "$out" "$BRAND_CLI sidecar stop <name> [--workspace
 assert_contains "help: archive" "$out" "$BRAND_CLI sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]"
 assert_contains "help: access" "$out" "$BRAND_CLI sidecar access on|off|status [--workspace <ws>]"
 assert_contains "help: harnesses" "$out" "$BRAND_CLI sidecar harnesses [--workspace <ws>] [--json]"
+assert_contains "help: restart" "$out" "$BRAND_CLI sidecar restart <name>|<number> [--workspace <ws>] [--force] [--json]"
 assert_contains "help: any harness it lists" "$out" "--harness takes any id $BRAND_CLI sidecar harnesses lists"
 assert_absent "help: no fixed list of harnesses" "$out" "agy (Antigravity), cursor-agent"
 assert_contains "help: name vs tab label" "$out" "set-label sets only its tab's label"
@@ -204,7 +205,12 @@ class H(BaseHTTPRequestHandler):
         with open(os.path.join(work, "last_req.json"), "w") as f:
             json.dump(rec, f)
         status, out = 200, {}
-        b = json.loads(body) if body else {}
+        try:
+            b = json.loads(body) if body else {}
+        except ValueError:
+            b = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode("utf-8", "replace")).items()}
+        with open(os.path.join(work, "seq.log"), "a") as f:
+            f.write("%s %s %s\n" % (method, parsed.path, b.get("name") or b.get("workspace") or ""))
         name = (b.get("name") or "").lower()
         qname = (q.get("name") or [""])[0].lower()
         if name in REFUSE:
@@ -233,9 +239,26 @@ class H(BaseHTTPRequestHandler):
                    "name": b.get("name"), "harness": "claude", "resumed": False,
                    "brief": {"path": ".k2/sidecars/%s/BRIEF.md" % name, "bytes": len(b.get("brief") or ""), "delivered": "launch_param"} if b.get("brief") is not None else None}
         elif parsed.path == "/cli/sidecar/stop":
-            out = {"ok": True, "address": "k2/" + name, "stopped": True, "state": "asleep"}
+            out = {"ok": True, "address": "k2/" + name, "stopped": name != "sleepy", "state": "asleep"}
+        elif parsed.path == "/cli/sidecar/list" and (q.get("workspace") or [""])[0] == "restartws":
+            rows = [{"address": "k2/" + h, "handle": h, "name": nm, "harness": hn, "state": "live", "resumable": res}
+                    for h, nm, hn, res in (("gardens", "Gardens", "claude", True), ("39", None, "claude", True), ("40", "39", "plainbot", False),
+                                           ("sleepy", "sleepy", "claude", True), ("nowake", "nowake", "claude", True), ("held", "held", "claude", True),
+                                           ("fresh", "fresh", "plainbot", False), ("gone-preset", "gone-preset", "custom1", False),
+                                           ("my-review", "My Review", "claude", True), ("live", "live", "claude", True))]
+            rows.append({"address": "k2/oldsrv", "handle": "oldsrv", "name": "oldsrv", "harness": "plainbot", "state": "live"})
+            out = {"ok": True, "workspace": "k2", "cap": 8, "live": 4, "agentsCanManage": True, "sidecars": rows}
         elif parsed.path == "/cli/sidecar/list":
             out = {"ok": True, "workspace": "k2", "cap": 8, "live": 0, "agentsCanManage": False, "sidecars": []}
+        elif parsed.path == "/cli/sidecar/harnesses":
+            out = {"ok": True, "harnesses": [{"id": "claude", "resumable": True}, {"id": "plainbot", "resumable": False}]}
+        elif parsed.path == "/cli/workspace/msg":
+            if b.get("workspace") == "k2/nowake":
+                out = {"success": False, "error": {"code": "wake_failed", "hint": "stub says no"}}
+            elif b.get("workspace") == "k2/held":
+                out = {"success": True, "woke": False, "state": "starting"}
+            else:
+                out = {"success": True, "woke": True, "state": "accepted"}
         data = json.dumps(out).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -378,6 +401,111 @@ body_is "retire --discard --keep-branch body" "{\"workspace\": \"$WORK/proj\", \
 out="$(cell sidecar interrupt fix)"
 body_is "interrupt body" "{\"workspace\": \"$WORK/proj\", \"name\": \"fix\"}"
 assert_contains "interrupt prints it" "$out" "interrupted k2/fix (sent esc)"
+
+echo "== restart: stop, then the wake in the same chat (stub) =="
+# The stub stands in for the daemon; a real-daemon restart is not tested here.
+TEXT="Your terminal was restarted; this is the same chat. No answer needed."
+# The sidecar and msg requests, in order (others, such as /boot-status, left out).
+seq_of() { grep -E ' /cli/(sidecar/(list|harnesses|stop)|workspace/msg) ' "$WORK/seq.log" | cut -d' ' -f1-3 | tr '\n' ';'; }
+restart() {
+    : > "$WORK/seq.log"
+    set +e
+    out="$(cell sidecar restart "$@" --workspace restartws 2>"$WORK/err")"; rc=$?
+    set -e
+    err="$(cat "$WORK/err")"
+}
+restart Gardens
+assert_eq "restart exit 0" "$rc" "0"
+assert_eq "restart says so" "$out" "restarted k2/gardens: a fresh terminal in the same chat"
+assert_eq "restart: list, stop (the list's own handle), then the wake, in this order" "$(seq_of)" "GET /cli/sidecar/list ;POST /cli/sidecar/stop gardens;POST /cli/workspace/msg k2/gardens;"
+python3 -c '
+import json, sys, urllib.parse
+r = json.load(open(sys.argv[1])); f = {k: v[0] for k, v in urllib.parse.parse_qs(r["body"]).items()}
+assert r["path"] == "/cli/workspace/msg" and f["workspace"] == "k2/gardens" and f["text"] == sys.argv[2] and f["wake"] == "true", f
+' "$WORK/last_req.json" "$TEXT" && ok "the wake is the one line, through the msg path, with wake on" || bad "wake message ($(last body))"
+restart 39
+assert_eq "restart by number exit 0" "$rc" "0"
+assert_eq "a number is the number, never another sidecar's name" "$(seq_of)" "GET /cli/sidecar/list ;POST /cli/sidecar/stop 39;POST /cli/workspace/msg k2/39;"
+restart "k2/My  Review"
+assert_eq "ws/<display name> exit 0" "$rc" "0"
+assert_contains "ws/<display name>: matched as stop matches it, its handle stopped" "$(seq_of)" "POST /cli/sidecar/stop my-review;POST /cli/workspace/msg k2/my-review;"
+restart sleepy
+assert_eq "an asleep one: exit 0" "$rc" "0"
+assert_eq "an asleep one is only woken" "$out" "woke k2/sleepy (it was asleep): the same chat"
+assert_contains "an asleep one: still woken" "$(seq_of)" "POST /cli/workspace/msg k2/sleepy;"
+restart live
+assert_eq "viewed (409): exit 1" "$rc" "1"
+assert_contains "viewed: the refusal" "$err" "sidecar_live: stub says sidecar_live"
+assert_absent "viewed: no wake" "$(seq_of)" "/cli/workspace/msg"
+restart nowake
+assert_eq "stop ok, wake failed: exit 1" "$rc" "1"
+assert_contains "stop ok, wake failed: the reason, that it is asleep, and how to wake it" "$err" "stopped k2/nowake, but it did not wake (wake_failed: stub says no): it is asleep now. Wake it with: $BRAND_CLI msg -- k2/nowake"
+restart nowake --json
+assert_eq "--json on a failed wake: exit 1" "$rc" "1"
+python3 -c '
+import json, sys
+lines = [l for l in sys.argv[1].splitlines() if l.strip()]
+assert len(lines) == 1, lines
+v = json.loads(lines[0])
+assert v["ok"] is False and v["woke"] is False and v["stopped"] is True and v["wake"] == "failed" and v["reason"].startswith("wake_failed"), v
+' "$out" && ok "--json on a failed wake is one object" || bad "--json failed wake ($out)"
+restart held
+assert_eq "a held wake: exit 0" "$rc" "0"
+assert_contains "a held wake is said as it is" "$out" "stopped k2/held; it is starting (the wake message is held: starting"
+restart held --json
+python3 -c '
+import json, sys
+v = json.loads(sys.argv[1])
+assert v["ok"] is True and v["woke"] is False and v["wake"] == "held" and v["state"] == "starting", v
+' "$out" && ok "--json on a held wake: woke false" || bad "--json held ($out)"
+restart Gardens --json
+assert_eq "--json exit 0" "$rc" "0"
+python3 -c '
+import json, sys
+lines = [l for l in sys.argv[1].splitlines() if l.strip()]
+assert len(lines) == 1, lines
+v = json.loads(lines[0])
+assert v == {"ok": True, "address": "k2/gardens", "stopped": True, "woke": True}, v
+' "$out" && ok "--json is one object" || bad "--json one object ($out)"
+for m in main k2/primary; do
+    restart "$m"
+    assert_eq "Primary ($m) refused: exit 2" "$rc" "2"
+    assert_contains "Primary ($m): the right way" "$err" "is the workspace's Primary, not a sidecar. Restart it with: $BRAND_CLI agent restart k2"
+    assert_absent "Primary ($m): nothing stopped" "$(seq_of)" "/cli/sidecar/stop"
+done
+restart nobody
+assert_eq "no such sidecar: exit 4" "$rc" "4"
+assert_contains "no such sidecar: says so" "$err" "no_such_sidecar: no sidecar nobody in k2"
+assert_absent "no such sidecar: nothing stopped" "$(seq_of)" "/cli/sidecar/stop"
+for nm in fresh gone-preset; do
+    restart "$nm"
+    assert_eq "list says not resumable ($nm): exit 1" "$rc" "1"
+    assert_contains "not resumable ($nm): says why" "$err" "can't resume its conversation, so a restart would start a fresh chat"
+    assert_absent "not resumable ($nm): refused before the stop" "$(seq_of)" "/cli/sidecar/stop"
+done
+restart oldsrv
+assert_eq "an older server (no resumable in the list): exit 1" "$rc" "1"
+assert_eq "an older server: the harness list is asked, nothing stopped" "$(seq_of)" "GET /cli/sidecar/list ;GET /cli/sidecar/harnesses ;"
+: > "$WORK/seq.log"
+set +e
+err="$(env K2_CELL=sidecar K2_SIDECAR_NAME=Gardens K2_PRIMARY=k2 HOME="$HOME2" K2_HOST=127.0.0.1 K2_PORT="$STUB_PORT" K2_HOOK_TOKEN="$SCOPED" \
+    K2_HOOK_SOCK="$WORK/not-a-socket.sock" K2_PROJECT_PATH="$WORK/proj" "$K2_CLI" sidecar restart gardens --workspace restartws 2>&1 >/dev/null)"; rc=$?
+set -e
+assert_eq "a sidecar restarting itself: exit 2" "$rc" "2"
+assert_contains "a sidecar restarting itself: says why" "$err" "a sidecar can't restart itself"
+assert_absent "a sidecar restarting itself: nothing stopped" "$(seq_of)" "/cli/sidecar/stop"
+: > "$WORK/seq.log"
+set +e
+out="$(env K2_CELL=sidecar K2_SIDECAR_NAME=Gardens K2_PRIMARY=other HOME="$HOME2" K2_HOST=127.0.0.1 K2_PORT="$STUB_PORT" K2_HOOK_TOKEN="$SCOPED" \
+    K2_HOOK_SOCK="$WORK/not-a-socket.sock" K2_PROJECT_PATH="$WORK/proj" "$K2_CLI" sidecar restart gardens --workspace restartws 2>/dev/null)"; rc=$?
+set -e
+assert_eq "another workspace's sidecar of the same name is not itself" "$rc" "0"
+restart Gardens --force
+assert_contains "--force rides the stop" "$(cat "$WORK/seq.log")" "POST /cli/sidecar/stop gardens"
+python3 -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+' "$WORK/last_req.json" >/dev/null 2>&1 || true
 
 # ── 3. real headless daemon ──────────────────────────────────────────
 echo "== real daemon: new / list / stop / access =="

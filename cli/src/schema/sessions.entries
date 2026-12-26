@@ -146,6 +146,17 @@
       ]
     },
     {
+      "name": "sidecar restart",
+      "usage": "k2 sidecar restart <name>|<number> [--workspace <ws>] [--force] [--json]",
+      "description": "Stop a sidecar's terminal and wake it in the same chat (one short message). Refuses the workspace's Primary (k2 agent restart), itself, and a harness that can't resume.",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
+        {"name": "--force", "arg": null, "description": "Stop even while someone views it (not for agents)."},
+        {"name": "--json", "arg": null, "description": "One JSON object."}
+      ]
+    },
+    {
       "name": "sidecar archive",
       "usage": "k2 sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]",
       "description": "Take a stopped sidecar, or every stopped one, off k2 sidecar list. Its conversation stays: k2 sidecar new with that name and the same harness resumes it, and k2 sessions --past finds it. Refuses a running sidecar (stop it first) and a worktree sidecar (retire it). --all-stopped skips running sidecars, worktree sidecars and any you may not archive, and says which. Agents: Primary, for sidecars an agent of this workspace opened, with Let this agent manage its sidecars on.",

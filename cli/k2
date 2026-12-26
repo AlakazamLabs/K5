@@ -34848,6 +34848,7 @@ k2 sidecar — open extra AI sessions (sidecars) in a workspace
   k2 sidecar list [--workspace <ws>] [--json]
   k2 sidecar harnesses [--workspace <ws>] [--json]
   k2 sidecar stop <name> [--workspace <ws>] [--force] [--json]
+  k2 sidecar restart <name>|<number> [--workspace <ws>] [--force] [--json]
   k2 sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]
   k2 sidecar interrupt <name> [--workspace <ws>] [--json]
   k2 sidecar access on|off|status [--workspace <ws>]      owner/admin
@@ -34863,6 +34864,11 @@ A sidecar shares this workspace's role, skills and inbox. Its address is
 new on a stopped name resumes the same conversation.
 interrupt stops the sidecar's current turn (its Esc / Ctrl+C); the process keeps
 running. stop ends the process.
+restart stops a sidecar's terminal and wakes it in the same chat, with one short
+message it needs no answer to (a sleeping one is only woken). It refuses the
+workspace's Primary (k2 agent restart <name>), a sidecar restarting itself, and
+a harness that can't resume its conversation. If the wake fails, it exits 1 and
+says how to wake it.
 archive takes stopped sidecars off this list. Its conversation stays: new on that
 name with the same harness resumes it, and k2 sessions --past finds it. It refuses a
 running sidecar, and a worktree sidecar (that's retire). --all-stopped skips running
@@ -35407,6 +35413,201 @@ print(json.dumps({"workspace": os.environ["K2_SC_WS"], "name": os.environ["K2_SC
     _sidecar_render stop "$as_json" "$raw"
 }
 
+# The words a restarted sidecar is woken with (one line, no answer needed).
+_SIDECAR_RESTART_TEXT="Your terminal was restarted; this is the same chat. No answer needed."
+
+# k2 sidecar restart <name|number>: stop the sidecar's terminal
+# (POST /cli/sidecar/stop, its refusals and exit codes) and wake it in the
+# same chat with one short message (the k2 msg path, which wakes a
+# sleeping sidecar). A sleeping one is only woken. Never leaves it asleep
+# without saying so: a wake that fails exits 1 and names the command.
+cmd_sidecar_restart() {
+    local usage="usage: k2 sidecar restart <name>|<number> [--workspace <ws>] [--force] [--json]"
+    local name="" workspace="" force=0 as_json=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --workspace) _need_value "$@"; workspace="${2:-}"; shift 2 ;;
+            --force) force=1; shift ;;
+            --json) as_json=1; shift ;;
+            -*) echo "usage: unknown flag '$1' (k2 sidecar --help)" >&2; exit 2 ;;
+            *)
+                if [ -z "$name" ]; then
+                    name="$1"
+                else
+                    echo "$usage" >&2
+                    exit 2
+                fi
+                shift ;;
+        esac
+    done
+    if [ -z "$name" ]; then
+        echo "$usage" >&2
+        exit 2
+    fi
+    [ -z "$workspace" ] && workspace="$PROJECT"
+    # The sidecar as the list has it, matched as stop matches it: a leading
+    # "<workspace>/" of this workspace comes off, blanks become "-", and the
+    # handle (or address) is compared; a number is only ever a number.
+    local raw row
+    raw="$(_sidecar_send GET /cli/sidecar/list "workspace=$(urlencode "$workspace")")" || true
+    _sidecar_split "$raw"
+    [ "$_SC_STATUS" = "200" ] || _sidecar_fail "$_SC_STATUS" "$_SC_BODY"
+    row="$(printf '%s' "$_SC_BODY" | K2_SC_NAME="$name" python3 -c '
+import json, os, re, sys
+v = json.load(sys.stdin)
+ws = (v.get("workspace") or "").strip()
+tok = os.environ["K2_SC_NAME"].strip()
+if "/" in tok:
+    head, _, rest = tok.partition("/")
+    if head.strip().lower() == ws.lower():
+        tok = rest
+tok = re.sub(r"\s+", "-", tok.strip()).lower()
+def out(*f):
+    print("\x1f".join(f)); sys.exit(0)
+if tok in ("main", "primary") or (ws and tok == ws.lower()):
+    out("main", ws, "", "", "")
+for r in v.get("sidecars") or []:
+    addr = r.get("address") or ""
+    handle = (r.get("handle") or addr.rpartition("/")[2]).lower()
+    if tok == handle or tok == addr.lower():
+        res = r.get("resumable")
+        out("found", addr, r.get("harness") or "", handle, "" if res is None else ("yes" if res else "no"))
+out("none", ws, "", "", "")
+')" || row=$'none\x1f\x1f\x1f\x1f'
+    local kind addr harness handle resumes
+    IFS=$'\x1f' read -r kind addr harness handle resumes <<<"$row"
+    local wsflag=""
+    [ -n "$workspace" ] && [ "$workspace" != "$PROJECT" ] && wsflag=" --workspace $(printf '%q' "$workspace")"
+    if [ "$kind" = "main" ]; then
+        echo "not restarted: $name is the workspace's Primary, not a sidecar. Restart it with: k2 agent restart ${addr:-<name>}" >&2
+        exit 2
+    fi
+    if [ "$kind" != "found" ]; then
+        echo "no_such_sidecar: no sidecar $name in ${addr:-this workspace} (k2 sidecar list${wsflag}); nothing was stopped" >&2
+        exit 4
+    fi
+    # A sidecar can't restart itself: its own stop would end this command
+    # before the wake.
+    local my_cell="" my_side="" my_prim=""
+    _envn_into my_cell CELL
+    _envn_into my_side SIDECAR_NAME
+    _envn_into my_prim PRIMARY
+    if [ "$my_cell" = "sidecar" ] && [ -n "$my_side" ] \
+        && [ "$(printf '%s' "$my_side" | tr '[:upper:]' '[:lower:]' | tr ' ' '-')" = "$handle" ] \
+        && { [ -z "$my_prim" ] || [ "$(printf '%s' "$my_prim" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "${addr%%/*}" | tr '[:upper:]' '[:lower:]')" ]; }; then
+        echo "not restarted: a sidecar can't restart itself (its stop would end this command before the wake). Ask the agent that opened it, or a person, to run: k2 sidecar restart $addr" >&2
+        exit 2
+    fi
+    # Whether its harness resumes its conversation: the list's own answer
+    # (worked out for that sidecar's saved harness); an older server that
+    # doesn't send it is asked through the harness list.
+    if [ -z "$resumes" ] && [ -n "$harness" ]; then
+        resumes="unknown"
+        raw="$(_sidecar_send GET /cli/sidecar/harnesses "workspace=$(urlencode "$workspace")")" || true
+        _sidecar_split "$raw"
+        if [ "$_SC_STATUS" = "200" ]; then
+            resumes="$(printf '%s' "$_SC_BODY" | K2_SC_H="$harness" python3 -c '
+import json, os, sys
+v = json.load(sys.stdin)
+for r in v.get("harnesses") or []:
+    if r.get("id") == os.environ["K2_SC_H"]:
+        print("yes" if r.get("resumable") else "no"); sys.exit(0)
+print("unknown")
+' 2>/dev/null)" || resumes="unknown"
+        fi
+    fi
+    [ -z "$resumes" ] && resumes="unknown"
+    if [ "$resumes" = "no" ]; then
+        echo "not restarted: $addr runs ${harness:-a harness} that can't resume its conversation, so a restart would start a fresh chat. If that is what you want: k2 sidecar stop $handle${wsflag}, then k2 sidecar new $handle --harness ${harness:-<harness>}${wsflag}" >&2
+        exit 1
+    fi
+    # 1. Stop the sidecar the list named (a refusal ends here, with its
+    # code; nothing is woken).
+    local body stopped saddr
+    body="$(K2_SC_NAME="$handle" K2_SC_WS="$workspace" K2_SC_FORCE="$force" python3 -c '
+import json, os
+print(json.dumps({"workspace": os.environ["K2_SC_WS"], "name": os.environ["K2_SC_NAME"],
+                  "force": os.environ["K2_SC_FORCE"] == "1"}))
+')"
+    raw="$(_sidecar_send POST /cli/sidecar/stop "$body")" || true
+    _sidecar_split "$raw"
+    [ "$_SC_STATUS" = "200" ] || _sidecar_fail "$_SC_STATUS" "$_SC_BODY"
+    IFS=$'\x1f' read -r saddr stopped < <(printf '%s' "$_SC_BODY" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+print("%s\x1f%s" % (v.get("address") or "", "1" if v.get("stopped") else "0"))
+')
+    [ -n "$saddr" ] && addr="$saddr"
+    # 2. Wake it in the same chat: one short message, the k2 msg path, with
+    # time for a slow start.
+    local wake_out wake_rc=0 outcome reason state
+    wake_out="$(_K2_POST_MAX_TIME=120 cmd_msg -- "$addr" "$_SIDECAR_RESTART_TEXT" 2>/dev/null)" || wake_rc=$?
+    IFS=$'\x1f' read -r outcome state reason < <(printf '%s' "$wake_out" | python3 -c '
+import json, sys
+d = None
+for line in reversed(sys.stdin.read().splitlines()):
+    line = line.strip()
+    if line.startswith("{"):
+        try:
+            d = json.loads(line); break
+        except ValueError:
+            pass
+if not isinstance(d, dict):
+    print("noanswer\x1f\x1f"); sys.exit(0)
+st = d.get("state") or ""
+e = d.get("error")
+why = ("%s: %s" % (e.get("code", "error"), e.get("hint", ""))) if isinstance(e, dict) else (str(e) if e else (d.get("state_reason") or ""))
+if d.get("success") is True:
+    if st in ("queued", "starting", "waiting_in_turn", "held_at_prompt") or d.get("woke") is False:
+        print("held\x1f%s\x1f%s" % (st or "not yet woken", d.get("state_reason") or ""))
+    else:
+        print("woke\x1f%s\x1f" % st)
+else:
+    print("failed\x1f%s\x1f%s" % (st, why or "the wake was refused"))
+' 2>/dev/null || printf 'noanswer\x1f\x1f\n')
+    [ "$wake_rc" -ne 0 ] && [ "$outcome" = "woke" ] && outcome="failed"
+    local note="" woke=0 ok=1 line=""
+    [ "$resumes" = "unknown" ] && note="could not tell whether its harness resumes its conversation; if it started a fresh chat, its earlier one is in k2 sessions --past"
+    local done_words
+    if [ "$stopped" = "1" ]; then done_words="stopped $addr"; else done_words="$addr was asleep"; fi
+    local wake_cmd="k2 msg -- $addr \"$_SIDECAR_RESTART_TEXT\""
+    case "$outcome" in
+        woke)
+            woke=1
+            if [ "$stopped" = "1" ]; then line="restarted $addr: a fresh terminal in the same chat"; else line="woke $addr (it was asleep): the same chat"; fi ;;
+        held)
+            line="$done_words; it is starting (the wake message is held: ${state}${reason:+, $reason})" ;;
+        noanswer)
+            ok=0; line="$done_words; the wake got no answer yet, so it may still be starting. Check with: k2 sidecar list${wsflag}; if it stays asleep, wake it with: $wake_cmd" ;;
+        *)
+            ok=0; line="$done_words, but it did not wake (${reason}): it is asleep now. Wake it with: $wake_cmd" ;;
+    esac
+    if [ "$as_json" = "1" ]; then
+        K2_SC_ADDR="$addr" K2_SC_STOPPED="$stopped" K2_SC_WOKE="$woke" K2_SC_OK="$ok" K2_SC_OUTCOME="$outcome" K2_SC_STATE="$state" K2_SC_REASON="$reason" K2_SC_NOTE="$note" python3 -c '
+import json, os
+e = os.environ
+v = {"ok": e["K2_SC_OK"] == "1", "address": e["K2_SC_ADDR"], "stopped": e["K2_SC_STOPPED"] == "1", "woke": e["K2_SC_WOKE"] == "1"}
+if e["K2_SC_OUTCOME"] != "woke":
+    v["wake"] = e["K2_SC_OUTCOME"]
+    if e.get("K2_SC_STATE"):
+        v["state"] = e["K2_SC_STATE"]
+    if e.get("K2_SC_REASON"):
+        v["reason"] = e["K2_SC_REASON"]
+if e.get("K2_SC_NOTE"):
+    v["note"] = e["K2_SC_NOTE"]
+print(json.dumps(v))
+'
+        [ "$ok" = "1" ] || echo "$line" >&2
+    elif [ "$ok" = "1" ]; then
+        echo "$line"
+    else
+        echo "$line" >&2
+    fi
+    [ -n "$note" ] && [ "$as_json" != "1" ] && echo "note: $note" >&2
+    [ "$ok" = "1" ] || exit 1
+    exit 0
+}
+
 # One `<name>` plus flags for the Workbench verbs. Sets _SCW_NAME,
 # _SCW_WS, _SCW_JSON, _SCW_YES and the verb's own flags in _SCW_FLAGS.
 _sidecar_name_args() {
@@ -35581,6 +35782,7 @@ cmd_sidecar() {
         list|ls) cmd_sidecar_list "$@" ;;
         harnesses) cmd_sidecar_harnesses "$@" ;;
         stop) cmd_sidecar_stop "$@" ;;
+        restart) cmd_sidecar_restart "$@" ;;
         archive) cmd_sidecar_archive "$@" ;;
         access) cmd_sidecar_access "$@" ;;
         interrupt) cmd_sidecar_interrupt "$@" ;;
@@ -35588,7 +35790,7 @@ cmd_sidecar() {
         land) cmd_sidecar_land "$@" ;;
         retire) cmd_sidecar_retire "$@" ;;
         *)
-            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2
+            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|restart|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2
             exit 2
             ;;
     esac
@@ -63510,6 +63712,17 @@ cmd_schema() {
         {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
         {"name": "--force", "arg": null, "description": "Stop even while someone views it (not for agents)."},
         {"name": "--json", "arg": null, "description": "Raw daemon JSON."}
+      ]
+    },
+    {
+      "name": "sidecar restart",
+      "usage": "k2 sidecar restart <name>|<number> [--workspace <ws>] [--force] [--json]",
+      "description": "Stop a sidecar's terminal and wake it in the same chat (one short message). Refuses the workspace's Primary (k2 agent restart), itself, and a harness that can't resume.",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
+        {"name": "--force", "arg": null, "description": "Stop even while someone views it (not for agents)."},
+        {"name": "--json", "arg": null, "description": "One JSON object."}
       ]
     },
     {
