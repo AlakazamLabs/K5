@@ -22,6 +22,7 @@ import { parseCatchupAnswer, type CatchupResult, type catchupBody } from './thre
 import { peekThreadView, readThreadView, resetThreadViewCacheForTests, saveThreadView } from './threadViewCache'
 
 const HOST = 'local'
+const OWN = { hostKey: HOST, login: '' }
 const scope = { hostKey: HOST, isRemote: false, serverSupports: () => true } as unknown as ServerScope
 
 function row(seq: number, over: Partial<OverlayThreadItem> = {}, body = `m${seq}`): OverlayThreadItem {
@@ -55,7 +56,7 @@ describe('catchUpServer', () => {
     const card = row(2, {}, 'Ship?')
     card.doc = { ...card.doc, kind: 'choice', choice: { prompt: 'Ship?', options: [{ label: 'Ship' }], allow_custom: false, status: 'pending', answer: null } }
     // Cached to 3; a push brought 5 (4 came with no frame).
-    saveThreadView(HOST, 'sales', 'c1', [row(1), card, row(3), row(5, { provisional: true })])
+    saveThreadView(OWN, 'sales', 'c1', [row(1), card, row(3), row(5, { provisional: true })])
     const answered = { ...card, doc: { ...card.doc, choice: { ...card.doc.choice!, status: 'answered', answer: 'Ship' } } }
     const { post, bodies } = fakePost((ask) => ({
       addr: ask.addr,
@@ -69,7 +70,7 @@ describe('catchUpServer', () => {
     const r = await catchUpServer(scope, ['sales'], { post })
     expect(bodies[0].threads).toEqual([{ addr: 'sales', afterSeq: 3 }])
     expect(r.saved).toEqual(['sales'])
-    const v = peekThreadView(HOST, 'sales')
+    const v = peekThreadView(OWN, 'sales')
     expect(ids(v?.items)).toEqual(['t2', 't3', 't4', 't5'])
     expect(v?.items[0].doc.choice?.status).toBe('answered')
     // The server's copy confirmed the pushed row: it may be a cursor now.
@@ -80,13 +81,13 @@ describe('catchUpServer', () => {
     const { post, bodies } = fakePost((ask) => ({ addr: ask.addr, conversation_id: 'c9', has_more: true, items: rows(48, 50) }))
     await catchUpServer(scope, ['home-row'], { post })
     expect(bodies[0].threads).toEqual([{ addr: 'home-row', newest: true }])
-    const v = await readThreadView(HOST, 'home-row')
+    const v = await readThreadView(OWN, 'home-row')
     expect(ids(v?.items)).toEqual(['t48', 't49', 't50'])
     expect([v?.conversationId, v?.hasMore]).toEqual(['c9', true])
   })
 
   it('a Thread open in this window is left to its view', async () => {
-    saveThreadView(HOST, 'sales', 'c1', rows(1, 3))
+    saveThreadView(OWN, 'sales', 'c1', rows(1, 3))
     const close = markThreadOpen(HOST, 'sales')
     const { post } = fakePost(() => ({}))
     const r = await catchUpServer(scope, ['sales'], { post })
@@ -98,8 +99,8 @@ describe('catchUpServer', () => {
   })
 
   it('deferred entries and long deltas ask again; past the rounds what came lands', async () => {
-    saveThreadView(HOST, 'a', 'c1', rows(1, 2))
-    saveThreadView(HOST, 'b', 'c2', rows(1, 2))
+    saveThreadView(OWN, 'a', 'c1', rows(1, 2))
+    saveThreadView(OWN, 'b', 'c2', rows(1, 2))
     const { post, bodies } = fakePost((ask, round) => {
       if (ask.addr === 'b' && round === 0) return { deferred: true }
       if (ask.addr === 'b') return { conversation_id: 'c2', after_seq: 2, has_more: false, items: [row(3)], changed: [], removed: [] }
@@ -115,15 +116,15 @@ describe('catchUpServer', () => {
       { addr: 'a', afterSeq: 6 },
       { addr: 'a', afterSeq: 8 },
     ])
-    expect(ids(peekThreadView(HOST, 'b')?.items)).toEqual(['t1', 't2', 't3'])
+    expect(ids(peekThreadView(OWN, 'b')?.items)).toEqual(['t1', 't2', 't3'])
     // Still behind after the last round: what came lands (contiguous to
     // seq 10); the next catch-up goes on from there.
     expect(r.dropped).toEqual([])
-    expect(ids(peekThreadView(HOST, 'a')?.items)).toEqual(ids(rows(1, 10)))
+    expect(ids(peekThreadView(OWN, 'a')?.items)).toEqual(ids(rows(1, 10)))
   })
 
   it('a moved, renamed, reset or gone Thread loses its copy', async () => {
-    for (const a of ['moved', 'renamed', 'resync', 'gone', 'other']) saveThreadView(HOST, a, 'c1', rows(1, 2))
+    for (const a of ['moved', 'renamed', 'resync', 'gone', 'other']) saveThreadView(OWN, a, 'c1', rows(1, 2))
     const { post } = fakePost((ask) => {
       if (ask.addr === 'moved') return { conversation_id: 'c-new', after_seq: 2, items: [], changed: [], removed: [] }
       if (ask.addr === 'renamed') return { addr: 'renamed/2', movedFrom: 'renamed', conversation_id: 'c1', items: [] }
@@ -134,14 +135,14 @@ describe('catchUpServer', () => {
     const r = await catchUpServer(scope, ['moved', 'renamed', 'resync', 'gone', 'other'], { post })
     expect(r.dropped.sort()).toEqual(['gone', 'moved', 'renamed', 'resync'])
     // A server error keeps the copy (the next catch-up tries again).
-    expect(peekThreadView(HOST, 'other')).not.toBeNull()
+    expect(peekThreadView(OWN, 'other')).not.toBeNull()
   })
 
   it('a failed call changes nothing', async () => {
-    saveThreadView(HOST, 'sales', 'c1', rows(1, 2))
+    saveThreadView(OWN, 'sales', 'c1', rows(1, 2))
     const post = vi.fn(async (): Promise<CatchupResult> => ({ ok: false, error: { status: null, code: 'network', hint: 'down' } }))
     const r = await catchUpServer(scope, ['sales'], { post })
     expect(r).toEqual({ asked: 1, saved: [], dropped: [] })
-    expect(ids(peekThreadView(HOST, 'sales')?.items)).toEqual(['t1', 't2'])
+    expect(ids(peekThreadView(OWN, 'sales')?.items)).toEqual(['t1', 't2'])
   })
 })

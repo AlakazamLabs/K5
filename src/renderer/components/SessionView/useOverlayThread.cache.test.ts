@@ -43,6 +43,9 @@ import { useOverlayThread } from './useOverlayThread'
 import { peekThreadView, resetThreadViewCacheForTests, saveThreadView } from './threadViewCache'
 import { prefetchThread, resetThreadReadsForTests } from './threadRead'
 
+const ROSITA = { hostKey: 'rosita.k2.dev', login: 'rosita' }
+const OWN = { hostKey: 'local', login: '' }
+
 function remoteScope(host = 'rosita.k2.dev'): ServerScope {
   return {
     id: `host:${host}`,
@@ -51,7 +54,7 @@ function remoteScope(host = 'rosita.k2.dev'): ServerScope {
     connectionKey: `host:${host}`,
     isRemote: true,
     label: host,
-    connectHost: () => null,
+    connectHost: () => ({ username: 'rosita', token: 'tok-1' }),
     isWindowHost: () => false,
     creds: async () => {
       throw new Error('no creds')
@@ -90,7 +93,7 @@ afterEach(() => cleanup())
 describe('remote Thread view cache in the hook', () => {
   it('paints the cached messages at once, then the server read replaces them; nothing is marked read from the cache', async () => {
     const scope = remoteScope()
-    saveThreadView('rosita.k2.dev', 'k2', 'conv-1', page(1, 3, 'old').items as never)
+    saveThreadView(ROSITA, 'k2', 'conv-1', page(1, 3, 'old').items as never)
     let answer!: (v: unknown) => void
     daemonCliGet.mockReturnValueOnce(new Promise((r) => (answer = r)))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -104,7 +107,7 @@ describe('remote Thread view cache in the hook', () => {
     await waitFor(() => expect(result.current.items.map((it) => it.doc.body)).toEqual(['new2', 'new3', 'new4']))
     expect(result.current.fromCache).toBe(false)
     // The server's read is what gets saved, and only it marks read.
-    await waitFor(() => expect(peekThreadView('rosita.k2.dev', 'k2')?.items.map((it) => it.id)).toEqual(['t2', 't3', 't4']))
+    await waitFor(() => expect(peekThreadView(ROSITA, 'k2')?.items.map((it) => it.id)).toEqual(['t2', 't3', 't4']))
     await waitFor(() => expect(markReadOnServer).toHaveBeenCalled())
     expect(markReadOnServer.mock.calls.every((c) => (c as unknown[])[3] === 4)).toBe(true)
     warn.mockRestore()
@@ -112,7 +115,7 @@ describe('remote Thread view cache in the hook', () => {
 
   it('a failed read keeps the cached view up, still not marked read', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    saveThreadView('rosita.k2.dev', 'k2', '', page(1, 2, 'old').items as never)
+    saveThreadView(ROSITA, 'k2', '', page(1, 2, 'old').items as never)
     daemonCliGet.mockRejectedValueOnce(new Error('tunnel down'))
     const scope = remoteScope()
     const { result } = renderHook(() =>
@@ -139,7 +142,7 @@ describe('remote Thread view cache in the hook', () => {
 
   it('a Thread on this computer is cached too: its first frame paints the copy, with no read yet (speed pass P3b)', async () => {
     const scope = localScope()
-    saveThreadView('local', 'k2', 'conv-1', page(1, 3, 'old').items as never)
+    saveThreadView(OWN, 'k2', 'conv-1', page(1, 3, 'old').items as never)
     // No network at all: every read hangs.
     daemonCliGet.mockReturnValue(new Promise(() => {}))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -160,7 +163,7 @@ describe('remote Thread view cache in the hook', () => {
   it('a cached open asks the delta from the copy’s newest server seq (a pushed row never counts), not a page', async () => {
     const scope = localScope()
     const pushed = { ...(page(4, 4, 'pushed').items[0] as object), provisional: true }
-    saveThreadView('local', 'k2', 'conv-1', [...page(1, 3, 'old').items, pushed] as never)
+    saveThreadView(OWN, 'k2', 'conv-1', [...page(1, 3, 'old').items, pushed] as never)
     daemonCliGet.mockImplementation(async (_s: unknown, route: string, p: Record<string, unknown>) => {
       if (route !== 'thread') throw new Error(`unexpected ${route}`)
       if (p.after_seq === undefined) throw new Error('a page read: the delta should have settled the open')
@@ -186,7 +189,7 @@ describe('remote Thread view cache in the hook', () => {
 
   it('a cached open whose delta has more than a page reads the newest page instead (replacing the copy)', async () => {
     const scope = localScope()
-    saveThreadView('local', 'k2', 'conv-1', page(1, 3, 'old').items as never)
+    saveThreadView(OWN, 'k2', 'conv-1', page(1, 3, 'old').items as never)
     daemonCliGet.mockImplementation(async (_s: unknown, route: string, p: Record<string, unknown>) => {
       if (route !== 'thread') throw new Error(`unexpected ${route}`)
       if (p.after_seq !== undefined) return { conversation_id: 'conv-1', after_seq: 3, has_more: true, items: page(4, 5).items, changed: [], removed: [] }

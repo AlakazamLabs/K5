@@ -8,6 +8,7 @@
 // Thread's store and never on disk.
 
 import { attachmentsOf, compareSewIds, type HomeChatMessage, type HomeChatPeople, type HomeChatReaction } from './api'
+import { onSavedHostSessionChange } from '@/lib/connect-host-hooks'
 
 /** The picker's quick row (§10). */
 export const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '😮', '🙏'] as const
@@ -153,31 +154,47 @@ const viewCache = new Map<string, HomeChatMessage[]>()
  *  live, or was sent from here, may have others missing before it. */
 const viewReadTo = new Map<string, string>()
 
-function cacheKey(hostKey: string, conv: string): string {
-  return `${hostKey}|${conv}`
+/** Whose copies: a server, and the session there (`sessionHere`; '' on this
+ *  computer's own server). Another login never gets them. */
+export function homeChatsOf(hostKey: string, session: string): string {
+  return session ? `${hostKey}|${session}` : hostKey
 }
 
+function cacheKey(of: string, conv: string): string {
+  return `${of}|${conv}`
+}
+
+// A session that ended takes its copies along.
+onSavedHostSessionChange(({ hostKey, signedIn }) => {
+  if (signedIn) return
+  for (const k of [...viewCache.keys(), ...viewReadTo.keys()]) {
+    if (!k.startsWith(`${hostKey}|`)) continue
+    viewCache.delete(k)
+    viewReadTo.delete(k)
+  }
+})
+
 /** The chat as this window last drew it (newest VIEW_CACHE_MESSAGES). */
-export function cachedHomeChat(hostKey: string, conv: string): HomeChatMessage[] | null {
-  const hit = viewCache.get(cacheKey(hostKey, conv))
+export function cachedHomeChat(of: string, conv: string): HomeChatMessage[] | null {
+  const hit = viewCache.get(cacheKey(of, conv))
   if (!hit) return null
   // Most recently used last (eviction drops the first).
-  viewCache.delete(cacheKey(hostKey, conv))
-  viewCache.set(cacheKey(hostKey, conv), hit)
+  viewCache.delete(cacheKey(of, conv))
+  viewCache.set(cacheKey(of, conv), hit)
   return hit
 }
 
 /** How far a read of the server has brought the copy (null: read it whole). */
-export function homeChatReadTo(hostKey: string, conv: string): string | null {
-  return viewReadTo.get(cacheKey(hostKey, conv)) ?? null
+export function homeChatReadTo(of: string, conv: string): string | null {
+  return viewReadTo.get(cacheKey(of, conv)) ?? null
 }
 
-export function noteHomeChatReadTo(hostKey: string, conv: string, id: string): void {
-  viewReadTo.set(cacheKey(hostKey, conv), id)
+export function noteHomeChatReadTo(of: string, conv: string, id: string): void {
+  viewReadTo.set(cacheKey(of, conv), id)
 }
 
-export function rememberHomeChat(hostKey: string, conv: string, messages: readonly HomeChatMessage[]): void {
-  const k = cacheKey(hostKey, conv)
+export function rememberHomeChat(of: string, conv: string, messages: readonly HomeChatMessage[]): void {
+  const k = cacheKey(of, conv)
   viewCache.delete(k)
   viewCache.set(k, messages.slice(-VIEW_CACHE_MESSAGES))
   while (viewCache.size > VIEW_CACHE_CHATS) {

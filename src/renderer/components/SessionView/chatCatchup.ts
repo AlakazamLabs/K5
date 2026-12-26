@@ -22,7 +22,8 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { catchupBody, postCatchup, type CatchupResult, type CatchupThreadAsk } from './threadCatchup'
 import { applyThreadDelta, goneStatus } from './threadDelta'
 import { newestSeq } from './threadCacheMerge'
-import { forgetThreadView, peekThreadView, readThreadView, saveThreadView, type CachedThreadView } from './threadViewCache'
+import { sessionHere } from '@/lib/signed-in-as'
+import { copiesOf, forgetThreadView, peekThreadView, readThreadView, saveThreadView, type CachedThreadView } from './threadViewCache'
 import type { OverlayThreadItem } from './overlayThread'
 
 /** Calls per catch-up (deferred entries and long deltas ask again). */
@@ -97,13 +98,17 @@ export async function catchUpServer(
   const post = deps.post ?? ((s, b) => postCatchup(s, b))
   const now = deps.now ?? Date.now
   const host = scope.hostKey
+  const of = copiesOf(scope)
+  const session = sessionHere(scope)
+  // Not known who is signed in: nothing kept to bring up to date.
+  if (of.login === null) return { asked: 0, saved: [], dropped: [] }
   const jobs: Job[] = []
   const seen = new Set<string>()
   for (const raw of addrs) {
     const addr = raw.trim()
     if (!addr || seen.has(addr) || isThreadOpen(host, addr)) continue
     seen.add(addr)
-    const base = peekThreadView(host, addr) ?? (await readThreadView(host, addr))
+    const base = peekThreadView(of, addr) ?? (await readThreadView(of, addr))
     const cursor = base && base.conversationId ? newestSeq(base.items) : null
     jobs.push({
       addr,
@@ -174,26 +179,28 @@ export async function catchUpServer(
 
   const saved: string[] = []
   const dropped: string[] = []
+  // Another login by now: what came was the other one's.
+  if (sessionHere(scope) !== session || copiesOf(scope).signedOut) return { asked: jobs.length, saved, dropped }
   for (const j of jobs) {
     if (isThreadOpen(host, j.addr)) continue
     if (j.drop) {
       if (j.base) {
         dropped.push(j.addr)
-        await forgetThreadView(host, j.addr)
+        await forgetThreadView(of, j.addr)
       }
       continue
     }
     // Unsettled after the rounds (still more to come, or never served):
     // what did come lands; the next catch-up, or the open, goes on from it.
     if (j.page) {
-      saveThreadView(host, j.addr, j.conversationId, j.page, now(), { hasMore: j.hasMore })
+      saveThreadView(of, j.addr, j.conversationId, j.page, now(), { hasMore: j.hasMore })
       saved.push(j.addr)
       continue
     }
     if (!j.base || !j.steps.length) continue
     const items = j.steps.reduce((acc, s) => applyThreadDelta(acc, s, j.hasMore), j.base.items)
     if (items === j.base.items) continue
-    saveThreadView(host, j.addr, j.conversationId, items, now(), { hasMore: j.hasMore })
+    saveThreadView(of, j.addr, j.conversationId, items, now(), { hasMore: j.hasMore })
     saved.push(j.addr)
   }
   return { asked: jobs.length, saved, dropped }

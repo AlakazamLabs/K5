@@ -86,6 +86,7 @@ import {
   authorName,
   cachedHomeChat,
   homeChatReadTo,
+  homeChatsOf,
   noteHomeChatReadTo,
   firstLine,
   markDeleted,
@@ -97,6 +98,7 @@ import {
   toggleReaction,
   undoReaction,
 } from '@/lib/home-chat/chat'
+import { useSessionHere } from '@/lib/signed-in-as'
 import { noteHomeChatSend } from '@/lib/home-chat/stamp'
 import { useHomesStore } from '@/stores/homes'
 import {
@@ -171,9 +173,18 @@ interface PendingReply {
   text: string
 }
 
+/** The chat of whoever is signed in on its server: another login starts it
+ *  over, with nothing of the last one's on screen. */
 export default function HomeChatView({ target }: { target: HomeChatTarget }): JSX.Element {
+  const scope = useMemo(() => scopeForChatHost(target.hostKey), [target.hostKey])
+  const session = useSessionHere(scope)
+  return <HomeChat key={session} target={target} session={session} />
+}
+
+function HomeChat({ target, session }: { target: HomeChatTarget; session: string }): JSX.Element {
   const tip = useTip()
   const hostKey = target.hostKey
+  const kept = homeChatsOf(hostKey, session)
   const scope = useMemo(() => scopeForChatHost(hostKey), [hostKey])
   const host = useHomeChatHost(hostKey)
   useEffect(() => showHomeChat(hostKey), [hostKey])
@@ -246,7 +257,7 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
     if (!conv) return
     let alive = true
     const live = (liveRef.current = liveReplay<HomeChatMessage>())
-    const cached = cachedHomeChat(hostKey, conv)
+    const cached = cachedHomeChat(kept, conv)
     setMessages(cached)
     setHasMore(true)
     setLoadError(null)
@@ -264,7 +275,7 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
       const since = live.read()
       try {
         // Phone style: the copy is painted; only what came after it is read.
-        const from = loaded ? homeChatReadTo(hostKey, conv) : null
+        const from = loaded ? homeChatReadTo(kept, conv) : null
         const delta = from ? await fetchHomeChatMessages(scope, conv, { after: from, limit: DELTA }) : null
         if (!alive) return
         const whole = !delta || delta.messages.length >= DELTA
@@ -272,7 +283,7 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
         if (!alive) return
         const now = since()
         const newest = page.messages.at(-1)
-        if (newest) noteHomeChatReadTo(hostKey, conv, newest.id)
+        if (newest) noteHomeChatReadTo(kept, conv, newest.id)
         setPagePerms(page.myPerms ?? null)
         setMessages((prev) => now(whole ? page.messages : mergeHomeChatMessages(prev ?? [], page.messages)))
         if (whole) setHasMore(page.hasMore)
@@ -301,7 +312,7 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
       readNewRef.current = null
       viewHomeChat(scope, conv, false).catch(() => undefined)
     }
-  }, [conv, hostKey, scope, attempt])
+  }, [conv, hostKey, kept, scope, attempt])
 
   const rememberedOf = useRef('')
   useEffect(() => {
@@ -309,8 +320,8 @@ export default function HomeChatView({ target }: { target: HomeChatTarget }): JS
     const of = `${hostKey} ${conv ?? ''}`
     const same = rememberedOf.current === of
     rememberedOf.current = of
-    if (same && conv && messages) rememberHomeChat(hostKey, conv, messages)
-  }, [conv, hostKey, messages])
+    if (same && conv && messages) rememberHomeChat(kept, conv, messages)
+  }, [conv, hostKey, kept, messages])
 
   // Pushes: the phone stays quiet for a chat open here (HC-15).
   const pushes = useHomeChatPushOffered(hostKey)

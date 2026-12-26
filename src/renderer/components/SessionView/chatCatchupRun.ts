@@ -16,7 +16,7 @@ import { scopeForHost, type ServerScope } from '@/kessel/server-scope'
 import { homePrefetchTargets } from '@/lib/home-thread-prefetch'
 import { catchUpServer, type CatchupRunResult } from './chatCatchup'
 import { catchupSupported } from './threadCatchup'
-import { listThreadViews } from './threadViewCache'
+import { copiesOf, listThreadViews, type ListedThreadView } from './threadViewCache'
 
 /** Runs at most this often (a focus burst, quick window switches). */
 export const CATCHUP_MIN_GAP_MS = 15_000
@@ -33,9 +33,18 @@ export interface ChatCatchupDeps {
   now?: () => number
 }
 
+/** Is this copy the login's that is signed in there now? */
+function ofNow(m: ListedThreadView): boolean {
+  try {
+    return copiesOf(scopeForHost(m.hostKey)).login === m.login
+  } catch {
+    return false
+  }
+}
+
 /** Cached Threads first (newest save first), then the prefetch targets. */
 async function defaultTargets(): Promise<ChatCatchupTarget[]> {
-  const cached = (await listThreadViews()).map((m) => ({ hostKey: m.hostKey, addr: m.addr }))
+  const cached = (await listThreadViews()).filter(ofNow).map((m) => ({ hostKey: m.hostKey, addr: m.addr }))
   return [...cached, ...homePrefetchTargets()]
 }
 

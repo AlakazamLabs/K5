@@ -63,7 +63,12 @@ function holds(token: string, username?: string, id = 'one'): void {
   persistWebSessionToken(token)
   useConnectHostStore.setState((s) => ({ activeHost: host, hosts: [host, ...s.hosts.filter((h) => h.id !== id)] }))
 }
-const settle = (): Promise<void> => act(async () => void (await new Promise((r) => setTimeout(r, 60))))
+/** Let everything that is under way come to rest: turns of the event loop, not
+ *  a time, so a busy computer changes nothing. */
+const settle = (): Promise<void> =>
+  act(async () => {
+    for (let turn = 0; turn < 80; turn++) await new Promise((r) => setTimeout(r, 0))
+  })
 /** A reload: this window's memory goes, the browser's storage stays. */
 async function reload(token: string, username?: string): Promise<void> {
   cleanup()

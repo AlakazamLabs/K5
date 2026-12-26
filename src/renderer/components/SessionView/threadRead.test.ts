@@ -14,7 +14,7 @@ import { prefetchThread, PREFETCH_FRESH_MS, readThreadFirstPage, resetThreadRead
 import { peekThreadView, resetThreadViewCacheForTests } from './threadViewCache'
 
 function scope(remote: boolean, host = remote ? 'rosita.k2.dev' : 'local'): ServerScope {
-  return { hostKey: host, connectionKey: `host:${host}`, isRemote: remote, serverSupports: () => false } as unknown as ServerScope
+  return { hostKey: host, connectionKey: `host:${host}`, isRemote: remote, connectHost: () => (remote ? { username: 'rosita', token: 'tok-1' } : null), serverSupports: () => false } as unknown as ServerScope
 }
 
 const page = { conversation_id: 'c1', has_more: false, items: [{ collection: 'thread', seq: 1, id: 't1', doc: { id: 't1', kind: 'text', from: 'k2', body: 'hi' } }] }
@@ -36,7 +36,7 @@ describe('the shared first page read', () => {
     expect(await a).toBe(page)
     expect(await b).toBe(page)
     expect(getMock).toHaveBeenCalledTimes(1)
-    expect(peekThreadView('rosita.k2.dev', 'k2')?.items.map((it) => it.id)).toEqual(['t1'])
+    expect(peekThreadView({ hostKey: 'rosita.k2.dev', login: 'rosita' }, 'k2')?.items.map((it) => it.id)).toEqual(['t1'])
     // Done: the next read goes out again.
     getMock.mockResolvedValueOnce(page)
     await readThreadFirstPage(s, 'k2')
@@ -48,7 +48,7 @@ describe('the shared first page read', () => {
     const s = scope(false)
     await Promise.all([readThreadFirstPage(s, 'k2'), readThreadFirstPage(s, 'k2')])
     expect(getMock).toHaveBeenCalledTimes(2)
-    expect(peekThreadView('local', 'k2')?.items.map((it) => it.id)).toEqual(['t1'])
+    expect(peekThreadView({ hostKey: 'local', login: '' }, 'k2')?.items.map((it) => it.id)).toEqual(['t1'])
   })
 })
 

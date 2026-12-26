@@ -47,6 +47,19 @@ export function sessionMarkOf(scope: Scope): string | null {
   return scope.isRemote && isWebClient() ? webSessionMark(scope.connectHost()?.token ?? '') : null
 }
 
+/** The login the server named for a web session, or null. */
+export function nameOfSession(token: string): string | null {
+  return named.get(token) ?? null
+}
+
+/** What changes when another session is here: a web session's mark, a saved
+ *  login's name in the desktop app, always '' on this computer's server. */
+export function sessionHere(scope: Scope): string {
+  if (!scope.isRemote) return ''
+  if (!isWebClient()) return `as:${signedInAs(scope) ?? ''}`
+  return `in:${sessionMarkOf(scope) ?? signedInAs(scope) ?? ''}`
+}
+
 /** Ask the server, when a page doesn't know. Never throws: no answer leaves
  *  the login unknown. */
 export async function askSignedInAs(scope: ServerScope): Promise<void> {
@@ -71,6 +84,11 @@ function subscribe(fn: () => void): () => void {
 /** Changes with the login or the session on `scope`'s server. */
 export function useWhoIsHere(scope: Scope): string {
   const now = (): string => JSON.stringify([signedInAs(scope), sessionMarkOf(scope)])
+  return useSyncExternalStore(subscribe, now, now)
+}
+
+export function useSessionHere(scope: Scope): string {
+  const now = (): string => sessionHere(scope)
   return useSyncExternalStore(subscribe, now, now)
 }
 

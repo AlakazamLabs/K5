@@ -118,13 +118,13 @@ import {
 } from './overlayThread'
 import type { ServerScope } from '@/kessel/server-scope'
 import { openQueuedWebSocket } from '@/lib/grid-dial-queue'
-import { askSignedInAs, useWhoIsHere } from '@/lib/signed-in-as'
+import { askSignedInAs, useSessionHere, useWhoIsHere } from '@/lib/signed-in-as'
 import { createViewingSender, windowIsLookedAt, type ViewingSender } from './threadViewing'
 import { useAutoMarkRead, type UnreadKind } from '@/stores/unread'
 import { createTurnFrameBatch } from './turnFrameBatch'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { applyThreadDelta, parseThreadDelta, THREAD_DELTA_PAGE } from './threadDelta'
-import { peekThreadView, readThreadView, saveThreadView, type CachedThreadView } from './threadViewCache'
+import { copiesOf, peekThreadView, readThreadView, saveThreadView, type CachedThreadView } from './threadViewCache'
 import { newestSeq as cacheCursor } from './threadCacheMerge'
 import { markThreadOpen } from './chatCatchup'
 import { readThreadFirstPage } from './threadRead'
@@ -196,6 +196,8 @@ export function setOverlayReconnectBaseForTests(ms: number | null): void {
 function newestSeq(items: OverlayThreadItem[]): number {
   return items.reduce((m, it) => (it.seq > m ? it.seq : m), 0)
 }
+
+const NO_ITEMS: OverlayThreadItem[] = []
 
 /** Re-sync from just below the oldest loaded row: new rows AND status
  *  changes on the rows already shown. */
@@ -269,14 +271,21 @@ export function useOverlayThread(opts: {
 } {
   const { scope, addr, conversationId, enabled } = opts
   const viewing = opts.viewing === true
+  /** Whose session this view is for: another one starts it over. */
+  const session = useSessionHere(scope)
   // §9: the first frame paints this window's copy (the memory LRU, read
   // synchronously), before any effect or read.
   const [firstPaint] = useState(() => {
     if (!enabled || !addr.trim()) return null
-    const hit = peekThreadView(scope.hostKey, addr)
+    const hit = peekThreadView(copiesOf(scope), addr)
     return hit && hit.items.length > 0 ? hit : null
   })
-  const [items, setItems] = useState<OverlayThreadItem[]>(() => firstPaint?.items ?? [])
+  const [heldItems, setItems] = useState<OverlayThreadItem[]>(() => firstPaint?.items ?? [])
+  /** The session the held messages came under: under another one they are not
+   *  drawn, not even in the frame before the view starts over. */
+  const [heldFor, setHeldFor] = useState(session)
+  const own = heldFor === session
+  const items = own ? heldItems : NO_ITEMS
   const [resolvedConv, setResolvedConv] = useState(conversationId ?? '')
   const [error, setError] = useState<string | null>(null)
   /** thread-reasons-v1: why the first read failed (null: it didn't). */
@@ -305,6 +314,8 @@ export function useOverlayThread(opts: {
   const hasMoreRef = useRef(false)
   const loadingOlderRef = useRef(false)
   const addrRef = useRef(addr)
+  const sessionRef = useRef(session)
+  sessionRef.current = session
   const onScreenRef = useOnScreenRef()
   /** The conversation the running view booted on ('' = none yet). */
   const bootedConvRef = useRef('')
@@ -348,6 +359,11 @@ export function useOverlayThread(opts: {
   }, [addr])
 
   useEffect(() => {
+    if (heldFor !== session) {
+      setItems([])
+      setHasMore(false)
+      setHeldFor(session)
+    }
     if (!enabled || !addrRef.current.trim()) {
       setItems([])
       setError(null)
@@ -726,7 +742,6 @@ export function useOverlayThread(opts: {
 
     /** §9: a Thread's last messages, before the server answers. */
     function paintFromCache(): void {
-      const host = scope.hostKey
       const sent = addrRef.current
       const show = (v: CachedThreadView): void => {
         if (cancelled || snapshotIn || v.items.length === 0) return
@@ -735,14 +750,18 @@ export function useOverlayThread(opts: {
         setFromCache(true)
         setLoaded(true)
       }
-      const hit = peekThreadView(host, sent)
+      const hit = peekThreadView(copiesOf(scope), sent)
       if (hit) {
         show(hit)
         return
       }
-      void readThreadView(host, sent).then((v) => {
-        if (v) show(v)
-      })
+      // A page that doesn't know who is signed in asks first, beside the read
+      // below; no answer: no copy, and the usual loading state.
+      void askSignedInAs(scope)
+        .then(() => (cancelled ? null : readThreadView(copiesOf(scope), sent)))
+        .then((v) => {
+          if (v) show(v)
+        })
     }
 
     /** §9 (speed pass P3b): a cached copy is brought up to date with a
@@ -752,7 +771,7 @@ export function useOverlayThread(opts: {
      *  a gap past one page, or the delta failed). */
     async function bootFromCache(sent: string): Promise<boolean> {
       if (!scope.serverSupports('thread-delta-v1')) return false
-      const cached = peekThreadView(scope.hostKey, sent) ?? (await readThreadView(scope.hostKey, sent))
+      const cached = peekThreadView(copiesOf(scope), sent) ?? (await readThreadView(copiesOf(scope), sent))
       if (cancelled || !cached || !cached.conversationId) return false
       const cursor = cacheCursor(cached.items)
       if (cursor === null) return false
@@ -987,7 +1006,7 @@ export function useOverlayThread(opts: {
     }
     // `addr` is read through addrRef: a rename keeps this view (S4).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope, conversationId, enabled, epoch])
+  }, [scope, conversationId, enabled, epoch, session])
 
   // thread-reasons-v1: Try again after a failed first read starts the read
   // over (the loading state shows again while it runs).
@@ -1041,6 +1060,8 @@ export function useOverlayThread(opts: {
     const minSeq = current.reduce((m, it) => (it.seq < m ? it.seq : m), Number.POSITIVE_INFINITY)
     if (!Number.isFinite(minSeq)) return
     const requestedAddr = addr
+    const requestedIn = sessionRef.current
+    const still = (): boolean => addrRef.current === requestedAddr && sessionRef.current === requestedIn
     loadingOlderRef.current = true
     setLoadingOlder(true)
     try {
@@ -1050,12 +1071,12 @@ export function useOverlayThread(opts: {
         before_seq: minSeq,
         ...threadCardsParams(scope),
       })
-      if (addrRef.current !== requestedAddr) return
+      if (!still()) return
       const snap = threadItemsFromSnapshot(raw)
       setHasMore(snap.has_more)
       setItems((prev) => mergeOlderOverlayItems(prev, snap.items))
     } catch (e) {
-      if (addrRef.current === requestedAddr) {
+      if (still()) {
         setError(e instanceof Error ? e.message : String(e))
       }
     } finally {
@@ -1074,17 +1095,19 @@ export function useOverlayThread(opts: {
     let before = first.reduce((m, it) => (it.seq < m ? it.seq : m), Number.POSITIVE_INFINITY)
     if (!Number.isFinite(before)) return
     const requestedAddr = addr
+    const requestedIn = sessionRef.current
+    const still = (): boolean => addrRef.current === requestedAddr && sessionRef.current === requestedIn
     loadingOlderRef.current = true
     setLoadingOlder(true)
     try {
-      while (addrRef.current === requestedAddr && hasMoreRef.current) {
+      while (still() && hasMoreRef.current) {
         const raw = await daemonCliGet<unknown>(scope, 'thread', {
           addr,
           limit: OVERLAY_SEARCH_PAGE_SIZE,
           before_seq: before,
           ...threadCardsParams(scope),
         })
-        if (addrRef.current !== requestedAddr) return
+        if (!still()) return
         const snap = threadItemsFromSnapshot(raw)
         hasMoreRef.current = snap.has_more
         setHasMore(snap.has_more)
@@ -1094,7 +1117,7 @@ export function useOverlayThread(opts: {
         before = next
       }
     } catch (e) {
-      if (addrRef.current === requestedAddr) {
+      if (still()) {
         setError(e instanceof Error ? e.message : String(e))
       }
     } finally {
@@ -1114,17 +1137,19 @@ export function useOverlayThread(opts: {
       let before = first.reduce((m, it) => (it.seq < m ? it.seq : m), Number.POSITIVE_INFINITY)
       if (!Number.isFinite(before) || before <= seq) return
       const requestedAddr = addr
+      const requestedIn = sessionRef.current
+      const still = (): boolean => addrRef.current === requestedAddr && sessionRef.current === requestedIn
       loadingOlderRef.current = true
       setLoadingOlder(true)
       try {
-        while (addrRef.current === requestedAddr && hasMoreRef.current && before > seq) {
+        while (still() && hasMoreRef.current && before > seq) {
           const raw = await daemonCliGet<unknown>(scope, 'thread', {
             addr,
             limit: OVERLAY_SEARCH_PAGE_SIZE,
             before_seq: before,
             ...threadCardsParams(scope),
           })
-          if (addrRef.current !== requestedAddr) return
+          if (!still()) return
           const snap = threadItemsFromSnapshot(raw)
           hasMoreRef.current = snap.has_more
           setHasMore(snap.has_more)
@@ -1134,7 +1159,7 @@ export function useOverlayThread(opts: {
           before = next
         }
       } catch (e) {
-        if (addrRef.current === requestedAddr) {
+        if (still()) {
           setError(e instanceof Error ? e.message : String(e))
         }
       } finally {
@@ -1327,9 +1352,9 @@ export function useOverlayThread(opts: {
   // the copy's cursor stays the last server read). Never the cache's own
   // paint.
   useEffect(() => {
-    if (!enabled || fromCache || !serverReadRef.current) return
-    saveThreadView(scope.hostKey, addrRef.current, resolvedConv, items, Date.now(), { hasMore })
-  }, [items, hasMore, resolvedConv, fromCache, enabled, scope])
+    if (!enabled || fromCache || !own || !serverReadRef.current) return
+    saveThreadView(copiesOf(scope), addrRef.current, resolvedConv, items, Date.now(), { hasMore })
+  }, [items, hasMore, resolvedConv, fromCache, enabled, scope, own, who])
 
   // The catch-up leaves an open Thread to this view's own re-sync.
   useEffect(() => {
@@ -1359,13 +1384,13 @@ export function useOverlayThread(opts: {
     post,
     answer,
     voidCard,
-    hasMore,
+    hasMore: own && hasMore,
     loadOlder,
     loadAll,
     loadBack,
     loadingOlder,
-    loaded,
-    fromCache,
+    loaded: own && loaded,
+    fromCache: own && fromCache,
     outbox: outboxItems,
     turn,
     turnsReported: scope.serverSupports('daemon-activity'),

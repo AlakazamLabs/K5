@@ -9,8 +9,10 @@
 // or replaces it with the newest page, and nothing here is ever posted,
 // counted as unread or marked read.
 //
-//   - Key: (server host key, Thread address). This computer's Threads and
-//     other servers' alike.
+//   - Key: (server host key, login, Thread address). This computer's Threads
+//     and other servers' alike. A login only ever gets its own copies: in a
+//     browser two people may share, too (`lib/signed-in-as.ts`). Not known who
+//     is signed in: nothing is read and nothing is saved.
 //   - The newest 100 Thread messages per Thread (`CACHE_MAX_MESSAGES`).
 //   - In memory: an LRU of 40 Threads, read synchronously (`peekThreadView`)
 //     so the first frame already shows the chat.
@@ -22,9 +24,11 @@
 //     share the database: the last write wins.
 //   - Every IndexedDB call is wrapped: a window without it, or a failing
 //     one, just has no saved copy.
-//   - Versioned (`v`): a row of another version is ignored.
-//   - Forgotten for a server when it is removed from this computer or its
-//     login is signed out or replaced.
+//   - Versioned (`v`, and in the key): a row of another version is never
+//     shown and is deleted when the database is opened (the server has it).
+//   - A login's copies are forgotten when it signs out or is replaced, all of
+//     a server's when it is removed from this computer. A page closed without
+//     signing out keeps them, for that login.
 //
 // The same database holds this computer's unsent Thread posts (the
 // `outbox` store, `threadOutbox.ts`; thread-send-resilience 2026-11-11):
@@ -35,13 +39,16 @@
 
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { homeHostKey } from '@/lib/host-key'
+import { isWebClient } from '@/lib/is-web'
+import { nameOfSession, signedInAs } from '@/lib/signed-in-as'
+import type { ServerScope } from '@/kessel/server-scope'
 import { isThreadSurfaceItem, type OverlayThreadItem } from './overlayThread'
 import { CACHE_MAX_MESSAGES, cacheSlice, newestSeq } from './threadCacheMerge'
 
-/** 3: 100 messages, `hasMore`, push-only rows marked `provisional`, local
+/** 4: a copy belongs to a login. 3: 100 messages, `hasMore`, push-only rows marked `provisional`, local
  *  Threads too. 2: version 1 copies could hold a deleted message without
  *  its `deleted` flag (the read dropped it), painted as an empty bubble. */
-export const THREAD_VIEW_CACHE_VERSION = 3
+export const THREAD_VIEW_CACHE_VERSION = 4
 /** Messages kept per Thread. */
 export const THREAD_VIEW_CACHE_ITEMS = CACHE_MAX_MESSAGES
 /** Threads kept in this window's memory (the synchronous first paint). */
@@ -60,8 +67,24 @@ const OUTBOX_STORE = 'outbox'
 /** Writes to IndexedDB are coalesced per Thread. */
 const WRITE_DELAY_MS = 750
 
+/** Whose copies: a login on a server. */
+export interface ThreadCopiesOf {
+  hostKey: string
+  /** Null: not known who is signed in. Nothing is read or saved. */
+  login: string | null
+  /** Another server without a session here: what is kept may show (the app
+   *  starts, or is offline), but nothing new is kept. */
+  signedOut?: boolean
+}
+
+/** Whose copies `scope` may show and save now. */
+export function copiesOf(scope: Pick<ServerScope, 'hostKey' | 'isRemote' | 'connectHost'>): ThreadCopiesOf {
+  return { hostKey: scope.hostKey, login: signedInAs(scope), signedOut: scope.isRemote && !scope.connectHost()?.token }
+}
+
 export interface CachedThreadView {
   hostKey: string
+  login: string
   addr: string
   conversationId: string
   items: OverlayThreadItem[]
@@ -79,6 +102,7 @@ interface CacheRow extends CachedThreadView {
 export interface ThreadViewMeta {
   key: string
   hostKey: string
+  login: string
   addr: string
   conversationId: string
   savedAt: number
@@ -92,9 +116,13 @@ export interface ThreadViewMeta {
 const memory = new Map<string, CachedThreadView>()
 const pendingWrites = new Map<string, ReturnType<typeof setTimeout>>()
 let watching: (() => void) | null = null
+/** Goes up with every forget: a disk read begun before it brings nothing back. */
+let forgets = 0
 
-function keyOf(hostKey: string, addr: string): string {
-  return `${hostKey}|${addr.trim()}`
+const KEY_START = `v${THREAD_VIEW_CACHE_VERSION}|`
+
+function keyOf(hostKey: string, login: string, addr: string): string {
+  return `${KEY_START}${hostKey}|${login}|${addr.trim()}`
 }
 
 function touch(key: string, view: CachedThreadView): void {
@@ -144,6 +172,28 @@ function req<T>(r: IDBRequest<T>): Promise<T> {
   })
 }
 
+/** Delete the copies whose key isn't of this version ({@link KEY_START}): they
+ *  can't say whose they are. The unsent posts stay. Never throws. */
+async function dropOldCopies(db: IDBDatabase): Promise<void> {
+  try {
+    const tx = db.transaction([STORE, META_STORE], 'readwrite')
+    const done = new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error ?? new Error('delete failed'))
+      tx.onabort = () => reject(tx.error ?? new Error('delete aborted'))
+    })
+    await Promise.all([
+      ...[STORE, META_STORE].map(async (name) => {
+        const store = tx.objectStore(name)
+        for (const key of await req(store.getAllKeys())) if (!String(key).startsWith(KEY_START)) store.delete(key)
+      }),
+      done,
+    ])
+  } catch (e) {
+    quiet('old copies', e)
+  }
+}
+
 function openDb(): Promise<IDBDatabase> | null {
   const f = idbFactory()
   if (!f) return null
@@ -177,7 +227,7 @@ function openDb(): Promise<IDBDatabase> | null {
       db.onclose = () => {
         if (opening === p) opening = null
       }
-      resolve(db)
+      void dropOldCopies(db).then(() => resolve(db))
     }
     r.onerror = () => reject(r.error ?? new Error('Could not open the Thread view cache'))
     r.onblocked = () => reject(new Error('The Thread view cache is held by another window'))
@@ -211,6 +261,7 @@ function metaOf(row: CacheRow): ThreadViewMeta {
   return {
     key: row.key,
     hostKey: row.hostKey,
+    login: row.login,
     addr: row.addr,
     conversationId: row.conversationId,
     savedAt: row.savedAt,
@@ -269,7 +320,7 @@ async function idbPut(row: CacheRow): Promise<void> {
   }
 }
 
-async function idbDeleteWhere(match: (row: Pick<ThreadViewMeta, 'key' | 'hostKey' | 'addr'>) => boolean): Promise<void> {
+async function idbDeleteWhere(match: (row: Pick<ThreadViewMeta, 'key' | 'hostKey' | 'login' | 'addr'>) => boolean): Promise<void> {
   const open = openDb()
   if (!open) return
   try {
@@ -307,11 +358,12 @@ async function idbMetas(): Promise<ThreadViewMeta[]> {
   }
 }
 
-function coerceRow(raw: CacheRow | null, hostKey: string, addr: string): CachedThreadView | null {
+function coerceRow(raw: CacheRow | null, hostKey: string, login: string, addr: string): CachedThreadView | null {
   if (!raw || raw.v !== THREAD_VIEW_CACHE_VERSION) return null
-  if (raw.hostKey !== hostKey || raw.addr !== addr.trim() || !Array.isArray(raw.items)) return null
+  if (raw.hostKey !== hostKey || raw.login !== login || raw.addr !== addr.trim() || !Array.isArray(raw.items)) return null
   return {
     hostKey: raw.hostKey,
+    login: raw.login,
     addr: raw.addr,
     conversationId: typeof raw.conversationId === 'string' ? raw.conversationId : '',
     items: raw.items,
@@ -394,54 +446,62 @@ export async function readPendingSends(): Promise<PendingSendRow[]> {
 
 // ── Sign-out / server removal ──────────────────────────────────────────────
 
-function loginOf(h: ConnectHost): string {
-  return h.token ? `${h.username ?? ''}:${h.token}` : ''
+/** The login an entry's copies are kept under; null: not known (a page that
+ *  never learned the name). */
+function loginOf(h: ConnectHost): string | null {
+  return isWebClient() ? nameOfSession(h.token) : (h.username ?? '').trim().toLowerCase()
 }
 
-/** Forget a server's Threads when it leaves this computer or its login is
- *  signed out or replaced. Installed on first use. */
+/** Forget a login's copies when it signs out or is replaced, and a server's
+ *  when it leaves this computer. Installed on first use. */
 function watchLogins(): void {
   watchHide()
   if (watching) return
-  const logins = (hosts: readonly ConnectHost[]): Map<string, string> => {
-    const m = new Map<string, string>()
-    for (const h of hosts) {
-      const key = homeHostKey(h)
-      const login = loginOf(h)
-      if (login || !m.has(key)) m.set(key, login)
-    }
-    return m
-  }
-  let before = logins(useConnectHostStore.getState().hosts)
+  let before: readonly ConnectHost[] = useConnectHostStore.getState().hosts
   watching = useConnectHostStore.subscribe((s) => {
-    const now = logins(s.hosts)
-    for (const [key, login] of before) {
-      if (!login) continue
-      if (now.get(key) !== login) forgetThreadViewsForHost(key)
+    if (s.hosts === before) return
+    const old = before
+    before = s.hosts
+    for (const h of old) {
+      if (!h.token) continue
+      const key = homeHostKey(h)
+      const now = s.hosts.find((x) => x.id === h.id)
+      // In a browser the session says who it is: the name typed for it lands a
+      // moment after it.
+      const same = now?.token === h.token && (isWebClient() || now.username === h.username)
+      if (now && homeHostKey(now) === key && same) continue
+      // Gone with its last entry: nobody signs in there any more.
+      const saved = s.hosts.some((x) => homeHostKey(x) === key)
+      const login = loginOf(h)
+      // Nobody knew the name: nothing was kept for it.
+      if (!saved || login !== null) void forgetThreadViewsForHost(key, saved ? login : null)
     }
-    before = now
   })
 }
 
 // ── API ────────────────────────────────────────────────────────────────────
 
 /** This window's copy, at once (no IndexedDB). */
-export function peekThreadView(hostKey: string, addr: string): CachedThreadView | null {
-  if (!addr.trim()) return null
-  return memory.get(keyOf(hostKey, addr)) ?? null
+export function peekThreadView(of: ThreadCopiesOf, addr: string): CachedThreadView | null {
+  if (!addr.trim() || of.login === null) return null
+  return memory.get(keyOf(of.hostKey, of.login, addr)) ?? null
 }
 
 /** This window's copy, else the one saved on this computer. */
-export async function readThreadView(hostKey: string, addr: string): Promise<CachedThreadView | null> {
-  if (!addr.trim()) return null
+export async function readThreadView(of: ThreadCopiesOf, addr: string): Promise<CachedThreadView | null> {
   watchLogins()
-  const key = keyOf(hostKey, addr)
+  if (!addr.trim() || of.login === null) return null
+  const { hostKey, login } = of
+  const key = keyOf(hostKey, login, addr)
   const hit = memory.get(key)
   if (hit) return hit
-  const row = coerceRow(await idbGet(key), hostKey, addr)
+  const gone = forgets
+  const row = coerceRow(await idbGet(key), hostKey, login, addr)
   // A save that landed meanwhile is newer than the disk copy.
   const now = memory.get(key)
   if (now) return now
+  // Forgotten while the disk was read (signed out): not back into memory.
+  if (gone !== forgets) return null
   if (row) touch(key, row)
   return row
 }
@@ -450,19 +510,21 @@ export async function readThreadView(hostKey: string, addr: string): Promise<Cac
  *  what followed it). `hasMore`: the server has older messages than these
  *  (a copy cut to the newest 100 has them either way). */
 export function saveThreadView(
-  hostKey: string,
+  of: ThreadCopiesOf,
   addr: string,
   conversationId: string,
   items: readonly OverlayThreadItem[],
   now: number = Date.now(),
   opts: { hasMore?: boolean } = {},
 ): void {
-  if (!addr.trim()) return
+  if (!addr.trim() || of.login === null || of.signedOut) return
   watchLogins()
-  const key = keyOf(hostKey, addr)
+  const { hostKey, login } = of
+  const key = keyOf(hostKey, login, addr)
   const trimmed = trimItems(items)
   const view: CachedThreadView = {
     hostKey,
+    login,
     addr: addr.trim(),
     conversationId,
     items: trimmed.items,
@@ -507,8 +569,9 @@ function watchHide(): void {
 
 /** Forget one Thread's copy (its access went, it moved, or its cursor is
  *  too far behind to catch up). */
-export function forgetThreadView(hostKey: string, addr: string): Promise<void> {
-  const key = keyOf(hostKey, addr)
+export function forgetThreadView(of: ThreadCopiesOf, addr: string): Promise<void> {
+  if (of.login === null) return Promise.resolve()
+  const key = keyOf(of.hostKey, of.login, addr)
   memory.delete(key)
   const t = pendingWrites.get(key)
   if (t) clearTimeout(t)
@@ -516,30 +579,37 @@ export function forgetThreadView(hostKey: string, addr: string): Promise<void> {
   return idbDeleteWhere((row) => row.key === key)
 }
 
-/** Every Thread saved on this computer or held in this window (no
+export type ListedThreadView = Pick<ThreadViewMeta, 'hostKey' | 'login' | 'addr' | 'conversationId' | 'cursor' | 'savedAt'>
+
+/** Every Thread, of every login, saved on this computer or held in this window (no
  *  messages): what the catch-up brings up to date. Newest save first. */
-export async function listThreadViews(hostKey?: string): Promise<Array<Pick<ThreadViewMeta, 'hostKey' | 'addr' | 'conversationId' | 'cursor' | 'savedAt'>>> {
-  const out = new Map<string, Pick<ThreadViewMeta, 'hostKey' | 'addr' | 'conversationId' | 'cursor' | 'savedAt'>>()
+export async function listThreadViews(hostKey?: string): Promise<ListedThreadView[]> {
+  // From the app's start on: a sign-out counts before any Thread was opened.
+  watchLogins()
+  const out = new Map<string, ListedThreadView>()
   for (const m of await idbMetas()) {
-    out.set(m.key, { hostKey: m.hostKey, addr: m.addr, conversationId: m.conversationId, cursor: m.cursor, savedAt: m.savedAt })
+    out.set(m.key, { hostKey: m.hostKey, login: m.login, addr: m.addr, conversationId: m.conversationId, cursor: m.cursor, savedAt: m.savedAt })
   }
   // This window's copies are as new as any on disk (a write may wait).
   for (const [key, v] of memory) {
-    out.set(key, { hostKey: v.hostKey, addr: v.addr, conversationId: v.conversationId, cursor: newestSeq(v.items), savedAt: v.savedAt })
+    out.set(key, { hostKey: v.hostKey, login: v.login, addr: v.addr, conversationId: v.conversationId, cursor: newestSeq(v.items), savedAt: v.savedAt })
   }
   return [...out.values()].filter((m) => hostKey === undefined || m.hostKey === hostKey).sort((a, b) => b.savedAt - a.savedAt)
 }
 
-/** Forget every Thread of one server (removed, signed out). */
-export function forgetThreadViewsForHost(hostKey: string): Promise<void> {
+/** Forget the Threads one login has on a server (signed out, replaced), or
+ *  with no `login` everybody's there (the server was removed). */
+export function forgetThreadViewsForHost(hostKey: string, login: string | null = null): Promise<void> {
+  forgets += 1
+  const goes = (v: Pick<ThreadViewMeta, 'hostKey' | 'login'>): boolean => v.hostKey === hostKey && (login === null || v.login === login)
   for (const [key, view] of [...memory]) {
-    if (view.hostKey !== hostKey) continue
+    if (!goes(view)) continue
     memory.delete(key)
     const t = pendingWrites.get(key)
     if (t) clearTimeout(t)
     pendingWrites.delete(key)
   }
-  return idbDeleteWhere((row) => row.hostKey === hostKey)
+  return idbDeleteWhere(goes)
 }
 
 /** Forget every Thread of every server. */

@@ -39,7 +39,7 @@ vi.mock('./threadViewing', () => ({
 }))
 
 import { useOverlayThread } from './useOverlayThread'
-import { resetThreadViewCacheForTests, saveThreadView } from './threadViewCache'
+import { copiesOf, resetThreadViewCacheForTests, saveThreadView } from './threadViewCache'
 import { resetThreadReadsForTests } from './threadRead'
 
 const LOCAL_MS = 60
@@ -53,7 +53,7 @@ function scopeOf(host: string, remote: boolean): ServerScope {
     connectionKey: `host:${host}`,
     isRemote: remote,
     label: host,
-    connectHost: () => null,
+    connectHost: () => ({ username: 'rosita', token: 'tok-1' }),
     isWindowHost: () => false,
     serverSupports: () => true,
   } as unknown as ServerScope
@@ -69,7 +69,7 @@ function rows(n: number) {
 const report: string[] = []
 
 async function measure(label: string, scope: ServerScope, cached: boolean, latencyMs: number): Promise<{ ms: number; render: number; readsBefore: number }> {
-  if (cached) saveThreadView(scope.hostKey, 'k2', 'conv-1', rows(100) as never)
+  if (cached) saveThreadView(copiesOf(scope), 'k2', 'conv-1', rows(100) as never)
   daemonCliGet.mockImplementation(
     (_s: unknown, _route: string, p: Record<string, unknown>) =>
       new Promise((resolve) =>

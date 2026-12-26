@@ -10,23 +10,25 @@
 
 import { daemonCliGet } from '@/lib/daemon-cli'
 import type { ServerScope } from '@/kessel/server-scope'
+import { sessionHere } from '@/lib/signed-in-as'
 import { OVERLAY_PAGE_SIZE, threadCardsParams, threadItemsFromSnapshot } from './overlayThread'
-import { peekThreadView, saveThreadView } from './threadViewCache'
+import { copiesOf, peekThreadView, saveThreadView } from './threadViewCache'
 
 const inflight = new Map<string, Promise<unknown>>()
 
 function readKey(scope: ServerScope, addr: string, cards: string): string {
-  return `${scope.connectionKey}|${addr}|${cards}`
+  return `${scope.connectionKey}|${sessionHere(scope)}|${addr}|${cards}`
 }
 
 /** `GET thread?addr=&limit=25` on `scope`; a remote read already on its way
  *  for the same Thread is joined. Throws what the read threw. */
 export function readThreadFirstPage(scope: ServerScope, addr: string): Promise<unknown> {
   const params = { addr, limit: OVERLAY_PAGE_SIZE, ...threadCardsParams(scope) }
-  const hostKey = scope.hostKey
+  const session = sessionHere(scope)
   const save = (raw: unknown): unknown => {
     const snap = threadItemsFromSnapshot(raw)
-    saveThreadView(hostKey, addr, snap.conversation_id, snap.items, Date.now(), { hasMore: snap.has_more })
+    // Another login by now: this page was the other one's.
+    if (sessionHere(scope) === session) saveThreadView(copiesOf(scope), addr, snap.conversation_id, snap.items, Date.now(), { hasMore: snap.has_more })
     return raw
   }
   if (!scope.isRemote) return daemonCliGet<unknown>(scope, 'thread', params).then(save)
@@ -53,7 +55,7 @@ let prefetching: Promise<void> | null = null
  *  read was sent. */
 export function prefetchThread(scope: ServerScope, addr: string, now: () => number = Date.now): Promise<boolean> {
   if (!scope.isRemote || !addr.trim() || prefetching) return Promise.resolve(false)
-  const hit = peekThreadView(scope.hostKey, addr)
+  const hit = peekThreadView(copiesOf(scope), addr)
   if (hit && now() - hit.savedAt < PREFETCH_FRESH_MS) return Promise.resolve(false)
   const p = readThreadFirstPage(scope, addr).then(
     () => undefined,
