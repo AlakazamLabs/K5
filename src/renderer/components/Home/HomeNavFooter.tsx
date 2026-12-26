@@ -27,9 +27,10 @@ export const NAV_PALETTE_PLACEHOLDER = 'Search…'
 export const NAV_PALETTE_LABEL = 'Search agents (⌘K)'
 
 /** The footer field's height: the footer row's (32px), not the standalone
- *  36px; room on the right for the ⌘K hint, and a placeholder that ends in
- *  an ellipsis where it doesn't fit. */
-export const NAV_PALETTE_FIELD_STYLE = { '--control-search-height': '32px', paddingRight: 40, textOverflow: 'ellipsis' } as React.CSSProperties
+ *  36px; room on the right for the ⌘K hint while it shows (narrow, it goes
+ *  and gives its room back), and a placeholder that ends in an ellipsis where
+ *  it still doesn't fit. */
+export const NAV_PALETTE_FIELD_STYLE = { '--control-search-height': '32px', paddingRight: 'var(--palette-hint-room, 40px)', textOverflow: 'ellipsis' } as React.CSSProperties
 
 /** Open the palette from `field`, with `text`; when it closes and nothing
  *  else took focus, focus comes back to `field`. */
@@ -49,7 +50,7 @@ function openPaletteFrom(field: HTMLElement | null, text: string): void {
 export function NavPaletteField({ className }: { className?: string }): React.JSX.Element {
   const ref = useRef<HTMLInputElement>(null)
   return (
-    <span className={cx('relative flex min-w-0 flex-1 items-center', className)} data-home-palette-field="" data-rail-part="search">
+    <span className={cx('relative flex min-w-0 flex-1 items-center @max-[12.5rem]:[--palette-hint-room:12px]', className)} data-home-palette-field="" data-rail-part="search">
       <SearchField
         ref={ref}
         type="text"

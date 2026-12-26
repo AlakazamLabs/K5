@@ -1832,6 +1832,40 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       await page.close()
     })
 
+  for (const [style, light] of [['terminal', false], ['terminal', true], ['glass', false], ['glass', true]] as const)
+    it(`guard: ${style}, ${light ? 'light' : 'dark'}: "Search…" stands whole in the footer's field at 180, 200 and 260px, clear of the ⌘K hint where that shows, in Home and the Server view`, async () => {
+      for (const view of ['server', 'home'] as const) {
+        const page = await open({ view, style, light, collapsed: false })
+        for (const width of [180, 200, 260]) {
+          await page.evaluate((w) => (window as unknown as { widen: (w: number) => void }).widen(w), width)
+          await page.waitForTimeout(300)
+          const got = await page.evaluate(() => {
+            const input = document.querySelector('[data-home-palette-input]') as HTMLInputElement
+            const s = getComputedStyle(input)
+            const g = document.createElement('canvas').getContext('2d')!
+            g.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`
+            const box = input.getBoundingClientRect()
+            const kbd = document.querySelector('[data-home-palette-kbd]')!.getBoundingClientRect()
+            const start = box.left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft)
+            return {
+              words: input.placeholder,
+              needs: g.measureText(input.placeholder).width + Math.max(0, parseFloat(s.letterSpacing) || 0) * input.placeholder.length,
+              has: box.right - parseFloat(s.borderRightWidth) - parseFloat(s.paddingRight) - start,
+              hint: kbd.width > 0,
+              clear: kbd.width === 0 || start + g.measureText(input.placeholder).width <= kbd.left,
+              nav: document.querySelector('[data-nav-tile]')!.getBoundingClientRect().width,
+            }
+          })
+          const what = JSON.stringify({ view, width, ...got })
+          expect(got.words, what).toBe('Search…')
+          expect(got.has, what).toBeGreaterThanOrEqual(Math.ceil(got.needs))
+          expect(got.clear, what).toBe(true)
+          expect(got.hint, what).toBe(width === 260)
+        }
+        await page.close()
+      }
+    })
+
   it('guard: » pressed over the slid-out Server list: it opens for good, its lists glide up from where they were, and nothing under the pointer opens; with reduced motion they are there at once', async () => {
     for (const reduced of [false, true]) {
       const page = await open({ view: 'server', reduced, active: ['p1', 'p2'] })

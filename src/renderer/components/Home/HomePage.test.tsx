@@ -1256,8 +1256,8 @@ describe('Home — the Agents page shell', () => {
     render(<Shell />)
     const field = within(homeSidebar()).getByRole('textbox', { name: 'Search agents (⌘K)' }) as HTMLInputElement
     expect(field.placeholder).toBe('Search…')
-    // Room for the ⌘K hint; a placeholder too long for the field ends in "…".
-    expect(field.style.paddingRight).toBe('40px')
+    // Room for the ⌘K hint (less once it goes: pictures-rail.chromium.wktest.ts); a placeholder too long for the field ends in "…".
+    expect(field.style.paddingRight).toBe('var(--palette-hint-room, 40px)')
     expect(field.style.textOverflow).toBe('ellipsis')
     expect(field.getAttribute('aria-haspopup')).toBe('dialog')
     expect(field.getAttribute('aria-keyshortcuts')).toBe('Meta+K')
