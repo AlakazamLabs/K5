@@ -2660,4 +2660,71 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
     for (const s of out) expect(s.lines.map((y) => Math.round(slim.lines[0] - y))).toEqual([26])
     await page.close()
   })
+
+  // ── Active's rows as the nav's own; the foot as Home's ──
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const light of [false, true])
+      for (const slid of [false, true])
+        it(`guard: ${style}, ${light ? 'light' : 'dark'}, ${slid ? 'slid out' : 'kept open'}: Active's selected and hovered rows run from edge to edge in the pinned rows' own colours`, async () => {
+          const page = await open({ view: 'server', style, light, active: ACTIVE, collapsed: slid })
+          if (slid) {
+            await rest(page, 300)
+            await settled(page)
+          }
+          const row = (sel: string): Promise<{ x: number; right: number; fill: string }> =>
+            page.evaluate((sel) => {
+              const el = document.querySelector(sel)!
+              const r = el.getBoundingClientRect()
+              return { x: r.x, right: r.right, fill: getComputedStyle(el).backgroundColor }
+            }, sel)
+          const NAV = '[data-server-sidebar] [data-nav-row][data-project-id="ID"] [data-agent-row]'
+          const pin = await row(NAV.replace('ID', 'p1'))
+          expect(await row('[data-active-row="p1"]')).toEqual(pin)
+          expect(pin.fill).not.toBe('rgba(0, 0, 0, 0)')
+          const hovered = async (sel: string): Promise<unknown> => {
+            await page.hover(sel)
+            await page.waitForTimeout(300)
+            return row(sel)
+          }
+          const over = (await hovered(NAV.replace('ID', 'p2'))) as { fill: string }
+          expect(over.fill).not.toBe('rgba(0, 0, 0, 0)')
+          expect(await hovered('[data-active-row="p2"]')).toEqual(over)
+          await page.close()
+        })
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: search and + go the same way in the Server view as in Home, slim, all through the slide and slid out`, async () => {
+      const foot = async (view: 'home' | 'server'): Promise<unknown[]> => {
+        const page = await open({ view, style, active: view === 'server' ? ACTIVE : [] })
+        const read = (): Promise<unknown> =>
+          page.evaluate(() => {
+            const inner = document.querySelector('[data-rail-inner]:not([data-picture-flight-still])')!
+            const at = (e: Element): number[] => {
+              const b = e.getBoundingClientRect()
+              return [b.x, b.y, b.width, b.height].map((v) => Math.round(v * 10) / 10)
+            }
+            const there = (sel: string): Element[] => Array.from(inner.querySelectorAll(sel)).filter((e) => getComputedStyle(e).visibility !== 'hidden')
+            return {
+              flying: ['search', 'add'].map((p) => document.querySelector(`[data-picture-flyer="part:${p}"]`)).map((e) => e && at(e)),
+              parts: there('[data-rail-part="search"], [data-rail-part="add"]').map(at),
+              field: there('[data-home-palette-field]').map((e) => getComputedStyle(e).clipPath),
+            }
+          })
+        const seen = [await read()]
+        await rest(page, 300)
+        for (const share of [0, 0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9, 1]) {
+          await stopAt(page, share)
+          seen.push(await read())
+        }
+        await stopAt(page, null)
+        await settled(page)
+        seen.push(await read())
+        await page.close()
+        return seen
+      }
+      const home = await foot('home')
+      expect(home[0]).toMatchObject({ parts: [expect.any(Array), expect.any(Array)] })
+      expect(await foot('server')).toEqual(home)
+    })
 })

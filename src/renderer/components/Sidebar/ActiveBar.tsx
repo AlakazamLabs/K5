@@ -393,9 +393,9 @@ export function ActiveBarItem({
       // A kept row is its own drag handle (the shared gesture skips buttons
       // that aren't marked).
       data-row-drag-handle={onKeyDown ? '' : undefined}
-      className={`no-drag w-full flex items-center gap-2 px-2 py-1 text-left transition-colors cursor-pointer select-none ${
+      className={`no-drag w-full flex items-center gap-2 px-3 py-1 text-left transition-colors cursor-pointer select-none ${
         isCurrentProject
-          ? 'bg-white/[0.08] text-[var(--color-text-primary)]'
+          ? 'bg-white/[0.06] text-[var(--color-text-primary)]'
           : 'text-[var(--color-text-secondary)] hover:bg-white/[0.04] hover:text-[var(--color-text-primary)]'
       }`}
     >
@@ -614,7 +614,7 @@ export default function ActiveBar(): React.JSX.Element | null {
           transition: collapsed ? 'max-height 0.2s ease' : undefined,
         }}
       >
-        <div className="px-1 pb-1" data-active-rows="">
+        <div className="pb-1" data-active-rows="">
         {/* The kept agents (floated to the top): drag or Option+↑/↓ to
             reorder, which reorders their shortcuts. No row moves while
             dragging; the drop line shows where the row will land. */}
@@ -644,7 +644,7 @@ export default function ActiveBar(): React.JSX.Element | null {
         {/* Single separator at the pinned↔rest boundary. Only renders when
             both groups are non-empty. */}
         {pinnedCount > 0 && rest.length > 0 && (
-          <div className="mx-2 my-1 border-t border-[var(--color-border)]" data-active-split="" />
+          <div className="mx-3 my-1 border-t border-[var(--color-border)]" data-active-split="" />
         )}
         {rest.map((project, i) => (
           <ActiveBarItem

@@ -230,8 +230,8 @@ describe('Active drawer: reorder the kept agents', () => {
     topAt(ROW_H * 2.5 + 2)
     expect(line(container)!.className).toContain('bg-[var(--color-accent)]')
     expect(line(container)!.className).toContain('rounded-[var(--radius-pill)]')
-    expect(line(container)!.style.left).toBe('8px')
-    expect(line(container)!.style.right).toBe('8px')
+    expect(line(container)!.style.left).toBe('12px')
+    expect(line(container)!.style.right).toBe('12px')
     expect(container.querySelectorAll('[data-row-drop-line]')).toHaveLength(1)
     // Off the drawer: no line, and a release there does nothing.
     fireEvent.mouseMove(document, { clientX: 400, clientY: 20 })

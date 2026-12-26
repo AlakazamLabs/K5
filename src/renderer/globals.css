@@ -1802,6 +1802,7 @@ html[data-scheme="light"] [data-agent-row][aria-current="true"]:not([data-zen-ro
 html[data-scheme="light"] [data-active-row][data-active-current]:not([data-zen-root] *) {
   background: var(--color-wash-3);
 }
+html[data-scheme="light"] [data-active-row]:not([data-active-current]):hover:not([data-zen-root] *),
 html[data-scheme="light"] [data-agent-row]:not([aria-current="true"]):hover:not([data-zen-root] *) {
   background: var(--color-wash-1);
 }

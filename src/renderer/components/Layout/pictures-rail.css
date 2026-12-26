@@ -210,8 +210,8 @@ html[data-style="glass"] [data-rail-slim] [data-scroll-edges] > [data-scroll-edg
   padding-inline: 15px 0;
   gap: 6px;
 }
-/* Slid out, the picture is at the same place: 15px in (the rows' own 4). */
-[data-rail-inner]:not([data-rail-slim]) [data-active-row] { padding-left: 11px; }
+/* Slid out, the picture is at the same place: 15px in. */
+[data-rail-inner]:not([data-rail-slim]) [data-active-row] { padding-left: 15px; }
 [data-rail-slim] [data-active-row] :is([data-active-name], [data-slot]:not([data-slot="number"])) { display: none !important; }
 [data-rail-slim] [data-active-row] [data-slot="number"] {
   width: auto !important;

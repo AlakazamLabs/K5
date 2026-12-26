@@ -16,8 +16,8 @@ import { currentShortcutOs, metaChordLabel } from '@/lib/shortcut-label'
 import type { DesktopOs } from '@/lib/desktop-chrome'
 
 /** The Active row's content inset (px) inside the kept agents' box: the
- *  row's 8px padding each side, so the drop line spans what the rows show. */
-export const ACTIVE_ROW_TEXT_INSET = { left: 8, right: 8 } as const
+ *  row's 12px padding each side, so the drop line spans what the rows show. */
+export const ACTIVE_ROW_TEXT_INSET = { left: 12, right: 12 } as const
 
 /** The gap a one-step keyboard move lands in (the shared drop's gap: a row
  *  taken from `from` and dropped in gap `g` lands before the row now at
