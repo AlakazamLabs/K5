@@ -8,8 +8,10 @@
 // of its own, no poll): an agent of this server by its activity
 // (`rollupShowsNeedsYouRing`, as its row); another server's agent by that
 // server's summary and its open room (`computeRowStatus` and
-// `remoteAgentStatus`, as other-row-facts); a Grok Bot by what its server
-// last said (`grokAgentState`). People and channels have no ring.
+// `remoteAgentStatus`, as other-row-facts); a Grok Bot by its row's status
+// (`computeRowStatus`: what its server last listed, unless that server is
+// offline, signed out, out of reach or has Grok Bots off). People and
+// channels have no ring.
 
 import { useCallback, useSyncExternalStore } from 'react'
 import { useHomesStore, selectedHome, type Home } from '@/stores/homes'
@@ -22,8 +24,8 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { hostPool } from '@/lib/host-pool-instance'
 import { activeHomeHostKey, findWorkspaceForRow, parseHomeAddress } from '@/lib/home-address'
 import { isHomeChatRow } from '@/lib/home-chat/address'
-import { grokAgentState, grokBotIdFromAddress } from '@/lib/grokbots'
-import { grokAgentStatus, remoteAgentStatus, roomFactsOf } from '@/lib/home-agent-status'
+import { grokBotIdFromAddress } from '@/lib/grokbots'
+import { remoteAgentStatus, roomFactsOf } from '@/lib/home-agent-status'
 import { roomRowActivity } from '@/lib/home-status'
 import { showsNeedsYouRing } from '@/lib/agent-status'
 import { displayRows } from '@/lib/home-row-order'
@@ -52,13 +54,21 @@ export function homeNeedsYouNames(i: HomeNeedsYouInputs): string[] {
     if (isHomeChatRow(row)) continue
     const parsed = parseHomeAddress(row.address)
     const hostKey = parsed?.host ?? ''
+    const entry = i.entries[hostKey]
     const grokId = grokBotIdFromAddress(row.address)
     if (grokId) {
-      const state = i.grok[hostKey]
-      const agent = grokAgentOn(state, grokId)
-      const list = state?.list ?? null
-      const view = grokAgentStatus(agent && list ? grokAgentState(agent, list.status) : null)
-      if (showsNeedsYouRing(view)) out.push(agent?.name ?? row.label)
+      // Its row's own status: its server offline, signed out, no access, or
+      // Grok Bots off there wins over what the server last listed.
+      const { status } = computeRowStatus(row, {
+        activeHost: i.connect.activeHost,
+        hosts: i.connect.hosts,
+        connectionStatus: i.connect.connectionStatus,
+        projects: i.projects,
+        entry,
+        sameServerAs: sameServerAsLabel(i.home, i.connect.hosts, i.entries, hostKey),
+        grok: i.grok[hostKey],
+      })
+      if (status.kind === 'permission') out.push(grokAgentOn(i.grok[hostKey], grokId)?.name ?? row.label)
       continue
     }
     // An agent of this server: its row is today's Agents row.
@@ -68,7 +78,6 @@ export function homeNeedsYouNames(i: HomeNeedsYouInputs): string[] {
       continue
     }
     // Another server's agent (or one gone from this server).
-    const entry = i.entries[hostKey]
     const room = i.rooms[row.address]?.room ?? null
     const view = room ? room.activityView.getState() : null
     const { status } = computeRowStatus(row, {

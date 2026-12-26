@@ -1539,6 +1539,44 @@ describe('Home: the peek closes on every pick, and its edge names who needs you 
     expect(zone.getAttribute('title')).toBe('Needs you: Helper')
   })
 
+  // A Grok Bot on another server that needs you, live there: named at the
+  // edge, until you can't reach it.
+  const grokNeedsYou = {
+    'b.k2.dev': {
+      list: {
+        enabled: true,
+        sendEnabled: true,
+        installed: true,
+        status: { reachable: true, busy: false, activeAgentId: null },
+        agents: [{ id: 'helper', name: 'Helper', needsYou: true }],
+      },
+    },
+  }
+  type PoolEntries = ReturnType<typeof hostPool.store.getState>['entries']
+  const poolEntry = (patch: Record<string, unknown>): void => {
+    const entries = hostPool.store.getState().entries as PoolEntries
+    hostPool.store.setState({ entries: { ...entries, 'b.k2.dev': { ...entries['b.k2.dev']!, ...patch } } as PoolEntries })
+  }
+  const unreachable: Array<[string, () => void]> = [
+    ['signing out of its server', () => useConnectHostStore.setState({ hosts: [{ ...boxB, token: '' }, boxC] })],
+    ['no access there (Voice & Chat only)', () => poolEntry({ role: 'voice_chat' })],
+    ['removing its server', () => useConnectHostStore.setState({ hosts: [boxC] })],
+    ['its server going offline', () => poolEntry({ reach: 'offline' })],
+    ['Grok Bots switched off there', () => useGrokBotsStore.setState({ byHost: { 'b.k2.dev': { list: { ...grokNeedsYou['b.k2.dev'].list, enabled: false } } } as never })],
+  ]
+  for (const [what, cut] of unreachable)
+    it(`guard: a Grok Bot on another server that needs you is no longer named after ${what}`, async () => {
+      const home = useHomesStore.getState().homes[0]
+      useHomesStore.getState().addRow(home.id, { address: 'grokbot-helper::b.k2.dev', workspaceId: null, label: 'helper' })
+      useGrokBotsStore.setState({ byHost: grokNeedsYou as never })
+      useSidebarStore.setState({ isCollapsed: true })
+      render(<Shell />)
+      await waitFor(() => expect(document.querySelector('[data-edge-peek-zone]')?.getAttribute('title')).toBe('Needs you: Helper'))
+      act(cut)
+      expect(document.querySelector('[data-edge-peek-line]')).toBeNull()
+      expect(document.querySelector('[data-edge-peek-zone]')?.getAttribute('title') ?? null).toBeNull()
+    })
+
   it('guard: the edge names another server\'s agent of Home that needs you', async () => {
     boxBState.features = ['activity-live-busy']
     boxBState.agentActivity = [
