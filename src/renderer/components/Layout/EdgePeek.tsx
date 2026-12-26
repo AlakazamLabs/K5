@@ -67,18 +67,38 @@ function readPlace(): EdgePlace {
   }
 }
 
-export function EdgePeek({ width, children }: { width: number; children: ReactNode }): React.JSX.Element {
+/** How the shell moves it (Layout.tsx): closing and opening slide.
+ *  - `fromOpen`: the sidebar was just closed: it is drawn open first, then
+ *    slides out past the edge, as an open peek closing does.
+ *  - `pin`: it is opening to stay: it slides in (or, open already, stays),
+ *    then `onPinned`, and the shell puts the open sidebar in its place.
+ *    Set back before then, it turns round from where it is. */
+export interface PeekMotion {
+  fromOpen?: boolean
+  pin?: boolean
+  onPinned?: () => void
+}
+
+export function EdgePeek({ width, children, fromOpen = false, pin = false, onPinned }: { width: number; children: ReactNode } & PeekMotion): React.JSX.Element {
   const onScreen = useDesktopOnScreen()
   const overview = useDesktopOverviewStore((s) => s.open)
   const front = onScreen && !overview
+  // Not in front (Settings, another page, Overview): nothing to slide.
+  useEffect(() => {
+    if (pin && !front) onPinned?.()
+  }, [pin, front, onPinned])
   return (
     <div data-edge-peek="" style={{ zIndex: EDGE_PEEK_Z }}>
-      {front ? <EdgePeekLive width={width}>{children}</EdgePeekLive> : null}
+      {front ? (
+        <EdgePeekLive width={width} fromOpen={fromOpen} pin={pin} onPinned={onPinned}>
+          {children}
+        </EdgePeekLive>
+      ) : null}
     </div>
   )
 }
 
-function EdgePeekLive({ width: savedWidth, children }: { width: number; children: ReactNode }): React.JSX.Element {
+function EdgePeekLive({ width: savedWidth, children, fromOpen = false, pin = false, onPinned }: { width: number; children: ReactNode } & PeekMotion): React.JSX.Element {
   const tip = useTip()
   const names = useNeedsYouNames()
   const reduced = useReducedMotion()
@@ -88,9 +108,17 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
   const panelRef = useRef<HTMLDivElement>(null)
   // Opened from the handle: focus goes into the sidebar once it is drawn.
   const focusIn = useRef(false)
+  // Just closed: drawn open (in place of the pinned sidebar) for a frame,
+  // then it slides out. Under reduced motion it is closed at once.
+  const [arrive] = useState(() => fromOpen && !pin && !reduced)
   const [open, setOpen] = useState(false)
-  const [mounted, setMounted] = useState(false)
-  const [shown, setShown] = useState(false)
+  const [mounted, setMounted] = useState(arrive)
+  const [shown, setShown] = useState(arrive)
+  // Shown and at rest (the slide in has ended): opening to stay may end.
+  const [still, setStill] = useState(false)
+  // Closed under a resting pointer: the zone and the panel don't open it
+  // again until the pointer has left them and come back.
+  const resting = useRef(fromOpen)
   // The zone's left edge: 0 where the window's edge is its screen's.
   const [left, setLeft] = useState(() => edgeZoneLeft(readPlace()))
   // The content row's top and height (CSS px): the zone and line stay in it.
@@ -141,7 +169,40 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
 
   // Near the edge, where the window is is read again (fullscreen, moved
   // against its screen's edge or away from it).
-  usePeekPointer(ctl, zoneRef, { near: NEAR_EDGE_PX, onNear: () => setLeft(edgeZoneLeft(readPlace())) })
+  usePeekPointer(ctl, zoneRef, { near: NEAR_EDGE_PX, onNear: () => setLeft(edgeZoneLeft(readPlace())), counts: () => !resting.current })
+  // The pointer seen away from the zone and the box: it may open it again.
+  useEffect(() => {
+    const away = (e: PointerEvent): void => {
+      if (!resting.current) return
+      const at = document.elementFromPoint?.(e.clientX, e.clientY)
+      if (!at || !(zoneRef.current?.contains(at) || boxRef.current?.contains(at))) resting.current = false
+    }
+    window.addEventListener('pointermove', away, true)
+    return () => window.removeEventListener('pointermove', away, true)
+  }, [])
+
+  // Opening to stay: in (from closed, or turned round half way out), then
+  // pinned once it is at rest; open already, at once. Set back: out again.
+  const pinned = useRef(onPinned)
+  pinned.current = onPinned
+  useEffect(() => {
+    if (!pin) return
+    resting.current = false
+    if (!ctl.open) ctl.show()
+  }, [pin, ctl])
+  const fromOpenDone = useRef(!arrive)
+  const wasPin = useRef(pin)
+  useEffect(() => {
+    if (wasPin.current && !pin) {
+      // Turned round while opening to stay: it closes, as it does when just closed.
+      resting.current = true
+      ctl.close()
+    }
+    wasPin.current = pin
+  }, [pin, ctl])
+  useEffect(() => {
+    if (pin && open && still) pinned.current?.()
+  }, [pin, open, still])
   usePeekClosers(open, ctl, { boxRef, zoneRef, pressInPanel, holdEls, closedByEscape, mouse })
   usePeekHolds(open, ctl, boxRef, holdEls)
   usePeekPick(ctl, mouse)
@@ -179,6 +240,7 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
 
   // Mount on open; slide in from a drawn closed place; out, then unmount
   // (at once under reduced motion: nothing slides, so nothing to wait for).
+  // Just closed, the open place has been drawn once: now it slides out.
   useLayoutEffect(() => {
     if (open) setMounted(true)
   }, [open])
@@ -187,7 +249,27 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
     if (open) {
       void panelRef.current?.offsetWidth // the closed place is drawn first
       setShown(true)
-      return
+      // At rest after the slide in (no slide under reduced motion, or no
+      // end heard: a little after it at most).
+      if (reduced) {
+        setStill(true)
+        return
+      }
+      const t = setTimeout(() => setStill(true), UNMOUNT_FALLBACK_MS)
+      return () => clearTimeout(t)
+    }
+    setStill(false)
+    if (!fromOpenDone.current) {
+      fromOpenDone.current = true
+      const frame = requestAnimationFrame(() => {
+        void panelRef.current?.offsetWidth
+        setShown(false)
+      })
+      const t = setTimeout(() => setMounted(false), UNMOUNT_FALLBACK_MS)
+      return () => {
+        cancelAnimationFrame(frame)
+        clearTimeout(t)
+      }
     }
     setShown(false)
     if (reduced) {
@@ -210,7 +292,12 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
       setPageStrip(stripId, null)
       return
     }
-    const put = (): void => setPageStrip(stripId, zone.getBoundingClientRect())
+    // With the needs-you line drawn (3px from the window's very edge), the
+    // strip reaches the edge too, so a Browser page there never covers it.
+    const put = (): void => {
+      const r = zone.getBoundingClientRect()
+      setPageStrip(stripId, names ? { x: 0, y: r.top, width: r.right, height: r.height } : r)
+    }
     put()
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(put) : null
     ro?.observe(zone)
@@ -222,7 +309,7 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
       offZoom()
       setPageStrip(stripId, null)
     }
-  }, [mounted, stripId, left, band])
+  }, [mounted, stripId, left, band, names])
 
   useBrowserOverlay({ active: mounted, ref: boxRef, kind: 'popover', watch: width })
 
@@ -276,7 +363,11 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
           width={width}
           shown={shown}
           closing={!open}
-          onSettled={(isShown) => (isShown ? announceDesktopWindowMoved() : setMounted(false))}
+          onSettled={(isShown) => {
+            if (!isShown) return setMounted(false)
+            setStill(true)
+            announceDesktopWindowMoved()
+          }}
         >
           {children}
         </PeekBox>

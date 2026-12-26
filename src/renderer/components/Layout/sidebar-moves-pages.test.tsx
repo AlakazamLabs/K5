@@ -27,8 +27,26 @@ vi.mock('./sidebar-floor-motion', () => ({ useSidebarFloorMotion: () => {} }))
 vi.mock('@/components/Voice/CallPlace', () => ({ RoomCallBand: () => <div data-testid="call-band" /> }))
 // Collapsed, the sidebar slides over the page (EdgePeek and PicturesRail
 // announce their own moves when it opens and closes): here only the Layout's own are counted.
-vi.mock('./EdgePeek', () => ({ EdgePeek: () => <div data-testid="edge-peek" /> }))
-vi.mock('./PicturesRail', () => ({ PICTURES_RAIL_PX: 61, PicturesRail: () => <div data-testid="pictures-rail" /> }))
+// Opening to stay, they slide out and then say so (`onPinned`): here at once.
+vi.mock('./EdgePeek', async () => {
+  const { useEffect } = await import('react')
+  return {
+    EdgePeek: ({ pin, onPinned }: { pin?: boolean; onPinned?: () => void }) => {
+      useEffect(() => void (pin && onPinned?.()), [pin, onPinned])
+      return <div data-testid="edge-peek" />
+    },
+  }
+})
+vi.mock('./PicturesRail', async () => {
+  const { useEffect } = await import('react')
+  return {
+    PICTURES_RAIL_PX: 61,
+    PicturesRail: ({ pin, onPinned }: { pin?: boolean; onPinned?: () => void }) => {
+      useEffect(() => void (pin && onPinned?.()), [pin, onPinned])
+      return <div data-testid="pictures-rail" />
+    },
+  }
+})
 
 import { act } from 'react'
 import { cleanup, fireEvent, render } from '@testing-library/react'

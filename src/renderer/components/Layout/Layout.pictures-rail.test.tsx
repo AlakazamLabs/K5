@@ -5,7 +5,7 @@
 // sidebar" of their own.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { forwardRef } from 'react'
 
 const state = vi.hoisted(() => ({ collapsed: false, chrome: { trafficLightSpacer: true, linuxStoplights: false, windowControls: false } }))
@@ -49,15 +49,20 @@ vi.mock('@/components/TopBar/DesktopChromeRight', () => ({ default: () => null }
 const pages = vi.hoisted(() => ({ width: -1 }))
 vi.mock('./sidebar-moves-pages', () => ({ useSidebarMovesPages: (_c: boolean, width: number) => void (pages.width = width) }))
 vi.mock('./EdgePeek', () => ({ EdgePeek: () => <div data-testid="edge-peek" /> }))
+const pinning = vi.hoisted(() => ({ done: null as null | (() => void) }))
 vi.mock('./PicturesRail', () => ({
   PICTURES_RAIL_PX: 61,
-  PicturesRail: ({ children, width, fold, fromOpen, aside }: { children: (slim: boolean) => React.ReactNode; width: number; fold: boolean; fromOpen?: boolean; aside?: React.ReactNode }) => (
-    <div data-testid="pictures-rail" data-width={width} data-fold={String(fold)} data-from-open={String(!!fromOpen)}>
-      <div data-testid="slim">{children(true)}</div>
-      <div data-testid="out">{children(false)}</div>
-      {aside}
-    </div>
-  ),
+  PicturesRail: ({ children, width, fold, fromOpen, pin, onPinned, aside }: { children: (slim: boolean) => React.ReactNode; width: number; fold: boolean; fromOpen?: boolean; pin?: boolean; onPinned?: () => void; aside?: React.ReactNode }) => {
+    // Opening to stay: the test says when it has slid out.
+    pinning.done = pin ? (onPinned ?? null) : null
+    return (
+      <div data-testid="pictures-rail" data-width={width} data-fold={String(fold)} data-from-open={String(!!fromOpen)} data-pin={String(!!pin)}>
+        <div data-testid="slim">{children(true)}</div>
+        <div data-testid="out">{children(false)}</div>
+        {aside}
+      </div>
+    )
+  },
 }))
 
 import Layout from './Layout'
@@ -162,8 +167,35 @@ describe('Layout: collapsed as pictures', () => {
     expect(r.getByTestId('pictures-rail').getAttribute('data-from-open')).toBe('false')
     state.collapsed = false
     r.rerender(server({ desktopMode: false }))
+    act(() => pinning.done?.())
     state.collapsed = true
     r.rerender(server({ desktopMode: false }))
     expect(r.getByTestId('pictures-rail').getAttribute('data-from-open')).toBe('true')
+  })
+
+  it('guard: opening to stay, the rail stays (pinning) and the page keeps its width until it has slid out; then the open sidebar takes its place', () => {
+    state.collapsed = true
+    const r = render(server({}))
+    expect(pages.width).toBe(61)
+    state.collapsed = false
+    r.rerender(server({}))
+    expect(r.getByTestId('pictures-rail').getAttribute('data-pin')).toBe('true')
+    expect(pages.width).toBe(61)
+    act(() => pinning.done?.())
+    expect(r.queryByTestId('pictures-rail')).toBeNull()
+    expect(pages.width).not.toBe(61)
+  })
+
+  it('guard: collapsed again before it is out, the same rail turns round (no pin, not drawn open again)', () => {
+    state.collapsed = true
+    const r = render(server({}))
+    state.collapsed = false
+    r.rerender(server({}))
+    const rail = r.getByTestId('pictures-rail')
+    state.collapsed = true
+    r.rerender(server({}))
+    expect(r.getByTestId('pictures-rail')).toBe(rail)
+    expect(rail.getAttribute('data-pin')).toBe('false')
+    expect(rail.getAttribute('data-from-open')).toBe('false')
   })
 })

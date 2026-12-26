@@ -56,7 +56,7 @@ afterEach(() => {
 describe('guard: collapsed, the pages beside the sidebar are told what it takes', () => {
   it('Layout hands 0 while it is hidden, the slim rail\'s width as pictures, and the open width otherwise', () => {
     const layout = read('../Layout/Layout.tsx')
-    expect(layout).toContain('useSidebarMovesPages(isCollapsed, railHidden ? 0 : railPictures ? PICTURES_RAIL_PX : sidebarWidth)')
+    expect(layout).toContain('useSidebarMovesPages(collapsedShown, railHidden ? 0 : railPictures ? PICTURES_RAIL_PX : sidebarWidth)')
     expect(layout).not.toContain('useFirstChildWidth')
   })
 })

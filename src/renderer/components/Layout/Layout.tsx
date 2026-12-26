@@ -12,6 +12,9 @@ import { EdgePeek } from './EdgePeek'
 import { PICTURES_RAIL_PX, PicturesRail } from './PicturesRail'
 import { RailHiddenContext } from './rail-hidden'
 import { collapsedHidesSidebar, useCollapsedStyle } from './collapsed-style'
+import { SidebarOverContext } from './sidebar-over'
+import { useSidebarPhase } from './sidebar-phase'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
 import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
 import { DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
@@ -80,20 +83,28 @@ export default function Layout({
   // left edge with the page from x 0 (EdgePeek.tsx).
   const isCollapsed = useSidebarStore((s) => s.isCollapsed)
   const collapsedStyle = useCollapsedStyle()
-  const railHidden = isCollapsed && collapsedHidesSidebar(collapsedStyle)
-  const railPictures = isCollapsed && !railHidden
-  // Collapsed just now, by hand: the rail is drawn open first and folds away.
-  const wasCollapsed = useRef(isCollapsed)
-  const justCollapsed = isCollapsed && !wasCollapsed.current
+  // Closing and opening slide, the same way in both styles, and the page
+  // beside takes its new width once, never per frame (sidebar-phase.ts):
+  // closing, at once, under the sidebar sliding away over it; opening, the
+  // collapsed form slides out over the page first and the open sidebar takes
+  // its place (and the page gives way) when it is out.
+  const reduced = useReducedMotion()
+  const phase = useSidebarPhase(isCollapsed, reduced)
+  const collapsedShown = phase.collapsed
+  const railHidden = collapsedShown && collapsedHidesSidebar(collapsedStyle)
+  const railPictures = collapsedShown && !railHidden
+  // Collapsed just now from the open sidebar: drawn open first, then away.
+  const wasShownOpen = useRef(!collapsedShown)
+  const justCollapsed = collapsedShown && wasShownOpen.current
   useEffect(() => {
-    wasCollapsed.current = isCollapsed
-  }, [isCollapsed])
+    wasShownOpen.current = !collapsedShown
+  }, [collapsedShown])
   // The resize edges' layer, over the row (GapEdge).
   const [edgeLayer, setEdgeLayer] = useState<HTMLDivElement | null>(null)
   // Browser pages beside it are placed again when it opens, closes or
   // resizes. Collapsed it takes the rail's width or none (slid out or
   // peeking, it is over the page).
-  useSidebarMovesPages(isCollapsed, railHidden ? 0 : railPictures ? PICTURES_RAIL_PX : sidebarWidth)
+  useSidebarMovesPages(collapsedShown, railHidden ? 0 : railPictures ? PICTURES_RAIL_PX : sidebarWidth)
 
   const leftPanelOpen = usePanelsStore((s) => s.leftPanelOpen)
   const rightPanelOpen = usePanelsStore((s) => s.rightPanelOpen)
@@ -118,6 +129,7 @@ export default function Layout({
   return (
     // Nothing is drawn at the left: on touch the bars show "Show sidebar"
     // (rail-hidden.ts).
+    <SidebarOverContext.Provider value={collapsedShown}>
     <RailHiddenContext.Provider value={railHidden}>
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--color-bg-canvas)] p-[var(--inset-window)]">
       {/* TopBar (Desktop mode: the bar is at the bottom instead) */}
@@ -145,10 +157,12 @@ export default function Layout({
         {/* Primary sidebar: pinned open, or collapsed (its pictures, or peeking from the edge) */}
         {railHidden ? (
           // No rail: the open sidebar peeks from the edge, over the page.
-          <EdgePeek width={sidebarWidth}>{tiles ? <DesktopSidebarTiles /> : sidebar}</EdgePeek>
+          <EdgePeek width={sidebarWidth} fromOpen={justCollapsed} pin={phase.pinning} onPinned={phase.pinned}>
+            {tiles ? <DesktopSidebarTiles /> : sidebar}
+          </EdgePeek>
         ) : railPictures ? (
           // The agents' pictures; slid out, the open sidebar (its tiles too).
-          <PicturesRail width={sidebarWidth} fold={tiles || homeTiles} view={sidebarTiles ? 'server' : 'home'} fromOpen={justCollapsed} aside={railAside}>
+          <PicturesRail width={sidebarWidth} fold={tiles || homeTiles} view={sidebarTiles ? 'server' : 'home'} fromOpen={justCollapsed} pin={phase.pinning} onPinned={phase.pinned} aside={railAside}>
             {(slim) => (tiles && !slim ? <DesktopSidebarTiles /> : sidebar)}
           </PicturesRail>
         ) : (
@@ -193,5 +207,6 @@ export default function Layout({
       </div>
     </div>
     </RailHiddenContext.Provider>
+    </SidebarOverContext.Provider>
   )
 }

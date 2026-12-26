@@ -699,3 +699,15 @@ describe('edge-peek.css: the handle', () => {
     expect(css).toMatch(/\[data-edge-peek-handle\]:focus-visible:not\(\[data-open\]\) \{/)
   })
 })
+
+describe('EdgePeek: the strip cut out of Browser pages', () => {
+  it('guard: without the needs-you line, only the pointer zone (2px in); with it, from the window\'s very edge to the zone\'s right, so a page never covers the line', () => {
+    boxes.zone = { left: 2, top: 40, width: 6, height: 700 }
+    const { unmount } = peek()
+    expect(lastStrip()).toMatchObject({ x: 2, y: 40, width: 6, height: 700 })
+    unmount()
+    names.value = 'website'
+    peek()
+    expect(lastStrip()).toMatchObject({ x: 0, y: 40, width: 8, height: 700 })
+  })
+})

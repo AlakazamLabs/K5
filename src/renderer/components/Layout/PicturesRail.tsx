@@ -117,6 +117,8 @@ export function PicturesRail({
   fold,
   view = 'server',
   fromOpen = false,
+  pin = false,
+  onPinned,
   aside,
   children,
 }: {
@@ -129,6 +131,11 @@ export function PicturesRail({
   view?: RailView
   /** It was just collapsed: drawn open first, then it closes. */
   fromOpen?: boolean
+  /** Opening to stay (Layout.tsx): it slides out (or, out already, stays),
+   *  then `onPinned`, and the shell puts the open sidebar in its place. Set
+   *  back before then, it turns round from where it is. */
+  pin?: boolean
+  onPinned?: () => void
   /** Drawn beside the rail while it is slim (Home's group name after a
    *  switch). */
   aside?: ReactNode
@@ -249,6 +256,7 @@ export function PicturesRail({
     near: 2 * PICTURES_RAIL_PX,
     counts: (e) =>
       front &&
+      !resting.current &&
       // Not through something drawn over the rail, nor under a menu.
       e.target instanceof Node &&
       !!boxRef.current?.contains(e.target) &&
@@ -286,10 +294,45 @@ export function PicturesRail({
     quietFocus.current = false
   }, [])
 
+  // Opening to stay: out (from slim, or turned round half way in), then
+  // pinned once it has settled; out and still already, at once. Set back:
+  // in again, under a pointer that rests where it is.
+  const pinRef = useRef(pin)
+  pinRef.current = pin
+  const pinnedRef = useRef(onPinned)
+  pinnedRef.current = onPinned
+  const movingRef = useRef(moving)
+  movingRef.current = moving
+  // Closed under a resting pointer (just collapsed, or turned round): the
+  // rail doesn't slide out again until the pointer has left it and come back.
+  const resting = useRef(fromOpen)
+  const wasPin = useRef(pin)
+  useEffect(() => {
+    if (pin) {
+      resting.current = false
+      if (!ctl.open) ctl.show()
+      else if (!movingRef.current) pinnedRef.current?.()
+    } else if (wasPin.current) {
+      resting.current = true
+      ctl.close()
+    }
+    wasPin.current = pin
+  }, [pin, ctl])
+  useEffect(() => {
+    const away = (e: PointerEvent): void => {
+      if (!resting.current) return
+      const at = document.elementFromPoint?.(e.clientX, e.clientY)
+      if (!at || !slotRef.current?.contains(at)) resting.current = false
+    }
+    window.addEventListener('pointermove', away, true)
+    return () => window.removeEventListener('pointermove', away, true)
+  }, [])
+
   // Settled: at the end of the slide, or a little after it at most.
   const settle = useCallback((): void => {
     setMoving(false)
     announceDesktopWindowMoved()
+    if (pinRef.current && live.current.open) pinnedRef.current?.()
   }, [])
 
   // The other layout is in place, not yet drawn. The tiles size themselves

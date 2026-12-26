@@ -1732,6 +1732,33 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
     }
   })
 
+  it('guard: opened for good from slim, the sidebar sliding out keeps the top row it has over the page, clear of its »; the kept-open one comes when it is out', async () => {
+    for (const view of ['server', 'home'] as const) {
+      const page = await open({ view, active: ['p1'] })
+      const frames = await page.evaluate(async () => {
+        const seen: Array<{ rail: boolean; head: boolean; pins: boolean; under: string[] }> = []
+        ;(window as unknown as { collapse: (on: boolean) => void }).collapse(false)
+        for (let i = 0; i < 60; i++) {
+          await new Promise((r) => requestAnimationFrame(r))
+          const inner = document.querySelector('[data-rail-inner]:not([data-picture-flight-still])')
+          const show = document.querySelector('[data-show-sidebar]')?.getBoundingClientRect()
+          const under = !inner || !show ? [] : Array.from(inner.querySelectorAll('[data-nav-section-label], [data-group-name]')).filter((l) => {
+            const r = l.getBoundingClientRect()
+            return r.width > 0 && r.left < show.right && r.right > show.left && r.top < show.bottom && r.bottom > show.top
+          }).map((l) => l.textContent!)
+          seen.push({ rail: !!inner, head: !!inner?.querySelector('[data-nav-header]'), pins: !!inner?.querySelector('[data-nav-top-row]'), under })
+        }
+        return seen
+      })
+      const out = frames.filter((f) => f.rail)
+      expect(out.length, view).toBeGreaterThan(3)
+      expect(out.filter((f) => !f.head || f.pins || f.under.length > 0), view).toEqual([])
+      expect(frames[frames.length - 1].rail, view).toBe(false)
+      expect(await page.evaluate(() => !!document.querySelector('[data-nav-collapse]')), view).toBe(true)
+      await page.close()
+    }
+  })
+
   it('guard: » pressed over the slid-out Server list: it opens for good, its lists glide up from where they were, and nothing under the pointer opens; with reduced motion they are there at once', async () => {
     for (const reduced of [false, true]) {
       const page = await open({ view: 'server', reduced, active: ['p1', 'p2'] })

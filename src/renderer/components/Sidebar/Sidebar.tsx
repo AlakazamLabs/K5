@@ -46,7 +46,7 @@ import { ServerNavFooter, ServerRailFoot } from './ServerNavFooter'
 import { AGENT_SETTINGS_LABEL, NavCollapseHeaderButton, ServerNavHeader, openAgentSettings } from './NavHeader'
 import { usePinGlide } from './use-pin-glide'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
-import { useSidebarStore } from '@/stores/sidebar'
+import { useSidebarOver } from '@/components/Layout/sidebar-over'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { RailMoreButton } from '@/components/Layout/RailButton'
 import { RailRule } from '@/components/Layout/RailRule'
@@ -690,9 +690,7 @@ export default function Sidebar(): React.JSX.Element {
   // active dock off-screen. 0.39.0: agent-mode workspaces now flow through
   // this single Pinned section (no dedicated Agents zone above).
   const hasPins = pinnedProjects.length > 0
-  // Collapsed, what is drawn of the sidebar lies over the page: slid out of
-  // its pictures, or peeking from the edge.
-  const over = useSidebarStore((s) => s.isCollapsed)
+  const over = useSidebarOver()
   const rootRef = useRef<HTMLDivElement>(null)
   usePinGlide(rootRef, over, useReducedMotion())
   const pinnedHeader = (

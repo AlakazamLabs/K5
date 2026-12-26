@@ -183,6 +183,6 @@ describe('Layout: the hidden rail', () => {
     const layout = readFileSync(join(here, 'Layout.tsx'), 'utf8')
     expect(layout).not.toMatch(/\bedgePeek\b/)
     // How it is shown collapsed is asked in one place (collapsed-style.ts).
-    expect(layout).toContain('const railHidden = isCollapsed && collapsedHidesSidebar(collapsedStyle)')
+    expect(layout).toContain('const railHidden = collapsedShown && collapsedHidesSidebar(collapsedStyle)')
   })
 })

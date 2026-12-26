@@ -1379,7 +1379,7 @@ describe('Home — the Agents page shell', () => {
     act(() => useGrokBotsStore.setState({ open: null, byHost: {} }))
   })
 
-  it('collapsed and hidden: no rail; nothing at the left, no » in the top bar (a mouse can hover), the edge\'s handle "Show sidebar", and the open nav peeks in from the edge', () => {
+  it('collapsed and hidden: no rail; nothing at the left, no » in the top bar (a mouse can hover), the edge\'s handle "Show sidebar", and the open nav peeks in from the edge', async () => {
     useCollapsedStyleStore.setState({ style: 'hidden' })
     useSidebarStore.setState({ isCollapsed: true })
     render(<Shell />)
@@ -1413,10 +1413,13 @@ describe('Home — the Agents page shell', () => {
       fireEvent.click(within(homeSidebar()).getByRole('button', { name: 'Open workspaces sidebar' }))
     })
     expect(useSidebarStore.getState().isCollapsed).toBe(false)
-    expect(document.querySelector('[data-edge-peek]')).toBeNull()
+    // Out already: the open nav takes its place once it is at rest.
+    await waitFor(() => expect(document.querySelector('[data-edge-peek]')).toBeNull(), { timeout: 2000 })
     expect(screen.queryByRole('button', { name: 'Show sidebar' })).toBeNull()
-    // Collapsed again, the handle opens it with focus on its », which pins it.
+    // Collapsed again (it slides away first), the handle opens it with focus
+    // on its », which pins it.
     act(() => useSidebarStore.setState({ isCollapsed: true }))
+    await waitFor(() => expect(document.querySelector('[data-edge-peek-handle][data-open]')).toBeNull(), { timeout: 2000 })
     act(() => {
       fireEvent.click(screen.getByRole('button', { name: 'Show sidebar' }))
     })

@@ -64,7 +64,7 @@ import { ServerNavFooter } from '@/components/Sidebar/ServerNavFooter'
 import { ServerNavHeader } from '@/components/Sidebar/NavHeader'
 import { usePinGlide } from '@/components/Sidebar/use-pin-glide'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
-import { useSidebarStore } from '@/stores/sidebar'
+import { useSidebarOver } from '@/components/Layout/sidebar-over'
 import { JoinedPictures } from '@/components/Sidebar/JoinedPictures'
 import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
 import { AgentTile, useWidth } from './SidebarTile'
@@ -224,7 +224,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
   const server = useTileServer()
   const [ref, measured] = useWidth<HTMLDivElement>()
   const w = measured || 240
-  usePinGlide(ref, useSidebarStore((s) => s.isCollapsed), useReducedMotion())
+  usePinGlide(ref, useSidebarOver(), useReducedMotion())
   // The phone's Home grid, scaled to the sidebar (lib/desktop-mode/sidebar-tiles.ts).
   const g = gridLayout(w)
   const cell = g.tile

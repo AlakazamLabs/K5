@@ -288,7 +288,8 @@ export function edgeHandleSuite(engine: 'chromium' | 'webkit'): void {
           expect(await focusIs(page)).toBe('pin')
           await page.keyboard.press('Enter')
           await page.waitForFunction(() => (window as unknown as { pinned: () => boolean }).pinned())
-          await page.waitForSelector('[data-nav-tile]')
+          // Out already, the open sidebar takes its place when it is at rest.
+          await page.waitForFunction(() => !document.querySelector('[data-edge-peek]'))
           expect(await count(page, '[data-edge-peek-handle]')).toBe(0)
           expect(await barPlaces(page), 'the bar keeps its places pinned open').toEqual(hiddenPlaces)
           expect(errors).toEqual([])

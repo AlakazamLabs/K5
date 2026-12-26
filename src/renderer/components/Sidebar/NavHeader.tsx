@@ -23,6 +23,7 @@ import { workingAgents } from '@/lib/agent-retire'
 import { useProjectsStore } from '@/stores/projects'
 import { useSettingsStore } from '@/stores/settings'
 import { useSidebarStore } from '@/stores/sidebar'
+import { useSidebarOver } from '@/components/Layout/sidebar-over'
 import { useSetupNotFinished } from '@/stores/first-run'
 import { useTip } from '@/lib/tip'
 import { CountTag } from '@/components/ui/CountTag'
@@ -33,7 +34,7 @@ import { CountTag } from '@/components/ui/CountTag'
  *  edge (EdgePeek) and this is » there, pinning it open, as the Server
  *  view's nav does. */
 export function NavCollapseHeaderButton(): React.JSX.Element | null {
-  const collapsed = useSidebarStore((s) => s.isCollapsed)
+  const collapsed = useSidebarOver()
   const toggle = useSidebarStore((s) => s.toggle)
   const setupNotFinished = useSetupNotFinished()
   if (setupNotFinished && !collapsed) return null
@@ -64,7 +65,7 @@ export function NavHeader({
   const tip = useTip()
   const { label, onClick, ...moreAttrs } = more
   // Over the page, » comes first, where the pictures rail has its own.
-  const over = useSidebarStore((s) => s.isCollapsed)
+  const over = useSidebarOver()
   return (
     <div className={`flex ${TAB_STRIP_HEIGHT} w-full flex-shrink-0 items-stretch gap-2 border-b border-[var(--color-border)] ${over ? 'pl-[22px]' : 'pl-3'}`} data-nav-header="" {...rest}>
       {over && <NavCollapseHeaderButton />}
