@@ -18,9 +18,12 @@
 // server offline, starting or not yet checked again): a row keeps what its
 // server last said, as the Server view keeps its agents' last state, until
 // the server says otherwise. Signing out of that server, losing access there
-// or removing it ends it, and so does a day without an answer from it
-// (KEPT_NEEDS_YOU_MS after the pool last heard its `/boot-status`, its
-// `boot.at`): read again on every change the pool writes, so on Home's 30 s
+// or removing it ends it, and so does a day without a word about its
+// activity (KEPT_NEEDS_YOU_MS after its last summary or live update reached
+// this client: the pool's `activityAt`, a room's or this window's activity
+// `answeredAt`, a Grok Bot list's `at`; a `/boot-status` answer is no word
+// about activity). With no such time, or one from the future, nothing is
+// kept. Read again on every change the stores write, so on Home's 30 s
 // checks, by the clock, so a night asleep counts in full. Nothing is kept
 // on disk: the stores it reads start empty with the app.
 
@@ -83,11 +86,21 @@ export interface RowNeedsYou {
 
 const NOBODY = { ring: false, cards: false, kept: false }
 
-/** A server's last word is too old to stand: it last answered (`boot.at`)
- *  a day ago or more. Never heard from: nothing to keep anyway. */
-function lastWordTooOld(entry: { boot?: { at: number } | null } | undefined, i: HomeNeedsYouInputs): boolean {
-  const at = entry?.boot?.at
-  return typeof at === 'number' && (i.now ?? Date.now()) - at >= KEPT_NEEDS_YOU_MS
+/** A clock ahead of ours by this much still counts as now. */
+const CLOCK_SKEW_MS = 5 * 60 * 1000
+
+/** May a server's last word about activity stand, while it can't be asked?
+ *  Only when it has a time (when it reached this client), less than a day
+ *  ago, and not later than now beyond a small skew. */
+function lastWordStands(at: unknown, i: HomeNeedsYouInputs): boolean {
+  if (typeof at !== 'number' || !Number.isFinite(at)) return false
+  const now = i.now ?? Date.now()
+  return at <= now + CLOCK_SKEW_MS && now - at < KEPT_NEEDS_YOU_MS
+}
+
+const latest = (...ats: unknown[]): number | null => {
+  const ok = ats.filter((a): a is number => typeof a === 'number' && Number.isFinite(a))
+  return ok.length > 0 ? Math.max(...ok) : null
 }
 
 /** Does this row of `home` need you, as the open sidebar's ring says (and
@@ -108,7 +121,7 @@ export function homeRowNeedsYou(row: HomeRow, home: Home, i: HomeNeedsYouInputs)
   const ws = onConnected && !grokId ? findWorkspaceForRow(i.projects, row) : null
   if (ws) {
     const kept = i.connect.connectionStatus !== 'connected'
-    if (kept && lastWordTooOld(i.entries[hostKey], i)) return { name: ws.name, ...NOBODY }
+    if (kept && !lastWordStands(i.activity.answeredAt, i)) return { name: ws.name, ...NOBODY }
     const ring = rollupShowsNeedsYouRing(workspaceRollup(i.activity, { projectId: ws.id, path: ws.path }))
     const cards = (threadSumForProject(i.unread, ws.id)?.waiting ?? 0) > 0
     return { name: ws.name, ring, cards, kept }
@@ -130,7 +143,10 @@ export function homeRowNeedsYou(row: HomeRow, home: Home, i: HomeNeedsYouInputs)
     }).status
   let status = statusWith(false)
   const kept = OUT_OF_REACH.has(status.kind)
-  if (kept && lastWordTooOld(entry, i)) return { name: row.label, ...NOBODY }
+  // The last word about it: a Grok Bot's list, else its server's summary
+  // or its open room's live activity, whichever came last.
+  const lastAt = grokId ? i.grok[hostKey]?.at : latest(entry?.activityAt, view?.answeredAt)
+  if (kept && !lastWordStands(lastAt, i)) return { name: row.label, ...NOBODY }
   if (kept) status = statusWith(true)
   if (grokId) {
     const ring = status.kind === 'permission'

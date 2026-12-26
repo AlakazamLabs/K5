@@ -163,6 +163,10 @@ export interface HostEntry {
   /** Home 0.43.2 (Z23): the summary's `activeProjectIds` — that server's
    *  canonical Active set. Same lifetime as `activity`. */
   activeProjectIds?: string[] | null
+  /** When the summary (who is busy, waiting, with cards waiting) last came
+   *  from this server, by this pool's clock. Same lifetime as `activity`. A
+   *  `/boot-status` answer says nothing about activity and leaves it. */
+  activityAt?: number | null
   /** Offline checks in a row, for the 5 s / 15 s / 30 s probe backoff. */
   offlineStreak: number
   checkedAt: number | null
@@ -475,6 +479,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     if (patch.presence === null) {
       if (!('activity' in patch)) next.activity = null
       if (!('activeProjectIds' in patch)) next.activeProjectIds = null
+      if (!('activityAt' in patch)) next.activityAt = null
     }
     store.setState((s) => ({ entries: { ...s.entries, [hostKey]: next } }))
     if (prev.auth !== next.auth) {
@@ -840,6 +845,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     write(hostKey, {
       presence: Array.isArray(body.workspaces) ? (body.workspaces as PresenceWorkspace[]) : null,
       activity: parsePresenceActivity(body.agentActivity),
+      activityAt: deps.now(),
       activeProjectIds: Array.isArray(body.activeProjectIds)
         ? body.activeProjectIds.filter((id): id is string => typeof id === 'string')
         : null,

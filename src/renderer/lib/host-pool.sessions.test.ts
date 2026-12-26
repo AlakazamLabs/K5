@@ -154,3 +154,22 @@ describe('the pool: one login’s answers are never another’s', () => {
     expect(entry()?.activity).toEqual(waiting)
   })
 })
+
+describe('the pool: when the last word about activity came', () => {
+  it('guard: the summary sets it; a /boot-status answer (boot-only, or a server starting) never does', async () => {
+    await pool.check(KEY)
+    const first = entry()?.activityAt
+    expect(first).toBe(1_000)
+    // Boot-only checks and a starting server answer /boot-status only.
+    await pool.check(KEY, { bootOnly: true })
+    expect(entry()?.activityAt).toBe(first)
+    expect(entry()?.boot?.at).toBe(1_000)
+  })
+
+  it('guard: it goes with the activity (a new session, a sign-out)', async () => {
+    await pool.check(KEY)
+    hosts = [host('tok-bob')]
+    pool.syncLogins()
+    expect(entry()?.activityAt ?? null).toBeNull()
+  })
+})

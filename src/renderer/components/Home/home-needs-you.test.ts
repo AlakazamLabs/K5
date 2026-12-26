@@ -29,7 +29,8 @@ const waitingRollup = {
   counts: { working: 0, monitoring: 0, waiting: 1, unverifiable: 0, idle: 0 },
   since: null,
 }
-const activityOf = (waiting: boolean) => ({
+const activityOf = (waiting: boolean, answeredAt: unknown = 1) => ({
+  answeredAt,
   supported: true,
   instanceId: null,
   seq: 1,
@@ -57,6 +58,7 @@ const entryB = (patch: Record<string, unknown> = {}) => ({
     role: 'member',
     presence: [{ workspaceId: 'rb', handle: 'bee', name: 'Bee', path: '/w/bee', count: 0, people: [] }],
     activity: [beeWaits],
+    activityAt: 1,
     offlineStreak: 0,
     checkedAt: 1,
     ...patch,
@@ -112,28 +114,54 @@ describe('Home: who needs you, another server’s agent', () => {
     expect(names({ homes, entries: entryB({ activity: [] }) })).toBe('')
   })
 
-  it('guard: a day without an answer from its server ends what it last said; answered again, its word at once', () => {
+  const minute = 60_000
+  const day = 24 * 60 * minute
+
+  it('guard: a day after its last word about activity, what it said goes; a new word counts at once', () => {
     const homes = [group('g1', 'Bakery', [bee])]
-    const lastAnswer = 1_000_000
-    const boot = { ...entryB()[HOST_B].boot, at: lastAnswer }
-    const minute = 60_000
-    const offline = entryB({ reach: 'offline', boot })
-    expect(names({ homes, entries: offline, now: lastAnswer + 24 * 60 * minute - minute })).toBe('Bee')
-    expect(names({ homes, entries: offline, now: lastAnswer + 24 * 60 * minute })).toBe('')
-    expect(names({ homes, entries: offline, now: lastAnswer + 3 * 24 * 60 * minute })).toBe('')
-    // It answers again: the server's word at once.
-    const now = lastAnswer + 3 * 24 * 60 * minute
-    expect(names({ homes, entries: entryB({ boot: { ...boot, at: now } }), now })).toBe('Bee')
-    expect(names({ homes, entries: entryB({ boot: { ...boot, at: now }, activity: [] }), now })).toBe('')
+    const lastWord = 1_000_000
+    const offline = entryB({ reach: 'offline', activityAt: lastWord })
+    expect(names({ homes, entries: offline, now: lastWord + day - minute })).toBe('Bee')
+    expect(names({ homes, entries: offline, now: lastWord + day })).toBe('')
+    expect(names({ homes, entries: offline, now: lastWord + 3 * day })).toBe('')
+    // A new summary: the server's word at once.
+    const now = lastWord + 3 * day
+    expect(names({ homes, entries: entryB({ activityAt: now }), now })).toBe('Bee')
+    expect(names({ homes, entries: entryB({ activityAt: now, activity: [] }), now })).toBe('')
   })
 
-  it('guard: this server’s own last word ends a day after it last answered too', () => {
+  it('guard: a server stuck starting for 25 h answers /boot-status all along: that is no word about activity, and it goes', () => {
+    const homes = [group('g1', 'Bakery', [bee])]
+    const lastWord = 1_000_000
+    const now = lastWord + 25 * 60 * minute
+    const starting = entryB({ reach: 'starting', activityAt: lastWord, boot: { ...entryB()[HOST_B].boot, ready: false, phase: 'starting', at: now - 30_000 } })
+    expect(names({ homes, entries: starting, now })).toBe('')
+  })
+
+  it('guard: this window’s server answering only /boot-status for 25 h (its socket down): its last activity goes', () => {
     const homes = [group('g1', 'Studio', [docs])]
-    const local = { local: { ...entryB()[HOST_B], hostKey: 'local', reach: 'offline', boot: { ...entryB()[HOST_B].boot, at: 0 } } }
-    const day = 24 * 60 * 60_000
-    expect(names({ homes, activity: activityOf(true), connectionStatus: 'offline', entries: local, now: day - 60_000 })).toBe('docs')
-    expect(names({ homes, activity: activityOf(true), connectionStatus: 'offline', entries: local, now: day })).toBe('')
-    expect(names({ homes, activity: activityOf(true), connectionStatus: 'connected', entries: local, now: day })).toBe('docs')
+    const lastWord = 1_000_000
+    const now = lastWord + 25 * 60 * minute
+    const local = { local: { ...entryB()[HOST_B], hostKey: 'local', reach: 'live', boot: { ...entryB()[HOST_B].boot, at: now - 30_000 } } }
+    expect(names({ homes, activity: activityOf(true, lastWord), connectionStatus: 'connecting', entries: local, now: lastWord + day - minute })).toBe('docs')
+    expect(names({ homes, activity: activityOf(true, lastWord), connectionStatus: 'connecting', entries: local, now })).toBe('')
+    // Connected again: its live word, at once.
+    expect(names({ homes, activity: activityOf(true, now), connectionStatus: 'connected', entries: local, now })).toBe('docs')
+  })
+
+  it('guard: a last word with no time, a time that isn’t a number, or one from the future is not kept', () => {
+    const homes = [group('g1', 'Bakery', [bee])]
+    const now = 10 * day
+    // Its /boot-status answered just now: no word about activity either.
+    const boot = { ...entryB()[HOST_B].boot, at: now }
+    for (const activityAt of [undefined, null, 'yesterday', Number.NaN, now + 60 * minute])
+      expect(names({ homes, entries: entryB({ reach: 'offline', boot, activityAt }), now }), String(activityAt)).toBe('')
+    // A clock a little ahead still counts.
+    expect(names({ homes, entries: entryB({ reach: 'offline', boot, activityAt: now + minute }), now })).toBe('Bee')
+    // The same for this window's server.
+    const docsHome = [group('g1', 'Studio', [docs])]
+    expect(names({ homes: docsHome, activity: activityOf(true, null), connectionStatus: 'connecting', now })).toBe('')
+    expect(names({ homes: docsHome, activity: activityOf(true, now + 60 * minute), connectionStatus: 'connecting', now })).toBe('')
   })
 
   it('guard: signing out of its server, losing access there or removing it ends it', () => {

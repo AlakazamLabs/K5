@@ -67,7 +67,7 @@ describe('Home: who needs you, redraws', () => {
 describe('Home: a server out of reach for a day', () => {
   afterEach(() => vi.useRealTimers())
 
-  it('guard: its last word stands 23 h 59 min, goes at 24 h on the pool’s next check, and comes back at once when it answers', () => {
+  it('guard: its last word about activity stands 23 h 59 min, goes at 24 h on the pool’s next check, and comes back at once with a new summary', () => {
     vi.useFakeTimers()
     const lastAnswer = new Date(2026, 11, 20, 18, 0, 0).getTime()
     vi.setSystemTime(lastAnswer)
@@ -87,6 +87,7 @@ describe('Home: a server out of reach for a day', () => {
             boot: { phase: 'ready', ready: true, version: '0.47.7', protocol: 1, instanceId: 'b', features: ['activity-live-busy'], at: lastAnswer },
             presence: [{ workspaceId: 'rb', handle: 'bee', name: 'Bee', path: '/w/bee', count: 0, people: [] }],
             activity: [{ workspaceId: 'rb', status: 'permission', display: 'waiting', live: true, busy: false, counts: { working: 0, monitoring: 0, waiting: 1, unverifiable: 0, idle: 0 } }],
+            activityAt: lastAnswer,
             ...patch,
           } as never,
         },
@@ -111,7 +112,7 @@ describe('Home: a server out of reach for a day', () => {
     })
     expect(seen).toBe('')
     // It answers, Bee still waiting: named at once.
-    act(() => entry({ reach: 'live', offlineStreak: 0, checkedAt: Date.now(), boot: { phase: 'ready', ready: true, version: '0.47.7', protocol: 1, instanceId: 'b', features: ['activity-live-busy'], at: Date.now() } }))
+    act(() => entry({ reach: 'live', offlineStreak: 0, checkedAt: Date.now(), activityAt: Date.now() }))
     expect(seen).toBe('Bee')
   })
 })

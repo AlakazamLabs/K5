@@ -1692,7 +1692,8 @@ describe('Home: the edge names who needs you in Home', () => {
   it('guard: a Grok Bot on another server that needs you stays named while its server is offline (its last word)', async () => {
     const home = useHomesStore.getState().homes[0]
     useHomesStore.getState().addRow(home.id, { address: 'grokbot-helper::b.k2.dev', workspaceId: null, label: 'helper' })
-    useGrokBotsStore.setState({ byHost: grokNeedsYou as never })
+    // Its list came a moment ago: its last word.
+    useGrokBotsStore.setState({ byHost: { 'b.k2.dev': { ...grokNeedsYou['b.k2.dev'], at: Date.now() } } as never })
     useSidebarStore.setState({ isCollapsed: true })
     render(<Shell />)
     await waitFor(() => expect(document.querySelector('[data-edge-peek-zone]')?.getAttribute('title')).toBe('Needs you: Helper'))

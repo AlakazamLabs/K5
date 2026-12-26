@@ -19,7 +19,12 @@ import { homeRooms } from '@/stores/home-rooms'
 import { usePageViewStore } from '@/stores/page-view'
 
 /** `error`: the last fetch failed (old server, offline, refused). */
-export type GrokHostState = GrokHostSnapshot
+export type GrokHostState = GrokHostSnapshot & {
+  /** When its list last came from that server (this client's clock): what
+   *  Home keeps of a Grok Bot while the server is out of reach ends a day
+   *  after. Absent: never listed. */
+  at?: number | null
+}
 
 export interface GrokChatTarget {
   hostKey: string
@@ -58,11 +63,11 @@ export const useGrokBotsStore = create<GrokBotsStore>((set, get) => ({
     set((s) => ({ byHost: { ...s.byHost, [key]: { ...(s.byHost[key] ?? { list: null, error: null }), loading: true } } }))
     const p = fetchGrokBots(scope)
       .then((list) => {
-        if (current()) set((s) => ({ byHost: { ...s.byHost, [key]: { list, error: null, loading: false } } }))
+        if (current()) set((s) => ({ byHost: { ...s.byHost, [key]: { list, error: null, loading: false, at: Date.now() } } }))
       })
       .catch((e: unknown) => {
         const msg = e instanceof Error ? e.message : String(e)
-        if (current()) set((s) => ({ byHost: { ...s.byHost, [key]: { list: null, error: msg, loading: false } } }))
+        if (current()) set((s) => ({ byHost: { ...s.byHost, [key]: { ...s.byHost[key], list: null, error: msg, loading: false } } }))
       })
       .finally(() => {
         if (inflight.get(key) === p) inflight.delete(key)

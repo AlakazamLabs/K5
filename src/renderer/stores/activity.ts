@@ -98,6 +98,10 @@ export interface ScopeActivity {
   workspaces: ReadonlyMap<string, ActivityWorkspace>
   /** By session id. */
   unseenDone: ReadonlyMap<string, UnseenDone>
+  /** When this client last heard about the server's activity (a snapshot,
+   *  a frame, the older server's feed), its own clock; null before any.
+   *  What Home keeps of it while the connection is down ends a day after. */
+  answeredAt?: number | null
 }
 
 export type ActivityViewStore = Pick<StoreApi<ScopeActivity>, 'getState' | 'getInitialState' | 'subscribe'>
@@ -336,6 +340,7 @@ function emptyState(): ScopeActivity {
     rows: new Map(),
     workspaces: new Map(),
     unseenDone: new Map(),
+    answeredAt: null,
   }
 }
 
@@ -680,6 +685,7 @@ function applySnapshot(engine: Engine, snap: ActivitySnapshot): void {
     instanceId: snap.instanceId,
     seq: snap.seq,
     skewMs: snap.serverNow - Date.now(),
+    answeredAt: Date.now(),
     rows,
     workspaces: rollupMap(asArray<ActivityWorkspace>(snap.workspaces), storeFor(scopeId).getState().workspaces),
   })
@@ -712,7 +718,7 @@ function applyFrame(engine: Engine, e: ActivityChangedEvent): void {
       workspaces = next
     }
   }
-  store.setState({ rows, workspaces, seq: e.seq })
+  store.setState({ rows, workspaces, seq: e.seq, answeredAt: Date.now() })
   perfCount('activity.update')
   notifyChange(engine.scope.id, prev, e.row, e.removed, e.turnEnded)
 }
@@ -797,7 +803,7 @@ function recomputeLegacy(engine: Engine): void {
   const st = store.getState()
   const now = Date.now()
   const rows = legacyRows(engine.legacy, st.rows, legacyProjects(scopeId), now)
-  store.setState({ rows, workspaces: legacyRollups(rows, workspaceKey, highestDisplay) })
+  store.setState({ rows, workspaces: legacyRollups(rows, workspaceKey, highestDisplay), answeredAt: Date.now() })
   for (const [sid, prev] of st.rows) {
     if (!rows.has(sid)) notifyChange(scopeId, prev, null, sid, null)
   }
@@ -987,9 +993,10 @@ export function resetActivity(scope: Pick<ServerScope, 'id'>): void {
  *  session id; rollups by `workspaceKey`). */
 export function __seedActivityForTests(
   scope: Pick<ServerScope, 'id'>,
-  seed: { rows?: ActivityRow[]; workspaces?: ActivityWorkspace[]; unseenDone?: Map<string, UnseenDone>; supported?: boolean },
+  seed: { rows?: ActivityRow[]; workspaces?: ActivityWorkspace[]; unseenDone?: Map<string, UnseenDone>; supported?: boolean; answeredAt?: number | null },
 ): void {
-  const patch: Partial<ScopeActivity> = {}
+  // Seeded rows were "heard" now, unless the seed says when.
+  const patch: Partial<ScopeActivity> = { answeredAt: seed.answeredAt === undefined ? Date.now() : seed.answeredAt }
   if (seed.rows) patch.rows = new Map(seed.rows.map((r) => [r.sessionId, r]))
   if (seed.workspaces) patch.workspaces = rollupMap(seed.workspaces, storeFor(scope.id).getState().workspaces)
   if (seed.unseenDone) patch.unseenDone = seed.unseenDone
