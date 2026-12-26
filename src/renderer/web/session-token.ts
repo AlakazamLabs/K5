@@ -178,32 +178,35 @@ export function cliSearchParams(
  * clears the HttpOnly `k2_session` cookie server-side and drops the
  * tab-session bearer. Desktop is a no-op (uses keychain forget paths).
  *
+ * Names the page's own session (`session`), which the server takes before
+ * the cookie: the browser has one cookie for all its tabs, and it may be
+ * another tab's sign-in. The page forgets its session before anything is
+ * sent, so a slow answer never takes a newer sign-in's away. A page with no
+ * session of its own signs out the cookie's.
+ *
  * Always sends CSRF header + credentials include (cookie-only logout is
  * a mutating POST that the daemon CSRF-gates).
  */
-export async function logoutWebSession(httpBase?: string): Promise<void> {
+export async function logoutWebSession(httpBase?: string, session: string = readWebSessionToken()): Promise<void> {
   if (!isWebClient()) return
+  persistWebSessionToken('')
   const base =
     httpBase && httpBase.length > 0
       ? httpBase.replace(/\/$/, '')
       : typeof window !== 'undefined'
         ? window.location.origin
         : ''
-  if (!base) {
-    persistWebSessionToken('')
-    return
-  }
+  if (!base) return
   try {
     await fetch(
       `${base}/cli/auth/logout`,
       withDaemonFetch({
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(session ? { Authorization: `Bearer ${session}` } : {}) },
         body: '{}',
       }),
     )
   } catch {
-    /* network blip — still clear the tab token below */
+    /* network blip: the page has forgotten its session all the same */
   }
-  persistWebSessionToken('')
 }

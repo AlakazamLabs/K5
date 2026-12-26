@@ -1175,7 +1175,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     // Web: revoke server-side session + clear k2_session cookie, and drop
     // the tab-session bearer so reload re-prompts login.
     if (isWebClient()) {
-      void logoutWebSession(hostBaseUrl(activeHost))
+      void logoutWebSession(hostBaseUrl(activeHost), activeHost.token || undefined)
     } else {
       persistWebSessionToken('')
     }
