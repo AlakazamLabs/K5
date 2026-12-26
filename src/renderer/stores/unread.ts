@@ -42,6 +42,7 @@ import {
   type ThreadReadEvent,
 } from '@/stores/session-events'
 import { primaryScope, scopedKey, scopeMayWrite, type ServerScope } from '@/kessel/server-scope'
+import { refreshActivity, resetActivity } from '@/stores/activity'
 
 export type UnreadKind = 'thread' | 'project'
 
@@ -179,6 +180,16 @@ function currentHostKey(): string {
  *  meanwhile (`null` = "newest now"). */
 const inflight = new Map<string, { pending: number | null | undefined }>()
 
+/** The window's server's login, as a number: moved on when its session ends
+ *  (or the window switches server). A request begun under an older one is
+ *  the old login's: its answer, its error and its follow-up do nothing. */
+let windowSession = 0
+/** The same per other server (`markReadOnServer`). */
+const otherSessions = new Map<string, number>()
+type Begun = { hostKey: string; session: number }
+const begin = (): Begun => ({ hostKey: currentHostKey(), session: windowSession })
+const stillOn = (b: Begun): boolean => currentHostKey() === b.hostKey && windowSession === b.session
+
 export const useUnreadStore = create<UnreadStoreState>((set, get) => ({
   byKey: {},
   total: 0,
@@ -186,10 +197,10 @@ export const useUnreadStore = create<UnreadStoreState>((set, get) => ({
   loaded: false,
   refresh: async () => {
     if (!unreadSupported()) return
-    const hostKey = currentHostKey()
+    const begun = begin()
     try {
       const raw = await daemonCliGet<unknown>(primaryScope(), 'thread/unread')
-      if (currentHostKey() !== hostKey) return
+      if (!stillOn(begun)) return
       const totals = parseTotals(raw)
       if (!isObj(raw) || !Array.isArray(raw.byConversation) || totals === null) {
         throw new Error('thread/unread: not a summary')
@@ -228,7 +239,7 @@ export const useUnreadStore = create<UnreadStoreState>((set, get) => ({
     }
     const slot: { pending: number | null | undefined } = { pending: undefined }
     inflight.set(key, slot)
-    const hostKey = currentHostKey()
+    const begun = begin()
     // Optimistic: nothing unread from here on (waiting cards stay).
     const before = get().byKey[key]
     if (before) {
@@ -249,7 +260,7 @@ export const useUnreadStore = create<UnreadStoreState>((set, get) => ({
         kind === 'thread' ? 'thread/read' : 'project-group/read',
         body,
       )
-      if (currentHostKey() !== hostKey) return
+      if (!stillOn(begun)) return
       const entry = parseUnreadEntry(raw, kind)
       if (entry) {
         acked = entry.lastReadSeq
@@ -257,19 +268,20 @@ export const useUnreadStore = create<UnreadStoreState>((set, get) => ({
       }
     } catch (err) {
       console.warn(`[unread] read ${key} failed:`, err)
-      if (currentHostKey() === hostKey) void get().refresh()
+      if (stillOn(begun)) void get().refresh()
     } finally {
-      inflight.delete(key)
+      // Its own slot only (a later login's may stand there now).
+      if (inflight.get(key) === slot) inflight.delete(key)
     }
     const next = slot.pending
-    if (next === undefined || currentHostKey() !== hostKey) return
+    if (next === undefined || !stillOn(begun)) return
     if (next === null) void get().markRead(kind, id)
     else if (next > acked) void get().markRead(kind, id, next)
   },
   setMuted: async (kind, id, muted) => {
     if (!id || !unreadSupported()) return
     const key = unreadKey(kind, id)
-    const hostKey = currentHostKey()
+    const begun = begin()
     const before = get().byKey[key]
     const base: UnreadEntry = before ?? {
       kind,
@@ -292,12 +304,12 @@ export const useUnreadStore = create<UnreadStoreState>((set, get) => ({
     })
     try {
       const raw = await daemonCliPost<unknown>(primaryScope(), 'thread/mute', { kind, id, muted })
-      if (currentHostKey() !== hostKey) return
+      if (!stillOn(begun)) return
       const entry = parseUnreadEntry(raw, kind)
       if (entry) get().applyState(entry, parseTotals(raw))
     } catch (err) {
       console.warn(`[unread] mute ${key} failed:`, err)
-      if (currentHostKey() === hostKey) void get().refresh()
+      if (stillOn(begun)) void get().refresh()
       throw err
     }
   },
@@ -330,14 +342,16 @@ export async function markReadOnServer(scope: ServerScope, kind: UnreadKind, id:
   const asked = otherServerRead.get(key)
   if (asked !== undefined && asked >= seq) return
   otherServerRead.set(key, seq)
+  const session = otherSessions.get(scope.hostKey) ?? 0
+  const still = (): boolean => (otherSessions.get(scope.hostKey) ?? 0) === session
   try {
     const body = kind === 'thread' ? { conversationId: id, seq } : { group: id, seq }
     const raw = await daemonCliPost<unknown>(scope, route, body)
     const entry = parseUnreadEntry(raw, kind)
-    if (entry && entry.lastReadSeq > seq) otherServerRead.set(key, entry.lastReadSeq)
+    if (still() && entry && entry.lastReadSeq > seq) otherServerRead.set(key, entry.lastReadSeq)
   } catch (err) {
     console.warn(`[unread] read ${key} on ${scope.label} failed:`, err)
-    if (otherServerRead.get(key) === seq) otherServerRead.delete(key)
+    if (still() && otherServerRead.get(key) === seq) otherServerRead.delete(key)
   }
 }
 
@@ -379,6 +393,7 @@ export function markAllReadSupported(scope: ServerScope): boolean {
 export async function markAgentAllRead(scope: ServerScope, projectId: string): Promise<MarkAllReadResult> {
   if (!projectId) throw new Error('mark all as read: no agent')
   const own = scope.isWindowHost()
+  const begun = begin()
   if (own) {
     useUnreadStore.setState((s) => {
       let dropped = 0
@@ -404,8 +419,9 @@ export async function markAgentAllRead(scope: ServerScope, projectId: string): P
       waiting: num(raw.waiting),
     }
   } finally {
-    // The daemon's truth either way (its frames carry the same news).
-    if (own) void useUnreadStore.getState().refresh()
+    // The daemon's truth either way (its frames carry the same news), for
+    // the login that asked.
+    if (own && stillOn(begun)) void useUnreadStore.getState().refresh()
   }
 }
 
@@ -557,6 +573,7 @@ export function initUnreadEvents(): void {
   eventsInitialized = true
   onReadStateChanged(primaryScope(), applyFrame)
   onActiveHostChange(() => {
+    windowSession += 1
     inflight.clear()
     useUnreadStore.setState({ byKey: {}, total: 0, waitingTotal: 0, loaded: false })
     void useUnreadStore.getState().refresh()
@@ -566,6 +583,30 @@ export function initUnreadEvents(): void {
   onAppHello(primaryScope(), () => void useUnreadStore.getState().refresh())
   onDaemonConnected(() => void useUnreadStore.getState().refresh())
   void useUnreadStore.getState().refresh()
+}
+
+/** The window's server's session ended for the person it was: what this
+ *  window heard about it (its activity, unread and waiting counts) goes
+ *  now; the next login reads its own. */
+export function clearWindowSessionFacts(): void {
+  resetActivity(primaryScope())
+  windowSession += 1
+  inflight.clear()
+  useUnreadStore.setState({ byKey: {}, total: 0, waitingTotal: 0, loaded: false })
+}
+
+/** A login stands on the window's server again: read its activity and
+ *  unread once, for it. */
+export function readWindowSessionFacts(): void {
+  void useUnreadStore.getState().refresh()
+  refreshActivity(primaryScope())
+}
+
+/** Another server's session ended: what this window asked it to mark read
+ *  was the old person's. */
+export function forgetOtherServerRead(hostKey: string): void {
+  otherSessions.set(hostKey, (otherSessions.get(hostKey) ?? 0) + 1)
+  for (const k of [...otherServerRead.keys()]) if (k.startsWith(`${hostKey}|`)) otherServerRead.delete(k)
 }
 
 /** Test seam: forget the wiring flag and in-flight posts. */

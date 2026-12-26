@@ -225,6 +225,12 @@ export interface HomeRooms {
    *  `nextHomeKey` close (the shown one is promoted first); every other
    *  room is kept as it is. Resolves when those rooms are disposed. */
   onWindowHostChanged(prevHomeKey: string, nextHomeKey: string): Promise<void>
+  /** That server's session ended for the person it was (a sign-out, an
+   *  expiry, another person's login): its rooms close now, with everything
+   *  they read for that person, and save nothing on the way (the login now
+   *  may be somebody else's). The one on screen goes too: Home shows this
+   *  window's own until the person opens a row again. */
+  onSessionEnded(hostKey: string): Promise<void>
   /** Retry a room that failed to resolve, or one open but stalled (built
    *  again from the start). */
   retry(address: string, opts?: { fromPerson?: boolean }): Promise<HomeRoomEntry | null>
@@ -261,8 +267,9 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     return null
   }
 
-  /** Dispose a room and forget its entry. */
-  const teardown = async (address: string): Promise<void> => {
+  /** Dispose a room and forget its entry (the entry goes at once, before
+   *  the room is disposed). */
+  const teardown = async (address: string, opts?: { save?: boolean }): Promise<void> => {
     const entry = store.getState().entries[address]
     if (!entry) return
     stopWatch(address)
@@ -280,7 +287,7 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
     })
     if (entry.room) {
       deps.tiers.close(entry.room.key)
-      await entry.room.dispose()
+      await entry.room.dispose(opts)
     }
   }
 
@@ -537,9 +544,13 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
 
     const projectsStore = createStore<{ projects: ProjectWithWorkspaces[] }>(() => ({ projects }))
     projectSubs.get(address)?.()
+    // Off once the room closes: a list still on its way then is for a room
+    // (and maybe a login) that is gone, and repairs no row.
+    let closed = false
     const refreshProjects = (): void => {
       deps.listProjects(scope).then(
         (next) => {
+          if (closed) return
           projectsStore.setState({ projects: next })
           deps.repairRows?.(entry.hostKey, next)
         },
@@ -561,6 +572,7 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
         }
       }) ?? null
     projectSubs.set(address, () => {
+      closed = true
       offProjects()
       offIdentity?.()
     })
@@ -680,6 +692,10 @@ export function createHomeRooms(deps: HomeRoomsDeps): HomeRooms {
       // Each room is disposed through its own scope (Z12): its based save
       // flushes to that server, then its sockets close.
       await Promise.all(onDestination.map((e) => teardown(e.address)))
+    },
+    async onSessionEnded(hostKey) {
+      const onServer = Object.values(store.getState().entries).filter((e) => e.hostKey === hostKey)
+      await Promise.all(onServer.map((e) => teardown(e.address, { save: false })))
     },
     setPageVisible(visible) {
       pageVisible = visible

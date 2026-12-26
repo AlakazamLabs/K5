@@ -9,6 +9,7 @@
  * stores in before the gate.
  */
 import { bootPanels } from './stores/panels'
+import { bootSessionEnd } from './stores/session-end'
 import { bootSidebar } from './stores/sidebar'
 import { bootTimer } from './stores/timer'
 
@@ -16,4 +17,5 @@ export function bootAppStores(): void {
   bootPanels()
   bootSidebar()
   bootTimer()
+  bootSessionEnd()
 }

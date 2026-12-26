@@ -22,7 +22,6 @@ import {
 } from '@/lib/pool-hooks'
 import { homeHostKey, savedHostForKey } from '@/lib/host-key'
 import { createHostPool, type BootBody, type HostPool, homeLoginUnconfirmed } from '@/lib/host-pool'
-import { useGrokBotsStore } from '@/stores/grokbots'
 import { loginCoordinator, WINDOW_INSTANCE_ID } from '@/lib/host-login-coord'
 import { autoSignIn, savedPasswordFor } from '@/lib/auto-sign-in'
 import { createHostSessionSync, type HostSessionEvent } from '@/lib/host-session-sync'
@@ -160,7 +159,9 @@ hostPool.syncLogins()
 useConnectHostStore.subscribe((state, prev) => {
   if (state.hosts !== prev.hosts) hostPool.syncLogins()
 })
-hostPool.onSessionChange((hostKey) => useGrokBotsStore.getState().forgetHost(hostKey))
+// What other stores kept for a server's ended session goes on
+// `onSessionChange`: stores/session-end.ts listens, from the app's boot
+// (those stores can't be imported here without a cycle).
 // A silent sign-in (the saved name and password) is the same person, bound
 // to its own request and token: the pool hears it begin, and whose the
 // token is before the saved list changes.

@@ -24,6 +24,9 @@ vi.mock('@/stores/session-events', () => ({
 const cli = vi.hoisted(() => ({
   calls: [] as Array<{ host: string; path: string; body: unknown }>,
   fail: false,
+  /** Holds each answer until the test lets it go; `answerAs` overrides its read point. */
+  gate: null as Promise<void> | null,
+  answerAs: null as number | null,
 }))
 vi.mock('@/lib/daemon-cli', () => ({
   daemonCliGet: vi.fn(async () => {
@@ -31,6 +34,8 @@ vi.mock('@/lib/daemon-cli', () => ({
   }),
   daemonCliPost: vi.fn(async (scope: { hostKey: string }, path: string, body: { conversationId: string; seq: number }) => {
     cli.calls.push({ host: scope.hostKey, path, body })
+    const read = cli.answerAs ?? body.seq
+    if (cli.gate) await cli.gate
     if (cli.fail) throw new Error('B is down')
     return {
       ok: true,
@@ -38,8 +43,8 @@ vi.mock('@/lib/daemon-cli', () => ({
       kind: 'thread',
       id: body.conversationId,
       seq: body.seq,
-      lastReadSeq: body.seq,
-      lastSeq: body.seq,
+      lastReadSeq: read,
+      lastSeq: read,
       unread: 0,
       waiting: 0,
       muted: false,
@@ -51,7 +56,7 @@ vi.mock('@/lib/daemon-cli', () => ({
 
 import { act } from 'react'
 import { renderHook } from '@testing-library/react'
-import { __resetUnreadForTests, markReadOnServer, useAutoMarkRead, useUnreadStore } from '@/stores/unread'
+import { __resetUnreadForTests, forgetOtherServerRead, markReadOnServer, useAutoMarkRead, useUnreadStore } from '@/stores/unread'
 import { ROOM_WRITE_ROUTES } from '@/kessel/room-writes'
 import { useZenThreadAutoRead } from '@/components/Zen/widgets/ZenThreadReadControls'
 import type { ZenThreadView } from '@/lib/zen/zen-data'
@@ -90,11 +95,32 @@ beforeEach(() => {
   __resetUnreadForTests()
   cli.calls = []
   cli.fail = false
+  cli.gate = null
+  cli.answerAs = null
   focused = true
   vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
 })
 
 describe('markReadOnServer', () => {
+  it('guard: a read of the old login that answers after its session there ended marks nothing as asked for the next login', async () => {
+    const b = scopeB()
+    let letGo: () => void = () => {}
+    cli.gate = new Promise((r) => (letGo = r))
+    cli.answerAs = 9
+    const hers = markReadOnServer(b, 'thread', 'conv-b', 3)
+    forgetOtherServerRead('host-b')
+    letGo()
+    await hers
+    cli.gate = null
+    cli.answerAs = null
+    // The next login's read of seq 6 is sent (hers said 9).
+    await markReadOnServer(b, 'thread', 'conv-b', 6)
+    expect(cli.calls.map((c) => c.body)).toEqual([
+      { conversationId: 'conv-b', seq: 3 },
+      { conversationId: 'conv-b', seq: 6 },
+    ])
+  })
+
   it('posts thread/read to that server; the same or a lower seq never posts again; a newer one does', async () => {
     const b = scopeB()
     await markReadOnServer(b, 'thread', 'conv-b', 7)

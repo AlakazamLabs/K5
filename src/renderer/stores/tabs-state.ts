@@ -481,8 +481,9 @@ export interface TabsRoomApi {
   resetForHostSwitch(): void
   /** Pinned only: load the room's one workspace. */
   open(): Promise<void>
-  /** Pinned only: flush the based save, close sockets and timers. */
-  dispose(): Promise<void>
+  /** Pinned only: flush the based save (none with `save: false`: the
+   *  session it was opened in ended), close sockets and timers. */
+  dispose(opts?: { save?: boolean }): Promise<void>
   /** Test hooks into the instance's layout-sync bookkeeping. */
   readonly __test: {
     layoutRevisions: Map<string, number>

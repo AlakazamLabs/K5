@@ -1021,6 +1021,21 @@ describe('Home rooms (M4, M5)', () => {
     expect(handlers.size).toBe(0)
   })
 
+  it('guard: a project list still on its way when the room closes (its session ended) repairs no Home row', async () => {
+    await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
+    const fake = h.rooms[0]
+    const handlers = h.projectsChanged.get('b.test')
+    if (!handlers) throw new Error('no projects_changed handler on b.test')
+    let answer: (l: ProjectWithWorkspaces[]) => void = () => {}
+    h.lists.set('b.test', new Promise<ProjectWithWorkspaces[]>((r) => (answer = r)) as never)
+    for (const fn of handlers) fn()
+    await h.homeRooms.onSessionEnded('b.test')
+    expect(fake.disposed).toBe(1)
+    answer([project('pb', 'Renamed by the old login', '/srv/anna')])
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.repairs).toEqual([])
+  })
+
   it('agent rename live update: the room patches its agent from its server’s agent_identity_changed (no refetch) and repairs the Home row label', async () => {
     await h.homeRooms.open(row('anna', 'b.test'), 'b.test')
     const fake = h.rooms[0]

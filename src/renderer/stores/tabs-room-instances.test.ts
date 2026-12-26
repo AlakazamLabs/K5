@@ -390,6 +390,19 @@ describe('one tabs store per room (two rooms, same path and project id)', () => 
     expect(roomA.getState().tabs.map((t) => t.id)).toEqual(['tab-main'])
   }, 10000)
 
+  it('guard: dispose with save false (its session ended) saves nothing, through whoever is signed in now', async () => {
+    seedLayout(A.id)
+    seedLayout(B.id)
+    const { roomB } = await openRooms()
+    roomB.getState().addTab(PATH)
+    await roomB.room.dispose({ save: false })
+    await flush()
+    await new Promise((r) => setTimeout(r, 1100))
+    await flush()
+    expect(net.daemons.get(B.id)!.savePosts).toEqual([])
+    expect(net.tabSubs).toEqual([])
+  }, 10000)
+
   it('the primary room is its own instance on the primary scope', async () => {
     const { useTabsStore, createTabsStore } = await import('./tabs')
     const { primaryScope } = await import('@/kessel/server-scope')

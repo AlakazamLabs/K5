@@ -6055,7 +6055,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
   let pinnedOpenMobileOff: UnsubscribeFn | null = null
   /** Pinned rooms: flush the based save, then close sockets, timers and the
    *  autosave subscription. The instance is dead afterwards. */
-  async function dispose(): Promise<void> {
+  async function dispose(opts?: { save?: boolean }): Promise<void> {
     assertPinned('dispose')
     if (disposed) return
     disposed = true
@@ -6068,7 +6068,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
       persistDebounceTimer = null
     }
     unsubscribeAutosave()
-    const key = store.getState().activeWorkspaceKey
+    const key = opts?.save === false ? null : store.getState().activeWorkspaceKey
     if (key) {
       const [projectId, workspaceId] = key.split(':')
       if (projectId && workspaceId) {

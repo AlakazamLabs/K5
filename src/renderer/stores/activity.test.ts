@@ -345,6 +345,23 @@ describe('the feed (T-S5a, RL4)', () => {
     await settle()
     expect([...state().rows.keys()]).toEqual(['r1'])
   })
+
+  it('guard: a snapshot asked for before the reset (the old login) that answers after it writes nothing; the next login pulls its own', async () => {
+    let answer: (s: ActivitySnapshot) => void = () => {}
+    daemonCliGet.mockImplementationOnce(() => new Promise<unknown>((r) => (answer = r)))
+    attachActivity(SCOPE)
+    await settle()
+    // Its session ends; the next login's socket says hello.
+    resetActivity(SCOPE)
+    snapshots.push(snap(2, [row('b1', 'idle')], 'inst-b'))
+    hello('inst-b')
+    await settle()
+    expect([...state().rows.keys()]).toEqual(['b1'])
+    answer(snap(9, [row('a1', 'waiting')]))
+    await settle()
+    expect([...state().rows.keys()]).toEqual(['b1'])
+    expect(state().instanceId).toBe('inst-b')
+  })
 })
 
 // ── An older server: the legacy adapter (Q5, RL13, T-S5e) ─────────────────

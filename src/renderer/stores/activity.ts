@@ -637,6 +637,9 @@ interface Engine {
   legacy: LegacyFeed
   /** agent name → when its pane's busy footer stops counting. */
   screenTimers: Map<string, ReturnType<typeof setTimeout>>
+  /** Moved on by `resetActivity`: a pull or read begun before it answers
+   *  for what was forgotten (another login or server) and is dropped. */
+  epoch: number
 }
 
 const _engines = new Map<string, Engine>()
@@ -753,6 +756,7 @@ function onFrame(engine: Engine, e: ActivityChangedEvent): void {
 
 function pullSnapshot(engine: Engine): Promise<void> {
   if (engine.pulling) return engine.pulling
+  const epoch = engine.epoch
   const run = async (): Promise<void> => {
     let snap: ActivitySnapshot
     try {
@@ -760,14 +764,16 @@ function pullSnapshot(engine: Engine): Promise<void> {
       if (!isSnapshot(body)) throw new Error('not an activity snapshot')
       snap = body
     } catch (err) {
+      if (engine.epoch !== epoch) return
       // The next hello (the socket reconnecting) pulls again. Frames held
       // for this pull are dropped: the next snapshot restates them.
       console.warn('[activity] snapshot pull failed:', err)
       engine.buffer = []
       return
     } finally {
-      engine.pulling = null
+      if (engine.epoch === epoch) engine.pulling = null
     }
+    if (engine.epoch !== epoch) return
     applySnapshot(engine, snap)
     const held = engine.buffer.sort((a, b) => a.seq - b.seq)
     engine.buffer = []
@@ -853,13 +859,14 @@ function forgetLegacySession(engine: Engine, agentName: string): void {
  *  one row. On attach and on every hello while the server is legacy. */
 async function seedLegacy(engine: Engine): Promise<void> {
   let list: Array<{ terminalId?: unknown; agentName?: unknown; cwd?: unknown }>
+  const epoch = engine.epoch
   try {
     list = asArray(await daemonCliGet<unknown>(engine.scope, 'agents/running'))
   } catch (err) {
     console.warn('[activity] legacy agents/running failed:', err)
     return
   }
-  if (_engines.get(engine.scope.id) !== engine || !legacyLive(engine)) return
+  if (_engines.get(engine.scope.id) !== engine || engine.epoch !== epoch || !legacyLive(engine)) return
   for (const a of list) {
     if (typeof a?.agentName !== 'string' || typeof a.terminalId !== 'string') continue
     learnLegacySession(engine, a.agentName, a.terminalId, typeof a.cwd === 'string' ? a.cwd : '')
@@ -926,6 +933,7 @@ export function attachActivity(scope: ServerScope): () => void {
       buffer: [],
       legacy: emptyLegacyFeed(),
       screenTimers: new Map(),
+      epoch: 0,
     }
     created.unsubs.push(
       onActivityChanged(scope, (e) => onFrame(created, e)),
@@ -983,10 +991,21 @@ export function resetActivity(scope: Pick<ServerScope, 'id'>): void {
   }
   const engine = _engines.get(scope.id)
   if (engine) {
+    engine.epoch += 1
+    engine.pulling = null
     engine.buffer = []
     clearLegacy(engine)
   }
   storeFor(scope.id).setState(emptyState())
+}
+
+/** Read `scope`'s activity again now (a new login on its server): one
+ *  snapshot pull, or an older server's agent list. Nothing when no feed is
+ *  attached (the next attach pulls). */
+export function refreshActivity(scope: Pick<ServerScope, 'id'>): void {
+  const engine = _engines.get(scope.id)
+  if (!engine) return
+  void (legacyLive(engine) ? seedLegacy(engine) : pullSnapshot(engine))
 }
 
 /** Test seam: set what `scope`'s activity view holds (rows keyed by

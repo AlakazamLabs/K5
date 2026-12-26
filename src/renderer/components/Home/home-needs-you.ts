@@ -201,7 +201,8 @@ export function homeNeedsYouNames(i: HomeNeedsYouInputs): string[] {
   return homeNeedsYou(i).names
 }
 
-function readInputs(scope: Pick<ServerScope, 'id'>): HomeNeedsYouInputs {
+/** What the hooks below read, from the app's stores now. */
+export function readHomeNeedsYouInputs(scope: Pick<ServerScope, 'id'>): HomeNeedsYouInputs {
   const c = useConnectHostStore.getState()
   const h = useHomesStore.getState()
   return {
@@ -255,7 +256,7 @@ const NOTHING = (): string => ''
  *  No server (`id` null): nothing, and nothing followed. */
 function useHomeString(id: string | null, read: (i: HomeNeedsYouInputs) => string, room?: string): string {
   const subscribe = useCallback((onChange: () => void) => (id === null ? NO_SUBSCRIPTION() : subscribeTo(id, onChange, room)), [id, room])
-  const snapshot = useCallback(() => (id === null ? NOTHING() : read(readInputs({ id }))), [id, read])
+  const snapshot = useCallback(() => (id === null ? NOTHING() : read(readHomeNeedsYouInputs({ id }))), [id, read])
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }
 

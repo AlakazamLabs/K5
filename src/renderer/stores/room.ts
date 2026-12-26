@@ -282,8 +282,10 @@ export interface PinnedRoomInput {
 /** A pinned room plus its teardown. */
 export interface PinnedRoom extends Room {
   /** Flush (a view-only room saves nothing), close its sockets, drop its
-   *  server-view reference. Idempotent. */
-  dispose(): Promise<void>
+   *  server-view reference. Idempotent. `save: false`: no closing save (the
+   *  session it was opened in has ended, so the server's login now may be
+   *  somebody else's). */
+  dispose(opts?: { save?: boolean }): Promise<void>
 }
 
 function pathIndex(projects: RoomProjectsStore): () => ProjectPathEntry[] {
@@ -354,7 +356,7 @@ export function createPinnedRoom(input: PinnedRoomInput): PinnedRoom {
     presence: serverView.view.presence,
     activeSet: serverView.view.active,
     heartbeats,
-    dispose: () => {
+    dispose: (opts) => {
       if (!disposed) {
         disposed = (async () => {
           notifyRelease()
@@ -362,7 +364,7 @@ export function createPinnedRoom(input: PinnedRoomInput): PinnedRoom {
           soundsRelease()
           heartbeats.unsubscribeLive()
           try {
-            await tabs.room.dispose()
+            await tabs.room.dispose(opts)
           } finally {
             serverView.release()
           }
