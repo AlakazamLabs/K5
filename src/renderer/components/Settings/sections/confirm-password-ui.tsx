@@ -50,17 +50,18 @@ export function scopeServerName(
   return scope?.isRemote ? scope.label : undefined
 }
 
-/** The server a confirm began on: is `scope` still it? The window's own
+/** The server a confirm began on: its name, and is `scope` still it? The window's own
  *  scope follows the window, so a password typed for one server must never
  *  be sent by it to the next. */
 export interface ConfirmPlace {
+  name: string | undefined
   still: () => boolean
 }
 
-export function confirmPlace(scope: Pick<ServerScope, 'id' | 'connectionKey'>): ConfirmPlace {
+export function confirmPlace(scope: Pick<ServerScope, 'id' | 'connectionKey' | 'isRemote' | 'label'>): ConfirmPlace {
   const now = (): string => `${scope.id}|${scope.connectionKey}`
   const began = now()
-  return { still: () => now() === began }
+  return { name: scopeServerName(scope), still: () => now() === began }
 }
 
 /** Said when the window moved on before the password was sent. */

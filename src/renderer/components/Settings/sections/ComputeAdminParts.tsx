@@ -29,11 +29,11 @@ import {
   startAdminConfirm,
   updateNode,
   type AdminRequest,
+  adminConfirmPlace,
   type NodeHealthView,
 } from './compute-admin-api'
 import { touchIdOrPassword } from '@/lib/desktop-words'
-import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, readConfirmIdentity, scopeServerName, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
-import { primaryScope } from '@/kessel/server-scope'
+import { CONFIRM_MOVED, confirmPasswordLabel, LoginUsernameField, readConfirmIdentity, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 import { NO_CONFIRM_YET, passwordMethodOf } from '@/lib/confirm-methods'
 
@@ -166,7 +166,7 @@ function RequestCard({
       }
     }
     try {
-      const place = confirmPlace(primaryScope())
+      const place = adminConfirmPlace()
       const started = await startAdminConfirm(r.id)
       const { methods } = started
       if (methods.includes('local-auth')) {
@@ -262,7 +262,7 @@ function RequestCard({
         >
           <LoginUsernameField method={confirm.method} who={confirm.who} testId="compute-approve-username" />
           <label className={`type-hint ${muted}`}>
-            {confirmPasswordLabel(confirm.method, confirm.who, scopeServerName(primaryScope()))}
+            {confirmPasswordLabel(confirm.method, confirm.who, confirm.place.name)}
             <Input
               ref={pwRef}
               type="password"

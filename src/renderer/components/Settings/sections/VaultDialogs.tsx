@@ -22,9 +22,8 @@ import { siteLabel } from '@/components/SessionView/SecretCard'
 import { SettingDropdown, SETTING_ROW_HINT, SETTING_ROW_LABEL } from '../controls/SettingControls'
 import { RevealPanel } from './RevealPanel'
 import { AccessSheet as Sheet, CopyLine, DIALOG_FIELD as FIELD, DIALOG_LABEL as LABEL, DIALOG_MUTED as MUTED, FailedNote, Field } from './AccessDialogs'
-import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, readConfirmIdentity, scopeServerName, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
-import { primaryScope } from '@/kessel/server-scope'
-import { fromBase64, toBase64, vaultApi, type VaultAuditRow, type VaultPreset, type VaultRecoveryChallenge, type VaultSecret } from './vault-api'
+import { CONFIRM_MOVED, confirmPasswordLabel, LoginUsernameField, readConfirmIdentity, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
+import { fromBase64, toBase64, vaultApi, vaultConfirmPlace, type VaultAuditRow, type VaultPreset, type VaultRecoveryChallenge, type VaultSecret } from './vault-api'
 import {
   ADD_KINDS,
   actorWords,
@@ -181,7 +180,7 @@ type Ask =
   | { step: 'asking' }
   | { step: 'mac' }
   | { step: 'pc' }
-  | { step: 'password'; method: string; who: ConfirmIdentity }
+  | { step: 'password'; method: string; who: ConfirmIdentity; server: string | undefined }
   | { step: 'none' }
 
 /** The vault's person confirm (the Mac's own sheet, Windows Hello, or a
@@ -214,7 +213,7 @@ function useVaultConfirm(action: string, secretId: string | undefined, label: st
     return token
   }
   const begin = async (): Promise<string | null> => {
-    place.current = confirmPlace(primaryScope())
+    place.current = vaultConfirmPlace()
     setAsk({ step: 'asking' })
     try {
       const started = await vaultApi.confirmStart(action, secretId)
@@ -227,7 +226,7 @@ function useVaultConfirm(action: string, secretId: string | undefined, label: st
         return token
       }
       const pw = passwordMethodOf(methods)
-      setAsk(pw ? { step: 'password', method: pw, who: readConfirmIdentity(started) } : { step: 'none' })
+      setAsk(pw ? { step: 'password', method: pw, who: readConfirmIdentity(started), server: place.current.name } : { step: 'none' })
       return null
     } catch (e) {
       setAsk({ step: 'idle' })
@@ -263,7 +262,7 @@ function ConfirmStep({ c, testId, other }: { c: Confirm; testId: string; other?:
   if (c.ask.step === 'password') {
     const field = (
       <Field
-        label={confirmPasswordLabel(c.ask.method, c.ask.who, scopeServerName(primaryScope()))}
+        label={confirmPasswordLabel(c.ask.method, c.ask.who, c.ask.server)}
         hint={`${PRODUCT_NAME} checks it once and doesn’t keep it.`}
         htmlFor={id}
       >

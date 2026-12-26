@@ -8,6 +8,7 @@
 
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { primaryScope } from '@/kessel/server-scope'
+import { confirmPlace, type ConfirmPlace } from './confirm-password-ui'
 
 export type AdminRequestState = 'pending' | 'approved' | 'denied' | 'withdrawn' | 'expired' | 'sent' | 'done' | 'failed'
 
@@ -135,6 +136,11 @@ export async function approveAdminRequest(
 }
 
 /** Which confirm methods this caller has (`local-auth` on the Mac). */
+/** The server a confirm started now is for. */
+export function adminConfirmPlace(): ConfirmPlace {
+  return confirmPlace(primaryScope())
+}
+
 export async function startAdminConfirm(request: string): Promise<{ methods: string[]; server?: string | null; login?: string | null }> {
   return daemonCliPost(primaryScope(), 'vault/confirm/start', { action: 'node-admin', secretId: request })
 }

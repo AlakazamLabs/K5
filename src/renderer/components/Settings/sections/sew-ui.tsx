@@ -9,9 +9,8 @@ import { Button, Callout, Input } from '@/components/ui'
 import { AccessSheet, ConfirmSheet, DIALOG_FIELD, DIALOG_LABEL, DIALOG_MUTED } from './AccessDialogs'
 import { RevealPanel } from './RevealPanel'
 import { REVEAL_SHOW_MS } from './vault-copy'
-import { finishSewConfirm, sewStateChip, startSewConfirm, type SewConfirmAction, type SewFailure } from './sew-api'
-import { CONFIRM_MOVED, confirmPasswordLabel, confirmPlace, LoginUsernameField, scopeServerName, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
-import { primaryScope } from '@/kessel/server-scope'
+import { finishSewConfirm, sewStateChip, sewConfirmPlace, startSewConfirm, type SewConfirmAction, type SewFailure } from './sew-api'
+import { CONFIRM_MOVED, confirmPasswordLabel, LoginUsernameField, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { NO_CONFIRM_YET, passwordMethodOf } from '@/lib/confirm-methods'
 
@@ -212,7 +211,7 @@ export function usePersonConfirm(): {
         setState({ step: 'starting' })
         void (async () => {
           try {
-            const place = confirmPlace(primaryScope())
+            const place = sewConfirmPlace()
             const { methods, who } = await startSewConfirm(action, secretId)
             if (methods.includes('local-auth')) {
               setState({ step: 'mac' })
@@ -274,7 +273,7 @@ export function usePersonConfirm(): {
   }
   if (state.step === 'password') {
     const method = state.method
-    const what = confirmPasswordLabel(method, state.who, scopeServerName(primaryScope()))
+    const what = confirmPasswordLabel(method, state.who, state.place.name)
     ui = (
       <AccessSheet
         title="Confirm it’s you"

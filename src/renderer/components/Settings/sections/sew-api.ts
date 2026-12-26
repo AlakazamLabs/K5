@@ -12,7 +12,7 @@
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 import { primaryScope } from '@/kessel/server-scope'
-import { readConfirmIdentity, type ConfirmIdentity } from './confirm-password-ui'
+import { confirmPlace, readConfirmIdentity, type ConfirmIdentity, type ConfirmPlace } from './confirm-password-ui'
 import { ZONE_SUFFIX } from '@/lib/hosts'
 
 /** Every CLI hint names the noun through this (one-line rename). */
@@ -834,6 +834,11 @@ export type SewConfirmAction =
  *  none for the owner handoff (the daemon takes it unbound). */
 export function confirmSecretId(action: SewConfirmAction, installId: string | null | undefined): string | undefined {
   return action === 'chat-owner-handoff' ? undefined : installId || 'none'
+}
+
+/** The server a confirm started now is for. */
+export function sewConfirmPlace(): ConfirmPlace {
+  return confirmPlace(primaryScope())
 }
 
 export async function startSewConfirm(

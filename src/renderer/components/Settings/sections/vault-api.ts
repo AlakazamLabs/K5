@@ -4,6 +4,7 @@
 
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
+import { confirmPlace, type ConfirmPlace } from './confirm-password-ui'
 
 export interface VaultCounts {
   user: number
@@ -170,6 +171,9 @@ export function fromBase64(b64: string): string {
 }
 
 const scope = () => primaryScope()
+
+/** The server a confirm started now is for. */
+export const vaultConfirmPlace = (): ConfirmPlace => confirmPlace(scope())
 
 /** The one vault setup form (0.47.0). */
 export interface VaultPasswordSetBody {
