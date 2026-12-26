@@ -44,6 +44,7 @@ import { MAX_PINS, isPinned, pinKeys, pinnedRows } from '@/lib/home-row-order'
 import { onUserSend } from '@/lib/user-send-bus'
 import { createSendStamper } from '@/lib/home-row-stamp'
 import { addressFitsKind, homeRowKind } from '@/lib/home-chat/address'
+import { joinAnew } from '@/lib/homes-sync-rejoin'
 
 export const HOMES_STORAGE_KEY = 'k2.homes.v1'
 export const HOMES_LAST_SELECTED_KEY = 'k2.homes.lastSelected'
@@ -219,6 +220,10 @@ export interface HomesState {
    * never runs while it is false, so one storage error can't wipe it.
    */
   storageOk: boolean
+  /** This list started anew over one that couldn't be read: groups may still
+   *  be missing from it until sync has joined them. Good to edit and to sync;
+   *  no word on what the person no longer has. */
+  startedAnew?: boolean
   /** This window's selected Home id (always one of `homes`). */
   selectedId: string
   /** homes-sync-v1: merged-away Home id → the Home it went into. */
@@ -282,8 +287,12 @@ export interface HomesState {
   applyExternal: (raw: string | null) => void
   /** homes-sync-v1: the sync runner merged server changes. Saves them
    *  (other windows follow through `storage`); keeps this window's
-   *  selection, following a redirect when its Home was merged away. */
-  applySynced: (homes: Home[], redirects: Record<string, string>) => void
+   *  selection, following a redirect when its Home was merged away.
+   *  False when they couldn't be saved: then nothing changes here either. */
+  applySynced: (homes: Home[], redirects: Record<string, string>) => boolean
+  /** Is what shows here also saved? A failed save is tried again; false
+   *  when it fails once more. */
+  flush: () => boolean
   /** homes-sync-v1: redirects changed in another window. */
   setRedirects: (redirects: Record<string, string>) => void
 }
@@ -388,11 +397,15 @@ export function createHomesStore(env: HomesEnv): UseBoundStore<StoreApi<HomesSta
   const read = safeGet(env.local, HOMES_STORAGE_KEY)
   let initial: Home[]
   let storageOk = false
+  /** The last change couldn't be saved: this window is ahead of storage. */
+  let unsaved = false
   if (!read.ok) {
     initial = seedHomes(env.newId)
   } else if (read.value === null) {
     initial = seedHomes(env.newId)
-    storageOk = safeSet(env.local, HOMES_STORAGE_KEY, JSON.stringify({ version: 1, homes: initial }))
+    // Missing is a first run, or a list that was lost: sync joins, never
+    // compares (lib/homes-sync-rejoin.ts).
+    storageOk = joinAnew(env.local, HOMES_SYNC_STORAGE_KEY) && safeSet(env.local, HOMES_STORAGE_KEY, JSON.stringify({ version: 1, homes: initial }))
   } else {
     const doc = parseHomesDoc(read.value)
     if (doc) {
@@ -400,7 +413,7 @@ export function createHomesStore(env: HomesEnv): UseBoundStore<StoreApi<HomesSta
       const migrated = env.savedHosts ? migrateHomeRowHostKeys(doc.homes, env.savedHosts()) : null
       initial = migrated ?? doc.homes
       if (migrated) {
-        safeSet(env.local, HOMES_STORAGE_KEY, JSON.stringify({ version: 1, homes: migrated } satisfies HomesDoc))
+        unsaved = !safeSet(env.local, HOMES_STORAGE_KEY, JSON.stringify({ version: 1, homes: migrated } satisfies HomesDoc))
       }
     } else {
       console.warn('[homes] k2.homes.v1 is not a version-1 doc; using an unsaved default')
@@ -411,20 +424,34 @@ export function createHomesStore(env: HomesEnv): UseBoundStore<StoreApi<HomesSta
   const syncRead = safeGet(env.local, HOMES_SYNC_STORAGE_KEY)
   const initialRedirects = syncRead.ok ? parseHomeRedirects(syncRead.value) : {}
 
-  const persist = (homes: Home[]): boolean =>
+  const write = (homes: Home[]): boolean =>
     safeSet(env.local, HOMES_STORAGE_KEY, JSON.stringify({ version: 1, homes } satisfies HomesDoc))
+  /** What is on disk couldn't be read, and is still there. */
+  let lost = !storageOk
+  const persist = (homes: Home[]): boolean => {
+    // The first save over it starts a new list.
+    unsaved = (lost && !joinAnew(env.local, HOMES_SYNC_STORAGE_KEY)) || !write(homes)
+    if (!unsaved) lost = false
+    return !unsaved
+  }
   const rememberSelection = (id: string): void => {
     safeSet(env.session, HOMES_WINDOW_SELECTED_KEY, id)
     safeSet(env.local, HOMES_LAST_SELECTED_KEY, id)
   }
 
   return create<HomesState>((set, get) => {
+    /** Save; the first good save over an unreadable list ends that. */
+    const save = (homes: Home[]): boolean => {
+      const ok = persist(homes)
+      if (ok && !get().storageOk) set({ storageOk: true, startedAnew: true })
+      return ok
+    }
     /** Apply and save. False when the save failed (the change stays in
      *  this window, as every change does when storage is broken). */
     const commit = (homes: Home[], selectedId?: string): boolean => {
       const sel = selectedId ?? get().selectedId
       set({ homes, selectedId: homes.some((h) => h.id === sel) ? sel : homes[0].id })
-      return persist(homes)
+      return save(homes)
     }
     const mapHome = (id: string, fn: (h: Home) => Home): Home[] | null => {
       if (!get().homes.some((h) => h.id === id)) return null
@@ -726,17 +753,23 @@ export function createHomesStore(env: HomesEnv): UseBoundStore<StoreApi<HomesSta
         const sel =
           resolveHomeId({ homes: doc.homes, redirects }, selectedId) ?? pickSelected(doc.homes, env, redirects)
         // No write-back: the other window already saved this exact doc.
-        set({ homes: doc.homes, selectedId: sel, storageOk: true })
+        unsaved = false
+        lost = false
+        set({ homes: doc.homes, selectedId: sel, storageOk: true, startedAnew: false })
       },
 
       applySynced: (homes, redirects) => {
-        if (homes.length === 0) return
+        if (homes.length === 0 || !write(homes)) return false
+        unsaved = false
+        lost = false
         const { selectedId } = get()
         const sel = resolveHomeId({ homes, redirects }, selectedId) ?? pickSelected(homes, env, redirects)
-        set({ homes, redirects, selectedId: sel, storageOk: true })
-        persist(homes)
+        set({ homes, redirects, selectedId: sel, storageOk: true, startedAnew: false })
         if (sel !== selectedId) safeSet(env.session, HOMES_WINDOW_SELECTED_KEY, sel)
+        return true
       },
+
+      flush: () => !unsaved || save(get().homes),
 
       setRedirects: (redirects) => {
         const { homes, selectedId } = get()

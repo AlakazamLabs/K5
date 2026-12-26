@@ -704,8 +704,9 @@ export function putHomeAvatarOnAdd(hostKey: string, address: string, ws: ListedA
 
 /** Every address on every Home, or null when the store did not come from
  *  storage (P28: one storage error must never wipe the cache). */
-export function pruneKeepFrom(state: Pick<HomesState, 'homes' | 'storageOk'>): string[] | null {
-  if (!state.storageOk) return null
+export function pruneKeepFrom(state: Pick<HomesState, 'homes' | 'storageOk' | 'startedAnew'>): string[] | null {
+  // Nor does a list that started anew know all agents yet.
+  if (!state.storageOk || state.startedAnew) return null
   const keep = new Set<string>()
   for (const h of state.homes) for (const r of h.rows) keep.add(r.address)
   return [...keep].sort()

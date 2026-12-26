@@ -138,6 +138,7 @@ export function startHomesSync(): () => void {
         get: () => useHomeProjectsStore.getState().projects,
         ok: () => useHomeProjectsStore.getState().storageOk,
         applySynced: (list) => useHomeProjectsStore.getState().applySynced(list),
+        flush: () => useHomeProjectsStore.getState().flush(),
         subscribe: (fn) => useHomeProjectsStore.subscribe((s, prev) => {
           if (s.projects !== prev.projects) fn()
         }),

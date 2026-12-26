@@ -114,8 +114,11 @@ export interface ProjectsSource {
   /** False while this device's stored list is there but unreadable: sync
    *  leaves project items alone (no tombstones, no write back). */
   ok(): boolean
-  /** Write what sync says (never seen as a local edit). */
-  applySynced(list: AddedProject[]): void
+  /** Write what sync says (never seen as a local edit). False when it
+   *  couldn't be saved. */
+  applySynced(list: AddedProject[]): boolean
+  /** Is the list also saved (a failed save is tried again)? */
+  flush(): boolean
   /** A local edit happened. */
   subscribe(fn: () => void): () => void
 }
@@ -146,6 +149,9 @@ function statusOf(err: unknown): number | null {
   const s = (err as { status?: unknown } | null)?.status
   return typeof s === 'number' ? s : null
 }
+
+/** This computer couldn't save its copy (storage is full). */
+class NotSavedError extends Error {}
 
 const BACKOFF_MS = [2_000, 5_000, 15_000, 30_000, 60_000]
 
@@ -180,6 +186,9 @@ export class HomesSyncRunner {
   private debounce: unknown = null
   private retry: unknown = null
   private failures = 0
+  /** Is the state `load` gave on disk? If not, its device id is a new one
+   *  each time: nothing to register. */
+  private kept = true
   private unsub: (() => void) | null = null
   private status: HomesSyncStatus
 
@@ -201,17 +210,22 @@ export class HomesSyncRunner {
       raw = null
     }
     const st = parseSyncState(raw)
-    if (st) return st
+    if (st) {
+      this.kept = true
+      return st
+    }
     const fresh = emptySyncState(this.d.newDeviceId())
-    this.save(fresh)
+    this.kept = this.save(fresh)
     return fresh
   }
 
-  private save(st: SyncState): void {
+  private save(st: SyncState): boolean {
     try {
       this.d.kv?.setItem(HOMES_SYNC_STORAGE_KEY, JSON.stringify(st))
+      return true
     } catch (err) {
       console.warn('[homes-sync] state write failed:', err)
+      return false
     }
   }
 
@@ -238,18 +252,17 @@ export class HomesSyncRunner {
   start(): void {
     if (this.running) return
     this.running = true
-    if (this.d.store.getState().storageOk) {
-      // Local edits → queue → push. Our own applySynced is skipped.
-      const offHomes = this.d.store.subscribe((s, prev) => {
-        if (s.homes !== prev.homes && !this.applying) this.scheduleDiff()
-      })
-      const offProjects = this.d.projects?.subscribe(() => {
-        if (!this.applying) this.scheduleDiff()
-      })
-      this.unsub = () => {
-        offHomes()
-        offProjects?.()
-      }
+    // Local edits → queue → push. Our own applySynced is skipped. Also while
+    // the list can't be read: an edit writes a new one, and sync goes on.
+    const offHomes = this.d.store.subscribe((s, prev) => {
+      if (s.homes !== prev.homes && !this.applying) this.scheduleDiff()
+    })
+    const offProjects = this.d.projects?.subscribe(() => {
+      if (!this.applying) this.scheduleDiff()
+    })
+    this.unsub = () => {
+      offHomes()
+      offProjects?.()
     }
     void this.syncNow()
   }
@@ -324,8 +337,20 @@ export class HomesSyncRunner {
     return this.inflight
   }
 
+  /** Go on only while this computer's copy is saved, the groups and what sync
+   *  knows of them. What is known has to be on disk: after a restart, anything
+   *  known that is missing there reads as "the person deleted it". And a round
+   *  that can't be noted would start over at once, without end. */
+  private needSaved(ok: boolean): void {
+    if (!ok) throw new NotSavedError('This computer couldn’t save your groups')
+  }
+
   /** Queue whatever the local copy has that the state doesn't (sync). */
-  private queueLocal(st: SyncState): SyncState {
+  private queueLocal(): SyncState {
+    this.needSaved(this.d.store.getState().flush())
+    this.needSaved(this.d.projects?.flush() ?? true)
+    // Read only now: a list that has just started anew says so in it.
+    const st = this.load()
     if (!st.merged || !this.d.store.getState().storageOk) return st
     const { state, changes } = diffLocal(
       this.d.store.getState().homes,
@@ -338,7 +363,7 @@ export class HomesSyncRunner {
       // An unreadable local list says nothing about what the person removed.
       this.readableProjects(),
     )
-    if (changes.length) this.save(state)
+    if (changes.length) this.needSaved(this.save(state))
     return changes.length ? state : st
   }
 
@@ -349,7 +374,8 @@ export class HomesSyncRunner {
     return src && src.ok() ? src.get() : undefined
   }
 
-  /** Write the known items back into the Homes store (sync, no await). */
+  /** Write the known items back into the Homes store (sync, no await);
+   *  before the state that knows them is saved. */
   private applyLocal(st: SyncState): void {
     const src = this.d.projects
     // An unreadable stored list stays on disk untouched (as Homes' does).
@@ -359,7 +385,7 @@ export class HomesSyncRunner {
       if (JSON.stringify(next) !== JSON.stringify(prev)) {
         this.applying = true
         try {
-          src.applySynced(next)
+          this.needSaved(src.applySynced(next))
         } finally {
           this.applying = false
         }
@@ -375,7 +401,7 @@ export class HomesSyncRunner {
     if (JSON.stringify(homes) === JSON.stringify(s.homes) && sameRedirects) return
     this.applying = true
     try {
-      s.applySynced(homes, st.redirects)
+      this.needSaved(s.applySynced(homes, st.redirects))
     } finally {
       this.applying = false
     }
@@ -387,8 +413,11 @@ export class HomesSyncRunner {
     if (control.epoch !== st.epoch) {
       // "Sync again": re-register and run the union again.
       st = { ...st, epoch: control.epoch, removed: false, merged: false }
-      this.save(st)
       this.registeredEpoch = null
+      if (!this.save(st)) {
+        this.failed(new NotSavedError('This computer couldn’t save your groups'))
+        return
+      }
     }
     if (!control.enabled) {
       this.setStatus({ phase: 'off', error: null }, st)
@@ -402,6 +431,9 @@ export class HomesSyncRunner {
       this.setStatus({ phase: 'unsupported', error: null }, st)
       return
     }
+    // An edit that couldn't be saved is tried again here: it may be the new
+    // list that ends this.
+    this.d.store.getState().flush()
     if (!this.d.store.getState().storageOk) {
       // A storage error: never sync an in-memory seed over real Homes.
       this.setStatus({ phase: 'error', error: 'Your groups couldn’t be read on this computer' }, st)
@@ -409,6 +441,7 @@ export class HomesSyncRunner {
     }
     this.setStatus({ phase: 'syncing', error: null }, st)
     try {
+      this.needSaved(this.kept)
       if (this.registeredEpoch !== control.epoch) {
         await this.d.transport.register(st.deviceId, this.d.device.name, this.d.device.platform)
         this.registeredEpoch = control.epoch
@@ -418,6 +451,8 @@ export class HomesSyncRunner {
         const pull = parsePullAnswer(await this.d.transport.pull(st.deviceId, null))
         this.learn(pull)
         // Sync section: no await from here to the store write.
+        this.needSaved(this.d.store.getState().flush())
+        this.needSaved(this.d.projects?.flush() ?? true)
         const merged = firstSync(
           this.d.store.getState().homes,
           pull,
@@ -430,10 +465,15 @@ export class HomesSyncRunner {
           this.readableProjects() ?? [],
         )
         st = merged.state
-        this.save(st)
         this.applyLocal(st)
+        this.needSaved(this.save(st))
       }
-      st = this.queueLocal(this.load())
+      st = this.queueLocal()
+      if (!st.merged) {
+        // Room came back for a list that starts anew: the next round joins.
+        this.again = true
+        return
+      }
       // Push the outbox, then catch up.
       const sent = Object.values(st.outbox)
       let fullNext = false
@@ -441,17 +481,23 @@ export class HomesSyncRunner {
         const ans = (await this.d.transport.push(st.deviceId, sent)) as { rejected?: Array<{ item: unknown; reason?: unknown }> }
         const acked = ackPush(this.load(), sent, Array.isArray(ans?.rejected) ? ans.rejected : [])
         fullNext = acked.needsFullPull
-        this.save(acked.state)
+        this.needSaved(this.save(acked.state))
       }
       st = this.load()
       const raw = await this.d.transport.pull(st.deviceId, fullNext ? null : st.cursor)
       const pull: PullAnswer = parsePullAnswer(raw)
       this.learn(pull)
       // Sync section: capture edits made during the awaits, then merge.
-      st = this.queueLocal(this.load())
+      st = this.queueLocal()
+      if (!st.merged) {
+        // A lost list started anew meanwhile (lib/homes-sync-rejoin.ts): this
+        // answer would go over it. The next round joins them.
+        this.again = true
+        return
+      }
       st = applyPull(st, pull, this.d.now())
-      this.save(st)
       this.applyLocal(st)
+      this.needSaved(this.save(st))
       // Anything queued while we were away (or by the merge) goes next round.
       if (Object.keys(st.outbox).length) this.again = true
       this.failures = 0
@@ -473,14 +519,19 @@ export class HomesSyncRunner {
         this.setStatus({ phase: 'unsupported', error: null })
         return
       }
-      const delay = BACKOFF_MS[Math.min(this.failures, BACKOFF_MS.length - 1)]
-      this.failures++
-      this.setStatus({
-        phase: status === null ? 'offline' : 'error',
-        error: err instanceof Error ? err.message : String(err),
-      })
-      if (this.running) this.later('retry', () => void this.syncNow(), delay)
+      this.failed(err)
     }
+  }
+
+  /** Say what went wrong and try again, later each time. */
+  private failed(err: unknown): void {
+    const delay = BACKOFF_MS[Math.min(this.failures, BACKOFF_MS.length - 1)]
+    this.failures++
+    this.setStatus({
+      phase: statusOf(err) === null && !(err instanceof NotSavedError) ? 'offline' : 'error',
+      error: err instanceof Error ? err.message : String(err),
+    })
+    if (this.running) this.later('retry', () => void this.syncNow(), delay)
   }
 
   private learn(pull: PullAnswer): void {

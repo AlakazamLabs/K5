@@ -476,3 +476,24 @@ describe('Homes store — sync results and merge redirects', () => {
     expect(followHomeRedirects({ a: 'b', b: 'a' }, 'a')).toBe('a')
   })
 })
+
+describe('a list renamed at start', () => {
+  it('that couldn’t be saved is saved later, not taken for saved', () => {
+    const local = new MemStorage()
+    local.setItem(HOMES_STORAGE_KEY, JSON.stringify({ version: 1, homes: [{ id: 'h', name: 'Bakery', rows: [{ address: 'anna::box.lan', workspaceId: null, label: 'Anna' }] }] }))
+    let full = true
+    const kv = {
+      getItem: (k: string) => local.getItem(k),
+      setItem: (k: string, v: string) => {
+        if (full && k === HOMES_STORAGE_KEY) throw new Error('QuotaExceededError')
+        local.setItem(k, v)
+      },
+    }
+    const s = createHomesStore({ local: kv, session: new MemStorage(), newId: ids(), savedHosts: () => [{ hostname: 'box.lan', port: 80, secure: false }] as never })
+    expect(s.getState().homes[0].rows[0].address).toBe('anna::box.lan:80')
+    expect(s.getState().flush()).toBe(false)
+    full = false
+    expect(s.getState().flush()).toBe(true)
+    expect(local.getItem(HOMES_STORAGE_KEY)).toContain('anna::box.lan:80')
+  })
+})

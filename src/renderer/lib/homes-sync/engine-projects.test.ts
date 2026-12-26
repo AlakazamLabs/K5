@@ -43,9 +43,13 @@ class Projects implements ProjectsSource {
   ok(): boolean {
     return this.readable
   }
-  applySynced(list: AddedProject[]): void {
+  applySynced(list: AddedProject[]): boolean {
     this.applied += 1
     this.list = list
+    return true
+  }
+  flush(): boolean {
+    return true
   }
   subscribe(fn: () => void): () => void {
     this.fns.add(fn)

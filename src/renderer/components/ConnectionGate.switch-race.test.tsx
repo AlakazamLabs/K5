@@ -211,7 +211,7 @@ describe('a switch while the last server\'s answer is on its way', () => {
     server.kinds = ['home', 'row', 'person', 'channel', 'project']
     const runner = new HomesSyncRunner({
       store,
-      projects: { get: () => projects, ok: () => true, applySynced: (l) => { projects = [...l] }, subscribe: () => () => undefined },
+      projects: { get: () => projects, ok: () => true, applySynced: (l) => { projects = [...l]; return true }, flush: () => true, subscribe: () => () => undefined },
       transport: server.transport(),
       kv,
       addresses: { toWire: toWireAddress, fromWire: (a) => fromWireAddress(a) },

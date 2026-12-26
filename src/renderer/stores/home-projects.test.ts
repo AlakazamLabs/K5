@@ -1,8 +1,8 @@
 // The person's list of projects added to Home (H2): what a stored copy
 // reads as, and which addresses are ever kept.
 
-import { describe, it, expect } from 'vitest'
-import { parseAddedProjectAddress, projectServerFits, readHomeProjectsDoc } from './home-projects'
+import { describe, it, expect, vi } from 'vitest'
+import { HOME_PROJECTS_STORAGE_KEY, useHomeProjectsStore, parseAddedProjectAddress, projectServerFits, readHomeProjectsDoc } from './home-projects'
 
 describe('added project addresses', () => {
   it('keep a server id or a host key; drop a URL, a login, a path or a query', () => {
@@ -46,5 +46,31 @@ describe('the stored list', () => {
     expect(readHomeProjectsDoc('{nope')).toEqual({ ok: false, projects: [] })
     expect(readHomeProjectsDoc(JSON.stringify({ version: 2, projects: [] }))).toEqual({ ok: false, projects: [] })
     expect(readHomeProjectsDoc(JSON.stringify({ version: 1 }))).toEqual({ ok: false, projects: [] })
+  })
+})
+
+describe('the list couldn’t be saved', () => {
+  it('sync’s list is refused whole, an edit stays here and is saved later', () => {
+    const s = useHomeProjectsStore
+    const saved = new Map<string, string>()
+    let full = false
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => saved.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (full) throw new Error('QuotaExceededError')
+        saved.set(k, v)
+      },
+    })
+    expect(s.getState().applySynced([{ address: 'g1::studio.k2.dev', label: 'Site' }])).toBe(true)
+    full = true
+    expect(s.getState().applySynced([])).toBe(false)
+    expect(s.getState().projects).toHaveLength(1)
+    s.getState().add([{ address: 'g2::studio.k2.dev', label: 'Two' }])
+    expect(s.getState().projects).toHaveLength(2)
+    expect(s.getState().flush()).toBe(false)
+    full = false
+    expect(s.getState().flush()).toBe(true)
+    expect(saved.get(HOME_PROJECTS_STORAGE_KEY)).toContain('g2::studio.k2.dev')
+    vi.unstubAllGlobals()
   })
 })

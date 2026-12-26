@@ -17,8 +17,11 @@
 
 import { create } from 'zustand'
 import { parseAddedProjectAddress } from '@/lib/added-project-address'
+import { joinAnew, knowsProjects } from '@/lib/homes-sync-rejoin'
 
 export const HOME_PROJECTS_STORAGE_KEY = 'k2.homeProjects.v1'
+/** Homes sync's state (`HOMES_SYNC_STORAGE_KEY`, stores/homes.ts). */
+const SYNC_KEY = 'k2.homes.sync.v1'
 
 export interface AddedProject {
   /** `<group id>::<hostKey>` (local form). */
@@ -77,17 +80,25 @@ export function readHomeProjectsDoc(raw: string | null): { ok: boolean; projects
 
 function read(): { ok: boolean; projects: AddedProject[] } {
   try {
-    return readHomeProjectsDoc(storage()?.getItem(HOME_PROJECTS_STORAGE_KEY) ?? null)
+    const raw = storage()?.getItem(HOME_PROJECTS_STORAGE_KEY) ?? null
+    // None saved, but sync knows some: the list was lost, not emptied. Sync
+    // joins, which brings it back; if that can't be noted, it stays away.
+    if (raw === null && knowsProjects(storage(), SYNC_KEY)) return { ok: joinAnew(storage(), SYNC_KEY), projects: [] }
+    return readHomeProjectsDoc(raw)
   } catch {
     return { ok: false, projects: [] }
   }
 }
 
-function write(projects: AddedProject[]): void {
+function write(projects: AddedProject[]): boolean {
+  const kv = storage()
+  if (!kv) return false
   try {
-    storage()?.setItem(HOME_PROJECTS_STORAGE_KEY, JSON.stringify({ version: 1, projects } satisfies HomeProjectsDoc))
+    kv.setItem(HOME_PROJECTS_STORAGE_KEY, JSON.stringify({ version: 1, projects } satisfies HomeProjectsDoc))
+    return true
   } catch (err) {
     console.warn('[home-projects] write failed:', err)
+    return false
   }
 }
 
@@ -110,16 +121,34 @@ export interface HomeProjectsState {
    *  the saved label (it syncs on the next Homes push). False when it's
    *  gone or already that. */
   relabel(address: string, label: string): boolean
-  /** Homes sync wrote the person's list (never re-queued as an edit). */
-  applySynced(list: readonly AddedProject[]): void
+  /** Homes sync wrote the person's list (never re-queued as an edit).
+   *  False when it couldn't be saved: then nothing changes here either. */
+  applySynced(list: readonly AddedProject[]): boolean
+  /** Another window saved the list. A missing or unreadable one is no word
+   *  from the person: what this window has stays, as with the groups. */
+  applyExternal(raw: string | null): void
+  /** Is the list also saved? A failed save is tried again. */
+  flush(): boolean
 }
 
 export const useHomeProjectsStore = create<HomeProjectsState>((set, get) => {
+  /** The last edit couldn't be saved: this window is ahead of storage. */
+  let unsaved = false
+  /** What is on disk couldn't be read. The first save over it starts a new
+   *  list: sync joins, never compares (lib/homes-sync-rejoin.ts). */
+  let lost = false
+  const save = (projects: AddedProject[]): boolean => {
+    if ((lost && !joinAnew(storage(), SYNC_KEY)) || !write(projects)) return false
+    lost = false
+    if (!get().storageOk) set({ storageOk: true })
+    return true
+  }
   const commit = (projects: AddedProject[]): void => {
-    write(projects)
-    set({ projects, storageOk: true })
+    set({ projects })
+    unsaved = !save(projects)
   }
   const first = read()
+  lost = !first.ok
   return {
     projects: first.projects,
     storageOk: first.ok,
@@ -178,8 +207,23 @@ export const useHomeProjectsStore = create<HomeProjectsState>((set, get) => {
     },
     applySynced(list) {
       const next = list.filter(valid).map((p) => ({ address: p.address, label: p.label }))
-      if (JSON.stringify(next) === JSON.stringify(get().projects)) return
-      commit(next)
+      if (JSON.stringify(next) === JSON.stringify(get().projects)) return true
+      if (!save(next)) return false
+      unsaved = false
+      set({ projects: next, storageOk: true })
+      return true
+    },
+    applyExternal(raw) {
+      const doc = readHomeProjectsDoc(raw)
+      if (raw === null || !doc.ok) return
+      unsaved = false
+      lost = false
+      if (get().storageOk && JSON.stringify(doc.projects) === JSON.stringify(get().projects)) return
+      set({ projects: doc.projects, storageOk: true })
+    },
+    flush() {
+      if (unsaved) unsaved = !save(get().projects)
+      return !unsaved
     },
   }
 })
@@ -187,11 +231,6 @@ export const useHomeProjectsStore = create<HomeProjectsState>((set, get) => {
 // Other windows: the shared list changed.
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (e) => {
-    if (e.key !== HOME_PROJECTS_STORAGE_KEY) return
-    const doc = readHomeProjectsDoc(e.newValue)
-    const cur = useHomeProjectsStore.getState()
-    if (doc.ok !== cur.storageOk || JSON.stringify(doc.projects) !== JSON.stringify(cur.projects)) {
-      useHomeProjectsStore.setState({ projects: doc.projects, storageOk: doc.ok })
-    }
+    if (e.key === HOME_PROJECTS_STORAGE_KEY) useHomeProjectsStore.getState().applyExternal(e.newValue)
   })
 }
