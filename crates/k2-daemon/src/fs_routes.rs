@@ -1949,6 +1949,8 @@ fn handle_skin_upload_binary(body: &[u8], pass: &SkinPass) -> CliResponse {
     if filename.is_empty() {
         return CliResponse::bad_request("Missing 'filename' parameter");
     }
+    // The name the file is saved under.
+    let filename = k2_core::fs_guest_upload::final_name(&filename);
     let b64 = match v.get("base64").and_then(|x| x.as_str()) {
         Some(s) => s,
         None => return CliResponse::bad_request("Missing 'base64' parameter"),
