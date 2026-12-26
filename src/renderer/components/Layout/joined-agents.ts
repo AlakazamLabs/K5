@@ -11,6 +11,9 @@
 //     keyboard is in it (`busy`), nothing changes: an answered one stays,
 //     without its ring, and a new one waits, as it would push the list under
 //     it down. So a press aimed at a picture lands on that agent.
+//   - Hidden, the sidebar that slides in from the edge has them too
+//     (EdgePeek.tsx): there everything is held from its first frame to its
+//     last, so nothing changes while it is drawn.
 //   - One that comes to the rail some other way (its group is picked, it
 //     becomes active) goes the same way, once the pointer has left. One that
 //     is pinned, retired or removed is out at once.
@@ -71,7 +74,7 @@ function usePlaces(on: boolean): { rest: readonly { id: string; path: string }[]
   }, [on, projects, grouped, group, active, folded])
 }
 
-/** React: who has joined. `on`: the Server view's rail. `still`: with reduced
+/** React: who has joined. `on`: the Server view, collapsed. `still`: with reduced
  *  motion nothing fades, an answered one just goes. */
 export function useJoinedAgents(o: { on: boolean; busy: boolean; still: boolean }): JoinedNow {
   const { rest, shown } = usePlaces(o.on)

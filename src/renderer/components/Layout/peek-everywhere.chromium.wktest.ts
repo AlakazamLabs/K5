@@ -54,6 +54,7 @@ const STUBS: Record<string, string> = {
   '@/lib/desktop-mode/sidebar-tiles': `export const TILE_OPEN_EXTRA_PX = 8`,
   '@/stores/sidebar-tiles-extra': `export const useSidebarTilesExtraStore = { getState: () => ({ set: () => {} }) }`,
   './edge-peek-needs-you': `export const useNeedsYouNames = () => ''; export const needsYouTip = () => undefined`,
+  './joined-agents': `export const useJoinedAgents = () => ({ ids: [], leaving: [], asking: false })`,
   '@/lib/page-layers': `export const setPageStrip = () => {}`,
   // Hidden is the style measured here; the pictures rail has its own page.
   './collapsed-style': `export const useCollapsedStyle = () => 'hidden'; export const collapsedHidesSidebar = () => true`,

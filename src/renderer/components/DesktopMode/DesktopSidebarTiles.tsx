@@ -66,7 +66,7 @@ import { usePinGlide } from '@/components/Sidebar/use-pin-glide'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useSidebarOver } from '@/components/Layout/sidebar-over'
 import { JoinedPictures } from '@/components/Sidebar/JoinedPictures'
-import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
+import { useJoined } from '@/components/Layout/pictures-rail-context'
 import { AgentTile, useWidth } from './SidebarTile'
 
 type Zone = 'pinned' | 'unpinned'
@@ -236,9 +236,9 @@ export function DesktopSidebarTiles(): React.JSX.Element {
   const all = useMemo(() => [...pinned.map((p) => ({ p, zone: 'pinned' as Zone })), ...rest.map((p) => ({ p, zone: 'unpinned' as Zone }))], [pinned, rest])
   // The grid: the first nine of the whole list (or of the group's, by the
   // switch); under the bar, the group's agents the grid doesn't show.
-  // In the pictures rail, those that have joined because they need you: under
+  // Over the page, those that have joined because they need you: under
   // the tiles, unless they have one, and not in the rows too.
-  const joined = usePicturesRail()?.joined?.ids
+  const joined = useJoined()?.ids
   const { grid, rows } = useMemo(() => {
     const wholeAll = [...whole.pinned.map((p) => ({ p, zone: 'pinned' as Zone })), ...whole.rest.map((p) => ({ p, zone: 'unpinned' as Zone }))]
     const tiles = (TILES_FOLLOW_FOCUS_GROUP ? all : wholeAll).slice(0, GRID_COUNT)

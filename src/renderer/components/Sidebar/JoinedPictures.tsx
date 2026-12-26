@@ -2,7 +2,8 @@
 // (Layout/joined-agents.ts says who), under a "Needs you" caption: slim, their
 // pictures under the last pin; slid out, whole rows at the same place, or
 // under the tiles (DesktopMode/DesktopSidebarTiles.tsx; `except`: those that
-// have a tile there). Slim, a short rule stands where the caption is. The
+// have a tile there). Hidden, the sidebar slid in from the edge has the same
+// block (EdgePeek.tsx). Slim, a short rule stands where the caption is. The
 // words go once everybody in it is answered; the room stays. They keep
 // to the list's visible part however far it is scrolled, and with more of them
 // than fit they scroll by themselves (Layout/pictures-rail.css). Each fades in
@@ -10,7 +11,7 @@
 
 import { useId, useLayoutEffect, useRef } from 'react'
 import type { useProjectsStore } from '@/stores/projects'
-import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
+import { useJoined } from '@/components/Layout/pictures-rail-context'
 import { RailRule } from '@/components/Layout/RailRule'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { ROW_CAPTION_CLASS } from '@/components/Home/groups/HomeRowCaption'
@@ -32,7 +33,7 @@ export function JoinedPictures({
   onContextMenu: (e: React.MouseEvent, projectId: string) => void
   except?: readonly string[]
 }): React.JSX.Element {
-  const joined = usePicturesRail()?.joined
+  const joined = useJoined()
   const reduced = useReducedMotion()
   const box = useRef<HTMLDivElement>(null)
   const rows = useRef<HTMLDivElement>(null)

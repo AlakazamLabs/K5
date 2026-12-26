@@ -39,7 +39,7 @@ import { workingAgents } from '@/lib/agent-retire'
 import RetiredAgents from './RetiredAgents'
 import { ScrollEdgeFrame } from '@/components/ui/ScrollEdgeFade'
 import { useTip } from '@/lib/tip'
-import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
+import { useJoined, usePicturesRail } from '@/components/Layout/pictures-rail-context'
 import { useWorkspaceThreadUnread } from '@/stores/unread'
 import { JoinedPictures } from './JoinedPictures'
 import { ServerNavFooter, ServerRailFoot } from './ServerNavFooter'
@@ -578,7 +578,8 @@ export default function Sidebar(): React.JSX.Element {
 
   // One that has joined the pins in the rail is there and not here too, until
   // it goes back (Layout/joined-agents.ts).
-  const joinedIds = rail?.joined?.ids
+  const joined = useJoined()
+  const joinedIds = joined?.ids
   const listed = useMemo(
     () => (joinedIds?.length ? filteredProjects.filter((p) => !joinedIds.includes(p.id)) : filteredProjects),
     [filteredProjects, joinedIds],
@@ -765,6 +766,8 @@ export default function Sidebar(): React.JSX.Element {
       <NavRowDivider />
     </div>
   )
+  // Those that are nowhere else here and need you now.
+  const joinedBlock = joined && <JoinedPictures projects={projects} activeProjectId={activeProjectId} onContextMenu={handleContextMenu} />
   const add = { addWorkspace: () => void handleAddProject(), disabled: !focusGroupsEnabled && projects.length >= 15 }
 
   return (
@@ -795,16 +798,18 @@ export default function Sidebar(): React.JSX.Element {
         </div>
       )}
 
+      {!rail && hasPins && joinedBlock}
+
       {/* Focus Group Selector (replaces branding area). */}
       {!(rail && hasPins) && <FocusGroupSelector topRow={!over && !hasPins} />}
 
       {/* Workspace list */}
       <AgentsList inRail={!!rail}>
+        {!rail && !hasPins && joinedBlock}
         {rail && (
           <>
             {hasPins && pinnedBody}
-            {/* Those that are nowhere else here and need you now. */}
-            <JoinedPictures projects={projects} activeProjectId={activeProjectId} onContextMenu={handleContextMenu} />
+            {joinedBlock}
             {hasPins && (
               <div className="relative" data-rail-section-head="">
                 {listed.length > 0 && <RailRule place="section" />}

@@ -28,6 +28,7 @@ vi.mock('./NavTile', () => ({
 vi.mock('./edge-peek-needs-you', () => ({
   useNeedsYouNames: () => names.value,
   needsYouTip: (n: string) => (n ? `Needs you: ${n}` : undefined),
+  useIdsNeedingYou: () => '',
 }))
 vi.mock('@/lib/page-layers', () => ({
   setPageStrip: (id: string, rect: unknown) => strips.calls.push([id, rect]),

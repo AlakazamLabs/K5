@@ -39,7 +39,7 @@ import { HOLD_KINDS, edgeSample, isAgentPick, usePeekPick, usePeekClosers, usePe
 import { NavTile } from './NavTile'
 import { GapEdgeLayer } from './GapEdge'
 import { RailPinButton } from './ShowSidebarButton'
-import { PicturesRailContext } from './pictures-rail-context'
+import { JoinedContext, PicturesRailContext } from './pictures-rail-context'
 import { useJoinedAgents } from './joined-agents'
 import { PictureFlight, pictureOwner } from './picture-flight'
 import { overlayClaims, subscribeOverlayClaims, useBrowserOverlay } from '@/lib/browser-overlay'
@@ -441,7 +441,7 @@ export function PicturesRail({
   }, [])
 
   const slim = !open
-  const context = useMemo(() => ({ slim, joined }), [slim, joined])
+  const context = useMemo(() => ({ slim }), [slim])
   const vars = {
     '--rail-pictures-w': `${PICTURES_RAIL_PX}px`,
     '--rail-open-w': `${width}px`,
@@ -531,9 +531,11 @@ export function PicturesRail({
             <div ref={hostRef} data-rail-host="">
               <RailPinButton />
               <PicturesRailContext.Provider value={context}>
+              <JoinedContext.Provider value={joined}>
                 <div ref={innerRef} data-rail-inner="" data-rail-slim={slim ? '' : undefined}>
                   <GapEdgeLayer value={null}>{children(slim)}</GapEdgeLayer>
                 </div>
+              </JoinedContext.Provider>
               </PicturesRailContext.Provider>
             </div>
           </NavTile>

@@ -90,7 +90,8 @@ const ENTRY = `
     useActiveStore.setState({ activeProjectIds: new Set(active) })
     window.elsewhere = () => useHomesStore.setState((s) => ({ homes: s.homes.map((g) => g.id === 'g' ? { ...g, rows: [{ address: 'ledger::harbor.example.k2.dev', workspaceId: 'r1', label: 'ledger', pinOrder: 'a' }, ...g.rows] } : g) }))
     window.setup = () => useFirstRunStore.setState({ entries: { [here().id]: { doc: { enabled: true, hidden: false, finished: false, rows: [{ id: 'tunnel', state: 'done' }, { id: 'phone', state: 'todo' }, { id: 'tour', state: 'todo' }] }, error: null } } })
-    window.widen = (width) => useSidebarStore.setState({ width })
+    window.hide = () => useCollapsedStyleStore.setState({ style: 'hidden' })
+  window.widen = (width) => useSidebarStore.setState({ width })
     window.group = (id) => useFocusGroupsStore.setState({ activeFocusGroupId: id })
     useHomesStore.setState({ homes: [{ id: 'g', name: 'Studio', icon: null, rows: projects.map((p, i) => ({ address: p.handle + '::local', workspaceId: p.id, label: p.name, ...(i < pins ? { pinOrder: 'a' + i } : {}) })) }, ...Array.from({ length: groups - 1 }, (_, i) => ({ id: 'h' + i, name: 'Home ' + i, icon: ['star', 'heart', 'flag'][i % 3], rows: [] }))], selectedId: 'g' })
     __seedActivityForTests(here(), { workspaces: [{ projectId: 'p0', workspacePath: null, display: 'waiting', counts: { ...counts, waiting: 1 }, since: null }] })
@@ -1758,6 +1759,78 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       await page.close()
     }
   })
+
+  for (const tiles of [false, true])
+    it(`guard: hidden, slid in from the edge (${tiles ? 'tiles' : 'a list'}): who needs you and is nowhere else stands under "Needs you", over the group picker, once; held while it is drawn, gone after; kept open there is no such block, nor on the way there or back`, async () => {
+      const page = await open({ view: 'server', tiles, pins: 2, away: ['p10', 'p11'], agents: 12 })
+      type W = { needs: (ids: string[]) => void; hide: () => void; collapse: (on: boolean) => void }
+      const needs = (ids: string[]): Promise<void> => page.evaluate((ids) => (window as unknown as W).needs(['', ...ids]), ids)
+      await page.evaluate(() => (window as unknown as W).hide())
+      await needs(['p10'])
+      const slideIn = async (): Promise<void> => {
+        await page.mouse.move(600, 400)
+        await page.mouse.move(4, 400, { steps: 4 })
+        await page.waitForTimeout(40)
+        await page.mouse.move(4, 401)
+        await page.waitForSelector('[data-edge-peek-panel][data-shown]')
+        await page.mouse.move(60, 400, { steps: 3 })
+        await page.waitForTimeout(500)
+      }
+      const away = async (): Promise<void> => {
+        await page.mouse.move(900, 400, { steps: 3 })
+        await page.waitForFunction(() => !document.querySelector('[data-edge-peek-box]'))
+      }
+      const now = (): Promise<unknown> =>
+        page.evaluate(() => {
+          const root = document.querySelector('[data-edge-peek-box]')!
+          const y = (e: Element | null): number => e?.getBoundingClientRect().y ?? NaN
+          const block = root.querySelector('[data-rail-joined]')
+          const rows = Array.from(root.querySelectorAll('[data-rail-joined-agent]'))
+          const caption = root.querySelector('[data-rail-joined-caption]')
+          const lastPin = Array.from(root.querySelectorAll('[data-project-id="p1"]')).filter((e) => !e.closest('[data-active-bar]')).at(-1)!
+          return {
+            who: rows.map((r) => r.getAttribute('data-rail-joined-agent')),
+            seen: rows.every((r) => r.getBoundingClientRect().height >= 32),
+            words: caption && !caption.hasAttribute('data-answered') ? caption.textContent!.trim() : null,
+            once: rows.every((r) => root.querySelectorAll(`[data-nav-row][data-project-id="${r.getAttribute('data-rail-joined-agent')}"]`).length === 1),
+            between: block ? y(lastPin) < y(block) && y(block) < y(root.querySelector('[data-nav-picker-row]')) : null,
+          }
+        })
+      const there = { who: ['p10'], seen: true, words: 'Needs you', once: true, between: true }
+      const none = { who: [], seen: true, words: null, once: true, between: null }
+      await slideIn()
+      expect(await now()).toEqual(there)
+      // Answered, and another one asks, while it is drawn: nothing moves.
+      await needs(['p11'])
+      await page.waitForTimeout(300)
+      expect(await now()).toEqual({ ...there, words: null })
+      await away()
+      await slideIn()
+      expect(await now()).toEqual({ ...there, who: ['p11'] })
+      // Kept open: no block. Then closed again: none slides away either.
+      const frames = (on: boolean): Promise<number[]> =>
+        page.evaluate(async (on) => {
+          const seen: number[] = []
+          ;(window as unknown as W).collapse(on)
+          for (let i = 0; i < 50; i++) {
+            await new Promise((r) => requestAnimationFrame(r))
+            seen.push(document.querySelectorAll('[data-rail-joined-agent]').length)
+          }
+          return seen
+        }, on)
+      expect((await frames(false)).at(-1)).toBe(0)
+      await page.mouse.move(900, 400)
+      expect(new Set(await frames(true))).toEqual(new Set([0]))
+      // From closed straight to kept open: none on the way.
+      await page.waitForFunction(() => !document.querySelector('[data-edge-peek-box]'))
+      expect(new Set(await frames(false))).toEqual(new Set([0]))
+      await frames(true)
+      await needs([])
+      await page.waitForFunction(() => !document.querySelector('[data-edge-peek-box]'))
+      await slideIn()
+      expect(await now()).toEqual(none)
+      await page.close()
+    })
 
   it('guard: » pressed over the slid-out Server list: it opens for good, its lists glide up from where they were, and nothing under the pointer opens; with reduced motion they are there at once', async () => {
     for (const reduced of [false, true]) {

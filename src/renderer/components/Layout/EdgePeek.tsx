@@ -44,6 +44,8 @@ import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useTip } from '@/lib/tip'
 import { SHOW_SIDEBAR_LABEL } from './show-sidebar-label'
 import './edge-peek.css'
+import { useJoinedAgents } from './joined-agents'
+import { JoinedContext } from './pictures-rail-context'
 
 /** After the slide out (the slowest Style's medium motion is 220ms). */
 const UNMOUNT_FALLBACK_MS = 400
@@ -79,7 +81,7 @@ export interface PeekMotion {
   onPinned?: () => void
 }
 
-export function EdgePeek({ width, children, fromOpen = false, pin = false, onPinned }: { width: number; children: ReactNode } & PeekMotion): React.JSX.Element {
+export function EdgePeek({ width, view = 'home', children, fromOpen = false, pin = false, onPinned }: { width: number; view?: 'server' | 'home'; children: ReactNode } & PeekMotion): React.JSX.Element {
   const onScreen = useDesktopOnScreen()
   const overview = useDesktopOverviewStore((s) => s.open)
   const front = onScreen && !overview
@@ -90,7 +92,7 @@ export function EdgePeek({ width, children, fromOpen = false, pin = false, onPin
   return (
     <div data-edge-peek="" style={{ zIndex: EDGE_PEEK_Z }}>
       {front ? (
-        <EdgePeekLive width={width} fromOpen={fromOpen} pin={pin} onPinned={onPinned}>
+        <EdgePeekLive width={width} view={view} fromOpen={fromOpen} pin={pin} onPinned={onPinned}>
           {children}
         </EdgePeekLive>
       ) : null}
@@ -98,7 +100,7 @@ export function EdgePeek({ width, children, fromOpen = false, pin = false, onPin
   )
 }
 
-function EdgePeekLive({ width: savedWidth, children, fromOpen = false, pin = false, onPinned }: { width: number; children: ReactNode } & PeekMotion): React.JSX.Element {
+function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin = false, onPinned }: { width: number; view: 'server' | 'home'; children: ReactNode } & PeekMotion): React.JSX.Element {
   const tip = useTip()
   const names = useNeedsYouNames()
   const reduced = useReducedMotion()
@@ -114,6 +116,14 @@ function EdgePeekLive({ width: savedWidth, children, fromOpen = false, pin = fal
   const [open, setOpen] = useState(false)
   const [mounted, setMounted] = useState(arrive)
   const [shown, setShown] = useState(arrive)
+  // Who the line speaks for and the sidebar shows nowhere else, held while it
+  // is drawn (joined-agents.ts). Not while it takes the kept-open sidebar's
+  // place or gives it back, which has no such block: nothing in it jumps.
+  const joined = useJoinedAgents({ on: view === 'server', busy: mounted, still: true })
+  const [block, setBlock] = useState(!arrive)
+  useLayoutEffect(() => {
+    if (!mounted) setBlock(!pin)
+  }, [mounted, pin])
   // Shown and at rest (the slide in has ended): opening to stay may end.
   const [still, setStill] = useState(false)
   // Closed under a resting pointer: the zone and the panel don't open it
@@ -369,7 +379,7 @@ function EdgePeekLive({ width: savedWidth, children, fromOpen = false, pin = fal
             announceDesktopWindowMoved()
           }}
         >
-          {children}
+          <JoinedContext.Provider value={block && view === 'server' ? joined : null}>{children}</JoinedContext.Provider>
         </PeekBox>
       )}
     </>

@@ -24,6 +24,7 @@ const renderer = resolve(__dirname, '../..')
  *  box, its rules, the resize edge and the zoom helpers are the real ones. */
 const STUBS: Record<string, string> = {
   './edge-peek-needs-you': `export const useNeedsYouNames = () => ''; export const needsYouTip = () => undefined`,
+  './joined-agents': `export const useJoinedAgents = () => ({ ids: [], leaving: [], asking: false })`,
   '@/lib/page-layers': `export const setPageStrip = () => {}`,
   '@/stores/sidebar': `export const isSidebarResizing = () => false`,
   '@/lib/home-pick': `export const useHomePick = () => {}`,
