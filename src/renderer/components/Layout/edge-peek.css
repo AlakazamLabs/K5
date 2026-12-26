@@ -63,34 +63,66 @@
   }
 }
 
-/* Touch has no hover (and a touch screen beside a pointer has a coarse
-   one): a small handle at the edge, half way down the zone, opens it. */
+/* The handle: a small button at the edge, half way down the zone, that
+   opens it. It is always there for the keyboard and screen readers, in the
+   tab order where the sidebar would be (before the page).
+   - Where something can hover it is hidden at rest, kept focusable (not
+     display: none) and taking no pointer, so it takes nothing from the page
+     or the zone; while it has keyboard focus it is drawn in full.
+   - Touch has no hover (and a touch screen beside a pointer has a coarse
+     one): drawn and pressable at rest.
+   - While the sidebar is open over the page it is hidden again (focus goes
+     back to it when Esc closes the sidebar). */
 [data-edge-peek-handle] {
-  display: none;
+  position: fixed;
+  left: 0;
+  top: 50%;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  /* No edge, and Terminal's cut corners (data-k2-chamfer) draw none. */
+  border: 0 solid transparent;
+  /* The focus ring takes the look's shape: a pill in Glass (k2-focus
+     follows the radius), cut corners in Terminal (the chamfer's ring). */
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  opacity: 0;
+  white-space: nowrap;
+  background: transparent;
+  pointer-events: none;
+}
+/* Drawn for the keyboard, 4px in so its focus ring shows whole. */
+[data-edge-peek-handle]:focus-visible:not([data-open]) {
+  left: 4px;
+  width: 20px;
+  height: 56px;
+  margin-top: -28px;
+  overflow: visible;
+  opacity: 1;
 }
 @media (hover: none), (pointer: coarse) {
-  [data-edge-peek-handle] {
-    display: block;
-    position: fixed;
+  [data-edge-peek-handle]:not([data-open]) {
     left: 0;
-    top: 50%;
     width: 20px;
     height: 56px;
     margin-top: -28px;
-    padding: 0;
-    border: 0;
-    background: transparent;
+    overflow: visible;
+    opacity: 1;
+    pointer-events: auto;
   }
-  [data-edge-peek-handle]::before {
-    content: '';
-    position: absolute;
-    left: 3px;
-    top: 8px;
-    bottom: 8px;
-    width: 4px;
-    border-radius: var(--radius-pill);
-    background: var(--color-text-muted);
-  }
+}
+/* Its grip: a short bar at its left (a child, so Terminal's cut corners and
+   ring keep the button's own pseudo-elements). */
+[data-edge-peek-grip] {
+  position: absolute;
+  left: 3px;
+  top: 8px;
+  bottom: 8px;
+  width: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text-muted);
+  pointer-events: none;
 }
 
 /* Desktop mode's grid (desktop-mode.css, desktop-lights.css): the sidebar's

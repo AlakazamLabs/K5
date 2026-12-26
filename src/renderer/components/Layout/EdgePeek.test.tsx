@@ -608,3 +608,74 @@ describe('EdgePeek: the edge at rest', () => {
     expect(zone()?.getAttribute('title')).toBe('Needs you: website, shop')
   })
 })
+
+describe('EdgePeek: the handle, the way back for the keyboard and screen readers', () => {
+  /** The open sidebar as the views draw it: rows, then the » that pins it open. */
+  function PeekWithPin({ pin }: { pin?: () => void }): React.JSX.Element {
+    return (
+      <div>
+        <EdgePeek width={260}>
+          <button type="button" data-project-id="p2">website</button>
+          <button type="button" data-nav-collapse="" aria-label="Open workspaces sidebar" onClick={pin}>»</button>
+        </EdgePeek>
+        <div data-call-tile-area="" />
+      </div>
+    )
+  }
+  const handle = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>('[data-edge-peek-handle]')!
+
+  it('guard: it is named "Show sidebar", in the tab order at rest, collapsed, and stays (out of the tab order) while the sidebar is open', () => {
+    render(<PeekWithPin />)
+    expect(handle().getAttribute('aria-label')).toBe('Show sidebar')
+    expect(handle().tabIndex).toBe(0)
+    expect(handle().getAttribute('aria-expanded')).toBe('false')
+    openIt()
+    expect(handle()).not.toBeNull()
+    expect(handle().tabIndex).toBe(-1)
+    expect(handle().getAttribute('aria-expanded')).toBe('true')
+    expect(handle().hasAttribute('data-open')).toBe(true)
+  })
+
+  it('guard: pressed (Enter or Space), it opens the sidebar with focus on its »; a second press of that pins it; Esc gives focus back to the handle', () => {
+    const pin = vi.fn()
+    render(<PeekWithPin pin={pin} />)
+    handle().focus()
+    act(() => {
+      fireEvent.click(handle())
+    })
+    expect(box()).not.toBeNull()
+    const chevron = document.querySelector<HTMLElement>('[data-edge-peek-box] [data-nav-collapse]')!
+    expect(document.activeElement).toBe(chevron)
+    // Focus in it keeps it open with the pointer elsewhere.
+    wait(EDGE_CLOSE_MS * 10)
+    expect(document.querySelector('[data-edge-peek-panel][data-shown]')).not.toBeNull()
+    act(() => {
+      fireEvent.click(chevron)
+    })
+    expect(pin).toHaveBeenCalledTimes(1)
+    esc()
+    expect(document.activeElement).toBe(handle())
+    expectClosed()
+    expect(handle().tabIndex).toBe(0)
+  })
+
+  it('guard: opened by the pointer (resting at the edge), focus stays where it was', () => {
+    render(<PeekWithPin />)
+    const before = extra('button')
+    before.focus()
+    openIt()
+    expect(document.activeElement).toBe(before)
+  })
+})
+
+describe('edge-peek.css: the handle', () => {
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'edge-peek.css'), 'utf8')
+  it('guard: hidden at rest (1px, see-through), never display: none (so the keyboard reaches it), and taking no pointer', () => {
+    const rest = css.slice(css.indexOf('[data-edge-peek-handle] {'), css.indexOf('}', css.indexOf('[data-edge-peek-handle] {')))
+    expect(rest).toContain('opacity: 0')
+    expect(rest).toContain('width: 1px')
+    expect(rest).toContain('pointer-events: none')
+    expect(css).not.toMatch(/\[data-edge-peek-handle\][^{]*\{[^}]*display:\s*none/)
+    expect(css).toMatch(/\[data-edge-peek-handle\]:focus-visible:not\(\[data-open\]\) \{/)
+  })
+})

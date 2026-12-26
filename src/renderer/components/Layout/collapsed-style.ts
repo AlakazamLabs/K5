@@ -7,7 +7,8 @@
 //     slides the whole sidebar out over the page (PicturesRail.tsx).
 //   - 'hidden': nothing is drawn at the left and the page starts at the
 //     window's edge; the open sidebar peeks in from the edge (EdgePeek.tsx,
-//     rules in edge-peek.ts), and the bars show "Show sidebar".
+//     rules in edge-peek.ts), with a handle there for the keyboard; on
+//     touch the bars show "Show sidebar" too.
 //
 // A window too narrow to spare the rail's width acts as 'hidden'.
 

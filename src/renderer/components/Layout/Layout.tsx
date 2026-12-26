@@ -116,7 +116,7 @@ export default function Layout({
 
   // App shell — ST3: window inset + canvas layer (both flush/0 in Terminal)
   return (
-    // The bars show "Show sidebar" while nothing is drawn at the left
+    // Nothing is drawn at the left: on touch the bars show "Show sidebar"
     // (rail-hidden.ts).
     <RailHiddenContext.Provider value={railHidden}>
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--color-bg-canvas)] p-[var(--inset-window)]">

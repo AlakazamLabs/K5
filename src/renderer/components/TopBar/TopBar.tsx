@@ -130,7 +130,7 @@ export function TopBarLeftCluster({ osChrome = true, onHome }: { osChrome?: bool
     >
       <DesktopChromeLeft osChrome={osChrome} />
       <K2MarkButton />
-      {/* While the collapsed sidebar draws no rail: the way back. */}
+      {/* While the collapsed sidebar draws no rail, on touch: the way back. */}
       <ShowSidebarButton />
       {/* §6.0 — Home | Agents | Projects | Tickets | Wiki | ⚙ (cog last, 0.46.3). */}
       <PageTabs />

@@ -16,8 +16,14 @@
 //     colour while somebody needs you, its tip naming who. No unread mark.
 //   - The panel: today's open sidebar (the children, tiles or list), sliding
 //     in over the page with no layout change behind it (EdgePeekBox.tsx).
-//   - Touch has no hover: a small handle at the edge opens it. The bars'
-//     "Show sidebar" button (ShowSidebarButton.tsx) is the way back for all.
+//   - The handle, "Show sidebar": a small button at the edge that opens it,
+//     always there for the keyboard and screen readers, before the page in
+//     the tab order. Hidden at rest where something can hover (drawn while
+//     it has keyboard focus), drawn on touch (edge-peek.css). Pressed, the
+//     sidebar slides in with focus on its » (which pins it open), and Esc
+//     gives focus back to the handle. Where no input can hover, the bars
+//     show their own » too (ShowSidebarButton.tsx): a few px of edge can't
+//     be tapped.
 //
 // Positions are CSS px: the pointer's and the boxes' are turned into them
 // (lib/app-zoom.ts), so the app zoom never moves the zone off its place.
@@ -36,6 +42,7 @@ import { useDesktopOverviewStore } from '@/components/DesktopMode/DesktopOvervie
 import { isSidebarResizing } from '@/stores/sidebar'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useTip } from '@/lib/tip'
+import { SHOW_SIDEBAR_LABEL } from './show-sidebar-label'
 import './edge-peek.css'
 
 /** After the slide out (the slowest Style's medium motion is 220ms). */
@@ -79,6 +86,8 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
   const zoneRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  // Opened from the handle: focus goes into the sidebar once it is drawn.
+  const focusIn = useRef(false)
   const [open, setOpen] = useState(false)
   const [mounted, setMounted] = useState(false)
   const [shown, setShown] = useState(false)
@@ -156,6 +165,18 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
     if (!a || a === document.body || !!boxRef.current?.contains(a)) saved.focus({ preventScroll: true })
   }, [open])
 
+  // Opened from the handle: focus on the » that pins it open (the Server
+  // view's list and tiles, Home's header), else the first control in it.
+  useLayoutEffect(() => {
+    if (!mounted || !focusIn.current) return
+    focusIn.current = false
+    const box = boxRef.current
+    const target =
+      box?.querySelector<HTMLElement>('[data-nav-collapse]:not([aria-hidden="true"]):not([inert])') ??
+      box?.querySelector<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])')
+    target?.focus({ preventScroll: true })
+  }, [mounted])
+
   // Mount on open; slide in from a drawn closed place; out, then unmount
   // (at once under reduced motion: nothing slides, so nothing to wait for).
   useLayoutEffect(() => {
@@ -225,19 +246,27 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
         onDragLeave={() => ctl.zoneLeave()}
         onDrop={() => ctl.zoneLeave()}
       />
-      {!mounted && (
-        <button
-          type="button"
-          data-edge-peek-handle=""
-          className="k2-focus no-drag"
-          style={handleTop}
-          aria-label="Open workspaces sidebar"
-          title={tip('Open workspaces sidebar')}
-          onClick={() => {
-            if (ctl.open || !isModalOpen()) ctl.show()
-          }}
-        />
-      )}
+      {/* Kept while open (hidden, out of the tab order), so Esc can give
+          focus back to it. */}
+      <button
+        type="button"
+        data-edge-peek-handle=""
+        data-open={mounted ? '' : undefined}
+        data-k2-chamfer="control"
+        className="k2-focus no-drag"
+        style={handleTop}
+        aria-label={SHOW_SIDEBAR_LABEL}
+        aria-expanded={mounted}
+        tabIndex={mounted ? -1 : 0}
+        title={tip(SHOW_SIDEBAR_LABEL)}
+        onClick={() => {
+          if (mounted || !(ctl.open || !isModalOpen())) return
+          focusIn.current = true
+          ctl.show()
+        }}
+      >
+        <span aria-hidden="true" data-edge-peek-grip="" />
+      </button>
       {mounted && (
         <PeekBox
           boxRef={boxRef}

@@ -1379,7 +1379,7 @@ describe('Home — the Agents page shell', () => {
     act(() => useGrokBotsStore.setState({ open: null, byHost: {} }))
   })
 
-  it('collapsed and hidden: no rail; nothing at the left, the top bar shows "Show sidebar", and the open nav peeks in from the edge', () => {
+  it('collapsed and hidden: no rail; nothing at the left, no » in the top bar (a mouse can hover), the edge\'s handle "Show sidebar", and the open nav peeks in from the edge', () => {
     useCollapsedStyleStore.setState({ style: 'hidden' })
     useSidebarStore.setState({ isCollapsed: true })
     render(<Shell />)
@@ -1388,8 +1388,10 @@ describe('Home — the Agents page shell', () => {
     expect(document.querySelector('[data-home-sidebar]')).toBeNull()
     const row = document.querySelector('[data-rail-hidden]') as HTMLElement
     expect(row.firstElementChild?.hasAttribute('data-edge-peek')).toBe(true)
-    // The way back for the keyboard and touch: the bar's button.
-    expect(screen.getByRole('button', { name: 'Show sidebar' })).toBeTruthy()
+    // The way back for the keyboard and screen readers: the edge's handle,
+    // the only "Show sidebar"; the bar has none where something can hover.
+    expect(screen.getByRole('button', { name: 'Show sidebar' }).hasAttribute('data-edge-peek-handle')).toBe(true)
+    expect(document.querySelector('[data-show-sidebar]')).toBeNull()
     // A click on the edge zone opens Home's own nav over the page.
     const zone = document.querySelector('[data-edge-peek-zone]') as HTMLElement
     act(() => {
@@ -1413,9 +1415,16 @@ describe('Home — the Agents page shell', () => {
     expect(useSidebarStore.getState().isCollapsed).toBe(false)
     expect(document.querySelector('[data-edge-peek]')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Show sidebar' })).toBeNull()
-    // Collapsed again, the bar's button pins it too.
+    // Collapsed again, the handle opens it with focus on its », which pins it.
     act(() => useSidebarStore.setState({ isCollapsed: true }))
-    fireEvent.click(screen.getByRole('button', { name: 'Show sidebar' }))
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Show sidebar' }))
+    })
+    const pin = within(homeSidebar()).getByRole('button', { name: 'Open workspaces sidebar' })
+    expect(document.activeElement).toBe(pin)
+    act(() => {
+      fireEvent.click(pin)
+    })
     expect(useSidebarStore.getState().isCollapsed).toBe(false)
   })
 
