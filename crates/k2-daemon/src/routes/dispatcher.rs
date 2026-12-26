@@ -3848,10 +3848,7 @@ async fn handle_one_request(
             // body (the CLI's cli_post_form transport), body winning on
             // key collision — the inbox-routes convention.
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
-            let mut params = super::http::parse_params(&path, &query);
-            for (k, v) in crate::agent_isolation::form_body_without_bound_passport(&body_bytes) {
-                params.insert(k, v);
-            }
+            let params = super::http::params_with_form_body(&path, &query, &body_bytes);
             let unclaim = p.ends_with("/unclaim");
             let label_caller = label_caller_for(false, &query, state.token.as_str());
             // A Member login names no workspace here: which workspace holds
@@ -7288,10 +7285,7 @@ async fn handle_one_request(
                 }
             };
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
-            let mut params = super::http::parse_params(&path, &query);
-            for (k, v) in crate::agent_isolation::form_body_without_bound_passport(&body_bytes) {
-                params.insert(k, v);
-            }
+            let mut params = super::http::params_with_form_body(&path, &query, &body_bytes);
             super::http::merge_json_object_params(&mut params, &body_bytes);
             let p_owned = p.to_string();
             let result = crate::rt::spawn_blocking(move || match (skin_pass, resources_passport) {
@@ -11510,10 +11504,7 @@ async fn handle_one_request(
             // the request-head cap that silently clipped inbox memos at
             // ~2.7KB. Query-only senders (older CLIs) keep working.
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
-            let mut params = super::http::parse_params(&path, &query);
-            for (k, v) in crate::agent_isolation::form_body_without_bound_passport(&body_bytes) {
-                params.insert(k, v);
-            }
+            let mut params = super::http::params_with_form_body(&path, &query, &body_bytes);
             // Preserve compose TARGET across identity stamp. Stamp rewrites
             // both keys to the caller's path — restore BOTH to the same
             // target token so need_project_path cannot prefer a stale
@@ -11583,10 +11574,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
-            let mut params = super::http::parse_params(&path, &query);
-            for (k, v) in crate::agent_isolation::form_body_without_bound_passport(&body_bytes) {
-                params.insert(k, v);
-            }
+            let mut params = super::http::params_with_form_body(&path, &query, &body_bytes);
             super::http::merge_json_object_params(&mut params, &body_bytes);
             if let Some(ref principal) = scoped_principal {
                 crate::caller_workspace::stamp_principal(&mut params, principal);
@@ -11641,10 +11629,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
-            let mut params = super::http::parse_params(&path, &query);
-            for (k, v) in crate::agent_isolation::form_body_without_bound_passport(&body_bytes) {
-                params.insert(k, v);
-            }
+            let mut params = super::http::params_with_form_body(&path, &query, &body_bytes);
             // JSON body optional: { "enabled": true, "port": 0, "project": "..." } (never `token`).
             super::http::merge_json_object_params(&mut params, &body_bytes);
             let p_owned = p.to_string();
@@ -11691,10 +11676,7 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
-            let mut params = super::http::parse_params(&path, &query);
-            for (k, v) in crate::agent_isolation::form_body_without_bound_passport(&body_bytes) {
-                params.insert(k, v);
-            }
+            let mut params = super::http::params_with_form_body(&path, &query, &body_bytes);
             // 0.46.4 stamp-strip: identity keys come from the token only,
             // never the query or body (a Member forged the passport sender
             // `k2 msg who` shows).
@@ -11894,10 +11876,7 @@ async fn handle_one_request(
             // Body may be form-encoded OR JSON; query is the fallback.
             // session_id/text/command — `from` is NEVER read from the body
             // (D3), it is resolved below from the token.
-            let mut params = super::http::parse_params(&path, &query);
-            for (k, v) in crate::agent_isolation::form_body_without_bound_passport(&body_bytes) {
-                params.insert(k, v);
-            }
+            let mut params = super::http::params_with_form_body(&path, &query, &body_bytes);
             if let Ok(serde_json::Value::Object(map)) =
                 serde_json::from_slice::<serde_json::Value>(&body_bytes)
             {

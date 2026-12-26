@@ -498,7 +498,9 @@ mod unix_impl {
             };
         if body_is_form {
             for (k, v) in crate::routes::http::parse_form_body(&body) {
-                params.insert(k, v);
+                if crate::routes::http::body_may_set(&k) {
+                    params.insert(k, v);
+                }
             }
         }
 

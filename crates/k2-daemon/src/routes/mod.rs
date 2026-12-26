@@ -18,6 +18,9 @@
 pub(crate) mod answer_probe;
 #[cfg(test)]
 mod answer_probe_tests;
+mod body_params;
+#[cfg(test)]
+mod body_params_tests;
 pub mod body_caps;
 pub mod dispatcher;
 pub mod sign_in_root;

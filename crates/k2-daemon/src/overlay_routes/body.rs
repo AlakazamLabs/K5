@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use super::usage;
 use crate::cli_response::CliResponse;
+use crate::routes::http::body_may_set;
 
 fn json_type_name(v: &serde_json::Value) -> &'static str {
     match v {
@@ -68,7 +69,7 @@ pub(super) fn merge_body(params: &mut HashMap<String, String>, body: &[u8]) {
     }
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
         if let Some(obj) = v.as_object() {
-            for (k, val) in obj {
+            for (k, val) in obj.iter().filter(|(k, _)| body_may_set(k)) {
                 if let Some(s) = val.as_str() {
                     params.insert(k.clone(), s.to_string());
                 } else if val.is_number() || val.is_boolean() {
@@ -85,7 +86,7 @@ pub(super) fn merge_body(params: &mut HashMap<String, String>, body: &[u8]) {
             return;
         }
     }
-    for (k, v) in crate::routes::http::parse_form_body(body) {
+    for (k, v) in crate::routes::http::parse_form_body(body).into_iter().filter(|(k, _)| body_may_set(k)) {
         params.insert(k, v);
     }
 }

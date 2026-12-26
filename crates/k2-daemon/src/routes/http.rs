@@ -14,6 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use k2_core::cli_name;
 
+pub(crate) use super::body_params::{body_may_set, params_with_form_body};
 pub(crate) use k2_daemon_ctx::http::{
     bearer_is_malformed, content_length, ct_eq_token, extract_bearer, extract_token, is_credential, presented_bearer,
     request_is_chunked, BadContentLength,
@@ -1451,8 +1452,8 @@ pub(crate) fn merge_json_object_params(
         // before the body was read, and a `token` merged in afterwards
         // would be a second, unchecked credential for the handler (a bound
         // passport smuggled past the TCP gate).
-        if k == "token" {
-            if let serde_json::Value::String(t) = val {
+        if !body_may_set(k) {
+            if let ("token", serde_json::Value::String(t)) = (k.as_str(), val) {
                 crate::agent_isolation::audit_body_passport(t, "a JSON body");
             }
             continue;
@@ -1489,9 +1490,8 @@ pub(crate) async fn read_request_params(
         if trimmed.trim_start().starts_with('{') {
             merge_json_object_params(&mut params, &body);
         } else {
-            params.extend(parse_form_body(&body));
+            params.extend(parse_form_body(&body).into_iter().filter(|(k, _)| body_may_set(k)));
         }
-        params.remove("token");
     } else {
         let _ = stream.read(buf).await;
     }

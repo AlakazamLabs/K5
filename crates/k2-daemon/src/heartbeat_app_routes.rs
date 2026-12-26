@@ -338,7 +338,7 @@ pub fn fold_json_body(params: &mut HashMap<String, String>, body: &[u8]) {
         return;
     };
     for (k, v) in map {
-        if params.contains_key(&k) {
+        if params.contains_key(&k) || !crate::routes::http::body_may_set(&k) {
             continue;
         }
         let s = match v {
