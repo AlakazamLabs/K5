@@ -1,8 +1,8 @@
 // A pick in Home: a row or a tile (or a key, ⌘1–9, ⌘K) that opens what it
 // names: an agent here, another server's agent (its room, or a window
 // switch), a person or a channel, a Grok Bot, or the one already open. What
-// should go when the person picks (the collapsed sidebar's peek, any other
-// collapsed style) listens with `useHomePick`.
+// answers to a pick (the collapsed sidebar slid out: it goes, unless the
+// pointer is over it) listens with `useHomePick`.
 //
 //   - Said by the opening itself (`announceHomePick`): lib/home-open's
 //     `openHomeRow`, a chat row's or a Grok Bot's open, a click on an agent

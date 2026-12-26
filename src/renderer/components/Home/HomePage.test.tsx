@@ -1384,12 +1384,13 @@ describe('Home — the Agents page shell', () => {
 // machine chip already says where it lives). The color is data from that
 // server's listing, validated as `#rrggbb`; unknown → the muted color;
 // offline / not-found rows keep their dimming.
-// The collapsed sidebar's peek in Home: any pick closes it (a row or tile
+// The collapsed sidebar's peek in Home: a pick leaves it open while the
+// pointer is over it, and closes it otherwise (a row or tile
 // that opens, on any server, a person or channel, a Grok Bot, the agent
 // already open; a key or ⌘K that changes what Home has open), a row or tile
-// that can't open keeps it, and it doesn't come back while the pointer stays.
+// that can't open keeps it.
 // Its edge line names Home's rows that need you, on any server.
-describe('Home: the peek closes on every pick, and its edge names who needs you in Home', () => {
+describe('Home: the peek after every pick, and its edge names who needs you in Home', () => {
   afterEach(async () => {
     act(() => {
       useAgentsViewStore.setState({ view: { home: null, server: null } })
@@ -1422,7 +1423,7 @@ describe('Home: the peek closes on every pick, and its edge names who needs you 
     return el
   }
 
-  it('guard: tiles: another server\'s agent closes it, and the pointer resting where it was doesn\'t bring it back', async () => {
+  it('guard: tiles: another server\'s agent, picked with the mouse, leaves it open until the pointer leaves, though focus stayed on the tile', async () => {
     useRemoteRoomsPreviewStore.setState({ enabled: true })
     useAgentsViewStore.setState({ view: { home: 'tiles', server: null } })
     useSidebarStore.setState({ isCollapsed: true })
@@ -1434,13 +1435,12 @@ describe('Home: the peek closes on every pick, and its edge names who needs you 
       bee.focus()
       fireEvent.click(bee, { clientX: 120, clientY: 300 })
     })
-    expect(peekOpen()).toBe(false)
-    // The pointer stays where it clicked: nothing opens it again.
+    expect(peekOpen()).toBe(true)
     act(() => {
-      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 120, clientY: 300 }))
-      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 121, clientY: 301 }))
+      fireEvent.pointerLeave(document.querySelector('[data-edge-peek-box]') as Element, { pointerType: 'mouse' })
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 700, clientY: 300 }))
     })
-    expect(peekOpen()).toBe(false)
+    await waitFor(() => expect(peekOpen()).toBe(false))
   })
 
   it('guard: tiles: the agent already open closes it too', async () => {

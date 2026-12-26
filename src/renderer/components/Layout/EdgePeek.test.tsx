@@ -57,7 +57,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { GapEdge, GapEdgeLayer } from './GapEdge'
-import { claimBrowserOverlay, resetBrowserOverlaysForTest } from '@/lib/browser-overlay'
+import { claimBrowserOverlay, overlayClaims, resetBrowserOverlaysForTest } from '@/lib/browser-overlay'
 import { useProjectsStore } from '@/stores/projects'
 import { useDesktopOverviewStore } from '@/components/DesktopMode/DesktopOverview'
 
@@ -448,6 +448,7 @@ describe('EdgePeek: staying and closing', () => {
     expect(document.activeElement).not.toBe(before)
     before.focus()
     openIt()
+    move(600)
     const agent = document.querySelector('[data-project-id="p2"]') as HTMLElement
     act(() => {
       agent.focus()
@@ -480,7 +481,7 @@ describe('EdgePeek: staying and closing', () => {
     expectClosed()
   })
 
-  it('guard: a click in it stays; a click on an agent switches and closes', () => {
+  it('guard: a click in it stays; an agent picked with no pointer over it switches and closes', () => {
     peek()
     openIt()
     const plain = document.querySelector('[data-plain]') as HTMLElement
@@ -489,6 +490,7 @@ describe('EdgePeek: staying and closing', () => {
       fireEvent.click(plain)
     })
     expect(document.querySelector('[data-edge-peek-panel][data-shown]')).not.toBeNull()
+    move(600)
     const agent = document.querySelector('[data-project-id="p2"]') as HTMLElement
     act(() => {
       fireEvent.pointerDown(agent)
@@ -497,9 +499,75 @@ describe('EdgePeek: staying and closing', () => {
     expectClosed()
   })
 
-  it('guard: switching agent another way (a key) closes it', () => {
+  it('guard: a pick with the mouse over it leaves it open, over the page all along; focus going to the room neither closes nor holds it; the pointer leaving closes it', () => {
+    const composer = extra('textarea')
     peek()
     openIt()
+    const claim = overlayClaims().map((c) => c.id)
+    expect(claim).toHaveLength(1)
+    const agent = document.querySelector('[data-project-id="p2"]') as HTMLElement
+    act(() => {
+      fireEvent.pointerEnter(box()!, { pointerType: 'mouse' })
+      fireEvent.pointerDown(agent, { pointerType: 'mouse' })
+      agent.focus()
+      fireEvent.pointerUp(agent, { pointerType: 'mouse' })
+      fireEvent.click(agent)
+    })
+    // What was picked opens, a moment later, and takes the focus.
+    act(() => {
+      useProjectsStore.setState({ activeWorkspaceId: 'w2' })
+      composer.focus()
+      window.dispatchEvent(new Event('blur'))
+    })
+    wait(EDGE_CLOSE_MS * 10)
+    expect(document.querySelector('[data-edge-peek-panel][data-shown]')).not.toBeNull()
+    expect(document.activeElement).toBe(composer)
+    expect(overlayClaims().map((c) => c.id)).toEqual(claim)
+    act(() => {
+      fireEvent.pointerLeave(box()!, { pointerType: 'mouse' })
+    })
+    move(600)
+    wait(EDGE_CLOSE_MS)
+    expectClosed()
+  })
+
+  it('guard: the focus left on the clicked row does not hold it open', () => {
+    peek()
+    openIt()
+    const agent = document.querySelector('[data-project-id="p2"]') as HTMLElement
+    act(() => {
+      fireEvent.pointerEnter(box()!, { pointerType: 'mouse' })
+      agent.focus()
+      fireEvent.click(agent)
+      fireEvent.pointerLeave(box()!, { pointerType: 'mouse' })
+    })
+    move(600)
+    wait(EDGE_CLOSE_MS)
+    expectClosed()
+  })
+
+  it('guard: a finger\'s pick closes it at once', () => {
+    peek()
+    openIt()
+    const agent = document.querySelector('[data-project-id="p2"]') as HTMLElement
+    act(() => {
+      fireEvent.pointerEnter(box()!, { pointerType: 'mouse' })
+      agent.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true }), { pointerType: 'touch' }))
+      fireEvent.click(agent)
+    })
+    expectClosed()
+  })
+
+  it('guard: switching agent another way (a key) closes it, unless the pointer rests on it', () => {
+    peek()
+    openIt()
+    // The pointer resting on it: it stays.
+    act(() => {
+      useProjectsStore.setState({ activeWorkspaceId: 'w3' })
+    })
+    wait(EDGE_CLOSE_MS * 2)
+    expect(document.querySelector('[data-edge-peek-panel][data-shown]')).not.toBeNull()
+    move(600)
     act(() => {
       useProjectsStore.setState({ activeWorkspaceId: 'w2' })
     })

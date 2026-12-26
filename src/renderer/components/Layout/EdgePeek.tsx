@@ -122,6 +122,8 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
   const [band, setBand] = useState<{ top: number; height: number } | null>(null)
   // A press that started in the panel is under way (a drag of it).
   const pressInPanel = useRef(false)
+  // The last press was a mouse's (or a trackpad's).
+  const mouse = useRef(true)
   // Elements of the claims that hold it open (a click in them isn't the page).
   const holdEls = useRef<Element[]>([])
   // Where focus was when it opened, to give back when Esc closes it.
@@ -226,6 +228,7 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
         (t instanceof Element && !!t.closest('[data-resize-edge]')) ||
         holdEls.current.some((el) => el.contains(t)))
     const onDown = (e: PointerEvent): void => {
+      mouse.current = e.pointerType !== 'touch' && e.pointerType !== 'pen'
       pressInPanel.current = !!boxRef.current?.contains(e.target as Node)
       if (!inside(e.target)) ctl.close()
     }
@@ -239,7 +242,7 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
       }
     }
     const onBlur = (): void => {
-      ctl.dismiss()
+      ctl.windowBlurred()
     }
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('pointerup', onUp, true)
@@ -295,12 +298,11 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
     if (!a || a === document.body || !!boxRef.current?.contains(a)) saved.focus({ preventScroll: true })
   }, [open])
 
-  // A pick closes it: switching agent (a click, a key), and in Home any row
-  // or tile that opens (another server's agent, a person or channel, a Grok
-  // Bot, the one already open), ⌘1–9 and ⌘K (lib/home-pick).
-  useHomePick(() => {
-    if (ctl.open) ctl.close()
-  })
+  // A pick: switching agent (a click, a key), and in Home any row or tile
+  // that opens (another server's agent, a person or channel, a Grok Bot, the
+  // one already open), ⌘1–9 and ⌘K (lib/home-pick). It stays while the pointer
+  // is over it, else it closes.
+  useHomePick(() => ctl.picked(mouse.current))
 
   // Mount on open; slide in from a drawn closed place; out, then unmount
   // (at once under reduced motion: nothing slides, so nothing to wait for).
@@ -389,6 +391,7 @@ function EdgePeekLive({ width: savedWidth, children }: { width: number; children
           boxRef={boxRef}
           panelRef={panelRef}
           ctl={ctl}
+          mouse={mouse}
           width={width}
           shown={shown}
           closing={!open}

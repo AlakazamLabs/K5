@@ -1,7 +1,7 @@
 // The hidden sidebar's edge peek, its rules on fake timers (edge-peek.ts).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EDGE_CLOSE_MS, EDGE_DWELL_MS, EdgePeekController, HOLD_CLAIM, HOLD_FOCUS, edgeZoneLeft } from './edge-peek'
+import { EDGE_CLOSE_MS, EDGE_DWELL_MS, EdgePeekController, HOLD_CLAIM, HOLD_FOCUS, PICK_FOCUS_MS, edgeZoneLeft } from './edge-peek'
 
 let changes: boolean[]
 let busy: boolean
@@ -169,7 +169,44 @@ describe('edge peek: staying and closing', () => {
     expect(c.open).toBe(true)
   })
 
-  it('guard: the hand\'s hold ends when a pointer leaves it, on Esc, a click outside and an agent pick', () => {
+  it('guard: a pick with the pointer over it leaves it open until the pointer leaves, whatever has focus', () => {
+    const c = make()
+    c.show()
+    c.panelEnter()
+    c.hold(HOLD_FOCUS, true)
+    c.picked()
+    c.picked()
+    vi.advanceTimersByTime(EDGE_CLOSE_MS * 10)
+    expect(c.open).toBe(true)
+    c.panelLeave()
+    vi.advanceTimersByTime(EDGE_CLOSE_MS - 1)
+    expect(c.open).toBe(true)
+    vi.advanceTimersByTime(1)
+    expect(c.open).toBe(false)
+  })
+
+  it('guard: a pick with the pointer elsewhere, or by a finger or a pen, closes it at once', () => {
+    for (const [over, mouse] of [[false, true], [true, false]]) {
+      const c = make()
+      c.show()
+      if (over) c.panelEnter()
+      c.picked(mouse)
+      expect(c.open, `${over} ${mouse}`).toBe(false)
+    }
+  })
+
+  it('guard: the page just picked taking the window\'s focus leaves it open; another app does not', () => {
+    const c = make()
+    c.show()
+    c.panelEnter()
+    c.picked(true, 1000)
+    c.windowBlurred(1000 + PICK_FOCUS_MS - 1)
+    expect(c.open).toBe(true)
+    c.windowBlurred(1000 + PICK_FOCUS_MS)
+    expect(c.open).toBe(false)
+  })
+
+  it('guard: the hand\'s hold ends when a pointer leaves it, on Esc and a click outside', () => {
     const left = make()
     left.show()
     left.panelEnter()
@@ -184,7 +221,7 @@ describe('edge peek: staying and closing', () => {
 
     const out = make()
     out.show()
-    out.close() // a click outside, an agent pick
+    out.close() // a click outside
     expect(out.open).toBe(false)
     // Opened again by resting, the old hold is gone: it closes after leaving.
     out.zoneEnter(at(0))

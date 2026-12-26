@@ -6,8 +6,9 @@
 //     pointer (not a finger) leaving it starts the close.
 //   - Focus anywhere in it keeps it open (Tab through it with the pointer
 //     elsewhere).
-//   - A click on an agent switches and closes. In Home a row or tile closes
-//     it only when it opens (lib/home-pick): one that can't open keeps it.
+//   - A click on an agent switches, and it stays until the pointer leaves it
+//     (edge-peek.ts, `picked`). In Home a row or tile that opens says so
+//     itself (lib/home-pick): one that can't open is no pick.
 //   - Its resize edge is drawn inside it (no gap layer here), so a press on
 //     the edge is a press in it.
 //   - Closing, it is inert and takes no pointer: nothing invisible blocks.
@@ -17,7 +18,7 @@ import { NavTile } from './NavTile'
 import { GapEdgeLayer } from './GapEdge'
 import { HOLD_FOCUS, type EdgePeekController } from './edge-peek'
 
-/** A click on one of these in the panel switches agent: it closes. */
+/** A click on one of these in the panel switches agent: a pick. */
 const AGENT_PICK = '[data-project-id], [data-agent-row], [data-active-row]'
 /** Home's rows and tiles say so themselves when they open (lib/home-pick). */
 const HOME_PICK = '[data-home-row], [data-home-tile]'
@@ -26,6 +27,7 @@ export function PeekBox({
   boxRef,
   panelRef,
   ctl,
+  mouse,
   width,
   shown,
   closing,
@@ -35,6 +37,8 @@ export function PeekBox({
   boxRef: RefObject<HTMLDivElement | null>
   panelRef: RefObject<HTMLDivElement | null>
   ctl: EdgePeekController
+  /** The last press was a mouse's. */
+  mouse: RefObject<boolean>
   width: number
   shown: boolean
   closing: boolean
@@ -79,7 +83,7 @@ export function PeekBox({
       onBlur={(e) => ctl.hold(HOLD_FOCUS, !!e.relatedTarget && !!boxRef.current?.contains(e.relatedTarget as Node))}
       onClick={(e) => {
         const t = e.target as Element
-        if (!t.closest?.(HOME_PICK) && t.closest?.(AGENT_PICK)) ctl.close()
+        if (!t.closest?.(HOME_PICK) && t.closest?.(AGENT_PICK)) ctl.picked(mouse.current)
       }}
     >
       <div

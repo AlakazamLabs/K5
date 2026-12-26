@@ -19,8 +19,14 @@
 //     (a resize of its edge, a press that started in it) says to wait.
 //     Opened by hand (`show`: the touch handle, a click on the zone) it
 //     stays until the pointer leaves it, or one of the below.
-//   - Esc, a click into the page and a click on an agent close it at once
-//     (`close`; Esc not while a menu of it is open: `dismiss`).
+//   - A pick (an agent, a person, a Grok Bot: `picked`) with the pointer over
+//     it leaves it open, so several can be looked at in turn; it goes when the
+//     pointer does. Focus left on what was clicked doesn't keep it, and focus
+//     going to the room neither keeps nor closes it. With the pointer
+//     elsewhere (a key, ⌘K, a finger or pen, or it has left meanwhile) a pick
+//     closes it at once.
+//   - Esc and a click into the page close it at once (`close`; Esc not while a
+//     menu of it is open: `dismiss`).
 
 /** The zone's left edge, in from the window's: macOS's own resize edge takes
  *  the outermost pixels. Where the window's left edge is its screen's (in
@@ -88,6 +94,10 @@ function speed(a: EdgeSample, b: EdgeSample): number {
   return Math.hypot(b.x - a.x, b.y - a.y) / Math.max(1, b.t - a.t)
 }
 
+/** This soon (ms) after a pick that leaves it open, the window losing focus is
+ *  the picked page taking it (a Browser page is a window of its own). */
+export const PICK_FOCUS_MS = 1000
+
 /** The hold `show` sets. */
 const MANUAL = 'manual'
 /** A menu, popover, dialog or drag it opened (EdgePeek holds it). */
@@ -106,6 +116,7 @@ export class EdgePeekController {
   private overPanel = false
   private readonly holds = new Set<string>()
   private last: EdgeSample | null = null
+  private pickedAt: number | null = null
   private readonly timers: EdgePeekTimers
   private readonly busy: () => boolean
 
@@ -189,7 +200,24 @@ export class EdgePeekController {
     this.setOpen(true)
   }
 
-  /** Close now (a click into the page, a click on an agent). */
+  /** An agent was picked. `mouse`: the last press wasn't a finger's or a
+   *  pen's. Over it, a mouse keeps it open, and nothing else does. */
+  picked(mouse = true, now = performance.now()): void {
+    if (!this.isOpen) return
+    if (!mouse || !(this.overPanel || this.inZone)) return this.close()
+    this.pickedAt = now
+    this.holds.delete(HOLD_FOCUS)
+    this.holds.delete(MANUAL)
+  }
+
+  /** The window lost focus: to another app, as Esc; to the page just picked,
+   *  nothing. */
+  windowBlurred(now = performance.now()): void {
+    if (this.pickedAt !== null && now - this.pickedAt < PICK_FOCUS_MS && (this.overPanel || this.inZone)) return
+    this.dismiss()
+  }
+
+  /** Close now (a click into the page, a pick from elsewhere). */
   close(): void {
     this.stopDwell()
     this.stopClosing()

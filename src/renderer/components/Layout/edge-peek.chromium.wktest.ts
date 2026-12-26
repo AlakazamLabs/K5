@@ -146,4 +146,45 @@ describe('the hidden sidebar’s edge zone on real boxes', () => {
       expect(await page.$('[data-edge-peek-panel][data-shown]')).not.toBeNull()
       await page.close()
     })
+
+  it('guard: an agent picked with the mouse: the sidebar stays wholly over the page that opens, focus is the page\'s, and it goes once the pointer leaves', async () => {
+    const page = await (await browser.newContext({ viewport: { width: 1200, height: 800 } })).newPage()
+    await page.setContent(`<!doctype html><html><head><style>html,body,#root{height:100%;margin:0} ${CSS}</style></head><body><div id="root"></div></body></html>`)
+    await page.addScriptTag({ content: script })
+    await page.evaluate(() => (window as unknown as { mountPeek: (n: string) => void }).mountPeek('plain'))
+    await page.waitForSelector('[data-edge-peek-zone]')
+    await page.mouse.move(400, 400)
+    await page.mouse.move(3, 400)
+    await page.waitForSelector('[data-edge-peek-panel][data-shown]')
+    await page.waitForTimeout(400)
+    // A row; pressed, it opens a page that fills the room and takes focus.
+    await page.evaluate(() => {
+      const row = document.createElement('button')
+      row.setAttribute('data-project-id', 'p')
+      row.setAttribute('style', 'position:absolute;left:20px;top:100px;width:150px;height:40px')
+      row.addEventListener('click', () => {
+        const room = document.createElement('div')
+        room.setAttribute('data-new-room', '')
+        room.setAttribute('style', 'position:absolute;inset:0;z-index:5')
+        room.innerHTML = '<textarea></textarea>'
+        document.querySelector('[data-call-tile-area]')!.appendChild(room)
+        room.querySelector('textarea')!.focus()
+      })
+      document.querySelector('[data-edge-peek-panel]')!.appendChild(row)
+    })
+    await page.mouse.move(60, 520)
+    const r = (await page.locator('[data-project-id="p"]').boundingBox())!
+    await page.mouse.click(r.x + 30, r.y + 20)
+    await page.waitForTimeout(1000)
+    const over = await page.evaluate(() => {
+      const b = document.querySelector('[data-edge-peek-box]')!.getBoundingClientRect()
+      const points = [0.02, 0.5, 0.98].flatMap((x) => [0.02, 0.5, 0.98].map((y) => [b.left + b.width * x, b.top + b.height * y]))
+      return { shown: !!document.querySelector('[data-edge-peek-panel][data-shown]'), covered: points.filter(([x, y]) => !document.elementFromPoint(x, y)?.closest('[data-edge-peek-box]')).length, focus: document.activeElement?.tagName, room: !!document.querySelector('[data-new-room]') }
+    })
+    expect(over).toEqual({ shown: true, covered: 0, focus: 'TEXTAREA', room: true })
+    await page.mouse.move(700, 400)
+    await page.waitForSelector('[data-edge-peek-box]', { state: 'detached' })
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('TEXTAREA')
+    await page.close()
+  })
 })
