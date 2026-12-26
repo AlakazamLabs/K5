@@ -2191,6 +2191,8 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
     await page.waitForTimeout(1200)
     const slim = await at()
     expect(slim).toMatchObject({ words: [], between: true, rule: true })
+    // Nothing above the block to divide it from.
+    expect(await page.evaluate(() => Array.from(document.querySelectorAll('[data-rail-inner]:not([data-picture-flight-still]) [data-rail-joined] > [data-rail-rule]')).filter((r) => r.getBoundingClientRect().width > 0).length)).toBe(0)
     await rest(page)
     await settled(page)
     expect(await at()).toMatchObject({ words: ['Agents'], between: true, rule: false, next: slim.next })

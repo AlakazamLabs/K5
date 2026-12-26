@@ -133,6 +133,7 @@ html[data-style="glass"] [data-rail-panel] { --rail-corner: var(--radius-box); }
 }
 /* Nobody pinned, it is the list's first: at its top, over nobody. */
 [data-rail-joined]:first-child { top: 0; }
+[data-rail-joined]:first-child > [data-rail-rule] { display: none; }
 [data-rail-joined-caption] { transition: opacity var(--motion-duration-fast) var(--motion-ease-standard); }
 [data-rail-joined-caption][data-answered] { opacity: 0; }
 /* (Hidden, slid in: under the pins, over the group picker, in the column.) */
