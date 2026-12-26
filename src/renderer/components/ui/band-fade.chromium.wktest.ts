@@ -109,7 +109,7 @@ describe.each([1, 2])('Glass’s bands fade out in a rounded layer, at a device 
 
   beforeAll(async () => {
     const exe = process.env.CHROMIUM_PATH
-    browser = await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: [`--force-device-scale-factor=${scale}`, '--window-size=1500,1300', '--hide-scrollbars'] })
+    browser = await chromium.launch({ chromiumSandbox: true, ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: [`--force-device-scale-factor=${scale}`, '--window-size=1500,1300', '--hide-scrollbars'] })
     page = await (await browser.newContext({ viewport: null })).newPage()
     // Far from the page's top left, in a box that clips to a curve too.
     // The lists' rules, last in <body>: SharedStyle adds them there once the app runs, and static markup runs nothing.

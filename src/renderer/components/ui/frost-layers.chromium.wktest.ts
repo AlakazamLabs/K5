@@ -62,7 +62,7 @@ describe.each([1, 1.5, 2])('Glass’s frost layers at a device scale of %s', (sc
   let page: Page
   beforeAll(async () => {
     const exe = process.env.CHROMIUM_PATH
-    browser = await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: [`--force-device-scale-factor=${scale}`, '--window-size=1400,1000', '--hide-scrollbars'] })
+    browser = await chromium.launch({ chromiumSandbox: true, ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: [`--force-device-scale-factor=${scale}`, '--window-size=1400,1000', '--hide-scrollbars'] })
     page = await (await browser.newContext({ viewport: null })).newPage()
     await page.setContent(`<!doctype html><html data-style="glass" data-palette="obsidian" data-scheme="dark" data-squircle="native" style="${SQUIRCLE_STYLE}"><head><style>${await appCss()}</style><style>body{margin:0!important;background:rgb(0,255,0)!important} #at *{box-shadow:none} #at [data-material]{border-color:transparent!important;outline:none!important} #at [data-material]::before,#at [data-material]::after{display:none!important} ${OLD}</style></head><body><div id="at" style="position:absolute;left:940px;top:420px;width:340px;height:300px"></div></body></html>`)
     expect(await page.evaluate(() => CSS.supports('corner-shape', 'superellipse(1.6)'))).toBe(true)

@@ -113,7 +113,7 @@ describe('the hidden sidebar’s edge zone on real boxes', () => {
   let script: string
   beforeAll(async () => {
     const exe = process.env.CHROMIUM_PATH
-    browser = await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=1200,800', '--hide-scrollbars'] })
+    browser = await chromium.launch({ chromiumSandbox: true, ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=1200,800', '--hide-scrollbars'] })
     script = await bundle()
   }, 120_000)
   afterAll(async () => browser?.close())
