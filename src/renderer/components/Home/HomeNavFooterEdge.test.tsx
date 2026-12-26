@@ -3,7 +3,8 @@
 // Frost, the same glass as the top bar's capsules and the nav's round
 // buttons: the frost fill, blur and sheen and the frost edge, in every Glass
 // palette (Veil's light-glass recipe comes with the material), and no
-// control outline. Terminal is not touched, and only the footer row changes:
+// control outline, but for the field in Veil: on its white tile the frost edge
+// is under 3:1, so there the field keeps the search field's control edge. Terminal is not touched, and only the footer row changes:
 // every other search field and quiet button keeps its own look.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -24,6 +25,8 @@ function footerRules(text: string): Array<[string, string]> {
 }
 
 const PLUS = 'button[data-home-add-open][data-home-add-open][data-material="frost"]'
+const VEIL_FIELD =
+  'html[data-style="glass"][data-palette="veil"] [data-home-footer-row] input[data-k2-search]:not(:focus)[data-material="frost"]:not([data-zen-root] *)'
 
 afterEach(cleanup)
 
@@ -40,7 +43,7 @@ describe('the Home nav footer in Glass', () => {
     expect(empty.hasAttribute('data-material')).toBe(false)
   })
 
-  it('both take the frost edge at rest, not the control edge', () => {
+  it('both take the frost edge at rest, not the control edge; in Veil the field alone keeps the control edge, with or without blur', () => {
     const rules = footerRules(css())
     const edge = rules.find(([sel]) =>
       sel.startsWith('html[data-style="glass"] [data-home-footer-row] :is(input[data-k2-search]:not(:focus),'),
@@ -48,7 +51,12 @@ describe('the Home nav footer in Glass', () => {
     expect(edge).toBeDefined()
     expect(edge![0]).toContain('button[data-home-add-open][data-home-add-open])[data-material="frost"]')
     expect(edge![1]).toContain('border: 0.5px solid var(--material-edge)')
-    for (const [, body] of rules) expect(body).not.toContain('--color-control-edge')
+    const control = rules.filter(([, body]) => body.includes('--color-control-edge'))
+    expect(control.map(([sel]) => sel)).toEqual([VEIL_FIELD])
+    expect(control[0][1]).toContain('border: 1px solid var(--color-control-edge)')
+    // After the no-blur rule, which is as specific: it holds there too.
+    const noBlur = rules.findIndex(([sel, body]) => sel.includes('[data-frost="tile"]') && body.includes('--tile-edge'))
+    expect(rules.findIndex(([sel]) => sel === VEIL_FIELD)).toBeGreaterThan(noBlur)
   })
 
   it("+ takes the frost fill (the raised tile's fill is a bordered button's)", () => {
@@ -60,13 +68,13 @@ describe('the Home nav footer in Glass', () => {
     expect(hover?.[1]).toContain('border-color: var(--material-edge)')
   })
 
-  it('every footer rule is Glass only, the same in every Glass palette', () => {
+  it('every footer rule is Glass only, the same in every Glass palette but for Veil\'s field edge', () => {
     const rules = footerRules(css())
     expect(rules.length).toBeGreaterThan(0)
     for (const [sel] of rules) {
       expect(sel.startsWith('html[data-style="glass"]')).toBe(true)
       expect(sel).not.toContain('data-scheme')
-      expect(sel).not.toContain('data-palette')
+      if (sel !== VEIL_FIELD) expect(sel).not.toContain('data-palette')
     }
   })
 })

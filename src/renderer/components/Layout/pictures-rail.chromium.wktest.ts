@@ -445,6 +445,76 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         await page.close()
       })
 
+  for (const style of ['terminal', 'glass'] as const)
+    for (const tiles of [false, true])
+      it(`guard: ${style}: keyboard focus on a slim picture and on a ${tiles ? 'tile' : 'row'}: the app's own ring, whole and inside, never the browser's`, async () => {
+        const page = await open({ view: 'home', tiles, style })
+        const ring = (): Promise<Record<string, unknown>> =>
+          page.evaluate(() => {
+            const el = document.activeElement!
+            const [r, s, after] = [el.getBoundingClientRect(), getComputedStyle(el), getComputedStyle(el, '::after')]
+            const probe = document.createElement('i')
+            probe.style.color = 'var(--color-accent-text)'
+            document.body.appendChild(probe)
+            const accent = getComputedStyle(probe).color
+            probe.remove()
+            const panel = document.querySelector('[data-rail-panel]')!.getBoundingClientRect()
+            return {
+              agent: el.matches('[data-agent-row], .dsl-tile'),
+              shown: el.matches(':focus-visible'),
+              browser: s.outlineStyle,
+              drawn: after.content !== 'none' && after.position === 'absolute',
+              ours: after.backgroundColor === accent || after.boxShadow.includes(accent),
+              cut: after.clipPath.startsWith('polygon'),
+              inside: r.left >= panel.left - 0.5 && r.right <= panel.right + 0.5,
+            }
+          })
+        const want = { agent: true, shown: true, browser: 'none', drawn: true, ours: true, cut: style === 'terminal', inside: true }
+        await page.evaluate(() => (document.querySelector('[data-rail-inner] [data-agent-row]') as HTMLElement).focus())
+        await page.waitForFunction(() => document.querySelector('[data-rail-open]'))
+        await settled(page)
+        expect(await ring()).toEqual(want)
+        await page.keyboard.press('Escape')
+        await settled(page)
+        expect(await railOpen(page)).toBe(false)
+        expect(await ring()).toEqual(want)
+        await page.close()
+      })
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const light of [false, true])
+      it(`guard: ${style}, ${light ? 'light' : 'dark'}: the empty Workspaces section's words are 4.5:1`, async () => {
+        const page = await open({ view: 'server', style, light, agents: 4, pins: 4, collapsed: false })
+        const lines = await page.evaluate(() => {
+          const rgba = (c: string): number[] => {
+            const el = document.createElement('canvas')
+            const g = el.getContext('2d', { willReadFrequently: true })!
+            g.fillStyle = c
+            g.fillRect(0, 0, 1, 1)
+            const d = g.getImageData(0, 0, 1, 1).data
+            return [d[0], d[1], d[2], d[3] / 255]
+          }
+          const over = (a: number[], b: number[]): number[] => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3])).concat(1)
+          const lum = (c: number[]): number => c.slice(0, 3).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0)
+          return Array.from(document.querySelectorAll('[data-agents-nav-list] p')).map((p) => {
+            const chain: Element[] = []
+            for (let e: Element | null = p; e; e = e.parentElement) chain.unshift(e)
+            let bg = [255, 255, 255, 1]
+            let fade = 1
+            for (const e of chain) {
+              bg = over(rgba(getComputedStyle(e).backgroundColor), bg)
+              fade *= Number(getComputedStyle(e).opacity)
+            }
+            const ink = rgba(getComputedStyle(p).color)
+            const [a, b] = [lum(over([ink[0], ink[1], ink[2], ink[3] * fade], bg)), lum(bg)]
+            return { text: p.textContent, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) }
+          })
+        })
+        expect(lines.map((l) => l.text)).toEqual(['No workspaces in this group', 'Assign workspaces in Settings'])
+        for (const l of lines) expect(l.ratio, JSON.stringify(lines)).toBeGreaterThanOrEqual(4.5)
+        await page.close()
+      })
+
   for (const view of ['server', 'home'] as const)
     it(`guard: ${view}: tiles fold into one straight column of 32px pictures, evenly spaced, and grow back`, async () => {
       const page = await open({ view, tiles: true, style: 'glass' })

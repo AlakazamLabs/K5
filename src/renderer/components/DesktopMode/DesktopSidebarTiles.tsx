@@ -471,7 +471,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
         {shown.length === 0 && (
           <div className="px-3 py-6 text-center">
             <p className="text-xs text-[var(--color-text-muted)]">{projects.length === 0 ? 'No workspaces yet' : 'No workspaces in this group'}</p>
-            <p className="text-xs text-[var(--color-text-muted)] mt-1 opacity-60">
+            <p className="text-xs text-[var(--color-text-muted)] mt-1">
               {projects.length === 0 ? 'Add a folder to get started' : 'Assign workspaces in Settings'}
             </p>
           </div>

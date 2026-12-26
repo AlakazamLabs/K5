@@ -822,7 +822,7 @@ describe('Home — the Agents page shell', () => {
     const home = useHomesStore.getState().homes[0]
     const row = homeSidebar().querySelector('[data-home-footer-row]') as HTMLElement
     expect(within(homeSidebar()).queryByText('Add Agent')).toBeNull()
-    const field = within(row).getByRole('textbox', { name: 'Search workspaces (⌘K)' })
+    const field = within(row).getByRole('textbox', { name: 'Search agents (⌘K)' })
     const plus = within(row).getByRole('button', { name: 'Add to Home' })
     expect(field.compareDocumentPosition(plus) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(plus.getAttribute('aria-haspopup')).toBe('dialog')
@@ -1253,8 +1253,8 @@ describe('Home — the Agents page shell', () => {
 
   it('the ⌘K field is the palette\'s entry: a click or typing opens it, the text carried over; it never filters', () => {
     render(<Shell />)
-    const field = within(homeSidebar()).getByRole('textbox', { name: 'Search workspaces (⌘K)' }) as HTMLInputElement
-    expect(field.placeholder).toBe('Search workspaces…')
+    const field = within(homeSidebar()).getByRole('textbox', { name: 'Search agents (⌘K)' }) as HTMLInputElement
+    expect(field.placeholder).toBe('Search…')
     // Room for the ⌘K hint; a placeholder too long for the field ends in "…".
     expect(field.style.paddingRight).toBe('40px')
     expect(field.style.textOverflow).toBe('ellipsis')

@@ -149,6 +149,7 @@ export const NavWorktreeRow = React.memo(function NavWorktreeRow({
       <NavRowDivider />
       <button
         data-nav-worktree-row=""
+        data-k2-focus=""
         // Like the agent row above it: the text never dims for being
         // unselected; hover and selection show in the background.
         className={`w-full flex items-center gap-2 px-3 text-left text-[11px] text-[var(--color-text-primary)] transition-colors cursor-default no-drag ${
@@ -295,6 +296,7 @@ export function AgentRowButton({
       aria-label={alone}
       aria-current={isActive ? 'true' : undefined}
       data-agent-row=""
+      data-k2-focus=""
       data-nav-agent-row=""
       data-needs-you={ring ? '' : undefined} data-row-dimmed={dimmed ? '' : undefined}
     >
@@ -696,6 +698,7 @@ export default function Sidebar(): React.JSX.Element {
             onClick={() => (rail ? setRailPinsFolded((v) => !v) : setAgentsPinnedCollapsed((v) => !v))}
             className={`${NAV_TOP_ROW_CLASS} no-drag w-full gap-1.5 px-4 text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS}`}
             data-nav-top-row=""
+            data-k2-focus=""
             aria-expanded={!pinsFolded}
             aria-controls="sidebar-agents-pinned-content"
           >
@@ -822,7 +825,7 @@ export default function Sidebar(): React.JSX.Element {
             <p className="text-xs text-[var(--color-text-muted)]">
               {projects.length === 0 ? 'No workspaces yet' : 'No workspaces in this group'}
             </p>
-            <p className="text-xs text-[var(--color-text-muted)] mt-1 opacity-60">
+            <p className="text-xs text-[var(--color-text-muted)] mt-1">
               {projects.length === 0 ? 'Add a folder to get started' : 'Assign workspaces in Settings'}
             </p>
           </div>

@@ -2,7 +2,7 @@
 // [ ⌘K search field ][ + ].
 //
 // - The field is the command palette's entry point, not a filter: it reads
-//   like the palette ("Search workspaces…", with a ⌘K hint) and clicking it,
+//   like the palette ("Search…", with a ⌘K hint) and clicking it,
 //   typing in it (the text carries over) or ⌘K opens the real palette.
 //   When the palette closes with nothing focused, focus comes back here.
 // - + opens Add to Home on the current group (`AddToHomeModal`).
@@ -19,9 +19,11 @@ import { RailGlyph } from '@/components/Layout/RailButton'
 import { useCommandPaletteStore } from '@/stores/command-palette'
 import { useHomeAddPickerStore } from './home-room'
 
-/** The palette's own wording (CommandPalette.tsx: "Search workspaces..."). */
-export const NAV_PALETTE_PLACEHOLDER = 'Search workspaces…'
-export const NAV_PALETTE_LABEL = 'Search workspaces (⌘K)'
+/** What it says: short enough to read whole beside the ⌘K hint at the
+ *  sidebar's default width in every look ("Search agents…" is cut in
+ *  Terminal's mono). The accessible name says what it searches. */
+export const NAV_PALETTE_PLACEHOLDER = 'Search…'
+export const NAV_PALETTE_LABEL = 'Search agents (⌘K)'
 
 /** The footer field's height: the footer row's (32px), not the standalone
  *  36px; room on the right for the ⌘K hint, and a placeholder that ends in

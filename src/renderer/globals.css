@@ -2634,6 +2634,12 @@ html[data-style="glass"][data-frost="tile"] [data-home-footer-row] :is(input[dat
 html[data-style="glass"][data-frost="tile"] [data-home-footer-row] button[data-home-add-open][data-home-add-open][data-material="frost"]:not([data-zen-root] *) {
   background: var(--tile-raised);
 }
+/* Veil: the frost edge is about 1.6:1 on its white tile, and this is a field
+   people type in: it keeps the search field's control edge (3:1),
+   with or without blur. */
+html[data-style="glass"][data-palette="veil"] [data-home-footer-row] input[data-k2-search]:not(:focus)[data-material="frost"]:not([data-zen-root] *) {
+  border: 1px solid var(--color-control-edge);
+}
 @media (prefers-reduced-motion: reduce) {
   html[data-style="glass"] [data-material="frost"]:not([data-zen-root] *) { animation: none !important; }
   html[data-style="glass"] [data-nav-control]:active:not(:disabled):not([data-zen-root] *) { scale: 1; }

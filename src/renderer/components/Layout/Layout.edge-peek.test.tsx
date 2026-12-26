@@ -55,6 +55,8 @@ vi.mock('./EdgePeek', () => ({
 
 import Layout from './Layout'
 import { useCollapsedStyleStore } from './collapsed-style'
+import { useSidebarTilesExtraStore } from '@/stores/sidebar-tiles-extra'
+import { TILE_OPEN_EXTRA_PX } from '@/lib/desktop-mode/sidebar-tiles'
 import { useRailHidden } from './rail-hidden'
 
 /** Reads what the bars read: is the rail hidden? */
@@ -160,6 +162,16 @@ describe('Layout: the hidden rail', () => {
     expect(r.getByTestId('nav-tile').contains(r.getByTestId('home-sidebar'))).toBe(true)
     expect(r.queryByTestId('edge-peek')).toBeNull()
     expect(r.getByTestId('probe').getAttribute('data-rail-hidden-seen')).toBe('no')
+  })
+
+  it('guard: tiles make the default width a little wider, but not hidden: over the page it ends where the list does, with the usual gap', () => {
+    const extra = (): number => useSidebarTilesExtraStore.getState().px
+    render(server({ tilesChosen: true }))
+    expect(extra()).toBe(TILE_OPEN_EXTRA_PX)
+    cleanup()
+    state.collapsed = true
+    render(server({ tilesChosen: true }))
+    expect(extra()).toBe(0)
   })
 
   it('guard: one rule for every view: the shell passes no rail and no per-view switch', () => {

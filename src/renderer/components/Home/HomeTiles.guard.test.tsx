@@ -186,7 +186,7 @@ describe('guard: the open tile\'s counts', () => {
   })
 })
 
-describe('guard: tiles a tiny bit larger, and the rail\'s one top row', () => {
+describe('guard: tiles a tiny bit larger', () => {
   it('the open sidebar\'s default width grows by TILE_OPEN_EXTRA_PX while it draws tiles, as a real default; a drag starts from what is drawn and never jumps', async () => {
     const { TILE_OPEN_EXTRA_PX } = await import('@/lib/desktop-mode/sidebar-tiles')
     expect(TILE_OPEN_EXTRA_PX).toBe(8)
@@ -212,7 +212,7 @@ describe('guard: tiles a tiny bit larger, and the rail\'s one top row', () => {
     expect(handle).toContain('const startWidth = displayedSidebarWidth(chosenOrDefaultWidth(useSidebarStore.getState(), useSidebarTilesExtraStore.getState().px), isSetupChecklistShowing())')
     expect(handle).not.toContain('getBoundingClientRect')
     const layout = readFileSync(join(HERE, '../Layout/Layout.tsx'), 'utf8')
-    expect(layout).toContain('const tilesExtra = tiles || homeTiles ? TILE_OPEN_EXTRA_PX : 0')
+    expect(layout).toContain('const tilesExtra = (tiles || homeTiles) && !railHidden ? TILE_OPEN_EXTRA_PX : 0')
     expect(readFileSync(join(HERE, '../Layout/AgentsShell.tsx'), 'utf8')).toContain('homeTiles={onHome && homeTiles}')
   })
 })

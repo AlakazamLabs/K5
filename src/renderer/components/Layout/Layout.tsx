@@ -104,8 +104,10 @@ export default function Layout({
   const tiles = sidebarTiles && (tilesChosen ?? desktop)
   // Tiles a tiny bit larger: the default width is TILE_OPEN_EXTRA_PX wider
   // while the open sidebar draws tiles (the store's default, so a drag
-  // starts from it); a width the person dragged is theirs.
-  const tilesExtra = tiles || homeTiles ? TILE_OPEN_EXTRA_PX : 0
+  // starts from it); a width the person dragged is theirs. Not hidden, where
+  // it slides in over the page: there it ends where the list's does, or its
+  // edge lands against the next panel's, with no gap left between them.
+  const tilesExtra = (tiles || homeTiles) && !railHidden ? TILE_OPEN_EXTRA_PX : 0
   useLayoutEffect(() => {
     useSidebarTilesExtraStore.getState().set(tilesExtra)
   }, [tilesExtra])
