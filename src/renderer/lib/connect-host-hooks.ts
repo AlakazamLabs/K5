@@ -61,8 +61,9 @@ export function fireHostTokenSet(event: HostTokenSet): void {
  *  (lib/auto-sign-in.ts): `begin` before it, `end` after. The connection
  *  pool binds what it brings to the session it began in. */
 interface SilentLoginListener {
-  begin(hostKey: string): void
-  end(hostKey: string): void
+  /** Returns this sign-in's own id, handed back to `end`. */
+  begin(hostKey: string): number
+  end(hostKey: string, id: number): void
 }
 const silentLoginListeners = new Set<SilentLoginListener>()
 
@@ -74,11 +75,11 @@ export function onSilentLogin(fn: SilentLoginListener): () => void {
 }
 
 export async function asSilentLogin<T>(hostKey: string, run: () => Promise<T>): Promise<T> {
-  for (const l of [...silentLoginListeners]) l.begin(hostKey)
+  const begun = [...silentLoginListeners].map((l) => [l, l.begin(hostKey)] as const)
   try {
     return await run()
   } finally {
-    for (const l of [...silentLoginListeners]) l.end(hostKey)
+    for (const [l, id] of begun) l.end(hostKey, id)
   }
 }
 

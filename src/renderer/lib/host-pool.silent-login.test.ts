@@ -44,6 +44,11 @@ interface Win {
 }
 let windows: Win[]
 let now: number
+/** The server's live sessions, and how its next sign-in with the saved
+ *  password goes: it mints a token, refuses, or waits for the test. */
+let valid: Set<string>
+let loginMode: 'mint' | 'refuse' | 'gate'
+let minted: number
 /** The keychain every window shares. */
 let keychain: string | null
 
@@ -59,14 +64,33 @@ function makeWindow(id: string, hosts: ConnectHost[]): Win {
     http: async (_key, url) => {
       if (w.down) throw new TypeError('Load failed')
       const path = new URL(url).pathname
-      if (path === '/cli/auth/whoami') return json(200, { username: 'alice', owner: false, role: 'member', mustChangePassword: false })
+      const token = new URL(url).searchParams.get('token') ?? ''
+      if (path === '/cli/auth/whoami') {
+        if (!valid.has(token)) return json(401, { error: 'expired' })
+        return json(200, { username: 'alice', owner: false, role: 'member', mustChangePassword: false })
+      }
       if (path === '/cli/presence/summary') return json(200, { workspaces: [{ workspaceId: 'rb', handle: 'bee', name: 'Bee', path: '/w/bee', count: 0, people: [] }], agentActivity: waiting })
       throw new Error(`unexpected ${url}`)
     },
     bootStatus: async () => (w.down ? null : { version: '0.47.7', protocol: 1, phase: 'ready', instanceId: 'b', features: ['activity-live-busy'] }),
     resolvePassword: async () => 'pw',
-    login: () => new Promise<LoginResult>((r) => (w.loginGate = r)),
-    dropSessionInMemory: () => {},
+    // loginToHost with the saved password, as a revival does: a silent
+    // sign-in that stores its token, then announces it.
+    login: async () => {
+      if (loginMode === 'gate') return new Promise<LoginResult>((r) => (w.loginGate = r))
+      if (loginMode === 'refuse') return { ok: false, kind: 'auth', reason: 'Invalid username or password.' }
+      const token = `tok-new-${++minted}`
+      valid.add(token)
+      const id = w.pool.beginSilentLogin(KEY)
+      storeToken(w, token, true)
+      w.pool.endSilentLogin(KEY, id)
+      keychain = token
+      w.sync.loginLanded({ host: w.hosts[0]!, token, mustChangePassword: false, silent: true })
+      return { ok: true, token, mustChangePassword: false }
+    },
+    // The real thing: the token goes from the saved list in memory (the
+    // saved list's change reaches the pool, as the app's subscription does).
+    dropSessionInMemory: () => storeToken(w, '', false),
     coord: w.coord,
     noteVersion: () => {},
     activate: async () => {},
@@ -101,15 +125,17 @@ function storeToken(w: Win, token: string, silent: boolean): void {
 
 /** A silent sign-in landing in `w` with `token` (loginToHost, revival). */
 function silentSignIn(w: Win, token: string): void {
-  w.pool.beginSilentLogin(KEY)
+  valid.add(token)
+  const id = w.pool.beginSilentLogin(KEY)
   storeToken(w, token, true)
-  w.pool.endSilentLogin(KEY)
+  w.pool.endSilentLogin(KEY, id)
   keychain = token
   w.sync.loginLanded({ host: w.hosts[0]!, token, mustChangePassword: false, silent: true })
 }
 
 /** A person signing in by hand in `w` (loginToHost, not a revival). */
 function byHand(w: Win, token: string, username: string): void {
+  valid.add(token)
   w.hosts = [{ ...w.hosts[0]!, username }]
   storeToken(w, token, false)
   keychain = token
@@ -136,6 +162,9 @@ beforeEach(() => {
   windows = []
   now = 1_000_000
   keychain = null
+  valid = new Set(['tok-0', 'tok-alice', 'tok-start'])
+  loginMode = 'mint'
+  minted = 0
 })
 
 describe('a silent sign-in is the same person', () => {
@@ -156,7 +185,7 @@ describe('a silent sign-in is the same person', () => {
   it('guard: Bob signs in by hand while Alice’s silent sign-in is on its way: a new session, and hers changes nothing back', async () => {
     const w = makeWindow('w1', [host('tok-alice')])
     await w.pool.check(KEY)
-    w.pool.beginSilentLogin(KEY)
+    const alices = w.pool.beginSilentLogin(KEY)
     byHand(w, 'tok-bob', 'bob')
     expect(named(w)).toBe('')
     expect(w.sessions).toContain(KEY)
@@ -164,7 +193,7 @@ describe('a silent sign-in is the same person', () => {
     // Alice's silent one lands afterwards: begun in the old session, so its
     // token is nobody's same person here.
     storeToken(w, 'tok-alice-2', true)
-    w.pool.endSilentLogin(KEY)
+    w.pool.endSilentLogin(KEY, alices)
     expect(named(w)).toBe('')
     expect(w.sessions.length).toBe(ended + 1)
   })
@@ -196,6 +225,7 @@ describe('a silent sign-in is the same person', () => {
   })
 
   it('guard: the server asks for a new password on a silent sign-in while Bob’s own sign-in has just landed: Bob isn’t blocked', async () => {
+    loginMode = 'gate'
     const w = makeWindow('w1', [host('')])
     w.pool.syncLogins()
     const signingIn = w.pool.revive(KEY)
@@ -206,5 +236,66 @@ describe('a silent sign-in is the same person', () => {
     expect(await signingIn).toBe('not-applicable')
     expect(w.coord.block(KEY)).toBeNull()
     expect(w.pool.entry(KEY)?.auth).not.toBe('rotate-required')
+  })
+})
+
+describe('an expired token, through the real path (401 → revive → the saved password)', () => {
+  it('guard: revived silently: the same session, the mark still named, the new token held', async () => {
+    const w = makeWindow('w1', [host('tok-0')])
+    await w.pool.check(KEY)
+    expect(named(w)).toBe('Bee')
+    valid.delete('tok-0')
+    await w.pool.check(KEY)
+    expect(w.hosts[0]!.token).toBe('tok-new-1')
+    expect(w.sessions).toEqual([])
+    expect(named(w)).toBe('Bee')
+  })
+
+  it('guard: the saved password refused: the session ends, everything of it clears', async () => {
+    const w = makeWindow('w1', [host('tok-0')])
+    await w.pool.check(KEY)
+    valid.delete('tok-0')
+    loginMode = 'refuse'
+    await w.pool.check(KEY)
+    expect(w.hosts[0]!.token).toBe('')
+    expect(w.sessions).toEqual([KEY])
+    expect(named(w)).toBe('')
+  })
+
+  it('guard: a kick ends it at once', async () => {
+    const w = makeWindow('w1', [host('tok-0')])
+    await w.pool.check(KEY)
+    w.pool.noteSocketClose(KEY, 4001)
+    expect(w.sessions).toContain(KEY)
+    expect(named(w)).toBe('')
+  })
+})
+
+describe('a silent sign-in’s binding', () => {
+  it('guard: the saved name edited from Alice to Bob while it runs: its token is nobody’s same person', async () => {
+    const w = makeWindow('w1', [host('tok-0')])
+    await w.pool.check(KEY)
+    const id = w.pool.beginSilentLogin(KEY)
+    w.hosts = [{ ...w.hosts[0]!, username: 'bob' }]
+    storeToken(w, 'tok-bob-1', true)
+    w.pool.endSilentLogin(KEY, id)
+    expect(named(w)).toBe('')
+    expect(w.sessions).toEqual([KEY])
+  })
+
+  it('guard: each one ends its own: one begun before a session change ending later leaves the newer one standing', async () => {
+    const w = makeWindow('w1', [host('tok-0')])
+    await w.pool.check(KEY)
+    const older = w.pool.beginSilentLogin(KEY)
+    byHand(w, 'tok-alice-2', 'alice')
+    await w.pool.check(KEY)
+    const newer = w.pool.beginSilentLogin(KEY)
+    w.pool.endSilentLogin(KEY, older)
+    storeToken(w, 'tok-alice-3', true)
+    w.pool.endSilentLogin(KEY, newer)
+    const ended = w.sessions.length
+    expect(named(w)).toBe('Bee')
+    storeToken(w, 'tok-alice-4', false)
+    expect(w.sessions.length).toBe(ended + 1)
   })
 })

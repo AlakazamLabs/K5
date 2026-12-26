@@ -99,11 +99,11 @@ export function createHostSessionSync(deps: HostSessionSyncDeps): HostSessionSyn
     // Another window's silent sign-in (the same saved login signing in
     // again) is the same person here too; a person's own is a new session.
     const silent = event.silent === true
-    if (silent) deps.pool.beginSilentLogin?.(event.hostKey)
+    const begun = silent ? deps.pool.beginSilentLogin?.(event.hostKey) : undefined
     try {
       if (now.token !== token) deps.setHostToken(now.id, token, silent ? { silent: true } : undefined)
     } finally {
-      if (silent) deps.pool.endSilentLogin?.(event.hostKey)
+      if (begun !== undefined) deps.pool.endSilentLogin?.(event.hostKey, begun)
     }
     deps.pool.noteSessionRefreshed(event.hostKey, silent ? { silent: true } : undefined)
   }

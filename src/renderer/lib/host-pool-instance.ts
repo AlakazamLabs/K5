@@ -164,7 +164,7 @@ hostPool.onSessionChange((hostKey) => useGrokBotsStore.getState().forgetHost(hos
 // A silent sign-in (the saved name and password) is the same person, bound
 // to its own request and token: the pool hears it begin, and whose the
 // token is before the saved list changes.
-onSilentLogin({ begin: (k) => hostPool.beginSilentLogin(k), end: (k) => hostPool.endSilentLogin(k) })
+onSilentLogin({ begin: (k) => hostPool.beginSilentLogin(k), end: (k, id) => hostPool.endSilentLogin(k, id) })
 onHostTokenSet((e) => {
   if (e.silent) hostPool.noteSilentToken(e.hostKey, e.token)
 })

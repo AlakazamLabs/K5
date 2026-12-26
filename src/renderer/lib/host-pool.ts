@@ -344,8 +344,8 @@ export interface HostPool {
   /** An automatic sign-in with this server's saved name and password begins
    *  (`begin`) and ends (`end`): a token it brings while the session it
    *  began in still stands is the same person's. */
-  beginSilentLogin(hostKey: string): void
-  endSilentLogin(hostKey: string): void
+  beginSilentLogin(hostKey: string): number
+  endSilentLogin(hostKey: string, id: number): void
   /** That token is about to be stored by such a sign-in (`setHostToken`'s
    *  `silent`), before the saved list says it changed. */
   noteSilentToken(hostKey: string, token: string): void
@@ -453,8 +453,15 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
   // stored by anything else (a person signing in, by hand, under any name;
   // another window; a sign-out) starts a new session. Never a flag on the
   // server: a person's sign-in landing meanwhile is always a new session.
-  const silentBegun = new Map<string, number[]>()
+  // Each silent sign-in under way: its own id, the session it began in, and
+  // the saved name it signs in with (which must be the name the session's
+  // facts were read under).
+  const silentBegun = new Map<string, Array<{ id: number; session: number; user: string }>>()
+  let silentIds = 0
   const silentToken = new Map<string, { fingerprint: string; session: number }>()
+  /** The saved name a server's current login was taken in under. */
+  const loginNameOf = new Map<string, string>()
+  const savedNameOf = (hostKey: string): string => savedHostForKey(deps.hosts(), hostKey)?.username?.trim().toLowerCase() ?? ''
   const closes = new Map<string, Array<{ code: number; at: number }>>()
   const restartListeners = new Set<(k: string, a: string, b: string) => void>()
   const authListeners = new Set<(k: string, a: PoolAuth) => void>()
@@ -507,6 +514,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
   const newSession = (hostKey: string, patch: Partial<HostEntry> = {}): void => {
     sessions.set(hostKey, sessionOf(hostKey) + 1)
     loginOf.set(hostKey, tokenFingerprint(tokenFor(hostKey)))
+    loginNameOf.set(hostKey, savedNameOf(hostKey))
     // What the old session's sockets and keep-alives said is theirs too: a
     // close of theirs is no evidence against the next login.
     closes.delete(hostKey)
@@ -525,6 +533,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     const was = loginOf.get(hostKey)
     if (was === undefined) {
       loginOf.set(hostKey, now)
+      loginNameOf.set(hostKey, savedNameOf(hostKey))
       return
     }
     if (was === now) return
@@ -719,19 +728,30 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
         })
         return who.mustChange ? 'rotate-required' : 'still-valid'
       }
-      // Dead. Was it a kick?
+      // Dead. Was it a kick? Then the session ends now.
       if (kickEvidence(hostKey)) {
         deps.coord.setBlock(hostKey, 'kicked')
         deps.dropSessionInMemory(saved.id)
+        syncLogin(hostKey)
         write(hostKey, signedOutState(hostKey))
         return 'kicked'
       }
-      deps.dropSessionInMemory(saved.id)
-      // The refused token's session is over now, before the sign-in below
-      // begins its own.
+    }
+    // An expired token stays in memory while the saved name and password
+    // sign in again: a revival replaces it directly with the same person's
+    // new token (the session and its kept facts stand). A sign-in that is
+    // refused or blocked drops it and ends the session; one that couldn't
+    // reach the server, or waits on another window's, leaves it as it is
+    // (out of reach, the last word stands). No other window is told of it
+    // (it is no new token), and a request with it is refused as before.
+    // A person's sign-in landing meanwhile is a new session at once.
+    const outcome = await autoLogin(hostKey, savedHostForKey(deps.hosts(), hostKey) ?? saved)
+    if ((outcome === 'signin-required' || outcome === 'kicked') && sessionOf(hostKey) === session) {
+      const still = savedHostForKey(deps.hosts(), hostKey)
+      if (still && still.token.length > 0 && still.token === saved.token) deps.dropSessionInMemory(still.id)
       syncLogin(hostKey)
     }
-    return autoLogin(hostKey, savedHostForKey(deps.hosts(), hostKey) ?? saved)
+    return outcome
   }
 
   /** One revive per server and session: one begun for an older session is
@@ -1047,17 +1067,23 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       }
     },
     beginSilentLogin(hostKey) {
-      silentBegun.set(hostKey, [...(silentBegun.get(hostKey) ?? []), sessionOf(hostKey)])
+      const id = ++silentIds
+      silentBegun.set(hostKey, [...(silentBegun.get(hostKey) ?? []), { id, session: sessionOf(hostKey), user: savedNameOf(hostKey) }])
+      return id
     },
-    endSilentLogin(hostKey) {
-      const left = (silentBegun.get(hostKey) ?? []).slice(1)
+    endSilentLogin(hostKey, id) {
+      const left = (silentBegun.get(hostKey) ?? []).filter((b) => b.id !== id)
       if (left.length > 0) silentBegun.set(hostKey, left)
       else silentBegun.delete(hostKey)
     },
     noteSilentToken(hostKey, token) {
-      // Only for a silent sign-in begun in the session that still stands.
+      // Only for a silent sign-in begun in the session that still stands,
+      // under the name that session's facts were read under (a saved name
+      // edited meanwhile is somebody else).
       const session = sessionOf(hostKey)
-      if (!token || !(silentBegun.get(hostKey) ?? []).includes(session)) return
+      const name = savedNameOf(hostKey)
+      const begun = (silentBegun.get(hostKey) ?? []).some((b) => b.session === session && b.user !== '' && b.user === name && b.user === (loginNameOf.get(hostKey) ?? name))
+      if (!token || !begun) return
       silentToken.set(hostKey, { fingerprint: tokenFingerprint(token), session })
     },
     noteSessionRefreshed(hostKey, opts) {
