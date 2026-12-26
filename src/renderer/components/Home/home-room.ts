@@ -41,6 +41,7 @@ import {
 import type { Room } from '@/stores/room'
 import { nextCheckDelayMs, sameServerPairs } from '@/lib/host-pool'
 import { hostPool } from '@/lib/host-pool-instance'
+import { tokenFingerprint } from '@/lib/token-fingerprint'
 import { useHomeRoomsStore } from '@/stores/home-rooms'
 import { useZenShown } from '@/lib/zen/zen-view'
 import { homeAvatarSync, useHomeAvatarSync } from '@/lib/home-avatars'
@@ -348,8 +349,9 @@ function usePollServers(keys: readonly string[]): void {
   const keysJoined = [...keys].sort().join('\n')
   const order = useRef(keys)
   order.current = keys
-  // A login landing (or dropping) for one of them re-checks right away.
-  const loginsKey = hosts.map((h) => `${h.id}:${h.token.length > 0 ? 1 : 0}:${h.remember ? 1 : 0}`).join('|')
+  // A login landing, dropping or changing to another (its token's
+  // fingerprint, never the token) for one of them re-checks right away.
+  const loginsKey = hosts.map((h) => `${h.id}:${tokenFingerprint(h.token)}:${h.remember ? 1 : 0}`).join('|')
 
   useEffect(() => {
     const keys = [...order.current]

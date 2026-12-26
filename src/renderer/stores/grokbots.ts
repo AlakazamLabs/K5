@@ -33,11 +33,17 @@ interface GrokBotsStore {
   open: GrokChatTarget | null
   refresh: (scope: ServerScope) => Promise<void>
   noteChange: (hostKey: string) => void
+  /** That server's session changed (another login, a sign-out): what its
+   *  Grok Bots told the old one goes, and a list still on its way for it
+   *  is dropped. */
+  forgetHost: (hostKey: string) => void
   openChat: (target: GrokChatTarget) => void
   closeChat: () => void
 }
 
 const inflight = new Map<string, Promise<void>>()
+/** Per server, moved on by `forgetHost`: a list asked for before is dropped. */
+const sessions = new Map<string, number>()
 
 export const useGrokBotsStore = create<GrokBotsStore>((set, get) => ({
   byHost: {},
@@ -47,20 +53,34 @@ export const useGrokBotsStore = create<GrokBotsStore>((set, get) => ({
     const key = scope.hostKey
     const running = inflight.get(key)
     if (running) return running
+    const session = sessions.get(key) ?? 0
+    const current = (): boolean => (sessions.get(key) ?? 0) === session
     set((s) => ({ byHost: { ...s.byHost, [key]: { ...(s.byHost[key] ?? { list: null, error: null }), loading: true } } }))
     const p = fetchGrokBots(scope)
       .then((list) => {
-        set((s) => ({ byHost: { ...s.byHost, [key]: { list, error: null, loading: false } } }))
+        if (current()) set((s) => ({ byHost: { ...s.byHost, [key]: { list, error: null, loading: false } } }))
       })
       .catch((e: unknown) => {
         const msg = e instanceof Error ? e.message : String(e)
-        set((s) => ({ byHost: { ...s.byHost, [key]: { list: null, error: msg, loading: false } } }))
+        if (current()) set((s) => ({ byHost: { ...s.byHost, [key]: { list: null, error: msg, loading: false } } }))
       })
-      .finally(() => inflight.delete(key))
+      .finally(() => {
+        if (inflight.get(key) === p) inflight.delete(key)
+      })
     inflight.set(key, p)
     return p
   },
   noteChange: (hostKey) => set((s) => ({ changeSeq: { ...s.changeSeq, [hostKey]: (s.changeSeq[hostKey] ?? 0) + 1 } })),
+  forgetHost: (hostKey) => {
+    sessions.set(hostKey, (sessions.get(hostKey) ?? 0) + 1)
+    inflight.delete(hostKey)
+    if (!(hostKey in get().byHost)) return
+    set((s) => {
+      const byHost = { ...s.byHost }
+      delete byHost[hostKey]
+      return { byHost }
+    })
+  },
   openChat: (target) => {
     // On Home, a remote room on screen gives way, as for any Home row. On
     // Agents it stays: it is Home's selection (lib/page-selection).

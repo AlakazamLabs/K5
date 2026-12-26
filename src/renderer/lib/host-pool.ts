@@ -37,7 +37,7 @@
 import { tokenFingerprint } from '@/lib/token-fingerprint'
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import type { ConnectHost, LoginResult } from '@/stores/connect-host'
-import { LOCAL_HOME_HOST, savedHostForKey } from '@/lib/host-key'
+import { LOCAL_HOME_HOST, homeHostKey, savedHostForKey } from '@/lib/host-key'
 import { bootViewOf, isPartialBootView } from '@/lib/boot-status-view'
 import type { LoginCoordinator, LoginBlock, OpenSignInKind } from '@/lib/host-login-coord'
 import type { PresenceActivity, PresenceWorkspace } from '@/lib/home-status'
@@ -339,6 +339,15 @@ export interface HostPool {
   noteSessionRefreshed(hostKey: string): void
   /** The user signed out of this server (here or in another window). */
   noteSignedOut(hostKey: string): void
+  /** The saved logins changed (a sign-in, a sign-out, a token dropped or
+   *  replaced): every server whose login is now another one starts a new
+   *  session (`onSessionChange`). Call it whenever the saved list changes. */
+  syncLogins(): void
+  /** A server's session changed (another login, a refreshed session, a
+   *  sign-out): what it told the old one is gone from its entry, and any
+   *  answer still on its way for the old one will be dropped. Returns the
+   *  unsubscribe. */
+  onSessionChange(fn: (hostKey: string) => void): () => void
   /** A server left the saved list or changed host key: drop its entry. */
   forget(hostKey: string): void
   /**
@@ -416,6 +425,20 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
   const tokenFor = (hostKey: string): string =>
     hostKey === LOCAL_HOME_HOST ? '' : savedHostForKey(deps.hosts(), hostKey)?.token ?? ''
   const reviving = new Map<string, Promise<ReviveResult>>()
+  // One session per server and login: what a server says is for the login
+  // that asked. Each server's session has a number, moved on by a refreshed
+  // session, a sign-out, a kick or another token; an answer to a request
+  // begun in an older session is dropped, whatever it holds. Which login
+  // filled the entry is kept as the token's fingerprint (lib/token-
+  // fingerprint), never the token.
+  const sessions = new Map<string, number>()
+  const sessionOf = (hostKey: string): number => sessions.get(hostKey) ?? 0
+  const loginOf = new Map<string, string>()
+  const sessionListeners = new Set<(k: string) => void>()
+  // This pool's own login with a server's remembered password is under way:
+  // the token it brings is the same account's (that saved server's), not
+  // another person's, so it starts no new session.
+  const ownLogin = new Set<string>()
   const closes = new Map<string, Array<{ code: number; at: number }>>()
   const restartListeners = new Set<(k: string, a: string, b: string) => void>()
   const authListeners = new Set<(k: string, a: PoolAuth) => void>()
@@ -458,6 +481,29 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
       for (const fn of [...authListeners]) fn(hostKey, next.auth)
     }
     return next
+  }
+  const writeEntry = write
+
+  /** A new session for this server: its login's facts (role, presence,
+   *  activity, active ids) go at once, and answers already on their way
+   *  for the old session will be dropped. */
+  const newSession = (hostKey: string, patch: Partial<HostEntry> = {}): void => {
+    sessions.set(hostKey, sessionOf(hostKey) + 1)
+    loginOf.set(hostKey, tokenFingerprint(tokenFor(hostKey)))
+    // A sign-out or a kick says so even before any check; another login
+    // only empties an entry that is there.
+    if (Object.keys(patch).length > 0 || store.getState().entries[hostKey]) write(hostKey, { role: null, presence: null, ...patch })
+    for (const fn of [...sessionListeners]) fn(hostKey)
+  }
+  /** The login held for this server now isn't the one its entry was read
+   *  with: a new session. Same person or not, a new token can't be told
+   *  apart safely here, so it is cleared too (the next check refills it). */
+  const syncLogin = (hostKey: string): void => {
+    if (hostKey === LOCAL_HOME_HOST) return
+    const now = tokenFingerprint(tokenFor(hostKey))
+    const was = loginOf.get(hostKey)
+    if (was === undefined || (ownLogin.has(hostKey) && now !== '')) loginOf.set(hostKey, now)
+    else if (was !== now) newSession(hostKey)
   }
 
   const labelOf = (hostKey: string): string => {
@@ -565,10 +611,13 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     }
     write(hostKey, { auth: 'signing-in', authNote: null })
     let result: LoginResult
+    ownLogin.add(hostKey)
     try {
       result = click ? await deps.login(saved, password, click) : await deps.login(saved, password)
     } finally {
       deps.coord.end(hostKey)
+      syncLogin(hostKey)
+      ownLogin.delete(hostKey)
     }
     if (result.ok) {
       if (result.mustChangePassword) {
@@ -691,8 +740,11 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     const p = (async (): Promise<string | null> => {
       const saved = hostKey === LOCAL_HOME_HOST ? null : savedHostForKey(deps.hosts(), hostKey)
       if (!saved || saved.token.length === 0) return null
+      const session = sessionOf(hostKey)
       const who = await whoami(hostKey, baseOf(saved), saved.token)
       if (who.kind !== 'alive') return null
+      // Read for a session that has ended (another login, a sign-out): dropped.
+      if (sessionOf(hostKey) !== session) return null
       write(hostKey, { role: who.role, ...(isVoiceChatOnly(who.role) ? { presence: null } : {}) })
       return who.role
     })().finally(() => {
@@ -703,6 +755,11 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
   }
 
   const loginHalf = async (hostKey: string, base: string, token: string, isLocal: boolean): Promise<void> => {
+    // Every write below is for the session this began in: one that changed
+    // meanwhile (a sign-out, another login) drops it, whatever it holds.
+    const session = sessionOf(hostKey)
+    const write = (k: string, patch: Partial<HostEntry>): HostEntry | undefined =>
+      sessionOf(k) === session ? writeEntry(k, patch) : undefined
     const onDead = async (): Promise<void> => {
       if (isLocal) {
         write(hostKey, { auth: 'signin-required', presence: null })
@@ -887,6 +944,7 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
     store,
     entry: (hostKey) => store.getState().entries[hostKey],
     check(hostKey, opts) {
+      syncLogin(hostKey)
       const bootOnly = opts?.bootOnly === true
       const token = tokenFor(hostKey)
       const existing = checking.get(hostKey)
@@ -917,14 +975,26 @@ export function createHostPool(deps: HostPoolDeps): HostPool {
         deps.coord.setBlock(hostKey, 'kicked')
         const saved = savedHostForKey(deps.hosts(), hostKey)
         if (saved && hostKey !== deps.windowHostKey()) deps.dropSessionInMemory(saved.id)
-        write(hostKey, signedOutState(hostKey))
+        newSession(hostKey, signedOutState(hostKey))
       }
     },
     noteSessionRefreshed(hostKey) {
-      write(hostKey, { auth: 'ok', authNote: null })
+      // Another window's login landed: maybe another person's. What the
+      // old session read goes now, before the next answer.
+      newSession(hostKey, { auth: 'ok', authNote: null })
     },
     noteSignedOut(hostKey) {
-      write(hostKey, { ...signedOutState(hostKey), role: null })
+      newSession(hostKey, { ...signedOutState(hostKey), role: null })
+    },
+    syncLogins() {
+      const keys = new Set([...Object.keys(store.getState().entries), ...loginOf.keys(), ...deps.hosts().map((h) => homeHostKey(h))])
+      for (const k of keys) syncLogin(k)
+    },
+    onSessionChange(fn) {
+      sessionListeners.add(fn)
+      return () => {
+        sessionListeners.delete(fn)
+      }
     },
     keepRoomAlive(hostKey, projectId) {
       if (!projectId) return Promise.resolve('failed')

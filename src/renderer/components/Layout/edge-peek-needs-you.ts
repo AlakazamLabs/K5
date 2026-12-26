@@ -19,6 +19,8 @@ import { workingAgents, type RetiredInfo } from '@/lib/agent-retire'
 import { usePageViewStore } from '@/stores/page-view'
 import { threadSumForProject, useUnreadStore } from '@/stores/unread'
 import { useHomeNeedsYouNames } from '@/components/Home/home-needs-you'
+import { useConnectHostStore } from '@/stores/connect-host'
+import { connectedLoginHeld } from '@/lib/connected-login'
 
 interface NamedAgent {
   id: string
@@ -56,7 +58,9 @@ export function useIdsNeedingYou(agents: readonly { id: string; path: string }[]
     agents.filter((p) => rollupShowsNeedsYouRing(workspaceRollup(s, { projectId: p.id, path: p.path }))).map((p) => p.id).join('\n'),
   )
   const cards = useUnreadStore((s) => agents.filter((p) => (threadSumForProject(s, p.id)?.waiting ?? 0) > 0).map((p) => p.id).join('\n'))
-  return `${waits}\n${cards}`
+  // An ended session's activity and cards were the old login's: nobody.
+  const held = useConnectHostStore(connectedLoginHeld)
+  return held ? `${waits}\n${cards}` : ''
 }
 
 /** The edge's tip: who needs you, or nothing. */

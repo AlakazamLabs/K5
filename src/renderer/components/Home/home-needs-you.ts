@@ -43,13 +43,16 @@ import { showsNeedsYouRing } from '@/lib/agent-status'
 import { displayRows } from '@/lib/home-row-order'
 import { rollupShowsNeedsYouRing } from '@/components/AgentStatus/useNeedsYouRing'
 import { computeRowStatus, sameServerAsLabel } from './home-room'
+import { connectedLoginHeld } from '@/lib/connected-login'
 
 /** The stores read, at one moment. */
 export interface HomeNeedsYouInputs {
   homes: readonly Home[]
   /** The group shown. */
   selectedId: string
-  connect: Pick<ReturnType<typeof useConnectHostStore.getState>, 'activeHost' | 'hosts' | 'connectionStatus'>
+  connect: Pick<ReturnType<typeof useConnectHostStore.getState>, 'activeHost' | 'hosts' | 'connectionStatus'> & {
+    restrictedHosts?: readonly string[]
+  }
   projects: ReturnType<typeof useProjectsStore.getState>['projects']
   /** This window's server's activity view. */
   activity: ScopeActivity
@@ -94,10 +97,15 @@ export function homeRowNeedsYou(row: HomeRow, home: Home, i: HomeNeedsYouInputs)
   const parsed = parseHomeAddress(row.address)
   const hostKey = parsed?.host ?? ''
   const grokId = grokBotIdFromAddress(row.address)
+  const onConnected = !!parsed && hostKey === activeHomeHostKey(i.connect.activeHost)
+  // The window's own server with no login (an ended session): what its
+  // stores still hold was read by the login that ended, and counts for
+  // nothing, agent or Grok Bot.
+  if (onConnected && !connectedLoginHeld(i.connect)) return { name: row.label, ...NOBODY }
   // An agent of this server: its row is today's Agents row, read from the
   // activity and the cards, which keep their last state while the
   // connection comes back.
-  const ws = parsed && !grokId && hostKey === activeHomeHostKey(i.connect.activeHost) ? findWorkspaceForRow(i.projects, row) : null
+  const ws = onConnected && !grokId ? findWorkspaceForRow(i.projects, row) : null
   if (ws) {
     const kept = i.connect.connectionStatus !== 'connected'
     if (kept && lastWordTooOld(i.entries[hostKey], i)) return { name: ws.name, ...NOBODY }
@@ -183,7 +191,7 @@ function readInputs(scope: Pick<ServerScope, 'id'>): HomeNeedsYouInputs {
   return {
     homes: h.homes,
     selectedId: h.selectedId,
-    connect: { activeHost: c.activeHost, hosts: c.hosts, connectionStatus: c.connectionStatus },
+    connect: { activeHost: c.activeHost, hosts: c.hosts, connectionStatus: c.connectionStatus, restrictedHosts: c.restrictedHosts },
     projects: useProjectsStore.getState().projects,
     activity: activityStore(scope).getState(),
     entries: hostPool.store.getState().entries,

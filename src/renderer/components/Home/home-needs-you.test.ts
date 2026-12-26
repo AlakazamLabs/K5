@@ -65,6 +65,8 @@ const entryB = (patch: Record<string, unknown> = {}) => ({
 
 interface Scene {
   homes: Home[]
+  activeHost?: unknown
+  restrictedHosts?: string[]
   selectedId?: string
   connectionStatus?: string
   activity?: ReturnType<typeof activityOf>
@@ -81,7 +83,7 @@ function names(s: Scene): string {
     homes: s.homes,
     selectedId,
     home: s.homes.find((h) => h.id === selectedId),
-    connect: { activeHost: 'local', hosts: s.hosts ?? [boxB], connectionStatus: s.connectionStatus ?? 'connected' },
+    connect: { activeHost: s.activeHost ?? 'local', hosts: s.hosts ?? [boxB], connectionStatus: s.connectionStatus ?? 'connected', restrictedHosts: s.restrictedHosts },
     projects: [project],
     activity: s.activity ?? activityOf(false),
     entries: s.entries ?? {},
@@ -208,5 +210,18 @@ describe('Home: who needs you, this server’s agent', () => {
 
   it('guard: an agent of this server that isn’t in Home isn’t named', () => {
     expect(names({ homes: [group('g1', 'Studio', [])], activity: activityOf(true) })).toBe('')
+  })
+})
+
+describe('Home: who needs you, the window’s server signed in or not', () => {
+  // The window connected to Box B itself; docs is one of its agents.
+  const onB = row(`docs::${HOST_B}`, 'docs', 'pd')
+  const homes = [group('g1', 'Studio', [onB])]
+  it('guard: its session ended (expired while connected): its agents’ last activity and cards count for nothing', () => {
+    expect(names({ homes, activeHost: boxB, activity: activityOf(true) })).toBe('docs')
+    expect(names({ homes, activeHost: { ...boxB, token: '' }, activity: activityOf(true), connectionStatus: 'connecting' })).toBe('')
+    expect(names({ homes, activeHost: { ...boxB, token: '' }, unread: cardsOn('pd'), connectionStatus: 'connecting' })).toBe('')
+    // A temporary password's restricted session isn't a login either.
+    expect(names({ homes, activeHost: boxB, restrictedHosts: ['b'], activity: activityOf(true) })).toBe('')
   })
 })

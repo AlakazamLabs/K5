@@ -22,6 +22,7 @@ import {
 } from '@/lib/pool-hooks'
 import { homeHostKey, savedHostForKey } from '@/lib/host-key'
 import { createHostPool, type BootBody, type HostPool, homeLoginUnconfirmed } from '@/lib/host-pool'
+import { useGrokBotsStore } from '@/stores/grokbots'
 import { loginCoordinator, WINDOW_INSTANCE_ID } from '@/lib/host-login-coord'
 import { autoSignIn, savedPasswordFor } from '@/lib/auto-sign-in'
 import { createHostSessionSync, type HostSessionEvent } from '@/lib/host-session-sync'
@@ -146,6 +147,15 @@ export const hostPool: HostPool = createHostPool({
 // now, said `owner: false`; anything else (owner key, unknown, not checked
 // yet, another token) is refused.
 setOwnerKeyProbe((hostKey, token) => homeLoginUnconfirmed(hostPool.entry(hostKey), token))
+
+// What a server says is for the login that asked: when the saved logins
+// change (a sign-in as someone else, a sign-out, an expired session) that
+// server starts a new session at once, before any answer, and what its Grok
+// Bots told the old login goes with it.
+useConnectHostStore.subscribe((state, prev) => {
+  if (state.hosts !== prev.hosts) hostPool.syncLogins()
+})
+hostPool.onSessionChange((hostKey) => useGrokBotsStore.getState().forgetHost(hostKey))
 
 // MS10 / MS77: a pinned scope's refused request revives through the pool.
 setPinnedAuthRecovery(async (scope) =>
