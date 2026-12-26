@@ -57,3 +57,14 @@
 [data-desktop-shell][data-lights="strip"] > [data-desktop-window-strip] { grid-area: 1 / 2 / 2 / 3; }
 [data-desktop-shell][data-lights="strip"] > [data-call-tile-area] { grid-area: 2 / 2 / 3 / 3; }
 [data-desktop-shell][data-lights="strip"] > [data-desktop-bar] { grid-area: 3 / 1 / 4 / 3; }
+
+/* macOS full screen (lib/mac-fullscreen.ts, `data-mac-fullscreen` on
+   <html>): macOS takes the buttons away, so their strip goes too, in every
+   sidebar state (Hidden included): the sidebar's tile takes the window's
+   top, and the desktop starts there, its whole height, its left edge where
+   the sidebar's column ends. Linux keeps its own buttons (the attribute is
+   macOS's only). */
+html[data-mac-fullscreen] [data-desktop-shell][data-lights="sidebar"] > [data-desktop-sidebar-top] { display: none; }
+html[data-mac-fullscreen] [data-desktop-shell][data-lights="sidebar"][data-sidebar-top] > :first-child { grid-area: 1 / 1 / 3 / 2; }
+html[data-mac-fullscreen] [data-desktop-shell][data-lights="sidebar"][data-sidebar-top] > [data-call-tile-area] { grid-area: 1 / 2 / 3 / 3; }
+html[data-mac-fullscreen] [data-desktop-shell][data-lights="sidebar"][data-sidebar-top][data-rail-pictures] > [data-call-tile-area] { margin-left: 0; }

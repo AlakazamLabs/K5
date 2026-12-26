@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'
 import { getDesktopChrome } from '@/lib/desktop-chrome'
+import { startMacFullscreenWatch } from '@/lib/mac-fullscreen'
 import { useFeedbackStore } from '@/stores/feedback'
 import { Surface } from '@/components/ui'
 import { fetchFeedbackShow, type FeedbackListRow } from './feedback-api'
@@ -52,6 +53,8 @@ export function TicketWindow({ ticketId }: { ticketId: string }): React.JSX.Elem
   }, [])
 
   const stoplightInset = briefOverlayStoplightInset(getDesktopChrome())
+  // macOS full screen takes the buttons, and their room (lib/mac-fullscreen.ts).
+  useEffect(() => startMacFullscreenWatch(), [])
 
   return (
     <div className="fixed inset-[var(--inset-window)] flex flex-col bg-[var(--color-bg)]" data-testid="ticket-window">

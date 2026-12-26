@@ -96,6 +96,17 @@ describe('desktop-lights.css', () => {
     expect(css).not.toMatch(/--dm-lights-dx/)
   })
 
+  it('guard: macOS full screen: the strip goes in every sidebar state; the sidebar and the desktop take its row', () => {
+    const fs = '[data-mac-fullscreen] [data-desktop-shell][data-lights="sidebar"]'
+    expect(rule(`html${fs} > [data-desktop-sidebar-top]`)).toMatch(/display:\s*none/)
+    expect(rule(`html${fs}[data-sidebar-top] > :first-child`)).toMatch(/grid-area:\s*1 \/ 1 \/ 3 \/ 2/)
+    expect(rule(`html${fs}[data-sidebar-top] > [data-call-tile-area]`)).toMatch(/grid-area:\s*1 \/ 2 \/ 3 \/ 3/)
+    // Beside the slim column, no corner to keep clear.
+    expect(rule(`html${fs}[data-sidebar-top][data-rail-pictures] > [data-call-tile-area]`)).toMatch(/margin-left:\s*0/)
+    // Windows' strip has no full screen rule: it keeps its place.
+    expect(rules.some((r) => /data-mac-fullscreen/.test(r.sel) && /data-lights="strip"/.test(r.sel))).toBe(false)
+  })
+
   it('guard: Windows: the strip across the top of the desktop column, the desktop under it', () => {
     expect(rule('[data-desktop-shell][data-lights="strip"] > [data-desktop-window-strip]')).toMatch(/grid-area:\s*1 \/ 2 \/ 2 \/ 3/)
     expect(rule('[data-desktop-shell][data-lights="strip"] > [data-call-tile-area]')).toMatch(/grid-area:\s*2 \/ 2 \/ 3 \/ 3/)

@@ -40,6 +40,7 @@ import { BRIEF_PAD_X_PX, buildBriefSrcDoc, readBriefTokens, type BriefLink, type
 import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
 import { clientToCssPx, cssViewport } from '@/lib/app-zoom'
 import { useTip } from '@/lib/tip'
+import { startMacFullscreenWatch } from '@/lib/mac-fullscreen'
 
 const THEME_ATTRS = ['data-scheme', 'data-palette', 'data-style']
 
@@ -289,6 +290,8 @@ function BriefOverlay({
   const cancel = useDialogCancel(onClose)
 
   const stoplightInset = briefOverlayStoplightInset(getDesktopChrome())
+  // macOS full screen takes the buttons, and their room (lib/mac-fullscreen.ts).
+  useLayoutEffect(() => startMacFullscreenWatch(), [])
   // Opened from Zen's Tickets view, the overlay covers the Zen page while
   // you read. It is K2's own (Esc or Close), so Zen's required-controls
   // check must not count it as hiding the page's controls: no safe mode

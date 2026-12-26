@@ -13,7 +13,9 @@
 
 import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
 import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'
+import { useEffect } from 'react'
 import { getDesktopChrome } from '@/lib/desktop-chrome'
+import { startMacFullscreenWatch } from '@/lib/mac-fullscreen'
 import TrafficLightSpacer from '@/components/TopBar/TrafficLightSpacer'
 import LinuxStoplights from '@/components/TopBar/LinuxStoplights'
 import WindowControls from '@/components/TopBar/WindowControls'
@@ -40,6 +42,9 @@ export function desktopLightsPlace(): 'sidebar' | 'strip' | undefined {
 export function DesktopSidebarTop(): React.JSX.Element | null {
   const chrome = getDesktopChrome()
   const mac = chrome.trafficLightSpacer
+  // macOS full screen takes the buttons: the strip goes and the sidebar and
+  // the desktop take the top (lib/mac-fullscreen.ts, desktop-lights.css).
+  useEffect(() => startMacFullscreenWatch(), [])
 
   if (chrome.windowControls) {
     return (

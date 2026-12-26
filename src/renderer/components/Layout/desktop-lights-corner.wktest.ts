@@ -9,6 +9,9 @@
 //   - nothing of the desktop lies under the buttons: macOS's native ones (a
 //     stand-in box: they don't zoom, they end the spacer's width past the
 //     row's start), and Linux's own squares.
+//   - macOS full screen (no buttons): the strip goes in every sidebar state,
+//     the tile and the desktop take the window's top, and a filled window
+//     follows at once; windowed, only Hidden starts under the strip.
 //
 //   bun run test:webkit   (npx playwright install webkit chromium first)
 
@@ -46,8 +49,10 @@ const plugin: Plugin = {
 }
 
 const ENTRY = `
-  import { createElement as h } from 'react'
+  import { createElement as h, useEffect, useRef, useState } from 'react'
   import { createRoot } from 'react-dom/client'
+  import { slotPx } from '@/lib/desktop-mode/geometry'
+  import { setMacFullscreen } from '@/lib/mac-fullscreen'
   import Layout from '@/components/Layout/Layout'
   import Sidebar from '@/components/Sidebar/Sidebar'
   import { useProjectsStore } from '@/stores/projects'
@@ -58,6 +63,22 @@ const ENTRY = `
   import { applyAppZoomToDocument } from '@/lib/app-zoom'
   import { stoplightSpacerPx } from '@/lib/traffic-lights'
   window.collapse = (on) => useSidebarStore.setState({ isCollapsed: on })
+  window.fullscreen = (on) => setMacFullscreen(on)
+  // A window the person filled (maximised), placed by the desktop's own
+  // geometry in the room's area, followed as that area changes.
+  function Filled() {
+    const ref = useRef(null)
+    const [size, setSize] = useState({ w: 0, h: 0 })
+    useEffect(() => {
+      const el = ref.current
+      const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }))
+      ro.observe(el)
+      return () => ro.disconnect()
+    }, [])
+    const p = slotPx('max', size.w, size.h)
+    return h('div', { ref, style: { position: 'relative', height: '100%' } },
+      h('div', { 'data-filled-window': '', style: { position: 'absolute', left: p.x, top: p.y, width: p.w, height: p.h } }))
+  }
   // The app zoom, and the spacer the native buttons' controller writes with it.
   window.zoomTo = (z) => {
     window.__k2Zoom = z
@@ -77,7 +98,7 @@ const ENTRY = `
     useSidebarStore.setState({ isCollapsed: collapsed, width: 260, widthChosen: true })
     useCollapsedStyleStore.setState({ style })
     createRoot(document.getElementById('root')).render(
-      h(Layout, { sidebar: h(Sidebar), sidebarTiles: true, tilesChosen: tiles, isWorkspaceRoom: true, desktopMode: desktop }, h('div', { 'data-room': '', style: { height: '100%' } })),
+      h(Layout, { sidebar: h(Sidebar), sidebarTiles: true, tilesChosen: tiles, isWorkspaceRoom: true, desktopMode: desktop }, h(Filled)),
     )
   }
 `
@@ -141,6 +162,9 @@ interface Facts {
   /** Linux's own squares, window px. */
   squares: Rect | null
   inset: number
+  /** The filled (maximised) window, and the shell's own box, window px. */
+  filled: Rect | null
+  shell: Rect | null
 }
 
 const facts = (page: Page): Promise<Facts> =>
@@ -166,6 +190,8 @@ const facts = (page: Page): Promise<Facts> =>
       tile: box('[data-edge-peek-panel] [data-nav-tile], [data-rail-panel] > [data-nav-tile], [data-desktop-shell] > [data-nav-tile], [data-nav-tile]'),
       rail: rail ? rail.getBoundingClientRect().width * k / zoom : null,
       squares: box('[aria-label="Window controls"]'),
+      filled: box('[data-filled-window]'),
+      shell: box('[data-desktop-shell]'),
       inset: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--inset-window')) || 0,
     }
   })
@@ -292,4 +318,46 @@ for (const [engine, type] of ENGINES)
           await page.close()
         }
       })
+  
+    const fullscreen = async (page: Page, on: boolean): Promise<void> => {
+      await page.evaluate((on) => (window as unknown as { fullscreen: (on: boolean) => void }).fullscreen(on), on)
+      await page.waitForTimeout(250)
+    }
+
+    for (const style of ['terminal', 'glass'] as const)
+      for (const zoom of ZOOMS)
+        it(`guard: ${style}, ${zoom * 100}%: macOS full screen: the strip goes in every sidebar state; the tile and the desktop take the window's top, and a filled window follows at once; windowed, only Hidden starts under the strip`, async () => {
+          const states: Array<[string, Omit<Opts, 'style' | 'zoom'>]> = [
+            ['open', { os: 'mac', desktop: true, collapsed: false }],
+            ['pictures', { os: 'mac', desktop: true, collapsed: true }],
+            ['hidden', { os: 'mac', desktop: true, collapsed: true, hidden: true }],
+          ]
+          for (const [state, o] of states) {
+            const page = await open({ ...o, style, zoom })
+            const win = await facts(page)
+            const what = (s: string, f: Facts): string => `${state} ${s}: ${JSON.stringify(f)}`
+            // A filled window starts at the desktop's top.
+            expect(Math.abs(win.filled!.top - win.desktop!.top), what('windowed', win)).toBeLessThan(0.6)
+            if (state === 'hidden') expect(win.desktop!.top, what('windowed', win)).toBeGreaterThanOrEqual(win.strip!.bottom - 0.5)
+            else expect(Math.abs(win.desktop!.top - win.shell!.top), what('windowed', win)).toBeLessThan(0.6)
+            await fullscreen(page, true)
+            const full = await facts(page)
+            expect(full.strip, what('full screen: no strip', full)).toBeNull()
+            expect(Math.abs(full.desktop!.top - full.shell!.top), what('full screen: desktop at the top', full)).toBeLessThan(0.6)
+            expect(Math.abs(full.filled!.top - full.desktop!.top), what('full screen: filled window follows', full)).toBeLessThan(0.6)
+            expect(Math.abs(full.filled!.bottom - full.desktop!.bottom), what('full screen: filled window follows', full)).toBeLessThan(0.6)
+            if (state !== 'hidden') expect(Math.abs(full.tile!.top - full.shell!.top), what('full screen: tile at the top', full)).toBeLessThan(0.6)
+            else {
+              await slideOut(page, full, true)
+              const slid = await facts(page)
+              expect(Math.abs(slid.tile!.top - slid.shell!.top), what('full screen: tile slid in at the top', slid)).toBeLessThan(0.6)
+            }
+            if (state === 'pictures') expect(full.desktop!.left, what('full screen: desktop beside the column', full)).toBeLessThanOrEqual(win.desktop!.left + 0.5)
+            await fullscreen(page, false)
+            const back = await facts(page)
+            expect(Math.abs(back.desktop!.top - win.desktop!.top), what('back', back)).toBeLessThan(0.6)
+            expect(Math.abs(back.filled!.top - back.desktop!.top), what('back: filled window follows', back)).toBeLessThan(0.6)
+            await page.close()
+          }
+        })
   })

@@ -145,6 +145,34 @@ html {
   flex-shrink: 0;
   width: calc(var(--k2-stoplight-spacer) + 2px);
 }
+/* macOS full screen (lib/mac-fullscreen.ts): the window buttons are gone,
+   and so is their room. The spacer stays in the bar with no width, and a
+   negative margin takes back the gap after it, so the bar's first item is
+   at the bar's own start padding, the same in every bar (a Glass bar with
+   the spacer keeps its padding: the spacer is still there to be found).
+   The items glide there with the shared fast timing (at once with Reduce
+   Motion); leaving, the room comes back at once. */
+.k2-stoplight-spacer,
+.k2-stoplight-spacer-brief {
+  transition:
+    width var(--motion-duration-fast) var(--motion-ease-standard),
+    margin var(--motion-duration-fast) var(--motion-ease-standard);
+}
+html[data-mac-fullscreen] .k2-stoplight-spacer {
+  width: 0;
+  margin-right: -14px; /* TRAFFIC_LIGHT_CLUSTER_GAP_PX */
+}
+html[data-mac-fullscreen] .k2-stoplight-spacer-brief {
+  width: 0;
+  margin-right: -12px; /* the headers' gap-3 */
+}
+@media (prefers-reduced-motion: reduce) {
+  .k2-stoplight-spacer,
+  .k2-stoplight-spacer-brief { transition: none; }
+}
+/* Leaving full screen, the room comes back at once (lib/mac-fullscreen.ts):
+   the buttons may never lie on an item. */
+html[data-mac-fullscreen-snap] :is(.k2-stoplight-spacer, .k2-stoplight-spacer-brief) { transition: none; }
 [data-k2-exclude-app-zoom] {
   min-width: 0;
   min-height: 0;

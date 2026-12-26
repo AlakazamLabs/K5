@@ -12,6 +12,7 @@ import { installExternalLinkHandler } from './lib/external-link-handler'
 import { installRandomUUIDPolyfill } from './lib/random-uuid'
 import { desktopOsFromNavigator } from './lib/desktop-chrome'
 import { installDocHiddenAttr } from './lib/doc-hidden'
+import { startMacFullscreenWatch } from './lib/mac-fullscreen'
 import { installNativeContextMenuGuard } from './lib/native-context-menu'
 import { bootWebHostIfNeeded } from './web/boot-host'
 import { WebBundleBar } from './web/WebBundleBar'
@@ -43,6 +44,10 @@ stampScrollBars()
 // `data-doc-hidden` on <html> while the window is hidden: globals.css
 // pauses the always-on spinners under it (lib/doc-hidden.ts).
 installDocHiddenAttr()
+// macOS full screen takes the window buttons, and the bars give their room
+// back (lib/mac-fullscreen.ts): followed in every window from the start,
+// whichever page comes first.
+startMacFullscreenWatch()
 
 // Release builds: no webview menu (Inspect Element) on a right-click the app
 // doesn't handle; text fields keep theirs (lib/native-context-menu.ts).
