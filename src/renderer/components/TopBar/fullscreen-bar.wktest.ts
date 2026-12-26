@@ -15,6 +15,7 @@ import { build, type Plugin } from 'esbuild'
 import { chromium, webkit, type Browser, type BrowserType, type Page } from 'playwright'
 import { compile } from 'tailwindcss'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { BAR_PICKER } from './top-bar-merge'
 
 const require = createRequire(import.meta.url)
 const renderer = resolve(__dirname, '../..')
@@ -137,8 +138,8 @@ for (const [engine, type] of ENGINES)
     }, 180_000)
     afterAll(async () => browser?.close())
 
-    async function open(style: 'terminal' | 'glass', os: 'mac' | 'linux', zoom: number): Promise<Page> {
-      const context = await browser.newContext({ viewport: { width: 1600, height: 600 }, reducedMotion: 'reduce' })
+    async function open(style: 'terminal' | 'glass', os: 'mac' | 'linux', zoom: number, motion: 'reduce' | 'no-preference' = 'reduce'): Promise<Page> {
+      const context = await browser.newContext({ viewport: { width: 1600, height: 600 }, reducedMotion: motion })
       const page = await context.newPage()
       page.on('close', () => void context.close().catch(() => {}))
       const errors: string[] = []
@@ -146,6 +147,10 @@ for (const [engine, type] of ENGINES)
       await page.route('**/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><html><body></body></html>' }))
       await page.goto('http://app.test/')
       const palette = style === 'terminal' ? 'charcoal' : 'obsidian'
+      // The look as the app stores it: its own store puts that back as it loads.
+      await page.evaluate(([st, p]) => {
+        for (const [k, v] of Object.entries({ 'k2.style.migrated-0-46-11-glass': '1', 'k2.style.migrated': '1', 'k2.style': st, 'k2.palette': p, 'k2.palette.dark': p, 'k2.scheme': 'dark' })) localStorage.setItem(k, v)
+      }, [style, palette] as const)
       await page.setContent(`<!doctype html><html data-style="${style}" data-scheme="dark" data-palette="${palette}"><head><style>html,body,#root{height:100%;margin:0} ${css}</style></head><body><div id="root"></div></body></html>`)
       await page.evaluate((os) => {
         const never = (): Promise<never> => new Promise(() => {})
@@ -162,6 +167,7 @@ for (const [engine, type] of ENGINES)
       await page.evaluate(() => (window as unknown as { mount: () => void }).mount())
       await page.waitForSelector('[data-chrome="bar"]')
       await page.waitForTimeout(200)
+      expect(await page.evaluate(() => document.documentElement.dataset.style)).toBe(style)
       expect(errors).toEqual([])
       return page
     }
@@ -186,6 +192,41 @@ for (const [engine, type] of ENGINES)
           await fullscreen(page, false)
           const back = await facts(page)
           expect(back.first, what('back', back)).toBeCloseTo(windowed.first, 1)
+          await page.close()
+        })
+
+    for (const motion of ['reduce', 'no-preference'] as const)
+      for (const zoom of [1, 1.5])
+        it(`guard: terminal, ${zoom * 100}%, ${motion === 'reduce' ? 'reduced motion' : 'gliding'}: the frame round the server picker and the tabs is with them in every painted frame, into full screen and out`, async () => {
+          const page = await open('terminal', 'mac', zoom, motion)
+          await page.waitForSelector('[data-k2-merge="bar-fill"][d]', { state: 'attached', timeout: 5000 })
+          // As macOS does it: the window has its size before the app hears of it.
+          await page.setViewportSize({ width: 1800, height: 700 })
+          await page.waitForTimeout(300)
+          /** Each frame as painted (a task after it): where the picker is, and the frame from it. */
+          const turn = (on: boolean): Promise<Array<{ picker: number; off: number }>> =>
+            page.evaluate(async ([sel, on]) => {
+              const at = (): { picker: number; off: number } => {
+                const picker = document.querySelector(sel)!.getBoundingClientRect().left
+                return { picker, off: document.querySelector('[data-k2-merge="bar-fill"]')!.getBoundingClientRect().left - picker }
+              }
+              const painted = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0) }))
+              await painted()
+              const seen = [at()]
+              ;(window as unknown as { fullscreen: (on: boolean) => void }).fullscreen(on)
+              for (let i = 0; i < 30; i++) {
+                await painted()
+                seen.push(at())
+              }
+              return seen
+            }, [BAR_PICKER, on] as const)
+          for (const on of [true, false]) {
+            const seen = await turn(on)
+            const what = JSON.stringify({ on, seen: seen.slice(0, 14).map((f) => [Math.round(f.picker * 10) / 10, Math.round(f.off * 10) / 10]) })
+            expect(Math.abs(seen[0].picker - seen.at(-1)!.picker), what).toBeGreaterThan(40)
+            if (on && motion !== 'reduce') expect(new Set(seen.map((f) => Math.round(f.picker))).size, what).toBeGreaterThan(3)
+            for (const f of seen) expect(Math.abs(f.off - seen[0].off), what).toBeLessThanOrEqual(1)
+          }
           await page.close()
         })
 

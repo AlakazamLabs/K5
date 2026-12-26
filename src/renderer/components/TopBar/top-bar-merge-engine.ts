@@ -426,6 +426,13 @@ export function startBarMerge(root: HTMLElement): () => void {
   }
 
   const ro = new ResizeObserver(schedule)
+  // The window buttons' room (macOS): in full screen it goes, and the pieces
+  // only move. Drawn in the same frame, so the bar is with them as they glide.
+  const roomRo = new ResizeObserver(() => {
+    if (frame) cancelAnimationFrame(frame)
+    check()
+  })
+  let watchedRoom: Element | null = null
   const watch = (): void => {
     ro.disconnect()
     ro.observe(host)
@@ -433,6 +440,11 @@ export function startBarMerge(root: HTMLElement): () => void {
       const el = findPiece(host, sel)
       if (el) ro.observe(el)
     }
+    const room = host.querySelector('.k2-stoplight-spacer')
+    if (room === watchedRoom) return
+    roomRo.disconnect()
+    watchedRoom = room
+    if (room) roomRo.observe(room)
   }
   watch()
   // Pieces come and go; a swap starts and ends.
@@ -461,6 +473,7 @@ export function startBarMerge(root: HTMLElement): () => void {
     if (frame) cancelAnimationFrame(frame)
     if (timer) clearTimeout(timer)
     ro.disconnect()
+    roomRo.disconnect()
     mo.disconnect()
     themeMo.disconnect()
     clear()
