@@ -313,6 +313,15 @@ async fn a_person_switches_and_heartbeats_follow_the_new_chat() {
     let after = k2_core::chat_history::list_all_sessions(Some(&path)).expect("chat history");
     assert!(after.iter().any(|r| r.session_id == old && r.provider == "grok"), "the old chat stays listed: {after:?}");
 
+    // The new chat gives its first sign, and the handoff's line goes in; until
+    // then a wake waits, and counts as held.
+    crate::activity_store::apply(&new_session, k2_core::activity::Evidence::LegacyHook("stop"));
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while crate::held_messages::queue_behind(&running.session_id) {
+        assert!(std::time::Instant::now() < limit, "the handoff's line never went in");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
     // The heartbeat fires into the new session.
     let fired = crate::heartbeat_launch::smart_launch(&path, "hourly");
     assert_eq!(fired["success"], true, "{fired}");

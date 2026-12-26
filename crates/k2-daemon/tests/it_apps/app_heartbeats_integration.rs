@@ -785,7 +785,27 @@ async fn app_fire_now_gates_lease_and_rate_limits() {
             assert_eq!(f.actor.as_deref(), Some("app:fbob"), "fire row actor: {f:?}");
         }
 
-        // Second fire inside 300 s: 429 + Retry-After.
+        // The agent is new, and nothing shows yet that it can read: the wake
+        // waits and keeps its lease. A second fire is told that the first is
+        // still under way.
+        assert_eq!(decision, "held", "{v}");
+        let r = fire("hb", serde_json::json!({}));
+        assert_status(&r, 409, "in_flight", "the first fire still waits for the agent");
+        // Its first turn begins: the wake goes in, and the lease ends.
+        let sid = k2_daemon::v2_session_map::lookup_by_agent_name(&a.id).expect("the woken agent").session_id.to_string();
+        k2_daemon::activity_store::apply(&sid, k2_core::activity::Evidence::LegacyHook("start"));
+        let lease = || {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            AgentHeartbeat::get_by_name(&conn, &a.id, "hb").expect("read").expect("row").in_flight_started_at
+        };
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while lease().is_some() {
+            assert!(std::time::Instant::now() < until, "the lease never ended: {:?}", history(&a, "hb"));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        // A second fire inside 300 s now: 429 + Retry-After.
         let r = fire("hb", serde_json::json!({}));
         assert_eq!(r.status, 429, "{}", r.body);
         let v = r.json();

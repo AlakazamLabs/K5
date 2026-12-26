@@ -81,6 +81,8 @@ fn a_restart_while_it_starts_keeps_them_waiting_in_order() {
     testing::stop(&rig.id());
     prompt_gate::forget_start(&rig.live.session_id());
     assert_eq!(restart(&rig), 2);
+    // Longer than an agent taken for ready is looked at before it is typed into.
+    std::thread::sleep(crate::held_messages::CLEAR_FOR * 4);
     assert_untouched(&rig, "still starting after the restart");
     turn_begins(&rig);
     assert_eq!(rig.wait_received(2), vec![format!("[from sales · {a}] first"), format!("[from sales · {b}] second")]);

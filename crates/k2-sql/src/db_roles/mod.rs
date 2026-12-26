@@ -38,6 +38,8 @@ pub mod steps;
 mod aftermath_real_pg;
 #[cfg(test)]
 mod edges_real_pg;
+// Puts a link in a dump's place, beside a Postgres server: Unix only.
+#[cfg(unix)]
 #[cfg(test)]
 mod kept_real_pg;
 #[cfg(test)]

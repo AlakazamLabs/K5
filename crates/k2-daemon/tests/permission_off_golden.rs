@@ -1265,6 +1265,12 @@ async fn permission_cards_off_is_today_byte_for_byte() {
         v["target_session_id"].as_str().is_some_and(|s| !s.is_empty()),
         "the warm-up wake reached no live session: {v}"
     );
+    // Its first turn begins and ends, as a real CLI's hooks say: until then
+    // the card's answer below would wait for the agent to start.
+    let woken = v["target_session_id"].as_str().expect("checked above");
+    for bucket in ["start", "stop"] {
+        k2_daemon::activity_store::apply(woken, k2_core::activity::Evidence::LegacyHook(bucket));
+    }
     // Empty: the capture conversation is the seeded pin with no items.
     for _ in 0..3 {
         let r = tcp(port, "GET", "/cli/thread?addr=pog-thread&limit=1", Some(OWNER), None).await;

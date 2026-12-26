@@ -72,7 +72,8 @@ pub fn shell_sources() -> Vec<(String, String)> {
 
 /// The built shell CLI as this brand's binary carries it: `cli/k2` in
 /// brand k2, the brand's copy (its own words) elsewhere
-/// ([`parity::shell_cli`]).
+/// ([`parity::shell_cli`]). Unix only, as [`parity`] is: it runs bash.
+#[cfg(unix)]
 pub fn cli_script() -> String {
     let path = parity::shell_cli();
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))

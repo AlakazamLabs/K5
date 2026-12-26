@@ -60,17 +60,17 @@ k2-core	test:sim_live_ios_p4	the_rollback_streams_protocol_3_through_the_daemon	
 k2-core	test:thread_store_disk_full	disk_full_child	unix	child-helper	a_write_error_heals_without_a_restart_and_loses_nothing	-	-	child process simulating disk-full write error for thread store
 k2-daemon	lib	agent_activity::tests::measure_what_a_request_pays	any	bench	-	k2-daemon	2026-12-20	manual agent activity per-request cost measurement
 k2-daemon	lib	agent_activity_read::tests::measure_reads_on_a_large_table	any	bench	-	k2-daemon	2026-12-20	manual agent activity large-table read latency measurement
-k2-daemon	lib	apps::compat::cutover_real_pg::going_back::real_pg_going_back_after_an_upgrade	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
-k2-daemon	lib	apps::compat::cutover_real_pg::going_back::real_pg_the_older_copy_follows_what_changed_since	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
-k2-daemon	lib	apps::compat::cutover_real_pg::real_pg_a_cutover_deletes_nobody_k2_did_not_remove	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
-k2-daemon	lib	apps::compat::cutover_real_pg::removal_drop::real_pg_a_drop_beside_a_removal_loses_nobody	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
-k2-daemon	lib	apps::compat::cutover_real_pg::removal_dump::real_pg_nobody_is_removed_without_a_whole_dump	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
-k2-daemon	lib	apps::compat::cutover_real_pg::removal_dump::real_pg_removal_dump_measured	any	bench	-	k2-daemon	2026-12-20	manual real Postgres multi-GB removal dump throughput measurement
-k2-daemon	lib	apps::compat::cutover_real_pg::removal_guard::real_pg_an_app_that_leaves_takes_no_one_with_it	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
-k2-daemon	lib	apps::compat::cutover_real_pg::removal_guard::real_pg_while_people_are_removed_nobody_comes_back_among_them	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
-k2-daemon	lib	apps::compat::cutover_real_pg::removal_marks::real_pg_a_removal_is_carried_out_once	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
-k2-daemon	lib	apps::compat::cutover_real_pg::removal_marks::real_pg_who_may_remove_people_and_who_hears_of_it	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
-k2-daemon	lib	apps::compat::cutover_real_pg::removal_race::real_pg_what_a_removal_deletes_beside_a_restore_is_in_its_dump	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::going_back::real_pg_going_back_after_an_upgrade	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::going_back::real_pg_the_older_copy_follows_what_changed_since	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::real_pg_a_cutover_deletes_nobody_k2_did_not_remove	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_drop::real_pg_a_drop_beside_a_removal_loses_nobody	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_dump::real_pg_nobody_is_removed_without_a_whole_dump	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_dump::real_pg_removal_dump_measured	unix	bench	-	k2-daemon	2026-12-20	manual real Postgres multi-GB removal dump throughput measurement
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_guard::real_pg_an_app_that_leaves_takes_no_one_with_it	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_guard::real_pg_while_people_are_removed_nobody_comes_back_among_them	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_marks::real_pg_a_removal_is_carried_out_once	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_marks::real_pg_who_may_remove_people_and_who_hears_of_it	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_race::real_pg_what_a_removal_deletes_beside_a_restore_is_in_its_dump	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::drill_http::real_pg::real_pg_the_http_pass_reads_every_table_as_every_identity	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::last_sign_in_real_pg::real_pg_every_door_s_sign_in_reaches_auth_users	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
 k2-daemon	lib	apps::compat::on_hold_real_pg::real_pg_compat_on_holds_the_database_until_its_record	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
@@ -280,11 +280,11 @@ k2-sql	lib	db_roles::edges_real_pg::real_pg_an_unsettled_role_counts_and_a_hando
 k2-sql	lib	db_roles::edges_real_pg::real_pg_only_a_step_that_was_cut_off_is_settled	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
 k2-sql	lib	db_roles::edges_real_pg::real_pg_rights_go_to_the_tables_that_were_meant	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
 k2-sql	lib	db_roles::edges_real_pg::real_pg_the_list_of_platform_roles_is_read_from_the_catalog	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
-k2-sql	lib	db_roles::kept_real_pg::real_pg_a_cut_dump_is_refused_or_restores_the_same	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
-k2-sql	lib	db_roles::kept_real_pg::real_pg_an_apps_joined_role_stays_joined	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
-k2-sql	lib	db_roles::kept_real_pg::real_pg_an_older_database_of_a_shared_name_is_changed_by_its_id	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
-k2-sql	lib	db_roles::kept_real_pg::real_pg_k2_s_roles_reach_the_agent_s_roles_only_as_recorded	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
-k2-sql	lib	db_roles::kept_real_pg::real_pg_nobody_waits_for_a_dump	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::kept_real_pg::real_pg_a_cut_dump_is_refused_or_restores_the_same	unix	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::kept_real_pg::real_pg_an_apps_joined_role_stays_joined	unix	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::kept_real_pg::real_pg_an_older_database_of_a_shared_name_is_changed_by_its_id	unix	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::kept_real_pg::real_pg_k2_s_roles_reach_the_agent_s_roles_only_as_recorded	unix	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::kept_real_pg::real_pg_nobody_waits_for_a_dump	unix	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
 k2-sql	lib	db_roles::own_logins_real_pg::real_pg_no_login_of_ours_is_written_down	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
 k2-sql	lib	db_roles::pg_rules_real_pg::real_pg_the_rules_database_roles_rest_on	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
 k2-sql	lib	db_roles::real_pg::real_pg_a_drop_takes_only_its_own_roles_and_a_move_marks_them_again	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
@@ -368,7 +368,7 @@ k2-sql	lib	tests::real_pg_helpers::real_pg_migrate_warns_of_bare_policy_calls	an
 k2-sql	lib	tests::real_pg_helpers::real_pg_the_seal_is_altered_once	any	script	scripts/test/db-helper-drills.sh	-	-	real Postgres helper drill run by db-helper-drills.sh
 k2-sql	lib	tests::real_pg_lock::real_pg_principal_lock_owner_and_boot_pass	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
 k2-sql	lib	tests::real_pg_majors::real_pg_majors_side_by_side	any	unscripted-legacy	-	k2-sql	2026-12-14	real Postgres side-by-side majors drill without a checked-in drills script
-k2-sql	lib	tests::real_pg_migrate_dir::real_pg_migrate_runs_files_in_the_workspace	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	tests::real_pg_migrate_dir::real_pg_migrate_runs_files_in_the_workspace	unix	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
 k2-sql	lib	tests::real_pg_named::real_pg_named_cluster_beside_a_hand_made_one	any	unscripted-legacy	-	k2-sql	2026-12-19	real Postgres named cluster drill without a checked-in drills script
 k2-sql	lib	tests::real_pg_no_main::real_pg_named_clusters_and_no_5432_cluster	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres 16 and 17 drill run by db-restore-drills.sh nomain (REALPG_NOMAIN=1)
 k2-sql	lib	tests::real_pg_no_main::real_pg_no_main_upgrade_with_an_empty_main	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres 16 and 17 drill run by db-restore-drills.sh nomain (REALPG_NOMAIN=1)

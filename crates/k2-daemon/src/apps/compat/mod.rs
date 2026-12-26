@@ -63,6 +63,8 @@ pub mod storage_sql;
 pub mod users_sync;
 pub(crate) mod removal;
 
+// A Postgres server with its own programs, links and file modes: Unix only.
+#[cfg(unix)]
 #[cfg(test)]
 mod cutover_real_pg;
 #[cfg(test)]

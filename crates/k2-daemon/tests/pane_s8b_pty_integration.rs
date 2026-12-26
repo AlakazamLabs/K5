@@ -66,7 +66,7 @@ fn setup() -> &'static Setup {
         // The vendor shim records its own environment where the launch says.
         k2_core::test_env::write_executable(
             &shims.join("grok"),
-            "#!/bin/sh\n[ -n \"$K5_S8B_ENV_OUT\" ] && { /usr/bin/env > \"$K5_S8B_ENV_OUT.$$\"; echo K5_S8B_ENV_DONE=1 >> \"$K5_S8B_ENV_OUT.$$\"; mv \"$K5_S8B_ENV_OUT.$$\" \"$K5_S8B_ENV_OUT\"; }\n[ -n \"$K5_AGENT_STUB_PROC_DIR\" ] && mkdir -p \"$K5_AGENT_STUB_PROC_DIR\" && printf '%s\\n' \"$$\" \"$0\" \"$@\" > \"$K5_AGENT_STUB_PROC_DIR/$$.args.tmp\" && mv \"$K5_AGENT_STUB_PROC_DIR/$$.args.tmp\" \"$K5_AGENT_STUB_PROC_DIR/$$.args\"\nexec /bin/sleep 600\n",
+            "#!/bin/sh\n[ -n \"$K5_S8B_ENV_OUT\" ] && { /usr/bin/env > \"$K5_S8B_ENV_OUT.$$\"; echo K5_S8B_ENV_DONE=1 >> \"$K5_S8B_ENV_OUT.$$\"; mv \"$K5_S8B_ENV_OUT.$$\" \"$K5_S8B_ENV_OUT\"; }\n[ -n \"$K5_AGENT_STUB_PROC_DIR\" ] && mkdir -p \"$K5_AGENT_STUB_PROC_DIR\" && printf '%s\\n' \"$$\" \"$0\" \"$@\" > \"$K5_AGENT_STUB_PROC_DIR/$$.args.tmp\" && mv \"$K5_AGENT_STUB_PROC_DIR/$$.args.tmp\" \"$K5_AGENT_STUB_PROC_DIR/$$.args\"\n[ -n \"$K5_S8B_TYPED_OUT\" ] && exec /bin/cat > \"$K5_S8B_TYPED_OUT\"\nexec /bin/sleep 600\n",
         );
         let pane_dir = built.parent().expect("pane dir").to_path_buf();
         let list = std::env::join_paths([shims.clone(), pane_dir]).unwrap();
@@ -750,8 +750,9 @@ fn an_unwatched_pane_not_signed_in_stays_up_and_fails_each_delivery_with_the_rea
 
 /// A pane whose first handshake fails opens the vendor's app raw (no
 /// `--headless`, so it never exits on it); the held first prompt is refused
-/// with the raw reason and the call types it into the raw CLI, answering as
-/// typed.
+/// with the raw reason and the call types it into the raw CLI, once, and
+/// answers as typed. The call waits longer than a message may be held for an
+/// agent that has only just started (15 seconds).
 #[test]
 fn a_failed_handshake_opens_the_raw_cli_and_the_held_prompt_is_typed() {
     s4b();
@@ -759,6 +760,9 @@ fn a_failed_handshake_opens_the_raw_cli_and_the_held_prompt_is_typed() {
     let _gates = open_gates();
     let (ws, dir) = workspace("s4b-raw");
     let tag = wake_tag();
+    // What the raw CLI is given, line by line.
+    let typed = dir.join("typed");
+    std::env::set_var("K5_S8B_TYPED_OUT", &typed);
     let scenario = serde_json::json!({ "open_error": { "kind": "handshake_failed", "message": "no initialize reply" } });
     let start = Instant::now();
     let prompt = k2_daemon::spawn::LaunchPrompt { text: "typed into the raw cli".into(), tag: Some(tag.clone()), untrusted: false };
@@ -767,8 +771,12 @@ fn a_failed_handshake_opens_the_raw_cli_and_the_held_prompt_is_typed() {
     let _ends = Ends(vec![s.clone()]);
     let sid = out.session_id.to_string();
     let seq = held_of(&out).seq;
-    let r = k2_daemon::workspace_msg::first_prompt_answer(&out, "fresh_fire", &tag, Duration::from_secs(3), start, &ws).expect("answer");
+    let r = k2_daemon::workspace_msg::first_prompt_answer(&out, "fresh_fire", &tag, Duration::from_secs(20), start, &ws).expect("answer");
     assert!(r.success && r.woke, "typed into the raw CLI: {r:?}");
+    let given = || std::fs::read_to_string(&typed).unwrap_or_default();
+    wait_until("the raw CLI has the text", Duration::from_secs(5), || given().contains("typed into the raw cli"));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(given().matches("typed into the raw cli").count(), 1, "exactly once: {:?}", given());
     assert_eq!(row(&sid).expect("row").state, PaneState::Raw, "the vendor's own app, raw");
     let db = k2_core::db::shared();
     let conn = db.lock();

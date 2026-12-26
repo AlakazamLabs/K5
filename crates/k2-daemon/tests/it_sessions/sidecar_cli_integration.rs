@@ -2268,6 +2268,9 @@ async fn rename_keeps_old_addresses_notifies_the_live_chat_and_reserves_the_name
 
     // TR8: the live session gets exactly the notice line (the shim is cat).
     // Grid rows wrap at the PTY width; match a short, unwrapped prefix.
+    // It waits until the sidecar's first turn, its brief, has begun.
+    let sid = k2_daemon::v2_session_map::lookup_by_agent_name(&agent).expect("live session").session_id.to_string();
+    k2_daemon::activity_store::apply(&sid, k2_core::activity::Evidence::LegacyHook("start"));
     let notice = format!("[{}] This chat's address is now", k2_core::brand::CLI_NAME);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !grid_contains(&agent, &notice) {

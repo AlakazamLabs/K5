@@ -2205,10 +2205,10 @@ mod tests {
             SockMode::Garbage => c.write_all(b"garbage\r\n\r\n").expect("write"),
             SockMode::Empty200 => c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").expect("write"),
             SockMode::NotServed => {
-                let body = b"{\"error\":\"route not served on cell socket\"}";
-                c.write_all(format!("HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes())
+                // In one write: curl goes as soon as it has read the 404.
+                let body = "{\"error\":\"route not served on cell socket\"}";
+                c.write_all(format!("HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes())
                     .expect("write");
-                c.write_all(body).expect("write");
             }
             SockMode::NoReply | SockMode::Dead | SockMode::Closed | SockMode::Reset => {}
         }

@@ -190,6 +190,8 @@ fn a_custom_models_start_with_its_profiles_values_is_its_saved_preset() {
 
 /// Every way the apps start a preset works for an Admin, also when the
 /// preset names a secret the workspace has no grant for.
+// Starts a session through the daemon's Unix socket (a short home): Unix only.
+#[cfg(unix)]
 #[test]
 fn an_admin_starts_a_saved_preset_from_every_app() {
     use crate::sidecar_routes::Caller;
@@ -255,6 +257,8 @@ fn an_admin_starts_a_saved_preset_from_every_app() {
 /// A Member gets a preset's vault secret only from the preset as the Owner
 /// saved it, and only while it is on: with an argument added, or once it is
 /// turned off, the program starts with nothing of the preset.
+// Starts a session through the daemon's Unix socket (a short home): Unix only.
+#[cfg(unix)]
 #[test]
 fn a_member_gets_a_presets_secret_only_from_the_preset_as_saved() {
     let home = crate::test_support::TempHome::short();
@@ -333,6 +337,8 @@ fn a_preset_change_is_in_the_access_audit() {
 /// preset (naming a secret the workspace has no grant for) still starts;
 /// the Owner's env still does; a Member's never did. The shim agent writes
 /// its env to a file in its folder.
+// Starts a session through the daemon's Unix socket (a short home): Unix only.
+#[cfg(unix)]
 #[test]
 fn the_canonical_preset_start_takes_no_env_from_an_admin() {
     let home = crate::test_support::TempHome::short();
