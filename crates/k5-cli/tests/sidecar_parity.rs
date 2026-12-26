@@ -48,6 +48,13 @@ fn waited(c: Case) -> Case {
     }
 }
 
+fn shell(c: Case) -> Case {
+    Case {
+        compare: Compare::Shell,
+        ..c
+    }
+}
+
 fn traceback(c: Case) -> Case {
     Case {
         compare: Compare::Traceback,
@@ -307,6 +314,125 @@ fn sidecar_help_and_words() {
     }
 }
 
+/// `restart` is the shell's: the binary hands the whole line to bash, so
+/// both sides' requests are the shell's ([`Compare::Shell`]). The list, the
+/// stop, then the wake through the msg path; a viewed sidecar's refusal
+/// and no wake; no such sidecar and nothing stopped.
+#[test]
+fn sidecar_restart_is_handed_to_the_shell() {
+    let rig = Rig::new(VERB, "restart");
+    let v = vec![
+        // covers: sidecar restart
+        shell(case(
+            "restart: the list, the stop, then the wake through the msg path",
+            &["restart", "alice"],
+            &[],
+            vec![
+                ok(RESTART_LIST),
+                ok(r#"{"address":"acme/alice","stopped":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"success":true,"woke":true,"state":"accepted"}"#),
+            ],
+            owner_and_port,
+            0,
+            6,
+        )),
+        // covers: sidecar restart --json
+        shell(case(
+            "restart --json",
+            &["restart", "alice", "--json"],
+            &[],
+            vec![
+                ok(RESTART_LIST),
+                ok(r#"{"address":"acme/alice","stopped":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"ok":true}"#),
+                ok(r#"{"success":true,"woke":true,"state":"accepted"}"#),
+            ],
+            owner_and_port,
+            0,
+            6,
+        )),
+        shell(case(
+            "restart, viewed: the stop's refusal and no wake",
+            &["restart", "alice"],
+            &[],
+            vec![
+                ok(RESTART_LIST),
+                Reply::Answer(409, r#"{"error":{"code":"sidecar_viewed","hint":"someone is viewing it"}}"#.into()),
+            ],
+            owner_and_port,
+            1,
+            2,
+        )),
+        shell(case(
+            "restart, no such sidecar: nothing stopped",
+            &["restart", "bob"],
+            &[],
+            vec![ok(RESTART_LIST)],
+            owner_and_port,
+            4,
+            1,
+        )),
+    ];
+    // The two that reach the wake send a new send key each run.
+    for (k, c) in v.into_iter().enumerate() {
+        if k < 2 {
+            handed_with_a_new_key(&rig, &c);
+        } else {
+            rig.check(&c);
+        }
+    }
+}
+
+/// A `restart` that reaches the wake, run on both sides: the binary hands
+/// the line to bash, so both sides' requests are the shell's, and the
+/// wake's message carries a new send key each run (a UUID), masked as
+/// `msg`'s parity masks it (`msg_parity.rs`, `masked`). Everything else
+/// is compared as it is: the requests, the exit, stdout and stderr.
+fn handed_with_a_new_key(rig: &Rig, c: &Case) {
+    let name = c.name;
+    let mask = |text: &str, port: u16| -> String {
+        let mut t = text.replace(&port.to_string(), "{port}");
+        while let Some(at) = t.find("idempotency_key=") {
+            let start = at + "idempotency_key=".len();
+            let end = t[start..]
+                .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-'))
+                .map_or(t.len(), |e| start + e);
+            let key = t[start..end].to_string();
+            let uuid = key.len() == 36 && key.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+            assert!(uuid, "{name}: a new key is a UUID: {t}");
+            t.replace_range(at..end, "idem=<key>");
+        }
+        t
+    };
+    let mut seen: Vec<(Out, Vec<String>)> = Vec::new();
+    for bash in [true, false] {
+        let side = if bash { Side::Bash } else { Side::Rust };
+        rig.prepare(side, c);
+        let out = rig.run(bash, c);
+        assert_eq!(rig.stub_of(side).left(), 0, "{name}: {side:?} left answers unused: {out:?}");
+        let port = rig.stub_of(side).port;
+        let log: Vec<String> = rig
+            .read(side, false, name)
+            .iter()
+            .map(|r| mask(&normalise(r, false, rig.noun(), name), port))
+            .collect();
+        seen.push((out, log));
+    }
+    let (b, bl) = &seen[0];
+    let (r, rl) = &seen[1];
+    assert_eq!(b.code, Some(c.code), "{name}: bash's exit: {b:?}");
+    assert_eq!(bl.len(), c.requests, "{name}: bash's requests: {bl:#?}");
+    assert_eq!(rl, bl, "{name}: the requests");
+    assert_eq!((r.code, r.signal), (b.code, b.signal), "{name}: the exit\n{r:?}\n{b:?}");
+    assert_eq!(r.stdout, b.stdout, "{name}: stdout");
+    assert_eq!(r.stderr, b.stderr, "{name}: stderr");
+}
+
 #[test]
 fn sidecar_verbs_answer_as_the_shell_does() {
     let rig = Rig::new(VERB, "verbs");
@@ -475,61 +601,6 @@ fn sidecar_verbs_answer_as_the_shell_does() {
             vec![ok(r#"{"address":"acme/alice","stopped":false}"#)],
             owner_and_port,
             0,
-            1,
-        ),
-        // covers: sidecar restart
-        case(
-            "restart: the list, the stop, then the wake through the msg path",
-            &["restart", "alice"],
-            &[],
-            vec![
-                ok(RESTART_LIST),
-                ok(r#"{"address":"acme/alice","stopped":true}"#),
-                ok(r#"{"ok":true}"#),
-                ok(r#"{"ok":true}"#),
-                ok(r#"{"ok":true}"#),
-                ok(r#"{"success":true,"woke":true,"state":"accepted"}"#),
-            ],
-            owner_and_port,
-            0,
-            6,
-        ),
-        // covers: sidecar restart --json
-        case(
-            "restart --json",
-            &["restart", "alice", "--json"],
-            &[],
-            vec![
-                ok(RESTART_LIST),
-                ok(r#"{"address":"acme/alice","stopped":true}"#),
-                ok(r#"{"ok":true}"#),
-                ok(r#"{"ok":true}"#),
-                ok(r#"{"ok":true}"#),
-                ok(r#"{"success":true,"woke":true,"state":"accepted"}"#),
-            ],
-            owner_and_port,
-            0,
-            6,
-        ),
-        case(
-            "restart, viewed: the stop's refusal and no wake",
-            &["restart", "alice"],
-            &[],
-            vec![
-                ok(RESTART_LIST),
-                Reply::Answer(409, r#"{"error":{"code":"sidecar_viewed","hint":"someone is viewing it"}}"#.into()),
-            ],
-            owner_and_port,
-            1,
-            2,
-        ),
-        case(
-            "restart, no such sidecar: nothing stopped",
-            &["restart", "bob"],
-            &[],
-            vec![ok(RESTART_LIST)],
-            owner_and_port,
-            4,
             1,
         ),
         // covers: sidecar archive
