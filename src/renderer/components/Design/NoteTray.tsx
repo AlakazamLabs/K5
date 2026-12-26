@@ -69,13 +69,13 @@ export function NoteTray({
     <div className="border-b border-[var(--color-border)] text-xs" data-testid="design-tray">
       {/* Header: nav-section look; every control centred on one row with
           the grid's 6px rhythm above, below and between. */}
-      <div className={`flex items-center gap-1.5 px-2 py-1.5 ${NAV_SECTION_HOVER_CLASS}`} data-testid="design-tray-header">
+      <div className="flex items-center gap-1.5 px-2 py-1.5" data-testid="design-tray-header">
         <button
           type="button"
           aria-expanded={!collapsed}
           aria-label={`Notes, ${notes.length}`}
           onClick={() => setCollapsed((c) => !c)}
-          className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left cursor-pointer"
+          className={`flex min-w-0 flex-1 items-center gap-1.5 self-stretch pr-[11px] text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS}`}
         >
           <NavSectionLabel>Notes</NavSectionLabel>
           <NavCountTag count={notes.length} testId="design-note-count" />

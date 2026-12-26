@@ -698,9 +698,8 @@ export default function Sidebar(): React.JSX.Element {
           <button
             type="button"
             onClick={() => (rail ? setRailPinsFolded((v) => !v) : setAgentsPinnedCollapsed((v) => !v))}
-            className={`${over ? `${NAV_SECTION_ROW_CLASS} w-full px-4 ${NAV_SECTION_HOVER_CLASS}` : 'flex min-w-0 flex-1 self-stretch items-center pl-4 pr-2 hover:bg-[var(--color-row-hover)] transition-colors'} no-drag gap-1.5 text-left cursor-pointer`}
+            className={`${over ? `${NAV_SECTION_ROW_CLASS} w-full pl-4 pr-[11px]` : 'flex min-w-0 flex-1 self-stretch items-center pl-4 pr-[11px]'} ${NAV_SECTION_HOVER_CLASS} no-drag gap-1.5 text-left cursor-pointer`}
             data-nav-pins-row=""
-            data-k2-focus=""
             aria-expanded={!pinsFolded}
             aria-controls="sidebar-agents-pinned-content"
           >

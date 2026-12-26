@@ -1627,6 +1627,56 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       await page.close()
     })
 
+  for (const [style, light] of [['terminal', false], ['terminal', true], ['glass', false], ['glass', true]] as const)
+    it(`guard: ${style}, ${light ? 'light' : 'dark'}: a section header's hover and focus are «'s own shape round its caret, never a fill of the row; beside « they don't touch`, async () => {
+      const page = await open({ view: 'server', style, light, collapsed: false, active: ACTIVE })
+      type Shape = { w: string; h: string; fill: string; radius: string; clip: string; ring: string; x: number; y: number; row: string }
+      const shape = (sel: string): Promise<Shape> =>
+        page.evaluate((sel) => {
+          const el = document.querySelector(sel)!
+          const [b, a, r] = [getComputedStyle(el, '::before'), getComputedStyle(el, '::after'), el.getBoundingClientRect()]
+          return { w: b.width, h: b.height, fill: b.backgroundColor, radius: b.borderRadius, clip: b.clipPath, ring: a.boxShadow + a.backgroundColor + a.clipPath, x: r.x + r.width / 2, y: r.y + r.height / 2, row: getComputedStyle(el.closest('button')!).backgroundColor }
+        }, sel)
+      const heads = ['[data-nav-top-row] [aria-controls]', '[data-active-bar] > button']
+      const back = '[data-nav-top-row] [data-nav-collapse]'
+      const none = 'rgba(0, 0, 0, 0)'
+      await page.hover(back)
+      await page.waitForTimeout(300)
+      const want = await shape(back)
+      expect([want.w, want.h]).toEqual(['28px', '28px'])
+      expect(want.fill).not.toBe(none)
+      await page.keyboard.press('Shift')
+      await page.focus(back)
+      const wantRing = (await shape(back)).ring
+      for (const head of heads) {
+        const caret = `${head} [data-nav-section-caret]`
+        await page.mouse.move(900, 300)
+        await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+        await page.waitForTimeout(300)
+        const quiet = await shape(caret)
+        expect(quiet.fill, head).toBe(none)
+        // The pointer far from the caret, over the name: the caret still shows it.
+        const b = (await boxes(page, head))[0]
+        await page.mouse.move(b.x + 20, b.y + b.h / 2)
+        await page.waitForTimeout(300)
+        const got = await shape(caret)
+        expect({ w: got.w, h: got.h, fill: got.fill, radius: got.radius, clip: got.clip, row: got.row }, head).toEqual({ w: want.w, h: want.h, fill: want.fill, radius: want.radius, clip: want.clip, row: none })
+        expect(got.ring, head).toBe(quiet.ring)
+        await page.keyboard.press('Shift')
+        await page.focus(head)
+        const focused = await shape(caret)
+        expect(focused.ring, head).toBe(wantRing)
+        // The row itself draws no ring.
+        expect(await page.evaluate((h) => [getComputedStyle(document.querySelector(h)!).outlineStyle, getComputedStyle(document.querySelector(h)!, '::after').content], head)).toEqual(['none', 'none'])
+        // In «'s own column, or beside it with a gap.
+        if (head === heads[0]) {
+          expect(want.x - got.x).toBeGreaterThanOrEqual(30)
+          expect(Math.abs(want.y - got.y)).toBeLessThanOrEqual(0.5)
+        } else expect(Math.abs(want.x - got.x)).toBeLessThanOrEqual(1)
+      }
+      await page.close()
+    })
+
   it('guard: » pressed over the slid-out Server list: it opens for good, its lists glide up from where they were, and nothing under the pointer opens; with reduced motion they are there at once', async () => {
     for (const reduced of [false, true]) {
       const page = await open({ view: 'server', reduced, active: ['p1', 'p2'] })

@@ -49,7 +49,10 @@ describe('the top row\'s two buttons: one small-shape variant', () => {
 })
 
 describe('the glyph shape in CSS', () => {
-  const base = `${GLYPH}${NOT_ZEN}`
+  // The section headers' caret draws the same shape (Sidebar/NavSection.tsx).
+  const CARET = '[data-nav-section-caret]'
+  const base = `:is(${GLYPH}, ${CARET})${NOT_ZEN}`
+  const lit = (how: string): string => `:is(${GLYPH}${how}, .k2-section-head${how} ${CARET})${NOT_ZEN}`
 
   it('one shared size token, centred on the button (so both buttons match exactly)', () => {
     expect(globals).toMatch(/--k2-glyph-hover-size:\s*calc\(var\(--spacing\) \* 7\);/)
@@ -66,9 +69,9 @@ describe('the glyph shape in CSS', () => {
 
   it('hover fills the shape under the glyph; focus rings the same shape', () => {
     expect(rule(`${base}::before`)).toContain('z-index: -1')
-    expect(rule(`${GLYPH}:hover${NOT_ZEN}::before`)).toContain('background: var(--color-row-hover)')
+    expect(rule(`${lit(':hover')}::before`)).toContain('background: var(--color-row-hover)')
     expect(rule(`${base}::after`)).toContain('z-index: 1')
-    expect(rule(`${GLYPH}:focus-visible${NOT_ZEN}::after`)).toContain('box-shadow: inset 0 0 0 2px var(--color-accent-text)')
+    expect(rule(`${lit(':focus-visible')}::after`)).toContain('box-shadow: inset 0 0 0 2px var(--color-accent-text)')
   })
 
   it('Terminal: a square with the control\'s chamfer for hover and the focus ring', () => {
@@ -77,7 +80,7 @@ describe('the glyph shape in CSS', () => {
     expect(hover).toContain('--k2-ch-cut: var(--chamfer-control)')
     expect(hover).toContain('border-radius: 0')
     expect(hover).toContain('clip-path: polygon(var(--k2-ch-cut) 0, calc(100% - var(--k2-ch-cut)) 0, 100% var(--k2-ch-cut)')
-    const ring = rule(`html[data-style="terminal"] ${GLYPH}:focus-visible${NOT_ZEN}::after`)
+    const ring = rule(`html[data-style="terminal"] ${lit(':focus-visible')}::after`)
     expect(ring).toContain('--k2-ch-cut: var(--chamfer-control)')
     expect(ring).toContain('--k2-ch-fr: 2px')
     expect(ring).toContain('box-shadow: none')

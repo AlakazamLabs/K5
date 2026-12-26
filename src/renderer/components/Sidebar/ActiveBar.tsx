@@ -595,7 +595,7 @@ export default function ActiveBar({ cutCount = false }: { cutCount?: boolean } =
       {/* Where a moved agent landed, for screen readers. */}
       <div data-active-move-status="" role="status" aria-live="polite" className="sr-only">{moveStatus}</div>
       <button
-        className={`no-drag w-full flex items-center gap-1.5 px-3 pt-2 pb-1 text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS} flex-shrink-0`}
+        className={`no-drag w-full flex items-center gap-1.5 pl-3 pr-[11px] pt-2 pb-1 text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS} flex-shrink-0`}
         onClick={() => useActiveBarFold.setState((s) => ({ folded: !s.folded }))}
       >
         <NavSectionLabel>Active</NavSectionLabel>

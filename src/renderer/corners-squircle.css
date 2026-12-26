@@ -86,8 +86,8 @@
   }
   /* Layers drawn on a control's own box: the focus ring, a glyph button's
      hover and ring, a pinned tab's hover, the resize grip. */
-  html[data-style="glass"]:where(:not([data-plain-corners])) :where([data-k2-focus], [data-k2-glyph-button], [data-tab-rail], [data-resize-edge], [data-column-resize-handle]):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *))::before,
-  html[data-style="glass"]:where(:not([data-plain-corners])) :where([data-k2-focus], [data-k2-glyph-button], [data-tab-rail], [data-resize-edge], [data-column-resize-handle]):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *))::after {
+  html[data-style="glass"]:where(:not([data-plain-corners])) :where([data-k2-focus], [data-k2-glyph-button], [data-nav-section-caret], [data-tab-rail], [data-resize-edge], [data-column-resize-handle]):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *))::before,
+  html[data-style="glass"]:where(:not([data-plain-corners])) :where([data-k2-focus], [data-k2-glyph-button], [data-nav-section-caret], [data-tab-rail], [data-resize-edge], [data-column-resize-handle]):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *))::after {
     corner-shape: var(--corner-shape-control);
   }
   /* An accent or red button's light (styles/glass/overrides.css) takes the button's. */

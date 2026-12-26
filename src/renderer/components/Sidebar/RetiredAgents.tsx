@@ -54,7 +54,7 @@ export default function RetiredAgents({
         onClick={toggle}
         aria-expanded={open}
         aria-controls="sidebar-agents-retired"
-        className={`no-drag w-full flex items-center gap-1.5 px-4 py-2 text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS}`}
+        className={`no-drag w-full flex items-center gap-1.5 pl-4 pr-[11px] py-2 text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS}`}
       >
         <NavSectionLabel>Retired</NavSectionLabel>
         <NavCountTag count={retired.length} testId="retired-count" />

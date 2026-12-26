@@ -4,8 +4,9 @@
 
 import type { ReactNode } from 'react'
 
-/** A section header row's hover (the nav's faint white wash). */
-export const NAV_SECTION_HOVER_CLASS = 'hover:bg-white/[0.02] transition-colors'
+/** A section header, all of it one button: hover and keyboard focus show on its
+ *  caret alone, as the small shape « draws (globals.css, `.k2-section-head`). */
+export const NAV_SECTION_HOVER_CLASS = 'k2-section-head outline-none'
 
 /** The section name: small, uppercase, letter-spaced, muted. */
 export function NavSectionLabel({ children }: { children: ReactNode }): React.JSX.Element {
@@ -33,11 +34,13 @@ export function NavCountTag({ count, testId, cut = false }: { count: number; tes
 }
 
 /** The collapse chevron: points right when collapsed, down when open, and
- *  turns between the two. */
+ *  turns between the two. Its header's hover and focus shape is drawn round
+ *  it (the span), so it takes no room of its own. */
 export function NavSectionChevron({ collapsed }: { collapsed: boolean }): React.JSX.Element {
   return (
+    <span className="relative isolate flex h-2.5 w-2.5 flex-shrink-0 text-[var(--color-text-muted)]" data-nav-section-caret="">
     <svg
-      className="w-2.5 h-2.5 text-[var(--color-text-muted)] flex-shrink-0"
+      className="h-2.5 w-2.5"
       style={{ transition: 'transform 0.2s ease', transform: collapsed ? 'rotate(0deg)' : 'rotate(90deg)' }}
       fill="none"
       viewBox="0 0 24 24"
@@ -48,5 +51,6 @@ export function NavSectionChevron({ collapsed }: { collapsed: boolean }): React.
     >
       <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
     </svg>
+    </span>
   )
 }
