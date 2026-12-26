@@ -1192,7 +1192,11 @@ pub fn projects_init_git_and_open_ex(
 /// `unattended` (the deferred run: no one is watching): no commit signing,
 /// so a signing setup can't wait on a passphrase prompt. Hooks are already
 /// off for every K2 git call (`git_safe::harden_args`).
+///
+/// A folder that is a repository already: its own settings are checked first
+/// (`git_write_guard::check`).
 pub(crate) fn init_and_first_commit(path: &str, branch_name: &str, unattended: bool) -> Result<(), String> {
+    let already = Path::new(path).join(".git").symlink_metadata().is_ok();
     // Before the empty initial commit: if this machine has no git author,
     // seed global user.name / user.email from the OS account. Skips when
     // already configured (fresh Windows install pain).
@@ -1208,6 +1212,10 @@ pub(crate) fn init_and_first_commit(path: &str, branch_name: &str, unattended: b
     if !init_output.status.success() {
         let stderr = String::from_utf8_lossy(&init_output.stderr);
         return Err(format!("Failed to initialize git: {}", stderr));
+    }
+    // Here, as the commit will find them.
+    if already || crate::gitx::open(path).is_ok_and(|r| !crate::git_write_guard::program_keys(&r).is_empty()) {
+        crate::git_write_guard::check(Path::new(path))?;
     }
     let commit_output = crate::git_safe::git(path)
         .args(no_sign)
@@ -1425,6 +1433,10 @@ pub fn project_name(project_id: &str) -> Result<String, String> {
     let p = Project::get(&conn, project_id).map_err(|e| e.to_string())?;
     Ok(p.name)
 }
+
+#[cfg(all(test, unix))]
+#[path = "projects_first_commit_tests.rs"]
+mod first_commit_tests;
 
 #[cfg(test)]
 mod tests {
