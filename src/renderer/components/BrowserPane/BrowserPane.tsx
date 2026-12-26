@@ -25,7 +25,8 @@ import {
   type FrozenFrame,
 } from './browserFreeze'
 import { BROWSER_PREFETCH, BROWSER_PREFETCH_DROP, StillCache } from './stillCache'
-import { dockAppearance, nativeAppearance, sameAppearance, snapRect, type DockAppearance } from './dockGeometry'
+import { dockAppearance, freeWindowEdge, nativeAppearance, sameAppearance, snapRect, type DockAppearance } from './dockGeometry'
+import { useRailHidden } from '@/components/Layout/rail-hidden'
 import { appZoom, measuredScale } from '@/lib/app-zoom'
 import { freezesInUnderlay, pageLayersSync, type PageMode } from '@/lib/page-layers'
 import { layeringStatus, underlayActive, useBrowserLayeringStore, useBrowserUnderlay } from '@/stores/browser-layering'
@@ -353,6 +354,13 @@ export function BrowserPane({
   visibleRef.current = visible
   const underlayRef = useRef(underlay)
   underlayRef.current = underlay
+  // The sidebar hidden (Layout): where no underlay cuts the page out, the
+  // native page lies over everything, so a page at the window's left edge
+  // starts where the edge zone ends (the needs-you line within it), and the
+  // sidebar can still be reached there. With the underlay, nothing changes.
+  const railHidden = useRailHidden()
+  const railHiddenRef = useRef(railHidden)
+  railHiddenRef.current = railHidden
 
   // Freeze-frame picture shown in the dock while the native view is hidden
   // under an overlay (null when the page is live or hidden).
@@ -393,7 +401,15 @@ export function BrowserPane({
     // device-pixel grid so the native view's edges meet the DOM's.
     const r = el.getBoundingClientRect()
     if (r.width <= 0 || r.height <= 0) return null // display:none / collapsed
-    return snapRect({ x: r.x, y: r.y, width: r.width, height: r.height }, window.devicePixelRatio || 1)
+    return snapRect(freeWindowEdge({ x: r.x, y: r.y, width: r.width, height: r.height }, edgeToKeepFree()), window.devicePixelRatio || 1)
+  }, [])
+  /** How far in (CSS px) the window's left edge is kept free: the edge zone's
+   *  right, as drawn now, while the sidebar is hidden and no underlay. */
+  const edgeToKeepFree = useCallback((): number | null => {
+    if (underlayRef.current || !railHiddenRef.current) return null
+    const zone = document.querySelector('[data-edge-peek-zone]')
+    const right = zone?.getBoundingClientRect().right ?? 0
+    return right > 0 ? right : null
   }, [])
 
   /** The dock as measured, not snapped: the underlay's PageLayers snap
@@ -740,6 +756,10 @@ export function BrowserPane({
     if (wasUnderlayRef.current && !underlay) scheduleBoundsPush()
     wasUnderlayRef.current = underlay
   }, [underlay, scheduleBoundsPush])
+  // The sidebar hidden or shown again: the page's left edge moves in or back.
+  useEffect(() => {
+    scheduleBoundsPush()
+  }, [railHidden, scheduleBoundsPush])
 
   // ── Navigate requests (openUrlInPane navigate-in-place reuse) ───────
   // Tab panes: only a request from THIS window (navSeq bump) moves the

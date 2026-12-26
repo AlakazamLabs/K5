@@ -23,6 +23,16 @@ export function nativeAppearance(a: DockAppearance, zoom: number): DockAppearanc
   return z === 1 ? a : { ...a, cornerRadius: a.cornerRadius * z, radii: a.radii.map((r) => r * z) as DockAppearance['radii'] }
 }
 
+/** The window's left edge kept free of a native page (the hidden sidebar's
+ *  edge zone, its needs-you line and handle, where no underlay can cut the
+ *  page out): a dock that starts left of `right` (CSS px) starts there, its
+ *  right edge where it was. Only the left side; a dock clear of the edge,
+ *  or with nothing to keep free (null), is as it was. */
+export function freeWindowEdge(r: DockRect, right: number | null): DockRect {
+  if (right === null || !(right > 0) || r.x >= right || r.x + r.width <= right) return r
+  return { x: right, y: r.y, width: r.x + r.width - right, height: r.height }
+}
+
 /** Edges to whole device pixels (not origin and size separately). */
 export function snapRect(r: DockRect, dpr: number): DockRect {
   const scale = Number.isFinite(dpr) && dpr > 0 ? dpr : 1

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { dockAppearance, nativeAppearance, parseCssColor, sameAppearance, snapRect } from './dockGeometry'
+import { dockAppearance, freeWindowEdge, nativeAppearance, parseCssColor, sameAppearance, snapRect } from './dockGeometry'
 
 describe('snapRect', () => {
   it('rounds edges to device pixels at 2x (half points survive)', () => {
@@ -134,5 +134,20 @@ describe('nativeAppearance', () => {
     expect(nativeAppearance(a, 1.25)).toEqual({ ...a, cornerRadius: 20, radii: [0, 0, 20, 20] })
     expect(nativeAppearance(a, 1)).toBe(a)
     expect(nativeAppearance(a, Number.NaN)).toBe(a)
+  })
+})
+
+describe('freeWindowEdge', () => {
+  it('guard: a dock from the window\'s left edge starts where the free strip ends, its right edge kept', () => {
+    expect(freeWindowEdge({ x: 0, y: 32, width: 640, height: 480 }, 8)).toEqual({ x: 8, y: 32, width: 632, height: 480 })
+    expect(freeWindowEdge({ x: 3, y: 0, width: 100, height: 50 }, 8)).toEqual({ x: 8, y: 0, width: 95, height: 50 })
+  })
+  it('guard: a dock clear of the strip, nothing to keep free, or no room left: as it was', () => {
+    const r = { x: 320, y: 0, width: 320, height: 480 }
+    expect(freeWindowEdge(r, 8)).toBe(r)
+    const edge = { x: 0, y: 0, width: 640, height: 480 }
+    expect(freeWindowEdge(edge, null)).toBe(edge)
+    const thin = { x: 0, y: 0, width: 6, height: 480 }
+    expect(freeWindowEdge(thin, 8)).toBe(thin)
   })
 })
