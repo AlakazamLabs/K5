@@ -30,6 +30,8 @@ pub const SKIP_AGE_MIN: Duration = Duration::from_millis(250);
 pub const SKIP_AGE_RTTS: u32 = 2;
 /// One socket send longer than this starts a skip.
 pub const SKIP_SEND: Duration = Duration::from_millis(100);
+/// Acks that take this long on average may shrink a video viewer's window.
+const SLOW_ACKS: Duration = Duration::from_millis(150);
 
 /// The oldest unacked unit's age past which a viewer skips:
 /// `max(2 × srtt, 250 ms)` (250 ms before the first ack).
@@ -184,8 +186,16 @@ impl ViewerGate {
 /// May the viewer put one more unit in flight? (The window's delay-based
 /// cap: a layer is paced at its source, so a delta that fits the window
 /// goes; the round-trip limit would only drop it and cost a keyframe.)
-fn room(w: &AckWindow) -> bool {
-    (w.in_flight() as u32) < w.cap()
+///
+/// Video keeps the whole agreed window until acks take [`SLOW_ACKS`]. Acks
+/// that only take longer than the fastest one did, as on uneven Wi-Fi, are no
+/// full link, and a video unit without room costs a keyframe that can be a
+/// second away. JPEG units don't need each other: there a smaller window only
+/// means fewer and fresher pictures.
+fn room(w: &AckWindow, video: bool) -> bool {
+    let quick = video && w.srtt().is_some_and(|rtt| rtt < SLOW_ACKS);
+    let most = if quick { w.max() } else { w.cap() };
+    (w.in_flight() as u32) < most
 }
 
 /// One viewer's send side: its ack window, its [`ViewerGate`] and the skip
@@ -210,7 +220,7 @@ impl ViewerFlow {
     /// The key unit that waited for room, once there is room, with its
     /// wire seq. The caller sends it, then calls [`Self::sent`].
     pub fn held(&mut self) -> Option<(EncodedUnit, u32)> {
-        let u = self.gate.take_held(room(&self.window))?;
+        let u = self.gate.take_held(room(&self.window, self.video))?;
         let seq = self.gate.wire_seq(&u);
         Some((u, seq))
     }
@@ -221,7 +231,7 @@ impl ViewerFlow {
         if !u.key && u.layer == self.gate.layer() && self.gate.check_age(&self.window, now) {
             skipped(SkipReason::Age, sub, stats.as_deref_mut());
         }
-        match self.gate.offer(u, room(&self.window)) {
+        match self.gate.offer(u, room(&self.window, self.video)) {
             Took::Send(u) => {
                 let seq = self.gate.wire_seq(&u);
                 Some((u, seq))
@@ -302,6 +312,113 @@ mod tests {
             Took::Send(u) => Some(u.seq),
             _ => None,
         }
+    }
+
+    /// Video at 30 units a second for so many seconds, each acked `late` ms
+    /// after it went: how many found no room. Everything is acked at the end.
+    fn turned_away(w: &mut AckWindow, clock: &mut (Instant, u32), late: u64, secs: u32) -> u32 {
+        let mut acks = std::collections::VecDeque::new();
+        let mut away = 0;
+        for _ in 0..secs * 30 {
+            clock.0 += Duration::from_millis(33);
+            clock.1 += 1;
+            let (now, seq) = *clock;
+            while acks.front().is_some_and(|(at, _)| *at <= now) {
+                let (at, seq) = acks.pop_front().expect("one");
+                w.ack(seq, at);
+            }
+            if room(w, true) {
+                w.sent(seq, now);
+                acks.push_back((now + Duration::from_millis(late), seq));
+            } else {
+                away += 1;
+            }
+        }
+        for (at, seq) in acks {
+            w.ack(seq, at);
+            clock.0 = at;
+        }
+        away
+    }
+
+    #[test]
+    fn acks_that_get_slower_but_not_slow_turn_no_video_away() {
+        let (mut w, mut clock) = (AckWindow::new(3), (Instant::now(), 0));
+        assert_eq!(turned_away(&mut w, &mut clock, 1, 2), 0);
+        assert_eq!(turned_away(&mut w, &mut clock, 40, 10), 0, "srtt {:?}, cap {}", w.srtt(), w.cap());
+        // JPEG goes by the shrunken window.
+        assert_eq!(w.cap(), 1);
+        w.sent(clock.1 + 1, clock.0);
+        assert!(room(&w, true) && !room(&w, false), "one in flight: room for video, none for JPEG");
+    }
+
+    #[test]
+    fn slow_acks_shrink_the_window_for_video_too() {
+        let (mut w, mut clock) = (AckWindow::new(3), (Instant::now(), 0));
+        turned_away(&mut w, &mut clock, 1, 2);
+        turned_away(&mut w, &mut clock, 300, 20);
+        assert!(w.srtt() >= Some(SLOW_ACKS) && w.cap() == 1, "srtt {:?}, cap {}", w.srtt(), w.cap());
+        w.sent(clock.1 + 1, clock.0);
+        assert!(!room(&w, true), "one in flight is all a full link gets");
+    }
+
+    /// Through the viewer's send side, whose window its acks have shrunk to
+    /// one: at just 150 ms that counts, a millisecond below it doesn't, and
+    /// for JPEG it always does.
+    #[test]
+    fn a_shrunken_window_counts_from_150_ms_on_and_always_for_jpeg() {
+        use crate::stream::{Hub, Want};
+        use k2_core::sim::stream::ViewerPath;
+        use k2_core::stream::SourceKey;
+        let hub = std::sync::Arc::new(Hub::new(SourceKey::Desktop { desktop: "a-shrunken-window".into() }, 0, std::sync::Arc::new(Instant::now)));
+        let sub = Hub::subscribe(&hub, Want { codec: Codec::H264, fps: 30, path: ViewerPath::Lan, pw: None, stats: false, height: None });
+        // A viewer whose acks were quick, then slow, then take `late`.
+        let viewer = |late: u64| {
+            let mut flow = ViewerFlow::new(sub.layer(), 3, true);
+            let (mut now, mut seq) = (Instant::now(), 1_000);
+            for (ms, times) in [(1, 5), (300, 60), (late, 300)] {
+                for _ in 0..times {
+                    flow.window.sent(seq, now);
+                    now += Duration::from_millis(ms);
+                    flow.window.ack(seq, now);
+                    seq += 1;
+                }
+            }
+            assert_eq!((flow.window.srtt(), flow.window.cap()), (Some(Duration::from_millis(late)), 1));
+            (flow, now)
+        };
+        let layer = sub.layer();
+        // A delta right behind a key that is on its way.
+        let delta_goes = |late: u64| {
+            let (mut flow, now) = viewer(late);
+            let (_, seq) = flow.offer(unit(layer, 1, true), now, &sub, None).expect("nothing under way");
+            flow.sent(seq, now, Duration::ZERO, &sub, None);
+            flow.offer(unit(layer, 2, false), now, &sub, None).is_some()
+        };
+        assert!(delta_goes(149), "back under the limit, with the window at one");
+        assert!(!delta_goes(150), "at the limit");
+        // A key that found all three places taken; then two of them free up.
+        let held_goes = |late: u64, video: bool| {
+            let (mut flow, now) = viewer(late);
+            for seq in 1..=3 {
+                flow.window.sent(seq, now);
+            }
+            flow.video = video;
+            assert!(flow.offer(unit(layer, 1, true), now, &sub, None).is_none() && flow.held().is_none(), "no place");
+            // At the same delay, so the average stays.
+            flow.window.ack(2, now + Duration::from_millis(late));
+            assert_eq!(flow.window.in_flight(), 1);
+            flow.held().is_some()
+        };
+        assert!(held_goes(149, true), "a held key goes too");
+        assert!(!held_goes(150, true), "at the limit it waits");
+        assert!(!held_goes(149, false), "after the fallback to JPEG the small window counts at once");
+        // The same for a JPEG that comes new.
+        let (mut flow, now) = viewer(149);
+        flow.moved(layer.wrapping_add(1));
+        flow.video = false;
+        flow.window.sent(1, now);
+        assert!(flow.offer(unit(layer.wrapping_add(1), 1, true), now, &sub, None).is_none() && flow.gate.held.is_some(), "it is kept, not sent");
     }
 
     #[test]
