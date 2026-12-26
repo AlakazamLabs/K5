@@ -47,6 +47,7 @@ import { AGENT_SETTINGS_LABEL, NavCollapseHeaderButton, ServerNavHeader, openAge
 import { usePinGlide } from './use-pin-glide'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useSidebarOver } from '@/components/Layout/sidebar-over'
+import { HomeRowCaption } from '@/components/Home/groups/HomeRowCaption'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { RailMoreButton } from '@/components/Layout/RailButton'
 import { RailRule } from '@/components/Layout/RailRule'
@@ -768,6 +769,15 @@ export default function Sidebar(): React.JSX.Element {
   )
   // Those that are nowhere else here and need you now.
   const joinedBlock = joined && <JoinedPictures projects={projects} activeProjectId={activeProjectId} onContextMenu={handleContextMenu} />
+  // Nobody pinned, no group picker follows the block: the group's own agents
+  // have their heading, as Home's after its pins, or they would seem to need
+  // you too. There as long as the block has a row.
+  const joinedEnd = !hasPins && !!joinedIds?.length && listed.length > 0 && (
+    <div className="relative" data-rail-section-head="" data-joined-end="">
+      <RailRule place="section" />
+      <HomeRowCaption kind="agents" />
+    </div>
+  )
   const add = { addWorkspace: () => void handleAddProject(), disabled: !focusGroupsEnabled && projects.length >= 15 }
 
   return (
@@ -806,10 +816,12 @@ export default function Sidebar(): React.JSX.Element {
       {/* Workspace list */}
       <AgentsList inRail={!!rail}>
         {!rail && !hasPins && joinedBlock}
+        {!rail && joinedEnd}
         {rail && (
           <>
             {hasPins && pinnedBody}
             {joinedBlock}
+            {joinedEnd}
             {hasPins && (
               <div className="relative" data-rail-section-head="">
                 {listed.length > 0 && <RailRule place="section" />}

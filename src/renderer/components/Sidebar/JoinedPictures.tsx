@@ -51,7 +51,9 @@ export function JoinedPictures({
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
-    const h = el.offsetHeight
+    // With the heading that ends it (Sidebar.tsx): it comes and goes with it.
+    const end = el.nextElementSibling
+    const h = el.offsetHeight + (end instanceof HTMLElement && end.matches('[data-joined-end]') ? end.offsetHeight : 0)
     const by = (was.current ?? h) - h
     was.current = h
     const closed = wasQuiet.current !== quiet

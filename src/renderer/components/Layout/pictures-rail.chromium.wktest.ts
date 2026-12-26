@@ -2112,6 +2112,115 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
     await page.close()
   })
 
+  it('guard: nobody pinned: the group\'s own agents have the heading "Agents" after the block, in every form, as long as the block has a row; slim, the short rule stands there; with pins there is none; what is under glides, never jumps', async () => {
+    const page = await open({ view: 'server', pins: 0, away: ['p10', 'p11'], agents: 12, collapsed: false })
+    await page.mouse.move(900, 300)
+    const at = (): Promise<{ words: string[]; between: boolean; rule: boolean; next: number; drawn: number }> =>
+      page.evaluate(() => {
+        const root = Array.from(document.querySelectorAll('[data-server-sidebar]')).find((e) => !e.closest('[data-picture-flight], [data-picture-flight-still]'))!
+        const list = root.querySelector('[data-agents-nav-list]')!
+        const y = (e: Element): number => e.getBoundingClientRect().y
+        const heads = Array.from(list.querySelectorAll('[data-home-row-caption]'))
+        const block = list.querySelector('[data-rail-joined]')
+        const next = Array.from(list.querySelectorAll('[data-nav-row]')).find((r) => !r.closest('[data-rail-joined]'))!
+        const rule = list.querySelector('[data-joined-end] [data-rail-rule]')
+        return {
+          words: heads.filter((h) => getComputedStyle(h).visibility !== 'hidden').map((h) => h.textContent!.trim()),
+          between: heads.length === 1 && !!block && block.getBoundingClientRect().bottom <= y(heads[0]) + 0.6 && heads[0].getBoundingClientRect().bottom <= y(next) + 5,
+          rule: !!rule && getComputedStyle(rule).opacity === '1',
+          next: Math.round(y(next) * 10) / 10,
+          drawn: heads.length,
+        }
+      })
+    const calm = await at()
+    expect(calm).toMatchObject({ words: [], drawn: 0 })
+    // Every painted frame as it comes and as it goes.
+    const track = (ids: string[], ms: number): Promise<number[]> =>
+      page.evaluate(async ([ids, ms]) => {
+        const seen: number[] = []
+        ;(window as unknown as { needs: (ids: string[]) => void }).needs(['', ...(ids as string[])])
+        const end = performance.now() + (ms as number)
+        while (performance.now() < end) {
+          await new Promise((r) => requestAnimationFrame(() => setTimeout(r)))
+          const next = Array.from(document.querySelectorAll('[data-server-sidebar] [data-agents-nav-list] [data-nav-row]')).find((r) => !r.closest('[data-rail-joined]'))!
+          seen.push(next.getBoundingClientRect().y)
+        }
+        return seen
+      }, [ids, ms] as const)
+    const smooth = (t: number[], from: number, to: number, what: string): void => {
+      expect(t.at(-1), what).toBeCloseTo(to, 0)
+      expect(t.filter((y) => Math.abs(y - from) > 1 && Math.abs(y - to) > 1).length, `${what}: ${JSON.stringify(t.slice(0, 30))}`).toBeGreaterThan(1)
+      for (const y of t) expect(y, what).toBeGreaterThanOrEqual(Math.min(from, to) - 1)
+      for (const y of t) expect(y, what).toBeLessThanOrEqual(Math.max(from, to) + 1)
+    }
+    // Its first moment: everything still where it was.
+    const first = (ids: string[]): Promise<number> =>
+      page.evaluate(async (ids) => {
+        const list = document.querySelector('[data-server-sidebar] [data-agents-nav-list]')!
+        const n = (): number => list.querySelectorAll('[data-rail-joined-agent]').length
+        const was = n()
+        ;(window as unknown as { needs: (ids: string[]) => void }).needs(['', ...ids])
+        while (n() === was) await new Promise((r) => requestAnimationFrame(r))
+        for (const a of list.getAnimations({ subtree: true })) if (!(a instanceof CSSTransition) && !(a instanceof CSSAnimation)) {
+          a.pause()
+          a.currentTime = 0
+        }
+        const y = Array.from(list.querySelectorAll('[data-nav-row]')).find((r) => !r.closest('[data-rail-joined]'))!.getBoundingClientRect().y
+        for (const a of list.getAnimations({ subtree: true })) a.play()
+        return y
+      }, ids)
+    expect(await first(['p10']), 'its first moment').toBeCloseTo(calm.next, 0)
+    await page.waitForTimeout(400)
+    const full = (await at()).next
+    expect(await first([]), 'its first moment, going').toBeCloseTo(full, 0)
+    await page.waitForTimeout(400)
+    expect((await at()).next).toBeCloseTo(calm.next, 0)
+    const come = await track(['p10'], 500)
+    const there = await at()
+    expect(there).toMatchObject({ words: ['Agents'], between: true, drawn: 1 })
+    smooth(come, calm.next, there.next, 'coming')
+    // Open and answered: the block's words have gone, its row and the heading stay.
+    await page.evaluate(() => (window as unknown as { select: (id: string) => void }).select('p10'))
+    await ask(page, [])
+    await page.waitForTimeout(2500)
+    expect(await at()).toMatchObject({ words: ['Agents'], between: true })
+    expect((await needsBlock(page)).words).toBeNull()
+    const quiet = await at()
+    // Slim and slid out.
+    await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(true))
+    await page.waitForTimeout(1200)
+    const slim = await at()
+    expect(slim).toMatchObject({ words: [], between: true, rule: true })
+    await rest(page)
+    await settled(page)
+    expect(await at()).toMatchObject({ words: ['Agents'], between: true, rule: false, next: slim.next })
+    await page.mouse.move(900, 300)
+    await page.waitForTimeout(900)
+    await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
+    await page.waitForTimeout(1200)
+    await page.mouse.move(900, 300)
+    expect((await at()).next).toBeCloseTo(quiet.next, 0)
+    await page.evaluate(() => (window as unknown as { select: (id: string) => void }).select('p1'))
+    const go = await track([], 900)
+    smooth(go, quiet.next, calm.next, 'going')
+    expect(await at()).toMatchObject({ words: [], drawn: 0 })
+    await page.close()
+    // The edge's own, and with pins: the picker ends it.
+    for (const pins of [0, 2]) {
+      const p = await open({ view: 'server', pins, away: ['p10', 'p11'], agents: 12 })
+      await p.evaluate(() => (window as unknown as { hide: () => void }).hide())
+      await ask(p, ['p10'])
+      await p.mouse.move(600, 400)
+      await p.mouse.move(4, 400, { steps: 4 })
+      await p.waitForTimeout(40)
+      await p.mouse.move(4, 401)
+      await p.waitForSelector('[data-edge-peek-panel][data-shown]')
+      await p.waitForTimeout(500)
+      expect(await p.evaluate(() => Array.from(document.querySelectorAll('[data-edge-peek-box] [data-home-row-caption]')).map((h) => h.textContent)), `${pins} pins`).toEqual(pins ? [] : ['Agents'])
+      await p.close()
+    }
+  })
+
   it('guard: kept open: a state that flips back and forth never makes the block come and go; it leaves once, after a moment', async () => {
     const page = await open({ view: 'server', pins: 2, away: ['p10'], agents: 12, collapsed: false })
     await page.mouse.move(900, 300)
