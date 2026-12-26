@@ -1838,7 +1838,7 @@ html[data-style="terminal"] [data-needs-you]:not([data-zen-root] *) > [data-acti
 [data-agent-row]:is([aria-current="true"], :hover) + [data-row-divider]:not([data-zen-root] *),
 [data-nav-row]:has([data-agent-row]:is([aria-current="true"], :hover):last-child) > [data-row-divider]:not([data-zen-root] *),
 [data-nav-row]:has(+ [data-nav-row] [data-agent-row]:is([aria-current="true"], :hover)) > [data-row-divider]:not([data-zen-root] *),
-[data-nav-section]:has(> [aria-expanded="true"]):has([data-nav-row]:last-child [data-agent-row]:is([aria-current="true"], :hover):last-child) > [data-nav-section-body] > [data-row-divider]:not([data-zen-root] *) {
+[data-nav-section]:has(> [aria-expanded="true"], > [data-nav-top-row] > [aria-expanded="true"]):has([data-nav-row]:last-child [data-agent-row]:is([aria-current="true"], :hover):last-child) > [data-nav-section-body] > [data-row-divider]:not([data-zen-root] *) {
   visibility: hidden;
 }
 

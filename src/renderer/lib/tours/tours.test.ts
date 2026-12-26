@@ -280,7 +280,7 @@ describe('tour C: make an agent', () => {
     const steps = tourMakeAgent().steps
     const say = (id: string): string => words(steps.find((s) => s.id === id)!)
     expect(say('to-agents')).toBe('New agents are made in Agents. Open Agents to go on.')
-    expect(say('add')).toBe('Add makes a new agent, or turns a folder you already have into one. Click Add to go on.')
+    expect(say('add')).toBe('+ makes a new agent, or turns a folder you already have into one. Click + to go on.')
     expect(say('create')).toBe('You choose what kind of agent it is, its name and its AI tool. It gets a folder of its own. Click Create an agent to go on.')
     expect(steps.at(-1)!.primary?.()).toBe(false)
   })

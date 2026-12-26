@@ -1,4 +1,4 @@
-// The Home nav's top row (GroupNameHeader): "…" and « share one small hover
+// The open sidebar's top row (NavHeader, Home's and the Server view's): "…" and « share one small hover
 // shape round the glyph (a circle in Glass, a chamfered square in Terminal),
 // and the count is a tag right after the name that reads
 // at 4.5:1 in the four shipped looks. CSS rules are read from globals.css,
@@ -8,12 +8,12 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DRAWER_HEADER_BUTTON_CLASS, GLYPH_HEADER_BUTTON_CLASS } from '@/components/Layout/DrawerTabBarToggle'
 import { chamferCutFor } from '@/components/Thread/chamfer'
-import { GROUP_COUNT_TAG_CLASS } from './GroupNameHeader'
+import { GROUP_COUNT_TAG_CLASS } from '@/components/Sidebar/NavHeader'
 
 const repo = join(__dirname, '..', '..', '..', '..', '..')
 const strip = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, ' ')
 const globals = strip(readFileSync(join(repo, 'src/renderer/globals.css'), 'utf8'))
-const header = readFileSync(join(__dirname, 'GroupNameHeader.tsx'), 'utf8')
+const header = readFileSync(join(repo, 'src/renderer/components/Sidebar/NavHeader.tsx'), 'utf8')
 const toggle = readFileSync(join(repo, 'src/renderer/components/Layout/DrawerTabBarToggle.tsx'), 'utf8')
 
 const NOT_ZEN = ':not([data-zen-root] *, [data-k2-thread-zen] *)'
@@ -31,7 +31,7 @@ describe('the top row\'s two buttons: one small-shape variant', () => {
     const uses = header.match(/<DrawerHeaderButton\b[^>]*>/g) ?? []
     expect(uses).toHaveLength(2)
     for (const u of uses) expect(u).toContain('shape="glyph"')
-    expect(uses.some((u) => u.includes('data-group-edit-open'))).toBe(true)
+    expect(uses.some((u) => u.includes('data-rail-part="edit"'))).toBe(true)
     expect(uses.some((u) => u.includes('data-nav-collapse'))).toBe(true)
   })
 

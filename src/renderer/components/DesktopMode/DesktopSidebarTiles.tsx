@@ -21,11 +21,9 @@
 // only, still under Reduce motion) and the working mark's pulse (off under
 // Reduce motion). No :has(), and no style element per tile.
 
-import { RailGlyph } from '@/components/Layout/RailButton'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
-import { useCommandPaletteStore } from '@/stores/command-palette'
 import { useAddWorkspaceDialogStore } from '@/stores/add-workspace-dialog'
 import { useSettingsStore } from '@/stores/settings'
 import { closeGrokChat } from '@/stores/grokbots'
@@ -42,13 +40,9 @@ import ResizeHandle from '@/components/Sidebar/ResizeHandle'
 import WorktreeDialog from '@/components/Sidebar/WorktreeDialog'
 import ActiveBar from '@/components/Sidebar/ActiveBar'
 import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
-import { NAV_COLLAPSE_GAP_PX, SidebarCollapseButton } from '@/components/Sidebar/SidebarCollapseButton'
 import { ScrollEdgeFrame } from '@/components/ui/ScrollEdgeFade'
 import { GRID_FOOT_PX, gridCueLabel, useGridSnap } from './useGridSnap'
-import { ADD_MENU_LABEL, ADD_MENU_TITLE, AddMenu } from '@/components/Sidebar/add-menu'
-import { NAV_FOOTER_ROW_CLASS, NavFooterButton, NavFooterPlus } from '@/components/Sidebar/NavFooterButton'
 import { NavRowDivider, SingleProjectItem, navListedProjects } from '@/components/Sidebar/Sidebar'
-import { NavSectionLabel } from '@/components/Sidebar/NavSection'
 import { openAgentRowMenu } from '@/components/Sidebar/agent-row-menu'
 import { NAV_ROW_TEXT_INSET, RowDropLine, reorderedZoneIds, useRowDragReorder } from '@/components/Sidebar/row-drag-reorder'
 import { SetupChecklist } from '@/components/SetupChecklist/SetupChecklist'
@@ -66,7 +60,11 @@ import {
   type TileMetrics,
   type ZoneItemBox,
 } from '@/lib/desktop-mode/sidebar-tiles'
-import { PALETTE_BUTTON_LABEL } from '@/components/Sidebar/ServerRailParts'
+import { ServerNavFooter } from '@/components/Sidebar/ServerNavFooter'
+import { ServerNavHeader } from '@/components/Sidebar/NavHeader'
+import { usePinGlide } from '@/components/Sidebar/use-pin-glide'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { useSidebarStore } from '@/stores/sidebar'
 import { JoinedPictures } from '@/components/Sidebar/JoinedPictures'
 import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
 import { AgentTile, useWidth } from './SidebarTile'
@@ -185,13 +183,6 @@ function metricsAttr(m: TileMetrics, extra: Record<string, number>): string {
   return JSON.stringify({ ...m, ...extra })
 }
 
-const SEARCH_ICON = (
-  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-    <circle cx="11" cy="11" r="8" />
-    <line x1="21" y1="21" x2="16.65" y2="16.65" />
-  </svg>
-)
-
 /** The focus group picker's options and value, as the open nav builds them. */
 function useFocusPicker(): {
   enabled: boolean
@@ -211,9 +202,6 @@ function useFocusPicker(): {
   )
   return { enabled, options, value, triggerCount: navListedProjects(projects, value).length, onChange }
 }
-
-const BAR_BTN =
-  'no-drag flex items-center justify-center w-8 h-8 flex-shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] hover:bg-[var(--color-wash-1)] transition-colors'
 
 // ── Open: the phone's Home grid, then rows ──────────────────────────────
 
@@ -236,6 +224,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
   const server = useTileServer()
   const [ref, measured] = useWidth<HTMLDivElement>()
   const w = measured || 240
+  usePinGlide(ref, useSidebarStore((s) => s.isCollapsed), useReducedMotion())
   // The phone's Home grid, scaled to the sidebar (lib/desktop-mode/sidebar-tiles.ts).
   const g = gridLayout(w)
   const cell = g.tile
@@ -320,6 +309,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
       data-dsl-metrics={metricsAttr(m, { sidebarWidth: w, cell, colGap: g.colGap, side: g.side, gridRowGap: g.rowGap, nameGap, padY })}
     >
       <ResizeHandle />
+      <ServerNavHeader />
       {/* One list for the drag: the grid (it never scrolls away), the bar
           under it, then the rows in their own scroll area. */}
       <div ref={listRef} className="relative flex min-h-0 flex-1 flex-col" data-dsl-list="">
@@ -414,31 +404,13 @@ export function DesktopSidebarTiles(): React.JSX.Element {
             </div>
           )}
           {joined && <JoinedPictures projects={projects} activeProjectId={selectedId} onContextMenu={menu.onContextMenu} except={gridIds} />}
-          {/* The bar: the focus group picker (when groups are on) and the
-              command palette, right under the tiles, always there; it is
-              the divider between the tiles and the rows. */}
-          <div className="flex flex-shrink-0 items-center px-3 py-2 no-drag" style={{ gap: NAV_COLLAPSE_GAP_PX }} data-nav-picker-row="" data-dsl-picker-foot="" data-dsl-focus-bar="">
-            <div className="flex-1 min-w-0">
-              {picker.enabled && (
-                <FocusGroupDropdown cut named tip={tip} options={picker.options} value={picker.value} triggerCount={picker.triggerCount} onChange={picker.onChange} />
-              )}
-            </div>
-            {/* The footer's « size and gap, so the picker ends where Add does
-                and this ends where « does. */}
-            <button
-              type="button"
-              data-material="frost"
-              data-frost-shape="round"
-              data-nav-control=""
-              data-rail-part="search"
-              data-k2-chamfer="control"
-              className={`${BAR_BTN} cursor-pointer`}
-              onClick={() => useCommandPaletteStore.getState().toggle()}
-              aria-label={PALETTE_BUTTON_LABEL}
-              title={tip(PALETTE_BUTTON_LABEL)}
-            >
-              {SEARCH_ICON}
-            </button>
+          {/* The bar: the focus group picker, right under the tiles, when
+              groups are on; it is the divider between the tiles and the
+              rows. */}
+          <div className="flex-shrink-0 px-3 py-2 no-drag" data-nav-picker-row="" data-dsl-picker-foot="" data-dsl-focus-bar="">
+            {picker.enabled && (
+              <FocusGroupDropdown cut named tip={tip} options={picker.options} value={picker.value} triggerCount={picker.triggerCount} onChange={picker.onChange} />
+            )}
           </div>
           <div
             ref={scrollRef}
@@ -507,26 +479,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
 
       <SetupChecklist />
 
-      {/* Today's footer: Add, then «. */}
-      <div className="p-3 border-t border-[var(--color-border)]" data-nav-footer="">
-        <div className={NAV_FOOTER_ROW_CLASS}>
-          <AddMenu
-            addWorkspace={addWorkspace}
-            trigger={(t) => (
-              <NavFooterButton
-                data-tour="sidebar-add"
-                label={ADD_MENU_LABEL}
-                title={ADD_MENU_TITLE}
-                data-rail-part="add"
-                icon={<RailGlyph><NavFooterPlus /></RailGlyph>}
-                disabled={!picker.enabled && projects.length >= 15}
-                {...t}
-              />
-            )}
-          />
-          <SidebarCollapseButton />
-        </div>
-      </div>
+      <ServerNavFooter addWorkspace={addWorkspace} disabled={!picker.enabled && projects.length >= 15} />
       {menu.dialog}
     </div>
   )

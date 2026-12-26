@@ -2,13 +2,12 @@
 // guard: the open tiles sidebar's focus bar (Server view, tiles on), fail
 // loud:
 //   - the first nine agents (pins first) as tiles, then right under them
-//     the bar: the focus group picker (groups on) and the command palette
-//     button (always), then the rest as rows in their own scroll area, so
+//     the bar: the focus group picker (groups on), then the rest as rows in their own scroll area, so
 //     the tiles and the bar never scroll away;
 //   - with a focus group picked, the tiles stay the whole list's nine and
 //     the group's other agents are the rows (TILES_FOLLOW_FOCUS_GROUP off);
-//   - groups off: only the palette button, in the same place;
-//   - the footer (Add, «) stays at the bottom; the old picker foot is gone.
+//   - groups off: no picker;
+//   - search and the + stay at the bottom, as Home's.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
@@ -120,9 +119,10 @@ describe('guard: the open tiles sidebar\'s focus bar', () => {
     expect(scroller.contains(bar)).toBe(false)
     expect(scroller.querySelector('[data-nav-rows]')).not.toBeNull()
     expect((scroller as HTMLElement).className).toContain('overflow-y-auto')
-    // Groups off: only the palette button, no picker.
+    // Groups off: no picker. Search is the foot's, never the bar's.
     expect(bar.querySelector('[data-testid="focus-picker"]')).toBeNull()
-    expect(bar.querySelector('button[aria-label="Command Palette (⌘K)"]')).not.toBeNull()
+    expect(bar.querySelector('button')).toBeNull()
+    expect(container.querySelector('[data-nav-footer] [aria-label="Search agents (⌘K)"]')).not.toBeNull()
     // One bar: nothing else carries the picker row; the footer is the root's last row.
     expect(container.querySelectorAll('[data-nav-picker-row]')).toHaveLength(1)
     const root = container.querySelector('[data-desktop-sidebar-tiles]')!

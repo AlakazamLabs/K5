@@ -142,7 +142,7 @@ export const TOUR_WORKSPACE_COPY = {
 export const TOUR_MAKE_AGENT_COPY = {
   toServer: TOUR_WORKSPACE_COPY.toServer,
   toAgents: 'New agents are made in Agents. Open Agents to go on.',
-  add: 'Add makes a new agent, or turns a folder you already have into one. Click Add to go on.',
+  add: '+ makes a new agent, or turns a folder you already have into one. Click + to go on.',
   create:
     'You choose what kind of agent it is, its name and its AI tool. It gets a folder of its own. Click Create an agent to go on.',
 } as const

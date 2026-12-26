@@ -1,18 +1,19 @@
-// The Home nav's bottom row (K2 Design's Home nav mock):
-// [ ⌘K search field ][ + ].
+// The open sidebar's bottom row, in Home and in the Server view alike
+// (K2 Design's Home nav mock): [ ⌘K search field ][ + ].
 //
 // - The field is the command palette's entry point, not a filter: it reads
 //   like the palette ("Search…", with a ⌘K hint) and clicking it,
 //   typing in it (the text carries over) or ⌘K opens the real palette.
 //   When the palette closes with nothing focused, focus comes back here.
-// - + opens Add to Home on the current group (`AddToHomeModal`).
+// - + opens Add to Home on the current group (`AddToHomeModal`); in the
+//   Server view, its Add menu (Sidebar/ServerNavFooter.tsx).
 //
 // The row is a container: under 12.5rem (a nav under about 225px) the ⌘K
 // hint drops, so the placeholder keeps its room. The 8px gap is the
 // footer's (`NAV_COLLAPSE_GAP_PX`).
 
 import { forwardRef, useRef } from 'react'
-import { Button, cx } from '@/components/ui'
+import { Button, cx, type ButtonProps } from '@/components/ui'
 import { SearchField } from '@/components/ui/SearchField'
 import { NAV_FOOTER_ROW_CLASS, NavFooterPlus } from '@/components/Sidebar/NavFooterButton'
 import { RailGlyph } from '@/components/Layout/RailButton'
@@ -45,7 +46,7 @@ function openPaletteFrom(field: HTMLElement | null, text: string): void {
 }
 
 /** The ⌘K field: looks like a search field, opens the palette. */
-export function NavPaletteField({ className, height = 32 }: { className?: string; height?: number }): React.JSX.Element {
+export function NavPaletteField({ className }: { className?: string }): React.JSX.Element {
   const ref = useRef<HTMLInputElement>(null)
   return (
     <span className={cx('relative flex min-w-0 flex-1 items-center', className)} data-home-palette-field="" data-rail-part="search">
@@ -62,7 +63,7 @@ export function NavPaletteField({ className, height = 32 }: { className?: string
         spellCheck={false}
         escapeClears={false}
         className="w-full"
-        style={height === 32 ? NAV_PALETTE_FIELD_STYLE : ({ ...NAV_PALETTE_FIELD_STYLE, '--control-search-height': `${height}px` } as React.CSSProperties)}
+        style={NAV_PALETTE_FIELD_STYLE}
         data-home-palette-input=""
         onChange={(e) => {
           const text = e.target.value
@@ -87,6 +88,19 @@ export function NavPaletteField({ className, height = 32 }: { className?: string
   )
 }
 
+/** The round + itself, with no action of its own. In the bottom row
+ *  (`data-home-footer-row`) globals.css draws it as Frost by
+ *  `data-home-add-open`, whoever's it is. */
+export const FooterPlusButton = forwardRef<HTMLButtonElement, Omit<ButtonProps, 'children' | 'variant' | 'size'>>(function FooterPlusButton({ className, ...rest }, ref) {
+  return (
+    <Button ref={ref} variant="quiet" size="md" data-frost-shape="round" data-nav-control="" className={cx('flex h-8 w-8 flex-shrink-0 items-center justify-center p-0!', className)} {...rest}>
+      <RailGlyph>
+        <NavFooterPlus />
+      </RailGlyph>
+    </Button>
+  )
+})
+
 /** + : Add to Home on the current group. `place` says which + opened it
  *  (focus goes back to it on close). The footer's quiet control: the
  *  control edge and cut corners in Terminal, 32 × 32. In Glass the footer's
@@ -97,35 +111,37 @@ export const HomeAddButton = forwardRef<
   { place: 'footer' | 'empty'; label?: string; title?: string; className?: string }
 >(function HomeAddButton({ place, label = 'Add to Home', title = 'Add to Home', className }, ref) {
   return (
-    <Button
+    <FooterPlusButton
       ref={ref}
-      variant="quiet"
-      size="md"
       data-material={place === 'footer' ? 'frost' : undefined}
-      data-frost-shape="round"
-      data-nav-control=""
       data-home-add-open={place}
       data-rail-part={place === 'footer' ? 'add' : undefined}
       data-tour={place === 'footer' ? 'home-add' : undefined}
       aria-label={label}
       title={title}
       aria-haspopup="dialog"
-      className={cx('flex h-8 w-8 flex-shrink-0 items-center justify-center p-0!', className)}
+      className={className}
       onClick={(e) => useHomeAddPickerStore.getState().setOpen(true, e.currentTarget)}
-    >
-      <RailGlyph>
-        <NavFooterPlus />
-      </RailGlyph>
-    </Button>
+    />
   )
 })
 
-/** The bottom row: the ⌘K field, then +. */
+/** The bottom row, with no line over it: the ⌘K field, then the + (`children`). */
+export function NavFooterRow({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return (
+    <div className="relative flex flex-shrink-0 flex-col gap-2 px-3 pb-3 pt-2" data-nav-footer="">
+      <div className={`${NAV_FOOTER_ROW_CLASS} items-center gap-2`} data-home-footer-row="">
+        <NavPaletteField />
+        {children}
+      </div>
+    </div>
+  )
+}
+
 export function HomeNavFooterRow(): React.JSX.Element {
   return (
-    <div className={`${NAV_FOOTER_ROW_CLASS} items-center gap-2`} data-home-footer-row="">
-      <NavPaletteField />
+    <NavFooterRow>
       <HomeAddButton place="footer" />
-    </div>
+    </NavFooterRow>
   )
 }

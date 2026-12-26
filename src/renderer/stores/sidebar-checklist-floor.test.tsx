@@ -40,8 +40,7 @@ import {
 } from '@/stores/first-run'
 import { nextSavedSidebarWidth, useSidebarDisplayWidth, useSidebarStore } from '@/stores/sidebar'
 import ResizeHandle from '@/components/Sidebar/ResizeHandle'
-import { SidebarCollapseButton } from '@/components/Sidebar/SidebarCollapseButton'
-import { NAV_FOOTER_ROW_CLASS, NavFooterButton, NavFooterPlus } from '@/components/Sidebar/NavFooterButton'
+import { NavCollapseHeaderButton } from '@/components/Sidebar/NavHeader'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -60,20 +59,6 @@ function setDoc(over: Record<string, unknown>): void {
 const showChecklist = (): void => setDoc({})
 const hideChecklist = (): void => setDoc({ hidden: true })
 const finishSetup = (): void => setDoc({ finished: true })
-
-/** `prefers-reduced-motion` for `useReducedMotion` (jsdom has no matchMedia). */
-function mockReducedMotion(reduce: boolean): void {
-  Object.defineProperty(window, 'matchMedia', {
-    configurable: true,
-    writable: true,
-    value: (query: string) => ({
-      matches: reduce && query.includes('prefers-reduced-motion'),
-      media: query,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }),
-  })
-}
 
 function drag(dx: number): void {
   const edge = document.querySelector('[data-resize-edge]') as HTMLElement
@@ -121,7 +106,7 @@ describe("the hidden list's Get started button", () => {
     expect(result.current).toBe(200)
     // Hiding isn't finishing: « stays gone and ⌘B stays blocked.
     expect(isSetupNotFinished()).toBe(true)
-    render(<SidebarCollapseButton />)
+    render(<NavCollapseHeaderButton />)
     expect(screen.queryByRole('button', { name: 'Collapse workspaces sidebar' })).toBeNull()
     useSidebarStore.getState().toggle()
     expect(useSidebarStore.getState().isCollapsed).toBe(false)
@@ -220,7 +205,7 @@ describe('sidebar collapse button', () => {
   const collapse = (): HTMLElement | null => screen.queryByRole('button', { name: 'Collapse workspaces sidebar' })
 
   it('is hidden until setup is finished, with the list open or hidden, and back after', () => {
-    render(<SidebarCollapseButton />)
+    render(<NavCollapseHeaderButton />)
     expect(collapse()).not.toBeNull()
     showChecklist()
     expect(collapse()).toBeNull()
@@ -235,7 +220,7 @@ describe('sidebar collapse button', () => {
   it("leaves an already collapsed nav collapsed, with its open button", () => {
     useSidebarStore.setState({ isCollapsed: true })
     showChecklist()
-    render(<SidebarCollapseButton />)
+    render(<NavCollapseHeaderButton />)
     expect(screen.queryByRole('button', { name: 'Open workspaces sidebar' })).not.toBeNull()
     expect(useSidebarStore.getState().isCollapsed).toBe(true)
     hideChecklist()
@@ -243,119 +228,6 @@ describe('sidebar collapse button', () => {
     expect(screen.queryByRole('button', { name: 'Open workspaces sidebar' })).not.toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Open workspaces sidebar' }))
     expect(useSidebarStore.getState().isCollapsed).toBe(false)
-  })
-
-  describe('in the nav footer', () => {
-    const slot = (): HTMLElement => document.querySelector('[data-nav-collapse-slot]') as HTMLElement
-    const btn = (): HTMLElement => document.querySelector('[data-nav-collapse]') as HTMLElement
-    let widthSpy: { mockRestore: () => void } | null = null
-    beforeEach(() => {
-      // jsdom lays nothing out: give « its Terminal width.
-      widthSpy = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
-        return this.hasAttribute('data-nav-collapse') ? 32 : 0
-      })
-    })
-    afterEach(() => widthSpy?.mockRestore())
-
-    function footer(): void {
-      render(
-        <div className={NAV_FOOTER_ROW_CLASS}>
-          <NavFooterButton label="Add Workspace" icon={<NavFooterPlus />} />
-          <SidebarCollapseButton />
-        </div>,
-      )
-    }
-
-    it('is the shared quiet Button, not Frost', () => {
-      footer()
-      expect(btn().getAttribute('data-k2-chamfer')).toBe('control')
-      expect(btn().className).toContain('border-[var(--color-control-edge)]')
-      expect(btn().hasAttribute('data-material')).toBe(false)
-      expect(collapse()).toBe(btn())
-    })
-
-    it('closes to nothing while setup is not finished, so the add button takes the full row', () => {
-      footer()
-      // Open: « and the row's gap (8px) beside the add button.
-      expect(slot().getAttribute('data-nav-collapse-slot')).toBe('open')
-      expect(slot().style.width).toBe('40px')
-      // The row has no gap of its own; the slot carries it.
-      expect(NAV_FOOTER_ROW_CLASS).not.toMatch(/\bgap-/)
-      expect(screen.getByRole('button', { name: 'Add Workspace' }).className).toContain('flex-1')
-      for (const step of [showChecklist, hideChecklist]) {
-        step()
-        expect(slot().getAttribute('data-nav-collapse-slot')).toBe('closed')
-        expect(slot().style.width).toBe('0px')
-        expect(slot().className).toContain('overflow-hidden')
-        // Closing is instant (a list loading in never animates « away).
-        expect(slot().style.transition).toBe('none')
-        // Not there for anyone, and inert.
-        expect(btn().getAttribute('aria-hidden')).toBe('true')
-        expect(btn().tabIndex).toBe(-1)
-        expect(btn().hasAttribute('inert')).toBe(true)
-        expect(collapse()).toBeNull()
-        fireEvent.click(btn())
-        expect(useSidebarStore.getState().isCollapsed).toBe(false)
-      }
-    })
-
-    it('slides « back in when setup finishes: the add button shrinks as the slot opens', () => {
-      mockReducedMotion(false)
-      vi.useFakeTimers()
-      try {
-        showChecklist()
-        footer()
-        expect(slot().style.width).toBe('0px')
-        finishSetup()
-        expect(slot().getAttribute('data-nav-collapse-slot')).toBe('open')
-        expect(slot().style.width).toBe('40px')
-        expect(slot().style.transition).toBe('width var(--motion-duration-slow) var(--motion-ease-standard)')
-        // Clipped while it slides, then it lets go (so the focus ring shows).
-        expect(slot().className).toContain('overflow-hidden')
-        act(() => {
-          vi.advanceTimersByTime(400)
-        })
-        expect(slot().className).not.toContain('overflow-hidden')
-        expect(btn().getAttribute('aria-hidden')).toBeNull()
-        expect(btn().hasAttribute('inert')).toBe(false)
-        expect(collapse()).toBe(btn())
-        fireEvent.click(btn())
-        expect(useSidebarStore.getState().isCollapsed).toBe(true)
-      } finally {
-        vi.useRealTimers()
-      }
-    })
-
-    it('under reduced motion « comes back at once', () => {
-      mockReducedMotion(true)
-      showChecklist()
-      footer()
-      finishSetup()
-      expect(slot().style.width).toBe('40px')
-      expect(slot().style.transition).toBe('none')
-    })
-  })
-})
-
-describe('nav footer action', () => {
-  it('is the shared quiet Button with a one-line label that drops to the icon when the row is narrow', () => {
-    render(
-      <div className={NAV_FOOTER_ROW_CLASS}>
-        <NavFooterButton label="Add Workspace" icon={<NavFooterPlus />} />
-      </div>,
-    )
-    const btn = screen.getByRole('button', { name: 'Add Workspace' })
-    expect(btn.getAttribute('data-k2-chamfer')).toBe('control')
-    expect(btn.className).toContain('border-[var(--color-control-edge)]')
-    expect(btn.hasAttribute('data-material')).toBe(false)
-    expect(btn.getAttribute('data-frost-shape')).toBe('pill')
-    expect(btn.className).toContain('whitespace-nowrap')
-    expect(btn.getAttribute('title')).toBe('Add Workspace')
-    expect(btn.parentElement!.className).toContain('@container')
-    const label = btn.querySelector('[data-nav-footer-label]')!
-    expect(label.className).toContain('truncate')
-    // Below 12.5rem the label is for screen readers only, so the name stays.
-    expect(label.className).toContain('@max-[12.5rem]:sr-only')
   })
 })
 

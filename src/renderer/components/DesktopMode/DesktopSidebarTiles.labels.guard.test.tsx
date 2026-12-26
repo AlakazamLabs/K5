@@ -49,7 +49,6 @@ vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<o
 
 import { DesktopSidebarTiles } from './DesktopSidebarTiles'
 import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
-import { NAV_COLLAPSE_GAP_PX } from '@/components/Sidebar/SidebarCollapseButton'
 import { NavCountTag } from '@/components/Sidebar/NavSection'
 import { useProjectsStore } from '@/stores/projects'
 import { gridLayout } from '@/lib/desktop-mode/sidebar-tiles'
@@ -148,16 +147,16 @@ describe('desktop sidebar tiles: the open sidebar shares its edges', () => {
     expect(parseFloat(grid.style.rowGap || '0')).toBe(g.rowGap)
   })
 
-  it("guard: the picker row shares the footer's right edges: the footer's gap, a 32px button", () => {
+  it("guard: the picker has its row to itself, inset as the foot; search is the foot's", () => {
     groupsOn()
     const { container } = render(<DesktopSidebarTiles />)
     const row = container.querySelector<HTMLElement>('[data-dsl-picker-foot]')!
-    expect(row.style.gap).toBe(`${NAV_COLLAPSE_GAP_PX}px`)
     expect(row.className).toMatch(/(^|\s)px-3(\s|$)/)
-    const search = row.querySelector<HTMLElement>('[aria-label="Command Palette (⌘K)"]')!
-    expect(search.className).toMatch(/(^|\s)w-8(\s|$)/)
-    expect(search.className).toMatch(/(^|\s)h-8(\s|$)/)
-    expect(search.hasAttribute('data-nav-control')).toBe(true)
+    expect(row.children).toHaveLength(1)
+    expect(row.querySelector('[aria-label="Search agents (⌘K)"]')).toBeNull()
+    const foot = container.querySelector<HTMLElement>('[data-nav-footer]')!
+    expect(foot.querySelector('[aria-label="Search agents (⌘K)"]')).not.toBeNull()
+    expect(foot.querySelector('[data-nav-collapse]')).toBeNull()
   })
 
   it("guard: Terminal: the open foot's focus group picker is cut; the shared picker without it is not", () => {
@@ -356,22 +355,9 @@ describe('desktop sidebar tiles: the foot and the count chips', () => {
     expect(body).toMatch(/font-family:\s*inherit/)
   })
 
-  it("guard: Terminal: the open foot's picker draws Add's edge (the control edge)", () => {
+  it("guard: Terminal: the open foot's picker draws the control edge", () => {
     const body = ruleFor('terminal', ['[data-dsl-picker-foot] [data-nav-picker]'])
     expect(body, "a Terminal rule for the foot's picker").toBeTruthy()
     expect(body).toMatch(/border-color:\s*var\(--color-control-edge\)/)
   })
-
-  it('guard: Terminal: the open foot draws « bare, as search beside the picker is', () => {
-    const body = ruleFor('terminal', ['[data-nav-footer] [data-nav-collapse]'])
-    expect(body, 'a Terminal rule for the footer\'s «').toBeTruthy()
-    expect(body).toMatch(/border-color:\s*transparent/)
-    groupsOn()
-    useSidebarStore.setState({ isCollapsed: false })
-    const { container } = render(<DesktopSidebarTiles />)
-    const search = container.querySelector<HTMLElement>('[data-dsl-picker-foot] [aria-label="Command Palette (⌘K)"]')!
-    expect(search.className).not.toMatch(/(^|\s)border(\s|-)/)
-    expect(container.querySelector('[data-nav-footer] [data-nav-collapse]')).not.toBeNull()
-  })
-
 })

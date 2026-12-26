@@ -58,6 +58,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { useSettingsStore, type SettingsSection } from '@/stores/settings'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { setLocalFlag } from '@/lib/editor/local-flag'
+import { openAgentSettings } from '@/components/Sidebar/NavHeader'
 import Settings from './Settings'
 import { PROFILE_PANEL_FLAG } from './ProfilePanel/profile-panel-flag'
 import { resetCogRoleRead } from './settings-cog-role'
@@ -184,6 +185,26 @@ describe('the Settings cog for your role (switch on)', () => {
     expect(ids).toContain('timer')
     expect(ids).not.toContain('k2-access')
     expect(screen.queryByTestId('settings-cog-foot')).toBeNull()
+  })
+
+  it('guard: "…" over the agents opens the page the cog\'s own row opens, for the server being viewed, whatever your role there', async () => {
+    for (const role of ['member', 'admin', 'owner', undefined] as const) {
+      // Through the cog: any page, then its Workspaces / Agents row.
+      await open('timer', { on: true, host: REMOTE, role })
+      fireEvent.click(document.querySelector('[data-settings-nav="projects"]')!)
+      await act(async () => { await Promise.resolve() })
+      const cog = { page: useSettingsStore.getState().activeSection, server: screen.getByTestId('settings-cog-title-name').textContent }
+      cleanup()
+      // Through "…", from the sidebar, Settings closed.
+      useSettingsStore.setState({ settingsOpen: false, activeSection: 'timer' })
+      act(() => openAgentSettings())
+      expect(useSettingsStore.getState()).toMatchObject({ settingsOpen: true, activeSection: 'projects', projectsPage: 'list', initialProjectId: null })
+      render(<Settings />)
+      await act(async () => { await Promise.resolve() })
+      expect({ page: useSettingsStore.getState().activeSection, server: screen.getByTestId('settings-cog-title-name').textContent }, String(role)).toEqual(cog)
+      expect(cog).toEqual({ page: 'projects', server: 'Settings for studio.example' })
+      cleanup()
+    }
   })
 
   it('search follows the same rules', async () => {

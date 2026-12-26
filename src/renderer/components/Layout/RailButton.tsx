@@ -36,7 +36,7 @@ export function RailGlyph({ children }: { children: React.ReactNode }): React.JS
 
 const ICON = { size: K2_ICON_PX, strokeWidth: K2_ICON_STROKE, strokeLinecap: 'square', strokeLinejoin: 'miter', 'aria-hidden': true, focusable: false } as const
 
-/** Search: the command palette, in the words the view's own sidebar has. */
+/** Search: the command palette. */
 export function RailSearchButton({ label }: { label: string }): React.JSX.Element {
   return (
     <RailButton label={label} part="search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K" onClick={() => useCommandPaletteStore.getState().toggle()}>
@@ -47,9 +47,10 @@ export function RailSearchButton({ label }: { label: string }): React.JSX.Elemen
   )
 }
 
-export function RailEditGroupsButton({ name, onEdit }: { name: string; onEdit: () => void }): React.JSX.Element {
+/** "…", in the row under »: what the open top row's "…" does. */
+export function RailMoreButton(props: { label: string; onClick: () => void; 'aria-haspopup'?: 'dialog'; 'data-group-edit-open'?: '' }): React.JSX.Element {
   return (
-    <RailButton label={`Edit groups (${name})`} part="edit" aria-haspopup="dialog" data-group-edit-open="" onClick={() => onEdit()}>
+    <RailButton {...props} part="edit" onClick={() => props.onClick()}>
       <RailGlyph>
         <EllipsisIcon {...ICON} />
       </RailGlyph>

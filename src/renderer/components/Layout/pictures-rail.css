@@ -82,17 +82,16 @@ html[data-style="glass"] [data-rail-panel] { --rail-corner: var(--radius-box); }
   background: var(--color-border);
   pointer-events: none;
 }
-/* The control in the row under it: search, or Home's "…". */
+/* The control in the row under it: "…". */
 [data-rail-second] {
   position: absolute;
   z-index: 2;
   top: 38px;
   left: calc((var(--rail-pictures-w) - 1px - 32px) / 2);
 }
-[data-rail-inner] :is([data-rail-search-row], [data-desktop-sidebar-tiles] [data-nav-top-row], [data-group-name-header]) { padding-left: calc(var(--rail-pictures-w) - 8px); }
-[data-rail-inner] > [data-desktop-sidebar-tiles] { padding-top: 36px; }
+[data-rail-inner] [data-nav-header] { padding-left: calc(var(--rail-pictures-w) - 8px); }
 /* That button is the sidebar's » here. */
-[data-rail-inner] :is([data-nav-collapse-slot], [data-home-header] [data-nav-collapse]) { display: none; }
+[data-rail-inner] [data-nav-header] [data-nav-collapse] { display: none; }
 
 /* Slim (`data-rail-slim`, on the sidebar's own box, so a copy of it keeps the
    look): only the pictures. What is left out keeps its room, fades, and is
@@ -245,6 +244,9 @@ html[data-style="glass"] [data-rail-slim] [data-scroll-edges] > [data-scroll-edg
   left: 0;
   bottom: 0;
 }
+/* The Server view's open footer leaves the room the slim foot needs, search
+   over the +, so Active above it is at the same height in both. */
+[data-rail-inner] :is([data-server-sidebar], [data-desktop-sidebar-tiles]) > [data-nav-footer] { padding-top: 34px; }
 [data-rail-slim] [data-home-list-stage] { min-height: 147px; }
 /* Slid out, Home's list may be shorter to scroll than it was over the rail's
    taller foot: it keeps the room to stay where it is (PicturesRail.tsx). */

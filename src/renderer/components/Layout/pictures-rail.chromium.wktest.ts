@@ -90,6 +90,7 @@ const ENTRY = `
     useActiveStore.setState({ activeProjectIds: new Set(active) })
     window.elsewhere = () => useHomesStore.setState((s) => ({ homes: s.homes.map((g) => g.id === 'g' ? { ...g, rows: [{ address: 'ledger::harbor.example.k2.dev', workspaceId: 'r1', label: 'ledger', pinOrder: 'a' }, ...g.rows] } : g) }))
     window.setup = () => useFirstRunStore.setState({ entries: { [here().id]: { doc: { enabled: true, hidden: false, finished: false, rows: [{ id: 'tunnel', state: 'done' }, { id: 'phone', state: 'todo' }, { id: 'tour', state: 'todo' }] }, error: null } } })
+    window.widen = (width) => useSidebarStore.setState({ width })
     window.group = (id) => useFocusGroupsStore.setState({ activeFocusGroupId: id })
     useHomesStore.setState({ homes: [{ id: 'g', name: 'Studio', icon: null, rows: projects.map((p, i) => ({ address: p.handle + '::local', workspaceId: p.id, label: p.name, ...(i < pins ? { pinOrder: 'a' + i } : {}) })) }, ...Array.from({ length: groups - 1 }, (_, i) => ({ id: 'h' + i, name: 'Home ' + i, icon: ['star', 'heart', 'flag'][i % 3], rows: [] }))], selectedId: 'g' })
     __seedActivityForTests(here(), { workspaces: [{ projectId: 'p0', workspacePath: null, display: 'waiting', counts: { ...counts, waiting: 1 }, since: null }] })
@@ -264,10 +265,11 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         const out = await pictures(page)
         for (const [id, b] of Object.entries(slim)) near(b, out[id], `${id} slid out`)
         await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
-        await page.waitForTimeout(100)
+        // The list glides up to its place.
+        await page.waitForTimeout(500)
         const pinned = await pictures(page)
         // Pinned open, the same column of pictures; the list starts higher, as
-        // the row over it (search, or "…") is the rail's alone.
+        // the row over it ("…") is the slid-out sidebar's alone.
         const up = Object.values(slim)[0].y - Object.values(pinned)[0].y
         expect(up).toBeCloseTo(view === 'server' ? 36 : 9, 0)
         for (const [id, b] of Object.entries(slim)) near(b, { ...pinned[id], y: pinned[id].y + up }, `${id} pinned open`)
@@ -296,7 +298,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
           return { words, buttons }
         })
       const slim = await shown()
-      if (view === 'server') expect(slim).toEqual({ words: ['1'], buttons: ['Show sidebar', 'Command Palette (⌘K)', 'agent 1, Shortcut 1', 'Add'] })
+      if (view === 'server') expect(slim).toEqual({ words: ['1'], buttons: ['Show sidebar', 'Agent settings', 'agent 1, Shortcut 1', 'Search agents (⌘K)', 'Add'] })
       else expect(slim).toEqual({ words: ['1'], buttons: ['Show sidebar', 'Edit groups (Studio)', 'Studio', 'Search agents (⌘K)', 'Add to Home'] })
       await rest(page)
       await settled(page)
@@ -336,7 +338,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         const page = await open({ view, tiles, style, groups: 4, active: ['p1', 'p2'], away: view === 'server' ? ['p7', 'p10'] : [] })
         // Two joined: one that has a tile of its own, one that hasn't.
         if (view === 'server') await needs(page, 'p10', 'p7')
-        const parts = view === 'home' ? ['part:edit', 'part:group:g', 'part:group:h0', 'part:group:h1', 'part:group:h2', 'part:search', 'part:add'] : ['p7', 'p10', ...(tiles ? [] : ['part:search']), 'part:add', 'part:active:p1', 'part:active:p2']
+        const parts = view === 'home' ? ['part:edit', 'part:group:g', 'part:group:h0', 'part:group:h1', 'part:group:h2', 'part:search', 'part:add'] : ['p7', 'p10', 'part:edit', 'part:search', 'part:add', 'part:active:p1', 'part:active:p2']
         // Held at each moment: every word that can be seen, against every picture that isn't its own.
         const at = (share: number): Promise<{ bad: string[]; pictures: number; words: number; ids: string[]; off: string[] }> =>
           page.evaluate((share) => {
@@ -635,7 +637,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       const mid = track[turn]
       expect(mid.panel[0]).toBeLessThan(245)
       const names = Object.keys(mid)
-      for (const part of view === 'home' ? ['part:edit', 'part:group:h2', 'part:search', 'part:add'] : ['p7', 'p10', 'part:add', 'part:active:p1']) expect(names).toContain(part)
+      for (const part of view === 'home' ? ['part:edit', 'part:group:h2', 'part:search', 'part:add'] : ['p7', 'p10', 'part:edit', 'part:search', 'part:add', 'part:active:p1']) expect(names).toContain(part)
       const start = track.find((f) => names.every((n) => n in f))!
       const back = track.slice(turn + 1).filter((f) => names.some((n) => n !== 'panel' && n in f))
       expect(back.length).toBeGreaterThan(3)
@@ -727,7 +729,8 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
     const slim = await at()
     expect(slim.top).toBeGreaterThan(0)
     expect(slim.bottom).toBeLessThanOrEqual(slim.end)
-    await rest(page, 500)
+    // On the pictures: the foot's search and + don't open it.
+    await rest(page, 300)
     await settled(page)
     expect(await at()).toEqual(slim)
     await page.close()
@@ -751,10 +754,11 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
   const ACTIVE = ['p1', 'p2', 'p9']
 
   for (const style of ['terminal', 'glass'] as const)
-    it(`guard: ${style}: the Server view's column: », search, the pins, a rule, the group, a rule, Active with its numbers, +; all on one centre; sizes, places and numbers are the open sidebar's`, async () => {
+    it(`guard: ${style}: the Server view's column: », "…", the pins, a rule, the group, a rule, Active with its numbers, search, +; all on one centre; sizes, places and numbers are the open sidebar's`, async () => {
       const page = await open({ view: 'server', style, active: ACTIVE, away: ['p9', 'p10'], agents: 11 })
       const slim = {
         show: (await boxes(page, '[data-show-sidebar]'))[0],
+        more: (await boxes(page, '[data-rail-slim] [data-rail-part="edit"]'))[0],
         search: (await boxes(page, '[data-rail-slim] [data-rail-part="search"]'))[0],
         list: Object.values(await pictures(page)),
         section: (await boxes(page, '[data-rail-rule="section"]'))[0],
@@ -765,11 +769,11 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         add: (await boxes(page, '[data-rail-slim] [data-rail-part="add"]'))[0],
       }
       const what = JSON.stringify(slim)
-      const down = [slim.show, slim.search, ...slim.list.slice(0, 4), slim.section, ...slim.list.slice(4), slim.bar, ...slim.active, slim.add]
+      const down = [slim.show, slim.more, ...slim.list.slice(0, 4), slim.section, ...slim.list.slice(4), slim.bar, ...slim.active, slim.search, slim.add]
       for (let i = 1; i < down.length; i++) expect(down[i].y, `${i}: ${what}`).toBeGreaterThan(down[i - 1].y + down[i - 1].h - 0.5)
       expect(slim.list).toHaveLength(9)
       const centre = mid(slim.list[0])
-      for (const b of [slim.show, slim.search, ...slim.list, slim.section, slim.bar, slim.add]) expect(Math.abs(mid(b) - centre), what).toBeLessThan(0.51)
+      for (const b of [slim.show, slim.more, ...slim.list, slim.section, slim.bar, slim.search, slim.add]) expect(Math.abs(mid(b) - centre), what).toBeLessThan(0.51)
       for (const b of slim.list) expect([b.w, b.h]).toEqual([32, 32])
       expect(slim.active.map((b) => [b.w, b.h])).toEqual([[18, 18], [18, 18], [18, 18]])
       slim.active.forEach((a, i) => {
@@ -790,7 +794,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         return { bar: seen('[data-active-bar]').shown, split: seen('[data-active-split]'), image: getComputedStyle(document.querySelector('[data-active-split]')!).borderImageSource }
       })
       expect(lines).toEqual({ bar: false, split: { w: 20, shown: true }, image: 'none' })
-      // No line between Active and the +: the open sidebar shows none there.
+      // No line between Active and the foot: the open sidebar shows none there.
       expect(await page.evaluate(() => document.querySelectorAll('[data-rail-foot] [data-rail-rule]').length)).toBe(0)
       await rest(page)
       await settled(page)
@@ -1279,7 +1283,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         await page.mouse.move(p.x, p.y)
         await page.waitForTimeout(400)
       }
-      const parts = view === 'server' ? ['search', 'add'] : ['edit', 'group:h1', 'search', 'add']
+      const parts = view === 'server' ? ['edit', 'search', 'add'] : ['edit', 'group:h1', 'search', 'add']
       for (const part of parts) {
         await restOn(await spot(`[data-rail-slim] [data-rail-part="${part}"]`))
         expect(await railOpen(page), part).toBe(false)
@@ -1481,6 +1485,76 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       }
     })
 
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: the Server list open for good: « is where Home's is, beside the caret, each a target of its own; a narrow one keeps them`, async () => {
+      const at = async (page: Page, sel: string): Promise<Box> => (await boxes(page, sel))[0]
+      const homePage = await open({ view: 'home', style, collapsed: false })
+      const homes = await at(homePage, '[data-nav-collapse]')
+      await homePage.close()
+      const page = await open({ view: 'server', style, collapsed: false })
+      expect(await page.evaluate(() => document.querySelector('[data-server-nav-header]'))).toBeNull()
+      near(await at(page, '[data-nav-collapse]'), homes, '«')
+      // The name, its count and the shortcut stand level.
+      const mids = await page.evaluate(() => {
+        const fold = document.querySelector('[data-nav-top-row] [aria-controls]') as HTMLElement
+        const mid = (e: Element): number => { const r = e.getBoundingClientRect(); return r.y + r.height / 2 }
+        const texts = Array.from(fold.querySelectorAll('*')).filter((e) => !e.children.length && e.textContent!.trim() && !e.closest('svg'))
+        return texts.map((e) => ({ text: e.textContent, y: mid(e) }))
+      })
+      expect(mids.length, JSON.stringify(mids)).toBeGreaterThanOrEqual(3)
+      for (const m of mids) expect(Math.abs(m.y - mids[0].y), JSON.stringify(mids)).toBeLessThanOrEqual(0.75)
+      for (const width of [260, 180]) {
+        await page.evaluate((w) => (window as unknown as { widen: (w: number) => void }).widen(w), width)
+        await page.waitForTimeout(300)
+        const [fold, back, caret] = [await at(page, '[data-nav-top-row] [aria-controls]'), await at(page, '[data-nav-collapse]'), await at(page, '[data-nav-top-row] [data-nav-section-chevron]')]
+        const what = JSON.stringify({ width, fold, back, caret })
+        for (const b of [fold, back]) expect(Math.min(b.w, b.h), what).toBeGreaterThanOrEqual(24)
+        expect(fold.x + fold.w, what).toBeLessThanOrEqual(back.x + 0.5)
+        // 12px of the fold's own target on either side of its caret.
+        expect(caret.x - 7, what).toBeGreaterThanOrEqual(fold.x)
+        expect(caret.x + caret.w + 7, what).toBeLessThanOrEqual(back.x + 0.5)
+        const tile = await at(page, '[data-nav-tile]')
+        expect(back.x + back.w, what).toBeLessThanOrEqual(tile.x + tile.w)
+      }
+      await page.close()
+    })
+
+  it('guard: » pressed over the slid-out Server list: it opens for good, its lists glide up from where they were, and nothing under the pointer opens; with reduced motion they are there at once', async () => {
+    for (const reduced of [false, true]) {
+      const page = await open({ view: 'server', reduced, active: ['p1', 'p2'] })
+      await rest(page)
+      await settled(page)
+      const was = (await pictures(page)).p0
+      const b = (await boxes(page, '[data-show-sidebar]'))[0]
+      await page.evaluate(() => {
+        const w = window as unknown as { __y: number[] }
+        w.__y = []
+        const tick = (): void => {
+          const el = document.querySelector('[data-server-sidebar] [data-project-id="p0"] [data-agent-row-avatar]')
+          if (el && !document.querySelector('[data-pictures-rail]')) w.__y.push(el.getBoundingClientRect().y)
+          requestAnimationFrame(tick)
+        }
+        requestAnimationFrame(tick)
+      })
+      await page.mouse.move(b.x + 16, b.y + 16, { steps: 4 })
+      await page.mouse.down()
+      await page.mouse.up()
+      await page.waitForFunction(() => !document.querySelector('[data-pictures-rail]'))
+      await page.waitForTimeout(500)
+      const track = await page.evaluate(() => (window as unknown as { __y: number[] }).__y)
+      const end = track[track.length - 1]
+      const what = JSON.stringify({ reduced, was: was.y, track: track.slice(0, 12), end })
+      expect(was.y - end, what).toBeCloseTo(36, 0)
+      if (reduced) expect(new Set(track).size, what).toBe(1)
+      else {
+        expect(track.some((y) => y > end + 2 && y < was.y - 2), what).toBe(true)
+        for (let i = 1; i < track.length; i++) expect(track[i], what).toBeLessThanOrEqual(track[i - 1] + 0.5)
+      }
+      expect(await active(page)).toBe('p1')
+      await page.close()
+    }
+  })
+
   // ── Home's column ───────────────────────────────────────────────────────
 
   for (const style of ['terminal', 'glass'] as const)
@@ -1599,7 +1673,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       for (const [id, b] of Object.entries(slim)) near(b, out[id], `${id} slid out`)
       expect(await pageLeft(page)).toBe(left)
       await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(false))
-      await page.waitForTimeout(100)
+      await page.waitForTimeout(500)
       const pinned = await pictures(page)
       for (const [id, b] of Object.entries(slim)) near(b, { ...pinned[id], y: pinned[id].y + 36 }, `${id} pinned open`)
       await page.close()

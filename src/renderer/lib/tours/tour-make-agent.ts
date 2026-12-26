@@ -3,7 +3,7 @@
 // says whether the tour is offered).
 //
 //  1. Getting to Agents, as the workspace tour does (left out when there).
-//  2. The Agents sidebar's Add: moves on when its menu opens.
+//  2. The Agents sidebar's +: moves on when its menu opens.
 //  3. "Create an agent" in that menu. Its sheet is the person's: nothing of
 //     the tour is drawn over it.
 //

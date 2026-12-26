@@ -317,23 +317,13 @@ html[data-style="glass"] .dsl-root [data-picker-count] {
   line-height: 1;
 }
 
-/* Terminal's open foot: the focus group picker draws Add's edge (the
-   control edge; the cut draws it too), and Add's hover fill. */
+/* Terminal's open foot: the focus group picker draws the control edge
+   (the cut draws it too), and its quiet hover fill. */
 html[data-style="terminal"] .dsl-root [data-dsl-picker-foot] [data-nav-picker] {
   border-color: var(--color-control-edge);
 }
 html[data-style="terminal"] .dsl-root [data-dsl-picker-foot] [data-nav-picker]:hover {
   background: var(--color-control-hover-quiet);
-}
-/* ...and « is bare, as search above it and the rail's whole foot are: the
-   glyph only, the wash on hover. */
-html[data-style="terminal"] .dsl-root [data-nav-footer] [data-nav-collapse] {
-  border-color: transparent;
-  color: var(--color-text-muted);
-}
-html[data-style="terminal"] .dsl-root [data-nav-footer] [data-nav-collapse]:hover {
-  color: var(--color-text-secondary);
-  background: var(--color-wash-1);
 }
 
 /* The open Active drawer: its shortcut hint and its row numbers take the

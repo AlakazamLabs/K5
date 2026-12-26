@@ -8,12 +8,15 @@
 //     Workspaces header sits under the pins as before);
 //   - nothing pinned, focus groups on: the focus group picker's row;
 //   - neither: the Workspaces header.
+// « stands at its far right, beside the row's own control, as Home's does.
+// Over the page (collapsed: slid out of its pictures, or peeking) the top row
+// is "Agents", its count and "…", and these stand under it.
 // Exactly one row is the top row. Folding Pinned folds the section's end
 // rule away with the pins, so the top row's own line is the only one left.
 // Alignment itself (pixels) is checked in real-app shots, not in jsdom.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({
@@ -80,6 +83,10 @@ import Sidebar from './Sidebar'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
+import { useSettingsStore } from '@/stores/settings'
+import { useSidebarStore } from '@/stores/sidebar'
+import { parseFirstRunDoc, useFirstRunStore } from '@/stores/first-run'
+import { primaryScope } from '@/kessel/server-scope'
 
 type StoreProject = ReturnType<typeof useProjectsStore.getState>['projects'][number]
 
@@ -141,6 +148,7 @@ describe('the Agents nav top row is the tab strip height', () => {
     const { container } = render(<Sidebar />)
     const row = topRow(container)
     expect(row.textContent).toContain('Pinned')
+    expect(container.querySelector('[data-server-nav-header]')).toBeNull()
     expect(row.closest('[data-nav-section="pinned"]')).not.toBeNull()
     expect(isFirstInNav(container, row)).toBe(true)
     // The picker's own row keeps its padding and is not a top row.
@@ -187,7 +195,7 @@ describe('the Agents nav top row is the tab strip height', () => {
   it('folding Pinned folds the section\'s end rule away with the pins (no second line under the top row)', () => {
     setup({ pinned: true, focusGroups: true })
     const { container } = render(<Sidebar />)
-    const header = topRow(container)
+    const header = topRow(container).querySelector<HTMLElement>('[aria-controls]')!
     const body = document.getElementById(header.getAttribute('aria-controls')!)!
     const endRule = container.querySelector('[data-nav-section="pinned"] [data-nav-section-body] > [data-row-divider]')
     expect(endRule).not.toBeNull()
@@ -195,5 +203,53 @@ describe('the Agents nav top row is the tab strip height', () => {
     fireEvent.click(header)
     expect(header.getAttribute('aria-expanded')).toBe('false')
     expect(body.style.maxHeight).toBe('0px')
+  })
+
+  it('guard: « ends the top row, whatever it is: a button of its own after the caret, gone until setup is finished', () => {
+    for (const [pinned, focusGroups] of [[true, true], [true, false], [false, true], [false, false]]) {
+      setup({ pinned, focusGroups })
+      const { container } = render(<Sidebar />)
+      const row = topRow(container)
+      const last = row.lastElementChild as HTMLElement
+      expect(last.getAttribute('aria-label')).toBe('Collapse workspaces sidebar')
+      expect(last.hasAttribute('data-k2-glyph-button')).toBe(true)
+      const caret = row.querySelector('[data-nav-section-chevron]')
+      if (pinned) {
+        expect(caret).not.toBeNull()
+        expect(last.contains(caret)).toBe(false)
+        // The caret's button folds, and only folds.
+        fireEvent.click(caret!.closest('button')!)
+        expect(useSidebarStore.getState().isCollapsed).toBe(false)
+      }
+      fireEvent.click(last)
+      expect(useSidebarStore.getState().isCollapsed).toBe(true)
+      cleanup()
+      useSidebarStore.setState({ isCollapsed: false })
+    }
+    setup({ pinned: true, focusGroups: true })
+    act(() => useFirstRunStore.setState({ entries: { [primaryScope().id]: { doc: parseFirstRunDoc({ enabled: true, hidden: false, finished: false, rows: [{ id: 'tunnel', state: 'todo', opens: 'tunnel' }] }), error: null } } }))
+    const { container } = render(<Sidebar />)
+    expect(topRow(container).querySelector('[data-nav-collapse]')).toBeNull()
+    act(() => useFirstRunStore.setState({ entries: {} }))
+  })
+
+  it('guard: over the page the top row is the agents, their count and "…"; the pins or the picker stand under it', () => {
+    useSidebarStore.setState({ isCollapsed: true })
+    for (const pinned of [true, false]) {
+      setup({ pinned, focusGroups: true })
+      const { container } = render(<Sidebar />)
+      const header = container.querySelector('[data-server-nav-header]')!
+      expect(header.className.split(/\s+/)).toContain(TAB_STRIP_HEIGHT)
+      expect(header.querySelector('[data-group-name]')!.textContent).toBe('Agents')
+      expect(header.querySelector('[data-group-count]')!.textContent).toBe('4')
+      expect(header.querySelector('[data-agent-settings-open]')!.getAttribute('aria-label')).toBe('Agent settings')
+      expect(container.querySelector('[data-nav-top-row]')).toBeNull()
+      useSettingsStore.setState({ settingsOpen: false, activeSection: 'general', projectsPage: null })
+      fireEvent.click(header.querySelector('[data-agent-settings-open]')!)
+      expect(useSettingsStore.getState()).toMatchObject({ settingsOpen: true, activeSection: 'projects', projectsPage: 'list' })
+      useSettingsStore.setState({ settingsOpen: false })
+      cleanup()
+    }
+    useSidebarStore.setState({ isCollapsed: false })
   })
 })

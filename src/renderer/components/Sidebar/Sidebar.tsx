@@ -1,18 +1,13 @@
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
-import { RailGlyph } from '@/components/Layout/RailButton'
 import { NAV_SECTION_HOVER_CLASS, NavCountTag, NavSectionChevron, NavSectionLabel } from './NavSection'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { useSettingsStore } from '@/stores/settings'
-import { SidebarCollapseButton } from './SidebarCollapseButton'
-import { NAV_FOOTER_ROW_CLASS, NavFooterButton, NavFooterPlus } from './NavFooterButton'
-import { ADD_MENU_LABEL, ADD_MENU_TITLE, AddMenu } from './add-menu'
 import { useToastStore } from '@/stores/toast'
 import { AgentStatusCluster } from '@/components/AgentStatus/AgentStatusCluster'
 import { useAgentStatus } from '@/components/AgentStatus/useAgentStatus'
 import { showsNeedsYouRing } from '@/lib/agent-status'
 import { useTerminalSettingsStore } from '@/stores/terminal-settings'
-import { useCommandPaletteStore } from '@/stores/command-palette'
 import { useAddWorkspaceDialogStore } from '@/stores/add-workspace-dialog'
 // Plan B — daemon-data writes (nav-visible / project pins / workspace
 // delete) go through the host-aware `/cli/*` HTTP layer (the row's menu,
@@ -27,7 +22,6 @@ import { openAgentRowMenu } from './agent-row-menu'
 import ProjectAvatar from './ProjectAvatar'
 import PresenceWorkspaceAvatars from '@/components/Presence/PresenceWorkspaceAvatars'
 import FocusGroupDropdown from './FocusGroupDropdown'
-import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { NAV_ROW_TEXT_INSET, RowDropLine, reorderedZoneIds, useRowDragReorder } from './row-drag-reorder'
 import ActiveBar from './ActiveBar'
 import { ShortcutRangeHint } from './ShortcutRangeHint'
@@ -48,7 +42,13 @@ import { useTip } from '@/lib/tip'
 import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
 import { useWorkspaceThreadUnread } from '@/stores/unread'
 import { JoinedPictures } from './JoinedPictures'
-import { RailSearch, ServerRailFoot } from './ServerRailParts'
+import { ServerNavFooter, ServerRailFoot } from './ServerNavFooter'
+import { AGENT_SETTINGS_LABEL, NavCollapseHeaderButton, ServerNavHeader, openAgentSettings } from './NavHeader'
+import { usePinGlide } from './use-pin-glide'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { useSidebarStore } from '@/stores/sidebar'
+import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
+import { RailMoreButton } from '@/components/Layout/RailButton'
 import { RailRule } from '@/components/Layout/RailRule'
 import { RailUnreadDot, pictureName, pictureNeedsYou, type RowPicture } from './rail-picture'
 import { showTitleIfCutOff } from '@/lib/cut-off-title'
@@ -437,17 +437,21 @@ export function navListedProjects<P extends Pick<NavProject, 'pinned' | 'focusGr
   return unpinned.filter((p) => p.focusGroupId === groupId || p.focusGroupId == null)
 }
 
-/** The nav's top row, as on Home: the tab strip's height (`TAB_STRIP_HEIGHT`)
- *  with its bottom line, so its bottom edge lines up with the room's tab bar
- *  and the drawers' strips. The first row in the nav takes it: Pinned's
- *  header when agents are pinned, else the focus group picker's row, else
- *  the Workspaces header. Its contents sit centred in the fixed height. */
-const NAV_TOP_ROW_CLASS = `flex ${TAB_STRIP_HEIGHT} flex-shrink-0 items-center border-b border-[var(--color-border)]`
+/** The top row while the list is open for good, at the tab strip's height
+ *  (`TAB_STRIP_HEIGHT`) with its bottom line, so its bottom edge lines up with
+ *  the room's tab bar and the drawers' strips: the first row there is, the
+ *  pins' header, else the focus group picker, else the Workspaces caption,
+ *  with « at its far right where Home's is. (Over the page, and with tiles,
+ *  the top row is ServerNavHeader's, and these stand under it.) */
+const NAV_TOP_ROW_CLASS = `flex ${TAB_STRIP_HEIGHT} w-full flex-shrink-0 items-center gap-2 border-b border-[var(--color-border)] no-drag`
 
-/** `topRow`: nothing is pinned, so this row is the nav's top row. Under the
- *  pins it keeps its own padding. */
+/** A section's own row under the top row (ServerNavHeader): the pins' header,
+ *  or the focus group picker. In the pictures rail the first one is as tall as
+ *  the "…" that stands in its place while slim. */
+const NAV_SECTION_ROW_CLASS = 'flex min-h-9 flex-shrink-0 items-center pt-2.5 pb-1.5'
+
+/** `topRow`: it is the nav's top row, with « after it. */
 function FocusGroupSelector({ topRow }: { topRow: boolean }): React.JSX.Element {
-  const tip = useTip()
   const projects = useProjectsStore((s) => s.projects)
   const focusGroups = useFocusGroupsStore((s) => s.focusGroups)
   const activeFocusGroupId = useFocusGroupsStore((s) => s.activeFocusGroupId)
@@ -456,17 +460,18 @@ function FocusGroupSelector({ topRow }: { topRow: boolean }): React.JSX.Element 
 
   if (!focusGroupsEnabled) {
     return (
-      <div className={`${topRow ? NAV_TOP_ROW_CLASS : 'pt-3 pb-2'} px-4 no-drag`} data-nav-top-row={topRow ? '' : undefined}>
-        <span className="text-[11px] font-semibold tracking-wide text-[var(--color-text-muted)] uppercase">
+      <div className={topRow ? NAV_TOP_ROW_CLASS : `${NAV_SECTION_ROW_CLASS} no-drag`} data-nav-top-row={topRow ? '' : undefined}>
+        <span className="flex min-w-0 flex-1 items-center px-4 text-[11px] font-semibold tracking-wide text-[var(--color-text-muted)] uppercase">
           Workspaces
         </span>
+        {topRow && <NavCollapseHeaderButton />}
       </div>
     )
   }
 
   return (
     <div
-      className={`${topRow ? NAV_TOP_ROW_CLASS : 'flex items-center pt-3 pb-2'} gap-1.5 px-3 no-drag`}
+      className={topRow ? `${NAV_TOP_ROW_CLASS} pl-3` : `${NAV_SECTION_ROW_CLASS} px-3 no-drag`}
       data-nav-picker-row=""
       data-nav-top-row={topRow ? '' : undefined}
     >
@@ -484,17 +489,7 @@ function FocusGroupSelector({ topRow }: { topRow: boolean }): React.JSX.Element 
           onChange={setActiveFocusGroup}
         />
       </div>
-      <button
-        className="flex-shrink-0 flex items-center gap-1 px-1.5 py-1 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-white/[0.06] transition-colors cursor-pointer"
-        onClick={() => useCommandPaletteStore.getState().toggle()}
-        aria-label="Command Palette (⌘K)"
-        title={tip('Command Palette (⌘K)')}
-      >
-        <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="11" cy="11" r="8" />
-          <line x1="21" y1="21" x2="16.65" y2="16.65" />
-        </svg>
-      </button>
+      {topRow && <NavCollapseHeaderButton />}
     </div>
   )
 }
@@ -692,19 +687,27 @@ export default function Sidebar(): React.JSX.Element {
   // active dock off-screen. 0.39.0: agent-mode workspaces now flow through
   // this single Pinned section (no dedicated Agents zone above).
   const hasPins = pinnedProjects.length > 0
+  // Collapsed, what is drawn of the sidebar lies over the page: slid out of
+  // its pictures, or peeking from the edge.
+  const over = useSidebarStore((s) => s.isCollapsed)
+  const rootRef = useRef<HTMLDivElement>(null)
+  usePinGlide(rootRef, over, useReducedMotion())
   const pinnedHeader = (
           <button
             type="button"
             onClick={() => (rail ? setRailPinsFolded((v) => !v) : setAgentsPinnedCollapsed((v) => !v))}
-            className={`${NAV_TOP_ROW_CLASS} no-drag w-full gap-1.5 px-4 text-left cursor-pointer ${NAV_SECTION_HOVER_CLASS}`}
-            data-nav-top-row=""
+            className={`${over ? `${NAV_SECTION_ROW_CLASS} w-full px-4 ${NAV_SECTION_HOVER_CLASS}` : 'flex min-w-0 flex-1 self-stretch items-center pl-4 pr-2 hover:bg-[var(--color-row-hover)] transition-colors'} no-drag gap-1.5 text-left cursor-pointer`}
+            data-nav-pins-row=""
             data-k2-focus=""
             aria-expanded={!pinsFolded}
             aria-controls="sidebar-agents-pinned-content"
           >
             <NavSectionLabel>Pinned</NavSectionLabel>
             <NavCountTag count={pinnedProjects.length} />
-            <ShortcutRangeHint combo={useTerminalSettingsStore.getState().shortcutLayout === 'cmd-active-cmdshift-pinned' ? '⌥⌘ 1-9' : '⌘ 1-9'} />
+            {/* Beside « a narrow nav has no room for it. */}
+            <span className={over ? 'contents' : 'flex items-center whitespace-nowrap @max-[12.5rem]:hidden'}>
+              <ShortcutRangeHint combo={useTerminalSettingsStore.getState().shortcutLayout === 'cmd-active-cmdshift-pinned' ? '⌥⌘ 1-9' : '⌘ 1-9'} />
+            </span>
             <span className="flex-1" />
             <NavSectionChevron collapsed={pinsFolded} />
           </button>
@@ -762,26 +765,38 @@ export default function Sidebar(): React.JSX.Element {
       <NavRowDivider />
     </div>
   )
-  const addDisabled = !focusGroupsEnabled && projects.length >= 15
+  const add = { addWorkspace: () => void handleAddProject(), disabled: !focusGroupsEnabled && projects.length >= 15 }
 
   return (
-    <div className="relative flex flex-col h-full" data-server-sidebar="">
+    <div ref={rootRef} className="relative flex flex-col h-full" data-server-sidebar="">
       <ResizeHandle />
 
-      {/* The pictures rail: search, in a row of its own. */}
-      {rail && <RailSearch slim={slim} />}
+      {/* Over the page, the top row: the server's agents, "…" to their
+          settings. Open for good, the first row of the list is the top row. */}
+      {over && <ServerNavHeader />}
+      {slim && (
+        <div data-rail-second="" data-rail-keep="">
+          <RailMoreButton label={AGENT_SETTINGS_LABEL} onClick={openAgentSettings} />
+        </div>
+      )}
 
       {/* Pinned workspaces — always visible above focus groups. */}
       {hasPins && (
         <div data-nav-section="pinned">
-          {pinnedHeader}
+          {over ? (
+            pinnedHeader
+          ) : (
+            <div className={`@container ${NAV_TOP_ROW_CLASS}`} data-nav-top-row="">
+              {pinnedHeader}
+              <NavCollapseHeaderButton />
+            </div>
+          )}
           {!rail && pinnedBody}
         </div>
       )}
 
-      {/* Focus Group Selector (replaces branding area): the top row when
-          nothing is pinned. */}
-      {!(rail && hasPins) && <FocusGroupSelector topRow={!hasPins} />}
+      {/* Focus Group Selector (replaces branding area). */}
+      {!(rail && hasPins) && <FocusGroupSelector topRow={!over && !hasPins} />}
 
       {/* Workspace list */}
       <AgentsList inRail={!!rail}>
@@ -861,28 +876,9 @@ export default function Sidebar(): React.JSX.Element {
       {/* Setup checklist (renders nothing while off, hidden or finished) */}
       <SetupChecklist />
 
-      {slim && <ServerRailFoot addWorkspace={() => void handleAddProject()} disabled={addDisabled} />}
-
-      {/* Add (Create an agent, Add Workspace) + collapse the nav */}
-      <div className="p-3 border-t border-[var(--color-border)]" data-nav-footer="">
-        <div className={NAV_FOOTER_ROW_CLASS}>
-          <AddMenu
-            addWorkspace={() => void handleAddProject()}
-            trigger={(t) => (
-              <NavFooterButton
-                data-tour="sidebar-add"
-                label={ADD_MENU_LABEL}
-                title={ADD_MENU_TITLE}
-                data-rail-part="add"
-                icon={<RailGlyph><NavFooterPlus /></RailGlyph>}
-                disabled={addDisabled}
-                {...t}
-              />
-            )}
-          />
-          <SidebarCollapseButton />
-        </div>
-      </div>
+      {slim && <ServerRailFoot {...add} />}
+      {/* Search, and + (Create an agent, Add Workspace). */}
+      <ServerNavFooter {...add} />
 
       {/* Worktree creation dialog */}
       {worktreeDialog && (

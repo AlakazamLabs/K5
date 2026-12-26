@@ -63,7 +63,7 @@ import { PresenceAvatarCluster } from '@/components/Presence/PresenceWorkspaceAv
 import { NAV_ROW_TEXT_INSET, RowDropLine, dropTargetIndex, useRowDragReorder, type RowDragReorder } from '@/components/Sidebar/row-drag-reorder'
 import { HomeRailFoot } from './HomeRailFoot'
 import { RailRule } from '@/components/Layout/RailRule'
-import { RailEditGroupsButton } from '@/components/Layout/RailButton'
+import { RailMoreButton } from '@/components/Layout/RailButton'
 import HomeGroupBar from './groups/HomeGroupBar'
 import GroupNameHeader from './groups/GroupNameHeader'
 import { useHomeGroups } from './groups/useHomeGroups'
@@ -668,7 +668,7 @@ export default function HomeSidebar({ tiles: tilesOn = false }: { tiles?: boolea
       )}
       {rail?.slim && (
         <div data-rail-second="" data-rail-keep="">
-          <RailEditGroupsButton name={groups.current.name} onEdit={groups.editCurrent} />
+          <RailMoreButton label={`Edit groups (${groups.current.name})`} onClick={groups.editCurrent} aria-haspopup="dialog" data-group-edit-open="" />
         </div>
       )}
 
@@ -740,9 +740,7 @@ export default function HomeSidebar({ tiles: tilesOn = false }: { tiles?: boolea
 
       {/* The row: the ⌘K field (the command palette's entry) and + (Add to
           Home). */}
-      <div className="relative flex flex-col gap-2 px-3 pb-3 pt-2" data-nav-footer="">
-        <HomeNavFooterRow />
-      </div>
+      <HomeNavFooterRow />
       </>
       )}
       <AddToHomeHost />

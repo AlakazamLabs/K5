@@ -1,4 +1,4 @@
-// The nav's add menu (the footer's Add and the rail's +): Create an agent
+// The nav's add menu (the + at the foot, open and slim): Create an agent
 // (prd-agent-templates-v1 §6.1) beside Add Workspace, each named as the
 // dialog it opens titles itself (the sheet's "Create an agent", "Add
 // Workspace to K2"). It is the app's shared row menu (ui/OverflowMenu): the
