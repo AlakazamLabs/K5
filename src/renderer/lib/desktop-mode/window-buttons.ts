@@ -96,7 +96,7 @@ export function windowButtonsRect(inset: number, stripBottom: number): { left: n
   return { left: 0, top: 0, right: WINDOW_BUTTONS_RIGHT_PX + Math.max(0, inset), bottom: Math.max(0, stripBottom) }
 }
 
-/** Is the pointer's last known place on the buttons, or bordering them? */
+/** Is the pointer on the buttons, or bordering them? */
 export function nearWindowButtons(p: { x: number; y: number }, rect: { left: number; top: number; right: number; bottom: number }, near = WINDOW_BUTTONS_NEAR_PX): boolean {
   return p.x >= rect.left - near && p.x <= rect.right + near && p.y >= rect.top - near && p.y <= rect.bottom + near
 }

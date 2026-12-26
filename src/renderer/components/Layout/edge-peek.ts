@@ -40,6 +40,9 @@ export const EDGE_ZONE_WIDTH_PX = 6
 export const EDGE_DWELL_MS = 100
 /** How long after the pointer leaves it the sidebar goes. */
 export const EDGE_CLOSE_MS = 280
+/** While a `stay` question says the pointer is still where it belongs
+ *  (somewhere the page hears nothing from), it is asked again this often. */
+export const STAY_ASK_MS = 200
 /** Faster than this (CSS px per ms) is moving, not resting. */
 export const EDGE_REST_PX_PER_MS = 0.6
 /** Above the room and its Desktop windows; below Home's layer (150), the
@@ -121,6 +124,10 @@ export class EdgePeekController {
   private pressing = false
   private readonly timers: EdgePeekTimers
   private readonly busy: () => boolean
+  // Asked when the close comes due: is the pointer still where it belongs,
+  // where the page hears nothing from it? null: no question, it closes.
+  private stay: (() => Promise<boolean> | null) | null = null
+  private asking: object | null = null
 
   constructor(
     private readonly onChange: (open: boolean) => void,
@@ -263,6 +270,12 @@ export class EdgePeekController {
     this.stopClosing()
   }
 
+  /** The question asked before it closes on its own (see `stay`). It may
+   *  answer null for "no question now". A failed answer closes it. */
+  setStay(fn: (() => Promise<boolean> | null) | null): void {
+    this.stay = fn
+  }
+
   private setOpen(open: boolean): void {
     if (this.isOpen === open) return
     this.isOpen = open
@@ -287,6 +300,7 @@ export class EdgePeekController {
   private stopClosing(): void {
     if (this.closing !== null) this.timers.clear(this.closing)
     this.closing = null
+    this.asking = null
   }
 
   private kept(): boolean {
@@ -297,12 +311,27 @@ export class EdgePeekController {
    *  while busy). Kept: no close waiting. */
   private settle(): void {
     if (!this.isOpen || this.kept()) return this.stopClosing()
-    if (this.closing !== null) return
-    this.closing = this.timers.set(() => {
-      this.closing = null
+    if (this.closing !== null || this.asking !== null) return
+    this.closing = this.timers.set(() => this.closeDue(), EDGE_CLOSE_MS)
+  }
+
+  /** The close came due: close, unless `stay` says the pointer is still
+   *  where it belongs; then ask again in STAY_ASK_MS, only while it says so. */
+  private closeDue(): void {
+    this.closing = null
+    if (!this.isOpen || this.kept()) return
+    if (this.busy()) return this.settle()
+    const asked = this.stay?.() ?? null
+    if (!asked) return this.setOpen(false)
+    const token = {}
+    this.asking = token
+    const answer = (yes: boolean): void => {
+      if (this.asking !== token) return
+      this.asking = null
       if (!this.isOpen || this.kept()) return
-      if (this.busy()) return this.settle()
-      this.setOpen(false)
-    }, EDGE_CLOSE_MS)
+      if (yes) this.closing = this.timers.set(() => this.closeDue(), STAY_ASK_MS)
+      else this.setOpen(false)
+    }
+    asked.then(answer, () => answer(false))
   }
 }

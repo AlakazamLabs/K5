@@ -14,8 +14,9 @@
 //     follows at once;
 //   - Hidden (macOS): the buttons go with the sidebar: away, no strip and
 //     the desktop from the top; slid in, the corner's own ground under the
-//     buttons over the desktop, which doesn't move; the pointer resting on
-//     the buttons keeps it open, a move elsewhere lets it go.
+//     buttons over the desktop, which doesn't move; the corner is the
+//     sidebar's: a jump onto the buttons, the strip, a press or drag there
+//     keep it open; onto the page or out of the window, it closes.
 //
 //   bun run test:webkit   (npx playwright install webkit chromium first)
 
@@ -239,8 +240,23 @@ for (const [engine, type] of ENGINES)
       await page.setContent(`<!doctype html><html data-style="${o.style}" data-scheme="dark" data-palette="${palette}"><head><style>html,body,#root{height:100%;margin:0} ${css}</style></head><body><div id="root"></div></body></html>`)
       await page.evaluate(() => {
         const never = (): Promise<never> => new Promise(() => {})
+        // The app's answer to "where is the pointer": the test says
+        // (`__cursor`, window px; scale 1, the content at the screen's
+        // origin). Unset: the call fails.
+        const w = window as unknown as { __cursor?: { x: number; y: number } }
+        const invoke = (cmd: string): Promise<unknown> => {
+          if (cmd === 'plugin:window|cursor_position') return w.__cursor ? Promise.resolve(w.__cursor) : Promise.reject(new Error('no cursor'))
+          if (cmd === 'plugin:window|inner_position') return Promise.resolve({ x: 0, y: 0 })
+          if (cmd === 'plugin:window|scale_factor') return Promise.resolve(1)
+          if (cmd === 'plugin:window|primary_monitor') return Promise.resolve({ name: 'stand-in', scaleFactor: 1, position: { x: 0, y: 0 }, size: { width: 1600, height: 1000 }, workArea: { position: { x: 0, y: 0 }, size: { width: 1600, height: 1000 } } })
+          return never()
+        }
+        // A stand-in for the app's own buttons: the page hears nothing over
+        // it (installed before the app, so nothing of the app's sees it).
+        for (const type of ['pointermove', 'pointerover', 'pointerenter', 'pointerdown', 'pointerup', 'mousemove', 'mouseover', 'mousedown', 'mouseup', 'click'])
+          window.addEventListener(type, (e) => { if (e.target instanceof Element && e.target.closest('[data-native-buttons]')) e.stopImmediatePropagation() }, true)
         Object.assign(window, {
-          __TAURI_INTERNALS__: { invoke: never, transformCallback: () => 0, metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } } },
+          __TAURI_INTERNALS__: { invoke, transformCallback: () => 0, metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } } },
           fetch: never,
         })
       })
@@ -375,26 +391,68 @@ for (const [engine, type] of ENGINES)
           }
         })
   
-    // The pointer from the slid-in sidebar onto the native buttons leaves the
-    // page with no event after it: resting on or by their rectangle holds the
-    // sidebar (and the buttons) open; a move anywhere else lets go.
+    // The corner above the slid-in sidebar belongs to it. Over the native
+    // buttons the page hears nothing (a stand-in swallows the page's pointer
+    // events there, as the app's own buttons do); before it closes, the
+    // sidebar asks where the pointer really is (`__cursor`).
     for (const style of ['terminal', 'glass'] as const)
       for (const zoom of ZOOMS)
-        it(`guard: ${style}, ${zoom * 100}%: Hidden, slid in: the pointer resting on the buttons keeps it open; a move elsewhere lets it go`, async () => {
+        it(`guard: ${style}, ${zoom * 100}%: Hidden, slid in: a one-frame jump onto the buttons, the strip's right side, a press and a drag on the strip keep it open; from the buttons onto the page or out of the window, it closes`, async () => {
           const page = await open({ style, os: 'mac', desktop: true, collapsed: true, hidden: true, zoom })
           const away = await facts(page)
           await slideOut(page, away, true)
           const slid = await facts(page)
           const b = macButtons(slid)
           const what = (s: string): string => `${s}: ${JSON.stringify(slid)}`
-          // Onto the green button (and stop there).
-          await page.mouse.move(b.right - 7, (b.top + b.bottom) / 2, { steps: 4 })
-          await page.waitForTimeout(800)
-          expect(await page.$('[data-edge-peek-panel][data-shown]'), what('held on the buttons')).not.toBeNull()
-          // Anywhere else in the page.
-          await page.mouse.move(900, (slid.desktop!.top + slid.desktop!.bottom) / 2, { steps: 4 })
+          await page.evaluate((r) => {
+            const el = document.createElement('div')
+            el.setAttribute('data-native-buttons', '')
+            Object.assign(el.style, { position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.right - r.left}px`, height: `${r.bottom - r.top}px`, zIndex: '2147483647' })
+            document.body.appendChild(el)
+          }, b)
+          const to = async (x: number, y: number, steps = 1): Promise<void> => {
+            await page.evaluate((p) => { (window as unknown as { __cursor: unknown }).__cursor = p }, { x, y })
+            await page.mouse.move(x, y, { steps })
+          }
+          const shown = async (): Promise<boolean> => !!(await page.$('[data-edge-peek-panel][data-shown]'))
+          const inPanel = { x: slid.tile!.left + (slid.tile!.right - slid.tile!.left) / 2, y: (slid.tile!.top + slid.tile!.bottom) / 2 }
+          const green = { x: b.right - 7, y: (b.top + b.bottom) / 2 }
+          const stripRight = { x: slid.strip!.right - 6, y: (slid.strip!.top + slid.strip!.bottom) / 2 }
+          const reopen = async (): Promise<void> => {
+            if (!(await shown())) await slideOut(page, away, true)
+            await to(inPanel.x, inPanel.y, 3)
+            await page.waitForTimeout(100)
+          }
+
+          // A one-frame jump from inside it onto the green button.
+          await to(inPanel.x, inPanel.y, 3)
+          await to(green.x, green.y)
           await page.waitForTimeout(900)
-          expect(await page.$('[data-edge-peek-panel][data-shown]'), what('let go')).toBeNull()
+          expect(await shown(), what('a jump onto the buttons')).toBe(true)
+          // From the buttons onto the page: it closes.
+          await to(900, inPanel.y)
+          await page.waitForTimeout(900)
+          expect(await shown(), what('from the buttons onto the page')).toBe(false)
+
+          // The strip's right side, past the buttons.
+          await reopen()
+          await to(stripRight.x, stripRight.y, 3)
+          await page.waitForTimeout(900)
+          expect(await shown(), what('the strip\'s right side')).toBe(true)
+          // A press and a drag on the strip (the window would move with it).
+          await page.mouse.down()
+          await to(stripRight.x - 30, stripRight.y, 3)
+          await page.mouse.up()
+          await page.waitForTimeout(900)
+          expect(await shown(), what('a press and a drag on the strip')).toBe(true)
+
+          // From the buttons out of the window (the page hears nothing): it closes.
+          await to(green.x, green.y)
+          await page.waitForTimeout(500)
+          expect(await shown(), what('on the buttons again')).toBe(true)
+          await page.evaluate(() => { (window as unknown as { __cursor: unknown }).__cursor = { x: -40, y: -30 } })
+          await page.waitForTimeout(900)
+          expect(await shown(), what('out of the window')).toBe(false)
           await page.close()
         })
   })

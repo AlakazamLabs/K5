@@ -1,7 +1,7 @@
 // The hidden sidebar's edge peek, its rules on fake timers (edge-peek.ts).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EDGE_CLOSE_MS, EDGE_DWELL_MS, EdgePeekController, HOLD_CLAIM, HOLD_FOCUS, PICK_FOCUS_MS, edgeZoneLeft } from './edge-peek'
+import { EDGE_CLOSE_MS, EDGE_DWELL_MS, EdgePeekController, HOLD_CLAIM, HOLD_FOCUS, PICK_FOCUS_MS, STAY_ASK_MS, edgeZoneLeft } from './edge-peek'
 
 let changes: boolean[]
 let busy: boolean
@@ -264,5 +264,87 @@ describe('edge peek: staying and closing', () => {
     c.hold(HOLD_FOCUS, false)
     vi.advanceTimersByTime(EDGE_CLOSE_MS)
     expect(c.open).toBe(false)
+  })
+})
+
+// Before it closes on its own it may ask whether the pointer is still where
+// it belongs but the page hears nothing (Desktop mode's window buttons).
+describe('edge peek: asking before it closes', () => {
+  /** Open by the panel, then the pointer leaves it. */
+  function leftPanel(c: EdgePeekController): void {
+    c.show()
+    c.panelEnter()
+    c.panelLeave()
+  }
+  const flush = async (): Promise<void> => {
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+
+  it('guard: no question (null): it closes when the close comes due, as always', async () => {
+    const c = make()
+    const ask = vi.fn(() => null)
+    c.setStay(ask)
+    leftPanel(c)
+    vi.advanceTimersByTime(EDGE_CLOSE_MS)
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(c.open).toBe(false)
+  })
+
+  it('guard: "still there": it stays and asks again calmly only while that holds; "gone": it closes', async () => {
+    const c = make()
+    let there = true
+    const ask = vi.fn(() => Promise.resolve(there))
+    c.setStay(ask)
+    leftPanel(c)
+    vi.advanceTimersByTime(EDGE_CLOSE_MS)
+    await flush()
+    expect(c.open).toBe(true)
+    expect(ask).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(STAY_ASK_MS - 1)
+    expect(ask).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(1)
+    await flush()
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect(c.open).toBe(true)
+    there = false
+    vi.advanceTimersByTime(STAY_ASK_MS)
+    await flush()
+    expect(c.open).toBe(false)
+    // Closed: no more questions.
+    vi.advanceTimersByTime(STAY_ASK_MS * 5)
+    expect(ask).toHaveBeenCalledTimes(3)
+  })
+
+  it('guard: no answer it can use (a failure): it closes, as always', async () => {
+    const c = make()
+    c.setStay(() => Promise.reject(new Error('no')))
+    leftPanel(c)
+    vi.advanceTimersByTime(EDGE_CLOSE_MS)
+    await flush()
+    expect(c.open).toBe(false)
+  })
+
+  it('guard: back over the panel while it asks: the answer is ignored and nothing more is asked; closed by hand meanwhile: stays closed', async () => {
+    const c = make()
+    const ask = vi.fn(() => Promise.resolve(false))
+    c.setStay(ask)
+    leftPanel(c)
+    vi.advanceTimersByTime(EDGE_CLOSE_MS)
+    c.panelEnter()
+    await flush()
+    expect(c.open).toBe(true)
+    vi.advanceTimersByTime(STAY_ASK_MS * 5)
+    expect(ask).toHaveBeenCalledTimes(1)
+
+    const d = make()
+    d.setStay(() => Promise.resolve(true))
+    leftPanel(d)
+    vi.advanceTimersByTime(EDGE_CLOSE_MS)
+    d.close()
+    await flush()
+    expect(d.open).toBe(false)
+    vi.advanceTimersByTime(STAY_ASK_MS * 3)
+    expect(d.open).toBe(false)
   })
 })

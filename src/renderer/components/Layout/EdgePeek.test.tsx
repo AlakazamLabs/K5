@@ -486,6 +486,26 @@ describe('EdgePeek: staying and closing', () => {
     expectClosed()
   })
 
+  it('guard: Desktop mode\'s corner above it is its own: a press, a drag of the window or a double-click on the strip keep it open', () => {
+    const strip = extra()
+    strip.setAttribute('data-desktop-sidebar-top', '')
+    const grip = document.createElement('span')
+    strip.appendChild(grip)
+    peek()
+    openIt()
+    act(() => {
+      fireEvent.pointerDown(strip, { button: 0 })
+      fireEvent.pointerUp(strip)
+      fireEvent.pointerDown(grip, { button: 0 })
+      fireEvent.pointerUp(grip)
+      fireEvent.pointerDown(grip, { button: 0, detail: 2 })
+      fireEvent.pointerUp(grip)
+      fireEvent.doubleClick(grip)
+    })
+    wait(500)
+    expect(document.querySelector('[data-edge-peek-panel][data-shown]')).not.toBeNull()
+  })
+
   it('guard: a click in it stays; an agent picked with no pointer over it switches and closes', () => {
     peek()
     openIt()

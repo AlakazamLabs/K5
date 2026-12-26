@@ -136,6 +136,9 @@ export function usePeekClosers(
         !!zoneRef.current?.contains(t) ||
         // Its resize edge, wherever it is drawn (GapEdge).
         (t instanceof Element && !!t.closest('[data-resize-edge]')) ||
+        // Desktop mode's corner above it (the window's buttons' strip): a
+        // press, a drag of the window or a double-click there is its own.
+        (t instanceof Element && !!t.closest('[data-desktop-sidebar-top]')) ||
         holdEls.current.some((el) => el.contains(t)))
     const onDown = (e: PointerEvent): void => {
       mouse.current = e.pointerType !== 'touch' && e.pointerType !== 'pen'
