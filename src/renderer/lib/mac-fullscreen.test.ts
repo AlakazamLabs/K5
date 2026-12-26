@@ -12,6 +12,11 @@ const h = vi.hoisted(() => ({
   fs: false as boolean | 'refuse',
   calls: 0,
   resized: null as null | (() => void),
+  /** Listeners on the app's events, by the window that listens (this one
+   *  is "main"); "global" for a listener on every window. */
+  listeners: [] as Array<{ on: string; event: string; fn: (e: { payload: unknown }) => void }>,
+  /** No such event from an older app. */
+  noEvent: false,
   chrome: { trafficLightSpacer: true, linuxStoplights: false, windowControls: false, appMenuButton: false },
 }))
 vi.mock('@tauri-apps/api/window', () => ({
@@ -27,11 +32,33 @@ vi.mock('@tauri-apps/api/window', () => ({
         h.resized = null
       })
     },
+    // This window's own listeners: the app sends to one window by label.
+    listen: (event: string, fn: (e: { payload: unknown }) => void) => {
+      const l = { on: 'main', event, fn }
+      h.listeners.push(l)
+      return Promise.resolve(() => {
+        h.listeners = h.listeners.filter((x) => x !== l)
+      })
+    },
   }),
 }))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: (event: string, fn: (e: { payload: unknown }) => void) => {
+    const l = { on: 'global', event, fn }
+    h.listeners.push(l)
+    return Promise.resolve(() => {
+      h.listeners = h.listeners.filter((x) => x !== l)
+    })
+  },
+}))
+/** The app sends the move word to the window labelled `to`. */
+function appSays(payload: string, to = 'main'): void {
+  if (h.noEvent) return
+  for (const l of [...h.listeners]) if (l.event === 'mac-fullscreen-move' && (l.on === to || l.on === 'global')) l.fn({ payload })
+}
 vi.mock('@/lib/desktop-chrome', async (orig) => ({ ...(await orig<typeof import('@/lib/desktop-chrome')>()), getDesktopChrome: () => h.chrome }))
 
-import { MAC_FULLSCREEN_ATTR, MAC_FULLSCREEN_SNAP_ATTR, SETTLED_ON_MS, SETTLE_ASK_MS, __resetMacFullscreenForTests, startMacFullscreenWatch, useMacFullscreenStore } from './mac-fullscreen'
+import { FULLSCREEN_MOVE_EVENT, MAC_FULLSCREEN_ATTR, MAC_FULLSCREEN_SNAP_ATTR, SETTLED_ON_MS, SETTLE_ASK_MS, __resetMacFullscreenForTests, startMacFullscreenWatch, useMacFullscreenStore } from './mac-fullscreen'
 
 const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
 const on = (): boolean => document.documentElement.hasAttribute(MAC_FULLSCREEN_ATTR)
@@ -42,6 +69,8 @@ afterEach(() => {
   __resetMacFullscreenForTests()
   h.fs = false
   h.calls = 0
+  h.listeners = []
+  h.noEvent = false
   h.chrome = { trafficLightSpacer: true, linuxStoplights: false, windowControls: false, appMenuButton: false }
 })
 
@@ -316,5 +345,95 @@ describe('macOS full screen, as the system says it', () => {
     h.resized!()
     await flush()
     expect(on()).toBe(false)
+  })
+
+  // The app's own word (commands/traffic_lights.rs): "will-exit" comes from
+  // NSWindowWillExitFullScreen, before macOS draws the buttons and before the
+  // page's first resize.
+  it('guard: the app says "will-exit" first, then resizes, then the answer: the room is back at the word, at once, and stays', async () => {
+    vi.useFakeTimers()
+    h.fs = true
+    startMacFullscreenWatch()
+    await settle(0)
+    expect(on()).toBe(true)
+    const seen: boolean[] = []
+    const mo = new MutationObserver(() => seen.push(on()))
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: [MAC_FULLSCREEN_ATTR] })
+    // Even right after entering (no wait for "settled"): the word is sure.
+    appSays('will-exit')
+    expect(on()).toBe(false)
+    expect(document.documentElement.hasAttribute(MAC_FULLSCREEN_SNAP_ATTR)).toBe(true)
+    await settle(120)
+    window.dispatchEvent(new Event('resize'))
+    await settle(200)
+    window.dispatchEvent(new Event('resize'))
+    await settle(300)
+    expect(on()).toBe(false)
+    h.fs = false
+    await settle(3000)
+    mo.disconnect()
+    expect(on()).toBe(false)
+    expect(seen).toEqual([false])
+  })
+
+  it('guard: an exit that is cancelled or fails (the answer stays full screen): the room goes again at the last look', async () => {
+    vi.useFakeTimers()
+    h.fs = true
+    startMacFullscreenWatch()
+    await settle(0)
+    appSays('will-exit')
+    expect(on()).toBe(false)
+    const last = SETTLE_ASK_MS[SETTLE_ASK_MS.length - 1]
+    await settle(last - 10)
+    expect(on()).toBe(false)
+    await settle(20)
+    expect(on()).toBe(true)
+  })
+
+  it('guard: "will-enter" shows nothing yet (the buttons are still there); the looks catch the answer as it turns true', async () => {
+    vi.useFakeTimers()
+    startMacFullscreenWatch()
+    await settle(0)
+    appSays('will-enter')
+    await settle(0)
+    expect(on()).toBe(false)
+    expect(document.documentElement.hasAttribute(MAC_FULLSCREEN_SNAP_ATTR)).toBe(false)
+    await settle(400)
+    h.fs = true
+    await settle(SETTLE_ASK_MS[2] - 400)
+    expect(on()).toBe(true)
+  })
+
+  it('guard: an older app that never says it: the page\'s own resizes and looks, as before', async () => {
+    vi.useFakeTimers()
+    h.noEvent = true
+    h.fs = true
+    startMacFullscreenWatch()
+    await settle(SETTLED_ON_MS + 1000)
+    appSays('will-exit')
+    expect(on()).toBe(true)
+    window.dispatchEvent(new Event('resize'))
+    expect(on()).toBe(false)
+    h.fs = false
+    await settle(3000)
+    expect(on()).toBe(false)
+  })
+
+  it('guard: the word for another window changes nothing here (it listens on its own window, never on all)', async () => {
+    vi.useFakeTimers()
+    h.fs = true
+    startMacFullscreenWatch()
+    await settle(0)
+    expect(h.listeners.filter((l) => l.event === FULLSCREEN_MOVE_EVENT).map((l) => l.on)).toEqual(['main'])
+    appSays('will-exit', 'window-2')
+    expect(on()).toBe(true)
+  })
+
+  it('guard: stopping removes the listener', async () => {
+    startMacFullscreenWatch()
+    await flush()
+    expect(h.listeners.filter((l) => l.event === FULLSCREEN_MOVE_EVENT)).toHaveLength(1)
+    __resetMacFullscreenForTests()
+    expect(h.listeners.filter((l) => l.event === FULLSCREEN_MOVE_EVENT)).toHaveLength(0)
   })
 })

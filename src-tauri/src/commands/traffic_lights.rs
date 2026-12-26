@@ -177,6 +177,14 @@ mod imp {
 
     static DEFAULTS: OnceLock<Defaults> = OnceLock::new();
     static INSETS: OnceLock<Mutex<HashMap<usize, SavedInset>>> = OnceLock::new();
+    /// The Tauri window of each NSWindow the renderer has positioned, by
+    /// pointer, to tell that window's page about a full screen move.
+    static WINDOWS: OnceLock<Mutex<HashMap<usize, tauri::Window>>> = OnceLock::new();
+
+    /// The event a window's page hears just before macOS moves it into or
+    /// out of full screen (lib/mac-fullscreen.ts). Only that window's own
+    /// webview (its label), never Browser pages or other windows.
+    pub(super) const FULLSCREEN_MOVE_EVENT: &str = "mac-fullscreen-move";
 
     const OBJC_ASSOCIATION_ASSIGN: usize = 0;
     const OBJC_ASSOCIATION_RETAIN_NONATOMIC: usize = 1;
@@ -217,6 +225,13 @@ mod imp {
 
     fn insets() -> std::sync::MutexGuard<'static, HashMap<usize, SavedInset>> {
         INSETS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn windows() -> std::sync::MutexGuard<'static, HashMap<usize, tauri::Window>> {
+        WINDOWS
             .get_or_init(|| Mutex::new(HashMap::new()))
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -374,6 +389,7 @@ mod imp {
         let Ok(handle) = window.ns_window() else {
             return;
         };
+        windows().insert(handle as usize, window.clone());
         position_ns(handle as id, extra_x, extra_y, zoom, square, hidden);
         schedule_next_turn();
     }
@@ -870,12 +886,34 @@ mod imp {
         ReapplyAll,
         /// App active / inactive: repaint every square window.
         RepaintAll,
+        /// macOS is about to move the window into or out of full screen:
+        /// tell that window's page (nothing is re-laid out yet).
+        Announce(FullScreenMove),
+    }
+
+    /// Which full screen move is about to start.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum FullScreenMove {
+        WillEnter,
+        WillExit,
+    }
+
+    impl FullScreenMove {
+        /// The event's payload.
+        pub(super) fn as_str(self) -> &'static str {
+            match self {
+                FullScreenMove::WillEnter => "will-enter",
+                FullScreenMove::WillExit => "will-exit",
+            }
+        }
     }
 
     /// Window notifications on the default center. `object: nil`, so they
     /// fire for every K2 window (main, `window-*`, Focus) with no
     /// per-window observer to remove on close.
     pub(super) const WINDOW_NOTES: &[&CStr] = &[
+        c"NSWindowWillEnterFullScreenNotification",
+        c"NSWindowWillExitFullScreenNotification",
         c"NSWindowDidEnterFullScreenNotification",
         c"NSWindowDidExitFullScreenNotification",
         c"NSWindowDidResizeNotification",
@@ -902,6 +940,12 @@ mod imp {
     pub(super) fn note_action(name: &str) -> Option<NoteAction> {
         Some(match name {
             "NSWindowWillCloseNotification" => NoteAction::Forget,
+            "NSWindowWillEnterFullScreenNotification" => {
+                NoteAction::Announce(FullScreenMove::WillEnter)
+            }
+            "NSWindowWillExitFullScreenNotification" => {
+                NoteAction::Announce(FullScreenMove::WillExit)
+            }
             "NSWindowDidEnterFullScreenNotification"
             | "NSWindowDidExitFullScreenNotification"
             | "NSWindowDidResizeNotification"
@@ -945,7 +989,7 @@ mod imp {
         // The workspace and distributed centers can post off the main
         // thread. AppKit views are main-thread only: hop, do not touch.
         if !is_main_thread() {
-            if matches!(action, NoteAction::Forget) {
+            if matches!(action, NoteAction::Forget | NoteAction::Announce(_)) {
                 // Never expected off-main; still nothing to touch.
                 return;
             }
@@ -967,6 +1011,23 @@ mod imp {
             NoteAction::Forget => {
                 if window != nil {
                     insets().remove(&(window as usize));
+                    windows().remove(&(window as usize));
+                }
+            }
+            NoteAction::Announce(move_) => {
+                if window == nil {
+                    return;
+                }
+                // The lock is let go before the emit.
+                let target = windows().get(&(window as usize)).cloned();
+                if let Some(w) = target {
+                    use tauri::Emitter;
+                    let label = w.label().to_string();
+                    let _ = w.emit_to(
+                        tauri::EventTarget::AnyLabel { label },
+                        FULLSCREEN_MOVE_EVENT,
+                        move_.as_str(),
+                    );
                 }
             }
             NoteAction::ReapplyWindow => {
@@ -1856,7 +1917,8 @@ mod tests {
     #[test]
     fn every_registered_notification_has_an_action() {
         use super::imp::{
-            note_action, NoteAction, DISTRIBUTED_NOTES, WINDOW_NOTES, WORKSPACE_NOTES,
+            note_action, FullScreenMove, NoteAction, DISTRIBUTED_NOTES, FULLSCREEN_MOVE_EVENT,
+            WINDOW_NOTES, WORKSPACE_NOTES,
         };
         for name in WINDOW_NOTES
             .iter()
@@ -1894,6 +1956,27 @@ mod tests {
             note_action("NSWindowWillCloseNotification"),
             Some(NoteAction::Forget)
         );
+        // About to move into or out of full screen: the window's page is told.
+        assert_eq!(
+            note_action("NSWindowWillEnterFullScreenNotification"),
+            Some(NoteAction::Announce(FullScreenMove::WillEnter))
+        );
+        assert_eq!(
+            note_action("NSWindowWillExitFullScreenNotification"),
+            Some(NoteAction::Announce(FullScreenMove::WillExit))
+        );
+        assert_eq!(FullScreenMove::WillEnter.as_str(), "will-enter");
+        assert_eq!(FullScreenMove::WillExit.as_str(), "will-exit");
+        assert_eq!(FULLSCREEN_MOVE_EVENT, "mac-fullscreen-move");
+        for name in [
+            "NSWindowWillEnterFullScreenNotification",
+            "NSWindowWillExitFullScreenNotification",
+        ] {
+            assert!(
+                WINDOW_NOTES.iter().any(|n| n.to_str() == Ok(name)),
+                "{name} is observed"
+            );
+        }
         assert_eq!(note_action("NSWindowDidMoveNotification"), None);
     }
 

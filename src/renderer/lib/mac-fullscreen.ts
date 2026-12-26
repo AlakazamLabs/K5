@@ -20,11 +20,17 @@
 //     after the page's last resize, as macOS's move ends: the window's own
 //     resized event (tao sends one from windowDidEnterFullScreen, its answer
 //     already true) asks then.
-//   - Leaving: at the first sign (the first page resize while settled in
-//     full screen) the room comes back at once, with no glide, before the
-//     buttons do. Answers that still say full screen are then held until
+//   - Leaving: at the first sign the room comes back at once, with no
+//     glide, before the buttons do. The first sign is the app's own word
+//     that macOS is about to leave full screen (`mac-fullscreen-move`,
+//     "will-exit", sent to this window only from NSWindowWillExitFullScreen
+//     by commands/traffic_lights.rs): macOS draws the buttons before the
+//     page's first resize. An older app without it: the first page resize
+//     while settled in full screen. Answers that still say full screen are then held until
 //     the last look; only if it still says so then (a split view resized
 //     inside full screen) does the room go again.
+//   - "will-enter" changes nothing yet (the buttons are still there); it
+//     starts the looks, so the bar moves as early as is right.
 //   - After a resize the answer is asked again at growing gaps
 //     (SETTLE_ASK_MS after the last one; a new resize starts them over;
 //     nothing runs otherwise).
@@ -46,6 +52,9 @@ export const MAC_FULLSCREEN_SNAP_ATTR = 'data-mac-fullscreen-snap'
 /** In full screen at least this long (ms) before a resize reads as leaving:
  *  entering's own last resizes come before the answer turns true. */
 export const SETTLED_ON_MS = 1000
+/** The app's word that macOS is about to move this window into or out of
+ *  full screen (payload "will-enter" or "will-exit"). */
+export const FULLSCREEN_MOVE_EVENT = 'mac-fullscreen-move'
 
 export const useMacFullscreenStore = create<{ on: boolean }>(() => ({ on: false }))
 
@@ -117,12 +126,21 @@ export function startMacFullscreenWatch(): void {
     for (const t of later) clearTimeout(t)
     later = SETTLE_ASK_MS.map((ms, i) => setTimeout(() => read(i === SETTLE_ASK_MS.length - 1), ms))
   }
-  // A page resize: settled in full screen, it is the first sign of leaving.
+  const leave = (): void => {
+    if (leaving || !useMacFullscreenStore.getState().on) return
+    leaving = true
+    snapBack()
+  }
+  // A page resize: settled in full screen, it is the first sign of leaving
+  // (an app that doesn't send its own word).
   const resized = (): void => {
-    if (!leaving && useMacFullscreenStore.getState().on && Date.now() - onSince >= SETTLED_ON_MS) {
-      leaving = true
-      snapBack()
-    }
+    if (useMacFullscreenStore.getState().on && Date.now() - onSince >= SETTLED_ON_MS) leave()
+    settleAsk()
+  }
+  // The app's own word, before macOS moves the window. A cancelled or failed
+  // exit: the last look still says full screen, and the room goes again.
+  const moving = (what: unknown): void => {
+    if (what === 'will-exit') leave()
     settleAsk()
   }
   window.addEventListener('resize', resized)
@@ -130,16 +148,21 @@ export function startMacFullscreenWatch(): void {
   window.addEventListener('blur', ask)
   // The window's own resized event (tao sends one as macOS's full screen
   // move ends, in and out, its answer already the new one).
-  let unlisten: (() => void) | null = null
+  // And the app's word about a move, on this window only.
+  const offs: Array<() => void> = []
   let stopped = false
-  try {
-    void getCurrentWindow()
-      .onResized(settleAsk)
+  const keep = (p: Promise<() => void>): void => {
+    void p
       .then((off) => {
         if (stopped) off()
-        else unlisten = off
+        else offs.push(off)
       })
       .catch(refused)
+  }
+  try {
+    const win = getCurrentWindow()
+    keep(win.onResized(settleAsk))
+    keep(win.listen<string>(FULLSCREEN_MOVE_EVENT, (e) => moving(e.payload)))
   } catch (e) {
     refused(e)
   }
@@ -149,7 +172,7 @@ export function startMacFullscreenWatch(): void {
     window.removeEventListener('focus', ask)
     window.removeEventListener('blur', ask)
     for (const t of later) clearTimeout(t)
-    unlisten?.()
+    for (const off of offs.splice(0)) off()
   }
   read()
 }
