@@ -19,6 +19,10 @@ vi.mock('@/lib/grokbots', async (orig) => ({
 import { useGrokBotsStore } from './grokbots'
 import { useConnectHostStore, type ConnectHost } from './connect-host'
 import { hostPool } from '@/lib/host-pool-instance'
+import { bootSessionEnd } from './session-end'
+
+// As the app does when it loads (boot-app-stores.ts).
+bootSessionEnd()
 
 const KEY = 'b.example.k2.dev'
 const list = { enabled: true, sendEnabled: true, installed: true, status: { reachable: true, busy: false, activeAgentId: null }, agents: [{ id: 'helper', name: 'Helper', needsYou: true }] }
