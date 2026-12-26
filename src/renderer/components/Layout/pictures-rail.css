@@ -185,9 +185,25 @@ html[data-style="glass"] [data-rail-slim] [data-scroll-edges] > [data-scroll-edg
 /* Active while slim: each row's picture and its number, side by side in the
    middle of the column, at the height it has in the open bar. The row is as
    wide as the rail to press. */
-/* Its line is the open bar's, across the whole column; folded, nothing is
-   under it here, so no line either. */
+/* Its line is the open bar's, across the whole column, but right above the
+   pictures: the room of the heading (30px) goes to the list, all but 4px
+   (picture-flight.ts moves the line). The bar's limits are less by as much, so
+   its pictures stay where they are. Folded, nothing is under the line here, so
+   there is none, and the list has all of it. */
+[data-rail-slim] [data-server-sidebar]:has(> [data-active-bar]) { --rail-active-gives: 26px; }
+[data-rail-slim] [data-server-sidebar]:has(> [data-active-bar][data-folded]) { --rail-active-gives: 30px; }
+[data-rail-slim] [data-active-bar] { max-height: calc(min(320px, 45%) - var(--rail-active-gives)); }
+[data-rail-inner] [data-active-bar] > button { height: 30px; }
+[data-rail-slim] [data-active-bar] > button {
+  height: calc(30px - var(--rail-active-gives));
+  padding-block: 0;
+  overflow: hidden;
+}
+[data-rail-slim] [data-server-sidebar] > [data-agents-nav-list] { min-height: calc(147px + var(--rail-active-gives, 0px)); }
+/* One held at the list's lower edge stands still as that edge moves. */
+[data-rail-slim] [data-agents-nav-list] [data-rail-joined] { bottom: calc(40px + var(--rail-active-gives, 0px)); }
 [data-rail-slim] [data-active-bar][data-folded] { border-color: transparent; }
+[data-line-flying] { border-top-color: transparent !important; }
 [data-rail-slim] [data-active-rows] { padding-inline: 0; }
 [data-rail-slim] [data-active-row] {
   width: calc(var(--rail-w) - 1px);
@@ -214,7 +230,8 @@ html[data-style="glass"] [data-rail-slim] [data-scroll-edges] > [data-scroll-edg
 }
 /* A window too short for all of it: the list keeps three pictures, Active
    gives way and scrolls. */
-[data-rail-inner] [data-server-sidebar] > [data-active-bar] { flex-shrink: 1; min-height: 53px; }
+[data-rail-inner] [data-server-sidebar] > [data-active-bar] { flex-shrink: 1; min-height: calc(53px - var(--rail-active-gives, 0px)); }
+[data-rail-inner] [data-server-sidebar] > [data-active-bar][data-folded] { min-height: 0; }
 
 /* A slim row's button is as wide as the rail, so its focus ring is whole
    (the words cut off, or the ring would go round them). It
@@ -258,6 +275,12 @@ html[data-style="glass"] [data-rail-slim] [data-scroll-edges] > [data-scroll-edg
 /* Slid out, Home's list may be shorter to scroll than it was over the rail's
    taller foot: it keeps the room to stay where it is (PicturesRail.tsx). */
 [data-rail-inner] [data-home-list] { margin-bottom: var(--rail-scroll-room, 0px); }
+/* And slim, the Server view's, taller by Active's heading. */
+[data-rail-slim] [data-agents-nav-list] [data-scroll-edges-list]::after {
+  content: '';
+  display: block;
+  height: var(--rail-scroll-room, 0px);
+}
 
 /* The unread dot on a slim picture: the tiles' plain dot, in the gap left of
    the picture: 2px clear of the row's bar, and clear of the needs-you ring

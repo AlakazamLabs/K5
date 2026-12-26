@@ -2459,4 +2459,205 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       expect(await normal.evaluate(() => document.querySelector('[data-pictures-rail]')!.getBoundingClientRect().width)).toBe(61)
       await normal.close()
     })
+
+  // ── The line over Active: right above its pictures slim, over its heading slid out ──
+
+  interface Band { lines: number[]; active: number[]; first: number; held: number[]; pics: Record<string, number>; edge: number; word: number }
+  /** What is drawn now: every line over Active that shows, and the pictures. */
+  const BAND_NOW = `(() => {
+    const y = (e) => Math.round(e.getBoundingClientRect().y * 100) / 100
+    const root = document.querySelector('[data-rail-inner]:not([data-picture-flight-still])')
+    const clear = (c) => /^(transparent|rgba\\(.*, 0\\))$/.test(c)
+    const strong = (e) => { let o = 1; for (let p = e; p && !p.hasAttribute('data-rail-box'); p = p.parentElement) o *= Number(getComputedStyle(p).opacity); return o }
+    const bars = Array.from(document.querySelectorAll('[data-active-bar]')).filter((b) => !clear(getComputedStyle(b).borderTopColor) && strong(b) > 0.02)
+    const flying = Array.from(document.querySelectorAll('[data-picture-flight-line]')).filter((b) => strong(b) > 0.02)
+    const pics = {}
+    for (const e of root.querySelectorAll('[data-agents-nav-list] [data-project-id] [data-agent-row-avatar], [data-nav-section-body] [data-project-id] [data-agent-row-avatar]')) {
+      const id = e.closest('[data-project-id]').getAttribute('data-project-id')
+      pics[id] = y(document.querySelector('[data-picture-flyer="' + id + '"]') ?? e)
+    }
+    const list = root.querySelector('[data-agents-nav-list]')
+    const button = root.querySelector('[data-active-bar] > button')
+    return {
+      lines: [...bars, ...flying].map(y),
+      active: Array.from(root.querySelectorAll('[data-active-avatar]')).map(y),
+      first: root.querySelector('[data-active-row]') ? y(root.querySelector('[data-active-row]')) : NaN,
+      held: Array.from(root.querySelectorAll('[data-rail-joined-agent]')).map((e) => pics[e.getAttribute('data-rail-joined-agent')]),
+      pics,
+      edge: list ? Math.round(list.getBoundingClientRect().bottom * 100) / 100 : NaN,
+      word: button && getComputedStyle(button).visibility !== 'hidden' ? strong(button) : 0,
+    }
+  })()`
+  const band = (page: Page): Promise<Band> => page.evaluate(BAND_NOW) as Promise<Band>
+  /** The slide stopped at `share` of its way; null lets it go on. */
+  const stopAt = (page: Page, share: number | null): Promise<void> =>
+    page.evaluate(async (share) => {
+      const rail = document.querySelector('[data-pictures-rail]')!
+      const moving = (): Animation[] => rail.getAnimations({ subtree: true }).filter((a) => Number(a.effect!.getComputedTiming().duration) < 1000)
+      if (share === null) return moving().forEach((a) => a.finish())
+      for (let i = 0; i < 60 && !document.querySelector('[data-picture-flight]'); i++) await new Promise((r) => requestAnimationFrame(r))
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const anims = moving()
+      const end = Math.max(...anims.map((a) => Number(a.effect!.getComputedTiming().endTime)))
+      for (const a of anims) {
+        a.pause()
+        a.currentTime = end * share
+      }
+    }, share)
+  const SHARES = Array.from({ length: 41 }, (_, i) => i / 40)
+  /** One slide, measured all the way. */
+  async function slide(page: Page, out: boolean): Promise<Band[]> {
+    if (out) await rest(page, 300)
+    else {
+      await page.mouse.move(700, 600)
+      await page.waitForFunction(() => !document.querySelector('[data-rail-open]'))
+    }
+    const seen: Band[] = []
+    for (const share of SHARES) {
+      await stopAt(page, share)
+      seen.push(await band(page))
+    }
+    await stopAt(page, null)
+    await settled(page)
+    return seen
+  }
+  /** Drawn once in every picture, and only ever going one way, from `a` to `b`. */
+  const glides = (seen: Band[], a: number, b: number): void => {
+    const what = JSON.stringify(seen.map((s) => s.lines))
+    for (const s of seen) expect(s.lines, what).toHaveLength(1)
+    const ys = seen.map((s) => s.lines[0])
+    expect(Math.abs(ys[0] - a), what).toBeLessThan(0.6)
+    expect(Math.abs(ys.at(-1)! - b), what).toBeLessThan(0.6)
+    for (let i = 1; i < ys.length; i++) expect((ys[i] - ys[i - 1]) * Math.sign(b - a), what).toBeGreaterThanOrEqual(-0.05)
+    expect(new Set(ys.map(Math.round)).size, what).toBeGreaterThan(4)
+  }
+  const still = (seen: Band[], from: Band, ids?: string[]): void => {
+    for (const s of seen) {
+      expect(s.active).toEqual(from.active)
+      for (const id of ids ?? []) expect(Math.abs(s.pics[id] - from.pics[id]), `${id}: ${JSON.stringify(seen.map((x) => x.pics[id]))}`).toBeLessThan(0.51)
+    }
+  }
+  const MANY = Array.from({ length: 13 }, (_, i) => `p${i + 1}`)
+  const scrollList = (page: Page, top: number): Promise<number> =>
+    page.evaluate(async (top) => {
+      const list = document.querySelector('[data-rail-inner] [data-agents-nav-list] [data-scroll-edges-list]')!
+      list.scrollTop = top
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      return list.scrollTop
+    }, top)
+
+  for (const style of ['terminal', 'glass'] as const)
+    for (const [what, active, height] of [['three active', ACTIVE, 800], ['many active', MANY, 800], ['many active in a short window', MANY, 500]] as const)
+      it(`guard: ${style}, ${what}: slim, the line stands right above Active's pictures; it glides up over the word and back, once, one way; no picture moves`, async () => {
+        const page = await open({ view: 'server', style, active: [...active] })
+        await page.setViewportSize({ width: 1200, height })
+        await page.waitForTimeout(200)
+        const slim = await band(page)
+        expect(slim.lines).toHaveLength(1)
+        expect(slim.first - slim.lines[0], JSON.stringify(slim)).toBeCloseTo(5, 0)
+        expect(Math.abs(slim.edge - slim.lines[0])).toBeLessThan(0.6)
+        const ids = Object.keys(slim.pics)
+        const out = await slide(page, true)
+        const open_ = await band(page)
+        expect(slim.lines[0] - open_.lines[0]).toBeCloseTo(26, 0)
+        expect(open_.word).toBe(1)
+        expect(slim.word).toBe(0)
+        glides(out, slim.lines[0], open_.lines[0])
+        still([...out, open_], slim, ids)
+        const back = await slide(page, false)
+        glides(back, open_.lines[0], slim.lines[0])
+        still([...back, await band(page)], slim, ids)
+        expect((await band(page)).lines).toEqual(slim.lines)
+        await page.close()
+      })
+
+  it('guard: turned round half way, the line goes back from where it stands, drawn once', async () => {
+    const page = await open({ view: 'server', active: ACTIVE })
+    const slim = await band(page)
+    await rest(page, 300)
+    await stopAt(page, 0.08)
+    const mid = await band(page)
+    expect(mid.lines[0]).toBeLessThan(slim.lines[0] - 2)
+    expect(mid.lines[0]).toBeGreaterThan(slim.lines[0] - 25)
+    const back = await slide(page, false)
+    glides(back, mid.lines[0], slim.lines[0])
+    still(back, slim)
+    await page.close()
+  })
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: with the agents as tiles the line glides the same, once, one way; Active's pictures stay`, async () => {
+      const page = await open({ view: 'server', style, tiles: true, active: ACTIVE })
+      const slim = await band(page)
+      const out = await slide(page, true)
+      const open_ = await band(page)
+      glides(out, slim.lines[0], open_.lines[0])
+      still([...out, open_], slim)
+      const back = await slide(page, false)
+      glides(back, open_.lines[0], slim.lines[0])
+      still(back, slim)
+      await page.close()
+    })
+
+  it('guard: a list scrolled to its end, slid out, stays where it is as it folds, and out again', async () => {
+    const page = await open({ view: 'server', active: ACTIVE, agents: 40 })
+    await rest(page, 300)
+    await settled(page)
+    await page.evaluate(() => (window as unknown as { select: (id: string) => void }).select('p38'))
+    const top = await scrollList(page, 99999)
+    expect(top).toBeGreaterThan(100)
+    const from = await band(page)
+    const ids = ['p39', 'p38', 'p37']
+    const back = await slide(page, false)
+    still([...back, await band(page)], from, ids)
+    const out = await slide(page, true)
+    still([...out, await band(page)], from, ids)
+    await page.close()
+  })
+
+  for (const style of ['terminal', 'glass'] as const)
+    it(`guard: ${style}: one that needs you, held at the list's lower edge, stands still as the line glides`, async () => {
+      const page = await open({ view: 'server', style, active: ACTIVE, pins: 12, away: ['p12', 'p13'] })
+      await page.setViewportSize({ width: 1200, height: 560 })
+      await ask(page, ['p13'])
+      await page.waitForTimeout(500)
+      const slim = await band(page)
+      expect(slim.held).toHaveLength(1)
+      // Held: over the pins it would stand under.
+      expect(slim.held[0]).toBeLessThan(slim.edge)
+      expect(slim.pics.p11).toBeGreaterThan(slim.held[0])
+      const out = await slide(page, true)
+      for (const s of out) expect(Math.abs(s.held[0] - slim.held[0]), JSON.stringify(out.map((x) => x.held))).toBeLessThan(0.51)
+      const back = await slide(page, false)
+      for (const s of back) expect(Math.abs(s.held[0] - slim.held[0]), JSON.stringify(back.map((x) => x.held))).toBeLessThan(0.51)
+      await page.close()
+    })
+
+  it("guard: Active folded: slim, the list has its room and there is no line; slid out, the line and the word are there", async () => {
+    const page = await open({ view: 'server', active: ACTIVE, collapsed: false })
+    await page.click('[data-active-bar] > button')
+    await page.evaluate(() => (window as unknown as { collapse: (on: boolean) => void }).collapse(true))
+    await page.mouse.move(700, 600)
+    await page.waitForTimeout(900)
+    const foot = (): Promise<number> => page.evaluate(() => document.querySelector('[data-rail-inner] [data-server-sidebar] > [data-nav-footer]')!.getBoundingClientRect().top)
+    const slim = await band(page)
+    expect(slim.lines).toEqual([])
+    expect((await foot()) - slim.edge).toBeLessThan(2)
+    const out = await slide(page, true)
+    for (const s of out) expect(s.lines.length).toBeLessThanOrEqual(1)
+    const open_ = await band(page)
+    expect(open_).toMatchObject({ word: 1 })
+    expect(open_.lines).toHaveLength(1)
+    expect((await foot()) - open_.lines[0]).toBeCloseTo(31, 0)
+    still(out, slim, ['p0', 'p4'])
+    await page.close()
+  })
+
+  it('guard: reduced motion: the line is at its new place at once, drawn once', async () => {
+    const page = await open({ view: 'server', active: ACTIVE, reduced: true })
+    const slim = await band(page)
+    const out = await slide(page, true)
+    for (const s of out) expect(s.lines.map((y) => Math.round(slim.lines[0] - y))).toEqual([26])
+    await page.close()
+  })
 })

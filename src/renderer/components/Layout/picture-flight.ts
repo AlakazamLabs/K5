@@ -28,6 +28,10 @@
 // It goes round them, down the free lane beside that column, and in or out of
 // the lane while the others stand still.
 //
+// The line over Active stands right above its pictures slim, and over its
+// heading slid out: it is drawn once, on its own, and glides between the two
+// with the list's edge.
+//
 // Turned round half way, `take` reads the travelling copies where they are,
 // so the next move starts exactly there. With reduced motion nothing moves:
 // the two layouts cross-fade. Everything it adds is hidden from screen
@@ -195,6 +199,16 @@ const OPEN_BAND = '[data-agent-row][aria-current="true"], [data-active-row][data
 /** And the waiting ones', whose bar does. */
 const BAND = `${OPEN_BAND}, [data-agent-row][data-needs-you]`
 const BAND_FLYING = 'data-band-flying'
+/** Active, whose top border is the line that closes the list. */
+const ACTIVE = '[data-active-bar]'
+const LINE_FLYING = 'data-line-flying'
+
+/** Active's line: its place, its colour, and how much of it shows. */
+interface Line {
+  box: Box
+  color: string
+  shown: number
+}
 
 interface From {
   box: Box
@@ -254,6 +268,8 @@ export class PictureFlight {
   /** By owner, with the row's copy in `still`. */
   private wasBands = new Map<string, { box: Box; copy: Element | undefined }>()
   private bands: HTMLElement | null = null
+  private wasLine: Line | null = null
+  private line: HTMLElement | null = null
   private anims: Animation[] = []
   private turn = 0
 
@@ -327,6 +343,34 @@ export class PictureFlight {
     this.bands = layer
   }
 
+  /** Active's line as it is drawn now: on its way, else the bar's own. */
+  private lineNow(inner: HTMLElement, host: DOMRect, scale: number): Line | null {
+    const bar = inner.querySelector(ACTIVE)
+    if (!bar) return null
+    const s = getComputedStyle(this.line ?? bar)
+    if (this.line) return { box: this.box(this.line, host, scale), color: s.backgroundColor, shown: Number(s.opacity) }
+    const none = /^(transparent|rgba\(.*, 0\))$/.test(s.borderTopColor)
+    return { box: { ...this.box(bar, host, scale), height: parseFloat(s.borderTopWidth) || 0 }, color: s.borderTopColor, shown: none ? 0 : 1 }
+  }
+
+  /** That line once, from where it was to where it is now. */
+  private flyLine(o: { inner: HTMLElement; still: HTMLElement; layer: HTMLElement; now: Line | null; timing: KeyframeAnimationOptions | null }): Animation[] {
+    const [was, now] = [this.wasLine, o.now]
+    if (!was || !now || (was.shown === 0 && now.shown === 0)) return []
+    for (const root of [o.inner, o.still]) root.querySelector(ACTIVE)?.setAttribute(LINE_FLYING, '')
+    const wide = now.box.width > was.box.width ? now.box : was.box
+    const line = document.createElement('div')
+    line.setAttribute('data-picture-flight-line', '')
+    Object.assign(line.style, {
+      position: 'absolute', left: `${wide.left}px`, top: `${now.box.top}px`, width: `${wide.width}px`, height: `${now.box.height}px`,
+      background: now.shown > 0 ? now.color : was.color, opacity: `${now.shown}`,
+    })
+    o.layer.appendChild(line)
+    this.line = line
+    if (!o.timing) return []
+    return [line.animate([{ transform: `translateY(${was.box.top - now.box.top}px)`, opacity: was.shown }, { transform: 'none', opacity: now.shown }], o.timing)]
+  }
+
   /** The list's edges, in from the host's top and bottom (CSS px). */
   private cut(inner: HTMLElement, host: DOMRect, scale: number): [number, number] {
     const r = inner.querySelector(LISTS)?.getBoundingClientRect()
@@ -342,6 +386,7 @@ export class PictureFlight {
     const scale = boxScale()
     this.wasWide = (this.panel()?.getBoundingClientRect().width ?? 0) / scale
     this.wasCut = this.cut(inner, hostBox, scale)
+    this.wasLine = this.lineNow(inner, hostBox, scale)
     const bands = this.bandRows(inner)
     this.wasBands = new Map(bands.map((el) => [pictureOwner(el) ?? '', { box: this.box(el, hostBox, scale), copy: undefined }]))
     const from = new Map<string, From>()
@@ -410,6 +455,7 @@ export class PictureFlight {
     const boxes = now.map(([, el]) => this.box(el, hostBox, scale))
     const sizes = now.map(([, el]) => this.widthOf(el, scale))
     const [cutFrom, cutTo] = [this.wasCut, this.cut(inner, hostBox, scale)]
+    const lineNow = this.lineNow(inner, hostBox, scale)
     const panel = o.move ? this.panel() : null
     const wide = panel ? panel.getBoundingClientRect().width / scale : 0
     const whole = inner.offsetWidth - Math.min(wide, this.wasWide)
@@ -478,6 +524,12 @@ export class PictureFlight {
     if (o.quick && o.move) this.standBands(inner, hostBox, scale)
     host.appendChild(layer)
     this.layer = layer
+    // With the list's edge.
+    const edge = timing(o.folding ? plan.upDown : plan.across)
+    const line = this.flyLine({ inner, still, layer, now: lineNow, timing: o.move ? edge : null })
+    // What only the taller list showed goes under the line, never across it.
+    const less = cutTo[1] - cutFrom[1]
+    const under = o.quick && o.move && less > 0 ? still.querySelector(LISTS) : null
     const copies = still.querySelectorAll('*')
     for (const [i, top] of this.scrolled) if (copies[i]) copies[i].scrollTop = top
     const wasWide = this.wasWide
@@ -488,7 +540,9 @@ export class PictureFlight {
     this.anims = [
       ...field(inner).map((el) => el.animate([{ clipPath: shut }, { clipPath: grown }], timing(plan.wordsIn))),
       ...field(still).map((el) => el.animate([{ clipPath: grown }, { clipPath: shut }], timing(plan.wordsOut, fast.easing))),
-      list.animate([{ clipPath: cutOff(cutFrom) }, { clipPath: cutOff(cutTo) }], timing(o.folding ? plan.upDown : plan.across)),
+      list.animate([{ clipPath: cutOff(cutFrom) }, { clipPath: cutOff(cutTo) }], edge),
+      ...line,
+      ...(under ? [under.animate([{ clipPath: cutOff([0, 0]) }, { clipPath: cutOff([0, less]) }], edge)] : []),
       ...start.map((go) => go()),
       still.animate([{ opacity: still.style.opacity }, { opacity: 0 }], timing(plan.wordsOut, fast.easing)),
       inner.animate([{ opacity: 0 }, { opacity: 1 }], timing(o.move ? plan.wordsIn : { delay: 0, duration: slow.duration })),
@@ -521,6 +575,8 @@ export class PictureFlight {
     this.layer = null
     this.bands?.remove()
     this.bands = null
+    this.line = null
+    this.inner()?.querySelector(ACTIVE)?.removeAttribute(LINE_FLYING)
     // Its own band back at once: its colour transition stays out of it.
     this.inner()?.querySelectorAll<HTMLElement>(`[${BAND_FLYING}]`).forEach((el) => {
       el.setAttribute('data-band-landed', '')

@@ -356,7 +356,7 @@ export function PicturesRail({
       if (slot && list) {
         slot.style.setProperty('--rail-scroll-room', '0px')
         const short = scrolled.current - (list.scrollHeight - list.clientHeight)
-        if (open && short > 0) slot.style.setProperty('--rail-scroll-room', `${Math.ceil(short)}px`)
+        if (short > 0) slot.style.setProperty('--rail-scroll-room', `${Math.ceil(short)}px`)
         list.scrollTop = scrolled.current
       }
       if (!open) showSelected()

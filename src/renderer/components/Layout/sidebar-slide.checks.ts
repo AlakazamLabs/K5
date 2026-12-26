@@ -322,7 +322,7 @@ export function sidebarSlideSuite(engine: 'chromium' | 'webkit'): void {
         })
 
     for (const style of ['hidden', 'pictures'] as const) {
-      it(`guard: the Server view, ${style}: slid out under a resting pointer it takes no keys from a Browser page under it; pressed in, K5's page takes the window's keys, once`, async () => {
+      it(`guard: the Server view, ${style}: slid out under a resting pointer it takes no keys from a Browser page under it; pressed in, the app's page takes the window's keys, once`, async () => {
         const { page, errors } = await openSlide(browser, a, SLIDE_VIEWS[1], { style, collapsed: true })
         const taken = (): Promise<number> => page.evaluate(() => (window as unknown as { asked: string[] }).asked.filter((c) => c === 'ui_webview_make_first_responder').length)
         const x = style === 'hidden' ? 4 : 30
