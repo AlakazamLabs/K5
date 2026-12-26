@@ -34,6 +34,7 @@ export interface WebWindow {
   isMinimized: () => Promise<boolean>
   isVisible: () => Promise<boolean>
   scaleFactor: () => Promise<number>
+  innerPosition: () => Promise<{ x: number; y: number }>
   innerSize: () => Promise<{ width: number; height: number }>
   outerSize: () => Promise<{ width: number; height: number }>
   theme: () => Promise<'light' | 'dark' | null>
@@ -124,6 +125,10 @@ function makeWindow(label = 'main'): WebWindow {
     async scaleFactor(): Promise<number> {
       return typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
     },
+    /** The page's own origin: a browser page isn't told where it stands. */
+    async innerPosition(): Promise<{ x: number; y: number }> {
+      return { x: 0, y: 0 }
+    },
     async innerSize(): Promise<{ width: number; height: number }> {
       return {
         width: typeof window !== 'undefined' ? window.innerWidth : 0,
@@ -158,6 +163,17 @@ export function getCurrent(): WebWindow {
 /** No multi-window support in the web client. */
 export async function getAllWindows(): Promise<WebWindow[]> {
   return [current]
+}
+
+/** A browser page can't ask where the pointer is: callers take the refusal
+ *  as "not known" (lib/desktop-mode/window-cursor.ts). */
+export async function cursorPosition(): Promise<{ x: number; y: number }> {
+  throw new Error('cursorPosition: not in a browser')
+}
+
+/** Nor which display is the primary one. */
+export async function primaryMonitor(): Promise<{ scaleFactor: number } | null> {
+  return null
 }
 
 /**
