@@ -1,6 +1,6 @@
 // The top row of the open sidebar, in Home and in the Server view alike: a
 // name with its agent count as a small tag right after it, then "…" and «
-// (collapse the nav). The row is the shared tab-strip height
+// (collapse the nav); over the page » comes first instead (keep it open). The row is the shared tab-strip height
 // (`TAB_STRIP_HEIGHT`), so its edges line up with the room's tab bar and the
 // drawers' strips. Both buttons are the drawers' header icon buttons
 // (`DrawerHeaderButton`) in their 'glyph' shape, edge to edge: the full row
@@ -63,8 +63,11 @@ export function NavHeader({
 } & Record<`data-${string}`, string>): React.JSX.Element {
   const tip = useTip()
   const { label, onClick, ...moreAttrs } = more
+  // Over the page, » comes first, where the pictures rail has its own.
+  const over = useSidebarStore((s) => s.isCollapsed)
   return (
-    <div className={`flex ${TAB_STRIP_HEIGHT} w-full flex-shrink-0 items-stretch gap-2 border-b border-[var(--color-border)] pl-3`} data-nav-header="" {...rest}>
+    <div className={`flex ${TAB_STRIP_HEIGHT} w-full flex-shrink-0 items-stretch gap-2 border-b border-[var(--color-border)] ${over ? 'pl-[22px]' : 'pl-3'}`} data-nav-header="" {...rest}>
+      {over && <NavCollapseHeaderButton />}
       {/* The label takes the room; the count tag sits right after the name
           and never shrinks, so a long name truncates first. */}
       <span className="flex min-w-0 flex-1 items-center gap-1.5" data-picker-label="">
@@ -78,7 +81,7 @@ export function NavHeader({
           <EllipsisIcon size={K2_ICON_PX} strokeWidth={K2_ICON_STROKE} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true" focusable="false" />
         </RailGlyph>
       </DrawerHeaderButton>
-      <NavCollapseHeaderButton />
+      {!over && <NavCollapseHeaderButton />}
     </div>
   )
 }

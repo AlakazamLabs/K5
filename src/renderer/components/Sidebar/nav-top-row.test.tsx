@@ -244,6 +244,8 @@ describe('the Agents nav top row is the tab strip height', () => {
       expect(header.querySelector('[data-group-count]')!.textContent).toBe('4')
       expect(header.querySelector('[data-agent-settings-open]')!.getAttribute('aria-label')).toBe('Agent settings')
       expect(container.querySelector('[data-nav-top-row]')).toBeNull()
+      // » first, then the name and count, "…" at the far right.
+      expect(Array.from(header.children).map((c) => c.getAttribute('aria-label') ?? c.textContent)).toEqual(['Open workspaces sidebar', 'Agents4', 'Agent settings'])
       useSettingsStore.setState({ settingsOpen: false, activeSection: 'general', projectsPage: null })
       fireEvent.click(header.querySelector('[data-agent-settings-open]')!)
       expect(useSettingsStore.getState()).toMatchObject({ settingsOpen: true, activeSection: 'projects', projectsPage: 'list' })
