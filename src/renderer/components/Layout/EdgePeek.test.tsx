@@ -20,6 +20,9 @@ const boxes = vi.hoisted(() => ({
   area: { left: 0, top: 0, width: 900, height: 800 },
 }))
 
+// K5's page taking the window's keys from a Browser page (peek-keys.ts).
+const native = vi.hoisted(() => ({ calls: [] as string[] }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: async (cmd: string) => (native.calls.push(cmd), true) }))
 vi.mock('./NavTile', () => ({
   NavTile: forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(function NavTile(props, ref) {
     return <div ref={ref} data-nav-tile="" {...props} />
@@ -77,6 +80,7 @@ function rectOf(b: { left: number; top: number; width: number; height: number })
 
 beforeEach(() => {
   vi.useFakeTimers()
+  native.calls = []
   strips.calls = []
   names.value = ''
   Object.assign(env, { front: true, reduced: false, zoom: 1, scale: 1, modal: false })
@@ -712,3 +716,35 @@ describe('EdgePeek: the strip cut out of Browser pages', () => {
     expect(lastStrip()).toMatchObject({ x: 0, y: 40, width: 8, height: 700 })
   })
 })
+
+describe('EdgePeek: the keys over a live Browser page', () => {
+  const taken = (): number => native.calls.filter((c) => c === 'ui_webview_make_first_responder').length
+
+  it('guard: slid out under a resting pointer it takes no keys from the page; pressed in, it takes them once', () => {
+    peek()
+    openIt()
+    expect(taken()).toBe(0)
+    const row = document.querySelector('[data-edge-peek-box] [data-project-id="p2"]') as HTMLElement
+    act(() => {
+      fireEvent.pointerDown(row)
+      fireEvent.pointerDown(row)
+    })
+    expect(taken()).toBe(1)
+  })
+
+  it('guard: closed and opened again, a press takes them again', () => {
+    peek()
+    openIt()
+    act(() => {
+      fireEvent.pointerDown(document.querySelector('[data-edge-peek-box] [data-plain]') as HTMLElement)
+    })
+    esc()
+    expectClosed()
+    openIt()
+    act(() => {
+      fireEvent.pointerDown(document.querySelector('[data-edge-peek-box] [data-plain]') as HTMLElement)
+    })
+    expect(taken()).toBe(2)
+  })
+}
+)

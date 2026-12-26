@@ -32,6 +32,9 @@
 //     leaves it (edge-peek.ts). A press on the rail's empty space slides it
 //     out (touch and pens too). Focus from the keyboard slides it out; Esc
 //     puts it back, focus on a picture.
+//   - Pressed, or with keyboard focus in it, it takes the window's keys from
+//     a live Browser page under it (peek-keys.ts); only slid out under a
+//     resting pointer, it doesn't.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { EDGE_PEEK_Z, EdgePeekController, HOLD_FOCUS } from './edge-peek'
@@ -42,6 +45,7 @@ import { RailPinButton } from './ShowSidebarButton'
 import { JoinedContext, PicturesRailContext } from './pictures-rail-context'
 import { useJoinedAgents } from './joined-agents'
 import { PictureFlight, pictureOwner } from './picture-flight'
+import { PeekKeys } from './peek-keys'
 import { overlayClaims, subscribeOverlayClaims, useBrowserOverlay } from '@/lib/browser-overlay'
 import { announceDesktopWindowMoved } from '@/lib/desktop-mode/window-moved'
 import { useDesktopOnScreen } from '@/lib/desktop-mode/on-screen'
@@ -167,6 +171,13 @@ export function PicturesRail({
   const joined = useJoinedAgents({ on: view === 'server', busy: pointerIn || keysIn, still: reduced })
   const [arrive] = useState(() => fromOpen && !reduced)
   const [open, setOpen] = useState(arrive)
+  // Used (pressed, or keyboard focus in it), it takes the keys from a live
+  // Browser page under it (peek-keys.ts); slid out under a resting pointer,
+  // it doesn't. Asked again after each closing.
+  const [peekKeys] = useState(() => new PeekKeys())
+  useEffect(() => {
+    if (!open) peekKeys.closed()
+  }, [open, peekKeys])
   // Sliding either way: drawn over the page until it has settled.
   const [moving, setMoving] = useState(arrive)
   const [flight] = useState(() => new PictureFlight(() => hostRef.current, () => innerRef.current, () => panelRef.current))
@@ -486,6 +497,7 @@ export function PicturesRail({
           onDrop={() => ctl.zoneLeave()}
           onPointerDownCapture={(e) => {
             if (!isOwn(e)) return
+            peekKeys.used()
             const a = aim.current
             aim.current = null
             aimed.current = a && e.button === 0 && e.pointerType !== 'touch' && performance.now() <= a.until ? a.owner : null
@@ -510,6 +522,7 @@ export function PicturesRail({
             const keys = focusIsVisible(e.target)
             setKeysIn(keys)
             if (quietFocus.current || !keys) return
+            peekKeys.used()
             // The arrows along the upright group icons stay among them.
             const along = e.relatedTarget instanceof Element && e.relatedTarget.closest('[role="toolbar"]') === e.target.closest('[role="toolbar"]') && !!e.target.closest('[role="toolbar"]')
             if (ctl.open) ctl.hold(HOLD_FOCUS, true)

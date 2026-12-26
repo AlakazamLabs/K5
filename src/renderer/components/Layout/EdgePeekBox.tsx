@@ -4,6 +4,8 @@
 //
 //   - The pointer over it, or a drag and drop over it, keeps it open; a
 //     pointer (not a finger) leaving it starts the close.
+//   - Pressed, or with keyboard focus in it, it takes the window's keys from
+//     a live Browser page under it (peek-keys.ts); only slid out, it doesn't.
 //   - Focus anywhere in it keeps it open (Tab through it with the pointer
 //     elsewhere).
 //   - A click on an agent switches, and it stays until the pointer leaves it
@@ -13,11 +15,12 @@
 //     the edge is a press in it.
 //   - Closing, it is inert and takes no pointer: nothing invisible blocks.
 
-import { type ReactNode, type RefObject } from 'react'
+import { useState, type ReactNode, type RefObject } from 'react'
 import { NavTile } from './NavTile'
 import { GapEdgeLayer } from './GapEdge'
 import { HOLD_FOCUS, type EdgePeekController } from './edge-peek'
 import { isAgentPick, usePeekDrag } from './peek-hooks'
+import { PeekKeys, keyboardFocus } from './peek-keys'
 
 export function PeekBox({
   boxRef,
@@ -43,6 +46,10 @@ export function PeekBox({
 }): React.JSX.Element {
   // A drag over it (a file, an agent) counts as the pointer over it.
   const drag = usePeekDrag(ctl)
+  // Used (pressed, or keyboard focus in it), it takes the keys from a live
+  // Browser page under it; slid out under a resting pointer, it doesn't.
+  // One box is one opening.
+  const [keys] = useState(() => new PeekKeys())
   return (
     <div
       ref={boxRef}
@@ -57,7 +64,11 @@ export function PeekBox({
         if (e.pointerType !== 'touch') ctl.panelLeave()
       }}
       {...drag}
-      onFocus={() => ctl.hold(HOLD_FOCUS, true)}
+      onPointerDownCapture={() => keys.used()}
+      onFocus={(e) => {
+        if (keyboardFocus(e.target)) keys.used()
+        ctl.hold(HOLD_FOCUS, true)
+      }}
       onBlur={(e) => ctl.hold(HOLD_FOCUS, !!e.relatedTarget && !!boxRef.current?.contains(e.relatedTarget as Node))}
       onClick={(e) => {
         if (isAgentPick(e.target)) ctl.picked(mouse.current)

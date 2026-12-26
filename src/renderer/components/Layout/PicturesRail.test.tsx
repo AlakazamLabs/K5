@@ -11,6 +11,9 @@ import { forwardRef } from 'react'
 import { createPortal } from 'react-dom'
 
 const env = vi.hoisted(() => ({ front: true, modal: false, expand: vi.fn(), resizing: false }))
+// K5's page taking the window's keys from a Browser page (peek-keys.ts).
+const native = vi.hoisted(() => ({ calls: [] as string[] }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: async (cmd: string) => (native.calls.push(cmd), true) }))
 vi.mock('./NavTile', () => ({
   NavTile: forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(function NavTile(props, ref) {
     return <div ref={ref} data-nav-tile="" {...props} />
@@ -90,6 +93,7 @@ beforeEach(() => {
   Object.assign(env, { front: true, modal: false, resizing: false })
   env.expand.mockReset()
   picked.mockReset()
+  native.calls = []
   useProjectsStore.setState({ activeWorkspaceId: 'w1' } as never)
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     const w = this.hasAttribute('data-pictures-rail') ? PICTURES_RAIL_PX : 0
@@ -433,5 +437,24 @@ describe('PicturesRail: what it tells the app', () => {
     expect(document.querySelector('[data-aside]')).not.toBeNull()
     rest()
     expect(document.querySelector('[data-aside]')).toBeNull()
+  })
+})
+
+describe('PicturesRail: the keys over a live Browser page', () => {
+  const taken = (): number => native.calls.filter((c) => c === 'ui_webview_make_first_responder').length
+
+  it('guard: slid out under a resting pointer it takes no keys from the page; pressed, it takes them once per opening', async () => {
+    render(<Rail />)
+    rest()
+    expect(isOpen()).toBe(true)
+    expect(taken()).toBe(0)
+    act(() => {
+      fireEvent.pointerDown(panel())
+      fireEvent.pointerDown(panel())
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(taken()).toBe(1)
   })
 })

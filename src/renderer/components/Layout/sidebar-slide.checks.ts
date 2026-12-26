@@ -17,6 +17,8 @@
 // - Closed under a resting pointer, it doesn't come back out until the
 //   pointer has left and come back.
 // - With Reduce Motion, at once.
+// - Over a live Browser page (peek-keys.ts): slid out under a resting
+//   pointer it takes no keys; pressed in, K5's page takes the window's keys.
 
 import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -194,7 +196,13 @@ export async function openSlide(
   await page.setContent(`<!doctype html><html data-style="${look}" data-scheme="${scheme}" data-palette="${palette}"><head><style>html,body,#root{height:100%;margin:0} ${a.css}</style></head><body><div id="root"></div></body></html>`)
   await page.evaluate(() => {
     const never = (): Promise<never> => new Promise(() => {})
-    Object.assign(window, { __TAURI_INTERNALS__: { invoke: never, transformCallback: () => 0, metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } } }, fetch: never })
+    // Every native command asked for is written down (it never answers).
+    const asked: string[] = []
+    const invoke = (cmd: string): Promise<never> => {
+      asked.push(cmd)
+      return never()
+    }
+    Object.assign(window, { asked, __TAURI_INTERNALS__: { invoke, transformCallback: () => 0, metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } } }, fetch: never })
   })
   await page.addScriptTag({ content: a.script })
   await page.evaluate((m) => (window as unknown as { mountSlide: (m: unknown) => void }).mountSlide(m), { view: v.view, tiles: v.tiles, desktop: v.desktop, style: o.style, collapsed: o.collapsed, paragraphs: o.paragraphs ?? 400 })
@@ -314,6 +322,34 @@ export function sidebarSlideSuite(engine: 'chromium' | 'webkit'): void {
         })
 
     for (const style of ['hidden', 'pictures'] as const) {
+      it(`guard: the Server view, ${style}: slid out under a resting pointer it takes no keys from a Browser page under it; pressed in, K5's page takes the window's keys, once`, async () => {
+        const { page, errors } = await openSlide(browser, a, SLIDE_VIEWS[1], { style, collapsed: true })
+        const taken = (): Promise<number> => page.evaluate(() => (window as unknown as { asked: string[] }).asked.filter((c) => c === 'ui_webview_make_first_responder').length)
+        const x = style === 'hidden' ? 4 : 30
+        await page.mouse.move(700, 400, { steps: 3 })
+        await page.mouse.move(x, 400, { steps: 4 })
+        await page.waitForTimeout(40)
+        await page.mouse.move(x, 401)
+        await page.waitForFunction(() => !!document.querySelector('[data-edge-peek-panel][data-shown], [data-rail-open]'))
+        await page.waitForTimeout(400)
+        expect(await taken(), 'only slid out').toBe(0)
+        // A press in it, where nothing else happens (its top row's name).
+        const at = await page.evaluate(() => {
+          const el = document.querySelector('[data-edge-peek-box] [data-picker-name], [data-rail-panel] [data-picker-name]') ?? document.querySelector('[data-edge-peek-panel], [data-rail-panel]')!
+          const b = el.getBoundingClientRect()
+          return { x: b.left + Math.min(20, b.width / 2), y: b.top + b.height / 2 }
+        })
+        await page.mouse.move(at.x, at.y)
+        await page.mouse.down()
+        await page.mouse.up()
+        await page.mouse.down()
+        await page.mouse.up()
+        await page.waitForTimeout(100)
+        expect(await taken(), 'pressed in').toBe(1)
+        expect(errors).toEqual([])
+        await page.close()
+      })
+
       it(`guard: the Server view, ${style}: pressed again half way, it turns round from where it is and ends pinned open`, async () => {
         const { page, errors } = await openSlide(browser, a, SLIDE_VIEWS[1], { style, collapsed: false })
         const r = await page.evaluate(async () => {
