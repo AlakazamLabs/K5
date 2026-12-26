@@ -61,6 +61,8 @@ import {
   writeStoredTextGamma,
 } from '@/lib/text-gamma'
 import { STOPLIGHT_SPACER_VAR, createTrafficLightController } from '@/lib/traffic-lights'
+import { onWindowButtonFacts, windowButtonFacts, windowButtonsHidden } from '@/lib/desktop-mode/window-buttons'
+import { useMacFullscreenStore } from '@/lib/mac-fullscreen'
 import { createWindowCornerController } from '@/lib/window-corners'
 
 // ── localStorage mirror keys (dotted convention, see index.html) ─────
@@ -354,6 +356,15 @@ const trafficLights = createTrafficLightController({
       // App.tsx sets this with documentElement.style.zoom (Cmd+= / Cmd+-).
       zoom: (window as { __k2Zoom?: number }).__k2Zoom,
       zen: zenTrafficLights(),
+      // The buttons go with Desktop mode's Hidden sidebar (never in full
+      // screen or while moving into or out of it; Zen's own setting wins,
+      // in the command).
+      hidden: windowButtonsHidden({
+        mac: true,
+        ...windowButtonFacts(),
+        fullscreen: useMacFullscreenStore.getState().on || useMacFullscreenStore.getState().moving,
+        zenHidden: null,
+      }),
     }
   },
   apply: (cmd) => {
@@ -371,6 +382,19 @@ const trafficLights = createTrafficLightController({
 function syncTrafficLights(): void {
   if (typeof document === 'undefined' || typeof navigator === 'undefined') return
   trafficLights.syncIfChanged()
+}
+
+// Desktop mode's Hidden sidebar came or went, or full screen changed: the
+// buttons follow (desktop-mode/window-buttons).
+onWindowButtonFacts(() => syncTrafficLights())
+useMacFullscreenStore.subscribe(() => syncTrafficLights())
+// The page going (a reload, a window closing): never leave the window
+// without its buttons while the next page loads; it says again once it runs.
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    if (typeof navigator === 'undefined' || !navigator.platform.toLowerCase().includes('mac')) return
+    trafficLights.showNow()
+  })
 }
 
 /**

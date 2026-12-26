@@ -15,6 +15,7 @@
 // and `[data-call-tile-area]` are the same elements as today.
 
 import { desktopLightsPlace } from './DesktopWindowButtons'
+import { getDesktopChrome } from '@/lib/desktop-chrome'
 import './desktop-mode.css'
 
 export { DesktopBottomBar } from './DesktopBottomBar'
@@ -31,4 +32,12 @@ export const DESKTOP_ROW_CLASS = 'flex-1 overflow-hidden gap-[var(--gap-pane)]'
  *  needs no `:has()`. */
 export function hasDesktopSidebarTop(): boolean {
   return desktopLightsPlace() === 'sidebar'
+}
+
+/** Do the window's buttons go with the Hidden sidebar on this platform
+ *  (macOS's native ones: they hide while it is away)? Linux's own keep their
+ *  strip, Windows' their top right. Layout marks the shell with it
+ *  (`data-lights-away`). */
+export function desktopLightsAway(): boolean {
+  return getDesktopChrome().trafficLightSpacer
 }

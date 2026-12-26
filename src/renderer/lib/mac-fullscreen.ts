@@ -56,7 +56,18 @@ export const SETTLED_ON_MS = 1000
  *  full screen (payload "will-enter" or "will-exit"). */
 export const FULLSCREEN_MOVE_EVENT = 'mac-fullscreen-move'
 
-export const useMacFullscreenStore = create<{ on: boolean }>(() => ({ on: false }))
+/** `on`: in macOS full screen. `moving`: macOS is moving the window into
+ *  or out of it (from the app's word or the first sign, until the answer
+ *  settles): the window's buttons must stay (desktop-mode/window-buttons). */
+export const useMacFullscreenStore = create<{ on: boolean; moving: boolean }>(() => ({ on: false, moving: false }))
+/** On <html> while moving into or out of full screen. */
+export const MAC_FULLSCREEN_MOVING_ATTR = 'data-mac-fullscreen-moving'
+
+function setMoving(moving: boolean): void {
+  if (useMacFullscreenStore.getState().moving === moving) return
+  useMacFullscreenStore.setState({ moving })
+  if (typeof document !== 'undefined') document.documentElement.toggleAttribute(MAC_FULLSCREEN_MOVING_ATTR, moving)
+}
 
 /** React: this window is in macOS full screen. */
 export function useMacFullscreen(): boolean {
@@ -114,6 +125,9 @@ export function startMacFullscreenWatch(): void {
     void answer.then((on) => {
       if (n !== asked) return
       if (on === true && leaving && !last) return
+      // Settled: entered (true) or left (false), or the last look. A look
+      // while nothing is moving changes nothing of this.
+      if (leaving || on === true || last) setMoving(false)
       leaving = false
       setMacFullscreen(on === true)
     }).catch(refused)
@@ -129,6 +143,7 @@ export function startMacFullscreenWatch(): void {
   const leave = (): void => {
     if (leaving || !useMacFullscreenStore.getState().on) return
     leaving = true
+    setMoving(true)
     snapBack()
   }
   // A page resize: settled in full screen, it is the first sign of leaving
@@ -141,6 +156,7 @@ export function startMacFullscreenWatch(): void {
   // exit: the last look still says full screen, and the room goes again.
   const moving = (what: unknown): void => {
     if (what === 'will-exit') leave()
+    else if (what === 'will-enter' && !useMacFullscreenStore.getState().on) setMoving(true)
     settleAsk()
   }
   window.addEventListener('resize', resized)
@@ -182,9 +198,10 @@ export function __resetMacFullscreenForTests(): void {
   stop?.()
   stop = null
   onSince = 0
-  useMacFullscreenStore.setState({ on: false })
+  useMacFullscreenStore.setState({ on: false, moving: false })
   if (typeof document !== 'undefined') {
     document.documentElement.removeAttribute(MAC_FULLSCREEN_ATTR)
     document.documentElement.removeAttribute(MAC_FULLSCREEN_SNAP_ATTR)
+    document.documentElement.removeAttribute(MAC_FULLSCREEN_MOVING_ATTR)
   }
 }

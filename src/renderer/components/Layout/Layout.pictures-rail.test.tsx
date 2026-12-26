@@ -16,7 +16,7 @@ vi.mock('../TopBar/TopBar', () => ({
   TopBarRightCluster: () => <div data-testid="bar-right" />,
 }))
 vi.mock('@/components/DesktopMode/DesktopDockHost', () => ({ DesktopDockHost: () => <nav data-testid="dock" /> }))
-vi.mock('@/components/DesktopMode/DesktopOverview', () => ({ DesktopOverviewControl: () => null }))
+vi.mock('@/components/DesktopMode/DesktopOverview', () => ({ DesktopOverviewControl: () => null, useDesktopOverviewStore: (sel: (s: { open: boolean }) => unknown) => sel({ open: false }) }))
 vi.mock('@/components/DesktopMode/window-desktop', () => ({ useWindowDesktop: () => ({ room: null, key: null }) }))
 vi.mock('@/components/DesktopMode/DesktopSidebarTiles', () => ({
   DesktopSidebarTiles: () => <div data-testid="sidebar-tiles" />,

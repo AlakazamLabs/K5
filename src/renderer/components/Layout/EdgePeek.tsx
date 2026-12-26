@@ -43,6 +43,7 @@ import { isSidebarResizing } from '@/stores/sidebar'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useTip } from '@/lib/tip'
 import { SHOW_SIDEBAR_LABEL } from './show-sidebar-label'
+import { usePeekButtons } from './peek-buttons'
 import './edge-peek.css'
 import { useJoinedAgents } from './joined-agents'
 import { JoinedContext } from './pictures-rail-context'
@@ -293,6 +294,9 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
   useEffect(() => {
     if (!mounted) announceDesktopWindowMoved()
   }, [mounted])
+  // Desktop mode on macOS: the window's buttons show above it while drawn,
+  // and the pointer on them keeps it open (peek-buttons.ts).
+  usePeekButtons(ctl, zoneRef, mounted)
 
   // The zone over Browser pages, while nothing is drawn; measured again
   // when it moves or resizes and when the app zoom changes.

@@ -35,8 +35,9 @@ export type TrafficLightCommand = {
    * top bar but not the native buttons, so Rust re-centers them on it.
    */
   zoom: number
-  /** Zen `[chrome] stoplights = "hidden"` (the haunted Diary): AppKit hides
-   *  the three buttons; ⌘W / ⌘M and the menu bar still close and minimize. */
+  /** AppKit hides the three buttons; ⌘W / ⌘M and the menu bar still close
+   *  and minimize. Zen `[chrome] stoplights = "hidden"` (the haunted Diary),
+   *  or Desktop mode's Hidden sidebar away (desktop-mode/window-buttons). */
   hidden: boolean
 }
 
@@ -103,6 +104,9 @@ export function trafficLightCommand(input: {
   density?: string | null
   zoom?: number | null
   zen?: ZenTrafficLights | null
+  /** The Style's own answer: the buttons go with Desktop mode's Hidden
+   *  sidebar. Zen's own setting wins over it. */
+  hidden?: boolean
 }): TrafficLightCommand {
   if (input.zen) {
     const zx = Number.isFinite(input.zen.x) && input.zen.x > 0 ? input.zen.x : 0
@@ -121,7 +125,7 @@ export function trafficLightCommand(input: {
     y,
     square: trafficLightShape(input.styleId) === 'square',
     zoom: trafficLightZoom(input.zoom),
-    hidden: false,
+    hidden: input.hidden === true,
   }
 }
 
@@ -132,6 +136,9 @@ export type TrafficLightController = {
   reapply: () => void
   /** Forget the last invoke so the next sync sends again. */
   resetBaseline: () => void
+  /** Send the current place with the buttons shown, whatever the Style's
+   *  own answer (the page is going; Zen's own "hidden" still holds). */
+  showNow: () => void
   /** Resize. Terminal compact (inset 0) still schedules a re-apply. */
   onResize: () => void
   /** Fullscreen enter and exit share this. Both schedule a re-apply. */
@@ -153,6 +160,8 @@ export function createTrafficLightController(opts: {
     zoom?: number | null
     /** Set while the window shows Zen: Zen's lights win (Z49). */
     zen?: ZenTrafficLights | null
+    /** The buttons go with Desktop mode's Hidden sidebar. */
+    hidden?: boolean
   }
   apply: (cmd: TrafficLightCommand) => void
   /**
@@ -204,10 +213,17 @@ export function createTrafficLightController(opts: {
     })
   }
 
+  function showNow(): void {
+    if (!opts.isMac()) return
+    const ctx = opts.read()
+    emit(trafficLightCommand({ ...ctx, hidden: false }), ctx.inset, !!ctx.zen)
+  }
+
   return {
     syncIfChanged,
     reapply,
     resetBaseline,
+    showNow,
     // Do not skip inset 0. AppKit parks the buttons on a title-bar
     // reset even when the only vertical extra is the 3px nudge.
     onResize: scheduleReapply,

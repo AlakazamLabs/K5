@@ -49,6 +49,7 @@ const STUBS: Record<string, string> = {
     export const desktopLightsPlace = () => 'sidebar'
     export const hasDesktopSidebarTop = () => true
     export const desktopLightsOverSidebar = () => true
+    export const desktopLightsAway = () => false
   `,
   '@/components/DesktopMode/DesktopSidebarTiles': `import { createElement as h } from 'react'; export const DesktopSidebarTiles = () => h('div', { 'data-tiles': '' })`,
   '@/lib/desktop-mode/sidebar-tiles': `export const TILE_OPEN_EXTRA_PX = 8`,

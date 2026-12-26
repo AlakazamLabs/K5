@@ -58,7 +58,7 @@ function appSays(payload: string, to = 'main'): void {
 }
 vi.mock('@/lib/desktop-chrome', async (orig) => ({ ...(await orig<typeof import('@/lib/desktop-chrome')>()), getDesktopChrome: () => h.chrome }))
 
-import { FULLSCREEN_MOVE_EVENT, MAC_FULLSCREEN_ATTR, MAC_FULLSCREEN_SNAP_ATTR, SETTLED_ON_MS, SETTLE_ASK_MS, __resetMacFullscreenForTests, startMacFullscreenWatch, useMacFullscreenStore } from './mac-fullscreen'
+import { FULLSCREEN_MOVE_EVENT, MAC_FULLSCREEN_ATTR, MAC_FULLSCREEN_MOVING_ATTR, MAC_FULLSCREEN_SNAP_ATTR, SETTLED_ON_MS, SETTLE_ASK_MS, __resetMacFullscreenForTests, startMacFullscreenWatch, useMacFullscreenStore } from './mac-fullscreen'
 
 const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
 const on = (): boolean => document.documentElement.hasAttribute(MAC_FULLSCREEN_ATTR)
@@ -435,5 +435,49 @@ describe('macOS full screen, as the system says it', () => {
     expect(h.listeners.filter((l) => l.event === FULLSCREEN_MOVE_EVENT)).toHaveLength(1)
     __resetMacFullscreenForTests()
     expect(h.listeners.filter((l) => l.event === FULLSCREEN_MOVE_EVENT)).toHaveLength(0)
+  })
+
+  // Moving into or out of full screen: the window's buttons must stay
+  // (desktop-mode/window-buttons): from the word until the answer settles.
+  const moving = (): boolean => useMacFullscreenStore.getState().moving
+
+  it('guard: leaving: moving from "will-exit" until the answer says it is done, then not', async () => {
+    vi.useFakeTimers()
+    h.fs = true
+    startMacFullscreenWatch()
+    await settle(0)
+    expect(moving()).toBe(false)
+    appSays('will-exit')
+    expect(moving()).toBe(true)
+    expect(document.documentElement.hasAttribute(MAC_FULLSCREEN_MOVING_ATTR)).toBe(true)
+    await settle(500)
+    expect(moving()).toBe(true)
+    h.fs = false
+    await settle(SETTLE_ASK_MS[3] - 500)
+    expect(moving()).toBe(false)
+    expect(document.documentElement.hasAttribute(MAC_FULLSCREEN_MOVING_ATTR)).toBe(false)
+  })
+
+  it('guard: entering: moving from "will-enter" until the answer turns true', async () => {
+    vi.useFakeTimers()
+    startMacFullscreenWatch()
+    await settle(0)
+    appSays('will-enter')
+    expect(moving()).toBe(true)
+    await settle(300)
+    h.fs = true
+    await settle(SETTLE_ASK_MS[3] - 300)
+    expect(on()).toBe(true)
+    expect(moving()).toBe(false)
+  })
+
+  it('guard: never stuck moving: a word with no move after it ends at the last look', async () => {
+    vi.useFakeTimers()
+    startMacFullscreenWatch()
+    await settle(0)
+    appSays('will-enter')
+    expect(moving()).toBe(true)
+    await settle(SETTLE_ASK_MS[SETTLE_ASK_MS.length - 1] + 10)
+    expect(moving()).toBe(false)
   })
 })

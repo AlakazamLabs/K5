@@ -11,7 +11,11 @@
 //     row's start), and Linux's own squares.
 //   - macOS full screen (no buttons): the strip goes in every sidebar state,
 //     the tile and the desktop take the window's top, and a filled window
-//     follows at once; windowed, only Hidden starts under the strip.
+//     follows at once;
+//   - Hidden (macOS): the buttons go with the sidebar: away, no strip and
+//     the desktop from the top; slid in, the corner's own ground under the
+//     buttons over the desktop, which doesn't move; the pointer resting on
+//     the buttons keeps it open, a move elsewhere lets it go.
 //
 //   bun run test:webkit   (npx playwright install webkit chromium first)
 
@@ -296,12 +300,22 @@ for (const [engine, type] of ENGINES)
           check('pinned open, tiles', await facts(tiles))
           await tiles.close()
 
+          // Hidden: the buttons go with the sidebar (hidden natively while it
+          // is away): no strip, the desktop from the window's top.
           const hidden = await open({ style, os: 'mac', desktop: true, collapsed: true, hidden: true, zoom })
           const away = await facts(hidden)
           expect(away.tile, what('hidden, away', away)).toBeNull()
-          expect(overlaps(away.desktop!, macButtons(away)), what('hidden, away: desktop under the buttons', away)).toBe(false)
+          expect(away.strip, what('hidden, away: no strip', away)).toBeNull()
+          expect(Math.abs(away.desktop!.top - away.shell!.top), what('hidden, away: desktop from the top', away)).toBeLessThan(0.6)
+          // Slid in: the buttons show in the corner, on its own ground over the
+          // desktop; the tile under it; the desktop doesn't move.
           await slideOut(hidden, away, true)
-          check('hidden, slid in', await facts(hidden))
+          const slid = await facts(hidden)
+          expect(slid.tile!.top, what('hidden, slid in: the tile under the corner', slid)).toBeGreaterThanOrEqual(slid.strip!.bottom - 0.5)
+          const b = macButtons(slid)
+          // From the frame's own edge (Glass floats the frame `inset` px in) past the green button.
+          expect(slid.strip!.left <= slid.shell!.left + 0.5 && slid.strip!.right >= b.right - 0.5 && slid.strip!.bottom >= b.bottom - 0.5, what('hidden, slid in: the corner ground under the buttons', slid)).toBe(true)
+          expect(slid.desktop, what('hidden, slid in: the desktop keeps its place', slid)).toEqual(away.desktop)
           await hidden.close()
         })
 
@@ -326,7 +340,7 @@ for (const [engine, type] of ENGINES)
 
     for (const style of ['terminal', 'glass'] as const)
       for (const zoom of ZOOMS)
-        it(`guard: ${style}, ${zoom * 100}%: macOS full screen: the strip goes in every sidebar state; the tile and the desktop take the window's top, and a filled window follows at once; windowed, only Hidden starts under the strip`, async () => {
+        it(`guard: ${style}, ${zoom * 100}%: macOS full screen: the strip goes in every sidebar state; the tile and the desktop take the window's top, and a filled window follows at once; windowed too, every state starts at the top`, async () => {
           const states: Array<[string, Omit<Opts, 'style' | 'zoom'>]> = [
             ['open', { os: 'mac', desktop: true, collapsed: false }],
             ['pictures', { os: 'mac', desktop: true, collapsed: true }],
@@ -338,8 +352,8 @@ for (const [engine, type] of ENGINES)
             const what = (s: string, f: Facts): string => `${state} ${s}: ${JSON.stringify(f)}`
             // A filled window starts at the desktop's top.
             expect(Math.abs(win.filled!.top - win.desktop!.top), what('windowed', win)).toBeLessThan(0.6)
-            if (state === 'hidden') expect(win.desktop!.top, what('windowed', win)).toBeGreaterThanOrEqual(win.strip!.bottom - 0.5)
-            else expect(Math.abs(win.desktop!.top - win.shell!.top), what('windowed', win)).toBeLessThan(0.6)
+            // Every state starts at the window's top (Hidden: the buttons go with the sidebar).
+            expect(Math.abs(win.desktop!.top - win.shell!.top), what('windowed', win)).toBeLessThan(0.6)
             await fullscreen(page, true)
             const full = await facts(page)
             expect(full.strip, what('full screen: no strip', full)).toBeNull()
@@ -359,5 +373,28 @@ for (const [engine, type] of ENGINES)
             expect(Math.abs(back.filled!.top - back.desktop!.top), what('back: filled window follows', back)).toBeLessThan(0.6)
             await page.close()
           }
+        })
+  
+    // The pointer from the slid-in sidebar onto the native buttons leaves the
+    // page with no event after it: resting on or by their rectangle holds the
+    // sidebar (and the buttons) open; a move anywhere else lets go.
+    for (const style of ['terminal', 'glass'] as const)
+      for (const zoom of ZOOMS)
+        it(`guard: ${style}, ${zoom * 100}%: Hidden, slid in: the pointer resting on the buttons keeps it open; a move elsewhere lets it go`, async () => {
+          const page = await open({ style, os: 'mac', desktop: true, collapsed: true, hidden: true, zoom })
+          const away = await facts(page)
+          await slideOut(page, away, true)
+          const slid = await facts(page)
+          const b = macButtons(slid)
+          const what = (s: string): string => `${s}: ${JSON.stringify(slid)}`
+          // Onto the green button (and stop there).
+          await page.mouse.move(b.right - 7, (b.top + b.bottom) / 2, { steps: 4 })
+          await page.waitForTimeout(800)
+          expect(await page.$('[data-edge-peek-panel][data-shown]'), what('held on the buttons')).not.toBeNull()
+          // Anywhere else in the page.
+          await page.mouse.move(900, (slid.desktop!.top + slid.desktop!.bottom) / 2, { steps: 4 })
+          await page.waitForTimeout(900)
+          expect(await page.$('[data-edge-peek-panel][data-shown]'), what('let go')).toBeNull()
+          await page.close()
         })
   })

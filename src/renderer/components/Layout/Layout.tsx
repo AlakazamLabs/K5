@@ -16,7 +16,7 @@ import { SidebarOverContext } from './sidebar-over'
 import { useSidebarPhase } from './sidebar-phase'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { RoomCallBand } from '@/components/Voice/CallPlace'
-import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
+import { DESKTOP_ROW_CLASS, DesktopBottomBar, DesktopSidebarTop, desktopLightsAway, desktopLightsPlace, hasDesktopSidebarTop } from '@/components/DesktopMode/DesktopShell'
 import { DesktopSidebarTiles } from '@/components/DesktopMode/DesktopSidebarTiles'
 import { TILE_OPEN_EXTRA_PX } from '@/lib/desktop-mode/sidebar-tiles'
 import { useSidebarTilesExtraStore } from '@/stores/sidebar-tiles-extra'
@@ -149,9 +149,19 @@ export default function Layout({
         data-lights={desktop ? desktopLightsPlace() : undefined}
         data-rail-hidden={railHidden ? '' : undefined}
         data-rail-pictures={railPictures ? '' : undefined}
+        // macOS: the window's buttons go with the Hidden sidebar (no strip
+        // while it is away; desktop-lights.css).
+        data-lights-away={desktop && railHidden && desktopLightsAway() ? '' : undefined}
         // Desktop mode: the rail's width, so the desktop can start clear of
         // the window buttons' corner beside it (pictures-rail.css).
-        style={desktop && railPictures ? ({ '--rail-pictures-w': `${PICTURES_RAIL_PX}px` } as CSSProperties) : undefined}
+        style={
+          desktop && railPictures
+            ? ({ '--rail-pictures-w': `${PICTURES_RAIL_PX}px` } as CSSProperties)
+            : desktop && railHidden
+              ? // The slid-in sidebar's width: the buttons' corner above it is as wide.
+                ({ '--peek-w': `${sidebarWidth}px` } as CSSProperties)
+              : undefined
+        }
       >
         <GapEdgeLayer value={edgeLayer}>
         {/* Primary sidebar: pinned open, or collapsed (its pictures, or peeking from the edge) */}

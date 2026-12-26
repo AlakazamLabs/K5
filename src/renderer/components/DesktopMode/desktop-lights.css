@@ -68,3 +68,29 @@ html[data-mac-fullscreen] [data-desktop-shell][data-lights="sidebar"] > [data-de
 html[data-mac-fullscreen] [data-desktop-shell][data-lights="sidebar"][data-sidebar-top] > :first-child { grid-area: 1 / 1 / 3 / 2; }
 html[data-mac-fullscreen] [data-desktop-shell][data-lights="sidebar"][data-sidebar-top] > [data-call-tile-area] { grid-area: 1 / 2 / 3 / 3; }
 html[data-mac-fullscreen] [data-desktop-shell][data-lights="sidebar"][data-sidebar-top][data-rail-pictures] > [data-call-tile-area] { margin-left: 0; }
+
+/* macOS, the sidebar collapsed and Hidden (`data-lights-away`): the buttons
+   go with it (lib/desktop-mode/window-buttons.ts hides the native ones).
+   Away, there is no strip: the desktop and the peek's slot start at the
+   window's top. Not in full screen or while moving into or out of it, where
+   the buttons stay. */
+html:not([data-mac-fullscreen]):not([data-mac-fullscreen-moving]) [data-desktop-shell][data-lights-away] > [data-desktop-sidebar-top] { display: none; }
+html:not([data-mac-fullscreen]):not([data-mac-fullscreen-moving]) [data-desktop-shell][data-lights-away][data-sidebar-top] > [data-call-tile-area] { grid-area: 1 / 2 / 3 / 3; }
+html:not([data-mac-fullscreen]):not([data-mac-fullscreen-moving]) [data-desktop-shell][data-lights-away][data-sidebar-top] > [data-edge-peek]:first-child { grid-area: 1 / 1 / 3 / 2; }
+/* Slid in: the buttons show in the corner above it, on the corner's own
+   ground (as wide as the sidebar, at least the buttons' corner), which lies
+   over the desktop with the sidebar: the desktop doesn't move, and the
+   buttons never stand on a window's content. The sidebar's tile starts
+   under the corner. */
+html:not([data-mac-fullscreen]):not([data-mac-fullscreen-moving]) [data-desktop-shell][data-lights-away] > [data-edge-peek][data-peek-drawn] ~ [data-desktop-sidebar-top] {
+  display: flex;
+  position: absolute;
+  grid-area: auto;
+  top: 0;
+  left: 0;
+  width: max(var(--peek-w, 0px), var(--dm-lights-corner));
+  min-width: 0;
+  z-index: 141;
+  background: var(--color-bg-canvas);
+}
+html:not([data-mac-fullscreen]):not([data-mac-fullscreen-moving]) [data-desktop-shell][data-lights-away] [data-edge-peek-box] { top: var(--k2-topbar-height, 38px); }
