@@ -38,7 +38,7 @@ fn down_reason_names_the_exit_and_the_last_log_line() {
         };
         // No log yet: the exit alone.
         assert_eq!(down_reason(&row(None, Some(2), Some(101)), STATUS_EXITED).as_deref(), Some("its process exited with code 2"));
-        let path = log_path("ws-cores", "mpc-progress");
+        let path = log_path("ws-cores", "mpc-progress").expect("a service's name");
         fs::create_dir_all(path.parent().expect("parent")).expect("log dir");
         fs::write(&path, "starting\nMPC_PROGRESS_PIN is not set\n\n").expect("log");
         let want = Some("its process exited with code 2; its last log line: MPC_PROGRESS_PIN is not set");
@@ -1230,11 +1230,11 @@ fn a_cmd_service_on_every_address_is_flagged_and_one_on_loopback_is_not() {
     // The service's log, once for this set of addresses.
     bind_check_one(&wrow);
     bind_check_one(&wrow);
-    let log = fs::read_to_string(log_path(&project_id, &wide)).expect("log");
+    let log = fs::read_to_string(log_path(&project_id, &wide).expect("a name")).expect("log");
     assert_eq!(log.matches("[k2] warning: ").count(), 1, "{log}");
     assert!(log.contains(&format!("{wide} listens on {}", exposed[0])), "{log}");
     bind_check_one(&nrow);
-    let nlog = fs::read_to_string(log_path(&project_id, &narrow)).unwrap_or_default();
+    let nlog = fs::read_to_string(log_path(&project_id, &narrow).expect("a name")).unwrap_or_default();
     assert!(!nlog.contains("[k2] warning"), "{nlog}");
 
     // The vault doctor, for this workspace.

@@ -436,11 +436,16 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
-pub fn log_path(project_id: &str, name: &str) -> PathBuf {
-    k2_core::paths::k2_home()
-        .join("publish-logs")
-        .join(project_id)
-        .join(format!("{name}.log"))
+/// Where a service of this workspace logs. `None` for a name no service can
+/// have ([`ps::is_valid_name`], the rule it had to pass when it was
+/// published): the name becomes a file's name. Everything that writes, turns
+/// over or reads a log gets its path here.
+pub fn log_path(project_id: &str, name: &str) -> Option<PathBuf> {
+    // The rule looks past spaces around a name; a file's name has none.
+    if !ps::is_valid_name(name) || name.trim() != name {
+        return None;
+    }
+    Some(k2_core::paths::k2_home().join("publish-logs").join(project_id).join(format!("{name}.log")))
 }
 
 fn rotate_if_needed(path: &Path) {
@@ -453,17 +458,18 @@ fn rotate_if_needed(path: &Path) {
     let _ = fs::rename(path, &bak);
 }
 
-fn open_log(project_id: &str, name: &str) -> Result<std::fs::File, String> {
-    let path = log_path(project_id, name);
+fn open_log(project_id: &str, name: &str) -> Result<(std::fs::File, PathBuf), String> {
+    let path = log_path(project_id, name).ok_or_else(|| format!("'{name}' isn't a service's name"))?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
     rotate_if_needed(&path);
-    OpenOptions::new()
+    let f = OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
-        .map_err(|e| format!("open {}: {e}", path.display()))
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    Ok((f, path))
 }
 
 /// Rotate a log a LIVE service writes into directly (runtime stage H):
@@ -502,14 +508,18 @@ fn log_stdio(path: &Path) -> Result<(Stdio, Stdio), String> {
     Ok((Stdio::from(f), Stdio::from(f2)))
 }
 
-pub fn read_log_tail(project_id: &str, name: &str, lines: usize) -> String {
-    let path = log_path(project_id, name);
+/// The last `lines` lines of a service's log; empty where there is none (it
+/// never started). It needs no service of that name now: the log of one that
+/// was removed is often the one that's wanted. `None` for a name no service
+/// can have.
+pub fn read_log_tail(project_id: &str, name: &str, lines: usize) -> Option<String> {
+    let path = log_path(project_id, name)?;
     let Ok(data) = fs::read_to_string(&path) else {
-        return String::new();
+        return Some(String::new());
     };
     let all: Vec<&str> = data.lines().collect();
     let start = all.len().saturating_sub(lines.max(1));
-    all[start..].join("\n")
+    Some(all[start..].join("\n"))
 }
 
 fn port_accepts(port: u16) -> bool {
@@ -694,8 +704,7 @@ fn spawn_prepared(
 ) -> Result<(Child, i32, Option<WinJobSlot>), String> {
     // A daemon that handed off starts no service: the successor owns them.
     k2_core::handoff_state::guard()?;
-    let _ = open_log(project_id, name)?;
-    let log_p = log_path(project_id, name);
+    let (_, log_p) = open_log(project_id, name)?;
     let (out, err) = log_stdio(&log_p)?;
     c.stdin(Stdio::null()).stdout(out).stderr(err);
     // Clean mode (0.46.0 grace) sets the system PATH itself: no login-shell
@@ -1215,7 +1224,7 @@ const REASON_MAX_CHARS: usize = 240;
 /// leave), at most [`REASON_MAX_CHARS`]. Reads only the log's last 8 KiB.
 fn last_log_line(project_id: &str, name: &str) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = fs::File::open(log_path(project_id, name)).ok()?;
+    let mut f = fs::File::open(log_path(project_id, name)?).ok()?;
     let len = f.metadata().ok()?.len();
     f.seek(SeekFrom::Start(len.saturating_sub(8 * 1024))).ok()?;
     let mut buf = Vec::new();
@@ -1514,7 +1523,9 @@ fn wait_child(entry: Arc<LiveChild>) {
     loop {
         ticks = ticks.wrapping_add(1);
         if ticks % 25 == 0 {
-            rotate_in_place_if_needed(&log);
+            if let Some(log) = &log {
+                rotate_in_place_if_needed(log);
+            }
         }
         let status = {
             let mut g = entry.child.lock().unwrap_or_else(|e| e.into_inner());
@@ -1551,7 +1562,9 @@ fn poll_foreign(entry: Arc<LiveChild>) {
     loop {
         ticks = ticks.wrapping_add(1);
         if ticks % 10 == 0 {
-            rotate_in_place_if_needed(&log);
+            if let Some(log) = &log {
+                rotate_in_place_if_needed(log);
+            }
         }
         if entry.stop_requested.load(Ordering::SeqCst) {
             return;
@@ -2291,7 +2304,7 @@ fn notify_bind_exposed(row: &ps::PublishedService, exposed: &[String]) {
 /// One line of K2's own in a service's log, beside what its program writes.
 fn note_in_service_log(project_id: &str, name: &str, line: &str) {
     match open_log(project_id, name) {
-        Ok(mut f) => {
+        Ok((mut f, _)) => {
             if let Err(e) = writeln!(f, "{line}") {
                 log_debug!("[publish] {name}: log note: {e}");
             }

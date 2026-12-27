@@ -792,7 +792,7 @@ fn compose(c: &Cache, rows: &Rows, live: &Live, now: i64, sweeping: bool) -> Sna
     for (_, ws, name) in &rows.services {
         let key = (ws.clone(), name.clone());
         let mut parts = BTreeMap::new();
-        if let Ok(m) = std::fs::metadata(crate::publish_runtime::log_path(ws, name)) {
+        if let Some(m) = crate::publish_runtime::log_path(ws, name).and_then(|p| std::fs::metadata(p).ok()) {
             parts.insert("logs".to_string(), m.len());
         }
         out.push(Consumer {

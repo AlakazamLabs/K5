@@ -888,7 +888,11 @@ fn handle_logs(params: &HashMap<String, String>) -> CliResponse {
             n = v.max(1);
         }
     }
-    let text = publish_runtime::read_log_tail(&project_id, &name, n);
+    // As every other verb reads it: a service's name is lowercase.
+    let name = name.trim().to_ascii_lowercase();
+    let Some(text) = publish_runtime::read_log_tail(&project_id, &name, n) else {
+        return CliResponse::bad_request("bad_label: Invalid label (use lowercase letters, digits, and dashes).");
+    };
     CliResponse::ok_json(
         serde_json::json!({
             "name": name,
@@ -1610,6 +1614,45 @@ mod tests {
         }
         let e = publish_runtime::start(&id, "m2start").expect_err("a folder that links out isn't started");
         assert!(format!("{e:?}").contains(&format!("{}'s own folder", k2_core::brand::PRODUCT_NAME)), "{e:?}");
+    }
+
+    /// `publish logs` reads the log of a service's name in the workspace that
+    /// asks, also when that service was removed or never started. A name no
+    /// service can have is an error.
+    #[test]
+    fn logs_are_read_by_a_services_name() {
+        let home = k2_core::test_env::TempHome::new();
+        let _ = k2_core::db::init_for_tests();
+        let ids = [uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()];
+        for (id, service) in ids.iter().zip(["mine", "theirs"]) {
+            let ws = home.path().join(service);
+            std::fs::create_dir_all(&ws).expect("a workspace");
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?2, ?3)", rusqlite::params![id, format!("logs-{service}-{id}"), ws.to_string_lossy()]).expect("registered");
+            // The log's place by hand: nothing of what is tested makes it.
+            let logs = k2_core::paths::k2_home().join("publish-logs").join(id);
+            std::fs::create_dir_all(&logs).expect("the log folder");
+            std::fs::write(logs.join(format!("{service}.log")), format!("first\n{service} started\n")).expect("a log");
+        }
+        let ask = |name: &str| {
+            let params: HashMap<String, String> = [("project", ids[0].as_str()), ("name", name), ("lines", "1")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            dispatch("/cli/publish/logs", &params).expect("a publish route")
+        };
+        // No service has that name now: its log is still there to read.
+        for own in ["mine", " Mine "] {
+            let r = ask(own);
+            assert_eq!(r.status, "200 OK", "{own}: {}", r.body);
+            assert!(r.body.contains("mine started") && !r.body.contains("first"), "{own}: {}", r.body);
+        }
+        // One that never logged, and another workspace's name: nothing here.
+        for none in ["never-started", "theirs"] {
+            let r = ask(none);
+            assert_eq!(r.status, "200 OK", "{none}: {}", r.body);
+            assert!(r.body.contains("\"text\":\"\""), "{none}: {}", r.body);
+        }
+        let r = ask("a.b");
+        assert_eq!(r.status, "400 Bad Request", "no service's name: {}", r.body);
     }
 
     /// A held run's card names the folder it publishes and whether it goes

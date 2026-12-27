@@ -677,7 +677,7 @@ http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever(
     let cmd = format!("exec {} bff.py", python.trim());
     let r = post(d.port, "/cli/publish/run", OWNER, json!({"name": "tokbff", "project": ws.id, "cmd": cmd, "cwd": app, "port": port, "noTunnel": true})).await;
     assert_eq!(r.status, 200, "{}", r.body);
-    let bff_log = k2_daemon::publish_runtime::log_path(&ws.id, "tokbff");
+    let bff_log = k2_daemon::publish_runtime::log_path(&ws.id, "tokbff").expect("a service's name");
     let (_, code) = tokio::task::spawn_blocking(move || http_get(port, "/call"))
         .await
         .unwrap()
