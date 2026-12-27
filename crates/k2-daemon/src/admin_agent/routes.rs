@@ -458,6 +458,10 @@ pub(crate) fn kessel_step(caller: &Caller) -> Value {
     }
 }
 
+/// Switches the admin agent turns on and off that have more settings than
+/// on and off (databases: off, read, write).
+const THREE_WAY: &[&str] = &["db_agent_create"];
+
 /// `POST /cli/admin-agent/undo {action}`: a person reverses one of an
 /// admin agent's direct switch changes (the Steward's condition d), as
 /// themselves, through the same writer (its floor and Owner-only rules).
@@ -484,6 +488,12 @@ fn undo(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
     let (Some(switch), Some(ws)) = (switch, crate::sidecar_routes::workspace_by_id(&step.target)) else {
         return Err(Refusal::new(409, "cant_undo", "this change can't be undone from here").response());
     };
+    // A switch with more than two settings: what it was before its turn-off
+    // isn't in the record, so turning it on again could give more than it
+    // had. A person sets it in the agent's settings instead.
+    if THREE_WAY.contains(&switch.as_str()) && !value {
+        return Err(Refusal::new(409, "cant_undo", "this switch has more than two settings, so its turn-off can't be undone from here: set it in the agent's settings").response());
+    }
     // An App core's change undoes with its core's name.
     let r = crate::agent_access::write_switch(&who.answerer(), &switch, &ws, step.detail.as_deref(), !value, "admin-agent-undo");
     if !r.status.starts_with("200") {

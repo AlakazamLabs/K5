@@ -775,3 +775,26 @@ fn a_hire_that_fails_part_way_leaves_no_permissions_and_tells_the_owner() {
     let title: String = conn.query_row("SELECT title FROM feedback WHERE project_id = ?1", [&id], |r| r.get(0)).expect("the notice's title");
     assert!(!title.contains(&dir), "{title}");
 }
+
+/// Undoing the turn-off of a switch with three settings would give more than
+/// it had (read becomes write): it is refused, and nothing changes. Bite:
+/// drop the `THREE_WAY` check in `routes::undo`.
+#[test]
+fn a_three_way_switchs_turn_off_is_not_undone() {
+    let e = env();
+    let _on = core::prereqs::forced::set(true);
+    let (a, _) = seed(&e, "adm");
+    let (b, _) = seed(&e, "bee");
+    server(true);
+    flag(&a, true);
+    let change = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        core::log_action(&conn, &core::NewAction { admin: &a, target: &b, kind: core::kind::TIGHTEN, writer: "db-agent-access", value: Some(false), outcome: "applied", at: 1, ..Default::default() }).expect("a change")
+    };
+    let body = json!({ "action": change }).to_string();
+    let r = routes::handle(routes::UNDO, routes::Request { caller: Caller::Owner, is_post: true, body: body.as_bytes(), query: "", ingress: Ingress::Loopback, unchecked_phone: false, origin: routes::Origin::Outside });
+    assert!(r.status.starts_with("409") && r.body.contains("cant_undo"), "{} {}", r.status, r.body);
+    let db = k2_core::db::shared();
+    assert!(core::action_by_id(&db.lock(), change).expect("read").expect("the change").undone_by.is_none(), "nothing was undone");
+}
