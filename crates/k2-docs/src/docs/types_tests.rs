@@ -1,5 +1,5 @@
 use super::*;
-use crate::docs::target::{Target, Tier};
+use crate::docs::target::Target;
 use crate::docs::caller::owner;
 use crate::docs::cores::tests::{all_off, mirror_lock};
 use crate::docs::cores::{core_of_path, cores_route, cores_route_for, gate, set_for_test};
@@ -33,9 +33,7 @@ fn every_extension_a_core_opens_is_in_exactly_one_type() {
                 assert_eq!(e, e.to_lowercase());
                 for name in [format!("a/b.{e}"), format!("B.{}", e.to_uppercase())] {
                     assert_eq!(type_of(c.id, &name), id, "{name}");
-                    if c.id != "board" {
-                        assert_eq!(core_of_path(&name), c.id, "{name}");
-                    }
+                    assert_eq!(core_of_path(&name), c.id, "{name}");
                 }
                 let was = seen.insert(e.clone(), (c.id.to_string(), id));
                 assert!(was.is_none(), ".{e} is in two types: {was:?} and {:?}", seen[&e]);
@@ -54,7 +52,8 @@ fn every_extension_a_core_opens_is_in_exactly_one_type() {
         blob_packs::DXF_EXTENSIONS,
         blob_packs::DWG_EXTENSIONS,
     ];
-    for e in tables.into_iter().flatten().copied().chain(k2_mpc_text::types::extensions()) {
+    // (A board file's switch is its core's own.)
+    for e in tables.into_iter().flatten().copied().chain(k2_mpc_text::types::extensions()).filter(|e| *e != "k5board") {
         assert!(seen.contains_key(e), ".{e} is in no type");
     }
     // The groupings here name only files the cores know, each once.
@@ -137,12 +136,11 @@ fn every_name_has_a_type_its_core_lists() {
     }
 }
 
-/// `?path=` says whether the path's type is off and how it opens for a
-/// person, in the core that serves it now; the type is the core's own (off
-/// in one core is not off in another), and the gate and the core's own
-/// answer don't move.
+/// The gate and `?path=` say the same of a file whose type is off, in the
+/// core that serves it now: refused with the type's own words, while the core
+/// and its other types stay on (off in one core is not off in another).
 #[test]
-fn a_type_that_is_off_changes_only_how_people_open_it() {
+fn a_type_that_is_off_is_refused_and_nothing_else_is() {
     let _m = mirror_lock();
     crate::test_support::with_temp_home(|| {
         all_off();
@@ -164,10 +162,37 @@ fn a_type_that_is_off_changes_only_how_people_open_it() {
         assert_eq!(says("a.csv"), ("text".into(), true, true, false), "the core stays on");
         assert_eq!(says("main.rs"), ("text".into(), true, false, true));
         assert_eq!(says("a.zip"), ("any-file".into(), true, false, true), "`other` is off in text only");
-        let csv = Target { project_id: "p1".into(), root: "/w".into(), rel: "a.csv".into(), abs: "/w/a.csv".into(), tier: Tier::of("a.csv") };
-        assert!(gate(&csv).is_ok(), "no docs route refuses it");
+        let at = |rel: &str| Target { project_id: "p1".into(), root: "/w".into(), rel: rel.into(), abs: format!("/w/{rel}").into(), tier: target::tier_now(rel) };
+        let r = gate(&at("sub/A.CSV")).expect_err("its type is off");
+        assert_eq!(r.status, "403 Forbidden");
+        let v: Value = serde_json::from_str(&r.body).expect("json");
+        assert_eq!(
+            v["error"],
+            json!({"code": "type_off", "hint": "Multiplayer is off for Tables on this server. Edit the file the ordinary way.", "core": "text", "type": "tables", "path": "sub/A.CSV", "exit": 3})
+        );
+        for ok in ["main.rs", "a.zip", "notes.txt"] {
+            assert!(gate(&at(ok)).is_ok(), "{ok}");
+        }
+        // A tab an agent asked to open for a person, allowed after the switch.
+        let r = crate::docs::agent_live::open_tab_for(&owner(), &at("a.csv"), "owner");
+        assert!(r.status == "403 Forbidden" && r.body.contains("type_off"), "{} {}", r.status, r.body);
+        // Who switched, as a move names them too.
+        assert_eq!(crate::docs::cores::display_name("person:owner"), crate::docs::cores::display_name("owner-token"));
+        assert!(gate(&at("talk.pptx")).expect_err("any-file's presentations").body.contains("\"presentations\""));
+        assert!(gate(&at("notes.md")).expect_err("its core is off").body.contains("core_off"), "the core's refusal comes first");
         let tables = rows_of("text").into_iter().find(|t| t["id"] == "tables").expect("tables");
         assert_eq!(tables, json!({"id": "tables", "name": "Tables", "extensions": ["csv", "tsv"], "on": false}));
+
+        // A core of its own that is on refuses its file, it never hands it to
+        // the any-file core, which is on too.
+        for (core, ty, name) in [("slides", "pptx", "x.pptx"), ("cad", "dxf", "x.dxf"), ("cad", "dwg", "x.dwg"), ("blend", "blend", "x.blend"), ("timeline", "otio", "x.otio"), ("fab", "drill", "x.drl")] {
+            set_for_test(core, true);
+            sync(&off(json!({ core: [ty] })), "owner-token");
+            let v: Value = serde_json::from_str(&gate(&at(name)).expect_err(name).body).expect("json");
+            assert_eq!((&v["error"]["code"], &v["error"]["core"], &v["error"]["type"]), (&json!("type_off"), &json!(core), &json!(ty)), "{name}");
+            set_for_test(core, false);
+        }
+        sync(&off(json!({"text": ["tables", "other"], "any-file": ["presentations"]})), "owner-token");
 
         // A deck: any-file's `presentations` while Slides is off, its own after.
         assert_eq!(says("talk.pptx"), ("any-file".into(), true, true, false));
@@ -180,7 +205,13 @@ fn a_type_that_is_off_changes_only_how_people_open_it() {
         assert_eq!(says("talk.pptx"), ("any-file".into(), true, false, true));
         sync(&off(json!({"board": ["board"]})), "owner-token");
         set_for_test("board", true);
-        assert_eq!(says("plan.k5board"), ("board".into(), true, true, false));
+        assert_eq!(says("plan.k5board"), ("board".into(), true, false, true), "the Board has its core's switch alone");
+        // Such an entry in a settings file (an earlier build took it) is no
+        // hindrance at a start.
+        boot(&off(json!({"board": ["board"], "text": ["tables"]})));
+        assert_eq!((says("plan.k5board").3, says("a.csv").3), (true, false));
+        sync(&off(json!({"board": ["board"]})), "owner-token");
+        assert!(rows_of("board").is_empty());
         assert_eq!(says("a.csv"), ("text".into(), true, false, true), "on again");
 
         sync(&TypesOff::default(), "owner-token");
@@ -228,4 +259,95 @@ fn a_change_is_announced_once_per_core_and_an_unknown_entry_is_none() {
         );
         all_off();
     });
+}
+
+/// Turning a type off closes the open docs of that type and no other, as a
+/// core's own switch does; a write that turns nothing off closes nothing.
+#[test]
+fn turning_a_type_off_closes_the_docs_of_that_type() {
+    let _m = mirror_lock();
+    crate::test_support::with_temp_home(|| {
+        all_off();
+        sync(&TypesOff::default(), "owner-token");
+        set_for_test("text", true);
+        set_for_test("any-file", true);
+        let key = |p: &str| DocKey { space: "p1".into(), path: p.into() };
+        let open = Open(Mutex::new(["a.csv", "main.rs", "talk.pptx", "photo.png", "b.tsv"].map(key).to_vec()));
+        let left = || open.0.lock().expect("open").iter().map(|k| k.path.clone()).collect::<Vec<_>>();
+        sync_with(&off(json!({"text": ["tables"]})), "user:anna", Some(&open));
+        assert_eq!(left(), ["main.rs", "talk.pptx", "photo.png"]);
+        sync_with(&off(json!({"text": ["tables"], "word": ["docx"]})), "user:anna", Some(&open));
+        sync_with(&off(json!({"text": []})), "user:anna", Some(&open));
+        assert_eq!(left().len(), 3);
+        // Another core's switch moves a deck to a core where its type is off.
+        sync_with(&off(json!({"slides": ["pptx"]})), "user:anna", Some(&open));
+        assert_eq!(left().len(), 3, "any-file serves the deck, and its presentations are on");
+        let cores = |on: &[&str]| on.iter().map(|c| (c.to_string(), true)).collect::<BTreeMap<_, _>>();
+        let r = crate::docs::cores::sync_with(&cores(&["text", "any-file", "slides"]), "user:anna", Some(&open), || {});
+        assert_eq!(left(), ["main.rs", "photo.png"], "{r:?}");
+        assert_eq!((r.closed, r.paths), (1, vec!["talk.pptx".to_string()]));
+        sync(&TypesOff::default(), "owner-token");
+        all_off();
+    });
+}
+
+/// Loaded docs, closed as they are asked to be.
+struct Open(Mutex<Vec<DocKey>>);
+
+impl crate::docs::cores::CloseSessions for Open {
+    fn close_where(&self, matches: &dyn Fn(&DocKey) -> bool) -> Vec<crate::docs::cores::Closed> {
+        let mut open = self.0.lock().expect("open");
+        let (gone, stay) = open.drain(..).partition(|k| matches(k));
+        *open = stay;
+        let gone: Vec<DocKey> = gone;
+        gone.into_iter().map(|key| crate::docs::cores::Closed { key, written: false, error: None }).collect()
+    }
+}
+
+/// Whether a file may be a live doc is asked in one place ([`opens`], behind
+/// `cores::gate`): a file's type may be off while its core is on, so a new
+/// door that asks for the core alone would let it in. The calls below are the
+/// ones that mean the core itself; the number says how many. A new one: use
+/// `cores::gate`, or add it here with its reason.
+#[test]
+fn nobody_else_asks_for_a_core_alone() {
+    let known: BTreeMap<&str, (usize, &str)> = BTreeMap::from([
+        ("agent_live.rs", (3, "which core a refusal names; the type is asked right after, or was by the gate")),
+        ("blend_read_only.rs", (1, "caps the edit right of what the gate let in")),
+        ("blob_packs.rs", (1, "which pack a file opens with, once it may open")),
+        ("cad.rs", (2, "names the CAD core for a drawing; the gate follows, per drawing")),
+        ("cad_read_only.rs", (1, "caps the edit right of what the gate let in")),
+        ("live.rs", (1, "the socket's test stand-in, inside `core_is_on`")),
+        ("target.rs", (1, "which core serves a file")),
+        ("types.rs", (4, "here")),
+    ]);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/docs");
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut dirs = vec![dir.clone()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).expect("src/docs") {
+            let p = e.expect("entry").path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                files.push(p);
+            }
+        }
+    }
+    assert!(files.len() > 40, "{}", files.len());
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    for f in files {
+        let name = f.strip_prefix(&dir).expect("under it").to_string_lossy().replace('\\', "/");
+        if name.ends_with("tests.rs") || name == "cores.rs" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&f).expect("source");
+        let code = text.split("\n#[cfg(test)]\nmod tests").next().unwrap_or_default();
+        let n = code.lines().filter(|l| !l.trim_start().starts_with("//")).map(|l| l.matches("cores::is_on(").count()).sum();
+        if n > 0 {
+            found.insert(name, n);
+        }
+    }
+    let want: BTreeMap<String, usize> = known.iter().map(|(f, (n, _))| (f.to_string(), *n)).collect();
+    assert_eq!(found, want, "ask `cores::gate` instead: {known:?}");
 }

@@ -132,6 +132,8 @@ pub struct Closed {
     pub version: Option<Seq>,
     pub written: Option<bool>,
     pub core: Option<String>,
+    /// On `core_off` when only the file's type is off: that type (`tables`).
+    pub file_type: Option<&'static str>,
     /// On `moved`: the doc's new workspace path.
     pub path: Option<String>,
     /// The WebSocket close code that follows.
@@ -148,6 +150,7 @@ impl Closed {
             version: None,
             written: None,
             core: None,
+            file_type: None,
             path: None,
             ws_code: code::NORMAL,
         }
@@ -179,6 +182,7 @@ impl Closed {
         opt("version", self.version.map(Value::from));
         opt("written", self.written.map(Value::from));
         opt("core", self.core.as_deref().map(Value::from));
+        opt("fileType", self.file_type.map(Value::from));
         opt("path", self.path.as_deref().map(Value::from));
         Value::Obj(o)
     }

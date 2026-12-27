@@ -77142,6 +77142,7 @@ CORES
   3): nothing was opened or changed. Edit it with ordinary tools, and if
   it should be live, ask your human (k2 thread): only a person switches a
   core (k2 doc cores on|off is people only; there is no permission card).
+  One type of file can be off by itself (type_off, exit 3): the same rule.
   Which core: .md/.markdown need markdown; any other text (code, config,
   .txt, logs, .csv) needs text; everything else (PSD, CAD, 3D and .blend
   files, images, PDFs, office files) needs any-file. A text
@@ -131701,9 +131702,9 @@ One core opens as a Garden, not a file kind:
               in New Garden turns it on in the same step.
 
   k2 doc cores                list the cores on this server and whether each is
-                              on, with the file types people open the usual way
-                              although the core is on (Settings; k2 doc works
-                              on those files as before)
+                              on, with the file types that are off although the
+                              core is on (Settings). k2 doc refuses those files
+                              (type_off, exit 3): edit them the ordinary way
   k2 doc cores on <core>      turn one on (people only: the owner or an Admin)
   k2 doc cores off <core>     turn one off; files open live are written to disk
                               and closed (their history stays)
@@ -131764,7 +131765,7 @@ for c in v.get("cores") or []:
         print("  %-10s       open live now: %d file%s%s" % ("", n, "" if n == 1 else "s", " (%s)" % shown if shown else ""))
     off = [t["name"] for t in c.get("types") or [] if not t.get("on")]
     if off:
-        print("  %-10s       people open these the usual way: %s" % ("", ", ".join(off)))
+        print("  %-10s       multiplayer is off for: %s" % ("", ", ".join(off)))
 print("While a core is off, k2 doc refuses its files (core_off, exit 3) and people open them the usual way.")
 '
         return 0

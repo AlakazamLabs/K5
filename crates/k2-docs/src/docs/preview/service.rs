@@ -240,6 +240,26 @@ pub fn head(
     Ok(snap)
 }
 
+/// The snapshot of a file read for its preview alone (`file_preview`), in the
+/// place of the doc's head: nothing of the doc is opened.
+pub(in crate::docs) fn of_file(
+    blobs: &Arc<BlobStore>,
+    renderer: &'static dyn PreviewRenderer,
+    key: &DocKey,
+    file: crate::docs::file_preview::FileNow,
+) -> Result<Arc<Snapshot>, SnapError> {
+    let prev = head_now(key);
+    if let Some(p) = prev.as_ref().filter(|p| p.rev == file.rev && p.build == renderer.build()) {
+        return Ok(p.clone());
+    }
+    let snap = Arc::new(list(blobs, renderer, key, file.rev, None, file.bytes, None)?);
+    match prev {
+        Some(prev) => head_moved(blobs, &prev, &snap),
+        None => remember(snap.clone()),
+    }
+    Ok(snap)
+}
+
 /// The doc's head snapshot as last listed, when it is memoised.
 fn head_now(key: &DocKey) -> Option<Arc<Snapshot>> {
     memo().lock().unwrap_or_else(|p| p.into_inner()).get(&(key.clone(), None)).cloned()

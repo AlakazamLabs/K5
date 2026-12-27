@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 
 use k2_core::docs_cores::{self, CoreView, CORES};
 use k2_core::log_debug;
@@ -189,11 +189,40 @@ pub fn core_off(core: &str, rel: &str) -> CliResponse {
 /// presence.
 pub fn gate(t: &Target) -> Result<(), CliResponse> {
     let core = core_for(t);
-    if is_on(core) {
-        Ok(())
-    } else {
-        Err(core_off(core, &t.rel))
+    if !is_on(core) {
+        return Err(core_off(core, &t.rel));
     }
+    match super::types::off_type(core, &t.rel) {
+        Some(ty) => Err(super::types::type_off(core, ty, &t.rel)),
+        None => Ok(()),
+    }
+}
+
+/// Held by every open of a session from its [`gate`] until it is loaded, and
+/// by a change of the switches while they change: what passed the gate before
+/// a change is loaded when the change goes on to close what it refuses, and
+/// what comes after is refused.
+fn openings() -> &'static RwLock<()> {
+    static O: RwLock<()> = RwLock::new(());
+    &O
+}
+
+/// An open that passed the [`gate`]: keep it until the session is loaded.
+pub(super) struct Opening(#[allow(dead_code)] RwLockReadGuard<'static, ()>);
+
+/// [`gate`], for the two places that load a session.
+pub(super) fn opening(t: &Target) -> Result<Opening, CliResponse> {
+    let held = Opening(openings().read().unwrap_or_else(|p| p.into_inner()));
+    gate(t)?;
+    #[cfg(any(test, feature = "test-util"))]
+    std::thread::sleep(std::time::Duration::from_millis(test_helpers::OPENING_PAUSE_MS.load(Ordering::SeqCst)));
+    Ok(held)
+}
+
+/// Change the switches with no session being opened meanwhile.
+pub(super) fn switching<R>(change: impl FnOnce() -> R) -> R {
+    let _alone = openings().write().unwrap_or_else(|p| p.into_inner());
+    change()
 }
 
 // ── closing a core's sessions ───────────────────────────────────────────
@@ -321,8 +350,16 @@ fn last_changes() -> &'static Mutex<BTreeMap<String, LastChange>> {
     LAST.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+/// Held from before a settings write is stored until the switches follow it,
+/// by every write that brings them along: two at once are stored and applied
+/// in one order, so what runs is always what `settings.json` holds.
+pub fn one_write() -> MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    L.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// One flip at a time (a turn-off's closes finish before the next flip).
-fn flip_lock() -> &'static Mutex<()> {
+pub(super) fn flip_lock() -> &'static Mutex<()> {
     static L: OnceLock<Mutex<()>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(()))
 }
@@ -335,6 +372,8 @@ pub(super) fn display_name(by: &str) -> String {
         k2_core::notify_prefs::OWNER.to_string()
     } else if let Some(user) = by.strip_prefix("user:") {
         people.person_key(user)
+    } else if let Some(key) = by.strip_prefix("person:") {
+        key.to_string()
     } else {
         return by.to_string();
     };
@@ -375,7 +414,7 @@ pub(crate) fn sync_with(
         }
         // 1. The mirror: from here on every docs open of this kind is
         //    refused (core_off), or allowed.
-        set(core.id, on);
+        switching(|| set(core.id, on));
         let (mut closed, mut written, mut failed) = (0usize, 0usize, Vec::new());
         if !docs_cores::opens_files(core.id) {
             // The Board core opens no live doc: nothing to start or close.
@@ -391,6 +430,8 @@ pub(crate) fn sync_with(
                 // the core's pack. Nothing is lost: their history stays.
                 let id = core.id;
                 let done = closer.close_where(&|k: &DocKey| core_of_path(&k.path) == id);
+                audit_failed(&done, by);
+                failed.extend(done.iter().filter_map(|c| Some((c.key.path.clone(), c.error.clone()?))));
                 if !done.is_empty() {
                     log_debug!("[docs] the {} is on: {} any-file session(s) of its files closed to reopen with its pack", core.name, done.len());
                 }
@@ -402,6 +443,7 @@ pub(crate) fn sync_with(
             //    naming the person and whether its doc is on disk. 4. They
             //    leave the watcher index (`forget`).
             let id = core.id;
+            super::live::take_sent(|h_core, key| h_core == id || core_now(&key.path) == id);
             // By name, and as served now: a deck's sessions go with the
             // Slides core, and with the any-file core while Slides is off.
             let done = closer.close_where(&|k: &DocKey| core_of_path(&k.path) == id || core_now(&k.path) == id);
@@ -455,7 +497,61 @@ pub(crate) fn sync_with(
         report.written += written;
         report.failed.extend(failed);
     }
+    // A core that went on or off may serve files now whose type is off in it
+    // (a deck between the any-file core and Slides).
+    if !report.is_empty() && super::types::any_off() {
+        for c in close_refused(closer, by) {
+            report.closed += 1;
+            report.written += usize::from(c.written);
+            if report.paths.len() < MAX_PATHS {
+                report.paths.push(c.key.path.clone());
+            }
+            if let Some(e) = c.error {
+                report.failed.push((c.key.path, e));
+            }
+        }
+    }
     report
+}
+
+/// Close every loaded doc the switches refuse now, as a core's own switch
+/// does: what its tabs already sent is taken first, unwritten changes are
+/// written back, claims and presence end, its Live sockets are told (`by`,
+/// an actor's label). A failed write-back is audited; the change stays in
+/// the docs store and the doc's next load writes it.
+pub(super) fn close_refused(closer: Option<&dyn CloseSessions>, by: &str) -> Vec<Closed> {
+    close_refused_of(closer, by, |_| true)
+}
+
+fn close_refused_of(closer: Option<&dyn CloseSessions>, by: &str, which: impl Fn(&DocKey) -> bool) -> Vec<Closed> {
+    let Some(closer) = closer else { return Vec::new() };
+    let refused = |key: &DocKey| which(key) && !super::types::opens(&key.path).multiplayer();
+    super::live::take_sent(|_, key| refused(key));
+    let done = closer.close_where(&refused);
+    let on_disk: HashMap<DocKey, bool> = done.iter().map(|c| (c.key.clone(), c.error.is_none())).collect();
+    super::live::close_refused(refused, &display_name(by), &on_disk);
+    audit_failed(&done, by);
+    done
+}
+
+fn audit_failed(done: &[Closed], by: &str) {
+    for c in done {
+        if let Some(e) = &c.error {
+            super::host::audit(AUDIT_CLOSE_FAILED, by, format!("core={} path={} error={e}", core_now(&c.key.path), c.key.path));
+        }
+    }
+}
+
+/// The docs now at `place` (a file, or a folder of them) were moved there: the
+/// ones whose core or type is off under their new name are closed (they were
+/// written out before the move).
+pub(super) fn close_moved_to_off(place: &std::path::Path, by: &str) {
+    let Ok(rt) = super::runtime() else { return };
+    let moved: HashSet<DocKey> =
+        rt.opened.lock().expect("docs opened set").iter().filter(|(_, f)| f.starts_with(place)).map(|(k, _)| k.clone()).collect();
+    if moved.iter().any(|k| !super::types::opens(&k.path).multiplayer()) {
+        close_refused_of(Some(&*rt), by, |k| moved.contains(k));
+    }
 }
 
 /// At boot: the mirror from `settings.json`, and the docs runtime only if a
@@ -488,6 +584,7 @@ pub fn turn_on(id: &str, by: &str) -> Result<Report, String> {
     cores.insert(id.to_string(), Value::Bool(true));
     let mut partial = serde_json::Map::new();
     partial.insert(docs_cores::SETTING_KEY.to_string(), Value::Object(cores));
+    let _in_order = one_write();
     let merged = k2_core::app_settings::update(Value::Object(partial))?;
     let report = sync_multiplayer_cores(&merged.multiplayer_cores, by);
     k2_core::agent_hooks::emit(k2_core::agent_hooks::HookEvent::SyncSettings, Value::Null);
@@ -560,7 +657,7 @@ pub fn cores_route_for(caller: &DocCaller, path: Option<&str>) -> CliResponse {
     let Some(p) = path.map(str::trim).filter(|p| !p.is_empty()) else { return r };
     let Ok(mut v) = serde_json::from_str::<Value>(&r.body) else { return r };
     let tier = super::target::tier_now(p);
-    let o = super::types::opens_for_person(p);
+    let o = super::types::opens(p);
     let live_view = matches!(tier, Tier::Markdown | Tier::Text(_));
     v["file"] = json!({
         "core": o.core,
@@ -572,7 +669,8 @@ pub fn cores_route_for(caller: &DocCaller, path: Option<&str>) -> CliResponse {
     });
     // A drawing K2 doesn't write (the CAD core on): why, up front, so a
     // viewer shows no edit controls (`read_only_reason`, as a scene's welcome).
-    if let Some(why) = super::cad_read_only::read_only_reason(p) {
+    let off = super::types::off_type(o.core, p).filter(|_| super::cad_read_only::is_drawing(p)).map(super::types::off_words);
+    if let Some(why) = off.or_else(|| super::cad_read_only::read_only_reason(p).map(str::to_string)) {
         v["file"][super::cad_read_only::READ_ONLY_FIELD] = Value::from(why);
     }
     CliResponse { body: v.to_string(), ..r }
@@ -663,6 +761,16 @@ pub mod test_helpers {
         static L: OnceLock<Mutex<()>> = OnceLock::new();
         L.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|p| p.into_inner())
     }
+
+    /// How long an open waits between its gate and the load.
+    pub static OPENING_PAUSE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// How long a Live socket waits between its join and its place in the
+    /// list a switch goes through.
+    pub static LISTING_PAUSE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// How long a Live socket takes for each frame of its tab, on top.
+    pub static FRAME_PAUSE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     /// Every core off again (test cleanup).
     pub fn all_off() {

@@ -27,6 +27,7 @@ CORES
   3): nothing was opened or changed. Edit it with ordinary tools, and if
   it should be live, ask your human (k2 thread): only a person switches a
   core (k2 doc cores on|off is people only; there is no permission card).
+  One type of file can be off by itself (type_off, exit 3): the same rule.
   Which core: .md/.markdown need markdown; any other text (code, config,
   .txt, logs, .csv) needs text; everything else (PSD, CAD, 3D and .blend
   files, images, PDFs, office files) needs any-file. A text

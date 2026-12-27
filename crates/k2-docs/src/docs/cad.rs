@@ -319,10 +319,19 @@ impl std::ops::Deref for DwgOpen {
     }
 }
 
+/// What an opened drawing was read from.
+#[derive(Debug, Clone, PartialEq)]
+enum Content {
+    /// The doc's version, by its content id.
+    Stored(BlobId),
+    /// The file itself (`file_preview`), by its SHA-256.
+    File([u8; 32]),
+}
+
 struct Entry {
     key: DocKey,
     version: VersionId,
-    blob: BlobId,
+    content: Content,
     opened: Opened,
     weight: u64,
     used: Instant,
@@ -384,16 +393,16 @@ fn cache() -> &'static Cache {
 }
 
 impl Cache {
-    fn get(&self, key: &DocKey, version: VersionId, blob: &BlobId) -> Option<Opened> {
+    fn get(&self, key: &DocKey, version: VersionId, content: &Content) -> Option<Opened> {
         let mut q = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
         q.retain(|e| now.duration_since(e.used) < CACHE_IDLE);
-        let e = q.iter_mut().find(|e| &e.key == key && e.version == version && &e.blob == blob)?;
+        let e = q.iter_mut().find(|e| &e.key == key && e.version == version && &e.content == content)?;
         e.used = now;
         Some(e.opened.clone())
     }
 
-    fn put(&self, key: DocKey, version: VersionId, blob: BlobId, opened: Opened, weight: u64) {
+    fn put(&self, key: DocKey, version: VersionId, content: Content, opened: Opened, weight: u64) {
         let mut q = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
         q.retain(|e| e.key != key && now.duration_since(e.used) < CACHE_IDLE);
@@ -404,7 +413,7 @@ impl Cache {
             let oldest = q.iter().enumerate().min_by_key(|(_, e)| e.used).map(|(i, _)| i).unwrap_or(0);
             q.remove(oldest);
         }
-        q.push_back(Entry { key, version, blob, opened, weight, used: now });
+        q.push_back(Entry { key, version, content, opened, weight, used: now });
     }
 }
 
@@ -412,13 +421,30 @@ impl Cache {
 /// in), an outside save checked for, and its content read from the docs
 /// store by the version's content id. No join: nobody is shown in the doc.
 pub fn head(rt: &Arc<super::Runtime>, t: &Target) -> Result<(VersionId, Opened), CliResponse> {
-    let kind = kind_by_name(&t.rel);
     let s = super::tier0::open(rt, t)?;
     s.check_disk().map_err(|e| routes::session_error(&e))?;
     let st = s.status().map_err(|e| routes::session_error(&e))?;
     let key = t.key();
-    if let Some(o) = cache().get(&key, st.version, &st.current.blob) {
-        return Ok((st.version, o));
+    let read = || {
+        let unavailable = || refusal("503 Service Unavailable", "docs_unavailable", "the docs store isn't open");
+        let store = rt.store().ok_or_else(unavailable)?;
+        let blobs = rt.blobs().ok_or_else(unavailable)?;
+        let id = store
+            .find(&key)
+            .map_err(|e| routes::session_error(&SessionError::Store(e)))?
+            .ok_or_else(|| refusal("404 Not Found", "doc_not_found", format!("{} isn't a doc yet", t.rel)))?;
+        blobs
+            .read_to_vec_of(&key.space, id, &st.current.blob, super::blob_max_bytes())
+            .map_err(|e| routes::session_error(&SessionError::Blob(e)))
+    };
+    Ok((st.version, opened_once(&key, st.version, Content::Stored(st.current.blob), read)?))
+}
+
+/// The drawing at `key` opened from `content`, kept or read now.
+fn opened_once(key: &DocKey, version: VersionId, content: Content, read: impl FnOnce() -> Result<Vec<u8>, CliResponse>) -> Result<Opened, CliResponse> {
+    let kind = kind_by_name(&key.path);
+    if let Some(o) = cache().get(key, version, &content) {
+        return Ok(o);
     }
     // A `.dwg` is opened in its turn, before its bytes are read; the one before
     // may have opened this very drawing.
@@ -432,20 +458,11 @@ pub fn head(rt: &Arc<super::Runtime>, t: &Target) -> Result<(VersionId, Opened),
         _ => None,
     };
     if turn.is_some() {
-        if let Some(o) = cache().get(&key, st.version, &st.current.blob) {
-            return Ok((st.version, o));
+        if let Some(o) = cache().get(key, version, &content) {
+            return Ok(o);
         }
     }
-    let unavailable = || refusal("503 Service Unavailable", "docs_unavailable", "the docs store isn't open");
-    let store = rt.store().ok_or_else(unavailable)?;
-    let blobs = rt.blobs().ok_or_else(unavailable)?;
-    let id = store
-        .find(&key)
-        .map_err(|e| routes::session_error(&SessionError::Store(e)))?
-        .ok_or_else(|| refusal("404 Not Found", "doc_not_found", format!("{} isn't a doc yet", t.rel)))?;
-    let bytes = blobs
-        .read_to_vec_of(&key.space, id, &st.current.blob, super::blob_max_bytes())
-        .map_err(|e| routes::session_error(&SessionError::Blob(e)))?;
+    let bytes = read()?;
     let (opened, heavy) = match kind {
         BlobKind::Dwg => {
             let drawing = DwgDrawing::open(&bytes, &k2_mpc_dwg::Limits::default()).map_err(|e| unreadable(&e))?;
@@ -460,9 +477,9 @@ pub fn head(rt: &Arc<super::Runtime>, t: &Target) -> Result<(VersionId, Opened),
             (Opened::Dxf(Arc::new(bytes)), w)
         }
     };
-    cache().put(key, st.version, st.current.blob, opened.clone(), heavy);
+    cache().put(key.clone(), version, content, opened.clone(), heavy);
     drop(turn);
-    Ok((st.version, opened))
+    Ok(opened)
 }
 
 /// Run read verb `verb` (`args` after it) on an opened drawing at `version`.
@@ -529,11 +546,13 @@ fn split_verb(argv: &[String], kind: BlobKind) -> Result<(String, Vec<String>), 
 pub const WRITER_FIELD: &str = "writer";
 
 /// The pack's pretty header `pretty` (an object, `{` then a newline) with
-/// `"writer": <writer>,` as its first line, and the trailing newline: the
-/// pack's bytes otherwise as they are.
-fn with_writer(pretty: &str, writer: bool) -> String {
+/// `"writer": <writer>,` as its first line (then why not, when there is a
+/// reason to give: `read_only_reason`), and the trailing newline: the pack's
+/// bytes otherwise as they are.
+fn with_writer(pretty: &str, writer: bool, why: Option<&str>) -> String {
+    let why = why.map_or(String::new(), |w| format!("  \"{}\": {},\n", super::cad_read_only::READ_ONLY_FIELD, json!(w)));
     match pretty.strip_prefix("{\n") {
-        Some(rest) => format!("{{\n  \"{WRITER_FIELD}\": {writer},\n{rest}\n"),
+        Some(rest) => format!("{{\n  \"{WRITER_FIELD}\": {writer},\n{why}{rest}\n"),
         // Not an object the pack prints (never seen): the pack's bytes.
         None => format!("{pretty}\n"),
     }
@@ -552,32 +571,7 @@ pub(crate) fn handle(path: &str, rt: &Arc<super::Runtime>, c: &Call) -> CliRespo
     }
     let t = c.target;
     if path == DRAW {
-        let (verb, args) = match c.input.str("what").as_deref().map(str::trim) {
-            Some("header") => ("draw header", Vec::new()),
-            Some("page") => {
-                let Some(space) = c.input.str("space").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-                    return routes::bad("what=page needs space: model, or a block's or a layout's @h:<handle>");
-                };
-                let mut a = vec!["--space".to_string(), space];
-                if let Some(cur) = c.input.str("cursor").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-                    a.extend(["--cursor".to_string(), cur]);
-                }
-                ("draw page", a)
-            }
-            Some(w) => return routes::bad(format!("what must be header or page (got {w})")),
-            None => return routes::bad("what is required: header or page"),
-        };
-        let (version, opened) = match head(rt, t) {
-            Ok(h) => h,
-            Err(r) => return r,
-        };
-        return match run(&opened, version, verb, &args) {
-            // The pack's object is the whole body, as it prints it; the
-            // header adds the host's `writer` as its first line.
-            Ok(out) if verb == "draw header" => CliResponse::ok_json(with_writer(&out.data.to_json_pretty(), super::cad_read_only::writer(&t.rel))),
-            Ok(out) => CliResponse::ok_json(format!("{}\n", out.data.to_json_pretty())),
-            Err(e) => cad_refusal(&e),
-        };
+        return draw(c, super::cad_read_only::writer(&t.rel), None, || head(rt, t));
     }
     let argv: Vec<String> = match c.input.str("argv").map(|s| serde_json::from_str::<Vec<String>>(&s)) {
         Some(Ok(a)) if !a.is_empty() => a,
@@ -614,6 +608,48 @@ pub(crate) fn handle(path: &str, rt: &Arc<super::Runtime>, c: &Call) -> CliRespo
         })),
         Err(e) => cad_refusal(&e),
     }
+}
+
+/// The viewer's read of a drawing `open` gives.
+fn draw(c: &Call, writer: bool, why: Option<&str>, open: impl FnOnce() -> Result<(VersionId, Opened), CliResponse>) -> CliResponse {
+    let (verb, args) = match c.input.str("what").as_deref().map(str::trim) {
+        Some("header") => ("draw header", Vec::new()),
+        Some("page") => {
+            let Some(space) = c.input.str("space").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+                return routes::bad("what=page needs space: model, or a block's or a layout's @h:<handle>");
+            };
+            let mut a = vec!["--space".to_string(), space];
+            if let Some(cur) = c.input.str("cursor").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                a.extend(["--cursor".to_string(), cur]);
+            }
+            ("draw page", a)
+        }
+        Some(w) => return routes::bad(format!("what must be header or page (got {w})")),
+        None => return routes::bad("what is required: header or page"),
+    };
+    let (version, opened) = match open() {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    match run(&opened, version, verb, &args) {
+        // The pack's object is the whole body, as it prints it; the
+        // header adds the host's `writer` as its first line.
+        Ok(out) if verb == "draw header" => CliResponse::ok_json(with_writer(&out.data.to_json_pretty(), writer, why)),
+        Ok(out) => CliResponse::ok_json(format!("{}\n", out.data.to_json_pretty())),
+        Err(e) => cad_refusal(&e),
+    }
+}
+
+/// [`DRAW`] of a drawing whose type is off, for a person: from the file, never
+/// one that takes edits here.
+pub(super) fn draw_file(c: &Call) -> CliResponse {
+    let rel = &c.target.rel;
+    let why = super::types::off_type(super::cores::core_for(c.target), rel).map(super::types::off_words);
+    draw(c, false, why.as_deref(), || {
+        let f = super::file_preview::read(c)?;
+        let content = Content::File(f.sha256);
+        Ok((f.rev, opened_once(&c.target.key(), f.rev, content, || Ok(f.bytes))?))
+    })
 }
 
 // ── the AV reading of a set ─────────────────────────────────────────────
@@ -752,8 +788,8 @@ mod tests {
         let c = Cache(Mutex::new(VecDeque::new()));
         let key = |n: usize| DocKey { space: "ws".into(), path: format!("{n}.dxf") };
         let blob = BlobId::from_slice(&[7; 32]).expect("an id");
-        let put = |n: usize, weight: u64| c.put(key(n), 1, blob, Opened::Dxf(Arc::new(Vec::new())), weight);
-        let kept = |n: usize| c.get(&key(n), 1, &blob).is_some();
+        let put = |n: usize, weight: u64| c.put(key(n), 1, Content::Stored(blob), Opened::Dxf(Arc::new(Vec::new())), weight);
+        let kept = |n: usize| c.get(&key(n), 1, &Content::Stored(blob)).is_some();
         put(1, CACHE_BYTES / 2);
         put(2, CACHE_BYTES / 2);
         assert!(kept(2) && kept(1), "two that fit, the first read last");
@@ -870,11 +906,11 @@ mod tests {
         let h = run(&o, 7, "draw header", &[]).expect("header");
         assert!(format!("{}\n", h.data.to_json_pretty()) == golden("header"), "the header differs from the pack's golden");
         // The route's header: the golden with the host's writer line first.
-        let routed = with_writer(&h.data.to_json_pretty(), false);
+        let routed = with_writer(&h.data.to_json_pretty(), false, None);
         assert!(routed == golden("header").replacen("{\n", "{\n  \"writer\": false,\n", 1), "the writer line, then the pack's bytes");
         let v: Value = serde_json::from_str(&routed).expect("still one JSON object");
         assert_eq!((&v["writer"], &v["schema"]), (&json!(false), &json!("cad.drawing.header/1")));
-        assert!(with_writer(&h.data.to_json_pretty(), true).starts_with("{\n  \"writer\": true,\n"));
+        assert!(with_writer(&h.data.to_json_pretty(), true, None).starts_with("{\n  \"writer\": true,\n"));
         let p = run(&o, 7, "draw page", &s(&["--space", "model"])).expect("page");
         assert!(format!("{}\n", p.data.to_json_pretty()) == golden("page-model"), "the model page differs from the pack's golden");
         if let Some(next) = p.next {

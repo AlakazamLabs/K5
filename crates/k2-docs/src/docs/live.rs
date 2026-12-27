@@ -124,6 +124,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 
+use k2_core::docs_types::FileType;
 use k2_core::{cli_name, log_debug, product_name};
 use k2_mpc_base::session::position::{transform, At, Bias, LineRange};
 use k2_mpc_base::session::{
@@ -163,6 +164,13 @@ const POLL: Duration = Duration::from_millis(10);
 /// How often the worker re-reads the core switch (the backstop when the
 /// switch flips without [`close_core`]).
 const GATE_EVERY: Duration = Duration::from_secs(1);
+
+/// How long [`take_sent`] waits for all of them together; and how long a socket
+/// goes on taking frames for it: until its tab sent nothing for the first
+/// time, at most the second.
+const FINISH_MOST: Duration = Duration::from_secs(3);
+const FINISH_QUIET: Duration = Duration::from_millis(60);
+const FINISH_TAB: Duration = Duration::from_millis(750);
 
 /// How long a socket that finds its core off (or its session closed by K2)
 /// waits for the flip's [`close_core`], which follows the kit's close at
@@ -218,6 +226,12 @@ pub fn core_is_on(core: &str) -> bool {
     }
 }
 
+/// Whether a doc of `core` named `rel` may be live now: the core is on, and
+/// its type in it.
+fn is_live(core: &str, rel: &str) -> bool {
+    core_is_on(core) && super::types::off_type(core, rel).is_none()
+}
+
 /// Live sockets, for [`close_core`] and [`open_sockets`].
 struct Handle {
     core: &'static str,
@@ -238,7 +252,7 @@ struct Handle {
 /// What a socket that found its core off heard from the flip.
 enum Flip {
     /// [`close_core`]'s details.
-    Off { by: Option<String>, on_disk: Option<bool> },
+    Off { by: Option<String>, on_disk: Option<bool>, file_type: Option<&'static FileType> },
     /// A reconnect or a rename ended it meanwhile: this frame.
     Other(Closed),
     /// Nothing within [`FLIP_WAIT`].
@@ -246,13 +260,17 @@ enum Flip {
 }
 
 enum Ctl {
+    /// The doc is about to be closed by a switch: apply what this tab sent
+    /// already, then say so.
+    Finish(mpsc::Sender<()>),
     /// A reconnect from the same tab retired this connection (`prev`).
     Replaced,
     /// The core was switched off: `closed`, then leave. `on_disk`: the
     /// kit's host close already wrote the doc back (`Some(true)`) or failed
     /// to (`Some(false)`); `None`: the session wasn't closed by it, so the
     /// worker writes back itself.
-    CoreOff { by: Option<String>, on_disk: Option<bool> },
+    /// `file_type`: only that type of the core's files went off.
+    CoreOff { by: Option<String>, on_disk: Option<bool>, file_type: Option<&'static FileType> },
     /// The doc was renamed (`k2 doc mv`): `closed {reason: "moved", path}`.
     Moved { path: String },
     /// The text doc became a tier-0 doc (the kit's demote, [`doc_demoted`]):
@@ -264,6 +282,53 @@ enum Ctl {
 fn sockets() -> &'static Mutex<HashMap<u64, Handle>> {
     static S: OnceLock<Mutex<HashMap<u64, Handle>>> = OnceLock::new();
     S.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// What a switch did to a doc it closed, for a socket that joined before the
+/// switch and gets into [`sockets`] after it went through them. Written and
+/// read with [`sockets`] locked.
+#[derive(Clone)]
+struct ClosedLately {
+    at: Instant,
+    by: Option<String>,
+    on_disk: bool,
+    file_type: Option<&'static FileType>,
+}
+
+impl ClosedLately {
+    fn ctl(&self) -> Ctl {
+        Ctl::CoreOff { by: self.by.clone(), on_disk: Some(self.on_disk), file_type: self.file_type }
+    }
+}
+
+/// How long that is kept: far longer than a socket takes from its join to the
+/// list.
+const LATELY: Duration = Duration::from_secs(60);
+
+fn closed_lately() -> std::sync::MutexGuard<'static, HashMap<DocKey, ClosedLately>> {
+    static C: OnceLock<Mutex<HashMap<DocKey, ClosedLately>>> = OnceLock::new();
+    C.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Tell every socket `which` names that a switch closed its doc.
+fn tell_closed(which: impl Fn(&Handle) -> bool, by: Option<&str>, on_disk: &HashMap<DocKey, bool>, of_type: bool) -> usize {
+    let ty = |core: &str, key: &DocKey| if of_type { super::types::off_type(core, &key.path) } else { None };
+    let s = sockets().lock().unwrap_or_else(|p| p.into_inner());
+    {
+        let (mut lately, at) = (closed_lately(), Instant::now());
+        lately.retain(|_, c| at.duration_since(c.at) < LATELY);
+        for (key, written) in on_disk {
+            let file_type = ty(super::cores::core_now(&key.path), key);
+            lately.insert(key.clone(), ClosedLately { at, by: by.map(str::to_string), on_disk: *written, file_type });
+        }
+    }
+    s.values()
+        .filter(|h| which(h))
+        .filter(|h| {
+            let ctl = Ctl::CoreOff { by: by.map(str::to_string), on_disk: on_disk.get(&h.key).copied(), file_type: ty(h.core, &h.key) };
+            h.ctl.send(ctl).is_ok()
+        })
+        .count()
 }
 
 /// A socket's entry in [`sockets`], taken out however its task ends. A
@@ -298,15 +363,31 @@ fn next_socket_id() -> u64 {
 /// switched-off core on its own (within a second), and then waits briefly
 /// for this call's details.
 pub fn close_core(core: &str, by: Option<&str>, on_disk: &HashMap<DocKey, bool>) -> usize {
-    let s = sockets().lock().unwrap_or_else(|p| p.into_inner());
-    let mut n = 0;
-    for h in s.values().filter(|h| h.core == core) {
-        let ctl = Ctl::CoreOff { by: by.map(str::to_string), on_disk: on_disk.get(&h.key).copied() };
-        if h.ctl.send(ctl).is_ok() {
-            n += 1;
-        }
+    tell_closed(|h| h.core == core, by, on_disk, false)
+}
+
+/// Before a switch closes docs: every Live socket on one of them (`which`, by
+/// its core and doc) applies what its tab has sent already, so what a person
+/// typed right before is in the doc when that is written out. Waits for them,
+/// at most [`FINISH_MOST`]. What a tab sends later is never acknowledged: it
+/// gets `closed` instead, and keeps that text itself.
+pub fn take_sent(which: impl Fn(&str, &DocKey) -> bool) {
+    let (tx, rx) = mpsc::channel();
+    let mut waiting = {
+        let s = sockets().lock().unwrap_or_else(|p| p.into_inner());
+        s.values().filter(|h| which(h.core, &h.key)).filter(|h| h.ctl.send(Ctl::Finish(tx.clone())).is_ok()).count()
+    };
+    drop(tx);
+    let end = Instant::now() + FINISH_MOST;
+    while waiting > 0 && rx.recv_timeout(end.saturating_duration_since(Instant::now())).is_ok() {
+        waiting -= 1;
     }
-    n
+}
+
+/// [`close_core`] for the docs a file type's switch closed: every Live socket
+/// on a doc `refused` names.
+pub fn close_refused(refused: impl Fn(&DocKey) -> bool, by: &str, on_disk: &HashMap<DocKey, bool>) -> usize {
+    tell_closed(|h| refused(&h.key), Some(by), on_disk, true)
 }
 
 /// A reconnect's `prev=<old client id>` (the reconnect-race rule, agreed
@@ -405,6 +486,8 @@ pub fn person_for(caller: super::caller::SessionCaller, app_pass: bool) -> Resul
 
 /// A joined, subscribed connection and its first frame.
 struct Opened {
+    /// Before its session was opened.
+    since: Instant,
     session: Arc<Session>,
     conn: ConnId,
     pid: String,
@@ -496,8 +579,17 @@ fn open_error(e: &SessionError) -> Closed {
     }
 }
 
-/// A refused open of a file whose core is off: one `closed` frame, no retry.
-fn core_off_at_open(core: &str) -> Closed {
+/// A refused open of a file whose core, or whose type in it, is off: one
+/// `closed` frame, no retry. A type's keeps `core_off`, which every app takes
+/// as "open it the usual way", and says which type.
+fn off_at_open(core: &str, rel: &str) -> Closed {
+    if let Some(t) = super::types::off_type(core, rel).filter(|_| core_is_on(core)) {
+        return Closed {
+            core: Some(core.to_string()),
+            file_type: Some(t.id),
+            ..Closed::k2(CloseReason::Closed, "core_off", format!("Multiplayer is off for {} on this server: open the file the usual way", t.name))
+        };
+    }
     Closed {
         core: Some(core.to_string()),
         ..Closed::k2(CloseReason::Closed, "core_off", format!("the {core} core is off on this server: open the file the usual way"))
@@ -506,9 +598,9 @@ fn core_off_at_open(core: &str) -> Closed {
 
 /// [`super::routes::open`]'s refusal as the socket's: the core gate's
 /// `core_off`, or the kit's error.
-fn route_open_error(e: super::routes::OpenError, core: &str) -> Closed {
+fn route_open_error(e: super::routes::OpenError, core: &str, rel: &str) -> Closed {
     match e {
-        super::routes::OpenError::CoreOff(_) => core_off_at_open(core),
+        super::routes::OpenError::CoreOff(_) => off_at_open(core, rel),
         super::routes::OpenError::Session(e) => open_error(&e),
     }
 }
@@ -572,10 +664,11 @@ fn open_live(caller: &DocCaller, params: &HashMap<String, String>) -> Result<Ope
     let t = live_target(caller, params)?;
     let core = super::cores::core_of(t.tier);
     let keyed = t.tier.is_keyed();
-    if !core_is_on(core) {
-        return Err(core_off_at_open(core));
+    if !is_live(core, &t.rel) {
+        return Err(off_at_open(core, &t.rel));
     }
     let key = t.key();
+    let since = Instant::now();
     let pid = caller.pid();
     let rights = {
         let store = rt.store();
@@ -590,7 +683,7 @@ fn open_live(caller: &DocCaller, params: &HashMap<String, String>) -> Result<Ope
             log_debug!("[docs/live] a reconnect retired its previous connection on {}", host::key_label(&key));
         }
     }
-    let mut session = super::routes::open(&rt, &t).map_err(|e| route_open_error(e, core))?;
+    let mut session = super::routes::open(&rt, &t).map_err(|e| route_open_error(e, core, &t.rel))?;
     // The connection's label on the roster (kit v0.10.1, `Device::label`:
     // "another tab", "Chrome on Mac"), shown beside the caret of a person's
     // other tabs. None for now. TODO(K2): where it comes from is K2's call:
@@ -605,7 +698,7 @@ fn open_live(caller: &DocCaller, params: &HashMap<String, String>) -> Result<Ope
         // Unloaded, or closed by K2 (a core switched off), between the open
         // and the join: open once more (the gate then says core_off).
         Err(SessionError::Unloaded | SessionError::Closed { .. }) => {
-            session = super::routes::open(&rt, &t).map_err(|e| route_open_error(e, core))?;
+            session = super::routes::open(&rt, &t).map_err(|e| route_open_error(e, core, &t.rel))?;
             session.join_with(participant, Stay::Held, &join_opts)
         }
         r => r,
@@ -660,6 +753,7 @@ fn open_live(caller: &DocCaller, params: &HashMap<String, String>) -> Result<Ope
             }
         }
         return Ok(Opened {
+            since,
             session,
             conn,
             pid,
@@ -710,6 +804,7 @@ fn open_live(caller: &DocCaller, params: &HashMap<String, String>) -> Result<Ope
         o.push(("access_owner".into(), super::live_deck::actor_record(&host::access_owner_pid())));
     }
     Ok(Opened {
+        since,
         session,
         conn,
         pid,
@@ -782,20 +877,22 @@ pub async fn serve(stream: &mut TcpStream, params: HashMap<String, String>, call
         finish(&mut write, &wire::too_large(welcome.len())).await;
         return;
     }
-    if write.send(Message::Text(welcome)).await.is_err() {
-        let _ = opened.session.leave(opened.conn);
-        return;
-    }
+    #[cfg(any(test, feature = "test-util"))]
+    tokio::time::sleep(Duration::from_millis(super::cores::test_helpers::LISTING_PAUSE_MS.load(Ordering::SeqCst))).await;
 
+    // In the list before the welcome goes out: a switch from here on finds
+    // this socket, and one since the join is told to it now.
     let id = next_socket_id();
     let (in_tx, in_rx) = mpsc::sync_channel::<Inbound>(INBOX);
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Out>(OUTBOX);
     let (ctl_tx, ctl_rx) = mpsc::channel::<Ctl>();
     let dead = Arc::new(AtomicBool::new(false));
-    sockets()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(
+    {
+        let mut s = sockets().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(off) = closed_lately().get(&opened.key).filter(|c| c.at >= opened.since) {
+            let _ = ctl_tx.send(off.ctl());
+        }
+        s.insert(
             id,
             Handle {
                 core: opened.core,
@@ -808,7 +905,12 @@ pub async fn serve(stream: &mut TcpStream, params: HashMap<String, String>, call
                 dead: dead.clone(),
             },
         );
+    }
     let listed = Listed(id);
+    if write.send(Message::Text(welcome)).await.is_err() {
+        let _ = opened.session.leave(opened.conn);
+        return;
+    }
     let worker = Worker::new(opened, in_rx, ctl_rx, out_tx, dead, login);
     let spawned = std::thread::Builder::new().name(format!("k2-docs-live-{id}")).spawn(move || worker.run());
     if let Err(e) = spawned {
@@ -1185,8 +1287,13 @@ impl Worker {
                 return Stop::Close(Closed::new(CloseReason::Left));
             }
             match self.ctl.try_recv() {
+                Ok(Ctl::Finish(done)) => {
+                    if let Err(s) = self.finish(&done) {
+                        return s;
+                    }
+                }
                 Ok(Ctl::Replaced) => return Stop::Close(Closed::new(CloseReason::Left)),
-                Ok(Ctl::CoreOff { by, on_disk }) => return Stop::Close(self.core_off(by, on_disk)),
+                Ok(Ctl::CoreOff { by, on_disk, file_type }) => return Stop::Close(self.core_off(by, on_disk, file_type)),
                 Ok(Ctl::Demoted { written }) => return Stop::Close(self.demoted(written)),
                 Ok(Ctl::Moved { path }) => {
                     // What this tab already sent is typed text: taken before it
@@ -1205,19 +1312,19 @@ impl Worker {
             }
             if Instant::now() >= next_gate {
                 next_gate = Instant::now() + GATE_EVERY;
-                if !core_is_on(self.core) {
+                if !is_live(self.core, &self.rel) {
                     // The switch went off: the flip's close and its details
                     // (who, written) follow at once. Without them, and with
                     // the switch on again (a blip: nothing closed this doc,
                     // and the session is still live), the socket stays;
                     // still off, it writes back itself and ends.
                     match self.wait_for_flip() {
-                        Flip::Off { by, on_disk } => return Stop::Close(self.core_off(by, on_disk)),
+                        Flip::Off { by, on_disk, file_type } => return Stop::Close(self.core_off(by, on_disk, file_type)),
                         Flip::Other(c) => return Stop::Close(c),
-                        Flip::None if core_is_on(self.core) && self.session.touch(self.conn).is_ok() => {
+                        Flip::None if is_live(self.core, &self.rel) && self.session.touch(self.conn).is_ok() => {
                             log_debug!("[docs/live] the {} core was off for a moment and nothing closed {}; the socket stays", self.core, host::key_label(&self.key));
                         }
-                        Flip::None => return Stop::Close(self.core_off(None, None)),
+                        Flip::None => return Stop::Close(self.core_off(None, None, None)),
                     }
                 }
             }
@@ -1245,6 +1352,27 @@ impl Worker {
                 Err(RecvTimeoutError::Disconnected) => return Stop::Gone,
             }
         }
+    }
+
+    /// [`take_sent`]: take what the tab has sent until it is quiet for a
+    /// moment, then answer. Whatever ends it, the switch isn't kept waiting.
+    fn finish(&mut self, done: &mpsc::Sender<()>) -> Result<(), Stop> {
+        let end = Instant::now() + FINISH_TAB;
+        let r = loop {
+            if self.dead.load(Ordering::SeqCst) || Instant::now() >= end || !self.login.frame_ok() {
+                break Ok(());
+            }
+            match self.inbox.recv_timeout(FINISH_QUIET) {
+                Ok(Inbound::Frame(t)) => {
+                    if let Err(s) = self.on_frame(&t) {
+                        break Err(s);
+                    }
+                }
+                Ok(Inbound::TooBig { .. }) | Err(_) => break Ok(()),
+            }
+        };
+        let _ = done.send(());
+        r
     }
 
     fn send(&self, v: Value) -> Result<(), Stop> {
@@ -1385,12 +1513,12 @@ impl Worker {
     }
 
     /// The kit dropped this connection's queue: why.
-    fn why_gone(&self) -> Closed {
+    fn why_gone(&mut self) -> Closed {
         if self.dead.load(Ordering::SeqCst) {
             // A reconnect retired it (`prev`); the tab moved to the new socket.
             return Closed::new(CloseReason::Left);
         }
-        if self.host_closed || !core_is_on(self.core) {
+        if self.host_closed || !is_live(self.core, &self.rel) {
             return self.core_off_from_flip();
         }
         if let Err(super::Unavailable::Released) = super::runtime() {
@@ -1427,42 +1555,63 @@ impl Worker {
     /// this socket (who turned the core off, and whether the kit's host
     /// close wrote the doc back) come right after its close, so wait up to
     /// [`FLIP_WAIT`] for them; without them the socket writes back itself.
-    fn core_off_from_flip(&self) -> Closed {
+    fn core_off_from_flip(&mut self) -> Closed {
         match self.wait_for_flip() {
-            Flip::Off { by, on_disk } => self.core_off(by, on_disk),
+            Flip::Off { by, on_disk, file_type } => self.core_off(by, on_disk, file_type),
             Flip::Other(c) => c,
-            Flip::None => self.core_off(None, None),
+            Flip::None => self.core_off(None, None, None),
         }
     }
 
     /// Up to [`FLIP_WAIT`] for the flip's [`close_core`]. A reconnect or a
     /// rename meanwhile ends the socket its own way.
-    fn wait_for_flip(&self) -> Flip {
-        let deadline = Instant::now() + FLIP_WAIT;
-        match self.ctl.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ctl::CoreOff { by, on_disk }) => Flip::Off { by, on_disk },
+    fn wait_for_flip(&mut self) -> Flip {
+        let mut deadline = Instant::now() + FLIP_WAIT;
+        loop {
+            let ctl = self.ctl.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            let Ok(Ctl::Finish(done)) = ctl else { return self.flip_of(ctl) };
+            // The switch is on its way: its close follows.
+            if !self.host_closed {
+                if let Err(Stop::Close(c)) = self.finish(&done) {
+                    return Flip::Other(c);
+                }
+            }
+            deadline = Instant::now() + FLIP_WAIT + FINISH_MOST;
+        }
+    }
+
+    fn flip_of(&self, ctl: Result<Ctl, RecvTimeoutError>) -> Flip {
+        match ctl {
+            Ok(Ctl::CoreOff { by, on_disk, file_type }) => Flip::Off { by, on_disk, file_type },
             Ok(Ctl::Replaced) => Flip::Other(Closed::new(CloseReason::Left)),
             Ok(Ctl::Demoted { written }) => Flip::Other(self.demoted(written)),
             Ok(Ctl::Moved { path }) => Flip::Other(Closed {
                 path: Some(path.clone()),
                 ..Closed::k2(CloseReason::Moved, "moved", format!("the file was renamed to {path}; open it there"))
             }),
-            Err(_) => Flip::None,
+            Ok(Ctl::Finish(_)) | Err(_) => Flip::None,
         }
     }
 
     /// The core was switched off: the frame, after the doc is on disk. The
     /// kit's host close wrote it back (`on_disk`); a session it didn't close
     /// is written back here.
-    fn core_off(&self, by: Option<String>, on_disk: Option<bool>) -> Closed {
+    fn core_off(&self, by: Option<String>, on_disk: Option<bool>, file_type: Option<&'static FileType>) -> Closed {
         let written = on_disk.unwrap_or_else(|| self.session.flush(self.conn).is_ok());
         let version = self.session.status().map(|s| s.version).unwrap_or(self.seen);
+        let off = file_type.or_else(|| super::types::off_type(self.core, &self.rel).filter(|_| core_is_on(self.core)));
         let message = match by {
+            by if off.is_some() => format!(
+                "Multiplayer was turned off for {}{}: this file now opens the usual way",
+                off.map_or("", |t| t.name),
+                by.map(|b| format!(" by {b}")).unwrap_or_default()
+            ),
             Some(b) => format!("the {} core was turned off by {b}: this file now opens the usual way", self.core),
             None => format!("the {} core was turned off: this file now opens the usual way", self.core),
         };
         Closed {
             core: Some(self.core.to_string()),
+            file_type: off.map(|t| t.id),
             version: Some(version),
             written: Some(written),
             ws_code: wire::code::CORE_OFF,
@@ -1488,6 +1637,8 @@ impl Worker {
     }
 
     fn on_frame(&mut self, text: &str) -> Result<(), Stop> {
+        #[cfg(any(test, feature = "test-util"))]
+        std::thread::sleep(Duration::from_millis(super::cores::test_helpers::FRAME_PAUSE_MS.load(Ordering::SeqCst)));
         let f = match wire::parse(text) {
             Ok(f) => f,
             Err(b) => return self.send(b.reply()),

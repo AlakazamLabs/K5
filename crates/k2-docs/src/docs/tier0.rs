@@ -229,7 +229,7 @@ pub fn with_fallback(mut r: CliResponse, f: &Fallback) -> CliResponse {
 /// the file's name, so a refused Markdown file served here still needs the
 /// Markdown core.
 pub(super) fn open(rt: &Arc<super::Runtime>, t: &Target) -> Result<Arc<BlobSession>, CliResponse> {
-    super::cores::gate(t)?;
+    let _opening = super::cores::opening(t)?;
     let key = t.key();
     if let Some(s) = rt.get_blob(&key) {
         return Ok(s);

@@ -2,8 +2,9 @@
 //! which of them the server's people switched off.
 //!
 //! A core's switch says whether its files can be live docs at all. A type's
-//! switch says only how a PERSON opens such a file: off, it opens the usual
-//! way. Agents (`doc` commands, a live session already open) never ask it.
+//! says the same for the files of that type alone: off, no live doc of them
+//! opens for anyone, people or agents, and people see the file the usual way
+//! or its preview.
 //!
 //! The setting is `AppSettings.multiplayer_types_off` (wire
 //! `multiplayerTypesOff`, e.g. `{"text": ["tables"]}`), empty by default. It
@@ -74,7 +75,8 @@ pub fn types_of(id: &str) -> &'static [FileType] {
                 t(OTHER, "Anything else"),
             ]
         },
-        docs_cores::BOARD => &const { [t("board", "Boards")] },
+        // Its files don't ask this switch: the core's own is the one.
+        docs_cores::BOARD => &[],
         docs_cores::SLIDES => &const { [t("pptx", "Slides")] },
         docs_cores::TIMELINE => {
             &const { [t("otio", ".otio timelines"), t("fcpxml", ".fcpxml timelines"), t("prproj", ".prproj timelines")] }
@@ -150,6 +152,9 @@ pub fn check_update(partial: &mut Value, current: &TypesOff) -> Result<(), Strin
         if docs_cores::by_id(core).is_none() {
             return Err(format!("{SETTING_KEY}.{}: no such core ({})", shown(core), docs_cores::ids_list()));
         }
+        if types_of(core).is_empty() {
+            return Err(format!("{SETTING_KEY}.{core} has no file types to switch: turn the whole core on or off ({} doc cores off {core})", crate::brand::CLI_NAME));
+        }
         let Some(asked) = list.as_array() else {
             return Err(format!("{SETTING_KEY}.{core} must be a list of file types (got {})", shown(&list.to_string())));
         };
@@ -193,7 +198,7 @@ mod tests {
     fn every_core_has_types_with_stable_ids_and_neutral_names() {
         for c in docs_cores::CORES {
             let types = types_of(c.id);
-            assert!(!types.is_empty(), "{}", c.id);
+            assert_eq!(types.is_empty(), c.view == docs_cores::CoreView::Garden, "{}", c.id);
             for (i, t) in types.iter().enumerate() {
                 assert!(t.id.len() <= 13 && t.id.bytes().all(|b| b.is_ascii_lowercase()), "{}/{}", c.id, t.id);
                 assert!(types[..i].iter().all(|o| o.id != t.id), "{}/{} twice", c.id, t.id);
@@ -224,6 +229,8 @@ mod tests {
             check(json!({"text": ["tables", "json"]})).expect_err("type"),
             "multiplayerTypesOff.text: no such file type: \"json\" (plain, tables, web, data, code, other)"
         );
+        let err = check(json!({"board": []})).expect_err("the Board has no types");
+        assert!(err.starts_with("multiplayerTypesOff.board has no file types to switch"), "{err}");
         // A type is its core's: the same id elsewhere is unknown.
         assert!(check(json!({"any-file": ["tables"]})).is_err());
         for bad in [json!(null), json!(true), json!(["text"]), json!({"text": "tables"}), json!({"text": null}), json!({"text": [1]}), json!({"text": {"tables": true}})] {
@@ -309,6 +316,11 @@ mod tests {
                 json!({"word": ["docx"], "text": ["code", "poems", {"id": "later"}], "cad": {"off": "all"}, "any-file": ["pdf"]})
             );
             assert_eq!(stored()["multiplayerCores"], json!({"text": true}));
+            // What an earlier build let be stored for the Board stays, unused.
+            write_stored(&json!({ SETTING_KEY: {"board": ["board"]} }));
+            assert!(!load().multiplayer_types_off.is_off("board", "board"));
+            update(json!({ SETTING_KEY: {"text": ["web"]} })).expect("write");
+            assert_eq!(stored()[SETTING_KEY], json!({"board": ["board"], "text": ["web"]}));
             // A value that is no object at all: nothing off, nothing else lost.
             for junk in [json!("text"), json!(null), json!(["text"]), json!(7)] {
                 write_stored(&json!({"multiplayerCores": {"text": true}, "defaultAgent": "codex", SETTING_KEY: junk}));

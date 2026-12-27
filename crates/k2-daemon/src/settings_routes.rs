@@ -96,7 +96,7 @@ pub(crate) const REMOTE_ACCESS_KEYS: &[&str] = &[
     // Owner or Admin; agents never reach this route (`token_ok`), and no
     // `/cli/docs/*` route writes it.
     "multiplayerCores",
-    // Which of their file types people open the usual way: the same people.
+    // Which of their file types are off: the same people.
     "multiplayerTypesOff",
     // Voice rooms §3.3: how many rooms this server hosts (0–10). Owner or
     // Admin; read-only for Members.
@@ -826,8 +826,13 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
         let s = k2_core::app_settings::load();
         (s.setup_checklist, s.kessel_first_run)
     });
+    // Two writes at once: the switches of live docs follow them in the order
+    // they are stored.
+    let _in_order = crate::docs::cores::one_write();
     match k2_core::app_settings::update(partial) {
         Ok(merged) => {
+            #[cfg(test)]
+            tests::stored();
             if let Some(was) = setup_was {
                 audit_setup_switches(was, &merged, by);
             }
@@ -908,8 +913,9 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
             // turned off closes its live sessions (written back first), the
             // audit names `by`, and every client hears of it. The answer
             // waits for all of it.
-            let cores_report = crate::docs::cores::sync_multiplayer_cores(&merged.multiplayer_cores, by);
+            // The file types first: a core going on never opens one that is off.
             crate::docs::types::sync(&merged.multiplayer_types_off, by);
+            let cores_report = crate::docs::cores::sync_multiplayer_cores(&merged.multiplayer_cores, by);
             // The setup checklist's `enabled` (or its Kessel part) changed for
             // everyone.
             if checklist_touched {
@@ -955,6 +961,7 @@ pub fn handle_settings_reset_as(actor: SettingsActor, by: &str) -> CliResponse {
     let channel_was = crate::update_routes::update_channel();
     // `compliance` is left as it is (Steward F-2): only the Owner's own
     // route changes it, with this computer's check for the owner token.
+    let _in_order = crate::docs::cores::one_write();
     match k2_core::app_settings::reset_keeping() {
         Ok((defaults, kept_as)) => {
             // The new k5 command is back to its default (off in brand k2: the
@@ -1957,6 +1964,56 @@ mod tests {
             let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
             assert_eq!(v["multiplayerCoresReport"]["changed"].as_array().expect("changed").len(), 2, "{v}");
             assert!(!crate::docs::cores::any_on(), "reset turns every core off");
+            crate::docs::cores::tests::all_off();
+        });
+    }
+
+    thread_local! {
+        static STORED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// What a test does between a write's being stored and its taking effect.
+    pub(super) fn stored() {
+        if let Some(f) = STORED.with(|s| s.borrow_mut().take()) {
+            f();
+        }
+    }
+
+    /// Two people switch at once: what runs is what is stored, whoever was
+    /// first. The first write is held up right after it is stored, long
+    /// enough for the second to overtake it.
+    #[test]
+    fn two_switches_at_once_leave_what_is_stored_running() {
+        let _m = crate::docs::cores::tests::mirror_lock();
+        with_temp_home(|| {
+            crate::docs::cores::tests::all_off();
+            crate::docs::types::sync(&Default::default(), "owner-token");
+            let write = |body: &str| {
+                let r = handle_settings_update_as(body.as_bytes(), SettingsActor::Owner, "owner-token");
+                assert_eq!(r.status, "200 OK", "{}", r.body);
+            };
+            std::thread::scope(|t| {
+                let (tell, told) = std::sync::mpsc::channel();
+                t.spawn(move || {
+                    STORED.with(|s| {
+                        *s.borrow_mut() = Some(Box::new(move || {
+                            tell.send(()).expect("told");
+                            std::thread::sleep(std::time::Duration::from_millis(700));
+                        }))
+                    });
+                    write(r#"{"multiplayerCores":{"text":true},"multiplayerTypesOff":{"text":["tables"]}}"#);
+                });
+                told.recv().expect("the first is stored");
+                write(r#"{"multiplayerCores":{"any-file":true},"multiplayerTypesOff":{"any-file":["pdf"]}}"#);
+            });
+            let s = k2_core::app_settings::load();
+            for (path, core) in [("a.csv", "text"), ("a.pdf", "any-file"), ("a.rs", "text"), ("a.png", "any-file")] {
+                let r = crate::docs::cores::cores_route_for(&crate::docs::caller::owner(), Some(path));
+                let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+                assert_eq!(v["file"]["on"], k2_core::docs_cores::is_on(&s.multiplayer_cores, core), "{path}: {}", v["file"]);
+                assert_eq!(v["file"]["typeOff"], matches!(path, "a.csv" | "a.pdf"), "{path}: {}", v["file"]);
+            }
+            handle_settings_reset_as(SettingsActor::Owner, "owner-token");
             crate::docs::cores::tests::all_off();
         });
     }

@@ -327,6 +327,9 @@ fn new_doc(caller: &DocCaller, input: &Input<'_>) -> CliResponse {
     if !super::cores::is_on(core) {
         return super::cores::core_off(core, &rel);
     }
+    if let Some(r) = super::types::refused_at(&rel) {
+        return r;
+    }
     let ws_root = match target::workspace_of_id(&project_id) {
         Ok((_, r)) => dunce::canonicalize(r).unwrap_or_default(),
         Err(r) => return refusal(r.status, r.code, r.message),
@@ -553,6 +556,10 @@ fn open_for(caller: &DocCaller, input: &Input<'_>) -> CliResponse {
 
 /// The tab and the Thread line (also the `docs.open-for` card's apply).
 pub fn open_tab_for(caller: &DocCaller, t: &Target, person: &str) -> CliResponse {
+    // Also when it was switched off while the card waited.
+    if let Err(r) = super::cores::gate(t) {
+        return r;
+    }
     let by = caller.pid();
     let by_name = caller.participant(None).name;
     let workspace = t.root.to_string_lossy().into_owned();

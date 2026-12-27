@@ -1,21 +1,27 @@
-//! Which file type of its core a file is, and how a PERSON opens it
+//! Which file type of its core a file is, and whether that type is on
 //! ([`k2_core::docs_types`] holds the ids, the names and the setting).
 //!
 //! - **One place says a file's type**: [`type_of`], by its name, from the
 //!   packs' own tables. The extension lists `GET /cli/docs/cores` shows are
 //!   worked out from it ([`rows`]), so an extension is in exactly one.
-//! - **One place says how a person's door opens a path**:
-//!   [`opens_for_person`] (its core, whether that is on, whether its type is
-//!   off). It is a default, not a gate: the docs routes, the Live socket and
-//!   agents never ask it, so an open session goes on and a person may still
-//!   open a file live on purpose.
+//! - **One place says whether a file may be a live doc**: [`opens`] (the
+//!   core that serves it now, whether that is on, whether its type is off
+//!   there). The gate of every docs route and of the Live socket asks it on
+//!   the resolved file ([`cores::gate`]), and `GET /cli/docs/cores?path=`
+//!   answers it to the app.
+//! - **Off is as a core's off** ([`cores`]): `403 type_off`, and a type turned
+//!   off with files open writes them out and closes them.
+//! - **People still see a preview**: the slides, the drawing and the scene's
+//!   pictures are drawn for a person from the file itself, with no live doc
+//!   ([`preview_only`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use k2_core::docs_cores;
-use k2_core::docs_types::{types_of, TypesOff, OTHER};
+use k2_core::docs_types::{types_of, FileType, TypesOff, OTHER};
+use k2_daemon_ctx::CliResponse;
 use k2_core::log_debug;
 use k2_mpc_base::session::{AuditEvent, ConnId};
 use k2_mpc_base::store::DocKey;
@@ -29,6 +35,9 @@ use super::{cores, held, routes, target, watch};
 
 /// Access Audit: a core's file types were switched.
 pub const AUDIT_TYPES: &str = "doc-core-types";
+
+/// The refusal's code.
+pub const TYPE_OFF: &str = "type_off";
 
 // ── a file's type ───────────────────────────────────────────────────────
 
@@ -89,7 +98,6 @@ pub fn type_of(core: &str, rel: &str) -> &'static str {
     match core {
         docs_cores::MARKDOWN => "markdown",
         docs_cores::TEXT => text_type(rel),
-        docs_cores::BOARD => "board",
         docs_cores::SLIDES => "pptx",
         docs_cores::TIMELINE | docs_cores::FAB | docs_cores::BLEND | docs_cores::CAD => match blob_packs::kind_by_name(rel) {
             BlobKind::Otio => "otio",
@@ -156,11 +164,21 @@ pub(super) fn boot(stored: &TypesOff) {
 }
 
 /// Bring the process in line with the stored switches `after` (a settings
-/// update or reset), as `by`: for every core whose types changed, one audit
-/// line and the events of a core's own switch, so every client asks again.
-/// Nothing is closed, nothing is refused.
+/// update or reset), as `by`: the switches first, then every open doc they
+/// refuse now is written out and closed ([`cores::close_refused`]), then for
+/// every core whose types changed one audit line and the events of a core's
+/// own switch, so every client asks again.
 pub fn sync(after: &TypesOff, by: &str) {
-    let before = std::mem::replace(&mut *mirror(), after.clone());
+    let rt = super::runtime().ok();
+    sync_with(after, by, rt.as_deref().map(|r| r as &dyn cores::CloseSessions))
+}
+
+pub(crate) fn sync_with(after: &TypesOff, by: &str, closer: Option<&dyn cores::CloseSessions>) {
+    let _flip = cores::flip_lock().lock().unwrap_or_else(|p| p.into_inner());
+    let before = cores::switching(|| std::mem::replace(&mut *mirror(), after.clone()));
+    let changed = docs_cores::CORES.iter().any(|c| after.off_in(c.id) != before.off_in(c.id));
+    let done = if changed { cores::close_refused(closer, by) } else { Vec::new() };
+    let failed = done.iter().filter(|c| c.error.is_some()).count();
     for core in docs_cores::CORES {
         let off = after.off_in(core.id);
         if off == before.off_in(core.id) {
@@ -168,7 +186,7 @@ pub fn sync(after: &TypesOff, by: &str) {
         }
         let said = if off.is_empty() { "-".to_string() } else { off.join(",") };
         super::host::audit(AUDIT_TYPES, by, format!("core={} off={said}", core.id));
-        log_debug!("[docs] {}: file types people open the usual way: {said} (by {by})", core.name);
+        log_debug!("[docs] {}: file types that are off: {said} (by {by}; closed {}, failed {failed})", core.name, done.len());
         let on = cores::is_on(core.id);
         crate::events::emit(crate::events::DocsEvent::DocCoresChanged {
             cores: cores::snapshot(),
@@ -195,15 +213,15 @@ pub(super) fn rows(core: &str) -> Vec<Value> {
         .collect()
 }
 
-// ── a person's door ─────────────────────────────────────────────────────
+// ── may it be a live doc ────────────────────────────────────────────────
 
-/// How a path opens for a person.
+/// How a file opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Opens {
     /// The core that serves it now.
     pub core: &'static str,
     pub core_on: bool,
-    /// People switched its type off in that core.
+    /// Its type is switched off in that core.
     pub type_off: bool,
 }
 
@@ -214,12 +232,67 @@ impl Opens {
     }
 }
 
-/// The one answer for every door that opens files for people, by the file's
-/// name alone. A board is a tier-0 file to the docs routes and its own
-/// core's here; a file whose own core is off is the any-file core's.
-pub fn opens_for_person(path: &str) -> Opens {
+/// The one answer for every door, by the file's name alone. A board is a
+/// tier-0 file to the docs routes and its own core's here; a file whose own
+/// core is off is the any-file core's.
+pub fn opens(path: &str) -> Opens {
     let core = if target::is_board_file(path) { docs_cores::BOARD } else { cores::core_now(path) };
-    Opens { core, core_on: cores::is_on(core), type_off: mirror().is_off(core, type_of(core, path)) }
+    Opens { core, core_on: cores::is_on(core), type_off: off_type(core, path).is_some() }
+}
+
+/// The type of `rel` in `core`, the core that serves it, when it is off.
+pub fn off_type(core: &str, rel: &str) -> Option<&'static FileType> {
+    let id = type_of(core, rel);
+    mirror().is_off(core, id).then(|| types_of(core).iter().find(|t| t.id == id)).flatten()
+}
+
+/// Whether any type is off (known to this version).
+pub(super) fn any_off() -> bool {
+    let off = mirror();
+    docs_cores::CORES.iter().any(|c| !off.off_in(c.id).is_empty())
+}
+
+/// Why a file isn't live, or takes no edits in its preview, while `t` is off.
+pub(super) fn off_words(t: &FileType) -> String {
+    format!("Multiplayer is off for {} on this server.", t.name)
+}
+
+/// The refusal for a file whose type is off: `403 type_off`, exit 3. No card
+/// asks to turn it on: the file is there to edit the ordinary way.
+pub fn type_off(core: &str, t: &FileType, rel: &str) -> CliResponse {
+    let r = super::caller::refusal(
+        "403 Forbidden",
+        TYPE_OFF,
+        format!("{} Edit the file the ordinary way.", off_words(t)),
+    );
+    let mut v: Value = serde_json::from_str(&r.body).unwrap_or_default();
+    v["error"]["core"] = json!(core);
+    v["error"]["type"] = json!(t.id);
+    v["error"]["path"] = json!(rel);
+    v["error"]["exit"] = json!(k2_mpc_base::tools::exit::REFUSED);
+    CliResponse { body: v.to_string(), ..r }
+}
+
+/// The refusal for a doc that would be made or moved at `rel`, when the core
+/// that serves it there is off, or its type in it.
+pub(super) fn refused_at(rel: &str) -> Option<CliResponse> {
+    let core = cores::core_now(rel);
+    if !cores::is_on(core) {
+        return Some(cores::core_off(core, rel));
+    }
+    off_type(core, rel).map(|t| type_off(core, t, rel))
+}
+
+/// Whether `caller`'s call `path` on `t` is a person looking at the preview
+/// of a file whose type is off (its core is on): drawn from the file, with no
+/// live doc ([`super::file_preview`]). By who the caller is: an agent's
+/// passport never, whatever it sends.
+pub(super) fn preview_only(caller: &DocCaller, path: &str, t: &target::Target) -> bool {
+    let core = cores::core_for(t);
+    caller.is_person()
+        && matches!(path, super::preview::route::PREVIEW | super::cad::DRAW)
+        && cores::is_on(core)
+        && off_type(core, &t.rel).is_some()
 }
 
 /// Who is in each open document, by connection, as the kit says it: every

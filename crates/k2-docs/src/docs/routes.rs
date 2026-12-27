@@ -452,7 +452,8 @@ fn handle_on(
             return r;
         }
     }
-    if let Err(r) = super::cores::gate(&target) {
+    let preview_only = super::types::preview_only(caller, path, &target);
+    if let Err(r) = if preview_only { Ok(()) } else { super::cores::gate(&target) } {
         if path == super::export::EXPORT {
             super::export::audit_early_refusal(Some(&target), &caller.pid(), &input, &r);
         }
@@ -516,6 +517,9 @@ fn handle_on(
     let call = Call { caller, on_behalf: on_behalf.as_deref(), target: &target, input: &input, rights, turn: super::turn::current(caller) };
     // Previews (contract Item 8): the doc's renderer, read right checked above
     // (history for a version, in the route).
+    if preview_only {
+        return super::file_preview::handle(path, &rt, &call);
+    }
     if path == super::preview::route::PREVIEW {
         return super::preview::route::handle(&rt, &call);
     }
@@ -832,7 +836,7 @@ fn rights_uncapped(
 /// checked first, so a loaded session of a core that was turned off is
 /// never handed out, on any path (the `Unloaded` retry, export's fallback).
 pub(crate) fn open(rt: &Arc<super::Runtime>, t: &Target) -> Result<Arc<Session>, OpenError> {
-    super::cores::gate(t).map_err(OpenError::CoreOff)?;
+    let _opening = super::cores::opening(t).map_err(OpenError::CoreOff)?;
     let key = t.key();
     if let Some(s) = rt.get(&key) {
         return Ok(s);
@@ -1913,6 +1917,10 @@ pub(super) fn mv(store: Option<&DocStore>, c: &Call) -> CliResponse {
     let new_key = DocKey { space: t.project_id.clone(), path: new_rel.clone() };
     if !host::rights_for(&c.caller.pid(), &new_key, store).edit {
         return cant();
+    }
+    // A new name whose type is off: said before anything moves.
+    if let Some(r) = super::types::refused_at(&new_rel) {
+        return r;
     }
     match super::carry::rename(c.caller, &t.abs, &new_abs, || move_in(&t.root, &t.abs, &new_abs)) {
         Ok(moved_shares) => ok(json!({

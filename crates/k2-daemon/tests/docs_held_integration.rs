@@ -453,17 +453,39 @@ async fn agents_hold_docs_out_of_sight_and_people_see_them_by_their_rights() {
     ] {
         assert_eq!(file(token, path)["live"], J::Null, "{why}");
     }
-    // People open Markdown the usual way from now on. The agent's session
-    // stays, and it goes on reading and editing. (The core was turned on past
+    // Markdown is off from now on: the open docs are written out and closed,
+    // and the agent is refused, on every door. (The core was turned on past
     // the settings file above; the write says it too, so it stays on.)
+    ok_call(port, "POST", "/cli/docs/edit", &agent_a, "", Some(json!({ "path": "plan.md", "edits": [{ "after": 1, "text": "right before" }] })));
     ok_call(port, "POST", "/cli/settings/update", OWNER, "", Some(json!({ "multiplayerCores": { "markdown": true }, "multiplayerTypesOff": { "markdown": ["markdown"] } })));
+    assert!(std::fs::read_to_string(&plan).expect("plan").contains("right before"), "written out");
     let now = file(OWNER, &plan);
-    assert_eq!((&now["on"], &now["typeOff"], &now["opensMultiplayer"]), (&json!(true), &json!(true), &json!(false)), "{now}");
-    assert_eq!(now["live"], json!({ "others": 1, "lease": null }), "the session is still open: {now}");
-    ok_call(port, "POST", "/cli/docs/edit", &agent_a, "", Some(json!({ "path": "plan.md", "edits": [{ "after": 1, "text": "still here" }] })));
+    assert_eq!((&now["on"], &now["typeOff"], &now["opensMultiplayer"], &now["live"]), (&json!(true), &json!(true), &json!(false), &J::Null), "{now}");
+    assert_eq!(paths(&held(port, OWNER, &a_id)), Vec::<String>::new());
+    for (method, route, q, body) in [
+        ("GET", "/cli/docs/read", "&path=plan.md", None),
+        ("GET", "/cli/docs/log", "&path=plan.md", None),
+        ("POST", "/cli/docs/open", "", Some(json!({ "path": "plan.md" }))),
+        ("POST", "/cli/docs/open", "", Some(json!({ "path": "idle.md", "tab": true }))),
+        ("POST", "/cli/docs/edit", "", Some(json!({ "path": "plan.md", "edits": [{ "after": 1, "text": "no" }] }))),
+        ("POST", "/cli/docs/new", "", Some(json!({ "path": "made.md" }))),
+        ("POST", "/cli/docs/open-for", "", Some(json!({ "path": "plan.md", "for": "owner" }))),
+        ("POST", "/cli/docs/export", "", Some(json!({ "path": "plan.md", "target": "as-is" }))),
+    ] {
+        let (st, v) = call(port, method, route, &agent_a, q, body);
+        assert_eq!((st, code(&v), v["error"]["exit"].as_u64()), (403, "type_off", Some(3)), "{route}: {v}");
+        assert_eq!(v["error"]["hint"], "Multiplayer is off for Markdown on this server. Edit the file the ordinary way.", "{route}");
+    }
+    assert!(!a_dir.join("made.md").exists(), "nothing is made");
+    let (st, v) = call(port, "GET", "/cli/docs/read", OWNER, &format!("&workspace={a_id}&path=plan.md"), None);
+    assert_eq!((st, code(&v)), (403, "type_off"), "a person's command too: {v}");
+    // The file stays everyone's, the ordinary way.
+    std::fs::write(&plan, "# plan.md\n\nby hand\n").expect("by hand");
+    ok_call(port, "POST", "/cli/fs/write-file", OWNER, "", Some(json!({ "path": plan, "content": "# plan.md\n\nby the app\n" })));
+    // On again: the next opening is live, with the file as it is now.
+    ok_call(port, "POST", "/cli/settings/update", OWNER, "", Some(json!({ "multiplayerTypesOff": { "markdown": [] } })));
     let read = ok_call(port, "GET", "/cli/docs/read", &agent_a, "&path=plan.md", None);
-    assert!(read.to_string().contains("still here"), "{read}");
-    ok_call(port, "POST", "/cli/docs/open", &agent_a, "", Some(json!({ "path": "idle.md" })));
+    assert!(read.to_string().contains("by the app"), "{read}");
 
     // A whole-file kind: who holds it, unless that is the one who asks.
     ok_call(port, "POST", "/cli/settings/update", OWNER, "", Some(json!({ "multiplayerCores": { "markdown": true, "any-file": true } })));

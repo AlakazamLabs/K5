@@ -317,7 +317,7 @@ fn cores_list(pr: &mut Pr, v: &Value) -> R<Exit> {
         }
         if !off.is_empty() {
             pr.line(&format!(
-                "  {}       people open these the usual way: {}",
+                "  {}       multiplayer is off for: {}",
                 crate::families::ljust("", 10),
                 ops::join(&Value::Array(off), ", ", 15)?
             ));

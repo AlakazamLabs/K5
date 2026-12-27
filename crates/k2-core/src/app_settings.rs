@@ -1084,7 +1084,7 @@ pub struct AppSettings {
     /// non-boolean); never an agent.
     #[serde(default)]
     pub multiplayer_cores: std::collections::BTreeMap<String, bool>,
-    /// The file types people open the usual way although their core is on.
+    /// The file types that are off although their core is on.
     #[serde(default)]
     pub multiplayer_types_off: crate::docs_types::TypesOff,
     /// K2 Mail S2 (prd-email-server-v1 §11.1.2) — the GLOBAL default

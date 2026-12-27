@@ -73,6 +73,7 @@ pub mod cores;
 pub mod cross_gate;
 pub mod export;
 pub mod export_worker;
+mod file_preview;
 pub mod held;
 pub mod host;
 pub mod host_events;

@@ -33,9 +33,9 @@ One core opens as a Garden, not a file kind:
               in New Garden turns it on in the same step.
 
   k2 doc cores                list the cores on this server and whether each is
-                              on, with the file types people open the usual way
-                              although the core is on (Settings; k2 doc works
-                              on those files as before)
+                              on, with the file types that are off although the
+                              core is on (Settings). k2 doc refuses those files
+                              (type_off, exit 3): edit them the ordinary way
   k2 doc cores on <core>      turn one on (people only: the owner or an Admin)
   k2 doc cores off <core>     turn one off; files open live are written to disk
                               and closed (their history stays)

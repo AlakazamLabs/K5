@@ -122,6 +122,7 @@ pub fn rename(who: &DocCaller, old: &Path, new: &Path, on_disk: impl FnOnce() ->
         let (store, before) = (c.store.clone(), c.store.commits());
         let moved = c.settle();
         durable(&store, before);
+        super::cores::close_moved_to_off(new, &who.pid());
         moved
     });
     done.inspect_err(|e| e.log(old))

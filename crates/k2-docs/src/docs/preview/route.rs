@@ -90,6 +90,17 @@ pub const PREVIEW: &str = "/cli/docs/preview";
 /// The route, after the docs family resolved the caller, the target and the
 /// read right.
 pub(crate) fn handle(rt: &Arc<crate::docs::Runtime>, c: &Call) -> CliResponse {
+    answer_from(rt, c, false)
+}
+
+/// The route for a person, of a file whose type is off
+/// ([`crate::docs::file_preview`]): the same answers, drawn from the file
+/// itself. No doc is opened or joined.
+pub(crate) fn handle_file(rt: &Arc<crate::docs::Runtime>, c: &Call) -> CliResponse {
+    answer_from(rt, c, true)
+}
+
+fn answer_from(rt: &Arc<crate::docs::Runtime>, c: &Call, from_file: bool) -> CliResponse {
     let t = c.target;
     let Some(renderer) = super::renderer_for(t) else {
         let why = if crate::docs::target::is_deck_file(&t.rel) && t.tier == Tier::Blob {
@@ -144,6 +155,23 @@ pub(crate) fn handle(rt: &Arc<crate::docs::Runtime>, c: &Call) -> CliResponse {
             "previews are sealed with the any-file store's keys, which aren't available on this server",
         );
     };
+    if from_file {
+        // A version is the live doc's, which is closed to everyone now.
+        if version.is_some() {
+            return match crate::docs::cores::gate(t) {
+                Err(r) => r,
+                Ok(()) => refusal("409 Conflict", "retry", "the file's type was just turned on: ask again"),
+            };
+        }
+        let snap = match crate::docs::file_preview::read(c) {
+            Ok(f) => service::of_file(&blobs, renderer, &t.key(), f),
+            Err(r) => return r,
+        };
+        return match snap {
+            Ok(snap) => picture(&blobs, &snap, c, width, want, look, shape, ids),
+            Err(e) => snap_refusal(renderer, e),
+        };
+    }
     let session = match routes::open(rt, t) {
         Ok(s) => s,
         Err(OpenError::CoreOff(r)) => return r,
@@ -165,22 +193,32 @@ pub(crate) fn handle(rt: &Arc<crate::docs::Runtime>, c: &Call) -> CliResponse {
     };
     let snap = match snap {
         Ok(s) => s,
-        Err(SnapError::Session(e)) => return routes::session_error(&e),
-        Err(SnapError::Failed(f)) => {
-            return routes::ok(json!({ "kind": renderer.kind(), "state": "failed", "failed": { "code": f.code.as_str() } }))
-        }
-        Err(SnapError::NoKey(e)) => return refusal("503 Service Unavailable", "previews_unavailable", format!("no cache key: {e}")),
+        Err(e) => return snap_refusal(renderer, e),
     };
-    match (c.input.str("container"), width) {
-        (None, _) => listing(&blobs, &snap, want, look, shape),
-        (Some(container), Some(w)) => {
-            // An agent asking for a still of the head is looking there: its
-            // view address follows, so people can Follow it.
-            if version.is_none() && snap.container(&container).is_some() {
-                agent_viewing(&session, joined.conn, c.caller, &container);
-            }
-            image(&blobs, &snap, &container, c.input.str("hash").as_deref(), w, look, shape, ids)
+    // An agent asking for a still of the head is looking there: its view
+    // address follows, so people can Follow it.
+    if let (Some(container), Some(_), None) = (c.input.str("container"), width, version) {
+        if snap.container(&container).is_some() {
+            agent_viewing(&session, joined.conn, c.caller, &container);
         }
+    }
+    picture(&blobs, &snap, c, width, want, look, shape, ids)
+}
+
+fn snap_refusal(renderer: &dyn super::PreviewRenderer, e: SnapError) -> CliResponse {
+    match e {
+        SnapError::Session(e) => routes::session_error(&e),
+        SnapError::Failed(f) => routes::ok(json!({ "kind": renderer.kind(), "state": "failed", "failed": { "code": f.code.as_str() } })),
+        SnapError::NoKey(e) => refusal("503 Service Unavailable", "previews_unavailable", format!("no cache key: {e}")),
+    }
+}
+
+/// The listing, or with a `container` its image.
+#[allow(clippy::too_many_arguments)]
+fn picture(blobs: &Arc<k2_mpc_base::blob::BlobStore>, snap: &Arc<Snapshot>, c: &Call, width: Option<Width>, want: Option<Width>, look: Look, shape: Shape, ids: bool) -> CliResponse {
+    match (c.input.str("container"), width) {
+        (None, _) => listing(blobs, snap, want, look, shape),
+        (Some(container), Some(w)) => image(blobs, snap, &container, c.input.str("hash").as_deref(), w, look, shape, ids),
         (Some(_), None) => routes::bad("width is required with a container: thumb, thumb2x or full"),
     }
 }

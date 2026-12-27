@@ -52,7 +52,7 @@ pub mod cores {
     pub use k2_docs::docs::cores::{
         any_live_view_on, any_on, core_for, core_now, core_of, core_of_path, core_off,
         cores_route, cores_route_for, gate, is_on, saves_json, snapshot, swaps_packs,
-        CloseSessions, Closed, LastChange, Report, AUDIT_CLOSE_FAILED, AUDIT_SWITCH, CLOSE_REASON,
+        one_write, CloseSessions, Closed, LastChange, Report, AUDIT_CLOSE_FAILED, AUDIT_SWITCH, CLOSE_REASON,
         CORES_ROUTE,
     };
     #[cfg(test)]
