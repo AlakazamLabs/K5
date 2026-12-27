@@ -18,6 +18,7 @@ import { copyToClipboard } from '@/components/common/chat-copy'
 import { StashGlyph } from '@/components/PromptStash/PromptStash'
 import { stashThreadText } from '@/components/PromptStash/StashFromThread'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
+import { menuBelow, windowBox } from '@/lib/menu-anchor'
 import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
 import { useToastStore } from '@/stores/toast'
 import { daemonCliPost } from '@/lib/daemon-cli'
@@ -77,9 +78,8 @@ export const DELETE_MESSAGE_CONFIRM = {
 /** The Thread's box for its menu, at the Thread's own side inset
  *  (--zen-gap, the list's padding). */
 export function threadMenuBounds(el: HTMLElement): { left: number; top: number; right: number; bottom: number; inset: number } {
-  const r = el.getBoundingClientRect()
   const gap = parseFloat(getComputedStyle(el).getPropertyValue('--zen-gap'))
-  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, inset: Number.isFinite(gap) ? gap : 12 }
+  return { ...windowBox(el), inset: Number.isFinite(gap) ? gap : 12 }
 }
 
 /** A delete the server refused because the message is history
@@ -260,8 +260,8 @@ export function ThreadMessageMoreButton({ onOpen }: { onOpen: (x: number, y: num
       aria-label="Message menu"
       title={tip('More')}
       onClick={(e) => {
-        const r = e.currentTarget.getBoundingClientRect()
-        onOpen(r.left, r.bottom)
+        const { x, y } = menuBelow(e.currentTarget)
+        onOpen(x, y)
       }}
       className="cursor-pointer"
       style={{ background: 'none', border: 'none', padding: '0 4px', marginLeft: 4, color: 'inherit', verticalAlign: 'middle' }}

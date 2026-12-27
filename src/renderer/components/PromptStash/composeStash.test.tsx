@@ -44,6 +44,8 @@ import { useToastStore } from '@/stores/toast'
 import { usePromptStashStore, type StashSaveResult } from '@/stores/prompt-stash'
 import { useContextMenuStore } from '@/stores/context-menu'
 import { useSettingsStore } from '@/stores/settings'
+import { composePlusMenuHeight } from './PromptStash'
+import { expectMenuAtItsButton } from '@/test-utils/menu-anchor'
 
 const chrome: SessionViewChromeValue = {
   viewTab: 'thread',
@@ -237,6 +239,15 @@ describe('"Save to stash" in the "+" menu', () => {
     expect(row('stash').enabled).toBe(false)
     expect(row('stash').shortcut).toBe(isMacPlatform() ? '⌘S' : 'Ctrl+S')
     expect(screen.getByTestId('compose-plus').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it.each([
+    ['the Thread box', () => renderThreadBar()],
+    ['the Thread box before its session is ready', () => renderEarlyThreadBar()],
+    ['the terminal compose bar', () => renderPtyBar()],
+  ])('guard: in %s, the menu opens just above the "+" at any app zoom', async (_where, renderBar) => {
+    renderBar()
+    await expectMenuAtItsButton(() => screen.getByTestId('compose-plus'), openPlus, (items) => composePlusMenuHeight(items) + 4)
   })
 
   it.each([

@@ -142,7 +142,8 @@ import {
   stashButtonLabel,
   stashPrefersReducedMotion,
 } from '@/components/PromptStash/PromptStash'
-import { clientToCssPx, useContextMenuStore } from '@/stores/context-menu'
+import { menuAbove } from '@/lib/menu-anchor'
+import { useContextMenuStore } from '@/stores/context-menu'
 import { useTip } from '@/lib/tip'
 
 /** A Thread send waits this long for the Thread's address, then stops
@@ -1093,9 +1094,7 @@ export function TerminalComposeBar({
   const canStashDraft = !stashing && (draft.trim().length > 0 || pendingFiles.length > 0)
   const openPlusMenu = useCallback(() => {
     const items = composePlusMenuItems({ attach: true, canStash: canStashDraft, chord: stashChord })
-    const r = plusBtnRef.current?.getBoundingClientRect()
-    const x = r ? clientToCssPx(r.left) : 0
-    const y = r ? Math.max(4, clientToCssPx(r.top) - composePlusMenuHeight(items) - 4) : 0
+    const { x, y } = plusBtnRef.current ? menuAbove(plusBtnRef.current, composePlusMenuHeight(items), 4) : { x: 0, y: 0 }
     setPlusMenuOpen(true)
     void useContextMenuStore
       .getState()

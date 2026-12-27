@@ -18,7 +18,8 @@ import { LOCAL_HOME_HOST } from '@/lib/host-key'
 import { isStashChord, readComposeFiles, stashChordLabel, stashSourceFor } from '@/lib/prompt-stash/compose'
 import { orNull, type StashFileInput, type StashRecord, type StashSource } from '@/lib/prompt-stash/record'
 import { readStashFile, saveToStash, usePromptStashStore } from '@/stores/prompt-stash'
-import { clientToCssPx, useContextMenuStore } from '@/stores/context-menu'
+import { menuAbove } from '@/lib/menu-anchor'
+import { useContextMenuStore } from '@/stores/context-menu'
 import { useToastStore } from '@/stores/toast'
 import {
   STASH_DRAWER_OUT_MS,
@@ -138,9 +139,7 @@ export function useComposePlusMenu(): {
         attachRow.enabled = false
         if (opts.attach.why) attachRow.tooltip = opts.attach.why
       }
-      const r = anchor?.getBoundingClientRect()
-      const x = r ? clientToCssPx(r.left) : 0
-      const y = r ? Math.max(4, clientToCssPx(r.top) - composePlusMenuHeight(items) - 4) : 0
+      const { x, y } = anchor ? menuAbove(anchor, composePlusMenuHeight(items), 4) : { x: 0, y: 0 }
       setMenuOpen(true)
       void useContextMenuStore
         .getState()

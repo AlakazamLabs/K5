@@ -7,6 +7,7 @@ import { useContextMenuStore } from '@/stores/context-menu'
 import { SessionViewMenu } from './SessionViewMenu'
 import type { SessionViewTab, SplitPaneView } from './sessionViewTab'
 import { TourAnchorScope } from '@/lib/tours/anchor-scope'
+import { expectMenuAtItsButton } from '@/test-utils/menu-anchor'
 
 function viewButtonLabel(): string {
   return (screen.getByTestId('session-view-button').textContent ?? '').replace(/\s+/g, ' ').trim()
@@ -60,6 +61,11 @@ function Harness({
 }
 
 describe('View menu', () => {
+  it('guard: opens just under its button at any app zoom', async () => {
+    render(<Harness />)
+    await expectMenuAtItsButton(() => screen.getByTestId('session-view-button'), () => fireEvent.click(screen.getByTestId('session-view-button')))
+  })
+
   afterEach(() => {
     cleanup()
     useContextMenuStore.getState().close()

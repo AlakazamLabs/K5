@@ -1,4 +1,5 @@
 import { useState, type JSX, type MouseEvent } from 'react'
+import { menuBelow } from '@/lib/menu-anchor'
 import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
 import type { SessionViewTab, SplitPaneView } from './sessionViewTab'
 import { useTourAnchors } from '@/lib/tours/anchor-scope'
@@ -111,10 +112,10 @@ export function SessionViewMenu({
     kind: 'view' | 'left' | 'right',
     items: ContextMenuItemDef[],
   ): Promise<string | null> {
-    const rect = event.currentTarget.getBoundingClientRect()
+    const { x, y } = menuBelow(event.currentTarget)
     setOpenKind(kind)
     try {
-      return await useContextMenuStore.getState().show(rect.left, rect.bottom, items)
+      return await useContextMenuStore.getState().show(x, y, items)
     } finally {
       setOpenKind((current) => (current === kind ? null : current))
     }

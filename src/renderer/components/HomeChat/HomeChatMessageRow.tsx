@@ -40,6 +40,7 @@ import { ThreadChatBubble } from '@/components/Thread/ThreadChat'
 import { ReplyGlyph, ThreadReplyQuote, useThreadMessageGestures } from '@/components/Thread/ThreadMessageMenu'
 import { CHAMFER_CUT, chamferVars } from '@/components/Thread/chamfer'
 import { K2_ICON_STROKE } from '@/components/icons/K2Icons'
+import { menuBelow } from '@/lib/menu-anchor'
 import { useContextMenuStore } from '@/stores/context-menu'
 import { copyToClipboard } from '@/components/common/chat-copy'
 import { useToastStore } from '@/stores/toast'
@@ -425,8 +426,8 @@ export const HomeChatMessageRow = memo(function HomeChatMessageRow({
               className={ACTION_BUTTON_CLASS}
               style={ACTION_BUTTON_STYLE}
               onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect()
-                openMenu(r.left, r.bottom)
+                const { x, y } = menuBelow(e.currentTarget)
+                openMenu(x, y)
               }}
             >
               <EllipsisIcon size={15} strokeWidth={K2_ICON_STROKE} aria-hidden="true" />

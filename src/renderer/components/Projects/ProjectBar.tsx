@@ -30,6 +30,7 @@ import { useProjectGroupsStore } from '@/stores/project-groups'
 import { useToastStore } from '@/stores/toast'
 import { useWindowModeStore } from '@/stores/window-mode'
 import { useUnreadEntry } from '@/stores/unread'
+import { menuBelow } from '@/lib/menu-anchor'
 import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
 import { showContextMenu } from '@/lib/context-menu'
 import { Button, Input, SearchField, cx } from '@/components/ui'
@@ -550,8 +551,8 @@ function DashboardTabs({
         ...(lastOne ? { enabled: false, hint: 'A project keeps at least one dashboard.' } : {}),
       },
     ]
-    const r = at?.getBoundingClientRect()
-    const picked = await (r ? useContextMenuStore.getState().show(r.left, r.bottom, items) : showContextMenu(items))
+    const p = at && menuBelow(at)
+    const picked = await (p ? useContextMenuStore.getState().show(p.x, p.y, items) : showContextMenu(items))
     if (picked === 'rename') setEditing(d.id)
     else if (picked === 'delete' && !lastOne) setConfirmDelete(d)
   }

@@ -128,6 +128,7 @@ import { useToastStore } from '@/stores/toast'
 import { useContextMenuStore } from '@/stores/context-menu'
 import { fetchProjectGroupShow } from './projects-api'
 import type { ProjectGroup, ProjectGroupShow } from './projects-api'
+import { expectMenuAtItsButton } from '@/test-utils/menu-anchor'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 if (typeof Element !== 'undefined' && typeof Element.prototype.scrollIntoView !== 'function') {
@@ -574,6 +575,11 @@ describe('a dashboard tab\'s menu (right-click, Shift+F10, F2)', () => {
     main.focus()
     fireEvent.keyDown(main, { key: 'F2' })
     expect(((await waitFor(() => screen.getByLabelText('Dashboard name'))) as HTMLInputElement).value).toBe('Main')
+  })
+
+  it('guard: from the keyboard it opens just under the tab at any app zoom', async () => {
+    await renderOwner()
+    await expectMenuAtItsButton(() => tab('Release'), () => fireEvent.keyDown(tab('Release'), { key: 'F10', shiftKey: true }))
   })
 
   it('double-click still renames', async () => {

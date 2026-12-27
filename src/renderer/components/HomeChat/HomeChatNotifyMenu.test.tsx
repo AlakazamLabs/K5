@@ -53,6 +53,7 @@ import { noteServerVersion } from '@/kessel/server-scope'
 import { resetHomeChatViewCacheForTests } from '@/lib/home-chat/chat'
 import type { HomeChatNotify, HomeChatPushPrefs } from '@/lib/home-chat/api'
 import type { HomeChatTarget } from '@/lib/home-chat/address'
+import { expectMenuAtItsButton } from '@/test-utils/menu-anchor'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -226,6 +227,11 @@ describe('the Notify menu in the chat view', () => {
       answer({ ok: true, ...notifyOf({ level: 'all', effective: 'all', inherited: false }) })
     })
     await waitFor(() => expect(useToastStore.getState().toasts.map((t) => t.message)).toContain(ALL_MESSAGES_PENDING))
+  })
+
+  it('guard: opens just under its button at any app zoom', async () => {
+    await open()
+    await expectMenuAtItsButton(() => screen.getByTestId('home-chat-notify-button'), menu)
   })
 
   it('a refused pick goes back, with the daemon’s hint', async () => {

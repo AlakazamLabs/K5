@@ -20,6 +20,7 @@ import { BellIcon } from 'lucide-react'
 import { K2_ICON_STROKE } from '@/components/icons/K2Icons'
 import { BellIcon as SharedBellIcon } from '@/components/common/BellIcons'
 import { floatProps } from '@/components/SessionView/threadFloats'
+import { menuBelow } from '@/lib/menu-anchor'
 import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
 import { useToastStore } from '@/stores/toast'
 import { daemonErrorText } from '@/lib/daemon-error'
@@ -146,8 +147,8 @@ export function HomeChatNotifyMenu({
 
   const label = kind === 'dm' ? DM_ALWAYS_NOTIFIES : notify?.level === 'none' ? NOTIFY_OFF_ELSEWHERE : notify?.level === 'all' ? 'All messages' : notify ? '@mentions only' : 'Notify'
   const onClick = (e: MouseEvent<HTMLButtonElement>): void => {
-    const r = e.currentTarget.getBoundingClientRect()
-    void open(r.left, r.bottom)
+    const { x, y } = menuBelow(e.currentTarget)
+    void open(x, y)
   }
   if (floating) {
     return (

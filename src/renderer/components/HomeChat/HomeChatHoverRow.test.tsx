@@ -24,6 +24,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { HOVER_ROW_HIDE_MS } from './useHoverReveal'
 import { BAR_OVER_X, BAR_OVER_Y, HomeChatMessageRow, JUMP_WASH_PCT, actionBarPlace, type HomeChatRowActions } from './HomeChatMessageRow'
 import type { HomeChatMessage } from '@/lib/home-chat/api'
+import { expectMenuAtItsButton } from '@/test-utils/menu-anchor'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -343,6 +344,11 @@ describe('the hover row by keyboard', () => {
     expect(tabbable.map((el) => el.getAttribute('aria-label') ?? el.getAttribute('data-testid'))).toEqual(['React', 'Reply', 'More', '👍 1'])
     const bubble = message.querySelector('[data-zen-bubble]') as HTMLElement
     expect(screen.getByTestId('home-chat-more').compareDocumentPosition(bubble) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('guard: More opens its menu just under the button at any app zoom', async () => {
+    render(row())
+    await expectMenuAtItsButton(() => screen.getByTestId('home-chat-more'), () => fireEvent.click(screen.getByTestId('home-chat-more')))
   })
 
   it('arrows move along the row; Esc goes back to the message, which keeps its row', () => {
