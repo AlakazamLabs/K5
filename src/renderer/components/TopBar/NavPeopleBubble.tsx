@@ -26,7 +26,9 @@ export function navPeopleLabel(count: number): string {
   return `People here (${count})`
 }
 
-export default function NavPeopleBubble(): React.JSX.Element | null {
+/** `lead`: what stands first in the people's piece, before them (the
+ *  "Needs you" triangle). */
+export default function NavPeopleBubble({ lead }: { lead?: React.ReactNode } = {}): React.JSX.Element | null {
   const tip = useTip()
   const roster = usePresenceStore((s) => s.roster)
   const supported = usePresenceStore((s) => s.supported)
@@ -43,6 +45,7 @@ export default function NavPeopleBubble(): React.JSX.Element | null {
           alone. top-bar-merge.css centres it in the neck. */}
       <TopBarPipe style={navNeckStyle(true)} />
       <div data-nav-people="" data-material="frost" data-frost-shape="pill" className="flex items-center no-drag" style={navNeckStyle(true)}>
+        {lead}
         <button
           type="button"
           data-testid="nav-people"

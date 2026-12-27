@@ -40,7 +40,8 @@ export function PageTab({
   ref?: Ref<HTMLButtonElement>
 } & {
   selected: boolean
-  onSelect: () => void
+  /** The click behind it (one from the keyboard has `detail` 0). */
+  onSelect: (e?: React.MouseEvent<HTMLButtonElement>) => void
   /** A count (0 hides) or `?` when the server cannot give one. */
   badge?: number | '?'
   badgeClass?: string

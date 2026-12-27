@@ -37,6 +37,8 @@ function hookOf<T extends object>(state: T): ((sel: (s: T) => unknown) => unknow
   return hook
 }
 
+// The "Needs you" triangle reads every server's state (its own tests cover it).
+vi.mock('@/components/NeedsYou/NeedsYouInBar', () => ({ NeedsYouInBar: () => null }))
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
   return {

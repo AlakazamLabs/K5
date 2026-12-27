@@ -23,6 +23,7 @@ import {
   useAgentTileAddr,
   useTileView,
   type TermPhase,
+  type TileViewHow,
 } from './DashboardAgentTile'
 import type { TileView } from './tile-view'
 import type { ProjectDefaultView, ProjectGroupMemberInfo } from './projects-api'
@@ -35,7 +36,8 @@ export interface AgentTileFrameProps {
   /** The agent's name until its server answers with its own. */
   title: string
   view: TileView
-  onView: (next: TileView) => void
+  /** `how`: picked with a click (a press behind it) or from the keyboard. */
+  onView: (next: TileView, how?: TileViewHow) => void
   shortcutNum?: number
   readOnly: boolean
   focused: boolean

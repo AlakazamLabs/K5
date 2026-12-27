@@ -23,6 +23,7 @@ import CommandPalette from './components/CommandPalette/CommandPalette'
 import ContextMenu from './components/ContextMenu/ContextMenu'
 import TourLayer from './components/Tour/TourLayer'
 import ConfirmDialog from './components/ConfirmDialog/ConfirmDialog'
+import { NeedsYouWindow } from './components/NeedsYou/NeedsYouWindow'
 import KesselSheet from './components/KesselSheet/KesselSheet'
 import LlmSignInWarning from './components/LlmSignInWarning/LlmSignInWarning'
 import CreateAgentSheet from './components/AgentTemplates/CreateAgentSheet'
@@ -1248,6 +1249,8 @@ function AppRoot(): React.JSX.Element {
       {!settingsOpen && <MailPage />}
       <ContextMenu />
       <ConfirmDialog />
+      {/* Not in the Focus or a ticket window: the main window's alone. */}
+      {!focusProjectId && !ticketWindowId && !callWindow && <NeedsYouWindow />}
       {/* Send feedback to K2: one dialog per window, opened by the top-bar
           button or a menu (prd-k2-product-feedback-v1 PF3–PF5). */}
       <SendFeedbackHost />

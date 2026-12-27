@@ -36,6 +36,8 @@ function hookOf<T extends object>(state: T): ((sel: (s: T) => unknown) => unknow
   return hook
 }
 
+// The "Needs you" triangle reads every server's state (its own tests cover it).
+vi.mock('@/components/NeedsYou/NeedsYouInBar', () => ({ NeedsYouInBar: () => null }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'main' }) }))
 vi.mock('@/lib/daemon-cli', () => ({ daemonCliGet: vi.fn(async () => ({ hasRunCommand: false })), daemonCliPost: vi.fn() }))

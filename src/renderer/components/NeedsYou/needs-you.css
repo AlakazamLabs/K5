@@ -1,0 +1,62 @@
+/* The top bar's "Needs you" (NeedsYouInBar) and its window (NeedsYouWindow). */
+
+/* Home: the divider before the plain piece stands in its neck as before the
+   people; the plain piece keeps the people bubble's inset in Glass. */
+[data-top-bar-pipe]:has(+ [data-ny-plain]) {
+  margin-inline: calc(var(--bar-merge-gap, 12px) / 2 - var(--k2-nav-cluster-gap, var(--bar-merge-gap, 12px)));
+}
+[data-top-bar-pipe] + [data-ny-plain] { margin-left: 0; }
+html[data-style="glass"] [data-ny-plain] { padding: 3px; }
+
+/* The number on the icons' centre line: each Style's font sits a little
+   differently in its line. */
+[data-ny-num] { position: relative; }
+html[data-style="glass"] [data-ny-num] { top: -0.5px; }
+html[data-style="terminal"] [data-ny-num] { top: 1px; }
+
+/* Inside the people's piece: a divider of its own before the faces. */
+[data-ny-inner-pipe] {
+  display: block;
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin-inline: 6px;
+  background: var(--color-divider);
+}
+html[data-style="terminal"] [data-ny-inner-pipe] {
+  align-self: stretch;
+  height: auto;
+  margin: 1px 4px;
+  background: var(--color-border);
+}
+
+/* Coming in: it grows from nothing, so the people glide aside; it shows
+   once it has its room. */
+@keyframes ny-enter {
+  from { max-width: 0; opacity: 0; }
+  70% { opacity: 0; }
+  to { max-width: 120px; opacity: 1; }
+}
+[data-ny-bar][data-ny-enter] { overflow: hidden; animation: ny-enter 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+@media (prefers-reduced-motion: reduce) {
+  [data-ny-bar][data-ny-enter] { animation: none; }
+}
+
+/* The window's list: the bar at the row's left and the triangle are the
+   state; the picture wears no ring. */
+[data-ny-list] [data-needs-you] > :is([data-agent-row-avatar], [data-active-avatar])::after { content: none; }
+
+/* The window's right side: the Projects page's agent view, flush, with no
+   frame of its own. */
+[data-ny-agent] [data-tile] { border: 0 !important; border-radius: 0 !important; box-shadow: none !important; clip-path: none !important; }
+[data-ny-agent] [data-tile] .k2-tile-foot { clip-path: none !important; border-radius: 0 !important; }
+[data-ny-agent] [data-tile-sep] { display: none; }
+
+/* An answered row, and one not opened for you: no bar, not even the
+   agent's own colour (orange here means only "waiting"); the row's fill
+   shows it is selected. */
+[data-ny-list] :is([data-ny-answered], [data-ny-not-opened]) { --row-bar: transparent; }
+
+/* Terminal's type is wider: the list is too, so the whole status fits
+   ("Waiting for your permission" beside the server). */
+html[data-style="terminal"] [data-ny-list][data-ny-list-side] { width: 376px; }

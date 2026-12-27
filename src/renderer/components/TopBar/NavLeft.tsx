@@ -43,6 +43,7 @@ import NavModeToggle from './NavModeToggle'
 import NavTitle, { NavHostCrumb } from './NavTitle'
 import { useOpenHomeProjectTitle } from '@/stores/home-projects-live-instance'
 import NavPeopleBubble from './NavPeopleBubble'
+import { NeedsYouInBar } from '@/components/NeedsYou/NeedsYouInBar'
 import { currentSpot, goToSpot, playNavArrival, setNavAvailability, swapNavMode } from './nav-swap'
 import { openThisComputersSettings } from './home-cog'
 import { useHomeTicketsBadge } from '@/stores/home-tickets-instance'
@@ -247,7 +248,9 @@ export default function NavLeft({ projectsBadge, tickets, mailShown, orgChartOn,
           {ACROSS_SERVERS_SOON}
         </span>
       )}
-      {!homeNow && <NavPeopleBubble />}
+      {/* "Needs you": before the people, inside their piece while they show. */}
+      <NeedsYouInBar home={homeNow} />
+      {!homeNow && <NavPeopleBubble lead={<NeedsYouInBar home={false} inPeople />} />}
       {/* Agents and Chats have TopBar's own title (the room); every other
           bar names its page. */}
       {(settingsOpen || !isRoomPage(page)) &&

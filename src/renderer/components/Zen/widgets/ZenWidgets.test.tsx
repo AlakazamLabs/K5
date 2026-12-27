@@ -285,6 +285,8 @@ vi.mock('@/lib/host-pool-instance', async () => {
       onAuth: () => () => {},
       // ZenRoot's restart watch (zen-relaunch.ts) listens; no restart here.
       onRestart: () => () => {},
+      // The top bar's "Needs you" names (stalled-names.ts) listen at import.
+      onSessionChange: () => () => {},
       entry: (k: string) => store.getState().entries[k],
       check: vi.fn(async (k: string) => store.getState().entries[k]),
       keepRoomAlive: vi.fn(async (hostKey: string, projectId: string) => {

@@ -137,7 +137,10 @@ export function tileSessionViewTab(view: TileView): SessionViewTab {
 
 /** The tile's view picker: the drawer capsule in `switch` mode, a size
  *  smaller than elsewhere (`sm`) so it sits lightly in the bar's centre. */
-export function TileViewPicker({ view, onView }: { view: TileView; onView: (next: TileView) => void }): JSX.Element {
+/** How a view was picked: with a click that had a press behind it, or from the keyboard. */
+export type TileViewHow = 'pointer' | 'keyboard'
+
+export function TileViewPicker({ view, onView }: { view: TileView; onView: (next: TileView, how?: TileViewHow) => void }): JSX.Element {
   return <ThreadDrawerSelector mode="switch" size="sm" view={view} onView={onView} />
 }
 
@@ -145,7 +148,7 @@ export function TileViewPicker({ view, onView }: { view: TileView; onView: (next
  *  current view's icon, opening the four views as a menu with the current
  *  one checked, so the name keeps its room. PaneChrome shows it in place of
  *  the capsule when the bar is short of room (tile-bar-fit.ts). */
-export function TileViewMenu({ view, onView }: { view: TileView; onView: (next: TileView) => void }): JSX.Element {
+export function TileViewMenu({ view, onView }: { view: TileView; onView: (next: TileView, how?: TileViewHow) => void }): JSX.Element {
   return (
     <OverflowMenu
       label={`View: ${VIEW_LABEL[view]}`}
@@ -166,8 +169,11 @@ export function TileViewMenu({ view, onView }: { view: TileView; onView: (next: 
         title: VIEW_TOOLTIP[kind],
         icon: <ViewIcon kind={kind} />,
         checked: kind === view,
+        onSelectHow: (pointer: boolean) => {
+          if (kind !== view) onView(kind, pointer ? 'pointer' : 'keyboard')
+        },
         onSelect: () => {
-          if (kind !== view) onView(kind)
+          if (kind !== view) onView(kind, 'keyboard')
         },
       }))}
     />

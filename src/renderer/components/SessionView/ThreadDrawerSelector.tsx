@@ -63,7 +63,8 @@ export interface ThreadDrawerSelectorDrawersProps {
 export interface ThreadDrawerSelectorSwitchProps {
   mode: 'switch'
   view: TileView
-  onView: (next: TileView) => void
+  /** `how`: picked with a click (a press behind it) or from the keyboard. */
+  onView: (next: TileView, how?: 'pointer' | 'keyboard') => void
   /** `sm`: about 90% of the capsule, its cells and icons (an agent tile's
    *  bar). Default: the page tabs' size. */
   size?: 'md' | 'sm'
@@ -86,6 +87,13 @@ export type ThreadDrawerSelectorProps = ThreadDrawerSelectorDrawersProps | Threa
  *  Pressing the selected one does nothing; pressing another switches the
  *  whole tile. It sits in the bar, so it is not a float. Ctrl+` with focus
  *  in the tile switches between Terminal and the last other view. */
+/** A plain click with a press behind it (not Enter or Space, no modifier keys). */
+function plainClick(e: unknown): boolean {
+  if (!e || typeof e !== 'object' || !('detail' in e)) return false
+  const m = e as React.MouseEvent
+  return m.detail > 0 && !(m.metaKey || m.ctrlKey || m.altKey || m.shiftKey)
+}
+
 export function ThreadDrawerSelector(props: ThreadDrawerSelectorProps): JSX.Element {
   const room = useRoom()
   const group = useRef<HTMLDivElement>(null)
@@ -116,7 +124,7 @@ export function ThreadDrawerSelector(props: ThreadDrawerSelectorProps): JSX.Elem
         toggle: () => {
           const p = latest.current
           if (p.mode !== 'switch') return
-          p.onView(p.view === 'terminal' ? lastOther.current : 'terminal')
+          p.onView(p.view === 'terminal' ? lastOther.current : 'terminal', 'keyboard')
         },
       })
     }
@@ -135,7 +143,7 @@ export function ThreadDrawerSelector(props: ThreadDrawerSelectorProps): JSX.Elem
   // The workspace tour rings the pinned Chat's Show Chatter.
   const tourAnchors = useTourAnchors()
   let segments: Segment[]
-  let choose: (kind: SegmentKind) => void
+  let choose: (kind: SegmentKind, pointer: boolean) => void
   if (props.mode === 'switch') {
     const { view, onView } = props
     segments = TILE_VIEWS.map((kind) => ({
@@ -146,8 +154,8 @@ export function ThreadDrawerSelector(props: ThreadDrawerSelectorProps): JSX.Elem
       title: VIEW_TOOLTIP[kind],
       icon: <ViewIcon kind={kind} />,
     }))
-    choose = (kind) => {
-      if (kind !== view) onView(kind as TileView)
+    choose = (kind, pointer) => {
+      if (kind !== view) onView(kind as TileView, pointer ? 'pointer' : 'keyboard')
     }
   } else {
     const { terminalRevealed, terminalAvailable, onToggleTerminal, panel, onPanel } = props
@@ -230,7 +238,7 @@ export function ThreadDrawerSelector(props: ThreadDrawerSelectorProps): JSX.Elem
           key={s.kind}
           ref={s.kind === 'terminal' ? terminalRef : undefined}
           selected={s.on}
-          onSelect={() => choose(s.kind)}
+          onSelect={(e) => choose(s.kind, plainClick(e))}
           title={s.title}
           ariaLabel={s.label}
           disabled={s.disabled}

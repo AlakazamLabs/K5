@@ -431,3 +431,19 @@ describe('ThreadDrawerSelector in switch mode', () => {
     expect(screen.getByRole('toolbar', { name: 'Side panels' })).toBeTruthy()
   })
 })
+
+describe('the switch says how a view was picked', () => {
+  it('guard: a plain click is "pointer"; Enter or Space (no press behind it) and modifier clicks are "keyboard"', () => {
+    const picks: Array<[string, string | undefined]> = []
+    renderInRoom(room, <ThreadDrawerSelector mode="switch" view="thread" onView={(v, how) => void picks.push([v, how])} />)
+    const terminal = screen.getByRole('radio', { name: 'Terminal' })
+    fireEvent.click(terminal, { detail: 1 })
+    fireEvent.click(terminal, { detail: 0 })
+    fireEvent.click(terminal, { detail: 1, metaKey: true })
+    expect(picks).toEqual([
+      ['terminal', 'pointer'],
+      ['terminal', 'keyboard'],
+      ['terminal', 'keyboard'],
+    ])
+  })
+})

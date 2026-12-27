@@ -100,3 +100,18 @@ describe('OverflowMenu', () => {
     expect(screen.getByRole('menuitem', { name: 'Restart' }).hasAttribute('aria-checked')).toBe(false)
   })
 })
+
+describe('OverflowMenu: how an item was picked', () => {
+  it('guard: onSelectHow hears a plain click as true; Enter (no press behind it) and modifier clicks as false', () => {
+    const how: boolean[] = []
+    const plain = vi.fn()
+    render(<OverflowMenu label="More" items={[{ id: 'a', label: 'A', onSelect: plain, onSelectHow: (p) => void how.push(p) }]} />)
+    const trigger = screen.getByRole('button', { name: 'More' })
+    for (const init of [{ detail: 1 }, { detail: 0 }, { detail: 1, altKey: true }]) {
+      fireEvent.click(trigger)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'A' }), init)
+    }
+    expect(how).toEqual([true, false, false])
+    expect(plain).not.toHaveBeenCalled()
+  })
+})

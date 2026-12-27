@@ -9,6 +9,9 @@ export interface OverflowMenuItem {
   id: string
   label: React.ReactNode
   onSelect(): void
+  /** In place of `onSelect` when given: told whether the pick was a plain
+   *  click with a press behind it (`pointer`: no modifier keys) or not. */
+  onSelectHow?: (pointer: boolean) => void
   disabled?: boolean
   /** A short line under the label. On a disabled item, say why. */
   hint?: React.ReactNode
@@ -175,10 +178,11 @@ export function OverflowMenu({ items, label, triggerProps, className, renderTrig
                     data-testid={item.testId}
                     data-tour={item.dataTour}
                     title={tip(item.title)}
-                    onClick={() => {
+                    onClick={(e) => {
                       if (item.disabled) return
                       close()
-                      item.onSelect()
+                      if (item.onSelectHow) item.onSelectHow(e.detail > 0 && !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey))
+                      else item.onSelect()
                     }}
                     // The highlighted row takes the menu's shape (MENU_ROW):
                     // --inset-menu in from the edge, round in Glass and cut in
