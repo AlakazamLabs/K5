@@ -64,6 +64,8 @@ export interface ContextMenuOptions {
    *  button): it is placed by its own drawn height, at the window's top
    *  when there is no room above. */
   above?: true
+  /** `x` is the menu's middle, as far as the window leaves room. */
+  centred?: true
 }
 
 interface ContextMenuState {
@@ -74,6 +76,8 @@ interface ContextMenuState {
   bounds: { left: number; top: number; right: number; bottom: number } | null
   /** `y` is the open menu's bottom edge (`ContextMenuOptions.above`). */
   above: boolean
+  /** `x` is the open menu's middle (`ContextMenuOptions.centred`). */
+  centred: boolean
   x: number
   y: number
   items: ContextMenuItemDef[]
@@ -104,6 +108,7 @@ export const useContextMenuStore = create<ContextMenuState>((set, get) => ({
   look: null,
   bounds: null,
   above: false,
+  centred: false,
   x: 0,
   y: 0,
   items: [],
@@ -126,6 +131,7 @@ export const useContextMenuStore = create<ContextMenuState>((set, get) => ({
         look: options?.look ?? null,
         bounds: options?.bounds ? cssBounds(options.bounds) : null,
         above: options?.above === true,
+        centred: options?.centred === true,
         onSelect: resolve,
         focusedIndex: -1
       })
@@ -147,6 +153,7 @@ export const useContextMenuStore = create<ContextMenuState>((set, get) => ({
       look: null,
       bounds: null,
       above: false,
+      centred: false,
       items: [],
       onSelect: null,
       focusedIndex: -1

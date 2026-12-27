@@ -135,6 +135,21 @@ describe('what stands in the bar', () => {
   })
 })
 
+describe('the right side, too narrow for all', () => {
+  it('guard: the keyboard on an icon brings it in as a whole, with room for its ring, from either end', () => {
+    const b = bar([file('d', 'pier.dxf'), file('s', 'Q1.pptx')])
+    const box = b.c.querySelector<HTMLElement>('[data-dock-temporary]')!
+    box.getBoundingClientRect = () => new DOMRect(100, 0, 200, 50)
+    b.app('doc:pptx').getBoundingClientRect = () => new DOMRect(290, 0, 28, 28)
+    b.app('doc:dxf').getBoundingClientRect = () => new DOMRect(80, 0, 28, 28)
+    box.scrollLeft = 100
+    act(() => b.app('doc:pptx').focus())
+    expect(box.scrollLeft).toBe(100 + 18 + 20)
+    act(() => b.app('doc:dxf').focus())
+    expect(box.scrollLeft).toBe(138 - (20 + 20))
+  })
+})
+
 describe('right-click', () => {
   it('guard: temporary: its windows, Minimise all, Pin in App Bar, and last whether the bar stays shown', async () => {
     const b = bar([file('s', 'Q1.pptx')])

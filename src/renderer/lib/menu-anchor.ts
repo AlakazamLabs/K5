@@ -32,5 +32,12 @@ export function menuAbove(button: Element, gap: number, over: Element = button):
   return { x: windowBox(button).left, y: windowBox(over).top - gap * appZoom() }
 }
 
+/** The same, in the middle over the button: open it with `{ above: true,
+ *  centred: true }`. */
+export function menuOver(button: Element, gap: number, over: Element = button): MenuPoint {
+  const b = windowBox(button)
+  return { x: (b.left + b.right) / 2, y: menuAbove(button, gap, over).y }
+}
+
 /** The message box a "+" sits in, for its menu to stand over it. */
 export const COMPOSE_BOX = '[data-compose-box], [data-zen-compose-box]'

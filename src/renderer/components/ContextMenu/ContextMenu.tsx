@@ -277,6 +277,7 @@ export default function ContextMenu(): React.JSX.Element | null {
   const look = useContextMenuStore((s) => s.look)
   const bounds = useContextMenuStore((s) => s.bounds)
   const above = useContextMenuStore((s) => s.above)
+  const centred = useContextMenuStore((s) => s.centred)
   const focusedIndex = useContextMenuStore((s) => s.focusedIndex)
   const close = useContextMenuStore((s) => s.close)
   const selectItem = useContextMenuStore((s) => s.selectItem)
@@ -315,7 +316,7 @@ export default function ContextMenu(): React.JSX.Element | null {
     const width = rect.width / scale
     const height = rect.height / scale
 
-    let left = x
+    let left = centred ? x - width / 2 : x
     // Above its button: its bottom edge at y.
     let top = above ? y - height : y
 
@@ -330,12 +331,12 @@ export default function ContextMenu(): React.JSX.Element | null {
     if (top + height > vh) {
       top = vh - height - 4
     }
-    if (left < 0) left = 4
+    if (left < 0 || (centred && left < 4)) left = 4
     // No room above its button: at the window's top, never outside.
     if (top < 0 || (above && top < 4)) top = 4
 
     return { left, top }
-  }, [x, y, bounds, above])
+  }, [x, y, bounds, above, centred])
 
   // Keyboard navigation. A submenu: → or Enter on its row opens it and
   // lights its first row; ↑/↓ move inside it and Enter picks; ← or Esc close

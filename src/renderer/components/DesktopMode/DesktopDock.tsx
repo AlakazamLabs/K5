@@ -24,7 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import type { Room } from '@/stores/room'
 import { useDesktopStack } from '@/stores/desktop-stacking'
-import { menuAbove, type MenuPoint } from '@/lib/menu-anchor'
+import { menuAbove, menuOver, type MenuPoint } from '@/lib/menu-anchor'
 import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
 import { usePlusMenu } from '@/components/PlusMenu/usePlusMenu'
 import type { PlusTarget } from '@/components/PlusMenu/plus-menu-actions'
@@ -33,6 +33,7 @@ import { useTip } from '@/lib/tip'
 import { allDesktopTabs, appBarModel, dockModel, type DockApp } from '@/lib/desktop-mode/dock-model'
 import { desktopDockActions, focusedTabId, type DockActionContext } from '@/lib/desktop-mode/dock-actions'
 import { DOCK_DRAWER_APPS, dockKindIcon, dockKindLabel } from '@/lib/desktop-mode/dock-kinds'
+import { keepInSight, noteScrollsOn } from '@/lib/desktop-mode/keep-in-sight'
 import type { DesktopState } from '@/lib/desktop-mode/types'
 import { withoutHiddenTabs } from '@/lib/desktop-mode/desktop-sessions'
 import { slimMarkMetrics } from '@/lib/desktop-mode/sidebar-tiles'
@@ -141,10 +142,10 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
   const keepShown = state.dockPinned
 
   const withMenu = useCallback(
-    async (at: MenuPoint, items: ContextMenuItemDef[]): Promise<string | null> => {
+    async (at: MenuPoint, items: ContextMenuItemDef[], centred?: true): Promise<string | null> => {
       onMenu(true)
       try {
-        return await useContextMenuStore.getState().show(at.x, at.y, items, { above: true })
+        return await useContextMenuStore.getState().show(at.x, at.y, items, { above: true, centred })
       } finally {
         onMenu(false)
       }
@@ -158,7 +159,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
       e.stopPropagation()
       const side = pins.includes(app.kind) ? 'pinned' : 'temporary'
       const pin = setPinned && canPin(app.kind) ? side : null
-      const picked = await withMenu(menuAbove(e.currentTarget, MENU_GAP, dockRef.current ?? undefined), dockAppMenuItems(app, { keepShown, pin }))
+      const picked = await withMenu(menuOver(e.currentTarget, MENU_GAP, dockRef.current ?? undefined), dockAppMenuItems(app, { keepShown, pin }), true)
       if (!picked) return
       if (picked.startsWith('window:')) desktopDockActions().showWindow(ctxRef.current, picked.slice('window:'.length))
       else if (picked === 'minimise-all') desktopDockActions().minimiseAll(ctxRef.current, app)
@@ -188,11 +189,17 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
   useEffect(() => {
     const box = rightRef.current
     const cur = box?.querySelector('[data-cur]')
-    if (!box || !cur) return
-    const [a, b] = [cur.getBoundingClientRect(), box.getBoundingClientRect()]
-    if (a.right > b.right) box.scrollLeft += a.right - b.right
-    else if (a.left < b.left) box.scrollLeft -= b.left - a.left
+    if (box && cur) keepInSight(box, cur)
+    if (box) noteScrollsOn(box)
   }, [focusedApp, bar.temporary.length])
+  const scrollable = bar.temporary.length > 0
+  useEffect(() => {
+    const box = rightRef.current
+    if (!scrollable || !box || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => noteScrollsOn(box))
+    ro.observe(box)
+    return () => ro.disconnect()
+  }, [scrollable])
 
   // The + opens the tab bar's panel, above the button; the dock stays shown
   // while it is open.
@@ -308,6 +315,8 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
           <span
             ref={rightRef}
             data-dock-temporary=""
+            onFocus={(e) => keepInSight(e.currentTarget, e.target)}
+            onScroll={(e) => noteScrollsOn(e.currentTarget)}
             onWheel={(e) => {
               if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
             }}

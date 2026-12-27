@@ -10,7 +10,8 @@
 //     and each window's title say where you are.
 //   - The dock (`DesktopDockHost`), in the middle. It rises above the strip
 //     while it shows and hides back to the strip; pinned, it stays and the
-//     bar keeps its room, so windows never sit under it.
+//     bar keeps its room, so windows never sit under it. It keeps to what is
+//     free between the two clusters (`app-bar-room.ts`), never over them.
 //
 // The bar carries `data-chrome="bar"`, so every rule that styles the top bar
 // styles it too; `data-bar-edge` marks the edge rules. It stays clear of
@@ -18,7 +19,9 @@
 // macOS and Linux have them above the sidebar, Windows at the top right
 // (`DesktopSidebarTop`).
 
+import { useLayoutEffect, useRef } from 'react'
 import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
+import { watchAppBarRoom } from '@/lib/desktop-mode/app-bar-room'
 import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'
 import { Surface } from '@/components/ui/Surface'
 import { TopBarLeftCluster, TopBarRightCluster } from '@/components/TopBar/TopBar'
@@ -35,6 +38,12 @@ export function DesktopBottomBar(): React.JSX.Element {
   const pinned = useDesktopState(useWindowDesktop().key).dockPinned
   // Home hides the server picker's trigger, as the top bar does.
   const onHome = usePageViewStore((s) => s.page === 'home')
+  const left = useRef<HTMLDivElement>(null)
+  const right = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const bar = left.current?.closest<HTMLElement>('[data-desktop-bar]')
+    return bar && left.current && right.current ? watchAppBarRoom(bar, left.current, right.current) : undefined
+  }, [])
   return (
     <Surface
       role2="surface"
@@ -55,10 +64,10 @@ export function DesktopBottomBar(): React.JSX.Element {
         data-desktop-bar-strip=""
         style={{ height: TOPBAR_HEIGHT_CSS, minHeight: TOPBAR_HEIGHT_CSS }}
       >
-        <div className="flex min-w-0 items-center" data-desktop-bar-left="">
+        <div ref={left} className="flex min-w-0 items-center" data-desktop-bar-left="">
           <TopBarLeftCluster osChrome={false} onHome={onHome} />
         </div>
-        <div className="flex min-w-0 items-center justify-end gap-1" data-desktop-bar-right="">
+        <div ref={right} className="flex min-w-0 items-center justify-end gap-1" data-desktop-bar-right="">
           <DesktopOverviewControl />
           <TopBarRightCluster windowControls={false} />
         </div>

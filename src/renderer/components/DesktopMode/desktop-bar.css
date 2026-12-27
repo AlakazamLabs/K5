@@ -16,6 +16,7 @@
   --dm-dock-btn: 32px;
   --dm-dock-pad: 5px;
   --dm-dock-gap: 4px;
+  --dm-dock-end: 5px;
   --dm-dock-lift: 0px;
   --dm-dock-h: calc(var(--dm-dock-btn) + 2 * var(--dm-dock-pad) + 2px);
   --dm-dock-slide: 200ms;
@@ -23,7 +24,10 @@
 html[data-style="glass"] [data-desktop-bar] {
   --dm-dock-btn: 40px;
   --dm-dock-pad: 6px;
-  --dm-dock-gap: 6px;
+  /* A focus ring reaches 4px out: clear of the bar's ends and a filled
+     neighbour. */
+  --dm-dock-gap: 8px;
+  --dm-dock-end: 8px;
   --dm-dock-lift: 4px;
 }
 
@@ -37,24 +41,35 @@ html[data-style="glass"] [data-desktop-bar-strip] { padding-inline: 0; }
   padding-top: calc(var(--dm-dock-h) + var(--dm-dock-lift) - var(--dm-strip-h));
 }
 
-[data-desktop-dock-slot] { display: contents; }
+/* The dock's place: from group to group (`--dm-room-*`, app-bar-room.ts). Both
+   sides grow alike, and the side with less taken starts with the difference,
+   so the dock is in the window's middle; short of room that side gives way
+   first, so the dock moves only as far as it must. Then the dock shrinks. */
+[data-desktop-dock-slot] {
+  position: absolute;
+  z-index: 30;
+  inset-inline: var(--dm-room-left, 0px) var(--dm-room-right, 0px);
+  bottom: var(--dm-dock-lift);
+  display: flex;
+  pointer-events: none;
+}
+[data-desktop-dock-slot]::before,
+[data-desktop-dock-slot]::after { content: ''; }
+[data-desktop-dock-slot]::before { flex: 1 9999 max(0px, var(--dm-room-right, 0px) - var(--dm-room-left, 0px)); }
+[data-desktop-dock-slot]::after { flex: 1 9999 max(0px, var(--dm-room-left, 0px) - var(--dm-room-right, 0px)); }
 
 /* ── The dock ─────────────────────────────────────────────────────────── */
 [data-desktop-dock] {
-  position: absolute;
-  z-index: 30;
-  /* In the middle, as wide as its apps and never wider than the bar. */
-  inset-inline: 0;
-  margin-inline: auto;
-  width: max-content;
-  bottom: var(--dm-dock-lift);
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  pointer-events: auto;
   translate: 0 0;
   display: flex;
   align-items: center;
   gap: var(--dm-dock-gap);
   height: var(--dm-dock-h);
-  max-width: 100%;
-  padding: 0 var(--dm-dock-pad);
+  padding: 0 var(--dm-dock-end);
   box-sizing: border-box;
 }
 /* Terminal: cut like its buttons (data-k2-chamfer="surface", the shared cut
@@ -165,7 +180,8 @@ html[data-style="glass"] [data-dock-app-wrap] > [data-dock-mark] { --dsl-page: t
 [data-dock-badge="background"] { background: var(--color-accent-fill); color: var(--color-on-accent); border-color: transparent; }
 
 /* The apps that are there only while they have a window. Its own height is the
-   bar's, so a count over an icon and a focus ring stay inside what scrolls. */
+   bar's, and it has 6px at each end, so a count over an icon and a focus ring
+   stay inside what scrolls. */
 [data-dock-temporary] {
   flex: 0 1 auto;
   min-width: 0;
@@ -173,13 +189,17 @@ html[data-style="glass"] [data-dock-app-wrap] > [data-dock-mark] { --dsl-page: t
   display: flex;
   align-items: center;
   gap: var(--dm-dock-gap);
-  margin-inline: -3px -5px;
-  padding-inline: 3px 5px;
+  margin-inline: -6px;
+  padding-inline: 6px;
   overflow: auto hidden;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
 }
 [data-dock-temporary]::-webkit-scrollbar { display: none; }
+/* It scrolls on at this end: a soft edge says so. */
+[data-dock-temporary][data-more-end] { mask-image: linear-gradient(to right, black calc(100% - 16px), transparent); }
+[data-dock-temporary][data-more-start] { mask-image: linear-gradient(to left, black calc(100% - 16px), transparent); }
+[data-dock-temporary][data-more-start][data-more-end] { mask-image: linear-gradient(to right, transparent, black 16px calc(100% - 16px), transparent); }
 
 /* Pinned, and it can't be opened here now: its tip says why. */
 [data-desktop-dock] [data-dock-item][aria-disabled="true"] { color: var(--color-text-muted); }

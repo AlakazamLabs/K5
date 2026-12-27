@@ -192,7 +192,7 @@ describe('an app\'s own menu', () => {
 
   for (const boxes of ['window px', 'CSS px'] as const)
     for (const zoom of [1, 1.5, 2])
-      it(`guard: stands on the bar at the button\'s left edge, by its own drawn height, at ${zoom * 100} %, where the engine reports boxes in ${boxes}`, async () => {
+      it(`guard: stands on the bar in the middle over its button, by its own drawn height, at ${zoom * 100} %, where the engine reports boxes in ${boxes}`, async () => {
         const { container } = render(<DesktopBottomBar />)
         // Boxes come times the zoom in newer engines and as laid out in older ones.
         const k = boxes === 'window px' ? zoom : 1
@@ -205,12 +205,12 @@ describe('an app\'s own menu', () => {
         app.getBoundingClientRect = () => new DOMRect(AT.left * k, AT.top * k, 40 * k, 40 * k)
         dock(container).getBoundingClientRect = () => new DOMRect(100 * k, BAR_TOP * k, 800 * k, 54 * k)
         await act(async () => void fireEvent.contextMenu(app))
-        const { x, y, above, isOpen } = useContextMenuStore.getState()
-        expect([isOpen, above, x, y]).toEqual([true, true, AT.left, BAR_TOP - 4])
+        const { x, y, above, centred, isOpen } = useContextMenuStore.getState()
+        expect([isOpen, above, centred, x, y]).toEqual([true, true, true, AT.left + 20, BAR_TOP - 4])
         // The bar's own menu: the same height, at the pointer (window px).
         await act(async () => void fireEvent.contextMenu(dock(container), { clientX: 300 * zoom }))
         const bar = useContextMenuStore.getState()
-        expect([bar.above, bar.x, bar.y]).toEqual([true, 300, BAR_TOP - 4])
+        expect([bar.above, bar.centred, bar.x, bar.y]).toEqual([true, false, 300, BAR_TOP - 4])
       })
 })
 

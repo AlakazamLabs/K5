@@ -3,10 +3,9 @@
 // the live dock and the app's own right-click menu, with the app's
 // stylesheet. jsdom has no layout, so only a browser shows where they are.
 //
-//   - A right-click on an app opens its menu just above its button, at the
-//     button's left edge, whole inside the window, at 100, 150 and 200 % app
-//     zoom.
-//   - So does the + with "New + menu" off (the earlier list; the panel has
+//   - A right-click on an app opens its menu just above its button, in the
+//     middle over it, whole inside the window, at 100, 150 and 200 % app zoom.
+//   - At the button's left edge so does the + with "New + menu" off (the earlier list; the panel has
 //     its own checks, plus-menu-panel.checks.ts).
 //   - Every unhandled error or console error on the page fails the case.
 //
@@ -216,7 +215,8 @@ export function dockMenusSuite(engine: 'chromium' | 'webkit'): void {
           const at = JSON.stringify(s)
           expect(s.menu.bottom, at).toBeLessThanOrEqual(s.button.top + 0.5)
           expect(s.button.top - s.menu.bottom, at).toBeLessThanOrEqual(MOST_GAP * zoom)
-          expect(Math.abs(s.menu.left - s.button.left), at).toBeLessThanOrEqual(1.5 * zoom)
+          const [menuAt, buttonAt] = press === 'right' ? [(s.menu.left + s.menu.right) / 2, (s.button.left + s.button.right) / 2] : [s.menu.left, s.button.left]
+          expect(Math.abs(menuAt - buttonAt), at).toBeLessThanOrEqual(1.5 * zoom)
           expect(s.menu.top, at).toBeGreaterThanOrEqual(0)
           expect(s.menu.left, at).toBeGreaterThanOrEqual(0)
           expect(s.menu.right, at).toBeLessThanOrEqual(s.window.width + 0.5)
