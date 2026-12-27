@@ -106,7 +106,7 @@ fn an_install_runs_in_its_own_scope_with_exactly_the_fixed_environment() {
     let run = &runs[0];
     assert_eq!(run.unit, "k2-root-run-rr_0000000000000001.scope");
     assert_eq!(run.argv, vec!["/usr/bin/apt-get", "install", "-y", "build-essential"], "argv[0] resolved on root's PATH");
-    assert_eq!(run.cwd, "/srv");
+    assert_eq!(run.cwd, "/", "an install starts in the root folder");
     assert_eq!(run.timeout, std::time::Duration::from_secs(90));
     let mut want: Vec<(String, String)> = rx::base_env().into_iter().filter(|(k, _)| *k != "DEBIAN_FRONTEND").map(|(k, v)| (k.into(), v.into())).collect();
     want.push(("DEBIAN_FRONTEND".into(), "readline".into()));
@@ -356,6 +356,26 @@ fn links_through_root_only_folders_resolve_to_the_real_program() {
     symlink("loop-b", t.p("/usr/local/bin/loop-a")).unwrap();
     symlink("loop-a", t.p("/usr/local/bin/loop-b")).unwrap();
     assert_eq!(run_req(&t, &card(&["loop-a"], 16)).stderr, rx::PROGRAM_NOT_FOUND);
+}
+
+/// An install with no card starts in `/`, whatever folder it was asked in;
+/// a command a person approved starts in the folder on its card.
+#[test]
+fn an_install_starts_in_the_root_folder_and_a_card_in_its_own() {
+    let t = box_root();
+    prog(&t, "/usr/bin/apt-get");
+    root_dir(&t, "/srv/app");
+    for (r, starts) in [(req(&["apt-get", "install", "-y", "jq"], 30), "/"), (req(&["apt-get", "update"], 31), "/"), (card(&["apt-get", "install", "-y", "jq"], 32), "/srv/app")] {
+        let mut r = r;
+        r.cwd = "/srv/app".into();
+        ok(&run_req(&t, &r));
+        let run = t.exec.0.borrow().root_runs.last().unwrap().clone();
+        assert_eq!((run.cwd.as_str(), (run.cwd_dev, run.cwd_ino)), (starts, ident(&t, starts)), "{:?}", r.argv);
+    }
+    // The folder it was asked in is still the one the server checked.
+    let mut r = req(&["apt-get", "install", "-y", "jq"], 33);
+    r.cwd = "/srv/missing".into();
+    assert_eq!(run_req(&t, &r).stderr, rx::BAD_CWD);
 }
 
 #[test]

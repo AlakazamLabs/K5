@@ -97,6 +97,15 @@ fn run_one(ctx: &Ctx, stdin: &[u8]) -> HResult<serde_json::Value> {
     if (dev, ino) != (req.cwd_dev, req.cwd_ino) {
         return Err(Fail::state(rx::BAD_CWD));
     }
+    // An install names packages, never a file, so it starts in `/`; a command
+    // on a card starts in the folder the card shows.
+    let (cwd, dev, ino) = if req.approval == rx::Approval::Install {
+        let st = ctx.dir("/").and_then(|d| d.stat_self()).map_err(|_| Fail::state(rx::BAD_CWD))?;
+        #[allow(clippy::unnecessary_cast)]
+        ("/".to_string(), st.st_dev as u64, st.st_ino as u64)
+    } else {
+        (req.cwd.clone(), dev, ino)
+    };
     spend_nonce(ctx, &req.nonce, req.expires_at, now)?;
     let mut env: Vec<(String, String)> = rx::base_env().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     for (k, v) in &req.env {
@@ -112,9 +121,9 @@ fn run_one(ctx: &Ctx, stdin: &[u8]) -> HResult<serde_json::Value> {
         unit: unit.clone(),
         argv,
         env,
-        cwd: req.cwd.clone(),
-        cwd_dev: req.cwd_dev,
-        cwd_ino: req.cwd_ino,
+        cwd,
+        cwd_dev: dev,
+        cwd_ino: ino,
         stdin: req.stdin.as_bytes().to_vec(),
         timeout: Duration::from_secs(u64::from(req.timeout_secs)),
     };

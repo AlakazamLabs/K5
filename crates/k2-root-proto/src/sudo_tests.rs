@@ -241,6 +241,24 @@ fn a_name_that_is_a_package_file_is_a_card() {
     }
 }
 
+/// A package's name is an install, also with a version, an architecture or
+/// a release behind it; a file's name, a removal and a word apt has no
+/// package for (its names have no `_`) are a card.
+#[test]
+fn a_package_by_its_name_is_an_install() {
+    for w in [
+        "curl", "g++", "libstdc++", "gtk+", "g++-13", "libssl3", "python3.12", "0ad", "fonts-noto-cjk", "libdeb-repo", "g++:amd64",
+        "g++=4:13.2.0-7ubuntu1", "libfoo:i386=1.2~rc1-1", "bar/bookworm-backports",
+    ] {
+        assert_eq!(install(&["apt-get", "install", "-y", w]), InstallKind::Packages, "{w}");
+        assert_eq!(install(&["apt-get", "install", "-y", "jq", w]), InstallKind::Packages, "{w}");
+    }
+    for w in ["tool.rpm", "curl-", "my_tool"] {
+        other(&["apt-get", "install", "-y", w]);
+        other(&["apt-get", "install", "-y", "jq", w]);
+    }
+}
+
 #[test]
 fn an_install_carries_no_env_word_but_debian_frontend() {
     let a = v(&["apt-get", "install", "-y", "jq"]);

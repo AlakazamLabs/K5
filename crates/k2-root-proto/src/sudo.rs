@@ -420,24 +420,36 @@ pub fn program_name(argv0: &str) -> Option<&str> {
 }
 
 /// Endings a package manager reads as a local package file rather than a
-/// name in a repository (`dnf install x.rpm` installs `./x.rpm`).
-const PACKAGE_FILE_ENDINGS: &[&str] = &[".deb", ".udeb", ".ddeb", ".rpm", ".dsc", ".changes", ".pkg.tar", ".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz"];
+/// name in a repository (`dnf install x.rpm` installs `./x.rpm`), or as a
+/// repository or a one-click description of one. Compared without regard
+/// to case ([`file_ending`]).
+const PACKAGE_FILE_ENDINGS: &[&str] = &[".deb", ".udeb", ".ddeb", ".rpm", ".dsc", ".changes", ".ymp", ".repo", ".pkg.tar", ".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz"];
+
+fn file_ending(w: &str) -> bool {
+    let w = w.to_ascii_lowercase();
+    PACKAGE_FILE_ENDINGS.iter().any(|e| w.ends_with(e))
+}
 
 /// A package name as apt, dnf, pacman or zypper write it. Never an option
-/// (no leading `-`), a path, a URL, a glob, a local package file or a
-/// removal (apt reads a trailing `-` as "remove").
+/// (no leading `-`), a path, a URL, a glob, a local package file or a word
+/// that ends in `-` or `_` (a package manager may read more in it than a
+/// name). A trailing `+` is part of a name (`g++`).
 pub fn package_name_ok(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= 128
         && n.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && !n.ends_with('-')
+        && !n.ends_with(['-', '_'])
         && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-' | '@'))
-        && !PACKAGE_FILE_ENDINGS.iter().any(|e| n.ends_with(e))
+        && !file_ending(n)
 }
 
 /// apt's package word: `name`, `name:arch`, `name=version` or
-/// `name/release` (a release the box's sources already name).
+/// `name/release` (a release the box's sources already name). apt reads the
+/// end of the whole word first, so that is looked at before it is split.
 fn apt_package_ok(w: &str) -> bool {
+    if w.ends_with(['-', '_']) || file_ending(w) {
+        return false;
+    }
     let (base, tail) = match w.find(['=', '/']) {
         Some(i) => (&w[..i], Some((&w[i..i + 1], &w[i + 1..]))),
         None => (w, None),
@@ -447,7 +459,7 @@ fn apt_package_ok(w: &str) -> bool {
         Some(_) => return false,
         None => base,
     };
-    if !package_name_ok(base) || base.chars().any(|c| c.is_ascii_uppercase()) {
+    if !package_name_ok(base) || base.chars().any(|c| c.is_ascii_uppercase() || matches!(c, '_' | '@')) {
         return false;
     }
     match tail {
