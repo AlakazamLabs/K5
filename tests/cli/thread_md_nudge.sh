@@ -74,7 +74,7 @@ both_out="$(env K2_PORT=9 K2_HOOK_TOKEN=fake "$K2_CLI" thread ask sales "Ship?" 
 assert_contains "ask: --expires with --no-expiry refused" "$both_out" "not both"
 
 echo "== nudge first + every 10 =="
-eval "$(sed -n '/^_ws_dot_dir()/,/^}/p; /^_thread_md_nudge()/,/^}/p' "$K2_CLI")"
+eval "$(sed -n '/^_ws_dot_dir()/,/^}/p; /^_ws_dot_file()/,/^}/p; /^_thread_md_nudge()/,/^}/p' "$K2_CLI")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/.k2"

@@ -75,8 +75,8 @@ ok
 ok
 
 # prelude.sh, the Thread markdown nudge: it never makes the folder, and
-# writes its counter in .k2 once that exists.
-eval "$(sed -n '/^_thread_md_nudge()/,/^}/p' "$K2_CLI")"
+# writes its counter in .k2 once that exists (through _ws_dot_file).
+eval "$(sed -n '/^_ws_dot_file()/,/^}/p; /^_thread_md_nudge()/,/^}/p' "$K2_CLI")"
 [ "$(type -t _thread_md_nudge)" = function ] || die "no _thread_md_nudge in cli/k2"
 K2_PROJECT_PATH="$NEW" _thread_md_nudge 2>/dev/null
 [ ! -e "$NEW/.k2" ] && [ ! -e "$NEW/.k2so" ] || die "the nudge made a folder in a workspace with neither"

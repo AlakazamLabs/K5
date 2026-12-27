@@ -483,6 +483,50 @@ _ws_dot_dir() {
     else echo "$1/.k2"; fi
 }
 
+# A small file of the CLI's own in a workspace's dot folder, with no link
+# followed on the way (the workspace is the agent's to write: its .k2, or a
+# name in it, may be a link to a file of the person's, a hard link to one,
+# a pipe or a folder). The same rules as k5's crate::ws_dot_file: the dot
+# folder opened with O_DIRECTORY|O_NOFOLLOW in its parent's handle, the
+# file in the dot folder's handle with O_NOFOLLOW|O_NONBLOCK; read only a
+# plain file; write only a new file (0600) or a plain one of ours with one
+# link, emptied after that check, never by O_TRUNC; create only where
+# nothing is under the name. Where Python can't open relative to a folder
+# without following a link (Windows), nothing is read or written.
+#   _ws_dot_file read DOT NAME          prints at most 64 bytes
+#   _ws_dot_file write DOT NAME TEXT
+#   _ws_dot_file create DOT NAME TEXT
+# Exit 0 done, 1 not (nothing changed).
+_ws_dot_file() {
+    python3 -I -c '
+import os, stat, sys
+mode, dot, name = sys.argv[1:4]
+if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY") or os.open not in os.supports_dir_fd:
+    sys.exit(1)
+NB = os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+try:
+    parent, base = os.path.split(os.path.normpath(dot))
+    pfd = os.open(parent or ".", os.O_RDONLY | os.O_DIRECTORY)
+    dfd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)
+    if mode == "read":
+        fd = os.open(name, os.O_RDONLY | NB, dir_fd=dfd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            sys.exit(1)
+        sys.stdout.buffer.write(os.read(fd, 64))
+    elif mode in ("write", "create"):
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | NB | (os.O_EXCL if mode == "create" else 0), 0o600, dir_fd=dfd)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.geteuid():
+            sys.exit(1)
+        os.ftruncate(fd, 0)
+        os.write(fd, sys.argv[4].encode())
+    else:
+        sys.exit(1)
+except OSError:
+    sys.exit(1)
+' "$@" 2>/dev/null
+}
+
 # One `note:` line about an address, on stderr (exit code unaffected).
 # `_k2_addr_note old new [renamed]`: "is now" with `renamed` (a local
 # rename; prd-thread-survives-tab-rename S5), "is" without (a synonym;
@@ -523,16 +567,13 @@ _thread_md_nudge() {
     local dot
     dot=$(_ws_dot_dir "$root")
     [ -d "$dot" ] || return 0
-    local file="$dot/.thread-md-nudge"
     local n=0
-    if [ -f "$file" ]; then
-        n=$(tr -d '[:space:]' < "$file" 2>/dev/null || true)
-    fi
+    n=$(_ws_dot_file read "$dot" .thread-md-nudge | tr -d '[:space:]' || true)
     case "$n" in
         ''|*[!0-9]*) n=0 ;;
     esac
     n=$((n + 1))
-    printf '%s\n' "$n" > "$file" 2>/dev/null || return 0
+    _ws_dot_file write "$dot" .thread-md-nudge "$n"$'\n' || return 0
     if [ "$n" -eq 1 ] || [ $((n % 10)) -eq 0 ]; then
         echo "hint: Thread renders markdown — **bold**, lists, \`code\`, fences, links." >&2
     fi
@@ -127088,8 +127129,7 @@ _zen_garden_changes_hint() {
     if [ -d "$K2_HOME" ] && [ "$(cd "$dot" && pwd -P)" = "$(cd "$K2_HOME" && pwd -P)" ]; then
         return 0
     fi
-    [ ! -e "$dot/.garden-changes-hint" ] || return 0
-    printf '0.46.3\n' > "$dot/.garden-changes-hint" 2>/dev/null || return 0
+    _ws_dot_file create "$dot" .garden-changes-hint $'0.46.3\n' || return 0
     echo 'Gardens changed in 0.46.3: see `k2 study garden-changes` (update before 0.47.0)' >&2
 }
 

@@ -305,6 +305,109 @@ fn thread_writes_as_the_shell_does() {
 
 const READ: &str = r#"{"ok":true,"items":[{"seq":1,"doc":{"from":"ada","body":"a\r\nb"}},{"seq":2,"doc":{"deleted":true,"from":"bob","author":{"kind":"guest","name":"g"},"context":{"placement":"p","text":"hé"},"attachments":[{"state":"hidden"},{"path":"x","size":3000000,"state":"changed","line":2}]}}],"has_more":false}"#;
 
+/// Somebody else's file, outside the workspace, with known bytes.
+const THEIRS: &str = "the person's own\n";
+
+fn theirs(r: &Rig) -> std::path::PathBuf {
+    r.dir.join("theirs.txt")
+}
+
+/// A first write (the count gone), with `plant` under the count's name or
+/// at `.k2`.
+fn planted(r: &Rig, plant: impl FnOnce(&std::path::Path, &std::path::Path)) {
+    r.owner_on_disk();
+    let n = r.proj.join(NUDGE);
+    let _ = std::fs::remove_file(&n);
+    let _ = std::fs::remove_dir(&n);
+    std::fs::write(theirs(r), THEIRS).unwrap();
+    plant(&n, &theirs(r));
+}
+
+fn planted_link(r: &Rig) {
+    planted(r, |n, t| std::os::unix::fs::symlink(t, n).unwrap());
+}
+fn planted_dangling(r: &Rig) {
+    planted(r, |n, t| std::os::unix::fs::symlink(t.with_extension("gone"), n).unwrap());
+}
+fn planted_hard(r: &Rig) {
+    planted(r, |n, t| std::fs::hard_link(t, n).unwrap());
+}
+fn planted_fifo(r: &Rig) {
+    planted(r, |n, _| {
+        let c = std::ffi::CString::new(n.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: mkfifo on a C string.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    });
+}
+fn planted_dir(r: &Rig) {
+    planted(r, |n, _| std::fs::create_dir(n).unwrap());
+}
+/// `.k2` itself a link to a folder holding a count under the name.
+fn planted_dot_link(r: &Rig) {
+    planted(r, |n, _| {
+        let dot = n.parent().unwrap();
+        let elsewhere = dot.with_file_name("elsewhere-k2");
+        if std::fs::symlink_metadata(dot).is_ok_and(|m| m.file_type().is_symlink()) {
+            std::fs::remove_file(dot).unwrap();
+        } else {
+            let _ = std::fs::rename(dot, &elsewhere);
+        }
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join(".thread-md-nudge"), THEIRS).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dot).unwrap();
+    });
+}
+
+/// A guard with a bite: a first write whose count can't be kept safely (a
+/// link to somebody else's file, a dangling link, a hard link, a pipe, a
+/// folder under the name, or `.k2` itself a link) is still the write it was:
+/// exit 0, the answer's lines as for any write, no hint and nothing else on
+/// stderr, the post sent once, and nothing outside the workspace changed.
+/// Both CLIs alike.
+#[test]
+fn a_write_whose_hint_count_is_planted_is_a_plain_write() {
+    let rig = Rig::new(VERB, "write-planted");
+    let args: &'static [&'static str] = &["bob", "hi", "--from", "me", "--idempotency-key", KEY];
+    // One side's run as the rig runs it (its fake K2 and files set up
+    // first), and the requests it sent.
+    let one = |bash: bool, c: &Case| {
+        let side = if bash { Side::Bash } else { Side::Rust };
+        rig.prepare(side, c);
+        let out = rig.run(bash, c);
+        let sent = rig.read(side, !bash, c.name).len();
+        (out, sent)
+    };
+    let normal = plain("a first write", args, vec![ok(ON), ok(POSTED)], 0, 2);
+    let (want, _) = one(false, &normal);
+    assert!(want.stderr.contains("Thread renders markdown"), "a first write prints the hint: {want:?}");
+    for (name, setup) in [
+        ("a link to somebody else's file", planted_link as fn(&Rig)),
+        ("a dangling link", planted_dangling),
+        ("a hard link to somebody else's file", planted_hard),
+        ("a pipe", planted_fifo),
+        ("a folder", planted_dir),
+        (".k2 itself a link", planted_dot_link),
+    ] {
+        let mut c = plain(name, args, vec![ok(ON), ok(POSTED)], 0, 2);
+        c.setup = setup;
+        rig.check(&c);
+        for bash in [true, false] {
+            let (o, sent) = one(bash, &c);
+            let who = if bash { "the shell" } else { "the binary" };
+            assert_eq!(o.code, Some(0), "{name}, {who}: {o:?}");
+            assert_eq!(sent, 2, "{name}, {who}: the probe and the post, each once");
+            assert_eq!(o.stdout, want.stdout, "{name}, {who}: the answer's lines");
+            assert_eq!(o.stderr, "", "{name}, {who}: stderr");
+            assert_eq!(std::fs::read_to_string(theirs(&rig)).unwrap(), THEIRS, "{name}, {who}: somebody else's file changed");
+            assert!(!theirs(&rig).with_extension("gone").exists(), "{name}, {who}: a dangling link made a file");
+            let linked = rig.proj.join("elsewhere-k2").join(".thread-md-nudge");
+            if linked.exists() {
+                assert_eq!(std::fs::read_to_string(&linked).unwrap(), THEIRS, "{name}, {who}: the folder .k2 links to was written");
+            }
+        }
+    }
+}
+
 #[test]
 fn thread_reads_as_the_shell_does() {
     let rig = Rig::new(VERB, "read");

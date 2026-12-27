@@ -129,6 +129,7 @@ pub mod text;
 pub mod tools;
 pub mod trace;
 pub mod transport;
+pub mod ws_dot_file;
 
 /// The tests' view of the shell CLI in this brand: since 0.47.0 the copy
 /// every brand but k2 ships says the brand's words (`K2` its product, `k2`

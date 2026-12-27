@@ -75,8 +75,7 @@ _zen_garden_changes_hint() {
     if [ -d "$K2_HOME" ] && [ "$(cd "$dot" && pwd -P)" = "$(cd "$K2_HOME" && pwd -P)" ]; then
         return 0
     fi
-    [ ! -e "$dot/.garden-changes-hint" ] || return 0
-    printf '0.46.3\n' > "$dot/.garden-changes-hint" 2>/dev/null || return 0
+    _ws_dot_file create "$dot" .garden-changes-hint $'0.46.3\n' || return 0
     echo 'Gardens changed in 0.46.3: see `k2 study garden-changes` (update before 0.47.0)' >&2
 }
 

@@ -264,9 +264,10 @@ pub fn changes_hint(words: &[&str]) {
 /// `K2_PROJECT_PATH` and `K2SO_PROJECT_PATH` that is set and not empty,
 /// and not `$HOME`; its dot folder (`_ws_dot_dir`) must be a folder and
 /// not the K2 home (`$HOME/.k2`, else `$HOME/.k2so`, compared by real
-/// path); the marker `.garden-changes-hint` must not exist (`[ ! -e ]`,
-/// through a link). Then `0.46.3` and a newline go to the marker, and only
-/// when that write worked, the line goes to stderr.
+/// path); the marker `.garden-changes-hint` is made only where nothing is
+/// under that name (`_ws_dot_file create`: no link followed, the dot folder
+/// included). Then `0.46.3` and a newline go to the marker, and only when
+/// that write worked, the line goes to stderr.
 pub fn changes_hint_in(env: &Env, words: &[&str]) -> std::io::Result<()> {
     if words
         .iter()
@@ -295,11 +296,9 @@ pub fn changes_hint_in(env: &Env, words: &[&str]) -> std::io::Result<()> {
             }
         }
     }
-    let marker = dot.join(".garden-changes-hint");
-    if marker.exists() {
-        return Ok(());
-    }
-    if std::fs::write(&marker, "0.46.3\n").is_err() {
+    // Made only where nothing is under the name, with no link followed
+    // (crate::ws_dot_file): a link, a pipe or a folder there means no line.
+    if !crate::ws_dot_file::create(&dot, ".garden-changes-hint", b"0.46.3\n") {
         return Ok(());
     }
     out::write_flushed(

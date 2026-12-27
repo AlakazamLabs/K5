@@ -591,31 +591,37 @@ pub fn md_nudge(client: &Client) {
     if !dot.is_dir() {
         return;
     }
-    let file = dot.join(".thread-md-nudge");
+    if md_nudge_due(&dot) {
+        out::stderr_line(NUDGE);
+    }
+}
+
+/// The count in `dot`'s `.thread-md-nudge` moved on by one: true when this
+/// write is the first or a 10th. The file is read and written with no link
+/// followed ([`crate::ws_dot_file`]); when it can't be (a link, a hard
+/// link, a pipe, a folder under the name, a `.k2` that is a link), false:
+/// no hint, and the post's answer stands as it is.
+pub fn md_nudge_due(dot: &std::path::Path) -> bool {
+    const NAME: &str = ".thread-md-nudge";
     let mut n: i64 = 0;
-    if file.is_file() {
-        let held: String = std::fs::read(&file)
-            .map(|b| {
-                b.iter()
-                    .filter(|c| !matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
-                    .map(|c| *c as char)
-                    .collect()
-            })
-            .unwrap_or_default();
+    if let Some(b) = crate::ws_dot_file::read(dot, NAME) {
+        let held: String = b
+            .iter()
+            .filter(|c| !matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
+            .map(|c| *c as char)
+            .collect();
         if !held.is_empty() && held.bytes().all(|b| b.is_ascii_digit()) {
             match bash_arith(&held) {
                 Some(v) => n = v,
-                None => return,
+                None => return false,
             }
         }
     }
     n = n.wrapping_add(1);
-    if std::fs::write(&file, format!("{n}\n")).is_err() {
-        return;
+    if !crate::ws_dot_file::write(dot, NAME, format!("{n}\n").as_bytes()) {
+        return false;
     }
-    if n == 1 || n % 10 == 0 {
-        out::stderr_line(NUDGE);
-    }
+    n == 1 || n % 10 == 0
 }
 
 /// The markdown hint.
