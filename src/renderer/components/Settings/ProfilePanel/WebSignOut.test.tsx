@@ -109,7 +109,7 @@ describe('Sign out in the web version', () => {
     expect(reload).not.toHaveBeenCalled()
   })
 
-  it('guard: no answer in 10 seconds: only that the server hasn’t answered, claiming nothing; a late yes still ends in the new page', async () => {
+  it('guard: no answer in 10 seconds: that the server hasn’t answered and this computer may still be signed in, never that it is; a late yes still ends in the new page', async () => {
     vi.useFakeTimers()
     server.replies = ['hang']
     render(<WebSignOut serverName="Studio" narrow={false} />)
@@ -123,7 +123,7 @@ describe('Sign out in the web version', () => {
     })
     expect(screen.getByText('Studio hasn’t answered yet.')).toBeTruthy()
     expect(screen.queryByText('You’re still signed in.')).toBeNull()
-    expect(screen.queryByText(/If this keeps happening/)).toBeNull()
+    expect(screen.getByText('You may still be signed in here.')).toBeTruthy()
     expect(reload).not.toHaveBeenCalled()
     await act(async () => {
       server.hung[0](new Response('{}', { status: 200 }))
@@ -276,5 +276,182 @@ describe('Sign out in the web version', () => {
     expect(server.live.has('key-a')).toBe(false)
     expect(server.cookie).toBe('key-b')
     expect(server.live.has(server.cookie)).toBe(true)
+  })
+})
+
+const ADVICE = 'If this keeps happening, change your password from your own device. That signs you out of Studio everywhere, your phone too.'
+const outcome = (): HTMLElement => screen.getByRole('alertdialog')
+
+describe('the outcome, in a dialog like the question', () => {
+  it('guard: refused: a dialog named "You’re still signed in.", the reason and the advice, one button "Try again"; nothing is added to the list', async () => {
+    server.replies = [403]
+    const { container } = render(<WebSignOut serverName="Studio" narrow={false} />)
+    await press()
+    const d = outcome()
+    expect(d.getAttribute('aria-labelledby') && document.getElementById(d.getAttribute('aria-labelledby')!)?.textContent).toBe('You’re still signed in.')
+    expect(d.textContent).toContain('Studio didn’t end your session.')
+    expect(d.textContent).toContain(ADVICE)
+    expect([...d.querySelectorAll('button')].map((b) => b.textContent).filter((t) => t === 'Try again')).toEqual(['Try again'])
+    // The list never moves: the item stands alone.
+    expect(container.querySelector('[data-web-sign-out]')!.children.length).toBe(1)
+  })
+
+  it('guard: no answer: a dialog named "Studio hasn’t answered yet.", that this computer may still be signed in, and the advice', async () => {
+    server.replies = ['network']
+    render(<WebSignOut serverName="Studio" narrow={false} />)
+    await press()
+    const d = outcome()
+    expect(document.getElementById(d.getAttribute('aria-labelledby')!)?.textContent).toBe('Studio hasn’t answered yet.')
+    expect(d.textContent).toContain('You may still be signed in here.')
+    expect(d.textContent).toContain(ADVICE)
+    expect(d.textContent).not.toContain('You’re still signed in.')
+  })
+
+  it('guard: "Try again" has the keyboard when the dialog opens', async () => {
+    server.replies = [403]
+    render(<WebSignOut serverName="Studio" narrow={false} />)
+    await press()
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(document.activeElement?.textContent).toBe('Try again')
+  })
+
+  it('guard: the × closes it and the keyboard goes back to "Sign out"', async () => {
+    server.replies = [403]
+    render(<WebSignOut serverName="Studio" narrow={false} />)
+    await press()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Close/ }))
+      await Promise.resolve()
+    })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Sign out' }))
+  })
+
+  it('guard: a late refusal while "hasn’t answered yet" is open changes the same dialog', async () => {
+    vi.useFakeTimers()
+    server.replies = ['hang']
+    render(<WebSignOut serverName="Studio" narrow={false} />)
+    await press()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WEB_SIGN_OUT_WAIT_MS)
+    })
+    expect(document.getElementById(outcome().getAttribute('aria-labelledby')!)?.textContent).toBe('Studio hasn’t answered yet.')
+    await act(async () => {
+      server.hung[0](new Response('{}', { status: 403 }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(document.getElementById(outcome().getAttribute('aria-labelledby')!)?.textContent).toBe('You’re still signed in.')
+    expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('guard: a late yes while "hasn’t answered yet" is open still signs out and loads the page anew', async () => {
+    vi.useFakeTimers()
+    server.replies = ['hang']
+    render(<WebSignOut serverName="Studio" narrow={false} />)
+    await press()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WEB_SIGN_OUT_WAIT_MS)
+    })
+    expect(outcome()).toBeTruthy()
+    await act(async () => {
+      server.hung[0](new Response('{}', { status: 200 }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('while it tries again, and a double click', () => {
+  const title = (): string | null | undefined => document.getElementById(outcome().getAttribute('aria-labelledby')!)?.textContent
+  const again = (): HTMLElement => outcome().querySelector<HTMLElement>('[data-web-sign-out-again]')!
+
+  it('guard: during "Trying…" Esc and the × don’t close the dialog, and a late refusal of the first try leaves "Trying…" in place', async () => {
+    vi.useFakeTimers()
+    server.replies = ['hang', 'hang']
+    render(<WebSignOut serverName="Studio" narrow={false} />)
+    await press()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WEB_SIGN_OUT_WAIT_MS)
+    })
+    expect(title()).toBe('Studio hasn’t answered yet.')
+    await act(async () => {
+      fireEvent.click(again())
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(again().textContent).toBe('Trying…')
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      fireEvent.click(screen.getByRole('button', { name: /Close/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.queryByRole('alertdialog')).not.toBeNull()
+    expect(again().textContent).toBe('Trying…')
+    // The first try's late refusal.
+    await act(async () => {
+      server.hung[0](new Response('{}', { status: 403 }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(again().textContent).toBe('Trying…')
+    expect(server.asked).toEqual(['key-a', 'key-a'])
+  })
+
+  it('guard: "Trying…" ends by its own time limit when the server never answers: the dialog can be closed and "Try again" is back', async () => {
+    vi.useFakeTimers()
+    server.replies = ['network', 'hang']
+    render(<WebSignOut serverName="Studio" narrow={false} />)
+    await press()
+    await act(async () => {
+      fireEvent.click(again())
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(again().textContent).toBe('Trying…')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WEB_SIGN_OUT_WAIT_MS)
+    })
+    expect(again().textContent).toBe('Try again')
+    expect(title()).toBe('Studio hasn’t answered yet.')
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('guard: if asking the server throws instead of answering, it counts as no answer, never stuck at "Trying…"', async () => {
+    server.replies = ['network']
+    render(<WebSignOut serverName="Studio" narrow={false} />)
+    await press()
+    vi.stubGlobal('fetch', () => {
+      throw new Error('no fetch')
+    })
+    await act(async () => {
+      fireEvent.click(again())
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+    })
+    expect(again().textContent).toBe('Try again')
+    expect(title()).toBe('Studio hasn’t answered yet.')
+  })
+
+  it('guard: a double click on "Sign out" while it gets ready starts one sign-out', async () => {
+    render(<WebSignOut serverName="Studio" narrow={false} />)
+    await act(async () => {
+      fireEvent.click(item())
+      fireEvent.click(item())
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+    })
+    expect(server.asked).toEqual(['key-a'])
+  })
+
+  it('guard: after "Stay" the next click asks again (the guard is freed)', async () => {
+    confirm.mockImplementation(async () => false)
+    setProjectChatDraft('g1', 'half a thought')
+    render(<WebSignOut serverName="Studio" narrow={false} />)
+    await press()
+    await press()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(server.asked).toEqual([])
   })
 })

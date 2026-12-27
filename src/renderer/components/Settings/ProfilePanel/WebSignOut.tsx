@@ -8,15 +8,20 @@
 // - Ended (or a second try that finds the session gone): the tab forgets the
 //   session, if it still holds that one (a sign-in that came meanwhile stays),
 //   clears this server's message-box drafts and loads the page anew.
-// - Refused: the person stays and reads that they're still signed in, with
-//   "Try again", and how to end every session of theirs if it keeps
-//   happening (a new password). No answer in 10 seconds: only that the
-//   server hasn't answered, with "Try again"; nobody knows more then. A late
-//   yes still ends in the new page. "Try again" asks about the same session.
+// - The outcome, when it isn't the new page, in a small dialog like the
+//   question's (the list never moves): refused, that they're still signed
+//   in; no answer in 10 seconds, that the server hasn't answered and this
+//   computer may still be signed in. Both with how to end every session of
+//   theirs if it keeps happening (a new password), and "Try again", which
+//   asks about the same session. A late answer still counts, open or closed:
+//   a yes ends in the new page, a refusal shows the refused dialog. Closing
+//   puts the keyboard back on "Sign out"; while it tries again it can't be
+//   closed, and the try always ends (no answer at the time limit).
 
-import { useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { isWebClient } from '@/lib/is-web'
-import { Button, Callout, Spinner } from '@/components/ui'
+import { Button, DialogFrame, DialogScrim, Spinner } from '@/components/ui'
 import { hostBaseUrl, useConnectHostStore } from '@/stores/connect-host'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { homeHostKey } from '@/lib/host-key'
@@ -57,8 +62,14 @@ function WebSignOutItem({ serverName, narrow }: { serverName: string; narrow: bo
   // The session asked about: kept for "Try again".
   const asked = useRef<string | null>(null)
   const ended = useRef(false)
-  // The notice shown before "Try again" (it stays while trying).
+  // The dialog shown before "Try again" (it stays while trying).
   const lastWas = useRef<'refused' | 'no-answer'>('refused')
+  const itemRef = useRef<HTMLButtonElement>(null)
+  // One start at a time: a double click while the stakes load starts one.
+  const starting = useRef(false)
+  const refocus = useRef(false)
+  const titleId = useId()
+  const bodyId = useId()
 
   const finish = (session: string): void => {
     if (ended.current) return
@@ -80,12 +91,19 @@ function WebSignOutItem({ serverName, narrow }: { serverName: string; narrow: bo
     asked.current = session
     setPhase(again ? 'retrying' : 'asking')
     const active = useConnectHostStore.getState().activeHost
-    const answer = await endWebSession(session, {
+    // Asking that throws instead of answering counts as no answer: "Trying…"
+    // always ends (endWebSession gives up by its own time limit).
+    const answer: WebSignOutAnswer = await endWebSession(session, {
       httpBase: active === 'local' ? undefined : hostBaseUrl(active),
       onLate: (late) => {
         if (late === 'ended') finish(session)
+        else if (late === 'refused' && !ended.current) {
+          lastWas.current = 'refused'
+          // A try under way keeps "Trying…"; its own answer comes.
+          setPhase((p) => (p === 'retrying' ? p : 'refused'))
+        }
       },
-    })
+    }).catch((): WebSignOutAnswer => 'no-answer')
     if (answer === 'ended') finish(session)
     else if (!ended.current) {
       lastWas.current = answer
@@ -94,22 +112,40 @@ function WebSignOutItem({ serverName, narrow }: { serverName: string; narrow: bo
   }
 
   const start = async (): Promise<void> => {
-    if (phase === 'asking' || phase === 'retrying') return
-    const stakes = await signOutStakes(windowHostKey())
-    if (stakes.call || stakes.unsent > 0) {
-      const q = question(stakes)
-      const go = await useConfirmDialogStore.getState().confirm({ ...q, confirmLabel: 'Sign out', cancelLabel: 'Stay', destructive: true, safeDefault: true })
-      if (!go) return
+    if (starting.current || phase === 'asking' || phase === 'retrying') return
+    starting.current = true
+    try {
+      const stakes = await signOutStakes(windowHostKey())
+      if (stakes.call || stakes.unsent > 0) {
+        const q = question(stakes)
+        const go = await useConfirmDialogStore.getState().confirm({ ...q, confirmLabel: 'Sign out', cancelLabel: 'Stay', destructive: true, safeDefault: true })
+        if (!go) return
+      }
+      asked.current = null
+      await ask(false)
+    } finally {
+      starting.current = false
     }
-    asked.current = null
-    await ask(false)
   }
 
-  const busy = phase === 'asking' || phase === 'retrying'
-  const notice = phase === 'refused' || phase === 'no-answer' || phase === 'retrying'
+  const dialog = phase === 'refused' || phase === 'no-answer' || phase === 'retrying'
+  const refused = phase === 'refused' || (phase === 'retrying' && lastWas.current === 'refused')
+  const close = (): void => {
+    // Held while it tries again: a closed dialog would come back with the answer.
+    if (phase === 'retrying') return
+    refocus.current = true
+    setPhase('idle')
+  }
+  useEffect(() => {
+    if (dialog || !refocus.current) return
+    refocus.current = false
+    itemRef.current?.focus({ preventScroll: true })
+  }, [dialog])
   return (
+    <>
     <div data-web-sign-out="" className="mt-2 pt-1 border-t border-[var(--color-border)]">
       <button
+        ref={itemRef}
         type="button"
         data-web-sign-out-item=""
         data-k2-chamfer="control"
@@ -121,26 +157,51 @@ function WebSignOutItem({ serverName, narrow }: { serverName: string; narrow: bo
         <span>{phase === 'asking' ? 'Signing out…' : 'Sign out'}</span>
         {phase === 'asking' ? <Spinner className="w-3.5 h-3.5" /> : null}
       </button>
-      {notice ? (
-        <Callout tone="info" role="status" data-web-sign-out-notice="" className="mx-4 mt-1 mb-2">
-          {phase === 'no-answer' || (phase === 'retrying' && lastWas.current === 'no-answer') ? (
-            <div className="font-medium text-[var(--color-text-primary)]">{serverName} hasn’t answered yet.</div>
-          ) : (
-            <>
-              <div className="font-medium text-[var(--color-text-primary)]">You’re still signed in.</div>
-              <div className="text-[var(--color-text-primary)]">{serverName} didn’t end your session.</div>
-              <div data-web-sign-out-advice="" className="mt-1 text-[var(--color-text-secondary)]">
-                If this keeps happening, change your password from your own device. That signs you out of {serverName} everywhere, your phone too.
-              </div>
-            </>
-          )}
-          <div className="mt-2">
-            <Button variant="quiet" disabled={busy} onClick={() => void ask(true)} data-web-sign-out-again="">
-              {phase === 'retrying' ? 'Trying…' : 'Try again'}
-            </Button>
-          </div>
-        </Callout>
-      ) : null}
     </div>
+    {dialog
+      ? createPortal(
+          <>
+            <DialogScrim />
+            {/* The question's own frame and sizes (ConfirmDialog), one answer. */}
+            <DialogFrame
+              onCancel={close}
+              cancelHeld={phase === 'retrying'}
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby={titleId}
+              aria-describedby={bodyId}
+              data-web-sign-out-outcome={refused ? 'refused' : 'no-answer'}
+              style={{ minWidth: 340, maxWidth: 480, padding: '20px 24px', fontFamily: 'var(--font-ui)' }}
+            >
+              <div id={titleId} style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-text-primary)', marginBottom: 8, paddingRight: 16 }}>
+                {refused ? 'You’re still signed in.' : `${serverName} hasn’t answered yet.`}
+              </div>
+              <div id={bodyId} style={{ fontSize: '12px', color: 'var(--color-text-secondary)', lineHeight: '1.5', marginBottom: 20 }}>
+                <p className="m-0">{refused ? `${serverName} didn’t end your session.` : 'You may still be signed in here.'}</p>
+                <p className="m-0 mt-1" data-web-sign-out-advice="">
+                  If this keeps happening, change your password from your own device. That signs you out of {serverName} everywhere, your phone too.
+                </p>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <Button
+                  variant="accent"
+                  size="md"
+                  className="leading-[1.4] font-medium"
+                  autoFocus
+                  aria-disabled={phase === 'retrying' ? true : undefined}
+                  onClick={() => {
+                    if (phase !== 'retrying') void ask(true)
+                  }}
+                  data-web-sign-out-again=""
+                >
+                  {phase === 'retrying' ? 'Trying…' : 'Try again'}
+                </Button>
+              </div>
+            </DialogFrame>
+          </>,
+          document.body,
+        )
+      : null}
+    </>
   )
 }
