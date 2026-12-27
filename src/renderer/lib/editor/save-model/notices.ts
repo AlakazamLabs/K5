@@ -47,6 +47,8 @@ export interface SaveNoticeView<A extends string = SaveActionId> {
 
 const RETRY: SaveAction = { id: 'retry', label: 'Retry', primary: true }
 const COPY: SaveAction = { id: 'save-copy', label: 'Save a copy' }
+/** The highlighted choice where another one removes someone's text. */
+const SAFE_COPY: SaveAction = { ...COPY, primary: true }
 
 export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView {
   // Replacing removes their text: last, and never the highlighted button.
@@ -84,7 +86,7 @@ export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView 
         closable: true,
       }
     case 'undone':
-      return { tone: 'info', role: 'status', icon: 'history', title: 'Put back your text from before that save. It isn’t saved.', line: `${fileName} still has their save. Nothing is written until you choose.`, actions: [COPY, ...HELD], closable: false }
+      return { tone: 'info', role: 'status', icon: 'history', title: 'Your text from before their save is back. It isn’t saved.', line: `${fileName} still has their save. Nothing is written until you choose.`, actions: [SAFE_COPY, ...HELD], closable: false }
     case 'used-theirs':
       return { tone: 'info', role: 'status', icon: 'history', title: `Using the version saved outside ${PRODUCT_NAME}.`, line: 'Your words are gone from the file. Undo brings them back.', actions: [{ id: 'undo-use-theirs', label: 'Undo' }], closable: true }
     case 'missing':
@@ -96,13 +98,13 @@ export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView 
         icon: 'warn',
         title: `${fileName} changed on disk while you had unsaved words.`,
         line: `${PRODUCT_NAME} can’t see its text to merge. Reload takes the file; Save a copy keeps yours.`,
-        actions: [{ id: 'reload', label: 'Reload' }, { ...COPY, primary: true }],
+        actions: [{ id: 'reload', label: 'Reload' }, SAFE_COPY],
         closable: false,
       }
     case 'copied':
       return { tone: 'info', role: 'status', icon: 'ok', title: `Saved your words as ${n.name}.`, line: n.held ? `${fileName} still has their save.` : `${fileName} itself isn’t saved yet.`, actions: n.held ? HELD : [], closable: !n.held }
     case 'copy-failed':
-      return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save a copy either: ${n.reason}.`, line: 'Your words are still here. Copy them out to keep them safe.', actions: n.held ? [COPY, ...HELD] : [RETRY], closable: false }
+      return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save a copy either: ${n.reason}.`, line: 'Your words are still here. Copy them out to keep them safe.', actions: n.held ? [SAFE_COPY, ...HELD] : [RETRY], closable: false }
   }
 }
 

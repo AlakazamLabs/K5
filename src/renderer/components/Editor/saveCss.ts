@@ -7,7 +7,9 @@ export const SAVE_CSS = `
 .ed-tab .ed-si [data-tone="bad"] { color: var(--color-text-primary); }
 .ed-tab .ed-save-notice p > b + span { margin-top: 1px; }
 /* At 800 the actions wrap below the words; a lone × stays on the headline's row. */
-.ed-tab[data-narrow] .ed-save-actions:not([data-close-only]), .ed-tab .lv-shell[data-narrow] .ed-save-actions:not([data-close-only]) { flex-basis: 100%; justify-content: flex-end; }
+.ed-tab[data-narrow] .ed-save-actions:not([data-close-only]), .ed-tab .lv-shell[data-narrow] .ed-save-actions:not([data-close-only]) { flex-basis: 100%; flex-flow: row-reverse wrap-reverse; justify-content: flex-start; }
+/* Too long for one row, the buttons wrap from their end: the first (the safe one) goes on the row above, so the last keeps a neighbour. */
+.ed-tab[data-narrow] .ed-save-actions > *, .ed-tab .lv-shell[data-narrow] .ed-save-actions > * { order: var(--ed-from-end, 0); }
 
 /* The kept pair: a warn tint, a bar in the left margin, a tag in the right. */
 .ed-tab .cm-line.ed-kept { position: relative; background: color-mix(in srgb, var(--color-status-warn) 11%, transparent); }

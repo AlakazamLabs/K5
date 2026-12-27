@@ -221,7 +221,7 @@ describe('the disk check (409)', () => {
     expect(ta().value).toBe(merged)
     click('undo-theirs')
     expect(ta().value).toBe('A\nB mine\nC\n')
-    expect(bar().textContent).toContain('Put back your text from before that save.')
+    expect(bar().textContent).toContain('Your text from before their save is back. It isn’t saved.')
   })
 
   it('file_missing: says so, keeps the words, stops autosave; Save it again writes expecting no file', async () => {

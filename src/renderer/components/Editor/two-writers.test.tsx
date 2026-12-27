@@ -199,15 +199,17 @@ describe('guard: after Undo their save, their save stays in the file until you c
 })
 
 describe('the choices after Undo their save', () => {
-  it('guard: replacing is last and never highlighted, and the bar takes no focus: Enter types', async () => {
+  it('guard: Save a copy is the highlighted one, replacing is last and plain, and the bar takes no focus: Enter types', async () => {
     await meet()
     ta().focus()
     click('undo-theirs')
     await waitFor(() => expect(kind()).toBe('undone'))
     const buttons = [...bar().querySelectorAll('[data-action]')]
     expect(buttons.map((b) => b.getAttribute('data-action'))).toEqual(['save-copy', 'redo-merge', 'replace-theirs'])
-    const looks = new Set(buttons.map((b) => b.className))
-    expect(looks.size).toBe(1)
+    // Only the choice that loses nothing is highlighted.
+    const [copy, back, replace] = buttons.map((b) => b.className)
+    expect(replace).toBe(back)
+    expect(copy).not.toBe(back)
     expect(document.activeElement).toBe(ta())
     fireEvent.keyDown(ta(), { key: 'Enter' })
     await idle()
@@ -250,6 +252,7 @@ describe('the choices after Undo their save', () => {
     await waitFor(() => expect(disk.get(COPY)).toBe(MINE))
     await waitFor(() => expect(kind()).toBe('copied'))
     expect([...bar().querySelectorAll('[data-action]')].map((b) => b.getAttribute('data-action'))).toEqual(['redo-merge', 'replace-theirs'])
+    expect(new Set([...bar().querySelectorAll('[data-action]')].map((b) => b.className)).size).toBe(1)
     await idle()
     expect(disk.get(PATH)).toBe(THEIRS)
   })

@@ -25,6 +25,7 @@ export type LiveActionId =
   | 'undo'
   | 'save-again'
   | 'replace-file'
+  | 'save-copy'
   | 'copy-note'
   | 'open-settings'
   | 'dismiss'
@@ -46,6 +47,8 @@ export type EditorLiveNotice =
   | { kind: 'save-failed'; reason: string }
   /** The file holds something else, so nothing was written: replace it, or not. */
   | { kind: 'save-refused' }
+  | { kind: 'refused-copied'; name: string }
+  | { kind: 'refused-copy-failed'; reason: string }
   | { kind: 'declined'; message: string }
   | { kind: 'note'; copied: boolean }
   | { kind: 'read-only'; owner: string | null }
@@ -221,6 +224,13 @@ function connection(n: Extract<EditorLiveNotice, { kind: 'connection' }>): LiveN
 const COMPARE = (comparing: boolean) => (comparing ? { id: 'close-compare' as const, label: 'Close compare' } : { id: 'compare' as const, label: 'Compare' })
 const UNDO_THEIRS = { id: 'undo-theirs' as const, label: 'Undo their save', hint: 'Puts back the text from before that save. This also replaces edits made since' }
 
+const SAVE_COPY = { id: 'save-copy' as const, label: 'Save a copy', primary: true }
+/** The file holds another save. Replacing it is last, and never the highlighted button. */
+const REFUSED = [
+  { id: 'cancel' as const, label: 'Cancel', hint: 'Leaves the file as it is. Your text stays here, not saved to the file' },
+  { id: 'replace-file' as const, label: 'Replace the file' },
+]
+
 export function liveNoticeView(n: EditorLiveNotice, fileName: string): LiveNoticeView {
   switch (n.kind) {
     case 'closed':
@@ -262,9 +272,13 @@ export function liveNoticeView(n: EditorLiveNotice, fileName: string): LiveNotic
         icon: 'warn',
         title: `${fileName} has a save from outside ${PRODUCT_NAME}. Replace it?`,
         line: 'Nothing is written yet, and your text is still here. Replacing takes that save out of the file.',
-        actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'replace-file', label: 'Replace the file' }],
+        actions: [SAVE_COPY, ...REFUSED],
         closable: false,
       }
+    case 'refused-copied':
+      return { tone: 'info', role: 'status', icon: 'ok', title: `Saved your text as ${n.name}.`, line: `${fileName} still has the other save.`, actions: REFUSED, closable: false }
+    case 'refused-copy-failed':
+      return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save a copy: ${n.reason}.`, line: `Your text is still here, and ${fileName} still has the other save.`, actions: [SAVE_COPY, ...REFUSED], closable: false }
     case 'declined':
       return {
         tone: 'bad',

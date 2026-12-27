@@ -31,6 +31,7 @@ import { LIVE_UI, liveReadOnly, liveSaveStatus, pickLiveNotice, showsMerged, typ
 import { replaceText } from '@/lib/editor/live/replace'
 import { readLocalFlag } from '@/lib/editor/local-flag'
 import type { EditorKind } from '@/lib/editor/preview-switch'
+import { EVERY_NAME_TAKEN, saveCopyBeside } from '@/lib/editor/save-model/save-copy'
 import { conflictOf, EXPECT_ABSENT, expectFor, failureReason } from '@/lib/editor/save-model/write'
 import type { LiveChange } from '@/lib/live-view/shared/source'
 import { watching } from '@/lib/live-view/shared/people'
@@ -153,8 +154,8 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
   useEffect(() => setUi((u) => ({ ...u, noteDismissed: false, noteCopied: false })), [snap.note])
   const saveAt = snap.outsideSave?.at_ms ?? null
   useEffect(() => setUi((u) => ({ ...u, comparing: false })), [saveAt])
-  const flow = (step: SaveFlow['step'], reason?: string, expect?: string): void => {
-    if (saveAt !== null) setUi((u) => ({ ...u, flow: { at: saveAt, step, ...(reason ? { reason } : {}), ...(expect ? { expect } : {}) } }))
+  const flow = (step: SaveFlow['step'], reason?: string, more: Pick<SaveFlow, 'expect' | 'copied'> = {}): void => {
+    if (saveAt !== null) setUi((u) => ({ ...u, flow: { at: saveAt, step, ...(reason ? { reason } : {}), ...more } }))
   }
 
   const notice = pickLiveNotice(snap, ui)
@@ -202,17 +203,28 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
   // Always checked: against no file when it's missing, else against the text
   // here. If the file holds something else, the bar asks, and Replace expects
   // exactly the file it asked about.
+  const asked = ui.flow?.at === saveAt && ui.flow?.step === 'refused' ? ui.flow.expect : undefined
   const saveAgain = async (): Promise<void> => {
     const content = doc.editor()?.text ?? text
-    const asked = ui.flow?.at === saveAt && ui.flow?.step === 'refused' ? ui.flow.expect : undefined
     try {
       const expect = asked ?? (await expectFor(snap.outsideSave?.outcome === 'missing' ? null : content))
       await daemonCliPost(scope, 'fs/write-file', { path: filePath, content, expect })
       doc.source.clearOutsideSave()
     } catch (e) {
       const c = conflictOf(e)
-      if (c) flow('refused', undefined, c.code === 'file_missing' ? EXPECT_ABSENT : c.current?.sha256)
+      if (c) flow('refused', undefined, { expect: c.code === 'file_missing' ? EXPECT_ABSENT : c.current?.sha256 })
       else flow('failed', failureReason(e))
+    }
+  }
+
+  // Beside the file; what the bar asks about it stays.
+  const saveCopy = async (): Promise<void> => {
+    try {
+      const name = await saveCopyBeside(scope, filePath, doc.editor()?.text ?? text)
+      if (name === null) flow('refused', EVERY_NAME_TAKEN, { expect: asked })
+      else flow('refused', undefined, { expect: asked, copied: name })
+    } catch (e) {
+      flow('refused', failureReason(e), { expect: asked })
     }
   }
 
@@ -261,6 +273,8 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
       case 'save-again':
       case 'replace-file':
         return void saveAgain()
+      case 'save-copy':
+        return void saveCopy()
       case 'copy-note': {
         const t = snap.note?.cells.map((c) => c.yours).join('') ?? ''
         void navigator.clipboard?.writeText(t).then(() => patch({ noteCopied: true }), () => undefined)

@@ -18,8 +18,9 @@ import { daemonCliGet, isHostSwitchedError } from '@/lib/daemon-cli'
 import type { ServerScope } from '@/kessel/server-scope'
 import { clearDraft, getDraft, putDraft, type Draft } from './drafts'
 import { merge3, type KeptPair } from './merge3'
-import { copyPath, saveNoticeView, type SaveActionId, type SaveNotice, type SaveNoticeView } from './notices'
+import { saveNoticeView, type SaveActionId, type SaveNotice, type SaveNoticeView } from './notices'
 import { canAutosave, INITIAL_SAVE, saveReducer, saveStatus, type SaveState, type SaveStatus } from './reducer'
+import { EVERY_NAME_TAKEN, saveCopyBeside } from './save-copy'
 import { failureReason, writeChecked } from './write'
 
 /** Typing stops this long before autosave writes. */
@@ -255,16 +256,8 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
     const { scope, filePath, text } = live.current
     const held = heldRef.current !== null
     try {
-      for (let n = 1; n <= 20; n++) {
-        const path = copyPath(filePath, n)
-        const r = await writeChecked(scope, path, text, null)
-        if (r.ok) {
-          setNotice({ kind: 'copied', name: path.slice(path.lastIndexOf('/') + 1), held })
-          return
-        }
-        if (r.code !== 'file_exists') break
-      }
-      setNotice({ kind: 'copy-failed', reason: 'every copy name is taken', held })
+      const name = await saveCopyBeside(scope, filePath, text)
+      setNotice(name !== null ? { kind: 'copied', name, held } : { kind: 'copy-failed', reason: EVERY_NAME_TAKEN, held })
     } catch (err) {
       if (isHostSwitchedError(err)) return
       setNotice({ kind: 'copy-failed', reason: failureReason(err), held })

@@ -19,6 +19,8 @@ export interface SaveFlow {
   step: 'merged' | 'confirm' | 'undid' | 'used' | 'gone' | 'failed' | 'load-failed' | 'before-gone' | 'refused' | 'dismissed'
   reason?: string
   expect?: string
+  /** While `refused`: your text was saved as this file beside it. */
+  copied?: string
 }
 
 export interface LiveUi {
@@ -54,7 +56,7 @@ export function pickLiveNotice(s: LiveDocSnapshot, ui: LiveUi): EditorLiveNotice
     if (os.outcome === 'missing' || os.outcome === 'declined') {
       if (f?.step === 'failed') return { kind: 'save-failed', reason: f.reason ?? 'the server refused it' }
       // `absent`: gone since; saving it again makes it.
-      if (f?.step === 'refused') return f.expect === 'absent' ? { kind: 'missing' } : { kind: 'save-refused' }
+      if (f?.step === 'refused') return f.expect === 'absent' ? { kind: 'missing' } : f.copied ? { kind: 'refused-copied', name: f.copied } : f.reason ? { kind: 'refused-copy-failed', reason: f.reason } : { kind: 'save-refused' }
       return os.outcome === 'missing' ? { kind: 'missing' } : { kind: 'declined', message: os.message }
     }
   }

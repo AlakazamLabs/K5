@@ -203,15 +203,26 @@ describe('edits paused', () => {
 
 describe('guard: saving the live text again never replaces a file you weren’t asked about', () => {
   const PATH = '/w/README.md'
-  /** The file on the server, with `fs/write-file`'s own check. */
+  /** The file on the server, with `fs/write-file`'s own check; and any beside it. */
   let disk: string | null = null
+  const beside = new Map<string, string>()
+  let broken: Error | null = null
   const kind = (): string | null => screen.queryByTestId('ed-save-notice')?.getAttribute('data-kind')?.replace('live:', '') ?? null
   const press = (label: string): void => void fireEvent.click(within(screen.getByTestId('ed-save-notice')).getByText(label))
   const declined = (t: ScriptedTransport): void => act(() => t.push({ type: 'outside_save', at_ms: 7, doc: 'd', outcome: 'declined', code: 'not_utf8', message: 'It isn’t UTF-8 text' }))
   beforeEach(() => {
+    beside.clear()
+    broken = null
     post.mockImplementation(async (_s: unknown, route: string, b?: unknown) => {
-      const w = b as { content: string; expect?: string }
+      const w = b as { path: string; content: string; expect?: string }
       if (route !== 'fs/write-file') return { ok: true, route }
+      if (broken) throw broken
+      if (w.path !== PATH) {
+        const there = beside.get(w.path)
+        if (there !== undefined && w.expect === 'absent') throw new DaemonHttpError('conflict', 409, 'file_exists', null, { error: 'conflict', code: 'file_exists', current: { sha256: await sha256Hex(there) } })
+        beside.set(w.path, w.content)
+        return { ok: true }
+      }
       const now = disk
       const refuse = (code: string, current?: object): never => {
         throw new DaemonHttpError('conflict', 409, code, null, { error: 'conflict', code, ...(current ? { current } : {}) })
@@ -235,11 +246,13 @@ describe('guard: saving the live text again never replaces a file you weren’t 
     await waitFor(() => expect(kind()).toBe('save-refused'))
     expect(post).toHaveBeenLastCalledWith(scope, 'fs/write-file', { path: PATH, content: DOC, expect: await sha256Hex(DOC) })
     expect(disk).toBe('their save')
-    // Cancel first; replacing isn't highlighted, and the bar takes no focus.
+    // Save a copy is highlighted, replacing is last and plain, and the bar takes no focus.
     const bar = screen.getByTestId('ed-save-notice')
     const buttons = [...bar.querySelectorAll('[data-action]')]
-    expect(buttons.map((b) => b.getAttribute('data-action'))).toEqual(['cancel', 'replace-file'])
-    expect(new Set(buttons.map((b) => b.className)).size).toBe(1)
+    expect(buttons.map((b) => b.getAttribute('data-action'))).toEqual(['save-copy', 'cancel', 'replace-file'])
+    const [copy, cancel, replace] = buttons.map((b) => b.className)
+    expect(replace).toBe(cancel)
+    expect(copy).not.toBe(cancel)
     expect(bar.contains(document.activeElement)).toBe(false)
     press('Cancel')
     await waitFor(() => expect(kind()).toBe('declined'))
@@ -248,6 +261,50 @@ describe('guard: saving the live text again never replaces a file you weren’t 
     press('Replace the file')
     await waitFor(() => expect(kind()).toBeNull())
     expect(disk).toBe(DOC)
+  })
+
+  /** A refused Restore: the bar asks. */
+  async function refused(): Promise<void> {
+    const t = new ScriptedTransport()
+    await open(t)
+    disk = 'their save'
+    declined(t)
+    await waitFor(() => expect(kind()).toBe('declined'))
+    press('Restore this version')
+    await waitFor(() => expect(kind()).toBe('save-refused'))
+  }
+  const actions = (): (string | null)[] => [...screen.getByTestId('ed-save-notice').querySelectorAll('[data-action]')].map((b) => b.getAttribute('data-action'))
+  const words = (): string => screen.getByTestId('ed-save-notice').textContent ?? ''
+
+  it('Save a copy keeps your text under the next free name, and the file and its choices stay', async () => {
+    await refused()
+    beside.set('/w/README (copy).md', 'an older copy')
+    press('Save a copy')
+    await waitFor(() => expect(words()).toContain('Saved your text as README (copy 2).md.'))
+    expect(words()).toContain('README.md still has the other save.')
+    expect(Object.fromEntries(beside)).toEqual({ '/w/README (copy).md': 'an older copy', '/w/README (copy 2).md': DOC })
+    expect(disk).toBe('their save')
+    expect(actions()).toEqual(['cancel', 'replace-file'])
+    // Replace still expects the file it asked about.
+    disk = 'a later save'
+    press('Replace the file')
+    await waitFor(() => expect(words()).toContain('Replace it?'))
+    expect(disk).toBe('a later save')
+    press('Replace the file')
+    await waitFor(() => expect(disk).toBe(DOC))
+  })
+
+  it('a copy that fails says why, writes nothing, and every choice stays', async () => {
+    await refused()
+    broken = new Error('No space left on device')
+    press('Save a copy')
+    await waitFor(() => expect(words()).toContain('Couldn’t save a copy: the drive is full.'))
+    expect(words()).toContain('Your text is still here')
+    expect(actions()).toEqual(['save-copy', 'cancel', 'replace-file'])
+    expect(disk).toBe('their save')
+    broken = null
+    press('Save a copy')
+    await waitFor(() => expect(beside.get('/w/README (copy).md')).toBe(DOC))
   })
 
   it('a save that lands while it asks is asked about again', async () => {

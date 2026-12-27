@@ -33,7 +33,7 @@ export function SaveNoticeBar<A extends string = SaveActionId>({ view, kind, onA
         {view.line ? <span className="text-[var(--color-text-secondary)]">{view.line}</span> : null}
       </p>
       <div data-close-only={view.actions.length === 0 ? '' : undefined} className="ed-save-actions ml-auto flex flex-none flex-wrap items-center gap-1.5">
-        {view.actions.map((a) => (
+        {view.actions.map((a, i) => (
           <Button
             key={a.id}
             variant={a.primary ? 'accent' : 'default'}
@@ -42,6 +42,7 @@ export function SaveNoticeBar<A extends string = SaveActionId>({ view, kind, onA
             onClick={() => (a.disabled ? undefined : onAction(a.id))}
             className={cx('inline-flex items-center gap-1.5', a.primary ? '' : 'text-[var(--color-text-primary)]')}
             data-action={a.id}
+            style={{ '--ed-from-end': view.actions.length - i } as React.CSSProperties}
           >
             {UNDO.includes(a.id) ? <Undo2Icon size={12} strokeWidth={K2_ICON_STROKE} aria-hidden="true" focusable="false" /> : null}
             {a.label}
