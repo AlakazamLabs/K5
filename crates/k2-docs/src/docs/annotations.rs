@@ -18,7 +18,8 @@
 //! | `POST /cli/docs/erase` | `participant` (a pid, a login, `me` or a workspace), `pseudonym` | `erase_participant` |
 //!
 //! Both rewrite the store file; the answer says whether it was
-//! (`storeRewritten`) and lists what a purge never reaches (`notReached`).
+//! (`storeRewritten`) and lists what a purge never reaches (`notReached`). An
+//! erasure's also names what is K5's own ([`super::kept_copies`]).
 
 use std::path::Path;
 
@@ -27,7 +28,7 @@ use serde_json::{json, Value};
 use k2_core::{cli_name, log_debug, product_name};
 use k2_mpc_base::annot::{AnnotPurge, ThreadId};
 use k2_mpc_base::session::{BlobSession, NotReached, PurgeOutcome, Stay};
-use k2_mpc_base::store::DocKey;
+use k2_mpc_base::store::{DocKey, DocStore};
 
 use super::caller::{refusal, DocCaller, VIA_CLI};
 use super::host::{key_label, Principal};
@@ -150,14 +151,76 @@ pub(super) fn owner_only(c: &Call) -> Result<(), CliResponse> {
     if c.rights.owner && c.caller.is_person() {
         return Ok(());
     }
-    Err(routes::with_exit(
+    Err(not_the_owner())
+}
+
+/// [`owner_only`] before the document is looked at: who asks is enough.
+pub(super) fn may_ask(caller: &DocCaller) -> Result<(), CliResponse> {
+    match caller.principal() {
+        Principal::Person(key) if super::host::person_rights(&key).owner => Ok(()),
+        _ => Err(not_the_owner()),
+    }
+}
+
+fn not_the_owner() -> CliResponse {
+    routes::with_exit(
         refusal(
             "403 Forbidden",
             "not_the_owner",
             "only the box owner or an Admin login can purge comments or erase a participant (agents never can)",
         ),
         exit::REFUSED,
-    ))
+    )
+}
+
+/// The answer for a live document: neither is offered there.
+pub(super) fn live_doc(path: &str, rel: &str) -> CliResponse {
+    let hint = if path == ERASE {
+        format!(concat!("nothing was removed: {} is a live document. ", super::kept_copies::live_docs_keep_people!(), ". Their names and changes stay in its history"), rel)
+    } else {
+        format!("{rel} is a live document: comments and their purge are on any-file docs")
+    };
+    routes::with_exit(refusal("400 Bad Request", "comments_any_file_only", hint), exit::USAGE)
+}
+
+/// The answer for a file that was never opened as a document: it has no
+/// records, and asking makes none. `None`: it is one (or this is another
+/// route, or an any-file document's purge, which finds nothing).
+pub(super) fn never_opened(path: &str, c: &Call, store: Option<&DocStore>) -> Option<CliResponse> {
+    let any_file = c.target.tier == super::target::Tier::Blob;
+    if path != ERASE && (path != PURGE || any_file) {
+        return None;
+    }
+    match store.map(|s| s.find(&c.target.key())) {
+        Some(Ok(Some(_))) => return None,
+        Some(Ok(None)) => {}
+        None | Some(Err(_)) => return Some(routes::with_exit(refusal("503 Service Unavailable", "docs_unavailable", "nothing was removed: the document store can't be read"), exit::STORE)),
+    }
+    if any_file {
+        let (pid, pseudonym) = match who_and_as(c) {
+            Ok(w) => w,
+            Err(r) => return Some(r),
+        };
+        let traces = super::kept_copies::traces_of(&pid, &c.target.key(), store);
+        let ours = [super::kept_copies::entry(c.target, &traces, store, &pid, &pseudonym)];
+        let lead = format!(concat!("nothing was removed: {} was never opened in ", product_name!(), ", so it has no records of anybody"), c.target.rel);
+        return Some(not_done(json!({ "notReached": ours }), "404 Not Found", "participant_not_in_doc", exit::NOT_FOUND, &lead));
+    }
+    if path == PURGE {
+        return Some(live_doc(path, &c.target.rel));
+    }
+    let hint = format!(concat!("nothing was removed: {} was never opened in ", product_name!(), ", so it has no records of anybody. ", super::kept_copies::live_docs_keep_people!()), c.target.rel);
+    Some(routes::with_exit(refusal("400 Bad Request", "comments_any_file_only", hint), exit::USAGE))
+}
+
+/// Whom an erasure is about, as the records spell them, and what they are
+/// called from now on.
+fn who_and_as(c: &Call) -> Result<(String, String), CliResponse> {
+    let given = |k: &str| c.input.str(k).map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    let named = given("participant").ok_or_else(|| routes::bad("participant is required: the pid, login or workspace to erase"))?;
+    let pid = routes::any_pid(&named, c.caller)?;
+    let pseudonym = given("pseudonym").ok_or_else(|| routes::bad("pseudonym is required: what the erased participant is called from now on"))?;
+    Ok((pid, pseudonym))
 }
 
 /// What a purge asks for: one of `thread` (+ `n`), `text`, `all`.
@@ -212,32 +275,105 @@ pub fn outcome_json(o: &PurgeOutcome) -> Value {
     })
 }
 
+/// `v` with what K5 itself leaves behind added to the kit's list.
+fn with_ours(mut v: Value, ours: impl IntoIterator<Item = Value>) -> Value {
+    v["notReached"].as_array_mut().expect("outcome_json's list").extend(ours);
+    v
+}
+
+/// An erasure that didn't do what was asked, as a refusal: `lead` says so
+/// first, then what is K5's own; `v` (the whole answer) goes along.
+fn not_done(mut v: Value, status: &'static str, code: &str, exit: u8, lead: &str) -> CliResponse {
+    let mut hint = lead.to_string();
+    for n in v["notReached"].as_array().into_iter().flatten() {
+        if let (Some("KeptCopies" | "Access"), Some(what)) = (n["what"].as_str(), n["describe"].as_str()) {
+            hint.push_str(&format!("\nnot reached: {what}"));
+            if let Some(how) = n["k2"].as_str() {
+                hint.push_str(&format!(" ({how})"));
+            }
+        }
+    }
+    let mut r = refusal(status, code, hint);
+    v["ok"] = json!(false);
+    v["error"] = serde_json::from_str::<Value>(&r.body).expect("refusal's JSON")["error"].take();
+    r.body = v.to_string();
+    routes::with_exit(r, exit)
+}
+
+/// The answer to an erasure. It rests on what the document's records hold
+/// now, not on the call having gone through: a save that landed in the same
+/// moment may have brought the id back. `traces`: from before it.
+pub(super) fn finish(c: &Call, store: Option<&DocStore>, pid: &str, pseudonym: &str, mut traces: super::kept_copies::Traces, o: &PurgeOutcome) -> Result<Value, VerbError> {
+    use super::kept_copies as kept;
+    let key = c.target.key();
+    traces.add(kept::traces_of(pid, &key, store));
+    let mut v = with_ours(outcome_json(o), [kept::entry(c.target, &traces, store, pid, pseudonym)]);
+    v = with_ours(v, kept::never_reached(pid));
+    v["pseudonym"] = json!(pseudonym);
+    let (status, code, exit, lead) = match kept::versions_with(pid, &key, store) {
+        Err(_) => (
+            "500 Internal Server Error",
+            "erase_not_checked",
+            exit::STORE,
+            format!("{pid} was taken out of this document's records, but they couldn't be read afterwards to check that nothing is left"),
+        ),
+        Ok(still) if !still.is_empty() => {
+            let which: Vec<String> = still.iter().take(kept::MOST).map(u64::to_string).collect();
+            v["stillInVersions"] = json!(still);
+            let n = still.len();
+            (
+                "409 Conflict",
+                "participant_still_in_doc",
+                exit::NO,
+                format!("not done: {pid} is in this document again, in {n} version(s) ({}): something was saved while they were being removed. What was there before is called {pseudonym:?} now. Remove them once more, with another pseudonym (this one is taken); they then stand under both", which.join(", ")),
+            )
+        }
+        Ok(_) if o.counts.attributions + o.counts.comments + o.counts.version_names == 0 => (
+            "404 Not Found",
+            "participant_not_in_doc",
+            exit::NOT_FOUND,
+            format!("nothing was removed: {pid} isn't in this document's records"),
+        ),
+        Ok(_) => {
+            v["erased"] = json!(pid);
+            return Ok(v);
+        }
+    };
+    Err(VerbError::Response(not_done(v, status, code, exit, &lead)))
+}
+
 /// `comments/purge` and `erase` on a blob doc, after the owner check.
 pub(super) fn route(path: &str, s: &BlobSession, c: &Call) -> Result<Value, VerbError> {
+    let store = super::runtime().ok().and_then(|rt| rt.store());
+    route_on(path, s, c, store.as_deref())
+}
+
+/// [`route`] on `store`, which holds the document.
+pub(super) fn route_on(path: &str, s: &BlobSession, c: &Call, store: Option<&DocStore>) -> Result<Value, VerbError> {
     owner_only(c).map_err(VerbError::Response)?;
     let j = s.join_shared(c.caller.participant(None), Stay::UntilIdle)?;
     if path == PURGE {
         let what = purge_request(c.input).map_err(VerbError::Response)?;
         let o = s.purge_annotations(j.conn, what)?;
-        return Ok(outcome_json(&o));
+        return Ok(with_ours(outcome_json(&o), super::kept_copies::purge_never_reaches()));
     }
-    let named = c
-        .input
-        .str("participant")
-        .filter(|p| !p.trim().is_empty())
-        .ok_or_else(|| VerbError::Response(routes::bad("participant is required: the pid, login or workspace to erase")))?;
-    let pid = routes::any_pid(&named, c.caller).map_err(VerbError::Response)?;
-    let pseudonym = c
-        .input
-        .str("pseudonym")
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| VerbError::Response(routes::bad("pseudonym is required: what the erased participant is called from now on")))?;
+    let (pid, pseudonym) = who_and_as(c).map_err(VerbError::Response)?;
+    let traces = super::kept_copies::traces_of(&pid, &c.target.key(), store);
+    // Their connections end first, and those of agents acting for them: one
+    // that stayed would write the old id into the document again. (The kit
+    // ends the person's own, after it has erased.) Nobody comes back under
+    // it until the erasure is done.
+    let _closed = (pid != c.caller.pid()).then(|| super::host::Erasing::begin(&c.target.key(), &pid));
+    for e in s.roster(j.conn)? {
+        let p = &e.participant;
+        // The roster shows one of an agent's connections: with more than
+        // one, another may act for the person.
+        if p.pid != c.caller.pid() && (p.pid == pid || p.on_behalf_of.as_ref() == Some(&pid) || (e.connections > 1 && p.pid.starts_with(super::host::AGENT_PREFIX))) {
+            s.kick(&p.pid)?;
+        }
+    }
     let o = s.erase_participant(j.conn, &pid, &pseudonym)?;
-    let mut v = outcome_json(&o);
-    v["erased"] = json!(pid);
-    v["pseudonym"] = json!(pseudonym);
-    Ok(v)
+    finish(c, store, &pid, &pseudonym, traces, &o)
 }
 
 #[cfg(test)]

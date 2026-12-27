@@ -236,6 +236,21 @@ impl Principal {
     }
 }
 
+/// `named`, when it is a participant's id in any spelling, as the records
+/// have it: a login is lower case ([`k2_core::notify_prefs::People::person_key`]).
+/// The kit compares ids byte for byte. `None`: it is no id.
+pub(super) fn pid_as_recorded(named: &str) -> Option<String> {
+    let (kind, who) = named.trim().split_once(':')?;
+    let (kind, who) = (format!("{}:", kind.trim().to_ascii_lowercase()), who.trim());
+    match kind.as_str() {
+        _ if who.is_empty() => None,
+        PERSON_PREFIX => Some(format!("{kind}{}", who.to_ascii_lowercase())),
+        AGENT_PREFIX => Some(format!("{kind}{}", uuid::Uuid::parse_str(who).map_or_else(|_| who.to_string(), |id| id.to_string()))),
+        "kit:" => Some(format!("{kind}{who}")),
+        _ => None,
+    }
+}
+
 /// Whether `person_key` is a person on this box now: the owner, or a
 /// Connect login that still exists, whatever its role. A Voice & Chat only
 /// login is a person here (an agent may act for one it serves through a
@@ -344,6 +359,36 @@ pub fn rights_for(pid: &str, key: &DocKey, store: Option<&DocStore>) -> DocRight
     super::cad_read_only::cap(&key.path, super::blend_read_only::cap(&key.path, r))
 }
 
+/// Who is being erased from which document right now.
+static ERASING: std::sync::Mutex<Vec<(DocKey, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// While it lives, the participant, and an agent acting for them, has no
+/// rights on the document: nobody joins or writes under an id that is being
+/// taken out of its records.
+pub(super) struct Erasing(DocKey, String);
+
+impl Erasing {
+    pub(super) fn begin(key: &DocKey, pid: &str) -> Erasing {
+        let e = Erasing(key.clone(), pid.to_string());
+        ERASING.lock().unwrap_or_else(|p| p.into_inner()).push((key.clone(), pid.to_string()));
+        e
+    }
+}
+
+impl Drop for Erasing {
+    fn drop(&mut self) {
+        let mut all = ERASING.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(i) = all.iter().position(|(k, p)| *k == self.0 && *p == self.1) {
+            all.swap_remove(i);
+        }
+    }
+}
+
+pub(super) fn being_erased(who: &Participant, key: &DocKey) -> bool {
+    let all = ERASING.lock().unwrap_or_else(|p| p.into_inner());
+    all.iter().any(|(k, p)| k == key && (*p == who.pid || who.on_behalf_of.as_ref() == Some(p)))
+}
+
 /// The host. Holds only a weak handle on the store (for shares), so it never
 /// keeps the file open past a release.
 #[derive(Debug, Default)]
@@ -359,6 +404,9 @@ impl K2Host {
 
 impl Host for K2Host {
     fn rights(&self, who: &Participant, key: &DocKey) -> Rights {
+        if being_erased(who, key) {
+            return DocRights::NONE.kit();
+        }
         let store = self.store.upgrade();
         rights_for(&who.pid, key, store.as_deref()).kit()
     }
@@ -821,17 +869,46 @@ fn log_writer_per_visit(key: &DocKey, pid: &str, writers: u64, why: &str) {
     REPAIRED_LINES.with(|v| v.borrow_mut().push(line));
 }
 
+/// The folders with a workspace's own folder in them between `file` and the
+/// edge of the workspace it really is in, nearest first. Only named: nothing
+/// is made. `None` when that workspace can't be told.
+///
+/// Conflict copies go to the first one's ([`conflict_dir_for`]). An erasure
+/// looks in all of them: copies may have been made when another was nearest.
+pub(super) fn conflict_roots(file: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
+    let folder = dunce::canonicalize(file.parent()?).ok()?;
+    // Not one above the workspace the file is in: that is somebody else's.
+    let (_, ws) = super::target::workspace_holding(&folder).ok()?;
+    Some(folder.ancestors().take_while(|d| d.starts_with(&ws)).filter(|d| k2_core::workspace_dot_dir(d).is_dir()).map(Into::into).collect())
+}
+
+/// Where the conflict folder of `root` really is. `Ok(None)`: it has none
+/// (none is made). An error when a link leads where it may not.
+pub(super) fn conflict_folder_of(root: &std::path::Path) -> Result<Option<std::path::PathBuf>, String> {
+    let dir = k2_core::workspace_dot_dir(root).join("conflicts");
+    match std::fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => real_conflict_folder(root, &dir).map(Some),
+    }
+}
+
+/// `dir`, the conflict folder of `root`, resolved and checked: in the
+/// workspace, or where a person keeps it if the workspace isn't held to its
+/// folder.
+fn real_conflict_folder(root: &std::path::Path, dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let real = dunce::canonicalize(dir).map_err(|e| e.to_string())?;
+    k2_core::workspace::own_file::may_follow(&root.to_string_lossy(), &real, true)?;
+    Ok(real)
+}
+
 /// `<workspace>/.k2/conflicts` for a file: the nearest folder above it that
 /// has a workspace's own folder, up to the workspace the file really is in.
 /// `None` (beside the file) when there is none, when that workspace can't be
 /// told, or when the folder isn't the workspace's own. Creates the folder
 /// and its `.gitignore` once.
 pub fn conflict_dir_for(file: &std::path::Path) -> Option<std::path::PathBuf> {
-    let folder = dunce::canonicalize(file.parent()?).ok()?;
-    // Not one above the workspace the file is in: that is somebody else's.
-    let (_, ws) = super::target::workspace_holding(&folder).ok()?;
-    let root = folder.ancestors().take_while(|d| d.starts_with(&ws)).find(|d| k2_core::workspace_dot_dir(d).is_dir())?;
-    match conflict_folder(root) {
+    let root = conflict_roots(file)?.into_iter().next()?;
+    match conflict_folder(&root) {
         Ok(dir) => Some(dir),
         Err(e) => {
             log_debug!("[docs] WARN: {}: its conflict copies go beside the file: {e}", root.display());
@@ -849,8 +926,7 @@ fn conflict_folder(root: &std::path::Path) -> Result<std::path::PathBuf, String>
     let dir = k2_core::workspace_dot_dir(root).join("conflicts");
     own_file::make_dir(&project, &dir)?;
     // The kit goes by the name it is given: the resolved one, checked.
-    let real = dunce::canonicalize(&dir).map_err(|e| e.to_string())?;
-    own_file::may_follow(&project, &real, true)?;
+    let real = real_conflict_folder(root, &dir)?;
     // Only where nothing has the name; without it the copies are still kept.
     let ignore = own_file::place(&project, &dir.join(".gitignore"))
         .and_then(|(top, rel)| k2_core::confined_fs::write_new_file(&top, &rel, b"*\n").map_err(|e| e.to_string()));

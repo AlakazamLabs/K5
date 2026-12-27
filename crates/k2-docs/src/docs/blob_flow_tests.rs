@@ -30,17 +30,26 @@ use psd::{psd_file, Lay};
 
 /// Rights by pid through K2's own mapping, and K2's event arms for the
 /// structure index, comments and node claims.
-struct TestHost {
-    rights: Mutex<HashMap<String, DocRights>>,
+pub(super) struct TestHost {
+    pub(super) rights: Mutex<HashMap<String, DocRights>>,
     events: Mutex<Vec<&'static str>>,
 }
 
 impl Host for TestHost {
-    fn rights(&self, who: &Participant, _key: &DocKey) -> Rights {
+    fn rights(&self, who: &Participant, key: &DocKey) -> Rights {
+        if super::host::being_erased(who, key) {
+            return DocRights::NONE.kit();
+        }
         self.rights.lock().expect("rights").get(&who.pid).copied().unwrap_or(DocRights::NONE).kit()
     }
     fn now_ms(&self) -> u64 {
         1_000_000
+    }
+    fn conflict_dir(&self, file: &std::path::Path) -> Option<PathBuf> {
+        super::host::conflict_dir_for(file)
+    }
+    fn conflict_copy_name(&self, file_name: &str, _at_ms: u64, who: &str) -> Option<String> {
+        super::conflicts::copy_name_for(file_name, who, |n| n == "Ada (Ops)")
     }
     fn on_event(&self, ev: &AuditEvent) {
         let name = match ev {
@@ -59,11 +68,12 @@ impl Host for TestHost {
     }
 }
 
-struct Fx {
+pub(super) struct Fx {
     dir: PathBuf,
-    host: Arc<TestHost>,
-    mgr: SessionManager,
-    key: DocKey,
+    pub(super) host: Arc<TestHost>,
+    pub(super) mgr: SessionManager,
+    pub(super) store: Arc<DocStore>,
+    pub(super) key: DocKey,
 }
 
 impl Drop for Fx {
@@ -72,7 +82,7 @@ impl Drop for Fx {
     }
 }
 
-fn fx(tag: &str) -> Fx {
+pub(super) fn fx(tag: &str) -> Fx {
     static N: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!("k2-blobflow-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&dir);
@@ -84,13 +94,13 @@ fn fx(tag: &str) -> Fx {
     let mut c = Config::default();
     c.edit_rate_per_s = 1_000_000;
     c.edit_burst = 1_000_000;
-    let mgr = SessionManager::new(store, host.clone(), c).with_blob_store(blobs);
+    let mgr = SessionManager::new(store.clone(), host.clone(), c).with_blob_store(blobs);
     let key = DocKey { space: format!("ws-{tag}-{}", N.fetch_add(1, Ordering::SeqCst)), path: "art/poster.psd".into() };
-    Fx { dir, host, mgr, key }
+    Fx { dir, host, mgr, store, key }
 }
 
 impl Fx {
-    fn open(&self, bytes: &[u8]) -> Arc<BlobSession> {
+    pub(super) fn open(&self, bytes: &[u8]) -> Arc<BlobSession> {
         self.mgr
             .open_blob(super::blob_packs::pack_for(&self.key.path), &self.key, Some(&mut &bytes[..]))
             .expect("open the PSD doc")

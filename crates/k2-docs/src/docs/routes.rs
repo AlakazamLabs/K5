@@ -277,8 +277,8 @@ pub(super) fn any_pid(named: &str, caller: &DocCaller) -> Result<String, CliResp
     if n.eq_ignore_ascii_case("me") {
         return Ok(caller.pid());
     }
-    if Principal::parse(n).is_some() || n.starts_with("kit:") {
-        return Ok(n.to_string());
+    if let Some(pid) = host::pid_as_recorded(n) {
+        return Ok(pid);
     }
     if let Ok(p) = person_pid(n) {
         return Ok(p);
@@ -439,6 +439,12 @@ fn handle_on(
             return r;
         }
     };
+    // A purge and an erasure are the owner's: asked before anything is opened.
+    if matches!(path, super::annotations::PURGE | super::annotations::ERASE) {
+        if let Err(r) = super::annotations::may_ask(caller) {
+            return r;
+        }
+    }
     // The CAD reads take drawings only, and answer for the CAD core while
     // it is off (never the any-file core that serves a drawing then).
     if super::cad::on_a_drawing(path) {
@@ -526,6 +532,10 @@ fn handle_on(
     if path == super::export::EXPORT || path == super::export::TARGETS {
         return super::export::doc_route(path, &rt, &call);
     }
+    // Nor does asking for one make a document of a file that is none yet.
+    if let Some(r) = super::annotations::never_opened(path, &call, rt.store().as_deref()) {
+        return r;
+    }
     if target.tier == target::Tier::Blob {
         return super::tier0::handle(path, &rt, &call, None);
     }
@@ -560,14 +570,7 @@ fn handle_on(
         Err(e) => return e.into_response(),
     };
     if path == super::annotations::PURGE || path == super::annotations::ERASE {
-        return with_exit(
-            refusal(
-                "400 Bad Request",
-                "comments_any_file_only",
-                format!("{} is a live text doc: comments, their purge and participant erasure are on any-file docs", target.rel),
-            ),
-            k2_mpc_base::tools::exit::USAGE,
-        );
+        return super::annotations::live_doc(path, &target.rel);
     }
     if path == LEASE {
         return with_exit(

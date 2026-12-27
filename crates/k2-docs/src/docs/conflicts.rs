@@ -46,7 +46,7 @@ const NAME_MAX: usize = 64;
 
 /// `name` made safe inside a file name: no control characters and none of
 /// `/\:*?"<>|` (each becomes `_`), at most [`NAME_MAX`] characters, trimmed.
-fn plain_name(name: &str) -> String {
+pub(super) fn plain_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c })
@@ -56,7 +56,7 @@ fn plain_name(name: &str) -> String {
 }
 
 /// `notes.md` → (`notes`, `.md`); a leading dot is part of the stem.
-fn split_ext(name: &str) -> (&str, &str) {
+pub(super) fn split_ext(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),

@@ -549,7 +549,7 @@ fn doc_answers_as_the_shell_does() {
         r(
             "erase-participant",
             &["erase-participant", "--participant", "p1", "--pseudonym", "Guest", "a.md"],
-            vec![ok(&doc(r#""erased":"p1","pseudonym":"Guest","counts":{"attributions":3},"notReached":[{"describe":"a backup","k2":"k2 x"},{"describe":"a copy"}]"#))],
+            vec![ok(&doc(r#""erased":"p1","pseudonym":"Guest","counts":{"attributions":3},"notReached":[{"describe":"a backup","k2":"k2 x"},{"describe":"a copy"},{"what":"KeptCopies","describe":"the names of copies","k2":"a note can be deleted. Copies:\n  .k2/conflicts/a (conflict Rosa Hill 2026-12-25 141000).md\n    this copy has a history of its own: k2 doc erase-participant --participant 'person:rosa' --pseudonym 'It'\\''s gone' '/w/a.md'\n  and 3 more","copies":[{"path":"x","hasHistory":true}],"more":3,"notLookedThrough":[]}]"#))],
             0,
         ),
         stop("erase-participant: no pseudonym", &["erase-participant", "--participant", "p1", "a.md"], 2),

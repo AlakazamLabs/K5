@@ -496,6 +496,13 @@ pub(super) fn is_shelf(rel: &str) -> bool {
     name.split_once(" (earlier history ").and_then(|(_, rest)| rest.split_once(')')).is_some_and(|(id, _)| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// The path whose earlier history `rel` keeps, when it is a name [`shelf`]
+/// made.
+pub(super) fn shelf_of(rel: &str) -> Option<String> {
+    let (before, rest) = is_shelf(rel).then(|| rel.rsplit_once(" (earlier history "))??;
+    Some(format!("{before}{}", rest.split_once(')')?.1))
+}
+
 /// Every file under `dir`, `/`-joined and relative to it. Links are not
 /// followed; git's own folders hold no documents.
 fn files_in(dir: &Path) -> Vec<String> {
@@ -625,6 +632,10 @@ mod tests {
             assert!(is_shelf(&shelf(rel)) && !is_shelf(rel), "{rel}");
         }
         assert!(!is_shelf("notes (earlier history of the house).md"), "a person's own name");
+        for rel in ["a/b.md", "a.b/Makefile", ".env", "a (b)/c (d).tar.gz"] {
+            assert_eq!(shelf_of(&shelf(rel)).as_deref(), Some(rel), "back to the path it was made of");
+        }
+        assert_eq!(shelf_of("notes.md"), None);
     }
 
     #[test]

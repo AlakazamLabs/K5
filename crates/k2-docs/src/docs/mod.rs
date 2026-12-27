@@ -76,6 +76,7 @@ pub mod export_worker;
 pub mod held;
 pub mod host;
 pub mod host_events;
+mod kept_copies;
 /// `docs.redb` at K5's moves (debut row I4): doc keys and shares follow a
 /// moved workspace's `.k2/` to `.k5/`.
 pub mod home_move;
