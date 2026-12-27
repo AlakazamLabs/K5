@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DOC_KINDS, PRODUCT_SEARCH_WORDS, docKind, docKindOfFile, findDocKinds, newExtension, opensMultiplayer, productNamesOf } from './doc-kinds'
 import { TEMPLATE_PINS } from './template-bytes'
+import { newFileEntries } from '@/components/PlusMenu/plus-menu-model'
 
 /** A kind's template, by its path under lib/templates/ (text ones in text/). */
 const templateOf = (k: (typeof DOC_KINDS)[number]): string | null =>
@@ -40,7 +41,30 @@ describe('the kinds list', () => {
   it('guard: a file\'s kind is read off its name, whatever its case or folder; any other file has none', () => {
     const kinds = (names: string[]): Array<string | undefined> => names.map((n) => docKindOfFile(n)?.id)
     expect(kinds(['a.md', '/ws/Plan.DXF', 'C:\\ws\\talk.pptx', 'b.k5board', 'x.js', 'x.py', 'x.json', 'x.csv', 'x.txt', 'x.html'])).toEqual(['markdown', 'dxf', 'pptx', 'board', 'code', 'code', 'data', 'tables', 'plain', 'web'])
-    expect(kinds(['photo.png', 'Makefile', '.md', 'md', '/a.md/notes', 'a.', ''])).toEqual(Array(7).fill(undefined))
+    // Endings that count as a kind and aren't offered for a new file.
+    expect(kinds(['a.markdown', 'a.mdx', 'a.log', 'a.tsv', 'a.htm', 'a.jsonc', 'app.ts', 'App.TSX', 'main.rs', 'x.css', 'x.yml', 'x.toml', 'x.xml', 'x.sh', 'x.sql'])).toEqual(['markdown', 'markdown', 'plain', 'tables', 'web', 'data', ...Array(9).fill('code')])
+    expect(kinds(['photo.png', 'x.svg', 'Makefile', '.md', 'md', '/a.md/notes', 'a.', ''])).toEqual(Array(8).fill(undefined))
+  })
+
+  it('guard: every ending the code editor knows is some kind here (a picture aside), and none is two', () => {
+    const editor = readFileSync(resolve(__dirname, '../components/FileViewerPane/CodeEditor.tsx'), 'utf8')
+    const map = editor.slice(editor.indexOf('const EXT_LANG_MAP'), editor.indexOf('const FILENAME_LANG_MAP'))
+    const endings = [...map.replace(/\/\/.*$/gm, '').matchAll(/(?:^|[{,])\s*'?(\w+)'?:(?!\s*true)/gm)].map((m) => m[1].toLowerCase())
+    expect(endings.length).toBeGreaterThan(150)
+    expect([...new Set(endings)].filter((e) => !docKindOfFile(`x.${e}`))).toEqual(['svg'])
+    const all = DOC_KINDS.flatMap((k) => [...k.extensions, ...(k.alsoExtensions ?? [])])
+    expect(all.filter((e, i) => all.indexOf(e) !== i)).toEqual([])
+  })
+
+  it('guard: the endings that only count change nothing about what can be made or found', () => {
+    const plain = DOC_KINDS.map(({ alsoExtensions: _only, ...k }) => k)
+    const rows = (kinds: readonly (typeof DOC_KINDS)[number][]): unknown => newFileEntries(kinds, () => false).map((e) => [e.id, e.ext, e.extensions, e.make, e.names])
+    expect(rows(DOC_KINDS)).toEqual(rows(plain))
+    for (const typed of ['ts', 'tsx', '.rs', 'yaml', 'markdown', 'mdx', 'log', 'tsv', 'htm', 'css', 'jsonc', 'xml']) {
+      const found = (kinds: readonly (typeof DOC_KINDS)[number][]): unknown => findDocKinds(typed, kinds).map((m) => [m.kind.id, m.shown])
+      expect(found(DOC_KINDS), typed).toEqual(found(plain))
+    }
+    expect(DOC_KINDS.map(newExtension)).toEqual(plain.map(newExtension))
   })
 
   it('guard: every template a kind names is pinned and in lib/templates, byte for byte as pinned', () => {

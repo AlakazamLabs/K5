@@ -61,12 +61,13 @@ function KindGlyph({ icon, size }: { icon: DocKindIcon; size: number }): React.J
         </Line>
       )
     case 'web':
-      // A page with a small globe on it.
+      // A page in its window: a heading and a line under the bar. A globe on
+      // a page this small is a blot.
       return (
-        <Page>
-          <circle cx="8.25" cy="9.75" r="2.6" />
-          <path d="M5.65 9.75h5.2M8.25 7.15c-1.5 1.6-1.5 3.6 0 5.2 1.5-1.6 1.5-3.6 0-5.2" />
-        </Page>
+        <Line>
+          <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1" />
+          <path d="M1.75 5.75h12.5M4.5 8.5h7M4.5 10.75h4" />
+        </Line>
       )
     case 'code':
       return (
