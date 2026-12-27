@@ -82,7 +82,7 @@ export function dockAppMenuItems(app: DockApp, opts: { keepShown: boolean; pin: 
   if (app.windows.length > 0) items.push({ id: 'sep', label: '', type: 'separator' })
   if (opts.pin) items.push({ id: 'pin', label: opts.pin === 'pinned' ? 'Unpin from App Bar' : 'Pin in App Bar' })
   if (app.windows.length > 0) items.push({ id: 'minimise-all', label: 'Minimise all', enabled: app.open > 0 })
-  items.push({ id: 'sep-bar', label: '', type: 'separator' })
+  if (items.length > 1) items.push({ id: 'sep-bar', label: '', type: 'separator' })
   items.push(keepShownItem(opts.keepShown))
   return items
 }
@@ -216,7 +216,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
       if (box && cur) keepInSight(box, cur)
       if (box) noteScrollsOn(box)
     }
-  }, [focusedApp, bar.temporary.length, bar.pinned.length])
+  }, [storeKey, focusedApp, bar.temporary.length, bar.pinned.length, pinnedApps.size])
   const scrollable = bar.temporary.length > 0
   useEffect(() => {
     return watchFrontApp([rightRef.current, rowRef.current].filter((box) => box !== null))

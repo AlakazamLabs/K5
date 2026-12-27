@@ -38,7 +38,7 @@ const plusId = (kind: DesktopKind): string => (kind === 'remote-desktop' ? 'desk
 export function usePinnedApps(room: Room, kinds: readonly DesktopKind[], shown: boolean, target: () => PlusTarget): ReadonlyMap<DesktopKind, PinnedApp> {
   const { scope } = room
   const docs = kinds.map(docOf).filter((k): k is DocKind => k !== undefined)
-  const coresOn = docs.some((k) => k.needsCore) && scope.serverSupports('docs-cores-v1')
+  const coresOn = docs.some((k) => k.needsCore) && roomWritesFiles(room) && scope.serverSupports('docs-cores-v1')
   const { data, loadError } = useDocCoreSwitches(scope, { enabled: coresOn })
 
   const cwd = room.cwd()
@@ -69,7 +69,8 @@ export function usePinnedApps(room: Room, kinds: readonly DesktopKind[], shown: 
     }
   }, [wantsChanges, shown, scope, cwd, login])
 
-  /** One new file at a time of each kind: a second press makes no second one. */
+  /** One new file at a time of each kind in a workspace: a second press makes
+   *  no second one. */
   const making = useRef(new Set<string>())
   const out = new Map<DesktopKind, PinnedApp>()
   const say = (words: string) => () => useToastStore.getState().addToast(words, 'info')
@@ -78,9 +79,10 @@ export function usePinnedApps(room: Room, kinds: readonly DesktopKind[], shown: 
     void runPlusPick(room, plusId(kind), to, { sandbox: false, press: takePress(room, to) })
   }
   const make = (kind: DocKind) => () => {
-    if (making.current.has(kind.id)) return
-    making.current.add(kind.id)
-    void makeNewFile(room, kind, takePress(room, target())).finally(() => making.current.delete(kind.id))
+    const one = `${scope.connectionKey}\n${room.roomId()}\n${kind.id}`
+    if (making.current.has(one)) return
+    making.current.add(one)
+    void makeNewFile(room, kind, takePress(room, target())).finally(() => making.current.delete(one))
   }
 
   /** Grey when pressed: asked again, then opened or said why not. */

@@ -37,7 +37,7 @@ vi.mock('@/stores/toast', () => ({ useToastStore: { getState: () => ({ addToast:
 vi.mock('./useDesktopSessions', () => ({ useDesktopSessions: () => ({ hiddenIds: new Set() }) }))
 vi.mock('./useDockChatNeedsYou', () => ({ useDockChatNeedsYou: () => false }))
 
-import { DesktopDock } from './DesktopDock'
+import { DesktopDock, dockAppMenuItems } from './DesktopDock'
 import { useContextMenuStore } from '@/stores/context-menu'
 import { reloadAppBarPinsForTests } from '@/stores/app-bar-pins'
 import { setDesktopDockActions } from '@/lib/desktop-mode/dock-actions'
@@ -168,7 +168,33 @@ describe('the right side, too narrow for all', () => {
   })
 })
 
+describe('the app in front', () => {
+  it('guard: is brought into sight in another workspace too, and when a pinned app appears', () => {
+    localStorage.setItem('k2.appBarPins.v1', JSON.stringify({ 'local\n': ['chat', 'mobile'] }))
+    reloadAppBarPinsForTests()
+    h.mobile = false
+    const b = bar([file('s', 'Q1.pptx')])
+    const box = b.c.querySelector<HTMLElement>('[data-dock-temporary]')!
+    box.getBoundingClientRect = () => new DOMRect(100, 0, 200, 50)
+    b.app('doc:pptx').getBoundingClientRect = () => new DOMRect(290, 0, 28, 28)
+    const moved = (what: () => void): boolean => {
+      box.scrollLeft = 0
+      act(what)
+      return box.scrollLeft > 0
+    }
+    expect(moved(() => b.go())).toBe(false)
+    expect(moved(() => b.go('primary|p:other'))).toBe(true)
+    h.mobile = true
+    expect([moved(() => b.go('primary|p:other')), b.sides()[0]]).toEqual([true, ['chat', 'mobile']])
+  })
+})
+
 describe('right-click', () => {
+  it('guard: no windows and nothing to pin: no divider under the name', () => {
+    const items = dockAppMenuItems({ kind: 'files', windows: [], open: 0, minimised: 0, background: 0 }, { keepShown: false, pin: null })
+    expect(items.map((i) => i.type ?? i.label)).toEqual(['heading', 'Keep the App Bar shown'])
+  })
+
   it('guard: temporary: its windows, Pin in App Bar, Minimise all, and last whether the bar stays shown', async () => {
     const b = bar([file('s', 'Q1.pptx')])
     expect(await b.menu(b.app('doc:pptx'))).toEqual(['Slides', 'Q1.pptx', '-', 'Pin in App Bar', 'Minimise all', '-', 'Keep the App Bar shown'])
@@ -294,6 +320,27 @@ describe('a click on a pinned app without a window', () => {
     fireEvent.click(b.app('doc:markdown'))
     fireEvent.click(b.app('doc:markdown'))
     expect(h.makeNewFile.mock.calls.map((c) => (c as unknown as [unknown, { id: string }])[1].id)).toEqual(['markdown'])
+  })
+
+  it('guard: a slow new file in one workspace holds up none in another', () => {
+    pin('doc:markdown')
+    const b = bar([])
+    fireEvent.click(b.app('doc:markdown'))
+    h.ws = 'another'
+    b.go('primary|p:other')
+    fireEvent.click(b.app('doc:markdown'))
+    fireEvent.click(b.app('doc:markdown'))
+    expect(h.makeNewFile).toHaveBeenCalledTimes(2)
+  })
+
+  it('guard: where no files are written, the cores aren\'t asked about', () => {
+    pin('doc:pptx')
+    bar([])
+    expect(h.coresAsked).toBe(true)
+    cleanup()
+    h.writes = false
+    bar([])
+    expect(h.coresAsked).toBe(false)
   })
 
   it('guard: off on this server: grey with the + menu\'s words, and a click asks again; no editor for it, or no files here: not shown', () => {
