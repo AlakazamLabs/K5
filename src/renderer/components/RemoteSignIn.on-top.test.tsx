@@ -167,6 +167,16 @@ it('Tab goes round in the screen, both ways', async () => {
   expect(document.activeElement).toBe(stops[0])
   press(document.activeElement!, 'Tab', { shiftKey: true })
   expect(document.activeElement).toBe(stops.at(-1))
+  // What can't have the cursor is no end to turn at.
+  for (const hide of [(e: HTMLElement) => e.setAttribute('inert', ''), (e: HTMLElement) => (e.hidden = true), (e: HTMLElement) => (e.style.display = 'none')]) {
+    const last = box.appendChild(document.createElement('div'))
+    last.appendChild(document.createElement('button'))
+    hide(last)
+    stops.at(-1)!.focus()
+    press(document.activeElement!, 'Tab')
+    expect(document.activeElement).toBe(stops[0])
+    last.remove()
+  }
   ;(document.activeElement as HTMLElement).blur()
   press(document.body, 'Tab')
   expect(box.contains(document.activeElement)).toBe(true)

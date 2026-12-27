@@ -32,12 +32,17 @@ function emptySecrets(root: Element): void {
 
 const STOPS = 'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]'
 
+function shown(el: HTMLElement): boolean {
+  for (let at: HTMLElement | null = el; at; at = at.parentElement) if (getComputedStyle(at).display === 'none') return false
+  return getComputedStyle(el).visibility !== 'hidden'
+}
+
 /** Tab goes round in the screen; with a question on it, in the question. */
 function tabRound(screen: HTMLElement): () => void {
   const onKey = (e: KeyboardEvent): void => {
     if (e.key !== 'Tab' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
     const box = [...screen.querySelectorAll<HTMLElement>(`[${TOP_SCREEN_HOST_ATTR}] [data-dialog-box]`)].at(-1) ?? screen
-    const stops = [...box.querySelectorAll<HTMLElement>(STOPS)].filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && getComputedStyle(el).visibility !== 'hidden')
+    const stops = [...box.querySelectorAll<HTMLElement>(STOPS)].filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert], [hidden]') && shown(el))
     const at = document.activeElement
     const inside = at !== null && at !== box && box.contains(at)
     // Between its ends the browser knows the way.
