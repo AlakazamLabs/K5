@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   fail: false,
 }))
 const events = vi.hoisted(() => ({ handlers: new Set<(e: unknown) => void>() }))
+const held = vi.hoisted(() => ({ on: false, go: [] as Array<() => void> }))
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({
@@ -24,6 +25,11 @@ vi.mock('@/lib/daemon-cli', async (orig) => ({
   ...(await orig<typeof import('@/lib/daemon-cli')>()),
   daemonCliGet: async (_scope: unknown, route: string, params: unknown) => {
     h.gets.push({ route, params })
+    // A held answer: the file as it was asked, given only when the test lets it go.
+    if (held.on) {
+      const file = h.file
+      return new Promise((r) => held.go.push(() => r({ ok: true, cores: [], file })))
+    }
     if (h.fail) throw new Error('offline')
     return { ok: true, cores: [], file: h.file }
   },
@@ -191,6 +197,28 @@ describe('a kind of file turned off while its core is on', () => {
       await says({ opensMultiplayer: false })
       expect(result.current).toEqual({ status: 'off' })
     })
+  })
+
+  it('guard: an older answer that comes after a newer one is dropped', async () => {
+    const scope = scopeWith(['docs-cores-v1', 'docs-core-types-gate-v1'])
+    held.on = true
+    held.go = []
+    try {
+    h.file = { core: 'markdown', on: true, liveView: true, opensMultiplayer: true }
+    const { result } = renderHook(() => useLiveDocCore(scope, '/w/notes.md'))
+    // A second question, after the kind went off.
+    h.file = { core: 'markdown', on: true, liveView: true, opensMultiplayer: false }
+    await act(async () => {
+      for (const fn of events.handlers) fn({ kind: 'doc_cores_changed', core: 'markdown', on: true })
+    })
+    // The newer answer first, then the older one.
+    await act(async () => held.go[1]())
+    expect(result.current).toEqual({ status: 'off' })
+    await act(async () => held.go[0]())
+    expect(result.current).toEqual({ status: 'off' })
+    } finally {
+      held.on = false
+    }
   })
 
   it('guard: an opensMultiplayer that isn’t yes or no is an error, never a guess', () => {

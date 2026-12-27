@@ -111,8 +111,12 @@ export function useLiveDocCore(scope: ServerScope, path: string, epoch = 0): Liv
   const [state, setState] = useState<LiveDocCoreState>(available ? { status: 'checking' } : { status: 'off' })
   // The file this view has open in multiplayer.
   const open = useRef<{ scope: ServerScope; connection: string; path: string; epoch: number } | null>(null)
+  // Each question's number: an answer to an older one, coming after a newer one, is dropped.
+  const asked = useRef(0)
   const check = useCallback(
     async (isCurrent: () => boolean) => {
+      const mine = ++asked.current
+      const latest = (): boolean => isCurrent() && mine === asked.current
       const openHere = (connection: string): boolean => {
         const o = open.current
         return o !== null && o.scope === scope && o.connection === connection && o.path === path
@@ -124,14 +128,14 @@ export function useLiveDocCore(scope: ServerScope, path: string, epoch = 0): Liv
       try {
         const connection = scope.connectionKey
         const c = await fetchLiveDocCore(scope, path)
-        if (!isCurrent()) return
+        if (!latest()) return
         const next = stateFor(c, openHere(connection) && !typesGate(scope))
         open.current = next.status === 'off' ? null : { scope, connection, path, epoch }
         setState(next)
       } catch {
         // No answer is no reason to take an open file away, unless its session
         // just ended (`epoch`): then the usual way, as when it is opened.
-        if (isCurrent() && !(openHere(scope.connectionKey) && open.current?.epoch === epoch)) setState({ status: 'off' })
+        if (latest() && !(openHere(scope.connectionKey) && open.current?.epoch === epoch)) setState({ status: 'off' })
       }
     },
     [scope, path, available, epoch],

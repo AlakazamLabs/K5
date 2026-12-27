@@ -29,16 +29,19 @@ function usePresenceOn(scope: ServerScope | null, path: string | undefined): boo
     // one object that moves on to another server.
     let open: string | null = null
     const isOpen = (): boolean => open === scope.connectionKey
+    // Each question's number: an answer to an older one, coming after a newer one, is dropped.
+    let asked = 0
     const check = (): void => {
       const server = scope.connectionKey
+      const mine = ++asked
       fetchLiveDocCore(scope, path)
         .then((c) => {
-          if (!current) return
+          if (!current || mine !== asked) return
           open = inMultiplayer(c, open === server && !typesGate(scope)) && PRESENCE_CORES.has(c.core) ? server : null
           setOn(isOpen())
         })
         // No answer: as it is (at first: off).
-        .catch(() => current && setOn(isOpen()))
+        .catch(() => current && mine === asked && setOn(isOpen()))
     }
     check()
     const off = onDocCoresChanged(scope, check)

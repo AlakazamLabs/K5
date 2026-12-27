@@ -6,8 +6,12 @@ import React from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
 
-const h = vi.hoisted(() => ({ fail: false, file: null as unknown, posts: [] as string[], changed: new Set<() => void>() }))
+const h = vi.hoisted(() => ({ fail: false, file: null as unknown, posts: [] as string[], changed: new Set<() => void>(), hold: false, go: [] as Array<() => void> }))
 vi.mock('@/lib/daemon-cli', async (orig) => ({ ...(await orig<typeof import('@/lib/daemon-cli')>()), daemonCliGet: async () => {
+    if (h.hold) {
+      const file = h.file
+      return new Promise((r) => h.go.push(() => r({ ok: true, cores: [], file })))
+    }
     if (h.fail) throw new Error('offline')
     return { ok: true, cores: [], file: h.file }
   } }))
@@ -38,6 +42,8 @@ beforeEach(() => {
   h.fail = false
   room.scope.connectionKey = 'k'
   room.scope.serverSupports = () => true
+  h.hold = false
+  h.go = []
   h.changed.clear()
 })
 afterEach(cleanup)
@@ -91,3 +97,18 @@ for (const answers of [true, false])
     await settle(400)
     expect(h.posts).toEqual([])
   })
+
+it('guard: drawings: an older answer that comes after a newer one is dropped', async () => {
+  h.hold = true
+  h.file = { core: 'cad', on: true, liveView: false, opensMultiplayer: false }
+  render(<Drawing />)
+  // The kind turned on meanwhile: the newer answer says on.
+  h.file = { core: 'cad', on: true, liveView: false, opensMultiplayer: true }
+  act(() => h.changed.forEach((fn) => fn()))
+  await act(async () => h.go[1]())
+  await act(async () => h.go[0]())
+  await settle()
+  act(() => show(10))
+  await settle(400)
+  expect(h.posts.length).toBeGreaterThan(0)
+})
