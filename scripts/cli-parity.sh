@@ -324,7 +324,7 @@ EXPECTED_DIFFS=(
     "python-utf8-default|the native locale step|the binary follows how Python 3.7 to 3.14 read and write by the locale (crates/k5-cli/src/pylocale.rs): in a Latin-1 locale the machine has, the shell's Python reads and writes Latin-1. Python 3.15 and later turn the UTF-8 mode on by default (PEP 686), so there it reads UTF-8 where the binary reads Latin-1 (the check: \`study errors --json\` in a Latin-1 locale, whose dash the binary writes as \\u00e2\\u0080\\u0094 and a 3.15 Python as \\u2014). Proven where the python3 is 3.15 or later; elsewhere the check proves the binary's side and the older Python's"
     "locale-codec-refused|the native locale step|a locale whose encoding is neither UTF-8 nor Latin-1 (the check: \`study errors --json\` in a KOI8-R locale, python3 on PATH): bash's Python reads and writes that encoding; the binary sends nothing and prints one line on stderr, exit 2: \"Error: <cli> can't read this locale's encoding (<name>); use a UTF-8 locale\""
     "secret-non-ascii-locale|the native locale step|a password or token read from stdin that is not ASCII under a locale that is not UTF-8 (the check: \`users set-password bo --password-stdin\` in a Latin-1 locale, a password with an a-umlaut): bash's Python reads each byte as a Latin-1 character and sends other characters than the ones typed; the binary sends nothing and prints one line on stderr, exit 2, that never shows the secret: \"Error: this password has non-ASCII characters and this terminal's locale isn't UTF-8, so <product> can't be sure which characters you typed. Use a UTF-8 locale (for example LANG=C.UTF-8) and try again.\" (\"token\" for a token). ASCII is the same on both"
-    "latin1-reader-output|the native locale step|under a Latin-1 locale, outside doc, which follows Latin-1 byte for byte: bash's Python writes its reader's own literals as Latin-1 (a middle dot as one byte, a dash as \\u2014 on stderr) and fails with UnicodeEncodeError on stdout for one past U+00FF; the binary writes them as under a UTF-8 locale. The requests, the daemon's text and the exit are the same, but where bash's Python fails on a literal (the check: \`users pair-phone\` in such a locale, whose QR blocks bash can't write: exit 1 and its traceback, where the binary prints the QR, exit 0)"
+    "latin1-reader-output|the native locale step|under a Latin-1 locale, outside doc, which follows Latin-1 byte for byte: bash's Python writes its reader's own literals as Latin-1 (a middle dot as one byte, a dash as \\u2014 on stderr) and fails with UnicodeEncodeError on stdout for one past U+00FF; the binary writes them as under a UTF-8 locale. The requests, the daemon's text and the exit are the same, but where bash's Python fails on a literal (the check: \`feedback settings\` in such a locale, whose arrow bash can't write: exit 1 and its traceback, where the binary prints the page, exit 0). A reader started as \`python3 -c\` is such a one on macOS only: elsewhere Python reads that code in the same locale, so its literals go out as the bytes they are and nothing differs"
     # NOTE (text, not a check here; each is proven by name in the Rust
     # parity rows, the rules for the no-bash partner build, step 2 of
     # the run-time hand-offs lane):
@@ -2313,18 +2313,18 @@ check_secret_non_ascii_locale() {
     return 1
 }
 
-# check_latin1_reader_output: `users pair-phone` in
-# a Latin-1 locale against a stand-in daemon (python3, one answer
-# per request: a pairing code with a QR). Bash's Python can't write the
-# QR's blocks (exit 1, UnicodeEncodeError); the binary prints them (exit
-# 0); both send one request.
+# check_latin1_reader_output: `feedback settings` in a Latin-1 locale
+# against a stand-in daemon (python3, one answer per request: the ticket
+# rules). Bash's Python reads that reader from stdin, as UTF-8 on every
+# system, and can't write its arrow (exit 1, UnicodeEncodeError); the binary
+# prints it (exit 0); both send one request.
 check_latin1_reader_output() {
     local d="$WORK/locale-reader" rc problems=() side envw
     _locale_home "$d"
     envw="$(_latin1_env)" || return 1
     python3 -I -c '
 import http.server, sys
-body = b"{\"user\":\"ann\",\"code\":\"123-456\",\"pairUrl\":\"https://x.example/p#c\",\"expiresInSecs\":300,\"qr\":{\"rows\":[\"1110\",\"1001\",\"1011\",\"0001\"]}}"
+body = b"{\"briefPolicy\":\"off\",\"assigneePolicy\":\"off\",\"canEdit\":true}"
 class H(http.server.BaseHTTPRequestHandler):
     def _a(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -2351,7 +2351,7 @@ s.serve_forever()
     for side in bash bin; do
         : >"$d/log"
         if [ "$side" = bin ]; then set -- "$WORK/bin/k5"; else set -- bash "$ROOT/cli/k2"; fi
-        rc=0; (cd "$d/ws" && env -i PATH="$PATH" HOME="$d/home" $envw "$@" users pair-phone) >"$d/out.$side" 2>"$d/err.$side" </dev/null || rc=$?
+        rc=0; (cd "$d/ws" && env -i PATH="$PATH" HOME="$d/home" $envw "$@" feedback settings) >"$d/out.$side" 2>"$d/err.$side" </dev/null || rc=$?
         echo "$rc" >"$d/rc.$side"
         cp "$d/log" "$d/log.$side"
     done
@@ -2360,8 +2360,8 @@ s.serve_forever()
     tail -1 "$d/err.bash" | grep -q "^UnicodeEncodeError: 'latin-1' codec can't encode " \
         || problems+=("bash's stderr ends: $(tail -1 "$d/err.bash" | head -c 200)")
     [ "$(cat "$d/rc.bin")" = 0 ] || problems+=("the binary exited $(cat "$d/rc.bin"), want 0: $(head -c 200 "$d/err.bin")")
-    grep -q "▀\|█\|▄" "$d/out.bin" || problems+=("the binary printed no QR: $(head -c 200 "$d/out.bin")")
-    [ "$(wc -l <"$d/log.bash")" = 1 ] && cmp -s "$d/log.bash" "$d/log.bin" \
+    grep -q "Settings → Tickets" "$d/out.bin" || problems+=("the binary printed no arrow: $(head -c 200 "$d/out.bin")")
+    [ "$(wc -l <"$d/log.bash" | tr -d ' ')" = 1 ] && cmp -s "$d/log.bash" "$d/log.bin" \
         || problems+=("the requests differ: bash $(tr '\n' ' ' <"$d/log.bash"), binary $(tr '\n' ' ' <"$d/log.bin")")
     [ ${#problems[@]} -eq 0 ] && return 0
     printf '%s\n' "${problems[@]}"
