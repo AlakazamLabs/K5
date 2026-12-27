@@ -338,7 +338,7 @@ export function PasswordResetDialog({
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [done, setDone] = useState<ResetAnswer | null>(null)
+  const [done, setDone] = useState<(ResetAnswer & { typedKept?: boolean }) | null>(null)
   const formId = useId()
   const pwProblem = mode === 'type' && password ? problem(password) : null
   const ready = mode === 'make' || (!!password && !pwProblem)
@@ -350,13 +350,35 @@ export function PasswordResetDialog({
     try {
       const answer = await submit(mode === 'make' ? null : password)
       setPassword('')
-      setDone(answer)
+      // Typed by hand and kept (the server's answer, not the tick): the
+      // person who typed it knows it, so it isn't shown or held again.
+      setDone(mode === 'type' && !answer.temporary ? { password: null, temporary: false, typedKept: true } : answer)
       onDone()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
+  }
+
+  // Typed and kept: only that it worked.
+  if (done?.typedKept) {
+    return (
+      <AccessSheet
+        title="Password reset"
+        onClose={onClose}
+        testId="reset-done-dialog"
+        footer={
+          <Button variant="accent" size="md" onClick={onClose} autoFocus>
+            Done
+          </Button>
+        }
+      >
+        <p className={DIALOG_MUTED} data-testid="reset-password-msg">
+          {own ? 'Your password was successfully reset.' : `${who}’s password was successfully reset.`}
+        </p>
+      </AccessSheet>
+    )
   }
 
   if (done) {

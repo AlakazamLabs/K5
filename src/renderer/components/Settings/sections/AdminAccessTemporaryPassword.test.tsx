@@ -207,7 +207,8 @@ describe('Admin Access: temporary passwords', () => {
     act(() => void fireEvent.change(within(form).getByLabelText('Password'), { target: { value: 'reset-124' } }))
     act(() => void fireEvent.click(within(form).getByRole('button', { name: 'Reset password' })))
     const done = await screen.findByTestId('reset-done-dialog')
-    expect(within(done).getByTestId('reset-password-msg').textContent).toBe('Password reset for gina.')
+    // Typed and kept: only that it worked.
+    expect(within(done).getByTestId('reset-password-msg').textContent).toBe('gina’s password was successfully reset.')
     expect(done.textContent).not.toContain(ASKS_TO_CHOOSE)
     expect(lastBody('/cli/users/set-password')).toEqual({ username: 'gina', password: 'reset-124', mustChangePassword: false })
     await waitFor(() => expect(document.querySelector('[data-testid="temporary-password-gina"]')).toBeNull())
@@ -227,7 +228,8 @@ describe('Admin Access: temporary passwords', () => {
     act(() => void fireEvent.change(within(form).getByLabelText('Password'), { target: { value: 'mine-1235' } }))
     act(() => void fireEvent.click(within(form).getByRole('button', { name: 'Reset password' })))
     const done = await screen.findByTestId('reset-done-dialog')
-    expect(within(done).getByTestId('reset-password-msg').textContent).toBe(`Password reset for zoe. It’s yours to keep: ${PRODUCT_NAME} won’t ask you to change it.`)
+    // Typed and kept (your own is always kept): only that it worked.
+    expect(within(done).getByTestId('reset-password-msg').textContent).toBe('Your password was successfully reset.')
     expect(done.textContent).not.toContain(ASKS_TO_CHOOSE)
     expect(done.textContent).not.toContain('Send it to zoe')
     expect(lastBody('/cli/users/set-password')).toEqual({ username: 'zoe', password: 'mine-1235', mustChangePassword: false })
@@ -246,7 +248,7 @@ describe('Admin Access: temporary passwords', () => {
     act(() => void fireEvent.click(within(form).getByRole('radio', { name: 'Type one' })))
     act(() => void fireEvent.change(within(form).getByLabelText('Password'), { target: { value: 'mine-1234' } }))
     act(() => void fireEvent.click(within(form).getByRole('button', { name: 'Reset password' })))
-    expect((await screen.findByTestId('reset-password-msg')).textContent).toBe(`Password reset for zoe. It’s yours to keep: ${PRODUCT_NAME} won’t ask you to change it.`)
+    expect((await screen.findByTestId('reset-password-msg')).textContent).toBe('Your password was successfully reset.')
     expect(lastBody('/cli/users/set-password')).toEqual({ username: 'zoe', password: 'mine-1234', mustChangePassword: false })
     expect(document.querySelector('[data-testid="temporary-password-zoe"]')).toBeNull()
   })

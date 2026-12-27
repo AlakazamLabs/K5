@@ -538,9 +538,11 @@ describe('PeopleSection', () => {
     h.daemonCliPost.mockResolvedValue({ username: 'ada', hasPassword: true, passwordMustChange: false })
     fireEvent.click(within(form).getByRole('button', { name: 'Reset password' }))
     await waitFor(() => expect(h.daemonCliPost).toHaveBeenLastCalledWith('skin/users/password', { username: 'ada', password: 'typed-test-password' }))
+    // Typed and kept: only that it worked; the typed password isn't shown again.
     const done = await screen.findByTestId('reset-done-dialog')
-    expect(within(done).getByTestId('reset-password-msg').textContent).toBe('Password reset for ada.')
-    expect(within(done).getByTestId('one-time-secret').textContent).toBe('typed-test-password')
+    expect(within(done).getByTestId('reset-password-msg').textContent).toBe('ada’s password was successfully reset.')
+    expect(within(done).queryByTestId('one-time-secret')).toBeNull()
+    expect(document.documentElement.outerHTML).not.toContain('typed-test-password')
   })
 
   it('Reset password for an agent-set-up person says it keeps the agent’s hold and offers a reset link', async () => {
