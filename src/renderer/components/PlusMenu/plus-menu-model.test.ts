@@ -19,7 +19,7 @@ function input(over: Partial<PlusMenuInput> = {}): PlusMenuInput {
     changes: 'changes',
     mobile: true,
     desktop: false,
-    chords: { terminal: '⌘T', newFile: '⌘N', defaultAgent: '⇧⌘T', mobile: '⌘⇧M' },
+    chords: { terminal: '⌘T', newFile: '⌘N', defaultAgent: '⇧⌘T', mobile: '⇧⌘M' },
     ...over,
   }
 }

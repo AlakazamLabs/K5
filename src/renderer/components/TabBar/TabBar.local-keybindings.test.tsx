@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Shortcuts kept on this device (the Settings split's switch on): the tab
-// bar's + menu and the ⌘⇧M handler (openMobile) follow this device's
+// bar's + menu and the ⇧⌘M handler (openMobile) follow this device's
 // binding, not the server's, after a real settings read; off, the server's.
 
 const setPlatform = vi.hoisted(() => {
@@ -133,7 +133,7 @@ afterEach(() => {
 })
 
 describe('the tab bar reads the bindings in force', () => {
-  it("switch on: this device's ⌘⌥M, not the server's, in the + menu and the key", async () => {
+  it("switch on: this device's ⌥⌘M, not the server's, in the + menu and the key", async () => {
     setLocalFlag(PROFILE_PANEL_FLAG, true, true)
     window.localStorage.setItem(LS_KEYBINDINGS, JSON.stringify({ openMobile: 'Meta+Alt+M' }))
     await act(async () => {
@@ -141,7 +141,7 @@ describe('the tab bar reads the bindings in force', () => {
     })
     renderBar()
     await openPlus()
-    expect(mobileChord()).toBe('⌘⌥M')
+    expect(mobileChord()).toBe('⌥⌘M')
     act(() => closePlusMenu())
     act(() => {
       fireEvent.keyDown(window, { key: 'M', code: 'KeyM', metaKey: true, ctrlKey: true })
@@ -160,7 +160,7 @@ describe('the tab bar reads the bindings in force', () => {
     })
     renderBar()
     await openPlus()
-    expect(mobileChord()).toBe(formatKeyCombo('Meta+Ctrl+M', true))
+    expect(mobileChord()).toBe(formatKeyCombo('Ctrl+Meta+M', true))
     act(() => closePlusMenu())
     act(() => {
       fireEvent.keyDown(window, { key: 'M', code: 'KeyM', metaKey: true, altKey: true })

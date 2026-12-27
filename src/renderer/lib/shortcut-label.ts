@@ -18,17 +18,23 @@ export function currentShortcutOs(): DesktopOs {
 }
 
 const MOD_ORDER = ['Ctrl', 'Meta', 'Alt', 'Shift'] as const
+/** Apple's order for the glyphs: ⌃⌥⇧⌘, then the key. */
+const MAC_ORDER = ['Ctrl', 'Alt', 'Shift', 'Meta'] as const
 
 /**
  * Label for a `Meta`-based combo in `@shared/hotkeys` form (e.g.
- * `Shift+Meta+T`). macOS: the glyphs, in the order written (write
- * `Shift+Meta+T` for Apple's ⇧⌘T). Linux / other: `Super+Shift+T`.
+ * `Shift+Meta+T`). macOS: the glyphs in Apple's one order, ⌃⌥⇧⌘, however
+ * the combo is written (⇧⌘T, ⇧⌘M). Linux / other: `Super+Shift+T`.
  * Windows: null (the OS takes Win+letter chords).
  */
 export function metaChordLabel(combo: string, os: DesktopOs = currentShortcutOs()): string | null {
-  if (os === 'mac') return formatKeyCombo(combo, true)
   if (os === 'windows') return null
   const parts = combo.split('+')
+  if (os === 'mac') {
+    const key = parts[parts.length - 1]
+    const mods = new Set(parts.slice(0, -1))
+    return formatKeyCombo([...MAC_ORDER.filter((m) => mods.has(m)), key].join('+'), true)
+  }
   // A trailing '+' key would split into empty parts; none of ours use it.
   const key = parts[parts.length - 1]
   const mods = new Set(parts.slice(0, -1))

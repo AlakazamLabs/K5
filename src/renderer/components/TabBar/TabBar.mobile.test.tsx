@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // Mobile in the tab strip (prd-mobile-dev-v1 §2.3; vs-live M-A7–M-A9,
-// M-A13): the + menu offers "Mobile" (with ⌘⇧M) after Browser and Design
+// M-A13): the + menu offers "Mobile" (with ⇧⌘M) after Browser and Design
 // only on a server that lists `mobile-sim-v1`; picking it opens the Mobile
-// tab once and then focuses it (one device per workspace); ⌘⇧M does the
+// tab once and then focuses it (one device per workspace); ⇧⌘M does the
 // same, and nothing on a server without the key. The tab paints the
 // smartphone glyph.
 
@@ -127,7 +127,7 @@ afterEach(() => {
 })
 
 describe('+ panel Mobile row', () => {
-  it('a server with mobile-sim-v1: Mobile before Changes, with the phone glyph and ⌘⇧M', async () => {
+  it('a server with mobile-sim-v1: Mobile before Changes, with the phone glyph and ⇧⌘M', async () => {
     noteServerVersion('local', '0.46.6', ['mobile-sim-v1'])
     renderBar()
     await openPlus()
@@ -135,7 +135,7 @@ describe('+ panel Mobile row', () => {
     const row = plusRow('mobile')
     if (!row) throw new Error('no Mobile row')
     expect(row.label).toBe('Mobile')
-    expect(row.shortcut).toBe('⌘⇧M')
+    expect(row.shortcut).toBe('⇧⌘M')
   })
 
   it('a server without the key shows no Mobile row', async () => {
@@ -145,17 +145,17 @@ describe('+ panel Mobile row', () => {
     expect(menuIds()).toEqual(['terminal', 'browser', 'design', 'changes'])
   })
 
-  it('a rebound chord shows its own label; an empty override falls back to ⌘⇧M', async () => {
+  it('a rebound chord shows its own label; an empty override falls back to ⇧⌘M', async () => {
     noteServerVersion('local', '0.46.6', ['mobile-sim-v1'])
     useSettingsStore.setState({ keybindings: { openMobile: 'Meta+Alt+M' } })
     renderBar()
     await openPlus()
-    expect(plusRow('mobile')?.shortcut).toBe('⌘⌥M')
+    expect(plusRow('mobile')?.shortcut).toBe('⌥⌘M')
     act(() => closePlusMenu())
     useSettingsStore.setState({ keybindings: { openMobile: '' } })
     // A cleared binding falls back to the default (effectiveKeybinding).
     await openPlus()
-    expect(plusRow('mobile')?.shortcut).toBe('⌘⇧M')
+    expect(plusRow('mobile')?.shortcut).toBe('⇧⌘M')
   })
 
   it('picking Mobile opens the tab once, then focuses it', async () => {
@@ -176,7 +176,7 @@ describe('+ panel Mobile row', () => {
   })
 })
 
-describe('⌘⇧M (openMobile)', () => {
+describe('⇧⌘M (openMobile)', () => {
   it('opens the Mobile tab, then focuses it', () => {
     noteServerVersion('local', '0.46.6', ['mobile-sim-v1'])
     renderBar()

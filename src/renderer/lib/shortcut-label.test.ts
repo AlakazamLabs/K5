@@ -53,3 +53,13 @@ describe('platform copy', () => {
     expect(src('components/Settings/sections/AgentsSection.tsx')).not.toContain("'Launched with ⇧⌘T")
   })
 })
+
+describe('one order for the Mac glyphs', () => {
+  it('guard: ⌃⌥⇧⌘ then the key, however the combo is written', () => {
+    expect(metaChordLabel('Meta+Shift+M', 'mac')).toBe('⇧⌘M')
+    expect(metaChordLabel('Shift+Meta+M', 'mac')).toBe('⇧⌘M')
+    expect(metaChordLabel('Meta+Alt+M', 'mac')).toBe('⌥⌘M')
+    expect(metaChordLabel('Meta+Ctrl+M', 'mac')).toBe(metaChordLabel('Ctrl+Meta+M', 'mac'))
+    expect(metaChordLabel('Meta+Shift+M', 'linux')).toBe('Super+Shift+M')
+  })
+})

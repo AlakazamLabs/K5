@@ -106,7 +106,7 @@ async function bundle(): Promise<string> {
     // The room as the panel reads it (typed in plus-menu-test-room.ts).
     const room = testRoom
     const gates = { canSandbox: true, mobile: true, desktop: true, board: true }
-    const chords = { terminal: '⌘T', newFile: '⌘N', defaultAgent: '⇧⌘T', mobile: '⌘⇧M' }
+    const chords = { terminal: '⌘T', newFile: '⌘N', defaultAgent: '⇧⌘T', mobile: '⇧⌘M' }
     const drawer = [{ id: 'app:files', label: 'Files' }, { id: 'app:agent', label: 'Agent' }, { id: 'app:history', label: 'History' }, { id: 'app:workspace', label: 'Workspace' }]
     let root = null
     let tourRoot = null
