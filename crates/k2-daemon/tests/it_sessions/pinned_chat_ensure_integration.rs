@@ -294,35 +294,88 @@ async fn ensure_pinned_chat_second_call_reuses_no_duplicate() {
 // forceRespawn: unregister (Removed) + respawn (Added), new id, re-stamp.
 // ─────────────────────────────────────────────────────────────────────
 
+/// No agent may start, as after an update until the server knows who places
+/// them.
+struct NotYetHere;
+
+impl NotYetHere {
+    fn new() -> Self {
+        k2_core::agent_cgroup::set_not_yet(Some(k2_core::agent_cgroup::NotYet { since: 1, why: "test".into(), unit: "k2-daemon.service".into() }));
+        Self
+    }
+}
+
+impl Drop for NotYetHere {
+    fn drop(&mut self) {
+        k2_core::agent_cgroup::set_not_yet(None);
+    }
+}
+
 /// While no agent may start after an update, a restart of the main chat ends
-/// nothing and says why.
+/// nothing and says why, and a past chat isn't pinned for one either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_keeps_the_main_chat_running_while_no_agent_may_start() {
-    use k2_core::agent_cgroup::{not_yet_line, set_not_yet, NotYet};
-    struct Closed;
-    impl Drop for Closed {
-        fn drop(&mut self) {
-            set_not_yet(None);
-        }
-    }
     let _g = lock();
     init_for_tests();
     v2_session_map::clear_for_tests();
     let _shim = install_claude_shim();
-    let project = setup_project("pinned-not-yet-ws", "not-yet");
+    let ws = "pinned-not-yet-ws";
+    let project = setup_project(ws, "not-yet");
     let path = project.to_string_lossy().into_owned();
     let first = ensure_pinned_chat(&path, false, false).expect("first ensure");
+    let pinned = saved_session_id(ws);
+    let pick = || {
+        let params = std::collections::HashMap::from([("project".to_string(), path.clone()), ("session_id".to_string(), "a-past-chat".to_string()), ("provider".to_string(), "claude".to_string())]);
+        k2_daemon::workspace_routes::dispatch("/cli/workspace/set-chat-session", &params).expect("routed")
+    };
 
-    set_not_yet(Some(NotYet { since: 1, why: "test".into(), unit: "k2-daemon.service".into() }));
-    let closed = Closed;
+    let closed = NotYetHere::new();
+    let line = k2_core::agent_cgroup::not_yet_line();
     let refused = ensure_pinned_chat(&path, true, false).err().expect("refused");
-    assert_eq!(refused, not_yet_line());
-    let still = v2_session_map::lookup_by_agent_name("pinned-not-yet-ws").expect("not ended");
+    assert_eq!(refused, line);
+    let r = pick();
+    assert_eq!(r.status, "409 Conflict", "{}", r.body);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&r.body).expect("json")["error"].as_str(), Some(line.as_str()));
+    assert_eq!(saved_session_id(ws), pinned, "the pin stays with the chat that runs on");
+    let still = v2_session_map::lookup_by_agent_name(ws).expect("not ended");
     assert!(still.session_id.to_string() == first.session_id && still.is_child_alive());
 
     drop(closed);
+    assert_eq!(pick().status, "200 OK");
     let next = ensure_pinned_chat(&path, true, false).expect("restarted");
     assert_ne!(next.session_id, first.session_id);
+    v2_session_map::clear_for_tests();
+}
+
+/// A session of another program under the main chat's key goes on running,
+/// whichever door asks for the chat while no agent may start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_programs_session_isnt_replaced_while_no_agent_may_start() {
+    let _g = lock();
+    init_for_tests();
+    v2_session_map::clear_for_tests();
+    let _home = HomeGuard::new("not-yet-shell");
+    let _shim = install_claude_shim();
+    let ws = "pinned-not-yet-shell-ws";
+    let project = setup_project(ws, "not-yet-shell");
+    let path = project.to_string_lossy().into_owned();
+    let planted = plant_login_shell(ws, &project);
+    let ask = || k2_daemon::v2_spawn::handle_v2_spawn(serde_json::json!({ "agent_name": ws, "cwd": path }).to_string().as_bytes());
+
+    let closed = NotYetHere::new();
+    let line = k2_core::agent_cgroup::not_yet_line();
+    let refused = ensure_pinned_chat(&path, false, false).err().expect("refused");
+    assert!(refused.contains(&line), "{refused}");
+    assert!(planted.is_child_alive(), "the ensure ended it");
+    let r = ask();
+    assert!(r.status == "409 Conflict" && r.body.contains(&line), "{} {}", r.status, r.body);
+    assert!(planted.is_child_alive(), "the spawn ended it");
+    assert_eq!(v2_session_map::lookup_by_agent_name(ws).expect("still listed").session_id, planted.session_id);
+
+    drop(closed);
+    let r = ask();
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert!(!planted.is_child_alive(), "and is replaced afterwards, as ever");
     v2_session_map::clear_for_tests();
 }
 

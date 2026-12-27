@@ -299,3 +299,35 @@ async fn swap_canonical_on_its_own_workspace_by_name_is_allowed_as_by_path() {
 
     end_chat(&id);
 }
+
+/// While no agent may start after an update: refused before a handoff is
+/// written or the Thread is held, so the next try isn't told to wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refresh_while_no_agent_may_start_leaves_nothing_behind() {
+    struct Closed;
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            k2_core::agent_cgroup::set_not_yet(None);
+        }
+    }
+    let home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let _shim = shims(&home, &["codex"]);
+    let (id, path, handle) = workspace(&home, "rfw");
+    let old = uuid::Uuid::new_v4().to_string();
+    pin(&id, "codex", &old);
+
+    k2_core::agent_cgroup::set_not_yet(Some(k2_core::agent_cgroup::NotYet { since: 1, why: "test".into(), unit: "k2-daemon.service".into() }));
+    let closed = Closed;
+    let (s, v) = call(&Caller::Owner, json!({ "workspace": handle }));
+    assert_eq!((s.as_str(), &v["error"]["code"]), ("409 Conflict", &json!(crate::pinned_chat::AGENTS_NOT_READY)), "{v}");
+    assert!(v["error"]["hint"].as_str().expect("hint").starts_with(&k2_core::agent_cgroup::not_yet_line()), "{v}");
+    assert!(!std::path::Path::new(&path).join(".k2").join("handoffs").exists(), "no handoff");
+    assert!(!k2_core::workspace::resume_chat::thread_hold_settling(&id), "no Thread held");
+    assert_eq!(pinned(&id).0.as_deref(), Some(old.as_str()));
+
+    drop(closed);
+    let (s, v) = call(&Caller::Owner, json!({ "workspace": handle }));
+    assert_eq!(s, "200 OK", "{v}");
+    end_chat(&id);
+}

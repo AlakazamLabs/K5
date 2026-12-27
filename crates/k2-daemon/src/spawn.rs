@@ -596,6 +596,9 @@ fn spawn_agent_session_v2_with_inner(
             crate::folder_trust::hold_spawn(&r.scope, &req);
             return Err(r.to_error_string());
         }
+        if let Some(line) = crate::agent_isolation::keep_while_not_yet(&existing) {
+            return Err(line);
+        }
         log_debug!(
             "[daemon/spawn] evicting v2 entry under canonical_key={} \
              alive={} live_program={:?} expected={:?} replace={}",

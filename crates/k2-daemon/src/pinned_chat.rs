@@ -1076,6 +1076,15 @@ pub(crate) fn run_swap(
             "the last refresh's new chat has no id yet, so there is nothing to summarize and its Thread hasn't moved. Try again in a minute. Primary was not touched.",
         ));
     }
+    // Nor while no agent may start: the new chat would be refused, with a
+    // handoff written and the Thread held for it.
+    if k2_core::agent_cgroup::not_yet().is_some() {
+        return Err(swap_refused(
+            "409 Conflict",
+            AGENTS_NOT_READY,
+            &format!("{} Primary was not touched.", k2_core::agent_cgroup::not_yet_line()),
+        ));
+    }
     if let Some(model) = model {
         k2_core::workspace::resume_chat::never_chatted_takes_model(project_path, target, model).map_err(|why| {
             swap_refused(
@@ -1138,6 +1147,9 @@ pub(crate) fn run_swap(
         "messageHint": sent.hint,
     }))
 }
+
+/// The code of a refusal while no agent may start after an update.
+pub(crate) const AGENTS_NOT_READY: &str = "agents_not_ready";
 
 fn swap_refused(
     status: &'static str,

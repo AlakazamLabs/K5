@@ -457,9 +457,11 @@ pub fn identity_lost(session: &k2_core::terminal::DaemonPtySession) -> Option<St
     identity_lost_for(&ws, root_placed, scoped, &peer)
 }
 
-/// Before a restart ends `session`: while no agent may start, the new one
-/// would be refused and the running one be gone for nothing. `Some`: what the
-/// person reads; nothing was stopped.
+/// Asked wherever a running `session` is about to be ended for a new one (a
+/// restart, another program in its place): while no agent may start, the new
+/// one would be refused and the running one be gone for nothing. `Some`: what
+/// the person reads; nothing was stopped. The door only ever opens while the
+/// server runs, so a "no" here still holds when the new one starts.
 pub fn keep_while_not_yet(session: &k2_core::terminal::DaemonPtySession) -> Option<String> {
     (agent_cgroup::not_yet().is_some() && session.is_child_alive()).then(agent_cgroup::not_yet_line)
 }

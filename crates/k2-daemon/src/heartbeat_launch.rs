@@ -1184,6 +1184,9 @@ pub fn restart_session(project_path: &str, raw_name: &str) -> Result<(serde_json
         // between the kill and the clears below.
         let lock = crate::spawn::canonical_spawn_lock(&key);
         let _g = lock.lock();
+        if let Some(line) = crate::v2_session_map::lookup_by_agent_name(&key).and_then(|s| crate::agent_isolation::keep_while_not_yet(&s)) {
+            return Err(line);
+        }
         let stopped = crate::v2_session_map::unregister(&key).map(|s| s.session_id.to_string());
         let db = k2_core::db::shared();
         let conn = db.lock();

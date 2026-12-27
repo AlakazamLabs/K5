@@ -132,6 +132,17 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
                 if session_id.is_empty() {
                     return Some(CliResponse::bad_request("Missing session_id parameter"));
                 }
+                // The chat menu pins, then restarts: while that restart would be
+                // refused, the pin stays with the chat that runs on.
+                let main = {
+                    let db = k2_core::db::shared();
+                    let conn = db.lock();
+                    k2_core::workspace::agent_identity::resolve_project_id(&conn, &p)
+                };
+                let running = main.and_then(|id| crate::v2_session_map::lookup_by_agent_name(&crate::canonical_session::canonical_key_for(&id)));
+                if let Some(line) = running.and_then(|s| crate::agent_isolation::keep_while_not_yet(&s)) {
+                    return Some(CliResponse { status: "409 Conflict", content_type: "application/json", body: serde_json::json!({ "error": line }).to_string() });
+                }
                 let provider = opt_param(params, "provider");
                 // Steward M1: a provider picked here chooses the preset; an
                 // agent's pick is recorded first, or refused.

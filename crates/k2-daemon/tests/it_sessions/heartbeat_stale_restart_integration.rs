@@ -314,6 +314,22 @@ async fn restart_session_stops_the_live_session_and_clears_the_saved_id() {
     let path = project.to_string_lossy().into_owned();
 
     let (t1, conv) = first_fire(&path, ws, "default");
+    // While no agent may start after an update, its next run would find none:
+    // refused with the reason, and it runs on with its conversation.
+    {
+        struct Closed;
+        impl Drop for Closed {
+            fn drop(&mut self) {
+                k2_core::agent_cgroup::set_not_yet(None);
+            }
+        }
+        k2_core::agent_cgroup::set_not_yet(Some(k2_core::agent_cgroup::NotYet { since: 1, why: "test".into(), unit: "k2-daemon.service".into() }));
+        let _closed = Closed;
+        let e = k2_daemon::heartbeat_launch::restart_session(&path, "default").expect_err("refused");
+        assert_eq!(e, k2_core::agent_cgroup::not_yet_line());
+        assert!(alive(&t1), "runs on");
+        assert_eq!(row(ws, "default").last_session_id.as_deref(), Some(conv.as_str()));
+    }
     let (v, history) = k2_daemon::heartbeat_launch::restart_session(&path, "hb:default").expect("restart");
     assert_eq!(v["stopped"], true, "{v}");
     assert_eq!(v["terminalId"], t1.as_str(), "{v}");

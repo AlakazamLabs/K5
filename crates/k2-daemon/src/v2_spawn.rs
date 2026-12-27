@@ -1433,6 +1433,9 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
             if let Some(r) = crate::folder_trust::keep_instead_of_replacing(&req.agent_name, existing, command.as_deref(), &args, &env, &req.cwd, env_home, project_id.as_deref(), "v2_spawn") {
                 return HandlerResult { status: "409 Conflict", body: r.to_json().to_string() };
             }
+            if let Some(line) = crate::agent_isolation::keep_while_not_yet(existing) {
+                return HandlerResult { status: "409 Conflict", body: serde_json::json!({ "error": line, "agent_name": req.agent_name }).to_string() };
+            }
         }
         if !matches {
             log_debug!(
