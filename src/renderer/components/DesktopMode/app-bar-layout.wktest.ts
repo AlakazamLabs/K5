@@ -255,6 +255,35 @@ for (const [style, full] of [
       await p.close()
     })
 
+    it('guard: an icon cut at an end shows no count, one in sight does; Terminal says with a line and the tray\'s colour that it goes on', async () => {
+      const p = await open(style, 480, 15, { left: 200, right: 160, kept: true })
+      const seen = await p.evaluate((note) => {
+        const box = document.querySelector<HTMLElement>('[data-dock-temporary]')!
+        const mark = new Function(`return (${note})`)() as (box: Element) => void
+        const wide = box.scrollWidth
+        const out = [0, 50, box.scrollWidth].map((to) => {
+          box.scrollLeft = to
+          mark(box)
+          const b = box.getBoundingClientRect()
+          const counts = Array.from(box.querySelectorAll('[data-dock-app-wrap]'), (wrap) => {
+            const r = wrap.getBoundingClientRect()
+            const cut = r.left < b.left - 1 || r.right > b.right + 1
+            return cut === (getComputedStyle(wrap.querySelector('[data-dock-badge]')!).opacity === '0')
+          })
+          const end = getComputedStyle(box, '::after')
+          return { counts: counts.every(Boolean), end: end.content !== 'none' && end.position === 'sticky', fade: getComputedStyle(box).maskImage !== 'none', wide: box.scrollWidth }
+        })
+        return { out, wide }
+      }, noteScrollsOn.toString())
+      const terminal = style === 'terminal'
+      expect(seen.out.map((o) => o.counts)).toEqual([true, true, true])
+      expect(seen.out.map((o) => o.end)).toEqual([terminal, terminal, false])
+      expect(seen.out.map((o) => o.fade)).toEqual([!terminal, !terminal, !terminal])
+      // The line takes no room.
+      expect(seen.out.map((o) => o.wide)).toEqual([seen.wide, seen.wide, seen.wide])
+      await p.close()
+    })
+
     it('guard: another style, other gaps: the room is worked out again', async () => {
       const p = await open(style, 1056, 1, { left: 300, right: 260, pinned: 11, kept: true })
       const wide = async () => (await where(p)).wide

@@ -155,6 +155,18 @@ html[data-style="terminal"] [data-desktop-dock] [data-dock-item][data-cur] { bor
 html[data-style="glass"] [data-desktop-dock] [data-dock-item][data-cur] { background: var(--color-wash-2); }
 html[data-style="terminal"] [data-desktop-dock] [data-dock-plus] { border-style: dashed; border-color: var(--color-control-edge); }
 
+/* The icon, by its button's size: 20px, down to 16px in the smallest, and up
+   from the middle by as much as leaves 1.5px free over the mark (8.6px: the
+   hollow mark's top, that gap and a hair; the lowest icon draws to 4.5% above
+   its box's foot). */
+[data-desktop-dock] [data-dock-item] { container-type: inline-size; }
+[data-dock-item] > svg {
+  --dm-glyph: clamp(16px, 100cqi - 12px, 20px);
+  width: var(--dm-glyph);
+  height: var(--dm-glyph);
+  translate: 0 calc(-1 * max(0px, 8.6px - (100cqi - var(--dm-glyph)) / 2 - 0.045 * var(--dm-glyph)));
+}
+
 /* The running mark under an app that has windows; wider on the focused one. */
 [data-dock-run] {
   position: absolute;
@@ -230,10 +242,42 @@ html[data-style="glass"] [data-dock-app-wrap] > [data-dock-mark] { --dsl-page: t
   scrollbar-width: none;
 }
 [data-dock-temporary]::-webkit-scrollbar { display: none; }
-/* It scrolls on at this end: a soft edge says so. */
-:is([data-dock-temporary], [data-dock-row])[data-more-end] { mask-image: linear-gradient(to right, black calc(100% - 16px), transparent); }
-:is([data-dock-temporary], [data-dock-row])[data-more-start] { mask-image: linear-gradient(to left, black calc(100% - 16px), transparent); }
-:is([data-dock-temporary], [data-dock-row])[data-more-start][data-more-end] { mask-image: linear-gradient(to right, transparent, black 16px calc(100% - 16px), transparent); }
+/* It scrolls on at this end. Glass: a soft edge says so. */
+html[data-style="glass"] :is([data-dock-temporary], [data-dock-row])[data-more-end] { mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); }
+html[data-style="glass"] :is([data-dock-temporary], [data-dock-row])[data-more-start] { mask-image: linear-gradient(to left, black calc(100% - 24px), transparent); }
+html[data-style="glass"] :is([data-dock-temporary], [data-dock-row])[data-more-start][data-more-end] { mask-image: linear-gradient(to right, transparent, black 24px calc(100% - 24px), transparent); }
+/* Terminal: the icons go under the tray's own colour, up to a line. At the
+   right side's start the divider is that line. It stays at the edge while the
+   icons scroll by, and takes no room of its own. */
+html[data-style="terminal"] :is([data-dock-temporary], [data-dock-row])[data-more-start]::before,
+html[data-style="terminal"] :is([data-dock-temporary], [data-dock-row])[data-more-end]::after {
+  content: '';
+  position: sticky;
+  z-index: 3;
+  flex: none;
+  align-self: stretch;
+  width: 30px;
+  pointer-events: none;
+}
+html[data-style="terminal"] :is([data-dock-temporary], [data-dock-row])[data-more-start]::before {
+  left: 0;
+  margin-right: calc(-30px - var(--dm-dock-gap));
+  background: linear-gradient(to left, transparent, var(--color-bg-surface) 24px);
+}
+html[data-style="terminal"] :is([data-dock-temporary], [data-dock-row])[data-more-end]::after {
+  right: 0;
+  margin-left: calc(-30px - var(--dm-dock-gap));
+  background:
+    linear-gradient(var(--color-control-edge), var(--color-control-edge)) right 5px top / 1px 100% no-repeat,
+    linear-gradient(to right, transparent, var(--color-bg-surface) 24px);
+}
+html[data-style="terminal"] [data-dock-row][data-more-start]::before {
+  background:
+    linear-gradient(var(--color-control-edge), var(--color-control-edge)) left 5px top / 1px 100% no-repeat,
+    linear-gradient(to left, transparent, var(--color-bg-surface) 24px);
+}
+/* An icon cut at an end goes without its count. */
+[data-desktop-bar][data-dock-wide] [data-dock-cut] > [data-dock-badge] { opacity: 0; }
 
 /* Pinned, and it can't be opened here now: its tip says why. */
 [data-desktop-dock] [data-dock-item][aria-disabled="true"] { color: var(--color-text-muted); }

@@ -78,11 +78,9 @@ export function dockAppMenuItems(app: DockApp, opts: { keepShown: boolean; pin: 
       hint: w.minimised ? 'minimised' : !w.placed ? 'in the background' : undefined,
     })
   }
-  if (app.windows.length > 0) {
-    items.push({ id: 'sep', label: '', type: 'separator' })
-    items.push({ id: 'minimise-all', label: 'Minimise all', enabled: app.open > 0 })
-  }
+  if (app.windows.length > 0) items.push({ id: 'sep', label: '', type: 'separator' })
   if (opts.pin) items.push({ id: 'pin', label: opts.pin === 'pinned' ? 'Unpin from App Bar' : 'Pin in App Bar' })
+  if (app.windows.length > 0) items.push({ id: 'minimise-all', label: 'Minimise all', enabled: app.open > 0 })
   items.push({ id: 'sep-bar', label: '', type: 'separator' })
   items.push(keepShownItem(opts.keepShown))
   return items

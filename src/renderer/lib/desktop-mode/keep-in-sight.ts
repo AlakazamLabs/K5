@@ -3,7 +3,7 @@
 /** Scrolls `box` sideways, at once, until `el` is in sight as a whole, with
  *  `room` CSS px beside it: for its focus ring, clear of the soft edge. A browser's own focus leaves
  *  an icon that is half in sight where it is. */
-export function keepInSight(box: HTMLElement, el: Element, room = 20): void {
+export function keepInSight(box: HTMLElement, el: Element, room = 30): void {
   const a = el.getBoundingClientRect()
   const b = box.getBoundingClientRect()
   // Boxes may come times the app zoom; what scrolls is in CSS px.
@@ -14,10 +14,17 @@ export function keepInSight(box: HTMLElement, el: Element, room = 20): void {
   else if (left > 0) box.scrollLeft -= left
 }
 
-/** Marks at which end `box` scrolls on, for the soft edge there. */
+/** Marks at which end `box` scrolls on, for the edge there, and the apps cut
+ *  at one (a box that isn't drawn marks none). */
 export function noteScrollsOn(box: HTMLElement): void {
   box.toggleAttribute('data-more-start', box.scrollLeft > 1)
   box.toggleAttribute('data-more-end', box.scrollLeft < box.scrollWidth - box.clientWidth - 1)
+  const b = box.getBoundingClientRect()
+  if (b.width <= 0) return
+  for (const app of box.querySelectorAll('[data-dock-app-wrap]')) {
+    const a = app.getBoundingClientRect()
+    app.toggleAttribute('data-dock-cut', a.left < b.left - 1 || a.right > b.right + 1)
+  }
 }
 
 /** While `boxes` change size: the app in front stays in sight, and the soft

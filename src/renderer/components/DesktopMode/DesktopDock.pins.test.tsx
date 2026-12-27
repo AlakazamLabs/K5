@@ -152,16 +152,16 @@ describe('the right side, too narrow for all', () => {
     b.app('doc:dxf').getBoundingClientRect = () => new DOMRect(80, 0, 28, 28)
     box.scrollLeft = 100
     act(() => b.app('doc:pptx').focus())
-    expect(box.scrollLeft).toBe(100 + 18 + 20)
+    expect(box.scrollLeft).toBe(100 + 18 + 30)
     act(() => b.app('doc:dxf').focus())
-    expect(box.scrollLeft).toBe(138 - (20 + 20))
+    expect(box.scrollLeft).toBe(148 - (20 + 30))
   })
 })
 
 describe('right-click', () => {
-  it('guard: temporary: its windows, Minimise all, Pin in App Bar, and last whether the bar stays shown', async () => {
+  it('guard: temporary: its windows, Pin in App Bar, Minimise all, and last whether the bar stays shown', async () => {
     const b = bar([file('s', 'Q1.pptx')])
-    expect(await b.menu(b.app('doc:pptx'))).toEqual(['Slides', 'Q1.pptx', '-', 'Minimise all', 'Pin in App Bar', '-', 'Keep the App Bar shown'])
+    expect(await b.menu(b.app('doc:pptx'))).toEqual(['Slides', 'Q1.pptx', '-', 'Pin in App Bar', 'Minimise all', '-', 'Keep the App Bar shown'])
     await b.pick('Pin in App Bar')
     expect([b.sides(), b.divider()]).toEqual([[[...START, 'doc:pptx'], []], false])
     b.set([])
@@ -170,7 +170,7 @@ describe('right-click', () => {
 
   it('guard: pinned: Unpin; with windows it moves to the right, without it goes; no Minimise all without windows', async () => {
     const b = bar([{ id: 't', title: 'build', type: 'terminal' }])
-    expect(await b.menu(b.app('terminal'))).toEqual(['Terminal', 'build', '-', 'Minimise all', 'Unpin from App Bar', '-', 'Keep the App Bar shown'])
+    expect(await b.menu(b.app('terminal'))).toEqual(['Terminal', 'build', '-', 'Unpin from App Bar', 'Minimise all', '-', 'Keep the App Bar shown'])
     await b.pick('Unpin from App Bar')
     expect(b.sides()).toEqual([['chat', 'browser', 'files'], ['terminal']])
     expect(await b.menu(b.app('files'))).toEqual(['Files', 'Unpin from App Bar', '-', 'Keep the App Bar shown'])
