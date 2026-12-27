@@ -32,7 +32,6 @@ import type { ProjectWithWorkspaces } from '@/stores/projects'
 import { primaryScope } from '@/kessel/server-scope'
 import { create } from 'zustand'
 import { shortcutLabel, showsNeedsYouRing } from '@/lib/agent-status'
-import { useWorkspaceThreadUnread } from '@/stores/unread'
 import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
 import { RowDropLine, reorderedZoneIds, useRowDragReorder } from './row-drag-reorder'
 import { ACTIVE_ROW_TEXT_INSET, keyboardMoveGap, movedAnnouncement } from './active-pins-reorder'
@@ -370,8 +369,7 @@ export function ActiveBarItem({
     path: project.path,
     heartbeatEnabled: hasEnabledHeartbeat(project.heartbeatEnabled),
   })
-  const unread = useWorkspaceThreadUnread(project.id)
-  const ring = showsNeedsYouRing(view) || (unread?.waiting ?? 0) > 0
+  const ring = showsNeedsYouRing(view)
   // In the slim pictures rail only its picture and number show
   // (Layout/pictures-rail.css): the button says the rest.
   const rail = usePicturesRail()

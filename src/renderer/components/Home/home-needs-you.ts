@@ -11,8 +11,8 @@
 // server's summary and its open room (`computeRowStatus` and
 // `remoteAgentStatus`, as other-row-facts); a Grok Bot by its row's status
 // (`computeRowStatus`: what its server last listed, unless that server is
-// signed out, out of your access or has Grok Bots off); and, for an
-// agent, the cards waiting on you. People and channels have no ring.
+// signed out, out of your access or has Grok Bots off). Cards waiting in a
+// Thread have their count, never the ring. People and channels have no ring.
 //
 // Out of reach for a while (this window's connection reconnecting, another
 // server offline, starting or not yet checked again): a row keeps what its
@@ -33,14 +33,13 @@ import { useConnectHostStore } from '@/stores/connect-host'
 import { useProjectsStore } from '@/stores/projects'
 import { activityStore, workspaceRollup, type ScopeActivity } from '@/stores/activity'
 import { useGrokBotsStore, grokAgentOn } from '@/stores/grokbots'
-import { threadSumForProject, useUnreadStore } from '@/stores/unread'
 import { homeRooms } from '@/stores/home-rooms'
 import type { ServerScope } from '@/kessel/server-scope'
 import { hostPool } from '@/lib/host-pool-instance'
 import { activeHomeHostKey, findWorkspaceForRow, parseHomeAddress } from '@/lib/home-address'
 import { isHomeChatRow } from '@/lib/home-chat/address'
 import { grokBotIdFromAddress } from '@/lib/grokbots'
-import { remoteAgentStatus, remoteRowBadges, roomFactsOf } from '@/lib/home-agent-status'
+import { remoteAgentStatus, roomFactsOf } from '@/lib/home-agent-status'
 import { roomRowActivity, rowOnItsServer, type RowStatus, type RowStatusKind } from '@/lib/home-status'
 import { showsNeedsYouRing } from '@/lib/agent-status'
 import { displayRows } from '@/lib/home-row-order'
@@ -62,8 +61,6 @@ export interface HomeNeedsYouInputs {
   entries: ReturnType<typeof hostPool.store.getState>['entries']
   rooms: ReturnType<typeof homeRooms.store.getState>['entries']
   grok: ReturnType<typeof useGrokBotsStore.getState>['byHost']
-  /** This window's server's unread and waiting counts. */
-  unread: Pick<ReturnType<typeof useUnreadStore.getState>, 'byKey'>
   /** The clock (ms); now when left out. */
   now?: number
 }
@@ -75,16 +72,15 @@ export const KEPT_NEEDS_YOU_MS = 24 * 60 * 60 * 1000
 /** A row's server can't be asked right now: what it last said stands. */
 const OUT_OF_REACH: ReadonlySet<RowStatusKind> = new Set(['offline', 'starting', 'checking'])
 
-/** One row: the name its row shows, its ring, the cards waiting on you, and
- *  whether these are what its server last said (out of reach now). */
+/** One row: the name its row shows, its ring, and whether that is what its
+ *  server last said (out of reach now). */
 export interface RowNeedsYou {
   name: string
   ring: boolean
-  cards: boolean
   kept: boolean
 }
 
-const NOBODY = { ring: false, cards: false, kept: false }
+const NOBODY = { ring: false, kept: false }
 
 /** A clock ahead of ours by this much still counts as now. */
 const CLOCK_SKEW_MS = 5 * 60 * 1000
@@ -103,8 +99,7 @@ const latest = (...ats: unknown[]): number | null => {
   return ok.length > 0 ? Math.max(...ok) : null
 }
 
-/** Does this row of `home` need you, as the open sidebar's ring says (and
- *  the cards waiting on you)? */
+/** Does this row of `home` need you, as the open sidebar's ring says? */
 export function homeRowNeedsYou(row: HomeRow, home: Home, i: HomeNeedsYouInputs): RowNeedsYou {
   if (isHomeChatRow(row)) return { name: row.label, ...NOBODY }
   const parsed = parseHomeAddress(row.address)
@@ -116,15 +111,13 @@ export function homeRowNeedsYou(row: HomeRow, home: Home, i: HomeNeedsYouInputs)
   // nothing, agent or Grok Bot.
   if (onConnected && !connectedLoginHeld(i.connect)) return { name: row.label, ...NOBODY }
   // An agent of this server: its row is today's Agents row, read from the
-  // activity and the cards, which keep their last state while the
-  // connection comes back.
+  // activity, which keeps its last state while the connection comes back.
   const ws = onConnected && !grokId ? findWorkspaceForRow(i.projects, row) : null
   if (ws) {
     const kept = i.connect.connectionStatus !== 'connected'
     if (kept && !lastWordStands(i.activity.answeredAt, i)) return { name: ws.name, ...NOBODY }
     const ring = rollupShowsNeedsYouRing(workspaceRollup(i.activity, { projectId: ws.id, path: ws.path }))
-    const cards = (threadSumForProject(i.unread, ws.id)?.waiting ?? 0) > 0
-    return { name: ws.name, ring, cards, kept }
+    return { name: ws.name, ring, kept }
   }
   const entry = i.entries[hostKey]
   const room = i.rooms[row.address]?.room ?? null
@@ -150,7 +143,7 @@ export function homeRowNeedsYou(row: HomeRow, home: Home, i: HomeNeedsYouInputs)
   if (kept) status = statusWith(true)
   if (grokId) {
     const ring = status.kind === 'permission'
-    return { name: grokAgentOn(i.grok[hostKey], grokId)?.name ?? row.label, ring, cards: false, kept }
+    return { name: grokAgentOn(i.grok[hostKey], grokId)?.name ?? row.label, ring, kept }
   }
   // Another server's agent (or one gone from this server), by the id its
   // server gives it.
@@ -164,13 +157,7 @@ export function homeRowNeedsYou(row: HomeRow, home: Home, i: HomeNeedsYouInputs)
       serverLiveBusy: entry?.boot?.features.includes('activity-live-busy') ?? false,
     }),
   )
-  const badges = remoteRowBadges({
-    status,
-    row: known,
-    activity: entry?.activity ?? null,
-    serverReports: entry?.boot?.features.includes('agent-unread-tickets-v1') ?? false,
-  })
-  return { name: row.label, ring, cards: (badges?.waiting ?? 0) > 0, kept }
+  return { name: row.label, ring, kept }
 }
 
 /** Who needs you in Home: their names (the group shown first; one in
@@ -186,7 +173,7 @@ export function homeNeedsYou(i: HomeNeedsYouInputs): { names: string[]; groups: 
       let needs = seen.get(row.address)
       if (needs === undefined) {
         const r = homeRowNeedsYou(row, home, i)
-        needs = r.ring || r.cards
+        needs = r.ring
         seen.set(row.address, needs)
         if (needs) names.push(home === shown ? r.name : `${r.name} (in ${home.name})`)
       }
@@ -214,7 +201,6 @@ export function readHomeNeedsYouInputs(scope: Pick<ServerScope, 'id'>): HomeNeed
     entries: hostPool.store.getState().entries,
     rooms: homeRooms.store.getState().entries,
     grok: useGrokBotsStore.getState().byHost,
-    unread: useUnreadStore.getState(),
   }
 }
 
@@ -238,7 +224,6 @@ function subscribeTo(id: string, onChange: () => void, room?: string): () => voi
     activityStore({ id }).subscribe(onChange),
     hostPool.store.subscribe(onChange),
     useGrokBotsStore.subscribe(onChange),
-    useUnreadStore.subscribe(onChange),
     homeRooms.store.subscribe(() => {
       followRooms()
       onChange()
@@ -275,18 +260,17 @@ export function useHomeGroupsNeedingYou(scope: Pick<ServerScope, 'id'> | null): 
   return useHomeString(scope?.id ?? null, groupsOf)
 }
 
-/** React: what a row out of reach keeps from its server's last word (its
- *  ring, and cards waiting on you), so the row and the edge agree; nothing
- *  while its server answers (the row reads that itself). */
-export function useHomeRowKept(row: HomeRow, scope: Pick<ServerScope, 'id'>): { ring: boolean; cards: boolean } {
+/** React: does a row out of reach keep the ring from its server's last word?
+ *  So the row and the edge agree; false while its server answers (the row
+ *  reads that itself). */
+export function useHomeRowKept(row: HomeRow, scope: Pick<ServerScope, 'id'>): boolean {
   const read = useCallback(
     (i: HomeNeedsYouInputs): string => {
       const home = i.homes.find((h) => h.rows.some((r) => r.address === row.address)) ?? i.homes[0]
       const r = home ? homeRowNeedsYou(row, home, i) : null
-      return r?.kept ? `${r.ring ? 'ring' : ''}|${r.cards ? 'cards' : ''}` : '|'
+      return r?.kept && r.ring ? 'ring' : ''
     },
     [row],
   )
-  const kept = useHomeString(scope.id, read, row.address)
-  return { ring: kept.startsWith('ring'), cards: kept.endsWith('cards') }
+  return useHomeString(scope.id, read, row.address) === 'ring'
 }

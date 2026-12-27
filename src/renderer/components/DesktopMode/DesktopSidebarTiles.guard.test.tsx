@@ -217,8 +217,8 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
   it("guard: a tile wears the sidebar's own needs-you ring rule and colour; the rows keep theirs", () => {
     const src = noComments(read('DesktopSidebarTiles.tsx') + read('SidebarTile.tsx'))
     expect(src).toContain('{p.needsYou && <NeedsYouRing m={m} />}')
-    // And for cards waiting on you, as the row's.
-    expect(src).toContain('needsYou={showsNeedsYouRing(view) || (unread?.waiting ?? 0) > 0}')
+    // A terminal's alone: cards waiting on you never light it.
+    expect(src).toContain('needsYou={showsNeedsYouRing(view)}')
     expect(src).not.toMatch(/status === 'needs-you'/)
     const css = noComments(read('desktop-sidebar-tiles.css'))
     expect(css).toMatch(/--dsl-ny:\s*var\(--ny-edge/)

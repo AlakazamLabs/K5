@@ -22,10 +22,16 @@ export interface RowPicture {
 }
 
 /** Does the picture wear the needs-you ring? The same answer slim, as a row
- *  and as a tile: its status says it needs you, or cards of it wait on you
- *  (the row says those with a count too). */
+ *  and as a tile: a terminal of it waits on you. Never for cards: the row has
+ *  their count, the slim picture its dot. */
 export function pictureNeedsYou(p: RowPicture | undefined, needsYou: boolean): boolean {
-  return !p?.stale && (needsYou || !!p?.waiting)
+  return !p?.stale && needsYou
+}
+
+/** Unread messages, or cards that wait on you: the one dot. Grey when only
+ *  muted messages are unread. */
+function hasUnread(p: RowPicture): boolean {
+  return (p.unread?.count ?? 0) > 0 || !!p.waiting
 }
 
 /** "<agent>, on <server>, Sign in, needs you, unread": what shows, in words.
@@ -36,13 +42,13 @@ export function pictureName(name: string, p: RowPicture | undefined, needsYou: b
     p?.why || (p?.server ? `on ${p.server}` : ''),
     (!p?.why && p?.action) || '',
     needsYou ? 'needs you' : '',
-    (p?.unread?.count ?? 0) > 0 ? 'unread' : '',
+    p && hasUnread(p) ? 'unread' : '',
   ]
     .filter(Boolean)
     .join(', ')
 }
 
-export function RailUnreadDot({ unread }: { unread: RowPicture['unread'] }): React.JSX.Element | null {
-  if (!unread || unread.count <= 0) return null
-  return <span aria-hidden="true" data-rail-unread={unread.muted ? 'muted' : 'unread'} />
+export function RailUnreadDot({ picture }: { picture: RowPicture | undefined }): React.JSX.Element | null {
+  if (!picture || !hasUnread(picture)) return null
+  return <span aria-hidden="true" data-rail-unread={picture.unread?.muted && !picture.waiting ? 'muted' : 'unread'} />
 }

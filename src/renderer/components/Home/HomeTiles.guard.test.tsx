@@ -40,7 +40,7 @@ vi.mock('./other-row-facts', () => ({
     isActive: false,
     view: remote.view,
     badges: remote.badges,
-    kept: { ring: false, cards: false },
+    kept: false,
     reach: 'live',
     canOpen: true,
     title: `Open ${row.label} from Harbor here`,
@@ -175,6 +175,7 @@ describe('guard: the open tile\'s counts', () => {
     expect(tile.textContent).not.toMatch(/\d/)
     expect(tile.getAttribute('aria-label')).toContain('3 unread')
     expect(tile.getAttribute('aria-label')).toContain('2 waiting on you')
+    expect(tile.querySelector('.dsl-ny-ring')).toBeNull()
     r.unmount()
     remote.badges = { unread: 2, waiting: 0, muted: false, tickets: 0, ticketsMine: 0 }
     remote.view = { heartbeat: false, live: true, working: true, status: 'idle', title: '', workingTitle: 'Working' }

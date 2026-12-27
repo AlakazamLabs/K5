@@ -72,10 +72,10 @@ const ENTRY = `
   import { primaryScope as here } from '@/kessel/server-scope'
   const counts = { working: 0, monitoring: 0, waiting: 0, idle: 0, unverifiable: 0 }
   window.pinAllAndSelect = (i) => useProjectsStore.setState((s) => ({ projects: s.projects.map((p) => ({ ...p, pinned: 1 })), activeProjectId: 'p' + i, activeWorkspaceId: 'w' + i }))
-  // These agents wait on you now (the first by a card, the others by a question).
+  // A terminal of these agents waits on you now.
   window.needs = (ids) => {
-    __seedActivityForTests(here(), { workspaces: Array.from({ length: 14 }, (_, i) => 'p' + i).map((id) => ({ projectId: id, workspacePath: null, display: ids.slice(1).includes(id) ? 'waiting' : 'idle', counts: { ...counts, waiting: ids.slice(1).includes(id) ? 1 : 0 }, since: null })) })
-    useUnreadStore.setState({ byKey: ids[0] ? { 'thread:c': { kind: 'thread', id: 'c', projectId: ids[0], lastReadSeq: 1, lastSeq: 1, unread: 0, waiting: 1, muted: false, mutedUntil: null } } : {}, total: 0, waitingTotal: ids[0] ? 1 : 0, loaded: true })
+    __seedActivityForTests(here(), { workspaces: Array.from({ length: 14 }, (_, i) => 'p' + i).map((id) => ({ projectId: id, workspacePath: null, display: ids.includes(id) ? 'waiting' : 'idle', counts: { ...counts, waiting: ids.includes(id) ? 1 : 0 }, since: null })) })
+    useUnreadStore.setState({ byKey: {}, total: 0, waitingTotal: 0, loaded: true })
   }
   window.active = () => useProjectsStore.getState().activeProjectId
   window.collapse = (on) => useSidebarStore.setState({ isCollapsed: on })

@@ -3,7 +3,7 @@
 //
 // The Server view's pictures rail shows the pins, the focus group's agents and
 // the active ones. An agent that is in none of them joins, under the last pin,
-// while it needs you (as its picture's ring says it: a wait, or cards waiting
+// while it needs you (as its picture's ring says it: a terminal of it waits
 // on you), and leaves once answered. These are the rules of who is there
 // (PicturesRail.tsx keeps the state, Sidebar.tsx draws them).
 //

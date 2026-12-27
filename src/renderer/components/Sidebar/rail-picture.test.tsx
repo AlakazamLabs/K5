@@ -92,18 +92,30 @@ describe('the picture on its own', () => {
     expect(pictureName('ledger', { why: 'gone from Harbor', action: 'Not found' }, false)).toBe('ledger, gone from Harbor')
   })
 
-  it('guard: cards waiting on you, nothing unread: the ring, slim or as a row, and "needs you" once', () => {
-    const picture = { unread: { count: 0, muted: false }, waiting: true }
-    const b = row(SLIM, { picture })
+  it('guard: a terminal waiting on you: the ring, slim or as a row, and "needs you" once', () => {
+    const picture = { unread: { count: 0, muted: false } }
+    const b = row(SLIM, { picture, needsYou: true })
     expect(b.hasAttribute('data-needs-you')).toBe(true)
     expect(b.getAttribute('aria-label')).toBe('ledger, needs you')
     expect(b.querySelector('[data-rail-unread]')).toBeNull()
     cleanup()
-    expect(row(SLIM, { picture, needsYou: true }).getAttribute('aria-label')).toBe('ledger, needs you')
+    expect(row({ slim: false }, { picture, needsYou: true }).hasAttribute('data-needs-you')).toBe(true)
     cleanup()
-    expect(row({ slim: false }, { picture }).hasAttribute('data-needs-you')).toBe(true)
-    cleanup()
-    expect(row(null, { picture }).hasAttribute('data-needs-you')).toBe(true)
+    expect(row(null, { picture }).hasAttribute('data-needs-you')).toBe(false)
+  })
+
+  it('guard: cards waiting on you: never the ring; the slim picture has its dot, blue beside muted messages too, and says unread', () => {
+    for (const muted of [false, true]) {
+      const picture = { unread: { count: muted ? 2 : 0, muted }, waiting: true }
+      for (const rail of [SLIM, { slim: false }, null]) {
+        expect(row(rail, { picture }).hasAttribute('data-needs-you')).toBe(false)
+        cleanup()
+      }
+      const b = row(SLIM, { picture })
+      expect(b.querySelector('[data-rail-unread="unread"]')).not.toBeNull()
+      expect(b.getAttribute('aria-label')).toBe('ledger, unread')
+      cleanup()
+    }
   })
 
   it("guard: what it last said and can't stand by now never makes it need you", () => {

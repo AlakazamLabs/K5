@@ -302,7 +302,7 @@ function OtherHomeRow({ home, row, index }: { home: Home; row: HomeRow; index: n
       color={color}
       dimmed={status.kind === 'offline' || status.kind === 'not-found'}
       // Out of reach, the ring its server last showed (the edge's line agrees).
-      needsYou={showsNeedsYouRing(view) || kept.ring}
+      needsYou={showsNeedsYouRing(view) || kept}
       onClick={() => {
         if (canOpen) openOtherHomeRow(row, status.kind)
       }}

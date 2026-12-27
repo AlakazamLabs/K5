@@ -145,7 +145,7 @@ function OtherAgentTile({ home, row, box, hereChip }: { home: Home; row: HomeRow
       mark={mark}
       markTitle={mark === 'working' ? f.view.workingTitle || 'Working' : f.view.title}
       unread={unread}
-      needsYou={showsNeedsYouRing(f.view) || (f.badges?.waiting ?? 0) > 0 || f.kept.ring || f.kept.cards}
+      needsYou={showsNeedsYouRing(f.view) || f.kept}
       selected={f.isActive}
       dimmed={f.status.kind === 'offline' || f.status.kind === 'not-found'}
       // A gone agent of this server keeps this server's pill, as its

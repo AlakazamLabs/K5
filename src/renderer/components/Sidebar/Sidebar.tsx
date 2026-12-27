@@ -304,7 +304,7 @@ export function AgentRowButton({
       data-nav-agent-row=""
       data-needs-you={ring ? '' : undefined} data-row-dimmed={dimmed ? '' : undefined}
     >
-      <div className={`flex items-center flex-shrink-0 self-center${faded ? ' opacity-60' : ''}`} data-agent-row-avatar="">{avatar}{rail && <RailUnreadDot unread={picture?.unread} />}</div>
+      <div className={`flex items-center flex-shrink-0 self-center${faded ? ' opacity-60' : ''}`} data-agent-row-avatar="">{avatar}{rail && <RailUnreadDot picture={picture} />}</div>
       <div className="flex flex-col justify-center min-w-0 flex-1">
         <div className="flex items-center gap-2 w-full leading-4">
           {/* The full name on hover when it is cut off, tips on or off,

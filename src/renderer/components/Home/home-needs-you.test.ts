@@ -43,7 +43,7 @@ const cardsOn = (projectId: string) => ({
   byKey: { [`thread:c-${projectId}`]: { kind: 'thread', id: `c-${projectId}`, projectId, lastReadSeq: 0, lastSeq: 1, unread: 0, waiting: 1, muted: false, mutedUntil: null } },
 })
 
-/** Box B's summary: Bee waiting (by its activity, or by cards only). */
+/** Box B's summary: Bee waiting (by its activity), or only cards of it. */
 const beeWaits = { workspaceId: 'rb', status: 'permission', display: 'waiting', live: true, busy: false, counts: { working: 0, monitoring: 0, waiting: 1, unverifiable: 0, idle: 0 } }
 const beeCards = { workspaceId: 'rb', status: 'working', display: 'idle', live: true, busy: false, counts: { working: 0, monitoring: 0, waiting: 0, unverifiable: 0, idle: 1 }, waiting: 2, unread: 0 }
 const entryB = (patch: Record<string, unknown> = {}) => ({
@@ -100,16 +100,16 @@ function names(s: Scene): string {
 const group = (id: string, name: string, rows: HomeRow[]): Home => ({ id, name, rows })
 
 describe('Home: who needs you, another server’s agent', () => {
-  it('guard: named while its server says it waits, by its activity or by cards waiting on you', () => {
+  it('guard: named while its server says it waits, by its activity; cards waiting on you name nobody', () => {
     expect(names({ homes: [group('g1', 'Bakery', [bee])], entries: entryB() })).toBe('Bee')
-    expect(names({ homes: [group('g1', 'Bakery', [bee])], entries: entryB({ activity: [beeCards] }) })).toBe('Bee')
+    expect(names({ homes: [group('g1', 'Bakery', [bee])], entries: entryB({ activity: [beeCards] }) })).toBe('')
   })
 
   it('guard: its server dropping out of reach keeps what it last said; back, the server’s word again', () => {
     const homes = [group('g1', 'Bakery', [bee])]
     expect(names({ homes, entries: entryB({ reach: 'offline' }) })).toBe('Bee')
     expect(names({ homes, entries: entryB({ reach: 'starting' }) })).toBe('Bee')
-    expect(names({ homes, entries: entryB({ reach: 'offline', activity: [beeCards] }) })).toBe('Bee')
+    expect(names({ homes, entries: entryB({ reach: 'offline', activity: [beeCards] }) })).toBe('')
     // Back, and answered meanwhile.
     expect(names({ homes, entries: entryB({ activity: [] }) })).toBe('')
   })
@@ -224,15 +224,15 @@ describe('Home: who needs you, every group', () => {
 
 describe('Home: who needs you, this server’s agent', () => {
   const homes = [group('g1', 'Studio', [docs])]
-  it('guard: named by its activity or by cards waiting on you', () => {
+  it('guard: named by its activity; cards waiting on you name nobody', () => {
     expect(names({ homes, activity: activityOf(true) })).toBe('docs')
-    expect(names({ homes, unread: cardsOn('pd') })).toBe('docs')
+    expect(names({ homes, unread: cardsOn('pd') })).toBe('')
     expect(names({ homes })).toBe('')
   })
 
   it('guard: kept while the connection is reconnecting, as the Server view keeps it', () => {
     expect(names({ homes, activity: activityOf(true), connectionStatus: 'offline' })).toBe('docs')
-    expect(names({ homes, unread: cardsOn('pd'), connectionStatus: 'connecting' })).toBe('docs')
+    expect(names({ homes, unread: cardsOn('pd'), connectionStatus: 'connecting' })).toBe('')
     expect(names({ homes, activity: activityOf(true), connectionStatus: 'connected' })).toBe('docs')
   })
 

@@ -249,18 +249,20 @@ export interface TileUnread {
 }
 
 /** The unread dot, the phone's: a plain dot (no ring) in the gap left of
- *  the picture, clear of it, centred on it, for any number unread (accent;
- *  grey muted). No figures and no orange on a tile: cards waiting on you
- *  are the needs-you mark (open sidebar), and every count is words in the
- *  tile's tip and accessible name. */
+ *  the picture, clear of it, centred on it, for any number unread or cards
+ *  waiting on you (accent; grey when only muted messages are unread). No
+ *  figures and no orange on a tile: every count is words in the tile's tip
+ *  and accessible name. */
 function UnreadDot({ m, unread }: { m: TileMetrics; unread: TileUnread }): React.JSX.Element | null {
-  if (unread.count <= 0) return null
+  const cards = (unread.waiting ?? 0) > 0
+  if (unread.count <= 0 && !cards) return null
+  const muted = unread.muted && !cards
   return (
     <span
       className="dsl-dot"
-      data-tile-unread={unread.muted ? 'muted' : 'unread'}
+      data-tile-unread={muted ? 'muted' : 'unread'}
       aria-hidden
-      style={{ left: -m.dotPull, top: (m.picture - m.dot) / 2, width: m.dot, height: m.dot, background: unread.muted ? 'var(--dsl-muted)' : 'var(--dsl-unread)' }}
+      style={{ left: -m.dotPull, top: (m.picture - m.dot) / 2, width: m.dot, height: m.dot, background: muted ? 'var(--dsl-muted)' : 'var(--dsl-unread)' }}
     />
   )
 }
@@ -430,7 +432,7 @@ export function AgentTile({
       mark={mark}
       markTitle={mark === 'working' ? view.workingTitle || 'Working' : view.title}
       unread={unread && (unread.unread > 0 || unread.waiting > 0) ? { count: unread.unread, muted: !!unread.muted, waiting: unread.waiting } : null}
-      needsYou={showsNeedsYouRing(view) || (unread?.waiting ?? 0) > 0}
+      needsYou={showsNeedsYouRing(view)}
       onOpen={() => onOpen(project)}
       onContextMenu={(e) => onContextMenu(e, project.id)}
       color={project.color}
