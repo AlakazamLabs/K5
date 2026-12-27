@@ -270,6 +270,10 @@ pub(crate) const OWNER_ONLY_KEYS: &[&str] = &[
     "generalCards",
     "cardTiers",
     "cardTiersDefaultApplied",
+    // The marks of the two usage switches' one-time passes: without its
+    // mark a pass turns its switch on again at the next start.
+    "usageSingleRecordDefaultApplied",
+    "usageAntigravityLimitsDefaultApplied",
     // The mark of the database switch's one notice.
     "dbRolesNoticeDone",
     // Cards for one person (`--for`, `--person`): a preview, default off.
@@ -1544,6 +1548,8 @@ mod tests {
                 for body in [
                     &br#"{"permissionCards":false,"defaultAgent":"codex"}"#[..],
                     &br#"{"permissionCardsDefaultApplied":false,"defaultAgent":"codex"}"#[..],
+                    &br#"{"usageSingleRecordDefaultApplied":false,"defaultAgent":"codex"}"#[..],
+                    &br#"{"usageAntigravityLimitsDefaultApplied":false,"defaultAgent":"codex"}"#[..],
                 ] {
                     let r = handle_settings_update(body, actor);
                     assert_eq!(r.status, "403 Forbidden", "{actor:?}: {}", r.body);
