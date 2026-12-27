@@ -82,6 +82,7 @@ import { primaryScope } from '@/kessel/server-scope'
 import { buildGardenMembership, fetchGardenUses, type GardenMembership } from '@/lib/zen/garden-membership'
 import { ZenWidgetData } from './ZenWidgetData'
 import { DataSourcesSection } from './DataSourcesSection'
+import { usePaneEdgeScroll } from '../ProfilePanel/profile-panel-context'
 import { gardensLandingSelection, takeGardensLanding, useGardensLandingStore } from '../gardens-landing'
 import { PRODUCT_NAME } from '@/lib/brand'
 
@@ -1183,6 +1184,7 @@ function DeletedPane({
 // ── The page ────────────────────────────────────────────────────────
 
 export function ZenGardensAccessPage(): React.JSX.Element {
+  const edge = usePaneEdgeScroll()
   const st = useZenSettingsStore()
   // The list's lock glyphs read the sync store; keep it live here too
   // (the pane's switches aren't mounted while Styles is open).
@@ -1261,7 +1263,7 @@ export function ZenGardensAccessPage(): React.JSX.Element {
   return (
     <div className="flex h-full min-h-0" data-zen-gardens-section="" data-gardens-master-detail="">
       <Sidebar gardens={st.gardens} facts={facts} locked={locked} deleted={deleted} sel={sel} onSelect={setSel} />
-      <div className="flex-1 min-w-0 min-h-0 overflow-y-auto p-6 [scrollbar-gutter:stable]">
+      <div className={`${edge}flex-1 min-w-0 min-h-0 overflow-y-auto p-6 [scrollbar-gutter:stable]`}>
         {error || st.failure ? (
           <div className={`w-full ${CONTENT_WIDTH} mb-6`} data-gardens-error="">
             <SettingsLoadState

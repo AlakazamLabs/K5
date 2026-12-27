@@ -29,6 +29,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { revealItemInDir } from '@tauri-apps/plugin-opener'
 import type { SettingEntry } from '../searchManifest'
 import { SettingDropdown, SettingsLoadState, SETTING_ROW_HINT } from '../controls/SettingControls'
+import { usePaneEdgeScroll } from '../ProfilePanel/profile-panel-context'
 import { Button, Callout, SearchField } from '@/components/ui'
 import { ZenGardenSyncControls } from './ZenGardenSyncControls'
 import { watchLocalZenChanged } from '@/lib/zen/zen-api'
@@ -82,7 +83,7 @@ export const ZEN_GARDENS_MANIFEST: SettingEntry[] = [
 const COLUMNS = 'flex h-full min-h-0'
 const LIST_COLUMN = 'flex-1 min-w-0 overflow-y-auto p-6 pr-3 [scrollbar-gutter:stable]'
 const ADVANCED_COLUMN =
-  'pane-edge-scroll flex-1 min-w-0 overflow-y-auto border-l border-[var(--color-border)] p-6 pl-6 pr-3 [scrollbar-gutter:stable]'
+  'flex-1 min-w-0 overflow-y-auto border-l border-[var(--color-border)] p-6 pl-6 pr-3 [scrollbar-gutter:stable]'
 
 /** A Garden's name: reads as plain text, edits in place (border on hover/focus). */
 const NAME_INPUT =
@@ -501,6 +502,7 @@ function Advanced({
   themes: readonly ZenSettingsTheme[]
   globalTheme: string | null
 }): React.JSX.Element {
+  const edge = usePaneEdgeScroll()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [revealError, setRevealError] = useState<string | null>(null)
@@ -508,7 +510,7 @@ function Advanced({
     // The right column, behind the full-height divider (LLMs' right column).
     <section
       aria-labelledby="zen-gardens-advanced-title"
-      className={ADVANCED_COLUMN}
+      className={`${edge}${ADVANCED_COLUMN}`}
       data-zen-gardens-advanced=""
       data-settings-id="zen-gardens.advanced"
     >
@@ -577,6 +579,7 @@ export function zenGardensLoadWords(failure: { kind: string; message: string }):
 }
 
 export function ZenGardensSection(): React.JSX.Element {
+  const edge = usePaneEdgeScroll()
   const st = useZenSettingsStore()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -600,7 +603,7 @@ export function ZenGardensSection(): React.JSX.Element {
   if (!hasData || !st.setUp) {
     const words = st.failure ? zenGardensLoadWords(st.failure) : null
     return (
-      <div className="pane-edge-scroll h-full min-h-0 overflow-y-auto p-6 [scrollbar-gutter:stable]" data-zen-gardens-section="">
+      <div className={`${edge}h-full min-h-0 overflow-y-auto p-6 [scrollbar-gutter:stable]`} data-zen-gardens-section="">
         <div className="w-full max-w-[var(--settings-page-max,52rem)] space-y-6 pb-6">
           <header className="min-w-0">
             <h2 className="type-title text-[var(--color-text-primary)]">Gardens</h2>

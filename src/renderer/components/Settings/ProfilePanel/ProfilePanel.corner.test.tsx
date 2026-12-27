@@ -36,11 +36,12 @@ vi.mock('../sections/K2ConnectSection', async (orig) => ({
   K2ConnectSection: ({ panel }: { panel?: string }) => <div data-testid="k2-connect-stub" data-panel={panel} />,
 }))
 
-import { act, cleanup, fireEvent, render, screen, configure } from '@testing-library/react'
+import { cleanup, render, renderHook, screen, configure } from '@testing-library/react'
 // The panel's pages load lazily; a busy test node can take over a second
 // to resolve the first one (the AgentChatPane and PdfTab tests do the same).
 configure({ asyncUtilTimeout: 5_000 })
 import ProfilePanel from './ProfilePanel'
+import { ProfilePanelContext, usePaneEdgeScroll, type ProfilePanelActions } from './profile-panel-context'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -81,5 +82,14 @@ describe('the panel’s corner ×', () => {
     await screen.findByTestId('test-computer-page')
     const scroller = screen.getByTestId('test-computer-page').closest('.overflow-y-auto') as HTMLElement
     expect(scroller.classList.contains('pane-edge-scroll')).toBe(true)
+  })
+
+  it('guard: a page Settings shows too has the mark in the panel only', () => {
+    const actions: ProfilePanelActions = { serverName: '', close: vi.fn(), openServerSettings: vi.fn(), onStepBack: () => () => undefined }
+    const inPanel = renderHook(() => usePaneEdgeScroll(), {
+      wrapper: ({ children }) => <ProfilePanelContext.Provider value={actions}>{children}</ProfilePanelContext.Provider>,
+    })
+    expect(inPanel.result.current.trim()).toBe('pane-edge-scroll')
+    expect(renderHook(() => usePaneEdgeScroll()).result.current).toBe('')
   })
 })

@@ -45,6 +45,7 @@ import {
 } from '@/styles.generated'
 import type { SettingEntry } from '../searchManifest'
 import { splitPage, useSplitPage, SPLIT_PAGE_MIN_PX } from '../controls/split-page'
+import { usePaneEdgeScroll } from '../ProfilePanel/profile-panel-context'
 import { SaveNote, SettingRow, SettingsGroup, SETTING_LIST_ROW_HOVER } from '../controls/SettingControls'
 import { Button, Input, Segmented, Slider, Tag, cx } from '@/components/ui'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
@@ -242,6 +243,7 @@ export function StylesSection(): React.JSX.Element {
   const [selectedStyleId, setSelectedStyleId] = useState(styleId)
   // Narrow (a small window, the app zoomed in): the list goes on top.
   const [setRootEl, stacked] = useSplitPage()
+  const edge = usePaneEdgeScroll()
   const selectedStyle = PICKER_STYLES.find((s) => s.id === selectedStyleId) ?? PICKER_STYLES[0]
   const selectedIsActive = selectedStyle.id === styleId
 
@@ -513,7 +515,7 @@ export function StylesSection(): React.JSX.Element {
     <div
       ref={setRootEl}
       data-styles-layout={stacked ? 'stacked' : 'split'}
-      className={splitPage.root(stacked)}
+      className={splitPage.root(stacked, edge)}
     >
       {/* ── The styles ── */}
       <aside
@@ -591,7 +593,7 @@ export function StylesSection(): React.JSX.Element {
       </aside>
 
       {/* ── The shown style ── */}
-      <div className={splitPage.pane(stacked)}>
+      <div className={splitPage.pane(stacked, edge)}>
         <div className="w-full max-w-[52rem] space-y-6 pb-6">
           <header className="space-y-3">
             <div className="flex items-start justify-between gap-4">

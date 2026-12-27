@@ -17,6 +17,13 @@ export interface ProfilePanelActions {
 
 export const ProfilePanelContext = createContext<ProfilePanelActions | null>(null)
 
+/** The mark for a page's scroller at the panel's right edge: its bar begins
+ *  below the panel's × (globals.css, .pane-edge-scroll). Settings shows some of
+ *  the same pages with no × over them: no mark there, and the usual bar. */
+export function usePaneEdgeScroll(): string {
+  return useContext(ProfilePanelContext) ? 'pane-edge-scroll ' : ''
+}
+
 export function useProfilePanel(): ProfilePanelActions {
   const ctx = useContext(ProfilePanelContext)
   if (!ctx) throw new Error('useProfilePanel outside the profile panel')

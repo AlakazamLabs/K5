@@ -305,11 +305,11 @@ html[data-scheme="light"] { color-scheme: light; }
    would switch them off: it stays `auto` there, and goes on for what is inside.
    Gardens keep theirs. */
 html[data-bars-take-room] { scrollbar-color: var(--color-scrollbar-thumb-strong) transparent; }
-:where(html[data-bars-take-room] :is(.cm-scroller, .markdown-content, .settings-nav-scroll, .docx-body, .xterm-viewport, .tabbar-scroll, .hide-scrollbar):not([data-zen-root] *) > *) {
+:where(html[data-bars-take-room] :is(.cm-scroller, .markdown-content, .settings-nav-scroll, .docx-body, .xterm-viewport, .tabbar-scroll, .hide-scrollbar, .pane-edge-scroll):not([data-zen-root] *) > *) {
   scrollbar-color: var(--color-scrollbar-thumb-strong) transparent;
 }
 /* Last, at the same weight: a bar of its own inside another keeps `auto`. */
-:where(.cm-scroller, .markdown-content, .settings-nav-scroll, .docx-body, .xterm-viewport, .tabbar-scroll, .hide-scrollbar, [data-zen-root]) {
+:where(.cm-scroller, .markdown-content, .settings-nav-scroll, .docx-body, .xterm-viewport, .tabbar-scroll, .hide-scrollbar, .pane-edge-scroll, [data-zen-root]) {
   scrollbar-color: auto;
 }
 html[data-os]:not([data-os="mac"]) select option,
@@ -1187,14 +1187,8 @@ html[data-style="glass"][data-palette="veil"] [data-chrome="bar"] :is(.hover\:bg
    --gap-pane in, so the track starts 36px below the panel's edge, the × and 4px.
    Only where bars always show (data-bars-take-room): a bar that shows only while
    scrolling stays the system's, and drawing it here would keep it shown. The
-   thumb is the theme's, as everywhere else (the html rule above); what is inside
-   keeps that rule. Elsewhere the class does nothing. */
-:where(html[data-bars-take-room] [data-profile-panel-layer][role="dialog"] .pane-edge-scroll) {
-  scrollbar-color: auto;
-}
-:where(html[data-bars-take-room] [data-profile-panel-layer][role="dialog"] .pane-edge-scroll > *) {
-  scrollbar-color: var(--color-scrollbar-thumb-strong) transparent;
-}
+   thumb is the theme's, as everywhere else. Only a page inside the panel has
+   the class (usePaneEdgeScroll). */
 html[data-bars-take-room] [data-profile-panel-layer][role="dialog"] .pane-edge-scroll::-webkit-scrollbar {
   width: 11px;
 }

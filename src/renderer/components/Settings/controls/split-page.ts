@@ -20,10 +20,11 @@ export function useSplitPage(): [(el: HTMLDivElement | null) => void, boolean] {
   return [setEl, width > 0 && width < SPLIT_PAGE_MIN_PX]
 }
 
-/** The classes for each part, split or stacked. */
+/** The classes for each part, split or stacked. `edge`: the mark for the
+ *  scroller at the profile panel's right edge (usePaneEdgeScroll). */
 export const splitPage = {
-  root: (stacked: boolean): string =>
-    stacked ? 'pane-edge-scroll h-full min-h-0 overflow-y-auto overflow-x-hidden flex flex-col' : 'h-full min-h-0 flex',
+  root: (stacked: boolean, edge = ''): string =>
+    stacked ? `${edge}h-full min-h-0 overflow-y-auto overflow-x-hidden flex flex-col` : 'h-full min-h-0 flex',
   list: (stacked: boolean): string =>
     stacked
       ? 'flex-shrink-0 flex flex-col border-b border-[var(--color-border)]'
@@ -31,6 +32,6 @@ export const splitPage = {
   /** The list's own scroller (split only). */
   listBody: (stacked: boolean, rest: string): string =>
     stacked ? rest : `flex-1 min-h-0 overflow-y-auto ${rest} [scrollbar-gutter:stable]`,
-  pane: (stacked: boolean): string =>
-    stacked ? 'min-w-0 p-6' : 'pane-edge-scroll flex-1 min-w-0 min-h-0 overflow-y-auto p-6 [scrollbar-gutter:stable]',
+  pane: (stacked: boolean, edge = ''): string =>
+    stacked ? 'min-w-0 p-6' : `${edge}flex-1 min-w-0 min-h-0 overflow-y-auto p-6 [scrollbar-gutter:stable]`,
 }
