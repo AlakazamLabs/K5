@@ -94,6 +94,8 @@ interface UpdateState {
   linuxCanInstall: boolean
   /** The in-app Linux install is running (download, verify, pkexec). */
   linuxInstalling: boolean
+  /** The Linux package's version, once installed: only the restart is left. */
+  linuxInstalled: string | null
   /** pkexec could not run (missing, cancelled, no agent, tool failed):
    *  the exact command for a terminal. */
   linuxManualCommand: string | null
@@ -158,6 +160,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   archDownloadUrl: null,
   linuxCanInstall: false,
   linuxInstalling: false,
+  linuxInstalled: null,
   linuxManualCommand: null,
   successor: null,
   successorDismissed: false,
@@ -328,27 +331,31 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     if (!version || !get().linuxCanInstall || get().linuxInstalling) return
     if (installGuard && !(await installGuard())) return
     set({ status: 'downloading', progress: 0, error: null, linuxInstalling: true, linuxManualCommand: null })
-    let outcome: LinuxInstallOutcome
-    try {
-      outcome = await invoke<LinuxInstallOutcome>('install_linux_package_update', { version })
-    } catch (err) {
-      // Refused: no SHA256SUMS line, hash mismatch, download failure.
-      console.error('[updater] Linux package install refused:', err)
-      set({ status: 'error', error: updateErrorText(err), linuxInstalling: false })
-      return
-    }
-    if (outcome.status !== 'installed') {
-      set({
-        status: 'error',
-        error: outcome.message,
-        linuxInstalling: false,
-        linuxManualCommand: outcome.manual_command,
-      })
-      return
+    // Installed already, and only the restart didn't happen: not again.
+    if (get().linuxInstalled !== version) {
+      let outcome: LinuxInstallOutcome
+      try {
+        outcome = await invoke<LinuxInstallOutcome>('install_linux_package_update', { version })
+      } catch (err) {
+        // Refused: no SHA256SUMS line, hash mismatch, download failure.
+        console.error('[updater] Linux package install refused:', err)
+        set({ status: 'error', error: updateErrorText(err), linuxInstalling: false })
+        return
+      }
+      if (outcome.status !== 'installed') {
+        set({
+          status: 'error',
+          error: outcome.message,
+          linuxInstalling: false,
+          linuxManualCommand: outcome.manual_command,
+        })
+        return
+      }
+      set({ linuxInstalled: version })
     }
     set({ status: 'ready', progress: 100 })
     if (!(await askBeforeBoardFileLoss('update'))) {
-      set({ status: 'error', error: 'The update is waiting: a board file has edits that aren’t saved.' })
+      set({ status: 'error', error: 'The update is waiting: a board file has edits that aren’t saved.', linuxInstalling: false })
       return
     }
     try {

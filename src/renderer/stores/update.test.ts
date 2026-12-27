@@ -39,6 +39,7 @@ function resetStores(): void {
     archDownloadUrl: null,
     linuxCanInstall: false,
     linuxInstalling: false,
+    linuxInstalled: null,
     linuxManualCommand: null,
   })
   useToastStore.setState({ toasts: [] })
@@ -271,6 +272,32 @@ describe('Linux package in-app install (pkexec)', () => {
     expect(cmds).not.toContain('relaunch_via_open')
     expect(check).not.toHaveBeenCalled()
     expect(useUpdateStore.getState().status).toBe('ready')
+  })
+
+  it('guard: a cancelled restart can be tried again: only the restart, the package is installed already', async () => {
+    mockInstall({ status: 'installed', message: 'v9.9.9 is installed.', manual_command: null, daemon: null })
+    await useUpdateStore.getState().checkForUpdate()
+    boardFileAsk.mockResolvedValueOnce(false)
+    await useUpdateStore.getState().openAvailableDownload()
+    const cmds = (): string[] => vi.mocked(invoke).mock.calls.map((call) => call[0])
+    expect(cmds()).toEqual(['probe_install_update', 'install_linux_package_update'])
+    expect(useUpdateStore.getState()).toMatchObject({ status: 'error', linuxInstalling: false })
+    await useUpdateStore.getState().installLinuxPackage()
+    expect(cmds()).toEqual(['probe_install_update', 'install_linux_package_update', 'relaunch_after_linux_package_update'])
+    expect(boardFileAsk).toHaveBeenLastCalledWith('update')
+  })
+
+  it('guard: a restart that failed can be tried again too; another version is installed first', async () => {
+    mockInstall({ status: 'installed', message: 'v9.9.9 is installed.', manual_command: null, daemon: null }, new Error('no launcher'))
+    await useUpdateStore.getState().checkForUpdate()
+    await useUpdateStore.getState().openAvailableDownload()
+    await useUpdateStore.getState().installLinuxPackage()
+    const installs = (): number => vi.mocked(invoke).mock.calls.filter((call) => call[0] === 'install_linux_package_update').length
+    expect(installs()).toBe(1)
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === 'install_linux_package_update' ? { status: 'installed', message: '', manual_command: null, daemon: null } : null))
+    useUpdateStore.setState({ version: '9.9.10' })
+    await useUpdateStore.getState().installLinuxPackage()
+    expect(installs()).toBe(2)
   })
 
   it('manual (pkexec missing or cancelled): shows the message and the exact command', async () => {
