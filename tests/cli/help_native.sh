@@ -611,7 +611,21 @@ def closure(name):
     for f in funcs:
         for a, b in body_ranges(f):
             lines.update(range(a, b + 1))
+            if re.search(r"\bpython3\b", "\n".join(k2_lines[a - 1:b])):
+                lines |= PYTHON_LINES
     return funcs, lines
+# The prelude's python3 (cli/src/prelude.sh: Python with -I) is defined inside
+# an if, so indented: a function that runs python3 runs its lines too.
+PYTHON_LINES = set()
+for i, l in enumerate(k2_lines):
+    m = re.match(r"^( +)python3\(\) \{$", l)
+    if m:
+        end = next((j for j in range(i + 1, len(k2_lines)) if k2_lines[j] == m.group(1) + "}"), None)
+        if end is None:
+            sys.exit("FAIL: no end to python3 at line %d" % (i + 1))
+        PYTHON_LINES.update(range(i + 1, end + 2))
+if not PYTHON_LINES:
+    sys.exit("FAIL: no python3 function in %s" % script)
 # The two probes in cmd_help_v2_daily's order: the feedback settings, then
 # the cards.
 FEEDBACK_PROBE, CARDS_PROBE = "_sf_agents_off_here", "_permission_cli_enabled"
@@ -1487,7 +1501,8 @@ hint_funcs, hint_lines = closure(HINT)
 hint_calls = {i + 1 for i, l in enumerate(k2_lines) if l.strip() == HINT + ' "${@:2}"'}
 if len(hint_calls) != 1:
     sys.exit("FAIL: %s is called on %d lines, this test knows one" % (HINT, len(hint_calls)))
-if hint_lines & (probe_lines | feedback_lines):
+# The prelude's python3 is in each closure that runs Python; no other line is.
+if (hint_lines & (probe_lines | feedback_lines)) - PYTHON_LINES:
     sys.exit("FAIL: a line of %s is a line of a probe's functions" % HINT)
 
 def hint_split(steps):
