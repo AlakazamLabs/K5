@@ -403,6 +403,23 @@ describe('one tabs store per room (two rooms, same path and project id)', () => 
     expect(net.tabSubs).toEqual([])
   }, 10000)
 
+  it('guard: a pinned room says it is closed when its dispose begins, once; the primary room never is', async () => {
+    seedLayout(A.id)
+    seedLayout(B.id)
+    const { roomB } = await openRooms()
+    const seen: boolean[] = []
+    roomB.room.onDisposed(() => seen.push(roomB.room.isDisposed()))
+    expect(roomB.room.isDisposed()).toBe(false)
+    const done = roomB.room.dispose({ save: false })
+    // At the start of the dispose, before its save and closing finish.
+    expect(seen).toEqual([true])
+    await done
+    await roomB.room.dispose({ save: false })
+    expect(seen).toEqual([true])
+    const { useTabsStore } = await import('./tabs')
+    expect(useTabsStore.room.isDisposed()).toBe(false)
+  }, 10000)
+
   it('the primary room is its own instance on the primary scope', async () => {
     const { useTabsStore, createTabsStore } = await import('./tabs')
     const { primaryScope } = await import('@/kessel/server-scope')

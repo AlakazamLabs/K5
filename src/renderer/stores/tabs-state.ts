@@ -484,6 +484,11 @@ export interface TabsRoomApi {
   /** Pinned only: flush the based save (none with `save: false`: the
    *  session it was opened in ended), close sockets and timers. */
   dispose(opts?: { save?: boolean }): Promise<void>
+  /** The room is closed: its dispose has begun. Always false for the primary room. */
+  isDisposed(): boolean
+  /** Runs `fn` once when the room's dispose begins (at once if it already
+   *  has); never for the primary room. Returns a stop. */
+  onDisposed(fn: () => void): () => void
   /** Test hooks into the instance's layout-sync bookkeeping. */
   readonly __test: {
     layoutRevisions: Map<string, number>

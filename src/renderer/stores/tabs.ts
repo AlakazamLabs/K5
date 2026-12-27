@@ -89,6 +89,7 @@ import { isTerminalSpawnKey } from './terminal-spawn-key'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { createPinnedEnsures, resolveSessionResumeLaunch } from './tabs-launch'
 import { normalizeFsPath, findProjectForPathIn, primaryDeps } from './tabs-room-deps'
+import { createRoomDisposal } from './tabs-room-disposed'
 export {
   registerPresetsStore,
   registerActiveProjectIdGetter,
@@ -6043,7 +6044,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
     activeTabEventsUnsub = null
   }
 
-  let disposed = false
+  const disposal = createRoomDisposal()
   /** Pinned rooms: the `open_changes` subscription made in `open()`. */
   let pinnedOpenChangesOff: UnsubscribeFn | null = null
   /** Pinned rooms: the `open_mobile` subscription made in `open()`. */
@@ -6052,8 +6053,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
    *  autosave subscription. The instance is dead afterwards. */
   async function dispose(opts?: { save?: boolean }): Promise<void> {
     assertPinned('dispose')
-    if (disposed) return
-    disposed = true
+    if (!disposal.begin()) return
     pinnedOpenChangesOff?.()
     pinnedOpenChangesOff = null
     pinnedOpenMobileOff?.()
@@ -6128,6 +6128,8 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
     resetForHostSwitch,
     open,
     dispose,
+    isDisposed: disposal.isDisposed,
+    onDisposed: disposal.onDisposed,
     __test: {
       layoutRevisions,
       ackedLayouts,
