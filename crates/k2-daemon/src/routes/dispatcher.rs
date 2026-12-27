@@ -9879,7 +9879,14 @@ async fn handle_one_request(
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
-            let held = (p == "/cli/fs/delete").then(|| crate::fs_routes::refuse_held(p, &body_bytes, &crate::fs_routes::Asker::of(&query, state.token.as_str()))).flatten();
+            let held = if p == "/cli/fs/delete" {
+                let (body, asker) = (body_bytes.clone(), crate::fs_routes::Asker::of(&query, state.token.as_str()));
+                crate::rt::spawn_blocking(move || crate::fs_routes::refuse_held("/cli/fs/delete", &body, &asker))
+                    .await
+                    .unwrap_or_else(|e| Some(crate::cli_response::CliResponse::internal_error(format!("worker join: {e}"))))
+            } else {
+                None
+            };
             let result = if let Some(r) = held {
                 r
             } else {

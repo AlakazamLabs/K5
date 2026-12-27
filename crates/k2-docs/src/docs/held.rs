@@ -370,6 +370,7 @@ pub fn on_closed(key: &DocKey) {
 /// connection that left, a session that closed with everyone in it.
 pub fn on_audit(ev: &AuditEvent) {
     super::types::on_audit(ev);
+    super::plain_files::on_audit(ev);
     match ev {
         AuditEvent::Left { key, conn, .. } => on_left(key, *conn),
         AuditEvent::SessionClosed { key, .. }
@@ -384,6 +385,7 @@ pub fn on_audit(ev: &AuditEvent) {
 /// `k5 doc mv`.
 pub fn rekey(old: &DocKey, new: &DocKey) {
     super::types::rekey(old, new);
+    super::plain_files::rekey(old, new);
     state().rekey(old, new, host::now_ms());
 }
 
@@ -405,6 +407,7 @@ pub fn layout_saved(project_id: &str) {
 /// The docs store was released: nobody holds anything.
 pub fn clear() {
     super::types::clear();
+    super::plain_files::clear();
     let mut s = state();
     let spaces: BTreeSet<String> = s.docs.keys().map(|k| k.space.clone()).collect();
     s.docs.clear();

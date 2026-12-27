@@ -1468,6 +1468,43 @@ async fn l_a_folder_deleted_during_a_save_in_it_stays_deleted() {
     assert_eq!(rig.text("site/index.md"), "the next site\n");
 }
 
+/// The file list's calls hear of a lock at once while a save of the document
+/// is running: somebody else's refuses them, one's own doesn't.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn l_a_lock_is_told_at_once_during_a_save() {
+    let rig = Rig::new().await;
+    rig.blob_doc("shared/beta.png", b"\x89PNG\r\n").await;
+    std::fs::create_dir_all(rig.ws.path.join("away")).expect("folder");
+    let r = post(rig.port, "/cli/users/add", OWNER, json!({ "username": "dana", "password": PW, "mustChangePassword": false, "role": "admin" })).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let dana = k2_core::connect_users::create_session("dana");
+    rig.doc("lease", "shared/beta.png", json!({ "action": "acquire" })).await;
+    let save = rig.hold_a_save("shared/beta.png").await;
+    let (file, folder) = (rig.abs("shared/beta.png"), rig.abs("shared"));
+    let mut told = Vec::new();
+    for (route, body) in [
+        ("/cli/fs/write-file", json!({ "path": file, "content": "mine" })),
+        ("/cli/fs/rename", json!({ "old_path": file, "new_name": "other.png" })),
+        ("/cli/fs/move", json!({ "sources": [file], "destination": rig.abs("away") })),
+        ("/cli/fs/delete", json!({ "paths": [file], "permanent": true })),
+        ("/cli/fs/delete", json!({ "paths": [folder], "permanent": true })),
+    ] {
+        let r = tokio::time::timeout(Duration::from_secs(10), post(rig.port, route, &dana, body)).await;
+        let late = r.is_err();
+        told.push((route, r.ok().map(|r| (r.status, r.json()["code"].clone()))));
+        if late {
+            break;
+        }
+    }
+    let own = tokio::time::timeout(Duration::from_secs(10), post(rig.port, "/cli/fs/delete", OWNER, json!({ "paths": [file], "permanent": true }))).await;
+    save.release().await;
+    assert_eq!(told.len(), 5, "an answer waited for the save: {told:?}");
+    assert!(told.iter().all(|(_, a)| *a == Some((409, json!("leased")))), "{told:?}");
+    assert_eq!(own.expect("an answer before the save ends").status, 200, "the holder's own delete");
+    assert!(rig.names("shared").is_empty(), "{:?}", rig.names("shared"));
+}
+
 /// Another program's delete, and the same bytes put back later: the document
 /// goes on with every version it had, the one whose save was given up too.
 #[cfg(unix)]

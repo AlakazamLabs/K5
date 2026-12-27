@@ -2,12 +2,50 @@
 //! editors and the file list) need of the live documents: their last changes
 //! in the file, a save taken in at once, and whether somebody holds a file.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use k2_core::log_debug;
+use k2_mpc_base::session::AuditEvent;
 use k2_mpc_base::store::DocKey;
 
-use super::{caller, carry, routes, watch};
+use super::{caller, carry, host, routes, watch};
+
+/// Who holds each whole-file document (its pid) and until when, as the kit
+/// says it. Asked of the document itself, the answer would wait for a save of
+/// it that is running.
+fn locks() -> MutexGuard<'static, HashMap<DocKey, (String, u64)>> {
+    static LOCKS: OnceLock<Mutex<HashMap<DocKey, (String, u64)>>> = OnceLock::new();
+    LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The kit's events, told with the session locked: this lock only.
+pub(super) fn on_audit(ev: &AuditEvent) {
+    match ev {
+        AuditEvent::LeaseAcquired { key, pid, expires_ms, .. } => drop(locks().insert(key.clone(), (pid.clone(), *expires_ms))),
+        AuditEvent::LeaseEnded { key, .. }
+        | AuditEvent::SessionClosed { key, .. }
+        | AuditEvent::DocDeleted { key, .. }
+        | AuditEvent::Demoted { key, .. }
+        | AuditEvent::Promoted { key, .. } => drop(locks().remove(key)),
+        AuditEvent::StoreRolledBack { .. } => clear(),
+        _ => {}
+    }
+}
+
+/// The document has another name.
+pub(super) fn rekey(old: &DocKey, new: &DocKey) {
+    let mut all = locks();
+    if let Some(l) = all.remove(old) {
+        all.insert(new.clone(), l);
+    }
+}
+
+/// The runtime is released, or its documents are loaded again.
+pub(super) fn clear() {
+    locks().clear();
+}
 
 /// Write the changes of the document open at `path` that its file doesn't
 /// have yet. When that fails the document keeps them (logged), and takes the
@@ -43,7 +81,7 @@ pub struct Held {
 
 /// The locks somebody other than `me` has on one of `paths` and, with
 /// `inside`, on files in one that is a folder. A link stands for the file
-/// behind it.
+/// behind it. Never waits for a document: a save of it may be running.
 pub fn held_by_others(paths: &[&str], me: Option<&str>, inside: bool) -> Vec<Held> {
     let Ok(rt) = super::runtime() else { return Vec::new() };
     let at: Vec<(PathBuf, &str)> = paths.iter().filter_map(|p| Some((watch::canonical(Path::new(p))?, *p))).collect();
@@ -58,14 +96,37 @@ pub fn held_by_others(paths: &[&str], me: Option<&str>, inside: bool) -> Vec<Hel
     };
     open.into_iter()
         .filter_map(|(key, file, asked)| {
-            let lease = rt.get_blob(&key)?.status().ok()?.lease.filter(|l| Some(l.pid.as_str()) != me)?;
-            Some(Held { file, asked, label: routes::pid_label(&lease.pid), name: lease.name, expires_ms: lease.expires_ms })
+            let (pid, expires_ms) = locks().get(&key).filter(|(pid, until)| Some(pid.as_str()) != me && host::now_ms() < *until)?.clone();
+            let label = routes::pid_label(&pid);
+            let name = label.rsplit_once(" (").map_or(label.as_str(), |(name, _)| name).to_string();
+            Some(Held { file, asked, name, label, expires_ms })
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use k2_mpc_base::session::LeaseEnd;
+
+    /// A lock is known from the kit's word to its end, goes along with a new
+    /// name, and ends with the document's session.
+    #[test]
+    fn a_lock_is_known_until_it_ends() {
+        let key = |p: &str| DocKey { space: "ws-locks".into(), path: p.into() };
+        let taken = |p: &str| on_audit(&AuditEvent::LeaseAcquired { key: key(p), pid: "agent:x".into(), expires_ms: 9, auto: false });
+        let known = |p: &str| locks().get(&key(p)).cloned();
+        taken("a.png");
+        assert_eq!(known("a.png"), Some(("agent:x".to_string(), 9)));
+        rekey(&key("a.png"), &key("b.png"));
+        assert_eq!((known("a.png"), known("b.png").is_some()), (None, true));
+        on_audit(&AuditEvent::LeaseEnded { key: key("b.png"), pid: "agent:x".into(), how: LeaseEnd::Released });
+        assert_eq!(known("b.png"), None);
+        taken("a.png");
+        on_audit(&AuditEvent::SessionClosed { key: key("a.png"), connections: Vec::new(), reason: "test" });
+        assert_eq!(known("a.png"), None, "a document opened again has no lock");
+    }
+
     /// The temp file of a plain save is one the documents' watcher passes
     /// over (`is_write_temp`), whatever the file is called.
     #[test]
