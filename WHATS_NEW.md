@@ -24,7 +24,8 @@ This version contains security fixes. Updating is recommended.
 
 ### Desktop mode (experimental)
 - **A workspace's tabs and drawers as windows on a desktop,** for everyone who uses that workspace. It's off by default; the Owner and Admins turn it on in the workspace's settings.
-- **A bottom bar the full width of the window:** a dock with your open windows, and the server switcher and the rest of the top bar beside it. The dock hides into the bar and comes back when you move to the bottom edge, or you can pin it. On Mac and Linux, the window's own buttons are in the top left corner, above the sidebar. On a Mac with the sidebar set to Hidden, they hide with it, and come back when it slides in. On Windows they stay at the top right.
+- **A bottom bar the full width of the window:** the App Bar in the middle, and the server switcher and the rest of the top bar beside it. On Mac and Linux, the window's own buttons are in the top left corner, above the sidebar. On a Mac with the sidebar set to Hidden, they hide with it, and come back when it slides in. On Windows they stay at the top right.
+- **The App Bar holds your apps:** the ones you've pinned on the left of the divider, and on the right every other app that has a window open or minimized. Right-click an icon to pin it or take it out. Each type of file has its own icon. The App Bar hides, and comes back when you move to the bottom edge; to keep it in sight, right-click it and choose "Keep the App Bar shown".
 - **The sidebar follows your choices:** your agents as tiles or as a list and, collapsed, pictures at the side or hidden. Retired agents wait in a folded Retired section, ready to bring back.
 - **Overview** (⇧⌘O on a Mac, Ctrl+Shift+O elsewhere) shows all your Desktop mode workspaces on the server side by side. In a narrow window the focused window takes the whole space.
 - **With Sessions in the Thread,** the Chat window shows the agent's sessions and you swap between them there.
