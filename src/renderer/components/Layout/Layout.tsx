@@ -168,7 +168,7 @@ export default function Layout({
         {/* Primary sidebar: pinned open, or collapsed (its pictures, or peeking from the edge) */}
         {railHidden ? (
           // No rail: the open sidebar peeks from the edge, over the page.
-          <EdgePeek width={sidebarWidth} view={sidebarTiles ? 'server' : 'home'} fromOpen={justCollapsed} pin={phase.pinning} onPinned={phase.pinned}>
+          <EdgePeek width={sidebarWidth} view={sidebarTiles ? 'server' : 'home'} fromOpen={justCollapsed} pin={phase.pinning} onPinned={phase.pinned} desktop={desktop}>
             {tiles ? <DesktopSidebarTiles /> : sidebar}
           </EdgePeek>
         ) : railPictures ? (

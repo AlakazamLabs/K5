@@ -114,7 +114,7 @@ function Peek({ desktop = false }: { desktop?: boolean }): React.JSX.Element {
   return (
     <div data-desktop-shell={desktop ? '' : undefined}>
       <GapEdgeLayer value={layer}>
-        <EdgePeek width={260}>
+        <EdgePeek width={260} desktop={desktop}>
           <button type="button" data-project-id="p2">website</button>
           <button type="button" data-plain="">search</button>
           <Edge />
@@ -286,6 +286,25 @@ describe('EdgePeek: opening', () => {
     // Top and bottom are its stylesheet's: the window's (edge-peek.css).
     expect([line.style.top, line.style.height, line.style.bottom]).toEqual(['', '', ''])
   })
+
+  for (const sameHeight of [false, true])
+    it(`guard: Desktop mode switched on and off while it is drawn${sameHeight ? ', the room\'s area as tall as before' : ''}: the line and the zone follow at once`, () => {
+      names.value = 'website'
+      boxes.slot = { left: 0, top: 0, width: 0, height: 760 }
+      boxes.area = { left: 0, top: 46, width: 900, height: 700 }
+      const r = peek(false)
+      const line = (): HTMLElement => document.querySelector('[data-edge-peek-line]') as HTMLElement
+      expect([line().style.top, zone()?.style.top]).toEqual(['46px', '46px'])
+      // Desktop mode: the area starts higher (under the buttons' strip), the same height or not.
+      boxes.area = { left: 0, top: 8, width: 900, height: sameHeight ? 700 : 744 }
+      r.rerender(<Peek desktop />)
+      expect(line().style.top).toBe('')
+      expect([zone()?.style.top, zone()?.style.height]).toEqual(['8px', sameHeight ? '700px' : '744px'])
+      // And back.
+      boxes.area = { left: 0, top: 46, width: 900, height: 700 }
+      r.rerender(<Peek />)
+      expect([line().style.top, zone()?.style.top, zone()?.style.height]).toEqual(['46px', '46px', '700px'])
+    })
 
   it('guard: the line lies on the page itself, inside nothing that cuts off what spills out of it (the room\'s row starts at the window inset)', () => {
     names.value = 'website'

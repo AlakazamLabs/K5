@@ -62,7 +62,7 @@ export async function edgeLineBundle(): Promise<string> {
         h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', padding: inset + 'px', boxSizing: 'border-box', background: 'black' } },
           h('div', { style: { height: '38px', flex: 'none' } }),
           h('div', { 'data-rail-hidden': '', 'data-desktop-shell': desktop ? '' : undefined, style: { position: 'relative', display: 'flex', flex: '1', minHeight: 0, overflow: 'hidden', background: 'black' } },
-            h(EdgePeek, { width: 260 }, h('div', null, 'sidebar')),
+            h(EdgePeek, { width: 260, desktop: !!desktop }, h('div', null, 'sidebar')),
             h('div', { 'data-call-tile-area': '', style: { flex: '1', minWidth: '0', position: 'relative' } }, h(Neighbour, { kind: neighbour }))),
           bottomBar ? h('button', { 'data-bottom-bar': '', style: { height: '40px', flex: 'none', background: 'black', border: 0 } }) : null))
     }

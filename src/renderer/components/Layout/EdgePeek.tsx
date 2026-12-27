@@ -84,9 +84,11 @@ export interface PeekMotion {
   fromOpen?: boolean
   pin?: boolean
   onPinned?: () => void
+  /** Desktop mode's row (Layout): the line takes the window's whole height. */
+  desktop?: boolean
 }
 
-export function EdgePeek({ width, view = 'home', children, fromOpen = false, pin = false, onPinned }: { width: number; view?: 'server' | 'home'; children: ReactNode } & PeekMotion): React.JSX.Element {
+export function EdgePeek({ width, view = 'home', children, fromOpen = false, pin = false, onPinned, desktop = false }: { width: number; view?: 'server' | 'home'; children: ReactNode } & PeekMotion): React.JSX.Element {
   const onScreen = useDesktopOnScreen()
   const overview = useDesktopOverviewStore((s) => s.open)
   const front = onScreen && !overview
@@ -97,7 +99,7 @@ export function EdgePeek({ width, view = 'home', children, fromOpen = false, pin
   return (
     <div data-edge-peek="" style={{ zIndex: EDGE_PEEK_Z }}>
       {front ? (
-        <EdgePeekLive width={width} view={view} fromOpen={fromOpen} pin={pin} onPinned={onPinned}>
+        <EdgePeekLive width={width} view={view} fromOpen={fromOpen} pin={pin} onPinned={onPinned} desktop={desktop}>
           {children}
         </EdgePeekLive>
       ) : null}
@@ -105,7 +107,7 @@ export function EdgePeek({ width, view = 'home', children, fromOpen = false, pin
   )
 }
 
-function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin = false, onPinned }: { width: number; view: 'server' | 'home'; children: ReactNode } & PeekMotion): React.JSX.Element {
+function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin = false, onPinned, desktop = false }: { width: number; view: 'server' | 'home'; children: ReactNode } & PeekMotion): React.JSX.Element {
   const tip = useTip()
   const names = useNeedsYouNames()
   const reduced = useReducedMotion()
@@ -131,10 +133,8 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
   const resting = useRef(fromOpen)
   // The zone's left edge: 0 where the window's edge is its screen's.
   const [left, setLeft] = useState(() => edgeZoneLeft(readPlace()))
-  // The content row's top and height (CSS px): the zone and handle stay in
-  // it. `desktop`: the row is Desktop mode's, where the line takes the
-  // window's whole height.
-  const [band, setBand] = useState<{ top: number; height: number; desktop: boolean } | null>(null)
+  // The content row's top and height (CSS px): the zone and handle stay in it.
+  const [band, setBand] = useState<{ top: number; height: number } | null>(null)
   // A press that started in the panel is under way (a drag of it).
   const pressInPanel = useRef(false)
   // The last press was a mouse's (or a trackpad's).
@@ -160,12 +160,11 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
     if (!slot) return
     const row = slot.parentElement
     const area = (row && Array.from(row.children).find((el) => el.hasAttribute('data-call-tile-area'))) ?? slot
-    const desktop = !!row?.hasAttribute('data-desktop-shell')
     const measure = (): void => {
       const b = cssBox(area, true)
       setBand((cur) => {
-        const next = b && b.bottom - b.top > 0 ? { top: b.top, height: b.bottom - b.top, desktop } : null
-        return cur && next && cur.top === next.top && cur.height === next.height && cur.desktop === next.desktop ? cur : next
+        const next = b && b.bottom - b.top > 0 ? { top: b.top, height: b.bottom - b.top } : null
+        return cur && next && cur.top === next.top && cur.height === next.height ? cur : next
       })
     }
     measure()
@@ -178,7 +177,9 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
       window.removeEventListener('resize', measure)
       offZoom()
     }
-  }, [])
+    // Measured again on a switch of Desktop mode: the area moves with it,
+    // also where its height stays the same.
+  }, [desktop])
 
   // Near the edge, where the window is is read again (fullscreen, moved
   // against its screen's edge or away from it).
@@ -334,7 +335,7 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
   // line starts under the top bar and runs to the window's bottom; in
   // Desktop mode it is the window's whole height (its CSS place).
   const rowBox = band ? { top: band.top, height: band.height, bottom: 'auto' } : undefined
-  const lineBox = band && !band.desktop ? { top: band.top } : undefined
+  const lineBox = band && !desktop ? { top: band.top } : undefined
   const handleTop = band ? { top: band.top + band.height / 2 } : undefined
   return (
     <>
