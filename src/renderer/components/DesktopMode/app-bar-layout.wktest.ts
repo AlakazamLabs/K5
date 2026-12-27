@@ -343,6 +343,30 @@ for (const [style, full] of [
         }
       })
 
+    it('guard: hardly wider than one icon, what scrolls still shows it whole, and bringing it in again moves nothing', async () => {
+      const p = await open(style, 480, 15, { left: 200, right: 160, kept: true })
+      for (const width of [40, 57, 87]) {
+        const seen = await p.evaluate(
+          ([fn, w]) => {
+            const bring = new Function(`return (${fn})`)() as (box: Element, el: Element) => void
+            const box = document.querySelector<HTMLElement>('[data-dock-temporary]')!
+            box.style.flex = `0 0 ${w}px`
+            const icons = Array.from(box.querySelectorAll('[data-dock-item]'))
+            return [...icons, ...[...icons].reverse()].map((el) => {
+              bring(box, el)
+              const at = box.scrollLeft
+              const [a, b] = [el.getBoundingClientRect(), box.getBoundingClientRect()]
+              bring(box, el)
+              return { whole: a.left >= b.left - 0.5 && a.right <= b.right + 0.5, still: box.scrollLeft === at }
+            })
+          },
+          [keepInSight.toString(), width] as const,
+        )
+        expect(seen.filter((x) => !x.whole || !x.still), String(width)).toEqual([])
+      }
+      await p.close()
+    })
+
     it('guard: another style, other gaps: the room is worked out again', async () => {
       const p = await open(style, 1056, 1, { left: 300, right: 260, pinned: 11, kept: true })
       const wide = async () => (await where(p)).wide
