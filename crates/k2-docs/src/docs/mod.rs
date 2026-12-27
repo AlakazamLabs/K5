@@ -913,6 +913,7 @@ impl Runtime {
         let mut set = self.opened.lock().expect("docs opened set");
         let gone: Vec<DocKey> = set.keys().filter(|k| !loaded.contains(*k)).cloned().collect();
         for k in gone {
+            plain_files::unloaded(&k);
             if let Some(p) = set.remove(&k) {
                 if k.path.starts_with(".k2/") {
                     self.watch.unwatch_k2_file(&p);

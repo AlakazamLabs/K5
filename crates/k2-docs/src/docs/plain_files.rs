@@ -34,12 +34,18 @@ pub(super) fn on_audit(ev: &AuditEvent) {
     }
 }
 
-/// The document has another name.
+/// The document has another name. A lock the kit already told of under it is
+/// the newer one.
 pub(super) fn rekey(old: &DocKey, new: &DocKey) {
     let mut all = locks();
     if let Some(l) = all.remove(old) {
-        all.insert(new.clone(), l);
+        all.entry(new.clone()).or_insert(l);
     }
+}
+
+/// The document isn't loaded any more. A quiet one goes without an event.
+pub(super) fn unloaded(key: &DocKey) {
+    locks().remove(key);
 }
 
 /// The runtime is released, or its documents are loaded again.
@@ -114,7 +120,8 @@ mod tests {
     #[test]
     fn a_lock_is_known_until_it_ends() {
         let key = |p: &str| DocKey { space: "ws-locks".into(), path: p.into() };
-        let taken = |p: &str| on_audit(&AuditEvent::LeaseAcquired { key: key(p), pid: "agent:x".into(), expires_ms: 9, auto: false });
+        let taken_by = |p: &str, pid: &str| on_audit(&AuditEvent::LeaseAcquired { key: key(p), pid: pid.into(), expires_ms: 9, auto: false });
+        let taken = |p: &str| taken_by(p, "agent:x");
         let known = |p: &str| locks().get(&key(p)).cloned();
         taken("a.png");
         assert_eq!(known("a.png"), Some(("agent:x".to_string(), 9)));
@@ -125,6 +132,12 @@ mod tests {
         taken("a.png");
         on_audit(&AuditEvent::SessionClosed { key: key("a.png"), connections: Vec::new(), reason: "test" });
         assert_eq!(known("a.png"), None, "a document opened again has no lock");
+        taken("a.png");
+        taken_by("b.png", "agent:y");
+        rekey(&key("a.png"), &key("b.png"));
+        assert_eq!((known("a.png"), known("b.png")), (None, Some(("agent:y".to_string(), 9))), "taken under the new name already");
+        unloaded(&key("b.png"));
+        assert_eq!(known("b.png"), None);
     }
 
     /// The temp file of a plain save is one the documents' watcher passes
