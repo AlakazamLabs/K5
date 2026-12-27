@@ -938,7 +938,7 @@ fn the_answering_page_says_what_it_must() {
     let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
     for line in [
         "You are the office's IT person, trusted like staff, and every answer is in the record.",
-        "Read it: k2 read <agent>/<sidecar>",
+        "Read it: k2 terminal read <agent>/<sidecar>",
         "Answer in it: k2 terminal write <agent>/<sidecar> \"text\" --why",
         "Say yes to what belongs to its task. Don't pick \"always\" or another mode.",
         "Bring passwords, sign-ins, payments and anything you're unsure of to your person.",

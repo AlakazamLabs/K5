@@ -53,8 +53,8 @@ TWO OTHER WORKSPACES
   them on; ask your person instead (k2 tickets ask).
 
 MSG / READ PEER GATE
-  Live `k2 msg`, tray `k2 msg --inbox-wake|--inbox-silent`, and `k2 read` require a local
-  connection to the target (or same-workspace). Unconnected peers
+  Live `k2 msg`, tray `k2 msg --inbox-wake|--inbox-silent`, and
+  `k2 terminal read` require a local connection to the target (or same-workspace). Unconnected peers
   return exit 3 with code `not_connected` — add them here first.
 
 HANDLES ARE NEVER REUSED

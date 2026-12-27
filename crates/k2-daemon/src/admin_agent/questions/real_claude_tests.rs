@@ -212,9 +212,19 @@ fn bash(command: &str) -> Value {
 /// The zsh-only expansion that makes 2.1.358 ask under the skip flag.
 const CANT_READ: &str = "F=$(echo a); for f in ${(f)F}; do echo $f; done";
 
-/// What `k5 read <address>` shows, the CLI in the admin agent's own session.
+/// What `k5 terminal read <address>` shows, the CLI in the admin agent's own
+/// session.
 fn screen_of(o: &Office, address: &str) -> String {
-    let (rc, out, err) = o.k5(&["read", address]);
+    shown_by(o, &["terminal", "read", address], address)
+}
+
+/// The same by the short form, `k5 read <address>`.
+fn screen_by_the_short_form(o: &Office, address: &str) -> String {
+    shown_by(o, &["read", address], address)
+}
+
+fn shown_by(o: &Office, words: &[&str], address: &str) -> String {
+    let (rc, out, err) = o.k5(words);
     assert_eq!(rc, 0, "{address}: {out} {err}");
     out
 }
@@ -284,7 +294,7 @@ fn real_claude_no_in_a_sidecar() {
     c.asks();
     let said = o.watched();
     assert!(said.iter().any(|m| m.contains(&format!("- {addr} needs you"))), "{said:?}");
-    let screen = screen_of(&o, &addr);
+    let screen = screen_by_the_short_form(&o, &addr);
     a_look();
     typed(&o, &addr, &["--keys", &number_of(&screen, "No")]);
     c.no_ends_the_question("a no by its number in a sidecar");

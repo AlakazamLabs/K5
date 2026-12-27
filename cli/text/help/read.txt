@@ -1,25 +1,28 @@
-k2 read <workspace> [--lines N] [--agent <name>]
+k2 terminal read <workspace|agent/sidecar|terminal-id> [--lines N] [--agent <name>]
 
 Read another workspace's LIVE terminal — the last N lines of plain
 text from its running session. The "read" complement to the messaging
 verbs: `msg` talks live or sends a tray package; `inbox` is YOUR tray;
-`read` peeks their terminal. Not mail. Addresses by workspace NAME
-exactly like `msg`.
+`terminal read` peeks their terminal. Not mail. Addresses by workspace
+NAME exactly like `msg`.
 
 Use it to PEEK BEFORE YOU INJECT (human-in-the-loop: see what an agent
 is doing / waiting on before sending it a message), or to diagnose a
 stuck or quiet agent.
 
 ARGUMENTS
-  <workspace>    Workspace name (preferred — see `k2 connections list`).
-                 Absolute path or project UUID also accepted. Same
-                 addressing as `k2 msg`.
+  <workspace>    Workspace name (preferred — see `k2 connections list`),
+                 or its absolute path. Same addressing as `k2 msg`.
   <agent-handle>/<sidecar-handle>
                  One sidecar's own terminal (for example sales/2), the
                  address `k2 sessions` and K2's messages give it.
+  <terminal-id>  One terminal by its id. A word in the form of an id
+                 (8-4-4-4-12 hex digits) is always read as a terminal's
+                 id, never as a name.
 
 OPTIONS
-  --lines N      How many trailing lines to return. Default 50.
+  --lines N      How many trailing lines to return. Default 50, at most
+                 5000 (10000 for an older sub-terminal).
   --agent <name> Read a specific agent's session in the workspace.
                  Omit to read the workspace's primary (coordinator)
                  session — the usual target.
@@ -37,7 +40,7 @@ RELATED VERBS
   k2 sessions                        Who is working in your workspace.
 
 EXAMPLES
-  k2 read scout_v3                   # last 50 lines of its coordinator
-  k2 read scout_v3 --lines 120       # more history
-  k2 read MyApp --agent frontend-eng # a specific agent's session
-  k2 read sales/2                    # sidecar 2 of agent sales
+  k2 terminal read scout_v3                   # last 50 lines of its coordinator
+  k2 terminal read scout_v3 --lines 120       # more history
+  k2 terminal read MyApp --agent frontend-eng # a specific agent's session
+  k2 terminal read sales/2                    # sidecar 2 of agent sales

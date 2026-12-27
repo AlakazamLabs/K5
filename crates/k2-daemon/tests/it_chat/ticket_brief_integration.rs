@@ -910,9 +910,9 @@ fn teaching_sites_teach_the_brief() {
         assert!(body.contains("required in a future update"), "{name}");
         assert!(body.contains(&format!("{CLI_NAME} connections list --users")), "{name}");
     }
-    assert_eq!(version::SKILL_VERSION_MANAGER, 18);
-    assert_eq!(version::SKILL_VERSION_K2_AGENT, 18);
-    assert_eq!(version::SKILL_VERSION_CUSTOM_AGENT, 18);
+    assert_eq!(version::SKILL_VERSION_MANAGER, 19);
+    assert_eq!(version::SKILL_VERSION_K2_AGENT, 19);
+    assert_eq!(version::SKILL_VERSION_CUSTOM_AGENT, 19);
     assert_eq!(version::SKILL_VERSION_WORKSPACE, 76);
 
     // The loadable k2-cli skill the compose path writes into a workspace

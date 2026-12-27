@@ -9,7 +9,7 @@
 //!    the `sessions-spawn` tool, an `id` tool, so in a session
 //!    ([`crate::prelude::id_tool`]) a gone socket with a refused passport
 //!    and no passport at all each stop it (exit 3).
-//! 2. No verb, or one the arm doesn't know: two usage lines, exit 1.
+//! 2. No verb, or one the arm doesn't know: three usage lines, exit 1.
 //! 3. `spawn`: its words (an unknown one is skipped); no `--command` is
 //!    its usage line, exit 1. Then `resp=$(cli_request_post
 //!    /cli/terminal/spawn …) || true`; an empty answer is `Error: terminal
@@ -29,7 +29,9 @@
 //!    to the shell: a target that is no session id without `--agent` (the
 //!    server resolves it, as `read` does), and `--keys`, `--no-submit` or
 //!    `--why` anywhere before a leading `--`.
-//! 5. `read <id> [--lines N]`: `cli_request /cli/terminal/read` on the left
+//! 5. `read`: anything but a terminal's id ([`is_terminal_id`]) is
+//!    [`super::read`]'s, which answers `k5 read` too. `read <id> [--lines N]`:
+//!    `cli_request /cli/terminal/read` on the left
 //!    of a pipe into the shell's Python, which prints `lines`; when that
 //!    Python fails, the same request again, printed as it came.
 //! 6. `engine [on|off]`: no word is `resp="$(cli_request
@@ -102,8 +104,9 @@ pub const ENGINE_NOTE: &str = concat!("New terminals use the new engine; running
 pub const ENGINE_NOT_IN_BUILD: &str = "New terminal engine: not in this build";
 
 /// The arm's lines for no verb or an unknown one.
-pub const USAGE: [&str; 2] = [
+pub const USAGE: [&str; 3] = [
     concat!("Usage: ", cli_name!(), " terminal <spawn|write|read> ..."),
+    "  read <workspace|agent/sidecar|id> [--lines N]",
     "  write <id|workspace> [--agent <name>] \"message\"",
 ];
 pub const SPAWN_USAGE: &str = concat!(
@@ -116,11 +119,6 @@ pub const WRITE_USAGE: &str = concat!(
     cli_name!(),
     " terminal write <terminal-id|workspace|agent/sidecar> [--agent <name>] [--keys <keys>] [--no-submit] [--why \"…\"] [--] \"message\""
 );
-pub const READ_USAGE: &str = concat!(
-    "Usage: ",
-    cli_name!(),
-    " terminal read <terminal-id> [--lines N]"
-);
 pub const ENGINE_USAGE: &str = concat!("Usage: ", cli_name!(), " terminal engine [on|off]");
 
 /// What the words ask for.
@@ -128,6 +126,8 @@ pub const ENGINE_USAGE: &str = concat!("Usage: ", cli_name!(), " terminal engine
 pub enum Ask {
     /// No verb or an unknown one.
     Usage,
+    /// `read` of anything but a terminal's id: [`super::read`]'s.
+    ReadNamed,
     Spawn {
         command: String,
         title: String,
@@ -231,6 +231,9 @@ pub fn parse(words: &[&str]) -> Option<Ask> {
         }
         "read" => {
             let id = rest.first().copied().unwrap_or("").to_string();
+            if !is_terminal_id(&id) {
+                return Some(Ask::ReadNamed);
+            }
             let mut lines = "50".to_string();
             let more = rest.get(1..).unwrap_or_default();
             let mut i = 0;
@@ -275,6 +278,9 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
         return None;
     }
     let ask = parse(&words)?;
+    if ask == Ask::ReadNamed {
+        return super::read::run_as(&super::read::TERMINAL, args);
+    }
     if !python::family_native(python::here()) {
         return None;
     }
@@ -324,7 +330,7 @@ fn run_ask(ask: Ask, mut settings: Settings, would_refuse: bool) -> Exit {
     };
     let mut closing = Closing::default();
     let exit = match ask {
-        Ask::Usage | Ask::NeedsValue(_) | Ask::AgentNoValue | Ask::EngineUsage => Exit::Error,
+        Ask::Usage | Ask::ReadNamed | Ask::NeedsValue(_) | Ask::AgentNoValue | Ask::EngineUsage => Exit::Error,
         Ask::Spawn {
             command,
             title,
@@ -368,10 +374,6 @@ fn run_ask(ask: Ask, mut settings: Settings, would_refuse: bool) -> Exit {
             write(&mut client, &mut closing, &target, &agent, &message)
         }
         Ask::Read { id, lines } => {
-            if id.is_empty() {
-                out::stderr_line(READ_USAGE);
-                return Exit::Error;
-            }
             read(&mut client, &mut closing, &id, &lines)
         }
         Ask::Engine(on) => engine(&mut client, &mut closing, on),
@@ -483,6 +485,13 @@ pub fn is_uuid(target: &str) -> bool {
                 .zip(&parts)
                 .all(|(n, p)| p.len() == *n && p.bytes().all(|b| b.is_ascii_hexdigit()))
     })
+}
+
+/// `_is_terminal_id`: a session id (8-4-4-4-12 hex digits), or one with an
+/// agent after a single colon.
+pub fn is_terminal_id(word: &str) -> bool {
+    let Some((id, rest)) = word.split_at_checked(36) else { return false };
+    !id.contains('\n') && is_uuid(id) && (rest.is_empty() || rest.strip_prefix(':').is_some_and(|a| !a.is_empty() && !a.starts_with(':')))
 }
 
 /// `$(cli_request … 2>/dev/null | python3 …)`: the answer's body as the
@@ -698,10 +707,14 @@ mod tests {
             );
         }
         assert_eq!(
-            parse(&["read", "x", "--lines"]),
+            parse(&["read", ID, "--lines"]),
             Some(Ask::NeedsValue("--lines".into()))
         );
         const ID: &str = "123e4567-e89b-12d3-a456-426614174000";
+        assert_eq!(parse(&["read", ID, "--x"]), Some(Ask::Read { id: ID.into(), lines: "50".into() }));
+        for named in [&["read"][..], &["read", "bee"], &["read", "bee/2", "--lines"], &["read", "bee", "--session", ID]] {
+            assert_eq!(parse(named), Some(Ask::ReadNamed), "{named:?}");
+        }
         assert_eq!(parse(&["write", "ws", "--agent"]), Some(Ask::AgentNoValue));
         assert_eq!(
             parse(&["write", "ws", "--agent", "--", "hi"]),
@@ -839,6 +852,21 @@ mod tests {
         assert!(body.contains(r#"if d.get("available") is False:"#), "the build check");
         assert!(body.contains(&format!("print(\"{ENGINE_NOT_IN_BUILD}\")")), "the build's line");
         assert!(ENGINE_USAGE.ends_with(" terminal engine [on|off]"));
+    }
+
+    /// What `read` takes as an id; every other word is a name.
+    #[test]
+    fn a_terminal_s_id() {
+        const ID: &str = "0123abcd-0000-4000-8000-ABCDEF012345";
+        for id in [ID.to_string(), format!("{ID}:rev"), format!("{ID}:a:b")] {
+            assert!(is_terminal_id(&id), "{id}");
+        }
+        for name in ["", "bee", "bee/2", &ID[1..], &format!("{ID}0"), &format!("{ID}:"), &format!("{ID}::box.example"), &format!("{ID}@box.example"), &format!("{ID}/2"), &format!("x\n{ID}"), &format!("{ID}\n"), &"é".repeat(18), &format!("{}é", &ID[..35])] {
+            assert!(!is_terminal_id(name), "{name:?}");
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/src/daemon-install.sh");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        assert!(text.contains("[[ \"$1\" =~ ^$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}(:[^:].*)?$ ]]"), "_is_terminal_id's rule");
     }
 
     #[test]

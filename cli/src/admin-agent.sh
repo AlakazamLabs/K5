@@ -177,7 +177,7 @@ Its second switch, off until the owner turns it on (a terminal outside K2):
 
 The admin agent, while that switch is on (its own session): K2 tells you
 when an agent's or a sidecar's terminal needs you.
-  k2 read <agent>/<sidecar>                    read that terminal
+  k2 terminal read <agent>/<sidecar>           read that terminal
   k2 terminal write <agent>/<sidecar> "text" --why "…"   type in it (--keys down,enter for keys)
 EOF
     fi

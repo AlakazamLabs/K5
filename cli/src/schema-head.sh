@@ -10,14 +10,14 @@
 #   (the `case` at the bottom) or the cmd_help_* text. When you ADD,
 #   RENAME, REMOVE, or change the flags of a verb, update this manifest
 #   in the same commit. It intentionally covers the agent-facing surface
-#   (msg / talk / read / terminal / inbox / review / sessions /
+#   (msg / talk / terminal / inbox / review / sessions /
 #   connections / workspace / activity / --schema / ...), not
 #   every internal/deprecated arm. See the report note re: a generated
 #   approach (feasible later via a router+help introspection pass).
 #
 # Every top-level word the router takes needs an entry here, or a line in
 # the list below saying why it has none (one of: retired, stub, internal,
-# person-only, beta). tests/cli/schema_drift.sh reads both and fails on a
+# person-only, beta, short-form: another command's short form). tests/cli/schema_drift.sh reads both and fails on a
 # word with neither. An alias (feedback|tickets, k2 reminders) is covered
 # by its command's entry.
 #
@@ -37,6 +37,7 @@
 #   api             person-only
 #   permission      beta
 #   admin-agent     beta
+#   read            short-form
 # END_SCHEMA_LEFT_OUT
 cmd_schema() {
     # The manifest body is a QUOTED heredoc (<<'EOF'), so nothing in it is

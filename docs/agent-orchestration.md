@@ -104,7 +104,7 @@ k2 msg <workspace> --inbox-silent --title "..." --body "text"     # Email-style 
 For low-level PTY I/O (internal tier; used by orchestrators that integrate with K2):
 
 ```bash
-k2 terminal read <id> --lines 50           # Read last N lines from a terminal buffer
+k2 terminal read <name|id> --lines 50      # Read last N lines of an agent's terminal
 k2 terminal write <id> "message"           # Send text to a PTY by id (raw keystrokes + Enter)
 ```
 
@@ -187,7 +187,7 @@ k2 review feedback <agent> -m ".." Request changes
 ### Terminal I/O (internal tier — for orchestrators)
 ```
 k2 terminal write <id> "message"     Send to a PTY by id
-k2 terminal read <id> --lines N      Read terminal buffer
+k2 terminal read <name|id> --lines N Read terminal buffer
 k2 terminal spawn --command "..."    Spawn a sub-terminal
 ```
 

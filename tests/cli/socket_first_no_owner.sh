@@ -305,6 +305,8 @@ expect_tcp_passport "agent instances hire (cli_post_json_stdin POST)" POST /cli/
 echo "== 2. a session with a passport, no cell socket file =="
 k2 "$GONE_SOCK" "$PASSPORT" send-feedback settings --enabled off
 expect_tcp_passport "send-feedback settings, socket missing" POST /cli/product-feedback/settings
+k2 "$DEAD_SOCK" "$PASSPORT" terminal read acme/2
+expect_tcp_passport "terminal read, socket connect fails" GET /cli/terminal/read
 k2 "$GONE_SOCK" "$PASSPORT" read acme
 expect_tcp_passport "read, socket missing" GET /cli/terminal/read
 k2 "$GONE_SOCK" "$PASSPORT" root-helper status
@@ -324,6 +326,8 @@ expect_refused "send-feedback settings, socket missing" 3 "$SF_LINE"
 # k2 read pipes its sender into a reader: _k2_end_command ends it with 141.
 k2 "$DEAD_SOCK" "" read acme
 expect_refused "read (a sender on the left of a pipe)" "1|141"
+k2 "$DEAD_SOCK" "" terminal read acme
+if [ "$RC" = 3 ] && [ "$(requests)" = 0 ]; then ok "terminal read: exit 3, nothing sent"; else bad "terminal read: exit $RC, $(requests) request(s)"; show; fi
 
 echo "== 4. outside a session (the owner's own terminal): unchanged =="
 k2 "" "" send-feedback settings --enabled off
@@ -339,6 +343,8 @@ expect_tcp_owner "send-feedback send" POST /cli/product-feedback/send
 expect_tcp_owner "send-feedback send, show" GET /cli/product-feedback/show
 k2 "" "" read acme
 expect_tcp_owner "read" GET /cli/terminal/read
+k2 "" "" terminal read acme
+expect_tcp_owner "terminal read" GET /cli/terminal/read
 k2 "" "" root-helper status
 expect_tcp_owner "root-helper status" GET /cli/root-helper/status
 STDIN_FILE="$T/recipe" k2 "" "" agent instances hire -
@@ -354,6 +360,8 @@ k2 "$LIVE_SOCK" "$PASSPORT" compute retry j-1
 expect_socket_only "compute retry" POST /cli/compute/jobs/retry
 k2 "$LIVE_SOCK" "$PASSPORT" read acme
 expect_socket_only "read" GET /cli/terminal/read
+k2 "$LIVE_SOCK" "$PASSPORT" terminal read acme/2
+expect_socket_only "terminal read" GET /cli/terminal/read
 k2 "$LIVE_SOCK" "$PASSPORT" settings set homeChat true
 expect_socket_only "settings set" POST /cli/settings/update
 k2 "$LIVE_SOCK" "$PASSPORT" root-helper status
@@ -392,6 +400,8 @@ if [ "$CLI_UNDER_TEST" != "$CLI_BASH_SOURCE" ]; then
 else
     expect_tcp_owner "read, not served on the socket" GET /cli/terminal/read
 fi
+k2 "$LIVE_SOCK" "$PASSPORT" terminal read acme
+expect_tcp_passport "terminal read, not served on the socket (never the owner)" GET /cli/terminal/read
 echo ok >"$MODE"
 
 echo "== 7. the k2-open shim (its owner arm reads heartbeat.token) =="

@@ -279,10 +279,10 @@ pub(crate) fn manager_skill_content(project_path: &str, project_name: &str, held
     skill.push_str(concat!("    ", cli_name!(), " msg <workspace-name> \"your message\"              # live (SHORT messages only)\n"));
     skill.push_str(concat!("    ", cli_name!(), " msg <workspace-name> --inbox-wake <path> [path…]  # package + knock (preferred)\n"));
     skill.push_str(concat!("    ", cli_name!(), " msg <workspace-name> --inbox-silent <path> [path…] # package only, no notify\n"));
-    skill.push_str(concat!("    ", cli_name!(), " read <workspace-name>                             # read their live terminal (peek before you inject)\n\n"));
+    skill.push_str(concat!("    ", cli_name!(), " terminal read <workspace-name>                    # read their live terminal (peek before you inject)\n\n"));
     skill.push_str(concat!("The recipient reads a live `msg` immediately if running, or a tray package via `", cli_name!(), " inbox read <id>` on their own schedule. Not `", cli_name!(), " mail`.\n\n"));
     skill.push_str("**`msg` length limit:** live `msg` is injected into the recipient's input line, so it's for short, single-line text — longer or multi-line content gets truncated by their terminal input widget. Use `--inbox-wake` / `--inbox-silent` for anything substantial (task briefs, file contents, multi-line notes).\n\n");
-    skill.push_str(concat!("**`read` for human-in-the-loop:** before injecting into another agent (especially one waiting on a human), `", cli_name!(), " read <workspace-name>` shows the last ~50 lines of its live terminal so you can see what it's doing or waiting on. Add `--agent <name>` for a specific agent, `--lines N` for more history.\n\n"));
+    skill.push_str(concat!("**`terminal read` for human-in-the-loop:** before injecting into another agent (especially one waiting on a human), `", cli_name!(), " terminal read <workspace-name>` shows the last ~50 lines of its live terminal so you can see what it's doing or waiting on. Add `--agent <name>` for a specific agent, `--lines N` for more history.\n\n"));
 
     match crate::connections::list_peers(project_path) {
         Ok(peers) if !peers.is_empty() => {
@@ -389,14 +389,14 @@ When you need a specialist persona on a piece of work:
 "#, cli_name!(), r#" msg <workspace> --inbox-wake <path> [path…]         # package + knock (preferred; no length limit)
 "#, cli_name!(), r#" msg <workspace> --inbox-silent <path> [path…]       # package only, no notify
 "#, cli_name!(), r#" msg <workspace> --signal <kind> --payload '{...}'   # typed signal (advanced)
-"#, cli_name!(), r#" read <workspace> [--lines N] [--agent <name>]       # read its live terminal (peek before you inject)
+"#, cli_name!(), r#" terminal read <workspace> [--lines N] [--agent <name>]  # read its live terminal (peek before you inject)
 ```
 
 `msg` (live form) succeeds only when the bytes land in the recipient's running session — fails loudly with `reason` + `hint` otherwise (no silent inbox fallback). Use `--inbox-wake` / `--inbox-silent` when the recipient should open a durable package with `"#, cli_name!(), r#" inbox read <id>` on their own schedule. Not `"#, cli_name!(), r#" mail`.
 
 **`msg` length limit:** live `msg` is injected into the recipient's input line, so it's for short, single-line text. Longer or multi-line content gets **truncated** by the recipient's terminal input widget — use `--inbox-wake` / `--inbox-silent` for anything substantial (briefs, file contents, multi-line notes). This length limit is the reason the inbox exists.
 
-**`read` (the read complement to `msg`):** `"#, cli_name!(), r#" read <workspace>` returns the last N lines (default 50) of that workspace's live terminal — its primary/coordinator session, or a specific `--agent <name>`. Use it for human-in-the-loop: peek what an agent is doing or waiting on *before* you inject a `msg`, or to diagnose a stuck agent. For who is working in your own workspace (the main agent, sidecars, chat tabs), run `"#, cli_name!(), r#" sessions`.
+**`terminal read` (the read complement to `msg`):** `"#, cli_name!(), r#" terminal read <workspace>` returns the last N lines (default 50) of that workspace's live terminal — its primary/coordinator session, or a specific `--agent <name>`. Use it for human-in-the-loop: peek what an agent is doing or waiting on *before* you inject a `msg`, or to diagnose a stuck agent. For who is working in your own workspace (the main agent, sidecars, chat tabs), run `"#, cli_name!(), r#" sessions`.
 
 **`talk` (BETA) — THE inter-agent interaction verb.** `"#, cli_name!(), r#" talk <workspace> "text"` FUSES read+send: it reads the recipient's live screen first (so you can't forget to look), then delivers via `msg`. This guards the *message-eaten* failure — if the recipient is mid-HITL (a y/n, a 1·2·3 / arrow menu, a "proceed?" confirm), a blind `msg` is consumed as the ANSWER to that prompt instead of delivered. With `talk` you SEE the state, then JUDGE: **READY** → deliver; **a HITL you must NOT answer for** (a canonical/federation peer waiting on its OWNER's permission prompt, or any peer you lack standing over) → `"#, cli_name!(), r#" talk <workspace> --read-only` to back off and re-check in a few minutes; **a HITL you DO have standing over** → drive it via raw TUI control (`"#, cli_name!(), r#" terminal write <id> "y"/"1"/Enter…`), re-read, then deliver. Prefer `talk` over `msg` for any interactive/HITL-sensitive exchange; `msg` stays the deliberate fire-and-forget blind send.
 
@@ -548,14 +548,14 @@ The workspace inbox is your email: items arrive from other workspaces or are com
 "#, cli_name!(), r#" msg <workspace> --summary "one line" "text"         # longer than ~3 lines: say what you need / did in one line
 "#, cli_name!(), r#" msg <workspace> --inbox-wake <path> [path…]         # package + knock (preferred; no length limit)
 "#, cli_name!(), r#" msg <workspace> --inbox-silent <path> [path…]       # package only, no notify
-"#, cli_name!(), r#" read <workspace> [--lines N] [--agent <name>]       # read its live terminal (peek before you inject)
+"#, cli_name!(), r#" terminal read <workspace> [--lines N] [--agent <name>]  # read its live terminal (peek before you inject)
 ```
 
 `msg` (live) succeeds only when the bytes land in the recipient's running session — fails loudly with `reason` + `hint` if the recipient is offline (no silent fallback). Use `--inbox-wake` / `--inbox-silent` to land a durable tray package the recipient opens with `"#, cli_name!(), r#" inbox read <id>` on their own schedule. Not `"#, cli_name!(), r#" mail`.
 
 **`msg` length limit:** live `msg` is injected into the recipient's input line, so it's for short, single-line text — longer or multi-line content gets **truncated** by their terminal input widget. Use `--inbox-wake` / `--inbox-silent` for anything substantial. (This length limit is why the inbox exists.)
 
-**`read` for human-in-the-loop:** `"#, cli_name!(), r#" read <workspace>` returns the last N lines (default 50) of that workspace's live terminal so you can see what an agent is doing or waiting on *before* injecting a `msg` — or to diagnose a stuck agent. Add `--agent <name>` for a specific agent.
+**`terminal read` for human-in-the-loop:** `"#, cli_name!(), r#" terminal read <workspace>` returns the last N lines (default 50) of that workspace's live terminal so you can see what an agent is doing or waiting on *before* injecting a `msg` — or to diagnose a stuck agent. Add `--agent <name>` for a specific agent.
 
 **`talk` (BETA) — THE inter-agent interaction verb.** `"#, cli_name!(), r#" talk <workspace> "text"` FUSES read+send: it reads the recipient's live screen first (so you can't forget to look), then delivers via `msg`. This guards the *message-eaten* failure — if the recipient is mid-HITL (a y/n, a 1·2·3 / arrow menu, a "proceed?" confirm), a blind `msg` is consumed as the ANSWER to that prompt instead of delivered. With `talk` you SEE the state, then JUDGE: **READY** → deliver; **a HITL you must NOT answer for** (a canonical/federation peer waiting on its OWNER's permission prompt, or any peer you lack standing over) → `"#, cli_name!(), r#" talk <workspace> --read-only` to back off and re-check in a few minutes; **a HITL you DO have standing over** → drive it via raw TUI control (`"#, cli_name!(), r#" terminal write <id> "y"/"1"/Enter…`), re-read, then deliver. Prefer `talk` over `msg` for any interactive/HITL-sensitive exchange; `msg` stays the deliberate fire-and-forget blind send.
 
@@ -771,14 +771,14 @@ A workspace can have multiple scheduled heartbeats. Each has its own WAKEUP.md f
 "#, cli_name!(), r#" msg <workspace> --inbox-wake <path> [path…]         # package + knock (preferred; no length limit)
 "#, cli_name!(), r#" msg <workspace> --inbox-silent <path> [path…]       # package only, no notify
 "#, cli_name!(), r#" msg <workspace> --signal <kind> --payload '{...}'   # typed signal (advanced)
-"#, cli_name!(), r#" read <workspace> [--lines N] [--agent <name>]       # read its live terminal (peek before you inject)
+"#, cli_name!(), r#" terminal read <workspace> [--lines N] [--agent <name>]  # read its live terminal (peek before you inject)
 ```
 
 `msg` (live form) succeeds only when the bytes land in the recipient's running session — fails loudly with `reason` + `hint` otherwise. Use `--inbox-wake` / `--inbox-silent` for durable tray packages the recipient opens with `"#, cli_name!(), r#" inbox read <id>` on their schedule. Not `"#, cli_name!(), r#" mail`.
 
 **`msg` length limit:** live `msg` is injected into the recipient's input line — short, single-line text only. Longer/multi-line content gets **truncated** by their terminal input widget; use `--inbox-wake` / `--inbox-silent` for anything substantial. (That limit is why the inbox exists.)
 
-**`read`** returns the last N lines (default 50) of a workspace's live terminal — its primary/coordinator session, or a specific `--agent <name>`. Use it for human-in-the-loop: see what an agent is doing or waiting on before injecting a `msg`, or diagnose a stuck agent.
+**`terminal read`** returns the last N lines (default 50) of a workspace's live terminal — its primary/coordinator session, or a specific `--agent <name>`. Use it for human-in-the-loop: see what an agent is doing or waiting on before injecting a `msg`, or diagnose a stuck agent.
 
 **`talk` (BETA) — THE inter-agent interaction verb.** `"#, cli_name!(), r#" talk <workspace> "text"` FUSES read+send: it reads the recipient's live screen first (so you can't forget to look), then delivers via `msg`. This guards the *message-eaten* failure — if the recipient is mid-HITL (a y/n, a 1·2·3 / arrow menu, a "proceed?" confirm), a blind `msg` is consumed as the ANSWER to that prompt instead of delivered. With `talk` you SEE the state, then JUDGE: **READY** → deliver; **a HITL you must NOT answer for** (a canonical/federation peer waiting on its OWNER's permission prompt, or any peer you lack standing over) → `"#, cli_name!(), r#" talk <workspace> --read-only` to back off and re-check in a few minutes; **a HITL you DO have standing over** → drive it via raw TUI control (`"#, cli_name!(), r#" terminal write <id> "y"/"1"/Enter…`), re-read, then deliver. Prefer `talk` over `msg` for any interactive/HITL-sensitive exchange; `msg` stays the deliberate fire-and-forget blind send.
 
@@ -1917,7 +1917,7 @@ pub fn k2_admin_agent_skill(answers: bool) -> String {
 
 /// The commands the admin agent's pages name after the command's name: what
 /// [`admin_agent_page`] reads as the command.
-pub(crate) const ADMIN_AGENT_PAGE_VERBS: &[&str] = &["admin-agent", "agent", "study", "msg", "thread", "tickets", "permission", "read", "terminal"];
+pub(crate) const ADMIN_AGENT_PAGE_VERBS: &[&str] = &["admin-agent", "agent", "study", "msg", "thread", "tickets", "permission", "terminal"];
 
 /// One of the admin agent's pages (they spell the sources' names, as every
 /// page under `cli/text` does) in this build's names: its command where it

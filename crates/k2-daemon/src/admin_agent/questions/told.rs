@@ -24,7 +24,7 @@ pub(crate) fn message(who: &[Who]) -> String {
     let mut out = "[Admin Agent] ".to_string();
     out.push_str(if who.len() == 1 { "An agent needs you: its terminal waits on a question.\n" } else { "Agents need you: their terminals wait on a question.\n" });
     for w in who {
-        out.push_str(&format!("- {} needs you ({}). Read it: `{CLI_NAME} read {}`\n", w.address, w.name, w.address));
+        out.push_str(&format!("- {} needs you ({}). Read it: `{CLI_NAME} terminal read {}`\n", w.address, w.name, w.address));
     }
     out.push_str(&format!("Answer in it as its person would: `{CLI_NAME} terminal write <address> \"…\" --why \"…\"` (keys: `--keys 1`, `--keys down,enter`). Then read it again, until the agent works on."));
     out
@@ -77,10 +77,10 @@ mod tests {
     #[test]
     fn the_message_names_each_address_and_how_to_read_and_answer() {
         let one = message(&[Who { name: "Bee".into(), address: "bee".into() }]);
-        assert!(one.contains("- bee needs you (Bee).") && one.contains(&format!("`{CLI_NAME} read bee`")), "{one}");
+        assert!(one.contains("- bee needs you (Bee).") && one.contains(&format!("`{CLI_NAME} terminal read bee`")), "{one}");
         assert!(one.contains(&format!("`{CLI_NAME} terminal write <address>")), "{one}");
         let two = message(&[Who { name: "Bee".into(), address: "bee/1".into() }, Who { name: "Bee".into(), address: "bee/2".into() }]);
         assert!(two.starts_with("[Admin Agent] Agents need you"), "{two}");
-        assert!(two.contains(&format!("`{CLI_NAME} read bee/1`")) && two.contains(&format!("`{CLI_NAME} read bee/2`")), "{two}");
+        assert!(two.contains(&format!("`{CLI_NAME} terminal read bee/1`")) && two.contains(&format!("`{CLI_NAME} terminal read bee/2`")), "{two}");
     }
 }

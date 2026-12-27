@@ -1087,7 +1087,7 @@ fn connections_roster_body(project_path: &str, held: &crate::agent_cli::Held) ->
     out.push_str("Message / peek:\n\n");
     out.push_str(concat!("    ", cli_name!(), " msg <workspace-name> \"short live knock\"\n"));
     out.push_str(concat!("    ", cli_name!(), " msg <workspace-name> --inbox-wake <path> [path…]\n"));
-    out.push_str(concat!("    ", cli_name!(), " read <workspace-name>\n"));
+    out.push_str(concat!("    ", cli_name!(), " terminal read <workspace-name>\n"));
     out.push_str(concat!("    ", cli_name!(), " connections list\n\n"));
     out.push_str(&this_workspace_paragraph(project_path, held));
 
@@ -1672,7 +1672,7 @@ Your harness owns sub-agent/worktree spawn; "#, product_name!(), r#" wires messa
 1. `"#, cli_name!(), r#" inbox` and `"#, cli_name!(), r#" organization bulletin`: new work, then today's bulletin.
 2. Triage live msgs + `"#, cli_name!(), r#" inbox` (act / file / reply / archive).
 3. Prefer `"#, cli_name!(), r#" msg <ws> --inbox-wake <path>` for real work packages; live `msg` for short knocks.
-4. Peek with `"#, cli_name!(), r#" read <ws>` before injecting into a peer.
+4. Peek with `"#, cli_name!(), r#" terminal read <ws>` before injecting into a peer.
 5. `"#, cli_name!(), r#" organization update "…"` then `"#, cli_name!(), r#" done` (or `--blocked "…"`).
 
 ## Do not

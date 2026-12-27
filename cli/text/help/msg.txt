@@ -205,13 +205,13 @@ RELATED VERBS
   k2 inbox list | read <id> | move | archive
       YOUR tray (receive/triage). Cannot send a file. Not email.
 
-  k2 read <workspace> [--lines N] [--agent <name>]
+  k2 terminal read <workspace> [--lines N] [--agent <name>]
       Read the recipient's live terminal (peek before you inject, or
       diagnose a stuck agent). The read complement to `msg`.
 
   k2 terminal write <id|workspace> "text"   (see `k2 help --advanced`)
       Raw bytes to a PTY, by session UUID OR by workspace NAME (GH#8 —
-      resolved to the workspace's live session, like `k2 read`). Power-
+      resolved to the workspace's live session, as `terminal read` does). Power-
       user escape hatch when `msg`'s routing isn't what you want.
       `target_session_id` from a `msg` response is a valid <id>.
 

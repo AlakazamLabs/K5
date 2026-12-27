@@ -18,7 +18,7 @@ TALK TO OTHERS
   msg <workspace> --inbox-wake <path> [path…]   Send file + knock (copy into their tray; multi-file → one package)
   msg <workspace> --inbox-silent <path> [path…] Send file, no notify (they need `inbox list`)
   msg <workspace> --signal <kind> ...   Emit a typed signal (advanced)
-  read <workspace> [--lines N]          Read their live terminal (peek before you inject)
+  terminal read <workspace> [--lines N] Read their live terminal (peek before you inject)
   connections list [--json] [--users]   Connected workspaces (bidirectional); --users lists humans on this box
   connections add <path|agent::host>    Connect (agent: gated; exit 3 when disabled)
   connections remove <name>             Disconnect (same agent create/remove gate)

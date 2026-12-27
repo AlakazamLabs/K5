@@ -315,7 +315,7 @@ talk_answers() {
     sleep "$settle"
 
     echo "── talk(BETA) answers: $target's screen after submit ──" >&2
-    cmd_terminal_read "$sid" --lines "$lines" || true
+    _terminal_read_id "$sid" --lines "$lines" || true
     echo "───────────────────────────────────────────────────────────────" >&2
 }
 
@@ -459,7 +459,7 @@ cmd_talk() {
         # printed screen is guaranteed to reflect the answer — even in a
         # multi-session workspace where the canonical read might pick a
         # different agent's session than the one resolved for the write.
-        cmd_terminal_read "$drive_sid" --lines "$lines" || true
+        _terminal_read_id "$drive_sid" --lines "$lines" || true
         echo "───────────────────────────────────────────────────────────────" >&2
         return 0
     fi
@@ -550,7 +550,7 @@ EOF
         deliver_sid=$(resolve_write_session_id "$resolve_target" "$agent") || exit 1
         cli_request_post "/cli/terminal/write" "id=$(urlencode "$deliver_sid")&message=$(urlencode "$text")&as=message" >/dev/null
         sleep 0.7
-        cmd_terminal_read "$deliver_sid" --lines "$lines" || true
+        _terminal_read_id "$deliver_sid" --lines "$lines" || true
         return 0
     fi
     # The address and text go after `--`: text that starts with a dash (or

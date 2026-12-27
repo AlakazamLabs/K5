@@ -301,6 +301,7 @@ case "${1:-help}" in
             read)  shift 2; cmd_terminal_read "$@" ;;
             engine) shift 2; cmd_terminal_engine "$@" ;;
             *)     echo "Usage: k2 terminal <spawn|write|read> ..." >&2
+                   echo "  read <workspace|agent/sidecar|id> [--lines N]" >&2
                    echo "  write <id|workspace> [--agent <name>] \"message\"" >&2
                    exit 1 ;;
         esac

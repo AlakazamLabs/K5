@@ -30,7 +30,7 @@ you SEE the state and decide.
   interactive or HITL-sensitive exchange.
 
 HOW IT WORKS (pure ergonomics over read + msg)
-  1. READS the target's live terminal (same as `k2 read`) and prints it.
+  1. READS the target's live terminal (as `k2 terminal read`) and prints it.
   2. Surfaces the drive-or-back-off guidance. YOU (the calling agent —
      you are the LLM) comprehend the screen; the CLI does not judge.
   3. AUTO-DETECTS a HITL (GH#8): before sending, it asks the daemon's
@@ -89,7 +89,7 @@ BATCH FORM (BETA, GH#8 #69) — collapse an N-question form to ~2 turns:
 
 ARGUMENTS
   <workspace>    Workspace name (preferred), path, or UUID. Same
-                 addressing as `k2 msg` / `k2 read`.
+                 addressing as `k2 msg` / `k2 terminal read`.
   "text"         The message body. Required unless --read-only or a
                  drive flag (--answer / --respond) is used.
 
@@ -136,4 +136,4 @@ EXAMPLES
 
 RELATED VERBS
   k2 msg <workspace> "text"     Deliberate blind send (no read).
-  k2 read <workspace>           Just read a peer's live terminal.
+  k2 terminal read <workspace>  Just read a peer's live terminal.

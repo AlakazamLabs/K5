@@ -118,9 +118,10 @@ pub const SKILL_YOURS_LINES: [&str; 2] = [SKILL_YOURS_LINE, SKILL_YOURS_LINE_OLD
 /// `--option "..."` (a card's `--options` splits on `;`, never a comma).
 /// Bumped to 18 in 0.47.7: a ticket for a name that is not a user here is
 /// refused.
-pub const SKILL_VERSION_MANAGER: u32 = 18;
-pub const SKILL_VERSION_K2_AGENT: u32 = 18;
-pub const SKILL_VERSION_CUSTOM_AGENT: u32 = 18;
+/// Bumped to 19: reading another agent's terminal is `k2 terminal read`.
+pub const SKILL_VERSION_MANAGER: u32 = 19;
+pub const SKILL_VERSION_K2_AGENT: u32 = 19;
+pub const SKILL_VERSION_CUSTOM_AGENT: u32 = 19;
 pub const SKILL_VERSION_TEMPLATE: u32 = 5;
 /// K2 Canonical Agent skill (canonical-agents feature). v1 = first ship.
 /// v2 = authored persona file is `.k2/agent/ROLE.md`.
@@ -493,7 +494,8 @@ pub const SKILL_VERSION_PERMISSIONS: u32 = 39;
 /// v4: the second switch (answering other agents' questions), from the
 /// build that can do it; how to answer is in the text only while that
 /// switch is on (`refresh_skill_body`, the same version either way).
-pub const SKILL_VERSION_ADMIN_AGENT: u32 = if crate::admin_agent::QUESTIONS_READY { 4 } else { 3 };
+/// v5: that text reads a terminal with `k2 terminal read`.
+pub const SKILL_VERSION_ADMIN_AGENT: u32 = if crate::admin_agent::QUESTIONS_READY { 5 } else { 3 };
 
 // ── Content checksumming ─────────────────────────────────────────────
 

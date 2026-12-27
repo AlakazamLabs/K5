@@ -82,7 +82,7 @@ left_out = {}
 for l in m.group(1).split("\n"):
     if not l.strip():
         continue
-    row = re.match(r"^#\s+(\S+)\s+(retired|stub|internal|person-only|beta)\s*$", l)
+    row = re.match(r"^#\s+(\S+)\s+(retired|stub|internal|person-only|beta|short-form)\s*$", l)
     if not row:
         print("FAIL: left-out line is not `#   <word>  <reason>`: %r" % l)
         sys.exit(1)

@@ -1063,13 +1063,28 @@ if not out:
 sys.stdout.write("".join(out))' "$1"
 }
 
+# Is this word a terminal's id? A session id (8-4-4-4-12 hex digits), or one
+# with an agent after a single colon (`<project id>:<agent>`). Anything else
+# is a name or an address.
+_is_terminal_id() {
+    local hex='[0-9a-fA-F]'
+    [[ "$1" =~ ^$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}(:[^:].*)?$ ]]
+}
+
+# `terminal read`: a terminal by its id, or by its agent's name or address as
+# `terminal write` takes it. `k2 read` is the short form of the second.
 cmd_terminal_read() {
-    # -h/--help anywhere prints the usage and reads nothing (0.46.17).
-    if _wants_help "$@"; then
-        echo "Usage: k2 terminal read <terminal-id> [--lines N]"
-        echo "  --lines N   trailing lines (default 50, at most 5000; 10000 for an older sub-terminal)"
-        return 0
+    # -h/--help anywhere before a bare -- prints the help and reads nothing.
+    if _wants_help "$@"; then cmd_help_read; return 0; fi
+    if [ -n "${1:-}" ] && _is_terminal_id "$1"; then
+        _terminal_read_id "$@"
+    else
+        _terminal_read_named "k2 terminal read" "$@"
     fi
+}
+
+# The screen of the terminal with id $1.
+_terminal_read_id() {
     local terminal_id="${1:-}"
     local lines=50
     shift || true
@@ -1079,10 +1094,6 @@ cmd_terminal_read() {
             *) shift ;;
         esac
     done
-    if [ -z "$terminal_id" ]; then
-        echo "Usage: k2 terminal read <terminal-id> [--lines N]" >&2
-        exit 1
-    fi
     # A read over the cap (5000 lines, 10000 for an older sub-terminal) is
     # clamped by K2's server; its note goes to stderr on fd 3 (python's own
     # stderr is silenced so a non-JSON answer falls back to the raw one).
@@ -1097,7 +1108,7 @@ if isinstance(data.get('note'), str):
 " 2>/dev/null; } 3>&2 || cli_request "/cli/terminal/read" "id=$(urlencode "$terminal_id")&lines=$lines"
 }
 
-# 0.39.x: read a workspace's live terminal by NAME — the read
+# 0.39.x, `terminal read` since 0.47.8: read a workspace's live terminal by NAME — the read
 # complement to `msg` (talk live) and `inbox` (mail). Resolves the
 # workspace name daemon-side to its canonical (primary / coordinator)
 # session, or a specific agent's session with `--agent <name>`. Prints
@@ -1108,6 +1119,12 @@ cmd_read() {
     # 0.46.17: -h/--help anywhere before a bare -- prints the read help and
     # reads nothing (`read --help` read a workspace named --help).
     if _wants_help "$@"; then cmd_help_read; return 0; fi
+    _terminal_read_named "k2 read" "$@"
+}
+
+# Both forms; $1 is the command as typed, for its own lines.
+_terminal_read_named() {
+    local self="$1"; shift
     local workspace="${1:-}"
     local lines=50
     local agent=""
@@ -1125,15 +1142,15 @@ cmd_read() {
         esac
     done
     if [ -z "$workspace" ] && [ -z "$session" ]; then
-        echo "Usage: k2 read <workspace>[@<host>] [--lines N] [--agent <name>] [--session <id>] [--token-stdin | --token <tok>]" >&2
+        echo "Usage: k2 terminal read <workspace|agent/sidecar|terminal-id>[@<host>] [--lines N] [--agent <name>] [--session <id>] [--token-stdin | --token <tok>]" >&2
         echo "  --token-stdin reads the remote token from stdin; a token on the command line (--token <tok>) is visible to other users on this machine" >&2
         exit 1
     fi
     if [ "$token_stdin" = 1 ]; then
-        [ -z "$token" ] || { echo "k2 read: --token-stdin or --token, not both" >&2; exit 2; }
+        [ -z "$token" ] || { echo "$self: --token-stdin or --token, not both" >&2; exit 2; }
         _cli_read_secret_stdin "Token: "
         token="$_K2_SECRET"; _K2_SECRET=""
-        [ -n "$token" ] || { echo "k2 read: --token-stdin: no token on stdin" >&2; exit 2; }
+        [ -n "$token" ] || { echo "$self: --token-stdin: no token on stdin" >&2; exit 2; }
     fi
     # Remote addressing (K2-as-a-server): <workspace>@<host> reads a
     # workspace on a CONNECTED remote daemon (owner token over the tunnel).
@@ -1180,7 +1197,7 @@ for line in data.get('lines', []):
     print(line)
 if isinstance(data.get('note'), str):
     sys.stdout.flush()
-    sys.stderr.write('k2 read: ' + data['note'] + '\n')
+    sys.stderr.write('$self: ' + data['note'] + '\n')
 "
     else
         cli_send cli_request "/cli/terminal/read" "$query"

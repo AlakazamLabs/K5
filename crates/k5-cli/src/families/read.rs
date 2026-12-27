@@ -1,12 +1,18 @@
-//! `k5 read <workspace> [--lines N] [--agent <name>] [--session <id>]`: the
-//! last lines of a workspace's live terminal, as the shell CLI's
-//! `cmd_read` prints them (`cli/src/daemon-install.sh`).
+//! `k5 terminal read <workspace> [--lines N] [--agent <name>] [--session
+//! <id>]` and its short form `k5 read`: the last lines of a workspace's live
+//! terminal, as the shell CLI's `_terminal_read_named` prints them
+//! (`cli/src/daemon-install.sh`, for `cmd_terminal_read` and `cmd_read`).
+//! One path for both ([`run_as`]); a [`Form`] is all that tells them apart:
+//! the command's name in its own lines, and `terminal`'s session check (it is
+//! an `id` tool, `read` an open one). A terminal by its id is
+//! [`super::terminal`]'s.
 //!
 //! What runs, in the shell's order:
 //!
 //! 1. The settings ([`crate::daemon`]), a re-minted passport taken at once,
 //!    and the two gates ([`crate::prelude`]).
-//!    `read` is an open tool, so no passport check comes after them.
+//!    `read` is an open tool, so no passport check comes after them; for
+//!    `terminal read`, [`crate::prelude::id_tool`]'s does.
 //! 2. The words ([`parse`]): the first is the workspace, whatever it is
 //!    (`k2 read --session s` reads the workspace `--session`), then
 //!    `--lines`, `--agent`, `--session` and `--token` each take the next
@@ -98,7 +104,7 @@ pub const VERBS: &[crate::route::Verb] = &[];
 pub const ENDPOINT: &str = "/cli/terminal/read";
 /// No workspace and no session: two lines.
 pub const USAGE: [&str; 2] = [
-    concat!("Usage: ", cli_name!(), " read <workspace>[@<host>] [--lines N] [--agent <name>] [--session <id>] [--token-stdin | --token <tok>]"),
+    concat!("Usage: ", cli_name!(), " terminal read <workspace|agent/sidecar|terminal-id>[@<host>] [--lines N] [--agent <name>] [--session <id>] [--token-stdin | --token <tok>]"),
     "  --token-stdin reads the remote token from stdin; a token on the command line (--token <tok>) is visible to other users on this machine",
 ];
 /// The line of the shell's Python that loops over `lines`, for its
@@ -176,10 +182,26 @@ pub fn token(words: &[&str]) -> (String, bool) {
     (token, stdin)
 }
 
-/// The line when `--token-stdin` comes with `--token`.
-pub const TOKEN_BOTH: &str = concat!(cli_name!(), " read: --token-stdin or --token, not both");
-/// The line when `--token-stdin` reads nothing.
-pub const TOKEN_NONE: &str = concat!(cli_name!(), " read: --token-stdin: no token on stdin");
+/// What tells the two commands apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Form {
+    /// The command as typed, in its own lines.
+    pub name: &'static str,
+    /// Its words before the workspace.
+    pub words: usize,
+    /// The `id` tool whose session check comes after the gates.
+    pub tool: Option<&'static str>,
+}
+
+/// `k5 read`, the short form.
+pub const SHORT: Form = Form { name: concat!(cli_name!(), " read"), words: 1, tool: None };
+/// `k5 terminal read`, for anything but a terminal's id.
+pub const TERMINAL: Form = Form { name: concat!(cli_name!(), " terminal read"), words: 2, tool: Some(super::terminal::TOOL) };
+
+/// After the command's name: `--token-stdin` comes with `--token`.
+pub const TOKEN_BOTH: &str = ": --token-stdin or --token, not both";
+/// ... and `--token-stdin` reads nothing.
+pub const TOKEN_NONE: &str = ": --token-stdin: no token on stdin";
 
 /// `_split_remote_target`: the bare target and the host (empty for this
 /// server). Two `::` or more is the wire form, kept whole; `a::b` is
@@ -228,16 +250,21 @@ pub fn query(ask: &Ask, workspace: &str) -> String {
 /// `k5 read ...`: `args` is the whole command line after `argv[0]`.
 /// `None`: the shell CLI answers it (see the module's notes).
 pub fn run(args: &[OsString]) -> Option<Exit> {
+    run_as(&SHORT, args)
+}
+
+/// Either command.
+pub fn run_as(form: &Form, args: &[OsString]) -> Option<Exit> {
     let words: Vec<&str> = args
         .iter()
-        .skip(1)
+        .skip(form.words)
         .map(|a| a.to_str())
         .collect::<Option<_>>()?;
     if words.iter().any(|w| matches!(*w, "-h" | "--help")) {
         return None;
     }
     let Some(ask) = parse(&words) else {
-        return Some(needs_value(words.last().copied().unwrap_or_default()));
+        return needs_value(form, args, words.last().copied().unwrap_or_default());
     };
     let (bare, host) = split_remote(&ask.workspace);
     if !sendable_lines(&ask.lines) || !python::family_native(python::here()) {
@@ -264,26 +291,33 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
         settings.port_text.as_deref().and_then(curl_port)?;
     }
     let token = token(&words);
-    Some(run_with(args, &ask, &bare, token, target, settings))
+    Some(run_with(form, args, &ask, &bare, token, target, settings))
 }
 
-/// A value flag as the last word: after the settings and the gates,
+/// The gates, then the session check of a [`Form`] that has one.
+fn stopped(form: &Form, args: &[OsString], settings: &Settings) -> Option<Exit> {
+    if let Some(gate) = prelude::gate(settings) {
+        return Some(gate.stop());
+    }
+    let would_refuse = passport::current(args).would_refuse();
+    prelude::id_tool(settings, super::hook_sock().as_deref(), would_refuse, form.tool?)
+}
+
+/// A value flag as the last word: after the settings and the checks,
 /// [`out::need_value`]'s line and exit 2, nothing sent.
-fn needs_value(flag: &str) -> Exit {
+fn needs_value(form: &Form, args: &[OsString], flag: &str) -> Option<Exit> {
     let settings = match daemon::current() {
         Ok(s) => s,
         Err(e) => {
             out::stderr_line(&format!("Error: {e}"));
-            return Exit::Error;
+            return Some(Exit::Error);
         }
     };
-    if let Some(gate) = prelude::gate(&settings) {
-        return gate.stop();
-    }
-    out::stop_need_value(flag)
+    Some(stopped(form, args, &settings).unwrap_or_else(|| out::stop_need_value(flag)))
 }
 
 fn run_with(
+    form: &Form,
     args: &[OsString],
     ask: &Ask,
     workspace: &str,
@@ -291,8 +325,8 @@ fn run_with(
     target: Option<(remote::Base, String)>,
     mut settings: Settings,
 ) -> Exit {
-    if let Some(gate) = prelude::gate(&settings) {
-        return gate.stop();
+    if let Some(stop) = stopped(form, args, &settings) {
+        return stop;
     }
     if ask.workspace.is_empty() && ask.session.is_empty() {
         for line in USAGE {
@@ -305,12 +339,12 @@ fn run_with(
     // is a no-op).
     if token_stdin {
         if !token.is_empty() {
-            out::stderr_line(TOKEN_BOTH);
+            out::stderr_line(&format!("{}{TOKEN_BOTH}", form.name));
             return Exit::Usage;
         }
         let secret = crate::prompt::read_secret_stdin("Token: ");
         if secret.is_empty() {
-            out::stderr_line(TOKEN_NONE);
+            out::stderr_line(&format!("{}{TOKEN_NONE}", form.name));
             return Exit::Usage;
         }
         token = String::from_utf8_lossy(secret.expose()).into_owned();
@@ -350,7 +384,7 @@ fn run_with(
         Some(sock) => request_piped_bare(&mut client, &mut closing, &sock, &q),
         None => request_piped(&mut client, &mut closing, ENDPOINT, &[q.as_str()]),
     };
-    let exit = pipefail(piped.exit, reader(&piped.body).print());
+    let exit = pipefail(piped.exit, reader_as(form, &piped.body).print());
     closing.flush(&mut client, exit);
     exit
 }
@@ -384,8 +418,12 @@ fn request_piped_bare(client: &mut Client, closing: &mut Closing, sock: &Path, q
 /// The codes that are a refusal (exit 3).
 const REFUSALS: [&str; 3] = ["not_connected", "gated", "forbidden"];
 
-/// The shell's Python on the answer it reads.
+/// The shell's Python on the answer `k5 read` reads (`talk`'s too).
 pub fn reader(body: &[u8]) -> Shown {
+    reader_as(&SHORT, body)
+}
+
+fn reader_as(form: &Form, body: &[u8]) -> Shown {
     let raw = String::from_utf8_lossy(body);
     let Ok(data) = json::parse(&raw) else {
         let head: String = raw.chars().take(200).collect();
@@ -467,13 +505,10 @@ pub fn reader(body: &[u8]) -> Shown {
     let mut shown = Shown::out(stdout);
     // A `lines=` over the server's cap: its note, on stderr after the lines.
     if let Some(note @ Value::Str(_)) = get(pairs, "note") {
-        shown.stderr = format!("{NOTE}{}\n", py::str_of(note));
+        shown.stderr = format!("{}: {}\n", form.name, py::str_of(note));
     }
     shown
 }
-
-/// What the shell's Python puts before the server's note.
-pub const NOTE: &str = concat!(cli_name!(), " read: ");
 
 /// A one-code-point string, half of a surrogate pair too.
 fn code_point(cp: u32) -> Text {
@@ -502,8 +537,8 @@ mod tests {
     fn the_shell_s_lines() {
         let text = source("daemon-install.sh");
         let body = text
-            .split_once("cmd_read() {")
-            .expect("cmd_read in daemon-install.sh")
+            .split_once("_terminal_read_named() {")
+            .expect("_terminal_read_named in daemon-install.sh")
             .1;
         for shell in [
             r#"    local workspace="${1:-}""#,
@@ -526,7 +561,7 @@ mod tests {
         ] {
             assert!(
                 body.lines().any(|l| l == shell),
-                "cmd_read no longer has {shell:?}"
+                "_terminal_read_named no longer has {shell:?}"
             );
         }
         assert!(
@@ -567,7 +602,7 @@ mod tests {
     /// The shell's Python, its lines as `python3 -c` numbers them.
     #[test]
     fn the_python_s_lines() {
-        let lines = super::super::shell_python("daemon-install.sh", "cmd_read() {");
+        let lines = super::super::shell_python("daemon-install.sh", "_terminal_read_named() {");
         let line = |n: u32| lines[n as usize - 1].trim().to_string();
         assert_eq!(line(3), "raw = sys.stdin.read()");
         assert_eq!(line(7), "sys.stderr.write(raw[:200] + '\\n')");
@@ -589,7 +624,7 @@ mod tests {
         assert_eq!(line(22), "sys.stdout.flush()");
         assert_eq!(
             line(23),
-            crate::shell_words::of("sys.stderr.write('k2 read: ' + data['note'] + '\\n')")
+            "sys.stderr.write('$self: ' + data['note'] + '\\n')"
         );
         assert_eq!(lines.len(), 23);
     }
@@ -719,7 +754,7 @@ mod tests {
             f(r#"{"lines":["a"],"capped":{"asked":9000,"max":5000},"note":"capped at 5000 é"}"#),
             Shown {
                 stdout: "a\n".into(),
-                stderr: format!("{NOTE}capped at 5000 é\n"),
+                stderr: format!("{}: capped at 5000 é\n", SHORT.name),
                 exit: Exit::Ok
             }
         );

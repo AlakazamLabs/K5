@@ -9,8 +9,9 @@
 //! - `write`: a session id, a workspace's name (its path, its sessions,
 //!   a v2 one, the agent's), no live session, an agent name the shell's
 //!   Python can't read, no answer to the lookup.
-//! - `read`: the lines, an answer the Python can't read (asked again),
-//!   `--lines`, no answer.
+//! - `read` of an id: the lines, an answer the Python can't read (asked
+//!   again), `--lines`, no answer. Of a name or an address: `k5 read`'s
+//!   request and answers, the session's socket first.
 //! - `write`'s `--agent` with no value (one line, exit 2) and its bare
 //!   `--` before the message.
 //! - `engine [on|off]`: the switch read and set, every answer shape, a
@@ -436,7 +437,7 @@ fn read() {
         // covers: terminal read
         case(
             "the lines",
-            &["read", "t1"],
+            &["read", UUID],
             &[],
             vec![ok(r#"{"lines":["one","two é",3,null]}"#)],
             owner_and_port,
@@ -445,7 +446,7 @@ fn read() {
         ),
         case(
             "a read over the cap: the lines, then the note on stderr",
-            &["read", "t1", "--lines", "90000"],
+            &["read", UUID, "--lines", "90000"],
             &[],
             vec![ok(
                 r#"{"lines":["one"],"capped":{"asked":90000,"max":5000},"note":"lines capped at 5000 (asked 90000) é"}"#,
@@ -456,7 +457,7 @@ fn read() {
         ),
         case(
             "a note that isn't a string is not printed",
-            &["read", "t1"],
+            &["read", UUID],
             &[],
             vec![ok(r#"{"lines":["one"],"note":5}"#)],
             owner_and_port,
@@ -465,7 +466,7 @@ fn read() {
         ),
         case(
             "--lines, a word skipped",
-            &["read", "t1", "--x", "--lines", "5"],
+            &["read", UUID, "--x", "--lines", "5"],
             &[],
             vec![ok(r#"{"lines":"ab"}"#)],
             owner_and_port,
@@ -474,7 +475,7 @@ fn read() {
         ),
         case(
             "no lines",
-            &["read", "t1"],
+            &["read", UUID],
             &[],
             vec![Reply::Answer(404, r#"{"error":"no terminal"}"#.into())],
             owner_and_port,
@@ -483,7 +484,7 @@ fn read() {
         ),
         case(
             "an answer the Python can't read: asked again",
-            &["read", "t1"],
+            &["read", UUID],
             &[],
             vec![ok("raw text\n"), ok("raw text\n")],
             owner_and_port,
@@ -492,7 +493,7 @@ fn read() {
         ),
         case(
             "a list: asked again",
-            &["read", "t1"],
+            &["read", UUID],
             &[],
             vec![ok("[1]"), ok("[2]")],
             owner_and_port,
@@ -504,7 +505,7 @@ fn read() {
     if cfg!(target_os = "linux") {
         v.push(waited(case(
             "no answer: the line, then SIGPIPE",
-            &["read", "t1"],
+            &["read", UUID],
             &[],
             vec![Reply::Close],
             owner_and_port,
@@ -513,6 +514,54 @@ fn read() {
         )));
     }
     check(&rig, v);
+}
+
+/// `read` of a name or an address: `k5 read`'s request and answers (the
+/// same code, see read_parity.rs), with this command's name in its lines.
+#[test]
+fn read_by_name() {
+    let rig = Rig::new(VERB, "read-name");
+    let lines = r#"{"lines":["one","two é"]}"#;
+    let capped = r#"{"lines":["one"],"note":"lines capped at 5000 (asked 90000)"}"#;
+    let refused = r#"{"error":{"code":"not_connected","hint":"connect first"}}"#;
+    let v = vec![
+        case("a name", &["read", "bee"], &[], vec![ok(lines)], owner_and_port, 0, 1),
+        case("a sidecar's address", &["read", "bee/2"], &[], vec![ok(lines)], owner_and_port, 0, 1),
+        case("--lines and --agent", &["read", "bee ws", "--lines", "5", "--agent", "rev é"], &[], vec![ok(lines)], owner_and_port, 0, 1),
+        case("--session after a name", &["read", "bee", "--session", "s 1"], &[], vec![ok(lines)], owner_and_port, 0, 1),
+        case("a word nearly an id is a name", &["read", "0123abcd-0000-4000-8000-abcdef01234"], &[], vec![ok(lines)], owner_and_port, 0, 1),
+        case("an id and an agent, asked as an id", &["read", concat!("0123abcd-0000-4000-8000-abcdef012345", ":rev")], &[], vec![ok(lines)], owner_and_port, 0, 1),
+        case("an id in capitals, asked as an id", &["read", "0123ABCD-0000-4000-8000-ABCDEF012345"], &[], vec![ok(lines)], owner_and_port, 0, 1),
+        case("over the cap: the note names this command", &["read", "bee", "--lines", "90000"], &[], vec![ok(capped)], owner_and_port, 0, 1),
+        case("not connected: exit 3", &["read", "bee"], &[], vec![Reply::Answer(403, refused.into())], owner_and_port, 3, 1),
+        case("not JSON: exit 1, asked once", &["read", "bee"], &[], vec![ok("raw text\n")], owner_and_port, 1, 1),
+        case("--lines with no value", &["read", "bee", "--lines"], &[], vec![], owner_and_port, 2, 0),
+        case("--token-stdin and --token", &["read", "bee", "--token-stdin", "--token", "t"], &[], vec![], owner_and_port, 2, 0),
+        case("--token-stdin, nothing on stdin", &["read", "bee", "--token-stdin"], &[], vec![], owner_and_port, 2, 0),
+        shell(case("another server, no token for it", &["read", "bee@box.example"], &[], vec![], owner_and_port, 1, 0)),
+    ];
+    check(&rig, v);
+}
+
+/// In a session a name goes to the session's own socket first, with its
+/// passport; the owner token never goes, not even after "not served". With
+/// no passport nothing is sent.
+#[test]
+fn read_by_name_in_a_session() {
+    let rig = Rig::new(VERB, "read-cell");
+    let lines = r#"{"lines":["one"]}"#;
+    let in_session = |c: Case| Case { env: with_passport(&[("K2_HOOK_SOCK", "{sock}")]), ..c };
+    let not_served = Reply::Answer(404, r#"{"error":"route not served on cell socket"}"#.into());
+    for c in [
+        in_session(case("the session's socket", &["read", "bee/2"], &[], vec![ok(lines)], owner_and_port, 0, 1)),
+        in_session(case("not served there: TCP with the passport", &["read", "bee"], &[], vec![not_served, ok(lines)], owner_and_port, 0, 2)),
+    ] {
+        rig.check(&c);
+        let (_, sent) = rig.binary(&c, false);
+        assert!(sent[0].starts_with("[uds]\nGET /cli/terminal/read?workspace=bee"), "{}: {}", c.name, sent[0]);
+        assert!(sent.iter().all(|r| !r.contains(OWNER)), "{}: {sent:?}", c.name);
+    }
+    rig.check(&case("no passport: exit 3, nothing sent", &["read", "bee"], &[("K2_HOOK_SOCK", "{sock}")], vec![], owner_and_port, 3, 0));
 }
 
 /// Help on a line: the front hands it to the shell. `spawn` and `read`
@@ -564,8 +613,8 @@ fn help_on_a_line_is_the_shell_s() {
                 0,
             )),
             shell(case(
-                "read <id> --help: the usage, nothing sent",
-                &["read", "t1", "--help"],
+                "read <name> --help: the usage, nothing sent",
+                &["read", "bee", "--help"],
                 &[],
                 vec![],
                 owner_and_port,

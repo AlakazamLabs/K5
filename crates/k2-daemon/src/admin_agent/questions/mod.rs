@@ -7,7 +7,7 @@
 //!   or one of its sidecars), the admin agent is sent one message naming it
 //!   (`agent-handle/sidecar-handle`), [`told`]. The person sees "Needs you"
 //!   all the same.
-//! - `k5 read <address>` and `k5 terminal write <address>` are the ordinary
+//! - `k5 terminal read <address>` and `k5 terminal write <address>` are the ordinary
 //!   read and write; with the switch on they also reach the terminals of the
 //!   agents it manages ([`may_manage`]), from its own live main session.
 //!   Typing there waits for a person who typed in the last few seconds
