@@ -71,6 +71,12 @@ async function resolveMemberSession(scope: ServerScope, workspaceId: string): Pr
   return map[workspaceId] ?? PHASE_DORMANT
 }
 
+/** One session by its attach name: live, or not running. */
+async function lookUpSession(scope: ServerScope, agentName: string): Promise<TermPhase> {
+  const lookup = await daemonCliGet<{ sessionAlive: boolean; sessionId: string | null }>(scope, 'sessions/lookup-by-agent', { agent: agentName })
+  return lookup.sessionAlive && lookup.sessionId ? { kind: 'live', sessionId: lookup.sessionId } : PHASE_DORMANT
+}
+
 // ── The tile's view ──────────────────────────────────────────────────────
 
 /** This tile's view and its switch. A stale switch (made against another
@@ -199,8 +205,29 @@ export function DashboardAgentTile({
   view,
   addr,
   onAsleep,
+  activate = activateProject,
+  lookUp = false,
+  attachAgentName,
+  sessionName,
+  notRunning,
+  terminalComposeBar = true,
 }: {
+  /** false: no message box under the terminal (Thread and Chatter keep theirs). */
+  terminalComposeBar?: boolean
+  /** The attached session's own name, for the message box ("website · reviewer"). */
+  sessionName?: string | null
+  /** Said in place of "asleep" and Wake when the session isn't running
+   *  (default: asleep, with Wake). */
+  notRunning?: ReactNode
   workspaceId: string
+  /** The open/attach ⇒ activate gesture (default: this window's server's). */
+  activate?: (workspaceId: string) => void
+  /** Still checking: ask for the session here, once (default: the caller's
+   *  batch answers). */
+  lookUp?: boolean
+  /** Another of the agent's sessions to attach (a sidecar or a heartbeat
+   *  that asks); default its main chat. */
+  attachAgentName?: string
   /** The bar's "asleep" hint: told whenever the agent falls asleep or wakes. */
   onAsleep?: (asleep: boolean) => void
   /** null when the workspace left the project or was unregistered: the tile
@@ -245,11 +272,29 @@ export function DashboardAgentTile({
     onAsleep?.(phase.kind === 'dormant')
   }, [phase.kind, onAsleep])
 
+  // Asked for here (no batch around it): one lookup, of the session shown.
+  const attachName = attachAgentName ?? workspaceId
+  useEffect(() => {
+    if (!lookUp) return
+    let cancelled = false
+    lookUpSession(scope, attachName).then(
+      (next) => {
+        if (!cancelled) setPhase((prev) => (prev.kind === 'waking' ? prev : next))
+      },
+      (e) => {
+        if (!cancelled) setPhase({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [lookUp, scope, attachName])
+
   // A live attach means the client is watching: Active.
   useEffect(() => {
     if (phase.kind !== 'live') return
-    activateOnLiveSessionAttach(workspaceId, activateProject)
-  }, [phase.kind, workspaceId])
+    activateOnLiveSessionAttach(workspaceId, activate)
+  }, [phase.kind, workspaceId, activate])
 
   // Wake a dormant canonical session: activate, then ensure-pinned-chat
   // (without activate the reaper takes the chat PTY after ~15s).
@@ -259,7 +304,7 @@ export function DashboardAgentTile({
     setFailedWake(false)
     try {
       await wakeCanonicalMemberSession(workspaceId, projectPath, {
-        activateProject,
+        activateProject: activate,
         ensurePinnedChat: (project) => daemonCliPost(scope, 'workspace/ensure-pinned-chat', { project }),
       })
       setPhase({ kind: 'live' })
@@ -267,7 +312,7 @@ export function DashboardAgentTile({
       setFailedWake(true)
       setPhase({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
     }
-  }, [projectPath, workspaceId, scope])
+  }, [projectPath, workspaceId, scope, activate])
 
   // Try again on a failed read: the failure stays up with its button busy
   // ("Trying again…") until the read answers.
@@ -275,13 +320,13 @@ export function DashboardAgentTile({
   const retry = useCallback(async (): Promise<void> => {
     setRetrying(true)
     try {
-      const next = await resolveMemberSession(scope, workspaceId)
+      const next = attachAgentName ? await lookUpSession(scope, attachAgentName) : await resolveMemberSession(scope, workspaceId)
       setFailedWake(false)
       setPhase(next)
     } finally {
       setRetrying(false)
     }
-  }, [workspaceId, scope])
+  }, [workspaceId, scope, attachAgentName])
 
   if (!member || !projectPath) {
     return (
@@ -290,6 +335,8 @@ export function DashboardAgentTile({
       </TileState>
     )
   }
+
+  if (notRunning && phase.kind === 'dormant') return <TileHost view={view}>{notRunning}</TileHost>
 
   const heartbeats =
     view === 'heartbeats' ? (
@@ -338,20 +385,21 @@ export function DashboardAgentTile({
             addr={addr}
             conversationId={null}
             agentName={workspaceId}
-            displayName={name}
+            displayName={sessionName ? `${name} · ${sessionName}` : name}
             terminalRevealed={false}
             terminalRevealKey={null}
             projectPath={projectPath}
             viewSwitch
           >
             <TerminalPane
-              terminalId={`proj-dash:${dashboardId}:${workspaceId}`}
+              terminalId={attachAgentName ? `proj-dash:${dashboardId}:${workspaceId}:${attachAgentName}` : `proj-dash:${dashboardId}:${workspaceId}`}
               cwd={projectPath}
-              attachAgentName={workspaceId}
+              attachAgentName={attachName}
               sessionId={phase.kind === 'live' ? phase.sessionId : undefined}
               holdSpawn={phase.kind !== 'live'}
               syncSizeOnShow
               pauseHiddenPaint
+              terminalComposeBar={terminalComposeBar}
             />
           </PinnedSessionBody>
         </div>

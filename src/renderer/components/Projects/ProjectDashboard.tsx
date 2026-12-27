@@ -57,8 +57,6 @@
 // owner-or-admin gate on save-layout backstops all of it.
 
 import { PrimaryRoom } from '@/components/Room/PrimaryRoom'
-import { useAgentDisplayName } from '@/components/AgentPane/useAgentDisplayName'
-import { useRoom } from '@/components/Room/RoomContext'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { tryFocusPreferredInputInDashboardPane } from '@/lib/workspace-switch-focus'
@@ -69,21 +67,11 @@ import { useProjectGroupsStore } from '@/stores/project-groups'
 import { useToastStore } from '@/stores/toast'
 import { useWindowModeStore, noteViewerInteractionBlocked } from '@/stores/window-mode'
 import { activateOnLiveSessionAttach, resolveAllMemberSessions } from './wake-member-session'
-import {
-  DashboardAgentTile,
-  PHASE_CHECKING,
-  PHASE_DORMANT,
-  TilePicture,
-  TileViewMenu,
-  TileViewPicker,
-  useAgentTileAddr,
-  useTileView,
-  type TermPhase,
-} from './DashboardAgentTile'
+import { PHASE_CHECKING, PHASE_DORMANT, type TermPhase } from './DashboardAgentTile'
 import { TileState, TryAgain } from './TileState'
 import { EmptyDashboardState } from './ProjectStates'
 import { PaneChrome } from './PaneChrome'
-import { TileBarTools, tileToolsPlace } from './TileBarTools'
+import { ProjectAgentTile } from './AgentTileFrame'
 import {
   FileViewerPane,
   getFileCategory,
@@ -133,7 +121,6 @@ import {
 import {
   memberDefaultView,
   saveDashboardLayout,
-  type ProjectDefaultView,
   type ProjectGroupDashboard,
   type ProjectGroupMemberInfo,
   type ProjectGroupShow,
@@ -169,75 +156,6 @@ const lookupByAgentForDashboard: (
     { agent },
   )
   return { sessionAlive: lookup.sessionAlive, sessionId: lookup.sessionId }
-}
-
-// ── Agent tile (prd-projects-threads-v1 §3) ──────────────────────────────
-
-/** An agent tile: the bar with the agent's picture, the view picker and
- *  the view's bell and search (TileBarTools), over the view it picks
- *  (DashboardAgentTile). Viewers can switch views
- *  too: it changes nothing on the server. */
-function AgentTileFrame({
-  groupId,
-  defaultView,
-  workspaceId,
-  member,
-  dashboardId,
-  initialPhase,
-  title,
-  shortcutNum,
-  readOnly,
-  focused,
-  onClose,
-  onHeaderMouseDown,
-}: {
-  groupId: string
-  defaultView: ProjectDefaultView | undefined
-  workspaceId: string
-  member: ProjectGroupMemberInfo | null
-  dashboardId: string
-  initialPhase: TermPhase
-  title: string
-  shortcutNum?: number
-  readOnly: boolean
-  focused: boolean
-  onClose: () => void
-  onHeaderMouseDown: (e: React.MouseEvent) => void
-}): React.JSX.Element {
-  const [view, setView] = useTileView(groupId, workspaceId, defaultView)
-  const addr = useAgentTileAddr(workspaceId, member)
-  // The bar names the agent as its Thread header and the tile's body do
-  // (live on a rename); `title` is the project's snapshot until then.
-  const name = useAgentDisplayName(useRoom(), member?.path ?? null) ?? title
-  // "asleep" after the name (the owner's mockup), a moon when the bar is
-  // tight; the body reports it, a local wake included.
-  const [asleep, setAsleep] = useState(initialPhase.kind === 'dormant')
-  return (
-    <PaneChrome
-      title={name}
-      asleep={asleep}
-      shortcutNum={shortcutNum}
-      readOnly={readOnly}
-      focused={focused}
-      onClose={onClose}
-      onHeaderMouseDown={onHeaderMouseDown}
-      lead={<TilePicture name={name} addr={addr} />}
-      picker={<TileViewPicker view={view} onView={setView} />}
-      pickerCompact={<TileViewMenu view={view} onView={setView} />}
-      tools={member && tileToolsPlace(view) ? <TileBarTools view={view} workspaceId={workspaceId} name={name} /> : undefined}
-      tileView={view}
-    >
-      <DashboardAgentTile
-        workspaceId={workspaceId}
-        member={member}
-        dashboardId={dashboardId}
-        initialPhase={initialPhase}
-        view={view}
-        addr={addr}
-        onAsleep={setAsleep}
-      />
-    </PaneChrome>
-  )
 }
 
 // ── htmlDoc pane (#587 machinery: srcDoc sandbox + guarded poll) ─────────
@@ -981,7 +899,7 @@ export default function ProjectDashboard({
               >
                 {isTerminalPane(pane) ? (
                   <PrimaryRoom>
-                    <AgentTileFrame
+                    <ProjectAgentTile
                       groupId={show.id}
                       // 0302: the agent's own view for everyone, else the
                       // project's; a personal switch still wins (tile-view.ts).

@@ -323,6 +323,9 @@ export interface TerminalPaneProps {
    * editor's own Claude/Grok TUI.
    */
   showComposeBar?: boolean
+  /** false: no message box under the terminal itself; the Thread's box
+   *  stays (default true). */
+  terminalComposeBar?: boolean
   /** Pinned-chat background retention — hold the grid-WS while HIDDEN.
    *  Set only by the pinned canonical Chat pane (AgentChatPane,
    *  daemon-owned path) when its workspace is in the Active section, so
@@ -435,6 +438,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     sandbox,
     retainWhileHidden,
     showComposeBar = true,
+    terminalComposeBar = true,
     syncSizeOnShow = false,
     pauseHiddenPaint = false,
     holdSpawn = false,
@@ -3048,8 +3052,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // columns (SessionColumns.tsx); reported up when a body draws them.
   const phaseSessionId = 'sessionId' in phase && phase.sessionId ? phase.sessionId : ''
   const threadHandle = useMemo<TerminalThreadHandle>(
-    () => ({ sessionId: phaseSessionId, phaseKind: phase.kind, sendInput, readOnly: readOnlyRoom, showComposeBar }),
-    [phaseSessionId, phase.kind, sendInput, readOnlyRoom, showComposeBar],
+    () => ({ sessionId: phaseSessionId, phaseKind: phase.kind, sendInput, readOnly: readOnlyRoom, showComposeBar, terminalComposeBar }),
+    [phaseSessionId, phase.kind, sendInput, readOnlyRoom, showComposeBar, terminalComposeBar],
   )
   useReportTerminalThreadHandle(columnsHost, threadHandle)
 
@@ -5365,7 +5369,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // not to the PTY: a refresh respawns under a new sessionId.
   const composeDraftId = attachAgentName ?? `tab-${terminalId}`
   const composePty = (): React.ReactNode => {
-    if (!showComposeBar || !shouldShowTerminalComposeBar(phase)) return null
+    if (!showComposeBar || !terminalComposeBar || !shouldShowTerminalComposeBar(phase)) return null
     return (
       <TerminalComposeBar
         sessionId={sessionIdForCompose}
@@ -5771,7 +5775,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
        *  tab uses the overlay column above so DevTools/viewport shrinks
        *  chat + Message-the-agent together. Split keeps one bar per column.
        *  Chatter is mailbox-only — no compose under PTY or overlay. */}
-      {!showSplit && !showThreadOnly && !showChatterOnly && showComposeBar && shouldShowTerminalComposeBar(phase) && (
+      {!showSplit && !showThreadOnly && !showChatterOnly && showComposeBar && terminalComposeBar && shouldShowTerminalComposeBar(phase) && (
         <TerminalComposeBar
           sessionId={'sessionId' in phase && phase.sessionId ? phase.sessionId : ''}
           workspacePath={cwd}

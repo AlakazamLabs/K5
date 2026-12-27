@@ -100,6 +100,8 @@ export interface TerminalThreadHandle {
   /** A view-only room never types: no Stop. */
   readOnly: boolean
   showComposeBar: boolean
+  /** false: no box under the terminal itself (the Thread's box stays). */
+  terminalComposeBar?: boolean
 }
 
 interface SessionColumnsHost {
@@ -212,7 +214,7 @@ export function SessionColumns({
       sharedTerminal={
         <div className="flex-1 min-w-0 min-h-0 flex flex-col" data-testid="split-terminal-shared">
           <div className="flex-1 min-h-0" />
-          {compose('pty')}
+          {handle?.terminalComposeBar === false ? null : compose('pty')}
         </div>
       }
       renderView={(view: Exclude<SplitPaneView, 'terminal'>) => {

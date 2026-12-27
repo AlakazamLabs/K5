@@ -36,6 +36,8 @@ interface Entry {
   escape: () => boolean
   /** Whether a press outside cancels right now. */
   outside: () => boolean
+  /** Esc in a terminal inside it is the terminal's (`terminalEscape`). */
+  terminal: boolean
 }
 
 const stack: Entry[] = []
@@ -54,6 +56,9 @@ const OPEN_SETTING_MENU = '[data-setting-dropdown-menu]'
 /** The open right-click menu (ContextMenu; it sits outside the popup and keeps
  *  focus where it was, so only its box says it is open). */
 const OPEN_CONTEXT_MENU = '[data-context-menu]'
+
+/** A terminal's own box (TerminalPane). */
+const TERMINAL = '[data-terminal-container]'
 
 /** The last one opened that is in sight. */
 function topEntry(): Entry | undefined {
@@ -74,6 +79,8 @@ function onKeyDown(e: KeyboardEvent): void {
   // focus elsewhere in the popup: its own Esc listener claims this press.
   if (anchoredMenuOpen()) return
   if (leavesKeysTo(top.id, target)) return
+  // A terminal inside it that asked for Esc: an agent's question often wants it.
+  if (top.terminal && target instanceof Element && target.closest(TERMINAL) && target.closest(`[data-dialog-box="${top.id}"]`)) return
   e.preventDefault()
   e.stopImmediatePropagation()
   // Held down since before this was on top: that press was for what closed first.
@@ -142,6 +149,10 @@ export interface DialogCancelOptions {
   stepsAside?: true
   /** 'own': the popup looks after the cursor and Enter itself (a Garden sheet). */
   keys?: 'own'
+  /** Esc with the cursor in a terminal inside it goes to the terminal (an
+   *  agent's question often wants Esc); the × and a press outside still
+   *  close it, and Esc anywhere else in it. */
+  terminalEscape?: true
 }
 
 export function useDialogCancel(
@@ -169,6 +180,7 @@ export function useDialogCancel(
       cancel: () => latest.current?.(),
       escape: () => (latest.current ? (escape.current?.() ?? false) : false),
       outside: () => pressOutside.current,
+      terminal: first.current.terminalEscape === true,
     }
     stack.push(entry)
     const box = (): HTMLElement | null => document.querySelector(`[data-dialog-box="${entry.id}"]`)

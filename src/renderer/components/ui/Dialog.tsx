@@ -55,6 +55,8 @@ export interface DialogFrameProps extends React.HTMLAttributes<HTMLDivElement> {
   cancelOnPressOutside?: boolean
   /** See `DialogCancelOptions.asked`. */
   asked?: DialogCancelOptions['asked']
+  /** See `DialogCancelOptions.terminalEscape`. */
+  terminalEscape?: true
   /** See `DialogCancelOptions.dim`. */
   dim?: false
   /** `inline`: the caller puts `<DialogCloseButton>` in its own header, so
@@ -81,12 +83,13 @@ export function DialogFrame({
   cancelOnPressOutside = true,
   asked,
   dim,
+  terminalEscape,
   closeButton = 'corner',
   ...rest
 }: DialogFrameProps): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   useBrowserOverlay({ active: true, ref, kind: 'modal' })
-  const cancel = useDialogCancel(onCancel, cancelHeld, { pressOutside: cancelOnPressOutside, asked, dim })
+  const cancel = useDialogCancel(onCancel, cancelHeld, { pressOutside: cancelOnPressOutside, asked, dim, terminalEscape })
   return (
     <div
       ref={ref}
