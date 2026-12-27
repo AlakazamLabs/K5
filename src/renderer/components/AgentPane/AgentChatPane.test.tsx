@@ -350,6 +350,64 @@ describe('#683 daemon-owned path — refresh & switch issue forceRespawn', () =>
   })
 })
 
+// While no agent may start after an update the server refuses a restart and
+// ends nothing: the terminal stays, with the server's sentence above it.
+describe('a refused refresh or switch keeps the running session on screen', () => {
+  const LINE = "This server isn't ready to start agents yet; running sessions go on."
+  const answer = h.daemonCliPost.getMockImplementation()!
+  afterEach(() => {
+    h.daemonCliPost.mockImplementation(answer)
+  })
+  const refuse = (): void => {
+    h.daemonCliPost.mockImplementation(async (route: string, body?: unknown) => {
+      if (route === 'workspace/ensure-pinned-chat' && (body as { forceRespawn?: boolean } | undefined)?.forceRespawn) throw new Error(LINE)
+      return answer(route, body)
+    })
+  }
+  const shown = async (): Promise<void> => {
+    expect((await screen.findByTestId('chat-refresh-error')).textContent).toBe(LINE)
+    expect(screen.getByTestId('terminal-pane').dataset).toMatchObject({ sessionid: 'sess-1', hold: 'false' })
+    expect(screen.queryByText('Chat session failed to start')).toBeNull()
+    expect(screen.queryByText('Retry')).toBeNull()
+  }
+
+  it('refresh: the same session, and the line goes with the next one', async () => {
+    renderInRoom(room, <AgentChatPane agentName="agent" projectPath="/ws" />)
+    await waitFor(() => expect(screen.getByTestId('terminal-pane').dataset.hold).toBe('false'))
+    refuse()
+    fireEvent.click(screen.getByLabelText('Refresh chat session'))
+    await shown()
+
+    h.daemonCliPost.mockImplementation(answer)
+    fireEvent.click(screen.getByLabelText('Refresh chat session'))
+    await waitFor(() => expect(screen.queryByTestId('chat-refresh-error')).toBeNull())
+    await waitFor(() => expect(screen.getByTestId('terminal-pane').dataset.hold).toBe('false'))
+  })
+
+  it('refresh that did end the session: the error with Retry, as before', async () => {
+    renderInRoom(room, <AgentChatPane agentName="agent" projectPath="/ws" />)
+    await waitFor(() => expect(screen.getByTestId('terminal-pane').dataset.hold).toBe('false'))
+    refuse()
+    h.alive.value = false
+    fireEvent.click(screen.getByLabelText('Refresh chat session'))
+    await waitFor(() => expect(screen.queryByText('Chat session failed to start')).not.toBeNull())
+    expect(screen.queryByTestId('chat-refresh-error')).toBeNull()
+  })
+
+  it.each(['the pick itself', 'the restart after it'])('switch refused at %s', async (at) => {
+    h.daemonCliGet.mockImplementation(async (route: string): Promise<unknown> =>
+      route === 'chat/list' ? [{ sessionId: 'other-sess', title: 'Older chat', timestamp: 2, messageCount: 3, provider: 'claude' }] : undefined)
+    renderInRoom(room, <AgentChatPane agentName="agent" projectPath="/ws" />)
+    await waitFor(() => expect(screen.getByTestId('terminal-pane').dataset.hold).toBe('false'))
+    if (at === 'the pick itself') h.setChatSession.mockRejectedValueOnce(new Error(LINE))
+    else refuse()
+    fireEvent.click(screen.getByLabelText('Switch Primary session'))
+    await waitFor(() => expect(screen.queryByText('Older chat')).not.toBeNull())
+    fireEvent.click(screen.getByText('Older chat'))
+    await shown()
+  })
+})
+
 describe('guard: the Switch Primary session menu floats on the shared menu layer', () => {
   it('portals to the page, fixed, outside the header (floating Thread buttons never cover it), and Escape closes it', async () => {
     h.daemonCliGet.mockImplementation(async (route: string): Promise<unknown> => {

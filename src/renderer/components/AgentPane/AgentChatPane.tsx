@@ -878,6 +878,8 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
   // only when it is shown.
   const [wokeWhileAsleep, setWokeWhileAsleep] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  // Why the last refresh or switch was refused while the session runs on.
+  const [refreshError, setRefreshError] = useState<string | null>(null)
   // Bumped to force TerminalPane to re-attach (remount) after a daemon
   // respawn (refresh / dropdown switch / SessionAdded). The daemon kills
   // the old PTY + spawns a new one under the same key; a fresh TerminalPane
@@ -894,6 +896,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
   // switch, continue, a retry) gives way to a fresh held one at once, beside
   // the same Thread; when the ensure answers, that pane attaches.
   const beginEnsure = useCallback((): void => {
+    setRefreshError(null)
     setPhase({ kind: 'ensuring' })
     if (releasedNonceRef.current === attachNonceRef.current) setAttachNonce((n) => n + 1)
   }, [])
@@ -1033,7 +1036,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
   // SessionAdded broadcast re-attaches; but we also adopt the ensure
   // RESPONSE directly so a cold mount renders without waiting for the WS.
   const ensure = useCallback(
-    async (forceRespawn: boolean, explicitSelection = false): Promise<void> => {
+    async (forceRespawn: boolean, explicitSelection = false, before?: Phase): Promise<void> => {
       // Home M4: a view-only room never find-or-spawns the pinned chat on
       // its server. It looks the live canonical session up and attaches
       // (TerminalPane posts attach_only); none live ⇒ the idle state.
@@ -1099,6 +1102,13 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
           httpStatusOf(err) ?? 0,
           JSON.stringify((err as { body?: unknown } | null)?.body ?? null),
         )
+        // Refused with nothing ended (no agent may start yet, …): the session
+        // shown before runs on, so it stays shown and the reason goes above it.
+        if (before?.kind === 'ready' && trustRefusal === null && (await sessionRunsOn(room.scope, projectId, before.sessionId))) {
+          setPhase(before)
+          setRefreshError(err instanceof Error && err.message ? err.message : 'Refresh failed')
+          return
+        }
         setPhase({
           kind: 'error',
           message: trustRefusal ?? (err instanceof Error ? err.message : String(err)),
@@ -1275,6 +1285,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
         // 1–3s and reset the tab icon/label (the flicker). When the session
         // id matches what we're attached to, do nothing.
         if (event.session_id === attachedSessionIdRef.current) return
+        setRefreshError(null)
         // Only a pane that has attached needs a remount for the new session.
         // A held one (the first ensure's own spawn heard before its answer,
         // or an asleep agent woken) attaches when it lets go.
@@ -1338,8 +1349,9 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
     freshHoldProviderIdRef.current = null
     discoveryGenRef.current += 1
     setRefreshing(true)
+    const before = phaseRef.current
     beginEnsure()
-    await ensure(true)
+    await ensure(true, false, before)
     setRefreshing(false)
   }, [refreshing, ensure])
 
@@ -1356,6 +1368,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
       freshHoldProviderIdRef.current = null
       discoveryGenRef.current += 1
       setRefreshing(true)
+      const before = phaseRef.current
       beginEnsure()
       try {
         // HOST-AWARE persist of the pinned session (same client the legacy
@@ -1367,6 +1380,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
         setRefreshing(false)
         // Re-ensure so we don't strand the pane in `ensuring`.
         void ensure(false)
+        setRefreshError(err instanceof Error && err.message ? err.message : 'Switch failed')
         return
       }
       // Match the legacy path: stamp layout so offline restore matches the
@@ -1380,7 +1394,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
       // session and never silently reverts to the newest on-disk session.
       // ensure() sets phase=error if the chosen session is gone on disk
       // (the daemon returns an Err) rather than swapping to a different one.
-      await ensure(true, true)
+      await ensure(true, true, before)
       setRefreshing(false)
     },
     [canonicalSessionId, projectPath, ensure, agentName, projectId],
@@ -1646,6 +1660,17 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
     {continueDialog}
     <div ref={containerRef} className="relative h-full flex flex-col bg-[var(--color-bg)] overflow-hidden">
       {header}
+      {refreshError && phase.kind === 'ready' ? (
+        <p
+          role="alert"
+          data-testid="chat-refresh-error"
+          className={`px-3 py-1 text-xs text-[var(--color-status-error,var(--color-text-muted))] ${
+            viewTab === 'thread' || viewTab === 'chatter' ? 'thread-float-note' : ''
+          }`}
+        >
+          {viewTab === 'thread' || viewTab === 'chatter' ? <span {...floatProps(true, 'note')}>{refreshError}</span> : refreshError}
+        </p>
+      ) : null}
       <PinnedSessionBody
         splitFloats={splitFloats}
         viewTab={viewTab}
@@ -1696,6 +1721,16 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
     </div>
     </>
   )
+}
+
+/** Does the server still run `sessionId` for this agent? Not knowing: no. */
+async function sessionRunsOn(scope: ServerScope, agentName: string, sessionId: string): Promise<boolean> {
+  try {
+    const r = await daemonCliGet<{ sessionId?: unknown; sessionAlive?: unknown }>(scope, 'sessions/lookup-by-agent', { agent: agentName })
+    return r?.sessionAlive === true && r.sessionId === sessionId
+  } catch {
+    return false
+  }
 }
 
 /** The terminal's place while the agent sleeps (Thread or Chatter view). */
