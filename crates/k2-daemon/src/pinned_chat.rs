@@ -236,6 +236,11 @@ fn ensure_pinned_chat_inner(
     let project_id = lookup_project_id(project_path)
         .ok_or_else(|| format!("project not registered: {project_path}"))?;
     let canonical_key = canonical_key_for(&project_id);
+    // The resolvers below save a new chat's id, or drop the old one's: not for
+    // a start that will be refused.
+    if let Some(line) = crate::agent_isolation::refused_while_not_yet(&canonical_key, force_respawn) {
+        return Err(line);
+    }
 
     // 2. Resolve argv. The normal path resumes or converges. The fresh
     //    path (`fresh_provider`) never does: premint or bare preset args
@@ -298,9 +303,6 @@ fn ensure_pinned_chat_inner(
                 "pinned_chat",
             ) {
                 return Err(format!("spawn failed: {}", r.to_error_string()));
-            }
-            if let Some(line) = crate::agent_isolation::keep_while_not_yet(&existing) {
-                return Err(line);
             }
             log_debug!(
                 "[daemon/pinned-chat] force_respawn: unregistering live canonical_key={} (session={})",
@@ -605,6 +607,13 @@ pub fn handle_ensure_pinned_chat(body: &[u8]) -> HandlerResult {
             status: "400 Bad Request",
             body: r#"{"error":"harness cannot be combined with freshProvider or explicitSelection"}"#.into(),
         };
+    }
+    // Nor is a harness saved for a start that will be refused.
+    let refused = lookup_project_id(&req.project)
+        .filter(|_| fresh.is_some() || harness.is_some())
+        .and_then(|id| crate::agent_isolation::refused_while_not_yet(&canonical_key_for(&id), fresh.is_some()));
+    if let Some(line) = refused {
+        return HandlerResult { status: "400 Bad Request", body: serde_json::json!({ "error": line }).to_string() };
     }
     // Steward M1: a harness picked here chooses the preset
     // (`agent_runtime_choice`: an agent's pick is never the owner's).

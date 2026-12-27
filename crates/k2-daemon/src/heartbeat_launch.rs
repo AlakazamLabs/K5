@@ -963,6 +963,10 @@ fn run_fresh_fire(
                 crate::hb_stale::check_live(project_id, &key, &live, hb.last_session_id.as_deref())
             }),
     };
+    // Its saved conversation goes only for a start that can happen.
+    if let Some(line) = crate::agent_isolation::refused_while_not_yet(&key, stale.is_some()) {
+        return record_fire_failure(project_id, agent_name, hb, &format!("fresh fire spawn failed: {line}"));
+    }
     if stale.is_some() {
         // The replacement never resumes the stale conversation.
         let db = k2_core::db::shared();

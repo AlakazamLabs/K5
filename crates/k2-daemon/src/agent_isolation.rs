@@ -466,6 +466,14 @@ pub fn keep_while_not_yet(session: &k2_core::terminal::DaemonPtySession) -> Opti
     (agent_cgroup::not_yet().is_some() && session.is_child_alive()).then(agent_cgroup::not_yet_line)
 }
 
+/// Asked before anything saved is changed for a start under `key`: while no
+/// agent may start, a start that replaces what runs there (`replaces`), or finds
+/// nothing running, will be refused. `Some`: what the person reads.
+pub fn refused_while_not_yet(key: &str, replaces: bool) -> Option<String> {
+    let runs = || crate::v2_session_map::lookup_by_agent_name(key).is_some_and(|s| s.is_child_alive());
+    (agent_cgroup::not_yet().is_some() && (replaces || !runs())).then(agent_cgroup::not_yet_line)
+}
+
 /// [`identity_lost`]'s decision (pure, for tests).
 pub fn identity_lost_for(ws: &str, root_placed: bool, scoped: bool, peer: &PeerAgent) -> Option<String> {
     if matches!(peer, PeerAgent::Unknown { .. }) {

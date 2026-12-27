@@ -123,6 +123,38 @@ fn the_own_workspace_doors_record_who_chose() {
     assert!(owner_chose(&id), "a refused pin records nothing");
 }
 
+/// A new chat, or a first one, that can't start yet: neither whose choice the
+/// harness is nor the harness itself is saved for it.
+#[test]
+fn a_harness_for_a_start_that_is_refused_is_not_saved() {
+    struct Closed;
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            k2_core::agent_cgroup::set_not_yet(None);
+        }
+    }
+    let home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    k2_core::db::init_for_tests();
+    let (id, path) = workspace(home.path(), "m1wait");
+    let saved = || -> Option<String> { k2_core::db::shared().lock().query_row("SELECT default_agent FROM projects WHERE id = ?1", [&id], |r| r.get(0)).expect("row") };
+    let before = saved();
+    assert!(owner_chose(&id));
+
+    k2_core::agent_cgroup::set_not_yet(Some(k2_core::agent_cgroup::NotYet { since: 1, why: "test".into(), unit: "k2-daemon.service".into() }));
+    let _closed = Closed;
+    let line = k2_core::agent_cgroup::not_yet_line();
+    let body = json!({ "project": path, "freshProvider": "claude" }).to_string();
+    let r = crate::own_workspace_routes::serve("/cli/workspace/ensure-pinned-chat", true, &HashMap::new(), body.as_bytes(), &passport(&id));
+    assert!(r.status != "200 OK" && r.body.contains(&line), "{} {}", r.status, r.body);
+    assert!(owner_chose(&id), "the agent's refused start marks nothing");
+
+    let body = json!({ "project": path, "harness": "claude" }).to_string();
+    let r = crate::pinned_chat::handle_ensure_pinned_chat(body.as_bytes());
+    assert!(r.status != "200 OK" && r.body.contains(&line), "{} {}", r.status, r.body);
+    assert_eq!(saved(), before);
+}
+
 #[test]
 fn a_bad_default_model_is_refused_for_everyone() {
     let home = crate::test_support::TempHome::new();

@@ -349,6 +349,52 @@ async fn a_restart_keeps_the_main_chat_running_while_no_agent_may_start() {
     v2_session_map::clear_for_tests();
 }
 
+/// "Continue in a new chat" while no agent may start: the saved chat is still
+/// the saved one, for a CLI that is given its new id and for one that makes its
+/// own; also when nothing runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_new_chat_leaves_the_saved_one_in_the_database() {
+    let _g = lock();
+    init_for_tests();
+    v2_session_map::clear_for_tests();
+    let _home = HomeGuard::new("not-yet-fresh");
+    let _shim = install_claude_shim();
+    let ws = "pinned-not-yet-fresh-ws";
+    let project = setup_project(ws, "not-yet-fresh");
+    let path = project.to_string_lossy().into_owned();
+    let source = "bbbbbbbb-1111-2222-3333-ffffffffffff";
+    write_on_disk_session(&path, source);
+    set_saved_session_id(ws, source);
+    let fresh = |provider: &str| {
+        let body = serde_json::json!({ "project": path, "freshProvider": provider }).to_string();
+        k2_daemon::pinned_chat::handle_ensure_pinned_chat(body.as_bytes())
+    };
+    let saved = || (saved_session_id(ws), saved_harness(ws));
+    let before = saved();
+    assert_eq!(before.0.as_deref(), Some(source));
+
+    for running in [false, true] {
+        let first = running.then(|| ensure_pinned_chat(&path, false, false).expect("its chat runs").session_id);
+        let _closed = NotYetHere::new();
+        for provider in ["claude", "codex"] {
+            let r = fresh(provider);
+            assert!(r.status != "200 OK" && r.body.contains(&k2_core::agent_cgroup::not_yet_line()), "{provider}: {} {}", r.status, r.body);
+            assert_eq!(saved(), before, "{provider}, running: {running}");
+            // `agent refresh` and `agent harness` come in here.
+            let e = k2_daemon::pinned_chat::ensure_pinned_chat_fresh(&path, provider).err().expect("refused");
+            assert_eq!(e, k2_core::agent_cgroup::not_yet_line());
+            assert_eq!(saved(), before, "{provider}, running: {running}, without the route");
+        }
+        let live = v2_session_map::lookup_by_agent_name(ws).map(|s| (s.session_id.to_string(), s.is_child_alive()));
+        assert_eq!(live, first.map(|id| (id, true)));
+    }
+
+    let r = fresh("claude");
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_ne!(saved().0.as_deref(), Some(source), "and afterwards a new one, as ever");
+    v2_session_map::clear_for_tests();
+}
+
 /// A session of another program under the main chat's key goes on running,
 /// whichever door asks for the chat while no agent may start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

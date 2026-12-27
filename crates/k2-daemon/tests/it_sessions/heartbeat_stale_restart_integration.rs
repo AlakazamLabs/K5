@@ -301,6 +301,40 @@ async fn a_reuse_is_recorded_truthfully_and_saves_no_made_up_id() {
     v2_session_map::clear_for_tests();
 }
 
+/// A schedule whose session is stuck comes due while no agent may start: the
+/// run fails, and the session and its saved conversation stay as they are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stuck_session_keeps_its_saved_conversation_while_no_agent_may_start() {
+    struct Closed;
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            k2_core::agent_cgroup::set_not_yet(None);
+        }
+    }
+    let _g = lock();
+    init_for_tests();
+    v2_session_map::clear_for_tests();
+    let env = Env::new();
+    let ws = "hb-stale-ws-not-yet";
+    let project = setup_project(ws);
+    write_primary_agent(&project, "manager");
+    seed_heartbeat(&project, ws, "default");
+    let path = project.to_string_lossy().into_owned();
+    let (t1, conv) = first_fire(&path, ws, "default");
+    write_limit_transcript(&env.claude_home, &conv);
+
+    k2_core::agent_cgroup::set_not_yet(Some(k2_core::agent_cgroup::NotYet { since: 1, why: "test".into(), unit: "k2-daemon.service".into() }));
+    let closed = Closed;
+    let r = k2_daemon::heartbeat_launch::smart_launch(&path, "default");
+    assert_eq!(r["success"], false, "{r}");
+    let why = latest_fire(ws, "default").reason.unwrap_or_default();
+    assert!(why.contains(&k2_core::agent_cgroup::not_yet_line()), "{why}");
+    assert_eq!(row(ws, "default").last_session_id.as_deref(), Some(conv.as_str()));
+    assert!(alive(&t1), "it runs on");
+    drop(closed);
+    v2_session_map::clear_for_tests();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_session_stops_the_live_session_and_clears_the_saved_id() {
     let _g = lock();
