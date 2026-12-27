@@ -16,6 +16,7 @@ pub fn uds_eligible(endpoint: &str) -> bool {
         "/cli/folder-trust/status",
         "/cli/folder-trust/request",
         "/cli/terminal/read",
+        "/cli/terminal/write",
         "/cli/domains",
         "/cli/domains/names",
         "/cli/domains/names/remove",

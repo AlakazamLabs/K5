@@ -20,15 +20,16 @@
 //!    `--agent` with no word after it is `Error: --agent takes a value`,
 //!    exit 2, after the session checks and with nothing sent; one bare
 //!    `--` before the message is dropped. A session id
-//!    (any line of the word a UUID) goes as it is; else
+//!    (any line of the word a UUID) goes as it is; a name or an address
+//!    without `--agent` goes as `workspace=`, and the server resolves it, as
+//!    for `read`; with `--agent`,
 //!    `resolve_write_session_id`: `/cli/workspace/resolve` for the path,
 //!    `/cli/sessions/list-for-workspace` for its sessions (a v2 one first,
 //!    the agent's when named), each read by the shell's Python with its
 //!    errors thrown away. No session is one line, exit 1. Then
-//!    `cli_request_post /cli/terminal/write`, printed as it came. Handed
-//!    to the shell: a target that is no session id without `--agent` (the
-//!    server resolves it, as `read` does), and `--keys`, `--no-submit` or
-//!    `--why` anywhere before a leading `--`.
+//!    `cli_send cli_request_post /cli/terminal/write` (the session's cell
+//!    socket first), printed as it came. Handed to the shell: `--keys`,
+//!    `--no-submit` or `--why` anywhere before a leading `--`.
 //! 5. `read`: anything but a terminal's id ([`is_terminal_id`]) is
 //!    [`super::read`]'s, which answers `k5 read` too. `read <id> [--lines N]`:
 //!    `cli_request /cli/terminal/read` on the left
@@ -213,11 +214,10 @@ pub fn parse(words: &[&str]) -> Option<Ask> {
                 agent = (*v).to_string();
                 more = &more[2..];
             }
-            // An address without --agent (the server resolves it, as for
-            // `read`), and keys, no Enter or a reason before or after the
-            // message: the shell's.
+            // Keys, no Enter or a reason before or after the message: the
+            // shell's.
             let flagged = more.first() != Some(&"--") && more.iter().any(|w| matches!(*w, "--keys" | "--no-submit" | "--why"));
-            if (agent.is_empty() && !is_uuid(&target)) || flagged {
+            if flagged {
                 return None;
             }
             if more.first() == Some(&"--") {
@@ -587,8 +587,10 @@ fn write(
     agent: &str,
     message: &str,
 ) -> Exit {
-    let id = if is_uuid(target) {
-        target.to_string()
+    let to = if is_uuid(target) {
+        format!("id={}", quote(target))
+    } else if agent.is_empty() {
+        format!("workspace={}", quote(target))
     } else {
         let body = quiet_get(client, closing, RESOLVE, &format!("q={}", quote(target)));
         let mut path = resolved_path(&body);
@@ -598,21 +600,30 @@ fn write(
         let body = quiet_get(client, closing, SESSIONS, &format!("path={}", quote(&path)));
         let sid = session_id(&body, agent);
         if sid.is_empty() {
-            let named = if agent.is_empty() {
-                String::new()
-            } else {
-                format!(" agent '{agent}'")
-            };
             out::stderr_line(&format!(
-                "Error: no live session for workspace '{target}'{named} \u{2014} it may be asleep (check '{} sessions live {target}')",
+                "Error: no live session for workspace '{target}' agent '{agent}' \u{2014} it may be asleep (check '{} sessions live {target}')",
                 k2_client::brand::CLI_NAME
             ));
             return Exit::Error;
         }
-        sid
+        format!("id={}", quote(&sid))
     };
-    let q = format!("id={}&message={}", quote(&id), quote(message));
-    printed(client, closing, WRITE, Call::RequestPost(&[q.as_str()]))
+    let q = format!("{to}&message={}", quote(message));
+    let passport = client.passport().is_some();
+    match client.send(WRITE, Call::RequestPost(&[q.as_str()])) {
+        Ok(r) => {
+            closing.answer(&r, passport);
+            match out::write_flushed(&mut std::io::stdout().lock(), &super::piped_body(&r)) {
+                Ok(()) => Exit::Ok,
+                Err(e) => out::after_stdout_error(&e),
+            }
+        }
+        Err(e @ (Error::NoAnswer(_) | Error::MaybeApplied { .. } | Error::NoOwnerInSession { .. })) => {
+            out::stderr_line(&e.to_string());
+            Exit::Error
+        }
+        Err(e) => Exit::from_curl(e.curl_code()),
+    }
 }
 
 /// A call whose answer the shell prints as it came (`printf '%s' "$out"`:
@@ -757,15 +768,18 @@ mod tests {
             })
         );
         for shells in [
-            &["write", "bee/2", "1"][..],
-            &["write", "bee", "1"],
-            &["write", ID, "--keys", "down,enter"],
+            &["write", ID, "--keys", "down,enter"][..],
+            &["write", "bee/2", "--why", "its task", "1"],
             &["write", "ws", "--agent", "a", "--no-submit", "1"],
             &["write", ID, "--why", "its task", "yes"],
             &["write", ID, "1", "--why", "its task"],
         ] {
             assert_eq!(parse(shells), None, "{shells:?}: the shell's");
         }
+        assert_eq!(
+            parse(&["write", "bee/2", "1"]),
+            Some(Ask::Write { target: "bee/2".into(), agent: String::new(), message: "1".into() })
+        );
         assert_eq!(
             parse(&["write", ID, "--", "--why", "x"]),
             Some(Ask::Write { target: ID.into(), agent: String::new(), message: "--why x".into() })

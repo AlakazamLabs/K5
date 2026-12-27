@@ -6,8 +6,9 @@
 //! - The `sessions-spawn` tool's session rule (no passport: exit 3).
 //! - `spawn`: its words, every answer shape, a refusal (exit 3 and the
 //!   closing line), no body, no answer.
-//! - `write`: a session id, a workspace's name (its path, its sessions,
-//!   a v2 one, the agent's), no live session, an agent name the shell's
+//! - `write`: a session id, a name or an address (the server resolves it),
+//!   a name with `--agent` (its path, its sessions, a v2 one, the agent's),
+//!   the session's socket first, no live session, an agent name the shell's
 //!   Python can't read, no answer to the lookup.
 //! - `read` of an id: the lines, an answer the Python can't read (asked
 //!   again), `--lines`, no answer. Of a name or an address: `k5 read`'s
@@ -248,11 +249,29 @@ fn write() {
                 "a workspace",
                 &["write", "acme", "hi é"],
                 &[],
-                vec![resolved.clone(), sessions.clone(), ok("written\n")],
+                vec![ok("written\n")],
                 owner_and_port,
                 0,
-                3,
+                1,
             ),
+            case(
+                "a sidecar's address, -- before the message",
+                &["write", "acme/2", "--", "--why", "x"],
+                &[],
+                vec![ok("{}")],
+                owner_and_port,
+                0,
+                1,
+            ),
+            shell(case(
+                "a name and a reason",
+                &["write", "acme", "--why", "its task", "hi"],
+                &[],
+                vec![ok("{}")],
+                owner_and_port,
+                0,
+                1,
+            )),
             case(
                 "a workspace and its agent",
                 &["write", "acme", "--agent", "qa", "hi"],
@@ -331,7 +350,7 @@ fn write() {
             ),
             case(
                 "no path: the name as it is",
-                &["write", "acme", "hi"],
+                &["write", "acme", "--agent", "qa", "hi"],
                 &[],
                 vec![ok("not json"), ok(r#"[{"sessionId":7}]"#), ok("{}")],
                 owner_and_port,
@@ -349,7 +368,7 @@ fn write() {
             ),
             case(
                 "sessions that are not objects",
-                &["write", "acme", "hi"],
+                &["write", "acme", "--agent", "qa", "hi"],
                 &[],
                 vec![resolved.clone(), ok("[1]")],
                 owner_and_port,
@@ -419,7 +438,7 @@ fn write() {
             &rig,
             vec![case(
                 "no answer to the lookup: nothing shown",
-                &["write", "acme", "hi"],
+                &["write", "acme", "--agent", "qa", "hi"],
                 &[],
                 vec![Reply::Close],
                 owner_and_port,
@@ -514,6 +533,27 @@ fn read() {
         )));
     }
     check(&rig, v);
+}
+
+/// In a session a write goes to the session's own socket first, by an id
+/// and by a name; over TCP only when the socket doesn't serve it, with the
+/// passport. One that may have run is never sent again.
+#[test]
+fn write_in_a_session() {
+    let rig = Rig::new(VERB, "write-cell");
+    let in_session = |c: Case| Case { env: with_passport(&[("K2_HOOK_SOCK", "{sock}")]), ..c };
+    let not_served = Reply::Answer(404, r#"{"error":"route not served on cell socket"}"#.into());
+    for c in [
+        in_session(case("a name", &["write", "bee/2", "hi"], &[], vec![ok("{}\n")], owner_and_port, 0, 1)),
+        in_session(case("an id", &["write", UUID, "hi"], &[], vec![ok("{}")], owner_and_port, 0, 1)),
+        in_session(case("not served there: TCP with the passport", &["write", "bee", "hi"], &[], vec![not_served, ok("{}")], owner_and_port, 0, 2)),
+        waited(in_session(case("no answer there: said, not sent again", &["write", "bee", "hi"], &[], vec![Reply::Close], owner_and_port, 1, 1))),
+    ] {
+        rig.check(&c);
+        let (_, sent) = rig.binary(&c, false);
+        assert!(sent[0].starts_with("[uds]\nPOST /cli/terminal/write?"), "{}: {}", c.name, sent[0]);
+        assert!(sent.iter().all(|r| !r.contains(OWNER)), "{}: {sent:?}", c.name);
+    }
 }
 
 /// `read` of a name or an address: `k5 read`'s request and answers (the
