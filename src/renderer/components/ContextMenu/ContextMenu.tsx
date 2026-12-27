@@ -3,9 +3,8 @@ import { FLOAT_CLEAR, floatMaterial, MENU_LIST, MENU_ROW } from '@/components/ui
 import { BetaTag, Tag } from '@/components/ui/Tag'
 import { KeyCombo } from '@/components/KeySymbol'
 import { useBrowserOverlay } from '@/lib/browser-overlay'
-import { cssViewport } from '@/lib/app-zoom'
+import { boxScale, cssViewport } from '@/lib/app-zoom'
 import {
-  clientToCssPx,
   isSelectableItem,
   useContextMenuStore,
   type ContextMenuItemDef,
@@ -277,6 +276,7 @@ export default function ContextMenu(): React.JSX.Element | null {
   const items = useContextMenuStore((s) => s.items)
   const look = useContextMenuStore((s) => s.look)
   const bounds = useContextMenuStore((s) => s.bounds)
+  const above = useContextMenuStore((s) => s.above)
   const focusedIndex = useContextMenuStore((s) => s.focusedIndex)
   const close = useContextMenuStore((s) => s.close)
   const selectItem = useContextMenuStore((s) => s.selectItem)
@@ -302,17 +302,22 @@ export default function ContextMenu(): React.JSX.Element | null {
     .filter((i) => i !== -1)
 
   // Position adjustment to keep menu within viewport.
-  // Stored x/y are CSS px; gBCR and innerWidth are window px, so the
-  // menu's size and the window are converted to CSS px (app zoom).
+  // Stored x/y are CSS px, and so is the window here. The menu's own box
+  // comes in the engine's box px (window px, or CSS px in WebKit 17 and 18:
+  // `boxScale`), so its size is taken in CSS px through that. The box
+  // measured is the fixed wrapper, whose size is its rows' as drawn: Glass's
+  // opening growth scales the panel inside it, which no box around it sees.
   const adjustedPosition = useCallback(() => {
     if (!menuRef.current) return { left: x, top: y }
     const rect = menuRef.current.getBoundingClientRect()
     const { width: vw, height: vh } = cssViewport()
-    const width = clientToCssPx(rect.width)
-    const height = clientToCssPx(rect.height)
+    const scale = boxScale()
+    const width = rect.width / scale
+    const height = rect.height / scale
 
     let left = x
-    let top = y
+    // Above its button: its bottom edge at y.
+    let top = above ? y - height : y
 
     // A menu opened in a pane keeps inside it, where the pane is wide enough.
     if (bounds && bounds.right - bounds.left >= width) {
@@ -326,10 +331,11 @@ export default function ContextMenu(): React.JSX.Element | null {
       top = vh - height - 4
     }
     if (left < 0) left = 4
-    if (top < 0) top = 4
+    // No room above its button: at the window's top, never outside.
+    if (top < 0 || (above && top < 4)) top = 4
 
     return { left, top }
-  }, [x, y, bounds])
+  }, [x, y, bounds, above])
 
   // Keyboard navigation. A submenu: → or Enter on its row opens it and
   // lights its first row; ↑/↓ move inside it and Enter picks; ← or Esc close
@@ -456,8 +462,8 @@ export default function ContextMenu(): React.JSX.Element | null {
     }
   }, [isOpen, close])
 
-  // Reposition when menu mounts or items change
-  useEffect(() => {
+  // Placed when it mounts or its rows change, before it is painted: no jump.
+  useLayoutEffect(() => {
     if (!isOpen || !menuRef.current) return
     const { left, top } = adjustedPosition()
     menuRef.current.style.left = `${left}px`

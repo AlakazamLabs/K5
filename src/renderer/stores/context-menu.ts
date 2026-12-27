@@ -60,6 +60,10 @@ export interface ContextMenuOptions {
    *  CSS px from its edges, where the window allows: a menu opened inside
    *  a pane stays in that pane. Absent: the window. */
   bounds?: { left: number; top: number; right: number; bottom: number; inset?: number }
+  /** `y` is where the menu's bottom edge stands (a menu opened above its
+   *  button): it is placed by its own drawn height, at the window's top
+   *  when there is no room above. */
+  above?: true
 }
 
 interface ContextMenuState {
@@ -68,6 +72,8 @@ interface ContextMenuState {
   look: ContextMenuOptions['look'] | null
   /** The box the open menu keeps inside (CSS px), or null: the window. */
   bounds: { left: number; top: number; right: number; bottom: number } | null
+  /** `y` is the open menu's bottom edge (`ContextMenuOptions.above`). */
+  above: boolean
   x: number
   y: number
   items: ContextMenuItemDef[]
@@ -97,6 +103,7 @@ export const useContextMenuStore = create<ContextMenuState>((set, get) => ({
   isOpen: false,
   look: null,
   bounds: null,
+  above: false,
   x: 0,
   y: 0,
   items: [],
@@ -118,6 +125,7 @@ export const useContextMenuStore = create<ContextMenuState>((set, get) => ({
         items,
         look: options?.look ?? null,
         bounds: options?.bounds ? cssBounds(options.bounds) : null,
+        above: options?.above === true,
         onSelect: resolve,
         focusedIndex: -1
       })
@@ -138,6 +146,7 @@ export const useContextMenuStore = create<ContextMenuState>((set, get) => ({
       isOpen: false,
       look: null,
       bounds: null,
+      above: false,
       items: [],
       onSelect: null,
       focusedIndex: -1

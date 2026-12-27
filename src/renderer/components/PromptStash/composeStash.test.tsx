@@ -44,8 +44,8 @@ import { useToastStore } from '@/stores/toast'
 import { usePromptStashStore, type StashSaveResult } from '@/stores/prompt-stash'
 import { useContextMenuStore } from '@/stores/context-menu'
 import { useSettingsStore } from '@/stores/settings'
-import { composePlusMenuHeight } from './PromptStash'
 import { expectMenuAtItsButton } from '@/test-utils/menu-anchor'
+import { COMPOSE_BOX } from '@/lib/menu-anchor'
 
 const chrome: SessionViewChromeValue = {
   viewTab: 'thread',
@@ -245,9 +245,9 @@ describe('"Save to stash" in the "+" menu', () => {
     ['the Thread box', () => renderThreadBar()],
     ['the Thread box before its session is ready', () => renderEarlyThreadBar()],
     ['the terminal compose bar', () => renderPtyBar()],
-  ])('guard: in %s, the menu opens just above the "+" at any app zoom', async (_where, renderBar) => {
+  ])('guard: in %s, the menu stands just above the message box, at the "+", at any app zoom, by its own height', async (_where, renderBar) => {
     renderBar()
-    await expectMenuAtItsButton(() => screen.getByTestId('compose-plus'), openPlus, (items) => composePlusMenuHeight(items) + 4)
+    await expectMenuAtItsButton(() => screen.getByTestId('compose-plus'), openPlus, 4, () => screen.getByTestId('compose-plus').closest(COMPOSE_BOX)!)
   })
 
   it.each([

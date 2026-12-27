@@ -18,13 +18,12 @@ import { LOCAL_HOME_HOST } from '@/lib/host-key'
 import { isStashChord, readComposeFiles, stashChordLabel, stashSourceFor } from '@/lib/prompt-stash/compose'
 import { orNull, type StashFileInput, type StashRecord, type StashSource } from '@/lib/prompt-stash/record'
 import { readStashFile, saveToStash, usePromptStashStore } from '@/stores/prompt-stash'
-import { menuAbove } from '@/lib/menu-anchor'
+import { COMPOSE_BOX, menuAbove } from '@/lib/menu-anchor'
 import { useContextMenuStore } from '@/stores/context-menu'
 import { useToastStore } from '@/stores/toast'
 import {
   STASH_DRAWER_OUT_MS,
   StashDrawer,
-  composePlusMenuHeight,
   composePlusMenuItems,
   stashPrefersReducedMotion,
 } from './PromptStash'
@@ -139,11 +138,11 @@ export function useComposePlusMenu(): {
         attachRow.enabled = false
         if (opts.attach.why) attachRow.tooltip = opts.attach.why
       }
-      const { x, y } = anchor ? menuAbove(anchor, composePlusMenuHeight(items), 4) : { x: 0, y: 0 }
+      const { x, y } = anchor ? menuAbove(anchor, 4, anchor.closest(COMPOSE_BOX) ?? anchor) : { x: 0, y: 0 }
       setMenuOpen(true)
       void useContextMenuStore
         .getState()
-        .show(x, y, items)
+        .show(x, y, items, anchor ? { above: true } : undefined)
         .then((picked) => {
           setMenuOpen(false)
           if (picked === 'attach') opts.attach?.onPick()

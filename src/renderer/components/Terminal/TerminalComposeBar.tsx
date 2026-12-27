@@ -137,12 +137,11 @@ import {
   StashDrawer,
   StashSquareButton,
   StashBookmark,
-  composePlusMenuHeight,
   composePlusMenuItems,
   stashButtonLabel,
   stashPrefersReducedMotion,
 } from '@/components/PromptStash/PromptStash'
-import { menuAbove } from '@/lib/menu-anchor'
+import { COMPOSE_BOX, menuAbove } from '@/lib/menu-anchor'
 import { useContextMenuStore } from '@/stores/context-menu'
 import { useTip } from '@/lib/tip'
 
@@ -1094,11 +1093,11 @@ export function TerminalComposeBar({
   const canStashDraft = !stashing && (draft.trim().length > 0 || pendingFiles.length > 0)
   const openPlusMenu = useCallback(() => {
     const items = composePlusMenuItems({ attach: true, canStash: canStashDraft, chord: stashChord })
-    const { x, y } = plusBtnRef.current ? menuAbove(plusBtnRef.current, composePlusMenuHeight(items), 4) : { x: 0, y: 0 }
+    const { x, y } = plusBtnRef.current ? menuAbove(plusBtnRef.current, 4, plusBtnRef.current.closest(COMPOSE_BOX) ?? plusBtnRef.current) : { x: 0, y: 0 }
     setPlusMenuOpen(true)
     void useContextMenuStore
       .getState()
-      .show(x, y, items)
+      .show(x, y, items, plusBtnRef.current ? { above: true } : undefined)
       .then((picked) => {
         setPlusMenuOpen(false)
         if (picked === 'attach') handleAttachClick()
@@ -2118,7 +2117,7 @@ export function TerminalComposeBar({
       {replyChip}
       {linkRow}
       <div
-        className="flex min-w-0 w-full flex-col bg-[var(--color-bg)]"
+        className="flex min-w-0 w-full flex-col bg-[var(--color-bg)]" data-compose-box=""
         style={{ border: '1px solid var(--color-border)', borderRadius: 0 }}
       >
       {hasChips && (

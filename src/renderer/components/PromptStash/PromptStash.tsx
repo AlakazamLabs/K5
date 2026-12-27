@@ -124,14 +124,6 @@ export function composePlusMenuItems({
   return items
 }
 
-/** About how tall `composePlusMenuItems` draws (ContextMenu rows and
- *  separators), to open it above the "+" at the bottom of the window. */
-export function composePlusMenuHeight(items: readonly ContextMenuItemDef[]): number {
-  let h = 10
-  for (const i of items) h += i.type === 'separator' ? 9 : 27
-  return h
-}
-
 /** The stash button's label: "Stash (N items)". */
 export function stashButtonLabel(count: number): string {
   return count === 1 ? 'Stash (1 item)' : `Stash (${count} items)`

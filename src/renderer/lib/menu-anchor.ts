@@ -24,10 +24,13 @@ export function menuBelow(button: Element): MenuPoint {
   return { x: b.left, y: b.bottom }
 }
 
-/** Above a button, at its left edge: for a menu `height` high, `gap` away
- *  (both CSS px); at the window's top when there is no room for all of it. */
-export function menuAbove(button: Element, height: number, gap: number): MenuPoint {
-  const b = windowBox(button)
-  const zoom = appZoom()
-  return { x: b.left, y: Math.max(4 * zoom, b.top - (height + gap) * zoom) }
+/** Above a button, at its left edge, `gap` CSS px over `over`'s top (the
+ *  button's own, or the box it sits in): where the menu's bottom edge
+ *  stands. Open it with `{ above: true }`: the menu places itself by its own
+ *  drawn height (at the window's top when there is no room). */
+export function menuAbove(button: Element, gap: number, over: Element = button): MenuPoint {
+  return { x: windowBox(button).left, y: windowBox(over).top - gap * appZoom() }
 }
+
+/** The message box a "+" sits in, for its menu to stand over it. */
+export const COMPOSE_BOX = '[data-compose-box], [data-zen-compose-box]'
