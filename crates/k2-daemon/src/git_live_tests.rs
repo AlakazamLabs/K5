@@ -264,6 +264,28 @@ fn live_watcher_emits_git_changed_for_index_head_refs_and_edits() {
     first_event(&mut rx, &ws, Duration::from_secs(5)).expect("git_changed after a working-tree edit");
 }
 
+/// The repository is taken away and made anew in the same folder.
+#[test]
+fn live_watcher_follows_a_repository_made_anew() {
+    let d = repo_with_commit("anew");
+    let ws = s(&d);
+    let _live = start_watcher(vec![ws.clone()], vec![ws.clone()]);
+    let mut rx = crate::session_events::subscribe();
+    std::fs::remove_dir_all(d.join(".git")).expect("rm .git");
+    // Long enough that the watcher has looked at it without one.
+    std::thread::sleep(Duration::from_secs(3));
+    git(&d, &["init", "-q"]);
+    git(&d, &["config", "user.email", "t@example.com"]);
+    git(&d, &["config", "user.name", "t"]);
+    git(&d, &["add", "."]);
+    git(&d, &["commit", "-q", "-m", "one"]);
+    // Until the watcher has looked at the new one.
+    std::thread::sleep(Duration::from_secs(3));
+    let _ = collect(&mut rx, &ws, Duration::from_millis(1300));
+    git(&d, &["branch", "side"]);
+    first_event(&mut rx, &ws, Duration::from_secs(5)).expect("git_changed after a new branch in the new repository");
+}
+
 #[test]
 fn live_watcher_covers_a_linked_worktree_outside_every_root() {
     let main = repo_with_commit("live-wt-main");

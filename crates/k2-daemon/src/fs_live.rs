@@ -16,6 +16,9 @@
 //! `HEAD`, `refs/**` and non-ignored edits to a debounced `git_changed`.
 //! Worktree checkouts outside every project root, and git dirs outside
 //! the watched roots, get their own watches.
+//!
+//! On Linux every folder takes one of the user's watches, so there the
+//! folders nobody is told about are left out ([`linux::left_out`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -147,11 +150,22 @@ pub(crate) fn run_loop_with(plan: &dyn Fn() -> WatchPlan, stop: &AtomicBool) -> 
     );
 
     let mut last_resync = Instant::now();
+    // Workspaces whose folder went, until it is there again.
+    #[cfg(target_os = "linux")]
+    let mut gone: Vec<std::path::PathBuf> = Vec::new();
 
     loop {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
+        gone.retain(|d| {
+            let back = d.is_dir();
+            if back {
+                resync_watches();
+            }
+            !back
+        });
         // Periodic + explicit resync of the watch set.
         if RESYNC_REQUESTED.swap(false, Ordering::Relaxed) || last_resync.elapsed() >= RESYNC_POLL {
             git_set = sync_watches(&mut watcher, &mut watched, &plan());
@@ -173,6 +187,10 @@ pub(crate) fn run_loop_with(plan: &dyn Fn() -> WatchPlan, stop: &AtomicBool) -> 
         // Coalesce unique paths within the debounce window.
         let mut coalesced: HashSet<String> = HashSet::new();
         collect_paths(&first, &mut coalesced);
+        #[cfg(target_os = "linux")]
+        let mut new = Vec::new();
+        #[cfg(target_os = "linux")]
+        linux::follow(&first, &mut watcher, &mut watched, &mut new, &mut gone);
 
         let deadline = Instant::now() + DEBOUNCE;
         loop {
@@ -181,7 +199,11 @@ pub(crate) fn run_loop_with(plan: &dyn Fn() -> WatchPlan, stop: &AtomicBool) -> 
                 break;
             }
             match rx.recv_timeout(remaining) {
-                Ok(Ok(event)) => collect_paths(&event, &mut coalesced),
+                Ok(Ok(event)) => {
+                    collect_paths(&event, &mut coalesced);
+                    #[cfg(target_os = "linux")]
+                    linux::follow(&event, &mut watcher, &mut watched, &mut new, &mut gone);
+                }
                 Ok(Err(_)) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -190,6 +212,8 @@ pub(crate) fn run_loop_with(plan: &dyn Fn() -> WatchPlan, stop: &AtomicBool) -> 
             }
         }
 
+        #[cfg(target_os = "linux")]
+        linux::tell_new(new, &mut coalesced);
         if coalesced.is_empty() {
             continue;
         }
@@ -314,10 +338,15 @@ fn sync_watches(
     let mut desired: HashMap<String, RecursiveMode> = HashMap::new();
     for r in &plan.roots {
         if Path::new(r).is_dir() {
+            #[cfg(target_os = "linux")]
+            linux::spare(Path::new(r), Path::new(r), &mut desired);
+            #[cfg(not(target_os = "linux"))]
             desired.insert(r.clone(), RecursiveMode::Recursive);
         }
     }
-    for (p, recursive) in git_set.extra_watches(&plan.roots) {
+    // A git folder inside a root is left out there on Linux.
+    let covering: &[String] = if cfg!(target_os = "linux") { &[] } else { &plan.roots };
+    for (p, recursive) in git_set.extra_watches(covering) {
         let mode = if recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
         desired.entry(p).or_insert(mode);
     }
@@ -329,28 +358,221 @@ fn sync_watches(
         .map(|(p, _)| p.clone())
         .collect();
     for p in stale {
+        // Still wanted, only another way: set over the old one below, so that
+        // nothing goes unseen in between.
+        #[cfg(target_os = "linux")]
+        if linux::kept(Path::new(&p), &desired) {
+            watched.remove(&p);
+            if desired.get(&p) == Some(&RecursiveMode::NonRecursive) {
+                linux::let_go(watcher, Path::new(&p));
+            }
+            continue;
+        }
         if let Err(e) = watcher.unwatch(Path::new(&p)) {
             log_debug!("[daemon/fs_live] unwatch {p}: {e}");
         }
-        watched.remove(&p);
+        // With it went every watch below it.
+        if watched.remove(&p) == Some(RecursiveMode::Recursive) {
+            watched.retain(|w, _| !Path::new(w).starts_with(&p));
+        }
     }
 
-    // Watch new paths.
-    for (p, mode) in desired {
-        if watched.contains_key(&p) {
-            continue;
-        }
+    // Watch new paths, the nearest to a root first.
+    let mut new: Vec<(String, RecursiveMode)> = desired.into_iter().filter(|(p, _)| !watched.contains_key(p)).collect();
+    new.sort_by_cached_key(|(p, _)| (Path::new(p).components().count(), p.clone()));
+    let mut none_left = 0;
+    for (p, mode) in new {
         match watcher.watch(Path::new(&p), mode) {
             Ok(()) => {
                 watched.insert(p, mode);
             }
+            Err(e) if matches!(e.kind, notify::ErrorKind::MaxFilesWatch) => none_left += 1,
             Err(e) => {
                 log_debug!("[daemon/fs_live] watch {p}: {e}");
             }
         }
     }
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if let Some(line) = none_left_line(none_left, &SAID) {
+        log_debug!("[daemon/fs_live] {line}");
+    }
     git_set
 }
+
+/// One line when the server's limit of file watches is reached, and one when
+/// that is over; nothing while it stays as it was `said`.
+fn none_left_line(folders: usize, said: &AtomicBool) -> Option<String> {
+    if (folders > 0) == said.swap(folders > 0, Ordering::Relaxed) {
+        return None;
+    }
+    Some(match folders {
+        0 => "every folder is watched again".into(),
+        n => format!(
+            "this server has no file watches left (fs.inotify.max_user_watches): what other programs change in {n} folder(s), and below them, isn't shown by itself"
+        ),
+    })
+}
+
+/// Which folders are watched where each one takes a watch.
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use notify::event::{EventKind, ModifyKind, RenameMode};
+    use std::path::PathBuf;
+
+    /// The most paths of a new folder told at once.
+    const TOLD: usize = 2_000;
+
+    /// A folder whose changes nobody is told, with all below it: packages,
+    /// build output and an agent program's working copies ([`is_noisy`] drops
+    /// them), and git's own folder, of which [`crate::git_live`] names the few
+    /// parts it reads.
+    pub(super) fn left_out(dir: &Path) -> bool {
+        let name = |p: Option<&Path>| p.and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        match name(Some(dir)).as_str() {
+            "node_modules" | ".git" => true,
+            "debug" | "release" | "tmp" => name(dir.parent()) == "target",
+            "worktrees" => name(dir.parent()) == ".claude",
+            _ => false,
+        }
+    }
+
+    fn text(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    /// What to watch for `dir`: all of it, or, where something below it is
+    /// left out, the folder itself and each of the others in it. True in the
+    /// second case. `root` is the workspace.
+    pub(super) fn spare(root: &Path, dir: &Path, out: &mut HashMap<String, RecursiveMode>) -> bool {
+        let (mut parts, mut whole) = (Vec::new(), true);
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let (path, Ok(kind)) = (e.path(), e.file_type()) else { continue };
+            if kind.is_symlink() {
+                // Followed as ever; one that leads back up into the workspace
+                // isn't.
+                let to = dunce::canonicalize(&path).ok().filter(|to| to.is_dir());
+                let up = |to: &PathBuf| dunce::canonicalize(dir).is_ok_and(|d| d.starts_with(to)) && dunce::canonicalize(root).is_ok_and(|r| to.starts_with(r));
+                if to.is_some_and(|to| !up(&to)) {
+                    parts.push((text(&path), RecursiveMode::Recursive));
+                }
+            } else if !kind.is_dir() {
+                continue;
+            } else if left_out(&path) {
+                whole = false;
+            } else {
+                let mut below = HashMap::new();
+                whole &= !spare(root, &path, &mut below);
+                parts.extend(below);
+            }
+        }
+        if whole {
+            out.insert(text(dir), RecursiveMode::Recursive);
+        } else {
+            out.insert(text(dir), RecursiveMode::NonRecursive);
+            out.extend(parts);
+        }
+        !whole
+    }
+
+    /// Whether `desired` covers `p`, itself or with a folder above it.
+    pub(super) fn kept(p: &Path, desired: &HashMap<String, RecursiveMode>) -> bool {
+        p.is_dir() && (desired.contains_key(&text(p)) || p.ancestors().skip(1).any(|a| desired.get(&text(a)) == Some(&RecursiveMode::Recursive)))
+    }
+
+    /// `dir` was watched whole and won't be: what is left out in it goes.
+    pub(super) fn let_go(watcher: &mut RecommendedWatcher, dir: &Path) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|k| k.is_dir())) {
+            if left_out(&e.path()) {
+                let _ = watcher.unwatch(&e.path());
+            } else {
+                let_go(watcher, &e.path());
+            }
+        }
+    }
+
+    /// Folders that come and go in one that is watched by itself: a new one is
+    /// watched at once and noted in `new`, a workspace that went in `gone`.
+    pub(super) fn follow(
+        event: &Event,
+        watcher: &mut RecommendedWatcher,
+        watched: &mut HashMap<String, RecursiveMode>,
+        new: &mut Vec<PathBuf>,
+        gone: &mut Vec<PathBuf>,
+    ) {
+        let came = match event.kind {
+            EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => true,
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => false,
+            _ => return,
+        };
+        for p in &event.paths {
+            let above = p.parent().and_then(|d| watched.get(&text(d)));
+            if !came && above.is_none() && watched.contains_key(&text(p)) {
+                // Moved away, its watches would tell of the old folder.
+                watched.keys().filter(|w| Path::new(w).starts_with(p)).for_each(|w| drop(watcher.unwatch(Path::new(w))));
+                watched.retain(|w, _| !Path::new(w).starts_with(p));
+                if !gone.contains(p) {
+                    gone.push(p.clone());
+                }
+                continue;
+            }
+            if above != Some(&RecursiveMode::NonRecursive) {
+                // The first of its kind in a folder watched whole: that one is
+                // split, and a new `.git` is read.
+                if came && left_out(p) && !p.ancestors().skip(1).any(left_out) {
+                    resync_watches();
+                }
+                // The system's own watcher sets the watch.
+                if came && !is_noisy(&text(&p.join("x"))) && p.is_dir() {
+                    new.push(p.clone());
+                }
+                continue;
+            }
+            // Gone, or made anew: what was set here points at the old folder.
+            let before = watched.len();
+            watched.retain(|w, _| !Path::new(w).starts_with(p));
+            if left_out(p) || p.components().any(|c| c.as_os_str() == ".git") {
+                if watched.len() < before || (came && p.ends_with(".git")) {
+                    resync_watches();
+                }
+                continue;
+            }
+            if !came || !p.is_dir() {
+                continue;
+            }
+            let mut parts = HashMap::new();
+            spare(p, p, &mut parts);
+            for (d, mode) in parts {
+                if watcher.watch(Path::new(&d), mode).is_ok() {
+                    watched.insert(d, mode);
+                }
+            }
+            new.push(p.clone());
+        }
+    }
+
+    /// Tells what is in new folders, now that they are watched: what was
+    /// written before that made no sound.
+    pub(super) fn tell_new(mut new: Vec<PathBuf>, told: &mut HashSet<String>) {
+        let (mut seen, mut left) = (HashSet::new(), TOLD);
+        while let Some(d) = new.pop().filter(|_| left > 0) {
+            if !seen.insert(d.clone()) {
+                continue;
+            }
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten().take(left) {
+                if e.file_type().is_ok_and(|k| k.is_dir()) && !left_out(&e.path()) {
+                    new.push(e.path());
+                }
+                left = left.saturating_sub(1);
+                told.insert(text(&e.path()));
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "fs_live_linux_tests.rs"]
+mod linux_tests;
 
 /// Group paths by workspace using the same resolver as the live loop.
 /// Pure-ish (depends on projects_list for prefix match; falls back to parent).

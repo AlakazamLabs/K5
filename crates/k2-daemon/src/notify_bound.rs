@@ -38,6 +38,11 @@ impl DroppingHandler {
 
 impl EventHandler for DroppingHandler {
     fn handle_event(&mut self, event: notify::Result<Event>) {
+        // What every reader ignores takes no place in the channel: a look
+        // through many folders is an event for each.
+        if event.as_ref().is_ok_and(|e| !should_observe(e.kind)) {
+            return;
+        }
         match self.tx.try_send(event) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
@@ -68,6 +73,18 @@ mod tests {
     use super::*;
     use notify::event::ModifyKind;
     use std::sync::mpsc;
+
+    #[test]
+    fn opening_and_reading_take_no_place_in_the_channel() {
+        use notify::event::{AccessKind, AccessMode};
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut handler = DroppingHandler::new(tx);
+        for _ in 0..5 {
+            handler.handle_event(Ok(Event::new(EventKind::Access(AccessKind::Open(AccessMode::Any)))));
+        }
+        handler.handle_event(Ok(Event::new(EventKind::Modify(ModifyKind::Any))));
+        assert_eq!((handler.dropped(), rx.try_iter().count()), (0, 1));
+    }
 
     #[test]
     fn dropping_handler_drops_on_full() {
