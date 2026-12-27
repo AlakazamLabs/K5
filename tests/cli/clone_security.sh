@@ -4,7 +4,7 @@
 # The real CLI runs against stubs: this server's daemon (TCP, loopback),
 # a remote server (TCP, loopback) and the vault socket. Every stub logs
 # each request it gets (method, path, headers, body). Every python3 the
-# CLI starts loads an audit hook (sitecustomize on PYTHONPATH) that logs
+# CLI starts loads an audit hook (a sitecustomize) that logs
 # each name lookup and connect, so a refused host can be shown to get no
 # request and no lookup. A small pty driver plays the person at a
 # terminal (or a process with no terminal at all).
@@ -232,7 +232,10 @@ def _hook(ev, args):
             f.write("%s %r\n" % (ev, args[1:2] if ev == "socket.connect" else args[:1]))
 sys.addaudithook(_hook)
 PYEOF
-export PYTHONPATH="$W/audit"
+# The command's python3 has -I and reads no PYTHONPATH: this one, first on
+# PATH, takes the hook along.
+{ echo '#!/bin/sh'; echo '[ "$1" != -I ] || shift'; echo "PYTHONPATH='$W/audit' exec '$(command -v python3)' \"\$@\""; } >"$W/audit/python3"; chmod 755 "$W/audit/python3"
+export PATH="$W/audit:$PATH"
 export K2T_AUDIT_LOG="$W/audit.log"
 
 # ── The pty driver: ptyrun.py MODE STEPS -- cmd…
@@ -399,7 +402,7 @@ bg() {
 }
 bg_wait() { set +e; wait "$BG"; RC=$?; set -e; OUT="$(cat "$W/out")"; ERR="$(cat "$W/err")"; }
 # hanging: wait until the remote holds the second range, then ENGINE = the
-# clone engine's pid (the python3 running the stdin boot, a child of BG).
+# clone engine's pid (the python3 running the stdin boot, below BG).
 hanging() {
     local i
     for i in $(seq 1 300); do [ -f "$W/hanging" ] && break; sleep 0.1; done
@@ -408,7 +411,8 @@ hanging() {
         # The k5 binary is its own engine: no python3 child.
         ENGINE="$BG"
     else
-        ENGINE="$(pgrep -P "$BG" -f K2_STDIN_SECRETS || true)"
+        # Under the shell that runs the command's python3().
+        ENGINE="$(for i in "$BG" $(pgrep -P "$BG"); do pgrep -P "$i" -f K2_STDIN_SECRETS; done || true)"
     fi
     [ "$(printf '%s\n' "$ENGINE" | wc -l | tr -d ' ')" = 1 ] && [ -n "$ENGINE" ] || { bad "not exactly one clone engine under $BG: '$ENGINE'"; ps -o pid,ppid,args -e >&2; return 1; }
 }

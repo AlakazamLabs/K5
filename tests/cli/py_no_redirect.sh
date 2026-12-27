@@ -7,7 +7,7 @@
 #
 # The real CLI runs against a daemon stub that answers every request with
 # a 302 to a second stub. Every python3 the CLI starts loads an audit hook
-# (sitecustomize on PYTHONPATH) that logs each connect, so the second stub
+# (a sitecustomize) that logs each connect, so the second stub
 # can be shown to get no request and no connection, https included.
 #
 # Covered: k2 calendar list, k2 project list, k2 mail domains (three of the
@@ -107,7 +107,10 @@ def _hook(ev, args):
             f.write("%s %r\n" % (ev, args[1:2]))
 sys.addaudithook(_hook)
 PYEOF
-export PYTHONPATH="$W/audit"
+# The command's python3 has -I and reads no PYTHONPATH: this one, first on
+# PATH, takes the hook along.
+{ echo '#!/bin/sh'; echo '[ "$1" != -I ] || shift'; echo "PYTHONPATH='$W/audit' exec '$(command -v python3)' \"\$@\""; } >"$W/audit/python3"; chmod 755 "$W/audit/python3"
+export PATH="$W/audit:$PATH"
 export K2T_AUDIT_LOG="$W/audit.log"
 
 # daemon_paths / other_paths: what each stub got, one "METHOD path" a line.

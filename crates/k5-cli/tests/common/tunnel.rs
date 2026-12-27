@@ -37,8 +37,9 @@ pub const NETWORK: &str = "0.0.0.0";
 pub struct Pki {
     /// The CA's PEM file, for `SSL_CERT_FILE`.
     pub ca_file: PathBuf,
-    /// A `PYTHONPATH` directory whose `sitecustomize.py` makes python3's
-    /// default TLS context trust [`Pki::ca_file`] as well. macOS's
+    /// A folder for the front of `PATH`: its `python3` runs the real one
+    /// with a `sitecustomize.py` (the shell's own `-I` would leave that
+    /// out), which makes python3's default TLS context trust [`Pki::ca_file`] as well. macOS's
     /// python3 doesn't read `SSL_CERT_FILE` (its TLS library ignores it)
     /// and refused the throwaway CA on the shell's side; where python3
     /// reads it (Linux) this adds nothing.
@@ -48,6 +49,15 @@ pub struct Pki {
 }
 
 impl Pki {
+    /// `PATH` with [`Pki::py_trust`] in front.
+    pub fn path(&self) -> String {
+        format!(
+            "{}:{}",
+            self.py_trust.display(),
+            std::env::var("PATH").expect("a PATH")
+        )
+    }
+
     /// A CA of its own and a certificate for [`HOST`], `localhost` (a
     /// daemon at `K2_HOST=https://localhost`) and the address `0.0.0.0`
     /// (an IP name: a daemon on the network that reaches this machine,
@@ -94,6 +104,20 @@ impl Pki {
         let py_trust = dir.join("py-trust");
         std::fs::create_dir_all(&py_trust).unwrap();
         std::fs::write(py_trust.join("sitecustomize.py"), PY_TRUST).unwrap();
+        let real = std::env::var_os("PATH")
+            .and_then(|p| k5_cli::daemon::find_on_path("python3", p))
+            .expect("python3 on PATH");
+        let (at, py) = (py_trust.display(), py_trust.join("python3"));
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" != -I ] || shift\nPYTHONPATH='{at}' exec '{}' \"$@\"\n",
+            real.display()
+        );
+        std::fs::write(&py, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&py, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         Pki {
             ca_file,
             py_trust,

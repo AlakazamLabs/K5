@@ -459,7 +459,7 @@ fi
 if [ -n "${K2_TUNNEL_TOKEN:-}" ] && [ -n "${K2_SUBDOMAIN:-}" ]; then
 	log "writing tunnel.json for ${K2_SUBDOMAIN} (${K2_DATA})"
 	sudo -u "$K2_RUN_USER" mkdir -p "$K2_DATA"
-	python3 - "$K2_DATA/tunnel.json" <<'PYEOF'
+	python3 -I - "$K2_DATA/tunnel.json" <<'PYEOF'
 import json, os, sys
 path = sys.argv[1]
 cfg = {}
@@ -883,7 +883,7 @@ else
 		fi
 		rm -f "$APPS_PREP_OUT"
 		APPS_ENGINE_OK=$(k2_curl "$BASE/cli/app/box?token=$TOKEN" "" "" -fsS \
-			| python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if any(c.get("id")=="engine" and c.get("status")=="ok" for c in d.get("checks",[])) else "no")') \
+			| python3 -I -c 'import json,sys; d=json.load(sys.stdin); print("yes" if any(c.get("id")=="engine" and c.get("status")=="ok" for c in d.get("checks",[])) else "no")') \
 			|| die "Apps: re-reading the doctor after box prep failed"
 		if [ "$APPS_ENGINE_OK" = "yes" ]; then
 			log "Apps: the App engine already answers at this version"
@@ -900,7 +900,7 @@ else
 		# drop-in (Delegate=yes). Restart it now: there are no guests or
 		# agent sessions yet, so nobody is signed out.
 		APPS_LEAF=$(k2_curl "$BASE/cli/app/box?token=$TOKEN" "" "" -fsS \
-			| python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((c.get("status") or "unknown" for c in d.get("checks",[]) if c.get("id")=="agentsLeaf"), "absent"))') \
+			| python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(next((c.get("status") or "unknown" for c in d.get("checks",[]) if c.get("id")=="agentsLeaf"), "absent"))') \
 			|| die "Apps: reading the agents leaf from the doctor failed"
 		if [ "$APPS_LEAF" = "ok" ] || [ "$APPS_LEAF" = "absent" ]; then
 			log "Apps: agent sessions already have their own memory budget"
@@ -909,7 +909,7 @@ else
 			systemctl restart "$K2_UNIT_NAME"
 			k2_wait_ready
 			APPS_LEAF=$(k2_curl "$BASE/cli/app/box?token=$TOKEN" "" "" -fsS \
-				| python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((c.get("status") or "unknown" for c in d.get("checks",[]) if c.get("id")=="agentsLeaf"), "absent"))') \
+				| python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(next((c.get("status") or "unknown" for c in d.get("checks",[]) if c.get("id")=="agentsLeaf"), "absent"))') \
 				|| die "Apps: reading the agents leaf after the restart failed"
 			[ "$APPS_LEAF" = "ok" ] \
 				|| log "WARN: Apps: agent sessions still share the daemon's memory after the restart (${SAY_CLI:-k2} app doctor as ${K2_RUN_USER}: agentsLeaf)"
@@ -920,7 +920,7 @@ else
 		APPS_DOC_OUT=$(mktemp)
 		k2_curl "$BASE/cli/app/box?token=$TOKEN" "" "" -fsS >"$APPS_DOC_OUT" \
 			|| die "Apps: GET /cli/app/box failed after box prep (journalctl -u ${K2_UNIT_NAME})"
-		APPS_FAILING=$(python3 -c '
+		APPS_FAILING=$(python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
 if d.get("ready") is True:
@@ -937,7 +937,7 @@ print("; ".join(out) or "the doctor says not ready without naming a check")
 ' "$APPS_DOC_OUT") || die "Apps: the doctor's answer is unreadable: $(cat "$APPS_DOC_OUT")"
 		# 0.46.16+ daemons take `k2 app box auto-prepare on` (the doctor
 		# names its route); older ones keep the owner's Settings switch.
-		APPS_AUTO_ROUTE=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("autoPrepare") or {}).get("setRoute") or "")' "$APPS_DOC_OUT") \
+		APPS_AUTO_ROUTE=$(python3 -I -c 'import json,sys; print((json.load(open(sys.argv[1])).get("autoPrepare") or {}).get("setRoute") or "")' "$APPS_DOC_OUT") \
 			|| die "Apps: the doctor's answer is unreadable: $(cat "$APPS_DOC_OUT")"
 		rm -f "$APPS_DOC_OUT"
 		if [ -z "$APPS_FAILING" ]; then
@@ -1206,7 +1206,7 @@ if [ -n "${K2_CALLBACK_URL:-}" ]; then
 	# 0.46.18: no logins are made here (ownerUser/opsUser/opsPassword stay
 	# in the shape, empty); the k2.dev claim makes them and returns
 	# k2cloud's password to k2.dev itself.
-	CB=$(python3 -c 'import json,os;print(json.dumps({
+	CB=$(python3 -I -c 'import json,os;print(json.dumps({
 		"status":"online",
 		"subdomain":os.environ.get("K2_SUBDOMAIN",""),
 		"ownerUser":"",

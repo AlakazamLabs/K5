@@ -772,8 +772,7 @@ pub fn native_json(env: &Env, page: &str) -> bool {
 /// How the shell's `python3` reads `page` for `--json`: `Some` the way
 /// the binary prints it then, `None` the shell's, `Err` an encoding the
 /// binary doesn't have (refused, [`refused_page`]). Where the shell has a
-/// `python3`, by [`crate::pylocale`]: a `PYTHON*` setting the binary
-/// doesn't follow is the shell's; an ASCII page reads the same in UTF-8
+/// `python3`, by [`crate::pylocale`]: an ASCII page reads the same in UTF-8
 /// and Latin-1. Where it has none, by [`python::NATIVE_WITHOUT_PYTHON3`]
 /// (no Python reads it, so neither its settings nor the locale count).
 pub fn json_read(env: &Env, page: &str) -> Result<Option<cards::Decode>, String> {
@@ -790,7 +789,6 @@ pub fn json_read(env: &Env, page: &str) -> Result<Option<cards::Decode>, String>
             d => d,
         })),
         Ok(d) => Ok(Some(d)),
-        Err(cards::Unread::Python) => Ok(None),
         Err(cards::Unread::Codec(name)) => Err(name),
     }
 }
@@ -1828,23 +1826,20 @@ mod tests {
         // Latin-1 (where the machine has it; else C): printed here too.
         assert!(reads(&[("LANG", "en_US.ISO8859-1")], "\u{2014}"));
         assert!(reads(&[("LANG", "en_US.ISO8859-1")], "ascii"));
-        assert!(reads(&[("PYTHONIOENCODING", "latin-1")], "\u{2014}"));
-        assert!(reads(&[("PYTHONIOENCODING", "latin-1")], "ascii"));
-        assert_eq!(
-            json_read(
-                &Env::of(&[("PATH", path), ("PYTHONIOENCODING", "latin-1")]),
-                "\u{2014}"
-            ),
-            Ok(Some(cards::Decode::Latin1))
-        );
-        assert_eq!(
-            json_read(
-                &Env::of(&[("PATH", path), ("PYTHONIOENCODING", "koi8-r")]),
-                "ascii"
-            ),
-            Err("koi8-r".to_string())
-        );
-        assert!(!reads(&[("PYTHONPATH", "/x")], "ascii"));
+        // ASCII, which the binary doesn't have (macOS names it otherwise).
+        assert!(json_read(
+            &Env::of(&[("PATH", path), ("LC_ALL", "C"), ("PYTHONUTF8", "0")]),
+            "ascii"
+        )
+        .is_err());
+        // The shell's Python reads no other setting of Python's.
+        for other in [("PYTHONIOENCODING", "koi8-r"), ("PYTHONPATH", "/x")] {
+            assert_eq!(
+                json_read(&Env::of(&[("PATH", path), other]), "\u{2014}"),
+                Ok(Some(cards::Decode::Lossy)),
+                "{other:?}"
+            );
+        }
         // No python3: the switch, whatever the settings and the locale.
         let none = |pairs: &[(&str, &str)], page: &str| {
             let mut all = vec![("PATH", "/nonexistent")];

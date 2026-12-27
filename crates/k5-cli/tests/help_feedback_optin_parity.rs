@@ -26,7 +26,7 @@ mod common;
 
 use common::cards;
 use common::parity::{
-    case, dead_port, ok, owner_and_port, with_passport, Case, Compare, NoPython3, Rig, PASSPORT,
+    case, dead_port, ok, owner_and_port, with_passport, Case, NoPython3, Rig, PASSPORT,
     PORT, REFUSED,
 };
 use common::stub::Reply;
@@ -225,18 +225,14 @@ fn rows(args: &'static [&'static str], daily: bool) -> Vec<Case> {
                 None,
             )
         },
-        Case {
-            compare: Compare::Shell,
-            no_python3: NoPython3::Own,
-            ..r(
-                "a PYTHON setting: the shell's",
-                cell()
-                    .into_iter()
-                    .chain([("PYTHONPATH", "/nonexistent".to_string())])
-                    .collect(),
-                Some(ok(OFF)),
-            )
-        },
+        r(
+            "a PYTHON setting: not read",
+            cell()
+                .into_iter()
+                .chain([("PYTHONPATH", "/nonexistent".to_string())])
+                .collect(),
+            Some(ok(OFF)),
+        ),
         // The probe has one try (`_K2_CURL_TRIES=1`): a refused connect
         // is not tried again at the port the daemon moved to, so nothing
         // is asked there and the page shows.

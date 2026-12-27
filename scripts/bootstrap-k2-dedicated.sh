@@ -553,7 +553,7 @@ check "daemon service active" "$OK"
 DPID=$(systemctl show -p MainPID --value "$K2_UNIT_NAME" 2>/dev/null || true)
 CAPS_OK=1
 if [ -n "$DPID" ] && [ "$DPID" != "0" ] && [ -r "/proc/$DPID/status" ]; then
-	if python3 - "$DPID" <<'PYEOF'
+	if python3 -I - "$DPID" <<'PYEOF'
 import sys
 pid = sys.argv[1]
 for line in open(f"/proc/{pid}/status"):
@@ -569,7 +569,7 @@ check "daemon CapInh includes CAP_CHOWN+CAP_NET_ADMIN" "$CAPS_OK"
 # Sandbox capability — primary: boot-status api.sandboxes (0.40.30+);
 # fallback: a REAL spawn probe through the public API.
 BOOT=$(curl -fsS "$BASE/boot-status" 2>/dev/null || echo '{}')
-SBX=$(printf '%s' "$BOOT" | python3 -c \
+SBX=$(printf '%s' "$BOOT" | python3 -I -c \
 	'import json,sys
 v=json.load(sys.stdin)
 api=v.get("api") or {}
@@ -590,8 +590,8 @@ case "$SBX" in
 			CREATE=$(k2_curl "$BASE/cli/api-keys/create?token=$TOKEN" \
 				'{"label":"k2-dedicated-bootstrap-probe"}' "" -sS -X POST \
 				-H 'Content-Type: application/json' 2>/dev/null || echo '{}')
-			PKEY=$(printf '%s' "$CREATE" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))' 2>/dev/null || true)
-			PID_KEY=$(printf '%s' "$CREATE" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)
+			PKEY=$(printf '%s' "$CREATE" | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("key",""))' 2>/dev/null || true)
+			PID_KEY=$(printf '%s' "$CREATE" | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)
 			if [ -n "$PKEY" ]; then
 				PRES=$(mktemp)
 				PCODE=$(k2_curl "$BASE/v1/sandboxes" \

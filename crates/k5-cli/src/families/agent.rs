@@ -298,8 +298,8 @@ fn run_words(args: &[OsString], words: &[&str], note: Option<&str>) -> Option<Ex
             v.to_str()?;
         }
     }
-    // How `python3` reads the recipe: a `PYTHON*` setting the binary
-    // doesn't follow is the shell's; an encoding it doesn't have, refused.
+    // How `python3` reads the recipe: an encoding the binary doesn't have
+    // is refused.
     if let Ok(Form::Teams(teams::Ask::Hire { key, .. })) = &form {
         if let Err(end) = super::doc::py::decide_here() {
             return end;

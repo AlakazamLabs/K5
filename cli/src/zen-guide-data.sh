@@ -165,9 +165,9 @@ change() {
     local id="$1" edit="$2" try out rev val rc
     for try in 1 2 3; do
         out="$(k2 store get --widget "$W" "$(key "$id")" --json)"
-        rev="$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); e=d.get("entry",d) if isinstance(d,dict) else None; print(e["rev"] if e else "")')"
+        rev="$(printf '%s' "$out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); e=d.get("entry",d) if isinstance(d,dict) else None; print(e["rev"] if e else "")')"
         [ -n "$rev" ] || die "no note $id"
-        val="$(printf '%s' "$out" | BL_EDIT="$edit" python3 -c '
+        val="$(printf '%s' "$out" | BL_EDIT="$edit" python3 -I -c '
 import json, os, sys, uuid
 d = json.load(sys.stdin); e = d.get("entry", d)
 v = dict(e["value"]) if isinstance(e.get("value"), dict) else {}
@@ -189,8 +189,8 @@ case "$cmd" in
         text="${1:-}"; [ -n "$text" ] || die "add <text>"; shift
         color="yellow"; [ "${1:-}" = "--color" ] && color="${2:-yellow}"
         case "$color" in yellow|blue|green|pink) ;; *) die "color is yellow, blue, green or pink" ;; esac
-        id="$(python3 -c 'import uuid; print(uuid.uuid4().hex[:10])')"
-        val="$(BL_T="$text" BL_C="$color" BL_ID="$id" python3 -c '
+        id="$(python3 -I -c 'import uuid; print(uuid.uuid4().hex[:10])')"
+        val="$(BL_T="$text" BL_C="$color" BL_ID="$id" python3 -I -c '
 import json, os, uuid
 t = os.environ["BL_T"][:2000]
 print(json.dumps({"id": os.environ["BL_ID"], "text": t, "x": 20, "y": 20, "color": os.environ["BL_C"], "batch": uuid.uuid4().hex[:12]}))')"

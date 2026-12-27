@@ -291,11 +291,7 @@ pub fn rows(rig: &Rig, args: &'static [&'static str], on_code: i32, off_code: i3
                 .into_iter()
                 .chain([("PYTHONPATH", "/nonexistent".to_string())])
                 .collect(),
-            Case {
-                compare: Compare::Shell,
-                no_python3: NoPython3::Own,
-                ..row("a PYTHON setting: the shell's", vec![ok(ON)], on_code, 1)
-            },
+            row("a PYTHON setting: not read", vec![ok(ON)], on_code, 1),
         ),
         with(
             cell()

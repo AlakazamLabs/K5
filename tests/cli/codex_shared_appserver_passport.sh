@@ -686,7 +686,9 @@ EOF
 # python3 as itself, except the ancestry walk when K2T_ANCESTRY says so.
 cat >"$WORK/pybin/python3" <<EOF
 #!/bin/sh
-if [ "\${3:-}" = k2-codex-ancestry ]; then
+case " \$* " in *" k2-codex-ancestry "*) walk=1 ;; *) walk= ;; esac
+if [ -n "\$walk" ]; then
+    [ "\$1" = -I ] || { echo "python3 was started without -I" >&2; exit 9; }
     case "\${K2T_ANCESTRY:-}" in
         denied) echo "PermissionError: [Errno 1] Operation not permitted" >&2; exit 2 ;;
         broken) echo "1 2" ; exit 3 ;;

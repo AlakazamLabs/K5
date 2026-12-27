@@ -400,6 +400,8 @@ part_web() {
         "bash tests/cli/python_argv_answer_lint.sh" \
         "bash tests/cli/python_code_values_lint.sh" \
         "bash tests/cli/secret_argv_env_lint.sh" \
+        "bash tests/cli/python_own_path_lint.sh" \
+        "bash tests/cli/python_own_path.sh" \
         "bash tests/cli/app_test_guest_password_off_argv.sh" \
         "bash tests/cli/vault_recovery_words_off_argv.sh" \
         "bash tests/cli/hostchat_open_link_off_argv.sh" \

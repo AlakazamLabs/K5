@@ -19,6 +19,9 @@ K2_CLI_VERSION="0.47.7-rc.6"
 _K2_RELEASE_REPO="AlakazamLabs/K5"
 
 set -euo pipefail
+# Under POSIXLY_CORRECT too, a value set for one call (`NAME=value python3 …`)
+# is that call's alone, a function's as a program's.
+set +o posix
 
 # The name this script was called by changes nothing it prints: every
 # line carries the command's own name. An alias's notice or tombstone is
@@ -142,6 +145,21 @@ _k2_port_refuse() {
     exit 2
 }
 
+# Every python3 below runs with -I: its modules come from Python's own
+# places, whatever folder the command is started in, and it reads no PYTHON*
+# setting. The one that says how text is read goes by hand; what a command
+# starts for the person gets their settings as they are. Only where there is
+# a python3: `command -v python3` still tells.
+# tests/cli/python_own_path_lint.sh finds a call that goes around this.
+if type -P python3 >/dev/null 2>&1; then
+    python3() {
+        case "${PYTHONUTF8:-}" in
+            0|1) command python3 -I -X "utf8=$PYTHONUTF8" "$@" ;;
+            *) command python3 -I "$@" ;;
+        esac
+    }
+fi
+
 # Windows (Git Bash): `python3` is usually the Microsoft Store stub, and
 # Python there writes CRLF to pipes. Use whichever real Python 3 answers
 # (`python3`, `py -3`, `python`) and drop the CRs from its stdout, so every
@@ -153,18 +171,19 @@ case "$(uname -s 2>/dev/null)" in
         _K2_WINDOWS=1
         # Python on Windows writes pipes and opens files in the ANSI code
         # page (cp1252): "✓" crashed it and "—" came out as a non-UTF-8
-        # byte. UTF-8 mode makes it read and write UTF-8, as on macOS/Linux.
+        # byte. UTF-8 mode makes it read and write UTF-8, as on macOS/Linux
+        # (-X utf8 below; the setting is for what a command starts).
         export PYTHONUTF8=1
         _k2_py=""
         for _k2_c in "command python3" "py -3" "python"; do
-            if $_k2_c -c 'import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1; then
+            if $_k2_c -I -c 'import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1; then
                 _k2_py="$_k2_c"
                 break
             fi
         done
         if [ -n "$_k2_py" ]; then
             # The Python gets _K5_PY_HEADERS; tr gets a plain environment.
-            eval "python3() { $_k2_py \"\$@\" | (unset _K5_PY_HEADERS; exec tr -d '\\r'); }"
+            eval "python3() { $_k2_py -I -X utf8=1 \"\$@\" | (unset _K5_PY_HEADERS; exec tr -d '\\r'); }"
         else
             # No real Python 3: say so where a command needs it, instead of
             # the Store stub's "Python was not found".

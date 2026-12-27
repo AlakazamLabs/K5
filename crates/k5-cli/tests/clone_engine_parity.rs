@@ -362,7 +362,7 @@ impl CRig {
             // macOS's python3 ignores SSL_CERT_FILE: the shell's python3
             // trusts it through the CA hook ([`tunnel::Pki::py_trust`]).
             if c.env.iter().any(|(k, _)| *k == "SSL_CERT_FILE") {
-                cmd.env("PYTHONPATH", &self.pki.py_trust);
+                cmd.env("PATH", self.pki.path());
             }
         }
         for (k, v) in &c.env {

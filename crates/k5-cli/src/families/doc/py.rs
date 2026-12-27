@@ -18,7 +18,7 @@
 //! also had a bad byte would be taken for one: none of the daemon's
 //! answers holds such a code point).
 //!
-//! Under a Latin-1 locale or `PYTHONIOENCODING=latin-1`
+//! Under a Latin-1 locale
 //! ([`crate::pylocale`]), Python reads each byte of stdin as the
 //! character of that number, so the readers see (and count, slice and
 //! escape) the bytes one by one; [`Pr`] writes each character up to
@@ -102,7 +102,6 @@ pub fn decide_here() -> Result<Decode, Option<Exit>> {
     match here() {
         Ok(d) => Ok(d),
         Err(Unread::Codec(name)) => Err(Some(crate::pylocale::refusal(name))),
-        Err(Unread::Python) => Err(None),
     }
 }
 

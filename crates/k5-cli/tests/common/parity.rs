@@ -1929,25 +1929,29 @@ pub fn setlocale_warnings(locale: &str) -> usize {
 /// `localedef` into a folder of this test process's (`LOCPATH`, which
 /// glibc's `setlocale` and `newlocale` read).
 pub fn latin1_locale() -> Vec<(&'static str, String)> {
+    made_locale("en_US", "ISO-8859-1", "en_US.ISO8859-1")
+}
+
+/// The settings of the locale `lang` in `charset`: macOS has it, as `mac`;
+/// elsewhere it is made once with localedef.
+fn made_locale(lang: &str, charset: &str, mac: &str) -> Vec<(&'static str, String)> {
     if cfg!(target_os = "macos") {
-        return vec![("LC_ALL", "en_US.ISO8859-1".to_string())];
+        return vec![("LC_ALL", mac.to_string())];
     }
-    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    let dir = DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("k5-locales-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    static MADE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("k5-locales-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = format!("{lang}.{charset}");
+    if !dir.join(&name).exists() {
         let o = Command::new("localedef")
-            .args(["-i", "en_US", "-f", "ISO-8859-1"])
-            .arg(dir.join("en_US.ISO-8859-1"))
+            .args(["-i", lang, "-f", charset])
+            .arg(dir.join(&name))
             .output()
-            .expect("run localedef (libc-bin) to make a Latin-1 locale");
+            .expect("run localedef (libc-bin) to make a locale");
         assert!(o.status.success(), "localedef: {o:?}");
-        dir
-    });
-    vec![
-        ("LOCPATH", dir.display().to_string()),
-        ("LC_ALL", "en_US.ISO-8859-1".to_string()),
-    ]
+    }
+    vec![("LOCPATH", dir.display().to_string()), ("LC_ALL", name)]
 }
 
 /// `c` under a Latin-1 setting outside doc ([`Compare::Latin1ReaderOutput`]).
@@ -1964,23 +1968,21 @@ pub fn under(env: &[(&'static str, String)], mut c: Case) -> Case {
     c
 }
 
-/// The two Latin-1 settings a partner box can have, the same on every
-/// machine: `PYTHONIOENCODING=latin-1`, and a Latin-1 locale the machine
+/// The Latin-1 setting a partner box can have: a Latin-1 locale the machine
 /// has ([`latin1_locale`]).
 pub fn latin1_settings() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
-    vec![
-        (
-            "PYTHONIOENCODING=latin-1",
-            vec![("PYTHONIOENCODING", "latin-1".to_string())],
-        ),
-        ("a Latin-1 locale", latin1_locale()),
-    ]
+    vec![("a Latin-1 locale", latin1_locale())]
+}
+
+/// A locale whose encoding (KOI8-R) the binary doesn't have.
+pub fn koi8_locale() -> Vec<(&'static str, String)> {
+    made_locale("ru_RU", "KOI8-R", "ru_RU.KOI8-R")
 }
 
 /// The settings that read as the plain run does: a Latin-1 locale this
-/// machine lacks (C), `PYTHONUTF8=0` and `PYTHONCOERCECLOCALE=0` in C
-/// (coerced, or the UTF-8 mode), and two `PYTHON*` settings that can't
-/// change a run's bytes. Each with how it compares.
+/// machine lacks (C), `PYTHONUTF8=0` in C (coerced, or the UTF-8 mode), and
+/// the other `PYTHON*` settings, which the shell's Python doesn't read. Each
+/// with how it compares.
 pub fn plain_settings() -> Vec<(Vec<(&'static str, String)>, Compare)> {
     let one = |k: &'static str, v: &str| vec![(k, v.to_string())];
     vec![
@@ -1996,6 +1998,8 @@ pub fn plain_settings() -> Vec<(Vec<(&'static str, String)>, Compare)> {
             ],
             Compare::Exact,
         ),
+        (one("PYTHONIOENCODING", "latin-1"), Compare::Exact),
+        (one("PYTHONPATH", "/nonexistent"), Compare::Exact),
     ]
 }
 

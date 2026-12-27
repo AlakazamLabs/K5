@@ -158,7 +158,7 @@ fn json_pages_under_a_latin1_setting() {
 #[test]
 fn a_json_page_in_an_encoding_the_binary_lacks() {
     let rig = Rig::new("study", "codec");
-    let env = vec![("PYTHONIOENCODING", "koi8-r".to_string())];
+    let env = koi8_locale();
     let c = under(
         &env,
         case(
@@ -178,7 +178,7 @@ fn a_json_page_in_an_encoding_the_binary_lacks() {
             Some(2),
             "",
             format!(
-                "Error: {} can't read this locale's encoding (koi8-r); use a UTF-8 locale\n",
+                "Error: {} can't read this locale's encoding (KOI8-R); use a UTF-8 locale\n",
                 k2_client::brand::CLI_NAME
             )
             .as_str()

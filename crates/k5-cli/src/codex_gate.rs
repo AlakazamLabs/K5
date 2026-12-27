@@ -501,7 +501,7 @@ pub fn ancestry(env: &Env) -> Option<Anc> {
     python_walk(env, path, &start, r_ps)
 }
 
-/// The walk in `python3` after `ps` gave no chain (`r_ps`: 2 refused,
+/// The walk in `python3`, started as the shell's `python3()` does, after `ps` gave no chain (`r_ps`: 2 refused,
 /// 3 failed).
 #[cfg(not(target_os = "macos"))]
 fn python_walk(env: &Env, path: Option<&OsStr>, start: &str, r_ps: i32) -> Option<Anc> {
@@ -509,6 +509,10 @@ fn python_walk(env: &Env, path: Option<&OsStr>, start: &str, r_ps: i32) -> Optio
         return None;
     }
     let mut cmd = std::process::Command::new("python3");
+    cmd.arg("-I");
+    if let Some(on) = env.get("PYTHONUTF8").filter(|v| *v == "0" || *v == "1") {
+        cmd.arg("-X").arg(if on == "1" { "utf8=1" } else { "utf8=0" });
+    }
     cmd.args(["-c", ANCESTRY_PY, "k2-codex-ancestry", start])
         .stdin(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::null());

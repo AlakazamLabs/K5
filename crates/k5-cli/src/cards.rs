@@ -27,16 +27,15 @@
 //! [`ask`] decides before anything is sent. It gives `None`, so the page
 //! goes to the shell, where the binary can't be sure to send the very
 //! same request or read the answer as the shell's Python would: a
-//! `PYTHON*` setting it doesn't follow ([`crate::pylocale`]), a port that
-//! is not a plain port number, a host that is not an IPv4 address, or a
+//! port that is not a plain port number, a host that is not an IPv4 address, or a
 //! passport, host or port that is not plain ASCII.
 //!
 //! With no `python3` ([`crate::python::Python3::Missing`]) the shell's
 //! probe can't read any answer, so it is always off there. The binary's
 //! own probe gives the real answer instead (K2's ruling,
 //! [`crate::python::NATIVE_WITHOUT_PYTHON3`]): a 200 whose JSON says
-//! `"enabled": true` is on, and neither a
-//! `PYTHON*` setting nor the locale counts, as no Python reads it.
+//! `"enabled": true` is on, and the
+//! locale doesn't count, as no Python reads it.
 //!
 //! Where this differs from the shell, on purpose or as a known gap: the
 //! binary's own request headers ([`crate::transport`]: its User-Agent,
@@ -86,8 +85,7 @@ pub fn decode(env: &Env) -> Result<Decode, Unread> {
     crate::pylocale::decode(env)
 }
 
-/// How `python3` reads a probe's answer in `env`, or `None` (the shell's)
-/// for a `PYTHON*` setting the binary doesn't follow. The answer is the
+/// How `python3` reads a probe's answer in `env`. The answer is the
 /// daemon's ASCII JSON, and the reader prints nothing, so an encoding the
 /// binary doesn't have reads it as Latin-1 does: any encoding that keeps
 /// ASCII reads such a body the same way.
@@ -95,7 +93,6 @@ pub fn probe_decode(env: &Env) -> Option<Decode> {
     match decode(env) {
         Ok(d) => Some(d),
         Err(Unread::Codec(_)) => Some(Decode::Latin1),
-        Err(Unread::Python) => None,
     }
 }
 
@@ -271,15 +268,15 @@ mod tests {
     #[test]
     fn a_probe_reads_any_encoding_python_starts_with() {
         assert_eq!(probe_decode(&Env::of(&[])), Some(Decode::Lossy));
+        // ASCII, which the binary doesn't have.
         assert_eq!(
-            probe_decode(&Env::of(&[("PYTHONIOENCODING", "latin-1")])),
+            probe_decode(&Env::of(&[("LC_ALL", "C"), ("PYTHONUTF8", "0")])),
             Some(Decode::Latin1)
         );
         assert_eq!(
-            probe_decode(&Env::of(&[("PYTHONIOENCODING", "koi8-r")])),
-            Some(Decode::Latin1)
+            probe_decode(&Env::of(&[("PYTHONPATH", "/x")])),
+            Some(Decode::Lossy)
         );
-        assert_eq!(probe_decode(&Env::of(&[("PYTHONPATH", "/x")])), None);
     }
 
     #[test]

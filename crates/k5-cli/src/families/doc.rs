@@ -26,9 +26,8 @@
 //!
 //! Handed to the shell before anything is printed or sent: a word that is
 //! not UTF-8, `HOOK_SOCK` with a `CODEX_` variable, a port curl won't
-//! take, a `python3` the binary can't tell, a `PYTHON*` setting the
-//! binary doesn't follow ([`py::decide_here`]; an encoding it doesn't have
-//! is refused, exit 2), a word that is not ASCII where Python reads its
+//! take, a `python3` the binary can't tell ([`py::decide_here`]; an encoding it
+//! doesn't have is refused, exit 2), a word that is not ASCII where Python reads its
 //! arguments as Latin-1, and a `--host` the binary doesn't send to itself
 //! ([`handed_back`]: a path after the host, a user part, an IPv6 address).
 //! Under a locale that is not UTF-8 a `--token-stdin` that is not ASCII

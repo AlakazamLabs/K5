@@ -268,8 +268,8 @@ env:locale	tunnel switch <sub> --token-stdin	tunnel switch s1 --token-stdin	loca
 env:locale	fed pair-join --token-stdin	fed pair-join --token-stdin	locale*	families/fed.rs:268 pair token read from stdin
 env:locale	users set-password --password-stdin	users set-password a1 --password-stdin	locale*	families/users.rs:602 password read from stdin
 env:locale	users add --password-stdin	users add a1 --password-stdin	locale*	families/users.rs:602 password read from stdin, add caller
-env:locale	study --json (catalog)	study --json	locale-pythonioencoding-python3	pages.rs:600 catalog json, PYTHON set (native_json 547-567)
-env:locale	study <topic> --json	study errors --json	locale-pythonioencoding-python3	pages.rs:658 page json, PYTHON set (native_json 547-567)
+env:locale	study --json (catalog)	study --json	locale-pythonioencoding-python3	the shell starts Python with -I: the setting is not read, native
+env:locale	study <topic> --json	study errors --json	locale-pythonioencoding-python3	the shell starts Python with -I: the setting is not read, native
 env:locale	study <topic> --json	study errors --json	locale-lc-all-latin1-python3	pages.rs:658 non-ASCII page under a latin1 locale
 env:locale	study (cards ask)	study	passport-locale-python3	cards.rs:177 reader decode, via pages.rs:620 catalog asks cards
 env:locale	study send-feedback (feedback ask)	study send-feedback	passport-locale-python3	cards.rs:177 reader decode, via pages.rs:595 send-feedback page asks
@@ -557,8 +557,8 @@ front:page	chat (dead socket, passport, host a name)	chat	passport-dead-sock-hos
 front:page	study (passport, host a name)	study	passport-host-name-session	pages.rs:620 the catalog with a passport: cards::ask None
 front:page	study permissions (passport, host a name)	study permissions	passport-host-name-session	pages.rs:620 the cards-only topic with a passport: cards::ask None
 front:page	study send-feedback (passport, host a name)	study send-feedback	passport-host-name-session	pages.rs:595 send-feedback with a passport: feedback_optin::ask None
-front:page	study --json (python3, PYTHONIOENCODING)	study --json	locale-pythonioencoding-python3	pages.rs:600 the catalog JSON: native_json false
-front:page	study <topic> --json (python3, PYTHONIOENCODING)	study cli --json	locale-pythonioencoding-python3	pages.rs:658 a topic's JSON: native_json false
+front:page	study --json (python3, PYTHONIOENCODING)	study --json	locale-pythonioencoding-python3	the setting is not read: native
+front:page	study <topic> --json (python3, PYTHONIOENCODING)	study cli --json	locale-pythonioencoding-python3	the setting is not read: native
 front:page	explain MPC-<id> (no port or token on disk)	explain MPC-1	home-empty	explain.rs:134-137 kit: no port and no token -> None
 front:page	explain MPC-<id> (session socket, Codex setting)	explain MPC-1	hook-codex-sandbox	explain.rs:128-131 kit in a Codex session -> None
 front:help-gate	setup help (no token)	setup help	no-owner-fallback	main.rs:86-91 after_help_gate: the page needs a token, setup::run reads help as Stop::Help -> None (setup.rs:394-395)

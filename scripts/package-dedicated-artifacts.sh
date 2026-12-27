@@ -154,7 +154,7 @@ export MANIFEST_WORKER_SHA="$(sha256sum "$K2_WORKER_BIN" | cut -d' ' -f1)"
 export MANIFEST_LIBKRUN_SHA="$(sha256sum "$K2_LIB_DIR/$LIBKRUN_REAL" | cut -d' ' -f1)"
 export MANIFEST_LIBKRUNFW_SHA="$(sha256sum "$K2_LIB_DIR/$LIBKRUNFW_REAL" | cut -d' ' -f1)"
 export MANIFEST_HOST="$(hostname)" MANIFEST_KERNEL="$(uname -r)"
-python3 - "$K2_OUT_DIR/manifest.json" <<'PYEOF'
+python3 -I - "$K2_OUT_DIR/manifest.json" <<'PYEOF'
 import json, os, sys, datetime
 e = os.environ
 m = {

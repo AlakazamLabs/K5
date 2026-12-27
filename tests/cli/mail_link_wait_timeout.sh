@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash-only: it fakes the shell CLI's Python clock (a sitecustomize on PYTHONPATH), which a binary does not run.
+# bash-only: it fakes the shell CLI's Python clock (a sitecustomize), which a binary does not run.
 #
 # When an OAuth link, relink or upgrade runs out of time waiting for the
 # person's approval, the hint names the command to run again with its own
@@ -85,8 +85,12 @@ time.time = _time
 time.sleep = _sleep
 PY
 
+# The command's python3 has -I and reads no PYTHONPATH: this one, first on
+# PATH, takes the hook along.
+{ echo '#!/bin/sh'; echo '[ "$1" != -I ] || shift'; echo "PYTHONPATH='$WORKDIR/clock' exec '$(command -v python3)' \"\$@\""; } >"$WORKDIR/clock/python3"; chmod 755 "$WORKDIR/clock/python3"
+
 K2=(env K2_PORT="$PORT" K2_HOOK_TOKEN=fake K2_PROJECT_PATH="$WORKDIR" HOME="$WORKDIR"
-    PYTHONPATH="$WORKDIR/clock")
+    PATH="$WORKDIR/clock:$PATH")
 polls() { grep -c "^/cli/mail/link/oauth/status$" "$WORKDIR/requests.log" 2>/dev/null || true; }
 run() { rm -f "$WORKDIR/requests.log"; set +e; out="$("${K2[@]}" "$K2_CLI" "$@" 2>&1)"; rc=$?; set -e; }
 

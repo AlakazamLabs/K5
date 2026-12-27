@@ -1694,8 +1694,8 @@ fn a_latin1_setting_reads_and_writes_each_byte() {
     }
 }
 
-/// A locale this machine lacks reads as C, and so do `PYTHONUTF8=0` and
-/// `PYTHONCOERCECLOCALE=0` there: the plain run's bytes, but for bash's
+/// A locale this machine lacks reads as C, and so does `PYTHONUTF8=0`
+/// there; Python's other settings aren't read: the plain run's bytes, but for bash's
 /// own setlocale line (`bash-setlocale-warning`).
 #[test]
 fn settings_that_read_as_the_plain_run() {
@@ -1717,9 +1717,9 @@ fn settings_that_read_as_the_plain_run() {
 #[test]
 fn an_encoding_the_binary_lacks_is_refused() {
     let rig = Rig::new(VERB, "codec");
-    let env = vec![("PYTHONIOENCODING", "koi8-r".to_string())];
+    let env = koi8_locale();
     let line = format!(
-        "Error: {} can't read this locale's encoding (koi8-r); use a UTF-8 locale\n",
+        "Error: {} can't read this locale's encoding (KOI8-R); use a UTF-8 locale\n",
         k2_client::brand::CLI_NAME
     );
     for c in locale_rows() {

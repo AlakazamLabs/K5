@@ -52,7 +52,7 @@ struct World {
     daemon: TlsStub,
     proxy: ProxyStub,
     ca: String,
-    /// The CA hook's `PYTHONPATH` ([`tunnel::Pki::py_trust`]).
+    /// `PATH` with the CA hook in front ([`tunnel::Pki::path`]).
     py: String,
 }
 
@@ -63,7 +63,7 @@ impl World {
         let daemon = TlsStub::start(&pki, 200, body);
         let proxy = ProxyStub::start(mode);
         let ca = pki.ca_file.to_string_lossy().into_owned();
-        let py = pki.py_trust.to_string_lossy().into_owned();
+        let py = pki.path();
         World {
             rig,
             daemon,
@@ -92,7 +92,7 @@ impl World {
         // macOS's python3 ignores SSL_CERT_FILE: the CA hook
         // ([`tunnel::Pki::py_trust`]) makes the shell's trust it. It does
         // nothing where SSL_CERT_FILE is unset.
-        c.env.push(("PYTHONPATH", self.py.clone()));
+        c.env.push(("PATH", self.py.clone()));
         c.env.extend(extra.iter().cloned());
         c
     }

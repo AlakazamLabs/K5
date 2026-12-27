@@ -364,7 +364,7 @@ const PRESETS: &str = r#"[{"id":"claude","label":"Claude Code","command":"claude
 /// `K2_HOST=https://localhost`, TLS straight there (loopback never uses a
 /// proxy, and one is set), the URL's netloc as `Host`, no warning. The
 /// binary's urllib adapter does the same: `preset list` here. The
-/// shell's python3 trusts the throwaway CA through `PYTHONPATH`
+/// shell's python3 trusts the throwaway CA through its own `python3`
 /// ([`tunnel::Pki::py_trust`]: macOS's python3 ignores `SSL_CERT_FILE`).
 #[test]
 fn preset_list_over_tls_to_an_https_host() {
@@ -375,7 +375,7 @@ fn preset_list_over_tls_to_an_https_host() {
     let port = daemon.port.to_string();
     let ca = pki.ca_file.to_string_lossy().into_owned();
     let px = proxy.url(None);
-    let py = pki.py_trust.to_string_lossy().into_owned();
+    let py = pki.path();
     let c = on(
         case(
             "preset list: K2_HOST=https://localhost",
@@ -390,7 +390,7 @@ fn preset_list_over_tls_to_an_https_host() {
             ("K2_HOST", "https://localhost"),
             ("K2_PORT", port.as_str()),
             ("SSL_CERT_FILE", ca.as_str()),
-            ("PYTHONPATH", py.as_str()),
+            ("PATH", py.as_str()),
             ("https_proxy", px.as_str()),
         ],
     );
@@ -433,7 +433,7 @@ fn preset_list_over_tls_through_the_proxy() {
     let ca = pki.ca_file.to_string_lossy().into_owned();
     let px = proxy.url(None);
     let k2_host = format!("https://{HOST}");
-    let py = pki.py_trust.to_string_lossy().into_owned();
+    let py = pki.path();
     let c = on(
         case(
             "preset list: K2_HOST=https://<name> through https_proxy",
@@ -448,7 +448,7 @@ fn preset_list_over_tls_through_the_proxy() {
             ("K2_HOST", k2_host.as_str()),
             ("K2_PORT", port.as_str()),
             ("SSL_CERT_FILE", ca.as_str()),
-            ("PYTHONPATH", py.as_str()),
+            ("PATH", py.as_str()),
             ("https_proxy", px.as_str()),
         ],
     );
