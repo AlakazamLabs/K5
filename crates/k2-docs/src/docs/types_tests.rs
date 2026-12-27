@@ -181,7 +181,13 @@ fn a_type_that_is_off_is_refused_and_nothing_else_is() {
         assert!(gate(&at("talk.pptx")).expect_err("any-file's presentations").body.contains("\"presentations\""));
         assert!(gate(&at("notes.md")).expect_err("its core is off").body.contains("core_off"), "the core's refusal comes first");
         let tables = rows_of("text").into_iter().find(|t| t["id"] == "tables").expect("tables");
-        assert_eq!(tables, json!({"id": "tables", "name": "Tables", "extensions": ["csv", "tsv"], "on": false}));
+        assert_eq!(tables["lastChange"]["by"], "owner-token");
+        let mut shape = tables;
+        shape.as_object_mut().expect("row").remove("lastChange");
+        assert_eq!(
+            shape,
+            json!({"id": "tables", "name": "Tables", "extensions": ["csv", "tsv"], "on": false, "open": {"files": 0, "participants": 0, "paths": []}})
+        );
 
         // A core of its own that is on refuses its file, it never hands it to
         // the any-file core, which is on too.
@@ -289,6 +295,54 @@ fn turning_a_type_off_closes_the_docs_of_that_type() {
         sync(&TypesOff::default(), "owner-token");
         all_off();
     });
+}
+
+/// A core turned on over docs that can't be written, one of them of a type
+/// that is off there: the failure is in the answer, in the audit and at the
+/// type, whether the core reopens its files itself (CAD) or the type's switch
+/// closes them (Slides), also when that type was never switched in this
+/// process. A deleted doc is named no more.
+#[test]
+fn a_core_turned_on_names_the_files_it_could_not_write() {
+    let _m = mirror_lock();
+    crate::test_support::with_temp_home(|| {
+        for (core, ty, file) in [("cad", "dxf", "plan.dxf"), ("slides", "pptx", "talk.pptx")] {
+            all_off();
+            last_changes().clear();
+            boot(&off(json!({ core: [ty] })));
+            set_for_test("any-file", true);
+            let key = DocKey { space: "p1".into(), path: file.into() };
+            let stuck = Stuck(key.clone());
+            let r = crate::docs::cores::sync_with(&BTreeMap::from([("any-file".to_string(), true), (core.to_string(), true)]), "user:anna", Some(&stuck), || {});
+            assert_eq!(r.failed, vec![(file.to_string(), "no room".to_string())], "{core}: {r:?}");
+            let named = |core: &str| rows_of(core).into_iter().find(|t| t["id"] == ty).expect("type")["lastChange"].clone();
+            let l = named(core);
+            assert_eq!((&l["on"], &l["failed"]), (&json!(false), &json!([{"path": file, "error": "no room"}])), "{core}: {l}");
+            let line = format!("core={core} path={file} error=no room");
+            let audited = k2_core::auth_audit::tail(1000).expect("audit").iter().filter(|e| e["event"] == crate::docs::cores::AUDIT_CLOSE_FAILED && e["outcome"] == line.as_str()).count();
+            assert_eq!(audited, 1, "{core}");
+            on_audit(&AuditEvent::DocDeleted { key, connections: Vec::new() });
+            assert_eq!(named(core)["failed"], json!([]), "{core}: deleted");
+        }
+        last_changes().clear();
+        sync(&TypesOff::default(), "owner-token");
+        all_off();
+    });
+}
+
+/// One loaded doc whose file can't be written, closed once.
+struct Stuck(DocKey);
+
+impl crate::docs::cores::CloseSessions for Stuck {
+    fn close_where(&self, matches: &dyn Fn(&DocKey) -> bool) -> Vec<crate::docs::cores::Closed> {
+        static CLOSED: Mutex<Vec<DocKey>> = Mutex::new(Vec::new());
+        let mut closed = CLOSED.lock().expect("closed");
+        if closed.contains(&self.0) || !matches(&self.0) {
+            return Vec::new();
+        }
+        closed.push(self.0.clone());
+        vec![crate::docs::cores::Closed { key: self.0.clone(), written: false, error: Some("no room".into()) }]
+    }
 }
 
 /// Loaded docs, closed as they are asked to be.

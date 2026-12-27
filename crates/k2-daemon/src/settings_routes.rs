@@ -819,6 +819,7 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
     let org_chart_was = k2_core::org_chart::enabled();
     let agent_hooks_touched = partial.get("agentHooks").is_some();
     let cores_touched = partial.get(k2_core::docs_cores::SETTING_KEY).is_some();
+    let types_touched = partial.get(k2_core::docs_types::SETTING_KEY).is_some();
     let sounds_touched = crate::notify_sound::SHARED_KEYS.iter().any(|k| partial.get(*k).is_some());
     let voice_touched = ["voiceRoomsPreview", "voiceRoomsCount", "homeChat", "homeChatPush", "homeChatPushPreviews"].iter().any(|k| partial.get(*k).is_some());
     let checklist_touched = partial.get("setupChecklist").is_some() || partial.get("kesselFirstRun").is_some();
@@ -914,7 +915,7 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
             // audit names `by`, and every client hears of it. The answer
             // waits for all of it.
             // The file types first: a core going on never opens one that is off.
-            crate::docs::types::sync(&merged.multiplayer_types_off, by);
+            let types_report = crate::docs::types::sync(&merged.multiplayer_types_off, by);
             let cores_report = crate::docs::cores::sync_multiplayer_cores(&merged.multiplayer_cores, by);
             // The setup checklist's `enabled` (or its Kessel part) changed for
             // everyone.
@@ -929,7 +930,11 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
                 k2_core::agent_hooks::HookEvent::SyncSettings,
                 serde_json::Value::Null,
             );
-            settings_answer(&merged, (cores_touched || !cores_report.is_empty()).then_some(&cores_report))
+            settings_answer(
+                &merged,
+                (cores_touched || !cores_report.is_empty()).then_some(&cores_report),
+                (types_touched || !types_report.is_empty()).then_some(&types_report),
+            )
         }
         Err(e) => not_saved(e, actor),
     }
@@ -1008,14 +1013,14 @@ pub fn handle_settings_reset_as(actor: SettingsActor, by: &str) -> CliResponse {
             k2_core::listen::set_setting_lan(defaults.listen_lan);
             // Reset turns every multiplayer core off (their sessions close).
             let cores_report = crate::docs::cores::sync_multiplayer_cores(&defaults.multiplayer_cores, by);
-            crate::docs::types::sync(&defaults.multiplayer_types_off, by);
+            let types_report = crate::docs::types::sync(&defaults.multiplayer_types_off, by);
             // The shared sound is back to its default too.
             crate::notify_routes::emit_changed();
             k2_core::agent_hooks::emit(
                 k2_core::agent_hooks::HookEvent::SyncSettings,
                 serde_json::Value::Null,
             );
-            let mut answer = settings_answer(&defaults, (!cores_report.is_empty()).then_some(&cores_report));
+            let mut answer = settings_answer(&defaults, (!cores_report.is_empty()).then_some(&cores_report), (!types_report.is_empty()).then_some(&types_report));
             // A damaged file was kept: its name, for the owner.
             if let (Some(name), Ok(mut v)) = (kept_as, serde_json::from_str::<serde_json::Value>(&answer.body)) {
                 v["damagedSettingsKeptAs"] = serde_json::Value::String(name);
@@ -1043,10 +1048,15 @@ fn not_saved(e: String, actor: SettingsActor) -> CliResponse {
 }
 
 /// The settings JSON a write answers with, plus `multiplayerCoresReport`
-/// (§2.2) when the write touched the cores or a core changed. A client that
-/// doesn't know the key ignores it.
-fn settings_answer(settings: &k2_core::app_settings::AppSettings, cores: Option<&crate::docs::cores::Report>) -> CliResponse {
-    let Some(r) = cores else {
+/// (§2.2) when the write touched the cores or a core changed, and
+/// `multiplayerTypesReport` the same way for their file types. A client that
+/// doesn't know a key ignores it.
+fn settings_answer(
+    settings: &k2_core::app_settings::AppSettings,
+    cores: Option<&crate::docs::cores::Report>,
+    types: Option<&crate::docs::types::Report>,
+) -> CliResponse {
+    if cores.is_none() && types.is_none() {
         // Byte for byte what every other write answers.
         return match serde_json::to_string(settings) {
             Ok(body) => CliResponse::ok_json(body),
@@ -1058,7 +1068,12 @@ fn settings_answer(settings: &k2_core::app_settings::AppSettings, cores: Option<
         Err(e) => return CliResponse::bad_request(format!("serialize settings: {e}")),
     };
     if let Some(o) = v.as_object_mut() {
-        o.insert("multiplayerCoresReport".into(), r.to_json());
+        if let Some(r) = cores {
+            o.insert("multiplayerCoresReport".into(), r.to_json());
+        }
+        if let Some(r) = types {
+            o.insert("multiplayerTypesReport".into(), r.to_json());
+        }
     }
     CliResponse::ok_json(v.to_string())
 }
@@ -2036,6 +2051,12 @@ mod tests {
             let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
             assert_eq!(v["multiplayerTypesOff"], serde_json::json!({"text": ["tables", "code"]}));
             assert_eq!(v["multiplayerCores"], serde_json::json!({"text": true}));
+            assert_eq!(
+                v["multiplayerTypesReport"],
+                serde_json::json!({"changed": [{"core": "text", "type": "tables", "on": false}, {"core": "text", "type": "code", "on": false}],
+                                   "closed": 0, "written": 0, "failed": [], "paths": []})
+            );
+            assert!(v.get("multiplayerCoresReport").is_none(), "{v}");
             assert!(crate::docs::cores::is_on("text"), "the core stays on");
 
             for (user, role) in [("anna", connect_users::Role::Admin), ("mo", connect_users::Role::Member)] {

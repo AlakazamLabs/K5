@@ -168,17 +168,115 @@ pub(super) fn boot(stored: &TypesOff) {
 /// refuse now is written out and closed ([`cores::close_refused`]), then for
 /// every core whose types changed one audit line and the events of a core's
 /// own switch, so every client asks again.
-pub fn sync(after: &TypesOff, by: &str) {
+pub fn sync(after: &TypesOff, by: &str) -> Report {
     let rt = super::runtime().ok();
     sync_with(after, by, rt.as_deref().map(|r| r as &dyn cores::CloseSessions))
 }
 
-pub(crate) fn sync_with(after: &TypesOff, by: &str, closer: Option<&dyn cores::CloseSessions>) {
+/// What a change of the types did (`multiplayerTypesReport` on the settings
+/// answer), as a core's own report ([`cores::Report`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    /// `(core, type, on)` for every type that changed.
+    pub changed: Vec<(&'static str, &'static str, bool)>,
+    pub closed: usize,
+    pub written: usize,
+    /// `(workspace-relative path, why)` of each file that couldn't be
+    /// written: the change is kept, and written when its type is on again.
+    pub failed: Vec<(String, String)>,
+    /// At most 5 of the closed docs' paths.
+    pub paths: Vec<String>,
+}
+
+impl Report {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty()
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "changed": self.changed.iter().map(|(c, t, on)| json!({ "core": c, "type": t, "on": on })).collect::<Vec<_>>(),
+            "closed": self.closed,
+            "written": self.written,
+            "failed": self.failed.iter().map(|(p, e)| json!({ "path": p, "error": e })).collect::<Vec<_>>(),
+            "paths": self.paths,
+        })
+    }
+}
+
+/// The last change of one type (`lastChange` in its row; memory only, as a
+/// core's: the audit keeps it for good).
+#[derive(Debug, Clone)]
+struct LastChange {
+    on: bool,
+    by: String,
+    at: i64,
+    closed: usize,
+    written: usize,
+    /// The files that still aren't written, and why; one goes once it is
+    /// ([`settle`]), also after its type is on again.
+    failed: Vec<(DocKey, String)>,
+}
+
+type LastChanges = HashMap<(&'static str, &'static str), LastChange>;
+
+fn last_changes() -> MutexGuard<'static, LastChanges> {
+    static LAST: OnceLock<Mutex<LastChanges>> = OnceLock::new();
+    LAST.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The type a closed doc has now.
+fn type_now(key: &DocKey) -> (&'static str, &'static str) {
+    let core = cores::core_now(&key.path);
+    (core, type_of(core, &key.path))
+}
+
+/// Docs a core's switch closed (as `by`) because the core that serves them now
+/// is another one: the files that couldn't be written are named at their type,
+/// also when that was never switched since the start.
+pub(super) fn note_failed(done: &[cores::Closed], by: &str) {
+    let mut last = last_changes();
+    for c in done {
+        let Some(e) = &c.error else { continue };
+        let ty = type_now(&c.key);
+        let l = last.entry(ty).or_insert_with(|| LastChange {
+            on: !mirror().is_off(ty.0, ty.1),
+            by: by.to_string(),
+            at: chrono::Utc::now().timestamp(),
+            closed: 0,
+            written: 0,
+            failed: Vec::new(),
+        });
+        l.closed += 1;
+        l.failed.retain(|(k, _)| *k != c.key);
+        l.failed.push((c.key.clone(), e.clone()));
+    }
+}
+
+/// From the docs timer: a file that couldn't be written is, once its doc is
+/// open again and the file holds it.
+pub(super) fn settle(rt: &super::Runtime) {
+    let waiting: Vec<DocKey> = last_changes().values().flat_map(|l| l.failed.iter().map(|(k, _)| k.clone())).collect();
+    for key in waiting.into_iter().filter(|k| rt.is_on_disk(k)) {
+        for l in last_changes().values_mut() {
+            l.failed.retain(|(k, _)| *k != key);
+        }
+    }
+}
+
+pub(crate) fn sync_with(after: &TypesOff, by: &str, closer: Option<&dyn cores::CloseSessions>) -> Report {
     let _flip = cores::flip_lock().lock().unwrap_or_else(|p| p.into_inner());
     let before = cores::switching(|| std::mem::replace(&mut *mirror(), after.clone()));
     let changed = docs_cores::CORES.iter().any(|c| after.off_in(c.id) != before.off_in(c.id));
     let done = if changed { cores::close_refused(closer, by) } else { Vec::new() };
     let failed = done.iter().filter(|c| c.error.is_some()).count();
+    let mut report = Report {
+        closed: done.len(),
+        written: done.iter().filter(|c| c.written).count(),
+        failed: done.iter().filter_map(|c| Some((c.key.path.clone(), c.error.clone()?))).collect(),
+        paths: done.iter().take(cores::MAX_PATHS).map(|c| c.key.path.clone()).collect(),
+        ..Report::default()
+    };
     for core in docs_cores::CORES {
         let off = after.off_in(core.id);
         if off == before.off_in(core.id) {
@@ -187,6 +285,30 @@ pub(crate) fn sync_with(after: &TypesOff, by: &str, closer: Option<&dyn cores::C
         let said = if off.is_empty() { "-".to_string() } else { off.join(",") };
         super::host::audit(AUDIT_TYPES, by, format!("core={} off={said}", core.id));
         log_debug!("[docs] {}: file types that are off: {said} (by {by}; closed {}, failed {failed})", core.name, done.len());
+        for t in types_of(core.id) {
+            let on = !off.contains(&t.id);
+            if on != before.is_off(core.id, t.id) {
+                continue;
+            }
+            report.changed.push((core.id, t.id, on));
+            let of_type: Vec<&cores::Closed> = done.iter().filter(|c| type_now(&c.key) == (core.id, t.id)).collect();
+            let mut last = last_changes();
+            // What an earlier switch couldn't write still isn't.
+            let mut left = last.remove(&(core.id, t.id)).map(|l| l.failed).unwrap_or_default();
+            left.retain(|(k, _)| of_type.iter().all(|c| c.key != *k));
+            left.extend(of_type.iter().filter_map(|c| Some((c.key.clone(), c.error.clone()?))));
+            last.insert(
+                (core.id, t.id),
+                LastChange {
+                    on,
+                    by: by.to_string(),
+                    at: chrono::Utc::now().timestamp(),
+                    closed: of_type.len(),
+                    written: of_type.iter().filter(|c| c.written).count(),
+                    failed: left,
+                },
+            );
+        }
         let on = cores::is_on(core.id);
         crate::events::emit(crate::events::DocsEvent::DocCoresChanged {
             cores: cores::snapshot(),
@@ -199,16 +321,34 @@ pub(crate) fn sync_with(after: &TypesOff, by: &str, closer: Option<&dyn cores::C
             json!({ "multiplayerCores": cores::snapshot(), "core": core.id, "on": on, "multiplayerTypesOff": after }),
         );
     }
+    report
 }
 
-/// `types` in a core's row of `GET /cli/docs/cores`.
-pub(super) fn rows(core: &str) -> Vec<Value> {
+/// `types` in a core's row of `GET /cli/docs/cores`: each with what is open of
+/// it now (`open`, as the core's own: `docs` are the open ones) and its last
+/// change.
+pub(super) fn rows(core: &str, caller: &DocCaller, docs: &[cores::OpenDoc]) -> Vec<Value> {
     let off = mirror().off_in(core);
+    let last = last_changes().clone();
     types_of(core)
         .iter()
         .map(|t| {
             let exts: Vec<&str> = extensions().iter().filter(|(_, c, ty)| *c == core && *ty == t.id).map(|(e, _, _)| *e).collect();
-            json!({ "id": t.id, "name": t.name, "extensions": exts, "on": !off.contains(&t.id) })
+            json!({
+                "id": t.id,
+                "name": t.name,
+                "extensions": exts,
+                "on": !off.contains(&t.id),
+                "open": cores::open_json(docs.iter().filter(|d| type_now(&d.key) == (core, t.id))),
+                "lastChange": last.iter().find(|((c, id), _)| *c == core && *id == t.id).map(|(_, l)| json!({
+                    "on": l.on,
+                    "by": l.by,
+                    "at": l.at,
+                    "closed": l.closed,
+                    "written": l.written,
+                    "failed": l.failed.iter().filter(|(k, _)| cores::may_see(caller, k)).map(|(k, e)| json!({ "path": k.path, "error": e })).collect::<Vec<_>>(),
+                })),
+            })
         })
         .collect()
 }
@@ -317,8 +457,14 @@ pub(super) fn on_audit(ev: &AuditEvent) {
                 }
             }
         }
+        AuditEvent::DocDeleted { key, .. } => {
+            members().remove(key);
+            // Nothing of it is kept any more.
+            for l in last_changes().values_mut() {
+                l.failed.retain(|(k, _)| k != key);
+            }
+        }
         AuditEvent::SessionClosed { key, .. }
-        | AuditEvent::DocDeleted { key, .. }
         | AuditEvent::Demoted { key, .. }
         | AuditEvent::Promoted { key, .. }
         | AuditEvent::EngineSwitched { key, .. } => {
@@ -333,6 +479,10 @@ pub(super) fn rekey(old: &DocKey, new: &DocKey) {
     let mut all = members();
     if let Some(m) = all.remove(old) {
         all.insert(new.clone(), m);
+    }
+    drop(all);
+    for l in last_changes().values_mut() {
+        l.failed.iter_mut().filter(|(k, _)| k == old).for_each(|(k, _)| *k = new.clone());
     }
 }
 

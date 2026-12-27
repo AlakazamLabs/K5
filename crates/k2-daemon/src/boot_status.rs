@@ -1312,6 +1312,11 @@ pub const FEATURE_DOCS_CORES: &str = "docs-cores-v1";
 /// `?path=`, and the `multiplayerTypesOff` settings key.
 pub const FEATURE_DOCS_CORE_TYPES: &str = "docs-core-types-v1";
 
+/// A file type that is off is refused to everyone (`type_off`), people and
+/// agents, and turning it off closes its open docs; `open` and `lastChange`
+/// per type, and `multiplayerTypesReport` on the settings answer.
+pub const FEATURE_DOCS_CORE_TYPES_GATE: &str = "docs-core-types-gate-v1";
+
 /// `POST /cli/agents/save-agent-md` takes `expect` as `fs/write-file` does,
 /// and nothing more: a server without the key ignores it and replaces
 /// whatever is there.
@@ -1533,6 +1538,7 @@ pub fn features() -> Vec<&'static str> {
     out.push(FEATURE_SITE_VISIBILITY);
     out.push(FEATURE_DOCS_CORES);
     out.push(FEATURE_DOCS_CORE_TYPES);
+    out.push(FEATURE_DOCS_CORE_TYPES_GATE);
     out.push(FEATURE_AGENT_MD_EXPECT);
     if k2_core::board_preview::enabled() {
         out.push(FEATURE_BOARD_FILE);
@@ -1942,6 +1948,7 @@ mod tests {
                 "site-visibility-v1",
                 "docs-cores-v1",
                 "docs-core-types-v1",
+                "docs-core-types-gate-v1",
                 "agent-md-expect-v1",
                 "thread-push-v1",
                 "push-previews-v1",

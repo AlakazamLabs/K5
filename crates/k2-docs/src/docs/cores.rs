@@ -52,7 +52,7 @@ pub const AUDIT_SWITCH: &str = "doc-core-switch";
 pub const AUDIT_CLOSE_FAILED: &str = "doc-core-close-failed";
 
 /// At most this many paths in a row's `open.paths`.
-const MAX_PATHS: usize = 5;
+pub(super) const MAX_PATHS: usize = 5;
 
 // ── the mirror ──────────────────────────────────────────────────────────
 
@@ -286,6 +286,16 @@ impl CloseSessions for super::Runtime {
 }
 
 impl super::Runtime {
+    /// Whether the doc at `key` is loaded and its file holds all of it.
+    pub(super) fn is_on_disk(&self, key: &DocKey) -> bool {
+        let disk = if let Some(s) = self.manager.get(key) {
+            s.status().ok().and_then(|st| st.disk)
+        } else {
+            self.manager.get_blob(key).and_then(|b| b.status().ok()).and_then(|st| st.disk)
+        };
+        matches!(disk, Some(DiskState::Clean))
+    }
+
     /// Whether the loaded doc at `key` holds changes its file doesn't have
     /// yet (never loads).
     fn holds_unwritten(&self, key: &DocKey) -> bool {
@@ -431,6 +441,7 @@ pub(crate) fn sync_with(
                 let id = core.id;
                 let done = closer.close_where(&|k: &DocKey| core_of_path(&k.path) == id);
                 audit_failed(&done, by);
+                super::types::note_failed(&done, by);
                 failed.extend(done.iter().filter_map(|c| Some((c.key.path.clone(), c.error.clone()?))));
                 if !done.is_empty() {
                     log_debug!("[docs] the {} is on: {} any-file session(s) of its files closed to reopen with its pack", core.name, done.len());
@@ -500,7 +511,9 @@ pub(crate) fn sync_with(
     // A core that went on or off may serve files now whose type is off in it
     // (a deck between the any-file core and Slides).
     if !report.is_empty() && super::types::any_off() {
-        for c in close_refused(closer, by) {
+        let done = close_refused(closer, by);
+        super::types::note_failed(&done, by);
+        for c in done {
             report.closed += 1;
             report.written += usize::from(c.written);
             if report.paths.len() < MAX_PATHS {
@@ -608,40 +621,54 @@ fn can_change(caller: &DocCaller) -> bool {
 }
 
 /// Whether the caller may see this doc's path in `open.paths`.
-fn may_see(caller: &DocCaller, key: &DocKey) -> bool {
+pub(super) fn may_see(caller: &DocCaller, key: &DocKey) -> bool {
     match caller {
         DocCaller::Agent { project_id, .. } => &key.space == project_id,
         DocCaller::Person { key: person, .. } => super::host::person_rights(person).read,
     }
 }
 
-/// Per core: `(files open live, participants, the caller's readable paths)`.
-fn open_now(caller: &DocCaller) -> BTreeMap<&'static str, (usize, usize, Vec<String>)> {
-    let mut out: BTreeMap<&'static str, (usize, usize, Vec<String>)> = BTreeMap::new();
-    let Ok(rt) = super::runtime() else { return out };
-    for key in rt.manager.loaded_keys() {
-        let participants = if let Some(s) = rt.manager.get(&key) {
-            s.status().map(|st| st.participants).unwrap_or(0)
-        } else if let Some(b) = rt.manager.get_blob(&key) {
-            b.status().map(|st| st.participants).unwrap_or(0)
-        } else {
-            0
-        };
-        if participants == 0 {
-            continue;
-        }
-        let e = out.entry(core_now(&key.path)).or_default();
-        e.0 += 1;
-        e.1 += participants;
-        if may_see(caller, &key) {
-            e.2.push(key.path.clone());
+/// A doc somebody is in now.
+pub(super) struct OpenDoc {
+    pub key: DocKey,
+    pub participants: usize,
+    /// The caller may read its path.
+    pub seen: bool,
+}
+
+/// Every doc somebody is in now.
+fn open_docs(caller: &DocCaller) -> Vec<OpenDoc> {
+    let Ok(rt) = super::runtime() else { return Vec::new() };
+    rt.manager
+        .loaded_keys()
+        .into_iter()
+        .filter_map(|key| {
+            let participants = if let Some(s) = rt.manager.get(&key) {
+                s.status().map(|st| st.participants).unwrap_or(0)
+            } else if let Some(b) = rt.manager.get_blob(&key) {
+                b.status().map(|st| st.participants).unwrap_or(0)
+            } else {
+                0
+            };
+            (participants > 0).then(|| OpenDoc { seen: may_see(caller, &key), participants, key })
+        })
+        .collect()
+}
+
+/// `open` in a row: how many files and people, and at most [`MAX_PATHS`] of
+/// the paths the caller may read.
+pub(super) fn open_json<'a>(docs: impl Iterator<Item = &'a OpenDoc>) -> Value {
+    let (mut files, mut participants, mut paths) = (0, 0, Vec::new());
+    for d in docs {
+        files += 1;
+        participants += d.participants;
+        if d.seen {
+            paths.push(d.key.path.as_str());
         }
     }
-    for e in out.values_mut() {
-        e.2.sort();
-        e.2.truncate(MAX_PATHS);
-    }
-    out
+    paths.sort_unstable();
+    paths.truncate(MAX_PATHS);
+    json!({ "files": files, "participants": participants, "paths": paths })
 }
 
 /// `GET /cli/docs/cores?path=P`: the rows, plus `file` for one file name,
@@ -679,12 +706,11 @@ pub fn cores_route_for(caller: &DocCaller, path: Option<&str>) -> CliResponse {
 /// `GET /cli/docs/cores`: one row per core, from the daemon (Settings and
 /// `k2 doc cores` say the same thing). Read-only; any caller.
 pub fn cores_route(caller: &DocCaller) -> CliResponse {
-    let open = open_now(caller);
+    let open = open_docs(caller);
     let last = last_changes().lock().unwrap_or_else(|p| p.into_inner()).clone();
     let rows: Vec<Value> = CORES
         .iter()
         .map(|c| {
-            let (files, participants, paths) = open.get(c.id).cloned().unwrap_or_default();
             json!({
                 "id": c.id,
                 "name": c.name,
@@ -693,8 +719,8 @@ pub fn cores_route(caller: &DocCaller) -> CliResponse {
                 "short": c.short,
                 "view": c.view.wire(),
                 "on": is_on(c.id),
-                "types": super::types::rows(c.id),
-                "open": { "files": files, "participants": participants, "paths": paths },
+                "types": super::types::rows(c.id, caller, &open),
+                "open": open_json(open.iter().filter(|d| core_now(&d.key.path) == c.id)),
                 "lastChange": last.get(c.id).map(|l| json!({
                     "on": l.on,
                     "by": l.by,

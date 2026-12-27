@@ -12,6 +12,10 @@
 //!   5. A deck and a drawing whose type is off: a person still gets the
 //!      preview, from the file, with no session, nobody present, no write and
 //!      no version; an agent is refused, whatever it says it is.
+//!   6. The page: how many files of a type are open, before the question;
+//!      the answer's report; a file that couldn't be written is named, with
+//!      why, on every later read of the page (`lastChange`), until it is
+//!      written after its type is on again. Nothing of it is lost.
 //!
 //! ISOLATION: one test (the docs runtime is process-wide), temp HOME.
 
@@ -338,4 +342,66 @@ async fn a_type_that_is_off_is_closed_to_everyone_and_loses_nothing() {
     std::fs::write(dir.join("talk.pptx"), &deck).expect("as it was");
     off(port, json!({ "slides": [], "cad": [] }));
     assert_eq!((versions("talk.pptx"), versions("plan.dxf")), before, "and no version was made");
+
+    // ── 6. The page ──
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let lock = |mode: u32| std::fs::set_permissions(dir.join("shut"), std::fs::Permissions::from_mode(mode)).expect("mode");
+        off(port, json!({ "text": [] }));
+        std::fs::create_dir_all(dir.join("shut")).expect("shut");
+        for f in ["shut/kept.csv", "fine.csv", "code.rs"] {
+            std::fs::write(dir.join(f), "a,b\n").expect("file");
+            ok_call(port, "POST", "/cli/docs/open", &agent, "", Some(json!({ "path": f })));
+        }
+        let row = |token: &str, id: &str| {
+            let page = ok_call(port, "GET", "/cli/docs/cores", token, "", None);
+            let text = page["cores"].as_array().expect("cores").iter().find(|c| c["id"] == "text").expect("text").clone();
+            text["types"].as_array().expect("types").iter().find(|t| t["id"] == id).expect("type").clone()
+        };
+        let open = row(OWNER, "tables")["open"].clone();
+        assert_eq!((&open["files"], &open["paths"]), (&json!(2), &json!(["fine.csv", "shut/kept.csv"])), "{open}");
+        assert_eq!(row(OWNER, "code")["open"]["files"], 1);
+        // A folder nothing can be written in, and a line typed after that.
+        lock(0o555);
+        for f in ["shut/kept.csv", "fine.csv"] {
+            ok_call(port, "POST", "/cli/docs/edit", &agent, "", Some(json!({ "path": f, "edits": [{ "after": 1, "text": "kept,line" }] })));
+        }
+        let v = off(port, json!({ "text": ["tables"] }));
+        let r = &v["multiplayerTypesReport"];
+        assert_eq!((&r["changed"], &r["closed"]), (&json!([{"core": "text", "type": "tables", "on": false}]), &json!(2)), "{r}");
+        assert_eq!((r["failed"].as_array().map(Vec::len), &r["failed"][0]["path"]), (Some(1), &json!("shut/kept.csv")), "{r}");
+        assert!(r["failed"][0]["error"].as_str().is_some_and(|e| !e.is_empty()), "and why: {r}");
+        assert_eq!(disk("fine.csv"), "a,b\nkept,line\n");
+        assert_eq!(disk("shut/kept.csv"), "a,b\n");
+        // Named on every later read, to another Admin too; not to an agent
+        // of another workspace.
+        k2_core::connect_users::add_user("ada", "password1").expect("ada");
+        k2_core::connect_users::set_role("ada", k2_core::connect_users::Role::Admin).expect("admin");
+        let ada = k2_core::connect_users::create_session("ada");
+        let (other, _) = seed(&tmp, "bench", &[]);
+        for (token, sees) in [(OWNER, 1), (ada.as_str(), 1), (passport(&other, "bench").as_str(), 0)] {
+            let l = row(token, "tables")["lastChange"].clone();
+            assert_eq!((&l["on"], &l["closed"], l["failed"].as_array().map(Vec::len)), (&json!(false), &json!(2), Some(sees)), "{l}");
+        }
+        // Edited the ordinary way meanwhile, in the same file.
+        lock(0o755);
+        std::fs::write(dir.join("shut/kept.csv"), "a,b\nby hand,2\n").expect("a plain save");
+        // On again: still named until it is written.
+        off(port, json!({ "text": [] }));
+        assert_eq!(row(OWNER, "tables")["lastChange"]["failed"][0]["path"], "shut/kept.csv");
+        ok_call(port, "POST", "/cli/docs/open", &agent, "", Some(json!({ "path": "shut/kept.csv" })));
+        let mut l = J::Null;
+        for _ in 0..60 {
+            l = row(OWNER, "tables")["lastChange"].clone();
+            if l["failed"] == json!([]) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!((&l["on"], &l["failed"]), (&json!(true), &json!([])), "{l}");
+        let both = disk("shut/kept.csv");
+        assert!(both.contains("by hand,2\n"), "the kept text never goes over the newer save: {both:?}");
+        assert!(both.contains("kept,line\n"), "and isn't lost: {both:?}");
+    }
 }

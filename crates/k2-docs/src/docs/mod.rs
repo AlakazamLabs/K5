@@ -863,6 +863,7 @@ impl Runtime {
         self.flush_if_idle();
         // Docs agents hold: due state reads, tab sets, coalesced events.
         held::tick(self);
+        types::settle(self);
     }
 
     /// Grouped commits: every change so far made durable now
