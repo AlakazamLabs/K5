@@ -207,8 +207,13 @@ fn the_command_prints_an_empty_object_and_never_fails() {
             .spawn()
             .and_then(|mut c| {
                 use std::io::Write;
-                c.stdin.take().expect("stdin").write_all(br#"{"hookEventName":"Stop"}"#)?;
-                c.wait_with_output()
+                // With no notify.sh nothing reads it, and the shell may be done first. The pipe
+                // is closed at the end of this line: a notify.sh that reads waits for that.
+                let wrote = c.stdin.take().expect("stdin").write_all(br#"{"hookEventName":"Stop"}"#);
+                match wrote {
+                    Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => return Err(e),
+                    _ => c.wait_with_output(),
+                }
             })
             .expect("sh runs");
         (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
