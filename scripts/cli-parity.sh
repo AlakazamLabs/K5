@@ -2106,11 +2106,15 @@ while True:
             if not b:
                 break
             got += b
-        c.sendall(b"\x05\xff")
     except Exception:
         pass
+    # On record before the answer: whoever greeted may be gone right after it.
     with open(os.path.join(d, "log"), "a") as f:
         f.write(" ".join(str(b) for b in got) + "\n")
+    try:
+        c.sendall(b"\x05\xff")
+    except OSError:
+        pass
     c.close()
 ' "$d" &
     echo "$!" >"$d/pid"

@@ -11,12 +11,12 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 export K2_PORT=1 K2SO_PORT=1 K2_HOOK_TOKEN=x
 
 help_db="$("$K2" db --help)"
-echo "$help_db" | grep -q -- '--workspace' || fail "k2 db --help must mention --workspace"
-echo "$help_db" | grep -E 'dsn \| creds \[--json\] \[--workspace' >/dev/null \
+grep -q -- '--workspace' <<<"$help_db" || fail "k2 db --help must mention --workspace"
+grep -E 'dsn \| creds \[--json\] \[--workspace' <<<"$help_db" >/dev/null \
     || fail "dsn usage must be: dsn | creds [--json] [--workspace <ws>]"
 
 help_store="$("$K2" store --help)"
-echo "$help_store" | grep -q -- '--workspace' || fail "k2 store --help must mention --workspace"
+grep -q -- '--workspace' <<<"$help_store" || fail "k2 store --help must mention --workspace"
 
 # Missing value is usage (exit 2) before any daemon call.
 set +e
@@ -24,7 +24,7 @@ out="$("$K2" db dsn --workspace 2>&1)"
 ec=$?
 set -e
 [ "$ec" -eq 2 ] || fail "k2 db dsn --workspace (no value) must exit 2, got $ec: $out"
-echo "$out" | grep -qi 'workspace' || fail "missing --workspace value must mention workspace: $out"
+grep -qi 'workspace' <<<"$out" || fail "missing --workspace value must mention workspace: $out"
 
 set +e
 out="$("$K2" store list --workspace 2>&1)"
@@ -38,15 +38,15 @@ out="$("$K2" db dsn --workspace /tmp --bogus 2>&1)"
 ec=$?
 set -e
 [ "$ec" -eq 2 ] || fail "k2 db dsn --workspace /tmp --bogus must exit 2, got $ec: $out"
-echo "$out" | grep -q -- "--workspace" && fail "stripped --workspace must not be 'unexpected': $out"
-echo "$out" | grep -q -- "--bogus" || fail "dsn parser should reject leftover --bogus: $out"
+grep -q -- "--workspace" <<<"$out" && fail "stripped --workspace must not be 'unexpected': $out"
+grep -q -- "--bogus" <<<"$out" || fail "dsn parser should reject leftover --bogus: $out"
 
 set +e
 out="$("$K2" store list --workspace /tmp --bogus 2>&1)"
 ec=$?
 set -e
 [ "$ec" -eq 2 ] || fail "k2 store list --workspace /tmp --bogus must exit 2, got $ec: $out"
-echo "$out" | grep -q -- "--workspace" && fail "store must strip --workspace: $out"
-echo "$out" | grep -q -- "--bogus" || fail "store parser should reject leftover --bogus: $out"
+grep -q -- "--workspace" <<<"$out" && fail "store must strip --workspace: $out"
+grep -q -- "--bogus" <<<"$out" || fail "store parser should reject leftover --bogus: $out"
 
 echo "PASS: db dsn / store --workspace"
