@@ -2082,17 +2082,11 @@ fn hooks_are_plain(dir: &Path) -> bool {
 pub const SPEC_MAX: usize = 120 * 1024;
 
 /// The spec as the exec helper reads it, or a refusal that says why when
-/// the view is too large to hand over (review V4).
+/// the view is too large to hand over (review V4; its words: [`refusal`]).
 pub fn spec_json(spec: &ExecSpec) -> Result<String, String> {
     let json = serde_json::to_string(spec).map_err(|e| e.to_string())?;
     if json.len() > SPEC_MAX {
-        let rules = spec.fence.as_ref().map_or(0, |v| v.ro.len() + v.rw.len());
-        return Err(format!(
-            "the folder fence's view has {rules} rules ({} KiB), more than a session start can carry ({} KiB): a folder {} carves (/tmp, /dev) holds too many entries; the session doesn't start",
-            json.len() / 1024,
-            SPEC_MAX / 1024,
-            crate::brand::PRODUCT_NAME
-        ));
+        return Err(refusal::too_large(spec.fence.as_ref()));
     }
     Ok(json)
 }
@@ -2577,7 +2571,7 @@ mod tests {
         let view = FenceView { rw: vec![], ro: (0..5000).map(|n| format!("/tmp/an-entry-with-a-fairly-long-name-{n:05}")).collect(), required: vec![] };
         let spec = ExecSpec { v: 1, env: None, degrade: None, cgroup: None, wait_cgroup: None, fence: Some(view), unset: vec![], set: BTreeMap::new(), sockblock: None, terminals: None };
         let e = spec_json(&spec).expect_err("refused");
-        assert!(e.contains("5000 rules") && e.contains("doesn't start"), "{e}");
+        assert!(e.contains("can't start") && e.contains("/tmp holds ") && e.contains(" entries, more than the fence can list"), "{e}");
         let small = ExecSpec { v: 1, env: None, degrade: None, cgroup: None, wait_cgroup: None, fence: Some(FenceView::default()), unset: vec![], set: BTreeMap::new(), sockblock: None, terminals: None };
         assert!(spec_json(&small).is_ok());
     }
@@ -3037,6 +3031,13 @@ mod tests {
         crate::db::shared().lock().execute("ALTER TABLE workspaces_away RENAME TO workspaces", []).unwrap();
     }
 }
+
+#[path = "agent_fence_refusal.rs"]
+mod refusal;
+
+#[cfg(all(test, unix))]
+#[path = "agent_fence_refusal_tests.rs"]
+mod refusal_tests;
 
 #[cfg(all(test, unix))]
 #[path = "agent_fence_launcher_tests.rs"]
