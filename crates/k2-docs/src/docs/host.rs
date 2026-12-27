@@ -822,13 +822,15 @@ fn log_writer_per_visit(key: &DocKey, pid: &str, writers: u64, why: &str) {
 }
 
 /// `<workspace>/.k2/conflicts` for a file: the nearest folder above it that
-/// has a `.k2` folder (a workspace root). `None` (beside the file) when
-/// there is none in the workspace, or when it isn't the workspace's own.
-/// Creates the folder and its `.gitignore` once.
+/// has a workspace's own folder, up to the workspace the file really is in.
+/// `None` (beside the file) when there is none, when that workspace can't be
+/// told, or when the folder isn't the workspace's own. Creates the folder
+/// and its `.gitignore` once.
 pub fn conflict_dir_for(file: &std::path::Path) -> Option<std::path::PathBuf> {
+    let folder = dunce::canonicalize(file.parent()?).ok()?;
     // Not one above the workspace the file is in: that is somebody else's.
-    let ws = super::target::workspace_holding(file).ok().map(|(_, root)| root);
-    let root = file.ancestors().skip(1).take_while(|d| ws.as_ref().is_none_or(|w| d.starts_with(w))).find(|d| d.join(".k2").is_dir())?;
+    let (_, ws) = super::target::workspace_holding(&folder).ok()?;
+    let root = folder.ancestors().take_while(|d| d.starts_with(&ws)).find(|d| k2_core::workspace_dot_dir(d).is_dir())?;
     match conflict_folder(root) {
         Ok(dir) => Some(dir),
         Err(e) => {
