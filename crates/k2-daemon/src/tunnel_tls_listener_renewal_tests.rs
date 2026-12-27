@@ -274,6 +274,34 @@ async fn old_cert_is_served_while_renewal_fails() {
     retire_any();
 }
 
+/// While `tunnel.json` can't be made out the renewer waits, asks for
+/// nothing, and goes on once the file is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_renewer_outlasts_a_tunnel_file_that_cant_be_read() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::tunnel::cert_broker::install_cert(&cert_signed_by_tunnel_key("rosita", 10)).expect("install old cert");
+    let broker = FakeBroker::start(vec![broker_issuance_failed()]);
+    let _env = seed_e2e_config(&broker.url);
+    retire_any();
+    spawn_listener_with(1, "rosita".to_string(), fast_schedule()).await.expect("listener starts on the old cert");
+    let file = k2_core::tunnel::config::config_path();
+    let good = std::fs::read(&file).expect("tunnel.json");
+    for odd in ["{", ""] {
+        let before = broker.hits();
+        wait_for("the renewer to ask", || broker.hits() > before).await;
+        std::fs::write(&file, odd).expect("damaged");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let asked = broker.hits();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(broker.hits(), asked, "{odd:?}: nothing is asked for meanwhile");
+        assert_eq!(live_renewer_subdomain().as_deref(), Some("rosita"), "{odd:?}: it still runs");
+        std::fs::write(&file, &good).expect("back");
+        wait_for("the renewer to go on", || broker.hits() > asked).await;
+    }
+    retire_any();
+}
+
 /// Multi-zone A8: while the provider has released the names (switch
 /// on), the renewer asks the broker for nothing, even with the cert in
 /// its renewal window. The cert on disk stays.

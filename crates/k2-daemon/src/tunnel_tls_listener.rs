@@ -892,11 +892,25 @@ async fn cert_renewal_loop(
 
     let mut failures: u32 = 0;
     let mut paused = false;
+    let mut nameless = false;
     loop {
         // Belt to the identity-changed abort (0.45.2): a renewer for a name
         // the tunnel no longer serves must never request that name's cert
         // (with the NEW bearer) and overwrite `tunnel-cert.pem`.
-        let disk = k2_core::tunnel::config::load().unwrap_or_default();
+        // A file that can't be read, or names nobody, says no other name: it
+        // is looked at again (whoever unpairs the server retires this).
+        let disk = match k2_core::tunnel::config::load() {
+            Ok(disk) if !disk.subdomain.trim().is_empty() => disk,
+            got => {
+                if !std::mem::replace(&mut nameless, true) {
+                    let why = got.err().unwrap_or_else(|| "it has no name".to_string());
+                    log_debug!("[daemon/e2e] cert renewer for {host} waits for tunnel.json: {why}");
+                }
+                tokio::time::sleep(schedule.names_poll).await;
+                continue;
+            }
+        };
+        nameless = false;
         let configured = disk.subdomain.clone();
         if !same_name(&configured, &subdomain) {
             log_debug!(
