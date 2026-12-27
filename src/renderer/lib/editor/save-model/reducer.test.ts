@@ -18,6 +18,7 @@ const AT: Record<SavePhase, SaveEvent[]> = {
   failed: [edit, save, fail],
   'failed-twice': [edit, save, fail, save, fail],
   conflict: [edit, save, { type: 'conflict', code: 'file_missing' }],
+  held: [edit, save, { type: 'merged' }, { type: 'hold' }],
 }
 
 describe('saveReducer: transitions', () => {
@@ -88,6 +89,18 @@ describe('saveReducer: transitions', () => {
     expect(canAutosave(s)).toBe(true)
   })
 
+  it('guard: held (Undo their save) never autosaves, whatever is typed; replacing is a save', () => {
+    for (const events of Object.values(AT)) {
+      const s = run(...events, { type: 'hold' })
+      expect(s).toMatchObject({ phase: 'held', dirty: true })
+      expect(canAutosave(s)).toBe(false)
+      expect(canAutosave(saveReducer(s, edit))).toBe(false)
+      expect(saveReducer(s, save).phase).toBe('saving')
+      expect(saveReducer(s, { type: 'merged' }).phase).toBe('dirty')
+      expect(saveReducer(s, { type: 'edit', dirty: false })).toMatchObject({ phase: 'clean', dirty: false })
+    }
+  })
+
   it('reset (Undo a restore, Use their version, Reload): clean', () => {
     for (const events of Object.values(AT)) expect(run(...events, { type: 'reset' })).toMatchObject({ phase: 'clean', dirty: false, failures: 0, conflict: null })
   })
@@ -156,6 +169,9 @@ describe('saveStatus: the status line agrees with the bar', () => {
     expect(saveStatus(run(...AT['failed-twice']))).toEqual({ word: 'Not saved', tone: 'bad' })
     expect(saveStatus(run(...AT.conflict))).toEqual({ word: 'Not saved: the file was deleted or moved', tone: 'bad' })
     expect(saveStatus(run(edit, save, { type: 'conflict', code: 'file_changed' }))?.word).toBe('Not saved: the file changed on disk')
+  })
+  it('held: says the file still has their save', () => {
+    expect(saveStatus(run(...AT.held))).toEqual({ word: 'Not saved: the file still has their save', tone: 'bad' })
   })
   it('never says saved during a conflict', () => {
     for (const code of ['file_missing', 'file_changed', 'file_exists'] as const) expect(saveStatus(run(edit, save, { type: 'conflict', code }))?.word).toMatch(/^Not saved/)

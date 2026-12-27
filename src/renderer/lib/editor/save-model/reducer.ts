@@ -10,12 +10,14 @@
 //   conflict      the disk check refused the write and K2 can't merge
 //                 (the file is gone, or only its hash came back): autosave
 //                 stops until the person acts
+//   held          "Undo their save": the buffer is yours, the file keeps
+//                 theirs, and nothing writes until the person chooses
 //
 // `dirty` is the tab's dot. The one rule: a failed write NEVER clears it.
 // Only a write that landed, a reset to the file's text, or typing back to
 // the file's text does.
 
-export type SavePhase = 'clean' | 'dirty' | 'saving' | 'saved' | 'failed' | 'failed-twice' | 'conflict'
+export type SavePhase = 'clean' | 'dirty' | 'saving' | 'saved' | 'failed' | 'failed-twice' | 'conflict' | 'held'
 
 /** The 409 codes `fs/write-file` answers when `expect` doesn't match. */
 export type ConflictCode = 'file_changed' | 'file_missing' | 'file_exists'
@@ -48,6 +50,8 @@ export type SaveEvent =
   | { type: 'conflict'; code: ConflictCode }
   /** A save outside K2 was merged into the buffer: write the result. */
   | { type: 'merged' }
+  /** Undo their save: your text is back, unsaved, and stays so until you choose. */
+  | { type: 'hold' }
   /** The buffer is the file's text again (Undo a restore, Use their version, Reload). */
   | { type: 'reset' }
   /** Unsaved words from before K2 quit came back. */
@@ -64,6 +68,7 @@ export function saveReducer(s: SaveState, e: SaveEvent): SaveState {
       // The file is gone or unknown: the buffer stays unsaved whatever it holds.
       if (s.phase === 'conflict') return { ...s, dirty: true }
       if (!e.dirty) return { ...INITIAL_SAVE, phase: s.phase === 'saved' ? 'saved' : 'clean' }
+      if (s.phase === 'held') return { ...s, dirty: true }
       if (s.phase === 'failed' || s.phase === 'failed-twice') return { ...s, dirty: true, editedSinceFailure: true }
       return { ...s, phase: 'dirty', dirty: true }
     case 'save':
@@ -79,6 +84,8 @@ export function saveReducer(s: SaveState, e: SaveEvent): SaveState {
       return { ...s, phase: 'conflict', dirty: true, conflict: e.code }
     case 'merged':
       return { ...s, phase: 'dirty', dirty: true, conflict: null }
+    case 'hold':
+      return { ...INITIAL_SAVE, phase: 'held', dirty: true }
     case 'reset':
       return INITIAL_SAVE
     case 'restored':
@@ -87,7 +94,7 @@ export function saveReducer(s: SaveState, e: SaveEvent): SaveState {
 }
 
 /** May autosave write now? Never for a read-only or locked file, never
- *  during a conflict (the person decides), never twice at once. After a
+ *  during a conflict or while held (the person decides), never twice at once. After a
  *  failure only a new edit starts it again (else Retry): no retry loop. */
 export function canAutosave(s: SaveState, o: { locked?: boolean } = {}): boolean {
   if (o.locked || !s.dirty) return false
@@ -121,6 +128,8 @@ export function saveStatus(s: SaveState, o: { locked?: boolean; merged?: boolean
       return { word: 'Not saved', tone: 'bad' }
     case 'conflict':
       return { word: CONFLICT_WORD[s.conflict ?? 'file_changed'], tone: 'bad' }
+    case 'held':
+      return { word: 'Not saved: the file still has their save', tone: 'bad' }
     default:
       return { word: o.merged ? 'Merged · Saved' : 'Saved', tone: 'ok' }
   }

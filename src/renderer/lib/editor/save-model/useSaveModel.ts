@@ -5,6 +5,10 @@
 //   - Every write sends `expect`. A 409 with the file's text merges three
 //     ways (merge3) and says so after the fact; one without it (an App
 //     guest) or a missing file stops autosave and asks.
+//   - "Undo their save" puts your text back and holds it: the file keeps their
+//     save, and only "Replace their save" writes over it. Until then the base
+//     is the text from before their save, so any other write (the tab
+//     closing) is refused by the disk check and stays a draft.
 //   - The buffer is kept on this computer as a draft until a save lands, and
 //     comes back after a restart with the restore bar.
 // Read-only and locked files never write.
@@ -43,6 +47,8 @@ export interface SaveModelOptions {
 }
 
 export interface MergeRecord {
+  /** The file as K2 had read it before that save; null: there was none. */
+  was: string | null
   /** Your buffer before the merge ("Before external edit"). */
   before: string
   /** The file as saved outside K2. */
@@ -50,6 +56,14 @@ export interface MergeRecord {
   /** The merged text. */
   merged: string
   kept: KeptPair[]
+}
+
+/** After Undo their save, until the person chooses. */
+interface Held {
+  /** The file's text now, as far as K2 knows: what a replace expects. */
+  disk: string
+  /** The buffer the undo took away (Bring their save back). */
+  now: string
 }
 
 /** What a restart brings back: the draft as is, or merged with a file that
@@ -94,15 +108,18 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
   const restoredFrom = useRef<string | null>(null)
   /** Use their version's Undo: the buffer it replaced. */
   const replaced = useRef<string | null>(null)
+  const heldRef = useRef<Held | null>(null)
   const host = o.scope.hostKey
 
   useEffect(() => {
     absentRef.current = o.baseAbsent
   }, [o.baseAbsent])
 
-  const save = useCallback(async (): Promise<void> => {
+  /** `chosen`: the person pressed the button that replaces their save. */
+  const save = useCallback(async (chosen = false): Promise<void> => {
     const { scope, filePath, locked, saveNew, setBase, setText } = live.current
-    if (locked || inFlight.current) return
+    const held = heldRef.current
+    if (locked || inFlight.current || (held && !chosen)) return
     const text = live.current.text
     const base = live.current.base
     if (!stateRef.current.dirty && text === base && !absentRef.current) return
@@ -115,7 +132,17 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
         dispatch({ type: 'saved', dirty: live.current.text !== text })
         return
       }
-      const r = await writeChecked(scope, filePath, text, absentRef.current ? null : base)
+      const r = await writeChecked(scope, filePath, text, held ? held.disk : absentRef.current ? null : base)
+      // Undo their save was pressed while this write was out: the file moved
+      // on, the held text doesn't.
+      const since = heldRef.current !== held ? heldRef.current : null
+      if (since && (r.ok || r.current?.content !== undefined)) {
+        const now = r.ok ? text : (r.current?.content ?? '')
+        heldRef.current = { disk: now, now: r.ok ? since.now : merge3(base, now, since.now).text }
+        if (!r.ok) setMerge((m) => (m ? { ...m, theirs: now } : m))
+        return
+      }
+      heldRef.current = null
       if (!mounted.current) {
         if (r.ok) void clearDraft(host, filePath)
         return
@@ -129,7 +156,7 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
           void clearDraft(host, filePath)
         }
         dispatch({ type: 'saved', dirty: still })
-        setNotice((n) => (n && (n.kind === 'failed' || n.kind === 'missing' || n.kind === 'copy-failed') ? null : n))
+        setNotice((n) => (n && (n.kind === 'failed' || n.kind === 'missing' || n.kind === 'copy-failed' || (held && (n.kind === 'undone' || n.kind === 'copied'))) ? null : n))
         return
       }
       if (r.code === 'file_missing') {
@@ -146,16 +173,18 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
       // Merge: base = what K2 read, theirs = the file now, yours = the buffer
       // (typing during the write included).
       const yours = live.current.text
-      const m = merge3(absentRef.current ? '' : base, theirs, yours)
+      const was = absentRef.current ? null : base
+      const m = merge3(was ?? '', theirs, yours)
       absentRef.current = false
       setBase(theirs)
       setText(m.text === theirs ? null : m.text)
-      setMerge({ before: yours, theirs, merged: m.text, kept: m.kept })
+      setMerge({ was, before: yours, theirs, merged: m.text, kept: m.kept })
       setComparing(false)
       setNotice({ kind: 'merged', kept: m.kept.length, comparing: false })
       dispatch(m.text === theirs ? { type: 'reset' } : { type: 'merged' })
     } catch (err) {
       if (!mounted.current || isHostSwitchedError(err)) return
+      if (heldRef.current && heldRef.current !== held) return // held since: nothing of it was meant to be saved
       const reason = failureReason(err)
       const second = stateRef.current.failures >= 1
       dispatch({ type: 'failed', reason })
@@ -169,6 +198,11 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
   const dirtyNow = o.text !== o.base || (o.baseAbsent && o.text !== '')
   useEffect(() => {
     dispatch({ type: 'edit', dirty: dirtyNow })
+    // Nothing of yours is left to hold (typed back, or the file was read again).
+    if (dirtyNow || !heldRef.current) return
+    heldRef.current = null
+    setNotice(null)
+    setMerge(null)
   }, [o.text, o.base, dirtyNow])
 
   const isNew = o.saveNew !== undefined
@@ -206,7 +240,7 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
         cur.setText(r.text)
         dispatch({ type: 'restored' })
         setNotice({ kind: 'restored' })
-        if (r.kept.length) setMerge({ before: d.text, theirs: base, merged: r.text, kept: r.kept })
+        if (r.kept.length) setMerge({ was: d.base, before: d.text, theirs: base, merged: r.text, kept: r.kept })
       })
     }
     return () => {
@@ -219,20 +253,21 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
 
   const saveCopy = useCallback(async (): Promise<void> => {
     const { scope, filePath, text } = live.current
+    const held = heldRef.current !== null
     try {
       for (let n = 1; n <= 20; n++) {
         const path = copyPath(filePath, n)
         const r = await writeChecked(scope, path, text, null)
         if (r.ok) {
-          setNotice({ kind: 'copied', name: path.slice(path.lastIndexOf('/') + 1) })
+          setNotice({ kind: 'copied', name: path.slice(path.lastIndexOf('/') + 1), held })
           return
         }
         if (r.code !== 'file_exists') break
       }
-      setNotice({ kind: 'copy-failed', reason: 'every copy name is taken' })
+      setNotice({ kind: 'copy-failed', reason: 'every copy name is taken', held })
     } catch (err) {
       if (isHostSwitchedError(err)) return
-      setNotice({ kind: 'copy-failed', reason: failureReason(err) })
+      setNotice({ kind: 'copy-failed', reason: failureReason(err), held })
     }
   }, [])
 
@@ -241,7 +276,8 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
       const cur = live.current
       switch (id) {
         case 'retry':
-          void save()
+        case 'replace-theirs':
+          void save(true)
           return
         case 'save-copy':
           void saveCopy()
@@ -261,14 +297,30 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
           setNotice((n) => (n?.kind === 'merged' ? { ...n, comparing: id === 'compare' } : n))
           return
         case 'undo-theirs':
-          if (merge) cur.setText(merge.before === cur.base ? null : merge.before)
+          if (!merge) return
+          heldRef.current = { disk: cur.base, now: cur.text }
+          absentRef.current = merge.was === null
+          cur.setBase(merge.was ?? '')
+          cur.setText(merge.before)
+          dispatch({ type: 'hold' })
           setComparing(false)
           setNotice({ kind: 'undone' })
           return
-        case 'redo-merge':
-          if (merge) cur.setText(merge.merged === cur.base ? null : merge.merged)
-          setNotice({ kind: 'merged', kept: merge?.kept.length ?? 0, comparing: false })
+        case 'redo-merge': {
+          const held = heldRef.current
+          if (!merge || !held) return
+          // What the undo took away, plus anything typed since.
+          const m = merge3(merge.before, held.now, cur.text)
+          const kept = m.text === merge.merged ? merge.kept : m.kept
+          heldRef.current = null
+          absentRef.current = false
+          cur.setBase(held.disk)
+          cur.setText(m.text === held.disk ? null : m.text)
+          setMerge({ ...merge, before: cur.text, merged: m.text, kept })
+          dispatch({ type: 'merged' })
+          setNotice({ kind: 'merged', kept: kept.length, comparing: false })
           return
+        }
         case 'use-theirs':
           replaced.current = cur.text
           if (merge) cur.setText(merge.theirs === cur.base ? null : merge.theirs)

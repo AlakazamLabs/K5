@@ -15,10 +15,11 @@ export type SaveNotice =
   | { kind: 'missing' }
   /** Changed on disk, but only its hash came back (an App guest), so K2 can't merge. */
   | { kind: 'unmergeable' }
-  | { kind: 'copied'; name: string }
-  | { kind: 'copy-failed'; reason: string }
+  /** `held`: after Undo their save, so its other choices stay. */
+  | { kind: 'copied'; name: string; held?: boolean }
+  | { kind: 'copy-failed'; reason: string; held?: boolean }
 
-export type SaveActionId = 'retry' | 'save-copy' | 'undo-restore' | 'compare' | 'close-compare' | 'undo-theirs' | 'use-theirs' | 'redo-merge' | 'undo-use-theirs' | 'save-again' | 'reload' | 'dismiss'
+export type SaveActionId = 'retry' | 'save-copy' | 'undo-restore' | 'compare' | 'close-compare' | 'undo-theirs' | 'use-theirs' | 'redo-merge' | 'replace-theirs' | 'undo-use-theirs' | 'save-again' | 'reload' | 'dismiss'
 
 export interface SaveAction<A extends string = SaveActionId> {
   id: A
@@ -48,6 +49,11 @@ const RETRY: SaveAction = { id: 'retry', label: 'Retry', primary: true }
 const COPY: SaveAction = { id: 'save-copy', label: 'Save a copy' }
 
 export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView {
+  // Replacing removes their text: last, and never the highlighted button.
+  const HELD: SaveAction[] = [
+    { id: 'redo-merge', label: 'Bring their save back', hint: 'Merges their changes into your text again' },
+    { id: 'replace-theirs', label: 'Replace their save', hint: `Writes your text to ${fileName}. Their changes are gone from the file` },
+  ]
   switch (n.kind) {
     case 'failed':
       return n.second
@@ -78,7 +84,7 @@ export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView 
         closable: true,
       }
     case 'undone':
-      return { tone: 'info', role: 'status', icon: 'history', title: 'Put back your text from before that save.', line: 'It replaces their save in a moment.', actions: [{ id: 'redo-merge', label: 'Redo' }], closable: true }
+      return { tone: 'info', role: 'status', icon: 'history', title: 'Put back your text from before that save. It isn’t saved.', line: `${fileName} still has their save. Nothing is written until you choose.`, actions: [COPY, ...HELD], closable: false }
     case 'used-theirs':
       return { tone: 'info', role: 'status', icon: 'history', title: `Using the version saved outside ${PRODUCT_NAME}.`, line: 'Your words are gone from the file. Undo brings them back.', actions: [{ id: 'undo-use-theirs', label: 'Undo' }], closable: true }
     case 'missing':
@@ -94,9 +100,9 @@ export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView 
         closable: false,
       }
     case 'copied':
-      return { tone: 'info', role: 'status', icon: 'ok', title: `Saved your words as ${n.name}.`, line: `${fileName} itself isn’t saved yet.`, actions: [], closable: true }
+      return { tone: 'info', role: 'status', icon: 'ok', title: `Saved your words as ${n.name}.`, line: n.held ? `${fileName} still has their save.` : `${fileName} itself isn’t saved yet.`, actions: n.held ? HELD : [], closable: !n.held }
     case 'copy-failed':
-      return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save a copy either: ${n.reason}.`, line: 'Your words are still here. Copy them out to keep them safe.', actions: [RETRY], closable: false }
+      return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save a copy either: ${n.reason}.`, line: 'Your words are still here. Copy them out to keep them safe.', actions: n.held ? [COPY, ...HELD] : [RETRY], closable: false }
   }
 }
 
