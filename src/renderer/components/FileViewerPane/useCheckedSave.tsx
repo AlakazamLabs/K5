@@ -51,6 +51,8 @@ type Action = 'look' | 'back' | 'replace' | SaveNoticeView['actions'][number]['i
 type Notice = SaveNotice | { kind: 'changed'; theirs: string; looking: boolean }
 
 function noticeView(n: Notice, fileName: string): SaveNoticeView<Action> {
+  // Your text was never in the file: this viewer saves only when asked.
+  if (n.kind === 'used-theirs') return { ...saveNoticeView(n, fileName), line: 'Your text isn’t shown any more. Undo brings it back.' }
   if (n.kind !== 'changed') return saveNoticeView(n, fileName)
   return {
     tone: 'warn',

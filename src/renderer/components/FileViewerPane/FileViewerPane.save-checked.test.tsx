@@ -318,6 +318,8 @@ describe('Save in the usual viewer', () => {
     await press('Look at their version')
     await press('Use their version')
     expect([editor().value, modified(), disk.get(FILE)]).toEqual([THEIRS, false, THEIRS])
+    // (It never was in the file: this viewer saves only when asked.)
+    expect(bar()).toContain('Your text isn’t shown any more. Undo brings it back.')
     await press('Undo')
     expect([editor().value, modified()]).toEqual([MINE, true])
   })
