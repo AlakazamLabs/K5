@@ -204,9 +204,9 @@ bite "root T-K11: allow keeps the old entry" "$H" \
     '    let remove: Vec<[u8; 16]> = old.iter().filter(|k| !keys.contains(k)).copied().collect();' \
     '    let remove: Vec<[u8; 16]> = Vec::new();' \
     "allow_lists_the_hook_socket_and_a_rebind_replaces_the_old_entry" k2-root-helper
-bite "root T-S16: badge-unload without the uid check" "$H" \
-    '    if ctx.euid != 0 || who.uid != Some(ctx.root_uid) {' \
-    '    if ctx.euid != 0 {' \
+bite "root T-S16: badge-unload without the uid check" crates/k2-root-helper/src/caller.rs \
+    '    if uid != Some(ctx.root_uid) {' \
+    '    if false {' \
     "badge_unload_runs_only_from_a_root_shell_and_only_unloads" k2-root-helper
 bite "root T-S12: a rollback without the unload" crates/k2-root-helper/src/core.rs \
     '    let kernel_checks = crate::agents_badge::unload_for_rollback(ctx);' \

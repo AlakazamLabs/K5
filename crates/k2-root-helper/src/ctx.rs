@@ -507,6 +507,9 @@ pub trait Procs {
     fn sid_of(&self, pid: i32) -> Option<i32>;
     /// This process's own session id (`getsid(0)`).
     fn own_sid(&self) -> Option<i32>;
+    /// `SUDO_UID` in this process's environment (`None`) or in the one
+    /// `pid` was started with.
+    fn sudo_uid(&self, pid: Option<i32>) -> Option<String>;
     fn uid_of_user(&self, user: &str) -> Option<u32>;
 }
 

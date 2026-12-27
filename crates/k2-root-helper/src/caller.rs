@@ -20,6 +20,7 @@
 //! Any doubt is a refusal (exit 77), never an allow.
 
 use k2_root_proto::caller::{match_main_pid, parse_daemon_toml, SystemdQuery, DAEMON_TOML_MAX};
+use k2_root_proto::owner_reset::cgroup_outside_agents;
 use k2_root_proto::paths::{DAEMON_TOML, SUDO_EXES};
 
 pub use k2_root_proto::caller::DaemonEntry;
@@ -69,14 +70,22 @@ pub struct Caller {
     pub why_not: Option<&'static str>,
 }
 
-/// Steps 1–2: the first non-sudo ancestor plus every handle taken.
-/// Steps 1–2. Returns (first non-sudo ancestor, the process just below it
-/// — the outermost sudo, or `None` when the helper's own parent is it —,
-/// every handle taken).
-fn walk(ctx: &Ctx) -> (i32, Option<i32>, Vec<Box<dyn ProcHandle>>) {
+/// What steps 1–2 found.
+struct Walk {
+    /// The first non-sudo ancestor.
+    pid: i32,
+    /// Every sudo stepped over, the helper's own parent first; the last is
+    /// the process just below `pid` (none: the helper's parent is `pid`).
+    sudos: Vec<i32>,
+    /// A handle for each process looked at that could be held.
+    held: Vec<Box<dyn ProcHandle>>,
+}
+
+/// Steps 1–2.
+fn walk(ctx: &Ctx) -> Walk {
     let mut held = Vec::new();
     let mut p = ctx.procs.parent_pid();
-    let mut below: Option<i32> = None;
+    let mut sudos = Vec::new();
     if let Some(h) = ctx.procs.hold(p) {
         held.push(h);
     }
@@ -91,13 +100,13 @@ fn walk(ctx: &Ctx) -> (i32, Option<i32>, Vec<Box<dyn ProcHandle>>) {
         let Some(pp) = ctx.procs.ppid_of(p) else {
             break;
         };
-        below = Some(p);
+        sudos.push(p);
         p = pp;
         if let Some(h) = ctx.procs.hold(p) {
             held.push(h);
         }
     }
-    (p, below, held)
+    Walk { pid: p, sudos, held }
 }
 
 /// The helper's view of systemd for the shared check: its `Exec`
@@ -126,7 +135,7 @@ pub fn main_pid(ctx: &Ctx, d: &DaemonEntry) -> Option<i32> {
 /// Identify the caller. `full` runs the MainPID check (only `daemon` verbs
 /// need it; `open` verbs record pid/uid for the audit line).
 pub fn identify(ctx: &Ctx, full: bool) -> Caller {
-    let (pid, below, held) = walk(ctx);
+    let Walk { pid, sudos, held } = walk(ctx);
     let uid = ctx.procs.ruid_of(pid);
     let daemons = load_daemons(ctx);
     let mut c = Caller {
@@ -173,8 +182,8 @@ pub fn identify(ctx: &Ctx, full: bool) -> Caller {
     // terminals and published services `setsid()`. Without this, a K2
     // shell tab (a direct child of the daemon) that `exec sudo …` would be
     // "the daemon's child sudo".
-    let sid = match below {
-        Some(s) => ctx.procs.sid_of(s),
+    let sid = match sudos.last() {
+        Some(s) => ctx.procs.sid_of(*s),
         None => ctx.procs.own_sid(),
     };
     if sid != Some(pid) {
@@ -188,6 +197,71 @@ pub fn identify(ctx: &Ctx, full: bool) -> Caller {
     c.user = Some(d.user.clone());
     c.is_daemon = true;
     c
+}
+
+/// [`root_shell`]'s answer: who called, and why it isn't accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootShell {
+    pub pid: i32,
+    pub uid: Option<u32>,
+    /// `(key for the audit line, the reason in words)`.
+    pub refused: Option<(&'static str, String)>,
+}
+
+/// The caller check of the two root-only entries (`badge-unload`,
+/// `agents-record-off`): a process root itself runs, outside the agents'
+/// slice. They are for emergencies, so nothing here asks for a running
+/// daemon, its `daemon.toml` or systemd.
+///
+/// 1. the caller (the first process above any sudo) is a process of its
+///    own, never pid 1, with real uid root;
+/// 2. root started every sudo in between (its real uid is its starter's);
+///    where sudo became the helper itself and is no longer to be seen, the
+///    `SUDO_UID` it left (one the caller doesn't have too) is root's;
+/// 3. the helper and every process above it run outside the agents' slice.
+///    The daemon's own unit is no reason to refuse: a person's only way in
+///    may be a terminal there, and a command they approved starts there;
+/// 4. each process looked at is held, and still there at the end.
+pub fn root_shell(ctx: &Ctx) -> RootShell {
+    let w = walk(ctx);
+    let uid = ctx.procs.ruid_of(w.pid);
+    let refused = root_shell_check(ctx, &w, uid).err();
+    RootShell { pid: w.pid, uid, refused }
+}
+
+fn root_shell_check(ctx: &Ctx, w: &Walk, uid: Option<u32>) -> Result<(), (&'static str, String)> {
+    let not_root = |why: &str| Err(("not_a_root_shell", format!("run it from a root shell ({why})")));
+    if ctx.euid != 0 {
+        return not_root("it isn't running as root");
+    }
+    if w.pid <= 1 {
+        return not_root("nothing but the system's first process started it; from a unit or with run0, start a shell that runs it, for example: systemd-run --pty bash");
+    }
+    if uid != Some(ctx.root_uid) {
+        return not_root("open one first, for example with: sudo -i");
+    }
+    if !w.sudos.iter().all(|s| ctx.procs.ruid_of(*s) == Some(ctx.root_uid)) {
+        return not_root("another user started its sudo");
+    }
+    if let Some(by) = ctx.procs.sudo_uid(None) {
+        if by != ctx.root_uid.to_string() && ctx.procs.sudo_uid(Some(w.pid)).as_ref() != Some(&by) {
+            return not_root("another user started its sudo");
+        }
+    }
+    let mut pids = vec!["self".to_string()];
+    pids.extend(crate::owner_reset::ancestors(ctx).iter().map(i32::to_string));
+    for pid in &pids {
+        let Some(cg) = crate::owner_reset::read_cgroup(ctx, pid) else {
+            return Err(("cgroup_unreadable", "the cgroup of a calling process can't be read; run it again".into()));
+        };
+        if let Err(why) = cgroup_outside_agents(&cg, None) {
+            return Err(("agents", format!("{why}. Open a root shell outside it (your own SSH login, the console, or as root: systemd-run --pty bash) and run it there")));
+        }
+    }
+    if w.held.len() != w.sudos.len() + 1 || !w.held.iter().all(|h| h.alive()) {
+        return Err(("caller_gone", "the calling process ended while it was checked; run it again".into()));
+    }
+    Ok(())
 }
 
 /// For `daemon` verbs: the daemon's user, or exit 77.

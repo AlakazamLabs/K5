@@ -516,19 +516,13 @@ pub fn run(ctx: &Ctx, args: &[&str], stdin: impl Read) -> Outcome {
     // The kernel checks' root-only unload (protocol 23): never a catalog
     // verb, so the daemon's sudo rule has no class that reaches it.
     if args == [k2_root_proto::agent_badge::ROOT_UNLOAD_ARG] {
-        let out = agents_badge::root_unload(ctx);
-        let line = serde_json::json!({ "ns": "agents", "verb": "badge-unload", "class": "root", "code": out.code });
-        ctx.audit.line(&line.to_string());
-        return out;
+        return agents_badge::from_root_shell(ctx, k2_root_proto::agent_badge::ROOT_UNLOAD_ARG);
     }
     // The owner's off for the agent walls' record default (protocol 26):
     // never a catalog verb, so the daemon's sudo rule has no class that
     // reaches it.
     if args == [k2_root_proto::agent_badge::ROOT_RECORD_OFF_ARG] {
-        let out = agents_badge::root_record_off(ctx);
-        let line = serde_json::json!({ "ns": "agents", "verb": "agents-record-off", "class": "root", "code": out.code });
-        ctx.audit.line(&line.to_string());
-        return out;
+        return agents_badge::from_root_shell(ctx, k2_root_proto::agent_badge::ROOT_RECORD_OFF_ARG);
     }
     // The root owner reset (protocol 24): never a catalog verb, so the
     // daemon's sudo rule has no class that reaches it; it reads stdin itself.

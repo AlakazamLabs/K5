@@ -39,14 +39,6 @@ fn scope_ino(t: &T) -> u64 {
     std::fs::metadata(t.p(OPEN_SCOPE_DIR)).unwrap().ino()
 }
 
-fn root_shell(t: &T) {
-    // SAFETY: getuid has no preconditions.
-    let me = unsafe { libc::getuid() };
-    let mut p = t.procs.0.borrow_mut();
-    p.procs.insert(9000, P { exe: "/usr/bin/bash".into(), exe_owner: 0, ppid: 1, ruid: me, sid: 9000 });
-    p.procs.get_mut(&SUDO_PID).unwrap().ppid = 9000;
-}
-
 #[test]
 fn a_record_scope_is_enrolled_with_the_record_flag_and_its_own_pty_tagged() {
     let t = loaded_box();
@@ -323,7 +315,7 @@ fn agents_record_off_takes_record_scopes_out_and_record_on_clears_it() {
     assert!(t.audit.0.borrow().iter().any(|l| l.contains("agents_record_off")));
     // No load or enrol path in it.
     let text = include_str!("agents_badge.rs");
-    for f in ["pub fn root_record_off", "pub fn record_off_now"] {
+    for f in ["fn root_record_off(", "pub fn record_off_now"] {
         let body = &text[text.find(f).unwrap()..];
         let body = &body[body.find('\n').unwrap()..body.find("\n}\n").unwrap()];
         for w in ["load(", "preflight", "enable(", ".enrol(", "s.on = true", "owner_record_off = false"] {
@@ -338,7 +330,11 @@ fn record_enrolments_answer_off_while_the_owners_record_off_holds() {
     root_shell(&t);
     assert_eq!(t.call(&["agents-record-off"]).code, 0);
     // The daemon calls again (the caller is the daemon's sudo once more).
-    t.procs.0.borrow_mut().procs.get_mut(&SUDO_PID).unwrap().ppid = DAEMON_PID;
+    {
+        let mut p = t.procs.0.borrow_mut();
+        let s = p.procs.get_mut(&SUDO_PID).unwrap();
+        (s.ppid, s.ruid) = (DAEMON_PID, K2_UID);
+    }
     assert_eq!(place_record(&t, &[])["badge"], "off: the owner turned record mode off");
     assert!(badge(&t).scope_agent.is_empty());
     let st = json_of(&call_v(&t, &badge_argv(&["status"])));

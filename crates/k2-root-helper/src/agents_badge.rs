@@ -28,8 +28,8 @@
 //!   session's own pty tagged for the agent, `k2b_dev` attached beside the
 //!   device rule. Never refuses the scope: anything off answers
 //!   `badge: off: <reason>` and the scope runs with the device rule only.
-//! - `k2-root-helper badge-unload` ([`root_unload`]): real uid 0 only (a
-//!   root shell, not the daemon's sudo rule); only unloads, and records the
+//! - `k2-root-helper badge-unload` ([`root_unload`]): from a
+//!   root shell only ([`from_root_shell`]), not the daemon's sudo rule; only unloads, and records the
 //!   owner's off as `disable` does.
 //!
 //! Record mode (protocol 26, `namespaces.agentbadge-record`):
@@ -47,8 +47,8 @@
 //!   and said in the answer (`hook`). Never refuses or unloads.
 //! - `agents badge record-on` (daemon, on the owner's action only): clears
 //!   the owner's record off.
-//! - `k2-root-helper agents-record-off` ([`root_record_off`]): real uid 0
-//!   only. Records the owner's off for the record default, detaches
+//! - `k2-root-helper agents-record-off` ([`root_record_off`]): from a
+//!   root shell only. Records the owner's off for the record default, detaches
 //!   `k2b_dev` from every scope in the open slice and drops every record
 //!   entry; record enrolments answer off until `record-on`. Enforcing
 //!   scopes and the checks are untouched.
@@ -71,7 +71,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
 use k2_root_proto::agent_badge::objects;
-use k2_root_proto::agent_badge::{self as badge, kernel_dev, sock_key, BadgeVerb, Reason, Status, ALLOW_FS, MARKER, STATE_FILE};
+use k2_root_proto::agent_badge::{self as badge, kernel_dev, sock_key, BadgeVerb, Reason, Status, ALLOW_FS, MARKER, ROOT_UNLOAD_ARG, STATE_FILE};
 use k2_root_proto::agent_cgroup::AgentWs;
 use k2_root_proto::agent_scope::{scope_cgroup, Kind, ScopeId};
 use serde::{Deserialize, Serialize};
@@ -1196,19 +1196,34 @@ pub fn forget_scope(ctx: &Ctx, ws: &AgentWs, id: &ScopeId) {
     let _ = write_state(ctx, &s);
 }
 
+/// The two root-only entries (`verb`: [`ROOT_UNLOAD_ARG`] or
+/// [`badge::ROOT_RECORD_OFF_ARG`]): the one caller check both share
+/// ([`crate::caller::root_shell`]), the work, and the audit line with who
+/// called and, where it was refused, why.
+pub fn from_root_shell(ctx: &Ctx, verb: &'static str) -> crate::Outcome {
+    let who = crate::caller::root_shell(ctx);
+    let mut line = json!({ "ns": "agents", "verb": verb, "class": "root", "callerPid": who.pid, "callerUid": who.uid });
+    let out = match who.refused {
+        Some((key, why)) => {
+            line["refused"] = key.into();
+            crate::Outcome { code: k2_root_proto::verbs::exit::STATE, stdout: Vec::new(), stderr: format!("{verb}: {why}") }
+        }
+        None if verb == ROOT_UNLOAD_ARG => root_unload(ctx),
+        None => root_record_off(ctx),
+    };
+    line["code"] = out.code.into();
+    ctx.audit.line(&line.to_string());
+    out
+}
+
 /// The scope's cgroup path (for callers that have only the names).
 pub fn scope_path(ws: &AgentWs, id: &ScopeId) -> String {
     scope_cgroup(Kind::Fenced, ws, id)
 }
 
-/// `k2-root-helper badge-unload`: from real uid 0 only (the process below
-/// any `sudo` must itself be root's, so the daemon's sudo rule can't run
-/// it). It unloads and writes off; it has no load path.
-pub fn root_unload(ctx: &Ctx) -> crate::Outcome {
-    let who = crate::caller::identify(ctx, false);
-    if ctx.euid != 0 || who.uid != Some(ctx.root_uid) {
-        return crate::Outcome { code: k2_root_proto::verbs::exit::STATE, stdout: Vec::new(), stderr: "badge-unload: run it from a root shell".into() };
-    }
+/// `k2-root-helper badge-unload`, after its caller check
+/// ([`from_root_shell`]). It unloads and writes off; it has no load path.
+fn root_unload(ctx: &Ctx) -> crate::Outcome {
     // The same lock as the agents verbs, so a load can't run alongside;
     // busy past its wait, the unload goes ahead anyway (and says so).
     let lock = crate::take_lock(ctx, "agents");
@@ -1224,17 +1239,13 @@ pub fn root_unload(ctx: &Ctx) -> crate::Outcome {
     crate::Outcome { code: if written.is_ok() { 0 } else { k2_root_proto::verbs::exit::IO }, stdout: format!("{j}\n").into_bytes(), stderr: String::new() }
 }
 
-/// `k2-root-helper agents-record-off` (protocol 26): from real uid 0 only
-/// (as [`root_unload`]). Records the owner's off for the record default,
+/// `k2-root-helper agents-record-off` (protocol 26), after its caller check
+/// ([`from_root_shell`]). Records the owner's off for the record default,
 /// then takes every scope in the open slice out of the checks: `k2b_dev`
 /// detached from each (whatever the record says), then every record entry
 /// dropped. Enforcing scopes, the programs and the owner's on for the
 /// checks are left as they are. It has no load or enrol path.
-pub fn root_record_off(ctx: &Ctx) -> crate::Outcome {
-    let who = crate::caller::identify(ctx, false);
-    if ctx.euid != 0 || who.uid != Some(ctx.root_uid) {
-        return crate::Outcome { code: k2_root_proto::verbs::exit::STATE, stdout: Vec::new(), stderr: "agents-record-off: run it from a root shell".into() };
-    }
+fn root_record_off(ctx: &Ctx) -> crate::Outcome {
     let lock = crate::take_lock(ctx, "agents");
     let (written, mut j) = record_off_now(ctx);
     j["lock"] = (if lock.is_ok() { "held" } else { "busy" }).into();

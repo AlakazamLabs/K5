@@ -33,6 +33,23 @@ fn rec() -> Loaded {
     Loaded { links, dev_tag: "a1b2c3d4e5f60708".into(), misses, num_tags: 5120, ..Loaded::default() }
 }
 
+/// The helper's caller is a root shell in a login of its own, through a
+/// sudo root started.
+fn root_shell(t: &T) {
+    // SAFETY: getuid has no preconditions.
+    let me = unsafe { libc::getuid() };
+    {
+        let mut p = t.procs.0.borrow_mut();
+        p.procs.insert(9000, P { exe: "/usr/bin/bash".into(), exe_owner: 0, ppid: 1, ruid: me, sid: 9000 });
+        let s = p.procs.get_mut(&SUDO_PID).unwrap();
+        (s.ppid, s.ruid) = (9000, me);
+    }
+    for pid in ["self".to_string(), "9000".into(), SUDO_PID.to_string()] {
+        std::fs::create_dir_all(t.p(&format!("/proc/{pid}"))).unwrap();
+        std::fs::write(t.p(&format!("/proc/{pid}/cgroup")), "0::/user.slice/user-0.slice/session-1.scope\n").unwrap();
+    }
+}
+
 fn badge_argv(rest: &[&str]) -> Vec<String> {
     let mut v = sv(&["agents", "badge"]);
     v.extend(sv(rest));
@@ -799,11 +816,7 @@ fn badge_unload_runs_only_from_a_root_shell_and_only_unloads() {
     assert!(o.stderr.contains("root shell"));
     assert!(read_state(&t.ctx).loaded.is_some(), "nothing unloaded");
     // A root shell under sudo.
-    {
-        let mut p = t.procs.0.borrow_mut();
-        p.procs.insert(9000, P { exe: "/usr/bin/bash".into(), exe_owner: 0, ppid: 1, ruid: me, sid: 9000 });
-        p.procs.get_mut(&SUDO_PID).unwrap().ppid = 9000;
-    }
+    root_shell(&t);
     let o = t.call(&["badge-unload"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     let s = read_state(&t.ctx);
@@ -811,7 +824,7 @@ fn badge_unload_runs_only_from_a_root_shell_and_only_unloads() {
     assert!(calls(&t).iter().any(|c| c.starts_with("unload")));
     // No load path in it.
     let text = include_str!("agents_badge.rs");
-    let body = &text[text.find("pub fn root_unload").unwrap()..];
+    let body = &text[text.find("fn root_unload(").unwrap()..];
     // From the line after the signature (its own name ends in "load(").
     let body = &body[body.find('\n').unwrap()..body.find("\n}\n").unwrap()];
     for w in ["load(", "preflight", "enable(", ".enrol(", "s.on = true"] {
@@ -824,13 +837,7 @@ fn badge_unload_runs_only_from_a_root_shell_and_only_unloads() {
 #[test]
 fn badge_unload_takes_the_agents_lock_and_goes_ahead_when_busy() {
     let t = loaded_box();
-    // SAFETY: getuid has no preconditions.
-    let me = unsafe { libc::getuid() };
-    {
-        let mut p = t.procs.0.borrow_mut();
-        p.procs.insert(9000, P { exe: "/usr/bin/bash".into(), exe_owner: 0, ppid: 1, ruid: me, sid: 9000 });
-        p.procs.get_mut(&SUDO_PID).unwrap().ppid = 9000;
-    }
+    root_shell(&t);
     let held = crate::take_lock(&t.ctx, "agents").expect("the agents lock");
     let o = t.call(&["badge-unload"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
@@ -909,13 +916,7 @@ fn the_owners_off_is_recorded_and_the_owners_on_clears_it() {
     // A root shell's off is the owner's off too.
     let t = loaded_box();
     assert!(!read_state(&t.ctx).owner_off, "loaded by enable and load: not the owner's off");
-    // SAFETY: getuid has no preconditions.
-    let me = unsafe { libc::getuid() };
-    {
-        let mut p = t.procs.0.borrow_mut();
-        p.procs.insert(9000, P { exe: "/usr/bin/bash".into(), exe_owner: 0, ppid: 1, ruid: me, sid: 9000 });
-        p.procs.get_mut(&SUDO_PID).unwrap().ppid = 9000;
-    }
+    root_shell(&t);
     let o = t.call(&["badge-unload"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     let s = read_state(&t.ctx);
@@ -923,6 +924,10 @@ fn the_owners_off_is_recorded_and_the_owners_on_clears_it() {
     // (The caller is a root shell now, not the daemon: status from the record.)
     assert!(crate::agents_badge::status_of(&t.ctx, &s).owner_off, "status says the owner's off");
 }
+
+// Who may run the two root-only entries, same doubles and boxes.
+#[path = "root_shell_tests.rs"]
+mod root_shell_tests;
 
 // Record mode (protocol 26), same doubles and boxes.
 #[path = "agents_badge_record_tests.rs"]

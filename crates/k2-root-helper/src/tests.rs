@@ -168,6 +168,8 @@ struct ProcTable {
     users: HashMap<String, u32>,
     /// The helper's own session (getsid(0)).
     own_sid: i32,
+    /// `SUDO_UID` in the environment of the helper (`None`) or of a pid.
+    sudo_uids: HashMap<Option<i32>, String>,
 }
 
 #[derive(Clone, Default)]
@@ -209,6 +211,9 @@ impl Procs for FakeProcs {
     }
     fn own_sid(&self) -> Option<i32> {
         Some(self.0.borrow().own_sid)
+    }
+    fn sudo_uid(&self, pid: Option<i32>) -> Option<String> {
+        self.0.borrow().sudo_uids.get(&pid).cloned()
     }
     fn uid_of_user(&self, user: &str) -> Option<u32> {
         self.0.borrow().users.get(user).copied()

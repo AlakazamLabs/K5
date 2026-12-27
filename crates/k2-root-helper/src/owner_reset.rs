@@ -152,7 +152,7 @@ fn refuse(code: i32, msg: impl Into<String>) -> Outcome {
     Outcome { code, stdout: Vec::new(), stderr: msg.into() }
 }
 
-fn read_cgroup(ctx: &Ctx, pid: &str) -> Option<String> {
+pub(crate) fn read_cgroup(ctx: &Ctx, pid: &str) -> Option<String> {
     std::fs::read(ctx.p(&format!("/proc/{pid}/cgroup"))).ok().and_then(|b| cgroup_line(&String::from_utf8_lossy(&b)))
 }
 
@@ -173,7 +173,7 @@ fn own_binary_is_roots(ctx: &Ctx) -> Result<(), String> {
 
 /// Every process above the helper, from its parent up to (not counting)
 /// pid 1, at most 64 steps.
-fn ancestors(ctx: &Ctx) -> Vec<i32> {
+pub(crate) fn ancestors(ctx: &Ctx) -> Vec<i32> {
     let mut out = Vec::new();
     let mut p = ctx.procs.parent_pid();
     for _ in 0..64 {

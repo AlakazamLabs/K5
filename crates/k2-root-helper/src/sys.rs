@@ -95,6 +95,14 @@ mod linux {
         fn own_sid(&self) -> Option<i32> {
             super::own_sid()
         }
+        fn sudo_uid(&self, pid: Option<i32>) -> Option<String> {
+            let Some(pid) = pid else {
+                return super::own_sudo_uid();
+            };
+            let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+            let v = env.split(|b| *b == 0).find_map(|v| v.strip_prefix(b"SUDO_UID="))?;
+            Some(String::from_utf8_lossy(v).into_owned())
+        }
         fn uid_of_user(&self, user: &str) -> Option<u32> {
             super::uid_of_user(user)
         }
@@ -125,9 +133,16 @@ impl Procs for RealProcs {
     fn own_sid(&self) -> Option<i32> {
         own_sid()
     }
+    fn sudo_uid(&self, pid: Option<i32>) -> Option<String> {
+        if pid.is_some() { None } else { own_sudo_uid() }
+    }
     fn uid_of_user(&self, user: &str) -> Option<u32> {
         uid_of_user(user)
     }
+}
+
+fn own_sudo_uid() -> Option<String> {
+    std::env::var_os("SUDO_UID").map(|v| v.to_string_lossy().into_owned())
 }
 
 fn own_sid() -> Option<i32> {
