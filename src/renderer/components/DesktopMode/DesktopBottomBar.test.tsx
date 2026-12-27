@@ -85,7 +85,7 @@ function makeRoom() {
     setActiveTabInGroup: vi.fn(),
     addTabToGroup: vi.fn(),
   }))
-  return { key: 'primary', scope: { id: 'primary', hostKey: 'local', serverSupports: () => false }, tabs, cwd: () => '/sample/website' }
+  return { key: 'primary', roomId: () => 'primary', scope: { id: 'primary', hostKey: 'local', connectionKey: 'local', serverSupports: (f: string) => f === 'untitled-files' }, tabs, cwd: () => '/sample/website' }
 }
 
 function matchMedia(reduce: boolean) {
@@ -339,7 +339,7 @@ describe('the dock\'s +: the tab bar\'s panel', () => {
     __resetServerScopesForTests()
   })
 
-  it('guard: the same columns as the tab bar, Board too where the server has it, then the drawer apps', async () => {
+  it('guard: the same columns as the tab bar (New file too), the drawer apps in Apps', async () => {
     noteServerVersion('local', null, ['board-file-v1'])
     h.presets = { ...PRESETS, presets: [{ id: 'claude', label: 'Claude', command: 'claude', icon: null, enabled: 1, sortOrder: 0, isBuiltIn: 1, createdAt: 1 }] }
     const { container } = render(<DesktopBottomBar />)
@@ -348,7 +348,10 @@ describe('the dock\'s +: the tab bar\'s panel', () => {
     })
     expect(container.querySelector('[data-dock-plus]')!.getAttribute('aria-expanded')).toBe('true')
     expect(rows('agents')).toEqual(['preset:claude'])
-    expect(rows('apps')).toEqual(['terminal', 'new-file', 'browser', 'design', 'board', 'changes', 'app:files', 'app:agent', 'app:history', 'app:workspace'])
+    expect(rows('apps')).toEqual(['terminal', 'browser', 'design', 'changes', 'app:files', 'app:agent', 'app:history', 'app:workspace'])
+    // The New file column too. Board needs its core, and this server has no cores: no Board row.
+    expect(rows('files')).toContain('new:markdown')
+    expect(rows('files')).not.toContain('new:board')
     // The chords work in Desktop mode too, so they show here as in the tab bar.
     expect(document.querySelector('[data-plus-item="terminal"] [data-plus-shortcut]')?.textContent).toBe(metaChordLabel('Meta+T'))
     expect(document.querySelector('[data-plus-item="preset:claude"] [data-plus-shortcut]')?.textContent).toBe(metaChordLabel('Shift+Meta+T'))

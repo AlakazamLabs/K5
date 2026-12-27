@@ -271,6 +271,12 @@ interface CliCallMeta {
   /** The caller's own deadline: once aborted, no further try goes out, also
    *  one still waiting for a slot or a login. */
   signal?: AbortSignal
+  /** Called as a try goes out: before that nothing can have reached the server. */
+  onSent?: () => void
+  /** Asked before each try (a retry after a lost connection, a replay after
+   *  a new login): false, and no further try goes out (`NoMoreTries`). A try
+   *  already under way is left to answer. */
+  mayTry?: () => boolean
   /** The body is bytes: a 2xx is read as a Blob (`text` stays empty); any
    *  other answer is read as text, as always. */
   binary?: boolean
@@ -294,6 +300,15 @@ export function setThreadPostTimeoutForTests(ms: number | null): void {
 
 /** A `/cli/*` try that got no answer in time (no status: the caller may try
  *  again; nothing says whether the server acted on it). */
+/** The caller said no further try may go out (`mayTry`). One may have gone
+ *  out before. */
+export class NoMoreTries extends Error {
+  constructor(route: string) {
+    super(`no further try (${route})`)
+    this.name = 'NoMoreTries'
+  }
+}
+
 export class CliTimeoutError extends Error {
   constructor(route: string, ms: number) {
     super(`no answer from the server in ${Math.round(ms / 1000)} s (${route})`)
@@ -416,6 +431,7 @@ async function cliFetch(
         const creds = await scope.creds()
         throwIfHostSwitched(scope, startedKey)
         if (meta.signal?.aborted) throw meta.signal.reason
+        if (meta.mayTry && !meta.mayTry()) throw new NoMoreTries(meta.route)
         // Home: again with the token this attempt sends (it can change
         // during the slot wait, or by a replay after a revival).
         if (scope.homeView && homeTokenUnconfirmed(scope, creds.token)) throw new HomeKeyOnlyError(scope.hostKey)
@@ -425,24 +441,29 @@ async function cliFetch(
         // Hosted web: credentials:include (send/store k2_session) + X-K2-Client.
         // Desktop: withDaemonFetch is a no-op — init is unchanged.
         const timeoutMs = meta.timeoutMs
-        let res: Response
-        if (timeoutMs) {
-          const ac = new AbortController()
-          const t = setTimeout(() => ac.abort(), timeoutMs)
-          try {
-            res = await fetch(url, withDaemonFetch({ ...(init ?? {}), signal: ac.signal }))
-          } catch (err) {
-            if (ac.signal.aborted) throw new CliTimeoutError(meta.route, timeoutMs)
-            throw err
-          } finally {
-            clearTimeout(t)
-          }
-        } else {
-          res = await fetch(url, withDaemonFetch(init ?? {}))
+        meta.onSent?.()
+        const read = async (res: Response): Promise<CliHttpResult> => {
+          throwIfHostSwitched(scope, startedKey)
+          if (meta.binary && res.ok) return { res, text: '', blob: await res.blob() }
+          return { res, text: await res.text() }
         }
-        throwIfHostSwitched(scope, startedKey)
-        if (meta.binary && res.ok) return { res, text: '', blob: await res.blob() }
-        return { res, text: await res.text() }
+        if (!timeoutMs) return read(await fetch(url, withDaemonFetch(init ?? {})))
+        // The limit and the caller's give-up hold until the answer's body is
+        // read too, not only its first line.
+        const ac = new AbortController()
+        const t = setTimeout(() => ac.abort(), timeoutMs)
+        const giveUp = (): void => ac.abort()
+        meta.signal?.addEventListener('abort', giveUp)
+        try {
+          return await read(await fetch(url, withDaemonFetch({ ...(init ?? {}), signal: ac.signal })))
+        } catch (err) {
+          if (meta.signal?.aborted) throw meta.signal.reason
+          if (ac.signal.aborted) throw new CliTimeoutError(meta.route, timeoutMs)
+          throw err
+        } finally {
+          clearTimeout(t)
+          meta.signal?.removeEventListener('abort', giveUp)
+        }
       }
       let result = await attempt()
       throwIfHostSwitched(scope, startedKey)
@@ -648,12 +669,14 @@ async function confirmFor(scope: ServerScope, ask: PresenceAsk): Promise<string 
  *
  * `opts.signal`: the caller gives the whole call up. Nothing goes out after
  * that; what was already sent may still be done by the server.
+ * `opts.onSent`: called as it goes out (each try). Never called: the server
+ * has nothing of it.
  */
 export async function daemonCliPost<T = unknown>(
   scope: ServerScope,
   route: string,
   body?: unknown,
-  opts?: { timeoutMs?: number; signal?: AbortSignal },
+  opts?: { timeoutMs?: number; signal?: AbortSignal; onSent?: () => void; mayTry?: () => boolean },
 ): Promise<T> {
   try {
     return await daemonCliPostOnce<T>(scope, route, body, opts)
@@ -673,14 +696,14 @@ async function daemonCliPostOnce<T = unknown>(
   scope: ServerScope,
   route: string,
   body?: unknown,
-  opts?: { timeoutMs?: number; signal?: AbortSignal },
+  opts?: { timeoutMs?: number; signal?: AbortSignal; onSent?: () => void; mayTry?: () => boolean },
 ): Promise<T> {
   assertServerScope(scope, 'daemonCliPost')
   // Home M4: a view-only room never writes to its server.
   assertScopeMayPost(scope, route)
   const timeoutMs = route === 'thread/post' && hasClientMsgId(body) ? threadPostTimeoutMs : opts?.timeoutMs
   const signal = opts?.signal
-  const { res, text } = await cliFetch(scope, { route, method: 'POST', timeoutMs, signal }, (creds) => ({
+  const { res, text } = await cliFetch(scope, { route, method: 'POST', timeoutMs, signal, onSent: opts?.onSent, mayTry: opts?.mayTry }, (creds) => ({
     url: getUrl(creds, route),
     init: {
       method: 'POST',

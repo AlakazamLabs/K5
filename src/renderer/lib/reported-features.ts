@@ -227,6 +227,12 @@ export const REPORTED_FEATURES = {
    *  `multiplayerCores` key on `settings/update` and `doc_cores_changed`.
    *  Settings → Cores → Multiplayer shows only for a server with it. */
   'docs-cores-v1': 'docs-cores-v1',
+  /** The server's file types: each core row of `GET /cli/docs/cores` lists
+   *  its types (`types: [{id, name, extensions, on}]`), each with its own
+   *  switch. A type opens in multiplayer only when its core and it are both
+   *  on; a server without the key decides by the core's switch alone. A
+   *  change fires `doc_cores_changed` as before. */
+  'docs-core-types-v1': 'docs-core-types-v1',
   /** post-idempotency-v1 (0.46.8, crates/k2-daemon/src/client_msg_id.rs):
    *  `POST /cli/thread/post` and `POST /cli/project-group/msg` take an
    *  optional `clientMsgId` (1–64 of `[A-Za-z0-9_-]`); a repeat answers the

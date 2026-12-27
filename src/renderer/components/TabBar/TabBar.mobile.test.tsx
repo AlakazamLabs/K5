@@ -131,7 +131,7 @@ describe('+ panel Mobile row', () => {
     noteServerVersion('local', '0.46.6', ['mobile-sim-v1'])
     renderBar()
     await openPlus()
-    expect(menuIds()).toEqual(['terminal', 'new-file', 'browser', 'design', 'mobile', 'changes'])
+    expect(menuIds()).toEqual(['terminal', 'browser', 'design', 'mobile', 'changes'])
     const row = plusRow('mobile')
     if (!row) throw new Error('no Mobile row')
     expect(row.label).toBe('Mobile')
@@ -142,7 +142,7 @@ describe('+ panel Mobile row', () => {
     noteServerVersion('local', '0.46.6', ['tickets-list-all'])
     renderBar()
     await openPlus()
-    expect(menuIds()).toEqual(['terminal', 'new-file', 'browser', 'design', 'changes'])
+    expect(menuIds()).toEqual(['terminal', 'browser', 'design', 'changes'])
   })
 
   it('a rebound chord shows its own label; an empty override falls back to ⌘⇧M', async () => {

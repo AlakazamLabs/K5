@@ -1,13 +1,14 @@
 // The + panel: what a new tab (or a new desktop window) can be. A search
-// field on top, then the columns (Agents | Apps), then a foot line. The
-// tab bar's + and the Desktop dock's + open the same panel; only where a
-// pick opens differs (the target).
+// field on top, then the columns (Agents | Apps | New file), then a foot
+// line. The tab bar's + and the Desktop dock's + open the same panel; only
+// where a pick opens differs (the target).
 //
 // Keyboard: focus starts in the search field with the default agent marked.
-// ↑/↓ move inside a column, ←/→ between columns; typing turns the columns
-// into one list of what matches (the first one marked), Enter opens the
-// marked row; Esc clears the search first, then closes and gives focus back
-// to the +. Tab moves through the panel's own controls.
+// ↑/↓ move inside a column, ←/→ between columns; on a kind with types (Code
+// ›) → or Enter unfolds it in place and ← or Esc folds it again. Typing turns
+// the columns into one list of what matches (the first one marked), Enter
+// opens the marked row; Esc clears the search first, then closes and gives
+// focus back to the +. Tab moves through the panel's own controls.
 //
 // It never leaves the window: it caps its height to the room above or below
 // the + (whichever is larger) and, below the width the columns need side by
@@ -26,9 +27,10 @@ import { cx } from '@/components/ui/cx'
 import { KeyCombo } from '@/components/KeySymbol'
 import AgentIcon from '@/components/AgentIcon/AgentIcon'
 import { FEATURE_ICONS } from '@/components/icons/feature-icons'
-import { MonitorIcon, PencilIcon } from '@/components/icons/K2Icons'
+import { MonitorIcon } from '@/components/icons/K2Icons'
 import { isMacPlatform } from '@/lib/desktop-chrome'
 import { useTip } from '@/lib/tip'
+import { openSettingsPage } from '@/lib/open-settings-page'
 import {
   buildPlusColumns,
   columnsFit,
@@ -37,6 +39,7 @@ import {
   moveMark,
   PLUS_COLUMN_PX,
   searchPlus,
+  visibleEntries,
   type PlusColumn,
   type PlusEntry,
   type PlusIcon,
@@ -44,6 +47,11 @@ import {
 } from './plus-menu-model'
 import { runPlusPick, type PlusGates, type PlusTarget } from './plus-menu-actions'
 import { notePlusMenuOpen } from './plus-menu-open'
+import { KindIcon, PeopleIcon } from './kind-icons'
+import { useNewFiles } from './useNewFiles'
+
+/** The people mark's words: a screen reader's and the hover tip's. */
+export const OPENS_MULTIPLAYER = 'Opens in multiplayer'
 
 /** Pixels between the + and the panel. */
 const GAP = 4
@@ -73,20 +81,17 @@ export interface PlusMenuPanelProps {
 function Glyph({ icon }: { icon: PlusIcon | undefined }): React.JSX.Element | null {
   if (!icon) return null
   if ('node' in icon) return <>{icon.node}</>
+  if ('kind' in icon) return <KindIcon icon={icon.kind} />
   if ('preset' in icon) {
     return icon.preset.emoji ? <span style={{ fontSize: 14, lineHeight: 1 }}>{icon.preset.emoji}</span> : <AgentIcon agent={icon.preset.label} size={14} />
   }
   switch (icon.glyph) {
     case 'terminal':
       return <FEATURE_ICONS.terminal />
-    case 'file':
-      return <PencilIcon size={14} />
     case 'browser':
       return <FEATURE_ICONS.browser className="w-3.5 h-3.5" />
     case 'design':
       return <FEATURE_ICONS.design size={14} />
-    case 'board':
-      return <FEATURE_ICONS.board size={14} />
     case 'mobile':
       return <FEATURE_ICONS.mobile size={14} />
     case 'desktop':
@@ -100,6 +105,7 @@ function glyphName(icon: PlusIcon | undefined): string | undefined {
   if (!icon) return undefined
   if ('glyph' in icon) return icon.glyph
   if ('preset' in icon) return 'preset'
+  if ('kind' in icon) return icon.kind
   return 'app'
 }
 
@@ -108,6 +114,9 @@ function Row({
   rowId,
   marked,
   via,
+  open,
+  busy,
+  indented,
   onMark,
   onPick,
 }: {
@@ -115,15 +124,23 @@ function Row({
   rowId: string
   marked: boolean
   via: string | null
+  /** A kind with types: unfolded now. */
+  open?: boolean
+  /** Its file is being made. */
+  busy?: boolean
+  /** A type shown under its unfolded kind (never in results). */
+  indented?: boolean
   onMark(): void
   onPick(alt: boolean): void
 }): React.JSX.Element {
   const tip = useTip()
-  const pickable = isPickable(entry)
-  const greyed = !pickable || entry.muted === true
+  const pickable = isPickable(entry) && !busy
+  const greyed = !isPickable(entry) || entry.muted === true
   return (
     <button
       type="button"
+      role="option"
+      aria-selected={marked}
       id={rowId}
       tabIndex={-1}
       data-plus-item={entry.id}
@@ -131,17 +148,21 @@ function Row({
       data-plus-default={entry.isDefault ? '' : undefined}
       data-muted={entry.muted ? '' : undefined}
       aria-disabled={pickable ? undefined : true}
+      aria-busy={busy || undefined}
       aria-keyshortcuts={entry.shortcut && !entry.hint ? ariaKeys(entry.shortcut) : undefined}
-      title={tip(entry.tooltip)}
+      // The extension gives way first when the row is short of room: then the tip says it.
+      title={tip(entry.tooltip ?? (entry.ext ? `${entry.label} (${entry.ext})` : undefined))}
       {...MENU_ROW}
       // The marked row (keys or pointer): its muted words step up to
       // secondary on the band, as in the app's other menus.
       data-highlighted={marked ? '' : undefined}
       className={cx(
-        'no-drag flex w-full items-center gap-2 px-3 py-1.5 text-left type-control whitespace-nowrap overflow-hidden transition-colors',
+        'no-drag flex w-full items-center gap-2 py-1.5 pr-3 text-left type-control whitespace-nowrap overflow-hidden transition-colors',
+        indented ? 'pl-8' : 'pl-3',
         greyed ? 'text-[var(--color-text-muted)] opacity-60' : 'text-[var(--color-text-secondary)]',
         pickable ? 'cursor-pointer' : 'cursor-default',
-        marked && pickable ? 'bg-[var(--color-overlay-soft-border)] text-[var(--color-text-primary)]' : null,
+        // Busy keeps the mark: the row still says where you are.
+        marked && isPickable(entry) ? 'bg-[var(--color-overlay-soft-border)] text-[var(--color-text-primary)]' : null,
       )}
       // Focus stays in the search field.
       onMouseDown={(e) => e.preventDefault()}
@@ -155,16 +176,44 @@ function Row({
       <span aria-hidden="true" className="inline-flex w-3.5 h-3.5 flex-shrink-0 items-center justify-center">
         <Glyph icon={entry.icon} />
       </span>
-      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-      {via ? <span data-plus-via="" className="flex-shrink-0 type-hint text-[var(--color-text-muted)]">{via}</span> : null}
-      {entry.hint ? (
-        <span data-plus-hint="" className="flex-shrink-0 type-hint text-[var(--color-text-muted)]">{entry.hint}</span>
-      ) : entry.shortcut ? (
-        <span data-plus-shortcut="" className="flex-shrink-0 type-hint text-[var(--color-text-muted)]">
-          <KeyCombo combo={entry.shortcut} />
+      {/* The name never gives way while the row has its room (only at a
+          width no column has, it shortens). */}
+      <span data-plus-name="" className="max-w-full flex-shrink-0 truncate">
+        {entry.label}
+      </span>
+      {/* A tag stands beside the name, so the extensions keep their own column. */}
+      {entry.badge ? /^beta$/i.test(entry.badge) ? <BetaTag data-plus-badge="" /> : <Tag tone="accent" data-plus-badge="">{entry.badge}</Tag> : null}
+      {entry.unfolds ? (
+        <>
+          <span aria-hidden="true" data-plus-unfold="" className="flex-shrink-0 text-[var(--color-text-muted)]">
+            {open ? '⌄' : '›'}
+          </span>
+          {/* An option can't say it is expanded: its name says so. */}
+          <span className="sr-only">{open ? ', unfolded' : ', folded'}</span>
+        </>
+      ) : null}
+      {entry.multiplayer ? (
+        <span role="img" aria-label={OPENS_MULTIPLAYER} title={tip(OPENS_MULTIPLAYER)} data-plus-multiplayer="" className="inline-flex flex-shrink-0 text-[var(--color-accent)]">
+          <PeopleIcon />
         </span>
       ) : null}
-      {entry.badge ? /^beta$/i.test(entry.badge) ? <BetaTag /> : <Tag tone="accent">{entry.badge}</Tag> : null}
+      {/* What gives way: one line that wraps out of sight whole, never cut. */}
+      <span data-plus-giveway="" className="flex h-[1lh] min-w-0 flex-1 flex-wrap items-center justify-end gap-x-2 overflow-hidden">
+        {via && via !== entry.ext ? <span data-plus-via="" className="type-hint text-[var(--color-text-muted)]">{via}</span> : null}
+        {!busy && entry.ext ? <span data-plus-ext="" className="type-hint text-[var(--color-text-muted)]">{entry.ext}</span> : null}
+        {entry.hint ? (
+          <span data-plus-hint="" className="type-hint text-[var(--color-text-muted)]">{entry.hint}</span>
+        ) : entry.shortcut ? (
+          <span data-plus-shortcut="" className="type-hint text-[var(--color-text-muted)]">
+            <KeyCombo combo={entry.shortcut} />
+          </span>
+        ) : null}
+      </span>
+      {busy ? (
+        <span data-plus-busy="" className="flex-shrink-0 type-hint text-[var(--color-text-muted)]">
+          Making…
+        </span>
+      ) : null}
     </button>
   )
 }
@@ -184,6 +233,15 @@ export function ariaKeys(label: string): string {
   const names: Record<string, string> = { '⌘': 'Meta', '⇧': 'Shift', '⌥': 'Alt', '⌃': 'Control', Super: 'Meta', Ctrl: 'Control' }
   const parts = label.includes('+') ? label.split('+') : Array.from(label)
   return parts.map((p) => names[p] ?? p).join('+')
+}
+
+/** Calls `fn` when the app zoom changes: it lives in <html>'s style. It does
+ *  the same as components/Layout/peek-hooks.ts's; merging the two is for later. */
+export function onZoomChange(fn: () => void): () => void {
+  if (typeof MutationObserver === 'undefined') return () => {}
+  const mo = new MutationObserver(fn)
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+  return () => mo.disconnect()
 }
 
 function stop(e: React.SyntheticEvent): void {
@@ -210,6 +268,12 @@ export function PlusMenuPanel({
   const [optionHeld, setOptionHeld] = useState(altAtOpen)
   const [changes, setChanges] = useState<ChangesMenuState>(() => cachedChangesMenuState(room.scope, target.cwd) ?? 'checking')
   const [space, setSpace] = useState(() => roomFor(anchor))
+  /** The size it opened with, held while typing, making or failing, so the
+   *  panel and its search field stay still; let go when the window resizes
+   *  or the app zoom changes (re-fitted inside it). Opening upward (the dock)
+   *  the height is held too:
+   *  the panel stands on its bottom edge there. */
+  const [held, setHeld] = useState<{ width: number; height?: number } | null>(null)
   const closed = useRef(false)
 
   const close = useCallback(() => {
@@ -281,20 +345,38 @@ export function PlusMenuPanel({
 
   // The room it may use follows the window.
   useLayoutEffect(() => {
-    const update = (): void => setSpace((prev) => {
-      const next = roomFor(anchor)
-      return prev.maxHeight === next.maxHeight && prev.width === next.width ? prev : next
-    })
+    const update = (): void => {
+      setSpace((prev) => {
+        const next = roomFor(anchor)
+        return prev.maxHeight === next.maxHeight && prev.width === next.width ? prev : next
+      })
+      setHeld(null)
+    }
     update()
     window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
+    // The app zoom lives in <html>'s style: a change re-fits as a resize does.
+    const stopZoom = onZoomChange(update)
+    return () => {
+      window.removeEventListener('resize', update)
+      stopZoom()
+    }
   }, [anchor])
+
+  // Hold the size it opened with (measured once laid out, not while typing).
+  useLayoutEffect(() => {
+    if (held || query.trim()) return
+    const el = panelRef.current
+    if (!el) return
+    const r = clientRectToCss(el.getBoundingClientRect())
+    if (r.width > 0) setHeld({ width: Math.ceil(r.width), height: prefer === 'up' ? Math.ceil(r.height) : undefined })
+  })
 
   // Focus into the search field on open.
   useEffect(() => {
     searchRef.current?.focus({ preventScroll: true })
   }, [])
 
+  const files = useNewFiles(room, target, close)
   const sandboxHint = optionHeld && gates.canSandbox
   const columns = useMemo<PlusColumn[]>(
     () =>
@@ -304,16 +386,20 @@ export function PlusMenuPanel({
         sandboxHint,
         changes,
         mobile: gates.mobile,
-        board: gates.board,
         desktop: gates.desktop,
         chords,
         extraApps,
+        newFiles: files.newFiles,
       }).filter((c) => c.entries.length > 0),
-    [presets, defaultPresetId, sandboxHint, changes, gates, chords, extraApps],
+    [presets, defaultPresetId, sandboxHint, changes, gates, chords, extraApps, files.newFiles],
   )
+  /** The kind with types unfolded now (one at a time). */
+  const [unfolded, setUnfolded] = useState<string | null>(null)
   const searching = query.trim().length > 0
   const results = useMemo(() => (searching ? searchPlus(columns, query) : []), [searching, columns, query])
-  const layout = useMemo(() => (searching ? [results.map((m) => m.entry)] : columns.map((c) => c.entries)), [searching, results, columns])
+  const shown = useMemo(() => columns.map((c) => ({ ...c, entries: visibleEntries(c.entries, unfolded) })), [columns, unfolded])
+  const layout = useMemo(() => (searching ? [results.map((m) => m.entry)] : shown.map((c) => c.entries)), [searching, results, shown])
+  const entryById = (id: string | null): PlusEntry | undefined => (id ? columns.flatMap((c) => c.entries).find((e) => e.id === id) : undefined)
 
   const [marked, setMarked] = useState<string | null>(() => initialMark(columns))
   // Typing marks the first match; clearing marks the default again.
@@ -323,6 +409,15 @@ export function PlusMenuPanel({
     // Only when the words change, not on every repaint (Changes, Option).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query])
+
+  // A search, or the mark leaving the New file column, folds Code again.
+  useEffect(() => {
+    if (searching) setUnfolded(null)
+  }, [searching])
+  useEffect(() => {
+    if (unfolded && entryById(marked)?.column !== 'files') setUnfolded(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [marked])
 
   // The list moved under a search (Changes answered): keep the mark on a row that's there.
   useEffect(() => {
@@ -338,19 +433,54 @@ export function PlusMenuPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [marked])
 
+  /** Unfold a kind with types and mark its first type; fold it back. */
+  const unfold = (id: string): void => {
+    setUnfolded(id)
+    const first = columns.flatMap((c) => c.entries).find((e) => e.parent === id)
+    if (first) setMarked(first.id)
+  }
+  const fold = (): void => {
+    if (!unfolded) return
+    setMarked(unfolded)
+    setUnfolded(null)
+  }
+
   const pick = useCallback(
     (id: string, alt: boolean) => {
       // A second click or Enter as it closes acts no more.
       if (closed.current) return
+      const entry = columns.flatMap((c) => c.entries).find((e) => e.id === id)
+      if (entry?.unfolds) {
+        if (unfolded === id) fold()
+        else unfold(id)
+        return
+      }
+      // A new file: made here, the panel stays open until it's there.
+      if (entry?.make) {
+        void files.make(entry)
+        return
+      }
       close()
       void runPlusPick(room, id, target, { sandbox: alt && gates.canSandbox })
     },
-    [close, room, target, gates.canSandbox],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [columns, unfolded, files.make, close, room, target, gates.canSandbox],
   )
 
   const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+    const here = entryById(marked)
+    if (!searching && e.key === 'ArrowRight' && here?.unfolds && unfolded !== here.id) {
+      e.preventDefault()
+      unfold(here.id)
+      return
+    }
+    if (!searching && e.key === 'ArrowLeft' && here?.parent) {
+      e.preventDefault()
+      fold()
+      return
+    }
     // One column (a narrow window): ↓ goes on into the next group, and ←/→
-    // move nothing.
+    // only unfold and fold (above).
     if (!wide && !searching && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault()
       return
@@ -380,6 +510,11 @@ export function PlusMenuPanel({
         searchRef.current?.focus({ preventScroll: true })
         return
       }
+      // An unfolded kind folds first.
+      if (unfolded) {
+        fold()
+        return
+      }
       close()
       anchor.focus({ preventScroll: true })
       return
@@ -396,21 +531,60 @@ export function PlusMenuPanel({
   }
 
   const wide = columnsFit(space.width, columns.length)
-  const hasAgents = columns.some((c) => c.id === 'agents')
+  // The ⌥ line only while an agent row is shown (not over results that are only files).
+  const hasAgents = layout.flat().some((e) => e.column === 'agents')
   const footLine = gates.canSandbox && hasAgents ? `Hold ${isMacPlatform() ? '⌥' : 'Alt'} to open an agent in a sandbox` : null
+  // The people mark's line, only while a mark is shown.
+  const markShown = layout.flat().some((e) => e.multiplayer)
+  const tip = useTip()
   const maxWidth = space.width - 2 * ANCHORED_MENU_MARGIN
 
-  const renderRow = (entry: PlusEntry, via: string | null): React.JSX.Element => (
+  const renderRow = (entry: PlusEntry, via: string | null, inColumn: boolean): React.JSX.Element => (
     <div key={entry.id}>
-      {entry.groupStart ? <div role="separator" data-menu-separator="" className="my-1 border-t border-[var(--k2-menu-separator,var(--color-border))]" /> : null}
+      {entry.groupStart ? <div aria-hidden="true" data-menu-separator="" className="my-1 border-t border-[var(--k2-menu-separator,var(--color-border))]" /> : null}
+      {inColumn && entry.subgroup ? (
+        <div role="presentation" data-plus-subheading="" className="px-3 pt-2 pb-0.5 type-hint text-[var(--color-text-muted)]">
+          {entry.subgroup}
+        </div>
+      ) : null}
       <Row
         entry={entry}
         rowId={rowId(entry.id)}
         marked={marked === entry.id}
         via={via}
+        open={unfolded === entry.id}
+        busy={files.busy === entry.id}
+        indented={inColumn && Boolean(entry.parent)}
         onMark={() => setMarked(entry.id)}
         onPick={(alt) => pick(entry.id, alt)}
       />
+      {files.failure?.id === entry.id ? (
+        <p data-plus-failure="" className="px-3 pb-1.5 pl-8 type-hint text-[var(--color-status-error-soft)] whitespace-normal break-words">
+          {files.failure.message}
+        </p>
+      ) : null}
+      {files.notice?.id === entry.id ? (
+        <div data-plus-notice="" className="px-3 pb-1.5 pl-8 type-hint text-[var(--color-text-secondary)] whitespace-normal break-words">
+          {files.notice.message}
+          {files.notice.canTurnOn ? (
+            <>
+              {' '}
+              <button
+                type="button"
+                data-plus-turn-on=""
+                className="k2-focus no-drag underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-primary)]"
+                title={tip('Settings → Multiplayer')}
+                onClick={() => {
+                  close()
+                  void openSettingsPage('multiplayer')
+                }}
+              >
+                Turn on in Settings
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 
@@ -441,15 +615,25 @@ export function PlusMenuPanel({
         // Rows take the menu's shape when lit (MENU_ROW).
         data-k2-menu=""
         className={PANEL_CLASS}
-        style={{ maxHeight: space.maxHeight, maxWidth, width: wide ? undefined : Math.min(maxWidth, PLUS_COLUMN_PX + 120) }}
+        data-plus-held={held ? '' : undefined}
+        style={{
+          maxHeight: space.maxHeight,
+          maxWidth,
+          width: held ? Math.min(held.width, maxWidth) : wide ? undefined : Math.min(maxWidth, PLUS_COLUMN_PX + 120),
+          height: held?.height !== undefined ? Math.min(held.height, space.maxHeight) : undefined,
+        }}
         onKeyDown={onPanelKey}
       >
         <div className="flex flex-shrink-0 items-center gap-2 p-2">
           <SearchField
             ref={searchRef}
             className="flex-1"
+            quiet
             placeholder="Type to find"
             aria-label="Type to find"
+            role="combobox"
+            aria-expanded={!(searching && results.length === 0)}
+            aria-autocomplete="list"
             aria-controls={`${uid}-body`}
             aria-activedescendant={marked ? rowId(marked) : undefined}
             autoComplete="off"
@@ -467,12 +651,16 @@ export function PlusMenuPanel({
         <div
           id={`${uid}-body`}
           data-plus-body=""
+          // One list for a screen reader: each column (or the results) a
+          // named group of options; the search field points at the marked one.
+          role={searching && results.length === 0 ? undefined : 'listbox'}
+          aria-label={searching && results.length === 0 ? undefined : 'New tab'}
           className={cx('min-h-0 flex-1 overflow-y-auto', wide && !searching ? 'flex flex-row' : 'flex flex-col')}
         >
           {searching ? (
             <div role="group" aria-label="Results" data-plus-results="" {...MENU_LIST}>
               {results.length > 0 ? (
-                results.map((m) => renderRow(m.entry, m.via))
+                results.map((m) => renderRow(m.entry, m.via, false))
               ) : (
                 <p role="status" data-plus-none="" className="px-3 py-2 type-hint text-[var(--color-text-muted)] whitespace-normal">
                   Nothing matches “{query.trim()}”. Esc clears the search.
@@ -480,7 +668,7 @@ export function PlusMenuPanel({
               )}
             </div>
           ) : (
-            columns.map((col, i) => (
+            shown.map((col, i) => (
               <div
                 key={col.id}
                 role="group"
@@ -494,17 +682,53 @@ export function PlusMenuPanel({
                 style={wide ? { minWidth: PLUS_COLUMN_PX } : undefined}
                 {...MENU_LIST}
               >
-                <div id={`${uid}-h-${col.id}`} data-plus-heading="" className="px-3 pt-1 pb-1 type-hint font-medium text-[var(--color-text-muted)]">
-                  {col.title}
+                <div role="presentation" data-plus-heading-row="" className="flex items-center justify-between gap-2 px-3 pt-1 pb-1">
+                  <span id={`${uid}-h-${col.id}`} data-plus-heading="" className="type-hint font-semibold text-[var(--color-text-muted)]">
+                    {col.title}
+                  </span>
+                  {col.shortcut ? (
+                    <span data-plus-heading-shortcut="" className="type-hint text-[var(--color-text-muted)]">
+                      <KeyCombo combo={col.shortcut} />
+                    </span>
+                  ) : null}
                 </div>
-                {col.entries.map((entry) => renderRow(entry, null))}
+                {col.entries.map((entry) => renderRow(entry, null, true))}
               </div>
             ))
           )}
         </div>
-        {footLine ? (
-          <div data-plus-foot="" className="flex-shrink-0 border-t border-[var(--k2-menu-separator,var(--color-border))] px-3 py-2 type-hint text-[var(--color-text-muted)]">
-            {footLine}
+        {/* Outside the list: what a screen reader hears of a pick. */}
+        <div role="status" aria-live="polite" className="sr-only" data-plus-live="">
+          {files.busy ? `${entryById(files.busy)?.label ?? ''}: Making…` : files.notice ? files.notice.message : ''}
+        </div>
+        <div role="alert" className="sr-only" data-plus-alert="">
+          {files.failure ? files.failure.message : ''}
+        </div>
+        {footLine || markShown ? (
+          <div data-plus-foot="" className="flex flex-shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-[var(--k2-menu-separator,var(--color-border))] px-3 py-2 type-hint text-[var(--color-text-muted)]">
+            <span data-plus-foot-sandbox="">{footLine}</span>
+            {markShown ? (
+              <span data-plus-foot-multiplayer="" className="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" className="inline-flex text-[var(--color-accent)]">
+                  <PeopleIcon />
+                </span>
+                <span>{OPENS_MULTIPLAYER}.</span>
+                {files.settingsOffered ? (
+                <button
+                  type="button"
+                  data-plus-settings=""
+                  className="k2-focus no-drag underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-secondary)]"
+                  title={tip('Settings → Multiplayer')}
+                  onClick={() => {
+                    close()
+                    void openSettingsPage('multiplayer')
+                  }}
+                >
+                  Choose in Settings
+                </button>
+                ) : null}
+              </span>
+            ) : null}
           </div>
         ) : null}
       </div>

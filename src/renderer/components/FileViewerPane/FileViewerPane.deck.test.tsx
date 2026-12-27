@@ -216,6 +216,14 @@ describe('file tab: the deck’s neighbours, cores on', () => {
     expect(q('file-viewer-text-lock')).toBeNull()
   })
 
+  it('guard: a .dxf draws with its core off too: the app’s own viewer needs no core', async () => {
+    h.on = false
+    put('/ws/plan.dxf', DXF_FIXTURE)
+    pane('/ws/plan.dxf')
+    expect(await screen.findByTestId('dxf-svg')).toBeTruthy()
+    expect(q('file-viewer-text-lock')).toBeNull()
+  })
+
   // Turns into the drawing view once .dwg is drawn here: change only this assertion.
   it('guard: a .dwg has no view here yet: the binary page (turns into the drawing view once .dwg is drawn)', async () => {
     put('/ws/floor-plan.dwg', bytes('AC1032\u0000\u0000\u0000\u0000drawing'))

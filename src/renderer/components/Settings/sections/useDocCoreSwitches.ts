@@ -66,7 +66,10 @@ export interface DocCoreSwitches {
   flipGroup: (ids: readonly string[], sentence: string) => Promise<FlipResult>
 }
 
-export function useDocCoreSwitches(scope: ServerScope): DocCoreSwitches {
+/** `enabled: false` (a server without the cores) reads nothing and listens
+ *  to nothing. */
+export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean } = {}): DocCoreSwitches {
+  const enabled = opts.enabled !== false
   const [data, setData] = useState<DocCores | null>(null)
   const [loadError, setLoadError] = useState<unknown>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -89,11 +92,11 @@ export function useDocCoreSwitches(scope: ServerScope): DocCoreSwitches {
   }, [load])
 
   useEffect(() => {
-    void load()
-  }, [load])
+    if (enabled) void load()
+  }, [enabled, load])
 
-  // Another person (or `k5 doc cores`) flipped a core on this server.
-  useEffect(() => onDocCoresChanged(scope, () => void load()), [scope, load])
+  // Another person (or `k5 doc cores`) flipped a core or a type on this server.
+  useEffect(() => (enabled ? onDocCoresChanged(scope, () => void load()) : undefined), [enabled, scope, load])
 
   const write = useCallback(
     async (key: string, run: () => Promise<DocCoresReport | null | void>): Promise<FlipResult> => {

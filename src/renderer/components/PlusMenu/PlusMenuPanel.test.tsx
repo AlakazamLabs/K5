@@ -115,7 +115,7 @@ describe('the + panel: keys', () => {
     await key('ArrowRight')
     expect(marked()).toBe('terminal')
     await key('ArrowDown')
-    expect(marked()).toBe('new-file')
+    expect(marked()).toBe('browser')
     await key('ArrowLeft')
     expect(marked()).toBe('preset:codex')
     // The field points at the marked row for a screen reader.
@@ -238,12 +238,105 @@ describe('the + panel: words for a screen reader', () => {
     expect(dialog).toBe(panel())
     expect(screen.getByRole('group', { name: 'Agents' })).toBeTruthy()
     expect(screen.getByRole('group', { name: 'Apps' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /^Terminal/ }).getAttribute('aria-keyshortcuts')).toBe('Meta+T')
-    expect(screen.getByRole('searchbox', { name: 'Type to find' })).toBe(field())
+    expect(screen.getByRole('option', { name: /^Terminal/ }).getAttribute('aria-keyshortcuts')).toBe('Meta+T')
+    expect(screen.getByRole('combobox', { name: 'Type to find' })).toBe(field())
+  })
+
+  it('guard: one listbox the search field controls, a group per column, options with the marked one selected', async () => {
+    await open()
+    const box = screen.getByRole('combobox', { name: 'Type to find' })
+    expect(box.getAttribute('aria-expanded')).toBe('true')
+    expect(box.getAttribute('aria-autocomplete')).toBe('list')
+    const list = screen.getByRole('listbox', { name: 'New tab' })
+    expect(box.getAttribute('aria-controls')).toBe(list.id)
+    for (const name of ['Agents', 'Apps', 'New file']) {
+      const group = screen.getByRole('group', { name })
+      expect(list.contains(group), name).toBe(true)
+      expect(group.querySelectorAll('[role="option"]').length, name).toBeGreaterThan(0)
+    }
+    const selected = list.querySelectorAll('[role="option"][aria-selected="true"]')
+    expect(selected).toHaveLength(1)
+    expect(selected[0].id).toBe(box.getAttribute('aria-activedescendant'))
+    expect(selected[0].getAttribute('data-plus-item')).toBe('preset:codex')
+    await key('ArrowDown')
+    expect(list.querySelector('[aria-selected="true"]')?.getAttribute('data-plus-item')).toBe('preset:gemini')
+    // Code keeps its open or folded state.
+    // Code says it is folded in its name (an option has no expanded state).
+    expect(screen.getByRole('option', { name: 'Code, folded' }).hasAttribute('aria-expanded')).toBe(false)
+    // Nothing matches: the field says the list is closed.
+    await type('zzzz')
+    expect(box.getAttribute('aria-expanded')).toBe('false')
+    // A search folds Code; so does the mark leaving its column.
+    await type('')
+  })
+})
+
+describe('the + panel: look', () => {
+  it('guard: the search field is quiet (no focus ring), the panel’s other controls keep theirs', async () => {
+    await open()
+    expect(field().className).not.toMatch(/\bk2-focus\b/)
+    expect(field().hasAttribute('data-k2-search-quiet')).toBe(true)
+    await type('x')
+    expect(panel()!.querySelector('[data-k2-search-clear]')!.hasAttribute('data-k2-focus')).toBe(true)
+  })
+
+  it('guard: column headings are semibold, group headings are not', async () => {
+    await open()
+    const headings = Array.from(panel()!.querySelectorAll('[data-plus-heading]'))
+    expect(headings.map((h) => h.textContent)).toEqual(['Agents', 'Apps', 'New file'])
+    for (const h of headings) expect(h.className).toContain('font-semibold')
+    for (const g of Array.from(panel()!.querySelectorAll('[data-plus-subheading]'))) expect(g.className).not.toContain('font-semibold')
+  })
+
+  it('guard: a type stands at the normal edge in results, indented only under its unfolded kind', async () => {
+    await open()
+    await type('py')
+    expect(panel()!.querySelector('[data-plus-item="new:code:py"]')!.className).toMatch(/\bpl-3\b/)
+    await type('')
+    act(() => fireEvent.click(panel()!.querySelector('[data-plus-item="new:code"]')!))
+    expect(panel()!.querySelector('[data-plus-item="new:code:py"]')!.className).toMatch(/\bpl-8\b/)
+  })
+
+  it('guard: the ⌥ line only while an agent row is shown', async () => {
+    noteServerVersion(LOCAL_HOME_HOST, null, ['mobile-sim-v1', 'sandbox-microvm-v1'])
+    await open()
+    const line = (): string => panel()!.querySelector('[data-plus-foot-sandbox]')?.textContent ?? ''
+    expect(line()).toBe('Hold ⌥ to open an agent in a sandbox')
+    await type('json')
+    expect(line()).toBe('')
+    await type('clau')
+    expect(line()).toBe('Hold ⌥ to open an agent in a sandbox')
   })
 })
 
 describe('the + panel: room', () => {
+  it('guard: the size it opened with is held while typing, and let go and re-fitted when the app zoom changes', async () => {
+    let width = 640
+    const real = Element.prototype.getBoundingClientRect
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.hasAttribute('data-plus-menu')) return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 300, width, height: 300, toJSON: () => ({}) } as DOMRect
+      return real.call(this)
+    })
+    try {
+      await open()
+      expect(panel()!.style.width).toBe('640px')
+      width = 200
+      await type('py')
+      expect(panel()!.style.width).toBe('640px')
+      await type('')
+      // The zoom changes (it lives in <html>'s style): the held size goes, and the panel is measured again.
+      width = 512
+      await act(async () => {
+        document.documentElement.style.setProperty('--k2-app-zoom', '1.25')
+        await new Promise((r) => setTimeout(r, 0))
+      })
+      document.documentElement.style.removeProperty('--k2-app-zoom')
+      expect(panel()!.style.width).toBe('512px')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('guard: side by side in a wide window; one scrolling column with the headings in a narrow one', async () => {
     await open()
     expect(panel()!.getAttribute('data-plus-layout')).toBe('columns')
@@ -251,7 +344,7 @@ describe('the + panel: room', () => {
     setWidth(400)
     await open()
     expect(panel()!.getAttribute('data-plus-layout')).toBe('one')
-    expect(Array.from(panel()!.querySelectorAll('[data-plus-heading]')).map((h) => h.textContent)).toEqual(['Agents', 'Apps'])
+    expect(Array.from(panel()!.querySelectorAll('[data-plus-heading]')).map((h) => h.textContent)).toEqual(['Agents', 'Apps', 'New file'])
     const body = panel()!.querySelector('[data-plus-body]') as HTMLElement
     expect(body.className).toContain('overflow-y-auto')
     expect(body.className).toContain('flex-col')

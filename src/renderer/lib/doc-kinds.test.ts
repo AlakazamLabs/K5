@@ -18,12 +18,12 @@ const WITHOUT_SLIDES = DOC_KINDS.filter((k) => k.id !== 'pptx')
 describe('the kinds list', () => {
   it('ships one entry per server file type, each with its core and type', () => {
     expect(DOC_KINDS.map((k) => [k.name, k.extensions.join(' '), `${k.fileType.core}/${k.fileType.type}`])).toEqual([
+      ['Document', 'md', 'markdown/markdown'],
       ['Text', 'txt', 'text/plain'],
       ['Table', 'csv', 'text/tables'],
       ['Web page', 'html', 'text/web'],
       ['Code', 'py js', 'text/code'],
       ['Data', 'json', 'text/data'],
-      ['Document', 'md', 'markdown/markdown'],
       ['Board', 'k5board', 'board/board'],
       ['CAD drawing', 'dxf', 'cad/dxf'],
       ['Slides', 'pptx', 'slides/pptx'],

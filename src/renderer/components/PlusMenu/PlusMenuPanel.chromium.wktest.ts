@@ -9,7 +9,8 @@
 //   - At 800×600, and at 150 % app zoom (about 533×400 CSS px), the panel's
 //     box is inside the window, its height is capped, and the list scrolls
 //     inside the panel.
-//   - Narrower than the columns need side by side: one scrolling column.
+//   - Narrower than the three columns (Agents, Apps, New file) need side by
+//     side: one scrolling column, the search field staying at the top.
 //   - Esc closes it and focus goes back to the +.
 //   - The tour's new-tab step: with the panel open, its one-line bar stays
 //     inside the window and never covers the panel's first row, both by the
@@ -48,6 +49,13 @@ const STUBS: Record<string, string> = {
     export const FEATURE_ICONS = { terminal: g, browser: g, design: g, board: g, mobile: g, changes: g }
   `,
   './plus-menu-actions': `export const runPlusPick = async (_room, id) => { window.picked = id }`,
+  '@/lib/open-settings-page': `export const openSettingsPage = async () => {}`,
+  // The New file column with every shipped kind, nothing made, no marks.
+  './useNewFiles': `
+    import { DOC_KINDS } from '@/lib/doc-kinds'
+    const newFiles = { kinds: DOC_KINDS, multiplayer: () => false }
+    export const useNewFiles = () => ({ newFiles, busy: null, failure: null, notice: null, make: async () => {} })
+  `,
 }
 
 const appPaths: Plugin = {
@@ -71,8 +79,8 @@ async function bundle(): Promise<string> {
     import { TOUR_UI_COPY, TOUR_WORKSPACE_COPY } from '@/lib/tours/copy'
     import { TourCallout } from '@/components/Tour/TourCallout'
 
-    // Twelve agents, so the list is taller than the smallest window.
-    const presets = Array.from({ length: 12 }, (_, i) => ({ id: 'agent-' + i, label: 'Agent ' + (i + 1), command: 'agent' + i, icon: null, enabled: 1, sortOrder: i, isBuiltIn: 1, createdAt: 1 }))
+    // Twenty-four agents, so the list is taller than the smallest window at 100 %.
+    const presets = Array.from({ length: 24 }, (_, i) => ({ id: 'agent-' + i, label: 'Agent ' + (i + 1), command: 'agent' + i, icon: null, enabled: 1, sortOrder: i, isBuiltIn: 1, createdAt: 1 }))
     const room = { scope: { id: 'primary' } }
     const gates = { canSandbox: true, mobile: true, desktop: true, board: true }
     const chords = { terminal: '⌘T', newFile: '⌘N', defaultAgent: '⇧⌘T', mobile: '⌘⇧M' }
@@ -93,7 +101,7 @@ async function bundle(): Promise<string> {
       open(from) {
         const anchor = document.querySelector(from === 'dock' ? '[data-dock-plus]' : '[data-tab-add]')
         if (!root) root = createRoot(document.getElementById('panel-root'))
-        window.closed = false
+        window.__plusClosed = false
         flushSync(() =>
           root.render(
             h(PlusMenuPanel, {
@@ -108,7 +116,7 @@ async function bundle(): Promise<string> {
               altAtOpen: false,
               prefer: from === 'dock' ? 'up' : 'down',
               onClose() {
-                window.closed = true
+                window.__plusClosed = true
                 root.render(null)
               },
             }),
@@ -130,9 +138,57 @@ async function bundle(): Promise<string> {
           plus: { top: a.top, bottom: a.bottom },
           window: cssViewport(),
           layout: panel.getAttribute('data-plus-layout'),
+          columns: Array.from(panel.querySelectorAll('[data-plus-column]')).map((c) => c.getAttribute('data-plus-column')),
+          files: (() => {
+            const col = panel.querySelector('[data-plus-column="files"]')
+            if (!col) return null
+            const b = box(col)
+            return { left: b.left, top: b.top, right: b.left + b.width, bottom: b.top + b.height }
+          })(),
+          search: (() => {
+            const b = box(panel.querySelector('input'))
+            return { top: b.top }
+          })(),
           body: { scroll: body.scrollHeight, client: body.clientHeight, overflowY: getComputedStyle(body).overflowY },
           focusInSearch: document.activeElement === panel.querySelector('input'),
         }
+      },
+      // Every New file row's name, whole or cut.
+      namesCut() {
+        return Array.from(document.querySelectorAll('[data-plus-column="files"] [data-plus-name]'))
+          .filter((n) => n.scrollWidth > n.clientWidth)
+          .map((n) => n.textContent)
+      },
+      // The field's place and the panel's size, in CSS px.
+      frame() {
+        const panel = document.querySelector('[data-plus-menu]')
+        const f = box(panel.querySelector('input'))
+        const p = box(panel)
+        return { fieldTop: Math.round(f.top), fieldLeft: Math.round(f.left), width: Math.round(p.width), height: Math.round(p.height) }
+      },
+      // Type into the search field as a person would (React sees the change).
+      type(text) {
+        const input = document.querySelector('[data-plus-menu] input')
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+        set.call(input, text)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      },
+      // The focus ring on what holds focus: its outline and shadow, and the
+      // ring a data-k2-focus control draws on its ::after (a shadow, or in
+      // Terminal a cut frame painted as a background).
+      ring() {
+        const el = document.activeElement
+        const cs = getComputedStyle(el)
+        const after = getComputedStyle(el, '::after')
+        const afterRing = after.content !== 'none' && (after.boxShadow !== 'none' || (after.backgroundColor !== 'rgba(0, 0, 0, 0)' && after.backgroundColor !== 'transparent'))
+        return { tag: el.tagName, outline: cs.outlineStyle === 'none' ? 'none' : cs.outlineWidth, shadow: cs.boxShadow, afterRing }
+      },
+      // The search field's cut and its edge colour (Terminal draws the edge on
+      // the cut from --k2-ch-edge).
+      fieldEdge() {
+        const input = document.querySelector('[data-plus-menu] input')
+        const cs = getComputedStyle(input)
+        return { chamfer: input.getAttribute('data-k2-chamfer'), edge: cs.getPropertyValue('--k2-ch-edge').trim(), border: cs.borderTopColor, focused: document.activeElement === input }
       },
       focusIsPlus(from) {
         return document.activeElement === document.querySelector(from === 'dock' ? '[data-dock-plus]' : '[data-tab-add]')
@@ -260,6 +316,9 @@ interface Seen {
   plus: { top: number; bottom: number }
   window: { width: number; height: number }
   layout: string
+  columns: string[]
+  files: { left: number; top: number; right: number; bottom: number } | null
+  search: { top: number }
   body: { scroll: number; client: number; overflowY: string }
   focusInSearch: boolean
 }
@@ -322,7 +381,7 @@ describe('the + panel on real boxes', () => {
         const s = (await call<Seen>(page, 'seen', from))!
         inside(s)
         expect(s.panel.height, JSON.stringify(s)).toBeLessThan(s.window.height)
-        // Twelve agents don't fit: the list scrolls, the panel doesn't grow.
+        // The agents don't fit: the list scrolls, the panel doesn't grow.
         expect(s.body.overflowY, JSON.stringify(s)).toBe('auto')
         expect(s.body.scroll, JSON.stringify(s)).toBeGreaterThan(s.body.client)
       }
@@ -331,11 +390,18 @@ describe('the + panel on real boxes', () => {
     })
   }
 
-  it('guard: two columns side by side where they fit (533 CSS px at 150 %); one scrolling column where they do not', async () => {
-    const wide = await open(800, 600, 1.5)
+  it('guard: the three columns side by side at 800×600; one scrolling column at 150 % (533 CSS px) and narrower', async () => {
+    const wide = await open(800, 600)
     await call(wide.page, 'open', 'tab')
-    expect((await call<Seen>(wide.page, 'seen', 'tab'))!.layout).toBe('columns')
+    const w = (await call<Seen>(wide.page, 'seen', 'tab'))!
+    expect(w.layout, JSON.stringify(w)).toBe('columns')
+    expect(w.columns).toEqual(['agents', 'apps', 'files'])
     await wide.page.close()
+    const zoomed = await open(800, 600, 1.5)
+    await call(zoomed.page, 'open', 'tab')
+    const z = (await call<Seen>(zoomed.page, 'seen', 'tab'))!
+    expect(z.layout, JSON.stringify(z)).toBe('one')
+    await zoomed.page.close()
     const narrow = await open(420, 600)
     await call(narrow.page, 'open', 'tab')
     const s = (await call<Seen>(narrow.page, 'seen', 'tab'))!
@@ -346,13 +412,97 @@ describe('the + panel on real boxes', () => {
     await narrow.page.close()
   })
 
+  for (const zoom of [1, 1.5]) {
+    it(`guard: the New file column at 800×600, ${zoom * 100} %: inside the window; scrolling the list keeps the search field in place`, async () => {
+      const { page, errors } = await open(800, 600, zoom)
+      await call(page, 'open', 'tab')
+      const before = (await call<Seen>(page, 'seen', 'tab'))!
+      inside(before)
+      expect(before.files, JSON.stringify(before)).not.toBeNull()
+      // The column is inside the panel's box (scrolled to, where it is stacked).
+      await page.evaluate(() => document.querySelector('[data-plus-column="files"]')!.scrollIntoView({ block: 'end' }))
+      const after = (await call<Seen>(page, 'seen', 'tab'))!
+      const at = JSON.stringify(after)
+      expect(after.files!.left, at).toBeGreaterThanOrEqual(after.panel.left - 0.5)
+      expect(after.files!.right, at).toBeLessThanOrEqual(after.panel.right + 0.5)
+      expect(after.search.top, at).toBeCloseTo(before.search.top, 0)
+      inside(after)
+      expect(errors).toEqual([])
+      await page.close()
+    })
+  }
+
+  for (const [w, hgt] of [[1440, 900], [800, 600]] as const) {
+    it(`guard: every New file row's name is whole at ${w}×${hgt}`, async () => {
+      const { page, errors } = await open(w, hgt)
+      await call(page, 'open', 'tab')
+      expect(await call<string[]>(page, 'namesCut')).toEqual([])
+      expect(errors).toEqual([])
+      await page.close()
+    })
+  }
+
+  for (const from of ['tab', 'dock'] as const) {
+    it(`guard: from the ${from} +, typing never moves the search field or changes the panel's width${from === 'dock' ? ' or height' : ''}`, async () => {
+      const { page, errors } = await open(1280, 900)
+      await call(page, 'open', from)
+      type Frame = { fieldTop: number; fieldLeft: number; width: number; height: number }
+      const rest = await call<Frame>(page, 'frame')
+      for (const text of ['p', 'pptx', 'zebra', '']) {
+        await call(page, 'type', text)
+        await page.waitForTimeout(50)
+        const f = await call<Frame>(page, 'frame')
+        const at = `${text}: ${JSON.stringify({ rest, f })}`
+        expect(f.fieldTop, at).toBe(rest.fieldTop)
+        expect(f.fieldLeft, at).toBe(rest.fieldLeft)
+        expect(f.width, at).toBe(rest.width)
+        if (from === 'dock') expect(f.height, at).toBe(rest.height)
+      }
+      expect(errors).toEqual([])
+      await page.close()
+    })
+  }
+
+  it('guard: the search field shows no focus ring; the clear button keeps its ring', async () => {
+    const { page, errors } = await open(1280, 900)
+    await call(page, 'open', 'tab')
+    const field = await call<{ tag: string; outline: string; shadow: string }>(page, 'ring')
+    expect(field.tag).toBe('INPUT')
+    expect(field.outline).toBe('none')
+    expect(field.shadow === 'none' || !/rgb/.test(field.shadow), JSON.stringify(field)).toBe(true)
+    await call(page, 'type', 'x')
+    await page.keyboard.press('Tab')
+    const clear = await call<{ tag: string; outline: string; shadow: string; afterRing: boolean }>(page, 'ring')
+    expect(clear.tag).toBe('BUTTON')
+    expect(clear.afterRing || clear.outline !== 'none' || clear.shadow !== 'none', JSON.stringify(clear)).toBe(true)
+    expect(errors).toEqual([])
+    await page.close()
+  })
+
+  it('guard: in Terminal the quiet search field keeps its cut and the same edge focused as at rest', async () => {
+    const { page, errors } = await open(1280, 900)
+    await call(page, 'open', 'tab')
+    type Edge = { chamfer: string | null; edge: string; border: string; focused: boolean }
+    const focused = await call<Edge>(page, 'fieldEdge')
+    expect(focused.focused).toBe(true)
+    expect(focused.chamfer).toBe('control')
+    // Away from the field (onto a row's ×-free spot): the resting look.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+    const rest = await call<Edge>(page, 'fieldEdge')
+    expect(rest.focused).toBe(false)
+    expect(focused.edge, JSON.stringify({ focused, rest })).toBe(rest.edge)
+    expect(focused.border, JSON.stringify({ focused, rest })).toBe(rest.border)
+    expect(errors).toEqual([])
+    await page.close()
+  })
+
   it('guard: Esc closes it and gives focus back to the +', async () => {
     const { page, errors } = await open(1280, 900)
     for (const from of ['tab', 'dock'] as const) {
       await call(page, 'open', from)
       await page.keyboard.press('Escape')
       expect(await call<Seen | null>(page, 'seen', from)).toBeNull()
-      expect(await page.evaluate(() => (window as unknown as { closed: boolean }).closed)).toBe(true)
+      expect(await page.evaluate(() => (window as unknown as { __plusClosed: boolean }).__plusClosed)).toBe(true)
       expect(await call<boolean>(page, 'focusIsPlus', from)).toBe(true)
     }
     expect(errors).toEqual([])

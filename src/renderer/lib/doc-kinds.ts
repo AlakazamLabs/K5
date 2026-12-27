@@ -15,8 +15,21 @@
 // server with the file-types feature decides per type; a server without it
 // decides by the core's switch alone.
 
+import type { DocCores } from '@/components/Settings/sections/multiplayer-cores-api'
+
+/** Where a kind stands in the + panel's New file column: Write, Draw or
+ *  Present. A kind with no group (and not under another) isn't shown there. */
+export type DocKindGroup = 'write' | 'draw' | 'present'
+
+/** The groups, in the order the column shows them, and their headings. */
+export const DOC_KIND_GROUPS: ReadonlyArray<{ id: DocKindGroup; title: string }> = [
+  { id: 'write', title: 'Write' },
+  { id: 'draw', title: 'Draw' },
+  { id: 'present', title: 'Present' },
+]
+
 /** The glyph a kind is drawn with. */
-export type DocKindIcon = 'document' | 'text' | 'code' | 'table' | 'board' | 'cad' | 'slides'
+export type DocKindIcon = 'document' | 'text' | 'code' | 'data' | 'table' | 'web' | 'board' | 'cad' | 'presentation'
 
 /** The server's file type a kind belongs to: its core and the type's id. */
 export interface DocKindType {
@@ -48,19 +61,32 @@ export interface DocKind {
   productSearchWords: readonly string[]
   /** How a blank one is made; null: it can't be made new. */
   make: DocKindMake | null
+  /** Its group in the New file column. */
+  group?: DocKindGroup
+  /** The id of the kind it unfolds under (Data under Code), instead of a group. */
+  under?: string
+  /** A kind with several extensions unfolds into one row each, by these
+   *  names ("Python" for py). */
+  extensionNames?: Readonly<Record<string, string>>
+  /** The tag its app carries ("Beta"), shown on its row as the app's is. */
+  badge?: string
+  /** It can be shown only while its core (`fileType.core`) is on: it has no
+   *  other editor on the server. Off, a new one would open to nothing, so
+   *  the + panel says the core is off instead of making it. */
+  needsCore: boolean
 }
 
 
 export const DOC_KINDS: readonly DocKind[] = [
-  { id: 'plain', name: 'Text', phrase: 'a new text file', extensions: ['txt'], fileType: { core: 'text', type: 'plain' }, icon: 'text', searchWords: ['text', 'plain text', 'notes'], productSearchWords: [], make: { content: '' } },
-  { id: 'tables', name: 'Table', phrase: 'a new table', extensions: ['csv'], fileType: { core: 'text', type: 'tables' }, icon: 'table', searchWords: ['csv', 'table', 'comma separated', 'data'], productSearchWords: [], make: { content: '' } },
-  { id: 'web', name: 'Web page', phrase: 'a new web page', extensions: ['html'], fileType: { core: 'text', type: 'web' }, icon: 'code', searchWords: ['html', 'web page', 'website'], productSearchWords: [], make: { content: '' } },
-  { id: 'code', name: 'Code', phrase: 'a new code file', extensions: ['py', 'js'], fileType: { core: 'text', type: 'code' }, icon: 'code', searchWords: ['code', 'script', 'source', 'python', 'javascript'], productSearchWords: [], make: { content: '' } },
-  { id: 'data', name: 'Data', phrase: 'a new data file', extensions: ['json'], fileType: { core: 'text', type: 'data' }, icon: 'code', searchWords: ['json', 'data', 'config'], productSearchWords: [], make: { content: '' } },
-  { id: 'markdown', name: 'Document', phrase: 'a new document', extensions: ['md'], fileType: { core: 'markdown', type: 'markdown' }, icon: 'document', searchWords: ['markdown', 'notes', 'doc', 'writing'], productSearchWords: [], make: { content: '' } },
-  { id: 'board', name: 'Board', phrase: 'a new board', extensions: ['k5board'], fileType: { core: 'board', type: 'board' }, icon: 'board', searchWords: ['whiteboard', 'canvas', 'drawing board'], productSearchWords: [], make: { board: true } },
-  { id: 'dxf', name: 'CAD drawing', phrase: 'a new CAD drawing', extensions: ['dxf'], fileType: { core: 'cad', type: 'dxf' }, icon: 'cad', searchWords: ['cad', 'drawing', 'drafting', 'plan'], productSearchWords: ['autocad'], make: { textTemplate: 'blank.dxf' } },
-  { id: 'pptx', name: 'Slides', phrase: 'a new slide deck', extensions: ['pptx'], fileType: { core: 'slides', type: 'pptx' }, icon: 'slides', searchWords: ['slides', 'presentation', 'deck', 'ppt'], productSearchWords: ['powerpoint'], make: { binaryTemplate: 'blank.pptx' } },
+  { id: 'markdown', name: 'Document', phrase: 'a new document', extensions: ['md'], fileType: { core: 'markdown', type: 'markdown' }, icon: 'document', searchWords: ['markdown', 'notes', 'doc', 'writing'], productSearchWords: [], make: { content: '' }, group: 'write', needsCore: false },
+  { id: 'plain', name: 'Text', phrase: 'a new text file', extensions: ['txt'], fileType: { core: 'text', type: 'plain' }, icon: 'text', searchWords: ['text', 'plain text', 'notes'], productSearchWords: [], make: { content: '' }, group: 'write', needsCore: false },
+  { id: 'tables', name: 'Table', phrase: 'a new table', extensions: ['csv'], fileType: { core: 'text', type: 'tables' }, icon: 'table', searchWords: ['csv', 'table', 'comma separated'], productSearchWords: [], make: { content: '' }, group: 'write', needsCore: false },
+  { id: 'web', name: 'Web page', phrase: 'a new web page', extensions: ['html'], fileType: { core: 'text', type: 'web' }, icon: 'web', searchWords: ['html', 'web page', 'website'], productSearchWords: [], make: { content: '' }, group: 'write', needsCore: false },
+  { id: 'code', name: 'Code', phrase: 'a new code file', extensions: ['py', 'js'], fileType: { core: 'text', type: 'code' }, icon: 'code', searchWords: ['code', 'script', 'source', 'python', 'javascript'], productSearchWords: [], make: { content: '' }, group: 'write', extensionNames: { py: 'Python', js: 'JavaScript' }, needsCore: false },
+  { id: 'data', name: 'Data', phrase: 'a new data file', extensions: ['json'], fileType: { core: 'text', type: 'data' }, icon: 'data', searchWords: ['json', 'data', 'config'], productSearchWords: [], make: { content: '' }, under: 'code', needsCore: false },
+  { id: 'board', name: 'Board', phrase: 'a new board', extensions: ['k5board'], fileType: { core: 'board', type: 'board' }, icon: 'board', searchWords: ['whiteboard', 'canvas', 'drawing board'], productSearchWords: [], make: { board: true }, group: 'draw', badge: 'Beta', needsCore: true },
+  { id: 'dxf', name: 'CAD drawing', phrase: 'a new CAD drawing', extensions: ['dxf'], fileType: { core: 'cad', type: 'dxf' }, icon: 'cad', searchWords: ['cad', 'drawing', 'drafting', 'plan'], productSearchWords: ['autocad'], make: { textTemplate: 'blank.dxf' }, group: 'draw', needsCore: false },
+  { id: 'pptx', name: 'Slides', phrase: 'a new slide deck', extensions: ['pptx'], fileType: { core: 'slides', type: 'pptx' }, icon: 'presentation', searchWords: ['slides', 'presentation', 'deck', 'ppt'], productSearchWords: ['powerpoint'], make: { binaryTemplate: 'blank.pptx' }, group: 'present', needsCore: true },
 ]
 
 /** The extension a new file of `kind` gets. */
@@ -113,4 +139,22 @@ export function findDocKinds(query: string, kinds: readonly DocKind[] = DOC_KIND
 /** The kind by its id, if K5 can make one. */
 export function docKind(id: string, kinds: readonly DocKind[] = DOC_KINDS): DocKind | undefined {
   return kinds.find((k) => k.id === id)
+}
+
+/** What the + panel says for a kind whose core is off: to someone who may
+ *  turn it on (beside a "Turn on in Settings" button), or to anyone else. */
+export function coreOffLine(kind: DocKind, canChange: boolean): string {
+  return canChange ? `${kind.name} is off on this server.` : `${kind.name} is off on this server. An owner or admin can turn it on.`
+}
+
+/** Does a new file of `kind` open in multiplayer on this server? With the
+ *  file-types feature, the core's switch and the type's own both have to be
+ *  on (no core row or no type row: no). Without it, the core's switch alone
+ *  decides. While the cores aren't known (loading, failed): no. */
+export function opensMultiplayer(kind: DocKind, cores: DocCores | null, typesFeature: boolean): boolean {
+  if (!cores) return false
+  const core = cores.cores.find((c) => c.id === kind.fileType.core)
+  if (!core || !core.on) return false
+  if (!typesFeature) return true
+  return core.types?.find((t) => t.id === kind.fileType.type)?.on === true
 }

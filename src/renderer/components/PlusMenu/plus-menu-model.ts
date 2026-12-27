@@ -4,20 +4,23 @@
 // runPlusPick by the entry's id.
 //
 // Columns: Agents (the enabled presets in the person's order, the default
-// marked with ⇧⌘T) and Apps (Terminal, File, Browser, Design, Board where the
-// server has it, Mobile, Desktop, Changes, then the dock's drawer apps).
-// Typing turns every column into one flat list of what matches.
+// marked with ⇧⌘T), Apps (Terminal, Browser, Design, Board where the server
+// has it, Mobile, Desktop, Changes, then the dock's drawer apps) and New file
+// (the file kinds of lib/doc-kinds.ts by group: Write, Draw, Present; a kind
+// with several types unfolds). Typing turns every column into one flat list
+// of what matches.
 
 import type { ReactNode } from 'react'
 import type { AgentPreset } from '@/stores/presets'
 import type { ChangesMenuState } from '@/stores/git-changes'
+import { DOC_KIND_GROUPS, type DocKind } from '@/lib/doc-kinds'
 
-export type PlusColumnId = 'agents' | 'apps'
+export type PlusColumnId = 'agents' | 'apps' | 'files'
 
 /** The built-in glyphs the panel knows how to draw. */
-export type PlusGlyph = 'terminal' | 'file' | 'browser' | 'design' | 'board' | 'mobile' | 'desktop' | 'changes'
+export type PlusGlyph = 'terminal' | 'browser' | 'design' | 'mobile' | 'desktop' | 'changes'
 
-export type PlusIcon = { glyph: PlusGlyph } | { preset: { label: string; emoji: string | null } } | { node: ReactNode }
+export type PlusIcon = { glyph: PlusGlyph } | { preset: { label: string; emoji: string | null } } | { kind: DocKind['icon'] } | { node: ReactNode }
 
 export interface PlusEntry {
   /** What the pick runs (`terminal`, `new-file`, `preset:<id>`, `app:<x>` …). */
@@ -47,11 +50,27 @@ export interface PlusEntry {
   names?: readonly string[]
   /** Words that find it but are never shown (other companies' names). */
   searchOnly?: readonly string[]
+  /** The heading of the group this row starts (New file: Write, Draw, Present). */
+  subgroup?: string
+  /** The extension shown at the right (".md"). */
+  ext?: string
+  /** It unfolds into its types (Code ›) instead of opening anything. */
+  unfolds?: boolean
+  /** The row it unfolds under: shown only while that one is open. */
+  parent?: string
+  /** A new file of this kind opens in multiplayer. */
+  multiplayer?: boolean
+  /** What a pick makes: a blank file of this kind (and type). */
+  make?: { kindId: string; extension?: string }
+  /** Its core is off here: a pick says this instead of making a file. */
+  coreOff?: string
 }
 
 export interface PlusColumn {
   id: PlusColumnId
   title: string
+  /** A key chord label beside the heading (New file's ⌘N). */
+  shortcut?: string
   entries: PlusEntry[]
 }
 
@@ -62,12 +81,14 @@ export interface PlusMenuInput {
   sandboxHint: boolean
   changes: ChangesMenuState
   mobile: boolean
-  board: boolean
   desktop: boolean
   /** The chord labels, each only where that chord works from here; null hides it. */
   chords: { terminal: string | null; newFile: string | null; defaultAgent: string | null; mobile: string | null }
   /** More apps at the end of the Apps column (the dock's drawer apps). */
   extraApps?: ReadonlyArray<{ id: string; label: string; icon?: ReactNode }>
+  /** The New file column: the kinds that can be made here, and whether each
+   *  opens in multiplayer. Null: no column (a room that can't write files). */
+  newFiles?: { kinds: readonly DocKind[]; multiplayer: (kind: DocKind) => boolean; coreOff?: (kind: DocKind) => string | null } | null
 }
 
 const CHANGES_TOOLTIP: Record<Exclude<ChangesMenuState, 'changes'>, string> = {
@@ -134,12 +155,9 @@ export function buildPlusColumns(input: PlusMenuInput): PlusColumn[] {
   }
   const apps: PlusEntry[] = [
     { id: 'terminal', column: 'apps', label: 'Terminal', icon: { glyph: 'terminal' }, shortcut: input.chords.terminal ?? undefined, names: ['shell', 'console', 'bash', 'zsh'] },
-    { id: 'new-file', column: 'apps', label: 'File', icon: { glyph: 'file' }, shortcut: input.chords.newFile ?? undefined, names: ['new file', 'untitled'] },
     { id: 'browser', column: 'apps', label: 'Browser', icon: { glyph: 'browser' }, names: ['web', 'website', 'internet'] },
     { id: 'design', column: 'apps', label: 'Design', icon: { glyph: 'design' } },
   ]
-  // A new board file in this folder, where the server has the feature.
-  if (input.board) apps.push({ id: 'board', column: 'apps', label: 'Board', badge: 'Beta', icon: { glyph: 'board' }, extensions: ['k5board'], names: ['whiteboard', 'canvas', 'drawing board'] })
   if (input.mobile) apps.push({ id: 'mobile', column: 'apps', label: 'Mobile', icon: { glyph: 'mobile' }, shortcut: input.chords.mobile ?? undefined, names: ['phone', 'simulator'] })
   // This server machine's screen, where the server has the routes.
   if (input.desktop) apps.push({ id: 'desktop', column: 'apps', label: 'Desktop', badge: 'Beta', icon: { glyph: 'desktop' }, names: ['remote desktop', 'screen'] })
@@ -147,10 +165,93 @@ export function buildPlusColumns(input: PlusMenuInput): PlusColumn[] {
   ;(input.extraApps ?? []).forEach((app, i) => {
     apps.push({ id: app.id, column: 'apps', label: app.label, icon: app.icon === undefined ? undefined : { node: app.icon }, groupStart: i === 0 })
   })
-  return [
+  const columns: PlusColumn[] = [
     { id: 'agents', title: 'Agents', entries: agents },
     { id: 'apps', title: 'Apps', entries: apps },
   ]
+  if (input.newFiles) {
+    const entries = newFileEntries(input.newFiles.kinds, input.newFiles.multiplayer, input.newFiles.coreOff)
+    if (entries.length > 0) columns.push({ id: 'files', title: 'New file', shortcut: input.chords.newFile ?? undefined, entries })
+  }
+  return columns
+}
+
+/** The New file column's rows: each group with its kinds, in list order; an
+ *  empty group isn't there. A kind with named extensions, or with kinds
+ *  under it, unfolds into one row per type. */
+export function newFileEntries(kinds: readonly DocKind[], multiplayer: (kind: DocKind) => boolean, coreOff: (kind: DocKind) => string | null = () => null): PlusEntry[] {
+  /** A kind whose core is off: greyed but pickable, its words as the tip. */
+  const off = (k: DocKind): Pick<PlusEntry, 'coreOff' | 'muted' | 'tooltip'> => {
+    const line = coreOff(k)
+    return line ? { coreOff: line, muted: true, tooltip: line } : {}
+  }
+  const out: PlusEntry[] = []
+  for (const group of DOC_KIND_GROUPS) {
+    const inGroup = kinds.filter((k) => k.group === group.id && !k.under)
+    inGroup.forEach((kind, i) => {
+      const names = kind.extensionNames ?? {}
+      const under = kinds.filter((k) => k.under === kind.id)
+      const typed = Object.keys(names).filter((e) => kind.extensions.includes(e))
+      const unfolds = typed.length > 0 || under.length > 0
+      const id = `new:${kind.id}`
+      const ownNames = new Set(Object.values(names).map((n) => n.toLowerCase()))
+      // Its words, less its types' own names: "code" finds each type too.
+      const words = kind.searchWords.filter((w) => !ownNames.has(w.toLowerCase()) && !kind.extensions.includes(w.toLowerCase()))
+      out.push({
+        id,
+        column: 'files',
+        label: kind.name,
+        icon: { kind: kind.icon },
+        badge: kind.badge,
+        subgroup: i === 0 ? group.title : undefined,
+        ext: !unfolds && kind.extensions.length === 1 ? `.${kind.extensions[0]}` : undefined,
+        unfolds: unfolds || undefined,
+        multiplayer: multiplayer(kind),
+        names: words,
+        extensions: unfolds ? [] : kind.extensions,
+        searchOnly: kind.productSearchWords,
+        make: unfolds ? undefined : { kindId: kind.id },
+        ...off(kind),
+      })
+      for (const e of typed) {
+        out.push({
+          id: `${id}:${e}`,
+          column: 'files',
+          label: names[e],
+          icon: { kind: kind.icon },
+          ext: `.${e}`,
+          parent: id,
+          multiplayer: multiplayer(kind),
+          names: [names[e], ...words],
+          extensions: [e],
+          make: { kindId: kind.id, extension: e },
+          ...off(kind),
+        })
+      }
+      for (const u of under) {
+        out.push({
+          id: `new:${u.id}`,
+          column: 'files',
+          label: u.name,
+          icon: { kind: u.icon },
+          ext: u.extensions.length === 1 ? `.${u.extensions[0]}` : undefined,
+          parent: id,
+          multiplayer: multiplayer(u),
+          names: u.searchWords.filter((w) => !u.extensions.includes(w.toLowerCase())),
+          extensions: u.extensions,
+          searchOnly: u.productSearchWords,
+          make: { kindId: u.id },
+          ...off(u),
+        })
+      }
+    })
+  }
+  return out
+}
+
+/** The rows shown now: a type's row only while its kind is unfolded. */
+export function visibleEntries(entries: readonly PlusEntry[], unfolded: string | null): PlusEntry[] {
+  return entries.filter((e) => !e.parent || e.parent === unfolded)
 }
 
 /** A row the keyboard and a click can pick. */
@@ -207,12 +308,14 @@ export function matchEntry(entry: PlusEntry, query: string): PlusMatch | null {
 }
 
 /** Everything that matches, as one flat list: names that start with the
- *  words first, then other matches, each in column order. */
+ *  words first, then other matches, each in column order. A kind that
+ *  unfolds isn't listed itself: its types are, each found directly. */
 export function searchPlus(columns: readonly PlusColumn[], query: string): PlusMatch[] {
   const q = normalize(query)
   const all: PlusMatch[] = []
   for (const c of columns) {
     for (const e of c.entries) {
+      if (e.unfolds) continue
       const m = matchEntry(e, query)
       if (m) all.push(m)
     }

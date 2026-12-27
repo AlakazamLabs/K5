@@ -43,6 +43,15 @@ export interface DocCoreLastChange {
   failed: DocCoreFailedPath[]
 }
 
+/** One file type of a core, on a server with the file-types feature
+ *  (`docs-core-types-v1`): its id, and its own switch, whatever the core's
+ *  switch says. A type opens in multiplayer only when the core is on and the
+ *  type is on. */
+export interface DocCoreType {
+  id: string
+  on: boolean
+}
+
 export interface DocCore {
   id: string
   name: string
@@ -54,6 +63,10 @@ export interface DocCore {
   on: boolean
   open: DocCoreOpen
   lastChange: DocCoreLastChange | null
+  /** The core's file types (`types: [{id, name, extensions, on}]`) where the
+   *  server has the file-types feature; null where it doesn't say. Read
+   *  leniently: a row we can't read is left out. */
+  types: DocCoreType[] | null
 }
 
 /** The docs store's saves (`saves` on `GET /cli/docs/cores`, kit v0.23.0). */
@@ -165,7 +178,19 @@ function parseSaves(v: unknown): DocSaves {
   }
 }
 
-/** `GET /cli/docs/cores`'s body. Throws on any field it can't read. */
+function parseTypes(v: unknown): DocCoreType[] | null {
+  if (!Array.isArray(v)) return null
+  const out: DocCoreType[] = []
+  for (const t of v) {
+    if (t && typeof t === 'object' && typeof (t as Record<string, unknown>).id === 'string' && typeof (t as Record<string, unknown>).on === 'boolean') {
+      out.push({ id: (t as Record<string, unknown>).id as string, on: (t as Record<string, unknown>).on as boolean })
+    }
+  }
+  return out
+}
+
+/** `GET /cli/docs/cores`'s body. Throws on any field it can't read (the
+ *  cores' `types` alone are read leniently). */
 export function parseDocCores(body: unknown): DocCores {
   const o = obj(body, 'the reply')
   if (!Array.isArray(o.cores)) throw new Error("the server's answer was missing the list of file kinds")
@@ -186,6 +211,7 @@ export function parseDocCores(body: unknown): DocCores {
         on: bool(co, 'on', what),
         open: parseOpen(co.open, what),
         lastChange: parseLastChange(co.lastChange, what),
+        types: parseTypes(co.types),
       }
     }),
   }

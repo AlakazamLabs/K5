@@ -26,7 +26,7 @@ import { readTemplateBytes, TEMPLATE_PINS } from './template-bytes'
 
 const onDisk = (name: string): Buffer => readFileSync(resolve(__dirname, 'templates', name))
 const room = (): Room =>
-  ({ scope: { id: 'host:box', isRemote: false }, roomId: () => null, tabs: { getState: () => ({ setActiveGroup: () => {}, openFileAsTab: () => ({ ok: true }) }) } }) as unknown as Room
+  ({ scope: { id: 'host:box', isRemote: false }, roomId: () => null, tabs: { getState: () => ({ setActiveGroup: () => {}, openFileAsTab: () => ({ ok: true }) }), subscribe: () => () => {}, room: { isDisposed: () => false, onDisposed: () => () => {} } } }) as unknown as Room
 const binaryKind = DOC_KINDS.find((k) => k.make !== null && 'binaryTemplate' in k.make)!
 const binaryName = (binaryKind.make as { binaryTemplate: string }).binaryTemplate
 const MISSING = `Couldn’t make ${binaryKind.phrase}: its blank file is missing or damaged in this copy of the app.`

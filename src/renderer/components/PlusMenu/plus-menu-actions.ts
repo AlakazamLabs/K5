@@ -6,14 +6,12 @@
 
 import type { Room } from '@/stores/room'
 import { roomActiveProject, roomProjectForCwd } from '@/stores/room'
-import { reportedSupports, scopeMayWrite } from '@/kessel/server-scope'
+import { scopeMayWrite } from '@/kessel/server-scope'
 import { readProjectDefaultAgent, resolveAgentPreset } from '@/lib/agent-resolve'
 import { usePresetsStore, type AgentPreset } from '@/stores/presets'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { daemonCliPost } from '@/lib/daemon-cli'
-import { isWebClient } from '@/lib/is-web'
-import { isRemoteMacTmpPath } from '@/lib/remote-mac-tmp'
 import { metaChordLabel } from '@/lib/shortcut-label'
 import { effectiveKeybinding } from '@shared/hotkeys'
 import { isMacPlatform } from '@/lib/desktop-chrome'
@@ -39,10 +37,6 @@ export interface PlusGates {
   mobile: boolean
   /** Desktop only where the room's server has the routes. */
   desktop: boolean
-  /** Board: a server that lists the feature (never a guess while its list
-   *  isn't known), where this login may create, and not the web client (no
-   *  frame there). */
-  board: boolean
 }
 
 export function plusGates(room: Room): PlusGates {
@@ -50,7 +44,6 @@ export function plusGates(room: Room): PlusGates {
     canSandbox: scopeMayWrite(room.scope, 'sandbox/open') && room.scope.serverSupports('sandbox-microvm-v1'),
     mobile: room.scope.serverSupports('mobile-sim-v1'),
     desktop: room.scope.serverSupports('remote-desktop-v1'),
-    board: !isWebClient() && reportedSupports(room.scope.hostKey, 'board-file-v1') && scopeMayWrite(room.scope, 'board/file/create'),
   }
 }
 
@@ -110,10 +103,6 @@ export async function runPlusPick(room: Room, picked: string, target: PlusTarget
     tabs.addTabToGroup(group, cwd)
     return
   }
-  if (picked === 'new-file') {
-    void tabs.openUntitledDocument(cwd, group)
-    return
-  }
   if (picked === 'browser') {
     tabs.openUrlInNewTab('', group)
     return
@@ -121,22 +110,6 @@ export async function runPlusPick(room: Room, picked: string, target: PlusTarget
   if (picked === 'design') {
     // Always a new Design tab (many are allowed).
     tabs.openDesignTab(group)
-    return
-  }
-  if (picked === 'board') {
-    // The daemon names it (Untitled.k5board, Untitled-2.k5board, …) by a disk check, and the first bytes on disk
-    // are a whole file; the name comes back. A refused create opens no tab, so there's nothing to lose.
-    if (room.scope.isRemote && isRemoteMacTmpPath(cwd)) {
-      useToastStore.getState().addToast(`Couldn’t make a board in ${cwd}: that’s a temporary folder on this computer, not on the server.`, 'error')
-      return
-    }
-    try {
-      const made = await daemonCliPost<{ path: string; name: string }>(room.scope, 'board/file/create', { dir: cwd })
-      room.tabs.getState().setActiveGroup(group)
-      room.tabs.getState().openFileAsTab(made.path)
-    } catch (err) {
-      useToastStore.getState().addToast(`Couldn’t make a board in ${cwd}: ${err instanceof Error ? err.message : String(err)}`, 'error')
-    }
     return
   }
   if (picked === 'mobile') {

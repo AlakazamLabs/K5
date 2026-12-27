@@ -8,6 +8,11 @@ export interface SearchFieldProps extends React.InputHTMLAttributes<HTMLInputEle
   escapeClears?: boolean
   /** Runs after the × or Escape empties the field. */
   onClear?: () => void
+  /** A quiet field, as ⌘K's: no focus ring and no accent edge while it holds
+   *  focus, for a field where focus always starts (a panel's search) and the
+   *  caret and a marked row show where you are. Its resting edge (and in
+   *  Terminal its cut) stays; the × keeps its own ring. Off by default. */
+  quiet?: boolean
 }
 
 /** K2's one search field: every search in Settings is this, so they can't drift.
@@ -26,7 +31,7 @@ export interface SearchFieldProps extends React.InputHTMLAttributes<HTMLInputEle
  *  plain input. The × sets the value through the native setter and fires an
  *  input event, so a controlled field's own `onChange` sees the empty text. */
 export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(function SearchField(
-  { className, escapeClears = true, onClear, onChange, onKeyDown, value, defaultValue, disabled, readOnly, title, ...rest },
+  { className, escapeClears = true, onClear, onChange, onKeyDown, value, defaultValue, disabled, readOnly, title, quiet = false, ...rest },
   ref
 ) {
   const tip = useTip()
@@ -66,6 +71,7 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
         ref={node}
         type="search"
         data-k2-chamfer="control"
+        data-k2-search-quiet={quiet ? '' : undefined}
         data-material="frost"
         data-frost-shape="field"
         data-k2-search=""
@@ -89,11 +95,11 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
         // paints the field, and the "field inside a tile" rule (keyed to that
         // class) would turn it back into a solid raised well.
         className={cx(
-          'k2-focus no-drag w-full min-w-0 outline-none',
+          quiet ? 'no-drag w-full min-w-0 outline-none' : 'k2-focus no-drag w-full min-w-0 outline-none',
           'h-[calc(var(--control-search-height)*var(--density-scale,1))] pl-9',
           canClear ? 'pr-9' : 'pr-3',
           'type-row text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)]',
-          'border border-[var(--color-control-edge)] focus:border-[var(--color-accent)]',
+          quiet ? 'border border-[var(--color-control-edge)]' : 'border border-[var(--color-control-edge)] focus:border-[var(--color-accent)]',
           'rounded-[var(--radius-field)] [box-shadow:var(--ring-field)] [background-color:var(--color-bg)]',
           'disabled:opacity-50 disabled:cursor-not-allowed',
           '[&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden',

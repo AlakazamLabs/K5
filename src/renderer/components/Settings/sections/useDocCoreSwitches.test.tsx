@@ -103,6 +103,20 @@ describe('useDocCoreSwitches', () => {
     expect(r.current.loadError).toBeNull()
   })
 
+  it('guard: switched off (a server without the cores) it reads nothing and listens to nothing', async () => {
+    const view = renderHook(() => useDocCoreSwitches(primaryScope(), { enabled: false }))
+    await act(async () => {})
+    expect(h.gets).toEqual([])
+    expect(events.handlers.size).toBe(0)
+    expect(view.result.current.data).toBeNull()
+  })
+
+  it('reads each core’s file types leniently: a row it can’t read is left out, no list is null', async () => {
+    h.cores = answer([core('text', { types: [{ id: 'plain', name: 'Plain', extensions: ['txt'], on: true }, { id: 7 }, { id: 'tables', on: 'yes' }] }), core('markdown')])
+    const r = await mountHook()
+    expect(r.current.data?.cores.map((c) => c.types)).toEqual([[{ id: 'plain', on: true }], null])
+  })
+
   it('reads again on doc_cores_changed', async () => {
     const r = await mountHook()
     h.cores = answer([core('markdown', { view: 'live', on: true })])

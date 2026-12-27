@@ -36,6 +36,29 @@ const field = (): HTMLInputElement => screen.getByRole('searchbox', { name: 'Sea
 const clearBtn = (): HTMLElement | null => screen.queryByRole('button', { name: 'Clear search' })
 
 describe('SearchField', () => {
+  it('guard: quiet drops the focus ring and the accent edge, keeping the resting edge and the cut; the default keeps them', () => {
+    render(
+      <>
+        <SearchField aria-label="quiet" quiet />
+        <SearchField aria-label="loud" />
+      </>,
+    )
+    const quiet = screen.getByRole('searchbox', { name: 'quiet' })
+    const loud = screen.getByRole('searchbox', { name: 'loud' })
+    expect(quiet.className).not.toMatch(/\bk2-focus\b/)
+    expect(quiet.className).not.toContain('focus:border-[var(--color-accent)]')
+    expect(quiet.className).toContain('border-[var(--color-control-edge)]')
+    expect(quiet.getAttribute('data-k2-chamfer')).toBe('control')
+    expect(quiet.hasAttribute('data-k2-search-quiet')).toBe(true)
+    // The stylesheet keeps a quiet cut field's edge at rest while focused, in Terminal.
+    const css = readFileSync(join(repo, 'src/renderer/globals.css'), 'utf8')
+    expect(css).toContain('input[data-k2-chamfer][data-k2-search-quiet]:focus')
+    expect(css).toMatch(/\[data-k2-search-quiet\]\):focus-visible/)
+    expect(loud.className).toMatch(/\bk2-focus\b/)
+    expect(loud.className).toContain('focus:border-[var(--color-accent)]')
+    expect(loud.getAttribute('data-k2-chamfer')).toBe('control')
+  })
+
   it('is a labelled search box at the search height with row-size text and a 16px magnifier', () => {
     render(<Controlled />)
     const input = field()

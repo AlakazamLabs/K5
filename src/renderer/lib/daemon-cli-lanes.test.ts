@@ -252,6 +252,51 @@ describe('thread-send-resilience: a keyed Thread post gives up when no answer co
     }
   })
 
+  it('guard: an answer whose body never finishes coming gives up at the limit too, and the caller’s give-up still holds there', async () => {
+    const bodyHangs = (_url: string, init?: RequestInit) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_res, rej) => {
+            init?.signal?.addEventListener('abort', () => rej(new DOMException('The operation was aborted.', 'AbortError')))
+          }),
+      })
+    fetchMock.mockImplementation(bodyHangs as never)
+    const late = await daemonCliPost(scopeForHost(A), 'fs/create-untitled', { dir: '/x' }, { timeoutMs: 20 }).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(late).toBeInstanceOf(CliTimeoutError)
+    const mine = new AbortController()
+    const given = daemonCliPost(scopeForHost(A), 'fs/create-untitled', { dir: '/x' }, { timeoutMs: 60_000, signal: mine.signal }).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    await Promise.resolve()
+    mine.abort(new Error('given up'))
+    expect(((await given) as Error).message).toBe('given up')
+    expect(remoteCliInflightForTests('rosita.k2.dev')).toBe(0)
+  })
+
+  it('guard: once the caller says no further try, a retry after a lost connection doesn’t go out', async () => {
+    let may = true
+    fetchMock.mockImplementation((async () => {
+      // The connection is lost, and meanwhile the caller's reason to send goes.
+      may = false
+      throw new TypeError('Failed to fetch')
+    }) as never)
+    const err = await daemonCliPost(scopeForHost(A), 'fs/create-untitled', { dir: '/x' }, { mayTry: () => may }).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect((err as Error).name).toBe('NoMoreTries')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(remoteCliInflightForTests('rosita.k2.dev')).toBe(0)
+  })
+
   it('a post without a clientMsgId (no outbox, a retry could post twice) gets no timeout', async () => {
     await daemonCliPost(scopeForHost(A), 'thread/post', { addr: 'k2', text: 'hi' })
     await daemonCliPost(scopeForHost(A), 'workspace-layouts/save', { projectId: 'p', clientMsgId: 'x' })

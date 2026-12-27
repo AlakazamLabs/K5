@@ -1459,6 +1459,9 @@ html[data-style="terminal"] :where(input[data-k2-chamfer]:not([data-zen-root] *,
 }
 html[data-style="terminal"] :where(textarea[data-k2-chamfer]:focus:not([data-zen-root] *, [data-k2-thread-zen] *)),
 html[data-style="terminal"] :where(input[data-k2-chamfer]:focus:not([data-zen-root] *, [data-k2-thread-zen] *)) { --k2-ch-edge: var(--color-accent); }
+/* A quiet search field (<SearchField quiet>, the + panel's): focus starts
+   there every time, so nothing lights up; the cut keeps its resting edge. */
+html[data-style="terminal"] :where(input[data-k2-chamfer][data-k2-search-quiet]:focus:not([data-zen-root] *, [data-k2-thread-zen] *)) { --k2-ch-edge: var(--color-control-edge); }
 /* A card built from stacked rows (the file editors' code fence: one row per
    line). Its first row cuts the top corners and its last the bottom ones
    (`data-k2-chamfer-rows="first|last|only"`), each with its 1px edge on the
@@ -1494,7 +1497,7 @@ html[data-style="terminal"] :where([data-k2-chamfer-rows="only"]:not([data-zen-r
    each cut (--k2-ch-bw widens the corner gradients above). The accent as text,
    so it reads at 3:1 on every ground. */
 html[data-style="terminal"] textarea[data-k2-chamfer]:focus-visible:not([data-zen-root] *, [data-k2-thread-zen] *),
-html[data-style="terminal"] input[data-k2-chamfer]:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible:not([data-zen-root] *, [data-k2-thread-zen] *) {
+html[data-style="terminal"] input[data-k2-chamfer]:not([type="checkbox"], [type="radio"], [type="range"], [data-k2-search-quiet]):focus-visible:not([data-zen-root] *, [data-k2-thread-zen] *) {
   --k2-ch-bw: 2px;
   --k2-ch-edge: var(--color-accent-text);
   border-color: var(--color-accent-text);

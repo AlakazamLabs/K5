@@ -109,7 +109,7 @@ describe('+ panel Design row', () => {
     setProject()
     renderBar()
     await openPlus()
-    expect(menuIds()).toEqual(['terminal', 'new-file', 'browser', 'design', 'mobile', 'desktop', 'changes'])
+    expect(menuIds()).toEqual(['terminal', 'browser', 'design', 'mobile', 'desktop', 'changes'])
     const row = plusRow('design')
     if (!row) throw new Error('no Design row')
     expect(row.label).toBe('Design')
@@ -119,7 +119,7 @@ describe('+ panel Design row', () => {
     setProject(0)
     renderBar()
     await openPlus()
-    expect(menuIds()).toEqual(['terminal', 'new-file', 'browser', 'design', 'mobile', 'desktop', 'changes'])
+    expect(menuIds()).toEqual(['terminal', 'browser', 'design', 'mobile', 'desktop', 'changes'])
   })
 
   it('a workspace the room does not know still gets the Design row', async () => {

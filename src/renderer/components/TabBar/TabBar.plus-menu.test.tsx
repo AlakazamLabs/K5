@@ -144,7 +144,7 @@ function plusOpen(): boolean {
 }
 
 /** A column's row labels, in order. */
-function column(id: 'agents' | 'apps'): string[] {
+function column(id: 'agents' | 'apps' | 'files'): string[] {
   return Array.from(document.querySelectorAll(`[data-plus-column="${id}"] [data-plus-item]`)).map(
     (el) => el.querySelector('span.truncate')?.textContent ?? '',
   )
@@ -166,6 +166,14 @@ function search(): HTMLInputElement {
   const el = document.querySelector('[data-plus-menu] input') as HTMLInputElement | null
   expect(el).toBeTruthy()
   return el!
+}
+
+/** The server's cores, Board's on (a Board needs its core to be shown). */
+const BOARD_ON = {
+  ok: true,
+  canChange: true,
+  later: [],
+  cores: [{ id: 'board', name: 'Board', status: 'beta', description: '', view: 'garden', on: true, open: { files: 0, participants: 0, paths: [] }, lastChange: null }],
 }
 
 async function closePlus(): Promise<void> {
@@ -233,7 +241,7 @@ describe('tab bar plus menu', () => {
     expect(plusOpen()).toBe(true)
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Terminal/ }))
+      fireEvent.click(screen.getByRole('option', { name: /Terminal/ }))
     })
     expect(addSpy).toHaveBeenCalledTimes(1)
     expect(addSpy).toHaveBeenCalledWith(1, '/ws')
@@ -263,24 +271,30 @@ describe('tab bar plus menu', () => {
     expect(useTabsStore.getState().tabs).toHaveLength(1)
   })
 
-  it('New File and Browser from column 1 append there and an empty url does not call browser_create', async () => {
+  it('a new Document and Browser from column 1 open there and an empty url does not call browser_create', async () => {
+    const post = vi.spyOn(daemonCli, 'daemonCliPost').mockImplementation((async (_scope: unknown, route: string, body: { dir?: string; ext?: string }) => {
+      if (route === 'fs/create-untitled') return { path: `${body.dir}/Untitled.${body.ext}`, name: `Untitled.${body.ext}` }
+      return {}
+    }) as never)
     seedTabs(1, 1)
     useTabsStore.setState({ activeGroupIndex: 0 })
     renderBar(1)
 
     await openPlus()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /^File/ }))
+      fireEvent.click(document.querySelector('[data-plus-item="new:markdown"]')!)
     })
     await waitFor(() =>
-      expect(useTabsStore.getState().extraGroups[0].tabs.map((t) => t.title)).toContain('Untitled'),
+      expect(useTabsStore.getState().extraGroups[0].tabs.map((t) => t.title)).toContain('Untitled.md'),
     )
-    expect(useTabsStore.getState().tabs.map((t) => t.title)).not.toContain('Untitled')
+    expect(useTabsStore.getState().tabs.map((t) => t.title)).not.toContain('Untitled.md')
+    expect(plusOpen()).toBe(false)
+    post.mockRestore()
 
     vi.mocked(invoke).mockClear()
     await openPlus()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Browser' }))
+      fireEvent.click(screen.getByRole('option', { name: 'Browser' }))
     })
     expect(vi.mocked(invoke).mock.calls.map((c) => c[0])).not.toContain('browser_create')
     expect(useTabsStore.getState().tabs.map((t) => t.title)).not.toContain('Browser')
@@ -322,11 +336,11 @@ describe('tab bar plus menu', () => {
     await openPlus()
 
     // Agents in their own column, apps in theirs.
-    expect(column('apps')).toEqual(['Terminal', 'File', 'Browser', 'Design', 'Mobile', 'Changes'])
+    expect(column('apps')).toEqual(['Terminal', 'Browser', 'Design', 'Mobile', 'Changes'])
     expect(column('agents')).toEqual(['Zed', 'Claude'])
     expect(column('agents')).not.toContain('Off')
     expect(screen.getByText('⚡')).toBeTruthy()
-    const claude = screen.getByRole('button', { name: /^Claude/ })
+    const claude = screen.getByRole('option', { name: /^Claude/ })
     expect(claude.querySelector('svg')).toBeTruthy()
 
     const enabled = usePresetsStore.getState().presets.filter((p) => p.enabled)
@@ -340,38 +354,41 @@ describe('tab bar plus menu', () => {
     expect(useTabsStore.getState().activeGroupIndex).toBe(0)
   })
 
-  it('the Board row: only on a server with the feature; it creates in the bar’s folder and opens what comes back', async () => {
+  it('the Board row (New file): only on a server with the feature; it creates in the bar’s folder and opens what comes back', async () => {
     const post = vi.spyOn(daemonCli, 'daemonCliPost').mockResolvedValue({ path: '/tmp/k2-plus-menu/Untitled-2.k5board', name: 'Untitled-2.k5board', hash: 'sha256-x' } as never)
     usePresetsStore.setState({ presets: [] })
     seedTabs(0, 1)
     renderBar(0)
     await openPlus()
-    expect(column('apps')).not.toContain('Board')
+    expect(column('files')).not.toContain('Board')
     await closePlus()
 
-    noteServerVersion(LOCAL_HOME_HOST, null, ['mobile-sim-v1', 'board-file-v1'])
+    noteServerVersion(LOCAL_HOME_HOST, null, ['mobile-sim-v1', 'board-file-v1', 'docs-cores-v1'])
+    const get = vi.spyOn(daemonCli, 'daemonCliGet').mockImplementation((async (_scope: unknown, route: string) => (route === 'docs/cores' ? BOARD_ON : {})) as never)
     await openPlus()
-    expect(column('apps')).toEqual(['Terminal', 'File', 'Browser', 'Design', 'Board', 'Mobile', 'Changes'])
-    expect(row('board')?.badge).toBe('Beta')
+    await waitFor(() => expect(column('files')).toContain('Board'))
+    expect(column('apps')).toEqual(['Terminal', 'Browser', 'Design', 'Mobile', 'Changes'])
+    expect(column('files')).toContain('Board')
     // Its own icon, never Design's palette.
-    expect(row('board')?.icon).toBe('board')
+    expect(row('new:board')?.icon).toBe('board')
     expect(row('design')?.icon).toBe('design')
     const svgOf = (id: string): string => document.querySelector(`[data-plus-item="${id}"] svg`)?.outerHTML ?? ''
-    expect(svgOf('board')).not.toBe('')
-    expect(svgOf('board')).not.toBe(svgOf('design'))
+    expect(svgOf('new:board')).not.toBe('')
+    expect(svgOf('new:board')).not.toBe(svgOf('design'))
     expect(FEATURE_ICONS.board).not.toBe(FEATURE_ICONS.design)
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Board/ }))
+      fireEvent.click(document.querySelector('[data-plus-item="new:board"]')!)
     })
     await waitFor(() => expect(post).toHaveBeenCalled())
-    const [, route, body] = post.mock.calls[0]
-    expect(route).toBe('board/file/create')
+    await waitFor(() => expect(post.mock.calls.at(-1)![1]).toBe('board/file/create'))
+    const [, , body] = post.mock.calls.at(-1)!
     expect(Object.keys(body as object)).toEqual(['dir'])
     await waitFor(() => {
       const paths = useTabsStore.getState().tabs.flatMap((t) => [...t.paneGroups.values()].flatMap((pg) => pg.items.map((it) => (it.data as { filePath?: string } | undefined)?.filePath)))
       expect(paths).toContain('/tmp/k2-plus-menu/Untitled-2.k5board')
     })
     post.mockRestore()
+    get.mockRestore()
   })
 
   it('the Desktop row (Beta): only on a server with remote-desktop-v1; each click opens another Desktop tab (LD-35)', async () => {
@@ -384,17 +401,17 @@ describe('tab bar plus menu', () => {
 
     noteServerVersion(LOCAL_HOME_HOST, null, ['mobile-sim-v1', 'remote-desktop-v1'])
     await openPlus()
-    expect(column('apps')).toEqual(['Terminal', 'File', 'Browser', 'Design', 'Mobile', 'Desktop', 'Changes'])
+    expect(column('apps')).toEqual(['Terminal', 'Browser', 'Design', 'Mobile', 'Desktop', 'Changes'])
     expect(row('desktop')?.badge).toBe('Beta')
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Desktop/ }))
+      fireEvent.click(screen.getByRole('option', { name: /Desktop/ }))
     })
     const desktops = (): number =>
       useTabsStore.getState().tabs.filter((t) => [...t.paneGroups.values()].some((pg) => pg.items.some((it) => it.type === 'desktop'))).length
     expect(desktops()).toBe(1)
     await openPlus()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Desktop/ }))
+      fireEvent.click(screen.getByRole('option', { name: /Desktop/ }))
     })
     expect(desktops()).toBe(2)
   })
@@ -407,39 +424,44 @@ describe('tab bar plus menu', () => {
     // starts from the cached 'clean' and the probe moves nothing: no repaint.
     const get = vi.spyOn(daemonCli, 'daemonCliGet').mockImplementation((async (_scope: unknown, route: string) => {
       if (route === 'git/info') return { isRepo: true, gitAvailable: true, changedFiles: 0, untrackedFiles: 0 }
+      if (route === 'docs/cores') return BOARD_ON
       return {}
     }) as never)
     usePresetsStore.setState({ presets: [] })
     seedTabs(0, 1)
     renderBar(0)
-    noteServerVersion(LOCAL_HOME_HOST, null, ['board-file-v1'])
+    noteServerVersion(LOCAL_HOME_HOST, null, ['board-file-v1', 'docs-cores-v1'])
     await openPlus()
     await waitFor(() => expect(get.mock.calls.some((c) => c[1] === 'git/info')).toBe(true))
-    expect(column('apps')).toContain('Board')
+    await waitFor(() => expect(column('files')).toContain('Board'))
     await closePlus()
     get.mockClear()
     await openPlus()
     await waitFor(() => expect(get.mock.calls.some((c) => c[1] === 'git/info')).toBe(true))
     await act(async () => {})
     expect(plusOpen()).toBe(true)
-    expect(column('apps')).toContain('Board')
+    await waitFor(() => expect(column('files')).toContain('Board'))
     get.mockRestore()
   })
 
-  it('a refused create opens no tab and names the folder and the reason', async () => {
-    noteServerVersion(LOCAL_HOME_HOST, null, ['board-file-v1'])
+  it('a refused create opens no tab, names the folder and the reason beside the row, and the panel stays open', async () => {
+    noteServerVersion(LOCAL_HOME_HOST, null, ['board-file-v1', 'docs-cores-v1'])
+    const get = vi.spyOn(daemonCli, 'daemonCliGet').mockImplementation((async (_scope: unknown, route: string) => (route === 'docs/cores' ? BOARD_ON : {})) as never)
     const post = vi.spyOn(daemonCli, 'daemonCliPost').mockRejectedValue(new Error('this folder is read only'))
     seedTabs(0, 1)
     const tabsBefore = useTabsStore.getState().tabs.length
     renderBar(0)
     await openPlus()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Board/ }))
+      fireEvent.click(document.querySelector('[data-plus-item="new:board"]')!)
     })
     await waitFor(() => expect(post).toHaveBeenCalled())
-    await waitFor(() => expect(useToastStore.getState().toasts.some((t) => /read only/.test(t.message) && /Couldn’t make a board/.test(t.message))).toBe(true))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe('Couldn’t make a new board in /ws: this folder is read only.')
+    expect(plusOpen()).toBe(true)
     expect(useTabsStore.getState().tabs.length).toBe(tabsBefore)
     post.mockRestore()
+    get.mockRestore()
   })
 
   it('has no Agents column when no preset is enabled', async () => {
@@ -449,10 +471,10 @@ describe('tab bar plus menu', () => {
     seedTabs(0, 1)
     renderBar(0)
     await openPlus()
-    expect(column('apps')).toEqual(['Terminal', 'File', 'Browser', 'Design', 'Mobile', 'Changes'])
+    expect(column('apps')).toEqual(['Terminal', 'Browser', 'Design', 'Mobile', 'Changes'])
     expect(document.querySelector('[data-plus-column="agents"]')).toBeNull()
     expect(document.querySelector('[data-plus-item="browser"] svg')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Off' })).toBeNull()
+    expect(screen.queryByRole('option', { name: 'Off' })).toBeNull()
   })
 
   it('the + tooltip does not claim the click is Cmd+T, and the Terminal row may show it', async () => {
@@ -466,18 +488,20 @@ describe('tab bar plus menu', () => {
     const symbols = document.querySelectorAll('[data-plus-menu] .key-symbol')
     expect(symbols[0]?.textContent).toBe('⌘')
     expect(symbols[0]?.parentElement?.textContent).toBe('⌘T')
-    expect(symbols[1]?.textContent).toBe('⌘')
-    expect(symbols[1]?.parentElement?.textContent).toBe('⌘N')
+    // ⌘N stands at the New file heading now.
+    const heading = document.querySelector('[data-plus-column="files"] [data-plus-heading-shortcut] .key-symbol')
+    expect(heading?.textContent).toBe('⌘')
+    expect(heading?.parentElement?.textContent).toBe('⌘N')
   })
 
-  it('off macOS the Terminal and New File rows show no Mac glyphs', async () => {
+  it('off macOS the Terminal row and the New file heading show no Mac glyphs', async () => {
     setPlatform('Linux x86_64')
     try {
       seedTabs(0, 1)
       renderBar(0)
       await openPlus()
       expect(row('terminal')?.shortcut).toBe('Super+T')
-      expect(row('new-file')?.shortcut).toBe('Super+N')
+      expect(document.querySelector('[data-plus-column="files"] [data-plus-heading-shortcut]')?.textContent).toBe('Super+N')
       expect(document.querySelector('[data-plus-menu]')?.textContent).not.toMatch(/[⌘⇧]/)
     } finally {
       setPlatform('MacIntel')
@@ -649,8 +673,8 @@ describe('tab bar plus menu', () => {
     seedTabs(0, 1)
     renderBar(0)
     await openPlus()
-    expect(screen.getByRole('button', { name: /^Zed/ })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Off' })).toBeNull()
+    expect(screen.getByRole('option', { name: /^Zed/ })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'Off' })).toBeNull()
   })
 
   function llmPresets(): void {
@@ -700,13 +724,13 @@ describe('tab bar plus menu', () => {
     expect(document.querySelectorAll('[data-plus-item]')).toHaveLength(before)
     expect(screen.getAllByText('open in sandbox')).toHaveLength(2)
     expect(screen.getAllByText('Beta')).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: 'Off' })).toBeNull()
-    for (const id of ['terminal', 'new-file', 'browser']) {
+    expect(screen.queryByRole('option', { name: 'Off' })).toBeNull()
+    for (const id of ['terminal', 'browser', 'new:markdown']) {
       expect(row(id)?.hint).toBeUndefined()
       expect(row(id)?.badge).toBeUndefined()
     }
     expect(row('terminal')?.shortcut).toBe('⌘T')
-    expect(row('new-file')?.shortcut).toBe('⌘N')
+    expect(document.querySelector('[data-plus-column="files"] [data-plus-heading-shortcut]')?.textContent).toBe('⌘N')
     const claude = row('preset:claude')
     const codex = row('preset:codex')
     expect(claude?.hint).toBe('open in sandbox')
@@ -759,7 +783,7 @@ describe('tab bar plus menu', () => {
     expect(screen.queryByText('open in sandbox')).toBeNull()
     expect(screen.queryByText('Beta')).toBeNull()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Codex/ }), { altKey: true })
+      fireEvent.click(screen.getByRole('option', { name: /Codex/ }), { altKey: true })
       await Promise.resolve()
     })
     expect(launch).toHaveBeenCalledTimes(1)
@@ -775,7 +799,7 @@ describe('tab bar plus menu', () => {
     renderBar(0)
     await openHeld(false)
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Codex/ }))
+      fireEvent.click(screen.getByRole('option', { name: /Codex/ }))
     })
     expect(launch).toHaveBeenCalledTimes(1)
     expect(launch).toHaveBeenCalledWith(useTabsStore, 'codex', '/ws', 'tab', 0)
@@ -798,7 +822,7 @@ describe('tab bar plus menu', () => {
     renderBar(1)
     await openHeld(true)
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Codex/ }), { altKey: true })
+      fireEvent.click(screen.getByRole('option', { name: /Codex/ }), { altKey: true })
       await Promise.resolve()
     })
     expect(launch).not.toHaveBeenCalled()
@@ -848,7 +872,7 @@ describe('tab bar plus menu', () => {
       fireEvent.keyDown(window, { key: 'Alt' })
     })
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Claude/ }), { altKey: true })
+      fireEvent.click(screen.getByRole('option', { name: /Claude/ }), { altKey: true })
       await Promise.resolve()
       await Promise.resolve()
     })

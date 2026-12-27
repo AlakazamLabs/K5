@@ -104,6 +104,9 @@ export const FEATURES = {
    *  without asking. Gates the Permissions tab's "Secrets it may send to
    *  other servers" block. Local is always true. */
   'vault-send-allow': '0.46.11',
+  /** `fs/untitled-name` and `fs/create-untitled`: a new file that never takes
+   *  a name in use. Gates the + panel's New file column. Local is always true. */
+  'untitled-files': '0.46.10',
   /** GET /cli/usage/turns — owner-only raw per-turn ledger log, keyset-paged
    *  (0.40.150). Gates the Settings → Token usage live log so a pre-150
    *  remote hides the panel instead of hammering 404s. Local is always
