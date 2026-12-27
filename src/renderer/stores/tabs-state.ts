@@ -150,7 +150,7 @@ export interface TabsState {
    *  `activate: false` (a Thread link's Option/Alt-click): add the tab, or
    *  find the one already open, without selecting it or changing column, so
    *  the view stays where it is. Says whether the tab was new. */
-  openFileAsTab: (filePath: string, opts?: { activate?: boolean }) => FileTabOpenResult
+  openFileAsTab: (filePath: string, opts?: { activate?: boolean; group?: number }) => FileTabOpenResult
   openFileInPaneGroup: (tabId: string, paneGroupId: string, filePath: string) => void
   openDiffInPane: (tabId: string, filePath: string) => void
   pinPane: (tabId: string, paneGroupId: string) => void

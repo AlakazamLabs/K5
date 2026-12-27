@@ -268,6 +268,9 @@ interface CliCallMeta {
   method: string
   /** Give up on one try after this long (`CliTimeoutError`). */
   timeoutMs?: number
+  /** The caller's own deadline: once aborted, no further try goes out, also
+   *  one still waiting for a slot or a login. */
+  signal?: AbortSignal
   /** The body is bytes: a 2xx is read as a Blob (`text` stays empty); any
    *  other answer is read as text, as always. */
   binary?: boolean
@@ -412,6 +415,7 @@ async function cliFetch(
         throwIfHostSwitched(scope, startedKey)
         const creds = await scope.creds()
         throwIfHostSwitched(scope, startedKey)
+        if (meta.signal?.aborted) throw meta.signal.reason
         // Home: again with the token this attempt sends (it can change
         // during the slot wait, or by a replay after a revival).
         if (scope.homeView && homeTokenUnconfirmed(scope, creds.token)) throw new HomeKeyOnlyError(scope.hostKey)
@@ -641,12 +645,15 @@ async function confirmFor(scope: ServerScope, ask: PresenceAsk): Promise<string 
  * `opts.timeoutMs`: give one try up after that long (`CliTimeoutError`),
  * for a read whose caller must get an answer (a Garden widget's polled
  * read, `zen-custom-store`). Never for a write a retry could repeat.
+ *
+ * `opts.signal`: the caller gives the whole call up. Nothing goes out after
+ * that; what was already sent may still be done by the server.
  */
 export async function daemonCliPost<T = unknown>(
   scope: ServerScope,
   route: string,
   body?: unknown,
-  opts?: { timeoutMs?: number },
+  opts?: { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<T> {
   try {
     return await daemonCliPostOnce<T>(scope, route, body, opts)
@@ -666,18 +673,20 @@ async function daemonCliPostOnce<T = unknown>(
   scope: ServerScope,
   route: string,
   body?: unknown,
-  opts?: { timeoutMs?: number },
+  opts?: { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<T> {
   assertServerScope(scope, 'daemonCliPost')
   // Home M4: a view-only room never writes to its server.
   assertScopeMayPost(scope, route)
   const timeoutMs = route === 'thread/post' && hasClientMsgId(body) ? threadPostTimeoutMs : opts?.timeoutMs
-  const { res, text } = await cliFetch(scope, { route, method: 'POST', timeoutMs }, (creds) => ({
+  const signal = opts?.signal
+  const { res, text } = await cliFetch(scope, { route, method: 'POST', timeoutMs, signal }, (creds) => ({
     url: getUrl(creds, route),
     init: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      ...(signal ? { signal } : {}),
     },
   }))
   const parsed = await parseDaemonResponse<T>(res, text)

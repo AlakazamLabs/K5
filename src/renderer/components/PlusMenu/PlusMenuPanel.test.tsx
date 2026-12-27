@@ -145,10 +145,13 @@ describe('the + panel: keys', () => {
     const commands = Object.keys(AGENT_MAKERS)
     usePresetsStore.setState({ presets: commands.map((c) => preset(c, `Agent ${c}`, c)) })
     await open()
-    for (const c of commands) {
-      const word = AGENT_MAKERS[c]
+    for (const word of new Set(Object.values(AGENT_MAKERS))) {
       await type(word)
-      expect(marked()).toBe(`preset:${c}`)
+      // Every agent by that maker is found (two can share one), the first marked.
+      const makes = commands.filter((c) => AGENT_MAKERS[c] === word).map((c) => `preset:${c}`)
+      const found = Array.from(panel()!.querySelectorAll('[data-plus-results] [data-plus-item]')).map((el) => el.getAttribute('data-plus-item'))
+      expect(found).toEqual(makes)
+      expect(marked()).toBe(makes[0])
       const shown = [panel()!.textContent ?? '', ...Array.from(panel()!.querySelectorAll('[aria-label],[title]')).flatMap((el) => [el.getAttribute('aria-label') ?? '', el.getAttribute('title') ?? ''])].join(' ')
       expect(shown.toLowerCase().replace(/\s+/g, '')).not.toContain(word.toLowerCase())
     }

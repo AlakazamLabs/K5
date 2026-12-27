@@ -219,6 +219,20 @@ describe('openFileAsTab with split columns: the pinned Chat stays on the left', 
     expect(st.activeGroupIndex).toBe(1)
   })
 
+  it('guard: a column asked for is used, but never over the pinned Chat; one that has gone is the last there is', () => {
+    const open = (path: string, group: number): string[][] => {
+      useTabsStore.getState().openFileAsTab(path, { group })
+      const st = useTabsStore.getState()
+      return [filesOf(st.tabs), filesOf(st.extraGroups[0].tabs)]
+    }
+    useTabsStore.setState({ activeGroupIndex: 0 })
+    expect(open('/k2/a.md', 1)).toEqual([['/k2/.chat'], ['/k2/c.ts', '/k2/a.md']])
+    expect(open('/k2/b.md', 0)).toEqual([['/k2/.chat'], ['/k2/c.ts', '/k2/a.md', '/k2/b.md']])
+    expect(open('/k2/d.md', 7)[1]).toContain('/k2/d.md')
+    useTabsStore.setState({ tabs: [fileTab('x', '/k2/x.ts')], activeTabId: 'x', activeGroupIndex: 1 })
+    expect(open('/k2/e.md', 0)[0]).toEqual(['/k2/x.ts', '/k2/e.md'])
+  })
+
   it('with the Chat column focused (a Thread link was clicked), opens in the other column', () => {
     useTabsStore.setState({ activeGroupIndex: 0 })
     useTabsStore.getState().openFileAsTab('/k2/play/scores.csv')

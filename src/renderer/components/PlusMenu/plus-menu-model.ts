@@ -102,6 +102,7 @@ export const AGENT_MAKERS: Readonly<Record<string, string>> = {
   gemini: 'Google',
   copilot: 'GitHub',
   grok: 'xAI',
+  agy: 'Google',
 }
 
 function agentNames(preset: AgentPreset): { names: string[]; searchOnly: string[] } {

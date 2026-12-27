@@ -6,6 +6,9 @@
 # Vendored Zen libraries keep their exact upstream bytes (seven LICENSE.txt
 # files there mix CRLF and LF).
 src/renderer/zen-lib/** -text
+# The blank files the app makes new ones from keep their exact bytes (the
+# drawing is CRLF); a test pins each one's sha256.
+src/renderer/lib/templates/** -text
 # The notices' checked-in upstream licence files keep their exact bytes:
 # each is pinned by sha256 in its SOURCE.toml (one is CRLF, and some end
 # lines with spaces, so whitespace checks skip them).

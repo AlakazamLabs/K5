@@ -2412,7 +2412,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
       })
     },
 
-    openFileAsTab: (filePath: string, opts?: { activate?: boolean }): FileTabOpenResult => {
+    openFileAsTab: (filePath: string, opts?: { activate?: boolean; group?: number }): FileTabOpenResult => {
       const state = get()
       const activate = opts?.activate !== false
 
@@ -2472,12 +2472,12 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
         }
       }
 
-      // No existing tab: a new one, in the column new tabs go to (the
-      // focused one, like `addTab`), never over a column showing the pinned
+      // No existing tab: a new one, in the column asked for or the one new tabs
+      // go to (the focused one, like `addTab`), never over a column showing the pinned
       // Chat while another column can take it.
       tabCounter++
       const tab = makeFileTab(filePath)
-      const target = fileTabColumn(state)
+      const target = fileTabColumn(opts?.group === undefined ? state : { ...state, activeGroupIndex: opts.group })
       if (target > 0) {
         const gi = target - 1
         set((s) => {
