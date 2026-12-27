@@ -1,10 +1,12 @@
+import { tabGlyphBox, type K2IconProps } from '@/components/icons/K2Icons'
+
 /** Changes tab glyph: a plus over a minus (a diff), same stroke and size as
  *  the shell icon. */
-export function ChangesTabIcon(): React.JSX.Element {
+export function ChangesTabIcon(props: K2IconProps = {}): React.JSX.Element {
   return (
     <svg
       data-changes-tab-icon=""
-      className="h-3.5 w-3.5 text-[var(--color-text-muted)]"
+      {...tabGlyphBox(props, 'h-3.5 w-3.5 text-[var(--color-text-muted)]')}
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"

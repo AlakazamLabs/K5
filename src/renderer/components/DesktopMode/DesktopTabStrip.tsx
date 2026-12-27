@@ -12,7 +12,7 @@ import { desktopKey, useDesktopState } from '@/stores/desktop-mode'
 import { useDesktopStack } from '@/stores/desktop-stacking'
 import { allDesktopTabs, desktopKindOfTab } from '@/lib/desktop-mode/dock-model'
 import { desktopDockActions, focusedTabId } from '@/lib/desktop-mode/dock-actions'
-import { DOCK_DRAWER_APPS, DOCK_KIND_ICONS, DOCK_KIND_LABELS } from '@/lib/desktop-mode/dock-kinds'
+import { DOCK_DRAWER_APPS, dockKindIcon, dockKindLabel } from '@/lib/desktop-mode/dock-kinds'
 import { desktopWindowOf } from '@/lib/desktop-mode/apply-ops'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { useTip } from '@/lib/tip'
@@ -46,8 +46,8 @@ export function DesktopTabStrip(): React.JSX.Element {
       className={`flex ${TAB_STRIP_HEIGHT} flex-shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--color-border)] px-2`}
     >
       {items.map((it) => {
-        const Icon = DOCK_KIND_ICONS[it.kind]
-        const name = it.title || DOCK_KIND_LABELS[it.kind]
+        const Icon = dockKindIcon(it.kind)
+        const name = it.title || dockKindLabel(it.kind)
         const on = it.id === focused
         return (
           <button

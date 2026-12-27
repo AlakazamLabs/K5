@@ -1,7 +1,8 @@
-// The New file column's glyphs, one per kind of file, and the "opens in
-// multiplayer" mark. Simple line drawings on a 16 px grid in the current
-// text colour, at the size the panel's other glyphs are (14 px). Board and
-// Web page reuse the app's own Board and globe glyphs.
+// One glyph per kind of file (the + panel, and Desktop mode's bar, tab strip
+// and Overview), and the "opens in multiplayer" mark. Simple line drawings on
+// a 16 px grid in the current text colour, at the size the panel's other
+// glyphs are (14 px) unless given another. Board reuses the app's own Board
+// glyph; a web page is a page, never the Browser's globe.
 
 import { createContext, useContext } from 'react'
 import type { DocKindIcon } from '@/lib/doc-kinds'
@@ -60,7 +61,13 @@ function KindGlyph({ icon, size }: { icon: DocKindIcon; size: number }): React.J
         </Line>
       )
     case 'web':
-      return <FEATURE_ICONS.browser className="w-3.5 h-3.5" />
+      // A page with a small globe on it.
+      return (
+        <Page>
+          <circle cx="8.25" cy="9.75" r="2.6" />
+          <path d="M5.65 9.75h5.2M8.25 7.15c-1.5 1.6-1.5 3.6 0 5.2 1.5-1.6 1.5-3.6 0-5.2" />
+        </Page>
+      )
     case 'code':
       return (
         <Line>

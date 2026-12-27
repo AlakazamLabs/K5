@@ -7,8 +7,8 @@ import type { Tab } from '@/stores/tabs-types'
 import { allDesktopTabs, dockModel, desktopKindOfTab } from './dock-model'
 import { emptyDesktopState, type DesktopState } from './types'
 
-function tab(id: string, type: string | null, extra: Partial<Tab> = {}): Tab {
-  const items = type ? [{ id: `${id}-i`, type, data: {} }] : []
+function tab(id: string, type: string | null, extra: Partial<Tab> = {}, data: object = {}): Tab {
+  const items = type ? [{ id: `${id}-i`, type, data }] : []
   return {
     id,
     title: id,
@@ -18,6 +18,8 @@ function tab(id: string, type: string | null, extra: Partial<Tab> = {}): Tab {
   } as unknown as Tab
 }
 
+const file = (id: string, filePath: string): Tab => tab(id, 'file-viewer', {}, { filePath })
+
 describe('dock model', () => {
   it('kinds: Chat, then what the first pane shows', () => {
     expect(desktopKindOfTab(tab('c', 'terminal', { isSystemAgent: true }))).toBe('chat')
@@ -25,11 +27,30 @@ describe('dock model', () => {
     expect(desktopKindOfTab(tab('t', 'terminal'))).toBe('terminal')
     expect(desktopKindOfTab(tab('b', 'browser'))).toBe('browser')
     expect(desktopKindOfTab(tab('f', 'file-viewer'))).toBe('file')
-    expect(desktopKindOfTab(tab('g', 'changes'))).toBe('file')
+    expect(desktopKindOfTab(tab('g', 'changes'))).toBe('changes')
     expect(desktopKindOfTab(tab('d', 'design'))).toBe('design')
     expect(desktopKindOfTab(tab('m', 'mobile'))).toBe('mobile')
     expect(desktopKindOfTab(tab('r', 'desktop'))).toBe('remote-desktop')
     expect(desktopKindOfTab(tab('e', null))).toBe('terminal')
+  })
+
+  it('guard: a file is its type\'s app, by its name; renamed to another type it moves there; any other file is the Editor\'s', () => {
+    expect(desktopKindOfTab(file('a', '/ws/Q1 review.pptx'))).toBe('doc:pptx')
+    expect(desktopKindOfTab(file('a', '/ws/pier.DXF'))).toBe('doc:dxf')
+    expect(desktopKindOfTab(file('a', '/ws/pier.md'))).toBe('doc:markdown')
+    expect(desktopKindOfTab(file('a', '/ws/photo.png'))).toBe('file')
+  })
+
+  it('guard: two windows of different types are two apps, in the order of the + menu, where files stand', () => {
+    const tabs = [tab('d', 'design'), tab('g', 'changes'), file('x', 'x.png'), file('s', 's.pptx'), file('s2', 't.pptx'), file('m', 'm.md'), tab('b', 'browser')]
+    expect(dockModel(tabs, emptyDesktopState()).map((a) => [a.kind, a.windows.length])).toEqual([
+      ['browser', 1],
+      ['doc:markdown', 1],
+      ['doc:pptx', 2],
+      ['file', 1],
+      ['changes', 1],
+      ['design', 1],
+    ])
   })
 
   it('guard: a tab with no entry is in the background; counts per app', () => {

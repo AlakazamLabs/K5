@@ -7,7 +7,8 @@
 // Frozen in slice 1 so the bottom bar (chrome lane) and the windows (windows
 // lane) read the same model.
 
-import type { Tab } from '@/stores/tabs-types'
+import type { FileViewerItemData, Tab } from '@/stores/tabs-types'
+import { DOC_KINDS, docKindOfFile } from '@/lib/doc-kinds'
 import { DESKTOP_APP_IDS, type DesktopAppId, type DesktopState } from './types'
 import { desktopWindowOf } from './apply-ops'
 
@@ -15,7 +16,11 @@ export type DesktopKind =
   | 'chat'
   | 'terminal'
   | 'browser'
+  /** A file of one of the kinds in lib/doc-kinds, by the kind's id. */
+  | `doc:${string}`
+  /** Any other file. */
   | 'file'
+  | 'changes'
   | 'design'
   | 'mobile'
   | 'remote-desktop'
@@ -24,12 +29,15 @@ export type DesktopKind =
   | 'history'
   | 'workspace'
 
-/** Dock order: the room's kinds, then the drawer apps. */
+/** Dock order: the room's kinds (the file types in the + menu's order), then
+ *  the drawer apps. */
 export const DESKTOP_KIND_ORDER: readonly DesktopKind[] = [
   'chat',
   'terminal',
   'browser',
+  ...DOC_KINDS.map((k) => `doc:${k.id}` as const),
   'file',
+  'changes',
   'design',
   'mobile',
   'remote-desktop',
@@ -47,7 +55,7 @@ const APP_KIND: Record<DesktopAppId, DesktopKind> = {
 }
 
 /** The kind of a tab's window: the Chat tab, else what its first pane
- *  shows. */
+ *  shows; a file by its name, so one renamed to another type moves there. */
 export function desktopKindOfTab(tab: Pick<Tab, 'isSystemAgent' | 'mosaicTree' | 'paneGroups'>): DesktopKind {
   if (tab.isSystemAgent) return 'chat'
   const first = tab.paneGroups.values().next().value
@@ -57,9 +65,12 @@ export function desktopKindOfTab(tab: Pick<Tab, 'isSystemAgent' | 'mosaicTree' |
       return 'chat'
     case 'browser':
       return 'browser'
-    case 'file-viewer':
+    case 'file-viewer': {
+      const kind = docKindOfFile((item.data as Partial<FileViewerItemData>).filePath ?? '')
+      return kind ? `doc:${kind.id}` : 'file'
+    }
     case 'changes':
-      return 'file'
+      return 'changes'
     case 'design':
       return 'design'
     case 'mobile':

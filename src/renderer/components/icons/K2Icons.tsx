@@ -63,6 +63,13 @@ export interface K2IconProps {
   className?: string
 }
 
+/** A tab glyph's box: as it is on a tab (`onTab`, its own size and colour)
+ *  until it is given a size; then that size, in the colour around it, like
+ *  every other icon. */
+export function tabGlyphBox({ size, className }: K2IconProps, onTab: string): Pick<SVGProps<SVGSVGElement>, 'width' | 'height' | 'className'> {
+  return size === undefined ? { className: className ?? onTab } : { width: size, height: size, className }
+}
+
 type Cap = 'square' | 'round'
 
 function iconProps(

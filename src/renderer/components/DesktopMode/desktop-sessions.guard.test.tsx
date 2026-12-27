@@ -330,7 +330,7 @@ describe('Desktop mode with Sessions in the Thread: every open tab can be reache
     // sessions in the Chat window aren't counted anywhere.
     expect(dockWindowCount(c, 'chat')).toBe(1)
     expect(dockWindowCount(c, 'terminal')).toBe(2)
-    expect(dockWindowCount(c, 'file')).toBe(1)
+    expect(dockWindowCount(c, 'doc:markdown')).toBe(1)
     expect(dockWindowCount(c, 'browser')).toBe(1)
     // Ones waiting in the background come up from the dock.
     act(() => desktopDockActions().showWindow(ctx, 't1'))
@@ -587,7 +587,7 @@ describe('Desktop mode with Sessions in the Thread: every open tab can be reache
         const open = [...tabsStore.getState().tabs, ...tabsStore.getState().extraGroups.flatMap((g) => g.tabs)].map((t) => t.id)
         const inChat = new Set(Array.from(chatBody(c)?.querySelectorAll<HTMLElement>('[data-tab-id]') ?? [], (el) => el.getAttribute('data-tab-id')!))
         const windows = frameIds(c)
-        const listed = ['chat', 'terminal', 'file', 'browser'].reduce((n, k) => n + dockWindowCount(c, k), 0)
+        const listed = ['chat', 'terminal', 'doc:markdown', 'browser'].reduce((n, k) => n + dockWindowCount(c, k), 0)
         expect(listed, `${step}: the dock lists every window`).toBe(windows.length)
         for (const id of open) expect(inChat.has(id) || windows.includes(id), `${step}: ${id}`).toBe(true)
       }
@@ -697,7 +697,7 @@ describe('no open tab is unreachable with either switch on or off', () => {
       for (const id of frameIds(c)) out.add(id)
       for (const el of Array.from(chatBody(c)?.querySelectorAll<HTMLElement>('[data-tab-id]') ?? [])) out.add(el.getAttribute('data-tab-id')!)
       // The dock's apps account for every window they list.
-      const listed = ['chat', 'terminal', 'file', 'browser'].reduce((n, k) => n + dockWindowCount(c, k), 0)
+      const listed = ['chat', 'terminal', 'doc:markdown', 'browser'].reduce((n, k) => n + dockWindowCount(c, k), 0)
       expect(listed).toBe(frameIds(c).length)
       cleanup()
       return out

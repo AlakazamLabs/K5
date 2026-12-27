@@ -141,6 +141,15 @@ export function docKind(id: string, kinds: readonly DocKind[] = DOC_KINDS): DocK
   return kinds.find((k) => k.id === id)
 }
 
+/** The kind a file is, by its name's extension; undefined: none of these. */
+export function docKindOfFile(path: string, kinds: readonly DocKind[] = DOC_KINDS): DocKind | undefined {
+  const name = path.split(/[\\/]/).pop() ?? ''
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0) return undefined
+  const extension = name.slice(dot + 1).toLowerCase()
+  return kinds.find((k) => k.extensions.includes(extension))
+}
+
 /** What the + panel says for a kind whose core is off: to someone who may
  *  turn it on (beside a "Turn on in Settings" button), or to anyone else. */
 export function coreOffLine(kind: DocKind, canChange: boolean, opts: { elsewhere?: string } = {}): string {

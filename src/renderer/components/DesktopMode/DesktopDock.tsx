@@ -25,7 +25,7 @@ import { PinIcon, PlusIcon } from '@/components/icons/K2Icons'
 import { useTip } from '@/lib/tip'
 import { allDesktopTabs, dockModel, type DockApp } from '@/lib/desktop-mode/dock-model'
 import { desktopDockActions, focusedTabId, type DockActionContext } from '@/lib/desktop-mode/dock-actions'
-import { DOCK_DRAWER_APPS, DOCK_KIND_ICONS, DOCK_KIND_LABELS } from '@/lib/desktop-mode/dock-kinds'
+import { DOCK_DRAWER_APPS, dockKindIcon, dockKindLabel } from '@/lib/desktop-mode/dock-kinds'
 import type { DesktopState } from '@/lib/desktop-mode/types'
 import { withoutHiddenTabs } from '@/lib/desktop-mode/desktop-sessions'
 import { slimMarkMetrics } from '@/lib/desktop-mode/sidebar-tiles'
@@ -41,7 +41,7 @@ const DOCK_GLYPH_PX = 20
  *  ("Chat: 1 window, in the background"; "Chat: 2 windows, 1 in the
  *  background"), so it reads one way. */
 export function dockAppLabel(app: DockApp, needsYou = false): string {
-  const name = DOCK_KIND_LABELS[app.kind]
+  const name = dockKindLabel(app.kind)
   const total = app.open + app.minimised + app.background
   if (!total) return needsYou ? `${name}: needs you` : name
   const parts = [total === 1 ? '1 window' : `${total} windows`]
@@ -53,7 +53,7 @@ export function dockAppLabel(app: DockApp, needsYou = false): string {
 
 /** An app's right-click menu: its windows, then what it can do. */
 export function dockAppMenuItems(app: DockApp, pinned: boolean): ContextMenuItemDef[] {
-  const name = DOCK_KIND_LABELS[app.kind]
+  const name = dockKindLabel(app.kind)
   const items: ContextMenuItemDef[] = [{ id: 'heading', label: name, type: 'heading' }]
   for (const w of app.windows) {
     items.push({
@@ -70,8 +70,8 @@ export function dockAppMenuItems(app: DockApp, pinned: boolean): ContextMenuItem
 
 /** The drawer apps, listed at the end of the + panel's Apps. */
 export const DOCK_LAUNCHER_APPS = DOCK_DRAWER_APPS.map((app) => {
-  const Icon = DOCK_KIND_ICONS[app.kind]
-  return { id: app.id, label: DOCK_KIND_LABELS[app.kind], icon: <Icon size={14} /> }
+  const Icon = dockKindIcon(app.kind)
+  return { id: app.id, label: dockKindLabel(app.kind), icon: <Icon size={14} /> }
 })
 
 /** Where the dock's + opens a pick: column 0 (the desktop's new tabs are its
@@ -200,7 +200,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
       onKeyDown={onKeyDown}
     >
       {apps.map((app) => {
-        const Icon = DOCK_KIND_ICONS[app.kind]
+        const Icon = dockKindIcon(app.kind)
         const count = app.open + app.minimised
         const needsYou = app.kind === 'chat' && chatNeedsYou
         const label = dockAppLabel(app, needsYou)

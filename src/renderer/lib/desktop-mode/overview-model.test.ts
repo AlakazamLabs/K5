@@ -56,6 +56,11 @@ describe('the thumbnail\'s windows', () => {
     expect(overviewTabOfSaved(saved as never)).toEqual({ id: 'x', title: 'site', kind: 'browser' })
   })
 
+  it('guard: a file\'s type shows in the Overview as in the bar, live or saved', () => {
+    const saved = { id: 'x', title: 'Q1', mosaicTree: null, paneGroups: { g: { id: 'g', items: [{ type: 'file-viewer', filePath: '/ws/Q1.pptx' }], activeItemIndex: 0 } } }
+    expect(overviewTabOfSaved(saved as never).kind).toBe('doc:pptx')
+  })
+
   it('an empty desktop draws nothing', () => {
     expect(overviewWindows(emptyDesktopState(), tabs)).toEqual([])
   })

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DOC_KINDS, PRODUCT_SEARCH_WORDS, docKind, findDocKinds, newExtension, opensMultiplayer, productNamesOf } from './doc-kinds'
+import { DOC_KINDS, PRODUCT_SEARCH_WORDS, docKind, docKindOfFile, findDocKinds, newExtension, opensMultiplayer, productNamesOf } from './doc-kinds'
 import { TEMPLATE_PINS } from './template-bytes'
 
 /** A kind's template, by its path under lib/templates/ (text ones in text/). */
@@ -35,6 +35,12 @@ describe('the kinds list', () => {
     expect(newExtension(docKind('code')!)).toBe('py')
     expect(docKind('markdown')?.make).toEqual({ content: '' })
     expect(docKind('board')?.make).toEqual({ board: true })
+  })
+
+  it('guard: a file\'s kind is read off its name, whatever its case or folder; any other file has none', () => {
+    const kinds = (names: string[]): Array<string | undefined> => names.map((n) => docKindOfFile(n)?.id)
+    expect(kinds(['a.md', '/ws/Plan.DXF', 'C:\\ws\\talk.pptx', 'b.k5board', 'x.js', 'x.py', 'x.json', 'x.csv', 'x.txt', 'x.html'])).toEqual(['markdown', 'dxf', 'pptx', 'board', 'code', 'code', 'data', 'tables', 'plain', 'web'])
+    expect(kinds(['photo.png', 'Makefile', '.md', 'md', '/a.md/notes', 'a.', ''])).toEqual(Array(7).fill(undefined))
   })
 
   it('guard: every template a kind names is pinned and in lib/templates, byte for byte as pinned', () => {

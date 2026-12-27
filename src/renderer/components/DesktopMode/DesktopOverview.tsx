@@ -21,7 +21,7 @@ import { desktopKeyFree, useDesktopOnScreen } from '@/lib/desktop-mode/on-screen
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { useBrowserOverlay } from '@/lib/browser-overlay'
 import { allDesktopTabs } from '@/lib/desktop-mode/dock-model'
-import { DOCK_KIND_ICONS, DOCK_KIND_LABELS } from '@/lib/desktop-mode/dock-kinds'
+import { dockKindIcon, dockKindLabel } from '@/lib/desktop-mode/dock-kinds'
 import {
   overviewDesktops,
   overviewTabOfLive,
@@ -130,7 +130,7 @@ function Thumbnail({ room, desktop, current, size, onPick }: { room: Room; deskt
     >
       <span data-overview-thumb="" data-k2-chamfer="surface" className="rounded-[var(--radius-box)]" style={{ height: size.thumbH }} aria-hidden="true">
         {windows.map((w) => {
-          const Icon = DOCK_KIND_ICONS[w.kind]
+          const Icon = dockKindIcon(w.kind)
           return (
             <span
               key={w.id}
@@ -140,7 +140,7 @@ function Thumbnail({ room, desktop, current, size, onPick }: { room: Room; deskt
             >
               <span data-overview-window-title="">
                 <Icon size={size.glyphPx} />
-                <span className="truncate">{w.title || DOCK_KIND_LABELS[w.kind]}</span>
+                <span className="truncate">{w.title || dockKindLabel(w.kind)}</span>
               </span>
             </span>
           )
