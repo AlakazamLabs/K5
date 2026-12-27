@@ -20,7 +20,6 @@ crates/k2-root-proto/src/sew.rs :: seg == ".k2" || seg == ".k2so" :: folder guar
 crates/k2-daemon/src/fs_routes.rs :: .map(|r| r.join(".k2").join("heartbeats") :: jail check: a heartbeat file's parent must be that heartbeat's folder; moves with the heartbeat guards (Amendment 4 rows 11-13)
 crates/k2-core/src/workspace/onboarding.rs :: matches!(parent, Some(".k2") | Some(".k2so")) :: folder guard (is the AGENTS.md ours); Amendment 4 behaviour site
 crates/k2-core/src/workspace/onboarding.rs :: [".k2", ".k2so"] :: folder guard (a link target inside the workspace folder); Amendment 4 behaviour site
-crates/k2-docs/src/docs/host.rs :: d.join(".k2").is_dir() :: probe: finds the workspace root by its folder; learns .k5 with the readers (Amendment 4 G3 step 5)
 crates/k2-core/src/compute/sync.rs :: const K2_DIR: &str = ".k2"; :: folder guard (compute sync never sends a workspace's .k2); Amendment 4
 crates/k2-core/src/deploy/seed.rs :: pub const ALWAYS_EXCLUDED :: folder guard (a deploy never ships a workspace's .k2); Amendment 4
 
