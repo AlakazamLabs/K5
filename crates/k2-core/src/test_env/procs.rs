@@ -643,7 +643,7 @@ pub fn named(name: &str, first: &str, rest: &[&str]) -> Named {
     std::fs::create_dir_all(&dir).expect("folder");
     std::os::unix::fs::symlink("/bin/bash", dir.join(name)).expect("link");
     std::fs::write(dir.join(first), "while :; do sleep 0.2; done\n").expect("its script");
-    let c = std::process::Command::new(dir.join(name))
+    let c = crate::bg_proc::command(dir.join(name))
         .arg(first)
         .args(rest)
         .current_dir(&dir)
