@@ -33,6 +33,17 @@ describe('a top bar too narrow for its items', () => {
   it('as the last resort hides the dividers and the server switcher (an 800 px window at 175 %)', () => {
     const { b, l, r } = bar(400)
     expect(fitTopBar(b, l, r)).toBe('minimal')
+    expect(b.hasAttribute('data-top-bar-over')).toBe(false)
+  })
+
+  it('says when even that is too wide, and takes it back', () => {
+    const { b, l, r } = bar(320)
+    expect(fitTopBar(b, l, r)).toBe('minimal')
+    expect(b.hasAttribute('data-top-bar-over')).toBe(true)
+    const wide = bar(800)
+    wide.b.setAttribute('data-top-bar-over', '')
+    fitTopBar(wide.b, wide.l, wide.r)
+    expect(wide.b.hasAttribute('data-top-bar-over')).toBe(false)
   })
 
   it('comes back as the bar widens', () => {

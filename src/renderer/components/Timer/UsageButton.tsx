@@ -184,7 +184,7 @@ export default function UsageButton(): React.JSX.Element {
   const noDrag = { WebkitAppRegion: 'no-drag' } as any
 
   return (
-    <div className="relative flex items-center no-drag" ref={rootRef}>
+    <div className="relative flex items-center no-drag" ref={rootRef} data-top-bar-usage="">
       <button
         type="button"
         aria-label="Subscription usage"

@@ -9,12 +9,14 @@
 //            Home's hidden trigger does), so the page tabs and the right
 //            cluster never overlap.
 //
+// Too narrow even for that: `data-top-bar-over`, for a bar that can drop more.
+//
 // The bar carries the step in `data-top-bar-fit`; globals.css hides the
 // labels (`data-top-bar-label`). Each pass starts from the full bar and
 // steps down until the left cluster's content and the right cluster fit,
 // measured in CSS px (scrollWidth, offsetWidth, clientWidth), so it is the
-// same at any app zoom. Settings' bar uses it today; other pages' bars can
-// pass their ref the same way.
+// same at any app zoom. Settings' bar and Desktop mode's bottom bar use it;
+// other pages' bars can pass their ref the same way.
 
 import { useLayoutEffect, useRef } from 'react'
 
@@ -35,10 +37,12 @@ export function topBarFits(bar: HTMLElement, left: HTMLElement, right: HTMLEleme
 
 /** Steps the bar down until it fits (or the last step), returning it. */
 export function fitTopBar(bar: HTMLElement, left: HTMLElement, right: HTMLElement): TopBarFit {
+  bar.removeAttribute('data-top-bar-over')
   for (const step of TOP_BAR_FIT_STEPS) {
     bar.dataset.topBarFit = step
     if (topBarFits(bar, left, right)) return step
   }
+  bar.setAttribute('data-top-bar-over', '')
   return TOP_BAR_FIT_STEPS[TOP_BAR_FIT_STEPS.length - 1]
 }
 
@@ -66,6 +70,8 @@ export function useTopBarFit(): {
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(run)
     ro.observe(b)
+    // Also one that joins the right cluster later.
+    ro.observe(r)
     for (const child of Array.from(l.children)) ro.observe(child)
     for (const child of Array.from(r.children)) ro.observe(child)
     return () => ro.disconnect()

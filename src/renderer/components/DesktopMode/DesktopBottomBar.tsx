@@ -7,7 +7,8 @@
 //     buttons aren't here: they sit above the sidebar. Overview's button
 //     sits before the right cluster. The centre title
 //     isn't either: the dock has the middle, and the sidebar's selected row
-//     and each window's title say where you are.
+//     and each window's title say where you are. Too narrow for both groups,
+//     they give way a step at a time, as Settings' bar does (`top-bar-fit.ts`).
 //   - The dock (`DesktopDockHost`), in the middle. It rises above the strip
 //     while it shows and hides back to the strip; pinned, it stays and the
 //     bar keeps its room, so windows never sit under it. It keeps to what is
@@ -20,12 +21,13 @@
 // macOS and Linux have them above the sidebar, Windows at the top right
 // (`DesktopSidebarTop`).
 
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect } from 'react'
 import { TOPBAR_HEIGHT_CSS } from '../../../shared/constants'
 import { watchAppBarRoom } from '@/lib/desktop-mode/app-bar-room'
 import { titleBarDragOnMouseDown, titleBarOnContextMenu, titleBarOnDoubleClick } from '@/lib/titlebar-drag'
 import { Surface } from '@/components/ui/Surface'
 import { TopBarLeftCluster, TopBarRightCluster } from '@/components/TopBar/TopBar'
+import { useTopBarFit } from '@/components/TopBar/top-bar-fit'
 import { DesktopDockHost } from './DesktopDockHost'
 import { DesktopOverviewControl } from './DesktopOverview'
 import { useWindowDesktop } from './window-desktop'
@@ -39,12 +41,12 @@ export function DesktopBottomBar(): React.JSX.Element {
   const pinned = useDesktopState(useWindowDesktop().key).dockPinned
   // Home hides the server picker's trigger, as the top bar does.
   const onHome = usePageViewStore((s) => s.page === 'home')
-  const left = useRef<HTMLDivElement>(null)
-  const right = useRef<HTMLDivElement>(null)
+  const fit = useTopBarFit()
+  const { left, right } = fit
   useLayoutEffect(() => {
     const bar = left.current?.closest<HTMLElement>('[data-desktop-bar]')
     return bar && left.current && right.current ? watchAppBarRoom(bar, left.current, right.current) : undefined
-  }, [])
+  }, [left, right])
   return (
     <Surface
       role2="surface"
@@ -61,14 +63,15 @@ export function DesktopBottomBar(): React.JSX.Element {
     >
       <DesktopDockHost />
       <div
+        ref={fit.bar}
         className="flex min-w-0 items-center justify-between px-3"
         data-desktop-bar-strip=""
         style={{ height: TOPBAR_HEIGHT_CSS, minHeight: TOPBAR_HEIGHT_CSS }}
       >
-        <div ref={left} className="flex min-w-0 items-center" data-desktop-bar-left="">
+        <div ref={fit.left} className="flex min-w-0 items-center" data-desktop-bar-left="">
           <TopBarLeftCluster osChrome={false} onHome={onHome} />
         </div>
-        <div ref={right} className="flex min-w-0 items-center justify-end gap-1" data-desktop-bar-right="">
+        <div ref={fit.right} className="flex flex-shrink-0 items-center justify-end gap-1" data-desktop-bar-right="">
           <DesktopOverviewControl />
           <TopBarRightCluster windowControls={false} />
         </div>
