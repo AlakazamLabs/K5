@@ -35,10 +35,11 @@ html[data-style="glass"] [data-desktop-bar] {
    do (Terminal keeps its padding, as there). */
 html[data-style="glass"] [data-desktop-bar-strip] { padding-inline: 0; }
 
-/* A small window, zoomed in: Usage leaves too, then the tools up to the
-   profile, so the two groups never overlap (TopBar/top-bar-fit.ts). */
+/* A small window, zoomed in: Usage leaves too, then everything but the
+   profile and, in a call, its button (its list has Mute and Leave), so the
+   two groups never overlap (TopBar/top-bar-fit.ts). */
 [data-desktop-bar-strip][data-top-bar-fit="minimal"] [data-top-bar-usage],
-[data-desktop-bar-strip][data-top-bar-over] :is([data-desktop-overview-button], [data-top-bar-usage] ~ :not(:last-child)) { display: none; }
+[data-desktop-bar-strip][data-top-bar-over] :is([data-desktop-overview-button], [data-top-bar-optional], [data-top-bar-cluster] > :not([data-admin-profile], [data-top-bar-live])) { display: none; }
 
 /* Pinned: the bar keeps the dock's room, so the desktop ends above it and no
    window ever sits under the dock. */

@@ -23,7 +23,7 @@ const entry = `
   import { useTopBarFit } from '../TopBar/top-bar-fit'
   const Item = ({ w, ...p }) => <span data-item="" style={{ width: w, height: 24, flex: 'none' }} {...p} />
   const Pipe = () => <span data-item="" data-top-bar-pipe="" style={{ width: 1, height: 16, margin: '0 4px', flex: 'none' }} />
-  function Bar({ tabs, gap, more }) {
+  function Bar({ tabs, gap, more, people, call }) {
     const fit = useTopBarFit()
     const on = window.__fit
     return (
@@ -36,10 +36,15 @@ const entry = `
         </div>
         <div data-desktop-bar-right="" ref={on ? fit.right : undefined} style={on ? { flexShrink: 0 } : undefined}>
           <Item w={28} data-desktop-overview-button="" />
-          <div style={{ display: 'flex', flex: 'none', gap: 4, alignItems: 'center' }}>
+          {people ? <Item w={96} data-top-bar-optional="" /> : null}
+          <div data-top-bar-cluster="" style={{ display: 'flex', flex: 'none', gap: 4, alignItems: 'center' }}>
             {more ? <Item w={more} /> : null}
+            {people ? <Item w={80} /> : null}
+            {people || call ? <Item w={24} {...(call ? { 'data-top-bar-live': '' } : {})} /> : null}
+            {call ? <Item w={260} /> : null}
+            {people || call ? <Pipe /> : null}
             <div data-top-bar-usage=""><button data-item="" style={{ display: 'flex', height: 24, padding: '0 6px' }}><i data-top-bar-label="usage" style={{ width: 33 }} /><i data-top-bar-glyph="" style={{ width: 14 }} /></button></div>
-            <Pipe /><Item w={28} /><Item w={28} /><Item w={28} /><Pipe /><Item w={28} />
+            <Pipe /><Item w={28} /><Item w={28} /><Item w={28} /><Pipe /><Item w={28} data-admin-profile="" />
           </div>
         </div>
       </div>
@@ -103,7 +108,32 @@ for (const [style, inset, padding, tabs, gap] of [
       // At the narrowest: the page tabs and the profile.
       expect((await at(320)).there).toBe(2)
       expect((await at(1000)).there).toBe(10)
-      // Something joins the right group (a call): it gives way at once.
+      // People, the voice button and the ready pill before Usage; then a call.
+      // At the narrowest only the profile stays, in a call its button too.
+      const show = (more: object) => p.evaluate((props) => (window as unknown as { show(p: object): void }).show(props), { tabs, gap, ...more })
+      for (const [more, least] of [
+        [{ people: true }, 2],
+        [{ call: true }, 3],
+        [{ people: true, call: true }, 3],
+      ] as const) {
+        await show(more)
+        for (const width of [...widths, ...[...widths].reverse()]) {
+          const m = await at(width)
+          const what = JSON.stringify({ more, width, m })
+          expect(m.gap, what).toBeGreaterThanOrEqual(7.5)
+          expect(m.in, what).toBe(true)
+        }
+        expect((await at(320)).there, JSON.stringify(more)).toBe(least)
+      }
+      // They leave while they are hidden: what fits again comes back.
+      await show({})
+      const alone = (await at(520)).there
+      await show({ people: true, call: true })
+      expect((await at(520)).there).toBe(3)
+      await show({})
+      expect((await at(520)).there).toBe(alone)
+      expect(alone).toBeGreaterThan(3)
+      // Something joins the right group: it gives way at once.
       await at(640)
       await p.evaluate((props) => (window as unknown as { show(p: object): void }).show(props), { tabs, gap, more: 60 })
       expect((await at(640)).gap).toBeGreaterThanOrEqual(7.5)

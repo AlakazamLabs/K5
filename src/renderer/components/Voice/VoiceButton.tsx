@@ -94,7 +94,7 @@ export default function VoiceButton({ withPipe = false }: { withPipe?: boolean }
 
   return (
     <>
-      <div className="relative flex items-center no-drag" ref={menu.anchorRef}>
+      <div className="relative flex items-center no-drag" ref={menu.anchorRef} data-top-bar-live={call ? '' : undefined}>
         <button
           type="button"
           aria-label={look.tooltip}

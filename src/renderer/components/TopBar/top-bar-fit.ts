@@ -74,7 +74,13 @@ export function useTopBarFit(): {
     ro.observe(r)
     for (const child of Array.from(l.children)) ro.observe(child)
     for (const child of Array.from(r.children)) ro.observe(child)
-    return () => ro.disconnect()
+    // One that comes or goes while the right cluster hides it changes no size.
+    const mo = new MutationObserver(run)
+    mo.observe(r, { childList: true, subtree: true })
+    return () => {
+      ro.disconnect()
+      mo.disconnect()
+    }
   }, [])
   return { bar, left, right }
 }
