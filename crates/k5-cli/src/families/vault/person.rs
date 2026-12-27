@@ -484,6 +484,7 @@ pub fn restore(ctx: &mut Ctx, o: &Opts) -> Result<Exit, Exit> {
                 py::d(&idx(v, "secrets")?)?,
                 at(v, "previous")?
             ));
+            l.p("What somebody else saved in the vault during the restore is in that folder only.");
         }
         if t(&get(v, "leftOut")?) {
             l.p(at(v, "leftOut")?);

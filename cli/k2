@@ -49708,6 +49708,8 @@ k2 vault restore --from <dir> [--holder recovery|backup] [--dry-run] [--replace]
 People only: restore a backup on this box. The recovery words (or the
 backup key, --holder backup) come on stdin or are asked for. --dry-run
 checks first; --replace overwrites a vault that already has secrets.
+Run it while the server is quiet: what somebody else saves in the vault
+during the restore stays in the folder replaced-<time>.
 
 Example: k2 vault restore --from /Volumes/backup/k2 --dry-run
 EOF
@@ -52884,6 +52886,7 @@ if v.get("dryRun"):
     print("backup opens: vault %s, %d secret(s). Nothing changed; run again without --dry-run." % (v["vaultId"], v["secrets"]))
 else:
     print("restored vault %s (%d secret(s)). The previous vault file is kept at %s" % (v["vaultId"], v["secrets"], v["previous"]))
+    print("What somebody else saved in the vault during the restore is in that folder only.")
 if v.get("leftOut"):
     print(v["leftOut"])'
             ;;

@@ -1322,6 +1322,7 @@ if v.get("dryRun"):
     print("backup opens: vault %s, %d secret(s). Nothing changed; run again without --dry-run." % (v["vaultId"], v["secrets"]))
 else:
     print("restored vault %s (%d secret(s)). The previous vault file is kept at %s" % (v["vaultId"], v["secrets"], v["previous"]))
+    print("What somebody else saved in the vault during the restore is in that folder only.")
 if v.get("leftOut"):
     print(v["leftOut"])'
             ;;
