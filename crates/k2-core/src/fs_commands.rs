@@ -70,7 +70,7 @@ pub fn validate_path(path: &str) -> Result<PathBuf, String> {
 /// `renameat2` with `RENAME_NOREPLACE`. Elsewhere, or on a file system that
 /// knows neither, an exists-check + rename (race window, but catches the
 /// common case).
-fn rename_exclusive(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn rename_exclusive(src: &Path, dst: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         use std::ffi::CString;
@@ -614,7 +614,7 @@ pub fn ensure_downloads_dir(workspace_path: &str) -> Result<PathBuf, String> {
 /// components (`../`, `/`, `\\`, on Windows drive prefixes) and NUL bytes,
 /// keeping only the final path segment. Returns a fallback when the result
 /// isn't one ordinary name (empty, `.`, `..`).
-pub(crate) fn sanitize_filename(filename: &str) -> String {
+pub fn sanitize_filename(filename: &str) -> String {
     sanitize_filename_for(filename, cfg!(windows))
 }
 
@@ -1136,7 +1136,7 @@ pub(crate) fn is_own_name(name: &str, windows: bool) -> bool {
 }
 
 /// The name `source` brings along to the folder it is copied or moved to.
-fn own_name(source: &Path) -> Result<&std::ffi::OsStr, String> {
+pub fn own_name(source: &Path) -> Result<&std::ffi::OsStr, String> {
     source
         .file_name()
         .filter(|n| is_own_name(&n.to_string_lossy(), cfg!(windows)))

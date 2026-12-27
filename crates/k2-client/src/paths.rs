@@ -76,8 +76,41 @@ pub const WORKSPACE_DOT_DIR_NAMES: &[&str] = &[".k5", ".k2", ".k2so"];
 /// For checks that keep someone OUT of that folder. Ask this, never
 /// `== ".k2"`: a guard that knows one name leaves the others open.
 pub fn is_workspace_dot_dir(segment: &str) -> bool {
+    WORKSPACE_DOT_DIR_NAMES.iter().any(|n| opens(segment, n, cfg!(windows)))
+}
+
+/// Is `segment` the private folder as this product or a person names it: any
+/// of its names, in any case, dots and spaces behind it aside? For code that
+/// finds the folder to work in it. Checks use [`is_workspace_dot_dir`].
+pub fn names_workspace_dot_dir(segment: &str) -> bool {
     let name = segment.trim_end_matches(['.', ' ']);
     WORKSPACE_DOT_DIR_NAMES.iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// Is `segment` (one part of a path) git's own `.git`, in any spelling a
+/// system opens as it?
+pub fn is_git_dir(segment: &str) -> bool {
+    opens(segment, ".git", cfg!(windows))
+}
+
+/// Does some system open `segment` as `name` (plain lower-case ASCII)? In any
+/// case, with dots and spaces behind it (Windows), with letters in it that a
+/// Mac's file system leaves out of a name, and with the two letters it takes
+/// for a `k` and an `s`. On `windows` also with a stream's name behind it
+/// (`.git::$INDEX_ALLOCATION`).
+fn opens(segment: &str, name: &str, windows: bool) -> bool {
+    let segment = if windows { segment.split(':').next().unwrap_or(segment) } else { segment };
+    let left_out = |c: char| matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let plain: String = segment
+        .chars()
+        .filter(|c| !left_out(*c))
+        .map(|c| match c {
+            '\u{212a}' => 'k',
+            '\u{17f}' => 's',
+            c => c,
+        })
+        .collect();
+    plain.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(name)
 }
 
 /// The K2 home folder's name under the user's home: `.k2`, the brand
@@ -302,18 +335,48 @@ mod tests {
     }
 
     #[test]
+    fn gits_folder_is_known_in_every_spelling_that_opens_it() {
+        for s in [".git", ".GIT", ".Git", ".git.", ".git ", ".git. .", ".g\u{200c}it", ".git\u{feff}", "\u{202e}.git", ".gi\u{ad}t", ".git.\u{2060}"] {
+            assert!(is_git_dir(s), "{s:?}");
+        }
+        for s in ["", ".", "git", ".github", ".gitignore", ".gitmodules", "x.git", " .git", ".git/", ".g\u{456}t"] {
+            assert!(!is_git_dir(s), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_streams_name_behind_a_folder_counts_on_windows_only() {
+        for (s, name) in [(".git::$INDEX_ALLOCATION", ".git"), (".git:x", ".git"), (".GIT. :x", ".git"), (".k5::$DATA", ".k5"), (".\u{212a}2:x", ".k2")] {
+            assert!(opens(s, name, true) && !opens(s, name, false), "{s:?}");
+        }
+        assert!(!opens("x:.git", ".git", true) && !opens(":.git", ".git", true));
+    }
+
+    #[test]
+    fn finding_the_folder_takes_its_own_names_only() {
+        for s in [".k5", ".K2", ".k2so.", ".k2 "] {
+            assert!(names_workspace_dot_dir(s) && is_workspace_dot_dir(s), "{s:?}");
+        }
+        for s in [".\u{212a}2", ".k\u{200c}5", ".k2\u{17f}o"] {
+            assert!(!names_workspace_dot_dir(s) && is_workspace_dot_dir(s), "{s:?}");
+        }
+    }
+
+    #[test]
     fn a_workspace_dot_dir_is_any_of_its_three_names_in_any_case() {
         assert_eq!(WORKSPACE_DOT_DIR_NAMES, &[".k5", ".k2", ".k2so"]);
         for s in [
             ".k5", ".k2", ".k2so", ".K5", ".K2", ".K2SO", ".K2so", ".k2So",
             // Windows opens these as the folder itself.
             ".k2.", ".k2 ", ".k2. .", ".k2so..", ".K5 ",
+            // A Mac does with these.
+            ".\u{212a}2", ".k\u{200c}2", "\u{feff}.k5", ".k2\u{17f}o", ".k2.\u{200d}",
         ] {
             assert!(is_workspace_dot_dir(s), "{s:?}");
         }
         for s in [
             "", ".", "..", "k2", "k2so", ".k", ".k22", ".k2s", ".k2sox", ".k3", ".k2so-old", "x.k2", " .k2", ".k2/",
-            ".k2\\", ".git", ".claude", "\u{212a}2", ".\u{212a}2",
+            ".k2\\", ".git", ".claude", "\u{212a}2", ".\u{43a}2", ".k\u{301}2",
         ] {
             assert!(!is_workspace_dot_dir(s), "{s:?}");
         }

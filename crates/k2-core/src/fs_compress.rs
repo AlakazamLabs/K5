@@ -82,21 +82,16 @@ fn plan_entries(root: &Path) -> Result<Vec<PlannedEntry>, String> {
     Ok(plan)
 }
 
-/// Finder-style non-colliding sibling: `<stem>.zip`, `<stem> 2.zip`, ….
-fn zip_sibling_path(parent: &Path, stem: &str) -> PathBuf {
-    let first = parent.join(format!("{stem}.zip"));
-    if !first.exists() {
-        return first;
-    }
-    for i in 2..10_000u32 {
-        let candidate = parent.join(format!("{stem} {i}.zip"));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    // Pathological (10k siblings) — effectively unreachable; the caller's
-    // rename will fail loudly rather than overwrite silently.
-    first
+/// How far a zip's name is numbered: `<stem> 9999.zip`.
+const MAX_ZIPS: u32 = 9_999;
+
+/// The first free of `<stem>.zip`, `<stem> 2.zip` … `<stem> <last>.zip`. A
+/// link has its name whether or not its target exists.
+fn zip_sibling_path(parent: &Path, stem: &str, last: u32) -> Result<PathBuf, String> {
+    (1..=last)
+        .map(|i| parent.join(if i == 1 { format!("{stem}.zip") } else { format!("{stem} {i}.zip") }))
+        .find(|p| fs::symlink_metadata(p).is_err())
+        .ok_or_else(|| format!("no free name for {stem}.zip after {last} tries; rename or remove some"))
 }
 
 /// Unix mode bits for the entry options (preserves exec bits). Non-unix
@@ -163,12 +158,12 @@ pub fn compress_to_zip(
         Ok(()) => {
             // Collision check at PUBLISH time (the walk may have taken
             // minutes; a same-name zip could have appeared).
-            let target = zip_sibling_path(&parent, &name);
-            fs::rename(&part_path, &target).map_err(|e| {
-                let _ = fs::remove_file(&part_path);
-                format!("Failed to publish zip: {e}")
-            })?;
-            Ok(target)
+            zip_sibling_path(&parent, &name, MAX_ZIPS)
+                .and_then(|target| crate::fs_commands::rename_exclusive(&part_path, &target).map(|()| target))
+                .map_err(|e| {
+                    let _ = fs::remove_file(&part_path);
+                    format!("Failed to publish zip: {e}")
+                })
         }
         Err(e) => {
             let _ = fs::remove_file(&part_path);
@@ -290,6 +285,26 @@ mod tests {
         (0..z.len())
             .map(|i| z.by_index(i).expect("entry").name().expect("entry name").into_owned())
             .collect()
+    }
+
+    #[test]
+    fn zips_get_a_free_name() {
+        let tmp = TempDir::new("names");
+        for name in ["a.zip", "a 2.zip"] {
+            fs::write(tmp.path().join(name), "there").unwrap();
+        }
+        let said = zip_sibling_path(tmp.path(), "a", 2);
+        assert!(said.as_ref().is_err_and(|e| e.contains("no free name")), "{said:?}");
+        assert_eq!(zip_sibling_path(tmp.path(), "a", 3).unwrap(), tmp.path().join("a 3.zip"));
+        #[cfg(unix)]
+        {
+            // A link has its name whether or not its target exists.
+            fs::write(tmp.path().join("b"), "x").unwrap();
+            std::os::unix::fs::symlink("target", tmp.path().join("b.zip")).unwrap();
+            let made = compress_to_zip(tmp.path().join("b").to_str().unwrap(), &no_progress(), &AtomicBool::new(false)).expect("zipped");
+            assert!(made.ends_with("b 2.zip") && fs::symlink_metadata(tmp.path().join("b.zip")).unwrap().is_symlink());
+            assert!(!tmp.path().join("target").exists());
+        }
     }
 
     #[test]

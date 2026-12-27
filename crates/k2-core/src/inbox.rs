@@ -1218,7 +1218,7 @@ pub fn sanitize_sidecar_filename(name: &str) -> String {
         }
     }
     let trimmed = out.trim_matches('.').trim_matches('_');
-    if trimmed.is_empty() || trimmed == ".." {
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         "attachment".to_string()
     } else {
         trimmed.to_string()
@@ -1976,7 +1976,11 @@ mod tests {
     #[test]
     fn sanitize_sidecar_rejects_traversal() {
         assert_eq!(sanitize_sidecar_filename("../etc/passwd"), "passwd");
+        for dots in ["..", ".", "_._", " . ", "_.._", "._._."] {
+            assert!(!matches!(sanitize_sidecar_filename(dots).as_str(), "" | "." | ".."), "{dots:?}");
+        }
         assert_eq!(sanitize_sidecar_filename(".."), "attachment");
+        assert_eq!(sanitize_sidecar_filename("_._"), "attachment");
         assert_eq!(sanitize_sidecar_filename("my file (1).pdf"), "my_file__1_.pdf");
     }
 

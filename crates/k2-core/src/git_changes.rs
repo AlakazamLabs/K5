@@ -198,7 +198,7 @@ pub fn normalize_rel_path(workdir: &Path, input: &str) -> Result<String, Changes
     if parts.is_empty() {
         return Err(bad("names the repository root"));
     }
-    if parts[0].eq_ignore_ascii_case(".git") {
+    if crate::paths::is_git_dir(&parts[0]) {
         return Err(bad("inside .git"));
     }
     Ok(parts.join("/"))

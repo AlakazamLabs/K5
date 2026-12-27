@@ -448,7 +448,7 @@ pub fn deny_by_name(rel: &str, abs: &Path) -> Result<(), Refusal> {
     if is_vault(rel) {
         return Err(Refusal::declined("protected", format!("{rel} is in the vault folder; it is never a live doc")));
     }
-    if is_git_internal(rel) || rel.to_ascii_lowercase().split('/').any(|s| s.trim_end_matches(['.', ' ']) == ".git") {
+    if is_git_internal(rel) || rel.split('/').any(k2_core::paths::is_git_dir) {
         return Err(Refusal::declined("protected", format!("{rel} is inside git's own folder; it is never a live doc")));
     }
     if let Some(why) = k2_protected(rel) {

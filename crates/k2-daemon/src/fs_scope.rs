@@ -196,8 +196,16 @@ pub enum Want {
     /// Where an output lands next to this path: its folder, lexically and
     /// as resolved (a duplicate, a zip, an extracted folder).
     FolderOf(&'static str),
+    /// The folder an archive's name gives it, next to it.
+    Unpacked(&'static str),
+    /// `<folder field>/<name>` for the name of each of these paths, as given
+    /// (where a copy or a move puts them).
+    Lands(&'static str, &'static str),
     /// `<dir field>/<name field>` (an upload's or a new file's name).
     Joined(&'static str, &'static str),
+    /// `<dir field>/<name field>` of an upload: the name as sent, and the one
+    /// it is written under. A taken name is fine: the upload gets a number.
+    Uploaded(&'static str, &'static str),
     /// `<folder of path field>/<name field>` (a rename's new path).
     Sibling(&'static str, &'static str),
     /// A git repository's folder (required): it, and the root of the repo
@@ -242,12 +250,13 @@ pub fn rule(path: &str) -> Option<Rule> {
         "/cli/fs/write-file" | "/cli/fs/create" => Rule::Names(&[Path("path")]),
         "/cli/fs/untitled-name" => Rule::Names(&[Path("dir")]),
         "/cli/fs/create-untitled" => Rule::Names(&[Path("dir"), Joined("dir", "prefer")]),
-        "/cli/fs/upload-binary" | "/cli/fs/upload-chunk" => Rule::Names(&[Path("dir"), Joined("dir", "filename")]),
-        "/cli/fs/copy" | "/cli/fs/move" => Rule::Names(&[Tree("sources"), Path("destination")]),
+        "/cli/fs/upload-binary" | "/cli/fs/upload-chunk" => Rule::Names(&[Path("dir"), Uploaded("dir", "filename")]),
+        "/cli/fs/copy" | "/cli/fs/move" => Rule::Names(&[Tree("sources"), Path("destination"), Lands("sources", "destination")]),
         "/cli/fs/duplicate" => Rule::Names(&[Tree("path"), FolderOf("path")]),
         "/cli/fs/rename" => Rule::Names(&[Path("old_path"), Sibling("old_path", "new_name")]),
         "/cli/fs/delete" => Rule::Names(&[Path("paths")]),
-        "/cli/fs/compress" | "/cli/fs/extract" => Rule::Names(&[Path("path"), FolderOf("path")]),
+        "/cli/fs/compress" => Rule::Names(&[Path("path"), FolderOf("path")]),
+        "/cli/fs/extract" => Rule::Names(&[Path("path"), FolderOf("path"), Unpacked("path")]),
         // A job id only.
         "/cli/fs/compress-cancel" | "/cli/fs/compress-status" | "/cli/fs/extract-cancel"
         | "/cli/fs/extract-status" => Rule::Open,
@@ -597,7 +606,7 @@ impl Reach {
             if k2_core::paths::is_workspace_dot_dir(&name) {
                 return Some(Category::WorkspaceConfig);
             }
-            if self.write && name.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git") {
+            if self.write && k2_core::paths::is_git_dir(&name) {
                 return Some(Category::WorkspaceConfig);
             }
         }
@@ -611,6 +620,15 @@ impl Reach {
             }
         }
         None
+    }
+
+    /// [`Reach::refusal_for`] for something new at `at`, whose folder is
+    /// resolved. A taken name is fine: the new entry gets a number.
+    pub fn check_name(&self, at: &Path) -> Result<(), Category> {
+        match self.refusal_for(at) {
+            None | Some(Category::HardLink) => Ok(()),
+            Some(c) => Err(c),
+        }
     }
 
     /// The same reach for a request that changes files (see `write`).
@@ -772,6 +790,26 @@ pub fn check_wants(
                     }
                 }
             }
+            Want::Unpacked(f) => {
+                for raw in values(f, query, body) {
+                    let outside = Category::OutsideWorkspace;
+                    // No archive: nothing is unpacked.
+                    let Some(folder) = k2_core::fs_extract::folder_of(&raw).map_err(|_| outside)? else { continue };
+                    let (Some(parent), Some(name)) = (folder.parent().and_then(|p| resolve(&p.to_string_lossy())), folder.file_name()) else {
+                        return Err(outside);
+                    };
+                    reach.check_name(&parent.join(name))?;
+                }
+            }
+            Want::Lands(sources, folder) => {
+                for d in values(folder, query, body) {
+                    let d = resolve(&d).ok_or(Category::OutsideWorkspace)?;
+                    for raw in values(sources, query, body) {
+                        let name = k2_core::fs_commands::own_name(Path::new(&raw)).map_err(|_| Category::OutsideWorkspace)?;
+                        reach.check_name(&d.join(name))?;
+                    }
+                }
+            }
             Want::Joined(dir, name) => {
                 for d in values(dir, query, body) {
                     for n in values(name, query, body) {
@@ -820,6 +858,21 @@ pub fn check_wants(
                     let real = resolve(&raw).ok_or(Category::RegisterWorkspace)?;
                     if !reach.roots.contains(&real) {
                         return Err(Category::RegisterWorkspace);
+                    }
+                }
+            }
+            Want::Uploaded(dir, name) => {
+                for d in values(dir, query, body) {
+                    let sent = Path::new(&d).to_path_buf();
+                    let d = resolve(&d).ok_or(Category::OutsideWorkspace)?;
+                    for n in values(name, query, body) {
+                        // A name that is a path is asked about as one.
+                        if n.contains('/') || (cfg!(windows) && n.contains('\\')) {
+                            reach.check(&sent.join(&n).to_string_lossy())?;
+                        } else {
+                            reach.check_name(&d.join(&n))?;
+                        }
+                        reach.check_name(&d.join(k2_core::fs_commands::sanitize_filename(&n)))?;
                     }
                 }
             }

@@ -583,7 +583,7 @@ fn home_workspace_file(project: &Path, ws: &Path, home: Option<&Path>, file: &Pa
     let Ok(rel) = file.strip_prefix(project) else { return false };
     let mut parts = rel.components();
     let Some(Component::Normal(dot)) = parts.next() else { return false };
-    if !crate::paths::is_workspace_dot_dir(&dot.to_string_lossy()) {
+    if !crate::paths::names_workspace_dot_dir(&dot.to_string_lossy()) {
         return false;
     }
     let rest: Vec<Component> = parts.collect();
@@ -1066,7 +1066,7 @@ pub fn write_on(conn: &Connection, project_path: &str, file: &Path, text: &str) 
 /// home that is a workspace applies). `None`: no dot folder in the path.
 fn workspace_of(file: &Path) -> Option<String> {
     let parts: Vec<Component> = file.components().collect();
-    let dot = parts.iter().position(|c| matches!(c, Component::Normal(n) if crate::paths::is_workspace_dot_dir(&n.to_string_lossy())))?;
+    let dot = parts.iter().position(|c| matches!(c, Component::Normal(n) if crate::paths::names_workspace_dot_dir(&n.to_string_lossy())))?;
     let ws: PathBuf = parts[..dot].iter().collect();
     (dot > 0).then(|| ws.to_string_lossy().into_owned())
 }

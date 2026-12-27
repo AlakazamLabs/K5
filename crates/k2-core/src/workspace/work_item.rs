@@ -211,7 +211,7 @@ fn staged_root(path: &Path) -> Option<PathBuf> {
 /// a path in it is refused here, under any name that leads there.
 fn in_bare_k2_home(path: &Path) -> Option<String> {
     let k2 = crate::paths::k2_home();
-    if k2.components().any(|c| crate::paths::is_workspace_dot_dir(&c.as_os_str().to_string_lossy())) {
+    if k2.components().any(|c| crate::paths::names_workspace_dot_dir(&c.as_os_str().to_string_lossy())) {
         return None;
     }
     let real_k2 = fs::canonicalize(&k2).unwrap_or(k2.clone());

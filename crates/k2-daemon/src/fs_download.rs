@@ -95,7 +95,7 @@ fn denied_by_name(rel: &str) -> bool {
     }
     let parts: Vec<String> = rel.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").map(str::to_ascii_lowercase).collect();
     let Some(name) = parts.last() else { return true };
-    if parts.iter().any(|p| p == ".git") {
+    if parts.iter().any(|p| k2_core::paths::is_git_dir(p)) {
         return true;
     }
     if matches!(name.as_str(), ".env.k2" | ".pgpass" | "terraform.tfstate" | "terraform.tfstate.backup") || name.ends_with(".p8") {
@@ -258,7 +258,7 @@ fn walk(
     let mut children: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     children.sort();
     for child in children {
-        if child.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(".git")) {
+        if child.file_name().is_some_and(|n| k2_core::paths::is_git_dir(&n.to_string_lossy())) {
             continue;
         }
         // Symlinks are followed only when they land inside a download

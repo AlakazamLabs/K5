@@ -389,6 +389,77 @@ fn outputs_next_to_the_workspace_folder_are_refused() {
     assert_eq!(check_wants(&r, &up, &HashMap::new(), Some(&b)), Err(Category::OutsideWorkspace), "an absolute name");
 }
 
+/// An upload goes into the folder it names, by both routes; a name that is
+/// taken is fine, the upload gets a number.
+#[test]
+fn an_upload_takes_a_name_in_its_folder() {
+    let rig = Rig::new();
+    let r = rig.reach().writing(true);
+    let sub = rig.ws.join("sub");
+    std::fs::write(sub.join("taken.txt"), "there").expect("a file");
+    #[cfg(unix)]
+    std::fs::hard_link(sub.join("taken.txt"), sub.join("second.txt")).expect("a second name");
+    for route in ["/cli/fs/upload-binary", "/cli/fs/upload-chunk"] {
+        let Some(Rule::Names(wants)) = rule(route) else { panic!("{route} names no path") };
+        let ask = |name: &str| check_wants(&r, wants, &HashMap::new(), Some(&serde_json::json!({ "dir": rig.s(&sub), "filename": name })));
+        for name in ["a.png", " a.png", ".gitignore", ".github", "taken.txt", "second.txt"] {
+            assert_eq!(ask(name), Ok(()), "{route}: {name:?}");
+        }
+        assert_eq!(ask(" .k2"), Err(Category::WorkspaceConfig), "{route}: the workspace's own folder");
+        assert!(ask("/etc/x").is_err(), "{route}: a path elsewhere");
+    }
+}
+
+/// A copy and a move take files and folders of the workspace along.
+#[test]
+fn copies_and_moves_take_named_sources() {
+    let rig = Rig::new();
+    let r = rig.reach().writing(true);
+    let sub = rig.ws.join("sub");
+    std::fs::create_dir_all(sub.join("a")).expect("folders");
+    for route in ["/cli/fs/copy", "/cli/fs/move"] {
+        let Some(Rule::Names(wants)) = rule(route) else { panic!("{route} names no path") };
+        let go = |from: &str| check_wants(&r, wants, &HashMap::new(), Some(&serde_json::json!({ "sources": [from], "destination": rig.s(&rig.ws) })));
+        for from in [rig.s(&rig.ws.join("inside.txt")), rig.s(&sub.join("a")), format!("{}/.", rig.s(&sub))] {
+            assert_eq!(go(&from), Ok(()), "{route} {from}");
+        }
+    }
+}
+
+/// An archive's name names the folder it is unpacked into.
+#[test]
+fn an_archive_has_a_name() {
+    let rig = Rig::new();
+    let r = rig.reach().writing(true);
+    let Some(Rule::Names(wants)) = rule("/cli/fs/extract") else { panic!("it names a path") };
+    let ask = |at: &Path| check_wants(&r, wants, &HashMap::new(), Some(&serde_json::json!({ "path": rig.s(at) })));
+    // A folder of that name already: the unpacked one gets a number.
+    std::fs::create_dir_all(rig.ws.join("photos")).expect("folder");
+    for name in ["photos.zip", ".github.zip", "a..zip"] {
+        std::fs::write(rig.ws.join(name), "x").expect("an archive");
+        assert_eq!(ask(&rig.ws.join(name)), Ok(()), "{name}");
+    }
+    assert_eq!(ask(&rig.ws.join(".zip")), Err(Category::OutsideWorkspace), "no name");
+    assert_eq!(ask(&rig.ws.join(".k2.zip")), Err(Category::WorkspaceConfig), "the workspace's own folder");
+}
+
+/// Through a folder that is a link, for an archive that is there and one that
+/// isn't: the workspace is the same.
+#[cfg(unix)]
+#[test]
+fn an_archive_in_a_linked_folder_is_in_the_workspace() {
+    let rig = Rig::new();
+    let r = rig.reach().writing(true);
+    let way = rig.home.join("way");
+    link(&rig.ws, &way);
+    std::fs::write(rig.ws.join("there.zip"), "x").expect("an archive");
+    let Some(Rule::Names(wants)) = rule("/cli/fs/extract") else { panic!("it names a path") };
+    for (name, want) in [("there.zip", Ok(())), ("gone.zip", Ok(())), (".k2.zip", Err(Category::WorkspaceConfig))] {
+        let body = serde_json::json!({ "path": rig.s(&way.join(name)) });
+        assert_eq!(check_wants(&r, wants, &HashMap::new(), Some(&body)), want, "{name}");
+    }
+}
+
 // ── the audit limiter ─────────────────────────────────────────────────
 
 #[test]

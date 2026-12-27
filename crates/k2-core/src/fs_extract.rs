@@ -129,6 +129,27 @@ fn zip_stem(file_name: &str) -> String {
     }
 }
 
+/// The folder an archive's name gives it when it is unpacked, before a number
+/// is added for a name that is taken. `None`: no archive to unpack. `Err`: an
+/// archive whose name leaves none for a folder.
+pub fn folder_of(src: &str) -> Result<Option<PathBuf>, String> {
+    let path = validate_path(src).unwrap_or_else(|_| PathBuf::from(src));
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()).filter(|n| is_zip_filename(n)) else {
+        return Ok(None);
+    };
+    Ok(Some(path.with_file_name(folder_name(&name)?)))
+}
+
+/// The name an archive called `file_name` leaves for its folder.
+fn folder_name(file_name: &str) -> Result<String, String> {
+    let stem = zip_stem(file_name);
+    if crate::fs_commands::is_own_name(&stem, cfg!(windows)) {
+        Ok(stem)
+    } else {
+        Err(format!("This archive's name leaves none for its folder: {file_name}"))
+    }
+}
+
 /// How far an unpacked folder's name is numbered: `<stem> (9999)`.
 const MAX_SIBLINGS: u32 = 9_999;
 
@@ -306,10 +327,7 @@ fn extract_numbered(
         .parent()
         .ok_or_else(|| "Cannot extract at filesystem root".to_string())?
         .to_path_buf();
-    let stem = zip_stem(&file_name);
-    if !crate::fs_commands::is_own_name(&stem, cfg!(windows)) {
-        return Err(format!("This archive's name leaves none for its folder: {file_name}"));
-    }
+    let stem = folder_name(&file_name)?;
 
     let file = fs::File::open(&src_path)
         .map_err(|e| format!("Failed to open zip {}: {e}", src_path.display()))?;
