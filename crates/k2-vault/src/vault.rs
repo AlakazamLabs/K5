@@ -43,6 +43,7 @@ mod deliveries;
 mod oauth_store;
 mod person_given;
 mod placement_store;
+mod redactor_read;
 pub(crate) mod probe;
 
 pub use agent_store::{AgentIdentity, AgentPolicy, AgentPolicyPatch, AgentSocket, DowngradeBlockers, HostBinding, HOSTS_MAX};
@@ -3688,27 +3689,7 @@ impl LocalVault {
             return r.clone();
         }
         let gen = self.redactor_gen.load(std::sync::atomic::Ordering::SeqCst);
-        let keys = self.keys.read();
-        let conn = self.conn.lock();
-        let mut vals: Vec<(String, SecretBytes)> = vec![];
-        if let Ok(mut st) = conn.prepare("SELECT * FROM secret WHERE namespace = 'user' AND status != 'destroyed'") {
-            if let Ok(it) = st.query_map([], |r| Ok(read_secret_raw(r))) {
-                for r in it.flatten().flatten() {
-                    let (row, mac) = r;
-                    if !row_mac_ok(&keys.row, &row, &mac) {
-                        continue;
-                    }
-                    if let Ok(v) = self.decrypt_version(&conn, &keys, &row.meta, row.meta.latest_version) {
-                        vals.extend(self.oauth_redact_parts(&conn, &keys, &row.meta, &v));
-                        if v.len() >= SURFACE_MIN_LEN {
-                            vals.push((row.meta.name.clone(), v));
-                        }
-                    }
-                }
-            }
-        }
-        drop(conn);
-        drop(keys);
+        let (vals, _) = self.redact_values();
         let r = Arc::new(Redactor::new(vals.iter().map(|(n, v)| (n.as_str(), v.expose()))));
         // Tests pause here, between the read and the store (no lock held).
         #[cfg(test)]

@@ -1289,9 +1289,16 @@ pub fn forgot_by_pass(pass: &skin::SkinPass, username: &str) {
     }
 }
 
+/// The log line of a forgot-password request that sent nothing: the App and
+/// why. What was typed can be anything, by anybody, so none of it is here.
+fn nothing_sent_line(app: &str, why: &str) -> String {
+    let app = if app.is_empty() { skin::HOST_APP_ID } else { app };
+    format!("[invites] forgot password for App {app}: nothing sent ({why})")
+}
+
 /// [`forgot_by_pass`] on the calling thread.
 pub fn forgot_by_pass_now(pass: &skin::SkinPass, username: &str) {
-    let skip = |why: &str| k2_core::log_debug!("[invites] forgot via pass {} for {username}: nothing sent ({why})", pass.id);
+    let skip = |why: &str| k2_core::log_debug!("{}", nothing_sent_line(&pass.app, why));
     let person = match principal(username) {
         Ok(Some(p)) => p,
         _ => return skip("no such guest"),
@@ -1704,6 +1711,16 @@ pub fn run_card(params: &Value, answer: &str, _by: &str) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_forgot_line_has_the_app_and_the_reason_only() {
+        assert_eq!(nothing_sent_line("svc-1", "no such guest"), "[invites] forgot password for App svc-1: nothing sent (no such guest)");
+        assert!(nothing_sent_line("", "x").contains(&format!("App {}:", skin::HOST_APP_ID)));
+        let body = include_str!("app_user_invites.rs").split("pub fn forgot_by_pass_now(").nth(1).and_then(|s| s.split("\n}\n").next()).expect("the function");
+        assert_eq!(body.matches("log_debug!").count(), 1, "one line for all its reasons");
+        assert!(body.contains("log_debug!(\"{}\", nothing_sent_line(&pass.app, why))"), "{body}");
+        assert!(!body.contains("skip(&format!(\"{username"), "a reason never holds what was typed");
+    }
 
     /// A K5 server that kept `<label>.k2.dev` (blocker 3): an App's label
     /// host is under the zone the box is served in (both, served in both),

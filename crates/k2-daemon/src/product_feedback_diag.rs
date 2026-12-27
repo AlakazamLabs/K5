@@ -120,8 +120,11 @@ fn tool_versions() -> Vec<(String, String)> {
     }
 }
 
-/// Everything the bundle may say, the log files and the scrub's names.
-pub fn gather(ctx: &Context) -> (Facts, Logs, NameBook) {
+/// Everything the bundle may say, the log files and the scrub's names. When
+/// the names can't be read, neither a log nor anything that can hold a name is
+/// collected, and there is no book.
+pub fn gather(ctx: &Context) -> (Facts, Logs, Option<NameBook>) {
+    let book = name_book().map_err(|e| k2_core::log_debug!("[product-feedback] no log attached: {e}")).ok();
     let home = k2_core::paths::k2_home();
     let mut f = Facts::default();
 
@@ -161,6 +164,11 @@ pub fn gather(ctx: &Context) -> (Facts, Logs, NameBook) {
         f.computer.push((concat!("Disk free (", product_name!(), "'s volume)").into(), format!("{} ({pct:.0}%)", gb(hw.disk_free_bytes))));
     }
 
+    f.agent_tools = tool_versions();
+    if book.is_none() {
+        return (f, Logs::default(), None);
+    }
+
     // K2 state: names and counts, never contents.
     f.k2_state.push(("Daemon uptime".into(), human_secs(boot_at().elapsed().as_secs())));
     f.k2_state.push(("Last restart reason".into(), "not recorded by this version".into()));
@@ -179,8 +187,6 @@ pub fn gather(ctx: &Context) -> (Facts, Logs, NameBook) {
     f.k2_state.push(("Apps".into(), count("SELECT COUNT(*) FROM apps")));
     f.k2_state.push(("Compute nodes".into(), count("SELECT COUNT(*) FROM compute_nodes")));
 
-    f.agent_tools = tool_versions();
-
     f.context.push(("Client".into(), ctx.client.clone()));
     if let Some(p) = ctx.page.as_deref().and_then(|p| k2_core::product_feedback::short_field(p, 40)) {
         f.context.push(("Page".into(), p));
@@ -194,53 +200,57 @@ pub fn gather(ctx: &Context) -> (Facts, Logs, NameBook) {
             .collect(),
         client_faults: (ctx.include_client_faults && ctx.client == "desktop").then(|| home.join("client-event-faults.log")),
     };
-    (f, logs, name_book())
+    (f, logs, book)
 }
 
 /// Every name the scrub replaces: workspaces (path, name, handle), Apps,
-/// federation peers; this box's own Connect labels stay.
-pub fn name_book() -> NameBook {
+/// federation peers; this box's own Connect labels stay. `Err` names the list
+/// that couldn't be read: what isn't in the book stays in the text, so a list
+/// is never taken as empty because of it. A file or a table that isn't there
+/// yet is an empty list.
+pub fn name_book() -> Result<NameBook, String> {
+    crate::vault::redacts_everything().map_err(|e| format!("the vault's values: {e}"))?;
     let (workspaces, apps) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let ws: Vec<Workspace> = conn
-            .prepare("SELECT name, path, handle FROM projects ORDER BY name, id")
-            .and_then(|mut s| {
-                let rows = s.query_map([], |r| {
-                    Ok(Workspace { name: r.get(0)?, path: r.get(1)?, handle: r.get(2)? })
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap_or_default();
-        let apps: Vec<String> = conn
-            .prepare("SELECT app_id FROM apps ORDER BY app_id")
-            .and_then(|mut s| {
-                let rows = s.query_map([], |r| r.get::<_, String>(0))?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap_or_default();
-        (ws, apps)
+        let ws = rows(&conn, "projects", "SELECT name, path, handle FROM projects ORDER BY name, id", |r| {
+            Ok(Workspace { name: r.get(0)?, path: r.get(1)?, handle: r.get(2)? })
+        })?;
+        (ws, rows(&conn, "apps", "SELECT app_id FROM apps ORDER BY app_id", |r| r.get::<_, String>(0))?)
     };
     let mut peers: Vec<String> = Vec::new();
-    if let Ok(store) = k2_core::federation::PeerStore::load() {
-        for p in store.list() {
-            for n in [&p.label, &p.subdomain] {
-                let n = n.trim();
-                if !n.is_empty() && !peers.iter().any(|x| x == n) {
-                    peers.push(n.to_string());
-                }
+    for p in k2_core::federation::PeerStore::load().map_err(|e| format!("the connected servers: {e}"))?.list() {
+        for n in [&p.label, &p.subdomain] {
+            let n = n.trim();
+            if !n.is_empty() && !peers.iter().any(|x| x == n) {
+                peers.push(n.to_string());
             }
         }
     }
     let mut own: Vec<String> = Vec::new();
-    if let Ok(cfg) = k2_core::tunnel::config::load() {
-        if !cfg.subdomain.trim().is_empty() {
-            own.push(cfg.subdomain.trim().to_string());
-        }
+    let cfg = k2_core::tunnel::config::load().map_err(|e| format!("this server's own names: {e}"))?;
+    if !cfg.subdomain.trim().is_empty() {
+        own.push(cfg.subdomain.trim().to_string());
     }
     own.extend(k2_core::tunnel::custom_names::snapshot().0);
-    let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string());
-    NameBook::new(&workspaces, &apps, &[], &peers, &own, home.as_deref())
+    let home = home_text(dirs::home_dir())?;
+    Ok(NameBook::new(&workspaces, &apps, &[], &peers, &own, Some(&home)))
+}
+
+fn home_text(home: Option<std::path::PathBuf>) -> Result<String, String> {
+    home.map(|h| h.to_string_lossy().to_string()).ok_or_else(|| "the home folder isn't known".to_string())
+}
+
+/// Every row of `sql` on `table`; none when there is no such table yet.
+fn rows<T>(conn: &rusqlite::Connection, table: &str, sql: &str, row: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>) -> Result<Vec<T>, String> {
+    let read = || -> rusqlite::Result<Vec<T>> {
+        let there: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [table], |r| r.get(0))?;
+        if !there {
+            return Ok(Vec::new());
+        }
+        conn.prepare(sql)?.query_map([], row)?.collect()
+    };
+    read().map_err(|e| format!("{table}: {e}"))
 }
 
 #[cfg(test)]
@@ -253,5 +263,11 @@ mod tests {
         assert_eq!(human_secs(125), "2m");
         assert_eq!(human_secs(3 * 3600 + 120), "3h 2m");
         assert_eq!(human_secs(2 * 86_400 + 3600), "2d 1h");
+    }
+
+    #[test]
+    fn a_home_folder_that_isnt_known_is_an_error() {
+        assert_eq!(home_text(Some("/home/al".into())), Ok("/home/al".to_string()));
+        assert!(home_text(None).is_err());
     }
 }

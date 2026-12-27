@@ -3857,12 +3857,13 @@ fn answer_action_card(
     let who = session_author.to_string();
     let tapped = opt_param(params, "answer").or_else(|| opt_param(params, "option")).map(|a| a.trim().to_string()).unwrap_or_default();
     // Every tap is logged with what came of it (a refusal and a no-op too),
-    // so "I clicked and nothing happened" can be read back.
-    let log = |outcome: &str| {
-        k2_core::log_debug!("[action-card] {} card {card_id}: {who} tapped '{tapped}': {outcome}", action.id);
+    // so "I clicked and nothing happened" can be read back. What was tapped is
+    // the caller's text: it is in the line only as one of the card's options.
+    let log_as = |tapped: &str, outcome: &str| {
+        k2_core::log_debug!("[action-card] {} card {card_id}: {who} tapped {tapped}: {outcome}", action.id);
     };
     if let Err(r) = action_card_gate(&action, params, session_author, "answers") {
-        log(&format!("refused {}", r.body));
+        log_as("an answer", &format!("refused {}", r.body));
         return r;
     }
     // A card that already closed (another viewer, Settings or the CLI
@@ -3876,6 +3877,8 @@ fn answer_action_card(
     let Some(choice) = doc.choice.as_ref() else {
         return usage("that card has no options");
     };
+    let tapped = crate::action_cards::tapped_words(&tapped, choice.options.iter().map(|o| o.label.as_str()));
+    let log = |outcome: &str| log_as(&tapped, outcome);
     if choice.status != "pending" {
         let r = card_not_pending_response(&resolved.conversation_id, card_id);
         log(&format!("not pending ({})", choice.status));

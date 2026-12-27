@@ -157,8 +157,45 @@ pub fn recent_errors(lines: &[String], now_ms: i64) -> Vec<String> {
         .collect()
 }
 
-/// Every section, scrubbed, in the order the preview shows them.
-pub fn build(facts: &Facts, logs: &Logs, book: &NameBook, now_ms: i64) -> Vec<Section> {
+/// What stands in a section that needs the names, when they can't be read.
+pub const NO_NAMES: &str = concat!(
+    product_name!(),
+    " couldn't read the names it takes out of the log, so no log is attached. Open this preview again to try once more."
+);
+
+/// Every section, scrubbed, in the order the preview shows them. `book`:
+/// `None` when one of its lists couldn't be read. A name could stay in then,
+/// so no log is opened, and every section that can hold a name says
+/// [`NO_NAMES`] in place of its text. The others have version numbers, sizes
+/// and counts only.
+pub fn build(facts: &Facts, logs: &Logs, book: Option<&NameBook>, now_ms: i64) -> Vec<Section> {
+    let sections = match book {
+        Some(_) => with_logs(facts, logs, now_ms),
+        None => vec![
+            (S_VERSIONS, "Versions", lines_text(&facts.versions)),
+            (S_COMPUTER, "Computer", lines_text(&facts.computer)),
+            (S_STATE, STATE_TITLE, NO_NAMES.to_string()),
+            (S_TOOLS, "Agent tools", lines_text(&facts.agent_tools)),
+            (S_ERRORS, ERRORS_TITLE, NO_NAMES.to_string()),
+            (S_TAIL, TAIL_TITLE, NO_NAMES.to_string()),
+            (S_CONTEXT, CONTEXT_TITLE, NO_NAMES.to_string()),
+        ],
+    };
+    let empty = NameBook::default();
+    let out: Vec<Section> = sections
+        .into_iter()
+        .map(|(id, title, text)| Section { id: id.into(), title: title.into(), text: scrub::scrub(&text, book.unwrap_or(&empty)) })
+        .collect();
+    fit(out, MAX_DIAGNOSTICS_BYTES)
+}
+
+const STATE_TITLE: &str = concat!(product_name!(), " state");
+const ERRORS_TITLE: &str = "Recent errors (last 24 hours)";
+const TAIL_TITLE: &str = concat!("End of ", product_name!(), "'s log");
+const CONTEXT_TITLE: &str = "Where you were";
+
+/// The sections as collected, not scrubbed yet.
+fn with_logs(facts: &Facts, logs: &Logs, now_ms: i64) -> Vec<(&'static str, &'static str, String)> {
     let mut all_daemon: Vec<String> = Vec::new();
     let mut tail_parts: Vec<String> = Vec::new();
     for p in &logs.daemon {
@@ -181,20 +218,15 @@ pub fn build(facts: &Facts, logs: &Logs, book: &NameBook, now_ms: i64) -> Vec<Se
     }
     let errors = recent_errors(&all_daemon, now_ms);
     let errors_text = if errors.is_empty() { "(none in the last 24 hours)".to_string() } else { errors.join("\n") };
-    let sections = vec![
+    vec![
         (S_VERSIONS, "Versions", lines_text(&facts.versions)),
         (S_COMPUTER, "Computer", lines_text(&facts.computer)),
-        (S_STATE, concat!(product_name!(), " state"), lines_text(&facts.k2_state)),
+        (S_STATE, STATE_TITLE, lines_text(&facts.k2_state)),
         (S_TOOLS, "Agent tools", lines_text(&facts.agent_tools)),
-        (S_ERRORS, "Recent errors (last 24 hours)", errors_text),
-        (S_TAIL, concat!("End of ", product_name!(), "'s log"), if tail_parts.is_empty() { "(no log files)".into() } else { tail_parts.join("\n\n") }),
-        (S_CONTEXT, "Where you were", lines_text(&facts.context)),
-    ];
-    let out: Vec<Section> = sections
-        .into_iter()
-        .map(|(id, title, text)| Section { id: id.into(), title: title.into(), text: scrub::scrub(&text, book) })
-        .collect();
-    fit(out, MAX_DIAGNOSTICS_BYTES)
+        (S_ERRORS, ERRORS_TITLE, errors_text),
+        (S_TAIL, TAIL_TITLE, if tail_parts.is_empty() { "(no log files)".into() } else { tail_parts.join("\n\n") }),
+        (S_CONTEXT, CONTEXT_TITLE, lines_text(&facts.context)),
+    ]
 }
 
 /// The bundle's size as sent (its JSON).
@@ -419,7 +451,7 @@ mod tests {
         };
         let logs = Logs { daemon: vec![log, dir.path().join("daemon.stdout.log")], client_faults: None };
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-10T12:00:00Z").unwrap().timestamp_millis();
-        let s = build(&facts, &logs, &book, now);
+        let s = build(&facts, &logs, Some(&book), now);
         let ids: Vec<&str> = s.iter().map(|x| x.id.as_str()).collect();
         assert_eq!(ids, vec![S_VERSIONS, S_COMPUTER, S_STATE, S_TOOLS, S_ERRORS, S_TAIL, S_CONTEXT]);
         let all = serde_json::to_string(&s).unwrap();
@@ -432,6 +464,35 @@ mod tests {
         assert!(tail.contains("== daemon.stdout.log ==\n(no log file here)"), "{tail}");
         assert_eq!(s[0].text, "Daemon: 0.46.11");
         assert_eq!(s[1].text, "(nothing found)");
+    }
+
+    #[test]
+    fn without_the_names_no_section_that_can_hold_one_is_filled() {
+        let dir = TestDir::new("pf-no-names");
+        let log = dir.path().join("daemon.stderr.log");
+        std::fs::write(&log, "2026-11-10T11:00:00.000Z [x] acme failed\n").unwrap();
+        let row = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        let facts = Facts {
+            versions: row("Daemon", "1.2.3"),
+            computer: row("CPUs", "4"),
+            k2_state: row("Settings that are on", "projects.acme.pinned"),
+            agent_tools: row("claude", "2.0.1"),
+            context: row("Page", "acme"),
+        };
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-10T12:00:00Z").unwrap().timestamp_millis();
+        let logs = Logs { daemon: vec![log], client_faults: None };
+        let texts: Vec<(String, String)> = build(&facts, &logs, None, now).into_iter().map(|s| (s.id, s.text)).collect();
+        let want = [
+            (S_VERSIONS, "Daemon: 1.2.3"),
+            (S_COMPUTER, "CPUs: 4"),
+            (S_STATE, NO_NAMES),
+            (S_TOOLS, "claude: 2.0.1"),
+            (S_ERRORS, NO_NAMES),
+            (S_TAIL, NO_NAMES),
+            (S_CONTEXT, NO_NAMES),
+        ];
+        assert_eq!(texts, want.map(|(a, b)| (a.to_string(), b.to_string())));
+        assert!(NO_NAMES.contains("no log is attached"));
     }
 
     #[test]

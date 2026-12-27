@@ -79,6 +79,14 @@ pub fn agent_hears(action: &CardAction) -> bool {
     action.id != crate::sew::update_card::CARD_ACTION
 }
 
+/// What a log line says was tapped: the card's own option, or that it was none.
+pub(crate) fn tapped_words<'a>(tapped: &str, mut options: impl Iterator<Item = &'a str>) -> String {
+    match options.find(|o| *o == tapped) {
+        Some(o) => format!("'{o}'"),
+        None => "no option of the card".to_string(),
+    }
+}
+
 /// Run `action` for the person's `answer` (already checked to be one of the
 /// card's options). `by` is the answering person (`owner` or a login). The
 /// result is shown in the answer's JSON.

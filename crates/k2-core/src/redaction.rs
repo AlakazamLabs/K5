@@ -24,6 +24,11 @@ pub fn install(f: Hook) -> bool {
     HOOK.set(f).is_ok()
 }
 
+/// Is a matcher installed? Without one [`redact`] changes nothing.
+pub fn installed() -> bool {
+    HOOK.get().is_some()
+}
+
 /// `s` with known secret values replaced (unchanged without a hook).
 pub fn redact(s: &str) -> String {
     redact_counted(s).0

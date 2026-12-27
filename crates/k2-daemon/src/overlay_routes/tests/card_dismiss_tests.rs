@@ -200,3 +200,15 @@ fn only_its_person_dismisses_a_settings_card_and_no_action_runs() {
     assert_eq!(v["choice"]["closedAs"], "dismissed", "{v}");
     assert!(v["choice"]["action"]["result"].is_null(), "a dismiss runs no action: {v}");
 }
+
+/// What was tapped comes from the caller: only the card's own option is
+/// written, anything else is said to be none.
+#[test]
+fn a_tap_is_logged_as_the_cards_option_or_none() {
+    let options = ["Approve", "Not now"];
+    let words = |tapped: &str| crate::action_cards::tapped_words(tapped, options.into_iter());
+    assert_eq!(words("Approve"), "'Approve'");
+    for typed in ["approve", "anna@example.com", "", "Approve\n[daemon] x"] {
+        assert_eq!(words(typed), "no option of the card", "{typed:?}");
+    }
+}

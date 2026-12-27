@@ -45,6 +45,21 @@ fn a_secret_set_while_the_redactor_is_being_built_is_redacted_next() {
     assert_eq!(next.redact_str("k2test-first-value-7c1a9e"), "[k2v:FIRST_KEY]");
 }
 
+/// A value that can't be read isn't replaced, and that is said. A destroyed
+/// one isn't missing.
+#[test]
+fn a_value_that_cant_be_read_is_a_gap() {
+    let (_dir, v) = vault();
+    v.redactor_complete().expect("nothing in it");
+    put(&v, "FIRST_KEY", "k2test-first-value-7c1a9e");
+    put(&v, "OTHER_KEY", "k2test-other-value-91be04");
+    v.redactor_complete().expect("both read");
+    v.conn.lock().execute("UPDATE secret_version SET ciphertext = x'00' WHERE secret_id = (SELECT id FROM secret WHERE name = 'FIRST_KEY')", []).expect("damage");
+    assert_eq!(v.redactor_complete().expect_err("one is damaged").code, "vault_tamper");
+    v.conn.lock().execute_batch("ALTER TABLE secret RENAME TO secret_away").expect("away");
+    assert!(v.redactor_complete().is_err(), "no list at all");
+}
+
 /// The prod source of the vault (tests cut off).
 fn sources() -> Vec<(&'static str, String)> {
     let cut = |s: &str| s.split("\n#[cfg(test)]").next().unwrap_or("").to_string();
@@ -56,6 +71,7 @@ fn sources() -> Vec<(&'static str, String)> {
         ("vault/oauth_store.rs", cut(include_str!("oauth_store.rs"))),
         ("vault/person_given.rs", cut(include_str!("person_given.rs"))),
         ("vault/placement_store.rs", cut(include_str!("placement_store.rs"))),
+        ("vault/redactor_read.rs", cut(include_str!("redactor_read.rs"))),
     ]
 }
 

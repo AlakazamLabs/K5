@@ -1423,6 +1423,12 @@ pub struct WatchAddress {
     pub account_id: String,
 }
 
+/// The log line of a wait that found its message: the mailbox it waited at (one
+/// of this server's), nothing of the message.
+fn matched_line(address: &str) -> String {
+    format!("[mail/wait] matched a message at {address}")
+}
+
 /// The §8.2 long-poll body: poll every `poll_secs` until a message
 /// arriving at any watched address matches, or `timeout_secs` elapse.
 /// Matching starts at CALL TIME minus `grace_secs`. A match is
@@ -1476,11 +1482,7 @@ pub fn wait_for_match(
                     if crate::mail::mailbox_guard::may_mark_seen(&w.address) {
                         backend.mark_seen(&w.account_id, &hit.id)?;
                     }
-                    k2_core::log_debug!(
-                        "[mail/wait] matched subject={:?} at {}",
-                        full.summary.subject,
-                        w.address
-                    );
+                    k2_core::log_debug!("{}", matched_line(&w.address));
                     return Ok(Some(shape_full_json(&w.address, &full, false, &backend.auth_authority())));
                 }
             }
@@ -2082,6 +2084,14 @@ pub(crate) mod tests {
         );
         // The since filter carried call-time minus the grace window.
         assert_eq!(*backend.last_since.lock().unwrap(), Some(start - 60));
+    }
+
+    #[test]
+    fn the_wait_line_has_the_mailbox_and_nothing_of_the_message() {
+        assert_eq!(matched_line("bot@acme.dev"), "[mail/wait] matched a message at bot@acme.dev");
+        let body = include_str!("messages.rs").split("pub fn wait_for_match(").nth(1).and_then(|s| s.split("\n}\n").next()).expect("the wait");
+        assert_eq!(body.matches("log_debug!").count(), 1, "the one line of a wait");
+        assert!(body.contains("log_debug!(\"{}\", matched_line(&w.address))"), "{body}");
     }
 
     #[test]

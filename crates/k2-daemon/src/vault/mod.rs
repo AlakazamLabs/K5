@@ -899,6 +899,27 @@ pub fn redactor() -> Arc<k2_vault::redact::Redactor> {
     }
 }
 
+/// Is every secret value of the vault taken out of a text right now? `Err`
+/// says why not: the vault is closed or damaged, one value can't be read, or
+/// nothing is installed that replaces them. No vault here yet is fine.
+pub fn redacts_everything() -> Result<(), String> {
+    match get() {
+        Ok(v) => {
+            v.redactor_complete().map_err(|e| e.code.to_string())?;
+            if k2_core::redaction::installed() {
+                Ok(())
+            } else {
+                Err("its values aren't looked for yet".to_string())
+            }
+        }
+        Err(e) => match vault_dir(&k2_core::paths::k2_home()).join("vault.db").try_exists() {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(e.code.to_string()),
+            Err(io) => Err(io.to_string()),
+        },
+    }
+}
+
 /// Redact a string for a K2 surface.
 pub fn redact_str(s: &str) -> String {
     redact_str_counted(s).0

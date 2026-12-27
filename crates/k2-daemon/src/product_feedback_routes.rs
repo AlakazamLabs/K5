@@ -602,7 +602,7 @@ fn diagnostics(c: &Caller, body: &[u8]) -> CliResponse {
     };
     let now = now_ms();
     let (facts, logs, book) = crate::product_feedback_diag::gather(&ctx);
-    let sections = pf::diagnostics::build(&facts, &logs, &book, now);
+    let sections = pf::diagnostics::build(&facts, &logs, book.as_ref(), now);
     let sections = match &agent_allowed {
         // Room for the agent-report section the send puts first.
         Some(allowed) => pf::diagnostics::fit(agent_parts(sections, allowed), pf::MAX_DIAGNOSTICS_BYTES - AGENT_REPORT_ROOM),
@@ -1777,6 +1777,70 @@ mod tests {
         assert!(must(Who::Owner).owner);
         assert!(must(Who::Login { username: "ow".into(), role: Role::Owner }).owner);
         assert!(!m.owner && !s.owner);
+    }
+
+    /// One list damaged: neither the log nor anything else that can hold a name
+    /// is in the preview or in what is sent, each such part says why, and the
+    /// draft stays as it is when the list is readable again.
+    #[test]
+    fn a_list_that_cant_be_read_attaches_no_log() {
+        type Damage = fn(&std::path::Path);
+        fn sql(q: &str) {
+            k2_core::db::shared().lock().execute_batch(q).unwrap_or_else(|e| panic!("{q}: {e}"));
+        }
+        let damages: [(&str, Damage, Damage); 5] = [
+            ("workspaces", |_| sql("INSERT INTO projects (id, name, path) VALUES ('bad', x'ff', '/x')"), |_| sql("DELETE FROM projects WHERE id = 'bad'")),
+            ("apps", |_| sql("PRAGMA foreign_keys = OFF; ALTER TABLE apps RENAME TO apps_away; CREATE TABLE apps (app_id); INSERT INTO apps VALUES (x'ff')"), |_| {
+                sql("DROP TABLE apps; ALTER TABLE apps_away RENAME TO apps")
+            }),
+            ("connected servers", |h| std::fs::write(h.join("federation-peers.json"), "{ half").unwrap(), |h| std::fs::remove_file(h.join("federation-peers.json")).unwrap()),
+            ("own names", |h| std::fs::write(h.join("tunnel.json"), "{ half").unwrap(), |h| std::fs::remove_file(h.join("tunnel.json")).unwrap()),
+            (
+                "vault",
+                |h| {
+                    std::fs::create_dir_all(h.join("vault")).unwrap();
+                    std::fs::write(h.join("vault/vault.db"), "not a database").unwrap();
+                },
+                |h| std::fs::remove_dir_all(h.join("vault")).unwrap(),
+            ),
+        ];
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        crate::vault::close_for_test();
+        let home = k2_core::paths::k2_home();
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("daemon.stderr.log"), format!("{now} [x] zebra-ledger failed\n")).unwrap();
+        sql("INSERT INTO projects (id, name, path) VALUES ('p-zebra', 'zebra-ledger', '/srv/zebra-ledger')");
+        let preview = || -> J {
+            let r = handle(DIAGNOSTICS, true, Who::Owner, br#"{"client": "desktop", "page": "Zebra page"}"#, &HashMap::new());
+            assert_eq!(r.status, "200 OK", "{}", r.body);
+            serde_json::from_str(&r.body).unwrap()
+        };
+        let text = |v: &J, id: &str| v["sections"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap_or_else(|| panic!("{id}: {v}"))["text"].as_str().unwrap().to_string();
+        let whole = preview();
+        assert!(text(&whole, "recent-errors").contains("[x] <workspace-") && text(&whole, "context").contains("Zebra page"), "all lists readable: {whole}");
+        let mut wrong = Vec::new();
+        for (list, damage, mend) in damages {
+            damage(&home);
+            let v = preview();
+            let all = v.to_string();
+            for id in ["k2-state", "recent-errors", "log-tail", "context"] {
+                if !text(&v, id).contains("no log is attached") {
+                    wrong.push(format!("{list}: {id}: {}", text(&v, id)));
+                }
+            }
+            if all.contains("zebra") || all.contains("Zebra") || all.contains("[x]") {
+                wrong.push(format!("{list}: a name or a line of the log is in it: {all}"));
+            }
+            assert!(text(&v, "versions").contains("Daemon: ") && text(&v, "computer").contains("CPUs"), "{list}: the parts without names stay: {v}");
+            mend(&home);
+            // What is sent is what was shown: the draft has no log later either.
+            let draft = pf::diagnostics::get_draft(v["draftId"].as_str().unwrap(), &must(Who::Owner).sender, now_ms()).expect("the draft");
+            assert_eq!(json!(draft.sections.iter().map(|s| s.text.clone()).collect::<Vec<_>>()), json!(v["sections"].as_array().unwrap().iter().map(|s| s["text"].clone()).collect::<Vec<_>>()), "{list}");
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(text(&preview(), "recent-errors").contains("[x] <workspace-"), "opened again, it is there");
     }
 
     #[test]

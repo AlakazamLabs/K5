@@ -1385,7 +1385,8 @@ pub(crate) struct K2Gate;
 impl k2_core::postal::gate::HumanGate for K2Gate {
     fn friend_request(&self, req: &k2_core::postal::gate::FriendRequest) {
         let (Some(local), Some(peer)) = (k2_core::postal::parse_address(&req.local_handle), k2_core::postal::parse_address(&req.peer)) else {
-            k2_core::log_debug!("[postal] friend request with a bad address: {} → {}", req.peer, req.local_handle);
+            // Neither side could be read as an address: it is anybody's text.
+            k2_core::log_debug!("[postal] friend request with a bad address; ignored");
             return;
         };
         let Some(ws_id) = k2_core::db::read(|conn| store::address_holder(conn, &local.as_string())) else {
