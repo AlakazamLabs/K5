@@ -1,7 +1,9 @@
 // Is the page held by something on top of it, so that a gesture meant for
 // the page (the hidden sidebar's edge, its handle, the pictures rail) does
 // nothing? Yes for what must be answered first: a modal dialog (one marked
-// modal, an alert, an open <dialog>), anything that dims or covers the page
+// aria-modal="true"; the role only says what a dialog is, and an alert that
+// covers nothing, a ringing call or a question in one pane, holds nothing),
+// anything that dims or covers the page
 // (`dialogOnTop`), the command palette, the running agents; or when the
 // pointer is inside a dialog, popover or menu. A popover that stays open
 // somewhere and covers nothing (a tour callout, the call popover, Usage,
@@ -16,8 +18,8 @@ import { useRunningAgentsStore } from '@/stores/running-agents'
 import { dialogOnTop } from '@/lib/dialog-keys'
 import { isEffectivelyHidden } from '@/lib/workspace-switch-focus'
 
-/** Dialogs that hold the app until answered. */
-export const MODAL_SELECTOR = '[aria-modal="true"], [role="alertdialog"], dialog[open]'
+/** Dialogs that hold the app until answered: modal means aria-modal="true". */
+export const MODAL_SELECTOR = '[aria-modal="true"]'
 /** What the pointer can be in that isn't the page: a dialog, a popover, a menu. */
 export const OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [role="menu"], [role="listbox"]'
 

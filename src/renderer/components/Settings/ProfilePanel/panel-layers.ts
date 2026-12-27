@@ -22,7 +22,7 @@ export const PANEL_Z = 99997
 const PANEL_LAYER_ATTR = 'data-profile-panel-layer'
 
 /** What counts as a dialog: DialogScrim, DialogFrame, a modal dialog. */
-const DIALOG_LAYER = '[data-scrim], [data-dialog-placement], [role="dialog"][aria-modal="true"], [role="alertdialog"]'
+const DIALOG_LAYER = '[data-scrim], [data-dialog-placement], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'
 const OWN = `[${PANEL_LAYER_ATTR}]`
 
 export const FOCUSABLE =

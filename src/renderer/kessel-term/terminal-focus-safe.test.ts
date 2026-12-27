@@ -92,9 +92,20 @@ describe('guard: a terminal and a popover that isn\'t modal', () => {
     expect(take('shell')).toBe('pop')
   })
 
-  it('guard: an alert dialog on screen: the terminal behind takes nothing', () => {
-    document.body.innerHTML = '<div data-terminal-container><textarea id="shell"></textarea></div><div role="alertdialog">Delete?</div>'
+  it('guard: an alert dialog that holds the page (marked modal, over a scrim): the terminal behind takes nothing', () => {
+    document.body.innerHTML = '<div data-terminal-container><textarea id="shell"></textarea></div><div data-scrim></div><div role="alertdialog" aria-modal="true">Delete?</div>'
     expect(take('shell')).toBe('body')
+  })
+
+  // Modal means aria-modal="true"; the role only says what a dialog is.
+  it.each([
+    ['a ringing call', '<div role="alertdialog" aria-label="Ada is calling you"><button id="in">Answer</button></div>'],
+    ['a question in one file pane', '<div style="position: absolute"><div role="alertdialog" aria-label="Someone is working on these"><button id="in">Edit anyway</button></div></div>'],
+  ])('guard: %s on screen, an alert that holds nothing: the terminal takes the cursor from nobody, and never from a button in it', (_what, html) => {
+    document.body.innerHTML = '<div data-terminal-container><textarea id="shell"></textarea></div>' + html
+    expect(take('shell')).toBe('shell')
+    document.getElementById('in')!.focus()
+    expect(take('shell')).toBe('in')
   })
 })
 

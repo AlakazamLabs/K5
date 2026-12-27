@@ -6,9 +6,7 @@ import { isEffectivelyHidden } from '@/lib/workspace-switch-focus'
 import { dialogOnTop, inDialogOnTop } from '@/lib/dialog-keys'
 import { useCommandPaletteStore } from '@/stores/command-palette'
 import { useRunningAgentsStore } from '@/stores/running-agents'
-
-/** Dialogs that hold the app until answered. */
-const MODAL_SELECTOR = '[aria-modal="true"], [role="alertdialog"], dialog[open]'
+import { MODAL_SELECTOR } from '@/lib/page-held'
 /** Anything the cursor can be in that isn't the page: a dialog, a popover, a menu. */
 const OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [role="menu"], [role="listbox"]'
 
