@@ -271,3 +271,32 @@ fn shell_owner_is_the_owner_token_or_a_live_owner_login() {
     }
     assert_eq!(shell_owner(None, &owners), Err(SHELL_OPENER_UNKNOWN));
 }
+
+/// The login's password is kept in a secret of its own kind, also when a
+/// destroyed one still has the name.
+#[test]
+fn a_new_password_gets_a_secret_of_its_own() {
+    let _db = k2_core::db::scoped_for_test();
+    let _e = env();
+    let vault = crate::vault::ensure_test_vault();
+    let (_h, _g) = use_host(FakeHost::new());
+    let (s, v) = call(&Who::Owner, SETUP, json!({}));
+    assert_eq!((s, v.get("renamed")), (200, None), "{v}");
+    vault.destroy(&selector(), &Actor::Owner).expect("destroy");
+    let (_, v) = call(&Who::Owner, STATUS, json!({}));
+    assert_eq!(v["inVault"], json!(false), "{v}");
+    let (s, v) = call(&Who::Owner, ROTATE, json!({}));
+    assert_eq!((s, &v["inVault"], &v["renamed"]), (200, &json!(true), &json!("SERVER_LOGIN_OLD")), "{v}");
+    assert_eq!(vault.meta(&selector(), &Actor::Owner).expect("the login").kind, Kind::ServerLogin);
+}
+
+/// The ticket that asks for a new password names its sender and what to do.
+#[test]
+fn the_ticket_for_a_new_password_says_only_what_to_do() {
+    assert_eq!(NEW_ONE_FROM, "Security");
+    let shown = format!("{NEW_ONE_TITLE} {NEW_ONE_BODY}");
+    assert!(shown.ends_with(" server-login rotate"), "{shown}");
+    for word in [VAULT_NAME, "secret", "ault"] {
+        assert!(!shown.contains(word), "{word}: {shown}");
+    }
+}

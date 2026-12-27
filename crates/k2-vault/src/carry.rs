@@ -33,9 +33,10 @@ pub const FORMAT_V2: &str = "k2-vault-carry/2";
 pub const CLONE_CARRY_TTL_SECS: i64 = 3600;
 
 /// Kinds that never travel in any carry (CL13): K2 login slots, App
-/// passes and engine credentials are made again on the target.
+/// passes and engine credentials are made again on the target, and a server
+/// login is its own server's.
 pub fn never_carried_kind(kind: &str) -> bool {
-    matches!(kind, "login_slot" | "app_pass" | "engine_cred")
+    matches!(kind, "login_slot" | "app_pass" | "engine_cred" | "server_login")
 }
 
 /// A grant the source workspace had on a carried secret, re-created for

@@ -1317,8 +1317,7 @@ impl LocalVault {
         if req.namespace == Namespace::User && *self.rollback.lock() {
             return Err(VaultError::new("vault_rollback", 409, "the vault looks rolled back; the owner must confirm in Settings → Vault"));
         }
-        // The server login is written by the owner (the daemon's
-        // server-login route, as the owner) only.
+        // The server login is written by the owner only (its own route).
         if !req.kind.grantable() && !matches!(actor, Actor::Owner | Actor::Login { role: crate::policy::Role::Owner, .. }) {
             return Err(VaultError::forbidden("owner_only", "only the server's owner keeps the server login"));
         }
@@ -1338,7 +1337,7 @@ impl LocalVault {
         match existing {
             Some(row) => {
                 if req.mode == PutMode::Create || (!req.kind.grantable() && row.meta.kind.grantable()) {
-                    return Err(VaultError::conflict("secret_exists", format!("{} already exists; use rotate", req.name)));
+                    return Err(VaultError::conflict("secret_exists", if req.kind.grantable() { format!("{} already exists; use rotate", req.name) } else { format!("a secret of another kind is called {}", req.name) }));
                 }
                 // A new ssh_key version must read as a key (item 3), unless
                 // another vault already accepted it.
@@ -1723,7 +1722,7 @@ impl LocalVault {
     /// names its scope. Only the owner or a K2 subsystem acting on the
     /// owner's approved card; never an agent. A secret of that name in the
     /// target scope is `name_taken`. Moving to where it already is changes
-    /// nothing.
+    /// nothing. A destroyed one only gets another name where it is.
     pub fn rescope(&self, sel: &Selector, to: Scope, new_name: Option<&str>, actor: &Actor) -> Result<SecretMeta> {
         if !matches!(actor, Actor::Owner | Actor::System(_)) {
             return Err(VaultError::forbidden("rescope_owner_only", "only the owner moves a secret to another scope"));
@@ -1735,7 +1734,7 @@ impl LocalVault {
             self.find_row(&conn, &keys, sel)?
         };
         let old = row.meta.clone();
-        if old.status == SecretStatus::Destroyed {
+        if old.status == SecretStatus::Destroyed && to != old.scope {
             return Err(VaultError::conflict("secret_destroyed", "that secret was destroyed"));
         }
         let mut m = old.clone();
@@ -2305,6 +2304,9 @@ impl LocalVault {
     /// names the secret itself: [`Self::spawn_items`] still delivers a
     /// service only the grants made to that service.
     fn ref_entitled(&self, conn: &Connection, keys: &Keys, m: &SecretMeta, who: &Requester) -> Result<Option<Option<u32>>> {
+        if !m.kind.grantable() {
+            return Ok(None);
+        }
         let own = match who {
             Requester::Session { workspace_id, session_id } => match m.scope.kind {
                 ScopeKind::Workspace => &m.scope.id == workspace_id,
@@ -2312,19 +2314,17 @@ impl LocalVault {
                 _ => false,
             },
             Requester::PublishedService { workspace_id, .. } => m.scope.kind == ScopeKind::Workspace && &m.scope.id == workspace_id,
-            // A job gets nothing by default (Q13); the rest never name refs.
-            _ => false,
+            _ => false, // A job gets nothing by default (Q13); the rest never name refs.
         };
-        if own && m.kind.grantable() && m.default_delivery.level() >= Delivery::Env.level() {
+        if own && m.default_delivery.level() >= Delivery::Env.level() {
             return Ok(Some(None));
         }
         if *self.rollback.lock() {
             return Ok(None);
         }
-        let t = now();
         let mut pinned: Option<u32> = None;
         for g in self.grants_for(conn, keys, &m.id)? {
-            if g.expires_at.as_deref().and_then(parse_ts).is_some_and(|x| x < t) {
+            if g.expires_at.as_deref().and_then(parse_ts).is_some_and(|x| x < now()) {
                 continue;
             }
             if g.delivery.level() < Delivery::Env.level() {

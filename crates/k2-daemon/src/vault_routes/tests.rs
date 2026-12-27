@@ -1826,6 +1826,13 @@ fn the_sew_launch_key_reveals_by_engine_scope_to_the_owner_only() {
     let (s, v) = call(&t, REVEAL, &login(Role::Admin), with_tok(tok));
     assert_eq!((s, code(&v)), (403, "vault_owner_required"), "{v}");
     assert!(v.get("valueB64").is_none(), "{v}");
+    // They hear that before a confirm is asked for, and keep the one they have.
+    let (s, v) = call(&t, REVEAL, &login(Role::Admin), sel.clone());
+    assert_eq!((s, code(&v)), (403, "vault_owner_required"), "{v}");
+    let tok = t.v.confirm.mint("reveal", Some(&id), "connect:lee", "connect-password");
+    let (_, v) = call(&t, REVEAL, &login(Role::Admin), with_tok(tok.clone()));
+    assert_eq!(code(&v), "vault_owner_required", "{v}");
+    t.v.confirm.take(&tok, "reveal", Some(&id), "connect:lee").expect("not used up");
     // A Member and an agent get no value.
     let (s, v) = call(&t, REVEAL, &login(Role::Member), sel.clone());
     assert_eq!(s, 403, "{v}");

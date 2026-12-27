@@ -6,7 +6,10 @@
 //!   `SERVER_LOGIN` (kind `server_login`: owner-only, never grantable) and
 //!   sets it with the root helper's `login set-password` (stdin). Setup is
 //!   idempotent: a password already set and kept is left alone. Rotate
-//!   makes a new one. Never logged, never in an answer.
+//!   makes a new one. Never logged, never in an answer. It gets a
+//!   secret of its own kind; what else has that name gets another one
+//!   ([`free_the_name`]). A server whose login needs a new password asks its
+//!   owner once ([`ask_for_a_new_one`]).
 //! - **The owner's sudo rule** (`login sudo-rule on`): sudo asks the
 //!   server user's password every time (`login::OWNER_RULE_PATH`).
 //! - **"Agents can use sudo without a password"** (Settings → General): the
@@ -28,7 +31,7 @@
 use std::collections::HashMap;
 
 use k2_root_proto::login::{self, LoginVerb, OnOff, Status as LoginStatus};
-use k2_vault::{Actor, Delivery, Kind, Namespace, PutMode, PutRequest, Scope, SecretBytes, SecretStore, Selector};
+use k2_vault::{Actor, Delivery, Kind, Namespace, PutMode, PutRequest, Scope, SecretBytes, SecretMeta, SecretStatus, SecretStore, Selector};
 use serde_json::{json, Value};
 
 use crate::agent_sudo::{host, login_status, nopasswd_word, Host};
@@ -198,7 +201,74 @@ fn selector() -> Selector {
 }
 
 fn in_vault(v: &k2_vault::LocalVault) -> bool {
-    v.meta(&selector(), &Actor::Owner).is_ok()
+    v.meta(&selector(), &Actor::Owner).is_ok_and(|m| is_the_login(&m))
+}
+
+fn is_the_login(m: &SecretMeta) -> bool {
+    m.kind == Kind::ServerLogin && m.status != SecretStatus::Destroyed
+}
+
+/// What has the server login's name and isn't it (another kind, or a
+/// destroyed one) gets another name, with its shares and versions as they
+/// are. That name, when there was something.
+fn free_the_name(v: &k2_vault::LocalVault) -> Result<Option<String>, k2_vault::VaultError> {
+    let m = match v.meta(&selector(), &Actor::Owner) {
+        Ok(m) if !is_the_login(&m) => m,
+        Ok(_) => return Ok(None),
+        Err(e) if e.status == 404 => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut n = 1;
+    loop {
+        let name = if n == 1 { format!("{VAULT_NAME}_OLD") } else { format!("{VAULT_NAME}_OLD_{n}") };
+        match v.rescope(&Selector::Id(m.id.clone()), Scope::server(), Some(&name), &Actor::Owner) {
+            Ok(_) => return Ok(Some(name)),
+            Err(e) if e.code == "name_taken" && n < 100 => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The ticket's words: what to do.
+pub const NEW_ONE_TITLE: &str = "Please set this server's login password anew";
+const NEW_ONE_BODY: &str = concat!("An Owner runs: ", k2_core::cli_name!(), " server-login rotate");
+const NEW_ONE_FROM: &str = crate::feedback_routes::SECURITY_NOTICE_FROM;
+const TOLD: &str = "server-login-notice";
+
+/// A password [`new_password`] made, by its form.
+fn looks_like_ours(v: &[u8]) -> bool {
+    v.len() == PASSWORD_LEN && v.iter().all(|b| ALPHABET.contains(b))
+}
+
+/// At a start: one ticket when the login's secret isn't of its own kind.
+pub fn ask_for_a_new_one(v: &k2_vault::LocalVault) {
+    if let Err(e) = ask_once(v) {
+        k2_core::log_debug!("[server-login] WARN whether the login needs a new password wasn't checked: {}", e.code);
+    }
+}
+
+fn ask_once(v: &k2_vault::LocalVault) -> Result<(), k2_vault::VaultError> {
+    let m = match v.meta(&selector(), &Actor::Owner) {
+        Ok(m) if m.kind != Kind::ServerLogin && m.status != SecretStatus::Destroyed => m,
+        Ok(_) => return Ok(()),
+        Err(e) if e.status == 404 => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let us = Actor::System("server-login".into());
+    if v.audit_consumers(TOLD, &us)?.contains(&m.id) {
+        return Ok(());
+    }
+    let r = v.resolve(&Selector::Id(m.id.clone()), k2_vault::Use::System, &k2_vault::Requester::System("server-login".into()))?;
+    if !looks_like_ours(r.value.expose()) {
+        return Ok(());
+    }
+    drop(r);
+    let filed = crate::feedback_routes::file_owners_only_notice(k2_core::db::AUDIT_SENTINEL_IDS[0], NEW_ONE_FROM, NEW_ONE_TITLE, NEW_ONE_BODY);
+    // Not filed: said in the log there, and tried again at the next start.
+    if filed.is_ok() {
+        v.audit_note(TOLD, &us, &m.id)?;
+    }
+    Ok(())
 }
 
 fn status_json(h: &dyn Host, st: Option<&LoginStatus>) -> Value {
@@ -261,8 +331,16 @@ fn setup(h: &dyn Host, who: &Who, v: &Value, rotate: bool, ingress: &str) -> Cli
     };
     let kept = in_vault(&vault);
     let fresh = rotate || !(kept && before.as_ref().is_some_and(|s| s.password_set));
+    let mut aside = None;
     if fresh {
         let pw = new_password();
+        aside = match free_the_name(&vault) {
+            Ok(a) => a,
+            Err(e) => {
+                audit(who, "failed", ingress, json!({ "change": what, "code": e.code }));
+                return no(e.status, e.code, format!("the vault has another secret called {VAULT_NAME}, and it couldn't be renamed: {}", e.hint));
+            }
+        };
         // The vault first: a password is never set that isn't kept.
         let mut req = PutRequest::new(Namespace::User, Scope::server(), VAULT_NAME, Kind::ServerLogin);
         req.mode = PutMode::Upsert;
@@ -272,7 +350,7 @@ fn setup(h: &dyn Host, who: &Who, v: &Value, rotate: bool, ingress: &str) -> Cli
         req.description = format!("This server's login password for the user {user} (sudo asks for it). Set by {}.", k2_core::product_name!());
         if let Err(e) = vault.put(req, SecretBytes::from_slice(pw.as_bytes()), &Actor::Owner) {
             audit(who, "failed", ingress, json!({ "change": what, "code": e.code }));
-            return no(500, e.code, format!("the vault didn't keep the password: {}", e.hint));
+            return no(e.status, e.code, format!("the vault didn't keep the password: {}", e.hint));
         }
         if let Err(e) = h.login(LoginVerb::SetPassword, Some(pw.as_bytes())) {
             audit(who, "failed", ingress, json!({ "change": what, "step": "set-password" }));
@@ -286,12 +364,18 @@ fn setup(h: &dyn Host, who: &Who, v: &Value, rotate: bool, ingress: &str) -> Cli
             return no(502, "sudo_rule_failed", format!("the root helper didn't change the sudo rule: {e}"));
         }
     }
-    audit(who, "ok", ingress, json!({ "change": what, "user": user, "newPassword": fresh, "sudoRule": sudo_rule }));
+    audit(who, "ok", ingress, json!({ "change": what, "user": user, "newPassword": fresh, "sudoRule": sudo_rule, "renamed": aside }));
     let st = login_status(h);
     let mut out = status_json(h, st.as_ref());
     out["ok"] = json!(true);
     out["newPassword"] = json!(fresh);
     out["vaultItem"] = json!(VAULT_NAME);
+    if let Some(name) = aside {
+        out["message"] = json!(format!(
+            "A secret called {VAULT_NAME} was in the vault before. It is called {name} now, with its shares as they were. A password this server's login had before may lie in it; that one no longer works."
+        ));
+        out["renamed"] = json!(name);
+    }
     answer(200, out)
 }
 

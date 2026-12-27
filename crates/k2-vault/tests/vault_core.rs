@@ -95,6 +95,21 @@ fn the_server_login_is_shown_to_the_owner_only() {
     assert_eq!(v.reveal(&plain, &admin, &yes).expect("an ordinary one").expose(), SENTINEL.as_bytes());
 }
 
+/// A destroyed secret's name can be freed where it is; it goes nowhere else.
+#[test]
+fn a_destroyed_secret_only_gets_another_name() {
+    let t = TestDir::new("destroyed-name");
+    let ks = Arc::new(FakeKeyStore::new());
+    let v = open(&t, &ks);
+    let id = put_user(&v, Scope::server(), "GONE", SENTINEL, &["api.stripe.com"], &Actor::Owner).meta.id;
+    let sel = Selector::Id(id);
+    v.destroy(&sel, &Actor::Owner).expect("destroy");
+    assert_eq!(v.rescope(&sel, Scope::workspace("ws1"), None, &Actor::Owner).expect_err("elsewhere").code, "secret_destroyed");
+    assert_eq!(v.rescope(&sel, Scope::server(), Some("GONE_OLD"), &agent("ws1")).expect_err("an agent").code, "rescope_owner_only");
+    v.rescope(&sel, Scope::server(), Some("GONE_OLD"), &Actor::Owner).expect("another name");
+    assert!(put_user(&v, Scope::server(), "GONE", "a-new-one", &["api.stripe.com"], &Actor::Owner).created);
+}
+
 fn origin(u: &str) -> Origin {
     Origin::parse_url(u).expect("url").1
 }

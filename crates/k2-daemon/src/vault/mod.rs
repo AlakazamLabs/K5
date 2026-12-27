@@ -266,6 +266,7 @@ pub fn boot(home: &Path) {
             // VU-B1 (0.46.6): one owner notice for a backup key that was
             // added without a person's confirm. Never removed automatically.
             crate::vault_use_routes::notice_unconfirmed_holders(v);
+            crate::server_login_routes::ask_for_a_new_one(v);
             start_ticker(v.clone());
             proxy::start_once(dir.clone());
             k2_core::log_debug!(

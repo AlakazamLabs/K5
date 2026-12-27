@@ -7,6 +7,9 @@ impl LocalVault {
     /// Effective deliveries for a requester: (delivery, env, file, hosts).
     #[allow(clippy::type_complexity)]
     pub(super) fn effective(&self, conn: &Connection, keys: &Keys, m: &SecretMeta, who: &Requester) -> Result<Vec<(Delivery, Option<String>, Option<String>, Option<Vec<String>>, bool)>> {
+        if !m.kind.grantable() {
+            return Ok(vec![]);
+        }
         let mut out = vec![];
         // Implicit grants: a workspace's own secrets; a chat's own secrets.
         if let Requester::Session { workspace_id, session_id } = who {

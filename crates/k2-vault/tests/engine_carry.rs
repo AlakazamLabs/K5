@@ -201,7 +201,7 @@ fn never_carried_kinds_are_refused_at_seal() {
     let (src, _) = open(&t, "src");
     let (dst, _) = open(&t, "dst");
     let r = dst.carry_recipient().expect("recipient");
-    for kind in ["login_slot", "app_pass", "engine_cred"] {
+    for kind in ["login_slot", "app_pass", "engine_cred", "server_login"] {
         let mut i = item("LOGIN", "k2test_DENY");
         i.kind = kind.into();
         assert_eq!(src.carry_seal(&r, dst.vault_id(), false, vec![i.clone()]).expect_err(kind).code, "never_carried");

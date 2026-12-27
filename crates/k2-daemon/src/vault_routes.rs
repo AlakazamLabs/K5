@@ -3237,7 +3237,10 @@ fn reveal(vault: &LocalVault, c: &VaultCaller, body: &[u8], ingress: &str) -> Re
     let sel = selector(c, &b.sel)?;
     let m = vault.meta(&sel, &c.actor)?;
     let stamp = c.actor.stamp();
-    let proof = match take_proof(vault, c, "reveal", Some(&m.id), b.confirm_token.as_deref()) {
+    // Who may never see it hears that first, and keeps their confirm.
+    let may = k2_vault::policy::can_reveal_secret(&c.actor, m.namespace, m.kind, &m.scope, &m.name, &HumanProof::None);
+    let may = may.or_else(|e| if e.code == "vault_confirm_required" { Ok(()) } else { Err(e) });
+    let proof = match may.and_then(|()| take_proof(vault, c, "reveal", Some(&m.id), b.confirm_token.as_deref())) {
         Ok(p) => p,
         Err(e) => {
             crate::vault::auth_audit("vault-reveal", &stamp, &format!("deny {}: {}", m.name, e.code), ingress);
