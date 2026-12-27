@@ -170,7 +170,7 @@ describe('the New file column: the people mark', () => {
       cores: [
         core('markdown', true, [{ id: 'markdown', on: true }]),
         core('text', true, [{ id: 'plain', on: true }, { id: 'tables', on: false }, { id: 'code', on: true }, { id: 'data', on: false }]),
-        core('cad', true, []),
+        core('cad', true, [{ id: 'dwg', on: true }]), // a list without this kind's row (an empty list is Board's: the core decides)
       ],
     }
     renderInPrimaryRoom(<TabBar cwd="/ws" groupIndex={0} />)

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DOC_KINDS, PRODUCT_SEARCH_WORDS, docKind, findDocKinds, newExtension, productNamesOf } from './doc-kinds'
+import { DOC_KINDS, PRODUCT_SEARCH_WORDS, docKind, findDocKinds, newExtension, opensMultiplayer, productNamesOf } from './doc-kinds'
 import { TEMPLATE_PINS } from './template-bytes'
 
 /** A kind's template, by its path under lib/templates/ (text ones in text/). */
@@ -103,5 +103,19 @@ describe('the kinds list', () => {
       resolve(__dirname, 'blank-file.ts'),
     ]
     for (const f of files) expect(readFileSync(f, 'utf8'), f).not.toMatch(/pptx|slides/i)
+  })
+})
+
+describe('opensMultiplayer with the file-types feature', () => {
+  const board = DOC_KINDS.find((k) => k.fileType.core === 'board')!
+  const cores = (on: boolean, types: Array<{ id: string; on: boolean }> | null) =>
+    ({ canChange: true, boardFilePreview: true, saves: null, later: [], cores: [{ id: board.fileType.core, name: 'Board', status: 'beta', description: '', view: 'garden', on, open: { files: 0, participants: 0, paths: [] }, lastChange: null, types: types?.map((t) => ({ ...t, name: t.id, extensions: [] })) ?? null }] }) as never
+  it('guard: a core with no types of its own (Board) follows its own switch', () => {
+    expect(opensMultiplayer(board, cores(true, []), true)).toBe(true)
+    expect(opensMultiplayer(board, cores(false, []), true)).toBe(false)
+  })
+  it('guard: a core with types: the kind’s own switch counts too', () => {
+    expect(opensMultiplayer(board, cores(true, [{ id: board.fileType.type, on: false }]), true)).toBe(false)
+    expect(opensMultiplayer(board, cores(true, [{ id: board.fileType.type, on: true }]), true)).toBe(true)
   })
 })

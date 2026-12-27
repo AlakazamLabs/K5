@@ -158,12 +158,13 @@ export function coreMissingLine(kind: DocKind): string {
 
 /** Does a new file of `kind` open in multiplayer on this server? With the
  *  file-types feature, the core's switch and the type's own both have to be
- *  on (no core row or no type row: no). Without it, the core's switch alone
- *  decides. While the cores aren't known (loading, failed): no. */
+ *  on (no core row or no type row: no). A core with no types of its own (an
+ *  empty list, Board) follows its own switch. Without the feature, the core's
+ *  switch alone decides. While the cores aren't known (loading, failed): no. */
 export function opensMultiplayer(kind: DocKind, cores: DocCores | null, typesFeature: boolean): boolean {
   if (!cores) return false
   const core = cores.cores.find((c) => c.id === kind.fileType.core)
   if (!core || !core.on) return false
-  if (!typesFeature) return true
+  if (!typesFeature || core.types?.length === 0) return true
   return core.types?.find((t) => t.id === kind.fileType.type)?.on === true
 }
