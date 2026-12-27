@@ -5,10 +5,8 @@
 //! arguments: `cli/k2` and the binary must send the same request (or
 //! none) and print the same page with the same exit.
 //!
-//! With no `python3` the binary's probe reads the daemon's answer itself,
-//! so one row answers otherwise there, on purpose: a `PYTHON*` setting
-//! the binary doesn't follow (no Python reads the answer, so it doesn't
-//! count). It reads the daemon's "on" as on ([`check_without_python3`]).
+//! With no `python3` the binary's probe reads the daemon's answer itself:
+//! every row prints what it prints with one (the rig's third run).
 //!
 //! The daily tier of the help asks the feedback probe first
 //! (`_sf_agents_off_here`, [`k5_cli::feedback_optin`]): its rows
@@ -28,7 +26,7 @@
 
 use super::parity::{
     case, dead_port, heal, healed_on_disk, ok, owner_and_port, with_passport, Case, Compare,
-    NoPython3, Rig, GARBAGE, PORT, REFUSED,
+    Rig, GARBAGE, PORT, REFUSED,
 };
 use super::stub::Reply;
 use std::time::Duration;
@@ -482,68 +480,4 @@ pub fn study_rows(
         ));
     }
     all
-}
-
-/// [`check_without_python3`] for [`study_rows`].
-pub fn check_study_without_python3(
-    rig: &Rig,
-    args: &'static [&'static str],
-    on_code: i32,
-    off_code: i32,
-    after_on: bool,
-) {
-    own_without_python3(
-        rig,
-        args,
-        on_code,
-        study_rows(rig, args, on_code, off_code, after_on),
-    );
-}
-
-/// The rows that answer otherwise with no `python3` ([`NoPython3::Own`]):
-/// the binary sends what the row says and prints the page as it does for
-/// "on, on the cell socket" with `python3`, the daemon's "on" read as on.
-pub fn check_without_python3(
-    rig: &Rig,
-    args: &'static [&'static str],
-    on_code: i32,
-    off_code: i32,
-) {
-    own_without_python3(rig, args, on_code, rows(rig, args, on_code, off_code));
-}
-
-/// [`check_without_python3`] for [`daily_rows`].
-pub fn check_daily_without_python3(
-    rig: &Rig,
-    args: &'static [&'static str],
-    on_code: i32,
-    off_code: i32,
-) {
-    own_without_python3(rig, args, on_code, daily_rows(rig, args, on_code, off_code));
-}
-
-fn own_without_python3(rig: &Rig, args: &'static [&'static str], on_code: i32, all: Vec<Case>) {
-    let on = all
-        .iter()
-        .find(|c| c.name == "on, on the cell socket")
-        .expect("the row with cards on");
-    let (want, _) = rig.binary(on, false);
-    assert_eq!(want.code, Some(on_code), "{args:?}: {want:?}");
-    let own: Vec<&Case> = all
-        .iter()
-        .filter(|c| c.no_python3 == NoPython3::Own)
-        .collect();
-    assert_eq!(own.len(), 1, "{args:?}: the rows that differ");
-    for c in own {
-        let (got, log) = rig.binary(c, true);
-        let name = c.name;
-        println!("== {name} {args:?} (no python3)\n-- rust: {got:?}");
-        assert_eq!(rig.stub().left(), 0, "{name}: answers left unused");
-        assert_eq!(log.len(), c.requests, "{name}: the requests {log:?}");
-        assert_eq!(
-            (got.code, got.stdout.as_str(), got.stderr.as_str()),
-            (want.code, want.stdout.as_str(), want.stderr.as_str()),
-            "{name} {args:?}: with no python3, the page with cards on"
-        );
-    }
 }

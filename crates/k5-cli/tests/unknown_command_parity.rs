@@ -62,14 +62,6 @@ per_form! {
     the_unknown_command_with_a_passport_upper = 3,
 }
 
-#[test]
-fn the_unknown_command_reads_the_daemon_itself_without_python3() {
-    for (verb, args, tag) in FORMS {
-        let rig = Rig::new(verb, tag);
-        common::cards::check_daily_without_python3(&rig, args, 1, 1);
-    }
-}
-
 /// The rows with no passport, for a form whose bash exit is `code` where
 /// it gets past the gates.
 fn plain_rows(args: &'static [&'static str], code: i32) -> Vec<Case> {

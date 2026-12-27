@@ -17,8 +17,7 @@
 //! without the block). With no `python3` the binary reads the answer
 //! itself (K2's ruling; `scripts/cli-parity.sh`'s named difference
 //! `feedback-optin-without-python3`): every row prints what it prints
-//! with one (the rig's third run), and the rows that differ there on
-//! purpose are checked on their own.
+//! with one (the rig's third run).
 
 #![cfg(unix)]
 
@@ -26,7 +25,7 @@ mod common;
 
 use common::cards;
 use common::parity::{
-    case, dead_port, ok, owner_and_port, with_passport, Case, NoPython3, Rig, PASSPORT,
+    case, dead_port, ok, owner_and_port, with_passport, Case, Rig, PASSPORT,
     PORT, REFUSED,
 };
 use common::stub::Reply;
@@ -353,38 +352,4 @@ per_form! {
     the_opt_in_with_a_passport_json = 8,
     the_opt_in_with_a_passport_study = 9,
     the_opt_in_with_a_passport_study_json = 10,
-}
-
-/// The rows that answer otherwise with no `python3`
-/// ([`NoPython3::Own`]): the binary sends what the row says and prints
-/// the hidden page, as on the cell socket with `python3`.
-#[test]
-fn the_opt_in_reads_the_daemon_itself_without_python3() {
-    for (verb, args, tag, daily) in FORMS {
-        let rig = Rig::new(verb, &format!("{tag}-nopy"));
-        let all = rows(args, daily);
-        let hidden = all
-            .iter()
-            .find(|c| c.name == HIDDEN_ON_THE_CELL)
-            .expect("the hidden row");
-        let (want, _) = rig.binary(hidden, false);
-        assert_eq!(want.code, Some(0), "{args:?}: {want:?}");
-        let own: Vec<&Case> = all
-            .iter()
-            .filter(|c| c.no_python3 == NoPython3::Own)
-            .collect();
-        assert_eq!(own.len(), 1, "{args:?}: the rows that differ");
-        for c in own {
-            let (got, log) = rig.binary(c, true);
-            let name = c.name;
-            println!("== {name} {args:?} (no python3)\n-- rust: {got:?}");
-            assert_eq!(rig.stub().left(), 0, "{name}: answers left unused");
-            assert_eq!(log.len(), c.requests, "{name}: the requests {log:?}");
-            assert_eq!(
-                (got.code, got.stdout.as_str(), got.stderr.as_str()),
-                (want.code, want.stdout.as_str(), want.stderr.as_str()),
-                "{name} {args:?}: with no python3, the hidden page"
-            );
-        }
-    }
 }

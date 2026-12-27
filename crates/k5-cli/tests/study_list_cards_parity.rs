@@ -81,22 +81,6 @@ fn the_list_as_json_without_a_passport() {
     }
 }
 
-#[test]
-fn the_list_and_usage_read_the_daemon_itself_without_python3() {
-    let rig = Rig::new("study", "list-nopy");
-    for args in [
-        &[][..],
-        &["list"],
-        &["--help"],
-        &["-h"],
-        &["errors", "--help"],
-        &["--json"],
-        &["list", "--json"],
-    ] {
-        common::cards::check_study_without_python3(&rig, args, 0, 0, true);
-    }
-}
-
 /// Under a Latin-1 setting where the shell has python3: the list and a
 /// page as JSON, the shell's Python reading the page byte by byte (each
 /// byte past 0x7f its own `\u00XX`), and the cards probe with a

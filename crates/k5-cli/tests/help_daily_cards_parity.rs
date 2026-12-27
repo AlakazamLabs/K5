@@ -110,11 +110,3 @@ fn the_tier_without_a_passport() {
         }
     }
 }
-
-#[test]
-fn the_tier_reads_the_daemon_itself_without_python3() {
-    for (verb, args, tag) in FORMS {
-        let rig = Rig::new(verb, tag);
-        common::cards::check_daily_without_python3(&rig, args, 0, 0);
-    }
-}
