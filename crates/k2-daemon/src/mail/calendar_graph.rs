@@ -303,19 +303,44 @@ impl GraphCalendar {
     /// Which calendar an event is on: `primary` for the mailbox's default
     /// calendar, else the Graph calendar id (the opt-in mask on a
     /// `calendar-read` link). `None` = no such event. Another person's default
-    /// calendar isn't the primary.
+    /// calendar isn't the primary, and neither is one whose owner can't be told.
     pub fn calendar_of_event(&self, address: &str, id: &str) -> Result<Option<String>, CalErr> {
         let Some(c) = self.event_calendar(id)? else { return Ok(None) };
-        let default = c.get("isDefaultCalendar").and_then(Value::as_bool) == Some(true)
-            && calendar_owner(&c).is_none_or(|o| o.eq_ignore_ascii_case(address.trim()));
+        let primary = is_default(&c) && matches!(self.own_names(address, &c, &mut None), Ok(Some(_)));
         let cid = c.get("id").and_then(Value::as_str).map(str::to_string);
-        Ok(if default { Some(crate::mail::calendar_link::PRIMARY.to_string()) } else { cid })
+        Ok(if primary { Some(crate::mail::calendar_link::PRIMARY.to_string()) } else { cid })
+    }
+
+    /// Is this calendar (`id`, `owner`) the mailbox's own? The one answer for
+    /// the list, the mask of a read-only link and every write. `Some` = yes,
+    /// with the names besides `address` that mean the mailbox; `None` = no, or
+    /// it can't be told. Graph's `isDefaultCalendar` isn't asked: on a calendar
+    /// somebody shared it can speak of theirs.
+    ///
+    /// `mine` keeps the answer of [`Self::my_calendar`], which is asked only for
+    /// a calendar that doesn't name `address` as its owner.
+    fn own_names(&self, address: &str, c: &Value, mine: &mut Option<MyCalendar>) -> Result<Option<Vec<String>>, CalErr> {
+        let owner = calendar_owner(c);
+        let person = owner.as_deref().map_or(CalendarOwner::Unknown, CalendarOwner::Person);
+        if is_own_calendar(address, person) {
+            return Ok(Some(Vec::new()));
+        }
+        // Another address of the same mailbox, or no owner in the answer:
+        // compared with the mailbox's own default calendar.
+        if mine.is_none() {
+            *mine = Some(self.my_calendar()?);
+        }
+        let (my_id, me) = mine.clone().unwrap_or_default();
+        let Some(me) = me else { return Ok(None) };
+        let same = owner.is_none() && my_id.is_some() && c.get("id").and_then(Value::as_str) == my_id.as_deref();
+        let person = if same { CalendarOwner::Primary } else { person };
+        Ok(is_own_calendar(&me, person).then(|| vec![me]))
     }
 
     /// The mailbox's own default calendar: `(id, owner's address)`. Graph
     /// answers `/me/calendar` for the signed-in mailbox only, so its owner is
     /// the mailbox, also when it was linked under another of its addresses.
-    fn my_calendar(&self) -> Result<(Option<String>, Option<String>), CalErr> {
+    fn my_calendar(&self) -> Result<MyCalendar, CalErr> {
         let url = graph::with_query(&Self::url("/me/calendar"), &[("$select", "id,owner".to_string())]);
         let v = self.json(self.req(GraphMethod::Get, &url, None)?, "own calendar")?;
         Ok((v.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string), calendar_owner(&v)))
@@ -324,11 +349,12 @@ impl GraphCalendar {
     /// The second way to ask, only for when an event's calendar wasn't named:
     /// is the event there below the mailbox's own default calendar? `Some` =
     /// yes, with the mailbox's main address. No or no answer = `None`. A
-    /// calendar that WAS named is never overruled by this. (Should Graph find
-    /// an event of another calendar here, that person is still its organizer,
-    /// and the draft guard counts them.)
+    /// calendar that WAS named is never overruled by this. Should Graph find an
+    /// event of another calendar here, the draft guard still counts whoever
+    /// organized it, but not when the mailbox itself made the event there.
     ///
-    /// ⚠ LIVE-CHECK with [`Self::event_calendar`].
+    /// ⚠ LIVE-CHECK with [`Self::event_calendar`]: is an event this mailbox made
+    /// on somebody else's calendar a 404 here?
     fn below_my_calendar(&self, id: &str) -> Option<Vec<String>> {
         let url = graph::with_query(
             &Self::url(&format!("/me/calendar/events/{}", graph::path_encode(id))),
@@ -751,17 +777,18 @@ fn calendar_owner(c: &Value) -> Option<String> {
     c.pointer("/owner/address").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())
 }
 
-fn shape_calendar(c: &Value, address: &str, level: Level) -> Value {
-    let named = calendar_owner(c);
-    let own = is_own_calendar(
-        address,
-        match named.as_deref() {
-            Some(o) => CalendarOwner::Person(o),
-            None if c.get("isDefaultCalendar").and_then(Value::as_bool) == Some(true) => CalendarOwner::Primary,
-            None => CalendarOwner::Unknown,
-        },
-    );
-    let owner = if own { json!(named.unwrap_or_else(|| address.to_ascii_lowercase())) } else { json!(named.unwrap_or_else(|| "unknown".into())) };
+/// `/me/calendar`: its id and its owner's address.
+type MyCalendar = (Option<String>, Option<String>);
+
+/// Graph calls it a default calendar: the mailbox's, or that of whoever shared
+/// it. Never enough by itself.
+fn is_default(c: &Value) -> bool {
+    c.get("isDefaultCalendar").and_then(Value::as_bool) == Some(true)
+}
+
+/// `own`: the answer of [`GraphCalendar::own_names`].
+fn shape_calendar(c: &Value, address: &str, own: bool, level: Level) -> Value {
+    let owner = calendar_owner(c).unwrap_or_else(|| if own { address.to_ascii_lowercase() } else { "unknown".into() });
     let can_edit = c.get("canEdit").and_then(Value::as_bool).unwrap_or(false);
     let write = own && can_edit && level >= Level::Draft;
     json!({
@@ -769,7 +796,8 @@ fn shape_calendar(c: &Value, address: &str, level: Level) -> Value {
         "name": c.get("name").and_then(Value::as_str).unwrap_or(""),
         "description": Value::Null,
         "color": c.get("color").cloned().unwrap_or(Value::Null),
-        "isDefault": c.get("isDefaultCalendar").and_then(Value::as_bool).unwrap_or(false),
+        // The primary: always shown on a read-only link, so only ever ours.
+        "isDefault": own && is_default(c),
         "timeZone": Value::Null,
         "owner": owner,
         "shared": !own,
@@ -823,7 +851,20 @@ impl CalendarProvider for GraphCalendar {
     }
 
     fn calendars(&self, g: &LinkedCalInbox) -> Result<Vec<Value>, CalErr> {
-        Ok(self.calendar_list()?.iter().map(|c| shape_calendar(c, &g.address, g.level)).collect())
+        let mut mine = None;
+        let mut out = Vec::new();
+        for c in &self.calendar_list()? {
+            let own = match self.own_names(&g.address, c, &mut mine) {
+                Ok(names) => names.is_some(),
+                // Not told: not ours, and not asked again for every calendar.
+                Err(_) => {
+                    mine = Some(MyCalendar::default());
+                    false
+                }
+            };
+            out.push(shape_calendar(c, &g.address, own, g.level));
+        }
+        Ok(out)
     }
 
     fn view(
@@ -862,21 +903,10 @@ impl CalendarProvider for GraphCalendar {
             Err(e @ (CalErr::Usage(_) | CalErr::Engine(_))) => return self.below_my_calendar(id).map(Some).ok_or(e),
             Err(e) => return Err(e),
         };
-        let owner = calendar_owner(&c);
-        if owner.is_none() && c.get("id").and_then(Value::as_str).is_none_or(str::is_empty) {
+        if calendar_owner(&c).is_none() && c.get("id").and_then(Value::as_str).is_none_or(str::is_empty) {
             return Ok(self.below_my_calendar(id));
         }
-        let person = owner.as_deref().map_or(CalendarOwner::Unknown, CalendarOwner::Person);
-        if is_own_calendar(&g.address, person) {
-            return Ok(Some(Vec::new()));
-        }
-        // Another address of the same mailbox, or no owner in the answer:
-        // compared with the mailbox's own default calendar.
-        let (my_id, me) = self.my_calendar()?;
-        let Some(me) = me else { return Ok(None) };
-        let default = owner.is_none() && my_id.is_some() && c.get("id").and_then(Value::as_str) == my_id.as_deref();
-        let person = if default { CalendarOwner::Primary } else { person };
-        Ok(is_own_calendar(&me, person).then(|| vec![me]))
+        self.own_names(&g.address, &c, &mut None)
     }
 
     fn event(&self, g: &LinkedCalInbox, id: &str, full: bool) -> Result<Option<StoredEvent>, CalErr> {
@@ -1304,6 +1334,11 @@ mod tests {
         serde_json::from_value(v).expect("write body")
     }
 
+    /// `/me/calendar` of our own mailbox.
+    fn my_calendar() -> (u16, Value) {
+        (200, json!({ "id": "C1", "owner": { "address": ME } }))
+    }
+
     fn no_sleep() -> impl FnMut(StdDuration) {
         |_| {}
     }
@@ -1427,7 +1462,7 @@ mod tests {
               "owner": { "address": ME, "name": "Me" } },
         ]});
         // Own + editable: GET calendars, then POST into that calendar.
-        let m = Mock::new(vec![(200, cals.clone()), (201, stored("E1", json!([]), true, ME, "UTC"))]);
+        let m = Mock::new(vec![(200, cals.clone()), my_calendar(), (201, stored("E1", json!([]), true, ME, "UTC"))]);
         let r = create_with(
             &cal(&m),
             &inbox(Level::Draft),
@@ -1436,12 +1471,13 @@ mod tests {
         );
         assert_eq!(ok(&r)["calendarId"], "CAL-own");
         let seen = m.seen();
-        assert_eq!(seen[1].method, GraphMethod::Post);
-        assert_eq!(seen[1].path(), format!("{GRAPH}/me/calendars/CAL-own/events"));
-        assert_eq!(seen[1].body.as_ref().expect("body")["start"]["timeZone"], "UTC");
+        assert_eq!(seen[1].path(), format!("{GRAPH}/me/calendar"));
+        assert_eq!(seen[2].method, GraphMethod::Post);
+        assert_eq!(seen[2].path(), format!("{GRAPH}/me/calendars/CAL-own/events"));
+        assert_eq!(seen[2].body.as_ref().expect("body")["start"]["timeZone"], "UTC");
         // Shared to the mailbox, or read-only: 403, no write.
         for id in ["CAL-shared", "CAL-ro"] {
-            let m = Mock::new(vec![(200, cals.clone())]);
+            let m = Mock::new(vec![(200, cals.clone()), my_calendar()]);
             let r = create_with(
                 &cal(&m),
                 &inbox(Level::Draft),
@@ -1450,10 +1486,10 @@ mod tests {
             );
             assert!(r.status.starts_with("403"), "{id}: {} {}", r.status, r.body);
             assert_eq!(code(&r), "share_rights");
-            assert_eq!(m.seen().len(), 1, "{id}: only the calendar list was read");
+            assert!(m.seen().iter().all(|s| s.method == GraphMethod::Get), "{id}: only reads");
         }
         // Unknown calendar: 404, no write.
-        let m = Mock::new(vec![(200, cals)]);
+        let m = Mock::new(vec![(200, cals), my_calendar()]);
         let r = create_with(
             &cal(&m),
             &inbox(Level::Draft),
@@ -1461,7 +1497,7 @@ mod tests {
                           "start":"2026-10-20T16:00:00Z","end":"2026-10-20T17:00:00Z"})),
         );
         assert!(r.status.starts_with("404"), "{}", r.body);
-        assert_eq!(m.seen().len(), 1);
+        assert!(m.seen().iter().all(|s| s.method == GraphMethod::Get));
     }
 
     // ── update / delete: the STORED event's guard ───────────────────────
@@ -1807,7 +1843,7 @@ mod tests {
               "owner": { "address": "Rosita@Contoso.com" } },
             { "id": "C2", "name": "Boss", "canEdit": true, "owner": { "address": "boss@contoso.com" } },
         ]});
-        let m = Mock::new(vec![(200, cals.clone())]);
+        let m = Mock::new(vec![(200, cals.clone()), my_calendar()]);
         let out = ok(&list_with(&cal(&m), &inbox(Level::Draft)));
         assert_eq!(m.seen()[0].path(), format!("{GRAPH}/me/calendars"));
         let c = out["calendars"].as_array().expect("calendars");
@@ -1818,7 +1854,7 @@ mod tests {
         assert_eq!(c[1]["owner"], "boss@contoso.com");
         assert_eq!(c[1]["rights"]["write"], false, "shared calendars are read-only at draft level");
         // A read grant never writes.
-        let m = Mock::new(vec![(200, cals)]);
+        let m = Mock::new(vec![(200, cals), my_calendar()]);
         let out = ok(&list_with(&cal(&m), &inbox(Level::Read)));
         assert_eq!(out["calendars"][0]["rights"]["write"], false);
     }
@@ -2254,15 +2290,10 @@ mod tests {
     /// default calendar is the primary, anything else must be opted in.
     #[test]
     fn a_read_only_link_masks_events_on_calendars_not_opted_in() {
-        let on_default = json!({ "id": "E1", "calendar": { "id": "AAMkDefault", "isDefaultCalendar": true } });
+        let on_default = json!({ "id": "E1", "calendar": { "id": "AAMkDefault", "isDefaultCalendar": true, "owner": { "address": ME } } });
         let m = Mock::new(vec![(200, on_default), (200, stored("E1", json!([]), true, ME, "UTC"))]);
         ok(&show_with(&cal(&m), &ro(&[], false), "E1", "ev_tok"));
         assert!(m.seen()[0].query()["$expand"].starts_with("calendar("), "{:?}", m.seen()[0].query());
-        // Another person's default calendar isn't our primary.
-        let hers = json!({ "id": "E3", "calendar": { "id": "C-alice", "isDefaultCalendar": true, "owner": { "address": ALICE } } });
-        let m = Mock::new(vec![(200, hers), (200, json!({ "value": [] }))]);
-        let r = show_with(&cal(&m), &ro(&[], false), "E3", "ev_tok");
-        assert_eq!(code(&r), "not_found", "{}", r.body);
         let on_shared = json!({ "id": "E2", "calendar": { "id": "C-shared", "isDefaultCalendar": false } });
         let m = Mock::new(vec![(200, on_shared.clone()), (200, json!({ "value": [] }))]);
         let r = show_with(&cal(&m), &ro(&[], false), "E2", "ev_tok");
@@ -2278,6 +2309,158 @@ mod tests {
         let r = delete_with(&cal(&m), &ro(&[], false), "E1", "ev_tok");
         assert_eq!(body(&r)["error"]["reason"], "read_only_link");
         assert!(m.seen().is_empty());
+    }
+
+    /// A mailbox that answers by address, whatever the order of the questions:
+    /// its own calendars, those of others in the same list, and one event on
+    /// each (event `E-<calendar id>`).
+    struct Tenant {
+        calendars: Vec<Value>,
+        /// `/me/calendar`; `None` = Graph refuses it.
+        mine: Option<Value>,
+        writes: Mutex<Vec<String>>,
+        asked_mine: Mutex<usize>,
+    }
+
+    impl GraphHttp for Tenant {
+        fn send(&self, _: GraphMethod, url: &str, _: Option<&Value>) -> Result<GraphResponse, String> {
+            panic!("graph calls go through send_with: {url}")
+        }
+        fn send_with(&self, method: GraphMethod, url: &str, _: Option<&Value>, _: &[(&'static str, String)]) -> Result<GraphResponse, String> {
+            let path = url.split('?').next().unwrap().strip_prefix(GRAPH).unwrap().to_string();
+            let reply = |status: u16, body: Value| Ok(GraphResponse { status, retry_after: None, body: body.to_string() });
+            let gone = || reply(404, json!({ "error": { "code": "ErrorItemNotFound", "message": "x" } }));
+            let find = |id: &str| self.calendars.iter().find(|c| c["id"] == json!(id)).cloned();
+            let event = |id: &str| stored(&format!("E-{id}"), json!([]), true, ME, "UTC");
+            if method != GraphMethod::Get {
+                self.writes.lock().unwrap().push(format!("{method:?} {path}"));
+                return reply(201, event("new"));
+            }
+            let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            match parts.as_slice() {
+                ["me", "calendars"] => reply(200, json!({ "value": self.calendars })),
+                ["me", "calendar"] => {
+                    *self.asked_mine.lock().unwrap() += 1;
+                    match &self.mine {
+                        Some(c) => reply(200, c.clone()),
+                        None => reply(403, json!({ "error": { "code": "Forbidden", "message": "x" } })),
+                    }
+                }
+                ["me", "calendars", id, "calendarView"] if find(id).is_some() => reply(200, json!({ "value": [event(id)] })),
+                ["me", "events", id] => match id.strip_prefix("E-").and_then(find) {
+                    Some(c) if url.contains("expand=calendar") => reply(200, json!({ "id": id, "calendar": c })),
+                    Some(c) => reply(200, event(c["id"].as_str().unwrap())),
+                    None => gone(),
+                },
+                _ => gone(),
+            }
+        }
+        fn get_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+            panic!("calendars never fetch bytes: {url}")
+        }
+    }
+
+    fn tenant(calendars: Vec<Value>, mine: Option<Value>) -> Arc<Tenant> {
+        Arc::new(Tenant { calendars, mine, writes: Mutex::default(), asked_mine: Mutex::default() })
+    }
+
+    /// The mailbox's own default calendar, one Alice shared (Graph says
+    /// "default" of hers too), and a default one that names no owner.
+    fn three() -> Vec<Value> {
+        vec![
+            json!({ "id": "C1", "name": "Calendar", "canEdit": true, "isDefaultCalendar": true, "owner": { "address": ME } }),
+            json!({ "id": "C-alice", "name": "Alice", "canEdit": true, "isDefaultCalendar": true, "owner": { "address": ALICE } }),
+            json!({ "id": "C2", "name": "Whose", "canEdit": true, "isDefaultCalendar": true }),
+        ]
+    }
+
+    fn ids(list: &Value) -> Vec<&str> {
+        list["calendars"].as_array().expect("calendars").iter().map(|c| c["id"].as_str().unwrap()).collect()
+    }
+
+    /// A read-only link shows its own default calendar and what a person added.
+    /// Somebody else's default calendar, or one nobody can be told for, is
+    /// neither listed, nor read by name, nor shown by one of its events, at any
+    /// of the four doors, until a person adds it.
+    #[test]
+    fn a_read_only_link_shows_nobody_elses_default_calendar() {
+        use crate::mail::calendar_link_routes::calendars_get_with;
+        let window = |c: &str| params(&[("calendar", c), ("start", "2026-10-19T00:00:00Z"), ("end", "2026-10-26T00:00:00Z")]);
+        let now = at("2026-10-17T00:00:00Z");
+        for mine in [Some(my_calendar().1), None] {
+            let t = tenant(three(), mine);
+            let c = GraphCalendar::with_http(t.clone());
+            let none = ro(&[], false);
+            assert_eq!(ids(&ok(&list_with(&c, &none))), ["C1"]);
+            assert_eq!(ids(&ok(&calendars_get_with(&c, &none, false))), ["C1"], "to an agent");
+            let owner = ok(&calendars_get_with(&c, &none, true));
+            let marks: Vec<(bool, bool)> = owner["calendars"].as_array().unwrap().iter().map(|c| (c["primary"] == true, c["optedIn"] == true)).collect();
+            assert_eq!(marks, [(true, true), (false, false), (false, false)], "the owner sees them as not added: {owner}");
+            for other in ["C-alice", "C2"] {
+                assert_eq!(code(&events_with(&c, &none, &window(other), now)), "not_found", "{other}");
+                assert_eq!(code(&show_with(&c, &none, &format!("E-{other}"), "ev_tok")), "not_found", "{other}");
+            }
+            // Its own, by the calendar's id and by an event.
+            assert_eq!(ok(&events_with(&c, &none, &window("C1"), now))["events"].as_array().unwrap().len(), 1);
+            ok(&show_with(&c, &none, "E-C1", "ev_tok"));
+            // Added by a person: shown, and still not the primary.
+            let added = ro(&["C-alice"], false);
+            let list = ok(&list_with(&c, &added));
+            assert_eq!(ids(&list), ["C1", "C-alice"]);
+            assert_eq!((&list["calendars"][1]["isDefault"], &list["calendars"][1]["shared"]), (&json!(false), &json!(true)));
+            ok(&show_with(&c, &added, "E-C-alice", "ev_tok"));
+            assert_eq!(ok(&events_with(&c, &added, &window("C-alice"), now))["events"].as_array().unwrap().len(), 1);
+            assert!(t.writes.lock().unwrap().is_empty());
+        }
+    }
+
+    /// The same calendars on a read-and-write link: a new event goes into our
+    /// own only. When the mailbox's own calendar can't be asked for, the ones
+    /// that name us still are, and the question isn't put once per calendar.
+    #[test]
+    fn a_new_event_never_goes_into_somebody_elses_default_calendar() {
+        for mine in [Some(my_calendar().1), None] {
+            let t = tenant(three(), mine);
+            let c = GraphCalendar::with_http(t.clone());
+            let create = |calendar: &str| {
+                create_with(&c, &inbox(Level::Draft), &write(json!({ "project": "p1", "title": "x", "calendar": calendar,
+                    "start": "2026-10-20T16:00:00Z", "end": "2026-10-20T17:00:00Z" })))
+            };
+            for other in ["C-alice", "C2"] {
+                assert_eq!(code(&create(other)), "share_rights", "{other}");
+            }
+            assert!(t.writes.lock().unwrap().is_empty());
+            assert_eq!(*t.asked_mine.lock().unwrap(), 2, "once per list");
+            ok(&create("C1"));
+            assert_eq!(*t.writes.lock().unwrap(), ["Post /me/calendars/C1/events"]);
+            let list = ok(&list_with(&c, &inbox(Level::Draft)));
+            let of = |k: &str| list["calendars"].as_array().unwrap().iter().map(|c| c[k].clone()).collect::<Vec<_>>();
+            assert_eq!((of("shared"), of("isDefault")), (vec![json!(false), json!(true), json!(true)], vec![json!(true), json!(false), json!(false)]));
+            assert_eq!(of("owner"), [json!(ME), json!(ALICE), json!("unknown")]);
+        }
+    }
+
+    /// Linked under another address of the mailbox, or with no owner named: its
+    /// own calendar is its own in the list and by event as it is for a change.
+    #[test]
+    fn the_own_calendar_is_the_same_one_at_every_door() {
+        const MAIN: &str = "r.main@contoso.com";
+        for owner in [json!({ "address": MAIN }), Value::Null] {
+            let own = json!({ "id": "C1", "name": "Calendar", "canEdit": true, "isDefaultCalendar": true, "owner": owner });
+            let second = json!({ "id": "C9", "name": "Gym", "canEdit": true, "isDefaultCalendar": false, "owner": { "address": MAIN } });
+            let t = tenant(vec![own, second, three().remove(1)], Some(json!({ "id": "C1", "owner": { "address": MAIN } })));
+            let c = GraphCalendar::with_http(t.clone());
+            let list = ok(&list_with(&c, &inbox(Level::Draft)));
+            let writes: Vec<bool> = list["calendars"].as_array().unwrap().iter().map(|c| c["rights"]["write"] == true).collect();
+            assert_eq!(writes, [true, true, false], "{list}");
+            assert_eq!(list["calendars"][0]["isDefault"], true);
+            assert_eq!(c.calendar_of_event(ME, "E-C1").unwrap().as_deref(), Some("primary"));
+            assert_eq!(c.calendar_of_event(ME, "E-C9").unwrap().as_deref(), Some("C9"));
+            assert_eq!(c.calendar_of_event(ME, "E-C-alice").unwrap().as_deref(), Some("C-alice"));
+            for (id, ours) in [("C1", true), ("C9", true), ("C-alice", false)] {
+                assert_eq!(c.own_event(&inbox(Level::Draft), &format!("E-{id}")).unwrap().is_some(), ours, "{id}");
+            }
+        }
     }
 
     #[test]
