@@ -65,8 +65,15 @@ export function useEmptyOnGateChange(
     sgrCancelRef: MutableRefObject<(() => void) | null>
     sgrDragRef: MutableRefObject<unknown>
     pendingInputRef: MutableRefObject<unknown>
+    /** The session the pane shows: words being composed for another never reach it. */
+    sessionId?: string
   },
 ): void {
+  useLayoutEffect(() => {
+    dropComposing(r.composingRef.current)
+    // Only a new session; the ref is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [r.sessionId])
   useLayoutEffect(() => {
     dropComposing(r.composingRef.current)
     if (r.shadowInputRef.current) r.shadowInputRef.current.value = ''

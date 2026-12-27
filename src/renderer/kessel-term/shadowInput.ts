@@ -24,6 +24,23 @@ export function dropComposing(c: Composing): void {
   c.paused = false
 }
 
+/** How a send treats words being composed. Only what puts no text at the prompt and moves no cursor there keeps them
+ *  (wheel notches, pointer movement and the release of a drag reported to the program); everything else ends them. */
+export interface SendOptions {
+  keepsComposing?: true
+}
+export const KEEPS_COMPOSING: SendOptions = { keepsComposing: true }
+
+/** Depth of the sends words being composed make themselves (their guesses, their end, the DELs before them). */
+let ownSends = 0
+
+/** Asked by every send to the terminal. Anything else sent (a key, a paste, a drop, the message box, Clear, a click)
+ *  ends words being composed or paused there, as written: their late guess or end would delete what was just sent. */
+export function otherSend(c: Composing, opts?: SendOptions): void {
+  if (ownSends > 0 || opts?.keepsComposing) return
+  if (c.on || c.paused) dropComposing(c)
+}
+
 /** Held by the system, not a key of the person's: an input method's own keys, and modifiers alone. */
 const notAKey = (e: KeyboardEvent): boolean =>
   e.isComposing || e.keyCode === 229 || ['Process', 'Dead', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Fn'].includes(e.key)
@@ -33,6 +50,15 @@ const drawn = (el: HTMLElement): boolean => typeof el.checkVisibility !== 'funct
 
 /** Returns the cleanup. `send` writes to the terminal; `toBottom` brings its last line into view. */
 export function bindShadowInput(el: HTMLTextAreaElement, composing: Composing, send: (text: string) => void, toBottom: () => void): () => void {
+  // The words' own sends: they never end the words (`otherSend`).
+  const own = (text: string): void => {
+    ownSends++
+    try {
+      send(text)
+    } finally {
+      ownSends--
+    }
+  }
   // The trailing input of a composition that ended after the pane let go
   // of it (an orphan end): its own words, sent by nothing.
   let orphan: string | null = null
@@ -76,8 +102,8 @@ export function bindShadowInput(el: HTMLTextAreaElement, composing: Composing, s
       }
       if (!composing.on) return
       const text = e.data ?? ''
-      if (composing.written > 0) send('\x7f'.repeat(composing.written))
-      if (text.length > 0) send(text)
+      if (composing.written > 0) own('\x7f'.repeat(composing.written))
+      if (text.length > 0) own(text)
       // Characters as seen, not utf-16: one DEL each.
       composing.written = [...text].length
     },
@@ -99,10 +125,10 @@ export function bindShadowInput(el: HTMLTextAreaElement, composing: Composing, s
       }
       composing.on = false
       const committed = e.data ?? ''
-      if (composing.written > 0) send('\x7f'.repeat(composing.written))
+      if (composing.written > 0) own('\x7f'.repeat(composing.written))
       if (committed) {
         toBottom()
-        send(committed)
+        own(committed)
       }
       composing.written = 0
       el.value = ''

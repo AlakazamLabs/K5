@@ -19,6 +19,8 @@ const h = vi.hoisted(() => ({
   sockets: [] as Array<{ sent: string[]; onmessage: ((e: { data: string }) => void) | null }>,
   /** The app window's focus (alt-tab away and back). */
   focus: { on: true, subs: new Set<(s: { isFocused: boolean }) => void>() },
+  /** The message box's way into the terminal (`onInjectInput`), as last drawn. */
+  inject: null as ((data: string) => void) | null,
 }))
 
 vi.mock('@/lib/grid-dial-queue', () => ({
@@ -78,7 +80,12 @@ vi.mock('@/lib/file-drag', () => ({
 }))
 vi.mock('@/lib/handle-remote-drop', () => ({ executeRemoteDrop: vi.fn(async () => undefined) }))
 // A marker in place of the message box, so where one is drawn can be seen.
-vi.mock('@/components/Terminal/TerminalComposeBar', () => ({ TerminalComposeBar: () => <div data-test-compose-bar="" /> }))
+vi.mock('@/components/Terminal/TerminalComposeBar', () => ({
+  TerminalComposeBar: (p: { onInjectInput?: (data: string) => void }) => {
+    h.inject = p.onInjectInput ?? null
+    return <div data-test-compose-bar="" />
+  },
+}))
 vi.mock('@/stores/terminal-settings', () => {
   const state = { fontSize: 13, linkClickMode: 'click', painter: 'dom', openLinksInSplitPane: false }
   return {
@@ -443,7 +450,7 @@ describe('TerminalPane takesInput', () => {
     const sends = [...src.matchAll(/send\(\s*JSON\.stringify\(\s*\{\s*action:\s*['"]input['"]/g)].map((m) => m.index ?? 0)
     expect(sends.length).toBe(2)
     // sendInput asks the gate first.
-    const send = src.indexOf('const sendInput = useCallback((text: string) => {')
+    const send = src.indexOf('const sendInput = useCallback((text: string')
     expect(src.slice(send, send + 200)).toContain('if (!takesInputRef.current) return')
     expect(sends.filter((i) => i > send && i < send + 3000).length).toBe(1)
     // The reconnect's buffered input asks it too.
@@ -598,6 +605,90 @@ describe('TerminalPane takesInput: what began under the gate before', () => {
       await new Promise((r) => setTimeout(r, 30))
     })
     expect(typed()).toEqual([])
+  })
+})
+
+describe('TerminalPane: words being composed, and everything else sent to the terminal', () => {
+  // The clipboard as the module mock has it, whatever an earlier test left queued on it.
+  beforeEach(() => {
+    vi.mocked(readText).mockReset()
+    vi.mocked(readText).mockImplementation(async () => 'echo pasted')
+  })
+  const begin = (f: HTMLTextAreaElement, paused: boolean): void => {
+    act(() => f.focus())
+    fireEvent.compositionStart(f)
+    fireEvent.compositionUpdate(f, { data: 'Hello' })
+    if (!paused) return
+    act(() => {
+      f.blur()
+      f.focus()
+    })
+  }
+  const lateEnd = (f: HTMLTextAreaElement): void => {
+    fireEvent.compositionUpdate(f, { data: 'Hello world' })
+    f.value = 'Hello world'
+    fireEvent.compositionEnd(f, { data: 'Hello world' })
+    fireEvent.input(f, { data: 'Hello world', inputType: 'insertFromComposition' })
+  }
+  const wait = async (): Promise<void> => {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+    })
+  }
+  const others: Array<[string, string, (pane: HTMLElement) => Promise<void>]> = [
+    ['the menu\'s Paste', 'echo pasted', async (pane) => {
+      rightClick(pane)
+      fireEvent.click(row('terminal-paste'))
+      // The clipboard answers asynchronously: the paste is in before anything else happens.
+      await waitFor(() => expect(typed()).toContain('echo pasted'))
+    }],
+    ['a drop', 'dropped', async (pane) => {
+      act(() => {
+        pane.dispatchEvent(new CustomEvent('k2:terminal-write', { detail: { data: 'dropped' } }))
+      })
+    }],
+    ['the message box', 'ls\r', async () => {
+      act(() => h.inject?.('ls\r'))
+    }],
+    ['the menu\'s Clear', '\x0c', async (pane) => {
+      rightClick(pane)
+      fireEvent.click(row('terminal-clear'))
+    }],
+  ]
+  for (const paused of [true, false])
+    for (const [way, text, send] of others)
+      it(`guard: ${way} while the words are ${paused ? 'paused by a refocus' : 'still being composed'}: it stays whole; their late guess and end take nothing back and write nothing`, async () => {
+        const pane = await readyPane(['hello world'], { open: true })
+        const f = field()
+        begin(f, paused)
+        await send(pane)
+        lateEnd(f)
+        await wait()
+        expect(typed()).toEqual(['Hello', text])
+      })
+
+  it('guard: the wheel and the pointer moving in between: the sentence whole and once', async () => {
+    const pane = await readyPane(['hello world'], { mouseReport: true, open: true })
+    const f = field()
+    begin(f, false)
+    const target = pane.querySelector('[data-abs-row="0"]') as Element
+    fireEvent.wheel(target, { deltaY: 400, clientX: 20, clientY: 20 })
+    flushAnimationFrames()
+    fireEvent.mouseMove(target, { clientX: 40, clientY: 20 })
+    lateEnd(f)
+    const notches = typed().filter((t) => t.startsWith('\x1b[<65;'))
+    expect(notches.length).toBeGreaterThan(0)
+    expect(typed().filter((t) => !t.startsWith('\x1b['))).toEqual(['Hello', '\x7f'.repeat(5), 'Hello world', '\x7f'.repeat(11), 'Hello world'])
+  })
+
+  it('guard: a press reported to the program (it can move the cursor): the words end as written', async () => {
+    const pane = await readyPane(['hello world'], { mouseReport: true, open: true })
+    const f = field()
+    begin(f, false)
+    const target = pane.querySelector('[data-abs-row="0"]') as Element
+    fireEvent.mouseDown(target, { button: 0, clientX: 20, clientY: 20 })
+    lateEnd(f)
+    expect(typed().filter((t) => t.includes('\x7f') || t.includes('world'))).toEqual([])
   })
 })
 

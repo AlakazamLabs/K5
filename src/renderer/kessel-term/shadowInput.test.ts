@@ -1,14 +1,23 @@
 // @vitest-environment jsdom
 // Dictation and composed words into a terminal, and what a switch to another agent in the middle leaves behind.
+import { readFileSync } from 'fs'
+import { dirname, join } from 'path'
+import { fileURLToPath } from 'url'
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { guardOffWindowChats, PARKED_ATTR } from '@/lib/off-window-chat'
-import { bindShadowInput, dropComposing, notComposing, type Composing } from './shadowInput'
+import { useEmptyOnGateChange } from './input-gate'
+import { bindShadowInput, dropComposing, KEEPS_COMPOSING, notComposing, otherSend, type Composing } from './shadowInput'
 
 let el: HTMLTextAreaElement
 let chat: HTMLElement
 let sent: string[]
 let composing: Composing
 let undo: (() => void)[]
+const send = (t: string): void => {
+  otherSend(composing)
+  sent.push(t)
+}
 
 beforeEach(() => {
   document.body.innerHTML = '<div id="chat"><textarea data-k2-shadow-input></textarea></div><textarea id="other"></textarea>'
@@ -16,7 +25,8 @@ beforeEach(() => {
   el = chat.querySelector('textarea')!
   sent = []
   composing = notComposing()
-  undo = [guardOffWindowChats(), bindShadowInput(el, composing, (t) => void sent.push(t), () => {})]
+  // As the pane's own send: every send asks `otherSend` first, the composition's own too.
+  undo = [guardOffWindowChats(), bindShadowInput(el, composing, send, () => {})]
   el.focus()
 })
 afterEach(() => undo.forEach((f) => f()))
@@ -240,4 +250,49 @@ it('guard: the chat leaves the screen while paused: what was written stays, the 
   el.focus()
   say('compositionend', 'hello world')
   expect(sent).toEqual(['hello'])
+})
+
+it('guard: another send in the pause (a paste, a drop, a command from a button): the late end deletes none of it', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  refocus()
+  send('pasted text')
+  say('compositionupdate', 'Hello world')
+  say('compositionend', 'Hello world')
+  input('Hello world', 'insertFromComposition')
+  expect(sent).toEqual(['Hello', 'pasted text'])
+  expect(prompt()).toBe('Hellopasted text')
+})
+
+it('guard: words being composed for one session never reach the next one in the same pane', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  const ref = <T,>(current: T): { current: T } => ({ current })
+  const refs = { composingRef: ref(composing), shadowInputRef: ref<HTMLTextAreaElement | null>(el), mouseWheelAccumRef: ref(0), mouseWheelRafRef: ref<number | null>(null), sgrCancelRef: ref<(() => void) | null>(null), sgrDragRef: ref<unknown>(null), pendingInputRef: ref<unknown>(null) }
+  const { rerender } = renderHook(({ sessionId }) => useEmptyOnGateChange(true, { ...refs, sessionId }), { initialProps: { sessionId: 's1' } })
+  // Begun under the first session (mounting the pane drops what came before it).
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  act(() => rerender({ sessionId: 's1' }))
+  expect(composing).toEqual({ on: true, written: 5, paused: false })
+  act(() => rerender({ sessionId: 's2' }))
+  expect(composing).toEqual({ on: false, written: 0, paused: false })
+  sent = []
+  say('compositionupdate', 'Hello world')
+  say('compositionend', 'Hello world')
+  expect(sent).toEqual([])
+})
+
+it('guard: what may keep words being composed: only the wheel, pointer movement and the release of a drag, and only by saying so', () => {
+  const pane = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'TerminalPane.tsx'), 'utf8')
+  const keeps = pane.split('\n').filter((l) => l.includes('KEEPS_COMPOSING') && !l.startsWith('import'))
+  expect(keeps.map((l) => (/'motion'/.test(l) ? 'motion' : /'release'/.test(l) ? 'release' : /seq\.repeat\(ticks\)/.test(l) ? 'wheel' : l.trim()))).toEqual(['motion', 'release', 'wheel'])
+  expect(pane).not.toMatch(/keepsComposing/)
+  // And it keeps them: nothing else ends them by saying so.
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  otherSend(composing, KEEPS_COMPOSING)
+  expect(composing.on).toBe(true)
+  otherSend(composing)
+  expect(composing.on).toBe(false)
 })

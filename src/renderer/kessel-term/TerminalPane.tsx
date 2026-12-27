@@ -199,7 +199,7 @@ import { focusTerminalShadowIfSafe } from './terminal-focus'
 import { useAskWhenEmpty, useClaimFollowsChoice, useClaimOnChoice, useEmptyOnGateChange, useInputGateRefs, wantsClaim } from './input-gate'
 import { ShutPicture } from './ShutPicture'
 import { fitShutPicture, PassivePill } from './PassivePill'
-import { bindShadowInput, notComposing } from './shadowInput'
+import { bindShadowInput, KEEPS_COMPOSING, notComposing, otherSend, type SendOptions } from './shadowInput'
 import { sameBox } from '../lib/raf-coalesce'
 import {
   contentBoxSize,
@@ -2987,7 +2987,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   const lastClaimInteractionRef = useRef(Number.NEGATIVE_INFINITY)
 
   // ── Send input / resize ───────────────────────────────────────
-  const sendInput = useCallback((text: string) => {
+  const sendInput = useCallback((text: string, opts?: SendOptions) => {
     // The gate (`takesInput`): nothing of the person's reaches the session.
     if (!takesInputRef.current) return
     // S5 — viewer mode sends nothing (advisory; the daemon gate is
@@ -2998,6 +2998,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       setReadOnlyHint(true)
       return
     }
+    otherSend(composingRef.current, opts)
     // Typing auto-claims server-side (the daemon's Input handler flips
     // `active_subscriber`), so keep the CLIENT's controller mirror
     // truthful: real input is a deliberate interaction — stamp it and
@@ -3925,9 +3926,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       drag.lastCol = pending.col
       drag.lastRow = pending.row
       sgrPendingMotionRef.current = null
-      sendInput(
-        encodeSgrMouse(drag.button, 'motion', pending.ctrl, pending.col, pending.row),
-      )
+      sendInput(encodeSgrMouse(drag.button, 'motion', pending.ctrl, pending.col, pending.row), KEEPS_COMPOSING)
     }
 
     const onDragMove = (ev: MouseEvent): void => {
@@ -3961,9 +3960,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         col: drag.lastCol,
         row: drag.lastRow,
       }
-      sendInput(
-        encodeSgrMouse(drag.button, 'release', ev.ctrlKey, cell.col, cell.row),
-      )
+      sendInput(encodeSgrMouse(drag.button, 'release', ev.ctrlKey, cell.col, cell.row), KEEPS_COMPOSING)
       window.removeEventListener('mousemove', onDragMove)
       window.removeEventListener('mouseup', onDragUp)
     }
@@ -4819,7 +4816,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   const mouseWheelRafRef = useRef<number | null>(null)
   // The gate changed: what began under it before is emptied; the size let
   // go: one claim with this pane's size (input-gate.ts).
-  useEmptyOnGateChange(takesInput, { composingRef, shadowInputRef, mouseWheelAccumRef, mouseWheelRafRef, sgrCancelRef, sgrDragRef, pendingInputRef })
+  useEmptyOnGateChange(takesInput, { composingRef, shadowInputRef, mouseWheelAccumRef, mouseWheelRafRef, sgrCancelRef, sgrDragRef, pendingInputRef, sessionId: phaseSessionId })
   // A claim made afresh: another viewer may hold it by now, and it is no
   // remount's (whose first send would adopt the session's last claim).
   const claimAfresh = (): void => {
@@ -4869,7 +4866,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       const btn = accum < 0 ? 64 : 65
       const { col: c, row: r } = mouseWheelPosRef.current
       const seq = `\x1b[<${btn};${c};${r}M`
-      sendInput(seq.repeat(ticks))
+      sendInput(seq.repeat(ticks), KEEPS_COMPOSING)
       if (import.meta.env.DEV) scrollFlushCountRef.current++
       // Remainder is < notchPx by construction — no re-flush loop;
       // the next wheel event schedules the next flush.
