@@ -19,8 +19,8 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { clearDraft, getDraft, putDraft, type Draft } from './drafts'
 import { merge3, type KeptPair } from './merge3'
 import { saveNoticeView, type SaveActionId, type SaveNotice, type SaveNoticeView } from './notices'
-import { canAutosave, INITIAL_SAVE, saveReducer, saveStatus, type SaveState, type SaveStatus } from './reducer'
-import { EVERY_NAME_TAKEN, saveCopyBeside } from './save-copy'
+import { canAutosave, copyStatus, INITIAL_SAVE, saveReducer, saveStatus, type SaveState, type SaveStatus } from './reducer'
+import { EVERY_NAME_TAKEN, nameOf, saveCopyBeside } from './save-copy'
 import { failureReason, writeChecked } from './write'
 
 /** Typing stops this long before autosave writes. */
@@ -45,6 +45,8 @@ export interface SaveModelOptions {
   setText: (text: string | null) => void
   /** The file's text changed (a save landed, or a merge read it). */
   setBase: (text: string) => void
+  /** Open a file in its own tab. */
+  openFile?: (path: string) => void
 }
 
 export interface MergeRecord {
@@ -109,6 +111,8 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
   const restoredFrom = useRef<string | null>(null)
   /** Use their version's Undo: the buffer it replaced. */
   const replaced = useRef<string | null>(null)
+  /** The last copy, and the text it holds. */
+  const [copy, setCopy] = useState<{ path: string; text: string } | null>(null)
   const heldRef = useRef<Held | null>(null)
   const host = o.scope.hostKey
 
@@ -125,6 +129,7 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
     const base = live.current.base
     if (!stateRef.current.dirty && text === base && !absentRef.current) return
     inFlight.current = true
+    setCopy(null)
     dispatch({ type: 'save' })
     try {
       if (saveNew) {
@@ -256,8 +261,9 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
     const { scope, filePath, text } = live.current
     const held = heldRef.current !== null
     try {
-      const name = await saveCopyBeside(scope, filePath, text)
-      setNotice(name !== null ? { kind: 'copied', name, held } : { kind: 'copy-failed', reason: EVERY_NAME_TAKEN, held })
+      const path = await saveCopyBeside(scope, filePath, text)
+      setCopy(path !== null ? { path, text } : null)
+      setNotice(path !== null ? { kind: 'copied', name: nameOf(path), held } : { kind: 'copy-failed', reason: EVERY_NAME_TAKEN, held })
     } catch (err) {
       if (isHostSwitchedError(err)) return
       setNotice({ kind: 'copy-failed', reason: failureReason(err), held })
@@ -274,6 +280,9 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
           return
         case 'save-copy':
           void saveCopy()
+          return
+        case 'open-copy':
+          if (copy) cur.openFile?.(copy.path)
           return
         case 'save-again':
           absentRef.current = true
@@ -344,7 +353,7 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
           setMerge(null)
       }
     },
-    [save, saveCopy, merge],
+    [save, saveCopy, merge, copy],
   )
 
   const saveNow = useCallback((): void => {
@@ -361,10 +370,11 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
   }, [save])
 
   const fileName = o.filePath.split('/').pop() || o.filePath
+  const view = notice ? saveNoticeView(notice, fileName) : null
   return {
     state,
-    status: saveStatus(state, { locked: o.locked, merged: notice?.kind === 'merged' }),
-    notice: notice ? saveNoticeView(notice, fileName) : null,
+    status: copyStatus(saveStatus(state, { locked: o.locked, merged: notice?.kind === 'merged' }), copy !== null && copy.text === o.text),
+    notice: view && (o.openFile ? view : { ...view, actions: view.actions.filter((a) => a.id !== 'open-copy') }),
     noticeKind: notice?.kind ?? null,
     onAction,
     saveNow,

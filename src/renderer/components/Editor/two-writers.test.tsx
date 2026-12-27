@@ -20,6 +20,7 @@ import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { getDraft, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { restoreDraft } from '@/lib/editor/save-model/useSaveModel'
 import { leaveWrite, sha256Hex } from '@/lib/editor/save-model/write'
+import { RoomProvider } from '@/components/Room/RoomContext'
 import { EditorFile } from './EditorFile'
 
 const scope = { hostKey: 'local', connectionKey: 'local' } as never
@@ -34,6 +35,7 @@ const disk = new Map<string, string>()
 /** Holds the next write's answer until it's called. */
 let gate: Promise<void> | null = null
 let offline = false
+const openFileAsTab = vi.fn()
 
 async function server(_scope: unknown, route: string, body: { path: string; content: string; expect?: string }): Promise<unknown> {
   if (route !== 'fs/write-file') throw new Error(`unexpected route ${route}`)
@@ -83,7 +85,7 @@ const idle = (): Promise<void> => act(async () => void (await new Promise((r) =>
 
 /** Mine is typed, theirs lands first, and my save merges. */
 async function meet(): Promise<void> {
-  render(<Pane initial={START} />)
+  render(<RoomProvider room={{ tabs: { getState: () => ({ openFileAsTab }) } } as never}><Pane initial={START} /></RoomProvider>)
   type(MINE)
   disk.set(PATH, THEIRS)
   cmdS()
@@ -104,6 +106,7 @@ beforeEach(() => {
   disk.set(PATH, START)
   gate = null
   offline = false
+  openFileAsTab.mockReset()
   post.mockReset()
   post.mockImplementation(server)
 })
@@ -251,10 +254,18 @@ describe('the choices after Undo their save', () => {
     click('save-copy')
     await waitFor(() => expect(disk.get(COPY)).toBe(MINE))
     await waitFor(() => expect(kind()).toBe('copied'))
-    expect([...bar().querySelectorAll('[data-action]')].map((b) => b.getAttribute('data-action'))).toEqual(['redo-merge', 'replace-theirs'])
-    expect(new Set([...bar().querySelectorAll('[data-action]')].map((b) => b.className)).size).toBe(1)
+    expect([...bar().querySelectorAll('[data-action]')].map((b) => b.getAttribute('data-action'))).toEqual(['open-copy', 'redo-merge', 'replace-theirs'])
+    // The bottom line says the text is safe, in the calm tone, while it is the copy's text; the file's mark stays.
+    expect(word()).toBe('Saved as a copy')
+    expect(document.querySelector('.ed-status [data-tone]')?.getAttribute('data-tone')).toBe('ok')
+    expect(screen.getByTestId('editor-file').hasAttribute('data-dirty')).toBe(true)
+    click('open-copy')
+    expect(openFileAsTab.mock.calls).toEqual([[COPY]])
+    expect(ta().value).toBe(MINE)
     await idle()
     expect(disk.get(PATH)).toBe(THEIRS)
+    type(`${MINE}more\n`)
+    expect(word()).toBe('Not saved: the file still has their save')
   })
 
   it('guard: a copy that fails offers no Retry that would write over theirs', async () => {

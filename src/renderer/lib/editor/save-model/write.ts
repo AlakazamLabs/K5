@@ -139,9 +139,9 @@ export function failureReason(err: unknown): string {
 
 /** What to do after the second failure, for the bar's muted line. */
 export function failureHint(reason: string): string {
-  if (reason === 'the drive is full') return 'Free up some space, then try again. Your words stay here.'
-  if (reason === `${PRODUCT_NAME} isn’t allowed to write it`) return 'Check who can write the file, or save a copy. Your words stay here.'
-  if (reason === 'the drive is read-only') return 'Save a copy somewhere you can write. Your words stay here.'
-  if (reason.startsWith('the server')) return 'Check the connection, then try again. Your words stay here.'
-  return 'Try again, or save a copy. Your words stay here.'
+  if (reason === 'the drive is full') return 'Free up some space, then try again. Your text stays here.'
+  if (reason === `${PRODUCT_NAME} isn’t allowed to write it`) return 'Check who can write the file, or save a copy. Your text stays here.'
+  if (reason === 'the drive is read-only') return 'Save a copy somewhere you can write. Your text stays here.'
+  if (reason.startsWith('the server')) return 'Check the connection, then try again. Your text stays here.'
+  return 'Try again, or save a copy. Your text stays here.'
 }

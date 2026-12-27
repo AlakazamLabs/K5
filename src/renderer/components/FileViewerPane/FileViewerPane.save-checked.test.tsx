@@ -95,6 +95,13 @@ const press = async (name: string): Promise<void> => {
   await settle()
 }
 const modified = (): boolean => screen.queryByText('Modified') !== null
+/** The bar's choices in order, and the highlighted one. */
+const choices = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[data-testid="file-viewer-save-notice"] [data-action]')]
+const buttons = (): (string | null)[] => choices().map((b) => b.textContent)
+const highlighted = (): (string | null)[] => {
+  const plain = choices().at(-1)?.className
+  return choices().filter((b) => b.className !== plain).map((b) => b.textContent)
+}
 const bar = (): string => screen.queryByTestId('file-viewer-save-notice')?.textContent ?? ''
 
 beforeEach(() => {
@@ -168,7 +175,8 @@ describe('Save in the usual viewer', () => {
       await cmdS()
       expect(sent).toHaveLength(1)
       expect({ disk: disk.get(file), editor: editor().value, modified: modified() }).toEqual({ disk: THEIRS, editor: MINE, modified: true })
-      expect(bar()).toContain('changed on disk while you had unsaved words')
+      expect(bar()).toContain('was changed while you had unsaved text.')
+      expect(buttons()).toEqual(['Look at their version', 'Save a copy'])
       // Again: still refused.
       await cmdS()
       expect(disk.get(file)).toBe(THEIRS)
@@ -251,6 +259,12 @@ describe('Save in the usual viewer', () => {
     await cmdS()
     expect(bar()).toContain('Couldn’t save a.txt: the drive is full.')
     expect({ disk: disk.get(FILE), editor: editor().value, modified: modified() }).toEqual({ disk: READ, editor: MINE, modified: true })
+    // What to do about it, and a copy, the first time already. A copy on a full drive fails too, and says so.
+    expect(bar()).toContain('Free up some space, then try again. Your text stays here.')
+    expect(buttons()).toEqual(['Retry', 'Save a copy'])
+    await press('Save a copy')
+    expect(bar()).toContain('Couldn’t save a copy: the drive is full.')
+    expect(editor().value).toBe(MINE)
     broken = null
     await press('Retry')
     expect({ disk: disk.get(FILE), bar: bar(), modified: modified() }).toEqual({ disk: MINE, bar: '', modified: false })
@@ -263,6 +277,7 @@ describe('Save in the usual viewer', () => {
     await cmdS()
     expect(disk.has(FILE)).toBe(false)
     expect(bar()).toContain('a.txt was deleted or moved.')
+    expect(button('Save it again').title).toBe('Makes a.txt again in the same folder')
     await press('Save it again')
     expect({ disk: disk.get(FILE), bar: bar(), modified: modified() }).toEqual({ disk: MINE, bar: '', modified: false })
   })
@@ -275,7 +290,7 @@ describe('Save in the usual viewer', () => {
     expect({ disk: disk.get('/ws/new.txt'), editor: editor().value }).toEqual({ disk: THEIRS, editor: MINE })
   })
 
-  it('guard: the ways out of a conflict: look beside, save under another name, take theirs and back; replacing is only offered after looking, and checked too', async () => {
+  it('guard: the ways out of a conflict: look beside, save under another name, take theirs and back; taking or replacing theirs is only offered after looking, and checked too', async () => {
     await open()
     type(MINE)
     disk.set(FILE, THEIRS)
@@ -283,12 +298,24 @@ describe('Save in the usual viewer', () => {
     expect(screen.queryByRole('button', { name: 'Replace their save' })).toBeNull()
     await press('Save a copy')
     expect([disk.get('/ws/a (copy).txt'), disk.get(FILE), editor().value]).toEqual([MINE, THEIRS, MINE])
+    expect(buttons()).toEqual(['Open the copy'])
+    const opened = vi.spyOn(useTabsStore.getState(), 'openFileAsTab').mockReturnValue('opened')
+    await press('Open the copy')
+    expect(opened.mock.calls).toEqual([['/ws/a (copy).txt']])
+    opened.mockRestore()
     await cmdS()
     await press('Look at their version')
     const c = await screen.findByTestId('compare')
     expect([c.dataset.before, c.dataset.now]).toEqual([MINE, THEIRS])
+    // Looking: the choice that loses nothing is highlighted, replacing is last, and the line says what each drops.
+    expect(buttons()).toEqual(['Save a copy', 'Back to my text', 'Use their version', 'Replace their save'])
+    expect(highlighted()).toEqual(['Save a copy'])
+    expect(bar()).toContain('Nothing is written until you choose. Using theirs drops your text; replacing drops theirs.')
+    expect(document.querySelector('[data-testid="file-viewer-save-notice"]')!.contains(document.activeElement)).toBe(false)
     await press('Back to my text')
     expect(screen.queryByTestId('compare')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Use their version' })).toBeNull()
+    await press('Look at their version')
     await press('Use their version')
     expect([editor().value, modified(), disk.get(FILE)]).toEqual([THEIRS, false, THEIRS])
     await press('Undo')
@@ -446,7 +473,7 @@ describe('a save that gets no answer', () => {
     disk.set(FILE, THEIRS)
     await cmdS()
     expect(disk.get(FILE)).toBe(THEIRS)
-    expect(bar()).toContain('changed on disk')
+    expect(bar()).toContain('was changed while you had unsaved text.')
   })
 
   for (const how of ['landed', 'lost'] as const)
@@ -519,7 +546,7 @@ describe('a page without a secure connection (no crypto.subtle)', () => {
       disk.set(FILE, THEIRS)
       await cmdS()
       expect(disk.get(FILE)).toBe(THEIRS)
-      expect(bar()).toContain('changed on disk')
+      expect(bar()).toContain('was changed while you had unsaved text.')
     } finally {
       vi.unstubAllGlobals()
     }

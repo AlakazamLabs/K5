@@ -29,6 +29,7 @@ const barOf = (view: SaveNoticeView<string>): string => renderToStaticMarkup(h(S
 const BARS: Record<string, string> = {
   'after Undo their save': barOf(saveNoticeView({ kind: 'undone' }, FILE)),
   'after a copy': barOf(saveNoticeView({ kind: 'copied', name: 'price-list (copy).md', held: true }, FILE)),
+  'a copy failed': barOf(saveNoticeView({ kind: 'copy-failed', reason: 'the drive is full', held: true }, FILE)),
   'a merge': barOf(saveNoticeView({ kind: 'merged', kept: 1, comparing: false }, FILE)),
   'a refused live save': barOf(liveNoticeView({ kind: 'save-refused' }, FILE)),
 }

@@ -118,15 +118,15 @@ describe('autosave, ⌘S and blur', () => {
 })
 
 describe('a failed write', () => {
-  it('first: the bar names the file and why, Retry; the dot and the words stay; the status says Not saved', async () => {
+  it('first: the bar names the file, why and what to do, Retry and Save a copy; the dot and the words stay; the status says Not saved', async () => {
     post.mockRejectedValue(new DaemonHttpError('No space left on device (os error 28)', 500, null))
     render(<Harness initial="a" />)
     type('a mine')
     cmdS()
     await waitFor(() => expect(bar().textContent).toContain('Couldn’t save README.md: the drive is full.'))
-    expect(bar().textContent).toContain('Your words are still here.')
+    expect(bar().textContent).toContain('Free up some space, then try again. Your text stays here.')
     expect(bar().getAttribute('role')).toBe('alert')
-    expect([...bar().querySelectorAll('[data-action]')].map((b) => b.textContent)).toEqual(['Retry'])
+    expect([...bar().querySelectorAll('[data-action]')].map((b) => b.textContent)).toEqual(['Retry', 'Save a copy'])
     expect(dirty()).toBe(true)
     expect(ta().value).toBe('a mine')
     expect(word()).toBe('Not saved')
@@ -145,14 +145,14 @@ describe('a failed write', () => {
     await waitFor(() => expect(bar().getAttribute('data-kind')).toBe('failed'))
     click('retry')
     await waitFor(() => expect(bar().textContent).toContain('Still can’t save README.md (second try): the drive is full.'))
-    expect(bar().textContent).toContain('Free up some space, then try again. Your words stay here.')
+    expect(bar().textContent).toContain('Free up some space, then try again. Your text stays here.')
     expect([...bar().querySelectorAll('[data-action]')].map((b) => b.textContent)).toEqual(['Retry', 'Save a copy'])
     expect(dirty()).toBe(true)
     expect(word()).toBe('Not saved')
     post.mockReset()
     post.mockRejectedValueOnce(conflict('file_exists', { sha256: 'a'.repeat(64), content: 'x' })).mockResolvedValue({})
     click('save-copy')
-    await waitFor(() => expect(bar().textContent).toContain('Saved your words as README (copy 2).md.'))
+    await waitFor(() => expect(bar().textContent).toContain('Saved your text as README (copy 2).md.'))
     expect(writes().map((w) => [w.path, w.expect])).toEqual([
       ['/ws/quill/README (copy).md', 'absent'],
       ['/ws/quill/README (copy 2).md', 'absent'],
@@ -231,7 +231,7 @@ describe('the disk check (409)', () => {
     cmdS()
     await waitFor(() => expect(bar().getAttribute('data-kind')).toBe('missing'))
     expect(bar().textContent).toContain('README.md was deleted or moved.')
-    expect(bar().textContent).toContain('Your words are still here.')
+    expect(bar().textContent).toContain('Your text is still here.')
     expect(word()).toBe('Not saved: the file was deleted or moved')
     expect(dirty()).toBe(true)
     type('A\nB mine, more\nC\n')
@@ -263,7 +263,7 @@ describe('the disk check (409)', () => {
     expect(bar().textContent).toContain('K2 can’t see its text to merge.')
     expect([...bar().querySelectorAll('[data-action]')].map((b) => b.textContent)).toEqual(['Reload', 'Save a copy'])
     expect(ta().value).toBe('A\nB mine\nC\n')
-    expect(word()).toBe('Not saved: the file changed on disk')
+    expect(word()).toBe('Not saved: the file was changed')
     await new Promise((r) => setTimeout(r, 1000))
     expect(writes()).toHaveLength(1)
     click('reload')

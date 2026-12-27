@@ -14,6 +14,7 @@ import type { KeptPair } from '@/lib/editor/save-model/merge3'
 import { useSaveModel } from '@/lib/editor/save-model/useSaveModel'
 import { EditorTab, type EditorTabProps } from './EditorTab'
 import { FrameSaveContext, type FrameSave } from './frameSave'
+import { useOptionalRoom } from '@/components/Room/RoomContext'
 import { SaveNoticeBar } from './SaveNoticeBar'
 import { SAVE_CSS } from './saveCss'
 
@@ -70,8 +71,9 @@ function useKeptMarks(root: React.RefObject<HTMLDivElement | null>, kept: KeptPa
 const KEPT_TAG_ROOM_PX = 250
 
 export function EditorFile({ scope, base, baseAbsent, locked, setText, setBase, saveNew, notice, ...tab }: EditorFileProps): React.JSX.Element {
+  const room = useOptionalRoom()
   const ro = tab.readOnly !== null || locked
-  const model = useSaveModel({ scope, filePath: tab.filePath, base, baseAbsent, text: tab.text, locked: ro, saveNew, setText, setBase })
+  const model = useSaveModel({ scope, filePath: tab.filePath, base, baseAbsent, text: tab.text, locked: ro, saveNew, setText, setBase, openFile: room ? (p) => void room.tabs.getState().openFileAsTab(p) : undefined })
   const root = useRef<HTMLDivElement>(null)
   useKeptMarks(root, model.merge?.kept ?? null)
   const { status, saveNow, onBlur, comparing, merge } = model

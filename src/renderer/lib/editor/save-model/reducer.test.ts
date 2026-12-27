@@ -168,7 +168,7 @@ describe('saveStatus: the status line agrees with the bar', () => {
     expect(saveStatus(run(...AT.failed))).toEqual({ word: 'Not saved', tone: 'bad' })
     expect(saveStatus(run(...AT['failed-twice']))).toEqual({ word: 'Not saved', tone: 'bad' })
     expect(saveStatus(run(...AT.conflict))).toEqual({ word: 'Not saved: the file was deleted or moved', tone: 'bad' })
-    expect(saveStatus(run(edit, save, { type: 'conflict', code: 'file_changed' }))?.word).toBe('Not saved: the file changed on disk')
+    expect(saveStatus(run(edit, save, { type: 'conflict', code: 'file_changed' }))?.word).toBe('Not saved: the file was changed')
   })
   it('held: says the file still has their save', () => {
     expect(saveStatus(run(...AT.held))).toEqual({ word: 'Not saved: the file still has their save', tone: 'bad' })

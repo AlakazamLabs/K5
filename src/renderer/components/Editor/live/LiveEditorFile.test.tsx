@@ -29,7 +29,10 @@ import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { sha256Hex } from '@/lib/editor/save-model/write'
 import type { ServerScope } from '@/kessel/server-scope'
 import type { TappedWelcome } from '@/lib/editor/live/transport-tap'
+import { RoomProvider } from '@/components/Room/RoomContext'
 import { LiveEditorFile } from './LiveEditorFile'
+
+const openFileAsTab = vi.fn()
 
 const SELF = 'person:owner'
 const DOC = '# Harbor\n\nIntro.\n\n## Setup\n\nClone it.\n\n## Configuration\n\nA table.\n'
@@ -87,7 +90,7 @@ const roster = (t: ScriptedTransport, members: Record<string, unknown>[]): void 
 const everyone = [member(SELF, 'Rosita', { self: true }), member('agent:atlas', 'Atlas', { kind: 'agent', cursor: caret('Clone it.') }), member('person:brook', 'Brook', { away: true })]
 
 async function open(t: ScriptedTransport, o: { onCoreOff?: () => void; width?: number } = {}) {
-  const r = render(<LiveEditorFile scope={scope} filePath="/w/README.md" kind="markdown" roomReadOnly={null} onCoreOff={o.onCoreOff ?? (() => undefined)} width={o.width ?? 1440} createTransport={() => t} />)
+  const r = render(<RoomProvider room={{ tabs: { getState: () => ({ openFileAsTab }) } } as never}><LiveEditorFile scope={scope} filePath="/w/README.md" kind="markdown" roomReadOnly={null} onCoreOff={o.onCoreOff ?? (() => undefined)} width={o.width ?? 1440} createTransport={() => t} /></RoomProvider>)
   await waitFor(() => expect(screen.getByTestId('ed-live-file').dataset.liveState).toBe('live'))
   return r
 }
@@ -284,11 +287,24 @@ describe('guard: saving the live text again never replaces a file you weren’t 
     expect(words()).toContain('README.md still has the other save.')
     expect(Object.fromEntries(beside)).toEqual({ '/w/README (copy).md': 'an older copy', '/w/README (copy 2).md': DOC })
     expect(disk).toBe('their save')
-    expect(actions()).toEqual(['cancel', 'replace-file'])
+    expect(actions()).toEqual(['open-copy', 'cancel', 'replace-file'])
+    expect(status()).toContain('Saved as a copy')
+    expect(status()).not.toContain('Not saved')
+    press('Open the copy')
+    expect(openFileAsTab).toHaveBeenLastCalledWith('/w/README (copy 2).md')
+    // Nothing is left to cancel: Done, back to the bar before.
+    press('Done')
+    await waitFor(() => expect(kind()).toBe('declined'))
+    expect(disk).toBe('their save')
+    press('Restore this version')
+    await waitFor(() => expect(kind()).toBe('save-refused'))
     // Replace still expects the file it asked about.
     disk = 'a later save'
+    const n = post.mock.calls.length
     press('Replace the file')
-    await waitFor(() => expect(words()).toContain('Replace it?'))
+    await waitFor(() => expect(post.mock.calls.length).toBe(n + 1))
+    await act(() => new Promise<void>((r) => setTimeout(r, 50)))
+    expect(words()).toContain('Replace it?')
     expect(disk).toBe('a later save')
     press('Replace the file')
     await waitFor(() => expect(disk).toBe(DOC))

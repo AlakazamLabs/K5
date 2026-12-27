@@ -15,13 +15,15 @@
 //     one meanwhile: a late answer then moves nothing there.
 
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { Button, Callout } from '@/components/ui'
 import type { ServerScope } from '@/kessel/server-scope'
 import { isHostSwitchedError } from '@/lib/daemon-cli'
 import { copyPath, saveNoticeView, type SaveNotice, type SaveNoticeView } from '@/lib/editor/save-model/notices'
 import { failureReason, writeChecked } from '@/lib/editor/save-model/write'
 import { readFileText } from '@/lib/read-file-text'
 import { SAVE_CSS } from '@/components/Editor/saveCss'
+import { SaveNoticeBar } from '@/components/Editor/SaveNoticeBar'
+import { LIVE_SHELL_CSS } from '@/components/LiveView/shell/shellCss'
+import { useTabWidth } from '@/components/LiveView/shell/useLiveShell'
 import { PRODUCT_NAME } from '@/lib/brand'
 
 const CompareView = lazy(() => import('@/components/Editor/CompareView').then((m) => ({ default: m.CompareView })))
@@ -54,16 +56,38 @@ function noticeView(n: Notice, fileName: string): SaveNoticeView<Action> {
     tone: 'warn',
     role: 'alert',
     icon: 'warn',
-    title: `${fileName} changed on disk while you had unsaved words.`,
-    line: 'Nothing was written. Your words are still here.',
-    actions: [
-      n.looking ? { id: 'back', label: 'Back to my text' } : { id: 'look', label: 'Look at their version', primary: true },
-      { id: 'save-copy', label: 'Save a copy' },
-      { id: 'use-theirs', label: 'Use their version', hint: `Takes the file as it was saved outside ${PRODUCT_NAME}. Undo brings your words back` },
-      ...(n.looking ? [{ id: 'replace' as const, label: 'Replace their save', hint: 'Writes your text over their version' }] : []),
-    ],
+    title: `${fileName} was changed while you had unsaved text.`,
+    line: n.looking ? 'Nothing is written until you choose. Using theirs drops your text; replacing drops theirs.' : 'Nothing was written. Your text is still here.',
+    // What drops a text comes only after looking, and last.
+    actions: n.looking
+      ? [
+          { id: 'save-copy', label: 'Save a copy', primary: true },
+          { id: 'back', label: 'Back to my text' },
+          { id: 'use-theirs', label: 'Use their version', hint: `Takes the file as it was saved outside ${PRODUCT_NAME}. Undo brings your text back` },
+          { id: 'replace', label: 'Replace their save', hint: 'Writes your text over their version' },
+        ]
+      : [
+          { id: 'look', label: 'Look at their version', primary: true },
+          { id: 'save-copy', label: 'Save a copy' },
+        ],
     closable: false,
   }
+}
+
+/** Narrower than this the buttons go below the words, as in the editors. */
+const NARROW_BELOW = 900
+
+/** The editors' own save bar, over the usual viewer. */
+function ViewerSaveBar({ view, kind, onAction }: { view: SaveNoticeView<Action>; kind: string; onAction: (id: Action | 'dismiss') => void }): ReactNode {
+  const [outer, width] = useTabWidth(undefined)
+  return (
+    <div ref={outer} data-testid="file-viewer-save-notice" className="ed-tab flex-shrink-0">
+      <style>{LIVE_SHELL_CSS + SAVE_CSS}</style>
+      <div className="lv-shell" data-narrow={width < NARROW_BELOW ? '' : undefined}>
+        <SaveNoticeBar<Action> view={view} kind={kind} onAction={onAction} />
+      </div>
+    </div>
+  )
 }
 
 export interface CheckedSaveOptions {
@@ -85,6 +109,8 @@ export interface CheckedSaveOptions {
   isNew: (path: string) => boolean
   /** Its first save: it picks a free name, and answers the path it got. */
   firstSave: (path: string, text: string) => Promise<string>
+  /** Open a file in its own tab. */
+  openFile: (path: string) => void
   /** A write landed there. */
   onWritten: (path: string) => void
 }
@@ -118,6 +144,8 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
   if (!dirty) file.current.base = o.absent ? null : o.content
   /** Use their version's Undo. */
   const replaced = useRef<string | null>(null)
+  /** Where the last copy is. */
+  const copy = useRef<string | null>(null)
 
   useEffect(() => {
     setNotice(null)
@@ -183,7 +211,10 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
         if (moved(f)) return
         const path = copyPath(f.path, n)
         const r = await writeChecked(f.scope, path, text, null)
-        if (r.ok) return say({ kind: 'copied', name: path.slice(path.lastIndexOf('/') + 1) })
+        if (r.ok) {
+          if (file.current === f) copy.current = path
+          return say({ kind: 'copied', name: path.slice(path.lastIndexOf('/') + 1) })
+        }
         if (r.code !== 'file_exists') break
       }
       say({ kind: 'copy-failed', reason: 'every copy name is taken' })
@@ -213,6 +244,8 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
         return notice?.kind === 'changed' ? void save(undefined, notice.theirs) : undefined
       case 'save-copy':
         return void saveCopy()
+      case 'open-copy':
+        return copy.current === null ? undefined : o.openFile(copy.current)
       case 'use-theirs':
         if (notice?.kind !== 'changed') return
         replaced.current = o.editedContent
@@ -245,26 +278,7 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
     saving,
     save: useCallback((text?: string) => save(text), [save]),
     settled,
-    bar: view && (
-      <Callout tone={view.tone === 'bad' ? 'error' : view.tone} role={view.role} data-testid="file-viewer-save-notice" className="m-2 mb-0 flex flex-shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
-        <p className="m-0 flex min-w-[240px] flex-1 flex-col gap-0.5 text-[var(--color-text-primary)]">
-          <b className="font-semibold">{view.title}</b>
-          {view.line ? <span className="text-[var(--color-text-secondary)]">{view.line}</span> : null}
-        </p>
-        <span className="ml-auto flex flex-wrap items-center gap-1.5">
-          {view.actions.map((a) => (
-            <Button key={a.id} variant={a.primary ? 'accent' : 'default'} title={a.hint} onClick={() => onAction(a.id)}>
-              {a.label}
-            </Button>
-          ))}
-          {view.closable ? (
-            <Button variant="quiet" onClick={() => onAction('dismiss')}>
-              Dismiss
-            </Button>
-          ) : null}
-        </span>
-      </Callout>
-    ),
+    bar: view && shown && <ViewerSaveBar view={view} kind={shown.kind} onAction={onAction} />,
     compare:
       shown?.kind === 'changed' && shown.looking ? (
         <div className="ed-tab flex min-h-0 flex-1 flex-col">
@@ -277,4 +291,4 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
   }
 }
 
-const COMPARE_HEADS = { before: ['Your text', ', not saved'], now: ['Their version', ', as it is on disk'] } as const
+const COMPARE_HEADS = { before: ['Your text', ', not saved'], now: ['Their version', ', as saved in the file'] } as const

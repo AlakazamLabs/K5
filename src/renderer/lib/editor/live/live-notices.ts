@@ -7,7 +7,7 @@
 // ranges), so the merged bar says the merge rule without counting pairs.
 
 import { PRODUCT_NAME } from '@/lib/brand'
-import type { SaveNoticeView } from '@/lib/editor/save-model/notices'
+import { againHint, OPEN_COPY, type SaveNoticeView } from '@/lib/editor/save-model/notices'
 import type { ConnectionState } from '@/lib/live-view/shared/notices'
 import type { LiveDocClose } from './live-doc-source'
 
@@ -26,6 +26,7 @@ export type LiveActionId =
   | 'save-again'
   | 'replace-file'
   | 'save-copy'
+  | 'open-copy'
   | 'copy-note'
   | 'open-settings'
   | 'dismiss'
@@ -244,7 +245,7 @@ export function liveNoticeView(n: EditorLiveNotice, fileName: string): LiveNotic
         icon: 'info',
         title: `Saved outside ${PRODUCT_NAME}. Its changes are merged in.`,
         line: `Where you both changed the same lines, ${PRODUCT_NAME} kept both versions for you to tidy.`,
-        actions: [COMPARE(n.comparing), UNDO_THEIRS, { id: 'use-theirs', label: 'Use their version', hint: `Takes the file as it was saved outside ${PRODUCT_NAME}. Your words stay in History, and Undo brings them back` }],
+        actions: [COMPARE(n.comparing), UNDO_THEIRS, { id: 'use-theirs', label: 'Use their version', hint: `Takes the file as it was saved outside ${PRODUCT_NAME}. Your text stays in History, and Undo brings it back` }],
         closable: true,
       }
     case 'confirm-undo-theirs':
@@ -252,7 +253,7 @@ export function liveNoticeView(n: EditorLiveNotice, fileName: string): LiveNotic
     case 'undid-theirs':
       return { tone: 'info', role: 'status', icon: 'history', title: 'Put back the text from before that save.', line: 'Their save stays in History.', actions: [{ id: 'redo', label: 'Redo' }], closable: true }
     case 'used-theirs':
-      return { tone: 'info', role: 'status', icon: 'history', title: `Using the version saved outside ${PRODUCT_NAME}.`, line: 'Your words are in History. Undo brings them back.', actions: [{ id: 'undo', label: 'Undo' }], closable: true }
+      return { tone: 'info', role: 'status', icon: 'history', title: `Using the version saved outside ${PRODUCT_NAME}.`, line: 'Your text is in History. Undo brings it back.', actions: [{ id: 'undo', label: 'Undo' }], closable: true }
     case 'theirs-gone':
       return { tone: 'warn', role: 'alert', icon: 'warn', title: `${PRODUCT_NAME} no longer has the text of that save.`, line: `A newer save came, or ${PRODUCT_NAME} restarted. Compare, or undo their save.`, actions: [COMPARE(n.comparing), UNDO_THEIRS], closable: true }
     case 'before-failed':
@@ -262,7 +263,7 @@ export function liveNoticeView(n: EditorLiveNotice, fileName: string): LiveNotic
     case 'theirs-failed':
       return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t use their version: ${n.reason}.`, line: 'The merged text is still here.', actions: [{ id: 'use-theirs', label: 'Retry', primary: true }], closable: true }
     case 'missing':
-      return { tone: 'warn', role: 'alert', icon: 'warn', title: `${fileName} was deleted or moved outside ${PRODUCT_NAME}.`, line: 'Your text is still here. Save it again to keep working on it.', actions: [{ id: 'save-again', label: 'Save it again', primary: true }], closable: false }
+      return { tone: 'warn', role: 'alert', icon: 'warn', title: `${fileName} was deleted or moved outside ${PRODUCT_NAME}.`, line: 'Your text is still here. Save it again to keep working on it.', actions: [{ id: 'save-again', label: 'Save it again', primary: true, hint: againHint(fileName) }], closable: false }
     case 'save-failed':
       return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save ${fileName}: ${n.reason}.`, line: 'Your text is still here.', actions: [{ id: 'save-again', label: 'Retry', primary: true }], closable: false }
     case 'save-refused':
@@ -276,7 +277,7 @@ export function liveNoticeView(n: EditorLiveNotice, fileName: string): LiveNotic
         closable: false,
       }
     case 'refused-copied':
-      return { tone: 'info', role: 'status', icon: 'ok', title: `Saved your text as ${n.name}.`, line: `${fileName} still has the other save.`, actions: REFUSED, closable: false }
+      return { tone: 'info', role: 'status', icon: 'ok', title: `Saved your text as ${n.name}.`, line: `${fileName} still has the other save.`, actions: [OPEN_COPY, { ...REFUSED[0], label: 'Done' }, REFUSED[1]], closable: false }
     case 'refused-copy-failed':
       return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save a copy: ${n.reason}.`, line: `Your text is still here, and ${fileName} still has the other save.`, actions: [SAVE_COPY, ...REFUSED], closable: false }
     case 'declined':

@@ -32,9 +32,10 @@ export const SAVE_CSS = `
 .ed-tab .ed-compare-head + .ed-compare-head { border-left: 1px solid var(--color-border); }
 .ed-tab .ed-compare[data-narrow] .ed-compare-head + .ed-compare-head { border-left: 0; padding-top: 0; }
 .ed-tab .ed-compare-head b { color: var(--color-text-primary); font-weight: 600; }
-.ed-tab .ed-compare-head[data-side="before"] b::first-letter { color: var(--color-diff-remove-text); }
-.ed-tab .ed-compare-head[data-side="now"] b::first-letter { color: var(--color-diff-add-text); }
-.ed-tab .ed-compare-body .cm-editor { font-family: var(--font-code); font-size: 12.5px; }
+/* The key: each side's name after a bar in the colour of its marks. */
+.ed-tab .ed-compare-head b::before { content: ""; display: inline-block; width: 3px; height: 12px; margin-right: 7px; vertical-align: -1.5px; background: var(--color-diff-remove-text); }
+.ed-tab .ed-compare-head[data-side="now"] b::before { background: var(--color-diff-add-text); }
+.ed-tab .ed-compare-body .cm-editor { font-size: 12.5px; }
 .ed-tab .ed-compare-body .cm-mergeView, .ed-tab .ed-compare-body > .cm-editor { min-height: 100%; }
 .ed-tab .ed-compare-body .cm-merge-a .cm-changedLine, .ed-tab .ed-compare-body .cm-deletedChunk { background: color-mix(in srgb, var(--color-diff-remove-text) 13%, transparent); }
 .ed-tab .ed-compare-body .cm-merge-b .cm-changedLine, .ed-tab .ed-compare-body .cm-inlineChangedLine { background: color-mix(in srgb, var(--color-diff-add-text) 13%, transparent); }

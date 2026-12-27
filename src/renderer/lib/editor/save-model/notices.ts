@@ -19,7 +19,7 @@ export type SaveNotice =
   | { kind: 'copied'; name: string; held?: boolean }
   | { kind: 'copy-failed'; reason: string; held?: boolean }
 
-export type SaveActionId = 'retry' | 'save-copy' | 'undo-restore' | 'compare' | 'close-compare' | 'undo-theirs' | 'use-theirs' | 'redo-merge' | 'replace-theirs' | 'undo-use-theirs' | 'save-again' | 'reload' | 'dismiss'
+export type SaveActionId = 'retry' | 'save-copy' | 'undo-restore' | 'compare' | 'close-compare' | 'undo-theirs' | 'use-theirs' | 'redo-merge' | 'replace-theirs' | 'undo-use-theirs' | 'save-again' | 'open-copy' | 'reload' | 'dismiss'
 
 export interface SaveAction<A extends string = SaveActionId> {
   id: A
@@ -50,6 +50,11 @@ const COPY: SaveAction = { id: 'save-copy', label: 'Save a copy' }
 /** The highlighted choice where another one removes someone's text. */
 const SAFE_COPY: SaveAction = { ...COPY, primary: true }
 
+/** After a copy, the highlighted button. */
+export const OPEN_COPY = { id: 'open-copy' as const, label: 'Open the copy', primary: true }
+/** What "Save it again" does, for its tip. */
+export const againHint = (fileName: string): string => `Makes ${fileName} again in the same folder`
+
 export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView {
   // Replacing removes their text: last, and never the highlighted button.
   const HELD: SaveAction[] = [
@@ -60,7 +65,7 @@ export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView 
     case 'failed':
       return n.second
         ? { tone: 'bad', role: 'alert', icon: 'bad', title: `Still can’t save ${fileName} (second try): ${n.reason}.`, line: failureHint(n.reason), actions: [RETRY, COPY], closable: false }
-        : { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save ${fileName}: ${n.reason}.`, line: 'Your words are still here.', actions: [RETRY], closable: false }
+        : { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save ${fileName}: ${n.reason}.`, line: failureHint(n.reason), actions: [RETRY, COPY], closable: false }
     case 'restored':
       return {
         tone: 'info',
@@ -68,7 +73,7 @@ export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView 
         icon: 'history',
         title: `Restored your unsaved changes from before ${PRODUCT_NAME} quit.`,
         line: 'They save in a moment.',
-        actions: [{ id: 'undo-restore', label: 'Undo', hint: `Back to ${fileName} as it is on disk` }],
+        actions: [{ id: 'undo-restore', label: 'Undo', hint: 'Back to the text as saved in the file' }],
         closable: true,
       }
     case 'merged':
@@ -81,30 +86,30 @@ export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView 
         actions: [
           n.comparing ? { id: 'close-compare', label: 'Close compare' } : { id: 'compare', label: 'Compare' },
           { id: 'undo-theirs', label: 'Undo their save', hint: 'Puts back your text from before that save. This also replaces edits made since' },
-          { id: 'use-theirs', label: 'Use their version', hint: `Takes the file as it was saved outside ${PRODUCT_NAME}. Undo brings your words back` },
+          { id: 'use-theirs', label: 'Use their version', hint: `Takes the file as it was saved outside ${PRODUCT_NAME}. Undo brings your text back` },
         ],
         closable: true,
       }
     case 'undone':
       return { tone: 'info', role: 'status', icon: 'history', title: 'Your text from before their save is back. It isn’t saved.', line: `${fileName} still has their save. Nothing is written until you choose.`, actions: [SAFE_COPY, ...HELD], closable: false }
     case 'used-theirs':
-      return { tone: 'info', role: 'status', icon: 'history', title: `Using the version saved outside ${PRODUCT_NAME}.`, line: 'Your words are gone from the file. Undo brings them back.', actions: [{ id: 'undo-use-theirs', label: 'Undo' }], closable: true }
+      return { tone: 'info', role: 'status', icon: 'history', title: `Using the version saved outside ${PRODUCT_NAME}.`, line: 'Your text is gone from the file. Undo brings it back.', actions: [{ id: 'undo-use-theirs', label: 'Undo' }], closable: true }
     case 'missing':
-      return { tone: 'warn', role: 'alert', icon: 'warn', title: `${fileName} was deleted or moved.`, line: 'Your words are still here.', actions: [{ id: 'save-again', label: 'Save it again', primary: true }, COPY], closable: false }
+      return { tone: 'warn', role: 'alert', icon: 'warn', title: `${fileName} was deleted or moved.`, line: 'Your text is still here.', actions: [{ id: 'save-again', label: 'Save it again', primary: true, hint: againHint(fileName) }, COPY], closable: false }
     case 'unmergeable':
       return {
         tone: 'warn',
         role: 'alert',
         icon: 'warn',
-        title: `${fileName} changed on disk while you had unsaved words.`,
+        title: `${fileName} was changed while you had unsaved text.`,
         line: `${PRODUCT_NAME} can’t see its text to merge. Reload takes the file; Save a copy keeps yours.`,
         actions: [{ id: 'reload', label: 'Reload' }, SAFE_COPY],
         closable: false,
       }
     case 'copied':
-      return { tone: 'info', role: 'status', icon: 'ok', title: `Saved your words as ${n.name}.`, line: n.held ? `${fileName} still has their save.` : `${fileName} itself isn’t saved yet.`, actions: n.held ? HELD : [], closable: !n.held }
+      return { tone: 'info', role: 'status', icon: 'ok', title: `Saved your text as ${n.name}.`, line: n.held ? `${fileName} still has their save.` : `${fileName} itself isn’t saved yet.`, actions: n.held ? [OPEN_COPY, ...HELD] : [OPEN_COPY], closable: !n.held }
     case 'copy-failed':
-      return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save a copy either: ${n.reason}.`, line: 'Your words are still here. Copy them out to keep them safe.', actions: n.held ? [SAFE_COPY, ...HELD] : [RETRY], closable: false }
+      return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save a copy: ${n.reason}.`, line: 'Your text is still here. Copy it out to keep it safe.', actions: n.held ? [SAFE_COPY, ...HELD] : [RETRY], closable: false }
   }
 }
 

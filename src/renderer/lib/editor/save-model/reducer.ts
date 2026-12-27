@@ -110,7 +110,7 @@ export interface SaveStatus {
 
 const CONFLICT_WORD: Record<ConflictCode, string> = {
   file_missing: 'Not saved: the file was deleted or moved',
-  file_changed: 'Not saved: the file changed on disk',
+  file_changed: 'Not saved: the file was changed',
   file_exists: 'Not saved: a file with this name is there now',
 }
 
@@ -134,3 +134,6 @@ export function saveStatus(s: SaveState, o: { locked?: boolean; merged?: boolean
       return { word: o.merged ? 'Merged · Saved' : 'Saved', tone: 'ok' }
   }
 }
+
+/** Not saved, but a copy holds the very text (`copied`): say that instead. */
+export const copyStatus = (s: SaveStatus | null, copied: boolean): SaveStatus | null => (copied && s?.tone === 'bad' ? { word: 'Saved as a copy', tone: 'ok' } : s)

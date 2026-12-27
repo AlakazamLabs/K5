@@ -286,6 +286,7 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
     knownDeleted: () => deletedRef.current,
     isNew,
     firstSave,
+    openFile: (path) => void room.tabs.getState().openFileAsTab(path),
     onWritten: (path) => {
       // The file is text on disk (again).
       if (!isNew(path)) readOkPathRef.current = path

@@ -31,7 +31,9 @@ import { LIVE_UI, liveReadOnly, liveSaveStatus, pickLiveNotice, showsMerged, typ
 import { replaceText } from '@/lib/editor/live/replace'
 import { readLocalFlag } from '@/lib/editor/local-flag'
 import type { EditorKind } from '@/lib/editor/preview-switch'
-import { EVERY_NAME_TAKEN, saveCopyBeside } from '@/lib/editor/save-model/save-copy'
+import { useOptionalRoom } from '@/components/Room/RoomContext'
+import { copyStatus } from '@/lib/editor/save-model/reducer'
+import { EVERY_NAME_TAKEN, nameOf, saveCopyBeside } from '@/lib/editor/save-model/save-copy'
 import { conflictOf, EXPECT_ABSENT, expectFor, failureReason } from '@/lib/editor/save-model/write'
 import type { LiveChange } from '@/lib/live-view/shared/source'
 import { watching } from '@/lib/live-view/shared/people'
@@ -218,11 +220,15 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
   }
 
   // Beside the file; what the bar asks about it stays.
+  const room = useOptionalRoom()
+  const [copy, setCopy] = useState<{ path: string; text: string } | null>(null)
   const saveCopy = async (): Promise<void> => {
+    const content = doc.editor()?.text ?? text
     try {
-      const name = await saveCopyBeside(scope, filePath, doc.editor()?.text ?? text)
-      if (name === null) flow('refused', EVERY_NAME_TAKEN, { expect: asked })
-      else flow('refused', undefined, { expect: asked, copied: name })
+      const path = await saveCopyBeside(scope, filePath, content)
+      setCopy(path !== null ? { path, text: content } : null)
+      if (path === null) flow('refused', EVERY_NAME_TAKEN, { expect: asked })
+      else flow('refused', undefined, { expect: asked, copied: nameOf(path) })
     } catch (e) {
       flow('refused', failureReason(e), { expect: asked })
     }
@@ -275,6 +281,9 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
         return void saveAgain()
       case 'save-copy':
         return void saveCopy()
+      case 'open-copy':
+        if (copy) room?.tabs.getState().openFileAsTab(copy.path)
+        return
       case 'copy-note': {
         const t = snap.note?.cells.map((c) => c.yours).join('') ?? ''
         void navigator.clipboard?.writeText(t).then(() => patch({ noteCopied: true }), () => undefined)
@@ -304,7 +313,7 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
     const t = setTimeout(() => setSlow(true), SLOW_SAVE_MS)
     return () => clearTimeout(t)
   }, [waiting])
-  const status = liveSaveStatus(slow ? snap : { ...snap, pending: 0 }, merged)
+  const status = copyStatus(liveSaveStatus(slow ? snap : { ...snap, pending: 0 }, merged), copy !== null && copy.text === text)
   const comparing = ui.comparing && (before.text !== null || before.status === 'loading')
   const frameSave = useMemo<FrameSave>(
     () => ({
@@ -365,8 +374,9 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
   )
 
   const view = notice ? liveNoticeView(notice, name) : null
-  // Compare needs the text from before the save (seen on this connection).
-  const shown = view && !before.available ? { ...view, actions: view.actions.filter((a) => a.id !== 'compare' && a.id !== 'undo-theirs') } : view
+  // Compare needs the text from before the save (seen on this connection); opening a copy needs tabs.
+  const missing = new Set<LiveActionId>([...(before.available ? [] : (['compare', 'undo-theirs'] as const)), ...(room ? [] : (['open-copy'] as const))])
+  const shown = view && { ...view, actions: view.actions.filter((a) => !missing.has(a.id)) }
 
   return (
     <div ref={outer} className="flex h-full min-h-0 flex-col" data-testid="ed-live-file" data-live-state={snap.closed ? 'closed' : (snap.connection ?? snap.tier)} data-owner={owner ?? undefined}>
