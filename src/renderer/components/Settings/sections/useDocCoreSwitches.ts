@@ -18,6 +18,7 @@ import {
   fetchDocCores,
   plainCore,
   setDocCores,
+  setMultiplayer,
   sumOpen,
   turnOffGroupTitle,
   turnOffMessage,
@@ -27,6 +28,7 @@ import {
   type DocCoresReport,
 } from './multiplayer-cores-api'
 import { useActionNote } from './ActionNote'
+import { writeFor, type AppPart, type MultiplayerApp } from './multiplayer-apps'
 
 /** A switch's flip: done (the write landed, with what it did when the
  *  answer said), cancelled (nothing to do, or the person said no in the
@@ -52,6 +54,11 @@ export function groupKey(ids: readonly string[]): string {
   return ids.join('+')
 }
 
+/** The busy key of an app's switch, or of one of its parts. */
+export function partKey(appId: string, part?: AppPart): string {
+  return part ? `${appId}/${part.core}/${part.type ?? (part.boardFiles ? 'files' : '')}` : appId
+}
+
 export interface DocCoreSwitches {
   data: DocCores | null
   loadError: unknown
@@ -68,6 +75,8 @@ export interface DocCoreSwitches {
   /** Flip several cores behind one switch in one write. `sentence` names
    *  them inside the question ("CAD and 3D files"). */
   flipGroup: (ids: readonly string[], sentence: string) => Promise<FlipResult>
+  /** Turn parts of an app on or off, in one write (multiplayer-apps.ts `writeFor`). */
+  setParts: (app: MultiplayerApp, parts: readonly AppPart[], on: boolean, key: string) => Promise<FlipResult>
 }
 
 /** Which server, and where its sign-ins stand (`signInMark`, the one place
@@ -178,7 +187,23 @@ export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean
     [data, flipCores],
   )
 
-  return { data, loadError, busy, retrying, load, retry, write, flip, flipGroup }
+  const setParts = useCallback(
+    async (app: MultiplayerApp, parts: readonly AppPart[], on: boolean, key: string): Promise<FlipResult> => {
+      if (!data?.canChange || busy || parts.length === 0) return { ok: false, cancelled: true }
+      const w = writeFor(app, parts, on)
+      // Only a whole core turned off closes files; a type leaves them be.
+      const closing = app.cores.filter((c) => w.cores?.[c.id] === false)
+      const open = sumOpen(closing.map((c) => c.open))
+      if (open.files > 0) {
+        const yes = await useConfirmDialogStore.getState().confirm({ title: turnOffGroupTitle(app.name), message: turnOffMessage(open), confirmLabel: 'Turn off', destructive: true })
+        if (!yes) return { ok: false, cancelled: true }
+      }
+      return write(key, () => setMultiplayer(w, scope))
+    },
+    [busy, data, scope, write],
+  )
+
+  return { data, loadError, busy, retrying, load, retry, write, flip, flipGroup, setParts }
 }
 
 /** Run a flip and say what it did: `note` holds the line to show near the

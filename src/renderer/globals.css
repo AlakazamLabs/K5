@@ -2290,7 +2290,7 @@ html:not([data-style="terminal"]) .k2-radio:checked {
   --k2-sw-cut: 3px;
   --k2-sw-knob-cut: 1.828px;
 }
-.k2-switch[aria-checked="true"] {
+.k2-switch:is([aria-checked="true"], [aria-checked="mixed"]) {
   background-color: var(--color-accent);
   box-shadow: none;
   --k2-ch-focus: var(--color-on-accent);
@@ -2323,6 +2323,12 @@ html[data-style="terminal"] .k2-switch-knob { --k2-ch-cut: var(--k2-sw-knob-cut,
 .k2-switch[aria-checked="true"] .k2-switch-knob {
   background-color: var(--color-on-accent);
   transform: translateX(calc(var(--k2-sw-w) - var(--k2-sw-h)));
+}
+
+/* Some on, some off: the knob stands in the middle. */
+.k2-switch[aria-checked="mixed"] .k2-switch-knob {
+  background-color: var(--color-on-accent);
+  transform: translateX(calc((var(--k2-sw-w) - var(--k2-sw-h)) / 2));
 }
 
 /* Terminal focus for the small cut controls: a ring just outside the box that
@@ -2365,7 +2371,7 @@ html[data-style="terminal"] .k2-switch:not([data-zen-root] *, [data-k2-thread-ze
   --k2-ch-bw: 1px;
   transition: background-color var(--motion-duration-medium), border-color var(--motion-duration-medium);
 }
-html[data-style="terminal"] .k2-switch[aria-checked="true"]:not([data-zen-root] *, [data-k2-thread-zen] *) { border-color: var(--color-accent); }
+html[data-style="terminal"] .k2-switch:is([aria-checked="true"], [aria-checked="mixed"]):not([data-zen-root] *, [data-k2-thread-zen] *) { border-color: var(--color-accent); }
 html[data-style="terminal"] .k2-switch-knob:not([data-zen-root] *, [data-k2-thread-zen] *) { margin: -1px 0 0 -1px; }
 
 .k2-slider {

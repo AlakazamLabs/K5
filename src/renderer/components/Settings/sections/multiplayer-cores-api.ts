@@ -43,12 +43,12 @@ export interface DocCoreLastChange {
   failed: DocCoreFailedPath[]
 }
 
-/** One file type of a core, on a server with the file-types feature
- *  (`docs-core-types-v1`): its id, and its own switch, whatever the core's
- *  switch says. A type opens in multiplayer only when the core is on and the
- *  type is on. */
+/** One kind of file of a core, with a switch of its own: how people open it. */
 export interface DocCoreType {
   id: string
+  name: string
+  /** Lower case, without the dot. */
+  extensions: string[]
   on: boolean
 }
 
@@ -63,9 +63,7 @@ export interface DocCore {
   on: boolean
   open: DocCoreOpen
   lastChange: DocCoreLastChange | null
-  /** The core's file types (`types: [{id, name, extensions, on}]`) where the
-   *  server has the file-types feature; null where it doesn't say. Read
-   *  leniently: a row we can't read is left out. */
+  /** Null on a server from before the types: the core's switch is all there is. */
   types: DocCoreType[] | null
 }
 
@@ -164,6 +162,7 @@ function parseLastChange(v: unknown, what: string): DocCoreLastChange | null {
   }
 }
 
+
 function parseSaves(v: unknown): DocSaves {
   const w = "the reply's saves"
   const o = obj(v, w)
@@ -178,13 +177,18 @@ function parseSaves(v: unknown): DocSaves {
   }
 }
 
+/** A core's types, read leniently: a row we can't read (no id, name,
+ *  extensions or switch) is left out, never guessed, and the rest of the
+ *  answer stands (the + menu reads it too). No list: null. */
 function parseTypes(v: unknown): DocCoreType[] | null {
   if (!Array.isArray(v)) return null
   const out: DocCoreType[] = []
   for (const t of v) {
-    if (t && typeof t === 'object' && typeof (t as Record<string, unknown>).id === 'string' && typeof (t as Record<string, unknown>).on === 'boolean') {
-      out.push({ id: (t as Record<string, unknown>).id as string, on: (t as Record<string, unknown>).on as boolean })
-    }
+    if (!t || typeof t !== 'object') continue
+    const o = t as Record<string, unknown>
+    const ext = o.extensions
+    if (typeof o.id !== 'string' || typeof o.name !== 'string' || typeof o.on !== 'boolean' || !Array.isArray(ext) || ext.some((x) => typeof x !== 'string')) continue
+    out.push({ id: o.id, name: o.name, extensions: ext as string[], on: o.on })
   }
   return out
 }
@@ -281,6 +285,29 @@ export async function setDocCores(ids: readonly string[], on: boolean, scope: Se
   const multiplayerCores: Record<string, boolean> = {}
   for (const id of ids) multiplayerCores[id] = on
   return parseDocCoresReport(await daemonCliPost<unknown>(scope, 'settings/update', { multiplayerCores }))
+}
+
+/** Under, or on, a switch only the owner can change. */
+export const OWNER_ONLY_LINE = "Only the server's owner can change this."
+
+/** What one click on the page writes, in one request. */
+export interface MultiplayerWrite {
+  /** Whole cores, for everybody, agents too. */
+  cores?: Record<string, boolean>
+  /** By core, ALL its types that are off: the server replaces the list. */
+  typesOff?: Record<string, string[]>
+  /** Board files open in a tab (the owner's). */
+  boardFiles?: boolean
+}
+
+export async function setMultiplayer(w: MultiplayerWrite, scope: ServerScope = primaryScope()): Promise<DocCoresReport | null> {
+  return parseDocCoresReport(
+    await daemonCliPost<unknown>(scope, 'settings/update', {
+      ...(w.cores ? { multiplayerCores: w.cores } : {}),
+      ...(w.typesOff ? { multiplayerTypesOff: w.typesOff } : {}),
+      ...(w.boardFiles !== undefined ? { boardFilePreview: w.boardFiles } : {}),
+    }),
+  )
 }
 
 /** "Save every change immediately" on or off: `{"docsSaveImmediately": <on>}`. The

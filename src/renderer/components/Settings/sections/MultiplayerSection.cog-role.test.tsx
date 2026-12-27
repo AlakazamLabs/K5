@@ -52,7 +52,7 @@ import { COG_ROLE_OFF, type CogRole } from '../settings-role-filter'
 async function mount(cog: CogRole | null): Promise<void> {
   const page = <MultiplayerSection />
   render(cog ? <CogRoleContext.Provider value={cog}>{page}</CogRoleContext.Provider> : page)
-  await waitFor(() => expect(document.querySelector('[data-settings-id="multiplayer.markdown"]')).not.toBeNull())
+  await waitFor(() => expect(document.querySelector('[data-settings-id="multiplayer.document"]')).not.toBeNull())
 }
 
 const savesShown = (): boolean => screen.queryByRole('switch', { name: SAVE_IMMEDIATELY_NAME }) !== null

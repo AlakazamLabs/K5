@@ -1,51 +1,39 @@
 // Settings → Cores → Multiplayer (Beta), prd-multiplayer-cores-settings-v1 §1.
 //
-// One switch per core, rendered from the daemon's `GET /cli/docs/cores`
-// (never a hard-coded list), so this page and `k2 doc cores` always say the
-// same thing. A click posts `settings/update {multiplayerCores: {<id>: on}}`
-// to the focused server; the page refetches after its own write and on every
-// `doc_cores_changed`. Turning a core off while files are open live asks
-// first. A Member sees the switches disabled. The reading and flipping live
-// in useDocCoreSwitches, which the tab bar's + panel shares.
+// The apps and their switches come from the server's `GET /cli/docs/cores`
+// (multiplayer-apps.ts groups them, MultiplayerApps.tsx draws them), so this
+// page and `k5 doc cores` always say the same thing. The page reads again
+// after its own write and on every `doc_cores_changed`. A Member sees every
+// switch, disabled. Under them: saving (the owner's), and what is set for this
+// computer only.
 
-import React, { useCallback, useEffect, useRef } from 'react'
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { SettingEntry } from '../searchManifest'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { useSettingsStore } from '@/stores/settings'
 import { useCogPart } from '../settings-cog-part'
-import {
-  failedWriteBackLine,
-  plainCore,
-  multiplayerCoresAvailable,
-  setBoardFilePreview,
-  setSaveImmediately,
-  openNowLine,
-  type DocCore,
-  type DocSaves,
-} from './multiplayer-cores-api'
-import { coreFlipLines, useDocCoreSwitches, useFlipNote, type FlipResult } from './useDocCoreSwitches'
+import { OWNER_ONLY_LINE, multiplayerCoresAvailable, setSaveImmediately, type DocSaves } from './multiplayer-cores-api'
+import { appGroups, byType } from './multiplayer-apps'
+import { MultiplayerApps } from './MultiplayerApps'
+import { useDocCoreSwitches, useFlipNote, type FlipResult } from './useDocCoreSwitches'
+import { ChevronDownIcon, ChevronRightIcon } from '@/components/icons/K2Icons'
 import { BetaTag, Button, Callout, Spinner, Toggle } from '@/components/ui'
 import { SETTING_ROW_HINT, SettingsGroup, SettingsLoadState, SettingSwitchRow } from '../controls/SettingControls'
 import { ActionNote, readFailure } from './ActionNote'
 import { LivePreviewSwitches } from '@/components/LiveView/LivePreviewSwitches'
 import { EditorPreviewSwitch } from '@/components/Editor/EditorPreviewSwitch'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { useTip } from '@/lib/tip'
 
-export const MULTIPLAYER_INTRO =
-  "People and agents work in the same file at the same time, with presence, history and everyone's own undo. " +
-  'Choose which kinds of files open this way on this server. It applies to everyone here; the rest open the usual way.'
+export const MULTIPLAYER_INTRO = 'Choose which files open in multiplayer on this server. It applies to everyone here.'
+/** What a switch does, on a server that can turn off single kinds of file. */
+export const MULTIPLAYER_OFF_MEANS = 'Off changes only how people open a file: it opens the usual way, and agents keep working in it.'
+/** The same on a server that can't: its switches are for everybody. */
+export const MULTIPLAYER_OFF_FOR_ALL = 'Off is for people and agents: these files open the usual way.'
 
 export const MULTIPLAYER_MEMBER_LINE = "Only the server's owner or an Admin can change these."
 
 export const MULTIPLAYER_BETA_LINE = 'Keep your work in git while multiplayer is new.'
-/** A core that opens as a Garden (the Board): its own Beta line. */
-export const MULTIPLAYER_GARDEN_BETA_LINE = "Now and then, export a board from its ⋯ menu to keep a copy while it's new."
-/** The board-file switch's words; it carries a Beta tag on screen. */
-export const BOARD_FILE_PREVIEW_NAME = 'Open board files in a Board tab'
-/** The switch's accessible name: the words plus "(Beta)", which the tag says on screen. */
-export const BOARD_FILE_PREVIEW_LABEL = `${BOARD_FILE_PREVIEW_NAME} (Beta)`
-export const BOARD_FILE_PREVIEW_LINE =
-  'A board file in a workspace opens in its own tab, where agents can work on it too. When this is off, the file shows a card instead. Single-person for now.'
 
 /** "Save every change immediately" (kit v0.23.0): the owner's, off by default. */
 export const SAVE_IMMEDIATELY_NAME = 'Save every change immediately'
@@ -63,16 +51,15 @@ export function saveImmediatelyCost(os: string | null): string {
   }
 }
 
-/** The row's words for a server on `os`. */
-export function saveImmediatelyLine(os: string | null): string {
-  return (
-    `Off: ${PRODUCT_NAME} saves live documents to disk in small groups, a few times a second, and at once when you save, close or leave a file. ` +
-    `If the disk fails, the last fraction of a second of edits can be lost. ${saveImmediatelyCost(os)} ` +
-    `With many agents writing, a person's longest wait for a keystroke went from about 0.03–0.25 s to 0.7–0.9 s. ` +
-    `A change here takes effect after ${PRODUCT_NAME} restarts.`
-  )
-}
-export const SAVE_IMMEDIATELY_OWNER_LINE = "Only the server's owner can change this."
+/** The row's words: what off and on mean, and when. */
+export const SAVE_IMMEDIATELY_OFF_LINE = `Off: ${PRODUCT_NAME} saves a few times a second. If the disk fails, the last moment of typing can be lost.`
+export const SAVE_IMMEDIATELY_ON_LINE = 'On: every change is saved at once, but typing can lag with many agents.'
+export const SAVE_IMMEDIATELY_WHEN_LINE = `Takes effect after ${PRODUCT_NAME} restarts.`
+/** The numbers behind the "On" line, for a server on `os`: its tip. */
+export const saveImmediatelyNumbers = (os: string | null): string =>
+  `${saveImmediatelyCost(os)} With many agents writing, a person's longest wait for a keystroke went from about 0.03–0.25 s to 0.7–0.9 s.`
+
+export const SAVE_IMMEDIATELY_OWNER_LINE = OWNER_ONLY_LINE
 export const SAVE_IMMEDIATELY_RESTART_LINE = `Restart ${PRODUCT_NAME} for this to take effect.`
 
 export const MULTIPLAYER_MANIFEST: SettingEntry[] = [
@@ -80,8 +67,8 @@ export const MULTIPLAYER_MANIFEST: SettingEntry[] = [
     id: 'multiplayer.cores',
     section: 'multiplayer',
     label: 'Multiplayer',
-    description: 'Turn each multiplayer core on or off for this server: Markdown, Text and code, Any other file (PSD, CAD, 3D and .blend files), Board. And open .k5board files in a Board tab.',
-    keywords: ['live docs', 'live editing', 'multiplayer', 'Markdown', 'cores', 'co-editing', 'Board', 'k5board', 'whiteboard', 'PSD', 'CAD', '3D', 'blend', 'DWG', 'STEP', 'STL', 'any other file', 'file lock', 'versions'],
+    description: 'Choose which files open in multiplayer on this server: documents, text and code, boards, slides, video timelines, CAD and 3D, and all other files.',
+    keywords: ['live docs', 'live editing', 'multiplayer', 'cores', 'co-editing', 'file types', 'Markdown', 'text', 'code', 'tables', 'csv', 'web pages', 'Board', 'k5board', 'whiteboard', 'slides', 'pptx', 'presentation', 'timeline', 'otio', 'CAD', 'drawing', 'dxf', 'dwg', '3D', 'blend', 'images', 'psd', 'pdf', 'office', 'spreadsheet', 'sound', 'video', 'any other file', 'file lock', 'versions'],
   },
 ]
 
@@ -125,7 +112,8 @@ export function MultiplayerSection({ scope = primaryScope() }: { scope?: ServerS
 }
 
 function MultiplayerCoresPage({ scope }: { scope: ServerScope }): React.JSX.Element {
-  const { data, loadError, busy, retrying, load, retry, write, flip } = useDocCoreSwitches(scope)
+  const switches = useDocCoreSwitches(scope)
+  const { data, loadError, busy, retrying, load, retry, write } = switches
   // The Settings split hides the owner's switch below its role (settings-cog-part).
   const savesShown = useCogPart('multiplayer', 'save-immediately')
 
@@ -139,17 +127,13 @@ function MultiplayerCoresPage({ scope }: { scope: ServerScope }): React.JSX.Elem
     void load()
   }, [settingsPreview, load])
 
-  const flipPreview = useCallback(async (): Promise<FlipResult> => {
-    if (!data?.canChange || busy) return { ok: false, cancelled: true }
-    return write('board-file-preview', () => setBoardFilePreview(!data.boardFilePreview, scope))
-  }, [busy, data, scope, write])
-
   const flipSaves = useCallback(async (): Promise<FlipResult> => {
     if (!data?.saves?.canChange || busy) return { ok: false, cancelled: true }
     const saves = data.saves
     return write('save-immediately', () => setSaveImmediately(!saves.saveEveryChangeImmediately, scope))
   }, [busy, data, scope, write])
 
+  const groups = data ? appGroups(data) : []
   const later = data?.later ?? []
   const fail = loadError ? readFailure(loadError) : null
 
@@ -181,8 +165,14 @@ function MultiplayerCoresPage({ scope }: { scope: ServerScope }): React.JSX.Elem
   return (
     <div className={`w-full ${CONTENT_WIDTH} space-y-6 pb-6`} data-settings-id="multiplayer.cores" data-testid="multiplayer-section">
       <header className="min-w-0">
-        <h2 className="type-title text-[var(--color-text-primary)]">Multiplayer</h2>
-        <p className={SETTING_ROW_HINT}>{MULTIPLAYER_INTRO}</p>
+        <h2 className="type-title text-[var(--color-text-primary)] flex items-center gap-2">
+          <span>Multiplayer</span>
+          <BetaTag />
+        </h2>
+        <p className={SETTING_ROW_HINT}>
+          {MULTIPLAYER_INTRO} {data && data.cores.length > 0 ? `${data.cores.some(byType) ? MULTIPLAYER_OFF_MEANS : MULTIPLAYER_OFF_FOR_ALL} ` : ''}
+          {MULTIPLAYER_BETA_LINE}
+        </p>
         {data && !data.canChange ? (
           <p className={`${SETTING_ROW_HINT} mt-2`} data-testid="multiplayer-member-line">
             {MULTIPLAYER_MEMBER_LINE}
@@ -197,29 +187,14 @@ function MultiplayerCoresPage({ scope }: { scope: ServerScope }): React.JSX.Elem
           </Button>
         </Callout>
       ) : null}
-      <SettingsGroup
-        title="Kinds of files"
-        hint="When one is on, its files open in the multiplayer view, with the workspace's agent beside them."
-        card
-        testId="multiplayer-cores"
-        state={coresState}
-      >
-        {(data?.cores ?? []).map((core) => (
-          <CoreRow key={core.id} core={core} canChange={data?.canChange === true} busy={busy === core.id} onFlip={() => flip(core)} />
-        ))}
-      </SettingsGroup>
-      {data && data.boardFilePreview !== null ? (
-        <SettingsGroup title="Board files" card testId="multiplayer-board-files">
-          <PreviewRow on={data.boardFilePreview} canChange={data.canChange} busy={busy === 'board-file-preview'} onFlip={flipPreview} />
-        </SettingsGroup>
-      ) : null}
+      {coresState ? <SettingsGroup title="Kinds of files" card testId="multiplayer-cores" state={coresState} /> : data ? <MultiplayerApps groups={groups} data={data} switches={switches} /> : null}
       {data?.saves && savesShown ? (
         <SettingsGroup title="Saving" card testId="multiplayer-saves">
           <SaveImmediatelyRow saves={data.saves} busy={busy === 'save-immediately'} onFlip={flipSaves} />
         </SettingsGroup>
       ) : null}
       <EditorPreviewSwitch />
-      {data?.canChange ? <LivePreviewSwitches /> : null}
+      {data?.canChange ? <Samples /> : null}
       {data && later.length > 0 ? (
         <p className={SETTING_ROW_HINT} data-testid="multiplayer-later">
           Coming later: {later.join(', ')}.
@@ -239,51 +214,20 @@ function SavingNote(): React.JSX.Element {
   )
 }
 
-function PreviewRow({
-  on,
-  canChange,
-  busy,
-  onFlip,
-}: {
-  on: boolean
-  canChange: boolean
-  busy: boolean
-  onFlip: () => Promise<FlipResult>
-}): React.JSX.Element {
-  const { note, run } = useFlipNote()
+/** The live views' switches that show sample data on this computer: folded away. */
+function Samples(): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const id = useId()
   return (
-    <SettingSwitchRow
-      settingId="multiplayer.board-file-preview"
-      control={
-        <>
-        {busy ? <SavingNote /> : null}
-        <Toggle
-          checked={on}
-          onChange={() =>
-            void run(
-              onFlip,
-              on ? 'Off. Board files show a card.' : 'On. Board files open in a Board tab.',
-              on ? 'Couldn’t turn this off. Board files still open in a tab.' : 'Couldn’t turn this on. Board files still show a card.',
-            )
-          }
-          aria-label={BOARD_FILE_PREVIEW_LABEL}
-          aria-busy={busy || undefined}
-          disabled={!canChange || busy}
-        />
-        </>
-      }
-    >
-      <div className="type-row text-[var(--color-text-primary)] flex items-center gap-2">
-        <span>{BOARD_FILE_PREVIEW_NAME}</span>
-        <BetaTag />
+    <section data-testid="multiplayer-samples">
+      <Button variant="quiet" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} className="inline-flex items-center gap-1.5">
+        Try it with samples
+        {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+      </Button>
+      <div id={id} hidden={!open} className="mt-2">
+        {open ? <LivePreviewSwitches /> : null}
       </div>
-      <div className={SETTING_ROW_HINT}>{BOARD_FILE_PREVIEW_LINE}</div>
-      {note ? (
-        <div className="mt-2">
-          <ActionNote note={note} />
-        </div>
-      ) : null}
-    </SettingSwitchRow>
+    </section>
   )
 }
 
@@ -297,6 +241,7 @@ function SaveImmediatelyRow({
   onFlip: () => Promise<FlipResult>
 }): React.JSX.Element {
   const { note, run } = useFlipNote()
+  const tip = useTip()
   const on = saves.saveEveryChangeImmediately
   return (
     <SettingSwitchRow
@@ -321,7 +266,9 @@ function SaveImmediatelyRow({
       }
     >
       <div className="type-row text-[var(--color-text-primary)]">{SAVE_IMMEDIATELY_NAME}</div>
-      <div className={SETTING_ROW_HINT}>{saveImmediatelyLine(saves.os)}</div>
+      <div className={SETTING_ROW_HINT}>{SAVE_IMMEDIATELY_OFF_LINE}</div>
+      <div className={SETTING_ROW_HINT} title={tip(saveImmediatelyNumbers(saves.os))}>{SAVE_IMMEDIATELY_ON_LINE}</div>
+      {saves.restartNeeded ? null : <div className={SETTING_ROW_HINT}>{SAVE_IMMEDIATELY_WHEN_LINE}</div>}
       {!saves.canChange ? (
         <div className={SETTING_ROW_HINT} data-testid="multiplayer-saves-owner-line">
           {SAVE_IMMEDIATELY_OWNER_LINE}
@@ -335,62 +282,6 @@ function SaveImmediatelyRow({
       {note ? (
         <div className="mt-2">
           <ActionNote note={note} testId="multiplayer-note-save-immediately" />
-        </div>
-      ) : null}
-    </SettingSwitchRow>
-  )
-}
-
-function CoreRow({
-  core,
-  canChange,
-  busy,
-  onFlip,
-}: {
-  core: DocCore
-  canChange: boolean
-  busy: boolean
-  onFlip: () => Promise<FlipResult>
-}): React.JSX.Element {
-  const { note, run } = useFlipNote()
-  const failed = !core.on && core.lastChange && !core.lastChange.on ? core.lastChange.failed : []
-  const plain = plainCore(core)
-  const { ok: okLine, fail: failLine } = coreFlipLines(core)
-  return (
-    <SettingSwitchRow
-      settingId={`multiplayer.${core.id}`}
-      control={
-        <>
-          {busy ? <SavingNote /> : null}
-          <Toggle checked={core.on} onChange={() => void run(onFlip, okLine, failLine)} aria-label={plain.name} aria-busy={busy || undefined} disabled={!canChange || busy} />
-        </>
-      }
-    >
-      <div className="type-row text-[var(--color-text-primary)] flex items-center gap-2">
-        <span>{plain.name}</span>
-        {core.status === 'beta' ? <BetaTag /> : null}
-      </div>
-      <div className={SETTING_ROW_HINT}>{plain.description}</div>
-      {core.on ? (
-        <div className={SETTING_ROW_HINT}>{core.view === 'garden' ? MULTIPLAYER_GARDEN_BETA_LINE : MULTIPLAYER_BETA_LINE}</div>
-      ) : null}
-      {core.on && core.open.files > 0 ? (
-        <div className="type-hint text-[var(--color-text-primary)] mt-1" data-testid={`multiplayer-open-${core.id}`}>
-          {openNowLine(core.open)}
-        </div>
-      ) : null}
-      {failed.map((f) => (
-        <div
-          key={f.path}
-          className="type-hint text-[var(--color-status-warn-text)] mt-1 leading-relaxed max-w-[75ch]"
-          data-testid={`multiplayer-failed-${core.id}`}
-        >
-          {failedWriteBackLine(core, f)}
-        </div>
-      ))}
-      {note ? (
-        <div className="mt-2">
-          <ActionNote note={note} testId={`multiplayer-note-${core.id}`} />
         </div>
       ) : null}
     </SettingSwitchRow>

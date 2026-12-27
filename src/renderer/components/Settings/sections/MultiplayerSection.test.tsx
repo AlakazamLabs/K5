@@ -60,7 +60,8 @@ vi.mock('@/stores/session-events', async (orig) => ({
 
 import ConfirmDialog from '@/components/ConfirmDialog/ConfirmDialog'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
-import { BOARD_FILE_PREVIEW_LABEL, MultiplayerSection, MULTIPLAYER_EDITORS_ONLY_INTRO, MULTIPLAYER_INTRO, MULTIPLAYER_MANIFEST, MULTIPLAYER_MEMBER_LINE, saveImmediatelyLine, SAVE_IMMEDIATELY_MANIFEST, SAVE_IMMEDIATELY_NAME, SAVE_IMMEDIATELY_OWNER_LINE, SAVE_IMMEDIATELY_RESTART_LINE } from './MultiplayerSection'
+import { ONE_SWITCH_LINE } from './MultiplayerApps'
+import { MultiplayerSection, MULTIPLAYER_EDITORS_ONLY_INTRO, MULTIPLAYER_INTRO, MULTIPLAYER_MANIFEST, MULTIPLAYER_MEMBER_LINE, MULTIPLAYER_OFF_FOR_ALL, MULTIPLAYER_OFF_MEANS, saveImmediatelyNumbers, SAVE_IMMEDIATELY_OFF_LINE, SAVE_IMMEDIATELY_ON_LINE, SAVE_IMMEDIATELY_WHEN_LINE, SAVE_IMMEDIATELY_MANIFEST, SAVE_IMMEDIATELY_NAME, SAVE_IMMEDIATELY_OWNER_LINE, SAVE_IMMEDIATELY_RESTART_LINE } from './MultiplayerSection'
 import { EDITOR_PREVIEW_MANIFEST } from '@/components/Editor/EditorPreviewSwitch'
 import { primaryScope } from '@/kessel/server-scope'
 import { useSettingsStore } from '@/stores/settings'
@@ -108,14 +109,14 @@ function row(id: string): HTMLElement {
   return el
 }
 
-async function mount(): Promise<void> {
+async function mount(n = 3): Promise<void> {
   render(
     <>
       <MultiplayerSection />
       <ConfirmDialog />
     </>,
   )
-  await waitFor(() => expect(coreSwitches()).toHaveLength(3))
+  await waitFor(() => expect(coreSwitches()).toHaveLength(n))
 }
 
 async function settle(): Promise<void> {
@@ -125,6 +126,7 @@ async function settle(): Promise<void> {
 }
 
 beforeEach(() => {
+  sessionStorage.clear()
   h.cores = answer()
   h.gets = []
   h.posts = []
@@ -139,37 +141,31 @@ afterEach(() => {
 })
 
 describe('Settings → Cores → Multiplayer', () => {
-  it('renders one row per core from GET /cli/docs/cores, with the intro, pills and Coming later', async () => {
+  it('guard: a server without types: one switch per core, in the new groups, with our words; one we don’t know keeps the server’s', async () => {
     h.cores = answer({
       later: ['CSV grid', 'Word', 'Slides'],
-      cores: [core('markdown', 'Markdown core'), core('text', 'Text and code core'), core('extra', 'Extra core', { status: 'stable' })],
+      cores: [core('any-file', 'Any other file'), core('extra', 'Extra core', { status: 'stable', view: 'none' }), core('text', 'Text and code core'), core('markdown', 'Markdown core')],
     })
-    await mount()
+    await mount(4)
     expect(h.gets).toEqual(['docs/cores'])
-    expect(screen.getByRole('heading', { name: 'Multiplayer' })).toBeTruthy()
-    expect(screen.getByText(MULTIPLAYER_INTRO)).toBeTruthy()
-    expect(MULTIPLAYER_INTRO).toBe(
-      "People and agents work in the same file at the same time, with presence, history and everyone's own undo. Choose which kinds of files open this way on this server. It applies to everyone here; the rest open the usual way.",
-    )
-    // The rows are the daemon's, not a hard-coded list.
-    // Known cores read as plain kinds of file; one this client doesn't know
-    // keeps the daemon's name.
-    expect(coreSwitches().map((s) => s.getAttribute('aria-label'))).toEqual([
-      'Markdown files',
-      'Text and code files',
-      'Extra core',
-    ])
-    expect(sw('Markdown files').getAttribute('aria-checked')).toBe('false')
-    expect(sw('Markdown files').disabled).toBe(false)
-    expect(within(row('markdown')).getByText('Beta')).toBeTruthy()
-    expect(within(row('markdown')).getByText('.md and .markdown files open beside the workspace’s agent, with live editing, presence and history.')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /^Multiplayer ?Beta$/ })).toBeTruthy()
+    expect(screen.getAllByRole('heading', { level: 3 }).map((x) => x.textContent).slice(0, 3)).toEqual(['Work together live', 'Agents work in these files', 'All other files'])
+    expect(coreSwitches().map((s) => s.getAttribute('aria-label'))).toEqual(['Document', 'Text or code', 'Extra core', 'All other files'])
+    expect(sw('Document').getAttribute('aria-checked')).toBe('false')
+    expect(within(row('document')).getByText('Notes and pages in Markdown.')).toBeTruthy()
     expect(within(row('extra')).getByText('Extra core description.')).toBeTruthy()
-    expect(row('markdown').textContent).not.toContain('core')
-    expect(within(row('extra')).queryByText('Beta')).toBeNull()
+    const intro = document.querySelector('header')!.textContent!
+    expect(intro).toContain(MULTIPLAYER_INTRO)
+    expect(intro).toContain('Keep your work in git while multiplayer is new.')
+    // Here off is off for everybody: the sentence about types would be untrue.
+    expect(intro).not.toContain(MULTIPLAYER_OFF_MEANS)
+    expect(intro).toContain(MULTIPLAYER_OFF_FOR_ALL)
+    expect(within(row('text')).getByText(ONE_SWITCH_LINE)).toBeTruthy()
+    expect(within(row('any-file')).getByText(ONE_SWITCH_LINE)).toBeTruthy()
+    expect(screen.getAllByText(ONE_SWITCH_LINE)).toHaveLength(2)
     expect(screen.queryByText(MULTIPLAYER_MEMBER_LINE)).toBeNull()
+    expect(document.querySelector('[aria-expanded][aria-controls]:not([data-testid="multiplayer-samples"] *)')).toBeNull()
     expect(screen.getByTestId('multiplayer-later').textContent).toBe('Coming later: CSV grid, Word, Slides.')
-    // Off: no beta line, no open-now line.
-    expect(screen.queryByText('Keep your work in git while multiplayer is new.')).toBeNull()
   })
 
   it('Member: switches visible but disabled, plus the line; a click writes nothing', async () => {
@@ -177,7 +173,7 @@ describe('Settings → Cores → Multiplayer', () => {
     await mount()
     for (const s of coreSwitches()) expect((s as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText("Only the server's owner or an Admin can change these.")).toBeTruthy()
-    fireEvent.click(sw('Markdown files'))
+    fireEvent.click(sw('Document'))
     await settle()
     expect(h.posts).toEqual([])
   })
@@ -185,25 +181,22 @@ describe('Settings → Cores → Multiplayer', () => {
   it('turning on: no dialog, the write body is exact, then a refetch', async () => {
     await mount()
     h.cores = answer({}, { on: true })
-    fireEvent.click(sw('Markdown files'))
-    await waitFor(() => expect(sw('Markdown files').getAttribute('aria-checked')).toBe('true'))
-    expect(screen.queryByText('Turn off multiplayer for Markdown files?')).toBeNull()
-    expect(within(row('markdown')).getByRole('status').textContent).toBe('Multiplayer is on for Markdown files, for everyone on this server.')
+    fireEvent.click(sw('Document'))
+    await waitFor(() => expect(sw('Document').getAttribute('aria-checked')).toBe('true'))
+    expect(screen.queryByText('Turn off multiplayer for Document?')).toBeNull()
+    expect(within(row('document')).getByRole('status').textContent).toBe('Document: on. These files open in multiplayer, for everyone on this server.')
     expect(h.posts).toEqual([{ route: 'settings/update', body: { multiplayerCores: { markdown: true } } }])
     expect(JSON.stringify(h.posts[0].body)).toBe('{"multiplayerCores":{"markdown":true}}')
     expect(h.gets).toEqual(['docs/cores', 'docs/cores'])
-    // While on: the beta line under the switch.
-    expect(within(row('markdown')).getByText('Keep your work in git while multiplayer is new.')).toBeTruthy()
-    expect(within(row('text')).queryByText('Keep your work in git while multiplayer is new.')).toBeNull()
   })
 
   it('turning off with nothing open flips with no dialog', async () => {
     h.cores = answer({}, { on: true })
     await mount()
     h.cores = answer()
-    fireEvent.click(sw('Markdown files'))
+    fireEvent.click(sw('Document'))
     await waitFor(() => expect(h.posts).toHaveLength(1))
-    expect(screen.queryByText('Turn off multiplayer for Markdown files?')).toBeNull()
+    expect(screen.queryByText('Turn off multiplayer for Document?')).toBeNull()
     expect(h.posts[0]).toEqual({ route: 'settings/update', body: { multiplayerCores: { markdown: false } } })
   })
 
@@ -211,8 +204,8 @@ describe('Settings → Cores → Multiplayer', () => {
     const open = { files: 2, participants: 3, paths: ['notes.md', 'plan.md'] }
     h.cores = answer({}, { on: true, open })
     await mount()
-    fireEvent.click(sw('Markdown files'))
-    await waitFor(() => expect(screen.getByText('Turn off multiplayer for Markdown files?')).toBeTruthy())
+    fireEvent.click(sw('Document'))
+    await waitFor(() => expect(screen.getByText('Turn off multiplayer for Document?')).toBeTruthy())
     expect(
       screen.getByText(
         '2 files are open live (notes.md, plan.md). K2 writes every change to disk, closes them, and they reopen the usual way. Their history stays.',
@@ -220,28 +213,28 @@ describe('Settings → Cores → Multiplayer', () => {
     ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await settle()
-    expect(screen.queryByText('Turn off multiplayer for Markdown files?')).toBeNull()
+    expect(screen.queryByText('Turn off multiplayer for Document?')).toBeNull()
     expect(h.posts).toEqual([])
-    expect(sw('Markdown files').getAttribute('aria-checked')).toBe('true')
+    expect(sw('Document').getAttribute('aria-checked')).toBe('true')
 
-    fireEvent.click(sw('Markdown files'))
-    await waitFor(() => expect(screen.getByText('Turn off multiplayer for Markdown files?')).toBeTruthy())
+    fireEvent.click(sw('Document'))
+    await waitFor(() => expect(screen.getByText('Turn off multiplayer for Document?')).toBeTruthy())
     h.cores = answer()
     fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
-    await waitFor(() => expect(sw('Markdown files').getAttribute('aria-checked')).toBe('false'))
+    await waitFor(() => expect(sw('Document').getAttribute('aria-checked')).toBe('false'))
     expect(h.posts).toEqual([{ route: 'settings/update', body: { multiplayerCores: { markdown: false } } }])
   })
 
   it("says what failed under the row, with the daemon's refusal quietly under it (role=alert)", async () => {
     await mount()
     h.postError = new DaemonHttpError('updating "multiplayerCores" requires the Owner or Admin role', 403, null)
-    fireEvent.click(sw('Markdown files'))
-    const alert = await within(row('markdown')).findByRole('alert')
+    fireEvent.click(sw('Document'))
+    const alert = await within(row('document')).findByRole('alert')
     expect(alert.textContent).toBe(
-      'Couldn’t turn on multiplayer for Markdown files. It’s still off.The server said: updating "multiplayerCores" requires the Owner or Admin role.',
+      'Couldn’t turn on Document. Nothing changed.The server said: updating "multiplayerCores" requires the Owner or Admin role.',
     )
     expect(within(row('text')).queryByRole('alert')).toBeNull()
-    expect(sw('Markdown files').getAttribute('aria-checked')).toBe('false')
+    expect(sw('Document').getAttribute('aria-checked')).toBe('false')
   })
 
   it('a doc_cores_changed event refetches and repaints', async () => {
@@ -254,21 +247,21 @@ describe('Settings → Cores → Multiplayer', () => {
         fn({ kind: 'doc_cores_changed', cores: { markdown: true, text: false, 'any-file': false }, core: 'markdown', on: true, by: 'Anna' })
       }
     })
-    await waitFor(() => expect(sw('Markdown files').getAttribute('aria-checked')).toBe('true'))
+    await waitFor(() => expect(sw('Document').getAttribute('aria-checked')).toBe('true'))
     expect(h.gets).toEqual(['docs/cores', 'docs/cores'])
   })
 
   it('the open-now line shows only while the core is on and files are open', async () => {
     h.cores = answer({}, { on: true, open: { files: 2, participants: 3, paths: ['notes.md', 'plan.md'] } })
     await mount()
-    expect(screen.getByTestId('multiplayer-open-markdown').textContent).toBe(
+    expect(screen.getByTestId('multiplayer-open-document').textContent).toBe(
       'Open live now: 2 files (notes.md, plan.md), 3 people and agents.',
     )
     cleanup()
     // Off (the runtime still counting): no open-now line.
     h.cores = answer({}, { on: false, open: { files: 2, participants: 3, paths: ['notes.md', 'plan.md'] } })
     await mount()
-    expect(screen.queryByTestId('multiplayer-open-markdown')).toBeNull()
+    expect(screen.queryByTestId('multiplayer-open-document')).toBeNull()
     // Singular wording.
     expect(openNowLine({ files: 1, participants: 1, paths: ['notes.md'] })).toBe(
       'Open live now: 1 file (notes.md), 1 person or agent.',
@@ -335,13 +328,11 @@ describe('Settings → Cores → Multiplayer', () => {
   it('search finds "Multiplayer" by name and keywords', () => {
     expect(SECTION_LABELS.multiplayer).toBe('Multiplayer')
     expect(MULTIPLAYER_MANIFEST.map((e) => [e.id, e.section, e.label])).toEqual([['multiplayer.cores', 'multiplayer', 'Multiplayer']])
-    expect(MULTIPLAYER_MANIFEST[0].keywords).toEqual(['live docs', 'live editing', 'multiplayer', 'Markdown', 'cores', 'co-editing', 'Board', 'k5board', 'whiteboard', 'PSD', 'CAD', '3D', 'blend', 'DWG', 'STEP', 'STL', 'any other file', 'file lock', 'versions'])
     // Search finds the any-file core by file type, and names no product.
-    for (const kind of ['PSD', 'CAD', '3D', 'blend', 'DWG']) {
+    for (const kind of ['PSD', 'CAD', '3D', 'blend', 'DWG', 'csv', 'pptx', 'spreadsheet']) {
       expect(searchManifest(MULTIPLAYER_MANIFEST, kind).map((e) => e.id)).toEqual(['multiplayer.cores'])
     }
-    expect(MULTIPLAYER_MANIFEST[0].description).toContain('PSD, CAD, 3D and .blend files')
-    expect(JSON.stringify(MULTIPLAYER_MANIFEST)).not.toMatch(/photoshop|adobe|blender/i)
+    expect(JSON.stringify(MULTIPLAYER_MANIFEST)).not.toMatch(/photoshop|adobe|blender|excel|powerpoint|word\b/i)
     for (const q of ['Multiplayer', 'live docs', 'live editing', 'co-editing', 'board', 'k5board']) {
       expect(searchManifest(MULTIPLAYER_MANIFEST, q).map((e) => e.id)).toEqual(['multiplayer.cores'])
     }
@@ -373,61 +364,199 @@ describe('Settings → Cores → Multiplayer: while a switch saves', () => {
     await mount()
     let release: () => void = () => {}
     h.postGate = new Promise<void>((r) => (release = r))
-    fireEvent.click(sw('Markdown files'))
+    fireEvent.click(sw('Document'))
     expect((await screen.findByTestId('multiplayer-saving')).textContent).toBe('Saving…')
-    expect(sw('Markdown files').disabled).toBe(true)
+    expect(sw('Document').disabled).toBe(true)
     h.cores = answer({}, { on: true })
     release()
     await waitFor(() => expect(screen.queryByTestId('multiplayer-saving')).toBeNull())
-    expect(sw('Markdown files').getAttribute('aria-checked')).toBe('true')
+    expect(sw('Document').getAttribute('aria-checked')).toBe('true')
   })
 })
 
-describe('Settings → Cores → Multiplayer: Board files in a tab', () => {
-  async function mountWith(n: number): Promise<void> {
-    render(<MultiplayerSection />)
-    await waitFor(() => expect(coreSwitches()).toHaveLength(n))
-  }
+const type = (id: string, name: string, extensions: string[], on = true): Json => ({ id, name, extensions, on })
+/** A server that can turn off single kinds of file. */
+const typed = (over: Record<string, Json> = {}): Json =>
+  answer({
+    cores: [
+      core('markdown', 'Markdown core', { on: true, types: [type('markdown', 'Markdown', ['md', 'markdown'])], ...over.markdown }),
+      core('text', 'Text and code core', { on: true, types: [type('plain', 'Plain text', ['txt', 'log']), type('tables', 'Tables', ['csv', 'tsv'], false), type('code', 'Code', ['js', 'ts', 'py', 'rs', 'sh'])], ...over.text }),
+      core('cad', 'CAD core', { view: 'none', types: [type('dxf', '.dxf drawings', ['dxf']), type('dwg', '.dwg drawings', ['dwg'])], ...over.cad }),
+      core('blend', 'BLEND core', { view: 'none', on: true, types: [type('blend', '3D scenes', ['blend'])] }),
+    ],
+  })
+const body = (): unknown => h.posts.at(-1)?.body
+const unfold = (name: string): void => void fireEvent.click(screen.getByRole('button', { name }))
 
-  it('shows the switch with the server value, posts the setting, and reads it back', async () => {
-    h.cores = answer({ boardFilePreview: false })
-    await mountWith(4)
-    expect(sw(BOARD_FILE_PREVIEW_LABEL).getAttribute('aria-checked')).toBe('false')
-    h.cores = answer({ boardFilePreview: true })
-    fireEvent.click(sw(BOARD_FILE_PREVIEW_LABEL))
-    await waitFor(() => expect(sw(BOARD_FILE_PREVIEW_LABEL).getAttribute('aria-checked')).toBe('true'))
-    expect(h.posts).toEqual([{ route: 'settings/update', body: { boardFilePreview: true } }])
+describe('Settings → Multiplayer: a switch for each kind of file', () => {
+  beforeEach(() => {
+    h.cores = typed()
   })
 
-  it('is disabled for a Member, as the core switches are', async () => {
-    h.cores = answer({ canChange: false, boardFilePreview: true })
-    await mountWith(4)
-    expect(sw(BOARD_FILE_PREVIEW_LABEL).disabled).toBe(true)
-    fireEvent.click(sw(BOARD_FILE_PREVIEW_LABEL))
+  it('guard: an app with several kinds says how many are on and folds open to them; remembered in this window', async () => {
+    await mount()
+    expect(document.querySelector('header')!.textContent).toContain(MULTIPLAYER_OFF_MEANS)
+    expect(coreSwitches().map((s) => [s.getAttribute('aria-label'), s.getAttribute('aria-checked')])).toEqual([['Document', 'true'], ['Text or code', 'mixed'], ['CAD and 3D', 'mixed']])
+    expect(row('text').textContent).toContain('2 of 3 on.')
+    expect(row('document').textContent).toContain('.md .markdown')
+    expect(screen.queryByRole('button', { name: 'Document' })).toBeNull()
+    const fold = screen.getByRole('button', { name: 'Text or code' })
+    expect(fold.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(fold)
+    expect(fold.getAttribute('aria-expanded')).toBe('true')
+    const list = document.getElementById(fold.getAttribute('aria-controls')!)!
+    expect(within(list).getAllByRole('switch').map((s) => [s.getAttribute('aria-label'), s.getAttribute('aria-checked')])).toEqual([['Text or code: Plain text', 'true'], ['Text or code: Tables', 'false'], ['Text or code: Code', 'true']])
+    expect(list.textContent).toContain('.js .ts .py .rs…')
+    cleanup()
+    render(<MultiplayerSection />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Text or code' }).getAttribute('aria-expanded')).toBe('true'))
+    expect(screen.getByRole('button', { name: 'CAD and 3D' }).getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('guard: one kind on or off sends the core’s whole off-list, never the core', async () => {
+    await mount()
+    unfold('Text or code')
+    fireEvent.click(sw('Text or code: Code'))
+    await waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(body()).toEqual({ multiplayerTypesOff: { text: ['tables', 'code'] } })
+    await waitFor(() => expect(sw('Text or code: Tables').disabled).toBe(false))
+    fireEvent.click(sw('Text or code: Tables'))
+    await waitFor(() => expect(h.posts).toHaveLength(2))
+    expect(body()).toEqual({ multiplayerTypesOff: { text: [] } })
+  })
+
+  it('guard: off is how people open it: no file is closed, so nothing is asked, and the core stays on', async () => {
+    h.cores = typed({ markdown: { open: { files: 2, participants: 3, paths: ['a.md', 'b.md'] } } })
+    await mount()
+    fireEvent.click(sw('Document'))
+    await waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(screen.queryByText(/Turn off multiplayer for/)).toBeNull()
+    expect(body()).toEqual({ multiplayerTypesOff: { markdown: ['markdown'] } })
+  })
+
+  it('guard: some on: it asks which way and names them; Cancel writes nothing', async () => {
+    await mount()
+    fireEvent.click(sw('Text or code'))
+    expect(await screen.findByText('Text or code: 2 of 3 on')).toBeTruthy()
+    expect(screen.getByText(/^On now: Plain text, Code\.\s+Off now: Tables\.$/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(h.posts).toEqual([])
+    fireEvent.click(sw('Text or code'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all off' }))
+    await waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(body()).toEqual({ multiplayerTypesOff: { text: ['plain', 'tables', 'code'] } })
+    expect((await within(row('text')).findByRole('status')).textContent).toBe('Text or code: off. These files open the usual way.')
+    fireEvent.click(sw('Text or code'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all on' }))
+    await waitFor(() => expect(h.posts).toHaveLength(2))
+    expect(body()).toEqual({ multiplayerTypesOff: { text: [] } })
+  })
+
+  it('guard: a core that is off for everybody says so; a kind turned on brings it back with its others off', async () => {
+    await mount()
+    unfold('CAD and 3D')
+    expect(screen.getAllByText('Off for agents too.')).toHaveLength(2)
+    fireEvent.click(sw('CAD and 3D: .dxf drawings'))
+    await waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(body()).toEqual({ multiplayerCores: { cad: true }, multiplayerTypesOff: { cad: ['dwg'] } })
+    cleanup()
+    sessionStorage.clear()
+    h.cores = typed({ markdown: { on: false } })
+    await mount()
+    expect(row('document').textContent).toContain('Off for agents too.')
+    fireEvent.click(sw('Document'))
+    await waitFor(() => expect(h.posts).toHaveLength(2))
+    expect(body()).toEqual({ multiplayerCores: { markdown: true }, multiplayerTypesOff: { markdown: [] } })
+  })
+
+  it('guard: a Member sees all of it and can fold it open, and changes nothing', async () => {
+    h.cores = { ...typed(), canChange: false }
+    await mount()
+    unfold('Text or code')
+    for (const s of coreSwitches()) expect((s as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(sw('Text or code: Code'))
+    await settle()
+    expect(h.posts).toEqual([])
+    expect(screen.getByText(MULTIPLAYER_MEMBER_LINE)).toBeTruthy()
+  })
+})
+
+describe('Settings → Multiplayer: Board', () => {
+  const board = (over: Json = {}, page: Json = {}): Json => answer({ cores: [core('board', 'Board', { view: 'garden', on: true, types: [type('board', 'Boards', ['k5board'])], ...over })], ...page })
+
+  it('guard: its switch is the board itself, on for everybody or hidden', async () => {
+    h.cores = board({}, { boardFilePreview: true })
+    await mount(1)
+    expect(row('board').textContent).toContain('Off hides your boards; they are kept.')
+    expect(row('board').textContent).toContain('.k5board')
+    fireEvent.click(sw('Board'))
+    await waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(body()).toEqual({ multiplayerCores: { board: false } })
+  })
+
+  it('guard: turning it off while boards are open asks', async () => {
+    h.cores = board({ open: { files: 1, participants: 1, paths: ['a.k5board'] } })
+    await mount(1)
+    fireEvent.click(sw('Board'))
+    expect(await screen.findByText('Turn off multiplayer for Board?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await settle()
     expect(h.posts).toEqual([])
   })
 
-  it('follows another window: the settings refetch every window gets reads it again', async () => {
-    h.cores = answer({ boardFilePreview: false })
-    await mountWith(4)
-    const before = h.gets.length
-    h.cores = answer({ boardFilePreview: true })
+  it('guard: whoever has board files off keeps them off: some on, until the owner turns all on', async () => {
+    h.cores = board({}, { boardFilePreview: false })
+    await mount(1)
+    expect(sw('Board').getAttribute('aria-checked')).toBe('mixed')
+    unfold('Board')
+    expect(sw('Board: Board files in a tab').getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(sw('Board'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all off' }))
+    await waitFor(() => expect(h.posts).toHaveLength(1))
+    // Only the board: how its files open stays what it was.
+    expect(body()).toEqual({ multiplayerCores: { board: false } })
+    await waitFor(() => expect(sw('Board').disabled).toBe(false))
+    fireEvent.click(sw('Board: Board files in a tab'))
+    await waitFor(() => expect(h.posts).toHaveLength(2))
+    expect(body()).toEqual({ boardFilePreview: true })
+  })
+
+  it('guard: off, with its files off too: turning it on doesn’t turn them on', async () => {
+    h.cores = board({ on: false }, { boardFilePreview: false })
+    await mount(1)
+    expect(sw('Board').getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(sw('Board'))
+    await waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(body()).toEqual({ multiplayerCores: { board: true } })
+  })
+
+  it('guard: board files are the owner’s: an Admin can’t change them, nor all of Board while they are off', async () => {
+    h.cores = board({}, { boardFilePreview: false, saves: { saveEveryChangeImmediately: false, canChange: false, running: 'grouped', restartNeeded: false, os: 'macos' } })
+    await mount(2)
+    unfold('Board')
+    expect([sw('Board').disabled, sw('Board: Boards').disabled, sw('Board: Board files in a tab').disabled]).toEqual([true, false, true])
+    // Said where it is seen, at each locked switch.
+    expect(within(row('board')).getAllByText(SAVE_IMMEDIATELY_OWNER_LINE)).toHaveLength(2)
+  })
+
+  it('guard: follows another window: the settings refetch every window gets reads it again', async () => {
+    h.cores = board({}, { boardFilePreview: false })
+    await mount(1)
+    h.cores = board({}, { boardFilePreview: true })
     act(() => useSettingsStore.setState({ boardFilePreview: true }))
-    await waitFor(() => expect(sw(BOARD_FILE_PREVIEW_LABEL).getAttribute('aria-checked')).toBe('true'))
-    expect(h.gets.length).toBe(before + 1)
+    await waitFor(() => expect(sw('Board').getAttribute('aria-checked')).toBe('true'))
   })
+})
 
-  it('has no switch on a server from before Board files', async () => {
-    h.cores = answer()
-    await mountWith(3)
-    expect(screen.queryByRole('switch', { name: BOARD_FILE_PREVIEW_LABEL })).toBeNull()
-  })
-
-  it('is found by searching for Board', () => {
-    const e = MULTIPLAYER_MANIFEST[0]
-    expect(e.description).toContain('Board')
-    expect(e.keywords).toContain('Board')
+describe('Settings → Multiplayer: samples', () => {
+  it('guard: the switches that play samples are folded away at the end, for whoever can change the page', async () => {
+    await mount()
+    const fold = screen.getByRole('button', { name: 'Try it with samples' })
+    expect(fold.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByTestId('multiplayer-live-workbook')).toBeNull()
+    fireEvent.click(fold)
+    expect(screen.getByTestId('multiplayer-live-workbook')).toBeTruthy()
   })
 })
 
@@ -444,29 +573,28 @@ describe('Settings → Cores → Multiplayer: Save every change immediately (kit
     const toggle = sw(SAVE_IMMEDIATELY_NAME)
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(toggle.disabled).toBe(false)
-    expect(within(row('save-immediately')).getByText(saveImmediatelyLine('macos'))).toBeTruthy()
-    expect(saveImmediatelyLine('macos')).toMatch(/takes effect after \S+ restarts\.$/)
+    for (const line of [SAVE_IMMEDIATELY_OFF_LINE, SAVE_IMMEDIATELY_ON_LINE, SAVE_IMMEDIATELY_WHEN_LINE]) expect(within(row('save-immediately')).getByText(line)).toBeTruthy()
     expect(screen.queryByTestId('multiplayer-saves-restart')).toBeNull()
     h.cores = answer({ saves: saves({ saveEveryChangeImmediately: true, restartNeeded: true }) })
     fireEvent.click(toggle)
     await waitFor(() => expect(sw(SAVE_IMMEDIATELY_NAME).getAttribute('aria-checked')).toBe('true'))
     expect(h.posts).toEqual([{ route: 'settings/update', body: { docsSaveImmediately: true } }])
     expect(screen.getByTestId('multiplayer-saves-restart').textContent).toBe(SAVE_IMMEDIATELY_RESTART_LINE)
+    expect(screen.queryByText(SAVE_IMMEDIATELY_WHEN_LINE)).toBeNull()
   })
 
   it('says what saving every change costs on the server’s kind of drive, as measured', async () => {
-    expect(saveImmediatelyLine('macos')).toContain('Save every change: safest, but about 10× slower to save on this kind of drive (measured).')
-    expect(saveImmediatelyLine('linux')).toContain(
+    expect(saveImmediatelyNumbers('macos')).toContain('Save every change: safest, but about 10× slower to save on this kind of drive (measured).')
+    expect(saveImmediatelyNumbers('linux')).toContain(
       'Save every change: safest, but up to 5× slower to save on this kind of drive, about the same on server drives with power-loss protection (measured).',
     )
-    expect(saveImmediatelyLine(null)).toContain('measured up to 10× on a Mac, up to 5× on Linux')
+    expect(saveImmediatelyNumbers(null)).toContain('measured up to 10× on a Mac, up to 5× on Linux')
     for (const os of ['macos', 'linux', null]) {
-      expect(saveImmediatelyLine(os)).toContain('0.03–0.25 s to 0.7–0.9 s')
-      expect(saveImmediatelyLine(os)).toMatch(/takes effect after \S+ restarts\.$/)
+      expect(saveImmediatelyNumbers(os)).toContain('0.03–0.25 s to 0.7–0.9 s')
     }
     h.cores = answer({ saves: saves({ os: 'linux' }) })
     await mountWith()
-    expect(within(row('save-immediately')).getByText(saveImmediatelyLine('linux'))).toBeTruthy()
+    expect(within(row('save-immediately')).getByText(SAVE_IMMEDIATELY_ON_LINE).title).toBe(saveImmediatelyNumbers('linux'))
   })
 
   it('is the owner’s alone: disabled with a line for anyone else, and a click writes nothing', async () => {
@@ -532,7 +660,7 @@ describe('Settings → Multiplayer on a server without multiplayer cores', () =>
 
   it('the cores page keeps the switches card too', async () => {
     render(<MultiplayerSection />)
-    await screen.findByTestId('multiplayer-cores')
+    await screen.findByTestId('multiplayer-group-together')
     expect(screen.getByTestId('editor-preview-switches')).toBeTruthy()
   })
 })

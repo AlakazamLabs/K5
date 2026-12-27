@@ -4,7 +4,9 @@ import { useTip } from '@/lib/tip'
 
 export interface ToggleProps
   extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'onChange' | 'children' | 'type' | 'role' | 'aria-checked'> {
-  checked: boolean
+  /** `mixed`: some of what it stands for is on. A press then calls `onChange`
+   *  with true; the caller asks which way. */
+  checked: boolean | 'mixed'
   onChange: (next: boolean) => void
   /** `sm` is the compact switch, for dense rows. */
   size?: 'md' | 'sm'
@@ -26,7 +28,7 @@ export function Toggle({ checked, onChange, onClick, disabled, className, size =
       disabled={disabled}
       onClick={(e) => {
         onClick?.(e)
-        onChange(!checked)
+        onChange(checked !== true)
       }}
       data-size={size === 'sm' ? 'sm' : undefined}
       className={cx('k2-switch no-drag', className)}
