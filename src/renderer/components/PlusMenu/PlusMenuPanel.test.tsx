@@ -125,7 +125,7 @@ describe('the + panel: keys', () => {
   it('guard: Enter opens the default agent at once', async () => {
     await open()
     await key('Enter')
-    expect(launch).toHaveBeenCalledWith(useTabsStore, 'codex', '/ws', 'tab', 0)
+    expect(launch).toHaveBeenCalledWith(useTabsStore, 'codex', '/ws', 'tab', 0, expect.objectContaining({ cwd: '/ws', group: 0 }))
     expect(panel()).toBeNull()
   })
 

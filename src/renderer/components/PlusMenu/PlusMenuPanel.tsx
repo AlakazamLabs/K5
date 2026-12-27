@@ -62,6 +62,8 @@ const PANEL_CLASS =
   'bg-[var(--color-bg)] border border-[var(--color-border)] [box-shadow:var(--shadow-3)] [font-family:var(--font-ui)] flex flex-col min-h-0'
 
 export interface PlusMenuPanelProps {
+  /** The panel's own id, for the +'s `aria-controls`. */
+  id?: string
   room: Room
   /** The + that opened it: the panel is placed against it and focus goes back to it. */
   anchor: HTMLElement
@@ -249,6 +251,7 @@ function stop(e: React.SyntheticEvent): void {
 }
 
 export function PlusMenuPanel({
+  id,
   room,
   anchor,
   target,
@@ -605,6 +608,7 @@ export function PlusMenuPanel({
     >
       <div
         ref={panelRef}
+        id={id}
         role="dialog"
         // The +'s own words: "New tab" from the tab bar, "Open a window" from the dock.
         aria-label={anchor.getAttribute('aria-label') ?? 'New tab'}

@@ -1183,6 +1183,7 @@ export function TabBar({ cwd, groupIndex = 0 }: TabBarProps): React.JSX.Element 
         data-tabs-overflow={tabsOverflow ? 'true' : 'false'}
         aria-haspopup="dialog"
         aria-expanded={plusMenu.isOpen}
+        aria-controls={plusMenu.controls}
         // The side lines are always there (border-box, so no width change);
         // only their colour switches on while the tabs overflow.
         className={`flex h-full w-9 flex-shrink-0 items-center justify-center border-x text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-secondary)] ${

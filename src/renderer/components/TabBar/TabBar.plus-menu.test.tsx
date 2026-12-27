@@ -802,7 +802,7 @@ describe('tab bar plus menu', () => {
       fireEvent.click(screen.getByRole('option', { name: /Codex/ }))
     })
     expect(launch).toHaveBeenCalledTimes(1)
-    expect(launch).toHaveBeenCalledWith(useTabsStore, 'codex', '/ws', 'tab', 0)
+    expect(launch).toHaveBeenCalledWith(useTabsStore, 'codex', '/ws', 'tab', 0, expect.objectContaining({ cwd: '/ws', group: 0 }))
     expect(vi.mocked(daemonCliPost).mock.calls.some((call) => call[1] === 'sandbox/open')).toBe(false)
   })
 

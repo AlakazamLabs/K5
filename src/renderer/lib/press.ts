@@ -215,6 +215,14 @@ export function takePress(room: PressRoom, where: { cwd: string; group: number }
   return { scope, label, cwd: where.cwd, group: where.group, gone, onGone }
 }
 
+/** What changed, in the words that follow "Stopped before …: ". */
+export const GONE_WORDS: Record<GoneReason, string> = {
+  server: 'this window went to another server',
+  workspace: 'this window went to another workspace',
+  login: 'the sign-in here has changed',
+  closed: 'its workspace was closed',
+}
+
 /** Tests: forget what was tracked (the store's own reset doesn't). */
 export function __resetPressForTests(): void {
   tracks.clear()

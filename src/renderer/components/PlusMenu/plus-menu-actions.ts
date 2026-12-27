@@ -15,6 +15,7 @@ import { daemonCliPost } from '@/lib/daemon-cli'
 import { metaChordLabel } from '@/lib/shortcut-label'
 import { effectiveKeybinding } from '@shared/hotkeys'
 import { isMacPlatform } from '@/lib/desktop-chrome'
+import type { Press } from '@/lib/press'
 import type { PlusMenuInput } from './plus-menu-model'
 
 /** Where a pick opens. */
@@ -68,14 +69,19 @@ export function defaultPresetIdForCwd(room: Room, cwd: string, presets: AgentPre
   return resolveAgentPreset(presets, useSettingsStore.getState().defaultAgent, readProjectDefaultAgent(project))?.id ?? null
 }
 
-export async function openPresetInSandbox(room: Room, presetId: string, projectPath: string, groupIndex: number): Promise<void> {
+export async function openPresetInSandbox(room: Room, presetId: string, projectPath: string, groupIndex: number, press?: Press): Promise<void> {
   try {
-    const resp = await daemonCliPost<{ sessionId?: string; agentName?: string }>(room.scope, 'sandbox/open', {
+    const resp = await daemonCliPost<{ sessionId?: string; agentName?: string }>(press?.scope ?? room.scope, 'sandbox/open', {
       project_path: projectPath,
       preset_id: presetId,
     })
     if (!resp?.sessionId || !resp.agentName) {
       useToastStore.getState().addToast('Sandbox did not return a session', 'error')
+      return
+    }
+    // The window is elsewhere by now: its tab isn't put there.
+    if (press?.gone()) {
+      useToastStore.getState().addToast(`Opened ${resp.agentName} in a sandbox on ${press.label}.`, 'info')
       return
     }
     room.tabs.room.placeClickedSandboxTab({
@@ -91,9 +97,13 @@ export async function openPresetInSandbox(room: Room, presetId: string, projectP
 }
 
 /** Run one pick. `sandbox`: Option was held on the pick where a sandbox is
- *  possible, so a preset opens in a sandbox. */
-export async function runPlusPick(room: Room, picked: string, target: PlusTarget, opts: { sandbox: boolean }): Promise<void> {
-  const { group, cwd } = target
+ *  possible, so a preset opens in a sandbox. `press`: the menu's own: the pick
+ *  opens in its folder and column, asks its server, and does nothing once it
+ *  is gone. */
+export async function runPlusPick(room: Room, picked: string, target: PlusTarget, opts: { sandbox: boolean; press?: Press }): Promise<void> {
+  const { press } = opts
+  if (press?.gone()) return
+  const { group, cwd } = press ?? target
   const tabs = room.tabs.getState()
   if (picked.startsWith('app:')) {
     target.openApp?.(picked)
@@ -130,9 +140,9 @@ export async function runPlusPick(room: Room, picked: string, target: PlusTarget
   if (picked.startsWith('preset:')) {
     const id = picked.slice('preset:'.length)
     if (opts.sandbox) {
-      await openPresetInSandbox(room, id, cwd, group)
+      await openPresetInSandbox(room, id, cwd, group, press)
       return
     }
-    void usePresetsStore.getState().launchPreset(room.tabs, id, cwd, 'tab', group)
+    void usePresetsStore.getState().launchPreset(room.tabs, id, cwd, 'tab', group, press)
   }
 }

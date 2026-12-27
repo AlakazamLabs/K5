@@ -24,6 +24,7 @@ const PLACES: Record<string, 'button' | 'pointer' | 'own'> = {
   // Still with arithmetic of their own.
   'components/DesktopMode/DesktopDock.tsx': 'own',
   'components/TabBar/TabBar.tsx': 'own',
+  'components/PlusMenu/old-plus-list.tsx': 'own',
 }
 
 /** The store's own `show`, called straight or through a local name for its state. */

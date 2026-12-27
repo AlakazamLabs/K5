@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // Settings → General's order (0.47.6): most used first; rare or risky rows in
 // Advanced, this computer's rare ones in Troubleshooting. Guards: the order
-// of each tab's cards and rows; Troubleshooting and Versions hide when none
-// of their rows shows; Git is on the first tab only while it needs action,
+// of each tab's cards and rows; Versions hides when none
+// of its rows shows; Git is on the first tab only while it needs action,
 // and in Advanced (where its search result goes) always; Reset all is
 // Advanced's last row and the Owner's alone.
 
@@ -136,7 +136,7 @@ describe('Settings → General order (0.47.6)', () => {
     expect(all.indexOf('general.third-party-notices')).toBe(all.indexOf('general.release-notes') + 1)
     expect(document.querySelector('[data-testid="general-app-card"] [data-settings-id="general.third-party-notices"]')).toBeTruthy()
     inOrder(['general.start-page', 'general.hover-tips', 'general.link-copy-button', 'general.owner-timezone'])
-    inOrder(['general.devtools', 'general.home-server-bar'])
+    inOrder(['general.devtools', 'general.home-server-bar', 'general.new-plus-menu'])
     // Nothing rare or risky on the first tab.
     for (const id of ['general.config-location', 'general.reset-all', 'general.daemon', 'general.git-tools']) expect(has(id), id).toBe(false)
   })
@@ -222,18 +222,17 @@ describe('Settings → General order (0.47.6)', () => {
     }
   })
 
-  it('Troubleshooting hides when none of its rows shows', async () => {
+  it('Troubleshooting on the hosted web client: only the + menu’s switch', async () => {
     mount()
     await settle()
     expect(shown('general-troubleshooting')).toBe(true)
     cleanup()
-    // The hosted web client: no inspector, no top bar switch, no macOS underlay.
+    // No inspector, no top bar switch, no macOS underlay there; it has the +.
     env.devTools = false
     env.zen = false
     mount()
     await settle()
-    await waitFor(() => expect(shown('general-troubleshooting')).toBe(false))
-    expect(headings()).not.toContain('Troubleshooting')
+    expect([...document.querySelectorAll('[data-testid="general-troubleshooting"] [data-settings-id]')].map((e) => e.getAttribute('data-settings-id'))).toEqual(['general.new-plus-menu'])
   })
 
   it('Versions hides when none of its rows shows', async () => {
@@ -270,7 +269,7 @@ describe('Settings → General order (0.47.6)', () => {
     expect(has('general.shell-script')).toBe(false)
   })
 
-  it.runIf(K5_CLI_IS_DEFAULT)('brand k5, web client: no "Add to PATH" row, and Troubleshooting hides', async () => {
+  it.runIf(K5_CLI_IS_DEFAULT)('brand k5, web client: no "Add to PATH" row and no inspector', async () => {
     const missing = { installed: true, path: { userBin: '/home/pat/.local/bin', shell: 'zsh', startupFile: '/home/pat/.zshrc', newTerminalsFindIt: false } }
     env.cli = missing
     mount()
@@ -283,7 +282,7 @@ describe('Settings → General order (0.47.6)', () => {
     mount()
     await settle()
     expect(has('general.cli-path')).toBe(false)
-    await waitFor(() => expect(shown('general-troubleshooting')).toBe(false))
+    expect(has('general.devtools')).toBe(false)
     expect(headings()[0]).toBe(PRODUCT_NAME)
   })
 })

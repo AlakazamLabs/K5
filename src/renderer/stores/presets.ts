@@ -10,6 +10,8 @@ import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { asArray } from '@/lib/as-array'
 import { ensureOneCli, installableCliProgram } from '@/lib/ensure-cli'
 import { parseCommand } from '@/lib/agent-resolve'
+import { GONE_WORDS, type Press } from '@/lib/press'
+import { useToastStore } from '@/stores/toast'
 import { onActiveHostChange } from '@/stores/connect-host'
 import { registerPresetsStore, type TabsStore } from './tabs'
 import type { TerminalPane } from './tabs'
@@ -195,6 +197,9 @@ interface PresetsState {
     cwd: string,
     mode: 'tab' | 'split',
     groupIndex?: number,
+    /** The menu's press: the CLI check goes to its server, and nothing opens
+     *  if something changed meanwhile (it says so). */
+    press?: Press,
   ) => Promise<void>
   // Mutations — each posts to the daemon then emits `sync:presets` on
   // success and refreshes the local list (mirrors the old Tauri shims).
@@ -286,7 +291,7 @@ export const usePresetsStore = create<PresetsState>((set, get) => ({
 
   // `tabs` is the room the launch opens in (Home M3): its tab strip, and its
   // server for the CLI ensure. Never "the" store.
-  launchPreset: async (tabs: TabsStore, presetId: string, cwd: string, mode: 'tab' | 'split', groupIndex?: number) => {
+  launchPreset: async (tabs: TabsStore, presetId: string, cwd: string, mode: 'tab' | 'split', groupIndex?: number, press?: Press) => {
     const preset = get().presets.find((p) => p.id === presetId)
     if (!preset) {
       console.error(`[presets] Preset not found: ${presetId}`)
@@ -298,11 +303,16 @@ export const usePresetsStore = create<PresetsState>((set, get) => ({
     const program = installableCliProgram(command)
     if (program) {
       try {
-        await ensureOneCli(tabs.room.scope, program)
+        await ensureOneCli(press?.scope ?? tabs.room.scope, program)
       } catch (err) {
         console.error('[presets] ensure-cli failed:', err)
         return
       }
+    }
+    const gone = press?.gone()
+    if (gone) {
+      useToastStore.getState().addToast(`Stopped before opening ${preset.label}: ${GONE_WORDS[gone]}.`, 'info')
+      return
     }
 
     const tabsStore = tabs.getState()

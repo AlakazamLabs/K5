@@ -27,7 +27,7 @@ import { PRODUCT_NAME } from '@/lib/brand'
 import { isMacTmpPath } from '@/lib/remote-mac-tmp'
 import { mayHaveLanded } from '@/lib/editor/save-model/write'
 import type { ServerScope } from '@/kessel/server-scope'
-import { takePress, type GoneReason, type Press } from '@/lib/press'
+import { GONE_WORDS, takePress, type GoneReason, type Press } from '@/lib/press'
 import { newExtension, type DocKind } from '@/lib/doc-kinds'
 import { isPinnedTemplate, readTemplateBytes } from '@/lib/template-bytes'
 
@@ -56,12 +56,7 @@ export type { Press }
 export const pinPress = (room: Room): Press => takePress(room, { cwd: '', group: 0 })
 
 /** Why it stopped, by what changed since the press. */
-const STOPPED: Record<GoneReason, string> = {
-  server: 'this window went to another server',
-  workspace: 'this window went to another workspace',
-  login: 'the sign-in here has changed',
-  closed: 'its workspace was closed',
-}
+const STOPPED: Record<GoneReason, string> = GONE_WORDS
 
 /** The text templates that ship with the app (lib/templates/text/), by file
  *  name, loaded only when asked, exactly as written (`?raw`, line endings

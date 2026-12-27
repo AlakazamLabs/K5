@@ -79,6 +79,7 @@ import { AppFontRows } from '../shared/AppFontRows'
 import { ChatLinkCopyRow } from './ChatLinkCopyRow'
 import { HoverTipsRow } from './HoverTipsRow'
 import { HomeServerBarRow } from './HomeServerBarRow'
+import { NewPlusMenuRow } from './NewPlusMenuRow'
 import { BrowserLayeringRow } from './BrowserLayeringRow'
 import { ClonePersonalComputersRow } from './ClonePersonalComputersRow'
 import { AgentsSudoNoPasswordRow } from './AgentsSudoNoPasswordRow'
@@ -136,6 +137,7 @@ export const GENERAL_MANIFEST: SettingEntry[] = [
   { id: 'general.link-copy-button', section: 'general', group: 'Server', label: 'Show a copy button beside links on hover', description: 'A copy icon beside links in chats, Threads and tickets. Off by default; this computer only. Right-click a link to copy it either way', keywords: ['copy', 'link', 'url', 'hover', 'button', 'icon', 'chat', 'thread', 'clipboard'] },
   { id: 'general.hover-tips', section: 'general', group: 'Server', label: 'Show hover tips', description: 'The notes that appear when you rest the pointer on a button or a name. On by default; this computer only. Screen readers still read every button', keywords: ['hover', 'tips', 'tooltip', 'tooltips', 'title', 'popup', 'pointer', 'appearance', 'accessibility', 'screen reader'] },
   { id: 'general.home-server-bar', section: 'general', group: 'Server', label: 'Home and Server top bar', description: 'Home (your chats, projects and tickets on every server) and Server, with a switch at the left of the bar. On by default; off: the earlier top bar. This computer only.', keywords: ['top bar', 'home', 'server', 'mode', 'toggle', 'switch', 'nav', 'navigation', 'tabs', 'bar', 'old bar', 'earlier'] },
+  { id: 'general.new-plus-menu', section: 'general', group: 'Server', label: 'New + menu', description: 'Agents, apps and new files side by side, with search. On by default; off: the list as before. This computer only.', keywords: ['plus', 'add', 'new tab', 'menu', 'panel', 'list', 'old menu', 'earlier', 'search', 'new file'] },
   { id: 'general.browser-layering', section: 'general', group: 'Server', label: `Keep web pages live under ${PRODUCT_NAME}'s menus`, description: 'macOS: in a browser tab, menus, toasts and popovers no longer freeze the page, and clicks, scrolling and hover reach it. Off: the previous behaviour. This computer only.', keywords: ['browser', 'web page', 'underlay', 'menu', 'toast', 'freeze', 'hover', 'scroll', 'layering'] },
   { id: 'general.devtools', section: 'general', group: 'Server', label: 'Developer tools', description: 'Opens the web inspector for this window, for troubleshooting. This computer only.', keywords: ['devtools', 'developer', 'console', 'inspect', 'inspector', 'debug', 'network', 'logs'] },
   { id: 'general.owner-timezone', section: 'general', group: 'Server', label: 'Your timezone', description: "What a reminder's \"13:00\" and a mail check window mean on this server. Empty: the server's own clock", keywords: ['timezone', 'time zone', 'zone', 'clock', 'reminder', 'heartbeat', 'schedule', 'mail', 'check window', 'utc'] },
@@ -343,6 +345,7 @@ function GeneralTab({ isRemote }: { isRemote: boolean }): React.JSX.Element {
           {webFeatures.appDevTools && <DevToolsRow />}
           {/* The Home | Server top bar (on by default, 0.47.5); off: the earlier bar. */}
           <HomeServerBarRow />
+          <NewPlusMenuRow />
           {/* macOS browser underlay (0.46.17); renders nothing off macOS. */}
           <BrowserLayeringRow />
         </SettingsGroup>

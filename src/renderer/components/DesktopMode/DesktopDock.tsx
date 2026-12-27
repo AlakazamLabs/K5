@@ -242,6 +242,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
         aria-label="Open a window"
         aria-haspopup="dialog"
         aria-expanded={plusMenu.isOpen}
+        aria-controls={plusMenu.controls}
         title={tip('Open a window')}
         onClick={(e) => void plusMenu.toggle(e)}
       >

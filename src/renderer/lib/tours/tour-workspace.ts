@@ -94,7 +94,8 @@ export function tourWorkspace(): Tour {
       close: closeTourContextMenu,
     },
     { id: 'chatter', num: 6, target: 'thread-show-chatter', copy: C.chatter, advance: { until: () => shown(CHATTER_PANEL) } },
-    { id: 'new-tab', num: 7, target: 'tab-add', copy: C.newTab, compact: C.newTabCompact, advance: 'next', opened: PLUS_MENU_SELECTOR, close: closeTourPlusMenu },
+    // The + panel, or the earlier list (a context menu) with "New + menu" off.
+    { id: 'new-tab', num: 7, target: 'tab-add', copy: C.newTab, compact: C.newTabCompact, advance: 'next', opened: `${PLUS_MENU_SELECTOR}, ${CONTEXT_MENU}`, close: closeTourPlusMenu },
     // Design's page is the desktop app's (a stub on the web).
     { id: 'design', num: 8, target: 'tab-design', copy: C.design, advance: 'next', when: (c) => !c.web },
     { id: 'mobile', num: 9, target: 'tab-mobile', copy: C.mobile(true), advance: 'next', when: (c) => admin(c) && serverRunsPhones() },

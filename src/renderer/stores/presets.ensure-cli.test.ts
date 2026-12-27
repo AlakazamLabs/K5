@@ -48,6 +48,33 @@ describe('launchPreset ensure-cli', () => {
     useToastStore.setState({ toasts: [] })
   })
 
+  it('guard: with the menu’s press: the CLI check goes to its server, and a window that moved meanwhile opens nothing and says so', async () => {
+    const addTabToGroup = vi.fn()
+    useTabsStore.setState({ addTabToGroup })
+    usePresetsStore.setState({ presets: [preset({ id: 'c', label: 'Claude', command: 'claude' })] })
+    let where: 'workspace' | null = null
+    const scope = { ...primaryScope(), id: 'host:sample' }
+    const press = { scope, label: 'this computer', cwd: '/tmp/proj', group: 0, gone: () => where, onGone: () => () => {} }
+    vi.spyOn(daemonCli, 'daemonCliPost').mockImplementation((async () => {
+      where = 'workspace'
+      return { installed: false }
+    }) as never)
+    await usePresetsStore.getState().launchPreset(useTabsStore, 'c', '/tmp/proj', 'tab', 0, press as never)
+    expect(vi.mocked(daemonCli.daemonCliPost).mock.calls[0]?.[0]).toBe(scope)
+    expect(addTabToGroup).not.toHaveBeenCalled()
+    expect(useToastStore.getState().toasts.map((t) => t.message)).toEqual(['Stopped before opening Claude: this window went to another workspace.'])
+  })
+
+  it('with the menu’s press and nothing changed: it opens as before', async () => {
+    const addTabToGroup = vi.fn()
+    useTabsStore.setState({ addTabToGroup })
+    usePresetsStore.setState({ presets: [preset({ id: 'c', label: 'Claude', command: 'claude' })] })
+    const press = { scope: primaryScope(), label: 'this computer', cwd: '/tmp/proj', group: 0, gone: () => null, onGone: () => () => {} }
+    vi.spyOn(daemonCli, 'daemonCliPost').mockResolvedValue({ installed: false } as never)
+    await usePresetsStore.getState().launchPreset(useTabsStore, 'c', '/tmp/proj', 'tab', 0, press as never)
+    expect(addTabToGroup).toHaveBeenCalledTimes(1)
+  })
+
   it('does not call addTabToGroup when ensure-cli fails', async () => {
     const addTabToGroup = vi.fn()
     useTabsStore.setState({ addTabToGroup })

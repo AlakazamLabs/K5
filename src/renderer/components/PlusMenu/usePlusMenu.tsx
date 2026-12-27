@@ -4,19 +4,22 @@
 // folder; the server's gates) and opens the panel; a second click on the
 // same + closes it.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { Room } from '@/stores/room'
 import { usePresetsStore } from '@/stores/presets'
 import { PlusMenuPanel, type PlusMenuPanelProps } from './PlusMenuPanel'
 import { defaultPresetIdForCwd, plusChords, plusGates, type PlusTarget } from './plus-menu-actions'
 import type { PlusMenuInput } from './plus-menu-model'
+import { newPlusMenuOn, useOldPlusList } from './old-plus-list'
 
-type Session = Omit<PlusMenuPanelProps, 'onClose' | 'prefer' | 'room'>
+type Session = Omit<PlusMenuPanelProps, 'onClose' | 'prefer' | 'room' | 'id'>
 
 export interface PlusMenuOpener {
   /** The +'s click: opens the panel, or closes it when it is open. */
   toggle(e: React.MouseEvent<HTMLElement>): Promise<void>
   isOpen: boolean
+  /** The +'s `aria-controls`, while the panel is open. */
+  controls: string | undefined
   /** Render this beside the + (it portals itself). */
   panel: ReactNode
 }
@@ -58,12 +61,15 @@ export function usePlusMenu(opts: {
     [],
   )
 
+  const oldList = useOldPlusList()
   const toggle = useCallback(
     async (e: React.MouseEvent<HTMLElement>) => {
       if (openRef.current) {
         close()
         return
       }
+      if (!newPlusMenuOn()) return oldList.open(e, optsRef.current)
+      oldList.close()
       const anchor = e.currentTarget
       const altAtOpen = e.altKey
       const target = optsRef.current.target()
@@ -86,9 +92,10 @@ export function usePlusMenu(opts: {
         altAtOpen,
       })
     },
-    [close, room],
+    [close, room, oldList],
   )
 
-  const panel = session ? <PlusMenuPanel {...session} room={room} prefer={prefer} extraApps={extraApps} onClose={close} /> : null
-  return { toggle, isOpen: session !== null, panel }
+  const id = useId()
+  const panel = session ? <PlusMenuPanel {...session} id={id} room={room} prefer={prefer} extraApps={extraApps} onClose={close} /> : null
+  return { toggle, isOpen: session !== null, controls: session ? id : undefined, panel }
 }
