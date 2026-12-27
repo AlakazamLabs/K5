@@ -1258,7 +1258,7 @@ mod tests {
     use super::*;
 
     /// The pid file outlives a power cut: whoever has its number then lives on.
-    /// The Caddy it means is ended, also one an earlier version wrote down.
+    /// The Caddy it means is ended when its command line matches.
     #[cfg(unix)]
     #[test]
     fn a_stop_ends_our_caddy_and_nobody_with_its_number() {

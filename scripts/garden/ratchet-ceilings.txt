@@ -90,5 +90,5 @@ held crates/k2-core/src/db/mod.rs migrations in flight until migrations come fro
 # walls.rs 2260->2261 (+1): a refused request's body is read whole, so the card names what was asked for.
 # FileViewerPane.tsx 1145->1151 (+6): a new Untitled document stays on the plain editor until its first save.
 # push/mod.rs new row at 4044 (over 4000): the unread badge counts chats; split in 0.47.8.
-# routes/http.rs 4017->4026 (+9): a request's body never says who asks; back to 4017 or lower when code moves out of it.
-# compute_routes.rs 4787->4790 (+3): --avoid takes a list and refuses an unknown name; back to 4787 or lower when code moves out of it.
+# routes/http.rs 4017->4026 (+9): request caller-context handling; back to 4017 or lower when code moves out of it.
+# compute_routes.rs 4787->4790 (+3): --avoid argument parsing; back to 4787 or lower when code moves out of it.

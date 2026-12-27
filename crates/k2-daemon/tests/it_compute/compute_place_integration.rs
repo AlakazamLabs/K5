@@ -2335,8 +2335,8 @@ async fn submit_avoiding(port: u16, agent: &str, ws: &Ws, avoid: Value, on: &str
 
 /// `--avoid` holds for the job's whole life, also for a node that becomes
 /// the workspace's only after submit: granted while the job waits (the
-/// sweeper's move, a retry after an interrupted attempt), or, for a job
-/// from an older version, enrolled later under a name the job avoids.
+/// sweeper's move, a retry after an interrupted attempt), or enrolled later
+/// under a name recorded in the job's `avoid_names`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_avoided_node_that_becomes_yours_later_is_still_never_picked() {
     let env = setup();
@@ -2362,8 +2362,8 @@ async fn an_avoided_node_that_becomes_yours_later_is_still_never_picked() {
 
     let by_name = submit_avoiding(d.port, &agent, &me, json!(["q5nc-vin"]), "id-a5").await;
     let retried = submit_avoiding(d.port, &agent, &me, json!(["q5nc-vin"]), "id-a5").await;
-    // Z doesn't exist yet: a job from an older version avoids it by the
-    // name it will have.
+    // Z doesn't exist yet: a job with a stored `avoid_names` entry avoids it
+    // by the name it takes.
     let not_yet = submit_avoiding(d.port, &agent, &me, json!(["q5nc-vin"]), "id-a5").await;
     {
         let mut j = row(&not_yet);

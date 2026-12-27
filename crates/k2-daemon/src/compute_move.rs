@@ -129,7 +129,7 @@ pub(crate) fn known_nodes(who: &Who, flag: &str, names: &[String], ws_id: &str) 
     if missing.is_empty() { Ok(found) } else { Err(unknown(flag, &missing)) }
 }
 
-/// What `avoid: ["k2n11", …]` resolved to.
+/// What `avoid: ["linux-1", …]` resolved to.
 #[derive(Debug, Default)]
 pub(crate) struct Avoid {
     pub ids: Vec<String>,
@@ -141,7 +141,7 @@ pub(crate) struct Avoid {
     pub notes: Vec<String>,
 }
 
-/// `avoid: ["k2n11", "a,b", …]` → nodes: a full name, or a unique start of
+/// `avoid: ["linux-1", "a,b", …]` → nodes: a full name, or a unique start of
 /// a node the caller may see (`node_ambiguous`, exit 2). A name that is no
 /// node is refused, so a job never goes where its sender meant to keep it
 /// away from. A node the workspace isn't granted, named in full, is kept by
@@ -213,7 +213,7 @@ fn names_of(ids: &[String], ws_id: &str, admin: bool) -> Vec<String> {
 
 /// What an auto job avoids, for its own workspace's eyes (`get`, the
 /// submit answer): the nodes granted to it, then the ones it named that
-/// aren't, then the names of an older job.
+/// aren't, then retained avoid_names entries.
 pub(crate) fn avoid_shown(f: &store::AnyFilter, ws_id: &str) -> Vec<String> {
     let mut out = names_of(&f.avoid, ws_id, false);
     for n in f.avoid_told.iter().chain(&f.avoid_names) {

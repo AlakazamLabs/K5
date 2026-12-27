@@ -13,8 +13,9 @@
 //! goes with it), a short wait, then SIGKILL. Only recorded pids are ever
 //! signalled, never a pattern match, and only if the process started after
 //! the guard did and before its pid was recorded: a stub that has ended
-//! leaves its number to the next process, which is left alone. (Windows hands
-//! numbers out again at once: without this a guard ended other tests.)
+//! leaves its number to the next process, which is left alone. (Windows
+//! reuses process IDs immediately, so checking the record time keeps
+//! unrelated test processes untouched.)
 //!
 //! Then the check: no process of ours whose argv or working directory is
 //! under one of the guard's watched folders may still be running. If one
@@ -502,8 +503,7 @@ mod reused_pid_tests {
     use super::*;
 
     /// A process with a recorded number that started after the record isn't
-    /// the stub: it is neither ended nor called a leak. Bites: only the
-    /// guard's own start is asked; Windows knows no start time.
+    /// the stub: it is neither ended nor called a leak.
     #[test]
     fn a_process_that_inherited_a_stubs_number_is_left_alone() {
         let mut child = crate::bg_proc::command(if cfg!(windows) { "ping" } else { "sleep" })

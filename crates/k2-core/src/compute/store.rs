@@ -1009,9 +1009,9 @@ pub struct AnyFilter {
     /// job waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid: Vec<String>,
-    /// Names a job from before 0.47.8 avoids though no node had them at
-    /// submit: a node of that name, or whose name starts with it, is
-    /// avoided too. Not written any more: an unknown name is refused.
+    /// Retained avoid-name entries deserialized from stored job records: a
+    /// node of that name, or whose name starts with it, is avoided too.
+    /// Current submits validate node names and leave this list empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid_names: Vec<String>,
     /// The nodes of `avoid` the workspace isn't granted, by the full name

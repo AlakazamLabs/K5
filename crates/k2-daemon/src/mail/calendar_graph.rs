@@ -349,12 +349,7 @@ impl GraphCalendar {
     /// The second way to ask, only for when an event's calendar wasn't named:
     /// is the event there below the mailbox's own default calendar? `Some` =
     /// yes, with the mailbox's main address. No or no answer = `None`. A
-    /// calendar that WAS named is never overruled by this. Should Graph find an
-    /// event of another calendar here, the draft guard still counts whoever
-    /// organized it, but not when the mailbox itself made the event there.
-    ///
-    /// ⚠ LIVE-CHECK with [`Self::event_calendar`]: is an event this mailbox made
-    /// on somebody else's calendar a 404 here?
+    /// calendar that WAS named is never overruled by this.
     fn below_my_calendar(&self, id: &str) -> Option<Vec<String>> {
         let url = graph::with_query(
             &Self::url(&format!("/me/calendar/events/{}", graph::path_encode(id))),

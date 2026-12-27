@@ -368,8 +368,8 @@ fn say(looked: Looked, earlier: Result<Vec<String>, String>, pid: &str, pseudony
 
 /// What an erasure of `pid` never reaches besides, one line each.
 pub fn never_reached(pid: &str) -> Vec<Value> {
-    // The hint goes from this line with kit v0.30.0, which clears it with
-    // the person's own comments.
+    // Comment `--hint` fields remain in place during participant erasure and
+    // are listed here accordingly.
     let words = json!({ "what": "Words", "describe": "words that name the person: others' comments, a version's name, an agent's display name, and the --hint of any comment" });
     let others = json!({ "what": "OtherDocuments", "describe": concat!("every other document: this removed the person from this one file. ", live_docs_keep_people!()) });
     let memory = json!({ "what": "Memory", "describe": concat!(product_name!(), "'s memory: until the document is closed, ", product_name!(), " may keep the person's id in it") });

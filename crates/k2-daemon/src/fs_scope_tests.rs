@@ -526,8 +526,7 @@ async fn refuses(token: &str, file: &Path) -> bool {
 /// A request is one person's from its start to its end: the gate holds whom
 /// the first check let in, also when the logins can't be read a moment later,
 /// the session ended or the role changed; and an Admin goes on. Where nobody
-/// can tell whose session it is, the lowest role. Bites: a look of its own in
-/// the gate; nobody held while the logins can't be read.
+/// can tell whose session it is, the lowest role.
 #[test]
 fn the_gate_holds_whom_the_first_check_let_in() {
     use k2_core::connect_users as cu;
@@ -574,7 +573,7 @@ fn the_gate_holds_whom_the_first_check_let_in() {
     assert_eq!(held(&admin), Some(Scoped { username: String::new(), role: Role::VoiceChat }));
     rt.block_on(async {
         assert!(refuses(&admin, &outside).await, "refused");
-        // Not a person's session: as before, each route decides.
+        // Not a person's session: each route decides.
         for token in [OWNER, "sid-1.secret", "k2skn_a-pass", ""] {
             assert!(!refuses(token, &outside).await, "{token:?} isn't this gate's");
         }

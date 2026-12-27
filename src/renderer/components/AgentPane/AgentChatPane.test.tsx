@@ -388,7 +388,7 @@ describe('a refused refresh or switch keeps the running session on screen', () =
     await waitFor(() => expect(screen.getByTestId('terminal-pane').dataset.hold).toBe('false'))
   })
 
-  it('refresh that did end the session: the error with Retry, as before', async () => {
+  it('refresh that did end the session: shows the error with Retry', async () => {
     renderInRoom(room, <AgentChatPane agentName="agent" projectPath="/ws" />)
     await waitFor(() => expect(screen.getByTestId('terminal-pane').dataset.hold).toBe('false'))
     refuse()
