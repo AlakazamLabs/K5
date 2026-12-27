@@ -19,6 +19,10 @@ export interface DeckPreviewPaneProps {
   scope: ServerScope
   /** The deck, absolute (the daemon finds its workspace). */
   filePath: string
+  /** What to show when the deck can't be drawn here at all, given the
+   *  preview's words (the file tab: its binary page's ways out). Without
+   *  it, just the words. */
+  fallback?: (words: string) => React.ReactNode
 }
 
 interface Shown {
@@ -33,7 +37,7 @@ function revokeAll(m: Map<string, Shown>): void {
   for (const s of m.values()) URL.revokeObjectURL(s.url)
 }
 
-export function DeckPreviewPane({ scope, filePath }: DeckPreviewPaneProps): React.JSX.Element {
+export function DeckPreviewPane({ scope, filePath, fallback }: DeckPreviewPaneProps): React.JSX.Element {
   const [listing, setListing] = useState<DeckListing | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
@@ -153,6 +157,13 @@ export function DeckPreviewPane({ scope, filePath }: DeckPreviewPaneProps): Reac
     // `listing` moves on every poll: re-ask while a full image is still drawing.
   }, [selected, wantHash, fetchImage, listing])
 
+  if (error && !listing && fallback) {
+    return (
+      <div className="h-full" data-testid="deck-preview-error">
+        {fallback(error)}
+      </div>
+    )
+  }
   if (error && !listing) {
     return (
       <div className="flex h-full items-center justify-center p-4" data-testid="deck-preview-error">

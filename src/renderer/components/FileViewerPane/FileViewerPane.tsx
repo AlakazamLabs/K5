@@ -769,6 +769,7 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
     </div>
   )
 
+  const realLive = liveCore.status === 'timeline' || liveCore.status === 'scene' // the daemon serves the file live; with nothing readable as text, its live view opens first
   const onLiveCoreOff = (): void => void (setLiveEnded(true), setLiveEpoch((e) => e + 1), loadFile()) // the core went off: the file as the daemon wrote it back
   const frameRoute = editorFrameRoute(editorKind, { locked: textLock !== null, liveOn, anyFile, deck: liveCore.status === 'deck' }) // the new editors: no toolbar, no path bar
   const filePreview = (text: string, saved: string) => hasFilePreview(category) && <FilePreview category={category} filePath={filePath} text={text} saved={saved} readError={readError} contentRef={contentRef} />
@@ -1014,7 +1015,7 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
       <div className="flex min-h-0 flex-1 overflow-hidden">
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
       {/* Owner's preview keys: workbook, scene and timeline tabs offer "Watch live (preview)" (sample data). Off: just the content. */}
-      <LivePreviewEntry filePath={filePath} onLiveChange={setWatchingLive} real={liveCore.status === 'timeline' || liveCore.status === 'scene' ? room.scope : null}>
+      <LivePreviewEntry filePath={filePath} onLiveChange={setWatchingLive} real={realLive ? room.scope : null} startLive={realLive && textLock !== null && textLock.keptText === null}>
       {category === 'pdf' ? (
         <div className="flex-1 overflow-hidden"><Suspense fallback={null}><PDFViewer filePath={filePath} /></Suspense></div>
       ) : category === 'docx' ? (
@@ -1036,8 +1037,7 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
           </Suspense>
         </div>
       ) : showTextLock && textLock && textLock.keptText !== null ? (
-        // The file turned non-text while the person had unsaved edits:
-        // show them read-only (selectable, copyable); nothing writes.
+        // The file turned non-text while the person had unsaved edits: show them read-only (selectable, copyable); nothing writes. First, before any view.
         <div
           className="flex flex-1 flex-col gap-2 overflow-hidden p-3"
           ref={contentRef}
@@ -1056,16 +1056,16 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
             style={{ userSelect: 'text', WebkitUserSelect: 'text' }}
           />
         </div>
+      ) : liveCore.status === 'deck' ? ( // a live deck (the Slides core): its slides as the daemon draws them, though read-file calls a .pptx binary; undrawn, the binary page's ways out
+        <div className="flex-1 overflow-hidden" ref={contentRef} data-testid="file-viewer-deck">
+          <DeckPreviewPane key={`${room.scope.id}|${filePath}`} scope={room.scope} filePath={filePath} fallback={(words) => <BinaryEmptyState filePath={filePath} message={textLock ? TEXT_LOCK_MESSAGES[textLock.reason] : undefined} detail={words} />} />
+        </div>
+      ) : showTextLock && textLock && liveCore.status === 'checking' ? ( // not text, and the daemon hasn't said yet whether a view shows it: no flash of the binary page
+        <div className="flex flex-1 items-center justify-center text-[var(--color-text-muted)] text-sm" data-testid="file-viewer-checking">Checking…</div>
       ) : showTextLock && textLock ? (
-        // K2 couldn't show this file as text: no editor, nothing to type
-        // into, nothing to save (see `textLock`).
+        // K2 couldn't show this file as text: no editor, nothing to type into, nothing to save (see `textLock`).
         <div className="flex-1 overflow-hidden" ref={contentRef} data-testid="file-viewer-text-lock" data-reason={textLock.reason}>
           <BinaryEmptyState filePath={filePath} message={TEXT_LOCK_MESSAGES[textLock.reason]} detail={textLock.detail} />
-        </div>
-      ) : liveCore.status === 'deck' ? (
-        // A live deck (the Slides core): its slides as the daemon draws them.
-        <div className="flex-1 overflow-hidden" ref={contentRef} data-testid="file-viewer-deck">
-          <DeckPreviewPane key={`${room.scope.id}|${filePath}`} scope={room.scope} filePath={filePath} />
         </div>
       ) : liveOn && liveCore.status === 'live' && (!showViewToggle || viewMode === 'raw') ? (
         <div className="flex-1 overflow-hidden" data-testid="file-viewer-live">

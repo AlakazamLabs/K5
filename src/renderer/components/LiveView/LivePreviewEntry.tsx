@@ -50,17 +50,25 @@ export function LivePreviewEntry({
   children,
   onLiveChange,
   real,
+  startLive = false,
 }: {
   filePath: string
   children: React.ReactNode
   onLiveChange?: (live: boolean) => void
   /** The daemon serves this file live (live-doc-core says so): its server. Else the sample. */
   real?: ServerScope | null
+  /** Open on the live view, not the file (a real file with nothing to show as text). Back to the file when it ends. */
+  startLive?: boolean
 }): React.JSX.Element {
   const type = previewTypeFor(filePath)
   const realEntry = type && real ? REAL[type] : undefined
   const on = useLivePreview(type) || !!realEntry
-  const [mode, setMode] = useState<LiveEntryMode>('file')
+  const [mode, setMode] = useState<LiveEntryMode>(startLive ? 'live' : 'file')
+  useEffect(() => {
+    if (!startLive) return
+    setMode('live')
+    return () => setMode('file')
+  }, [startLive])
   const live = on && type !== null && mode === 'live'
   useEffect(() => {
     onLiveChange?.(live)
@@ -73,7 +81,7 @@ export function LivePreviewEntry({
   if (!on || !type || !sw) return <>{children}</>
   const entry = { hint: sw.hint, view: realEntry && real ? () => realEntry.view(real, filePath) : ENTRIES[type].view }
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid={`live-${type}-entry`} data-source={realEntry ? 'real' : 'sample'}>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid={`live-${type}-entry`} data-source={realEntry ? 'real' : 'sample'} data-mode={mode}>
       {mode === 'live' ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           <LiveEntrySwitchProvider value={sw}>
