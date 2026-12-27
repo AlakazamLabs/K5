@@ -3030,6 +3030,9 @@ pub fn handle_v2_refresh(body: &[u8]) -> HandlerResult {
         if let Some(r) = crate::folder_trust::keep_instead_of_replacing(&req.agent_name, session, Some(cmd.as_str()), &args, &HashMap::new(), &cwd, None, project_id_for_cwd(&cwd).as_deref(), "v2_refresh") {
             return HandlerResult { status: "409 Conflict", body: r.to_json().to_string() };
         }
+        if let Some(line) = crate::agent_isolation::keep_while_not_yet(session) {
+            return HandlerResult { status: "409 Conflict", body: serde_json::json!({ "error": line, "agent_name": req.agent_name }).to_string() };
+        }
     }
     if let Some(session) = existing {
         log_debug!(

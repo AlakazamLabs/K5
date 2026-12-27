@@ -294,6 +294,38 @@ async fn ensure_pinned_chat_second_call_reuses_no_duplicate() {
 // forceRespawn: unregister (Removed) + respawn (Added), new id, re-stamp.
 // ─────────────────────────────────────────────────────────────────────
 
+/// While no agent may start after an update, a restart of the main chat ends
+/// nothing and says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_keeps_the_main_chat_running_while_no_agent_may_start() {
+    use k2_core::agent_cgroup::{not_yet_line, set_not_yet, NotYet};
+    struct Closed;
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            set_not_yet(None);
+        }
+    }
+    let _g = lock();
+    init_for_tests();
+    v2_session_map::clear_for_tests();
+    let _shim = install_claude_shim();
+    let project = setup_project("pinned-not-yet-ws", "not-yet");
+    let path = project.to_string_lossy().into_owned();
+    let first = ensure_pinned_chat(&path, false, false).expect("first ensure");
+
+    set_not_yet(Some(NotYet { since: 1, why: "test".into(), unit: "k2-daemon.service".into() }));
+    let closed = Closed;
+    let refused = ensure_pinned_chat(&path, true, false).err().expect("refused");
+    assert_eq!(refused, not_yet_line());
+    let still = v2_session_map::lookup_by_agent_name("pinned-not-yet-ws").expect("not ended");
+    assert!(still.session_id.to_string() == first.session_id && still.is_child_alive());
+
+    drop(closed);
+    let next = ensure_pinned_chat(&path, true, false).expect("restarted");
+    assert_ne!(next.session_id, first.session_id);
+    v2_session_map::clear_for_tests();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ensure_pinned_chat_force_respawn_replaces_and_emits_removed_then_added() {
     let _g = lock();

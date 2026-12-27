@@ -1109,6 +1109,94 @@ async fn refresh_self_minting_codex_does_not_mint_and_old_argv_attaches() {
     let _ = std::fs::remove_dir_all(stub.parent().unwrap());
 }
 
+/// No agent may start, as after an update until the server knows who places
+/// them.
+struct NotYetHere;
+
+impl NotYetHere {
+    fn new() -> Self {
+        k2_core::agent_cgroup::set_not_yet(Some(k2_core::agent_cgroup::NotYet { since: 1, why: "test".into(), unit: "k2-daemon.service".into() }));
+        Self
+    }
+}
+
+impl Drop for NotYetHere {
+    fn drop(&mut self) {
+        k2_core::agent_cgroup::set_not_yet(None);
+    }
+}
+
+/// A tab with a running stand-in, and what restarts it.
+struct RunningTab {
+    agent: String,
+    cwd: String,
+    conversation: String,
+    _reap: ReapAgent,
+    _home: StubHome,
+}
+
+impl RunningTab {
+    fn new(tag: &str) -> Self {
+        k2_core::db::init_for_tests();
+        let _home = StubHome::new();
+        let n = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+        let pid = format!("refresh-{tag}-{n}");
+        let (cwd, agent) = (format!("/tmp/{pid}"), format!("tab-{pid}"));
+        let stub = write_agent_stub("codex");
+        let conversation = format!("01920000-dddd-7000-9000-{n:012}");
+        seed_project_and_tab_row(&pid, &cwd, &agent, Some(&stub.to_string_lossy()), Some(conversation.as_str()), &["--yolo"]);
+        let tab = Self { _reap: ReapAgent(agent.clone()), agent, cwd, conversation, _home };
+        let first = tab.refresh();
+        assert_eq!(first.status, "200 OK", "{}", first.body);
+        tab
+    }
+
+    fn refresh(&self) -> HandlerResult {
+        handle_v2_refresh(serde_json::json!({ "agent_name": self.agent, "cwd": self.cwd }).to_string().as_bytes())
+    }
+
+    fn live(&self) -> std::sync::Arc<k2_core::terminal::DaemonPtySession> {
+        crate::v2_session_map::lookup_by_agent_name(&self.agent).expect("its session")
+    }
+}
+
+/// While no agent may start after an update, a restart ends nothing: the new
+/// one would be refused and the running one be gone. Afterwards it restarts,
+/// with its conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refresh_keeps_the_running_session_while_no_agent_may_start() {
+    let tab = RunningTab::new("not-yet");
+    let running = tab.live();
+    let closed = NotYetHere::new();
+    let refused = tab.refresh();
+    assert_eq!(refused.status, "409 Conflict", "{}", refused.body);
+    assert_eq!(json_body(&refused.body)["error"].as_str(), Some(k2_core::agent_cgroup::not_yet_line().as_str()));
+    let still = tab.live();
+    assert!(still.session_id == running.session_id && still.is_child_alive());
+
+    drop(closed);
+    let again = tab.refresh();
+    assert_eq!(again.status, "200 OK", "{}", again.body);
+    assert_ne!(tab.live().session_id, running.session_id);
+    assert_eq!(json_body(&again.body)["conversationId"].as_str(), Some(tab.conversation.as_str()));
+}
+
+/// The kept session isn't only listed: it takes what is typed and answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_kept_by_a_refused_refresh_still_answers() {
+    let tab = RunningTab::new("usable");
+    let _closed = NotYetHere::new();
+    assert_eq!(tab.refresh().status, "409 Conflict");
+    let session = tab.live();
+    session.write("still here\r".as_bytes());
+    let from = std::time::Instant::now();
+    // The terminal echoes the line, and the stand-in (cat) says it again.
+    while session.visible_text_rows().iter().filter(|r| r.contains("still here")).count() < 2 {
+        assert!(from.elapsed() < std::time::Duration::from_secs(10), "{:?}", session.visible_text_rows());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refresh_without_a_resumable_row_does_not_kill_or_mint() {
     k2_core::db::init_for_tests();

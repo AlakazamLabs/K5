@@ -299,6 +299,9 @@ fn ensure_pinned_chat_inner(
             ) {
                 return Err(format!("spawn failed: {}", r.to_error_string()));
             }
+            if let Some(line) = crate::agent_isolation::keep_while_not_yet(&existing) {
+                return Err(line);
+            }
             log_debug!(
                 "[daemon/pinned-chat] force_respawn: unregistering live canonical_key={} (session={})",
                 canonical_key,
