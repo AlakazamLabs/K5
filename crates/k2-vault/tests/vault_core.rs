@@ -67,6 +67,34 @@ fn server_login_is_the_owners_alone() {
     assert_eq!(e.code, "not_grantable");
 }
 
+/// The server login is shown to the Owner only, with a confirm; an ordinary
+/// secret goes on being shown to an Admin.
+#[test]
+fn the_server_login_is_shown_to_the_owner_only() {
+    let t = TestDir::new("srvlogin-shown");
+    let ks = Arc::new(FakeKeyStore::new());
+    let v = open(&t, &ks);
+    let pw = b"Abcdefgh12345678Abcdefgh12345678";
+    let r = PutRequest::new(Namespace::User, Scope::server(), "SERVER_LOGIN", Kind::ServerLogin);
+    v.put(r, SecretBytes::from_slice(pw), &Actor::Owner).expect("owner put");
+    put_user(&v, Scope::server(), "API", SENTINEL, &["api.stripe.com"], &Actor::Owner);
+    let (login, plain) = (Selector::user(Scope::server(), "SERVER_LOGIN"), Selector::user(Scope::server(), "API"));
+    let yes = HumanProof::Confirmed { method: "password".into() };
+    let who = |name: &str, role| Actor::Login { username: name.into(), role };
+    let owners = [Actor::Owner, who("olga", Role::Owner)];
+    let admin = who("ada", Role::Admin);
+    for o in &owners {
+        assert_eq!(v.reveal(&login, o, &yes).expect("the owner").expose(), pw);
+        assert_eq!(v.reveal(&login, o, &HumanProof::None).err().expect("no confirm").code, "vault_confirm_required");
+    }
+    let manager = Actor::Agent(AgentActor { workspace_id: "ws1".into(), session_id: Some("s".into()), shell: false, vault_manage: true });
+    let guest = Actor::Guest { username: "g".into(), workspace_id: "ws1".into() };
+    for a in [&admin, &who("max", Role::Member), &agent("ws1"), &manager, &guest] {
+        assert_eq!(v.reveal(&login, a, &yes).err().unwrap_or_else(|| panic!("shown to {}", a.stamp())).code, "vault_owner_required");
+    }
+    assert_eq!(v.reveal(&plain, &admin, &yes).expect("an ordinary one").expose(), SENTINEL.as_bytes());
+}
+
 fn origin(u: &str) -> Origin {
     Origin::parse_url(u).expect("url").1
 }

@@ -1336,7 +1336,7 @@ impl LocalVault {
         };
         match existing {
             Some(row) => {
-                if req.mode == PutMode::Create {
+                if req.mode == PutMode::Create || (!req.kind.grantable() && row.meta.kind.grantable()) {
                     return Err(VaultError::conflict("secret_exists", format!("{} already exists; use rotate", req.name)));
                 }
                 // A new ssh_key version must read as a key (item 3), unless
@@ -2314,7 +2314,7 @@ impl LocalVault {
             // A job gets nothing by default (Q13); the rest never name refs.
             _ => false,
         };
-        if own && m.default_delivery.level() >= Delivery::Env.level() {
+        if own && m.kind.grantable() && m.default_delivery.level() >= Delivery::Env.level() {
             return Ok(Some(None));
         }
         if *self.rollback.lock() {
@@ -2861,7 +2861,7 @@ impl LocalVault {
         let keys = self.keys.read();
         let conn = self.conn.lock();
         let row = self.find_row(&conn, &keys, sel)?;
-        if let Err(e) = policy::can_reveal_secret(actor, row.meta.namespace, &row.meta.scope, &row.meta.name, proof) {
+        if let Err(e) = policy::can_reveal_secret(actor, row.meta.namespace, row.meta.kind, &row.meta.scope, &row.meta.name, proof) {
             drop(conn);
             drop(keys);
             return Err(self.deny(Entry::new("reveal", &stamp, "deny").secret(&row.meta.id, None), e));

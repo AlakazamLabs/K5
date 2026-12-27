@@ -197,7 +197,7 @@ impl SewSecrets for MemSecrets {
     /// The vault's own rule ([`k2_vault::policy::can_reveal_secret`]).
     fn reveal_recovery(&self, actor: &Actor, proof: &HumanProof) -> Result<Option<String>, (String, String)> {
         let Some(k) = self.recovery.lock().unwrap().clone() else { return Ok(None) };
-        k2_vault::policy::can_reveal_secret(actor, k2_vault::Namespace::System, &k2_vault::Scope::engine("sew"), LAUNCH_NAME, proof)
+        k2_vault::policy::can_reveal_secret(actor, k2_vault::Namespace::System, k2_vault::Kind::Password, &k2_vault::Scope::engine("sew"), LAUNCH_NAME, proof)
             .map_err(|e| (e.code.to_string(), e.hint.to_string()))?;
         Ok(Some(k))
     }

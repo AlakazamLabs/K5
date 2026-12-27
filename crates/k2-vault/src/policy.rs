@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, VaultError};
-use crate::model::{Consumer, ConsumerKind, Delivery, Namespace, Scope, ScopeKind};
+use crate::model::{Consumer, ConsumerKind, Delivery, Kind, Namespace, Scope, ScopeKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -387,10 +387,11 @@ pub fn person_revealable(ns: Namespace, scope: &Scope, name: &str) -> bool {
 }
 
 /// [`can_reveal`] for one secret: a [`PERSON_REVEALABLE_SYSTEM`] secret is
-/// the Owner's only (the owner token or an Owner login, with a confirm);
-/// every other system secret is still never shown.
-pub fn can_reveal_secret(actor: &Actor, ns: Namespace, scope: &Scope, name: &str, proof: &HumanProof) -> Result<()> {
-    if person_revealable(ns, scope, name) {
+/// the Owner's only (the owner token or an Owner login, with a confirm), and
+/// so is one of a kind that is never granted (the server login); every other
+/// system secret is still never shown.
+pub fn can_reveal_secret(actor: &Actor, ns: Namespace, kind: Kind, scope: &Scope, name: &str, proof: &HumanProof) -> Result<()> {
+    if person_revealable(ns, scope, name) || (ns == Namespace::User && !kind.grantable()) {
         return can_reveal_owner_only(actor, proof);
     }
     can_reveal(actor, ns, proof)
@@ -601,28 +602,28 @@ mod tests {
         let c = HumanProof::Confirmed { method: "password".into() };
         let sew = Scope::engine("sew");
         for name in ["sew-launch-key", "sew-recovery-key"] {
-            can_reveal_secret(&Actor::Owner, Namespace::System, &sew, name, &c).expect("owner token");
+            can_reveal_secret(&Actor::Owner, Namespace::System, Kind::Password, &sew, name, &c).expect("owner token");
             let owner_login = Actor::Login { username: "o".into(), role: Role::Owner };
-            can_reveal_secret(&owner_login, Namespace::System, &sew, name, &c).expect("owner login");
+            can_reveal_secret(&owner_login, Namespace::System, Kind::Password, &sew, name, &c).expect("owner login");
             let admin = Actor::Login { username: "a".into(), role: Role::Admin };
-            assert_eq!(can_reveal_secret(&admin, Namespace::System, &sew, name, &c).expect_err("admin").code, "vault_owner_required", "{name}");
+            assert_eq!(can_reveal_secret(&admin, Namespace::System, Kind::Password, &sew, name, &c).expect_err("admin").code, "vault_owner_required", "{name}");
             let m = Actor::Login { username: "m".into(), role: Role::Member };
-            assert_eq!(can_reveal_secret(&m, Namespace::System, &sew, name, &c).expect_err("member").code, "vault_owner_required", "{name}");
+            assert_eq!(can_reveal_secret(&m, Namespace::System, Kind::Password, &sew, name, &c).expect_err("member").code, "vault_owner_required", "{name}");
             for manage in [false, true] {
                 assert_eq!(
-                    can_reveal_secret(&agent("w", manage), Namespace::System, &sew, name, &c).expect_err("agent").code,
+                    can_reveal_secret(&agent("w", manage), Namespace::System, Kind::Password, &sew, name, &c).expect_err("agent").code,
                     "vault_owner_required",
                     "{name} manage={manage}"
                 );
             }
             let guest = Actor::Guest { username: "g".into(), workspace_id: "w".into() };
-            assert_eq!(can_reveal_secret(&guest, Namespace::System, &sew, name, &c).expect_err("guest").code, "vault_owner_required");
+            assert_eq!(can_reveal_secret(&guest, Namespace::System, Kind::Password, &sew, name, &c).expect_err("guest").code, "vault_owner_required");
             assert_eq!(
-                can_reveal_secret(&Actor::System("sew".into()), Namespace::System, &sew, name, &c).expect_err("system").code,
+                can_reveal_secret(&Actor::System("sew".into()), Namespace::System, Kind::Password, &sew, name, &c).expect_err("system").code,
                 "vault_owner_required"
             );
             assert_eq!(
-                can_reveal_secret(&Actor::Owner, Namespace::System, &sew, name, &HumanProof::None).expect_err("no confirm").code,
+                can_reveal_secret(&Actor::Owner, Namespace::System, Kind::Password, &sew, name, &HumanProof::None).expect_err("no confirm").code,
                 "vault_confirm_required"
             );
             assert!(!person_revealable(Namespace::User, &sew, name));
@@ -636,7 +637,7 @@ mod tests {
         ];
         for (scope, name) in others {
             assert_eq!(
-                can_reveal_secret(&Actor::Owner, Namespace::System, &scope, name, &c).expect_err("never").code,
+                can_reveal_secret(&Actor::Owner, Namespace::System, Kind::Password, &scope, name, &c).expect_err("never").code,
                 "vault_system_namespace",
                 "{scope:?} {name}"
             );
