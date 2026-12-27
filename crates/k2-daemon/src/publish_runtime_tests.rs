@@ -1891,36 +1891,76 @@ fn a_system_process_under_a_services_number_is_not_ours() {
     }
 }
 
-/// Windows itself, with an administrator's rights or without: a system process
-/// tells its name, and one that Windows protects can't be ended by us.
+/// Windows itself, with an administrator's rights or without: system processes
+/// tell their name, those that Windows protects can't be ended by us, and none is
+/// a service of ours. They are only asked: no number of theirs ever goes to
+/// anything that can end a program.
 #[cfg(windows)]
 #[test]
-fn a_stop_clears_a_number_that_a_system_process_has_now() {
+fn system_processes_are_only_asked_and_none_is_ours() {
     use k2_core::win_proc::{image_name, may_end, pids_named};
-    let system = pids_named("svchost").into_iter().find(|p| image_name(*p).is_some()).expect("a svchost that tells its name");
-    assert!(image_name(system).is_some_and(|n| n.eq_ignore_ascii_case("svchost.exe")));
-    assert!(pid_alive(system as i32));
+    let home = crate::test_support::TempHome::new();
+    let project_id = make_project(&home.path().to_string_lossy());
+    let row = service_row(&project_id, home.path(), None);
+    let svchost = pids_named("svchost").into_iter().find(|p| image_name(*p).is_some()).expect("a svchost that tells its name");
+    assert!(image_name(svchost).is_some_and(|n| n.eq_ignore_ascii_case("svchost.exe")));
+    let told = k2_core::skin_door::left_alone(svchost, "this service from before");
+    assert!(told.to_ascii_lowercase().contains("(svchost.exe) alone because") && !told.contains("taskkill"), "{told}");
     let protected = pids_named("csrss");
     assert!(!protected.is_empty() && protected.iter().all(|p| !may_end(*p)), "{protected:?}");
+    for p in protected.into_iter().chain([svchost]) {
+        assert_eq!(whose(p as i32, &row), Whose::NotOurs, "{p}");
+    }
     assert!(may_end(std::process::id()));
-    let told = k2_core::skin_door::left_alone(system, "this service from before");
-    assert!(told.to_ascii_lowercase().contains("(svchost.exe) alone because") && !told.contains("taskkill"), "{told}");
-    let home = crate::test_support::TempHome::new();
-    let dir = home.path().join("ws");
-    fs::create_dir_all(&dir).unwrap();
-    let project_id = make_project(&dir.to_string_lossy());
-    let name = unique("system");
+    cleanup(&project_id, &row.name);
+}
+
+/// A published service of `project_id`, `pid` its remembered number.
+#[cfg(windows)]
+fn service_row(project_id: &str, dir: &Path, pid: Option<u32>) -> ps::PublishedService {
+    let name = unique("numbered");
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        ps::insert(&conn, &project_id, &name, "node server.js", &dir.to_string_lossy(), free_port(), "local", "running", "cmd", "").expect("row");
-        ps::set_runtime(&conn, &project_id, &name, Some(i64::from(system)), None, Some(k2_core::deploy::now() - 3600)).expect("runtime");
+        ps::insert(&conn, project_id, &name, "node server.js", &dir.to_string_lossy(), free_port(), "local", "running", "cmd", "").expect("row");
+        ps::set_runtime(&conn, project_id, &name, pid.map(i64::from), None, Some(k2_core::deploy::now() - 3600)).expect("runtime");
     }
-    stop(&project_id, &name).expect("a stop that ends");
-    let row = load_row(&project_id, &name).expect("row");
-    assert_eq!((row.desired.as_str(), row.pid, row.error), ("stopped", None, None));
-    assert!(pid_alive(system as i32), "and it lives");
-    cleanup(&project_id, &name);
+    load_row(project_id, &name).expect("row")
+}
+
+/// Another program has a service's number by now: the stop ends, its row is
+/// cleared, and that program lives. Both are stand-ins this test starts: a
+/// program that is no `cmd.exe`, and a `cmd.exe` with another line.
+#[cfg(windows)]
+#[test]
+fn a_stop_clears_a_number_another_program_has_now_and_lets_it_live() {
+    struct StandIn(std::process::Child);
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let home = crate::test_support::TempHome::new();
+    let project_id = make_project(&home.path().to_string_lossy());
+    let (program, args) = k2_core::test_env::sleep_command(60);
+    let mut sleeper = Command::new(program);
+    sleeper.args(args);
+    // It waits for a line of input that never comes, and starts nothing.
+    let mut shell = Command::new("cmd.exe");
+    cmd_exe_line(&mut shell, "set /p x=");
+    for (what, mut c) in [("no cmd.exe", sleeper), ("a cmd.exe with another line", shell)] {
+        let c = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().expect("a stand-in");
+        let mut other = StandIn(c);
+        let row = service_row(&project_id, home.path(), Some(other.0.id()));
+        assert_eq!(row.pid, Some(i64::from(other.0.id())), "{what}");
+        stop(&project_id, &row.name).unwrap_or_else(|e| panic!("{what}: {}", e.message));
+        let after = load_row(&project_id, &row.name).expect("row");
+        assert_eq!((after.desired.as_str(), after.pid, after.error), ("stopped", None, None), "{what}");
+        thread::sleep(Duration::from_millis(300));
+        assert!(other.0.try_wait().expect("asked").is_none(), "{what}: it lives");
+        cleanup(&project_id, &row.name);
+    }
 }
 
 /// Windows: a remembered number counts only as the shell with this service's
