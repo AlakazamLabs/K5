@@ -441,7 +441,7 @@ async fn the_gate_follows_both_switches_and_off_is_today() {
     };
     me_switch(true);
     for r in [cell(&sock, "GET", "/cli/admin-agent/me", &passport, None).await, tcp(port, "GET", "/cli/admin-agent/me", Some(&passport), None).await] {
-        assert_eq!((r.status_line.as_str(), r.body.as_str()), ("HTTP/1.1 200 OK", r#"{"ok":true,"on":true}"#));
+        assert_eq!((r.status_line.as_str(), r.body.as_str()), ("HTTP/1.1 200 OK", r#"{"answers":false,"ok":true,"on":true,"questions":true}"#));
     }
     me_switch(false);
     {

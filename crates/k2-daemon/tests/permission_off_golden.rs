@@ -83,6 +83,9 @@
 //! One more `/boot-status` feature was added on purpose (0.47.0, the K5
 //! Admin Agent's setup line in first-run, 3ea2d002a6):
 //! `admin-agent-setup-v1` (nothing about permission cards).
+//! Two more were added on purpose after it (0.47.7, the Admin Agent's second
+//! switch and its history): `admin-agent-questions-v1` and
+//! `admin-agent-history-v1` (nothing about permission cards).
 //! Two more `/boot-status` features were added on purpose (0.47.7, a watch
 //! paired through its phone): `pair.child.v1` and
 //! `thread.attachment.thumb.v1` (nothing about permission cards).
