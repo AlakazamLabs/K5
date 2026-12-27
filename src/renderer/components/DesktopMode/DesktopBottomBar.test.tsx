@@ -57,7 +57,9 @@ import { desktopKey, memoryDesktopBackend, setDesktopBackend, useDesktopModeStor
 import { DOCK_HIDE_MS, DOCK_REVEAL_MS } from '@/lib/desktop-mode/dock-auto-hide'
 import { useDesktopStackingStore } from '@/stores/desktop-stacking'
 import { useSettingsStore } from '@/stores/settings'
+import { useContextMenuStore } from '@/stores/context-menu'
 import { usePageViewStore } from '@/stores/page-view'
+import { applyAppZoomToDocument } from '@/lib/app-zoom'
 import { closePlusMenu } from '@/components/PlusMenu/plus-menu-open'
 import * as zenView from '@/lib/zen/zen-view'
 import { desktopDockActions, setDesktopDockActions } from '@/lib/desktop-mode/dock-actions'
@@ -171,6 +173,46 @@ describe('the dock', () => {
       fireEvent.click(container.querySelector('[data-dock-app="browser"]')!)
     })
     expect(useDesktopModeStore.getState().desktops[KEY].state.windows['t-3']).toBeTruthy()
+  })
+})
+
+describe('an app\'s own menu', () => {
+  /** The button's box as laid out, in CSS px. */
+  const AT = { left: 400, top: 900 }
+  /** The menu's rows, its edges and the gap above the button (CSS px). */
+  const reach = (items: readonly { type?: string }[]): number => items.reduce((h, i) => h + (i.type === 'separator' ? 9 : 30), 12) + 6
+  afterEach(() => {
+    act(() => useContextMenuStore.getState().close())
+    vi.restoreAllMocks()
+    window.__k2Zoom = undefined
+    applyAppZoomToDocument(1)
+  })
+
+  for (const boxes of ['window px', 'CSS px'] as const)
+    for (const zoom of [1, 1.5, 2])
+      it(`guard: opens just above the button at ${zoom * 100} %, where the engine reports boxes in ${boxes}`, async () => {
+        const { container } = render(<DesktopBottomBar />)
+        // Boxes come times the zoom in newer engines and as laid out in older ones.
+        const k = boxes === 'window px' ? zoom : 1
+        const html = document.documentElement
+        vi.spyOn(html, 'offsetWidth', 'get').mockReturnValue(1000)
+        vi.spyOn(html, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1000 * k, 1000 * k))
+        window.__k2Zoom = zoom
+        applyAppZoomToDocument(zoom)
+        const app = container.querySelector<HTMLElement>('[data-dock-app="terminal"]')!
+        app.getBoundingClientRect = () => new DOMRect(AT.left * k, AT.top * k, 40 * k, 40 * k)
+        await act(async () => void fireEvent.contextMenu(app))
+        const { x, y, items, isOpen } = useContextMenuStore.getState()
+        expect(isOpen).toBe(true)
+        expect([x, y]).toEqual([AT.left, AT.top - reach(items)])
+      })
+
+  it('a list taller than the room above keeps to the window\'s top', async () => {
+    const { container } = render(<DesktopBottomBar />)
+    const app = container.querySelector<HTMLElement>('[data-dock-app="terminal"]')!
+    app.getBoundingClientRect = () => new DOMRect(400, 20, 40, 40)
+    await act(async () => void fireEvent.contextMenu(app))
+    expect(useContextMenuStore.getState().y).toBe(4)
   })
 })
 

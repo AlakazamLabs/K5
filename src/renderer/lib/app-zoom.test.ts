@@ -158,7 +158,7 @@ describe('the renderer sizes and places from the zoom-aware window', () => {
   const renderer = join(dirname(fileURLToPath(import.meta.url)), '..')
   const read = (rel: string): string => readFileSync(join(renderer, rel), 'utf8')
 
-  /** Source files under src/renderer (not tests, vendored or dev pages). */
+  /** Source files under src/renderer (not tests, browser test pages, vendored or dev pages). */
   function sources(dir = ''): string[] {
     const out: string[] = []
     for (const name of readdirSync(join(renderer, dir))) {
@@ -166,7 +166,7 @@ describe('the renderer sizes and places from the zoom-aware window', () => {
       if (statSync(join(renderer, rel)).isDirectory()) {
         if (['zen-lib', 'public', 'dev', 'test-utils', 'node_modules'].includes(name)) continue
         out.push(...sources(rel))
-      } else if (/\.(tsx?|css)$/.test(name) && !/\.test\./.test(name)) {
+      } else if (/\.(tsx?|css)$/.test(name) && !/\.(test|wktest|checks)\./.test(name)) {
         out.push(rel)
       }
     }

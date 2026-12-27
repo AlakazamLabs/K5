@@ -17,7 +17,8 @@ import { useCallback, useMemo, useRef, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import type { Room } from '@/stores/room'
 import { useDesktopStack } from '@/stores/desktop-stacking'
-import { clientToCssPx, useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
+import { appZoom, boxScale } from '@/lib/app-zoom'
+import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
 import { usePlusMenu } from '@/components/PlusMenu/usePlusMenu'
 import type { PlusTarget } from '@/components/PlusMenu/plus-menu-actions'
 import { PinIcon, PlusIcon } from '@/components/icons/K2Icons'
@@ -80,11 +81,14 @@ export function dockPlusTarget(room: Room, ctx: DockActionContext): PlusTarget {
 }
 
 /** Open a menu just above a dock button (the app's menu keeps inside the
- *  window; this puts it over the dock rather than on it). */
+ *  window; this puts it over the dock rather than on it). `show` takes window
+ *  px: the button's box is in this engine's px, the rows in CSS px. */
 async function menuAbove(el: HTMLElement, items: ContextMenuItemDef[]): Promise<string | null> {
   const r = el.getBoundingClientRect()
+  const zoom = appZoom()
+  const box = boxScale()
   const rows = items.reduce((h, i) => h + (i.type === 'separator' ? 9 : 30), 12)
-  return useContextMenuStore.getState().show(clientToCssPx(r.left), Math.max(4, clientToCssPx(r.top) - 6 - rows), items)
+  return useContextMenuStore.getState().show((r.left / box) * zoom, Math.max(4, r.top / box - 6 - rows) * zoom, items)
 }
 
 interface DesktopDockProps {
