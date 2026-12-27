@@ -1482,6 +1482,13 @@ async fn l_a_lock_is_told_at_once_during_a_save() {
     rig.doc("lease", "shared/beta.png", json!({ "action": "acquire" })).await;
     let save = rig.hold_a_save("shared/beta.png").await;
     let (file, folder) = (rig.abs("shared/beta.png"), rig.abs("shared"));
+    // Each call and its time limit on threads of their own: a server that
+    // waits may hold the runtime's threads, and its timers with them.
+    let call = |route: &str, token: &str, body: Value| {
+        let (port, pq, (tx, rx)) = (rig.port, format!("{route}?token={}", enc(token)), std::sync::mpsc::channel());
+        std::thread::spawn(move || tx.send(req_blocking(port, "POST", &pq, Some(body.to_string()))));
+        rx.recv_timeout(Duration::from_secs(10)).ok()
+    };
     let mut told = Vec::new();
     for (route, body) in [
         ("/cli/fs/write-file", json!({ "path": file, "content": "mine" })),
@@ -1490,18 +1497,16 @@ async fn l_a_lock_is_told_at_once_during_a_save() {
         ("/cli/fs/delete", json!({ "paths": [file], "permanent": true })),
         ("/cli/fs/delete", json!({ "paths": [folder], "permanent": true })),
     ] {
-        let r = tokio::time::timeout(Duration::from_secs(10), post(rig.port, route, &dana, body)).await;
-        let late = r.is_err();
-        told.push((route, r.ok().map(|r| (r.status, r.json()["code"].clone()))));
-        if late {
-            break;
+        told.push((route, call(route, &dana, body).map(|r| (r.status, r.json()["code"].clone()))));
+        if told.last().is_some_and(|(_, answer)| answer.is_none()) {
+            // The rest would wait too, and could hold up the save's own end.
+            panic!("an answer waited for the save: {told:?}");
         }
     }
-    let own = tokio::time::timeout(Duration::from_secs(10), post(rig.port, "/cli/fs/delete", OWNER, json!({ "paths": [file], "permanent": true }))).await;
-    save.release().await;
-    assert_eq!(told.len(), 5, "an answer waited for the save: {told:?}");
+    let own = call("/cli/fs/delete", OWNER, json!({ "paths": [file], "permanent": true }));
     assert!(told.iter().all(|(_, a)| *a == Some((409, json!("leased")))), "{told:?}");
     assert_eq!(own.expect("an answer before the save ends").status, 200, "the holder's own delete");
+    save.release().await;
     assert!(rig.names("shared").is_empty(), "{:?}", rig.names("shared"));
 }
 
