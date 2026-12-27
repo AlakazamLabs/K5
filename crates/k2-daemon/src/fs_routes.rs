@@ -355,7 +355,7 @@ pub fn content_sha256(bytes: &[u8]) -> String {
 }
 
 /// `expect` as given, when it has one of its two forms; else the 400.
-fn expect_form(expect: Option<&str>) -> Result<Option<&str>, CliResponse> {
+pub fn expect_form(expect: Option<&str>) -> Result<Option<&str>, CliResponse> {
     match expect.map(str::trim) {
         Some(e) if e != EXPECT_ABSENT && !(e.len() == 64 && e.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) => {
             Err(CliResponse::bad_request(format!("expect is the SHA-256 (64 lowercase hex) of the file as you read it, or \"{EXPECT_ABSENT}\"")))
@@ -379,7 +379,27 @@ fn expect_form(expect: Option<&str>) -> Result<Option<&str>, CliResponse> {
 /// check runs right before the write: a save in the same instant can still
 /// cross it, which the editor's next check sees.
 pub fn expect_unchanged(path: &str, expect: Option<&str>, with_content: bool) -> Result<(), CliResponse> {
-    let Some(expect) = expect_form(expect)? else { return Ok(()) };
+    let Some(expect) = expect else { return Ok(()) };
+    expect_holds(
+        expect,
+        || match fsc::validate_path(path) {
+            Ok(p) => Ok(std::fs::read(p).ok()),
+            Err(e) => Err(CliResponse::bad_request(e)),
+        },
+        |_| with_content.then(|| fsc::read_file_coded(path).ok()).flatten().map(|f| f.content),
+    )
+}
+
+/// The rule of [`expect_unchanged`] for a route that reads the file its own
+/// way: `read` gives the bytes there now (`None`: no file), or the route's
+/// refusal, which goes out before anything about the file does; `content`
+/// the text a conflict shows.
+pub fn expect_holds(
+    expect: &str,
+    read: impl FnOnce() -> Result<Option<Vec<u8>>, CliResponse>,
+    content: impl Fn(&[u8]) -> Option<String>,
+) -> Result<(), CliResponse> {
+    let Some(expect) = expect_form(Some(expect))? else { return Ok(()) };
     let absent = expect == EXPECT_ABSENT;
     let conflict = |code: &str, error: &str, current: Option<serde_json::Value>| {
         let mut body = serde_json::json!({ "error": error, "code": code });
@@ -390,16 +410,12 @@ pub fn expect_unchanged(path: &str, expect: Option<&str>, with_content: bool) ->
     };
     let current = |bytes: &[u8]| {
         let mut c = serde_json::json!({ "sha256": content_sha256(bytes) });
-        if let Some(f) = with_content.then(|| fsc::read_file_coded(path).ok()).flatten() {
-            c["content"] = serde_json::json!(f.content);
+        if let Some(text) = content(bytes) {
+            c["content"] = serde_json::json!(text);
         }
         c
     };
-    let on_disk = match fsc::validate_path(path) {
-        Ok(p) => std::fs::read(p).ok(),
-        Err(e) => return Err(CliResponse::bad_request(e)),
-    };
-    match (on_disk, absent) {
+    match (read()?, absent) {
         (None, true) => Ok(()),
         (Some(bytes), true) => Err(conflict("file_exists", "a file is there now; read it before you write", Some(current(&bytes)))),
         (None, false) => Err(conflict("file_missing", "the file is gone since you read it", None)),

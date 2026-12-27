@@ -282,6 +282,50 @@ fn a_persona_saved_into_a_folder_linked_to_k2s_own_changes_nothing_there() {
     assert_eq!(std::fs::read_dir(there.parent().unwrap()).unwrap().count(), 1, "nothing new there");
 }
 
+/// With `expect`, a role file the daemon doesn't read says nothing about
+/// what it leads to: no hash, no "it exists", no waiting, no huge read.
+#[test]
+fn a_save_that_expects_a_role_tells_nothing_of_a_file_it_does_not_read() {
+    let p = Place::new("off");
+    let role = p.ws.join(".k2/agent/ROLE.md");
+    let private = p.file(".k2/private.md");
+    let big = p.ws.join("big.md");
+    std::fs::File::create(&big).unwrap().set_len(3 * 1024 * 1024 * 1024).unwrap();
+    let before = std::fs::read(&private).unwrap();
+    let there = crate::fs_routes::content_sha256(&before);
+
+    type Put = Box<dyn Fn()>;
+    let link = |to: PathBuf| -> Put {
+        let role = role.clone();
+        Box::new(move || symlink(&to, &role).unwrap())
+    };
+    let pipe: Put = {
+        let role = role.clone();
+        Box::new(move || crate::test_support::mkfifo(&role))
+    };
+    let cases = [
+        ("a private file", link(private.clone())),
+        ("nothing there", link(p.home.path().join(".k2/none.md"))),
+        ("a device without an end", link(PathBuf::from("/dev/zero"))),
+        ("a pipe", pipe),
+        ("a file over the limit", link(big)),
+    ];
+    for (what, put) in cases {
+        let _ = std::fs::remove_file(&role);
+        put();
+        for expect in ["absent".to_string(), there.clone(), "0".repeat(64)] {
+            let b = serde_json::json!({ "project_path": p.ws, "agent_name": "billing", "content": "# Mine\n", "expect": expect }).to_string();
+            let t = Instant::now();
+            let r = super::handle_save_agent_md(b.as_bytes());
+            assert!(t.elapsed() < Duration::from_secs(5), "{what}: it waited");
+            assert_eq!(r.status, "400 Bad Request", "{what} {expect}: {}", r.body);
+            assert!(!r.body.contains(&there) && !r.body.contains("sha256") && !r.body.contains(TEXT), "{what}: {}", r.body);
+            assert!(std::fs::symlink_metadata(&role).is_ok_and(|m| !m.is_file()), "{what}: still as it was");
+        }
+    }
+    assert_eq!(std::fs::read(&private).unwrap(), before);
+}
+
 #[test]
 fn a_schedule_goes_on_for_an_agent_whose_role_is_not_read() {
     let p = Place::new("off");

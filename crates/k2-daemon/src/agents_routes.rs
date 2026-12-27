@@ -788,6 +788,8 @@ struct SaveAgentMdBody {
     project_path: String,
     agent_name: String,
     content: String,
+    /// As `fs/write-file`'s: the role file as the caller last read it.
+    expect: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1057,6 +1059,25 @@ pub fn handle_regenerate_workspace_skill(body: &[u8]) -> CliResponse {
     }
 }
 
+/// The bytes of an agent's role file, by the rule for a workspace's own
+/// files; `None`: there is none. A link that leads nowhere is refused like
+/// one that leads somewhere this workspace may not read.
+fn role_now(project_path: &str, agent_name: &str) -> Result<Option<Vec<u8>>, String> {
+    use k2_core::workspace::agent_identity::{agent_dir, persona_md_in, workspace_agent_md_path};
+    let role = persona_md_in(agent_dir(project_path, agent_name));
+    let text = k2_core::workspace::own_file::body(project_path, &role)?;
+    if text.is_none() {
+        // Also at the workspace agent's own place, which a dead link there
+        // makes `agent_dir` pass over.
+        for at in [role, workspace_agent_md_path(project_path)] {
+            if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err("the role file is a link that isn't read".into());
+            }
+        }
+    }
+    Ok(text.map(String::into_bytes))
+}
+
 /// Handler for `POST /cli/agents/save-agent-md`.
 ///
 /// Wraps `k2_core::workspace::agent_editor::k2_agents_save_agent_md`.
@@ -1082,12 +1103,42 @@ pub fn handle_save_agent_md(body: &[u8]) -> CliResponse {
     if b.agent_name.is_empty() {
         return CliResponse::bad_request("missing agent_name");
     }
-    match k2_core::workspace::agent_editor::k2_agents_save_agent_md(
-        b.project_path.clone(),
-        b.agent_name,
-        b.content,
-    ) {
-        Ok(()) => {
+    if let Err(r) = crate::fs_routes::expect_form(b.expect.as_deref()) {
+        return r;
+    }
+    let file = || k2_core::workspace::agent_identity::persona_md_in(k2_core::workspace::agent_identity::agent_dir(&b.project_path, &b.agent_name));
+    // As `fs/write-file`: with `expect`, what a document open live holds is in
+    // the file before it is compared.
+    if b.expect.is_some() {
+        crate::docs::plain_files::write_out(&file().to_string_lossy());
+    }
+    let holds = || match b.expect.as_deref() {
+        None => Ok(()),
+        // Read as the save itself reads it: what it refuses is refused
+        // here, before a hash or a conflict says anything about the file.
+        Some(expect) => crate::fs_routes::expect_holds(
+            expect,
+            || role_now(&b.project_path, &b.agent_name).map_err(CliResponse::bad_request),
+            |bytes| String::from_utf8(bytes.to_vec()).ok(),
+        ),
+    };
+    // Before anything is touched, and again right before the save.
+    if let Err(r) = holds() {
+        return r;
+    }
+    let mut refused = None;
+    let saved = k2_core::workspace::agent_editor::save_agent_md_if(b.project_path.clone(), b.agent_name.clone(), b.content.clone(), &mut || {
+        #[cfg(test)]
+        gap_route_tests::between_check_and_save();
+        refused = holds().err();
+        refused.is_none()
+    });
+    if let Some(r) = refused {
+        return r;
+    }
+    match saved {
+        Ok(_) => {
+            crate::docs::plain_files::written(&file().to_string_lossy());
             crate::start_record::role_file_saved(&b.project_path);
             CliResponse::ok_json(r#"{"success":true}"#.to_string())
         }
@@ -1623,6 +1674,77 @@ mod gap_route_tests {
         let r = handle_save_agent_md(br#"{"project_path":"/tmp/x","content":"hi"}"#);
         assert_eq!(r.status, "400 Bad Request");
         assert!(r.body.contains("agent_name"), "body={}", r.body);
+    }
+
+    thread_local! {
+        static BETWEEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// What a test does in the moment between a save's check and the save.
+    pub(super) fn between_check_and_save() {
+        if let Some(f) = BETWEEN.with(|b| b.borrow_mut().take()) {
+            f();
+        }
+    }
+
+    /// The agent writes its role between the check and the save: that stays,
+    /// and the page gets it to merge. Without `expect` (older pages) the save
+    /// goes through, as it always did.
+    #[test]
+    fn a_role_written_between_the_check_and_the_save_stays() {
+        let ws = std::env::temp_dir().join(format!("k2-role-between-{}", uuid::Uuid::new_v4()));
+        let role = ws.join(".k2/agent/ROLE.md");
+        std::fs::create_dir_all(role.parent().expect("dir")).expect("dir");
+        let save = |expect: Option<String>| {
+            std::fs::write(&role, "as read\n").expect("role");
+            let r = role.clone();
+            BETWEEN.with(|b| *b.borrow_mut() = Some(Box::new(move || std::fs::write(&r, "the agent, just now\n").expect("agent"))));
+            let mut b = serde_json::json!({ "project_path": ws, "agent_name": "scout", "content": "mine\n" });
+            if let Some(e) = expect {
+                b["expect"] = serde_json::json!(e);
+            }
+            handle_save_agent_md(b.to_string().as_bytes())
+        };
+        let r = save(Some(crate::fs_routes::content_sha256(b"as read\n")));
+        assert_eq!(r.status, "409 Conflict", "{}", r.body);
+        let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+        assert_eq!((v["code"].as_str(), v["current"]["content"].as_str()), (Some("file_changed"), Some("the agent, just now\n")), "{v}");
+        assert_eq!(std::fs::read_to_string(&role).expect("role"), "the agent, just now\n");
+        let r = save(None);
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert_eq!(std::fs::read_to_string(&role).expect("role"), "mine\n");
+        let r = handle_save_agent_md(serde_json::json!({ "project_path": ws, "agent_name": "scout", "content": "x", "expect": "ABC" }).to_string().as_bytes());
+        assert_eq!(r.status, "400 Bad Request", "{}", r.body);
+        assert_eq!(std::fs::read_to_string(&role).expect("role"), "mine\n");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// With `expect`, a role that changed since it was read isn't replaced.
+    #[test]
+    fn save_agent_md_checks_the_role_it_expects() {
+        let ws = std::env::temp_dir().join(format!("k2-role-expect-{}", uuid::Uuid::new_v4()));
+        let role = ws.join(".k2/agent/ROLE.md");
+        std::fs::create_dir_all(role.parent().expect("dir")).expect("dir");
+        std::fs::write(&role, "newer\n").expect("role");
+        let save = |read: &str| {
+            let expect = crate::fs_routes::content_sha256(read.as_bytes());
+            let b = serde_json::json!({ "project_path": ws, "agent_name": "scout", "content": "mine\n", "expect": expect });
+            handle_save_agent_md(b.to_string().as_bytes())
+        };
+        let r = save("older\n");
+        assert_eq!(r.status, "409 Conflict", "{}", r.body);
+        assert!(r.body.contains("file_changed"), "{}", r.body);
+        assert_eq!(std::fs::read_to_string(&role).expect("role"), "newer\n");
+        let r = save("newer\n");
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert_eq!(std::fs::read_to_string(&role).expect("role"), "mine\n");
+        // Removed since: said, and not made again.
+        std::fs::remove_file(&role).expect("remove");
+        let r = save("mine\n");
+        assert_eq!(r.status, "409 Conflict", "{}", r.body);
+        assert!(r.body.contains("file_missing"), "{}", r.body);
+        assert!(!role.exists());
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[test]

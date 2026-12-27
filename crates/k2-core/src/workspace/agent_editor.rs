@@ -123,6 +123,18 @@ pub fn k2_agents_save_agent_md(
     agent_name: String,
     content: String,
 ) -> Result<(), String> {
+    save_agent_md_if(project_path, agent_name, content, &mut || true).map(|_| ())
+}
+
+/// [`k2_agents_save_agent_md`], asking `still` when the version before is
+/// kept and only the save itself is left: `false` saves nothing and answers
+/// `Ok(false)`.
+pub fn save_agent_md_if(
+    project_path: String,
+    agent_name: String,
+    content: String,
+    still: &mut dyn FnMut() -> bool,
+) -> Result<bool, String> {
     let dir = agent_dir(&project_path, &agent_name);
     if !dir.exists() {
         return Err(format!("Agent '{}' does not exist", agent_name));
@@ -149,6 +161,9 @@ pub fn k2_agents_save_agent_md(
         cleanup_agent_backups(&project_path, &backup_dir, 20);
     }
 
+    if !still() {
+        return Ok(false);
+    }
     let dest = dir.join(PERSONA_MD_NAME);
     own_file::write(&project_path, &dest, &content)?;
     backup_sibling_legacy_persona(&dir);
@@ -156,7 +171,7 @@ pub fn k2_agents_save_agent_md(
     // the charter watcher is not running. Display/handle frontmatter
     // writes do not compose (compose strips frontmatter).
     crate::workspace::skill_regen::write_workspace_skill_file(&project_path);
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
