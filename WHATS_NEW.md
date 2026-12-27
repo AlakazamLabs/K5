@@ -33,6 +33,7 @@ This version contains security fixes for agents. Updating is recommended.
 - **A new terminal engine** on Mac and Linux (Settings, off by default; the Owner or an Admin turns it on). Terminals on it keep running when K5 restarts, and agent chats run on it too. K5 Agent's own sessions, and agents with a folder fence, keep the current engine.
 - **On a Mac switched from K2,** K5 notices when the old app started the terminal host and can restart it (`k5 daemon host-restart`), so screen and accessibility permissions count for K5.
 - **Programs in a K5 terminal can tell they run in K5:** TERM_PROGRAM is K5, TERM_PROGRAM_VERSION the version.
+- **Known issue:** a terminal beside an open CAD editor doesn't get the cursor by itself. Click into the terminal.
 
 ### Databases
 - **Taking a database away from a workspace reports any failure and keeps the grant record until PostgreSQL confirms revocation.**
@@ -78,6 +79,7 @@ This version contains security fixes for agents. Updating is recommended.
 - **A program of yours that says it waits for a person** stays shown as waiting until it goes on.
 - **An agent's instructions start with K5's command line,** so an agent whose tool reads only the start of `AGENTS.md` still knows it.
 - **Known issue:** when several heartbeats are due at the same moment and the agent has to be started for them, for example after a computer slept, only the first may reach it, although all are listed as run. Have each heartbeat's instructions check what else is due.
+- **Known issue:** if you quit K5 with Cmd+Q while a timer is running, its time isn't saved. Stop the timer first.
 
 ### Servers, projects and Services
 - **An agent that can't start because K5's terminal host can't be reached says so at once,** and names what's missing. It used to wait two seconds and blame the agent's output.
@@ -93,6 +95,10 @@ This version contains security fixes for agents. Updating is recommended.
 ### Files
 - **K5 reads a service's env file, a `.env` for a vault import and a file sent with `k5 vault fetch -d @file` or `--json @file` only if the file has one name.** If it has a second one (a hard link), K5 says so: make a copy and use that.
 - **Remove workspace** saves a copy of your current Aider settings aside when restoring earlier files.
+- **Known issue:** if you close an extra window with its red button, K5 doesn't ask about text you haven't saved.
+- **Known issue:** if you quit K5 with Cmd+Q, it doesn't ask about text you haven't saved.
+- **Known issue:** if K5 can't save your text as you leave a file, a notice with "Copy my edit" shows for 30 seconds. Copy it then; the file viewer doesn't offer the text again later.
+- **Known issue:** text you type in a file that's open in multiplayer while the connection is down is only in that window. Keep it open until you're connected again.
 
 ### Documents
 - **A button in the tab bar shows the documents agents have open without a tab.** An agent can also add its document as a tab: `k5 doc open --tab`.
