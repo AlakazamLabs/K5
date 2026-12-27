@@ -77,6 +77,8 @@ import {
 } from './CardTiersRows'
 import { useTip } from '@/lib/tip'
 import { AdminAgentPicker } from './AdminAgentPicker'
+import { AdminAgentRecord } from './AdminAgentRecord'
+import { ADMIN_AGENT_HISTORY_ROW, ADMIN_AGENT_LIMITS_ROW, ADMIN_AGENT_RULES_ROW } from '../open-admin-agent-settings'
 import { ADMIN_AGENT_LABEL as ADMIN_AGENT_SWITCH_LABEL } from './AgentAdminAgentToggle'
 
 export const PERMISSION_CARDS_MANIFEST: SettingEntry[] = [
@@ -116,6 +118,27 @@ export const PERMISSION_CARDS_MANIFEST: SettingEntry[] = [
     label: ADMIN_AGENT_SWITCH_LABEL,
     description: "Choose the agent that manages your other agents' permissions; this server's own agent is suggested. Owner only; off until you turn it on",
     keywords: ['admin agent', `${PRODUCT_NAME.toLowerCase()} admin agent`, 'manage other agents', 'manage permissions', SERVER_AGENT_NAME.toLowerCase(), `${CLI_NAME} admin-agent`],
+  },
+  {
+    id: ADMIN_AGENT_HISTORY_ROW,
+    section: 'permission-cards',
+    label: 'What the Admin Agent did',
+    description: 'Everything it did or asked for, with its reason. Shown once an Admin Agent is on',
+    keywords: ['admin agent', 'history', 'changes', 'what it did'],
+  },
+  {
+    id: ADMIN_AGENT_RULES_ROW,
+    section: 'permission-cards',
+    label: 'The Admin Agent’s rules',
+    description: 'What it may do without asking: accept, reject or remove its rules. Owner only. Shown while an Admin Agent is on',
+    keywords: ['admin agent', 'rules', 'policy', 'accept', 'reject', 'without asking'],
+  },
+  {
+    id: ADMIN_AGENT_LIMITS_ROW,
+    section: 'permission-cards',
+    label: 'The Admin Agent’s limits',
+    description: 'How much it may do per hour or per day, and how much is used. Owner only. Shown while an Admin Agent is on',
+    keywords: ['admin agent', 'limits', 'caps', 'per hour', 'per day'],
   },
   {
     id: 'permission-cards.agents',
@@ -214,7 +237,10 @@ function useServerState(): {
 } {
   const hostKey = useConnectHostStore((s) => (s.activeHost === 'local' ? 'local' : s.activeHost.id))
   const [server, setServer] = useState<ServerState>({ kind: 'loading' })
-  const [role, setRole] = useState<PermissionViewerRole | null>(null)
+  // Whose role it is: the window may move to another server while it is
+  // read, and one server's role is never used on another.
+  const [viewer, setViewer] = useState<{ host: string; role: PermissionViewerRole | null } | null>(null)
+  const role = viewer?.host === hostKey ? viewer.role : null
   const [nonce, setNonce] = useState(0)
 
   useEffect(() => onPermissionCardsSync(() => setNonce((n) => n + 1)), [])
@@ -222,7 +248,7 @@ function useServerState(): {
   useEffect(() => {
     let cancelled = false
     void fetchViewerRole().then((r) => {
-      if (!cancelled) setRole(r)
+      if (!cancelled) setViewer({ host: hostKey, role: r })
     })
     fetchPermissionCardsSetting()
       .then((on) => {
@@ -496,6 +522,8 @@ type Notice = { tone: 'ok'; text: string } | { tone: 'error'; text: string; deta
 export function PermissionCardsSection(): React.JSX.Element {
   const { server, role, nonce, setOn, retry } = useServerState()
   const tiers = useCardTiers()
+  // Turning an admin agent on or off changes what the groups under it show.
+  const [adminAgentTurns, setAdminAgentTurns] = useState(0)
   const [globalBusy, setGlobalBusy] = useState(false)
   // The owner's click paints the switch at once; the agents and "Waiting on
   // you" load only once the daemon has stored it (the family is absent while
@@ -783,7 +811,8 @@ export function PermissionCardsSection(): React.JSX.Element {
           {server.on && manages(role) ? <WhoAgentsAskRows canEdit={canFlipGlobal} nonce={nonce} /> : null}
         </SettingsGroup>
 
-        <AdminAgentPicker scope={primaryScope()} role={role} nonce={nonce} />
+        <AdminAgentPicker scope={primaryScope()} role={role} nonce={nonce} onChanged={() => setAdminAgentTurns((n) => n + 1)} />
+        <AdminAgentRecord scope={primaryScope()} role={role} nonce={nonce + adminAgentTurns} />
 
         {server.on && role === 'member' ? (
           <SettingsLoadState kind="empty" title="The owner and admins answer these cards" testId="permission-cards-member">
@@ -988,34 +1017,44 @@ export function PermissionCardsSection(): React.JSX.Element {
  *  an admin sees the list read-only. */
 export function WhoAgentsAskRows({ canEdit, nonce }: { canEdit: boolean; nonce: number }): React.JSX.Element {
   const [names, setNames] = useState<string[] | null>(null)
+  const [own, setOwn] = useState<string[]>([])
   const [choices, setChoices] = useState<ApproverChoice[] | null>(null)
-  const [failed, setFailed] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [again, setAgain] = useState(0)
   const [busy, setBusy] = useState(false)
   const save = useSaveStatus()
 
   useEffect(() => {
     let cancelled = false
-    setFailed(null)
+    setFailed(false)
     Promise.all([fetchPermissionApprovers(), fetchApproverChoices()])
-      .then(([n, c]) => {
+      .then(([a, c]) => {
         if (cancelled) return
-        setNames(n ?? [])
+        setNames(a.names ?? [])
+        setOwn(a.own.map((l) => l.trim().toLowerCase()))
         setChoices(c)
       })
       .catch((err) => {
         if (cancelled) return
         console.error('[permission-cards] who agents ask: read failed', err)
-        setFailed(serverReason(err))
+        setFailed(true)
       })
     return () => {
       cancelled = true
     }
-  }, [nonce])
+  }, [nonce, again])
+
+  // The owner's own logins are the owner to the server (its People): one
+  // row for them all. Another Owner's login is a person of its own.
+  const isOwn = (c: ApproverChoice): boolean => own.includes(c.login.toLowerCase())
+  const ownLogins = (choices ?? []).filter(isOwn).map((c) => c.login)
+  const same = (login: string): string[] => (login === OWNER_APPROVER ? [OWNER_APPROVER, ...ownLogins] : [login])
 
   const flip = async (login: string, on: boolean): Promise<void> => {
     if (!canEdit || busy || names === null) return
     const before = names
-    const next = on ? [...names.filter((n) => n !== login), login] : names.filter((n) => n !== login)
+    const others = names.filter((n) => !same(login).includes(n))
+    const next = on ? [...others, login] : others
     setBusy(true)
     save.reset()
     setNames(next)
@@ -1031,11 +1070,16 @@ export function WhoAgentsAskRows({ canEdit, nonce }: { canEdit: boolean; nonce: 
     }
   }
 
-  if (failed !== null) {
+  if (failed) {
     return (
-      <div className="px-4 py-3" data-testid="permission-approvers-error">
-        <div className={SETTING_ROW_LABEL}>Who agents ask</div>
-        <div className={SETTING_ROW_HINT}>Couldn’t read who agents ask: {failed}</div>
+      <div className="flex items-start justify-between gap-6 px-4 py-3" data-testid="permission-approvers-error">
+        <div role="alert" className="min-w-0">
+          <div className={SETTING_ROW_LABEL}>Who agents ask</div>
+          <div className="type-hint text-[var(--color-status-error-soft)] mt-0.5 leading-relaxed">
+            {PRODUCT_NAME} couldn&rsquo;t read who agents ask. Try again, or update the server.
+          </div>
+        </div>
+        <Button onClick={() => setAgain((n) => n + 1)}>Try again</Button>
       </div>
     )
   }
@@ -1048,8 +1092,8 @@ export function WhoAgentsAskRows({ canEdit, nonce }: { canEdit: boolean; nonce: 
     )
   }
   const people: { login: string; label: string }[] = [
-    { login: OWNER_APPROVER, label: 'This server’s own login (the owner)' },
-    ...choices.map((c) => ({ login: c.login, label: `${c.login} (${c.role})` })),
+    { login: OWNER_APPROVER, label: ownLogins.length > 0 ? `${ownLogins.join(', ')} (owner)` : 'This server’s own login (the owner)' },
+    ...choices.filter((c) => !isOwn(c)).map((c) => ({ login: c.login, label: `${c.login} (${c.role})` })),
   ]
   return (
     <div data-testid="permission-approvers" data-settings-id="permission-cards.approvers">
@@ -1078,7 +1122,7 @@ export function WhoAgentsAskRows({ canEdit, nonce }: { canEdit: boolean; nonce: 
             className={`flex items-center gap-2 py-1.5 ${!canEdit || busy ? '' : 'cursor-pointer'}`}
           >
             <Checkbox
-              checked={names.includes(p.login)}
+              checked={same(p.login).some((l) => names.includes(l))}
               onChange={(e) => void flip(p.login, e.target.checked)}
               disabled={!canEdit || busy}
               aria-label={`Ask ${p.label}`}

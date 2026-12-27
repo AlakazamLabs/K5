@@ -36,6 +36,7 @@ import { COMING_SOON_BOTS, COMING_SOON_BOTS_MANIFEST, ComingSoonBotSection } fro
 import { DomainsSection, DOMAINS_MANIFEST } from './sections/DomainsSection'
 import { ApiTokensSection, API_TOKENS_MANIFEST } from './sections/ApiTokensSection'
 import { VaultSection, VAULT_MANIFEST } from './sections/VaultSection'
+import { ADMIN_AGENT_QUESTIONS_MANIFEST, adminAgentQuestionsShown } from './sections/AdminAgentQuestionsRow'
 import { PermissionCardsSection, PERMISSION_CARDS_MANIFEST } from './sections/PermissionCardsSection'
 import { DataSourcesSection, DATA_SOURCES_MANIFEST } from './sections/DataSourcesSection'
 import { LocalGrokBotsSection, LOCAL_GROKBOTS_MANIFEST } from './sections/LocalGrokBotsSection'
@@ -412,6 +413,7 @@ export function allSettingEntries({
     ...API_TOKENS_MANIFEST,
     ...VAULT_MANIFEST,
     ...PERMISSION_CARDS_MANIFEST,
+    ...(adminAgentQuestionsShown() ? ADMIN_AGENT_QUESTIONS_MANIFEST : []),
     ...DATA_SOURCES_MANIFEST,
     ...LOCAL_GROKBOTS_MANIFEST,
     ...EMAIL_HOSTING_MANIFEST,

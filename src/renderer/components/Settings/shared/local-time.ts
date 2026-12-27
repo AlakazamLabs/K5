@@ -15,6 +15,16 @@ export function localWhen(value: string | number | Date | null | undefined): str
   return d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
 
+/** "Nov 10" (local). */
+export function localDay(value: number): string {
+  return new Date(value).toLocaleDateString([], { month: 'short', day: 'numeric' })
+}
+
+/** "5:39 PM" (local). */
+export function localTime(value: number): string {
+  return new Date(value).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+}
+
 /** "Nov 10, 2026, 5:39:26 PM" (local): the same format with the year and
  *  seconds, for an opened record. */
 export function localWhenFull(value: string | number | Date | null | undefined): string {

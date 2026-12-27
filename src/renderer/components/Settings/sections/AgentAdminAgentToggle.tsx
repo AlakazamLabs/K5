@@ -50,6 +50,7 @@ import { rereadServerFeatures, scopeHostNow, useScopeHost, useServerFeatures } f
 import type { ServerScope } from '@/kessel/server-scope'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import { useFirstRunStore } from '@/stores/first-run'
+import { ADMIN_AGENT_QUESTIONS_FEATURE, AdminAgentQuestionsRow } from './AdminAgentQuestionsRow'
 import { SETTING_ROW_HINT, SETTING_ROW_LABEL, SaveNote, SettingSwitchRow, SettingsGroup, useSaveStatus } from '../controls/SettingControls'
 
 /** The boot-status key the row waits for. */
@@ -68,20 +69,19 @@ export const ADMIN_AGENT_LOCKED_LINE = 'Only an Owner can change this.'
 /** K5 Onboarding's tour anchor on the row. */
 export const ADMIN_AGENT_TOUR = 'agent-panel-admin-agent'
 export const ADMIN_AGENT_HINT =
-  "This agent can manage your other agents' permissions with its own judgement and what you tell it. You're told of every change and can undo it. It never changes itself, other admin agents, secrets, logins, roles or billing."
+  "This agent can manage your other agents' permissions with its own judgement and what you tell it. You're told of every change, and most can be undone. It never changes itself, other admin agents, secrets, logins, roles or billing."
 
 /** Where the computer can't vouch for who calls (a Mac, a Windows PC, a Linux
  *  server whose root helper doesn't place the agents' sessions). */
 export const ADMIN_AGENT_CALLER_TRUSTED = `On this computer, ${PRODUCT_NAME}'s rules guide this agent like trusted staff; the computer itself can't check which agent is calling.`
-/** Where the root helper places each agent's sessions (Linux servers). */
-export const ADMIN_AGENT_CALLER_KNOWN = 'On this server, the computer itself knows which agent is calling.'
 /** Its fence is on and its running chat started before that. */
 export const ADMIN_AGENT_FENCE_NEXT = 'Its folder fence starts with its next chat: the one running now started before it.'
 export const ADMIN_AGENT_REFRESH = 'Refresh its chat first: it started before this server could tell its agents apart, so its admin commands wait for that.'
 
-/** The sentence for the daemon's `knowsCaller`; null when it doesn't say. */
+/** The sentence for the daemon's `knowsCaller`: only what a person should
+ *  weigh, so nothing where the computer knows, or the daemon doesn't say. */
 export function adminAgentCallerLine(knowsCaller: unknown): string | null {
-  return knowsCaller === true ? ADMIN_AGENT_CALLER_KNOWN : knowsCaller === false ? ADMIN_AGENT_CALLER_TRUSTED : null
+  return knowsCaller === false ? ADMIN_AGENT_CALLER_TRUSTED : null
 }
 
 type Role = 'owner' | 'admin' | 'member'
@@ -93,7 +93,7 @@ export function adminAgentRights(role: Role | null): { show: boolean; canFlip: b
 }
 
 /** What the server says about this agent here (`list` and `switch` on). */
-type About = { knowsCaller?: unknown; fenceSuggested?: unknown; fenceNextChat?: unknown; refreshNeeded?: unknown }
+type About = { knowsCaller?: unknown; fenceSuggested?: unknown; fenceNextChat?: unknown; refreshNeeded?: unknown; answersQuestions?: unknown }
 type ListAnswer = About & { agents?: { workspace?: unknown }[] }
 type Confirm = { action?: unknown; secretId?: unknown }
 
@@ -251,7 +251,8 @@ export function AgentAdminAgentToggle({
     if (busy || !canFlip || on === null) return
     const mode = on ? 'off' : 'on'
     const mine = shownAs.current
-    const here = (): boolean => shownAs.current === mine
+    const at = scopeHostNow(scope)
+    const here = (): boolean => shownAs.current === mine && scopeHostNow(scope) === at
     setBusy(true)
     setError(null)
     try {
@@ -259,7 +260,12 @@ export function AgentAdminAgentToggle({
       // Cancelled, or another server or agent is shown now.
       if (!answer || !here()) return
       setOn(mode === 'on')
-      if (mode === 'on') setAbout(answer)
+      setAbout((was) => {
+        // Off takes the second switch with it, and it starts off. Only the
+        // list has to say whether the server has it.
+        const second = was.answersQuestions === undefined ? undefined : false
+        return mode === 'on' ? { ...answer, answersQuestions: answer.answersQuestions ?? second } : { ...was, answersQuestions: second }
+      })
       save.saved()
     } catch (e) {
       if (!here()) return
@@ -333,6 +339,19 @@ export function AgentAdminAgentToggle({
           </div>
         ) : null}
       </SettingSwitchRow>
+      {typeof about.answersQuestions === 'boolean' ? (
+        <AdminAgentQuestionsRow
+          key={`${host}:${project.id}`}
+          compact={compact}
+          scope={scope}
+          workspace={project.id}
+          name={project.name}
+          admin={on === true}
+          on={about.answersQuestions}
+          canFlip={canFlip}
+          onChange={(answersQuestions) => setAbout((was) => ({ ...was, answersQuestions }))}
+        />
+      ) : null}
     </div>
   )
 }
@@ -408,7 +427,8 @@ function AdminAgentOffRow({
   const turnOn = async (): Promise<void> => {
     if (busy || !canFlip || on) return
     const mine = shownAs.current
-    const here = (): boolean => shownAs.current === mine
+    const at = scopeHostNow(scope)
+    const here = (): boolean => shownAs.current === mine && scopeHostNow(scope) === at
     setBusy(true)
     setError(null)
     try {
@@ -465,6 +485,10 @@ function AdminAgentOffRow({
           </div>
         ) : null}
       </SettingSwitchRow>
+      {/* What comes with it: dimmed until the first switch is on. */}
+      {scope.serverSupports(ADMIN_AGENT_QUESTIONS_FEATURE) && !on ? (
+        <AdminAgentQuestionsRow compact={compact} scope={scope} workspace={project.id} name={project.name} admin={false} on={false} canFlip={canFlip} onChange={() => undefined} />
+      ) : null}
     </div>
   )
   return group ? (

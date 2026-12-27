@@ -14,14 +14,17 @@ vi.mock('@/lib/daemon-cli', () => ({ daemonCliGet: h.get, daemonCliPost: h.post 
 import { WhoAgentsAskRows } from './PermissionCardsSection'
 import { parseApproverChoices, permissionApproversSetting } from './permission-cards-api'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 let stored: string[]
+let own: string[]
 
 beforeEach(() => {
   vi.clearAllMocks()
   stored = []
+  own = []
   h.get.mockImplementation(async (_scope: unknown, route: string) => {
-    if (route === 'settings/get') return { permissionCards: true, permissionApprovers: stored }
+    if (route === 'settings/get') return { permissionCards: true, permissionApprovers: stored, ownerAccounts: own }
     if (route === 'users') {
       return {
         users: [
@@ -75,6 +78,35 @@ describe('Who agents ask', () => {
     await waitFor(() => expect(stored).toEqual(['ada']))
     expect(h.post).toHaveBeenCalledWith(expect.anything(), 'settings/update', { permissionApprovers: ['ada'] })
     await waitFor(() => expect(screen.getByTestId('permission-approvers-summary').textContent).toContain('Only the people picked'))
+  })
+
+  it('the owner is listed once: a login they linked is them, another Owner is not', async () => {
+    own = ['rosa']
+    stored = ['rosa', 'ada']
+    render(<WhoAgentsAskRows canEdit nonce={0} />)
+    const list = await screen.findByRole('group', { name: 'Who agents ask' })
+    expect(within(list).getAllByRole('checkbox').map((c) => c.getAttribute('aria-label'))).toEqual(['Ask rosa (owner)', 'Ask ada (admin)'])
+    const rosa = screen.getByRole('checkbox', { name: 'Ask rosa (owner)' }) as HTMLInputElement
+    expect(rosa.checked).toBe(true)
+    fireEvent.click(rosa)
+    await waitFor(() => expect(stored).toEqual(['ada']))
+    await waitFor(() => expect(rosa.disabled).toBe(false))
+    fireEvent.click(rosa)
+    await waitFor(() => expect(stored).toEqual(['ada', 'owner']))
+    expect(rosa.checked).toBe(true)
+  })
+
+  it('a read that fails says so in plain words, with a way to try again', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const real = h.get.getMockImplementation()!
+    h.get.mockImplementation(async (scope: unknown, route: string) => (route === 'users' ? {} : real(scope, route)))
+    render(<WhoAgentsAskRows canEdit nonce={0} />)
+    const said = await screen.findByRole('alert')
+    expect(said.textContent).toBe(`Who agents ask${PRODUCT_NAME} couldn’t read who agents ask. Try again, or update the server.`)
+    h.get.mockImplementation(real)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await screen.findByTestId('permission-approvers')
+    quiet.mockRestore()
   })
 
   it('rolls a refused write back and says why', async () => {

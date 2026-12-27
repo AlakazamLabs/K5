@@ -14,7 +14,7 @@
 // name choices (before 0.47.7) draws nothing.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, Tag, Toggle } from '@/components/ui'
+import { Tag, Toggle } from '@/components/ui'
 import { daemonErrorText } from '@/lib/daemon-error'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import type { ServerScope } from '@/kessel/server-scope'
@@ -27,13 +27,18 @@ import {
   SettingsGroup,
   useSaveStatus,
 } from '../controls/SettingControls'
+import { ADMIN_HINT } from './AdminAgentRecordParts'
+import { AdminAgentQuestionsRow } from './AdminAgentQuestionsRow'
 import { ADMIN_AGENT_LABEL, ADMIN_AGENT_LOCKED_LINE, ADMIN_AGENT_REFRESH, ADMIN_AGENT_SETUP_FEATURE, adminAgentCallerLine, adminAgentOnStep, postAdminAgentStep } from './AgentAdminAgentToggle'
 
 export const ADMIN_AGENT_PICKER_HINT =
-  "One agent can manage your other agents' permissions with its own judgement and what you tell it. You're told of every change and can undo it. It never changes itself, other admin agents, secrets, logins, roles or billing."
+  "One agent can manage your other agents' permissions with its own judgement and what you tell it. You're told of every change, and most can be undone. It never changes itself, other admin agents, secrets, logins, roles or billing."
+/** What the switch costs, beside it: on takes a check that it's the Owner. */
+export const ADMIN_AGENT_SWITCH_HINT = 'Turning it on asks for your password or this computer\u2019s own check. Turning it off is one click.'
 export const ADMIN_AGENT_SUGGESTED_HINT = "This server's own agent: the usual choice."
 
-type Choice = { workspace: string; name: string; handle: string; on: boolean; suggested: boolean }
+/** `answersQuestions`: the second switch; undefined on a server without it. */
+type Choice = { workspace: string; name: string; handle: string; on: boolean; suggested: boolean; answersQuestions?: boolean }
 type Listed = { choices: Choice[]; callerLine: string | null }
 
 /** The daemon's list; null for a server that names no choices. Throws on an
@@ -47,7 +52,10 @@ export function parseAdminAgentChoices(body: unknown): Listed | null {
     if (typeof c?.workspace !== 'string' || typeof c.name !== 'string' || typeof c.handle !== 'string' || typeof c.on !== 'boolean' || typeof c.suggested !== 'boolean') {
       throw new Error('admin-agent/list: a choice is not in the form this app knows')
     }
-    return { workspace: c.workspace, name: c.name, handle: c.handle, on: c.on, suggested: c.suggested }
+    if (c.answersQuestions !== undefined && typeof c.answersQuestions !== 'boolean') {
+      throw new Error('admin-agent/list: a choice is not in the form this app knows')
+    }
+    return { workspace: c.workspace, name: c.name, handle: c.handle, on: c.on, suggested: c.suggested, answersQuestions: c.answersQuestions }
   })
   return { choices, callerLine: adminAgentCallerLine(o.knowsCaller) }
 }
@@ -63,10 +71,13 @@ export function AdminAgentPicker({
   scope,
   role,
   nonce = 0,
+  onChanged,
 }: {
   scope: ServerScope
   role: 'owner' | 'admin' | 'member' | null
   nonce?: number
+  /** An agent was turned on or off here. */
+  onChanged?: () => void
 }): React.JSX.Element | null {
   const shown = scope.serverSupports(ADMIN_AGENT_SETUP_FEATURE) && (role === 'owner' || role === 'admin')
   const [listed, setListed] = useState<Listed | null>(null)
@@ -122,16 +133,42 @@ export function AdminAgentPicker({
           Couldn&rsquo;t read who the Admin Agent is: {error}
         </p>
       ) : null}
-      {rows.map((c) => (
-        <ChoiceRow key={`${host}:${c.workspace}`} choice={c} scope={scope} canFlip={role === 'owner'} reload={load} />
-      ))}
-      {more > 0 ? (
-        <div className="px-4 py-3">
-          <Button onClick={() => setAll((v) => !v)} aria-expanded={all} data-testid="admin-agent-picker-more">
-            {all ? 'Show fewer' : 'Choose another agent'}
-          </Button>
+      {rows.map((c, i) => (
+        <div key={`${host}:${c.workspace}`}>
+          <ChoiceRow
+            choice={c}
+            scope={scope}
+            canFlip={role === 'owner'}
+            reload={load}
+            onChanged={onChanged}
+            more={
+              i === 0 && more > 0 ? (
+                <button
+                  type="button"
+                  className="type-hint underline text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] mt-1"
+                  onClick={() => setAll((v) => !v)}
+                  aria-expanded={all}
+                  data-testid="admin-agent-picker-more"
+                >
+                  {all ? 'Show fewer' : 'Choose another agent'}
+                </button>
+              ) : null
+            }
+          />
+          {/* Under the agent it goes with: one that is on, or the one to start with. */}
+          {c.answersQuestions !== undefined && (c.on || (c.suggested && !choices.some((x) => x.on))) ? (
+            <AdminAgentQuestionsRow
+              scope={scope}
+              workspace={c.workspace}
+              name={c.name}
+              admin={c.on}
+              on={c.answersQuestions}
+              canFlip={role === 'owner'}
+              onChange={load}
+            />
+          ) : null}
         </div>
-      ) : null}
+      ))}
       {listed && note ? (
         <p className={`px-4 py-3 ${SETTING_ROW_HINT}`} data-testid="admin-agent-picker-note">
           {note}
@@ -146,11 +183,16 @@ function ChoiceRow({
   scope,
   canFlip,
   reload,
+  onChanged,
+  more,
 }: {
   choice: Choice
   scope: ServerScope
   canFlip: boolean
   reload: () => Promise<void>
+  onChanged?: () => void
+  /** The way to the other agents, on the first row. */
+  more: React.ReactNode
 }): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -174,6 +216,7 @@ function ChoiceRow({
       const about = (answer.adminAgent ?? answer) as { refreshNeeded?: unknown }
       setRefresh(!c.on && about.refreshNeeded === true)
       save.saved()
+      onChanged?.()
       await reload()
     } catch (e) {
       if (scopeHostNow(scope) !== at) return
@@ -204,11 +247,13 @@ function ChoiceRow({
         {c.name}
         {c.suggested ? <Tag className="ml-2">Suggested</Tag> : null}
       </div>
-      <div className={SETTING_ROW_HINT}>
+      <div className={ADMIN_HINT}>
         <span className="font-mono">{c.handle}</span>
         {c.suggested ? ` · ${ADMIN_AGENT_SUGGESTED_HINT}` : null}
       </div>
-      {refresh && c.on ? <p className={SETTING_ROW_HINT}>{ADMIN_AGENT_REFRESH}</p> : null}
+      {canFlip ? <div className={ADMIN_HINT}>{ADMIN_AGENT_SWITCH_HINT}</div> : null}
+      {refresh && c.on ? <p className={ADMIN_HINT}>{ADMIN_AGENT_REFRESH}</p> : null}
+      {more}
       {error ? (
         <div role="alert" className="type-hint text-[var(--color-status-error-soft)] mt-1" data-testid="admin-agent-choice-error">
           {error}

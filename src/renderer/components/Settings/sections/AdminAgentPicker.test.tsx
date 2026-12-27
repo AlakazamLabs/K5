@@ -11,7 +11,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => undefined), listen: vi.fn(async () => () => undefined) }))
 vi.mock('@/lib/daemon-reconnect', () => ({ onDaemonConnected: vi.fn() }))
 
-type Choice = { workspace: string; name: string; handle: string; on: boolean; suggested: boolean }
+type Choice = { workspace: string; name: string; handle: string; on: boolean; suggested: boolean; answersQuestions?: boolean }
 const cli = vi.hoisted(() => ({
   list: {} as Record<string, unknown>,
   gets: 0,
@@ -43,6 +43,11 @@ vi.mock('@/lib/daemon-cli', async () => {
         throw new DaemonHttpError(error.hint, 403, error.code, error, { ok: false, error, confirm: { action: 'admin-agent', secretId: 'x:on' } })
       }
       const ws = (body.workspace as string | undefined) ?? 'ws-own'
+      if (route === 'admin-agent/questions') {
+        const on = body.mode !== 'off'
+        cli.list = { ...cli.list, choices: (cli.list.choices as Choice[]).map((c) => (c.workspace === ws ? { ...c, answersQuestions: on } : c)) }
+        return { ok: true, workspace: ws, on, changed: true }
+      }
       cli.list = { ...cli.list, choices: (cli.list.choices as Choice[]).map((c) => (c.workspace === ws ? { ...c, on: body.mode !== 'off' } : c)) }
       return route === 'admin-agent/setup' ? { ok: true, adminAgent: { on: true, refreshNeeded: cli.refreshNeeded } } : { ok: true, refreshNeeded: cli.refreshNeeded }
     },
@@ -52,9 +57,10 @@ vi.mock('@/lib/daemon-cli', async () => {
 vi.mock('@/lib/reread-features', async (actual) => ({ ...(await actual<object>()), rereadServerFeatures: vi.fn(async () => undefined), useServerFeatures: () => 0 }))
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { AdminAgentPicker, parseAdminAgentChoices } from './AdminAgentPicker'
-import { ADMIN_AGENT_CALLER_KNOWN, ADMIN_AGENT_CALLER_TRUSTED, ADMIN_AGENT_LABEL, ADMIN_AGENT_LOCKED_LINE, ADMIN_AGENT_REFRESH, ADMIN_AGENT_SETUP_FEATURE } from './AgentAdminAgentToggle'
-import type { ServerScope } from '@/kessel/server-scope'
+import { ADMIN_AGENT_SWITCH_HINT, AdminAgentPicker, parseAdminAgentChoices } from './AdminAgentPicker'
+import { ADMIN_AGENT_QUESTIONS_FEATURE, QUESTIONS_FIRST, QUESTIONS_LABEL, adminAgentQuestionsShown, questionsHint } from './AdminAgentQuestionsRow'
+import { ADMIN_AGENT_CALLER_TRUSTED, ADMIN_AGENT_LABEL, ADMIN_AGENT_LOCKED_LINE, ADMIN_AGENT_REFRESH, ADMIN_AGENT_SETUP_FEATURE } from './AgentAdminAgentToggle'
+import { noteServerVersion, type ServerScope } from '@/kessel/server-scope'
 import { useConnectHostStore } from '@/stores/connect-host'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -146,11 +152,13 @@ describe('choosing the admin agent', () => {
     await screen.findByText(ADMIN_AGENT_CALLER_TRUSTED)
     cleanup()
     mount([OWN], 'owner', { knowsCaller: true })
-    await screen.findByText(ADMIN_AGENT_CALLER_KNOWN)
+    await screen.findByText(ADMIN_AGENT_SWITCH_HINT)
+    expect(screen.queryByTestId('admin-agent-picker-note')).toBeNull()
     cleanup()
     mount([OWN], 'admin', { knowsCaller: true })
     await screen.findByText(ADMIN_AGENT_LOCKED_LINE)
     expect(sw('Helper').disabled).toBe(true)
+    expect(screen.queryByText(ADMIN_AGENT_SWITCH_HINT)).toBeNull()
     cleanup()
     const before = cli.gets
     mount([OWN], 'member')
@@ -247,5 +255,80 @@ describe('the server the list is about', () => {
       expect(checked('Bee')).toBe('false')
       expect(screen.queryByText(ADMIN_AGENT_REFRESH)).toBeNull()
     })
+  })
+})
+
+describe('the second switch: answer other agents\u2019 questions', () => {
+  const second = (name: string): HTMLButtonElement => screen.getByRole('switch', { name: `${name}: ${QUESTIONS_LABEL}` }) as HTMLButtonElement
+  const own = { ...OWN, answersQuestions: false }
+
+  it('is in view from the start: off, dimmed, and it says what comes first', async () => {
+    mount([own, choice('Ada', { answersQuestions: false })])
+    await screen.findByText('Suggested')
+    expect(second('Helper').getAttribute('aria-checked')).toBe('false')
+    expect(second('Helper').disabled).toBe(true)
+    expect(screen.getByTestId('admin-agent-questions-first').textContent).toBe(QUESTIONS_FIRST)
+    expect(screen.getByText(questionsHint('Helper'))).toBeTruthy()
+    fireEvent.click(second('Helper'))
+    expect(cli.posts).toEqual([])
+  })
+
+  it('stays off when the Admin Agent is turned on, and takes the owner\u2019s check of its own', async () => {
+    mount([own])
+    await screen.findByText('Suggested')
+    fireEvent.click(sw('Helper'))
+    await waitFor(() => expect(checked('Helper')).toBe('true'))
+    expect(second('Helper').getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByTestId('admin-agent-questions-first')).toBeNull()
+    cli.posts = []
+    fireEvent.click(second('Helper'))
+    await waitFor(() => expect(second('Helper').getAttribute('aria-checked')).toBe('true'))
+    expect(cli.posts).toEqual([
+      { route: 'admin-agent/questions', body: { workspace: 'ws-own', mode: 'on' } },
+      { route: 'admin-agent/questions', body: { workspace: 'ws-own', mode: 'on', confirmToken: 'tok-1' } },
+    ])
+    await waitFor(() => expect(second('Helper').disabled).toBe(false))
+    cli.posts = []
+    fireEvent.click(second('Helper'))
+    await waitFor(() => expect(second('Helper').getAttribute('aria-checked')).toBe('false'))
+    expect(cli.posts).toEqual([{ route: 'admin-agent/questions', body: { workspace: 'ws-own', mode: 'off' } }])
+  })
+
+  it('a cancelled check changes nothing; a refusal shows in the daemon\u2019s words', async () => {
+    cli.confirmed = null
+    mount([{ ...own, on: true }])
+    await screen.findByText('Suggested')
+    fireEvent.click(second('Helper'))
+    await waitFor(() => expect(cli.posts).toHaveLength(1))
+    await waitFor(() => expect(second('Helper').disabled).toBe(false))
+    expect(second('Helper').getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByTestId('admin-agent-questions-error')).toBeNull()
+    cli.refuse = 'the Admin Agent switch went off meanwhile'
+    fireEvent.click(second('Helper'))
+    expect((await screen.findByTestId('admin-agent-questions-error')).textContent).toContain('went off meanwhile')
+  })
+
+  it('sits under the agent that is on; an Admin reads it only; an older server shows none', async () => {
+    mount([own, choice('Bee', { on: true, answersQuestions: true })], 'admin')
+    await screen.findByText('Suggested')
+    expect(screen.getAllByTestId('admin-agent-questions')).toHaveLength(1)
+    expect([second('Bee').getAttribute('aria-checked'), second('Bee').disabled]).toEqual(['true', true])
+    cleanup()
+    mount([OWN])
+    await screen.findByText('Suggested')
+    expect(screen.queryByTestId('admin-agent-questions')).toBeNull()
+  })
+
+  it('is found in Settings search only where the server said it has it', () => {
+    noteServerVersion('local', '0.47.8', [ADMIN_AGENT_SETUP_FEATURE])
+    expect(adminAgentQuestionsShown()).toBe(false)
+    noteServerVersion('local', '0.47.8', [ADMIN_AGENT_SETUP_FEATURE, ADMIN_AGENT_QUESTIONS_FEATURE])
+    expect(adminAgentQuestionsShown()).toBe(true)
+    noteServerVersion('local', '0.47.8', [])
+  })
+
+  it('names the agent it is about, and never a terminal', () => {
+    for (const text of [questionsHint('Harbor'), QUESTIONS_LABEL, QUESTIONS_FIRST]) expect(text).not.toMatch(/terminal/i)
+    expect(questionsHint('Harbor')).toContain('Harbor may answer it. You still see every question and can answer first')
   })
 })

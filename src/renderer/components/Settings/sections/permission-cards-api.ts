@@ -223,8 +223,10 @@ export function parseApproverChoices(body: unknown): ApproverChoice[] {
 // ── Daemon calls (the focused server) ───────────────────────────────
 
 /** Who agents' cards ask when an agent names no one (null: an older server). */
-export async function fetchPermissionApprovers(): Promise<string[] | null> {
-  return permissionApproversSetting(await daemonCliGet<unknown>(primaryScope(), 'settings/get'))
+export async function fetchPermissionApprovers(): Promise<{ names: string[] | null; own: string[] }> {
+  const settings: unknown = await daemonCliGet<unknown>(primaryScope(), 'settings/get')
+  const own = obj(settings)?.ownerAccounts
+  return { names: permissionApproversSetting(settings), own: Array.isArray(own) ? own.filter((l): l is string => typeof l === 'string') : [] }
 }
 
 /** The owner's list (owner only; the daemon checks every name). Returns what

@@ -337,6 +337,15 @@ export const REPORTED_FEATURES = {
    *  (`adminAgentConfirmToken`). The Kessel sheet's "Your other agents"
    *  line shows only then. */
   'admin-agent-setup-v1': 'admin-agent-setup-v1',
+  /** The owner's page about the admin agent: `GET /cli/admin-agent/history`
+   *  (what it did, with what can be undone), each rule's plain `words`, and
+   *  `/cli/admin-agent/caps`. Settings → Permission Cards draws those three
+   *  groups only on a server that lists it. */
+  'admin-agent-history-v1': 'admin-agent-history-v1',
+  /** The Admin Agent's second switch, "Answer other agents' questions for
+   *  me": `POST /cli/admin-agent/questions`, and `answersQuestions` per
+   *  agent on `admin-agent/list`. Its row and search entry show only then. */
+  'admin-agent-questions-v1': 'admin-agent-questions-v1',
   /** plan-kessel-polish-windows-redraw-v2 §B.1 (R1, 0.47.6): the terminal
    *  grid socket answers `{"action":"resync"}` with a fresh full snapshot
    *  for that connection. A pane refreshes a live socket in place only on a

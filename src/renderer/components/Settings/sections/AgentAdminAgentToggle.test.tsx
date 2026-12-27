@@ -85,7 +85,6 @@ import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { useConnectHostStore } from '@/stores/connect-host'
 import {
   ADMIN_AGENTS_FEATURE,
-  ADMIN_AGENT_CALLER_KNOWN,
   ADMIN_AGENT_CALLER_TRUSTED,
   ADMIN_AGENT_DRAWER_LABEL,
   ADMIN_AGENT_FENCE_NEXT,
@@ -99,6 +98,7 @@ import {
   adminAgentRights,
   adminAgentRowShown,
 } from './AgentAdminAgentToggle'
+import { ADMIN_AGENT_QUESTIONS_FEATURE, QUESTIONS_FIRST, QUESTIONS_LABEL } from './AdminAgentQuestionsRow'
 import { parseFirstRunDoc, resetFirstRunForTests, useFirstRunStore } from '@/stores/first-run'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 import type { ServerScope } from '@/kessel/server-scope'
@@ -129,6 +129,32 @@ afterEach(() => {
   role.current = 'owner'
   resetFirstRunForTests()
   useFirstRunStore.setState({ entries: {} })
+})
+
+describe('the second switch on an agent\u2019s own row', () => {
+  const second = (): HTMLButtonElement => screen.getByRole('switch', { name: `Ada: ${QUESTIONS_LABEL}` }) as HTMLButtonElement
+
+  // Bite: leave `answersQuestions` alone when the first goes off.
+  it('goes off with the first switch', async () => {
+    cli.listed = ['ws-ada']
+    cli.about = { answersQuestions: true }
+    mount()
+    await screen.findByTestId('admin-agent-questions')
+    expect(second().getAttribute('aria-checked')).toBe('true')
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('admin-agent-toggle'))
+    })
+    await waitFor(() => expect(second().getAttribute('aria-checked')).toBe('false'))
+    expect(second().disabled).toBe(true)
+    expect(screen.getByTestId('admin-agent-questions-first').textContent).toBe(QUESTIONS_FIRST)
+  })
+
+  it('is not drawn where the server does not say it', async () => {
+    cli.listed = ['ws-ada']
+    mount()
+    await screen.findByTestId('admin-agent-toggle')
+    expect(screen.queryByTestId('admin-agent-questions')).toBeNull()
+  })
 })
 
 describe('the admin-agent row (per agent)', () => {
@@ -220,26 +246,25 @@ describe('what the switch says about this computer', () => {
   const LINUX_NO_HELPER = { ...LINUX, knowsCaller: false }
   const row = (): string => screen.getByTestId('admin-agent-row').textContent ?? ''
 
-  it('the two sentences, word for word', () => {
+  it('the sentence, word for word', () => {
     expect(ADMIN_AGENT_CALLER_TRUSTED).toBe(
       `On this computer, ${PRODUCT_NAME}'s rules guide this agent like trusted staff; the computer itself can't check which agent is calling.`,
     )
-    expect(ADMIN_AGENT_CALLER_KNOWN).toBe('On this server, the computer itself knows which agent is calling.')
   })
 
   it('on a Mac or a Windows PC: trusted staff, and no word about a fence', async () => {
     cli.about = MAC_OR_WINDOWS
     mount()
     await screen.findByText(ADMIN_AGENT_CALLER_TRUSTED)
-    expect(row()).not.toContain(ADMIN_AGENT_CALLER_KNOWN)
     expect(row()).not.toMatch(/fence/i)
   })
 
-  it('on a Linux server: it knows who is calling, and the fence is a setting of its own', async () => {
+  it('on a Linux server: it knows who is calling, so no line about that; the fence is a setting of its own', async () => {
     cli.about = LINUX
     mount()
-    await screen.findByText(ADMIN_AGENT_CALLER_KNOWN)
+    await screen.findByTestId('admin-agent-fence')
     expect(row()).not.toContain(ADMIN_AGENT_CALLER_TRUSTED)
+    expect(screen.queryByTestId('admin-agent-caller')).toBeNull()
     expect(screen.getByTestId('admin-agent-fence').textContent).toBe(
       `Its folder fence is off. That's a separate setting, if you want it: ${CLI_NAME} agent isolation ada fence, in a terminal of your own.`,
     )
@@ -247,7 +272,8 @@ describe('what the switch says about this computer', () => {
     cleanup()
     cli.about = { ...LINUX, fenceSuggested: false }
     mount()
-    await screen.findByText(ADMIN_AGENT_CALLER_KNOWN)
+    const sw = await screen.findByRole('switch', { name: ADMIN_AGENT_LABEL })
+    await waitFor(() => expect((sw as HTMLButtonElement).disabled).toBe(false))
     expect(screen.queryByTestId('admin-agent-fence')).toBeNull()
   })
 
@@ -255,7 +281,6 @@ describe('what the switch says about this computer', () => {
     cli.about = LINUX_NO_HELPER
     mount()
     await screen.findByText(ADMIN_AGENT_CALLER_TRUSTED)
-    expect(row()).not.toContain(ADMIN_AGENT_CALLER_KNOWN)
     expect(screen.getByTestId('admin-agent-fence')).toBeTruthy()
   })
 
@@ -412,6 +437,18 @@ describe('the setup row on the server\'s Kessel (server switch off)', () => {
     expect(cli.posts.map((p) => p.route)).toEqual(['admin-agent/setup', 'admin-agent/setup'])
     expect(cli.posts[1].body).toEqual({ confirmToken: 'tok-1' })
     await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('shows what comes with it, dimmed, only where the server has the second switch', async () => {
+    seedKessel('ws-ada')
+    mountSetup()
+    await screen.findByTestId('admin-agent-setup-toggle')
+    expect(screen.queryByTestId('admin-agent-questions')).toBeNull()
+    cleanup()
+    mountSetup([ADMIN_AGENT_SETUP_FEATURE, ADMIN_AGENT_QUESTIONS_FEATURE])
+    const second = (await screen.findByRole('switch', { name: `Ada: ${QUESTIONS_LABEL}` })) as HTMLButtonElement
+    expect([second.getAttribute('aria-checked'), second.disabled]).toEqual(['false', true])
+    expect(screen.getByTestId('admin-agent-questions-first').textContent).toBe(QUESTIONS_FIRST)
   })
 
   // Bite: leave `on`, `refresh` and `error` as they were on a switch.
