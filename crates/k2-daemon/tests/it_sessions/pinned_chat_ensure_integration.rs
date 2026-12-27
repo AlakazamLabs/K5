@@ -341,9 +341,11 @@ async fn a_restart_keeps_the_main_chat_running_while_no_agent_may_start() {
     assert!(still.session_id.to_string() == first.session_id && still.is_child_alive());
 
     drop(closed);
-    assert_eq!(pick().status, "200 OK");
     let next = ensure_pinned_chat(&path, true, false).expect("restarted");
     assert_ne!(next.session_id, first.session_id);
+    // Last: that chat has no conversation on disk to go on with.
+    assert_eq!(pick().status, "200 OK");
+    assert_eq!(saved_session_id(ws).as_deref(), Some("a-past-chat"));
     v2_session_map::clear_for_tests();
 }
 
