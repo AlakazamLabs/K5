@@ -28,7 +28,6 @@ struct Term {
     live: LiveSession,
     key: String,
     dir: PathBuf,
-    n: u32,
     _runtime: tokio::runtime::EnterGuard<'static>,
 }
 
@@ -75,7 +74,7 @@ impl Term {
             k2_core::test_env::spawn_plain_pty(cfg).expect("spawn the stand-in")
         };
         crate::v2_session_map::register(key, session.clone());
-        let t = Term { live: LiveSession(session), key: key.into(), dir, n: 1, _runtime: runtime };
+        let t = Term { live: LiveSession(session), key: key.into(), dir, _runtime: runtime };
         t.wait("its first screen", || t.live.visible_text_rows().iter().any(|r| !r.trim().is_empty()));
         t
     }
@@ -99,12 +98,6 @@ impl Term {
 
     fn shows(&self, text: &str) {
         self.wait(text, || self.screen().contains(text));
-    }
-
-    fn swap(&mut self, scenes: Value) {
-        self.n += 1;
-        std::fs::write(self.dir.join("new"), json!({ "n": self.n, "scenes": scenes }).to_string()).expect("scenes");
-        std::fs::rename(self.dir.join("new"), self.dir.join("scenes")).expect("swap");
     }
 
     fn log(&self) -> Vec<Value> {
