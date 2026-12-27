@@ -267,6 +267,45 @@ fn no_such_calendar() -> CliResponse {
     )
 }
 
+/// 403 for a change on a calendar that isn't the mailbox's own.
+pub(crate) fn not_own_calendar() -> CliResponse {
+    error_response(
+        "403 Forbidden",
+        "share_rights",
+        "that calendar isn't one this inbox may write (shared to it, or read-only)",
+    )
+}
+
+// ── Whose calendar ──────────────────────────────────────────────────────
+
+/// What the provider says about a CALENDAR's owner. Never taken from an
+/// event: there `self` and `isOrganizer` mean the owner of the calendar it is
+/// on, who on a shared calendar is somebody else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CalendarOwner<'a> {
+    /// The account's main calendar.
+    Primary,
+    /// A calendar of its own kind, not a person's (Google's group calendars);
+    /// `role_owner`: this account is an owner of it.
+    Group { role_owner: bool },
+    /// This address.
+    Person(&'a str),
+    /// The provider didn't say.
+    Unknown,
+}
+
+/// Is it the mailbox's own? The one rule for every write: the primary, a
+/// group calendar it owns, a calendar its own address owns. Another person's
+/// never, whatever role they gave; what can't be told isn't.
+pub(crate) fn is_own_calendar(address: &str, owner: CalendarOwner<'_>) -> bool {
+    match owner {
+        CalendarOwner::Primary => true,
+        CalendarOwner::Group { role_owner } => role_owner,
+        CalendarOwner::Person(p) => p.trim().eq_ignore_ascii_case(address.trim()),
+        CalendarOwner::Unknown => false,
+    }
+}
+
 // ── The trait ───────────────────────────────────────────────────────────
 
 /// A stored event, read for `show` and for the draft guard.
@@ -370,6 +409,11 @@ pub trait CalendarProvider {
     /// own, else the provider's calendar id (`None` = no such event). The
     /// opt-in mask of a `calendar-read` link reads it.
     fn calendar_of(&self, g: &LinkedCalInbox, id: &str) -> Result<Option<String>, CalErr>;
+    /// Is the calendar this event is on the mailbox's own
+    /// ([`is_own_calendar`])? `None` = no, or it can't be told: nothing on it
+    /// may be changed. `Some` lists the names besides its address that mean
+    /// the mailbox there (its main address, the group calendar itself).
+    fn own_event(&self, g: &LinkedCalInbox, id: &str) -> Result<Option<Vec<String>>, CalErr>;
     /// One stored event (`None` = gone).
     fn event(&self, g: &LinkedCalInbox, id: &str, full: bool) -> Result<Option<StoredEvent>, CalErr>;
     /// Create a draft event; returns the provider id and the summary.
@@ -662,11 +706,7 @@ pub fn create_with(p: &dyn CalendarProvider, g: &LinkedCalInbox, b: &WriteBody) 
             return no_such_calendar();
         };
         if found["rights"]["write"] != json!(true) {
-            return error_response(
-                "403 Forbidden",
-                "share_rights",
-                "that calendar isn't one this inbox may write (shared to it, or read-only)",
-            );
+            return not_own_calendar();
         }
     }
     let draft = DraftEvent {
@@ -698,8 +738,8 @@ pub fn create_with(p: &dyn CalendarProvider, g: &LinkedCalInbox, b: &WriteBody) 
     }
 }
 
-/// The STORED event's draft guard: present, and no attendee / outside
-/// organiser.
+/// The STORED event's draft guard: present, on a calendar of the mailbox's
+/// own, and no attendee / outside organiser.
 fn stored_guard(
     p: &dyn CalendarProvider,
     g: &LinkedCalInbox,
@@ -707,11 +747,16 @@ fn stored_guard(
     token: &str,
     what: &str,
 ) -> Result<StoredEvent, CliResponse> {
-    let stored = match p.event(g, id, false) {
+    let mut stored = match p.event(g, id, false) {
         Ok(Some(ev)) => ev,
         Ok(None) => return Err(event_not_found(token)),
         Err(e) => return Err(to_resp(g, e, Some(token))),
     };
+    match p.own_event(g, id) {
+        Ok(Some(names)) => stored.others.retain(|o| !names.iter().any(|n| n.eq_ignore_ascii_case(o))),
+        Ok(None) => return Err(not_own_calendar()),
+        Err(e) => return Err(to_resp(g, e, Some(token))),
+    }
     if !stored.others.is_empty() {
         return Err(invites_need_send(&format!(
             "{what}: this event has {} participant(s) besides {}",

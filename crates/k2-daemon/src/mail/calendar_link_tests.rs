@@ -275,6 +275,9 @@ impl CalendarProvider for ListOnly {
     fn calendar_of(&self, _: &LinkedCalInbox, _: &str) -> Result<Option<String>, CalErr> {
         panic!("unused")
     }
+    fn own_event(&self, _: &LinkedCalInbox, _: &str) -> Result<Option<Vec<String>>, CalErr> {
+        panic!("unused")
+    }
     fn event(&self, _: &LinkedCalInbox, _: &str, _: bool) -> Result<Option<StoredEvent>, CalErr> {
         panic!("unused")
     }

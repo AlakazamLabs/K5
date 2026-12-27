@@ -58,7 +58,7 @@ use crate::mail::access::Level;
 use crate::mail::calendar::{self as cal, rfc3339_utc, BusyKind, BusySpan};
 use crate::mail::calendar_event as ce;
 use crate::mail::calendar_provider::{
-    CalErr, CalendarProvider, Changes, DraftEvent, DraftPatch, LinkedCalInbox, StateErr,
+    is_own_calendar, CalErr, CalendarOwner, CalendarProvider, Changes, DraftEvent, DraftPatch, LinkedCalInbox, StateErr,
     StoredEvent, ViewOpts,
 };
 use crate::mail::graph::{self, GraphHttp, GraphMethod, GraphResponse};
@@ -523,24 +523,20 @@ fn lower(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())
 }
 
-/// Attendees (and an outside organiser) other than the mailbox — the
-/// STORED event's draft guard.
+/// Attendees (and an organiser) other than `owner` (the mailbox's address):
+/// the STORED event's draft guard. Google's `self` isn't asked: it means the
+/// owner of the calendar the event is on.
 pub fn google_others(ev: &Value, owner: &str) -> Vec<String> {
     let owner = owner.trim().to_ascii_lowercase();
     let mut out: Vec<String> = Vec::new();
     for a in ev.get("attendees").and_then(Value::as_array).into_iter().flatten() {
-        if a.get("self").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
         match lower(a.get("email")) {
             Some(e) if e == owner => {}
             Some(e) => out.push(e),
             None => out.push("(attendee without an address)".into()),
         }
     }
-    let org = ev.get("organizer");
-    let org_self = org.and_then(|o| o.get("self")).and_then(Value::as_bool) == Some(true);
-    if let Some(org) = org.filter(|_| !org_self) {
+    if let Some(org) = ev.get("organizer") {
         match lower(org.get("email")) {
             Some(e) if e == owner => {}
             Some(e) => {
@@ -729,12 +725,30 @@ pub fn shape_full(ev: &Value, g: &LinkedCalInbox, key: &str) -> Value {
     out
 }
 
+/// The end of a Google calendar id that isn't a person's.
+const GROUP_CALENDAR: &str = "@group.calendar.google.com";
+
+/// Whose calendar a `calendarList` entry is: a person's main calendar has that
+/// person's address as its id, whatever role they gave this account.
+fn owner_of(c: &Value) -> CalendarOwner<'_> {
+    let id = c.get("id").and_then(Value::as_str).unwrap_or("").trim();
+    if c.get("primary").and_then(Value::as_bool) == Some(true) {
+        CalendarOwner::Primary
+    } else if id.to_ascii_lowercase().ends_with(GROUP_CALENDAR) {
+        CalendarOwner::Group { role_owner: c.get("accessRole").and_then(Value::as_str) == Some("owner") }
+    } else if id.is_empty() {
+        CalendarOwner::Unknown
+    } else {
+        CalendarOwner::Person(id)
+    }
+}
+
 fn shape_calendar(c: &Value, g: &LinkedCalInbox) -> Value {
     let role = c.get("accessRole").and_then(Value::as_str).unwrap_or("reader");
     let id = c.get("id").and_then(Value::as_str).unwrap_or("");
     let primary = c.get("primary").and_then(Value::as_bool).unwrap_or(false);
-    let own = role == "owner";
-    let write = own && g.level >= Level::Draft;
+    let own = is_own_calendar(&g.address, owner_of(c));
+    let write = own && role == "owner" && g.level >= Level::Draft;
     let owner = if own || primary { g.address.to_ascii_lowercase() } else { id.to_ascii_lowercase() };
     json!({
         "id": id,
@@ -809,6 +823,19 @@ impl CalendarProvider for GoogleCalendar {
 
     fn calendar_of(&self, _g: &LinkedCalInbox, id: &str) -> Result<Option<String>, CalErr> {
         Ok(split_id(id).map(|(_, key)| key.to_string()))
+    }
+
+    fn own_event(&self, g: &LinkedCalInbox, id: &str) -> Result<Option<Vec<String>>, CalErr> {
+        let Some((_, key)) = split_id(id) else { return Ok(None) };
+        if key.eq_ignore_ascii_case(PRIMARY) || key.eq_ignore_ascii_case(&g.address) {
+            return Ok(Some(Vec::new()));
+        }
+        let own = self
+            .calendar_list(g)?
+            .iter()
+            .any(|c| c.get("id").and_then(Value::as_str) == Some(key) && is_own_calendar(&g.address, owner_of(c)));
+        // An event made on a group calendar has the calendar as its organizer.
+        Ok(own.then(|| vec![key.to_string()]))
     }
 
     fn event(&self, g: &LinkedCalInbox, id: &str, full: bool) -> Result<Option<StoredEvent>, CalErr> {
@@ -1364,6 +1391,95 @@ mod tests {
         let s = &m.seen()[1];
         assert_eq!(s.method, GraphMethod::Delete);
         assert_eq!(s.query()["sendUpdates"], "none");
+    }
+
+    /// Alice's calendar as Google shows it to us: her row carries `self`.
+    const ALICE: &str = "alice@gmail.example";
+    const TEAM: &str = "team@group.calendar.google.com";
+
+    fn list_with_role(id: &str, role: &str) -> Value {
+        json!({ "items": [
+            { "id": ME, "summary": ME, "accessRole": "owner", "primary": true },
+            { "id": id, "summary": "Other", "accessRole": role },
+        ]})
+    }
+
+    /// A calendar another PERSON shared is never changed at draft level,
+    /// whatever role they gave: not her own event, not one we are both on. The
+    /// same request on our own calendar goes through.
+    #[test]
+    fn a_calendar_another_person_shared_is_never_changed() {
+        let row = |email: &str, me: bool| json!({ "email": email, "self": me, "responseStatus": "accepted" });
+        let hers = [
+            stored("solo", json!(null), true, ALICE, "UTC"),
+            stored("both", json!([row(ALICE, true), row(ME, false)]), true, ALICE, "UTC"),
+            stored("ours", json!([row(ME, false)]), false, ME, "UTC"),
+        ];
+        let change = write(json!({ "project": "p1", "title": "x" }));
+        for role in ["writer", "owner"] {
+            for ev in &hers {
+                for delete in [false, true] {
+                    let m = Mock::new(vec![(200, ev.clone()), (200, list_with_role(ALICE, role))]);
+                    let r = if delete {
+                        linked::delete_with(&gcal(&m), &inbox(Level::Draft), &format!("e/{ALICE}"), "ev_tok")
+                    } else {
+                        linked::update_with(&gcal(&m), &inbox(Level::Draft), &format!("e/{ALICE}"), "ev_tok", &change)
+                    };
+                    assert_eq!(code(&r), "share_rights", "{role} {} {}", ev["id"], r.body);
+                    assert!(m.seen().iter().all(|s| s.method == GraphMethod::Get), "never a write");
+                }
+            }
+            let m = Mock::new(vec![(200, list_with_role(ALICE, role))]);
+            let r = linked::create_with(
+                &gcal(&m),
+                &inbox(Level::Draft),
+                &write(json!({ "project": "p1", "title": "t", "start": "2026-10-20T16:00:00Z", "end": "2026-10-20T17:00:00Z", "calendar": ALICE })),
+            );
+            assert_eq!(code(&r), "share_rights", "{role}: {}", r.body);
+            let m = Mock::new(vec![(200, list_with_role(ALICE, role))]);
+            let out = ok(&linked::list_with(&gcal(&m), &inbox(Level::Draft)));
+            assert_eq!((&out["calendars"][1]["shared"], &out["calendars"][1]["rights"]["write"]), (&json!(true), &json!(false)), "{role}");
+        }
+        let mine = stored("mine", json!([row(ME, true)]), true, ME, "UTC");
+        for delete in [false, true] {
+            let m = Mock::new(vec![(200, mine.clone()), if delete { (204, Value::Null) } else { (200, mine.clone()) }]);
+            ok(&if delete {
+                linked::delete_with(&gcal(&m), &inbox(Level::Draft), "mine/primary", "ev_tok")
+            } else {
+                linked::update_with(&gcal(&m), &inbox(Level::Draft), "mine/primary", "ev_tok", &change)
+            });
+            assert_eq!(m.seen().len(), 2, "the primary needs no list");
+        }
+    }
+
+    /// A group calendar this account owns is its own: Google names the
+    /// calendar itself as the organizer there. Without the owner role, or when
+    /// it isn't listed, it isn't.
+    #[test]
+    fn a_group_calendar_is_own_only_with_the_owner_role() {
+        let ev = stored("e9", json!(null), true, TEAM, "UTC");
+        let id = format!("e9/{TEAM}");
+        let m = Mock::new(vec![(200, ev.clone()), (200, list_with_role(TEAM, "owner")), (204, Value::Null)]);
+        assert_eq!(ok(&linked::delete_with(&gcal(&m), &inbox(Level::Draft), &id, "ev_tok"))["deleted"], true);
+        for list in [list_with_role(TEAM, "writer"), list_with_role("else@group.calendar.google.com", "owner")] {
+            let m = Mock::new(vec![(200, ev.clone()), (200, list)]);
+            let r = linked::delete_with(&gcal(&m), &inbox(Level::Draft), &id, "ev_tok");
+            assert_eq!(code(&r), "share_rights", "{}", r.body);
+        }
+        // A guest there still needs the send level.
+        let guest = stored("e9", json!([{ "email": ALICE }]), true, TEAM, "UTC");
+        let m = Mock::new(vec![(200, guest), (200, list_with_role(TEAM, "owner"))]);
+        let r = linked::delete_with(&gcal(&m), &inbox(Level::Draft), &id, "ev_tok");
+        assert_eq!(code(&r), "invites_need_send_level", "{}", r.body);
+    }
+
+    /// Others are told by address alone: Google's `self` is the calendar's owner.
+    #[test]
+    fn google_self_is_not_a_reason_to_leave_a_person_out() {
+        let ev = stored("e", json!([{ "email": ALICE, "self": true }, { "email": ME }]), true, ALICE, "UTC");
+        assert_eq!(google_others(&ev, ME), [ALICE]);
+        assert_eq!(google_others(&stored("e", json!(null), true, ALICE, "UTC"), ME), [ALICE]);
+        assert!(google_others(&stored("e", json!([{ "email": ME, "self": true }]), true, ME, "UTC"), ME).is_empty());
     }
 
     #[test]

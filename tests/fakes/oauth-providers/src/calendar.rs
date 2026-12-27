@@ -214,6 +214,7 @@ pub fn handle(
 
     match (method, segs) {
         ("GET", ["me", "calendars"]) => Some((200, json!({ "value": calendars }).to_string())),
+        ("GET", ["me", "calendar"]) => Some((200, json!({ "id": "cal-default", "owner": { "address": me } }).to_string())),
         ("GET", ["me", "calendarView"]) => Some(view(cal, "cal-default")),
         ("GET", ["me", "calendars", id, "calendarView"]) => {
             if *id != "cal-default" && *id != "cal-shared" {
@@ -230,7 +231,8 @@ pub fn handle(
                 // (calendar S1's opt-in mask on a read-only link).
                 if q("$expand").starts_with("calendar") {
                     let c = e["_cal"].as_str().unwrap_or("cal-default");
-                    out["calendar"] = json!({ "id": c, "isDefaultCalendar": c == "cal-default" });
+                    let owner = if c == "cal-shared" { "boss@contoso.example" } else { me };
+                    out["calendar"] = json!({ "id": c, "isDefaultCalendar": c == "cal-default", "owner": { "address": owner } });
                 }
                 (200, out.to_string())
             }
