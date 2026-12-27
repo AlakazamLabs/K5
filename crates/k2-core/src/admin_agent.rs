@@ -80,11 +80,11 @@ pub mod prereqs {
 }
 
 /// Can the second switch, "Answer other agents' questions for me", be
-/// turned on in this build? The one place a build line decides it: `true`
-/// only on the line for test builds, `false` on every release line until the
-/// reviews and a run with a real agent CLI say yes. `false`: nothing lists
-/// the switch, turning it on is refused, and a stored one reads off
-/// ([`answers_questions`]).
+/// turned on in this build? The one place a build line decides it. It is in
+/// the release: the switch is listed and the Owner may turn it on for an
+/// Admin Agent; it is off for each until they do. `false` would hide it
+/// again: nothing lists the switch, turning it on is refused, and a stored
+/// one reads off ([`answers_questions`]).
 pub const QUESTIONS_READY: bool = true;
 
 /// [`QUESTIONS_READY`], as the daemon asks it.
