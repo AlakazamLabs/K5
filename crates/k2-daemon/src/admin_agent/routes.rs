@@ -94,6 +94,29 @@ pub enum Origin {
 /// ([`who_of`]), and the CLI sends none from a session, on any system.
 const PERSON_STEPS: &[&str] = &[RULES_EDIT, UNDO, RELEASE];
 
+/// The switches' writers. Turning one on asks this computer's owner check;
+/// turning one off asks none, so that a person can always stop it. Either
+/// way a call from inside an agent's session, or one whose origin can't be
+/// told, writes nothing: an agent never turns its own oversight off.
+const SWITCH_STEPS: &[&str] = &[BETA, SWITCH, SETUP];
+
+/// Why a switch writer's call is refused for where it came from; `None`: it
+/// may go on (to the owner check, for on).
+fn switch_step_refusal(origin: Origin) -> Option<(&'static str, Refusal)> {
+    let name = k2_core::brand::PRODUCT_NAME;
+    match origin {
+        Origin::Outside => None,
+        Origin::AgentSession => Some((
+            "from inside an agent's session",
+            Refusal::new(403, codes::PERSON_ONLY, format!("a person changes this switch, from a terminal outside {name} or Settings: not from inside an agent's session")),
+        )),
+        Origin::Unsure => Some((
+            "couldn't tell where the call came from",
+            Refusal::new(503, codes::TRY_AGAIN, format!("{name} couldn't tell yet where this call came from, so nothing was changed: try again")),
+        )),
+    }
+}
+
 /// Where this loopback connection's client calls from (blocking).
 fn origin_of(peer: std::io::Result<std::net::SocketAddr>, local: std::io::Result<std::net::SocketAddr>) -> Origin {
     use crate::agent_walls_owner_token::{lookup_sure, Found, Unsure};
@@ -360,6 +383,12 @@ pub fn handle(path: &str, req: Request<'_>) -> CliResponse {
     }
     if PERSON_STEPS.contains(&path) {
         if let Some((why, r)) = person_step_refusal(&who, req.ingress, req.origin) {
+            audit_step(&who, &format!("refused {path}: {why}"), req.ingress);
+            return r.response();
+        }
+    }
+    if write && SWITCH_STEPS.contains(&path) {
+        if let Some((why, r)) = switch_step_refusal(req.origin) {
             audit_step(&who, &format!("refused {path}: {why}"), req.ingress);
             return r.response();
         }
@@ -849,7 +878,7 @@ pub(crate) async fn serve_tcp(
     // this server adding `X-Forwarded-For` is still looked up.
     let from_here = stream.peer_addr().is_ok_and(|p| p.ip().to_canonical().is_loopback());
     let a_person = from_here && matches!(caller, Caller::Owner | Caller::Login { .. });
-    let origin = if a_person && (is_post && PERSON_STEPS.contains(&p.as_str()) || p == super::act::ME) {
+    let origin = if a_person && (is_post && (PERSON_STEPS.contains(&p.as_str()) || SWITCH_STEPS.contains(&p.as_str())) || p == super::act::ME) {
         let (peer, local) = (stream.peer_addr(), stream.local_addr());
         crate::rt::spawn_blocking(move || origin_of(peer, local)).await.unwrap_or(Origin::Unsure)
     } else {

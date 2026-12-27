@@ -432,9 +432,9 @@ fn an_admin_agent_never_accepts_its_own_rule() {
         assert_eq!((s, code(&v)), (403, codes::PERSON_ONLY), "an Owner login there: {path}: {v}");
     }
     untouched("after every refusal");
-    // Turning it off is never held back, from anywhere the owner key works.
-    let (s, v) = ask(routes::SWITCH, Caller::Owner, &json!({ "workspace": a, "mode": "off" }), true);
-    assert_eq!((s, &v["on"]), (200, &json!(false)), "{v}");
+    // Turning it off asks no check, from anywhere a person is.
+    let (s, v) = ask(routes::SWITCH, Caller::Owner, &json!({ "workspace": a, "mode": "off" }), false);
+    assert_eq!((s, &v["on"]), (200, &json!(false)), "from outside: {v}");
     flag(&a, true);
     crate::apps::alerts::set_sink(Some(Box::new(|_: &str, _: &str| {})));
     let (s, v) = ask(routes::RULES_EDIT, Caller::Owner, &steps[0].1, false);
