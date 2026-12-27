@@ -83,12 +83,15 @@ export interface DocKind {
 /** The viewer's own list, less the ending a new file gets. */
 const others = (dotted: readonly string[], own: string): string[] => dotted.map((e) => e.slice(1)).filter((e) => e !== own)
 
-/** Source and configuration: every ending the code editor has a language for
+/** Settings and data, as Settings → Multiplayer sorts them. */
+const DATA_ENDINGS = ['jsonc', 'json5', 'yaml', 'yml', 'toml', 'xml', 'plist', 'ini', 'properties', 'conf']
+
+/** Source: with `DATA_ENDINGS` every ending the code editor has a language for
  *  (the test beside this file compares them; the editor itself is loaded only
  *  when a file is opened), and a few it shows as plain text. */
 const CODE_ENDINGS = `
   mjs cjs jsx ts mts cts tsx svelte vue astro css scss less sass styl coffee
-  yaml yml toml xml xsl xsd plist ini properties conf dtd
+  xsl xsd dtd
   rs go c cpp h hpp cc cxx hxx swift zig d m s asm z80 wat wast
   pyw pyi rb rake gemspec lua sh bash zsh fish pl pm r ps1 psm1 psd1 tcl
   java kt kts scala groovy gradle clj cljs cljc edn cs dart vb vbs fs fsx fsi
@@ -106,7 +109,7 @@ export const DOC_KINDS: readonly DocKind[] = [
   { id: 'tables', name: 'Table', phrase: 'a new table', extensions: ['csv'], alsoExtensions: others(CSV_EXTS, 'csv'), fileType: { core: 'text', type: 'tables' }, icon: 'table', searchWords: ['csv', 'table', 'comma separated'], productSearchWords: [], make: { content: '' }, group: 'write', needsCore: false },
   { id: 'web', name: 'Web page', phrase: 'a new web page', extensions: ['html'], alsoExtensions: others(HTML_EXTS, 'html'), fileType: { core: 'text', type: 'web' }, icon: 'web', searchWords: ['html', 'web page', 'website'], productSearchWords: [], make: { content: '' }, group: 'write', needsCore: false },
   { id: 'code', name: 'Code', phrase: 'a new code file', extensions: ['py', 'js'], alsoExtensions: CODE_ENDINGS, fileType: { core: 'text', type: 'code' }, icon: 'code', searchWords: ['code', 'script', 'source', 'python', 'javascript'], productSearchWords: [], make: { content: '' }, group: 'write', extensionNames: { py: 'Python', js: 'JavaScript' }, needsCore: false },
-  { id: 'data', name: 'Data', phrase: 'a new data file', extensions: ['json'], alsoExtensions: ['jsonc', 'json5'], fileType: { core: 'text', type: 'data' }, icon: 'data', searchWords: ['json', 'data', 'config'], productSearchWords: [], make: { content: '' }, under: 'code', needsCore: false },
+  { id: 'data', name: 'Data', phrase: 'a new data file', extensions: ['json'], alsoExtensions: DATA_ENDINGS, fileType: { core: 'text', type: 'data' }, icon: 'data', searchWords: ['json', 'data', 'config'], productSearchWords: [], make: { content: '' }, under: 'code', needsCore: false },
   { id: 'board', name: 'Board', phrase: 'a new board', extensions: ['k5board'], fileType: { core: 'board', type: 'board' }, icon: 'board', searchWords: ['whiteboard', 'canvas', 'drawing board'], productSearchWords: [], make: { board: true }, group: 'draw', badge: 'Beta', needsCore: true },
   { id: 'dxf', name: 'CAD drawing', phrase: 'a new CAD drawing', extensions: ['dxf'], fileType: { core: 'cad', type: 'dxf' }, icon: 'cad', searchWords: ['cad', 'drawing', 'drafting', 'plan'], productSearchWords: ['autocad'], make: { textTemplate: 'blank.dxf' }, group: 'draw', needsCore: false },
   { id: 'pptx', name: 'Slides', phrase: 'a new slide deck', extensions: ['pptx'], fileType: { core: 'slides', type: 'pptx' }, icon: 'presentation', searchWords: ['slides', 'presentation', 'deck', 'ppt'], productSearchWords: ['powerpoint'], make: { binaryTemplate: 'blank.pptx' }, group: 'present', needsCore: true },

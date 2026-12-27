@@ -42,7 +42,9 @@ describe('the kinds list', () => {
     const kinds = (names: string[]): Array<string | undefined> => names.map((n) => docKindOfFile(n)?.id)
     expect(kinds(['a.md', '/ws/Plan.DXF', 'C:\\ws\\talk.pptx', 'b.k5board', 'x.js', 'x.py', 'x.json', 'x.csv', 'x.txt', 'x.html'])).toEqual(['markdown', 'dxf', 'pptx', 'board', 'code', 'code', 'data', 'tables', 'plain', 'web'])
     // Endings that count as a kind and aren't offered for a new file.
-    expect(kinds(['a.markdown', 'a.mdx', 'a.log', 'a.tsv', 'a.htm', 'a.jsonc', 'app.ts', 'App.TSX', 'main.rs', 'x.css', 'x.yml', 'x.toml', 'x.xml', 'x.sh', 'x.sql'])).toEqual(['markdown', 'markdown', 'plain', 'tables', 'web', 'data', ...Array(9).fill('code')])
+    expect(kinds(['a.markdown', 'a.mdx', 'a.log', 'a.tsv', 'a.htm', 'a.jsonc', 'app.ts', 'App.TSX', 'main.rs', 'x.css', 'x.scss', 'x.sh', 'x.sql'])).toEqual(['markdown', 'markdown', 'plain', 'tables', 'web', 'data', ...Array(7).fill('code')])
+    // As Settings → Multiplayer sorts them: "Data and settings".
+    expect(kinds(['yaml', 'yml', 'toml', 'xml', 'ini', 'conf', 'properties', 'plist'].map((e) => `x.${e}`))).toEqual(Array(8).fill('data'))
     expect(kinds(['photo.png', 'x.svg', 'Makefile', '.md', 'md', '/a.md/notes', 'a.', ''])).toEqual(Array(8).fill(undefined))
   })
 
