@@ -55,15 +55,15 @@ pub fn device_sessions(username: Option<&str>) -> Result<Vec<DeviceSessionView>,
     };
     let store = load_sessions()?;
     let now = Utc::now();
-    let mut states: HashMap<String, Option<(bool, u64)>> = HashMap::new();
+    let mut states: HashMap<String, Option<LoginNow>> = HashMap::new();
     let mut live = |rec: &SessionRecord| {
         if rec.expires_at <= now {
             return false;
         }
         let state = states
             .entry(rec.username.clone())
-            .or_insert_with(|| user_auth_state(&rec.username));
-        matches!(state, Some((false, e)) if *e == rec.token_epoch)
+            .or_insert_with(|| login_now(&rec.username));
+        state.as_ref().is_some_and(|l| l.holds(rec))
     };
     // pair.child.v1 (D13): the phones that are live, so a watch whose phone
     // isn't is left out.
@@ -199,14 +199,15 @@ pub fn create_child_session(
     device_name: &str,
     presence: bool,
 ) -> Result<ChildSession, ChildSessionError> {
-    create_child_session_with(username, expected_epoch, parent_id, device_id, device_name, presence, None)
+    let login = login_stamp(username).filter(|l| l.epoch == expected_epoch).ok_or(ChildSessionError::LoginChanged)?;
+    create_child_session_with(username, &login, parent_id, device_id, device_name, presence, None)
 }
 
 /// [`create_child_session`] keeping `attest`, how the phone said it vouched
 /// for the watch (its claim, shown in the devices list).
-pub fn create_child_session_with(
+pub(crate) fn create_child_session_with(
     username: &str,
-    expected_epoch: u64,
+    login: &LoginStamp,
     parent_id: &str,
     device_id: &str,
     device_name: &str,
@@ -214,10 +215,9 @@ pub fn create_child_session_with(
     attest: Option<&str>,
 ) -> Result<ChildSession, ChildSessionError> {
     let username = normalize_username(username).map_err(|_| ChildSessionError::LoginChanged)?;
-    match live_user_epoch(&username) {
-        Some(epoch) if epoch == expected_epoch => {}
-        _ => return Err(ChildSessionError::LoginChanged),
-    }
+    let Some(of) = login_now(&username).filter(|l| !l.disabled && l.stamp() == *login) else {
+        return Err(ChildSessionError::LoginChanged);
+    };
     let token = new_token();
     let digest = token_digest(&token);
     let session_id = uuid::Uuid::new_v4().to_string();
@@ -226,7 +226,7 @@ pub fn create_child_session_with(
         let parent = store.sessions.iter().find(|p| {
             p.session_id == parent_id
                 && p.username == username
-                && p.token_epoch == expected_epoch
+                && of.holds(p)
                 && p.expires_at > now
                 && p.device.as_ref().is_some_and(|d| !d.is_child())
         });
@@ -272,7 +272,7 @@ pub fn create_child_session_with(
             token_digest: digest.clone(),
             created_at: now,
             expires_at,
-            token_epoch: expected_epoch,
+            token_epoch: login.epoch,
             created_ip: None,
             user_agent: None,
             session_id: session_id.clone(),
@@ -288,6 +288,7 @@ pub fn create_child_session_with(
                 attest: attest.map(str::to_string),
             }),
             other_app,
+            login_id: login.login_id(),
         });
         Ok(Ok((ended, expires_at, cap)))
     })

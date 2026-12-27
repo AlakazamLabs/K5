@@ -47,7 +47,7 @@ use argon2::password_hash::rand_core::{OsRng, RngCore};
 use chrono::{DateTime, Duration, Utc};
 use sha2::{Digest, Sha256};
 
-use crate::connect_users;
+use crate::connect_users::{self, LoginStamp};
 
 /// How long a pairing code works.
 pub const CODE_TTL_SECS: i64 = 600;
@@ -139,7 +139,7 @@ struct Pending {
     /// The brand id the minting session was marked with (cross-brand
     /// sign-in, 0.46.20): the phone's session carries it too.
     other_app: Option<String>,
-    epoch: u64,
+    login: LoginStamp,
     created_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
 }
@@ -443,7 +443,7 @@ pub fn mint_with(username: &str, minted_by: &str, with_presence: bool) -> Result
 pub fn mint_from(username: &str, minted_by: &str, from: connect_users::PairedFrom) -> Result<PairCode, MintError> {
     let connect_users::PairedFrom { with_presence, other_app } = from;
     let username = connect_users::normalize_username(username).map_err(MintError::NoSuchLogin)?;
-    let Some(epoch) = connect_users::live_user_epoch(&username) else {
+    let Some(login) = connect_users::login_stamp(&username) else {
         return Err(MintError::NoSuchLogin(format!("no enabled login named {username:?}")));
     };
     if connect_users::must_change_password(&username) {
@@ -482,7 +482,7 @@ pub fn mint_from(username: &str, minted_by: &str, from: connect_users::PairedFro
                 minted_by: minted_by.to_string(),
                 with_presence,
                 other_app,
-                epoch,
+                login,
                 created_at: now,
                 expires_at,
             },
@@ -507,16 +507,16 @@ pub struct Checked {
 /// a redeem, so it is no cheaper a guessing oracle.
 pub fn check(raw: &str) -> Result<Checked, Refused> {
     let Some(body) = normalize(raw) else { return Err(Refused::Unknown) };
-    let (username, epoch, expires_at) = {
+    let (username, login, expires_at) = {
         let map = codes();
         let Some(p) = map.get(&digest(&body)) else { return Err(Refused::Unknown) };
-        (p.username.clone(), p.epoch, p.expires_at)
+        (p.username.clone(), p.login.clone(), p.expires_at)
     };
     let left = (expires_at - Utc::now()).num_seconds();
     if left <= 0 {
         return Err(Refused::Expired);
     }
-    if connect_users::live_user_epoch(&username) != Some(epoch) {
+    if connect_users::login_stamp(&username) != Some(login) {
         return Err(Refused::LoginChanged);
     }
     if connect_users::must_change_password(&username) {
@@ -539,7 +539,7 @@ pub fn redeem(raw: &str, device_id: &str, device_name: &str) -> Result<Result<Pa
         finish(vec![finished_status(p, CodeState::Expired)]);
         return Ok(Err(Refused::Expired));
     }
-    if connect_users::live_user_epoch(&p.username) != Some(p.epoch) {
+    if connect_users::login_stamp(&p.username).as_ref() != Some(&p.login) {
         finish(vec![finished_status(p, CodeState::Void)]);
         return Ok(Err(Refused::LoginChanged));
     }
@@ -550,7 +550,7 @@ pub fn redeem(raw: &str, device_id: &str, device_name: &str) -> Result<Result<Pa
     }
     let name = clean_device_name(device_name);
     let from = connect_users::PairedFrom { with_presence: p.with_presence, other_app: p.other_app.clone() };
-    let made = connect_users::create_device_session_from(&p.username, p.epoch, device_id, &name, &p.minted_by, &from).and_then(
+    let made = connect_users::create_device_session_of(&p.username, &p.login, device_id, &name, &p.minted_by, &from).and_then(
         |token| match connect_users::validate_device_session(&token) {
             Some((username, session_id)) => Ok((token, username, session_id)),
             None => Err("the new device session did not validate".to_string()),
@@ -601,7 +601,7 @@ struct ChildPending {
     presence: bool,
     /// How the phone said it vouched for the watch (its claim).
     attest: String,
-    epoch: u64,
+    login: LoginStamp,
     expires_at: DateTime<Utc>,
 }
 
@@ -611,6 +611,18 @@ fn child_codes() -> std::sync::MutexGuard<'static, HashMap<String, ChildPending>
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|p| p.into_inner())
+}
+
+/// A removed login's codes end, its watches' too.
+pub(crate) fn login_removed(username: &str) {
+    fn take<P>(map: &mut HashMap<String, P>, of: impl Fn(&P) -> bool) -> Vec<P> {
+        let keys: Vec<String> = map.iter().filter(|(_, p)| of(p)).map(|(k, _)| k.clone()).collect();
+        keys.iter().filter_map(|k| map.remove(k)).collect()
+    }
+    let phones = take(&mut codes(), |p| p.username == username);
+    let watches = take(&mut child_codes(), |p| p.username == username);
+    let phones = phones.into_iter().map(|p| finished_status(p, CodeState::Void));
+    finish(phones.chain(watches.into_iter().map(|p| child_finished(p, CodeState::Void))).collect());
 }
 
 fn child_finished(p: ChildPending, state: CodeState) -> CodeStatus {
@@ -634,7 +646,7 @@ pub struct ChildCode {
 /// change its password. A pending child code of the same phone is voided.
 pub fn mint_child(username: &str, parent_id: &str, child_id: &str, presence: bool, attest: &str) -> Result<ChildCode, MintError> {
     let username = connect_users::normalize_username(username).map_err(MintError::NoSuchLogin)?;
-    let Some(epoch) = connect_users::live_user_epoch(&username) else {
+    let Some(login) = connect_users::login_stamp(&username) else {
         return Err(MintError::NoSuchLogin(format!("no enabled login named {username:?}")));
     };
     if connect_users::must_change_password(&username) {
@@ -670,7 +682,7 @@ pub fn mint_child(username: &str, parent_id: &str, child_id: &str, presence: boo
                 child_id: child_id.to_string(),
                 presence,
                 attest: attest.to_string(),
-                epoch,
+                login,
                 expires_at,
             },
         );
@@ -722,11 +734,11 @@ pub fn redeem_child(raw: &str, device_id: &str, device_name: &str) -> Result<Res
     if p.child_id != device_id {
         return void(p, Refused::DeviceMismatch);
     }
-    if connect_users::live_user_epoch(&p.username) != Some(p.epoch) || connect_users::must_change_password(&p.username) {
+    if connect_users::login_stamp(&p.username).as_ref() != Some(&p.login) || connect_users::must_change_password(&p.username) {
         return void(p, Refused::LoginChanged);
     }
     let name = clean_name(device_name, MAX_NAME_CHARS, "Watch");
-    match connect_users::create_child_session_with(&p.username, p.epoch, &p.parent_id, device_id, &name, p.presence, Some(&p.attest)) {
+    match connect_users::create_child_session_with(&p.username, &p.login, &p.parent_id, device_id, &name, p.presence, Some(&p.attest)) {
         Ok(session) => {
             let (code_id, with_presence) = (p.id.clone(), p.presence);
             finish(vec![child_finished(
@@ -1222,6 +1234,23 @@ mod tests {
             let c2 = mint_child("wk_rev", &sid2, "watch-1", true, "biometric").expect("mint");
             connect_users::set_password("wk_rev", "password456").expect("set");
             assert_eq!(redeem_child(&c2.code, "watch-1", "W").expect("store").err().map(|e| e.why), Some(Refused::LoginChanged));
+        });
+    }
+
+    #[test]
+    fn a_removed_logins_codes_end_with_it() {
+        with_temp_home(|| {
+            for name in ["gone_a", "stays_a"] {
+                connect_users::add_user(name, "password123").expect("add");
+            }
+            let (_token, sid) = paired_phone("gone_a", "ios-1");
+            let code = mint("gone_a", "owner-token").expect("mint");
+            let watch = mint_child("gone_a", &sid, "watch-1", true, "biometric").expect("mint");
+            let other = mint("stays_a", "owner-token").expect("mint");
+            connect_users::remove_user("gone_a").expect("remove");
+            assert_eq!(status(&code.code_id, "owner-token").map(|s| s.state), Some(CodeState::Void));
+            assert_eq!(status(&watch.code_id, "user:gone_a").map(|s| s.state), Some(CodeState::Void));
+            assert!(redeem(&other.code, "ios-2", "P").expect("store").is_ok(), "another login's code pairs");
         });
     }
 

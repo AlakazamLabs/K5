@@ -181,6 +181,7 @@ fn session_create_validate_expire() {
                 session_id: String::new(),
                 device: None,
                 other_app: None,
+                login_id: None,
             });
             Ok(())
         })
@@ -1793,6 +1794,7 @@ fn validate_session_still_saves_when_it_reaps_an_expired_record() {
                 session_id: uuid::Uuid::new_v4().to_string(),
                 device: None,
                 other_app: None,
+                login_id: None,
             });
             Ok(())
         })
@@ -1826,6 +1828,7 @@ fn reaper_evicts_expired_record() {
                 session_id: String::new(),
                 device: None,
                 other_app: None,
+                login_id: None,
             });
             Ok(())
         })
@@ -2164,6 +2167,7 @@ fn push_inject_expired(user: &str) -> String {
             session_id: uuid::Uuid::new_v4().to_string(),
             device: None,
             other_app: None,
+            login_id: None,
         });
         Ok(())
     })

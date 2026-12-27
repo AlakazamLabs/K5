@@ -1114,6 +1114,9 @@ fn remove_user_with(username: &str, keep_an_owner: bool) -> Result<(), String> {
         Ok(())
     })?;
     revoke_user_sessions_of(&username, Some(gone_id.clone()).filter(|i| !i.is_empty()), EndReason::Removed);
+    // Its codes and its ticket end with it.
+    crate::connect_device_pairing::login_removed(&username);
+    crate::connect_password_ticket::login_removed(&username);
     // 0.46.20 (S5): the removed login's lockout counts and known-device
     // passes go with it.
     if let Err(e) = clear_lockout(&username) {
@@ -1958,6 +1961,10 @@ struct SessionRecord {
     /// `None` on every other login. Older daemons ignore the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     other_app: Option<String>,
+    /// The id of the login it was made for ([`ConnectUser::id`]). Older
+    /// daemons ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    login_id: Option<String>,
 }
 
 /// The phone a device session was paired to. Never a secret.
@@ -2630,13 +2637,13 @@ fn live_sessions_at(
     let store = load_sessions()?;
     let mut live_sids = std::collections::HashSet::new();
     let mut live_users = std::collections::HashSet::new();
-    let mut states: HashMap<String, Option<(bool, u64)>> = HashMap::new();
+    let mut states: HashMap<String, Option<LoginNow>> = HashMap::new();
     let mut own = Vec::new();
     for rec in store.sessions.iter().filter(|r| r.expires_at > at) {
         let state = states
             .entry(rec.username.clone())
-            .or_insert_with(|| user_auth_state(&rec.username));
-        if matches!(state, Some((disabled, epoch)) if !*disabled && *epoch == rec.token_epoch) {
+            .or_insert_with(|| login_now(&rec.username));
+        if state.as_ref().is_some_and(|l| l.holds(rec)) {
             own.push(rec);
         }
     }
@@ -2931,7 +2938,7 @@ pub fn create_session_for(username: &str, other_app: Option<&str>) -> String {
     // (epoch bump) invalidates it. A missing user (shouldn't happen — the
     // caller just authenticated) stamps epoch 0; `validate_session` will
     // re-resolve the live epoch and reject a mismatch.
-    let epoch = user_auth_state(username).map(|(_, e)| e).unwrap_or(0);
+    let login = login_now(username).map(|l| l.stamp());
     let now = Utc::now();
     let record = SessionRecord {
         version: SESSION_RECORD_VERSION,
@@ -2939,12 +2946,13 @@ pub fn create_session_for(username: &str, other_app: Option<&str>) -> String {
         token_digest: digest,
         created_at: now,
         expires_at: now + Duration::days(SESSION_TTL_DAYS),
-        token_epoch: epoch,
+        token_epoch: login.as_ref().map_or(0, |l| l.epoch),
         created_ip: None,
         user_agent: None,
         session_id: uuid::Uuid::new_v4().to_string(),
         device: None,
         other_app: other_app.map(str::to_string),
+        login_id: login.and_then(|l| l.login_id()),
     };
     // Persist. A write failure is logged but we STILL return the token so
     // the just-authenticated user isn't dead in the water; the worst case
@@ -3088,15 +3096,14 @@ fn lookup_session(token: &str) -> Lookup {
         }
 
         let username = store.sessions[idx].username.clone();
-        let record_epoch = store.sessions[idx].token_epoch;
 
         // Re-assert account state on EVERY call. A user who was removed
         // (None), disabled, or whose epoch advanced (password/role/disable
         // change, or an explicit logout-everywhere) — EVEN while the daemon
         // was down — is rejected and the stale record deleted.
-        let state = user_auth_state_role(&username);
+        let state = login_now(&username);
         match state {
-            Some((disabled, current_epoch, role)) if !disabled && current_epoch == record_epoch => {
+            Some(LoginNow { role, .. }) if state.as_ref().is_some_and(|l| l.holds(&store.sessions[idx])) => {
                 let rec = &mut store.sessions[idx];
                 if rec.device.is_some() {
                     let full = record_device_expiry(rec, now);
@@ -3123,7 +3130,8 @@ fn lookup_session(token: &str) -> Lookup {
                 let reason = match state {
                     None if store_unreadable() => EndReason::Unknown,
                     None => EndReason::Removed,
-                    Some((true, _, _)) => EndReason::Disabled,
+                    Some(l) if !l.owns(&store.sessions[idx]) => EndReason::Removed,
+                    Some(l) if l.disabled => EndReason::Disabled,
                     Some(_) => EndReason::Revoked,
                 };
                 store.end_at(idx, reason);
@@ -3205,7 +3213,7 @@ pub fn session_is_live(token: &str) -> bool {
     rec.expires_at > now
         && parent.is_none_or(|id| store.sessions.iter().any(|p| p.session_id == id && p.expires_at > now))
         && !is_reserved_username(&rec.username)
-        && user_auth_state(&rec.username).is_some_and(|(disabled, epoch)| !disabled && epoch == rec.token_epoch)
+        && login_now(&rec.username).is_some_and(|l| l.holds(rec))
 }
 
 /// What a presented token is to the session store.
@@ -3292,11 +3300,26 @@ pub fn create_device_session_from(
     paired_by: &str,
     from: &PairedFrom,
 ) -> Result<String, String> {
+    let username = normalize_username(username)?;
+    let login = login_stamp(&username).filter(|l| l.epoch == expected_epoch).ok_or(LOGIN_CHANGED)?;
+    create_device_session_of(&username, &login, device_id, device_name, paired_by, from)
+}
+
+const LOGIN_CHANGED: &str = "that login changed or ended since the pairing code was made";
+
+/// [`create_device_session_from`] for the very login a code was made for.
+pub(crate) fn create_device_session_of(
+    username: &str,
+    login: &LoginStamp,
+    device_id: &str,
+    device_name: &str,
+    paired_by: &str,
+    from: &PairedFrom,
+) -> Result<String, String> {
     let with_presence = from.with_presence;
     let username = normalize_username(username)?;
-    match live_user_epoch(&username) {
-        Some(epoch) if epoch == expected_epoch => {}
-        _ => return Err("that login changed or ended since the pairing code was made".to_string()),
+    if login_stamp(&username).as_ref() != Some(login) {
+        return Err(LOGIN_CHANGED.to_string());
     }
     let token = new_token();
     let now = Utc::now();
@@ -3306,7 +3329,7 @@ pub fn create_device_session_from(
         token_digest: token_digest(&token),
         created_at: now,
         expires_at: device_expiry(now, now),
-        token_epoch: expected_epoch,
+        token_epoch: login.epoch,
         created_ip: None,
         user_agent: None,
         session_id: uuid::Uuid::new_v4().to_string(),
@@ -3322,6 +3345,7 @@ pub fn create_device_session_from(
             attest: None,
         }),
         other_app: from.other_app.clone(),
+        login_id: login.login_id(),
     };
     let ended = update_sessions(|store| {
         let mut ended = Vec::new();
@@ -3385,9 +3409,9 @@ pub fn create_login_device_session(
     other_app: Option<&str>,
 ) -> Result<LoginDevice, String> {
     let username = normalize_username(username)?;
-    let epoch = live_user_epoch(&username).ok_or_else(|| format!("the login '{username}' is gone or turned off"))?;
+    let login = login_stamp(&username).ok_or_else(|| format!("the login '{username}' is gone or turned off"))?;
     let from = PairedFrom { with_presence: true, other_app: other_app.map(str::to_string) };
-    let token = create_device_session_from(&username, epoch, device_id, device_name, &format!("user:{username}"), &from)?;
+    let token = create_device_session_of(&username, &login, device_id, device_name, &format!("user:{username}"), &from)?;
     match validate_device_session(&token) {
         Some((username, session_id)) => Ok(LoginDevice { token, username, session_id }),
         None => Err("the new device session did not validate".to_string()),
@@ -3804,6 +3828,10 @@ pub fn session_ttl_days() -> i64 {
 #[path = "connect_users_devices.rs"]
 mod devices;
 pub use devices::*;
+#[path = "connect_users_which.rs"]
+mod which;
+use which::{login_now, LoginNow};
+pub use which::{login_stamp, LoginStamp};
 
 #[cfg(test)]
 #[path = "connect_users_tests.rs"]

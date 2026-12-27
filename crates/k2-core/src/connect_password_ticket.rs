@@ -33,7 +33,7 @@ use chrono::{DateTime, Duration, Utc};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::connect_users::{self, LoginOutcome};
+use crate::connect_users::{self, LoginOutcome, LoginStamp};
 
 /// How long a ticket works.
 pub const TICKET_TTL_SECS: i64 = 600;
@@ -46,7 +46,7 @@ pub const MAX_OUTSTANDING: usize = 64;
 
 struct Pending {
     username: String,
-    epoch: u64,
+    login: LoginStamp,
     expires_at: DateTime<Utc>,
 }
 
@@ -110,7 +110,7 @@ pub fn issue(username: &str, password: &str, ip: Option<&str>) -> Issue {
         LoginOutcome::BadCreds => return locked(false).unwrap_or(Issue::Refused),
     }
     let Ok(username) = connect_users::normalize_username(username) else { return Issue::Refused };
-    let Some(epoch) = connect_users::live_user_epoch(&username) else { return Issue::Refused };
+    let Some(login) = connect_users::login_stamp(&username) else { return Issue::Refused };
     let mut bytes = [0u8; TICKET_HEX / 2];
     OsRng.fill_bytes(&mut bytes);
     let ticket = format!("{TICKET_PREFIX}{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -123,7 +123,7 @@ pub fn issue(username: &str, password: &str, ip: Option<&str>) -> Issue {
             let Some(soonest) = map.iter().min_by_key(|(_, p)| p.expires_at).map(|(k, _)| k.clone()) else { break };
             map.remove(&soonest);
         }
-        map.insert(digest(&ticket), Pending { username: username.clone(), epoch, expires_at });
+        map.insert(digest(&ticket), Pending { username: username.clone(), login, expires_at });
     }
     Issue::Ticket(Ticket { ticket, username, expires_at })
 }
@@ -143,20 +143,25 @@ pub fn holder(token: &str) -> Option<String> {
         return None;
     }
     let presented = digest(token);
-    let (key, username, epoch, expires_at) = {
+    let (key, username, login, expires_at) = {
         let map = tickets();
         let key = find_key(&map, &presented)?;
         let p = map.get(&key)?;
-        (key, p.username.clone(), p.epoch, p.expires_at)
+        (key, p.username.clone(), p.login.clone(), p.expires_at)
     };
     let live = expires_at > Utc::now()
-        && connect_users::live_user_epoch(&username) == Some(epoch)
+        && connect_users::login_stamp(&username) == Some(login)
         && connect_users::must_change_password(&username);
     if !live {
         tickets().remove(&key);
         return None;
     }
     Some(username)
+}
+
+/// A removed login's ticket ends.
+pub(crate) fn login_removed(username: &str) {
+    tickets().retain(|_, p| p.username != username);
 }
 
 /// Spend a ticket (after the change it was for).
@@ -193,6 +198,21 @@ mod tests {
             Issue::Ticket(t) => t,
             other => panic!("expected a ticket, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_ticket_ends_with_its_login() {
+        with_temp_home(|| {
+            for name in ["tmp_one", "tmp_two"] {
+                connect_users::add_user(name, TEMP).expect("add");
+                connect_users::set_must_change_password(name, true).expect("flag");
+            }
+            let (one, two) = (issued(issue("tmp_one", TEMP, None)).ticket, issued(issue("tmp_two", TEMP, None)).ticket);
+            assert_eq!(holder(&one).as_deref(), Some("tmp_one"));
+            connect_users::remove_user("tmp_one").expect("remove");
+            assert_eq!(holder(&one), None);
+            assert_eq!(holder(&two).as_deref(), Some("tmp_two"), "another login's stays");
+        });
     }
 
     #[test]
