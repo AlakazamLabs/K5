@@ -19,8 +19,6 @@ export interface AppPart {
   extensions: string[]
   /** Its files open in multiplayer: the core is on, and the type isn't off. */
   on: boolean
-  /** The core is off for everybody, not only for how people open the file. */
-  offForAgents: boolean
   /** Board files open in a tab: a setting of its own, the owner's. */
   boardFiles?: boolean
   /** Where the files are that somebody may look for here. */
@@ -78,27 +76,29 @@ export function groupOfCore(core: Pick<DocCore, 'id' | 'view'>): AppGroupId {
   return 'agents'
 }
 
-/** Does a switch of this core set how people open its files (a type), or the
- *  core for everybody? A Garden's hides it, which is no way of opening. */
-export function byType(core: Pick<DocCore, 'types' | 'view'>): boolean {
-  return core.view !== 'garden' && !!core.types && core.types.length > 0
+/** Does this core have a switch per type, or one for the whole core? A
+ *  Garden's hides it, which is no type of file. Off is off for people and
+ *  agents either way. */
+export function byType(core: Pick<DocCore, 'types' | 'view' | 'typeSwitches'>): boolean {
+  return core.view !== 'garden' && core.typeSwitches !== false && !!core.types && core.types.length > 0
 }
 
 function partsOf(core: DocCore, name: string, boardFiles: boolean | null): AppPart[] {
   if (!byType(core)) {
-    const whole: AppPart = { core: core.id, type: null, name, extensions: core.types?.flatMap((t) => t.extensions) ?? [], on: core.on, offForAgents: false }
+    const whole: AppPart = { core: core.id, type: null, name, extensions: core.types?.flatMap((t) => t.extensions) ?? [], on: core.on }
     // Boards are on and their files don't open in a tab: two answers, until
     // somebody makes them one.
     if (core.view !== 'garden' || !core.on || boardFiles !== false) return [whole]
     return [{ ...whole, name: 'Boards', extensions: [] }, { ...whole, name: 'Board files in a tab', on: false, boardFiles: true }]
   }
-  return core.types!.map((t) => ({ core: core.id, type: t.id, name: t.name, extensions: t.extensions, on: core.on && t.on, offForAgents: !core.on }))
+  // A type that is on under a core that is off: off, as what happens to its files.
+  return core.types!.map((t) => ({ core: core.id, type: t.id, name: t.name, extensions: t.extensions, on: core.on && t.on }))
 }
 
-/** What a click writes: these parts on or off. The one place that says what
- *  "off" does: on a server with types, how people open the files and nothing
- *  else, also for a whole app; agents keep working in them. A type turned on
- *  while its core is off brings the core back with its other types off. */
+/** What a click writes: these parts on or off. On a server with types, a
+ *  whole app is its types, and the core stays on; off is off for people and
+ *  agents. A type turned on while its core is off brings the core back with
+ *  its other types off. */
 export function writeFor(app: Pick<MultiplayerApp, 'cores'>, parts: readonly AppPart[], on: boolean): MultiplayerWrite {
   const w: MultiplayerWrite = {}
   if (parts.some((p) => p.boardFiles)) w.boardFiles = on

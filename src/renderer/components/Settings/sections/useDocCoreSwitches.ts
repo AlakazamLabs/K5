@@ -24,8 +24,10 @@ import {
   turnOffMessage,
   turnOffTitle,
   type DocCore,
+  type DocCoreOpen,
   type DocCores,
   type DocCoresReport,
+  type MultiplayerWrite,
 } from './multiplayer-cores-api'
 import { useActionNote } from './ActionNote'
 import { writeFor, type AppPart, type MultiplayerApp } from './multiplayer-apps'
@@ -57,6 +59,17 @@ export function groupKey(ids: readonly string[]): string {
 /** The busy key of an app's switch, or of one of its parts. */
 export function partKey(appId: string, part?: AppPart): string {
   return part ? `${appId}/${part.core}/${part.type ?? (part.boardFiles ? 'files' : '')}` : appId
+}
+
+/** What a write closes, open now: each core it turns off, and each type it
+ *  turns off that is on now under a core that stays on. */
+export function closingOpen(cores: readonly DocCore[], w: MultiplayerWrite): DocCoreOpen[] {
+  return cores.flatMap((c) => {
+    if (w.cores?.[c.id] === false) return c.on ? [c.open] : []
+    const off = w.typesOff?.[c.id]
+    if (!off || !c.on || !c.types) return []
+    return c.types.filter((t) => t.on && off.includes(t.id) && t.open).map((t) => t.open!)
+  })
 }
 
 export interface DocCoreSwitches {
@@ -191,11 +204,14 @@ export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean
     async (app: MultiplayerApp, parts: readonly AppPart[], on: boolean, key: string): Promise<FlipResult> => {
       if (!data?.canChange || busy || parts.length === 0) return { ok: false, cancelled: true }
       const w = writeFor(app, parts, on)
-      // Only a whole core turned off closes files; a type leaves them be.
-      const closing = app.cores.filter((c) => w.cores?.[c.id] === false)
-      const open = sumOpen(closing.map((c) => c.open))
+      // Off closes the files: of a whole core turned off, and of each type
+      // turned off now (a type closes its sessions as a core does). Only
+      // those are asked about.
+      const open = sumOpen(closingOpen(app.cores, w))
       if (open.files > 0) {
-        const yes = await useConfirmDialogStore.getState().confirm({ title: turnOffGroupTitle(app.name), message: turnOffMessage(open), confirmLabel: 'Turn off', destructive: true })
+        // Named as the switch that was clicked: one kind of several, or the app.
+        const title = turnOffGroupTitle(parts.length === 1 && app.parts.length > 1 ? parts[0].name : app.name)
+        const yes = await useConfirmDialogStore.getState().confirm({ title, message: turnOffMessage(open), confirmLabel: 'Turn off', destructive: true })
         if (!yes) return { ok: false, cancelled: true }
       }
       return write(key, () => setMultiplayer(w, scope))

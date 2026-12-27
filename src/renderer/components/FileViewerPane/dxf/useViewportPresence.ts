@@ -8,7 +8,7 @@ import { useOptionalRoom } from '@/components/Room/RoomContext'
 import { useIsTabVisible } from '@/contexts/TabVisibilityContext'
 import type { ServerScope } from '@/kessel/server-scope'
 import { postTier0View } from '@/lib/docs-tier0'
-import { fetchLiveDocCore, inMultiplayer, liveDocsAvailable } from '@/lib/live-doc-core'
+import { fetchLiveDocCore, inMultiplayer, liveDocsAvailable, typesGate } from '@/lib/live-doc-core'
 import { onDocCoresChanged } from '@/stores/session-events'
 import { createViewportPresence, regionOf, visibleModelBox, type ViewBox, type ViewportPresence } from './viewport-presence'
 
@@ -24,8 +24,9 @@ function usePresenceOn(scope: ServerScope | null, path: string | undefined): boo
       return
     }
     let current = true
-    // On in this view: it stays so while the core is on (live-doc-core.ts).
-    // The window's scope is one object that moves on to another server.
+    // On in this view: on a server whose kinds don't close their sessions, it
+    // stays so while the core is on (live-doc-core.ts). The window's scope is
+    // one object that moves on to another server.
     let open: string | null = null
     const isOpen = (): boolean => open === scope.connectionKey
     const check = (): void => {
@@ -33,7 +34,7 @@ function usePresenceOn(scope: ServerScope | null, path: string | undefined): boo
       fetchLiveDocCore(scope, path)
         .then((c) => {
           if (!current) return
-          open = inMultiplayer(c, open === server) && PRESENCE_CORES.has(c.core) ? server : null
+          open = inMultiplayer(c, open === server && !typesGate(scope)) && PRESENCE_CORES.has(c.core) ? server : null
           setOn(isOpen())
         })
         // No answer: as it is (at first: off).

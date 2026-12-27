@@ -12,13 +12,12 @@ import { useTip } from '@/lib/tip'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { SETTING_ROW_HINT, SettingsGroup } from '../controls/SettingControls'
 import { ActionNote } from './ActionNote'
-import { appState, countLine, extensionsLine, type AppGroup, type AppIcon, type AppPart, type MultiplayerApp } from './multiplayer-apps'
-import { OWNER_ONLY_LINE, failedWriteBackLine, openNowLine, sumOpen, type DocCores } from './multiplayer-cores-api'
+import { appState, byType, countLine, extensionsLine, type AppGroup, type AppIcon, type AppPart, type MultiplayerApp } from './multiplayer-apps'
+import { OWNER_ONLY_LINE, failedWriteBackLine, openNowLine, sumOpen, type DocCore, type DocCores } from './multiplayer-cores-api'
 import { partKey, useFlipNote, type DocCoreSwitches } from './useDocCoreSwitches'
 
 const ICONS: Record<Exclude<AppIcon, 'board' | 'slides'>, LucideIcon> = { document: FileTextIcon, code: CodeXmlIcon, timeline: FilmIcon, cad: DraftingCompassIcon, file: FileIcon }
 
-export const OFF_FOR_AGENTS = 'Off for agents too.'
 /** Under an app with several kinds of file, on a server that has one switch for them. */
 export const ONE_SWITCH_LINE = `This server switches all its kinds of file together. A newer version of ${PRODUCT_NAME} on the server lets you choose each kind.`
 
@@ -82,7 +81,7 @@ function End({ extensions, busy, children }: { extensions: readonly string[]; bu
   )
 }
 
-function PartRow({ app, part, switches, locked, ownerOnly, allOff }: { app: MultiplayerApp; part: AppPart; switches: DocCoreSwitches; locked: boolean; ownerOnly: boolean; allOff: boolean }): React.JSX.Element {
+function PartRow({ app, part, switches, locked, ownerOnly }: { app: MultiplayerApp; part: AppPart; switches: DocCoreSwitches; locked: boolean; ownerOnly: boolean }): React.JSX.Element {
   const { note, run } = useFlipNote()
   const key = partKey(app.id, part)
   const { ok, fail } = words(part.name, !part.on)
@@ -93,7 +92,6 @@ function PartRow({ app, part, switches, locked, ownerOnly, allOff }: { app: Mult
           <span className="type-row block text-[var(--color-text-primary)]">{part.name}</span>
           {part.line ? <div className={SETTING_ROW_HINT}>{part.line}</div> : null}
           {ownerOnly ? <div className={SETTING_ROW_HINT}>{OWNER_ONLY_LINE}</div> : null}
-          {part.offForAgents && !allOff ? <div className={SETTING_ROW_HINT}>{OFF_FOR_AGENTS}</div> : null}
         </div>
         <End extensions={part.extensions} busy={switches.busy === key}>
           <Toggle checked={part.on} onChange={() => void run(() => switches.setParts(app, [part], !part.on, key), ok, fail)} aria-label={`${app.name}: ${part.name}`} aria-busy={switches.busy === key || undefined} disabled={locked || switches.busy !== null} />
@@ -126,9 +124,14 @@ function AppRow({ app, switches, canChange, owner }: { app: MultiplayerApp; swit
   const many = app.parts.length > 1
   const state = appState(app)
   const busy = switches.busy === partKey(app.id)
-  const allOff = app.parts.every((p) => p.offForAgents)
   const open = sumOpen(app.cores.filter((c) => c.on).map((c) => c.open))
-  const failed = app.cores.flatMap((core) => (!core.on && core.lastChange && !core.lastChange.on ? core.lastChange.failed.map((f) => ({ core, f })) : []))
+  // Files the last turn-off couldn't write, a core's or a type's, until they are written.
+  const failed = app.cores.flatMap((core) => [
+    ...(!core.on && core.lastChange && !core.lastChange.on ? core.lastChange.failed.map((f) => ({ key: core.id, kind: core as Pick<DocCore, 'id' | 'name' | 'description'>, f })) : []),
+    ...(byType(core)
+      ? core.types!.flatMap((t) => (!(core.on && t.on) && t.lastChange && !t.lastChange.on ? t.lastChange.failed.map((f) => ({ key: `${core.id}-${t.id}`, kind: { id: t.id, name: t.name, description: '' }, f })) : []))
+      : []),
+  ])
   // The owner's own setting among them: nobody else can turn all of it.
   const ownerOnly = canChange && !owner && app.parts.some((p) => p.boardFiles)
   const locked = !canChange || ownerOnly
@@ -168,10 +171,7 @@ function AppRow({ app, switches, canChange, owner }: { app: MultiplayerApp; swit
               ) : (
                 name
               )}
-              <div className={SETTING_ROW_HINT}>
-                {many ? countLine(app) : app.line}
-                {allOff ? ` ${OFF_FOR_AGENTS}` : ''}
-              </div>
+              <div className={SETTING_ROW_HINT}>{many ? countLine(app) : app.line}</div>
               {app.oneSwitch ? <div className={SETTING_ROW_HINT}>{ONE_SWITCH_LINE}</div> : null}
               {ownerOnly ? <div className={SETTING_ROW_HINT}>{OWNER_ONLY_LINE}</div> : null}
             </div>
@@ -181,9 +181,9 @@ function AppRow({ app, switches, canChange, owner }: { app: MultiplayerApp; swit
           </End>
         </div>
         {open.files > 0 ? <div className="type-hint mt-1 pl-7 text-[var(--color-text-primary)]" data-testid={`multiplayer-open-${app.id}`}>{openNowLine(open)}</div> : null}
-        {failed.map(({ core, f }) => (
-          <div key={`${core.id} ${f.path}`} className="type-hint mt-1 max-w-[75ch] pl-7 leading-relaxed text-[var(--color-status-warn-text)]" data-testid={`multiplayer-failed-${core.id}`}>
-            {failedWriteBackLine(core, f)}
+        {failed.map(({ key, kind, f }) => (
+          <div key={`${key} ${f.path}`} className="type-hint mt-1 max-w-[75ch] pl-7 leading-relaxed text-[var(--color-status-warn-text)]" data-testid={`multiplayer-failed-${key}`}>
+            {failedWriteBackLine(kind, f)}
           </div>
         ))}
         {note ? <div className="mt-2 pl-7"><ActionNote note={note} testId={`multiplayer-note-${app.id}`} /></div> : null}
@@ -191,7 +191,7 @@ function AppRow({ app, switches, canChange, owner }: { app: MultiplayerApp; swit
       {many ? (
         <div id={listId} role="group" aria-label={app.name} hidden={!unfolded} className="pl-11">
           <div className="divide-y divide-[var(--color-border)] border-t border-[var(--color-border)]">
-          {unfolded ? app.parts.map((p) => <PartRow key={partKey(app.id, p)} app={app} part={p} switches={switches} locked={!canChange || (!!p.boardFiles && !owner)} ownerOnly={canChange && !!p.boardFiles && !owner} allOff={allOff} />) : null}
+          {unfolded ? app.parts.map((p) => <PartRow key={partKey(app.id, p)} app={app} part={p} switches={switches} locked={!canChange || (!!p.boardFiles && !owner)} ownerOnly={canChange && !!p.boardFiles && !owner} />) : null}
           </div>
         </div>
       ) : null}

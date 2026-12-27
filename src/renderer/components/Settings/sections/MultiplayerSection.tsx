@@ -12,8 +12,8 @@ import type { SettingEntry } from '../searchManifest'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { useSettingsStore } from '@/stores/settings'
 import { useCogPart } from '../settings-cog-part'
-import { OWNER_ONLY_LINE, multiplayerCoresAvailable, setSaveImmediately, type DocSaves } from './multiplayer-cores-api'
-import { appGroups, byType } from './multiplayer-apps'
+import { OWNER_ONLY_LINE, multiplayerCoresAvailable, setSaveImmediately, shownCores, type DocSaves } from './multiplayer-cores-api'
+import { appGroups } from './multiplayer-apps'
 import { MultiplayerApps } from './MultiplayerApps'
 import { useDocCoreSwitches, useFlipNote, type FlipResult } from './useDocCoreSwitches'
 import { ChevronDownIcon, ChevronRightIcon } from '@/components/icons/K2Icons'
@@ -26,9 +26,7 @@ import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
 
 export const MULTIPLAYER_INTRO = 'Choose which files open in multiplayer on this server. It applies to everyone here.'
-/** What a switch does, on a server that can turn off single kinds of file. */
-export const MULTIPLAYER_OFF_MEANS = 'Off changes only how people open a file: it opens the usual way, and agents keep working in it.'
-/** The same on a server that can't: its switches are for everybody. */
+/** What a switch does: off is off for everybody. */
 export const MULTIPLAYER_OFF_FOR_ALL = 'Off is for people and agents: these files open the usual way.'
 
 export const MULTIPLAYER_MEMBER_LINE = "Only the server's owner or an Admin can change these."
@@ -133,7 +131,8 @@ function MultiplayerCoresPage({ scope }: { scope: ServerScope }): React.JSX.Elem
     return write('save-immediately', () => setSaveImmediately(!saves.saveEveryChangeImmediately, scope))
   }, [busy, data, scope, write])
 
-  const groups = data ? appGroups(data) : []
+  const shown = data ? shownCores(data, scope) : null
+  const groups = shown ? appGroups(shown) : []
   const later = data?.later ?? []
   const fail = loadError ? readFailure(loadError) : null
 
@@ -170,7 +169,7 @@ function MultiplayerCoresPage({ scope }: { scope: ServerScope }): React.JSX.Elem
           <BetaTag />
         </h2>
         <p className={SETTING_ROW_HINT}>
-          {MULTIPLAYER_INTRO} {data && data.cores.length > 0 ? `${data.cores.some(byType) ? MULTIPLAYER_OFF_MEANS : MULTIPLAYER_OFF_FOR_ALL} ` : ''}
+          {MULTIPLAYER_INTRO} {data && data.cores.length > 0 ? `${MULTIPLAYER_OFF_FOR_ALL} ` : ''}
           {MULTIPLAYER_BETA_LINE}
         </p>
         {data && !data.canChange ? (
@@ -187,7 +186,7 @@ function MultiplayerCoresPage({ scope }: { scope: ServerScope }): React.JSX.Elem
           </Button>
         </Callout>
       ) : null}
-      {coresState ? <SettingsGroup title="Kinds of files" card testId="multiplayer-cores" state={coresState} /> : data ? <MultiplayerApps groups={groups} data={data} switches={switches} /> : null}
+      {coresState ? <SettingsGroup title="Kinds of files" card testId="multiplayer-cores" state={coresState} /> : data ? <MultiplayerApps groups={groups} data={shown ?? data} switches={switches} /> : null}
       {data?.saves && savesShown ? (
         <SettingsGroup title="Saving" card testId="multiplayer-saves">
           <SaveImmediatelyRow saves={data.saves} busy={busy === 'save-immediately'} onFlip={flipSaves} />

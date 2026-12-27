@@ -61,7 +61,7 @@ vi.mock('@/stores/session-events', async (orig) => ({
 import ConfirmDialog from '@/components/ConfirmDialog/ConfirmDialog'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { ONE_SWITCH_LINE } from './MultiplayerApps'
-import { MultiplayerSection, MULTIPLAYER_EDITORS_ONLY_INTRO, MULTIPLAYER_INTRO, MULTIPLAYER_MANIFEST, MULTIPLAYER_MEMBER_LINE, MULTIPLAYER_OFF_FOR_ALL, MULTIPLAYER_OFF_MEANS, saveImmediatelyNumbers, SAVE_IMMEDIATELY_OFF_LINE, SAVE_IMMEDIATELY_ON_LINE, SAVE_IMMEDIATELY_WHEN_LINE, SAVE_IMMEDIATELY_MANIFEST, SAVE_IMMEDIATELY_NAME, SAVE_IMMEDIATELY_OWNER_LINE, SAVE_IMMEDIATELY_RESTART_LINE } from './MultiplayerSection'
+import { MultiplayerSection, MULTIPLAYER_EDITORS_ONLY_INTRO, MULTIPLAYER_INTRO, MULTIPLAYER_MANIFEST, MULTIPLAYER_MEMBER_LINE, MULTIPLAYER_OFF_FOR_ALL, saveImmediatelyNumbers, SAVE_IMMEDIATELY_OFF_LINE, SAVE_IMMEDIATELY_ON_LINE, SAVE_IMMEDIATELY_WHEN_LINE, SAVE_IMMEDIATELY_MANIFEST, SAVE_IMMEDIATELY_NAME, SAVE_IMMEDIATELY_OWNER_LINE, SAVE_IMMEDIATELY_RESTART_LINE } from './MultiplayerSection'
 import { EDITOR_PREVIEW_MANIFEST } from '@/components/Editor/EditorPreviewSwitch'
 import { primaryScope } from '@/kessel/server-scope'
 import { useSettingsStore } from '@/stores/settings'
@@ -157,8 +157,7 @@ describe('Settings → Cores → Multiplayer', () => {
     const intro = document.querySelector('header')!.textContent!
     expect(intro).toContain(MULTIPLAYER_INTRO)
     expect(intro).toContain('Keep your work in git while multiplayer is new.')
-    // Here off is off for everybody: the sentence about types would be untrue.
-    expect(intro).not.toContain(MULTIPLAYER_OFF_MEANS)
+    expect(intro).not.toContain('agents keep working')
     expect(intro).toContain(MULTIPLAYER_OFF_FOR_ALL)
     expect(within(row('text')).getByText(ONE_SWITCH_LINE)).toBeTruthy()
     expect(within(row('any-file')).getByText(ONE_SWITCH_LINE)).toBeTruthy()
@@ -374,7 +373,7 @@ describe('Settings → Cores → Multiplayer: while a switch saves', () => {
   })
 })
 
-const type = (id: string, name: string, extensions: string[], on = true): Json => ({ id, name, extensions, on })
+const type = (id: string, name: string, extensions: string[], on = true, over: Json = {}): Json => ({ id, name, extensions, on, ...over })
 /** A server that can turn off single kinds of file. */
 const typed = (over: Record<string, Json> = {}): Json =>
   answer({
@@ -395,7 +394,9 @@ describe('Settings → Multiplayer: a switch for each kind of file', () => {
 
   it('guard: an app with several kinds says how many are on and folds open to them; remembered in this window', async () => {
     await mount()
-    expect(document.querySelector('header')!.textContent).toContain(MULTIPLAYER_OFF_MEANS)
+    // Off is off for agents too, also per kind of file.
+    expect(document.querySelector('header')!.textContent).toContain(MULTIPLAYER_OFF_FOR_ALL)
+    expect(document.querySelector('header')!.textContent).not.toContain('agents keep working')
     expect(coreSwitches().map((s) => [s.getAttribute('aria-label'), s.getAttribute('aria-checked')])).toEqual([['Document', 'true'], ['Text or code', 'mixed'], ['CAD and 3D', 'mixed']])
     expect(row('text').textContent).toContain('2 of 3 on.')
     expect(row('document').textContent).toContain('.md .markdown')
@@ -425,13 +426,56 @@ describe('Settings → Multiplayer: a switch for each kind of file', () => {
     expect(body()).toEqual({ multiplayerTypesOff: { text: [] } })
   })
 
-  it('guard: off is how people open it: no file is closed, so nothing is asked, and the core stays on', async () => {
-    h.cores = typed({ markdown: { open: { files: 2, participants: 3, paths: ['a.md', 'b.md'] } } })
+  it('guard: a kind turned off closes its open files: it asks first, about its files only; Cancel writes nothing; the core stays on', async () => {
+    h.cores = typed({ markdown: { open: { files: 3, participants: 3, paths: ['a.md', 'b.md', 'c.md'] }, types: [type('markdown', 'Markdown', ['md', 'markdown'], true, { open: { files: 2, participants: 3, paths: ['a.md', 'b.md'] } })] } })
     await mount()
     fireEvent.click(sw('Document'))
+    expect(await screen.findByText('Turn off multiplayer for Document?')).toBeTruthy()
+    expect(screen.getByText(turnOffMessage({ files: 2, participants: 3, paths: ['a.md', 'b.md'] }))).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(h.posts).toEqual([])
+    fireEvent.click(sw('Document'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn off' }))
+    await waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(body()).toEqual({ multiplayerTypesOff: { markdown: ['markdown'] } })
+  })
+
+  it('guard: turning all off asks only about what closes: the kinds on now, under their own name when one is clicked; turning on asks nothing', async () => {
+    const open = (files: number, paths: string[]): Json => ({ open: { files, participants: 1, paths } })
+    h.cores = typed({ text: { types: [type('plain', 'Plain text', ['txt', 'log'], true, open(2, ['a.txt', 'b.txt'])), type('tables', 'Tables', ['csv', 'tsv'], false, open(1, ['t.csv'])), type('code', 'Code', ['js', 'ts', 'py', 'rs', 'sh'], true, open(1, ['x.ts']))] } })
+    await mount()
+    fireEvent.click(sw('Text or code'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all off' }))
+    expect(await screen.findByText('Turn off multiplayer for Text or code?')).toBeTruthy()
+    expect(screen.getByText(turnOffMessage({ files: 3, participants: 2, paths: ['a.txt', 'b.txt', 'x.ts'] }))).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(h.posts).toEqual([])
+    unfold('Text or code')
+    fireEvent.click(sw('Text or code: Code'))
+    expect(await screen.findByText('Turn off multiplayer for Code?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    fireEvent.click(sw('Text or code: Tables'))
     await waitFor(() => expect(h.posts).toHaveLength(1))
     expect(screen.queryByText(/Turn off multiplayer for/)).toBeNull()
-    expect(body()).toEqual({ multiplayerTypesOff: { markdown: ['markdown'] } })
+    expect(body()).toEqual({ multiplayerTypesOff: { text: [] } })
+  })
+
+  it('guard: the files a kind’s turn-off couldn’t write are named, after a reload too, until they are written', async () => {
+    const failed = { path: 't.csv', error: 'no space left on the disk' }
+    const lastChange = { on: false, by: 'alice', at: 1, closed: 1, written: 0, failed: [failed] }
+    h.cores = typed({ text: { types: [type('plain', 'Plain text', ['txt', 'log']), type('tables', 'Tables', ['csv', 'tsv'], false, { lastChange }), type('code', 'Code', ['js', 'ts', 'py', 'rs', 'sh'])] } })
+    await mount()
+    expect(screen.getByTestId('multiplayer-failed-text-tables').textContent).toBe(failedWriteBackLine({ id: 'tables', name: 'Tables', description: '' }, failed))
+    cleanup()
+    await mount()
+    expect(screen.getByTestId('multiplayer-failed-text-tables')).toBeTruthy()
+    cleanup()
+    h.cores = typed({ text: { types: [type('plain', 'Plain text', ['txt', 'log']), type('tables', 'Tables', ['csv', 'tsv'], true, { lastChange: { ...lastChange, on: true, failed: [] } }), type('code', 'Code', ['js', 'ts', 'py', 'rs', 'sh'])] } })
+    await mount()
+    expect(screen.queryByTestId('multiplayer-failed-text-tables')).toBeNull()
   })
 
   it('guard: some on: it asks which way and names them; Cancel writes nothing', async () => {
@@ -453,10 +497,11 @@ describe('Settings → Multiplayer: a switch for each kind of file', () => {
     expect(body()).toEqual({ multiplayerTypesOff: { text: [] } })
   })
 
-  it('guard: a core that is off for everybody says so; a kind turned on brings it back with its others off', async () => {
+  it('guard: a kind on under a core that is off shows off, with no line of its own; turned on it brings the core back with its others off', async () => {
     await mount()
     unfold('CAD and 3D')
-    expect(screen.getAllByText('Off for agents too.')).toHaveLength(2)
+    expect(screen.queryByText('Off for agents too.')).toBeNull()
+    expect(sw('CAD and 3D: .dxf drawings').getAttribute('aria-checked')).toBe('false')
     fireEvent.click(sw('CAD and 3D: .dxf drawings'))
     await waitFor(() => expect(h.posts).toHaveLength(1))
     expect(body()).toEqual({ multiplayerCores: { cad: true }, multiplayerTypesOff: { cad: ['dwg'] } })
@@ -464,10 +509,26 @@ describe('Settings → Multiplayer: a switch for each kind of file', () => {
     sessionStorage.clear()
     h.cores = typed({ markdown: { on: false } })
     await mount()
-    expect(row('document').textContent).toContain('Off for agents too.')
+    expect(row('document').textContent).not.toContain('agents too')
     fireEvent.click(sw('Document'))
     await waitFor(() => expect(h.posts).toHaveLength(2))
     expect(body()).toEqual({ multiplayerCores: { markdown: true }, multiplayerTypesOff: { markdown: [] } })
+  })
+
+  it('guard: a server whose kinds are off for people only (before the gate): one switch per core, which is for everybody', async () => {
+    const spy = vi.spyOn(primaryScope(), 'serverSupports').mockImplementation((f: unknown) => String(f) !== 'docs-core-types-gate-v1')
+    try {
+      await mount()
+      expect(document.querySelector('header')!.textContent).toContain(MULTIPLAYER_OFF_FOR_ALL)
+      expect(coreSwitches().map((s) => [s.getAttribute('aria-label'), s.getAttribute('aria-checked')])).toEqual([['Document', 'true'], ['Text or code', 'true'], ['CAD and 3D', 'mixed']])
+      expect(screen.queryByRole('button', { name: 'Text or code' })).toBeNull()
+      expect(within(row('text')).getByText(ONE_SWITCH_LINE)).toBeTruthy()
+      fireEvent.click(sw('Text or code'))
+      await waitFor(() => expect(h.posts).toHaveLength(1))
+      expect(body()).toEqual({ multiplayerCores: { text: false } })
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('guard: a Member sees all of it and can fold it open, and changes nothing', async () => {

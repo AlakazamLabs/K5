@@ -24,7 +24,7 @@ vi.mock('@/contexts/TabVisibilityContext', () => ({ useIsTabVisible: () => true 
 
 import { useViewportPresence } from './useViewportPresence'
 
-const room = { scope: { connectionKey: 'k', serverSupports: () => true } }
+const room = { scope: { connectionKey: 'k', serverSupports: (_f: string): boolean => true } }
 let show: (x: number) => void = () => {}
 const Drawing = (): null => {
   const tell = useViewportPresence('/w/plan.dxf')
@@ -37,6 +37,7 @@ beforeEach(() => {
   h.posts = []
   h.fail = false
   room.scope.connectionKey = 'k'
+  room.scope.serverSupports = () => true
   h.changed.clear()
 })
 afterEach(cleanup)
@@ -55,22 +56,24 @@ for (const [name, over, posts] of [
     expect(h.posts.length > 0).toBe(posts)
   })
 
-it('guard: drawings: their kind goes off while one is open: this view goes on, until the core does', async () => {
-  h.file = { core: 'cad', on: true, liveView: false, opensMultiplayer: true }
-  render(<Drawing />)
-  await settle()
-  const change = async (over: Record<string, unknown>): Promise<number> => {
-    h.file = { core: 'cad', on: true, liveView: false, opensMultiplayer: false, ...over }
-    act(() => h.changed.forEach((fn) => fn()))
+for (const gate of [true, false])
+  it(`guard: drawings: their kind goes off while one is open: ${gate ? 'nothing more goes out, as when the core goes off' : 'before the gate, this view goes on until the core does'}`, async () => {
+    if (!gate) room.scope.serverSupports = (f: string) => f !== 'docs-core-types-gate-v1'
+    h.file = { core: 'cad', on: true, liveView: false, opensMultiplayer: true }
+    render(<Drawing />)
     await settle()
-    h.posts = []
-    act(() => show(Math.random() * 1000))
-    await settle(400)
-    return h.posts.length
-  }
-  expect(await change({})).toBeGreaterThan(0)
-  expect(await change({ on: false })).toBe(0)
-})
+    const change = async (over: Record<string, unknown>): Promise<number> => {
+      h.file = { core: 'cad', on: true, liveView: false, opensMultiplayer: false, ...over }
+      act(() => h.changed.forEach((fn) => fn()))
+      await settle()
+      h.posts = []
+      act(() => show(Math.random() * 1000))
+      await settle(400)
+      return h.posts.length
+    }
+    expect((await change({})) > 0).toBe(!gate)
+    expect(await change({ on: false })).toBe(0)
+  })
 
 for (const answers of [true, false])
   it(`guard: drawings: the window went to another server where their kind is off (${answers ? 'it answers' : 'no answer yet'}): nothing goes out there`, async () => {

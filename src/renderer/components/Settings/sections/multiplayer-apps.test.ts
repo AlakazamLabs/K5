@@ -40,7 +40,7 @@ describe('the apps of Settings → Multiplayer', () => {
 
   it('guard: a server without types: one switch for each core, named by us', () => {
     const [text] = appGroups(data(core('text', 'live', false)))
-    expect(text.apps[0].parts).toEqual([{ core: 'text', type: null, name: 'Text or code', extensions: [], on: false, offForAgents: false }])
+    expect(text.apps[0].parts).toEqual([{ core: 'text', type: null, name: 'Text or code', extensions: [], on: false }])
     const [cad] = appGroups(data(core('cad', 'none'), core('blend', 'none'), core('fab', 'none')))
     expect(cad.apps[0].parts.map((p) => p.name)).toEqual(['Drawings', '3D scenes', 'Circuit boards'])
   })

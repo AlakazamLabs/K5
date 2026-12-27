@@ -10,9 +10,12 @@
 // takes effect in an open tab.
 //
 // A server that can turn off single kinds of file also answers
-// `opensMultiplayer`: how this file opens for a person. It is about opening:
-// a file that is open live stays so for as long as its core is on, also
-// across a lost connection; the next opening reads the new answer.
+// `opensMultiplayer`: whether this file is in multiplayer. Where off is off
+// for agents too (`docs-core-types-gate-v1`) that is the one decision: a kind
+// turned off closes its sessions as a core does, and an open file leaves with
+// it. On a server before that, a file open live stays so for as long as its
+// core is on, also across a lost connection; the next opening reads the new
+// answer.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { daemonCliGet } from '@/lib/daemon-cli'
@@ -43,8 +46,13 @@ export function parseLiveDocCore(body: unknown): LiveDocCore {
   return { core: f.core, on: f.on, liveView: f.liveView, ...(f.opensMultiplayer === undefined ? {} : { opensMultiplayer: f.opensMultiplayer }) }
 }
 
+/** Does the server close a file's session when its kind is turned off? */
+export function typesGate(scope: Pick<ServerScope, 'serverSupports'>): boolean {
+  return scope.serverSupports('docs-core-types-gate-v1')
+}
+
 /** Does the file open in multiplayer for a person? `open`: it is open so now,
- *  in this view. */
+ *  in this view, on a server whose kinds don't close their sessions. */
 export function inMultiplayer(c: LiveDocCore, open = false): boolean {
   return c.on && (open || (c.opensMultiplayer ?? true))
 }
@@ -117,7 +125,7 @@ export function useLiveDocCore(scope: ServerScope, path: string, epoch = 0): Liv
         const connection = scope.connectionKey
         const c = await fetchLiveDocCore(scope, path)
         if (!isCurrent()) return
-        const next = stateFor(c, openHere(connection))
+        const next = stateFor(c, openHere(connection) && !typesGate(scope))
         open.current = next.status === 'off' ? null : { scope, connection, path, epoch }
         setState(next)
       } catch {

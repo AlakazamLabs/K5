@@ -356,6 +356,12 @@ export const REPORTED_FEATURES = {
    *  `retired` on the agent list's rows. The menus' Retire Agent… and the
    *  Settings row show only then. */
   'agent-retire-v1': 'agent-retire-v1',
+  /** Multiplayer off per type is off for agents too (12-27): a type that is
+   *  off refuses agents (403 `type_off`) and closes its live sessions (4010
+   *  with `fileType`), and each type says what is open (`open`) and what its
+   *  last switch did (`lastChange`). Settings → Multiplayer offers a switch
+   *  per type, and an open file leaves multiplayer with its type, only then. */
+  'docs-core-types-gate-v1': 'docs-core-types-gate-v1',
 } as const
 
 export type ReportedFeatureKey = keyof typeof REPORTED_FEATURES

@@ -18,6 +18,7 @@
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { typesGate } from '@/lib/live-doc-core'
 
 /** What is open live on one core right now. `paths`: at most 5,
  *  workspace-relative, only the caller's own readable ones. */
@@ -43,13 +44,17 @@ export interface DocCoreLastChange {
   failed: DocCoreFailedPath[]
 }
 
-/** One kind of file of a core, with a switch of its own: how people open it. */
+/** One kind of file of a core, with a switch of its own. */
 export interface DocCoreType {
   id: string
   name: string
   /** Lower case, without the dot. */
   extensions: string[]
   on: boolean
+  /** What of it is open live now (`docs-core-types-gate-v1`). */
+  open?: DocCoreOpen
+  /** Its last switch and what that did, kept until a failed file is written (`docs-core-types-gate-v1`). */
+  lastChange?: DocCoreLastChange | null
 }
 
 export interface DocCore {
@@ -65,6 +70,8 @@ export interface DocCore {
   lastChange: DocCoreLastChange | null
   /** Null on a server from before the types: the core's switch is all there is. */
   types: DocCoreType[] | null
+  /** False: its types aren't switched one by one here (`shownCores`). */
+  typeSwitches?: false
 }
 
 /** The docs store's saves (`saves` on `GET /cli/docs/cores`, kit v0.23.0). */
@@ -96,6 +103,13 @@ export interface DocCores {
 /** Does the window's server have the multiplayer switches? */
 export function multiplayerCoresAvailable(scope: ServerScope = primaryScope()): boolean {
   return scope.serverSupports('docs-cores-v1')
+}
+
+/** The answer as the page shows it: a server whose types are off for people
+ *  only (before `docs-core-types-gate-v1`) gets a switch per core, as one from
+ *  before the types, so every switch is off for people and agents alike. */
+export function shownCores(data: DocCores, scope: ServerScope = primaryScope()): DocCores {
+  return typesGate(scope) ? data : { ...data, cores: data.cores.map((c) => (c.types ? { ...c, typeSwitches: false as const } : c)) }
 }
 
 // ── Parsing (loud: a shape we don't know is an error, never a guess) ──
@@ -188,7 +202,19 @@ function parseTypes(v: unknown): DocCoreType[] | null {
     const o = t as Record<string, unknown>
     const ext = o.extensions
     if (typeof o.id !== 'string' || typeof o.name !== 'string' || typeof o.on !== 'boolean' || !Array.isArray(ext) || ext.some((x) => typeof x !== 'string')) continue
-    out.push({ id: o.id, name: o.name, extensions: ext as string[], on: o.on })
+    const type: DocCoreType = { id: o.id, name: o.name, extensions: ext as string[], on: o.on }
+    // What is open of it, and its last switch (\`docs-core-types-gate-v1\`): left out when unreadable.
+    try {
+      if (o.open !== undefined && o.open !== null) type.open = parseOpen(o.open, `type ${o.id}`)
+    } catch {
+      /* left out */
+    }
+    try {
+      if (o.lastChange !== undefined) type.lastChange = parseLastChange(o.lastChange, `type ${o.id}`)
+    } catch {
+      /* left out */
+    }
+    out.push(type)
   }
   return out
 }
