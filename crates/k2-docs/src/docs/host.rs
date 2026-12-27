@@ -1367,6 +1367,34 @@ mod tests {
         assert_eq!(names(&above), [""; 0], "nothing made above the workspace");
     }
 
+    /// The workspace is found by where the file really is: under another name
+    /// for its folder, in no workspace, or while the workspaces can't be
+    /// read, nothing above it is used.
+    #[cfg(unix)]
+    #[test]
+    fn a_conflict_folder_is_found_by_where_the_file_really_is() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let (top, ws, away) = beside("off");
+        let top = dunce::canonicalize(top.path()).expect("the folder");
+        let above = top.join(".k2");
+        std::fs::create_dir(&above).expect("a folder above the workspace");
+        let named = top.join("named");
+        std::os::unix::fs::symlink(&ws, &named).expect("another name");
+
+        assert_eq!(conflict_dir_for(&named.join("talk.pptx")), None, "by another name");
+        assert_eq!(conflict_dir_for(&away.join("talk.pptx")), None, "in no workspace");
+        assert_eq!(names(&above), [""; 0], "nothing made above the workspace");
+
+        // An older workspace's folder, still under its first name.
+        std::fs::create_dir(ws.join(".k2so")).expect("its own folder");
+        assert_eq!(conflict_dir_for(&named.join("talk.pptx")), Some(ws.join(".k2so/conflicts")));
+
+        k2_core::db::shared().lock().execute("DROP TABLE projects", []).expect("the workspaces can't be read");
+        assert_eq!(conflict_dir_for(&ws.join("talk.pptx")), None, "the workspaces can't be read");
+        assert_eq!(names(&above), [""; 0], "nothing made above the workspace");
+    }
+
     /// Somebody who keeps the workspace's own folder on another disk, in a
     /// workspace that isn't held to its folder, gets the copies there.
     #[cfg(unix)]
