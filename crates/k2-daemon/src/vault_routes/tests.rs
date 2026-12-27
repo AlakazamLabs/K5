@@ -1062,6 +1062,35 @@ fn a_restore_that_brings_fewer_back_puts_the_old_vault_back() {
     assert_eq!(value_of(&again, "MINE").as_deref(), Some(&b"k2test-mine-44dd"[..]));
 }
 
+/// The key store doesn't answer when a restore begins: nothing is touched.
+#[test]
+fn a_restore_without_the_key_stores_note_changes_nothing() {
+    use crate::vault_use_routes::BACKUP;
+    let _home = crate::test_support::TempHome::new();
+    let src = vault();
+    let phrase = set_up_recovery(&src);
+    set_server(&src, "THEIRS", "k2test-theirs-55ee");
+    let backup = TestDir::new("backup-note");
+    let (s, v) = call(&src, BACKUP, &owner(), json!({ "destDir": backup.path() }));
+    assert_eq!(s, 200, "{v}");
+
+    let (dir, ks) = (TestDir::new("routes"), Arc::new(FakeKeyStore::new()));
+    let v = Arc::new(LocalVault::open(dir.path().join("vault"), ks.clone() as Arc<dyn KeyStore>, OpenOptions { kdf: KdfCost::Floor }).expect("open"));
+    let dst = T { _dir: dir, v };
+    set_server(&dst, "MINE", "k2test-mine-44dd");
+    let anchor = ks.anchor().expect("anchor");
+    let token = own_confirm(&dst, &owner_tty(), "restore", None);
+    let body = json!({ "fromDir": backup.path(), "holder": "recovery", "phrase": phrase, "replace": true, "confirmToken": token });
+    *ks.fail_next_anchor.lock() = true;
+    let (s, v) = call(&dst, RESTORE, &owner_tty(), body);
+    assert_eq!((s, code(&v)), (500, "restore_failed"), "{v}");
+    assert!(v["error"]["hint"].as_str().is_some_and(|h| h.contains("nothing was changed: try again")), "{v}");
+    assert_eq!(ks.anchor().expect("anchor"), anchor);
+    assert_eq!(value_of(&dst.v, "MINE").as_deref(), Some(&b"k2test-mine-44dd"[..]));
+    let left: Vec<String> = std::fs::read_dir(dst.v.dir()).expect("ls").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("re")).collect();
+    assert_eq!(left, Vec::<String>::new(), "no folder of the restore is left");
+}
+
 /// A3 (V2): `proxy` is a delivery a request can name now that the listener
 /// and spawn env exist. Flipped from the refusal test, on purpose.
 #[test]

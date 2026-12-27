@@ -23,6 +23,9 @@ pub struct FakeKeyStore {
     /// Simulate a power cut that loses the commit's write (rotation step
     /// 3): `commit_next` answers Ok and changes nothing.
     pub lose_commit_write: Mutex<bool>,
+    /// Simulate a store that doesn't answer once: the next read of the
+    /// anchor fails, the one after it doesn't.
+    pub fail_next_anchor: Mutex<bool>,
     pub anchor_supported: bool,
 }
 
@@ -82,6 +85,9 @@ impl KeyStore for FakeKeyStore {
     fn anchor(&self) -> Result<Option<Anchor>> {
         if !self.anchor_supported {
             return Ok(None);
+        }
+        if std::mem::take(&mut *self.fail_next_anchor.lock()) {
+            return Err(VaultError::internal("simulated anchor read failure"));
         }
         Ok(self.anchor.lock().clone())
     }

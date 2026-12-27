@@ -9,11 +9,13 @@
 //! an end that isn't whole because the copy was made while the vault was
 //! written, or nothing in it that `vault.db` doesn't have. SQLite reads such
 //! a log up to its last whole change, and so does this. Refused: a log whose
-//! beginning can't be read, one with a finished change behind a damaged one,
-//! and one that doesn't belong to this `vault.db` ([`goes_together`]).
+//! beginning can't be read, one with a finished change that is damaged or
+//! stands behind a damaged one, and one that doesn't belong to this
+//! `vault.db` ([`goes_together`]).
 
 use std::path::{Path, PathBuf};
 
+use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::{Result, VaultError};
@@ -54,6 +56,32 @@ impl Drop for Gathered {
     }
 }
 
+/// A log is read whole; a vault's own is a few MB.
+const LOG_MAX: u64 = 1 << 30;
+
+/// The size of the file at `p`; anything but a file (a pipe would never
+/// end) is refused.
+fn a_file(p: &Path) -> Result<u64> {
+    let m = std::fs::metadata(p)?;
+    if !m.is_file() {
+        return Err(VaultError::bad_request("bad_backup", format!("{} isn't a file", p.display())));
+    }
+    Ok(m.len())
+}
+
+/// `p` as SQLite takes a file name: its very bytes.
+#[cfg(unix)]
+fn name_for_sqlite(p: &Path) -> Result<ToSqlOutput<'_>> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(ToSqlOutput::Borrowed(ValueRef::Text(p.as_os_str().as_bytes())))
+}
+
+#[cfg(not(unix))]
+fn name_for_sqlite(p: &Path) -> Result<ToSqlOutput<'_>> {
+    let name = p.to_str().ok_or_else(|| VaultError::bad_request("bad_path", format!("{} isn't a name SQLite can take", p.display())))?;
+    Ok(ToSqlOutput::Borrowed(ValueRef::Text(name.as_bytes())))
+}
+
 /// The vault in the backup folder `from`, put together below `beside` (this
 /// box's vault folder).
 pub fn gather(from: &Path, beside: &Path) -> Result<Gathered> {
@@ -61,6 +89,7 @@ pub fn gather(from: &Path, beside: &Path) -> Result<Gathered> {
     if !src.exists() {
         return Err(VaultError::not_found("no vault.db there"));
     }
+    a_file(&src)?;
     let mut out = Gathered { dir: beside.join(format!("restoring-{}", uuid::Uuid::new_v4().simple())), left_out: false };
     ensure_private_dir(out.dir())?;
     let parts = out.dir().join("parts");
@@ -76,6 +105,7 @@ pub fn gather(from: &Path, beside: &Path) -> Result<Gathered> {
     let log = match std::fs::symlink_metadata(from.join(LOG)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
+        Ok(_) if a_file(&from.join(LOG))? > LOG_MAX => return Err(damaged("a vault's is never over 1 GB")),
         Ok(_) => std::fs::read(from.join(LOG))?,
     };
     if !log.is_empty() {
@@ -91,7 +121,7 @@ pub fn gather(from: &Path, beside: &Path) -> Result<Gathered> {
                 return Err(not_its_own());
             }
         }
-        conn.execute("VACUUM INTO ?1", [whole.to_string_lossy().to_string()])?;
+        conn.execute("VACUUM INTO ?1", [name_for_sqlite(&whole)?])?;
     }
     set_private_file(&whole)?;
     std::fs::File::options().write(true).open(&whole)?.sync_all()?;
@@ -112,7 +142,7 @@ pub fn gather(from: &Path, beside: &Path) -> Result<Gathered> {
 /// number; a mixture has a header whose newest audit row isn't there.
 fn goes_together(alone: Option<&(String, u64, u64, String)>, whole: &Path) -> Result<bool> {
     let Some((id, gen, seq, mac)) = LocalVault::peek_header(whole)? else { return Ok(false) };
-    if alone.is_some_and(|(id1, gen1, seq1, _)| *id1 != id || (*seq1, *gen1) > (seq, gen)) {
+    if alone.is_some_and(|(id1, gen1, seq1, _)| *id1 != id || *seq1 > seq || *gen1 > gen) {
         return Ok(false);
     }
     let conn = Connection::open_with_flags(whole, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -135,10 +165,11 @@ fn page_size(db: &Path) -> Result<usize> {
     use std::io::Read;
     let mut h = [0u8; 18];
     std::fs::File::open(db)?.read_exact(&mut h).map_err(|_| VaultError::tamper("vault.db is too short"))?;
-    Ok(match u16::from_be_bytes([h[16], h[17]]) {
-        1 => 65536,
-        n => usize::from(n),
-    })
+    match u16::from_be_bytes([h[16], h[17]]) {
+        1 => Ok(65536),
+        n if n >= 512 && n.is_power_of_two() => Ok(usize::from(n)),
+        _ => Err(VaultError::tamper("the backup's vault.db isn't a whole database file")),
+    }
 }
 
 /// Read `log`, a write-ahead log for pages of `page` bytes, as SQLite does:
@@ -170,23 +201,35 @@ fn read_log(log: &[u8], page: usize) -> Result<bool> {
     if have != (word(head, 24), word(head, 28)) {
         return Err(damaged("its beginning doesn't add up"));
     }
+    if word(head, 4) != 3_007_000 {
+        return Err(damaged("it is of a format this build doesn't know"));
+    }
     if word(head, 8) as usize != page {
         return Err(not_its_own());
     }
-    // Frames of this round, whole or cut off; another round's salts end it.
-    let round = frames.chunks(24 + page).take_while(|f| f.len() < 16 || f[8..16] == head[16..24]);
+    // The frames of this round: all up to the last one with its salts. An
+    // earlier round's stand only behind them.
+    let ours = |f: &[u8]| f.len() >= 16 && f[8..16] == head[16..24];
+    let last = frames.chunks(24 + page).rposition(ours).map_or(0, |i| i + 1);
     let (mut behind, mut broken) = (false, false);
-    for f in round {
+    for (i, f) in frames.chunks(24 + page).enumerate() {
         if f.len() < 24 + page {
-            return Ok(true);
+            // Cut off: this round's, or too short to say whose.
+            return Ok(behind || i < last || (i == last && f.len() < 16));
         }
         let stored = (word(f, 16), word(f, 20));
-        let good = sum(sum(have, &f[..8]), &f[24..]) == stored;
-        let ends_a_change = word(f, 4) != 0;
-        if good && ends_a_change && broken {
-            return Err(damaged("a finished change stands behind a damaged one"));
+        // The sum runs on from frame to frame and leaves the salts out: a
+        // frame that goes on from the last one is this round's, also when
+        // its own salts are damaged.
+        let goes_on = sum(sum(have, &f[..8]), &f[24..]) == stored;
+        if i >= last && !goes_on {
+            break;
         }
-        broken |= !good;
+        let ends_a_change = word(f, 4) != 0;
+        if goes_on && ends_a_change && (broken || !ours(f)) {
+            return Err(damaged("a finished change in it is damaged, or stands behind a damaged one"));
+        }
+        broken |= !goes_on || !ours(f);
         behind = broken || !ends_a_change;
         // Behind a frame that doesn't add up, the next is judged from what
         // that one says of itself.

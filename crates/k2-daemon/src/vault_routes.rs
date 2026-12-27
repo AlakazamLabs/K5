@@ -3643,6 +3643,9 @@ fn restore_from(vault: &LocalVault, c: &VaultCaller, b: &RestoreBody, ingress: &
         "backup" => k2_vault::agefmt::Identity::parse(b.identity.as_deref().unwrap_or(""))?,
         _ => return Err(err("bad_holder", 400, "holder is recovery or backup")),
     };
+    // One restore at a time.
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = ONE.lock();
     let from = std::path::PathBuf::from(b.from_dir.clone().unwrap_or_default());
     // The backup's files put together in a folder of our own: what is
     // checked and counted here is what comes back.
@@ -3659,11 +3662,13 @@ fn restore_from(vault: &LocalVault, c: &VaultCaller, b: &RestoreBody, ingress: &
     }
     let dir = vault.dir().to_path_buf();
     let ks = vault.key_store().clone();
-    let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
-    let aside = dir.join(format!("replaced-{stamp}"));
+    // The key store's note of the newest state goes back with the files. A
+    // store that doesn't answer now: nothing is touched.
+    let anchor = ks.anchor().map_err(|e| err("restore_failed", 500, format!("the store of this vault's key can't be read now ({}), so nothing was changed: try again", e.code)))?;
+    // A folder of its own for each restore, also for two in one second.
+    let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S%3f").to_string();
+    let aside = (0..).map(|n| dir.join(if n == 0 { format!("replaced-{stamp}") } else { format!("replaced-{stamp}-{n}") })).find(|p| !p.exists()).expect("a free name");
     k2_vault::fsutil::ensure_private_dir(&aside)?;
-    // The key store's note of the newest state goes back with the files.
-    let anchor = ks.anchor().ok().flatten();
     let put_back = || {
         for f in ["vault.db", "vault.db-wal", "vault.db-shm"] {
             let _ = std::fs::rename(aside.join(f), dir.join(f));
@@ -3676,8 +3681,8 @@ fn restore_from(vault: &LocalVault, c: &VaultCaller, b: &RestoreBody, ingress: &
             let _ = std::fs::remove_file(dir.join(f));
         }
         put_back();
-        if let Some(a) = &anchor {
-            let _ = ks.set_anchor(a);
+        if let Some(Err(e)) = anchor.as_ref().map(|a| ks.set_anchor(a)) {
+            k2_core::log_debug!("[vault] a restore was undone, but the key store's note couldn't be put back: {}", e.code);
         }
     };
     // Windows: the served vault (this one) lets go of vault.db first; any

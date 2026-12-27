@@ -152,6 +152,13 @@ fn a_log_that_is_damaged_or_another_vaults_is_refused() {
         assert!(hint.contains("restore from another backup") && hint.contains("lose what is only in there"), "{what}: both ways are named: {hint}");
         assert_eq!(std::fs::read(from.join(LOG)).expect("log"), log, "{what}: the backup is as it was");
     }
+    // A frame whose salts are damaged is this round's all the same: in the
+    // middle, and as the last one. SQLite would stop there without a word.
+    let page = page_size(&v.dir().join(DB)).expect("page");
+    let last = log.len() - page - 24;
+    for (what, at) in [("the first frame's salts", 32 + 9), ("the last one's", last + 13)] {
+        assert_eq!(count(&t, &backup(&t, what, &v, Some(&turned(at)))), Err("backup_log_damaged"), "{what}");
+    }
     // Only the last change is damaged: nothing finished stands behind it.
     assert_eq!(count(&t, &backup(&t, "last", &v, Some(&turned(log.len() - 100)))), Ok((2, true)));
     // An older state of the same vault doesn't go over a newer one.
@@ -159,4 +166,80 @@ fn a_log_that_is_damaged_or_another_vaults_is_refused() {
     v.checkpoint();
     assert_eq!(count(&t, &backup(&t, "older", &v, Some(&log))), Err("backup_log_foreign"), "an older log beside a newer vault.db");
     nothing_left(&t);
+}
+
+/// Salts damaged where an earlier round's frames follow: those stay out of
+/// it, this round's don't.
+#[test]
+fn damaged_salts_before_an_earlier_rounds_frames_are_seen() {
+    let t = TestDir::new("gather-salts");
+    let v = vault(&t, "a");
+    for n in 0..6 {
+        put(&v, &format!("MORE_{n}"));
+    }
+    checkpoint(&v, "RESTART");
+    put(&v, "LAST");
+    let log = log_of(&v);
+    let page = page_size(&v.dir().join(DB)).expect("page");
+    let ours = log[32..].chunks(24 + page).take_while(|f| f[8..16] == log[16..24]).count();
+    assert!(ours > 1 && 32 + (ours + 1) * (24 + page) < log.len(), "an earlier round stands behind {ours} frames");
+    for i in 0..ours {
+        let mut l = log.clone();
+        l[32 + i * (24 + page) + 10] ^= 4;
+        assert_eq!(count(&t, &backup(&t, &format!("salt-{i}"), &v, Some(&l))), Err("backup_log_damaged"), "frame {i} of {ours}");
+    }
+}
+
+/// Newer by its audit rows, older by its number: not one vault's history.
+#[test]
+fn a_log_with_a_lower_number_isnt_this_vaults() {
+    let t = TestDir::new("gather-gen");
+    let v = vault(&t, "a");
+    put(&v, "ONE");
+    sqlite(&v).execute("UPDATE header SET gen = gen + 50", []).expect("higher");
+    v.checkpoint();
+    sqlite(&v).execute("UPDATE header SET gen = gen - 50", []).expect("lower");
+    put(&v, "TWO");
+    assert_eq!(count(&t, &backup(&t, "lower", &v, Some(&log_of(&v)))), Err("backup_log_foreign"));
+}
+
+/// Anything but a file, a log no vault has, and a vault.db that names no
+/// page size: refused before it is read.
+#[cfg(unix)]
+#[test]
+fn what_isnt_a_backups_file_is_refused() {
+    let t = TestDir::new("gather-files");
+    let v = vault(&t, "a");
+    put(&v, "ONE");
+    let log = log_of(&v);
+    let from = backup(&t, "pipe", &v, None);
+    let pipe = std::process::Command::new("mkfifo").arg(from.join(LOG)).status().expect("mkfifo");
+    assert!(pipe.success());
+    assert_eq!(count(&t, &from), Err("bad_backup"), "a pipe never ends");
+    let from = backup(&t, "huge", &v, None);
+    std::fs::File::create(from.join(LOG)).expect("log").set_len(LOG_MAX + 1).expect("a file with nothing in it");
+    assert_eq!(count(&t, &from), Err("backup_log_damaged"), "over 1 GB");
+    let from = backup(&t, "page", &v, Some(&log));
+    let mut db = std::fs::read(from.join(DB)).expect("db");
+    db[16..18].copy_from_slice(&[0x03, 0xe8]);
+    std::fs::write(from.join(DB), db).expect("db");
+    assert_eq!(count(&t, &from), Err("vault_tamper"), "pages of 1000 bytes");
+    nothing_left(&t);
+}
+
+/// The vault's folder can have a name that is no UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_with_any_name_holds_the_copy() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = TestDir::new("gather-name");
+    let v = vault(&t, "a");
+    put(&v, "ONE");
+    let beside = t.path().join(std::ffi::OsStr::from_bytes(b"box-\xff"));
+    let g = gather(&backup(&t, "named", &v, Some(&log_of(&v))), &beside).expect("gathered");
+    assert!(g.file().is_file(), "the copy stands where it belongs");
+    drop(g);
+    assert_eq!(std::fs::read_dir(&beside).expect("ls").count(), 0);
+    let made: Vec<_> = std::fs::read_dir(t.path()).expect("ls").flatten().map(|e| e.file_name()).filter(|n| n.as_bytes().starts_with(b"box")).collect();
+    assert_eq!(made, [beside.file_name().expect("name")], "and nowhere else");
 }
