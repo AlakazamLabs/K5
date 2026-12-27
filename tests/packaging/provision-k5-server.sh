@@ -17,7 +17,8 @@
 # - the feed, the download base, the repo names, the feed tag and the
 #   update keys are brand/k5's (brand.toml, brand.rs, update_fallback.rs);
 # - provision-k2-server.sh's K5 mode: prov_ver_lt orders test releases;
-#   the K5 mode's command step (Linux).
+#   the K5 mode's command step (Linux);
+# - what a K5 run says to a person: the k5 command and k5.dev, never k2's.
 #
 # Run with: bash tests/packaging/provision-k5-server.sh
 # Bites: PROVISION_K5_SCRIPT names another copy of the front.
@@ -463,6 +464,62 @@ rm "$H/.k2"; if k2s; then bad "no ~/.k2 taken for K2's"; else ok "no ~/.k2: not 
 ln -s "$H/.k5" "$H/.k2"
 run K5_TEST_RUN_HOME="$H" -- --dry-run
 [ "$RC" = 0 ] && ok "the front: a box with K5's own ~/.k2 link is not refused" || { bad "front with K5's ~/.k2 link (exit $RC)"; show "$OUT"; }
+
+echo "== what a K5 run says =="
+# A person reads K5's command and K5's site: no `k2 <word>`, no k2.dev. The
+# Linux user k2, k2-daemon.service and /usr/local/bin/k2 keep their names.
+k2_words() { sed 's/sudo -iu k2 k5 /k5 /g' | grep -nE '(^|[^A-Za-z0-9_./$-])k2 [a-z<-]|k2\.dev' | grep -v 'K2_PROVISION_PRODUCT must be k2 or k5' || true; }
+WORDS="$(sed -n '/^K2_PROVISION_PRODUCT=/,/^BAKE_ONLY=0$/p' "$PARTNER")"
+# said <k2|k5> <block>: the block's own output with that product's words.
+said() {
+	env -i PATH="$PATH" K2_PROVISION_PRODUCT="$1" BLOCK="$WORDS"$'\n'"$2" bash -c 'set -euo pipefail
+		log() { echo "$*"; }; die() { echo "DIE: $*"; exit 1; }; systemctl() { echo active; }
+		K2_UNIT_NAME=k2-daemon K2_RUN_USER=k2 PORT=1 K2_SUBDOMAIN=alice MAIL_HELPER_LINE=m APPS_LINE=a SEW_LINE=s REC_LINE=r
+		[ "$K2_PROVISION_PRODUCT" != k5 ] || K2_ADDRESS_ZONE=k5.dev
+		eval "$BLOCK"' 2>&1 || true
+}
+END_BLOCK="$(sed -n '/^# ── 11\. summary/,$p' "$PARTNER")"
+OUT="$(said k5 "$END_BLOCK")"
+if printf '%s' "$OUT" | grep -qF 'sudo -iu k2 k5 users add <you> --role owner --keep-password' && printf '%s' "$OUT" | grep -qF 'sudo -iu k2 k5 connect login' \
+	&& printf '%s' "$OUT" | grep -qF 'the k5.dev dashboard' && printf '%s' "$OUT" | grep -qF 'https://alice.k5.dev' && [ -z "$(printf '%s\n' "$OUT" | k2_words)" ]; then
+	ok "the closing lines: the k5 command, as the server's user, and k5.dev"
+else
+	bad "the closing lines"; show "$OUT"
+fi
+OUT="$(said k2 "$END_BLOCK")"
+if printf '%s' "$OUT" | grep -q '^    k2 users add <you> --role owner --keep-password   # prompts' && printf '%s' "$OUT" | grep -q '^    k2 connect login                 # pair purchased \*\.k2\.dev subdomain$' \
+	&& printf '%s' "$OUT" | grep -qF 'https://alice.k2.dev' && ! printf '%s' "$OUT" | grep -q 'k5'; then
+	ok "  and a K2 run's are K2's"
+else
+	bad "a K2 run's closing lines"; show "$OUT"
+fi
+# Every other line either script can print, with a K5 run's words filled in
+# (what only a K2 run reaches is left out: steps 4 and 5 have K5's own).
+VALUES="$(said k5 'for v in ${!SAY_@} K2_ADDRESS_ZONE; do printf "%s=%s\n" "$v" "${!v}"; done')"
+OUT="$(python3 -I - "$PARTNER" "$MODE_LIB" "$VALUES" <<'SAID'
+import re, sys
+partner, mode, values = open(sys.argv[1]).read(), open(sys.argv[2]).read(), dict(l.split("=", 1) for l in sys.argv[3].splitlines())
+values["K2_PRODUCT_NAME"] = "K5"
+for own in ("k5_install_daemon_and_helper", "k5_install_command"):
+    partner, n = re.subn(r"(?ms)^\t%s\nelse\n.*?^fi$" % own, "", partner)
+    assert n == 1, own
+count = 0
+for text in (partner, mode):
+    for line in text.splitlines():
+        if line.lstrip().startswith("#") or not re.search(r"\b(log|die|echo|printf|sew_die|sew_timed|root_helper_die)\b|_LINE=", line):
+            continue
+        # Which command a run starts isn't something it says.
+        line = re.sub(r"(k2_as_daemon_user|runuser) .*?(?=\|\||$)", "", line)
+        print(re.sub(r"\$\{(\w+)(?::-[^}]*)?\}", lambda m: values.get(m[1], m[0] if ":-" not in m[0] else "<%s>" % m[1]), line).strip())
+        count += 1
+assert count > 150, count
+SAID
+)" && RC=0 || RC=$?
+left="$(printf '%s\n' "$OUT" | k2_words)"
+[ "$RC" = 0 ] && [ -z "$left" ] && ok "no other line of a K5 run says k2's command or k2.dev ($(printf '%s\n' "$OUT" | wc -l | tr -d ' ') lines)" || { bad "a K5 run still says (exit $RC):"; show "${left:-$OUT}"; }
+[ "$(printf 'k2 users add\n  run: k2 app doctor\nas k2: k2 x\nat k2.dev\nuser k2\nunit k2-daemon.service\n/usr/local/bin/k2 -> x\nsudo -iu k2 k5 users add\n' | k2_words | wc -l | tr -d ' ')" = 4 ] && ok "  (the check finds the old words and leaves the user, the unit and the path)" || bad "k2_words itself"
+reset_web; run -- --dry-run; plan="$OUT"
+[ "$RC" = 0 ] && [ -z "$(printf '%s\n%s\n' "$plan" "$(bash "$FRONT" --help)" | k2_words)" ] && ok "nor do the front's plan and its --help" || { bad "the front (exit $RC)"; show "$(printf '%s\n%s\n' "$plan" "$(bash "$FRONT" --help)" | k2_words)"; }
 
 echo "== install-root-helper.sh with a test release =="
 # Its step 6 line, run alone under the script's own set -euo pipefail with

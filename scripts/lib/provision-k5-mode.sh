@@ -195,5 +195,5 @@ k5_check_command() {
 			*) die "$K5_CLI_DIR/$c --version as ${K2_RUN_USER} doesn't answer ${K2_VERSION}: ${out:-nothing}" ;;
 		esac
 	done
-	log "command: k5 and k2 answer v${K2_VERSION}"
+	log "command: k5 answers v${K2_VERSION}, and so does its other name, k2"
 }

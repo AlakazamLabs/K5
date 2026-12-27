@@ -127,6 +127,13 @@ K2_FEED_BASE="https://github.com/AlakazamLabs/K5/releases/download/k2-feed"
 # helper installer. Only steps 4 and 5, the home's name and the unit's
 # description differ; see scripts/lib/provision-k5-mode.sh.
 K2_PROVISION_PRODUCT="${K2_PROVISION_PRODUCT:-k2}"
+# What this script calls the command and the account's site when it speaks to
+# a person. SAY_RUN: a command to type from one's own login (the daemon's
+# files are its user's, so K5's lines say whom to run it as).
+SAY_CLI="k2"; SAY_SITE="k2.dev"; SAY_RUN="k2"
+if [ "$K2_PROVISION_PRODUCT" = k5 ]; then
+	SAY_CLI="k5"; SAY_SITE="k5.dev"; SAY_RUN="sudo -iu $K2_RUN_USER k5"
+fi
 BAKE_ONLY=0
 WITH_DB=0
 ALLOW_NOT_READY=0
@@ -274,9 +281,9 @@ k2_curl() {
 [ "$(id -u)" = "0" ] || die "run as root (cloud-init runcmd or sudo)"
 # Step 9: this run makes no owner (claimed from k2.dev); stop before any work.
 if [ "$BAKE_ONLY" != 1 ] && [ -n "${K2_OWNER_USER:-}" ]; then
-	die "K2_OWNER_USER is set, but this script no longer makes an owner login: a server's first owner is claimed from the k2.dev dashboard of the account it is linked to (POST /cli/users/claim-first-owner). Unset K2_OWNER_USER and re-run. Self-hosted: after this run, k2 users add <you> --role owner --keep-password from your own SSH login"
+	die "K2_OWNER_USER is set, but this script no longer makes an owner login: a server's first owner is claimed from the ${SAY_SITE:-k2.dev} dashboard of the account it is linked to (POST /cli/users/claim-first-owner). Unset K2_OWNER_USER and re-run. Self-hosted: after this run, ${SAY_RUN:-k2} users add <you> --role owner --keep-password from your own SSH login"
 elif [ "$BAKE_ONLY" != 1 ] && [ -n "${K2_OPS_USER:-}" ]; then
-	die "K2_OPS_USER is set, but this script no longer makes the website-management login: the k2.dev claim makes it, an owner, with the first owner (POST /cli/users/claim-first-owner, opsUsername). Unset K2_OPS_USER and re-run"
+	die "K2_OPS_USER is set, but this script no longer makes the website-management login: the ${SAY_SITE:-k2.dev} claim makes it, an owner, with the first owner (POST /cli/users/claim-first-owner, opsUsername). Unset K2_OPS_USER and re-run"
 fi
 
 case "$(uname -m)" in
@@ -732,7 +739,7 @@ elif [ "$WITH_DB" = 1 ]; then
 	log "baking Postgres sidecar: this distribution's PostgreSQL ${PG_DISTRO:-(version unknown)} (postgresql + postgresql-client)"
 	case "$PG_DISTRO" in
 		16|17) ;;
-		*) log "Postgres: K2 makes databases on PostgreSQL 16 and 17 only" ;;
+		*) log "Postgres: ${K2_PRODUCT_NAME:-K2} makes databases on PostgreSQL 16 and 17 only" ;;
 	esac
 	apt-get install -y -qq postgresql postgresql-client >/dev/null
 	# Distro default PGDATA (never the workspace). Empty cluster.
@@ -868,11 +875,11 @@ else
 				|| die "Apps: could not read MemTotal from /proc/meminfo to size the cores floor (set K2_CORES_MEM_MIN_MIB)"
 		fi
 		case "$APPS_CORES_MIB" in ''|*[!0-9]*) die "K2_CORES_MEM_MIN_MIB must be a number of MiB (got '${APPS_CORES_MIB}')" ;; esac
-		log "Apps: preparing the box (k2 app box prepare --install-podman --cores-mem-min ${APPS_CORES_MIB})"
+		log "Apps: preparing the box (${SAY_CLI:-k2} app box prepare --install-podman --cores-mem-min ${APPS_CORES_MIB})"
 		APPS_PREP_OUT=$(mktemp)
 		if ! k2_as_daemon_user app box prepare --install-podman --cores-mem-min "$APPS_CORES_MIB" --json >"$APPS_PREP_OUT" 2>&1; then
 			cat "$APPS_PREP_OUT" >&2
-			die "Apps: box prep failed (output above). Fix it, then re-run, or run as ${K2_RUN_USER}: k2 app doctor ; k2 app box prepare --dry-run"
+			die "Apps: box prep failed (output above). Fix it, then re-run, or run as ${K2_RUN_USER}: ${SAY_CLI:-k2} app doctor ; ${SAY_CLI:-k2} app box prepare --dry-run"
 		fi
 		rm -f "$APPS_PREP_OUT"
 		APPS_ENGINE_OK=$(k2_curl "$BASE/cli/app/box?token=$TOKEN" "" "" -fsS \
@@ -881,11 +888,11 @@ else
 		if [ "$APPS_ENGINE_OK" = "yes" ]; then
 			log "Apps: the App engine already answers at this version"
 		else
-			log "Apps: installing the App engine (k2 app engine install)"
+			log "Apps: installing the App engine (${SAY_CLI:-k2} app engine install)"
 			APPS_ENG_OUT=$(mktemp)
 			if ! k2_as_daemon_user app engine install --json >"$APPS_ENG_OUT" 2>&1; then
 				cat "$APPS_ENG_OUT" >&2
-				die "Apps: App engine install failed (output above). Re-run, or run as ${K2_RUN_USER}: k2 app engine install"
+				die "Apps: App engine install failed (output above). Re-run, or run as ${K2_RUN_USER}: ${SAY_CLI:-k2} app engine install"
 			fi
 			rm -f "$APPS_ENG_OUT"
 		fi
@@ -905,7 +912,7 @@ else
 				| python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((c.get("status") or "unknown" for c in d.get("checks",[]) if c.get("id")=="agentsLeaf"), "absent"))') \
 				|| die "Apps: reading the agents leaf after the restart failed"
 			[ "$APPS_LEAF" = "ok" ] \
-				|| log "WARN: Apps: agent sessions still share the daemon's memory after the restart (k2 app doctor as ${K2_RUN_USER}: agentsLeaf)"
+				|| log "WARN: Apps: agent sessions still share the daemon's memory after the restart (${SAY_CLI:-k2} app doctor as ${K2_RUN_USER}: agentsLeaf)"
 		fi
 		# The doctor's verdict decides: NOT READY stops provisioning and
 		# names the failing checks, unless this is a deliberate non-App box
@@ -934,28 +941,28 @@ print("; ".join(out) or "the doctor says not ready without naming a check")
 			|| die "Apps: the doctor's answer is unreadable: $(cat "$APPS_DOC_OUT")"
 		rm -f "$APPS_DOC_OUT"
 		if [ -z "$APPS_FAILING" ]; then
-			log "Apps: k2 app doctor: READY"
+			log "Apps: ${SAY_CLI:-k2} app doctor: READY"
 			# Keep it ready after every update (appsAutoPrepare, the owner's
 			# switch; this provisioner acts as the owner).
 			if [ -n "$APPS_AUTO_ROUTE" ]; then
 				APPS_AUTO_OUT=$(mktemp)
 				if ! k2_as_daemon_user app box auto-prepare on --json >"$APPS_AUTO_OUT" 2>&1; then
 					cat "$APPS_AUTO_OUT" >&2
-					die "Apps: turning on automatic box prep failed (output above). Re-run, or run as ${K2_RUN_USER}: k2 app box auto-prepare on"
+					die "Apps: turning on automatic box prep failed (output above). Re-run, or run as ${K2_RUN_USER}: ${SAY_CLI:-k2} app box auto-prepare on"
 				fi
 				rm -f "$APPS_AUTO_OUT"
 				APPS_AUTO_LINE="automatic prep on"
 			else
-				log "Apps: this daemon predates k2 app box auto-prepare on: automatic prep stays as set (Settings → Cores → Apps → This server)"
+				log "Apps: this daemon predates ${SAY_CLI:-k2} app box auto-prepare on: automatic prep stays as set (Settings → Cores → Apps → This server)"
 				APPS_AUTO_LINE="automatic prep unchanged (older daemon)"
 			fi
 			APPS_LINE="ready (box prepared, App engine installed, cores floor ${APPS_CORES_MIB} MiB, ${APPS_AUTO_LINE})"
 		elif [ "$ALLOW_NOT_READY" = 1 ]; then
 			# A deliberate non-App box: automatic prep is left off.
-			log "WARN: Apps: k2 app doctor: NOT READY (allowed: --allow-not-ready): ${APPS_FAILING}"
+			log "WARN: Apps: ${SAY_CLI:-k2} app doctor: NOT READY (allowed: --allow-not-ready): ${APPS_FAILING}"
 			APPS_LINE="NOT READY (allowed): ${APPS_FAILING}"
 		else
-			die "Apps: k2 app doctor: NOT READY. Failing checks: ${APPS_FAILING}. Fix them and re-run (idempotent), or for a box that won't run Apps re-run with --allow-not-ready (K2_ALLOW_NOT_READY=1)"
+			die "Apps: ${SAY_CLI:-k2} app doctor: NOT READY. Failing checks: ${APPS_FAILING}. Fix them and re-run (idempotent), or for a box that won't run Apps re-run with --allow-not-ready (K2_ALLOW_NOT_READY=1)"
 		fi
 	fi
 fi
@@ -988,9 +995,9 @@ if [ "${K2_HOSTED_CLAIM:-}" = 1 ]; then
 	printf 'K2 hosted first-owner claim marker (provision-k2-server.sh)\n' >"$HOSTED_CLAIM_TMP"
 	install -m 0600 -o root -g root "$HOSTED_CLAIM_TMP" "$HOSTED_CLAIM_MARKER" || die "could not write $HOSTED_CLAIM_MARKER"
 	rm -f "$HOSTED_CLAIM_TMP"
-	log "hosted-claim marker written ($HOSTED_CLAIM_MARKER, root 0600): the k2.dev dashboard can claim this server's first owner, once"
+	log "hosted-claim marker written ($HOSTED_CLAIM_MARKER, root 0600): the ${SAY_SITE:-k2.dev} dashboard can claim this server's first owner, once"
 fi
-log "first owner: none made here; the k2.dev dashboard makes the owner and website-management logins (claim-first-owner; self-hosted: k2 users add <you> --role owner --keep-password, from your own SSH login)"
+log "first owner: none made here; the ${SAY_SITE:-k2.dev} dashboard makes the owner and website-management logins (claim-first-owner; self-hosted: ${SAY_RUN:-k2} users add <you> --role owner --keep-password, from your own SSH login)"
 
 # ── 9c. Sew (chat + voice) + Home chat + voice rooms ───────────────
 # Every server gets Sew by default (Sew is set
@@ -1032,7 +1039,7 @@ SEW_LINE="skipped"
 REC_LINE="skipped (no Sew)"
 sew_die() { # <step> [output file]: print the step's output, stop provisioning
 	[ -z "${2:-}" ] || { cat "$2" >&2; rm -f "$2"; }
-	die "sew step failed: $1 — provisioning stopped. Fix it and re-run this script (idempotent), or run as ${K2_RUN_USER}: k2 hostchat doctor"
+	die "sew step failed: $1 — provisioning stopped. Fix it and re-run this script (idempotent), or run as ${K2_RUN_USER}: ${SAY_CLI:-k2} hostchat doctor"
 }
 # sew_load_status: SEW_ST = the last line of `k2 hostchat status --json`.
 # A failed or timed-out call, or a last line that is not a JSON object,
@@ -1092,7 +1099,7 @@ else
 		log "Sew [2/7]: hostchat preflight"
 		k2_as_daemon_user hostchat preflight >"$SEW_OUT" 2>&1 || true
 		[ "$(head -n1 "$SEW_OUT")" = "ready" ] || sew_die "hostchat preflight (first line is not 'ready')" "$SEW_OUT"
-		log "Sew [3/7]: hostchat enable --identity k2 (K2's pinned Sew)"
+		log "Sew [3/7]: hostchat enable --identity k2 (${K2_PRODUCT_NAME:-K2}'s pinned Sew)"
 		sew_timed 20m "20 min" "hostchat enable --identity k2" hostchat enable --identity k2
 	fi
 	sew_load_status
@@ -1102,7 +1109,7 @@ else
 	SEW_PIN="$(sew_field "$SEW_ST" pinnedVersion)"
 	log "Sew: installedVersion ${SEW_INST:-?} pinnedVersion ${SEW_PIN:-?}"
 	{ [ -n "$SEW_INST" ] && [ "$SEW_INST" = "$SEW_PIN" ]; } \
-		|| sew_die "Sew version check (installedVersion '${SEW_INST}' is not K2's pinnedVersion '${SEW_PIN}')"
+		|| sew_die "Sew version check (installedVersion '${SEW_INST}' is not ${K2_PRODUCT_NAME:-K2}'s pinnedVersion '${SEW_PIN}')"
 	log "Sew [4/7]: hostchat backup (first backup)"
 	SEW_AGE="$(sew_field "$SEW_ST" backup.ageMs)"
 	SEW_AGE="${SEW_AGE%%.*}"
@@ -1217,7 +1224,7 @@ fi
 log "PROVISION COMPLETE"
 echo "  daemon:    $(systemctl is-active "$K2_UNIT_NAME") on 127.0.0.1:${PORT}"
 [ -n "${K2_SUBDOMAIN:-}" ] && echo "  address:   https://${K2_SUBDOMAIN}.${K2_ADDRESS_ZONE:-k2.dev}"
-echo "  owner:     none yet (claimed from the k2.dev dashboard of the linked account)"
+echo "  owner:     none yet (claimed from the ${SAY_SITE:-k2.dev} dashboard of the linked account)"
 echo "  mail:      helper ${MAIL_HELPER_LINE}"
 echo "  apps:      ${APPS_LINE}"
 echo "  sew:       ${SEW_LINE}"
@@ -1225,8 +1232,8 @@ echo "  recorder:  ${REC_LINE}"
 echo "  sandboxes: OFF (Standard-tier host — the Dedicated bootstrap adds them)"
 if true; then
 echo ""
-echo "  Next (hosted: the k2.dev dashboard makes the owner for the linked account; interactive self-host, from your own SSH login):"
-echo "    k2 users add <you> --role owner --keep-password   # prompts for password"
-[ -z "${K2_TUNNEL_TOKEN:-}" ] && echo "    k2 connect login                 # pair purchased *.k2.dev subdomain"
+echo "  Next (hosted: the ${SAY_SITE:-k2.dev} dashboard makes the owner for the linked account; interactive self-host, from your own SSH login):"
+echo "    ${SAY_RUN:-k2} users add <you> --role owner --keep-password   # prompts for password"
+[ -z "${K2_TUNNEL_TOKEN:-}" ] && echo "    ${SAY_RUN:-k2} connect login                 # pair purchased *.${SAY_SITE:-k2.dev} subdomain"
 echo "  Automation fallback still works: K2_TUNNEL_TOKEN + K2_SUBDOMAIN env."
 fi
