@@ -30,13 +30,14 @@
 //! build with debug assertions stops at a question asked by a thread that
 //! holds the shared database's ([`lock_free`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use k2_core::session::SessionId;
 use k2_core::terminal::DaemonPtySession;
 
 use crate::session_lookup::LiveSession;
 use crate::session_origin::SessionOrigin;
+use crate::terminal_front::{self, Front};
 use crate::workspace_msg::MsgTarget;
 
 /// Why nothing is typed there.
@@ -49,6 +50,8 @@ pub(crate) enum No {
     Unknown,
     /// A command, and that session takes none from another workspace.
     Command,
+    /// The agent's AI program isn't running there ([`front_stop`]).
+    NoProgram,
 }
 
 /// The work a workspace's own process started.
@@ -62,6 +65,20 @@ struct Work {
 
 thread_local! {
     static WORK: RefCell<Option<Work>> = const { RefCell::new(None) };
+    static AT_THE_TERMINAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `f` for someone at the terminal's own door, which has asked for the
+/// right to type in this very terminal.
+pub(crate) fn at_the_terminal<R>(f: impl FnOnce() -> R) -> R {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            AT_THE_TERMINAL.set(self.0);
+        }
+    }
+    let _back = Back(AT_THE_TERMINAL.replace(true));
+    f()
 }
 
 /// Every question starts here: this thread holds no database lock.
@@ -154,6 +171,21 @@ pub(crate) fn may_type(ws: &str, session: &DaemonPtySession) -> Result<(), No> {
     Ok(())
 }
 
+/// Does no AI program read a message there ([`front_stop`])? The last
+/// question: who may type there, whether the agent is retired and whether its
+/// pane takes the message are answered first.
+pub(crate) fn no_program(session: &DaemonPtySession) -> bool {
+    front_stop(session, terminal_front::look).is_err()
+}
+
+/// [`may_type_now`] and then [`front_stop`], right before `bytes` are
+/// written: before the text and again before its Enter.
+pub(crate) fn may_write_now(session: &DaemonPtySession, bytes: &[u8]) -> Result<(), No> {
+    may_type_now(session)?;
+    // Ctrl-C and Esc alone say nothing.
+    if matches!(bytes, [0x03] | [0x1b]) { Ok(()) } else { front_stop(session, terminal_front::settled) }
+}
+
 /// [`may_type`] for the current work: always yes outside [`for_workspace`].
 pub(crate) fn may_type_now(session: &DaemonPtySession) -> Result<(), No> {
     let Some(work) = WORK.with(|w| w.borrow().clone()) else { return Ok(()) };
@@ -162,6 +194,35 @@ pub(crate) fn may_type_now(session: &DaemonPtySession) -> Result<(), No> {
         return Err(No::Command);
     }
     Ok(())
+}
+
+/// A message is for an agent's AI program. A session whose own program isn't
+/// a shell ends with that, and nothing is looked at. One that a shell started
+/// (or that has no command) can be left at the shell's prompt: then only
+/// somebody who may type in that terminal gets through. Where K5
+/// can't tell what runs there, messages go in.
+fn front_stop(session: &DaemonPtySession, look: impl FnOnce(&DaemonPtySession) -> Front) -> Result<(), No> {
+    let at_it = AT_THE_TERMINAL.get() && sender().is_none();
+    if !wraps_a_shell(session.program.as_deref(), &session.args) || at_it || person_may(session) || look(session) != Front::Prompt {
+        return Ok(());
+    }
+    Err(No::NoProgram)
+}
+
+/// The current request is a person's own, and that login may type in this
+/// terminal today: the owner and Admins, a Member by the terminal's own rule
+/// ([`crate::session_origin::member_may_type`]), a Voice & Chat login never.
+fn person_may(session: &DaemonPtySession) -> bool {
+    use k2_core::connect_users::{can_manage_users, role_for_user, Role};
+    let who = if sender().is_none() { crate::session_origin::request_opener() } else { None };
+    who.is_some_and(|w| match w.strip_prefix("login:") {
+        None => true,
+        Some(user) => match role_for_user(user) {
+            None | Some(Role::VoiceChat) => false,
+            Some(role) if can_manage_users(role) => true,
+            Some(_) => crate::session_origin::member_may_type(user, &session.session_id, session.program.as_deref()),
+        },
+    })
 }
 
 /// Why the current work may not even reach `target`, asked before a
@@ -395,7 +456,7 @@ const SHELLS: [&str; 26] = [
 ];
 
 /// Is `word` a shell's name, or the path of one?
-fn names_a_shell(word: &str) -> bool {
+pub(crate) fn names_a_shell(word: &str) -> bool {
     let name = word.trim().rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase();
     let name = [".exe", ".cmd", ".bat"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(&name);
     SHELLS.contains(&name)

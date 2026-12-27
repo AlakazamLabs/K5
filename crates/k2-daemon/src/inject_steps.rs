@@ -27,6 +27,8 @@ pub(crate) enum StepsEnd {
     TypedStalled { done: u32 },
     /// The session's terminal ended.
     PtyDied,
+    /// Nothing of the text went in: only a shell reads that terminal.
+    NoProgram,
 }
 
 /// What a run needs from its terminal.
@@ -130,6 +132,9 @@ pub(crate) fn run(actions: Vec<InjectAction>, text_at: Option<usize>, mut text_i
                         // Submitted already: an extra Return that didn't go
                         // in changes nothing.
                         StepsEnd::Delivered
+                    } else if e.kind() == io::ErrorKind::NotConnected {
+                        // Its program ended between the look and this key.
+                        if text_in { StepsEnd::TypedAtPrompt { done } } else { StepsEnd::NoProgram }
                     } else if e.kind() != io::ErrorKind::WouldBlock {
                         StepsEnd::PtyDied
                     } else if text_in {
@@ -230,6 +235,18 @@ mod tests {
         let mut t2 = Fake::open();
         assert_eq!(go(flow(BODY), &mut t2), StepsEnd::Delivered);
         assert_eq!(t2.got.windows(BODY.len()).filter(|w| *w == BODY).count(), 1);
+    }
+
+    /// Its program ended between the look and the key: before the text nothing
+    /// is in, and after it the text is, which its end says.
+    #[test]
+    fn a_program_that_ends_before_a_key_has_an_end_of_its_own() {
+        let mut t = Fake::refusing(0, io::ErrorKind::NotConnected);
+        assert_eq!(go(flow(BODY), &mut t), StepsEnd::NoProgram);
+        assert!(t.got.is_empty());
+        let mut t = Fake::refusing(1, io::ErrorKind::NotConnected);
+        assert_eq!(go(flow(BODY), &mut t), StepsEnd::TypedAtPrompt { done: 0 });
+        assert_eq!(t.got, BODY, "the text, and no Return");
     }
 
     #[test]

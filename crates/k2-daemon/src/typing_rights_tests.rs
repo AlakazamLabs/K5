@@ -428,7 +428,9 @@ fn the_write_itself_asks() {
         let r = for_workspace(Some(OWN), || live.write(m.as_bytes()));
         assert_eq!(r.is_ok(), ok, "{key}: {r:?}");
         assert_eq!(!f.on_screens(&m).is_empty(), ok, "{key}: {}", f.screen(key));
-        assert!(may_type_now(&live.0).is_ok(), "{key}: outside it nothing is asked");
+        if key != OWN_TAB && key != PEER_TAB {
+            assert!(may_type_now(&live.0).is_ok(), "{key}: outside it nothing is asked");
+        }
     }
     // A plain shell nobody's record calls a shell tab.
     let mut f = f;
@@ -877,7 +879,7 @@ const PLACES: &[(&str, &str, usize, Asks)] = &[
     ("providers.rs", "type_signal(", 1, Why("a signal: signal_target pins an agent's to its own main session and runs it inside for_workspace")),
     ("ptyd_adopt.rs", "deliver_bypassing(", 1, Why(PENDING)),
     ("ptyd_adopt.rs", "type_signal(", 1, Why(PENDING)),
-    ("session_lookup.rs", ".try_write(", 1, Here("typing_rights::may_type_now(&self.0)")),
+    ("session_lookup.rs", ".try_write(", 1, Here("typing_rights::may_write_now(&self.0, bytes)")),
     ("session_model.rs", "inject_cli_command(", 1, Why("a model change in the caller's own session (own_session)")),
     ("sessions_grid_ws.rs", ".try_write(", 1, Why(PERSON)),
     ("sew_chat/hub.rs", "deliver_live_with_via(", 1, Why("a Space's messages, to the agents that are in it")),
@@ -1077,4 +1079,320 @@ fn every_thread_start_on_a_messages_way_is_listed() {
         }
     }
     assert!(wrong.is_empty(), "a thread start on a message's way isn't listed as it is now:\n{}", wrong.join("\n"));
+}
+
+/// Every message ends in one write, and that one asks right before it: for
+/// the workspace, and whether a program reads there. The other places that
+/// write into a session themselves are the list's; a message has none.
+#[test]
+fn every_message_is_written_after_the_question() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let body = |file: &str, head: &str, end: &str| {
+        let src = code(&std::fs::read_to_string(root.join(file)).expect("a source file"));
+        let (_, rest) = src.split_once(head).unwrap_or_else(|| panic!("{file}: no `{head}`"));
+        rest.split_once(end).unwrap_or_else(|| panic!("{file}: `{head}` doesn't end")).0.to_string()
+    };
+    let write = body("session_lookup.rs", "pub fn write(&self, bytes: &[u8])", "\n    }\n");
+    let (before, _) = write.split_once(".try_write(").expect("it writes");
+    assert!(before.contains("if let Err(no) = crate::typing_rights::may_write_now(&self.0, bytes) {\n            return Err("), "it asks first:\n{write}");
+    let asks = body("typing_rights.rs", "fn may_write_now(", "\n}\n");
+    let (rights, reads) = (asks.find("may_type_now(session)?;"), asks.find("front_stop(session, "));
+    assert!(rights.is_some() && rights < reads, "it asks both, the sender's right first:\n{asks}");
+    let themselves: Vec<&str> = PLACES.iter().filter(|p| p.1 == ".try_write(").map(|p| p.0).collect();
+    let known = ["llm_accounts_runtime.rs", "person_wallet_runtime.rs", "session_lookup.rs", "sessions_grid_ws.rs", "sidecar_worktree.rs", "v1_sandboxes.rs"];
+    assert_eq!(themselves, known, "a message goes through `LiveSession::write`");
+}
+
+/// Who types where a program reads, where none does, and where it can't be
+/// told. The answer of the look is given here; `terminal_front_tests.rs` has
+/// the look itself.
+#[test]
+fn who_types_by_what_reads_the_terminal() {
+    use k2_core::connect_users as cu;
+    use k2_core::terminal::write_floor::with_credential;
+    let f = Fx::new();
+    let session = f.session(OWN_TAB);
+    let asked = |front: Front| front_stop(session, |_| front).is_ok();
+    let login = |name: &str, role: cu::Role, front: Front| {
+        let _ = cu::add_user(name, "password123");
+        cu::set_role(name, role).expect("role");
+        let token = cu::create_session(name);
+        with_credential(Some(token.as_str().into()), || asked(front))
+    };
+    for (front, everybody) in [(Front::Program, true), (Front::Between, true), (Front::CantTell, true), (Front::Prompt, false)] {
+        assert_eq!(for_workspace(Some(OWN), || asked(front)), everybody, "{front:?}: an agent");
+        assert_eq!(asked(front), everybody, "{front:?}: a sender without a login");
+        assert_eq!(login("mo", cu::Role::Member, front), everybody, "{front:?}: a Member, whose terminal it isn't");
+        assert_eq!(login("vic", cu::Role::VoiceChat, front), everybody, "{front:?}: a Voice & Chat login");
+        assert!(login("ada", cu::Role::Admin, front), "{front:?}: an Admin");
+        assert!(at_the_terminal(|| asked(front)), "{front:?}: at the terminal itself");
+        // Being let in at a terminal's door is nothing an agent brings along.
+        assert_eq!(for_workspace(Some(OWN), || at_the_terminal(|| asked(front))), everybody, "{front:?}: an agent there");
+    }
+    assert_eq!(front_stop(session, |_| Front::Prompt), Err(No::NoProgram));
+    // A session that is its program's own isn't looked at.
+    assert_eq!(front_stop(f.session(OWN), |_| panic!("looked at")), Ok(()));
+}
+
+/// A message that waits is never lost: without the agent's AI program it
+/// waits on, its record says why, and it goes in when a program runs again and
+/// has had time to start.
+#[test]
+fn a_waiting_message_waits_on_until_a_program_runs_there() {
+    let f = Fx::new();
+    let (id, m) = (k2_core::hire::deliveries::new_id(), mark());
+    hold_for_own_tab(&f, &id, &m, false);
+    let reason = || k2_core::hire::deliveries::get(&k2_core::db::shared().lock(), &id).and_then(|d| d.reason);
+    assert!(within(10, || reason().as_deref() == Some(k2_core::msg_hold::HELD_NO_PROGRAM)), "it says why it waits: {:?}", reason());
+    assert!(crate::held_messages::waits(&id), "it still waits");
+    assert_eq!(f.on_screens(&m), Vec::<String>::new());
+    f.session(OWN_TAB).try_write(b"cat\r".to_vec()).expect("a person starts a program");
+    assert!(!within(11, || !crate::held_messages::waits(&id)), "not while it may be starting: {}", f.screen(OWN_TAB));
+    assert!(within(30, || !crate::held_messages::waits(&id)), "it goes in");
+    assert!(f.shows(OWN_TAB, &m), "{}", f.screen(OWN_TAB));
+}
+
+/// A program that takes the place of the shell itself has the same time to
+/// start, whatever ran there before.
+#[test]
+fn a_program_in_the_shells_place_has_time_to_start_too() {
+    let f = Fx::new();
+    let sid = f.sid(OWN_TAB);
+    let reason = |id: &str| k2_core::hire::deliveries::get(&k2_core::db::shared().lock(), id).and_then(|d| d.reason);
+    let (id, m) = (k2_core::hire::deliveries::new_id(), mark());
+    crate::held_messages::testing::had_a_program(&sid);
+    hold_for_own_tab(&f, &id, &m, false);
+    assert!(within(10, || reason(&id).as_deref() == Some(k2_core::msg_hold::HELD_NO_PROGRAM)), "{:?}", reason(&id));
+    f.session(OWN_TAB).try_write(b"exec cat\r".to_vec()).expect("a person starts a program");
+    assert!(!within(18, || !crate::held_messages::waits(&id)), "too early in the shell's place: {}", f.screen(OWN_TAB));
+    assert!(within(30, || !crate::held_messages::waits(&id)), "it goes in");
+    assert!(f.shows(OWN_TAB, &m), "{}", f.screen(OWN_TAB));
+}
+
+/// A message that no program took within 24 hours is in the inbox.
+#[test]
+fn a_message_no_program_took_is_in_the_inbox_after_24_hours() {
+    let f = Fx::new();
+    let (id, m) = (k2_core::hire::deliveries::new_id(), mark());
+    hold_for_own_tab(&f, &id, &m, false);
+    in_the_inbox_after_24_hours(&f, &m);
+    assert!(!crate::held_messages::waits(&id));
+}
+
+/// A program that asks something as it starts gets nothing before that is
+/// answered.
+#[test]
+fn a_program_that_asks_at_its_start_gets_no_waiting_message() {
+    let f = Fx::new();
+    let (asks, got) = (f.dir.join("asks"), f.dir.join("got"));
+    let script = format!(
+        "#!/bin/sh\nsleep 3\nprintf 'Which one?\\n\\n→ 1. This one\\n  2. That one\\n'\nhead -c 1 > {}\nexec cat\n",
+        got.to_string_lossy()
+    );
+    k2_core::test_env::write_executable(&asks, &script);
+    let (id, m) = (k2_core::hire::deliveries::new_id(), mark());
+    hold_for_own_tab(&f, &id, &m, false);
+    let reason = || k2_core::hire::deliveries::get(&k2_core::db::shared().lock(), &id).and_then(|d| d.reason);
+    assert!(within(10, || reason().as_deref() == Some(k2_core::msg_hold::HELD_NO_PROGRAM)), "{:?}", reason());
+    f.session(OWN_TAB).try_write(format!("{}\r", asks.to_string_lossy()).into_bytes()).expect("a person starts it");
+    assert!(within(10, || f.screen(OWN_TAB).contains("2. That one")), "{}", f.screen(OWN_TAB));
+    // No program K5 knows draws it so.
+    assert_eq!(crate::prompt_gate::look(&live(&f.sid(OWN_TAB)).expect("live")).holds(), None);
+    let size = || std::fs::metadata(&got).map(|x| x.len()).unwrap_or_default();
+    assert!(!within(35, || size() > 0), "not one byte: {}", f.screen(OWN_TAB));
+    assert!(crate::held_messages::waits(&id), "it waits on");
+}
+
+/// A text that was typed when its program ended is never typed again: nobody
+/// can tell whether it was read. The inbox has it at once.
+#[test]
+fn a_typed_message_whose_program_ended_goes_to_the_inbox() {
+    let f = Fx::new();
+    let (id, m) = (k2_core::hire::deliveries::new_id(), mark());
+    hold_for_own_tab(&f, &id, &m, true);
+    let inbox = || k2_core::inbox::search(std::path::Path::new(&f.path("tr-own")), &m).len();
+    assert!(within(20, || inbox() == 1), "the inbox has it now");
+    assert!(within(5, || !crate::held_messages::waits(&id)), "it waits no longer");
+    let why = k2_core::hire::deliveries::get(&k2_core::db::shared().lock(), &id).and_then(|d| d.reason);
+    assert!(why.as_deref().is_some_and(|w| w.contains(k2_core::msg_hold::ENDED_AFTER_TYPING)), "its record says so: {why:?}");
+    assert_eq!(f.on_screens(&m), Vec::<String>::new());
+}
+
+/// A signal waits like a message, and nobody has to send it again.
+#[test]
+fn a_signal_without_a_program_waits_and_ends_in_the_inbox() {
+    let f = Fx::new();
+    let (live, m) = (live(&f.sid(OWN_TAB)).expect("live"), mark());
+    assert_eq!(crate::workspace_msg::type_signal(&live, &m), Ok(()));
+    assert_eq!(crate::held_messages::testing::count(&f.sid(OWN_TAB)), 1, "it waits");
+    assert_eq!(f.on_screens(&m), Vec::<String>::new());
+    in_the_inbox_after_24_hours(&f, &m);
+}
+
+/// Where the terminal shows another one inside it, K5 can't tell what runs
+/// there, and messages go in.
+#[test]
+fn an_agent_inside_tmux_gets_its_messages() {
+    let mut f = Fx::new();
+    let tmux = f.dir.join("tmux");
+    k2_core::test_env::write_executable(&tmux, "#!/bin/sh\nprintf 'THERE\\n'\nexec cat\n");
+    f.start_with("tr-tmux", "tr-own", &tmux.to_string_lossy(), &[], SessionOrigin::Agent);
+    assert!(f.shows("tr-tmux", "THERE"), "{}", f.screen("tr-tmux"));
+    assert_eq!(front_stop(f.session("tr-tmux"), |_| Front::CantTell), Ok(()));
+    let to = f.sid("tr-tmux");
+    // The workspace's main chat runs there.
+    f.sql(
+        "INSERT INTO workspace_sessions (id, project_id, active_terminal_id, harness, owner, status, created_at) VALUES (?1, ?1, ?2, 'claude', 'user', 'running', unixepoch())",
+        rusqlite::params![OWN, to],
+    );
+    for by in [Some(OWN), Some(PEER), None] {
+        let m = mark();
+        let v = f.msg(by, &to, &m, "");
+        assert_eq!(v["success"], true, "{by:?}: {v}");
+        assert!(f.shows("tr-tmux", &m), "{by:?}: {}", f.screen("tr-tmux"));
+    }
+    let m = mark();
+    let r = crate::hire_routes::deliver_recorded_federated(&to, &m, "ops::else.example", "f1").0;
+    assert!(r.success, "an agent on another server: {r:?}");
+    assert!(f.shows("tr-tmux", &m), "{}", f.screen("tr-tmux"));
+}
+
+/// Who may type in a terminal is answered first, in every way that leads
+/// there; whether a program runs there is asked after that. Nothing of a
+/// sender who may not type there waits for one.
+#[test]
+fn who_may_type_there_is_answered_first() {
+    use crate::held_messages::{Progress, Tried};
+    use crate::session_origin::with_member_delivery;
+    use crate::workspace_msg as w;
+    let f = Fx::new();
+    let (sid, m) = (f.sid(OWN_TAB), mark());
+    let live = live(&sid).expect("live");
+    let code = crate::v2_spawn::SHELL_TAB_NEEDS_ADMIN;
+    let tag = crate::pane_deliveries::Tag::new(k2_core::pane::origin::Origin::Unrecorded, k5_agent_link::DeliverySource::Msg);
+    // A Member, at a shell tab of somebody else.
+    let said = with_member_delivery(Some("mo".into()), || {
+        assert_eq!(w::type_signal(&live, &m), Err(code), "a signal");
+        assert_eq!(w::inject_cli_command(&live.session_id(), &m), Err(code), "a command");
+        assert_eq!(w::deliver_heartbeat_body(&live, &m, None, None, &tag).map(|_| ()), Err(code), "a heartbeat");
+        assert_eq!(w::type_message(&live, &m).reason.as_deref(), Some(code), "a message to the terminal");
+        assert_eq!(w::send_message_to_session(&sid, "mo", &m).reason.as_deref(), Some(code), "a message to the session");
+        assert_eq!(f.msg(None, &sid, &m, "")["reason"], code, "a message by its id");
+        let held = w::type_held(&live, &m, false, Progress::default(), None);
+        assert!(matches!(held, Tried::Never(_, crate::held_messages::SAY_NOT_ALLOWED)), "a message that waited");
+        w::type_message(&live, &m).hint.expect("a hint")
+    });
+    // An agent, at terminals that aren't its own to type in.
+    for (key, code) in [(OWN_TAB, "shell_tab"), (ELSE_TAB, "workspace_not_found")] {
+        let live = super::live(&f.sid(key)).expect("live");
+        assert_eq!(for_workspace(Some(OWN), || w::type_signal(&live, &m)), Err(code), "{key}");
+    }
+    assert_eq!(crate::held_messages::testing::count(&sid), 0, "nothing waits");
+    assert_eq!(f.on_screens(&m), Vec::<String>::new());
+    // A text that was typed already is answered the same way.
+    let id = k2_core::hire::deliveries::new_id();
+    with_member_delivery(Some("mo".into()), || hold_as(&f, &id, &m, true, Some(k2_core::msg_hold::ENDED_AFTER_TYPING)));
+    let why = || k2_core::hire::deliveries::get(&k2_core::db::shared().lock(), &id).and_then(|d| d.reason).unwrap_or_default();
+    assert!(within(20, || why().contains(&said)), "its record says so: {}", why());
+}
+
+/// A retired agent's answer comes before the look at its terminal, too.
+#[test]
+fn a_retired_agent_is_answered_first() {
+    use crate::held_messages::{Progress, Tried};
+    use crate::workspace_msg as w;
+    let f = Fx::new();
+    let (sid, m) = (f.sid(OWN_TAB), mark());
+    let live = live(&sid).expect("live");
+    let gone = k2_core::agent_retirement::Retirement {
+        project_id: OWN.into(),
+        retired_at: 1_764_115_200_000,
+        retired_by: "owner-token".into(),
+        door: "owner-token".into(),
+        note: String::new(),
+        successor: String::new(),
+    };
+    k2_core::agent_retirement::set(&k2_core::db::shared().lock(), &gone, &[]).expect("retire");
+    let code = k2_core::agent_retirement::REASON;
+    assert_eq!(w::type_signal(&live, &m), Err(code), "retired: a signal");
+    assert_eq!(w::inject_cli_command(&live.session_id(), &m), Err(code), "retired: a command");
+    assert_eq!(w::type_message(&live, &m).reason.as_deref(), Some(code), "retired: a message to the terminal");
+    assert_eq!(f.msg(None, &sid, &m, "")["reason"], code, "retired: a message by its id");
+    assert!(matches!(w::type_held(&live, &m, false, Progress::default(), None), Tried::Retired(_)), "retired: a message that waited");
+    assert_eq!(crate::held_messages::testing::count(&sid), 0, "retired: nothing waits");
+    assert_eq!(f.on_screens(&m), Vec::<String>::new());
+}
+
+/// What an agent's pane takes isn't typed, so nobody looks at the terminal
+/// behind it: not for a new message, and not for one that waited.
+#[test]
+fn an_agents_pane_takes_its_messages_whatever_its_terminal_shows() {
+    let f = Fx::new();
+    let (sid, id, m) = (f.sid(OWN_TAB), k2_core::hire::deliveries::new_id(), mark());
+    hold_for_own_tab(&f, &id, &m, false);
+    let reason = || k2_core::hire::deliveries::get(&k2_core::db::shared().lock(), &id).and_then(|d| d.reason);
+    assert!(within(10, || reason().as_deref() == Some(k2_core::msg_hold::HELD_NO_PROGRAM)), "{:?}", reason());
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let now = k2_core::pane::now_ms();
+        k2_core::pane::sessions::mint_claim_in(&conn, &sid, now).expect("claim");
+        conn.execute("UPDATE pane_sessions SET state = 'live', contract_version = 3, agent_ready_at = ?2 WHERE session_id = ?1", rusqlite::params![sid, now]).expect("live");
+        k2_core::pane::sessions::pty_cache::sync(&conn, &sid);
+    }
+    let queued = || -> i64 { k2_core::db::shared().lock().query_row("SELECT COUNT(*) FROM pane_commands WHERE session_id = ?1", [&sid], |r| r.get(0)).expect("count") };
+    assert!(within(40, || queued() == 1), "the pane has the one that waited: {:?}", reason());
+    let r = crate::workspace_msg::deliver_live(&sid, &mark(), "sales", "", false, Duration::from_secs(1));
+    assert!(r.pane.is_some(), "the pane answers: {r:?}");
+    assert_eq!(queued(), 2, "the pane has the new one");
+    assert_eq!(f.on_screens(&m), Vec::<String>::new());
+}
+
+fn within(secs: u64, mut ok: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < end {
+        if ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ok()
+}
+
+/// Message `id` waits for OWN's terminal without a program, with its record.
+/// `typed`: its text went in, and its Enter didn't.
+fn hold_for_own_tab(f: &Fx, id: &str, text: &str, typed: bool) {
+    hold_as(f, id, text, typed, None);
+}
+
+/// ... with the reason it waits for.
+fn hold_as(f: &Fx, id: &str, text: &str, typed: bool, why: Option<&str>) {
+    f.sql("INSERT INTO msg_deliveries (id, sender_label, via, target, delivered, state) VALUES (?1, 'ops', 'passport', 'tr-own', 0, 'pending')", [id]);
+    let held = crate::held_messages::hold(crate::held_messages::Hold {
+        session: &f.sid(OWN_TAB),
+        payload: text,
+        untrusted: false,
+        typed,
+        submit_only: false,
+        submit_from: 0,
+        address: None,
+        wake: false,
+        from: "ops",
+        via: "msg",
+        delivery_id: Some(id),
+        attempts: Some(1),
+        asks: true,
+        why,
+        known: false,
+    });
+    assert!(held.is_some(), "it waits");
+}
+
+fn in_the_inbox_after_24_hours(f: &Fx, text: &str) {
+    let inbox = || k2_core::inbox::search(std::path::Path::new(&f.path("tr-own")), text).len();
+    assert_eq!(inbox(), 0, "not before");
+    // Between two looks: one that is under way keeps its message for the moment.
+    crate::held_messages::testing::age(&f.sid(OWN_TAB), k2_core::msg_hold::HELD_MAX_AGE_MS + 1);
+    assert!(within(20, || inbox() == 1), "one item in the inbox");
+    assert_eq!(f.on_screens(text), Vec::<String>::new());
 }

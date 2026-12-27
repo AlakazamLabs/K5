@@ -140,6 +140,9 @@ pub enum MsgReason {
     /// hasn't answered since this daemon started). Nothing was written; a
     /// later try may go through.
     AgentStateUnreadable,
+    /// The agent's AI program isn't running in its terminal
+    /// ([`crate::typing_rights`]). Nothing was written.
+    NoAiProgram,
 }
 
 impl MsgReason {
@@ -161,6 +164,7 @@ impl MsgReason {
             Self::CommandNotAllowed => "command_not_allowed",
             Self::CommandTarget => "command_target",
             Self::AgentStateUnreadable => k2_core::agent_retirement::REASON_UNREADABLE,
+            Self::NoAiProgram => "ai_program_not_running",
         }
     }
 
@@ -202,6 +206,7 @@ impl MsgReason {
             Self::CommandNotAllowed => "To another workspace's agent, --command takes exactly /compact, /clear, /new or /loop, with the message (and --from) on one line. For anything else, send the message without --command and say in it what to run.",
             Self::CommandTarget => "--command goes to another workspace's main chat or a sidecar, and only one that runs an AI program. Name the agent (<agent> or <agent>/<sidecar>), or send the message without --command.",
             Self::AgentStateUnreadable => k2_core::agent_retirement::UNREADABLE_HINT,
+            Self::NoAiProgram => "The agent's AI program isn't running, so your message wasn't sent. An owner or admin can open its terminal and start it again.",
         }
     }
 
@@ -363,6 +368,8 @@ pub struct AtPrompt {
     known: bool,
     /// It should have started by now ([`crate::prompt_gate::Look::late`]).
     late: bool,
+    /// The agent's AI program isn't running there.
+    no_program: bool,
 }
 
 /// serde `skip_serializing_if` helper — keep `woke: false` out of the wire.
@@ -427,6 +434,7 @@ impl MsgResponse {
     /// kept only when a prompt stopped it.
     fn of_inject(live: &session_lookup::LiveSession, outcome: InjectOutcome, busy: Option<bool>, branch: &str, payload: &str, untrusted: bool) -> Self {
         let session = live.session_id().to_string();
+        let no_program = || crate::typing_rights::no_program(&live.0);
         match outcome {
             InjectOutcome::Delivered => {
                 let mut ok = Self::ok(session, branch);
@@ -448,7 +456,7 @@ impl MsgResponse {
             // the hold. Callers with a delivery tag use `from_pane` first.
             InjectOutcome::Pane(a) => Self::from_pane(&a, branch, &plain_tag(branch)),
             // 0357 off: the refusal as before 0.47.5, never held.
-            InjectOutcome::GateHold if !hold_on(live) => Self::fail(MsgReason::HitlGateOpen),
+            InjectOutcome::GateHold if !hold_on(live) && !no_program() => Self::fail(MsgReason::HitlGateOpen),
             // Held whatever the hold setting: its text is in, and only its
             // Return is owed (retried alone, never the text again).
             InjectOutcome::GateHold | InjectOutcome::TypedAtPrompt | InjectOutcome::TypedStalled(_) => {
@@ -469,6 +477,7 @@ impl MsgResponse {
                     cant_tell: outcome == InjectOutcome::GateHold && look.cant_tell(),
                     known: look.open.is_some() && crate::prompt_gate::proven(live),
                     late: outcome == InjectOutcome::GateHold && look.late,
+                    no_program: no_program(),
                 }));
                 f
             }
@@ -481,6 +490,10 @@ impl MsgResponse {
         let Some(p) = self.at_prompt.take() else { return self };
         let agent = agent_words(address);
         let cant_tell = p.cant_tell.then(|| k2_core::msg_hold::cant_tell(agent));
+        let ended = p.no_program.then_some(match p.typed {
+            true => (k2_core::msg_hold::ENDED_AFTER_TYPING, k2_core::msg_hold::ENDED_AFTER_TYPING_HINT),
+            false => (k2_core::msg_hold::HELD_NO_PROGRAM, k2_core::msg_hold::HELD_NO_PROGRAM_HINT),
+        });
         let held = crate::held_messages::hold(crate::held_messages::Hold {
             session: &p.session,
             payload: &p.payload,
@@ -495,15 +508,18 @@ impl MsgResponse {
             delivery_id,
             attempts: Some(i64::from(self.attempts)),
             asks: p.asks,
-            why: cant_tell.as_deref(),
+            why: ended.map(|(why, _)| why).or(cant_tell.as_deref()),
             known: p.known,
         });
-        let Some(asks) = held else { return self };
+        let Some(asks) = held else {
+            return if ended.is_some() { Self { attempts: self.attempts, ..Self::fail(MsgReason::NoAiProgram) } } else { self };
+        };
         let attempts = self.attempts;
         let mut ok = Self::ok(p.session, crate::held_messages::STATE);
         ok.attempts = attempts;
         ok.state = Some(crate::held_messages::STATE.to_string());
         let (why, hint) = match cant_tell {
+            _ if ended.is_some() => ended.map(|(why, hint)| (why.to_string(), hint.to_string())).unwrap_or_default(),
             Some(why) => (why, k2_core::msg_hold::cant_tell_hint(agent)),
             None => {
                 let (why, hint) = k2_core::msg_hold::why_held(asks);
@@ -1924,7 +1940,7 @@ impl crate::inject_steps::Terminal for LiveTerminal<'_> {
         self.live.write(bytes)
     }
     fn prompt_open(&mut self) -> bool {
-        self.check_prompt && crate::prompt_gate::open_prompt_in(self.live).is_some()
+        crate::typing_rights::no_program(&self.live.0) || self.check_prompt && crate::prompt_gate::open_prompt_in(self.live).is_some()
     }
     fn alive(&mut self) -> bool {
         self.live.is_child_alive()
@@ -1965,6 +1981,7 @@ fn outcome_of(end: crate::inject_steps::StepsEnd) -> InjectOutcome {
         StepsEnd::Stalled => InjectOutcome::Stalled,
         StepsEnd::TypedStalled { done } => InjectOutcome::TypedStalled(done),
         StepsEnd::PtyDied => InjectOutcome::PtyDied,
+        StepsEnd::NoProgram => InjectOutcome::NotAllowed(crate::typing_rights::No::NoProgram),
     }
 }
 
@@ -1973,6 +1990,8 @@ fn outcome_of(end: crate::inject_steps::StepsEnd) -> InjectOutcome {
 fn write_failed(e: &std::io::Error) -> MsgReason {
     if e.kind() == std::io::ErrorKind::WouldBlock {
         MsgReason::PtyStalled
+    } else if e.kind() == std::io::ErrorKind::NotConnected {
+        MsgReason::NoAiProgram
     } else {
         MsgReason::PtyDied
     }
@@ -1984,6 +2003,7 @@ fn not_allowed(no: crate::typing_rights::No) -> MsgReason {
     match no {
         No::ShellTab => MsgReason::ShellTab,
         No::Command => MsgReason::CommandTarget,
+        No::NoProgram => MsgReason::NoAiProgram,
         // As for a target nobody has: whether it exists isn't said.
         No::Unknown => MsgReason::WorkspaceNotFound,
     }
@@ -2008,11 +2028,18 @@ fn retired_stop(live: &session_lookup::LiveSession) -> Option<InjectOutcome> {
 }
 
 pub(crate) fn type_signal(live: &session_lookup::LiveSession, line: &str) -> Result<(), &'static str> {
+    if !crate::session_origin::member_may_deliver(&live.session_id(), live.0.program.as_deref()) {
+        return Err(MsgReason::ShellTabNeedsAdmin.code());
+    }
     match retired_stop(live) {
         Some(InjectOutcome::RetiredUnread) => return Err(MsgReason::AgentStateUnreadable.code()),
         Some(InjectOutcome::NotAllowed(no)) => return Err(not_allowed(no).code()),
         Some(_) => return Err(MsgReason::AgentRetired.code()),
         None => {}
+    }
+    // It waits like a message: nobody sends it again.
+    if crate::typing_rights::no_program(&live.0) {
+        return into_session(live, InjectOutcome::GateHold, line, "signal", "signal");
     }
     // 0357 off: as before 0.47.5, the line, 150 ms, Enter, with no look.
     if !hold_on(live) {
@@ -2036,6 +2063,8 @@ pub(crate) fn type_signal(live: &session_lookup::LiveSession, line: &str) -> Res
                 Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => InjectOutcome::MemberFloor,
                 // Its program isn't reading (the input budget is full).
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => InjectOutcome::Stalled,
+                // Its program ended this moment: the line waits.
+                Err(e) if e.kind() == std::io::ErrorKind::NotConnected => InjectOutcome::GateHold,
                 Err(_) => InjectOutcome::PtyDied,
                 Ok(()) => {
                     std::thread::sleep(Duration::from_millis(150));
@@ -2045,6 +2074,7 @@ pub(crate) fn type_signal(live: &session_lookup::LiveSession, line: &str) -> Res
                         match live.write(b"\r") {
                             Ok(()) => InjectOutcome::Delivered,
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => InjectOutcome::TypedStalled(0),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => InjectOutcome::TypedAtPrompt,
                             Err(_) => InjectOutcome::PtyDied,
                         }
                     }
@@ -2088,6 +2118,8 @@ fn settle_refused(live: &session_lookup::LiveSession, payload: &str, outcome: In
     });
     if held.success {
         InjectOutcome::Delivered
+    } else if held.reason.as_deref() == Some(MsgReason::NoAiProgram.code()) {
+        InjectOutcome::NotAllowed(crate::typing_rights::No::NoProgram)
     } else {
         outcome
     }
@@ -2100,17 +2132,14 @@ pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untru
     use crate::held_messages::Progress;
     use crate::held_messages::Tried;
     let session = live.session_id();
-    if !crate::session_origin::member_may_deliver(&session, live.0.program.as_deref()) {
-        return Tried::Never(MsgReason::ShellTabNeedsAdmin.hint().to_string(), crate::held_messages::SAY_NOT_ALLOWED);
-    }
-    if let Err(no) = crate::typing_rights::may_type_now(&live.0) {
-        return Tried::NotAllowed(not_allowed(no).hint());
-    }
-    if let Some(why) = crate::retire_guard::session_blocked(&live.0) {
-        return held_for_retired(why);
+    if let Some(stop) = held_stop(live) {
+        return stop;
     }
     let sid = session.to_string();
     let to_pane = || crate::pane_deliveries::route(&sid) != crate::pane_deliveries::Route::Typed;
+    if !to_pane() && crate::typing_rights::no_program(&live.0) {
+        return held_refused(crate::typing_rights::No::NoProgram, progress);
+    }
     // A pane shows no prompt to wait for.
     let lock = if to_pane() { lock_for(&session) } else { crate::session_preset::after_start(live, || lock_for(&session)) };
     let Some(guard) = lock.try_lock_for(INJECT_LOCK_TIMEOUT) else { return Tried::Later("the terminal is busy") };
@@ -2142,12 +2171,53 @@ pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untru
         // The typed lock path never routes to a pane (`inject_framed_locked_as`).
         InjectOutcome::Pane(_) => Tried::Later("the agent's pane took the session"),
         InjectOutcome::MemberFloor => Tried::Never(MsgReason::ShellTabNeedsAdmin.hint().to_string(), crate::held_messages::SAY_NOT_ALLOWED),
-        InjectOutcome::NotAllowed(no) => Tried::NotAllowed(not_allowed(no).hint()),
+        InjectOutcome::NotAllowed(no) => held_refused(no, progress),
         InjectOutcome::Retired => match crate::retire_guard::session_blocked(&live.0) {
             Some(why) => held_for_retired(why),
             None => Tried::Later("the agent isn't running"),
         },
         InjectOutcome::RetiredUnread => held_for_retired(crate::retire_guard::Blocked::Unreadable),
+    }
+}
+
+/// What answers a held message before anything is typed: its sender may not
+/// type there, or the agent is retired.
+pub(crate) fn held_stop(live: &session_lookup::LiveSession) -> Option<crate::held_messages::Tried> {
+    use crate::held_messages::Tried;
+    if !crate::session_origin::member_may_deliver(&live.session_id(), live.0.program.as_deref()) {
+        return Some(Tried::Never(MsgReason::ShellTabNeedsAdmin.hint().to_string(), crate::held_messages::SAY_NOT_ALLOWED));
+    }
+    if let Err(no) = crate::typing_rights::may_type_now(&live.0) {
+        return Some(Tried::NotAllowed(not_allowed(no).hint()));
+    }
+    crate::retire_guard::session_blocked(&live.0).map(held_for_retired)
+}
+
+/// The address a held message was sent to, or what answers it there, as
+/// [`held_stop`] does.
+pub(crate) fn held_target(to: &str) -> Result<MsgTarget, crate::held_messages::Tried> {
+    use crate::held_messages::Tried;
+    let Some(target) = resolve_msg_target(to) else {
+        return Err(Tried::Never(format!("the agent it was sent to ({to}) isn't there any more"), crate::held_messages::SAY_UNREACHABLE));
+    };
+    if let Some(no) = crate::typing_rights::target_stop(&target) {
+        return Err(Tried::NotAllowed(not_allowed(no).hint()));
+    }
+    if let Some(why) = retired_target(&target) {
+        return Err(held_for_retired(why));
+    }
+    Ok(target)
+}
+
+/// A held message that may not go in now: it waits on for an AI program that
+/// isn't running, unless its text was typed there (`progress`), and is
+/// answered where its sender may not type.
+fn held_refused(no: crate::typing_rights::No, progress: crate::held_messages::Progress) -> crate::held_messages::Tried {
+    use crate::held_messages::Tried;
+    match no {
+        crate::typing_rights::No::NoProgram if progress.typed || progress.submit_only => crate::held_messages::ended_after_typing(),
+        crate::typing_rights::No::NoProgram => Tried::NoProgram,
+        no => Tried::NotAllowed(not_allowed(no).hint()),
     }
 }
 
@@ -2171,17 +2241,11 @@ fn held_for_retired(why: crate::retire_guard::Blocked) -> crate::held_messages::
 /// takes it under that id, so `msg verify` follows it. Without one its text
 /// is the only copy (a late failure goes to the inbox).
 pub(crate) fn send_held(to: &str, payload: &str, untrusted: bool, wake: bool, delivery_id: Option<&str>) -> crate::held_messages::Tried {
-    use crate::held_messages::Tried;
     let from = Sender::Held { payload, untrusted };
-    let Some(target) = resolve_msg_target(to) else {
-        return Tried::Never(format!("the agent it was sent to ({to}) isn't there any more"), crate::held_messages::SAY_UNREACHABLE);
+    let target = match held_target(to) {
+        Ok(target) => target,
+        Err(stop) => return stop,
     };
-    if let Some(no) = crate::typing_rights::target_stop(&target) {
-        return Tried::NotAllowed(not_allowed(no).hint());
-    }
-    if let Some(why) = retired_target(&target) {
-        return held_for_retired(why);
-    }
     let tag = placed(held_tag(delivery_id), &target, to);
     let r = match &target {
         MsgTarget::WorkspaceCanonical { path } => attempt_delivery(path, "", from, "", wake, DEFAULT_WAKE_TIMEOUT, &tag),
@@ -2270,6 +2334,9 @@ fn inject_and_submit_with_timeout_as(
     if let Some(out) = pane_first(live, turn, lock_timeout, untrusted) {
         return out;
     }
+    if crate::typing_rights::no_program(&live.0) {
+        return InjectOutcome::NotAllowed(crate::typing_rights::No::NoProgram);
+    }
     let payload = turn.text;
     // D1/D2 — acquire the per-session lock on the RESOLVED live session,
     // bounded by the deadline so a stuck holder can't pin this waiter.
@@ -2344,6 +2411,9 @@ fn inject_and_submit_observed(
     if let Some(stop) = retired_stop(live) {
         return (stop, None);
     }
+    if crate::typing_rights::no_program(&live.0) {
+        return (InjectOutcome::NotAllowed(crate::typing_rights::No::NoProgram), None);
+    }
     let lock = crate::session_preset::after_start(live, || lock_for(&live.session_id()));
     let Some(_guard) = lock.try_lock_for(INJECT_LOCK_TIMEOUT) else {
         log_debug!(
@@ -2388,6 +2458,7 @@ fn submit_owed(live: &session_lookup::LiveSession, untrusted: bool, from: u32) -
         // (The text is in already, so a refusal is always after it.)
         StepsEnd::Stalled => Tried::LaterSubmitOnly("the terminal isn't reading its input", owed(from)),
         StepsEnd::PtyDied => Tried::Later("the agent's session ended"),
+        StepsEnd::NoProgram => crate::held_messages::ended_after_typing(),
     }
 }
 

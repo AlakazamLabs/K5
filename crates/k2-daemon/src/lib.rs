@@ -282,6 +282,7 @@ pub mod passport_routes;
 // An agent's own workspace basics.
 pub mod own_workspace_routes;
 pub(crate) mod signal_target;
+mod terminal_front;
 /// May this workspace's own process have something typed into that session?
 pub(crate) mod typing_rights;
 // Who chose how a workspace's agent runs (Steward M1, 2026-12-04).

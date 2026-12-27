@@ -899,6 +899,11 @@ pub(crate) fn trust_dialog_refusal() -> CliResponse {
 /// paste+Enter as a single event and swallow a trailing \r, so
 /// the split-write is load-bearing.
 pub fn handle_write(params: &HashMap<String, String>) -> CliResponse {
+    // The terminal's own door: its gates have let the caller type here.
+    crate::typing_rights::at_the_terminal(|| write_here(params))
+}
+
+fn write_here(params: &HashMap<String, String>) -> CliResponse {
     let id_str = match params.get("id") {
         Some(s) if !s.is_empty() => s.as_str(),
         _ => return CliResponse::bad_request("missing id param"),

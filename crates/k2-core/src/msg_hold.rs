@@ -38,6 +38,31 @@ pub const HELD_WHILE_STARTING: &str = "waiting for the agent to start";
 /// ... and it has taken longer than a CLI does to start.
 pub const HELD_NOT_STARTED: &str = "the agent still hasn't shown that it has started";
 
+/// Why a message waits when the agent's AI program has ended in its terminal.
+pub const HELD_NO_PROGRAM: &str = "the agent's AI program isn't running";
+
+/// ... and what its sender is told.
+pub const HELD_NO_PROGRAM_HINT: &str = concat!(
+    "the agent's AI program isn't running in its terminal, so the message wasn't sent yet; ",
+    product_name!(),
+    " delivers the message once it runs again, or puts it in the recipient's inbox after 24 hours. An owner or admin can open the terminal and start it. Don't send it again. `",
+    cli_name!(),
+    " msg show <id>` says where it is."
+);
+
+/// Why a message whose text was typed isn't typed again once that program
+/// has ended.
+pub const ENDED_AFTER_TYPING: &str = "the agent's AI program ended after it was typed in, so it may have been read already";
+
+/// ... and what its sender is told.
+pub const ENDED_AFTER_TYPING_HINT: &str = concat!(
+    "the agent's AI program ended after the message was typed in, so it may have been read already; ",
+    product_name!(),
+    " doesn't type it again and puts it in the recipient's inbox. Don't send it again. `",
+    cli_name!(),
+    " msg show <id>` says where it is."
+);
+
 /// Why a message waits, and what its sender is told. `asks`: a question is open
 /// there; otherwise the agent is still starting. The one place that words it:
 /// everything that shows a waiting message shows this.

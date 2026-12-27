@@ -82,6 +82,8 @@ const CUT_OFF: &str = concat!(
 const SAY_TOO_LONG: &str = "The agent didn't take it within 24 hours.";
 const SAY_SESSION_ENDED: &str = "The agent's session ended before its question was answered.";
 const SAY_CUT_OFF: &str = concat!(k2_core::product_name!(), " restarted while typing it in, so the agent may have it too.");
+/// Its text was typed, and then the program ended ([`msg_hold::ENDED_AFTER_TYPING`]).
+pub(crate) const SAY_ENDED: &str = "The agent's AI program ended after it was typed in, so the agent may have read it.";
 /// The agent it was sent to can't be reached ([`Tried::Never`]).
 pub(crate) const SAY_UNREACHABLE: &str = "The agent can't be reached.";
 /// ... by this login.
@@ -276,6 +278,10 @@ struct Item {
     /// ([`msg_hold::HELD_NOT_STARTED`]).
     #[serde(default)]
     late: bool,
+    /// The agent's AI program isn't running, and its row says so
+    /// ([`msg_hold::HELD_NO_PROGRAM`]).
+    #[serde(default)]
+    no_program: bool,
 }
 
 fn yes() -> bool {
@@ -365,6 +371,9 @@ struct Waiting {
     /// way to the inbox.
     busy: HashSet<String>,
     clear_since: HashMap<String, Instant>,
+    /// For what waits for a program: the group that has the terminal, since
+    /// when, and whether that is a program ([`runs_again`]).
+    front: HashMap<String, (Option<i32>, Instant, bool)>,
     /// What each session's activity row was told ([`tell_rows`]).
     on_rows: HashMap<String, (usize, i64)>,
     running: bool,
@@ -436,7 +445,9 @@ pub(crate) struct Hold<'a> {
 /// be kept), so its sender must not be told it is.
 pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
     let ctx = CONTEXT.with(|c| c.borrow().clone());
-    if refuses(&ctx, h.typed) {
+    let no_program = [msg_hold::HELD_NO_PROGRAM, msg_hold::ENDED_AFTER_TYPING].iter().any(|w| h.why == Some(*w));
+    // Its caller keeps the words: with the program gone, no Enter is owed.
+    if refuses(&ctx, h.typed && !no_program) {
         return None;
     }
     let first = waiting().entries.iter().find(|e| e.item.session == h.session && e.item.gave_up.is_none()).map(|e| e.item.asks);
@@ -481,6 +492,7 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
             known: h.known,
             first: SessionId::parse(h.session).is_some_and(|s| crate::prompt_gate::waits_for_its_first_turn(&s)),
             late: false,
+            no_program,
         },
         db,
         // One text, one home: a Postal message's stored file is its
@@ -525,6 +537,9 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
     {
         let mut w = waiting();
         w.clear_since.remove(h.session);
+        if no_program {
+            w.front.remove(h.session);
+        }
         // A text already in the input box is ahead of everything.
         let at = match h.typed {
             true => w.entries.iter().position(|e| e.item.session == h.session).unwrap_or(w.entries.len()),
@@ -551,13 +566,14 @@ fn note_asks(session: &str, asks: bool) {
         if w.busy.contains(session) {
             return;
         }
-        let due = |e: &&mut Entry| e.item.session == session && e.item.asks != asks && e.item.gave_up.is_none();
+        let due = |e: &&mut Entry| e.item.session == session && (e.item.asks != asks || e.item.no_program) && e.item.gave_up.is_none();
         w.entries
             .iter_mut()
             .filter(due)
             .map(|e| {
                 e.item.asks = asks;
                 e.item.late = false;
+                e.item.no_program = false;
                 e.clone()
             })
             .collect()
@@ -583,6 +599,20 @@ fn note_late(session: &str) {
             .collect()
     };
     changed.iter().for_each(|e| say_why(e, msg_hold::HELD_NOT_STARTED));
+}
+
+/// The agent's AI program has ended: what waits there says so, and goes on
+/// waiting ([`runs_again`]).
+fn note_no_program(session: &str) {
+    // The wait for a program begins with its own look.
+    waiting().front.remove(session);
+    let mut changed: Vec<Entry> = vec![];
+    for e in waiting().entries.iter_mut().filter(|e| e.item.session == session && e.item.gave_up.is_none()) {
+        if !std::mem::replace(&mut e.item.no_program, true) {
+            changed.push(e.clone());
+        }
+    }
+    changed.iter().for_each(|e| say_why(e, msg_hold::HELD_NO_PROGRAM));
 }
 
 /// Message `e`'s record and Thread message say `why` it waits.
@@ -673,6 +703,7 @@ fn run() {
             if w.entries.is_empty() && w.on_rows.is_empty() {
                 w.running = false;
                 w.clear_since.clear();
+                w.front.clear();
                 return;
             }
         }
@@ -792,6 +823,16 @@ fn may_go(e: &Entry) -> bool {
         return false;
     }
     let Some(live) = known.filter(|l| l.is_child_alive()) else { return true };
+    if e.item.no_program {
+        // Typed already: it is answered, not typed ([`type_in`]).
+        if e.item.typed || e.item.submit_only {
+            return true;
+        }
+        // What its pane takes doesn't wait for the terminal.
+        if crate::pane_deliveries::route(session) == crate::pane_deliveries::Route::Typed && !runs_again(session, &live) {
+            return false;
+        }
+    }
     // 0357 off: what waits goes in now, in order, as before 0.47.5.
     if !crate::workspace_msg::hold_on(&live) {
         return true;
@@ -819,6 +860,27 @@ fn may_go(e: &Entry) -> bool {
     }
     let since = *waiting().clear_since.entry(session.clone()).or_insert_with(Instant::now);
     since.elapsed() >= CLEAR_FOR
+}
+
+/// The agent's AI program had ended in `live`: is one there again, and ready?
+/// It has had the terminal for [`crate::prompt_gate::STARTS_WITHIN`] without a
+/// break, and asks nothing. Nothing is written for the look. The process list
+/// is read when the terminal changes hands, and after that once in that time.
+fn runs_again(session: &str, live: &crate::session_lookup::LiveSession) -> bool {
+    use crate::terminal_front::{group, look, Front};
+    let (now, has_it) = (Instant::now(), group(&live.0));
+    let before = waiting().front.get(session).copied().filter(|b| b.0 == has_it);
+    if before.is_some_and(|b| now.duration_since(b.1) < crate::prompt_gate::STARTS_WITHIN) {
+        return false;
+    }
+    let runs = look(&live.0) != Front::Prompt;
+    let screen = crate::prompt_gate::look(live);
+    let asks = screen.holds().is_some() || k2_core::activity::prompt_screen::menu_at_the_bottom(&screen.rows);
+    if runs && !asks && before.is_some_and(|b| b.2) {
+        return true;
+    }
+    waiting().front.insert(session.to_string(), (has_it, now, runs));
+    false
 }
 
 // ── Typing it in ──────────────────────────────────────────────────────
@@ -870,6 +932,8 @@ pub(crate) enum Tried {
     Open { session: Option<String>, progress: Progress },
     /// Not now (the terminal is busy, the agent isn't running).
     Later(&'static str),
+    /// Not now: the agent's AI program isn't running in its terminal.
+    NoProgram,
     /// Not now, but its text went in (a step after it was refused): the
     /// next try sends the owed steps only.
     LaterSubmitOnly(&'static str, Progress),
@@ -1005,6 +1069,12 @@ fn release(session: &str) {
                 put_off(&e.id, GONE_RETRY);
                 return;
             }
+            Tried::NoProgram => {
+                e.save(None);
+                put_off(&e.id, GONE_RETRY);
+                note_no_program(session);
+                return;
+            }
             Tried::LaterSubmitOnly(why, progress) => {
                 log_debug!("[held] {} is typed, its Return waits on: {why}", e.id);
                 if let Some(x) = waiting().entries.iter_mut().find(|x| x.id == e.id) {
@@ -1059,12 +1129,22 @@ fn sent_by(item: &Item) -> crate::typing_rights::SentBy {
 
 /// One try: the session it was held for, else the address it was sent to.
 fn type_in(item: &Item) -> Tried {
+    // Read by the program that has ended, or gone with it: nobody can tell.
+    let ended = item.no_program && (item.typed || item.submit_only);
     let live = SessionId::parse(&item.session).and_then(|s| crate::session_lookup::lookup_by_session_id(&s)).filter(|l| l.is_child_alive());
     match (live, item.address.as_deref()) {
+        (Some(live), _) if ended => workspace_msg::held_stop(&live).unwrap_or_else(ended_after_typing),
+        (None, Some(to)) if ended => workspace_msg::held_target(to).map_or_else(|stop| stop, |_| ended_after_typing()),
+        (None, None) if ended => ended_after_typing(),
         (Some(live), _) => workspace_msg::type_held(&live, &item.payload, item.untrusted, item.progress(), item.delivery_id.as_deref()),
         (None, Some(to)) => workspace_msg::send_held(to, &item.payload, item.untrusted, item.wake, item.delivery_id.as_deref()),
         (None, None) => Tried::Never(SESSION_ENDED.to_string(), SAY_SESSION_ENDED),
     }
+}
+
+/// The program ended after the text was typed: never typed again.
+pub(crate) fn ended_after_typing() -> Tried {
+    Tried::Never(msg_hold::ENDED_AFTER_TYPING.to_string(), SAY_ENDED)
 }
 
 /// What became of a message that waited for an agent when it was retired.
@@ -1536,6 +1616,13 @@ pub(crate) mod testing {
             e.not_before = None;
             w.entries.push(e);
         }
+    }
+
+    /// What has `session`'s terminal now has been a program for a while.
+    pub fn had_a_program(session: &str) {
+        let live = SessionId::parse(session).and_then(|s| crate::session_lookup::lookup_by_session_id(&s)).expect("live");
+        let since = Instant::now().checked_sub(crate::prompt_gate::STARTS_WITHIN * 2).expect("the clock");
+        waiting().front.insert(session.to_string(), (crate::terminal_front::group(&live.0), since, true));
     }
 
     /// Everything waiting for `session` was sent `by_ms` earlier.

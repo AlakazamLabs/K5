@@ -284,6 +284,7 @@ pub(super) fn held_tried(r: MsgResponse) -> crate::held_messages::Tried {
     match r.reason.as_deref() {
         Some("shell_tab") => Tried::NotAllowed(MsgReason::ShellTab.hint()),
         Some("command_target") => Tried::NotAllowed(MsgReason::CommandTarget.hint()),
+        Some("ai_program_not_running") => Tried::NoProgram,
         Some("workspace_not_found" | "no_agent_mode" | "main_chat_missing" | "folder_trust_denied" | "shell_tab_needs_admin") => {
             Tried::Never(format!("the agent can't be reached: {}", r.hint.or(r.reason).unwrap_or_default()), crate::held_messages::SAY_UNREACHABLE)
         }

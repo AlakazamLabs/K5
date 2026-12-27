@@ -18,7 +18,7 @@ pub(crate) enum Stopped {
 }
 
 impl MsgReason {
-    const ALL: [MsgReason; 16] = [
+    const ALL: [MsgReason; 17] = [
         Self::WorkspaceNotFound,
         Self::NoAgentMode,
         Self::SpawnFailed,
@@ -35,12 +35,13 @@ impl MsgReason {
         Self::CommandNotAllowed,
         Self::CommandTarget,
         Self::AgentStateUnreadable,
+        Self::NoAiProgram,
     ];
 
     /// No `_` here: a new reason has to answer it.
     fn stopped(self) -> Stopped {
         match self {
-            Self::SpawnFailed | Self::PtyStalled | Self::DormantNoWake | Self::HitlGateOpen | Self::AgentStateUnreadable => Stopped::ForNow,
+            Self::SpawnFailed | Self::PtyStalled | Self::DormantNoWake | Self::HitlGateOpen | Self::AgentStateUnreadable | Self::NoAiProgram => Stopped::ForNow,
             Self::WorkspaceNotFound
             | Self::NoAgentMode
             | Self::MainChatMissing

@@ -47,9 +47,14 @@ impl LiveSession {
             return Err(std::io::Error::other(why.error()));
         }
         // An agent's, a sidecar's or a shell tab's work types only where its
-        // workspace may; most ask before and say more.
-        if crate::typing_rights::may_type_now(&self.0).is_err() {
-            return Err(std::io::Error::other("this workspace may not type into that session"));
+        // workspace may, and a message only where an AI program reads it;
+        // most ask before and say more.
+        if let Err(no) = crate::typing_rights::may_write_now(&self.0, bytes) {
+            return Err(match no {
+                // A kind of its own ([`crate::inject_steps::run`]).
+                crate::typing_rights::No::NoProgram => std::io::Error::new(std::io::ErrorKind::NotConnected, "the agent's AI program isn't running there"),
+                _ => std::io::Error::other("this workspace may not type into that session"),
+            });
         }
         // What the session read last: reader content, unless these are
         // the open delivery's own bytes (`admin_agent::provenance`).
