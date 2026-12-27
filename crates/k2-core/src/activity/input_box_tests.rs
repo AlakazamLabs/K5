@@ -135,6 +135,107 @@ fn claudes_list_of_agents_under_its_box_is_no_doubt() {
     assert!(is_box("claude", &rows(&s)), "{:?}", read("claude", &rows(&s)));
 }
 
+/// The window sizes, and the words a task's name can have in common with a
+/// menu's key hints.
+const WINDOWS: &[(usize, usize)] = &[(200, 50), (120, 40), (80, 24), (80, 16), (60, 24), (45, 24), (80, 10)];
+const TASKS: &[&str] = &[
+    "Teach it to navigate the page",
+    "Tests: esc to cancel in dialogs",
+    "Make enter to select work",
+    "Wait for CI to continue",
+    "Ask to confirm the plan",
+    "Find how to select a server",
+    "Get the job to exit cleanly",
+    "Prepare to submit the letter",
+    "How to go back a version",
+    "Prepare to amend the commit",
+];
+
+/// Claude at work in a window, with `under` below its box and its mode.
+fn claude_with(under: &str, (w, h): (usize, usize)) -> Vec<String> {
+    let line = "─".repeat(w);
+    let s = format!("{}❯ do it\n\n⏺ Working on it.\n{line}\n❯\n{line}\n  ⏵⏵ bypass permissions on · ↓ to manage\n\n{under}", "output\n".repeat(50));
+    let all: Vec<String> = s.trim_end().lines().map(|r| r.chars().take(w).collect()).collect();
+    all[all.len().saturating_sub(h)..].to_vec()
+}
+
+/// `n` agents, one of which works on `task`.
+fn agents(n: usize, task: &str) -> String {
+    let list: String = (0..n).map(|i| format!("  ◯ general-purpose  {}\n", if i == n / 2 { task } else { "Read the files" })).collect();
+    format!("  ⏺ main\n{list}")
+}
+
+/// What an agent in Claude's list works on hides no input box, in any window
+/// that shows the box.
+#[test]
+fn an_agents_task_is_no_question() {
+    let mut seen = 0;
+    let mut wrong = Vec::new();
+    for task in TASKS {
+        for &size in WINDOWS {
+            for n in [1, 5, 20] {
+                let s = claude_with(&agents(n, task), size);
+                if s.iter().filter(|r| r.starts_with('─')).count() < 2 {
+                    continue;
+                }
+                seen += 1;
+                if !is_box("claude", &s) {
+                    wrong.push(format!("{n} agents, {size:?}, {task}: {:?}", read("claude", &s)));
+                }
+            }
+        }
+    }
+    assert!(seen > 120, "{seen}");
+    assert!(wrong.is_empty(), "{} of {seen}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Whatever asks goes on holding a message beside that list: the list opened
+/// as a panel, every question that was captured, and a menu whose choices look
+/// like agents.
+#[test]
+fn what_asks_beside_the_list_of_agents_still_holds() {
+    for &size in WINDOWS {
+        for task in TASKS {
+            // Opened, with its own key hints: under it, or beside `main`.
+            for hints in ["  ↑/↓ to navigate · enter to view · esc to go back", "  Enter to select · ↑/↓ to navigate · Esc to cancel"] {
+                let s = claude_with(&format!("{}{hints}", agents(5, task)), size);
+                assert!(!is_box("claude", &s), "{task}, {hints}, {size:?}");
+                // By a row with Claude's cursor above the hints, where there is room for one.
+                if s.iter().any(|r| r == "❯ do it") {
+                    assert_eq!(read("claude", &s), ScreenSays::Prompt, "{task}, {hints}, {size:?}");
+                }
+            }
+            let beside = agents(1, task).replace("  ⏺ main", "  ⏺ main  ↑/↓ to select");
+            assert!(!is_box("claude", &claude_with(&beside, size)), "{task}, {size:?}");
+        }
+        for (what, under) in [
+            ("a question over such rows", "  Which one goes on?\n\n  ⏺ main\n  ◯ general-purpose  Wait to continue"),
+            ("no agent called main", "  ⏺ demo\n  ◯ general-purpose  Wait to continue"),
+            ("only choices", "  ◯ general-purpose  Wait to continue\n  ◯ explore  Go on"),
+            ("choices, not agents", "  ⏺ main\n  ◯ Switch to continue\n  ◯ Stay"),
+            ("numbered choices", "  ⏺ main\n  ◯ 1. Go on  Press enter to continue\n  ◯ 2. Stop"),
+            ("a highlighted one", "  ⏺ main\n  ❯ ◯ general-purpose  Wait to continue"),
+            ("a question after the list", "  ⏺ main\n  ◯ general-purpose  Read\n\n  Do you want to continue?\n  ❯ Yes\n    No"),
+            ("another mark", "  ⏺ main\n  ▸ general-purpose  Wait to continue"),
+        ] {
+            let s = claude_with(under, size);
+            assert!(!is_box("claude", &s), "{what}, {size:?}:\n{}", s.join("\n"));
+        }
+    }
+    let mut seen = 0;
+    for (cli, what, name, s) in captured() {
+        if cli != "claude" || what == "ready" {
+            continue;
+        }
+        seen += 1;
+        let under = |n: usize| claude_with(&format!("{}\n{}", agents(n, TASKS[seen % TASKS.len()]), s.trim_end()), (200, 90));
+        for n in [1, 5] {
+            assert!(!is_box("claude", &under(n)), "{name} under {n} agents");
+        }
+    }
+    assert!(seen > 60, "{seen}");
+}
+
 /// Screens that only look like an input box.
 #[test]
 fn a_prompt_is_never_taken_for_an_input_box() {

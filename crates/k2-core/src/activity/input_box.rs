@@ -53,13 +53,32 @@ const CURSORS: &[char] = &['❯', '›', '>', '▸', '→'];
 ///
 /// Claude indents all it draws under its box by two: the status line, its
 /// mode, its agents. A question under an old box doesn't keep to that, or
-/// says how to answer.
+/// says how to answer. What an agent in its list works on says nothing: that
+/// can be "wait for the tests to continue" ([`listed`]).
 pub(super) fn claudes(rows: &[String]) -> Option<(usize, usize)> {
     let from = (1..rows.len()).rev().find(|&i| claudes_at(rows, i))?;
     let close = (from + 1..rows.len()).find(|&i| line(&rows[i]))?;
     let below = &rows[close + 1..];
     let indented = |r: &String| r.starts_with("  ") || r.trim().is_empty();
-    (keys_opened(below) || below.iter().all(|r| indented(r) && !answers(r))).then_some((from, close))
+    let agents = listed(below);
+    let quiet = |(i, r): (usize, &String)| indented(r) && (agents.contains(&i) || !answers(r));
+    (keys_opened(below) || below.iter().enumerate().all(quiet)).then_some((from, close))
+}
+
+/// The agents Claude Code lists `below` its box, by where and how it draws
+/// them: next after the row with its mode comes `⏺ main`, and right under that
+/// one row each: its mark, its name, two spaces, its task. Anything else ends
+/// the list or is none, and is read like any other row; in doubt a message
+/// waits.
+fn listed(below: &[String]) -> std::ops::Range<usize> {
+    let main = |r: &String| r.strip_prefix("  ⏺ main").is_some_and(|t| t.trim().is_empty() || t.starts_with("  "));
+    let placed = |i: usize| below[..i].iter().rfind(|r| !r.trim().is_empty()).is_some_and(|r| footer(r));
+    let Some(head) = (0..below.len()).find(|&i| main(&below[i])).filter(|&i| placed(i)) else { return 0..0 };
+    let one = |r: &&String| {
+        let named = r.strip_prefix("  ").and_then(|t| t.strip_prefix(['◯', '○', '◉', '⏺'])).and_then(|t| t.strip_prefix(' '));
+        named.and_then(|t| t.split_once("  ")).is_some_and(|(name, _)| !name.trim().is_empty() && !is_numbered(name))
+    };
+    head + 1..head + 1 + below[head + 1..].iter().take_while(one).count()
 }
 
 /// Is row `i` the first one of a box that Claude Code draws?
