@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/ci/vitest.sh's K2_VITEST_RERUN_ONE=1 (the release gates' vitest): exactly one red file
-# runs once more alone; green alone passes, loudly; red again, two red files, an unhandled error
-# beside the red file, or the switch off fail.
+# runs once more alone; green alone passes, loudly; red again, two red files, an error outside the
+# tests beside the red file, a killed run, or the switch off fail.
 # Offline: a stand-in bunx writes vitest's JSON result and counts its calls.
 set -euo pipefail
 unset K2_VITEST_RERUN_ONE || true
@@ -21,6 +21,7 @@ if [ -z "$out" ]; then exit "${ALONE:-1}"; fi
 { printf '{"testResults":['; sep=""
   for f in $FIRST; do printf '%s{"name":"%s/%s","status":"failed","assertionResults":[{"status":"failed","fullName":"t","failureMessages":["boom"]}]}' "$sep" "$PWD" "$f"; sep=","; done
   printf '%s{"name":"%s/src/green.test.ts","status":"passed","assertionResults":[]}]}' "$sep" "$PWD"; } > "$out"
+if [ -n "${KILLED:-}" ]; then exit 137; fi
 [ -z "$FIRST" ]
 SH
 chmod +x "$TMP/bin/bunx"
@@ -38,7 +39,15 @@ if [ $rc != 0 ] && [ "$calls" = 1 ] && ! grep -q 'run once more alone' <<<"$out"
 export UNHANDLED="Vitest caught 1 unhandled error during the test run."
 run 1 "src/a.test.ts" 0
 if [ $rc != 0 ] && [ "$calls" = 1 ] && grep -q 'an unhandled error, above' <<<"$out"; then ok "one red file and an unhandled error: fails, nothing run again"; else bad "one red and an unhandled error" "rc=$rc calls=$calls"; fi
+for line in "Unhandled Error" "     Errors  2 errors"; do
+  UNHANDLED="$line"; run 1 "src/a.test.ts" 0
+  if [ $rc != 0 ] && [ "$calls" = 1 ]; then ok "one red file and the line '$line': fails, nothing run again"; else bad "one red and '$line'" "rc=$rc calls=$calls"; fi
+done
 unset UNHANDLED
+export KILLED=1
+run 1 "src/a.test.ts" 0
+if [ $rc = 137 ] && [ "$calls" = 1 ] && grep -q "didn't end by itself" <<<"$out"; then ok "one red file in a killed run: fails, nothing run again"; else bad "a killed run" "rc=$rc calls=$calls"; fi
+unset KILLED
 run 0 "src/a.test.ts" 0
 if [ $rc != 0 ] && [ "$calls" = 1 ]; then ok "switch off (as in CI): one red file fails, nothing run again"; else bad "switch off" "rc=$rc calls=$calls"; fi
 run 1 "" 0

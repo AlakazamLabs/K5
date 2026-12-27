@@ -11,8 +11,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
-rc=0
-bunx vitest run --reporter=dot --reporter=json --outputFile.json="$T/result.json" "$@" 2>&1 | tee "$T/out" || rc=$?
+set +e
+bunx vitest run --reporter=dot --reporter=json --outputFile.json="$T/result.json" "$@" 2>&1 | tee "$T/out"
+st=("${PIPESTATUS[@]}")
+set -e
+rc="${st[0]}"
 [ "$rc" != 0 ] || exit 0
 echo ""
 python3 -I - "$T/result.json" "$PWD" <<'PY' || true
@@ -37,9 +40,13 @@ for r in rows:
 PY
 # K2_VITEST_RERUN_ONE=1 (the release gates only; off in CI): when exactly ONE
 # file failed, it runs once more alone. Green alone, the gate passes and says so.
-# An unhandled error fails the run too, and the result file doesn't have it, only
-# vitest's own lines do: then nothing runs again.
-if [ "${K2_VITEST_RERUN_ONE:-0}" = 1 ] && grep -qE 'Unhandled (Errors|Rejection|Source Errors)|caught [0-9]+ unhandled error' "$T/out"; then
+# Nothing runs again when the run ended with anything but vitest's own 1 (a
+# killed run may leave a result file with one red file in it), or when an error
+# outside the tests failed it too: the result file doesn't have those, only
+# vitest's own lines do.
+if [ "${K2_VITEST_RERUN_ONE:-0}" = 1 ] && [ "${st[*]}" != "1 0" ]; then
+    echo "vitest: the run didn't end by itself (exit ${st[*]}): nothing is run once more, the gate fails"
+elif [ "${K2_VITEST_RERUN_ONE:-0}" = 1 ] && grep -qE 'Unhandled (Source )?Error|Unhandled Rejection|caught [0-9]+ unhandled error|^ *(Type )?Errors +[0-9]+ error' "$T/out"; then
     echo "vitest: an unhandled error, above: nothing is run once more, the gate fails"
 elif [ "${K2_VITEST_RERUN_ONE:-0}" = 1 ]; then
     one="$(python3 -I -c 'import json, os, sys
