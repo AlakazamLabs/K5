@@ -125,7 +125,7 @@ describe('Key Bindings: names', () => {
       expect(n[0]).toBe(n[0].toUpperCase())
       // Sentence case: after the first word, only names of K2's own pages and views are capitalised.
       // Home and Server are also the top bar's two modes.
-      const proper = new Set(['My', 'Home', 'Server', 'Agents', 'Projects', 'Tickets', 'Wiki', 'Settings', 'Org', 'Chart', 'Thread'])
+      const proper = new Set(['My', 'Home', 'Server', 'Agents', 'Projects', 'Tickets', 'Wiki', 'Settings', 'Org', 'Chart', 'Thread', 'App', 'Bar'])
       for (const w of n.split(' ').slice(1)) if (/^[A-Z]/.test(w)) expect(proper.has(w), `${n}: ${w}`).toBe(true)
     }
     expect(new Set(names).size).toBe(names.length)

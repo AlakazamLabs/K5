@@ -10,7 +10,17 @@ import { describe, expect, it } from 'vitest'
 const src = readFileSync(join(__dirname, 'DesktopDock.tsx'), 'utf8')
 const buttons = src.split('<button').slice(1).map((b) => b.slice(0, b.indexOf('>\n')))
 
-describe('the dock says what its buttons do', () => {
+describe('the bar says what it is and what its buttons do', () => {
+  it('guard: people read "App Bar", never "dock": in the bar, its menus and the shortcut', () => {
+    const hotkey = readFileSync(join(__dirname, '../../../shared/hotkeys.ts'), 'utf8').match(/toggleDesktopDock', label: '([^']+)'/)?.[1]
+    const row = readFileSync(join(__dirname, '../Settings/sections/KeybindingsSection.tsx'), 'utf8').match(/toggleDesktopDock: \{ name: '([^']+)'/)?.[1]
+    expect([hotkey, row]).toEqual(['Show or Hide the App Bar', 'Show or hide the App Bar'])
+    expect(src).toContain('aria-label="App Bar"')
+    const words = [...src.matchAll(/(?:label|title|aria-label)[:=]\s*\{?(?:tip\()?['"`]([^'"`]+)['"`]/g)].map((m) => m[1])
+    expect(words.length).toBeGreaterThan(3)
+    expect(words.filter((w) => /dock/i.test(w))).toEqual([])
+  })
+
   it('guard: every dock button has an accessible name and a hover tip', () => {
     const dock = buttons.filter((b) => b.includes('data-dock-item'))
     expect(dock.length).toBeGreaterThanOrEqual(2)

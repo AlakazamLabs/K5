@@ -278,7 +278,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
   return (
     <nav
       ref={dockRef as RefObject<HTMLElement>}
-      aria-label="Dock"
+      aria-label="App Bar"
       data-desktop-dock=""
       data-dock-state={shown ? 'shown' : 'hidden'}
       data-dock-motion={motion}
