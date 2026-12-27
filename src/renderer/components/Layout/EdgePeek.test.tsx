@@ -275,6 +275,22 @@ describe('EdgePeek: opening', () => {
     expect(box()).not.toBeNull()
   })
 
+  it('guard: the line lies on the page itself, inside nothing that cuts off what spills out of it (the room\'s row starts at the window inset)', () => {
+    names.value = 'website'
+    peek()
+    const line = document.querySelector('[data-edge-peek-line]') as HTMLElement
+    expect(line).not.toBeNull()
+    expect(line.parentElement).toBe(document.body)
+    expect(line.closest('[data-rail-hidden], [data-edge-peek]')).toBeNull()
+    expect(line.style.zIndex).toBe(String(EDGE_PEEK_Z))
+    // Gone with the peek: slid out, and when the peek goes.
+    move(300)
+    move(4)
+    wait(EDGE_DWELL_MS)
+    expect(box()).not.toBeNull()
+    expect(document.querySelector('[data-edge-peek-line]')).toBeNull()
+  })
+
   it('guard: a band it cannot measure leaves the zone at its CSS place (full height), never at a height of 0', () => {
     names.value = 'website'
     boxes.slot = { left: 0, top: 0, width: 0, height: 0 }

@@ -29,6 +29,7 @@
 // (lib/app-zoom.ts), so the app zoom never moves the zone off its place.
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { EDGE_PEEK_Z, EDGE_ZONE_WIDTH_PX, EdgePeekController, edgeZoneLeft, type EdgePlace } from './edge-peek'
 import { needsYouTip, useNeedsYouNames } from './edge-peek-needs-you'
 import { PeekBox } from './EdgePeekBox'
@@ -328,7 +329,13 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
   const handleTop = band ? { top: band.top + band.height / 2 } : undefined
   return (
     <>
-      {names && !mounted ? <span aria-hidden="true" data-edge-peek-line="" style={rowBox} /> : null}
+      {/* On the page itself, not in the room's row: the line stands at the
+          window's very edge, in Glass's window inset, which the row (it cuts
+          off what spills out of it) would clip once its slot has a layer of
+          its own. Gone with the peek (Settings, Zen, Overview, slid out). */}
+      {names && !mounted && typeof document !== 'undefined'
+        ? createPortal(<span aria-hidden="true" data-edge-peek-line="" style={{ ...rowBox, zIndex: EDGE_PEEK_Z }} />, document.body)
+        : null}
       <div
         ref={zoneRef}
         data-edge-peek-zone=""
