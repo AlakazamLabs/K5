@@ -3,13 +3,17 @@
 // every `doc_cores_changed`), flip one core or several behind one switch,
 // ask before turning off while files are open live, and say what a flip did.
 // The caller passes the scope: Settings the window's server, the + panel its
-// room's.
+// room's. The window's scope is one object whose server changes in place, so
+// everything here belongs to one login on one server: after a switch, or once
+// someone else signs in there, nothing of the last one is kept, a late answer
+// is dropped, and a question asked before writes nothing after.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ServerScope } from '@/kessel/server-scope'
 import { onDocCoresChanged } from '@/stores/session-events'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { isHostSwitchedError } from '@/lib/daemon-cli'
+import { onSignInMark, signInMark } from '@/lib/press'
 import {
   fetchDocCores,
   plainCore,
@@ -66,23 +70,42 @@ export interface DocCoreSwitches {
   flipGroup: (ids: readonly string[], sentence: string) => Promise<FlipResult>
 }
 
-/** `enabled: false` (a server without the cores) reads nothing and listens
+/** Which server, and where its sign-ins stand (`signInMark`, the one place
+ *  that knows them, pinned servers too): another server, a sign-out, or a
+ *  person's own new sign-in, even the same person's (their role may be
+ *  another now), each read again. A token refreshed for the same person
+ *  changes nothing. */
+const shownFor = (scope: ServerScope): string => signInMark(scope)
+
+/** `listenOn`: the scope whose events say a switch changed, when it isn't
+ *  `scope` itself (a scope pinned to the window's own server reads there,
+ *  but that server's events come to the window's own scope).
+ *  `enabled: false` (a server without the cores) reads nothing and listens
  *  to nothing. */
-export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean } = {}): DocCoreSwitches {
+export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean; listenOn?: ServerScope } = {}): DocCoreSwitches {
   const enabled = opts.enabled !== false
-  const [data, setData] = useState<DocCores | null>(null)
-  const [loadError, setLoadError] = useState<unknown>(null)
-  const [busy, setBusy] = useState<string | null>(null)
+  const listenOn = opts.listenOn ?? scope
+  const login = useSyncExternalStore(onSignInMark, () => shownFor(scope))
+  /** The last read, and the login it was for. */
+  const [read, setRead] = useState<{ of: string; data: DocCores | null; error: unknown } | null>(null)
+  const [writing, setWriting] = useState<{ of: string; key: string } | null>(null)
   const [retrying, setRetrying] = useState(false)
+  const shown = enabled && read?.of === login ? read : null
+  const data = shown?.data ?? null
+  const loadError = shown?.error ?? null
+  const busy = writing && writing.of === login ? writing.key : null
+  const request = useRef(0)
 
   const load = useCallback(async () => {
+    const mine = ++request.current
+    const of = shownFor(scope)
     try {
-      setData(await fetchDocCores(scope))
-      setLoadError(null)
+      const data = await fetchDocCores(scope)
+      if (mine === request.current) setRead({ of, data, error: null })
     } catch (err) {
       // The window switched servers mid-read: the next server's read lands.
-      if (isHostSwitchedError(err)) return
-      setLoadError(err ?? new Error('unknown'))
+      if (mine !== request.current || isHostSwitchedError(err)) return
+      setRead((was) => ({ of, data: was?.of === of ? was.data : null, error: err ?? new Error('unknown') }))
     }
   }, [scope])
 
@@ -92,33 +115,41 @@ export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean
   }, [load])
 
   useEffect(() => {
-    if (enabled) void load()
-  }, [enabled, load])
+    if (!enabled) return
+    void load()
+    return () => {
+      request.current++
+      setRead(null)
+    }
+  }, [enabled, login, load])
 
   // Another person (or `k5 doc cores`) flipped a core or a type on this server.
-  useEffect(() => (enabled ? onDocCoresChanged(scope, () => void load()) : undefined), [enabled, scope, load])
+  useEffect(() => (enabled ? onDocCoresChanged(listenOn, () => void load()) : undefined), [enabled, listenOn, load])
 
   const write = useCallback(
     async (key: string, run: () => Promise<DocCoresReport | null | void>): Promise<FlipResult> => {
-      setBusy(key)
+      const mine = { of: shownFor(scope), key }
+      setWriting(mine)
       let out: FlipResult = { ok: true }
       try {
         out = { ok: true, report: (await run()) ?? null }
       } catch (err) {
         out = { ok: false, cancelled: false, err }
       } finally {
-        setBusy(null)
+        setWriting((now) => (now === mine ? null : now))
       }
-      await load()
+      // Another server or login by now: its own read is on its way.
+      if (shownFor(scope) === mine.of) await load()
       return out
     },
-    [load],
+    [load, scope],
   )
 
   const flipCores = useCallback(
     async (cores: DocCore[], key: string, title: string): Promise<FlipResult> => {
       if (!data?.canChange || busy || cores.length === 0) return { ok: false, cancelled: true }
       const next = !groupOn(cores)
+      const asked = shownFor(scope)
       const open = sumOpen(cores.map((c) => c.open))
       if (!next && open.files > 0) {
         const yes = await useConfirmDialogStore.getState().confirm({
@@ -127,7 +158,7 @@ export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean
           confirmLabel: 'Turn off',
           destructive: true,
         })
-        if (!yes) return { ok: false, cancelled: true }
+        if (!yes || shownFor(scope) !== asked) return { ok: false, cancelled: true }
       }
       return write(key, () =>
         setDocCores(

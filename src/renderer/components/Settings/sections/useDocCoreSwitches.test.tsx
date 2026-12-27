@@ -14,9 +14,11 @@ type Json = Record<string, unknown>
 const h = vi.hoisted(() => ({
   cores: null as unknown,
   gets: [] as string[],
-  posts: [] as Array<{ route: string; body: unknown }>,
+  posts: [] as Array<{ route: string; body: unknown; server?: string }>,
   postError: null as Error | null,
   report: null as unknown,
+  /** Set: each read waits here, with the server it went to. */
+  waiting: null as null | Array<{ server: string; answer: (v: unknown) => void; fail: (e: Error) => void }>,
 }))
 
 const events = vi.hoisted(() => ({ handlers: new Set<(e: unknown) => void>() }))
@@ -31,12 +33,13 @@ vi.mock('@/lib/daemon-cli', async (orig) => {
   const { primaryOnly } = await import('@/test-utils/scope')
   return {
     ...(await orig<typeof import('@/lib/daemon-cli')>()),
-    daemonCliGet: primaryOnly(async (route: string) => {
+    daemonCliGet: vi.fn(async (_scope: unknown, route: string) => {
       h.gets.push(route)
+      if (h.waiting) return new Promise((answer, fail) => h.waiting!.push({ server: primaryScope().connectionKey, answer, fail }))
       return h.cores
     }),
     daemonCliPost: primaryOnly(async (route: string, body: unknown) => {
-      h.posts.push({ route, body })
+      h.posts.push({ route, body, server: primaryScope().connectionKey })
       if (h.postError) throw h.postError
       return h.report
     }),
@@ -53,7 +56,9 @@ vi.mock('@/stores/session-events', async (orig) => ({
 
 import ConfirmDialog from '@/components/ConfirmDialog/ConfirmDialog'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
-import { primaryScope } from '@/kessel/server-scope'
+import { homeHostKey } from '@/lib/host-key'
+import { primaryScope, scopeForHost } from '@/kessel/server-scope'
+import { useConnectHostStore, type ActiveHost } from '@/stores/connect-host'
 import { ActionNote } from './ActionNote'
 import { turnOffMessage } from './multiplayer-cores-api'
 import { coreFlipLines, groupOn, useDocCoreSwitches, useFlipNote, type DocCoreSwitches, type FlipResult } from './useDocCoreSwitches'
@@ -89,6 +94,8 @@ beforeEach(() => {
   h.postError = null
   h.report = { multiplayerCoresReport: { changed: [], closed: 0, written: 0, failed: [], paths: [] } }
   events.handlers.clear()
+  h.waiting = null
+  useConnectHostStore.setState({ activeHost: 'local', hosts: [], sessionEpoch: 0 })
 })
 
 afterEach(() => {
@@ -175,7 +182,7 @@ describe('useDocCoreSwitches', () => {
       await r.current.flipGroup(['cad', 'blend', 'fab'], 'CAD and 3D files')
     })
     // Not all on, so the click turns them all on, in one write.
-    expect(h.posts).toEqual([{ route: 'settings/update', body: { multiplayerCores: { cad: true, blend: true, fab: true } } }])
+    expect(h.posts).toMatchObject([{ route: 'settings/update', body: { multiplayerCores: { cad: true, blend: true, fab: true } } }])
     expect(groupOn([group[0], group[2]])).toBe(true)
   })
 
@@ -199,7 +206,7 @@ describe('useDocCoreSwitches', () => {
     await act(async () => {
       await out
     })
-    expect(h.posts).toEqual([{ route: 'settings/update', body: { multiplayerCores: { cad: false, blend: false, fab: false } } }])
+    expect(h.posts).toMatchObject([{ route: 'settings/update', body: { multiplayerCores: { cad: false, blend: false, fab: false } } }])
   })
 
   it('guard: keeps what the write did from the answer', async () => {
@@ -229,5 +236,243 @@ describe('useDocCoreSwitches', () => {
         paths: ['a.md', 'b.md'],
       },
     })
+  })
+})
+
+describe('guard: the window switches servers (its scope is one object that changes in place)', () => {
+  const host = (id: string): ActiveHost => ({ id, label: id, hostname: '127.0.0.1', port: id.charCodeAt(0) - 96, token: '' }) as unknown as ActiveHost
+  const go = (to: ActiveHost): void => act(() => useConnectHostStore.setState({ activeHost: to }))
+  const ids = (r: { current: DocCoreSwitches }): string[] | null => r.current.data?.cores.map((c) => c.id) ?? null
+  const settle = async (run: () => void): Promise<void> => act(async () => run())
+  const open = { files: 1, participants: 1, paths: ['a.md'] }
+
+  it('nothing of the first server shows on the second, from the first moment; then its own cores do', async () => {
+    h.cores = answer([core('markdown', { open })], { canChange: true })
+    const r = await mountHook()
+    h.waiting = []
+    go(host('b'))
+    expect([r.current.data, r.current.loadError]).toEqual([null, null])
+    expect(h.waiting).toHaveLength(1)
+    await settle(() => h.waiting![0].answer(answer([core('text')], { canChange: false })))
+    expect([ids(r), r.current.data?.canChange]).toEqual([['text'], false])
+  })
+
+  it('switched while a read is on its way, the answers in the wrong order: the shown server’s stays', async () => {
+    h.waiting = []
+    const { result: r } = renderHook(() => useDocCoreSwitches(primaryScope()))
+    go(host('b'))
+    expect(h.waiting.map((w) => w.server)).toHaveLength(2)
+    await settle(() => h.waiting![1].answer(answer([core('text')])))
+    expect(ids(r)).toEqual(['text'])
+    await settle(() => h.waiting![0].answer(answer([core('markdown')])))
+    expect(ids(r)).toEqual(['text'])
+    // A late failure of the first says nothing about the second either.
+    go(host('c'))
+    go(host('b'))
+    await settle(() => h.waiting![3].answer(answer([core('text')])))
+    await settle(() => h.waiting![2].fail(new Error('c is down')))
+    expect([ids(r), r.current.loadError]).toEqual([['text'], null])
+  })
+
+  it('two reads of one server: the older answer never replaces the newer', async () => {
+    h.waiting = []
+    const { result: r } = renderHook(() => useDocCoreSwitches(primaryScope()))
+    act(() => void r.current.load())
+    await settle(() => h.waiting![1].answer(answer([core('markdown', { on: true })])))
+    await settle(() => h.waiting![0].answer(answer([core('markdown', { on: false })])))
+    expect(r.current.data?.cores[0].on).toBe(true)
+  })
+
+  it('the second server can’t be read: its error shows, not the first one’s cores; a failed refresh keeps its own', async () => {
+    const r = await mountHook()
+    h.waiting = []
+    go(host('b'))
+    await settle(() => h.waiting![0].fail(new Error('down')))
+    expect([r.current.data, (r.current.loadError as Error).message]).toEqual([null, 'down'])
+    act(() => r.current.retry())
+    await settle(() => h.waiting![1].answer(answer([core('text')])))
+    expect([ids(r), r.current.loadError]).toEqual([['text'], null])
+    act(() => void r.current.load())
+    await settle(() => h.waiting![2].fail(new Error('down again')))
+    expect([ids(r), (r.current.loadError as Error).message]).toEqual([['text'], 'down again'])
+  })
+
+  it('switched off, it shows nothing, and an answer still on its way changes nothing', async () => {
+    h.waiting = []
+    const view = renderHook(({ enabled }) => useDocCoreSwitches(primaryScope(), { enabled }), { initialProps: { enabled: true } })
+    await settle(() => h.waiting![0].answer(answer([core('markdown')])))
+    act(() => void view.result.current.load())
+    view.rerender({ enabled: false })
+    expect(view.result.current.data).toBeNull()
+    await settle(() => h.waiting![1].answer(answer([core('text')])))
+    expect(view.result.current.data).toBeNull()
+  })
+
+  it('a "Turn off?" asked about the first server writes nothing to the second', async () => {
+    h.cores = answer([core('markdown', { view: 'live', on: true, open })])
+    render(<ConfirmDialog />)
+    const r = await mountHook()
+    let out: Promise<FlipResult> | null = null
+    act(() => {
+      out = r.current.flip(r.current.data!.cores[0])
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off' })).toBeTruthy())
+    go(host('b'))
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+    await expect(out!).resolves.toEqual({ ok: false, cancelled: true })
+    expect(h.posts).toEqual([])
+  })
+
+  it('a write still running on the first server doesn’t hold the second one’s switches', async () => {
+    const r = await mountHook()
+    let land = (): void => {}
+    act(() => void r.current.write('save-immediately', () => new Promise<void>((y) => (land = y))))
+    expect(r.current.busy).toBe('save-immediately')
+    go(host('b'))
+    expect(r.current.busy).toBeNull()
+    await settle(() => land())
+    expect(r.current.busy).toBeNull()
+  })
+
+  const signedIn = (username: string, token: string, id = 'b'): ActiveHost => ({ ...(host(id) as object), username, token }) as unknown as ActiveHost
+  const canChange = (r: { current: DocCoreSwitches }): boolean | null => r.current.data?.canChange ?? null
+
+  it('another person signs in on the same server: what the last one could change is gone at once, then theirs shows', async () => {
+    act(() => useConnectHostStore.setState({ activeHost: signedIn('ana', 't1') }))
+    h.cores = answer([core('markdown')], { canChange: true })
+    const r = await mountHook()
+    expect(canChange(r)).toBe(true)
+    h.waiting = []
+    go(signedIn('ben', 't2'))
+    expect(r.current.data).toBeNull()
+    await settle(() => h.waiting![0].answer(answer([core('markdown')], { canChange: false })))
+    expect(canChange(r)).toBe(false)
+  })
+
+  it('signed out, then someone else signs in, with the first one’s read still on its way: it is dropped', async () => {
+    act(() => useConnectHostStore.setState({ activeHost: signedIn('ana', 't1') }))
+    h.waiting = []
+    const { result: r } = renderHook(() => useDocCoreSwitches(primaryScope()))
+    go(signedIn('ana', ''))
+    go(signedIn('ben', 't2'))
+    expect(h.waiting.length).toBeGreaterThan(1)
+    await settle(() => h.waiting!.at(-1)!.answer(answer([core('markdown')], { canChange: false })))
+    await settle(() => h.waiting![0].answer(answer([core('markdown')], { canChange: true })))
+    expect(canChange(r)).toBe(false)
+  })
+
+  it('the same person signs in again (a new role counts): read again; a refreshed token isn’t a new login', async () => {
+    act(() => useConnectHostStore.setState({ activeHost: signedIn('ana', 't1'), sessionEpoch: 4 }))
+    const r = await mountHook()
+    const before = h.gets.length
+    go(signedIn('ana', 't1-refreshed'))
+    expect([h.gets.length, r.current.data === null]).toEqual([before, false])
+    h.waiting = []
+    act(() => useConnectHostStore.setState({ activeHost: signedIn('ana', 't2'), sessionEpoch: 5 }))
+    expect([h.gets.length, r.current.data]).toEqual([before + 1, null])
+  })
+
+  it('a login saved without a name, its token refreshed: simply read again, with no error', async () => {
+    act(() => useConnectHostStore.setState({ activeHost: signedIn('', 't1') }))
+    const r = await mountHook()
+    h.waiting = []
+    go(signedIn('', 't1-refreshed'))
+    expect([h.waiting.length, r.current.loadError]).toEqual([1, null])
+    await settle(() => h.waiting![0].answer(answer([core('text')])))
+    expect([ids(r), r.current.loadError]).toEqual([['text'], null])
+  })
+
+  it('a pinned server follows its own login, not the window’s', async () => {
+    const pinned = (username: string, token: string): unknown[] => [{ ...(signedIn(username, token, 'c') as object) }]
+    act(() => useConnectHostStore.setState({ hosts: pinned('ana', 't1') as never }))
+    const key = homeHostKey(host('c') as never)
+    h.cores = answer([core('markdown')])
+    const { result: r } = renderHook(() => useDocCoreSwitches(scopeForHost(key)))
+    await waitFor(() => expect(r.current.data).not.toBeNull())
+    const before = h.gets.length
+    go(host('b'))
+    expect([h.gets.length, r.current.data === null]).toEqual([before, false])
+    h.waiting = []
+    act(() => useConnectHostStore.setState({ hosts: pinned('ben', 't2') as never }))
+    expect([h.gets.length, r.current.data]).toEqual([before + 1, null])
+  })
+
+  it('a "Turn off?" asked of one person writes nothing as the next', async () => {
+    act(() => useConnectHostStore.setState({ activeHost: signedIn('ana', 't1') }))
+    h.cores = answer([core('markdown', { view: 'live', on: true, open })])
+    render(<ConfirmDialog />)
+    const r = await mountHook()
+    let out: Promise<FlipResult> | null = null
+    act(() => {
+      out = r.current.flip(r.current.data!.cores[0])
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off' })).toBeTruthy())
+    go(signedIn('ben', 't2'))
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+    await expect(out!).resolves.toEqual({ ok: false, cancelled: true })
+    expect(h.posts).toEqual([])
+  })
+
+  it('guard: a sign-in announced on its own (before the saved login changes) is heard too', async () => {
+    const saved = signedIn('ana', 't1', 'c')
+    act(() => useConnectHostStore.setState({ hosts: [saved] as never }))
+    const scope = scopeForHost(homeHostKey(saved as never))
+    const view = renderHook(() => useDocCoreSwitches(scope))
+    await waitFor(() => expect(view.result.current.data).not.toBeNull())
+    const before = h.gets.length
+    const { fireHostTokenSet } = await import('@/lib/connect-host-hooks')
+    act(() => fireHostTokenSet({ hostKey: scope.hostKey, token: 't2', silent: false }))
+    expect(h.gets.length).toBe(before + 1)
+  })
+
+  it('guard: a pinned server: the same person signing in again by hand: read again at once', async () => {
+    const saved = signedIn('ana', 't1', 'c')
+    act(() => useConnectHostStore.setState({ hosts: [saved] as never }))
+    const scope = scopeForHost(homeHostKey(saved as never))
+    const view = renderHook(() => useDocCoreSwitches(scope))
+    await waitFor(() => expect(view.result.current.data).not.toBeNull())
+    const before = h.gets.length
+    act(() => useConnectHostStore.getState().setHostToken('c', 't2'))
+    expect(h.gets.length).toBe(before + 1)
+  })
+
+  it('guard: a pinned server: the same person signing in again while "Turn off?" is open writes nothing', async () => {
+    const saved = signedIn('ana', 't1', 'c')
+    act(() => useConnectHostStore.setState({ hosts: [saved] as never }))
+    const scope = scopeForHost(homeHostKey(saved as never))
+    h.cores = answer([core('markdown', { view: 'live', on: true, open })])
+    render(<ConfirmDialog />)
+    const view = renderHook(() => useDocCoreSwitches(scope))
+    await waitFor(() => expect(view.result.current.data).not.toBeNull())
+    let out: Promise<FlipResult> | null = null
+    act(() => {
+      out = view.result.current.flip(view.result.current.data!.cores[0])
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off' })).toBeTruthy())
+    // Their own new sign-in there (not the automatic one): the name is the same.
+    act(() => useConnectHostStore.getState().setHostToken('c', 't2'))
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+    await expect(out!).resolves.toEqual({ ok: false, cancelled: true })
+    expect(h.posts).toEqual([])
+  })
+
+  it('away and back before the other answered: the old read isn’t brought back, and a failed one says so', async () => {
+    const r = await mountHook()
+    h.waiting = []
+    go(host('b'))
+    go('local')
+    expect(r.current.data).toBeNull()
+    await settle(() => h.waiting!.at(-1)!.fail(new Error('down')))
+    expect([r.current.data, (r.current.loadError as Error).message]).toEqual([null, 'down'])
+  })
+
+  it('switched off and on again: read afresh, not brought back', async () => {
+    h.waiting = []
+    const view = renderHook(({ enabled }) => useDocCoreSwitches(primaryScope(), { enabled }), { initialProps: { enabled: true } })
+    await settle(() => h.waiting![0].answer(answer([core('markdown')])))
+    expect(view.result.current.data).not.toBeNull()
+    view.rerender({ enabled: false })
+    view.rerender({ enabled: true })
+    expect(view.result.current.data).toBeNull()
   })
 })
