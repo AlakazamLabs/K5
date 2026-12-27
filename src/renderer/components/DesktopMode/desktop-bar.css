@@ -225,7 +225,7 @@ html[data-style="glass"] [data-dock-app-wrap] > [data-dock-mark] { --dsl-page: t
 
 /* The apps that are there only while they have a window: in one row with the
    rest, so all give way alike. A box of their own only where it may have to
-   scroll. Its own height is the bar's, and it has 6px at each end, so a count
+   scroll. Its own height is the bar's, and it has 6px at each end (never over the bar's frame), so a count
    over an icon and a focus ring stay inside what scrolls. */
 [data-dock-temporary] { display: contents; }
 [data-desktop-bar][data-dock-wide]:not([data-dock-tight]) [data-dock-temporary] {
@@ -235,8 +235,8 @@ html[data-style="glass"] [data-dock-app-wrap] > [data-dock-mark] { --dsl-page: t
   display: flex;
   align-items: center;
   gap: var(--dm-dock-gap);
-  margin-inline: -6px;
-  padding-inline: 6px;
+  margin-inline: -6px calc(-1 * min(6px, var(--dm-dock-end)));
+  padding-inline: 6px min(6px, var(--dm-dock-end));
   overflow: auto hidden;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
@@ -248,7 +248,10 @@ html[data-style="glass"] :is([data-dock-temporary], [data-dock-row])[data-more-s
 html[data-style="glass"] :is([data-dock-temporary], [data-dock-row])[data-more-start][data-more-end] { mask-image: linear-gradient(to right, transparent, black 24px calc(100% - 24px), transparent); }
 /* Terminal: the icons go under the tray's own colour, up to a line. At the
    right side's start the divider is that line. It stays at the edge while the
-   icons scroll by, and takes no room of its own. */
+   icons scroll by, and takes no room of its own. What sticks keeps clear of
+   the box's padding, so that is taken back: it reaches the tray's frame, and
+   the tray's cut corners are drawn over it. */
+html[data-style="terminal"] [data-desktop-dock]::before { z-index: 4; }
 html[data-style="terminal"] :is([data-dock-temporary], [data-dock-row])[data-more-start]::before,
 html[data-style="terminal"] :is([data-dock-temporary], [data-dock-row])[data-more-end]::after {
   content: '';
@@ -265,13 +268,14 @@ html[data-style="terminal"] :is([data-dock-temporary], [data-dock-row])[data-mor
   background: linear-gradient(to left, transparent, var(--color-bg-surface) 24px);
 }
 html[data-style="terminal"] :is([data-dock-temporary], [data-dock-row])[data-more-end]::after {
-  right: 0;
+  right: calc(-1 * var(--dm-dock-end));
   margin-left: calc(-30px - var(--dm-dock-gap));
   background:
     linear-gradient(var(--color-control-edge), var(--color-control-edge)) right 5px top / 1px 100% no-repeat,
     linear-gradient(to right, transparent, var(--color-bg-surface) 24px);
 }
 html[data-style="terminal"] [data-dock-row][data-more-start]::before {
+  left: calc(-1 * var(--dm-dock-end));
   background:
     linear-gradient(var(--color-control-edge), var(--color-control-edge)) left 5px top / 1px 100% no-repeat,
     linear-gradient(to left, transparent, var(--color-bg-surface) 24px);

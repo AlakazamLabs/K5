@@ -284,6 +284,65 @@ for (const [style, full] of [
       await p.close()
     })
 
+    if (style === 'terminal')
+      it('guard: beyond the line there is only the tray, up to its frame, at each end where it goes on; the frame is whole', async () => {
+        for (const [temporary, pinned, width] of [
+          [3, 10, 320],
+          [15, 4, 480],
+        ] as const) {
+          const p = await open(style, width, temporary, { left: 120, right: 100, pinned, kept: true })
+          // Every app in one loud colour, the tray, its line and its frame each in theirs.
+          await p.addStyleTag({
+            content: `:root { --color-bg-surface: rgb(250, 250, 250); --color-control-edge: rgb(0, 0, 200); --color-border: rgb(0, 160, 0); --color-divider: rgb(250, 250, 250) }
+              html [data-desktop-dock] [data-dock-item] { background: rgb(200, 0, 0) !important; border-color: rgb(200, 0, 0) !important } [data-dock-badge] { visibility: hidden }`,
+          })
+          await where(p)
+          const tight = pinned === 10
+          for (const end of tight ? (['left', 'right'] as const) : (['right'] as const)) {
+            await p.evaluate(
+              ([to, note]) => {
+                const box = [...document.querySelectorAll<HTMLElement>('[data-dock-temporary], [data-dock-row]')].find((e) => e.scrollWidth > e.clientWidth + 1)!
+                const mark = new Function(`return (${note})`)() as (box: Element) => void
+                // Short of the very end, at several places: some app lies under the edge each time.
+                box.scrollLeft = to === 'left' ? box.scrollWidth : 0
+                mark(box)
+              },
+              [end, noteScrollsOn.toString()] as const,
+            )
+            for (const back of [0, 7, 14, 21]) {
+              await p.evaluate(
+                ([to, by]) => {
+                  const box = [...document.querySelectorAll<HTMLElement>('[data-dock-temporary], [data-dock-row]')].find((e) => e.scrollWidth > e.clientWidth + 1)!
+                  box.scrollLeft = to === 'left' ? box.scrollWidth - box.clientWidth - (by as number) : (by as number)
+                },
+                [end, back] as const,
+              )
+              const nav = await p.evaluate(() => {
+                const r = document.querySelector('[data-desktop-dock]')!.getBoundingClientRect()
+                return { x: r.left, y: r.top, width: r.width, height: r.height }
+              })
+              const png = (await p.screenshot({ clip: { ...nav, y: nav.y + nav.height / 2, height: 1 } })).toString('base64')
+              const row = await p.evaluate(async (data) => {
+                const img = new Image()
+                img.src = `data:image/png;base64,${data}`
+                await img.decode()
+                const c = document.createElement('canvas')
+                c.width = img.width
+                c.height = 1
+                const g = c.getContext('2d')!
+                g.drawImage(img, 0, 0)
+                const d = g.getImageData(0, 0, img.width, 1).data
+                return Array.from({ length: img.width }, (_, i) => `${d[i * 4]},${d[i * 4 + 1]},${d[i * 4 + 2]}`)
+              }, png)
+              // From the frame inwards: the frame, 5px of tray, the line.
+              const seen = (end === 'left' ? row : row.reverse()).slice(0, 7)
+              expect(seen.join(' '), JSON.stringify({ width, end, back })).toBe(['0,160,0', ...Array(5).fill('250,250,250'), '0,0,200'].join(' '))
+            }
+          }
+          await p.close()
+        }
+      })
+
     it('guard: another style, other gaps: the room is worked out again', async () => {
       const p = await open(style, 1056, 1, { left: 300, right: 260, pinned: 11, kept: true })
       const wide = async () => (await where(p)).wide
