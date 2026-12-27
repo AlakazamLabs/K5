@@ -1,0 +1,249 @@
+// @vitest-environment jsdom
+// The App Bar's two sides: the pinned apps and + on the left, whatever else
+// has a window on the right of the divider for as long as it has one; the
+// right-click menus; and a click on a pinned app without a window.
+
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { create } from 'zustand'
+
+const h = vi.hoisted(() => ({
+  runPlusPick: vi.fn(async () => {}),
+  makeNewFile: vi.fn(() => new Promise<void>(() => {})),
+  writes: true,
+  cores: null as unknown,
+  changes: 'clean',
+  mobile: true,
+  toast: vi.fn(),
+}))
+vi.mock('@/components/PlusMenu/plus-menu-actions', () => ({ runPlusPick: h.runPlusPick, plusGates: () => ({ canSandbox: false, mobile: h.mobile, desktop: false }) }))
+vi.mock('@/components/PlusMenu/useNewFiles', async (real) => ({
+  ...(await real<typeof import('@/components/PlusMenu/useNewFiles')>()),
+  makeNewFile: h.makeNewFile,
+  roomWritesFiles: () => h.writes,
+  kindAvailable: () => true,
+}))
+vi.mock('@/components/PlusMenu/usePlusMenu', async () => {
+  const { createPortal } = await import('react-dom')
+  return { usePlusMenu: () => ({ toggle: async () => {}, isOpen: false, controls: undefined, panel: createPortal(<div data-fake-panel="" />, document.body) }) }
+})
+vi.mock('@/components/Settings/sections/useDocCoreSwitches', () => ({ useDocCoreSwitches: (_s: unknown, o: { enabled: boolean }) => ({ data: o.enabled ? h.cores : null, loadError: null }) }))
+vi.mock('@/stores/git-changes', () => ({ cachedChangesMenuState: () => undefined, probeChangesMenuState: async () => h.changes }))
+vi.mock('@/stores/toast', () => ({ useToastStore: { getState: () => ({ addToast: h.toast }) } }))
+vi.mock('./useDesktopSessions', () => ({ useDesktopSessions: () => ({ hiddenIds: new Set() }) }))
+vi.mock('./useDockChatNeedsYou', () => ({ useDockChatNeedsYou: () => false }))
+
+import { DesktopDock } from './DesktopDock'
+import { useContextMenuStore } from '@/stores/context-menu'
+import { reloadAppBarPinsForTests } from '@/stores/app-bar-pins'
+import { setDesktopDockActions } from '@/lib/desktop-mode/dock-actions'
+import { emptyDesktopState, type DesktopState } from '@/lib/desktop-mode/types'
+
+type FakeTab = { id: string; title: string; type: string; filePath?: string }
+const file = (id: string, name: string): FakeTab => ({ id, title: name, type: 'file-viewer', filePath: `/ws/${name}` })
+const live = (t: FakeTab): object => ({ id: t.id, title: t.title, isSystemAgent: false, mosaicTree: null, paneGroups: new Map([['g', { items: [{ type: t.type, data: { filePath: t.filePath } }], activeItemIndex: 0 }]]) })
+
+const activate = vi.fn()
+const minimiseAll = vi.fn()
+const onKeepShown = vi.fn()
+
+/** The bar over a desktop: `tabs` are open, `min` minimised, the rest wait. */
+function bar(first: FakeTab[], opts: { readOnly?: boolean; open?: string[]; min?: string[]; dockPinned?: boolean } = {}) {
+  const tabs = create(() => ({ tabs: first.map(live), extraGroups: [], activeTabId: first[0]?.id ?? null, activeGroupIndex: 0, activeWorkspaceKey: 'p:w' }))
+  Object.assign(tabs, { room: { isDisposed: () => false, onDisposed: () => () => {} } })
+  const scope = { id: 'primary', hostKey: 'local', connectionKey: 'local', isRemote: false, connectHost: () => null, label: 'this computer', serverSupports: () => true }
+  const room = { key: 'primary', isPrimary: true, readOnly: opts.readOnly ?? false, roomId: () => 'primary', cwd: () => '/ws', scope, tabs } as never
+  const place = (ids: string[], min: boolean): DesktopState['windows'] => Object.fromEntries(ids.map((id) => [id, { r: [0, 0, 0.5, 0.5], ...(min ? { min: true } : {}) }])) as never
+  const at = (open: string[], min: string[]): DesktopState => ({ ...emptyDesktopState(), dockPinned: opts.dockPinned ?? false, windows: { ...place(open, false), ...place(min, true) } })
+  const el = (state: DesktopState): React.JSX.Element => <DesktopDock {...{ room, storeKey: 'primary|p:w', state, shown: true, motion: 'none', dockRef: { current: null }, onKeepShown, onMenu: () => {}, onEscape: () => {} }} />
+  const view = render(el(at(opts.open ?? first.map((t) => t.id), opts.min ?? [])))
+  const c = view.container
+  const side = (s: string): string[] => Array.from(c.querySelectorAll(`[data-dock-side="${s}"] [data-dock-app]`)).map((b) => b.getAttribute('data-dock-app')!)
+  return {
+    c,
+    sides: () => [side('pinned'), side('temporary')],
+    divider: () => c.querySelector('[data-dock-sep]') !== null,
+    app: (kind: string) => c.querySelector<HTMLButtonElement>(`[data-dock-app="${kind}"]`)!,
+    set: (next: FakeTab[]) => act(() => tabs.setState({ tabs: next.map(live) as never })),
+    state: (open: string[], min: string[]) => view.rerender(el(at(open, min))),
+    menu: async (target: Element): Promise<string[]> => {
+      await act(async () => void fireEvent.contextMenu(target))
+      return useContextMenuStore.getState().items.map((i) => (i.type === 'separator' ? '-' : i.label))
+    },
+    pick: (label: string) => act(async () => useContextMenuStore.getState().selectItem(useContextMenuStore.getState().items.find((i) => i.label === label)!.id)),
+  }
+}
+const START = ['chat', 'terminal', 'browser', 'files']
+
+beforeEach(() => {
+  localStorage.clear()
+  reloadAppBarPinsForTests()
+  Object.assign(h, { writes: true, cores: null, changes: 'clean', mobile: true })
+  vi.clearAllMocks()
+  setDesktopDockActions({ activate, minimiseAll, showWindow: vi.fn() })
+})
+afterEach(() => {
+  act(() => useContextMenuStore.getState().close())
+  cleanup()
+  setDesktopDockActions(null)
+})
+
+describe('what stands in the bar', () => {
+  it('guard: pinned, +, divider, then the others; nothing else: no divider', () => {
+    const b = bar([file('s', 'Q1.pptx'), file('d', 'pier.dxf')])
+    expect(b.sides()).toEqual([START, ['doc:dxf', 'doc:pptx']])
+    const order = Array.from(b.c.querySelectorAll('[data-dock-app], [data-dock-plus], [data-dock-sep]')).map((e) => e.getAttribute('data-dock-app') ?? (e.hasAttribute('data-dock-plus') ? '+' : '|'))
+    expect(order).toEqual([...START, '+', '|', 'doc:dxf', 'doc:pptx'])
+    b.set([])
+    expect([b.sides(), b.divider()]).toEqual([[START, []], false])
+    expect(b.c.querySelector('[data-dock-pin]')).toBe(null)
+  })
+
+  it('guard: a temporary app stays while a window of it is open, minimised or in the background, and goes with the last one', () => {
+    const [one, two] = [file('s', 'a.pptx'), file('s2', 'b.pptx')]
+    const b = bar([one, two])
+    b.state([], ['s', 's2'])
+    expect(b.sides()[1]).toEqual(['doc:pptx'])
+    b.state([], [])
+    expect(b.sides()[1]).toEqual(['doc:pptx'])
+    b.set([two])
+    expect(b.sides()[1]).toEqual(['doc:pptx'])
+    b.set([])
+    expect(b.sides()[1]).toEqual([])
+  })
+
+  it('guard: a file renamed to another type goes to that type\'s app', () => {
+    const b = bar([file('s', 'plan.md')])
+    expect(b.sides()[1]).toEqual(['doc:markdown'])
+    b.set([file('s', 'plan.dxf')])
+    expect(b.sides()[1]).toEqual(['doc:dxf'])
+  })
+
+  it('guard: the mark under an icon only with a window', () => {
+    const b = bar([{ id: 't', title: 'build', type: 'terminal' }], { min: ['t'], open: [] })
+    expect(b.app('terminal').querySelector('[data-dock-run]')).not.toBe(null)
+    expect(b.app('files').querySelector('[data-dock-run]')).toBe(null)
+    expect(b.app('files').getAttribute('aria-label')).toBe('Files')
+  })
+
+  it('guard: a view-only room: no +, and no pinned app without a window', () => {
+    const b = bar([{ id: 't', title: 'build', type: 'terminal' }, file('s', 'a.pptx')], { readOnly: true })
+    expect([b.sides(), b.c.querySelector('[data-dock-plus]')]).toEqual([[['terminal'], ['doc:pptx']], null])
+    // Nothing on the left: nothing to divide.
+    b.set([file('s', 'a.pptx')])
+    expect([b.sides(), b.divider()]).toEqual([[[], ['doc:pptx']], false])
+  })
+})
+
+describe('right-click', () => {
+  it('guard: temporary: its windows, Minimise all, Pin in App Bar, and last whether the bar stays shown', async () => {
+    const b = bar([file('s', 'Q1.pptx')])
+    expect(await b.menu(b.app('doc:pptx'))).toEqual(['Slides', 'Q1.pptx', '-', 'Minimise all', 'Pin in App Bar', '-', 'Keep the App Bar shown'])
+    await b.pick('Pin in App Bar')
+    expect([b.sides(), b.divider()]).toEqual([[[...START, 'doc:pptx'], []], false])
+    b.set([])
+    expect(b.sides()[0]).toContain('doc:pptx')
+  })
+
+  it('guard: pinned: Unpin; with windows it moves to the right, without it goes; no Minimise all without windows', async () => {
+    const b = bar([{ id: 't', title: 'build', type: 'terminal' }])
+    expect(await b.menu(b.app('terminal'))).toEqual(['Terminal', 'build', '-', 'Minimise all', 'Unpin from App Bar', '-', 'Keep the App Bar shown'])
+    await b.pick('Unpin from App Bar')
+    expect(b.sides()).toEqual([['chat', 'browser', 'files'], ['terminal']])
+    expect(await b.menu(b.app('files'))).toEqual(['Files', 'Unpin from App Bar', '-', 'Keep the App Bar shown'])
+    await b.pick('Unpin from App Bar')
+    expect(b.sides()).toEqual([['chat', 'browser'], ['terminal']])
+  })
+
+  it('guard: any other file isn\'t offered to be pinned', async () => {
+    const b = bar([file('p', 'photo.png')])
+    expect(await b.menu(b.app('file'))).toEqual(['Editor', 'photo.png', '-', 'Minimise all', '-', 'Keep the App Bar shown'])
+  })
+
+  it('guard: on the empty space and the divider only whether the bar stays shown, with its tick', async () => {
+    const b = bar([file('s', 'Q1.pptx')], { dockPinned: true })
+    for (const at of ['[data-desktop-dock]', '[data-dock-sep]']) {
+      expect(await b.menu(b.c.querySelector(at)!)).toEqual(['Keep the App Bar shown'])
+      expect(useContextMenuStore.getState().items[0].checked).toBe(true)
+      await b.pick('Keep the App Bar shown')
+    }
+    expect(onKeepShown.mock.calls).toEqual([[false], [false]])
+    // The + panel is no part of the bar.
+    act(() => useContextMenuStore.getState().close())
+    await act(async () => void fireEvent.contextMenu(document.querySelector('[data-fake-panel]')!))
+    expect(useContextMenuStore.getState().isOpen).toBe(false)
+  })
+})
+
+describe('a click on a pinned app without a window', () => {
+  const pin = (...kinds: string[]): void => {
+    localStorage.setItem('k2.appBarPins.v1', JSON.stringify({ 'local\n': kinds }))
+    reloadAppBarPinsForTests()
+  }
+
+  it('guard: opens a new one as the + does; with a window it brings that up', () => {
+    pin('terminal', 'files', 'design')
+    const b = bar([])
+    for (const kind of ['terminal', 'files', 'design']) fireEvent.click(b.app(kind))
+    expect(h.runPlusPick.mock.calls.map((c) => (c as unknown as [unknown, string, { group: number; cwd: string }]).slice(1, 3))).toMatchObject([
+      ['terminal', { group: 0, cwd: '/ws' }],
+      ['app:files', { group: 0 }],
+      ['design', { group: 0 }],
+    ])
+    expect(activate).not.toHaveBeenCalled()
+    b.set([{ id: 't', title: 'build', type: 'terminal' }])
+    fireEvent.click(b.app('terminal'))
+    expect([activate.mock.calls.length, h.runPlusPick.mock.calls.length]).toEqual([1, 3])
+  })
+
+  it('guard: a file type makes one new file of that type, also when pressed twice', () => {
+    pin('doc:markdown')
+    const b = bar([])
+    fireEvent.click(b.app('doc:markdown'))
+    fireEvent.click(b.app('doc:markdown'))
+    expect(h.makeNewFile.mock.calls.map((c) => (c as unknown as [unknown, { id: string }])[1].id)).toEqual(['markdown'])
+  })
+
+  it('guard: off on this server: grey with the + menu\'s words, and a click asks again; no editor for it, or no files here: not shown', () => {
+    pin('doc:pptx', 'doc:markdown')
+    const core = (on: boolean) => ({ canChange: true, cores: [{ id: 'slides', on, types: [] }] })
+    h.cores = core(false)
+    const b = bar([])
+    const slides = b.app('doc:pptx')
+    expect([slides.getAttribute('aria-disabled'), slides.title, slides.getAttribute('aria-label')]).toEqual(['true', 'Slides is off on this server.', 'Slides is off on this server.'])
+    fireEvent.click(slides)
+    expect(h.makeNewFile).toHaveBeenCalledTimes(1)
+    cleanup()
+    h.cores = { canChange: true, cores: [] }
+    expect(bar([]).sides()[0]).toEqual(['doc:markdown'])
+    cleanup()
+    h.writes = false
+    expect(bar([]).sides()[0]).toEqual([])
+    // Hidden here, still pinned: with a window it is there.
+    cleanup()
+    expect(bar([file('s', 'a.pptx')]).sides()).toEqual([['doc:pptx'], []])
+  })
+
+  it('guard: Changes says why there is nothing to open, and opens where there is', async () => {
+    pin('changes')
+    const b = bar([])
+    await act(async () => {})
+    expect([b.app('changes').getAttribute('aria-disabled'), b.app('changes').getAttribute('aria-label')]).toEqual(['true', 'Changes: No changes to review'])
+    fireEvent.click(b.app('changes'))
+    expect([h.toast.mock.calls, h.runPlusPick.mock.calls]).toEqual([[['No changes to review', 'info']], []])
+    cleanup()
+    h.changes = 'changes'
+    const c = bar([])
+    await act(async () => {})
+    fireEvent.click(c.app('changes'))
+    expect(h.runPlusPick).toHaveBeenCalledTimes(1)
+  })
+
+  it('guard: Mobile isn\'t shown where the server has no device', () => {
+    pin('mobile')
+    expect(bar([]).sides()[0]).toEqual(['mobile'])
+    cleanup()
+    h.mobile = false
+    expect(bar([]).sides()[0]).toEqual([])
+  })
+})

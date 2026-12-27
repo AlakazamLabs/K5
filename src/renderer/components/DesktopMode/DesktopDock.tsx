@@ -1,19 +1,26 @@
-// Desktop mode's dock: the middle of the bottom bar. One app per kind of
-// window (`dockModel`), then "+" (the tab strip's + panel, with the
-// drawer apps) and the pin. Minimised windows live inside their kind's app
+// Desktop mode's App Bar (`dock` in the code): the middle of the bottom bar.
+// One app per kind of window (`dockModel`). On the left the apps the person
+// pinned, with or without a window, then "+" (the tab strip's + panel, with
+// the drawer apps). Right of the divider every other app that has a window,
+// for as long as it has one. Minimised windows live inside their kind's app
 // (no icons of their own); windows an agent opened wait "in the background"
 // and show as a count until the person opens them.
 //
 // Click: the app's most recent window comes forward (or comes back, or
-// opens). Right-click: the app's windows, then Minimise all and the pin.
-// Arrow keys move along the dock; Esc hides a dock the keyboard showed.
+// opens); a pinned app without one opens a new one (`usePinnedApps`).
+// Right-click: the app's windows, Minimise all, pin or unpin, and last
+// whether the bar stays shown; that alone on the bar's empty space.
+// Arrow keys move along the bar; Esc hides a bar the keyboard showed.
+//
+// Too narrow: the icons shrink (28 px at least), then only the right side
+// scrolls; the pinned apps and + never go.
 //
 // The look: Glass, a frost slab floating in the middle of the bar (floating
 // chrome, so frost is right; only the server picker in the strip is glass);
 // Terminal, a flush tray cut like its buttons. Both read the live
 // theme tokens (`desktop-bar.css`), and the menus are the app's own.
 
-import { useCallback, useMemo, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import type { Room } from '@/stores/room'
 import { useDesktopStack } from '@/stores/desktop-stacking'
@@ -21,17 +28,19 @@ import { appZoom, boxScale } from '@/lib/app-zoom'
 import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
 import { usePlusMenu } from '@/components/PlusMenu/usePlusMenu'
 import type { PlusTarget } from '@/components/PlusMenu/plus-menu-actions'
-import { PinIcon, PlusIcon } from '@/components/icons/K2Icons'
+import { PlusIcon } from '@/components/icons/K2Icons'
 import { useTip } from '@/lib/tip'
-import { allDesktopTabs, dockModel, type DockApp } from '@/lib/desktop-mode/dock-model'
+import { allDesktopTabs, appBarModel, dockModel, type DockApp } from '@/lib/desktop-mode/dock-model'
 import { desktopDockActions, focusedTabId, type DockActionContext } from '@/lib/desktop-mode/dock-actions'
 import { DOCK_DRAWER_APPS, dockKindIcon, dockKindLabel } from '@/lib/desktop-mode/dock-kinds'
 import type { DesktopState } from '@/lib/desktop-mode/types'
 import { withoutHiddenTabs } from '@/lib/desktop-mode/desktop-sessions'
 import { slimMarkMetrics } from '@/lib/desktop-mode/sidebar-tiles'
+import { canPin, useAppBarPins } from '@/stores/app-bar-pins'
 import { TileMarkView } from './TileMark'
 import { useDesktopSessions } from './useDesktopSessions'
 import { useDockChatNeedsYou } from './useDockChatNeedsYou'
+import { usePinnedApps } from './usePinnedApps'
 
 const DOCK_GLYPH_PX = 20
 
@@ -51,8 +60,12 @@ export function dockAppLabel(app: DockApp, needsYou = false): string {
   return `${name}: ${parts.join(', ')}`
 }
 
-/** An app's right-click menu: its windows, then what it can do. */
-export function dockAppMenuItems(app: DockApp, pinned: boolean): ContextMenuItemDef[] {
+/** Whether the bar stays shown: the last row of every menu here. */
+const keepShownItem = (keepShown: boolean): ContextMenuItemDef => ({ id: 'keep-shown', label: 'Keep the App Bar shown', checked: keepShown })
+
+/** An app's right-click menu: its windows, then what it can do. `pin`: which
+ *  side it is on; null: it can't be pinned. */
+export function dockAppMenuItems(app: DockApp, opts: { keepShown: boolean; pin: 'pinned' | 'temporary' | null }): ContextMenuItemDef[] {
   const name = dockKindLabel(app.kind)
   const items: ContextMenuItemDef[] = [{ id: 'heading', label: name, type: 'heading' }]
   for (const w of app.windows) {
@@ -62,9 +75,13 @@ export function dockAppMenuItems(app: DockApp, pinned: boolean): ContextMenuItem
       hint: w.minimised ? 'minimised' : !w.placed ? 'in the background' : undefined,
     })
   }
-  items.push({ id: 'sep', label: '', type: 'separator' })
-  items.push({ id: 'minimise-all', label: 'Minimise all', enabled: app.open > 0 })
-  items.push({ id: 'pin', label: 'Keep the dock shown', checked: pinned })
+  if (app.windows.length > 0) {
+    items.push({ id: 'sep', label: '', type: 'separator' })
+    items.push({ id: 'minimise-all', label: 'Minimise all', enabled: app.open > 0 })
+  }
+  if (opts.pin) items.push({ id: 'pin', label: opts.pin === 'pinned' ? 'Unpin from App Bar' : 'Pin in App Bar' })
+  items.push({ id: 'sep-bar', label: '', type: 'separator' })
+  items.push(keepShownItem(opts.keepShown))
   return items
 }
 
@@ -83,8 +100,7 @@ export function dockPlusTarget(room: Room, ctx: DockActionContext): PlusTarget {
 /** Open a menu just above a dock button (the app's menu keeps inside the
  *  window; this puts it over the dock rather than on it). `show` takes window
  *  px: the button's box is in this engine's px, the rows in CSS px. */
-async function menuAbove(el: HTMLElement, items: ContextMenuItemDef[]): Promise<string | null> {
-  const r = el.getBoundingClientRect()
+async function menuAbove(r: { left: number; top: number }, items: ContextMenuItemDef[]): Promise<string | null> {
   const zoom = appZoom()
   const box = boxScale()
   const rows = items.reduce((h, i) => h + (i.type === 'separator' ? 9 : 30), 12)
@@ -99,14 +115,14 @@ interface DesktopDockProps {
   shown: boolean
   motion: 'slide' | 'none'
   dockRef: RefObject<HTMLElement | null>
-  onPin(on: boolean): void
+  onKeepShown(on: boolean): void
   /** A dock menu opened (true) or closed (false): the dock stays meanwhile. */
   onMenu(open: boolean): void
   /** Esc inside the dock. */
   onEscape(): void
 }
 
-export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onPin, onMenu, onEscape }: DesktopDockProps): React.JSX.Element {
+export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onKeepShown, onMenu, onEscape }: DesktopDockProps): React.JSX.Element {
   const tip = useTip()
   const tabs = useStore(room.tabs, (s) => s.tabs)
   const extraGroups = useStore(room.tabs, (s) => s.extraGroups)
@@ -121,19 +137,21 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
     () => dockModel(withoutHiddenTabs(allDesktopTabs(tabs, extraGroups), sessions.hiddenIds), state),
     [tabs, extraGroups, state, sessions.hiddenIds],
   )
+  const { pins, setPinned } = useAppBarPins(room.scope)
+  const bar = useMemo(() => appBarModel(apps, pins), [apps, pins])
   const chatNeedsYou = useDockChatNeedsYou(room, sessions, tabs, state, focused)
   const focusedApp = apps.find((a) => a.windows.some((w) => w.id === focused && w.placed && !w.minimised))?.kind ?? null
   const ctx = useMemo<DockActionContext>(() => ({ room, key: storeKey }), [room, storeKey])
   // A menu waits on the person: what it picks goes to the workspace shown then.
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
-  const pinned = state.dockPinned
+  const keepShown = state.dockPinned
 
   const withMenu = useCallback(
-    async (el: HTMLElement, items: ContextMenuItemDef[]): Promise<string | null> => {
+    async (at: { left: number; top: number }, items: ContextMenuItemDef[]): Promise<string | null> => {
       onMenu(true)
       try {
-        return await menuAbove(el, items)
+        return await menuAbove(at, items)
       } finally {
         onMenu(false)
       }
@@ -144,14 +162,45 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
   const openAppMenu = useCallback(
     async (e: React.MouseEvent<HTMLButtonElement>, app: DockApp) => {
       e.preventDefault()
-      const picked = await withMenu(e.currentTarget, dockAppMenuItems(app, pinned))
+      e.stopPropagation()
+      const side = pins.includes(app.kind) ? 'pinned' : 'temporary'
+      const pin = setPinned && canPin(app.kind) ? side : null
+      const picked = await withMenu(e.currentTarget.getBoundingClientRect(), dockAppMenuItems(app, { keepShown, pin }))
       if (!picked) return
       if (picked.startsWith('window:')) desktopDockActions().showWindow(ctxRef.current, picked.slice('window:'.length))
       else if (picked === 'minimise-all') desktopDockActions().minimiseAll(ctxRef.current, app)
-      else if (picked === 'pin') onPin(!pinned)
+      else if (picked === 'pin') setPinned?.(app.kind, side === 'temporary')
+      else if (picked === 'keep-shown') onKeepShown(!keepShown)
     },
-    [onPin, pinned, withMenu],
+    [onKeepShown, keepShown, withMenu, pins, setPinned],
   )
+
+  // The bar's own, on its empty space and the divider.
+  const openBarMenu = useCallback(
+    async (e: React.MouseEvent<HTMLElement>) => {
+      // The + panel is drawn elsewhere, but its events come by here too.
+      if (!e.currentTarget.contains(e.target as Node)) return
+      e.preventDefault()
+      // At the pointer, in the px a button's box is in.
+      const at = { left: (e.clientX / appZoom()) * boxScale(), top: e.currentTarget.getBoundingClientRect().top }
+      if ((await withMenu(at, [keepShownItem(keepShown)])) === 'keep-shown') onKeepShown(!keepShown)
+    },
+    [onKeepShown, keepShown, withMenu],
+  )
+
+  const windowless = useMemo(() => (room.readOnly ? [] : bar.pinned.filter((a) => a.windows.length === 0).map((a) => a.kind)), [bar, room.readOnly])
+  const pinnedApps = usePinnedApps(room, windowless, shown, () => dockPlusTarget(room, ctxRef.current))
+
+  // The app in front is in sight, also when the right side scrolls.
+  const rightRef = useRef<HTMLSpanElement | null>(null)
+  useEffect(() => {
+    const box = rightRef.current
+    const cur = box?.querySelector('[data-cur]')
+    if (!box || !cur) return
+    const [a, b] = [cur.getBoundingClientRect(), box.getBoundingClientRect()]
+    if (a.right > b.right) box.scrollLeft += a.right - b.right
+    else if (a.left < b.left) box.scrollLeft -= b.left - a.left
+  }, [focusedApp, bar.temporary.length])
 
   // The + opens the tab bar's panel, above the button; the dock stays shown
   // while it is open.
@@ -181,6 +230,51 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
     [onEscape],
   )
 
+  const icon = (app: DockApp, side: 'pinned' | 'temporary'): React.JSX.Element | null => {
+    // Pinned without a window: what a click opens, if it can here.
+    const fresh = app.windows.length === 0 ? pinnedApps.get(app.kind) : undefined
+    if (app.windows.length === 0 && !fresh) return null
+    const Icon = dockKindIcon(app.kind)
+    const count = app.open + app.minimised
+    const needsYou = app.kind === 'chat' && chatNeedsYou
+    const grey = fresh?.grey ?? null
+    const name = dockAppLabel(app, needsYou)
+    const label = !grey ? name : grey.startsWith(name) ? grey : `${name}: ${grey}`
+    return (
+      <span key={app.kind} data-dock-app-wrap="" data-dock-side={side}>
+        <button
+          type="button"
+          data-dock-item=""
+          data-dock-app={app.kind}
+          data-k2-chamfer="control"
+          className="k2-focus"
+          data-cur={app.kind === focusedApp ? '' : undefined}
+          data-dock-needs={needsYou ? '' : undefined}
+          aria-label={label}
+          title={tip(grey ?? label)}
+          aria-disabled={grey ? true : undefined}
+          onClick={() => (fresh ? fresh.open() : desktopDockActions().activate(ctx, app))}
+          onContextMenu={(e) => void openAppMenu(e, app)}
+        >
+          <Icon size={DOCK_GLYPH_PX} />
+          {count > 0 || needsYou ? <span data-dock-run="" aria-hidden="true" /> : null}
+        </button>
+        {/* Beside the button, as the badge: Terminal's cut corner never bites it. */}
+        {needsYou ? (
+          <span className="dsl-root" data-dock-mark="" aria-hidden="true">
+            <TileMarkView mark="needs-you" m={slimMarkMetrics(32)} title="" />
+          </span>
+        ) : null}
+        {app.background > 0 ? (
+          <span data-dock-badge="background" className="rounded-[var(--radius-badge)]" aria-hidden="true">{app.background}</span>
+        ) : count > 1 ? (
+          <span data-dock-badge="count" className="rounded-[var(--radius-badge)]" aria-hidden="true">{count}</span>
+        ) : null}
+      </span>
+    )
+  }
+
+  const left = bar.pinned.map((app) => icon(app, 'pinned')).filter((el) => el !== null)
   return (
     <nav
       ref={dockRef as RefObject<HTMLElement>}
@@ -188,7 +282,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
       data-desktop-dock=""
       data-dock-state={shown ? 'shown' : 'hidden'}
       data-dock-motion={motion}
-      data-dock-pinned={pinned ? '' : undefined}
+      data-dock-pinned={keepShown ? '' : undefined}
       data-material="frost"
       data-frost-static=""
       data-k2-chamfer="surface"
@@ -196,47 +290,10 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
       className="no-drag"
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={(e) => void openBarMenu(e)}
       onKeyDown={onKeyDown}
     >
-      {apps.map((app) => {
-        const Icon = dockKindIcon(app.kind)
-        const count = app.open + app.minimised
-        const needsYou = app.kind === 'chat' && chatNeedsYou
-        const label = dockAppLabel(app, needsYou)
-        return (
-          <span key={app.kind} data-dock-app-wrap="">
-            <button
-              type="button"
-              data-dock-item=""
-              data-dock-app={app.kind}
-              data-k2-chamfer="control"
-              className="k2-focus"
-              data-cur={app.kind === focusedApp ? '' : undefined}
-              data-dock-needs={needsYou ? '' : undefined}
-              aria-label={label}
-              title={tip(label)}
-              onClick={() => desktopDockActions().activate(ctx, app)}
-              onContextMenu={(e) => void openAppMenu(e, app)}
-            >
-              <Icon size={DOCK_GLYPH_PX} />
-              {count > 0 || needsYou ? <span data-dock-run="" aria-hidden="true" /> : null}
-            </button>
-            {/* Beside the button, as the badge: Terminal's cut corner never bites it. */}
-            {needsYou ? (
-              <span className="dsl-root" data-dock-mark="" aria-hidden="true">
-                <TileMarkView mark="needs-you" m={slimMarkMetrics(32)} title="" />
-              </span>
-            ) : null}
-            {app.background > 0 ? (
-              <span data-dock-badge="background" className="rounded-[var(--radius-badge)]" aria-hidden="true">{app.background}</span>
-            ) : count > 1 ? (
-              <span data-dock-badge="count" className="rounded-[var(--radius-badge)]" aria-hidden="true">{count}</span>
-            ) : null}
-          </span>
-        )
-      })}
-      {apps.length > 0 ? <span data-dock-sep="" aria-hidden="true" /> : null}
+      {left}
       {!room.readOnly && <button
         type="button"
         data-dock-item=""
@@ -253,19 +310,20 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
         <PlusIcon size={DOCK_GLYPH_PX} />
       </button>}
       {plusMenu.panel}
-      <button
-        type="button"
-        data-dock-item=""
-        data-dock-pin=""
-        data-k2-chamfer="control"
-        className="k2-focus"
-        aria-pressed={pinned}
-        aria-label="Keep the dock shown"
-        title={tip(pinned ? 'The dock stays shown. Click to let it hide.' : 'Keep the dock shown')}
-        onClick={() => onPin(!pinned)}
-      >
-        <PinIcon size={16} />
-      </button>
+      {bar.temporary.length > 0 ? (
+        <>
+          {left.length > 0 || !room.readOnly ? <span data-dock-sep="" aria-hidden="true" /> : null}
+          <span
+            ref={rightRef}
+            data-dock-temporary=""
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
+            }}
+          >
+            {bar.temporary.map((app) => icon(app, 'temporary'))}
+          </span>
+        </>
+      ) : null}
     </nav>
   )
 }

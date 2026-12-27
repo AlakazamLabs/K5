@@ -2,8 +2,9 @@
 //
 // Desktop mode's bottom bar: the top bar's own clusters in a strip exactly the
 // top bar's height (no window buttons in it), the dock in the middle with one
-// app per kind, auto-hide (the edge, the rest, a held button), the pin saved
-// in the shared layout, the chord, and reduce motion.
+// app per kind, auto-hide (the edge, the rest, a held button), whether it stays
+// shown saved in the shared layout, the chord, and reduce motion. The pinned
+// apps: DesktopDock.pins.test.tsx.
 
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -145,14 +146,15 @@ describe('the dock', () => {
   it('one app per kind, with counts, the background badge and words for each', () => {
     const { container } = render(<DesktopBottomBar />)
     const apps = Array.from(dock(container).querySelectorAll('[data-dock-app]'))
-    expect(apps.map((a) => a.getAttribute('data-dock-app'))).toEqual(['terminal', 'browser'])
+    expect(apps.map((a) => a.getAttribute('data-dock-app'))).toEqual(['chat', 'terminal', 'browser', 'files'])
+    apps.shift()
     expect(apps[0].getAttribute('aria-label')).toBe('Terminal: 2 windows')
     expect(apps[0].getAttribute('title')).toBe('Terminal: 2 windows')
     expect(apps[0].hasAttribute('data-cur')).toBe(true)
     expect(apps[1].getAttribute('aria-label')).toBe('Browser: 1 window, in the background')
     expect(apps[1].getAttribute('title')).toBe('Browser: 1 window, in the background')
-    expect(container.querySelector('[data-dock-app-wrap]:nth-child(1) [data-dock-badge="count"]')?.textContent).toBe('2')
-    expect(container.querySelector('[data-dock-app-wrap]:nth-child(2) [data-dock-badge="background"]')?.textContent).toBe('1')
+    expect(container.querySelector('[data-dock-app-wrap]:nth-child(2) [data-dock-badge="count"]')?.textContent).toBe('2')
+    expect(container.querySelector('[data-dock-app-wrap]:nth-child(3) [data-dock-badge="background"]')?.textContent).toBe('1')
   })
 
   it('guard: an app\'s words read one way: its name, a colon, then every window and how many wait or are minimised', () => {
@@ -261,26 +263,28 @@ describe('auto-hide', () => {
   })
 })
 
-describe('the pin', () => {
-  it('guard: pinning saves it in the workspace\'s shared layout and keeps the dock shown; unpinning round-trips', async () => {
+describe('Keep the App Bar shown', () => {
+  it('guard: on saves it in the workspace\'s shared layout and keeps the bar shown; off round-trips', async () => {
     const { container } = render(<DesktopBottomBar />)
-    const pin = () => container.querySelector<HTMLButtonElement>('[data-dock-pin]')!
-    expect(pin().getAttribute('aria-pressed')).toBe('false')
-    await act(async () => {
-      fireEvent.click(pin())
-    })
+    // The last row of the bar's menu, with its tick.
+    const row = () => useContextMenuStore.getState().items.at(-1)!
+    const keep = async (): Promise<boolean | undefined> => {
+      await act(async () => void fireEvent.contextMenu(dock(container)))
+      expect(useContextMenuStore.getState().items.map((i) => i.label)).toEqual(['Keep the App Bar shown'])
+      const was = row().checked
+      await act(async () => useContextMenuStore.getState().selectItem(row().id))
+      return was
+    }
+    expect(await keep()).toBe(false)
     expect(useDesktopModeStore.getState().desktops[KEY].state.dockPinned).toBe(true)
     expect(useDesktopModeStore.getState().desktops[KEY].revision).toBeGreaterThan(1)
-    expect(pin().getAttribute('aria-pressed')).toBe('true')
     expect(dock(container).getAttribute('data-dock-state')).toBe('shown')
     expect(dock(container).hasAttribute('data-dock-pinned')).toBe(true)
     // The bar itself carries it (its room for the dock), never a :has() over its children.
     expect(container.querySelector('[data-desktop-bar]')!.hasAttribute('data-dock-pinned')).toBe(true)
     // Pinned, it doesn't float over windows, so it claims nothing over a page.
     expect(h.overlay.at(-1)).toBe(false)
-    await act(async () => {
-      fireEvent.click(pin())
-    })
+    expect(await keep()).toBe(true)
     expect(useDesktopModeStore.getState().desktops[KEY].state.dockPinned).toBe(false)
     // Let go under the pointer: it stays up until the pointer leaves.
     expect(dock(container).getAttribute('data-dock-state')).toBe('shown')
@@ -289,7 +293,7 @@ describe('the pin', () => {
   it('another workspace keeps its own pin', async () => {
     await useDesktopModeStore.getState().apply(desktopKey('primary', 'p-docs:w-2'), [{ op: 'pin', on: true }])
     const { container } = render(<DesktopBottomBar />)
-    expect(container.querySelector('[data-dock-pin]')!.getAttribute('aria-pressed')).toBe('false')
+    expect(dock(container).hasAttribute('data-dock-pinned')).toBe(false)
   })
 })
 
@@ -431,7 +435,6 @@ describe('the dock\'s +: the tab bar\'s panel', () => {
     h.room = { ...(makeRoom() as object), readOnly: true }
     const { container } = render(<DesktopBottomBar />)
     expect(container.querySelector('[data-dock-plus]')).toBeNull()
-    expect(container.querySelector('[data-dock-pin]')).not.toBeNull()
   })
 
   it('guard: Esc in the panel closes it and leaves the dock alone', async () => {

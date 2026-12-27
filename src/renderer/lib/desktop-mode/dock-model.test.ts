@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest'
 import type { Tab } from '@/stores/tabs-types'
-import { allDesktopTabs, dockModel, desktopKindOfTab } from './dock-model'
+import { allDesktopTabs, appBarModel, dockModel, desktopKindOfTab } from './dock-model'
 import { emptyDesktopState, type DesktopState } from './types'
 
 function tab(id: string, type: string | null, extra: Partial<Tab> = {}, data: object = {}): Tab {
@@ -68,6 +68,19 @@ describe('dock model', () => {
     ])
     expect(apps.find((a) => a.kind === 'browser')!.background).toBe(1)
     expect(apps.find((a) => a.kind === 'files')!.open).toBe(1)
+  })
+
+  it('guard: pinned apps stand left in the order pinned, with or without a window; every other with a window, open, minimised or waiting, right', () => {
+    const state: DesktopState = { ...emptyDesktopState(), windows: { s: { r: [0, 0, 0.5, 0.5] }, d: { r: [0, 0, 0.5, 0.5], min: true } } }
+    const sides = (tabs: Tab[], pins: Parameters<typeof appBarModel>[1]): unknown => {
+      const bar = appBarModel(dockModel(tabs, state), pins)
+      return [bar.pinned.map((a) => `${a.kind} ${a.windows.length}`), bar.temporary.map((a) => a.kind)]
+    }
+    const tabs = [file('s', 's.pptx'), file('d', 'd.dxf'), tab('m', 'mobile'), tab('t', 'terminal')]
+    expect(sides(tabs, ['files', 'terminal'])).toEqual([['files 0', 'terminal 1'], ['doc:dxf', 'doc:pptx', 'mobile']])
+    // The last window closed: a temporary one goes, a pinned one stays.
+    expect(sides([], ['files', 'terminal'])).toEqual([['files 0', 'terminal 0'], []])
+    expect(sides(tabs, [])).toEqual([[], ['terminal', 'doc:dxf', 'doc:pptx', 'mobile']])
   })
 
   it('no drawer app without an entry; an empty room has an empty dock', () => {

@@ -56,6 +56,8 @@ const STUBS: Record<string, string> = {
   `,
   '@/stores/toast': `export const useToastStore = { getState: () => ({ addToast() {} }) }`,
   '@/components/AgentIcon/AgentIcon': `export default () => null`,
+  './usePinnedApps': `const none = new Map(); export const usePinnedApps = () => none`,
+  '@/stores/app-bar-pins': `const s = { pins: ['terminal'], setPinned() {} }; export const useAppBarPins = () => s; export const canPin = () => true`,
   '@/lib/is-web': `export const isWebClient = () => false`,
 }
 
@@ -91,7 +93,7 @@ export async function dockMenusBundle(): Promise<{ js: string; sources: string[]
       applyAppZoomToDocument(zoom)
       flushSync(() =>
         createRoot(document.getElementById('root')).render(
-          h(Fragment, null, h(DesktopDock, { room, storeKey: 'primary|p:w', state, shown: true, motion: 'none', dockRef: { current: null }, onPin: none, onMenu: none, onEscape: none }), h(ContextMenu)),
+          h(Fragment, null, h(DesktopDock, { room, storeKey: 'primary|p:w', state, shown: true, motion: 'none', dockRef: { current: null }, onKeepShown: none, onMenu: none, onEscape: none }), h(ContextMenu)),
         ),
       )
     }

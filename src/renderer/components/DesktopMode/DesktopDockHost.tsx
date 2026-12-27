@@ -1,6 +1,6 @@
 // The bottom bar's dock, bound to the window's own room (the bar sits outside
 // the room's provider, as the top bar does): this workspace's shared layout,
-// the pin and when the dock shows. A floating (unpinned) dock that shows
+// whether it stays shown and when it shows. A floating (unpinned) dock that shows
 // claims its box over a Browser page.
 
 import { useCallback, useRef } from 'react'
@@ -19,7 +19,7 @@ export function DesktopDockHost(): React.JSX.Element | null {
   useBrowserOverlay({ active: dock.shown && !pinned, ref: dockRef, kind: 'popover' })
 
   const { keepShown } = dock
-  const onPin = useCallback(
+  const onKeepShown = useCallback(
     (on: boolean) => {
       if (!key) return
       // Let go under the pointer: it stays up until the pointer leaves.
@@ -39,7 +39,7 @@ export function DesktopDockHost(): React.JSX.Element | null {
         shown={dock.shown}
         motion={dock.motion}
         dockRef={dockRef}
-        onPin={onPin}
+        onKeepShown={onKeepShown}
         onMenu={dock.onMenu}
         onEscape={dock.onEscape}
       />

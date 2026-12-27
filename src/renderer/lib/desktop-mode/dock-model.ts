@@ -150,3 +150,18 @@ export function dockModel(
   }
   return out
 }
+
+/** The App Bar's two sides: the pinned apps in the order they were pinned,
+ *  with or without a window; then every other app that has one. */
+export interface AppBar {
+  pinned: DockApp[]
+  temporary: DockApp[]
+}
+
+export function appBarModel(apps: readonly DockApp[], pins: readonly DesktopKind[]): AppBar {
+  const byKind = new Map(apps.map((a) => [a.kind, a]))
+  return {
+    pinned: pins.map((kind) => byKind.get(kind) ?? { kind, windows: [], open: 0, minimised: 0, background: 0 }),
+    temporary: apps.filter((a) => !pins.includes(a.kind)),
+  }
+}

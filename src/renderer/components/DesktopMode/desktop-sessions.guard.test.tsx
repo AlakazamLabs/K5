@@ -266,7 +266,7 @@ const useLiveKey = (): string => `primary|${useStore(tabsStore, (s) => s.activeW
 function DockLive(): React.JSX.Element {
   const key = useLiveKey()
   const state = useDesktopState(key)
-  return <DesktopDock room={room as never} storeKey={key} state={state} shown motion="none" dockRef={{ current: null }} onPin={() => {}} onMenu={() => {}} onEscape={() => {}} />
+  return <DesktopDock room={room as never} storeKey={key} state={state} shown motion="none" dockRef={{ current: null }} onKeepShown={() => {}} onMenu={() => {}} onEscape={() => {}} />
 }
 
 function WindowsLive({ onCount }: { onCount: (n: number) => void }): React.JSX.Element {

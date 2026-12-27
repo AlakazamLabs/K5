@@ -99,14 +99,17 @@ interface PlusPick {
   press: Press
 }
 
+/** The same, also without a row: a kind's own first type. */
+type MadeAt = Pick<PlusPick, 'kind' | 'press'> & { entry?: PlusEntry }
+
 function takenIn(room: Room): string[] {
   const { tabs, extraGroups } = room.tabs.getState()
   return untitledNamesInUse([...tabs, ...extraGroups.flatMap((g) => g.tabs)])
 }
 
 /** Make it for the press (the maker checks the press before each request). */
-function makeFor(room: Room, pick: PlusPick): ReturnType<typeof makeBlankFile> {
-  return makeBlankFile(room, pick.kind, { press: pick.press, taken: takenIn(room), extension: pick.entry.make?.extension })
+function makeFor(room: Room, pick: MadeAt): ReturnType<typeof makeBlankFile> {
+  return makeBlankFile(room, pick.kind, { press: pick.press, taken: takenIn(room), extension: pick.entry?.make?.extension })
 }
 
 /** Say what a finished pick did once the panel is gone: a made file's note,
@@ -120,7 +123,7 @@ function toastOutcome(out: Awaited<ReturnType<typeof makeBlankFile>>): void {
 /** A pick that was waiting for the cores when the panel closed: it goes on
  *  without the panel. It reads the cores itself; on, the file is made and
  *  opened as any; off, the off sentence comes as a toast and nothing is made. */
-async function finishAfterClose(room: Room, pick: PlusPick, elsewhere: string | undefined): Promise<void> {
+async function finishAfterClose(room: Room, pick: MadeAt, elsewhere: string | undefined): Promise<void> {
   // Something changed already: ask nothing; the maker says what stopped it.
   if (pick.press.gone()) return toastOutcome(await makeFor(room, pick))
   let cores: DocCores | null = null
@@ -139,6 +142,13 @@ async function finishAfterClose(room: Room, pick: PlusPick, elsewhere: string | 
     return
   }
   toastOutcome(await makeFor(room, pick))
+}
+
+/** A new file of `kind` without the panel (a pinned app in Desktop mode): made
+ *  and opened as from its row, and what goes wrong, or is off, as a toast. */
+export async function makeNewFile(room: Room, kind: DocKind, press: Press): Promise<void> {
+  if (!kind.needsCore) return toastOutcome(await makeFor(room, { kind, press }))
+  await finishAfterClose(room, { kind, press }, room.isPrimary ? undefined : press.label)
 }
 
 /** The New file column for the opening `press`: what it reads and makes is

@@ -4,7 +4,7 @@
 
      ┌───────────────────────────────────────────────┐
      │              ╭─ dock ──────────╮              │  the dock rises above
-     │ [tabs][picker]│ ▢ ▢ ▢ │ + 📌   │ [tools][you] │  the strip while it
+     │ [tabs][picker]│ ▢ ▢ ▢ + │ ▢ ▢  │ [tools][you] │  the strip while it
      └──────────────╰─────────────────╯──────────────┘  shows; hidden, only
                                                          the strip is left.
 
@@ -43,9 +43,12 @@ html[data-style="glass"] [data-desktop-bar-strip] { padding-inline: 0; }
 [data-desktop-dock] {
   position: absolute;
   z-index: 30;
-  left: 50%;
+  /* In the middle, as wide as its apps and never wider than the bar. */
+  inset-inline: 0;
+  margin-inline: auto;
+  width: max-content;
   bottom: var(--dm-dock-lift);
-  translate: -50% 0;
+  translate: 0 0;
   display: flex;
   align-items: center;
   gap: var(--dm-dock-gap);
@@ -78,18 +81,21 @@ html[data-style="glass"] [data-desktop-dock][data-dock-motion="slide"] {
 }
 html[data-style="glass"] [data-desktop-dock][data-dock-motion="slide"][data-dock-state="shown"] { transition-delay: 0s; }
 html[data-style="glass"] [data-desktop-dock][data-dock-motion="slide"][data-dock-state="hidden"] {
-  translate: -50% calc(100% + var(--dm-dock-lift) + var(--inset-window, 0px));
+  translate: 0 calc(100% + var(--dm-dock-lift) + var(--inset-window, 0px));
 }
 
 /* ── Its buttons ──────────────────────────────────────────────────────── */
-[data-dock-app-wrap] { position: relative; flex: none; display: flex; }
+/* Too narrow: every button gives way alike, down to 28 px (its hit area);
+   past that only the right side does, and scrolls. */
+[data-dock-app-wrap],
+[data-desktop-dock] > [data-dock-item] { flex: 0 1 auto; width: var(--dm-dock-btn); min-width: 28px; }
+[data-dock-app-wrap] { position: relative; display: flex; }
+[data-dock-app-wrap] > [data-dock-item] { width: 100%; }
 [data-desktop-dock] [data-dock-item] {
   position: relative;
-  flex: none;
   display: grid;
   place-items: center;
-  width: var(--dm-dock-btn);
-  height: var(--dm-dock-btn);
+  aspect-ratio: 1;
   padding: 0;
   background: transparent;
   color: var(--color-text-secondary);
@@ -103,7 +109,6 @@ html[data-style="glass"] [data-desktop-dock] [data-dock-item] { border: 0; borde
 html[data-style="terminal"] [data-desktop-dock] [data-dock-item][data-cur] { border-color: var(--color-control-edge); background: var(--color-selection); }
 html[data-style="glass"] [data-desktop-dock] [data-dock-item][data-cur] { background: var(--color-wash-2); }
 html[data-style="terminal"] [data-desktop-dock] [data-dock-plus] { border-style: dashed; border-color: var(--color-control-edge); }
-[data-desktop-dock] [data-dock-pin][aria-pressed="true"] { color: var(--color-accent-text); }
 
 /* The running mark under an app that has windows; wider on the focused one. */
 [data-dock-run] {
@@ -158,6 +163,26 @@ html[data-style="glass"] [data-dock-app-wrap] > [data-dock-mark] { --dsl-page: t
   border: 1px solid var(--color-border);
 }
 [data-dock-badge="background"] { background: var(--color-accent-fill); color: var(--color-on-accent); border-color: transparent; }
+
+/* The apps that are there only while they have a window. Its own height is the
+   bar's, so a count over an icon and a focus ring stay inside what scrolls. */
+[data-dock-temporary] {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--dm-dock-gap);
+  margin-inline: -3px -5px;
+  padding-inline: 3px 5px;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+[data-dock-temporary]::-webkit-scrollbar { display: none; }
+
+/* Pinned, and it can't be opened here now: its tip says why. */
+[data-desktop-dock] [data-dock-item][aria-disabled="true"] { color: var(--color-text-muted); }
 
 [data-dock-sep] { flex: none; width: 1px; height: 22px; margin: 0 2px; background: var(--color-divider); }
 
