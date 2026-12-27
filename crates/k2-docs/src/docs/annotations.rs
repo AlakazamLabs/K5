@@ -309,6 +309,7 @@ pub(super) fn finish(c: &Call, store: Option<&DocStore>, pid: &str, pseudonym: &
     traces.add(kept::traces_of(pid, &key, store));
     let mut v = with_ours(outcome_json(o), [kept::entry(c.target, &traces, store, pid, pseudonym)]);
     v = with_ours(v, kept::never_reached(pid));
+    v["notReached"].as_array_mut().expect("outcome_json's list").insert(0, kept::the_file());
     v["pseudonym"] = json!(pseudonym);
     let (status, code, exit, lead) = match kept::versions_with(pid, &key, store) {
         Err(_) => (

@@ -366,6 +366,13 @@ fn say(looked: Looked, earlier: Result<Vec<String>, String>, pid: &str, pseudony
     })
 }
 
+/// The first line of an erasure's `notReached`: it renames the person in the
+/// document's records and clears their comments, and never writes the file or
+/// the content of a saved version.
+pub fn the_file() -> Value {
+    json!({ "what": "TheFile", "describe": "the file and its saved versions: their contents weren't changed; they may still hold the person's name or words" })
+}
+
 /// What an erasure of `pid` never reaches besides, one line each.
 pub fn never_reached(pid: &str) -> Vec<Value> {
     // Comment `--hint` fields remain in place during participant erasure and

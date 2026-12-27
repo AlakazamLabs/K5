@@ -297,11 +297,39 @@ fn the_answers_carry_our_lines() {
         assert_eq!(disk(&never_reached("person:ann")), Some(json!("some records of this document on the server's disk: they may still hold the person's name or words")));
         assert_eq!(disk(&purge_never_reaches()), Some(json!("some records of this document on the server's disk: they may still hold the same words")));
         let erased = answer(super::super::annotations::ERASE, json!({ "participant": "person:ann", "pseudonym": "x" }));
-        for what in ["KeptCopies", "OtherDocuments", "Words", "Memory", "ServerDisk", "GitHistory"] {
+        for what in ["TheFile", "KeptCopies", "OtherDocuments", "Words", "Memory", "ServerDisk", "GitHistory"] {
             assert_eq!(erased.iter().filter(|w| *w == what).count(), 1, "{what}: {erased:?}");
         }
+        assert_eq!(erased[0], "TheFile", "the file itself comes first: {erased:?}");
         let purged = answer(super::super::annotations::PURGE, json!({ "all": true }));
-        assert!(purged.contains(&"OpenedCopies".into()) && purged.contains(&"LiveNotes".into()) && purged.contains(&"ServerDisk".into()) && !purged.contains(&"KeptCopies".into()), "{purged:?}");
+        assert!(purged.contains(&"OpenedCopies".into()) && purged.contains(&"LiveNotes".into()) && purged.contains(&"ServerDisk".into()) && !purged.contains(&"KeptCopies".into()) && !purged.contains(&"TheFile".into()), "{purged:?}");
+    });
+}
+
+/// The answer says first that the file and its saved versions keep what is in
+/// them, and so they do: only who wrote a version changes.
+#[test]
+fn an_erasure_says_that_the_contents_stay() {
+    crate::test_support::with_temp_home(|| {
+        let _db = k2_core::db::scoped_for_test();
+        let ws = Ws::new();
+        let f = fx("contents");
+        let mut t = ws.target("notes.bin");
+        (t.project_id, t.rel) = (f.key.space.clone(), f.key.path.clone());
+        let s = f.open(b"one");
+        writes(&f, &s, "person:ann", b"two, by Ann");
+        let id = f.store.find(&f.key).expect("find").expect("stored");
+        let versions = || f.store.blob_versions(id).expect("versions");
+        let before = versions();
+        let v = forget(&f, &t, &s, "person:ann").expect("erased");
+        assert_eq!(
+            v["notReached"][0],
+            json!({ "what": "TheFile", "describe": "the file and its saved versions: their contents weren't changed; they may still hold the person's name or words" })
+        );
+        let after = versions();
+        assert!(before.iter().any(|(_, v)| v.author == "person:ann") && after.iter().all(|(_, v)| v.author != "person:ann"), "{after:?}");
+        let contents = |of: &[(u64, k2_mpc_base::store::BlobVersion)]| of.iter().map(|(n, v)| (*n, v.blob)).collect::<Vec<_>>();
+        assert_eq!(contents(&before), contents(&after));
     });
 }
 
