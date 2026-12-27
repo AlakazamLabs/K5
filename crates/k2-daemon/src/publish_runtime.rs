@@ -290,6 +290,21 @@ fn is_the_started_service(pid: i32, row: &ps::PublishedService) -> bool {
     }
 }
 
+/// Windows didn't say what `pid` runs, though it runs: what a person is told
+/// of it.
+fn untold(pid: i32) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let p = u32::try_from(pid).ok()?;
+        (pid_alive(pid) && k2_core::win_proc::command_line(p).is_none()).then(|| k2_core::skin_door::left_alone(p, "this service from before"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// Is `command_line` the `cmd.exe /d /s /c "<line>"` that [`cmd_exe_line`]
 /// starts a service with?
 #[cfg(any(windows, test))]
@@ -2186,6 +2201,9 @@ pub fn stop(project_id: &str, name: &str) -> Result<ServiceJson, PublishError> {
         } else if pid_alive(pid) && is_the_started_service(pid, &row) {
             // Only the service's own process: a recycled pid is never signalled.
             kill_pid_tree(pid, project_id);
+        } else if let Some(told) = untold(pid) {
+            // Its number stays on the row, for the next stop.
+            return Err(stop_unfinished(project_id, &name, &told));
         }
     }
     {
@@ -3121,7 +3139,8 @@ pub fn boot_desired_running() {
         if port_accepts(port) && !live_pid {
             // Something else answers on the site's port (anything that isn't
             // verifiably the service's own process): left alone.
-            boot_start_failed(&row, &format!("bind clash on boot: 127.0.0.1:{port} is already in use"), false);
+            let told = untold(pid).map(|t| format!(". {t}")).unwrap_or_default();
+            boot_start_failed(&row, &format!("bind clash on boot: 127.0.0.1:{port} is already in use{told}"), false);
             continue;
         }
         if live_pid {

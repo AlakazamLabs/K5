@@ -385,16 +385,19 @@ pub fn stop() {
     stop_telling();
 }
 
-/// [`stop`]; what a person is told of a program left alone.
-fn stop_telling() -> Option<String> {
+/// [`stop`]; the program left alone, and what a person is told of it. Its
+/// number stays written down, so that the next try names it again.
+fn stop_telling() -> Option<(u32, String)> {
     fake_running_flag().store(false, Ordering::SeqCst);
     if let Some(mut live_proc) = live().lock().take() {
         let _ = live_proc.child.kill();
         let _ = live_proc.child.wait();
     }
     let cfg = config_path();
-    let left = read_pid_file().and_then(|pid| k2_core::skin_door::end_remembered(pid, "hydra", &["serve", "all", "--config", &cfg.to_string_lossy()], kill_pid));
-    let _ = std::fs::remove_file(pid_path());
+    let left = read_pid_file().and_then(|pid| Some((pid, k2_core::skin_door::end_remembered(pid, "hydra", &["serve", "all", "--config"], &cfg, kill_pid)?)));
+    if left.is_none() {
+        let _ = std::fs::remove_file(pid_path());
+    }
     left
 }
 
@@ -416,7 +419,7 @@ fn start() -> Result<(), String> {
         return Ok(());
     };
     let cfg = write_config()?;
-    let left = stop_telling().map(|l| format!(" {l}")).unwrap_or_default();
+    let left = stop_telling();
     let mut child = spawn_hydra(&bin, &cfg)?;
     let pid = child.id();
     write_pid_file(pid);
@@ -433,6 +436,10 @@ fn start() -> Result<(), String> {
                 .rev()
                 .collect::<Vec<_>>()
                 .join(" | ");
+            let left = left.map_or_else(String::new, |(old, told)| {
+                write_pid_file(old);
+                format!(" {told}")
+            });
             return Err(format!("hydra exited immediately ({status}). {tail}{left}"));
         }
         Ok(None) => {}
@@ -500,14 +507,19 @@ pub fn status_json() -> serde_json::Value {
 /// Mac: persist + loud no-op (never running). Missing binary: hydra_missing, no apt-get.
 pub fn apply(enabled: bool, do_apply: bool) -> Result<serde_json::Value, String> {
     set_enabled(enabled)?;
+    let mut left = None;
     if do_apply {
         if enabled {
             start()?;
         } else {
-            stop();
+            left = stop_telling();
         }
     }
-    Ok(status_json())
+    let mut status = status_json();
+    if let Some((_, told)) = left {
+        status["hint"] = json!(told);
+    }
+    Ok(status)
 }
 
 /// Re-apply catalog on daemon boot. Same `apply`/`start` as POST `/cli/skin/hydra`.
