@@ -605,3 +605,54 @@ impl StubProcs {
             .collect()
     }
 }
+
+/// A running stand-in ([`named`]); ended when it goes, also when its test
+/// fails.
+#[cfg(unix)]
+pub struct Named(std::process::Child);
+
+#[cfg(unix)]
+impl std::ops::Deref for Named {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+impl std::ops::DerefMut for Named {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Named {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A stand-in whose command line is exactly `name first …rest`: a shell under
+/// that name that runs the file called `first`. Returns once the system tells
+/// that command line: straight after the start it can still be empty.
+#[cfg(unix)]
+pub fn named(name: &str, first: &str, rest: &[&str]) -> Named {
+    let dir = super::unique_temp_path("named-stand-in");
+    std::fs::create_dir_all(&dir).expect("folder");
+    std::os::unix::fs::symlink("/bin/bash", dir.join(name)).expect("link");
+    std::fs::write(dir.join(first), "while :; do sleep 0.2; done\n").expect("its script");
+    let c = std::process::Command::new(dir.join(name))
+        .arg(first)
+        .args(rest)
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn();
+    let c = Named(c.expect("a stand-in"));
+    let whole = 2 + rest.len();
+    let told = || crate::tunnel::frpc_proc::proc_argv(c.id() as i32).filter(|a| a.len() == whole && a[1] == first);
+    crate::after_spawn::read_within(Duration::from_secs(10), crate::after_spawn::EVERY, told).expect("its command line");
+    c
+}

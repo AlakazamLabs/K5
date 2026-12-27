@@ -1243,18 +1243,6 @@ pub fn maybe_apply_on_boot(daemon_port: u16) {
 mod tests {
     use super::*;
 
-    /// A stand-in whose command line is exactly `name first …rest`: a shell
-    /// under that name that runs the file called `first`.
-    #[cfg(unix)]
-    fn named(name: &str, first: &str, rest: &[&str]) -> Child {
-        let dir = crate::test_env::unique_temp_path("named-stand-in");
-        std::fs::create_dir_all(&dir).expect("folder");
-        std::os::unix::fs::symlink("/bin/bash", dir.join(name)).expect("link");
-        std::fs::write(dir.join(first), "while :; do sleep 0.2; done\n").expect("its script");
-        let c = std::process::Command::new(dir.join(name)).arg(first).args(rest).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
-        c.expect("a stand-in")
-    }
-
     /// The pid file outlives a power cut: whoever has its number then lives on.
     /// The Caddy it means is ended, also one an earlier version wrote down.
     #[cfg(unix)]
@@ -1265,7 +1253,7 @@ mod tests {
             let cfg = caddyfile_path();
             let cfg = cfg.to_str().expect("path");
             for (name, args) in [("other", ["--config", cfg]), ("caddy", ["--config", "/etc/caddy/Caddyfile"])] {
-                let mut c = named(name, "run", &args);
+                let mut c = crate::test_env::procs::named(name, "run", &args);
                 write_pid_file(c.id());
                 stop_caddy();
                 assert!(c.try_wait().expect("asked").is_none(), "{name} {args:?} lives");
@@ -1273,7 +1261,7 @@ mod tests {
                 let _ = c.kill();
                 let _ = c.wait();
             }
-            let mut c = named("caddy", "run", &["--config", cfg, "--adapter", "caddyfile"]);
+            let mut c = crate::test_env::procs::named("caddy", "run", &["--config", cfg, "--adapter", "caddyfile"]);
             let mut ended = false;
             assert_eq!(end_remembered(c.id(), "caddy", &["run", "--config"], Path::new(cfg), |_| ended = true), None);
             assert!(ended, "known by its command line");

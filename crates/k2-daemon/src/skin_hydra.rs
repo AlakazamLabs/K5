@@ -553,18 +553,6 @@ fn boot_apply() {
 mod tests {
     use super::*;
 
-    /// A stand-in whose command line is exactly `name first …rest`: a shell
-    /// under that name that runs the file called `first`.
-    #[cfg(unix)]
-    fn named(name: &str, first: &str, rest: &[&str]) -> Child {
-        let dir = k2_core::test_env::unique_temp_path("named-stand-in");
-        std::fs::create_dir_all(&dir).expect("folder");
-        std::os::unix::fs::symlink("/bin/bash", dir.join(name)).expect("link");
-        std::fs::write(dir.join(first), "while :; do sleep 0.2; done\n").expect("its script");
-        let c = std::process::Command::new(dir.join(name)).arg(first).args(rest).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
-        c.expect("a stand-in")
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_stop_ends_our_hydra_and_nobody_with_its_number() {
@@ -572,18 +560,17 @@ mod tests {
         std::fs::create_dir_all(hydra_dir()).expect("folder");
         let cfg = config_path();
         let cfg = cfg.to_str().expect("path");
-        let mut other = named("other", "serve", &["all", "--config", cfg]);
+        let mut other = k2_core::test_env::procs::named("other", "serve", &["all", "--config", cfg]);
         write_pid_file(other.id());
         stop();
         assert!(other.try_wait().expect("asked").is_none(), "it lives");
         let _ = other.kill();
         let _ = other.wait();
-        let mut c = named("hydra", "serve", &["all", "--config", cfg, "--sqa-opt-out", "--dev"]);
+        let mut c = k2_core::test_env::procs::named("hydra", "serve", &["all", "--config", cfg, "--sqa-opt-out", "--dev"]);
         write_pid_file(c.id());
         stop();
         assert!(c.wait().expect("ended").code() != Some(0));
     }
-
 
     fn reset_row() {
         k2_core::db::init_for_tests();
