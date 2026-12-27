@@ -578,12 +578,12 @@ describe(`the + panel on real boxes (${engine})`, () => {
     it(`guard: from the ${from} +, typing never moves the search field or changes the panel's width${from === 'dock' ? ' or height' : ''}`, async () => {
       const { page, errors } = await open(1280, 900)
       await call(page, 'open', from)
-      type Frame = { fieldTop: number; fieldLeft: number; width: number; height: number }
-      const rest = await call<Frame>(page, 'frame')
+      type PanelBox = { fieldTop: number; fieldLeft: number; width: number; height: number }
+      const rest = await call<PanelBox>(page, 'frame')
       for (const text of ['p', 'deck', 'zebra', '']) {
         await call(page, 'type', text)
         await page.waitForTimeout(50)
-        const f = await call<Frame>(page, 'frame')
+        const f = await call<PanelBox>(page, 'frame')
         const at = `${text}: ${JSON.stringify({ rest, f })}`
         expect(f.fieldTop, at).toBe(rest.fieldTop)
         expect(f.fieldLeft, at).toBe(rest.fieldLeft)
@@ -595,7 +595,7 @@ describe(`the + panel on real boxes (${engine})`, () => {
     })
   }
 
-  type Frame = { fieldTop: number; fieldLeft: number; width: number; height: number }
+  type PanelBox = { fieldTop: number; fieldLeft: number; width: number; height: number }
 
   for (const look of ['terminal', 'glass'] as const) {
     for (const zoom of [1, 1.5]) {
@@ -629,10 +629,10 @@ describe(`the + panel on real boxes (${engine})`, () => {
           await call(page, 'type', 'p')
           await call(page, 'growEnd')
           await page.waitForTimeout(50)
-          const typed = await call<Frame>(page, 'frame')
+          const typed = await call<PanelBox>(page, 'frame')
           await call(page, 'type', '')
           await page.waitForTimeout(50)
-          const rest = await call<Frame>(page, 'frame')
+          const rest = await call<PanelBox>(page, 'frame')
           const at = JSON.stringify({ grow, typed, rest })
           expect(typed.width, at).toBe(rest.width)
           expect(typed.fieldTop, at).toBe(rest.fieldTop)
@@ -653,9 +653,9 @@ describe(`the + panel on real boxes (${engine})`, () => {
       await call(page, 'growEnd')
       await page.waitForTimeout(50)
       const steps: string[] = []
-      const same = async (what: string, before: Frame): Promise<Frame> => {
+      const same = async (what: string, before: PanelBox): Promise<PanelBox> => {
         await page.waitForTimeout(80)
-        const now = await call<Frame>(page, 'frame')
+        const now = await call<PanelBox>(page, 'frame')
         steps.push(`${what}: ${before.width} -> ${now.width}`)
         expect(now.width, steps.join(' | ')).toBe(before.width)
         return now
@@ -663,7 +663,7 @@ describe(`the + panel on real boxes (${engine})`, () => {
       // At rest, the window narrows (the panel still fits): typing then keeps the resting width.
       await page.setViewportSize({ width: 1300, height: 900 })
       await page.waitForTimeout(80)
-      let rest = await call<Frame>(page, 'frame')
+      let rest = await call<PanelBox>(page, 'frame')
       await call(page, 'type', 'p')
       await same('resize at rest, then type', rest)
       await call(page, 'type', '')
@@ -671,7 +671,7 @@ describe(`the + panel on real boxes (${engine})`, () => {
       // At rest, the zoom goes to 125 %: typing keeps the resting width (CSS px).
       await call(page, 'zoom', 1.25)
       await page.waitForTimeout(80)
-      rest = await call<Frame>(page, 'frame')
+      rest = await call<PanelBox>(page, 'frame')
       await call(page, 'type', 'p')
       const typed = await same('zoom at rest, then type', rest)
       // While searching: a resize, then a zoom, keep the held width.
@@ -732,11 +732,11 @@ describe(`the + panel on real boxes (${engine})`, () => {
     await call(page, 'open', 'tab')
     await call(page, 'growEnd')
     await page.waitForTimeout(50)
-    const rest = await call<Frame>(page, 'frame')
+    const rest = await call<PanelBox>(page, 'frame')
     for (const text of ['drawing board', 'comma separated', 'javascript', 'website', 'presentation', 'drafting']) {
       await call(page, 'type', text)
       await page.waitForTimeout(50)
-      const f = await call<Frame>(page, 'frame')
+      const f = await call<PanelBox>(page, 'frame')
       expect(f.width, `${text}: ${JSON.stringify({ rest, f })}`).toBe(rest.width)
     }
     expect(errors).toEqual([])

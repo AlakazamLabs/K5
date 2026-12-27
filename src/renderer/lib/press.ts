@@ -149,7 +149,7 @@ export function onSignInMark(fn: () => void): () => void {
 
 // Each room's moves to another workspace, counted as they happen, so one
 // there and back again still counts. One listener per room's tabs.
-const moves = new WeakMap<object, { at: string | null; count: number }>()
+const moves = new WeakMap<PressRoom['tabs'], { at: string | null; count: number }>()
 function workspaceMoves(room: PressRoom): { at: string | null; count: number } {
   let w = moves.get(room.tabs)
   if (!w) {
