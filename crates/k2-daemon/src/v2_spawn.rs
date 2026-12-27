@@ -1767,14 +1767,20 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     // were found and reused above and keep running. Its own env never
     // reaches the child (PATH included): the agent CLI is found on K2's
     // path, and only the agent's launch block adds env.
-    if req.opened_by_member {
+    // Asked for every person's start: the answer is kept with the session,
+    // so only such a one is ever a login's own while it is below Admin
+    // (`session_origin::owns`).
+    let agent_start = req.opened_by_person && {
         // A custom model: one a tab names, or the workspace's own in its
         // main chat.
         let custom_model = || match canonical_resolved.as_ref() {
             Some(r) => crate::session_preset::member_may_start(r.preset_id.as_deref(), true, cfg.program.as_deref(), &cfg.args, cfg.durable_args.as_deref()),
             None => crate::session_preset::member_may_start(req.preset_id.as_deref(), false, cfg.program.as_deref(), &cfg.args, cfg.durable_args.as_deref()),
         };
-        if !crate::session_origin::member_may_start(cfg.program.as_deref(), false) && !custom_model() {
+        crate::session_origin::member_may_start(cfg.program.as_deref(), false) || custom_model()
+    };
+    if req.opened_by_member {
+        if !agent_start {
             log_debug!("[v2-spawn] refused agent={}: a Member login opens only agent tabs", req.agent_name);
             return shell_tab_needs_admin();
         }
@@ -2354,6 +2360,7 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         }
     };
     crate::session_origin::record(session.session_id, origin);
+    crate::session_origin::record_agent_start(session.session_id, agent_start);
     crate::session_fence::record(session.session_id, started_fenced);
     crate::session_preset::record_started(session.session_id, started);
     crate::sidecar_custom::started(&req.agent_name, &session.session_id);

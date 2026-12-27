@@ -3165,7 +3165,7 @@ async fn handle_one_request(
                 crate::v2_spawn::handle_v2_spawn_opened(&body_bytes, owner_set_env, crate::session_origin::below_admin_login(super::http::extract_token(&query)), opener.clone())
             });
             // A v2 spawn says `reused` when it reattached; anything else is new.
-            crate::session_origin::note_person_spawn(result.status, &result.body, opener.as_deref(), crate::session_origin::Door::V2Spawn, true);
+            crate::session_origin::note_person_spawn(result.status, &result.body, opener.as_deref(), None, true);
             super::http::send_response(&mut *stream, result.status, "application/json", &result.body)
                 .await;
         }
@@ -6321,13 +6321,11 @@ async fn handle_one_request(
             let r = crate::rt::spawn_blocking(move || {
                 // `create` answers 200 for an id already live (it reattaches):
                 // only an id that wasn't live is this call's own session.
-                let id = serde_json::from_slice::<serde_json::Value>(&body_bytes)
-                    .ok()
-                    .and_then(|v| v.get("id").and_then(serde_json::Value::as_str).map(str::to_string))
-                    .unwrap_or_default();
-                let created = !crate::session_origin::id_is_live(&id);
+                let asked = serde_json::from_slice::<serde_json::Value>(&body_bytes).unwrap_or(serde_json::Value::Null);
+                let created = !crate::session_origin::id_is_live(asked.get("id").and_then(serde_json::Value::as_str).unwrap_or(""));
+                let agent = crate::session_origin::member_may_start(asked.get("command").and_then(serde_json::Value::as_str), false);
                 let r = crate::terminal_lifecycle_routes::handle_create(&body_bytes);
-                crate::session_origin::note_person_spawn(r.status, &r.body, opener.as_deref(), crate::session_origin::Door::Create, created);
+                crate::session_origin::note_person_spawn(r.status, &r.body, opener.as_deref(), Some(agent), created);
                 r
             })
             .await
@@ -16575,7 +16573,8 @@ async fn handle_one_request(
             // loop and every socket.
             let resp = crate::rt::blocking(|| crate::cli::dispatch(p, &params));
             // A terminal spawn always starts a new session (its own slot key).
-            crate::session_origin::note_person_spawn(resp.status, &resp.body, opener.as_deref(), crate::session_origin::Door::TerminalSpawn, true);
+            let agent = crate::session_origin::member_may_start(params.get("command").map(String::as_str), true);
+            crate::session_origin::note_person_spawn(resp.status, &resp.body, opener.as_deref(), Some(agent), true);
             let resp = crate::session_origin::filter_listing(p, super::http::extract_token(&query), &params, resp);
             super::http::send_response(&mut *stream, resp.status, resp.content_type, &resp.body).await;
         }

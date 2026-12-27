@@ -86,6 +86,8 @@ pub fn forget(id: &SessionId) {
     if let Some(m) = o.as_mut() {
         m.remove(id);
     }
+    drop(o);
+    record_agent_start(*id, false);
 }
 
 // ── the person floor for shells (0.46.20) ───────────────────
@@ -96,25 +98,50 @@ pub fn forget(id: &SessionId) {
 // `/cli/terminal/create`, `/cli/terminal/spawn`, `spawn-background`,
 // `/cli/agents/launch`) it starts only a known agent CLI, by its bare name,
 // found on K2's own path. It reads, types into, resizes, closes and lists
-// only its own sessions and agent sessions, never a shell someone else
-// opened. Live sessions keep running; reattaching one is unchanged.
+// only its own sessions and agent sessions, never a shell: one it opened
+// while it was an Admin included (the role now decides). Live sessions keep
+// running; reattaching one is unchanged.
 
-/// The person's door that started a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Door {
-    /// `/cli/sessions/v2/spawn`: the only door a shell tab is opened by.
-    V2Spawn,
-    /// `/cli/terminal/create` (a legacy terminal).
-    Create,
-    /// `/cli/terminal/spawn`, `spawn-background`.
-    TerminalSpawn,
+/// Who opened a session through a person's door: the label (`owner` or
+/// `login:<username>`), and for a login its account's stable id (empty when
+/// it had none).
+struct Opened {
+    label: String,
+    login_id: String,
 }
 
-/// Who opened a session through a person's door (`owner` or
-/// `login:<username>`) and by which door. Recorded only when that call
-/// created the session. In memory: after a daemon restart a session has no
-/// recorded opener, so a Member owns none of them (fail closed).
-static OPENERS: Mutex<Option<HashMap<SessionId, (String, Door)>>> = Mutex::new(None);
+/// Recorded only when that call created the session. In memory: after a
+/// daemon restart a session has no recorded opener, so a Member owns none
+/// of them (fail closed).
+static OPENERS: Mutex<Option<HashMap<SessionId, Opened>>> = Mutex::new(None);
+
+/// The sessions a login below Admin could have started ([`member_may_start`],
+/// or a saved custom model): the only ones that count as a login's own while
+/// it is below Admin ([`owns`]). A shell is never one, whoever opened it.
+static AGENT_STARTS: Mutex<Option<HashSet<SessionId>>> = Mutex::new(None);
+
+/// Record, for each session a person's door starts, whether a login below
+/// Admin could have started it.
+pub fn record_agent_start(id: SessionId, agent: bool) {
+    let mut g = AGENT_STARTS.lock().unwrap_or_else(|p| p.into_inner());
+    let m = g.get_or_insert_with(HashSet::new);
+    if agent {
+        m.insert(id);
+    } else {
+        m.remove(&id);
+    }
+}
+
+fn agent_start(id: &SessionId) -> bool {
+    let g = AGENT_STARTS.lock().unwrap_or_else(|p| p.into_inner());
+    g.as_ref().is_some_and(|m| m.contains(id))
+}
+
+/// The stable id of the account behind an opener label (empty: none known).
+fn login_id_of(label: &str) -> String {
+    let Some(user) = label.strip_prefix("login:") else { return String::new() };
+    k2_core::connect_users::login_rights(user).ok().flatten().map(|r| r.id).unwrap_or_default()
+}
 
 /// The opener label for a token: `owner` or `login:<username>` (`None`:
 /// not the owner token and not a live login).
@@ -126,17 +153,29 @@ pub fn opener_of(token: Option<&str>, owner_token: &str) -> Option<String> {
     k2_core::connect_users::validate_session(tok).map(|u| format!("login:{u}"))
 }
 
-/// Record who opened `id` and by which door (a session that call created).
-/// An earlier record wins: nothing ever takes a session over.
-pub fn record_opener(id: SessionId, opener: &str, door: Door) {
+/// Record who opened `id` (a session that call created). An earlier record
+/// wins: nothing ever takes a session over.
+pub fn record_opener(id: SessionId, opener: &str) {
+    let login_id = login_id_of(opener);
     let mut g = OPENERS.lock().unwrap_or_else(|p| p.into_inner());
-    g.get_or_insert_with(HashMap::new).entry(id).or_insert_with(|| (opener.to_string(), door));
+    g.get_or_insert_with(HashMap::new).entry(id).or_insert_with(|| Opened { label: opener.to_string(), login_id });
 }
 
-/// Who opened `id`, if a person's door recorded it.
+/// Who opened `id`, if a person's door recorded it. A login made later under
+/// the same name is another account: it opened nothing.
 pub fn opener(id: &SessionId) -> Option<String> {
+    let (label, login_id) = {
+        let g = OPENERS.lock().unwrap_or_else(|p| p.into_inner());
+        g.as_ref().and_then(|m| m.get(id)).map(|o| (o.label.clone(), o.login_id.clone()))?
+    };
+    let now = login_id_of(&label);
+    (login_id.is_empty() || now.is_empty() || now == login_id).then_some(label)
+}
+
+/// Has any opener been recorded for `id`?
+fn opener_recorded(id: &SessionId) -> bool {
     let g = OPENERS.lock().unwrap_or_else(|p| p.into_inner());
-    g.as_ref().and_then(|m| m.get(id).map(|(o, _)| o.clone()))
+    g.as_ref().is_some_and(|m| m.contains_key(id))
 }
 
 /// Who a person's K2 shell tab acts as: the person who opened it, with
@@ -216,19 +255,11 @@ pub fn tab_stamp(tab: Option<&TabActsAs>, fallback: impl FnOnce() -> String) -> 
     }
 }
 
-fn opener_door(id: &SessionId) -> Option<(String, Door)> {
-    let g = OPENERS.lock().unwrap_or_else(|p| p.into_inner());
-    g.as_ref().and_then(|m| m.get(id).cloned())
-}
-
-/// Is `id` the login `user`'s own session? Its opener was recorded for
-/// that login, and a person's shell tab counts only when its own v2 spawn
-/// recorded it (no other door can claim one).
+/// Is `id` the login below Admin `user`'s own session? It opened it, and it
+/// is one such a login could have started: a shell needs an Admin or Owner
+/// login, whoever opened it.
 pub fn owns(user: &str, id: &SessionId) -> bool {
-    match opener_door(id) {
-        Some((o, door)) if o == format!("login:{user}") => of(id) != Some(SessionOrigin::PersonShellTab) || door == Door::V2Spawn,
-        _ => false,
-    }
+    agent_start(id) && opener(id).is_some_and(|o| o == format!("login:{user}"))
 }
 
 /// The username of a live Connect login below Admin (Member, Voice &
@@ -283,8 +314,9 @@ fn is_agent_cli_name(name: &str) -> bool {
 }
 
 /// May the login below Admin `user` use this live v2 session (read, type,
-/// resize, close, see it listed)? Its own sessions, yes; a person's shell
-/// tab it didn't open (an Admin's included), no; any other session only
+/// resize, close, see it listed)? Its own sessions ([`owns`]), yes; a
+/// person's shell tab, no, its own from when it was an Admin included; any
+/// other session only
 /// when it runs a known agent CLI (the workspace's Chat, an LLM tab), never
 /// a shell someone else started.
 pub fn member_may_type(user: &str, id: &SessionId, program: Option<&str>) -> bool {
@@ -543,15 +575,17 @@ pub fn create_gate(token: Option<&str>, body: &[u8]) -> Option<crate::cli_respon
     let v = serde_json::from_slice::<serde_json::Value>(body).unwrap_or(serde_json::Value::Null);
     let command = v.get("command").and_then(serde_json::Value::as_str);
     let id = v.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
-    let fresh = SessionId::parse(id.trim()).is_some_and(|sid| opener(&sid).is_none() && of(&sid).is_none()) && !id_is_live(id);
+    let fresh = SessionId::parse(id.trim()).is_some_and(|sid| !opener_recorded(&sid) && of(&sid).is_none()) && !id_is_live(id);
     (!(fresh && member_may_start(command, false))).then(refuse)
 }
 
 /// After a person's door answered: record the opener of the session that
 /// call created. `created`: the door knows it made a new session (the
 /// caller checked the id wasn't live before); a 200 that reattached
-/// (`reused`) records nothing.
-pub fn note_person_spawn(status: &str, body: &str, opener_label: Option<&str>, door: Door, created: bool) {
+/// (`reused`) records nothing. `agent`: could a login below Admin have
+/// started it ([`record_agent_start`])? `None`: the door recorded that
+/// itself (v2 spawn).
+pub fn note_person_spawn(status: &str, body: &str, opener_label: Option<&str>, agent: Option<bool>, created: bool) {
     let Some(opener_label) = opener_label else { return };
     if !created || !status.starts_with("200") {
         return;
@@ -565,7 +599,10 @@ pub fn note_person_spawn(status: &str, body: &str, opener_label: Option<&str>, d
         .find_map(|k| v.get(*k).and_then(serde_json::Value::as_str))
         .and_then(SessionId::parse);
     if let Some(id) = id {
-        record_opener(id, opener_label, door);
+        if let Some(agent) = agent {
+            record_agent_start(id, agent);
+        }
+        record_opener(id, opener_label);
     }
 }
 
@@ -945,7 +982,7 @@ mod tests {
         assert_eq!(tab_acts_as_opener(None, &roles), TabActsAs::Unknown);
         // Through the recorded openers: a tab with no record, or no id.
         let id = SessionId::new();
-        record_opener(id, "owner", Door::V2Spawn);
+        record_opener(id, "owner");
         assert_eq!(tab_acts_as(&id.to_string()), TabActsAs::OwnerToken);
         assert_eq!(tab_acts_as(&SessionId::new().to_string()), TabActsAs::Unknown);
         assert_eq!(tab_acts_as(""), TabActsAs::Unknown);
@@ -959,7 +996,7 @@ mod tests {
         use crate::sidecar_routes::Caller;
         let _home = k2_core::test_env::TempHome::new();
         let id = SessionId::new();
-        record_opener(id, "owner", Door::V2Spawn);
+        record_opener(id, "owner");
         let passport = crate::session_token::mint_session_token(
             &id,
             "pane-shell-tab",
@@ -1087,6 +1124,7 @@ mod tests {
         People { _home: home, member: cu::create_session("mo"), voice: cu::create_session("vic"), admin: cu::create_session("ada") }
     }
 
+    #[track_caller]
     fn refused(r: Option<crate::cli_response::CliResponse>) {
         let r = r.expect("refused");
         assert_eq!(r.status, "403 Forbidden", "{}", r.body);
@@ -1153,11 +1191,12 @@ mod tests {
     #[test]
     fn shell_floor_a_member_cant_write_into_an_admins_shell_tab() {
         let p = people();
-        let v2 = |id: &SessionId, who: &str| note_person_spawn("200 OK", &serde_json::json!({ "sessionId": id.to_string() }).to_string(), Some(who), Door::V2Spawn, true);
+        let v2 = |id: &SessionId, who: &str| note_person_spawn("200 OK", &serde_json::json!({ "sessionId": id.to_string() }).to_string(), Some(who), None, true);
         let admins_tab = SessionId::new();
         record(admins_tab.clone(), SessionOrigin::PersonShellTab);
         v2(&admins_tab, "login:ada");
         let mine = SessionId::new();
+        record_agent_start(mine.clone(), true);
         v2(&mine, "login:mo");
         let write = |tok: &str, id: &SessionId| terminal_gate("/cli/terminal/write", Some(tok), &params(&[("id", &id.to_string()), ("message", "ls")]));
         refused(write(&p.member, &admins_tab));
@@ -1167,7 +1206,7 @@ mod tests {
         assert!(write(&p.admin, &admins_tab).is_none(), "the Admin");
         refused(write(&p.member, &SessionId::new()));
         // A reattach never takes a session over.
-        note_person_spawn("200 OK", &serde_json::json!({ "sessionId": admins_tab.to_string(), "reused": true }).to_string(), Some("login:mo"), Door::V2Spawn, true);
+        note_person_spawn("200 OK", &serde_json::json!({ "sessionId": admins_tab.to_string(), "reused": true }).to_string(), Some("login:mo"), None, true);
         v2(&admins_tab, "login:mo");
         refused(write(&p.member, &admins_tab));
         // The legacy terminal door and a stamped message: the same floor.
@@ -1189,7 +1228,7 @@ mod tests {
     fn shell_floor_a_member_types_into_its_chat_but_not_anothers_shell() {
         let admins_tab = SessionId::new();
         record(admins_tab.clone(), SessionOrigin::PersonShellTab);
-        record_opener(admins_tab.clone(), "login:ada", Door::V2Spawn);
+        record_opener(admins_tab.clone(), "login:ada");
         assert!(!member_may_type("mo", &admins_tab, None));
         let chat = SessionId::new();
         record(chat.clone(), SessionOrigin::Agent);
@@ -1198,18 +1237,95 @@ mod tests {
         record(admins_bash.clone(), SessionOrigin::Agent);
         assert!(!member_may_type("mo", &admins_bash, Some("bash")), "a shell someone else started");
         let mine = SessionId::new();
-        record(mine.clone(), SessionOrigin::PersonShellTab);
-        record_opener(mine.clone(), "login:mo", Door::V2Spawn);
-        assert!(member_may_type("mo", &mine, None), "its own");
+        record(mine.clone(), SessionOrigin::Agent);
+        record_opener(mine.clone(), "login:mo");
+        record_agent_start(mine.clone(), true);
+        assert!(member_may_type("mo", &mine, Some("my-model")), "its own custom model");
         for id in [admins_tab, chat, admins_bash, mine] {
             forget(&id);
         }
     }
 
+    /// Who opened a session makes it a login's own only when a login below
+    /// Admin could have started it: an agent CLI or a custom model, never a
+    /// shell, on every door that asks. Its own agent sessions stay usable.
+    #[test]
+    fn shell_floor_a_login_below_admin_owns_agent_sessions_never_a_shell() {
+        let p = people();
+        let started = |command: Option<&str>| {
+            let id = SessionId::new();
+            let agent = member_may_start(command, false);
+            note_person_spawn("200 OK", &serde_json::json!({ "id": id.to_string() }).to_string(), Some("login:mo"), Some(agent), true);
+            id
+        };
+        let (shell, bash, chat) = (started(None), started(Some("bash")), started(Some("claude")));
+        for (id, own) in [(&shell, false), (&bash, false), (&chat, true)] {
+            let named = params(&[("id", &id.to_string()), ("message", "ls")]);
+            let raw = serde_json::json!({ "id": id.to_string(), "data": "ls\r" }).to_string();
+            let asked = [
+                owns("mo", id),
+                member_may_use("mo", &id.to_string()),
+                terminal_gate("/cli/terminal/write", Some(&p.member), &named).is_none(),
+                lifecycle_write_gate(Some(&p.member), raw.as_bytes()).is_none(),
+                stream_gate(Some(&p.member), &id.to_string()).is_none(),
+            ];
+            assert_eq!(asked, [own; 5], "{id}");
+            assert!(terminal_gate("/cli/terminal/write", Some(&p.admin), &named).is_none(), "an Admin");
+        }
+        // The same id started again as a shell is judged as that.
+        note_person_spawn("200 OK", &serde_json::json!({ "id": chat.to_string() }).to_string(), Some("login:mo"), Some(false), true);
+        assert!(!owns("mo", &chat), "what runs there now decides");
+        for id in [shell, bash, chat] {
+            forget(&id);
+        }
+    }
+
+    /// A login removed and made again under the same name is another
+    /// account: it owns none of the first one's sessions, and a shell tab
+    /// the first one opened doesn't act as it.
+    #[test]
+    fn a_login_made_again_under_the_same_name_opened_nothing() {
+        use k2_core::connect_users as cu;
+        let _p = people();
+        let id = SessionId::new();
+        record_opener(id.clone(), "login:mo");
+        record_agent_start(id.clone(), true);
+        assert!(owns("mo", &id), "its own");
+        cu::remove_user("mo").expect("remove");
+        assert_eq!(tab_acts_as(&id.to_string()), TabActsAs::LoginGone, "removed");
+        cu::add_user("mo", "a-long-password-2").expect("made again");
+        assert!(!owns("mo", &id), "another account");
+        assert_eq!(opener(&id), None);
+        assert_eq!(tab_acts_as(&id.to_string()), TabActsAs::Unknown);
+        assert!(opener_recorded(&id), "the id is still taken");
+        forget(&id);
+    }
+
+    /// A session with no recorded opener (after a restart) is judged by the
+    /// program it runs: an agent CLI is usable, a shell or one that can't be
+    /// told isn't. An opener whose account has no id goes by its name.
+    #[test]
+    fn shell_floor_a_session_without_a_recorded_opener_goes_by_its_program() {
+        let id = SessionId::new();
+        for origin in [SessionOrigin::Agent, SessionOrigin::PersonShellTab] {
+            record(id.clone(), origin);
+            for (program, agent) in [(Some("claude"), true), (Some("bash"), false), (None, false)] {
+                let may = agent && origin == SessionOrigin::Agent;
+                assert_eq!(member_may_type("mo", &id, program), may, "{origin:?} {program:?}");
+            }
+        }
+        record(id.clone(), SessionOrigin::Agent);
+        record_opener(id.clone(), "login:no-such-account");
+        record_agent_start(id.clone(), true);
+        assert!(owns("no-such-account", &id), "no id: the name counts");
+        assert!(!owns("mo", &id));
+        forget(&id);
+    }
+
     /// M1: a Member can't claim someone else's session. After a restart an
     /// Admin's shell tab has its origin but no opener: a Member's create
-    /// under its id is refused, and even an opener recorded by another door
-    /// never makes a shell tab the Member's (only its own v2 spawn does).
+    /// under its id is refused, and even a recorded opener never makes a
+    /// shell tab the Member's.
     #[test]
     fn shell_floor_a_member_cant_claim_an_admins_shell_tab_after_a_restart() {
         let p = people();
@@ -1217,18 +1333,18 @@ mod tests {
         record(admins_tab.clone(), SessionOrigin::PersonShellTab);
         let create = |id: &SessionId| create_gate(Some(&p.member), serde_json::json!({ "id": id.to_string(), "cwd": "/tmp", "command": "claude" }).to_string().as_bytes());
         refused(create(&admins_tab));
-        record_opener(admins_tab.clone(), "login:mo", Door::Create);
-        assert!(!owns("mo", &admins_tab), "a shell tab is owned only through its own v2 spawn");
+        record_opener(admins_tab.clone(), "login:mo");
+        assert!(!owns("mo", &admins_tab), "a shell tab is no Member's own");
         refused(terminal_gate("/cli/terminal/write", Some(&p.member), &params(&[("id", &admins_tab.to_string()), ("message", "ls")])));
         refused(lifecycle_write_gate(Some(&p.member), serde_json::json!({ "id": admins_tab.to_string(), "data": "ls\r" }).to_string().as_bytes()));
         // A new id is fine, and only a call that created records an opener.
         let fresh = SessionId::new();
         assert!(create(&fresh).is_none(), "a new id");
-        note_person_spawn("200 OK", &serde_json::json!({ "id": fresh.to_string() }).to_string(), Some("login:mo"), Door::Create, false);
+        note_person_spawn("200 OK", &serde_json::json!({ "id": fresh.to_string() }).to_string(), Some("login:mo"), Some(true), false);
         assert_eq!(opener(&fresh), None, "a call that reattached records nothing");
         // An id already recorded is refused too.
         let recorded = SessionId::new();
-        record_opener(recorded.clone(), "login:ada", Door::Create);
+        record_opener(recorded.clone(), "login:ada");
         refused(create(&recorded));
         assert!(create_gate(Some(&p.admin), serde_json::json!({ "id": admins_tab.to_string(), "cwd": "/tmp", "command": "bash" }).to_string().as_bytes()).is_none(), "an Admin");
         for id in [admins_tab, fresh, recorded] {
@@ -1267,7 +1383,7 @@ mod tests {
         assert!(launch(&p.member, &[("command", "codex")]).is_none(), "an agent CLI");
         assert!(launch(&p.admin, &[("command", "bash")]).is_none(), "an Admin");
         let sid = SessionId::new();
-        note_person_spawn("200 OK", &serde_json::json!({ "terminalId": sid.to_string() }).to_string(), Some("login:mo"), Door::TerminalSpawn, true);
+        note_person_spawn("200 OK", &serde_json::json!({ "terminalId": sid.to_string() }).to_string(), Some("login:mo"), Some(true), true);
         assert!(owns("mo", &sid), "its own terminal spawn");
         forget(&sid);
     }
@@ -1279,9 +1395,10 @@ mod tests {
     fn shell_floor_a_member_cant_read_or_disrupt_anothers_shell() {
         let p = people();
         let admins = SessionId::new();
-        record_opener(admins.clone(), "login:ada", Door::Create);
+        record_opener(admins.clone(), "login:ada");
         let mine = SessionId::new();
-        record_opener(mine.clone(), "login:mo", Door::Create);
+        record_opener(mine.clone(), "login:mo");
+        record_agent_start(mine.clone(), true);
         for path in ["/cli/terminal/get-grid", "/cli/terminal/foreground-cmd", "/cli/terminal/exists"] {
             refused(terminal_gate(path, Some(&p.member), &params(&[("id", &admins.to_string())])));
             assert!(terminal_gate(path, Some(&p.member), &params(&[("id", &mine.to_string())])).is_none(), "{path}: its own");
@@ -1337,9 +1454,10 @@ mod tests {
     fn shell_floor_body_routes_check_the_key_they_act_on() {
         let p = people();
         let mine = SessionId::new();
-        record_opener(mine.clone(), "login:mo", Door::Create);
+        record_opener(mine.clone(), "login:mo");
+        record_agent_start(mine.clone(), true);
         let admins = SessionId::new();
-        record_opener(admins.clone(), "login:ada", Door::Create);
+        record_opener(admins.clone(), "login:ada");
         let gate = |path: &str, body: serde_json::Value| body_session_gate(path, Some(&p.member), body.to_string().as_bytes());
         // close/refresh act on agent_name: a decoy id of its own is refused.
         for path in ["/cli/sessions/v2/close", "/cli/sessions/v2/refresh"] {
@@ -1367,9 +1485,10 @@ mod tests {
         assert!(terminal_gate("/cli/terminal/spawn", Some(&p.member), &params(&[("command", "claude"), ("agent", "helper")])).is_none());
         assert!(terminal_gate("/cli/terminal/spawn", Some(&p.admin), &params(&[("command", "bash"), ("agent", "terminal-0123abcd")])).is_none());
         let mine = SessionId::new();
-        record_opener(mine.clone(), "login:mo", Door::Create);
+        record_opener(mine.clone(), "login:mo");
+        record_agent_start(mine.clone(), true);
         let admins = SessionId::new();
-        record_opener(admins.clone(), "login:ada", Door::Create);
+        record_opener(admins.clone(), "login:ada");
         for path in ["/cli/sessions/resize", "/cli/sessions/label"] {
             refused(terminal_gate(path, Some(&p.member), &params(&[("id", &admins.to_string())])));
             refused(terminal_gate(path, Some(&p.member), &params(&[("session", &admins.to_string())])));
@@ -1387,9 +1506,10 @@ mod tests {
         use crate::session_events::SessionEvent;
         let p = people();
         let admins = SessionId::new();
-        record_opener(admins.clone(), "login:ada", Door::Create);
+        record_opener(admins.clone(), "login:ada");
         let mine = SessionId::new();
-        record_opener(mine.clone(), "login:mo", Door::Create);
+        record_opener(mine.clone(), "login:mo");
+        record_agent_start(mine.clone(), true);
         let added = |sid: &SessionId, key: &str| SessionEvent::SessionAdded {
             workspace_path: "/w".into(),
             pane_group_id: None,
@@ -1461,7 +1581,7 @@ mod tests {
         assert_eq!(q.get("command").map(String::as_str), Some("echo x"), "an Admin's command is untouched");
 
         let admins = SessionId::new();
-        record_opener(admins.clone(), "login:ada", Door::Create);
+        record_opener(admins.clone(), "login:ada");
         assert!(member_may_deliver(&admins, Some("bash")), "outside a Member's delivery");
         with_member_delivery(Some("mo".to_string()), || {
             assert!(!member_may_deliver(&admins, Some("bash")), "another person's shell");

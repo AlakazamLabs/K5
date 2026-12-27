@@ -1681,3 +1681,68 @@ fn an_agent_from_before_a_restart_gets_its_messages_at_once() {
     h.ptyd_pid = None;
     let _ = std::fs::remove_dir_all(&h.home);
 }
+
+/// The role decides after a restart too, when K5 no longer knows who opened
+/// a session: a login below Admin uses the session running an agent CLI and
+/// never the shell, although it opened both as an Admin. Both keep running.
+#[test]
+fn after_a_restart_a_login_below_admin_uses_its_agent_session_and_not_its_shell() {
+    let mut h = Harness::new("role");
+    k2_core::test_env::write_executable(&h.home.join("shims").join("claude"), "#!/bin/sh\necho AGENT-IS-HERE\nexec cat\n");
+    let port = h.start();
+    let ws = h.home.join("ws").to_string_lossy().into_owned();
+    let post = |port: u16, token: &str, route: &str, body: serde_json::Value| http(port, "POST", &format!("{route}?token={token}"), &body.to_string());
+    let sign_in = |port: u16| {
+        let (s, b) = http(port, "POST", "/cli/auth/login", &serde_json::json!({ "username": "ada", "password": "a-long-password-1" }).to_string());
+        assert_eq!(s, 200, "sign in: {b}");
+        serde_json::from_str::<serde_json::Value>(&b).unwrap()["token"].as_str().unwrap_or_else(|| panic!("token in {b}")).to_string()
+    };
+    let token = h.token();
+    let (s, b) = post(port, &token, "/cli/users/add", serde_json::json!({ "username": "ada", "password": "a-long-password-1", "mustChangePassword": false }));
+    assert_eq!(s, 200, "users/add: {b}");
+    let role = |port: u16, token: &str, role: &str| {
+        let (s, b) = post(port, token, "/cli/users/set-role", serde_json::json!({ "username": "ada", "role": role }));
+        assert_eq!(s, 200, "set-role {role}: {b}");
+    };
+    // A Member's requests name a registered workspace's folder.
+    let (s, b) = post(port, &token, "/cli/projects/create", serde_json::json!({ "name": "ws", "path": ws }));
+    assert_eq!(s, 200, "projects/create: {b}");
+    role(port, &token, "admin");
+    let ada = sign_in(port);
+    let open = |key: &str, command: Option<&str>| {
+        let (s, b) = post(port, &ada, "/cli/sessions/v2/spawn", serde_json::json!({ "agent_name": key, "cwd": ws, "command": command }));
+        assert_eq!(s, 200, "spawn {key}: {b}");
+        serde_json::from_str::<serde_json::Value>(&b).unwrap()["sessionId"].as_str().expect("sessionId").to_string()
+    };
+    let (agent, shell) = (open("tab-role-agent", Some("claude")), open("tab-role-shell", None));
+    wait_for("the agent's screen", Duration::from_secs(20), || read_screen(port, &ada, &agent).iter().any(|l| l.contains("AGENT-IS-HERE")).then_some(()));
+
+    // SAFETY: the daemon this test started.
+    unsafe { libc::kill(h.daemon_pid(), libc::SIGTERM) };
+    h.wait_daemon_exit(Duration::from_secs(20));
+    let port = h.start();
+    let token = h.token();
+    let log = std::fs::read_to_string(h.home.join(format!("daemon-{}.log", h.boots))).unwrap_or_default();
+    for sid in [&agent, &shell] {
+        assert!(log.contains(&format!("adopted session={sid}")), "{sid} was not adopted:\n{log}");
+    }
+    role(port, &token, "member");
+    let ada = sign_in(port);
+    let read = |tok: &str, sid: &str| http(port, "GET", &format!("/cli/terminal/read?token={tok}&id={sid}&lines=50"), "");
+    let attach = |key: &str| post(port, &ada, "/cli/sessions/v2/spawn", serde_json::json!({ "agent_name": key, "cwd": ws, "attach_only": true }));
+    let (s, b) = read(&ada, &agent);
+    assert!(s == 200 && b.contains("AGENT-IS-HERE"), "its agent session stays usable: {s} {b}");
+    let (s, b) = attach("tab-role-agent");
+    assert!(s == 200 && b.contains(&agent), "it attaches to its agent session: {s} {b}");
+    for (what, (s, b)) in [("read", read(&ada, &shell)), ("attach", attach("tab-role-shell"))] {
+        assert!(s == 403 && b.contains("shell_tab_needs_admin"), "{what}: the shell needs an Admin: {s} {b}");
+    }
+    let (s, b) = read(&token, &shell);
+    assert_eq!(s, 200, "the owner still reads the shell: {b}");
+
+    let (s, b) = http(port, "POST", &format!("/cli/daemon/stop?token={token}"), "");
+    assert_eq!(s, 200, "stop: {b}");
+    h.wait_daemon_exit(Duration::from_secs(20));
+    h.ptyd_pid = None;
+    let _ = std::fs::remove_dir_all(&h.home);
+}

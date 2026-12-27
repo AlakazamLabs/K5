@@ -938,3 +938,189 @@ async fn guard_desktop_shows_a_members_own_new_window_only_to_it_until_saved() {
     assert_eq!(ids(&f.desk_load_all(&other, &wid)), just, "saved: the other Member's load-all");
     assert_eq!(ids(&f.desk_load(&f.member, &wid)), just, "saved: its load");
 }
+
+/// The screen of the live v2 session `key`.
+fn screen(key: &str) -> String {
+    crate::v2_session_map::lookup_by_agent_name(key).expect("live").visible_text_rows().join("\n")
+}
+
+/// Does `mark` show up on `key`'s screen within `secs`?
+async fn shows(key: &str, mark: &str, secs: u64) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while tokio::time::Instant::now() < deadline {
+        if screen(key).contains(mark) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// Type `text` through an open grid socket, as the one who types there.
+async fn type_on_grid(ws: &mut EventsSocket, text: &str) {
+    use futures_util::SinkExt;
+    for frame in [json!({ "action": "set_mode", "mode": "claimer" }), json!({ "action": "input", "text": text })] {
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(frame.to_string())).await.expect("send");
+    }
+}
+
+impl Fx {
+    fn grid_url(&self, tok: &str, sid: &str) -> String {
+        format!("ws://127.0.0.1:{}/cli/sessions/grid?token={}&session={}", self.d.port, enc(tok), enc(sid))
+    }
+
+    /// The Admin login's name.
+    fn admin_name(&self) -> String {
+        block(|| k2_core::connect_users::validate_session(&self.admin)).expect("a live login")
+    }
+
+    /// The owner gives login `name` the role `role` (the real route).
+    fn give_role(&self, name: &str, role: &str) {
+        let r = self.post(OWNER, "/cli/users/set-role", &[], Some(json!({ "username": name, "role": role })));
+        assert_eq!(r.status, 200, "{name} becomes {role}: {}", r.body);
+    }
+}
+
+/// The role decides, not who opened it: an Admin opens a shell, becomes a
+/// Member and signs in again. The shell keeps running, for the owner and
+/// the Admins; the Member neither reads it nor types into it, by any door.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_shell_needs_an_admin_login_whoever_opened_it() {
+    let f = Fx::start().await;
+    let name = f.admin_name();
+    // While an Admin: it types into its own shell.
+    assert_eq!(f.post(&f.admin, "/cli/terminal/write", &[("id", &f.sid), ("message", "echo K2ROLE''FIRST")], None).status, 200);
+    assert!(shows(&f.key, "K2ROLEFIRST", 15).await, "the Admin's own line: {}", screen(&f.key));
+
+    // A grid socket open at the moment of the change.
+    let (mut held, _) = tokio_tungstenite::connect_async(f.grid_url(&f.admin, &f.sid)).await.expect("the Admin's grid");
+    type_on_grid(&mut held, "echo K2ROLE''HELD\r").await;
+    assert!(shows(&f.key, "K2ROLEHELD", 15).await, "the Admin types there: {}", screen(&f.key));
+
+    f.give_role(&name, "member");
+    type_on_grid(&mut held, "echo K2ROLE''LATE\r").await;
+    assert_ne!(f.get(&f.admin, "/cli/terminal/read", &[("id", &f.sid)]).status, 200, "the old sign-in has ended");
+    let again = block(|| k2_core::connect_users::create_session(&name));
+    assert!(f.admin_tab_alive(), "the shell keeps running");
+
+    // Every door is asked before the first answer is judged, so a red run
+    // names all that are open.
+    let mut open: Vec<String> = Vec::new();
+    let mut judge = |what: &str, r: Resp| {
+        if r.status != 403 || !r.body.contains("shell_tab_needs_admin") {
+            open.push(format!("{what}: {} {}", r.status, r.body.chars().take(160).collect::<String>()));
+        }
+    };
+    let id = [("id", f.sid.as_str())];
+    let session = [("session", f.sid.as_str())];
+    for route in ["/cli/terminal/read", "/cli/terminal/classify", "/cli/terminal/get-grid", "/cli/terminal/foreground-cmd"] {
+        judge(route, f.get(&again, route, &id));
+    }
+    judge("write", f.post(&again, "/cli/terminal/write", &[("id", &f.sid), ("message", "echo K2ROLE''WRITE")], None));
+    judge("send-message", f.post(&again, "/cli/terminal/send-message", &[], Some(json!({ "session_id": f.sid, "text": "echo K2ROLE''SEND" }))));
+    let raw = json!({ "id": f.sid, "data": "echo K2ROLE''RAW\r", "cols": 90, "rows": 20, "lines": 1, "focused": true });
+    for route in ["/cli/terminal/lifecycle-write", "/cli/terminal/resize", "/cli/terminal/scroll", "/cli/terminal/set-focus", "/cli/terminal/kill-foreground"] {
+        judge(route, f.post(&again, route, &[], Some(raw.clone())));
+    }
+    judge("pin-size", f.post(&again, "/cli/terminal/pin-size", &[], Some(json!({ "session": f.sid, "cols": 40, "rows": 10 }))));
+    judge("label", f.post(&again, "/cli/sessions/label", &[("id", &f.sid), ("label", "mine")], None));
+    let key = json!({ "agent_name": f.key, "cwd": f.ws });
+    judge("attach", f.post(&again, "/cli/sessions/v2/spawn", &[], Some(json!({ "agent_name": f.key, "cwd": f.ws, "attach_only": true }))));
+    judge("open again", f.post(&again, "/cli/sessions/v2/spawn", &[], Some(key.clone())));
+    for route in ["/cli/sessions/list-for-workspace", "/cli/agents/running", "/cli/companion/sessions"] {
+        let r = f.get(&again, route, &[("path", &f.ws)]);
+        assert_eq!(r.status, 200, "{route}: {}", r.body);
+        if r.body.contains(&f.sid) {
+            judge(route, r);
+        }
+    }
+    // The three streams: a plain request answers the refusal before any
+    // upgrade; the grid is opened as a client opens it, and typed into.
+    for route in ["/cli/sessions/subscribe", "/cli/sessions/bytes"] {
+        judge(route, f.get(&again, route, &session));
+    }
+    if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(f.grid_url(&again, &f.sid)).await {
+        judge("grid", Resp { status: 101, body: "opened".into() });
+        type_on_grid(&mut ws, "echo K2ROLE''GRID\r").await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let seen = screen(&f.key);
+    for mark in ["K2ROLEWRITE", "K2ROLESEND", "K2ROLERAW", "K2ROLEGRID", "K2ROLELATE"] {
+        if seen.contains(mark) {
+            judge(mark, Resp { status: 200, body: "ran in the shell".into() });
+        }
+    }
+    // Closing comes last: an accepted close ends the shell.
+    judge("refresh", f.post(&again, "/cli/sessions/v2/refresh", &[], Some(key)));
+    judge("close", f.post(&again, "/cli/sessions/v2/close", &[], Some(json!({ "agent_name": f.key, "force": true }))));
+    assert!(open.is_empty(), "a Member's login used the shell:\n{}\nscreen:\n{seen}", open.join("\n"));
+
+    // The owner reads it, and so does the same login as an Admin again.
+    assert!(f.admin_tab_alive(), "the shell still runs");
+    assert_eq!(f.get(OWNER, "/cli/terminal/read", &id).status, 200, "the owner reads it");
+    f.give_role(&name, "admin");
+    let back = block(|| k2_core::connect_users::create_session(&name));
+    let r = f.get(&back, "/cli/terminal/read", &id);
+    assert!(r.status == 200 && r.body.contains("K2ROLEFIRST"), "an Admin again: {} {}", r.status, r.body);
+}
+
+/// A login's own agent sessions stay its own when it is no longer an Admin:
+/// here a custom model an Admin saved, which another Member doesn't get.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_logins_own_custom_model_stays_usable_below_admin() {
+    let f = Fx::start().await;
+    let name = f.admin_name();
+    let preset = uuid::Uuid::new_v4().to_string();
+    block(|| k2_core::db_ops::presets_create_full(Some(&preset), "Echo", "cat", None, None, None, None)).expect("preset");
+    let key = format!("{}-own", f.key);
+    let r = f.post(&f.admin, "/cli/sessions/v2/spawn", &[], Some(json!({ "agent_name": key, "cwd": f.ws, "command": "cat", "preset_id": preset })));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v: Value = serde_json::from_str(&r.body).expect("json");
+    let sid = v["sessionId"].as_str().expect("id").to_string();
+    f.give_role(&name, "member");
+    let again = block(|| k2_core::connect_users::create_session(&name));
+    let q = [("id", sid.as_str())];
+    let read = f.get(&again, "/cli/terminal/read", &q);
+    let write = f.post(&again, "/cli/terminal/write", &[("id", &sid), ("message", "K2OWNMODEL")], None);
+    let came = shows(&key, "K2OWNMODEL", 15).await;
+    let other = f.get(&f.member, "/cli/terminal/read", &q);
+    if let Some(s) = crate::v2_session_map::unregister(&key) {
+        s.kill();
+    }
+    assert_eq!((read.status, write.status, came), (200, 200, true), "its own: {} {}", read.body, write.body);
+    refused("another Member", &other);
+}
+
+/// The other two doors that open a session keep the same answer: a shell an
+/// Admin opened there needs an Admin login too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_shell_from_the_terminal_doors_needs_an_admin_login() {
+    let f = Fx::start().await;
+    // `terminal/create` sends its events here, as a server's start sets up.
+    crate::terminal_event_sink::register(tokio::sync::broadcast::channel::<crate::events::WireEvent>(64).0);
+    let name = f.admin_name();
+    let created = k2_core::session::SessionId::new().to_string();
+    let r = f.post(&f.admin, "/cli/terminal/create", &[], Some(json!({ "id": created, "cwd": f.ws, "command": "sh" })));
+    assert_eq!(r.status, 200, "create: {}", r.body);
+    let r = f.post(&f.admin, "/cli/terminal/spawn", &[("project", &f.ws), ("agent", "helper"), ("command", "sh")], None);
+    assert_eq!(r.status, 200, "terminal spawn: {}", r.body);
+    let v: Value = serde_json::from_str(&r.body).expect("json");
+    let spawned = v["terminalId"].as_str().expect("terminalId").to_string();
+    f.give_role(&name, "member");
+    let again = block(|| k2_core::connect_users::create_session(&name));
+    let asked: Vec<(&str, Resp)> = [("create", &created), ("spawn", &spawned)]
+        .map(|(door, id)| (door, f.get(&again, "/cli/terminal/exists", &[("id", id)])))
+        .into();
+    let still = [&created, &spawned].map(|id| block(|| crate::session_origin::id_is_live(id)));
+    for id in [&created, &spawned] {
+        f.post(OWNER, "/cli/terminal/kill", &[], Some(json!({ "id": id })));
+        let sid = k2_core::session::SessionId::parse(id).expect("uuid");
+        if let Some(s) = crate::v2_session_map::lookup_by_session_id(&sid) {
+            s.kill();
+        }
+    }
+    for (door, r) in &asked {
+        refused(door, r);
+    }
+    assert_eq!(still, [true, true], "both shells kept running");
+}

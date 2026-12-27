@@ -30,7 +30,7 @@ fn login_who(role: Role) -> Who {
 fn shell_opened_by(opener: Option<&str>) -> Who {
     let id = k2_core::session::SessionId::new();
     if let Some(o) = opener {
-        crate::session_origin::record_opener(id, o, crate::session_origin::Door::V2Spawn);
+        crate::session_origin::record_opener(id, o);
     }
     Who::Shell { project_id: "ws-shell".into(), session_id: id.to_string() }
 }
