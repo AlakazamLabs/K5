@@ -69,9 +69,10 @@ export function usePinnedApps(room: Room, kinds: readonly DesktopKind[], shown: 
     }
   }, [wantsChanges, shown, scope, cwd, login])
 
-  /** One new file at a time of each kind in a workspace: a second press makes
-   *  no second one. */
+  /** One at a time of each kind in a workspace: a second press opens no
+   *  second one. */
   const making = useRef(new Set<string>())
+  const oneOf = (kind: string): string => `${scope.connectionKey}\n${room.roomId()}\n${kind}`
   const out = new Map<DesktopKind, PinnedApp>()
   const say = (words: string) => () => useToastStore.getState().addToast(words, 'info')
   const pick = (kind: DesktopKind) => () => {
@@ -79,7 +80,7 @@ export function usePinnedApps(room: Room, kinds: readonly DesktopKind[], shown: 
     void runPlusPick(room, plusId(kind), to, { sandbox: false, press: takePress(room, to) })
   }
   const make = (kind: DocKind) => () => {
-    const one = `${scope.connectionKey}\n${room.roomId()}\n${kind.id}`
+    const one = oneOf(kind.id)
     if (making.current.has(one)) return
     making.current.add(one)
     void makeNewFile(room, kind, takePress(room, target())).finally(() => making.current.delete(one))
@@ -87,8 +88,9 @@ export function usePinnedApps(room: Room, kinds: readonly DesktopKind[], shown: 
 
   /** Grey when pressed: asked again, then opened or said why not. */
   const askThenOpen = (): void => {
-    if (making.current.has('changes')) return
-    making.current.add('changes')
+    const one = oneOf('changes')
+    if (making.current.has(one)) return
+    making.current.add(one)
     const to = target()
     const press = takePress(room, to)
     void probeChangesMenuState(press.scope, to.cwd)
@@ -100,7 +102,7 @@ export function usePinnedApps(room: Room, kinds: readonly DesktopKind[], shown: 
         if (row.enabled === false) say(row.tooltip ?? '')()
         else void runPlusPick(room, plusId('changes'), to, { sandbox: false, press })
       })
-      .finally(() => making.current.delete('changes'))
+      .finally(() => making.current.delete(one))
   }
 
   for (const kind of kinds) {

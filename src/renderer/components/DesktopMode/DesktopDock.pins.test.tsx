@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   mobile: true,
   ws: 'primary',
   asked: 0,
+  wait: null as null | Promise<never>,
   coresAsked: false,
   changed: null as null | (() => void),
   toast: vi.fn(),
@@ -32,7 +33,7 @@ vi.mock('@/components/PlusMenu/usePlusMenu', async () => {
   return { usePlusMenu: () => ({ toggle: async () => {}, isOpen: false, controls: undefined, panel: createPortal(<div data-fake-panel="" />, document.body) }) }
 })
 vi.mock('@/components/Settings/sections/useDocCoreSwitches', () => ({ useDocCoreSwitches: (_s: unknown, o: { enabled: boolean }) => ((h.coresAsked = o.enabled), { data: o.enabled ? h.cores : null, loadError: null }) }))
-vi.mock('@/stores/git-changes', () => ({ cachedChangesMenuState: () => undefined, probeChangesMenuState: async () => (h.asked++, h.changes), onChangesAt: (_s: unknown, _p: string, fn: () => void) => ((h.changed = fn), () => (h.changed = null)) }))
+vi.mock('@/stores/git-changes', () => ({ cachedChangesMenuState: () => undefined, probeChangesMenuState: async () => (h.asked++, h.wait ? await h.wait : h.changes), onChangesAt: (_s: unknown, _p: string, fn: () => void) => ((h.changed = fn), () => (h.changed = null)) }))
 vi.mock('@/stores/toast', () => ({ useToastStore: { getState: () => ({ addToast: h.toast }) } }))
 vi.mock('./useDesktopSessions', () => ({ useDesktopSessions: () => ({ hiddenIds: new Set() }) }))
 vi.mock('./useDockChatNeedsYou', () => ({ useDockChatNeedsYou: () => false }))
@@ -88,7 +89,7 @@ const START = ['chat', 'terminal', 'browser', 'files']
 beforeEach(() => {
   localStorage.clear()
   reloadAppBarPinsForTests()
-  Object.assign(h, { writes: true, cores: null, changes: 'clean', mobile: true, ws: 'primary', asked: 0, changed: null })
+  Object.assign(h, { writes: true, cores: null, changes: 'clean', mobile: true, ws: 'primary', asked: 0, wait: null, changed: null })
   vi.clearAllMocks()
   setDesktopDockActions({ activate, minimiseAll, showWindow: vi.fn() })
 })
@@ -389,6 +390,22 @@ describe('a click on a pinned app without a window', () => {
     await act(async () => {})
     expect([h.toast.mock.calls.length, h.runPlusPick.mock.calls.length]).toEqual([0, 1])
     expect(b.app('changes').getAttribute('aria-disabled')).toBe(null)
+  })
+
+  it('guard: a slow answer about Changes in one workspace holds up no press in another', async () => {
+    pin('changes')
+    const b = bar([])
+    await act(async () => {})
+    h.wait = new Promise(() => {})
+    fireEvent.click(b.app('changes'))
+    h.wait = null
+    h.ws = 'another'
+    h.changes = 'changes'
+    b.go('primary|p:other')
+    fireEvent.click(b.app('changes'))
+    fireEvent.click(b.app('changes'))
+    await act(async () => {})
+    expect(h.runPlusPick).toHaveBeenCalledTimes(1)
   })
 
   it('guard: pressed grey, then the window went elsewhere: nothing opens there', async () => {
