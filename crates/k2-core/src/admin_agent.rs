@@ -1345,21 +1345,59 @@ pub fn hirer_of(conn: &Connection, ws: &str) -> rusqlite::Result<Option<String>>
     .optional()
 }
 
-/// Was `ws` hired by a Member login (its hirer `user:<name>`, that login's
-/// role Member now; the ledger keeps no role, VL2-25)? A read error counts
-/// as a Member's agent (the stricter rules apply).
+/// The hire ledger's hirer of workspace `ws`, also once `ws` was retired or
+/// moved on: who hired an agent stays so for the agents it hired. `None`
+/// when it has no ledger row. `Err` on a read error.
+pub fn hirer_ever_of(conn: &Connection, ws: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT i.actor FROM agent_instance_members m JOIN agent_instances i ON i.id = m.instance_id \
+         WHERE m.workspace_id = ?1 AND i.status <> 'failed' \
+         ORDER BY m.created_at DESC LIMIT 1",
+        params![ws.trim()],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+}
+
+/// A login that isn't an Owner or an Admin now (a Member, or one that is
+/// gone): what it hired or acts for is a Member's.
+fn below_admin(login: &str) -> bool {
+    !matches!(crate::connect_users::stored_role(login.trim()), Some(crate::connect_users::Role::Owner | crate::connect_users::Role::Admin))
+}
+
+/// Was `ws` hired by a Member login, or by an agent or a shell a Member's
+/// agent hired, at any depth; or does it, or one on that way, act for a
+/// Member (`projects.principal_login`)? The ledger keeps no role (VL2-25):
+/// the login's role now counts. A hirer that was retired since still counts.
+/// A read error, a loop or a way longer than 64 counts as a Member's agent
+/// (the stricter rules apply).
 pub fn is_members_agent_with(conn: &Connection, ws: &str) -> bool {
-    match hirer_of(conn, ws) {
-        Ok(Some(actor)) => match actor.strip_prefix("user:") {
-            Some(name) => !matches!(
-                crate::connect_users::stored_role(name),
-                Some(crate::connect_users::Role::Owner | crate::connect_users::Role::Admin)
-            ),
-            None => false,
-        },
-        Ok(None) => false,
-        Err(_) => true,
+    let mut at = ws.trim().to_string();
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(at.clone()) {
+        if seen.len() > 64 {
+            return true;
+        }
+        match conn.query_row("SELECT principal_login FROM projects WHERE id = ?1", params![at], |r| r.get::<_, Option<String>>(0)).optional() {
+            Ok(Some(Some(p))) if !p.trim().is_empty() && below_admin(&p) => return true,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+        match hirer_ever_of(conn, &at) {
+            Ok(Some(actor)) => {
+                if let Some(name) = actor.strip_prefix("user:") {
+                    return below_admin(name);
+                }
+                match actor.strip_prefix("agent:").or_else(|| actor.strip_prefix("shell:")) {
+                    Some(h) => at = h.trim().to_string(),
+                    None => return false,
+                }
+            }
+            Ok(None) => return false,
+            Err(_) => return true,
+        }
     }
+    true
 }
 
 /// Was live workspace `ws` hired by login `login` (its hirer
