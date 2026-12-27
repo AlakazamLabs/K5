@@ -191,9 +191,17 @@ if dseditgroup -o checkmember -m "$NODE_USER" k2nodectl >/dev/null 2>&1; then
 fi
 dseditgroup -o edit -a "$HUMAN" -t user k2nodectl
 
+run_as_node() { (cd / && sudo -u "$NODE_USER" -H env -i HOME="$HOME_DIR" PATH=/usr/bin:/bin "$@"); }
+# own_dir <folder> <mode>: create and set mode on a subdirectory under the
+# home as $NODE_USER.
+own_dir() {
+    run_as_node sh -c 'mkdir -p -- "$1" && chmod -- "$2" "$1"' sh "$1" "$2" </dev/null \
+        || die "$1 can't be made or set by $NODE_USER$([ ! -L "$1" ] || echo " (it is a link to $(readlink "$1" | tr -cd "[:print:]"))"). Nothing there was changed: look at it, move it away or give it to $NODE_USER, then run this again"
+}
+
 echo "== files"
 install -d -m 0750 -o "$NODE_USER" -g k2nodectl "$HOME_DIR"
-install -d -m 0755 -o "$NODE_USER" -g "$NODE_USER" "$HOME_DIR/log"
+own_dir "$HOME_DIR/log" 0755
 install -d -m 0755 -o root -g wheel "$BIN_DIR"
 install_binary "$BINARY" "$BIN_DIR/k2-node"
 # A hand install starts the update history over (A-M2 / B-L4).
@@ -281,7 +289,6 @@ else
     WALL_STATUS="OFF: /usr/bin/sandbox-exec is missing; jobs run as $NODE_USER and can read its key"
 fi
 
-run_as_node() { (cd / && sudo -u "$NODE_USER" -H env -i HOME="$HOME_DIR" PATH=/usr/bin:/bin "$@"); }
 if [ -n "$ENROLL" ]; then
     echo "== enroll"
     force=()

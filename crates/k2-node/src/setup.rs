@@ -234,7 +234,7 @@ mod tests {
             "SIM_USER=\"_k2sim\"",
             ctl_group.as_str(),
             "install -d -m 0710 -o \"$SIM_USER\" -g \"$CTL_GROUP\" \"$ROOT\"",
-            "install -d -m 0750 -o \"$SIM_USER\" -g \"$CTL_GROUP\" \"$ROOT/run\"",
+            "own_dir \"$ROOT/run\" 0750",
             "dseditgroup -o edit -a \"$NODE_USER\" -t user \"$CTL_GROUP\"",
             "for g in k2nodectl \"$CTL_GROUP\"; do",
             "dscl . -create \"/Users/$SIM_USER\" UserShell /usr/bin/false",

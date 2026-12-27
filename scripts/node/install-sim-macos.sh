@@ -148,13 +148,22 @@ if ! dseditgroup -o checkmember -m "$NODE_USER" "$CTL_GROUP" >/dev/null 2>&1; th
     NEW_MEMBER=1
 fi
 
+run_as_sim() { (cd / && sudo -u "$SIM_USER" -H env -i HOME="$ROOT" PATH=/usr/bin:/bin "$@"); }
+# own_dir <folder> <mode>: create and set mode on a subdirectory under the
+# home as $SIM_USER.
+own_dir() {
+    run_as_sim sh -c 'mkdir -p -- "$1" && chmod -- "$2" "$1"' sh "$1" "$2" </dev/null \
+        || die "$1 can't be made or set by $SIM_USER$([ ! -L "$1" ] || echo " (it is a link to $(readlink "$1" | tr -cd "[:print:]"))"). Nothing there was changed: look at it, move it away or give it to $SIM_USER, then run this again"
+}
+
 echo "== $ROOT"
 # Only the group's search bit on the home, so _k2node reaches run/ and
-# nothing else; run/ is the socket's folder.
+# nothing else; run/ is the socket's folder. A new folder has the group of
+# the one it is made in.
 install -d -m 0710 -o "$SIM_USER" -g "$CTL_GROUP" "$ROOT"
-install -d -m 0750 -o "$SIM_USER" -g "$CTL_GROUP" "$ROOT/run"
+own_dir "$ROOT/run" 0750
 for d in sets tmp uploads bin cache cache/tmp log; do
-    install -d -m 0700 -o "$SIM_USER" -g "$SIM_USER" "$ROOT/$d"
+    own_dir "$ROOT/$d" 0700
 done
 
 echo "== iPhones for server $SERVER"

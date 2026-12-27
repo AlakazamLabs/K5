@@ -166,6 +166,13 @@ run_as_node() {
     fi
 }
 
+# own_dir <folder> <mode>: create and set mode on a subdirectory under the
+# home as $NODE_USER.
+own_dir() {
+    run_as_node sh -c 'mkdir -p -- "$1" && chmod -- "$2" "$1"' sh "$1" "$2" </dev/null \
+        || die "$1 can't be made or set by $NODE_USER$([ ! -L "$1" ] || echo " (it is a link to $(readlink "$1" | tr -cd "[:print:]"))"). Nothing there was changed: look at it, move it away or give it to $NODE_USER, then run this again"
+}
+
 NOLOGIN="$(command -v nologin || echo /usr/sbin/nologin)"
 
 echo "== group k2nodectl and user $NODE_USER"
@@ -196,7 +203,7 @@ done
 
 echo "== files"
 install -d -m 0750 -o "$NODE_USER" -g k2nodectl "$HOME_DIR"
-install -d -m 0755 -o "$NODE_USER" -g "$NODE_USER" "$HOME_DIR/log"
+own_dir "$HOME_DIR/log" 0755
 install -d -m 0755 "$LIBEXEC"
 if [ "$(readlink -f "$BINARY")" != "$LIBEXEC/k2-node" ]; then
     install -m 0755 -o root -g root "$BINARY" "$LIBEXEC/k2-node.new"
@@ -302,8 +309,8 @@ if [ "$PACKAGE_RULE" = "1" ]; then
     elif [ -n "$CONTROLLER" ] && [ ! -e /etc/k2-node-package-policy.toml ]; then
         "$BIN" packages policy own level=official >/dev/null
     fi
-    install -d -m 0755 -o "$NODE_USER" -g "$NODE_USER" "$HOME_DIR/run"
-    install -d -m 0700 -o "$NODE_USER" -g "$NODE_USER" "$HOME_DIR/run/pkg-requests"
+    own_dir "$HOME_DIR/run" 0755
+    own_dir "$HOME_DIR/run/pkg-requests" 0700
     cat > "$PKG_PATH_UNIT" <<EOF
 # K2 compute node: install owner-approved system packages for jobs.
 [Unit]
