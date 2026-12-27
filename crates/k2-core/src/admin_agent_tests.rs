@@ -1059,17 +1059,17 @@ fn the_admin_skill_speaks_this_builds_names_and_follows_a_rename() {
     }
     let skill = dir.join(".k2/skills").join(ADMIN_AGENT_SKILL_DIR).join("SKILL.md");
     sync_admin_agent_teaching(&path);
-    let cli = crate::agent_cli::name();
+    let command = crate::agent_cli::name();
     let text = std::fs::read_to_string(&skill).expect("the skill");
-    assert!(text.contains(&format!("{cli} admin-agent")), "{text}");
-    if cli != "k2" {
+    assert!(text.contains(&format!("{command} admin-agent")), "{text}");
+    if command != "k2" {
         assert!(!text.contains("k2 admin-agent"), "no other name: {text}");
     }
     // A rename pass (the command agents use changed) writes it too.
     std::fs::remove_file(&skill).expect("gone");
     sync_cli_name_teaching(&path);
     let again = std::fs::read_to_string(&skill).expect("the skill");
-    assert!(again.contains(&format!("{cli} admin-agent")), "{again}");
+    assert!(again.contains(&format!("{command} admin-agent")), "{again}");
 }
 
 /// The page says what the computer can and can't check, that the fence is a
