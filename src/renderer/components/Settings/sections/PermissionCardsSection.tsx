@@ -115,7 +115,7 @@ export const PERMISSION_CARDS_MANIFEST: SettingEntry[] = [
     section: 'permission-cards',
     label: ADMIN_AGENT_SWITCH_LABEL,
     description: "Choose the agent that manages your other agents' permissions; this server's own agent is suggested. Owner only; off until you turn it on",
-    keywords: ['admin agent', 'manage other agents', 'manage permissions', SERVER_AGENT_NAME.toLowerCase(), `${CLI_NAME} admin-agent`],
+    keywords: ['admin agent', `${PRODUCT_NAME.toLowerCase()} admin agent`, 'manage other agents', 'manage permissions', SERVER_AGENT_NAME.toLowerCase(), `${CLI_NAME} admin-agent`],
   },
   {
     id: 'permission-cards.agents',

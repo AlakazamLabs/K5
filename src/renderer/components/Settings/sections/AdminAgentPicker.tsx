@@ -1,4 +1,4 @@
-// Settings → Access → Permission Cards → "<product> Admin Agent": choose the
+// Settings → Access → Permission Cards → "Admin Agent": choose the
 // agent that manages the others (prd-kessel-checks-on-agents-v1 (a)), on any
 // computer, whether the server's switch is on yet or not.
 //

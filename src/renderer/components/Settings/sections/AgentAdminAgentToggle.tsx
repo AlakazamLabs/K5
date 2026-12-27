@@ -1,4 +1,4 @@
-// "<product> Admin Agent" for one agent (prd-k5-admin-agent-v3 §6.2): the
+// "Admin Agent" for one agent (prd-k5-admin-agent-v3 §6.2): the
 // top row of the Agent tab's Permissions. On: this agent manages the other
 // agents' permissions with its own judgement and what its person tells it.
 //
@@ -51,7 +51,9 @@ export const ADMIN_AGENTS_FEATURE = 'admin-agents-v1' as const
  *  server's Kessel's row while the server switch is off). */
 export const ADMIN_AGENT_SETUP_FEATURE = 'admin-agent-setup-v1' as const
 export const ADMIN_AGENT_ROW = 'projects.admin-agent'
-export const ADMIN_AGENT_LABEL = `${PRODUCT_NAME} Admin Agent`
+/** The same words in every brand; a search for "<product> Admin Agent"
+ *  still finds it (the rows' keywords). */
+export const ADMIN_AGENT_LABEL = 'Admin Agent'
 /** The row's label in the Agent drawer, which hides the hint. */
 export const ADMIN_AGENT_DRAWER_LABEL = 'Let this agent manage other agents’ permissions'
 /** In the drawer, under the label, for someone who sees the row but can't change it. */

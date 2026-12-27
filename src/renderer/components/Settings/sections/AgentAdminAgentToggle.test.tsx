@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The "<product> Admin Agent" row on an agent's Permissions (prd-k5-admin-agent-v3 §6.2):
+// The "Admin Agent" row on an agent's Permissions (prd-k5-admin-agent-v3 §6.2):
 //   - drawn only while the server's /boot-status lists admin-agents-v1;
 //   - carries K5 Onboarding's tour anchor (data-tour="agent-panel-admin-agent");
 //   - its state is whether GET admin-agent/list names this workspace;
@@ -129,11 +129,11 @@ describe('the admin-agent row (per agent)', () => {
     expect(document.querySelector(`[data-tour="${ADMIN_AGENT_TOUR}"]`)).toBeNull()
   })
 
-  it('is drawn with the tour anchor, the product name and its hint while listed', async () => {
+  it('is drawn with the tour anchor, the label "Admin Agent" in every brand, and its hint while listed', async () => {
     cli.listed = ['ws-ada']
     mount()
     const sw = await screen.findByRole('switch', { name: ADMIN_AGENT_LABEL })
-    expect(ADMIN_AGENT_LABEL).toBe(`${PRODUCT_NAME} Admin Agent`)
+    expect(ADMIN_AGENT_LABEL).toBe('Admin Agent')
     expect(ADMIN_AGENT_TOUR).toBe('agent-panel-admin-agent')
     const row = document.querySelector(`[data-tour="${ADMIN_AGENT_TOUR}"]`)
     expect(row).not.toBeNull()
@@ -349,10 +349,10 @@ describe('the admin-agent row in the Agent drawer (compact)', () => {
     expect([locked(), sw.getAttribute('aria-describedby')]).toEqual([null, null])
   })
 
-  it('Settings keeps the product name and its hint, and no line for an Admin', async () => {
+  it('Settings keeps the label and its hint, and no line for an Admin', async () => {
     role.current = 'admin'
     mount()
-    const sw = await screen.findByRole('switch', { name: `${PRODUCT_NAME} Admin Agent` })
+    const sw = await screen.findByRole('switch', { name: 'Admin Agent' })
     await waitFor(() => expect(sw.title).toBe('Only an Owner turns this on or off'))
     expect(screen.getByText(ADMIN_AGENT_LABEL)).toBeTruthy()
     expect(screen.getByText(ADMIN_AGENT_HINT).className).not.toContain('hidden')

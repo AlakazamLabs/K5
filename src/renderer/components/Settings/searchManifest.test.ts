@@ -11,6 +11,8 @@ vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => {}), listen: v
 import { SECTION_LABELS, searchManifest, type SettingEntry } from './searchManifest'
 import { GENERAL_MANIFEST } from './sections/GeneralSection'
 import { PROJECTS_MANIFEST } from './sections/ProjectsSection'
+import { PERMISSION_CARDS_MANIFEST } from './sections/PermissionCardsSection'
+import { PRODUCT_NAME } from '@/lib/brand'
 import { AGENT_SKILLS_MANIFEST } from './sections/AgentSkillsSection'
 import { TERMINAL_MANIFEST } from './sections/TerminalSection'
 import { CODE_EDITOR_MANIFEST } from './sections/CodeEditorSettingsSection'
@@ -125,5 +127,17 @@ describe('searchManifest ranking', () => {
 
   it('an empty query lists everything in manifest order', () => {
     expect(ids('  ')).toEqual(entries.map((e) => e.id))
+  })
+})
+
+describe('the Admin Agent rows', () => {
+  it('are called "Admin Agent" in every brand, and a search with the product name still finds both', () => {
+    const rows = [...PROJECTS_MANIFEST, ...PERMISSION_CARDS_MANIFEST].filter((e) => e.id === 'projects.admin-agent' || e.id === 'permission-cards.admin-agent')
+    expect(rows.map((e) => e.label)).toEqual(['Admin Agent', 'Admin Agent'])
+    for (const q of ['Admin Agent', `${PRODUCT_NAME} Admin Agent`]) {
+      const found = searchManifest([...PROJECTS_MANIFEST, ...PERMISSION_CARDS_MANIFEST], q).map((e) => e.id)
+      expect(found, q).toContain('projects.admin-agent')
+      expect(found, q).toContain('permission-cards.admin-agent')
+    }
   })
 })
