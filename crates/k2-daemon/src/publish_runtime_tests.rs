@@ -1867,3 +1867,51 @@ fn a_stop_never_signals_a_pid_that_is_another_process() {
         assert!(stopped(&taken_up, &mut second), "taken up, its pid another process by now: left alone");
     }
 }
+
+/// Windows: a remembered number counts only as the shell with this service's
+/// line, known at the program's name and to the line's end.
+#[test]
+fn a_windows_service_is_known_by_its_whole_command_line() {
+    let line = r#"python -c "print(1)" --port 80"#;
+    for l in [format!(r#""cmd.exe" /d /s /c "{line}""#), format!(r#"cmd.exe /d /s /c "{line}""#), format!(r#""C:\Windows\System32\CMD.EXE" /d /s /c "{line}" "#)] {
+        assert!(runs_line(&l, line), "{l}");
+    }
+    for l in [
+        format!(r#""cmd.exe" /d /s /c "{line}0""#),
+        format!(r#""notepad.exe" /d /s /c "{line}""#),
+        format!(r#""findstr.exe" cmd.exe /d /s /c "{line}""#),
+        r#""cmd.exe""#.into(),
+        String::new(),
+    ] {
+        assert!(!runs_line(&l, line), "{l}");
+    }
+    assert!(!runs_line(r#""cmd.exe" /d /s /c """#, ""));
+}
+
+/// The same with a real program: the service itself is ended, and it isn't
+/// another service's whose row holds its number.
+#[cfg(windows)]
+#[test]
+fn a_stop_on_windows_knows_the_service_by_its_line() {
+    let line = "ping -n 61 127.0.0.1";
+    let mut c = std::process::Command::new("cmd.exe");
+    cmd_exe_line(&mut c, line);
+    let mut svc = c.stdout(std::process::Stdio::null()).spawn().expect("stand-in");
+    let read = k2_core::win_proc::command_line(svc.id()).expect("its command line");
+    assert!(runs_line(&read, line), "{read}");
+    assert!(!runs_line(&read, "node server.js"), "another service's row");
+    kill_pid_tree(svc.id() as i32, "ws");
+    svc.wait().expect("ended");
+}
+
+/// Root ends a whole scope: only ever one of the service's own workspace.
+#[cfg(unix)]
+#[test]
+fn a_stop_names_no_scope_of_another_workspace() {
+    let scope = |ws: &str| Some((ws.to_string(), "0123456789abcdef".to_string()));
+    assert_eq!(own_scope(scope("ws-a"), "ws-a"), scope("ws-a"));
+    assert_eq!(own_scope(scope("ws-b"), "ws-a"), None);
+    assert_eq!(own_scope(None, "ws-a"), None);
+    let src = include_str!("publish_runtime.rs");
+    assert_eq!(src.matches("scope_of_pid(").count(), 1, "asked for in one place, which compares");
+}

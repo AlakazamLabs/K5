@@ -737,6 +737,50 @@ fn read_pid_file() -> Option<u32> {
     raw.trim().parse().ok()
 }
 
+/// End the program an earlier start of ours wrote down as `pid`, with `end`,
+/// only when its command line is `program args…`: after a restart of the
+/// computer the number can be anybody's. Another's is left alone. So is one
+/// whose command line can't be read; what a person is told of it is returned.
+pub fn end_remembered(pid: u32, program: &str, args: &[&str], end: impl FnOnce(u32)) -> Option<String> {
+    use crate::tunnel::frpc_proc::{pid_alive, proc_argv};
+    let known = i32::try_from(pid).ok().filter(|p| *p > 0)?;
+    match proc_argv(known).filter(|a| !a.is_empty()) {
+        Some(argv) if is_started_as(&argv, program, args) => end(pid),
+        Some(argv) => {
+            let name = argv[0].rsplit(['/', '\\']).next().unwrap_or_default();
+            crate::log_debug!("[skin] program {pid} ({name}) has the number of an earlier {program}: left alone");
+        }
+        None if pid_alive(known) => {
+            let how = if cfg!(windows) { format!("taskkill /PID {pid} /F") } else { format!("kill {pid}") };
+            let told = format!(
+                "{} left program {pid} alone: it may be an earlier {program}, but its name can't be read. If it is, end it with: {how}",
+                crate::brand::PRODUCT_NAME
+            );
+            crate::log_debug!("[skin] {told}");
+            return Some(told);
+        }
+        None => {}
+    }
+    None
+}
+
+/// Is `argv` the command line `program args…` (more may follow)? The program
+/// is known by its file name. Where the system gives one joined string, what
+/// stands before the arguments must be one program, not a program and a name.
+fn is_started_as(argv: &[String], program: &str, args: &[&str]) -> bool {
+    let named = |path: &str| {
+        let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        file == program || file.to_ascii_lowercase() == format!("{program}.exe")
+    };
+    match argv {
+        [line] => line.split_once(&format!(" {}", args.join(" "))).is_some_and(|(before, after)| {
+            named(before) && (!before.contains(char::is_whitespace) || Path::new(before).is_file()) && (after.is_empty() || after.starts_with(' '))
+        }),
+        [path, rest @ ..] => named(path) && rest.len() >= args.len() && rest.iter().zip(args).all(|(a, b)| a == b),
+        [] => false,
+    }
+}
+
 fn write_pid_file(pid: u32) {
     let path = caddy_pid_path();
     let _ = std::fs::write(&path, format!("{pid}\n"));
@@ -780,16 +824,20 @@ fn spawn_caddy(bin: &Path, cfg: &Path) -> Result<Child, String> {
 
 /// Stop the supervised Caddy (pid file + live child + pattern reap).
 pub fn stop_caddy() {
+    stop_caddy_telling();
+}
+
+/// [`stop_caddy`]; what a person is told of a program left alone.
+fn stop_caddy_telling() -> Option<String> {
     if let Some(mut live_proc) = live().lock().take() {
         let _ = live_proc.child.kill();
         let _ = live_proc.child.wait();
-        kill_pid(live_proc.pid);
     }
-    if let Some(pid) = read_pid_file() {
-        kill_pid(pid);
-    }
-    reap_stray_caddy(&caddyfile_path());
+    let cfg = caddyfile_path();
+    let left = read_pid_file().and_then(|pid| end_remembered(pid, "caddy", &["run", "--config", &cfg.to_string_lossy()], kill_pid));
+    reap_stray_caddy(&cfg);
     let _ = std::fs::remove_file(caddy_pid_path());
+    left
 }
 
 fn restart_caddy(
@@ -799,7 +847,7 @@ fn restart_caddy(
     nested: NestedStatus,
     front: Option<FrontCaddy>,
 ) -> Result<(), String> {
-    stop_caddy();
+    let left = stop_caddy_telling().map(|l| format!(" {l}")).unwrap_or_default();
     let mut child = spawn_caddy(bin, cfg)?;
     let pid = child.id();
     write_pid_file(pid);
@@ -817,7 +865,7 @@ fn restart_caddy(
                 .collect::<Vec<_>>()
                 .join(" | ");
             return Err(format!(
-                "bind_failed: caddy exited immediately ({status}). {tail}"
+                "bind_failed: caddy exited immediately ({status}). {tail}{left}"
             ));
         }
         Ok(None) => {}
@@ -1177,6 +1225,59 @@ pub fn maybe_apply_on_boot(daemon_port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in whose command line is exactly `name first …rest`: a shell
+    /// under that name that runs the file called `first`.
+    #[cfg(unix)]
+    fn named(name: &str, first: &str, rest: &[&str]) -> Child {
+        let dir = crate::test_env::unique_temp_path("named-stand-in");
+        std::fs::create_dir_all(&dir).expect("folder");
+        std::os::unix::fs::symlink("/bin/bash", dir.join(name)).expect("link");
+        std::fs::write(dir.join(first), "while :; do sleep 0.2; done\n").expect("its script");
+        let c = std::process::Command::new(dir.join(name)).arg(first).args(rest).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+        c.expect("a stand-in")
+    }
+
+    /// The pid file outlives a power cut: whoever has its number then lives on.
+    /// The Caddy it means is ended, also one an earlier version wrote down.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_ends_our_caddy_and_nobody_with_its_number() {
+        with_temp_home(|| {
+            ensure_skin_dir().expect("folder");
+            let cfg = caddyfile_path();
+            let cfg = cfg.to_str().expect("path");
+            for (name, args) in [("other", ["--config", cfg]), ("caddy", ["--config", "/etc/caddy/Caddyfile"])] {
+                let mut c = named(name, "run", &args);
+                write_pid_file(c.id());
+                stop_caddy();
+                assert!(c.try_wait().expect("asked").is_none(), "{name} {args:?} lives");
+                assert!(!caddy_pid_path().exists());
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            let mut c = named("caddy", "run", &["--config", cfg, "--adapter", "caddyfile"]);
+            let mut ended = false;
+            assert_eq!(end_remembered(c.id(), "caddy", &["run", "--config", cfg], |_| ended = true), None);
+            assert!(ended, "known by its command line");
+            write_pid_file(c.id());
+            stop_caddy();
+            assert!(c.wait().expect("ended").code() != Some(0));
+        });
+    }
+
+    #[test]
+    fn a_program_is_known_by_its_name_and_its_first_arguments() {
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let args = ["run", "--config", "/h/.k2/skin/Caddyfile"];
+        let line = "/usr/bin/caddy run --config /h/.k2/skin/Caddyfile";
+        for ours in [&["/usr/bin/caddy", "run", "--config", "/h/.k2/skin/Caddyfile", "--adapter", "caddyfile"][..], &[r"C:\tools\Caddy.exe", "run", "--config", "/h/.k2/skin/Caddyfile"], &[line], &[&format!("{line} --adapter caddyfile")]] {
+            assert!(is_started_as(&argv(ours), "caddy", &args), "{ours:?}");
+        }
+        for not in [&["/usr/bin/caddy", "run", "--config", "/etc/caddy/Caddyfile"][..], &["/usr/bin/caddy", "run"], &["vim", "run", "--config", "/h/.k2/skin/Caddyfile"], &[&format!("vim {line}")], &[&format!("{line}.old")], &[]] {
+            assert!(!is_started_as(&argv(not), "caddy", &args), "{not:?}");
+        }
+    }
 
     fn with_temp_home<F: FnOnce()>(f: F) {
         // Holds the ONE env lock; restores HOME and removes the dir on drop.

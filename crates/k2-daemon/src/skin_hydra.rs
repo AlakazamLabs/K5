@@ -53,7 +53,6 @@ pub fn hydra_supported() -> bool {
 
 struct LiveHydra {
     child: Child,
-    pid: u32,
 }
 
 fn live() -> &'static Mutex<Option<LiveHydra>> {
@@ -383,16 +382,20 @@ fn spawn_hydra(bin: &Path, cfg: &Path) -> Result<Child, String> {
 }
 
 pub fn stop() {
+    stop_telling();
+}
+
+/// [`stop`]; what a person is told of a program left alone.
+fn stop_telling() -> Option<String> {
     fake_running_flag().store(false, Ordering::SeqCst);
     if let Some(mut live_proc) = live().lock().take() {
         let _ = live_proc.child.kill();
         let _ = live_proc.child.wait();
-        kill_pid(live_proc.pid);
     }
-    if let Some(pid) = read_pid_file() {
-        kill_pid(pid);
-    }
+    let cfg = config_path();
+    let left = read_pid_file().and_then(|pid| k2_core::skin_door::end_remembered(pid, "hydra", &["serve", "all", "--config", &cfg.to_string_lossy()], kill_pid));
     let _ = std::fs::remove_file(pid_path());
+    left
 }
 
 fn start() -> Result<(), String> {
@@ -413,7 +416,7 @@ fn start() -> Result<(), String> {
         return Ok(());
     };
     let cfg = write_config()?;
-    stop();
+    let left = stop_telling().map(|l| format!(" {l}")).unwrap_or_default();
     let mut child = spawn_hydra(&bin, &cfg)?;
     let pid = child.id();
     write_pid_file(pid);
@@ -430,12 +433,12 @@ fn start() -> Result<(), String> {
                 .rev()
                 .collect::<Vec<_>>()
                 .join(" | ");
-            return Err(format!("hydra exited immediately ({status}). {tail}"));
+            return Err(format!("hydra exited immediately ({status}). {tail}{left}"));
         }
         Ok(None) => {}
         Err(e) => return Err(format!("hydra wait: {e}")),
     }
-    *live().lock() = Some(LiveHydra { child, pid });
+    *live().lock() = Some(LiveHydra { child });
     Ok(())
 }
 
@@ -537,6 +540,38 @@ fn boot_apply() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in whose command line is exactly `name first …rest`: a shell
+    /// under that name that runs the file called `first`.
+    #[cfg(unix)]
+    fn named(name: &str, first: &str, rest: &[&str]) -> Child {
+        let dir = k2_core::test_env::unique_temp_path("named-stand-in");
+        std::fs::create_dir_all(&dir).expect("folder");
+        std::os::unix::fs::symlink("/bin/bash", dir.join(name)).expect("link");
+        std::fs::write(dir.join(first), "while :; do sleep 0.2; done\n").expect("its script");
+        let c = std::process::Command::new(dir.join(name)).arg(first).args(rest).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+        c.expect("a stand-in")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_ends_our_hydra_and_nobody_with_its_number() {
+        let _home = k2_core::test_env::TempHome::new();
+        std::fs::create_dir_all(hydra_dir()).expect("folder");
+        let cfg = config_path();
+        let cfg = cfg.to_str().expect("path");
+        let mut other = named("other", "serve", &["all", "--config", cfg]);
+        write_pid_file(other.id());
+        stop();
+        assert!(other.try_wait().expect("asked").is_none(), "it lives");
+        let _ = other.kill();
+        let _ = other.wait();
+        let mut c = named("hydra", "serve", &["all", "--config", cfg, "--sqa-opt-out", "--dev"]);
+        write_pid_file(c.id());
+        stop();
+        assert!(c.wait().expect("ended").code() != Some(0));
+    }
+
 
     fn reset_row() {
         k2_core::db::init_for_tests();

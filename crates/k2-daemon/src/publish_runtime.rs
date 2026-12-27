@@ -278,9 +278,29 @@ fn is_the_started_service(pid: i32, row: &ps::PublishedService) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = (pid, row);
-        true
+        // The number can be anybody's by now: only the shell that runs this
+        // service's own line is it.
+        #[cfg(windows)]
+        return u32::try_from(pid).ok().and_then(k2_core::win_proc::command_line).is_some_and(|l| runs_line(&l, &row.cmd));
+        #[cfg(not(windows))]
+        {
+            let _ = (pid, row);
+            false
+        }
     }
+}
+
+/// Is `command_line` the `cmd.exe /d /s /c "<line>"` that [`cmd_exe_line`]
+/// starts a service with?
+#[cfg(any(windows, test))]
+fn runs_line(command_line: &str, line: &str) -> bool {
+    let l = command_line.trim();
+    let (program, rest) = match l.strip_prefix('"') {
+        Some(q) => q.split_once('"').unwrap_or((q, "")),
+        None => l.split_once(' ').unwrap_or((l, "")),
+    };
+    let file = program.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    matches!(file.as_str(), "cmd.exe" | "cmd") && !line.is_empty() && rest.trim() == format!("/d /s /c \"{line}\"")
 }
 
 /// Does a process of session `sid` hold the socket listening on `port` on
@@ -607,7 +627,7 @@ fn kill_tree_checked(entry: &LiveChild) -> Result<(), String> {
         }
         // C4: a child that left the process group stays in the agent's
         // root-owned scope; the helper stops the scope after the kill.
-        let scope = k2_core::agent_scope::scope_of_pid(pid as u32);
+        let scope = service_scope(pid, &entry.project_id);
         let _stop_scope = ScopeStop(scope);
         unsafe {
             let pgid = libc::getpgid(pid);
@@ -2165,7 +2185,7 @@ pub fn stop(project_id: &str, name: &str) -> Result<ServiceJson, PublishError> {
             }
         } else if pid_alive(pid) && is_the_started_service(pid, &row) {
             // Only the service's own process: a recycled pid is never signalled.
-            kill_pid_tree(pid);
+            kill_pid_tree(pid, project_id);
         }
     }
     {
@@ -2569,9 +2589,27 @@ impl Drop for ScopeStop {
     }
 }
 
-fn kill_pid_tree(pid: i32) {
+/// The agent scope `pid` runs in, if it is one of `project_id`'s own: root
+/// ends everything in it, so another workspace's is never named, whatever
+/// number a row holds.
+#[cfg(unix)]
+fn service_scope(pid: i32, project_id: &str) -> Option<(String, String)> {
+    let pid = u32::try_from(pid).ok().filter(|p| *p > 0)?;
+    own_scope(k2_core::agent_scope::scope_of_pid(pid), project_id)
+}
+
+#[cfg(unix)]
+fn own_scope(scope: Option<(String, String)>, project_id: &str) -> Option<(String, String)> {
+    scope.filter(|(ws, _)| ws == project_id)
+}
+
+/// End the process `pid`, which the caller has just known as `project_id`'s
+/// service, and its group.
+fn kill_pid_tree(pid: i32, project_id: &str) {
+    #[cfg(not(unix))]
+    let _ = project_id;
     #[cfg(unix)]
-    let _stop_scope = ScopeStop(if pid > 0 { k2_core::agent_scope::scope_of_pid(pid as u32) } else { None });
+    let _stop_scope = ScopeStop(service_scope(pid, project_id));
     #[cfg(unix)]
     unsafe {
         if pid <= 0 {
@@ -3093,7 +3131,7 @@ pub fn boot_desired_running() {
                     continue;
                 }
             } else {
-                kill_pid_tree(pid);
+                kill_pid_tree(pid, &row.project_id);
             }
             thread::sleep(Duration::from_millis(100));
         }
