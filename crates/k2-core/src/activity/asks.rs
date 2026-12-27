@@ -44,6 +44,10 @@ use super::row::{ChildKind, ChildState, Display, EvidenceSource, LeadState, Reas
 use super::transcript::TranscriptSignal;
 use super::Evidence;
 
+/// Claude's tool that asks the person a question. What asks names a request,
+/// not which of its hooks came first: any other tool asks for a permission.
+pub(crate) const ASK_TOOL: &str = "AskUserQuestion";
+
 /// Who asks: the lead's key (a subagent's is its id, never empty).
 const LEAD: &str = "";
 
@@ -157,11 +161,17 @@ pub(crate) fn opened(row: &mut Row, who: Option<&str>, request: Request<'_>, now
     adopt(row);
     let key = who.unwrap_or(LEAD);
     let Request { question, call, tool } = request;
+    let question = question || tool == Some(ASK_TOOL);
+    if let Some(id) = call {
+        name_call(row, key, id, tool);
+    }
     let told = |a: &Ask| match (tool, call) {
         // A bare "I'm waiting" says nothing new while something is asked.
         (None, _) => true,
         (_, Some(id)) => a.named && a.calls == [id],
-        _ => false,
+        // A question comes twice: its `PreToolUse` names the call, its
+        // `PermissionRequest` doesn't (Claude Code 2.1.358).
+        (Some(_), None) => question && a.named && a.tool.as_deref() == tool,
     };
     if !row.asks.iter().any(|a| a.who == key && !a.let_go && told(a)) {
         let calls = match (call, tool) {
@@ -195,6 +205,17 @@ pub(crate) fn opened(row: &mut Row, who: Option<&str>, request: Request<'_>, now
     sync(row, now);
 }
 
+/// `id` is asked about by name. A request of before that didn't name its call
+/// and can be about this one is it: one request, not two.
+fn name_call(row: &mut Row, key: &str, id: &str, tool: Option<&str>) {
+    let can_be = |a: &Ask| a.who == key && !a.named && a.tool.as_deref() == tool && a.calls.iter().any(|c| c == id);
+    let Some(at) = row.asks.iter().position(|a| !a.let_go && can_be(a)) else { return };
+    for a in row.asks.iter_mut().filter(|a| can_be(a)) {
+        a.calls.retain(|c| c != id);
+    }
+    (row.asks[at].named, row.asks[at].calls) = (true, vec![id.to_string()]);
+}
+
 /// The lead runs something its CLI may ask about (Cursor says when a command
 /// starts, never that it asks). It works; only a prompt on the screen says
 /// more.
@@ -216,13 +237,16 @@ pub(crate) fn may_ask(row: &mut Row, tool: &str, now: i64) {
     });
 }
 
-/// Calls of `tool` the lead or a subagent has running, without the ones
-/// another request named.
+/// Calls of `tool` the lead or a subagent has running, without the ones that
+/// are another request's: it named them, or it was the only one it could be
+/// about and is over (Claude never says that a call it gave up on by itself,
+/// or one a person dismissed, has ended).
 fn running(row: &Row, who: Option<&str>, tool: &str) -> Vec<String> {
     let of_lead = row.in_flight.iter().filter(|(_, t, _)| who.is_none() && t == tool).map(|(id, _, _)| id);
     let of_child = row.child_calls.iter().filter(|c| who == Some(c.agent.as_str()) && c.tool == tool).map(|c| &c.id);
-    let named = |id: &String| row.asks.iter().any(|a| a.named && a.calls.contains(id));
-    of_lead.chain(of_child).filter(|id| !named(id)).cloned().collect()
+    let its_own = |a: &Ask| a.named || (a.let_go && !a.guessed && a.calls.len() == 1);
+    let taken = |id: &String| row.asks.iter().any(|a| its_own(a) && a.calls.contains(id));
+    of_lead.chain(of_child).filter(|id| !taken(id)).cloned().collect()
 }
 
 /// The lead (`None`) or a subagent started a call.
@@ -539,6 +563,17 @@ impl Row {
         })
     }
 
+    /// The tool that waits on a person ([`Row::waits_on_person`]): `Bash`,
+    /// `AskUserQuestion`. `None`: nobody waits, or it isn't known.
+    pub fn asking_tool(&self) -> Option<&str> {
+        let w = self.waits_on_person()?;
+        if w.subagent {
+            self.shown_ask()?.tool.as_deref()
+        } else {
+            self.lead.waiting.as_ref()?.tool_name.as_deref()
+        }
+    }
+
     /// The request a person sees: the one on the screen, else the oldest.
     fn shown_ask(&self) -> Option<&Ask> {
         let mut open = self.asks.iter().filter(|a| !a.let_go);
@@ -635,3 +670,7 @@ impl Row {
 #[cfg(test)]
 #[path = "asks_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "asks_named_tests.rs"]
+mod named_tests;

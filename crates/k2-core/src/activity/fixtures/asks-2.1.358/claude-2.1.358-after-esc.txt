@@ -1,0 +1,14 @@
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   ~/ws
+⚠ Cross-session messaging is off: its socket directory could not be set up: '/tmp' is group-writable
+  without the sticky bit (owner 65534:987, mode 0770) — chmod g-w /tmp, or pass
+  --messaging-socket-path · restart with --debug-file <path> to write a debug log explaining why
+❯ go
+  Did not run 1 call
+  ⎿  $ F=$(ls); for f in ${(f)F}; do echo $f; done
+  ⎿  Interrupted · What should Claude do instead?
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

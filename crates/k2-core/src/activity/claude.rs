@@ -30,14 +30,12 @@
 use crate::agent_hooks::envelope::{HookEnvelope, HookSource};
 use crate::agent_hooks::map_event_type;
 
+use super::asks::ASK_TOOL;
 use super::{asks, ends, tools};
 use super::row::{
     ChildKind, ChildOrigin, ChildState, EvidenceSource, LeadState, Latch, Outcome, Reason, Row,
     TurnEnded, CANCEL_LATCH_MS, IN_FLIGHT_CAP,
 };
-
-/// The tool whose `PreToolUse` means the lead is asking the user.
-const ASK_TOOL: &str = "AskUserQuestion";
 
 /// Apply one owner envelope.
 pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
@@ -120,18 +118,16 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
                 remember_in_flight(row, id, tool, ends::sender_key(env));
                 asks::call_started(row, None, Some(id), tool, now);
             }
-            if row.lead.state == LeadState::Waiting {
-                // A17: never clears waiting; a late async PreToolUse says
-                // which call was asked about.
-                if told_waiting_by_itself(row, env) {
-                    lead_working(row, now);
-                }
-                count_tool(row, env, tool, false);
-                return;
+            let answered = told_waiting_by_itself(row, env);
+            if answered {
+                asks::forget_lead(row);
             }
             if tool == ASK_TOOL {
+                // Also beside another request: it asks by itself.
                 lead_waiting(row, true, env.tool_use_id.clone(), Some(tool.to_string()), now);
-            } else {
+            } else if answered || row.lead.state != LeadState::Waiting {
+                // A17: never clears waiting; a late async PreToolUse says
+                // which call was asked about.
                 lead_working(row, now);
             }
             // After `lead_working`: a turn it started counts this call.
@@ -364,6 +360,7 @@ fn apply_child(row: &mut Row, env: &HookEnvelope, agent_id: &str, now: i64) {
             asks::opened(row, Some(agent_id), request, now);
         }
         "PreToolUse" if tool == ASK_TOOL => {
+            asks::call_started(row, Some(agent_id), env.tool_use_id.as_deref(), tool, now);
             let request = asks::Request { question: true, call: env.tool_use_id.as_deref(), tool: Some(tool) };
             asks::opened(row, Some(agent_id), request, now);
         }
