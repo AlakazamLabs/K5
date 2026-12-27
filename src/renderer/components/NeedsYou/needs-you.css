@@ -42,10 +42,6 @@ html[data-style="terminal"] [data-ny-inner-pipe] {
   [data-ny-bar][data-ny-enter] { animation: none; }
 }
 
-/* The window's list: the bar at the row's left and the triangle are the
-   state; the picture wears no ring. */
-[data-ny-list] [data-needs-you] > :is([data-agent-row-avatar], [data-active-avatar])::after { content: none; }
-
 /* The window's right side: the Projects page's agent view, flush, with no
    frame of its own. */
 [data-ny-agent] [data-tile] { border: 0 !important; border-radius: 0 !important; box-shadow: none !important; clip-path: none !important; }

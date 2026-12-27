@@ -118,10 +118,10 @@ describe('guard: Home tiles', () => {
     expect(person).not.toBeNull()
     expect(person.querySelector('[data-tile-mark]')).toBeNull()
     expect(person.querySelector('.dsl-ny-ring')).toBeNull()
-    // The agents beside it keep theirs (needs you: the mark and the ring).
+    // The agents beside it keep theirs (needs you: the triangle, no ring).
     const agent = container.querySelector('[data-home-tile^="a1::"]')!
     expect(agent.querySelector('[data-tile-mark="needs-you"]')).not.toBeNull()
-    expect(agent.querySelector('.dsl-ny-ring')).not.toBeNull()
+    expect(agent.querySelector('.dsl-ny-ring')).toBeNull()
   })
 
 })
@@ -135,7 +135,7 @@ const cssBody = async (sel: string): Promise<string> => {
 }
 
 describe('guard: another server\'s agent that needs you', () => {
-  it('open: the needs-you mark, the steady ring and its unread dot, as the Server view\'s tiles', async () => {
+  it('open: the needs-you mark (no ring) and its unread dot, as the Server view\'s tiles', async () => {
     remote.view = { heartbeat: false, live: true, working: false, status: 'needs-you', title: 'Needs you', workingTitle: '' }
     remote.badges = { unread: 1, waiting: 0, muted: false, tickets: 0, ticketsMine: 0 }
     const { home } = setup(true)
@@ -143,7 +143,7 @@ describe('guard: another server\'s agent that needs you', () => {
     const { container } = render(<HomeTileGrid home={home} rows={displayRows(home)} />)
     const tile = container.querySelector('[data-home-tile="ledger::harbor.example"]')!
     expect(tile.querySelector('[data-tile-mark="needs-you"]')).not.toBeNull()
-    expect(tile.querySelector('.dsl-ny-ring')).not.toBeNull()
+    expect(tile.querySelector('.dsl-ny-ring')).toBeNull()
     expect(tile.querySelector('[data-tile-unread="unread"]')).not.toBeNull()
   })
 

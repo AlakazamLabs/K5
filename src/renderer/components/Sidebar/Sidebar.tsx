@@ -51,7 +51,8 @@ import { HomeRowCaption } from '@/components/Home/groups/HomeRowCaption'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { RailMoreButton } from '@/components/Layout/RailButton'
 import { RailRule } from '@/components/Layout/RailRule'
-import { RailUnreadDot, pictureName, pictureNeedsYou, type RowPicture } from './rail-picture'
+import { RailUnreadDot, SlimStatusMark, pictureMark, pictureName, pictureNeedsYou, type RowPicture } from './rail-picture'
+import type { AgentStatusView } from '@/lib/agent-status'
 import { showTitleIfCutOff } from '@/lib/cut-off-title'
 import { CountTag } from '@/components/ui/CountTag'
 
@@ -104,7 +105,7 @@ export function AgentRowStatus({
   path?: string
   heartbeatEnabled?: number
   index?: number | null
-  row: Omit<AgentRowButtonProps, 'needsYou' | 'subline'>
+  row: Omit<AgentRowButtonProps, 'needsYou' | 'subline' | 'status'>
   lead?: React.ReactNode
 }): React.JSX.Element {
   const view = useAgentStatus(primaryScope(), { projectId, path, heartbeatEnabled })
@@ -114,6 +115,7 @@ export function AgentRowStatus({
       {...row}
       picture={{ unread: sum ? { count: sum.unread, muted: sum.muted } : null, waiting: !!sum && sum.waiting > 0 }}
       needsYou={showsNeedsYouRing(view)}
+      status={view}
       subline={
         <>
           {lead}
@@ -151,15 +153,17 @@ export const NavWorktreeRow = React.memo(function NavWorktreeRow({
       <NavRowDivider />
       <button
         data-nav-worktree-row=""
+        data-selected={isSelected ? '' : undefined}
         data-k2-focus=""
         // Like the agent row above it: the text never dims for being
         // unselected; hover and selection show in the background.
         className={`w-full flex items-center gap-2 px-3 text-left text-[11px] text-[var(--color-text-primary)] transition-colors cursor-default no-drag ${
-          isSelected ? 'bg-white/[0.06]' : 'hover:bg-white/[0.04]'
+          isSelected ? 'bg-[var(--row-selected-fill)]' : 'hover:bg-white/[0.04]'
         }`}
         style={{
           height: '32px',
-          borderLeft: isSelected ? `2px solid ${color}` : '2px solid transparent',
+          // Selected by the fill alone; the bar is only ever "needs you".
+          borderLeft: '2px solid transparent',
         }}
         onClick={() => setActiveWorkspace(projectId, worktreeId)}
         onMouseEnter={() => setHovered(true)}
@@ -247,6 +251,7 @@ export function AgentRowButton({
   title,
   dimmed = false,
   needsYou = false,
+  status,
   picture,
 }: {
   isActive: boolean
@@ -262,11 +267,13 @@ export function AgentRowButton({
   title?: string
   /** Muted (offline, gone, unreachable): the picture fades; the name in the secondary ink and the chip hold 4.5:1. */
   dimmed?: boolean
-  /** The agent needs you: its avatar wears the steady needs-you ring and
-   *  the row's bar takes its colour
-   *  (`showsNeedsYouRing` of the view its status cluster draws;
-   *  globals.css, the needs-you ring). */
+  /** The agent needs you: the row's bar takes the needs-you colour and,
+   *  collapsed to its picture, the picture's mark is the triangle
+   *  (`showsNeedsYouRing` of the view its status cluster draws). */
   needsYou?: boolean
+  /** The view its status cluster draws: collapsed to its picture, the
+   *  tiles' mark says it (pictureMark). */
+  status?: Pick<AgentStatusView, 'status' | 'working'> | null
   /** What its picture says when it stands alone (the pictures rail), and
    *  whether cards of it wait on you. */
   picture?: RowPicture
@@ -277,7 +284,8 @@ export function AgentRowButton({
   const rail = usePicturesRail()
   const slim = !!rail?.slim
   const ring = pictureNeedsYou(picture, needsYou)
-  const alone = slim ? pictureName(name, picture, ring) : undefined
+  const mark = pictureMark(status, ring)
+  const alone = slim ? pictureName(name, picture, mark) : undefined
   // Signed out or no access: the open row's words say so; alone, the picture
   // fades as an offline one does.
   const faded = dimmed || (slim && (!!picture?.action || !!picture?.faded))
@@ -288,11 +296,13 @@ export function AgentRowButton({
   return (
     <button
       className={`w-full flex items-stretch gap-2.5 px-3 py-2 text-left text-sm ${dimmed ? 'text-[var(--color-text-secondary)]' : 'text-[var(--color-text-primary)]'} transition-colors ${
-        isActive ? 'bg-white/[0.06]' : 'hover:bg-white/[0.04]'
+        isActive ? 'bg-[var(--row-selected-fill)]' : 'hover:bg-white/[0.04]'
       }`}
       style={{
-        // One bar, by state: waiting on you (globals.css sets --row-bar), else selected.
-        borderLeft: `2px solid var(--row-bar, ${isActive ? color : 'transparent'})`
+        // The bar means one thing: a terminal of it waits on you (globals.css
+        // sets --row-bar). Selected shows by the fill alone: a bar in the
+        // agent's own colour read as "stuck" on an orange agent.
+        borderLeft: '2px solid var(--row-bar, transparent)'
       }}
       onClick={onClick}
       onContextMenu={onContextMenu}
@@ -304,7 +314,7 @@ export function AgentRowButton({
       data-nav-agent-row=""
       data-needs-you={ring ? '' : undefined} data-row-dimmed={dimmed ? '' : undefined}
     >
-      <div className={`flex items-center flex-shrink-0 self-center${faded ? ' opacity-60' : ''}`} data-agent-row-avatar="">{avatar}{rail && <RailUnreadDot picture={picture} />}</div>
+      <div className={`flex items-center flex-shrink-0 self-center${faded ? ' opacity-60' : ''}`} data-agent-row-avatar="">{avatar}{rail && <RailUnreadDot picture={picture} />}{rail && <SlimStatusMark mark={mark} picture={32} />}</div>
       <div className="flex flex-col justify-center min-w-0 flex-1">
         <div className="flex items-center gap-2 w-full leading-4">
           {/* The full name on hover when it is cut off, tips on or off,

@@ -127,6 +127,7 @@ export function GrokBotAgentRow({
         color={agent.color ?? FALLBACK_COLOR}
         dimmed={state === 'not-running'}
         needsYou={showsNeedsYouRing(grokAgentStatus(state))}
+        status={grokAgentStatus(state)}
         onClick={() => useGrokBotsStore.getState().openChat({ hostKey, agentId: agent.id })}
         onContextMenu={(e) => void grokBotAgentsMenu(e, hostKey, agent)}
         title={rowTitle(agent.name, agent)}
@@ -201,6 +202,9 @@ export function GrokBotHomeRow({ home, row, index }: { home: Home; row: HomeRow;
         color={agent?.color ?? FALLBACK_COLOR}
         dimmed={unavailable !== null || state === 'not-running'}
         needsYou={showsNeedsYouRing(grokAgentStatus(state))}
+        // What its server last listed can't be stood by now (offline, signed
+        // out, Grok Bots off or not reached): no mark, no "working".
+        status={unavailable !== null || away !== null || action !== null ? null : grokAgentStatus(state)}
         onClick={() => {
           if (unavailable === null && agentId) openHomeGrokBot(hostKey, agent?.id ?? agentId)
         }}

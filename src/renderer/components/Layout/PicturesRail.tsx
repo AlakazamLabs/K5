@@ -56,6 +56,7 @@ import { boxScale } from '@/lib/app-zoom'
 import { isSidebarResizing } from '@/stores/sidebar'
 import { useProjectsStore } from '@/stores/projects'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { markTopShallow, oncePerFrame, outsideRows } from './rail-top-fade'
 import './pictures-rail.css'
 
 /** The picture's left inset in the open sidebar's rows (a 2px selected bar
@@ -333,6 +334,7 @@ export function PicturesRail({
 
   // Settled: at the end of the slide, or a little after it at most.
   const settle = useCallback((): void => {
+    markTop.current()
     setMoving(false)
     announceDesktopWindowMoved()
     if (pinRef.current && live.current.open) pinnedRef.current?.()
@@ -359,6 +361,7 @@ export function PicturesRail({
         if (short > 0) slot.style.setProperty('--rail-scroll-room', `${Math.ceil(short)}px`)
         list.scrollTop = scrolled.current
       }
+      markTop.current()
       if (!open) showSelected()
       flight.fly({ folding: !open, move: !reduced, quick: !fold, done: settle })
       // Focus that was in it stays with its agent: the tiles and the column
@@ -401,12 +404,38 @@ export function PicturesRail({
   // The rail's height (a long pinned list takes a share of it: Sidebar.tsx).
   const [height, setHeight] = useState(0)
 
+  // A list scrolled no further than the empty room above its first
+  // picture (kept as it slides out, so the pictures stay put): nothing seen
+  // is cut, so no fade over the first row (rail-top-fade.ts). Measured at
+  // once when drawn and when a slide begins and ends; else once a frame at
+  // most, for a scroll or a change outside the rows.
+  const markTop = useRef<() => void>(() => {})
+  useEffect(() => {
+    const inner = innerRef.current
+    if (!inner) return
+    const mark = (): void => markTopShallow(inner, LIST)
+    markTop.current = mark
+    const next = oncePerFrame(mark)
+    mark()
+    inner.addEventListener('scroll', next.soon, { capture: true, passive: true })
+    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver((records) => outsideRows(records) && next.soon())
+    mo?.observe(inner, { childList: true, subtree: true })
+    return () => {
+      next.cancel()
+      inner.removeEventListener('scroll', next.soon, { capture: true })
+      mo?.disconnect()
+      markTop.current = () => {}
+    }
+  }, [])
+
   // The selected agent's picture is kept in view while slim: when it is
   // first drawn, when another one is picked and when the rail's height
   // changes.
   const showSelected = useCallback((): void => {
     const inner = innerRef.current
-    const el = inner?.querySelector<HTMLElement>('button[data-agent-row][aria-current="true"]')
+    // Its picture, not the row: the row's empty edge below it needs no scroll.
+    const row = inner?.querySelector<HTMLElement>('button[data-agent-row][aria-current="true"]')
+    const el = row?.querySelector<HTMLElement>('[data-agent-row-avatar]') ?? row
     if (inner && el) scrollIntoList(el, inner)
   }, [])
   useEffect(() => {

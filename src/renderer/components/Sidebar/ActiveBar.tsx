@@ -32,6 +32,7 @@ import type { ProjectWithWorkspaces } from '@/stores/projects'
 import { primaryScope } from '@/kessel/server-scope'
 import { create } from 'zustand'
 import { shortcutLabel, showsNeedsYouRing } from '@/lib/agent-status'
+import { SlimStatusMark, markWords, pictureMark } from './rail-picture'
 import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
 import { RowDropLine, reorderedZoneIds, useRowDragReorder } from './row-drag-reorder'
 import { ACTIVE_ROW_TEXT_INSET, keyboardMoveGap, movedAnnouncement } from './active-pins-reorder'
@@ -370,11 +371,12 @@ export function ActiveBarItem({
     heartbeatEnabled: hasEnabledHeartbeat(project.heartbeatEnabled),
   })
   const ring = showsNeedsYouRing(view)
-  // In the slim pictures rail only its picture and number show
+  const mark = pictureMark(view, ring)
+  // In the slim pictures rail only its picture, its mark and number show
   // (Layout/pictures-rail.css): the button says the rest.
   const rail = usePicturesRail()
   const shortcut = shortcutLabel(index)
-  const alone = rail?.slim ? [project.name, shortcut === '-' ? '' : `Shortcut ${shortcut}`, ring ? 'needs you' : ''].filter(Boolean).join(', ') : undefined
+  const alone = rail?.slim ? [project.name, shortcut === '-' ? '' : `Shortcut ${shortcut}`, markWords(mark)].filter(Boolean).join(', ') : undefined
 
   return (
     <button
@@ -393,7 +395,7 @@ export function ActiveBarItem({
       data-row-drag-handle={onKeyDown ? '' : undefined}
       className={`no-drag w-full flex items-center gap-2 px-3 py-1 text-left transition-colors cursor-pointer select-none ${
         isCurrentProject
-          ? 'bg-white/[0.06] text-[var(--color-text-primary)]'
+          ? 'bg-[var(--row-selected-fill)] text-[var(--color-text-primary)]'
           : 'text-[var(--color-text-secondary)] hover:bg-white/[0.04] hover:text-[var(--color-text-primary)]'
       }`}
     >
@@ -406,6 +408,7 @@ export function ActiveBarItem({
           iconUrl={project.iconUrl}
           size={18}
         />
+        {rail && <SlimStatusMark mark={mark} picture={18} />}
       </span>
       {/* The full name on hover when it is cut off, tips on or off. */}
       <span className="text-[11px] truncate flex-1" data-active-name="" onMouseEnter={showTitleIfCutOff}>{project.name}</span>

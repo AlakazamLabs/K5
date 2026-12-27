@@ -35,6 +35,7 @@ import { removeFromGroupLabel } from './groups/group-copy'
 import { isPinned } from '@/lib/home-row-order'
 import { LOCAL_SCOPE_LABEL } from '@/kessel/server-scope'
 import { showsNeedsYouRing } from '@/lib/agent-status'
+import { keptView, pictureMark } from '@/components/Sidebar/rail-picture'
 import { TILE_COUNT } from '@/lib/agents-view'
 import {
   BASE_PICTURE,
@@ -134,7 +135,9 @@ function AgentRowTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; 
 /** An agent on another server (or not live here): its server's facts. */
 function OtherAgentTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; box: TileBox; hereChip: string | null }): React.JSX.Element {
   const f = useOtherRowFacts(row)
-  const mark = tileMark(f.view)
+  // Out of reach, what its server last said still stands (as its row's bar
+  // and the edge's line): the triangle.
+  const mark = pictureMark(f.view, showsNeedsYouRing(f.view) || f.kept)
   const unread = f.badges && (f.badges.unread > 0 || f.badges.waiting > 0) ? { count: f.badges.unread, muted: !!f.badges.muted, waiting: f.badges.waiting } : null
   return (
     <TileView
@@ -143,9 +146,8 @@ function OtherAgentTile({ home, row, box, hereChip }: { home: Home; row: HomeRow
       {...box}
       named
       mark={mark}
-      markTitle={mark === 'working' ? f.view.workingTitle || 'Working' : f.view.title}
+      markTitle={mark === 'working' ? f.view.workingTitle || 'Working' : keptView(f.view, f.kept).title}
       unread={unread}
-      needsYou={showsNeedsYouRing(f.view) || f.kept}
       selected={f.isActive}
       dimmed={f.status.kind === 'offline' || f.status.kind === 'not-found'}
       // A gone agent of this server keeps this server's pill, as its
@@ -213,7 +215,6 @@ function ChatTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; box:
       named
       mark={null}
       unread={badge.kind === 'none' ? null : { count: badge.kind === 'count' ? badge.n : 1, muted: false }}
-      needsYou={false}
       selected={selected}
       dimmed={greyed}
       why={homeChatWhy(host, place)}
@@ -268,7 +269,6 @@ function GrokTile({ home, row, box, hereChip }: { home: Home; row: HomeRow; box:
       named
       mark={null}
       unread={null}
-      needsYou={false}
       selected={selected}
       dimmed={remoteOnWeb}
       server={onConnected ? hereChip : serverLabelFor(hostKey, hosts)}
@@ -311,7 +311,6 @@ function ShellTile({ row, box }: { row: HomeRow; box: TileBox }): React.JSX.Elem
       named
       mark={null}
       unread={null}
-      needsYou={false}
       selected={false}
       attrs={{ 'data-home-tile-shell': row.address, tabIndex: '-1', 'aria-hidden': 'true' }}
       onOpen={noop}

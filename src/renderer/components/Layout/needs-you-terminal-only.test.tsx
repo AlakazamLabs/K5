@@ -61,7 +61,7 @@ function draw(display: 'waiting' | 'idle', cards: number, messages = 0, muted = 
     </>,
   )
   const at = (place: string): Element => container.querySelector(`[data-place="${place}"]`)!
-  const marked = ['row', 'slid out', 'slim', 'tile', 'active'].filter((p) => at(p).querySelector('[data-needs-you], .dsl-ny-ring'))
+  const marked = ['row', 'slid out', 'slim', 'tile', 'active'].filter((p) => at(p).querySelector('[data-needs-you], [data-tile-mark="needs-you"]'))
   const edge = container.querySelector('[data-edge]')!
   if (edge.getAttribute('data-edge')) marked.push('edge')
   return { marked, tip: edge.getAttribute('data-tip')!, slim: at('slim'), tile: at('tile') }

@@ -95,7 +95,7 @@ describe('desktop sidebar tiles: styles', () => {
   })
 
   it("guard: the needs-you triangle's backing takes the plate's wash, as the discs' rings", () => {
-    const src = noComments(read('DesktopSidebarTiles.tsx') + read('SidebarTile.tsx'))
+    const src = noComments(read('DesktopSidebarTiles.tsx') + read('SidebarTile.tsx') + read('TileMark.tsx'))
     expect(src).toMatch(/<path className="dsl-tri-wash" d=\{TRIANGLE_SOLID\} strokeWidth=\{units\} \/>/)
     const css = noComments(read('desktop-sidebar-tiles.css'))
     const rules = css.split('}').map((r) => r.split('{')).filter((r) => r.length === 2)
@@ -214,11 +214,13 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
     expect(src).not.toContain('renameAgentMenuItem(')
   })
 
-  it("guard: a tile wears the sidebar's own needs-you ring rule and colour; the rows keep theirs", () => {
+  it("guard: a tile that needs you shows the triangle, no ring; the sidebar's own rule and colour", () => {
     const src = noComments(read('DesktopSidebarTiles.tsx') + read('SidebarTile.tsx'))
-    expect(src).toContain('{p.needsYou && <NeedsYouRing m={m} />}')
-    // A terminal's alone: cards waiting on you never light it.
-    expect(src).toContain('needsYou={showsNeedsYouRing(view)}')
+    expect(src).not.toContain('<NeedsYouRing')
+    expect(src).not.toContain('dsl-ny-ring')
+    // A terminal's alone: cards waiting on you never light it (the mark is the view's).
+    expect(src).toContain('const mark = tileMark(view)')
+    expect(src).not.toContain('needsYou=')
     expect(src).not.toMatch(/status === 'needs-you'/)
     const css = noComments(read('desktop-sidebar-tiles.css'))
     expect(css).toMatch(/--dsl-ny:\s*var\(--ny-edge/)

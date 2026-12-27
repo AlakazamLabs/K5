@@ -210,7 +210,7 @@ describe('My Home', () => {
     expect(useGrokBotsStore.getState().open).toEqual({ hostKey: 'local', agentId: ID })
   })
 
-  it("guard: collapsed to its picture: it fades and says why while its server is offline, signed out or has no access, as other rows do", async () => {
+  it("guard: collapsed to its picture: it fades and says why while its server is offline, signed out or has no access, as other rows do, with no mark for what it last listed", async () => {
     const row = { address: `grokbot-${ID}::local`, workspaceId: ID, label: 'Corvina' }
     const home = { id: 'h1', name: 'Home', rows: [row] }
     const cases: Array<[RowStatusKind, string | null]> = [
@@ -232,6 +232,9 @@ describe('My Home', () => {
         await waitFor(() => expect(button.querySelector('[data-agent-row-avatar]')!.className.includes('opacity-60'), what).toBe(slim && words !== null))
         if (slim && words) expect(button.getAttribute('aria-label'), what).toContain(words)
         if (slim && !words) expect(button.getAttribute('aria-label'), what).not.toMatch(/offline|Sign in|No access/)
+        // What it last listed (working) can't be stood by out of reach: no mark, no "working".
+        if (slim) expect([what, button.querySelector('[data-slim-mark]')?.getAttribute('data-slim-mark') ?? null]).toEqual([what, words ? null : 'working'])
+        if (slim && words) expect(button.getAttribute('aria-label'), what).not.toContain('working')
         cleanup()
       }
     }

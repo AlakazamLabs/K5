@@ -56,6 +56,7 @@ import { useHomeRowOnScreen } from './home-row-on-screen'
 import { useOtherRowFacts } from './other-row-facts'
 import { HomeTileDropMark, HomeTileGrid, homeTileCount, homeTileGapAt } from './HomeTiles'
 import { AgentRowButton, NavRowDivider, SingleProjectItem } from '@/components/Sidebar/Sidebar'
+import { keptView } from '@/components/Sidebar/rail-picture'
 import ProjectAvatar, { cachedProjectIcon } from '@/components/Sidebar/ProjectAvatar'
 import ResizeHandle from '@/components/Sidebar/ResizeHandle'
 import { ScrollEdgeFrame } from '@/components/ui/ScrollEdgeFade'
@@ -303,6 +304,7 @@ function OtherHomeRow({ home, row, index }: { home: Home; row: HomeRow; index: n
       dimmed={status.kind === 'offline' || status.kind === 'not-found'}
       // Out of reach, the ring its server last showed (the edge's line agrees).
       needsYou={showsNeedsYouRing(view) || kept}
+      status={view}
       onClick={() => {
         if (canOpen) openOtherHomeRow(row, status.kind)
       }}
@@ -360,7 +362,7 @@ function OtherHomeRow({ home, row, index }: { home: Home; row: HomeRow; index: n
           </div>
           <RowActionWord status={status} />
           <span className="inline-flex" data-row-status={status.kind}>
-            <AgentStatusCluster view={view} index={index} />
+            <AgentStatusCluster view={keptView(view, kept)} index={index} />
           </span>
         </>
       }

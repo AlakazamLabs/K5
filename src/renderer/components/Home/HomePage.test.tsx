@@ -1309,7 +1309,8 @@ describe('Home — the Agents page shell', () => {
     const bee = button('Bee, on Box B, needs you, unread')
     expect(bee.hasAttribute('data-needs-you')).toBe(true)
     expect(bee.querySelector('[data-rail-unread="unread"]')).not.toBeNull()
-    expect(button('Corvina')).toBeTruthy()
+    // The picture's name says its state, as its mark shows it (this agent works).
+    expect(button('Corvina, working')).toBeTruthy()
     // One way back, in the rail and not in the bar.
     expect(screen.getAllByRole('button', { name: 'Show sidebar' })).toHaveLength(1)
     // Another group: its name shows beside the rail for a moment.

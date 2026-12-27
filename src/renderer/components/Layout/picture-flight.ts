@@ -50,6 +50,11 @@ const OWNER = '[data-home-row], [data-project-id], [data-rail-part]'
 const FLYING = 'data-picture-flying'
 /** A tile's words and marks on its picture: they come and go as words do. */
 const PICTURE_WORDS = '.dsl-chip, .dsl-mark'
+/** A slim picture's status mark (rail-picture.tsx): the other way round. It
+ *  stays on the moving picture and fades exactly while the open row's own
+ *  status comes in (growing back), and comes exactly while that status goes
+ *  (folding): never both at rest, never neither. */
+const SLIM_MARK = '[data-slim-mark]'
 
 /** The parts of the way: across takes the first 65% growing back and the
  *  last 65% folding; up and down 60% at the other end. A picture is clear of
@@ -171,6 +176,8 @@ function copyOf(el: HTMLElement, button: Element | null): { holder: HTMLElement;
   if (button?.hasAttribute('data-agent-row')) holder.setAttribute('data-agent-row', '')
   if (button?.classList.contains('dsl-tile')) holder.className = 'dsl-tile'
   for (const a of ['data-needs-you', 'data-tile-dimmed']) if (button?.hasAttribute(a)) holder.setAttribute(a, '')
+  // A slim mark's ring takes the selected row's fill (pictures-rail.css).
+  if (button?.getAttribute('aria-current') === 'true') holder.setAttribute('aria-current', 'true')
   // A glyph takes its control's ink.
   if (!el.matches('.dsl-pic, [data-agent-row-avatar]')) holder.style.color = getComputedStyle(el).color
   // A row or a control can step its muted ink up, and a picture with no colour
@@ -408,7 +415,10 @@ export class PictureFlight {
         from.set(id, { box: this.box(el, hostBox, scale), look: holder, width: this.widthOf(el, scale), joined: !!el.closest('[data-rail-joined-agent]') })
       }
     }
-    for (const f of from.values()) f.look.querySelectorAll(PICTURE_WORDS + ', .dsl-dot, [data-rail-unread]').forEach((w) => w.remove())
+    for (const f of from.values())
+      f.look.querySelectorAll(PICTURE_WORDS + ', .dsl-dot, [data-rail-unread]').forEach((w) => {
+        if (!w.closest(SLIM_MARK)) w.remove()
+      })
     const still = inner.cloneNode(true) as HTMLElement
     still.style.opacity = getComputedStyle(inner).opacity
     still.setAttribute('data-picture-flight-still', '')
@@ -517,8 +527,22 @@ export class PictureFlight {
         () => before.animate([{ opacity: 1 }, { opacity: 0 }], timing({ delay: plan.across.delay, duration: plan.across.duration / 2 }, 'step-end')),
         () => after.animate([{ opacity: 0 }, { opacity: 1 }], timing({ delay: plan.across.delay, duration: plan.across.duration / 2 }, 'step-end')),
       )
-      picture.querySelectorAll(PICTURE_WORDS).forEach((w) => start.push(() => w.animate([{ opacity: 0 }, { opacity: 1 }], timing(plan.wordsIn))))
+      picture.querySelectorAll(PICTURE_WORDS).forEach((w) => {
+        if (!w.closest(SLIM_MARK)) start.push(() => w.animate([{ opacity: 0 }, { opacity: 1 }], timing(plan.wordsIn)))
+      })
+      for (const mark of [...before.querySelectorAll(SLIM_MARK), ...holder.querySelectorAll(SLIM_MARK)])
+        // On the same clock and curve as the words it gives way to (the old
+        // layout's fade folding, the new one's growing back): together they
+        // always add up to one.
+        start.push(() => mark.animate(o.folding ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 1 }, { opacity: 0 }], o.folding ? timing(plan.wordsOut, fast.easing) : timing(plan.wordsIn)))
     })
+    // Reduced motion: the layouts cross-fade. The slim marks switch at once
+    // instead: the old layout's go now; the new one's come once the old
+    // layout's words are gone (folding; slid out they don't show).
+    if (!o.move) {
+      still.querySelectorAll<HTMLElement>(SLIM_MARK).forEach((m) => (m.style.opacity = '0'))
+      if (o.folding) inner.querySelectorAll(SLIM_MARK).forEach((m) => start.push(() => m.animate([{ opacity: 0 }, { opacity: 1 }], { delay: plan.wordsOut.duration, duration: 1, easing: 'step-end', fill: 'both' })))
+    }
     // In the still copy the pictures that travel are gone from their places.
     this.hideFlown(still, new Set(now.map(([id]) => id)))
     if (o.quick && o.move) this.standBands(inner, hostBox, scale)

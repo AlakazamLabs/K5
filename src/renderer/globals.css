@@ -1790,41 +1790,59 @@ html[data-style="terminal"] :is([data-agent-row][aria-current="true"], [data-age
   content: none;
 }
 
-/* Agent rows in a light scheme, every Style: the row lights its selection
-   with 6% white and its hover with 4%, which vanish on a light list. Here
-   the selected row takes the strongest wash (about 1.35:1 on Paper's and
-   Veil's lists) and hover the lightest, as Terminal's tabs do. The accent
-   bar stays; dark schemes keep their white. */
-html[data-scheme="light"] [data-agent-row][aria-current="true"]:not([data-zen-root] *) {
-  background: var(--color-wash-3);
+/* The selected agent's row (the nav's rows, slim and open, and its Active
+   row): its fill alone says it is selected, with no bar (the bar means "needs
+   you"), so the fill holds about 1.5:1 against the list in every look; hover
+   stays the faint 4% white (light: the lightest wash), clearly weaker. Dark:
+   14% white; light: the ink at 20%. Only these rows read it. */
+:root { --row-selected-fill: rgb(255 255 255 / 0.14); }
+:root[data-scheme="light"] { --row-selected-fill: color-mix(in srgb, var(--color-text-primary) 20%, transparent); }
+
+/* Glass light: the agent rows' status glyphs (needs you, working, running,
+   done, failed: the status cluster, AgentStatus/) in the same darker
+   colours the slim pictures' marks have in this look (the working grid is
+   the accent's text strength already)
+   (desktop-sidebar-tiles.css: mixed toward the ink), so each holds 3:1 on the
+   white list now that the triangle carries "needs you" alone. Set on the rows
+   only (the nav's, Active's, the tiles' list and "Needs you"): the shared
+   status tokens stay as they are everywhere else. */
+:root { --row-status-ok: var(--color-status-ok); --row-status-err: var(--color-status-error); }
+html[data-style="glass"][data-scheme="light"] {
+  --row-status-ok: color-mix(in oklab, var(--color-status-ok) 70%, var(--color-text-primary));
+  --row-status-err: color-mix(in oklab, var(--color-status-error) 85%, var(--color-text-primary));
 }
-/* Its row in the Active list too. */
-html[data-scheme="light"] [data-active-row][data-active-current]:not([data-zen-root] *) {
-  background: var(--color-wash-3);
+/* Every light look: the rows' triangle in the bar's own orange, mixed toward
+   the ink (--ny-edge), so it holds 3:1 on the selected row's fill too. */
+html[data-scheme="light"] :is([data-agent-row], [data-active-row]):not([data-zen-root] *) {
+  --color-status-needs-you: var(--ny-edge);
 }
+html[data-style="glass"][data-scheme="light"] :is([data-agent-row], [data-active-row]):not([data-zen-root] *) {
+  --color-status-ok: var(--row-status-ok);
+  --color-status-error: var(--row-status-err);
+}
+
+/* Agent rows in a light scheme, every Style: hover is 4% white, which
+   vanishes on a light list: the lightest wash instead, as Terminal's tabs. */
 html[data-scheme="light"] [data-active-row]:not([data-active-current]):hover:not([data-zen-root] *),
+html[data-scheme="light"] [data-nav-worktree-row]:not([data-selected]):hover:not([data-zen-root] *),
 html[data-scheme="light"] [data-agent-row]:not([aria-current="true"]):hover:not([data-zen-root] *) {
   background: var(--color-wash-1);
 }
 
-/* The needs-you ring, every Style: an agent that needs you wears a steady ring around
-   its avatar, in the needs-you orange, beside the small triangle its status
-   cluster already shows. The same mark on every nav row (Agents and Home),
-   slim or open.
+/* Needs you, every Style: a terminal of the agent waits on the person. Its
+   row's bar at the left takes the needs-you orange, and its status shows
+   the triangle (in the row's status cluster; collapsed to its picture, the
+   tiles' mark on the picture, Sidebar/rail-picture.tsx). No ring.
 
    - Where: a row carries `data-needs-you` exactly when its status shows needs-you
-     (`showsNeedsYouRing`). The selectors key on those attributes only;
-     nothing here looks inside the row for the status.
-   - What: a 1.5px ring whose outer edge sits 3px out from the avatar.
-     Glass: a circle, as its avatars are. Terminal: the avatar's cut square
-     grown by the same 3px, its cut moved out parallel (a cut c grows to
-     c + 3 × (2 − √2)), drawn as a 1.5px frame with a clip-path polygon.
-   - The bar at the row's left, the selected row's own, takes the ring's
-     colour (--row-bar), selected or not. A selected row keeps its fill, which
-     says it is selected. No tint, and nothing moves. The Active list's rows
-     and the tiles have no bar.
+     (`showsNeedsYouRing`). The selectors key on that attribute only; nothing
+     here looks inside the row for the status.
+   - The bar at the row's left means this and nothing else (--row-bar): a
+     selected row shows itself by its fill alone, with no bar in the agent's
+     own colour (on an orange agent that read as stuck). The Active list's
+     rows draw the same 2px bar at their left edge when stuck, open and slim.
    - Colour: the needs-you orange on dark; on light, mixed toward the ink so
-     the ring holds 3:1 on a white list (the bare orange is about 2:1).
+     the bar holds 3:1 on a white list (the bare orange is about 2:1).
    - Gardens keep their own look. */
 
 :root {
@@ -1835,36 +1853,10 @@ html[data-scheme="light"] [data-agent-row]:not([aria-current="true"]):hover:not(
 }
 
 [data-nav-agent-row][data-needs-you]:not([data-zen-root] *) { --row-bar: var(--ny-edge); }
+[data-active-row][data-needs-you]:not([data-zen-root] *) { box-shadow: inset 2px 0 0 var(--ny-edge); }
 @media (prefers-reduced-motion: reduce) {
   [data-nav-agent-row]:not([data-zen-root] *) { transition: none; }
 }
-
-/* The open nav's row: the ring sits on the avatar's 32px box (the avatar
-   draws its own layers, so it can't carry one). */
-[data-needs-you]:not([data-zen-root] *) > :is([data-agent-row-avatar], [data-active-avatar]) {
-  position: relative;
-}
-[data-needs-you]:not([data-zen-root] *) > :is([data-agent-row-avatar], [data-active-avatar])::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  pointer-events: none;
-  border: 1.5px solid var(--ny-edge);
-  border-radius: 9999px;
-}
-/* Terminal: a 5px cut at 32px grows to 6.757px (--ny-cut); the frame's inner edge is
-   1.5px in (its cut point 1.5 × tan 22.5° further along). */
-html[data-style="terminal"] [data-needs-you]:not([data-zen-root] *) > :is([data-agent-row-avatar], [data-active-avatar])::after {
-  --ny-cut: 6.757px;
-  border: 0;
-  border-radius: 0;
-  background: var(--ny-edge);
-  clip-path: polygon(evenodd,
-    var(--ny-cut) 0, calc(100% - var(--ny-cut)) 0, 100% var(--ny-cut), 100% calc(100% - var(--ny-cut)), calc(100% - var(--ny-cut)) 100%, var(--ny-cut) 100%, 0 calc(100% - var(--ny-cut)), 0 var(--ny-cut), var(--ny-cut) 0,
-    calc(var(--ny-cut) + 0.622px) 1.5px, calc(100% - calc(var(--ny-cut) + 0.622px)) 1.5px, calc(100% - 1.5px) calc(var(--ny-cut) + 0.622px), calc(100% - 1.5px) calc(100% - calc(var(--ny-cut) + 0.622px)), calc(100% - calc(var(--ny-cut) + 0.622px)) calc(100% - 1.5px), calc(var(--ny-cut) + 0.622px) calc(100% - 1.5px), 1.5px calc(100% - calc(var(--ny-cut) + 0.622px)), 1.5px calc(var(--ny-cut) + 0.622px), calc(var(--ny-cut) + 0.622px) 1.5px);
-}
-/* Active's 18px pictures: a 4px cut. */
-html[data-style="terminal"] [data-needs-you]:not([data-zen-root] *) > [data-active-avatar]::after { --ny-cut: 5.757px; }
 
 /* Row dividers beside the selected agent row, every Style.
    The Home and Agents navs drop the hairlines that touch the

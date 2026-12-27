@@ -28,6 +28,8 @@ import { desktopDockActions, focusedTabId, type DockActionContext } from '@/lib/
 import { DOCK_DRAWER_APPS, DOCK_KIND_ICONS, DOCK_KIND_LABELS } from '@/lib/desktop-mode/dock-kinds'
 import type { DesktopState } from '@/lib/desktop-mode/types'
 import { withoutHiddenTabs } from '@/lib/desktop-mode/desktop-sessions'
+import { slimMarkMetrics } from '@/lib/desktop-mode/sidebar-tiles'
+import { TileMarkView } from './TileMark'
 import { useDesktopSessions } from './useDesktopSessions'
 import { useDockChatNeedsYou } from './useDockChatNeedsYou'
 
@@ -242,6 +244,12 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
               <Icon size={DOCK_GLYPH_PX} />
               {count > 0 || needsYou ? <span data-dock-run="" aria-hidden="true" /> : null}
             </button>
+            {/* Beside the button, as the badge: Terminal's cut corner never bites it. */}
+            {needsYou ? (
+              <span className="dsl-root" data-dock-mark="" aria-hidden="true">
+                <TileMarkView mark="needs-you" m={slimMarkMetrics(32)} title="" />
+              </span>
+            ) : null}
             {app.background > 0 ? (
               <span data-dock-badge="background" className="rounded-[var(--radius-badge)]" aria-hidden="true">{app.background}</span>
             ) : count > 1 ? (

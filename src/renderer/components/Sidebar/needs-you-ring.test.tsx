@@ -1,13 +1,12 @@
 // @vitest-environment jsdom
 //
-// The needs-you ring: an agent that needs you wears a steady ring around its
-// avatar, on its nav row (Agents and Home), slim or open.
+// Needs you on a nav row (Agents and Home), slim or open: the orange bar at the
+// row's left and the triangle as its status. No ring any more.
 //   - The row carries `data-needs-you` exactly when its status cluster shows
 //     the needs-you triangle: both come from one read of the status.
-//   - One helper (`showsNeedsYouRing`) decides the ring everywhere, so a
-//     later "another agent is on it" state turns it off in one place.
-//   - The styles key on the attribute: no `:has()`, nothing moves, and
-//     Terminal draws the avatar's cut square grown by 3px.
+//   - One helper (`showsNeedsYouRing`) decides it everywhere, so a later
+//     "another agent is on it" state turns it off in one place.
+//   - The styles key on the attribute: no `:has()`, nothing moves.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -134,16 +133,16 @@ describe('the row wears the ring exactly when its triangle shows needs you', () 
     expect(ny.getAttribute('aria-current')).toBe('true')
   })
 
-  it('guard: the needs-you bar is the selected row\'s own bar, coloured by state', () => {
+  it('guard: the bar means needs you and nothing else: a selected row has no bar in its own colour', () => {
     const bar = (isActive: boolean): string => {
       const row = render(<AgentRowButton isActive={isActive} needsYou color="#888888" avatar={<span />} name="Sample" onClick={() => {}} onContextMenu={() => {}} />).container.querySelector<HTMLElement>('[data-agent-row]')!
       expect(row.querySelector('[data-row-bar]')).toBeNull()
       return row.getAttribute('style')!
     }
-    expect(bar(true)).toMatch(/border-left:\s*2px solid var\(--row-bar, (#888888|rgb\(136, 136, 136\))\)/)
+    expect(bar(true)).toMatch(/border-left:\s*2px solid var\(--row-bar, transparent\)/)
     expect(bar(false)).toMatch(/border-left:\s*2px solid var\(--row-bar, transparent\)/)
     const css = strip(read('src/renderer/globals.css'))
-    // One rule sets it, to the ring's colour, on the nav's rows: not the Active list, not a tile, not a Garden.
+    // One rule sets it, to the needs-you colour, on the nav's rows: not a tile, not a Garden (Active draws its own).
     expect(Array.from(css.matchAll(/([^{}]*)\{([^{}]*--row-bar:[^{}]*)\}/g)).map((m) => [m[1].trim(), m[2].trim()])).toEqual([
       ['[data-nav-agent-row][data-needs-you]:not([data-zen-root] *)', '--row-bar: var(--ny-edge);'],
     ])
@@ -239,62 +238,39 @@ describe('one helper decides the ring', () => {
   })
 })
 
-describe('the ring\'s styles', () => {
+describe('no ring any more: the bar and the triangle', () => {
   const css = strip(read('src/renderer/globals.css'))
   const rules = Array.from(css.matchAll(/([^{}]+)\{([^{}]*)\}/g), (m) => ({ selector: m[1].trim(), body: m[2] }))
-  const ring = rules.filter((r) => /data-needs-you/.test(r.selector))
-  const row = ring.filter((r) => r.selector.includes('[data-agent-row-avatar]') && r.selector.endsWith('::after'))
+  const ny = rules.filter((r) => /data-needs-you/.test(r.selector))
 
   it('guard: the rules key on the attribute, with no :has(), and stop at a Garden', () => {
-    expect(ring.length).toBeGreaterThanOrEqual(3)
-    for (const r of ring) {
+    expect(ny.length).toBeGreaterThanOrEqual(2)
+    for (const r of ny) {
       expect([r.selector, r.selector.includes(':has(')]).toEqual([r.selector, false])
       expect([r.selector, r.selector.includes(':not([data-zen-root] *)')]).toEqual([r.selector, true])
     }
-    // Nothing anywhere finds the status by looking inside the row.
     expect(css).not.toMatch(/:has\([^)]*data-agent-status/)
     expect(css).not.toContain('data-ny-variant')
   })
 
-  it('guard: nothing moves: no animation, transition or will-change on the ring', () => {
-    for (const r of ring) expect([r.selector, /animation|transition|will-change/.test(r.body)]).toEqual([r.selector, false])
+  it('guard: nothing moves: no animation, transition or will-change on a needs-you rule', () => {
+    for (const r of ny) expect([r.selector, /animation|transition|will-change/.test(r.body)]).toEqual([r.selector, false])
   })
 
-  it('guard: Glass is a 1.5px round ring 3px out, in the needs-you edge colour', () => {
-    const glassRow = row.find((r) => !r.selector.includes('terminal'))!
-    expect(glassRow.body).toMatch(/inset:\s*-3px/)
-    expect(glassRow.body).toMatch(/border:\s*1\.5px solid var\(--ny-edge\)/)
-    expect(glassRow.body).toMatch(/border-radius:\s*9999px/)
+  it('guard: no ring on a picture anywhere: no ::after on an avatar, no ring rule in any stylesheet', () => {
+    for (const r of ny) expect([r.selector, r.selector.includes('::after') || r.selector.includes('::before')]).toEqual([r.selector, false])
+    const sq = strip(read('src/renderer/corners-squircle.css'))
+    expect(sq).not.toContain('[data-needs-you]')
+    expect(sq).not.toContain('dsl-ny-ring')
+    const tiles = strip(read('src/renderer/components/DesktopMode/desktop-sidebar-tiles.css'))
+    expect(tiles).not.toContain('dsl-ny-ring')
+    const dock = strip(read('src/renderer/components/DesktopMode/desktop-bar.css'))
+    expect(dock).not.toMatch(/data-dock-needs\][^{]*\{[^}]*box-shadow/)
     expect(css).toMatch(/--ny-edge:\s*var\(--color-status-needs-you\)/)
   })
 
-  it('guard: Terminal keeps the cut square: the avatar\'s cut grown by 3px, a 1.5px frame', () => {
-    const exact = (c: number): number => c + 3 * (2 - Math.SQRT2)
-    const cut = (c: number): number => Math.round(exact(c) * 1000) / 1000
-    const inner = (c: number): number => Math.round((exact(c) + 1.5 * (Math.SQRT2 - 1)) * 1000) / 1000
-    for (const [rules, avatarCut] of [[row, 5]] as const) {
-      const t = rules.find((r) => r.selector.startsWith('html[data-style="terminal"]'))!
-      expect(t, 'a Terminal rule').toBeTruthy()
-      expect(t.body).toMatch(/border-radius:\s*0/)
-      expect(t.body).toMatch(/background:\s*var\(--ny-edge\)/)
-      expect(t.body).toContain('clip-path: polygon(evenodd,')
-      expect(t.body).toContain(`--ny-cut: ${cut(avatarCut)}px`)
-      expect(t.body).toContain('var(--ny-cut) 0')
-      expect(inner(avatarCut) - cut(avatarCut)).toBeCloseTo(0.622, 2)
-      expect(t.body).toContain('calc(var(--ny-cut) + 0.622px) 1.5px')
-    }
-    // Active's 18px pictures have a 4px cut.
-    const small = ring.find((r) => r.selector.endsWith('[data-active-avatar]::after') && !r.selector.includes('agent-row-avatar'))
-    expect(small?.body).toContain(`--ny-cut: ${cut(4)}px`)
-  })
-
-  it('guard: with Squircle picked, the ring takes the avatar\'s shape', () => {
-    const sq = strip(read('src/renderer/corners-squircle.css'))
-    const r = Array.from(sq.matchAll(/([^{}]+)\{([^{}]*)\}/g), (m) => ({ selector: m[1], body: m[2] })).find((x) =>
-      x.selector.includes('[data-needs-you]'),
-    )
-    expect(r?.selector).toContain('[data-needs-you] > [data-agent-row-avatar], [data-needs-you] > [data-active-avatar]')
-    expect(r?.selector.trim().endsWith('::after')).toBe(true)
-    expect(r?.body).toMatch(/corner-shape:\s*var\(--corner-shape-avatar\)/)
+  it('guard: Active\'s stuck row draws the bar at its left edge, in the needs-you colour', () => {
+    const active = ny.find((r) => r.selector.startsWith('[data-active-row][data-needs-you]'))
+    expect(active?.body).toMatch(/box-shadow:\s*inset 2px 0 0 var\(--ny-edge\)/)
   })
 })

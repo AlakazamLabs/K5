@@ -637,9 +637,14 @@ describe('Desktop mode with Sessions in the Thread: every open tab can be reache
     act(() => minimiseWindow(ctx, 'chat'))
     expect(chatApp().hasAttribute('data-dock-needs')).toBe(true)
     expect(chatApp().getAttribute('aria-label')).toMatch(/needs you/)
+    // The tiles' triangle beside the button, in its wrap as the badge (so
+    // Terminal's cut corner never bites it), no ring (desktop-bar.css).
+    expect(chatApp().querySelector('[data-dock-mark]')).toBeNull()
+    expect(chatApp().closest('[data-dock-app-wrap]')!.querySelector(':scope > [data-dock-mark] [data-tile-mark="needs-you"]')).not.toBeNull()
     // Back in front: off again.
     act(() => showWindow(ctx, 'chat'))
     expect(chatApp().hasAttribute('data-dock-needs')).toBe(false)
+    expect(chatApp().closest('[data-dock-app-wrap]')!.querySelector('[data-dock-mark]')).toBeNull()
   })
 })
 

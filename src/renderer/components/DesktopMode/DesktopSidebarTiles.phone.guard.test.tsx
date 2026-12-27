@@ -237,8 +237,8 @@ describe('desktop tiles: the unread dot and the name', () => {
     expect(rule('.dsl-root .dsl-name')).not.toMatch(/letter-spacing/)
   })
 
-  it('guard: the steady needs-you ring is drawn through one variable (`none` drops it)', () => {
-    expect(rule('.dsl-root')).toMatch(/--dsl-ny-ring:\s*block/)
-    expect(rule('.dsl-root .dsl-ny-ring')).toMatch(/display:\s*var\(--dsl-ny-ring\)/)
+  it('guard: no needs-you ring round a tile\'s picture any more: the triangle says it', () => {
+    expect(rule('.dsl-root')).not.toMatch(/--dsl-ny-ring/)
+    expect(rule('.dsl-root .dsl-ny-ring')).toBeUndefined()
   })
 })

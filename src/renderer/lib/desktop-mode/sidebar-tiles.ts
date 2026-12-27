@@ -70,6 +70,15 @@ export function tileMetrics(picture: number): TileMetrics {
   }
 }
 
+/** The tiles' mark on a collapsed sidebar's picture (the 32px rows', Active's
+ *  18px): the disc, the page-colour ring cut into the picture round it, and
+ *  how far its box stands out past the picture's corner (a negative inset).
+ *  Big enough that the check and the cross read apart. */
+export function slimMarkMetrics(picture: 32 | 18): TileMetrics {
+  const own = picture === 32 ? { mark: 9, ring: 2, markInset: -2, pulse: 3 } : { mark: 6, ring: 1.5, markInset: -2, pulse: 2 }
+  return { ...tileMetrics(picture), ...own }
+}
+
 /** The phone's Home grid holds the first 9 rows, 3 columns. */
 export const GRID_COLS = 3
 export const GRID_COUNT = 9

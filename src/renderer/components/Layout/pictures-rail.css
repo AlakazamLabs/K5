@@ -164,13 +164,20 @@ html[data-style="glass"] [data-rail-panel] { --rail-corner: var(--radius-box); }
 }
 
 /* The slim list's ends in Glass: a plain fade. The open list's blur would
-   smear a cut picture into a glow. */
-html[data-style="glass"] [data-rail-slim] [data-scroll-edges]:is([data-edge-top], [data-edge-bottom]) > [data-scroll-edge] { display: none; }
+   smear a cut picture into a glow. Nor while the sidebar slides: under the
+   words still fading in, the blur turns the first row's name into a grey
+   halo (it samples only the fading layer); it comes once the move is over. */
+html[data-style="glass"] :is([data-rail-slim], [data-rail-moving]) [data-scroll-edges]:is([data-edge-top], [data-edge-bottom]) > [data-scroll-edge] { display: none; }
+/* Scrolled no further than the empty room above the first picture (the
+   very top included): no top fade over the first row (PicturesRail.tsx
+   keeps the attribute), in every look and state. */
+[data-rail-inner] [data-scroll-edges][data-rail-top-shallow] > [data-scroll-edge="top"] { display: none; }
 html[data-style="glass"] [data-rail-slim] [data-scroll-edges] {
   --rail-fade-top: 0px;
   --rail-fade-bottom: 0px;
 }
 html[data-style="glass"] [data-rail-slim] [data-scroll-edges][data-edge-top="1"] { --rail-fade-top: 40px; }
+html[data-style="glass"] [data-rail-slim] [data-scroll-edges][data-edge-top="1"][data-rail-top-shallow] { --rail-fade-top: 0px; }
 html[data-style="glass"] [data-rail-slim] [data-scroll-edges][data-edge-bottom="1"] { --rail-fade-bottom: 40px; }
 html[data-style="glass"] [data-rail-slim] [data-scroll-edges] > [data-scroll-edges-list] {
   -webkit-mask-image: linear-gradient(to bottom, transparent, black var(--rail-fade-top), black calc(100% - var(--rail-fade-bottom)), transparent);
@@ -321,6 +328,23 @@ html[data-scheme="dark"] [data-rail-unread] { background: var(--color-accent); }
 [data-rail-inner] [data-agent-row-avatar] > [data-rail-unread="muted"] { background: var(--color-text-muted); }
 [data-rail-slim] [data-rail-unread] { opacity: 1; }
 [data-rail-moving] [data-rail-unread] { transition: opacity var(--rail-slide) var(--motion-ease-standard); }
+
+/* The tiles' status mark on a slim picture, lower right, cut into it
+   (rail-picture.tsx, SlimStatusMark): shown slim only. The moving pictures
+   fade it exactly while the open row's own status comes or goes
+   (picture-flight.ts), so never both at rest and never neither. Its ring is
+   the list's colour, with the row's own selected or hover fill over it, so the
+   cut reads the same on every row. */
+[data-slim-mark] { position: absolute; inset: 0; pointer-events: none; opacity: 0; }
+[data-rail-slim] [data-slim-mark] { opacity: 1; }
+html[data-scheme="dark"] :is([data-agent-row][aria-current="true"], [data-active-row][data-active-current]) [data-slim-mark] .dsl-ring-wash,
+html[data-scheme="dark"] :is([data-agent-row][aria-current="true"], [data-active-row][data-active-current]) [data-slim-mark] .dsl-tri-wash { fill: var(--row-selected-fill); stroke: var(--row-selected-fill); }
+html[data-scheme="dark"] :is([data-agent-row]:not([aria-current="true"]), [data-active-row]:not([data-active-current])):hover [data-slim-mark] .dsl-ring-wash,
+html[data-scheme="dark"] :is([data-agent-row]:not([aria-current="true"]), [data-active-row]:not([data-active-current])):hover [data-slim-mark] .dsl-tri-wash { fill: rgb(255 255 255 / 0.04); stroke: rgb(255 255 255 / 0.04); }
+html[data-scheme="light"] :is([data-agent-row][aria-current="true"], [data-active-row][data-active-current]) [data-slim-mark] .dsl-ring-wash,
+html[data-scheme="light"] :is([data-agent-row][aria-current="true"], [data-active-row][data-active-current]) [data-slim-mark] .dsl-tri-wash { fill: var(--row-selected-fill); stroke: var(--row-selected-fill); }
+html[data-scheme="light"] :is([data-agent-row]:not([aria-current="true"]), [data-active-row]:not([data-active-current])):hover [data-slim-mark] .dsl-ring-wash,
+html[data-scheme="light"] :is([data-agent-row]:not([aria-current="true"]), [data-active-row]:not([data-active-current])):hover [data-slim-mark] .dsl-tri-wash { fill: var(--color-wash-1); stroke: var(--color-wash-1); }
 
 /* Beside the slim rail, over the page: level with the sidebar's top row. */
 [data-rail-aside] {

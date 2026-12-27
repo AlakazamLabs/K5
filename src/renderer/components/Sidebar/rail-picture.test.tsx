@@ -46,11 +46,11 @@ afterEach(cleanup)
 describe('the picture on its own', () => {
   it('guard: its name: the agent, its server, needs you, unread; an unreachable one says why in place of the server', () => {
     const unread = { count: 2, muted: false }
-    expect(pictureName('ledger', undefined, false)).toBe('ledger')
-    expect(pictureName('ledger', { server: 'Harbor' }, false)).toBe('ledger, on Harbor')
-    expect(pictureName('ledger', { server: 'Harbor', unread }, true)).toBe('ledger, on Harbor, needs you, unread')
-    expect(pictureName('ledger', { server: 'Depot', why: 'Depot is offline' }, false)).toBe('ledger, Depot is offline')
-    expect(pictureName('ledger', { unread: { count: 0, muted: false } }, false)).toBe('ledger')
+    expect(pictureName('ledger', undefined, null)).toBe('ledger')
+    expect(pictureName('ledger', { server: 'Harbor' }, null)).toBe('ledger, on Harbor')
+    expect(pictureName('ledger', { server: 'Harbor', unread }, 'needs-you')).toBe('ledger, on Harbor, needs you, unread')
+    expect(pictureName('ledger', { server: 'Depot', why: 'Depot is offline' }, null)).toBe('ledger, Depot is offline')
+    expect(pictureName('ledger', { unread: { count: 0, muted: false } }, null)).toBe('ledger')
   })
 
   it('guard: slim, the button has that name and hover text, tips on or off', () => {
@@ -89,7 +89,7 @@ describe('the picture on its own', () => {
       }
     }
     // A reason it can't be reached already says it.
-    expect(pictureName('ledger', { why: 'gone from Harbor', action: 'Not found' }, false)).toBe('ledger, gone from Harbor')
+    expect(pictureName('ledger', { why: 'gone from Harbor', action: 'Not found' }, null)).toBe('ledger, gone from Harbor')
   })
 
   it('guard: a terminal waiting on you: the ring, slim or as a row, and "needs you" once', () => {

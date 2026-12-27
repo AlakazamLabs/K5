@@ -28,8 +28,6 @@
   /* The selected tile's edge: 3:1 on the sidebar, so selection never rests
      on the calm wash alone. The control edge in Terminal; Glass's below. */
   --dsl-sel-edge: var(--color-control-edge);
-  /* The steady needs-you ring round the picture: `none` here drops it. */
-  --dsl-ny-ring: block;
 }
 html[data-scheme="light"] .dsl-root {
   /* The rows' own selected wash in a light scheme (globals.css). */
@@ -44,8 +42,10 @@ html[data-scheme="dark"] .dsl-root { --dsl-unread: var(--color-accent); }
    edge, so the light scheme takes the same accent rather than the grey). */
 html[data-style="glass"] .dsl-root { --dsl-sel-edge: var(--color-accent-text); }
 html[data-style="glass"][data-scheme="light"] .dsl-root {
-  --dsl-ok: color-mix(in oklab, var(--color-status-ok) 70%, var(--color-text-primary));
-  --dsl-err: color-mix(in oklab, var(--color-status-error) 85%, var(--color-text-primary));
+  /* Mixed once, at the page's root (globals.css): a mark inside an agent row,
+     whose own status colours are these already, is never mixed twice. */
+  --dsl-ok: var(--row-status-ok);
+  --dsl-err: var(--row-status-err);
 }
 
 /* A tile: picture, then the name. */
@@ -173,7 +173,7 @@ html[data-style="terminal"] .dsl-root [data-tile-avatar="picture"] {
 /* The server pill (the phone's Home grid): the server's name across the
    picture's bottom edge, centred, above the name; as wide as the picture
    at most, then cut with an ellipsis (its tip keeps the whole name). Above
-   the marks and the needs-you ring. Its ink is the phone's chip ink (a step
+   the marks. Its ink is the phone's chip ink (a step
    under the name). Sizes in lib/desktop-mode/sidebar-tiles.ts (PILL_*). */
 .dsl-root .dsl-chip {
   position: absolute;
@@ -263,20 +263,6 @@ html[data-style="glass"] .dsl-root .dsl-tri-back, html[data-style="glass"] .dsl-
 .dsl-root .dsl-tri-back { fill: var(--dsl-page); stroke: var(--dsl-page); }
 .dsl-root .dsl-tri-wash { fill: transparent; stroke: transparent; }
 .dsl-root .dsl-tile:hover .dsl-tri-wash, .dsl-root .dsl-tile[aria-current="true"] .dsl-tri-wash { fill: var(--dsl-plate-hover); stroke: var(--dsl-plate-hover); }
-
-/* The steady needs-you ring round the picture, the sidebar's own ring
-   (globals.css) at tile size: Glass a circle, Terminal the avatar's cut
-   square grown outward. */
-.dsl-root .dsl-ny-ring {
-  display: var(--dsl-ny-ring);
-  position: absolute;
-  z-index: 1;
-  pointer-events: none;
-  border-style: solid;
-  border-color: var(--dsl-ny);
-  border-radius: 9999px;
-}
-html[data-style="terminal"] .dsl-root .dsl-ny-ring { border-radius: 0; }
 
 /* The open grid's drop mark between two cells (the rows keep their line):
    the drop line's colour and width, standing. */
