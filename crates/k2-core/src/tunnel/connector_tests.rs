@@ -2119,18 +2119,7 @@ fn a_respawn_after_frpc_exits_carries_a_changed_name_without_another_restart() {
         let tunnel = start_path_b_tunnel(Vec::new());
         let pid = running_pid();
         assert!(names::set(vec!["a.example.com".to_string()]));
-        #[cfg(unix)]
-        let killed = crate::bg_proc::command("kill")
-            .arg("-9")
-            .arg(pid.to_string())
-            .status()
-            .expect("run kill");
-        #[cfg(windows)]
-        let killed = crate::bg_proc::command("taskkill")
-            .args(["/F", "/PID", &pid.to_string()])
-            .status()
-            .expect("run taskkill");
-        assert!(killed.success(), "kill {pid}: {killed:?}");
+        end_hard(pid);
         wait_until("the respawn after the exit", 10, || frpc_runs() >= 2);
         let pid = wait_for_new_pid(pid);
         assert_settled_on(&tunnel, 2, pid, names::generation());
@@ -2231,6 +2220,13 @@ fn a_restarted_daemon_adopts_the_running_frpc() {
     });
 }
 
+/// End the process at once, as a crash would.
+fn end_hard(pid: i32) {
+    let (program, how) = if cfg!(windows) { ("taskkill", ["/F", "/PID"].as_slice()) } else { ("kill", ["-9"].as_slice()) };
+    let done = crate::bg_proc::command(program).args(how).arg(pid.to_string()).status().unwrap_or_else(|e| panic!("run {program}: {e}"));
+    assert!(done.success(), "end {pid}: {done:?}");
+}
+
 /// The next daemon's vault opens late. Until then a start changes nothing.
 /// Then an frpc that lived on is taken over, the same process; one that died
 /// meanwhile is started again. One runs either way.
@@ -2249,7 +2245,7 @@ fn after_a_late_vault_the_running_frpc_is_taken_over_and_a_dead_one_started() {
             start(None, 57839, &bin).expect("start");
             let old = hand_off_and_forget();
             if !lives {
-                let _ = std::process::Command::new("kill").args(["-9", &old.to_string()]).status().expect("kill");
+                end_hard(old);
                 wait_until("the stand-in is gone", 5, || !frpc_proc::pid_alive(old));
             }
 

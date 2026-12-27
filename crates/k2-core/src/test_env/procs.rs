@@ -12,7 +12,9 @@
 //! SIGTERM (its process group too when it leads one, so a stub's `sleep`
 //! goes with it), a short wait, then SIGKILL. Only recorded pids are ever
 //! signalled, never a pattern match, and only if the process started after
-//! the guard did (a pid reused by an unrelated process is left alone).
+//! the guard did and before its pid was recorded: a stub that has ended
+//! leaves its number to the next process, which is left alone. (Windows hands
+//! numbers out again at once: without this a guard ended other tests.)
 //!
 //! Then the check: no process of ours whose argv or working directory is
 //! under one of the guard's watched folders may still be running. If one
@@ -37,6 +39,10 @@ const TERM_WAIT: Duration = Duration::from_secs(2);
 const KILL_WAIT: Duration = Duration::from_secs(2);
 const CHECK_GRACE: Duration = Duration::from_millis(300);
 
+/// How far a process's start time may be off against the clock files are
+/// stamped with: Linux counts it from the boot second.
+const CLOCK_SLACK: Duration = if cfg!(windows) { Duration::from_millis(50) } else { Duration::from_secs(2) };
+
 /// The drop guard: see the module docs.
 #[must_use = "the stubs are ended when the guard drops"]
 pub struct StubProcs {
@@ -44,8 +50,8 @@ pub struct StubProcs {
     dir: PathBuf,
     /// Stubs append `$$` here, one per line.
     pid_file: PathBuf,
-    /// Pids the test recorded itself.
-    recorded: Mutex<Vec<i32>>,
+    /// Pids the test recorded itself, and when.
+    recorded: Mutex<Vec<(i32, SystemTime)>>,
     /// Folders whose processes must all be gone when the test ends.
     roots: Mutex<Vec<PathBuf>>,
     /// Nothing started before this is ever signalled.
@@ -80,18 +86,20 @@ impl StubProcs {
         &self.pid_file
     }
 
-    /// One `sh` line that appends the running shell's pid to the pid file.
-    /// A stub puts it first, right after its `#!` line; a stub that `exec`s
-    /// keeps that pid.
+    /// One `sh` line that appends the running shell's pid and the time to the
+    /// pid file. A stub puts it first, right after its `#!` line; a stub that
+    /// `exec`s keeps that pid. A shell that doesn't know the time (dash, an old
+    /// bash) writes the pid alone; then the file's own time stands for it.
     pub fn record_line(&self) -> String {
+        let file = self.pid_file.display();
         #[cfg(windows)]
         {
             // Git Bash: `$$` is an MSYS pid; the Windows pid is under /proc.
-            format!("cat /proc/$$/winpid >> '{}'\n", self.pid_file.display())
+            format!("read -r K2_STUB_PID < /proc/$$/winpid; echo \"$K2_STUB_PID ${{EPOCHREALTIME:-}}\" >> '{file}'\n")
         }
         #[cfg(not(windows))]
         {
-            format!("echo $$ >> '{}'\n", self.pid_file.display())
+            format!("echo \"$$ ${{EPOCHREALTIME:-}}\" >> '{file}'\n")
         }
     }
 
@@ -105,7 +113,7 @@ impl StubProcs {
 
     /// Record a pid the test started (or learned) itself.
     pub fn record(&self, pid: i32) {
-        self.recorded.lock().unwrap_or_else(|p| p.into_inner()).push(pid);
+        self.recorded.lock().unwrap_or_else(|p| p.into_inner()).push((pid, SystemTime::now()));
     }
 
     /// Watch `root`: when the test ends, no process whose argv or cwd is
@@ -123,15 +131,36 @@ impl StubProcs {
         }
     }
 
+    /// What the stubs recorded: each pid, and when.
+    fn by_stubs(&self) -> Vec<(i32, Option<SystemTime>)> {
+        let Ok(text) = std::fs::read_to_string(&self.pid_file) else { return Vec::new() };
+        let written = std::fs::metadata(&self.pid_file).and_then(|m| m.modified()).ok();
+        let one = |l: &str| {
+            let mut words = l.split_whitespace();
+            let pid = words.next()?.parse().ok()?;
+            // Seconds and microseconds, with the locale's own decimal sign.
+            let at = words.next().and_then(|w| w.split_once(['.', ','])).and_then(|(s, us)| Some((s.parse().ok()?, us.parse().ok()?)));
+            Some((pid, at.map(|(s, us)| SystemTime::UNIX_EPOCH + Duration::from_secs(s) + Duration::from_micros(us)).or(written)))
+        };
+        text.lines().filter_map(one).collect()
+    }
+
     /// Every recorded pid: the test's own, then the stubs' (deduplicated).
     pub fn pids(&self) -> Vec<i32> {
-        let mut out = self.recorded.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        if let Ok(text) = std::fs::read_to_string(&self.pid_file) {
-            out.extend(text.lines().filter_map(|l| l.trim().parse::<i32>().ok()));
-        }
+        let mut out: Vec<i32> = self.recorded.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(p, _)| *p).collect();
+        out.extend(self.by_stubs().into_iter().map(|(p, _)| p));
         let mut seen = std::collections::HashSet::new();
         out.retain(|p| *p > 0 && *p != std::process::id() as i32 && seen.insert(*p));
         out
+    }
+
+    /// Is the live `pid` still the process that was recorded? One that started
+    /// after the last record of that number has only inherited it.
+    fn is_recorded(&self, pid: i32) -> bool {
+        let Some(started) = start_time(pid) else { return true };
+        let by_test = self.recorded.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|(p, _)| *p == pid).map(|(_, t)| *t).max();
+        let by_stub = self.by_stubs().into_iter().filter(|(p, _)| *p == pid).filter_map(|(_, t)| t).max();
+        started >= self.created && by_test.max(by_stub).is_none_or(|t| started <= t + CLOCK_SLACK)
     }
 
     /// End every recorded pid still alive: TERM, wait, KILL. A recorded
@@ -144,26 +173,28 @@ impl StubProcs {
             let (mut live, mut remnants) = (Vec::new(), Vec::new());
             for p in self.pids().into_iter().filter(|p| !done.contains(p)) {
                 if alive(p) {
-                    if started_after(p, self.created) {
+                    if self.is_recorded(p) {
                         live.push(p);
                     }
                 } else if group_exists(p) {
-                    // While a group with this id exists, the pid can't be
-                    // reused: its members are the dead stub's children.
                     remnants.push(p);
                 }
             }
             if live.is_empty() && remnants.is_empty() {
                 return;
             }
-            for &p in live.iter().chain(&remnants) {
-                signal(p, Sig::Term);
+            for sig in [Sig::Term, Sig::Kill] {
+                for &p in live.iter().chain(&remnants) {
+                    // Asked again each time: a stub may be gone by now, and
+                    // its number another's. While a group with that id exists
+                    // the number isn't given out again: its members are the
+                    // dead stub's children.
+                    if if alive(p) { self.is_recorded(p) } else { group_exists(p) } {
+                        signal(p, sig);
+                    }
+                }
+                wait_gone(&live, if matches!(sig, Sig::Term) { TERM_WAIT } else { KILL_WAIT });
             }
-            wait_gone(&live, TERM_WAIT);
-            for &p in live.iter().chain(&remnants) {
-                signal(p, Sig::Kill);
-            }
-            wait_gone(&live, KILL_WAIT);
             done.extend(live);
             done.extend(remnants);
         }
@@ -194,7 +225,7 @@ impl StubProcs {
                     );
                     self.pids()
                         .into_iter()
-                        .filter(|p| alive(*p) && started_after(*p, self.created))
+                        .filter(|p| alive(*p) && self.is_recorded(*p))
                         .map(|p| format!("pid {p}: recorded stub (process list unavailable)"))
                         .collect()
                 }
@@ -370,15 +401,6 @@ fn alive(_pid: i32) -> bool {
     false
 }
 
-/// The process started at or after `t` (unknown start: assume it did, the
-/// signal can only reach a process of ours anyway).
-fn started_after(pid: i32, t: SystemTime) -> bool {
-    match start_time(pid) {
-        Some(s) => s >= t,
-        None => true,
-    }
-}
-
 #[cfg(target_os = "linux")]
 fn start_time(pid: i32) -> Option<SystemTime> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -405,11 +427,20 @@ fn start_time(pid: i32) -> Option<SystemTime> {
     Some(SystemTime::UNIX_EPOCH + Duration::from_secs(info.start_sec) + Duration::from_micros(info.start_usec))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+fn start_time(pid: i32) -> Option<SystemTime> {
+    /// 1601 to 1970 in the 100 ns steps Windows counts.
+    const TO_UNIX: u64 = 116_444_736_000_000_000;
+    let steps = crate::win_proc::start_key(u32::try_from(pid).ok()?)?.checked_sub(TO_UNIX)?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_micros(steps / 10))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn start_time(_pid: i32) -> Option<SystemTime> {
     None
 }
 
+#[derive(Clone, Copy)]
 enum Sig {
     Term,
     Kill,
@@ -463,6 +494,53 @@ fn wait_gone(pids: &[i32], max: Duration) {
     let deadline = Instant::now() + max;
     while pids.iter().any(|p| alive(*p)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+mod reused_pid_tests {
+    use super::*;
+
+    /// A process with a recorded number that started after the record isn't
+    /// the stub: it is neither ended nor called a leak. Bites: only the
+    /// guard's own start is asked; Windows knows no start time.
+    #[test]
+    fn a_process_that_inherited_a_stubs_number_is_left_alone() {
+        let mut child = crate::bg_proc::command(if cfg!(windows) { "ping" } else { "sleep" })
+            .args(if cfg!(windows) { &["-n", "60", "127.0.0.1"][..] } else { &["60"][..] })
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("start a process");
+        let pid = child.id() as i32;
+        let started = start_time(pid).expect("its start time");
+        let guard = |recorded: SystemTime| {
+            let g = StubProcs::new();
+            g.recorded.lock().unwrap().push((pid, recorded));
+            g
+        };
+        // Recorded a minute before this process began: another's number.
+        let mut g = guard(started - Duration::from_secs(60));
+        g.created = started - Duration::from_secs(120);
+        g.end_all();
+        assert!(alive(pid), "a stranger was ended");
+        assert!(!g.is_recorded(pid));
+        drop(g);
+        assert!(alive(pid));
+        // The same from a stub's own line, though another stub wrote after it.
+        let mut g = StubProcs::new();
+        g.created = started - Duration::from_secs(120);
+        let old = (started - Duration::from_secs(60)).duration_since(SystemTime::UNIX_EPOCH).expect("since 1970");
+        std::fs::write(g.pid_file(), format!("{pid} {}.{:06}\n999999999 \n", old.as_secs(), old.subsec_micros())).expect("two records");
+        assert_eq!(g.pids(), [pid, 999_999_999]);
+        g.end_all();
+        assert!(alive(pid), "a stranger was ended");
+        drop(g);
+        assert!(alive(pid));
+        // Its own record: ended.
+        let g = guard(SystemTime::now());
+        assert!(g.is_recorded(pid));
+        g.end_all();
+        assert!(child.wait().is_ok_and(|s| !s.success()), "the stub itself is ended");
     }
 }
 
