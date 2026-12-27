@@ -8,8 +8,13 @@
 // file-name rule lives here. It follows `doc_cores_changed` on the same
 // server, so a switch flipped anywhere (another window, the CLI, an Admin)
 // takes effect in an open tab.
+//
+// A server that can turn off single kinds of file also answers
+// `opensMultiplayer`: how this file opens for a person. It is about opening:
+// a file that is open live stays so for as long as its core is on, also
+// across a lost connection; the next opening reads the new answer.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import type { ServerScope } from '@/kessel/server-scope'
 import { onDocCoresChanged } from '@/stores/session-events'
@@ -22,6 +27,8 @@ export interface LiveDocCore {
   on: boolean
   /** The core has a live editor for people (Markdown, Text and code). */
   liveView: boolean
+  /** Its kind opens in multiplayer. Missing: the server only knows cores. */
+  opensMultiplayer?: boolean
 }
 
 /** Parse `file` from `GET /cli/docs/cores?path=`; loud on a shape we don't know. */
@@ -32,7 +39,14 @@ export function parseLiveDocCore(body: unknown): LiveDocCore {
   if (typeof f.core !== 'string' || typeof f.on !== 'boolean' || typeof f.liveView !== 'boolean') {
     throw new Error('docs/cores: `file` is not {core, on, liveView}')
   }
-  return { core: f.core, on: f.on, liveView: f.liveView }
+  if (f.opensMultiplayer !== undefined && typeof f.opensMultiplayer !== 'boolean') throw new Error('docs/cores: `opensMultiplayer` is not a yes or no')
+  return { core: f.core, on: f.on, liveView: f.liveView, ...(f.opensMultiplayer === undefined ? {} : { opensMultiplayer: f.opensMultiplayer }) }
+}
+
+/** Does the file open in multiplayer for a person? `open`: it is open so now,
+ *  in this view. */
+export function inMultiplayer(c: LiveDocCore, open = false): boolean {
+  return c.on && (open || (c.opensMultiplayer ?? true))
 }
 
 /** Whether `path` opens in the Live editor on `scope`'s server. */
@@ -64,8 +78,8 @@ export const TIMELINE_CORE = 'timeline'
 /** The BLEND pack's core id (`docs/cores` answers `{core: 'blend', on, liveView: false}`; off by default). `liveView` only says a core has a live text editor, so it's not read for a scene. */
 export const SCENE_CORE = 'blend'
 
-export function stateFor(c: LiveDocCore): LiveDocCoreState {
-  if (!c.on) return { status: 'off' }
+export function stateFor(c: LiveDocCore, open = false): LiveDocCoreState {
+  if (!inMultiplayer(c, open)) return { status: 'off' }
   // A timeline or a 3D scene is watched, not edited, here: its own view, whatever liveView says.
   if (c.core === TIMELINE_CORE) return { status: 'timeline' }
   if (c.core === SCENE_CORE) return { status: 'scene' }
@@ -80,27 +94,39 @@ export function stateFor(c: LiveDocCore): LiveDocCoreState {
 /**
  * The Live view's switch for one open file: `live` while its core is on,
  * `any-file` while the "Any other file" core is on for a file with no live
- * editor, `off` otherwise (and on any error: the file then opens as today). Re-asks
+ * editor, `off` otherwise (and on an error while opening: as today). Re-asks
  * on `doc_cores_changed` and when `epoch` changes (the tab asks again after
  * the socket said the core went off).
  */
 export function useLiveDocCore(scope: ServerScope, path: string, epoch = 0): LiveDocCoreState {
   const available = liveDocsAvailable(scope)
   const [state, setState] = useState<LiveDocCoreState>(available ? { status: 'checking' } : { status: 'off' })
+  // The file this view has open in multiplayer.
+  const open = useRef<{ scope: ServerScope; connection: string; path: string; epoch: number } | null>(null)
   const check = useCallback(
     async (isCurrent: () => boolean) => {
+      const openHere = (connection: string): boolean => {
+        const o = open.current
+        return o !== null && o.scope === scope && o.connection === connection && o.path === path
+      }
       if (!available || !path) {
         setState({ status: 'off' })
         return
       }
       try {
+        const connection = scope.connectionKey
         const c = await fetchLiveDocCore(scope, path)
-        if (isCurrent()) setState(stateFor(c))
+        if (!isCurrent()) return
+        const next = stateFor(c, openHere(connection))
+        open.current = next.status === 'off' ? null : { scope, connection, path, epoch }
+        setState(next)
       } catch {
-        if (isCurrent()) setState({ status: 'off' })
+        // No answer is no reason to take an open file away, unless its session
+        // just ended (`epoch`): then the usual way, as when it is opened.
+        if (isCurrent() && !(openHere(scope.connectionKey) && open.current?.epoch === epoch)) setState({ status: 'off' })
       }
     },
-    [scope, path, available],
+    [scope, path, available, epoch],
   )
   useEffect(() => {
     let current = true

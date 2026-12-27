@@ -58,6 +58,105 @@ describe('parseLiveDocCore', () => {
   })
 })
 
+describe('a kind of file turned off while its core is on', () => {
+  const kinds = [
+    ['/w/notes.md', { core: 'markdown', liveView: true }, { status: 'live', core: 'markdown' }],
+    ['/w/poster.psd', { core: 'any-file', liveView: false }, { status: 'any-file' }],
+    ['/w/talk.pptx', { core: 'slides', liveView: false }, { status: 'deck' }],
+    ['/w/cut.otio', { core: 'timeline', liveView: false }, { status: 'timeline' }],
+    ['/w/room.blend', { core: 'blend', liveView: false }, { status: 'scene' }],
+  ] as const
+  for (const [path, file, live] of kinds)
+    it(`guard: ${path}: the server's opensMultiplayer decides; without it, the core alone, as before`, () => {
+      const at = (over: Record<string, unknown>): unknown => stateFor(parseLiveDocCore({ file: { ...file, on: true, ...over } }))
+      expect([at({ opensMultiplayer: false }), at({ opensMultiplayer: true }), at({})]).toEqual([{ status: 'off' }, live, live])
+      expect(at({ on: false, opensMultiplayer: false })).toEqual({ status: 'off' })
+    })
+
+  it('guard: opened with its kind off: the usual way', async () => {
+    h.file = { core: 'markdown', on: true, liveView: true, opensMultiplayer: false }
+    const scope = scopeWith(['docs-cores-v1'])
+    const { result } = renderHook(() => useLiveDocCore(scope, '/w/notes.md'))
+    await waitFor(() => expect(result.current).toEqual({ status: 'off' }))
+  })
+
+  it('guard: its kind turned on while it is open: live, as with a core', async () => {
+    h.file = { core: 'markdown', on: true, liveView: true, opensMultiplayer: false }
+    const scope = scopeWith(['docs-cores-v1'])
+    const { result } = renderHook(() => useLiveDocCore(scope, '/w/notes.md'))
+    await waitFor(() => expect(result.current).toEqual({ status: 'off' }))
+    h.file = { core: 'markdown', on: true, liveView: true, opensMultiplayer: true }
+    await act(async () => {
+      for (const fn of events.handlers) fn({ kind: 'doc_cores_changed', core: 'markdown', on: true })
+    })
+    await waitFor(() => expect(result.current).toEqual({ status: 'live', core: 'markdown' }))
+  })
+
+  describe('while it is open live', () => {
+    const says = async (over: Record<string, unknown>): Promise<void> => {
+      h.file = { core: 'markdown', on: true, liveView: true, ...over }
+      await act(async () => {
+        for (const fn of events.handlers) fn({ kind: 'doc_cores_changed', core: 'markdown', on: true })
+      })
+      await act(() => new Promise<void>((r) => setTimeout(r, 0)))
+    }
+    const open = async (): Promise<{ result: { current: unknown }; rerender: (p: { path: string; epoch: number }) => void; unmount: () => void }> => {
+      h.file = { core: 'markdown', on: true, liveView: true, opensMultiplayer: true }
+      const view = renderHook((p: { path: string; epoch: number }) => useLiveDocCore(scope, p.path, p.epoch), { initialProps: { path: '/w/notes.md', epoch: 0 } })
+      await waitFor(() => expect(view.result.current).toEqual(live))
+      return view
+    }
+    const scope = scopeWith(['docs-cores-v1'])
+    const live = { status: 'live', core: 'markdown' }
+
+    it('guard: its kind goes off: whoever is in it stays, until it is opened again', async () => {
+      const { result, unmount } = await open()
+      await says({ opensMultiplayer: false })
+      expect(result.current).toEqual(live)
+      unmount()
+      const again = renderHook(() => useLiveDocCore(scope, '/w/notes.md'))
+      await waitFor(() => expect(again.result.current).toEqual({ status: 'off' }))
+    })
+
+    it('guard: a lost connection is no new opening', async () => {
+      const { result, rerender } = await open()
+      h.fail = true
+      await says({ opensMultiplayer: false })
+      expect(result.current).toEqual(live)
+      h.fail = false
+      rerender({ path: '/w/notes.md', epoch: 1 })
+      await says({ opensMultiplayer: false })
+      expect(result.current).toEqual(live)
+    })
+
+    it('guard: its session ended and the server doesn’t answer: the usual way', async () => {
+      const { result, rerender } = await open()
+      h.fail = true
+      rerender({ path: '/w/notes.md', epoch: 1 })
+      await waitFor(() => expect(result.current).toEqual({ status: 'off' }))
+    })
+
+    it('guard: its core goes off: out, as before; back on with the kind off it stays out', async () => {
+      const { result } = await open()
+      await says({ on: false, opensMultiplayer: false })
+      expect(result.current).toEqual({ status: 'off' })
+      await says({ opensMultiplayer: false })
+      expect(result.current).toEqual({ status: 'off' })
+    })
+
+    it('guard: another file in the same view is an opening of its own', async () => {
+      const { result, rerender } = await open()
+      h.file = { core: 'markdown', on: true, liveView: true, opensMultiplayer: false }
+      rerender({ path: '/w/other.md', epoch: 0 })
+      await waitFor(() => expect(result.current).toEqual({ status: 'off' }))
+    })
+  })
+
+  it('guard: an opensMultiplayer that isn’t yes or no is an error, never a guess', () => {
+    expect(() => parseLiveDocCore({ file: { core: 'markdown', on: true, liveView: true, opensMultiplayer: 'no' } })).toThrow(/opensMultiplayer/)
+  })
+})
+
 describe('useLiveDocCore', () => {
   it('is live while the file’s core is on, and follows doc_cores_changed', async () => {
     h.file = { core: 'markdown', on: true, liveView: true }

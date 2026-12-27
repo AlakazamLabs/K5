@@ -1,0 +1,68 @@
+// @vitest-environment jsdom
+// A drawing's place on screen goes to who's here only while drawings open in
+// multiplayer on this server: the same answer that opens a file live.
+
+import React from 'react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { act, cleanup, render } from '@testing-library/react'
+
+const h = vi.hoisted(() => ({ file: null as unknown, posts: [] as string[], changed: new Set<() => void>() }))
+vi.mock('@/lib/daemon-cli', async (orig) => ({ ...(await orig<typeof import('@/lib/daemon-cli')>()), daemonCliGet: async () => ({ ok: true, cores: [], file: h.file }) }))
+vi.mock('@/lib/docs-tier0', () => ({ postTier0View: async (_s: unknown, path: string) => void h.posts.push(path) }))
+vi.mock('@/stores/session-events', async (orig) => ({
+  ...(await orig<typeof import('@/stores/session-events')>()),
+  onDocCoresChanged: (_s: unknown, fn: () => void) => {
+    h.changed.add(fn)
+    return () => void h.changed.delete(fn)
+  },
+}))
+vi.mock('@/components/Room/RoomContext', () => ({ useOptionalRoom: () => room }))
+vi.mock('@/contexts/TabVisibilityContext', () => ({ useIsTabVisible: () => true }))
+
+import { useViewportPresence } from './useViewportPresence'
+
+const room = { scope: { connectionKey: 'k', serverSupports: () => true } }
+let show: (x: number) => void = () => {}
+const Drawing = (): null => {
+  const tell = useViewportPresence('/w/plan.dxf')
+  show = (x) => tell({ x, y: 0, w: 100, h: 100 }, null)
+  return null
+}
+const settle = (ms = 30): Promise<void> => act(() => new Promise<void>((r) => setTimeout(r, ms)))
+
+beforeEach(() => {
+  h.posts = []
+  h.changed.clear()
+})
+afterEach(cleanup)
+
+for (const [name, over, posts] of [
+  ['their kind is off, the core on: nothing goes out', { opensMultiplayer: false }, false],
+  ['their kind is on: it does', { opensMultiplayer: true }, true],
+  ['a server that doesn’t say: by the core, as before', {}, true],
+] as const)
+  it(`guard: drawings: ${name}`, async () => {
+    h.file = { core: 'cad', on: true, liveView: false, ...over }
+    render(<Drawing />)
+    await settle()
+    act(() => show(10))
+    await settle(400)
+    expect(h.posts.length > 0).toBe(posts)
+  })
+
+it('guard: drawings: their kind goes off while one is open: this view goes on, until the core does', async () => {
+  h.file = { core: 'cad', on: true, liveView: false, opensMultiplayer: true }
+  render(<Drawing />)
+  await settle()
+  const change = async (over: Record<string, unknown>): Promise<number> => {
+    h.file = { core: 'cad', on: true, liveView: false, opensMultiplayer: false, ...over }
+    act(() => h.changed.forEach((fn) => fn()))
+    await settle()
+    h.posts = []
+    act(() => show(Math.random() * 1000))
+    await settle(400)
+    return h.posts.length
+  }
+  expect(await change({})).toBeGreaterThan(0)
+  expect(await change({ on: false })).toBe(0)
+})

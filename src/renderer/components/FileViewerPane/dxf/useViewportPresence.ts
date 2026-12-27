@@ -8,7 +8,7 @@ import { useOptionalRoom } from '@/components/Room/RoomContext'
 import { useIsTabVisible } from '@/contexts/TabVisibilityContext'
 import type { ServerScope } from '@/kessel/server-scope'
 import { postTier0View } from '@/lib/docs-tier0'
-import { fetchLiveDocCore, liveDocsAvailable } from '@/lib/live-doc-core'
+import { fetchLiveDocCore, inMultiplayer, liveDocsAvailable } from '@/lib/live-doc-core'
 import { onDocCoresChanged } from '@/stores/session-events'
 import { createViewportPresence, regionOf, visibleModelBox, type ViewBox, type ViewportPresence } from './viewport-presence'
 
@@ -24,10 +24,17 @@ function usePresenceOn(scope: ServerScope | null, path: string | undefined): boo
       return
     }
     let current = true
+    // On in this view: it stays so while the core is on (live-doc-core.ts).
+    let open = false
     const check = (): void => {
       fetchLiveDocCore(scope, path)
-        .then((c) => current && setOn(c.on && PRESENCE_CORES.has(c.core)))
-        .catch(() => current && setOn(false))
+        .then((c) => {
+          if (!current) return
+          open = inMultiplayer(c, open) && PRESENCE_CORES.has(c.core)
+          setOn(open)
+        })
+        // No answer: as it is (at first: off).
+        .catch(() => current && setOn(open))
     }
     check()
     const off = onDocCoresChanged(scope, check)
