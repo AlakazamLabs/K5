@@ -96,26 +96,41 @@ impl Default for AppSettingsView {
     }
 }
 
-/// Parse raw `settings.json` text. Invalid JSON gives the defaults; a wrong
-/// type on one of these fields costs that field alone (as `load()` does).
+/// Parse raw `settings.json` text. Invalid JSON gives the defaults with the
+/// air gap on; a wrong type on one of these fields costs that field alone (as
+/// `load()` does).
 pub fn parse(raw: &str) -> AppSettingsView {
-    let Ok(serde_json::Value::Object(obj)) = serde_json::from_str(raw) else { return AppSettingsView::default() };
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_str(raw) else { return unreadable() };
     let reads = |v: &serde_json::Value| AppSettingsView::deserialize(v).is_ok();
     let whole = serde_json::Value::Object(obj);
     if let Ok(view) = AppSettingsView::deserialize(&whole) {
         return view;
     }
     let none = serde_json::Map::new();
-    let (v, _) = crate::settings_fields::field_by_field(serde_json::json!({}), whole.as_object().unwrap_or(&none), &reads);
-    AppSettingsView::deserialize(&v).unwrap_or_default()
+    let (v, bad) = crate::settings_fields::field_by_field(serde_json::json!({}), whole.as_object().unwrap_or(&none), &reads);
+    let mut view = AppSettingsView::deserialize(&v).unwrap_or_default();
+    // An air gap nobody can make out is on.
+    view.airgap |= bad.iter().any(|at| at.first().is_some_and(|k| k == "airgap"));
+    view
 }
 
-/// Read `~/.k2/settings.json`. Missing or unreadable → defaults.
+/// Read `~/.k2/settings.json`. Missing → defaults. One that is there and can't
+/// be read → defaults, with the air gap on.
 pub fn load() -> AppSettingsView {
-    match std::fs::read_to_string(settings_file()) {
-        Ok(raw) => parse(&raw),
-        Err(_) => AppSettingsView::default(),
+    read(&settings_file())
+}
+
+fn read(file: &std::path::Path) -> AppSettingsView {
+    match std::fs::read(file) {
+        Ok(raw) => parse(&String::from_utf8_lossy(&raw)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => AppSettingsView::default(),
+        Err(_) => unreadable(),
     }
+}
+
+/// Nobody can tell what was set, so the air gap may be on.
+fn unreadable() -> AppSettingsView {
+    AppSettingsView { airgap: true, ..AppSettingsView::default() }
 }
 
 #[cfg(test)]
@@ -125,7 +140,9 @@ mod tests {
     #[test]
     fn defaults_when_empty_or_garbage() {
         assert_eq!(parse("{}"), AppSettingsView::default());
-        assert_eq!(parse("not json"), AppSettingsView::default());
+        for damaged in ["not json", "", "{", "[1]"] {
+            assert_eq!(parse(damaged), AppSettingsView { airgap: true, ..AppSettingsView::default() }, "{damaged:?}");
+        }
         let d = AppSettingsView::default();
         assert!(d.keep_daemon_on_quit);
         assert!(!d.airgap);
@@ -160,6 +177,16 @@ mod tests {
         assert!(!parse(r#"{"k5CliBeta": false}"#).k5_cli_beta, "a stored off is kept in every brand");
     }
 
+    /// Only a file that isn't there means that nothing was ever set.
+    #[test]
+    fn a_file_that_cant_be_read_holds_the_air_gap() {
+        let dir = std::env::temp_dir().join(format!("k2-view-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        assert!(!read(&dir.join("settings.json")).airgap, "no file");
+        assert!(read(&dir).airgap, "nobody can read a folder as a file");
+        std::fs::remove_dir(&dir).expect("away");
+    }
+
     #[test]
     fn reads_the_k5_cli_beta_switch() {
         assert!(parse(r#"{"k5CliBeta": true}"#).k5_cli_beta);
@@ -181,9 +208,10 @@ mod tests {
     #[test]
     fn a_wrong_type_on_a_viewed_field_costs_that_field_alone() {
         assert_eq!(parse(r#"{"keepDaemonOnQuit": "no", "airgap": true}"#), AppSettingsView { airgap: true, ..AppSettingsView::default() });
-        for (raw, plain) in [("{}", "airgap as an object"), (r#"{"on": true}"#, "airgap as an object with a field")] {
+        assert_eq!(parse(r#"{"keepDaemonOnQuit": "no", "airgap": false}"#), AppSettingsView::default());
+        for raw in ["{}", r#"{"on": true}"#, r#""off""#, "0"] {
             let v = parse(&format!(r#"{{"airgap": {raw}, "boardFilePreview": true}}"#));
-            assert!(!v.airgap && v.board_file_preview, "{plain}");
+            assert!(v.airgap && v.board_file_preview, "{raw}: in doubt it is on");
         }
         let v = parse(r#"{"wakeScheduler": {"intervalMinutes": "5", "wakeSystem": true}}"#).wake_scheduler;
         assert_eq!(v, WakeSchedulerView { wake_system: true, ..WakeSchedulerView::default() });
