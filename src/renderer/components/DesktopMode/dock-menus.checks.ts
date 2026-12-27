@@ -45,7 +45,7 @@ const STUBS: Record<string, string> = {
     export const defaultPresetIdForCwd = () => null
     export const runPlusPick = async () => {}
   `,
-  '@/lib/press': `export const takePress = (room, at) => ({ scope: room.scope, label: 'this computer', cwd: at.cwd, group: at.group, gone: () => null, onGone: () => () => {} })`,
+  '@/lib/press': `export const signInMark = () => ''; export const onSignInMark = () => () => {}; export const takePress = (room, at) => ({ scope: room.scope, label: 'this computer', cwd: at.cwd, group: at.group, gone: () => null, onGone: () => () => {} })`,
   '@/kessel/server-scope': `export const reportedSupports = () => false; export const scopeMayWrite = () => true`,
   '@/lib/blank-file': `export const makeBlankFile = async () => ({ ok: true, path: '/' })`,
   '@/stores/git-changes': `export const cachedChangesMenuState = () => 'changes'; export const probeChangesMenuState = () => new Promise(() => {})`,

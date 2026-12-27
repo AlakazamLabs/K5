@@ -22,7 +22,7 @@
 // Terminal, a flush tray cut like its buttons. Both read the live
 // theme tokens (`desktop-bar.css`), and the menus are the app's own.
 
-import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import type { Room } from '@/stores/room'
 import { useDesktopStack } from '@/stores/desktop-stacking'
@@ -35,6 +35,7 @@ import { useTip } from '@/lib/tip'
 import { allDesktopTabs, appBarModel, dockModel, type DockApp } from '@/lib/desktop-mode/dock-model'
 import { desktopDockActions, focusedTabId, type DockActionContext } from '@/lib/desktop-mode/dock-actions'
 import { DOCK_DRAWER_APPS, dockKindIcon, dockKindLabel } from '@/lib/desktop-mode/dock-kinds'
+import { onSignInMark, signInMark } from '@/lib/press'
 import { keepInSight, noteScrollsOn, watchFrontApp } from '@/lib/desktop-mode/keep-in-sight'
 import type { DesktopState } from '@/lib/desktop-mode/types'
 import { withoutHiddenTabs } from '@/lib/desktop-mode/desktop-sessions'
@@ -146,17 +147,34 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
   ctxRef.current = ctx
   const keepShown = state.dockPinned
 
+  const menusOpen = useRef(0)
   const withMenu = useCallback(
     async (at: MenuPoint, items: ContextMenuItemDef[], centred?: true): Promise<string | null> => {
+      const from = document.activeElement
+      const byKey = dockRef.current?.contains(from) === true
       onMenu(true)
+      menusOpen.current++
       try {
         return await useContextMenuStore.getState().show(at.x, at.y, items, { above: true, centred })
       } finally {
+        menusOpen.current--
         onMenu(false)
+        // A pick leaves focus nowhere: back to its icon, wherever that is now.
+        if (byKey) {
+          requestAnimationFrame(() => {
+            if (document.activeElement !== document.body) return
+            const app = from?.getAttribute('data-dock-app')
+            const icon = from?.isConnected ? from : (app && dockRef.current?.querySelector(`[data-dock-app="${app}"]`)) || dockRef.current?.querySelector('[data-dock-item]')
+            ;(icon as HTMLElement | null | undefined)?.focus()
+          })
+        }
       }
     },
-    [onMenu],
+    [onMenu, dockRef],
   )
+  // A menu belongs to the workspace, the server and the sign-in it opened on.
+  const login = useSyncExternalStore(onSignInMark, () => signInMark(room.scope))
+  useEffect(() => () => void (menusOpen.current > 0 && useContextMenuStore.getState().close()), [storeKey, login])
 
   const openAppMenu = useCallback(
     async (e: React.MouseEvent<HTMLButtonElement>, app: DockApp) => {

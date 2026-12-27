@@ -208,6 +208,65 @@ describe('right-click', () => {
   })
 })
 
+describe('its menu', () => {
+  const open = (): boolean => useContextMenuStore.getState().isOpen
+  const frame = (): Promise<void> => act(async () => void (await new Promise((r) => requestAnimationFrame(r))))
+
+  it('guard: goes when the workspace, the server or the bar does, and nothing it offered is done; another menu stays', async () => {
+    const b = bar([file('s', 'Q1.pptx')])
+    await b.menu(b.app('doc:pptx'))
+    act(() => b.go('primary|p:other'))
+    expect(open()).toBe(false)
+    await b.menu(b.app('doc:pptx'))
+    act(() => {
+      b.scope.connectionKey = 'pier.example.test:443'
+      useConnectHostStore.setState((s) => ({ sessionEpoch: s.sessionEpoch + 1 }))
+    })
+    expect(open()).toBe(false)
+    await b.menu(b.app('doc:pptx'))
+    act(() => b.leave())
+    expect(open()).toBe(false)
+    await act(async () => {})
+    expect([minimiseAll.mock.calls, onKeepShown.mock.calls]).toEqual([[], []])
+    const c = bar([])
+    act(() => void useContextMenuStore.getState().show(1, 1, [{ id: 'x', label: 'x' }]))
+    act(() => c.go('primary|p:third'))
+    expect(open()).toBe(true)
+  })
+
+  it('guard: opened from the keyboard, a pick gives focus back to its app, so Esc still reaches the bar', async () => {
+    const onEscape = vi.fn()
+    const b = bar([file('s', 'Q1.pptx'), { id: 't', title: 'build', type: 'terminal' }], { onEscape })
+    for (const [kind, label] of [['doc:pptx', 'Minimise all'], ['terminal', 'Unpin from App Bar'], ['files', 'Unpin from App Bar']] as const) {
+      act(() => b.app(kind).focus())
+      await b.menu(b.app(kind))
+      act(() => (document.activeElement as HTMLElement).blur())
+      await b.pick(label)
+      await frame()
+      // Its own icon, on the other side too; gone: the first one.
+      expect(document.activeElement!.getAttribute('data-dock-app'), label).toBe(kind === 'files' ? 'chat' : kind)
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    }
+    expect(onEscape).toHaveBeenCalledTimes(3)
+  })
+
+  it('guard: focus that went somewhere else stays there, and a menu by the pointer moves none', async () => {
+    const b = bar([file('s', 'Q1.pptx')])
+    await b.menu(b.app('doc:pptx'))
+    await b.pick('Minimise all')
+    await frame()
+    expect(document.activeElement).toBe(document.body)
+    const field = document.body.appendChild(document.createElement('input'))
+    act(() => b.app('doc:pptx').focus())
+    await b.menu(b.app('doc:pptx'))
+    act(() => field.focus())
+    await b.pick('Minimise all')
+    await frame()
+    expect(document.activeElement).toBe(field)
+    field.remove()
+  })
+})
+
 describe('a click on a pinned app without a window', () => {
   const pin = (...kinds: string[]): void => {
     localStorage.setItem('k2.appBarPins.v1', JSON.stringify({ 'local\n': kinds }))
