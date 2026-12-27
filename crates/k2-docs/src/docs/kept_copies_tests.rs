@@ -293,12 +293,15 @@ fn the_answers_carry_our_lines() {
             let v = super::super::annotations::route_on(path, &s, &c, Some(f.store.as_ref())).unwrap_or_else(|_| panic!("{path}"));
             v["notReached"].as_array().expect("list").iter().map(|n| n["what"].as_str().expect("what").to_string()).collect()
         };
+        let disk = |of: &[Value]| of.iter().find(|n| n["what"] == json!("ServerDisk")).map(|n| n["describe"].clone());
+        assert_eq!(disk(&never_reached("person:ann")), Some(json!("some records of this document on the server's disk: they may still hold the person's name or words")));
+        assert_eq!(disk(&purge_never_reaches()), Some(json!("some records of this document on the server's disk: they may still hold the same words")));
         let erased = answer(super::super::annotations::ERASE, json!({ "participant": "person:ann", "pseudonym": "x" }));
-        for what in ["KeptCopies", "OtherDocuments", "Words", "Memory", "GitHistory"] {
+        for what in ["KeptCopies", "OtherDocuments", "Words", "Memory", "ServerDisk", "GitHistory"] {
             assert_eq!(erased.iter().filter(|w| *w == what).count(), 1, "{what}: {erased:?}");
         }
         let purged = answer(super::super::annotations::PURGE, json!({ "all": true }));
-        assert!(purged.contains(&"OpenedCopies".into()) && purged.contains(&"LiveNotes".into()) && !purged.contains(&"KeptCopies".into()), "{purged:?}");
+        assert!(purged.contains(&"OpenedCopies".into()) && purged.contains(&"LiveNotes".into()) && purged.contains(&"ServerDisk".into()) && !purged.contains(&"KeptCopies".into()), "{purged:?}");
     });
 }
 

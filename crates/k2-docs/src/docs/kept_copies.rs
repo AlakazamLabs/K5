@@ -374,7 +374,8 @@ pub fn never_reached(pid: &str) -> Vec<Value> {
     let others = json!({ "what": "OtherDocuments", "describe": concat!("every other document: this removed the person from this one file. ", live_docs_keep_people!()) });
     let memory = json!({ "what": "Memory", "describe": concat!(product_name!(), "'s memory: until the document is closed, ", product_name!(), " may keep the person's id in it") });
     let access = access_left(pid).map(|describe| json!({ "what": "Access", "describe": describe }));
-    [others, words, memory].into_iter().chain(access).collect()
+    let disk = json!({ "what": "ServerDisk", "describe": "some records of this document on the server's disk: they may still hold the person's name or words" });
+    [others, words, memory, disk].into_iter().chain(access).collect()
 }
 
 /// Who can still bring `pid` back into the file. `None`: the login is gone,
@@ -395,11 +396,12 @@ fn access_left(pid: &str) -> Option<&'static str> {
 }
 
 /// What a purge of comments never reaches besides.
-pub fn purge_never_reaches() -> [Value; 2] {
+pub fn purge_never_reaches() -> [Value; 3] {
     let opened = json!({ "what": "OpenedCopies", "describe": concat!("the comments of copies of this file that were opened in ", product_name!(), ": each is a document of its own") });
     // The kit keeps them with the connection, not in the document's records.
     let notes = json!({ "what": "LiveNotes", "describe": "notes on what someone is doing: they may hold the same words until that person disconnects" });
-    [opened, notes]
+    let disk = json!({ "what": "ServerDisk", "describe": "some records of this document on the server's disk: they may still hold the same words" });
+    [opened, notes, disk]
 }
 
 #[cfg(test)]
