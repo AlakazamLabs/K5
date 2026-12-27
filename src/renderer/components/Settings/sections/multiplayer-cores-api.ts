@@ -191,19 +191,19 @@ function parseSaves(v: unknown): DocSaves {
   }
 }
 
-/** A core's types, read leniently: a row we can't read (no id, name,
- *  extensions or switch) is left out, never guessed, and the rest of the
- *  answer stands (the + menu reads it too). No list: null. */
+/** A core's types, read leniently: a row without an id or a switch is left
+ *  out, and the rest of the answer stands (the + menu reads only those two).
+ *  A row without a name is named by its id; without extensions, it has none. */
 function parseTypes(v: unknown): DocCoreType[] | null {
   if (!Array.isArray(v)) return null
   const out: DocCoreType[] = []
   for (const t of v) {
     if (!t || typeof t !== 'object') continue
     const o = t as Record<string, unknown>
-    const ext = o.extensions
-    if (typeof o.id !== 'string' || typeof o.name !== 'string' || typeof o.on !== 'boolean' || !Array.isArray(ext) || ext.some((x) => typeof x !== 'string')) continue
-    const type: DocCoreType = { id: o.id, name: o.name, extensions: ext as string[], on: o.on }
-    // What is open of it, and its last switch (\`docs-core-types-gate-v1\`): left out when unreadable.
+    if (typeof o.id !== 'string' || typeof o.on !== 'boolean') continue
+    const ext = Array.isArray(o.extensions) ? o.extensions.filter((x): x is string => typeof x === 'string') : []
+    const type: DocCoreType = { id: o.id, name: typeof o.name === 'string' ? o.name : o.id, extensions: ext, on: o.on }
+    // What is open of it, and its last switch (`docs-core-types-gate-v1`): left out when unreadable.
     try {
       if (o.open !== undefined && o.open !== null) type.open = parseOpen(o.open, `type ${o.id}`)
     } catch {

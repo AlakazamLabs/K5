@@ -204,6 +204,8 @@ export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean
     async (app: MultiplayerApp, parts: readonly AppPart[], on: boolean, key: string): Promise<FlipResult> => {
       if (!data?.canChange || busy || parts.length === 0) return { ok: false, cancelled: true }
       const w = writeFor(app, parts, on)
+      // Asked for this login on this server: a yes given after either changed writes nothing.
+      const asked = shownFor(scope)
       // Off closes the files: of a whole core turned off, and of each type
       // turned off now (a type closes its sessions as a core does). Only
       // those are asked about.
@@ -212,7 +214,7 @@ export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean
         // Named as the switch that was clicked: one kind of several, or the app.
         const title = turnOffGroupTitle(parts.length === 1 && app.parts.length > 1 ? parts[0].name : app.name)
         const yes = await useConfirmDialogStore.getState().confirm({ title, message: turnOffMessage(open), confirmLabel: 'Turn off', destructive: true })
-        if (!yes) return { ok: false, cancelled: true }
+        if (!yes || shownFor(scope) !== asked) return { ok: false, cancelled: true }
       }
       return write(key, () => setMultiplayer(w, scope))
     },

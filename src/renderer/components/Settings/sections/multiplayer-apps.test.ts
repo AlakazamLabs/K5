@@ -67,7 +67,7 @@ describe('the apps of Settings → Multiplayer', () => {
     expect([extensionsLine(['md']), extensionsLine(['js', 'ts', 'py', 'rs', 'sh']), extensionsLine([])]).toEqual(['.md', '.js .ts .py .rs…', ''])
   })
 
-  it('guard: types in a shape we don’t know are an error, never a guess', () => {
-    expect(() => data(core('text', 'live', true, [{ id: 'plain' }]))).toThrow('types[0]')
+  it('guard: a type row without its switch is left out, never a guess; the rest stands', () => {
+    expect(data(core('text', 'live', true, [{ id: 'plain' }, { id: 'code', on: true }])).cores[0].types).toEqual([{ id: 'code', name: 'code', extensions: [], on: true }])
   })
 })

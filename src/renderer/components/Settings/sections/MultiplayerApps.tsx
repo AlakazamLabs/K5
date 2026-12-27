@@ -7,6 +7,7 @@ import { useId, useState } from 'react'
 import { CodeXmlIcon, DraftingCompassIcon, FileIcon, FileTextIcon, FilmIcon, type LucideIcon } from 'lucide-react'
 import { BoardIcon, ChevronDownIcon, ChevronRightIcon, K2_ICON_STROKE } from '@/components/icons/K2Icons'
 import { Spinner, Toggle } from '@/components/ui'
+import { KindIcon } from '@/components/PlusMenu/kind-icons'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
@@ -23,14 +24,8 @@ export const ONE_SWITCH_LINE = `This server switches all its kinds of file toget
 
 function AppGlyph({ icon }: { icon: AppIcon }): React.JSX.Element {
   if (icon === 'board') return <BoardIcon size={16} />
-  if (icon === 'slides')
-    // A slide on a stand with a chart on it: Board's is an empty one.
-    return (
-      <svg viewBox="0 0 16 16" width={16} height={16} fill="none" stroke="currentColor" strokeWidth={1.3} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="2" y="2.5" width="12" height="8.5" rx="1" />
-        <path d="M8 11v2.5M5.5 13.5h5M5 8.5l2-2 1.5 1.25L11 5" />
-      </svg>
-    )
+  // The same deck the + menu draws for Slides (one icon for one kind of file).
+  if (icon === 'slides') return <KindIcon icon="presentation" />
   const Icon = ICONS[icon]
   return <Icon size={16} strokeWidth={K2_ICON_STROKE} aria-hidden="true" focusable="false" />
 }

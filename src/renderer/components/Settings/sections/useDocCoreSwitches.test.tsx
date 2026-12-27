@@ -62,6 +62,7 @@ import { useConnectHostStore, type ActiveHost } from '@/stores/connect-host'
 import { ActionNote } from './ActionNote'
 import { turnOffMessage } from './multiplayer-cores-api'
 import { coreFlipLines, groupOn, useDocCoreSwitches, useFlipNote, type DocCoreSwitches, type FlipResult } from './useDocCoreSwitches'
+import { appGroups } from './multiplayer-apps'
 
 function core(id: string, over: Json = {}): Json {
   return {
@@ -121,7 +122,7 @@ describe('useDocCoreSwitches', () => {
   it('reads each core’s file types leniently: a row it can’t read is left out, no list is null', async () => {
     h.cores = answer([core('text', { types: [{ id: 'plain', name: 'Plain', extensions: ['txt'], on: true }, { id: 7 }, { id: 'tables', on: 'yes' }] }), core('markdown')])
     const r = await mountHook()
-    expect(r.current.data?.cores.map((c) => c.types)).toEqual([[{ id: 'plain', on: true }], null])
+    expect(r.current.data?.cores.map((c) => c.types)).toEqual([[{ id: 'plain', name: 'Plain', extensions: ['txt'], on: true }], null])
   })
 
   it('reads again on doc_cores_changed', async () => {
@@ -396,6 +397,24 @@ describe('guard: the window switches servers (its scope is one object that chang
     act(() => useConnectHostStore.setState({ hosts: pinned('ben', 't2') as never }))
     expect([h.gets.length, r.current.data]).toEqual([before + 1, null])
   })
+
+  for (const next of ['another server', 'another person'] as const)
+    it(`guard: the page's switch for a kind of file: a "Turn off?" asked before ${next} writes nothing after`, async () => {
+      act(() => useConnectHostStore.setState({ activeHost: signedIn('ana', 't1') }))
+      h.cores = answer([core('text', { view: 'live', on: true, open, types: [{ id: 'plain', name: 'Plain text', extensions: ['txt'], on: true, open }, { id: 'code', name: 'Code', extensions: ['ts'], on: true }] })])
+      render(<ConfirmDialog />)
+      const r = await mountHook()
+      const [app] = appGroups(r.current.data!)[0].apps
+      let out: Promise<FlipResult> | null = null
+      act(() => {
+        out = r.current.setParts(app, [app.parts[0]], false, 'k')
+      })
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off' })).toBeTruthy())
+      go(next === 'another server' ? host('c') : signedIn('ben', 't2'))
+      fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+      await expect(out!).resolves.toEqual({ ok: false, cancelled: true })
+      expect(h.posts).toEqual([])
+    })
 
   it('a "Turn off?" asked of one person writes nothing as the next', async () => {
     act(() => useConnectHostStore.setState({ activeHost: signedIn('ana', 't1') }))
