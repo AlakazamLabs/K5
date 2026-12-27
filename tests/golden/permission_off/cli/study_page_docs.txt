@@ -154,7 +154,9 @@ ANY-FILE DOCS (tier 0: images, PDFs, office files, binaries; refused text)
   leaves the file as is and names the version to restore.
   A program that saves the file while someone holds the lease keeps both:
   its save is current; the old content stays a version and a copy under
-  .k2/conflicts/, "photo (conflict Sam 2026-10-27 093000).png". Leases end
+  .k2/conflicts/, "photo (conflict Sam 2026-10-27 093000).png". Removing a
+  person (erase-participant) leaves such names: its answer lists them. It works
+  on any-file docs only, not on live docs. Leases end
   when a daemon restarts (renew: exit 2, take it again).
 
 PSD/PSB FILES (layers, claims and comments)
