@@ -76,7 +76,7 @@ mod tests {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(dir.join("a.dxf"), std::fs::Permissions::from_mode(0)).expect("closed");
+                std::fs::set_permissions(dir.join("a.dxf"), std::fs::Permissions::from_mode(0o000)).expect("closed");
                 assert!(std::fs::File::open(dir.join("a.dxf")).is_err(), "the case needs a user who isn't root");
                 assert_eq!(refused(bytes_of(&t("a.dxf"), 5), "file_unreadable"), "403 Forbidden");
             }
