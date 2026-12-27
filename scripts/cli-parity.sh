@@ -2317,20 +2317,21 @@ check_secret_non_ascii_locale() {
 # against a stand-in daemon (python3, one answer per request: the ticket
 # rules). Bash's Python reads that reader from stdin, as UTF-8 on every
 # system, and can't write its arrow (exit 1, UnicodeEncodeError); the binary
-# prints it (exit 0); both send one request.
+# prints it (exit 0); both send one request, compared without the case of
+# its %XX escapes: curl 8.5 and 8.7 write them in lower case.
 check_latin1_reader_output() {
     local d="$WORK/locale-reader" rc problems=() side envw
     _locale_home "$d"
     envw="$(_latin1_env)" || return 1
     python3 -I -c '
-import http.server, sys
+import http.server, re, sys
 body = b"{\"briefPolicy\":\"off\",\"assigneePolicy\":\"off\",\"canEdit\":true}"
 class H(http.server.BaseHTTPRequestHandler):
     def _a(self):
         n = int(self.headers.get("Content-Length") or 0)
         self.rfile.read(n)
         with open(sys.argv[1] + "/log", "a") as f:
-            f.write(self.command + " " + self.path + "\n")
+            f.write(self.command + " " + re.sub("%..", lambda m: m[0].upper(), self.path) + "\n")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
