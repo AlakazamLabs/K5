@@ -758,7 +758,7 @@ fn earlier_histories_that_cannot_be_read_are_a_place_not_looked_through() {
 }
 
 /// A conflict folder that can't even be asked about is not one that isn't
-/// there; nor is one of the older name beside the one in use.
+/// there; nor is one of another name beside the one in use.
 #[cfg(unix)]
 #[test]
 fn a_conflict_folder_that_cannot_be_asked_about_is_named() {
@@ -770,10 +770,18 @@ fn a_conflict_folder_that_cannot_be_asked_about_is_named() {
     assert!(how.contains(&format!("not looked through: {} (above this workspace; it can't be read)", above.join("conflicts").display())), "{how}");
     assert!(how.contains("was found in the places looked through"), "{how}");
     std::fs::remove_file(&above).expect("gone");
-    let other = ws.0.join(".k2so/conflicts");
-    std::fs::create_dir_all(&other).expect("the older name's");
+    // Every name the folder has or had, beside the one in use and above.
+    let above = ws.0.parent().expect("above");
+    for name in k2_core::paths::WORKSPACE_DOT_DIR_NAMES {
+        std::fs::create_dir_all(above.join(name).join("conflicts")).expect("one above");
+        std::fs::create_dir_all(ws.0.join(name).join("conflicts")).expect("one beside");
+    }
     let (_, how) = asked(&ws.target("notes.md"));
-    assert!(how.contains(&format!("not looked through: {} (copies may lie there)", other.display())), "{how}");
+    for name in k2_core::paths::WORKSPACE_DOT_DIR_NAMES {
+        assert!(how.contains(&format!("not looked through: {} (above this workspace; copies may lie there)", above.join(name).join("conflicts").display())), "{name}: {how}");
+        let beside = format!("not looked through: {} (copies may lie there)", ws.0.join(name).join("conflicts").display());
+        assert_eq!(how.contains(&beside), *name != ".k2", "{name}, the one in use is looked through: {how}");
+    }
 }
 
 /// A writer's name with ` (` in it, in the name of a copy whose document was

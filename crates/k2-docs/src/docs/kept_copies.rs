@@ -208,12 +208,13 @@ fn look(t: &Target, who: &Traces, store: Option<&DocStore>) -> Looked {
         found.not.push("the .k2/conflicts of its workspace (which workspace the file is in can't be told)".into());
     }
     // Any other conflict folder on the way up is named, not looked through:
-    // above that edge, or of the older name beside the one in use. (By the
+    // above that edge, or in a workspace's own folder of another name than the
+    // one in use ([`k2_core::paths::WORKSPACE_DOT_DIR_NAMES`]). (By the
     // path as it was given: for a file reached through a link, one may lie
     // above the link's place, which isn't known here: [`BESIDE_A_LINK`].)
     for dir in t.abs.ancestors().skip(1) {
         let looked_in = roots.iter().flatten().any(|r| r == dir).then(|| k2_core::workspace_dot_dir(dir));
-        for own in [".k2", ".k2so"].map(|n| dir.join(n)).into_iter().filter(|o| looked_in.as_ref() != Some(o)) {
+        for own in k2_core::paths::WORKSPACE_DOT_DIR_NAMES.iter().map(|n| dir.join(n)).filter(|o| looked_in.as_ref() != Some(o)) {
             use std::io::ErrorKind::{NotADirectory, NotFound};
             let place = own.join("conflicts");
             let why = match std::fs::symlink_metadata(&place) {
