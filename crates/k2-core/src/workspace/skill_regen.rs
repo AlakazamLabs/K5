@@ -588,6 +588,8 @@ pub fn sync_cli_name_teaching(project_path: &str) {
     if let Err(e) = crate::sew_chat::teach::ensure_chat_skill(&dot, crate::sew_chat::teach::gates_for_path(project_path)) {
         crate::log_debug!("[skill_regen] k2-chat skill at {}: {e}", dot.display());
     }
+    // The admin agent's skill, where it is one.
+    sync_admin_agent_skill(project_path, &dot);
     let zen = dot.join("skills/k2-zen/SKILL.md");
     if crate::zen::is_set_up() && zen.exists() {
         let _ = refresh_skill_body(
@@ -682,14 +684,17 @@ pub fn admin_agent_on_for(project_path: &str) -> bool {
 /// (K2's own) from any other. With the switch off and no folder this
 /// touches nothing.
 fn sync_admin_agent_skill(project_path: &str, dot: &Path) {
-    use crate::skills::version::{ensure_skill_up_to_date, SKILL_VERSION_ADMIN_AGENT};
+    use crate::skills::version::{refresh_skill_body, SKILL_VERSION_ADMIN_AGENT};
     let dir = dot.join("skills").join(ADMIN_AGENT_SKILL_DIR);
     if admin_agent_on_for(project_path) {
-        let _ = ensure_skill_up_to_date(
+        // In this build's names, and the command agents use: the text
+        // follows a rename within one version.
+        let page = crate::skills::content::admin_agent_page(crate::skills::content::K2_ADMIN_AGENT_SKILL_BODY);
+        let _ = refresh_skill_body(
             &dir.join("SKILL.md"),
             ADMIN_AGENT_SKILL_DIR,
             SKILL_VERSION_ADMIN_AGENT,
-            &crate::agent_cli::teach_as(crate::skills::content::K2_ADMIN_AGENT_SKILL_BODY, crate::agent_cli::name()),
+            &crate::agent_cli::teach_as(&page, crate::agent_cli::name()),
             Some(&format!("name: {ADMIN_AGENT_SKILL_DIR}\ndescription: {}", crate::skills::content::K2_ADMIN_AGENT_SKILL_DESCRIPTION)),
         );
     } else if dir.exists() {

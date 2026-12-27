@@ -613,6 +613,42 @@ fn only_an_admin_agent_is_taught_and_only_while_on() {
     assert!(!skill.exists(), "the skill goes with the switch");
 }
 
+/// The admin agent's skill speaks this build's names, and follows a rename
+/// of the command agents use like the other skills do. Bite: write the raw
+/// page in `sync_admin_agent_skill`, or leave it out of
+/// `sync_cli_name_teaching`.
+#[test]
+fn the_admin_skill_speaks_this_builds_names_and_follows_a_rename() {
+    use crate::workspace::skill_regen::{sync_admin_agent_teaching, sync_cli_name_teaching, ADMIN_AGENT_SKILL_DIR};
+    let _db = crate::db::scoped_for_test();
+    let home = crate::test_env::TempHome::new();
+    crate::db::init_for_tests();
+    let _on = prereqs::forced::set(true);
+    let dir = home.path().join("kes-names");
+    std::fs::create_dir_all(dir.join(".k2")).expect("workspace");
+    let path = dir.to_string_lossy().to_string();
+    {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path) VALUES ('w-names', 'kes', ?1)", params![path]).expect("project");
+        set_server(&conn, true, "test", 1).expect("server");
+        set_agent(&conn, "w-names", true, "test", 1, &[]).expect("agent");
+    }
+    let skill = dir.join(".k2/skills").join(ADMIN_AGENT_SKILL_DIR).join("SKILL.md");
+    sync_admin_agent_teaching(&path);
+    let cli = crate::agent_cli::name();
+    let text = std::fs::read_to_string(&skill).expect("the skill");
+    assert!(text.contains(&format!("{cli} admin-agent")), "{text}");
+    if cli != "k2" {
+        assert!(!text.contains("k2 admin-agent"), "no other name: {text}");
+    }
+    // A rename pass (the command agents use changed) writes it too.
+    std::fs::remove_file(&skill).expect("gone");
+    sync_cli_name_teaching(&path);
+    let again = std::fs::read_to_string(&skill).expect("the skill");
+    assert!(again.contains(&format!("{cli} admin-agent")), "{again}");
+}
+
 /// The page says what the computer can and can't check, that the fence is a
 /// setting of its own, that a fenced admin agent's hires are fenced, how a
 /// record is marked, and that it can still message agents that hold

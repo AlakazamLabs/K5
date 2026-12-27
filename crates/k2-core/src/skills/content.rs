@@ -1895,6 +1895,18 @@ pub const K2_ADMIN_AGENT_SKILL_DESCRIPTION: &str =
 pub const K2_ADMIN_AGENT_SKILL_BODY: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../cli/text/study/_admin-agent.txt"));
 
+/// The commands the admin agent's pages name after the command's name: what
+/// [`admin_agent_page`] reads as the command.
+const ADMIN_AGENT_PAGE_VERBS: &[&str] = &["admin-agent", "agent", "study", "msg", "thread", "tickets", "permission", "read"];
+
+/// One of the admin agent's pages (they spell the sources' names, as every
+/// page under `cli/text` does) in this build's names: its command where it
+/// reads as one, its product in the prose. In the default brand the page
+/// itself.
+pub fn admin_agent_page(page: &str) -> String {
+    crate::brand::brand_text::this_build(page, ADMIN_AGENT_PAGE_VERBS)
+}
+
 #[cfg(test)]
 mod tests {
     //! Phase 2 Tier 2.2 snapshot-style coverage for the 4 SKILL.md
