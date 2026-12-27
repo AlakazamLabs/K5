@@ -118,14 +118,14 @@ pub(crate) fn apply_hook(row: &mut Row, env: &HookEnvelope, now: i64) {
                 remember_in_flight(row, id, tool, ends::sender_key(env));
                 asks::call_started(row, None, Some(id), tool, now);
             }
-            let answered = told_waiting_by_itself(row, env);
-            if answered {
+            if told_waiting_by_itself(row, env) {
                 asks::forget_lead(row);
+                lead_working(row, now);
             }
             if tool == ASK_TOOL {
                 // Also beside another request: it asks by itself.
                 lead_waiting(row, true, env.tool_use_id.clone(), Some(tool.to_string()), now);
-            } else if answered || row.lead.state != LeadState::Waiting {
+            } else if row.lead.state != LeadState::Waiting {
                 // A17: never clears waiting; a late async PreToolUse says
                 // which call was asked about.
                 lead_working(row, now);
