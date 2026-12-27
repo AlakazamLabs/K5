@@ -113,6 +113,7 @@ This version contains security fixes. Updating is recommended.
 - **Markdown:** if a file has hidden comments (`<!-- … -->`) with lines that start with `#`, don't use `k5 doc replace-section` on it; edit the text itself instead. Otherwise the hidden comment can become visible text.
 - **Known issue:** in a video timeline or a presentation that's open live (both are Betas, off by default), if you delete something, the file is saved, and you then undo, it comes back on screen but not in the file, and later changes don't reach the file either. K5 keeps your changes in the open document, also after you close and reopen it or restart K5, but the file on disk may be out of date; `k5 doc flush <file>` tells you. Delete what came back once more, and the file catches up. If the document doesn't open the first time after a restart, open it again.
 - **A conflict copy is kept in the workspace its file belongs to,** or beside the file when there is none.
+- **Multiplayer has a switch for each type of file.** In Settings → Cores → Multiplayer, the Owner or an Admin chooses which files people and agents work on together. A type that's off opens the usual way for everyone, and agents edit those files the ordinary way too.
 
 ### Command line
 - **The command line asks once before it uses this computer's key with another address.**
