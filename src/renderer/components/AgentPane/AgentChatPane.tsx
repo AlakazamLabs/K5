@@ -878,6 +878,8 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
   // only when it is shown.
   const [wokeWhileAsleep, setWokeWhileAsleep] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  // Counts every start asked for: an older one's late answer changes nothing.
+  const attemptRef = useRef(0)
   // Why the last refresh or switch was refused while the session runs on.
   const [refreshError, setRefreshError] = useState<string | null>(null)
   // Bumped to force TerminalPane to re-attach (remount) after a daemon
@@ -896,6 +898,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
   // switch, continue, a retry) gives way to a fresh held one at once, beside
   // the same Thread; when the ensure answers, that pane attaches.
   const beginEnsure = useCallback((): void => {
+    attemptRef.current += 1
     setRefreshError(null)
     setPhase({ kind: 'ensuring' })
     if (releasedNonceRef.current === attachNonceRef.current) setAttachNonce((n) => n + 1)
@@ -1062,6 +1065,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
         return
       }
       const noteLive = liveChatSessionNoter(room.scope, projectId)
+      const mine = attemptRef.current
       try {
         const res = await ensurePinnedChat(room.scope, projectPath, {
           forceRespawn,
@@ -1071,6 +1075,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
           // Offline hint only (D3) — daemon wins when reachable.
           restoredSessionId,
         })
+        if (attemptRef.current !== mine) return
         setPhase({
           kind: 'ready',
           sessionId: res.sessionId,
@@ -1092,6 +1097,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
         // just mounted once and is already on the right PTY.)
         if (forceRespawn && paneAttached()) setAttachNonce((n) => n + 1)
       } catch (err) {
+        if (attemptRef.current !== mine) return
         const choices = firstChatChoices(err)
         if (choices) {
           setPhase({ kind: 'choose', harnesses: choices, error: null })
@@ -1104,10 +1110,19 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
         )
         // Refused with nothing ended (no agent may start yet, …): the session
         // shown before runs on, so it stays shown and the reason goes above it.
-        if (before?.kind === 'ready' && trustRefusal === null && (await sessionRunsOn(room.scope, projectId, before.sessionId))) {
-          setPhase(before)
-          setRefreshError(err instanceof Error && err.message ? err.message : 'Refresh failed')
-          return
+        if (before?.kind === 'ready' && trustRefusal === null) {
+          const shown = (): boolean => attachedSessionIdRef.current === before.sessionId
+          const had = shown()
+          const runs = had && (await sessionRunsOn(room.scope, projectId, before.sessionId))
+          if (attemptRef.current !== mine) return
+          if (runs && shown()) {
+            setPhase(before)
+            setRefreshError(err instanceof Error && err.message ? err.message : 'Refresh failed')
+            return
+          }
+          // It ended, or another one started, while this was asked: the
+          // server's event has put that on screen already.
+          if (!shown() && (had || attachedSessionIdRef.current !== null)) return
         }
         setPhase({
           kind: 'error',
@@ -1363,7 +1378,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
   // (a pi pick respawns `pi --session <id>`, not claude).
   const handleSwitchSession = useCallback(
     async (newSessionId: string, provider: string, thread?: MainThreadChoice): Promise<void> => {
-      if (!newSessionId || newSessionId === canonicalSessionId) return
+      if (refreshing || !newSessionId || newSessionId === canonicalSessionId) return
       switchingConversationRef.current = true
       freshHoldProviderIdRef.current = null
       discoveryGenRef.current += 1
@@ -1397,7 +1412,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
       await ensure(true, true, before)
       setRefreshing(false)
     },
-    [canonicalSessionId, projectPath, ensure, agentName, projectId],
+    [refreshing, canonicalSessionId, projectPath, ensure, agentName, projectId],
   )
 
   const runPinnedContinue = useCallback(async (
