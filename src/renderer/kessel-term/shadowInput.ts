@@ -2,14 +2,34 @@
 // Japanese), and text other software writes into the box. Keys have their own handler (TerminalPane `onKey`), which
 // leaves the box empty.
 
+import { isOffWindow } from '@/lib/off-window-chat'
+
 /** Words being composed. Kept by the pane: the handlers are bound again while it reconnects. */
 export interface Composing {
   on: boolean
   /** How many characters of them are in the terminal already. */
   written: number
+  /** The box got the cursor again in the middle of them (`on` is off, so keys work at once): their next guess or
+   *  their end carries on from the `written` characters. Their next start, a key or other text ends it. */
+  paused: boolean
 }
 
-export const notComposing = (): Composing => ({ on: false, written: 0 })
+export const notComposing = (): Composing => ({ on: false, written: 0, paused: false })
+
+/** The pane lets go of the words being composed (its gate shut or opened, its chat left): nothing more of them is
+ *  sent, and nothing written is taken back. */
+export function dropComposing(c: Composing): void {
+  c.on = false
+  c.written = 0
+  c.paused = false
+}
+
+/** Held by the system, not a key of the person's: an input method's own keys, and modifiers alone. */
+const notAKey = (e: KeyboardEvent): boolean =>
+  e.isComposing || e.keyCode === 229 || ['Process', 'Dead', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Fn'].includes(e.key)
+
+/** Drawn at all (an agent's terminal under Settings or Zen isn't). */
+const drawn = (el: HTMLElement): boolean => typeof el.checkVisibility !== 'function' || el.checkVisibility()
 
 /** Returns the cleanup. `send` writes to the terminal; `toBottom` brings its last line into view. */
 export function bindShadowInput(el: HTMLTextAreaElement, composing: Composing, send: (text: string) => void, toBottom: () => void): () => void {
@@ -35,6 +55,8 @@ export function bindShadowInput(el: HTMLTextAreaElement, composing: Composing, s
       }
       const text = el.value
       if (text.length === 0) return
+      // Other text at the prompt: taking the paused words back now would delete it.
+      if (composing.paused) dropComposing(composing)
       toBottom()
       send(text)
       el.value = ''
@@ -42,11 +64,16 @@ export function bindShadowInput(el: HTMLTextAreaElement, composing: Composing, s
     compositionstart: (): void => {
       composing.on = true
       composing.written = 0
+      composing.paused = false
     },
     // Dictation delivers the whole best guess each time, not what was added: "Hello", "Hello world", "Hello world, how".
     // The last one is taken back with DELs and the new one written, so the words are at the prompt as they are spoken.
     // (\x7f is what readline and the agents' own prompts take as "delete"; \x08 is help in some.)
     compositionupdate: (e: CompositionEvent): void => {
+      if (composing.paused) {
+        composing.paused = false
+        composing.on = true
+      }
       if (!composing.on) return
       const text = e.data ?? ''
       if (composing.written > 0) send('\x7f'.repeat(composing.written))
@@ -56,6 +83,10 @@ export function bindShadowInput(el: HTMLTextAreaElement, composing: Composing, s
     },
     // The last word on it: dictation corrects itself as it stops ("their" to "there").
     compositionend: (e: CompositionEvent): void => {
+      if (composing.paused) {
+        composing.paused = false
+        composing.on = true
+      }
       if (!composing.on) {
         // Ended after the pane let go of it (the gate shut, the cursor
         // moved): nothing of it is sent, now or by the input after it.
@@ -76,12 +107,25 @@ export function bindShadowInput(el: HTMLTextAreaElement, composing: Composing, s
       composing.written = 0
       el.value = ''
     },
-    // Nothing composed outlives the cursor leaving. Its end never came if the person switched to another agent
-    // meanwhile (lib/off-window-chat.ts): keys would be taken for part of it for good.
+    // The cursor back in the middle of words being composed: they pause, and keys work at once, since their end may
+    // never come (the person switched to another agent meanwhile, lib/off-window-chat.ts: keys would be taken for
+    // part of them for good). If it comes, or a next guess, they carry on where they were: nothing lost, nothing
+    // twice.
     focus: (): void => {
-      composing.on = false
-      composing.written = 0
+      if (composing.on) {
+        composing.on = false
+        composing.paused = true
+      }
       el.value = ''
+    },
+    // Out of a chat that left the screen, or out of sight under Settings or Zen: what is said there from now on goes
+    // nowhere (the gate in lib/off-window-chat.ts swallows it), so the words end here, as written.
+    blur: (): void => {
+      if (isOffWindow(el) || !drawn(el)) dropComposing(composing)
+    },
+    // A key of the person's while paused: the words' end, if it still came, would delete what the key wrote.
+    keydown: (e: KeyboardEvent): void => {
+      if (composing.paused && !notAKey(e)) dropComposing(composing)
     },
   }
   for (const [type, fn] of Object.entries(on)) el.addEventListener(type, fn as EventListener)

@@ -509,6 +509,58 @@ describe('TerminalPane takesInput: what began under the gate before', () => {
     expect(f.value).toBe('')
   })
 
+  it('guard: open, its box focused again between two guesses: the whole sentence once, as typed', async () => {
+    await readyPane(['hello world'], { open: true })
+    const f = field()
+    act(() => f.focus())
+    fireEvent.compositionStart(f)
+    fireEvent.compositionUpdate(f, { data: 'Hello' })
+    act(() => {
+      f.blur()
+      f.focus()
+    })
+    fireEvent.compositionUpdate(f, { data: 'Hello world' })
+    f.value = 'Hello world'
+    fireEvent.compositionEnd(f, { data: 'Hello world' })
+    fireEvent.input(f, { data: 'Hello world', inputType: 'insertFromComposition' })
+    expect(typed()).toEqual(['Hello', '\x7f'.repeat(5), 'Hello world', '\x7f'.repeat(11), 'Hello world'])
+  })
+
+  it('guard: open, a key after its box is focused again mid-words: the key goes in at once, and their late end takes nothing back', async () => {
+    await readyPane(['hello world'], { open: true })
+    const f = field()
+    act(() => f.focus())
+    fireEvent.compositionStart(f)
+    fireEvent.compositionUpdate(f, { data: 'Hello' })
+    act(() => {
+      f.blur()
+      f.focus()
+    })
+    fireEvent.keyDown(f, { key: 'a' })
+    fireEvent.compositionEnd(f, { data: 'Hello world' })
+    fireEvent.input(f, { data: 'Hello world', inputType: 'insertFromComposition' })
+    expect(typed()).toEqual(['Hello', 'a'])
+  })
+
+  it('guard: words paused by a refocus when the gate shuts: nothing of them later, no deletes', async () => {
+    await readyPane(['hello world'], { open: true })
+    const f = field()
+    act(() => f.focus())
+    fireEvent.compositionStart(f)
+    fireEvent.compositionUpdate(f, { data: 'ab' })
+    act(() => {
+      f.blur()
+      f.focus()
+    })
+    const before = typed().length
+    act(() => setGate(false))
+    act(() => setGate(true))
+    fireEvent.compositionUpdate(f, { data: 'abc' })
+    fireEvent.compositionEnd(f, { data: 'abc' })
+    fireEvent.input(f, { data: 'abc', inputType: 'insertFromComposition' })
+    expect(typed().slice(before)).toEqual([])
+  })
+
   it('guard: wheel notches not sent yet when the gate shuts: never sent', async () => {
     const pane = await readyPane(['hello world'], { mouseReport: true, open: true })
     const target = pane.querySelector('[data-abs-row="0"]') as Element

@@ -3,7 +3,7 @@
 // at. `sendInput` asks `takesInputRef` first (TerminalPane).
 
 import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from 'react'
-import type { Composing } from './shadowInput'
+import { dropComposing, type Composing } from './shadowInput'
 
 export interface InputGateRefs {
   /** `takesInput`, as of this render: the gate every send of the person's asks. */
@@ -68,8 +68,7 @@ export function useEmptyOnGateChange(
   },
 ): void {
   useLayoutEffect(() => {
-    r.composingRef.current.on = false
-    r.composingRef.current.written = 0
+    dropComposing(r.composingRef.current)
     if (r.shadowInputRef.current) r.shadowInputRef.current.value = ''
     r.mouseWheelAccumRef.current = 0
     if (r.mouseWheelRafRef.current !== null) {

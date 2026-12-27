@@ -2,7 +2,7 @@
 // Dictation and composed words into a terminal, and what a switch to another agent in the middle leaves behind.
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { guardOffWindowChats, PARKED_ATTR } from '@/lib/off-window-chat'
-import { bindShadowInput, notComposing, type Composing } from './shadowInput'
+import { bindShadowInput, dropComposing, notComposing, type Composing } from './shadowInput'
 
 let el: HTMLTextAreaElement
 let chat: HTMLElement
@@ -29,7 +29,7 @@ it('the words are at the prompt as they are spoken, each guess in place of the l
   say('compositionupdate', 'their 👍')
   say('compositionend', 'there 👍')
   expect(sent).toEqual(['their', '\x7f'.repeat(5), 'their 👍', '\x7f'.repeat(7), 'there 👍'])
-  expect(composing).toEqual({ on: false, written: 0 })
+  expect(composing).toEqual({ on: false, written: 0, paused: false })
 })
 
 it('a switch in the middle: what was written stays, the rest goes nowhere, and the keys work on coming back', () => {
@@ -90,5 +90,154 @@ it('guard: words of a composition that ended out of sight (no composition on): a
 
 it('guard: plain text the system inserts (dictation without composing, Services) still goes in', () => {
   input('hello', 'insertText')
+  expect(sent).toEqual(['hello'])
+})
+
+// The cursor back in the middle of words being composed, in a terminal that keeps the cursor (the window lost it for a
+// moment, the pane focused its box again): nothing lost, nothing twice, and keys work at once.
+
+/** What the prompt holds after everything sent: one character taken back for each DEL. */
+const prompt = (): string => {
+  const out: string[] = []
+  for (const ch of [...sent.join('')]) {
+    if (ch === '\x7f') out.pop()
+    else out.push(ch)
+  }
+  return out.join('')
+}
+const refocus = (): void => {
+  el.blur()
+  el.focus()
+}
+
+it('guard: a refocus between two guesses: the whole sentence at the prompt, once', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  refocus()
+  expect(composing.on).toBe(false)
+  say('compositionupdate', 'Hello world')
+  say('compositionend', 'Hello world, how')
+  input('Hello world, how', 'insertFromComposition')
+  expect(prompt()).toBe('Hello world, how')
+  expect(sent).toEqual(['Hello', '\x7f'.repeat(5), 'Hello world', '\x7f'.repeat(11), 'Hello world, how'])
+  expect(composing).toEqual({ on: false, written: 0, paused: false })
+})
+
+it('guard: a refocus and then only the end: the whole sentence, once, either order of its input', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  refocus()
+  say('compositionend', 'Hello world')
+  input('Hello world', 'insertFromComposition')
+  expect(prompt()).toBe('Hello world')
+  sent = []
+  say('compositionstart')
+  say('compositionupdate', 'ni')
+  refocus()
+  input('nihao', 'insertCompositionText', true)
+  say('compositionend', 'nihao')
+  expect(sent).toEqual(['ni', '\x7f\x7f', 'nihao'])
+})
+
+it('guard: two refocuses: the words carry on from where they were, once', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  refocus()
+  refocus()
+  say('compositionupdate', 'Hello world')
+  say('compositionend', 'Hello world')
+  expect(prompt()).toBe('Hello world')
+  expect(sent).toEqual(['Hello', '\x7f'.repeat(5), 'Hello world', '\x7f'.repeat(11), 'Hello world'])
+})
+
+it('guard: the end before the refocus: once, and the input after it sends nothing more', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  say('compositionend', 'Hello')
+  refocus()
+  input('Hello', 'insertFromComposition')
+  expect(sent).toEqual(['Hello', '\x7f'.repeat(5), 'Hello'])
+})
+
+it('guard: an empty guess after a refocus takes the words back; the end writes its own', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  refocus()
+  say('compositionupdate', '')
+  expect(prompt()).toBe('')
+  say('compositionend', 'Hi')
+  expect(prompt()).toBe('Hi')
+})
+
+it('guard: characters outside the basic plane: one DEL each, also after a refocus', () => {
+  say('compositionstart')
+  say('compositionupdate', 'hi 👍')
+  refocus()
+  say('compositionend', 'hi 👍!')
+  expect(sent).toEqual(['hi 👍', '\x7f'.repeat(4), 'hi 👍!'])
+})
+
+it('guard: a key after the refocus: the late end takes nothing back and writes nothing', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  refocus()
+  el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'x' }))
+  say('compositionend', 'Hello world')
+  input('Hello world', 'insertFromComposition')
+  expect(sent).toEqual(['Hello'])
+  expect(composing).toEqual({ on: false, written: 0, paused: false })
+})
+
+it('guard: a modifier or a key of the input method after the refocus: the words still carry on', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  refocus()
+  el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Shift' }))
+  el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Process', keyCode: 229 }))
+  say('compositionupdate', 'Hello World')
+  say('compositionend', 'Hello World')
+  expect(prompt()).toBe('Hello World')
+})
+
+it('guard: other text after the refocus (Services, plain dictation): it goes in, and the late end deletes none of it', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  refocus()
+  input('zz', 'insertText')
+  say('compositionend', 'Hello world')
+  expect(sent).toEqual(['Hello', 'zz'])
+})
+
+it('guard: a new composition after the refocus: the paused words stay as written', () => {
+  say('compositionstart')
+  say('compositionupdate', 'Hello')
+  refocus()
+  say('compositionstart')
+  say('compositionupdate', 'é')
+  say('compositionend', 'é')
+  expect(prompt()).toBe('Helloé')
+})
+
+it('guard: the pane lets go while paused (its gate shut or opened): nothing more of the words, no deletes', () => {
+  say('compositionstart')
+  say('compositionupdate', 'ab')
+  refocus()
+  dropComposing(composing)
+  say('compositionupdate', 'abc')
+  say('compositionend', 'abc')
+  input('abc', 'insertFromComposition')
+  expect(sent).toEqual(['ab'])
+  expect(el.value).toBe('')
+})
+
+it('guard: the chat leaves the screen while paused: what was written stays, the rest goes nowhere', () => {
+  say('compositionstart')
+  say('compositionupdate', 'hello')
+  refocus()
+  chat.setAttribute(PARKED_ATTR, '')
+  el.blur()
+  chat.removeAttribute(PARKED_ATTR)
+  el.focus()
+  say('compositionend', 'hello world')
   expect(sent).toEqual(['hello'])
 })
