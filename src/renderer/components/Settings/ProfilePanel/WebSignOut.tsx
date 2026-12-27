@@ -1,16 +1,18 @@
 // "Sign out" in the hosted web version: the last item of the profile panel's
 // list, on its own under a line. The desktop app has no such item.
 //
-// - Something would be lost (a running call, text not sent): it asks first.
+// - Something would be lost (a running call, text not sent): it asks first,
+//   with Stay focused (Enter keeps things as they are).
 // - It waits for the server's answer to end the page's own session
 //   (`endWebSession`), the row saying "Signing out…".
 // - Ended (or a second try that finds the session gone): the tab forgets the
 //   session, if it still holds that one (a sign-in that came meanwhile stays),
 //   clears this server's message-box drafts and loads the page anew.
 // - Refused: the person stays and reads that they're still signed in, with
-//   "Try again". No answer in 10 seconds: only that the server hasn't
-//   answered, with "Try again"; nobody knows more then. A late yes still
-//   ends in the new page. "Try again" asks about the same session.
+//   "Try again", and how to end every session of theirs if it keeps
+//   happening (a new password). No answer in 10 seconds: only that the
+//   server hasn't answered, with "Try again"; nobody knows more then. A late
+//   yes still ends in the new page. "Try again" asks about the same session.
 
 import { useRef, useState } from 'react'
 import { isWebClient } from '@/lib/is-web'
@@ -96,7 +98,7 @@ function WebSignOutItem({ serverName, narrow }: { serverName: string; narrow: bo
     const stakes = await signOutStakes(windowHostKey())
     if (stakes.call || stakes.unsent > 0) {
       const q = question(stakes)
-      const go = await useConfirmDialogStore.getState().confirm({ ...q, confirmLabel: 'Sign out', cancelLabel: 'Stay', destructive: true })
+      const go = await useConfirmDialogStore.getState().confirm({ ...q, confirmLabel: 'Sign out', cancelLabel: 'Stay', destructive: true, safeDefault: true })
       if (!go) return
     }
     asked.current = null
@@ -115,14 +117,9 @@ function WebSignOutItem({ serverName, narrow }: { serverName: string; narrow: bo
         onClick={() => void start()}
         className={`${NAV_ROW_PLACE} border-transparent rounded-[var(--radius-selector)] text-left flex items-center justify-between ${NAV_ROW_PAD} ${drillRowClass(narrow)} no-drag cursor-pointer transition-colors ${narrow ? 'text-[var(--color-text-primary)]' : 'text-[var(--color-text-secondary)]'} hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-elevated)]`}
       >
-        {phase === 'asking' ? (
-          <span className="flex items-center gap-2">
-            <Spinner className="w-3.5 h-3.5" />
-            <span>Signing out…</span>
-          </span>
-        ) : (
-          <span>Sign out</span>
-        )}
+        {/* The words stay where they are; the spinner sits at the row's end. */}
+        <span>{phase === 'asking' ? 'Signing out…' : 'Sign out'}</span>
+        {phase === 'asking' ? <Spinner className="w-3.5 h-3.5" /> : null}
       </button>
       {notice ? (
         <Callout tone="info" role="status" data-web-sign-out-notice="" className="mx-4 mt-1 mb-2">
@@ -131,7 +128,10 @@ function WebSignOutItem({ serverName, narrow }: { serverName: string; narrow: bo
           ) : (
             <>
               <div className="font-medium text-[var(--color-text-primary)]">You’re still signed in.</div>
-              <div>{serverName} didn’t end your session.</div>
+              <div className="text-[var(--color-text-primary)]">{serverName} didn’t end your session.</div>
+              <div data-web-sign-out-advice="" className="mt-1 text-[var(--color-text-secondary)]">
+                If this keeps happening, change your password from your own device. That signs you out of {serverName} everywhere, your phone too.
+              </div>
             </>
           )}
           <div className="mt-2">

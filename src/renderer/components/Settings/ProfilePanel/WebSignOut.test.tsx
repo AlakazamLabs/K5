@@ -14,7 +14,8 @@ import { WebSignOut } from './WebSignOut'
 import { persistWebSessionToken, readWebSessionToken, WEB_SIGN_OUT_WAIT_MS } from '@/web/session-token'
 import { signOutPage } from '@/web/sign-out'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
-import { useConfirmDialogStore } from '@/stores/confirm-dialog'
+import { CONFIRM_DIALOG_CLOSED, useConfirmDialogStore } from '@/stores/confirm-dialog'
+import ConfirmDialog from '@/components/ConfirmDialog/ConfirmDialog'
 import { voice } from '@/stores/voice'
 import { hostScopedKey } from '@/lib/host-scoped-storage'
 import { holdOpenBox, setProjectChatDraft } from '@/lib/composer-drafts'
@@ -102,6 +103,7 @@ describe('Sign out in the web version', () => {
     await press()
     expect(screen.getByText('You’re still signed in.')).toBeTruthy()
     expect(screen.getByText('Studio didn’t end your session.')).toBeTruthy()
+    expect(screen.getByText('If this keeps happening, change your password from your own device. That signs you out of Studio everywhere, your phone too.')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
     expect(readWebSessionToken()).toBe('key-a')
     expect(reload).not.toHaveBeenCalled()
@@ -113,11 +115,15 @@ describe('Sign out in the web version', () => {
     render(<WebSignOut serverName="Studio" narrow={false} />)
     await press()
     expect(screen.getByText('Signing out…')).toBeTruthy()
+    // The words stay where "Sign out" was: first in the row, the spinner after.
+    expect(item().firstElementChild?.textContent).toBe('Signing out…')
+    expect(item().lastElementChild?.hasAttribute('data-k2-spinner')).toBe(true)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(WEB_SIGN_OUT_WAIT_MS)
     })
     expect(screen.getByText('Studio hasn’t answered yet.')).toBeTruthy()
     expect(screen.queryByText('You’re still signed in.')).toBeNull()
+    expect(screen.queryByText(/If this keeps happening/)).toBeNull()
     expect(reload).not.toHaveBeenCalled()
     await act(async () => {
       server.hung[0](new Response('{}', { status: 200 }))
@@ -236,6 +242,28 @@ describe('Sign out in the web version', () => {
     expect(server.asked).toEqual([null])
     expect(server.live.has('key-a')).toBe(false)
     expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('guard: both questions open with Stay focused, so Enter keeps things as they are', async () => {
+    useConfirmDialogStore.setState({ confirm: realConfirm } as never)
+    voice.store.setState({ call: { hostKey: 'studio.example', serverLabel: 'Studio', roomId: 'r1', roomName: 'Room', callId: 'c1', phase: 'connected' } as never })
+    const view = render(<><WebSignOut serverName="Studio" narrow={false} /><ConfirmDialog /></>)
+    for (const title of ['You’re in a call', 'A message isn’t sent']) {
+      if (title !== 'You’re in a call') {
+        voice.store.setState({ call: null })
+        setProjectChatDraft('g1', 'half a thought')
+      }
+      await press(screen.getByRole('button', { name: 'Sign out' }))
+      expect(screen.getByText(title)).toBeTruthy()
+      expect(document.activeElement?.textContent).toBe('Stay')
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+        await Promise.resolve()
+      })
+    }
+    expect(server.asked).toEqual([])
+    view.unmount()
+    useConfirmDialogStore.setState({ ...CONFIRM_DIALOG_CLOSED })
   })
 
   it('shows (no verdict): two tabs, two sign-ins in one browser: after this tab’s session ended and the reload, the browser’s cookie is the other person’s, and it still opens the page as them', async () => {
