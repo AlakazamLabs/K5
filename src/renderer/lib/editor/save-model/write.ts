@@ -13,12 +13,16 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { clearDraft, putDraft } from './drafts'
 import type { ConflictCode } from './reducer'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { sha256Bytes } from '@/lib/sha256'
 
 export const EXPECT_ABSENT = 'absent'
 
 export async function sha256Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text)
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+  // None on a page without a secure connection (a server over plain http).
+  const subtle = globalThis.crypto?.subtle as SubtleCrypto | undefined
+  if (!subtle) return sha256Bytes(bytes)
+  const digest = await subtle.digest('SHA-256', bytes)
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
@@ -46,17 +50,48 @@ export function conflictOf(err: unknown): { code: ConflictCode; current: Current
   return { code: e.code as ConflictCode, current }
 }
 
+/** How long a write may take: 30 s, and a second for every 64 KiB of the
+ *  text, so a big file over a slow line still gets there. */
+export function writeTimeoutMs(text: string): number {
+  return 30_000 + Math.ceil(new TextEncoder().encode(text).length / 65_536) * 1000
+}
+
+/** The write may have landed all the same: no answer came (given up, the line
+ *  broke), or only a gateway's. */
+export function mayHaveLanded(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status
+  return typeof status !== 'number' || status >= 500
+}
+
+/** By server and file: the hashes of texts sent whose writes may have landed.
+ *  A file that holds one of them holds our own text, no other save. */
+const unanswered = new Map<string, Set<string>>()
+
 /** Write `text` to `path` only if the file is still `base` (null: still absent).
- *  Resolves to the disk check's refusal; throws any other failure. */
+ *  Resolves to the disk check's refusal; throws any other failure. A file that
+ *  holds this text already is written; one that holds what an earlier write of
+ *  ours put there, unanswered, is written from that. */
 export async function writeChecked(scope: ServerScope, path: string, text: string, base: string | null): Promise<WriteResult> {
-  const expect = await expectFor(base)
-  try {
-    await daemonCliPost(scope, 'fs/write-file', { path, content: text, expect })
+  const key = `${scope.connectionKey}\n${path}`
+  let expect = await expectFor(base)
+  for (let again = false; ; again = true) {
+    try {
+      await daemonCliPost(scope, 'fs/write-file', { path, content: text, expect }, { timeoutMs: writeTimeoutMs(text) })
+    } catch (err) {
+      const c = conflictOf(err)
+      if (!c) {
+        if (mayHaveLanded(err)) unanswered.set(key, (unanswered.get(key) ?? new Set()).add(await sha256Hex(text)))
+        throw err
+      }
+      const there = c.current?.sha256
+      if (there === undefined || there !== (await sha256Hex(text))) {
+        if (again || there === undefined || !unanswered.get(key)?.has(there)) return { ok: false, ...c }
+        expect = there
+        continue
+      }
+    }
+    unanswered.delete(key)
     return { ok: true }
-  } catch (err) {
-    const c = conflictOf(err)
-    if (c) return { ok: false, ...c }
-    throw err
   }
 }
 

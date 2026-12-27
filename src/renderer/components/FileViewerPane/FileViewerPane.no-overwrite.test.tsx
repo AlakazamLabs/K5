@@ -235,7 +235,7 @@ describe('file viewer: a file that does not exist yet still opens as a new file'
     })
     expect(writes()).toHaveLength(1)
     expect(writes()[0][1]).toBe('fs/write-file')
-    expect(writes()[0][2]).toEqual({ path: '/ws/draft.md', content: '# Draft\n' })
+    expect(writes()[0][2]).toEqual({ path: '/ws/draft.md', content: '# Draft\n', expect: 'absent' })
     await waitFor(() => expect(screen.queryByText('Modified')).toBeNull())
 
     // Saved and clean: leaving writes nothing more.
@@ -398,7 +398,7 @@ describe('file viewer: a file deleted or moved after it was read', () => {
       await view.ref.current!.save()
     })
     expect(writes()).toHaveLength(1)
-    expect(writes()[0][2]).toEqual({ path: FILE, content: 'line one\nmy unsaved line\n' })
+    expect(writes()[0][2]).toEqual({ path: FILE, content: 'line one\nmy unsaved line\n', expect: 'absent' })
     await waitFor(() => expect(screen.queryByTestId('file-viewer-reread-banner')).toBeNull())
     await waitFor(() => expect(tabDirty()).toBe(false))
   })

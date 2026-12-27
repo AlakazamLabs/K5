@@ -113,6 +113,7 @@ describe('saveNewUntitledFile', () => {
     expect(daemonCliPost.mock.calls[0].slice(1)).toEqual([
       'fs/create-untitled',
       { dir: '/ws', prefer: 'Untitled-2', taken: ['Untitled'], content: 'typed' },
+      { timeoutMs: 31_000 },
     ])
   })
 
@@ -137,7 +138,7 @@ describe('saveNewUntitledFile', () => {
     daemonCliPost.mockRejectedValueOnce(err())
     daemonCliPost.mockResolvedValueOnce({ success: true })
     await expect(saveNewUntitledFile(scope, '/ws/Untitled', 'typed', [])).resolves.toBe('/ws/Untitled')
-    expect(daemonCliPost.mock.calls[1].slice(1)).toEqual(['fs/write-file', { path: '/ws/Untitled', content: 'typed' }])
+    expect(daemonCliPost.mock.calls[1].slice(1)).toEqual(['fs/write-file', { path: '/ws/Untitled', content: 'typed' }, { timeoutMs: 31_000 }])
   })
 
   it('an answer without a name fails the save', async () => {
@@ -147,7 +148,7 @@ describe('saveNewUntitledFile', () => {
 
   it('any other refusal fails the save and writes nothing else', async () => {
     daemonCliPost.mockRejectedValue(new DaemonHttpError('Permission denied', 400, null))
-    await expect(saveNewUntitledFile(scope, '/ws/Untitled', 'typed', [])).rejects.toThrow('Permission denied')
+    await expect(saveNewUntitledFile(scope, '/ws/other/Untitled', 'typed', [])).rejects.toThrow('Permission denied')
     expect(daemonCliPost).toHaveBeenCalledTimes(1)
   })
 })

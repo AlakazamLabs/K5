@@ -8,6 +8,7 @@ import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
+import { CliTimeoutError } from '@/lib/daemon-cli'
 
 const daemonCliGet = vi.hoisted(() => vi.fn())
 const daemonCliPost = vi.hoisted(() => vi.fn())
@@ -46,6 +47,7 @@ vi.mock('./CodeEditor', () => ({
   ),
 }))
 
+import { sha256Hex } from '@/lib/editor/save-model/write'
 import { renderInPrimaryRoom } from '@/test-utils/primary-room'
 import { useTabsStore, type FileViewerItemData, type Tab } from '@/stores/tabs'
 import { FileViewerPane, type FileViewerHandle } from './FileViewerPane'
@@ -147,7 +149,60 @@ describe('a new document’s first write', () => {
       await view.ref.current!.save()
     })
     expect(calls('fs/create-untitled')).toHaveLength(1)
-    expect(calls('fs/write-file').map((c) => c[2])).toEqual([{ path: '/ws/Untitled', content: 'two' }])
+    expect(calls('fs/write-file').map((c) => c[2])).toEqual([{ path: '/ws/Untitled', content: 'two', expect: await sha256Hex('one') }])
+  })
+
+  for (const [how, landedAs, more] of [['under its own name', 'Untitled', ''], ['under the next one', 'Untitled-2', ''], ['and more was typed', 'Untitled', ' and more']] as const)
+    it(`guard: the first save got no answer but had landed, ${how}: the next one makes no second file`, async () => {
+      const disk = new Map<string, string>(landedAs === 'Untitled' ? [] : [['/ws/Untitled', 'someone else’s']])
+      seedTab('/ws/Untitled')
+      let silent = true
+      daemonCliGet.mockImplementation(async (_s: unknown, _r: string, q: { path: string }) => {
+        const content = disk.get(q.path)
+        if (content === undefined) throw notFound
+        return { content }
+      })
+      disk.delete('/ws/Untitled')
+      const view = renderPane('/ws/Untitled')
+      await typeIntoNewDocument('mine')
+      if (landedAs !== 'Untitled') disk.set('/ws/Untitled', 'someone else’s')
+      daemonCliPost.mockImplementation(async (_s: unknown, route: string, body: { prefer?: string; path?: string; content: string }, opts?: { timeoutMs?: number }) => {
+        if (route === 'fs/write-file') return void disk.set(body.path!, body.content)
+        const name = ['Untitled', 'Untitled-2', 'Untitled-3'].find((n) => !disk.has(`/ws/${n}`))!
+        disk.set(`/ws/${name}`, body.content)
+        if (!silent) return { name }
+        return new Promise((_, no) => opts?.timeoutMs && setTimeout(() => no(new CliTimeoutError(route, opts.timeoutMs!)), 10))
+      })
+      await act(async () => {
+        await Promise.race([view.ref.current!.save(), new Promise((r) => setTimeout(r, 300))])
+      })
+      silent = false
+      if (more) fireEvent.change(screen.getByTestId('fake-editor'), { target: { value: `mine${more}` } })
+      await act(async () => {
+        await Promise.race([view.ref.current!.save(), new Promise((r) => setTimeout(r, 300))])
+      })
+      expect([...disk].filter(([, text]) => text.startsWith('mine'))).toEqual([[`/ws/${landedAs}`, `mine${more}`]])
+      expect(tabFile()).toBe(`/ws/${landedAs}`)
+    })
+
+  it('guard: two saves at once, and the name was taken: still one file, with the newer text', async () => {
+    seedTab('/ws/Untitled')
+    let answer: (v: unknown) => void = () => {}
+    daemonCliPost.mockImplementation((_scope: unknown, route: string) => (route === 'fs/create-untitled' ? new Promise((r) => (answer = r)) : Promise.resolve({})))
+    const view = renderPane('/ws/Untitled')
+    await typeIntoNewDocument('one')
+    let both: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      both = view.ref.current!.save()
+    })
+    fireEvent.change(screen.getByTestId('fake-editor'), { target: { value: 'two' } })
+    await act(async () => {
+      both = Promise.all([both, view.ref.current!.save()])
+      answer({ name: 'Untitled-2', path: '/ws/Untitled-2' })
+      await both
+    })
+    expect(calls('fs/create-untitled')).toHaveLength(1)
+    expect(calls('fs/write-file').map((c) => c[2])).toEqual([{ path: '/ws/Untitled-2', content: 'two', expect: await sha256Hex('one') }])
   })
 
   it('two saves at once make one file', async () => {
@@ -234,7 +289,7 @@ describe('a file that exists stays an ordinary file', () => {
       await view.ref.current!.save()
     })
     expect(calls('fs/create-untitled')).toEqual([])
-    expect(calls('fs/write-file').map((c) => c[2])).toEqual([{ path: '/ws/Untitled', content: 'edited' }])
+    expect(calls('fs/write-file').map((c) => c[2])).toEqual([{ path: '/ws/Untitled', content: 'edited', expect: await sha256Hex('on disk') }])
   })
 
   it('a missing file with any other name saves as it always did', async () => {

@@ -16,7 +16,7 @@ vi.mock('@/lib/daemon-cli', () => ({
 
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { getDraft, resetDraftsForTests } from './drafts'
-import { conflictOf, failureReason, leaveWrite, sha256Hex, writeChecked } from './write'
+import { conflictOf, failureReason, leaveWrite, mayHaveLanded, sha256Hex, writeChecked, writeTimeoutMs } from './write'
 
 const scope = { hostKey: 'local' } as never
 const EMPTY_SHA = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
@@ -100,5 +100,22 @@ describe('leaveWrite (closing the tab)', () => {
     post.mockRejectedValueOnce(new Error('No space left on device'))
     await leaveWrite(scope, '/ws/b.md', 'mine b', null)
     expect(await getDraft('local', '/ws/b.md')).toMatchObject({ text: 'mine b', base: null })
+  })
+})
+
+describe('writeTimeoutMs', () => {
+  it('guard: 30 s, and a second more for every 64 KiB, by the text’s bytes', () => {
+    expect(writeTimeoutMs('')).toBe(30_000)
+    expect(writeTimeoutMs('x')).toBe(31_000)
+    expect(writeTimeoutMs('x'.repeat(65_536))).toBe(31_000)
+    expect(writeTimeoutMs('é'.repeat(65_536))).toBe(32_000)
+    expect(writeTimeoutMs('x'.repeat(10 * 1024 * 1024))).toBe(190_000)
+  })
+})
+
+describe('mayHaveLanded', () => {
+  it('guard: no answer, or a gateway’s, may have; the server’s own refusal has not', () => {
+    expect([new Error('no answer'), { status: 502 }, { status: 504 }].map(mayHaveLanded)).toEqual([true, true, true])
+    expect([{ status: 400 }, { status: 403 }, { status: 409 }].map(mayHaveLanded)).toEqual([false, false, false])
   })
 })
