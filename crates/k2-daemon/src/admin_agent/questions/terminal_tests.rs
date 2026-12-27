@@ -156,6 +156,10 @@ impl Drop for Term {
 /// An admin agent ("kes", both switches on, a live main chat) and an agent
 /// it manages ("bee").
 struct Office {
+    /// The runtime kes's own socket is served on (by [`Office::k5`]): its
+    /// threads see this office's database and switches, as the test's own
+    /// thread does.
+    cell_rt: std::cell::OnceCell<tokio::runtime::Runtime>,
     kes: String,
     bee: String,
     bee_dir: String,
@@ -196,7 +200,16 @@ fn office() -> Office {
     let me = Term::start(&kes, &kes_dir, json!([]));
     told::SENT.lock().clear();
     book::forget_for_tests();
-    Office { _e: e, kes, bee, bee_dir, _me: me, _on: on, _ready: ready, _fence: fence, _identity: identity }
+    Office { cell_rt: std::cell::OnceCell::new(), _e: e, kes, bee, bee_dir, _me: me, _on: on, _ready: ready, _fence: fence, _identity: identity }
+}
+
+impl Drop for Office {
+    fn drop(&mut self) {
+        // Without waiting on its threads, wherever the test's thread is.
+        if let Some(rt) = self.cell_rt.take() {
+            rt.shutdown_background();
+        }
+    }
 }
 
 impl Office {
@@ -281,8 +294,24 @@ impl Office {
             env.push(("K2_PORT".to_string(), "1".to_string()));
         }
         if !crate::cell_uds::cell_socket_path(&sid).exists() {
+            let rt = self.cell_rt.get_or_init(|| {
+                let db = k2_core::db::scoped_handle_for_test().expect("the office's own database");
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .on_thread_start(move || {
+                        // These threads end with the runtime: nothing to put back.
+                        k2_core::db::set_thread_scoped_handle_for_test(db.clone());
+                        std::mem::forget(core::prereqs::forced::set(true));
+                        std::mem::forget(core::questions::forced::set(true));
+                        std::mem::forget(crate::admin_agent::fence_box::set(false));
+                        std::mem::forget(identity_box::set(false));
+                    })
+                    .build()
+                    .expect("the socket's runtime")
+            });
             let listener = crate::cell_uds::bind_cell_socket(&sid).expect("its socket");
-            let _rt = RUNTIME.enter();
+            let _rt = rt.enter();
             crate::cell_server::serve_cell(sid, listener, None);
         }
         let cli = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/k2");
