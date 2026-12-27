@@ -150,6 +150,9 @@ describe('Settings → Cores → Multiplayer', () => {
     expect(h.gets).toEqual(['docs/cores'])
     expect(screen.getByRole('heading', { name: /^Multiplayer ?Beta$/ })).toBeTruthy()
     expect(screen.getAllByRole('heading', { level: 3 }).map((x) => x.textContent).slice(0, 3)).toEqual(['Work together live', 'Agents work in these files', 'All other files'])
+    // "The usual way" is what off means: the section says what on adds.
+    expect(screen.getByTestId('multiplayer-group-other').textContent).toContain('On adds who’s here, a lock and versions beside the file.')
+    expect(screen.getByTestId('multiplayer-group-other').textContent).not.toContain('They open the usual way')
     expect(coreSwitches().map((s) => s.getAttribute('aria-label'))).toEqual(['Document', 'Text or code', 'Extra core', 'All other files'])
     expect(sw('Document').getAttribute('aria-checked')).toBe('false')
     expect(within(row('document')).getByText('Notes and pages in Markdown.')).toBeTruthy()

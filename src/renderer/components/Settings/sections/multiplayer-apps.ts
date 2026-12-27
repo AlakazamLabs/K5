@@ -66,7 +66,8 @@ const GROUPS: ReadonlyArray<Omit<AppGroup, 'apps'>> = [
   { id: 'together', title: 'Work together live', hint: 'Everyone types in the same file at the same time.' },
   { id: 'board', title: 'Whiteboard', hint: 'A canvas for you and your agents.' },
   { id: 'agents', title: 'Agents work in these files', hint: 'Your agent reads them, and edits them where it says so.' },
-  { id: 'other', title: 'All other files', hint: 'They open the usual way, with who’s here, a lock and versions beside them.' },
+  // "The usual way" is what off means on this page: on is what this line says.
+  { id: 'other', title: 'All other files', hint: 'On adds who’s here, a lock and versions beside the file.' },
 ]
 
 export function groupOfCore(core: Pick<DocCore, 'id' | 'view'>): AppGroupId {
