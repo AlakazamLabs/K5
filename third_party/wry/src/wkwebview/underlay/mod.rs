@@ -32,17 +32,19 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
-use objc2::{msg_send, MainThreadMarker, Message};
+use objc2::{msg_send, ClassType, MainThreadMarker, Message};
 use objc2_app_kit::{
-  NSEvent, NSEventType, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowOrderingMode,
+  NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
+  NSWindowOrderingMode,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{ns_string, NSComparisonResult, NSPoint};
+use objc2_foundation::{ns_string, NSComparisonResult, NSPoint, NSProcessInfo};
 
 pub use logic::{Route, Shape};
-use logic::{Held, Latch, PageAt};
+use logic::{Front, Held, Latch, PageAt};
 
 /// One browser page in a window's set.
 pub struct PageSpec {
@@ -110,6 +112,10 @@ thread_local! {
   static DIRTY: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
   /// The before-commit run-loop observer is installed.
   static OBSERVER: Cell<bool> = const { Cell::new(false) };
+  /// See [`set_front_for_tests`].
+  static TEST_FRONT: Cell<Option<Front>> = const { Cell::new(None) };
+  /// The pointer-move watch is installed.
+  static WATCHING: Cell<bool> = const { Cell::new(false) };
   /// Bumped whenever the registered views change (the private hover route
   /// rescans its observer map only then).
   static REG_GEN: Cell<u64> = const { Cell::new(0) };
@@ -256,10 +262,10 @@ pub fn set_window(spec: WindowSpec) -> Result<(), String> {
     return Err("underlay: the UI view has no layer to mask".into());
   }
   let held = held_pages(&spec.pages, key);
-  let (old_hover, dropped) = WINS.with(|w| {
+  let (was, hover, dropped) = WINS.with(|w| {
     let mut w = w.borrow_mut();
     let prev = w.remove(&key);
-    let (latch, hover, old_pages) = match prev {
+    let (latch, was, old_pages) = match prev {
       Some(p) => (p.latch, p.hover_owner, p.pages),
       None => (Latch::default(), None, Vec::new()),
     };
@@ -268,21 +274,28 @@ pub fn set_window(spec: WindowSpec) -> Result<(), String> {
       old_pages.into_iter().map(|p| p.view).filter(|v| !still_here.contains(&ptr(&**v))).collect();
     // The hovered page left the set, went still or is hidden: the pointer is
     // K2's again (its hover and cursor must not stay dead).
-    let hover = logic::kept_hover(hover, ptr(&*spec.ui), &held);
+    let hover = logic::kept_hover(was, ptr(&*spec.ui), &held);
     w.insert(key, Win { ui: spec.ui, pages: spec.pages, claims: spec.claims, latch, hover_owner: hover, swallow_page_clicks: spec.swallow_page_clicks });
-    (hover, dropped)
+    (was, hover, dropped)
   });
   bump();
+  watch_moves();
+  // The page that lost the pointer, still in the set or not, hears of it.
+  if was != hover {
+    if let Some(v) = was.and_then(|o| dropped.iter().find(|v| ptr(&***v) == o).cloned().or_else(|| view_in(key, o))) {
+      send_exit(&v, None);
+    }
+  }
   // A page that left the set gets its pointer tracking back.
   for v in &dropped {
     ungate(v);
   }
-  rebuild_mask(key)?;
-  // Keep the gates in step with the owner we last saw.
-  if let Some(o) = old_hover {
-    apply_gates(key, o);
+  let mask = rebuild_mask(key);
+  // Keep the gates in step with the owner, whether or not the mask took.
+  if !ask_pointer(key) {
+    apply_owner_gates(key);
   }
-  Ok(())
+  mask
 }
 
 /// Drop a window's set: no mask, every tracking area back, stock routing.
@@ -563,7 +576,7 @@ pub(crate) fn route(view: &NSView, ev: &NSEvent, r: Route, hover: bool) -> Fwd {
     (0, 0)
   };
   let me = ptr(view);
-  let (target, hover_change) = WINS.with(|w| {
+  let (target, hover_own) = WINS.with(|w| {
     let mut w = w.borrow_mut();
     let Some(win) = w.get_mut(&key) else { return (None, None) };
     let ui = ptr(&*win.ui);
@@ -582,23 +595,134 @@ pub(crate) fn route(view: &NSView, ev: &NSEvent, r: Route, hover: bool) -> Fwd {
     } else {
       win.pages.iter().find(|p| ptr(&*p.view) == t).map(|p| p.view.clone())
     };
-    let change = if hover && win.hover_owner != Some(own) {
-      let prev = win.hover_owner.replace(own);
-      Some(prev)
-    } else {
-      None
-    };
-    (target, change.map(|prev| (prev, own)))
+    (target, hover.then_some(own))
   });
-  if let Some((prev, own)) = hover_change {
-    if let Some(prev) = prev {
-      send_exit(key, prev, ev);
-    }
-    apply_gates(key, own);
+  if let Some(own) = hover_own {
+    set_hover_owner(key, own, Some(ev));
   }
   match target {
     Some(v) => Fwd::To(v),
     None => Fwd::Super,
+  }
+}
+
+/// The pointer is over `own` now: on a change, one exit to the view that
+/// lost it, and the gates.
+fn set_hover_owner(key: usize, own: usize, ev: Option<&NSEvent>) {
+  let prev = WINS.with(|w| {
+    let mut w = w.borrow_mut();
+    let win = w.get_mut(&key)?;
+    (win.hover_owner != Some(own)).then(|| win.hover_owner.replace(own))
+  });
+  let Some(prev) = prev else { return };
+  if let Some(v) = prev.and_then(|p| view_in(key, p)) {
+    send_exit(&v, ev);
+  }
+  apply_owner_gates(key);
+}
+
+/// The gates for the owner as it is now (an exit may have changed it).
+fn apply_owner_gates(key: usize) {
+  if let Some(o) = WINS.with(|w| w.borrow().get(&key).and_then(|win| win.hover_owner)) {
+    apply_gates(key, o);
+  }
+}
+
+/// The set or a page's visibility changed and K2 has the pointer: ask where
+/// it rests, so a page that is live again under it has it back without a
+/// move. Only when the pointer really is over this window: a covered or
+/// background one gets no moves that would correct it. True when a page
+/// took it.
+fn ask_pointer(key: usize) -> bool {
+  let own = WINS.with(|w| {
+    let w = w.borrow();
+    let win = w.get(&key)?;
+    if win.hover_owner != Some(ptr(&*win.ui)) {
+      return None;
+    }
+    let wp = win.ui.window()?.mouseLocationOutsideOfEventStream();
+    owner_in(win, key, wp)
+  });
+  let Some(own) = own else { return false };
+  if !front(key).is_some_and(Front::under_pointer) {
+    return false;
+  }
+  set_hover_owner(key, own, None);
+  true
+}
+
+fn front(key: usize) -> Option<Front> {
+  if let Some(f) = TEST_FRONT.with(|c| c.get()) {
+    return Some(f);
+  }
+  let mtm = MainThreadMarker::new()?;
+  let ui = WINS.with(|w| w.borrow().get(&key).map(|win| win.ui.clone()))?;
+  let w = ui.window()?;
+  Some(Front {
+    visible: w.isVisible(),
+    active: NSApplication::sharedApplication(mtm).isActive(),
+    topmost: NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(NSEvent::mouseLocation(), 0, mtm) == w.windowNumber(),
+  })
+}
+
+/// Tests only: answer the [`Front`] question for a window that is never
+/// shown. `None`: ask AppKit, as always outside tests.
+#[doc(hidden)]
+pub fn set_front_for_tests(f: Option<Front>) {
+  TEST_FRONT.with(|c| c.set(f));
+}
+
+/// A registered view of the window, by pointer.
+fn view_in(key: usize, view: usize) -> Option<Retained<NSView>> {
+  WINS.with(|w| {
+    let w = w.borrow();
+    let win = w.get(&key)?;
+    std::iter::once(&win.ui).chain(win.pages.iter().map(|p| &p.view)).find(|v| ptr(&***v) == view).cloned()
+  })
+}
+
+/// See every pointer move of this app before AppKit hands it out, and keep
+/// the owner. `mouseMoved:` alone isn't enough: WebKit's areas report to
+/// WebKit's own observer, so the views hear of a move only while one of them
+/// is the first responder. With the keyboard elsewhere (the focused page was
+/// hidden or closed) a pointer leaving a page would leave the UI view
+/// lifted. The event always goes on unchanged.
+fn watch_moves() {
+  if WATCHING.with(|c| c.replace(true)) {
+    return;
+  }
+  let block = RcBlock::new(|ev: NonNull<NSEvent>| -> *mut NSEvent {
+    // SAFETY: AppKit passes a live event, on the main thread.
+    pointer_moved(unsafe { ev.as_ref() });
+    ev.as_ptr()
+  });
+  let mask = NSEventMask::MouseMoved;
+  // SAFETY: the documented signature; AppKit copies the block.
+  let monitor: Option<Retained<AnyObject>> =
+    unsafe { msg_send![NSEvent::class(), addLocalMonitorForEventsMatchingMask: mask, handler: &*block] };
+  match monitor {
+    // Kept for the life of the process (one per app).
+    Some(m) => std::mem::forget(m),
+    None => WATCHING.with(|c| c.set(false)),
+  }
+}
+
+fn pointer_moved(ev: &NSEvent) {
+  let Some(mtm) = MainThreadMarker::new() else { return };
+  // An event without a window has no page under it.
+  let Some(key) = ev.window(mtm).map(|w| Retained::as_ptr(&w) as usize) else { return };
+  let own = WINS.with(|w| {
+    let w = w.borrow();
+    let win = w.get(&key)?;
+    let ui = ptr(&*win.ui);
+    // No pages and nothing to give back: the common case, done here.
+    if win.pages.is_empty() && win.hover_owner == Some(ui) {
+      return None;
+    }
+    Some(owner_in(win, key, ev.locationInWindow()).unwrap_or(ui))
+  });
+  if let Some(own) = own {
+    set_hover_owner(key, own, Some(ev));
   }
 }
 
@@ -800,17 +924,15 @@ pub(crate) fn tracking_areas_updated(v: &NSView) {
 /// One mouse-exit, far outside, to the view that lost the pointer: sent to
 /// its tracking areas' owners the way AppKit sends a real one, so its page
 /// drops its hover state and cursor.
-fn send_exit(key: usize, prev: usize, src: &NSEvent) {
-  let Some(view) = WINS.with(|w| {
-    w.borrow().get(&key).and_then(|win| {
-      if ptr(&*win.ui) == prev {
-        Some(win.ui.clone())
-      } else {
-        win.pages.iter().find(|p| ptr(&*p.view) == prev).map(|p| p.view.clone())
-      }
-    })
-  }) else {
-    return;
+fn send_exit(view: &NSView, src: Option<&NSEvent>) {
+  let (flags, time, number) = match src {
+    Some(e) => (e.modifierFlags(), e.timestamp(), e.windowNumber()),
+    // No event behind it: the set changed or the view hid.
+    None => (
+      NSEventModifierFlags::empty(),
+      NSProcessInfo::processInfo().systemUptime(),
+      view.window().map_or(0, |w| w.windowNumber()),
+    ),
   };
   // Areas on the view, or kept aside while it was lifted.
   let mut areas: Vec<Retained<NSTrackingArea>> = {
@@ -818,7 +940,7 @@ fn send_exit(key: usize, prev: usize, src: &NSEvent) {
     (0..a.count()).map(|i| a.objectAtIndex(i)).collect()
   };
   GATED.with(|g| {
-    if let Some(e) = g.borrow().get(&prev) {
+    if let Some(e) = g.borrow().get(&ptr(view)) {
       areas.extend(e.objs.values().cloned());
     }
   });
@@ -835,9 +957,9 @@ fn send_exit(key: usize, prev: usize, src: &NSEvent) {
       NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
         NSEventType::MouseExited,
         NSPoint::new(-32000.0, -32000.0),
-        src.modifierFlags(),
-        src.timestamp(),
-        src.windowNumber(),
+        flags,
+        time,
+        number,
         None,
         0,
         Retained::as_ptr(&area) as isize,
@@ -1268,28 +1390,38 @@ pub(crate) fn frame_changed(view: &NSView) {
 
 /// `setHidden:` on any WryWebView, after super: the mask follows, and a page
 /// that hid while it owned the pointer gives it back to K2 (a hidden view
-/// gets no moves, so nothing else would). Hide and set may come in either
-/// order.
+/// gets no moves, so nothing else would). A page shown under a resting
+/// pointer takes it. Hide and set may come in either order.
 pub(crate) fn hidden_changed(view: &NSView) {
   frame_changed(view);
   let Some(key) = window_key(view) else { return };
   let me = ptr(view);
-  let back = WINS.with(|w| {
-    let mut w = w.borrow_mut();
-    let win = w.get_mut(&key)?;
-    if win.hover_owner != Some(me) {
-      return None;
+  let Some((live, was)) = WINS.with(|w| {
+    let w = w.borrow();
+    let win = w.get(&key)?;
+    win.pages.iter().find(|p| ptr(&*p.view) == me).map(|p| (p.live, win.hover_owner))
+  }) else {
+    return;
+  };
+  if was == Some(me) {
+    // Read before the borrow below: these are AppKit calls.
+    let held = [Held { id: me, live, shown: shown_in(view, key) }];
+    let lost = WINS.with(|w| {
+      let mut w = w.borrow_mut();
+      let win = w.get_mut(&key)?;
+      if win.hover_owner != Some(me) {
+        return None;
+      }
+      win.hover_owner = logic::kept_hover(win.hover_owner, ptr(&*win.ui), &held);
+      Some(win.hover_owner != Some(me))
+    });
+    if lost != Some(true) {
+      return;
     }
-    let kept = logic::kept_hover(win.hover_owner, ptr(&*win.ui), &held_pages(&win.pages, key));
-    if kept == win.hover_owner {
-      return None;
-    }
-    win.hover_owner = kept;
-    kept
-  });
-  if let Some(ui) = back {
-    apply_gates(key, ui);
+    send_exit(view, None);
+    apply_owner_gates(key);
   }
+  ask_pointer(key);
 }
 
 #[repr(C)]

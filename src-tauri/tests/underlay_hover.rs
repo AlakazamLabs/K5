@@ -3,7 +3,7 @@
 //!
 //! Real AppKit views and WebKit's own pointer areas: one window that is
 //! never shown, a UI webview and a browser page below it. The moves are
-//! event objects handed to the view, so the machine's pointer, keyboard and
+//! event objects handed to the view or to the app's own dispatch, so the machine's pointer, keyboard and
 //! front app stay as they are. "The UI view has the pointer" is read off
 //! its tracking areas: WebKit's are on the view, or lifted by the gate.
 //!
@@ -22,18 +22,21 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::cell::Cell;
     use std::ffi::c_void;
     use std::ptr::NonNull;
 
     use objc2::rc::Retained;
-    use objc2::{msg_send, MainThreadMarker, MainThreadOnly};
+    use objc2::runtime::NSObject;
+    use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType,
-        NSView, NSWindow, NSWindowStyleMask,
+        NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use wry::dpi::{LogicalPosition, LogicalSize};
     use wry::raw_window_handle::{AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
+    use wry::underlay::logic::Front;
     use wry::underlay::{self, PageSpec, Shape, WindowSpec};
     use wry::{Rect, WebView, WebViewBuilder, WebViewExtMacOS};
 
@@ -42,6 +45,8 @@ mod mac {
     /// The page, top-left UI px: the sidebar's 200 px stay free on the left.
     const PAGE: (f64, f64, f64, f64) = (200.0, 0.0, 600.0, 600.0);
 
+    const IN_FRONT: Front = Front { visible: true, active: true, topmost: true };
+
     struct Content(Retained<NSView>);
 
     impl HasWindowHandle for Content {
@@ -49,6 +54,42 @@ mod mac {
             let view = NonNull::from(&*self.0).cast::<c_void>();
             // SAFETY: the view lives as long as self.
             Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::AppKit(AppKitWindowHandle::new(view))) })
+        }
+    }
+
+    define_class!(
+        /// Counts the pointer exits its area's view is sent. Not one of
+        /// WebKit's, so the gate leaves its area alone.
+        #[unsafe(super(NSObject))]
+        #[name = "UnderlayHoverTestExits"]
+        #[ivars = Cell<usize>]
+        struct Exits;
+
+        impl Exits {
+            #[unsafe(method(mouseExited:))]
+            fn mouse_exited(&self, _event: &NSEvent) {
+                self.ivars().set(self.ivars().get() + 1);
+            }
+        }
+    );
+
+    impl Exits {
+        fn watch(view: &NSView) -> Retained<Exits> {
+            let this = Exits::alloc().set_ivars(Cell::new(0));
+            // SAFETY: NSObject's init; the area doesn't retain its owner,
+            // which the rig keeps as long as the view.
+            unsafe {
+                let this: Retained<Exits> = msg_send![super(this), init];
+                let area = NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    view.bounds(),
+                    NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveInKeyWindow,
+                    Some(&this),
+                    None,
+                );
+                view.addTrackingArea(&area);
+                this
+            }
         }
     }
 
@@ -61,6 +102,7 @@ mod mac {
         window: Retained<NSWindow>,
         ui: Retained<NSView>,
         page: Retained<NSView>,
+        page_exits: Retained<Exits>,
         _webviews: (WebView, WebView),
     }
 
@@ -91,7 +133,8 @@ mod mac {
                 .expect("the page webview");
             let (ui, page) = (view_of(&ui_web), view_of(&page_web));
             underlay::order(&ui, std::slice::from_ref(&page), true).expect("the page goes below the UI view");
-            Rig { window, ui, page, _webviews: (ui_web, page_web) }
+            let page_exits = Exits::watch(&page);
+            Rig { window, ui, page, page_exits, _webviews: (ui_web, page_web) }
         }
 
         /// The set K5 sends: the page live, still, or not in it.
@@ -134,6 +177,33 @@ mod mac {
             assert_eq!((pointer_areas(&self.ui), pointer_areas(&self.page) > 0), (0, true), "the page owns the pointer");
         }
 
+        /// Put the (never shown) window so that the machine's pointer, where
+        /// it rests, is over this x of it.
+        fn rest_at(&self, x: f64) {
+            let p = NSEvent::mouseLocation();
+            self.window.setFrameOrigin(NSPoint::new(p.x - x, p.y - H / 2.0));
+            let at = self.window.mouseLocationOutsideOfEventStream();
+            assert!((at.x - x).abs() < 1.0 && (at.y - H / 2.0).abs() < 1.0, "the pointer rests at {at:?}, not at x {x}");
+        }
+
+        /// The page gets exactly one exit out of `f`.
+        fn one_exit(&self, why: &str, f: impl FnOnce()) {
+            self.pointer_on_page();
+            let before = self.page_exits.ivars().get();
+            f();
+            assert_eq!(self.page_exits.ivars().get() - before, 1, "{why}: one exit to the page that lost the pointer");
+        }
+
+        /// A move as AppKit hands it out: through the app and the window,
+        /// so only the first responder's view hears of it.
+        fn app_moved(&self, x: f64) {
+            NSApplication::sharedApplication(self.window.mtm()).sendEvent(&self.moved(x));
+        }
+
+        fn first_responder(&self) -> String {
+            self.window.firstResponder().map_or_else(|| "none".into(), |r| r.class().name().to_string_lossy().into_owned())
+        }
+
         fn ui_has_the_pointer(&self, why: &str) {
             assert!(pointer_areas(&self.ui) > 0, "{why}: the UI view must have WebKit's pointer areas back");
         }
@@ -154,15 +224,22 @@ mod mac {
             .count()
     }
 
+    fn area_owners(v: &NSView) -> String {
+        let areas = v.trackingAreas();
+        let name = |i| areas.objectAtIndex(i).owner().map_or_else(|| "none".into(), |o| o.class().name().to_string_lossy().into_owned());
+        (0..areas.count()).map(name).collect::<Vec<String>>().join(", ")
+    }
+
     pub fn main() {
         let mtm = MainThreadMarker::new().expect("main() is the main thread");
         // No Dock icon, never frontmost: building a webview asks to activate.
         NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
         let r = Rig::new(mtm);
         assert!(pointer_areas(&r.ui) > 0, "WebKit has pointer areas on the UI view to begin with");
+        println!("underlay_hover: areas on the UI view report to {}", area_owners(&r.ui));
 
         type Case = (&'static str, fn(&Rig));
-        let cases: [Case; 7] = [
+        let cases: [Case; 12] = [
             ("a live page keeps the pointer over a new set", |r| {
                 r.set(Some(true));
                 assert_eq!(pointer_areas(&r.ui), 0, "nothing changed: still the page's");
@@ -197,11 +274,77 @@ mod mac {
                 r.page.setHidden(true);
                 r.pointer_on_page();
             }),
+            ("the pointer leaves a live page while no view has the keyboard, and comes back", |r| {
+                assert!(r.window.makeFirstResponder(None), "the window takes the keyboard");
+                r.app_moved(PAGE.0 / 2.0);
+                r.ui_has_the_pointer("off the page");
+                r.app_moved(PAGE.0 + 100.0);
+                assert_eq!(pointer_areas(&r.ui), 0, "back on the page");
+            }),
+            ("the page with the keyboard hides, shows again, and the pointer comes and goes", |r| {
+                assert!(r.window.makeFirstResponder(Some(&r.page)), "the page takes the keyboard");
+                r.set(Some(false));
+                r.page.setHidden(true);
+                println!("underlay_hover: the focused page hid; the keyboard is with {}", r.first_responder());
+                r.page.setHidden(false);
+                r.set(Some(true));
+                r.app_moved(PAGE.0 + 100.0);
+                assert_eq!(pointer_areas(&r.ui), 0, "on the page again");
+                r.app_moved(PAGE.0 / 2.0);
+                r.ui_has_the_pointer("off the page");
+            }),
+            ("the page that loses the pointer hears of it once", |r| {
+                r.one_exit("still, then hidden", || {
+                    r.set(Some(false));
+                    r.page.setHidden(true);
+                });
+                r.one_exit("hidden, then still", || {
+                    r.page.setHidden(true);
+                    r.set(Some(false));
+                });
+                r.one_exit("out of the set", || r.set(None));
+            }),
+            ("live again under a resting pointer, no view with the keyboard", |r| {
+                assert!(r.window.makeFirstResponder(None), "the window takes the keyboard");
+                r.rest_at(PAGE.0 + 100.0);
+                underlay::set_front_for_tests(Some(IN_FRONT));
+                r.set(Some(false));
+                r.ui_has_the_pointer("still");
+                r.set(Some(true));
+                assert_eq!(pointer_areas(&r.ui), 0, "live again: the page's");
+                r.set(Some(false));
+                r.page.setHidden(true);
+                r.set(Some(true));
+                r.ui_has_the_pointer("live but hidden");
+                r.page.setHidden(false);
+                assert_eq!(pointer_areas(&r.ui), 0, "shown again: the page's");
+            }),
+            ("a window that isn't under the pointer keeps the app's hover over a new set", |r| {
+                r.rest_at(PAGE.0 + 100.0);
+                let behind = [
+                    // AppKit's own answer: this window is never shown.
+                    ("not shown", None),
+                    ("not visible", Some(Front { visible: false, ..IN_FRONT })),
+                    ("in a background app", Some(Front { active: false, ..IN_FRONT })),
+                    ("behind another window", Some(Front { topmost: false, ..IN_FRONT })),
+                ];
+                for (why, front) in behind {
+                    underlay::set_front_for_tests(front);
+                    r.set(Some(false));
+                    r.set(Some(true));
+                    r.ui_has_the_pointer(why);
+                    r.page.setHidden(true);
+                    r.page.setHidden(false);
+                    r.ui_has_the_pointer(why);
+                }
+            }),
         ];
         // Every case runs, so one run shows all that fail.
         let mut failed = 0;
         for (name, case) in cases {
             let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                underlay::set_front_for_tests(None);
+                r.rest_at(PAGE.0 / 2.0);
                 r.pointer_on_page();
                 case(&r);
             }))

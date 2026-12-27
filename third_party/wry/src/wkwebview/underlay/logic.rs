@@ -191,6 +191,23 @@ pub fn kept_hover<Id: Copy + PartialEq>(owner: Option<Id>, ui: Id, pages: &[Held
   owner.map(|o| if pages.iter().any(|p| p.id == o && p.live && p.shown) { o } else { ui })
 }
 
+/// Is a window the one a resting pointer is over? Its position alone also
+/// fits a window behind another one, or one that isn't on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Front {
+  pub visible: bool,
+  /// The app is active: a background app's windows get no moves.
+  pub active: bool,
+  /// The window is the topmost one at the pointer.
+  pub topmost: bool,
+}
+
+impl Front {
+  pub fn under_pointer(self) -> bool {
+    self.visible && self.active && self.topmost
+  }
+}
+
 /// NSTrackingAreaOptions bits the hover gate reads.
 pub const TA_ENTERED_EXITED: usize = 0x01;
 pub const TA_MOVED: usize = 0x02;
@@ -451,6 +468,15 @@ mod tests {
     assert_eq!(kept_hover(o, UI, &[held(1, false, false)]), Some(UI));
     // Live and shown again: K2's until the pointer moves onto the page.
     assert_eq!(kept_hover(o, UI, &[held(1, true, true)]), Some(UI));
+  }
+
+  #[test]
+  fn only_a_visible_topmost_window_of_the_active_app_is_under_the_pointer() {
+    let all = Front { visible: true, active: true, topmost: true };
+    assert!(all.under_pointer());
+    assert!(!Front { visible: false, ..all }.under_pointer());
+    assert!(!Front { active: false, ..all }.under_pointer());
+    assert!(!Front { topmost: false, ..all }.under_pointer());
   }
 
   #[test]
