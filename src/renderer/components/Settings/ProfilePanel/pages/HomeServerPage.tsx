@@ -39,7 +39,7 @@ export default function HomeServerPage(): React.JSX.Element {
   })
 
   return (
-    <div className="w-full max-w-[52rem] space-y-6 pb-6" data-testid="home-server">
+    <div className="w-full max-w-[var(--settings-page-max,52rem)] space-y-6 pb-6" data-testid="home-server">
       <header className="min-w-0">
         <h2 className="type-title text-[var(--color-text-primary)]">Home Server</h2>
         <p className={SETTING_ROW_HINT}>

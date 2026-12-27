@@ -82,7 +82,7 @@ export const ZEN_GARDENS_MANIFEST: SettingEntry[] = [
 const COLUMNS = 'flex h-full min-h-0'
 const LIST_COLUMN = 'flex-1 min-w-0 overflow-y-auto p-6 pr-3 [scrollbar-gutter:stable]'
 const ADVANCED_COLUMN =
-  'flex-1 min-w-0 overflow-y-auto border-l border-[var(--color-border)] p-6 pl-6 pr-3 [scrollbar-gutter:stable]'
+  'pane-edge-scroll flex-1 min-w-0 overflow-y-auto border-l border-[var(--color-border)] p-6 pl-6 pr-3 [scrollbar-gutter:stable]'
 
 /** A Garden's name: reads as plain text, edits in place (border on hover/focus). */
 const NAME_INPUT =
@@ -600,8 +600,8 @@ export function ZenGardensSection(): React.JSX.Element {
   if (!hasData || !st.setUp) {
     const words = st.failure ? zenGardensLoadWords(st.failure) : null
     return (
-      <div className="h-full min-h-0 overflow-y-auto p-6 [scrollbar-gutter:stable]" data-zen-gardens-section="">
-        <div className="w-full max-w-[52rem] space-y-6 pb-6">
+      <div className="pane-edge-scroll h-full min-h-0 overflow-y-auto p-6 [scrollbar-gutter:stable]" data-zen-gardens-section="">
+        <div className="w-full max-w-[var(--settings-page-max,52rem)] space-y-6 pb-6">
           <header className="min-w-0">
             <h2 className="type-title text-[var(--color-text-primary)]">Gardens</h2>
             <p className={SETTING_ROW_HINT}>{GARDENS_LEAD}</p>

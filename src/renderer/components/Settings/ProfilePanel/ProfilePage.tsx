@@ -147,7 +147,7 @@ export default function ProfilePage(): React.JSX.Element {
   return (
     <div className="flex flex-col h-full min-h-0 overflow-hidden" data-testid="profile-panel-server-profiles">
       <header className="flex-shrink-0 pl-6 pr-12 pt-6 pb-4 border-b border-[var(--color-border)]">
-        <div className="min-w-0 max-w-[52rem] flex items-start justify-between gap-4">
+        <div className="min-w-0 max-w-[var(--settings-page-max,52rem)] flex items-start justify-between gap-4">
           <div className="min-w-0">
             <h2 className="type-title text-[var(--color-text-primary)]">Server Profiles</h2>
             <p className={SETTING_ROW_HINT}>
@@ -179,7 +179,7 @@ export default function ProfilePage(): React.JSX.Element {
         </div>
       </header>
       <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
-        <div className="max-w-[52rem] space-y-6">
+        <div className="max-w-[var(--settings-page-max,52rem)] space-y-6">
           {report && report.length > 0 ? (
             <Callout
               tone={report.every((o) => o.kind === 'written') ? 'ok' : 'warn'}

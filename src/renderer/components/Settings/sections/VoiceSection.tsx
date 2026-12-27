@@ -55,7 +55,7 @@ export function VoiceSection(): React.JSX.Element {
   const web = isWebClient()
 
   return (
-    <div data-testid="voice-section" className="w-full max-w-[52rem] space-y-6 pb-6">
+    <div data-testid="voice-section" className="w-full max-w-[var(--settings-page-max,52rem)] space-y-6 pb-6">
       <header className="min-w-0">
         <h2 className="type-title text-[var(--color-text-primary)]">Voice</h2>
         <p className={SETTING_ROW_HINT}>How your microphone sounds in calls from this computer.</p>

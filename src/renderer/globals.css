@@ -1181,6 +1181,41 @@ html[data-style="glass"][data-palette="veil"] [data-chrome="bar"] :is(.hover\:bg
   background-clip: padding-box;
 }
 
+/* The profile panel's scrollers at its right edge (a page's own, a split
+   page's right side): their bar begins below the panel's corner ×, never under
+   it. The × stands 8px in from the panel's edge and is 24px high; the page sits
+   --gap-pane in, so the track starts 36px below the panel's edge, the × and 4px.
+   Only where bars always show (data-bars-take-room): a bar that shows only while
+   scrolling stays the system's, and drawing it here would keep it shown. The
+   thumb is the theme's, as everywhere else (the html rule above); what is inside
+   keeps that rule. Elsewhere the class does nothing. */
+:where(html[data-bars-take-room] [data-profile-panel-layer][role="dialog"] .pane-edge-scroll) {
+  scrollbar-color: auto;
+}
+:where(html[data-bars-take-room] [data-profile-panel-layer][role="dialog"] .pane-edge-scroll > *) {
+  scrollbar-color: var(--color-scrollbar-thumb-strong) transparent;
+}
+html[data-bars-take-room] [data-profile-panel-layer][role="dialog"] .pane-edge-scroll::-webkit-scrollbar {
+  width: 11px;
+}
+html[data-bars-take-room] [data-profile-panel-layer][role="dialog"] .pane-edge-scroll::-webkit-scrollbar-track {
+  background: transparent;
+  margin-top: calc(36px - var(--gap-pane, 0px));
+}
+html[data-bars-take-room] [data-profile-panel-layer][role="dialog"] .pane-edge-scroll::-webkit-scrollbar-thumb {
+  background: var(--color-scrollbar-thumb-strong);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+}
+html[data-bars-take-room] [data-profile-panel-layer][role="dialog"] .pane-edge-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--color-scrollbar-thumb-strong-hover);
+  background-clip: padding-box;
+}
+html[data-bars-take-room] [data-profile-panel-layer][role="dialog"] .pane-edge-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 /* ── Shiki code highlighting ────────────────────────────────────────── */
 
 .code-highlighted pre {

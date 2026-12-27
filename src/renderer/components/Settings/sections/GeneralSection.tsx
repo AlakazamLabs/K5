@@ -206,7 +206,7 @@ function CalloutLines({ title, detail }: { title: React.ReactNode; detail?: Reac
 // under it, the tab strip, then card groups of rows at one content width.
 // Connected to another server, the Connected server card sits in a second
 // column beside the tab's cards, under the same title and tabs.
-const CONTENT_WIDTH = 'max-w-[52rem]'
+const CONTENT_WIDTH = 'max-w-[var(--settings-page-max,52rem)]'
 
 export function GeneralSection(): React.JSX.Element {
   const generalSubTab = useSettingsStore((s) => s.generalSubTab)

@@ -688,7 +688,8 @@ describe('Settings → Gardens: the section', () => {
     expect(page.className).toBe(LLMS_ROW)
     const left = document.querySelector('[data-zen-gardens-list-column]') as HTMLElement
     expect(left.className).toBe(LLMS_LEFT)
-    expect(adv.className).toBe(LLMS_RIGHT)
+    // Plus, at the profile panel's right edge, the mark that starts its bar below the × (globals.css).
+    expect(adv.className).toBe(`pane-edge-scroll ${LLMS_RIGHT}`)
     expect([...page.children]).toEqual([left, adv])
     expect(left.querySelector('h2')?.textContent).toBe('Gardens')
     expect(left.contains(list)).toBe(true)

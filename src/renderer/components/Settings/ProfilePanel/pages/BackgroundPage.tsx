@@ -9,7 +9,7 @@ export const BACKGROUND_HINT = 'Your own server keeps running after you quit, so
 
 export default function BackgroundPage(): React.JSX.Element {
   return (
-    <div className="w-full max-w-[52rem] space-y-6 pb-6" data-testid="panel-background">
+    <div className="w-full max-w-[var(--settings-page-max,52rem)] space-y-6 pb-6" data-testid="panel-background">
       <header className="min-w-0">
         <h2 className="type-title text-[var(--color-text-primary)]">Background</h2>
         <p className={SETTING_ROW_HINT}>{BACKGROUND_HINT}</p>

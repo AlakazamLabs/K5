@@ -64,7 +64,7 @@ const PLATFORM_LABEL: Record<string, string> = {
   web: 'Browser',
 }
 
-const PAGE = 'w-full max-w-[52rem] space-y-6 pb-6'
+const PAGE = 'w-full max-w-[var(--settings-page-max,52rem)] space-y-6 pb-6'
 
 function ago(ms: number | null, now: number): string {
   if (ms === null) return 'never synced'

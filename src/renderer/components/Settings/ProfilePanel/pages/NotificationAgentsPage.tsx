@@ -37,7 +37,7 @@ export function NotificationAgentsPage({
   useEffect(() => back.current?.focus(), [])
 
   return (
-    <div className="w-full max-w-[52rem] space-y-6 pb-6" data-testid="notify-agents-page">
+    <div className="w-full max-w-[var(--settings-page-max,52rem)] space-y-6 pb-6" data-testid="notify-agents-page">
       <header className="min-w-0">
         {/* Its chevron lines up with the title under it. */}
         <div className="-ml-2">

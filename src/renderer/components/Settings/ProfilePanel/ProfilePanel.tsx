@@ -19,7 +19,6 @@
 //   Esc goes back to the list first.
 
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useScrollBarWidth } from '@/hooks/useScrollBarWidth'
 import { createPortal } from 'react-dom'
 import { DialogCloseButton, DialogScrim, Surface, useDialogCancel } from '@/components/ui'
 import { floatMaterial } from '@/components/ui/float-material'
@@ -178,8 +177,8 @@ export default function ProfilePanel({
   }, [topLayer])
 
   const narrow = drill.narrow
-  const barWidth = useScrollBarWidth()
-  // Wide: centred, up to 1040 × 704. Narrow: the window under the top bar.
+  // Wide: centred, up to 1120 × 704 (three palette tiles in a row on Themes,
+  // with a scroll bar shown). Narrow: the window under the top bar.
   const box: React.CSSProperties = narrow
     ? {
         top: `calc(${TOPBAR_HEIGHT_CSS} + var(--inset-window) + var(--gap-pane))`,
@@ -192,7 +191,7 @@ export default function ProfilePanel({
         left: '50%',
         transform: 'translate(-50%, -50%)',
         // In the window at any app zoom (globals.css --k2-vw / --k2-vh).
-        width: 'min(1040px, calc(var(--k2-vw) - 64px))',
+        width: 'min(1120px, calc(var(--k2-vw) - 64px))',
         height: 'min(704px, calc(var(--k2-vh) - 64px))',
       }
 
@@ -222,6 +221,9 @@ export default function ProfilePanel({
           overflow: 'hidden',
           // Glass sets the nav tile on the panel's own ground; 0 in Terminal.
           padding: 'var(--gap-pane)',
+          // A page's width here (52rem elsewhere in Settings): at 1120 it fills
+          // the pane with the same room on both sides.
+          ['--settings-page-max' as string]: '56rem',
         }}
         {...cancel}
       >
@@ -300,8 +302,8 @@ export default function ProfilePanel({
           placement="corner"
           onClick={onClose}
           data-testid="profile-panel-close"
-          // Wide: a page scrolls at the panel's right edge, so beside its bar.
-          style={barWidth > 0 && !narrow ? { right: `calc(max(0.5rem, var(--gap-pane) + 0.25rem) + ${barWidth}px)` } : undefined}
+          // Always in the corner: a page's bar at the right edge begins below
+          // it (globals.css, .pane-edge-scroll), so the two never meet.
         />
       </Surface>
       {search.node}
@@ -321,8 +323,8 @@ function PageBody({ page }: { page: ProfilePanelPage }): React.JSX.Element {
   )
   if (page.layout === 'fill') return <div className="h-full min-h-0 flex flex-col">{body}</div>
   return (
-    <div className="h-full min-h-0 overflow-y-auto p-6">
-      <div className="max-w-[52rem]">{body}</div>
+    <div className="pane-edge-scroll h-full min-h-0 overflow-y-auto p-6">
+      <div className="max-w-[var(--settings-page-max,52rem)]">{body}</div>
     </div>
   )
 }

@@ -165,7 +165,7 @@ export function KeybindingsSection(): React.JSX.Element {
   const altNumberKey = mac ? '⌥⌘ 1–9' : 'Ctrl+Alt+1–9'
 
   return (
-    <div className="w-full max-w-[52rem] space-y-6 pb-6" data-testid="keybindings-page">
+    <div className="w-full max-w-[var(--settings-page-max,52rem)] space-y-6 pb-6" data-testid="keybindings-page">
       <header className="min-w-0">
         <h2 className="type-title text-[var(--color-text-primary)]">Key Bindings</h2>
         <p className={SETTING_ROW_HINT}>

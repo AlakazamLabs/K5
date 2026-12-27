@@ -22,7 +22,7 @@ export default function AgentsViewPage(): React.JSX.Element {
   const localOnly = useAgentsViewStore((s) => s.localOnly)
   const setTiles = useAgentsViewStore((s) => s.setTiles)
   return (
-    <div className="w-full max-w-[52rem] space-y-6 pb-6" data-testid="panel-agents-view">
+    <div className="w-full max-w-[var(--settings-page-max,52rem)] space-y-6 pb-6" data-testid="panel-agents-view">
       <header className="min-w-0">
         <h2 className="type-title text-[var(--color-text-primary)]">Sidebar</h2>
         <p className={SETTING_ROW_HINT}>How your agents show in the sidebar, in Home and on each server.</p>
