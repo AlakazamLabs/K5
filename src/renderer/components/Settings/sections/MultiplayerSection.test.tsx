@@ -556,6 +556,23 @@ describe('Settings → Multiplayer: Board', () => {
     expect(body()).toEqual({ multiplayerCores: { board: false } })
   })
 
+  it('guard: a server that gives Board an empty list of types: one switch for the board, and never "board" in the types it writes', async () => {
+    h.cores = board({ types: [] }, { boardFilePreview: true })
+    await mount(1)
+    expect(screen.queryByRole('button', { name: 'Board' })).toBeNull()
+    fireEvent.click(sw('Board'))
+    await waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(body()).toEqual({ multiplayerCores: { board: false } })
+    await waitFor(() => expect(sw('Board').disabled).toBe(false))
+    h.cores = board({ on: false, types: [] }, { boardFilePreview: true })
+    act(() => events.handlers.forEach((fn) => fn({ kind: 'doc_cores_changed' })))
+    await waitFor(() => expect(sw('Board').getAttribute('aria-checked')).toBe('false'))
+    fireEvent.click(sw('Board'))
+    await waitFor(() => expect(h.posts).toHaveLength(2))
+    expect(body()).toEqual({ multiplayerCores: { board: true } })
+    expect(JSON.stringify(h.posts)).not.toContain('multiplayerTypesOff')
+  })
+
   it('guard: turning it off while boards are open asks', async () => {
     h.cores = board({ open: { files: 1, participants: 1, paths: ['a.k5board'] } })
     await mount(1)
