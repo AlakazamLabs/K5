@@ -20,6 +20,7 @@ import { useTabsStore } from '@/stores/tabs'
 import { renderInPrimaryRoom } from '@/test-utils/primary-room'
 import { closePlusMenu } from './plus-menu-open'
 import { AGENT_MAKERS } from './plus-menu-model'
+import { fadeListEdges, frameLift, restingSize } from './PlusMenuPanel'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({
@@ -310,7 +311,7 @@ describe('the + panel: look', () => {
 })
 
 describe('the + panel: room', () => {
-  it('guard: the size it opened with is held while typing, and let go and re-fitted when the app zoom changes', async () => {
+  it('guard: at rest nothing is held; typing holds the resting size as a floor (it may grow, never shrink); a zoom change reads it again', async () => {
     let width = 640
     const real = Element.prototype.getBoundingClientRect
     const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
@@ -319,21 +320,86 @@ describe('the + panel: room', () => {
     })
     try {
       await open()
-      expect(panel()!.style.width).toBe('640px')
+      // At rest the panel follows what's in it: no fixed width, no floor.
+      expect(panel()!.style.width).toBe('')
+      expect(panel()!.style.minWidth).toBe('')
+      expect(panel()!.hasAttribute('data-plus-held')).toBe(false)
       width = 200
       await type('py')
-      expect(panel()!.style.width).toBe('640px')
+      // Typing: the resting size (640) is the floor; the width itself stays free, so wider content still fits.
+      expect(panel()!.hasAttribute('data-plus-held')).toBe(true)
+      expect(panel()!.style.minWidth).toBe('640px')
+      expect(panel()!.style.width).toBe('')
       await type('')
-      // The zoom changes (it lives in <html>'s style): the held size goes, and the panel is measured again.
+      expect(panel()!.style.minWidth).toBe('')
+      // The zoom changes (it lives in <html>'s style): the resting size is read again.
       width = 512
       await act(async () => {
         document.documentElement.style.setProperty('--k2-app-zoom', '1.25')
         await new Promise((r) => setTimeout(r, 0))
       })
-      document.documentElement.style.removeProperty('--k2-app-zoom')
-      expect(panel()!.style.width).toBe('512px')
+      await type('p')
+      expect(panel()!.style.minWidth).toBe('512px')
+      // A zoom change while typing keeps the held size: the narrow list on screen is never measured.
+      width = 200
+      await act(async () => {
+        document.documentElement.style.removeProperty('--k2-app-zoom')
+        await new Promise((r) => setTimeout(r, 0))
+      })
+      expect(panel()!.style.minWidth).toBe('512px')
     } finally {
       spy.mockRestore()
+    }
+  })
+
+  it('guard: opened upwards from the dock, the gap counts from the dock frame\'s top, not the button\'s', () => {
+    const nav = document.createElement('nav')
+    nav.setAttribute('data-desktop-dock', '')
+    const plus = document.createElement('button')
+    nav.appendChild(plus)
+    document.body.appendChild(nav)
+    const box = (top: number, height: number) => ({ x: 0, y: top, left: 0, top, right: 40, bottom: top + height, width: 40, height, toJSON: () => ({}) }) as DOMRect
+    vi.spyOn(nav, 'getBoundingClientRect').mockReturnValue(box(842, 52))
+    vi.spyOn(plus, 'getBoundingClientRect').mockReturnValue(box(848, 40))
+    try {
+      expect(frameLift(plus)).toBe(6)
+      const loose = document.createElement('button')
+      document.body.appendChild(loose)
+      expect(frameLift(loose)).toBe(0)
+      loose.remove()
+    } finally {
+      nav.remove()
+    }
+  })
+
+  it('guard: the list fades only at an edge with more beyond it, and not at all when it fits', () => {
+    const list = document.createElement('div')
+    const at = (scrollTop: number, clientHeight: number, scrollHeight: number): string | null => {
+      Object.defineProperty(list, 'clientHeight', { configurable: true, value: clientHeight })
+      Object.defineProperty(list, 'scrollHeight', { configurable: true, value: scrollHeight })
+      Object.defineProperty(list, 'scrollTop', { configurable: true, value: scrollTop })
+      fadeListEdges(list)
+      return list.getAttribute('data-plus-fade')
+    }
+    expect(at(0, 300, 300)).toBe('')
+    expect(at(0, 300, 900)).toBe('bottom')
+    expect(at(300, 300, 900)).toBe('top bottom')
+    expect(at(600, 300, 900)).toBe('top')
+    expect(at(0, 300, 300)).toBe('')
+  })
+
+  it('guard: the resting size is read without the open animation\'s scale', async () => {
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    el.style.scale = '0.96'
+    const spy = vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 635.52, bottom: 384, width: 635.52, height: 384, toJSON: () => ({}) } as DOMRect)
+    try {
+      const size = restingSize(el)
+      expect(Math.round(size.width)).toBe(662)
+      expect(Math.round(size.height)).toBe(400)
+    } finally {
+      spy.mockRestore()
+      el.remove()
     }
   })
 

@@ -18,7 +18,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import type { Room } from '@/stores/room'
 import type { AgentPreset } from '@/stores/presets'
 import { useAnchoredMenu, ANCHORED_MENU_MARGIN } from '@/hooks/useAnchoredMenu'
-import { clientRectToCss, cssViewport } from '@/lib/app-zoom'
+import { boxScale, cssViewport } from '@/lib/app-zoom'
 import { cachedChangesMenuState, probeChangesMenuState, type ChangesMenuState } from '@/stores/git-changes'
 import { floatMaterial, MENU_LIST, MENU_ROW } from '@/components/ui/float-material'
 import { BetaTag, Tag } from '@/components/ui/Tag'
@@ -229,13 +229,34 @@ function Row({
   )
 }
 
+/** A box from getBoundingClientRect in CSS px, as this engine reports boxes
+ *  (window px in Chromium and WebKit 26 and later, CSS px in WebKit 17 and 18). */
+function cssBox(el: Element): { top: number; bottom: number; width: number; height: number } {
+  const r = el.getBoundingClientRect()
+  const k = boxScale()
+  return { top: r.top / k, bottom: r.bottom / k, width: r.width / k, height: r.height / k }
+}
+
 /** The room the panel may use: the larger of the space below and above the
  *  +, and the window's width, in CSS px. */
+/** The frame the + stands in, when it has one (the Desktop dock): opened
+ *  upwards, the panel keeps its gap from the frame's top, not the button's. */
+function dockFrameOf(anchor: HTMLElement): Element | null {
+  return anchor.closest('[data-desktop-dock]')
+}
+
+/** How much higher the dock's frame reaches than its + (CSS px): added to the
+ *  gap when the panel opens upwards, so it stands clear of the frame. */
+export function frameLift(anchor: HTMLElement): number {
+  const frame = dockFrameOf(anchor)
+  return frame ? Math.max(0, cssBox(anchor).top - cssBox(frame).top) : 0
+}
+
 function roomFor(anchor: HTMLElement): { maxHeight: number; width: number } {
   const vp = cssViewport()
-  const r = clientRectToCss(anchor.getBoundingClientRect())
+  const r = cssBox(anchor)
   const below = vp.height - ANCHORED_MENU_MARGIN - (r.bottom + GAP)
-  const above = r.top - GAP - ANCHORED_MENU_MARGIN
+  const above = r.top - frameLift(anchor) - GAP - ANCHORED_MENU_MARGIN
   return { maxHeight: Math.max(120, Math.floor(Math.max(below, above))), width: vp.width }
 }
 
@@ -253,6 +274,55 @@ export function onZoomChange(fn: () => void): () => void {
   const mo = new MutationObserver(fn)
   mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
   return () => mo.disconnect()
+}
+
+/** How far the list fades at an edge with more beyond it (CSS px). */
+export const LIST_FADE_PX = 16
+
+/** The list's own fade: its content (not a band over it) fades out at an
+ *  edge where there is more to scroll to, so it works on every ground the
+ *  panel draws. Only while it can scroll; written straight to the element,
+ *  so a scroll renders nothing. */
+/** Under this much left to scroll (CSS px) an edge counts as reached: a
+ *  zoomed WebKit stops a list's scroll a fraction of a px short of its end. */
+const LIST_END_SLACK_PX = 2
+
+export function fadeListEdges(list: HTMLElement): void {
+  const room = list.scrollHeight - list.clientHeight
+  const top = room > LIST_END_SLACK_PX && list.scrollTop > LIST_END_SLACK_PX
+  const bottom = room > LIST_END_SLACK_PX && list.scrollTop < room - LIST_END_SLACK_PX
+  const mask =
+    top || bottom
+      ? `linear-gradient(to bottom, ${top ? 'transparent' : 'black'} 0, black ${top ? LIST_FADE_PX : 0}px, black calc(100% - ${bottom ? LIST_FADE_PX : 0}px), ${bottom ? 'transparent' : 'black'} 100%)`
+      : ''
+  const edges = `${top ? 'top' : ''}${top && bottom ? ' ' : ''}${bottom ? 'bottom' : ''}`
+  if ((list.getAttribute('data-plus-fade') ?? '') === edges && list.hasAttribute('data-plus-fade')) return
+  list.setAttribute('data-plus-fade', edges)
+  list.style.setProperty('mask-image', mask)
+  list.style.setProperty('-webkit-mask-image', mask)
+}
+
+/** A box's own size in CSS px: its rect, read with every scale on it or
+ *  above it in the same frame and taken out (Glass grows menus open from
+ *  0.96), through the app zoom. */
+export function restingSize(el: HTMLElement): { width: number; height: number } {
+  const r = cssBox(el)
+  let sx = 1
+  let sy = 1
+  for (let n: Element | null = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+    const cs = getComputedStyle(n)
+    if (cs.scale && cs.scale !== 'none') {
+      const [x, y] = cs.scale.split(/\s+/).map(Number)
+      if (x > 0) sx *= x
+      if ((y ?? x) > 0) sy *= y ?? x
+    }
+    if (cs.transform && cs.transform !== 'none' && typeof DOMMatrixReadOnly === 'function') {
+      const m = new DOMMatrixReadOnly(cs.transform)
+      sx *= Math.hypot(m.a, m.b) || 1
+      sy *= Math.hypot(m.c, m.d) || 1
+    }
+  }
+  return { width: r.width / sx, height: r.height / sy }
 }
 
 function stop(e: React.SyntheticEvent): void {
@@ -277,16 +347,21 @@ export function PlusMenuPanel({
   const uid = useId().replace(/[^A-Za-z0-9_-]/g, '')
   const searchRef = useRef<HTMLInputElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
   const [query, setQuery] = useState('')
   const [optionHeld, setOptionHeld] = useState(altAtOpen)
   const [changes, setChanges] = useState<ChangesMenuState>(() => cachedChangesMenuState(passOn.scope, target.cwd) ?? 'checking')
   const [space, setSpace] = useState(() => roomFor(anchor))
-  /** The size it opened with, held while typing, making or failing, so the
-   *  panel and its search field stay still; let go when the window resizes
-   *  or the app zoom changes (re-fitted inside it). Opening upward (the dock)
-   *  the height is held too:
-   *  the panel stands on its bottom edge there. */
+  /** At rest nothing is held: the panel follows what's in it (late rows, the
+   *  people marks) up to the window's room. Its last resting size is kept,
+   *  and held as a floor only while something goes on (typing, Making…, a
+   *  failure or notice line, and at the dock Code unfolded), so the panel
+   *  and its search field stay still; it may still grow then, never shrink.
+   *  A resize or an app zoom change lets go and reads it again. Opening
+   *  upward (the dock) the height is held too: the panel stands on its
+   *  bottom edge there. */
   const [held, setHeld] = useState<{ width: number; height?: number } | null>(null)
+  const resting = useRef<{ width: number; height: number } | null>(null)
   const closed = useRef(false)
 
   const close = useCallback(() => {
@@ -301,7 +376,9 @@ export function PlusMenuPanel({
     close()
     if (!at || at === document.body || panelRef.current?.contains(at)) anchor.focus({ preventScroll: true })
   }, [close, anchor])
-  const menu = useAnchoredMenu<HTMLElement>({ open: true, onClose: closeByMenu, gap: GAP, width: 'min', minWidth: 0, estimatedHeight: 360, prefer })
+  // Opened upwards from the dock, the gap counts from the dock's frame.
+  const gap = prefer === 'up' ? GAP + frameLift(anchor) : GAP
+  const menu = useAnchoredMenu<HTMLElement>({ open: true, onClose: closeByMenu, gap, width: 'min', minWidth: 0, estimatedHeight: 360, prefer })
   // The + is the anchor; set before the menu's layout effect places it.
   menu.anchorRef.current = anchor
 
@@ -356,14 +433,20 @@ export function PlusMenuPanel({
     }
   }, [])
 
-  // The room it may use follows the window.
+  // The room it may use follows the window. At rest the size is read again
+  // at once: the panel's own width may not change with the window, so the
+  // resize observer wouldn't say so. While something goes on the held size
+  // stays (the panel's max width keeps it inside the new room); the narrow
+  // list on screen then is never taken for the resting size.
   useLayoutEffect(() => {
     const update = (): void => {
       setSpace((prev) => {
         const next = roomFor(anchor)
         return prev.maxHeight === next.maxHeight && prev.width === next.width ? prev : next
       })
-      setHeld(null)
+      if (activeRef.current) return
+      resting.current = null
+      readRest()
     }
     update()
     window.addEventListener('resize', update)
@@ -374,15 +457,6 @@ export function PlusMenuPanel({
       stopZoom()
     }
   }, [anchor])
-
-  // Hold the size it opened with (measured once laid out, not while typing).
-  useLayoutEffect(() => {
-    if (held || query.trim()) return
-    const el = panelRef.current
-    if (!el) return
-    const r = clientRectToCss(el.getBoundingClientRect())
-    if (r.width > 0) setHeld({ width: Math.ceil(r.width), height: prefer === 'up' ? Math.ceil(r.height) : undefined })
-  })
 
   // Focus into the search field on open.
   useEffect(() => {
@@ -412,6 +486,64 @@ export function PlusMenuPanel({
   const results = useMemo(() => (searching ? searchPlus(columns, query) : []), [searching, columns, query])
   const shown = useMemo(() => columns.map((c) => ({ ...c, entries: visibleEntries(c.entries, unfolded) })), [columns, unfolded])
   const layout = useMemo(() => (searching ? [results.map((m) => m.entry)] : shown.map((c) => c.entries)), [searching, results, shown])
+  // Something goes on: the resting size is held as a floor (see `held`).
+  const active = searching || files.busy !== null || files.failure !== null || files.notice !== null || (prefer === 'up' && unfolded !== null)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  /** Read the resting size, only while nothing goes on (what shows while held isn't one). */
+  const readRest = useCallback(() => {
+    const el = panelRef.current
+    if (!el || activeRef.current) return
+    const size = restingSize(el)
+    if (size.width > 0) resting.current = size
+  }, [])
+  // A change of size at rest (late rows, the marks, a font) is the next resting size.
+  useLayoutEffect(() => {
+    readRest()
+    const el = panelRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => readRest())
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [readRest])
+  useLayoutEffect(() => {
+    if (!active) {
+      // Let go; once the panel is at rest again, what it shows is the resting size.
+      if (held) setHeld(null)
+      else readRest()
+      return
+    }
+    if (held) return
+    const el = panelRef.current
+    const size = resting.current ?? (el ? restingSize(el) : null)
+    if (size && size.width > 0) setHeld({ width: size.width, height: prefer === 'up' ? size.height : undefined })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, held])
+
+  // The list fades at an edge with more beyond it: on scroll (once a frame),
+  // when it or what's in it changes size, and when what it shows changes.
+  useLayoutEffect(() => {
+    const list = bodyRef.current
+    if (!list) return
+    let frame = 0
+    const soon = (): void => {
+      if (frame === 0) frame = requestAnimationFrame(() => {
+        frame = 0
+        fadeListEdges(list)
+      })
+    }
+    fadeListEdges(list)
+    list.addEventListener('scroll', soon, { passive: true })
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(soon)
+    ro?.observe(list)
+    for (const child of Array.from(list.children)) ro?.observe(child)
+    return () => {
+      list.removeEventListener('scroll', soon)
+      ro?.disconnect()
+      if (frame !== 0) cancelAnimationFrame(frame)
+    }
+  }, [searching, results, shown])
+
   const entryById = (id: string | null): PlusEntry | undefined => (id ? columns.flatMap((c) => c.entries).find((e) => e.id === id) : undefined)
 
   const [marked, setMarked] = useState<string | null>(() => initialMark(columns))
@@ -572,12 +704,12 @@ export function PlusMenuPanel({
         onPick={(alt) => pick(entry.id, alt)}
       />
       {files.failure?.id === entry.id ? (
-        <p data-plus-failure="" className="px-3 pb-1.5 pl-8 type-hint text-[var(--color-status-error-soft)] whitespace-normal break-words">
+        <p data-plus-failure="" className="px-3 pb-1.5 pl-8 type-hint text-[var(--color-status-error-soft)] whitespace-normal break-words [contain:inline-size]">
           {files.failure.message}
         </p>
       ) : null}
       {files.notice?.id === entry.id ? (
-        <div data-plus-notice="" className="px-3 pb-1.5 pl-8 type-hint text-[var(--color-text-secondary)] whitespace-normal break-words">
+        <div data-plus-notice="" className="px-3 pb-1.5 pl-8 type-hint text-[var(--color-text-secondary)] whitespace-normal break-words [contain:inline-size]">
           {files.notice.message}
           {files.notice.canTurnOn ? (
             <>
@@ -633,8 +765,10 @@ export function PlusMenuPanel({
         style={{
           maxHeight: space.maxHeight,
           maxWidth,
-          width: held ? Math.min(held.width, maxWidth) : wide ? undefined : Math.min(maxWidth, PLUS_COLUMN_PX + 120),
-          height: held?.height !== undefined ? Math.min(held.height, space.maxHeight) : undefined,
+          width: wide ? undefined : Math.min(maxWidth, PLUS_COLUMN_PX + 120),
+          // Held: a floor, never a fixed size, so late content still fits.
+          minWidth: held ? Math.min(held.width, maxWidth) : undefined,
+          minHeight: held?.height !== undefined ? Math.min(held.height, space.maxHeight) : undefined,
         }}
         onKeyDown={onPanelKey}
       >
@@ -663,6 +797,7 @@ export function PlusMenuPanel({
           ) : null}
         </div>
         <div
+          ref={bodyRef}
           id={`${uid}-body`}
           data-plus-body=""
           // One list for a screen reader: each column (or the results) a
@@ -670,6 +805,8 @@ export function PlusMenuPanel({
           role={searching && results.length === 0 ? undefined : 'listbox'}
           aria-label={searching && results.length === 0 ? undefined : 'New tab'}
           className={cx('min-h-0 flex-1 overflow-y-auto', wide && !searching ? 'flex flex-row' : 'flex flex-col')}
+          // A row brought into view by the keys stays clear of the fade.
+          style={{ scrollPaddingBlock: LIST_FADE_PX }}
         >
           {searching ? (
             <div role="group" aria-label="Results" data-plus-results="" {...MENU_LIST}>

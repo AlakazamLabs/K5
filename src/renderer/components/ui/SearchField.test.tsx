@@ -53,7 +53,7 @@ describe('SearchField', () => {
     // The stylesheet keeps a quiet cut field's edge at rest while focused, in Terminal.
     const css = readFileSync(join(repo, 'src/renderer/globals.css'), 'utf8')
     expect(css).toContain('input[data-k2-chamfer][data-k2-search-quiet]:focus')
-    expect(css).toMatch(/\[data-k2-search-quiet\]\):focus-visible/)
+    expect(css).toContain('input[data-k2-chamfer][data-k2-search][data-k2-search-quiet]:focus-visible')
     expect(loud.className).toMatch(/\bk2-focus\b/)
     expect(loud.className).toContain('focus:border-[var(--color-accent)]')
     expect(loud.getAttribute('data-k2-chamfer')).toBe('control')

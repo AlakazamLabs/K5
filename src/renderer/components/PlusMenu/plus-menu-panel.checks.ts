@@ -17,6 +17,11 @@
 //   - The tour's new-tab step: with the panel open, its one-line bar stays
 //     inside the window and never covers the panel's first row, both by the
 //     tour's own placement with a stand-in bar and with the real callout.
+//   - In Terminal and in Glass (whose menus grow open from 0.96), at 100 % and
+//     150 %: with the server's cores coming late, every extension, the ⌘N
+//     label and the Beta tag stay inside the panel; at 1440×900 nothing is
+//     cut; a letter typed while the panel is still growing holds the size it
+//     has at rest, to the pixel.
 //   - Every unhandled error or console error on the page fails the case at
 //     once, with its words.
 //
@@ -52,11 +57,25 @@ const STUBS: Record<string, string> = {
   `,
   './plus-menu-actions': `export const runPlusPick = async (_room, id) => { window.picked = id }`,
   '@/lib/open-settings-page': `export const openSettingsPage = async () => {}`,
-  // The New file column with every shipped kind, nothing made, no marks.
+  // The New file column with every shipped kind, nothing made, no marks. A
+  // page may start it "early" (the kinds that need their core missing, as
+  // before the server's cores have come) and bring them in "late", with the
+  // people marks, as the cores answer.
   './useNewFiles': `
+    import { useSyncExternalStore } from 'react'
     import { DOC_KINDS } from '@/lib/doc-kinds'
-    const newFiles = { kinds: DOC_KINDS, multiplayer: () => false }
-    export const useNewFiles = () => ({ newFiles, busy: null, failure: null, notice: null, make: async () => {} })
+    const subs = new Set()
+    let state = { kinds: DOC_KINDS, marks: false }
+    const set = (next) => { state = next; subs.forEach((f) => f()) }
+    window.__plusFiles = {
+      early: () => set({ kinds: DOC_KINDS.filter((k) => !k.needsCore), marks: false }),
+      late: () => set({ kinds: DOC_KINDS, marks: true }),
+    }
+    const subscribe = (f) => { subs.add(f); return () => subs.delete(f) }
+    export const useNewFiles = () => {
+      const now = useSyncExternalStore(subscribe, () => state)
+      return { newFiles: { kinds: now.kinds, multiplayer: () => now.marks }, busy: null, failure: null, notice: null, make: async () => {} }
+    }
   `,
 }
 
@@ -101,6 +120,48 @@ async function bundle(): Promise<string> {
       zoom(z) {
         window.__k2Zoom = z
         applyAppZoomToDocument(z)
+      },
+      // The look: Glass grows a frost menu open from 0.96 (k2-menu-grow).
+      look(name) {
+        document.documentElement.setAttribute('data-style', name)
+      },
+      early() {
+        window.__plusFiles.early()
+      },
+      late() {
+        flushSync(() => window.__plusFiles.late())
+      },
+      // Hold the panel's open animation at a moment of it (Glass), or let it end.
+      growAt(ms) {
+        const panel = document.querySelector('[data-plus-menu]')
+        const anims = panel.getAnimations()
+        for (const a of anims) { a.pause(); a.currentTime = ms }
+        return { animations: anims.length, scale: getComputedStyle(panel).scale }
+      },
+      growEnd() {
+        for (const a of document.querySelector('[data-plus-menu]').getAnimations()) a.finish()
+      },
+      // What must stay whole in the New file column: each extension shown on
+      // its row's line (not wrapped out of sight), the ⌘N label and the Beta
+      // tag, all inside the panel's box. Returns what isn't.
+      wholeFiles() {
+        const panel = document.querySelector('[data-plus-menu]')
+        const p = box(panel)
+        const right = p.left + p.width + 0.5
+        const out = []
+        const col = panel.querySelector('[data-plus-column="files"]')
+        for (const el of col.querySelectorAll('[data-plus-ext], [data-plus-heading-shortcut]')) {
+          const b = box(el)
+          if (b.left + b.width > right) out.push('past the edge: ' + el.textContent)
+          const line = el.closest('[data-plus-giveway]')
+          if (line && b.top > box(line).top + 2) out.push('wrapped out of sight: ' + el.textContent)
+        }
+        for (const el of col.querySelectorAll('[data-plus-item] > *')) {
+          if (!/^beta$/i.test(el.textContent.trim())) continue
+          const b = box(el)
+          if (b.left + b.width > right) out.push('past the edge: Beta')
+        }
+        return out
       },
       open(from) {
         const anchor = document.querySelector(from === 'dock' ? '[data-dock-plus]' : '[data-tab-add]')
@@ -290,7 +351,14 @@ async function appCss(): Promise<string> {
   // Every word in the sources that draw the panel is a candidate; Tailwind
   // keeps the ones that are classes.
   const sources = ['./PlusMenuPanel.tsx', '../ui/SearchField.tsx', '../ui/Tag.tsx', '../Tour/TourCallout.tsx', '../ui/Button.tsx', '../ui/dialog-cancel.tsx']
-  const words = new Set(sources.flatMap((p) => readFileSync(resolve(here, p), 'utf8').split(/[\s'"`{}()]+/)))
+  // Split twice: once at brackets too (calls, props), once keeping them, so an
+  // arbitrary value such as border-[var(--color-control-edge)] stays whole.
+  const words = new Set(
+    sources.flatMap((p) => {
+      const src = readFileSync(resolve(here, p), 'utf8')
+      return [...src.split(/[\s'"`{}()]+/), ...src.split(/[\s'"`{}]+/)]
+    }),
+  )
   words.add('type-row').add('whitespace-nowrap').add('flex').add('items-center').add('gap-3').add('px-3').add('py-2')
   const generated = readFileSync(resolve(renderer, 'styles.generated.css'), 'utf8')
   return [generated, compiler.build([...words]).replace(/@font-face\s*\{[^}]*\}/g, '')].join('\n')
@@ -305,7 +373,7 @@ const PAGE = (css: string): string => `<!doctype html><html data-style="terminal
     <button type="button" data-tab-add aria-label="New tab" style="width:36px;height:36px">+</button>
   </div>
   <main style="position:absolute;top:74px;bottom:48px;left:0;right:0"></main>
-  <nav data-desktop-dock style="position:absolute;bottom:4px;left:50%;transform:translateX(-50%);display:flex;height:40px">
+  <nav data-desktop-dock style="position:absolute;bottom:4px;left:50%;transform:translateX(-50%);display:flex;height:40px;padding:6px">
     <button type="button" data-dock-plus aria-label="Open a window" style="width:40px;height:40px">+</button>
   </nav>
   <div id="tour-bar" class="type-row whitespace-nowrap flex items-center gap-3 px-3 py-2" style="position:fixed;left:0;top:0;visibility:hidden">
@@ -388,6 +456,13 @@ describe(`the + panel on real boxes (${engine})`, () => {
     await call(page, 'open', 'dock')
     const dock = (await call<Seen>(page, 'seen', 'dock'))!
     expect(dock.panel.bottom, JSON.stringify(dock)).toBeLessThanOrEqual(dock.plus.top + 0.5)
+    // The dock's frame stands around its +: the panel keeps its gap from the frame's top (4 CSS px), not the button's.
+    const frameTop = await page.evaluate(() => {
+      const r = document.querySelector('[data-desktop-dock]')!.getBoundingClientRect()
+      return r.top / ((window as unknown as { __k2Zoom?: number }).__k2Zoom ?? 1)
+    })
+    expect(dock.panel.bottom, JSON.stringify({ dock, frameTop })).toBeLessThanOrEqual(frameTop - 4 + 0.5)
+    expect(dock.panel.bottom, JSON.stringify({ dock, frameTop })).toBeGreaterThanOrEqual(frameTop - 4 - 1.5)
     inside(dock)
     expect(errors).toEqual([])
     await page.close()
@@ -484,6 +559,151 @@ describe(`the + panel on real boxes (${engine})`, () => {
       await page.close()
     })
   }
+
+  type Frame = { fieldTop: number; fieldLeft: number; width: number; height: number }
+
+  for (const look of ['terminal', 'glass'] as const) {
+    for (const zoom of [1, 1.5]) {
+      for (const from of ['tab', 'dock'] as const) {
+        it(`guard: ${look}, ${zoom * 100} %, the ${from} +: with the cores coming late, every extension, ⌘N and Beta is inside the panel`, async () => {
+          const { page, errors } = await open(1440, 900, zoom)
+          await call(page, 'look', look)
+          await call(page, 'early')
+          await call(page, 'open', from)
+          // The cores answer while the panel is still growing open.
+          await call(page, 'growAt', 60)
+          await call(page, 'late')
+          await call(page, 'growEnd')
+          await page.waitForTimeout(80)
+          expect(await call<string[]>(page, 'wholeFiles')).toEqual([])
+          const s = (await call<Seen>(page, 'seen', from))!
+          inside(s)
+          // Everything fits at 1440×900: nothing to scroll, no row cut.
+          if (zoom === 1) expect(s.body.scroll, JSON.stringify(s)).toBeLessThanOrEqual(s.body.client + 1)
+          expect(errors).toEqual([])
+          await page.close()
+        })
+
+        it(`guard: ${look}, ${zoom * 100} %, the ${from} +: a letter typed while the panel is still growing open holds its resting size, to the pixel`, async () => {
+          const { page, errors } = await open(1440, 900, zoom)
+          await call(page, 'look', look)
+          await call(page, 'open', from)
+          // A fast typist: the first letter lands at 60 ms of the 180 ms grow.
+          const grow = await call<{ animations: number; scale: string }>(page, 'growAt', 60)
+          if (look === 'glass') expect(grow.animations, JSON.stringify(grow)).toBeGreaterThan(0)
+          await call(page, 'type', 'p')
+          await call(page, 'growEnd')
+          await page.waitForTimeout(50)
+          const typed = await call<Frame>(page, 'frame')
+          await call(page, 'type', '')
+          await page.waitForTimeout(50)
+          const rest = await call<Frame>(page, 'frame')
+          const at = JSON.stringify({ grow, typed, rest })
+          expect(typed.width, at).toBe(rest.width)
+          expect(typed.fieldTop, at).toBe(rest.fieldTop)
+          if (from === 'dock') expect(typed.height, at).toBe(rest.height)
+          expect(await call<string[]>(page, 'wholeFiles')).toEqual([])
+          expect(errors).toEqual([])
+          await page.close()
+        })
+      }
+    }
+  }
+
+  for (const look of ['terminal', 'glass'] as const) {
+    it(`guard: ${look}: a resize or a zoom while the panel is open, at rest or while searching, never shrinks it to the search list`, async () => {
+      const { page, errors } = await open(1440, 900)
+      await call(page, 'look', look)
+      await call(page, 'open', 'tab')
+      await call(page, 'growEnd')
+      await page.waitForTimeout(50)
+      const steps: string[] = []
+      const same = async (what: string, before: Frame): Promise<Frame> => {
+        await page.waitForTimeout(80)
+        const now = await call<Frame>(page, 'frame')
+        steps.push(`${what}: ${before.width} -> ${now.width}`)
+        expect(now.width, steps.join(' | ')).toBe(before.width)
+        return now
+      }
+      // At rest, the window narrows (the panel still fits): typing then keeps the resting width.
+      await page.setViewportSize({ width: 1300, height: 900 })
+      await page.waitForTimeout(80)
+      let rest = await call<Frame>(page, 'frame')
+      await call(page, 'type', 'p')
+      await same('resize at rest, then type', rest)
+      await call(page, 'type', '')
+      await page.waitForTimeout(80)
+      // At rest, the zoom goes to 125 %: typing keeps the resting width (CSS px).
+      await call(page, 'zoom', 1.25)
+      await page.waitForTimeout(80)
+      rest = await call<Frame>(page, 'frame')
+      await call(page, 'type', 'p')
+      const typed = await same('zoom at rest, then type', rest)
+      // While searching: a resize, then a zoom, keep the held width.
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await same('resize while searching', typed)
+      await call(page, 'zoom', 1)
+      await same('zoom while searching', typed)
+      expect(errors).toEqual([])
+      await page.close()
+    })
+  }
+
+  for (const look of ['terminal', 'glass'] as const) {
+    it(`guard: ${look}, 800×600 at 150 %: the list fades where there is more, not past its end, and a row brought in by the keys stays clear of the fade`, async () => {
+      const { page, errors } = await open(800, 600, 1.5)
+      await call(page, 'look', look)
+      await call(page, 'open', 'tab')
+      await call(page, 'growEnd')
+      await page.waitForTimeout(80)
+      const fade = (): Promise<{ top: boolean; bottom: boolean; mask: string }> =>
+        page.evaluate(() => {
+          const b = document.querySelector('[data-plus-body]') as HTMLElement
+          const edges = (b.getAttribute('data-plus-fade') ?? '').split(' ')
+          const cs = getComputedStyle(b)
+          return { top: edges.includes('top'), bottom: edges.includes('bottom'), mask: cs.getPropertyValue('mask-image') || cs.getPropertyValue('-webkit-mask-image') }
+        })
+      const start = await fade()
+      expect([start.top, start.bottom], JSON.stringify(start)).toEqual([false, true])
+      expect(start.mask, JSON.stringify(start)).not.toBe('none')
+      // The keys go down to the last row: it is wholly inside the list, past the fade.
+      for (let i = 0; i < 40; i++) await page.keyboard.press('ArrowDown')
+      await page.waitForTimeout(120)
+      const seen = await page.evaluate(() => {
+        const b = document.querySelector('[data-plus-body]') as HTMLElement
+        const id = document.querySelector('[data-plus-menu] input')!.getAttribute('aria-activedescendant')
+        const row = id ? document.getElementById(id) : null
+        const br = b.getBoundingClientRect()
+        const rr = row?.getBoundingClientRect()
+        return { listBottom: br.bottom, rowBottom: rr?.bottom ?? null, scrolledToEnd: b.scrollTop + b.clientHeight >= b.scrollHeight - 1 }
+      })
+      expect(seen.rowBottom, JSON.stringify(seen)).not.toBeNull()
+      expect(seen.rowBottom!, JSON.stringify(seen)).toBeLessThanOrEqual(seen.listBottom + 0.5)
+      if (seen.scrolledToEnd) {
+        const end = await fade()
+        expect([end.top, end.bottom], JSON.stringify(end)).toEqual([true, false])
+      }
+      expect(errors).toEqual([])
+      await page.close()
+    })
+  }
+
+  it('guard: glass, the tab +: no search result widens the panel (the longest rows: a long name, the word it matched by, the extension)', async () => {
+    const { page, errors } = await open(1440, 900)
+    await call(page, 'look', 'glass')
+    await call(page, 'open', 'tab')
+    await call(page, 'growEnd')
+    await page.waitForTimeout(50)
+    const rest = await call<Frame>(page, 'frame')
+    for (const text of ['drawing board', 'comma separated', 'javascript', 'website', 'presentation', 'drafting']) {
+      await call(page, 'type', text)
+      await page.waitForTimeout(50)
+      const f = await call<Frame>(page, 'frame')
+      expect(f.width, `${text}: ${JSON.stringify({ rest, f })}`).toBe(rest.width)
+    }
+    expect(errors).toEqual([])
+    await page.close()
+  })
 
   it('guard: the search field shows no focus ring; the clear button keeps its ring', async () => {
     const { page, errors } = await open(1280, 900)
