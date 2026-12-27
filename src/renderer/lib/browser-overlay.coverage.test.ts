@@ -89,6 +89,7 @@ const NO_CLAIM_NEEDED: Record<string, string> = {
   'components/Zen/widgets/ZenGardenEmptyWidget.tsx': 'Zen is shown: Browser tabs are hidden',
   'components/Zen/widgets/ZenConversationWidget.tsx': 'Zen is shown: Browser tabs are hidden (the header\'s agent pick drop-down sits inside its own tile)',
   'components/Zen/widgets/ZenSheet.tsx': 'Zen is shown: Browser tabs are hidden; on a Board file it stays in its pane (K2\'s sheets over a Garden widget\'s card: k2.open, k2.download, Workbench, guests.setRooms, permission and secret cards)',
+  'components/ui/over-top-screen.tsx': 'draws into the sign-in screen, which claims the whole window itself; without that screen it draws nothing of its own',
   'components/PromptStash/PromptStash.tsx': 'the stash drawer is laid out in the compose bar\'s own column, in flow above the bar (its listbox never floats over another pane)',
 }
 

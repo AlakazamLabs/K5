@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useRef, useEffect, useLayoutEffect } from 'react'
+import { topScreenUp } from '@/lib/top-screen'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
@@ -826,8 +827,9 @@ export default function FileTree({ rootPath }: FileTreeProps): React.JSX.Element
 
     webview.listen<{ position: { x: number; y: number } }>('tauri://drag-over', (event) => {
       const position = dropPointToCss(event.payload.position)
-      // Only show drop targets when hovering over the file tree panel
-      if (!treeRef.current) {
+      // Only show drop targets when hovering over the file tree panel, and
+      // not under the sign-in screen, where nothing is dropped.
+      if (!treeRef.current || topScreenUp()) {
         setIsDragOver(false)
         setDropTarget(null)
         return

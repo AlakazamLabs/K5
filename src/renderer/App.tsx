@@ -31,6 +31,7 @@ import WhatsNewModal from './components/WhatsNewModal/WhatsNewModal'
 import OwnerAccountPrompt from './components/OwnerAccountPrompt/OwnerAccountPrompt'
 import AppsReadyOffer from './components/AppsReadyOffer/AppsReadyOffer'
 import { AgentReportsHost } from './components/AgentReports/AgentReportsHost'
+import { OverTopScreen } from './components/ui'
 import { UnsavedChangesModalHost } from './components/UnsavedChangesModal/UnsavedChangesModal'
 import { PresenceConfirmHost } from './components/PresenceConfirm/PresenceConfirmHost'
 import { askBeforeBoardFileLoss } from './lib/board-file/board-file-tabs'
@@ -1292,12 +1293,14 @@ function AppRoot(): React.JSX.Element {
           above everything else. */}
       <TourLayer />
       {showQuitDialog && (
-        <AgentCloseDialog
-          agents={quitAgents}
-          mode="app"
-          onConfirm={forceQuit}
-          onCancel={() => setShowQuitDialog(false)}
-        />
+        <OverTopScreen>
+          <AgentCloseDialog
+            agents={quitAgents}
+            mode="app"
+            onConfirm={forceQuit}
+            onCancel={() => setShowQuitDialog(false)}
+          />
+        </OverTopScreen>
       )}
     </PageLiveContext.Provider>
   )

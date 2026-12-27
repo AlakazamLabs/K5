@@ -8,6 +8,7 @@
 // listener target is one every drag-* emit path reaches (GH #82: a Webview
 // target misses the emit Tauri uses once the window holds a Browser tab).
 
+import { setTopScreen } from '@/lib/top-screen'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const webviewListenMock = vi.fn()
@@ -738,6 +739,18 @@ describe('mountExternalDropRouter — an OS drop reaches the router and is never
     expect(uploadToRemoteMock.mock.calls[0][2]).toBe('/srv/ws/.k2/downloads')
     expect((term._events[0] as CustomEvent<{ data: string }>).detail.data).toBe('/srv/ws/.k2/downloads/notes.txt ')
     expect(toasts()).toEqual([['Uploaded file to the host', 'success']])
+  })
+
+  it('under the sign-in screen a dropped file goes nowhere', async () => {
+    useConnectHostStore.setState({ activeHost: REMOTE as never })
+    const grid = surfaceNode({})
+    const term = surfaceNode({ terminalId: 'pty-1', terminalKind: 'v2', workspacePath: '/srv/ws' }, [grid])
+    vi.stubGlobal('document', surfaceDoc(grid))
+    setTopScreen({} as HTMLElement)
+    emitToWindow('tauri://drag-drop', { paths: ['/Users/me/notes.txt'], position: { x: 3, y: 3 } })
+    await new Promise((r) => setTimeout(r, 20))
+    setTopScreen(null)
+    expect([uploadToRemoteMock.mock.calls.length, term._events.length, toasts()]).toEqual([0, 0, []])
   })
 
   it('a window with only its own webview still delivers the drop exactly once', async () => {

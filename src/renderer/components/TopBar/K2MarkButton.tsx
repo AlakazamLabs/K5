@@ -7,6 +7,8 @@ import { DASHBOARD_URL } from '@/lib/hosts'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { APP_LOGO } from '@/lib/app-logo'
 import { useTip } from '@/lib/tip'
+import { onTopOfScreen } from '@/lib/key-door'
+import { onTopNow } from '@/lib/top-screen'
 
 /**
  * 16×16 app mark (the brand's logo, else K2's: lib/app-logo). Hosted web opens the dashboard.
@@ -30,7 +32,8 @@ function K2Mark({ os }: { os: DesktopOs }): React.JSX.Element {
   useEffect(() => {
     if (!opensMenu || !open) return
     const onDown = (e: MouseEvent): void => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+      // Its copy in the bar under the sign-in screen stays as it is.
+      if (onTopNow(rootRef.current) && rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
     }
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
@@ -39,7 +42,7 @@ function K2Mark({ os }: { os: DesktopOs }): React.JSX.Element {
       }
     }
     document.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onTopOfScreen(onKey, () => rootRef.current), true)
     return () => {
       document.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey, true)

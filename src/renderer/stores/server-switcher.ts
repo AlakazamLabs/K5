@@ -3,6 +3,7 @@
 // (gate, main chrome, Focus, Settings) follows the same dropdown.
 
 import { create } from 'zustand'
+import { onTopScreen, topScreenUp } from '@/lib/top-screen'
 
 interface ServerSwitcherState {
   open: boolean
@@ -28,6 +29,12 @@ export const useServerSwitcherStore = create<ServerSwitcherState>((set) => ({
   toggle: () =>
     set((s) => (s.open ? { open: false } : { open: true, returnFocus: focusedNow() })),
 }))
+
+// Open in the bar when the sign-in screen comes up: closed, so the screen's own
+// copy doesn't start open, and Esc there gives the cursor to nothing under it.
+onTopScreen(() => {
+  if (topScreenUp()) useServerSwitcherStore.setState({ open: false, returnFocus: null })
+})
 
 /** Esc: close the menu and put focus back where it was when it opened,
  *  if that element is still on the page. */

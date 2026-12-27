@@ -1000,6 +1000,7 @@ export function LlmLoginSheet({
               <Input
                 id={ids.key}
                 type={keyShown ? 'text' : 'password'}
+                data-secret-field=""
                 autoComplete="off"
                 spellCheck={false}
                 className={`${DIALOG_FIELD} font-mono`}

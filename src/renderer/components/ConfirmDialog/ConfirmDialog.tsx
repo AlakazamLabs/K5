@@ -1,8 +1,9 @@
 import { useEffect, useCallback, useId } from 'react'
 import { CONFIRM_DIALOG_CLOSED, useConfirmDialogStore } from '../../stores/confirm-dialog'
-import { Button, DialogFrame, DialogScrim } from '@/components/ui'
+import { Button, DialogFrame, DialogScrim, OverTopScreen } from '@/components/ui'
 import { useTip } from '@/lib/tip'
 import { answerKey, enterRunsPrimary } from '@/lib/dialog-enter'
+import { onTopOfScreen } from '@/lib/key-door'
 
 export default function ConfirmDialog(): React.JSX.Element | null {
   const tip = useTip()
@@ -19,6 +20,7 @@ export default function ConfirmDialog(): React.JSX.Element | null {
   const onChoose = useConfirmDialogStore((s) => s.onChoose)
   const titleTooltip = useConfirmDialogStore((s) => s.titleTooltip)
   const asked = useConfirmDialogStore((s) => s.asked)
+  const overSignIn = useConfirmDialogStore((s) => s.overSignIn)
   // Answers with a line each stack as rows above Cancel.
   const choiceRows = choices?.some((c) => c.hint) ?? false
   const close = useConfirmDialogStore((s) => s.close)
@@ -73,13 +75,13 @@ export default function ConfirmDialog(): React.JSX.Element | null {
       handleConfirm()
     }
 
-    window.addEventListener('keydown', handleKeyDown, true)
+    window.addEventListener('keydown', onTopOfScreen(handleKeyDown, () => document.querySelector('[data-confirm-dialog]')), true)
     return () => window.removeEventListener('keydown', handleKeyDown, true)
   }, [isOpen, handleConfirm, handleChoice, choices, safeDefault])
 
   if (!isOpen) return null
 
-  return (
+  const dialog = (
     <>
       {/* Semi-transparent backdrop */}
       <DialogScrim />
@@ -221,4 +223,5 @@ export default function ConfirmDialog(): React.JSX.Element | null {
       </DialogFrame>
     </>
   )
+  return overSignIn ? <OverTopScreen>{dialog}</OverTopScreen> : dialog
 }

@@ -35,6 +35,7 @@
 // FileTree refresh after a folder drop is a CustomEvent on the panel so the
 // tree does not need a second drag-drop listener.
 
+import { topScreenUp } from '@/lib/top-screen'
 import { executeBrowserFileDrop, executeRemoteDrop } from './handle-remote-drop'
 import { planLocalExternalDrop } from './external-drop'
 import { daemonCliPost } from './daemon-cli'
@@ -805,7 +806,7 @@ export function mountExternalDropRouter(): () => void {
         (types as unknown as { contains?: (t: string) => boolean }).contains?.('Files')
       if (!hasFiles) return
       e.preventDefault()
-      e.dataTransfer.dropEffect = 'copy'
+      e.dataTransfer.dropEffect = topScreenUp() ? 'none' : 'copy'
     }
     const onDrop = (e: DragEvent) => {
       // In-window FileTree drags use the tauri-plugin-drag path on desktop;
@@ -815,6 +816,7 @@ export function mountExternalDropRouter(): () => void {
       if (files.length === 0) return
       e.preventDefault()
       e.stopPropagation()
+      if (topScreenUp()) return
       routeBrowserFileDrop(primaryScope(), files, { x: e.clientX, y: e.clientY }).catch(reportDropFailure)
     }
     window.addEventListener('dragover', onDragOver)
@@ -844,7 +846,7 @@ export function mountExternalDropRouter(): () => void {
             const { paths, position } = event.payload
             markZenDropOver(null)
             markComposeSurfaceDropOver(null)
-            if (!paths || paths.length === 0 || !position) return
+            if (!paths || paths.length === 0 || !position || topScreenUp()) return
             routeExternalDrop(primaryScope(), paths, dropPointToCss(position)).catch(reportDropFailure)
           },
         )

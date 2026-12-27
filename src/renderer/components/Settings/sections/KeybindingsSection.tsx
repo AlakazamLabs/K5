@@ -1,4 +1,5 @@
 import React from 'react'
+import { onTopScreen } from '@/lib/top-screen'
 import { useEffect, useRef, useState } from 'react'
 import { useSettingsStore, getEffectiveKeybinding } from '@/stores/settings'
 import { useTerminalSettingsStore } from '@/stores/terminal-settings'
@@ -382,7 +383,15 @@ function KeybindingRow({
     }
 
     window.addEventListener('keydown', handler, true)
-    return () => window.removeEventListener('keydown', handler, true)
+    // The sign-in screen came up: what is typed there is no shortcut.
+    const off = onTopScreen(() => {
+      setRefused(null)
+      onCancelCapture()
+    })
+    return () => {
+      off()
+      window.removeEventListener('keydown', handler, true)
+    }
   }, [capturing, onCapture, onCancelCapture])
 
   useEffect(() => {

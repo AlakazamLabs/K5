@@ -56,6 +56,7 @@ import {
   useZenOverlayStore,
   ZEN_SHORTCUTS_MENU_EVENT,
 } from '@/lib/zen/zen-theme-switch'
+import { topScreenUp } from '@/lib/top-screen'
 import { ZenShortcutSheet } from './ZenThemeTools'
 import { ZenAddAgentPicker } from './ZenAddAgent'
 import type { DesktopOs } from '@/lib/desktop-chrome'
@@ -214,7 +215,11 @@ function useZenThemeControls(
       sheet: openZenCheatSheet,
     })
     // Linux / Windows app menu (DOM event, this window only).
-    window.addEventListener(ZEN_SHORTCUTS_MENU_EVENT, openZenCheatSheet)
+    const onMenu = (): void => {
+      if (topScreenUp()) return
+      openZenCheatSheet()
+    }
+    window.addEventListener(ZEN_SHORTCUTS_MENU_EVENT, onMenu)
     // macOS View menu "Zen Shortcuts": emitted to the focused window.
     let unlisten: (() => void) | null = null
     let dead = false
@@ -227,7 +232,7 @@ function useZenThemeControls(
     if (label) {
       void import('@tauri-apps/api/event')
         .then(({ listen }) =>
-          listen(ZEN_SHORTCUTS_MENU_EVENT, openZenCheatSheet, { target: { kind: 'AnyLabel', label: label as string } }),
+          listen(ZEN_SHORTCUTS_MENU_EVENT, onMenu, { target: { kind: 'AnyLabel', label: label as string } }),
         )
         .then((fn) => {
           if (dead) fn()
@@ -238,7 +243,7 @@ function useZenThemeControls(
     return () => {
       dead = true
       uninstallKeys()
-      window.removeEventListener(ZEN_SHORTCUTS_MENU_EVENT, openZenCheatSheet)
+      window.removeEventListener(ZEN_SHORTCUTS_MENU_EVENT, onMenu)
       unlisten?.()
       closeZenOverlays()
     }

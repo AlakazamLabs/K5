@@ -9,6 +9,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { invoke } from '@tauri-apps/api/core'
 import { dispatchZenMenuToggle, dispatchZenShortcutsMenu } from '@/lib/zen/zen-shortcut'
 import { openSendFeedback } from '@/stores/send-feedback'
+import { topScreenUp } from '@/lib/top-screen'
 
 /** Action IDs that map 1:1 to Tauri menu item ids / event stems. */
 export const APP_MENU_ACTION_IDS = [
@@ -78,7 +79,11 @@ export function appMenuActionHasHandler(id: AppMenuActionId): boolean {
   )
 }
 
+/** What acts on the window itself, and works on the sign-in screen too. */
+const WINDOW_ACTIONS: ReadonlySet<AppMenuActionId> = new Set(['new-window', 'minimize', 'maximize', 'close-window', 'quit'])
+
 export async function handleAppMenuAction(id: AppMenuActionId): Promise<void> {
+  if (topScreenUp() && !WINDOW_ACTIONS.has(id)) return
   if (EVENT_ACTIONS.has(id)) {
     await emit(eventName(id))
     return

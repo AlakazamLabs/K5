@@ -14,6 +14,7 @@
 
 import { isOffWindow, OFF_WINDOW_SELECTOR } from '@/lib/off-window-chat'
 import { SETTINGS_OVERLAY_Z } from '@/lib/overlay-layers'
+import { onTopOfScreen } from '@/lib/key-door'
 
 const ASKED_MS = 2000
 /** Typing that goes on from before a dialog opened has no pause this long. */
@@ -367,7 +368,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('pointerdown', onPointerDown, true)
   // A screen reader presses a button with a click alone.
   window.addEventListener('click', (e) => { if (e.target instanceof Element && startsSomething(e.target)) noteAsked() }, true)
-  window.addEventListener('keydown', onKeyDown, true)
+  window.addEventListener('keydown', onTopOfScreen(onKeyDown, () => top()?.box()), true)
   window.addEventListener('focusin', onFocusIn, true)
   window.addEventListener('pointerup', () => { pressing = false })
   // The cursor left for nothing (the window losing focus keeps it).

@@ -129,6 +129,7 @@ export function ValueField({
           className="font-mono"
           style={{ WebkitTextSecurity: shown ? 'none' : 'disc' } as React.CSSProperties}
           data-testid="vault-value-multiline"
+          data-secret-field=""
         />
         <div className="flex items-center gap-2">
           {toggle}
@@ -161,6 +162,7 @@ export function ValueField({
         id={id}
         ref={fieldRef as React.RefObject<HTMLInputElement | null>}
         type={shown ? 'text' : 'password'}
+        data-secret-field=""
         autoComplete="off"
         spellCheck={false}
         aria-label={label}

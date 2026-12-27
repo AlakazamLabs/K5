@@ -26,8 +26,10 @@ import { forwardRef, useCallback, useLayoutEffect, useRef } from 'react'
 import { CloseIcon } from '@/components/icons/K2Icons'
 import { cx } from './cx'
 import { useTip } from '@/lib/tip'
+import { onTopOfScreen } from '@/lib/key-door'
 import { anchoredMenuOpen } from '@/hooks/anchored-menu-open'
 import { dialogOpened, leavesKeysTo, outOfSight } from '@/lib/dialog-keys'
+import { onTopNow, topScreenUp } from '@/lib/top-screen'
 
 interface Entry {
   id: number
@@ -60,9 +62,14 @@ const OPEN_CONTEXT_MENU = '[data-context-menu]'
 /** A terminal's own box (TerminalPane). */
 const TERMINAL = '[data-terminal-container]'
 
-/** The last one opened that is in sight. */
+const shown = (menu: string): boolean => [...document.querySelectorAll(menu)].some((el) => !el.closest('[inert]'))
+
+const boxOf = (e: Entry | undefined): Element | null => (e ? document.querySelector(`[data-dialog-box="${e.id}"]`) : null)
+
+/** The last one opened that is in sight. One that looks after its own keys has
+ *  no box to ask: under the sign-in screen it never is. */
 function topEntry(): Entry | undefined {
-  return stack.findLast((e) => !outOfSight(e.id))
+  return stack.findLast((e) => !outOfSight(e.id) && (!topScreenUp() || onTopNow(boxOf(e))))
 }
 
 function onKeyDown(e: KeyboardEvent): void {
@@ -71,13 +78,13 @@ function onKeyDown(e: KeyboardEvent): void {
   if (!top) return
   const target = e.target
   if (target instanceof Element && target.closest(OWNS_ESCAPE)) return
-  if (document.querySelector(OPEN_SETTING_MENU)) return
+  if (shown(OPEN_SETTING_MENU)) return
   // A right-click menu over the popup closes first: its own Esc listener
   // (capture phase, added after this one) claims this press.
-  if (document.querySelector(OPEN_CONTEXT_MENU)) return
+  if (shown(OPEN_CONTEXT_MENU)) return
   // An anchored menu open anywhere (useAnchoredMenu) closes first, even with
   // focus elsewhere in the popup: its own Esc listener claims this press.
-  if (anchoredMenuOpen()) return
+  if (anchoredMenuOpen() && !topScreenUp()) return
   if (leavesKeysTo(top.id, target)) return
   // A terminal inside it that asked for Esc: an agent's question often wants it.
   if (top.terminal && target instanceof Element && target.closest(TERMINAL) && target.closest(`[data-dialog-box="${top.id}"]`)) return
@@ -106,7 +113,7 @@ function onPressEnd(e: PointerEvent): void {
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('keydown', onKeyDown, true)
+  window.addEventListener('keydown', onTopOfScreen(onKeyDown, () => boxOf(topEntry())), true)
   window.addEventListener('pointerdown', onPressStart, true)
   window.addEventListener('pointerdown', onPressEnd)
 }

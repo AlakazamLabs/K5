@@ -273,6 +273,7 @@ export function PasswordChoice({
             <Input
               id={id}
               type={shown ? 'text' : 'password'}
+              data-secret-field=""
               autoComplete="new-password"
               autoFocus
               className={DIALOG_FIELD}

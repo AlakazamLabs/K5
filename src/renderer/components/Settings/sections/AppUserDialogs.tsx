@@ -566,6 +566,7 @@ export function AddUserDialog({
           <div className="flex items-center gap-2">
             <Input
               type={shown ? 'text' : 'password'}
+              data-secret-field=""
               className={FIELD_CLS}
               aria-label="New user’s password"
               autoComplete="new-password"

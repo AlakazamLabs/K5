@@ -3326,6 +3326,9 @@ html[data-style="terminal"] [data-thread-floats-host]:not(:has([data-thread-cent
     transform var(--motion-duration-medium) var(--motion-ease-standard),
     visibility 0s linear var(--motion-duration-medium);
 }
+/* Under the sign-in screen (lib/sign-in-on-top.ts): dialogs stand on a higher
+   layer than the screen, so they go out of sight with the rest. */
+[data-under-sign-in] { opacity: 0 !important; }
 /* In a chat that goes out of sight (lib/off-window-chat.ts) nothing stays
    visible a moment longer, to fade. (Over each Style's own transition.) */
 [data-pinned-chat-parked] :is([data-thread-empty-start], [data-thread-jump-pill]) { transition: none !important; }

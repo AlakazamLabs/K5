@@ -54,6 +54,7 @@ import { SignInTerms } from './SignInTerms'
 import { useSingleFlight } from '@/lib/use-single-flight'
 import { autoSignIn, blockedNote, canForgetSaved, savedPasswordFor } from '@/lib/auto-sign-in'
 import { BrowserOverlayClaim } from '@/lib/browser-overlay'
+import { useCoverWindow } from '@/lib/sign-in-on-top'
 
 /** Shown when the host says "remember" but the keychain has no password
  *  (GH #42) — instead of a checked box over a silently empty field. */
@@ -211,6 +212,10 @@ export function RemoteSignIn({
     return 'done'
   }
 
+  // Nothing under this screen takes keys while it stands.
+  const screen = useRef<HTMLDivElement>(null)
+  useCoverWindow(screen)
+
   // Auto-login if the password was remembered AND we have a username;
   // otherwise focus username (if empty) or password for manual entry.
   // (connect-users #617: "If the password was remembered, auto-login
@@ -303,8 +308,9 @@ export function RemoteSignIn({
 
   if (rotation) {
     return (
-      <div className="fixed inset-0 z-[10000] flex flex-col bg-[var(--color-bg)] text-[var(--color-text-primary)]">
+      <div ref={screen} tabIndex={-1} role="dialog" aria-modal="true" aria-label={`Sign in to ${host.label}`} className="fixed inset-0 z-[10000] flex flex-col bg-[var(--color-bg)] text-[var(--color-text-primary)] outline-none">
         {bar}
+        <div data-top-screen-host="" />
         <div className="flex-1 min-h-0 flex items-center justify-center">
           <SignInCard className="flex flex-col gap-3.5">
             <div className="flex items-center gap-1 text-[12px] text-[var(--color-text-muted)] font-mono">
@@ -337,8 +343,9 @@ export function RemoteSignIn({
   }
 
   return (
-    <div className="fixed inset-0 z-[10000] flex flex-col bg-[var(--color-bg)] text-[var(--color-text-primary)]">
+    <div ref={screen} tabIndex={-1} role="dialog" aria-modal="true" aria-label={`Sign in to ${host.label}`} className="fixed inset-0 z-[10000] flex flex-col bg-[var(--color-bg)] text-[var(--color-text-primary)] outline-none">
       {bar}
+      <div data-top-screen-host="" />
       <div className="flex-1 min-h-0 flex items-center justify-center">
       <SignInCard>
       <form

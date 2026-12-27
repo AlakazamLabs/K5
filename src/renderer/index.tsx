@@ -1,6 +1,9 @@
 import './globals.css'
 // Dev-only room-frame shim (Home P1.5 spike). Must stay the first JS import.
 import './dev/room-frame-shim'
+// Next, before anything that listens to keys: the door every key listener of
+// the window goes through.
+import './lib/key-door'
 import ReactDOM from 'react-dom/client'
 import { Suspense } from 'react'
 import { invoke } from '@tauri-apps/api/core'

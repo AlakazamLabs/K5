@@ -174,6 +174,7 @@ export async function askBeforeBoardFileLoss(
     confirmLabel: action,
     destructive: true,
     asked: true,
+    overSignIn: what !== 'close',
   })
   if (go) for (const f of left) f.session.discard()
   return go

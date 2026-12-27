@@ -23,6 +23,7 @@ import { usePageViewStore } from '@/stores/page-view'
 import { currentDesktopOs, zenAvailable } from '@/lib/zen/zen-platform'
 import { installZenChordListener, ZEN_MENU_EVENT } from '@/lib/zen/zen-shortcut'
 import { exitZen, toggleZenFromEscape, useZenShown, useZenViewStore, zenOnNow } from '@/lib/zen/zen-view'
+import { topScreenUp } from '@/lib/top-screen'
 import { ZenRoot } from './ZenRoot'
 import { ZenDataHost } from './ZenDataHost'
 
@@ -31,7 +32,10 @@ import { ZenDataHost } from './ZenDataHost'
 function useZenEscapeHatch(): void {
   useEffect(() => {
     const os = currentDesktopOs()
-    const onMenu = (): void => toggleZenFromEscape()
+    const onMenu = (): void => {
+      if (topScreenUp()) return
+      toggleZenFromEscape()
+    }
     // Linux / Windows app menu (same event name, this window only).
     window.addEventListener(ZEN_MENU_EVENT, onMenu)
     // macOS native menu: emitted to the focused window's label only.

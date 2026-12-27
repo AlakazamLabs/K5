@@ -47,6 +47,8 @@ import { TRAFFIC_LIGHT_CLUSTER_GAP_PX } from '@/lib/desktop-chrome'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useHomeServerNav } from '@/stores/nav-mode'
 import { useTip } from '@/lib/tip'
+import { onTopOfScreen } from '@/lib/key-door'
+import { useTopScreenUp } from '@/lib/top-screen'
 
 /** Address shown under a saved host in the dropdown. Omit default
  *  https port 443 (`rosita.k2.dev`, not `rosita.k2.dev:443`). LAN /
@@ -268,6 +270,8 @@ function ServerSwitcherBody({
   standalone?: boolean
 }): React.JSX.Element | null {
   const tip = useTip()
+  // Settings would open under the sign-in screen this menu is drawn on.
+  const underSignIn = useTopScreenUp()
   const followed = useTopBarScope(followRoom)
   const activeHost = useConnectHostStore((s) => s.activeHost)
   const hosts = useConnectHostStore((s) => s.hosts)
@@ -301,7 +305,7 @@ function ServerSwitcherBody({
         closeServerSwitcherRestoringFocus()
       }
     }
-    document.addEventListener('keydown', onKey)
+    document.addEventListener('keydown', onTopOfScreen(onKey, () => popoverRef.current))
     return () => {
       releaseOutsideClick()
       document.removeEventListener('keydown', onKey)
@@ -620,16 +624,19 @@ function ServerSwitcherBody({
             </div>
           </div>
 
-          <div className="my-1 h-px bg-[var(--color-border)]" />
-
           {/* PRD §1: routes to Settings → Connections (the address book). */}
-          <button
-            onClick={goToConnections}
-            {...MENU_ROW}
-            className="w-full text-left px-3 py-1.5 text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] transition-colors"
-          >
-            Add a server…
-          </button>
+          {underSignIn ? null : (
+            <>
+              <div className="my-1 h-px bg-[var(--color-border)]" />
+              <button
+                onClick={goToConnections}
+                {...MENU_ROW}
+                className="w-full text-left px-3 py-1.5 text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] transition-colors"
+              >
+                Add a server…
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

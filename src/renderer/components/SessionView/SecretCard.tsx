@@ -633,6 +633,7 @@ export function SecretCard({
         ref={fieldRef}
         testId="thread-secret-field"
         type={shown ? 'text' : 'password'}
+        data-secret-field=""
         autoComplete="off"
         spellCheck={false}
         aria-label={splitLogin ? 'Password' : `Value for ${secret.name}`}

@@ -12,6 +12,8 @@ interface ConfirmDialogOptions {
   safeDefault?: boolean
   /** See `DialogCancelOptions.asked`. */
   asked?: boolean | 'slow'
+  /** It can't wait for the sign-in screen to go: drawn on top of it. */
+  overSignIn?: boolean
 }
 
 /** One answer of a `choose` dialog (besides Cancel). */
@@ -50,6 +52,7 @@ interface ConfirmDialogState {
   cancelLabel: string
   safeDefault: boolean
   asked: boolean | 'slow'
+  overSignIn: boolean
   /** A `choose` title cut short: the whole of it on hover ('': none). */
   titleTooltip: string
   onResolve: ((confirmed: boolean) => void) | null
@@ -75,6 +78,7 @@ export const CONFIRM_DIALOG_CLOSED = {
   cancelLabel: 'Cancel',
   safeDefault: false,
   asked: false,
+  overSignIn: false,
   titleTooltip: '',
   onResolve: null,
   choices: null,
@@ -104,6 +108,7 @@ export const useConfirmDialogStore = create<ConfirmDialogState>((set, get) => {
           cancelLabel: opts.cancelLabel ?? 'Cancel',
           safeDefault: opts.safeDefault ?? false,
           asked: opts.asked ?? false,
+          overSignIn: opts.overSignIn ?? false,
           titleTooltip: '',
           onResolve: resolve,
           choices: null,
