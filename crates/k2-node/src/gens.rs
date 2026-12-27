@@ -56,7 +56,7 @@ pub struct SwitchFile {
 
 /// Read the switch. Missing, unreadable or malformed: off (fail closed).
 pub fn read_switch(config_dir: &Path) -> SwitchFile {
-    match std::fs::read_to_string(config_dir.join(SWITCH_FILE)) {
+    match crate::util::read_regular(&config_dir.join(SWITCH_FILE)) {
         Ok(s) => toml::from_str(&s).unwrap_or_default(),
         Err(_) => SwitchFile::default(),
     }

@@ -117,6 +117,8 @@ pub fn render_plist(p: &InstallParams<'_>) -> String {
 
 /// Write the service file plus default `policy.toml` / `control.toml`
 /// into `out` (the installer copies them, keeping existing config).
+pub const CONTROL_TOML: &str = "# The machine owner's pause switch. k2-node pause|drain|resume edits it.\nstate = \"active\"\n";
+
 pub fn write_files(os: &str, p: &InstallParams<'_>, out: &Path) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(out).map_err(|e| format!("create {}: {e}", out.display()))?;
     let (name, body) = match os {
@@ -128,7 +130,7 @@ pub fn write_files(os: &str, p: &InstallParams<'_>, out: &Path) -> Result<Vec<St
     for (n, b) in [
         (name, body),
         ("policy.toml", crate::config::default_policy_toml()),
-        ("control.toml", "# The machine owner's pause switch. k2-node pause|drain|resume edits it.\nstate = \"active\"\n".to_string()),
+        ("control.toml", CONTROL_TOML.to_string()),
     ] {
         std::fs::write(out.join(n), b).map_err(|e| format!("write {n}: {e}"))?;
         written.push(n.to_string());

@@ -121,7 +121,7 @@ impl FileLock {
         use std::os::fd::{AsRawFd, FromRawFd};
         let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| format!("{}: a NUL in the path", path.display()))?;
         // SAFETY: a valid C string; the fd is owned by the File below.
-        let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o644 as libc::c_uint) };
+        let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC, 0o644 as libc::c_uint) };
         if fd < 0 {
             return Err(format!("open {}: {}", path.display(), std::io::Error::last_os_error()));
         }
@@ -269,28 +269,49 @@ pub fn read_regular(p: &Path) -> std::io::Result<String> {
 /// `O_CLOEXEC`; a regular file per `fstat` on the opened fd; at most `max`
 /// bytes. Errors name the path and the reason only, never content.
 pub fn read_regular_max(p: &Path, max: u64) -> std::io::Result<String> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
+    // SAFETY: plain getter.
+    read_checked(p, max, unsafe { libc::geteuid() } == 0, |_| Ok(()))
+}
+
+/// [`read_regular_max`] with a further `check` of the open file. `as_root`:
+/// a file with a second name may be one from elsewhere, and is refused.
+/// Nothing is read before every check has passed.
+pub(crate) fn read_checked(p: &Path, max: u64, as_root: bool, check: impl FnOnce(&std::fs::Metadata) -> std::io::Result<()>) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind, Read};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let not_read = |why: String| Error::new(ErrorKind::InvalidData, format!("{} {why}", p.display()));
     let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).open(p).map_err(|e| {
         if e.raw_os_error() == Some(libc::ELOOP) {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is a symlink; not read", p.display()))
+            not_read("is a symlink; not read".into())
         } else {
             e
         }
     })?;
     let m = f.metadata()?;
     if !m.is_file() {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is not a regular file", p.display())));
+        return Err(not_read("is not a regular file".into()));
     }
+    if as_root && m.nlink() > 1 {
+        return Err(not_read("has more than one name, so it may be a file from elsewhere; not read. Look at it (ls -li), then move it away".into()));
+    }
+    check(&m)?;
+    let large = || not_read(format!("is larger than {max} bytes; not read"));
     if m.len() > max {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is larger than {max} bytes; not read", p.display())));
+        return Err(large());
     }
     let mut s = String::new();
-    f.take(max + 1).read_to_string(&mut s)?;
+    f.take(max.saturating_add(1)).read_to_string(&mut s)?;
     if s.len() as u64 > max {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is larger than {max} bytes; not read", p.display())));
+        return Err(large());
     }
     Ok(s)
+}
+
+/// Why the TOML file `p` can't be used: the file and the line's number,
+/// never what stands there.
+pub fn toml_error(p: &Path, text: &str, e: &toml::de::Error) -> String {
+    let line = e.span().map(|s| text.bytes().take(s.start).filter(|b| *b == b'\n').count() + 1);
+    format!("{} doesn't parse{}", p.display(), line.map(|n| format!(" (line {n})")).unwrap_or_default())
 }
 
 /// When process `pid` started, in the kernel's own units (Linux: clock

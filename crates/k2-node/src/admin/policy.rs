@@ -78,7 +78,7 @@ fn edit(l: &Layout, args: &Value, m: &MachineFacts) -> Result<Edit, AdminRefusal
     if changes.is_empty() {
         return Err(bad("policy.set needs at least one field"));
     }
-    let text = match std::fs::read_to_string(l.policy()) {
+    let text = match crate::util::read_regular(&l.policy()) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(AdminRefusal::new(code::FAILED, format!("read policy: {e}"))),
@@ -227,7 +227,7 @@ pub fn apply_set_with(l: &Layout, args: &Value, m: &MachineFacts) -> Result<Valu
 /// `narrow.toml` (root 0644). Missing = no persisted narrowing.
 pub fn read_narrow(config_dir: &Path) -> Result<NodeLimits, String> {
     let p = config_dir.join(super::config::NARROW_FILE);
-    match std::fs::read_to_string(&p) {
+    match crate::util::read_regular(&p) {
         Ok(s) => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -236,7 +236,7 @@ pub fn read_narrow(config_dir: &Path) -> Result<NodeLimits, String> {
                 mem_bytes: Option<u64>,
                 max_parallel: Option<u32>,
             }
-            let f: F = toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display()))?;
+            let f: F = toml::from_str(&s).map_err(|e| crate::util::toml_error(&p, &s, &e))?;
             Ok(NodeLimits { cpu_millis: f.cpu_millis, mem_bytes: f.mem_bytes, max_parallel: f.max_parallel })
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(NodeLimits::default()),

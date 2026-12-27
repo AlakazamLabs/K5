@@ -186,7 +186,7 @@ pub fn read(path: &Path) -> Result<Option<AdminConfig>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("read {}: {e}", path.display())),
     };
-    let f: AdminFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let f: AdminFile = toml::from_str(&text).map_err(|e| super::jobs::roots_toml_error(path, &text, &e))?;
     AdminConfig::from_file(f).map(Some).map_err(|e| format!("{}: {e}", path.display()))
 }
 

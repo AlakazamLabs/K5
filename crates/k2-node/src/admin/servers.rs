@@ -296,8 +296,8 @@ pub fn enroll_path(config_dir: &Path) -> PathBuf {
 
 pub fn read_enroll(config_dir: &Path) -> Result<Option<ServerEnroll>, String> {
     let p = enroll_path(config_dir);
-    match std::fs::read_to_string(&p) {
-        Ok(s) => toml::from_str(&s).map(Some).map_err(|e| format!("{}: {e}", p.display())),
+    match crate::util::read_regular(&p) {
+        Ok(s) => toml::from_str(&s).map(Some).map_err(|e| crate::util::toml_error(&p, &s, &e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("read {}: {e}", p.display())),
     }
@@ -310,8 +310,8 @@ pub fn stop_path(config_dir: &Path) -> PathBuf {
 /// Revoked slots whose running jobs stop now (missing = none).
 pub fn read_stop(config_dir: &Path) -> Result<StopFile, String> {
     let p = stop_path(config_dir);
-    match std::fs::read_to_string(&p) {
-        Ok(s) => toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display())),
+    match crate::util::read_regular(&p) {
+        Ok(s) => toml::from_str(&s).map_err(|e| crate::util::toml_error(&p, &s, &e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StopFile::default()),
         Err(e) => Err(format!("read {}: {e}", p.display())),
     }

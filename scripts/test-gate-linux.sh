@@ -65,6 +65,7 @@ ROOT_SUITES=(
   "k2-node job_wall_linux"
   "k2-node tenant_wall_linux"
   "k2-node owner_change_linux"
+  "k2-node config_dir_linux"
 )
 
 avail_gb() { df --output=avail -BG "$1" | tail -1 | tr -dc '0-9'; }

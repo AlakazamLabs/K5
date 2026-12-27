@@ -158,7 +158,7 @@ pub fn read_gpu_file(config_dir: &Path) -> Result<Option<GpuFile>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("read {}: {e}", p.display())),
     };
-    let f: GpuFile = toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display()))?;
+    let f: GpuFile = toml::from_str(&s).map_err(|e| jobs::roots_toml_error(&p, &s, &e))?;
     f.validate().map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(Some(f))
 }

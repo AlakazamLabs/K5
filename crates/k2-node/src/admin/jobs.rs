@@ -104,33 +104,37 @@ pub fn read_jobs_file(config_dir: &Path) -> Result<Option<JobsFile>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("read {}: {e}", p.display())),
     };
-    toml::from_str(&s).map(Some).map_err(|e| format!("{}: {e}", p.display()))
+    toml::from_str(&s).map(Some).map_err(|e| roots_toml_error(&p, &s, &e))
 }
 
 /// Read a file root trusts (who jobs run as): never through a link, and,
 /// read as root, only when root owns it and nobody else may write it. The
 /// config dir is the machine owner's group's to write (review A M5): a
 /// member could swap the file, never make root trust their copy.
+///
+/// Under a second name it may be a file from elsewhere: refused as root,
+/// before anything is read. At most [`crate::util::READ_REGULAR_MAX`] bytes.
 pub fn read_root_trusted(p: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    // O_NONBLOCK: a FIFO planted in the group-writable config dir must
-    // never wedge a reader (security review A-N1); a regular file ignores it.
-    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK).open(p)?;
-    let m = f.metadata()?;
-    if !m.is_file() {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is not a regular file", p.display())));
-    }
     // SAFETY: plain getter.
-    if unsafe { libc::geteuid() } == 0 && (m.uid() != 0 || m.mode() & 0o022 != 0) {
-        return Err(std::io::Error::new(
+    read_trusted_of(p, (unsafe { libc::geteuid() } == 0).then_some(0))
+}
+
+/// [`read_root_trusted`]; `root`: root's uid, when running as root.
+pub(crate) fn read_trusted_of(p: &Path, root: Option<u32>) -> std::io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    crate::util::read_checked(p, crate::util::READ_REGULAR_MAX, root.is_some(), |m| match root {
+        Some(uid) if m.uid() != uid || m.mode() & 0o022 != 0 => Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!("{} must be root's and writable by root only (uid {}, mode {:o})", p.display(), m.uid(), m.mode() & 0o7777),
-        ));
-    }
-    let mut s = String::new();
-    f.read_to_string(&mut s)?;
-    Ok(s)
+        )),
+        _ => Ok(()),
+    })
+}
+
+/// Why one of root's own files ([`read_root_trusted`]) can't be used, and
+/// what to do; never what stands in it.
+pub(crate) fn roots_toml_error(p: &Path, text: &str, e: &toml::de::Error) -> String {
+    format!("{}. Correct it, or move it away and run sudo k2-node setup again", crate::util::toml_error(p, text, e))
 }
 
 /// Check a would-be job user against the node user.
@@ -1662,16 +1666,7 @@ pub struct JobIds {
 
 /// `servers.toml` as root reads it (`None` = no file: solo mode).
 pub fn read_servers(config_dir: &Path) -> Result<Option<share::ServersFile>, String> {
-    let p = config_dir.join(share::SERVERS_FILE);
-    match std::fs::read_to_string(&p) {
-        Ok(s) => {
-            let f: share::ServersFile = toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display()))?;
-            f.validate().map_err(|e| format!("{}: {e}", p.display()))?;
-            Ok(Some(f))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("read {}: {e}", p.display())),
-    }
+    super::servers::read_file(config_dir)
 }
 
 /// A tenant slot's `servers.toml` line, fail closed: no file, a broken

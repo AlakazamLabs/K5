@@ -22,6 +22,7 @@
 
 pub mod apparmor;
 pub mod cli;
+pub mod confdir;
 pub mod config;
 pub mod courier;
 pub mod exec;

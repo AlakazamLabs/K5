@@ -167,6 +167,7 @@ k2-node	lib	admin::jobs::tests::as_root_a_planted_link_leaves_the_other_servers_
 k2-node	lib	gens::lineage_tests::measure_fork_commit_discard_of_a_real_target	unix	bench	-	k2-node	2026-12-16	manual target lineage fork/commit/discard timing benchmark
 k2-node	lib	util::tests::root_never_writes_into_another_users_dir	unix	unscripted-legacy	-	k2-node	2026-11-30	root directory ownership write guard awaiting runner script
 k2-node	test:admin_accept_out_of_fds	child_serves_while_out_of_descriptors	unix	child-helper	an_executor_out_of_descriptors_pauses_logs_once_and_recovers	-	-	child process lowering RLIMIT_NOFILE for executor accept recovery test
+k2-node	test:config_dir_linux	the_person_named_gets_real_access	linux	script	scripts/test-gate-linux.sh	-	-	config_dir_linux integration test, run by test-gate-linux.sh
 k2-node	test:job_loopback_linux	the_0_46_14_none_unit_fails_loudly_and_todays_runs	linux	unscripted-legacy	-	k2-node	2026-11-22	Linux userns loopback and systemd unit test awaiting runner script
 k2-node	test:job_loopback_linux	with_loopback_down_the_job_fails_at_once_and_says_why	linux	unscripted-legacy	-	k2-node	2026-11-22	Linux userns loopback and systemd unit test awaiting runner script
 k2-node	test:job_loopback_linux	with_loopback_packets_dropped_the_job_fails_in_bounded_time	linux	unscripted-legacy	-	k2-node	2026-11-22	Linux userns loopback and systemd unit test awaiting runner script

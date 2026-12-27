@@ -405,6 +405,7 @@ part_web() {
         "bash tests/cli/hostchat_open_link_off_argv.sh" \
         "bash tests/cli/ci_signer_code_stdin.sh" \
         "bash tests/cli/need_value.sh" \
+        "bash tests/compute/installer_config_dir.sh" \
         "bash tests/cli/compute_local_enable_stdin.sh" \
         "bash tests/cli/remote_token_stdin.sh" \
         "bash tests/compute/installer_own_dirs.sh" \

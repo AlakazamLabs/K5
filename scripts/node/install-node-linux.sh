@@ -228,14 +228,14 @@ rm -f "$LIBEXEC/k2-node.prev" "$LIBEXEC/k2-node.bad" "$LIBEXEC/k2-node.new" "$AD
 # in /run/k2-node-admin now (root's).
 rm -f "$CONFIG_DIR/node-update.json"
 install -d -m 0700 -o root -g root "$ADMIN_STATE"
-install -d -m 2775 -o root -g k2nodectl "$CONFIG_DIR"
+# The config folder is the group's to write, so the program sets it up: it
+# follows no link there and changes only the files it has open. Nothing in
+# this script changes or reads a file in it by its path.
+"$BIN" admin config-dir --config-dir "$CONFIG_DIR" >/dev/null
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 "$BIN" install-files --os linux --binary "$BIN" --home "$HOME_DIR" --config-dir "$CONFIG_DIR" \
     --user "$NODE_USER" --group "$NODE_USER" --out "$tmp" >/dev/null
-for f in policy.toml control.toml; do
-    [ -f "$CONFIG_DIR/$f" ] || install -m 0664 -o root -g k2nodectl "$tmp/$f" "$CONFIG_DIR/$f"
-done
 install -m 0644 -o root -g root "$tmp/k2-node.service" "$UNIT"
 
 # The job user enters the node home (traverse only, an ACL; the home stays
@@ -269,8 +269,6 @@ else
     setfacl -m "u:$JOB_USER:x" "$HOME_DIR" || die "setfacl on $HOME_DIR failed (does this filesystem support ACLs?). Fix it and rerun, or pass --no-job-wall"
     "$BIN" admin job-user "$JOB_USER" --config-dir "$CONFIG_DIR" >/dev/null
     rm -f "$ADMIN_STATE/job-wall-off"
-    chown root:root "$CONFIG_DIR/jobs.toml"
-    chmod 0644 "$CONFIG_DIR/jobs.toml"
     WALL_STATUS="on: jobs run as $JOB_USER in a sandboxed systemd unit (no node key or state, no /home or /root; network = none works)"
 fi
 
@@ -279,9 +277,9 @@ fi
 # (pause, policy, enroll requests) and on the node home (status).
 ACCESS_STATUS="no --human: only root can pause the node or edit its policy"
 if [ -n "$HUMAN" ]; then
-    if command -v setfacl >/dev/null && setfacl -m "u:$HUMAN:rwx" "$CONFIG_DIR" 2>/dev/null; then
+    access="$("$BIN" admin config-dir --config-dir "$CONFIG_DIR" --human "$HUMAN")"
+    if [ "$access" = acl ]; then
         setfacl -m "u:$HUMAN:x" "$HOME_DIR"
-        for f in policy.toml control.toml; do setfacl -m "u:$HUMAN:rw" "$CONFIG_DIR/$f"; done
         ACCESS_STATUS="$HUMAN can pause, edit policy and enroll from K2 now (ACLs; also in k2nodectl)"
     else
         ACCESS_STATUS="$HUMAN is in k2nodectl; K2 on this machine can manage the node after $HUMAN logs in again (no setfacl here)"
@@ -351,10 +349,7 @@ fi
 #   full   = also owner-approved root actions, each one approved by you
 # Raising it needs the machine's owner: here, or the owner's own K2 on
 # this machine (Settings → Compute, also over K2 Connect); never an agent.
-CURRENT_ADMIN=""
-if [ -f "$CONFIG_DIR/admin.toml" ]; then
-    CURRENT_ADMIN="$(sed -n 's/^remote_admin *= *"\(.*\)"/\1/p' "$CONFIG_DIR/admin.toml" | head -n 1)"
-fi
+CURRENT_ADMIN="$("$BIN" admin level --show --config-dir "$CONFIG_DIR")"
 if [ -z "$REMOTE_ADMIN" ] && [ -z "$CURRENT_ADMIN" ]; then
     # A first install: ask, `policy` preselected (Q4). A rerun keeps the
     # owner's earlier choice, `off` included (never a silent raise); pass
@@ -386,8 +381,6 @@ level_args=()
 vm_args=()
 [ -n "$VM_DATA_DIR" ] && vm_args=(--vm-data-dir "$VM_DATA_DIR")
 "$BIN" admin init --config-dir "$CONFIG_DIR" --home "$HOME_DIR" ${level_args[@]+"${level_args[@]}"} >/dev/null
-chown root:root "$CONFIG_DIR/admin.toml"
-chmod 0644 "$CONFIG_DIR/admin.toml"
 "$BIN" admin install-files --os linux --binary "$BIN" --home "$HOME_DIR" --config-dir "$CONFIG_DIR" \
     --state-dir "$ADMIN_STATE" --socket "$ADMIN_SOCKET" --group "$NODE_USER" ${vm_args[@]+"${vm_args[@]}"} --out "$tmp" >/dev/null
 install -m 0644 -o root -g root "$tmp/k2-node-admin.socket" "$ADMIN_SOCKET_UNIT"

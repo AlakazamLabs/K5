@@ -210,14 +210,15 @@ rm -f "$BIN_DIR/k2-node.prev" "$BIN_DIR/k2-node.bad" "$BIN_DIR/k2-node.new" "$AD
 rm -f "$CONFIG_DIR/node-update.json"
 xattr -d com.apple.quarantine "$BIN_DIR/k2-node" 2>/dev/null || true
 BIN="$BIN_DIR/k2-node"
-install -d -m 2775 -o root -g k2nodectl "$CONFIG_DIR"
+# The config folder is the group's to write, so the program sets it up: it
+# follows no link there and changes only the files it has open. Nothing in
+# this script changes or reads a file in it by its path; the ACL below is
+# the folder's own, whose name is in /etc, where only root writes.
+"$BIN" admin config-dir --config-dir "$CONFIG_DIR" >/dev/null
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 "$BIN" install-files --os macos --binary "$BIN" --home "$HOME_DIR" --config-dir "$CONFIG_DIR" \
     --user "$NODE_USER" --group "$NODE_USER" --out "$tmp" >/dev/null
-for f in policy.toml control.toml; do
-    [ -f "$CONFIG_DIR/$f" ] || install -m 0664 -o root -g k2nodectl "$tmp/$f" "$CONFIG_DIR/$f"
-done
 install -m 0644 -o root -g wheel "$tmp/dev.k2.node.plist" "$PLIST"
 
 # The human's K2 must reach the node now, not after a new login: per-user
@@ -302,10 +303,7 @@ fi
 # A LaunchDaemon with a launchd socket (0660 root:$NODE_USER), started on
 # demand. It runs only commands signed by your K2 server, and root ones
 # only with your own approval (Touch ID / password) for each.
-CURRENT_ADMIN=""
-if [ -f "$CONFIG_DIR/admin.toml" ]; then
-    CURRENT_ADMIN="$(sed -n 's/^remote_admin *= *"\(.*\)"/\1/p' "$CONFIG_DIR/admin.toml" | head -n 1)"
-fi
+CURRENT_ADMIN="$("$BIN" admin level --show --config-dir "$CONFIG_DIR")"
 if [ -z "$REMOTE_ADMIN" ] && [ -z "$CURRENT_ADMIN" ]; then
     # A first install: ask, `policy` preselected (Q4). A rerun keeps the
     # owner's earlier choice, `off` included (never a silent raise); pass
@@ -335,8 +333,6 @@ install -d -m 0700 -o root -g wheel "$ADMIN_STATE"
 level_args=()
 [ -n "$REMOTE_ADMIN" ] && level_args=(--level "$REMOTE_ADMIN")
 "$BIN" admin init --config-dir "$CONFIG_DIR" --home "$HOME_DIR" ${level_args[@]+"${level_args[@]}"} >/dev/null
-chown root:wheel "$CONFIG_DIR/admin.toml"
-chmod 0644 "$CONFIG_DIR/admin.toml"
 "$BIN" admin install-files --os macos --binary "$BIN" --home "$HOME_DIR" --config-dir "$CONFIG_DIR" \
     --state-dir "$ADMIN_STATE" --socket "$ADMIN_SOCKET" --group "$gid" --out "$tmp" >/dev/null
 install -m 0644 -o root -g wheel "$tmp/dev.k2.node-admin.plist" "$ADMIN_PLIST"

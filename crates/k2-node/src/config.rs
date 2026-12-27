@@ -234,7 +234,7 @@ impl Policy {
 
 /// Read `policy.toml` (missing = all defaults).
 pub fn read_policy_file(path: &Path) -> Result<PolicyFile, String> {
-    match std::fs::read_to_string(path) {
+    match crate::util::read_regular(path) {
         Ok(s) => toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PolicyFile::default()),
         Err(e) => Err(format!("read {}: {e}", path.display())),
@@ -284,7 +284,7 @@ pub fn write_control(path: &Path, control: Control, by: &str, at: i64) -> Result
 
 /// Set `key = value` pairs in `policy.toml`, validating the result.
 pub fn set_policy(path: &Path, pairs: &[(String, String)], m: &MachineFacts) -> Result<Policy, String> {
-    let current = match std::fs::read_to_string(path) {
+    let current = match crate::util::read_regular(path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("read {}: {e}", path.display())),

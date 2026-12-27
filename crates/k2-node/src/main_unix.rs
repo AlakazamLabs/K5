@@ -215,6 +215,7 @@ const SWITCHES: &[&str] = &[
     "--resume",
     "--drop-servers",
     "--allow-copy",
+    "--show",
 ];
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -1298,6 +1299,16 @@ fn cmd_admin(a: &Args) -> Result<(), String> {
         }
         Some("pin") => {
             println!("{}", cli::pin(&config_dir, &home)?);
+            Ok(())
+        }
+        // The installers' step for the config folder ([`k2_node::admin::confdir`]).
+        Some("config-dir") => {
+            let human = a.get("human").filter(|h| !h.is_empty());
+            println!("{}", cli::config_dir(&config_dir, human)?);
+            Ok(())
+        }
+        Some("level") if a.has("--show") => {
+            println!("{}", acfg::read(&config_dir.join(acfg::ADMIN_FILE))?.map(|c| c.file.remote_admin).unwrap_or_default());
             Ok(())
         }
         Some("level") => {

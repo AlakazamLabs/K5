@@ -93,6 +93,18 @@ pub fn init(config_dir: &Path, home: &Path, level: Option<Level>, auto_update: O
     init_unchecked(config_dir, home, level, auto_update)
 }
 
+/// `admin config-dir [--human NAME]`: set the config folder up
+/// ([`super::confdir`]). `acl`: NAME has access now; `group`: by the group
+/// `k2nodectl`, from the next login on.
+pub fn config_dir(dir: &Path, human: Option<&str>) -> Result<&'static str, String> {
+    use super::confdir;
+    need_root("admin config-dir")?;
+    let group = super::jobs::group_id("k2nodectl").ok_or("the group k2nodectl is missing: run k2-node setup")?;
+    let human = human.map(|h| server::user_ids(h).map(|(u, _)| u).ok_or_else(|| format!("{h} is not a user here"))).transpose()?;
+    let text = |name: &str| if name == "control.toml" { crate::install::CONTROL_TOML.to_string() } else { crate::config::default_policy_toml() };
+    confdir::prepare(dir, confdir::Owners { root: 0, group }, &text, human, &confdir::setfacl).map(|acl| if acl { "acl" } else { "group" })
+}
+
 /// `admin init` after its root check (the unit tests run this part).
 fn init_unchecked(config_dir: &Path, home: &Path, level: Option<Level>, auto_update: Option<&str>) -> Result<String, String> {
     let path = config_dir.join(config::ADMIN_FILE);
