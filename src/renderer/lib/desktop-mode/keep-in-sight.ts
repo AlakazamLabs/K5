@@ -17,12 +17,16 @@ export function keepInSight(box: HTMLElement, el: Element, room = 30): void {
 }
 
 /** Marks at which end `box` scrolls on, for the edge there, and the apps cut
- *  at one (a box that isn't drawn marks none). */
+ *  at one. A box that isn't drawn cuts none of its own; what stands in another
+ *  box is that one's to mark. */
 export function noteScrollsOn(box: HTMLElement): void {
   box.toggleAttribute('data-more-start', box.scrollLeft > 1)
   box.toggleAttribute('data-more-end', box.scrollLeft < box.scrollWidth - box.clientWidth - 1)
   const b = box.getBoundingClientRect()
-  if (b.width <= 0) return
+  if (b.width <= 0) {
+    for (const app of box.querySelectorAll(':scope > [data-dock-cut]')) app.removeAttribute('data-dock-cut')
+    return
+  }
   for (const app of box.querySelectorAll('[data-dock-app-wrap]')) {
     const a = app.getBoundingClientRect()
     app.toggleAttribute('data-dock-cut', a.left < b.left - 1 || a.right > b.right + 1)

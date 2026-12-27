@@ -367,6 +367,42 @@ for (const [style, full] of [
       await p.close()
     })
 
+    it('guard: all of it scrolled, then wide enough again: every count in sight shows, one cut at an end doesn\'t', async () => {
+      const p = await open(style, 320, 6, { left: 120, right: 100, pinned: 10, kept: true })
+      await p.evaluate(
+        ([keep, note, watch]) => {
+          const start = new Function(`${keep}; ${note}; return (${watch})`)() as (boxes: Element[]) => void
+          start([document.querySelector('[data-dock-temporary]')!, document.querySelector('[data-dock-row]')!])
+        },
+        [keepInSight.toString(), noteScrollsOn.toString(), watchFrontApp.toString()] as const,
+      )
+      await where(p)
+      await p.evaluate((note) => {
+        const row = document.querySelector<HTMLElement>('[data-dock-row]')!
+        row.scrollLeft = row.scrollWidth
+        ;(new Function(`return (${note})`)() as (box: Element) => void)(row)
+      }, noteScrollsOn.toString())
+      const counts = () =>
+        p.evaluate(() => {
+          const right = document.querySelector('[data-dock-temporary]')!.getBoundingClientRect()
+          return Array.from(document.querySelectorAll('[data-dock-app-wrap]'), (wrap) => {
+            const r = wrap.getBoundingClientRect()
+            const scrolls = wrap.closest('[data-dock-temporary]') !== null && right.width > 0
+            const cut = scrolls && (r.left < right.left - 1 || r.right > right.right + 1)
+            return { cut, shown: getComputedStyle(wrap.querySelector('[data-dock-badge]')!).opacity === '1' }
+          })
+        })
+      for (const width of [540, 1400]) {
+        await p.setViewportSize({ width, height: 400 })
+        await where(p)
+        const seen = await counts()
+        expect(seen.filter((c) => c.shown === c.cut), String(width)).toEqual([])
+        // The narrower one has both kinds.
+        if (width === 540) expect(seen.some((c) => c.cut)).toBe(true)
+      }
+      await p.close()
+    })
+
     it('guard: another style, other gaps: the room is worked out again', async () => {
       const p = await open(style, 1056, 1, { left: 300, right: 260, pinned: 11, kept: true })
       const wide = async () => (await where(p)).wide
