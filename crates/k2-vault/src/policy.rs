@@ -132,6 +132,9 @@ pub struct Facts<'a> {
     /// without a person (accept-from, an answered ask) and pending or
     /// declined ones.
     pub handoff_ceiling: Option<Delivery>,
+    /// It is of a kind that is never granted (the server login): changing it
+    /// is the Owner's alone.
+    pub owner_only: bool,
 }
 
 fn denied(code: &'static str, hint: &str) -> VaultError {
@@ -250,11 +253,13 @@ pub fn can_manage(actor: &Actor, f: &Facts<'_>) -> Result<()> {
         },
         Actor::Guest { .. } => false,
     };
-    if ok {
-        Ok(())
-    } else {
-        Err(denied("vault_not_yours", "only the secret's owner can change it"))
+    if !ok {
+        return Err(denied("vault_not_yours", "only the secret's owner can change it"));
     }
+    if f.owner_only && !(actor.is_owner_human() || actor.is_system()) {
+        return Err(denied("vault_owner_required", "only the server's owner can change this secret"));
+    }
+    Ok(())
 }
 
 /// A loosening change (wider hosts, higher delivery or ceiling, changed
@@ -438,7 +443,7 @@ mod tests {
     }
 
     fn facts<'a>(scope: &'a Scope, created_by: &'a str, human: bool) -> Facts<'a> {
-        Facts { namespace: Namespace::User, scope, created_by, human_given: human, own_ws_has_grant: false, handoff_ceiling: None }
+        Facts { namespace: Namespace::User, scope, created_by, human_given: human, own_ws_has_grant: false, handoff_ceiling: None, owner_only: false }
     }
 
     #[test]
@@ -654,7 +659,7 @@ mod tests {
         let srv = Scope::server();
         assert!(!can_see(&agent("w2", false), &facts(&srv, "owner", true), false));
         assert!(can_see(&agent("w2", true), &facts(&srv, "owner", true), false));
-        let sys = Facts { namespace: Namespace::System, scope: &srv, created_by: "system:mail", human_given: false, own_ws_has_grant: false, handoff_ceiling: None };
+        let sys = Facts { namespace: Namespace::System, scope: &srv, created_by: "system:mail", human_given: false, own_ws_has_grant: false, handoff_ceiling: None, owner_only: false };
         assert!(can_see(&Actor::Owner, &sys, false));
         assert!(!can_see(&agent("w1", true), &sys, false));
     }

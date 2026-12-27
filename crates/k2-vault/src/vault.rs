@@ -1179,7 +1179,7 @@ impl LocalVault {
             created_by: &m.created_by,
             human_given: m.human_given,
             own_ws_has_grant,
-            handoff_ceiling,
+            handoff_ceiling, owner_only: !m.kind.grantable(),
         })
     }
 
@@ -1646,7 +1646,7 @@ impl LocalVault {
             created_by: &old.created_by,
             human_given: old.human_given,
             own_ws_has_grant: f_own_grant,
-            handoff_ceiling: f_handoff_ceiling,
+            handoff_ceiling: f_handoff_ceiling, owner_only: !old.kind.grantable(),
         };
         // Accepting is consent (2026-10-30): `k2 vault delivery NAME
         // file|env` on a copy a person accepted into this agent's own
@@ -1938,7 +1938,7 @@ impl LocalVault {
             created_by: &m.created_by,
             human_given: m.human_given,
             own_ws_has_grant: facts_own,
-            handoff_ceiling: facts_handoff_ceiling,
+            handoff_ceiling: facts_handoff_ceiling, owner_only: !m.kind.grantable(),
         };
         if let Err(e) = policy::can_grant(actor, &facts, &g.consumer, g.delivery, m.default_delivery) {
             return Err(self.deny(Entry::new("grant", &stamp, "deny").secret(&m.id, None).consumer(g.consumer.label()), e));
@@ -2753,7 +2753,7 @@ impl LocalVault {
                 created_by: &r.meta.created_by,
                 human_given: r.meta.human_given,
                 own_ws_has_grant,
-                handoff_ceiling,
+                handoff_ceiling, owner_only: !r.meta.kind.grantable(),
             };
             policy::can_see(actor, &f, granted)
         });
