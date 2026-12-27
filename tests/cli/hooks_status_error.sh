@@ -139,7 +139,7 @@ row "a refusal with a permission object" 3 "" \
 echo "== kept as before =="
 reply 200 '{"port":7171,"injections":{"notify_script":{"path":"/h/notify.sh","exists":true,"version":"3"}},"clis":{},"recent_events":[],"recent_events_cap":50}'
 OUT_WANT="$(printf '%s\n' 'K2 hook server port: 7171' 'Notify script: /h/notify.sh  exists=True  version=3' '' 'Config injections:' \
-    '  [-- ] claude   ?  last event never' '  [-- ] cursor   ?  last event never' '  [-- ] gemini   ?  last event never' '' \
+    '  [-- ] claude   ?  last event never' '  [-- ] cursor   ?  last event never' '  [-- ] gemini   ?  last event never' '  [-- ] agy      ?  last event never' '' \
     'Recent events (0 of last 50): none received yet — launch a Claude session and run a prompt.')"
 row "a status" 0 "$OUT_WANT" "" hooks status
 reply 200 '{"port":7171,"injections":[]}'
