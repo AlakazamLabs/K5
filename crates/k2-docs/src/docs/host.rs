@@ -967,7 +967,7 @@ mod tests {
     fn a_conflict_copy_is_named_as_the_doc_k2_serves_there() {
         let ws = std::env::temp_dir().join(format!("k2-docs-document-at-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(ws.join(".k2")).expect("workspace");
-        let ws = ws.canonicalize().expect("canonical workspace");
+        let ws = dunce::canonicalize(&ws).expect("canonical workspace");
         struct Gone(std::path::PathBuf);
         impl Drop for Gone {
             fn drop(&mut self) {
