@@ -196,14 +196,17 @@ describe('daemonEditSource', () => {
   })
 
   it('read only up front: docs/cores’ words for the file, read tolerantly', async () => {
-    cli.get.mockResolvedValueOnce({ file: { core: 'cad', on: true, liveView: false, read_only_reason: 'Drawings open read-only on this server.' } })
+    cli.get.mockResolvedValueOnce({ file: { core: 'cad', on: true, liveView: false, typeOff: true, read_only_reason: 'Drawings open read-only on this server.' } })
     expect(await src.readOnly('/w/a.dxf')).toBe('Drawings open read-only on this server.')
     expect(cli.get).toHaveBeenLastCalledWith(scope, CORES_ROUTE, { path: '/w/a.dxf' })
     cli.get.mockResolvedValueOnce({ file: { core: 'cad', on: true, liveView: false } })
     expect(await src.readOnly('/w/a.dxf')).toBeNull()
     cli.get.mockRejectedValueOnce(new Error('offline'))
     expect(await src.readOnly('/w/a.dxf')).toBeNull()
-    expect(readOnlyOf({ file: { core: 'cad', on: true, liveView: false, read_only_reason: ' x ' } })).toBe('x')
+    // The server's reason stands first only when the file's kind is off (typeOff); otherwise the drawing's own words do.
+    expect(readOnlyOf({ file: { core: 'cad', on: true, liveView: false, typeOff: true, read_only_reason: ' x ' } })).toBe('x')
+    expect(readOnlyOf({ file: { core: 'cad', on: true, liveView: false, typeOff: false, read_only_reason: 'K5 can’t save drawing edits yet; this file opens read-only.' } })).toBeNull()
+    expect(readOnlyOf({ file: { core: 'cad', on: true, liveView: false, read_only_reason: 'an older server' } })).toBeNull()
     expect(readOnlyOf({ file: { core: 'cad', on: true, liveView: false } })).toBeNull()
     expect(readOnlyOf({ read_only_reason: 'not where it lives' })).toBeNull()
   })

@@ -546,6 +546,37 @@ describe('Settings → Multiplayer: a switch for each kind of file', () => {
   })
 })
 
+describe('Settings → Multiplayer: the server’s own answers (from its tests)', () => {
+  // GET /cli/docs/cores as the server answers it after Tables was switched off and one file couldn't be written;
+  // Board with no types of its own.
+  const failed = { path: 'shut/kept.csv', error: 'Permission denied (os error 13)' }
+  const fromServer = {
+    ok: true, canChange: true, later: ['CSV grid', 'Word'], boardFilePreview: true,
+    saves: { saveEveryChangeImmediately: false, canChange: true, running: 'grouped', restartNeeded: false, os: 'macos' },
+    cores: [
+      { id: 'text', name: 'Text and code core', status: 'beta', description: 'Code, config, plain text, logs, HTML/XML/SVG and diagram sources, and CSV/TSV as text.', short: 'code, config, plain text, logs, CSV/TSV as text', view: 'live', on: true,
+        types: [
+          { id: 'tables', name: 'Tables', extensions: ['csv', 'tsv'], on: false, open: { files: 0, participants: 0, paths: [] }, lastChange: { on: false, by: 'owner-token', at: 1798329600, closed: 2, written: 1, failed: [failed] } },
+          { id: 'code', name: 'Code', extensions: ['rs'], on: true, open: { files: 1, participants: 1, paths: ['code.rs'] }, lastChange: null },
+        ],
+        open: { files: 1, participants: 1, paths: ['code.rs'] }, lastChange: null },
+      { id: 'board', name: 'Board', status: 'beta', description: 'A whiteboard Garden for you and your agents.', short: 'the Board Garden', view: 'garden', on: true, types: [], open: { files: 0, participants: 0, paths: [] }, lastChange: null },
+    ],
+  }
+
+  it('guard: a kind’s file that couldn’t be written is named; Board has one switch; nothing of it is a type write', async () => {
+    h.cores = fromServer
+    // Text or code, Board, and the owner's saving switch.
+    await mount(3)
+    expect(screen.getByTestId('multiplayer-failed-text-tables').textContent).toBe(failedWriteBackLine({ id: 'tables', name: 'Tables', description: '' }, failed))
+    expect(row('text').textContent).toContain('1 of 2 on.')
+    expect(screen.queryByRole('button', { name: 'Board' })).toBeNull()
+    fireEvent.click(sw('Board'))
+    await waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(body()).toEqual({ multiplayerCores: { board: false } })
+  })
+})
+
 describe('Settings → Multiplayer: Board', () => {
   const board = (over: Json = {}, page: Json = {}): Json => answer({ cores: [core('board', 'Board', { view: 'garden', on: true, types: [type('board', 'Boards', ['k5board'])], ...over })], ...page })
 

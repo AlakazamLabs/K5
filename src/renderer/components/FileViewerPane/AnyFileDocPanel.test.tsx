@@ -409,6 +409,15 @@ describe('refusals and polling', () => {
     expect(onCoreOff).toHaveBeenCalled()
   })
 
+  it('guard: type_off (its kind is off) hands back to the tab, as core_off does', async () => {
+    mount()
+    await loaded()
+    d.failGet = refusal(403, 'type_off', 'Multiplayer is off for Tables on this server. Edit the file the ordinary way.')
+    await poll()
+    expect(onCoreOff).toHaveBeenCalled()
+    expect(screen.queryByTestId('any-file-refused')).toBeNull()
+  })
+
   it('shows a refusal in place of the panel, and recovers', async () => {
     d.failGet = refusal(404, 'workspace_not_found', 'that file is not inside a workspace on this server')
     mount()

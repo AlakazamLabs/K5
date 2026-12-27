@@ -16,7 +16,7 @@ import { Button, Callout } from '@/components/ui'
 import { formatBytes } from '@/components/Changes/viewer/diffQuery'
 import type { ServerScope } from '@/kessel/server-scope'
 import { isHostSwitchedError } from '@/lib/daemon-cli'
-import { errorMessage, httpCodeOf, httpStatusOf } from '@/lib/daemon-http-error'
+import { errorMessage, httpCodeOf, httpStatusOf, isDocsOff } from '@/lib/daemon-http-error'
 import {
   fetchTier0Approvals,
   fetchTier0Status,
@@ -104,7 +104,7 @@ export function AnyFileDocPanel({ scope, filePath, hidden = false, onCoreOff }: 
 
   const failed = useCallback((e: unknown): void => {
     if (isHostSwitchedError(e)) return
-    if (httpCodeOf(e) === 'core_off') {
+    if (isDocsOff(httpCodeOf(e))) {
       onCoreOffRef.current()
       return
     }
@@ -206,7 +206,7 @@ export function AnyFileDocPanel({ scope, filePath, hidden = false, onCoreOff }: 
         await fn()
       } catch (e) {
         if (!isHostSwitchedError(e)) {
-          if (httpCodeOf(e) === 'core_off') onCoreOffRef.current()
+          if (isDocsOff(httpCodeOf(e))) onCoreOffRef.current()
           else setActionError(errorMessage(e))
         }
       } finally {

@@ -73,6 +73,8 @@ describe('daemonCadChangeSource', () => {
     expect(await refuse(409, 'not_latest', 'raw words')).toEqual({ ok: false, words: 'raw words' })
     expect(await refuse(409, 'stale', 'raw words')).toEqual({ ok: false, words: 'raw words' })
     expect(await refuse(403, 'core_off', 'Drawings are off on this server.')).toEqual({ ok: false, words: 'Drawings are off on this server.', off: 'Drawings are off on this server.' })
+    // Its kind is off: the same as its core off (the usual view, the server's words).
+    expect(await refuse(403, 'type_off', 'Multiplayer is off for .dxf drawings on this server.')).toEqual({ ok: false, words: 'Multiplayer is off for .dxf drawings on this server.', off: 'Multiplayer is off for .dxf drawings on this server.' })
     cli.post.mockRejectedValueOnce(new DaemonHttpError('route not found', 404, null))
     expect(await source.revert('/w/p.dxf', 42, DIGEST)).toEqual({ ok: false, words: 'Undo isn’t on this server yet.' })
   })

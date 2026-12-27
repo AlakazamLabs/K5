@@ -7,7 +7,7 @@
 // drawing again or open it view only. Tests and shots use the fixture source.
 
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
-import { errorMessage, httpCodeOf, httpDetailsOf, httpStatusOf } from '@/lib/daemon-http-error'
+import { errorMessage, httpCodeOf, httpDetailsOf, httpStatusOf, isDocsOff } from '@/lib/daemon-http-error'
 import type { ServerScope } from '@/kessel/server-scope'
 import { parseCadChange, type CadChange } from './cad-change'
 import { noteWriterOff, WRITER_OFF_WORDS } from './edit/edit-source'
@@ -70,7 +70,8 @@ export function revertRefused(e: unknown, onWriterOff?: (words: string) => void)
   if (status !== null && MISSING.has(status)) return { ok: false, words: UNDO_WORDS.missing }
   const err = httpDetailsOf(e) ?? {}
   const hint = typeof err.hint === 'string' && err.hint.trim() ? err.hint.trim() : null
-  switch (httpCodeOf(e)) {
+  // Its core or its kind off: one case (`isDocsOff`).
+  switch (isDocsOff(httpCodeOf(e)) ? 'core_off' : httpCodeOf(e)) {
     case 'cad_undo_not_latest':
       return { ok: false, words: UNDO_NOT_LATEST_WORDS }
     case 'cad_expect_stale':

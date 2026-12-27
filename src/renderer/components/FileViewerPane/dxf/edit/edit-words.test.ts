@@ -4,7 +4,8 @@
 
 import { describe, expect, it } from 'vitest'
 import { NO_DIGEST } from './edit-flow'
-import { NO_ROUTE, NOT_SENT, WRITER_OFF, WRITER_OFF_WORDS } from './edit-source'
+import { NO_ROUTE, NOT_SENT, refusalOfError, WRITER_OFF, WRITER_OFF_WORDS } from './edit-source'
+import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { refusalWords, viewOnlyWhy, whyWords, WHY_WORDS, type EditVerb } from './edit-words'
 import { localRefusal } from './tool-result'
 
@@ -176,7 +177,24 @@ describe('the drawing model’s edit words', () => {
   })
 })
 
+describe('an edit refused because the file’s kind is off', () => {
+  it('guard: type_off is the server’s words, never "Couldn’t reach the server"', () => {
+    const hint = 'Multiplayer is off for .dxf drawings on this server. Edit the file the ordinary way.'
+    const r = refusalOfError(new DaemonHttpError('off', 403, 'type_off', { code: 'type_off', hint }))
+    expect(JSON.stringify(r)).toContain(hint)
+    expect(JSON.stringify(r)).not.toContain('reach')
+  })
+})
+
 describe('viewOnlyWhy', () => {
+  it("guard: the server's header for a drawing whose type is off (its own test's answer): its reason, as given, never our fallback", () => {
+    // As the server answers GET /cli/docs/cad/draw?what=header for a person while .dxf drawings are off.
+    const header = { writer: false, read_only_reason: 'Multiplayer is off for .dxf drawings on this server.', schema: 'cad.drawing.header/1', format: 'dxf', version: 7, acadver: 'AC1032' }
+    const why = viewOnlyWhy(header, [{ h: '@h:41' }])
+    expect(why).toBe('Multiplayer is off for .dxf drawings on this server.')
+    expect(why).not.toBe(WRITER_OFF_WORDS)
+  })
+
   const header = { format: 'dxf', acadver: 'AC1032' }
   it('a DXF from 2000 on, with handles: editable', () => {
     expect(viewOnlyWhy(header, [{ h: '@h:41' }])).toBeNull()

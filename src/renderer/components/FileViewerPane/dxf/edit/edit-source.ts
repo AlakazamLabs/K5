@@ -11,7 +11,7 @@
 // again whenever a claim is taken or ends. Tests and shots use the fixture source.
 
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
-import { DaemonHttpError, errorMessage, httpCodeOf, httpDetailsOf, httpStatusOf } from '@/lib/daemon-http-error'
+import { DaemonHttpError, errorMessage, httpCodeOf, httpDetailsOf, httpStatusOf, isDocsOff } from '@/lib/daemon-http-error'
 import { scopeMayWrite, type ServerScope } from '@/kessel/server-scope'
 import { onDocStructureChanged } from '@/stores/session-events'
 import { localRefusal, parseToolReply, parseToolResult, type ToolResult } from './tool-result'
@@ -66,7 +66,8 @@ export function refusalOfError(e: unknown): ToolResult {
   if (status !== null && MISSING.has(status)) return localRefusal(NO_ROUTE)
   const err = httpDetailsOf(e) ?? {}
   const code = text(err.code) ?? httpCodeOf(e)
-  if (code === 'cad_writer_disabled') return localRefusal(WRITER_OFF, text(err.hint) ?? WRITER_OFF_WORDS, err)
+  // A writer that's off, or the file's core or kind off (`isDocsOff`): view only, in the server's words.
+  if (code === 'cad_writer_disabled' || isDocsOff(code)) return localRefusal(WRITER_OFF, text(err.hint) ?? WRITER_OFF_WORDS, err)
   // A reply that carries the kit's result as well: that result.
   const body = e instanceof DaemonHttpError ? e.body : null
   const fromBody = isObj(body) && isObj(body.result) ? parseToolReply(body) : null
@@ -107,10 +108,12 @@ export function parseNames(body: unknown): Map<string, { name: string | null; se
   return out
 }
 
-/** `docs/cores?path=`'s `file.read_only_reason`: why a drawing opens read only, in the server's words, or null. */
+/** `docs/cores?path=`'s `file.read_only_reason`, while the file's kind is off (`typeOff`): the server's words stand
+ *  first then, also for a .dwg. Otherwise null: the drawing's own words (viewOnlyWhy) come first, and its header
+ *  carries the server's reason after them. */
 export function readOnlyOf(body: unknown): string | null {
   const file = isObj(body) && isObj(body.file) ? body.file : null
-  return file ? text(file.read_only_reason) : null
+  return file && file.typeOff === true ? text(file.read_only_reason) : null
 }
 
 /**

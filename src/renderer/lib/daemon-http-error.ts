@@ -46,6 +46,13 @@ export function httpCodeOf(err: unknown): string | null {
   return typeof code === 'string' && code !== '' ? code : null
 }
 
+/** A docs refusal that means the file isn't in multiplayer now: its core is
+ *  off (`core_off`) or its kind is (`type_off`). Both send the tab back to
+ *  the usual way, never an error. The one place that knows both codes. */
+export function isDocsOff(code: string | null | undefined): boolean {
+  return code === 'core_off' || code === 'type_off'
+}
+
 /** The message of any thrown value. */
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
