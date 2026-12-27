@@ -129,11 +129,20 @@ async fn next_of(ws: &mut Ws, ty: &str) -> J {
     }
 }
 
+/// A path's answer without what it says of its file type: nothing is off here.
+fn core_alone(mut file: J) -> J {
+    let o = file.as_object_mut().expect("file");
+    assert_eq!(o.remove("typeOff"), Some(json!(false)));
+    assert_eq!(o.remove("opensMultiplayer").as_ref(), o.get("on"));
+    assert!(o.remove("live").is_some(), "who is in it, or null");
+    file
+}
+
 fn file_core(port: u16, path: &str) -> J {
     let (st, body) = http(port, "GET", &format!("/cli/docs/cores?token={OWNER}&path={}", enc(path)), None);
     assert_eq!(st, 200, "cores {path}: {body}");
     let v: J = serde_json::from_str(&body).expect("cores JSON");
-    v["file"].clone()
+    core_alone(v["file"].clone())
 }
 
 /// `/cli/docs/status` on `path` (200).

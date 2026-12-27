@@ -106,10 +106,19 @@ async fn flip(cores: &[(&str, bool)]) -> k2_daemon::docs::cores::Report {
         .expect("flip")
 }
 
+/// A path's answer without what it says of its file type: nothing is off here.
+fn core_alone(mut file: J) -> J {
+    let o = file.as_object_mut().expect("file");
+    assert_eq!(o.remove("typeOff"), Some(json!(false)));
+    assert_eq!(o.remove("opensMultiplayer").as_ref(), o.get("on"));
+    assert!(o.remove("live").is_some(), "who is in it, or null");
+    file
+}
+
 fn file_core(port: u16, path: &str) -> J {
     let (st, body) = http(port, "GET", &format!("/cli/docs/cores?token={OWNER}&path={}", enc(path)), None);
     assert_eq!(st, 200, "cores {path}: {body}");
-    json_of("cores", &body)["file"].clone()
+    core_alone(json_of("cores", &body)["file"].clone())
 }
 
 fn doc_status(port: u16, path: &str) -> J {

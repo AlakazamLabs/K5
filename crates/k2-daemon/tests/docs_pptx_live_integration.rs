@@ -58,6 +58,15 @@ fn http(port: u16, method: &str, path: &str, body: Option<&str>) -> Resp {
     Resp { status, body }
 }
 
+/// A path's answer without what it says of its file type: nothing is off here.
+fn core_alone(mut file: J) -> J {
+    let o = file.as_object_mut().expect("file");
+    assert_eq!(o.remove("typeOff"), Some(json!(false)));
+    assert_eq!(o.remove("opensMultiplayer").as_ref(), o.get("on"));
+    assert!(o.remove("live").is_some(), "who is in it, or null");
+    file
+}
+
 fn json_of(r: &Resp) -> J {
     serde_json::from_str(&r.body).unwrap_or_else(|e| panic!("not JSON ({e}): {:?}", r.body))
 }
@@ -133,7 +142,7 @@ async fn a_pptx_opens_live_as_a_keyed_doc_headless() {
     let s = status(port, &early);
     assert_eq!(s["tier"], 0, "Slides off: tier 0: {s}");
     let r = http(port, "GET", &format!("/cli/docs/cores?token={OWNER}&path={}", enc(&talk)), None);
-    assert_eq!(json_of(&r)["file"], json!({"core": "any-file", "on": true, "liveView": false}), "{}", r.body);
+    assert_eq!(core_alone(json_of(&r)["file"].clone()), json!({"core": "any-file", "on": true, "liveView": false}), "{}", r.body);
 
     // ── 2. Slides on: a fresh deck opens live, as a keyed doc ──
     let on = flip(&[("any-file", true), ("slides", true)]).await;
@@ -165,5 +174,5 @@ async fn a_pptx_opens_live_as_a_keyed_doc_headless() {
 
     // ── 4. The read route: the Slides core, no live view for people ──
     let r = http(port, "GET", &format!("/cli/docs/cores?token={OWNER}&path={}", enc(&talk)), None);
-    assert_eq!(json_of(&r)["file"], json!({"core": "slides", "on": true, "liveView": false}), "{}", r.body);
+    assert_eq!(core_alone(json_of(&r)["file"].clone()), json!({"core": "slides", "on": true, "liveView": false}), "{}", r.body);
 }
