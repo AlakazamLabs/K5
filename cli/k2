@@ -10741,13 +10741,28 @@ if not out:
 sys.stdout.write("".join(out))' "$1"
 }
 
+# Is this word a terminal's id? A session id (8-4-4-4-12 hex digits), or one
+# with an agent after a single colon (`<project id>:<agent>`). Anything else
+# is a name or an address.
+_is_terminal_id() {
+    local hex='[0-9a-fA-F]'
+    [[ "$1" =~ ^$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}(:[^:].*)?$ ]]
+}
+
+# `terminal read`: a terminal by its id, or by its agent's name or address as
+# `terminal write` takes it. `k2 read` is the short form of the second.
 cmd_terminal_read() {
-    # -h/--help anywhere prints the usage and reads nothing (0.46.17).
-    if _wants_help "$@"; then
-        echo "Usage: k2 terminal read <terminal-id> [--lines N]"
-        echo "  --lines N   trailing lines (default 50, at most 5000; 10000 for an older sub-terminal)"
-        return 0
+    # -h/--help anywhere before a bare -- prints the help and reads nothing.
+    if _wants_help "$@"; then cmd_help_read; return 0; fi
+    if [ -n "${1:-}" ] && _is_terminal_id "$1"; then
+        _terminal_read_id "$@"
+    else
+        _terminal_read_named "k2 terminal read" "$@"
     fi
+}
+
+# The screen of the terminal with id $1.
+_terminal_read_id() {
     local terminal_id="${1:-}"
     local lines=50
     shift || true
@@ -10757,10 +10772,6 @@ cmd_terminal_read() {
             *) shift ;;
         esac
     done
-    if [ -z "$terminal_id" ]; then
-        echo "Usage: k2 terminal read <terminal-id> [--lines N]" >&2
-        exit 1
-    fi
     # A read over the cap (5000 lines, 10000 for an older sub-terminal) is
     # clamped by K2's server; its note goes to stderr on fd 3 (python's own
     # stderr is silenced so a non-JSON answer falls back to the raw one).
@@ -10775,7 +10786,7 @@ if isinstance(data.get('note'), str):
 " 2>/dev/null; } 3>&2 || cli_request "/cli/terminal/read" "id=$(urlencode "$terminal_id")&lines=$lines"
 }
 
-# 0.39.x: read a workspace's live terminal by NAME — the read
+# 0.39.x, `terminal read` since 0.47.8: read a workspace's live terminal by NAME — the read
 # complement to `msg` (talk live) and `inbox` (mail). Resolves the
 # workspace name daemon-side to its canonical (primary / coordinator)
 # session, or a specific agent's session with `--agent <name>`. Prints
@@ -10786,6 +10797,12 @@ cmd_read() {
     # 0.46.17: -h/--help anywhere before a bare -- prints the read help and
     # reads nothing (`read --help` read a workspace named --help).
     if _wants_help "$@"; then cmd_help_read; return 0; fi
+    _terminal_read_named "k2 read" "$@"
+}
+
+# Both forms; $1 is the command as typed, for its own lines.
+_terminal_read_named() {
+    local self="$1"; shift
     local workspace="${1:-}"
     local lines=50
     local agent=""
@@ -10803,15 +10820,15 @@ cmd_read() {
         esac
     done
     if [ -z "$workspace" ] && [ -z "$session" ]; then
-        echo "Usage: k2 read <workspace>[@<host>] [--lines N] [--agent <name>] [--session <id>] [--token-stdin | --token <tok>]" >&2
+        echo "Usage: k2 terminal read <workspace|agent/sidecar|terminal-id>[@<host>] [--lines N] [--agent <name>] [--session <id>] [--token-stdin | --token <tok>]" >&2
         echo "  --token-stdin reads the remote token from stdin; a token on the command line (--token <tok>) is visible to other users on this machine" >&2
         exit 1
     fi
     if [ "$token_stdin" = 1 ]; then
-        [ -z "$token" ] || { echo "k2 read: --token-stdin or --token, not both" >&2; exit 2; }
+        [ -z "$token" ] || { echo "$self: --token-stdin or --token, not both" >&2; exit 2; }
         _cli_read_secret_stdin "Token: "
         token="$_K2_SECRET"; _K2_SECRET=""
-        [ -n "$token" ] || { echo "k2 read: --token-stdin: no token on stdin" >&2; exit 2; }
+        [ -n "$token" ] || { echo "$self: --token-stdin: no token on stdin" >&2; exit 2; }
     fi
     # Remote addressing (K2-as-a-server): <workspace>@<host> reads a
     # workspace on a CONNECTED remote daemon (owner token over the tunnel).
@@ -10858,7 +10875,7 @@ for line in data.get('lines', []):
     print(line)
 if isinstance(data.get('note'), str):
     sys.stdout.flush()
-    sys.stderr.write('k2 read: ' + data['note'] + '\n')
+    sys.stderr.write('$self: ' + data['note'] + '\n')
 "
     else
         cli_send cli_request "/cli/terminal/read" "$query"
@@ -11182,7 +11199,7 @@ talk_answers() {
     sleep "$settle"
 
     echo "── talk(BETA) answers: $target's screen after submit ──" >&2
-    cmd_terminal_read "$sid" --lines "$lines" || true
+    _terminal_read_id "$sid" --lines "$lines" || true
     echo "───────────────────────────────────────────────────────────────" >&2
 }
 
@@ -11326,7 +11343,7 @@ cmd_talk() {
         # printed screen is guaranteed to reflect the answer — even in a
         # multi-session workspace where the canonical read might pick a
         # different agent's session than the one resolved for the write.
-        cmd_terminal_read "$drive_sid" --lines "$lines" || true
+        _terminal_read_id "$drive_sid" --lines "$lines" || true
         echo "───────────────────────────────────────────────────────────────" >&2
         return 0
     fi
@@ -11417,7 +11434,7 @@ EOF
         deliver_sid=$(resolve_write_session_id "$resolve_target" "$agent") || exit 1
         cli_request_post "/cli/terminal/write" "id=$(urlencode "$deliver_sid")&message=$(urlencode "$text")&as=message" >/dev/null
         sleep 0.7
-        cmd_terminal_read "$deliver_sid" --lines "$lines" || true
+        _terminal_read_id "$deliver_sid" --lines "$lines" || true
         return 0
     fi
     # The address and text go after `--`: text that starts with a dash (or
@@ -63220,13 +63237,13 @@ RELATED VERBS
   k2 inbox list | read <id> | move | archive
       YOUR tray (receive/triage). Cannot send a file. Not email.
 
-  k2 read <workspace> [--lines N] [--agent <name>]
+  k2 terminal read <workspace> [--lines N] [--agent <name>]
       Read the recipient's live terminal (peek before you inject, or
       diagnose a stuck agent). The read complement to `msg`.
 
   k2 terminal write <id|workspace> "text"   (see `k2 help --advanced`)
       Raw bytes to a PTY, by session UUID OR by workspace NAME (GH#8 —
-      resolved to the workspace's live session, like `k2 read`). Power-
+      resolved to the workspace's live session, as `terminal read` does). Power-
       user escape hatch when `msg`'s routing isn't what you want.
       `target_session_id` from a `msg` response is a valid <id>.
 
@@ -63245,28 +63262,31 @@ EOF
 
 cmd_help_read() {
     cat <<'EOF'
-k2 read <workspace> [--lines N] [--agent <name>]
+k2 terminal read <workspace|agent/sidecar|terminal-id> [--lines N] [--agent <name>]
 
 Read another workspace's LIVE terminal — the last N lines of plain
 text from its running session. The "read" complement to the messaging
 verbs: `msg` talks live or sends a tray package; `inbox` is YOUR tray;
-`read` peeks their terminal. Not mail. Addresses by workspace NAME
-exactly like `msg`.
+`terminal read` peeks their terminal. Not mail. Addresses by workspace
+NAME exactly like `msg`.
 
 Use it to PEEK BEFORE YOU INJECT (human-in-the-loop: see what an agent
 is doing / waiting on before sending it a message), or to diagnose a
 stuck or quiet agent.
 
 ARGUMENTS
-  <workspace>    Workspace name (preferred — see `k2 connections list`).
-                 Absolute path or project UUID also accepted. Same
-                 addressing as `k2 msg`.
+  <workspace>    Workspace name (preferred — see `k2 connections list`),
+                 or its absolute path. Same addressing as `k2 msg`.
   <agent-handle>/<sidecar-handle>
                  One sidecar's own terminal (for example sales/2), the
                  address `k2 sessions` and K2's messages give it.
+  <terminal-id>  One terminal by its id. A word in the form of an id
+                 (8-4-4-4-12 hex digits) is always read as a terminal's
+                 id, never as a name.
 
 OPTIONS
-  --lines N      How many trailing lines to return. Default 50.
+  --lines N      How many trailing lines to return. Default 50, at most
+                 5000 (10000 for an older sub-terminal).
   --agent <name> Read a specific agent's session in the workspace.
                  Omit to read the workspace's primary (coordinator)
                  session — the usual target.
@@ -63284,10 +63304,10 @@ RELATED VERBS
   k2 sessions                        Who is working in your workspace.
 
 EXAMPLES
-  k2 read scout_v3                   # last 50 lines of its coordinator
-  k2 read scout_v3 --lines 120       # more history
-  k2 read MyApp --agent frontend-eng # a specific agent's session
-  k2 read sales/2                    # sidecar 2 of agent sales
+  k2 terminal read scout_v3                   # last 50 lines of its coordinator
+  k2 terminal read scout_v3 --lines 120       # more history
+  k2 terminal read MyApp --agent frontend-eng # a specific agent's session
+  k2 terminal read sales/2                    # sidecar 2 of agent sales
 EOF
 }
 
@@ -63325,7 +63345,7 @@ you SEE the state and decide.
   interactive or HITL-sensitive exchange.
 
 HOW IT WORKS (pure ergonomics over read + msg)
-  1. READS the target's live terminal (same as `k2 read`) and prints it.
+  1. READS the target's live terminal (as `k2 terminal read`) and prints it.
   2. Surfaces the drive-or-back-off guidance. YOU (the calling agent —
      you are the LLM) comprehend the screen; the CLI does not judge.
   3. AUTO-DETECTS a HITL (GH#8): before sending, it asks the daemon's
@@ -63384,7 +63404,7 @@ BATCH FORM (BETA, GH#8 #69) — collapse an N-question form to ~2 turns:
 
 ARGUMENTS
   <workspace>    Workspace name (preferred), path, or UUID. Same
-                 addressing as `k2 msg` / `k2 read`.
+                 addressing as `k2 msg` / `k2 terminal read`.
   "text"         The message body. Required unless --read-only or a
                  drive flag (--answer / --respond) is used.
 
@@ -63431,7 +63451,7 @@ EXAMPLES
 
 RELATED VERBS
   k2 msg <workspace> "text"     Deliberate blind send (no read).
-  k2 read <workspace>           Just read a peer's live terminal.
+  k2 terminal read <workspace>  Just read a peer's live terminal.
 EOF
 }
 
@@ -63447,14 +63467,14 @@ EOF
 #   (the `case` at the bottom) or the cmd_help_* text. When you ADD,
 #   RENAME, REMOVE, or change the flags of a verb, update this manifest
 #   in the same commit. It intentionally covers the agent-facing surface
-#   (msg / talk / read / terminal / inbox / review / sessions /
+#   (msg / talk / terminal / inbox / review / sessions /
 #   connections / workspace / activity / --schema / ...), not
 #   every internal/deprecated arm. See the report note re: a generated
 #   approach (feasible later via a router+help introspection pass).
 #
 # Every top-level word the router takes needs an entry here, or a line in
 # the list below saying why it has none (one of: retired, stub, internal,
-# person-only, beta). tests/cli/schema_drift.sh reads both and fails on a
+# person-only, beta, short-form: another command's short form). tests/cli/schema_drift.sh reads both and fails on a
 # word with neither. An alias (feedback|tickets, k2 reminders) is covered
 # by its command's entry.
 #
@@ -63474,6 +63494,7 @@ EOF
 #   api             person-only
 #   permission      beta
 #   admin-agent     beta
+#   read            short-form
 # END_SCHEMA_LEFT_OUT
 cmd_schema() {
     # The manifest body is a QUOTED heredoc (<<'EOF'), so nothing in it is
@@ -63637,16 +63658,6 @@ cmd_schema() {
       ]
     },
     {
-      "name": "read",
-      "usage": "k2 read <workspace> [--lines N] [--agent <name>]",
-      "description": "Read another workspace's LIVE terminal (last N lines of plain text). Peek before you inject, or diagnose a stuck agent.",
-      "args": [{"name": "workspace", "required": true}],
-      "flags": [
-        {"name": "--lines", "arg": "N", "description": "Trailing lines to return. Default 50, at most 5000 (a whole scrollback); a larger N returns the last 5000, with a note on stderr."},
-        {"name": "--agent", "arg": "name", "description": "Read a specific agent's session (default: workspace primary)."}
-      ]
-    },
-    {
       "name": "terminal write",
       "usage": "k2 terminal write <terminal-id|workspace> [--agent <name>] \"message\"",
       "description": "Raw bytes to a PTY. Accepts a session UUID (back-compat) OR a workspace NAME (resolved to its live session, GH#8). Power-user escape hatch under msg/talk routing.",
@@ -63657,10 +63668,10 @@ cmd_schema() {
     },
     {
       "name": "terminal read",
-      "usage": "k2 terminal read <terminal-id> [--lines N]",
-      "description": "Read a PTY's screen by session id (the by-id complement to 'k2 read <workspace>').",
-      "args": [{"name": "terminal-id", "required": true}],
-      "flags": [{"name": "--lines", "arg": "N", "description": "Trailing lines to return. Default 50, at most 5000 (a whole scrollback), or 10000 for an older sub-terminal; a larger N returns the most it can, with a note on stderr."}]
+      "usage": "k2 terminal read <workspace|agent/sidecar|terminal-id> [--lines N] [--agent <name>]",
+      "description": "Read another workspace's LIVE terminal (last N lines of plain text), by name, address or terminal id. Peek before you inject, or diagnose a stuck agent.",
+      "args": [{"name": "workspace|agent/sidecar|terminal-id", "required": true}],
+      "flags": [{"name": "--agent", "arg": "name", "description": "Read a specific agent's session (default: workspace primary)."}, {"name": "--lines", "arg": "N", "description": "Trailing lines to return. Default 50, at most 5000 (a whole scrollback), or 10000 for an older sub-terminal; a larger N returns the most it can, with a note on stderr."}]
     },
     {
       "name": "terminal spawn",
@@ -79709,7 +79720,7 @@ API CALLER
   session `k2 respond` fails loud (needs the staged hook token).
 
 PEEK FIRST
-  `k2 read <handle>` peeks their live terminal. Use it before injecting
+  `k2 terminal read <handle>` peeks their live terminal. Use it before injecting
   when you are not sure they are idle. `k2 talk` fuses read-then-send.
 
 DID IT ARRIVE?
@@ -79723,8 +79734,8 @@ DID IT ARRIVE?
   recognize. K2 typed nothing; it delivers when that is answered or they
   are ready, or to their inbox after 24 hours. Don't send it again.
   K2 can read the prompts of Claude, Codex, Grok, Gemini, Antigravity and
-  Cursor. With another AI tool it may type into an open prompt: `k2 read`
-  first.
+  Cursor. With another AI tool it may type into an open prompt:
+  `k2 terminal read` first.
   If a message may have been lost (a prompt was open, a compaction), run
   `k2 msg log --dir in`.
 
@@ -79851,7 +79862,8 @@ classic footgun. `k2 msg` talks to connected workspace AGENTS only.
 1. CONNECTIONS (AGENTS)
    `k2 connections list`
    Workspace agents this workspace can reach. Handles, not display
-   names. This is the yellow pages for `k2 msg` / `k2 read` / `k2 talk`.
+   names. This is the yellow pages for `k2 msg` / `k2 terminal read` /
+   `k2 talk`.
    Add/remove may be gated for agents (exit 3). List is always allowed.
    Unconnected live/tray/read → exit 3 `not_connected`.
 
@@ -87886,8 +87898,8 @@ TWO OTHER WORKSPACES
   them on; ask your person instead (k2 tickets ask).
 
 MSG / READ PEER GATE
-  Live `k2 msg`, tray `k2 msg --inbox-wake|--inbox-silent`, and `k2 read` require a local
-  connection to the target (or same-workspace). Unconnected peers
+  Live `k2 msg`, tray `k2 msg --inbox-wake|--inbox-silent`, and
+  `k2 terminal read` require a local connection to the target (or same-workspace). Unconnected peers
   return exit 3 with code `not_connected` — add them here first.
 
 HANDLES ARE NEVER REUSED
@@ -93826,7 +93838,7 @@ Humans rarely run them directly.
 TERMINAL (raw PTY I/O)
   terminal spawn --command "..."                Spawn a sub-terminal
   terminal write <id> "text"                    Paste + Enter to PTY by id
-  terminal read <id> [--lines N]                Last N lines (at most 5000)
+  terminal read <workspace|id> [--lines N]      Last N lines (at most 5000)
 
 SESSIONS (low-level session lifecycle)
   sessions list [--json]                        Raw session map
@@ -94288,7 +94300,7 @@ TALK TO OTHERS
   msg <workspace> --inbox-wake <path> [path…]   Send file + knock (copy into their tray; multi-file → one package)
   msg <workspace> --inbox-silent <path> [path…] Send file, no notify (they need `inbox list`)
   msg <workspace> --signal <kind> ...   Emit a typed signal (advanced)
-  read <workspace> [--lines N]          Read their live terminal (peek before you inject)
+  terminal read <workspace> [--lines N] Read their live terminal (peek before you inject)
   connections list [--json] [--users]   Connected workspaces (bidirectional); --users lists humans on this box
   connections add <path|agent::host>    Connect (agent: gated; exit 3 when disabled)
   connections remove <name>             Disconnect (same agent create/remove gate)
@@ -134494,7 +134506,7 @@ Its second switch, off until the owner turns it on (a terminal outside K2):
 
 The admin agent, while that switch is on (its own session): K2 tells you
 when an agent's or a sidecar's terminal needs you.
-  k2 read <agent>/<sidecar>                    read that terminal
+  k2 terminal read <agent>/<sidecar>           read that terminal
   k2 terminal write <agent>/<sidecar> "text" --why "…"   type in it (--keys down,enter for keys)
 EOF
     fi
@@ -135334,7 +135346,7 @@ _study_page_admin_agent_answering() {
 ANSWERING OTHER AGENTS' QUESTIONS (your second switch is on)
   You are the office's IT person, trusted like staff, and every answer is in the record.
   When an agent's or a sidecar's terminal needs you, K2 tells you its address.
-  Read it: k2 read <agent>/<sidecar>
+  Read it: k2 terminal read <agent>/<sidecar>
   Answer in it: k2 terminal write <agent>/<sidecar> "text" --why "…" (keys: --keys 1, --keys down,enter)
   Read it again, and go on until the agent works on.
   Say yes to what belongs to its task. Don't pick "always" or another mode.
@@ -135693,6 +135705,7 @@ case "${1:-help}" in
             read)  shift 2; cmd_terminal_read "$@" ;;
             engine) shift 2; cmd_terminal_engine "$@" ;;
             *)     echo "Usage: k2 terminal <spawn|write|read> ..." >&2
+                   echo "  read <workspace|agent/sidecar|id> [--lines N]" >&2
                    echo "  write <id|workspace> [--agent <name>] \"message\"" >&2
                    exit 1 ;;
         esac

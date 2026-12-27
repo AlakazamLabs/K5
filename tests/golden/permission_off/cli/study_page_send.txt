@@ -43,7 +43,7 @@ API CALLER
   session `k2 respond` fails loud (needs the staged hook token).
 
 PEEK FIRST
-  `k2 read <handle>` peeks their live terminal. Use it before injecting
+  `k2 terminal read <handle>` peeks their live terminal. Use it before injecting
   when you are not sure they are idle. `k2 talk` fuses read-then-send.
 
 DID IT ARRIVE?
@@ -57,8 +57,8 @@ DID IT ARRIVE?
   recognize. K2 typed nothing; it delivers when that is answered or they
   are ready, or to their inbox after 24 hours. Don't send it again.
   K2 can read the prompts of Claude, Codex, Grok, Gemini, Antigravity and
-  Cursor. With another AI tool it may type into an open prompt: `k2 read`
-  first.
+  Cursor. With another AI tool it may type into an open prompt:
+  `k2 terminal read` first.
   If a message may have been lost (a prompt was open, a compaction), run
   `k2 msg log --dir in`.
 
