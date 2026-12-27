@@ -391,6 +391,16 @@ fn restore() {
         ),
         secrets(
             person(
+                "restore: an end of the log was left out",
+                &["restore", "--from", from],
+                vec![ok(r#"{"vaultId":"v-1","secrets":3,"previous":"p","leftOut":"One change is left out."}"#)],
+                words,
+                0,
+            ),
+            &["charlie-secret"],
+        ),
+        secrets(
+            person(
                 "restore --replace: a confirm first",
                 &["restore", "--from", from, "--replace"],
                 vec![

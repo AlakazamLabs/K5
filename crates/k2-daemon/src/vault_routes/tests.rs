@@ -981,6 +981,87 @@ fn restoring_a_backup_is_for_people_and_checks_before_replacing() {
     assert_eq!(code(&v), "vault_not_empty");
 }
 
+/// Every file in `dir`, by name, with its bytes.
+fn files_of(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir).expect("ls").flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).expect("read"))).collect()
+}
+
+/// `name`'s value in the vault `v`.
+fn value_of(v: &LocalVault, name: &str) -> Option<Vec<u8>> {
+    let sel = k2_vault::Selector::user(k2_vault::Scope::server(), name);
+    v.resolve(&sel, k2_vault::Use::System, &k2_vault::Requester::System("t".into())).ok().map(|r| r.value.expose().to_vec())
+}
+
+/// A backup whose newest secret is only in its `vault.db-wal` comes back
+/// whole; the number is of what came back; the backup stays as it was.
+#[test]
+fn a_backup_with_its_newest_secret_in_the_log_comes_back_whole() {
+    let _home = crate::test_support::TempHome::new();
+    let src = vault();
+    let phrase = set_up_recovery(&src);
+    set_server(&src, "FIRST", "k2test-first-11aa");
+    src.v.checkpoint();
+    set_server(&src, "NEWEST", "k2test-newest-22bb");
+    let (backup, bare) = (TestDir::new("backup-log"), TestDir::new("backup-bare"));
+    for f in ["vault.db", "vault.db-wal"] {
+        std::fs::copy(src.v.dir().join(f), backup.path().join(f)).expect("copy the backup");
+    }
+    std::fs::copy(src.v.dir().join("vault.db"), bare.path().join("vault.db")).expect("copy");
+    let before = files_of(backup.path());
+
+    let dst = vault();
+    let body = |from: &TestDir, dry: bool| json!({ "fromDir": from.path(), "holder": "recovery", "phrase": phrase, "dryRun": dry });
+    let (s, v) = call(&dst, RESTORE, &owner_tty(), body(&bare, true));
+    assert_eq!((s, &v["secrets"]), (200, &json!(1)), "vault.db alone holds the first one: {v}");
+    let (s, v) = call(&dst, RESTORE, &owner_tty(), body(&backup, true));
+    assert_eq!((s, &v["secrets"]), (200, &json!(2)), "the dry run counts both: {v}");
+    assert_eq!(files_of(backup.path()), before, "the dry run changed the backup");
+    let (s, v) = call(&dst, RESTORE, &owner_tty(), body(&backup, false));
+    assert_eq!((s, &v["secrets"]), (200, &json!(2)), "both came back: {v}");
+    assert_eq!(files_of(backup.path()), before, "the restore changed the backup");
+    assert_eq!(v["leftOut"], Value::Null, "nothing was left out: {v}");
+
+    let now = crate::vault::get().expect("the restored vault is served");
+    assert_eq!(value_of(&now, "NEWEST").as_deref(), Some(&b"k2test-newest-22bb"[..]));
+    assert_eq!(value_of(&now, "FIRST").as_deref(), Some(&b"k2test-first-11aa"[..]));
+    let left: Vec<String> = std::fs::read_dir(dst.v.dir()).expect("ls").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("restoring-")).collect();
+    assert_eq!(left, Vec::<String>::new(), "nothing of the copy is left");
+}
+
+/// Fewer secrets came back than the backup holds: the vault that was there
+/// is in place again, whole, and the answer says so. (The backup here loses
+/// one by itself when its header is written.)
+#[test]
+fn a_restore_that_brings_fewer_back_puts_the_old_vault_back() {
+    use crate::vault_use_routes::BACKUP;
+    let _home = crate::test_support::TempHome::new();
+    let src = vault();
+    let phrase = set_up_recovery(&src);
+    set_server(&src, "FIRST", "k2test-first-11aa");
+    set_server(&src, "LOST", "k2test-lost-33cc");
+    let backup = TestDir::new("backup-loses");
+    let (s, v) = call(&src, BACKUP, &owner(), json!({ "destDir": backup.path() }));
+    assert_eq!(s, 200, "{v}");
+    rusqlite::Connection::open(backup.path().join("vault.db"))
+        .expect("open")
+        .execute_batch("CREATE TRIGGER loses AFTER UPDATE ON header BEGIN DELETE FROM secret WHERE name = 'LOST'; END;")
+        .expect("trigger");
+
+    let dst = vault();
+    set_server(&dst, "MINE", "k2test-mine-44dd");
+    let ks = dst.v.key_store().clone();
+    let anchor = ks.anchor().expect("anchor");
+    let token = own_confirm(&dst, &owner_tty(), "restore", None);
+    let body = json!({ "fromDir": backup.path(), "holder": "recovery", "phrase": phrase, "replace": true, "confirmToken": token });
+    let (s, v) = call(&dst, RESTORE, &owner_tty(), body);
+    assert_eq!((s, code(&v)), (500, "restore_incomplete"), "{v}");
+    assert!(v["error"]["hint"].as_str().is_some_and(|h| h.contains("holds 2 secrets and only 1 came back")), "{v}");
+    assert_eq!(ks.anchor().expect("anchor"), anchor, "the key store's note is the old vault's again");
+    let again = LocalVault::open(dst.v.dir(), ks, OpenOptions { kdf: KdfCost::Floor }).expect("the old vault opens");
+    assert_eq!((again.vault_id(), again.in_rollback()), (dst.v.vault_id(), false));
+    assert_eq!(value_of(&again, "MINE").as_deref(), Some(&b"k2test-mine-44dd"[..]));
+}
+
 /// A3 (V2): `proxy` is a delivery a request can name now that the listener
 /// and spawn env exist. Flipped from the refusal test, on purpose.
 #[test]

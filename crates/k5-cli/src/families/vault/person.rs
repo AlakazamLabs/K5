@@ -485,6 +485,9 @@ pub fn restore(ctx: &mut Ctx, o: &Opts) -> Result<Exit, Exit> {
                 at(v, "previous")?
             ));
         }
+        if t(&get(v, "leftOut")?) {
+            l.p(at(v, "leftOut")?);
+        }
         Ok(0)
     })
     .print())

@@ -3644,9 +3644,12 @@ fn restore_from(vault: &LocalVault, c: &VaultCaller, b: &RestoreBody, ingress: &
         _ => return Err(err("bad_holder", 400, "holder is recovery or backup")),
     };
     let from = std::path::PathBuf::from(b.from_dir.clone().unwrap_or_default());
-    let (vid, n) = LocalVault::check_identity(&from, &identity, holder)?;
+    // The backup's files put together in a folder of our own: what is
+    // checked and counted here is what comes back.
+    let whole = k2_vault::restore_copy::gather(&from, vault.dir())?;
+    let (vid, n) = LocalVault::check_identity(whole.dir(), &identity, holder)?;
     if b.dry_run {
-        return Ok(json!({ "ok": true, "dryRun": true, "vaultId": vid, "secrets": n }));
+        return Ok(json!({ "ok": true, "dryRun": true, "vaultId": vid, "secrets": n, "leftOut": whole.left_out() }));
     }
     if vault.user_secret_count() > 0 {
         if !b.replace {
@@ -3659,9 +3662,22 @@ fn restore_from(vault: &LocalVault, c: &VaultCaller, b: &RestoreBody, ingress: &
     let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
     let aside = dir.join(format!("replaced-{stamp}"));
     k2_vault::fsutil::ensure_private_dir(&aside)?;
+    // The key store's note of the newest state goes back with the files.
+    let anchor = ks.anchor().ok().flatten();
     let put_back = || {
         for f in ["vault.db", "vault.db-wal", "vault.db-shm"] {
             let _ = std::fs::rename(aside.join(f), dir.join(f));
+        }
+        let _ = std::fs::remove_dir(&aside);
+    };
+    // The restored vault's files go, the old ones come back.
+    let undo = || {
+        for f in ["vault.db", "vault.db-wal", "vault.db-shm"] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        put_back();
+        if let Some(a) = &anchor {
+            let _ = ks.set_anchor(a);
         }
     };
     // Windows: the served vault (this one) lets go of vault.db first; any
@@ -3676,31 +3692,35 @@ fn restore_from(vault: &LocalVault, c: &VaultCaller, b: &RestoreBody, ingress: &
         let p = dir.join(f);
         if p.exists() {
             if let Err(e) = std::fs::rename(&p, aside.join(f)) {
-                if released {
-                    put_back();
-                    reopen();
-                }
+                put_back();
+                reopen();
                 return Err(err("restore_failed", 500, format!("move aside: {}", e.kind())));
             }
         }
     }
-    if let Err(e) = std::fs::copy(from.join("vault.db"), dir.join("vault.db")) {
-        put_back();
+    if let Err(e) = std::fs::rename(whole.file(), dir.join("vault.db")) {
+        undo();
         reopen();
-        return Err(err("restore_failed", 500, format!("copy: {}", e.kind())));
+        return Err(err("restore_failed", 500, format!("put in place: {}", e.kind())));
     }
-    match LocalVault::adopt_with_identity(&dir, ks.clone(), &identity, holder, k2_vault::OpenOptions::default()) {
-        Ok(v) => {
+    let adopted = LocalVault::adopt_with_identity(&dir, ks.clone(), &identity, holder, k2_vault::OpenOptions::default()).and_then(|v| {
+        let back = v.user_secret_count();
+        if back < n {
+            return Err(err("restore_incomplete", 500, format!("the backup holds {n} secrets and only {back} came back, so the vault you had is in place again")));
+        }
+        Ok((v, back))
+    });
+    match adopted {
+        Ok((v, n)) => {
             crate::vault::replace(std::sync::Arc::new(v));
             // Saved logins: forget what the old file held; the next read
             // or seal pass compares again (the slot files are newest).
             k2_core::llm_accounts::slots::forget_known();
             crate::vault::auth_audit("vault-restore", &c.actor.stamp(), &format!("ok from {holder} ({n} secrets)"), ingress);
-            Ok(json!({ "ok": true, "vaultId": vid, "secrets": n, "previous": aside.display().to_string() }))
+            Ok(json!({ "ok": true, "vaultId": vid, "secrets": n, "previous": aside.display().to_string(), "leftOut": whole.left_out() }))
         }
         Err(e) => {
-            let _ = std::fs::remove_file(dir.join("vault.db"));
-            put_back();
+            undo();
             reopen();
             Err(e)
         }
