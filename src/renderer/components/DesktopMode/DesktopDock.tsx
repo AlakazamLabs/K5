@@ -24,7 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import type { Room } from '@/stores/room'
 import { useDesktopStack } from '@/stores/desktop-stacking'
-import { appZoom, boxScale } from '@/lib/app-zoom'
+import { menuAbove, type MenuPoint } from '@/lib/menu-anchor'
 import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
 import { usePlusMenu } from '@/components/PlusMenu/usePlusMenu'
 import type { PlusTarget } from '@/components/PlusMenu/plus-menu-actions'
@@ -97,15 +97,8 @@ export function dockPlusTarget(room: Room, ctx: DockActionContext): PlusTarget {
   return { group: 0, cwd: room.cwd(), openApp: (id) => desktopDockActions().showWindow(ctx, id) }
 }
 
-/** Open a menu just above a dock button (the app's menu keeps inside the
- *  window; this puts it over the dock rather than on it). `show` takes window
- *  px: the button's box is in this engine's px, the rows in CSS px. */
-async function menuAbove(r: { left: number; top: number }, items: ContextMenuItemDef[]): Promise<string | null> {
-  const zoom = appZoom()
-  const box = boxScale()
-  const rows = items.reduce((h, i) => h + (i.type === 'separator' ? 9 : 30), 12)
-  return useContextMenuStore.getState().show((r.left / box) * zoom, Math.max(4, r.top / box - 6 - rows) * zoom, items)
-}
+/** Between a menu and the bar's top edge, in CSS px: as the + panel's. */
+const MENU_GAP = 4
 
 interface DesktopDockProps {
   room: Room
@@ -148,10 +141,10 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
   const keepShown = state.dockPinned
 
   const withMenu = useCallback(
-    async (at: { left: number; top: number }, items: ContextMenuItemDef[]): Promise<string | null> => {
+    async (at: MenuPoint, items: ContextMenuItemDef[]): Promise<string | null> => {
       onMenu(true)
       try {
-        return await menuAbove(at, items)
+        return await useContextMenuStore.getState().show(at.x, at.y, items, { above: true })
       } finally {
         onMenu(false)
       }
@@ -165,14 +158,14 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
       e.stopPropagation()
       const side = pins.includes(app.kind) ? 'pinned' : 'temporary'
       const pin = setPinned && canPin(app.kind) ? side : null
-      const picked = await withMenu(e.currentTarget.getBoundingClientRect(), dockAppMenuItems(app, { keepShown, pin }))
+      const picked = await withMenu(menuAbove(e.currentTarget, MENU_GAP, dockRef.current ?? undefined), dockAppMenuItems(app, { keepShown, pin }))
       if (!picked) return
       if (picked.startsWith('window:')) desktopDockActions().showWindow(ctxRef.current, picked.slice('window:'.length))
       else if (picked === 'minimise-all') desktopDockActions().minimiseAll(ctxRef.current, app)
       else if (picked === 'pin') setPinned?.(app.kind, side === 'temporary')
       else if (picked === 'keep-shown') onKeepShown(!keepShown)
     },
-    [onKeepShown, keepShown, withMenu, pins, setPinned],
+    [onKeepShown, keepShown, withMenu, pins, setPinned, dockRef],
   )
 
   // The bar's own, on its empty space and the divider.
@@ -181,8 +174,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
       // The + panel is drawn elsewhere, but its events come by here too.
       if (!e.currentTarget.contains(e.target as Node)) return
       e.preventDefault()
-      // At the pointer, in the px a button's box is in.
-      const at = { left: (e.clientX / appZoom()) * boxScale(), top: e.currentTarget.getBoundingClientRect().top }
+      const at = { x: e.clientX, y: menuAbove(e.currentTarget, MENU_GAP).y }
       if ((await withMenu(at, [keepShownItem(keepShown)])) === 'keep-shown') onKeepShown(!keepShown)
     },
     [onKeepShown, keepShown, withMenu],

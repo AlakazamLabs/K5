@@ -181,8 +181,8 @@ describe('the dock', () => {
 describe('an app\'s own menu', () => {
   /** The button's box as laid out, in CSS px. */
   const AT = { left: 400, top: 900 }
-  /** The menu's rows, its edges and the gap above the button (CSS px). */
-  const reach = (items: readonly { type?: string }[]): number => items.reduce((h, i) => h + (i.type === 'separator' ? 9 : 30), 12) + 6
+  /** The bar's top edge: 6 px over its buttons, and the menu 4 px over it. */
+  const BAR_TOP = AT.top - 6
   afterEach(() => {
     act(() => useContextMenuStore.getState().close())
     vi.restoreAllMocks()
@@ -192,7 +192,7 @@ describe('an app\'s own menu', () => {
 
   for (const boxes of ['window px', 'CSS px'] as const)
     for (const zoom of [1, 1.5, 2])
-      it(`guard: opens just above the button at ${zoom * 100} %, where the engine reports boxes in ${boxes}`, async () => {
+      it(`guard: stands on the bar at the button\'s left edge, by its own drawn height, at ${zoom * 100} %, where the engine reports boxes in ${boxes}`, async () => {
         const { container } = render(<DesktopBottomBar />)
         // Boxes come times the zoom in newer engines and as laid out in older ones.
         const k = boxes === 'window px' ? zoom : 1
@@ -203,19 +203,15 @@ describe('an app\'s own menu', () => {
         applyAppZoomToDocument(zoom)
         const app = container.querySelector<HTMLElement>('[data-dock-app="terminal"]')!
         app.getBoundingClientRect = () => new DOMRect(AT.left * k, AT.top * k, 40 * k, 40 * k)
+        dock(container).getBoundingClientRect = () => new DOMRect(100 * k, BAR_TOP * k, 800 * k, 54 * k)
         await act(async () => void fireEvent.contextMenu(app))
-        const { x, y, items, isOpen } = useContextMenuStore.getState()
-        expect(isOpen).toBe(true)
-        expect([x, y]).toEqual([AT.left, AT.top - reach(items)])
+        const { x, y, above, isOpen } = useContextMenuStore.getState()
+        expect([isOpen, above, x, y]).toEqual([true, true, AT.left, BAR_TOP - 4])
+        // The bar's own menu: the same height, at the pointer (window px).
+        await act(async () => void fireEvent.contextMenu(dock(container), { clientX: 300 * zoom }))
+        const bar = useContextMenuStore.getState()
+        expect([bar.above, bar.x, bar.y]).toEqual([true, 300, BAR_TOP - 4])
       })
-
-  it('a list taller than the room above keeps to the window\'s top', async () => {
-    const { container } = render(<DesktopBottomBar />)
-    const app = container.querySelector<HTMLElement>('[data-dock-app="terminal"]')!
-    app.getBoundingClientRect = () => new DOMRect(400, 20, 40, 40)
-    await act(async () => void fireEvent.contextMenu(app))
-    expect(useContextMenuStore.getState().y).toBe(4)
-  })
 })
 
 describe('auto-hide', () => {

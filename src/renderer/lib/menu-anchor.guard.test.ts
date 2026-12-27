@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 const RENDERER = join(__dirname, '..')
 
 const PLACES: Record<string, 'button' | 'pointer' | 'own'> = {
+  'components/DesktopMode/DesktopDock.tsx': 'button',
   'components/HomeChat/HomeChatMessageRow.tsx': 'button',
   'components/HomeChat/HomeChatNotifyMenu.tsx': 'button',
   'components/Projects/ProjectBar.tsx': 'button',
@@ -23,7 +24,6 @@ const PLACES: Record<string, 'button' | 'pointer' | 'own'> = {
   'kessel-term/TerminalPane.tsx': 'pointer',
   'lib/context-menu.ts': 'pointer',
   // Still with arithmetic of their own.
-  'components/DesktopMode/DesktopDock.tsx': 'own',
   'components/TabBar/TabBar.tsx': 'own',
 }
 

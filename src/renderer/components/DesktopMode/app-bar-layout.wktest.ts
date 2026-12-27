@@ -79,6 +79,15 @@ for (const [style, full] of [
       expect(m.right!.scrolls).toBe(false)
     })
 
+    it('guard: a window of 800 px with fifteen others open: all in sight, none under 28 px, nothing scrolls', async () => {
+      const m = await measure(style, 15, 800)
+      const w = [...m.pinned, ...m.temporary].map((b) => b.w)
+      expect(Math.min(...w)).toBeGreaterThanOrEqual(28)
+      expect(Math.max(...w)).toBeLessThanOrEqual(full)
+      expect(Math.max(...w) - Math.min(...w)).toBeLessThanOrEqual(3)
+      expect([m.right!.scrolls, m.bar.left >= 0, m.bar.right <= 800]).toEqual([false, true, true])
+    })
+
     it('guard: too narrow for that: 28 px, only the right side scrolls, and the left side is whole in sight', async () => {
       const m = await measure(style, 20, 420)
       for (const b of [...m.pinned, ...m.temporary]) expect(Math.round(b.w)).toBe(28)
