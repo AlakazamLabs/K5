@@ -408,7 +408,7 @@ expect_has "avoid_with_pinned_node" "$(cat "$SANDBOX/err")" "avoid_with_pinned_n
 expect_has "$BRAND_CLI compute --help lists move" "$(k2 compute --help)" "$BRAND_CLI compute move <job>... --auto"
 JOB3="$(k2 compute run mini --detach -- echo never-runs 2>/dev/null)"
 expect_eq "cancel of a queued job needs no --force" "$(k2 compute cancel "$JOB3")" "cancelled $JOB3 (was queued on mini)"
-expect_has "get names who cancelled" "$(k2 compute get "$JOB3")" "cancel asked by owner"
+expect_has "get names who cancelled" "$(k2 compute get "$JOB3")" "cancelled by owner at "
 k2 compute local resume >/dev/null
 for _ in $(seq 1 100); do
     k2 compute get "$JOB2" | grep -q ": done" && break
