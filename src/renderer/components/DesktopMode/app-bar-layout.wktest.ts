@@ -267,7 +267,8 @@ for (const [style, full] of [
           const b = box.getBoundingClientRect()
           const counts = Array.from(box.querySelectorAll('[data-dock-app-wrap]'), (wrap) => {
             const r = wrap.getBoundingClientRect()
-            const cut = r.left < b.left - 1 || r.right > b.right + 1
+            const count = wrap.querySelector('[data-dock-badge]')!.getBoundingClientRect()
+            const cut = r.left < b.left + (box.hasAttribute('data-more-start') ? 5.5 : -1) || count.right > b.right - (box.hasAttribute('data-more-end') ? 5.5 : -1)
             return cut === (getComputedStyle(wrap.querySelector('[data-dock-badge]')!).opacity === '0')
           })
           const end = getComputedStyle(box, '::after')
@@ -367,6 +368,38 @@ for (const [style, full] of [
       await p.close()
     })
 
+    it('guard: px by px, no count is ever cut: one that would reach the end where it goes on isn\'t there, one clear of it is', async () => {
+      for (const [width, temporary, pinned] of [
+        [480, 15, 4],
+        [320, 3, 10],
+      ] as const) {
+        const p = await open(style, width, temporary, { left: 120, right: 100, pinned, kept: true })
+        await where(p)
+        const seen = await p.evaluate((note) => {
+          const mark = new Function(`return (${note})`)() as (box: Element) => void
+          const box = [...document.querySelectorAll<HTMLElement>('[data-dock-temporary], [data-dock-row]')].find((e) => e.scrollWidth > e.clientWidth + 1)!
+          const out: { at: number; count: number; from: number; to: number; shown: boolean }[] = []
+          for (let at = 0; at <= box.scrollWidth - box.clientWidth; at++) {
+            box.scrollLeft = at
+            mark(box)
+            const b = box.getBoundingClientRect()
+            const goesOn = box.scrollLeft < box.scrollWidth - box.clientWidth - 1
+            for (const wrap of box.querySelectorAll('[data-dock-app-wrap]')) {
+              const badge = wrap.querySelector('[data-dock-badge]')!
+              const c = badge.getBoundingClientRect()
+              // Where it goes on: the line, or all but gone in the fade. One px
+              // from its end counts as the end.
+              out.push({ at, count: b.right - c.right, from: wrap.getBoundingClientRect().left - b.left, to: goesOn ? 6 : -1, shown: getComputedStyle(badge).opacity === '1' })
+            }
+          }
+          return out
+        }, noteScrollsOn.toString())
+        expect(seen.filter((x) => x.shown && x.count < x.to - 0.6), String(width)).toEqual([])
+        expect(seen.filter((x) => !x.shown && x.count > x.to + 0.6 && x.from > 6.6), String(width)).toEqual([])
+        await p.close()
+      }
+    })
+
     it('guard: all of it scrolled, then wide enough again: every count in sight shows, one cut at an end doesn\'t', async () => {
       const p = await open(style, 320, 6, { left: 120, right: 100, pinned: 10, kept: true })
       await p.evaluate(
@@ -384,11 +417,13 @@ for (const [style, full] of [
       }, noteScrollsOn.toString())
       const counts = () =>
         p.evaluate(() => {
-          const right = document.querySelector('[data-dock-temporary]')!.getBoundingClientRect()
+          const box = document.querySelector('[data-dock-temporary]')!
+          const right = box.getBoundingClientRect()
           return Array.from(document.querySelectorAll('[data-dock-app-wrap]'), (wrap) => {
             const r = wrap.getBoundingClientRect()
             const scrolls = wrap.closest('[data-dock-temporary]') !== null && right.width > 0
-            const cut = scrolls && (r.left < right.left - 1 || r.right > right.right + 1)
+            const count = wrap.querySelector('[data-dock-badge]')!.getBoundingClientRect()
+            const cut = scrolls && (r.left < right.left + (box.hasAttribute('data-more-start') ? 5.5 : -1) || count.right > right.right - (box.hasAttribute('data-more-end') ? 5.5 : -1))
             return { cut, shown: getComputedStyle(wrap.querySelector('[data-dock-badge]')!).opacity === '1' }
           })
         })

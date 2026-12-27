@@ -17,7 +17,8 @@ export function keepInSight(box: HTMLElement, el: Element, room = 30): void {
 }
 
 /** Marks at which end `box` scrolls on, for the edge there, and the apps cut
- *  at one. A box that isn't drawn cuts none of its own; what stands in another
+ *  at one: an app with its count, in sight up to the line 6px inside an end
+ *  where it goes on (desktop-bar.css). A box that isn't drawn cuts none of its own; what stands in another
  *  box is that one's to mark. */
 export function noteScrollsOn(box: HTMLElement): void {
   box.toggleAttribute('data-more-start', box.scrollLeft > 1)
@@ -27,9 +28,13 @@ export function noteScrollsOn(box: HTMLElement): void {
     for (const app of box.querySelectorAll(':scope > [data-dock-cut]')) app.removeAttribute('data-dock-cut')
     return
   }
+  const line = (6 * b.width) / (box.offsetWidth || b.width)
+  const from = b.left + (box.hasAttribute('data-more-start') ? line - 0.5 : -1)
+  const to = b.right - (box.hasAttribute('data-more-end') ? line - 0.5 : -1)
   for (const app of box.querySelectorAll('[data-dock-app-wrap]')) {
     const a = app.getBoundingClientRect()
-    app.toggleAttribute('data-dock-cut', a.left < b.left - 1 || a.right > b.right + 1)
+    const count = app.querySelector('[data-dock-badge]')?.getBoundingClientRect()
+    app.toggleAttribute('data-dock-cut', a.left < from || Math.max(a.right, count?.right ?? 0) > to)
   }
 }
 
