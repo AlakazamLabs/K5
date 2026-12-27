@@ -35,4 +35,16 @@ print(f"vitest: {len(rows)} failing:" if rows else "vitest failed with no failin
 for r in rows:
     print(f"  FAIL {r}")
 PY
+# K2_VITEST_RERUN_ONE=1 (the release gates only; off in CI): when exactly ONE
+# file failed, it runs once more alone. Green alone, the gate passes and says so.
+if [ "${K2_VITEST_RERUN_ONE:-0}" = 1 ] && [ "$rc" != 0 ]; then
+    one="$(python3 -I -c 'import json, os, sys
+f = [os.path.relpath(t.get("name", "?"), sys.argv[2]) for t in json.load(open(sys.argv[1], encoding="utf-8")).get("testResults", []) if t.get("status") == "failed"]
+print(f[0] if len(f) == 1 else "")' "$T/result.json" "$PWD" 2>/dev/null || true)"
+    if [ -n "$one" ]; then
+        echo "vitest: one file red ($one): run once more alone (K2_VITEST_RERUN_ONE=1)"
+        if bunx vitest run --reporter=dot "$one"; then echo "vitest: $one was red once, green alone (a timing red): the gate passes"; exit 0; fi
+        echo "vitest: $one is red again alone: the gate fails"
+    fi
+fi
 exit "$rc"

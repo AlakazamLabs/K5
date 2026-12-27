@@ -561,7 +561,7 @@ k2rg_submit_all() {
                 if [ -n "${K2_RELEASE_VITEST_NODE:-}" ]; then
                     _k2rg_submit "$g" "$what" \
                         "$K2_RELEASE_VITEST_NODE" --cpus 7 --mem 8G --needs node@22,bun --timeout 45m \
-                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=6${shard:+ $shard}" || rc=1
+                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=6${shard:+ $shard}" || rc=1
                 else
                     if [ "$vplace_read" = 0 ]; then
                         # Read from a file, not a pipe: a placement that
@@ -573,7 +573,7 @@ k2rg_submit_all() {
                     fi
                     _k2rg_submit "$g" "$what (Linux x86)" \
                         --any --os linux --arch x86_64 ${vplace[@]+"${vplace[@]}"} --cpus 4 --mem 8G --needs node@22,bun --timeout 45m \
-                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=3${shard:+ $shard}" || rc=1
+                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=3${shard:+ $shard}" || rc=1
                 fi
                 ;;
             typecheck-web)

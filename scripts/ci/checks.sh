@@ -291,6 +291,7 @@ part_web() {
         "bash tests/packaging/ci-gate.sh" \
         "bash tests/packaging/checks-collect.sh" \
         "bash tests/packaging/test-sharded.sh" \
+        "bash tests/packaging/vitest-rerun-one.sh" \
         "bash tests/packaging/help-native-skip.sh" \
         "python3 -B scripts/ci/release-profile-gate.py" \
         "bash tests/packaging/release-profile-gate.sh" \
