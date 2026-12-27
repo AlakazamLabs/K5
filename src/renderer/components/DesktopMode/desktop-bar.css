@@ -81,7 +81,6 @@ html[data-style="glass"] [data-desktop-bar-strip] { padding-inline: 0; }
   scrollbar-width: none;
 }
 [data-desktop-bar][data-dock-tight] [data-dock-row]::-webkit-scrollbar { display: none; }
-[data-desktop-bar][data-dock-tight] [data-dock-temporary] { flex: none; }
 
 /* ── The dock ─────────────────────────────────────────────────────────── */
 [data-desktop-dock] {
@@ -125,8 +124,9 @@ html[data-style="glass"] [data-desktop-dock][data-dock-motion="slide"][data-dock
 }
 
 /* ── Its buttons ──────────────────────────────────────────────────────── */
-/* Too narrow: every button gives way alike, down to 28 px (its hit area);
-   past that only the right side does, and scrolls. */
+/* Too narrow: every button gives way alike, down to 28 px (its hit area).
+   When not all fit at that: the whole width, and there the right side
+   scrolls. */
 [data-dock-app-wrap],
 [data-dock-row] > [data-dock-item] { flex: 0 1 auto; width: var(--dm-dock-btn); min-width: 28px; }
 [data-dock-app-wrap] { position: relative; display: flex; }
@@ -206,10 +206,12 @@ html[data-style="glass"] [data-dock-app-wrap] > [data-dock-mark] { --dsl-page: t
 }
 [data-dock-badge="background"] { background: var(--color-accent-fill); color: var(--color-on-accent); border-color: transparent; }
 
-/* The apps that are there only while they have a window. Its own height is the
-   bar's, and it has 6px at each end, so a count over an icon and a focus ring
-   stay inside what scrolls. */
-[data-dock-temporary] {
+/* The apps that are there only while they have a window: in one row with the
+   rest, so all give way alike. A box of their own only where it may have to
+   scroll. Its own height is the bar's, and it has 6px at each end, so a count
+   over an icon and a focus ring stay inside what scrolls. */
+[data-dock-temporary] { display: contents; }
+[data-desktop-bar][data-dock-wide]:not([data-dock-tight]) [data-dock-temporary] {
   flex: 0 1 auto;
   min-width: 0;
   height: 100%;

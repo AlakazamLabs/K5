@@ -12,9 +12,9 @@
 // whether the bar stays shown; that alone on the bar's empty space.
 // Arrow keys move along the bar; Esc hides a bar the keyboard showed.
 //
-// Too narrow: the icons shrink (28 px at least), then only the right side
-// scrolls; the pinned apps and + stay in sight, in a row of their own if they
-// must (`app-bar-room.ts`). Only a window too narrow for them alone scrolls
+// Too narrow: the icons shrink (28 px at least). When not all fit, the App
+// Bar has a row of its own (`app-bar-room.ts`), and there only the right side
+// scrolls; the pinned apps and + stay in sight. Only a window too narrow for them alone scrolls
 // the whole bar.
 //
 // The look: Glass, a frost slab floating in the middle of the bar (floating
@@ -35,7 +35,7 @@ import { useTip } from '@/lib/tip'
 import { allDesktopTabs, appBarModel, dockModel, type DockApp } from '@/lib/desktop-mode/dock-model'
 import { desktopDockActions, focusedTabId, type DockActionContext } from '@/lib/desktop-mode/dock-actions'
 import { DOCK_DRAWER_APPS, dockKindIcon, dockKindLabel } from '@/lib/desktop-mode/dock-kinds'
-import { keepInSight, noteScrollsOn } from '@/lib/desktop-mode/keep-in-sight'
+import { keepInSight, noteScrollsOn, watchFrontApp } from '@/lib/desktop-mode/keep-in-sight'
 import type { DesktopState } from '@/lib/desktop-mode/types'
 import { withoutHiddenTabs } from '@/lib/desktop-mode/desktop-sessions'
 import { slimMarkMetrics } from '@/lib/desktop-mode/sidebar-tiles'
@@ -203,11 +203,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
   }, [focusedApp, bar.temporary.length, bar.pinned.length])
   const scrollable = bar.temporary.length > 0
   useEffect(() => {
-    if (typeof ResizeObserver === 'undefined') return
-    const boxes = [rightRef.current, rowRef.current].filter((box) => box !== null)
-    const ro = new ResizeObserver(() => boxes.forEach(noteScrollsOn))
-    for (const box of boxes) ro.observe(box)
-    return () => ro.disconnect()
+    return watchFrontApp([rightRef.current, rowRef.current].filter((box) => box !== null))
   }, [scrollable])
 
   // The + opens the tab bar's panel, above the button; the dock stays shown

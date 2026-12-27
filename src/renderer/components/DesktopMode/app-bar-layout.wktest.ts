@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { webkit, type Browser, type Page } from 'playwright'
 import { watchAppBarRoom } from '@/lib/desktop-mode/app-bar-room'
-import { keepInSight } from '@/lib/desktop-mode/keep-in-sight'
+import { keepInSight, noteScrollsOn, watchFrontApp } from '@/lib/desktop-mode/keep-in-sight'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 const css = readFileSync(resolve(__dirname, 'desktop-bar.css'), 'utf8')
@@ -36,6 +36,8 @@ afterAll(async () => browser?.close())
 async function measure(style: string, temporary: number, width: number) {
   const p = await browser.newPage({ viewport: { width, height: 400 } })
   await p.setContent(page(style, temporary))
+  // The whole width, where the right side may scroll.
+  await p.evaluate(() => document.querySelector('[data-desktop-bar]')!.setAttribute('data-dock-wide', ''))
   const seen = await p.evaluate(() => {
     const box = (e: Element) => {
       const r = e.getBoundingClientRect()
@@ -75,7 +77,7 @@ const where = (p: Page) =>
     const $ = (s: string) => document.querySelector<HTMLElement>(s)!
     const box = (s: string) => $(s).getBoundingClientRect()
     const d = box('[data-desktop-dock]')
-    const temporary = document.querySelector('[data-dock-temporary]')?.getBoundingClientRect().width ?? 0
+    const right = document.querySelector('[data-dock-temporary]')
     return {
       wide: $('[data-desktop-bar]').hasAttribute('data-dock-wide'),
       from: box('[data-desktop-bar-left] > *').right,
@@ -88,8 +90,7 @@ const where = (p: Page) =>
       bottom: d.bottom,
       plus: box('[data-dock-plus]').right,
       smallest: Math.min(...Array.from(document.querySelectorAll('[data-dock-item]'), (e) => e.getBoundingClientRect().width)),
-      /** What the temporary apps have, less the 6px at each end. */
-      room: temporary - 12,
+      scrolls: (right ? right.scrollWidth > right.clientWidth + 1 : false) || Math.max(...Array.from(document.querySelectorAll('[data-dock-item]'), (e) => e.getBoundingClientRect().right)) > d.right,
     }
   })
 
@@ -133,8 +134,9 @@ for (const [style, full] of [
 
     it('guard: between the two groups, in the window\'s middle or as near as they leave room; without the room a row of its own above them; never over them', async () => {
       for (const [width, temporary, left, right, pinned, row] of [
-        [1280, 15, 300, 260, 4, false],
-        [1000, 15, 300, 260, 4, false],
+        [1280, 15, 300, 260, 4, style === 'glass'],
+        [1000, 15, 300, 260, 4, true],
+        [1000, 5, 300, 260, 4, false],
         [800, 15, 330, 260, 4, true],
         [640, 15, 300, 260, 4, true],
         [640, 0, 300, 260, 4, true],
@@ -162,6 +164,8 @@ for (const [style, full] of [
             const w = m.right - m.left
             const middle = Math.min(Math.max(width / 2 - w / 2, m.from + 8), m.to - 8 - w)
             expect(Math.abs(m.left - middle), what).toBeLessThanOrEqual(1.5)
+            // Between the groups every app is in sight.
+            expect([m.smallest >= 27.5, m.scrolls], what).toEqual([true, false])
           }
           expect(m.plus, what).toBeLessThanOrEqual(m.right)
         }
@@ -169,26 +173,78 @@ for (const [style, full] of [
       }
     })
 
-    it('guard: narrower and wider again px by px it takes the row once and leaves it once, at the same width; at the edge everything still has 28 px', async () => {
-      const p = await open(style, 860, 5, { left: 300, right: 260, kept: true })
+    it('guard: narrower px by px the row comes once, as soon as not every app fits at 28 px; wider again it goes once, with room for one more icon', async () => {
+      const gap = style === 'glass' ? 8 : 4
+      const p = await open(style, 1010, 5, { left: 300, right: 260, kept: true })
       const at = async (width: number) => {
         await p.setViewportSize({ width, height: 400 })
         return where(p)
       }
-      const widths = Array.from({ length: 101 }, (_, i) => 860 - i)
+      const widths = Array.from({ length: 131 }, (_, i) => 1010 - i)
       const down: boolean[] = []
-      for (const w of widths) down.push((await at(w)).wide)
+      for (const w of widths) {
+        const m = await at(w)
+        down.push(m.wide)
+        if (!m.wide) expect([w, m.smallest >= 27.5, m.scrolls]).toEqual([w, true, false])
+      }
       const up: boolean[] = []
       for (const w of [...widths].reverse()) up.push((await at(w)).wide)
-      const edge = down.indexOf(true)
-      expect(edge).toBeGreaterThan(0)
-      expect(down).toEqual(widths.map((_, i) => i >= edge))
-      expect(up.reverse()).toEqual(down)
-      const last = await at(widths[edge - 1])
-      expect(last.smallest).toBeGreaterThanOrEqual(27.5)
-      expect(last.plus).toBeLessThanOrEqual(last.right)
-      expect(last.room).toBeGreaterThanOrEqual(27.5)
+      up.reverse()
+      const [came, went] = [down.indexOf(true), up.indexOf(true)]
+      expect(went).toBeGreaterThan(0)
+      expect(down).toEqual(widths.map((_, i) => i >= came))
+      expect(up).toEqual(widths.map((_, i) => i >= went))
+      expect(came - went).toBe(28 + gap)
       await p.close()
+    })
+
+    it('guard: one app opened and closed at the edge brings the row, and it stays', async () => {
+      const p = await open(style, style === 'glass' ? 960 : 915, 5, { left: 300, right: 260, kept: true })
+      const wide = async () => (await where(p)).wide
+      const more = () => p.evaluate(() => void document.querySelector('[data-dock-temporary]')!.append(document.querySelector('[data-dock-side="temporary"]')!.cloneNode(true)))
+      const fewer = () => p.evaluate(() => document.querySelector('[data-dock-temporary]')!.lastElementChild!.remove())
+      const seen = [await wide()]
+      for (const step of [more, fewer, more, fewer]) {
+        await step()
+        seen.push(await wide())
+      }
+      expect(seen).toEqual([false, true, true, true, true])
+      // Two fewer: there is room to spare.
+      await fewer()
+      expect(await wide()).toBe(false)
+      await p.close()
+    })
+
+    it('guard: narrower or wider, the app in front stays in sight, on the right side and when all of it scrolls', async () => {
+      for (const [temporary, pinned, front, to] of [
+        [15, 4, '[data-dock-app="temporary-14"]', 480],
+        [3, 10, '[data-dock-app="pinned-9"]', 320],
+      ] as const) {
+        const p = await open(style, 1700, temporary, { left: 200, right: 160, pinned, kept: true })
+        await p.evaluate(
+          ([sel, keep, note, watch]) => {
+            document.querySelector(sel)!.setAttribute('data-cur', '')
+            const start = new Function(`${keep}; ${note}; return (${watch})`)() as (boxes: Element[]) => void
+            start([document.querySelector('[data-dock-temporary]')!, document.querySelector('[data-dock-row]')!])
+          },
+          [front, keepInSight.toString(), noteScrollsOn.toString(), watchFrontApp.toString()] as const,
+        )
+        for (const width of [to, to + 60, to - 20]) {
+          await p.setViewportSize({ width, height: 400 })
+          await where(p)
+          const m = await p.evaluate((sel) => {
+            const el = document.querySelector(sel)!
+            const nav = document.querySelector('[data-desktop-dock]')!.getBoundingClientRect()
+            const right = el.closest('[data-dock-temporary]')?.getBoundingClientRect() ?? nav
+            const a = el.getBoundingClientRect()
+            return { left: a.left - Math.max(nav.left, right.left), right: Math.min(nav.right, right.right) - a.right }
+          }, front)
+          const what = JSON.stringify({ front, width, m })
+          expect(m.left, what).toBeGreaterThanOrEqual(3.5)
+          expect(m.right, what).toBeGreaterThanOrEqual(3.5)
+        }
+        await p.close()
+      }
     })
 
     it('guard: not kept shown and short of room: the whole width, at the window\'s foot, over the groups while it is called up', async () => {
@@ -200,7 +256,7 @@ for (const [style, full] of [
     })
 
     it('guard: another style, other gaps: the room is worked out again', async () => {
-      const p = await open(style, 1040, 1, { left: 300, right: 260, pinned: 11, kept: true })
+      const p = await open(style, 1056, 1, { left: 300, right: 260, pinned: 11, kept: true })
       const wide = async () => (await where(p)).wide
       const turn = (to: string) => p.evaluate((s) => void (document.documentElement.dataset.style = s), to)
       const other = style === 'glass' ? 'terminal' : 'glass'
@@ -239,6 +295,7 @@ for (const [style, full] of [
       it(`guard: the keyboard on any icon that scrolls: it and its ring are in sight as a whole, at ${zoom * 100} %`, async () => {
         const p = await browser.newPage({ viewport: { width: 520 * zoom, height: 400 } })
         await p.setContent(page(style, 14))
+        await p.evaluate(() => document.querySelector('[data-desktop-bar]')!.setAttribute('data-dock-wide', ''))
         const cut = await p.evaluate(
           ([fn, z]) => {
             document.documentElement.style.zoom = String(z)

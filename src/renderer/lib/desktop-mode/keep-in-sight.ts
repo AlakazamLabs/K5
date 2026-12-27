@@ -19,3 +19,18 @@ export function noteScrollsOn(box: HTMLElement): void {
   box.toggleAttribute('data-more-start', box.scrollLeft > 1)
   box.toggleAttribute('data-more-end', box.scrollLeft < box.scrollWidth - box.clientWidth - 1)
 }
+
+/** While `boxes` change size: the app in front stays in sight, and the soft
+ *  edges are right. */
+export function watchFrontApp(boxes: HTMLElement[]): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {}
+  const ro = new ResizeObserver(() => {
+    for (const box of boxes) {
+      const front = box.querySelector('[data-cur]')
+      if (front) keepInSight(box, front)
+      noteScrollsOn(box)
+    }
+  })
+  for (const box of boxes) ro.observe(box)
+  return () => ro.disconnect()
+}
