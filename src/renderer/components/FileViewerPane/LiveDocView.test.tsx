@@ -444,7 +444,10 @@ describe('the Live view’s words', () => {
   it('names the state and who is here', () => {
     expect(liveStatusText('live', 0)).toBe('Live · only you here')
     expect(liveStatusText('live', 2)).toBe('Live · 2 others here')
-    expect(liveStatusText('reconnecting', 0)).toContain('Reconnecting')
+    expect(liveStatusText('reconnecting', 0)).toBe('Reconnecting… what you type stays only in this window until it’s back. Keep it open.')
+  })
+  it('guard: while reconnecting it never says saved or kept', () => {
+    expect(liveStatusText('reconnecting', 0)).not.toMatch(/sav(e|ed|ing)\b|kept|on this computer|sync/i)
   })
   it('gives back only this person’s own removed text, every place', () => {
     const n = note(SELF, 1, 'a\n') as unknown as Parameters<typeof noteText>[0]

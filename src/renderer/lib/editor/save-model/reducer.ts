@@ -104,7 +104,8 @@ export function canAutosave(s: SaveState, o: { locked?: boolean } = {}): boolean
 
 export interface SaveStatus {
   word: string
-  /** `offline`: a live doc's words are saved on this computer until it's back. */
+  /** `offline`: a live doc away from its server; what you type stays only
+   *  in the window until it's back. */
   tone: 'ok' | 'pending' | 'bad' | 'offline'
 }
 

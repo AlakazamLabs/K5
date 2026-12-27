@@ -2,7 +2,7 @@
 // same EditorTab (markdown Write | Read | Source, or code) over the kit's
 // Live editor instead of a plain buffer. The daemon writes the file, so there
 // is no save model: the status line says "All changes saved" while live,
-// "Saved on this computer" while disconnected, "Merged · …" after a save
+// "Not connected" while disconnected, "Merged · …" after a save
 // outside K2 merged in.
 //
 // What the live shell adds through the frame (FrameLiveContext): the Live chip

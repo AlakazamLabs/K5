@@ -79,7 +79,7 @@ export function liveSaveStatus(s: LiveDocSnapshot, merged: boolean): SaveStatus 
   if (s.outsideSave?.outcome === 'declined') return { word: 'Not saved: live edits are paused', tone: 'bad' }
   if (s.outsideSave?.outcome === 'missing') return { word: 'Not saved: the file was deleted or moved', tone: 'bad' }
   if (s.closed) return { word: 'Live editing stopped', tone: 'pending' }
-  if (s.connection && s.connection !== 'back') return { word: 'Saved on this computer', tone: 'offline' }
+  if (s.connection && s.connection !== 'back') return { word: 'Not connected', tone: 'offline' }
   if (s.tier === 'loading') return { word: 'Opening', tone: 'pending' }
   if (s.pending > 0) return { word: 'Saving', tone: 'pending' }
   return { word: merged ? 'Merged · All changes saved' : 'All changes saved', tone: 'ok' }

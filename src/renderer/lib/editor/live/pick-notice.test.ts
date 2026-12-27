@@ -84,11 +84,12 @@ describe('the words', () => {
   const v = (n: EditorLiveNotice) => liveNoticeView(n, 'README.md')
   it('connection states (n01–n05), with the same offline count', () => {
     const c = (state: 'reconnecting' | 'trying' | 'cant' | 'offline' | 'back', o: Partial<Extract<EditorLiveNotice, { kind: 'connection' }>> = {}) => v({ kind: 'connection', state, offline: 2, synced: null, caughtUp: 0, retried: false, ...o })
-    expect([c('reconnecting').title, c('reconnecting').line, c('reconnecting').actions.map((a) => a.label)]).toEqual(['Connection lost; K2 keeps trying. 2 offline edits so far.', 'Your edits are saved on this computer and sync when you’re back online.', ['Retry now']])
+    expect([c('reconnecting').title, c('reconnecting').line, c('reconnecting').actions.map((a) => a.label)]).toEqual(['Connection lost; K2 keeps trying. 2 offline edits so far.', 'What you type stays only in this window until you’re back online. Keep it open.', ['Retry now']])
     expect(c('trying').busy).toBe(true)
     expect(c('trying').actions).toEqual([{ id: 'retry', label: 'Trying now', disabled: true, hint: 'K2 is trying now' }])
     expect(c('cant', { retried: true }).title).toBe('Can’t reach the server. 2 offline edits so far.')
-    expect(c('cant', { retried: true }).line).toMatch(/^Tried again just now\./)
+    expect(c('cant', { retried: true }).line).toBe('Tried again just now. What you type stays only in this window until the server is back. Keep it open.')
+    expect(c('cant').line).toBe('What you type stays only in this window until the server is back. Keep it open.')
     expect(c('offline').title).toBe('You’re offline. 2 offline edits so far.')
     expect(c('back', { synced: 2 }).title).toBe('Back online. Your 2 offline edits synced.')
     expect(c('back', { synced: 1, caughtUp: 1 }).title).toBe('Back online. Your offline edit synced.')
@@ -147,11 +148,21 @@ describe('the status line', () => {
     expect(showsMerged(merged, { ...LIVE_UI, flow: { at: 10, step: 'used' } })).toBe(false)
   })
 
-  it('disconnected: saved on this computer; missing and paused never say saved; read only says nothing', () => {
-    expect(liveSaveStatus(snap({ connection: 'reconnecting' }), false)).toEqual({ word: 'Saved on this computer', tone: 'offline' })
+  it('disconnected: not connected; missing and paused never say saved; read only says nothing', () => {
+    expect(liveSaveStatus(snap({ connection: 'reconnecting' }), false)).toEqual({ word: 'Not connected', tone: 'offline' })
     expect(liveSaveStatus(snap({ connection: 'back' }), false)?.word).toBe('All changes saved')
     expect(liveSaveStatus(snap({ outsideSave: { outcome: 'missing', at_ms: 1 } }), false)).toEqual({ word: 'Not saved: the file was deleted or moved', tone: 'bad' })
     expect(liveSaveStatus(snap({ outsideSave: { outcome: 'declined', code: '', message: '', at_ms: 1 } }), false)).toEqual({ word: 'Not saved: live edits are paused', tone: 'bad' })
     expect(liveSaveStatus(snap({ rights: 'read' }), false)).toBeNull()
+  })
+
+  it('guard: while disconnected nothing says saved: the status word, the bar’s headline and its line', () => {
+    for (const state of ['reconnecting', 'trying', 'cant', 'offline'] as const) {
+      const word = liveSaveStatus(snap({ connection: state }), false)?.word ?? ''
+      for (const retried of [false, true]) {
+        const n = liveNoticeView({ kind: 'connection', state, offline: 2, synced: null, caughtUp: 0, retried }, 'README.md')
+        expect([state, retried, word, n.title, n.line ?? ''].join(' | ')).not.toMatch(/sav(e|ed|ing)\b|on this computer|sync/i)
+      }
+    }
   })
 })

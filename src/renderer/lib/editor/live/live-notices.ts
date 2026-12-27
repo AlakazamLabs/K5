@@ -56,7 +56,7 @@ export type EditorLiveNotice =
   | { kind: 'live-off' }
 
 const plural = (n: number, w: string): string => `${n} ${w}${n === 1 ? '' : 's'}`
-const OFFLINE_LINE = 'Your edits are saved on this computer and sync when you’re back online.'
+const OFFLINE_LINE = 'What you type stays only in this window until you’re back online. Keep it open.'
 
 /** "Ask Sam for edit access", or the fallback when the welcome named no one. */
 export const askAccess = (owner: string | null): string => (owner ? `Ask ${owner} for edit access` : 'Ask the file’s owner for edit access')
@@ -208,7 +208,7 @@ function connection(n: Extract<EditorLiveNotice, { kind: 'connection' }>): LiveN
         role: 'alert',
         icon: 'offline',
         title: `Can’t reach the server.${so}`,
-        line: `${n.retried ? 'Tried again just now. ' : ''}Your edits are saved on this computer and sync when the server is back.`,
+        line: `${n.retried ? 'Tried again just now. ' : ''}What you type stays only in this window until the server is back. Keep it open.`,
         actions: [{ id: 'retry', label: 'Retry', primary: true }],
         closable: false,
       }

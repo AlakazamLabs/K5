@@ -67,7 +67,7 @@ export function liveStatusText(state: ConnectionState, others: number): string {
     case 'connecting':
       return 'Connecting to the live doc…'
     case 'reconnecting':
-      return 'Reconnecting… your edits are kept and sent when it’s back.'
+      return 'Reconnecting… what you type stays only in this window until it’s back. Keep it open.'
     case 'closed':
       return 'Live editing stopped.'
     case 'live':

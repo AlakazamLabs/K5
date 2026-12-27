@@ -8,7 +8,7 @@
 //     away people), the panel opens with "Here 2" and "Away 1";
 //   - disconnected: the bar with the offline line, the Live tab's count struck,
 //     the people "last seen…", Live edits off with its reason, the status line
-//     "Saved on this computer";
+//     "Not connected";
 //   - an outside save merged in: the bar; Use their version calls the route
 //     with the save's rev, then offers Undo;
 //   - a refusal: a Changes row with Ask <holder>;
@@ -150,7 +150,9 @@ describe('disconnected', () => {
     expect(screen.getByTestId('ed-live-edits-open').getAttribute('aria-disabled')).toBe('true')
     expect(screen.getByTestId('ed-live-edits-open').getAttribute('title')).toBe('Back online to use this')
     expect(screen.queryByTestId('lv-sentence')).toBeNull()
-    expect(status()).toContain('Saved on this computer')
+    expect(status()).toContain('Not connected')
+    expect(bar.textContent).toContain('What you type stays only in this window until you’re back online. Keep it open.')
+    expect(status()).not.toMatch(/saved/i)
   })
 })
 
