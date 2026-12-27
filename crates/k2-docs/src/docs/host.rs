@@ -1274,4 +1274,88 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         });
     }
+
+    /// A registered workspace `ws`, with its folder fence on or off, and an
+    /// empty folder `away` beside it.
+    #[cfg(unix)]
+    fn beside(mode: &str) -> (crate::test_support::Scratch, std::path::PathBuf, std::path::PathBuf) {
+        let top = crate::test_support::Scratch::new();
+        let real = dunce::canonicalize(top.path()).expect("the folder");
+        let (ws, away) = (real.join("ws"), real.join("away"));
+        for d in [&ws, &away] {
+            std::fs::create_dir_all(d).expect("folders");
+        }
+        std::fs::write(ws.join("talk.pptx"), b"PK").expect("a file");
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let id = uuid::Uuid::new_v4().to_string();
+        conn.execute("INSERT INTO projects (id, name, path, isolation_mode) VALUES (?1, ?1, ?2, ?3)", rusqlite::params![id, ws.to_string_lossy(), mode]).expect("registered");
+        (top, ws, away)
+    }
+
+    #[cfg(unix)]
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut all: Vec<String> = std::fs::read_dir(dir).expect("list").map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned()).collect();
+        all.sort();
+        all
+    }
+
+    /// The conflict folder and its `.gitignore` are made in the workspace.
+    /// Where a link leads out of a workspace that is held to its folder,
+    /// nothing is made there and the copy goes beside the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_conflict_folder_is_made_in_the_workspace_only() {
+        use std::os::unix::fs::symlink;
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let ignore = |dir: &std::path::Path| std::fs::read_to_string(dir.join(".gitignore")).expect("a .gitignore");
+
+        let (_top, ws, _) = beside("fence");
+        std::fs::create_dir(ws.join(".k2")).expect("the workspace's own folder");
+        let dir = conflict_dir_for(&ws.join("talk.pptx")).expect("a conflict folder");
+        assert_eq!(dir, ws.join(".k2/conflicts"));
+        assert_eq!(ignore(&dir), "*\n");
+        std::fs::write(dir.join(".gitignore"), "mine").expect("changed by a person");
+        assert_eq!(conflict_dir_for(&ws.join("talk.pptx")), Some(dir.clone()));
+        assert_eq!(ignore(&dir), "mine", "never written over");
+
+        // The .gitignore is a link to nothing.
+        let (_top, ws, away) = beside("fence");
+        std::fs::create_dir_all(ws.join(".k2/conflicts")).expect("folders");
+        symlink(away.join("new"), ws.join(".k2/conflicts/.gitignore")).expect("a link");
+        assert_eq!(conflict_dir_for(&ws.join("talk.pptx")), Some(ws.join(".k2/conflicts")));
+        assert_eq!(names(&away), [""; 0], "the link isn't followed");
+
+        // The folder is a link, the one above it is, and one in a folder of the workspace.
+        for (made, link) in [(".k2", ".k2/conflicts"), ("", ".k2"), ("sub/.k2", "sub/.k2/conflicts")] {
+            let (_top, ws, away) = beside("fence");
+            std::fs::create_dir_all(ws.join(made)).expect("folders");
+            symlink(&away, ws.join(link)).expect("a link");
+            let file = if link.starts_with("sub") { "sub/talk.pptx" } else { "talk.pptx" };
+            assert_eq!(conflict_dir_for(&ws.join(file)), None, "{link}");
+            assert_eq!(names(&away), [""; 0], "{link}: nothing made there");
+        }
+
+        // No such folder in the workspace: one further up isn't its own.
+        let (top, ws, _) = beside("fence");
+        let above = dunce::canonicalize(top.path()).expect("the folder").join(".k2");
+        std::fs::create_dir(&above).expect("a folder above the workspace");
+        assert_eq!(conflict_dir_for(&ws.join("talk.pptx")), None);
+        assert_eq!(names(&above), [""; 0], "nothing made above the workspace");
+    }
+
+    /// Somebody who keeps the workspace's own folder on another disk, in a
+    /// workspace that isn't held to its folder, gets the copies there.
+    #[cfg(unix)]
+    #[test]
+    fn a_conflict_folder_kept_elsewhere_is_used_where_the_workspace_isnt_held() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let (_top, ws, away) = beside("off");
+        std::os::unix::fs::symlink(&away, ws.join(".k2")).expect("a link");
+        let dir = conflict_dir_for(&ws.join("talk.pptx")).expect("a conflict folder");
+        assert_eq!(dunce::canonicalize(&dir).expect("there"), away.join("conflicts"));
+        assert_eq!(names(&away.join("conflicts")), [".gitignore"]);
+    }
 }
