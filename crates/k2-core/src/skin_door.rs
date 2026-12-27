@@ -1283,6 +1283,35 @@ mod tests {
         });
     }
 
+    /// A leftover that tells nothing about itself (its whole command line is
+    /// empty) may hold the door: each start that ends at once names it, not
+    /// only the first, and it lives.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_leftover_is_named_at_every_start_that_fails() {
+        use std::os::unix::process::CommandExt;
+        with_temp_home(|| {
+            ensure_skin_dir().expect("folder");
+            let mut left = std::process::Command::new("cat").arg0("").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("a stand-in");
+            let pid = left.id();
+            crate::after_spawn::read(|| crate::tunnel::frpc_proc::proc_argv(pid as i32).filter(|a| a.is_empty())).expect("it tells nothing");
+            write_pid_file(pid);
+            let start = || {
+                let nested = NestedStatus { label: NESTED_LABEL.into(), host: None, target: None, registered: false };
+                restart_caddy(Path::new("/bin/false"), &caddyfile_path(), "127.0.0.1:1".into(), nested, None).expect_err("it ends at once")
+            };
+            for n in 1..=2 {
+                let told = start();
+                assert!(told.contains(&format!("left program {pid} alone")) && told.ends_with(&format!("kill {pid}")), "start {n}: {told}");
+                assert_eq!(read_pid_file(), Some(pid), "start {n}: still written down");
+            }
+            assert!(left.try_wait().expect("asked").is_none(), "it lives");
+            let _ = left.kill();
+            let _ = left.wait();
+            assert!(!start().contains("alone"), "gone: nothing to name");
+        });
+    }
+
     #[test]
     fn a_program_is_known_by_its_name_and_its_first_arguments() {
         let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
