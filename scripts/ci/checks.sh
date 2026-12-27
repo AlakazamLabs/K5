@@ -394,6 +394,7 @@ part_web() {
         "bash tests/packaging/k5_cli_shipped_off_by_default.sh" \
         "bash tests/packaging/k5_cli_signing_pins.sh" \
         "bash tests/cli/ws_dot_dir.sh" \
+        "bash tests/cli/ws_dot_file_links.sh" \
         "bash tests/cli/urlencode_bytes.sh" \
         "bash tests/cli/no_proxy_lint.sh" \
         "bash tests/cli/post_no_resend_lint.sh" \
