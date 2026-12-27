@@ -6,8 +6,8 @@
 #
 #   bash tests/cli/node_admin_linux_container.sh <scratch-out-dir>
 #
-# Builds (test-keys only; never release): 0.0.1 (installed), 0.0.2 (good
-# update), 0.0.3 (K2_NODE_TEST_BROKEN=1: exits at start) + the
+# Builds (test-keys only; never release): 0.99.1 (installed), 0.99.2 (good
+# update), 0.99.3 (K2_NODE_TEST_BROKEN=1: exits at start) + the
 # k2-node-testsign controller/owner stand-in.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -22,13 +22,13 @@ build() { # <version> [broken]
         cargo build -q -p k2-node --features test-keys --bin k2-node --example k2-node-testsign
     cp "$CARGO_TARGET_DIR/debug/k2-node" "$OUT/builds/k2-node-$1"
 }
-build 0.0.1
-build 0.0.2
-build 0.0.3 1
+build 0.99.1
+build 0.99.2
+build 0.99.3 1
 cp "$CARGO_TARGET_DIR/debug/examples/k2-node-testsign" "$OUT/builds/"
 cp "$ROOT/tests/cli/node_admin_linux.sh" "$OUT/builds/"
 chmod -R a+rX "$OUT/builds"
-"$OUT/builds/k2-node-0.0.2" version | grep -q "0.0.2" || { echo "build version override failed" >&2; exit 1; }
+"$OUT/builds/k2-node-0.99.2" version | grep -q "0.99.2" || { echo "build version override failed" >&2; exit 1; }
 podman run --rm --name "k2-node-admin-e2e-$$" -v "$OUT/builds:/builds:ro" "$IMAGE" bash -c '
     set -e
     export DEBIAN_FRONTEND=noninteractive

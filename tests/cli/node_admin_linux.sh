@@ -6,8 +6,9 @@
 #   K2_DISPOSABLE_BOX=1 bash node_admin_linux.sh <dir-with-builds>
 #
 # <dir> holds test-keys builds made by node_admin_linux_container.sh:
-#   k2-node-0.0.1 (installed first), k2-node-0.0.2 (good update),
-#   k2-node-0.0.3 (K2_NODE_TEST_BROKEN: exits at once), k2-node-testsign.
+#   k2-node-0.99.1 (installed first), k2-node-0.99.2 (good update),
+#   k2-node-0.99.3 (K2_NODE_TEST_BROKEN: exits at once), k2-node-testsign.
+# Their versions are above 0.46.4, the oldest build a manual rollback puts back.
 #
 # Proves: signed command → executed; unsigned / wrong key / expired /
 # replayed / garbage / privileged-without-owner → refused (and audited);
@@ -44,7 +45,7 @@ install -d -m 0755 "$W"
 useradd --system --user-group --home-dir "$HOME_DIR" --no-create-home --shell /usr/sbin/nologin k2node
 install -d -m 0750 -o k2node -g k2node "$HOME_DIR"
 install -d -m 0755 /usr/local/libexec
-install -m 0755 "$B/k2-node-0.0.1" "$BIN"
+install -m 0755 "$B/k2-node-0.99.1" "$BIN"
 install -d -m 2775 -o root -g root "$CFG"
 "$BIN" install-files --os linux --binary "$BIN" --home "$HOME_DIR" --config-dir "$CFG" --user k2node --group k2node --out "$W/files" >/dev/null
 install -m 0664 "$W/files/policy.toml" "$CFG/policy.toml"
@@ -169,39 +170,42 @@ upd() { # <version> <file> <sig>
     chmod 0644 "$W/u-$1.json"
     send update "$W/u-$1.json" "$2" "$3"
 }
-for v in 0.0.2 0.0.3; do
-    "$TS" build-sig "$B/k2-node-$v" linux "$ARCH" "$v" 2 > "$W/k2-node-$v.sig"
+# The signature names the protocol the builds were made with.
+PROTO="$("$B/k2-node-0.99.1" version | sed -n 's/.*(protocol \([0-9]*\)).*/\1/p')"
+[ -n "$PROTO" ] || fail "no protocol in: $("$B/k2-node-0.99.1" version)"
+for v in 0.99.2 0.99.3; do
+    "$TS" build-sig "$B/k2-node-$v" linux "$ARCH" "$v" "$PROTO" > "$W/k2-node-$v.sig"
 done
-cp "$B/k2-node-0.0.2" "$W/k2-node-0.0.2"; cp "$B/k2-node-0.0.3" "$W/k2-node-0.0.3"; chmod 0644 "$W"/k2-node-0.0.*
+cp "$B/k2-node-0.99.2" "$W/k2-node-0.99.2"; cp "$B/k2-node-0.99.3" "$W/k2-node-0.99.3"; chmod 0644 "$W"/k2-node-0.99.*
 phase() { python3 -c "import json; print(json.load(open('$STATE/update.json')).get('phase',''))" 2>/dev/null; }
 # 9. a bad signature (tampered build, controller signed its sha) → refused
-cp "$W/k2-node-0.0.2" "$W/tampered"; printf 'X' | dd of="$W/tampered" bs=1 seek=4096 conv=notrunc 2>/dev/null; chmod 0644 "$W/tampered"
-r="$(upd 0.0.2 "$W/tampered" "$W/k2-node-0.0.2.sig" | state_of)"
+cp "$W/k2-node-0.99.2" "$W/tampered"; printf 'X' | dd of="$W/tampered" bs=1 seek=4096 conv=notrunc 2>/dev/null; chmod 0644 "$W/tampered"
+r="$(upd 0.99.2 "$W/tampered" "$W/k2-node-0.99.2.sig" | state_of)"
 [ "$r" = "refused bad_build" ] || fail "tampered: $r"
-cmp -s "$BIN" "$B/k2-node-0.0.1" || fail "binary changed after a refused update"
+cmp -s "$BIN" "$B/k2-node-0.99.1" || fail "binary changed after a refused update"
 ok "update with a bad signature refused; binary untouched"
 # 10. good update → swapped → healthy (executor re-execs)
-r="$(upd 0.0.2 "$W/k2-node-0.0.2" "$W/k2-node-0.0.2.sig" | state_of)"
+r="$(upd 0.99.2 "$W/k2-node-0.99.2" "$W/k2-node-0.99.2.sig" | state_of)"
 [ "$r" = "done " ] || fail "good update: $r"
 wait_for 30 sh -c "[ \"\$(python3 -c \"import json; print(json.load(open('$STATE/update.json'))['phase'])\")\" = healthy ]" || fail "never healthy: $(cat $STATE/update.json)"
-"$BIN" version | grep -q "k2-node 0.0.2" || fail "installed: $("$BIN" version)"
-cmp -s "$BIN.prev" "$B/k2-node-0.0.1" || fail ".prev is not 0.0.1"
-wait_for 15 sh -c "runuser -u k2node -- '$TS' send '$SOCK' status | grep -q '\"version\":\"0.0.2\"'" || fail "executor didn't re-exec on 0.0.2"
-ok "good signed update applied, node healthy, executor re-exec'd on 0.0.2"
-# 11. manual rollback → 0.0.1; 0.0.2 now refused
+"$BIN" version | grep -q "k2-node 0.99.2" || fail "installed: $("$BIN" version)"
+cmp -s "$BIN.prev" "$B/k2-node-0.99.1" || fail ".prev is not 0.99.1"
+wait_for 15 sh -c "runuser -u k2node -- '$TS' send '$SOCK' status | grep -q '\"version\":\"0.99.2\"'" || fail "executor didn't re-exec on 0.99.2"
+ok "good signed update applied, node healthy, executor re-exec'd on 0.99.2"
+# 11. manual rollback → 0.99.1; 0.99.2 now refused
 mk --verb node.rollback > "$W/rb.json"; chmod 0644 "$W/rb.json"
 [ "$(send command "$W/rb.json" | state_of)" = "done " ] || fail "manual rollback"
-"$BIN" version | grep -q "k2-node 0.0.1" || fail "after rollback: $("$BIN" version)"
-wait_for 15 sh -c "runuser -u k2node -- '$TS' send '$SOCK' status | grep -q '\"version\":\"0.0.1\"'" || fail "executor didn't re-exec on 0.0.1"
-r="$(upd 0.0.2 "$W/k2-node-0.0.2" "$W/k2-node-0.0.2.sig" | state_of)"
+"$BIN" version | grep -q "k2-node 0.99.1" || fail "after rollback: $("$BIN" version)"
+wait_for 15 sh -c "runuser -u k2node -- '$TS' send '$SOCK' status | grep -q '\"version\":\"0.99.1\"'" || fail "executor didn't re-exec on 0.99.1"
+r="$(upd 0.99.2 "$W/k2-node-0.99.2" "$W/k2-node-0.99.2.sig" | state_of)"
 [ "$r" = "refused rolled_back_version" ] || fail "re-offer after rollback: $r"
 ok "manual rollback to .prev; the rolled-back version is refused after"
 # 12. a build that never comes up → automatic rollback (120 s gate)
-r="$(upd 0.0.3 "$W/k2-node-0.0.3" "$W/k2-node-0.0.3.sig" | state_of)"
+r="$(upd 0.99.3 "$W/k2-node-0.99.3" "$W/k2-node-0.99.3.sig" | state_of)"
 [ "$r" = "done " ] || fail "broken update: $r"
 wait_for 200 sh -c "[ \"\$(python3 -c \"import json; print(json.load(open('$STATE/update.json'))['phase'])\")\" = rolled_back ]" || fail "never rolled back: $(cat $STATE/update.json)"
-"$BIN" version | grep -q "k2-node 0.0.1" || fail "after auto rollback: $("$BIN" version)"
-cmp -s "$BIN.bad" "$B/k2-node-0.0.3" || fail ".bad is not the broken build"
+"$BIN" version | grep -q "k2-node 0.99.1" || fail "after auto rollback: $("$BIN" version)"
+cmp -s "$BIN.bad" "$B/k2-node-0.99.3" || fail ".bad is not the broken build"
 grep -q '"health_gate"' "$STATE/update.json" || fail "reason"
 ok "unhealthy build rolled back automatically (health gate)"
 # 13. the root audit chain
