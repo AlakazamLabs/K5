@@ -45,7 +45,7 @@ import { PRODUCT_NAME } from '@/lib/brand'
 import { isDesktopModeOn } from '@/lib/desktop-mode-setting'
 import { DesktopModeActiveContext, desktopModeFor } from '@/components/DesktopMode/desktop-mode-context'
 import { useAgentsViewStore } from '@/stores/agents-view'
-import { homeShowsTiles } from '@/lib/agents-view'
+import { homeShowsTiles, serverShowsTiles } from '@/lib/agents-view'
 
 interface ShellProject {
   name: string
@@ -134,9 +134,7 @@ export default function AgentsShell({
   const desktopMode = desktop.room
   const isWorkspaceRoom = desktop.shell
   // Agents as tiles or a list: the person's own choice, both views, with or
-  // without Desktop mode (lib/agents-view.ts). Never chosen: the Server
-  // view as tiles while its room is a desktop (Layout's rule), Home as its
-  // list (today's).
+  // without Desktop mode (lib/agents-view.ts). Never chosen: the list.
   const view = useAgentsViewStore((s) => s.view)
   const homeTiles = homeShowsTiles(view)
 
@@ -163,7 +161,7 @@ export default function AgentsShell({
       desktopMode={desktopMode}
       isWorkspaceRoom={isWorkspaceRoom}
       sidebarTiles={!onHome}
-      tilesChosen={view.server === null ? null : view.server === 'tiles'}
+      tilesChosen={serverShowsTiles(view)}
       homeTiles={onHome && homeTiles}
       railAside={onHome ? <CurrentGroupFlash /> : undefined}
     >

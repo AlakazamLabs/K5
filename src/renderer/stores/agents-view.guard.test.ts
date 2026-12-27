@@ -1,7 +1,7 @@
 // guard: agents as tiles or a list is the person's own choice, kept on
 // their home server (`/cli/me/homes`'s `view`, homes-view-v1), fail loud:
-//   - never chosen: the Server view as tiles only while its room is a
-//     desktop (today's), Home as its list; unknown words read as never chosen;
+//   - never chosen: the list in both, Desktop mode or not, as the switch
+//     says; unknown words read as never chosen;
 //   - one switch sets both views; the last known value is on this computer,
 //     so a start draws it at once, before any server answers;
 //   - the choice goes to `me/homes/view` with the two words only (the
@@ -62,15 +62,19 @@ async function device(server: ReturnType<typeof fakeServer>, person: string, sup
 const pull = (server: ReturnType<typeof fakeServer>, person: string) => ({ cursor: 1, changes: [], view: server.view(person) })
 
 describe('guard: the agents view rules', () => {
-  it('never chosen keeps today: Server view tiles only as a desktop, Home its list', () => {
-    expect(serverShowsTiles(AGENTS_VIEW_UNSET, true)).toBe(true)
-    expect(serverShowsTiles(AGENTS_VIEW_UNSET, false)).toBe(false)
+  it('never chosen is the list in both views, as the switch shows', () => {
+    expect(serverShowsTiles(AGENTS_VIEW_UNSET)).toBe(false)
     expect(homeShowsTiles(AGENTS_VIEW_UNSET)).toBe(false)
     expect(agentsViewSwitchOn(AGENTS_VIEW_UNSET)).toBe(false)
   })
-  it('a choice wins over Desktop mode, both ways, in both views', () => {
-    expect(serverShowsTiles(agentsViewFor(true), false)).toBe(true)
-    expect(serverShowsTiles(agentsViewFor(false), true)).toBe(false)
+  it('the Server view is what the switch shows, whatever a home server holds', () => {
+    for (const home of ['tiles', 'list', null] as const)
+      for (const server of ['tiles', 'list', null] as const)
+        expect(serverShowsTiles({ home, server }), `${home} ${server}`).toBe(agentsViewSwitchOn({ home, server }))
+  })
+  it('a choice sets both views', () => {
+    expect(serverShowsTiles(agentsViewFor(true))).toBe(true)
+    expect(serverShowsTiles(agentsViewFor(false))).toBe(false)
     expect(homeShowsTiles(agentsViewFor(true))).toBe(true)
     expect(agentsViewFor(true)).toEqual({ home: 'tiles', server: 'tiles' })
     expect(agentsViewFor(false)).toEqual({ home: 'list', server: 'list' })

@@ -7,8 +7,8 @@
 // Tiles: the first nine entries of the list (pins first, the Home order of
 // lib/home-row-order) as the phone's Home tiles, the rest as rows. List:
 // today's rows. Collapsed, either one peeks from the window's edge (no rail).
-// Never chosen (null): today's look: Server view as tiles where the agent's
-// Desktop mode is on, else the list; Home as the list.
+// Never chosen (null): the list, in both and with Desktop mode too, as the
+// switch in Settings says.
 
 export type AgentsViewWord = 'tiles' | 'list'
 
@@ -39,15 +39,15 @@ export function homeShowsTiles(view: AgentsView): boolean {
   return view.home === 'tiles'
 }
 
-/** The Server view's sidebar as tiles. `desktopShell`: the window's room is
- *  on screen as a desktop (today's rule, kept while never chosen). */
-export function serverShowsTiles(view: AgentsView, desktopShell: boolean): boolean {
-  return view.server === null ? desktopShell : view.server === 'tiles'
-}
-
 /** The switch in Settings: on when the person chose tiles. */
 export function agentsViewSwitchOn(view: AgentsView): boolean {
   return (view.server ?? view.home) === 'tiles'
+}
+
+/** The Server view's sidebar as tiles: what the switch shows, with or without
+ *  Desktop mode. */
+export function serverShowsTiles(view: AgentsView): boolean {
+  return agentsViewSwitchOn(view)
 }
 
 /** The one switch sets both views. */
