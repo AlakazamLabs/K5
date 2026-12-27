@@ -498,3 +498,86 @@ fn a_file_with_a_second_name_is_refused() {
     assert_eq!(rig.reach().check(&rig.s(&rig.ws.join("token-copy"))), Err(Category::HardLink));
     rig.reach().check(&rig.s(&rig.ws.join("inside.txt"))).expect("one name");
 }
+
+// ── who the gate holds ────────────────────────────────────────────────
+
+const OWNER: &str = "the-owner-token";
+
+/// A login and its session.
+fn signed_in(name: &str, role: Role) -> String {
+    use k2_core::connect_users as cu;
+    cu::add_user(name, "password123").expect("add");
+    cu::set_role(name, role).expect("role");
+    cu::create_session(name)
+}
+
+/// Does the gate answer (refuse) a GET of `file` itself, for the request that
+/// carries `token`?
+async fn refuses(token: &str, file: &Path) -> bool {
+    use tokio::io::AsyncWriteExt;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let mut client = tokio::net::TcpStream::connect(l.local_addr().expect("addr")).await.expect("connect");
+    let (mut stream, _) = l.accept().await.expect("accept");
+    client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.expect("a request");
+    let query = format!("path={}&token={token}", file.display());
+    gate_tcp(&mut stream, &mut [0u8; 1024], "/cli/fs/read-file", &query, OWNER, false).await
+}
+
+/// A request is one person's from its start to its end: the gate holds whom
+/// the first check let in, also when the logins can't be read a moment later,
+/// the session ended or the role changed; and an Admin goes on. Where nobody
+/// can tell whose session it is, the lowest role. Bites: a look of its own in
+/// the gate; nobody held while the logins can't be read.
+#[test]
+fn the_gate_holds_whom_the_first_check_let_in() {
+    use k2_core::connect_users as cu;
+    use k2_core::terminal::write_floor;
+    let rig = Rig::new();
+    let db = k2_core::db::init_for_tests();
+    let id = uuid::Uuid::new_v4().to_string();
+    db.lock().execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", [&id, &rig.s(&rig.ws)]).expect("the workspace");
+    let (inside, outside) = (rig.ws.join("inside.txt"), rig.home.join("other/x.txt"));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+
+    type Then = fn(&str);
+    let nothing: Then = |_| {};
+    let unreadable: Then = |_| std::fs::write(cu::store_path(), "{").expect("the logins");
+    let signs_out: Then = |t| assert!(cu::logout_session(t).is_some(), "signed out");
+    for (what, then) in [("nothing", nothing), ("the logins can't be read", unreadable), ("the session ends", signs_out)] {
+        let good = || std::fs::read(cu::store_path()).expect("the logins");
+        for (role, held) in [(Role::VoiceChat, true), (Role::Member, true), (Role::Admin, false), (Role::Owner, false)] {
+            let name = format!("g{}", uuid::Uuid::new_v4().simple());
+            let token = signed_in(&name, role);
+            let logins = good();
+            rt.block_on(write_floor::scope(async {
+                crate::session_origin::name_request_pass(Some(&token), &cu::session_pass(&token));
+                then(&token);
+                let who = held.then(|| Scoped { username: name.clone(), role });
+                let params = HashMap::from([("token".to_string(), token.clone())]);
+                assert_eq!(scoped_login(&format!("token={token}"), OWNER), who, "{what}: {role:?}");
+                assert_eq!(scoped_login_in(&params), who, "{what}: {role:?}, a route's params");
+                assert_eq!(crate::session_origin::below_admin_login(Some(&token)), who.clone().map(|w| w.username), "{what}: {role:?}, sessions");
+                assert_eq!(crate::member_chats::MemberChats::of(&params).is_some(), held, "{what}: {role:?}, chats");
+                let on_a_thread = crate::rt::spawn_blocking(move || scoped_login_in(&params)).await.expect("join");
+                assert_eq!(on_a_thread, who, "{what}: {role:?}, on a thread of the request's");
+                assert_eq!(refuses(&token, &outside).await, held, "{what}: {role:?}, a file outside");
+                assert!(!refuses(&token, &inside).await, "{what}: {role:?}, a file of the workspace");
+            }));
+            std::fs::write(cu::store_path(), logins).expect("mended");
+        }
+    }
+
+    // No first answer for this token: the lowest role, not nobody.
+    let admin = signed_in("nobodyknows", Role::Admin);
+    assert_eq!(held(&admin), None, "readable: an Admin");
+    unreadable("");
+    assert_eq!(held(&admin), Some(Scoped { username: String::new(), role: Role::VoiceChat }));
+    rt.block_on(async {
+        assert!(refuses(&admin, &outside).await, "refused");
+        // Not a person's session: as before, each route decides.
+        for token in [OWNER, "sid-1.secret", "k2skn_a-pass", ""] {
+            assert!(!refuses(token, &outside).await, "{token:?} isn't this gate's");
+        }
+    });
+    db.lock().execute("DELETE FROM projects WHERE id = ?1", [&id]).expect("gone");
+}

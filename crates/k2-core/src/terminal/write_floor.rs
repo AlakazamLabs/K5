@@ -68,6 +68,7 @@ thread_local! {
 pub struct Credential {
     token: String,
     device: Device,
+    pass: crate::connect_users::SessionPass,
 }
 
 /// What a credential's session pass said of its device.
@@ -96,7 +97,7 @@ impl Credential {
             SessionPass::Live { .. } | SessionPass::NotLive => Device::Other,
             SessionPass::Unreadable => Device::Unsure,
         };
-        Credential { token: token.to_string(), device }
+        Credential { token: token.to_string(), device, pass: pass.clone() }
     }
 }
 
@@ -132,6 +133,15 @@ pub fn carried() -> Option<Credential> {
 /// The token of the request the current work belongs to.
 pub fn credential() -> Option<String> {
     carried().map(|c| c.token)
+}
+
+/// Whose session `token` is, as the pass that let the current request in
+/// said, so a request is one person's from its start to its end: a session
+/// that ends, a role that changes and a store that can't be read meanwhile
+/// count from the next one. Any other token, and work of no request, has a
+/// pass of its own.
+pub fn pass_of(token: &str) -> crate::connect_users::SessionPass {
+    carried().filter(|c| c.token == token).map_or_else(|| crate::connect_users::session_pass(token), |c| c.pass)
 }
 
 /// The login whose watch made the request the current work belongs to;

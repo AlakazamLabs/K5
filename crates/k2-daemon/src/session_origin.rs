@@ -263,13 +263,13 @@ pub fn owns(user: &str, id: &SessionId) -> bool {
 }
 
 /// The username of a live Connect login below Admin (Member, Voice &
-/// Chat). `None`: the owner token, an Owner or Admin login, a passport, a
+/// Chat), by the pass that let the request in; empty where nobody can tell
+/// whose session it is ([`crate::fs_scope::held`]). `None`: the owner token, an Owner or Admin login, a passport, a
 /// grant, or nothing valid. The role is the session's own, so a watch
 /// (pair.child.v1: at most Member) is below Admin whatever its login is.
 pub fn below_admin_login(token: Option<&str>) -> Option<String> {
     let tok = token.map(str::trim).filter(|t| !t.is_empty())?;
-    let (user, role) = k2_core::connect_users::validate_session_role(tok)?;
-    (!k2_core::connect_users::can_manage_users(role)).then_some(user)
+    crate::fs_scope::held(tok).map(|who| who.username)
 }
 
 /// Where `name` is on K2's own path (the daemon's `PATH`, never a

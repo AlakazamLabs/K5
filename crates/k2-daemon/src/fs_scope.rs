@@ -159,16 +159,26 @@ pub struct Scoped {
     pub role: Role,
 }
 
-/// The request's login when it is a Member or Voice & Chat login; `None`
-/// for anything else (no token, the owner token, an Admin or Owner login,
-/// a passport, a pass, a dead token).
+/// Whom `token` is held as: a login below Admin, by the pass that let the
+/// request in, never by a later one ([`k2_core::terminal::write_floor::pass_of`]).
+/// Where nobody can tell whose session it is: the lowest role, never nobody.
+pub fn held(token: &str) -> Option<Scoped> {
+    use k2_core::connect_users::SessionPass;
+    match k2_core::terminal::write_floor::pass_of(token) {
+        SessionPass::Unreadable => Some(Scoped { username: String::new(), role: Role::VoiceChat }),
+        pass => pass.login().filter(|(_, role)| *role < Role::Admin).map(|(user, role)| Scoped { username: user.to_string(), role }),
+    }
+}
+
+/// The request's login when it is a Member or Voice & Chat login ([`held`]);
+/// `None` for anything else (no token, the owner token, an Admin or Owner
+/// login, a passport, a pass, a dead token).
 pub fn scoped_login(query: &str, owner_token: &str) -> Option<Scoped> {
     let tok = crate::routes::http::extract_token(query)?;
     if tok.is_empty() || crate::routes::http::ct_eq_token(tok, owner_token) {
         return None;
     }
-    let (username, role) = k2_core::connect_users::validate_session_role(tok)?;
-    (role < Role::Admin).then_some(Scoped { username, role })
+    held(tok)
 }
 
 // ── what each route names ─────────────────────────────────────────────
@@ -831,9 +841,7 @@ pub fn check_wants(
 /// The login a route's params carry (`token`, from the request's
 /// effective auth query), when it is a Member or Voice & Chat login.
 pub fn scoped_login_in(params: &HashMap<String, String>) -> Option<Scoped> {
-    let tok = params.get("token").map(String::as_str).filter(|t| !t.is_empty())?;
-    let (username, role) = k2_core::connect_users::validate_session_role(tok)?;
-    (role < Role::Admin).then_some(Scoped { username, role })
+    held(params.get("token").map(String::as_str).filter(|t| !t.is_empty())?)
 }
 
 /// For a Member or Voice & Chat login, a route's project folder (`project`,
