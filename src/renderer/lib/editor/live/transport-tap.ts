@@ -42,6 +42,7 @@ export function tapTransport(t: LiveTransport): TransportTap {
     send: (f) => t.send(f),
     onFrame: (cb) => t.onFrame(cb),
     onClose: (cb) => t.onClose(cb),
+    hurry: () => t.hurry?.(),
     close: () => t.close(),
   }
   return {

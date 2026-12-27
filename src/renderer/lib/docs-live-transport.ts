@@ -183,6 +183,8 @@ export interface LiveTransport {
   send(frame: LiveClientFrame): void
   onFrame(cb: (f: LiveServerFrame) => void): () => void
   onClose(cb: (e: LiveClose) => void): () => void
+  /** "Retry now" while a `connect` is under way: one that waits its turn dials. */
+  hurry?(): void
   /** The tab is closing: the daemon leaves the doc. */
   close(): void
   /** Whether a socket is open now. */
@@ -226,6 +228,8 @@ export interface LiveTransportOptions {
    *  server's queue (MS70, the dial queue), so this module never makes one
    *  itself (`docs-live-daemon.ts` passes `openQueuedWebSocket`). */
   open: (url: string, signal: AbortSignal) => Promise<LiveSocket>
+  /** Lets a dial that waits go now. */
+  hurry?: () => void
   /**
    * After a failed dial only (the socket ended before it opened: a refused
    * upgrade looks exactly like a network failure to a browser), one cheap
@@ -501,6 +505,8 @@ export function createLiveTransport(opts: LiveTransportOptions): LiveTransport {
         closeCbs.delete(cb)
       }
     },
+
+    hurry: () => opts.hurry?.(),
 
     close() {
       const s = sock

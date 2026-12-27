@@ -5,7 +5,7 @@
 
 import { getDaemonWs, daemonWsBase } from '@/kessel/daemon-ws'
 import type { ServerScope } from '@/kessel/server-scope'
-import { openQueuedWebSocket } from '@/lib/grid-dial-queue'
+import { dialNow, openQueuedWebSocket } from '@/lib/grid-dial-queue'
 import { daemonCliGetText } from '@/lib/daemon-cli'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { createLiveTransport, liveUrl, type LiveSocket, type LiveTransport } from './docs-live-transport'
@@ -19,6 +19,7 @@ export function createDaemonLiveTransport(scope: ServerScope, doc: { path: strin
       return liveUrl(daemonWsBase(creds), creds.token, doc.path, { workspace: doc.workspace, resume, prev, ...(doc.root !== undefined ? { root: doc.root } : {}) })
     },
     open: async (url, signal) => (await openQueuedWebSocket(scope, url, { signal })) as unknown as LiveSocket,
+    hurry: () => dialNow(scope),
     // After a failed dial only: was it the credential?
     probe: async () => {
       try {

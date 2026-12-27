@@ -111,6 +111,9 @@ interface Waiter {
 /** Remote handshakes in flight across all servers (the window cap). */
 let remoteInflight = 0
 const waiters: Waiter[] = []
+/** While anybody waits, the queue is looked at again within this, whatever
+ *  else would have done it. */
+export const LOOK_AGAIN_MS = 5_000
 /** Runs when the first backoff somebody waits for is over. */
 let backoffTimer: ReturnType<typeof setTimeout> | null = null
 const scopeStates = new Map<string, ScopeDialState>()
@@ -227,17 +230,22 @@ function takeSlot(scope: ServerScope): DialSlot {
   }
 }
 
-const mayDial = (scope: ServerScope, background: boolean): boolean =>
-  gridDialBackoffRemainingMs(scope, clock(), background) === 0 && hasRoom(scope, background)
+const mayDial = (scope: ServerScope, background: boolean, now = clock()): boolean =>
+  gridDialBackoffRemainingMs(scope, now, background) === 0 && hasRoom(scope, background)
 
 /** Give the free places out: what is on screen first, then the rest, each in
  *  the order they came. The place is taken here, for the waiter: between
- *  waking one and its own turn, nobody else can have it. */
+ *  waking one and its own turn, nobody else can have it.
+ *
+ *  Whoever goes on waiting is woken by a place that comes free or by the timer
+ *  set here. So the whole look goes by ONE reading of the clock: a backoff that
+ *  ends while it lasts counts as going on, for the timer too. */
 function givePlaces(): void {
+  const now = clock()
   for (const background of [false, true]) {
     for (let i = 0; i < waiters.length; ) {
       const w = waiters[i]!
-      if (w.background() !== background || !mayDial(w.scope, background)) {
+      if (w.background() !== background || !mayDial(w.scope, background, now)) {
         i += 1
         continue
       }
@@ -248,7 +256,7 @@ function givePlaces(): void {
   // No place for something on screen: a handshake that hangs, of something that
   // isn't now, gives its own (which brings us back here).
   for (const w of waiters) {
-    if (w.background() || gridDialBackoffRemainingMs(w.scope) > 0) continue
+    if (w.background() || gridDialBackoffRemainingMs(w.scope, now) > 0) continue
     const own = stateFor(w.scope).inflight >= scopeMaxDials(w.scope)
     for (const h of overdue) {
       const holds = own ? queueKey(h.scope) === queueKey(w.scope) : h.scope.isRemote && w.scope.isRemote
@@ -256,8 +264,18 @@ function givePlaces(): void {
     }
   }
   if (backoffTimer !== null) clearTimeout(backoffTimer)
-  const waits = waiters.map((w) => gridDialBackoffRemainingMs(w.scope, clock(), w.background())).filter((ms) => ms > 0)
-  backoffTimer = waits.length > 0 ? setTimeout(givePlaces, Math.min(...waits)) : null
+  const waits = waiters.map((w) => gridDialBackoffRemainingMs(w.scope, now, w.background())).filter((ms) => ms > 0)
+  // Whole milliseconds, up: a timer drops the fraction and would come early.
+  backoffTimer = waiters.length > 0 ? setTimeout(givePlaces, Math.ceil(Math.min(LOOK_AGAIN_MS, ...waits))) : null
+}
+
+/** Somebody asks for it now ("Retry now"): this server's pause after failures
+ *  is over, and whoever waits for it dials. */
+export function dialNow(scope: ServerScope): void {
+  const { shown } = stateFor(scope)
+  shown.backoffUntil = 0
+  shown.recentFails.length = 0
+  givePlaces()
 }
 
 // Something came on screen: a dial that waited as `background` may be first

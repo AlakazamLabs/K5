@@ -417,7 +417,9 @@ class LiveEditor implements LiveEditorHandle {
   reconnectNow(): void {
     if (this.destroyed) return;
     if (this._state === "live") return this.live?.resync();
-    if (this._state !== "reconnecting" || this.connecting) return;
+    if (this._state !== "reconnecting") return;
+    (this.t as LiveTransport & { hurry?(): void }).hurry?.();
+    if (this.connecting) return; // the attempt under way dials now, as the one made below does
     this.clearRetry();
     this.attempt(true);
   }
