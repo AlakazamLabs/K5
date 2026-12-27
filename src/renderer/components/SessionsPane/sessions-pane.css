@@ -82,6 +82,9 @@ button[data-sessions-heading][aria-expanded="false"] svg { transform: rotate(-90
 }
 html[data-style="glass"] [data-sessions-pane] [data-sessions-foot] { border-top-color: var(--material-edge, var(--color-border)); }
 
+[data-sessions-let-admin] button { color: var(--color-accent-text); text-align: left; }
+[data-sessions-let-admin] button:hover { text-decoration: underline; }
+
 /* ── A row ────────────────────────────────────────────────────────────── */
 /* Two lines beside the picture, centred on it, on every row: line 1 the name
    and the state's mark, line 2 the model and the state's word with its time.

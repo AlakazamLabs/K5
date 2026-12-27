@@ -24,6 +24,7 @@ import { useSessionsModel } from './useSessionsModel'
 import { useSessionsActions } from './useSessionsActions'
 import { trayAnchorEdges } from './useDockMeasure'
 import { useSessionsPanePlace } from './useSessionsPanePlace'
+import { LetAdminAnswer } from './LetAdminAnswer'
 import { SessionsPaneView } from './SessionsPane'
 import { clearEndedSessions, refreshSessionRoster } from '@/stores/session-roster'
 import { setSessionsPaneMinimized, useSessionsPaneMinimized, useSessionsViewing } from '@/stores/sessions-in-thread-prefs'
@@ -149,6 +150,7 @@ function SessionsDockLive({
             onMenu={(item) => void actions.menu(item)}
             onNew={() => void actions.newSession()}
             onMinimize={minimize}
+            offer={<LetAdminAnswer scope={room.scope} projectId={projectId} needsYou={model.needsYou > 0} />}
           />
         </aside>
       ) : null}

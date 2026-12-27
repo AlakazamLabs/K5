@@ -172,11 +172,9 @@ export function agentStatus(input: AgentStatusInput): AgentStatusView {
  *  `data-needs-you`, a collapsed rail icon's): on exactly when the row's
  *  status slot shows the needs-you triangle, read from the same view the
  *  triangle draws from. A wait that hasn't been re-confirmed still needs a
- *  person, so it keeps the ring. The one place that decides the ring: when
- *  another agent is handling the needs-you for the person ("is on it"),
- *  the ring turns off here, and nowhere else. */
+ *  person, so it keeps the ring. The one place that decides the ring: it
+ *  stays on until the question is gone, whoever may answer it. */
 export function showsNeedsYouRing(view: Pick<AgentStatusView, 'status'>): boolean {
-  // Another agent on it: `&& !view.onIt` here once the view carries it.
   return view.status === 'needs-you'
 }
 

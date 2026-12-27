@@ -138,6 +138,7 @@ export function SessionsPaneView({
   onMenu,
   onNew,
   onMinimize,
+  offer,
 }: {
   model: SessionsModel
   /** The session the Chat tab shows. */
@@ -151,6 +152,8 @@ export function SessionsPaneView({
   onMenu: (item: SessionItem) => void
   onNew: () => void
   onMinimize: () => void
+  /** A line under the list (who could answer what waits). */
+  offer?: ReactNode
 }): React.JSX.Element {
   const tip = useTip()
   const base = useId()
@@ -207,6 +210,7 @@ export function SessionsPaneView({
       >
         <SessionGroups model={model} otherOpen={otherOpen} onToggleOther={() => setOtherOpen((v) => !v)} draw={draw} />
       </div>
+      {offer}
       {model.footer ? <div data-sessions-foot="">{model.footer}</div> : null}
     </>
   )
