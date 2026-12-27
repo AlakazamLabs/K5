@@ -7,7 +7,7 @@
 // switch, disabled. Under them: saving (the owner's), and what is set for this
 // computer only.
 
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { SettingEntry } from '../searchManifest'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { useSettingsStore } from '@/stores/settings'
@@ -24,6 +24,9 @@ import { LivePreviewSwitches } from '@/components/LiveView/LivePreviewSwitches'
 import { EditorPreviewSwitch } from '@/components/Editor/EditorPreviewSwitch'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
+import { onSignInMark, signInMark } from '@/lib/press'
+import { useServerFeatures } from '@/lib/reread-features'
+import { typesGate } from '@/lib/live-doc-core'
 
 export const MULTIPLAYER_INTRO = 'Choose which files open in multiplayer on this server. It applies to everyone here.'
 /** What a switch does: off is off for everybody. */
@@ -97,6 +100,10 @@ function shapeLine(shape: string): string {
  *  preview switches) on a server with `docs-cores-v1`; on any server, the new
  *  editors' per-computer switches. */
 export function MultiplayerSection({ scope = primaryScope() }: { scope?: ServerScope }): React.JSX.Element {
+  // Another server, another login, or its features arriving late: drawn again, so
+  // which page and which switches show are always this server's.
+  useServerFeatures()
+  useSyncExternalStore(onSignInMark, () => `${signInMark(scope)}|${multiplayerCoresAvailable(scope)}|${typesGate(scope)}`)
   if (multiplayerCoresAvailable(scope)) return <MultiplayerCoresPage scope={scope} />
   return (
     <div className={`w-full ${CONTENT_WIDTH} space-y-6 pb-6`} data-testid="multiplayer-section" data-cores="none">

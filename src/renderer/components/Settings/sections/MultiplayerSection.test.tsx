@@ -23,6 +23,23 @@ const h = vi.hoisted(() => ({
 }))
 
 const events = vi.hoisted(() => ({ handlers: new Set<(e: unknown) => void>() }))
+/** A re-read of the server's features (`rereadServerFeatures`), as the page hears it. */
+const features = vi.hoisted(() => ({ nonce: 0, subs: new Set<() => void>() }))
+vi.mock('@/lib/reread-features', async (orig) => {
+  const { useSyncExternalStore } = await import('react')
+  return {
+    ...(await orig<typeof import('@/lib/reread-features')>()),
+    useServerFeatures: () =>
+      useSyncExternalStore(
+        (fn: () => void) => (features.subs.add(fn), () => void features.subs.delete(fn)),
+        () => features.nonce,
+      ),
+  }
+})
+const featuresArrive = (): void => {
+  features.nonce++
+  features.subs.forEach((fn) => fn())
+}
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({
@@ -65,6 +82,7 @@ import { MultiplayerSection, MULTIPLAYER_EDITORS_ONLY_INTRO, MULTIPLAYER_INTRO, 
 import { EDITOR_PREVIEW_MANIFEST } from '@/components/Editor/EditorPreviewSwitch'
 import { primaryScope } from '@/kessel/server-scope'
 import { useSettingsStore } from '@/stores/settings'
+import { useConnectHostStore } from '@/stores/connect-host'
 import { failedWriteBackLine, openNowLine, parseDocCores, plainCore, turnOffMessage, turnOffTitle } from './multiplayer-cores-api'
 import { searchManifest, SECTION_LABELS } from '../searchManifest'
 
@@ -574,6 +592,38 @@ describe('Settings → Multiplayer: the server’s own answers (from its tests)'
     fireEvent.click(sw('Board'))
     await waitFor(() => expect(h.posts).toHaveLength(1))
     expect(body()).toEqual({ multiplayerCores: { board: false } })
+  })
+})
+
+describe('Settings → Multiplayer: another server, and features that come late', () => {
+  const GATE = 'docs-core-types-gate-v1'
+  const without = (f: unknown): boolean => String(f) !== GATE
+  afterEach(() => vi.restoreAllMocks())
+
+  it('guard: the gate word arriving after the answer: the kinds get their switches, without a click', async () => {
+    h.cores = typed()
+    const spy = vi.spyOn(primaryScope(), 'serverSupports').mockImplementation(without)
+    await mount()
+    expect(screen.queryByRole('button', { name: 'Text or code' })).toBeNull()
+    spy.mockImplementation(() => true)
+    act(() => featuresArrive())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Text or code' })).toBeTruthy())
+  })
+
+  it('guard: from a server with the gate to one without it, and back: each time its own switches, without a click', async () => {
+    h.cores = typed()
+    const spy = vi.spyOn(primaryScope(), 'serverSupports').mockImplementation(() => true)
+    await mount()
+    expect(screen.getByRole('button', { name: 'Text or code' })).toBeTruthy()
+    const go = (id: string): void => act(() => useConnectHostStore.setState({ activeHost: { id, label: id, hostname: '127.0.0.1', port: id.charCodeAt(0) - 96, token: '' } as never }))
+    spy.mockImplementation(without)
+    go('b')
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Text or code' })).toBeNull())
+    await waitFor(() => expect(within(row('text')).getByText(ONE_SWITCH_LINE)).toBeTruthy())
+    spy.mockImplementation(() => true)
+    go('c')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Text or code' })).toBeTruthy())
+    act(() => useConnectHostStore.setState({ activeHost: 'local' as never }))
   })
 })
 
