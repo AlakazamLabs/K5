@@ -76,6 +76,21 @@ async function pass(ms: number): Promise<void> {
   })
 }
 const asks = () => server.asked.filter((p) => p === '/boot-status').length
+/** Wait, with real turns of the event loop, until each server's answer has
+ *  landed in the pool (at or after `since`, a Date.now(), when given). The
+ *  pool reads its answers with res.text()/res.json(), which fake timers and
+ *  settle()'s microtask turns don't move: on a busy machine a pass can end
+ *  before they land. Fails loudly when an answer never comes. */
+async function landed(keys: readonly string[], since?: number): Promise<void> {
+  const open = () => keys.filter((k) => {
+    const at = hostPool.entry(k)?.checkedAt
+    return at == null || (since !== undefined && at < since)
+  })
+  for (let i = 0; i < 500 && open().length > 0; i++) {
+    await act(async () => { await new Promise((r) => setImmediate(r)) })
+  }
+  expect(open(), 'the pool has these servers\' answers').toEqual([])
+}
 /** The first round, with the login coordinator's own short waits. */
 const FIRST = 1_000
 
@@ -157,32 +172,42 @@ describe('the app’s one loop for Home’s servers', () => {
   })
 
   it('guard: away from Home once a minute; with Home in front at Home’s pace', async () => {
+    const t0 = Date.now()
     const { unmount } = renderHook(() => useHomeGroupsStatusPoll())
     await pass(FIRST)
+    await landed(['local', B], t0)
     expect(asks()).toBe(1)
     await pass(AWAY_POLL_MS - 2 * FIRST)
     expect(asks()).toBe(1)
+    let since = Date.now()
     await pass(2 * FIRST)
+    await landed([B], since)
     expect(asks()).toBe(2)
     act(() => usePageViewStore.setState({ page: 'home' } as never))
     await pass(FIRST)
     const front = asks()
+    since = Date.now()
     await pass(HOME_POLL_MS)
+    await landed([B], since)
     expect(asks()).toBe(front + 1)
     unmount()
   })
 
   it('guard: Home and back within half a pace asks nothing new; a login landing asks at once', async () => {
+    const t0 = Date.now()
     const { unmount } = renderHook(() => useHomeGroupsStatusPoll())
     await pass(FIRST)
+    await landed(['local', B], t0)
     const first = asks()
     act(() => usePageViewStore.setState({ page: 'home' } as never))
     await pass(FIRST)
     act(() => usePageViewStore.setState({ page: 'agents' } as never))
     await pass(FIRST)
     expect(asks()).toBe(first)
+    const since = Date.now()
     act(() => useConnectHostStore.setState({ hosts: [hostB('tok-alice-2')] } as never))
     await pass(FIRST)
+    await landed([B], since)
     expect(asks()).toBeGreaterThan(first)
     unmount()
   })
@@ -213,16 +238,20 @@ describe('the app’s one loop for Home’s servers', () => {
     const { unmount } = renderHook(() => useHomeGroupsStatusPoll())
     await pass(2 * AWAY_POLL_MS)
     expect(asks()).toBe(0)
+    const t0 = Date.now()
     act(() => usePageViewStore.setState({ page: 'home' } as never))
     await pass(FIRST)
+    await landed(['local', B], t0)
     expect(asks()).toBe(1)
     unmount()
   })
 
   it('guard: the same check as with Home in front (a live call there is treated exactly as Home treats it)', async () => {
     const check = vi.spyOn(hostPool, 'check')
+    const t0 = Date.now()
     const { unmount } = renderHook(() => useHomeGroupsStatusPoll())
     await pass(FIRST)
+    await landed(['local', B], t0)
     const away = check.mock.calls.map((c) => [c[0], c[1]])
     act(() => usePageViewStore.setState({ page: 'home' } as never))
     // Asked again at Home's pace (just asked: not at once).
