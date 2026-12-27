@@ -5,19 +5,20 @@
 //   - Not offered in the + menu here (no device on this server, no editor
 //     for it): not shown until it has a window.
 //   - Offered but off (a kind whose core is off, no changes to review): grey,
-//     with the + menu's reason as its tip; a click says it.
+//     with the + menu's reason as its tip; a click asks again, and says it or
+//     opens one.
 //   - Otherwise a click opens a new one, where the + would.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Room } from '@/stores/room'
-import { cachedChangesMenuState, probeChangesMenuState, type ChangesMenuState } from '@/stores/git-changes'
+import { cachedChangesMenuState, onChangesAt, probeChangesMenuState, type ChangesMenuState } from '@/stores/git-changes'
 import { useToastStore } from '@/stores/toast'
 import { useDocCoreSwitches } from '@/components/Settings/sections/useDocCoreSwitches'
 import { plusGates, runPlusPick, type PlusTarget } from '@/components/PlusMenu/plus-menu-actions'
 import { changesEntry } from '@/components/PlusMenu/plus-menu-model'
 import { coreStateOf, kindAvailable, makeNewFile, roomWritesFiles } from '@/components/PlusMenu/useNewFiles'
 import { coreOffLine, docKind, type DocKind } from '@/lib/doc-kinds'
-import { takePress } from '@/lib/press'
+import { onSignInMark, signInMark, takePress } from '@/lib/press'
 import type { DesktopKind } from '@/lib/desktop-mode/dock-model'
 import { DOCK_DRAWER_APPS } from '@/lib/desktop-mode/dock-kinds'
 
@@ -43,18 +44,30 @@ export function usePinnedApps(room: Room, kinds: readonly DesktopKind[], shown: 
   const cwd = room.cwd()
   const wantsChanges = kinds.includes('changes')
   const [changes, setChanges] = useState<ChangesMenuState>('checking')
+  // The window's own scope is one object whose server and login change in place.
+  const login = useSyncExternalStore(onSignInMark, () => signInMark(scope))
+  const askedOn = useRef(login)
   useEffect(() => {
     if (!wantsChanges || !shown) return
-    let gone = false
-    setChanges(cachedChangesMenuState(scope, cwd) ?? 'checking')
-    probeChangesMenuState(scope, cwd).then(
-      (s) => !gone && setChanges(s),
-      () => !gone && setChanges('error'),
-    )
-    return () => {
-      gone = true
+    // Only the last question's answer counts; none once this is over.
+    let last = 0
+    const ask = (): void => {
+      const mine = ++last
+      probeChangesMenuState(scope, cwd).then(
+        (s) => mine === last && setChanges(s),
+        () => mine === last && setChanges('error'),
+      )
     }
-  }, [wantsChanges, shown, scope, cwd])
+    // What was known is this server's only while the login is the same.
+    setChanges((askedOn.current === login ? cachedChangesMenuState(scope, cwd) : undefined) ?? 'checking')
+    askedOn.current = login
+    ask()
+    const stop = onChangesAt(scope, cwd, ask)
+    return () => {
+      last = -1
+      stop()
+    }
+  }, [wantsChanges, shown, scope, cwd, login])
 
   /** One new file at a time of each kind: a second press makes no second one. */
   const making = useRef(new Set<string>())
@@ -70,6 +83,24 @@ export function usePinnedApps(room: Room, kinds: readonly DesktopKind[], shown: 
     void makeNewFile(room, kind, takePress(room, target())).finally(() => making.current.delete(kind.id))
   }
 
+  /** Grey when pressed: asked again, then opened or said why not. */
+  const askThenOpen = (): void => {
+    if (making.current.has('changes')) return
+    making.current.add('changes')
+    const to = target()
+    const press = takePress(room, to)
+    void probeChangesMenuState(press.scope, to.cwd)
+      .catch((): ChangesMenuState => 'error')
+      .then((now) => {
+        if (press.gone()) return
+        setChanges(now)
+        const row = changesEntry(now)
+        if (row.enabled === false) say(row.tooltip ?? '')()
+        else void runPlusPick(room, plusId('changes'), to, { sandbox: false, press })
+      })
+      .finally(() => making.current.delete('changes'))
+  }
+
   for (const kind of kinds) {
     const doc = docOf(kind)
     if (doc) {
@@ -80,7 +111,7 @@ export function usePinnedApps(room: Room, kinds: readonly DesktopKind[], shown: 
       out.set(kind, { grey: core === 'off' ? coreOffLine(doc, data?.canChange === true, { elsewhere: room.isPrimary ? undefined : scope.label }) : null, open: make(doc) })
     } else if (kind === 'changes') {
       const row = changesEntry(changes)
-      out.set(kind, { grey: row.tooltip ?? null, open: row.enabled === false ? say(row.tooltip ?? '') : pick(kind) })
+      out.set(kind, { grey: row.tooltip ?? null, open: row.enabled === false ? askThenOpen : pick(kind) })
     } else if (kind === 'chat') {
       // Every workspace has its Chat; only while it loads is there none yet.
       out.set(kind, { grey: null, open: () => {} })

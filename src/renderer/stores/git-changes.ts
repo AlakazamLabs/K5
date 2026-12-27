@@ -382,6 +382,11 @@ export type ChangesMenuState =
 
 const changesMenuCache = new Map<string, ChangesMenuState>()
 
+/** `fn` whenever the server says that `path`'s changes are others now. */
+export function onChangesAt(scope: ServerScope, path: string, fn: () => void): UnsubscribeFn {
+  return onGitChanged(scope, (e) => normPath(e.workspacePath) === normPath(path) && fn())
+}
+
 export function cachedChangesMenuState(scope: ServerScope, path: string): ChangesMenuState | undefined {
   return changesMenuCache.get(`${scope.id}\u0000${normPath(path)}`)
 }

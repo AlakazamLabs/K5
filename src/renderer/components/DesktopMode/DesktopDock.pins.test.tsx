@@ -14,6 +14,10 @@ const h = vi.hoisted(() => ({
   cores: null as unknown,
   changes: 'clean',
   mobile: true,
+  ws: 'primary',
+  asked: 0,
+  coresAsked: false,
+  changed: null as null | (() => void),
   toast: vi.fn(),
 }))
 vi.mock('@/components/PlusMenu/plus-menu-actions', () => ({ runPlusPick: h.runPlusPick, plusGates: () => ({ canSandbox: false, mobile: h.mobile, desktop: false }) }))
@@ -27,8 +31,8 @@ vi.mock('@/components/PlusMenu/usePlusMenu', async () => {
   const { createPortal } = await import('react-dom')
   return { usePlusMenu: () => ({ toggle: async () => {}, isOpen: false, controls: undefined, panel: createPortal(<div data-fake-panel="" />, document.body) }) }
 })
-vi.mock('@/components/Settings/sections/useDocCoreSwitches', () => ({ useDocCoreSwitches: (_s: unknown, o: { enabled: boolean }) => ({ data: o.enabled ? h.cores : null, loadError: null }) }))
-vi.mock('@/stores/git-changes', () => ({ cachedChangesMenuState: () => undefined, probeChangesMenuState: async () => h.changes }))
+vi.mock('@/components/Settings/sections/useDocCoreSwitches', () => ({ useDocCoreSwitches: (_s: unknown, o: { enabled: boolean }) => ((h.coresAsked = o.enabled), { data: o.enabled ? h.cores : null, loadError: null }) }))
+vi.mock('@/stores/git-changes', () => ({ cachedChangesMenuState: () => undefined, probeChangesMenuState: async () => (h.asked++, h.changes), onChangesAt: (_s: unknown, _p: string, fn: () => void) => ((h.changed = fn), () => (h.changed = null)) }))
 vi.mock('@/stores/toast', () => ({ useToastStore: { getState: () => ({ addToast: h.toast }) } }))
 vi.mock('./useDesktopSessions', () => ({ useDesktopSessions: () => ({ hiddenIds: new Set() }) }))
 vi.mock('./useDockChatNeedsYou', () => ({ useDockChatNeedsYou: () => false }))
@@ -37,6 +41,7 @@ import { DesktopDock } from './DesktopDock'
 import { useContextMenuStore } from '@/stores/context-menu'
 import { reloadAppBarPinsForTests } from '@/stores/app-bar-pins'
 import { setDesktopDockActions } from '@/lib/desktop-mode/dock-actions'
+import { useConnectHostStore } from '@/stores/connect-host'
 import { emptyDesktopState, type DesktopState } from '@/lib/desktop-mode/types'
 
 type FakeTab = { id: string; title: string; type: string; filePath?: string }
@@ -48,19 +53,24 @@ const minimiseAll = vi.fn()
 const onKeepShown = vi.fn()
 
 /** The bar over a desktop: `tabs` are open, `min` minimised, the rest wait. */
-function bar(first: FakeTab[], opts: { readOnly?: boolean; open?: string[]; min?: string[]; dockPinned?: boolean } = {}) {
+function bar(first: FakeTab[], opts: { readOnly?: boolean; open?: string[]; min?: string[]; dockPinned?: boolean; onEscape?: () => void } = {}) {
   const tabs = create(() => ({ tabs: first.map(live), extraGroups: [], activeTabId: first[0]?.id ?? null, activeGroupIndex: 0, activeWorkspaceKey: 'p:w' }))
   Object.assign(tabs, { room: { isDisposed: () => false, onDisposed: () => () => {} } })
   const scope = { id: 'primary', hostKey: 'local', connectionKey: 'local', isRemote: false, connectHost: () => null, label: 'this computer', serverSupports: () => true }
-  const room = { key: 'primary', isPrimary: true, readOnly: opts.readOnly ?? false, roomId: () => 'primary', cwd: () => '/ws', scope, tabs } as never
+  const room = { key: 'primary', isPrimary: true, readOnly: opts.readOnly ?? false, roomId: () => h.ws, cwd: () => '/ws', scope, tabs } as never
   const place = (ids: string[], min: boolean): DesktopState['windows'] => Object.fromEntries(ids.map((id) => [id, { r: [0, 0, 0.5, 0.5], ...(min ? { min: true } : {}) }])) as never
   const at = (open: string[], min: string[]): DesktopState => ({ ...emptyDesktopState(), dockPinned: opts.dockPinned ?? false, windows: { ...place(open, false), ...place(min, true) } })
-  const el = (state: DesktopState): React.JSX.Element => <DesktopDock {...{ room, storeKey: 'primary|p:w', state, shown: true, motion: 'none', dockRef: { current: null }, onKeepShown, onMenu: () => {}, onEscape: () => {} }} />
+  const dockRef = { current: null }
+  const el = (state: DesktopState, storeKey = 'primary|p:w'): React.JSX.Element => <DesktopDock {...{ room, storeKey, state, shown: true, motion: 'none', dockRef, onKeepShown, onMenu: () => {}, onEscape: opts.onEscape ?? (() => {}) }} />
   const view = render(el(at(opts.open ?? first.map((t) => t.id), opts.min ?? [])))
   const c = view.container
   const side = (s: string): string[] => Array.from(c.querySelectorAll(`[data-dock-side="${s}"] [data-dock-app]`)).map((b) => b.getAttribute('data-dock-app')!)
   return {
     c,
+    scope,
+    /** Another workspace, or the same drawn again. */
+    go: (storeKey?: string) => view.rerender(el(at(opts.open ?? first.map((t) => t.id), opts.min ?? []), storeKey)),
+    leave: () => view.unmount(),
     sides: () => [side('pinned'), side('temporary')],
     divider: () => c.querySelector('[data-dock-sep]') !== null,
     app: (kind: string) => c.querySelector<HTMLButtonElement>(`[data-dock-app="${kind}"]`)!,
@@ -78,7 +88,7 @@ const START = ['chat', 'terminal', 'browser', 'files']
 beforeEach(() => {
   localStorage.clear()
   reloadAppBarPinsForTests()
-  Object.assign(h, { writes: true, cores: null, changes: 'clean', mobile: true })
+  Object.assign(h, { writes: true, cores: null, changes: 'clean', mobile: true, ws: 'primary', asked: 0, changed: null })
   vi.clearAllMocks()
   setDesktopDockActions({ activate, minimiseAll, showWindow: vi.fn() })
 })
@@ -253,6 +263,7 @@ describe('a click on a pinned app without a window', () => {
     await act(async () => {})
     expect([b.app('changes').getAttribute('aria-disabled'), b.app('changes').getAttribute('aria-label')]).toEqual(['true', 'Changes: No changes to review'])
     fireEvent.click(b.app('changes'))
+    await act(async () => {})
     expect([h.toast.mock.calls, h.runPlusPick.mock.calls]).toEqual([[['No changes to review', 'info']], []])
     cleanup()
     h.changes = 'changes'
@@ -260,6 +271,48 @@ describe('a click on a pinned app without a window', () => {
     await act(async () => {})
     fireEvent.click(c.app('changes'))
     expect(h.runPlusPick).toHaveBeenCalledTimes(1)
+  })
+
+  it('guard: Changes asks again when pressed grey, and opens if there is something now, once', async () => {
+    pin('changes')
+    const b = bar([])
+    await act(async () => {})
+    h.changes = 'changes'
+    fireEvent.click(b.app('changes'))
+    fireEvent.click(b.app('changes'))
+    await act(async () => {})
+    expect([h.toast.mock.calls.length, h.runPlusPick.mock.calls.length]).toEqual([0, 1])
+    expect(b.app('changes').getAttribute('aria-disabled')).toBe(null)
+  })
+
+  it('guard: pressed grey, then the window went elsewhere: nothing opens there', async () => {
+    pin('changes')
+    const b = bar([])
+    await act(async () => {})
+    h.changes = 'changes'
+    fireEvent.click(b.app('changes'))
+    h.ws = 'another'
+    await act(async () => {})
+    expect([h.toast.mock.calls.length, h.runPlusPick.mock.calls.length]).toEqual([0, 0])
+  })
+
+  it('guard: while the bar stays shown Changes follows the workspace, and another server is asked anew', async () => {
+    pin('changes')
+    const b = bar([])
+    await act(async () => {})
+    const grey = (): string | null => b.app('changes').getAttribute('aria-disabled')
+    expect(grey()).toBe('true')
+    h.changes = 'changes'
+    await act(async () => h.changed!())
+    expect(grey()).toBe(null)
+    // Another server, the same folder: its own answer.
+    h.changes = 'clean'
+    const before = h.asked
+    await act(async () => {
+      b.scope.connectionKey = 'pier.example.test:443'
+      useConnectHostStore.setState((s) => ({ sessionEpoch: s.sessionEpoch + 1 }))
+    })
+    expect([h.asked > before, grey()]).toEqual([true, 'true'])
   })
 
   it('guard: Mobile isn\'t shown where the server has no device', () => {
