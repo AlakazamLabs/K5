@@ -36,9 +36,9 @@ import { writeFor, type AppPart, type MultiplayerApp } from './multiplayer-apps'
  *  answer said), cancelled (nothing to do, or the person said no in the
  *  dialog), or the error the write threw. */
 export type FlipResult =
-  | { ok: true; report?: DocCoresReport | null }
+  | { ok: true; report?: DocCoresReport | null; /** Which way an app's switch went, when it asked. */ on?: boolean }
   | { ok: false; cancelled: true }
-  | { ok: false; cancelled: false; err: unknown }
+  | { ok: false; cancelled: false; err: unknown; on?: boolean }
 
 /** Several cores behind one switch: on only when every one of them is on. */
 export function groupOn(cores: readonly DocCore[]): boolean {
@@ -88,8 +88,24 @@ export interface DocCoreSwitches {
   /** Flip several cores behind one switch in one write. `sentence` names
    *  them inside the question ("CAD and 3D files"). */
   flipGroup: (ids: readonly string[], sentence: string) => Promise<FlipResult>
-  /** Turn parts of an app on or off, in one write (multiplayer-apps.ts `writeFor`). */
-  setParts: (app: MultiplayerApp, parts: readonly AppPart[], on: boolean, key: string) => Promise<FlipResult>
+  /** Turn parts of an app on or off, in one write (multiplayer-apps.ts `writeFor`);
+   *  `'ask'` asks which way first (some on, some off). */
+  setParts: (app: MultiplayerApp, parts: readonly AppPart[], on: boolean | 'ask', key: string) => Promise<FlipResult>
+}
+
+/** Some kinds of an app on, some off: which way? Null: neither (Cancel). */
+export async function askWhich(app: MultiplayerApp): Promise<boolean | null> {
+  const on = app.parts.filter((p) => p.on).map((p) => p.name)
+  const off = app.parts.filter((p) => !p.on).map((p) => p.name)
+  const answer = await useConfirmDialogStore.getState().choose({
+    title: `${app.name}: ${on.length} of ${app.parts.length} on`,
+    message: `On now: ${on.join(', ')}.\nOff now: ${off.join(', ')}.`,
+    choices: [
+      { id: 'off', label: 'Turn all off' },
+      { id: 'on', label: 'Turn all on', primary: true },
+    ],
+  })
+  return answer === null ? null : answer === 'on'
 }
 
 /** Which server, and where its sign-ins stand (`signInMark`, the one place
@@ -200,23 +216,57 @@ export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean
     [data, flipCores],
   )
 
+  // A question of this hook's open: it closes when the server or the login changes under it.
+  const asking = useRef(false)
+  useEffect(() => {
+    if (asking.current) useConfirmDialogStore.getState().close()
+  }, [login])
+
+  /** Turn parts of an app on or off. `'ask'`: the app's own switch while only some
+   *  are on, which asks which way first. Every question is asked for this login on
+   *  this server, and the page is busy while it is open: an answer given after
+   *  either changed writes nothing, checked after each question and just before
+   *  the write. */
   const setParts = useCallback(
-    async (app: MultiplayerApp, parts: readonly AppPart[], on: boolean, key: string): Promise<FlipResult> => {
+    async (app: MultiplayerApp, parts: readonly AppPart[], on: boolean | 'ask', key: string): Promise<FlipResult> => {
       if (!data?.canChange || busy || parts.length === 0) return { ok: false, cancelled: true }
-      const w = writeFor(app, parts, on)
-      // Asked for this login on this server: a yes given after either changed writes nothing.
       const asked = shownFor(scope)
-      // Off closes the files: of a whole core turned off, and of each type
-      // turned off now (a type closes its sessions as a core does). Only
-      // those are asked about.
-      const open = sumOpen(closingOpen(app.cores, w))
-      if (open.files > 0) {
-        // Named as the switch that was clicked: one kind of several, or the app.
-        const title = turnOffGroupTitle(parts.length === 1 && app.parts.length > 1 ? parts[0].name : app.name)
-        const yes = await useConfirmDialogStore.getState().confirm({ title, message: turnOffMessage(open), confirmLabel: 'Turn off', destructive: true })
-        if (!yes || shownFor(scope) !== asked) return { ok: false, cancelled: true }
+      const hold = { of: asked, key }
+      const gone = (): boolean => shownFor(scope) !== asked
+      setWriting(hold)
+      let next: boolean
+      let chosen: readonly AppPart[] = parts
+      let w: MultiplayerWrite
+      try {
+        if (on === 'ask') {
+          asking.current = true
+          const answer = await askWhich(app)
+          asking.current = false
+          if (answer === null || gone()) return { ok: false, cancelled: true }
+          next = answer
+          // Turning Boards off leaves how their files open as it is.
+          chosen = next ? parts : parts.filter((p) => !p.boardFiles)
+        } else next = on
+        w = writeFor(app, chosen, next)
+        // Off closes the files: of a whole core turned off, and of each type
+        // turned off now (a type closes its sessions as a core does). Only
+        // those are asked about.
+        const open = sumOpen(closingOpen(app.cores, w))
+        if (open.files > 0) {
+          // Named as the switch that was clicked: one kind of several, or the app.
+          const title = turnOffGroupTitle(chosen.length === 1 && app.parts.length > 1 ? chosen[0].name : app.name)
+          asking.current = true
+          const yes = await useConfirmDialogStore.getState().confirm({ title, message: turnOffMessage(open), confirmLabel: 'Turn off', destructive: true })
+          asking.current = false
+          if (!yes || gone()) return { ok: false, cancelled: true }
+        }
+      } finally {
+        asking.current = false
+        setWriting((now) => (now === hold ? null : now))
       }
-      return write(key, () => setMultiplayer(w, scope))
+      if (gone()) return { ok: false, cancelled: true }
+      const out = await write(key, () => setMultiplayer(w, scope))
+      return out.ok || !out.cancelled ? { ...out, on: next } : out
     },
     [busy, data, scope, write],
   )
@@ -226,17 +276,22 @@ export function useDocCoreSwitches(scope: ServerScope, opts: { enabled?: boolean
 
 /** Run a flip and say what it did: `note` holds the line to show near the
  *  switch until the next flip (an ok line fades). */
+/** A note's words, or words by which way a switch went. */
+type Words = string | ((on: boolean | undefined) => string)
+
 export function useFlipNote(): {
   note: ReturnType<typeof useActionNote>['note']
-  run: (flip: () => Promise<FlipResult>, ok: string, fail: string) => Promise<FlipResult>
+  run: (flip: () => Promise<FlipResult>, ok: Words, fail: Words) => Promise<FlipResult>
 } {
   const { note, clear, done, failed } = useActionNote()
   const run = useCallback(
-    async (flip: () => Promise<FlipResult>, ok: string, fail: string) => {
+    async (flip: () => Promise<FlipResult>, ok: Words, fail: Words) => {
       clear()
       const r = await flip()
-      if (r.ok) done(ok)
-      else if (!r.cancelled) failed(fail, r.err)
+      // Words that depend on which way it went (an app's switch that asked) are picked after.
+      const say = (w: Words): string => (typeof w === 'function' ? w('on' in r ? r.on : undefined) : w)
+      if (r.ok) done(say(ok))
+      else if (!r.cancelled) failed(say(fail), r.err)
       return r
     },
     [clear, done, failed],

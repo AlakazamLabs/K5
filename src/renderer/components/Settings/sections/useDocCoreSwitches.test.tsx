@@ -411,10 +411,48 @@ describe('guard: the window switches servers (its scope is one object that chang
       })
       await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off' })).toBeTruthy())
       go(next === 'another server' ? host('c') : signedIn('ben', 't2'))
-      fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+      // It closes by itself; an answer can't be given for the next one.
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn off' })).toBeNull())
       await expect(out!).resolves.toEqual({ ok: false, cancelled: true })
       expect(h.posts).toEqual([])
     })
+
+  for (const next of ['another server', 'another person'] as const)
+    it(`guard: an app whose kinds are some on, some off: its "which way?" asked before ${next} writes nothing, is busy while open, and closes by itself`, async () => {
+      act(() => useConnectHostStore.setState({ activeHost: signedIn('ana', 't1') }))
+      h.cores = answer([core('text', { view: 'live', on: true, types: [{ id: 'plain', name: 'Plain text', extensions: ['txt'], on: true }, { id: 'code', name: 'Code', extensions: ['ts'], on: false }] })])
+      render(<ConfirmDialog />)
+      const r = await mountHook()
+      const [app] = appGroups(r.current.data!)[0].apps
+      let out: Promise<FlipResult> | null = null
+      act(() => {
+        out = r.current.setParts(app, app.parts, 'ask', 'k')
+      })
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Turn all on' })).toBeTruthy())
+      // While it is open the page is busy: no second switch starts.
+      expect(r.current.busy).toBe('k')
+      await expect(r.current.setParts(app, [app.parts[1]], true, 'k2')).resolves.toEqual({ ok: false, cancelled: true })
+      go(next === 'another server' ? host('c') : signedIn('ben', 't2'))
+      // The question is gone with the login or server it was asked for.
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn all on' })).toBeNull())
+      await expect(out!).resolves.toEqual({ ok: false, cancelled: true })
+      expect(h.posts).toEqual([])
+    })
+
+  it('guard: "which way?" answered for the same login and server: one write, and the note knows which way', async () => {
+    act(() => useConnectHostStore.setState({ activeHost: signedIn('ana', 't1') }))
+    h.cores = answer([core('text', { view: 'live', on: true, types: [{ id: 'plain', name: 'Plain text', extensions: ['txt'], on: true }, { id: 'code', name: 'Code', extensions: ['ts'], on: false }] })])
+    render(<ConfirmDialog />)
+    const r = await mountHook()
+    const [app] = appGroups(r.current.data!)[0].apps
+    let out: Promise<FlipResult> | null = null
+    act(() => {
+      out = r.current.setParts(app, app.parts, 'ask', 'k')
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all on' }))
+    await expect(out!).resolves.toMatchObject({ ok: true, on: true })
+    expect(h.posts).toHaveLength(1)
+  })
 
   it('a "Turn off?" asked of one person writes nothing as the next', async () => {
     act(() => useConnectHostStore.setState({ activeHost: signedIn('ana', 't1') }))

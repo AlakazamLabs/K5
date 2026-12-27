@@ -10,7 +10,6 @@ import { Spinner, Toggle } from '@/components/ui'
 import { KindIcon } from '@/components/PlusMenu/kind-icons'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
-import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { SETTING_ROW_HINT, SettingsGroup } from '../controls/SettingControls'
 import { ActionNote } from './ActionNote'
 import { appState, byType, countLine, extensionsLine, type AppGroup, type AppIcon, type AppPart, type MultiplayerApp } from './multiplayer-apps'
@@ -97,21 +96,6 @@ function PartRow({ app, part, switches, locked, ownerOnly }: { app: MultiplayerA
   )
 }
 
-/** Some on, some off: which way? Null: neither. */
-async function askWhich(app: MultiplayerApp): Promise<boolean | null> {
-  const on = app.parts.filter((p) => p.on).map((p) => p.name)
-  const off = app.parts.filter((p) => !p.on).map((p) => p.name)
-  const answer = await useConfirmDialogStore.getState().choose({
-    title: `${app.name}: ${on.length} of ${app.parts.length} on`,
-    message: `On now: ${on.join(', ')}.\nOff now: ${off.join(', ')}.`,
-    choices: [
-      { id: 'off', label: 'Turn all off' },
-      { id: 'on', label: 'Turn all on', primary: true },
-    ],
-  })
-  return answer === null ? null : answer === 'on'
-}
-
 function AppRow({ app, switches, canChange, owner }: { app: MultiplayerApp; switches: DocCoreSwitches; canChange: boolean; owner: boolean }): React.JSX.Element {
   const { note, run } = useFlipNote()
   const listId = useId()
@@ -132,8 +116,12 @@ function AppRow({ app, switches, canChange, owner }: { app: MultiplayerApp; swit
   const locked = !canChange || ownerOnly
 
   const flip = async (): Promise<void> => {
-    const on = state === 'mixed' ? await askWhich(app) : !state
-    if (on === null) return
+    // Some on: the hook asks which way (for this login on this server), then writes.
+    if (state === 'mixed') {
+      await run(() => switches.setParts(app, app.parts, 'ask', partKey(app.id)), (on) => words(app.name, on !== false).ok, (on) => words(app.name, on !== false).fail)
+      return
+    }
+    const on = !state
     // Turning Boards off leaves how their files open as it is.
     const parts = on ? app.parts : app.parts.filter((p) => !p.boardFiles)
     const { ok, fail } = words(app.name, on)
