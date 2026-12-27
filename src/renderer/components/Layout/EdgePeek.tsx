@@ -37,7 +37,7 @@ import { setPageStrip } from '@/lib/page-layers'
 import { useBrowserOverlay } from '@/lib/browser-overlay'
 import { announceDesktopWindowMoved } from '@/lib/desktop-mode/window-moved'
 import { useDesktopOnScreen } from '@/lib/desktop-mode/on-screen'
-import { isModalOpen } from '@/lib/workspace-switch-focus'
+import { pageHeld } from '@/lib/page-held'
 import { useDesktopOverviewStore } from '@/components/DesktopMode/DesktopOverview'
 import { isSidebarResizing } from '@/stores/sidebar'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
@@ -336,7 +336,7 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
         style={{ left, width: EDGE_ZONE_WIDTH_PX, ...rowBox }}
         title={tip(needsYouTip(names))}
         onPointerDown={(e) => {
-          if (e.button === 0 && (ctl.open || !isModalOpen())) ctl.show()
+          if (e.button === 0 && (ctl.open || !pageHeld())) ctl.show()
         }}
         onDragEnter={(e) => ctl.zoneEnter(edgeSample(e), { drag: true })}
         onDragLeave={() => ctl.zoneLeave()}
@@ -356,7 +356,7 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
         tabIndex={mounted ? -1 : 0}
         title={tip(SHOW_SIDEBAR_LABEL)}
         onClick={() => {
-          if (mounted || !(ctl.open || !isModalOpen())) return
+          if (mounted || !(ctl.open || !pageHeld())) return
           focusIn.current = true
           ctl.show()
         }}

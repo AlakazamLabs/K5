@@ -47,7 +47,7 @@ vi.mock('@/components/DesktopMode/DesktopOverview', async () => {
   return { useDesktopOverviewStore: create(() => ({ open: false })) }
 })
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => env.reduced }))
-vi.mock('@/lib/workspace-switch-focus', () => ({ isModalOpen: () => env.modal }))
+vi.mock('@/lib/page-held', () => ({ pageHeld: () => env.modal, elementAt: () => null }))
 vi.mock('@/lib/app-zoom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/app-zoom')>()),
   appZoom: () => env.zoom,

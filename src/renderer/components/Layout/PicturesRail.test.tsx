@@ -32,7 +32,7 @@ vi.mock('@/components/DesktopMode/DesktopOverview', async () => {
   const { create } = await import('zustand')
   return { useDesktopOverviewStore: create(() => ({ open: false })) }
 })
-vi.mock('@/lib/workspace-switch-focus', () => ({ isModalOpen: () => env.modal }))
+vi.mock('@/lib/page-held', () => ({ pageHeld: () => env.modal, elementAt: () => null }))
 
 import { PICTURES_RAIL_PX, PicturesRail } from './PicturesRail'
 import { usePicturesRail } from './pictures-rail-context'

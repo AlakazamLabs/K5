@@ -50,7 +50,7 @@ import { PeekKeys } from './peek-keys'
 import { overlayClaims, subscribeOverlayClaims, useBrowserOverlay } from '@/lib/browser-overlay'
 import { announceDesktopWindowMoved } from '@/lib/desktop-mode/window-moved'
 import { useDesktopOnScreen } from '@/lib/desktop-mode/on-screen'
-import { isModalOpen } from '@/lib/workspace-switch-focus'
+import { pageHeld } from '@/lib/page-held'
 import { useDesktopOverviewStore } from '@/components/DesktopMode/DesktopOverview'
 import { boxScale } from '@/lib/app-zoom'
 import { isSidebarResizing } from '@/stores/sidebar'
@@ -451,7 +451,7 @@ export function PicturesRail({
     '--rail-inner-w': `${width - edges}px`,
     '--rail-h': `${height}px`,
   } as CSSProperties
-  const canOpen = (): boolean => front && (ctl.open || !isModalOpen())
+  const canOpen = (): boolean => front && (ctl.open || !pageHeld())
   return (
     <div ref={slotRef} data-pictures-rail="" data-rail-open={open ? '' : undefined} data-rail-moving={moving ? '' : undefined} style={over ? { ...vars, zIndex: EDGE_PEEK_Z } : vars}>
       <nav ref={boxRef} aria-label={PICTURES_RAIL_LABEL} data-rail-box="">

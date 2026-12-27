@@ -7,7 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { HOLD_CLAIM, HOLD_FOCUS, type EdgePeekController, type EdgeSample } from './edge-peek'
 import { overlayClaims, subscribeOverlayClaims, type OverlayKind } from '@/lib/browser-overlay'
-import { isModalOpen } from '@/lib/workspace-switch-focus'
+import { elementAt, pageHeld } from '@/lib/page-held'
 import { boxScale, clientToCssPx } from '@/lib/app-zoom'
 import { useHomePick } from '@/lib/home-pick'
 
@@ -78,8 +78,9 @@ export function usePeekPointer(
       if (e.pointerType === 'touch') return
       const s = edgeSample(e)
       let now = false
-      // A dialog open (not one of its own: it is open then) keeps it shut.
-      if (s.x < o.current.near && e.buttons === 0 && !document.querySelector(WINDOW_DRAGGING) && (ctl.open || !isModalOpen())) {
+      // The page held (a modal dialog, something over it, the pointer in a
+      // popover or menu; not one of its own: it is open then) keeps it shut.
+      if (s.x < o.current.near && e.buttons === 0 && !document.querySelector(WINDOW_DRAGGING) && (ctl.open || !pageHeld(null, elementAt(e.clientX, e.clientY)))) {
         place()
         const r = cssBox(zoneRef.current)
         now = !!r && s.x >= r.left && s.x < r.right && s.y >= r.top && s.y < r.bottom && (o.current.counts?.(e) ?? true)

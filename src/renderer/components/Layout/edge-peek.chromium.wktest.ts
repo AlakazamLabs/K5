@@ -32,6 +32,7 @@ const STUBS: Record<string, string> = {
   '@/lib/desktop-mode/on-screen': `export const useDesktopOnScreen = () => true`,
   '@/components/DesktopMode/DesktopOverview': `export const useDesktopOverviewStore = (sel) => sel({ open: false })`,
   '@/lib/workspace-switch-focus': `export const isModalOpen = () => false`,
+  '@/lib/page-held': `export const pageHeld = () => false; export const elementAt = () => null`,
   '@/hooks/useReducedMotion': `export const useReducedMotion = () => false`,
   '@/lib/tip': `export const useTip = () => (t) => t ?? undefined`,
   '@/lib/browser-overlay': `export const overlayClaims = () => []; export const subscribeOverlayClaims = () => () => {}; export const useBrowserOverlay = () => {}`,
