@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../.."
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 rc=0
-bunx vitest run --reporter=dot --reporter=json --outputFile.json="$T/result.json" "$@" || rc=$?
+bunx vitest run --reporter=dot --reporter=json --outputFile.json="$T/result.json" "$@" 2>&1 | tee "$T/out" || rc=$?
 [ "$rc" != 0 ] || exit 0
 echo ""
 python3 -I - "$T/result.json" "$PWD" <<'PY' || true
@@ -37,7 +37,11 @@ for r in rows:
 PY
 # K2_VITEST_RERUN_ONE=1 (the release gates only; off in CI): when exactly ONE
 # file failed, it runs once more alone. Green alone, the gate passes and says so.
-if [ "${K2_VITEST_RERUN_ONE:-0}" = 1 ] && [ "$rc" != 0 ]; then
+# An unhandled error fails the run too, and the result file doesn't have it, only
+# vitest's own lines do: then nothing runs again.
+if [ "${K2_VITEST_RERUN_ONE:-0}" = 1 ] && grep -qE 'Unhandled (Errors|Rejection|Source Errors)|caught [0-9]+ unhandled error' "$T/out"; then
+    echo "vitest: an unhandled error, above: nothing is run once more, the gate fails"
+elif [ "${K2_VITEST_RERUN_ONE:-0}" = 1 ]; then
     one="$(python3 -I -c 'import json, os, sys
 f = [os.path.relpath(t.get("name", "?"), sys.argv[2]) for t in json.load(open(sys.argv[1], encoding="utf-8")).get("testResults", []) if t.get("status") == "failed"]
 print(f[0] if len(f) == 1 else "")' "$T/result.json" "$PWD" 2>/dev/null || true)"

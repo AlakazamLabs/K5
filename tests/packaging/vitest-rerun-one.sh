@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # scripts/ci/vitest.sh's K2_VITEST_RERUN_ONE=1 (the release gates' vitest): exactly one red file
-# runs once more alone; green alone passes, loudly; red again, two red files, or the switch off fail.
+# runs once more alone; green alone passes, loudly; red again, two red files, an unhandled error
+# beside the red file, or the switch off fail.
 # Offline: a stand-in bunx writes vitest's JSON result and counts its calls.
 set -euo pipefail
 unset K2_VITEST_RERUN_ONE || true
@@ -14,6 +15,7 @@ mkdir -p "$TMP/repo/scripts/ci" "$TMP/bin"; cp "$ROOT/scripts/ci/vitest.sh" "$TM
 cat > "$TMP/bin/bunx" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >> "$CALLS"
+if [ -n "${UNHANDLED:-}" ]; then echo "$UNHANDLED" >&2; fi
 out=""; for a in "$@"; do case "$a" in --outputFile.json=*) out="${a#--outputFile.json=}";; esac; done
 if [ -z "$out" ]; then exit "${ALONE:-1}"; fi
 { printf '{"testResults":['; sep=""
@@ -33,6 +35,10 @@ run 1 "src/a.test.ts" 1
 if [ $rc != 0 ] && [ "$calls" = 2 ] && grep -q 'src/a.test.ts is red again alone' <<<"$out"; then ok "one red file, red again alone: fails"; else bad "red twice" "rc=$rc calls=$calls"; fi
 run 1 "src/a.test.ts src/b.test.ts" 0
 if [ $rc != 0 ] && [ "$calls" = 1 ] && ! grep -q 'run once more alone' <<<"$out"; then ok "two red files: fails, nothing run again"; else bad "two red" "rc=$rc calls=$calls"; fi
+export UNHANDLED="Vitest caught 1 unhandled error during the test run."
+run 1 "src/a.test.ts" 0
+if [ $rc != 0 ] && [ "$calls" = 1 ] && grep -q 'an unhandled error, above' <<<"$out"; then ok "one red file and an unhandled error: fails, nothing run again"; else bad "one red and an unhandled error" "rc=$rc calls=$calls"; fi
+unset UNHANDLED
 run 0 "src/a.test.ts" 0
 if [ $rc != 0 ] && [ "$calls" = 1 ]; then ok "switch off (as in CI): one red file fails, nothing run again"; else bad "switch off" "rc=$rc calls=$calls"; fi
 run 1 "" 0
