@@ -367,6 +367,21 @@ pub fn resolve_claude_session_file(session_id: &str, project_path: &str) -> Opti
     best.map(|(_, path)| path)
 }
 
+/// Is this conversation on record as another workspace's? Also when that
+/// can't be read.
+pub fn recorded_for_another(project_id: &str, session_id: &str) -> bool {
+    crate::db::read(|conn| {
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM workspace_sessions WHERE project_id <> ?1 AND session_id = ?2) \
+             OR EXISTS (SELECT 1 FROM workspace_tab_sessions WHERE project_id <> ?1 AND session_id = ?2) \
+             OR EXISTS (SELECT 1 FROM workspace_heartbeats WHERE project_id <> ?1 AND last_session_id = ?2)",
+            rusqlite::params![project_id, session_id],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(true)
+    })
+}
+
 /// Best-effort on-disk path for a chat session row (the file/dir the agent
 /// resumes from). Used by the Chats sidebar "Copy Path" action.
 /// For Claude, falls back to the user archive path under

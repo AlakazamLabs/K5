@@ -215,7 +215,10 @@ fn claude_without_hooks_runs_on_its_adopted_transcript() {
     // the spawn and is adopted.
     let conv = uuid::Uuid::new_v4().to_string();
     let path = claude_dir(&env.home, &ws).join(format!("{conv}.jsonl"));
-    append(&path, CLAUDE_TURN);
+    // As Claude Code's own records do, the first one names the folder.
+    let first = CLAUDE_TURN[0].replacen('{', &format!("{{\"cwd\":{},", serde_json::json!(ws.to_string_lossy())), 1);
+    append(&path, &[&first]);
+    append(&path, &CLAUDE_TURN[1..]);
     let r = poll_until(&sid, "working from the transcript", |r| r["display"] == "working");
     assert_eq!(r["evidenceSource"], "transcript");
     assert_eq!(r["lead"]["state"], "working");
@@ -236,6 +239,65 @@ fn claude_without_hooks_runs_on_its_adopted_transcript() {
     assert_eq!(entry["conversationId"], conv.as_str());
     activity_store::unregister(&sid);
     assert!(activity_transcript::conversation_of(&sid).is_none(), "unregister stops the follower");
+}
+
+/// A workspace below a folder that can be entered but not listed, so nobody
+/// can tell whether another folder has its name. A file that names no folder
+/// is followed there only for the conversation the session was started on, and
+/// not when that is on record for another workspace. An id that only the
+/// agent's hook names, or a file that names the other folder, isn't followed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn where_a_folder_above_cannot_be_listed_only_the_started_conversation_is_followed() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("closed");
+    let above = tmp_dir("closed");
+    let (ws, twin) = (above.join("a.b"), above.join("a-b"));
+    let mut made = Vec::new();
+    for at in [&ws, &twin] {
+        std::fs::create_dir_all(at).expect("folder");
+        let pid = format!("act3-closed-{}", uuid::Uuid::new_v4());
+        seed_project(&pid, at);
+        made.push(pid);
+    }
+    let names_none = r#"{"type":"user","timestamp":"2026-09-21T14:13:20.000Z","message":{"role":"user","content":"Synthetic."}}"#.to_string();
+    let names_twin = serde_json::json!({"type": "user", "cwd": twin.to_string_lossy(), "message": {"role": "user", "content": "Synthetic."}}).to_string();
+    std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o311)).expect("close");
+    // SAFETY: geteuid has no preconditions.
+    let root = unsafe { libc::geteuid() } == 0;
+    assert_eq!(std::fs::read_dir(&above).is_ok(), root, "only root lists it");
+    let mut followed = Vec::new();
+    for (what, line, started, others) in [
+        ("started on it", &names_none, true, false),
+        ("only a hook names it", &names_none, false, false),
+        ("started on it, another workspace's on record", &names_none, true, true),
+        ("only a hook names it, another workspace's on record", &names_none, false, true),
+        ("started on it, the file names the other folder", &names_twin, true, false),
+    ] {
+        let conv = uuid::Uuid::new_v4().to_string();
+        append(&claude_dir(&env.home, &ws).join(format!("{conv}.jsonl")), &[line]);
+        if others {
+            seed_tab_row(&made[1], &conv, &twin);
+            k2_core::db::shared().lock().execute("UPDATE workspace_tab_sessions SET session_id = ?1 WHERE pane_group_id = ?1", [&conv]).expect("on record");
+        }
+        let args = if started { vec!["--session-id".to_string(), conv.clone()] } else { vec![] };
+        let cfg = DaemonPtyConfig { cols: 80, rows: 24, cwd: Some(ws.clone()), program: Some("claude".into()), args, ..DaemonPtyConfig::default() };
+        let session = DaemonPtySession::spawn(cfg).expect("spawn shim PTY");
+        let key = format!("tab-{}", uuid::Uuid::new_v4());
+        v2_session_map::register(key.clone(), Arc::clone(&session));
+        let sid = session.session_id.to_string();
+        activity_transcript::note_conversation(&sid, &conv);
+        activity_transcript::poll_all_once(now_ms());
+        assert_eq!(activity_transcript::conversation_of(&sid).map(|(c, _)| c), Some(conv), "{what}");
+        followed.push((what, activity_transcript::transcript_read_at(&sid).is_some()));
+        v2_session_map::unregister(&key);
+        session.kill();
+    }
+    std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o755)).expect("open");
+    let _ = std::fs::remove_dir_all(&above);
+    // Root lists it and sees the other folder, so there it isn't followed.
+    let want: Vec<_> = followed.iter().enumerate().map(|(n, (what, _))| (*what, n == 0 && !root)).collect();
+    assert_eq!(followed, want, "root: {root}");
 }
 
 /// T-S3g + T-S3b (daemon).
@@ -1004,7 +1066,9 @@ async fn activity_follower_sees_every_turn() {
     let ws = tmp_dir("ws-f");
     let conv = uuid::Uuid::new_v4().to_string();
     let path = claude_dir(&env.home, &ws).join(format!("{conv}.jsonl"));
-    append(&path, &[r#"{"type":"user","uuid":"u0","timestamp":"2026-09-21T14:13:00.000Z","message":{"role":"user","content":"Earlier synthetic prompt."}}"#]);
+    let first = serde_json::json!({"type": "user", "uuid": "u0", "cwd": ws.to_string_lossy(), "timestamp": "2026-09-21T14:13:00.000Z",
+        "message": {"role": "user", "content": "Earlier synthetic prompt."}});
+    append(&path, &[&first.to_string()]);
 
     let sid = uuid::Uuid::new_v4().to_string();
     register(&sid, "tab-claude-f", "claude", &ws);

@@ -728,6 +728,23 @@ fn detach(f: &mut Follower, sid: &str) {
     }
 }
 
+/// The file of the conversation this session was started on, where it is
+/// filed: for one that names no folder yet, where nobody can tell whether
+/// another folder has this one's name (a folder above can't be listed). Only
+/// an id in the session's own start command: a hook's comes from the agent's
+/// process, which could name any. Never one on record for another workspace,
+/// nor a file that names another folder of that name.
+fn started_on(f: &Follower, sid: &str, conv: &str, cwd: &str) -> Option<std::path::PathBuf> {
+    if f.facts.harness != "claude" || argv_conversation(sid).as_deref() != Some(conv) {
+        return None;
+    }
+    if k2_core::chat_history::recorded_for_another(f.facts.project_id.as_deref()?, conv) {
+        return None;
+    }
+    let _held = k2_core::chat_history::AsFiled::when(true);
+    k2_core::chat_continue::locate_continue_transcript("claude", conv, cwd)
+}
+
 /// A18: find the transcript once. Counted, so a test can prove nothing
 /// re-locates per tick.
 fn resolve(f: &mut Follower, sid: &str, takes_before: i64, now: i64) {
@@ -741,7 +758,8 @@ fn resolve(f: &mut Follower, sid: &str, takes_before: i64, now: i64) {
     }
     let found = match f.conversation.as_ref() {
         Some((conv, _)) => {
-            k2_core::chat_continue::locate_continue_transcript(&harness, conv, &cwd).map(|p| {
+            let file = k2_core::chat_continue::locate_continue_transcript(&harness, conv, &cwd);
+            file.or_else(|| started_on(f, sid, conv, &cwd)).map(|p| {
                 let born = file_birth_ms(&p);
                 let start = if born >= f.registered_at - ADOPT_SLACK_MS {
                     FollowStart::CatchUp
