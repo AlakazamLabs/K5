@@ -1336,9 +1336,9 @@ describe('Home — the Agents page shell', () => {
     render(<Shell />)
     const nav = screen.getByRole('navigation', { name: 'Agents' })
     const picture = (address: string): HTMLElement => nav.querySelector(`[data-home-row="${address}"] [data-agent-row]`) as HTMLElement
-    // A card waiting, nothing unread, the agent itself idle: the ring, said once.
-    await waitFor(() => expect(picture('bee::b.k2.dev').getAttribute('aria-label')).toBe('Bee, on Box B, needs you'))
-    expect(picture('bee::b.k2.dev').hasAttribute('data-needs-you')).toBe(true)
+    // A card waiting, the agent itself idle: unread, no ring.
+    await waitFor(() => expect(picture('bee::b.k2.dev').getAttribute('aria-label')).toBe('Bee, on Box B, unread'))
+    expect(picture('bee::b.k2.dev').hasAttribute('data-needs-you')).toBe(false)
     const entry = (key: string, over: object): void =>
       act(() => {
         hostPool.store.setState((s) => ({ entries: { ...s.entries, [key]: { ...s.entries['b.k2.dev'], hostKey: key, ...over } as never } }))
@@ -1349,7 +1349,9 @@ describe('Home — the Agents page shell', () => {
     expect(cee.getAttribute('aria-label')).toBe('Cee, on Box C, Sign in')
     expect(cee.textContent).toContain('Sign in')
     expect(cee.querySelector('[data-agent-row-avatar]')!.className).toContain('opacity-60')
-    // Box B gives this login nothing any more: the ring goes with it.
+    // A terminal of it waits: the ring. Box B then gives this login nothing any more: the ring goes with it.
+    entry('b.k2.dev', { activity: [{ workspaceId: 'pb', status: 'permission', display: 'waiting', live: true, counts: { waiting: 1 }, unread: 0, waiting: 1 }] })
+    expect(picture('bee::b.k2.dev').hasAttribute('data-needs-you')).toBe(true)
     entry('b.k2.dev', { role: 'viewer' })
     const bee = picture('bee::b.k2.dev')
     expect(bee.getAttribute('aria-label')).toBe('Bee, on Box B, No access')
