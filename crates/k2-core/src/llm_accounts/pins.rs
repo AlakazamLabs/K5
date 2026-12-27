@@ -51,7 +51,7 @@ use serde::Serialize;
 
 use super::{slots, store};
 use super::{active_id, get, kind, live_owner, lookup, now, state, update_meta, Entry, MetaUpdate, Tool, WalletError};
-use crate::product_name;
+use crate::{confined_fs, product_name};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -995,37 +995,78 @@ pub fn conversation_root(tool: Tool) -> Option<&'static str> {
     }
 }
 
-fn newer_or_missing(src: &Path, dst: &Path) -> bool {
-    let Ok(dm) = std::fs::metadata(dst) else { return true };
-    match (std::fs::metadata(src).and_then(|m| m.modified()), dm.modified()) {
-        (Ok(s), Ok(d)) => s > d,
-        _ => false,
+/// Is every part of `rel` below `root` missing or a real folder, the last a
+/// real file when `file` (a real folder when not)? Looked at without
+/// following a link. Once a part is missing, so is the rest.
+fn plain_below(root: &Path, rel: &Path, file: bool) -> bool {
+    let n = rel.components().count();
+    let mut at = root.to_path_buf();
+    for (i, part) in rel.components().enumerate() {
+        at.push(part);
+        let Ok(m) = std::fs::symlink_metadata(&at) else { return true };
+        let last_is_file = file && i + 1 == n;
+        if m.file_type().is_symlink() || (if last_is_file { !m.is_file() } else { !m.is_dir() }) {
+            return false;
+        }
     }
+    true
 }
 
-/// Copy `src` (a file or a folder, never through a symlink) to `dst`,
-/// file by file, replacing only files that are missing or older there.
-fn copy_entry(src: &Path, dst: &Path) -> Result<usize, String> {
-    let meta = std::fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+/// Copy `src_rel` below `from_root` (a file or a folder, never through a
+/// link) to `dst_rel` below `to_root`, file by file, replacing only files
+/// that are missing or older there. Both sides are walked from folders
+/// `confined_fs` opened itself: no link in `src_rel` or `dst_rel` is
+/// followed. Where the target holds a link, or a file where a folder goes
+/// (or the other way round), it is left as it is and nothing is copied
+/// there. Each file is streamed into a new file beside its name, never
+/// whole in memory.
+fn copy_entry(from_root: &Path, src_rel: &Path, to_root: &Path, dst_rel: &Path) -> Result<usize, String> {
+    let said = |e: std::io::Error| format!("{}: {e}", dst_rel.display());
+    let meta = std::fs::symlink_metadata(from_root.join(src_rel)).map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() {
         return Ok(0);
     }
+    if !plain_below(to_root, dst_rel, !meta.is_dir()) {
+        return Ok(0);
+    }
     if meta.is_dir() {
-        std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+        confined_fs::create_dir_all(to_root, dst_rel).map_err(said)?;
         let mut n = 0;
-        for ent in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
-            n += copy_entry(&ent.path(), &dst.join(ent.file_name()))?;
+        for ent in std::fs::read_dir(from_root.join(src_rel)).map_err(|e| e.to_string())?.flatten() {
+            n += copy_entry(from_root, &src_rel.join(ent.file_name()), to_root, &dst_rel.join(ent.file_name()))?;
         }
         return Ok(n);
     }
-    if !newer_or_missing(src, dst) {
-        return Ok(0);
+    let Some(mut input) = confined_fs::open_plain(from_root, src_rel).map_err(said)? else { return Ok(0) };
+    let modified = |f: &std::fs::File| f.metadata().and_then(|m| m.modified());
+    // The copy already there: its time is read and its handle let go before
+    // anything is removed (Windows can keep a removed name that is still open).
+    let had_old = match confined_fs::open_plain(to_root, dst_rel).map_err(said)? {
+        Some(old) => match (modified(&input), modified(&old)) {
+            (Ok(s), Ok(d)) if s > d => true,
+            _ => return Ok(0),
+        },
+        None => false,
+    };
+    if let Some(parent) = dst_rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+        confined_fs::create_dir_all(to_root, parent).map_err(said)?;
     }
-    if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    // An older copy goes first (a link put there meanwhile goes as a
+    // link); the new one is placed only where nothing has the name.
+    if had_old {
+        confined_fs::remove_file(to_root, dst_rel).map_err(said)?;
     }
-    std::fs::copy(src, dst).map_err(|e| format!("{}: {e}", dst.display()))?;
-    Ok(1)
+    let placed = confined_fs::place_new_file(to_root, dst_rel, &mut input).map_err(said)?;
+    // The copy keeps the source's permission bits, set on the opened file.
+    #[cfg(unix)]
+    {
+        if placed {
+            if let Some(f) = confined_fs::open_plain(to_root, dst_rel).map_err(said)? {
+                f.set_permissions(meta.permissions()).map_err(said)?;
+            }
+        }
+    }
+    Ok(usize::from(placed))
 }
 
 /// Bring one conversation's history from the home it last ran in to the
@@ -1042,7 +1083,19 @@ pub fn carry_conversation(tool: Tool, from: &Path, to: &Path, conversation_id: &
     if from == to {
         return Ok(0);
     }
-    let Ok(dirs) = std::fs::read_dir(from.join(root)) else { return Ok(0) };
+    let from_root = from.join(root);
+    let Ok(dirs) = std::fs::read_dir(&from_root) else { return Ok(0) };
+    // The destination's conversations folder as it is (the owner's own may
+    // be a link into a dotfiles folder); when it isn't there yet it is made
+    // below `to`, as part of each target's path.
+    if std::fs::symlink_metadata(to).is_err() {
+        std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    let (to_root, prefix) = if std::fs::symlink_metadata(to.join(root)).is_ok() {
+        (to.join(root), PathBuf::new())
+    } else {
+        (to.to_path_buf(), PathBuf::from(root))
+    };
     let mut n = 0;
     for d in dirs.flatten() {
         // `file_type` does not follow links: a linked project folder is skipped.
@@ -1050,11 +1103,11 @@ pub fn carry_conversation(tool: Tool, from: &Path, to: &Path, conversation_id: &
             continue;
         }
         for name in [format!("{conversation_id}.jsonl"), conversation_id.to_string()] {
-            let src = d.path().join(&name);
-            if std::fs::symlink_metadata(&src).is_err() {
+            let src_rel = Path::new(&d.file_name()).join(&name);
+            if std::fs::symlink_metadata(from_root.join(&src_rel)).is_err() {
                 continue;
             }
-            n += copy_entry(&src, &to.join(root).join(d.file_name()).join(&name))?;
+            n += copy_entry(&from_root, &src_rel, &to_root, &prefix.join(&src_rel))?;
         }
     }
     Ok(n)

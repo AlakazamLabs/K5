@@ -513,6 +513,167 @@ fn a_resume_runs_on_its_chats_pick_and_its_claude_history_is_copied_into_that_ho
     assert_eq!(pins::carry_conversation(Tool::Codex, &h.p(".codex"), &slot, "conv-1").unwrap(), 0);
 }
 
+/// A home holding one conversation: its transcript and its own folder.
+fn carry_source(h: &Home) -> PathBuf {
+    let from = h.p("from-home");
+    let proj = from.join("projects/-ws-sales");
+    fs::create_dir_all(proj.join("conv-1/subagents")).unwrap();
+    fs::write(proj.join("conv-1.jsonl"), "{\"turn\":2}\n").unwrap();
+    fs::write(proj.join("conv-1/subagents/s1.jsonl"), "{}\n").unwrap();
+    from
+}
+
+/// Everything at and below `dir`, not followed: each name with its bytes
+/// (files) and its modified time, the folder itself included.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>, std::time::SystemTime)> {
+    let m = fs::symlink_metadata(dir).unwrap();
+    let mut out = vec![(dir.to_path_buf(), m.is_file().then(|| fs::read(dir).unwrap()), m.modified().unwrap())];
+    if m.is_dir() {
+        let mut names: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        names.sort();
+        for p in names {
+            out.extend(snapshot(&p));
+        }
+    }
+    out
+}
+
+/// A project folder in the destination that is a link: nothing is written
+/// or made where it leads.
+#[cfg(unix)]
+#[test]
+fn a_carry_writes_nothing_through_a_linked_project_folder_in_the_destination() {
+    let h = Home::new("carrydstslug");
+    let from = carry_source(&h);
+    let outside = h.p("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let to = h.p("to-home");
+    fs::create_dir_all(to.join("projects")).unwrap();
+    std::os::unix::fs::symlink(&outside, to.join("projects/-ws-sales")).unwrap();
+    let before = snapshot(&outside);
+    pins::carry_conversation(Tool::Claude, &from, &to, "conv-1").expect("the carry leaves the link alone");
+    assert_eq!(snapshot(&outside), before, "nothing is written or made through the linked project folder");
+}
+
+/// A transcript in the destination that is a link to a file outside: that
+/// file keeps its bytes and its time.
+#[cfg(unix)]
+#[test]
+fn a_carry_writes_nothing_through_a_linked_transcript_in_the_destination() {
+    let h = Home::new("carrydstfile");
+    let from = carry_source(&h);
+    let outside = h.p("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let target = outside.join("owners-file");
+    fs::write(&target, "the owner's own bytes\n").unwrap();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    fs::File::options().write(true).open(&target).unwrap().set_modified(old).unwrap();
+    let to = h.p("to-home");
+    fs::create_dir_all(to.join("projects/-ws-sales")).unwrap();
+    std::os::unix::fs::symlink(&target, to.join("projects/-ws-sales/conv-1.jsonl")).unwrap();
+    let before = snapshot(&outside);
+    pins::carry_conversation(Tool::Claude, &from, &to, "conv-1").expect("the carry leaves the link alone");
+    assert_eq!(snapshot(&outside), before, "the file the link leads to is not written");
+    assert!(fs::symlink_metadata(to.join("projects/-ws-sales/conv-1.jsonl")).unwrap().file_type().is_symlink(), "the link stays as it was");
+}
+
+/// A transcript in the destination that is a link to nothing yet: no file
+/// is made where it leads.
+#[cfg(unix)]
+#[test]
+fn a_carry_makes_nothing_through_a_dangling_transcript_link_in_the_destination() {
+    let h = Home::new("carrydstdangling");
+    let from = carry_source(&h);
+    let outside = h.p("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let to = h.p("to-home");
+    fs::create_dir_all(to.join("projects/-ws-sales")).unwrap();
+    std::os::unix::fs::symlink(outside.join("made-through-the-link"), to.join("projects/-ws-sales/conv-1.jsonl")).unwrap();
+    let before = snapshot(&outside);
+    pins::carry_conversation(Tool::Claude, &from, &to, "conv-1").expect("the carry leaves the link alone");
+    assert_eq!(snapshot(&outside), before, "no file is made through the dangling link");
+}
+
+/// A conversation's own folder in the destination that is a link: nothing
+/// is written or made where it leads.
+#[cfg(unix)]
+#[test]
+fn a_carry_writes_nothing_through_a_linked_conversation_folder_in_the_destination() {
+    let h = Home::new("carrydstdir");
+    let from = carry_source(&h);
+    let outside = h.p("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let to = h.p("to-home");
+    fs::create_dir_all(to.join("projects/-ws-sales")).unwrap();
+    std::os::unix::fs::symlink(&outside, to.join("projects/-ws-sales/conv-1")).unwrap();
+    let before = snapshot(&outside);
+    pins::carry_conversation(Tool::Claude, &from, &to, "conv-1").expect("the carry leaves the link alone");
+    assert_eq!(snapshot(&outside), before, "nothing is written or made through the linked conversation folder");
+}
+
+/// An older transcript already in the destination is replaced by the
+/// newer one: the destination then holds the source's bytes, newer than it was.
+#[test]
+fn an_older_transcript_in_the_destination_is_replaced_by_the_newer_one() {
+    let h = Home::new("carryreplace");
+    let from = h.p("from-home");
+    fs::create_dir_all(from.join("projects").join("-ws-sales")).unwrap();
+    fs::write(from.join("projects").join("-ws-sales").join("conv-1.jsonl"), "{\"turn\":2}\n").unwrap();
+    let to = h.p("to-home");
+    let dst = to.join("projects").join("-ws-sales").join("conv-1.jsonl");
+    fs::create_dir_all(dst.parent().unwrap()).unwrap();
+    fs::write(&dst, "{\"turn\":1}\n").unwrap();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    fs::File::options().write(true).open(&dst).unwrap().set_modified(old).unwrap();
+    assert_eq!(pins::carry_conversation(Tool::Claude, &from, &to, "conv-1").unwrap(), 1, "the older copy is replaced");
+    assert_eq!(fs::read_to_string(&dst).unwrap(), "{\"turn\":2}\n", "the destination holds the source's bytes");
+    assert!(fs::metadata(&dst).unwrap().modified().unwrap() > old, "and is newer than it was");
+}
+
+/// A junction at `at` to `to` (`mklink /J`, which needs no special right),
+/// and that it counts as a link.
+#[cfg(windows)]
+fn junction(at: &Path, to: &Path) {
+    let for_cmd = |p: &Path| -> PathBuf { p.components().collect() };
+    let out = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(for_cmd(at)).arg(for_cmd(to)).output().unwrap();
+    assert!(out.status.success(), "mklink /J {}: {}", at.display(), String::from_utf8_lossy(&out.stderr));
+    assert!(fs::symlink_metadata(at).unwrap().file_type().is_symlink(), "the junction counts as a link");
+}
+
+/// Windows: a project folder in the destination that is a junction: nothing
+/// is written or made where it leads.
+#[cfg(windows)]
+#[test]
+fn a_carry_writes_nothing_through_a_project_folder_junction_in_the_destination() {
+    let h = Home::new("carrydstslugj");
+    let from = carry_source(&h);
+    let outside = h.p("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let to = h.p("to-home");
+    fs::create_dir_all(to.join("projects")).unwrap();
+    junction(&to.join("projects").join("-ws-sales"), &outside);
+    let before = snapshot(&outside);
+    pins::carry_conversation(Tool::Claude, &from, &to, "conv-1").expect("the carry leaves the junction alone");
+    assert_eq!(snapshot(&outside), before, "nothing is written or made through the junction");
+}
+
+/// Windows: a conversation's own folder in the destination that is a
+/// junction: nothing is written or made where it leads.
+#[cfg(windows)]
+#[test]
+fn a_carry_writes_nothing_through_a_conversation_folder_junction_in_the_destination() {
+    let h = Home::new("carrydstdirj");
+    let from = carry_source(&h);
+    let outside = h.p("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let to = h.p("to-home");
+    fs::create_dir_all(to.join("projects").join("-ws-sales")).unwrap();
+    junction(&to.join("projects").join("-ws-sales").join("conv-1"), &outside);
+    let before = snapshot(&outside);
+    pins::carry_conversation(Tool::Claude, &from, &to, "conv-1").expect("the carry leaves the junction alone");
+    assert_eq!(snapshot(&outside), before, "nothing is written or made through the junction");
+}
+
 #[test]
 fn a_codex_pick_made_before_the_conversation_id_follows_it_at_adoption() {
     let h = Home::new("adopt");
