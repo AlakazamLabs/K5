@@ -966,63 +966,55 @@ pub fn stop_bundled_daemon_for_update() -> Result<(), String> {
 /// Windows: `relaunch_via_open` previously only `process::exit(0)` — no
 /// helper — so "Install & Relaunch" quit the app after NSIS without
 /// restarting it.
+///
+/// The helper is a new file of this account's own (`relaunch_helper`). When
+/// it can't be made, macOS opens a new copy of the app directly; when nothing
+/// can open the app again, this one stays open and answers with an error.
 #[tauri::command]
-pub fn relaunch_via_open(_app: AppHandle) {
+pub fn relaunch_via_open(_app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    {
+    let started = {
         let pid = std::process::id();
         // Get the .app bundle path: binary is at K2SO.app/Contents/MacOS/k2so
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(app_bundle) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+        let exe = std::env::current_exe().ok();
+        match exe.as_deref().and_then(Path::parent).and_then(Path::parent).and_then(Path::parent) {
+            Some(app_bundle) => {
                 let bundle_path = app_bundle.display().to_string();
-                let script = format!(
-                    "#!/bin/bash\n\
-                     # K2SO relaunch helper — waits for old process to exit, then reopens\n\
-                     while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
-                     # 1.5s (was 0.5s): the old instance's WebKit helper\n\
-                     # processes can outlive the main PID briefly; launching\n\
-                     # into that window risks a webview that never commits\n\
-                     # its first navigation (black screen after self-update).\n\
-                     sleep 1.5\n\
-                     open -a \"{bundle_path}\"\n\
-                     rm -f \"$0\"\n"
-                );
-
-                let script_path = format!("/tmp/k2-relaunch-{pid}.sh");
-                let helper_started = std::fs::write(&script_path, &script).is_ok() && {
-                    let _ = std::fs::set_permissions(
-                        &script_path,
-                        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-                    );
-                    log_debug!("[relaunch] Helper script: {script_path}, waiting for PID {pid}");
+                let script = super::relaunch_helper::mac_script(pid, &bundle_path);
+                let helper = super::relaunch_helper::write(&std::env::temp_dir(), &script).and_then(|path| {
+                    log_debug!("[relaunch] Helper script: {}, waiting for PID {pid}", path.display());
                     // Spawn detached — inherits no stdin/stdout, won't be killed with us
                     k2_client::bg_proc::command("/bin/bash")
-                        .arg(&script_path)
+                        .arg(&path)
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
                         .spawn()
-                        .is_ok()
-                };
+                });
                 // The helper couldn't be written or started (0.47.3: K5's
                 // first screen after the switch): open a new copy of the
                 // bundle now rather than quit with nothing coming back.
-                if !helper_started {
-                    log_debug!("[relaunch] helper not started; opening {bundle_path} directly");
-                    let _ = k2_client::bg_proc::command("/usr/bin/open")
-                        .args(["-n", "-a", &bundle_path])
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
+                match helper {
+                    Ok(_) => true,
+                    Err(e) => {
+                        log_debug!("[relaunch] helper not started ({e}); opening {bundle_path} directly");
+                        k2_client::bg_proc::command("/usr/bin/open")
+                            .args(["-n", "-a", &bundle_path])
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                            .is_ok()
+                    }
                 }
             }
+            None => false,
         }
-    }
+    };
     #[cfg(windows)]
-    {
+    let started = {
         let pid = std::process::id();
-        if let Ok(exe) = std::env::current_exe() {
+        let helper = std::env::current_exe().and_then(|exe| {
             let exe_s = exe.display().to_string();
             let script = format!(
                 "@echo off\r\n\
@@ -1033,20 +1025,26 @@ pub fn relaunch_via_open(_app: AppHandle) {
                  start \"\" \"{exe_s}\"\r\n\
                  del \"%~f0\"\r\n"
             );
-            let script_path = std::env::temp_dir().join(format!("k2-relaunch-{pid}.cmd"));
-            if std::fs::write(&script_path, &script).is_ok() {
-                log_debug!(
-                    "[relaunch] Windows helper {} waiting for PID {pid}",
-                    script_path.display()
-                );
-                let _ = k2_client::bg_proc::command("cmd")
-                    .args(["/C", "start", "", "/MIN", &script_path.display().to_string()])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
-            }
+            let path = super::relaunch_helper::write(&std::env::temp_dir(), &script)?;
+            log_debug!("[relaunch] Windows helper {} waiting for PID {pid}", path.display());
+            k2_client::bg_proc::command("cmd")
+                .args(["/C", "start", "", "/MIN", &path.display().to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        });
+        if let Err(e) = &helper {
+            log_debug!("[relaunch] helper not started: {e}");
         }
+        helper.is_ok()
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let started = true;
+    // Nothing would open the app again: stay open, and the page asks the
+    // person to reopen it.
+    if !started {
+        return Err("The app couldn't restart itself.".into());
     }
     // Now exit hard — _exit skips Metal destructor crash, helper script handles relaunch.
     // libc::_exit is unix-shaped; Windows uses process::exit (no Metal teardown race).

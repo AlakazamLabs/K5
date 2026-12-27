@@ -95,7 +95,9 @@ pub fn restart_app(app: AppHandle) {
     crate::RELAUNCH_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
     #[cfg(target_os = "macos")]
     {
-        crate::commands::settings::relaunch_via_open(app);
+        if let Err(e) = crate::commands::settings::relaunch_via_open(app) {
+            log_debug!("[relaunch] {e}");
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {

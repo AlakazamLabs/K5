@@ -104,6 +104,9 @@ pub mod oauth_loopback;
 // The one-use owner link (chat as owner): opened through a private redirect
 // page so the link is never on a command line.
 pub mod owner_link;
+// The script that opens the app again after it quit (macOS and Windows).
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) mod relaunch_helper;
 
 // Style System — macOS traffic-light inset for floating-chrome styles.
 pub mod traffic_lights;
