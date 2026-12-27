@@ -86,13 +86,13 @@ This version contains security fixes. Updating is recommended.
 
 ### Servers, projects and Services
 - **An agent that can't start because K5's terminal host can't be reached says so at once,** and names what's missing. It used to wait two seconds and blame the agent's output.
-- **Projects:** an agent can create a project with `k5 project create` (unless its "Manage projects" switch is off); its workspace is added as the first member and point of contact.
+- **Projects:** an agent can create a project with `k5 project create` (unless "Let this agent manage K5 projects" is off in its Permissions); its workspace is added as the first member and point of contact.
 - **Handing over a Service:** roles keep their folder limits on the new workspace, and a handover is refused if a role covers both agents' rooms.
 - **Hosted mail's spam filter learns from what people mark as Junk or Not junk.** While it learns it never moves mail, and its verdict alone never sends a message to Junk. A mail server that already runs keeps its filter as it is until the Owner or an Admin chooses: `k5 hostmail spam filter`.
 - **Chat 0.11.13:** the chat program is updated. When a newer one is ready, owners and admins get a card in Thread that updates it with one tap.
 
 ### Calls
-- **On Mac, your own picture appears in a call at once.** It can be turned off in Settings → Voice → Instant self-view.
+- **On Mac, your own picture appears in a call at once.** To turn it off, click your picture at the top right, then Voice, under Preferences, and switch off Instant self-view.
 - **A call waiting for your recording answer** while K5 isn't in front shows a desktop notification.
 
 ### Files
