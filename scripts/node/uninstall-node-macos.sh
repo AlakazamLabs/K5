@@ -27,12 +27,54 @@ done
 [ "$(uname -s)" = "Darwin" ] || die "macOS only"
 [ "$(id -u)" = "0" ] || die "run as root (sudo)"
 
+# Folder $1 as a list of mounts has it: the parent's real path and its name.
+real_path() {
+    local d="${1%/*}/"
+    case "$1/" in /|*//*|*/./*|*/../*|[!/]*) die "'$1' isn't a plain full path, so what is mounted there can't be looked up. Not deleted: $1" ;; esac
+    [ ! -d "$d" ] || d="$(cd -P -- "$d" >/dev/null && pwd -P)/" || die "can't go into $d. Not deleted: $1"
+    printf '%s\n' "${d%/}/${1##*/}"
+}
+
+# Something mounted at or below a folder would be emptied with it, so what
+# is mounted there is looked up first (`mount`: "<what> on <place> (…)", by
+# its real path: /var and /etc are links to /private).
+mounted_in() {
+    local d list out=""
+    list="$(mount)" && [ -n "$list" ] || die "can't list the mounts, so what is mounted below $1 isn't known. Not deleted: $*"
+    for d in "$@"; do
+        d="$(real_path "$d")" || exit 1
+        out+="$(grep -F -e " on $d (" -e " on $d/" -e " on /private$d (" -e " on /private$d/" \
+            -e " on /System/Volumes/Data$d (" -e " on /System/Volumes/Data$d/" <<< "$list")"$'\n' ||
+            [ "$?" = 1 ] || die "can't read the list of mounts. Not deleted: $*"
+    done
+    sed -e '/^$/d' -e 's/^/    /' <<< "$out" | sort -u
+}
+UNMOUNT_HELP="What lies there would be deleted too. Take each one off (sudo umount <place>); then run this again. What was mounted there keeps its files."
+
+# Only ever delete the paths this installer made, never through a mount.
 safe_rm() {
+    local m
     case "$1" in
-        /var/k2node|/var/k2sim|/etc/k2-node|"/Library/Application Support/K2/node"|/var/db/k2-node-admin) rm -rf -- "$1" ;;
+        /var/k2node|/var/k2sim|/etc/k2-node|"/Library/Application Support/K2/node"|/var/db/k2-node-admin) ;;
         *) die "refusing to delete $1" ;;
     esac
+    m="$(mounted_in "$1")" || exit 1
+    [ -z "$m" ] || die "not deleted: $1, something is mounted there now:"$'\n'"$m"$'\n'"$UNMOUNT_HELP"
+    rm "$RM_FLAGS" -- "$1"
 }
+
+# Does this system's rm take -x (stay on the disk)? Tried on a folder of our
+# own before anything is changed; without it the look above is what counts.
+RM_FLAGS=-rfx
+try="$(mktemp -d "${TMPDIR:-/tmp}/k2-node-uninstall.XXXXXX")" || die "can't make a temporary folder; nothing was changed"
+mkdir "$try/x"
+{ rm "$RM_FLAGS" -- "$try/x" 2>/dev/null && [ ! -e "$try/x" ]; } || RM_FLAGS=-rf
+rm -rf -- "$try"
+
+DOOMED=(/var/k2sim "$HOME_DIR" "$BIN_DIR")
+[ "$KEEP_CONFIG" = "1" ] || DOOMED+=("$CONFIG_DIR" /var/db/k2-node-admin)
+MOUNTED="$(mounted_in "${DOOMED[@]}")" || exit 1
+[ -z "$MOUNTED" ] || die "nothing was changed. Something is mounted in a folder this deletes:"$'\n'"$MOUNTED"$'\n'"$UNMOUNT_HELP"
 
 launchctl bootout system/dev.k2.simhost 2>/dev/null || true
 rm -f /Library/LaunchDaemons/dev.k2.simhost.plist

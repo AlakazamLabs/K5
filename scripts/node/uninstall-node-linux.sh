@@ -26,13 +26,47 @@ done
 [ "$(uname -s)" = "Linux" ] || die "Linux only"
 [ "$(id -u)" = "0" ] || die "run as root (sudo)"
 
-# Only ever delete the paths this installer made.
+# Folder $1 as a list of mounts has it: the parent's real path and its name.
+real_path() {
+    local d="${1%/*}/"
+    case "$1/" in /|*//*|*/./*|*/../*|[!/]*) die "'$1' isn't a plain full path, so what is mounted there can't be looked up. Not deleted: $1" ;; esac
+    [ ! -d "$d" ] || d="$(cd -P -- "$d" >/dev/null && pwd -P)/" || die "can't go into $d. Not deleted: $1"
+    printf '%s\n' "${d%/}/${1##*/}"
+}
+
+# Something mounted at or below a folder would be emptied with it, so what
+# is mounted there is looked up first (the system's list, places by their
+# real path; a bind mount from the same disk stands in it too).
+MOUNT_LIST=/proc/self/mountinfo
+mounted_in() {
+    local d list out=""
+    list="$(cat "$MOUNT_LIST")" && [ -n "$list" ] || die "can't read $MOUNT_LIST, so what is mounted below $1 isn't known. Not deleted: $*"
+    for d in "$@"; do
+        d="$(real_path "$d")" || exit 1
+        d="${d//\\/\\134}" d="${d// /\\040}" d="${d//$'\t'/\\011}" d="${d//$'\n'/\\012}" # as the kernel writes it
+        out+="$(d="$d" awk '$5 == ENVIRON["d"] || index($5, ENVIRON["d"] "/") == 1 { gsub(/\\040/, " ", $5); gsub(/\\011/, "\t", $5); gsub(/\\134/, "\\", $5); print "    " $5 }' <<< "$list")"$'\n' ||
+            die "can't read the list of mounts. Not deleted: $*"
+    done
+    sed '/^$/d' <<< "$out" | sort -u
+}
+UNMOUNT_HELP="What lies there would be deleted too. Stop the node (sudo systemctl stop k2-node), take each one off (sudo umount <place>), and its line out of /etc/fstab if it has one; then run this again. What was mounted there keeps its files."
+
+# Only ever delete the paths this installer made, never through a mount.
 safe_rm() {
+    local m
     case "$1" in
-        /var/lib/k2node|/etc/k2-node|/usr/local/libexec/k2-node|/var/lib/k2-node-admin) rm -rf -- "$1" ;;
+        /var/lib/k2node|/etc/k2-node|/usr/local/libexec/k2-node|/var/lib/k2-node-admin|/run/k2-node-packages) ;;
         *) die "refusing to delete $1" ;;
     esac
+    m="$(mounted_in "$1")" || exit 1
+    [ -z "$m" ] || die "not deleted: $1, something is mounted there now:"$'\n'"$m"$'\n'"$UNMOUNT_HELP"
+    rm -rf --one-file-system -- "$1"
 }
+
+DOOMED=("$HOME_DIR" "$BIN" /run/k2-node-packages)
+[ "$KEEP_CONFIG" = "1" ] || DOOMED+=("$CONFIG_DIR" /var/lib/k2-node-admin)
+MOUNTED="$(mounted_in "${DOOMED[@]}")" || exit 1
+[ -z "$MOUNTED" ] || die "nothing was changed. Something is mounted in a folder this deletes:"$'\n'"$MOUNTED"$'\n'"$UNMOUNT_HELP"
 
 if command -v systemctl >/dev/null; then
     systemctl disable --now k2-node.service 2>/dev/null || true
@@ -40,7 +74,7 @@ if command -v systemctl >/dev/null; then
     systemctl disable --now k2-node-admin.socket k2-node-admin.service 2>/dev/null || true
     rm -f /etc/systemd/system/k2-node-admin.socket /etc/systemd/system/k2-node-admin.service /run/k2-node-admin.sock
     rm -f "$UNIT" /etc/systemd/system/k2-node-packages.path /etc/systemd/system/k2-node-packages.service
-    rm -rf /run/k2-node-packages
+    safe_rm /run/k2-node-packages
     systemctl daemon-reload || true
 fi
 pkill -KILL -u "$NODE_USER" 2>/dev/null || true

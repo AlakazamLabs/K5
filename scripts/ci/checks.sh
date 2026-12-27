@@ -411,6 +411,7 @@ part_web() {
         "bash tests/cli/compute_local_enable_stdin.sh" \
         "bash tests/cli/remote_token_stdin.sh" \
         "bash tests/compute/installer_own_dirs.sh" \
+        "bash tests/compute/uninstaller_mounts.sh" \
         "bash tests/cli/connect_login_live.sh" \
         "bash tests/cli/compute_fetch_many_artifacts.sh" \
         "bash tests/cli/json_stdout_bulletin.sh" \
