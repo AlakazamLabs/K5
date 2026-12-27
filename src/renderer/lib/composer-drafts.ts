@@ -48,3 +48,25 @@ export function setProjectChatDraft(groupId: string, text: string): void {
 export function clearProjectChatDraft(groupId: string): void {
   projectChatDrafts.delete(groupId)
 }
+
+// The message boxes open now that keep their text only in themselves (Home
+// chat's): "Sign out" in the web version asks before that text is lost.
+const openBoxes = new Set<() => string>()
+
+/** A mounted box says how to read its text. Returns the release. */
+export function holdOpenBox(read: () => string): () => void {
+  openBoxes.add(read)
+  return () => {
+    openBoxes.delete(read)
+  }
+}
+
+/** Typed and not sent, in this page's memory: an open box, a ticket's or a
+ *  project chat's draft, a ticket's waiting files. How many. */
+export function unsentComposerDrafts(): number {
+  let n = 0
+  for (const read of openBoxes) if (read().trim().length > 0) n += 1
+  for (const text of [...ticketDrafts.values(), ...projectChatDrafts.values()]) if (text.trim().length > 0) n += 1
+  for (const files of ticketDraftFiles.values()) if (files.length > 0) n += 1
+  return n
+}

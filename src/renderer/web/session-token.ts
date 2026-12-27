@@ -210,3 +210,71 @@ export async function logoutWebSession(httpBase?: string, session: string = read
     /* network blip: the page has forgotten its session all the same */
   }
 }
+
+/** What the server said to "Sign out" (`endWebSession`). */
+export type WebSignOutAnswer = 'ended' | 'refused' | 'no-answer'
+
+/** How long "Sign out" waits for the server before it says so. */
+export const WEB_SIGN_OUT_WAIT_MS = 10_000
+
+/**
+ * "Sign out" in the hosted web client: asks the server to end the page's own
+ * session (`session`, named in the header before the cookie, as
+ * {@link logoutWebSession} does) and says what it answered. Forgets nothing:
+ * the caller does that after `'ended'`, and only if the tab still holds the
+ * same session.
+ *
+ * - `'ended'`: a 2xx, and a 401 too (the server doesn't know the session any
+ *   more, so it has ended: a second try after a first that did arrive).
+ * - `'refused'`: any other answer.
+ * - `'no-answer'`: a network error, or nothing within `waitMs`. Nobody knows
+ *   then; the question goes on, and an answer that comes later is handed to
+ *   `onLate` (a late yes still ends the session).
+ *
+ * Desktop: `'refused'`, at once (it has no such item).
+ */
+export async function endWebSession(
+  session: string,
+  opts: { httpBase?: string; waitMs?: number; onLate?: (answer: WebSignOutAnswer) => void } = {},
+): Promise<WebSignOutAnswer> {
+  if (!isWebClient()) return 'refused'
+  const base =
+    opts.httpBase && opts.httpBase.length > 0
+      ? opts.httpBase.replace(/\/$/, '')
+      : typeof window !== 'undefined'
+        ? window.location.origin
+        : ''
+  const asked: Promise<WebSignOutAnswer> = fetch(
+    `${base}/cli/auth/logout`,
+    withDaemonFetch({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(session ? { Authorization: `Bearer ${session}` } : {}) },
+      body: '{}',
+    }),
+  ).then(
+    (res) => (res.ok || res.status === 401 ? 'ended' : 'refused'),
+    () => 'no-answer',
+  )
+  let waited = false
+  let timerId: ReturnType<typeof setTimeout> | undefined
+  const timer = new Promise<WebSignOutAnswer>((resolve) => {
+    timerId = setTimeout(() => {
+      waited = true
+      resolve('no-answer')
+    }, opts.waitMs ?? WEB_SIGN_OUT_WAIT_MS)
+  })
+  const first = await Promise.race([asked, timer])
+  if (!waited) clearTimeout(timerId)
+  if (waited && opts.onLate) void asked.then((late) => late !== 'no-answer' && opts.onLate?.(late))
+  return first
+}
+
+/** After `'ended'`: the tab forgets `session`, but only if the page still
+ *  holds it (`held`: what the caller asked about, read again; this tab's copy
+ *  by default). A different session, signed in meanwhile, is never taken
+ *  away. True when it was still held. */
+export function forgetWebSessionIfHeld(session: string, held: string = readWebSessionToken()): boolean {
+  if (held !== session) return false
+  persistWebSessionToken('')
+  return true
+}

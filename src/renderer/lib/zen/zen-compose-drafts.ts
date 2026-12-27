@@ -41,6 +41,13 @@ export function onZenComposeDraft(address: string, fn: (text: string) => void): 
   }
 }
 
+/** How many conversations have typed text not sent ("Sign out" asks). */
+export function zenComposeDraftsWithText(): number {
+  let n = 0
+  for (const text of drafts.values()) if (text.trim().length > 0) n += 1
+  return n
+}
+
 /** Tests only. */
 export function __resetZenComposeDraftsForTests(): void {
   drafts.clear()

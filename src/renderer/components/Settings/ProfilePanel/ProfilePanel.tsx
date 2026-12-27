@@ -32,6 +32,7 @@ import { revealSetting } from '../settings-reveal'
 import type { SettingEntry } from '../searchManifest'
 import { DrillBackBar, DrillChevron, drillRowClass, useSettingsDrill } from '../settings-drill'
 import { NAV_LIST, NAV_ROW_PAD_NESTED, NAV_ROW_PLACE } from '../settings-nav-row'
+import { WebSignOut } from './WebSignOut'
 import { ProfilePanelContext, type ProfilePanelActions } from './profile-panel-context'
 import { FOCUSABLE, focusablesIn, useCloseWhenSettingsOpens, useDialogsOver } from './panel-layers'
 import { profilePanelNav } from './profile-panel-pages'
@@ -267,6 +268,8 @@ export default function ProfilePanel({
                     ))}
                   </div>
                 ))}
+                {/* The web version only: the last item, on its own under a line. */}
+                <WebSignOut serverName={serverName} narrow={narrow} />
               </nav>
               <div className="px-4 py-3 border-t border-[var(--color-border)] flex-shrink-0">
                 <button
