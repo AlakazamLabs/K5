@@ -553,6 +553,7 @@ fn on_ticket_posted(item: &k2_core::overlay::OverlayItem, links: &[k2_core::over
 
 /// A guest subscriber's room (thread-attachments-v1): its pass and the
 /// room it subscribed in, for the per-attachment file-rights check.
+#[derive(Clone)]
 pub(crate) struct GuestWire {
     pub pass: SkinPass,
     pub project_id: String,
@@ -1155,11 +1156,9 @@ pub async fn serve_overlay_events_connection(
                             }
                         }
                         let text = if needs_blocking(&frame, &seen) {
-                            // A permission card: projected off the async
-                            // worker (guests never get here: skin_may_see_frame
-                            // drops every action card for them).
-                            let (f, s) = (frame.clone(), seen.clone());
-                            match tokio::task::spawn_blocking(move || wire_json_for(&f, None, &s)).await {
+                            // A card: projected off the async worker.
+                            let (f, g, s) = (frame.clone(), guest_wire.clone(), seen.clone());
+                            match tokio::task::spawn_blocking(move || wire_json_for(&f, g.as_ref(), &s)).await {
                                 Ok(t) => t,
                                 Err(e) => {
                                     // Never skip a frame silently: close so
