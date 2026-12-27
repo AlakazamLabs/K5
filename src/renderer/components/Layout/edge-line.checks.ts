@@ -28,7 +28,6 @@ const STUBS: Record<string, string> = {
   '@/stores/projects': `export const useProjectsStore = (sel) => sel({ activeWorkspaceId: null })`,
   '@/lib/desktop-mode/on-screen': `export const useDesktopOnScreen = () => true`,
   '@/components/DesktopMode/DesktopOverview': `export const useDesktopOverviewStore = (sel) => sel({ open: false })`,
-  '@/lib/workspace-switch-focus': `export const isModalOpen = () => false`,
   '@/hooks/useReducedMotion': `export const useReducedMotion = () => false`,
   '@/lib/tip': `export const useTip = () => (t) => t ?? undefined`,
   '@/lib/browser-overlay': `export const overlayClaims = () => []; export const subscribeOverlayClaims = () => () => {}; export const useBrowserOverlay = () => {}`,
@@ -38,6 +37,8 @@ const appPaths: Plugin = {
   name: 'edge-line-page',
   setup(b) {
     b.onResolve({ filter: /.*/ }, (args) => (args.path in STUBS ? { path: args.path, namespace: 'stub' } : undefined))
+    // Typed against the real module, so tsc names an export it lacks.
+    b.onResolve({ filter: /^@\/lib\/workspace-switch-focus$/ }, () => ({ path: resolve(here, 'edge-line.focus-stub.ts') }))
     b.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => ({ contents: STUBS[args.path], loader: 'js', resolveDir: here }))
     b.onResolve({ filter: /^@\// }, (args) => b.resolve(`./${args.path.slice(2)}`, { resolveDir: renderer, kind: args.kind }))
   },
