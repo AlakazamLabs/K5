@@ -6,8 +6,11 @@ import React from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
 
-const h = vi.hoisted(() => ({ file: null as unknown, posts: [] as string[], changed: new Set<() => void>() }))
-vi.mock('@/lib/daemon-cli', async (orig) => ({ ...(await orig<typeof import('@/lib/daemon-cli')>()), daemonCliGet: async () => ({ ok: true, cores: [], file: h.file }) }))
+const h = vi.hoisted(() => ({ fail: false, file: null as unknown, posts: [] as string[], changed: new Set<() => void>() }))
+vi.mock('@/lib/daemon-cli', async (orig) => ({ ...(await orig<typeof import('@/lib/daemon-cli')>()), daemonCliGet: async () => {
+    if (h.fail) throw new Error('offline')
+    return { ok: true, cores: [], file: h.file }
+  } }))
 vi.mock('@/lib/docs-tier0', () => ({ postTier0View: async (_s: unknown, path: string) => void h.posts.push(path) }))
 vi.mock('@/stores/session-events', async (orig) => ({
   ...(await orig<typeof import('@/stores/session-events')>()),
@@ -32,6 +35,8 @@ const settle = (ms = 30): Promise<void> => act(() => new Promise<void>((r) => se
 
 beforeEach(() => {
   h.posts = []
+  h.fail = false
+  room.scope.connectionKey = 'k'
   h.changed.clear()
 })
 afterEach(cleanup)
@@ -66,3 +71,20 @@ it('guard: drawings: their kind goes off while one is open: this view goes on, u
   expect(await change({})).toBeGreaterThan(0)
   expect(await change({ on: false })).toBe(0)
 })
+
+for (const answers of [true, false])
+  it(`guard: drawings: the window went to another server where their kind is off (${answers ? 'it answers' : 'no answer yet'}): nothing goes out there`, async () => {
+    h.file = { core: 'cad', on: true, liveView: false, opensMultiplayer: true }
+    render(<Drawing />)
+    await settle()
+    // The same scope object, another server.
+    room.scope.connectionKey = 'other'
+    h.file = { core: 'cad', on: true, liveView: false, opensMultiplayer: false }
+    h.fail = !answers
+    act(() => h.changed.forEach((fn) => fn()))
+    await settle()
+    h.posts = []
+    act(() => show(500))
+    await settle(400)
+    expect(h.posts).toEqual([])
+  })

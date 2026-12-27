@@ -25,16 +25,19 @@ function usePresenceOn(scope: ServerScope | null, path: string | undefined): boo
     }
     let current = true
     // On in this view: it stays so while the core is on (live-doc-core.ts).
-    let open = false
+    // The window's scope is one object that moves on to another server.
+    let open: string | null = null
+    const isOpen = (): boolean => open === scope.connectionKey
     const check = (): void => {
+      const server = scope.connectionKey
       fetchLiveDocCore(scope, path)
         .then((c) => {
           if (!current) return
-          open = inMultiplayer(c, open) && PRESENCE_CORES.has(c.core)
-          setOn(open)
+          open = inMultiplayer(c, open === server) && PRESENCE_CORES.has(c.core) ? server : null
+          setOn(isOpen())
         })
         // No answer: as it is (at first: off).
-        .catch(() => current && setOn(open))
+        .catch(() => current && setOn(isOpen()))
     }
     check()
     const off = onDocCoresChanged(scope, check)
