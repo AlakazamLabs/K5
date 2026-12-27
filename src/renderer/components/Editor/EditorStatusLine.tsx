@@ -3,9 +3,11 @@
 // adds Ln, Col). Code: Ln, Col · the save word, then language, encoding and
 // line endings. The view's toggles (Full width, Wrap) sit on the right; in a
 // narrow tab they, and code's file facts, fold behind one Display button
-// that opens a small group above it.
+// that opens a small group above it. When the line is still too long, the
+// words and the reading time go first, then the save word is shortened; the
+// buttons always stay inside.
 
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { OfflineGlyph } from '@/components/LiveView/shell/glyphs'
 import { useTip } from '@/lib/tip'
 
@@ -31,6 +33,7 @@ function Check(): React.JSX.Element {
 
 /** The save word: a tick when saved, a dot while it waits, a cross when it failed. */
 export function SaveWord({ word, tone = word === 'Saved' ? 'ok' : 'pending' }: { word: string; tone?: 'ok' | 'pending' | 'bad' | 'offline' }): React.JSX.Element {
+  const tip = useTip()
   return (
     <>
       {tone === 'offline' ? (
@@ -51,7 +54,9 @@ export function SaveWord({ word, tone = word === 'Saved' ? 'ok' : 'pending' }: {
       ) : (
         <span aria-hidden="true" className="ed-unsaved-dot" />
       )}
-      <span data-tone={tone}>{word}</span>
+      <span data-tone={tone} title={tip(word)} className="ed-word">
+        {word}
+      </span>
     </>
   )
 }
@@ -83,6 +88,24 @@ function Facts({ facts }: { facts: StatusItem[] }): React.JSX.Element | null {
   )
 }
 
+/** What the line can do without when it's too long. */
+const GIVES: readonly string[] = ['words', 'read']
+
+function Item({ item, dot }: { item: StatusItem; dot: boolean }): React.JSX.Element {
+  return (
+    <>
+      <span data-testid={`ed-stat-${item.id}`} data-item={item.id} className="ed-si">
+        {item.node}
+      </span>
+      {dot ? (
+        <span aria-hidden="true" className="ed-sdot">
+          ·
+        </span>
+      ) : null}
+    </>
+  )
+}
+
 export function EditorStatusLine({ items, toggles, facts, narrow }: { items: StatusItem[]; toggles: StatusToggle[]; facts: StatusItem[]; narrow: boolean }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const group = useRef<HTMLDivElement>(null)
@@ -102,21 +125,23 @@ export function EditorStatusLine({ items, toggles, facts, narrow }: { items: Sta
   }, [open])
 
   const folds = narrow && (toggles.length > 0 || facts.length > 0)
+  const gives = items.filter((it) => GIVES.includes(it.id))
+  const stays = items.filter((it) => !GIVES.includes(it.id))
   return (
     <div data-testid="editor-status" className="ed-status">
-      {items.map((it, i) => (
-        <Fragment key={it.id}>
-          {i > 0 ? (
-            <span aria-hidden="true" className="ed-sdot">
-              ·
-            </span>
-          ) : null}
-          <span data-testid={`ed-stat-${it.id}`} className="ed-si">
-            {it.node}
+      {/* Laid from the end, so what doesn't fit wraps out of sight from the start (editorCss). */}
+      <div className="ed-items">
+        {gives.map((it, i) => (
+          <span key={it.id} style={{ order: gives.length - i }}>
+            <Item item={it} dot={i < gives.length - 1 || stays.length > 0} />
           </span>
-        </Fragment>
-      ))}
-      <span className="flex-1" />
+        ))}
+        <span className="ed-stays">
+          {stays.map((it, i) => (
+            <Item key={it.id} item={it} dot={i < stays.length - 1} />
+          ))}
+        </span>
+      </div>
       {folds ? (
         <>
           <button ref={button} type="button" data-k2-chamfer="chip" aria-haspopup="true" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="ed-tog no-drag">
