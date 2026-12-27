@@ -52,7 +52,8 @@ const FRAME_PATTERNS: ReadonlyArray<[string, RegExp]> = [
   ['srcDoc attribute', /\bsrcdoc\s*=/i],
   ['.srcdoc assignment', /\.srcdoc\b/i],
   ["createElement('iframe')", /createElement\(\s*['"`]iframe['"`]/i],
-  ['<frame>/<object>/<embed>', /<(?:frame|object|embed)\b/i],
+  // `WeakMap<object, …>` is a type: no element's name goes on with a comma.
+  ['<frame>/<object>/<embed>', /<(?:frame|object|embed)\b(?!,)/i],
 ]
 
 function walk(dir: string, out: string[]): string[] {
