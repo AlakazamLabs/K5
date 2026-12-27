@@ -558,7 +558,7 @@ front:page	study (passport, host a name)	study	passport-host-name-session	pages.
 front:page	study permissions (passport, host a name)	study permissions	passport-host-name-session	pages.rs:620 the cards-only topic with a passport: cards::ask None
 front:page	study send-feedback (passport, host a name)	study send-feedback	passport-host-name-session	pages.rs:595 send-feedback with a passport: feedback_optin::ask None
 front:page	study --json (python3, PYTHONIOENCODING)	study --json	locale-pythonioencoding-python3	the setting is not read: native
-front:page	study <topic> --json (python3, PYTHONIOENCODING)	study cli --json	locale-pythonioencoding-python3	the setting is not read: native
+front:page	study <topic> --json (python3, PYTHONIOENCODING)	study errors --json	locale-pythonioencoding-python3	the setting is not read: native
 front:page	explain MPC-<id> (no port or token on disk)	explain MPC-1	home-empty	explain.rs:134-137 kit: no port and no token -> None
 front:page	explain MPC-<id> (session socket, Codex setting)	explain MPC-1	hook-codex-sandbox	explain.rs:128-131 kit in a Codex session -> None
 front:help-gate	setup help (no token)	setup help	no-owner-fallback	main.rs:86-91 after_help_gate: the page needs a token, setup::run reads help as Stop::Help -> None (setup.rs:394-395)
