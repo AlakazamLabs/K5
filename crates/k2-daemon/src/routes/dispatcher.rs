@@ -8275,12 +8275,18 @@ async fn handle_one_request(
             };
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
             let path_owned = p.to_string();
-            let resp = crate::rt::spawn_blocking(move || match path_owned.as_str() {
-                "/cli/fs/create" => crate::fs_routes::handle_create_gated(&body_bytes, skin_pass),
-                "/cli/fs/copy" => crate::fs_routes::handle_copy_gated(&body_bytes, skin_pass),
-                "/cli/fs/move" => crate::fs_routes::handle_move_gated(&body_bytes, skin_pass),
-                "/cli/fs/rename" => crate::fs_routes::handle_rename_gated(&body_bytes, skin_pass),
-                _ => crate::cli_response::CliResponse::not_found(),
+            let asker = crate::fs_routes::Asker::of(&query, state.token.as_str());
+            let resp = crate::rt::spawn_blocking(move || {
+                if let Some(r) = skin_pass.is_none().then(|| crate::fs_routes::refuse_held(&path_owned, &body_bytes, &asker)).flatten() {
+                    return r;
+                }
+                match path_owned.as_str() {
+                    "/cli/fs/create" => crate::fs_routes::handle_create_gated(&body_bytes, skin_pass),
+                    "/cli/fs/copy" => crate::fs_routes::handle_copy_gated(&body_bytes, skin_pass),
+                    "/cli/fs/move" => crate::fs_routes::handle_move_gated(&body_bytes, skin_pass),
+                    "/cli/fs/rename" => crate::fs_routes::handle_rename_gated(&body_bytes, skin_pass),
+                    _ => crate::cli_response::CliResponse::not_found(),
+                }
             })
             .await
             .unwrap_or_else(|e| {
@@ -9795,7 +9801,11 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             };
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
+            let asker = crate::fs_routes::Asker::of(&query, state.token.as_str());
             let resp = crate::rt::spawn_blocking(move || {
+                if let Some(r) = skin_pass.is_none().then(|| crate::fs_routes::refuse_held("/cli/fs/write-file", &body_bytes, &asker)).flatten() {
+                    return r;
+                }
                 crate::fs_routes::handle_write_file_gated(&body_bytes, skin_pass)
             })
             .await
@@ -9871,7 +9881,10 @@ async fn handle_one_request(
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
-            let result = {
+            let held = (p == "/cli/fs/delete").then(|| crate::fs_routes::refuse_held(p, &body_bytes, &crate::fs_routes::Asker::of(&query, state.token.as_str()))).flatten();
+            let result = if let Some(r) = held {
+                r
+            } else {
                 // An owner or an Admin reaches a chat they are shown.
                 let _held = k2_core::chat_history::AsFiled::when(
                     matches!(p, "/cli/chat/archive" | "/cli/chat/restore" | "/cli/chat/continue-seed")

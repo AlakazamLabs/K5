@@ -85,6 +85,7 @@ pub mod live_deck;
 pub mod live_watch;
 pub mod live_wire;
 pub mod opened;
+pub mod plain_files;
 mod person_writer;
 pub mod preview;
 pub mod routes;

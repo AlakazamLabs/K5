@@ -154,7 +154,7 @@ impl Watch {
 
 /// The path as the docs index holds it (canonical), also for a file that
 /// is gone (its folder canonicalised).
-fn canonical(p: &Path) -> Option<PathBuf> {
+pub(super) fn canonical(p: &Path) -> Option<PathBuf> {
     // dunce, as every docs path (`target`, `carry`): `\\?\C:\…` and `C:\…`
     // are never equal, and a loaded doc's path is dunce's.
     if let Ok(c) = dunce::canonicalize(p) {

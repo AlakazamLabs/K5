@@ -401,6 +401,7 @@ pub mod docs_cores;
 pub mod docs_types;
 pub mod fs_commands;
 pub mod fs_link_free_copy;
+mod fs_replace;
 pub mod file_links;
 pub mod secret_paths;
 /// Every prefix of a K2-issued secret, for each redaction list.

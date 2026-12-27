@@ -566,8 +566,14 @@ pub fn read_file_range(path: &str, offset: u64, len: u64) -> Result<(Vec<u8>, u6
 }
 
 pub fn write_file(path: &str, content: &str) -> Result<(), String> {
-    let path = validate_path(path)?.to_string_lossy().to_string();
-    fs::write(&path, content).map_err(map_io_err)
+    write_file_if(path, content, &mut || true).map(|_| ())
+}
+
+/// [`write_file`], asking `still` when only the last step is left: `false`
+/// changes nothing and answers `Ok(false)`. A reader sees the old file or
+/// the new one, never half of it ([`crate::fs_replace`]).
+pub fn write_file_if(path: &str, content: &str, still: &mut dyn FnMut() -> bool) -> Result<bool, String> {
+    crate::fs_replace::replace(&validate_path(path)?, content.as_bytes(), still).map_err(map_io_err)
 }
 
 fn map_io_err(e: std::io::Error) -> String {

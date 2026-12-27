@@ -354,6 +354,16 @@ pub fn content_sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// `expect` as given, when it has one of its two forms; else the 400.
+fn expect_form(expect: Option<&str>) -> Result<Option<&str>, CliResponse> {
+    match expect.map(str::trim) {
+        Some(e) if e != EXPECT_ABSENT && !(e.len() == 64 && e.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) => {
+            Err(CliResponse::bad_request(format!("expect is the SHA-256 (64 lowercase hex) of the file as you read it, or \"{EXPECT_ABSENT}\"")))
+        }
+        e => Ok(e),
+    }
+}
+
 /// `fs/write-file`'s `expect` (the editors' autosave, so it never writes
 /// over another program's save): the file at `path` must still be what the
 /// caller read: its bytes' SHA-256, or, with [`EXPECT_ABSENT`], no file.
@@ -369,13 +379,8 @@ pub fn content_sha256(bytes: &[u8]) -> String {
 /// check runs right before the write: a save in the same instant can still
 /// cross it, which the editor's next check sees.
 pub fn expect_unchanged(path: &str, expect: Option<&str>, with_content: bool) -> Result<(), CliResponse> {
-    let Some(expect) = expect.map(str::trim) else { return Ok(()) };
+    let Some(expect) = expect_form(expect)? else { return Ok(()) };
     let absent = expect == EXPECT_ABSENT;
-    if !absent && !(expect.len() == 64 && expect.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
-        return Err(CliResponse::bad_request(format!(
-            "expect is the SHA-256 (64 lowercase hex) of the file as you read it, or \"{EXPECT_ABSENT}\""
-        )));
-    }
     let conflict = |code: &str, error: &str, current: Option<serde_json::Value>| {
         let mut body = serde_json::json!({ "error": error, "code": code });
         if let Some(c) = current {
@@ -403,15 +408,122 @@ pub fn expect_unchanged(path: &str, expect: Option<&str>, with_content: bool) ->
     }
 }
 
+/// A plain save of a whole file that may be open live. The file changes in
+/// one step, and the live document takes the save in before this answers.
+///
+/// - With `expect`, the document's changes that aren't in the file yet are
+///   written first, so an editor that read the file before them gets its 409;
+///   the check runs again right before the last step.
+/// - Without `expect` (older apps) they are NOT: the document then still knows
+///   the file as the app read it, and puts both changes together. Written
+///   first, they would look like something this save took out.
+///
+/// The outer error is the 409 or 400; the inner one is the disk's.
+fn write_checked(path: &str, content: &str, expect: Option<&str>, with_content: bool) -> Result<Result<(), String>, CliResponse> {
+    expect_form(expect)?;
+    if expect.is_some() {
+        crate::docs::plain_files::write_out(path);
+    }
+    expect_unchanged(path, expect, with_content)?;
+    let mut refused = None;
+    let wrote = fsc::write_file_if(path, content, &mut || match expect_unchanged(path, expect, with_content) {
+        Ok(()) => true,
+        Err(r) => {
+            refused = Some(r);
+            false
+        }
+    });
+    if let Some(r) = refused {
+        return Err(r);
+    }
+    if wrote.is_ok() {
+        crate::docs::plain_files::written(path);
+    }
+    Ok(wrote.map(|_| ()))
+}
+
+/// Who asks for a plain save, rename, move or delete.
+pub enum Asker {
+    /// The owner, or a login: its id in documents, and whether it is held to
+    /// what a Member may reach (`fs_scope`).
+    Person { pid: String, scoped: bool },
+    /// An App guest, or nobody this route knows.
+    Guest,
+}
+
+impl Asker {
+    pub fn of(query: &str, owner_token: &str) -> Asker {
+        if crate::routes::http::token_is_owner(query, owner_token) {
+            return Asker::Person { pid: crate::docs::caller::owner().pid(), scoped: false };
+        }
+        match crate::routes::http::extract_token(query).filter(|t| !t.is_empty()).and_then(k2_core::connect_users::validate_session) {
+            Some(user) => Asker::Person {
+                pid: crate::docs::caller::login(&user).pid(),
+                scoped: crate::fs_scope::scoped_login(query, owner_token).is_some(),
+            },
+            None => Asker::Guest,
+        }
+    }
+}
+
+/// The refusal for a plain save, rename, move or delete of a file that
+/// somebody else holds (a whole-file document's lock) or, with `inside`, of a
+/// folder with such a file in it: 409 `leased`. The asker's own lock doesn't
+/// stop them. A person is told who and until when, for the file they named or
+/// one in the folder they may reach; about any other file, and to a guest
+/// about any file in a folder, only that there is one.
+fn held_by_someone(paths: &[&str], who: &Asker, inside: bool) -> Option<CliResponse> {
+    let (me, scoped) = match who {
+        Asker::Person { pid, scoped } => (Some(pid.as_str()), *scoped),
+        Asker::Guest => (None, true),
+    };
+    let held = crate::docs::plain_files::held_by_others(paths, me, inside);
+    if held.is_empty() {
+        return None;
+    }
+    let reach = (me.is_some() && scoped).then(|| crate::fs_scope::Reach::now().writing(true));
+    let may_name = |h: &crate::docs::plain_files::Held| {
+        h.asked.is_some() || (me.is_some() && reach.as_ref().is_none_or(|r| r.refusal_for(&h.file).is_none()))
+    };
+    let mut body = serde_json::json!({ "code": "leased" });
+    match held.iter().find(|h| may_name(h)) {
+        Some(h) => {
+            let path = h.asked.as_deref().map(Path::new).unwrap_or(&h.file);
+            let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = if me.is_some() { h.name.as_str() } else { "Someone" };
+            body["error"] = format!("{name} is working in {file} right now, so nothing was changed. Try again when they are done.").into();
+            if me.is_some() {
+                body["holder"] = serde_json::json!({ "name": h.name, "label": h.label, "expiresMs": h.expires_ms });
+            }
+        }
+        None => body["error"] = "A file in this folder is in use right now, so nothing was changed. Try again later.".into(),
+    }
+    Some(CliResponse { status: "409 Conflict", content_type: "application/json", body: body.to_string() })
+}
+
+/// [`held_by_someone`] for the owner's and the logins' calls. A body the
+/// route itself refuses is left to it.
+pub fn refuse_held(route: &str, body: &[u8], who: &Asker) -> Option<CliResponse> {
+    let (paths, inside) = match route {
+        "/cli/fs/write-file" => (vec![serde_json::from_slice::<WriteFileBody>(body).ok()?.path], false),
+        "/cli/fs/rename" => (vec![serde_json::from_slice::<RenameBody>(body).ok()?.old_path], true),
+        "/cli/fs/move" => (serde_json::from_slice::<MoveCopyBody>(body).ok()?.sources, true),
+        "/cli/fs/delete" => (serde_json::from_slice::<DeleteBody>(body).ok()?.paths, true),
+        _ => return None,
+    };
+    held_by_someone(&paths.iter().map(String::as_str).collect::<Vec<_>>(), who, inside)
+}
+
 pub fn handle_write_file(body: &[u8]) -> CliResponse {
     let parsed: WriteFileBody = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(e) => return CliResponse::bad_request(format!("invalid JSON body: {e}")),
     };
-    if let Err(r) = expect_unchanged(&parsed.path, parsed.expect.as_deref(), true) {
-        return r;
-    }
-    match fsc::write_file(&parsed.path, &parsed.content) {
+    let wrote = match write_checked(&parsed.path, &parsed.content, parsed.expect.as_deref(), true) {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    match wrote {
         Ok(()) => {
             crate::session_events::emit_fs_changed_for_paths([parsed.path]);
             CliResponse::ok_json(r#"{"success":true}"#.to_string())
@@ -878,10 +990,14 @@ fn handle_skin_write_file(body: &[u8], pass: &SkinPass) -> CliResponse {
         return r;
     }
     let abs = jailed.to_string_lossy().to_string();
-    if let Err(r) = expect_unchanged(&abs, v.get("expect").and_then(|x| x.as_str()), false) {
+    if let Some(r) = held_by_someone(&[&abs], &Asker::Guest, false) {
         return r;
     }
-    match fsc::write_file(&abs, &content) {
+    let wrote = match write_checked(&abs, &content, v.get("expect").and_then(|x| x.as_str()), false) {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    match wrote {
         Ok(()) => {
             crate::session_events::emit_fs_changed_for_paths([abs]);
             CliResponse::ok_json(r#"{"success":true}"#.to_string())
@@ -956,7 +1072,11 @@ fn skin_write_heartbeat_wakeup(
         _ => return heartbeats_area_response(),
     }
     let abs = jailed.to_string_lossy().to_string();
-    match fsc::write_file(&abs, content) {
+    let wrote = match write_checked(&abs, content, None, false) {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    match wrote {
         Ok(()) => {
             crate::session_events::emit_fs_changed_for_paths([abs]);
             if let Err(e) = k2_core::heartbeats::wait::refresh_project(&resolved.path) {
@@ -2645,6 +2765,11 @@ fn handle_skin_copy_or_move(body: &[u8], pass: &SkinPass, is_move: bool) -> CliR
             Err(e) => return CliResponse::bad_request(e),
         }
     }
+    if is_move {
+        if let Some(r) = held_by_someone(&abs_sources.iter().map(String::as_str).collect::<Vec<_>>(), &Asker::Guest, true) {
+            return r;
+        }
+    }
     let dest_path = match jail_rel_path(&resolved.path, &dest, true) {
         Ok(p) => p,
         Err(e) => return CliResponse::bad_request(e),
@@ -2820,6 +2945,9 @@ fn handle_skin_rename(body: &[u8], pass: &SkinPass) -> CliResponse {
         }
     }
     let abs = jailed.to_string_lossy().to_string();
+    if let Some(r) = held_by_someone(&[&abs], &Asker::Guest, true) {
+        return r;
+    }
     match crate::docs::carry::rename_entry(&abs, &new_name) {
         Ok(new_abs) => {
             crate::session_events::emit_fs_changed_for_paths([abs, new_abs.clone()]);

@@ -527,7 +527,7 @@ fn files_in(dir: &Path) -> Vec<String> {
 /// Writes what an open document's file doesn't hold yet. `Ok` only when the
 /// file holds all of it (or can't hold this document at all: it stopped being
 /// text, and its tabs say so).
-fn write_now(rt: &Runtime, key: &DocKey, who: &DocCaller) -> Result<(), SessionError> {
+pub(super) fn write_now(rt: &Runtime, key: &DocKey, who: &DocCaller) -> Result<(), SessionError> {
     let settled = |d: &Option<DiskState>| matches!(d, None | Some(DiskState::Clean | DiskState::Declined(_)));
     macro_rules! save {
         ($s:expr) => {
