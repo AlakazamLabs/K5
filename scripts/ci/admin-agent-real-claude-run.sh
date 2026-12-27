@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Admin Agent answering in another agent's terminal, with the real
-# Claude Code: installs a pinned Claude Code from npm into target/ (no login,
-# no real key; its model is a stand-in on 127.0.0.1,
+# Claude Code program and a scripted model: installs a pinned Claude Code
+# from npm into target/ (no login, no real key; its model is a script on
+# 127.0.0.1,
 # crates/k2-daemon/src/admin_agent/questions/standin_model.py), checks that
 # all five ignored cases are there, then runs them:
 # admin_agent::questions::terminal_tests::real_claude::real_claude_* (a yes,

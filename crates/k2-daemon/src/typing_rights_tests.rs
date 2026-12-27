@@ -849,6 +849,7 @@ const PERSON: &str = "a person's own keys or sign-in";
 const PASSED_ON: &str = "passes the caller's work on; the caller's file is listed";
 
 const PLACES: &[(&str, &str, usize, Asks)] = &[
+    ("admin_agent/questions/told.rs", "deliver_live_with_via(", 1, Why("the server itself, to the Admin Agent's own main chat: addresses and commands of its own, nothing from outside in the text")),
     ("agent_wake.rs", "deliver_live_tagged(", 1, Why(OWN_TARGET)),
     ("approve/card.rs", "deliver_live_with_via(", 1, Why(OWN_TARGET)),
     ("apps/alerts.rs", "deliver_live(", 1, Why(OWN_TARGET)),
@@ -890,9 +891,9 @@ const PLACES: &[(&str, &str, usize, Asks)] = &[
     ("spawn.rs", "type_first_turn(", 1, Here("typing_rights::hand_over(")),
     ("spawn.rs", "type_signal(", 1, Why(PENDING)),
     ("template_hello.rs", "deliver_recorded(", 1, Why(OWN_TARGET)),
-    ("terminal_routes.rs", "message_to_pane(", 1, Why("terminal write is the owner's, a login's or a grant's; the route takes no agent")),
-    ("terminal_routes.rs", "session.write(", 2, Why("terminal write is the owner's, a login's or a grant's; the route takes no agent")),
-    ("terminal_routes.rs", "type_message(", 1, Why("terminal write is the owner's, a login's or a grant's; the route takes no agent")),
+    ("terminal_routes.rs", "message_to_pane(", 1, Why("terminal write is the owner's, a login's or a grant's, and an Admin Agent's own session's for the agents it answers for: may_type at the door, its record row first")),
+    ("terminal_routes.rs", "session.write(", 2, Why("terminal write is the owner's, a login's or a grant's, and an Admin Agent's own session's for the agents it answers for: may_type at the door, its record row first")),
+    ("terminal_routes.rs", "type_message(", 1, Why("terminal write is the owner's, a login's or a grant's, and an Admin Agent's own session's for the agents it answers for: may_type at the door, its record row first")),
     ("v1_host_sessions.rs", "type_first_turn(", 1, Why(FIRST_TURN)),
     ("v1_sandboxes.rs", ".try_write(", 1, Why("an API key's own sandbox")),
     ("v1_ws_message.rs", "deliver_recorded(", 1, Why("an API key or a guest, held to the workspace its key names")),
@@ -1022,6 +1023,7 @@ const ON_THE_WAY: [&str; 8] = [
 /// How many threads and tasks each of those files, and each in [`PLACES`],
 /// starts: how the sender gets there, or why none is needed.
 const THREADS: &[(&str, usize, Asks)] = &[
+    ("admin_agent/questions/told.rs", 1, Why("the server's own line to the Admin Agent's main chat, sent off the watch's thread; no agent's work goes on there")),
     ("approve/card.rs", 1, Why(OWN_TARGET)),
     ("apps/alerts.rs", 1, Why(OWN_TARGET)),
     ("chat_routes.rs", 1, Here("rt::carry_acting(")),

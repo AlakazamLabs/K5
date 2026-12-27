@@ -1,4 +1,5 @@
-//! The same way with the real Claude Code (2.1.358) in the terminal, started
+//! The same way with the real Claude Code program (2.1.358) and a scripted
+//! model in the terminal, started
 //! as an agent's preset starts it (`--dangerously-skip-permissions`), its
 //! model a stand-in server on 127.0.0.1 that plays the tool calls, its HOME
 //! a folder of the test's own. Its hooks' bodies reach the activity store as
@@ -243,7 +244,7 @@ fn number_of(screen: &str, label: &str) -> String {
 
 /// 1. A yes: told, read, the number of "Yes" typed; it ran; one row.
 #[test]
-#[ignore = "the real Claude Code: K2_TEST_REAL_CLAUDE, K2_TEST_STANDIN"]
+#[ignore = "the real Claude Code program with a scripted model: K2_TEST_REAL_CLAUDE, K2_TEST_STANDIN"]
 fn real_claude_yes() {
     let o = office();
     let c = o.real_bee(bash(CANT_READ));
@@ -260,28 +261,68 @@ fn real_claude_yes() {
     let rows = o.records();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].detail.as_deref().expect("detail").contains("Do you want to proceed?"), "{rows:?}");
-    println!("ROW outcome={} why={:?} detail={}", rows[0].outcome, rows[0].why, rows[0].detail.as_deref().expect("detail"));
+    let d: serde_json::Value = serde_json::from_str(rows[0].detail.as_deref().expect("detail")).expect("its detail");
+    println!("ROW| outcome={} why={:?} address={} typed={}", rows[0].outcome, rows[0].why, d["address"], d["typed"]);
+    for l in d["screen"].as_str().expect("the screen it saw").lines() {
+        println!("ROW SCREEN| {l}");
+    }
     std::thread::sleep(Duration::from_secs(2));
-    println!("SCREEN AFTER:\n{}", c.term.screen());
+    for l in c.term.screen().lines().filter(|l| !l.trim().is_empty()) {
+        println!("AFTER| {l}");
+    }
 }
 
-/// 2. A no, in a sidecar: its own address; the number of "No" typed; it
-/// didn't run.
+/// 2. A no, in a sidecar by the number of "No", and in the main chat by
+/// Esc: the question ends, nothing runs, "Needs you" goes off.
 #[test]
-#[ignore = "the real Claude Code: K2_TEST_REAL_CLAUDE, K2_TEST_STANDIN"]
+#[ignore = "the real Claude Code program with a scripted model: K2_TEST_REAL_CLAUDE, K2_TEST_STANDIN"]
 fn real_claude_no_in_a_sidecar() {
     let o = office();
+    // In a sidecar, the number of "No".
     let (c, addr) = o.real_sidecar(bash(CANT_READ));
     c.go();
     c.asks();
     let said = o.watched();
     assert!(said.iter().any(|m| m.contains(&format!("- {addr} needs you"))), "{said:?}");
     let screen = screen_of(&o, &addr);
+    a_look();
     typed(&o, &addr, &["--keys", &number_of(&screen, "No")]);
-    let sid = c.term.sid();
-    c.term.wait("Needs you goes off", || !super::super::needs_you(&sid));
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(!c.model.heard().contains("bad substitution"), "it didn't run");
+    c.no_ends_the_question("a no by its number in a sidecar");
+    // In the main chat, Esc.
+    let m = o.real_bee(bash(CANT_READ));
+    m.go();
+    m.asks();
+    assert!(screen_of(&o, &o.handle()).contains("Do you want to proceed?"));
+    a_look();
+    typed(&o, &o.handle(), &["--keys", "esc"]);
+    m.no_ends_the_question("Esc in the main chat");
+}
+
+/// The time an agent takes to read a question before it answers. A prompt
+/// answered before the screen watch saw it twice (some 0.8 s) is known to
+/// the row only by its hooks, and a no sends none.
+fn a_look() {
+    std::thread::sleep(Duration::from_millis(1500));
+}
+
+impl Claude {
+    /// After a no: the question is gone, nothing ran, and "Needs you" goes
+    /// off within a few seconds.
+    fn no_ends_the_question(&self, what: &str) {
+        self.term.wait("the question gone", || !self.term.screen().contains("Do you want to proceed?"));
+        let sid = self.term.sid();
+        let since = Instant::now();
+        while super::super::needs_you(&sid) && since.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let left = since.elapsed().as_millis();
+        for l in self.term.screen().lines().filter(|l| !l.trim().is_empty()) {
+            println!("AFTER NO| {l}");
+        }
+        println!("AFTER NO| {what}: needs you off after {left} ms");
+        assert!(!super::super::needs_you(&sid), "{what}: \"Needs you\" still on {left} ms after the question went");
+        assert!(!self.model.heard().contains("bad substitution"), "{what}: it didn't run");
+    }
 }
 
 fn which_folder() -> Value {
@@ -291,7 +332,7 @@ fn which_folder() -> Value {
 /// 3. A choice by arrows: down, enter (as `--keys down,enter` sends them);
 /// Claude goes on with the second choice.
 #[test]
-#[ignore = "the real Claude Code: K2_TEST_REAL_CLAUDE, K2_TEST_STANDIN"]
+#[ignore = "the real Claude Code program with a scripted model: K2_TEST_REAL_CLAUDE, K2_TEST_STANDIN"]
 fn real_claude_choice_by_arrows() {
     let o = office();
     let c = o.real_bee(which_folder());
@@ -304,7 +345,7 @@ fn real_claude_choice_by_arrows() {
 
 /// 4. A typed sentence: its own "type something" choice, then the words.
 #[test]
-#[ignore = "the real Claude Code: K2_TEST_REAL_CLAUDE, K2_TEST_STANDIN"]
+#[ignore = "the real Claude Code program with a scripted model: K2_TEST_REAL_CLAUDE, K2_TEST_STANDIN"]
 fn real_claude_typed_sentence() {
     let o = office();
     let c = o.real_bee(which_folder());
@@ -321,7 +362,7 @@ fn real_claude_typed_sentence() {
 /// 5. The second switch off: the same real question tells nobody, and the
 /// read and the write are refused.
 #[test]
-#[ignore = "the real Claude Code: K2_TEST_REAL_CLAUDE, K2_TEST_STANDIN"]
+#[ignore = "the real Claude Code program with a scripted model: K2_TEST_REAL_CLAUDE, K2_TEST_STANDIN"]
 fn real_claude_switch_off() {
     let o = office();
     answers(&o.kes, false);

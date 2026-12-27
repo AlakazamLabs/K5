@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Stand-in Messages API for the Admin Agent's real-Claude tests
+"""A scripted model (a stand-in Messages API) for the Admin Agent's tests
+with the real Claude Code program
 (scripts/ci/admin-agent-real-claude-run.sh), on 127.0.0.1 only: the main
 agent's first turn gets CASE's one tool call (or a Task whose subagent gets
 it); the rest a short text. Every request is logged to LOG, which the tests
