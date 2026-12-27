@@ -76,6 +76,9 @@ export interface PresenceActivity {
   muted?: boolean
   ticketsWaiting?: number
   ticketsWaitingMe?: number
+  /** 0.47.7: who waits on a person there (the waiting session's own row's),
+   *  null when nobody is waited for; absent from an older server. */
+  waitsOnPerson?: { by: 'lead' | 'subagent'; on: 'permission' | 'question'; since: number; confirmed?: boolean } | null
 }
 
 /** What a Home row says an agent is doing: the daemon's display, with

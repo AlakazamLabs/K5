@@ -21,6 +21,10 @@ import { useHomesStore, selectedHome, type Home, type HomeRow } from '@/stores/h
 import { useConnectHostStore } from '@/stores/connect-host'
 import { useProjectsStore } from '@/stores/projects'
 import { usePageViewStore } from '@/stores/page-view'
+import { useSettingsStore } from '@/stores/settings'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { connectedLoginHeld } from '@/lib/connected-login'
+import { homeInFront, pollPaceMs } from '@/lib/needs-you/pace'
 import { isWebClient } from '@/lib/is-web'
 import {
   LOCAL_HOME_HOST,
@@ -320,19 +324,50 @@ export function useHomeStatusPoll(home: Home): void {
   usePollServers(useMemo(() => homeHostKeys(home), [home]))
 }
 
-/** Home on screen: the servers of every group, so what Home shows of a
- *  group out of sight (the edge line, the group marks) is as fresh as the
- *  group shown. One check per server, however many groups and rows it has;
- *  the group shown's servers first. A group switch asks nothing new. */
+/** The servers of every Home group, so what Home shows of a group out of
+ *  sight (the edge line, the group marks) and who needs you (the top bar)
+ *  are as fresh as the group shown. One check per server, however many
+ *  groups and rows it has; the group shown's servers first. A group switch
+ *  asks nothing new. With Home in front at Home's pace; elsewhere, in the
+ *  main window only, once a minute (`lib/needs-you/pace.ts`). One loop,
+ *  mounted once by the app (ServerStatusPoll). Nobody is asked while the
+ *  window's own login has ended. */
 export function useHomeGroupsStatusPoll(): void {
   const homes = useHomesStore((s) => s.homes)
+  const windowKey = useConnectHostStore((s) => activeHomeHostKey(s.activeHost))
+  // The window's own server first (its /boot-status only: which server it
+  // is, so it is never counted again under another key), with or without a
+  // row in Home.
   const keys = useMemo(() => {
     const shown = selectedHome(useHomesStore.getState())
-    const out = homeHostKeys(shown)
+    const out = [windowKey]
+    for (const k of homeHostKeys(shown)) if (!out.includes(k)) out.push(k)
     for (const h of homes) for (const k of homeHostKeys(h)) if (!out.includes(k)) out.push(k)
     return out
-  }, [homes])
-  usePollServers(keys)
+  }, [homes, windowKey])
+  const page = usePageViewStore((s) => s.page)
+  const settingsOpen = useSettingsStore((s) => s.settingsOpen)
+  const front = homeInFront(page, settingsOpen)
+  const held = useConnectHostStore(connectedLoginHeld)
+  // Away from Home: the main window only, and never the web page's other
+  // servers (it reaches its own only).
+  const enabled = held && (front || (isMainWindow() && !isWebClient()))
+  usePollServers(keys, { paceMs: pollPaceMs(front), enabled })
+}
+
+/** The app's one loop for the other servers (mounted once, in App). */
+export function ServerStatusPoll(): null {
+  useHomeGroupsStatusPoll()
+  return null
+}
+
+function isMainWindow(): boolean {
+  if (isWebClient()) return true
+  try {
+    return getCurrentWindow().label === 'main'
+  } catch {
+    return false
+  }
 }
 
 /** Each server in `keys` checked through the pool: at once (the first ones
@@ -342,7 +377,9 @@ export function useHomeGroupsStatusPoll(): void {
  *  you are signed out of (no login held, none remembered) isn't asked; a
  *  login landing for one restarts this. The connected server gets its
  *  public `/boot-status` only (its login and presence are the window's). */
-function usePollServers(keys: readonly string[]): void {
+function usePollServers(keys: readonly string[], opts: { paceMs?: number; enabled?: boolean } = {}): void {
+  const paceMs = opts.paceMs ?? HOME_POLL_MS
+  const enabled = opts.enabled ?? true
   const connectedKey = useConnectHostStore((s) => activeHomeHostKey(s.activeHost))
   const hosts = useConnectHostStore((s) => s.hosts)
   // The same servers in another order (a group switch) restart nothing.
@@ -352,10 +389,13 @@ function usePollServers(keys: readonly string[]): void {
   // A login landing, dropping or changing to another (its token's
   // fingerprint, never the token) for one of them re-checks right away.
   const loginsKey = hosts.map((h) => `${h.id}:${tokenFingerprint(h.token)}:${h.remember ? 1 : 0}`).join('|')
+  // A restart for another pace (a page switch) asks again only the servers
+  // whose last answer is older than half of it; a login landing asks all.
+  const lastLogins = useRef<string | null>(null)
 
   useEffect(() => {
     const keys = [...order.current]
-    if (keys.length === 0) return
+    if (keys.length === 0 || !enabled) return
     let cancelled = false
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
     const schedule = (key: string, ms: number): void => {
@@ -371,7 +411,7 @@ function usePollServers(keys: readonly string[]): void {
     const run = async (key: string): Promise<void> => {
       if (cancelled) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        schedule(key, HOME_POLL_MS)
+        schedule(key, paceMs)
         return
       }
       // This computer's daemon does not exist for the web client.
@@ -380,14 +420,24 @@ function usePollServers(keys: readonly string[]): void {
       // The connected server: readiness and instanceId only — its login,
       // presence and recovery are the window's own (ConnectionGate).
       const entry = await hostPool.check(key, { bootOnly: key === connectedKey })
-      if (!cancelled) schedule(key, nextCheckDelayMs(entry))
+      // Away from Home no sooner than its pace (an offline one too).
+      const delay = nextCheckDelayMs(entry)
+      if (!cancelled) schedule(key, paceMs > HOME_POLL_MS ? Math.max(delay, paceMs) : delay)
     }
-    const startAll = (): void => {
-      keys.forEach((key, i) => (i === 0 ? void run(key) : schedule(key, i * HOME_POLL_STAGGER_MS)))
+    const loginChanged = lastLogins.current !== loginsKey
+    lastLogins.current = loginsKey
+    const startAll = (restart: boolean): void => {
+      keys.forEach((key, i) => {
+        const at = hostPool.entry(key)?.checkedAt
+        const age = typeof at === 'number' ? Date.now() - at : Infinity
+        if (restart && !loginChanged && age < paceMs / 2) schedule(key, paceMs - age)
+        else if (i === 0) void run(key)
+        else schedule(key, i * HOME_POLL_STAGGER_MS)
+      })
     }
-    startAll()
+    startAll(true)
     const onVisible = (): void => {
-      if (document.visibilityState === 'visible') startAll()
+      if (document.visibilityState === 'visible') startAll(false)
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
@@ -397,7 +447,7 @@ function usePollServers(keys: readonly string[]): void {
     }
     // keysJoined stands in for keys (stable string identity).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [keysJoined, connectedKey, loginsKey])
+  }, [keysJoined, connectedKey, loginsKey, paceMs, enabled])
 }
 
 /** Rows on the connected server follow a workspace rename (handle moved:
@@ -423,7 +473,7 @@ function useConnectedRowRepair(): void {
 /** Mounted by App only while Home is on screen (not under Settings), so
  *  the status loop runs only while someone can see it. Renders nothing. */
 export function HomeShellEffects(): null {
-  useHomeGroupsStatusPoll()
+  // Its servers are asked by the app's one loop (ServerStatusPoll).
   useConnectedRowRepair()
   // Pictures for rows on other servers, from this computer's cache
   // (prd-home-picker-and-remote-avatars-v1 S4).

@@ -69,7 +69,7 @@ import { TicketWindow } from './components/Feedback/TicketWindow'
 import { parseTicketWindowId } from './lib/ticket-window'
 import { HomeRoomsPortal } from '@/components/Home/room/HomeRoomsHost'
 import AgentsShell from './components/Layout/AgentsShell'
-import { HomeShellEffects, useHomeRoomSelected } from './components/Home/home-room'
+import { HomeShellEffects, ServerStatusPoll, useHomeRoomSelected } from './components/Home/home-room'
 import { useZenShown, zenShownNow } from './lib/zen/zen-view'
 import { ensureZenBuiltins } from './components/Zen/widgets/builtins'
 import { installAccountDbBaseLoader } from './components/Settings/lib/account-db-daemon'
@@ -1236,6 +1236,7 @@ function AppRoot(): React.JSX.Element {
       <CommandPalette />
       {!settingsOpen && <RunningAgentsPanel />}
       {!settingsOpen && page === 'home' && <HomeShellEffects />}
+      <ServerStatusPoll />
       {/* Kept pages: mounted from their first visit and never unmounted by
           Settings (it sits above them). Hidden and quiet while Settings is
           open, they come back as they were (KeptPageContext). */}

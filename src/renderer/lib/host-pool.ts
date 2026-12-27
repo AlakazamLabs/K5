@@ -71,6 +71,18 @@ function d2Fields(r: object): Pick<PresenceActivity, 'heartbeat' | 'live' | 'bus
   return out
 }
 
+/** 0.47.7: who waits on a person there (`waitsOnPerson`), kept when
+ *  well-formed; absent from an older server. */
+function waitsField(r: object): Pick<PresenceActivity, 'waitsOnPerson'> {
+  const w = (r as { waitsOnPerson?: unknown }).waitsOnPerson
+  if (w === null) return { waitsOnPerson: null }
+  if (!w || typeof w !== 'object') return {}
+  const { by, on, since, confirmed } = w as Record<string, unknown>
+  if ((by !== 'lead' && by !== 'subagent') || (on !== 'permission' && on !== 'question')) return {}
+  if (typeof since !== 'number' || !Number.isFinite(since)) return {}
+  return { waitsOnPerson: { by, on, since, ...(typeof confirmed === 'boolean' ? { confirmed } : {}) } }
+}
+
 type InboxFields = Pick<PresenceActivity, 'unread' | 'waiting' | 'muted' | 'ticketsWaiting' | 'ticketsWaitingMe'>
 
 /** agent-unread-tickets-v1 (0.46.4): the caller's unread / waiting and the
@@ -107,6 +119,7 @@ export function parsePresenceActivity(raw: unknown): PresenceActivity[] | null {
         display: real,
         ...d2Fields(r),
         ...inboxFields(r),
+        ...waitsField(r),
       })
       continue
     }

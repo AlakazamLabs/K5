@@ -362,6 +362,9 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   // 0.47.5 "You're in K5 now": waits until this window's own "What's new"
   // (its server's, as WhatsNewModal) was read.
   'lib/k5-switched-notice.ts',
+  // 0.47.8 Needs you: the window's own server's agents that wait, from
+  // its live activity (another server's come from the pool, by host key).
+  'lib/needs-you/stalled-agents.ts',
   'lib/pick-remote-image.ts',
   'lib/start-clone-to.ts',
   // Settings → General → Third-party notices: the window's own server's

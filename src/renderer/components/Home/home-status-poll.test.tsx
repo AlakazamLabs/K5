@@ -33,6 +33,7 @@ vi.mock('@/lib/host-pool-instance', async (orig) => {
 })
 
 import { useHomeGroupsStatusPoll } from './home-room'
+import { usePageViewStore } from '@/stores/page-view'
 import { useHomesStore, type Home } from '@/stores/homes'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 
@@ -54,11 +55,15 @@ function Poll(): null {
   return null
 }
 
-const count = (): number => pool.calls.length
+/** Asks of Home's servers (the window's own is asked too, first, for which
+ *  server it is). */
+const count = (): number => pool.calls.filter((c) => c.key !== 'local').length
 const countOf = (host: string): number => pool.calls.filter((c) => c.key === `${host}.example.k2.dev`).length
 
 beforeEach(() => {
   vi.useFakeTimers()
+  // Home in front: its own pace (away from Home: lib/needs-you).
+  usePageViewStore.setState({ page: 'home' } as never)
   pool.calls = []
   pool.offline.clear()
   pool.streak.clear()
@@ -75,11 +80,12 @@ describe('Home: the status poll', () => {
   it('guard: every group’s servers, once each per 30 s, spread at the start; a group switch asks nothing new', async () => {
     render(<Poll />)
     await vi.advanceTimersByTimeAsync(0)
-    // The group shown's first server at once, the rest spread after it.
-    expect(count()).toBe(1)
+    // The window's own server at once, the group shown's servers spread
+    // after it.
+    expect(pool.calls.map((c) => c.key)).toEqual(['local'])
     await vi.advanceTimersByTimeAsync(1_000)
     expect(count()).toBe(4)
-    expect(new Set(pool.calls.map((c) => c.at)).size).toBe(4)
+    expect(new Set(pool.calls.filter((c) => c.key !== 'local').map((c) => c.at)).size).toBe(4)
     await vi.advanceTimersByTimeAsync(60_000)
     // 61 s: each of the 4 servers three times (at its start, 30 s and 60 s on).
     expect([count(), countOf('a'), countOf('b'), countOf('c'), countOf('d')]).toEqual([12, 3, 3, 3, 3])

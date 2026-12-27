@@ -182,7 +182,7 @@ vi.mock('@/stores/session-events', () => ({
 }))
 
 import AgentsShell from '@/components/Layout/AgentsShell'
-import { HomeShellEffects, useHomeAddPickerStore } from './home-room'
+import { HomeShellEffects, ServerStatusPoll, useHomeAddPickerStore } from './home-room'
 import { useHomesStore } from '@/stores/homes'
 import { usePageViewStore } from '@/stores/page-view'
 import { usePanelsStore } from '@/stores/panels'
@@ -305,6 +305,7 @@ function Shell(): React.JSX.Element {
     <>
       <AgentsShell activeProject={activeProject} activeWorkspace={activeWorkspace} cwd={cwd} />
       {page === 'home' && <HomeShellEffects />}
+      <ServerStatusPoll />
     </>
   )
 }
