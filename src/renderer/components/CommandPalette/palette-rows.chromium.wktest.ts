@@ -123,7 +123,7 @@ const project = (name: string) => ({
   name,
   handle: slug(name),
   path: `/Users/alice/Projects/${slug(name)}`,
-  color: '#3b82f6',
+  color: 'var(--color-accent)',
   focusGroupId: null,
   iconUrl: null,
   workspaces: [{ id: `w-${slug(name)}`, name: 'main', type: 'main', navVisible: 1, worktreePath: null }],
