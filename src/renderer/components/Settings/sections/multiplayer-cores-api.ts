@@ -10,7 +10,8 @@
 //     `{ok, canChange, later, cores: [{id, name, status, description, view,
 //     on, open: {files, participants, paths}, lastChange}]}`.
 //   - Write: NOT a docs route (MC-2). `POST /cli/settings/update
-//     {multiplayerCores: {<id>: <bool>}}`, one core per click. A Member gets
+//     {multiplayerCores: {<id>: <bool>, ...}}`, one write per click (one
+//     core, or several behind one switch). A Member gets
 //     403 `updating "multiplayerCores" requires the Owner or Admin role`.
 //   - Live: `doc_cores_changed` on the session event bus.
 
@@ -196,11 +197,64 @@ export async function fetchDocCores(scope: ServerScope = primaryScope()): Promis
   return parseDocCores(await daemonCliGet<unknown>(scope, 'docs/cores'))
 }
 
+/** What a switch's write did, from the answer's `multiplayerCoresReport`:
+ *  the cores that changed, how many open files were closed and written
+ *  back, the paths that failed to write, and up to 5 closed paths. */
+export interface DocCoresReport {
+  changed: Array<{ core: string; on: boolean }>
+  closed: number
+  written: number
+  failed: DocCoreFailedPath[]
+  paths: string[]
+}
+
+/** The report on a settings answer, or null when there is none or it can't
+ *  be read. The write has already landed by then, so a report we can't read
+ *  is no error. */
+export function parseDocCoresReport(body: unknown): DocCoresReport | null {
+  if (body === null || typeof body !== 'object') return null
+  const r = (body as Record<string, unknown>).multiplayerCoresReport
+  if (r === null || typeof r !== 'object' || Array.isArray(r)) return null
+  const o = r as Record<string, unknown>
+  const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+  const changed: DocCoresReport['changed'] = []
+  for (const c of list(o.changed)) {
+    if (c && typeof c === 'object' && typeof (c as Record<string, unknown>).core === 'string') {
+      const co = c as Record<string, unknown>
+      changed.push({ core: co.core as string, on: co.on === true })
+    }
+  }
+  const failed: DocCoreFailedPath[] = []
+  for (const f of list(o.failed)) {
+    if (f && typeof f === 'object') {
+      const fo = f as Record<string, unknown>
+      if (typeof fo.path === 'string') failed.push({ path: fo.path, error: typeof fo.error === 'string' ? fo.error : '' })
+    }
+  }
+  return {
+    changed,
+    closed: count(o.closed),
+    written: count(o.written),
+    failed,
+    paths: list(o.paths).filter((p): p is string => typeof p === 'string'),
+  }
+}
+
 /** Turn one core on or off. The body is exactly
  *  `{"multiplayerCores": {"<id>": <on>}}`. Throws the daemon's message on a
  *  refusal (403 for a Member, 400 for bad input). */
 export async function setDocCore(id: string, on: boolean, scope: ServerScope = primaryScope()): Promise<void> {
-  await daemonCliPost<unknown>(scope, 'settings/update', { multiplayerCores: { [id]: on } })
+  await setDocCores([id], on, scope)
+}
+
+/** Turn several cores on or off in one write:
+ *  `{"multiplayerCores": {"<a>": <on>, "<b>": <on>}}`. Returns what the
+ *  write did; throws the daemon's message on a refusal, as setDocCore. */
+export async function setDocCores(ids: readonly string[], on: boolean, scope: ServerScope = primaryScope()): Promise<DocCoresReport | null> {
+  const multiplayerCores: Record<string, boolean> = {}
+  for (const id of ids) multiplayerCores[id] = on
+  return parseDocCoresReport(await daemonCliPost<unknown>(scope, 'settings/update', { multiplayerCores }))
 }
 
 /** "Save every change immediately" on or off: `{"docsSaveImmediately": <on>}`. The
@@ -276,6 +330,22 @@ export function plainCore(core: Pick<DocCore, 'id' | 'name' | 'description'>): P
 /** The turn-off dialog's title: "Turn off multiplayer for Markdown files?" */
 export function turnOffTitle(core: Pick<DocCore, 'id' | 'name' | 'description'>): string {
   return `Turn off multiplayer for ${plainCore(core).sentence}?`
+}
+
+/** The turn-off dialog's title for several cores behind one switch, named
+ *  as one kind: "Turn off multiplayer for CAD and 3D files?" */
+export function turnOffGroupTitle(sentence: string): string {
+  return `Turn off multiplayer for ${sentence}?`
+}
+
+/** What is open live on several cores together: the files and people
+ *  summed, the paths of all of them. */
+export function sumOpen(opens: readonly DocCoreOpen[]): DocCoreOpen {
+  return {
+    files: opens.reduce((n, o) => n + o.files, 0),
+    participants: opens.reduce((n, o) => n + o.participants, 0),
+    paths: opens.flatMap((o) => o.paths),
+  }
 }
 
 /** The turn-off dialog's body. */

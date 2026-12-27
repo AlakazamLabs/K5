@@ -5,34 +5,28 @@
 // same thing. A click posts `settings/update {multiplayerCores: {<id>: on}}`
 // to the focused server; the page refetches after its own write and on every
 // `doc_cores_changed`. Turning a core off while files are open live asks
-// first. A Member sees the switches disabled.
+// first. A Member sees the switches disabled. The reading and flipping live
+// in useDocCoreSwitches, which the tab bar's + panel shares.
 
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef } from 'react'
 import type { SettingEntry } from '../searchManifest'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
-import { onDocCoresChanged } from '@/stores/session-events'
 import { useSettingsStore } from '@/stores/settings'
 import { useCogPart } from '../settings-cog-part'
-import { useConfirmDialogStore } from '@/stores/confirm-dialog'
-import { isHostSwitchedError } from '@/lib/daemon-cli'
 import {
   failedWriteBackLine,
   plainCore,
-  fetchDocCores,
   multiplayerCoresAvailable,
   setBoardFilePreview,
   setSaveImmediately,
   openNowLine,
-  setDocCore,
-  turnOffMessage,
-  turnOffTitle,
   type DocCore,
-  type DocCores,
   type DocSaves,
 } from './multiplayer-cores-api'
+import { coreFlipLines, useDocCoreSwitches, useFlipNote, type FlipResult } from './useDocCoreSwitches'
 import { BetaTag, Button, Callout, Spinner, Toggle } from '@/components/ui'
 import { SETTING_ROW_HINT, SettingsGroup, SettingsLoadState, SettingSwitchRow } from '../controls/SettingControls'
-import { ActionNote, readFailure, useActionNote } from './ActionNote'
+import { ActionNote, readFailure } from './ActionNote'
 import { LivePreviewSwitches } from '@/components/LiveView/LivePreviewSwitches'
 import { EditorPreviewSwitch } from '@/components/Editor/EditorPreviewSwitch'
 import { PRODUCT_NAME } from '@/lib/brand'
@@ -114,10 +108,6 @@ function shapeLine(shape: string): string {
   return `Part of the server’s answer wasn’t in a form ${PRODUCT_NAME} can read.`
 }
 
-/** A switch's flip: `done` (the write landed), `cancelled` (the person said
- *  no in the dialog), or the error the write threw. */
-type FlipResult = { ok: true } | { ok: false; cancelled: true } | { ok: false; cancelled: false; err: unknown }
-
 /** Settings → Multiplayer, always reachable: the cores (and the owner's live
  *  preview switches) on a server with `docs-cores-v1`; on any server, the new
  *  editors' per-computer switches. */
@@ -135,35 +125,10 @@ export function MultiplayerSection({ scope = primaryScope() }: { scope?: ServerS
 }
 
 function MultiplayerCoresPage({ scope }: { scope: ServerScope }): React.JSX.Element {
-  const [data, setData] = useState<DocCores | null>(null)
-  const [loadError, setLoadError] = useState<unknown>(null)
-  const [busy, setBusy] = useState<string | null>(null)
-  const [retrying, setRetrying] = useState(false)
+  const { data, loadError, busy, retrying, load, retry, write, flip } = useDocCoreSwitches(scope)
   // The Settings split hides the owner's switch below its role (settings-cog-part).
   const savesShown = useCogPart('multiplayer', 'save-immediately')
 
-  const load = useCallback(async () => {
-    try {
-      setData(await fetchDocCores(scope))
-      setLoadError(null)
-    } catch (err) {
-      // The window switched servers mid-read: the next server's read lands.
-      if (isHostSwitchedError(err)) return
-      setLoadError(err ?? new Error('unknown'))
-    }
-  }, [scope])
-
-  const retry = useCallback(() => {
-    setRetrying(true)
-    void load().finally(() => setRetrying(false))
-  }, [load])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  // Another person (or `k2 doc cores`) flipped a core on this server.
-  useEffect(() => onDocCoresChanged(scope, () => void load()), [scope, load])
   // The board preview is a setting: another window's change comes as the
   // settings refetch every window gets.
   const settingsPreview = useSettingsStore((s) => s.boardFilePreview)
@@ -176,61 +141,14 @@ function MultiplayerCoresPage({ scope }: { scope: ServerScope }): React.JSX.Elem
 
   const flipPreview = useCallback(async (): Promise<FlipResult> => {
     if (!data?.canChange || busy) return { ok: false, cancelled: true }
-    setBusy('board-file-preview')
-    let out: FlipResult = { ok: true }
-    try {
-      await setBoardFilePreview(!data.boardFilePreview, scope)
-    } catch (err) {
-      out = { ok: false, cancelled: false, err }
-    } finally {
-      setBusy(null)
-    }
-    await load()
-    return out
-  }, [busy, data, load, scope])
+    return write('board-file-preview', () => setBoardFilePreview(!data.boardFilePreview, scope))
+  }, [busy, data, scope, write])
 
   const flipSaves = useCallback(async (): Promise<FlipResult> => {
     if (!data?.saves?.canChange || busy) return { ok: false, cancelled: true }
-    setBusy('save-immediately')
-    let out: FlipResult = { ok: true }
-    try {
-      await setSaveImmediately(!data.saves.saveEveryChangeImmediately, scope)
-    } catch (err) {
-      out = { ok: false, cancelled: false, err }
-    } finally {
-      setBusy(null)
-    }
-    await load()
-    return out
-  }, [busy, data, load, scope])
-
-  const flip = useCallback(
-    async (core: DocCore): Promise<FlipResult> => {
-      if (!data?.canChange || busy) return { ok: false, cancelled: true }
-      const next = !core.on
-      if (!next && core.open.files > 0) {
-        const yes = await useConfirmDialogStore.getState().confirm({
-          title: turnOffTitle(core),
-          message: turnOffMessage(core.open),
-          confirmLabel: 'Turn off',
-          destructive: true,
-        })
-        if (!yes) return { ok: false, cancelled: true }
-      }
-      setBusy(core.id)
-      let out: FlipResult = { ok: true }
-      try {
-        await setDocCore(core.id, next, scope)
-      } catch (err) {
-        out = { ok: false, cancelled: false, err }
-      } finally {
-        setBusy(null)
-      }
-      await load()
-      return out
-    },
-    [busy, data, load, scope],
-  )
+    const saves = data.saves
+    return write('save-immediately', () => setSaveImmediately(!saves.saveEveryChangeImmediately, scope))
+  }, [busy, data, scope, write])
 
   const later = data?.later ?? []
   const fail = loadError ? readFailure(loadError) : null
@@ -319,21 +237,6 @@ function SavingNote(): React.JSX.Element {
       Saving…
     </span>
   )
-}
-
-/** Run a flip and say what it did under the row. */
-function useFlipNote(): { note: ReturnType<typeof useActionNote>['note']; run: (flip: () => Promise<FlipResult>, ok: string, fail: string) => Promise<void> } {
-  const { note, clear, done, failed } = useActionNote()
-  const run = useCallback(
-    async (flip: () => Promise<FlipResult>, ok: string, fail: string) => {
-      clear()
-      const r = await flip()
-      if (r.ok) done(ok)
-      else if (!r.cancelled) failed(fail, r.err)
-    },
-    [clear, done, failed],
-  )
-  return { note, run }
 }
 
 function PreviewRow({
@@ -452,22 +355,7 @@ function CoreRow({
   const { note, run } = useFlipNote()
   const failed = !core.on && core.lastChange && !core.lastChange.on ? core.lastChange.failed : []
   const plain = plainCore(core)
-  const kind = plain.sentence
-  const garden = core.view === 'garden'
-  const okLine = garden
-    ? core.on
-      ? 'Boards are off. Your boards are kept.'
-      : 'Boards are on for everyone on this server.'
-    : core.on
-      ? `Multiplayer is off for ${kind}. They open the usual way.`
-      : `Multiplayer is on for ${kind}, for everyone on this server.`
-  const failLine = garden
-    ? core.on
-      ? 'Couldn’t turn off boards. They’re still on.'
-      : 'Couldn’t turn on boards. They’re still off.'
-    : core.on
-      ? `Couldn’t turn off multiplayer for ${kind}. It’s still on.`
-      : `Couldn’t turn on multiplayer for ${kind}. It’s still off.`
+  const { ok: okLine, fail: failLine } = coreFlipLines(core)
   return (
     <SettingSwitchRow
       settingId={`multiplayer.${core.id}`}

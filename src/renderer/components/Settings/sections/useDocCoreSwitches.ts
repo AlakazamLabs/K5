@@ -1,0 +1,187 @@
+// The multiplayer switches' logic, shared by Settings → Multiplayer and the
+// tab bar's + panel: read the cores for a server (with a retry, and again on
+// every `doc_cores_changed`), flip one core or several behind one switch,
+// ask before turning off while files are open live, and say what a flip did.
+// The caller passes the scope: Settings the window's server, the + panel its
+// room's.
+
+import { useCallback, useEffect, useState } from 'react'
+import type { ServerScope } from '@/kessel/server-scope'
+import { onDocCoresChanged } from '@/stores/session-events'
+import { useConfirmDialogStore } from '@/stores/confirm-dialog'
+import { isHostSwitchedError } from '@/lib/daemon-cli'
+import {
+  fetchDocCores,
+  plainCore,
+  setDocCores,
+  sumOpen,
+  turnOffGroupTitle,
+  turnOffMessage,
+  turnOffTitle,
+  type DocCore,
+  type DocCores,
+  type DocCoresReport,
+} from './multiplayer-cores-api'
+import { useActionNote } from './ActionNote'
+
+/** A switch's flip: done (the write landed, with what it did when the
+ *  answer said), cancelled (nothing to do, or the person said no in the
+ *  dialog), or the error the write threw. */
+export type FlipResult =
+  | { ok: true; report?: DocCoresReport | null }
+  | { ok: false; cancelled: true }
+  | { ok: false; cancelled: false; err: unknown }
+
+/** Several cores behind one switch: on only when every one of them is on. */
+export function groupOn(cores: readonly DocCore[]): boolean {
+  return cores.length > 0 && cores.every((c) => c.on)
+}
+
+/** The cores of `ids` this server has, in the order given. */
+export function coresOf(data: DocCores | null, ids: readonly string[]): DocCore[] {
+  if (!data) return []
+  return ids.map((id) => data.cores.find((c) => c.id === id)).filter((c): c is DocCore => c !== undefined)
+}
+
+/** The busy key of a group flip. */
+export function groupKey(ids: readonly string[]): string {
+  return ids.join('+')
+}
+
+export interface DocCoreSwitches {
+  data: DocCores | null
+  loadError: unknown
+  /** The key of the write in flight: a core id, a group key, or a caller's own. */
+  busy: string | null
+  retrying: boolean
+  load: () => Promise<void>
+  retry: () => void
+  /** Run one write under `key` (the caller's own switches): busy while it
+   *  runs, a fresh read after. */
+  write: (key: string, run: () => Promise<DocCoresReport | null | void>) => Promise<FlipResult>
+  /** Flip one core. */
+  flip: (core: DocCore) => Promise<FlipResult>
+  /** Flip several cores behind one switch in one write. `sentence` names
+   *  them inside the question ("CAD and 3D files"). */
+  flipGroup: (ids: readonly string[], sentence: string) => Promise<FlipResult>
+}
+
+export function useDocCoreSwitches(scope: ServerScope): DocCoreSwitches {
+  const [data, setData] = useState<DocCores | null>(null)
+  const [loadError, setLoadError] = useState<unknown>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [retrying, setRetrying] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      setData(await fetchDocCores(scope))
+      setLoadError(null)
+    } catch (err) {
+      // The window switched servers mid-read: the next server's read lands.
+      if (isHostSwitchedError(err)) return
+      setLoadError(err ?? new Error('unknown'))
+    }
+  }, [scope])
+
+  const retry = useCallback(() => {
+    setRetrying(true)
+    void load().finally(() => setRetrying(false))
+  }, [load])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  // Another person (or `k5 doc cores`) flipped a core on this server.
+  useEffect(() => onDocCoresChanged(scope, () => void load()), [scope, load])
+
+  const write = useCallback(
+    async (key: string, run: () => Promise<DocCoresReport | null | void>): Promise<FlipResult> => {
+      setBusy(key)
+      let out: FlipResult = { ok: true }
+      try {
+        out = { ok: true, report: (await run()) ?? null }
+      } catch (err) {
+        out = { ok: false, cancelled: false, err }
+      } finally {
+        setBusy(null)
+      }
+      await load()
+      return out
+    },
+    [load],
+  )
+
+  const flipCores = useCallback(
+    async (cores: DocCore[], key: string, title: string): Promise<FlipResult> => {
+      if (!data?.canChange || busy || cores.length === 0) return { ok: false, cancelled: true }
+      const next = !groupOn(cores)
+      const open = sumOpen(cores.map((c) => c.open))
+      if (!next && open.files > 0) {
+        const yes = await useConfirmDialogStore.getState().confirm({
+          title,
+          message: turnOffMessage(open),
+          confirmLabel: 'Turn off',
+          destructive: true,
+        })
+        if (!yes) return { ok: false, cancelled: true }
+      }
+      return write(key, () =>
+        setDocCores(
+          cores.map((c) => c.id),
+          next,
+          scope,
+        ),
+      )
+    },
+    [busy, data, scope, write],
+  )
+
+  const flip = useCallback((core: DocCore) => flipCores([core], core.id, turnOffTitle(core)), [flipCores])
+
+  const flipGroup = useCallback(
+    (ids: readonly string[], sentence: string) => flipCores(coresOf(data, ids), groupKey(ids), turnOffGroupTitle(sentence)),
+    [data, flipCores],
+  )
+
+  return { data, loadError, busy, retrying, load, retry, write, flip, flipGroup }
+}
+
+/** Run a flip and say what it did: `note` holds the line to show near the
+ *  switch until the next flip (an ok line fades). */
+export function useFlipNote(): {
+  note: ReturnType<typeof useActionNote>['note']
+  run: (flip: () => Promise<FlipResult>, ok: string, fail: string) => Promise<FlipResult>
+} {
+  const { note, clear, done, failed } = useActionNote()
+  const run = useCallback(
+    async (flip: () => Promise<FlipResult>, ok: string, fail: string) => {
+      clear()
+      const r = await flip()
+      if (r.ok) done(ok)
+      else if (!r.cancelled) failed(fail, r.err)
+      return r
+    },
+    [clear, done, failed],
+  )
+  return { note, run }
+}
+
+/** What a core's flip says it did, or that it failed, by the core's state
+ *  before the click. */
+export function coreFlipLines(core: DocCore): { ok: string; fail: string } {
+  if (core.view === 'garden') {
+    return core.on
+      ? { ok: 'Boards are off. Your boards are kept.', fail: 'Couldn’t turn off boards. They’re still on.' }
+      : { ok: 'Boards are on for everyone on this server.', fail: 'Couldn’t turn on boards. They’re still off.' }
+  }
+  return kindFlipLines(plainCore(core).sentence, core.on)
+}
+
+/** The same words for a kind of file in a sentence ("text and code files"),
+ *  on or off before the click. */
+export function kindFlipLines(kind: string, wasOn: boolean): { ok: string; fail: string } {
+  return wasOn
+    ? { ok: `Multiplayer is off for ${kind}. They open the usual way.`, fail: `Couldn’t turn off multiplayer for ${kind}. It’s still on.` }
+    : { ok: `Multiplayer is on for ${kind}, for everyone on this server.`, fail: `Couldn’t turn on multiplayer for ${kind}. It’s still off.` }
+}
