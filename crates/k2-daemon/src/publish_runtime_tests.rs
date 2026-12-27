@@ -1868,6 +1868,58 @@ fn a_stop_never_signals_a_pid_that_is_another_process() {
     }
 }
 
+/// After a restart of the computer a service's number can be a system
+/// process's, whose command line Windows hides: that is not ours, so its stop
+/// is done. Only a `cmd.exe` we could end and that tells nothing stays open.
+#[test]
+fn a_system_process_under_a_services_number_is_not_ours() {
+    let line = "node server.js";
+    let ours = || Some(format!(r#"C:\Windows\System32\cmd.exe /d /s /c "{line}""#));
+    let never = || -> Option<String> { panic!("asked although it is known already") };
+    for image in ["svchost.exe", "WmiPrvSE.exe", "node.exe"] {
+        assert_eq!(whose_of(Some(image), true, never, line), Whose::NotOurs, "{image}");
+        assert_eq!(whose_of(Some(image), false, never, line), Whose::NotOurs, "{image}");
+    }
+    // Another user's or a system's cmd.exe, and one that tells not even a name.
+    assert_eq!(whose_of(Some("cmd.exe"), false, never, line), Whose::NotOurs);
+    assert_eq!(whose_of(None, false, never, line), Whose::NotOurs);
+
+    for image in [Some("cmd.exe"), Some("CMD.EXE"), None] {
+        assert_eq!(whose_of(image, true, ours, line), Whose::Ours, "{image:?}");
+        assert_eq!(whose_of(image, true, ours, "another line"), Whose::NotOurs, "{image:?}");
+        assert_eq!(whose_of(image, true, || None, line), Whose::CantTell, "{image:?}");
+    }
+}
+
+/// Windows itself: a system process has a name, and we may not end it.
+#[cfg(windows)]
+#[test]
+fn a_stop_clears_a_number_that_a_system_process_has_now() {
+    let system = k2_core::win_proc::pids_named("svchost").into_iter().find(|p| !k2_core::win_proc::may_end(*p)).expect("a svchost that isn't ours");
+    assert_eq!(k2_core::win_proc::image_name(system).as_deref(), Some("svchost.exe"));
+    assert!(pid_alive(system as i32));
+    let me = std::process::id();
+    assert!(k2_core::win_proc::may_end(me));
+    let told = k2_core::skin_door::left_alone(system, "this service from before");
+    assert!(told.contains("(svchost.exe) alone because") && !told.contains("taskkill"), "{told}");
+    let home = crate::test_support::TempHome::new();
+    let dir = home.path().join("ws");
+    fs::create_dir_all(&dir).unwrap();
+    let project_id = make_project(&dir.to_string_lossy());
+    let name = unique("system");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        ps::insert(&conn, &project_id, &name, "node server.js", &dir.to_string_lossy(), free_port(), "local", "running", "cmd", "").expect("row");
+        ps::set_runtime(&conn, &project_id, &name, Some(i64::from(system)), None, Some(k2_core::deploy::now() - 3600)).expect("runtime");
+    }
+    stop(&project_id, &name).expect("a stop that ends");
+    let row = load_row(&project_id, &name).expect("row");
+    assert_eq!((row.desired.as_str(), row.pid, row.error), ("stopped", None, None));
+    assert!(pid_alive(system as i32), "and it lives");
+    cleanup(&project_id, &name);
+}
+
 /// Windows: a remembered number counts only as the shell with this service's
 /// line, known at the program's name and to the line's end.
 #[test]

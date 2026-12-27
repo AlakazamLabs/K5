@@ -761,10 +761,24 @@ pub fn end_remembered(pid: u32, program: &str, args: &[&str], cfg: &Path, end: i
 }
 
 /// What a person is told of a running program that may be `what`, but whose
-/// command line can't be read.
+/// command line can't be read. Never how to end it: it can be anybody's.
 pub fn left_alone(pid: u32, what: &str) -> String {
-    let how = if cfg!(windows) { format!("taskkill /PID {pid} /F") } else { format!("kill {pid}") };
-    format!("{} left program {pid} alone: it may be {what}, but its name can't be read. If it is, end it with: {how}", crate::brand::PRODUCT_NAME)
+    let name = program_name(pid).map(|n| format!(" ({n})")).unwrap_or_default();
+    format!("{} left program {pid}{name} alone because it can't tell whose it is. It may be {what}.", crate::brand::PRODUCT_NAME)
+}
+
+/// The short name of the program `pid` runs, where the system tells it.
+fn program_name(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok();
+    #[cfg(windows)]
+    let name = crate::win_proc::image_name(pid);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let name = {
+        let _ = pid;
+        None::<String>
+    };
+    name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
 }
 
 /// The same file, by its path as it stands or as it leads: the home folder can
@@ -1290,7 +1304,7 @@ mod tests {
             };
             for n in 1..=2 {
                 let told = start();
-                assert!(told.contains(&format!("left program {pid} alone")) && told.ends_with(&format!("kill {pid}")), "start {n}: {told}");
+                assert!(told.contains(&format!("left program {pid} (cat) alone because it can't tell whose it is")) && !told.contains("kill"), "start {n}: {told}");
                 assert_eq!(read_pid_file(), Some(pid), "start {n}: still written down");
             }
             assert!(left.try_wait().expect("asked").is_none(), "it lives");
@@ -1312,8 +1326,9 @@ mod tests {
         for not in [&["/usr/bin/caddy", "run", "--config", "/etc/caddy/Caddyfile"][..], &["/usr/bin/caddy", "run"], &["vim", "run", "--config", "/h/.k2/skin/Caddyfile"], &[&format!("vim {line}")], &[&format!("{line}.old")], &[]] {
             assert!(!is_started_as(&argv(not), "caddy", &args, cfg), "{not:?}");
         }
-        let told = left_alone(1234, "an earlier caddy");
-        assert!(told.contains("left program 1234 alone") && told.ends_with(if cfg!(windows) { "taskkill /PID 1234 /F" } else { "kill 1234" }), "{told}");
+        // A number nobody has: no name, and never how to end it.
+        let told = left_alone(u32::MAX, "an earlier caddy");
+        assert!(told.ends_with("left program 4294967295 alone because it can't tell whose it is. It may be an earlier caddy."), "{told}");
     }
 
     /// The home folder renamed with a link left behind, a linked home, and

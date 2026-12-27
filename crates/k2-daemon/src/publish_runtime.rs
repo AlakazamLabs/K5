@@ -278,31 +278,61 @@ fn is_the_started_service(pid: i32, row: &ps::PublishedService) -> bool {
     }
     #[cfg(not(unix))]
     {
-        // The number can be anybody's by now: only the shell that runs this
-        // service's own line is it.
-        #[cfg(windows)]
-        return u32::try_from(pid).ok().and_then(k2_core::win_proc::command_line).is_some_and(|l| runs_line(&l, &row.cmd));
-        #[cfg(not(windows))]
-        {
-            let _ = (pid, row);
-            false
-        }
+        whose(pid, row) == Whose::Ours
     }
 }
 
-/// Windows didn't say what `pid` runs, though it runs: what a person is told
-/// of it.
-fn untold(pid: i32) -> Option<String> {
+/// Whose the running program is that has a service's remembered number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Whose {
+    Ours,
+    /// The number was given to somebody else since.
+    NotOurs,
+    /// It may be the service: nothing is ended, and its number is kept.
+    CantTell,
+}
+
+/// The answer from what Windows tells of the program: its file name, whether
+/// this user may end it, and its command line, asked last because that is slow.
+/// After a restart of the computer the number can be a system process's, whose
+/// command line stays hidden: no `cmd.exe`, or none we may end, is no service of
+/// ours, so a stop has nothing left to do.
+#[cfg(any(windows, test))]
+fn whose_of(image: Option<&str>, may_end: bool, command_line: impl FnOnce() -> Option<String>, line: &str) -> Whose {
+    if !may_end || image.is_some_and(|i| !i.eq_ignore_ascii_case("cmd.exe")) {
+        return Whose::NotOurs;
+    }
+    match command_line() {
+        Some(l) if runs_line(&l, line) => Whose::Ours,
+        Some(_) => Whose::NotOurs,
+        None => Whose::CantTell,
+    }
+}
+
+/// [`Whose`] the live `pid` is, for the service of `row`.
+fn whose(pid: i32, row: &ps::PublishedService) -> Whose {
     #[cfg(windows)]
     {
-        let p = u32::try_from(pid).ok()?;
-        (pid_alive(pid) && k2_core::win_proc::command_line(p).is_none()).then(|| k2_core::skin_door::left_alone(p, "this service from before"))
+        use k2_core::win_proc::{command_line, image_name, may_end};
+        let Ok(p) = u32::try_from(pid) else { return Whose::NotOurs };
+        whose_of(image_name(p).as_deref(), may_end(p), || command_line(p), &row.cmd)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        let _ = pid;
-        None
+        if is_the_started_service(pid, row) { Whose::Ours } else { Whose::NotOurs }
     }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (pid, row);
+        Whose::NotOurs
+    }
+}
+
+/// What a person is told of the live `pid` when it can't be told whose it is.
+fn untold(pid: i32, row: &ps::PublishedService) -> Option<String> {
+    let p = u32::try_from(pid).ok().filter(|_| pid_alive(pid))?;
+    (whose(pid, row) == Whose::CantTell).then(|| k2_core::skin_door::left_alone(p, "this service from before"))
 }
 
 /// Is `command_line` the `cmd.exe /d /s /c "<line>"` that [`cmd_exe_line`]
@@ -2198,12 +2228,17 @@ pub fn stop(project_id: &str, name: &str) -> Result<ServiceJson, PublishError> {
                     return Err(stop_unfinished(project_id, &name, &gateways::stop_failed(pid, &e)));
                 }
             }
-        } else if pid_alive(pid) && is_the_started_service(pid, &row) {
-            // Only the service's own process: a recycled pid is never signalled.
-            kill_pid_tree(pid, project_id);
-        } else if let Some(told) = untold(pid) {
-            // Its number stays on the row, for the next stop.
-            return Err(stop_unfinished(project_id, &name, &told));
+        } else if pid_alive(pid) {
+            match whose(pid, &row) {
+                // Only the service's own process: a recycled pid is never signalled.
+                Whose::Ours => kill_pid_tree(pid, project_id),
+                Whose::NotOurs => {}
+                Whose::CantTell => {
+                    // Its number stays on the row, for the next stop.
+                    let told = k2_core::skin_door::left_alone(pid.unsigned_abs(), "this service from before");
+                    return Err(stop_unfinished(project_id, &name, &told));
+                }
+            }
         }
     }
     {
@@ -3139,7 +3174,7 @@ pub fn boot_desired_running() {
         if port_accepts(port) && !live_pid {
             // Something else answers on the site's port (anything that isn't
             // verifiably the service's own process): left alone.
-            let told = untold(pid).map(|t| format!(". {t}")).unwrap_or_default();
+            let told = untold(pid, &row).map(|t| format!(". {t}")).unwrap_or_default();
             boot_start_failed(&row, &format!("bind clash on boot: 127.0.0.1:{port} is already in use{told}"), false);
             continue;
         }

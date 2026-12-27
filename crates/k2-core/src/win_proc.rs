@@ -6,8 +6,8 @@ use std::process::Stdio;
 
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE,
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 
 /// `GetExitCodeProcess` while the process runs (STATUS_PENDING).
@@ -78,6 +78,29 @@ pub fn terminate(pid: u32) -> bool {
         CloseHandle(h);
         ok
     }
+}
+
+/// The file name of the program `pid` runs (`cmd.exe`). Windows tells it also
+/// of a system process, whose command line it keeps to itself.
+pub fn image_name(pid: u32) -> Option<String> {
+    let p = Proc::open(pid).filter(Proc::running)?;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: a live handle and our own buffer with its length.
+    let ok = unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) };
+    let path = String::from_utf16_lossy(buf.get(..len as usize).filter(|_| ok != 0)?);
+    path.rsplit('\\').next().filter(|n| !n.is_empty()).map(str::to_string)
+}
+
+/// May this user end `pid`? Not a system process, nor another user's.
+pub fn may_end(pid: u32) -> bool {
+    // SAFETY: plain OpenProcess; a null handle is checked.
+    let h = if pid == 0 { return false } else { unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) } };
+    if h.is_null() {
+        return false;
+    }
+    drop(Proc(h));
+    true
 }
 
 /// The process's command line as Windows recorded it (one string, the
