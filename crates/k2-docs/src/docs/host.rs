@@ -823,17 +823,39 @@ fn log_writer_per_visit(key: &DocKey, pid: &str, writers: u64, why: &str) {
 
 /// `<workspace>/.k2/conflicts` for a file: the nearest folder above it that
 /// has a `.k2` folder (a workspace root). `None` (beside the file) when
-/// there is none. Creates the folder and its `.gitignore` once.
+/// there is none in the workspace, or when it isn't the workspace's own.
+/// Creates the folder and its `.gitignore` once.
 pub fn conflict_dir_for(file: &std::path::Path) -> Option<std::path::PathBuf> {
-    let root = file.ancestors().skip(1).find(|d| d.join(".k2").is_dir())?;
-    let dir = k2_core::workspace_dot_dir(root).join("conflicts");
-    let ignore = dir.join(".gitignore");
-    if !ignore.exists() {
-        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&ignore, "*\n")) {
-            log_debug!("[docs] WARN: conflict folder {}: {e}", dir.display());
+    // Not one above the workspace the file is in: that is somebody else's.
+    let ws = super::target::workspace_holding(file).ok().map(|(_, root)| root);
+    let root = file.ancestors().skip(1).take_while(|d| ws.as_ref().is_none_or(|w| d.starts_with(w))).find(|d| d.join(".k2").is_dir())?;
+    match conflict_folder(root) {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            log_debug!("[docs] WARN: {}: its conflict copies go beside the file: {e}", root.display());
+            None
         }
     }
-    Some(dir)
+}
+
+/// The conflict folder of `root`, made if it isn't there, where it really is:
+/// in the workspace, or where a person keeps it if the workspace isn't held
+/// to its folder. An error when a link leads anywhere else.
+fn conflict_folder(root: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    use k2_core::workspace::own_file;
+    let project = root.to_string_lossy();
+    let dir = k2_core::workspace_dot_dir(root).join("conflicts");
+    own_file::make_dir(&project, &dir)?;
+    // The kit goes by the name it is given: the resolved one, checked.
+    let real = dunce::canonicalize(&dir).map_err(|e| e.to_string())?;
+    own_file::may_follow(&project, &real, true)?;
+    // Only where nothing has the name; without it the copies are still kept.
+    let ignore = own_file::place(&project, &dir.join(".gitignore"))
+        .and_then(|(top, rel)| k2_core::confined_fs::write_new_file(&top, &rel, b"*\n").map_err(|e| e.to_string()));
+    if let Err(e) = ignore {
+        log_debug!("[docs] WARN: no .gitignore in {}: {e}", real.display());
+    }
+    Ok(real)
 }
 
 /// Milliseconds since the epoch (the kit's clock and the share stamps).
