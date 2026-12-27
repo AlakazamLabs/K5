@@ -14,6 +14,9 @@
 //     nothing is open the zone is in every page's `minus` (`setPageStrip`).
 //   - At rest it draws nothing, or a thin steady line in the needs-you
 //     colour while somebody needs you, its tip naming who. No unread mark.
+//     The line runs to the window's bottom (in Desktop mode from its top
+//     too), over the bottom bar's edge; it takes no pointer, so the bar and
+//     the zone's band are as they are.
 //   - The panel: today's open sidebar (the children, tiles or list), sliding
 //     in over the page with no layout change behind it (EdgePeekBox.tsx).
 //   - The handle, "Show sidebar": a small button at the edge that opens it,
@@ -128,8 +131,10 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
   const resting = useRef(fromOpen)
   // The zone's left edge: 0 where the window's edge is its screen's.
   const [left, setLeft] = useState(() => edgeZoneLeft(readPlace()))
-  // The content row's top and height (CSS px): the zone and line stay in it.
-  const [band, setBand] = useState<{ top: number; height: number } | null>(null)
+  // The content row's top and height (CSS px): the zone and handle stay in
+  // it. `desktop`: the row is Desktop mode's, where the line takes the
+  // window's whole height.
+  const [band, setBand] = useState<{ top: number; height: number; desktop: boolean } | null>(null)
   // A press that started in the panel is under way (a drag of it).
   const pressInPanel = useRef(false)
   // The last press was a mouse's (or a trackpad's).
@@ -155,11 +160,12 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
     if (!slot) return
     const row = slot.parentElement
     const area = (row && Array.from(row.children).find((el) => el.hasAttribute('data-call-tile-area'))) ?? slot
+    const desktop = !!row?.hasAttribute('data-desktop-shell')
     const measure = (): void => {
       const b = cssBox(area, true)
       setBand((cur) => {
-        const next = b && b.bottom - b.top > 0 ? { top: b.top, height: b.bottom - b.top } : null
-        return cur && next && cur.top === next.top && cur.height === next.height ? cur : next
+        const next = b && b.bottom - b.top > 0 ? { top: b.top, height: b.bottom - b.top, desktop } : null
+        return cur && next && cur.top === next.top && cur.height === next.height && cur.desktop === next.desktop ? cur : next
       })
     }
     measure()
@@ -323,9 +329,12 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
 
   useBrowserOverlay({ active: mounted, ref: boxRef, kind: 'popover', watch: width })
 
-  // Only a measured band narrows the zone, line and handle; unmeasured they
-  // keep their CSS place (the window's full height), never a height of 0.
+  // Only a measured band narrows the zone and handle; unmeasured they keep
+  // their CSS place (the window's full height), never a height of 0. The
+  // line starts under the top bar and runs to the window's bottom; in
+  // Desktop mode it is the window's whole height (its CSS place).
   const rowBox = band ? { top: band.top, height: band.height, bottom: 'auto' } : undefined
+  const lineBox = band && !band.desktop ? { top: band.top } : undefined
   const handleTop = band ? { top: band.top + band.height / 2 } : undefined
   return (
     <>
@@ -334,7 +343,7 @@ function EdgePeekLive({ width: savedWidth, view, children, fromOpen = false, pin
           off what spills out of it) would clip once its slot has a layer of
           its own. Gone with the peek (Settings, Zen, Overview, slid out). */}
       {names && !mounted && typeof document !== 'undefined'
-        ? createPortal(<span aria-hidden="true" data-edge-peek-line="" style={{ ...rowBox, zIndex: EDGE_PEEK_Z }} />, document.body)
+        ? createPortal(<span aria-hidden="true" data-edge-peek-line="" style={{ ...lineBox, zIndex: EDGE_PEEK_Z }} />, document.body)
         : null}
       <div
         ref={zoneRef}

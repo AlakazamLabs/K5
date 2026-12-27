@@ -57,13 +57,14 @@ export async function edgeLineBundle(): Promise<string> {
       if (kind === 'will-change') return h('div', { style: { width: '400px', height: '300px', willChange: 'transform', background: 'black' } })
       return null
     }
-    window.mountLine = ({ inset, neighbour }) => {
+    window.mountLine = ({ inset, neighbour, desktop, bottomBar }) => {
       createRoot(document.getElementById('root')).render(
         h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', padding: inset + 'px', boxSizing: 'border-box', background: 'black' } },
           h('div', { style: { height: '38px', flex: 'none' } }),
-          h('div', { 'data-rail-hidden': '', style: { position: 'relative', display: 'flex', flex: '1', minHeight: 0, overflow: 'hidden', background: 'black' } },
+          h('div', { 'data-rail-hidden': '', 'data-desktop-shell': desktop ? '' : undefined, style: { position: 'relative', display: 'flex', flex: '1', minHeight: 0, overflow: 'hidden', background: 'black' } },
             h(EdgePeek, { width: 260 }, h('div', null, 'sidebar')),
-            h('div', { 'data-call-tile-area': '', style: { flex: '1', minWidth: '0', position: 'relative' } }, h(Neighbour, { kind: neighbour })))))
+            h('div', { 'data-call-tile-area': '', style: { flex: '1', minWidth: '0', position: 'relative' } }, h(Neighbour, { kind: neighbour }))),
+          bottomBar ? h('button', { 'data-bottom-bar': '', style: { height: '40px', flex: 'none', background: 'black', border: 0 } }) : null))
     }
   `
   const out = await build({
@@ -97,6 +98,17 @@ async function orangeAtEdge(page: Page): Promise<{ orange: number; seen: number 
   return { orange, seen }
 }
 
+/** Is the window's edge (x 1) orange at each of these rows? */
+async function orangeRows(page: Page, ys: number[]): Promise<boolean[]> {
+  const png = PNG.sync.read(await page.screenshot())
+  const k = png.width / (page.viewportSize()?.width ?? png.width)
+  return ys.map((y) => {
+    const i = (Math.round(y * k) * png.width + Math.round(1 * k)) * 4
+    const [r, g, b] = [png.data[i], png.data[i + 1], png.data[i + 2]]
+    return r > 200 && g > 120 && g < 200 && b < 60
+  })
+}
+
 export function edgeLineSuite(engine: 'chromium' | 'webkit'): void {
   describe(`the hidden sidebar's needs-you line, as pixels (${engine})`, () => {
     let browser: Browser
@@ -124,6 +136,30 @@ export function edgeLineSuite(engine: 'chromium' | 'webkit'): void {
           expect(await page.evaluate(() => [document.querySelector('[data-edge-peek-line]')!.parentElement === document.body, !!document.querySelector('[data-rail-hidden] [data-edge-peek-line]')])).toEqual([true, false])
           const { orange, seen } = await orangeAtEdge(page)
           expect(orange / seen, `${orange} of ${seen} pixels orange`).toBeGreaterThan(0.9)
+          await page.close()
+        })
+
+    const H = 640
+    for (const desktop of [true, false])
+      for (const inset of [8, 0])
+        it(`guard: ${desktop ? 'Desktop mode' : 'the usual window'}, window inset ${inset}px, a bottom bar: the line runs to the window's last row${desktop ? ', from its first' : ', from under the top bar'}; the zone keeps the room's band and the bar takes the pointer`, async () => {
+          const page = await (await browser.newContext({ viewport: { width: 1000, height: H } })).newPage()
+          await page.setContent(`<!doctype html><html><head><style>html,body,#root{height:100%;margin:0} ${EDGE_LINE_CSS}</style></head><body><div id="root"></div></body></html>`)
+          await page.addScriptTag({ content: script })
+          await page.evaluate((o) => (window as unknown as { mountLine: (o: unknown) => void }).mountLine(o), { inset, neighbour: 'none', desktop, bottomBar: true })
+          await page.waitForSelector('[data-edge-peek-line]')
+          await page.waitForTimeout(200)
+          const top = inset + 38
+          const rows = [0, Math.max(0, top - 4), top + 2, H / 2, H - inset - 20, H - 2, H - 1]
+          expect(await orangeRows(page, rows), JSON.stringify(rows)).toEqual([desktop, desktop, true, true, true, true, true])
+          // Only the line: the zone keeps the room's area's band, never over the bars.
+          const box = await page.evaluate(([x, y]) => {
+            const r = (s: string) => { const b = document.querySelector(s)!.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)] }
+            return { zone: r('[data-edge-peek-zone]'), area: r('[data-call-tile-area]'), atBar: document.elementFromPoint(x, y)?.hasAttribute('data-bottom-bar') ?? false }
+          }, [inset + 1, H - inset - 20])
+          expect(box.zone).toEqual(box.area)
+          // The line over the bar's edge takes no pointer.
+          expect(box.atBar).toBe(true)
           await page.close()
         })
   })

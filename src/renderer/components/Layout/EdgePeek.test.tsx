@@ -108,11 +108,11 @@ function Edge(): React.JSX.Element {
   return <GapEdge column="[data-nav-tile]" side="right" onMouseDown={() => {}} />
 }
 
-function Peek(): React.JSX.Element {
+function Peek({ desktop = false }: { desktop?: boolean }): React.JSX.Element {
   // Layout's row gives a gap layer to the resize edges.
   const [layer, setLayer] = useState<HTMLDivElement | null>(null)
   return (
-    <div>
+    <div data-desktop-shell={desktop ? '' : undefined}>
       <GapEdgeLayer value={layer}>
         <EdgePeek width={260}>
           <button type="button" data-project-id="p2">website</button>
@@ -127,8 +127,8 @@ function Peek(): React.JSX.Element {
   )
 }
 
-function peek(): ReturnType<typeof render> {
-  return render(<Peek />)
+function peek(desktop = false): ReturnType<typeof render> {
+  return render(<Peek desktop={desktop} />)
 }
 
 function extra(tag = 'div'): HTMLElement {
@@ -251,7 +251,7 @@ describe('EdgePeek: opening', () => {
     expect(box()).not.toBeNull()
   })
 
-  it("guard: the zone and its line keep to the room's area, never over the top or bottom bar or the window buttons' strip", () => {
+  it("guard: the zone keeps to the room's area, never over the top or bottom bar or the window buttons' strip; the line starts there and runs to the window's bottom", () => {
     names.value = 'website'
     // The slot runs from the top (Desktop mode: under the buttons' strip
     // too); the room's area starts under the strip.
@@ -262,7 +262,8 @@ describe('EdgePeek: opening', () => {
     expect(zone()?.style.height).toBe('700px')
     const line = document.querySelector('[data-edge-peek-line]') as HTMLElement
     expect(line.style.top).toBe('38px')
-    expect(line.style.height).toBe('700px')
+    // Its bottom is its stylesheet's: the window's (edge-peek.css).
+    expect([line.style.height, line.style.bottom]).toEqual(['', ''])
     // Resting on the top bar's left end: nothing.
     move(300, { y: 10 })
     move(4, { y: 10 })
@@ -273,6 +274,17 @@ describe('EdgePeek: opening', () => {
     move(4, { y: 400 })
     wait(EDGE_DWELL_MS)
     expect(box()).not.toBeNull()
+  })
+
+  it("guard: Desktop mode: the line is the window's whole height, the zone keeps the room's area", () => {
+    names.value = 'website'
+    boxes.slot = { left: 0, top: 0, width: 0, height: 760 }
+    boxes.area = { left: 0, top: 38, width: 900, height: 700 }
+    peek(true)
+    expect([zone()?.style.top, zone()?.style.height]).toEqual(['38px', '700px'])
+    const line = document.querySelector('[data-edge-peek-line]') as HTMLElement
+    // Top and bottom are its stylesheet's: the window's (edge-peek.css).
+    expect([line.style.top, line.style.height, line.style.bottom]).toEqual(['', '', ''])
   })
 
   it('guard: the line lies on the page itself, inside nothing that cuts off what spills out of it (the room\'s row starts at the window inset)', () => {

@@ -25,7 +25,9 @@
 }
 
 /* Somebody needs you: a thin steady line at the window's very edge, the
-   needs-you colour (globals.css), no pulse. As tall as the zone. Drawn on
+   needs-you colour (globals.css), no pulse. From under the top bar (inline,
+   from EdgePeek) to the window's bottom; in Desktop mode the window's whole
+   height. It takes no pointer: the bottom bar under it stays clickable. Drawn on
    the page's body (EdgePeek.tsx), never inside the room's row, which starts
    at the window inset and cuts off what spills out of it. */
 [data-edge-peek-line] {
