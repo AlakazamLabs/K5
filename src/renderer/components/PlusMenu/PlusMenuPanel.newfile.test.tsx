@@ -606,3 +606,34 @@ describe('the New file column: a pick goes on after the panel closes', () => {
     })
   })
 })
+
+describe('the + panel with no folder open', () => {
+  for (const cwd of ['', '~']) {
+    it(`guard: folder ${JSON.stringify(cwd)}: the panel opens with its agents and apps, and a new document says there’s no folder, sending nothing`, async () => {
+      usePresetsStore.setState({ presets: [{ id: 'claude', label: 'Claude', command: 'claude', icon: null, enabled: 1, sortOrder: 0, isBuiltIn: 1, createdAt: 1 }] })
+      renderInPrimaryRoom(<TabBar cwd={cwd} groupIndex={0} />)
+      await open()
+      expect(panel()).not.toBeNull()
+      expect(row('preset:claude')).not.toBeNull()
+      expect(row('terminal')).not.toBeNull()
+      await act(async () => {
+        fireEvent.click(row('new:markdown')!)
+      })
+      expect((await screen.findByRole('alert')).textContent).toBe('Couldn’t make a new document: there’s no folder open to put it in.')
+      expect(h.posts).toEqual([])
+      expect(panel()).not.toBeNull()
+    })
+  }
+
+  it('guard: a room with no workspace: the panel opens, and a pick still answers', async () => {
+    act(() => useTabsStore.setState({ activeProjectId: null, activeWorkspaceId: null } as never))
+    renderInPrimaryRoom(<TabBar cwd="~" groupIndex={0} />)
+    await open()
+    expect(row('terminal')).not.toBeNull()
+    await act(async () => {
+      fireEvent.click(row('new:plain')!)
+    })
+    expect((await screen.findByRole('alert')).textContent).toBe('Couldn’t make a new text file: there’s no folder open to put it in.')
+    expect(h.posts).toEqual([])
+  })
+})

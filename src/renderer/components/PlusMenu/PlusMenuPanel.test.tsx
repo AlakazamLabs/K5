@@ -352,3 +352,16 @@ describe('the + panel: room', () => {
     expect(panel()!.style.maxWidth).toBe('384px')
   })
 })
+
+describe('what the panel reads of its room', () => {
+  it('guard: the whole room only goes on to what makes files, opens tabs and asks git; the panel reads it as PanelRoom', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const src = readFileSync(resolve(__dirname, 'PlusMenuPanel.tsx'), 'utf8')
+    const uses = src.match(/\bpassOn\b[^\n]*/g) ?? []
+    const allowed = [/^passOn,$/, /^passOn$/, /^passOn\.scope, target\.cwd\)/, /^passOn, target, close\)/, /^passOn, id, target,/, /^passOn, target\.cwd\]\)/, /^passOn, target, gates\.canSandbox\]/]
+    const stray = uses.filter((u) => !allowed.some((re) => re.test(u)))
+    expect(stray).toEqual([])
+    expect(src).toContain('const room: PanelRoom = passOn')
+  })
+})

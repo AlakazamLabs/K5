@@ -144,7 +144,7 @@ describe('<html data-plain-corners> is there before anything is drawn', () => {
   const read = (f: string): string => readFileSync(join(repo, 'src/renderer', f), 'utf8')
   const sources = (dir = join(repo, 'src/renderer')): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-      e.isDirectory() ? (/^(node_modules|public|zen-lib|test-utils)$/.test(e.name) ? [] : sources(join(dir, e.name))) : /\.(tsx?|css|html)$/.test(e.name) && !/\.(test|wktest)\.|\.generated\./.test(e.name) ? [join(dir, e.name)] : [],
+      e.isDirectory() ? (/^(node_modules|public|zen-lib|test-utils)$/.test(e.name) ? [] : sources(join(dir, e.name))) : /\.(tsx?|css|html)$/.test(e.name) && !/\.(test|wktest|checks)\.|\.generated\./.test(e.name) ? [join(dir, e.name)] : [],
     )
   const having = (re: RegExp): string[] => sources().filter((f) => re.test(readFileSync(f, 'utf8'))).map((f) => f.slice(join(repo, 'src/renderer').length + 1)).sort()
 

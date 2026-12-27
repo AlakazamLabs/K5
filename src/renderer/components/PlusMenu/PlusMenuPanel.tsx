@@ -61,6 +61,15 @@ const GAP = 4
 const PANEL_CLASS =
   'bg-[var(--color-bg)] border border-[var(--color-border)] [box-shadow:var(--shadow-3)] [font-family:var(--font-ui)] flex flex-col min-h-0'
 
+/** What the panel itself reads of its room: its server's connection and its
+ *  workspace, and its tabs to hear a move. The panel reads it through this
+ *  type only; the whole room goes on, untouched, to what makes files and
+ *  opens tabs (`useNewFiles`, `runPlusPick`) and to the git probe. */
+export type PanelRoom = Pick<Room, 'roomId'> & {
+  scope: Pick<Room['scope'], 'connectionKey'>
+  tabs: Pick<Room['tabs'], 'subscribe'>
+}
+
 export interface PlusMenuPanelProps {
   /** The panel's own id, for the +'s `aria-controls`. */
   id?: string
@@ -252,7 +261,7 @@ function stop(e: React.SyntheticEvent): void {
 
 export function PlusMenuPanel({
   id,
-  room,
+  room: passOn,
   anchor,
   target,
   presets,
@@ -264,12 +273,13 @@ export function PlusMenuPanel({
   prefer = 'down',
   onClose,
 }: PlusMenuPanelProps): React.JSX.Element | null {
+  const room: PanelRoom = passOn
   const uid = useId().replace(/[^A-Za-z0-9_-]/g, '')
   const searchRef = useRef<HTMLInputElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const [query, setQuery] = useState('')
   const [optionHeld, setOptionHeld] = useState(altAtOpen)
-  const [changes, setChanges] = useState<ChangesMenuState>(() => cachedChangesMenuState(room.scope, target.cwd) ?? 'checking')
+  const [changes, setChanges] = useState<ChangesMenuState>(() => cachedChangesMenuState(passOn.scope, target.cwd) ?? 'checking')
   const [space, setSpace] = useState(() => roomFor(anchor))
   /** The size it opened with, held while typing, making or failing, so the
    *  panel and its search field stay still; let go when the window resizes
@@ -311,7 +321,7 @@ export function PlusMenuPanel({
   // git on the room's server and repaint in place if it moved.
   useEffect(() => {
     let live = true
-    probeChangesMenuState(room.scope, target.cwd).then(
+    probeChangesMenuState(passOn.scope, target.cwd).then(
       (state) => {
         if (live) setChanges(state)
       },
@@ -324,7 +334,7 @@ export function PlusMenuPanel({
     return () => {
       live = false
     }
-  }, [room, target.cwd])
+  }, [passOn, target.cwd])
 
   // Option held, live while open: presets then say "open in sandbox".
   useEffect(() => {
@@ -379,7 +389,7 @@ export function PlusMenuPanel({
     searchRef.current?.focus({ preventScroll: true })
   }, [])
 
-  const files = useNewFiles(room, target, close)
+  const files = useNewFiles(passOn, target, close)
   const sandboxHint = optionHeld && gates.canSandbox
   const columns = useMemo<PlusColumn[]>(
     () =>
@@ -464,10 +474,10 @@ export function PlusMenuPanel({
         return
       }
       close()
-      void runPlusPick(room, id, target, { sandbox: alt && gates.canSandbox })
+      void runPlusPick(passOn, id, target, { sandbox: alt && gates.canSandbox })
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [columns, unfolded, files.make, close, room, target, gates.canSandbox],
+    [columns, unfolded, files.make, close, passOn, target, gates.canSandbox],
   )
 
   const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
