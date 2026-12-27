@@ -19,41 +19,40 @@
 //     the same words as an error toast. If the window has gone to another
 //     workspace or server by then, no tab opens and a toast says where the
 //     file is.
-//   - The server, the workspace and the folder are the ones at the press,
-//     also for a pick that waits.
+//   - The server, the workspace and the folder are the ones at the press
+//     (the one press of this opening, lib/press.ts), also for a pick that
+//     waits: every read and write goes to the press's server, and once the
+//     press says something changed (the window went to another server,
+//     sign-in or workspace, or the room closed) nothing more is asked and
+//     the maker stops with the sentence for it.
 //   - A kind that can be shown only while its core is on (no other editor
 //     here): no row on a server without the cores, or without that core.
 //     Core off: the row is greyed but pickable and a pick makes nothing; it
-//     says the core is off, with "Turn on in Settings" for an owner or admin.
-//     Cores still loading: the pick waits for them (busy). Cores couldn't
-//     be read: made, as any other kind.
+//     says the core is off, with "Turn on in Settings" for an owner or admin
+//     of the window's own server (another server's: where to turn it on).
+//     Cores still loading: the pick waits for them (busy); they come back
+//     without that core: the row stays while it says so. Cores couldn't be
+//     read: made, as any other kind. A room that writes no files never asks
+//     for the cores.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Room } from '@/stores/room'
-import { reportedSupports, scopeMayWrite } from '@/kessel/server-scope'
-import { isWebClient } from '@/lib/is-web'
-import { DOC_KINDS, coreOffLine, docKind, opensMultiplayer, type DocKind } from '@/lib/doc-kinds'
+import { scopeMayWrite, type ServerScope } from '@/kessel/server-scope'
+import { DOC_KINDS, coreMissingLine, coreOffLine, docKind, opensMultiplayer, type DocKind } from '@/lib/doc-kinds'
 import { fetchDocCores, type DocCores } from '@/components/Settings/sections/multiplayer-cores-api'
-import { makeBlankFile, pinPress, type BlankFileTarget, type Press } from '@/lib/blank-file'
+import { makeBlankFile } from '@/lib/blank-file'
+import type { Press } from '@/lib/press'
 import { untitledNamesInUse } from '@/lib/untitled-file'
 import { useToastStore } from '@/stores/toast'
 import { useDocCoreSwitches } from '@/components/Settings/sections/useDocCoreSwitches'
 import type { PlusEntry, PlusMenuInput } from './plus-menu-model'
-import type { PlusTarget } from './plus-menu-actions'
+import { kindAvailable } from './kind-available'
 
-/** Can a blank file of `kind` be made in this room? */
-export function kindAvailable(room: Room, kind: DocKind): boolean {
-  const make = kind.make
-  if (!make || !room.scope.serverSupports('untitled-files')) return false
-  if ('board' in make) return !isWebClient() && reportedSupports(room.scope.hostKey, 'board-file-v1') && scopeMayWrite(room.scope, 'board/file/create')
-  if (!scopeMayWrite(room.scope, 'fs/untitled-name')) return false
-  if ('binaryTemplate' in make) return scopeMayWrite(room.scope, 'fs/upload-binary')
-  return scopeMayWrite(room.scope, 'fs/create-untitled')
-}
+export { kindAvailable }
 
-/** Does this room write files at all? */
-export function roomWritesFiles(room: Room): boolean {
-  return !room.readOnly && room.scope.serverSupports('untitled-files') && scopeMayWrite(room.scope, 'fs/create-untitled')
+/** Does this room write files at all, on this server? */
+export function roomWritesFiles(on: { scope: ServerScope; readOnly: boolean }): boolean {
+  return !on.readOnly && on.scope.serverSupports('untitled-files') && scopeMayWrite(on.scope, 'fs/create-untitled')
 }
 
 export interface NewFiles {
@@ -70,25 +69,44 @@ export interface NewFiles {
    *  opens that one) and a person who may change its switches. */
   settingsOffered: boolean
   make(entry: PlusEntry): Promise<void>
+  /** The failed pick again, with the same press: made, or (something changed
+   *  since) the sentence for what changed. Nothing without a failure. */
+  retry(): Promise<void>
 }
 
 /** A kind's core on this server: on, off, not known yet, or couldn't be read.
  *  A kind that doesn't need its core is always `on`. */
 export type CoreState = 'on' | 'off' | 'missing' | 'unknown' | 'unread'
 
-export function coreStateOf(kind: DocKind, cores: DocCores | null, loadFailed: boolean): CoreState {
+export function coreStateOf(kind: DocKind, cores: DocCores | null, loadFailed: boolean, opts: { typesGate?: boolean } = {}): CoreState {
   if (!kind.needsCore) return 'on'
   if (!cores) return loadFailed ? 'unread' : 'unknown'
   const core = cores.cores.find((c) => c.id === kind.fileType.core)
   if (!core) return 'missing'
-  return core.on ? 'on' : 'off'
+  if (!core.on) return 'off'
+  // On a server where a type that's off is off for everyone: its own switch too.
+  if (opts.typesGate) {
+    const type = core.types?.find((t) => t.id === kind.fileType.type)
+    if (type && !type.on) return 'off'
+  }
+  return 'on'
 }
 
-/** A pick: its row, its kind, and where it goes, all as at the press. */
+/** A pick: its row, its kind, and the opening's press (where it goes). */
 interface PlusPick {
   entry: PlusEntry
   kind: DocKind
-  where: BlankFileTarget & { press: Press }
+  press: Press
+}
+
+function takenIn(room: Room): string[] {
+  const { tabs, extraGroups } = room.tabs.getState()
+  return untitledNamesInUse([...tabs, ...extraGroups.flatMap((g) => g.tabs)])
+}
+
+/** Make it for the press (the maker checks the press before each request). */
+function makeFor(room: Room, pick: PlusPick): ReturnType<typeof makeBlankFile> {
+  return makeBlankFile(room, pick.kind, { press: pick.press, taken: takenIn(room), extension: pick.entry.make?.extension })
 }
 
 /** Say what a finished pick did once the panel is gone: a made file's note,
@@ -102,59 +120,78 @@ function toastOutcome(out: Awaited<ReturnType<typeof makeBlankFile>>): void {
 /** A pick that was waiting for the cores when the panel closed: it goes on
  *  without the panel. It reads the cores itself; on, the file is made and
  *  opened as any; off, the off sentence comes as a toast and nothing is made. */
-async function finishAfterClose(room: Room, pick: PlusPick): Promise<void> {
+async function finishAfterClose(room: Room, pick: PlusPick, elsewhere: string | undefined): Promise<void> {
+  // Something changed already: ask nothing; the maker says what stopped it.
+  if (pick.press.gone()) return toastOutcome(await makeFor(room, pick))
   let cores: DocCores | null = null
   let failed = false
   try {
-    cores = await fetchDocCores(room.scope)
+    cores = await fetchDocCores(pick.press.scope)
   } catch {
     failed = true
   }
-  const state = pick.where.press.gone() ? 'on' : coreStateOf(pick.kind, cores, failed)
-  if (state === 'off' || state === 'missing') {
-    useToastStore.getState().addToast(coreOffLine(pick.kind, cores?.canChange === true), 'info')
+  // Changed during the read (also there and back): these cores may not be
+  // the press's server's as it is now; the maker stops.
+  const state = pick.press.gone() ? 'on' : coreStateOf(pick.kind, cores, failed, { typesGate: pick.press.scope.serverSupports('docs-core-types-gate-v1') })
+  if (state === 'missing') return void useToastStore.getState().addToast(coreMissingLine(pick.kind), 'info')
+  if (state === 'off') {
+    useToastStore.getState().addToast(coreOffLine(pick.kind, cores?.canChange === true, { elsewhere }), 'info')
     return
   }
-  const { tabs, extraGroups } = room.tabs.getState()
-  const taken = untitledNamesInUse([...tabs, ...extraGroups.flatMap((g) => g.tabs)])
-  toastOutcome(await makeBlankFile(room, pick.kind, { ...pick.where, taken, extension: pick.entry.make?.extension }))
+  toastOutcome(await makeFor(room, pick))
 }
 
-export function useNewFiles(room: Room, target: PlusTarget, onMade: () => void, kinds: readonly DocKind[] = DOC_KINDS): NewFiles {
-  const coresOn = room.scope.serverSupports('docs-cores-v1')
-  const typesFeature = room.scope.serverSupports('docs-core-types-v1')
-  const { data, loadError } = useDocCoreSwitches(room.scope, { enabled: coresOn })
+/** The New file column for the opening `press`: what it reads and makes is
+ *  on the press's server; the room is only where its tabs are. */
+export function useNewFiles(room: Room, press: Press, onMade: () => void, kinds: readonly DocKind[] = DOC_KINDS): NewFiles {
+  const scope = press.scope
+  const coresOn = scope.serverSupports('docs-cores-v1')
+  const typesFeature = scope.serverSupports('docs-core-types-v1')
+  const typesGate = scope.serverSupports('docs-core-types-gate-v1')
+  const writes = roomWritesFiles({ scope, readOnly: room.readOnly })
+  // Read on the press's server; hear its switches change where its events
+  // come: the room's own scope (the window's server's come to the window's).
+  const { data, loadError } = useDocCoreSwitches(scope, { enabled: coresOn && writes, listenOn: room.scope })
   const loadFailed = loadError !== null && loadError !== undefined
-  const writes = roomWritesFiles(room)
+  const [notice, setNotice] = useState<NewFiles['notice']>(null)
   const available = useMemo(
     () =>
       writes
-        ? kinds.filter((k) => kindAvailable(room, k) && (!k.needsCore || (coresOn && coreStateOf(k, data, loadFailed) !== 'missing')))
+        ? kinds.filter(
+            (k) =>
+              kindAvailable({ scope }, k) &&
+              // No editor for it here: no row, but one that just said so stays while it says it.
+              (!k.needsCore || (coresOn && (coreStateOf(k, data, loadFailed, { typesGate }) !== 'missing' || notice?.id === `new:${k.id}`))),
+          )
         : [],
-    [writes, kinds, room, coresOn, data, loadFailed],
+    [writes, kinds, scope, coresOn, data, loadFailed, notice, typesGate],
   )
   const canChange = data?.canChange === true
   // Settings opens the window's own server: offer it only for that one.
-  const settingsOffered = canChange && room.isPrimary === true
+  const settingsHere = room.isPrimary === true
+  const settingsOffered = canChange && settingsHere
+  /** The server's name for the off line, when Settings here doesn't open it. */
+  const elsewhere = settingsHere ? undefined : press.label
   const newFiles = useMemo<PlusMenuInput['newFiles']>(
     () =>
       writes
         ? {
             kinds: available,
             multiplayer: (k: DocKind) => opensMultiplayer(k, coresOn ? data : null, typesFeature),
-            coreOff: (k: DocKind) => (coreStateOf(k, data, loadFailed) === 'off' ? coreOffLine(k, canChange) : null),
+            coreOff: (k: DocKind) => (coreStateOf(k, data, loadFailed, { typesGate }) === 'off' ? coreOffLine(k, canChange, { elsewhere }) : null),
           }
         : null,
-    [writes, available, coresOn, data, typesFeature, loadFailed, canChange],
+    [writes, available, coresOn, data, typesFeature, typesGate, loadFailed, canChange, elsewhere],
   )
   const [busy, setBusy] = useState<string | null>(null)
   const busyRef = useRef(false)
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null)
-  const [notice, setNotice] = useState<NewFiles['notice']>(null)
+  /** The row whose file couldn't be made, for "Try again". */
+  const failedPick = useRef<PlusEntry | null>(null)
   /** A pick waiting for the cores, made (or told) once they're known. */
   const waiting = useRef<PlusPick | null>(null)
-  const latest = useRef({ data, loadFailed, canChange, settingsOffered })
-  latest.current = { data, loadFailed, canChange, settingsOffered }
+  const latest = useRef({ data, loadFailed, canChange, settingsOffered, elsewhere, typesGate })
+  latest.current = { data, loadFailed, canChange, settingsOffered, elsewhere, typesGate }
   const shown = useRef(true)
   useEffect(() => {
     shown.current = true
@@ -163,17 +200,17 @@ export function useNewFiles(room: Room, target: PlusTarget, onMade: () => void, 
       // Closed while a pick waited for the cores: it goes on without the panel.
       const pick = waiting.current
       waiting.current = null
-      if (pick) void finishAfterClose(room, pick)
+      if (pick) void finishAfterClose(room, pick, latest.current.elsewhere)
     }
   }, [room])
 
   /** Make it, or say its core is off; wait for the cores while they're unknown. */
   const go = useCallback(
     async (pick: PlusPick) => {
-      const { entry, kind, where } = pick
-      const { data: cores, loadFailed: failed, canChange: may, settingsOffered: offered } = latest.current
+      const { entry, kind, press: at } = pick
+      const { data: cores, loadFailed: failed, canChange: may, settingsOffered: offered, elsewhere: away, typesGate: gate } = latest.current
       // Elsewhere by now: these cores aren't that server's, and the maker stops.
-      const state = where.press.gone() ? 'on' : coreStateOf(kind, cores, failed)
+      const state = at.gone() ? 'on' : coreStateOf(kind, cores, failed, { typesGate: gate })
       if (state === 'unknown') {
         waiting.current = pick
         return
@@ -182,17 +219,19 @@ export function useNewFiles(room: Room, target: PlusTarget, onMade: () => void, 
       if (state === 'off' || state === 'missing') {
         busyRef.current = false
         setBusy(null)
-        setNotice({ id: entry.id, message: coreOffLine(kind, may), canTurnOn: offered })
+        if (state === 'missing') setNotice({ id: entry.id, message: coreMissingLine(kind), canTurnOn: false })
+        else setNotice({ id: entry.id, message: coreOffLine(kind, may, { elsewhere: away }), canTurnOn: offered })
         return
       }
       try {
-        const { tabs, extraGroups } = room.tabs.getState()
-        const taken = untitledNamesInUse([...tabs, ...extraGroups.flatMap((g) => g.tabs)])
-        const out = await makeBlankFile(room, kind, { ...where, taken, extension: entry.make?.extension })
+        const out = await makeFor(room, pick)
         if (out.ok) {
           if (out.told) useToastStore.getState().addToast(out.told, 'info')
           if (shown.current) onMade()
-        } else if (shown.current) setFailure({ id: entry.id, message: out.message })
+        } else if (shown.current) {
+          failedPick.current = entry
+          setFailure({ id: entry.id, message: out.message })
+        }
         // The panel is gone: nobody would see the line beside the row.
         else toastOutcome(out)
       } finally {
@@ -211,9 +250,9 @@ export function useNewFiles(room: Room, target: PlusTarget, onMade: () => void, 
       setBusy(entry.id)
       setFailure(null)
       setNotice(null)
-      await go({ entry, kind, where: { dir: target.cwd, group: target.group, press: pinPress(room) } })
+      await go({ entry, kind, press })
     },
-    [kinds, go, room, target],
+    [kinds, go, press],
   )
 
   // The cores came in (or couldn't be read): a pick that waited goes on.
@@ -221,5 +260,10 @@ export function useNewFiles(room: Room, target: PlusTarget, onMade: () => void, 
     if (waiting.current && (data || loadFailed)) void go(waiting.current)
   }, [data, loadFailed, go])
 
-  return { newFiles, busy, failure, notice, settingsOffered, make }
+  const retry = useCallback(async () => {
+    const entry = failedPick.current
+    if (entry) await make(entry)
+  }, [make])
+
+  return { newFiles, busy, failure, notice, settingsOffered, make, retry }
 }

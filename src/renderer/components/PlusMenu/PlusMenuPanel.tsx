@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Room } from '@/stores/room'
+import type { Press } from '@/lib/press'
 import type { AgentPreset } from '@/stores/presets'
 import { useAnchoredMenu, ANCHORED_MENU_MARGIN } from '@/hooks/useAnchoredMenu'
 import { boxScale, cssViewport } from '@/lib/app-zoom'
@@ -61,19 +62,25 @@ const GAP = 4
 const PANEL_CLASS =
   'bg-[var(--color-bg)] border border-[var(--color-border)] [box-shadow:var(--shadow-3)] [font-family:var(--font-ui)] flex flex-col min-h-0'
 
-/** What the panel itself reads of its room: its server's connection and its
- *  workspace, and its tabs to hear a move. The panel reads it through this
- *  type only; the whole room goes on, untouched, to what makes files and
- *  opens tabs (`useNewFiles`, `runPlusPick`) and to the git probe. */
-export type PanelRoom = Pick<Room, 'roomId'> & {
-  scope: Pick<Room['scope'], 'connectionKey'>
-  tabs: Pick<Room['tabs'], 'subscribe'>
-}
+/** What the panel itself reads of its room: nothing. The room goes on,
+ *  untouched, to what makes files and opens tabs (`useNewFiles`,
+ *  `runPlusPick`) and to the Changes row's git probe (what it shows, on the
+ *  room's server; the panel closes when that moves). Where it was pressed
+ *  is the opening's press. */
+export type PanelRoom = Pick<Room, never>
+
+/** What the panel itself reads of the opening's press: whether something
+ *  changed since (it closes then). The whole press goes on to what makes
+ *  files. */
+export type PanelPress = Pick<Press, 'gone' | 'onGone'>
 
 export interface PlusMenuPanelProps {
   /** The panel's own id, for the +'s `aria-controls`. */
   id?: string
   room: Room
+  /** The one press of this opening (taken at the click on +): every pick
+   *  goes where it was pressed. */
+  press: Press
   /** The + that opened it: the panel is placed against it and focus goes back to it. */
   anchor: HTMLElement
   target: PlusTarget
@@ -128,6 +135,7 @@ function Row({
   open,
   busy,
   indented,
+  keyed,
   onMark,
   onPick,
 }: {
@@ -141,12 +149,16 @@ function Row({
   busy?: boolean
   /** A type shown under its unfolded kind (never in results). */
   indented?: boolean
+  /** The mark came from the keyboard (arrows, or a letter typed: Enter takes
+   *  it): the marked row draws an edge of its own, not only its band. */
+  keyed?: boolean
   onMark(): void
   onPick(alt: boolean): void
 }): React.JSX.Element {
   const tip = useTip()
   const pickable = isPickable(entry) && !busy
   const greyed = !isPickable(entry) || entry.muted === true
+  const edged = marked && keyed === true && isPickable(entry)
   return (
     <button
       type="button"
@@ -167,13 +179,23 @@ function Row({
       // The marked row (keys or pointer): its muted words step up to
       // secondary on the band, as in the app's other menus.
       data-highlighted={marked ? '' : undefined}
+      // The keyboard's mark: an inner edge in the controls' edge colour (3:1),
+      // cut in Terminal as the app's cut controls are; no change of size.
+      data-plus-keyed={edged ? '' : undefined}
+      data-k2-chamfer={edged ? 'control' : undefined}
       className={cx(
         'no-drag flex w-full items-center gap-2 py-1.5 pr-3 text-left type-control whitespace-nowrap overflow-hidden transition-colors',
         indented ? 'pl-8' : 'pl-3',
-        greyed ? 'text-[var(--color-text-muted)] opacity-60' : 'text-[var(--color-text-secondary)]',
+        // One words colour per row, never two that fight in the stylesheet's order.
+        greyed
+          ? 'text-[var(--color-text-muted)] opacity-60'
+          : marked && isPickable(entry)
+            ? 'text-[var(--color-text-primary)]'
+            : 'text-[var(--color-text-secondary)]',
         pickable ? 'cursor-pointer' : 'cursor-default',
         // Busy keeps the mark: the row still says where you are.
-        marked && isPickable(entry) ? 'bg-[var(--color-overlay-soft-border)] text-[var(--color-text-primary)]' : null,
+        marked && isPickable(entry) ? 'bg-[var(--color-overlay-soft-border)]' : null,
+        edged ? '[box-shadow:inset_0_0_0_1px_var(--color-control-edge)] [border-color:var(--color-control-edge)]' : null,
       )}
       // Focus stays in the search field.
       onMouseDown={(e) => e.preventDefault()}
@@ -332,6 +354,7 @@ function stop(e: React.SyntheticEvent): void {
 export function PlusMenuPanel({
   id,
   room: passOn,
+  press: pressOn,
   anchor,
   target,
   presets,
@@ -343,7 +366,7 @@ export function PlusMenuPanel({
   prefer = 'down',
   onClose,
 }: PlusMenuPanelProps): React.JSX.Element | null {
-  const room: PanelRoom = passOn
+  const press: PanelPress = pressOn
   const uid = useId().replace(/[^A-Za-z0-9_-]/g, '')
   const searchRef = useRef<HTMLInputElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
@@ -384,15 +407,11 @@ export function PlusMenuPanel({
 
   useEffect(() => notePlusMenuOpen(close), [close])
 
-  // The room moved to another server or workspace while open: what it would
-  // make or open belongs to the old one, so it closes.
-  useEffect(() => {
-    const where = (): string => `${room.scope.connectionKey}|${room.roomId() ?? ''}`
-    const opened = where()
-    return room.tabs.subscribe(() => {
-      if (where() !== opened) close()
-    })
-  }, [room, close])
+  // Something changed since the press (another server, sign-in or
+  // workspace, or the room closed): what it would make or open belongs to
+  // the press, so it closes. A file being made goes on and says how it
+  // ended as a toast.
+  useEffect(() => press.onGone(() => close()), [press, close])
 
   // Changes is always listed; paint from the last answer at once, then ask
   // git on the room's server and repaint in place if it moved.
@@ -463,7 +482,7 @@ export function PlusMenuPanel({
     searchRef.current?.focus({ preventScroll: true })
   }, [])
 
-  const files = useNewFiles(passOn, target, close)
+  const files = useNewFiles(passOn, pressOn, close)
   const sandboxHint = optionHeld && gates.canSandbox
   const columns = useMemo<PlusColumn[]>(
     () =>
@@ -483,7 +502,19 @@ export function PlusMenuPanel({
   /** The kind with types unfolded now (one at a time). */
   const [unfolded, setUnfolded] = useState<string | null>(null)
   const searching = query.trim().length > 0
-  const results = useMemo(() => (searching ? searchPlus(columns, query) : []), [searching, columns, query])
+  /** The matches under the heading of the column each is from, so a result
+   *  says what it is (a kind under New file makes a new file, it isn't one
+   *  that exists). The group with the best match first, so Enter takes the best
+   *  match wherever it is (column order breaks a tie); inside one, best first. */
+  const groups = useMemo(() => {
+    const found = searching ? searchPlus(columns, query) : []
+    const rank = (id: string): number => found.findIndex((m) => m.entry.column === id)
+    return columns
+      .map((col) => ({ col, matches: found.filter((m) => m.entry.column === col.id) }))
+      .filter((g) => g.matches.length > 0)
+      .sort((a, b) => rank(a.col.id) - rank(b.col.id))
+  }, [searching, columns, query])
+  const results = useMemo(() => groups.flatMap((g) => g.matches), [groups])
   const shown = useMemo(() => columns.map((c) => ({ ...c, entries: visibleEntries(c.entries, unfolded) })), [columns, unfolded])
   const layout = useMemo(() => (searching ? [results.map((m) => m.entry)] : shown.map((c) => c.entries)), [searching, results, shown])
   // Something goes on: the resting size is held as a floor (see `held`).
@@ -547,6 +578,8 @@ export function PlusMenuPanel({
   const entryById = (id: string | null): PlusEntry | undefined => (id ? columns.flatMap((c) => c.entries).find((e) => e.id === id) : undefined)
 
   const [marked, setMarked] = useState<string | null>(() => initialMark(columns))
+  /** The mark was last moved by the keyboard (the pointer takes it back). */
+  const [keyed, setKeyed] = useState(false)
   // Typing marks the first match; clearing marks the default again.
   useEffect(() => {
     if (searching) setMarked(results.find((m) => isPickable(m.entry))?.entry.id ?? null)
@@ -555,19 +588,23 @@ export function PlusMenuPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query])
 
-  // A search, or the mark leaving the New file column, folds Code again.
-  useEffect(() => {
-    if (searching) setUnfolded(null)
-  }, [searching])
+  // The mark leaving the New file column folds Code again. A search does too:
+  // while it lasts nothing is unfolded on screen, and clearing it marks the
+  // first row, which is never in the New file column.
   useEffect(() => {
     if (unfolded && entryById(marked)?.column !== 'files') setUnfolded(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [marked])
 
-  // The list moved under a search (Changes answered): keep the mark on a row that's there.
+  // The list moved (Changes answered under a search, a row left when the
+  // cores came in): keep the mark on a row that's there.
+  // Also when nothing was marked yet, or the marked row can't be picked now.
   useEffect(() => {
-    if (searching && marked && !results.some((m) => m.entry.id === marked)) setMarked(results.find((m) => isPickable(m.entry))?.entry.id ?? null)
-  }, [searching, results, marked])
+    const here = marked ? layout.flat().find((e) => e.id === marked) : undefined
+    if (here && isPickable(here)) return
+    const next = searching ? (results.find((m) => isPickable(m.entry))?.entry.id ?? null) : initialMark(columns)
+    if (next !== marked) setMarked(next)
+  }, [searching, results, marked, layout, columns])
 
   const rowId = (id: string): string => `${uid}-row-${id.replace(/[^A-Za-z0-9_-]/g, '_')}`
 
@@ -592,8 +629,9 @@ export function PlusMenuPanel({
 
   const pick = useCallback(
     (id: string, alt: boolean) => {
-      // A second click or Enter as it closes acts no more.
-      if (closed.current) return
+      // A second click or Enter as it closes acts no more; nor while a file
+      // is being made (one opening, one action). Esc still closes it.
+      if (closed.current || files.busy !== null) return
       const entry = columns.flatMap((c) => c.entries).find((e) => e.id === id)
       if (entry?.unfolds) {
         if (unfolded === id) fold()
@@ -606,13 +644,15 @@ export function PlusMenuPanel({
         return
       }
       close()
-      void runPlusPick(passOn, id, target, { sandbox: alt && gates.canSandbox })
+      if (press.gone()) return
+      void runPlusPick(passOn, id, target, { sandbox: alt && gates.canSandbox, press: pressOn })
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [columns, unfolded, files.make, close, passOn, target, gates.canSandbox],
+    [columns, unfolded, files.make, files.busy, close, passOn, press, target, gates.canSandbox],
   )
 
   const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') setKeyed(true)
     const here = entryById(marked)
     if (!searching && e.key === 'ArrowRight' && here?.unfolds && unfolded !== here.id) {
       e.preventDefault()
@@ -624,12 +664,8 @@ export function PlusMenuPanel({
       fold()
       return
     }
-    // One column (a narrow window): ↓ goes on into the next group, and ←/→
-    // only unfold and fold (above).
-    if (!wide && !searching && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-      e.preventDefault()
-      return
-    }
+    // One column (a narrow window): its keys are one list, so ↓ goes on into
+    // the next group and ←/→ (besides unfolding and folding, above) move nothing.
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !searching)) {
       e.preventDefault()
       const keys = wide ? layout : [layout.flat()]
@@ -684,6 +720,22 @@ export function PlusMenuPanel({
   const tip = useTip()
   const maxWidth = space.width - 2 * ANCHORED_MENU_MARGIN
 
+  /** Try the failed file again. The button goes while it runs: focus goes
+   *  back to the search field first, so Esc and the arrows still work. */
+  const retry = (): void => {
+    searchRef.current?.focus({ preventScroll: true })
+    void files.retry()
+  }
+  const turnOn = (): void => {
+    close()
+    void openSettingsPage('multiplayer')
+  }
+  /** The keyboard's and a screen reader's own buttons for a line's next step:
+   *  after the list (a list holds only options), seen only while focused. */
+  // The after-list buttons: as wide as their words, at the text's left edge,
+  // clear of the columns' lines and the foot line (the ring sits 2px out).
+  const OUT = 'sr-only focus:not-sr-only self-start w-fit focus:mx-3 focus:mt-1.5 focus:mb-1.5 k2-focus no-drag type-hint underline decoration-dotted underline-offset-2 text-[var(--color-text-secondary)]'
+
   const renderRow = (entry: PlusEntry, via: string | null, inColumn: boolean): React.JSX.Element => (
     <div key={entry.id}>
       {entry.groupStart ? <div aria-hidden="true" data-menu-separator="" className="my-1 border-t border-[var(--k2-menu-separator,var(--color-border))]" /> : null}
@@ -700,29 +752,47 @@ export function PlusMenuPanel({
         open={unfolded === entry.id}
         busy={files.busy === entry.id}
         indented={inColumn && Boolean(entry.parent)}
-        onMark={() => setMarked(entry.id)}
+        keyed={keyed}
+        onMark={() => {
+          setMarked(entry.id)
+          setKeyed(false)
+        }}
         onPick={(alt) => pick(entry.id, alt)}
       />
       {files.failure?.id === entry.id ? (
         <p data-plus-failure="" className="px-3 pb-1.5 pl-8 type-hint text-[var(--color-status-error-soft)] whitespace-normal break-words [contain:inline-size]">
-          {files.failure.message}
+          {/* Said by the alert region outside the list; the button stays reachable. */}
+          <span aria-hidden="true">{files.failure.message}</span>{' '}
+          <button
+            type="button"
+            data-plus-retry=""
+            // For the pointer: a list holds only options. The keyboard's and a
+            // screen reader's way is Enter on the row, or the same button after
+            // the list.
+            aria-hidden="true"
+            tabIndex={-1}
+            className="k2-focus no-drag underline decoration-dotted underline-offset-2 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
+            onClick={retry}
+          >
+            Try again
+          </button>
         </p>
       ) : null}
       {files.notice?.id === entry.id ? (
         <div data-plus-notice="" className="px-3 pb-1.5 pl-8 type-hint text-[var(--color-text-secondary)] whitespace-normal break-words [contain:inline-size]">
-          {files.notice.message}
+          {/* Said by the status region outside the list; the button stays reachable. */}
+          <span aria-hidden="true">{files.notice.message}</span>
           {files.notice.canTurnOn ? (
             <>
               {' '}
               <button
                 type="button"
                 data-plus-turn-on=""
+                aria-hidden="true"
+                tabIndex={-1}
                 className="k2-focus no-drag underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-primary)]"
                 title={tip('Settings → Multiplayer')}
-                onClick={() => {
-                  close()
-                  void openSettingsPage('multiplayer')
-                }}
+                onClick={turnOn}
               >
                 Turn on in Settings
               </button>
@@ -787,7 +857,11 @@ export function PlusMenuPanel({
             autoComplete="off"
             spellCheck={false}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              // The first result is what Enter takes: show it as the keyboard's.
+              if (e.target.value.trim()) setKeyed(true)
+            }}
             onKeyDown={onSearchKey}
           />
           {!query ? (
@@ -803,15 +877,24 @@ export function PlusMenuPanel({
           // One list for a screen reader: each column (or the results) a
           // named group of options; the search field points at the marked one.
           role={searching && results.length === 0 ? undefined : 'listbox'}
-          aria-label={searching && results.length === 0 ? undefined : 'New tab'}
+          aria-label={searching && results.length === 0 ? undefined : (anchor.getAttribute('aria-label') ?? 'New tab')}
           className={cx('min-h-0 flex-1 overflow-y-auto', wide && !searching ? 'flex flex-row' : 'flex flex-col')}
           // A row brought into view by the keys stays clear of the fade.
           style={{ scrollPaddingBlock: LIST_FADE_PX }}
         >
           {searching ? (
-            <div role="group" aria-label="Results" data-plus-results="" {...MENU_LIST}>
+            <div data-plus-results="" {...MENU_LIST}>
               {results.length > 0 ? (
-                results.map((m) => renderRow(m.entry, m.via, false))
+                groups.map(({ col, matches }) => (
+                  <div key={col.id} role="group" aria-labelledby={`${uid}-r-${col.id}`} data-plus-results-column={col.id}>
+                    <div role="presentation" data-plus-heading-row="" className="flex items-center px-3 pt-1 pb-1 select-none">
+                      <span id={`${uid}-r-${col.id}`} data-plus-heading="" className="type-hint font-semibold text-[var(--color-text-muted)]">
+                        {col.title}
+                      </span>
+                    </div>
+                    {matches.map((m) => renderRow(m.entry, m.via, false))}
+                  </div>
+                ))
               ) : (
                 <p role="status" data-plus-none="" className="px-3 py-2 type-hint text-[var(--color-text-muted)] whitespace-normal">
                   Nothing matches “{query.trim()}”. Esc clears the search.
@@ -855,6 +938,16 @@ export function PlusMenuPanel({
         <div role="alert" className="sr-only" data-plus-alert="">
           {files.failure ? files.failure.message : ''}
         </div>
+        {files.failure ? (
+          <button type="button" data-plus-retry-out="" className={OUT} onClick={retry}>
+            Try again
+          </button>
+        ) : null}
+        {files.notice?.canTurnOn ? (
+          <button type="button" data-plus-turn-on-out="" className={OUT} title={tip('Settings → Multiplayer')} onClick={turnOn}>
+            Turn on in Settings
+          </button>
+        ) : null}
         {footLine || markShown ? (
           <div data-plus-foot="" className="flex flex-shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-[var(--k2-menu-separator,var(--color-border))] px-3 py-2 type-hint text-[var(--color-text-muted)]">
             <span data-plus-foot-sandbox="">{footLine}</span>

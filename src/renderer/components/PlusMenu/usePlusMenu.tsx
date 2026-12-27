@@ -1,12 +1,15 @@
 // Opening the + panel from a button: the tab bar's + and the Desktop dock's +
-// both use this. A click reads the facts as they are then (the presets,
-// loaded first if nothing has loaded them; the default agent for the
-// folder; the server's gates) and opens the panel; a second click on the
-// same + closes it.
+// both use this. A click takes the one press of this opening (where the
+// window is: lib/press.ts) before anything is waited for, reads the facts
+// as they are then (the presets, loaded first if nothing has loaded them;
+// the default agent for the folder; the server's gates) and opens the
+// panel, unless something changed while the presets loaded. A second click
+// on the same + closes it, as does another room.
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { Room } from '@/stores/room'
 import { usePresetsStore } from '@/stores/presets'
+import { takePress } from '@/lib/press'
 import { PlusMenuPanel, type PlusMenuPanelProps } from './PlusMenuPanel'
 import { defaultPresetIdForCwd, plusChords, plusGates, type PlusTarget } from './plus-menu-actions'
 import type { PlusMenuInput } from './plus-menu-model'
@@ -41,6 +44,7 @@ export function usePlusMenu(opts: {
   const opening = useRef(0)
   const optsRef = useRef(opts)
   optsRef.current = opts
+  const roomRef = useRef(room)
 
   const close = useCallback(() => {
     if (!openRef.current) return
@@ -62,6 +66,15 @@ export function usePlusMenu(opts: {
   )
 
   const oldList = useOldPlusList()
+  // Another room for this +: what is open belongs to the one before, the
+  // panel or the list as before.
+  useEffect(() => {
+    if (roomRef.current === room) return
+    roomRef.current = room
+    close()
+    oldList.close()
+  }, [room, close, oldList])
+
   const toggle = useCallback(
     async (e: React.MouseEvent<HTMLElement>) => {
       if (openRef.current) {
@@ -73,18 +86,29 @@ export function usePlusMenu(opts: {
       const anchor = e.currentTarget
       const altAtOpen = e.altKey
       const target = optsRef.current.target()
+      const press = takePress(room, { cwd: target.cwd, group: target.group })
       openRef.current = true
       const ticket = ++opening.current
       optsRef.current.onOpenChange?.(true)
       // The agent list is loaded by the launch bar; with the bar hidden (a
       // fresh install) nothing has loaded it yet. Load it here first. If it
       // can't load, the panel opens without agents, never not at all.
-      if (!usePresetsStore.getState().presetsLoaded) await usePresetsStore.getState().fetchPresets().catch(() => {})
+      if (!usePresetsStore.getState().presetsLoaded) {
+        // Something changes meanwhile: it says closed at once, not after the load.
+        const stopWaiting = press.onGone(() => {
+          if (ticket === opening.current) close()
+        })
+        await usePresetsStore.getState().fetchPresets().catch(() => {})
+        stopWaiting()
+      }
       if (!openRef.current || ticket !== opening.current) return
+      // Elsewhere by now: it opens nothing.
+      if (press.gone()) return close()
       const presets = usePresetsStore.getState().presets
       setSession({
         anchor,
         target,
+        press,
         presets,
         defaultPresetId: defaultPresetIdForCwd(room, target.cwd, presets),
         gates: plusGates(room),

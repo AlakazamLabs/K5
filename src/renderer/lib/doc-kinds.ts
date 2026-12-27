@@ -143,8 +143,17 @@ export function docKind(id: string, kinds: readonly DocKind[] = DOC_KINDS): DocK
 
 /** What the + panel says for a kind whose core is off: to someone who may
  *  turn it on (beside a "Turn on in Settings" button), or to anyone else. */
-export function coreOffLine(kind: DocKind, canChange: boolean): string {
-  return canChange ? `${kind.name} is off on this server.` : `${kind.name} is off on this server. An owner or admin can turn it on.`
+export function coreOffLine(kind: DocKind, canChange: boolean, opts: { elsewhere?: string } = {}): string {
+  if (!canChange) return `${kind.name} is off on this server. An owner or admin can turn it on.`
+  // `elsewhere`: the server's name, when Settings here opens the window's
+  // own server and not this one.
+  if (opts.elsewhere) return `${kind.name} is off on ${opts.elsewhere}. To turn it on, switch this window to ${opts.elsewhere} and open Settings.`
+  return `${kind.name} is off on this server.`
+}
+
+/** What the + panel says for a kind this server has no editor for. */
+export function coreMissingLine(kind: DocKind): string {
+  return `${kind.name} can’t be made on this server: it has no ${kind.name} editor.`
 }
 
 /** Does a new file of `kind` open in multiplayer on this server? With the

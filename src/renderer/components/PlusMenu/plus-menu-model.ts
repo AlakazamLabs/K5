@@ -162,8 +162,10 @@ export function buildPlusColumns(input: PlusMenuInput): PlusColumn[] {
   // This server machine's screen, where the server has the routes.
   if (input.desktop) apps.push({ id: 'desktop', column: 'apps', label: 'Desktop', badge: 'Beta', icon: { glyph: 'desktop' }, names: ['remote desktop', 'screen'] })
   apps.push(changesEntry(input.changes))
+  // The dock's own side panels, under a small heading of their own (as New
+  // file's Write and Draw).
   ;(input.extraApps ?? []).forEach((app, i) => {
-    apps.push({ id: app.id, column: 'apps', label: app.label, icon: app.icon === undefined ? undefined : { node: app.icon }, groupStart: i === 0 })
+    apps.push({ id: app.id, column: 'apps', label: app.label, icon: app.icon === undefined ? undefined : { node: app.icon }, subgroup: i === 0 ? 'Side panels' : undefined })
   })
   const columns: PlusColumn[] = [
     { id: 'agents', title: 'Agents', entries: agents },

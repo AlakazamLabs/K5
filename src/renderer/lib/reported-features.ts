@@ -233,6 +233,9 @@ export const REPORTED_FEATURES = {
    *  on; a server without the key decides by the core's switch alone. A
    *  change fires `doc_cores_changed` as before. */
   'docs-core-types-v1': 'docs-core-types-v1',
+  /** A file type whose own switch is off is off for everyone on the server
+   *  (not only for multiplayer): a new file of it can't be opened there. */
+  'docs-core-types-gate-v1': 'docs-core-types-gate-v1',
   /** post-idempotency-v1 (0.46.8, crates/k2-daemon/src/client_msg_id.rs):
    *  `POST /cli/thread/post` and `POST /cli/project-group/msg` take an
    *  optional `clientMsgId` (1–64 of `[A-Za-z0-9_-]`); a repeat answers the

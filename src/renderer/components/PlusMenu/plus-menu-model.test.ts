@@ -39,11 +39,11 @@ describe('the columns', () => {
     expect(apps.entries.every((e) => e.shortcut === undefined)).toBe(true)
   })
 
-  it('extra apps (the dock drawer) come last in Apps, the first with a line above', () => {
+  it('guard: extra apps (the dock’s side panels) come last in Apps, under their own small heading', () => {
     const [, apps] = buildPlusColumns(input({ extraApps: [{ id: 'app:files', label: 'Files' }, { id: 'app:agent', label: 'Agent' }] }))
-    expect(apps.entries.slice(-2).map((e) => [e.id, e.groupStart])).toEqual([
-      ['app:files', true],
-      ['app:agent', false],
+    expect(apps.entries.slice(-2).map((e) => [e.id, e.subgroup])).toEqual([
+      ['app:files', 'Side panels'],
+      ['app:agent', undefined],
     ])
   })
 })

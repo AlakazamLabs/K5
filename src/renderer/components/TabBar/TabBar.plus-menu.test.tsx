@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { LOCAL_HOME_HOST } from '@/lib/host-key'
-import { __resetServerScopesForTests, noteServerVersion } from '@/kessel/server-scope'
+import { __resetServerScopesForTests, noteServerVersion, scopeForHost } from '@/kessel/server-scope'
 import * as daemonCli from '@/lib/daemon-cli'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -25,7 +25,6 @@ import { scoreEntry } from '@/components/Settings/searchManifest'
 import { TabBar } from '@/components/TabBar/TabBar'
 import { useTerminalShortcuts } from '@/hooks/useTerminalShortcuts'
 import { daemonCliPost } from '@/lib/daemon-cli'
-import { primaryScope } from '@/kessel/server-scope'
 import { menuNewTab } from '@/lib/menu-new-tab'
 import { useContextMenuStore } from '@/stores/context-menu'
 import { closePlusMenu } from '@/components/PlusMenu/plus-menu-open'
@@ -826,7 +825,8 @@ describe('tab bar plus menu', () => {
       await Promise.resolve()
     })
     expect(launch).not.toHaveBeenCalled()
-    expect(vi.mocked(daemonCliPost)).toHaveBeenCalledWith(primaryScope(), 'sandbox/open', {
+    // Sent to the server pinned at the click (the same server as the window's).
+    expect(vi.mocked(daemonCliPost)).toHaveBeenCalledWith(scopeForHost(LOCAL_HOME_HOST), 'sandbox/open', {
       project_path: '/ws',
       preset_id: 'codex',
     })
@@ -877,7 +877,8 @@ describe('tab bar plus menu', () => {
       await Promise.resolve()
     })
     expect(launch).not.toHaveBeenCalled()
-    expect(vi.mocked(daemonCliPost)).toHaveBeenCalledWith(primaryScope(), 'sandbox/open', {
+    // Sent to the server pinned at the click (the same server as the window's).
+    expect(vi.mocked(daemonCliPost)).toHaveBeenCalledWith(scopeForHost(LOCAL_HOME_HOST), 'sandbox/open', {
       project_path: '/ws',
       preset_id: 'claude',
     })

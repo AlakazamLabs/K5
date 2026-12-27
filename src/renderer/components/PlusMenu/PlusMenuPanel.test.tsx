@@ -352,6 +352,16 @@ describe('the + panel: room', () => {
     }
   })
 
+  it('guard: the marked row carries one words colour, the primary one, never secondary as well', async () => {
+    await open()
+    const marked = panel()!.querySelector('[data-highlighted]') as HTMLElement
+    expect(marked).not.toBeNull()
+    expect(marked.className).toContain('text-[var(--color-text-primary)]')
+    expect(marked.className).not.toContain('text-[var(--color-text-secondary)]')
+    const other = panel()!.querySelector('[data-plus-item]:not([data-highlighted])') as HTMLElement
+    expect(other.className).not.toContain('text-[var(--color-text-primary)]')
+  })
+
   it('guard: opened upwards from the dock, the gap counts from the dock frame\'s top, not the button\'s', () => {
     const nav = document.createElement('nav')
     nav.setAttribute('data-desktop-dock', '')
@@ -419,15 +429,46 @@ describe('the + panel: room', () => {
   })
 })
 
-describe('what the panel reads of its room', () => {
-  it('guard: the whole room only goes on to what makes files, opens tabs and asks git; the panel reads it as PanelRoom', async () => {
+describe('what the panel reads of its room and press', () => {
+  it('guard: the whole room and press only go on to what makes files, opens tabs and asks git; the panel reads them as PanelRoom and PanelPress', async () => {
     const { readFileSync } = await import('node:fs')
     const { resolve } = await import('node:path')
     const src = readFileSync(resolve(__dirname, 'PlusMenuPanel.tsx'), 'utf8')
-    const uses = src.match(/\bpassOn\b[^\n]*/g) ?? []
-    const allowed = [/^passOn,$/, /^passOn$/, /^passOn\.scope, target\.cwd\)/, /^passOn, target, close\)/, /^passOn, id, target,/, /^passOn, target\.cwd\]\)/, /^passOn, target, gates\.canSandbox\]/]
+    const uses = src.match(/\b(passOn|pressOn)\b[^\n]*/g) ?? []
+    const allowed = [
+      /^passOn,$/,
+      /^pressOn,$/,
+      /^pressOn$/,
+      /^passOn\.scope, target\.cwd\)/,
+      /^passOn, target\.cwd\]\)/,
+      /^passOn, pressOn, close\)$/,
+      /^passOn, id, target,/,
+      /^passOn, press, target, gates\.canSandbox\]/,
+    ]
     const stray = uses.filter((u) => !allowed.some((re) => re.test(u)))
     expect(stray).toEqual([])
-    expect(src).toContain('const room: PanelRoom = passOn')
+    expect(src).toContain('const press: PanelPress = pressOn')
+  })
+})
+
+describe('the keyboard’s mark', () => {
+  const keyed = (): string | null => panel()!.querySelector('[data-plus-keyed]')?.getAttribute('data-plus-item') ?? null
+
+  it('guard: arrows or a letter typed: the marked row draws its own edge; the pointer takes it away; no ring on the field', async () => {
+    await open()
+    expect(keyed()).toBeNull()
+    await key('ArrowDown')
+    expect(keyed()).toBe(marked())
+    const row = panel()!.querySelector('[data-plus-keyed]')!
+    expect(row.getAttribute('data-k2-chamfer')).toBe('control')
+    expect(row.className).toContain('[box-shadow:inset_0_0_0_1px_var(--color-control-edge)]')
+    expect(row.className).toContain('text-[var(--color-text-primary)]')
+    const other = Array.from(panel()!.querySelectorAll<HTMLElement>('[data-plus-item]')).find((el) => el !== row && !el.hasAttribute('aria-disabled'))!
+    act(() => void fireEvent.mouseEnter(other))
+    expect(marked()).toBe(other.getAttribute('data-plus-item'))
+    expect(keyed()).toBeNull()
+    await type('term')
+    expect(keyed()).toBe(marked())
+    expect(field().hasAttribute('data-k2-chamfer') ? field().getAttribute('data-k2-search-quiet') : '').toBe('')
   })
 })

@@ -99,7 +99,7 @@ async function bundle(): Promise<string> {
     import { boundsOf, clampHole, grow, holeBoxes, placeCompactBar, RING_OUTSET } from '@/lib/tours/hole'
     import { TOUR_UI_COPY, TOUR_WORKSPACE_COPY } from '@/lib/tours/copy'
     import { TourCallout } from '@/components/Tour/TourCallout'
-    import { testRoom } from './plus-menu-test-room'
+    import { testPress, testRoom } from './plus-menu-test-room'
 
     // Twenty-four agents, so the list is taller than the smallest window at 100 %.
     const presets = Array.from({ length: 24 }, (_, i) => ({ id: 'agent-' + i, label: 'Agent ' + (i + 1), command: 'agent' + i, icon: null, enabled: 1, sortOrder: i, isBuiltIn: 1, createdAt: 1 }))
@@ -124,6 +124,40 @@ async function bundle(): Promise<string> {
       // The look: Glass grows a frost menu open from 0.96 (k2-menu-grow).
       look(name) {
         document.documentElement.setAttribute('data-style', name)
+      },
+      // Light or dark in the look set now, with the palette the app pairs
+      // with it (Terminal: Paper / Charcoal; Glass: Veil / Obsidian).
+      scheme(name) {
+        const html = document.documentElement
+        const glass = html.getAttribute('data-style') === 'glass'
+        html.setAttribute('data-scheme', name)
+        html.setAttribute('data-palette', name === 'light' ? (glass ? 'veil' : 'paper') : glass ? 'obsidian' : 'charcoal')
+      },
+      // The keyboard's marked row: its edge, its fill and what lies under it,
+      // and whether its words take the primary colour.
+      keyed() {
+        const row = document.querySelector('[data-plus-keyed]')
+        if (!row) return null
+        // The row eases its band and words in (transition-colors): read them
+        // as they end, not as they start.
+        for (const a of row.getAnimations()) a.finish()
+        const cs = getComputedStyle(row)
+        const probe = document.createElement('span')
+        probe.style.color = 'var(--color-text-primary)'
+        row.appendChild(probe)
+        const primary = getComputedStyle(probe).color
+        probe.remove()
+        const panel = document.querySelector('[data-plus-menu]')
+        return {
+          id: row.getAttribute('data-plus-item'),
+          chamfer: row.getAttribute('data-k2-chamfer'),
+          shadow: cs.boxShadow,
+          fill: cs.backgroundColor,
+          panel: getComputedStyle(panel).backgroundColor,
+          canvas: getComputedStyle(document.body).backgroundColor,
+          color: cs.color,
+          primary,
+        }
       },
       early() {
         window.__plusFiles.early()
@@ -171,6 +205,7 @@ async function bundle(): Promise<string> {
           root.render(
             h(PlusMenuPanel, {
               room,
+              press: testPress,
               anchor,
               target: { group: 0, cwd: '/ws' },
               presets,
@@ -704,6 +739,63 @@ describe(`the + panel on real boxes (${engine})`, () => {
     expect(errors).toEqual([])
     await page.close()
   })
+
+  /** sRGB channels 0–255 and alpha from a computed colour (rgb(), rgba() or color(srgb …)). */
+  function rgba(css: string): [number, number, number, number] {
+    const m = css.match(/rgba?\(([^)]+)\)/)
+    if (m) {
+      const [r, g, b, a = '1'] = m[1].split(/[\s,/]+/).filter(Boolean)
+      return [Number(r), Number(g), Number(b), Number(a)]
+    }
+    const c = css.match(/color\(srgb ([^)]+)\)/)
+    if (c) {
+      const [r, g, b, a = '1'] = c[1].split(/[\s/]+/).filter(Boolean)
+      return [Number(r) * 255, Number(g) * 255, Number(b) * 255, Number(a)]
+    }
+    throw new Error(`a colour this check can't read: ${css}`)
+  }
+  const over = (top: number[], under: number[]): [number, number, number, number] => {
+    const a = top[3]
+    return [top[0] * a + under[0] * (1 - a), top[1] * a + under[1] * (1 - a), top[2] * a + under[2] * (1 - a), 1]
+  }
+  const lum = (c: number[]): number => {
+    const ch = c.slice(0, 3).map((v) => {
+      const x = v / 255
+      return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+  }
+  const contrast = (a: number[], b: number[]): number => {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x)
+    return (hi + 0.05) / (lo + 0.05)
+  }
+
+  for (const style of ['terminal', 'glass'] as const) {
+    for (const scheme of ['dark', 'light'] as const) {
+      it(`guard: ${style}, ${scheme}: the row the keys marked has an edge of at least 3:1 and primary words; the pointer takes the edge away`, async () => {
+        const { page, errors } = await open(1280, 900)
+        await call(page, 'look', style)
+        await call(page, 'scheme', scheme)
+        await call(page, 'open', 'tab')
+        await call(page, 'growEnd')
+        expect(await call(page, 'keyed')).toBeNull()
+        await page.keyboard.press('ArrowDown')
+        const k = (await call<{ id: string; chamfer: string | null; shadow: string; fill: string; panel: string; canvas: string; color: string; primary: string }>(page, 'keyed'))!
+        expect(k, 'no keyed row after ↓').not.toBeNull()
+        expect(k.chamfer).toBe('control')
+        const edgeCss = k.shadow.match(/(rgba?\([^)]+\)|color\(srgb [^)]+\))/)?.[1] ?? ''
+        const under = over(rgba(k.fill), over(rgba(k.panel), rgba(k.canvas)))
+        const edge = over(rgba(edgeCss), under)
+        const ratio = contrast(edge, under)
+        expect(ratio, JSON.stringify({ ...k, ratio })).toBeGreaterThanOrEqual(3)
+        expect(k.color, JSON.stringify(k)).toBe(k.primary)
+        await page.hover(`[data-plus-item]:not([data-plus-item="${k.id}"]):not([aria-disabled])`)
+        expect(await call(page, 'keyed')).toBeNull()
+        expect(errors).toEqual([])
+        await page.close()
+      })
+    }
+  }
 
   it('guard: the search field shows no focus ring; the clear button keeps its ring', async () => {
     const { page, errors } = await open(1280, 900)

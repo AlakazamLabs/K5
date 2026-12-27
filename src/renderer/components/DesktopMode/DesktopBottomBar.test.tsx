@@ -85,6 +85,8 @@ function makeRoom() {
     setActiveTabInGroup: vi.fn(),
     addTabToGroup: vi.fn(),
   }))
+  // The room's own side of its tabs: it never closes here (the primary room).
+  Object.assign(tabs, { room: { isDisposed: () => false, onDisposed: () => () => {} } })
   return { key: 'primary', roomId: () => 'primary', scope: { id: 'primary', hostKey: 'local', connectionKey: 'local', serverSupports: (f: string) => f === 'untitled-files' }, tabs, cwd: () => '/sample/website' }
 }
 
@@ -349,6 +351,10 @@ describe('the dock\'s +: the tab bar\'s panel', () => {
     expect(container.querySelector('[data-dock-plus]')!.getAttribute('aria-expanded')).toBe('true')
     expect(rows('agents')).toEqual(['preset:claude'])
     expect(rows('apps')).toEqual(['terminal', 'browser', 'design', 'changes', 'app:files', 'app:agent', 'app:history', 'app:workspace'])
+    // The dock's own side panels stand under a small heading of their own.
+    const heads = Array.from(document.querySelectorAll('[data-plus-column="apps"] [data-plus-subheading]')).map((el) => el.textContent)
+    expect(heads).toEqual(['Side panels'])
+    expect(document.querySelector('[data-plus-item="app:files"]')!.parentElement!.querySelector('[data-plus-subheading]')?.textContent).toBe('Side panels')
     // The New file column too. Board needs its core, and this server has no cores: no Board row.
     expect(rows('files')).toContain('new:markdown')
     expect(rows('files')).not.toContain('new:board')

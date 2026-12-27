@@ -203,6 +203,43 @@ describe('+ panel Changes row', () => {
     expect(repos.calls).toEqual([{ scope: primaryScope(), path: '/ws' }])
   })
 
+  it('guard: searching "changes" while it is checking: once it can be picked, it is marked', async () => {
+    repos.byPath.set('/ws', { changedFiles: 2, untrackedFiles: 0 })
+    const release = hold()
+    renderBar('/ws')
+    await openPlus()
+    const field = document.querySelector('[data-plus-menu] input') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(field, { target: { value: 'changes' } })
+    })
+    expect(document.querySelector('[data-plus-menu] [data-highlighted]')).toBeNull()
+    await act(async () => release())
+    await flush()
+    expect(document.querySelector('[data-plus-menu] [data-highlighted]')?.getAttribute('data-plus-item')).toBe('changes')
+  })
+
+  it('guard: a marked Changes that turns out to have nothing to review is no longer marked', async () => {
+    repos.byPath.set('/ws', { changedFiles: 2, untrackedFiles: 0 })
+    renderBar('/ws')
+    await openPlus()
+    await act(async () => {
+      fireEvent.keyDown(document.querySelector('[data-plus-menu] input')!, { key: 'Escape' })
+    })
+    // The next look starts from the cached answer; git now says clean.
+    repos.byPath.set('/ws', { changedFiles: 0, untrackedFiles: 0 })
+    const release = hold()
+    await openPlus()
+    const field = document.querySelector('[data-plus-menu] input') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(field, { target: { value: 'changes' } })
+    })
+    expect(document.querySelector('[data-plus-menu] [data-highlighted]')?.getAttribute('data-plus-item')).toBe('changes')
+    await act(async () => release())
+    await flush()
+    expect(changesRow().enabled).toBe(false)
+    expect(document.querySelector('[data-plus-menu] [data-highlighted]')?.getAttribute('data-plus-item') ?? null).not.toBe('changes')
+  })
+
   it('untracked files alone count as changes', async () => {
     repos.byPath.set('/ws', { changedFiles: 0, untrackedFiles: 1 })
     renderBar('/ws')
