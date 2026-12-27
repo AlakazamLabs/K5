@@ -1813,13 +1813,13 @@ mod tests {
         std::fs::write(home.join("daemon.stderr.log"), format!("{now} [x] zebra-ledger failed\n")).unwrap();
         sql("INSERT INTO projects (id, name, path) VALUES ('p-zebra', 'zebra-ledger', '/srv/zebra-ledger')");
         let preview = || -> J {
-            let r = handle(DIAGNOSTICS, true, Who::Owner, br#"{"client": "desktop", "page": "Zebra page"}"#, &HashMap::new());
+            let r = handle(DIAGNOSTICS, true, Who::Owner, br#"{"client": "desktop", "page": "Zebra-page"}"#, &HashMap::new());
             assert_eq!(r.status, "200 OK", "{}", r.body);
             serde_json::from_str(&r.body).unwrap()
         };
         let text = |v: &J, id: &str| v["sections"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap_or_else(|| panic!("{id}: {v}"))["text"].as_str().unwrap().to_string();
         let whole = preview();
-        assert!(text(&whole, "recent-errors").contains("[x] <workspace-") && text(&whole, "context").contains("Zebra page"), "all lists readable: {whole}");
+        assert!(text(&whole, "recent-errors").contains("[x] <workspace-") && text(&whole, "context").contains("Zebra-page"), "all lists readable: {whole}");
         let mut wrong = Vec::new();
         for (list, damage, mend) in damages {
             damage(&home);
