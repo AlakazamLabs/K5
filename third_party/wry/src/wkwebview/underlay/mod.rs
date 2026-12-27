@@ -42,7 +42,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{ns_string, NSComparisonResult, NSPoint};
 
 pub use logic::{Route, Shape};
-use logic::{Latch, PageAt};
+use logic::{Held, Latch, PageAt};
 
 /// One browser page in a window's set.
 pub struct PageSpec {
@@ -255,6 +255,7 @@ pub fn set_window(spec: WindowSpec) -> Result<(), String> {
   if layer_of(&spec.ui).is_none() {
     return Err("underlay: the UI view has no layer to mask".into());
   }
+  let held = held_pages(&spec.pages, key);
   let (old_hover, dropped) = WINS.with(|w| {
     let mut w = w.borrow_mut();
     let prev = w.remove(&key);
@@ -265,10 +266,9 @@ pub fn set_window(spec: WindowSpec) -> Result<(), String> {
     let still_here: HashSet<usize> = spec.pages.iter().map(|p| ptr(&*p.view)).collect();
     let dropped: Vec<Retained<NSView>> =
       old_pages.into_iter().map(|p| p.view).filter(|v| !still_here.contains(&ptr(&**v))).collect();
-    // The hovered page left the set: the pointer is K2's again (its hover
-    // and cursor must not stay dead until the next move).
-    let ui_p = ptr(&*spec.ui);
-    let hover = hover.map(|o| if o == ui_p || still_here.contains(&o) { o } else { ui_p });
+    // The hovered page left the set, went still or is hidden: the pointer is
+    // K2's again (its hover and cursor must not stay dead).
+    let hover = logic::kept_hover(hover, ptr(&*spec.ui), &held);
     w.insert(key, Win { ui: spec.ui, pages: spec.pages, claims: spec.claims, latch, hover_owner: hover, swallow_page_clicks: spec.swallow_page_clicks });
     (hover, dropped)
   });
@@ -470,6 +470,11 @@ fn local_top_left(view: &NSView, wp: NSPoint) -> (f64, f64) {
 
 fn shown_in(view: &NSView, key: usize) -> bool {
   !view.isHiddenOrHasHiddenAncestor() && view.alphaValue() > 0.0 && window_key(view) == Some(key)
+}
+
+/// A window's pages as [`logic::kept_hover`] reads them.
+fn held_pages(pages: &[PageSpec], key: usize) -> Vec<Held<usize>> {
+  pages.iter().map(|p| Held { id: ptr(&*p.view), live: p.live, shown: shown_in(&p.view, key) }).collect()
 }
 
 /// The owner of a window point: a page view pointer, or `None` for K2.
@@ -1229,7 +1234,7 @@ fn remove_mask(ui: &NSView) {
   }
 }
 
-/// `setFrameSize:` / `setFrameOrigin:` / `setHidden:` on any WryWebView: if
+/// `setFrameSize:` / `setFrameOrigin:` (and [`hidden_changed`]) on any WryWebView: if
 /// it's the UI view or a page of an underlay window, rebuild that window's
 /// mask in this same pass.
 ///
@@ -1259,6 +1264,32 @@ pub(crate) fn frame_changed(view: &NSView) {
   }
   DIRTY.with(|d| d.borrow_mut().insert(key));
   ensure_commit_observer();
+}
+
+/// `setHidden:` on any WryWebView, after super: the mask follows, and a page
+/// that hid while it owned the pointer gives it back to K2 (a hidden view
+/// gets no moves, so nothing else would). Hide and set may come in either
+/// order.
+pub(crate) fn hidden_changed(view: &NSView) {
+  frame_changed(view);
+  let Some(key) = window_key(view) else { return };
+  let me = ptr(view);
+  let back = WINS.with(|w| {
+    let mut w = w.borrow_mut();
+    let win = w.get_mut(&key)?;
+    if win.hover_owner != Some(me) {
+      return None;
+    }
+    let kept = logic::kept_hover(win.hover_owner, ptr(&*win.ui), &held_pages(&win.pages, key));
+    if kept == win.hover_owner {
+      return None;
+    }
+    win.hover_owner = kept;
+    kept
+  });
+  if let Some(ui) = back {
+    apply_gates(key, ui);
+  }
 }
 
 #[repr(C)]

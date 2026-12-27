@@ -310,6 +310,15 @@ ignore = "0.4"
 # 3 keyring's apple-native backend links: no new crate.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 security-framework = "3"
+# tests/underlay_hover.rs: its window and events (features wry already uses).
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSApplication",
+    "NSEvent",
+    "NSGraphics",
+    "NSRunningApplication",
+    "NSTrackingArea",
+    "NSWindow",
+] }
 
 # tests/webview_proxy.rs opens a GTK window for its WebKitGTK page. The
 # same gtk 0.18 that webkit2gtk 2.0.2 and tauri already use.
@@ -324,6 +333,12 @@ harness = false
 # main: GTK runs on the main thread, one child process per case.
 [[test]]
 name = "webview_proxy"
+harness = false
+
+# tests/underlay_hover.rs: real AppKit views in a window that is never shown
+# (macOS). Its own main: AppKit runs on the main thread.
+[[test]]
+name = "underlay_hover"
 harness = false
 
 [build-dependencies]

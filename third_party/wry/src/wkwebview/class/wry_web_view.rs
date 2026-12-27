@@ -277,11 +277,12 @@ define_class!(
       underlay::frame_changed(self.as_view());
     }
 
-    // A page hiding (K2's freeze-frame) closes its hole in the same pass.
+    // A page hiding (K2's freeze-frame) closes its hole in the same pass,
+    // and gives the pointer back to K2.
     #[unsafe(method(setHidden:))]
     fn set_hidden(&self, hidden: bool) {
       unsafe { objc2::msg_send![super(self), setHidden: hidden] }
-      underlay::frame_changed(self.as_view());
+      underlay::hidden_changed(self.as_view());
     }
   }
 

@@ -174,6 +174,23 @@ pub fn owner<Id: Copy>(pages: &[PageAt<'_, Id>], claims: &[Shape], ux: f64, uy: 
   None
 }
 
+/// A page as the kept hover owner is checked against it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held<Id> {
+  pub id: Id,
+  pub live: bool,
+  /// The view is in the window and not hidden.
+  pub shown: bool,
+}
+
+/// The hover owner to keep when the set changes or a page hides. A page
+/// keeps the pointer only while it is in the set, live and shown; otherwise
+/// it is K2's again. A page that isn't gets no moves, so nothing would hand
+/// the pointer back later. `None` (no move seen yet) stays `None`.
+pub fn kept_hover<Id: Copy + PartialEq>(owner: Option<Id>, ui: Id, pages: &[Held<Id>]) -> Option<Id> {
+  owner.map(|o| if pages.iter().any(|p| p.id == o && p.live && p.shown) { o } else { ui })
+}
+
 /// NSTrackingAreaOptions bits the hover gate reads.
 pub const TA_ENTERED_EXITED: usize = 0x01;
 pub const TA_MOVED: usize = 0x02;
@@ -399,6 +416,41 @@ mod tests {
     let mut p = vec![page(1, 0.0, 0.0, 200.0, 200.0, 50.0, 50.0, true, &[])];
     p[0].local = Some((50.0 - 100.0, 50.0, 200.0, 200.0));
     assert_eq!(owner(&p, &[], 50.0, 50.0), None);
+  }
+
+  const UI: u8 = 0;
+
+  fn held(id: u8, live: bool, shown: bool) -> Held<u8> {
+    Held { id, live, shown }
+  }
+
+  #[test]
+  fn a_live_shown_page_keeps_the_pointer() {
+    assert_eq!(kept_hover(Some(1), UI, &[held(2, true, true), held(1, true, true)]), Some(1));
+    assert_eq!(kept_hover(Some(UI), UI, &[held(1, true, true)]), Some(UI), "the UI keeps its own");
+    assert_eq!(kept_hover(None, UI, &[held(1, false, false)]), None, "no move yet: nothing is lifted");
+  }
+
+  #[test]
+  fn a_still_hidden_or_gone_page_gives_the_pointer_back_to_k2() {
+    assert_eq!(kept_hover(Some(1), UI, &[held(1, false, true)]), Some(UI), "still");
+    assert_eq!(kept_hover(Some(1), UI, &[held(1, true, false)]), Some(UI), "hidden");
+    assert_eq!(kept_hover(Some(1), UI, &[held(2, true, true)]), Some(UI), "gone");
+    assert_eq!(kept_hover(Some(1), UI, &[]), Some(UI), "an empty set");
+  }
+
+  #[test]
+  fn still_and_hide_end_with_k2_in_either_order() {
+    // The set says still, then the view hides.
+    let o = kept_hover(Some(1), UI, &[held(1, false, true)]);
+    assert_eq!(o, Some(UI));
+    assert_eq!(kept_hover(o, UI, &[held(1, false, false)]), Some(UI));
+    // The view hides first, then the set says still.
+    let o = kept_hover(Some(1), UI, &[held(1, true, false)]);
+    assert_eq!(o, Some(UI));
+    assert_eq!(kept_hover(o, UI, &[held(1, false, false)]), Some(UI));
+    // Live and shown again: K2's until the pointer moves onto the page.
+    assert_eq!(kept_hover(o, UI, &[held(1, true, true)]), Some(UI));
   }
 
   #[test]
