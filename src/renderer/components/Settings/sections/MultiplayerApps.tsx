@@ -25,7 +25,7 @@ export const ONE_SWITCH_LINE = `This server switches all its kinds of file toget
 function AppGlyph({ icon }: { icon: AppIcon }): React.JSX.Element {
   if (icon === 'board') return <BoardIcon size={16} />
   // The same deck the + menu draws for Slides (one icon for one kind of file).
-  if (icon === 'slides') return <KindIcon icon="presentation" />
+  if (icon === 'slides') return <KindIcon icon="presentation" size={16} />
   const Icon = ICONS[icon]
   return <Icon size={16} strokeWidth={K2_ICON_STROKE} aria-hidden="true" focusable="false" />
 }

@@ -3,12 +3,17 @@
 // text colour, at the size the panel's other glyphs are (14 px). Board and
 // Web page reuse the app's own Board and globe glyphs.
 
+import { createContext, useContext } from 'react'
 import type { DocKindIcon } from '@/lib/doc-kinds'
 import { FEATURE_ICONS } from '@/components/icons/feature-icons'
 
+/** The drawn size: the panel's 14 px unless a caller asks for another (Settings' app list draws 16). */
+const IconSize = createContext(14)
+
 function Line({ children }: { children: React.ReactNode }): React.JSX.Element {
+  const size = useContext(IconSize)
   return (
-    <svg viewBox="0 0 16 16" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.3} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={1.3} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {children}
     </svg>
   )
@@ -25,7 +30,15 @@ function Page({ children }: { children?: React.ReactNode }): React.JSX.Element {
   )
 }
 
-export function KindIcon({ icon }: { icon: DocKindIcon }): React.JSX.Element {
+export function KindIcon({ icon, size = 14 }: { icon: DocKindIcon; size?: number }): React.JSX.Element {
+  return (
+    <IconSize.Provider value={size}>
+      <KindGlyph icon={icon} size={size} />
+    </IconSize.Provider>
+  )
+}
+
+function KindGlyph({ icon, size }: { icon: DocKindIcon; size: number }): React.JSX.Element {
   switch (icon) {
     case 'document':
       return (
@@ -61,7 +74,7 @@ export function KindIcon({ icon }: { icon: DocKindIcon }): React.JSX.Element {
         </Line>
       )
     case 'board':
-      return <FEATURE_ICONS.board size={14} />
+      return <FEATURE_ICONS.board size={size} />
     case 'cad':
       return (
         <Line>
