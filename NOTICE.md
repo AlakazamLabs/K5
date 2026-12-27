@@ -17,6 +17,14 @@ releases becomes available under Apache 2.0 two years after its release.
 see [TRADEMARKS.md](TRADEMARKS.md). The MIT License does not grant
 trademark rights.
 
+Third-party product and company names used in K5 — for file types
+(Autodesk AutoCAD; Microsoft PowerPoint) and for the AI tools K5 can
+launch (OpenAI and Codex; Anthropic and Claude; Google, Gemini and
+Antigravity; GitHub and Copilot; xAI and Grok) — are trademarks or
+registered trademarks of their respective owners. They are named here
+only to identify those file types and tools; Alakazam Labs and K5 are not
+affiliated with, endorsed by, or sponsored by any of them.
+
 ## Third-party: Seti UI file icons (MIT)
 
 The Files drawer uses the **Seti** icon font for file-type glyphs
