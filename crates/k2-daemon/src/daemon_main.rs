@@ -2057,6 +2057,9 @@ async fn async_main() {
     turn_changes::spawn();
     // 0.46.18: an agent told it's out of usage gets one "working again" line.
     crate::llm_out_notice::spawn_resume();
+    // The admin agent that answers other agents' questions is told again of
+    // who needs somebody after a restart. Without the switch nothing runs.
+    crate::admin_agent::questions::watch::waits_now();
     // Thread cards past their time frame turn `expired` (0.45.5).
     overlay_routes::spawn_card_expiry();
     // Signed approvals past their answer_by turn `expired`.

@@ -25,7 +25,10 @@
 //!    `/cli/sessions/list-for-workspace` for its sessions (a v2 one first,
 //!    the agent's when named), each read by the shell's Python with its
 //!    errors thrown away. No session is one line, exit 1. Then
-//!    `cli_request_post /cli/terminal/write`, printed as it came.
+//!    `cli_request_post /cli/terminal/write`, printed as it came. Handed
+//!    to the shell: a target that is no session id without `--agent` (the
+//!    server resolves it, as `read` does), and `--keys`, `--no-submit` or
+//!    `--why` anywhere before a leading `--`.
 //! 5. `read <id> [--lines N]`: `cli_request /cli/terminal/read` on the left
 //!    of a pipe into the shell's Python, which prints `lines`; when that
 //!    Python fails, the same request again, printed as it came.
@@ -111,7 +114,7 @@ pub const SPAWN_USAGE: &str = concat!(
 pub const WRITE_USAGE: &str = concat!(
     "Usage: ",
     cli_name!(),
-    " terminal write <terminal-id|workspace> [--agent <name>] \"message\""
+    " terminal write <terminal-id|workspace|agent/sidecar> [--agent <name>] [--keys <keys>] [--no-submit] [--why \"…\"] [--] \"message\""
 );
 pub const READ_USAGE: &str = concat!(
     "Usage: ",
@@ -209,6 +212,13 @@ pub fn parse(words: &[&str]) -> Option<Ask> {
                 };
                 agent = (*v).to_string();
                 more = &more[2..];
+            }
+            // An address without --agent (the server resolves it, as for
+            // `read`), and keys, no Enter or a reason before or after the
+            // message: the shell's.
+            let flagged = more.first() != Some(&"--") && more.iter().any(|w| matches!(*w, "--keys" | "--no-submit" | "--why"));
+            if (agent.is_empty() && !is_uuid(&target)) || flagged {
+                return None;
             }
             if more.first() == Some(&"--") {
                 more = &more[1..];
@@ -691,6 +701,7 @@ mod tests {
             parse(&["read", "x", "--lines"]),
             Some(Ask::NeedsValue("--lines".into()))
         );
+        const ID: &str = "123e4567-e89b-12d3-a456-426614174000";
         assert_eq!(parse(&["write", "ws", "--agent"]), Some(Ask::AgentNoValue));
         assert_eq!(
             parse(&["write", "ws", "--agent", "--", "hi"]),
@@ -701,9 +712,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&["write", "ws", "--", "-text", "--"]),
+            parse(&["write", ID, "--", "-text", "--"]),
             Some(Ask::Write {
-                target: "ws".into(),
+                target: ID.into(),
                 agent: String::new(),
                 message: "-text --".into()
             })
@@ -717,9 +728,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&["write", "ws", "--"]),
+            parse(&["write", ID, "--"]),
             Some(Ask::Write {
-                target: "ws".into(),
+                target: ID.into(),
                 agent: String::new(),
                 message: String::new()
             })
@@ -731,6 +742,20 @@ mod tests {
                 agent: "a".into(),
                 message: "hi there".into()
             })
+        );
+        for shells in [
+            &["write", "bee/2", "1"][..],
+            &["write", "bee", "1"],
+            &["write", ID, "--keys", "down,enter"],
+            &["write", "ws", "--agent", "a", "--no-submit", "1"],
+            &["write", ID, "--why", "its task", "yes"],
+            &["write", ID, "1", "--why", "its task"],
+        ] {
+            assert_eq!(parse(shells), None, "{shells:?}: the shell's");
+        }
+        assert_eq!(
+            parse(&["write", ID, "--", "--why", "x"]),
+            Some(Ask::Write { target: ID.into(), agent: String::new(), message: "--why x".into() })
         );
     }
 
@@ -751,8 +776,8 @@ mod tests {
             r#"if [ "${1:-}" = "--agent" ]; then"#,
             r#"[ $# -ge 2 ] || { echo "Error: --agent takes a value" >&2; exit 2; }"#,
             r#"agent="$2"; shift 2"#,
-            r#"[ "${1:-}" != "--" ] || shift"#,
-            r#"local message="$*""#,
+            r#"--) if [ ${#words[@]} -eq 0 ]; then shift; words=("$@"); break; fi; words+=("$1"); shift ;;"#,
+            r#"local message="${words[*]-}""#,
         ] {
             assert!(
                 body.contains(shell),

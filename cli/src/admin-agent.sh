@@ -2,9 +2,10 @@
 # ── `k2 admin-agent` — the K5 Admin Agent's switches (people) ────────
 # An agent the owner lets manage other agents' permissions, never another
 # admin agent and never itself. The daemon owns every rule; these are the
-# people's verbs (/cli/admin-agent/{beta,switch,list,setup,undo,rules,
-# release}) and the admin agent's own (/cli/admin-agent/{agents,show,set,
-# pause,hire,retire,refresh,cards,answer,records,limits,policy}).
+# people's verbs (/cli/admin-agent/{beta,switch,questions,list,setup,history,
+# undo,rules,caps,release}) and the admin agent's own (/cli/admin-agent/{agents,
+# show,set,pause,resume,hire,retire,refresh,connect,disconnect,cards,answer,
+# records,limits,policy}).
 #
 # Hidden from whoever they aren't for. Then every surface prints what an
 # unknown word prints: `k2 admin-agent …` is an unknown command, `k2 help`
@@ -18,7 +19,9 @@
 #   - in a session with no passport: hidden, nothing asked.
 #   - outside one (a person): /boot-status lists admin-agents-v1 (the
 #     server switch reads on); `beta`, `on` and `setup` also when one GET
-#     /cli/admin-agent/beta answers 200 (the switch can be turned on here).
+#     /cli/admin-agent/beta answers 200 (the switch can be turned on here);
+#     `history` and `undo` also while the switch is off, where /boot-status
+#     lists admin-agent-history-v1: what was done stays to be read and undone.
 # This only hides words: the daemon decides who may do what.
 #
 # Owner only, both ways, from a terminal outside K2: on a Mac or Windows
@@ -27,6 +30,17 @@
 # here (the vault socket) and the verb is sent again with its token.
 
 _K2_ADMIN_AGENTS_BOOT=""
+# `yes`: the server has the second switch (`questions`), learned with the
+# same answer (/boot-status admin-agent-questions-v1; "questions" on
+# /cli/admin-agent/me). The help and the page name it only then.
+_K2_ADMIN_AGENT_QUESTIONS=no
+# Does this session answer other agents' questions ("answers" on
+# /cli/admin-agent/me)? `yes` or `no` for an admin agent's own session,
+# empty for anybody else.
+_K2_ADMIN_AGENT_ANSWERS=""
+# `yes`: the server keeps a history people can read (/boot-status
+# admin-agent-history-v1, listed with the switch off too).
+_K2_ADMIN_AGENT_HISTORY=no
 
 # Is this shell a K2 session's (an agent's, or a person's own tab)?
 _admin_agent_in_session() {
@@ -52,7 +66,9 @@ _admin_agent_me() {
     printf '%s' "${out%$'\n200'}"
 }
 
-# /boot-status lists admin-agents-v1 (a person, outside a session).
+# What /boot-status lists of this family (a person, outside a session), one
+# word each: `on` (admin-agents-v1), `questions` (admin-agent-questions-v1),
+# `history` (admin-agent-history-v1).
 _admin_agents_boot() {
     [ -n "${PORT:-}" ] || return 1
     local base out _K2_CFG=""
@@ -66,7 +82,10 @@ try:
 except Exception:
     sys.exit(1)
 f = v.get("features") if isinstance(v, dict) else None
-sys.exit(0 if isinstance(f, list) and "admin-agents-v1" in f else 1)
+if not isinstance(f, list):
+    sys.exit(1)
+words = (("on", "admin-agents-v1"), ("questions", "admin-agent-questions-v1"), ("history", "admin-agent-history-v1"))
+print(" ".join(w for w, k in words if k in f))
 ' 2>/dev/null
 }
 
@@ -76,13 +95,17 @@ sys.exit(0 if isinstance(f, list) and "admin-agents-v1" in f else 1)
 _admin_agents_seen() {
     if [ -z "$_K2_ADMIN_AGENTS_BOOT" ]; then
         _K2_ADMIN_AGENTS_BOOT=no
-        local me
+        local me listed
         if [ -n "${SCOPED_TOKEN:-}" ]; then
             if me="$(_admin_agent_me)"; then
                 case "$me" in *'"on":true'*) _K2_ADMIN_AGENTS_BOOT=on ;; *) _K2_ADMIN_AGENTS_BOOT=off ;; esac
+                case "$me" in *'"questions":true'*) _K2_ADMIN_AGENT_QUESTIONS=yes ;; esac
+                case "$me" in *'"answers":true'*) _K2_ADMIN_AGENT_ANSWERS=yes ;; *'"answers":false'*) _K2_ADMIN_AGENT_ANSWERS=no ;; esac
             fi
-        elif ! _admin_agent_in_session && _admin_agents_boot; then
-            _K2_ADMIN_AGENTS_BOOT=on
+        elif ! _admin_agent_in_session && listed="$(_admin_agents_boot)"; then
+            case " $listed " in *" on "*) _K2_ADMIN_AGENTS_BOOT=on ;; esac
+            case " $listed " in *" questions "*) _K2_ADMIN_AGENT_QUESTIONS=yes ;; esac
+            case " $listed " in *" history "*) _K2_ADMIN_AGENT_HISTORY=yes ;; esac
         fi
     fi
     [ "$_K2_ADMIN_AGENTS_BOOT" = "$1" ]
@@ -117,7 +140,11 @@ People (a terminal outside K2):
   k2 admin-agent off <workspace> [--json]      turn one agent's switch off (the owner)
   k2 admin-agent setup [--json]                make the server's lead agent its admin agent (the owner)
   k2 admin-agent list [--json]                 every agent, on or off; the server's own agent first
+  k2 admin-agent history [<admin agent>] [--agent <agent>] [--limit N] [--before <change>] [--json]
+                                               what it did and why, newest first
   k2 admin-agent undo <change> [--json]        undo one change it made
+  k2 admin-agent limits <admin agent> [--json] how much it may do in an hour or a day
+  k2 admin-agent limits <admin agent> <limit> <number>   change one limit (the owner)
   k2 admin-agent release <handle> [--json]     free a folder and handle a retire held (the owner)
   k2 admin-agent policy <workspace> [--json]   its policy, rule by rule
   k2 admin-agent policy add <workspace> "<rule>" <scope>
@@ -128,16 +155,33 @@ The admin agent (its own session):
   k2 admin-agent show <workspace> [--json]
   k2 admin-agent set <workspace> <switch> on|off --why "<one line>" [--source person|policy:<id>] [--core <core>]
   k2 admin-agent pause <workspace> --why "…" [--source …]      its heartbeats off, its session stopped
+  k2 admin-agent resume <workspace> --why "…" --source …       the heartbeats your pause turned off, on again
   k2 admin-agent hire <dir> --why "…" --source …  [--template <stored>]   a new agent, no permissions
   k2 admin-agent retire <workspace> --why "…" [--source …]     never forced; its name stays held
   k2 admin-agent refresh <workspace> --why "…" --source … [--note "…"]   its Primary starts again
+  k2 admin-agent connect <a> <b> --why "…" --source …          two agents you manage may message each other
+  k2 admin-agent disconnect <a> <b> --why "…" [--source …]
   k2 admin-agent cards [--json]                open cards from the agents it manages
   k2 admin-agent answer <request id> allow|deny [--reason "…"]
   k2 admin-agent records [--workspace <ws>] [--tail N] [--json]
-  k2 admin-agent limits [--json]
+  k2 admin-agent limits [--json]               your limits, and what is left of each
   k2 admin-agent policy [--json]               its accepted and proposed rules
   k2 admin-agent policy propose "<rule>" <scope>   a rule for its person to accept
   <scope>: --effect allow|ask --switch <switches|*> --agents <agents|*> --direction on|off|both
+EOF
+    if [ "$_K2_ADMIN_AGENT_QUESTIONS" = yes ]; then
+        cat <<'EOF'
+
+Its second switch, off until the owner turns it on (a terminal outside K2):
+  k2 admin-agent questions <workspace> on|off [--json]   it answers other agents' questions for you
+
+The admin agent, while that switch is on (its own session): K2 tells you
+when an agent's or a sidecar's terminal needs you.
+  k2 read <agent>/<sidecar>                    read that terminal
+  k2 terminal write <agent>/<sidecar> "text" --why "…"   type in it (--keys down,enter for keys)
+EOF
+    fi
+    cat <<'EOF'
 
 Rules: k2 study admin-agent
 EOF
@@ -147,7 +191,7 @@ EOF
 # session never carries the owner's check).
 _admin_agent_people_only() {
     if _admin_agent_in_session; then
-        echo "admin_agent_person_only: the owner does this from a terminal outside K2 (or Settings → Workspaces / Agents → <agent> → Permissions). Agents: don't run it; tell your owner." >&2
+        echo "admin_agent_person_only: the owner does this from a terminal outside K2 (or Settings → Access → Permission Cards). Agents: don't run it; tell your owner." >&2
         exit 3
     fi
 }
@@ -251,6 +295,36 @@ else:
     if [ "$mode" = on ]; then _admin_agent_about "$ws"; fi
 }
 
+# k2 admin-agent questions <workspace> on|off [--json]: the second switch.
+_admin_agent_questions() {
+    local ws="" mode="" json_out=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) _admin_agent_usage; return 0 ;;
+            --json) json_out=1; shift ;;
+            -*) echo "Unknown flag: $1" >&2; _admin_agent_usage >&2; exit 2 ;;
+            *) if [ -z "$ws" ]; then ws="$1"; elif [ -z "$mode" ]; then mode="$1"; else _admin_agent_usage >&2; exit 2; fi; shift ;;
+        esac
+    done
+    if [ -z "$ws" ] && [ -n "$_K2_ADMIN_AGENT_ANSWERS" ]; then
+        echo "Error: 'questions' is the owner's switch. You are told when an agent needs you." >&2
+        exit 2
+    fi
+    case "$mode" in on|off) ;; *) _admin_agent_usage >&2; exit 2 ;; esac
+    _admin_agent_people_only
+    _admin_agent_send_checked /cli/admin-agent/questions "$(_compute_json K2_CJ_workspace="$ws" K2_CJ_mode="$mode")"
+    if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
+    printf '%s' "$_CP_BODY" | K2_AA_WS="$ws" python3 -c '
+import json, os, sys
+v = json.load(sys.stdin)
+ws = os.environ["K2_AA_WS"]
+already = "" if v.get("changed") else " already"
+if v.get("on"):
+    print("%s%s answers other agents’ questions for you, and tells you what it chose. Sign-ins, passwords and payments still come to you." % (ws, already))
+else:
+    print("%s%s doesn’t answer other agents’ questions. They come to you." % (ws, already))'
+}
+
 # What the switch says about this computer, after an on or a setup
 # ($_CP_BODY, at the top or under adminAgent): who vouches for which agent
 # is calling, the fence where it can be suggested (a setting of its own),
@@ -299,6 +373,8 @@ else:
     # The server’s own agent first, then by name, as the daemon orders them.
     for c in choices:
         note = "  (suggested: this server’s own agent)" if c.get("suggested") else ""
+        if c.get("answersQuestions"):
+            note += "  (answers other agents’ questions)"
         print("  %-3s  %s%s" % ("on" if c.get("on") else "off", c.get("handle"), note))'
 }
 
@@ -324,8 +400,15 @@ import json, os, sys
 v = json.load(sys.stdin)
 m = os.environ["K2_AA_MODE"]
 def sw(s):
-    on = sorted(k for k, x in (s or {}).items() if x is True)
-    return ", ".join(on) if on else "none on"
+    on, unread = [], []
+    for k, x in sorted((s or {}).items()):
+        if x is True:
+            on.append(k)
+        elif x and isinstance(x, (list, str)):
+            on.append("%s (%s)" % (k, x if isinstance(x, str) else ", ".join(x)))
+        elif x is None:
+            unread.append(k)
+    return (", ".join(on) if on else "none on") + ("; not known: " + ", ".join(unread) if unread else "")
 if m == "agents":
     a = v.get("agents") or []
     print("%d agent(s) you manage:" % len(a))
@@ -336,8 +419,12 @@ elif m == "show":
     for c in v.get("openCards") or []:
         print("  open card %s: %s" % (c.get("id"), c.get("action")))
 elif m == "set":
-    if v.get("filed"):
+    if v.get("already") or v.get("alreadyAsked"):
+        print(v.get("words"))
+    elif v.get("filed"):
         print("Filed a card for a person: %s (%s). Keep working; they answer it." % (v.get("card"), v.get("action")))
+        if v.get("limit"):
+            print("Why a card: %s." % v.get("limit"))
     else:
         print("Done: %s is %s for %s (change %s). Your person was told and can undo it." % (v.get("switch"), "on" if v.get("value") else "off", v.get("workspace"), v.get("action")))
 elif m == "cards":
@@ -368,7 +455,7 @@ else:
     print(json.dumps(v))'
 }
 
-# k2 admin-agent agents|cards|limits|policy [--json]
+# k2 admin-agent agents|cards [--json]
 _admin_agent_get() {
     local verb="$1" json_out=0
     shift
@@ -545,10 +632,139 @@ _admin_agent_undo() {
     printf '%s' "$_CP_BODY" | python3 -c '
 import json, sys
 v = json.load(sys.stdin)
-if v.get("changed"):
+if v.get("words"):
+    print(v["words"].rstrip(".") + ".")
+elif v.get("asked"):
+    print("Asked an Owner to undo change %s. Nothing is changed until they do it." % v.get("action"))
+elif v.get("changed"):
     print("Undone: %s is %s for %s again." % (v.get("switch"), "on" if v.get("value") else "off", v.get("workspace")))
 else:
     print("Change %s was already undone." % v.get("action"))'
+}
+
+# A person's reader of what the server says: names, reasons and commands in
+# it come from agents, so each is printed on one line, with every character
+# that can't be seen (escapes, direction marks, tags) taken out.
+_K2_ADMIN_AGENT_PY='
+import json, re, sys, time, unicodedata
+def plain(s):
+    s = re.sub(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)?|.)?", "", str("" if s is None else s))
+    s = "".join(" " if c in "\t\r\n\u2028\u2029" else c for c in s)
+    return "".join(c for c in s if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co") and not "\ufe00" <= c <= "\ufe0f" and not "\U000e0100" <= c <= "\U000e01ef")
+def at(t, form="%Y-%m-%d %H:%M"):
+    return time.strftime(form, time.localtime(t)) if isinstance(t, (int, float)) else "?"
+'
+
+# k2 admin-agent history [<admin agent>] [--agent <a>] [--limit N] [--before <change>] [--json]   (a person)
+_admin_agent_history() {
+    local ws="" agent="" limit="" before="" json_out=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) _admin_agent_usage; return 0 ;;
+            --json) json_out=1; shift ;;
+            --agent) [ $# -ge 2 ] || { _admin_agent_usage >&2; exit 2; }; agent="$2"; shift 2 ;;
+            --limit) [ $# -ge 2 ] || { _admin_agent_usage >&2; exit 2; }; limit="$2"; shift 2 ;;
+            --before) [ $# -ge 2 ] || { _admin_agent_usage >&2; exit 2; }; before="$2"; shift 2 ;;
+            -*) echo "Unknown flag: $1" >&2; _admin_agent_usage >&2; exit 2 ;;
+            *) if [ -z "$ws" ]; then ws="$1"; else _admin_agent_usage >&2; exit 2; fi; shift ;;
+        esac
+    done
+    case "$limit" in *[!0-9]*) echo "Error: --limit is a number from 1 to 100 (got '$limit')" >&2; exit 2 ;; esac
+    case "$before" in *[!0-9]*) echo "Error: --before is a change's number (got '$before')" >&2; exit 2 ;; esac
+    _admin_agent_people_only
+    _compute_call GET /cli/admin-agent/history "$(_admin_agent_query workspace "$ws" agent "$agent" limit "$limit" before "$before")" tcp
+    if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
+    printf '%s' "$_CP_BODY" | python3 -c "$_K2_ADMIN_AGENT_PY"'
+v = json.load(sys.stdin)
+steps = v.get("steps") or []
+if not steps:
+    print("Nothing yet.")
+for s in steps:
+    print("%5s  %s  %s: %s" % (s.get("id"), at(s.get("at")), plain((s.get("admin") or {}).get("name")), plain(s.get("words"))))
+    if s.get("command"):
+        print("       command: %s" % plain(s["command"]))
+    note = "from %s%s" % (plain(s.get("from")), ", self-reported" if s.get("selfReported") else "")
+    print("       why: \"%s\" (%s)" % (plain(s["why"]), note) if s.get("why") else "       %s" % note)
+    undo, undone = s.get("undo") or {}, s.get("undone")
+    if undone:
+        print("       undone by %s, %s" % (plain(undone.get("by")), at(undone.get("at"))))
+    elif undo.get("can"):
+        print("       %s: k2 admin-agent undo %s" % (plain(undo.get("label")), s.get("id")))
+if v.get("more") and steps:
+    print("Older ones: add --before %s" % steps[-1].get("id"))'
+}
+
+# k2 admin-agent limits [--json]                                 (the admin agent: its own)
+# k2 admin-agent limits <admin agent> [<limit> <number>] [--json]  (a person)
+_admin_agent_limits() {
+    local ws="" key="" n="" json_out=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) _admin_agent_usage; return 0 ;;
+            --json) json_out=1; shift ;;
+            -*) echo "Unknown flag: $1" >&2; _admin_agent_usage >&2; exit 2 ;;
+            *) if [ -z "$ws" ]; then ws="$1"; elif [ -z "$key" ]; then key="$1"; elif [ -z "$n" ]; then n="$1"; else _admin_agent_usage >&2; exit 2; fi; shift ;;
+        esac
+    done
+    if [ -z "$ws" ]; then
+        if ! _admin_agent_in_session; then echo "Error: name the admin agent: k2 admin-agent limits <admin agent>" >&2; exit 2; fi
+        _compute_call GET /cli/admin-agent/limits ""
+        _admin_agent_show "$json_out" limits
+        return 0
+    fi
+    if [ -n "$key" ]; then
+        case "$n" in *[!0-9]*|'') echo "Error: a limit is a whole number (got '$n'): k2 admin-agent limits <admin agent> <limit> <number>" >&2; exit 2 ;; esac
+    fi
+    _admin_agent_people_only
+    if [ -n "$key" ]; then
+        _compute_call POST /cli/admin-agent/caps "$(K2_AA_WS="$ws" K2_AA_KEY="$key" K2_AA_N="$n" python3 -c '
+import json, os
+e = os.environ
+print(json.dumps({"workspace": e["K2_AA_WS"], "caps": {e["K2_AA_KEY"]: int(e["K2_AA_N"])}}))')" tcp
+    else
+        _compute_call GET /cli/admin-agent/caps "$(_admin_agent_query workspace "$ws")" tcp
+    fi
+    if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
+    printf '%s' "$_CP_BODY" | K2_AA_WS="$ws" K2_AA_KEY="$key" python3 -c "$_K2_ADMIN_AGENT_PY"'
+import os
+v = json.load(sys.stdin)
+if v.get("unreadable"):
+    print("Its limits can’t be read, so it may do nothing of this until you set them.")
+only = os.environ["K2_AA_KEY"]
+for c in v.get("caps") or []:
+    if only and c.get("key") != only:
+        continue
+    print("  %-20s %4s  (at most %s, used %s)  %s" % (c.get("key"), c.get("value"), c.get("max"), c.get("used"), plain(c.get("label"))))
+if not only:
+    print("Change one: k2 admin-agent limits %s <limit> <number>" % os.environ["K2_AA_WS"])'
+}
+
+# k2 admin-agent connect|disconnect <a> <b> --why "…" [--source person|policy:<id>] [--json]
+_admin_agent_pair() {
+    local verb="$1" a="" b="" why="" src="" json_out=0
+    shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) _admin_agent_usage; return 0 ;;
+            --json) json_out=1; shift ;;
+            --why) [ $# -ge 2 ] || { _admin_agent_usage >&2; exit 2; }; why="$2"; shift 2 ;;
+            --source) [ $# -ge 2 ] || { _admin_agent_usage >&2; exit 2; }; src="$2"; shift 2 ;;
+            -*) echo "Unknown flag: $1" >&2; _admin_agent_usage >&2; exit 2 ;;
+            *) if [ -z "$a" ]; then a="$1"; elif [ -z "$b" ]; then b="$1"; else _admin_agent_usage >&2; exit 2; fi; shift ;;
+        esac
+    done
+    [ -n "$a" ] && [ -n "$b" ] && [ -n "$why" ] || { _admin_agent_usage >&2; exit 2; }
+    _compute_call POST "/cli/admin-agent/$verb" "$(_compute_json K2_CJ_workspace="$a" K2_CJ_with="$b" K2_CJ_why="$why" K2_CJ_source="$src")"
+    if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
+    printf '%s' "$_CP_BODY" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+pair = "%s and %s" % (v.get("workspace"), v.get("with"))
+on = v.get("connected")
+if v.get("changed"):
+    print("%s are %s now (change %s). Your person was told and can undo it." % (pair, "connected" if on else "not connected", v.get("action")))
+else:
+    print("%s %s." % (pair, "were connected already" if on else "were not connected"))'
 }
 
 # k2 admin-agent setup [--json]   (the owner: the server's Kessel, both switches, one check)
@@ -568,7 +784,7 @@ _admin_agent_setup() {
     _admin_agent_about ""
 }
 
-# k2 admin-agent pause|retire|refresh <workspace> --why "…" [--source person|policy:<id>] [--note "…"] [--json]
+# k2 admin-agent pause|resume|retire|refresh <workspace> --why "…" [--source person|policy:<id>] [--note "…"] [--json]
 # k2 admin-agent hire <dir> --why "…" --source person|policy:<id> [--template <stored>] [--json]
 _admin_agent_act() {
     local verb="$1" target="" why="" src="" note="" tpl="" json_out=0
@@ -603,6 +819,9 @@ v = json.load(sys.stdin)
 verb = os.environ["K2_AA_VERB"]
 if verb == "pause":
     print("Paused %s: %d heartbeat(s) off%s (change %s). Your person was told." % (v.get("workspace"), len(v.get("heartbeatsPaused") or []), ", its session stopped" if v.get("sessionStopped") else "", v.get("action")))
+elif verb == "resume":
+    left = v.get("leftOff") or []
+    print("Resumed %s: heartbeats on again: %s (change %s).%s Your person was told and can undo it." % (v.get("workspace"), ", ".join(v.get("heartbeatsResumed") or []), v.get("action"), " Left as they are, changed since your pause: %s." % ", ".join(left) if left else ""))
 elif verb == "hire":
     print("Hired %s at %s with no permissions%s (change %s). Your person was told." % (v.get("handle"), v.get("path"), ", fenced" if v.get("fenced") else "", v.get("action")))
 elif verb == "retire":
@@ -636,6 +855,21 @@ _study_page_admin_agent() {
     cat <<'EOF'
 %include cli/text/study/_admin-agent.txt
 EOF
+    if [ "$_K2_ADMIN_AGENT_QUESTIONS" = yes ]; then _study_page_admin_agent_questions; fi
+    if [ "$_K2_ADMIN_AGENT_ANSWERS" = yes ]; then _study_page_admin_agent_answering; fi
+}
+
+_study_page_admin_agent_questions() {
+    cat <<'EOF'
+%include cli/text/study/_admin-agent-questions.txt
+EOF
+}
+
+# Only for the admin agent that answers now.
+_study_page_admin_agent_answering() {
+    cat <<'EOF'
+%include cli/text/study/_admin-agent-answering.txt
+EOF
 }
 
 # For `k2 study`: the topic exists only inside a K2 session (as the
@@ -646,10 +880,11 @@ _admin_agent_study_on() {
 }
 
 # Does this shell see `admin-agent <command>`? The three that turn it on
-# show from the start (the switch can be turned on here), the rest once it
-# is on.
+# show from the start (the switch can be turned on here), `history` and
+# `undo` also after it went off (outside a session), the rest once it is on.
 _admin_agent_shown() {
     _admin_agents_listed && return 0
+    if [ "$_K2_ADMIN_AGENT_HISTORY" = yes ]; then case "$1" in history|undo) return 0 ;; esac; fi
     [[ " beta on setup " == *" $1 "* ]] && _admin_agents_available
 }
 
@@ -665,13 +900,17 @@ cmd_admin_agent() {
         ''|-h|--help|help) _admin_agent_usage ;;
         on|off) shift; _admin_agent_switch "$sub" "$@" ;;
         list) shift; _admin_agent_list "$@" ;;
+        questions) shift; _admin_agent_questions "$@" ;;
         setup) shift; _admin_agent_setup "$@" ;;
+        history) shift; _admin_agent_history "$@" ;;
         undo) shift; _admin_agent_undo "$@" ;;
         policy) shift; _admin_agent_policy "$@" ;;
-        agents|cards|limits) shift; _admin_agent_get "$sub" "$@" ;;
+        agents|cards) shift; _admin_agent_get "$sub" "$@" ;;
+        limits) shift; _admin_agent_limits "$@" ;;
         show) shift; _admin_agent_show_one "$@" ;;
         set) shift; _admin_agent_set "$@" ;;
-        pause|hire|retire|refresh) shift; _admin_agent_act "$sub" "$@" ;;
+        pause|resume|hire|retire|refresh) shift; _admin_agent_act "$sub" "$@" ;;
+        connect|disconnect) shift; _admin_agent_pair "$sub" "$@" ;;
         release) shift; _admin_agent_release "$@" ;;
         answer) shift; _admin_agent_answer "$@" ;;
         records) shift; _admin_agent_records "$@" ;;

@@ -228,6 +228,20 @@ pub(crate) fn may_read_session(
     if workspaces.is_empty() {
         return Err(unplaced_session());
     }
+    // An admin agent whose second switch is on reads the terminals of the
+    // agents it answers for, decided once the session is known.
+    match crate::admin_agent::questions::read_to_manage(&principal.workspace_uuid, target.session, workspaces) {
+        Some(true) => {
+            // Before anything of the screen goes out: its own chat reads
+            // another agent's text from here on.
+            if let Some(me) = crate::session_lookup::lookup_any(&crate::canonical_session::canonical_key_for(&principal.workspace_uuid)) {
+                crate::admin_agent::provenance::reads_elsewhere(&me.session_id().to_string());
+            }
+            return Ok(());
+        }
+        Some(false) => return Ok(()),
+        None => {}
+    }
     // K5 Admin Agent (C-5.2): it reads no other agent's screen, whatever
     // connections it holds.
     if let Some(resp) = crate::admin_agent::ordinary::terminal_read_refusal(&principal.workspace_uuid, workspaces) {
@@ -352,6 +366,16 @@ impl Screen {
             Screen::V2(session) => v2_grid_lines(session, requested_lines),
             Screen::Stream(_, entry) => stream_lines(entry, requested_lines),
         }
+    }
+}
+
+/// The one live terminal `address` names (`agent-handle`,
+/// `agent-handle/sidecar-handle`), as `k5 read <address>` resolves it.
+pub(crate) fn live_for_address(address: &str) -> Option<std::sync::Arc<k2_core::terminal::daemon_pty::DaemonPtySession>> {
+    let params = HashMap::from([("workspace".to_string(), address.to_string())]);
+    match resolve_screen(&params).ok()? {
+        Screen::V2(session) => Some(session),
+        Screen::Stream(..) => None,
     }
 }
 
@@ -904,9 +928,11 @@ pub fn handle_write(params: &HashMap<String, String>) -> CliResponse {
 }
 
 fn write_here(params: &HashMap<String, String>) -> CliResponse {
-    let id_str = match params.get("id") {
-        Some(s) if !s.is_empty() => s.as_str(),
-        _ => return CliResponse::bad_request("missing id param"),
+    // A terminal by its address too (`agent/sidecar`), as `k5 read` names it.
+    let by_address = params.get("workspace").filter(|w| !w.is_empty()).and_then(|w| live_for_address(w)).map(|s| s.session_id.to_string());
+    let id_str = match params.get("id").filter(|s| !s.is_empty()).map(String::as_str).or(by_address.as_deref()) {
+        Some(s) => s,
+        None => return CliResponse::bad_request("missing id param"),
     };
     let session_id = match SessionId::parse(id_str) {
         Some(id) => id,
@@ -934,12 +960,32 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
         }
     };
 
+    // An admin agent answering in a terminal of an agent it manages (its
+    // door identified it): only there, and a person who typed there goes
+    // first.
+    let managed = match crate::admin_agent::questions::identified_admin() {
+        None => None,
+        Some(me) => {
+            let there = crate::typing_rights::workspace_of(&session.0).filter(|t| crate::admin_agent::questions::may_manage(&me, t, &session_id));
+            let Some(there) = there else {
+                return crate::admin_agent::Refusal::new(403, "not_manageable", "that terminal isn't one of an agent you answer for").response();
+            };
+            let Some(why) = params.get("why").map(|w| w.trim().to_string()).filter(|w| !w.is_empty()) else {
+                return CliResponse::bad_request("say why you type this, in one line (--why \"…\")");
+            };
+            if let Err((status, code, hint)) = crate::admin_agent::questions::may_type_now(&me, &there, &session) {
+                return crate::admin_agent::Refusal::new(status, code, hint).response();
+            }
+            Some((me, there, why))
+        }
+    };
     // `as=message` to an agent pane session is a pane `deliver`:
     // never keys, whatever the hold switch says, and the pane's own screen
     // is no CLI's trust dialog. Only where the pane takes it itself: a raw
     // CLI (now, or opened while this waited) gets the trust-dialog check
     // below first.
-    let as_message = params.get("as").map(String::as_str) == Some("message");
+    // Its answer is keys as typed, never a held message.
+    let as_message = managed.is_none() && params.get("as").map(String::as_str) == Some("message");
     if as_message {
         if let Some(r) = crate::workspace_msg::message_to_pane(&session, &message) {
             return CliResponse::ok_json(serde_json::to_string(&r).unwrap_or_default());
@@ -959,12 +1005,23 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
     if as_message && crate::workspace_msg::hold_on(&session) {
         return CliResponse::ok_json(serde_json::to_string(&crate::workspace_msg::type_message(&session, &message)).unwrap_or_default());
     }
+    // Its row is in the record before any byte goes in; none, nothing goes in.
+    let row = match &managed {
+        None => None,
+        Some((me, there, why)) => match crate::admin_agent::questions::record::typed(me, there, &session, &message, !no_submit, why) {
+            0 => return crate::admin_agent::Refusal::new(500, "not_recorded", "your answer couldn't be written down, so nothing was typed: leave it to your person").response(),
+            row => Some(row),
+        },
+    };
     if let Err(e) = session.write(message.as_bytes()) {
+        if let Some(row) = row {
+            crate::admin_agent::questions::record::failed(row);
+        }
         return CliResponse::bad_request(format!("pty write failed: {e}"));
     }
     // DA26 / A15: a client's lone Esc / Ctrl-C feeds interrupt inference,
-    // once it really went in.
-    crate::activity_store::note_client_input(&session_id.to_string(), message.as_bytes());
+    // once it really went in. An admin agent's answer is no person's typing.
+    crate::activity_store::note_client_input_by(&session_id.to_string(), message.as_bytes(), managed.is_none());
 
     if !no_submit {
         // The follow-up Enter, 150 ms later, and its result: the text is in

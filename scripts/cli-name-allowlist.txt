@@ -187,6 +187,7 @@
 1 value crates/k2-core/src/wiki/mod.rs keeper: wire; the fleet wiki index's scope; the app reads it
 1 value crates/k2-core/src/workspace/wake_prompts.rs keeper: stored; the stored agent mode (ruling 5)
 1 value crates/k2-core/src/zen/widget_shot.rs keeper: wire; the frame's hello key (sdk/k2-runtime.js:355)
+1 value crates/k2-daemon/src/admin_agent/questions/told.rs keeper: wire; the live message's sender, [from k2]
 1 value crates/k2-daemon/src/app_account_deletion.rs keeper: stored; a Tickets notice's agent name
 1 value crates/k2-daemon/src/app_push/payload.rs keeper: wire; App push data keys: the k2 prefix K2's own stamps use
 1 value crates/k2-daemon/src/approve/card.rs keeper: wire; the live message's sender, [from k2]

@@ -14,6 +14,9 @@ ARGUMENTS
   <workspace>    Workspace name (preferred — see `k2 connections list`).
                  Absolute path or project UUID also accepted. Same
                  addressing as `k2 msg`.
+  <agent-handle>/<sidecar-handle>
+                 One sidecar's own terminal (for example sales/2), the
+                 address `k2 sessions` and K2's messages give it.
 
 OPTIONS
   --lines N      How many trailing lines to return. Default 50.
@@ -37,3 +40,4 @@ EXAMPLES
   k2 read scout_v3                   # last 50 lines of its coordinator
   k2 read scout_v3 --lines 120       # more history
   k2 read MyApp --agent frontend-eng # a specific agent's session
+  k2 read sales/2                    # sidecar 2 of agent sales

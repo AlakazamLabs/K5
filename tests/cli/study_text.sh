@@ -131,7 +131,7 @@ ids="$(topics "$NEW")"
 # _admin-agent: `k2 study admin-agent`, a topic only inside a K2 cell while
 # the server's admin-agent switch reads on, for an admin agent (its skill is
 # the same file, checked in k2-core).
-seen=" _catalog _usage $CARDS_ONLY $TIERS_ONLY _admin-agent $OURS_PART "
+seen=" _catalog _usage $CARDS_ONLY $TIERS_ONLY _admin-agent _admin-agent-questions _admin-agent-answering $OURS_PART "
 for id in $ids; do
     got="$SANDBOX/out/page"
     run "$NEW" "$got" study "$id"

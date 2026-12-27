@@ -18,9 +18,9 @@
 //! [`hand_over`]. A person's work, and the server's own, names no workspace
 //! and is not asked.
 //!
-//! A K5 Admin Agent is asked like any other agent: what its switch adds are
-//! its own verbs (`admin_agent`), not messages to agents it isn't
-//! connected to.
+//! A K5 Admin Agent is asked like any other agent; with its second switch
+//! on it also reaches the agents it answers for (their main chats and
+//! sidecars, [`crate::admin_agent::questions::may_manage`]).
 //!
 //! `typing_rights_tests.rs` lists every place that types into a session and
 //! what it asks: a new one is red until it is listed there.
@@ -161,7 +161,11 @@ fn takes_commands(session: &DaemonPtySession) -> bool {
 /// The question.
 pub(crate) fn may_type(ws: &str, session: &DaemonPtySession) -> Result<(), No> {
     let there = workspace_of(session);
-    if !reaches(ws, there.as_deref()) {
+    // At the terminal's own door, an admin agent with its second switch on
+    // reaches the agents it answers for, as their person does (that door
+    // writes its record row).
+    let manages = || AT_THE_TERMINAL.get() && there.as_deref().is_some_and(|t| crate::admin_agent::questions::may_manage(ws, t, &session.session_id));
+    if !reaches(ws, there.as_deref()) && !manages() {
         return Err(No::Unknown);
     }
     if is_shell_tab(session) {

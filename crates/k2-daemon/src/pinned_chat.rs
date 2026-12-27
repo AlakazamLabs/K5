@@ -1126,6 +1126,9 @@ pub(crate) fn run_swap(
     let sent = if refresh {
         crate::workspace_msg::send_message_after_spawn(&ensured.session_id, from, &prep.message, &prep.target_provider)
     } else {
+        // The compose box: a person writes there, and whoever answers for
+        // them waits.
+        crate::activity_store::note_person_wrote(&ensured.session_id);
         crate::workspace_msg::send_message_to_session(&ensured.session_id, from, &prep.message)
     };
     log_debug!(

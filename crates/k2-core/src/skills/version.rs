@@ -488,7 +488,12 @@ pub const SKILL_VERSION_PERMISSIONS: u32 = 39;
 /// v1: the first text.
 /// v2 = 0.47.7: it needs no fence, on any system; hiring works; each record
 /// says whether it is self-reported.
-pub const SKILL_VERSION_ADMIN_AGENT: u32 = 2;
+/// v3: resume, connecting two agents, the caps the owner sets, and where a
+/// person reads and undoes what it did.
+/// v4: the second switch (answering other agents' questions), from the
+/// build that can do it; how to answer is in the text only while that
+/// switch is on (`refresh_skill_body`, the same version either way).
+pub const SKILL_VERSION_ADMIN_AGENT: u32 = if crate::admin_agent::QUESTIONS_READY { 4 } else { 3 };
 
 // ── Content checksumming ─────────────────────────────────────────────
 

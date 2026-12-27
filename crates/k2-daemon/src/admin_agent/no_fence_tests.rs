@@ -337,11 +337,19 @@ fn a_fenced_admin_agents_hire_is_fenced_or_refused_and_an_unfenced_ones_is_ordin
             assert_eq!(r.status, "200 OK", "{at}: {v}");
             let id = v["workspace"].as_str().expect("its id").to_string();
             assert_eq!((fenced(&id), &v["fenced"]), (admin_fenced, &json!(admin_fenced)), "{at}: {v}");
-            let on: Vec<String> = act::switches_for_tests(&id).as_object().expect("switches").iter().filter(|(k, v)| *v == &json!(true) && *k != "fence").map(|(k, _)| k.clone()).collect();
+            let on: Vec<String> = permissions(&id).into_iter().filter(|k| k != "fence").collect();
             assert!(on.is_empty(), "{at}: starts with no permissions: {on:?}");
             assert!(!stored_flag(&id), "{at}: never an admin agent");
         }
     }
+}
+
+/// The switches of `ws` that aren't off, without the one every agent starts
+/// with (asking its own person).
+fn permissions(ws: &str) -> Vec<String> {
+    let all = act::switches_for_tests(ws);
+    let on = all.as_object().expect("switches").iter().filter(|(k, v)| !matches!(v, Value::Bool(false)) && **v != json!([]) && *k != "general_cards");
+    on.map(|(k, _)| k.clone()).collect()
 }
 
 /// Each record says for itself whether the session that made it was fenced:
@@ -357,6 +365,7 @@ fn each_record_is_marked_self_reported_unless_its_session_was_fenced() {
     let (b, _) = seed(&e, "bee");
     flag(&a, true);
     set_fence(&a, true);
+    k2_core::db::shared().lock().execute("UPDATE projects SET agents_can_use_sim = 1, agents_can_use_desktop = 1, agents_can_manage_gardens = 1 WHERE id = ?1", [&b]).expect("something to turn off");
     let sid = k2_core::session::SessionId::new();
     let me = AdminAgentCaller::for_tests(&a, &sid.to_string());
     let step = |switch: &str| {
@@ -402,6 +411,7 @@ fn an_admin_agent_never_accepts_its_own_rule() {
         (routes::RULES_EDIT, json!({ "workspace": a, "op": "add", "text": "Anything", "scope": scope })),
         (routes::RULES_EDIT, json!({ "workspace": a, "op": "remove", "id": rule })),
         (routes::UNDO, json!({ "action": change })),
+        (routes::CAPS, json!({ "workspace": a, "caps": { "loosenPerHour": 1 } })),
         (routes::RELEASE, json!({ "name": "held" })),
     ];
     let ask = |path: &str, caller: Caller, body: &Value, inside: bool| {
@@ -513,7 +523,15 @@ fn only_an_admin_agent_and_a_person_see_the_admin_commands() {
     };
     let shown = |c: Caller, on: bool| {
         let (s, v) = call(ME, c.clone(), false, Value::Null);
-        assert_eq!((s, v), (200, json!({ "ok": true, "on": on })), "{c:?}");
+        let mut want = json!({ "ok": true, "on": on });
+        if core::questions::ready() {
+            want["questions"] = json!(true);
+            // An agent's own session hears whether its second switch is on.
+            if matches!(c, Caller::Agent(_) | Caller::AdminAgent(_)) {
+                want["answers"] = json!(false);
+            }
+        }
+        assert_eq!((s, v), (200, want), "{c:?}");
     };
     let people = || [Caller::Owner, login_of("own"), login_of("adm"), Caller::Shell { project_id: b.clone() }];
     login("own", R::Owner);
@@ -723,7 +741,7 @@ fn a_hire_from_a_template_starts_with_no_permissions_and_files_no_card() {
     let v: Value = serde_json::from_str(&r.body).expect("json");
     assert_eq!(r.status, "200 OK", "{v}");
     let id = v["workspace"].as_str().expect("its id");
-    let on: Vec<String> = act::switches_for_tests(id).as_object().expect("switches").iter().filter(|(k, v)| *v == &json!(true) && *k != "fence").map(|(k, _)| k.clone()).collect();
+    let on: Vec<String> = permissions(id).into_iter().filter(|k| k != "fence").collect();
     assert!(on.is_empty(), "{on:?}");
     let audit = std::fs::read_to_string(k2_core::auth_audit::path()).unwrap_or_default();
     assert!(!audit.contains("agent-hire-permission"), "no grant, no card: {audit}");
@@ -759,7 +777,7 @@ fn a_hire_that_fails_part_way_leaves_no_permissions_and_tells_the_owner() {
     let (_, row) = k2_core::hire::converge::lookup_project_row(&dir).unwrap_or_else(|| panic!("this test needs a hire that made its agent: {} {}", r.status, r.body));
     let id = row.id.clone();
     assert!(!id.contains('/') && id != dir, "the workspace's id, not its path: {id}");
-    let on: Vec<String> = act::switches_for_tests(&id).as_object().expect("switches").iter().filter(|(_, v)| *v == &json!(true)).map(|(k, _)| k.clone()).collect();
+    let on: Vec<String> = permissions(&id);
     assert!(on.is_empty(), "{on:?}");
     let db = k2_core::db::shared();
     let conn = db.lock();
@@ -797,4 +815,68 @@ fn a_three_way_switchs_turn_off_is_not_undone() {
     assert!(r.status.starts_with("409") && r.body.contains("cant_undo"), "{} {}", r.status, r.body);
     let db = k2_core::db::shared();
     assert!(core::action_by_id(&db.lock(), change).expect("read").expect("the change").undone_by.is_none(), "nothing was undone");
+}
+
+/// Where it can't be told where a call comes from, a switch still goes off
+/// (a stop never waits on a lookup), and the audit says so; turning one on
+/// there says "try again".
+#[test]
+fn a_switch_goes_off_where_its_callers_place_cant_be_told() {
+    let t = team();
+    let a = t.me.workspace_id().to_string();
+    let ask = |path: &str, body: &Value, origin: routes::Origin| {
+        let b = body.to_string();
+        let r = routes::handle(path, routes::Request { caller: Caller::Owner, is_post: true, body: b.as_bytes(), query: "", ingress: Ingress::Loopback, unchecked_phone: false, origin });
+        (r.status[..3].parse::<u16>().expect("status"), serde_json::from_str::<Value>(&r.body).expect("json"))
+    };
+    // On, from nowhere known: nothing changes.
+    let (s, v) = ask(routes::QUESTIONS, &json!({ "workspace": a, "mode": "on" }), routes::Origin::Unsure);
+    assert_eq!((s, code(&v)), (503, codes::TRY_AGAIN), "{v}");
+    assert!(stored_flag(&a), "still on");
+    // Off, from nowhere known: it goes off, and the audit says how.
+    let (s, v) = ask(routes::SWITCH, &json!({ "workspace": a, "mode": "off" }), routes::Origin::Unsure);
+    assert_eq!((s, &v["on"]), (200, &json!(false)), "{v}");
+    assert!(!stored_flag(&a), "it is off");
+    let (s, v) = ask(routes::BETA, &json!({ "mode": "off" }), routes::Origin::Unsure);
+    assert_eq!(s, 200, "the server's switch too: {v}");
+    let audit = k2_core::auth_audit::tail(20).expect("audit").iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n");
+    assert!(audit.contains("couldn't tell where the call came from, and a switch goes off all the same"), "{audit}");
+}
+
+/// A switch is a person's: from inside an agent's session it doesn't change.
+#[test]
+fn a_switch_is_a_persons() {
+    let t = team();
+    let a = t.me.workspace_id().to_string();
+    let b = json!({ "workspace": a, "mode": "off" }).to_string();
+    let r = routes::handle(routes::SWITCH, routes::Request { caller: Caller::Owner, is_post: true, body: b.as_bytes(), query: "", ingress: Ingress::Loopback, unchecked_phone: false, origin: routes::Origin::AgentSession });
+    assert!(r.status.starts_with("403"), "{} {}", r.status, r.body);
+    assert!(stored_flag(&a), "still on");
+}
+
+/// The gate reads "off" as the action does: a doubled key is its last one
+/// for both, and what isn't `off` (`OFF`) is an on, refused where the
+/// caller's place can't be told. Bite: read the first "mode" in
+/// `turns_off`.
+#[test]
+fn the_gate_and_the_switch_read_the_same_mode() {
+    let t = team();
+    let a = t.me.workspace_id().to_string();
+    let raw = |path: &str, body: String| {
+        let r = routes::handle(path, routes::Request { caller: Caller::Owner, is_post: true, body: body.as_bytes(), query: "", ingress: Ingress::Loopback, unchecked_phone: false, origin: routes::Origin::Unsure });
+        (r.status[..3].parse::<u16>().expect("status"), serde_json::from_str::<Value>(&r.body).expect("json"))
+    };
+    // "on" last: an on for both, so where nobody can tell, nothing changes.
+    let (s, v) = raw(routes::SWITCH, format!(r#"{{"workspace":"{a}","mode":"off","mode":"on"}}"#));
+    assert_eq!((s, code(&v)), (503, codes::TRY_AGAIN), "{v}");
+    assert!(stored_flag(&a), "still on");
+    for odd in ["OFF", "Off", "of"] {
+        let (s, v) = raw(routes::SWITCH, format!(r#"{{"workspace":"{a}","mode":"{odd}"}}"#));
+        assert_eq!((s, code(&v)), (503, codes::TRY_AGAIN), "{odd}: {v}");
+        assert!(stored_flag(&a), "{odd}: still on");
+    }
+    // "off" last: an off for both.
+    let (s, v) = raw(routes::SWITCH, format!(r#"{{"workspace":"{a}","mode":"on","mode":"off"}}"#));
+    assert_eq!((s, &v["on"]), (200, &json!(false)), "{v}");
+    assert!(!stored_flag(&a), "off");
 }

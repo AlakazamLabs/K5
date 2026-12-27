@@ -1895,9 +1895,29 @@ pub const K2_ADMIN_AGENT_SKILL_DESCRIPTION: &str =
 pub const K2_ADMIN_AGENT_SKILL_BODY: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../cli/text/study/_admin-agent.txt"));
 
+/// What the page and the skill say about the second switch, after the rest
+/// (`cli/text/study/_admin-agent-questions.txt`).
+pub const K2_ADMIN_AGENT_QUESTIONS_BODY: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../cli/text/study/_admin-agent-questions.txt"));
+
+/// How it answers them (`cli/text/study/_admin-agent-answering.txt`): only
+/// for an admin agent whose second switch is on.
+pub const K2_ADMIN_AGENT_ANSWERING_BODY: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../cli/text/study/_admin-agent-answering.txt"));
+
+/// The `k2-admin-agent` skill's text: the page, the second switch in a
+/// build that has it ([`crate::admin_agent::questions::ready`]), and how to
+/// answer while this agent's second switch is on (`answers`).
+pub fn k2_admin_agent_skill(answers: bool) -> String {
+    let ready = crate::admin_agent::questions::ready();
+    let questions = if ready { K2_ADMIN_AGENT_QUESTIONS_BODY } else { "" };
+    let answering = if ready && answers { K2_ADMIN_AGENT_ANSWERING_BODY } else { "" };
+    admin_agent_page(&format!("{K2_ADMIN_AGENT_SKILL_BODY}{questions}{answering}"))
+}
+
 /// The commands the admin agent's pages name after the command's name: what
 /// [`admin_agent_page`] reads as the command.
-const ADMIN_AGENT_PAGE_VERBS: &[&str] = &["admin-agent", "agent", "study", "msg", "thread", "tickets", "permission", "read"];
+pub(crate) const ADMIN_AGENT_PAGE_VERBS: &[&str] = &["admin-agent", "agent", "study", "msg", "thread", "tickets", "permission", "read", "terminal"];
 
 /// One of the admin agent's pages (they spell the sources' names, as every
 /// page under `cli/text` does) in this build's names: its command where it

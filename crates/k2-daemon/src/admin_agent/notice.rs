@@ -11,7 +11,7 @@
 
 use serde_json::json;
 
-use super::AdminAgentCaller;
+use super::{history, AdminAgentCaller};
 use crate::card_audit::{self, Approver};
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 
@@ -20,8 +20,12 @@ pub fn tightening_is_told(switch: &str) -> bool {
     matches!(switch, "permission_cards" | "general_cards")
 }
 
+/// The agent's own words as people are shown them, on phones too: what
+/// looks like a secret masked, nothing that can't be seen or that turns the
+/// text round, one line, cut.
 fn quoted(why: &str) -> String {
-    let w: String = why.chars().filter(|c| !c.is_control()).take(200).collect();
+    let clean = super::questions::record::masked(why);
+    let w: String = clean.chars().filter(|c| !c.is_control()).take(200).collect();
     format!("\u{201c}{w}\u{201d}")
 }
 
@@ -34,13 +38,8 @@ fn audit(me: &AdminAgentCaller, outcome: &str) {
 fn members_hirer(ws: &str) -> Vec<String> {
     let db = k2_core::db::shared();
     let conn = db.lock();
-    if !k2_core::admin_agent::is_members_agent_with(&conn, ws) {
-        return Vec::new();
-    }
-    match k2_core::admin_agent::hirer_of(&conn, ws) {
-        Ok(Some(actor)) => actor.strip_prefix("user:").map(|u| vec![u.to_string()]).unwrap_or_default(),
-        _ => Vec::new(),
-    }
+    // The Member at any depth of the hires: the one who is told.
+    k2_core::admin_agent::members_login_of(&conn, ws).filter(|m| !m.is_empty()).into_iter().collect()
 }
 
 /// File one K2 notice on `target`'s workspace for the owners and Admins
@@ -56,11 +55,7 @@ fn file(me: &AdminAgentCaller, target: &str, title: &str, body: &str) {
 
 /// What an admin agent acted on, in plain words.
 fn acted_on(source: Option<&str>) -> String {
-    match source {
-        Some(p) if p.starts_with("person") => "your message on its Thread".to_string(),
-        Some(p) if p.starts_with("policy:") => format!("its policy, rule {}", &p["policy:".len()..]),
-        _ => "its own judgement (a tightening)".to_string(),
-    }
+    source.map_or_else(|| "its own judgement (a tightening)".to_string(), |s| history::source_words(s).unwrap_or_else(|| "its own judgement".into()))
 }
 
 /// Its session isn't one this computer started fenced, so who called and why
@@ -115,9 +110,9 @@ pub(crate) fn changed(me: &AdminAgentCaller, ws: &crate::sidecar_routes::Workspa
     let title = format!("{agent} {did} \u{201c}{label}\u{201d} for {target_label}");
     let from = format!("{}{}", acted_on(source), self_reported(me));
     let body = format!(
-        "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent}, your {PRODUCT_NAME} Admin Agent, {did} \u{201c}{label}\u{201d} for {target_label}.\n\nIts reason, in its own words: {}\nWhat it acted on: {from}.\n\nUndo: `{CLI_NAME} admin-agent undo {action}` from a terminal of your own, or Settings → Workspaces / Agents → {} → Permissions.",
+        "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent}, your {PRODUCT_NAME} Admin Agent, {did} \u{201c}{label}\u{201d} for {target_label}.\n\nIts reason, in its own words: {}\nWhat it acted on: {from}.\n\n{}",
         quoted(why),
-        agent,
+        history::undo_line(action),
     );
     file(me, &ws.id, &title, &body);
 }
@@ -139,11 +134,28 @@ pub(crate) fn acted(me: &AdminAgentCaller, target: &str, did: &str, why: &str, s
 }
 
 /// The burst shut-off: the server switch went off (C-6.4).
+/// An admin agent typed into one terminal as often as it may in an hour:
+/// that terminal's question is its person's now.
+pub(crate) fn braked(admin: &str, target: &str, address: &str) {
+    let agent = super::name_of(admin);
+    let title = format!("{agent} stopped answering in {address} for now");
+    let body = format!(
+        "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent}, your {PRODUCT_NAME} Admin Agent, typed into the terminal of {address} {} times in the last hour, as often as it may, so {PRODUCT_NAME} types nothing more there from it for now. What that terminal asks is yours: open it to answer. What it typed is in {}.",
+        super::questions::book::TYPED_PER_TERMINAL_HOUR,
+        history::place()
+    );
+    let extra = members_hirer(target);
+    if let Err(e) = crate::feedback_routes::file_people_notice(target, &agent, &title, &body, &extra) {
+        k2_core::log_debug!("ERROR [admin-agent] notice for {target}: {e}");
+    }
+}
+
 pub(crate) fn burst(me: &AdminAgentCaller, cap: &str) {
     let agent = me.display_name();
     let title = format!("{PRODUCT_NAME} Admin Agents turned off: {agent} made too many changes too fast");
     let body = format!(
-        "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent} went past three times its {cap} cap, so {PRODUCT_NAME} turned Admin Agents off for this server. Nothing it changed was undone: see its changes in Settings, or `{CLI_NAME} admin-agent records`.\n\nThey all stay off until an Owner turns one on again: `{CLI_NAME} admin-agent on <agent>`."
+        "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent} tried three times as many changes as {PRODUCT_NAME} allows at most ({cap}), so {PRODUCT_NAME} turned Admin Agents off for this server. Nothing it changed was undone: see its changes in {}.\n\nThey all stay off until an Owner turns one on again: `{CLI_NAME} admin-agent on <agent>`.",
+        history::place()
     );
     file(me, me.workspace_id(), &title, &body);
     audit(me, &format!("burst {cap}: server off"));
@@ -172,7 +184,7 @@ pub(crate) fn recommend_recorded(me: &AdminAgentCaller, target: &str, action: &s
 pub(crate) fn recommend_cap(me: &AdminAgentCaller) {
     let agent = me.display_name();
     let title = format!("{agent} has filed as many recommendations as it may for now");
-    let body = format!("{PRODUCT_NAME} wrote this, not the agent.\n\n{agent} reached its cap on recommendation cards. Answer the open ones, or lower its caps in Settings.");
+    let body = format!("{PRODUCT_NAME} wrote this, not the agent.\n\n{agent} reached its cap on recommendation cards. Answer the open ones, or change its caps in {}.", history::settings_place());
     file(me, me.workspace_id(), &title, &body);
 }
 
@@ -185,15 +197,11 @@ pub(crate) fn answer_recorded(me: &AdminAgentCaller, req: &k2_core::permission::
 pub(crate) fn rule_proposed(me: &AdminAgentCaller, id: i64, text: &str, scope: &k2_core::admin_agent::Scope) {
     let agent = me.display_name();
     let title = format!("{agent} proposes a rule for how it manages your agents");
-    let agents: Vec<String> = scope.agents.iter().map(|a| if a == "*" { "any agent it manages".to_string() } else { super::name_of(a) }).collect();
-    let what = if scope.effect == "allow" {
-        format!("lets it turn {} {} for {} on its own", match scope.direction.as_str() { "on" => "on", "off" => "off", _ => "on or off" }, scope.switches.join(", "), agents.join(", "))
-    } else {
-        format!("says to ask you first about {} for {}", scope.switches.join(", "), agents.join(", "))
-    };
     let body = format!(
-        "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent} asks to add this to its policy, in its own words: {}\n\nWhat it {what}.\n\nIt is not its policy until you accept it: `{CLI_NAME} admin-agent policy accept {agent} {id}` (or `reject`), or Settings → Workspaces / Agents → {agent} → Permissions → {PRODUCT_NAME} Admin Agent.",
-        quoted(text)
+        "{PRODUCT_NAME} wrote this, not the agent.\n\n{agent} asks to add this to its policy, in its own words: {}\n\nWhat it would say: {}.\n\nIt is not its policy until you accept it: `{CLI_NAME} admin-agent policy accept {agent} {id}` (or `reject`), or {}.",
+        quoted(text),
+        history::scope_words(scope),
+        history::settings_place(),
     );
     file(me, me.workspace_id(), &title, &body);
     audit(me, &format!("policy propose {id}"));
@@ -204,10 +212,14 @@ pub(crate) fn rule_proposed(me: &AdminAgentCaller, id: i64, text: &str, scope: &
 /// How often the summary runs, at most.
 pub const DIGEST_EVERY_SECS: i64 = 86_400;
 
+/// How many changes a summary lists before it says "and N more".
+pub const DIGEST_LISTS: usize = 10;
+
 /// One summary for each admin agent that changed anything since its last
-/// one (and at least a day after it): counts by kind and outcome, every
-/// step in `records`. Logged as a `digest` step so the next one starts
-/// there. Off while the server switch is off. Returns how many it filed.
+/// one (and at least a day after it): the newest [`DIGEST_LISTS`] in the
+/// history's words, and how many more there are. Logged as a `digest` step
+/// that names the last step it covered, so the next one starts there. Off
+/// while the server switch is off. Returns how many it filed.
 pub fn digest_once(now: i64) -> usize {
     if !k2_core::admin_agent::server_on() {
         return 0;
@@ -219,30 +231,36 @@ pub fn digest_once(now: i64) -> usize {
     };
     let mut filed = 0;
     for admin in admins {
-        let steps = {
+        let read = {
             let db = k2_core::db::shared();
             let conn = db.lock();
-            k2_core::admin_agent::actions_of(&conn, &admin, None, 500).unwrap_or_default()
+            steps_to_tell(&conn, &admin, now)
         };
-        let last = steps.iter().find(|s| s.kind == "digest").map(|s| s.at);
-        if last.is_some_and(|at| now - at < DIGEST_EVERY_SECS) {
-            continue;
-        }
-        let since: Vec<&k2_core::admin_agent::Action> = steps.iter().take_while(|s| s.kind != "digest").collect();
-        if since.is_empty() {
-            continue;
-        }
-        let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-        for s in &since {
-            let outcome = s.outcome.split(':').next().unwrap_or("");
-            *counts.entry(format!("{} ({outcome})", s.kind)).or_default() += 1;
-        }
+        let Tell { steps, count, newest, questions } = match read {
+            Ok(Some(r)) => r,
+            Ok(None) => continue,
+            Err(e) => {
+                k2_core::log_debug!("ERROR [admin-agent] the daily summary for {admin} can't be read: {e}");
+                continue;
+            }
+        };
+        let newest = newest.to_string();
         let agent = super::name_of(&admin);
-        let lines: Vec<String> = counts.iter().map(|(k, n)| format!("- {k}: {n}")).collect();
-        let title = format!("{agent}'s changes since its last summary: {}", since.len());
+        // Questions of other agents are a count, never a line each.
+        let mut lines: Vec<String> = questions.iter().map(|q| format!("- It {q}")).collect();
+        lines.extend(steps.iter().map(|s| format!("- {}", history::words(s))));
+        let more = count.saturating_sub(steps.len());
+        if more > 0 {
+            lines.push(format!("and {more} more"));
+        }
+        let title = match &questions {
+            Some(q) if count == 0 => format!("{agent} {q} since its last summary"),
+            _ => format!("{agent}'s changes since its last summary: {count}"),
+        };
         let body = format!(
-            "{PRODUCT_NAME} wrote this, not the agent.\n\nWhat {agent} did or tried since its last summary:\n{}\n\nEvery change, with its reason and what it acted on: `{CLI_NAME} admin-agent records` from its session, or Settings → Workspaces / Agents → {agent} → Permissions. Undo one: `{CLI_NAME} admin-agent undo <change>`.",
-            lines.join("\n")
+            "{PRODUCT_NAME} wrote this, not the agent.\n\nWhat {agent} did or tried since its last summary, the newest first:\n{}\n\nEvery change, with its reason, what it acted on and how to undo it: {}.",
+            lines.join("\n"),
+            history::place()
         );
         if let Err(e) = crate::feedback_routes::file_people_notice(&admin, &agent, &title, &body, &[]) {
             k2_core::log_debug!("ERROR [admin-agent] the daily summary for {admin}: {e}");
@@ -250,10 +268,41 @@ pub fn digest_once(now: i64) -> usize {
         }
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let _ = k2_core::admin_agent::log_action(&conn, &k2_core::admin_agent::NewAction { admin: &admin, target: &admin, kind: "digest", writer: "digest", outcome: "sent", at: now, ..Default::default() });
+        let _ = k2_core::admin_agent::log_action(
+            &conn,
+            &k2_core::admin_agent::NewAction { admin: &admin, target: &admin, kind: "digest", writer: "digest", detail: Some(&newest), outcome: "sent", at: now, ..Default::default() },
+        );
         filed += 1;
     }
     filed
+}
+
+/// What `admin`'s next summary tells.
+struct Tell {
+    /// The newest changes, and how many there are in all.
+    steps: Vec<k2_core::admin_agent::Action>,
+    count: usize,
+    /// The last step it covers, of any kind.
+    newest: i64,
+    /// The questions it answered or handed over, in words.
+    questions: Option<String>,
+}
+
+/// `None`: nothing to tell, or the last one was less than a day ago. Having
+/// only looked at questions is nothing to tell.
+fn steps_to_tell(conn: &rusqlite::Connection, admin: &str, now: i64) -> rusqlite::Result<Option<Tell>> {
+    use k2_core::admin_agent as core;
+    let last = core::last_digest(conn, admin)?;
+    if last.is_some_and(|(_, at)| now - at < DIGEST_EVERY_SECS) {
+        return Ok(None);
+    }
+    let after = last.map_or(0, |(id, _)| id);
+    let Some(newest) = core::history(conn, Some(admin), None, None, 1)?.first().map(|s| s.id).filter(|id| *id > after) else { return Ok(None) };
+    let (steps, count) = core::changes_after(conn, admin, after, DIGEST_LISTS as u32)?;
+    let (answered, handed) = core::questions_after(conn, admin, after)?;
+    let n = |v: i64| usize::try_from(v).unwrap_or(0);
+    let questions = super::questions::record::summary(n(answered), n(handed));
+    Ok((!steps.is_empty() || questions.is_some()).then_some(Tell { steps, count: n(count), newest, questions }))
 }
 
 /// The daemon's hourly look for a summary that is due, headless.

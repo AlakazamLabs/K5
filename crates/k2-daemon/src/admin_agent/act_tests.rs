@@ -214,6 +214,235 @@ fn an_owner_card_row_files_a_card_and_changes_nothing() {
     assert!(agent_rows(&w.b).iter().any(|r| r.data.event == "asked"), "its record");
 }
 
+/// What a 200 to a card's request says: only a number is a card. Bite: take
+/// any 200 for a filed card.
+#[test]
+fn only_a_number_is_a_filed_card() {
+    for (v, want) in [
+        (json!({ "id": "pr_1", "status": "pending" }), Raised::Filed("pr_1")),
+        (json!({ "id": "pr_1", "status": "already_pending" }), Raised::Open("pr_1")),
+        (json!({ "status": "already_done", "action": "compute.use" }), Raised::Already),
+        (json!({ "status": "pending" }), Raised::Nothing),
+        (json!({ "id": "", "status": "pending" }), Raised::Nothing),
+        (json!({ "id": null }), Raised::Nothing),
+        (Value::Null, Raised::Nothing),
+    ] {
+        assert_eq!(raised(&v), want, "{v}");
+    }
+}
+
+fn is_on(ws: &str, column: &str) -> bool {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row(&format!("SELECT {column} FROM projects WHERE id = ?1"), [ws], |r| r.get::<_, i64>(0)).expect("switch") == 1
+}
+
+fn turn_on(ws: &str, column: &str) {
+    k2_core::db::shared().lock().execute(&format!("UPDATE projects SET {column} = 1 WHERE id = ?1"), [ws]).expect("on");
+}
+
+/// A switch that is as asked for already, on or off, one that takes a card or
+/// not: it says so. No card, nobody told, no limit used, one row for each
+/// however often, and nothing to undo; a loosening still names its source.
+/// Bites: leave the look at the switch out of `set`; and with it the one in
+/// `raised`, which is the old code; write a new row each time; ask for the
+/// source last.
+#[test]
+fn what_is_so_already_asks_nothing() {
+    let w = world();
+    provenance::set_for_tests(w.me.session_id(), Input::Person { msg: "m1".into() });
+    turn_on(&w.b, "agents_can_use_compute");
+    turn_on(&w.b, "agents_can_use_sim");
+    let told = (notices_for(&w.b).len(), notices_for(w.me.workspace_id()).len());
+    let handle = crate::sidecar_routes::workspace_by_id(&w.b).expect("bee").handle;
+    let asks = [("compute", true), ("sim", true), ("desktop", false), ("vault_manage", false)];
+    for n in 0..3 {
+        for (switch, value) in asks {
+            let (s, v) = set_as(&w.me, json!({ "workspace": w.b, "switch": switch, "value": value, "why": format!("reason {n}"), "source": "person" }));
+            assert_eq!((s, &v["already"], &v["applied"]), (200, &json!(true), &json!(false)), "{n}: {v}");
+            assert_eq!(v["words"], json!(format!("{switch} is already {} for {handle}. Nothing to ask.", if value { "on" } else { "off" })));
+            assert!(v.get("card").is_none() && v.get("filed").is_none() && v.get("action").is_none(), "{v}");
+        }
+    }
+    let steps = records(&w.me);
+    assert_eq!(steps.len(), asks.len(), "one row for each: {steps:?}");
+    assert!(steps.iter().all(|a| a.outcome == core::ALREADY && a.card.is_none() && a.facts.again.count == 2 && a.facts.again.at.len() == 2 && a.why == "reason 0"), "{steps:?}");
+    assert!(agent_rows(&w.b).is_empty(), "nothing in the card record");
+    assert_eq!((notices_for(&w.b).len(), notices_for(w.me.workspace_id()).len()), told, "nobody is told");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        for kind in [core::kind::LOOSEN, core::kind::TIGHTEN, core::kind::RECOMMEND] {
+            assert_eq!(core::count_since(&conn, w.me.workspace_id(), kind, None, 0).expect("count"), 0, "{kind}");
+        }
+    }
+    let (s, u) = call(routes::UNDO, Caller::Owner, true, json!({ "action": steps[0].id }));
+    assert_eq!(s, 404, "nothing to undo: {u}");
+    let (s, v) = set_as(&w.me, json!({ "workspace": w.b, "switch": "sim", "value": true, "why": "x" }));
+    assert_eq!((s, code(&v)), (400, code::SOURCE_REQUIRED), "{v}");
+    let (s, v) = set_as(&w.me, json!({ "workspace": w.b, "switch": "desktop", "value": true, "why": "x", "source": "person" }));
+    assert_eq!((s, &v["applied"]), (200, &json!(true)), "a real change right after: {v}");
+}
+
+/// A loop on a switch that is on already changes nothing, and is stopped like
+/// any other: Admin Agents go off for the server, and the record has one row
+/// with how often and the last time. Bite: leave the repeats out of the count.
+#[test]
+fn a_loop_on_what_is_so_already_sets_off_the_emergency_stop() {
+    let w = world();
+    provenance::set_for_tests(w.me.session_id(), Input::Person { msg: "m1".into() });
+    turn_on(&w.b, "agents_can_use_sim");
+    let ask = || set_as(&w.me, json!({ "workspace": w.b, "switch": "sim", "value": true, "why": "x", "source": "person" }));
+    let stop = 3 * core::Caps::default().loosen_per_target_hour;
+    // The first time is free: it is no repeat.
+    for n in 1..=stop {
+        let (s, v) = ask();
+        assert_eq!((s, &v["already"]), (200, &json!(true)), "{n}: {v}");
+        assert!(stored_server(), "{n} times is no loop yet");
+    }
+    let (s, v) = ask();
+    assert_eq!((s, code(&v)), (429, code::BURST), "{v}");
+    assert!(!stored_server() && !core::server_on(), "the server switch is off");
+    assert!(notices_for(w.me.workspace_id()).iter().any(|t| t.contains("turned off")), "the owner is told");
+    let (_, v) = read(routes::HISTORY, Caller::Owner, "");
+    let steps = v["steps"].as_array().expect("steps");
+    assert_eq!(steps.iter().map(|s| s["outcome"].as_str().expect("outcome")).collect::<Vec<_>>(), ["refused", "already"], "{v}");
+    let words = steps[1]["words"].as_str().expect("words");
+    assert!(words.ends_with(": it was so already"), "{words}");
+    assert_eq!(steps[1]["times"], json!(stop), "{v}");
+    assert!(steps[0].get("times").is_none(), "{v}");
+    assert!(steps[1]["lastAt"].as_i64().expect("last") >= steps[1]["at"].as_i64().expect("first"), "{v}");
+}
+
+/// `set` in another thread, as the same admin agent.
+fn set_in_thread(w: &World) -> std::thread::JoinHandle<(u16, Value)> {
+    let (handle, me, b) = (w._e._db.handle(), w.me.clone(), w.b.clone());
+    std::thread::spawn(move || {
+        k2_core::db::with_scoped_handle(handle, || {
+            let _on = core::prereqs::forced::set(true);
+            let _fence = fence_box::set(false);
+            set_as(&me, json!({ "workspace": b, "switch": "sim", "value": true, "why": "x", "source": "person" }))
+        })
+    })
+}
+
+/// Two requests for one change at once: one makes it, the other finds it made.
+/// One change, one notice, one undo, which turns it off again. Bite: look at
+/// the switch only before waiting.
+#[test]
+fn two_requests_at_once_make_one_change() {
+    let w = world();
+    provenance::set_for_tests(w.me.session_id(), Input::Person { msg: "m1".into() });
+    let waiting = undo::one_at_a_time();
+    let both = [set_in_thread(&w), set_in_thread(&w)];
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(both.iter().all(|t| !t.is_finished()), "both wait for their turn");
+    assert!(!is_on(&w.b, "agents_can_use_sim"));
+    drop(waiting);
+    let said: Vec<(u16, Value)> = both.into_iter().map(|t| t.join().expect("thread")).collect();
+    assert!(said.iter().all(|(s, _)| *s == 200), "{said:?}");
+    assert_eq!(said.iter().filter(|(_, v)| v["applied"] == json!(true)).count(), 1, "{said:?}");
+    assert_eq!(said.iter().filter(|(_, v)| v["already"] == json!(true)).count(), 1, "{said:?}");
+    let steps = records(&w.me);
+    let applied: Vec<_> = steps.iter().filter(|a| a.outcome == "applied").collect();
+    assert_eq!((applied.len(), steps.len()), (1, 2), "{steps:?}");
+    assert_eq!(notices_for(&w.b).len(), 1, "told once");
+    let (s, u) = call(routes::UNDO, Caller::Owner, true, json!({ "action": applied[0].id }));
+    assert_eq!((s, &u["changed"]), (200, &json!(true)), "{u}");
+    assert!(!is_on(&w.b, "agents_can_use_sim"));
+}
+
+/// A person makes the change while the admin agent's request waits: it stays
+/// the person's, with nothing in the record that would take it back. Bite: as
+/// above.
+#[test]
+fn a_persons_change_in_between_stays_theirs() {
+    let w = world();
+    provenance::set_for_tests(w.me.session_id(), Input::Person { msg: "m1".into() });
+    let waiting = undo::one_at_a_time();
+    let asked = set_in_thread(&w);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(!asked.is_finished(), "it waits for its turn");
+    turn_on(&w.b, "agents_can_use_sim");
+    drop(waiting);
+    let (s, v) = asked.join().expect("thread");
+    assert_eq!((s, &v["already"], v.get("action")), (200, &json!(true), None), "{v}");
+    let steps = records(&w.me);
+    assert_eq!(steps.iter().map(|a| a.outcome.as_str()).collect::<Vec<_>>(), [core::ALREADY], "{steps:?}");
+    let (s, u) = call(routes::UNDO, Caller::Owner, true, json!({ "action": steps[0].id }));
+    assert_eq!(s, 404, "{u}");
+    assert!(is_on(&w.b, "agents_can_use_sim") && notices_for(&w.b).is_empty(), "as the person left it, and nobody is told");
+}
+
+/// Where a switch can't be read it isn't off: `set` says so and changes
+/// nothing, and `show` has no state for it. Bite: read a store that can't be
+/// opened as off.
+#[test]
+fn a_switch_that_cant_be_read_is_not_off() {
+    let w = world();
+    provenance::set_for_tests(w.me.session_id(), Input::Person { msg: "m1".into() });
+    let off = || set_as(&w.me, json!({ "workspace": w.b, "switch": "voice_transcripts", "value": false, "why": "x" }));
+    let (s, v) = off();
+    assert_eq!((s, &v["already"]), (200, &json!(true)), "no store yet, so nobody holds it: {v}");
+    let store = k2_core::paths::k2_home().join("skin.db");
+    std::fs::create_dir_all(store.parent().expect("home")).expect("home");
+    std::fs::write(&store, "this is no database, and long enough to be looked at as one: ".repeat(40)).expect("broken");
+    let (s, v) = off();
+    assert_eq!((s, code(&v)), (503, "store_unavailable"), "{v}");
+    let shown: Value = serde_json::from_str(&show(&w.me, &format!("workspace={}", w.b)).unwrap_or_else(|r| r).body).expect("json");
+    assert_eq!(shown["switches"].get("voice_transcripts"), Some(&Value::Null), "{shown}");
+    assert_eq!(shown["switches"]["sim"], json!(false));
+}
+
+/// Asked a second time while the card is open: the same card, by its number;
+/// one card, one `asked` in the record, one of the limit. Bite: record it as
+/// a new card.
+#[test]
+fn a_card_that_is_open_already_is_named_and_not_counted_again() {
+    let w = world();
+    provenance::set_for_tests(w.me.session_id(), Input::Person { msg: "m1".into() });
+    let ask = || set_as(&w.me, json!({ "workspace": w.b, "switch": "compute", "value": true, "why": "builds", "source": "person" }));
+    let (s, first) = ask();
+    assert_eq!((s, &first["filed"]), (200, &json!(true)), "{first}");
+    let card = first["card"].as_str().expect("its number");
+    let (s, v) = ask();
+    assert_eq!((s, &v["alreadyAsked"], &v["filed"], v["card"].as_str()), (200, &json!(true), &json!(false), Some(card)), "{v}");
+    assert!(v["words"].as_str().expect("words").contains(card), "{v}");
+    let (s, v) = ask();
+    assert_eq!((s, &v["alreadyAsked"]), (200, &json!(true)), "{v}");
+    assert_eq!(agent_rows(&w.b).iter().filter(|r| r.data.event == "asked").count(), 1);
+    let steps = records(&w.me);
+    assert_eq!(steps.iter().map(|a| (a.outcome.as_str(), a.facts.again.count)).collect::<Vec<_>>(), [(core::ASKED_ALREADY, 1), ("card", 0)], "one row for all that came after: {steps:?}");
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    assert_eq!(core::count_since(&conn, w.me.workspace_id(), core::kind::RECOMMEND, None, 0).expect("count"), 1);
+}
+
+/// `show` and `agents` say how every switch `set` takes stands. Bite: leave
+/// compute out.
+#[test]
+fn show_has_every_switch_set_takes() {
+    let w = world();
+    let json_of = |r: Result<CliResponse, CliResponse>| -> Value { serde_json::from_str(&r.unwrap_or_else(|r| panic!("{}: {}", r.status, r.body)).body).expect("json") };
+    let shown = || json_of(show(&w.me, &format!("workspace={}", w.b)));
+    let off = shown();
+    for s in crate::sidecar_routes::AGENT_ACCESS_TOGGLES.iter().chain(crate::agent_access::ROUTE_TOGGLES.iter()) {
+        assert!(known_switch(s));
+        let left_out = matches!(*s, "apps_manage" | "app_review");
+        assert_eq!(off["switches"].get(s).is_some(), !left_out, "{s}: {off}");
+        assert!(left_out || !off["switches"][s].is_null(), "{s} can be read: {off}");
+    }
+    assert_eq!((&off["switches"]["compute"], &off["switches"]["db_agent_create"], &off["switches"]["app_core"]), (&json!(false), &json!(false), &json!([])));
+    for (access, databases) in [("read", json!("read")), ("write", json!(true))] {
+        k2_core::db::shared().lock().execute("UPDATE projects SET agents_can_use_compute = 1, db_agent_access = ?2 WHERE id = ?1", [w.b.as_str(), access]).expect("on");
+        let v = shown();
+        assert_eq!((&v["switches"]["compute"], &v["switches"]["db_agent_create"]), (&json!(true), &databases), "{v}");
+        let all = json_of(agents(&w.me));
+        let bee = all["agents"].as_array().expect("agents").iter().find(|a| a["workspace"] == json!(w.b)).expect("bee").clone();
+        assert_eq!(bee["switches"], v["switches"], "the same in both");
+    }
+}
+
 /// C-6.4: three times a cap in its window turns the server switch off and
 /// tells the owner; only an Owner turns it back on. Bite: skip `burst`'s
 /// `set_server` and the stored switch stays on.

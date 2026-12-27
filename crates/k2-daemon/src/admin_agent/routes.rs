@@ -9,6 +9,14 @@
 //!   server?, confirmToken?}`: one agent's switch (C-9). Owner only, both
 //!   ways. `server: true` with `on` turns the server switch on in the same
 //!   step, with the one check, and brings no other agent back.
+//! - `GET /cli/admin-agent/history` and `POST /cli/admin-agent/undo`: what the
+//!   admin agents did, and turning one step back ([`super::history`],
+//!   [`super::undo`]); both work while the server switch is off.
+//! - `POST /cli/admin-agent/questions {workspace, mode: "on"|"off",
+//!   confirmToken?}`: the second switch, "Answer other agents' questions for
+//!   me". Owner only; on needs the first switch and the same check, off
+//!   asks nothing, and it goes off with the first. On is refused (409
+//!   `admin_agents_not_available`) in a build that can't answer questions.
 //! - `GET /cli/admin-agent/list[?workspace=]`: the admin agents, and every
 //!   agent the Owner can choose, the server's own first (an Admin reads it).
 //!
@@ -31,20 +39,28 @@ use crate::vault_routes::presence;
 pub const BETA: &str = "/cli/admin-agent/beta";
 pub const SWITCH: &str = "/cli/admin-agent/switch";
 pub const LIST: &str = "/cli/admin-agent/list";
+/// The second switch. (`/cli/admin-agent/answer` is the agent's own, for
+/// permission cards.)
+pub const QUESTIONS: &str = "/cli/admin-agent/questions";
 /// The Owner's setup step for the server's Kessel (C-16).
 pub const SETUP: &str = "/cli/admin-agent/setup";
 /// A person undoes one of an admin agent's direct changes.
 pub const UNDO: &str = "/cli/admin-agent/undo";
+/// What the admin agents did, as people read it ([`super::history`]).
+pub const HISTORY: &str = "/cli/admin-agent/history";
 /// An admin agent's learned policy, as people read it (`?workspace=`).
 pub const RULES: &str = "/cli/admin-agent/rules";
 /// A person adds, accepts, rejects or removes a rule (the Owner).
 pub const RULES_EDIT: &str = "/cli/admin-agent/rules/edit";
 
+/// An admin agent's caps: read by people, set by the Owner ([`super::limits`]).
+pub const CAPS: &str = "/cli/admin-agent/caps";
+
 /// The Owner frees a folder and handle an admin agent's retire held (C-8.4).
 pub const RELEASE: &str = "/cli/admin-agent/release";
 
 /// The people's routes.
-pub const PEOPLE_ROUTES: &[&str] = &[BETA, SWITCH, LIST, SETUP, UNDO, RULES, RULES_EDIT, RELEASE];
+pub const PEOPLE_ROUTES: &[&str] = &[BETA, SWITCH, QUESTIONS, LIST, SETUP, HISTORY, UNDO, RULES, RULES_EDIT, CAPS, RELEASE];
 
 /// Every route this family has, the people's and the admin agent's own
 /// (the off-state walk visits each).
@@ -86,26 +102,31 @@ pub enum Origin {
 }
 
 /// The steps that are a person's own and ask for no check: accepting,
-/// adding or removing an admin agent's rule, undoing a change it made, and
-/// releasing a name it held. The owner key takes one of them only on this
+/// adding or removing an admin agent's rule, undoing a change it made,
+/// setting its caps (reading them is no step), and releasing a name it held. The owner key takes one of them only on this
 /// computer, and nobody does from inside an agent's session (the C-0.4
 /// rule, C-9.5): an admin agent never accepts its own rule. An Owner's own
 /// login takes them from anywhere. A passport never takes one
 /// ([`who_of`]), and the CLI sends none from a session, on any system.
-const PERSON_STEPS: &[&str] = &[RULES_EDIT, UNDO, RELEASE];
+const PERSON_STEPS: &[&str] = &[RULES_EDIT, UNDO, CAPS, RELEASE];
 
 /// The switches' writers. Turning one on asks this computer's owner check;
 /// turning one off asks none, so that a person can always stop it. Either
 /// way a call from inside an agent's session, or one whose origin can't be
 /// told, writes nothing: an agent never turns its own oversight off.
-const SWITCH_STEPS: &[&str] = &[BETA, SWITCH, SETUP];
+const SWITCH_STEPS: &[&str] = &[BETA, SWITCH, SETUP, QUESTIONS];
 
 /// Why a switch writer's call is refused for where it came from; `None`: it
 /// may go on (to the owner check, for on).
-fn switch_step_refusal(origin: Origin) -> Option<(&'static str, Refusal)> {
+/// A switch's write is refused only from where it is KNOWN to come from
+/// inside an agent's session. Turning one off (`off`) goes through also
+/// where that can't be told: a stop never waits on a lookup. Turning one on
+/// then says "try again".
+fn switch_step_refusal(origin: Origin, off: bool) -> Option<(&'static str, Refusal)> {
     let name = k2_core::brand::PRODUCT_NAME;
     match origin {
         Origin::Outside => None,
+        Origin::Unsure if off => None,
         Origin::AgentSession => Some((
             "from inside an agent's session",
             Refusal::new(403, codes::PERSON_ONLY, format!("a person changes this switch, from a terminal outside {name} or Settings: not from inside an agent's session")),
@@ -114,6 +135,16 @@ fn switch_step_refusal(origin: Origin) -> Option<(&'static str, Refusal)> {
             "couldn't tell where the call came from",
             Refusal::new(503, codes::TRY_AGAIN, format!("{name} couldn't tell yet where this call came from, so nothing was changed: try again")),
         )),
+    }
+}
+
+/// Does this switch's write turn it off? Read the way its action reads it
+/// (the same parse: a doubled key is its last one; [`str_of`]): anything
+/// that isn't `off` is an on here.
+fn turns_off(body: &[u8]) -> bool {
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(m)) => str_of(&m, "mode") == Some("off"),
+        _ => false,
     }
 }
 
@@ -153,14 +184,14 @@ fn person_step_refusal(who: &Who, ingress: Ingress, origin: Origin) -> Option<(&
 
 /// Who asks, at their current role.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Who {
+pub(crate) enum Who {
     Owner,
     OwnerLogin(String),
     Admin(String),
 }
 
 impl Who {
-    fn audit_user(&self) -> String {
+    pub(crate) fn audit_user(&self) -> String {
         match self {
             Who::Owner => "owner".into(),
             Who::OwnerLogin(u) => format!("owner:{u}"),
@@ -170,7 +201,7 @@ impl Who {
 
     /// The person as the switch writers take them (`undo`): never the
     /// admin agent.
-    fn answerer(&self) -> crate::permission::actions::Answerer {
+    pub(crate) fn answerer(&self) -> crate::permission::actions::Answerer {
         use crate::permission::actions::Answerer;
         use k2_core::connect_users::Role as R;
         match self {
@@ -227,7 +258,7 @@ pub(crate) fn is_owner(caller: &Caller) -> bool {
 }
 
 /// A JSON body with only `allowed` keys (C-2.2).
-fn body_of(body: &[u8], allowed: &[&str]) -> Result<Map<String, Value>, Refusal> {
+pub(super) fn body_of(body: &[u8], allowed: &[&str]) -> Result<Map<String, Value>, Refusal> {
     let v: Value = serde_json::from_slice(body).map_err(|_| Refusal::new(400, "bad_request", "the body is a JSON object"))?;
     let Value::Object(m) = v else {
         return Err(Refusal::new(400, "bad_request", "the body is a JSON object"));
@@ -238,11 +269,11 @@ fn body_of(body: &[u8], allowed: &[&str]) -> Result<Map<String, Value>, Refusal>
     Ok(m)
 }
 
-fn str_of<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
+pub(super) fn str_of<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     m.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn ok(v: Value) -> CliResponse {
+pub(super) fn ok(v: Value) -> CliResponse {
     CliResponse { status: "200 OK", content_type: "application/json", body: v.to_string() }
 }
 
@@ -256,11 +287,11 @@ fn audit(who: &Who, outcome: &str, ingress: Ingress) {
 
 /// [`audit`] for a person's step: the row says too whether this computer
 /// itself could have told an agent's call from a person's.
-fn audit_step(who: &Who, outcome: &str, ingress: Ingress) {
+pub(super) fn audit_step(who: &Who, outcome: &str, ingress: Ingress) {
     audit(who, &format!("{outcome} knows_caller={}", super::box_knows_caller()), ingress);
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
@@ -357,8 +388,8 @@ pub fn handle(path: &str, req: Request<'_>) -> CliResponse {
     }
     if !method_ok(path, req.is_post) {
         return match path {
-            SWITCH | SETUP | UNDO | RULES_EDIT | RELEASE => method_not_allowed("this is a POST"),
-            LIST | RULES => method_not_allowed("this is a GET"),
+            SWITCH | QUESTIONS | SETUP | UNDO | RULES_EDIT | RELEASE => method_not_allowed("this is a POST"),
+            LIST | HISTORY | RULES => method_not_allowed("this is a GET"),
             _ => CliResponse::not_found(),
         };
     }
@@ -381,26 +412,34 @@ pub fn handle(path: &str, req: Request<'_>) -> CliResponse {
         )
         .response();
     }
-    if PERSON_STEPS.contains(&path) {
+    if write && PERSON_STEPS.contains(&path) {
         if let Some((why, r)) = person_step_refusal(&who, req.ingress, req.origin) {
             audit_step(&who, &format!("refused {path}: {why}"), req.ingress);
             return r.response();
         }
     }
     if write && SWITCH_STEPS.contains(&path) {
-        if let Some((why, r)) = switch_step_refusal(req.origin) {
+        let off = turns_off(req.body);
+        if let Some((why, r)) = switch_step_refusal(req.origin, off) {
             audit_step(&who, &format!("refused {path}: {why}"), req.ingress);
             return r.response();
+        }
+        if off && req.origin == Origin::Unsure {
+            audit_step(&who, &format!("{path} off: couldn't tell where the call came from, and a switch goes off all the same"), req.ingress);
         }
     }
     let r = match path {
         BETA if write => beta(&who, &req),
         BETA => Ok(beta_status()),
         SWITCH => switch(&who, &req),
+        QUESTIONS => questions(&who, &req),
         SETUP => setup(&who, &req),
+        HISTORY => super::history::get(&who, &req),
         UNDO => undo(&who, &req),
         RULES => rules(&req),
         RULES_EDIT => rules_edit(&who, &req),
+        CAPS if write => owner(&who).map_err(|r| r.response()).and_then(|()| super::limits::set(&who, &req)),
+        CAPS => super::limits::get(&req),
         RELEASE => release(&who, &req),
         _ => list(&req),
     };
@@ -413,9 +452,9 @@ pub fn method_ok(path: &str, is_post: bool) -> bool {
         return *post == is_post;
     }
     match path {
-        BETA => true,
-        SWITCH | SETUP | UNDO | RULES_EDIT | RELEASE => is_post,
-        LIST | RULES => !is_post,
+        BETA | CAPS => true,
+        SWITCH | QUESTIONS | SETUP | UNDO | RULES_EDIT | RELEASE => is_post,
+        LIST | HISTORY | RULES => !is_post,
         _ => false,
     }
 }
@@ -531,9 +570,19 @@ fn rules(req: &Request<'_>) -> Result<CliResponse, CliResponse> {
     let Some((_, ws)) = crate::comms::resolve_target_project(token.trim()) else {
         return Err(Refusal::new(404, "workspace_not_found", format!("no workspace {token:?} on this server")).response());
     };
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    let rules = core::rules_of(&conn, &ws, true).map_err(|e| CliResponse::internal_error(e.to_string()))?;
+    let rules = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        core::rules_of(&conn, &ws, true).map_err(|e| CliResponse::internal_error(e.to_string()))?
+    };
+    let rules: Vec<Value> = rules
+        .iter()
+        .map(|r| {
+            let mut v = json!(r);
+            v["words"] = json!(super::history::rule_words(r));
+            v
+        })
+        .collect();
     Ok(ok(json!({ "ok": true, "workspace": ws, "rules": rules })))
 }
 
@@ -604,7 +653,12 @@ fn beta_status() -> CliResponse {
 
 /// One agent the Owner can make an admin agent.
 fn choice(ws: &str, name: &str, on: bool, suggested: bool) -> Value {
-    json!({ "workspace": ws, "name": name, "handle": crate::permission::present::workspace_handle(ws), "on": on, "suggested": suggested })
+    let mut c = json!({ "workspace": ws, "name": name, "handle": crate::permission::present::workspace_handle(ws), "on": on, "suggested": suggested });
+    // Only in a build that has the second switch: clients show it by this.
+    if core::questions::ready() {
+        c["answersQuestions"] = json!(core::answers_questions(ws));
+    }
+    c
 }
 
 /// The agent K5 suggests as the admin agent: the server's own (its Kessel),
@@ -683,6 +737,8 @@ fn server_off(who: &Who, ingress: Ingress) -> Result<CliResponse, CliResponse> {
         let conn = db.lock();
         core::set_server(&conn, false, &who.audit_user(), now()).map_err(cant_write)?;
     }
+    // What it held is the person's at once.
+    super::questions::watch::waits_now();
     audit(who, "server off", ingress);
     teach_everywhere();
     Ok(ok(json!({ "ok": true, "on": false, "changed": true })))
@@ -782,6 +838,55 @@ fn switch(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
     set_agent(who, &ws, true, with_server, &ticks, req.ingress)
 }
 
+/// `POST /cli/admin-agent/questions`: the second switch of one admin agent.
+fn questions(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
+    let m = body_of(req.body, &["workspace", "mode", "confirmToken"]).map_err(|r| r.response())?;
+    owner(who).map_err(|r| r.response())?;
+    let on = match str_of(&m, "mode") {
+        Some("on") => true,
+        Some("off") => false,
+        other => return Err(Refusal::new(400, "bad_request", format!("mode is on or off (got {other:?})")).response()),
+    };
+    if on {
+        if !core::questions::ready() {
+            return Err(super::not_available().response());
+        }
+        super::gate(true).map_err(|r| r.response())?;
+    }
+    let target = str_of(&m, "workspace").unwrap_or("");
+    let Some((_, ws)) = crate::comms::resolve_target_project(target) else {
+        return Err(Refusal::new(404, "workspace_not_found", format!("no workspace {target:?} on this server")).response());
+    };
+    let (admin, was) = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        (core::actor_is_admin_with(&conn, &ws), core::answers_questions_with(&conn, &ws))
+    };
+    if on && !admin {
+        return Err(Refusal::new(409, codes::NEEDS_SWITCH, format!("turn on {} Admin Agent first: this goes with it", k2_core::brand::PRODUCT_NAME)).response());
+    }
+    if on && !was {
+        on_check(who, presence::ADMIN_AGENT, &check::questions_binding(&ws), str_of(&m, "confirmToken"), req.ingress)?;
+    }
+    let now_on = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        core::set_answers_questions(&conn, &ws, on).map_err(|e| CliResponse::internal_error(format!("the switch can't be written: {e}")))?;
+        core::answers_questions_with(&conn, &ws)
+    };
+    if on && !now_on {
+        // The first switch went off while the Owner was answering the check.
+        return Err(Refusal::new(409, codes::NEEDS_SWITCH, "the Admin Agent switch went off meanwhile: turn it on first").response());
+    }
+    if on != was {
+        super::questions::watch::waits_now();
+        // Its skill says how to answer only while it may.
+        teach(&ws);
+        audit(who, &format!("questions {ws} {}", if on { "on" } else { "off" }), req.ingress);
+    }
+    Ok(ok(json!({ "ok": true, "workspace": ws, "on": on, "changed": on != was })))
+}
+
 /// `with_server`: the server switch goes on in the same step, if it is off
 /// ([`core::turn_on`]).
 fn set_agent(who: &Who, ws: &str, on: bool, with_server: bool, ticks: &[String], ingress: Ingress) -> Result<CliResponse, CliResponse> {
@@ -793,6 +898,9 @@ fn set_agent(who: &Who, ws: &str, on: bool, with_server: bool, ticks: &[String],
         core::set_agent(&conn, ws, false, &who.audit_user(), now(), &[]).map_err(cant_write)?;
         false
     };
+    if !on {
+        super::questions::watch::waits_now();
+    }
     audit(who, &format!("agent {ws} {}", if on { "on" } else { "off" }), ingress);
     // Turning it on adds the "Overseeing the agents on this server"
     // context layer once (never again after a person removes it); off

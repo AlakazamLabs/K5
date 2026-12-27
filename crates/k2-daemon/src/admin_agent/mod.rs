@@ -13,16 +13,22 @@
 //! - [`routes`]: the people's routes (the server switch, one agent's
 //!   switch, the list), Owner only, with this computer's owner check.
 //! - [`check`]: the direction-bound owner check and the turn-on throttle.
+//! - [`questions`]: answering what the agents it manages ask.
 
 pub mod act;
 pub mod check;
+pub mod history;
+pub mod limits;
 pub mod notice;
 pub mod ordinary;
 pub mod provenance;
+pub mod questions;
 pub mod routes;
 pub mod setup;
 pub mod ticket;
+pub mod undo;
 pub(crate) mod update_note;
+pub mod verbs;
 
 /// A workspace's name as people see it (its name, else its handle).
 pub(crate) fn name_of(ws: &str) -> String {
@@ -31,6 +37,9 @@ pub(crate) fn name_of(ws: &str) -> String {
         let conn = db.lock();
         conn.query_row("SELECT name FROM projects WHERE id = ?1", [ws], |r| r.get::<_, String>(0)).ok()
     };
+    // Nothing in a name that can't be seen or that turns text round: it
+    // stands in notices, rows and the Thread.
+    let name = name.map(|n| crate::overlay_routes::strip_untrusted_controls(&n).chars().filter(|c| !c.is_control()).collect::<String>());
     name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::permission::present::workspace_handle(ws))
 }
 
@@ -314,13 +323,17 @@ fn bound_to(session: &str, ws: &str) -> bool {
 /// What the switch says about agent `ws` on this computer, for a person:
 /// whether the computer itself knows which agent is calling, whether its
 /// folder fence can be suggested (a setting of its own, never a
-/// condition), and whether its chat needs a refresh first.
+/// condition), whether its chat needs a refresh first, and in a build that
+/// has it, whether its second switch is on.
 pub fn about(ws: &str) -> serde_json::Map<String, serde_json::Value> {
     let mut m = serde_json::Map::new();
     m.insert("knowsCaller".into(), json!(knows_caller(ws)));
     m.insert("fenceSuggested".into(), json!(box_can_fence() && !crate::agent_isolation::is_fenced(ws)));
     m.insert("refreshNeeded".into(), json!(refresh_needed(ws)));
     m.insert("fenceNextChat".into(), json!(fence_next_chat(ws)));
+    if core::questions::ready() {
+        m.insert("answersQuestions".into(), json!(core::answers_questions(ws)));
+    }
     m
 }
 
@@ -419,6 +432,8 @@ mod linux_proof_tests;
 mod no_fence_tests;
 #[cfg(test)]
 mod ordinary_tests;
+#[cfg(test)]
+mod questions_tests;
 #[cfg(test)]
 mod switch_tests;
 #[cfg(test)]

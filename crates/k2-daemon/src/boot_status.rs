@@ -1423,6 +1423,15 @@ pub const ADMIN_AGENT_CARDS_FEATURE: &str = "admin-agent-cards-v1";
 /// Owner's password up front (`adminAgentConfirmToken`): the Kessel
 /// sheet's "Your other agents" line shows only with it.
 pub const ADMIN_AGENT_SETUP_FEATURE: &str = "admin-agent-setup-v1";
+/// The Admin Agent's second switch, "Answer other agents' questions for
+/// me": `POST /cli/admin-agent/questions`, and `answersQuestions` per agent
+/// on `GET /cli/admin-agent/list`. Listed in a build that can answer them.
+pub const ADMIN_AGENT_QUESTIONS_FEATURE: &str = "admin-agent-questions-v1";
+
+/// `/cli/admin-agent/history` and `caps`, `words` on the rules, and the undo
+/// of a pause: listed whatever the switches say (people look back with them
+/// off). Without it the Owner's page shows none of that.
+pub const ADMIN_AGENT_HISTORY_FEATURE: &str = "admin-agent-history-v1";
 
 /// Retire an agent from the app (0.47.7): the `retirement/*` routes, and
 /// `retired` on `GET /cli/projects/list`'s rows.
@@ -1683,7 +1692,12 @@ pub fn features() -> Vec<&'static str> {
     // (nothing gates it in 0.47.0), the switch off or on.
     if k2_core::admin_agent::prereqs::met() {
         out.push(ADMIN_AGENT_SETUP_FEATURE);
+        if k2_core::admin_agent::questions::ready() {
+            out.push(ADMIN_AGENT_QUESTIONS_FEATURE);
+        }
     }
+    // What the admin agents did, for people, whatever the switches say.
+    out.push(ADMIN_AGENT_HISTORY_FEATURE);
     // 0.47.7: the agent menu's Retire… and the Retired list.
     out.push(AGENT_RETIRE_FEATURE);
     // Card tiers: the `cards=3` view (cardTier, cardKind, shownSha256,
@@ -2018,6 +2032,8 @@ mod tests {
                 "grid-resync-v1",
                 // 0.47.0: Kessel's admin-agent setup line (nothing gates it).
                 "admin-agent-setup-v1",
+                // What the admin agents did, and their caps.
+                "admin-agent-history-v1",
                 // 0.47.7: retire an agent from the app.
                 "agent-retire-v1",
                 // Card tiers: the cards=3 view, whatever the tier switch says.
@@ -2032,6 +2048,11 @@ mod tests {
         if cfg!(target_os = "linux") {
             let at = want.iter().position(|f| *f == "remote-desktop-v1").expect("remote-desktop-v1") + 1;
             want.insert(at, k2_core::desktop::VIRTUAL_FEATURE_KEY);
+        }
+        // The Admin Agent's second switch: in a build that can use it.
+        if k2_core::admin_agent::QUESTIONS_READY {
+            let at = want.iter().position(|f| *f == "admin-agent-setup-v1").expect("admin-agent-setup-v1") + 1;
+            want.insert(at, ADMIN_AGENT_QUESTIONS_FEATURE);
         }
         let mut at = want.iter().position(|f| *f == "agent-md-expect-v1").expect("agent-md-expect-v1") + 1;
         let (board, sandbox, docs_live, docs_export) = gates;

@@ -228,6 +228,7 @@ pub(crate) fn set_route(caller: Caller, phone: Option<Phone>, body: &[u8], ingre
             }
         }
     }
+    let _turn = crate::admin_agent::undo::a_persons_turn();
     if ROUTE_TOGGLES.contains(&toggle.as_str()) {
         let r = route_toggle(&caller, &toggle, &v);
         let outcome = if r.status.starts_with("200") { format!("ok {toggle}") } else { format!("refused:{} {toggle}", r.status) };

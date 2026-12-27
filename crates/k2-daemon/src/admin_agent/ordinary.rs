@@ -75,7 +75,11 @@ pub fn terminal_read_refusal(actor: &str, workspaces: &[String]) -> Option<CliRe
         Refusal::new(
             403,
             codes::NO_TERMINAL_READ,
-            format!("a {} Admin Agent doesn't read other agents' terminals; message the agent instead", k2_core::brand::PRODUCT_NAME),
+            if core::answers_questions(actor) {
+                format!("an Admin Agent reads another agent's terminal only while it needs somebody, and {} tells you when one does; else message the agent", k2_core::brand::PRODUCT_NAME)
+            } else {
+                format!("a {} Admin Agent doesn't read other agents' terminals; message the agent instead", k2_core::brand::PRODUCT_NAME)
+            },
         )
         .response(),
     )

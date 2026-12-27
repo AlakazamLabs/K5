@@ -7,6 +7,7 @@
 //! | GET | `/cli/admin-agent/agents` | managed agents and some of their switches |
 //! | GET | `/cli/admin-agent/show?workspace=` | one managed agent |
 //! | POST | `/cli/admin-agent/set {workspace, switch, value, why, source, core?}` | one switch, by the policy |
+//! | POST | `/cli/admin-agent/resume`, `connect`, `disconnect` | [`super::verbs`] |
 //! | GET | `/cli/admin-agent/cards` | managed agents' open cards |
 //! | POST | `/cli/admin-agent/answer {id, decision, reason?}` | a recommendation note on one |
 //! | GET | `/cli/admin-agent/records?workspace=&tail=` | the steps it took |
@@ -24,9 +25,11 @@
 //! owner, with the undo.
 
 use k2_core::admin_agent::{self as core, codes, CapCheck, Decision, Dir, Source};
+use k2_core::permission::request::code as card_code;
+use k2_core::workspace::settings::db_agent_access_for_path;
 use serde_json::{json, Map, Value};
 
-use super::{notice, AdminAgentCaller, Refusal};
+use super::{notice, undo, AdminAgentCaller, Refusal};
 use crate::cli_response::CliResponse;
 use crate::permission::actions::Answerer;
 use crate::routes::dispatcher::Ingress;
@@ -45,6 +48,13 @@ pub const PAUSE: &str = "/cli/admin-agent/pause";
 pub const HIRE: &str = "/cli/admin-agent/hire";
 pub const RETIRE: &str = "/cli/admin-agent/retire";
 pub const REFRESH: &str = "/cli/admin-agent/refresh";
+pub const RESUME: &str = "/cli/admin-agent/resume";
+pub const CONNECT: &str = "/cli/admin-agent/connect";
+pub const DISCONNECT: &str = "/cli/admin-agent/disconnect";
+
+/// Every query field an admin agent's routes read. The cell socket passes on
+/// these and nothing else; a test reads the handlers for the list.
+pub const QUERY_KEYS: [&str; 3] = ["workspace", "agent", "tail"];
 
 /// Does the caller see the admin commands? The CLI asks it before its help,
 /// its study list and the family.
@@ -60,6 +70,9 @@ pub const ROUTES: &[(&str, bool)] = &[
     (HIRE, true),
     (RETIRE, true),
     (REFRESH, true),
+    (RESUME, true),
+    (CONNECT, true),
+    (DISCONNECT, true),
     (CARDS, false),
     (ANSWER, true),
     (RECORDS, false),
@@ -86,6 +99,8 @@ pub mod code {
     pub const BURST: &str = "admin_agents_burst_off";
     /// The policy says card, but the catalog has no card for it.
     pub const NO_CARD: &str = "admin_agent_no_card";
+    /// No heartbeat its own pause turned off is still off.
+    pub const NOTHING_TO_RESUME: &str = "admin_agent_nothing_to_resume";
 }
 
 /// A fenced admin agent's hire that can't be fenced.
@@ -95,20 +110,20 @@ pub fn is_route(path: &str) -> bool {
     ROUTES.iter().any(|(p, _)| *p == path)
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-fn ok(v: Value) -> CliResponse {
+pub(super) fn ok(v: Value) -> CliResponse {
     CliResponse { status: "200 OK", content_type: "application/json", body: v.to_string() }
 }
 
-fn query_param(query: &str, key: &str) -> Option<String> {
+pub(super) fn query_param(query: &str, key: &str) -> Option<String> {
     crate::routes::http::parse_params("/", query).remove(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
 /// A JSON body with only `allowed` keys (C-2.2).
-fn body_of(body: &[u8], allowed: &[&str]) -> Result<Map<String, Value>, Refusal> {
+pub(super) fn body_of(body: &[u8], allowed: &[&str]) -> Result<Map<String, Value>, Refusal> {
     let v: Value = serde_json::from_slice(body).map_err(|_| Refusal::new(400, "bad_request", "the body is a JSON object"))?;
     let Value::Object(m) = v else {
         return Err(Refusal::new(400, "bad_request", "the body is a JSON object"));
@@ -119,7 +134,7 @@ fn body_of(body: &[u8], allowed: &[&str]) -> Result<Map<String, Value>, Refusal>
     Ok(m)
 }
 
-fn str_of<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
+pub(super) fn str_of<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     m.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
 
@@ -140,25 +155,79 @@ pub(crate) fn handle(path: &str, req: &super::routes::Request<'_>) -> CliRespons
         Ok(m) => m,
         Err(r) => return r.response(),
     };
+    let step = || answer_to(&me, path, body, query);
+    if *post {
+        watched(&me, path, step)
+    } else {
+        step()
+    }
+}
+
+fn answer_to(me: &AdminAgentCaller, path: &str, body: &[u8], query: &str) -> CliResponse {
     let r = match path {
-        AGENTS => agents(&me),
-        SHOW => show(&me, query),
-        SET => set(&me, body),
-        PAUSE => pause(&me, body),
-        HIRE => hire(&me, body),
-        RETIRE => retire(&me, body),
-        REFRESH => refresh(&me, body),
-        CARDS => cards(&me),
-        ANSWER => answer(&me, body),
-        RECORDS => records(&me, query),
-        LIMITS => limits(&me),
-        POLICY => policy(&me),
-        _ => propose(&me, body),
+        AGENTS => agents(me),
+        SHOW => show(me, query),
+        SET => set(me, body),
+        PAUSE => pause(me, body),
+        HIRE => hire(me, body),
+        RETIRE => retire(me, body),
+        REFRESH => refresh(me, body),
+        RESUME => super::verbs::resume(me, body),
+        CONNECT => super::verbs::connect(me, body, true),
+        DISCONNECT => super::verbs::connect(me, body, false),
+        CARDS => cards(me),
+        ANSWER => answer(me, body),
+        RECORDS => records(me, query),
+        LIMITS => limits(me),
+        POLICY => policy(me),
+        _ => propose(me, body),
     };
     r.unwrap_or_else(|e| e)
 }
 
-/// `GET /cli/admin-agent/me`: 200 `{"on": <the server switch>}` for a caller
+/// One request of an admin agent that may change something, at `route` (also
+/// the ones outside [`ROUTES`]): `step` answers it. The one place where a
+/// request that ended without a change is seen, whatever refused it: one that
+/// logged no change is logged as such here if it didn't do so itself, and a
+/// loop of them sets off the emergency stop.
+pub(crate) fn watched(me: &AdminAgentCaller, route: &str, step: impl FnOnce() -> CliResponse) -> CliResponse {
+    let watch = core::Watch::start();
+    let r = step();
+    let logged = watch.logged();
+    drop(watch);
+    let went = r.status.starts_with("200");
+    // A proposed rule is its own record, not a step.
+    if logged.iter().any(|l| !core::unchanged(&l.kind, &l.outcome)) || (went && route == POLICY_PROPOSE) {
+        return r;
+    }
+    let at = now();
+    let stop = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let (kind, target) = match logged.last() {
+            Some(l) => (l.kind.as_str(), l.target.as_str()),
+            None => {
+                let outcome = if went { core::ALREADY.to_string() } else { format!("refused:{}", code_in(&r)) };
+                let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), kind: core::kind::TRY, writer: route, outcome: &outcome, at, ..Default::default() });
+                (core::kind::TRY, "")
+            }
+        };
+        core::runaway(&conn, me.workspace_id(), kind, target, at).map(|lim| (lim, target.to_string()))
+    };
+    match stop {
+        Some((lim, target)) => burst(me, lim, &target, route, at),
+        None => r,
+    }
+}
+
+/// The code of a refusal, or its status where it has none.
+fn code_in(r: &CliResponse) -> String {
+    let code = serde_json::from_str::<Value>(&r.body).ok().and_then(|v| v["error"]["code"].as_str().map(str::to_string));
+    code.unwrap_or_else(|| r.status.split_whitespace().next().unwrap_or("?").to_string())
+}
+
+/// `GET /cli/admin-agent/me`: 200 `{"on": <the server switch>}` (with
+/// `questions` and `answers` where the second switch exists) for a caller
 /// the admin commands exist for ([`me_exists_for`]); every other caller gets
 /// what this transport answers on a route that doesn't exist, so the CLI
 /// prints what it prints for an unknown command. It only hides words:
@@ -172,7 +241,22 @@ fn sees_commands(req: &super::routes::Request<'_>) -> CliResponse {
             _ => CliResponse::forbidden(),
         };
     }
+    // `answers`, for an admin agent's own session only: is its second switch
+    // on now? The CLI then prints how to answer, and else says it is off.
+    let answers = match &req.caller {
+        Caller::Agent(a) => Some(core::answers_questions(&a.project_id)),
+        Caller::AdminAgent(me) => Some(core::answers_questions(me.workspace_id())),
+        _ => None,
+    };
     match super::gate(false) {
+        // `questions`: this build has the second switch, so its page says so.
+        Ok(()) if core::questions::ready() => {
+            let mut out = json!({ "ok": true, "on": core::server_on(), "questions": true });
+            if let Some(answers) = answers {
+                out["answers"] = json!(answers);
+            }
+            ok(out)
+        }
         Ok(()) => ok(json!({ "ok": true, "on": core::server_on() })),
         Err(r) => r.response(),
     }
@@ -199,26 +283,35 @@ pub(crate) fn me_exists_for(caller: &Caller, ingress: Ingress, origin: super::ro
 
 // ── reads: switches, connections and card state only (C-7.8) ─────────
 
-/// The switches `agents` and `show` read (never messages, terminal
-/// output, files or chat content, C-7.8).
-fn switches_of(id: &str) -> Value {
-    use k2_core::workspace::settings as s;
-    json!({
-        "permission_cards": s::agents_can_request_permissions(id),
-        "agents_manage": s::agents_can_manage_agents(id),
-        "agents_hire": s::agents_can_hire_agents(id),
-        "projects_manage": s::agents_can_manage_projects(id),
-        "gardens_manage": s::agents_can_manage_gardens(id),
-        "chat_manage": s::agents_can_manage_chat(id),
-        "chat_refresh": s::agents_can_refresh_chat(id),
-        "compute_manage": s::agents_can_manage_compute(id),
-        "vault_manage": s::agents_can_manage_vault(id),
-        "app_users": s::agents_can_manage_app_users(id),
-        "fence": crate::agent_isolation::is_fenced(id),
-    })
+/// The state of every switch [`set`] takes, for `agents` and `show` (never
+/// messages, terminal output, files or chat content, C-7.8): on or off, null
+/// where it can't be read. The App cores are a list of those that are on,
+/// and the databases can also be "read". Left out: `apps_manage`, the old name of `apps_build`, and `app_review`, which
+/// marks a review as done and has no state.
+fn switches_of(ws: &crate::sidecar_routes::Workspace) -> Value {
+    let all = crate::sidecar_routes::AGENT_ACCESS_TOGGLES.iter().chain(crate::agent_access::ROUTE_TOGGLES.iter());
+    let state = |switch: &str| match switch {
+        "app_core" => json!(crate::apps::cores::ticked(&ws.id)),
+        "db_agent_create" if db_agent_access_for_path(&ws.path) == "read" => json!("read"),
+        _ => json!(state_of(switch, ws, None).ok().flatten()),
+    };
+    Value::Object(all.filter(|s| !matches!(**s, "apps_manage" | "app_review")).map(|s| (s.to_string(), state(s))).collect())
 }
 
-fn managed(me: &AdminAgentCaller) -> Vec<(String, String)> {
+/// Is `switch` as [`set`] turns it on, or as it turns it off (`None`: neither,
+/// or it has no such state)? `Err`: it can't be read.
+fn state_of(switch: &str, ws: &crate::sidecar_routes::Workspace, core_name: Option<&str>) -> Result<Option<bool>, String> {
+    if switch == "db_agent_create" {
+        return Ok(match db_agent_access_for_path(&ws.path).as_str() {
+            "write" => Some(true),
+            "off" => Some(false),
+            _ => None,
+        });
+    }
+    undo::on_now(switch, ws, core_name)
+}
+
+pub(super) fn managed(me: &AdminAgentCaller) -> Vec<(String, String)> {
     let rows: Vec<(String, String)> = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -237,7 +330,7 @@ fn agents(me: &AdminAgentCaller) -> Result<CliResponse, CliResponse> {
         .into_iter()
         .map(|(id, name)| {
             let handle = crate::permission::present::workspace_handle(&id);
-            json!({ "workspace": id, "name": name, "handle": handle, "switches": switches_of(&id) })
+            json!({ "workspace": id, "name": name, "handle": handle, "switches": crate::sidecar_routes::workspace_by_id(&id).map(|ws| switches_of(&ws)) })
         })
         .collect();
     Ok(ok(json!({ "ok": true, "agents": list })))
@@ -253,7 +346,7 @@ fn managed_only(me: &AdminAgentCaller, id: &str) -> Result<(), CliResponse> {
 }
 
 /// A local managed agent by name, handle, path or id.
-fn managed_target(me: &AdminAgentCaller, token: &str) -> Result<crate::sidecar_routes::Workspace, CliResponse> {
+pub(super) fn managed_target(me: &AdminAgentCaller, token: &str) -> Result<crate::sidecar_routes::Workspace, CliResponse> {
     // The Steward's condition b: an agent on another server is never
     // changed from here (a federated or remote address).
     if token.contains("::") || token.contains('@') {
@@ -274,14 +367,14 @@ fn show(me: &AdminAgentCaller, query: &str) -> Result<CliResponse, CliResponse> 
         .iter()
         .map(|r| json!({ "id": r.display_id(), "action": r.action, "why": r.why, "state": r.state.as_str() }))
         .collect();
-    Ok(ok(json!({ "ok": true, "workspace": ws.id, "handle": ws.handle, "switches": switches_of(&ws.id), "openCards": open })))
+    Ok(ok(json!({ "ok": true, "workspace": ws.id, "handle": ws.handle, "switches": switches_of(&ws), "openCards": open })))
 }
 
 // ── set: one switch, by the policy ───────────────────────────────────
 
 /// What the K2 notice and the records call a switch.
 fn label(switch: &str, core_name: Option<&str>) -> String {
-    crate::agent_access::label(switch, core_name).unwrap_or_else(|| switch.to_string())
+    super::history::switch_words(switch, core_name)
 }
 
 /// The switches `set` takes: every `/cli/agent-access/set` toggle and the
@@ -339,25 +432,31 @@ fn named_source(raw: Option<&str>) -> Option<String> {
     })
 }
 
+/// Refused at a cap, saying which one and who set it.
+pub(super) fn over_cap(lim: &core::Limit) -> Refusal {
+    Refusal::new(429, code::CAP, lim.words())
+}
+
 /// The burst shut-off (C-6.4): the server switch goes off, K2 tells the
 /// owner, and only an Owner turns it back on (with the check).
-fn burst(me: &AdminAgentCaller, lim: core::Limit, target: &str, writer: &str, at: i64) -> CliResponse {
+pub(super) fn burst(me: &AdminAgentCaller, lim: core::Limit, target: &str, writer: &str, at: i64) -> CliResponse {
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
         let _ = core::set_server(&conn, false, "k2:burst", at);
-        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target, kind: "burst", writer, outcome: "refused:burst", at, ..Default::default() });
+        let _ = core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target, kind: core::kind::BURST, writer, outcome: "refused:burst", at, ..Default::default() });
     }
     notice::burst(me, lim.name);
+    super::questions::watch::waits_now();
     Refusal::new(
         429,
         code::BURST,
-        format!("too many changes too fast ({} past three times its cap): {} Admin Agents are now off on this server, and your owner was told", lim.name, k2_core::brand::PRODUCT_NAME),
+        format!("too many changes too fast ({}: three times {}): {} Admin Agents are now off on this server, and your owner was told", lim.name, lim.standard, k2_core::brand::PRODUCT_NAME),
     )
     .response()
 }
 
-fn set(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
+pub(super) fn set(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
     let m = body_of(body, &["workspace", "switch", "value", "why", "source", "core"]).map_err(|r| r.response())?;
     let switch = str_of(&m, "switch").unwrap_or("");
     if !known_switch(switch) {
@@ -420,18 +519,47 @@ fn set(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
         let conn = db.lock();
         core::check_caps(&conn, me.workspace_id(), &ws.id, kind, at)
     };
+    // A loop stops here too, whether its tries change anything or not.
+    if let CapCheck::Burst(lim) = check {
+        return Err(burst(me, lim, &ws.id, &writer, at));
+    }
+    // Nothing to change: no card, no limit used, and nothing to undo later.
+    let so = |source: Option<&str>| -> Result<Option<CliResponse>, CliResponse> {
+        match state_of(switch, &ws, core_name) {
+            Ok(now) if now == Some(value) => {
+                log(core::ALREADY, source);
+                Ok(Some(already(&ws, switch, core_name, value)))
+            }
+            Ok(_) => Ok(None),
+            Err(e) => {
+                k2_core::log_debug!("ERROR [admin-agent] {switch} of {} can't be read: {e}", ws.id);
+                log(&format!("refused:{UNREADABLE}"), source);
+                Err(Refusal::new(503, UNREADABLE, format!("{} can't read how {switch} stands now, so nothing was changed: try again", k2_core::brand::PRODUCT_NAME)).response())
+            }
+        }
+    };
+    if let Some(r) = so(source.as_deref())? {
+        return Ok(r);
+    }
+    let mut past = None;
     match check {
-        CapCheck::Burst(lim) => return Err(burst(me, lim, &ws.id, &writer, at)),
         // Past a cap a loosening becomes a card (C-6.3); a tightening waits.
-        CapCheck::Over(_) if loosening => decision = Decision::Card,
+        CapCheck::Over(lim) if loosening => {
+            decision = Decision::Card;
+            past = Some(lim.words());
+        }
         CapCheck::Over(lim) => {
             log(&format!("refused:{}", code::CAP), source.as_deref());
-            return Err(Refusal::new(429, code::CAP, format!("past your {} cap: wait, or ask your person", lim.name)).response());
+            return Err(over_cap(&lim).response());
         }
-        CapCheck::Ok => {}
+        CapCheck::Burst(_) | CapCheck::Ok => {}
     }
     if decision == Decision::Card {
-        return recommend(me, &ws, switch, &writer, value, core_name, why, source.as_deref(), at);
+        let filed = recommend(me, &ws, switch, &writer, value, core_name, why, source.as_deref(), at);
+        return match past {
+            Some(limit) => filed.map(|r| with_limit(r, &limit)).map_err(|r| with_limit(r, &limit)),
+            None => filed,
+        };
     }
     // Direct: the switch's own writer, as the admin agent, under the
     // ticket (bound to the App core too).
@@ -442,6 +570,11 @@ fn set(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
         value,
         core: core_name.map(str::to_string),
     };
+    let _one = undo::one_at_a_time();
+    // Somebody may have made this change while it waited: then it is theirs.
+    if let Some(r) = so(source.as_deref())? {
+        return Ok(r);
+    }
     let r = super::ticket::with_ticket(ticket, || crate::agent_access::write_switch(&Answerer::AdminAgent(me.clone()), switch, &ws, core_name, value, "admin-agent"));
     if !r.status.starts_with("200") {
         log(&format!("refused:{}", r.status.split_whitespace().next().unwrap_or("?")), source.as_deref());
@@ -464,6 +597,29 @@ fn set(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
     })))
 }
 
+/// How a switch stands can't be read (503).
+const UNREADABLE: &str = "store_unavailable";
+
+/// The answer where the switch is as asked for.
+fn already(ws: &crate::sidecar_routes::Workspace, switch: &str, core_name: Option<&str>, value: bool) -> CliResponse {
+    let what = core_name.map_or_else(|| switch.to_string(), |c| format!("{switch} {c}"));
+    let words = format!("{what} is already {} for {}. Nothing to ask.", if value { "on" } else { "off" }, ws.handle);
+    ok(json!({ "ok": true, "applied": false, "already": true, "workspace": ws.handle, "switch": switch, "value": value, "words": words }))
+}
+
+/// `r`, also saying which limit made this a card.
+fn with_limit(mut r: CliResponse, limit: &str) -> CliResponse {
+    if let Ok(Value::Object(mut m)) = serde_json::from_str::<Value>(&r.body) {
+        // A refusal is read by its hint.
+        if let Some(hint) = m.get("error").and_then(|e| e.get("hint")).and_then(Value::as_str).map(str::to_string) {
+            m["error"]["hint"] = json!(format!("{hint}. Why a person: {limit}"));
+        }
+        m.insert("limit".into(), json!(limit));
+        r.body = Value::Object(m).to_string();
+    }
+    r
+}
+
 fn person_only(writer: &str, dir: Dir) -> CliResponse {
     let why = match core::never(writer, dir) {
         Some(core::Never::FenceOff) => "an admin agent never turns a fence off",
@@ -481,16 +637,41 @@ fn recommend_room(me: &AdminAgentCaller, target: &str, writer: &str, at: i64) ->
     let (open, check) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let caps = core::caps_of(&conn, me.workspace_id());
-        ((core::open_recommends(&conn, me.workspace_id()), caps.recommends_open), core::check_caps(&conn, me.workspace_id(), target, core::kind::RECOMMEND, at))
+        ((core::open_recommends(&conn, me.workspace_id()), core::open_recommends_limit(&conn, me.workspace_id())), core::check_caps(&conn, me.workspace_id(), target, core::kind::RECOMMEND, at))
     };
     match check {
         CapCheck::Burst(lim) => Err(burst(me, lim, target, writer, at)),
-        CapCheck::Ok if open.0 < open.1 => Ok(()),
+        CapCheck::Ok if open.0 < open.1.cap => Ok(()),
         CapCheck::Ok | CapCheck::Over(_) => {
+            let lim = if let CapCheck::Over(lim) = check { lim } else { open.1 };
             notice::recommend_cap(me);
-            Err(Refusal::new(429, code::RECOMMEND_CAP, "you have filed as many recommendations as your owner allows for now: wait for them to answer").response())
+            Err(Refusal::new(429, code::RECOMMEND_CAP, format!("no card was filed: {}", lim.words())).response())
         }
+    }
+}
+
+/// What a 200 to a card's request says.
+#[derive(Debug, PartialEq, Eq)]
+enum Raised<'a> {
+    /// A new card, by its number.
+    Filed(&'a str),
+    /// One for the same change is open: its number.
+    Open(&'a str),
+    /// The change is made already: there is no card.
+    Already,
+    /// No number: no card that anybody could answer.
+    Nothing,
+}
+
+fn raised(v: &Value) -> Raised<'_> {
+    let said = v.get("status").and_then(Value::as_str);
+    if said == Some(card_code::ALREADY_DONE) {
+        return Raised::Already;
+    }
+    match v.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+        Some(id) if said == Some(card_code::ALREADY_PENDING) => Raised::Open(id),
+        Some(id) => Raised::Filed(id),
+        None => Raised::Nothing,
     }
 }
 
@@ -504,7 +685,7 @@ fn recommend(me: &AdminAgentCaller, ws: &crate::sidecar_routes::Workspace, switc
         let conn = db.lock();
         core::log_action(
             &conn,
-            &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target: &ws.id, kind: core::kind::RECOMMEND, writer, value: Some(value), outcome, why, source, card, detail: core_name, at },
+            &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target: &ws.id, kind: core::kind::RECOMMEND, writer, value: Some(value), outcome, why, source, card, detail: core_name, at, ..Default::default() },
         )
         .ok()
     };
@@ -524,9 +705,24 @@ fn recommend(me: &AdminAgentCaller, ws: &crate::sidecar_routes::Workspace, switc
         log(&format!("refused:{status}"), None);
         return Err(CliResponse { status: super::status_line(status), content_type: "application/json", body: v.to_string() });
     }
-    let card = v.get("id").and_then(Value::as_str).map(str::to_string);
-    log("card", card.as_deref());
-    notice::recommend_recorded(me, &ws.id, action, card.as_deref());
+    let card = match raised(&v) {
+        Raised::Filed(card) => card,
+        Raised::Open(card) => {
+            log(core::ASKED_ALREADY, None);
+            let words = format!("A card for this is open already: {card} ({action}). Keep working; they answer it.");
+            return Ok(ok(json!({ "ok": true, "filed": false, "alreadyAsked": true, "card": card, "action": action, "workspace": ws.handle, "switch": switch, "value": value, "words": words })));
+        }
+        Raised::Already => {
+            log(core::ALREADY, None);
+            return Ok(already(ws, switch, core_name, value));
+        }
+        Raised::Nothing => {
+            log(&format!("refused:{}", code::NO_CARD), None);
+            return Err(Refusal::new(409, code::NO_CARD, "no card was filed: no number came back for it. A person does it (Settings → Workspaces / Agents → <agent> → Permissions)").response());
+        }
+    };
+    log("card", Some(card));
+    notice::recommend_recorded(me, &ws.id, action, Some(card));
     Ok(ok(json!({ "ok": true, "filed": true, "mode": "recommend", "card": card, "action": action, "workspace": ws.handle, "switch": switch, "value": value })))
 }
 
@@ -611,7 +807,7 @@ fn answer(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse
         CapCheck::Burst(lim) => return Err(burst(me, lim, &req.workspace_id, writer, at)),
         CapCheck::Over(lim) => {
             log(&format!("refused:{}", code::CAP));
-            return Err(Refusal::new(429, code::CAP, format!("past your {} cap: wait a minute", lim.name)).response());
+            return Err(over_cap(&lim).response());
         }
         CapCheck::Ok => {}
     }
@@ -739,7 +935,7 @@ pub(super) fn records_for_tests(me: &AdminAgentCaller) -> CliResponse {
 }
 #[cfg(test)]
 pub(super) fn switches_for_tests(ws: &str) -> Value {
-    switches_of(ws)
+    switches_of(&crate::sidecar_routes::workspace_by_id(ws).expect("workspace"))
 }
 
 // ── pause, hire, retire, refresh (§3.1) ──────────────────────────────
@@ -751,13 +947,13 @@ pub(super) fn switches_for_tests(ws: &str) -> Value {
 #[allow(clippy::too_many_arguments)]
 /// What [`step_policy`] decided: do it, or file the Owner's card for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     Direct,
     Card,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn step_policy(me: &AdminAgentCaller, target: &str, writer: &str, verb: &str, kind: &str, needs_source: bool, why: &str, m: &Map<String, Value>, at: i64) -> Result<(Step, Option<String>), CliResponse> {
+pub(super) fn step_policy(me: &AdminAgentCaller, target: &str, writer: &str, verb: &str, kind: &str, needs_source: bool, why: &str, m: &Map<String, Value>, at: i64) -> Result<(Step, Option<String>), CliResponse> {
     let log = |outcome: &str, source: Option<&str>| {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -800,7 +996,7 @@ fn step_policy(me: &AdminAgentCaller, target: &str, writer: &str, verb: &str, ki
         CapCheck::Burst(lim) => Err(burst(me, lim, target, writer, at)),
         CapCheck::Over(lim) => {
             log(&format!("refused:{}", code::CAP), source.as_deref());
-            Err(Refusal::new(429, code::CAP, format!("past your {} cap: wait, or ask your person", lim.name)).response())
+            Err(over_cap(&lim).response())
         }
         CapCheck::Ok => Ok((step, source)),
     }
@@ -808,7 +1004,7 @@ fn step_policy(me: &AdminAgentCaller, target: &str, writer: &str, verb: &str, ki
 
 /// A verb whose row isn't a card: a person does it when the table says
 /// card (only retire is a card by default).
-fn direct_only(step: Step, writer: &str) -> Result<(), CliResponse> {
+pub(super) fn direct_only(step: Step, writer: &str) -> Result<(), CliResponse> {
     match step {
         Step::Direct => Ok(()),
         Step::Card => Err(person_only(writer, Dir::On)),
@@ -825,40 +1021,62 @@ pub(crate) fn retirement_step(me: &AdminAgentCaller, id: &str, verb: &str, why: 
     direct_only(step, "agent.retire")
 }
 
-/// Its record and the owner's notice, with how to reverse it.
-pub(crate) fn retirement_done(me: &AdminAgentCaller, id: &str, did: &str, why: &str, reverse: &str) {
-    log_applied(me, id, core::kind::RETIRE, "agent.retire", why, None, now());
+/// Its record and the owner's notice, with how to reverse it. `what`:
+/// [`undo::RETIRED`] or [`undo::BROUGHT_BACK`].
+pub(crate) fn retirement_done(me: &AdminAgentCaller, id: &str, what: &str, did: &str, why: &str, reverse: &str) {
+    log_retire(me, id, what, None, why, None, now());
     notice::acted(me, id, did, why, None, reverse);
 }
 
-fn log_applied(me: &AdminAgentCaller, target: &str, kind: &str, writer: &str, why: &str, source: Option<&str>, at: i64) -> i64 {
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), target, kind, writer, outcome: "applied", why, source, at, ..Default::default() }).unwrap_or(0)
+fn log_retire(me: &AdminAgentCaller, target: &str, what: &str, name: Option<&str>, why: &str, source: Option<&str>, at: i64) -> i64 {
+    log_step(me, core::NewAction { target, kind: core::kind::RETIRE, writer: "agent.retire", detail: Some(what), target_name: name, why, source, at, ..Default::default() })
 }
 
-fn why_of(m: &Map<String, Value>) -> Result<&str, CliResponse> {
-    str_of(m, "why").ok_or_else(|| Refusal::new(400, "usage", "say why in one line: --why \"…\"").response())
+/// Log one applied step as `me`.
+pub(super) fn log_step(me: &AdminAgentCaller, a: core::NewAction<'_>) -> i64 {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    core::log_action(&conn, &core::NewAction { admin: me.workspace_id(), fenced: me.started_fenced(), outcome: "applied", ..a }).unwrap_or(0)
+}
+
+fn log_applied(me: &AdminAgentCaller, target: &str, kind: &str, writer: &str, why: &str, source: Option<&str>, at: i64) -> i64 {
+    log_step(me, core::NewAction { target, kind, writer, why, source, at, ..Default::default() })
+}
+
+/// The longest reason an admin agent gives, in characters.
+pub(crate) const WHY_MAX: usize = 1000;
+
+pub(super) fn why_of(m: &Map<String, Value>) -> Result<&str, CliResponse> {
+    let why = str_of(m, "why").ok_or_else(|| Refusal::new(400, "usage", "say why in one line: --why \"…\"").response())?;
+    if why.chars().count() > WHY_MAX {
+        return Err(Refusal::new(400, "bad_request", format!("the reason is at most {WHY_MAX} characters: say it shorter")).response());
+    }
+    Ok(why)
 }
 
 /// `POST /cli/admin-agent/pause {workspace, why, source?}`: a managed
 /// agent's heartbeats off and its main session stopped (a tightening;
 /// the owner is told, C-11.4).
-fn pause(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
+pub(super) fn pause(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
     let m = body_of(body, &["workspace", "why", "source"]).map_err(|r| r.response())?;
     let why = why_of(&m)?;
     let ws = managed_target(me, str_of(&m, "workspace").unwrap_or(""))?;
     let at = now();
     let (step, source) = step_policy(me, &ws.id, "heartbeat.pause", "pause", core::kind::TIGHTEN, false, why, &m, at)?;
     direct_only(step, "heartbeat.pause")?;
+    let _one = undo::one_at_a_time();
     let caller = Caller::AdminAgent(me.clone());
-    let mut paused = Vec::new();
-    for hb in k2_core::heartbeats::k2_heartbeat_list(ws.path.clone()).unwrap_or_default().into_iter().filter(|h| h.enabled) {
-        let r = crate::heartbeat_other::handle(None, Some(&ws.id), &hb.name, false, &caller, "admin-agent");
-        if r.status.starts_with("200") {
-            paused.push(hb.name);
-        }
-    }
+    let on: Vec<core::Beat> = k2_core::heartbeats::k2_heartbeat_list(ws.path.clone())
+        .map_err(|e| CliResponse::internal_error(format!("its heartbeats can't be read, so nothing was changed: {e}")))?
+        .into_iter()
+        .filter(|h| h.enabled)
+        .map(|h| core::Beat { id: h.id, name: h.name, row: 0 })
+        .collect();
+    // Which ones it turned off, so that an undo or a resume turns on those
+    // and no others.
+    let (beats, _) = undo::turn_beats(&caller, &ws, &on, false, "admin-agent");
+    let paused: Vec<&str> = beats.iter().map(|b| b.name.as_str()).collect();
+    let still_on: Vec<&str> = on.iter().map(|b| b.name.as_str()).filter(|n| !paused.contains(n)).collect();
     let stopped = match crate::v2_session_map::unregister(&crate::canonical_session::canonical_key_for(&ws.id)) {
         Some(s) => {
             s.kill();
@@ -866,14 +1084,22 @@ fn pause(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse>
         }
         None => false,
     };
-    let id = log_applied(me, &ws.id, core::kind::TIGHTEN, "heartbeat.pause", why, source.as_deref(), at);
-    let undo = if paused.is_empty() {
-        "Its next message or heartbeat starts it again.".to_string()
+    let id = log_step(
+        me,
+        core::NewAction { target: &ws.id, kind: core::kind::TIGHTEN, writer: core::PAUSE, why, source: source.as_deref(), heartbeats: Some(&beats), at, ..Default::default() },
+    );
+    let mut undo = if !paused.is_empty() {
+        format!("It turned these heartbeats off: {}. {}", paused.join(", "), super::history::by_hand_line("the agent's heartbeats"))
+    } else if on.is_empty() {
+        "It had no heartbeats on. Its next message starts it again.".to_string()
     } else {
-        format!("Resume its heartbeats: `{} heartbeat enable <name> --workspace {}` ({}).", k2_core::brand::CLI_NAME, ws.handle, paused.join(", "))
+        "Its next message or heartbeat starts it again.".to_string()
     };
+    if !still_on.is_empty() {
+        undo.push_str(&format!("\n\nThese couldn't be turned off and are still on: {}.", still_on.join(", ")));
+    }
     notice::acted(me, &ws.id, &format!("paused {}", super::name_of(&ws.id)), why, source.as_deref(), &undo);
-    Ok(ok(json!({ "ok": true, "applied": true, "action": id, "workspace": ws.handle, "heartbeatsPaused": paused, "sessionStopped": stopped })))
+    Ok(ok(json!({ "ok": true, "applied": true, "action": id, "workspace": ws.handle, "heartbeatsPaused": paused, "stillOn": still_on, "sessionStopped": stopped })))
 }
 
 /// `POST /cli/admin-agent/hire {dir, why, source, template?}`: a new agent
@@ -996,7 +1222,7 @@ fn hired_in_part(me: &AdminAgentCaller, new_id: &str, what: &str, why: &str, sou
 /// `POST /cli/admin-agent/retire {workspace, why, source?}`: never with
 /// force; its folder and handle stay held until a person releases them
 /// (C-8.4). Can't be undone from here.
-fn retire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
+pub(super) fn retire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> {
     let m = body_of(body, &["workspace", "why", "source"]).map_err(|r| r.response())?;
     let why = why_of(&m)?;
     let ws = managed_target(me, str_of(&m, "workspace").unwrap_or(""))?;
@@ -1016,7 +1242,7 @@ fn retire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse
         let conn = db.lock();
         let _ = core::reserve_name(&conn, &ws.path, &ws.handle, &me.stamp(), at);
     }
-    let id = log_applied(me, &ws.id, core::kind::RETIRE, "agent.retire", why, source.as_deref(), at);
+    let id = log_retire(me, &ws.id, undo::REMOVED, Some(&name), why, source.as_deref(), at);
     notice::acted(
         me,
         me.workspace_id(),
@@ -1055,3 +1281,7 @@ fn refresh(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliRespons
     notice::acted(me, &ws.id, &format!("refreshed {}'s Primary", super::name_of(&ws.id)), why, source.as_deref(), "This can't be undone from here; the old chat is in its Chat history.");
     Ok(ok(json!({ "ok": true, "applied": true, "action": id, "workspace": ws.handle })))
 }
+
+#[cfg(test)]
+#[path = "loops_tests.rs"]
+mod loops_tests;

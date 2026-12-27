@@ -144,7 +144,7 @@ pub(crate) struct Target {
     pub handle: String,
 }
 
-fn handle_of(project_id: &str) -> String {
+pub(crate) fn handle_of(project_id: &str) -> String {
     k2_core::workspace_session_handles::workspace_address_name_shared(project_id).unwrap_or_else(|_| project_id.to_string())
 }
 

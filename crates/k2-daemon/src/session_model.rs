@@ -416,6 +416,8 @@ pub(crate) fn handle_switch(caller: &Caller, body: &Value) -> Result<Value, Side
     // When the command goes in: the wait for Claude's save comes after it.
     let switched_at = chrono::Utc::now().timestamp_millis();
     let restore = switch_live(display, who, &pick, &settings, default.as_deref(), SAVE_WAIT, |cmd| {
+        // A person's command: whoever answers for them waits.
+        crate::activity_store::note_person_wrote(&sid.to_string());
         crate::workspace_msg::inject_cli_command(&sid, cmd)
     })?;
     note_switched(&live.sid.to_string(), &pick, switched_at);

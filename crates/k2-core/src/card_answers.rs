@@ -919,6 +919,27 @@ pub fn latest_standing_grant(conn: &Connection, workspace_id: &str, actions: &[&
     }
 }
 
+/// Who last turned one of `actions` on or off for `workspace_id`, and when:
+/// the approver's kind and unix seconds (`None`: nothing is recorded).
+pub fn last_change(conn: &Connection, workspace_id: &str, actions: &[&str]) -> rusqlite::Result<Option<(String, i64)>> {
+    let mut newest: Option<(i64, String, i64)> = None;
+    for action in actions {
+        let row = conn
+            .query_row(
+                "SELECT seq, approver_kind, at FROM card_answers WHERE action = ?2 \
+                 AND (target_workspace_id = ?1 OR (target_workspace_id IS NULL AND asked_by_workspace_id = ?1)) \
+                 AND outcome = 'applied' AND (\"grant\" = 'until_revoked' OR event = 'revoked') ORDER BY seq DESC LIMIT 1",
+                params![workspace_id, action],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)),
+            )
+            .optional()?;
+        if let Some(r) = row.filter(|r| newest.as_ref().is_none_or(|n| r.0 > n.0)) {
+            newest = Some(r);
+        }
+    }
+    Ok(newest.map(|(_, kind, at)| (kind, at)))
+}
+
 /// The grant row a request's approval wrote (for "Turn off again").
 pub fn grant_row_for_request(conn: &Connection, request_id: &str) -> Option<String> {
     conn.query_row(

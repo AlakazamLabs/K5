@@ -85,10 +85,15 @@ fn store_exists() -> bool {
 /// can't be read is no. What people are told is a question of its own
 /// ([`notice_names_agents`]), and there it is yes.
 pub fn can_read(workspace_id: &str) -> bool {
+    can_read_now(workspace_id).unwrap_or(false)
+}
+
+/// [`can_read`], saying when the store can't be read.
+pub fn can_read_now(workspace_id: &str) -> Result<bool, String> {
     if !store_exists() {
-        return false;
+        return Ok(false);
     }
-    crate::skin::with_skin_conn(|c| can_read_in(c, workspace_id)).unwrap_or(false)
+    crate::skin::with_skin_conn(|c| can_read_in(c, workspace_id))
 }
 
 pub fn can_read_in(conn: &Connection, workspace_id: &str) -> Result<bool, String> {

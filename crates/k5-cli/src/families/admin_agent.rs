@@ -7,10 +7,13 @@
 //! says whose it is: an agent that is an admin agent now, or a person's own
 //! tab. Outside one (a person), it shows while `/boot-status` lists
 //! `admin-agents-v1`, and `beta` also when `GET /cli/admin-agent/beta`
-//! answers 200. Its verbs are the people's (`beta`, `on`, `off`, `setup`,
-//! `list`, `undo`, `policy` with a workspace) and the admin agent's own
-//! (`agents`, `show`, `set`, `cards`, `answer`, `records`, `limits`,
-//! `policy`, `policy propose`).
+//! answers 200, and `history` and `undo` also while it lists only
+//! `admin-agent-history-v1` (the switch went off). Its verbs are the
+//! people's (`beta`, `on`, `off`, `setup`, `list`, `questions`, `history`,
+//! `undo`, `release`, `limits` and `policy` with a workspace) and the admin
+//! agent's own (`agents`, `show`, `set`, `pause`, `resume`, `hire`,
+//! `retire`, `refresh`, `connect`, `disconnect`, `cards`, `answer`,
+//! `records`, `limits`, `policy`, `policy propose`).
 //!
 //! Its native port is pending: its forms are on the named allowance
 //! (`tests/data/native_port_allowance.tsv`, due: native port) until each

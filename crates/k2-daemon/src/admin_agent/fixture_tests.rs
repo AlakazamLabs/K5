@@ -97,6 +97,80 @@ pub(super) fn call_phone(path: &str, caller: Caller, is_post: bool, body: Value,
     (code, v)
 }
 
+/// A people's GET with its query.
+pub(super) fn read(path: &str, caller: Caller, query: &str) -> (u16, Value) {
+    let r = routes::handle(path, Request { caller, is_post: false, body: b"", query, ingress: Ingress::Loopback, unchecked_phone: false, origin: routes::Origin::Outside });
+    (r.status[..3].parse().expect("status"), serde_json::from_str(&r.body).unwrap_or_else(|_| panic!("json body for {path}: {}", r.body)))
+}
+
+/// An admin agent ("kes", both switches on) whose person spoke last, and two
+/// agents it manages.
+pub(super) struct Team {
+    pub e: Env,
+    _on: core::prereqs::forced::Guard,
+    _fence: fence_box::Guard,
+    pub me: AdminAgentCaller,
+    pub b: String,
+    pub c: String,
+}
+
+pub(super) fn team() -> Team {
+    let e = env();
+    let on = core::prereqs::forced::set(true);
+    let fence = fence_box::set(false);
+    let [kes, b, c] = ["kes", "bee", "cee"].map(|t| seed(&e, t).0);
+    for ws in [&kes, &b, &c] {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let conv = uuid::Uuid::new_v4().to_string();
+        k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{conv}"), ws, None, Some(&conv), "claude", "system", "running").expect("pin");
+    }
+    server(true);
+    flag(&kes, true);
+    let me = AdminAgentCaller::for_tests(&kes, &uuid::Uuid::new_v4().to_string());
+    provenance::set_for_tests(me.session_id(), provenance::Input::Person { msg: "m1".into() });
+    Team { e, _on: on, _fence: fence, me, b, c }
+}
+
+impl Team {
+    /// One of the admin agent's own verbs.
+    pub(super) fn does(&self, f: impl Fn(&AdminAgentCaller, &[u8]) -> Result<crate::cli_response::CliResponse, crate::cli_response::CliResponse>, body: Value) -> (u16, Value) {
+        let r = f(&self.me, body.to_string().as_bytes()).unwrap_or_else(|r| r);
+        (r.status[..3].parse().expect("status"), serde_json::from_str(&r.body).unwrap_or_else(|_| panic!("json: {}", r.body)))
+    }
+
+    /// One step written straight into the log.
+    pub(super) fn logs(&self, a: core::NewAction<'_>) -> i64 {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        core::log_action(&conn, &core::NewAction { admin: self.me.workspace_id(), ..a }).expect("log")
+    }
+}
+
+pub(super) fn path_of(ws: &str) -> String {
+    crate::sidecar_routes::workspace_by_id(ws).expect("workspace").path
+}
+
+pub(super) fn heartbeat(ws: &str, name: &str) {
+    k2_core::heartbeats::k2_heartbeat_add(path_of(ws), name.into(), "daily".into(), r#"{"time":"07:00"}"#.into()).expect("a heartbeat");
+}
+
+/// The heartbeats that are on, by name.
+pub(super) fn beating(ws: &str) -> Vec<String> {
+    let mut on: Vec<String> = k2_core::heartbeats::k2_heartbeat_list(path_of(ws)).expect("list").into_iter().filter(|h| h.enabled).map(|h| h.name).collect();
+    on.sort();
+    on
+}
+
+/// The notices on `ws`: title and body, oldest first.
+pub(super) fn told(ws: &str) -> Vec<(String, String)> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let mut st = conn.prepare("SELECT title, COALESCE(body, '') FROM feedback WHERE project_id = ?1 ORDER BY rowid").expect("notices");
+    let rows = st.query_map([ws], |r| Ok((r.get(0)?, r.get(1)?))).expect("rows");
+    rows.collect::<Result<_, _>>().expect("titles")
+}
+
 pub(super) fn code(v: &Value) -> &str {
     v["error"]["code"].as_str().expect("an error code")
 }

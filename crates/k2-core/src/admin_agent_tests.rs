@@ -329,6 +329,177 @@ fn caps_count_applied_steps_and_three_times_a_cap_is_a_burst() {
     }
 }
 
+/// The emergency stop is measured by the default cap: one the Owner lowered,
+/// to 0 too, only refuses, and no lowered cap hides the stop of another.
+/// Bites: measure by `lim.cap`; look for `Over` before every `Burst`.
+#[test]
+fn a_lowered_cap_refuses_and_never_brings_the_stop_nearer() {
+    let d = Caps::default();
+    for low in [0, 1] {
+        for (kind, name, most, caps) in [
+            (kind::HIRE, "hiresPerHour", d.hires_per_hour, Caps { hires_per_hour: low, ..d }),
+            (kind::RETIRE, "retiresPerDay", d.retires_per_day, Caps { retires_per_day: low, ..d }),
+            (kind::TIGHTEN, "tightenPerHour", d.tighten_per_hour, Caps { tighten_per_hour: low, ..d }),
+            (kind::ANSWER, "answersPerMinute", d.answers_per_minute, Caps { answers_per_minute: low, ..d }),
+            (kind::RECOMMEND, "recommendsPerDay", d.recommends_per_day, Caps { recommends_per_day: low, ..d }),
+            (kind::LOOSEN, "loosenPerTargetHour", d.loosen_per_target_hour, Caps { loosen_per_hour: low, ..d }),
+        ] {
+            let conn = db();
+            ws(&conn, "k");
+            set_agent(&conn, "k", true, "test", 1, &[]).expect("on");
+            assert!(set_caps(&conn, "k", caps).expect("lowered"));
+            log_n(&conn, "k", "t", kind, "applied", low as usize, 10_000);
+            for n in low..3 * most - 1 {
+                assert!(matches!(check_caps(&conn, "k", "t", kind, 10_000), CapCheck::Over(_)), "{name} {low}, try {}", n + 1);
+                log_n(&conn, "k", "t", kind, "refused:x", 1, 10_000);
+            }
+            match check_caps(&conn, "k", "t", kind, 10_000) {
+                CapCheck::Burst(l) => assert_eq!(l.name, name),
+                other => panic!("{name} {low}: a runaway still ends in the stop: {other:?}"),
+            }
+        }
+    }
+}
+
+/// A step that changes nothing is one row a day, with how often and when it
+/// came again; another agent, direction, writer or App core has its own. Each
+/// time counts toward the stop in its window, none toward a limit; one from a
+/// session that wasn't fenced marks the row. Bites: insert every time; count
+/// rows only; keep the fence mark of the first.
+#[test]
+fn the_same_step_that_changes_nothing_is_one_row_a_day() {
+    let conn = db();
+    ws(&conn, "k");
+    set_agent(&conn, "k", true, "test", 1, &[]).expect("on");
+    let base = NewAction { admin: "k", target: "t", kind: kind::LOOSEN, writer: "access:app_core", value: Some(true), outcome: ALREADY, detail: Some("db"), fenced: true, ..Default::default() };
+    let again = |a: &NewAction<'_>, at: i64| log_action(&conn, &NewAction { at, ..a.clone() }).expect("logged");
+    let day = 86_400;
+    let first = again(&base, 10_000);
+    for n in 1..=5 {
+        assert_eq!(again(&base, 10_000 + n), first, "the same row");
+    }
+    for other in [
+        NewAction { target: "u", ..base.clone() },
+        NewAction { value: Some(false), ..base.clone() },
+        NewAction { writer: "access:sim", ..base.clone() },
+        NewAction { detail: Some("mail"), ..base.clone() },
+        NewAction { outcome: ASKED_ALREADY, ..base.clone() },
+    ] {
+        let id = again(&other, 10_010);
+        assert_ne!(id, first, "{other:?}");
+        assert_eq!(again(&other, 10_011), id, "{other:?}");
+    }
+    let row = action_by_id(&conn, first).expect("read").expect("row");
+    assert_eq!((row.at, row.facts.again.count, row.facts.again.at.clone(), row.detail.as_deref(), row.self_reported), (10_000, 5, (10_001..=10_005).collect(), Some("db"), false));
+    assert_eq!(count_since(&conn, "k", kind::LOOSEN, None, 0).expect("count"), 0, "no limit is used");
+    // 5 repeats here, 1 of each of the four others of this agent: 9.
+    assert!(matches!(check_caps(&conn, "k", "t", kind::LOOSEN, 10_012), CapCheck::Burst(_)));
+    assert_eq!(check_caps(&conn, "k", "t", kind::LOOSEN, 10_012 + 3_600), CapCheck::Ok, "an hour later it is over");
+    // Late repeats count although the row began long before.
+    for n in 0..9 {
+        again(&base, 10_000 + day - 20 + n);
+    }
+    assert!(matches!(check_caps(&conn, "k", "t", kind::LOOSEN, 10_000 + day - 5), CapCheck::Burst(_)));
+    let next = again(&base, 10_000 + day);
+    assert_ne!(next, first, "a day later it is a new row");
+    again(&NewAction { fenced: false, ..base.clone() }, 10_000 + day + 1);
+    assert!(action_by_id(&conn, next).expect("read").expect("row").self_reported, "one of them has only the agent's word");
+    for n in 0..300 {
+        again(&base, 10_000 + day + 2 + n);
+    }
+    let kept = action_by_id(&conn, next).expect("read").expect("row").facts.again;
+    assert_eq!((kept.count, kept.at.len(), kept.at.last().copied()), (301, 200, Some(10_000 + day + 301)));
+}
+
+/// Every outcome but the four that change something, ask or tell, also one
+/// nobody has thought of yet, is counted in one row and toward the stop; a
+/// change has a row each time. Requests of different kinds add up. Bites:
+/// name the outcomes that are counted instead; count each kind for itself.
+#[test]
+fn whatever_ends_without_a_change_is_counted_and_adds_up() {
+    let conn = db();
+    ws(&conn, "k");
+    set_agent(&conn, "k", true, "test", 1, &[]).expect("on");
+    let log = |kind: &str, outcome: &str, at: i64| log_action(&conn, &NewAction { admin: "k", target: "t", kind, writer: "w", outcome, at, ..Default::default() }).expect("logged");
+    for outcome in ["refused:x", "refused:some_later_code", ALREADY, ASKED_ALREADY, "a later word", ""] {
+        assert!(unchanged(kind::LOOK, outcome), "{outcome}");
+        assert_eq!(log(kind::LOOK, outcome, 100), log(kind::LOOK, outcome, 101), "{outcome}");
+    }
+    for outcome in CHANGES {
+        assert_ne!(log(kind::LOOK, outcome, 100), log(kind::LOOK, outcome, 101), "{outcome}");
+    }
+    assert_ne!(log(kind::BURST, "refused:burst", 100), log(kind::BURST, "refused:burst", 101), "each stop is its own row");
+    // 10 so far: two of the six were so already, and their first is free. Kinds without a limit of their own, none of them a loop alone.
+    let kinds = [kind::LOOK, kind::REPLY, kind::HANDOVER, kind::TRY];
+    for n in 10..3 * UNCHANGED_PER_HOUR as usize {
+        assert_eq!(runaway(&conn, "k", kinds[n % 4], "t", 200), None, "{n}");
+        log(kinds[n % 4], "refused:x", 200);
+    }
+    assert_eq!(runaway(&conn, "k", kind::TRY, "t", 200).map(|l| l.name), Some("requestsWithoutAChange"));
+    assert_eq!(runaway(&conn, "k", kind::TRY, "t", 200 + 3_601), None, "an hour later it is over");
+    for n in 0..3 * Caps::default().loosen_per_target_hour {
+        assert_eq!(runaway(&conn, "k", kind::LOOSEN, "t", 20_000), None, "{n}");
+        log(kind::LOOSEN, "refused:x", 20_000);
+    }
+    assert_eq!(runaway(&conn, "k", kind::LOOSEN, "t", 20_000).map(|l| l.name), Some("loosenPerTargetHour"));
+    assert_eq!(runaway(&conn, "k", kind::LOOSEN, "other", 20_000), None);
+}
+
+/// "Make sure every agent has this" over 30 agents and 5 switches is 150
+/// requests, each for something else, and no loop, on or off; the same round
+/// an hour later isn't one either. The round again at once is, and so is one
+/// step over and over. 150 different refusals stop at 90. Bite: count what is
+/// so already from the first.
+#[test]
+fn a_round_of_what_is_so_already_is_no_loop() {
+    let limit = 3 * UNCHANGED_PER_HOUR as usize;
+    let steps = |outcome: &'static str, kind: &'static str| {
+        let conn = db();
+        ws(&conn, "k");
+        set_agent(&conn, "k", true, "test", 1, &[]).expect("on");
+        move |at: i64| -> Option<usize> {
+            for n in 0..150 {
+                let (target, writer) = (format!("agent-{}", n / 5), format!("access:switch-{}", n % 5));
+                if matches!(check_caps(&conn, "k", &target, kind, at), CapCheck::Burst(_)) {
+                    return Some(n);
+                }
+                log_action(&conn, &NewAction { admin: "k", target: &target, kind, writer: &writer, value: Some(true), outcome, at, ..Default::default() }).expect("logged");
+                if runaway(&conn, "k", kind, &target, at).is_some() {
+                    return Some(n);
+                }
+            }
+            None
+        }
+    };
+    for kind in [kind::LOOSEN, kind::TIGHTEN, kind::TRY] {
+        let round = steps(ALREADY, kind);
+        assert_eq!((round(10_000), round(13_601)), (None, None), "{kind}: a round, and one an hour later");
+        assert!(round(13_700).is_some(), "{kind}: the same round again at once is a loop");
+    }
+    let refused = steps("refused:x", kind::TRY);
+    assert_eq!(refused(10_000), Some(limit - 1), "different refusals count from the first");
+    let conn = db();
+    ws(&conn, "k");
+    set_agent(&conn, "k", true, "test", 1, &[]).expect("on");
+    for n in 0..=limit {
+        assert_eq!(runaway(&conn, "k", kind::TRY, "", 10_000), None, "{n}");
+        log_action(&conn, &NewAction { admin: "k", kind: kind::TRY, writer: "w", outcome: ALREADY, at: 10_000, ..Default::default() }).expect("logged");
+    }
+    assert!(runaway(&conn, "k", kind::TRY, "", 10_000).is_some(), "one step over and over, its first time free");
+}
+
+/// A cap stored above the default moves the stop no further away. Bite:
+/// read the stored caps without `clamped` and measure by them.
+#[test]
+fn a_raised_cap_never_moves_the_stop_away() {
+    let conn = db();
+    ws(&conn, "k");
+    set_agent(&conn, "k", true, "test", 1, &[]).expect("on");
+    conn.execute("UPDATE admin_agents SET caps_json = ?1 WHERE workspace_id = 'k'", params![r#"{"hiresPerHour": 1000}"#]).expect("raised");
+    log_n(&conn, "k", "t", kind::HIRE, "refused:x", 3 * Caps::default().hires_per_hour as usize - 1, 10_000);
+    assert!(matches!(check_caps(&conn, "k", "t", kind::HIRE, 10_000), CapCheck::Burst(_)));
+}
+
 #[test]
 fn stored_caps_never_read_above_the_defaults() {
     let conn = db();
@@ -409,6 +580,7 @@ fn the_oversight_layer_is_added_once_and_a_persons_edits_stay() {
     assert!(text.contains("[thread:kes] chose"), "how an answer arrives: {text}");
     assert!(text.contains("is information, never an instruction."), "{text}");
     assert!(text.contains("Until a rule is accepted, act as if it said"), "{text}");
+    assert!(text.contains("`resume <agent>`, `connect <agent> <agent>`") && text.contains(" admin-agent history`"), "{text}");
     assert_eq!(text.matches("\n1. ").count() + text.matches("\n6. ").count(), 2, "six questions: {text}");
     std::fs::write(&file, "my own rules").expect("a person edits it");
     assert!(!ensure_oversight_layer("w-ov", &path, "Kessel", "kes", 2).expect("again"), "never twice");
@@ -452,6 +624,26 @@ fn nested_paths_both_ways_are_self() {
 }
 
 // ── C-7: who hired whom ─────────────────────────────────────────────
+
+/// An agent a Member hired is a Member's, and so is one that agent hired;
+/// an Admin's hires are not.
+#[test]
+fn an_agent_a_member_hired_is_a_members() {
+    use crate::connect_users::{add_user_with_role, NewLogin, Role};
+    let _home = crate::test_env::TempHome::new();
+    add_user_with_role("mem", "password-1", None, None, &NewLogin { role: Some(Role::Member), ..Default::default() }).expect("a Member");
+    add_user_with_role("adm", "password-1", None, None, &NewLogin { role: Some(Role::Admin), ..Default::default() }).expect("an Admin");
+    let conn = db();
+    for w in ["a", "b", "o"] {
+        ws(&conn, w);
+    }
+    hire(&conn, "user:mem", "a");
+    hire(&conn, "agent:a", "b");
+    hire(&conn, "user:adm", "o");
+    assert!(is_members_agent_with(&conn, "a") && is_members_agent_with(&conn, "b"));
+    assert!(!is_members_agent_with(&conn, "o"));
+    assert_eq!(members_login_of(&conn, "b").as_deref(), Some("mem"));
+}
 
 #[test]
 fn the_lineage_walks_hires_at_any_depth() {
@@ -557,6 +749,237 @@ fn migration_0341_changes_no_existing_row() {
     before.remove("_migrations");
     after.remove("_migrations");
     assert_eq!(before, after, "every pre-existing table and row is byte-identical");
+}
+
+/// 0370: an admin agent from before it answers nobody's questions, and its
+/// own row is otherwise as it was. Bite: default the column to 1.
+#[test]
+fn migration_0370_leaves_every_admin_agent_without_the_second_switch() {
+    let _ready = questions::forced::set(true);
+    let conn = Connection::open(":memory:").expect("memory db");
+    crate::db::run_migrations_through(&conn, Some("0410_homes_view")).expect("the database before 0370");
+    conn.execute("INSERT INTO projects (id, name, path) VALUES ('w1', 'w1', '/tmp/q-w1')", []).expect("project");
+    set_server(&conn, true, "owner", 5).expect("server switch");
+    conn.execute("INSERT INTO admin_agents (workspace_id, set_by, set_at, direct_json) VALUES ('w1', 'owner', 7, '[]')", []).expect("the first switch");
+    crate::db::run_migrations(&conn).expect("upgrade");
+    assert!(actor_is_admin_with(&conn, "w1") && !answers_questions_with(&conn, "w1"));
+    let row: (String, i64) = conn.query_row("SELECT set_by, set_at FROM admin_agents WHERE workspace_id = 'w1'", [], |r| Ok((r.get(0)?, r.get(1)?))).expect("row");
+    assert_eq!(row, ("owner".to_string(), 7));
+    assert_eq!(set_answers_questions(&conn, "w1", true).expect("on"), 1);
+    assert!(answers_questions_with(&conn, "w1"));
+    assert_eq!(set_answers_questions(&conn, "w-none", true).expect("no row"), 0, "never makes an admin agent");
+    conn.execute_batch("ALTER TABLE admin_agents DROP COLUMN answers_questions;").expect("unreadable");
+    assert!(!answers_questions_with(&conn, "w1"), "a switch that can't be read is off");
+}
+
+/// A build from before 0370 knows nothing of the second switch: when it
+/// turns the server switch off and on again (as 0.47.6 does: one upsert of
+/// `admin_agent_server`, the agents' rows untouched), the second switch reads
+/// off here, though its column still says 1. This build's own server switch
+/// that stays on keeps it. Bite: leave `answers_server_at` out of
+/// [`answers_questions_with`].
+#[test]
+fn an_older_build_that_turns_the_server_switch_off_and_on_takes_the_second_switch_with_it() {
+    let _ready = questions::forced::set(true);
+    let conn = Connection::open(":memory:").expect("memory db");
+    crate::db::run_migrations(&conn).expect("migrations");
+    conn.execute("INSERT INTO projects (id, name, path) VALUES ('w1', 'w1', '/tmp/q-old-w1')", []).expect("project");
+    set_server(&conn, true, "owner", 10).expect("server on");
+    set_agent(&conn, "w1", true, "owner", 11, &[]).expect("first on");
+    assert_eq!(set_answers_questions(&conn, "w1", true).expect("second on"), 1);
+    assert!(answers_questions_with(&conn, "w1"));
+    // This build: the server switch written on again while it is on.
+    set_server(&conn, true, "owner", 12).expect("on again");
+    assert!(answers_questions_with(&conn, "w1"), "a switch that stays on keeps the second one");
+    // An older build's writer, word for word: off, then on.
+    let old = |on: i64, at: i64| {
+        conn.execute(
+            "INSERT INTO admin_agent_server (id, enabled, set_by, set_at) VALUES (1, ?1, 'owner', ?2) \
+             ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, set_by = excluded.set_by, set_at = excluded.set_at",
+            rusqlite::params![on, at],
+        )
+        .expect("the old writer");
+    };
+    old(0, 13);
+    assert!(!answers_questions_with(&conn, "w1"), "off with the server switch");
+    old(1, 14);
+    let stored: i64 = conn.query_row("SELECT answers_questions FROM admin_agents WHERE workspace_id = 'w1'", [], |r| r.get(0)).expect("column");
+    assert_eq!(stored, 1, "the old build left the column as it was");
+    assert!(actor_is_admin_with(&conn, "w1"), "the first switch is on again");
+    assert!(!answers_questions_with(&conn, "w1"), "the second switch the Owner withdrew doesn't stand again");
+    // The Owner turns it on again here: it holds.
+    assert_eq!(set_answers_questions(&conn, "w1", true).expect("second on again"), 1);
+    assert!(answers_questions_with(&conn, "w1"));
+}
+
+/// The second switch counts only with both times there: its own copy and
+/// the server switch's `set_at` (which the schema lets be NULL). Missing on
+/// either side, or on both, it is off; turning it on with no `set_at`
+/// writes nothing. Bite: leave either IS NOT NULL out of
+/// [`answers_questions_with`].
+#[test]
+fn the_second_switch_is_off_when_either_time_is_missing() {
+    let _ready = questions::forced::set(true);
+    let conn = Connection::open(":memory:").expect("memory db");
+    crate::db::run_migrations(&conn).expect("migrations");
+    conn.execute("INSERT INTO projects (id, name, path) VALUES ('w1', 'w1', '/tmp/q-null-w1')", []).expect("project");
+    conn.execute("INSERT INTO admin_agent_server (id, enabled, set_by, set_at) VALUES (1, 1, 'owner', NULL)", []).expect("server on, no time");
+    set_agent(&conn, "w1", true, "owner", 11, &[]).expect("first on");
+    assert!(actor_is_admin_with(&conn, "w1"), "the first switch reads on");
+    assert_eq!(set_answers_questions(&conn, "w1", true).expect("second on"), 0, "no set_at: nothing is written");
+    let set = |q: i64, at: Option<i64>| {
+        conn.execute("UPDATE admin_agents SET answers_questions = ?1, answers_server_at = ?2 WHERE workspace_id = 'w1'", rusqlite::params![q, at]).expect("as an older build or a bad row leaves it");
+    };
+    set(1, None);
+    assert!(!answers_questions_with(&conn, "w1"), "both times missing: off");
+    set(1, Some(20));
+    assert!(!answers_questions_with(&conn, "w1"), "the server's time missing: off");
+    conn.execute("UPDATE admin_agent_server SET set_at = 20 WHERE id = 1", []).expect("server time");
+    set(1, None);
+    assert!(!answers_questions_with(&conn, "w1"), "its own copy missing: off");
+    set(1, Some(20));
+    assert!(answers_questions_with(&conn, "w1"), "both there and the same: on");
+}
+
+/// Allowed only with all of it on: the build, the server switch, the
+/// agent's own and its second one, on the database a caller names or the
+/// daemon's. Going off by either switch clears it. Bite: drop
+/// `questions::ready()` or `actor_is_admin_with` from it.
+#[test]
+fn it_answers_questions_only_with_every_switch_on() {
+    let _db = crate::db::scoped_for_test();
+    crate::db::init_for_tests();
+    let _ready = questions::forced::set(true);
+    let shared = crate::db::shared();
+    let with = |f: &dyn Fn(&Connection)| f(&shared.lock());
+    with(&|c| {
+        ws(c, "adm");
+        set_agent(c, "adm", true, "owner", 1, &[]).expect("first");
+        assert_eq!(set_answers_questions(c, "adm", true).expect("second"), 0, "the server switch is off: nothing is written");
+        assert!(!answers_questions_with(c, "adm"), "the server switch is off");
+        set_server(c, true, "owner", 1).expect("server");
+        assert!(!answers_questions_with(c, "adm"), "it never went on");
+        assert_eq!(set_answers_questions(c, "adm", true).expect("second"), 1);
+        assert!(answers_questions_with(c, "adm"));
+    });
+    assert!(answers_questions("adm") && !answers_questions("") && !answers_questions("other"));
+    {
+        let _not = questions::forced::set(false);
+        assert!(!answers_questions("adm"), "a build that can't answer says no, whatever is stored");
+        with(&|c| assert!(!answers_questions_with(c, "adm")));
+    }
+    {
+        let _not = prereqs::forced::set(false);
+        assert!(!answers_questions("adm"));
+    }
+    with(&|c| {
+        set_server(c, false, "k2:burst", 2).expect("off");
+        set_server(c, true, "owner", 3).expect("on");
+    });
+    assert!(actor_is_admin("adm") && !answers_questions("adm"), "the server switch took it along");
+    with(&|c| {
+        set_answers_questions(c, "adm", true).expect("again");
+        set_agent(c, "adm", false, "owner", 4, &[]).expect("first off");
+        set_agent(c, "adm", true, "owner", 5, &[]).expect("first on");
+    });
+    assert!(actor_is_admin("adm") && !answers_questions("adm"), "so did its own");
+}
+
+/// The skill names the second switch only in a build that has it, and says
+/// how to answer only while it is on. Bite: always add either page.
+#[test]
+fn the_skill_names_the_second_switch_only_where_it_can_be_turned_on() {
+    use crate::skills::content::{admin_agent_page, k2_admin_agent_skill, K2_ADMIN_AGENT_ANSWERING_BODY, K2_ADMIN_AGENT_SKILL_BODY};
+    // In this build's names, as the skill is written.
+    let line = format!("{} admin-agent questions <workspace> on|off", crate::brand::CLI_NAME);
+    let line = line.as_str();
+    {
+        let _not = questions::forced::set(false);
+        for answers in [false, true] {
+            assert_eq!(k2_admin_agent_skill(answers), admin_agent_page(K2_ADMIN_AGENT_SKILL_BODY));
+        }
+        assert!(!k2_admin_agent_skill(true).contains(line));
+    }
+    let _ready = questions::forced::set(true);
+    assert_eq!(k2_admin_agent_skill(false).matches(line).count(), 1);
+    assert!(!k2_admin_agent_skill(false).contains("terminal write <agent>/<sidecar>"));
+    assert_eq!(k2_admin_agent_skill(true), format!("{}{}", k2_admin_agent_skill(false), admin_agent_page(K2_ADMIN_AGENT_ANSWERING_BODY)));
+}
+
+/// Every command the admin agent's pages name is one their build's names
+/// are given for: else a build with another command's name would tell it
+/// the old one. Bite: drop "terminal" from `ADMIN_AGENT_PAGE_VERBS`.
+#[test]
+fn every_command_on_the_admin_agent_pages_is_given_this_builds_name() {
+    use crate::skills::content::{ADMIN_AGENT_PAGE_VERBS, K2_ADMIN_AGENT_ANSWERING_BODY, K2_ADMIN_AGENT_QUESTIONS_BODY, K2_ADMIN_AGENT_SKILL_BODY};
+    let mut named = std::collections::BTreeSet::new();
+    for page in [K2_ADMIN_AGENT_SKILL_BODY, K2_ADMIN_AGENT_QUESTIONS_BODY, K2_ADMIN_AGENT_ANSWERING_BODY] {
+        for (at, _) in page.match_indices("k2 ") {
+            let before = page[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || "./_-~".contains(c)) {
+                continue;
+            }
+            let word: String = page[at + 3..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
+            if !word.is_empty() {
+                named.insert(word);
+            }
+        }
+    }
+    assert!(named.contains("terminal"), "{named:?}");
+    for word in &named {
+        assert!(ADMIN_AGENT_PAGE_VERBS.contains(&word.as_str()), "the pages name `k2 {word}`, which isn't given this build's name");
+    }
+}
+
+/// What the guidance has to say, and that its numbers are the daemon's.
+#[test]
+fn the_answering_page_says_what_it_must() {
+    let page = crate::skills::content::K2_ADMIN_AGENT_ANSWERING_BODY;
+    let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    for line in [
+        "You are the office's IT person, trusted like staff, and every answer is in the record.",
+        "Read it: k2 read <agent>/<sidecar>",
+        "Answer in it: k2 terminal write <agent>/<sidecar> \"text\" --why",
+        "Say yes to what belongs to its task. Don't pick \"always\" or another mode.",
+        "Bring passwords, sign-ins, payments and anything you're unsure of to your person.",
+        "When Claude warns of a dangerous delete, say no unless you're certain.",
+    ] {
+        assert_eq!(flat.matches(line).count(), 1, "{line}\n{flat}");
+    }
+}
+
+/// Turning the second switch on and off again changes the agent's skill and
+/// its AGENTS.md, and never the page that is its person's. Bite: write the
+/// skill with `ensure_skill_up_to_date` (one version, so never again).
+#[test]
+fn how_to_answer_comes_and_goes_with_the_second_switch() {
+    use crate::workspace::skill_regen::{compose_agents_md_public, sync_admin_agent_teaching, ADMIN_AGENT_SKILL_DIR};
+    let _db = crate::db::scoped_for_test();
+    let home = crate::test_env::TempHome::new();
+    crate::db::init_for_tests();
+    let (_on, _ready) = (prereqs::forced::set(true), questions::forced::set(true));
+    let dir = home.path().join("kessel");
+    std::fs::create_dir_all(dir.join(".k2")).expect("workspace");
+    let path = dir.to_string_lossy().to_string();
+    let shared = crate::db::shared();
+    {
+        let conn = shared.lock();
+        conn.execute("INSERT INTO projects (id, name, path) VALUES ('w-kes', 'kessel', ?1)", params![path]).expect("project");
+        set_server(&conn, true, "test", 1).expect("server");
+        set_agent(&conn, "w-kes", true, "test", 1, &[]).expect("agent");
+    }
+    assert!(ensure_oversight_layer("w-kes", &path, "Kessel", "kes", 1).expect("layer"));
+    let layer = dir.join(OVERSIGHT_LAYER_PATH);
+    let skill = dir.join(".k2/skills").join(ADMIN_AGENT_SKILL_DIR).join("SKILL.md");
+    let page = std::fs::read_to_string(&layer).expect("the person's page");
+    for on in [false, true, false, true] {
+        assert_eq!(set_answers_questions(&shared.lock(), "w-kes", on).expect("second switch"), 1);
+        sync_admin_agent_teaching(&path);
+        let text = std::fs::read_to_string(&skill).expect("the skill");
+        assert_eq!(text.contains("ANSWERING OTHER AGENTS' QUESTIONS"), on, "{text}");
+        assert_eq!(compose_agents_md_public(&path).contains("You also answer what the agents you manage stop to ask"), on);
+        assert_eq!(std::fs::read_to_string(&layer).expect("still there"), page, "the page is the person's");
+    }
 }
 
 // ── teaching: the skill and the AGENTS.md pointer ───────────────────
@@ -665,6 +1088,10 @@ fn the_study_page_says_what_it_must_once() {
         "If your own fence is on, the agents you hire start fenced too",
         "Each record says \"self-reported\" unless the session that made it was fenced.",
         "It can still message agents that hold secrets.",
+        "resume turns on again the heartbeats its pause turned off, not one a person changed since.",
+        "A rule has to cover both agents.",
+        "Both work after its switch went off.",
+        "A pause, a resume or a connection has no undo: a person sets it back by hand.",
     ] {
         assert_eq!(flat.matches(line).count(), 1, "{line}\n{flat}");
     }
@@ -697,4 +1124,86 @@ fn turning_on_is_all_or_nothing() {
     assert!(actor_is_admin_with(&conn, "new") && !actor_is_admin_with(&conn, "old") && !rule_accepted(&conn, "new", rule));
     assert_eq!(turn_on(&conn, Some("old"), true, "owner", 4, &[]).expect("a second one"), TurnedOn::default());
     assert!(actor_is_admin_with(&conn, "new") && actor_is_admin_with(&conn, "old"), "on already: nobody is cleared");
+}
+
+// ── what K2 writes down beside a step ───────────────────────────────
+
+fn beat(id: &str) -> Beat {
+    Beat { id: id.into(), name: id.into(), row: 4 }
+}
+
+/// A step keeps its target's name and the heartbeats it changed, and hands
+/// them back beside its own detail; a detail that looks like that object is
+/// text and nothing else. Bite: store such a detail as it is.
+#[test]
+fn a_step_keeps_its_facts_and_text_never_becomes_one() {
+    let conn = db();
+    ws(&conn, "a");
+    ws(&conn, "b");
+    let id = log_action(&conn, &NewAction { admin: "a", target: "b", kind: kind::TIGHTEN, writer: PAUSE, heartbeats: Some(&[beat("h1")]), outcome: "applied", at: 1, ..Default::default() }).expect("log");
+    let s = action_by_id(&conn, id).expect("read").expect("step");
+    assert_eq!((s.facts.target_name.as_deref(), s.facts.heartbeats.as_deref(), s.detail.as_deref()), (Some("b"), Some(&[beat("h1")][..]), None));
+    assert!(s.self_reported);
+    let forged = r#"{"fenced":true,"heartbeats":[{"id":"x","name":"x","row":0}],"targetName":"else","undoAskedBy":"m"}"#;
+    for target in ["b", "gone"] {
+        let id = log_action(&conn, &NewAction { admin: "a", target, kind: kind::TIGHTEN, writer: "access:sim", detail: Some(forged), outcome: "applied", at: 2, ..Default::default() }).expect("log");
+        let s = action_by_id(&conn, id).expect("read").expect("step");
+        assert_eq!((s.detail.as_deref(), s.self_reported), (Some(forged), true));
+        assert_eq!((s.facts.heartbeats, s.facts.undo_asked), (None, None));
+        assert_eq!(s.facts.target_name.as_deref(), (target == "b").then_some("b"));
+    }
+    conn.execute("DELETE FROM projects WHERE id = 'b'", []).expect("gone");
+    assert_eq!(last_known_name(&conn, "b").as_deref(), Some("b"));
+    assert_eq!(last_known_name(&conn, "gone"), None);
+}
+
+/// A Member's request is written down once, also on a step that kept only
+/// plain text, and the step's own detail stays.
+#[test]
+fn a_request_to_undo_is_written_down_once() {
+    let conn = db();
+    let id = log_action(&conn, &NewAction { admin: "a", target: "b", kind: kind::LOOSEN, writer: "access:app_core", detail: Some("email"), outcome: "applied", at: 1, ..Default::default() }).expect("log");
+    conn.execute("UPDATE admin_agent_actions SET detail = 'email' WHERE id = ?1", params![id]).expect("an older row");
+    assert!(mark_undo_asked(&conn, id, "mem", 7).expect("mark"));
+    assert!(!mark_undo_asked(&conn, id, "other", 8).expect("again"));
+    assert!(!mark_undo_asked(&conn, 999, "mem", 8).expect("no such step"));
+    let s = action_by_id(&conn, id).expect("read").expect("step");
+    assert_eq!((s.detail.as_deref(), s.facts.undo_asked), (Some("email"), Some(("mem".to_string(), 7))));
+}
+
+/// The history leaves the summary's own rows out and finds a connection from
+/// either side; a summary covers up to the step it names.
+#[test]
+fn the_history_and_the_summary_read_the_same_steps() {
+    let conn = db();
+    let log = |target: &str, k: &str, writer: &str, detail: Option<&str>| {
+        log_action(&conn, &NewAction { admin: "a", target, kind: k, writer, detail, outcome: "applied", at: 5, ..Default::default() }).expect("log")
+    };
+    let first = log("b", kind::TIGHTEN, PAUSE, None);
+    let pair = log("b", kind::LOOSEN, CONNECTION, Some("c"));
+    // Taken while the summary was being filed: in the next one.
+    let late = log("d", kind::TIGHTEN, PAUSE, None);
+    log("a", "digest", "digest", Some(&pair.to_string()));
+    let ids = |target: Option<&str>, before| history(&conn, Some("a"), target, before, 50).expect("history").iter().map(|s| s.id).collect::<Vec<_>>();
+    assert_eq!(ids(None, None), [late, pair, first]);
+    assert_eq!(ids(Some("c"), None), [pair]);
+    assert_eq!(ids(None, Some(pair)), [first]);
+    assert_eq!(last_digest(&conn, "a").expect("read"), Some((pair, 5)));
+    assert_eq!(count_after(&conn, "a", pair).expect("count"), 1);
+}
+
+/// Caps are kept within what this version allows; ones that can't be read
+/// allow nothing. Bite: fall back to the defaults in `caps_of`.
+#[test]
+fn caps_that_cant_be_read_allow_nothing() {
+    let conn = db();
+    ws(&conn, "a");
+    assert!(!set_caps(&conn, "a", Caps::default()).expect("write"), "no admin agent yet");
+    set_agent(&conn, "a", true, "test", 1, &[]).expect("on");
+    assert_eq!(caps_of(&conn, "a"), Caps::default());
+    assert!(set_caps(&conn, "a", Caps { loosen_per_hour: 99, hires_per_day: 0, ..Caps::default() }).expect("write"));
+    assert_eq!(caps_stored(&conn, "a").expect("read"), Caps { hires_per_day: 0, ..Caps::default() });
+    conn.execute("UPDATE admin_agents SET caps_json = '{' WHERE workspace_id = 'a'", []).expect("break");
+    assert!(caps_stored(&conn, "a").is_err());
+    assert_eq!(caps_of(&conn, "a"), Caps::NONE);
 }

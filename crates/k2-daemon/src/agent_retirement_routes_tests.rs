@@ -1128,8 +1128,15 @@ fn a_retired_admin_agent_is_no_longer_one_and_coming_back_says_so() {
     let _e = env();
     let (id, _) = workspace("boss", "Boss");
     let flag = || k2_core::admin_agent::agent_flag(&k2_core::db::shared().lock(), &id).unwrap_or(false);
-    k2_core::admin_agent::set_agent(&k2_core::db::shared().lock(), &id, true, "owner", 1, &[]).expect("an admin agent");
-    assert!(flag());
+    let _ready = k2_core::admin_agent::questions::forced::set(true);
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::admin_agent::set_server(&conn, true, "owner", 1).expect("the server switch");
+        k2_core::admin_agent::set_agent(&conn, &id, true, "owner", 1, &[]).expect("an admin agent");
+        k2_core::admin_agent::set_answers_questions(&conn, &id, true).expect("its second switch");
+    }
+    assert!(flag() && k2_core::admin_agent::answers_questions(&id));
     let v = retire_as_owner("boss", "", "");
     assert!(!flag(), "not an admin agent while retired");
     let step = v["steps"].as_array().expect("steps").iter().find(|s| s["step"] == "switches-off").cloned().expect("the step");
@@ -1137,6 +1144,8 @@ fn a_retired_admin_agent_is_no_longer_one_and_coming_back_says_so() {
     let (s, v) = clear(Caller::Owner, "boss");
     assert_eq!(s, 200, "{v}");
     assert!(!flag(), "nor once it is back");
+    k2_core::admin_agent::set_agent(&k2_core::db::shared().lock(), &id, true, "owner", 2, &[]).expect("chosen again");
+    assert!(k2_core::admin_agent::actor_is_admin(&id) && !k2_core::admin_agent::answers_questions(&id), "chosen again, it starts without its second switch");
     assert_eq!(v["off"]["adminAgent"], true, "{v}");
     assert!(v["off"]["where"]["adminAgent"].as_str().is_some_and(|w| w.contains("admin-agent on")), "{v}");
     // An agent that wasn't one isn't told it was.

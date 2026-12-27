@@ -988,22 +988,23 @@ print(pool[0].get('sessionId', '') if pool else '')
 
 cmd_terminal_write() {
     # GH#8 #3: the first arg is a session UUID (as before) OR a workspace
-    # NAME. A name is resolved to the workspace's live session via
-    # resolve_write_session_id (the write-side mirror of `k2 read`'s
-    # name-addressing), then posted to /cli/terminal/write. UUID callers
-    # are byte-identical.
+    # name or address. A UUID goes as it is; an address (`agent`,
+    # `agent/sidecar`) goes to the server as `k2 read` sends it, so it
+    # resolves the same terminal; with --agent the workspace's session of
+    # that agent is looked up here (resolve_write_session_id).
     # -h/--help before a bare `--` prints the usage and sends nothing. The
     # message is data: after `--` it is sent as typed, --help included.
+    local usage='Usage: k2 terminal write <terminal-id|workspace|agent/sidecar> [--agent <name>] [--keys <keys>] [--no-submit] [--why "…"] [--] "message"'
     if _wants_help "$@"; then
-        echo "Usage: k2 terminal write <terminal-id|workspace> [--agent <name>] [--] \"message\""
+        echo "$usage"
+        echo "  --keys down,down,enter   named keys, pressed one after another: up down left right enter esc tab space backspace y n 0-9"
+        echo "  --no-submit              type the message without Enter after it"
         return 0
     fi
     local target="${1:-}"
     shift || true
     # Optional leading `--agent <name>` selects a specific agent's session
-    # within the workspace. Consumed only when it's the very next token,
-    # so message text after it is untouched (and the historical
-    # `terminal write <id> "text"` form keeps `message="$*"` exactly).
+    # within the workspace. Consumed only when it's the very next token.
     local agent=""
     # With no word after it, --agent is a usage error (0.46.17: the shift
     # failed quietly and `--agent` was sent as the message).
@@ -1011,15 +1012,55 @@ cmd_terminal_write() {
         [ $# -ge 2 ] || { echo "Error: --agent takes a value" >&2; exit 2; }
         agent="$2"; shift 2
     fi
-    [ "${1:-}" != "--" ] || shift
-    local message="$*"
+    # Keys, no Enter and why, before or after the message (an Admin Agent's
+    # answer in another agent's terminal says why). A first bare `--` ends
+    # them: everything after it is the message as typed.
+    local keys="" no_submit="" why="" words=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --) if [ ${#words[@]} -eq 0 ]; then shift; words=("$@"); break; fi; words+=("$1"); shift ;;
+            --keys) [ $# -ge 2 ] || { echo "Error: --keys takes a list, like down,enter" >&2; exit 2; }; keys="$2"; shift 2 ;;
+            --no-submit) no_submit=1; shift ;;
+            --why) [ $# -ge 2 ] || { echo "Error: --why takes a reason" >&2; exit 2; }; why="$2"; shift 2 ;;
+            *) words+=("$1"); shift ;;
+        esac
+    done
+    local message="${words[*]-}"
+    if [ -n "$keys" ]; then
+        [ -z "$message" ] || { echo "Error: give --keys or a message, not both" >&2; exit 2; }
+        message=$(_terminal_keys "$keys") || exit 2
+        no_submit=1
+    fi
     if [ -z "$target" ] || [ -z "$message" ]; then
-        echo "Usage: k2 terminal write <terminal-id|workspace> [--agent <name>] \"message\"" >&2
+        echo "$usage" >&2
         exit 1
     fi
-    local terminal_id
-    terminal_id=$(resolve_write_session_id "$target" "$agent") || exit 1
-    cli_request_post "/cli/terminal/write" "id=$(urlencode "$terminal_id")&message=$(urlencode "$message")"
+    local where terminal_id
+    if printf '%s' "$target" | grep -qiE '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || [ -n "$agent" ]; then
+        terminal_id=$(resolve_write_session_id "$target" "$agent") || exit 1
+        where="id=$(urlencode "$terminal_id")"
+    else
+        where="workspace=$(urlencode "$target")"
+    fi
+    cli_send cli_request_post "/cli/terminal/write" "$where&message=$(urlencode "$message")${no_submit:+&no_submit=true}${why:+&why=$(urlencode "$why")}"
+}
+
+# The bytes of named keys (`down,down,enter`), one after another.
+_terminal_keys() {
+    python3 -c '
+import sys
+named = {"up": "\x1b[A", "down": "\x1b[B", "right": "\x1b[C", "left": "\x1b[D", "enter": "\r", "esc": "\x1b", "tab": "\t", "space": " ", "backspace": "\x7f", "y": "y", "n": "n"}
+out = []
+for k in [k.strip().lower() for k in sys.argv[1].split(",") if k.strip()]:
+    if k in named:
+        out.append(named[k])
+    elif len(k) == 1 and k.isdigit():
+        out.append(k)
+    else:
+        sys.exit("Error: unknown key %r (up down left right enter esc tab space backspace y n 0-9)" % k)
+if not out:
+    sys.exit("Error: --keys names no key")
+sys.stdout.write("".join(out))' "$1"
 }
 
 cmd_terminal_read() {

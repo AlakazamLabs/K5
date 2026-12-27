@@ -11972,6 +11972,7 @@ async fn handle_one_request(
                         .to_string();
                     }
                 }
+                crate::activity_store::note_person_wrote(&session_id);
                 let resp = match crate::workspace_msg::send_message_to_session_with_command(
                     &session_id,
                     &from,
@@ -15834,10 +15835,14 @@ async fn handle_one_request(
             } else {
                 read_person_login(&query, bearer_token.as_deref(), state.token.as_str())
             };
+            // An Admin Agent's own passport reads the agents it answers for.
+            let reader = crate::admin_agent::questions::reader_token(p, scoped_principal.is_some(), bearer_token.as_deref(), &query);
             let resp = crate::rt::spawn_blocking(move || {
-                crate::overlay_routes::with_request_skin(bound_skin, || {
-                    crate::caller_workspace::with_request_principal(scoped_principal, || {
-                        crate::read_routes::with_read_login(read_login, || crate::cli::dispatch(&p_owned, &params))
+                crate::admin_agent::questions::as_reader(reader, ingress, || {
+                    crate::overlay_routes::with_request_skin(bound_skin, || {
+                        crate::caller_workspace::with_request_principal(scoped_principal, || {
+                            crate::read_routes::with_read_login(read_login, || crate::cli::dispatch(&p_owned, &params))
+                        })
                     })
                 })
             })
@@ -15860,19 +15865,20 @@ async fn handle_one_request(
                     .await;
             let is_grant = super::http::extract_token(&query)
                 .is_some_and(k2_core::remote_sessions::is_grant_token);
-            if !is_grant && !super::http::token_ok(&query, state.token.as_str()) {
-                let r = crate::cli::CliResponse::forbidden();
-                super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
-                return DispatchOutcome::Done;
-            }
+            // Else an Admin Agent whose second switch is on, from its own
+            // live main session: it types where it may manage.
+            let by_person = is_grant || super::http::token_ok(&query, state.token.as_str());
             // 0.46.20: a login below Admin types only into its own sessions.
-            if let Some(r) = crate::session_origin::terminal_gate(p, super::http::extract_token(&query), &params) {
-                super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
-                return DispatchOutcome::Done;
+            if by_person {
+                if let Some(r) = crate::session_origin::terminal_gate(p, super::http::extract_token(&query), &params) {
+                    super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
+                    return DispatchOutcome::Done;
+                }
             }
             let p_owned = p.to_string();
+            let token = (!by_person).then(|| super::http::extract_token(&query).map(str::to_string)).flatten();
             let resp = crate::rt::spawn_blocking(move || {
-                crate::cli::dispatch(&p_owned, &params)
+                crate::admin_agent::questions::write_door(by_person, token, ingress, || crate::cli::dispatch(&p_owned, &params))
             })
             .await
             .unwrap_or_else(|e| {

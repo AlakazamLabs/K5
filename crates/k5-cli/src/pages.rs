@@ -1732,8 +1732,10 @@ mod tests {
             // a K2 session that sees the admin commands: the shell's
             // (`_admin_agent_study_on`), and the binary hands that topic to
             // it as an unknown one.
+            // `_admin-agent-questions` and `_admin-agent-answering` are that
+            // page's further parts.
             // `_updates-ours` is the updates page's second part (OURS_PART).
-            if ["_catalog", "_usage", CARDS_ONLY, "_permissions-tiers", "_admin-agent", OURS_PART].contains(key) {
+            if ["_catalog", "_usage", CARDS_ONLY, "_permissions-tiers", "_admin-agent", "_admin-agent-questions", "_admin-agent-answering", OURS_PART].contains(key) {
                 continue;
             }
             assert!(ids.contains(key), "cli/text/study/{key}.txt is not a topic");

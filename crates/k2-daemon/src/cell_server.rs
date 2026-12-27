@@ -542,7 +542,10 @@ mod unix_impl {
         // `/cli/admin-agent/me` is a route only for the agents it is for:
         // any other goes on as for a path that isn't one, word for word.
         let validated = crate::session_token::require_hook(&presented, path)
-            .filter(|v| path != crate::admin_agent::act::ME || (!is_post && me_exists(&this_session_id, &v.principal)));
+            .filter(|v| path != crate::admin_agent::act::ME || (!is_post && me_exists(&this_session_id, &v.principal)))
+            // Typing into a terminal: only for an Admin Agent's own session
+            // whose second switch is on, which its arm checks.
+            .or_else(|| (is_post && path == crate::admin_agent::questions::WRITE).then(|| crate::session_token::validate_hook(&presented)).flatten());
         // `/hook/event` names its pane in `X-K2-Pane` (the body is the raw
         // hook JSON); `/hook/complete` in `paneId`.
         let hook_event = path == "/hook/event";
@@ -1607,8 +1610,26 @@ mod unix_impl {
             path if is_post && path.starts_with("/cli/thread/") => {
                 from_cli(crate::overlay_routes::dispatch_post(path, params, body))
             }
-            // C2: peer-gated live terminal peek (`k2 read <ws>`).
-            "/cli/terminal/read" => from_cli(crate::cli::dispatch(path, params)),
+            // C2: peer-gated live terminal peek (`k2 read <ws>`); an Admin
+            // Agent whose second switch is on also reads the agents it
+            // answers for.
+            "/cli/terminal/read" => {
+                let admin = crate::admin_agent::questions::admin_of(&crate::sidecar_routes::caller_from_session(this_session_id, principal), crate::routes::dispatcher::Ingress::Loopback);
+                from_cli(crate::admin_agent::questions::identified(admin.as_deref(), || crate::cli::dispatch(path, params)))
+            }
+            // An Admin Agent whose second switch is on types into the
+            // terminals of the agents it answers for, from its own session.
+            // Any other passport: not served here, as before (its TCP door
+            // decides).
+            p if is_post && p == crate::admin_agent::questions::WRITE => {
+                let caller = crate::sidecar_routes::caller_from_session(this_session_id, principal);
+                let Some(admin) = crate::admin_agent::questions::admin_of(&caller, crate::routes::dispatcher::Ingress::Loopback) else {
+                    return not_served();
+                };
+                from_cli(crate::admin_agent::questions::identified(Some(&admin), || {
+                    crate::typing_rights::for_workspace(Some(&admin), || crate::cli::dispatch(path, params))
+                }))
+            }
             // F2 (sandbox API): the in-cell agent's RESPONSE egress. Append the
             // message text to THIS session's response log (pinned to
             // `this_session_id` — the body can't name another session). The text
@@ -1804,11 +1825,12 @@ mod unix_impl {
             // handler's `identify` sees loopback, as for this socket's
             // X-K2-Via-Tcp forward, and still admits only an admin agent's
             // live main session. Only the fields the handlers read go in
-            // the query (`workspace`, `tail`).
+            // the query (`workspace`, `agent`, `tail`: every one the
+            // handlers read, `admin_agent::act::QUERY_KEYS`).
             p if crate::admin_agent::act::is_route(p) => {
                 let caller = crate::sidecar_routes::caller_from_session(this_session_id, principal);
                 let mut q = url::form_urlencoded::Serializer::new(String::new());
-                for key in ["workspace", "tail"] {
+                for key in crate::admin_agent::act::QUERY_KEYS {
                     if let Some(v) = params.get(key) {
                         q.append_pair(key, v);
                     }
@@ -2690,7 +2712,8 @@ mod unix_impl {
                 k2_core::admin_agent::set_agent(&conn, &p.workspace_uuid, true, "test", 1, &[]).expect("agent switch");
             }
             let (status, _, body) = ask();
-            assert_eq!((status.as_str(), body.as_str()), ("200 OK", r#"{"ok":true,"on":true}"#));
+            let want = if k2_core::admin_agent::questions::ready() { r#"{"answers":false,"ok":true,"on":true,"questions":true}"# } else { r#"{"ok":true,"on":true}"# };
+            assert_eq!((status.as_str(), body.as_str()), ("200 OK", want));
         }
 
         /// 0.46.8 `GET /cli/skin/users/sessions` on the cell socket answers as

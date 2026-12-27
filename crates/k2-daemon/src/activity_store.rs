@@ -125,6 +125,14 @@ pub(crate) fn set_held(session: &str, held: Option<(usize, i64)>) -> bool {
     true
 }
 
+/// The sessions that wait on a person ("Needs you"), and when they asked
+/// (not known: an agent CLI that never says so). Never a pane session's: its
+/// questions are no screen's.
+pub(crate) fn asked_sessions() -> Vec<(String, Option<i64>)> {
+    let st = store().lock();
+    st.rows.iter().filter(|(_, e)| e.row.display == Display::Waiting && !e.row.is_protocol()).map(|(sid, e)| (sid.clone(), e.row.asked_at())).collect()
+}
+
 /// One row's OSC 7501 state (see [`Entry::osc`]).
 #[derive(Default)]
 struct OscState {
@@ -740,6 +748,7 @@ fn restore_from(session_id: &str, raw: &[u8], now: i64) -> bool {
     wake();
     // Its prompt may have been answered while the daemon was away.
     crate::prompt_watch::start();
+    crate::admin_agent::questions::watch::waits_now();
     true
 }
 
@@ -761,10 +770,11 @@ pub fn sweep_carried_rows(keep: &std::collections::HashSet<String>) -> usize {
 /// Apply one input to a session's row at `now` and run its effects.
 /// Unknown sessions are ignored (the row is created at registration).
 pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
-    let (fx, hint_only, watch, sooner) = {
+    let (fx, hint_only, watch, waits, sooner) = {
         let mut st = store().lock();
         let Some(entry) = st.rows.get_mut(session_id) else { return };
         let before = entry.row.next_deadline();
+        let waited = entry.row.display == Display::Waiting;
         let change = entry.row.apply(ev, now);
         // OSC 7501 §4.1: the first verified word (hook or transcript) ends
         // the hint for good; the PTY's exit ends it and every late report.
@@ -783,19 +793,24 @@ pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
         }
         let hint_changed = refresh_osc_hint(entry);
         let watch = entry.row.watch_screen();
+        // Somebody is needed now, or no more: the admin agent's watch looks.
+        let waits = waited != (entry.row.display == Display::Waiting) || entry.row.display == Display::Waiting;
         let fx = effects_for(&mut st, session_id, change, now);
         let hint_only = hint_changed && fx.as_ref().is_none_or(|f| f.event.is_none());
         let due = st.rows.get(session_id).and_then(|e| e.row.next_deadline());
         // The timer sleeps until the earliest deadline: only an earlier one
         // is news to it.
         let sooner = due.is_some_and(|t| before.is_none_or(|b| t < b));
-        (fx, hint_only, watch, sooner)
+        (fx, hint_only, watch, waits, sooner)
     };
     if watch {
         crate::prompt_watch::start();
     }
     if let Some(fx) = fx {
         run_effects(fx);
+    }
+    if waits {
+        crate::admin_agent::questions::watch::waits_now();
     }
     if hint_only {
         crate::activity_events::note_hint_changed(session_id);
@@ -940,11 +955,44 @@ pub fn title_says_busy(session_id: &str) -> bool {
 /// `/cli/terminal/write`). Only a lone Esc or Ctrl-C matters; injected
 /// text (msg, Thread, heartbeat) never comes through here.
 pub fn note_client_input(session_id: &str, input: &[u8]) {
+    note_client_input_by(session_id, input, true);
+}
+
+/// [`note_client_input`]; `person`: a person typed it (an admin agent's
+/// answer is no person's typing).
+pub fn note_client_input_by(session_id: &str, input: &[u8], person: bool) {
     // Someone typed: a parked transcript follower reads again (S3).
     crate::activity_transcript::wake(session_id);
+    if person && !input.is_empty() {
+        note_person_wrote(session_id);
+    }
     if let Some(key) = KeyInput::classify(input) {
         apply(session_id, Evidence::Key(key));
     }
+}
+
+/// When a person last wrote into each session, by any way (a key, the
+/// compose box, a message to the terminal), on the daemon's clock that
+/// never goes back ([`crate::admin_agent::questions::watch::now_ms`]); also
+/// for a session that has no row yet.
+static WROTE: parking_lot::Mutex<Option<HashMap<String, i64>>> = parking_lot::Mutex::new(None);
+
+/// A person wrote into `session_id` now.
+pub(crate) fn note_person_wrote(session_id: &str) {
+    let mut m = WROTE.lock();
+    let m = m.get_or_insert_with(HashMap::new);
+    let now = crate::admin_agent::questions::watch::now_ms();
+    // Only what is too old to hold anybody back goes, never a fresh one.
+    if m.len() >= 4096 {
+        m.retain(|_, at| now - *at < 60_000);
+    }
+    m.insert(session_id.to_string(), now);
+}
+
+/// When a person last wrote into the session, if anyone did: whoever types
+/// for K5 lets a person go first.
+pub(crate) fn client_typed_at(session_id: &str) -> Option<i64> {
+    WROTE.lock().as_ref()?.get(session_id).copied()
 }
 
 /// The session printed to its screen (the observer notes it at most once

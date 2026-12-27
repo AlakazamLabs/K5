@@ -205,6 +205,13 @@ pub(crate) fn wrote(session: &str) {
     });
 }
 
+/// `session` is given content from elsewhere that no delivery types in
+/// (another agent's screen, an answer to its question): reader content, also
+/// for a session nothing was typed into yet.
+pub(crate) fn reads_elsewhere(session: &str) {
+    drop(Delivery::begin(session, true));
+}
+
 /// What `session` read last, and when; `None` when nothing was typed in.
 pub fn last(session: &str) -> Option<(Input, i64)> {
     record(session).map(|r| (r.input, r.at))

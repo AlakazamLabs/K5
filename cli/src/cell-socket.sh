@@ -109,6 +109,8 @@ _uds_eligible() {
         /cli/folder-trust/status|/cli/folder-trust/request) return 0 ;;
         # C2: peer-gated live terminal peek (k2 read <ws>).
         /cli/terminal/read) return 0 ;;
+        # An Admin Agent's answer in a terminal of an agent it answers for.
+        /cli/terminal/write) return 0 ;;
         /cli/inbox/*|/cli/review-checklist/*) return 0 ;;
         # DNS K1 — cell_server serves /cli/dns/* POSTs + is_agent_verb GETs.
         /cli/dns/*) return 0 ;;

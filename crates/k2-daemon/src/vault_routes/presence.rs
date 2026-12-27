@@ -99,7 +99,8 @@ pub const KERNEL_CHECKS: &str = "kernel-checks";
 pub const KERNEL_CHECKS_BINDING: &str = "kernel-checks:change";
 /// K5 Admin Agent (prd-k5-admin-agent-v3 C-9): one agent's switch, by the
 /// owner token or an Owner login; `secretId` = `<workspace id>:on`,
-/// `<workspace id>:on:<ticks>` or `<workspace id>:off`
+/// `<workspace id>:on:<ticks>`, `<workspace id>:questions-on` (the second
+/// switch) or `<workspace id>:off`
 /// (`crate::admin_agent::check::check_agent_binding`).
 pub const ADMIN_AGENT: &str = "admin-agent";
 /// The server's K5 Admin Agent switch (D-7): `secretId` = `beta-on` or
@@ -161,6 +162,8 @@ fn admin_reason(action: &str, s: &str) -> String {
     let name = k2_core::workspace_session_handles::workspace_address_name_shared(id).unwrap_or_else(|_| shown(id));
     if dir == "off" {
         format!("turn off {name}'s {PRODUCT_NAME} Admin Agent switch")
+    } else if dir == crate::admin_agent::check::QUESTIONS {
+        format!("let {name} answer your other agents' questions for you")
     } else {
         format!("make {name} a {PRODUCT_NAME} Admin Agent: it manages your other agents' permissions")
     }

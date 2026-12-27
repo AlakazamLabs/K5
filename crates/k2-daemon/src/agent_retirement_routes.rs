@@ -1143,7 +1143,7 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
     audit(AUDIT_RETIRE, &person.label(), format!("ok {}", summary), ingress);
     if let Person::AdminAgent(me) = &person {
         let reverse = format!("Bring it back: `{CLI_NAME} agent unretire {}`. Nothing that was turned off comes back by itself.", ws.handle);
-        crate::admin_agent::act::retirement_done(me, &ws.id, &format!("retired {} (it is kept)", ws.handle), &why, &reverse);
+        crate::admin_agent::act::retirement_done(me, &ws.id, crate::admin_agent::undo::RETIRED, &format!("retired {} (it is kept)", ws.handle), &why, &reverse);
     }
     lists_changed();
 
@@ -1292,7 +1292,7 @@ pub fn handle_clear(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -
     lists_changed();
     if let Person::AdminAgent(me) = &person {
         let reverse = format!("Retire it again: `{CLI_NAME} agent retire {}`.", ws.handle);
-        crate::admin_agent::act::retirement_done(me, &ws.id, &format!("brought {} back", ws.handle), &why, &reverse);
+        crate::admin_agent::act::retirement_done(me, &ws.id, crate::admin_agent::undo::BROUGHT_BACK, &format!("brought {} back", ws.handle), &why, &reverse);
     }
     let mut off = still_off(&ws);
     if was_admin {
@@ -1355,10 +1355,14 @@ pub(crate) fn change(route: &str, caller: Caller, at: crate::routes::dispatcher:
         Caller::Agent(_) => crate::admin_agent::identify(&caller, at).map(Caller::AdminAgent).unwrap_or(caller),
         _ => caller,
     };
-    if route == SET {
-        handle_set(caller, true, body, ingress)
-    } else {
-        handle_clear(caller, true, body, ingress)
+    let me = match &caller {
+        Caller::AdminAgent(me) => Some(me.clone()),
+        _ => None,
+    };
+    let step = || if route == SET { handle_set(caller, true, body, ingress) } else { handle_clear(caller, true, body, ingress) };
+    match me {
+        Some(me) => crate::admin_agent::act::watched(&me, route, step),
+        None => step(),
     }
 }
 

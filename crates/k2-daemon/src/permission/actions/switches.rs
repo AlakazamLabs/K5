@@ -960,6 +960,7 @@ fn check(sw: &Switch, ctx: &Ctx, want_on: bool) -> Check {
 fn write(sw: &Switch, ctx: &Ctx, who: &Answerer, on: bool) -> CliResponse {
     let ws = ctx.workspace_id.as_str();
     let path = || ws_path(ws);
+    let _turn = crate::admin_agent::undo::a_persons_turn();
     match sw.writer {
         // A switch with its own old route (remote_instruct): that route's
         // entry, floor and rules, as the agent-access door does it.

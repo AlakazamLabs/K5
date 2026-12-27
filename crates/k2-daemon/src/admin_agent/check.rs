@@ -3,7 +3,8 @@
 //! - Bound to the direction and the target: `admin-agent` with
 //!   `<workspace id>:on` (the ticks as sent ride the binding) or
 //!   `<workspace id>:off`; `admin-agents` with `beta-on` or `beta-off`. A
-//!   token for `off` can't turn anything on (C-9.1).
+//!   token for `off` can't turn anything on (C-9.1). The second switch's
+//!   on is `<workspace id>:questions-on`; its off has no check.
 //! - Never the `terminal` method (C-9.2): `presence::methods` offers it to
 //!   no admin-agent step.
 //! - An Owner login proves itself with its own password (C-9.3).
@@ -119,6 +120,16 @@ pub fn agent_binding(ws_id: &str, on: bool, ticks: &[String]) -> String {
     }
 }
 
+/// The binding for an agent's second switch going on (it goes off with no
+/// check), `<id>:questions-on`: never one of [`agent_binding`]'s, so neither's token turns on the
+/// other.
+pub fn questions_binding(ws_id: &str) -> String {
+    format!("{ws_id}:{QUESTIONS}")
+}
+
+/// [`questions_binding`]'s direction.
+pub const QUESTIONS: &str = "questions-on";
+
 fn bad(m: &str) -> VaultError {
     VaultError::new("bad_secret_id", 400, m.to_string())
 }
@@ -127,7 +138,7 @@ fn bad(m: &str) -> VaultError {
 /// live workspace's id, the direction, and on `on` only ticks the Owner
 /// may tick (C-9.1). Its own validator: never a free-form string.
 pub fn check_agent_binding(sid: &str) -> Result<String, VaultError> {
-    const SHAPE: &str = "secretId is <workspace id>:on, <workspace id>:on:<item,item> or <workspace id>:off";
+    const SHAPE: &str = "secretId is <workspace id>:on, <workspace id>:on:<item,item>, <workspace id>:questions-on or <workspace id>:off";
     let mut parts = sid.trim().splitn(3, ':');
     let (id, dir, ticks) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next());
     if uuid::Uuid::parse_str(id).is_err() {
@@ -143,6 +154,8 @@ pub fn check_agent_binding(sid: &str) -> Result<String, VaultError> {
     }
     match (dir, ticks) {
         ("off", None) => Ok(agent_binding(id, false, &[])),
+        (QUESTIONS, None) if core::questions::ready() => Ok(questions_binding(id)),
+        (QUESTIONS, None) => Err(VaultError::new(codes::NOT_AVAILABLE, 409, core::NOT_AVAILABLE_HINT)),
         ("on", None) => Ok(agent_binding(id, true, &[])),
         ("on", Some(t)) => {
             let t: Vec<String> = t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
