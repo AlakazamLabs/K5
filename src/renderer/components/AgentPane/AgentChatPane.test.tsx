@@ -423,7 +423,7 @@ describe('a refused refresh or switch keeps the running session on screen', () =
     expect(screen.queryByTestId('chat-refresh-error')).toBeNull()
   })
 
-  it('a refresh and a switch at once: the later one stays, whichever answers last', async () => {
+  it.each(['last', 'first'])('a refresh and a switch at once, the refresh answers %s: the later one stays', async (order) => {
     h.daemonCliGet.mockImplementation(async (route: string): Promise<unknown> =>
       route === 'chat/list' ? [{ sessionId: 'other-sess', title: 'Older chat', timestamp: 2, messageCount: 3, provider: 'claude' }] : undefined)
     renderInRoom(room, <AgentChatPane agentName="agent" projectPath="/ws" />)
@@ -431,10 +431,14 @@ describe('a refused refresh or switch keeps the running session on screen', () =
     fireEvent.click(screen.getByLabelText('Switch Primary session'))
     const pick = await screen.findByText('Older chat')
     let refreshAnswers = (): void => {}
+    let switchAnswers = (): void => {}
     h.daemonCliPost.mockImplementation(async (route: string, body?: unknown) => {
       const b = body as { forceRespawn?: boolean; explicitSelection?: boolean } | undefined
       const res = await answer(route, body)
-      if (b?.explicitSelection) return { ...(res as object), sessionId: 'sess-2', claudeSessionId: 'other-sess' }
+      if (b?.explicitSelection) {
+        await new Promise<void>((r) => { switchAnswers = r })
+        return { ...(res as object), sessionId: 'sess-2', claudeSessionId: 'other-sess' }
+      }
       if (b?.forceRespawn) await new Promise<void>((r) => { refreshAnswers = r })
       return res
     })
@@ -442,9 +446,18 @@ describe('a refused refresh or switch keeps the running session on screen', () =
       fireEvent.click(screen.getByLabelText('Refresh chat session'))
       fireEvent.click(pick)
     })
+    await waitFor(() => expect(lastEnsureCall()?.explicitSelection).toBe(true))
+    if (order === 'first') {
+      // The switch is still under way: no old session, and nothing is over yet.
+      await act(async () => refreshAnswers())
+      expect(screen.queryByTestId('terminal-pane')?.dataset.hold).not.toBe('false')
+    }
+    await act(async () => switchAnswers())
     await waitFor(() => expect(screen.getByTestId('terminal-pane').dataset).toMatchObject({ sessionid: 'sess-2', hold: 'false' }))
-    await act(async () => refreshAnswers())
+    if (order === 'last') await act(async () => refreshAnswers())
     expect(screen.getByTestId('terminal-pane').dataset.sessionid).toBe('sess-2')
+    // And the next refresh is possible again.
+    expect((screen.getByLabelText('Refresh chat session') as HTMLButtonElement).disabled).toBe(false)
   })
 
   it.each(['the pick itself', 'the restart after it'])('switch refused at %s', async (at) => {

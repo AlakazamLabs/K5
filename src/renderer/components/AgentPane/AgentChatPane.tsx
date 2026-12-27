@@ -880,6 +880,16 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
   const [refreshing, setRefreshing] = useState(false)
   // Counts every start asked for: an older one's late answer changes nothing.
   const attemptRef = useRef(0)
+  // The refresh, switch or continue under way: only the last one ends the
+  // spinner, and with it the block on another switch.
+  const refreshRunRef = useRef(0)
+  const startRefreshing = useCallback((): number => {
+    setRefreshing(true)
+    return (refreshRunRef.current += 1)
+  }, [])
+  const endRefreshing = useCallback((run: number): void => {
+    if (refreshRunRef.current === run) setRefreshing(false)
+  }, [])
   // Why the last refresh or switch was refused while the session runs on.
   const [refreshError, setRefreshError] = useState<string | null>(null)
   // Bumped to force TerminalPane to re-attach (remount) after a daemon
@@ -1065,7 +1075,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
         return
       }
       const noteLive = liveChatSessionNoter(room.scope, projectId)
-      const mine = attemptRef.current
+      const mine = (attemptRef.current += 1)
       try {
         const res = await ensurePinnedChat(room.scope, projectPath, {
           forceRespawn,
@@ -1363,11 +1373,11 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
     if (refreshing) return
     freshHoldProviderIdRef.current = null
     discoveryGenRef.current += 1
-    setRefreshing(true)
+    const run = startRefreshing()
     const before = phaseRef.current
     beginEnsure()
     await ensure(true, false, before)
-    setRefreshing(false)
+    endRefreshing(run)
   }, [refreshing, ensure])
 
   // Dropdown switch → persist via set-chat-session, then forceRespawn so
@@ -1382,7 +1392,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
       switchingConversationRef.current = true
       freshHoldProviderIdRef.current = null
       discoveryGenRef.current += 1
-      setRefreshing(true)
+      const run = startRefreshing()
       const before = phaseRef.current
       beginEnsure()
       try {
@@ -1392,7 +1402,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
         await setChatSession(room.scope, projectPath, newSessionId, provider, thread)
       } catch (err) {
         console.error('[AgentChatPane] switchToSession DB update failed:', err)
-        setRefreshing(false)
+        endRefreshing(run)
         // Re-ensure so we don't strand the pane in `ensuring`.
         void ensure(false)
         setRefreshError(err instanceof Error && err.message ? err.message : 'Switch failed')
@@ -1410,7 +1420,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
       // ensure() sets phase=error if the chosen session is gone on disk
       // (the daemon returns an Err) rather than swapping to a different one.
       await ensure(true, true, before)
-      setRefreshing(false)
+      endRefreshing(run)
     },
     [refreshing, canonicalSessionId, projectPath, ensure, agentName, projectId],
   )
@@ -1439,7 +1449,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
       freshHoldProviderIdRef.current = null
       return
     }
-    setRefreshing(true)
+    const run = startRefreshing()
     beginEnsure()
     let spawned = false
     try {
@@ -1527,7 +1537,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
       if (!stillOpen()) return
       throw err instanceof Error ? err : new Error(String(err))
     } finally {
-      setRefreshing(false)
+      endRefreshing(run)
     }
   }, [agentName, projectId, projectPath])
 

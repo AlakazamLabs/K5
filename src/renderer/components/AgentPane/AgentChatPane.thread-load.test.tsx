@@ -561,6 +561,43 @@ describe('remote Thread load Fix 1 — the Thread starts beside the ensure', () 
     }
   })
 
+  it('a refresh and a switch at once: the refresh is not over while the switch still runs', async () => {
+    localStorage.clear()
+    const lists = h.daemonCliGet.getMockImplementation()
+    h.daemonCliGet.mockImplementation(async (route: string): Promise<unknown> =>
+      route === 'chat/list' ? [{ sessionId: 'other-sess', title: 'Older chat', timestamp: 2, messageCount: 3, provider: 'claude' }] : undefined)
+    const answers: Array<() => void> = []
+    try {
+      renderInRoom(handled, <AgentChatPane agentName="agent" projectPath="/ws" />)
+      await waitFor(() => expect(screen.getByTestId('terminal-pane').getAttribute('data-hold')).toBe('false'))
+      fireEvent.click(screen.getByLabelText('Switch Primary session'))
+      const pick = await screen.findByText('Older chat')
+      h.daemonCliPost.mockImplementation(async (route: string, body?: unknown) => {
+        if (route !== 'workspace/ensure-pinned-chat') return undefined
+        const picked = (body as { explicitSelection?: boolean }).explicitSelection === true
+        await new Promise<void>((r) => { answers[picked ? 1 : 0] = r })
+        return mountEnsure({ sessionId: picked ? 'sess-picked' : 'sess-refreshed' })
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText('Refresh chat session'))
+        fireEvent.click(pick)
+      })
+      await waitFor(() => expect(answers.filter(Boolean)).toHaveLength(2))
+      const refresh = (): HTMLButtonElement => screen.getByLabelText('Refresh chat session')
+      await act(async () => answers[0]())
+      expect(refresh().disabled).toBe(true)
+      expect(screen.getByTestId('terminal-pane').getAttribute('data-hold')).toBe('true')
+      await act(async () => answers[1]())
+      await waitFor(() => expect(screen.getByTestId('terminal-pane').getAttribute('data-sessionid')).toBe('sess-picked'))
+      expect(refresh().disabled).toBe(false)
+    } finally {
+      answers.forEach((a) => a?.())
+      h.daemonCliPost.mockImplementation(async () => mountEnsure())
+      h.daemonCliGet.mockImplementation(lists!)
+      localStorage.clear()
+    }
+  })
+
   it('a respawn the daemon made (SessionAdded, a new session): the pane re-attaches, the Thread and its box stay', async () => {
     localStorage.clear()
     renderInRoom(handled, <AgentChatPane agentName="agent" projectPath="/ws" />)
