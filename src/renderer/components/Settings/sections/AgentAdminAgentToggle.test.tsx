@@ -11,7 +11,7 @@
 //   - it says who vouches for which agent is calling on this computer, the
 //     fence as a setting of its own where the server suggests it, and a chat
 //     that needs a refresh first. It never asks for a fence.
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => undefined), listen: vi.fn(async () => () => undefined) }))
@@ -25,11 +25,18 @@ const cli = vi.hoisted(() => ({
   /** The daemon's "no way to confirm it's you here" answer to the setup step. */
   noProof: false,
   about: {} as Record<string, unknown>,
+  /** The list's `choices` (0.47.7); null: a server that names none. */
+  choices: null as { workspace: string; suggested: boolean }[] | null,
 }))
 vi.mock('@/lib/daemon-cli', async () => {
   const { DaemonHttpError } = await import('@/lib/daemon-http-error')
   return {
     daemonCliGet: vi.fn(async (_s: unknown, route: string, params?: Record<string, unknown>) => {
+      // The picker's read: every agent an Owner can choose.
+      if (route === 'admin-agent/list' && params === undefined) {
+        const named = cli.choices?.map((c) => ({ ...c, name: c.workspace, handle: c.workspace, on: false }))
+        return { ok: true, on: false, agents: [], ...(named ? { choices: named } : {}) }
+      }
       if (route !== 'admin-agent/list' || params?.workspace !== 'ws-ada') throw new Error(`unexpected GET ${route}`)
       return { ok: true, on: true, agents: cli.listed.map((workspace) => ({ workspace, direct: [] })), ...cli.about }
     }),
@@ -87,6 +94,7 @@ import {
   ADMIN_AGENT_LOCKED_LINE,
   ADMIN_AGENT_SETUP_FEATURE,
   ADMIN_AGENT_TOUR,
+  AdminAgentGroup,
   AgentAdminAgentToggle,
   adminAgentRights,
   adminAgentRowShown,
@@ -117,6 +125,7 @@ afterEach(() => {
   cli.asks = []
   cli.noProof = false
   cli.about = {}
+  cli.choices = null
   role.current = 'owner'
   resetFirstRunForTests()
   useFirstRunStore.setState({ entries: {} })
@@ -377,7 +386,7 @@ describe('the setup row on the server\'s Kessel (server switch off)', () => {
     render(<AgentAdminAgentToggle project={project} scope={scope} />)
   }
 
-  it('is drawn only for the server\'s Kessel on a server that takes the step', () => {
+  it('on a server that names no choices (before 0.47.7) it is drawn only for the server\'s Kessel', async () => {
     expect(adminAgentRowShown(true, false, 'ws-ada', null)).toBe(true)
     expect(adminAgentRowShown(false, true, 'ws-ada', 'ws-ada')).toBe(true)
     expect(adminAgentRowShown(false, true, 'ws-ada', 'ws-other')).toBe(false)
@@ -385,6 +394,8 @@ describe('the setup row on the server\'s Kessel (server switch off)', () => {
     expect(adminAgentRowShown(false, false, 'ws-ada', 'ws-ada')).toBe(false)
     seedKessel('ws-other')
     mountSetup()
+    await waitFor(() => expect(vi.mocked(daemonCliGet).mock.calls.some((c) => c[1] === 'admin-agent/list' && c[2] === undefined)).toBe(true))
+    await act(async () => {})
     expect(screen.queryByTestId('admin-agent-setup-row')).toBeNull()
   })
 
@@ -444,6 +455,113 @@ describe('the setup row on the server\'s Kessel (server switch off)', () => {
     expect(cli.asks).toEqual([])
     expect(screen.getByTestId('admin-agent-error').textContent).toContain('make your own sign-in')
     expect(sw.getAttribute('aria-checked')).toBe('false')
+  })
+})
+
+// 0.47.7: the row shows, off, for every agent the list names as a choice,
+// before the first one is on; the same step as the picker's.
+describe('every agent\'s row while the server switch is off (the list names choices)', () => {
+  function scopeAt(): ServerScope {
+    return { ...scopeWith([ADMIN_AGENT_SETUP_FEATURE]), id: 'local' } as unknown as ServerScope
+  }
+  beforeEach(() => {
+    vi.mocked(daemonCliGet).mockClear()
+    vi.mocked(daemonCliPost).mockClear()
+    vi.mocked(fetchViewerRole).mockClear()
+  })
+  function mountOff(scope: ServerScope = scopeAt()): void {
+    render(<AgentAdminAgentToggle project={project} scope={scope} />)
+  }
+
+  it('an Owner turns another agent on with the switch step and the server switch in it, through the confirm', async () => {
+    cli.choices = [{ workspace: 'ws-kessel', suggested: true }, { workspace: 'ws-ada', suggested: false }]
+    cli.needCheck = true
+    const scope = scopeAt()
+    mountOff(scope)
+    const sw = (await screen.findByTestId('admin-agent-setup-toggle')) as HTMLButtonElement
+    expect(sw.getAttribute('aria-checked')).toBe('false')
+    await waitFor(() => expect(sw.disabled).toBe(false))
+    await act(async () => {
+      fireEvent.click(sw)
+    })
+    expect(cli.posts).toEqual([
+      { route: 'admin-agent/switch', body: { workspace: 'ws-ada', mode: 'on', server: true } },
+      { route: 'admin-agent/switch', body: { workspace: 'ws-ada', mode: 'on', server: true, confirmToken: 'tok-1' } },
+    ])
+    // Bite: post through another server's scope.
+    expect(vi.mocked(daemonCliPost).mock.calls.every((c) => c[0] === scope)).toBe(true)
+    await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('the server\'s own agent turns on with its setup step, as in the picker', async () => {
+    cli.choices = [{ workspace: 'ws-ada', suggested: true }]
+    mountOff()
+    const sw = (await screen.findByTestId('admin-agent-setup-toggle')) as HTMLButtonElement
+    await waitFor(() => expect(sw.disabled).toBe(false))
+    await act(async () => {
+      fireEvent.click(sw)
+    })
+    expect(cli.posts).toEqual([{ route: 'admin-agent/setup', body: {} }])
+  })
+
+  it('cancelling the confirm changes nothing: still off, no error, nothing more sent', async () => {
+    cli.choices = [{ workspace: 'ws-ada', suggested: false }]
+    cli.needCheck = true
+    cli.confirmed = null
+    mountOff()
+    const sw = (await screen.findByTestId('admin-agent-setup-toggle')) as HTMLButtonElement
+    await waitFor(() => expect(sw.disabled).toBe(false))
+    await act(async () => {
+      fireEvent.click(sw)
+    })
+    expect(cli.posts.length).toBe(1)
+    expect(sw.getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByTestId('admin-agent-error')).toBeNull()
+  })
+
+  it('an Admin sees it, off and read only, and a tap sends nothing', async () => {
+    cli.choices = [{ workspace: 'ws-ada', suggested: false }]
+    role.current = 'admin'
+    mountOff()
+    const sw = (await screen.findByTestId('admin-agent-setup-toggle')) as HTMLButtonElement
+    expect(sw.disabled).toBe(true)
+    expect(sw.title).toBe('Only an Owner turns this on or off')
+    await act(async () => {
+      fireEvent.click(sw)
+    })
+    expect(cli.posts).toEqual([])
+  })
+
+  it('a Member never sees it, and never asks the list', async () => {
+    cli.choices = [{ workspace: 'ws-ada', suggested: false }]
+    role.current = 'member'
+    const { container } = render(<AgentAdminAgentToggle project={project} scope={scopeAt()} />)
+    await waitFor(() => expect(vi.mocked(fetchViewerRole)).toHaveBeenCalled())
+    await act(async () => {})
+    expect(container.innerHTML).toBe('')
+    expect(vi.mocked(daemonCliGet).mock.calls.some((c) => c[1] === 'admin-agent/list')).toBe(false)
+  })
+
+  it('an agent the list doesn\'t name as a choice gets no row', async () => {
+    cli.choices = [{ workspace: 'ws-kessel', suggested: true }]
+    mountOff()
+    await waitFor(() => expect(vi.mocked(daemonCliGet).mock.calls.some((c) => c[1] === 'admin-agent/list')).toBe(true))
+    await act(async () => {})
+    expect(screen.queryByTestId('admin-agent-setup-row')).toBeNull()
+  })
+
+  it('in Settings the row comes in its own group, titled with the label; for a Member, no group at all', async () => {
+    cli.choices = [{ workspace: 'ws-ada', suggested: false }]
+    render(<AdminAgentGroup project={project} scope={scopeAt()} />)
+    await screen.findByTestId('admin-agent-setup-toggle')
+    // The group's title and the row's own label.
+    expect(screen.getAllByText(ADMIN_AGENT_LABEL).length).toBe(2)
+    cleanup()
+    role.current = 'member'
+    const { container } = render(<AdminAgentGroup project={project} scope={scopeAt()} />)
+    await waitFor(() => expect(vi.mocked(fetchViewerRole)).toHaveBeenCalled())
+    await act(async () => {})
+    expect(container.innerHTML).toBe('')
   })
 })
 

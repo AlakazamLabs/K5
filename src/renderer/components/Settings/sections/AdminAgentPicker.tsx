@@ -27,7 +27,7 @@ import {
   SettingsGroup,
   useSaveStatus,
 } from '../controls/SettingControls'
-import { ADMIN_AGENT_LABEL, ADMIN_AGENT_LOCKED_LINE, ADMIN_AGENT_REFRESH, ADMIN_AGENT_SETUP_FEATURE, adminAgentCallerLine, postAdminAgentStep } from './AgentAdminAgentToggle'
+import { ADMIN_AGENT_LABEL, ADMIN_AGENT_LOCKED_LINE, ADMIN_AGENT_REFRESH, ADMIN_AGENT_SETUP_FEATURE, adminAgentCallerLine, adminAgentOnStep, postAdminAgentStep } from './AgentAdminAgentToggle'
 
 export const ADMIN_AGENT_PICKER_HINT =
   "One agent can manage your other agents' permissions with its own judgement and what you tell it. You're told of every change and can undo it. It never changes itself, other admin agents, secrets, logins, roles or billing."
@@ -165,11 +165,10 @@ function ChoiceRow({
     setError(null)
     setRefresh(false)
     try {
+      const on = adminAgentOnStep(c.workspace, c.suggested)
       const answer = c.on
         ? await postAdminAgentStep(scope, 'admin-agent/switch', { workspace: c.workspace, mode: 'off' })
-        : c.suggested
-          ? await postAdminAgentStep(scope, 'admin-agent/setup', {})
-          : await postAdminAgentStep(scope, 'admin-agent/switch', { workspace: c.workspace, mode: 'on', server: true })
+        : await postAdminAgentStep(scope, on.route, on.body)
       // Cancelled, or the page is on another server now: nothing to report.
       if (!answer || scopeHostNow(scope) !== at) return
       const about = (answer.adminAgent ?? answer) as { refreshNeeded?: unknown }

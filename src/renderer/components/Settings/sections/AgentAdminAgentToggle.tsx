@@ -31,6 +31,13 @@
 // So a Kessel made without the line (no way to confirm it's the Owner then)
 // can be turned on later. Where there is still no way, the daemon's plain
 // words show under the row.
+//
+// 0.47.7: on a server whose list names the agents an Owner can choose
+// (`choices`, the picker's read), every one of them shows the row off, and
+// an Owner turns it on with the picker's own step ([`adminAgentOnStep`]):
+// the server's own agent by its setup step, any other with the server's
+// switch in the same step. A server that names no choices: Kessel only, as
+// before.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Toggle } from '@/components/ui'
@@ -122,6 +129,23 @@ export async function postAdminAgentStep(scope: ServerScope, route: string, body
   return answer
 }
 
+/** The step that turns `workspace` on while the server switch is off, as
+ *  the picker takes it: the server's own agent (`own`) by its setup step,
+ *  any other with the server's switch in the same step. */
+export function adminAgentOnStep(workspace: string, own: boolean): { route: string; body: Record<string, unknown> } {
+  return own ? { route: 'admin-agent/setup', body: {} } : { route: 'admin-agent/switch', body: { workspace, mode: 'on', server: true } }
+}
+
+/** `workspace` among the list's `choices`: `own` when it is the server's
+ *  own agent (`suggested`); null when the list names choices without it;
+ *  undefined when the server names no choices (before 0.47.7). */
+export function adminAgentChoiceFor(body: unknown, workspace: string): { own: boolean } | null | undefined {
+  const choices = (body as { choices?: unknown } | null)?.choices
+  if (!Array.isArray(choices)) return undefined
+  const c = choices.find((x) => (x as { workspace?: unknown } | null)?.workspace === workspace) as { suggested?: unknown } | undefined
+  return c ? { own: c.suggested === true } : null
+}
+
 /** The server's Kessel, from the setup status (`kesselSeat`, else the live
  *  `kessel`); null when unknown. Loads the status when `enabled` and
  *  nothing has yet. */
@@ -140,15 +164,12 @@ export function adminAgentRowShown(listed: boolean, setupStep: boolean, projectI
   return listed || (setupStep && kesselId !== null && kesselId === projectId)
 }
 
-/** Settings → an agent → Permissions: the row in its own group, drawn when
- *  [`adminAgentRowShown`] (the server switch on, or the server's Kessel on a
- *  server that takes the setup step). */
+/** Settings → an agent → Permissions: the row in its own group, drawn while
+ *  the server switch is on, or (switch off) when the row itself shows. */
 export function AdminAgentGroup({ project, scope }: { project: ProjectWithWorkspaces; scope: ServerScope }): React.JSX.Element | null {
   useServerFeatures()
   const listed = scope.serverSupports(ADMIN_AGENTS_FEATURE)
-  const setupStep = scope.serverSupports(ADMIN_AGENT_SETUP_FEATURE)
-  const kesselId = useServerKesselId(scope, !listed && setupStep)
-  if (!adminAgentRowShown(listed, setupStep, project.id, kesselId)) return null
+  if (!listed) return <AdminAgentOffRow project={project} scope={scope} compact={false} group />
   return (
     <SettingsGroup title={ADMIN_AGENT_LABEL} card>
       <AgentAdminAgentToggle project={project} scope={scope} />
@@ -215,7 +236,7 @@ export function AgentAdminAgentToggle({
     }
   }, [listed, load, scope, host, project.id])
 
-  if (!listed) return <KesselAdminSetupRow project={project} scope={scope} compact={compact} />
+  if (!listed) return <AdminAgentOffRow project={project} scope={scope} compact={compact} group={false} />
   // Nothing until the role is known: never a flash, never a request.
   if (role === null) return null
   const { show, canFlip } = adminAgentRights(role)
@@ -316,21 +337,32 @@ export function AgentAdminAgentToggle({
   )
 }
 
-/** The server's Kessel while the server switch is off (0.47.5): the row,
- *  off; an Owner turns it on with Kessel's setup step. Nothing for any
- *  other agent, or on a server without the step. */
-function KesselAdminSetupRow({
+/** The row while the server switch is off, on a server that takes the
+ *  setup step: off, for an Owner (who turns it on with [`adminAgentOnStep`])
+ *  and an Admin (read only); never for a Member, who never asks the list.
+ *  Every agent the list names as a choice; on a server that names none,
+ *  the server's Kessel only (0.47.5). `group`: in its own Settings group. */
+function AdminAgentOffRow({
   project,
   scope,
   compact,
+  group,
 }: {
   project: ProjectWithWorkspaces
   scope: ServerScope
   compact: boolean
+  group: boolean
 }): React.JSX.Element | null {
   const setupStep = scope.serverSupports(ADMIN_AGENT_SETUP_FEATURE)
   const kesselId = useServerKesselId(scope, setupStep)
-  const shown = adminAgentRowShown(false, setupStep, project.id, kesselId)
+  // What the list says about this agent: undefined until read.
+  const [choice, setChoice] = useState<{ own: boolean } | null | 'none-named' | undefined>(undefined)
+  const step =
+    choice === undefined || choice === null
+      ? null
+      : choice === 'none-named'
+        ? adminAgentRowShown(false, setupStep, project.id, kesselId) ? adminAgentOnStep(project.id, true) : null
+        : adminAgentOnStep(project.id, choice.own)
   const [role, setRole] = useState<Role | null>(null)
   const [on, setOn] = useState(false)
   const [refresh, setRefresh] = useState(false)
@@ -344,21 +376,29 @@ function KesselAdminSetupRow({
   useEffect(() => {
     const mine = ++shownAs.current
     setRole(null)
+    setChoice(undefined)
     setOn(false)
     setRefresh(false)
     setError(null)
     setBusy(false)
-    if (!shown) return
+    if (!setupStep) return
     const at = scopeHostNow(scope)
-    void fetchViewerRole(scope).then((r) => {
-      if (shownAs.current === mine && scopeHostNow(scope) === at) setRole(r as Role | null)
+    const live = (): boolean => shownAs.current === mine && scopeHostNow(scope) === at
+    // Who you are on this server first: a Member's app never asks the list.
+    void fetchViewerRole(scope).then(async (r) => {
+      if (!live()) return
+      setRole(r as Role | null)
+      if (r !== 'owner' && r !== 'admin') return
+      // A list that can't be read counts as one that names no choices.
+      const named = await daemonCliGet<unknown>(scope, 'admin-agent/list').then((b) => adminAgentChoiceFor(b, project.id), () => undefined)
+      if (live()) setChoice(named === undefined ? 'none-named' : named)
     })
     return () => {
       shownAs.current += 1
     }
-  }, [shown, scope, host, project.id])
+  }, [setupStep, scope, host, project.id])
 
-  if (!shown || role === null) return null
+  if (!setupStep || role === null || !step) return null
   const { show, canFlip } = adminAgentRights(role)
   if (!show) return null
   const label = compact ? ADMIN_AGENT_DRAWER_LABEL : ADMIN_AGENT_LABEL
@@ -372,10 +412,10 @@ function KesselAdminSetupRow({
     setBusy(true)
     setError(null)
     try {
-      const answer = await postAdminAgentStep(scope, 'admin-agent/setup', {})
+      const answer = await postAdminAgentStep(scope, step.route, step.body)
       if (!answer || !here()) return
       setOn(true)
-      setRefresh((answer.adminAgent as About | undefined)?.refreshNeeded === true)
+      setRefresh(((answer.adminAgent ?? answer) as About).refreshNeeded === true)
       save.saved()
     } catch (e) {
       if (!here()) return
@@ -386,7 +426,7 @@ function KesselAdminSetupRow({
     }
   }
 
-  return (
+  const row = (
     <div data-tour={ADMIN_AGENT_TOUR} data-testid="admin-agent-setup-row">
       <SettingSwitchRow
         compact={compact}
@@ -426,5 +466,12 @@ function KesselAdminSetupRow({
         ) : null}
       </SettingSwitchRow>
     </div>
+  )
+  return group ? (
+    <SettingsGroup title={ADMIN_AGENT_LABEL} card>
+      {row}
+    </SettingsGroup>
+  ) : (
+    row
   )
 }
