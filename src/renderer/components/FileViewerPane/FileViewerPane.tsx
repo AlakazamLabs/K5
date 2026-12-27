@@ -78,6 +78,7 @@ import { failureReason, leaveWrite } from '@/lib/editor/save-model/write'
 import { putDraft } from '@/lib/editor/save-model/drafts'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
+import { useHeldText } from '@/lib/unsaved-viewers'
 export { getFileCategory, getDefaultViewMode, type FileCategory, type ViewMode } from './fileCategory'
 
 import { EditorErrorBoundary, getFileName, hasSelectionWithin, type FileViewerPaneProps } from './file-viewer-parts'
@@ -403,10 +404,8 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
     }
   }, [loadFile])
 
-  // Sync dirty state to tab
-  useEffect(() => {
-    setTabDirty(tabId, isDirty)
-  }, [isDirty, tabId, setTabDirty])
+  // Whether this viewer, and so its tab, has unsaved text.
+  useHeldText(paneId ?? tabId, tabId, { edited: editedContent !== null, unsaved: isDirty }, setTabDirty)
 
   // ── Autosave-on-leave (data-loss safety net) ─────────────────────────
   // Workspace switches UNMOUNT this pane (PaneGroups are torn down), which

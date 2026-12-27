@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { daemonCliGet, daemonCliGetText, daemonCliPost, RecoveringError } from '@/lib/daemon-cli'
+import { viewerFor } from '@/lib/unsaved-viewers'
 import { pathBaseName, pickUntitledName, untitledNamesInUse } from '@/lib/untitled-file'
 import { jittered } from '@/lib/backoff'
 import { agentDisplayName } from '@/lib/workspace-agent'
@@ -1747,10 +1748,8 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
           const pg = tab.paneGroups.get(activePgId)
           if (!pg) return tab
 
-          // Look for an existing unpinned file-viewer item in this paneGroup
-          const unpinnedIdx = pg.items.findIndex(
-            (item) => item.type === 'file-viewer' && !item.pinned
-          )
+          // The viewer it goes into; one that holds unsaved text keeps its file.
+          const unpinnedIdx = viewerFor(pg.items, filePath)
 
           const newPaneGroups = new Map(tab.paneGroups)
 
@@ -2507,9 +2506,7 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
           const pg = tab.paneGroups.get(paneGroupId)
           if (!pg) return tab
 
-          const unpinnedIdx = pg.items.findIndex(
-            (item) => item.type === 'file-viewer' && !item.pinned
-          )
+          const unpinnedIdx = viewerFor(pg.items, filePath)
 
           const newPaneGroups = new Map(tab.paneGroups)
 
@@ -2546,10 +2543,8 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
           const pg = tab.paneGroups.get(activePgId)
           if (!pg) return tab
 
-          // Look for an existing unpinned file-viewer item to reuse
-          const unpinnedIdx = pg.items.findIndex(
-            (item) => item.type === 'file-viewer' && !item.pinned
-          )
+          // As above: never one that holds unsaved text.
+          const unpinnedIdx = viewerFor(pg.items, null)
 
           const newPaneGroups = new Map(tab.paneGroups)
           const diffData: FileViewerItemData = { filePath, mode: 'diff' }
