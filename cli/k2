@@ -83620,6 +83620,8 @@ FILES
     POST     /cli/fs/create  {"workspace":"<handle>","path":"folder","is_directory":true}
     POST     /cli/fs/copy  {"workspace":"<handle>","sources":["a.pdf"],"destination":"inbox/"}
     POST     /cli/fs/move  {"workspace":"<handle>","sources":["a.pdf"],"destination":"inbox/"}
+             destination is a folder; the file keeps its name in it
+             (a taken name becomes "name copy").
     POST     /cli/workspace/ensure-pinned-chat  {"workspace":"<handle>"}  (find-only; 200 live / 404 none)
     WS GET   /cli/fs/events?workspace=<handle>
   One socket per workspace. Do not omit workspace= and fan in every agent.
