@@ -5,7 +5,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
 ## 0.47.7 — Your agents' pictures at the side, Desktop mode, and your own sounds
 
-This version contains security fixes for agents. Updating is recommended.
+This version contains security fixes. Updating is recommended.
 
 ### Home, the sidebar and tiles
 - **Agents as tiles or as a list:** in your own settings (click your picture at the top right, then Sidebar, under Preferences), "Show agents as tiles" is your choice, for Home and for a single server. It follows you to your other computers. The first nine agents appear as tiles, as on the phone.
@@ -80,6 +80,9 @@ This version contains security fixes for agents. Updating is recommended.
 - **An agent's instructions start with K5's command line,** so an agent whose tool reads only the start of `AGENTS.md` still knows it.
 - **Known issue:** when several heartbeats are due at the same moment and the agent has to be started for them, for example after a computer slept, only the first may reach it, although all are listed as run. Have each heartbeat's instructions check what else is due.
 - **Known issue:** if you quit K5 with Cmd+Q while a timer is running, its time isn't saved. Stop the timer first.
+- **Start an agent's AI program again:** click the round arrow above the agent's chat (**Restart chat session**), or run `k5 agent restart <name>`. Messages that wait for the agent then go in by themselves or to its inbox.
+- **A restart that can't go ahead leaves the session running.** Right after an update, agents may have to wait a moment before they can start. K5 says so above the chat, and nothing is ended.
+- **Folder fence (Beta):** when an agent can't start because a folder holds too many files, K5 names the folder, says why it has to list it, and what you can do.
 
 ### Servers, projects and Services
 - **An agent that can't start because K5's terminal host can't be reached says so at once,** and names what's missing. It used to wait two seconds and blame the agent's output.
@@ -108,6 +111,7 @@ This version contains security fixes for agents. Updating is recommended.
 - **Checkboxes and lists in Markdown** look the same in documents and chats.
 - **Markdown:** if a file has hidden comments (`<!-- … -->`) with lines that start with `#`, don't use `k5 doc replace-section` on it; edit the text itself instead. Otherwise the hidden comment can become visible text.
 - **Known issue:** in a video timeline or a presentation that's open live (both are Betas, off by default), if you delete something, the file is saved, and you then undo, it comes back on screen but not in the file, and later changes don't reach the file either. K5 keeps your changes in the open document, also after you close and reopen it or restart K5, but the file on disk may be out of date; `k5 doc flush <file>` tells you. Delete what came back once more, and the file catches up. If the document doesn't open the first time after a restart, open it again.
+- **A conflict copy is kept in the workspace its file belongs to,** or beside the file when there is none.
 
 ### Command line
 - **The command line asks once before it uses this computer's key with another address.**
@@ -119,6 +123,7 @@ This version contains security fixes for agents. Updating is recommended.
 - **One third-party notices file.** `THIRD-PARTY-NOTICES.txt` now also carries what the separate `THIRD-PARTY-NOTICES.md` held (NOTICE.md, the libgit2 source offer for earlier releases, the fonts' licence and authors' files, Mermaid's bundled list), and it is the one file every download ships: the app, the server `.deb` (`/usr/share/doc/k2-daemon/`), the Arch package (`/usr/share/licenses/`) and the hosted web app's notices page. It names each MPL-2.0 crate's exact source (its crates.io page, upstream repository and commit), carries the licence notices of the C files the PostgreSQL parser builds in and SQLite's dedication to the public domain, and prints each licence text once.
 - **Keep awake's Set up is one button.**
 - **A paired watch shows under its phone in the list of paired phones,** and either can be ended there. `k5 users phones` lists them, and `k5 users unpair-phone` ends one.
+- **One wrong entry in `settings.json` costs only that entry.** All the other settings count as they stand, and saving in the app keeps them.
 
 ### Messages
 - **Messages pause, and say so, if the message log can't be upgraded.** 0.47.7 upgrades the table behind `k5 msg log` once, at its first start. If that fails (a full disk, for one), K5 still starts: sends answer `msg_log_upgrading` with what is wrong and what to check, messages from other servers wait with their senders, the log still reads, and the Owner and Admins get a notice. K5 tries again every minute, and messages work again the moment it succeeds, with no restart; the notice then closes itself.
@@ -129,6 +134,15 @@ This version contains security fixes for agents. Updating is recommended.
 - **`k5 msg verify` says when a held message is still waiting.** A message held because a permission prompt is open on the agent's screen reads "typed in  not yet: waiting for a permission prompt to be answered", not "typed in  no".
 - **The number on the phone app's icon counts chats, not messages:** one for each agent and one for each project chat with something new.
 - **An agent's Thread messages reach your phone only when that agent is on your Home,** on a server that keeps your Homes. This doesn't change project chats and permission cards.
+
+### Connection
+- **Your window keeps up on a bad connection:** after a few quick failures it could look connected while nothing new arrived. It now reconnects by itself, and **Retry now** does it at once.
+
+### Vault
+- **`k5 vault restore` brings back everything in the backup,** its newest changes included. What somebody saves in the vault during the restore stays in the folder `replaced-<time>`, and K5 tells you.
+
+### Compute
+- **`k5 compute run --avoid` takes several nodes at once:** `--avoid node-a,node-b`. A name that isn't one of your nodes stops the command (exit 2), and nothing is sent; `k5 compute nodes` lists the names. Check scripts that name a node you have removed.
 
 ### Fixed
 - In the web version, a message still waiting to be sent, and the chats kept ready, belong to the login that wrote them.
