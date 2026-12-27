@@ -11,7 +11,8 @@
 //   - The dock (`DesktopDockHost`), in the middle. It rises above the strip
 //     while it shows and hides back to the strip; pinned, it stays and the
 //     bar keeps its room, so windows never sit under it. It keeps to what is
-//     free between the two clusters (`app-bar-room.ts`), never over them.
+//     free between the two clusters (`app-bar-room.ts`); without the room it
+//     has a row of its own above them while pinned.
 //
 // The bar carries `data-chrome="bar"`, so every rule that styles the top bar
 // styles it too; `data-bar-edge` marks the edge rules. It stays clear of

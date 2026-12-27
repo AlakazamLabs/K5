@@ -13,7 +13,9 @@
 // Arrow keys move along the bar; Esc hides a bar the keyboard showed.
 //
 // Too narrow: the icons shrink (28 px at least), then only the right side
-// scrolls; the pinned apps and + never go.
+// scrolls; the pinned apps and + stay in sight, in a row of their own if they
+// must (`app-bar-room.ts`). Only a window too narrow for them alone scrolls
+// the whole bar.
 //
 // The look: Glass, a frost slab floating in the middle of the bar (floating
 // chrome, so frost is right; only the server picker in the strip is glass);
@@ -101,6 +103,11 @@ export function dockPlusTarget(room: Room, ctx: DockActionContext): PlusTarget {
 /** Between a menu and the bar's top edge, in CSS px: as the + panel's. */
 const MENU_GAP = 4
 
+/** An up-and-down wheel moves what scrolls sideways. */
+function sideways(e: React.WheelEvent<HTMLElement>): void {
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
+}
+
 interface DesktopDockProps {
   room: Room
   /** The store key of this workspace's desktop. */
@@ -184,20 +191,22 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
   const windowless = useMemo(() => (room.readOnly ? [] : bar.pinned.filter((a) => a.windows.length === 0).map((a) => a.kind)), [bar, room.readOnly])
   const pinnedApps = usePinnedApps(room, windowless, shown, () => dockPlusTarget(room, ctxRef.current))
 
-  // The app in front is in sight, also when the right side scrolls.
+  // The app in front is in sight, also when the right side or all of it scrolls.
+  const rowRef = useRef<HTMLDivElement | null>(null)
   const rightRef = useRef<HTMLSpanElement | null>(null)
   useEffect(() => {
-    const box = rightRef.current
-    const cur = box?.querySelector('[data-cur]')
-    if (box && cur) keepInSight(box, cur)
-    if (box) noteScrollsOn(box)
-  }, [focusedApp, bar.temporary.length])
+    for (const box of [rightRef.current, rowRef.current]) {
+      const cur = box?.querySelector('[data-cur]')
+      if (box && cur) keepInSight(box, cur)
+      if (box) noteScrollsOn(box)
+    }
+  }, [focusedApp, bar.temporary.length, bar.pinned.length])
   const scrollable = bar.temporary.length > 0
   useEffect(() => {
-    const box = rightRef.current
-    if (!scrollable || !box || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => noteScrollsOn(box))
-    ro.observe(box)
+    if (typeof ResizeObserver === 'undefined') return
+    const boxes = [rightRef.current, rowRef.current].filter((box) => box !== null)
+    const ro = new ResizeObserver(() => boxes.forEach(noteScrollsOn))
+    for (const box of boxes) ro.observe(box)
     return () => ro.disconnect()
   }, [scrollable])
 
@@ -256,7 +265,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
           onContextMenu={(e) => void openAppMenu(e, app)}
         >
           <Icon size={DOCK_GLYPH_PX} />
-          {count > 0 || needsYou ? <span data-dock-run="" aria-hidden="true" /> : null}
+          {count > 0 || needsYou ? <span data-dock-run={app.open === 0 && !needsYou ? 'minimised' : ''} aria-hidden="true" /> : null}
         </button>
         {/* Beside the button, as the badge: Terminal's cut corner never bites it. */}
         {needsYou ? (
@@ -292,6 +301,13 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
       onContextMenu={(e) => void openBarMenu(e)}
       onKeyDown={onKeyDown}
     >
+      <div
+        ref={rowRef}
+        data-dock-row=""
+        onFocus={(e) => e.currentTarget.contains(e.target) && keepInSight(e.currentTarget, e.target)}
+        onScroll={(e) => noteScrollsOn(e.currentTarget)}
+        onWheel={sideways}
+      >
       {left}
       {!room.readOnly && <button
         type="button"
@@ -317,14 +333,13 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onK
             data-dock-temporary=""
             onFocus={(e) => keepInSight(e.currentTarget, e.target)}
             onScroll={(e) => noteScrollsOn(e.currentTarget)}
-            onWheel={(e) => {
-              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
-            }}
+            onWheel={sideways}
           >
             {bar.temporary.map((app) => icon(app, 'temporary'))}
           </span>
         </>
       ) : null}
+      </div>
     </nav>
   )
 }

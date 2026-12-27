@@ -2,12 +2,12 @@
 // in the middle, as large as it can be; in a narrow window every icon shrinks
 // alike to 28 px at least, then only the right side scrolls, and the pinned
 // apps, + and the divider stay in sight. A count over an icon isn't cut off
-// in what scrolls. All of it between the bar's two groups, never over them,
-// also when one of them grows. jsdom has no layout, so only a browser shows this.
+// in what scrolls. All of it between the bar's two groups, or in a row of its
+// own above them, never over them while it is kept shown. jsdom has no layout, so only a browser shows this.
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { webkit, type Browser } from 'playwright'
+import { webkit, type Browser, type Page } from 'playwright'
 import { watchAppBarRoom } from '@/lib/desktop-mode/app-bar-room'
 import { keepInSight } from '@/lib/desktop-mode/keep-in-sight'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -15,17 +15,17 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 const css = readFileSync(resolve(__dirname, 'desktop-bar.css'), 'utf8')
 const app = (side: string, i: number): string =>
   `<span data-dock-app-wrap="" data-dock-side="${side}"><button data-dock-item="" data-dock-app="${side}-${i}"><svg width="20" height="20"></svg></button><span data-dock-badge="count">2</span></span>`
-const page = (style: string, temporary: number, groups: { left: number; right: number } = { left: 0, right: 0 }): string => `<!doctype html><html data-style="${style}"><head><style>
+const page = (style: string, temporary: number, groups: { left: number; right: number; kept?: boolean; pinned?: number } = { left: 0, right: 0 }): string => `<!doctype html><html data-style="${style}"><head><style>
   *, ::before, ::after { box-sizing: border-box }
   body { margin: 0; --type-sm: 11px }
-  [data-desktop-bar] { position: fixed; inset: auto 0 0 0; height: 40px; --dm-strip-h: 40px }
+  [data-desktop-bar] { position: fixed; inset: auto 0 0 0; --dm-strip-h: 40px }
   [data-desktop-bar-strip] { display: flex; justify-content: space-between; height: 40px }
   [data-desktop-bar-strip] > * { display: flex; min-width: 0 }
   [data-desktop-bar-strip] > * > * { flex: none; height: 24px }
-</style><style>${css}</style></head><body><div data-desktop-bar=""><div data-desktop-dock-slot=""><nav data-desktop-dock="" data-material="frost" data-dock-motion="slide" data-dock-state="shown">
-  ${[0, 1, 2, 3].map((i) => app('pinned', i)).join('')}<button data-dock-item="" data-dock-plus=""><svg width="20" height="20"></svg></button>
+</style><style>${css}</style></head><body><div data-desktop-bar="" ${groups.kept ? 'data-dock-pinned=""' : ''}><div data-desktop-dock-slot=""><nav data-desktop-dock="" data-material="frost" data-dock-motion="slide" data-dock-state="shown"><div data-dock-row="">
+  ${Array.from({ length: groups.pinned ?? 4 }, (_, i) => app('pinned', i)).join('')}<button data-dock-item="" data-dock-plus=""><svg width="20" height="20"></svg></button>
   ${temporary ? `<span data-dock-sep=""></span><span data-dock-temporary="">${Array.from({ length: temporary }, (_, i) => app('temporary', i)).join('')}</span>` : ''}
-</nav></div><div data-desktop-bar-strip=""><div data-desktop-bar-left=""><div style="width:${groups.left}px"></div></div><div data-desktop-bar-right=""><div style="width:${groups.right}px"></div></div></div></div></body></html>`
+</div></nav></div><div data-desktop-bar-strip=""><div data-desktop-bar-left=""><div style="width:${groups.left}px"></div></div><div data-desktop-bar-right=""><div style="width:${groups.right}px"></div></div></div></div></body></html>`
 
 let browser: Browser
 beforeAll(async () => {
@@ -55,6 +55,43 @@ async function measure(style: string, temporary: number, width: number) {
   await p.close()
   return seen
 }
+
+/** The page with the bar's real watcher on it. */
+async function open(style: string, width: number, temporary: number, groups: Parameters<typeof page>[2]) {
+  const p = await browser.newPage({ viewport: { width, height: 400 } })
+  await p.setContent(page(style, temporary, groups))
+  await p.evaluate((fn) => {
+    const $ = (s: string) => document.querySelector<HTMLElement>(s)!
+    const watch = new Function(`return (${fn})`)() as (...els: HTMLElement[]) => void
+    watch($('[data-desktop-bar]'), $('[data-desktop-bar-left]'), $('[data-desktop-bar-right]'))
+  }, watchAppBarRoom.toString())
+  return p
+}
+
+/** Where things are once a change has settled. */
+const where = (p: Page) =>
+  p.evaluate(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 10))))
+    const $ = (s: string) => document.querySelector<HTMLElement>(s)!
+    const box = (s: string) => $(s).getBoundingClientRect()
+    const d = box('[data-desktop-dock]')
+    const temporary = document.querySelector('[data-dock-temporary]')?.getBoundingClientRect().width ?? 0
+    return {
+      wide: $('[data-desktop-bar]').hasAttribute('data-dock-wide'),
+      from: box('[data-desktop-bar-left] > *').right,
+      to: box('[data-desktop-bar-right] > *').left,
+      strip: box('[data-desktop-bar-strip]').top,
+      barTop: box('[data-desktop-bar]').top,
+      left: d.left,
+      right: d.right,
+      top: d.top,
+      bottom: d.bottom,
+      plus: box('[data-dock-plus]').right,
+      smallest: Math.min(...Array.from(document.querySelectorAll('[data-dock-item]'), (e) => e.getBoundingClientRect().width)),
+      /** What the temporary apps have, less the 6px at each end. */
+      room: temporary - 12,
+    }
+  })
 
 for (const [style, full] of [
   ['glass', 40],
@@ -94,44 +131,108 @@ for (const [style, full] of [
       expect([m.right!.scrolls, m.bar.left >= 0, m.bar.right <= 800]).toEqual([false, true, true])
     })
 
-    it('guard: between the two groups, never over them; in the window\'s middle, or as near as they leave room', async () => {
-      for (const [width, temporary, left, right] of [
-        [1280, 15, 300, 260],
-        [1000, 15, 300, 260],
-        [800, 15, 300, 260],
-        [1280, 0, 300, 260],
-        [1280, 0, 560, 100],
-        [1280, 0, 100, 560],
+    it('guard: between the two groups, in the window\'s middle or as near as they leave room; without the room a row of its own above them; never over them', async () => {
+      for (const [width, temporary, left, right, pinned, row] of [
+        [1280, 15, 300, 260, 4, false],
+        [1000, 15, 300, 260, 4, false],
+        [800, 15, 330, 260, 4, true],
+        [640, 15, 300, 260, 4, true],
+        [640, 0, 300, 260, 4, true],
+        [1280, 0, 300, 260, 4, false],
+        [1280, 0, 560, 100, 4, false],
+        [1280, 0, 100, 560, 4, false],
+        [800, 3, 300, 260, 10, true],
+        [520, 6, 200, 160, 10, true],
       ] as const) {
-        const p = await browser.newPage({ viewport: { width, height: 400 } })
-        await p.setContent(page(style, temporary, { left, right }))
-        const seen = await p.evaluate(async (fn) => {
-          const $ = (s: string) => document.querySelector<HTMLElement>(s)!
-          const watch = new Function(`return (${fn})`)() as (...els: HTMLElement[]) => void
-          watch($('[data-desktop-bar]'), $('[data-desktop-bar-left]'), $('[data-desktop-bar-right]'))
-          const at = () => {
-            const box = (s: string) => $(s).getBoundingClientRect()
-            const d = box('[data-desktop-dock]')
-            const plus = box('[data-dock-plus]')
-            return { from: box('[data-desktop-bar-left] > *').right, left: d.left, right: d.right, to: box('[data-desktop-bar-right] > *').left, plus: plus.right }
+        const p = await open(style, width, temporary, { left, right, pinned, kept: true })
+        for (const grown of [0, 20]) {
+          if (grown) await p.evaluate((by) => void (document.querySelector<HTMLElement>('[data-desktop-bar-left] > *')!.style.width = `${document.querySelector<HTMLElement>('[data-desktop-bar-left] > *')!.offsetWidth + by}px`), grown)
+          const m = await where(p)
+          const what = JSON.stringify({ width, temporary, left, right, pinned, grown, m })
+          expect(m.wide, what).toBe(row)
+          if (row) {
+            // Above the groups, whole, in the middle, and the desktop ends above it.
+            expect(m.bottom, what).toBeLessThanOrEqual(m.strip + 0.5)
+            expect(Math.abs(m.barTop - m.top), what).toBeLessThanOrEqual(0.5)
+            expect(Math.abs((m.left + m.right) / 2 - width / 2), what).toBeLessThanOrEqual(1)
+            expect([m.left >= 0, m.right <= width], what).toEqual([true, true])
+          } else {
+            expect(m.left - m.from, what).toBeGreaterThanOrEqual(7.5)
+            expect(m.to - m.right, what).toBeGreaterThanOrEqual(7.5)
+            const w = m.right - m.left
+            const middle = Math.min(Math.max(width / 2 - w / 2, m.from + 8), m.to - 8 - w)
+            expect(Math.abs(m.left - middle), what).toBeLessThanOrEqual(1.5)
           }
-          const first = at()
-          // A group grows: the server's name gets longer.
-          $('[data-desktop-bar-left] > *').style.width = `${$('[data-desktop-bar-left] > *').offsetWidth + 20}px`
-          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 30))))
-          return [first, at()]
-        }, watchAppBarRoom.toString())
-        await p.close()
-        for (const m of seen) {
-          const what = JSON.stringify({ width, temporary, left, right, m })
-          expect(m.left - m.from, what).toBeGreaterThanOrEqual(7.5)
-          expect(m.to - m.right, what).toBeGreaterThanOrEqual(7.5)
           expect(m.plus, what).toBeLessThanOrEqual(m.right)
-          const w = m.right - m.left
-          const middle = Math.min(Math.max(width / 2 - w / 2, m.from + 8), m.to - 8 - w)
-          expect(Math.abs(m.left - middle), what).toBeLessThanOrEqual(1.5)
         }
+        await p.close()
       }
+    })
+
+    it('guard: narrower and wider again px by px it takes the row once and leaves it once, at the same width; at the edge everything still has 28 px', async () => {
+      const p = await open(style, 860, 5, { left: 300, right: 260, kept: true })
+      const at = async (width: number) => {
+        await p.setViewportSize({ width, height: 400 })
+        return where(p)
+      }
+      const widths = Array.from({ length: 101 }, (_, i) => 860 - i)
+      const down: boolean[] = []
+      for (const w of widths) down.push((await at(w)).wide)
+      const up: boolean[] = []
+      for (const w of [...widths].reverse()) up.push((await at(w)).wide)
+      const edge = down.indexOf(true)
+      expect(edge).toBeGreaterThan(0)
+      expect(down).toEqual(widths.map((_, i) => i >= edge))
+      expect(up.reverse()).toEqual(down)
+      const last = await at(widths[edge - 1])
+      expect(last.smallest).toBeGreaterThanOrEqual(27.5)
+      expect(last.plus).toBeLessThanOrEqual(last.right)
+      expect(last.room).toBeGreaterThanOrEqual(27.5)
+      await p.close()
+    })
+
+    it('guard: not kept shown and short of room: the whole width, at the window\'s foot, over the groups while it is called up', async () => {
+      const p = await open(style, 800, 15, { left: 330, right: 260 })
+      const m = await where(p)
+      expect([m.wide, m.right - m.left > 400, m.bottom > m.strip]).toEqual([true, true, true])
+      expect(m.barTop).toBeGreaterThanOrEqual(m.strip - 0.5)
+      await p.close()
+    })
+
+    it('guard: another style, other gaps: the room is worked out again', async () => {
+      const p = await open(style, 1040, 1, { left: 300, right: 260, pinned: 11, kept: true })
+      const wide = async () => (await where(p)).wide
+      const turn = (to: string) => p.evaluate((s) => void (document.documentElement.dataset.style = s), to)
+      const other = style === 'glass' ? 'terminal' : 'glass'
+      expect(await wide()).toBe(style === 'glass')
+      await turn(other)
+      expect(await wide()).toBe(other === 'glass')
+      await turn(style)
+      expect(await wide()).toBe(style === 'glass')
+      await p.close()
+    })
+
+    it('guard: a window too narrow even for the pinned ones alone: the icons scroll as one row, its frame stays, and the keyboard reaches each of them', async () => {
+      const p = await open(style, 320, 3, { left: 120, right: 100, pinned: 10, kept: true })
+      const out = await p.evaluate((fn) => {
+        const bring = new Function(`return (${fn})`)() as (box: Element, el: Element) => void
+        const nav = document.querySelector('[data-desktop-dock]')!
+        const row = document.querySelector('[data-dock-row]')!
+        const icons = Array.from(nav.querySelectorAll<HTMLElement>('[data-dock-item]'))
+        let far = 0
+        const seen = [...icons, ...[...icons].reverse()].map((el) => {
+          el.focus()
+          bring(row, el)
+          far = Math.max(far, row.scrollLeft)
+          const [a, b] = [el.getBoundingClientRect(), nav.getBoundingClientRect()]
+          return nav.scrollLeft === 0 && a.width >= 27.5 && a.left - 4 >= b.left - 0.5 && a.right + 4 <= b.right + 0.5
+        })
+        return [...seen, far > 0]
+      }, keepInSight.toString())
+      expect(out).toEqual(out.map(() => true))
+      const m = await where(p)
+      expect([m.left >= 0, m.right <= 320, m.bottom <= m.strip + 0.5]).toEqual([true, true, true])
+      await p.close()
     })
 
     for (const zoom of [1, 1.5])

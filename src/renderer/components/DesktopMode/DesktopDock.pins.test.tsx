@@ -126,6 +126,14 @@ describe('what stands in the bar', () => {
     expect(b.app('files').getAttribute('aria-label')).toBe('Files')
   })
 
+  it('guard: the mark is hollow while every window is minimised, solid with one open; the words say it too', () => {
+    const b = bar([file('s', 'a.pptx'), file('s2', 'b.pptx')], { open: [], min: ['s', 's2'] })
+    const mark = (): string | null => b.app('doc:pptx').querySelector('[data-dock-run]')!.getAttribute('data-dock-run')
+    expect([mark(), b.app('doc:pptx').getAttribute('aria-label')]).toEqual(['minimised', 'Slides: 2 windows, minimised'])
+    b.state(['s'], ['s2'])
+    expect([mark(), b.app('doc:pptx').title]).toEqual(['', 'Slides: 2 windows, 1 minimised'])
+  })
+
   it('guard: a view-only room: no +, and no pinned app without a window', () => {
     const b = bar([{ id: 't', title: 'build', type: 'terminal' }, file('s', 'a.pptx')], { readOnly: true })
     expect([b.sides(), b.c.querySelector('[data-dock-plus]')]).toEqual([[['terminal'], ['doc:pptx']], null])
