@@ -66,12 +66,13 @@ fn fields(mut obj: Map<String, Value>) -> Read {
         Ok(settings) => Read { settings, unused: Vec::new() },
         Err(_) => one_by_one(defaults, &obj),
     };
-    // These four read anything, as their default.
+    // These five read anything, as their default.
     let odd = [
         ("pushE2E", obj.get("pushE2E").is_some_and(|v| v.as_str().and_then(crate::push::e2e::PushE2eMode::from_wire).is_none())),
         ("completionSound", obj.get("completionSound").is_some_and(|v| !v.as_str().is_some_and(|n| super::COMPLETION_SOUNDS.contains(&n)))),
         ("completionSoundVolume", obj.get("completionSoundVolume").is_some_and(|v| super::completion_sound_volume_from(v).is_none())),
         ("useAgentPane", obj.get("useAgentPane").is_some_and(|v| serde_json::from_value::<BTreeMap<String, bool>>(v.clone()).is_err())),
+        ("multiplayerTypesOff", obj.get("multiplayerTypesOff").is_some_and(|v| !v.is_object())),
     ];
     r.unused.extend(odd.into_iter().filter(|(_, odd)| *odd).map(|(k, _)| (vec![k.to_string()], obj[k].clone())));
     note_fields(&r.unused);

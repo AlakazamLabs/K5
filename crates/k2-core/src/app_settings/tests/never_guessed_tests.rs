@@ -148,3 +148,22 @@ fn a_reset_keeps_the_damaged_file() {
     reset().expect("reset");
     assert!(!beside(4).exists());
 }
+
+/// The file types that are off: an entry that can't be read keeps its text
+/// until somebody sets it; a readable one is saved as ever.
+#[test]
+fn a_damaged_list_of_file_types_keeps_its_text() {
+    let _g = TEST_LOCK.lock();
+    let _home = HomeGuard::new();
+    let stored = || serde_json::from_slice::<serde_json::Value>(&bytes()).expect("json")["multiplayerTypesOff"].clone();
+    for damaged in [json!("text: tables"), json!(["tables"]), json!(null), json!(7)] {
+        put(json!({ "multiplayerTypesOff": damaged, "airgap": true }).to_string().as_bytes());
+        assert_eq!(load_surely(&["multiplayerTypesOff"]).err(), Some(CantTell::Damaged), "{damaged}");
+        let s = update(json!({ "sidebarCollapsed": true })).expect("another setting");
+        assert!(s.airgap && s.sidebar_collapsed);
+        assert_eq!(stored(), damaged);
+    }
+    update(json!({ "multiplayerTypesOff": {"text": ["tables"]} })).expect("set again");
+    update(json!({ "sidebarCollapsed": false })).expect("another setting");
+    assert_eq!(stored(), json!({"text": ["tables"]}));
+}
