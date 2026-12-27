@@ -957,6 +957,16 @@ pub fn stop_bundled_daemon_for_update() -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the app may end now. A restart that failed takes the relaunch mode
+/// back, so a later quit ends as every other one.
+pub(crate) fn restart_outcome(started: bool, relaunch_mode: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+    if started {
+        return Ok(());
+    }
+    relaunch_mode.store(false, std::sync::atomic::Ordering::Relaxed);
+    Err("The app couldn't restart itself.".into())
+}
+
 /// Relaunch the app via a helper script that waits for this process to die,
 /// then opens the .app bundle cleanly. This avoids:
 /// 1. Two dock icons (old process still alive when new one launches)
@@ -980,12 +990,12 @@ pub fn relaunch_via_open(_app: AppHandle) -> Result<(), String> {
         match exe.as_deref().and_then(Path::parent).and_then(Path::parent).and_then(Path::parent) {
             Some(app_bundle) => {
                 let bundle_path = app_bundle.display().to_string();
-                let script = super::relaunch_helper::mac_script(pid, &bundle_path);
-                let helper = super::relaunch_helper::write(&std::env::temp_dir(), &script).and_then(|path| {
+                let script = super::relaunch_helper::mac_script(pid);
+                let helper = super::relaunch_helper::start(&std::env::temp_dir(), &script, |path| {
                     log_debug!("[relaunch] Helper script: {}, waiting for PID {pid}", path.display());
                     // Spawn detached — inherits no stdin/stdout, won't be killed with us
                     k2_client::bg_proc::command("/bin/bash")
-                        .arg(&path)
+                        .args([path.as_os_str(), bundle_path.as_ref()])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
@@ -1025,14 +1035,15 @@ pub fn relaunch_via_open(_app: AppHandle) -> Result<(), String> {
                  start \"\" \"{exe_s}\"\r\n\
                  del \"%~f0\"\r\n"
             );
-            let path = super::relaunch_helper::write(&std::env::temp_dir(), &script)?;
-            log_debug!("[relaunch] Windows helper {} waiting for PID {pid}", path.display());
-            k2_client::bg_proc::command("cmd")
-                .args(["/C", "start", "", "/MIN", &path.display().to_string()])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
+            super::relaunch_helper::start(&std::env::temp_dir(), &script, |path| {
+                log_debug!("[relaunch] Windows helper {} waiting for PID {pid}", path.display());
+                k2_client::bg_proc::command("cmd")
+                    .args(["/C", "start", "", "/MIN", &path.display().to_string()])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            })
         });
         if let Err(e) = &helper {
             log_debug!("[relaunch] helper not started: {e}");
@@ -1043,9 +1054,7 @@ pub fn relaunch_via_open(_app: AppHandle) -> Result<(), String> {
     let started = true;
     // Nothing would open the app again: stay open, and the page asks the
     // person to reopen it.
-    if !started {
-        return Err("The app couldn't restart itself.".into());
-    }
+    restart_outcome(started, &crate::RELAUNCH_MODE)?;
     // Now exit hard — _exit skips Metal destructor crash, helper script handles relaunch.
     // libc::_exit is unix-shaped; Windows uses process::exit (no Metal teardown race).
     #[cfg(unix)]

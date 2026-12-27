@@ -10,9 +10,20 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Writes `script` as a new helper under `base` and returns its full path.
-/// When it can't, nothing stays behind.
-pub(crate) fn write(base: &Path, script: &str) -> io::Result<PathBuf> {
+/// Writes `script` as a new helper under `base` and gives its full path to
+/// `spawn`. When either fails, nothing stays behind.
+pub(crate) fn start<T>(base: &Path, script: &str, spawn: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    let path = write(base, script)?;
+    spawn(&path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&path);
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    })
+}
+
+fn write(base: &Path, script: &str) -> io::Result<PathBuf> {
     let name = format!("k5-relaunch-{}", uuid::Uuid::new_v4().simple());
     #[cfg(unix)]
     {
@@ -51,10 +62,10 @@ fn new_file(path: &Path, text: &str) -> io::Result<()> {
     })
 }
 
-/// macOS: wait for `pid` to end, open the bundle, then remove the script and
-/// its folder.
+/// macOS: wait for `pid` to end, open the bundle (the script's one argument,
+/// so its path may hold any character), then remove the script and its folder.
 #[cfg(any(target_os = "macos", all(test, unix)))]
-pub(crate) fn mac_script(pid: u32, bundle_path: &str) -> String {
+pub(crate) fn mac_script(pid: u32) -> String {
     format!(
         "#!/bin/bash\n\
          # Relaunch helper: waits for the old process to exit, then reopens the app\n\
@@ -64,7 +75,7 @@ pub(crate) fn mac_script(pid: u32, bundle_path: &str) -> String {
          # into that window risks a webview that never commits\n\
          # its first navigation (black screen after self-update).\n\
          sleep 1.5\n\
-         open -a \"{bundle_path}\"\n\
+         open -a \"$1\"\n\
          rm -f \"$0\"\n\
          rmdir \"$(dirname \"$0\")\"\n"
     )
@@ -100,6 +111,35 @@ mod tests {
         assert_eq!(std::fs::read_dir(base.path()).unwrap().count(), 0);
     }
 
+    #[test]
+    fn a_helper_that_does_not_start_leaves_nothing_behind() {
+        let base = tempfile::tempdir().unwrap();
+        let mut seen = PathBuf::new();
+        let failed: io::Result<()> = start(base.path(), "x", |path| {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "x");
+            seen = path.to_path_buf();
+            Err(io::Error::other("no"))
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "no");
+        assert!(seen.starts_with(base.path()));
+        assert_eq!(std::fs::read_dir(base.path()).unwrap().count(), 0);
+        // One that starts stays: it still has to run.
+        let path = start(base.path(), "x", |path| Ok(path.to_path_buf())).unwrap();
+        assert!(path.exists());
+    }
+
+    /// `RELAUNCH_MODE` decides how a quit ends (`app_exit`).
+    #[test]
+    fn a_restart_that_failed_leaves_a_later_quit_as_it_was() {
+        use crate::commands::settings::restart_outcome;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for started in [true, false] {
+            let mode = AtomicBool::new(true);
+            assert_eq!(restart_outcome(started, &mode).is_ok(), started);
+            assert_eq!(mode.load(Ordering::Relaxed), started);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_folder_is_new_and_this_accounts_only() {
@@ -130,14 +170,15 @@ mod tests {
         let mut gone = std::process::Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
         gone.wait().unwrap();
 
-        let script = write(base.path(), &mac_script(gone.id(), "/Applications/An App.app")).unwrap();
+        let app = "/Applications/An $HOME `App` \"1\" 'x'.app";
+        let script = write(base.path(), &mac_script(gone.id())).unwrap();
         let status = std::process::Command::new("/bin/bash")
-            .arg(&script)
+            .args([script.as_os_str(), app.as_ref()])
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .status()
             .unwrap();
         assert!(status.success());
-        assert_eq!(std::fs::read_to_string(&opened).unwrap(), "-a|/Applications/An App.app|");
+        assert_eq!(std::fs::read_to_string(&opened).unwrap(), format!("-a|{app}|"));
         assert!(!script.exists());
         assert!(!script.parent().unwrap().exists());
     }
@@ -149,7 +190,8 @@ mod tests {
         let settings = include_str!("settings.rs");
         let (_, rest) = settings.split_once("pub fn relaunch_via_open(").expect("the restart");
         let (body, _) = rest.split_once("\n}\n").expect("its end");
-        assert_eq!(body.matches("relaunch_helper::write(&std::env::temp_dir(), &script)").count(), 2);
+        assert_eq!(body.matches("relaunch_helper::start(&std::env::temp_dir(), &script, |path| {").count(), 2);
         assert!(!body.contains("fs::write("));
+        assert!(body.contains("restart_outcome(started, &crate::RELAUNCH_MODE)?;"));
     }
 }
