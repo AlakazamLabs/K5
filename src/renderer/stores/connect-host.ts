@@ -254,6 +254,30 @@ function activeHostAuthed(state: Pick<ConnectHostState, 'activeHost' | 'restrict
   return active === 'local' || (active.token.length > 0 && !state.restrictedHosts.includes(active.id))
 }
 
+/** The write that makes `after` the active host. Every write of `activeHost`
+ *  is this one (connect-host.sign-in-moves.test.ts reads the sources for
+ *  others), and it alone decides whether `sessionEpoch` goes up: another
+ *  server or address, another token, a sign-out, or a session that became a
+ *  temporary password's or stopped being one. `renewal`: the caller knows a
+ *  new token is the same login's; that is quiet where one full session
+ *  replaces another on the same server. */
+export function withActiveHost(
+  before: Pick<ConnectHostState, 'activeHost' | 'restrictedHosts' | 'sessionEpoch'>,
+  after: ActiveHost,
+  renewal: boolean,
+  restrictedAfter: readonly string[] = before.restrictedHosts,
+): Pick<ConnectHostState, 'activeHost' | 'sessionEpoch'> {
+  const session = (h: ActiveHost, restricted: readonly string[]): { token: string; temporary: boolean } =>
+    h === 'local' ? { token: '', temporary: false } : { token: h.token, temporary: restricted.includes(h.id) }
+  const was = session(before.activeHost, before.restrictedHosts)
+  const is = session(after, restrictedAfter)
+  const sameServer = activeHostKey(before.activeHost) === activeHostKey(after)
+  const same = sameServer && was.token === is.token && was.temporary === is.temporary
+  const full = (s: { token: string; temporary: boolean }): boolean => s.token.length > 0 && !s.temporary
+  const quiet = renewal && sameServer && full(was) && full(is)
+  return { activeHost: after, sessionEpoch: same || quiet ? before.sessionEpoch : before.sessionEpoch + 1 }
+}
+
 /**
  * Subscribe to ACTIVE-HOST CHANGES (not every store mutation). `onChange`
  * fires when {@link activeHostKey} differs from the prior value — never on
@@ -384,8 +408,11 @@ export interface ConnectHostState {
    *  `setHostToken(id, token, { restricted })`; any other token write for
    *  the host clears it. Not persisted. */
   restrictedHosts: string[]
-  /** 0.46.8: bumped when a person's own sign-in replaces the ACTIVE
-   *  host's full token with another (see `onActiveHostChange`). */
+  /** Bumped whenever who is signed in on the window's server may have
+   *  changed: another server, a sign-in, a sign-out, a temporary password.
+   *  Not by a silent renewal of the same login. Only goes up, and only in
+   *  `withActiveHost`. 0.46.8: a
+   *  full token replaced by another full one fires `onActiveHostChange`. */
   sessionEpoch: number
   /** Switch the active daemon. Pass 'local' for This Mac, or a saved
    *  ConnectHost. Sets `connectionStatus:'connecting'` then flips
@@ -1088,11 +1115,15 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     // #638: a host switch invalidates the cached remote version/protocol —
     // null them so server-capabilities never reports the OLD host's
     // capabilities for the NEW one. The gate re-caches on the next accept.
+    // The same server with another full token: the same name there is the
+    // same login, renewed. Without a name nobody can tell, so it counts.
+    const from = get().activeHost
+    const renewal = from !== 'local' && hostOrLocal !== 'local' && (from.username ?? '').trim() !== '' && sameLoginAt(from, hostOrLocal)
     set({
       connectionStatus: 'connecting',
       pendingSignIn: null,
       signInRotate: false,
-      activeHost: hostOrLocal,
+      ...withActiveHost(get(), hostOrLocal, renewal),
       serverVersion: null,
       serverProtocol: null,
       // A host switch starts from the healthy baseline — the previous
@@ -1158,7 +1189,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
       pendingSignIn: clearedActive,
       signInRotate: false,
       connectionStatus: 'connecting',
-      activeHost: clearedActive,
+      ...withActiveHost(get(), clearedActive, false),
       // #638: session expired → drop the cached capability info until the
       // re-authed host re-accepts and the gate re-caches it.
       serverVersion: null,
@@ -1304,7 +1335,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     const editsActive = activeHost !== 'local' && activeHost.id === host.id
     if (editsActive) {
       const token = host.token.length > 0 ? host.token : sameLoginAt(activeHost, host) ? activeHost.token : ''
-      set({ hosts: next, activeHost: { ...host, token } })
+      set({ hosts: next, ...withActiveHost(get(), { ...host, token }, false) })
     } else {
       set({ hosts: next })
     }
@@ -1334,7 +1365,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
       // The hosted web client's one same-origin host may be active without
       // a saved entry: the hint still rides the active host.
       if (activeHost !== 'local' && activeHost.id === id && activeHost.access !== access) {
-        set({ activeHost: patch(activeHost) })
+        set(withActiveHost(get(), patch(activeHost), false))
       }
       return
     }
@@ -1342,7 +1373,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     const next = hosts.map((h) => (h.id === id ? patch(h) : h))
     persistHosts(next)
     if (activeHost !== 'local' && activeHost.id === id) {
-      set({ hosts: next, activeHost: patch(activeHost) })
+      set({ hosts: next, ...withActiveHost(get(), patch(activeHost), false) })
     } else {
       set({ hosts: next })
     }
@@ -1382,7 +1413,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
       const after = next.find((h) => h.id === old.id)
       if (!after || !after.token) dropped.push(homeHostKey(old))
     }
-    set({ hosts: next, activeHost: nextActive })
+    set({ hosts: next, ...withActiveHost(get(), nextActive, false) })
     for (const r of rekeys) fireSavedHostRekey(r.oldKey, r.newKey, r.host)
     for (const hostKey of dropped) fireSavedHostSessionChange({ hostKey, signedIn: false })
     // A server saved in another window: pick up its remembered token.
@@ -1414,16 +1445,16 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
       removedActive && !isWebClient() ? 'local' : activeHost
     // #638: if the removed host was active, we fell back to 'local' — drop
     // the removed host's cached capability info.
-    set(
-      removedActive && !isWebClient()
-        ? { hosts: next, activeHost: nextActive, serverVersion: null, serverProtocol: null }
-        : { hosts: next, activeHost: nextActive },
-    )
+    set({
+      hosts: next,
+      ...withActiveHost(get(), nextActive, false),
+      ...(removedActive && !isWebClient() ? { serverVersion: null, serverProtocol: null } : {}),
+    })
     if (prev) fireSavedHostSessionChange({ hostKey: homeHostKey(prev), signedIn: false })
   },
 
   setHostToken: (id, token, opts) => {
-    const { hosts, activeHost, restrictedHosts, sessionEpoch } = get()
+    const { hosts, activeHost, restrictedHosts } = get()
     const prev = hosts.find((h) => h.id === id)
     // Whose the new token is, before the store says it changed.
     if (prev) fireHostTokenSet({ hostKey: homeHostKey(prev), token, silent: opts?.silent === true })
@@ -1436,15 +1467,6 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
         : restricted
           ? [...restrictedHosts, id]
           : restrictedHosts.filter((h) => h !== id)
-    // A person signed in again on the active host, full → new full token.
-    const isActive = activeHost !== 'local' && activeHost.id === id
-    const reSignIn =
-      opts?.signIn === true &&
-      isActive &&
-      !restricted &&
-      !wasRestricted &&
-      activeHost.token.length > 0 &&
-      activeHost.token !== token
     // Keep the active host object in sync if it's the one being updated,
     // so daemon-ws.ts + host-aware `daemonCli*` calls (which read
     // activeHost.token) see the new token. All synchronous — there is no
@@ -1455,9 +1477,9 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
         : activeHost
     set({
       hosts: hosts2,
-      activeHost: active2,
       restrictedHosts: restrictedHosts2,
-      sessionEpoch: reSignIn ? sessionEpoch + 1 : sessionEpoch,
+      // Only a person's own sign-in can be another person's.
+      ...withActiveHost(get(), active2, opts?.signIn !== true, restrictedHosts2),
     })
     // Web: mirror the bearer into sessionStorage so a reload can still
     // open WebSockets with ?token= (pragmatic; HTTP uses the k2_session

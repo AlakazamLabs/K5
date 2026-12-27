@@ -12,7 +12,7 @@
  * boot deletes what older builds left there.
  */
 
-import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
+import { useConnectHostStore, withActiveHost, type ConnectHost } from '@/stores/connect-host'
 import { isWebClient } from '@/lib/is-web'
 import { purgeStoredWebSecrets, readWebSessionToken } from '@/web/session-token'
 import { applyWebPageTitle } from '@/web/page-title'
@@ -75,12 +75,13 @@ export function forceSameOriginHost(): ConnectHost {
   const token = readStoredToken()
   const host = buildSameOriginHost(token)
 
-  const { hosts } = useConnectHostStore.getState()
+  const before = useConnectHostStore.getState()
+  const { hosts } = before
   const without = hosts.filter((h) => h.id !== WEB_ORIGIN_HOST_ID)
   const nextHosts: ConnectHost[] = [host, ...without]
 
   useConnectHostStore.setState({
-    activeHost: host,
+    ...withActiveHost(before, host, false),
     hosts: nextHosts,
     connectionStatus: 'connecting',
     recovery: { kind: 'connected' },
