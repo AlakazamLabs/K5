@@ -48,16 +48,16 @@ fn a_refused_start_tells_of_another_workspace_without_naming_it() {
     let t = Shared::new();
     let (here, gone) = (t.0.join("site"), t.0.join("old"));
     std::fs::create_dir_all(&here).unwrap();
-    let product = crate::brand::PRODUCT_NAME;
+    let name = crate::brand::PRODUCT_NAME;
 
     let one = cause_in(&t.0, &[], &[at("elsewhere", false, "/srv/x".into()), at("Acme", false, here.clone())]);
     let w = said(&one);
-    assert!(w.contains(&format!("because another workspace lies there. Move that workspace to another folder, or remove it from {product} if it's no longer used. The server's log names it.")), "{w}");
+    assert!(w.contains(&format!("because another workspace lies there. Move that workspace to another folder, or remove it from {name} if it's no longer used. The server's log names it.")), "{w}");
     let line = log_line(&t.0, 7, &one);
     assert!(line.contains("\"Acme\"") && line.contains(&s(&here)) && !line.contains("elsewhere"), "{line}");
 
     let left = said(&cause_in(&t.0, &[], &[at("Acme", false, gone.clone())]));
-    assert!(left.contains(&format!("because another workspace is registered there, though its folder is gone. Remove it from {product}. The server's log names it.")), "{left}");
+    assert!(left.contains(&format!("because another workspace is registered there, though its folder is gone. Remove it from {name}. The server's log names it.")), "{left}");
 
     let several = cause_in(&t.0, &[], &[at("Acme", false, here.clone()), at("b\nc", true, gone)]);
     let both = said(&several);
@@ -91,8 +91,8 @@ fn a_refused_start_names_the_servers_own_files() {
     // With both there, moving the workspace would change nothing.
     let cause = cause_in(&t.0, &[t.0.join("home/.k2")], std::slice::from_ref(&site));
     assert_eq!(cause, Cause::OwnFiles);
-    let (w, product) = (said(&cause), crate::brand::PRODUCT_NAME);
-    assert!(w.contains(&format!("because {product}'s own files lie there. The person who runs this server can move {product}'s files to another folder.")), "{w}");
+    let (w, name) = (said(&cause), crate::brand::PRODUCT_NAME);
+    assert!(w.contains(&format!("because {name}'s own files lie there. The person who runs this server can move {name}'s files to another folder.")), "{w}");
     assert!(!w.contains("site"), "{w}");
 }
 
@@ -103,8 +103,8 @@ fn a_refused_start_says_when_the_reason_is_not_known() {
     // A folder no workspace is left out of is not listed for one.
     assert_eq!(cause_in(Path::new("/srv"), &[], &[at("x", false, "/srv/x".into())]), Cause::Unknown);
     let w = said(&Cause::Unknown);
-    let product = crate::brand::PRODUCT_NAME;
-    assert!(w.contains(&format!("It has to list a folder when another workspace or {product}'s own files lie in it. Move such a workspace")), "{w}");
+    let name = crate::brand::PRODUCT_NAME;
+    assert!(w.contains(&format!("It has to list a folder when another workspace or {name}'s own files lie in it. Move such a workspace")), "{w}");
 }
 
 /// The session's own workspace is never "another", whether it runs in the

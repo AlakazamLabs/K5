@@ -160,24 +160,24 @@ fn place(dir: &Path) -> String {
 
 /// The refusal for whoever started the agent, a person or another agent.
 pub(crate) fn words(dir: &Path, entries: usize, cause: &Cause) -> String {
-    let (place, entries, product) = (place(dir), grouped(entries), crate::brand::PRODUCT_NAME);
+    let (place, entries, name) = (place(dir), grouped(entries), crate::brand::PRODUCT_NAME);
     let start = format!("this agent can't start with its folder fence: {place} holds {entries} entries, more than the fence can list.");
     let keep = "Don't empty that folder: other programs keep files there.";
     match cause {
         Cause::OwnFiles => format!(
-            "{start} It has to list them because {product}'s own files lie there. The person who runs this server can move {product}'s files to another folder. {keep}"
+            "{start} It has to list them because {name}'s own files lie there. The person who runs this server can move {name}'s files to another folder. {keep}"
         ),
         Cause::Workspaces(w) if w.len() > 1 => format!(
-            "{start} It has to list them because other workspaces are registered there. Move them to another folder, or remove from {product} those that are no longer used. The server's log names them. {keep}"
+            "{start} It has to list them because other workspaces are registered there. Move them to another folder, or remove from {name} those that are no longer used. The server's log names them. {keep}"
         ),
         Cause::Workspaces(w) if w.iter().all(|l| l.gone) => format!(
-            "{start} It has to list them because another workspace is registered there, though its folder is gone. Remove it from {product}. The server's log names it. {keep}"
+            "{start} It has to list them because another workspace is registered there, though its folder is gone. Remove it from {name}. The server's log names it. {keep}"
         ),
         Cause::Workspaces(_) => format!(
-            "{start} It has to list them because another workspace lies there. Move that workspace to another folder, or remove it from {product} if it's no longer used. The server's log names it. {keep}"
+            "{start} It has to list them because another workspace lies there. Move that workspace to another folder, or remove it from {name} if it's no longer used. The server's log names it. {keep}"
         ),
         Cause::Unknown => format!(
-            "{start} It has to list a folder when another workspace or {product}'s own files lie in it. Move such a workspace to another folder, or remove it from {product} if it's no longer used. {keep}"
+            "{start} It has to list a folder when another workspace or {name}'s own files lie in it. Move such a workspace to another folder, or remove it from {name} if it's no longer used. {keep}"
         ),
     }
 }
