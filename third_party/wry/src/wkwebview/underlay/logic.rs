@@ -229,24 +229,40 @@ pub fn gateable(owner_class: &str, owner_is_view: bool, options: usize) -> bool 
   owner_is_view || owner_class.starts_with("WK")
 }
 
-/// What the gate keeps for one lifted view, by area and owner identity.
-/// Newest wins per owner: when WebKit adds a fresh area (it re-creates its
+/// Which of WebKit's pointer areas one is. A web view has two with the same
+/// owner: one tracks moves (hover hangs on it), the other only enter and
+/// exit (WebKit's watch on the modifier keys). Neither stands in for the
+/// other, and the order they come in differs from view to view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AreaKey {
+  pub owner: usize,
+  pub moves: bool,
+}
+
+impl AreaKey {
+  pub fn new(owner: usize, options: usize) -> AreaKey {
+    AreaKey { owner, moves: options & TA_MOVED != 0 }
+  }
+}
+
+/// What the gate keeps for one lifted view, by area and [`AreaKey`].
+/// Newest wins per key: when WebKit adds a fresh area (it re-creates its
 /// own on an update), the old one is forgotten and never re-added.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct GateStash {
-  /// (area, owner), at most one per owner.
-  pub areas: Vec<(usize, usize)>,
+  /// (area, key), at most one per key.
+  pub areas: Vec<(usize, AreaKey)>,
 }
 
 impl GateStash {
   /// An area was lifted (or WebKit added one while lifted). Returns the
-  /// area it replaces for the same owner, if any (drop that object).
-  pub fn lift(&mut self, area: usize, owner: usize) -> Option<usize> {
+  /// area it replaces for the same key, if any (drop that object).
+  pub fn lift(&mut self, area: usize, key: AreaKey) -> Option<usize> {
     if self.areas.iter().any(|(a, _)| *a == area) {
       return None;
     }
-    let old = self.areas.iter().position(|(_, o)| *o == owner).map(|i| self.areas.remove(i).0);
-    self.areas.push((area, owner));
+    let old = self.areas.iter().position(|(_, k)| *k == key).map(|i| self.areas.remove(i).0);
+    self.areas.push((area, key));
     old
   }
 
@@ -256,10 +272,10 @@ impl GateStash {
   }
 
   /// Ungating, after WebKit's own updateTrackingAreas: `present` are the
-  /// owners whose pointer area is on the view again. Re-add only what
-  /// WebKit did not put back (its own, still-current area per owner).
-  pub fn restore(self, present: &[usize]) -> Vec<usize> {
-    self.areas.into_iter().filter(|(_, o)| !present.contains(o)).map(|(a, _)| a).collect()
+  /// keys whose pointer area is on the view again. Re-add only what WebKit
+  /// did not put back (its own, still-current area per key).
+  pub fn restore(self, present: &[AreaKey]) -> Vec<usize> {
+    self.areas.into_iter().filter(|(_, k)| !present.contains(k)).map(|(a, _)| a).collect()
   }
 }
 pub const PH_BEGAN: usize = 1;
@@ -540,18 +556,42 @@ mod tests {
 
   #[test]
   fn a_stashed_area_is_never_re_added_once_webkit_made_a_fresh_one() {
+    let key = AreaKey::new(1, TA_MOVED | TA_ENTERED_EXITED);
     let mut s = GateStash::default();
-    assert_eq!(s.lift(10, 1), None);
+    assert_eq!(s.lift(10, key), None);
     // An update while lifted: WebKit adds a fresh area for the same owner.
-    assert_eq!(s.lift(11, 1), Some(10), "the old object is dropped");
-    assert_eq!(s.lift(11, 1), None, "the same area twice is one");
+    assert_eq!(s.lift(11, key), Some(10), "the old object is dropped");
+    assert_eq!(s.lift(11, key), None, "the same area twice is one");
     // Ungate: WebKit didn't put one back itself, so the newest is re-added.
     assert_eq!(s.clone().restore(&[]), vec![11]);
     // Ungate: WebKit's update already put its area back: nothing replayed.
-    assert_eq!(s.clone().restore(&[1]), Vec::<usize>::new());
+    assert_eq!(s.clone().restore(&[key]), Vec::<usize>::new());
     // WebKit removed its own while lifted: it doesn't come back.
     s.dropped(11);
     assert_eq!(s.restore(&[]), Vec::<usize>::new());
+  }
+
+  #[test]
+  fn both_areas_of_one_owner_come_back_in_either_order() {
+    // WebKit's options: moves, enter/exit, cursor; and enter/exit only.
+    let (moves, keys) = (AreaKey::new(1, 0x227), AreaKey::new(1, 0x241));
+    for order in [[(10, moves), (20, keys)], [(20, keys), (10, moves)]] {
+      let mut s = GateStash::default();
+      for (area, key) in order {
+        assert_eq!(s.lift(area, key), None, "one never pushes the other out");
+      }
+      let mut back = s.clone().restore(&[]);
+      back.sort_unstable();
+      assert_eq!(back, [10, 20]);
+      // One is back by itself: only the other is re-added.
+      assert_eq!(s.clone().restore(&[keys]), [10]);
+      assert_eq!(s.clone().restore(&[moves]), [20]);
+      // WebKit replaced one while lifted: only that one is the newer.
+      assert_eq!(s.lift(11, moves), Some(10));
+      let mut back = s.restore(&[]);
+      back.sort_unstable();
+      assert_eq!(back, [11, 20]);
+    }
   }
 
   #[test]

@@ -108,6 +108,15 @@ mod mac {
 
     impl Rig {
         fn new(mtm: MainThreadMarker) -> Rig {
+            Rig::with(mtm, WebViewBuilder::new().with_html("<p>ui</p>"), WebViewBuilder::new().with_html("<p>page</p>"))
+        }
+
+        /// Views only, nothing loaded in them.
+        fn bare(mtm: MainThreadMarker) -> Rig {
+            Rig::with(mtm, WebViewBuilder::new(), WebViewBuilder::new())
+        }
+
+        fn with(mtm: MainThreadMarker, ui: WebViewBuilder<'_>, page: WebViewBuilder<'_>) -> Rig {
             // SAFETY: plain AppKit construction on the main thread; not
             // released on close, so the Retained stays the owner.
             let window = unsafe {
@@ -122,9 +131,8 @@ mod mac {
                 w
             };
             let content = || Content(window.contentView().expect("the window has a content view"));
-            let ui_web = WebViewBuilder::new().with_html("<p>ui</p>").build(&content()).expect("the UI webview");
-            let page_web = WebViewBuilder::new()
-                .with_html("<p>page</p>")
+            let ui_web = ui.build(&content()).expect("the UI webview");
+            let page_web = page
                 .with_bounds(Rect {
                     position: LogicalPosition::new(PAGE.0, PAGE.1).into(),
                     size: LogicalSize::new(PAGE.2, PAGE.3).into(),
@@ -211,8 +219,13 @@ mod mac {
 
     /// WebKit's own pointer areas (moves, enter and exit) on the view now.
     fn pointer_areas(v: &NSView) -> usize {
+        pointer_options(v).len()
+    }
+
+    /// The same areas by their options, sorted: which ones they are.
+    fn pointer_options(v: &NSView) -> Vec<usize> {
         let areas = v.trackingAreas();
-        (0..areas.count())
+        let mut options: Vec<usize> = (0..areas.count())
             .map(|i| areas.objectAtIndex(i))
             .filter(|a| {
                 let Some(owner) = a.owner() else { return false };
@@ -221,7 +234,43 @@ mod mac {
                 underlay::logic::gateable(&owner.class().name().to_string_lossy(), is_view, a.options().0)
                     && (webkit || is_view)
             })
-            .count()
+            .map(|a| a.options().0)
+            .collect();
+        options.sort_unstable();
+        options
+    }
+
+    /// Windows for [`both_areas_come_back`]: a page and a UI view in each.
+    const WINDOWS: usize = 40;
+
+    /// WebKit has two areas on a view, in an order that differs from view to
+    /// view: after the gate both are back, on every one of many views.
+    fn both_areas_come_back(mtm: MainThreadMarker) -> bool {
+        let (mut lost, mut moves_first) = (0, 0);
+        for i in 0..WINDOWS {
+            let r = Rig::bare(mtm);
+            let (ui, page) = (pointer_options(&r.ui), pointer_options(&r.page));
+            assert_eq!((ui.len(), page.len()), (2, 2), "WebKit's areas on window {i}: {ui:#x?} {page:#x?}");
+            for v in [&r.ui, &r.page] {
+                let areas = v.trackingAreas();
+                let first = (0..areas.count()).map(|i| areas.objectAtIndex(i).options().0).find(|o| ui.contains(o));
+                moves_first += usize::from(first.is_some_and(|o| o & underlay::logic::TA_MOVED != 0));
+            }
+            for _ in 0..3 {
+                r.pointer_on_page();
+                lost += usize::from(pointer_options(&r.page) != page);
+                let ev = r.moved(PAGE.0 / 2.0);
+                // SAFETY: mouseMoved: takes one NSEvent.
+                let _: () = unsafe { msg_send![&*r.page, mouseMoved: &*ev] };
+                lost += usize::from(pointer_options(&r.ui) != ui);
+            }
+            underlay::clear_window(&r.ui);
+            lost += usize::from(pointer_options(&r.ui) != ui) + usize::from(pointer_options(&r.page) != page);
+        }
+        println!("underlay_hover: {} views, the moves area first on {moves_first}; an area missing {lost} times", 2 * WINDOWS);
+        // Both orders were really there, so neither was tried by luck alone.
+        assert!(moves_first > 0 && moves_first < 2 * WINDOWS, "only one order in {} views", 2 * WINDOWS);
+        lost == 0
     }
 
     fn area_owners(v: &NSView) -> String {
@@ -353,7 +402,10 @@ mod mac {
             failed += usize::from(!ok);
         }
         underlay::clear_window(&r.ui);
-        println!("underlay_hover: {} passed; {failed} failed", cases.len() - failed);
+        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| both_areas_come_back(mtm))).unwrap_or(false);
+        println!("underlay_hover: {} both of WebKit's areas come back, on many views", if ok { "ok    " } else { "FAILED" });
+        failed += usize::from(!ok);
+        println!("underlay_hover: {} passed; {failed} failed", cases.len() + 1 - failed);
         std::process::exit(i32::from(failed > 0));
     }
 }

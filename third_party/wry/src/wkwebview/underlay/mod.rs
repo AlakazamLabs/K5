@@ -44,7 +44,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{ns_string, NSComparisonResult, NSPoint, NSProcessInfo};
 
 pub use logic::{Route, Shape};
-use logic::{Front, Held, Latch, PageAt};
+use logic::{AreaKey, Front, Held, Latch, PageAt};
 
 /// One browser page in a window's set.
 pub struct PageSpec {
@@ -787,13 +787,14 @@ struct Lifted {
   objs: HashMap<usize, Retained<NSTrackingArea>>,
 }
 
-/// (gateable, owner identity) for one area on `v`.
-fn area_kind(v: &NSView, area: &NSTrackingArea) -> (bool, usize) {
-  let Some(owner) = area.owner() else { return (false, 0) };
+/// (gateable, which one) for one area on `v`.
+fn area_kind(v: &NSView, area: &NSTrackingArea) -> (bool, AreaKey) {
+  let options = area.options().0 as usize;
+  let Some(owner) = area.owner() else { return (false, AreaKey::new(0, options)) };
   let op = Retained::as_ptr(&owner) as usize;
   let class = owner.class().name().to_string_lossy().into_owned();
-  let ok = logic::gateable(&class, op == ptr(v), area.options().0 as usize);
-  (ok, op)
+  let ok = logic::gateable(&class, op == ptr(v), options);
+  (ok, AreaKey::new(op, options))
 }
 
 fn log_gated_once(v: &NSView, areas: &[Retained<NSTrackingArea>]) {
@@ -824,12 +825,12 @@ fn gate(v: &NSView) {
     let mut g = g.borrow_mut();
     let e = g.entry(p).or_default();
     for a in &list {
-      let (ok, owner) = area_kind(v, a);
+      let (ok, key) = area_kind(v, a);
       if !ok {
         continue;
       }
       let id = Retained::as_ptr(a) as usize;
-      if let Some(old) = e.stash.lift(id, owner) {
+      if let Some(old) = e.stash.lift(id, key) {
         e.objs.remove(&old);
       }
       e.objs.insert(id, a.clone());
@@ -844,19 +845,19 @@ fn gate(v: &NSView) {
 }
 
 /// Give a view its pointer areas back: WebKit's own update first; then only
-/// WebKit's current area for an owner it did not put back itself. AppKit's
+/// WebKit's current area of each kind it did not put back itself. AppKit's
 /// areas were never touched.
 fn ungate(v: &NSView) {
   let Some(lifted) = GATED.with(|g| g.borrow_mut().remove(&ptr(v))) else { return };
   let was = IN_GATE.with(|c| c.replace(true));
   v.updateTrackingAreas();
-  let present: Vec<usize> = {
+  let present: Vec<AreaKey> = {
     let areas = v.trackingAreas();
     (0..areas.count())
       .map(|i| areas.objectAtIndex(i))
       .filter_map(|a| {
-        let (ok, owner) = area_kind(v, &a);
-        ok.then_some(owner)
+        let (ok, key) = area_kind(v, &a);
+        ok.then_some(key)
       })
       .collect()
   };
@@ -870,7 +871,7 @@ fn ungate(v: &NSView) {
 }
 
 /// `addTrackingArea:` on a lifted view: WebKit adding one of its pointer
-/// areas is kept aside (newest per owner); anything else (AppKit's) goes
+/// areas is kept aside (newest per owner and kind); anything else (AppKit's) goes
 /// through. True = handled, skip super.
 pub(crate) fn tracking_area_added(v: &NSView, area: &NSTrackingArea) -> bool {
   if IN_GATE.with(|c| c.get()) {
@@ -879,7 +880,7 @@ pub(crate) fn tracking_area_added(v: &NSView, area: &NSTrackingArea) -> bool {
   if !GATED.with(|g| g.borrow().contains_key(&ptr(v))) {
     return false;
   }
-  let (ok, owner) = area_kind(v, area);
+  let (ok, key) = area_kind(v, area);
   if !ok {
     return false;
   }
@@ -887,7 +888,7 @@ pub(crate) fn tracking_area_added(v: &NSView, area: &NSTrackingArea) -> bool {
     let mut g = g.borrow_mut();
     let Some(e) = g.get_mut(&ptr(v)) else { return false };
     let id = area as *const NSTrackingArea as usize;
-    if let Some(old) = e.stash.lift(id, owner) {
+    if let Some(old) = e.stash.lift(id, key) {
       e.objs.remove(&old);
     }
     e.objs.insert(id, area.retain());
