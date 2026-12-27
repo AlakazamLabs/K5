@@ -61,8 +61,9 @@ html[data-style="glass"] [data-rail-panel] { --rail-corner: var(--radius-box); }
   height: 100%;
 }
 
-/* The one button, centred over the pictures in the sidebar's top row (36px,
-   lib/tab-strip.ts); the row's own words start after it. */
+/* Slim, its one button, centred over the pictures in the sidebar's top row
+   (36px, lib/tab-strip.ts). Slid out, the row's own » stands at its far end,
+   where the open sidebar has «, and this one is gone. */
 [data-rail-host] > [data-show-sidebar] {
   position: absolute;
   z-index: 2;
@@ -89,9 +90,7 @@ html[data-style="glass"] [data-rail-panel] { --rail-corner: var(--radius-box); }
   top: 38px;
   left: calc((var(--rail-pictures-w) - 1px - 32px) / 2);
 }
-[data-rail-inner] [data-nav-header] { padding-left: calc(var(--rail-pictures-w) - 8px); }
-/* That button is the sidebar's » here. */
-[data-rail-inner] [data-nav-header] [data-nav-collapse] { display: none; }
+[data-rail-open] [data-rail-host] > [data-show-sidebar] { opacity: 0; visibility: hidden; }
 
 /* Slim (`data-rail-slim`, on the sidebar's own box, so a copy of it keeps the
    look): only the pictures. What is left out keeps its room, fades, and is

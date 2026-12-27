@@ -5,7 +5,7 @@
 // else the edge's own handle is the way back for the keyboard and screen
 // readers, and the edge for the pointer, so the bar has no second » (touch
 // laptops with a mouse or trackpad included). A click pins the sidebar open,
-// as the collapse shortcut does. Collapsed as pictures, the rail has the
+// as the collapse shortcut does. Collapsed as pictures, the slim rail has the
 // same button at its top (RailPinButton, PicturesRail.tsx).
 
 import { useEffect, useState } from 'react'

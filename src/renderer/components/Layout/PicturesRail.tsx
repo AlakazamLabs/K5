@@ -9,8 +9,9 @@
 //     (pictures-rail.css), so each picture is where it is in the open
 //     sidebar, to the pixel, and nothing moves as it opens. Headers and
 //     captions keep their room, empty.
-//   - "Show sidebar" is at the top, a bare glyph over the top row's line. It pins the sidebar open; slid out it stays there, so it
-//     never goes from under the pointer, and the sidebar's own » is left out.
+//   - Slim, "Show sidebar" is at the top, a bare glyph over the top row's
+//     line. It pins the sidebar open. Slid out, the sidebar's own » does, at
+//     the far end of its top row, where the open one has «.
 //   - The Server view, down the column: search, the list that scrolls (the
 //     pins, then the focus group's agents), the active ones with their
 //     numbers, and the + (Sidebar/ServerRailParts.tsx). An agent that is
@@ -18,8 +19,9 @@
 //     (joined-agents.ts), slim and slid out alike.
 //   - Home: "…" (edit groups), its current group's agents, then the group
 //     icons, upright, search and the + (Home/HomeRailFoot.tsx).
-//   - Resting on "…", on search or on the foot doesn't slide it out: they would go
-//     from under a pointer about to press them.
+//   - Resting on "Show sidebar", "…", search or the foot doesn't slide it out:
+//     they would go from under a pointer about to press them. Nor does
+//     keyboard focus on "Show sidebar".
 //   - With the agents as tiles, slim is the same column, the list's own
 //     pictures, and slid out the tiles. What is in both travels between the
 //     two (picture-flight.ts). A press that comes just as they set off, by a
@@ -71,7 +73,7 @@ export const PICTURES_RAIL_LABEL = 'Agents'
 export type RailView = 'home' | 'server'
 
 /** Resting on this part doesn't slide the sidebar out. */
-const NO_HOVER = '[data-rail-foot], [data-rail-second]'
+const NO_HOVER = '[data-rail-foot], [data-rail-second], [data-show-sidebar]'
 
 /** With tiles: a press this soon (ms) after the pictures set off, by a pointer
  *  that has moved no further than this (CSS px), is for the picture that was
@@ -547,7 +549,7 @@ export function PicturesRail({
             // The arrows along the upright group icons stay among them.
             const along = e.relatedTarget instanceof Element && e.relatedTarget.closest('[role="toolbar"]') === e.target.closest('[role="toolbar"]') && !!e.target.closest('[role="toolbar"]')
             if (ctl.open) ctl.hold(HOLD_FOCUS, true)
-            else if (canOpen() && !along && performance.now() >= handedBack.current) ctl.openFor(HOLD_FOCUS)
+            else if (canOpen() && !along && !e.target.closest('[data-show-sidebar]') && performance.now() >= handedBack.current) ctl.openFor(HOLD_FOCUS)
           }}
           onBlur={(e) => {
             const within = !!e.relatedTarget && !!boxRef.current?.contains(e.relatedTarget as Node)

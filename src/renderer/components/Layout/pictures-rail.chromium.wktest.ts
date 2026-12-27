@@ -133,7 +133,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       await settled(page)
       const out = await shown()
       expect(out.words).toContain('agent 0')
-      expect(out.buttons.filter((b) => b === 'Show sidebar')).toHaveLength(1)
+      expect(out.buttons.filter((b) => b === 'Show sidebar' || b === 'Open workspaces sidebar')).toEqual(['Open workspaces sidebar'])
       expect(out.buttons.length).toBeGreaterThan(1)
       await page.close()
     })
@@ -1231,8 +1231,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         expect(await railOpen(page), part).toBe(false)
       }
       await restOn(await spot('[data-show-sidebar]'))
-      expect(await railOpen(page), '»').toBe(true)
-      await settled(page)
+      expect(await railOpen(page), '»').toBe(false)
       const last = Object.values(await pictures(page)).at(-1)!
       await restOn({ x: 30, y: last.y + 90 })
       expect(await railOpen(page), 'empty space').toBe(true)
@@ -1562,7 +1561,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
     }
   })
 
-  it('guard: opened for good from slim, the sidebar sliding out keeps the top row it has over the page, clear of its »; the kept-open one comes when it is out', async () => {
+  it('guard: opened for good from slim, the sidebar sliding out keeps the top row it has over the page, its name clear of any » in sight; the kept-open one comes when it is out', async () => {
     for (const view of ['server', 'home'] as const) {
       const page = await open({ view, active: ['p1'] })
       const frames = await page.evaluate(async () => {
@@ -1571,8 +1570,9 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
         for (let i = 0; i < 60; i++) {
           await new Promise((r) => requestAnimationFrame(r))
           const inner = document.querySelector('[data-rail-inner]:not([data-picture-flight-still])')
-          const show = document.querySelector('[data-show-sidebar]')?.getBoundingClientRect()
-          const under = !inner || !show ? [] : Array.from(inner.querySelectorAll('[data-nav-section-label], [data-group-name]')).filter((l) => {
+          const slimButton = document.querySelector('[data-show-sidebar]')
+          const show = slimButton && getComputedStyle(slimButton).visibility !== 'hidden' ? slimButton.getBoundingClientRect() : undefined
+          const under = !inner || !show || inner.hasAttribute('data-rail-slim') ? [] : Array.from(inner.querySelectorAll('[data-nav-section-label], [data-group-name]')).filter((l) => {
             const r = l.getBoundingClientRect()
             return r.width > 0 && r.left < show.right && r.right > show.left && r.top < show.bottom && r.bottom > show.top
           }).map((l) => l.textContent!)
@@ -2121,13 +2121,43 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
       await page.close()
     })
 
+  for (const view of ['server', 'home'] as const)
+    for (const style of ['terminal', 'glass'] as const)
+      it(`guard: ${style}, ${view}: over the page, slid out of the rail or from the edge, » is where the open sidebar's « is, the only one in sight, and the name is where it was`, async () => {
+        const seen = async (page: Page): Promise<{ chevrons: Box[]; name: number }> => ({
+          chevrons: await boxes(page, '[data-nav-collapse], [data-show-sidebar]'),
+          name: (await boxes(page, '[data-group-name]'))[0]?.x ?? NaN,
+        })
+        const kept = await open({ view, style, collapsed: false, tiles: view === 'server' })
+        const was = await seen(kept)
+        await kept.close()
+        expect(was.chevrons).toHaveLength(1)
+        const page = await open({ view, style, tiles: view === 'server' })
+        await rest(page)
+        await settled(page)
+        const out = await seen(page)
+        expect(out.chevrons, JSON.stringify(out)).toHaveLength(1)
+        near(out.chevrons[0], was.chevrons[0], '»')
+        expect(Math.abs(out.name - was.name), JSON.stringify({ was, out })).toBeLessThanOrEqual(0.5)
+        await page.evaluate(() => (window as unknown as { hide: () => void }).hide())
+        await page.mouse.move(600, 400)
+        await page.waitForTimeout(400)
+        await page.mouse.move(1, 400)
+        await page.waitForSelector('[data-edge-peek-box] [data-nav-collapse]')
+        await page.waitForTimeout(600)
+        const peek = await seen(page)
+        expect(peek.chevrons, JSON.stringify(peek)).toHaveLength(1)
+        near(peek.chevrons[0], was.chevrons[0], '», from the edge')
+        await page.close()
+      })
+
   it('guard: » pressed over the slid-out Server list: it opens for good, its lists glide up from where they were, and nothing under the pointer opens; with reduced motion they are there at once', async () => {
     for (const reduced of [false, true]) {
       const page = await open({ view: 'server', reduced, active: ['p1', 'p2'] })
       await rest(page)
       await settled(page)
       const was = (await pictures(page)).p0
-      const b = (await boxes(page, '[data-show-sidebar]'))[0]
+      const b = (await boxes(page, '[data-rail-inner] [data-nav-collapse]'))[0]
       await page.evaluate(() => {
         const w = window as unknown as { __y: number[] }
         w.__y = []
