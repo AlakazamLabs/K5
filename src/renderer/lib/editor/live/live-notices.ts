@@ -24,6 +24,7 @@ export type LiveActionId =
   | 'redo'
   | 'undo'
   | 'save-again'
+  | 'replace-file'
   | 'copy-note'
   | 'open-settings'
   | 'dismiss'
@@ -43,6 +44,8 @@ export type EditorLiveNotice =
   | { kind: 'before-gone' }
   | { kind: 'missing' }
   | { kind: 'save-failed'; reason: string }
+  /** The file holds something else, so nothing was written: replace it, or not. */
+  | { kind: 'save-refused' }
   | { kind: 'declined'; message: string }
   | { kind: 'note'; copied: boolean }
   | { kind: 'read-only'; owner: string | null }
@@ -252,6 +255,16 @@ export function liveNoticeView(n: EditorLiveNotice, fileName: string): LiveNotic
       return { tone: 'warn', role: 'alert', icon: 'warn', title: `${fileName} was deleted or moved outside ${PRODUCT_NAME}.`, line: 'Your text is still here. Save it again to keep working on it.', actions: [{ id: 'save-again', label: 'Save it again', primary: true }], closable: false }
     case 'save-failed':
       return { tone: 'bad', role: 'alert', icon: 'bad', title: `Couldn’t save ${fileName}: ${n.reason}.`, line: 'Your text is still here.', actions: [{ id: 'save-again', label: 'Retry', primary: true }], closable: false }
+    case 'save-refused':
+      return {
+        tone: 'warn',
+        role: 'alert',
+        icon: 'warn',
+        title: `${fileName} has a save from outside ${PRODUCT_NAME}. Replace it?`,
+        line: 'Nothing is written yet, and your text is still here. Replacing takes that save out of the file.',
+        actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'replace-file', label: 'Replace the file' }],
+        closable: false,
+      }
     case 'declined':
       return {
         tone: 'bad',

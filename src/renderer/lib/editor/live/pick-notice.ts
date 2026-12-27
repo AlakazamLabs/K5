@@ -15,9 +15,10 @@ import type { EditorLiveNotice } from './live-notices'
 /** Where you are with the last outside save (keyed by its `at_ms`). */
 export interface SaveFlow {
   at: number
-  /** `load-failed`: the earlier text (before_version) didn't load; `before-gone`: there is none to put back. */
-  step: 'merged' | 'confirm' | 'undid' | 'used' | 'gone' | 'failed' | 'load-failed' | 'before-gone' | 'dismissed'
+  /** `load-failed`: the earlier text (before_version) didn't load; `before-gone`: there is none to put back; `refused`: the file isn't what the save expected, `expect` is what it is now. */
+  step: 'merged' | 'confirm' | 'undid' | 'used' | 'gone' | 'failed' | 'load-failed' | 'before-gone' | 'refused' | 'dismissed'
   reason?: string
+  expect?: string
 }
 
 export interface LiveUi {
@@ -52,6 +53,8 @@ export function pickLiveNotice(s: LiveDocSnapshot, ui: LiveUi): EditorLiveNotice
     }
     if (os.outcome === 'missing' || os.outcome === 'declined') {
       if (f?.step === 'failed') return { kind: 'save-failed', reason: f.reason ?? 'the server refused it' }
+      // `absent`: gone since; saving it again makes it.
+      if (f?.step === 'refused') return f.expect === 'absent' ? { kind: 'missing' } : { kind: 'save-refused' }
       return os.outcome === 'missing' ? { kind: 'missing' } : { kind: 'declined', message: os.message }
     }
   }

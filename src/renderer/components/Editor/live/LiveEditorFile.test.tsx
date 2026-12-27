@@ -25,6 +25,8 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => undefined), listen: vi.fn(async () => () => undefined) }))
 
 import { LiveConnectError, parseClose, type LiveClientFrame, type LiveClose, type LiveServerFrame, type LiveTransport, type LiveWelcome } from '@/lib/docs-live-transport'
+import { DaemonHttpError } from '@/lib/daemon-http-error'
+import { sha256Hex } from '@/lib/editor/save-model/write'
 import type { ServerScope } from '@/kessel/server-scope'
 import type { TappedWelcome } from '@/lib/editor/live/transport-tap'
 import { LiveEditorFile } from './LiveEditorFile'
@@ -196,6 +198,98 @@ describe('edits paused', () => {
     await waitFor(() => expect(screen.getByTestId('editor-tab').getAttribute('data-mode')).toBe('read'))
     expect(screen.getByTestId('lv-state').textContent).toBe('Edits paused')
     expect(status()).toContain('Not saved: live edits are paused')
+  })
+})
+
+describe('guard: saving the live text again never replaces a file you weren’t asked about', () => {
+  const PATH = '/w/README.md'
+  /** The file on the server, with `fs/write-file`'s own check. */
+  let disk: string | null = null
+  const kind = (): string | null => screen.queryByTestId('ed-save-notice')?.getAttribute('data-kind')?.replace('live:', '') ?? null
+  const press = (label: string): void => void fireEvent.click(within(screen.getByTestId('ed-save-notice')).getByText(label))
+  const declined = (t: ScriptedTransport): void => act(() => t.push({ type: 'outside_save', at_ms: 7, doc: 'd', outcome: 'declined', code: 'not_utf8', message: 'It isn’t UTF-8 text' }))
+  beforeEach(() => {
+    post.mockImplementation(async (_s: unknown, route: string, b?: unknown) => {
+      const w = b as { content: string; expect?: string }
+      if (route !== 'fs/write-file') return { ok: true, route }
+      const now = disk
+      const refuse = (code: string, current?: object): never => {
+        throw new DaemonHttpError('conflict', 409, code, null, { error: 'conflict', code, ...(current ? { current } : {}) })
+      }
+      if (now === null && w.expect && w.expect !== 'absent') refuse('file_missing')
+      if (now !== null && w.expect === 'absent') refuse('file_exists', { sha256: await sha256Hex(now) })
+      if (now !== null && w.expect && w.expect !== (await sha256Hex(now))) refuse('file_changed', { sha256: await sha256Hex(now) })
+      disk = w.content
+      return { ok: true }
+    })
+  })
+  afterEach(() => void post.mockImplementation(async (_s: unknown, route: string) => ({ ok: true, route })))
+
+  it('declined: Restore this version asks before it replaces the file, and Cancel leaves it', async () => {
+    const t = new ScriptedTransport()
+    await open(t)
+    disk = 'their save'
+    declined(t)
+    await waitFor(() => expect(kind()).toBe('declined'))
+    press('Restore this version')
+    await waitFor(() => expect(kind()).toBe('save-refused'))
+    expect(post).toHaveBeenLastCalledWith(scope, 'fs/write-file', { path: PATH, content: DOC, expect: await sha256Hex(DOC) })
+    expect(disk).toBe('their save')
+    // Cancel first; replacing isn't highlighted, and the bar takes no focus.
+    const bar = screen.getByTestId('ed-save-notice')
+    const buttons = [...bar.querySelectorAll('[data-action]')]
+    expect(buttons.map((b) => b.getAttribute('data-action'))).toEqual(['cancel', 'replace-file'])
+    expect(new Set(buttons.map((b) => b.className)).size).toBe(1)
+    expect(bar.contains(document.activeElement)).toBe(false)
+    press('Cancel')
+    await waitFor(() => expect(kind()).toBe('declined'))
+    press('Restore this version')
+    await waitFor(() => expect(kind()).toBe('save-refused'))
+    press('Replace the file')
+    await waitFor(() => expect(kind()).toBeNull())
+    expect(disk).toBe(DOC)
+  })
+
+  it('a save that lands while it asks is asked about again', async () => {
+    const t = new ScriptedTransport()
+    await open(t)
+    disk = 'their save'
+    declined(t)
+    await waitFor(() => expect(kind()).toBe('declined'))
+    press('Restore this version')
+    await waitFor(() => expect(kind()).toBe('save-refused'))
+    disk = 'a later save'
+    const n = post.mock.calls.length
+    press('Replace the file')
+    await waitFor(() => expect(post.mock.calls.length).toBe(n + 1))
+    await waitFor(() => expect(kind()).toBe('save-refused'))
+    expect(disk).toBe('a later save')
+    press('Replace the file')
+    await waitFor(() => expect(disk).toBe(DOC))
+  })
+
+  it('missing: a new file of that name is asked about, not a Retry that can’t work', async () => {
+    const t = new ScriptedTransport()
+    await open(t)
+    disk = 'someone’s new file'
+    act(() => t.push({ type: 'outside_save', at_ms: 6, doc: 'd', outcome: 'missing' }))
+    await waitFor(() => expect(kind()).toBe('missing'))
+    press('Save it again')
+    await waitFor(() => expect(kind()).toBe('save-refused'))
+    expect(disk).toBe('someone’s new file')
+  })
+
+  it('declined, then deleted: says so, and Save it again makes the file', async () => {
+    const t = new ScriptedTransport()
+    await open(t)
+    disk = null
+    declined(t)
+    await waitFor(() => expect(kind()).toBe('declined'))
+    press('Restore this version')
+    await waitFor(() => expect(kind()).toBe('missing'))
+    expect(disk).toBeNull()
+    press('Save it again')
+    await waitFor(() => expect(disk).toBe(DOC))
   })
 })
 
