@@ -119,7 +119,9 @@ export interface CheckedSaveOptions {
 
 export interface CheckedSave {
   saving: boolean
-  save: (text?: string) => Promise<void>
+  /** Resolves to what made it fail, for a view with a bar of its own; null:
+   *  it didn't fail (a conflict is told in `bar`). Never throws. */
+  save: (text?: string) => Promise<unknown>
   /** The bar over the editor. */
   bar: ReactNode
   /** Their version beside yours, in the editor's place, or null. */
@@ -155,14 +157,15 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
   }, [o.filePath, connection])
 
   /** `over`: write over this version (Save it again, Replace their save). */
-  const save = useCallback((given?: string, over?: Base): Promise<void> => {
+  const save = useCallback((given?: string, over?: Base): Promise<unknown> => {
     const f = file.current as File
     const shown = (): boolean => file.current === f
     const asked = live.current
     const text = given ?? asked.editedContent
-    if (asked.locked() || text === null || text === undefined) return Promise.resolve()
+    if (asked.locked() || text === null || text === undefined) return Promise.resolve(null)
     const isNew = asked.isNew(f.path)
     const gone = asked.knownDeleted()
+    let failure: unknown = null
     const write = async (): Promise<void> => {
       if (moved(f) || (shown() && live.current.locked())) return
       if (over === undefined && text === (f.base ?? '')) return
@@ -189,6 +192,7 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
         setNotice(null)
       } catch (err) {
         if (isHostSwitchedError(err)) return
+        failure = err
         console.error('[file-viewer] Save failed:', err)
         f.failures++
         if (shown()) setNotice({ kind: 'failed', reason: failureReason(err), second: f.failures > 1 })
@@ -197,7 +201,7 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
       }
     }
     f.queue = f.queue.then(write)
-    return f.queue
+    return f.queue.then(() => failure)
   }, [])
   const settled = useCallback((): Promise<Base> => {
     const f = file.current as File

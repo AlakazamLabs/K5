@@ -136,6 +136,7 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
         await saveNew(text)
         if (!mounted.current) return
         dispatch({ type: 'saved', dirty: live.current.text !== text })
+        setNotice((n) => (n?.kind === 'failed' ? null : n))
         return
       }
       const r = await writeChecked(scope, filePath, text, held ? held.disk : absentRef.current ? null : base)

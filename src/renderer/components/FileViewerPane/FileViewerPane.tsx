@@ -574,7 +574,7 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
   // ref always points at fresh closures (i.e. the latest editedContent
   // is captured when save() is called).
   useImperativeHandle(commandRef, () => ({
-    save: () => saveFile(),
+    save: () => saveFile().then(() => {}),
     discard: () => discardEdits(),
   }), [saveFile, discardEdits])
 
@@ -778,7 +778,7 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
               key={filePath}
               {...{ filePath, kind: editorKind, scope: room.scope, base: content, text: editedContent ?? content, setBase: setContent, setText: setEditedContent, cursor: cursorInfo, locked: textLock !== null, readOnly: roReason }}
               baseAbsent={readOkPathRef.current !== filePath}
-              saveNew={isNewUntitledFile(filePath, readOkPathRef.current) ? (t) => saveFile(t) : undefined}
+              saveNew={isNewUntitledFile(filePath, readOkPathRef.current) ? (t) => saveFile(t).then((why) => { if (why) throw why }) : undefined}
               notice={<>{refusedBar}{liveEnded && !liveOn && <LiveOffNotice onDismiss={() => setLiveEnded(false)} />}{rereadBar}</>}
               renderEditor={(o) => codeEditor(o, o.readOnly)}
               renderPreview={preview ? () => preview : undefined}
