@@ -698,8 +698,14 @@ describe(`the + panel on real boxes (${engine})`, () => {
           const cs = getComputedStyle(b)
           return { top: edges.includes('top'), bottom: edges.includes('bottom'), mask: cs.getPropertyValue('mask-image') || cs.getPropertyValue('-webkit-mask-image') }
         })
+      // The fade follows the list a frame after it moves; a slow machine takes
+      // longer: wait for the state (2 s at most), never a fixed time.
+      const edges = async (): Promise<boolean[]> => {
+        const f = await fade()
+        return [f.top, f.bottom]
+      }
+      await expect.poll(edges, { timeout: 2000, interval: 40 }).toEqual([false, true])
       const start = await fade()
-      expect([start.top, start.bottom], JSON.stringify(start)).toEqual([false, true])
       expect(start.mask, JSON.stringify(start)).not.toBe('none')
       // The keys go down to the last row: it is wholly inside the list, past the fade.
       for (let i = 0; i < 40; i++) await page.keyboard.press('ArrowDown')
@@ -714,10 +720,7 @@ describe(`the + panel on real boxes (${engine})`, () => {
       })
       expect(seen.rowBottom, JSON.stringify(seen)).not.toBeNull()
       expect(seen.rowBottom!, JSON.stringify(seen)).toBeLessThanOrEqual(seen.listBottom + 0.5)
-      if (seen.scrolledToEnd) {
-        const end = await fade()
-        expect([end.top, end.bottom], JSON.stringify(end)).toEqual([true, false])
-      }
+      if (seen.scrolledToEnd) await expect.poll(edges, { timeout: 2000, interval: 40 }).toEqual([true, false])
       expect(errors).toEqual([])
       await page.close()
     })
