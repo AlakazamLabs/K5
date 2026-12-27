@@ -89,7 +89,7 @@ describe('the quiet state word on a hovered or focused Sessions row', () => {
   let css: string
   beforeAll(async () => {
     const exe = process.env.CHROMIUM_PATH
-    browser = await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=800,600', '--hide-scrollbars'] })
+    browser = await chromium.launch({ chromiumSandbox: true, ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=800,600', '--hide-scrollbars'] })
     css = await appCss()
   }, 120_000)
   afterAll(async () => browser?.close())

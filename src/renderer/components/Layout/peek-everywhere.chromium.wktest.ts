@@ -160,7 +160,7 @@ describe("Home's collapsed sidebar on real boxes: no rail, the page from x 0, th
   let css: string
   beforeAll(async () => {
     const exe = process.env.CHROMIUM_PATH
-    browser = await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=1200,800', '--hide-scrollbars'] })
+    browser = await chromium.launch({ chromiumSandbox: true, ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=1200,800', '--hide-scrollbars'] })
     script = await bundle()
     css = await appCss()
   }, 120_000)

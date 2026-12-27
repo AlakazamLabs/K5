@@ -243,7 +243,7 @@ export function edgeHandleSuite(engine: 'chromium' | 'webkit'): void {
     let a: Awaited<ReturnType<typeof assets>>
     beforeAll(async () => {
       const exe = process.env.CHROMIUM_PATH
-      browser = engine === 'chromium' ? await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }) }) : await webkit.launch()
+      browser = engine === 'chromium' ? await chromium.launch({ chromiumSandbox: true, ...(exe ? { executablePath: exe } : { channel: 'chromium' }) }) : await webkit.launch()
       a = await assets()
     }, 240_000)
     afterAll(async () => browser?.close())

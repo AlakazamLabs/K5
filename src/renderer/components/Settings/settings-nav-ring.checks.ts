@@ -170,7 +170,7 @@ export function navRingSuite(engine: 'chromium' | 'webkit'): void {
       browser =
         engine === 'chromium'
           ? // Playwright hides scroll bars by default; the column's lane needs them.
-            await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }), ignoreDefaultArgs: ['--hide-scrollbars'] })
+            await chromium.launch({ chromiumSandbox: true, ...(exe ? { executablePath: exe } : { channel: 'chromium' }), ignoreDefaultArgs: ['--hide-scrollbars'] })
           : await webkit.launch()
       css = await appCss()
     }, 120_000)

@@ -149,7 +149,7 @@ describe('the group bar’s needs-you mark in a real browser', () => {
   let css: string
   beforeAll(async () => {
     const exe = process.env.CHROMIUM_PATH
-    browser = await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=600,400'] })
+    browser = await chromium.launch({ chromiumSandbox: true, ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=600,400'] })
     const b = await bundle()
     js = b.js
     css = await appCss(b.sources)

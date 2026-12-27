@@ -193,7 +193,7 @@ describe('the collapsed sidebar as pictures, on real boxes', () => {
   let css: string
   beforeAll(async () => {
     const exe = process.env.CHROMIUM_PATH
-    browser = await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=1200,800'] })
+    browser = await chromium.launch({ chromiumSandbox: true, ...(exe ? { executablePath: exe } : { channel: 'chromium' }), args: ['--window-size=1200,800'] })
     ;[script, css] = await Promise.all([bundle(), appCss()])
   }, 120_000)
   afterAll(async () => browser?.close())

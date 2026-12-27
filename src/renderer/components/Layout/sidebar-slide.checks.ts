@@ -284,7 +284,7 @@ export function sidebarSlideSuite(engine: 'chromium' | 'webkit'): void {
     let a: { script: string; css: string }
     beforeAll(async () => {
       const exe = process.env.CHROMIUM_PATH
-      browser = engine === 'chromium' ? await chromium.launch({ ...(exe ? { executablePath: exe } : { channel: 'chromium' }) }) : await webkit.launch()
+      browser = engine === 'chromium' ? await chromium.launch({ chromiumSandbox: true, ...(exe ? { executablePath: exe } : { channel: 'chromium' }) }) : await webkit.launch()
       a = await slideAssets()
     }, 240_000)
     afterAll(async () => browser?.close())
