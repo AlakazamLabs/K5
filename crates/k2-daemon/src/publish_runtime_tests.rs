@@ -1891,17 +1891,20 @@ fn a_system_process_under_a_services_number_is_not_ours() {
     }
 }
 
-/// Windows itself: a system process has a name, and we may not end it.
+/// Windows itself, with an administrator's rights or without: a system process
+/// tells its name, and one that Windows protects can't be ended by us.
 #[cfg(windows)]
 #[test]
 fn a_stop_clears_a_number_that_a_system_process_has_now() {
-    let system = k2_core::win_proc::pids_named("svchost").into_iter().find(|p| !k2_core::win_proc::may_end(*p)).expect("a svchost that isn't ours");
-    assert_eq!(k2_core::win_proc::image_name(system).as_deref(), Some("svchost.exe"));
+    use k2_core::win_proc::{image_name, may_end, pids_named};
+    let system = pids_named("svchost").into_iter().find(|p| image_name(*p).is_some()).expect("a svchost that tells its name");
+    assert!(image_name(system).is_some_and(|n| n.eq_ignore_ascii_case("svchost.exe")));
     assert!(pid_alive(system as i32));
-    let me = std::process::id();
-    assert!(k2_core::win_proc::may_end(me));
+    let protected = pids_named("csrss");
+    assert!(!protected.is_empty() && protected.iter().all(|p| !may_end(*p)), "{protected:?}");
+    assert!(may_end(std::process::id()));
     let told = k2_core::skin_door::left_alone(system, "this service from before");
-    assert!(told.contains("(svchost.exe) alone because") && !told.contains("taskkill"), "{told}");
+    assert!(told.to_ascii_lowercase().contains("(svchost.exe) alone because") && !told.contains("taskkill"), "{told}");
     let home = crate::test_support::TempHome::new();
     let dir = home.path().join("ws");
     fs::create_dir_all(&dir).unwrap();
