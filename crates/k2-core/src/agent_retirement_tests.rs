@@ -310,7 +310,11 @@ fn m1_checks_and_changes_at_once_end_as_the_database_does() {
             c.join().expect("a checker");
         }
         assert_eq!(db.retired().standing("p-b", no_read), Standing::Retired);
-        assert_eq!(db.retired().standing("p-a", no_read), Standing::Live);
+        // The other agent may be asked about for the first time here: a check
+        // of "p-b" reads nothing once a change of it is known, and on a slow
+        // machine no checker ran before the first retire.
+        assert_eq!(standing_on(&db, "p-a"), Standing::Live);
+        assert_eq!(db.retired().standing("p-a", no_read), Standing::Live, "read once, then known");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
