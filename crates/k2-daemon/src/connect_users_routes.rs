@@ -1699,7 +1699,11 @@ pub fn handle_logout_with_user(token: &str) -> (CliResponse, Option<String>) {
 /// `mustChangePassword` (K2 Cloud S1, always-present boolean) lets the
 /// client render the forced-rotation prompt — whoami stays reachable
 /// while the session is otherwise restricted. `ticketMe` is the Tickets
-/// board's "me" (`feedback_routes::my_assignee_names`).
+/// board's "me" (`feedback_routes::my_assignee_names`). `id` is the
+/// login's account id, as `GET /cli/users` gives it: made at random when it
+/// was added and never used again, so a name given to somebody new has
+/// another one. Null for the owner token, which is no login, and when it
+/// can't be read.
 pub fn handle_whoami(
     username: Option<String>,
     owner: bool,
@@ -1709,6 +1713,11 @@ pub fn handle_whoami(
         .as_deref()
         .map(connect_users::must_change_password)
         .unwrap_or(false);
+    let id = username
+        .as_deref()
+        .filter(|_| !owner)
+        .and_then(|u| connect_users::user_uuid(u).ok().flatten())
+        .filter(|id| !id.is_empty());
     // Clone permissions (prd-clone-carries-threads-and-vault-v1 §4.2):
     // the client hides "Clone to This Computer" / the Clone dialog when
     // these are false. The daemon's clone gate is the real check.
@@ -1731,6 +1740,7 @@ pub fn handle_whoami(
     CliResponse::ok_json(
         serde_json::json!({
             "username": username,
+            "id": id,
             "owner": owner,
             "role": role.as_wire(),
             "mustChangePassword": must_change,

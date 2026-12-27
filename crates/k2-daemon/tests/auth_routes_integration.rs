@@ -955,6 +955,67 @@ async fn whoami_session_reports_its_role() {
     });
 }
 
+/// `id`: the login's account id, the one the users list has. The same on a
+/// second session and after its names change; another one when the name is
+/// given to somebody new. Null for the owner token. An agent's passport and an
+/// App's pass are no identity here, as before, and nothing else of the answer
+/// changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoami_says_the_logins_own_lasting_id() {
+    let _g = lock();
+    with_temp_home(|| {
+        let d = futures_block(test_harness::start(OWNER_TOKEN));
+        let who = |token: &str| -> serde_json::Value {
+            let r = http(d.port, "GET", &format!("/cli/auth/whoami?token={token}"), None);
+            assert_eq!(r.status, 200, "{}", r.body);
+            serde_json::from_str(&r.body).expect("whoami json")
+        };
+        let first = seed_user_session("whoid", "password123", Role::Member);
+        let other = seed_user_session("whoother", "password123", Role::Member);
+        let v = who(&first);
+        let id = v["id"].as_str().unwrap_or_else(|| panic!("an id: {v}")).to_string();
+        let r = http(d.port, "GET", &format!("/cli/users?token={OWNER_TOKEN}"), None);
+        let list: serde_json::Value = serde_json::from_str(&r.body).expect("users json");
+        let row = list["users"].as_array().expect("users").iter().find(|u| u["username"] == "whoid").expect("listed").clone();
+        assert_eq!(row["id"], serde_json::json!(id), "the users list's own: {row}");
+        assert_ne!(who(&other)["id"], serde_json::json!(id));
+
+        // The same person: another session, a phone, other names.
+        assert_eq!(who(&connect_users::create_session("whoid"))["id"], serde_json::json!(id));
+        let phone = connect_users::create_device_session("whoid", connect_users::live_user_epoch("whoid").expect("live"), "phone-1", "Phone", "whoid", true).expect("a phone");
+        let on_phone = who(&phone);
+        assert_eq!((&on_phone["id"], &on_phone["username"]), (&serde_json::json!(id), &serde_json::json!("whoid")));
+        connect_users::set_names("whoid", Some("Anna"), Some("Berg")).expect("names");
+        let named = who(&first);
+        assert_eq!((&named["id"], &named["firstName"]), (&serde_json::json!(id), &serde_json::json!("Anna")));
+
+        // Somebody new under the same name.
+        connect_users::remove_user("whoid").expect("remove");
+        let again = who(&seed_user_session("whoid", "password456", Role::Member));
+        assert!(again["id"].as_str().is_some_and(|i| !i.is_empty() && i != id), "{again}");
+
+        let owner = who(OWNER_TOKEN);
+        assert!(owner.as_object().expect("object").contains_key("id") && owner["id"].is_null(), "{owner}");
+        // What clients read before is all still there.
+        for (v, what) in [(&v, "a login"), (&owner, "the owner")] {
+            for k in ["username", "owner", "role", "mustChangePassword", "voiceChatOnly", "canClone", "clonePersonalComputers", "ticketMe", "firstName", "lastName", "displayName"] {
+                assert!(v.as_object().expect("object").contains_key(k), "{what}: {k} in {v}");
+            }
+        }
+        let passport = session_token::mint_session_token(
+            &SessionId::new(),
+            "pane-who",
+            HookPrincipal { workspace_uuid: "ws-who".to_string(), agent_address: "agent-who".to_string() },
+            session_token::CredMode::ApiKey,
+            session_token::Provider::Anthropic,
+        );
+        for token in [passport.as_str(), "k2skn_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] {
+            let r = http(d.port, "GET", &format!("/cli/auth/whoami?token={token}"), None);
+            assert!((400..500).contains(&r.status) && !r.body.contains("\"id\""), "{} {}", r.status, r.body);
+        }
+    });
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // Group 8 — K2 Connect remote-files Phase 2: POST /cli/fs/upload-binary
 // ─────────────────────────────────────────────────────────────────────
