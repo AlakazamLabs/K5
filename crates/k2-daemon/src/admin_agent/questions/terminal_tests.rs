@@ -546,5 +546,6 @@ fn only_its_own_session_is_let_in() {
     assert!(o.records().is_empty());
 }
 
+#[cfg(unix)]
 #[path = "real_claude_tests.rs"]
 mod real_claude;

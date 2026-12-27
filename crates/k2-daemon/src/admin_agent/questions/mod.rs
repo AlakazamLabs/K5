@@ -23,7 +23,9 @@ use k2_core::session::SessionId;
 
 pub(crate) mod book;
 
-/// The terminal's write route, the one an admin agent types with.
+/// The terminal's write route, the one an admin agent types with (its
+/// session socket's arm).
+#[cfg(unix)]
 pub(crate) const WRITE: &str = "/cli/terminal/write";
 pub(crate) mod record;
 pub(crate) mod told;
