@@ -19,7 +19,6 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { invoke } from '@tauri-apps/api/core'
-import ContextMenu from '@/components/ContextMenu/ContextMenu'
 import { PresetsBar } from '@/components/PresetsBar/PresetsBar'
 import { AGENTS_MANIFEST, AgentsSection } from '@/components/Settings/sections/AgentsSection'
 import { scoreEntry } from '@/components/Settings/searchManifest'
@@ -29,6 +28,7 @@ import { daemonCliPost } from '@/lib/daemon-cli'
 import { primaryScope } from '@/kessel/server-scope'
 import { menuNewTab } from '@/lib/menu-new-tab'
 import { useContextMenuStore } from '@/stores/context-menu'
+import { closePlusMenu } from '@/components/PlusMenu/plus-menu-open'
 import { showLaunchBarStorageKey, usePresetsStore, type AgentPreset } from '@/stores/presets'
 import { useProjectsStore } from '@/stores/projects'
 import { useSettingsStore } from '@/stores/settings'
@@ -129,7 +129,6 @@ function renderBar(groupIndex = 0) {
   return renderInPrimaryRoom(
     <>
       <TabBar cwd="/ws" groupIndex={groupIndex} />
-      <ContextMenu />
     </>,
   )
 }
@@ -138,6 +137,39 @@ function renderBar(groupIndex = 0) {
  *  Option offer "open in sandbox". */
 function sandboxServer(): void {
   noteServerVersion(LOCAL_HOME_HOST, null, ['mobile-sim-v1', 'sandbox-microvm-v1'])
+}
+
+function plusOpen(): boolean {
+  return document.querySelector('[data-plus-menu]') !== null
+}
+
+/** A column's row labels, in order. */
+function column(id: 'agents' | 'apps'): string[] {
+  return Array.from(document.querySelectorAll(`[data-plus-column="${id}"] [data-plus-item]`)).map(
+    (el) => el.querySelector('span.truncate')?.textContent ?? '',
+  )
+}
+
+/** One row as drawn: its chord, words at the right, and tag. */
+function row(id: string): { shortcut?: string; hint?: string; badge?: string; icon?: string } | undefined {
+  const el = document.querySelector(`[data-plus-item="${id}"]`)
+  if (!el) return undefined
+  return {
+    shortcut: el.querySelector('[data-plus-shortcut]')?.textContent ?? undefined,
+    hint: el.querySelector('[data-plus-hint]')?.textContent ?? undefined,
+    badge: el.querySelector('[data-beta-tag]')?.textContent ?? undefined,
+    icon: el.getAttribute('data-plus-icon') ?? undefined,
+  }
+}
+
+function search(): HTMLInputElement {
+  const el = document.querySelector('[data-plus-menu] input') as HTMLInputElement | null
+  expect(el).toBeTruthy()
+  return el!
+}
+
+async function closePlus(): Promise<void> {
+  await act(async () => closePlusMenu())
 }
 
 async function openPlus(): Promise<HTMLButtonElement> {
@@ -161,14 +193,14 @@ describe('tab bar plus menu', () => {
       launchPreset: realLaunch,
       fetchPresets: vi.fn(async () => {}),
     })
-    useContextMenuStore.getState().close()
+    closePlusMenu()
     vi.mocked(invoke).mockClear()
   })
 
   afterEach(() => {
     __resetServerScopesForTests()
     cleanup()
-    useContextMenuStore.getState().close()
+    closePlusMenu()
     resetTabs()
     registerProjectsPathIndex(() => [])
     useProjectsStore.setState({
@@ -198,7 +230,7 @@ describe('tab bar plus menu', () => {
     expect(addSpy).not.toHaveBeenCalled()
     expect(useTabsStore.getState().tabs).toHaveLength(beforeRoot)
     expect(useTabsStore.getState().extraGroups[0].tabs).toHaveLength(beforeExtra)
-    expect(useContextMenuStore.getState().isOpen).toBe(true)
+    expect(plusOpen()).toBe(true)
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Terminal/ }))
@@ -217,19 +249,17 @@ describe('tab bar plus menu', () => {
 
     await openPlus()
     await act(async () => {
-      fireEvent.keyDown(window, { key: 'Escape' })
+      fireEvent.keyDown(search(), { key: 'Escape' })
     })
     expect(addSpy).not.toHaveBeenCalled()
-    expect(useContextMenuStore.getState().isOpen).toBe(false)
+    expect(plusOpen()).toBe(false)
 
     await openPlus()
-    const backdrop = document.querySelector('[data-context-backdrop]')
-    expect(backdrop).toBeTruthy()
     await act(async () => {
-      fireEvent.mouseDown(backdrop!)
+      fireEvent.mouseDown(document.body)
     })
     expect(addSpy).not.toHaveBeenCalled()
-    expect(useContextMenuStore.getState().isOpen).toBe(false)
+    expect(plusOpen()).toBe(false)
     expect(useTabsStore.getState().tabs).toHaveLength(1)
   })
 
@@ -240,7 +270,7 @@ describe('tab bar plus menu', () => {
 
     await openPlus()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /^New File/ }))
+      fireEvent.click(screen.getByRole('button', { name: /^File/ }))
     })
     await waitFor(() =>
       expect(useTabsStore.getState().extraGroups[0].tabs.map((t) => t.title)).toContain('Untitled'),
@@ -275,8 +305,7 @@ describe('tab bar plus menu', () => {
     await openPlus()
 
     expect(fetchPresets).toHaveBeenCalledTimes(1)
-    const items = useContextMenuStore.getState().items
-    expect(items.filter((item) => item.id.startsWith('preset:')).map((item) => item.label)).toEqual(['Claude'])
+    expect(column('agents')).toEqual(['Claude'])
   })
 
   it('a preset row launches into this bar group in strip order, and disabled rows are absent', async () => {
@@ -292,29 +321,16 @@ describe('tab bar plus menu', () => {
     renderBar(1)
     await openPlus()
 
-    const items = useContextMenuStore.getState().items
-    expect(items.map((item) => item.label)).toEqual([
-      'Terminal',
-      'New File',
-      'Browser',
-      'Design',
-      'Mobile',
-      'Changes',
-      '',
-      'Zed',
-      'Claude',
-    ])
-    expect(items.find((item) => item.label === 'Zed')?.type).toBeUndefined()
-    expect(items.some((item) => item.type === 'separator')).toBe(true)
-    expect(items.map((item) => item.label)).not.toContain('Off')
+    // Agents in their own column, apps in theirs.
+    expect(column('apps')).toEqual(['Terminal', 'File', 'Browser', 'Design', 'Mobile', 'Changes'])
+    expect(column('agents')).toEqual(['Zed', 'Claude'])
+    expect(column('agents')).not.toContain('Off')
     expect(screen.getByText('⚡')).toBeTruthy()
     const claude = screen.getByRole('button', { name: /^Claude/ })
     expect(claude.querySelector('svg')).toBeTruthy()
 
     const enabled = usePresetsStore.getState().presets.filter((p) => p.enabled)
-    expect(items.filter((item) => item.id.startsWith('preset:')).map((item) => item.label)).toEqual(
-      enabled.map((p) => p.label),
-    )
+    expect(column('agents')).toEqual(enabled.map((p) => p.label))
 
     await act(async () => {
       fireEvent.click(claude)
@@ -330,19 +346,20 @@ describe('tab bar plus menu', () => {
     seedTabs(0, 1)
     renderBar(0)
     await openPlus()
-    expect(useContextMenuStore.getState().items.map((i) => i.label)).not.toContain('Board')
-    await act(async () => useContextMenuStore.getState().close())
+    expect(column('apps')).not.toContain('Board')
+    await closePlus()
 
     noteServerVersion(LOCAL_HOME_HOST, null, ['mobile-sim-v1', 'board-file-v1'])
     await openPlus()
-    const items = useContextMenuStore.getState().items
-    expect(items.map((i) => i.label)).toEqual(['Terminal', 'New File', 'Browser', 'Design', 'Board', 'Mobile', 'Changes'])
-    expect(items.find((i) => i.id === 'board')?.badge).toBe('Beta')
+    expect(column('apps')).toEqual(['Terminal', 'File', 'Browser', 'Design', 'Board', 'Mobile', 'Changes'])
+    expect(row('board')?.badge).toBe('Beta')
     // Its own icon, never Design's palette.
-    const iconOf = (id: string): unknown => (items.find((i) => i.id === id)?.icon as { type?: unknown } | undefined)?.type
-    expect(iconOf('board')).toBe(FEATURE_ICONS.board)
-    expect(iconOf('design')).toBe(FEATURE_ICONS.design)
-    expect(iconOf('board')).not.toBe(iconOf('design'))
+    expect(row('board')?.icon).toBe('board')
+    expect(row('design')?.icon).toBe('design')
+    const svgOf = (id: string): string => document.querySelector(`[data-plus-item="${id}"] svg`)?.outerHTML ?? ''
+    expect(svgOf('board')).not.toBe('')
+    expect(svgOf('board')).not.toBe(svgOf('design'))
+    expect(FEATURE_ICONS.board).not.toBe(FEATURE_ICONS.design)
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Board/ }))
     })
@@ -362,14 +379,13 @@ describe('tab bar plus menu', () => {
     seedTabs(0, 1)
     renderBar(0)
     await openPlus()
-    expect(useContextMenuStore.getState().items.map((i) => i.id)).not.toContain('desktop')
-    await act(async () => useContextMenuStore.getState().close())
+    expect(row('desktop')).toBeUndefined()
+    await closePlus()
 
     noteServerVersion(LOCAL_HOME_HOST, null, ['mobile-sim-v1', 'remote-desktop-v1'])
     await openPlus()
-    const items = useContextMenuStore.getState().items
-    expect(items.map((i) => i.label)).toEqual(['Terminal', 'New File', 'Browser', 'Design', 'Mobile', 'Desktop', 'Changes'])
-    expect(items.find((i) => i.id === 'desktop')?.badge).toBe('Beta')
+    expect(column('apps')).toEqual(['Terminal', 'File', 'Browser', 'Design', 'Mobile', 'Desktop', 'Changes'])
+    expect(row('desktop')?.badge).toBe('Beta')
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Desktop/ }))
     })
@@ -399,14 +415,14 @@ describe('tab bar plus menu', () => {
     noteServerVersion(LOCAL_HOME_HOST, null, ['board-file-v1'])
     await openPlus()
     await waitFor(() => expect(get.mock.calls.some((c) => c[1] === 'git/info')).toBe(true))
-    expect(useContextMenuStore.getState().items.map((i) => i.label)).toContain('Board')
-    await act(async () => useContextMenuStore.getState().close())
+    expect(column('apps')).toContain('Board')
+    await closePlus()
     get.mockClear()
     await openPlus()
     await waitFor(() => expect(get.mock.calls.some((c) => c[1] === 'git/info')).toBe(true))
     await act(async () => {})
-    expect(useContextMenuStore.getState().isOpen).toBe(true)
-    expect(useContextMenuStore.getState().items.map((i) => i.label)).toContain('Board')
+    expect(plusOpen()).toBe(true)
+    expect(column('apps')).toContain('Board')
     get.mockRestore()
   })
 
@@ -426,17 +442,16 @@ describe('tab bar plus menu', () => {
     post.mockRestore()
   })
 
-  it('omits the separator when no preset is enabled', async () => {
+  it('has no Agents column when no preset is enabled', async () => {
     usePresetsStore.setState({
       presets: [preset({ id: 'off', label: 'Off', enabled: 0 })],
     })
     seedTabs(0, 1)
     renderBar(0)
     await openPlus()
-    const items = useContextMenuStore.getState().items
-    expect(items.map((item) => item.label)).toEqual(['Terminal', 'New File', 'Browser', 'Design', 'Mobile', 'Changes'])
-    expect(items.some((item) => item.type === 'separator')).toBe(false)
-    expect(items.find((item) => item.id === 'browser')?.icon).toBeTruthy()
+    expect(column('apps')).toEqual(['Terminal', 'File', 'Browser', 'Design', 'Mobile', 'Changes'])
+    expect(document.querySelector('[data-plus-column="agents"]')).toBeNull()
+    expect(document.querySelector('[data-plus-item="browser"] svg')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Off' })).toBeNull()
   })
 
@@ -448,7 +463,7 @@ describe('tab bar plus menu', () => {
     expect(add.title).not.toMatch(/cmd\+t/i)
     expect(add.title).not.toContain('⌘T')
     await openPlus()
-    const symbols = document.querySelectorAll('[data-context-menu] .key-symbol')
+    const symbols = document.querySelectorAll('[data-plus-menu] .key-symbol')
     expect(symbols[0]?.textContent).toBe('⌘')
     expect(symbols[0]?.parentElement?.textContent).toBe('⌘T')
     expect(symbols[1]?.textContent).toBe('⌘')
@@ -461,10 +476,9 @@ describe('tab bar plus menu', () => {
       seedTabs(0, 1)
       renderBar(0)
       await openPlus()
-      const items = useContextMenuStore.getState().items
-      expect(items.find((item) => item.id === 'terminal')?.shortcut).toBe('Super+T')
-      expect(items.find((item) => item.id === 'new-file')?.shortcut).toBe('Super+N')
-      expect(document.querySelector('[data-context-menu]')?.textContent).not.toMatch(/[⌘⇧]/)
+      expect(row('terminal')?.shortcut).toBe('Super+T')
+      expect(row('new-file')?.shortcut).toBe('Super+N')
+      expect(document.querySelector('[data-plus-menu]')?.textContent).not.toMatch(/[⌘⇧]/)
     } finally {
       setPlatform('MacIntel')
     }
@@ -492,12 +506,13 @@ describe('tab bar plus menu', () => {
     seedTabs(0, 1)
     renderBar(0)
     await openPlus()
-    const items = useContextMenuStore.getState().items
-    expect(items.find((item) => item.label === 'Claude')?.shortcut).toBeUndefined()
-    expect(items.find((item) => item.label === 'Codex')?.shortcut).toBe('⇧⌘T')
-    const shift = document.querySelector('[data-context-menu] .key-symbol')
+    expect(row('preset:claude')?.shortcut).toBeUndefined()
+    expect(row('preset:codex')?.shortcut).toBe('⇧⌘T')
+    // The default agent is the one marked when the panel opens.
+    expect(document.querySelector('[data-plus-item="preset:codex"]')?.hasAttribute('data-highlighted')).toBe(true)
+    const shift = document.querySelector('[data-plus-menu] .key-symbol')
     expect(
-      Array.from(document.querySelectorAll('[data-context-menu] .key-symbol')).some(
+      Array.from(document.querySelectorAll('[data-plus-menu] .key-symbol')).some(
         (node) => node.textContent === '⇧' && node.parentElement?.textContent === '⇧⌘T',
       ),
     ).toBe(true)
@@ -588,12 +603,12 @@ describe('tab bar plus menu', () => {
 
     fireEvent.keyDown(window, { key: 't', metaKey: true })
     expect(addTab).toHaveBeenCalledWith('/ws')
-    expect(useContextMenuStore.getState().isOpen).toBe(false)
+    expect(plusOpen()).toBe(false)
 
     fireEvent.keyDown(window, { key: 'T', metaKey: true, shiftKey: true })
     expect(launch).toHaveBeenCalledWith(useTabsStore, 'claude', '/ws', 'tab')
     expect(launch.mock.calls[0]).toHaveLength(4)
-    expect(useContextMenuStore.getState().isOpen).toBe(false)
+    expect(plusOpen()).toBe(false)
   })
 
   it('menu:new-tab calls addTab and does not open the menu', () => {
@@ -603,7 +618,7 @@ describe('tab bar plus menu', () => {
     renderInPrimaryRoom(<></>)
     menuNewTab()
     expect(addTab).toHaveBeenCalledWith('~')
-    expect(useContextMenuStore.getState().isOpen).toBe(false)
+    expect(plusOpen()).toBe(false)
     const app = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), '../../App.tsx'),
       'utf8',
@@ -656,10 +671,8 @@ describe('tab bar plus menu', () => {
     })
   }
 
-  it('replaceItems swaps rows without closing the menu', async () => {
-    seedTabs(0, 1)
-    renderBar(0)
-    await openPlus()
+  it('replaceItems swaps rows without closing the menu (the shared menu, used by other menus)', async () => {
+    void useContextMenuStore.getState().show(0, 0, [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }])
     const onSelect = useContextMenuStore.getState().onSelect
     const focused = useContextMenuStore.getState().focusedIndex
     useContextMenuStore.getState().replaceItems([{ id: 'only', label: 'Only' }])
@@ -675,29 +688,27 @@ describe('tab bar plus menu', () => {
     llmPresets()
     renderBar(0)
     await openHeld(false)
-    expect(useContextMenuStore.getState().isOpen).toBe(true)
+    expect(plusOpen()).toBe(true)
     expect(screen.queryByText('open in sandbox')).toBeNull()
 
-    const before = useContextMenuStore.getState().items.length
+    const before = document.querySelectorAll('[data-plus-item]').length
     await act(async () => {
       fireEvent.keyDown(window, { key: 'Alt' })
       fireEvent.keyDown(window, { key: 'Alt' })
     })
-    expect(useContextMenuStore.getState().isOpen).toBe(true)
-    expect(useContextMenuStore.getState().items).toHaveLength(before)
+    expect(plusOpen()).toBe(true)
+    expect(document.querySelectorAll('[data-plus-item]')).toHaveLength(before)
     expect(screen.getAllByText('open in sandbox')).toHaveLength(2)
     expect(screen.getAllByText('Beta')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: 'Off' })).toBeNull()
-    const held = useContextMenuStore.getState().items
     for (const id of ['terminal', 'new-file', 'browser']) {
-      const row = held.find((item) => item.id === id)
-      expect(row?.hint).toBeUndefined()
-      expect(row?.badge).toBeUndefined()
+      expect(row(id)?.hint).toBeUndefined()
+      expect(row(id)?.badge).toBeUndefined()
     }
-    expect(held.find((item) => item.id === 'terminal')?.shortcut).toBe('⌘T')
-    expect(held.find((item) => item.id === 'new-file')?.shortcut).toBe('⌘N')
-    const claude = held.find((item) => item.id === 'preset:claude')
-    const codex = held.find((item) => item.id === 'preset:codex')
+    expect(row('terminal')?.shortcut).toBe('⌘T')
+    expect(row('new-file')?.shortcut).toBe('⌘N')
+    const claude = row('preset:claude')
+    const codex = row('preset:codex')
     expect(claude?.hint).toBe('open in sandbox')
     expect(claude?.badge).toBe('Beta')
     expect(claude?.shortcut).toBeUndefined()
@@ -708,13 +719,12 @@ describe('tab bar plus menu', () => {
     await act(async () => {
       fireEvent.keyUp(window, { key: 'Alt' })
     })
-    expect(useContextMenuStore.getState().isOpen).toBe(true)
+    expect(plusOpen()).toBe(true)
     expect(screen.queryByText('open in sandbox')).toBeNull()
     expect(screen.queryByText('Beta')).toBeNull()
-    const restored = useContextMenuStore.getState().items
-    expect(restored.find((item) => item.id === 'preset:claude')?.shortcut).toBe('⇧⌘T')
-    expect(restored.find((item) => item.id === 'preset:codex')?.shortcut).toBeUndefined()
-    expect(restored.find((item) => item.id === 'terminal')?.shortcut).toBe('⌘T')
+    expect(row('preset:claude')?.shortcut).toBe('⇧⌘T')
+    expect(row('preset:codex')?.shortcut).toBeUndefined()
+    expect(row('terminal')?.shortcut).toBe('⌘T')
   })
 
   it('opening with Option already held starts in that picture, and blur clears only the hint', async () => {
@@ -723,16 +733,16 @@ describe('tab bar plus menu', () => {
     llmPresets()
     renderBar(0)
     await openHeld(true)
-    expect(useContextMenuStore.getState().isOpen).toBe(true)
+    expect(plusOpen()).toBe(true)
     expect(screen.getAllByText('open in sandbox')).toHaveLength(2)
     expect(screen.getAllByText('Beta')).toHaveLength(2)
 
     await act(async () => {
       window.dispatchEvent(new Event('blur'))
     })
-    expect(useContextMenuStore.getState().isOpen).toBe(true)
+    expect(plusOpen()).toBe(true)
     expect(screen.queryByText('open in sandbox')).toBeNull()
-    expect(useContextMenuStore.getState().items.find((item) => item.id === 'preset:claude')?.shortcut).toBe('⇧⌘T')
+    expect(row('preset:claude')?.shortcut).toBe('⇧⌘T')
   })
 
   it('a server that can not sandbox: Option shows no sandbox hint and an Option-click launches normally', async () => {

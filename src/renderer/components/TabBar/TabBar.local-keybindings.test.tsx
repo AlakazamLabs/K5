@@ -39,11 +39,10 @@ if (typeof Element !== 'undefined' && typeof Element.prototype.scrollIntoView !=
   Element.prototype.scrollIntoView = () => {}
 }
 
-import ContextMenu from '@/components/ContextMenu/ContextMenu'
 import { TabBar } from '@/components/TabBar/TabBar'
 import { useTerminalShortcuts } from '@/hooks/useTerminalShortcuts'
 import { __resetServerScopesForTests, noteServerVersion } from '@/kessel/server-scope'
-import { useContextMenuStore } from '@/stores/context-menu'
+import { closePlusMenu } from '@/components/PlusMenu/plus-menu-open'
 import { __resetGitChangesForTests } from '@/stores/git-changes'
 import { usePresetsStore } from '@/stores/presets'
 import { primaryRoom } from '@/stores/room'
@@ -70,7 +69,6 @@ function renderBar(): void {
   renderInPrimaryRoom(
     <>
       <TabBar cwd="/w/docs" groupIndex={0} />
-      <ContextMenu />
       <Shortcuts />
     </>,
   )
@@ -87,7 +85,19 @@ async function openPlus(): Promise<void> {
   })
 }
 
-const mobileChord = (): string | undefined => useContextMenuStore.getState().items.find((i) => i.id === 'mobile')?.shortcut
+/** The + panel's Apps rows, in order. */
+function plusIds(): string[] {
+  return Array.from(document.querySelectorAll('[data-plus-column="apps"] [data-plus-item]')).map((el) => el.getAttribute('data-plus-item') ?? '')
+}
+
+/** One + panel row as drawn: its name and chord. */
+function plusRow(id: string): { label: string; shortcut?: string } | undefined {
+  const el = document.querySelector(`[data-plus-item="${id}"]`)
+  if (!el) return undefined
+  return { label: el.querySelector('span.truncate')?.textContent ?? '', shortcut: el.querySelector('[data-plus-shortcut]')?.textContent ?? undefined }
+}
+
+const mobileChord = (): string | undefined => plusRow('mobile')?.shortcut
 
 function mobileTabs(): Tab[] {
   return useTabsStore.getState().tabs.filter((t) => Array.from(t.paneGroups.values()).some((pg) => pg.items.some((i) => i.type === 'mobile')))
@@ -101,7 +111,7 @@ beforeEach(() => {
   resetTabs()
   usePresetsStore.setState({ presets: [], fetchPresets: vi.fn(async () => {}) })
   useSettingsStore.setState({ keybindings: {} })
-  useContextMenuStore.getState().close()
+  act(() => closePlusMenu())
   noteServerVersion('local', '0.46.6', ['mobile-sim-v1'])
 })
 
@@ -113,7 +123,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  useContextMenuStore.getState().close()
+  act(() => closePlusMenu())
   resetTabs()
   usePresetsStore.setState({ presets: [], fetchPresets: realFetch })
   setLocalFlag(PROFILE_PANEL_FLAG, false, true)
@@ -132,7 +142,7 @@ describe('the tab bar reads the bindings in force', () => {
     renderBar()
     await openPlus()
     expect(mobileChord()).toBe('⌘⌥M')
-    useContextMenuStore.getState().close()
+    act(() => closePlusMenu())
     act(() => {
       fireEvent.keyDown(window, { key: 'M', code: 'KeyM', metaKey: true, ctrlKey: true })
     })
@@ -151,7 +161,7 @@ describe('the tab bar reads the bindings in force', () => {
     renderBar()
     await openPlus()
     expect(mobileChord()).toBe(formatKeyCombo('Meta+Ctrl+M', true))
-    useContextMenuStore.getState().close()
+    act(() => closePlusMenu())
     act(() => {
       fireEvent.keyDown(window, { key: 'M', code: 'KeyM', metaKey: true, altKey: true })
     })

@@ -2,12 +2,8 @@ import { useCallback, useState, useRef, useEffect, useLayoutEffect, useMemo, typ
 import type { BrowserItemData, Tab, TerminalItemData } from '@/stores/tabs'
 import { useRoom, useRoomProjects, useRoomTabs } from '@/components/Room/RoomContext'
 import { workingAgentsInTab } from '@/lib/room-close-guard'
-import { reportedSupports, scopeMayWrite } from '@/kessel/server-scope'
-import { roomActiveProject, roomProjectForCwd, type Room } from '@/stores/room'
-import { readProjectDefaultAgent, resolveAgentPreset } from '@/lib/agent-resolve'
-import { usePresetsStore, type AgentPreset } from '@/stores/presets'
+import { roomProjectForCwd, type Room } from '@/stores/room'
 import { useSettingsStore } from '@/stores/settings'
-import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
 import { useStore } from 'zustand'
 import { perfCount } from '@/lib/perf/perf-count'
 import type { ActiveAgent } from '@/stores/active-agents'
@@ -42,7 +38,6 @@ import {
 import { errorText, useLlmAccountsStore, type LlmAccountsDoc } from '@/stores/llm-accounts'
 import { useSessionsStrip, useStripReorder } from '@/components/SessionsPane/useSessionsInThread'
 import { BrowserTabGlyph } from '@/components/TabBar/BrowserTabGlyph'
-import { cachedChangesMenuState, probeChangesMenuState, type ChangesMenuState } from '@/stores/git-changes'
 import { PinnedTabMark } from '@/components/TabBar/TabPin'
 import { TabUnsavedDot } from '@/components/TabBar/TabUnsavedDot'
 import { clampTabDropIndex, isPinnedFeatureTab, isPinnedMobileTab, isPinnedTab } from '@/lib/pinned-tabs'
@@ -54,135 +49,23 @@ import { writePinnedTab } from '@/components/Settings/pinned-tab-settings'
 import { openTabsSettings } from '@/components/Settings/open-tabs-settings'
 import { patchWindowProjects } from '@/components/Settings/PinnedTabSettingRows'
 import { useToastStore } from '@/stores/toast'
-import { isWebClient } from '@/lib/is-web'
-import { isRemoteMacTmpPath } from '@/lib/remote-mac-tmp'
 import { askBeforeBoardFileLoss, unsavedBoardSessionsInTab } from '@/lib/board-file/board-file-tabs'
-import { metaChordLabel } from '@/lib/shortcut-label'
-import { effectiveKeybinding } from '@shared/hotkeys'
-import { isMacPlatform } from '@/lib/desktop-chrome'
 import DrawerTabBarToggle from '@/components/Layout/DrawerTabBarToggle'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { useRoomTabBarDrawerToggle } from '@/components/Layout/drawer-toggles'
 import { useTip } from '@/lib/tip'
 import { showTitleIfCutOff } from '@/lib/cut-off-title'
 import { HeldDocsButton } from '@/components/TabBar/HeldDocsButton'
+import { usePlusMenu } from '@/components/PlusMenu/usePlusMenu'
 
 interface TabBarProps {
   cwd: string
   groupIndex?: number
 }
 
-function presetMenuIcon(preset: AgentPreset): ReactNode {
-  if (preset.icon) {
-    return <span style={{ fontSize: 14, lineHeight: 1 }}>{preset.icon}</span>
-  }
-  return <AgentIcon agent={preset.label} size={14} />
-}
-
 // Stable fallback for a group index that's gone: a fresh `[]` from the
 // selector would loop useSyncExternalStore (React #185).
 const NO_TABS: readonly Tab[] = []
-
-const CHANGES_MENU_TOOLTIP: Record<Exclude<ChangesMenuState, 'changes'>, string> = {
-  checking: 'Checking…',
-  clean: 'No changes to review',
-  'not-repo': 'Not a git repository. Click to open Changes and initialize one.',
-  'not-repo-legacy': 'Not a git repository',
-  'no-git': 'Git is not available on this server',
-  error: 'Could not check for changes',
-}
-
-/** The + menu's Changes row. Always listed, in one place, so the menu never
- *  grows or shifts when the async `git/info` answer lands: greyed with a
- *  tooltip until there is something to review, then active in place. */
-export function changesMenuItem(state: ChangesMenuState): ContextMenuItemDef {
-  const item: ContextMenuItemDef = { id: 'changes', label: 'Changes', icon: <FEATURE_ICONS.changes /> }
-  if (state === 'changes') return item
-  item.tooltip = CHANGES_MENU_TOOLTIP[state]
-  // Not a repo yet (C5): greyed, but a click still opens the tab, whose
-  // empty state offers Initialize repository.
-  if (state === 'not-repo') item.muted = true
-  else item.enabled = false
-  return item
-}
-
-/** Terminal, New File, Browser, Design (always; D-A5 — "Show the Design
- *  tab" only pins one since 2026-10-29), Mobile (while the server can run a
- *  device; prd-mobile-dev-v1 M-A7, M-A13), Changes (always; greyed until
- *  there are changes), then enabled presets in store order. No separator
- *  when none are enabled. */
-export function buildPlusMenuItems(
-  presets: AgentPreset[],
-  defaultPresetId: string | null,
-  sandboxHint: boolean,
-  changes: ChangesMenuState = 'checking',
-  mobile = false,
-  board = false,
-  desktop = false,
-): ContextMenuItemDef[] {
-  const enabled = presets.filter((p) => p.enabled !== 0)
-  const items: ContextMenuItemDef[] = [
-    { id: 'terminal', label: 'Terminal', shortcut: metaChordLabel('Meta+T') ?? undefined },
-    { id: 'new-file', label: 'New File', shortcut: metaChordLabel('Meta+N') ?? undefined },
-    { id: 'browser', label: 'Browser', icon: <FEATURE_ICONS.browser className="w-3.5 h-3.5" /> },
-  ]
-  items.push({ id: 'design', label: 'Design', icon: <FEATURE_ICONS.design size={14} /> })
-  // prd-board-tab-v1 BT-1: a new `.k5board` in this bar's folder, while the server lists the feature.
-  if (board) items.push({ id: 'board', label: 'Board', badge: 'Beta', icon: <FEATURE_ICONS.board size={14} /> })
-  if (mobile) {
-    const combo = effectiveKeybinding(useSettingsStore.getState().keybindings, 'openMobile', isMacPlatform())
-    items.push({
-      id: 'mobile',
-      label: 'Mobile',
-      icon: <FEATURE_ICONS.mobile size={14} />,
-      shortcut: (combo && metaChordLabel(combo)) || undefined,
-    })
-  }
-  // prd-remote-desktop-tab-v1 §8: this server machine's screen, while the
-  // server lists `remote-desktop-v1` (an older daemon has no routes).
-  if (desktop) items.push({ id: 'desktop', label: 'Desktop', badge: 'Beta', icon: <MonitorIcon size={14} /> })
-  items.push(changesMenuItem(changes))
-  if (enabled.length === 0) return items
-  items.push({ id: 'plus-presets-sep', label: '', type: 'separator' })
-  for (const preset of enabled) {
-    items.push({
-      id: `preset:${preset.id}`,
-      label: preset.label,
-      icon: presetMenuIcon(preset),
-      shortcut: sandboxHint || preset.id !== defaultPresetId ? undefined : metaChordLabel('Shift+Meta+T') ?? undefined,
-      hint: sandboxHint ? 'open in sandbox' : undefined,
-      badge: sandboxHint ? 'Beta' : undefined,
-    })
-  }
-  return items
-}
-
-async function openPresetInSandbox(
-  room: Room,
-  presetId: string,
-  projectPath: string,
-  groupIndex: number,
-): Promise<void> {
-  try {
-    const resp = await daemonCliPost<{ sessionId?: string; agentName?: string }>(room.scope, 'sandbox/open', {
-      project_path: projectPath,
-      preset_id: presetId,
-    })
-    if (!resp?.sessionId || !resp.agentName) {
-      useToastStore.getState().addToast('Sandbox did not return a session', 'error')
-      return
-    }
-    room.tabs.room.placeClickedSandboxTab({
-      groupIndex,
-      cwd: projectPath,
-      sessionId: resp.sessionId,
-      agentName: resp.agentName,
-    })
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    useToastStore.getState().addToast(message, 'error')
-  }
-}
 
 /** The agent chat in a tab that can have its own token (its first agent
  *  PTY pane on a harness with tokens), or null for shells and others. */
@@ -220,19 +103,6 @@ async function llmDocForRoom(room: Room): Promise<LlmAccountsDoc | null> {
   }
   await store.load(room.scope)
   return useLlmAccountsStore.getState().entries[room.scope.id]?.doc ?? null
-}
-
-/** Same resolution as ⌘⇧T: this folder's workspace default, then the global default, then the first enabled preset.
- *  The folder is looked up in THIS room's project list only (MS3). */
-function defaultPresetIdForCwd(room: Room, cwd: string, presets: AgentPreset[]): string | null {
-  const project = roomProjectForCwd(room, cwd) ?? roomActiveProject(room)
-  return (
-    resolveAgentPreset(
-      presets,
-      useSettingsStore.getState().defaultAgent,
-      readProjectDefaultAgent(project),
-    )?.id ?? null
-  )
 }
 
 export function TabBar({ cwd, groupIndex = 0 }: TabBarProps): React.JSX.Element {
@@ -450,164 +320,8 @@ export function TabBar({ cwd, groupIndex = 0 }: TabBarProps): React.JSX.Element 
     return ids
   }, [heartbeatActiveEntries])
 
-  // Close over this bar's column when the menu opens. Do not read activeGroupIndex later.
-  const openPlusMenu = useCallback(async (e: React.MouseEvent<HTMLButtonElement>) => {
-    const group = groupIndex
-    const barCwd = cwd
-    const rect = e.currentTarget.getBoundingClientRect()
-    const altAtClick = e.altKey
-    // The agent list is loaded by the launch bar; with the bar hidden (a
-    // fresh install) nothing has loaded it yet, and the
-    // menu would show no agents. Load it here first.
-    if (!usePresetsStore.getState().presetsLoaded) await usePresetsStore.getState().fetchPresets()
-    const presets = usePresetsStore.getState().presets
-    const defaultId = defaultPresetIdForCwd(room, barCwd, presets)
-    // Home M5: open in sandbox takes the owner daemon token on the server
-    // (`sandbox/open`), so a Home room on another server never offers it.
-    // And only a server that says it can sandbox offers it (0.46.17).
-    const canSandbox = scopeMayWrite(room.scope, 'sandbox/open') && room.scope.serverSupports('sandbox-microvm-v1')
-    // Mobile shows only when the room's server can run a device (M-A13):
-    // a box with no lane never shows a dead tab.
-    const mobile = room.scope.serverSupports('mobile-sim-v1')
-    // Desktop shows only when the room's server has the routes.
-    const desktop = room.scope.serverSupports('remote-desktop-v1')
-    // The Board row: a server that lists the feature (never a guess while its list isn't known: the feature is dark
-    // behind `board_file_preview`), where this login may create, and not the web client (no frame there).
-    const board = !isWebClient() && reportedSupports(room.scope.hostKey, 'board-file-v1') && scopeMayWrite(room.scope, 'board/file/create')
-    // Snapshot Option. selectItem resolves an id only, so the click and Enter
-    // that call it have to record altKey before that promise continues.
-    let optionHeld = altAtClick
-    let shown = optionHeld
-    // Changes is always listed (no pop-in); it is greyed until the bar's
-    // folder has changes. Paint from the last answer at once ('checking'
-    // on the first open), then ask `git/info` on the room's server and
-    // repaint in place if it moved.
-    let changesState: ChangesMenuState = cachedChangesMenuState(room.scope, barCwd) ?? 'checking'
-    let shownChanges = changesState
-    let stopped = false
-    const paint = (): void => {
-      if (stopped || !useContextMenuStore.getState().isOpen) return
-      if (shown === optionHeld && shownChanges === changesState) return
-      shown = optionHeld
-      shownChanges = changesState
-      useContextMenuStore.getState().replaceItems(
-        buildPlusMenuItems(presets, defaultId, optionHeld && canSandbox, changesState, mobile, board, desktop),
-      )
-    }
-    probeChangesMenuState(room.scope, barCwd).then(
-      (state) => {
-        changesState = state
-        paint()
-      },
-      (err: unknown) => {
-        console.warn('[tab-bar] git/info for the + menu failed', err)
-        // Keep a cached answer if there is one; else stop saying "Checking…".
-        if (changesState === 'checking') changesState = 'error'
-        paint()
-      },
-    )
-    const onKeyDown = (ev: KeyboardEvent): void => {
-      if (ev.key === 'Alt') {
-        optionHeld = true
-        paint()
-        return
-      }
-      if (ev.key === 'Enter') {
-        optionHeld = ev.altKey
-        return
-      }
-      if (ev.altKey !== optionHeld) {
-        optionHeld = ev.altKey
-        paint()
-      }
-    }
-    const onKeyUp = (ev: KeyboardEvent): void => {
-      if (ev.key !== 'Alt') return
-      optionHeld = false
-      paint()
-    }
-    const onClick = (ev: MouseEvent): void => {
-      optionHeld = ev.altKey
-    }
-    const onBlur = (): void => {
-      optionHeld = false
-      paint()
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    window.addEventListener('keyup', onKeyUp, true)
-    window.addEventListener('click', onClick, true)
-    window.addEventListener('blur', onBlur)
-    const stop = (): void => {
-      stopped = true
-      window.removeEventListener('keydown', onKeyDown, true)
-      window.removeEventListener('keyup', onKeyUp, true)
-      window.removeEventListener('click', onClick, true)
-      window.removeEventListener('blur', onBlur)
-    }
-    try {
-      const items = buildPlusMenuItems(presets, defaultId, optionHeld && canSandbox, changesState, mobile, board, desktop)
-      const picked = await useContextMenuStore.getState().show(rect.left, rect.bottom, items)
-      if (!picked) return
-      if (picked === 'terminal') {
-        room.tabs.getState().addTabToGroup(group, barCwd)
-        return
-      }
-      if (picked === 'new-file') {
-        room.tabs.getState().openUntitledDocument(barCwd, group)
-        return
-      }
-      if (picked === 'browser') {
-        room.tabs.getState().openUrlInNewTab('', group)
-        return
-      }
-      if (picked === 'design') {
-        // Always a new Design tab (DD3: many are allowed).
-        room.tabs.getState().openDesignTab(group)
-        return
-      }
-      if (picked === 'board') {
-        // The daemon names it (Untitled.k5board, Untitled-2.k5board, …) by a disk check, and the first bytes on disk
-        // are a whole file; the name comes back. A refused create opens no tab, so there's nothing to lose.
-        if (room.scope.isRemote && isRemoteMacTmpPath(barCwd)) {
-          useToastStore.getState().addToast(`Couldn’t make a board in ${barCwd}: that’s a temporary folder on this computer, not on the server.`, 'error')
-          return
-        }
-        try {
-          const made = await daemonCliPost<{ path: string; name: string }>(room.scope, 'board/file/create', { dir: barCwd })
-          room.tabs.getState().setActiveGroup(group)
-          room.tabs.getState().openFileAsTab(made.path)
-        } catch (err) {
-          useToastStore.getState().addToast(`Couldn’t make a board in ${barCwd}: ${err instanceof Error ? err.message : String(err)}`, 'error')
-        }
-        return
-      }
-      if (picked === 'mobile') {
-        // One device per workspace: focus its Mobile tab, or open one.
-        room.tabs.getState().openMobileTab(group)
-        return
-      }
-      if (picked === 'desktop') {
-        // A new Desktop tab every time (prd-linux-virtual-desktop-v1 §6):
-        // its pane picks the first desktop it shows.
-        room.tabs.getState().openDesktopTab(group)
-        return
-      }
-      if (picked === 'changes') {
-        room.tabs.getState().openChangesTab(barCwd, group)
-        return
-      }
-      if (picked.startsWith('preset:')) {
-        const id = picked.slice('preset:'.length)
-        if (optionHeld && canSandbox) {
-          await openPresetInSandbox(room, id, barCwd, group)
-          return
-        }
-        usePresetsStore.getState().launchPreset(room.tabs, id, barCwd, 'tab', group)
-      }
-    } finally {
-      stop()
-    }
-  }, [room, groupIndex, cwd])
+  // The + panel. Its picks open in this bar's column, read when it opens.
+  const plusMenu = usePlusMenu({ room, target: () => ({ group: groupIndex, cwd }) })
 
   const [pendingClose, setPendingClose] = useState<{ tabId: string; agents: ActiveAgent[] } | null>(null)
 
@@ -1467,13 +1181,14 @@ export function TabBar({ cwd, groupIndex = 0 }: TabBarProps): React.JSX.Element 
         // The workspace tour rings the first column's +.
         data-tour={groupIndex === 0 ? 'tab-add' : undefined}
         data-tabs-overflow={tabsOverflow ? 'true' : 'false'}
-        aria-haspopup="menu"
+        aria-haspopup="dialog"
+        aria-expanded={plusMenu.isOpen}
         // The side lines are always there (border-box, so no width change);
         // only their colour switches on while the tabs overflow.
         className={`flex h-full w-9 flex-shrink-0 items-center justify-center border-x text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-secondary)] ${
           tabsOverflow ? 'border-[var(--color-border)]' : 'border-transparent'
         }`}
-        onClick={(e) => { void openPlusMenu(e) }}
+        onClick={(e) => { void plusMenu.toggle(e) }}
         aria-label="New tab"
         title={tip('New tab')}
       >
@@ -1489,6 +1204,7 @@ export function TabBar({ cwd, groupIndex = 0 }: TabBarProps): React.JSX.Element 
           <line x1="1" y1="6" x2="11" y2="6" />
         </svg>
       </button>}
+      {plusMenu.panel}
 
       {/* Spare width sits between + and split, not between the last tab and +. */}
       <div className="min-w-0 flex-1" data-tab-bar-spacer="" />

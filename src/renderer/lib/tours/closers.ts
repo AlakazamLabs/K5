@@ -5,11 +5,17 @@
 
 import { useContextMenuStore } from '@/stores/context-menu'
 import { useServerSwitcherStore } from '@/stores/server-switcher'
+import { closePlusMenu } from '@/components/PlusMenu/plus-menu-open'
 
-/** The shared ContextMenu (the view menu, the + menu). */
+/** The shared ContextMenu (the view menu). */
 export function closeTourContextMenu(): void {
   const s = useContextMenuStore.getState()
   if (s.isOpen) s.close()
+}
+
+/** The tab bar's + panel. */
+export function closeTourPlusMenu(): void {
+  closePlusMenu()
 }
 
 /** The server switcher's list. */

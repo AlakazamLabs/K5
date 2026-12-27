@@ -46,7 +46,6 @@ vi.mock('@/components/ChatHistory/ChatHistory', () => ({ default: () => null }))
 vi.mock('@/components/WorkspacePanel/WorkspacePanel', () => ({ default: () => null }))
 vi.mock('@/lib/desktop-chrome', async (orig) => ({ ...(await orig<typeof import('@/lib/desktop-chrome')>()), isMacPlatform: () => true }))
 vi.mock('@/components/AgentPane/useAgentDisplayName', () => ({ useAgentDisplayName: () => 'website' }))
-vi.mock('@/components/TabBar/TabBar', () => ({ buildPlusMenuItems: () => [] }))
 vi.mock('@/stores/presets', () => ({ usePresetsStore: { getState: () => ({ presets: [], presetsLoaded: true }) } }))
 vi.mock('@/stores/git-changes', () => ({ cachedChangesMenuState: () => undefined }))
 vi.mock('@/stores/session-roster', async (orig) => ({

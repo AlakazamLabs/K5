@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Changes tab + menu row (C2/C5, no pop-in fix for 0.46.0). "Changes" is
+// Changes tab + panel row (C2/C5, no pop-in fix for 0.46.0). "Changes" is
 // always listed right after Browser, so the open menu never grows or shifts
 // when the async `git/info` answer lands. It is greyed (with a tooltip)
 // while checking, in a clean repo, in a non-repo folder, or when git is not
@@ -62,10 +62,9 @@ if (typeof Element !== 'undefined' && typeof Element.prototype.scrollIntoView !=
   Element.prototype.scrollIntoView = () => {}
 }
 
-import ContextMenu from '@/components/ContextMenu/ContextMenu'
 import { TabBar } from '@/components/TabBar/TabBar'
 import { primaryScope } from '@/kessel/server-scope'
-import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
+import { closePlusMenu } from '@/components/PlusMenu/plus-menu-open'
 import {
   __resetGitChangesForTests,
   cachedChangesMenuState,
@@ -107,20 +106,30 @@ async function openPlus(): Promise<void> {
   await flush()
 }
 
+/** The Apps column's rows, in order. */
 function menuIds(): string[] {
-  return useContextMenuStore.getState().items.map((i) => i.id)
+  return Array.from(document.querySelectorAll('[data-plus-column="apps"] [data-plus-item]')).map((el) => el.getAttribute('data-plus-item') ?? '')
 }
 
-function changesRow(): ContextMenuItemDef {
-  const row = useContextMenuStore.getState().items.find((i) => i.id === 'changes')
-  if (!row) throw new Error('no Changes row in the + menu')
-  return row
+function plusOpen(): boolean {
+  return document.querySelector('[data-plus-menu]') !== null
 }
 
 function changesButton(): HTMLButtonElement {
-  const el = document.querySelector('[data-context-menu-item="changes"]') as HTMLButtonElement | null
+  const el = document.querySelector('[data-plus-item="changes"]') as HTMLButtonElement | null
   if (!el) throw new Error('no rendered Changes row')
   return el
+}
+
+/** The Changes row as drawn: greyed and not pickable (enabled false),
+ *  greyed but pickable (muted), and its tip. */
+function changesRow(): { enabled?: false; muted?: true; tooltip?: string } {
+  const el = changesButton()
+  return {
+    enabled: el.getAttribute('aria-disabled') === 'true' ? false : undefined,
+    muted: el.hasAttribute('data-muted') ? true : undefined,
+    tooltip: el.getAttribute('title') ?? undefined,
+  }
 }
 
 function hold(): () => void {
@@ -139,12 +148,11 @@ function renderBar(cwd: string): void {
   renderInPrimaryRoom(
     <>
       <TabBar cwd={cwd} groupIndex={0} />
-      <ContextMenu />
     </>,
   )
 }
 
-describe('+ menu Changes row', () => {
+describe('+ panel Changes row', () => {
   beforeEach(() => {
     __resetGitChangesForTests()
     repos.byPath.clear()
@@ -154,13 +162,13 @@ describe('+ menu Changes row', () => {
     repos.fail = false
     resetTabs()
     usePresetsStore.setState({ presets: [], fetchPresets: vi.fn(async () => {}) })
-    useContextMenuStore.getState().close()
+    act(() => closePlusMenu())
   })
 
   afterEach(() => {
     repos.hold?.release()
     cleanup()
-    useContextMenuStore.getState().close()
+    act(() => closePlusMenu())
     resetTabs()
     usePresetsStore.setState({ presets: [], fetchPresets: realFetch })
   })
@@ -177,16 +185,16 @@ describe('+ menu Changes row', () => {
     expect(changesRow().tooltip).toBe('Checking…')
     expect(changesButton().getAttribute('title')).toBe('Checking…')
     expect(changesButton().getAttribute('aria-disabled')).toBe('true')
-    const rowsBefore = document.querySelectorAll('[data-context-menu-item]').length
+    const rowsBefore = document.querySelectorAll('[data-plus-item]').length
 
     await act(async () => {
       release()
     })
     await flush()
 
-    expect(useContextMenuStore.getState().isOpen).toBe(true)
+    expect(plusOpen()).toBe(true)
     expect(menuIds()).toEqual(EXPECTED_IDS)
-    expect(document.querySelectorAll('[data-context-menu-item]').length).toBe(rowsBefore)
+    expect(document.querySelectorAll('[data-plus-item]').length).toBe(rowsBefore)
     expect(changesRow().enabled).not.toBe(false)
     expect(changesRow().muted).toBeUndefined()
     expect(changesRow().tooltip).toBeUndefined()
@@ -213,7 +221,7 @@ describe('+ menu Changes row', () => {
     await act(async () => {
       fireEvent.click(changesButton())
     })
-    expect(useContextMenuStore.getState().isOpen).toBe(true)
+    expect(plusOpen()).toBe(true)
     expect(useTabsStore.getState().tabs).toHaveLength(0)
   })
 
@@ -225,7 +233,8 @@ describe('+ menu Changes row', () => {
     expect(row.muted).toBe(true)
     expect(row.enabled).not.toBe(false)
     expect(changesButton().getAttribute('title')).toBe('Not a git repository. Click to open Changes and initialize one.')
-    expect(changesButton().style.opacity).toBe('0.5')
+    // Greyed like a disabled row.
+    expect(changesButton().className).toMatch(/opacity-/)
     await act(async () => {
       fireEvent.click(changesButton())
     })

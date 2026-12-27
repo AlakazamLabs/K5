@@ -34,7 +34,7 @@ vi.mock('./live', () => ({
   serverSwitcherOpen: () => false,
   spotNow: () => win.spot,
 }))
-vi.mock('./closers', () => ({ closeTourContextMenu: () => undefined, closeTourServerSwitcher: () => undefined }))
+vi.mock('./closers', () => ({ closeTourContextMenu: () => undefined, closeTourPlusMenu: () => undefined, closeTourServerSwitcher: () => undefined }))
 
 import type { Tour, TourContext } from './types'
 import { tourHello } from './tour-hello'

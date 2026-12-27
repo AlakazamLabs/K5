@@ -35,11 +35,10 @@ if (typeof Element !== 'undefined' && typeof Element.prototype.scrollIntoView !=
   Element.prototype.scrollIntoView = () => {}
 }
 
-import ContextMenu from '@/components/ContextMenu/ContextMenu'
 import { TabBar } from '@/components/TabBar/TabBar'
 import { useTerminalShortcuts } from '@/hooks/useTerminalShortcuts'
 import { __resetServerScopesForTests, noteServerVersion } from '@/kessel/server-scope'
-import { useContextMenuStore } from '@/stores/context-menu'
+import { closePlusMenu } from '@/components/PlusMenu/plus-menu-open'
 import { __resetGitChangesForTests } from '@/stores/git-changes'
 import { usePresetsStore } from '@/stores/presets'
 import { primaryRoom } from '@/stores/room'
@@ -58,11 +57,22 @@ function Shortcuts(): null {
   return null
 }
 
+/** The + panel's Apps rows, in order. */
+function plusIds(): string[] {
+  return Array.from(document.querySelectorAll('[data-plus-column="apps"] [data-plus-item]')).map((el) => el.getAttribute('data-plus-item') ?? '')
+}
+
+/** One + panel row as drawn: its name and chord. */
+function plusRow(id: string): { label: string; shortcut?: string } | undefined {
+  const el = document.querySelector(`[data-plus-item="${id}"]`)
+  if (!el) return undefined
+  return { label: el.querySelector('span.truncate')?.textContent ?? '', shortcut: el.querySelector('[data-plus-shortcut]')?.textContent ?? undefined }
+}
+
 function renderBar(): void {
   renderInPrimaryRoom(
     <>
       <TabBar cwd="/w/docs" groupIndex={0} />
-      <ContextMenu />
       <Shortcuts />
     </>,
   )
@@ -81,13 +91,13 @@ async function openPlus(): Promise<void> {
 
 async function pick(id: string): Promise<void> {
   await act(async () => {
-    useContextMenuStore.getState().selectItem(id)
+    fireEvent.click(document.querySelector(`[data-plus-item="${id}"]`)!)
     for (let k = 0; k < 5; k++) await Promise.resolve()
   })
 }
 
 function menuIds(): string[] {
-  return useContextMenuStore.getState().items.map((i) => i.id)
+  return plusIds()
 }
 
 function mobileTabs(): Tab[] {
@@ -104,25 +114,25 @@ beforeEach(() => {
   resetTabs()
   usePresetsStore.setState({ presets: [], fetchPresets: vi.fn(async () => {}) })
   useSettingsStore.setState({ keybindings: {} })
-  useContextMenuStore.getState().close()
+  act(() => closePlusMenu())
 })
 
 afterEach(() => {
   cleanup()
-  useContextMenuStore.getState().close()
+  act(() => closePlusMenu())
   resetTabs()
   usePresetsStore.setState({ presets: [], fetchPresets: realFetch })
   useSettingsStore.setState({ keybindings: {} })
   __resetServerScopesForTests()
 })
 
-describe('+ menu Mobile row', () => {
+describe('+ panel Mobile row', () => {
   it('a server with mobile-sim-v1: Mobile before Changes, with the phone glyph and ⌘⇧M', async () => {
     noteServerVersion('local', '0.46.6', ['mobile-sim-v1'])
     renderBar()
     await openPlus()
     expect(menuIds()).toEqual(['terminal', 'new-file', 'browser', 'design', 'mobile', 'changes'])
-    const row = useContextMenuStore.getState().items.find((i) => i.id === 'mobile')
+    const row = plusRow('mobile')
     if (!row) throw new Error('no Mobile row')
     expect(row.label).toBe('Mobile')
     expect(row.shortcut).toBe('⌘⇧M')
@@ -140,12 +150,12 @@ describe('+ menu Mobile row', () => {
     useSettingsStore.setState({ keybindings: { openMobile: 'Meta+Alt+M' } })
     renderBar()
     await openPlus()
-    expect(useContextMenuStore.getState().items.find((i) => i.id === 'mobile')?.shortcut).toBe('⌘⌥M')
-    useContextMenuStore.getState().close()
+    expect(plusRow('mobile')?.shortcut).toBe('⌘⌥M')
+    act(() => closePlusMenu())
     useSettingsStore.setState({ keybindings: { openMobile: '' } })
     // A cleared binding falls back to the default (effectiveKeybinding).
     await openPlus()
-    expect(useContextMenuStore.getState().items.find((i) => i.id === 'mobile')?.shortcut).toBe('⌘⇧M')
+    expect(plusRow('mobile')?.shortcut).toBe('⌘⇧M')
   })
 
   it('picking Mobile opens the tab once, then focuses it', async () => {

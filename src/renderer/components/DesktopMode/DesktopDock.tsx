@@ -1,5 +1,5 @@
 // Desktop mode's dock: the middle of the bottom bar. One app per kind of
-// window (`dockModel`), then "+" (what the tab strip's + offers, and the
+// window (`dockModel`), then "+" (the tab strip's + panel, with the
 // drawer apps) and the pin. Minimised windows live inside their kind's app
 // (no icons of their own); windows an agent opened wait "in the background"
 // and show as a count until the person opens them.
@@ -17,10 +17,9 @@ import { useCallback, useMemo, useRef, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import type { Room } from '@/stores/room'
 import { useDesktopStack } from '@/stores/desktop-stacking'
-import { usePresetsStore } from '@/stores/presets'
-import { cachedChangesMenuState } from '@/stores/git-changes'
 import { clientToCssPx, useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
-import { buildPlusMenuItems } from '@/components/TabBar/TabBar'
+import { usePlusMenu } from '@/components/PlusMenu/usePlusMenu'
+import type { PlusTarget } from '@/components/PlusMenu/plus-menu-actions'
 import { PinIcon, PlusIcon } from '@/components/icons/K2Icons'
 import { useTip } from '@/lib/tip'
 import { allDesktopTabs, dockModel, type DockApp } from '@/lib/desktop-mode/dock-model'
@@ -68,40 +67,16 @@ export function dockAppMenuItems(app: DockApp, pinned: boolean): ContextMenuItem
   return items
 }
 
-/** The launcher's rows: the tab strip's + menu, then the drawer apps. */
-export function dockLauncherItems(room: Room, cwd: string): ContextMenuItemDef[] {
-  const presets = usePresetsStore.getState().presets
-  const changes = cachedChangesMenuState(room.scope, cwd) ?? 'checking'
-  const items = buildPlusMenuItems(
-    presets,
-    null,
-    false,
-    changes,
-    room.scope.serverSupports('mobile-sim-v1'),
-    false,
-    room.scope.serverSupports('remote-desktop-v1'),
-  )
-  items.push({ id: 'apps-sep', label: '', type: 'separator' })
-  for (const app of DOCK_DRAWER_APPS) {
-    const Icon = DOCK_KIND_ICONS[app.kind]
-    items.push({ id: app.id, label: DOCK_KIND_LABELS[app.kind], icon: <Icon size={14} /> })
-  }
-  return items
-}
+/** The drawer apps, listed at the end of the + panel's Apps. */
+export const DOCK_LAUNCHER_APPS = DOCK_DRAWER_APPS.map((app) => {
+  const Icon = DOCK_KIND_ICONS[app.kind]
+  return { id: app.id, label: DOCK_KIND_LABELS[app.kind], icon: <Icon size={14} /> }
+})
 
-/** Run a launcher pick in this room (column 0: the desktop's new tabs go
- *  there). The drawer apps open as windows. */
-export function runDockLauncherPick(room: Room, picked: string, cwd: string, ctx: DockActionContext): void {
-  const tabs = room.tabs.getState()
-  if (picked.startsWith('app:')) return desktopDockActions().showWindow(ctx, picked)
-  if (picked === 'terminal') tabs.addTabToGroup(0, cwd)
-  else if (picked === 'new-file') void tabs.openUntitledDocument(cwd, 0)
-  else if (picked === 'browser') tabs.openUrlInNewTab('', 0)
-  else if (picked === 'design') tabs.openDesignTab(0)
-  else if (picked === 'mobile') tabs.openMobileTab(0)
-  else if (picked === 'desktop') tabs.openDesktopTab(0)
-  else if (picked === 'changes') tabs.openChangesTab(cwd, 0)
-  else if (picked.startsWith('preset:')) void usePresetsStore.getState().launchPreset(room.tabs, picked.slice('preset:'.length), cwd, 'tab', 0)
+/** Where the dock's + opens a pick: column 0 (the desktop's new tabs are its
+ *  windows); the drawer apps open as windows. */
+export function dockPlusTarget(room: Room, ctx: DockActionContext): PlusTarget {
+  return { group: 0, cwd: room.cwd(), openApp: (id) => desktopDockActions().showWindow(ctx, id) }
 }
 
 /** Open a menu just above a dock button (the app's menu keeps inside the
@@ -174,16 +149,15 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
     [onPin, pinned, withMenu],
   )
 
-  const openLauncher = useCallback(
-    async (e: React.MouseEvent<HTMLButtonElement>) => {
-      const el = e.currentTarget
-      // Presets that can't load leave the menu without them, never no menu.
-      if (!usePresetsStore.getState().presetsLoaded) await usePresetsStore.getState().fetchPresets().catch(() => {})
-      const picked = await withMenu(el, dockLauncherItems(room, room.cwd()))
-      if (picked) runDockLauncherPick(room, picked, room.cwd(), ctxRef.current)
-    },
-    [room, withMenu],
-  )
+  // The + opens the tab bar's panel, above the button; the dock stays shown
+  // while it is open.
+  const plusMenu = usePlusMenu({
+    room,
+    prefer: 'up',
+    extraApps: DOCK_LAUNCHER_APPS,
+    target: () => dockPlusTarget(room, ctxRef.current),
+    onOpenChange: onMenu,
+  })
 
   // ← → move along the dock; Esc hands focus back.
   const onKeyDown = useCallback(
@@ -259,19 +233,21 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
         )
       })}
       {apps.length > 0 ? <span data-dock-sep="" aria-hidden="true" /> : null}
-      <button
+      {!room.readOnly && <button
         type="button"
         data-dock-item=""
         data-dock-plus=""
         data-k2-chamfer="control"
         className="k2-focus"
         aria-label="Open a window"
-        aria-haspopup="menu"
+        aria-haspopup="dialog"
+        aria-expanded={plusMenu.isOpen}
         title={tip('Open a window')}
-        onClick={(e) => void openLauncher(e)}
+        onClick={(e) => void plusMenu.toggle(e)}
       >
         <PlusIcon size={DOCK_GLYPH_PX} />
-      </button>
+      </button>}
+      {plusMenu.panel}
       <button
         type="button"
         data-dock-item=""

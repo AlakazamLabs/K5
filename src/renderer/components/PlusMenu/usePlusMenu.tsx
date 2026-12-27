@@ -1,0 +1,94 @@
+// Opening the + panel from a button: the tab bar's + and the Desktop dock's +
+// both use this. A click reads the facts as they are then (the presets,
+// loaded first if nothing has loaded them; the default agent for the
+// folder; the server's gates) and opens the panel; a second click on the
+// same + closes it.
+
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import type { Room } from '@/stores/room'
+import { usePresetsStore } from '@/stores/presets'
+import { PlusMenuPanel, type PlusMenuPanelProps } from './PlusMenuPanel'
+import { defaultPresetIdForCwd, plusChords, plusGates, type PlusTarget } from './plus-menu-actions'
+import type { PlusMenuInput } from './plus-menu-model'
+
+type Session = Omit<PlusMenuPanelProps, 'onClose' | 'prefer' | 'room'>
+
+export interface PlusMenuOpener {
+  /** The +'s click: opens the panel, or closes it when it is open. */
+  toggle(e: React.MouseEvent<HTMLElement>): Promise<void>
+  isOpen: boolean
+  /** Render this beside the + (it portals itself). */
+  panel: ReactNode
+}
+
+export function usePlusMenu(opts: {
+  room: Room
+  /** Where picks open, read at the click. */
+  target: () => PlusTarget
+  prefer?: 'down' | 'up'
+  extraApps?: PlusMenuInput['extraApps']
+  /** Told when the panel opens and closes (the dock stays shown meanwhile). */
+  onOpenChange?: (open: boolean) => void
+}): PlusMenuOpener {
+  const { room, prefer, extraApps } = opts
+  const [session, setSession] = useState<Session | null>(null)
+  const openRef = useRef(false)
+  /** Each open counts up; a presets load that comes back after a close (or a
+   *  later open) opens nothing. */
+  const opening = useRef(0)
+  const optsRef = useRef(opts)
+  optsRef.current = opts
+
+  const close = useCallback(() => {
+    if (!openRef.current) return
+    openRef.current = false
+    opening.current++
+    setSession(null)
+    optsRef.current.onOpenChange?.(false)
+  }, [])
+
+  // Gone while open (or while the presets load): say it's closed.
+  useEffect(
+    () => () => {
+      if (!openRef.current) return
+      openRef.current = false
+      opening.current++
+      optsRef.current.onOpenChange?.(false)
+    },
+    [],
+  )
+
+  const toggle = useCallback(
+    async (e: React.MouseEvent<HTMLElement>) => {
+      if (openRef.current) {
+        close()
+        return
+      }
+      const anchor = e.currentTarget
+      const altAtOpen = e.altKey
+      const target = optsRef.current.target()
+      openRef.current = true
+      const ticket = ++opening.current
+      optsRef.current.onOpenChange?.(true)
+      // The agent list is loaded by the launch bar; with the bar hidden (a
+      // fresh install) nothing has loaded it yet. Load it here first. If it
+      // can't load, the panel opens without agents, never not at all.
+      if (!usePresetsStore.getState().presetsLoaded) await usePresetsStore.getState().fetchPresets().catch(() => {})
+      if (!openRef.current || ticket !== opening.current) return
+      const presets = usePresetsStore.getState().presets
+      setSession({
+        anchor,
+        target,
+        presets,
+        defaultPresetId: defaultPresetIdForCwd(room, target.cwd, presets),
+        gates: plusGates(room),
+        chords: plusChords(),
+        altAtOpen,
+      })
+    },
+    [close, room],
+  )
+
+  const panel = session ? <PlusMenuPanel {...session} room={room} prefer={prefer} extraApps={extraApps} onClose={close} /> : null
+  return { toggle, isOpen: session !== null, panel }
+}

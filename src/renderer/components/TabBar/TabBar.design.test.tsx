@@ -29,9 +29,8 @@ if (typeof Element !== 'undefined' && typeof Element.prototype.scrollIntoView !=
   Element.prototype.scrollIntoView = () => {}
 }
 
-import ContextMenu from '@/components/ContextMenu/ContextMenu'
 import { TabBar } from '@/components/TabBar/TabBar'
-import { useContextMenuStore } from '@/stores/context-menu'
+import { closePlusMenu } from '@/components/PlusMenu/plus-menu-open'
 import { __resetGitChangesForTests } from '@/stores/git-changes'
 import { usePresetsStore } from '@/stores/presets'
 import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
@@ -67,29 +66,40 @@ async function openPlus(): Promise<void> {
 }
 
 function menuIds(): string[] {
-  return useContextMenuStore.getState().items.map((i) => i.id)
+  return plusIds()
+}
+
+/** The + panel's Apps rows, in order. */
+function plusIds(): string[] {
+  return Array.from(document.querySelectorAll('[data-plus-column="apps"] [data-plus-item]')).map((el) => el.getAttribute('data-plus-item') ?? '')
+}
+
+/** One + panel row as drawn: its name and chord. */
+function plusRow(id: string): { label: string; shortcut?: string } | undefined {
+  const el = document.querySelector(`[data-plus-item="${id}"]`)
+  if (!el) return undefined
+  return { label: el.querySelector('span.truncate')?.textContent ?? '', shortcut: el.querySelector('[data-plus-shortcut]')?.textContent ?? undefined }
 }
 
 function renderBar(): void {
   renderInPrimaryRoom(
     <>
       <TabBar cwd="/w/docs" groupIndex={0} />
-      <ContextMenu />
     </>,
   )
 }
 
-describe('+ menu Design row', () => {
+describe('+ panel Design row', () => {
   beforeEach(() => {
     __resetGitChangesForTests()
     resetTabs()
     usePresetsStore.setState({ presets: [], fetchPresets: vi.fn(async () => {}) })
-    useContextMenuStore.getState().close()
+    act(() => closePlusMenu())
   })
 
   afterEach(() => {
     cleanup()
-    useContextMenuStore.getState().close()
+    act(() => closePlusMenu())
     resetTabs()
     useProjectsStore.setState({ projects: [] })
     usePresetsStore.setState({ presets: [], fetchPresets: realFetch })
@@ -100,7 +110,7 @@ describe('+ menu Design row', () => {
     renderBar()
     await openPlus()
     expect(menuIds()).toEqual(['terminal', 'new-file', 'browser', 'design', 'mobile', 'desktop', 'changes'])
-    const row = useContextMenuStore.getState().items.find((i) => i.id === 'design')
+    const row = plusRow('design')
     if (!row) throw new Error('no Design row')
     expect(row.label).toBe('Design')
   })
@@ -125,7 +135,7 @@ describe('+ menu Design row', () => {
     for (let i = 0; i < 2; i++) {
       await openPlus()
       await act(async () => {
-        useContextMenuStore.getState().selectItem('design')
+        fireEvent.click(document.querySelector('[data-plus-item="design"]')!)
         for (let k = 0; k < 5; k++) await Promise.resolve()
       })
     }

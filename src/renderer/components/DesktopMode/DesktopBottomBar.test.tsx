@@ -29,10 +29,9 @@ vi.mock('@/components/TopBar/TopBar', () => ({
     return <div data-testid="bar-right" />
   },
 }))
-vi.mock('@/components/TabBar/TabBar', () => ({ buildPlusMenuItems: () => [{ id: 'terminal', label: 'Terminal' }] }))
 const PRESETS = { presets: [], presetsLoaded: true, fetchPresets: async () => {}, launchPreset: () => {} }
 vi.mock('@/stores/presets', () => ({ usePresetsStore: { getState: () => h.presets } }))
-vi.mock('@/stores/git-changes', () => ({ cachedChangesMenuState: () => undefined }))
+vi.mock('@/stores/git-changes', () => ({ cachedChangesMenuState: () => undefined, probeChangesMenuState: () => new Promise(() => {}) }))
 vi.mock('@/stores/settings', async () => {
   const { create } = await import('zustand')
   return { useSettingsStore: create(() => ({ keybindings: {} as Record<string, string>, settingsOpen: false })) }
@@ -50,7 +49,7 @@ vi.mock('@/stores/projects', () => {
 vi.mock('@/lib/desktop-chrome', async (orig) => ({ ...(await orig<typeof import('@/lib/desktop-chrome')>()), isMacPlatform: () => true }))
 vi.mock('@/lib/titlebar-drag', () => ({ titleBarDragOnMouseDown: () => {}, titleBarOnDoubleClick: () => {}, titleBarOnContextMenu: () => {} }))
 vi.mock('@/lib/browser-overlay', () => ({ useBrowserOverlay: ({ active }: { active: boolean }) => h.overlay.push(active) }))
-vi.mock('@/stores/room', () => ({ primaryRoom: () => h.room }))
+vi.mock('@/stores/room', () => ({ primaryRoom: () => h.room, roomProjectForCwd: () => null, roomActiveProject: () => null }))
 
 import { DesktopBottomBar } from './DesktopBottomBar'
 import { dockAppLabel } from './DesktopDock'
@@ -59,8 +58,11 @@ import { DOCK_HIDE_MS, DOCK_REVEAL_MS } from '@/lib/desktop-mode/dock-auto-hide'
 import { useDesktopStackingStore } from '@/stores/desktop-stacking'
 import { useSettingsStore } from '@/stores/settings'
 import { usePageViewStore } from '@/stores/page-view'
-import { useContextMenuStore } from '@/stores/context-menu'
+import { closePlusMenu } from '@/components/PlusMenu/plus-menu-open'
 import * as zenView from '@/lib/zen/zen-view'
+import { desktopDockActions, setDesktopDockActions } from '@/lib/desktop-mode/dock-actions'
+import { __resetServerScopesForTests, noteServerVersion } from '@/kessel/server-scope'
+import { metaChordLabel } from '@/lib/shortcut-label'
 
 const zenStore = (zenView as unknown as { __zen: { setState: (p: { on: boolean }) => void } }).__zen
 
@@ -81,8 +83,9 @@ function makeRoom() {
     setActiveTab: vi.fn(),
     setActiveGroup: vi.fn(),
     setActiveTabInGroup: vi.fn(),
+    addTabToGroup: vi.fn(),
   }))
-  return { key: 'primary', scope: { id: 'primary', serverSupports: () => false }, tabs, cwd: () => '/sample/website' }
+  return { key: 'primary', scope: { id: 'primary', hostKey: 'local', serverSupports: () => false }, tabs, cwd: () => '/sample/website' }
 }
 
 function matchMedia(reduce: boolean) {
@@ -314,14 +317,84 @@ describe('the dock and focus', () => {
     expect(container.querySelector('[data-dock-app="terminal"]')!.hasAttribute('data-cur')).toBe(false)
   })
 
-  it('guard: the + menu still opens when loading the presets fails', async () => {
+  it('guard: the + panel still opens when loading the presets fails', async () => {
     h.presets = { ...PRESETS, presetsLoaded: false, fetchPresets: async () => Promise.reject(new Error('offline')) }
     const { container } = render(<DesktopBottomBar />)
     await act(async () => {
       fireEvent.click(container.querySelector('[data-dock-plus]')!)
     })
     await act(async () => {})
-    expect(useContextMenuStore.getState().isOpen).toBe(true)
-    act(() => useContextMenuStore.getState().close())
+    expect(document.querySelector('[data-plus-menu]')).not.toBeNull()
+    act(() => closePlusMenu())
+  })
+})
+
+describe('the dock\'s +: the tab bar\'s panel', () => {
+  const rows = (col: string): string[] =>
+    Array.from(document.querySelectorAll(`[data-plus-column="${col}"] [data-plus-item]`)).map((el) => el.getAttribute('data-plus-item') ?? '')
+
+  afterEach(() => {
+    act(() => closePlusMenu())
+    setDesktopDockActions(null)
+    __resetServerScopesForTests()
+  })
+
+  it('guard: the same columns as the tab bar, Board too where the server has it, then the drawer apps', async () => {
+    noteServerVersion('local', null, ['board-file-v1'])
+    h.presets = { ...PRESETS, presets: [{ id: 'claude', label: 'Claude', command: 'claude', icon: null, enabled: 1, sortOrder: 0, isBuiltIn: 1, createdAt: 1 }] }
+    const { container } = render(<DesktopBottomBar />)
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-dock-plus]')!)
+    })
+    expect(container.querySelector('[data-dock-plus]')!.getAttribute('aria-expanded')).toBe('true')
+    expect(rows('agents')).toEqual(['preset:claude'])
+    expect(rows('apps')).toEqual(['terminal', 'new-file', 'browser', 'design', 'board', 'changes', 'app:files', 'app:agent', 'app:history', 'app:workspace'])
+    // The chords work in Desktop mode too, so they show here as in the tab bar.
+    expect(document.querySelector('[data-plus-item="terminal"] [data-plus-shortcut]')?.textContent).toBe(metaChordLabel('Meta+T'))
+    expect(document.querySelector('[data-plus-item="preset:claude"] [data-plus-shortcut]')?.textContent).toBe(metaChordLabel('Shift+Meta+T'))
+  })
+
+  it('guard: a pick opens in column 0 (a window here), and a drawer app opens as a window', async () => {
+    const showWindow = vi.fn()
+    setDesktopDockActions({ ...desktopDockActions(), showWindow })
+    const { container } = render(<DesktopBottomBar />)
+    const room = h.room as { tabs: { getState: () => { addTabToGroup: ReturnType<typeof vi.fn> } } }
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-dock-plus]')!)
+    })
+    await act(async () => {
+      fireEvent.click(document.querySelector('[data-plus-item="terminal"]')!)
+    })
+    expect(room.tabs.getState().addTabToGroup).toHaveBeenCalledWith(0, '/sample/website')
+    expect(document.querySelector('[data-plus-menu]')).toBeNull()
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-dock-plus]')!)
+    })
+    await act(async () => {
+      fireEvent.click(document.querySelector('[data-plus-item="app:files"]')!)
+    })
+    expect(showWindow).toHaveBeenCalledWith(expect.objectContaining({ key: KEY }), 'app:files')
+  })
+
+  it('guard: a view-only room has no + in the dock', () => {
+    h.room = { ...(makeRoom() as object), readOnly: true }
+    const { container } = render(<DesktopBottomBar />)
+    expect(container.querySelector('[data-dock-plus]')).toBeNull()
+    expect(container.querySelector('[data-dock-pin]')).not.toBeNull()
+  })
+
+  it('guard: Esc in the panel closes it and leaves the dock alone', async () => {
+    const { container } = render(<DesktopBottomBar />)
+    act(() => void fireEvent.keyDown(window, { key: 'b', code: 'KeyB', ctrlKey: true, metaKey: true }))
+    expect(dock(container).getAttribute('data-dock-state')).toBe('shown')
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-dock-plus]')!)
+    })
+    const field = document.querySelector('[data-plus-menu] input') as HTMLInputElement
+    await act(async () => {
+      fireEvent.keyDown(field, { key: 'Escape' })
+    })
+    expect(document.querySelector('[data-plus-menu]')).toBeNull()
+    expect(dock(container).getAttribute('data-dock-state')).toBe('shown')
   })
 })
