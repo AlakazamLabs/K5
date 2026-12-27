@@ -32,7 +32,10 @@ One core opens as a Garden, not a file kind:
               (core_off, exit 3); the boards are kept. Adding a Board Garden
               in New Garden turns it on in the same step.
 
-  k2 doc cores                list the cores on this server and whether each is on
+  k2 doc cores                list the cores on this server and whether each is
+                              on, with the file types people open the usual way
+                              although the core is on (Settings; k2 doc works
+                              on those files as before)
   k2 doc cores on <core>      turn one on (people only: the owner or an Admin)
   k2 doc cores off <core>     turn one off; files open live are written to disk
                               and closed (their history stays)

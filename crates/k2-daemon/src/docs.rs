@@ -81,6 +81,14 @@ pub mod cores {
     }
 }
 
+pub mod types {
+    /// A settings write or reset: the types people switched off, now `after`.
+    pub fn sync(after: &k2_core::docs_types::TypesOff, by: &str) {
+        crate::docs_host::ensure_installed();
+        k2_docs::docs::types::sync(after, by);
+    }
+}
+
 pub mod live {
     pub use k2_docs::docs::live::{
         close_core, core_is_on, doc_demoted, doc_moved, open_sockets, ping_interval,

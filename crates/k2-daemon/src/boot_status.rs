@@ -1307,6 +1307,11 @@ pub const FEATURE_DOCS_MD: &str = "docs-md-v1";
 /// `docs-md-v1` is then absent: the runtime starts only once a core is on).
 pub const FEATURE_DOCS_CORES: &str = "docs-cores-v1";
 
+/// The choice per file type beside the one per core: `types` in each row of
+/// `GET /cli/docs/cores`, `typeOff`, `opensMultiplayer` and `live` for a
+/// `?path=`, and the `multiplayerTypesOff` settings key.
+pub const FEATURE_DOCS_CORE_TYPES: &str = "docs-core-types-v1";
+
 /// `k2 doc export` (prd-k2-core-exports-v1, vs-live R9): `/cli/docs/export*`
 /// and the `k2-export` worker. Listed while live docs are up AND the worker
 /// resolved and passed its hello; without it `as-is` still runs in the
@@ -1522,6 +1527,7 @@ pub fn features() -> Vec<&'static str> {
     out.push(FEATURE_PUBLISH_DEV);
     out.push(FEATURE_SITE_VISIBILITY);
     out.push(FEATURE_DOCS_CORES);
+    out.push(FEATURE_DOCS_CORE_TYPES);
     if k2_core::board_preview::enabled() {
         out.push(FEATURE_BOARD_FILE);
     }
@@ -1929,6 +1935,7 @@ mod tests {
                 "publish-dev-v1",
                 "site-visibility-v1",
                 "docs-cores-v1",
+                "docs-core-types-v1",
                 "thread-push-v1",
                 "push-previews-v1",
                 "push-e2e-v1",
@@ -2012,7 +2019,7 @@ mod tests {
             let at = want.iter().position(|f| *f == "remote-desktop-v1").expect("remote-desktop-v1") + 1;
             want.insert(at, k2_core::desktop::VIRTUAL_FEATURE_KEY);
         }
-        let mut at = want.iter().position(|f| *f == "docs-cores-v1").expect("docs-cores-v1") + 1;
+        let mut at = want.iter().position(|f| *f == "docs-core-types-v1").expect("docs-core-types-v1") + 1;
         let (board, sandbox, docs_live, docs_export) = gates;
         for (on, key) in [
             (board, FEATURE_BOARD_FILE),

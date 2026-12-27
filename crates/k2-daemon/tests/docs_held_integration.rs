@@ -437,4 +437,55 @@ async fn agents_hold_docs_out_of_sight_and_people_see_them_by_their_rights() {
     ok_call(port, "POST", "/cli/docs/open", &agent_a, "", Some(json!({ "path": "notes.md" })));
     let again = agent(doc(&held(port, OWNER, &a_id), "notes.md"), &pid_a)["openedAt"].as_u64().expect("openedAt");
     assert!(again > opened_at, "a new hold, a new openedAt: {opened_at} -> {again}");
+
+    // ── 7. A path's answer: who else is live in it, and its type's switch ──
+    let file = |token: &str, path: &str| ok_call(port, "GET", "/cli/docs/cores", token, &format!("&path={}", enc(path)), None)["file"].clone();
+    let plan = abs("plan.md");
+    let was = file(OWNER, &plan);
+    assert_eq!((&was["typeOff"], &was["opensMultiplayer"]), (&json!(false), &json!(true)), "{was}");
+    assert_eq!(was["live"], json!({ "others": 1, "lease": null }), "the agent holds plan.md: {was}");
+    assert_eq!(file(&agent_a, &plan)["live"], json!({ "others": 0, "lease": null }), "itself isn't another");
+    for (token, path, why) in [
+        (agent_c.as_str(), plan.as_str(), "an agent that may not read it"),
+        (agent_b.as_str(), plan.as_str(), "a connected agent it isn't shared with"),
+        (OWNER, "plan.md", "a bare name is no one file"),
+        (OWNER, &abs("nothere.md"), "no such file"),
+    ] {
+        assert_eq!(file(token, path)["live"], J::Null, "{why}");
+    }
+    // People open Markdown the usual way from now on. The agent's session
+    // stays, and it goes on reading and editing. (The core was turned on past
+    // the settings file above; the write says it too, so it stays on.)
+    ok_call(port, "POST", "/cli/settings/update", OWNER, "", Some(json!({ "multiplayerCores": { "markdown": true }, "multiplayerTypesOff": { "markdown": ["markdown"] } })));
+    let now = file(OWNER, &plan);
+    assert_eq!((&now["on"], &now["typeOff"], &now["opensMultiplayer"]), (&json!(true), &json!(true), &json!(false)), "{now}");
+    assert_eq!(now["live"], json!({ "others": 1, "lease": null }), "the session is still open: {now}");
+    ok_call(port, "POST", "/cli/docs/edit", &agent_a, "", Some(json!({ "path": "plan.md", "edits": [{ "after": 1, "text": "still here" }] })));
+    let read = ok_call(port, "GET", "/cli/docs/read", &agent_a, "&path=plan.md", None);
+    assert!(read.to_string().contains("still here"), "{read}");
+    ok_call(port, "POST", "/cli/docs/open", &agent_a, "", Some(json!({ "path": "idle.md" })));
+
+    // A whole-file kind: who holds it, unless that is the one who asks.
+    ok_call(port, "POST", "/cli/settings/update", OWNER, "", Some(json!({ "multiplayerCores": { "markdown": true, "any-file": true } })));
+    std::fs::write(a_dir.join("photo.png"), b"\x89PNG\r\n\x1a\nnot really").expect("photo");
+    ok_call(port, "POST", "/cli/docs/open", &agent_a, "", Some(json!({ "path": "photo.png" })));
+    ok_call(port, "POST", "/cli/docs/lease", &agent_a, "", Some(json!({ "path": "photo.png", "action": "acquire" })));
+    let photo = abs("photo.png");
+    let held_by = file(OWNER, &photo)["live"].clone();
+    assert_eq!((&held_by["others"], &held_by["lease"]["name"]), (&json!(1), &json!("acme")), "{held_by}");
+    assert!(held_by["lease"]["expiresMs"].as_u64().is_some(), "{held_by}");
+    assert_eq!(file(&agent_a, &photo)["live"], json!({ "others": 0, "lease": null }), "its own lease");
+    // Any call joins for a while: that is the caller too, not somebody else.
+    ok_call(port, "GET", "/cli/docs/status", OWNER, &format!("&workspace={a_id}&path=photo.png"), None);
+    assert_eq!(file(OWNER, &photo)["live"]["others"], json!(1), "the agent; not the owner's own idle visit");
+    assert_eq!(file(&agent_a, &photo)["live"]["others"], json!(1), "and the agent sees the owner's");
+    // The same file by another road: a link to the workspace, a `..`.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&a_dir, tmp.join("alias")).expect("link");
+        let alias = tmp.join("alias/photo.png").to_string_lossy().into_owned();
+        assert_eq!(file(OWNER, &alias)["live"]["others"], json!(1), "through a link");
+    }
+    let round = tmp.join("bench/../acme/photo.png").to_string_lossy().into_owned();
+    assert_eq!(file(OWNER, &round)["live"]["others"], json!(1), "round a corner");
 }

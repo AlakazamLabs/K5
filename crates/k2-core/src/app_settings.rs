@@ -1084,6 +1084,9 @@ pub struct AppSettings {
     /// non-boolean); never an agent.
     #[serde(default)]
     pub multiplayer_cores: std::collections::BTreeMap<String, bool>,
+    /// The file types people open the usual way although their core is on.
+    #[serde(default)]
+    pub multiplayer_types_off: crate::docs_types::TypesOff,
     /// K2 Mail S2 (prd-email-server-v1 §11.1.2) — the GLOBAL default
     /// mail domain agents mint on when they don't name one. Stored in
     /// NORMALIZED form (lowercase punycode A-label; the write path
@@ -1627,6 +1630,7 @@ impl Default for AppSettings {
             docs_export_max_output_mib: 0,
             docs_export_workers: 0,
             multiplayer_cores: std::collections::BTreeMap::new(),
+            multiplayer_types_off: Default::default(),
             mail_default_domain: String::new(),
             mail_oauth_gmail_client_id: String::new(),
             mail_oauth_microsoft_client_id: String::new(),
@@ -2386,6 +2390,7 @@ pub fn update(mut partial: serde_json::Value) -> Result<AppSettings, String> {
     }
     usage_default::mark_a_persons_choice(&mut partial);
     let current = load();
+    crate::docs_types::check_update(&mut partial, &current.multiplayer_types_off)?;
     let mut current_val = serde_json::to_value(&current)
         .map_err(|e| format!("serialize current settings: {e}"))?;
     deep_merge(&mut current_val, &partial);

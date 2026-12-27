@@ -86,6 +86,7 @@ pub(crate) const ORDINARY: &[&str] = &[
     "completionSoundEnabled", "completionSoundVolume", "completionSound", "controlHostFallback", "pushMessagePreviews",
     "pushE2E", "mailAddressCap", "mailQuotaBytes", "mailQuotaMessages", "docsMemoryBudgetMib", "docsSaveImmediately",
     "docsExportWallSecs", "docsExportMemoryMib", "docsExportMaxOutputMib", "docsExportWorkers", "multiplayerCores",
+    "multiplayerTypesOff",
     "mailDefaultDomain", "linkedCalendars", "editor", "style", "wakeScheduler", "keepAwake", "tickets", "appsPreview", "companion",
 ];
 

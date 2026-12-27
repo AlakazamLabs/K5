@@ -329,7 +329,7 @@ fn flip_lock() -> &'static Mutex<()> {
 
 /// A person's display name for an actor label (`owner-token`, `user:anna`),
 /// for the clients' banner. Anything else is shown as is.
-fn display_name(by: &str) -> String {
+pub(super) fn display_name(by: &str) -> String {
     let people = k2_core::notify_prefs::People::load().unwrap_or_default();
     let key = if by == "owner-token" || by == "owner" {
         k2_core::notify_prefs::OWNER.to_string()
@@ -462,7 +462,9 @@ pub(crate) fn sync_with(
 /// core is on (MC-6: with every core off, `~/.k2/docs.redb` isn't opened and
 /// no docs timer or watcher runs).
 pub fn boot() {
-    let stored = k2_core::app_settings::load().multiplayer_cores;
+    let settings = k2_core::app_settings::load();
+    super::types::boot(&settings.multiplayer_types_off);
+    let stored = settings.multiplayer_cores;
     for core in CORES {
         set(core.id, docs_cores::is_on(&stored, core.id));
     }
@@ -551,19 +553,23 @@ fn open_now(caller: &DocCaller) -> BTreeMap<&'static str, (usize, usize, Vec<Str
 /// opened, so it says nothing about which files exist (any caller, as the
 /// rows). `file`: `{core, on, liveView}`, plus `read_only_reason` for a
 /// drawing K2 doesn't write while the CAD core is on (`liveView`: the core has a live
-/// editor for people: Markdown and the text pack, not any-file).
+/// editor for people: Markdown and the text pack, not any-file). `typeOff`,
+/// `opensMultiplayer` and `live`: [`super::types`].
 pub fn cores_route_for(caller: &DocCaller, path: Option<&str>) -> CliResponse {
     let r = cores_route(caller);
     let Some(p) = path.map(str::trim).filter(|p| !p.is_empty()) else { return r };
     let Ok(mut v) = serde_json::from_str::<Value>(&r.body) else { return r };
     let tier = super::target::tier_now(p);
-    // A board is `Tier::Blob` to the docs routes, and its own row here. A
-    // deck is the Slides core's while it is on (no live view for people yet:
-    // it opens the usual way), else any-file's; so is a timeline, fab or
-    // BLEND file with its own core.
-    let core = if super::target::is_board_file(p) { docs_cores::BOARD } else { core_now(p) };
+    let o = super::types::opens_for_person(p);
     let live_view = matches!(tier, Tier::Markdown | Tier::Text(_));
-    v["file"] = json!({ "core": core, "on": is_on(core), "liveView": live_view });
+    v["file"] = json!({
+        "core": o.core,
+        "on": o.core_on,
+        "liveView": live_view,
+        "typeOff": o.type_off,
+        "opensMultiplayer": o.multiplayer(),
+        "live": super::types::live_now(caller, p),
+    });
     // A drawing K2 doesn't write (the CAD core on): why, up front, so a
     // viewer shows no edit controls (`read_only_reason`, as a scene's welcome).
     if let Some(why) = super::cad_read_only::read_only_reason(p) {
@@ -589,6 +595,7 @@ pub fn cores_route(caller: &DocCaller) -> CliResponse {
                 "short": c.short,
                 "view": c.view.wire(),
                 "on": is_on(c.id),
+                "types": super::types::rows(c.id),
                 "open": { "files": files, "participants": participants, "paths": paths },
                 "lastChange": last.get(c.id).map(|l| json!({
                     "on": l.on,
@@ -1049,7 +1056,14 @@ pub(crate) mod tests {
             let file = |p: &str| -> Value {
                 let v: Value = serde_json::from_str(&cores_route_for(&crate::docs::caller::owner(), Some(p)).body).expect("json");
                 assert_eq!(v["cores"].as_array().map(Vec::len), Some(9), "the rows are still there");
-                v["file"].clone()
+                let mut f = v["file"].clone();
+                // The fields beside the core's own (`types_tests.rs`): nothing
+                // off, nothing open.
+                let o = f.as_object_mut().expect("file");
+                assert_eq!(o.remove("typeOff"), Some(json!(false)), "{p}");
+                assert_eq!(o.remove("opensMultiplayer").as_ref(), o.get("on"), "{p}");
+                assert_eq!(o.remove("live"), Some(Value::Null), "{p}");
+                f
             };
             assert_eq!(file("/nowhere/notes.md"), json!({"core": "markdown", "on": true, "liveView": true}));
             assert_eq!(file("src/main.rs"), json!({"core": "text", "on": false, "liveView": true}));

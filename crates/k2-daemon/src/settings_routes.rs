@@ -96,6 +96,8 @@ pub(crate) const REMOTE_ACCESS_KEYS: &[&str] = &[
     // Owner or Admin; agents never reach this route (`token_ok`), and no
     // `/cli/docs/*` route writes it.
     "multiplayerCores",
+    // Which of their file types people open the usual way: the same people.
+    "multiplayerTypesOff",
     // Voice rooms §3.3: how many rooms this server hosts (0–10). Owner or
     // Admin; read-only for Members.
     "voiceRoomsCount",
@@ -907,6 +909,7 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
             // audit names `by`, and every client hears of it. The answer
             // waits for all of it.
             let cores_report = crate::docs::cores::sync_multiplayer_cores(&merged.multiplayer_cores, by);
+            crate::docs::types::sync(&merged.multiplayer_types_off, by);
             // The setup checklist's `enabled` (or its Kessel part) changed for
             // everyone.
             if checklist_touched {
@@ -998,6 +1001,7 @@ pub fn handle_settings_reset_as(actor: SettingsActor, by: &str) -> CliResponse {
             k2_core::listen::set_setting_lan(defaults.listen_lan);
             // Reset turns every multiplayer core off (their sessions close).
             let cores_report = crate::docs::cores::sync_multiplayer_cores(&defaults.multiplayer_cores, by);
+            crate::docs::types::sync(&defaults.multiplayer_types_off, by);
             // The shared sound is back to its default too.
             crate::notify_routes::emit_changed();
             k2_core::agent_hooks::emit(
@@ -1915,4 +1919,53 @@ mod tests {
         });
     }
 
+    /// The choice per file type has the rules of the one per core: the owner
+    /// and an Admin write it (stored, answered, audited by name), a Member's
+    /// write is refused whole, a bad one is refused and writes nothing, no
+    /// core moves with it, and reset empties it.
+    #[test]
+    fn multiplayer_types_are_owner_or_admin_and_never_move_a_core() {
+        let _m = crate::docs::cores::tests::mirror_lock();
+        with_temp_home(|| {
+            crate::docs::cores::tests::all_off();
+            crate::docs::types::sync(&Default::default(), "owner-token");
+            let write = |body: &str, actor, by: &str| handle_settings_update_as(body.as_bytes(), actor, by);
+            let r = write(r#"{"multiplayerCores":{"text":true}}"#, SettingsActor::Owner, "owner-token");
+            assert_eq!(r.status, "200 OK", "{}", r.body);
+            let r = write(r#"{"multiplayerTypesOff":{"text":["code","tables","code"]}}"#, SettingsActor::Owner, "owner-token");
+            assert_eq!(r.status, "200 OK", "{}", r.body);
+            let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+            assert_eq!(v["multiplayerTypesOff"], serde_json::json!({"text": ["tables", "code"]}));
+            assert_eq!(v["multiplayerCores"], serde_json::json!({"text": true}));
+            assert!(crate::docs::cores::is_on("text"), "the core stays on");
+
+            for (user, role) in [("anna", connect_users::Role::Admin), ("mo", connect_users::Role::Member)] {
+                connect_users::add_user(user, "password1").expect("add");
+                connect_users::set_role(user, role).expect("role");
+            }
+            let actor = |user: &str| SettingsActor::from_query(&format!("token={}", connect_users::create_session(user)), "ownertok");
+            let r = write(r#"{"multiplayerTypesOff":{"any-file":["pdf"]}}"#, actor("anna"), "user:anna");
+            assert_eq!(r.status, "200 OK", "{}", r.body);
+            let last = k2_core::auth_audit::tail(1000).expect("audit").into_iter().filter(|e| e["event"] == "doc-core-types").last().expect("a line");
+            assert_eq!((last["user"].as_str(), last["outcome"].as_str()), (Some("user:anna"), Some("core=any-file off=pdf")));
+
+            let before = k2_core::app_settings::load();
+            assert_eq!(serde_json::json!(before.multiplayer_types_off), serde_json::json!({"text": ["tables", "code"], "any-file": ["pdf"]}));
+            for body in [r#"{"multiplayerTypesOff":{"text":[]}}"#, r#"{"multiplayerTypesOff":{},"editor":{}}"#] {
+                let r = write(body, actor("mo"), "user:mo");
+                assert_eq!(r.status, "403 Forbidden", "{body}: {}", r.body);
+                assert!(r.body.contains(r#"updating \"multiplayerTypesOff\" requires the Owner or Admin role"#), "{}", r.body);
+            }
+            let r = write(r#"{"multiplayerTypesOff":{"text":["json"]},"multiplayerCores":{"text":false}}"#, SettingsActor::Owner, "owner-token");
+            assert!(r.status.starts_with("400") && r.body.contains("multiplayerTypesOff.text: no such file type"), "{}", r.body);
+            let after = k2_core::app_settings::load();
+            assert_eq!(after.multiplayer_types_off, before.multiplayer_types_off, "nothing was written");
+            assert!(crate::docs::cores::is_on("text"), "not even the core in the same write");
+
+            let r = handle_settings_reset_as(SettingsActor::Owner, "owner-token");
+            assert_eq!(r.status, "200 OK", "{}", r.body);
+            assert!(k2_core::app_settings::load().multiplayer_types_off.is_empty(), "reset: every type on");
+            crate::docs::cores::tests::all_off();
+        });
+    }
 }

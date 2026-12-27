@@ -97,6 +97,7 @@ pub mod target;
 pub mod theirs;
 pub mod tier0;
 pub mod turn;
+pub mod types;
 pub mod versions;
 pub mod watch;
 

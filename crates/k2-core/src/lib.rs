@@ -398,6 +398,7 @@ pub mod docs_store;
 pub mod board;
 // Settings → Cores → Multiplayer: the cores a box switches on or off.
 pub mod docs_cores;
+pub mod docs_types;
 pub mod fs_commands;
 pub mod fs_link_free_copy;
 pub mod file_links;

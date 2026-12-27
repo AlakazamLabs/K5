@@ -104,6 +104,12 @@ fn doc_answers_as_the_shell_does() {
             vec![ok(r#"{"cores":[{"id":"markdown","name":"Markdown","on":true,"status":"beta","short":"Live .md files","open":{"files":2,"paths":["a.md","b é.md"]}},{"id":"text","name":"Text","on":true,"open":{"files":1}},{"id":"cad","name":"CAD","on":false,"description":"Drawings"}]}"#)],
             0,
         ),
+        r(
+            "cores: types that are off",
+            &["cores"],
+            vec![ok(r#"{"cores":[{"id":"text","name":"Text","on":true,"open":{"files":1},"types":[{"id":"plain","name":"Plain text","on":true},{"id":"tables","name":"Tables","on":false},{"id":"code","name":"Codé","on":false}]},{"id":"cad","name":"CAD","on":false,"types":[{"id":"dxf","name":".dxf drawings","on":true}]},{"id":"fab","name":"Fab","on":false,"types":[]}]}"#)],
+            0,
+        ),
         // covers: doc cores --json
         r("cores --json", &["cores", "--json"], vec![ok(r#"{"cores":[]}"#)], 0),
         r(

@@ -1504,6 +1504,9 @@ for c in v.get("cores") or []:
         n = o["files"]
         shown = ", ".join(o.get("paths") or [])
         print("  %-10s       open live now: %d file%s%s" % ("", n, "" if n == 1 else "s", " (%s)" % shown if shown else ""))
+    off = [t["name"] for t in c.get("types") or [] if not t.get("on")]
+    if off:
+        print("  %-10s       people open these the usual way: %s" % ("", ", ".join(off)))
 print("While a core is off, k2 doc refuses its files (core_off, exit 3) and people open them the usual way.")
 '
         return 0

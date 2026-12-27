@@ -369,6 +369,7 @@ pub fn on_closed(key: &DocKey) {
 /// The kit's events (with the session locked: this lock only): a
 /// connection that left, a session that closed with everyone in it.
 pub fn on_audit(ev: &AuditEvent) {
+    super::types::on_audit(ev);
     match ev {
         AuditEvent::Left { key, conn, .. } => on_left(key, *conn),
         AuditEvent::SessionClosed { key, .. }
@@ -382,6 +383,7 @@ pub fn on_audit(ev: &AuditEvent) {
 
 /// `k5 doc mv`.
 pub fn rekey(old: &DocKey, new: &DocKey) {
+    super::types::rekey(old, new);
     state().rekey(old, new, host::now_ms());
 }
 
@@ -402,6 +404,7 @@ pub fn layout_saved(project_id: &str) {
 
 /// The docs store was released: nobody holds anything.
 pub fn clear() {
+    super::types::clear();
     let mut s = state();
     let spaces: BTreeSet<String> = s.docs.keys().map(|k| k.space.clone()).collect();
     s.docs.clear();
@@ -483,7 +486,7 @@ fn workspace_name(project_id: &str, names: &mut HashMap<String, String>) -> Stri
 
 /// The asker's read right on `rel` of workspace `id`, the way every docs
 /// route checks it; `None` when they can't read it (or it isn't there).
-fn readable(caller: &DocCaller, id: &str, rel: &str, store: Option<&k2_mpc_base::store::DocStore>) -> Option<Target> {
+pub(super) fn readable(caller: &DocCaller, id: &str, rel: &str, store: Option<&k2_mpc_base::store::DocStore>) -> Option<Target> {
     if routes::early_refusal(caller, Some(id), rel).is_some() {
         return None;
     }

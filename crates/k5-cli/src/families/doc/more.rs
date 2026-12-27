@@ -309,6 +309,19 @@ fn cores_list(pr: &mut Pr, v: &Value) -> R<Exit> {
                 }
             ));
         }
+        let mut off = Vec::new();
+        for t in rows(&c, "types", 13)? {
+            if !tr(&t, "on", 13)? {
+                off.push(ix(&t, "name", 13)?.clone());
+            }
+        }
+        if !off.is_empty() {
+            pr.line(&format!(
+                "  {}       people open these the usual way: {}",
+                crate::families::ljust("", 10),
+                ops::join(&Value::Array(off), ", ", 15)?
+            ));
+        }
     }
     pr.line(&format!(
         "While a core is off, {CLI_NAME} doc refuses its files (core_off, exit 3) and people open them the usual way."

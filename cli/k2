@@ -131611,7 +131611,10 @@ One core opens as a Garden, not a file kind:
               (core_off, exit 3); the boards are kept. Adding a Board Garden
               in New Garden turns it on in the same step.
 
-  k2 doc cores                list the cores on this server and whether each is on
+  k2 doc cores                list the cores on this server and whether each is
+                              on, with the file types people open the usual way
+                              although the core is on (Settings; k2 doc works
+                              on those files as before)
   k2 doc cores on <core>      turn one on (people only: the owner or an Admin)
   k2 doc cores off <core>     turn one off; files open live are written to disk
                               and closed (their history stays)
@@ -131670,6 +131673,9 @@ for c in v.get("cores") or []:
         n = o["files"]
         shown = ", ".join(o.get("paths") or [])
         print("  %-10s       open live now: %d file%s%s" % ("", n, "" if n == 1 else "s", " (%s)" % shown if shown else ""))
+    off = [t["name"] for t in c.get("types") or [] if not t.get("on")]
+    if off:
+        print("  %-10s       people open these the usual way: %s" % ("", ", ".join(off)))
 print("While a core is off, k2 doc refuses its files (core_off, exit 3) and people open them the usual way.")
 '
         return 0

@@ -140,7 +140,7 @@ impl BlobKind {
 
 /// The lower-case-insensitive extension of `rel`'s name, when it has a name
 /// before the dot.
-fn extension(rel: &str) -> Option<&str> {
+pub(super) fn extension(rel: &str) -> Option<&str> {
     let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
     name.rsplit_once('.').and_then(|(stem, ext)| (!stem.is_empty() && !ext.is_empty()).then_some(ext))
 }

@@ -69,6 +69,7 @@ features:
   publish-dev-v1
   site-visibility-v1
   docs-cores-v1
+  docs-core-types-v1
   thread-push-v1
   push-previews-v1
   push-e2e-v1

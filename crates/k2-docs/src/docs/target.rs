@@ -105,7 +105,7 @@ pub fn is_board_file(rel: &str) -> bool {
 /// its guard, so without this a binary `.dwg` went to the Live editor to be
 /// refused, and an ASCII `.step` or `.obj` got line merges that break the
 /// model. None of these is in the pack's table (a test checks).
-const DESIGN_EXTENSIONS: &[&str] = &[
+pub(super) const DESIGN_EXTENSIONS: &[&str] = &[
     // layered images and vector art
     "psb", "ai", "indd", "xcf", "kra", "sketch", "afdesign", "afphoto",
     // CAD (`.dxf`, `.step`/`.stp`, `.iges`/`.igs` and `.ifc` are on the text
