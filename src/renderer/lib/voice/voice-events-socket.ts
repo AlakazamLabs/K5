@@ -5,13 +5,16 @@
 // daemon sends only `{"kind":"voice_rooms_changed","rev":n}` and pings.
 //
 // Kept minimal: one socket per subscription, reconnect with a widening
-// pause, and give up after a few failures in a row that never opened (the
-// voice list's 60 s sweep still covers that server). Every close reaches the
-// pool, so a kick (4001) or a revoked session reads as one.
+// pause, and after a few failures in a row that never opened one try a minute
+// (the voice list's own look every 60 s covers that server meanwhile). Nobody
+// waits out a pause once the network is there again or the window comes to the
+// front. Every close reaches the pool, so a kick (4001) or a revoked session
+// reads as one.
 
 import type { ServerScope } from '@/kessel/server-scope'
 import { withCliTokenQuery } from '@/web/session-token'
 import { notePoolSocketClose } from '@/lib/pool-hooks'
+import { onBackOnline, remakeAfterSleep } from '@/lib/back-online'
 import { openQueuedWebSocket } from '@/lib/grid-dial-queue'
 
 export const VOICE_EVENTS_PATH = '/cli/voice/events'
@@ -19,8 +22,11 @@ export const VOICE_EVENTS_PATH = '/cli/voice/events'
 /** Pauses before each reconnect, then the last one repeats. */
 export const VOICE_EVENTS_RETRY_MS = [2_000, 5_000, 15_000, 30_000] as const
 
-/** Failures in a row (no frame ever opened) before the socket gives up. */
+/** Failures in a row (never opened) before the socket slows down. */
 export const VOICE_EVENTS_MAX_DEAD_TRIES = 4
+
+/** The pause between tries once it has slowed down. */
+export const VOICE_EVENTS_SLOW_RETRY_MS = 60_000
 
 /** `{kind: 'voice_rooms_changed', rev}` → the rev (null when absent); any
  *  other frame → undefined. */
@@ -43,12 +49,28 @@ export interface VoiceEventsDeps {
   open: (url: string, scope: ServerScope, signal: AbortSignal) => WebSocket | Promise<WebSocket>
   setTimer: (fn: () => void, ms: number) => unknown
   clearTimer: (t: unknown) => void
+  /** The window came to the front. Returns the stop. */
+  onFront: (fn: () => void) => () => void
+}
+
+function onWindowFront(fn: () => void): () => void {
+  if (typeof window === 'undefined') return () => {}
+  const look = (): void => {
+    if (document.visibilityState === 'visible') fn()
+  }
+  document.addEventListener('visibilitychange', look)
+  window.addEventListener('focus', look)
+  return () => {
+    document.removeEventListener('visibilitychange', look)
+    window.removeEventListener('focus', look)
+  }
 }
 
 const realDeps: VoiceEventsDeps = {
   open: (url, scope, signal) => openQueuedWebSocket(scope, url, { signal }),
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+  onFront: onWindowFront,
 }
 
 /** Listen to `scope`'s voice events. Returns the unsubscribe. */
@@ -66,8 +88,10 @@ export function subscribeVoiceEvents(
 
   const schedule = (): void => {
     if (stopped) return
-    if (deadTries >= VOICE_EVENTS_MAX_DEAD_TRIES) return
-    const ms = VOICE_EVENTS_RETRY_MS[Math.min(tries, VOICE_EVENTS_RETRY_MS.length - 1)]
+    const ms =
+      deadTries >= VOICE_EVENTS_MAX_DEAD_TRIES
+        ? VOICE_EVENTS_SLOW_RETRY_MS
+        : VOICE_EVENTS_RETRY_MS[Math.min(tries, VOICE_EVENTS_RETRY_MS.length - 1)]
     tries += 1
     timer = deps.setTimer(() => {
       timer = null
@@ -121,15 +145,43 @@ export function subscribeVoiceEvents(
     }
   }
 
+  /** Only a pause is cut short: a try under way goes on. */
+  const now = (): void => {
+    if (timer === null) return
+    deps.clearTimer(timer)
+    timer = null
+    void connect()
+  }
+  const letGo = (): void => {
+    if (!ws) return
+    ws.onclose = null
+    ws.close()
+    ws = null
+  }
+
   void connect()
+  const offs = [
+    onBackOnline(() => {
+      tries = 0
+      deadTries = 0
+      now()
+    }),
+    // One try; a server that has no such line is asked no faster for it.
+    deps.onFront(now),
+    remakeAfterSleep({
+      line: () => (scope.isRemote ? ws : null),
+      background: () => true,
+      remake: () => {
+        letGo()
+        void connect()
+      },
+    }),
+  ]
   return () => {
     stopped = true
+    for (const off of offs) off()
     gone.abort()
     if (timer !== null) deps.clearTimer(timer)
-    if (ws) {
-      ws.onclose = null
-      ws.close()
-      ws = null
-    }
+    letGo()
   }
 }
