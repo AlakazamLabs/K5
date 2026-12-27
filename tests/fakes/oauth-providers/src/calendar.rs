@@ -238,6 +238,11 @@ pub fn handle(
             }
             None => (404, graph_error("ErrorItemNotFound", "The specified object was not found in the store.")),
         }),
+        // The default calendar's own events only.
+        ("GET", ["me", "calendar", "events", id]) => Some(match cal.events.get(*id) {
+            Some(e) if e["_cal"].as_str().unwrap_or("cal-default") == "cal-default" => (200, public(e).to_string()),
+            _ => (404, graph_error("ErrorItemNotFound", "The specified object was not found in the store.")),
+        }),
         ("PATCH", ["me", "events", id]) => {
             let n = cal.bump();
             let Some(e) = cal.events.get_mut(*id) else {

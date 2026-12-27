@@ -321,6 +321,27 @@ impl GraphCalendar {
         Ok((v.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string), calendar_owner(&v)))
     }
 
+    /// The second way to ask, only for when an event's calendar wasn't named:
+    /// is the event there below the mailbox's own default calendar? `Some` =
+    /// yes, with the mailbox's main address. No or no answer = `None`. A
+    /// calendar that WAS named is never overruled by this. (Should Graph find
+    /// an event of another calendar here, that person is still its organizer,
+    /// and the draft guard counts them.)
+    ///
+    /// ⚠ LIVE-CHECK with [`Self::event_calendar`].
+    fn below_my_calendar(&self, id: &str) -> Option<Vec<String>> {
+        let url = graph::with_query(
+            &Self::url(&format!("/me/calendar/events/{}", graph::path_encode(id))),
+            &[("$select", "id".to_string())],
+        );
+        let there = [true, false].into_iter().any(|immutable| {
+            self.req_ids(GraphMethod::Get, &url, None, None, immutable)
+                .and_then(|r| self.json(r, "event on the own calendar"))
+                .is_ok_and(|v| v.get("id").and_then(Value::as_str).is_some_and(|s| !s.is_empty()))
+        });
+        there.then(|| self.my_calendar().ok().and_then(|(_, me)| me).into_iter().collect())
+    }
+
     pub fn create_raw(&self, calendar: Option<&str>, ev: &Value) -> Result<Value, CalErr> {
         let path = match calendar {
             Some(c) => format!("/me/calendars/{}/events", graph::path_encode(c)),
@@ -834,8 +855,17 @@ impl CalendarProvider for GraphCalendar {
     }
 
     fn own_event(&self, g: &LinkedCalInbox, id: &str) -> Result<Option<Vec<String>>, CalErr> {
-        let Some(c) = self.event_calendar(id)? else { return Err(CalErr::NotFound) };
+        let c = match self.event_calendar(id) {
+            Ok(Some(c)) => c,
+            Ok(None) => return Err(CalErr::NotFound),
+            // Graph may refuse the question itself.
+            Err(e @ (CalErr::Usage(_) | CalErr::Engine(_))) => return self.below_my_calendar(id).map(Some).ok_or(e),
+            Err(e) => return Err(e),
+        };
         let owner = calendar_owner(&c);
+        if owner.is_none() && c.get("id").and_then(Value::as_str).is_none_or(str::is_empty) {
+            return Ok(self.below_my_calendar(id));
+        }
         let person = owner.as_deref().map_or(CalendarOwner::Unknown, CalendarOwner::Person);
         if is_own_calendar(&g.address, person) {
             return Ok(Some(Vec::new()));
@@ -1506,12 +1536,55 @@ mod tests {
         // No owner named: only our own default calendar's id says it is ours.
         let (r, wrote) = run(ev(MAIN, json!([])), json!({ "id": "C1", "isDefaultCalendar": true }), me.clone());
         assert_eq!((ok(&r)["deleted"].as_bool(), wrote), (Some(true), true));
-        for unknown in [json!({ "id": "C2", "isDefaultCalendar": true }), json!({}), Value::Null] {
-            let (r, wrote) = run(ev(MAIN, json!([])), unknown, me.clone());
-            assert_eq!((code(&r).as_str(), wrote), ("share_rights", false));
-        }
+        let (r, wrote) = run(ev(MAIN, json!([])), json!({ "id": "C2", "isDefaultCalendar": true }), me.clone());
+        assert_eq!((code(&r).as_str(), wrote), ("share_rights", false));
         let (r, wrote) = run(ev(MAIN, json!([])), json!({ "id": "C1" }), json!({ "id": "C1" }));
         assert_eq!((code(&r).as_str(), wrote), ("share_rights", false));
+    }
+
+    /// When Graph doesn't name an event's calendar (or refuses the question),
+    /// the second way is asked: is the event below our own default calendar? A
+    /// named calendar is believed over it, and without a yes nothing changes.
+    #[test]
+    fn an_unnamed_calendar_is_asked_for_a_second_way() {
+        let path = format!("{GRAPH}/me/calendar/events/E");
+        let there = || (200, json!({ "id": "E" }));
+        let gone = || (404, json!({ "error": { "code": "ErrorItemNotFound", "message": "x" } }));
+        let refused = || (400, json!({ "error": { "code": "BadRequest", "message": "no such navigation" } }));
+        let me = || (200, json!({ "id": "C1", "owner": { "address": ME } }));
+        let done = || (204, Value::Null);
+        let run = |ev: Value, rest: Vec<(u16, Value)>| {
+            let mut all = vec![(200, ev)];
+            all.extend(rest);
+            let m = Mock::new(all);
+            let r = delete_with(&cal(&m), &inbox(Level::Draft), "E", "ev_tok");
+            let asked = m.seen().iter().any(|s| s.path() == path);
+            let wrote = m.seen().iter().any(|s| s.method == GraphMethod::Delete);
+            (if r.status.starts_with("200") { "ok".to_string() } else { code(&r) }, asked, wrote)
+        };
+        let solo = || stored("E", json!([]), true, ME, "UTC");
+        let ok = ("ok".to_string(), true, true);
+        // The first way answers: the second isn't asked.
+        assert_eq!(run(solo(), vec![(200, on_mine()), done()]), ("ok".into(), false, true));
+        // The first names nothing, or is refused: the second says yes.
+        for none in [json!({ "id": "E" }), on(Value::Null), on(json!({}))] {
+            assert_eq!(run(solo(), vec![(200, none), there(), me(), done()]), ok);
+        }
+        assert_eq!(run(solo(), vec![refused(), there(), me(), done()]), ok);
+        let odd = (501, json!({ "error": { "code": "NotImplemented", "message": "x" } }));
+        assert_eq!(run(solo(), vec![odd, there(), me(), done()]), ok);
+        // Neither: refused, with nothing written.
+        assert_eq!(run(solo(), vec![(200, on(Value::Null)), gone(), gone()]), ("share_rights".into(), true, false));
+        assert_eq!(run(solo(), vec![(200, on(Value::Null)), refused(), refused()]), ("share_rights".into(), true, false));
+        let (why, asked, wrote) = run(solo(), vec![refused(), gone(), gone()]);
+        assert_eq!((asked, wrote), (true, false), "{why}");
+        // They would contradict each other: the calendar that was named counts.
+        for named in [json!({ "id": "C-alice", "owner": { "address": ALICE } }), json!({ "id": "C-alice" })] {
+            assert_eq!(run(solo(), vec![(200, on(named)), me(), there(), done()]), ("share_rights".into(), false, false));
+        }
+        // A yes about an event of hers still leaves her as its organizer.
+        let hers = stored("E", json!([]), true, ALICE, "UTC");
+        assert_eq!(run(hers, vec![(200, on(Value::Null)), there(), me()]), ("invites_need_send_level".into(), true, false));
     }
 
     /// Others are told by address alone: `isOrganizer` is the calendar's owner.
