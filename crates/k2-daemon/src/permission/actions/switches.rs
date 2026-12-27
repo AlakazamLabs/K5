@@ -141,6 +141,10 @@ pub(crate) fn applied(r: &CliResponse, message: impl Into<String>) -> Applied {
         return Applied::Done { message: message.into() };
     }
     let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
+    // A refusal that tells the owner alone more: the card is the agent's too.
+    if let Some(words) = v.get("forOthers").and_then(Value::as_str) {
+        return Applied::Refused { code: "not_saved".to_string(), message: words.to_string() };
+    }
     let code = match v.get("error") {
         Some(Value::Object(e)) => e.get("code").and_then(Value::as_str),
         Some(Value::String(s)) => Some(s.as_str()),

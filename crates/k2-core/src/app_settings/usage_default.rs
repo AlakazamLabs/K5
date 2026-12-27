@@ -113,6 +113,7 @@ fn turn_on_once(setting: &str, marker: &str, off_was_a_default: bool) -> Result<
     if obj.get(marker) == Some(&serde_json::Value::Bool(true)) {
         return Ok(UsageDefaultPass::AlreadyApplied);
     }
+    super::on_disk::switch_reads(&obj, setting)?;
     let outcome = match obj.get(setting).and_then(serde_json::Value::as_bool) {
         Some(true) => UsageDefaultPass::KeptOn,
         Some(false) if !off_was_a_default => UsageDefaultPass::KeptOff,

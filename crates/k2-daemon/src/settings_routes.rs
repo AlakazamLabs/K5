@@ -925,7 +925,7 @@ pub fn handle_settings_update_as(body: &[u8], actor: SettingsActor, by: &str) ->
             );
             settings_answer(&merged, (cores_touched || !cores_report.is_empty()).then_some(&cores_report))
         }
-        Err(e) => CliResponse::bad_request(e),
+        Err(e) => not_saved(e, actor),
     }
 }
 
@@ -955,8 +955,8 @@ pub fn handle_settings_reset_as(actor: SettingsActor, by: &str) -> CliResponse {
     let channel_was = crate::update_routes::update_channel();
     // `compliance` is left as it is (Steward F-2): only the Owner's own
     // route changes it, with this computer's check for the owner token.
-    match k2_core::app_settings::reset() {
-        Ok(defaults) => {
+    match k2_core::app_settings::reset_keeping() {
+        Ok((defaults, kept_as)) => {
             // The new k5 command is back to its default (off in brand k2: the
             // script goes back on the links; on in brand k5).
             crate::cli_beta_routes::after_reset(k5_cli_was, defaults.k5_cli_beta);
@@ -1008,10 +1008,31 @@ pub fn handle_settings_reset_as(actor: SettingsActor, by: &str) -> CliResponse {
                 k2_core::agent_hooks::HookEvent::SyncSettings,
                 serde_json::Value::Null,
             );
-            settings_answer(&defaults, (!cores_report.is_empty()).then_some(&cores_report))
+            let mut answer = settings_answer(&defaults, (!cores_report.is_empty()).then_some(&cores_report));
+            // A damaged file was kept: its name, for the owner.
+            if let (Some(name), Ok(mut v)) = (kept_as, serde_json::from_str::<serde_json::Value>(&answer.body)) {
+                v["damagedSettingsKeptAs"] = serde_json::Value::String(name);
+                answer.body = v.to_string();
+            }
+            answer
         }
-        Err(e) => CliResponse::bad_request(e),
+        Err(e) => not_saved(e, actor),
     }
+}
+
+/// A write that changed nothing. While the settings file is damaged or can't
+/// be read, the Owner hears why and what to do; nobody else hears of the file.
+fn not_saved(e: String, actor: SettingsActor) -> CliResponse {
+    let mut r = CliResponse::bad_request(e.clone());
+    if e == k2_core::app_settings::CANT_SAVE {
+        // `message` beside `error`, for who shows only that. What more than
+        // the owner reads (a permission card is the agent's too) shows
+        // `forOthers`.
+        let owner = (actor == SettingsActor::Owner).then(k2_core::app_settings::cant_save_for_the_owner).flatten();
+        let said = owner.as_ref().unwrap_or(&e);
+        r.body = serde_json::json!({ "error": said, "message": said, "forOthers": e }).to_string();
+    }
+    r
 }
 
 /// The settings JSON a write answers with, plus `multiplayerCoresReport`
@@ -1814,6 +1835,27 @@ mod tests {
         // Error responses pass through untouched.
         let err = CliResponse::bad_request("nope".to_string());
         assert_eq!(redact_settings_response(err, false).status, "400 Bad Request");
+    }
+
+    /// While the settings file is damaged, only the Owner hears of the file
+    /// and of the way out; everybody else that the owner can fix it.
+    #[test]
+    fn a_refused_save_tells_the_owner_alone_about_the_file() {
+        with_temp_home(|| {
+            std::fs::create_dir_all(k2_core::paths::k2_home()).expect("mkdir");
+            std::fs::write(k2_core::paths::k2_home().join("settings.json"), "").expect("damage it");
+            for (actor, owner) in [(SettingsActor::Owner, true), (SettingsActor::Admin, false), (SettingsActor::Member, false)] {
+                let r = handle_settings_update(br#"{"sidebarCollapsed":true}"#, actor);
+                assert_eq!(r.status, "400 Bad Request", "{actor:?}: {}", r.body);
+                assert_eq!(r.body.contains("settings.json") && r.body.contains("Reset all settings"), owner, "{actor:?}: {}", r.body);
+                let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+                assert_eq!(v["error"] == k2_core::app_settings::CANT_SAVE, !owner, "{actor:?}: {v}");
+                assert_eq!((&v["message"], &v["forOthers"]), (&v["error"], &serde_json::json!(k2_core::app_settings::CANT_SAVE)), "{actor:?}: {v}");
+            }
+            let r = handle_settings_reset(SettingsActor::Owner);
+            assert_eq!(r.status, "200 OK", "{}", r.body);
+            assert!(r.body.contains(r#""damagedSettingsKeptAs":"settings.json.damaged-1""#), "{}", r.body);
+        });
     }
 
     /// LM5: a reset re-opens the browser door and flips the tunnel login

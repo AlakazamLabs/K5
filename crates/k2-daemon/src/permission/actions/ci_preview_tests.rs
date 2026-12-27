@@ -93,6 +93,42 @@ fn the_owner_allows_it_and_exactly_ci_preview_turns_on() {
     assert_eq!((s.as_str(), &again["status"]), ("200 OK", &json!("already_done")), "{again}");
 }
 
+/// While the settings can't be saved, the card says so in one plain sentence:
+/// the agent reads it too, so nothing about the file, and no raw answer.
+#[test]
+fn a_card_says_plainly_that_the_settings_cant_be_saved() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let ws = seed("cipd");
+    for (who, damaged) in [("a damaged file", true), ("one that can't be read", false)] {
+        let card = card_of(&ask_ok(&ws, ACTION, json!({})));
+        let file = k2_core::paths::k2_home().join("settings.json");
+        std::fs::create_dir_all(k2_core::paths::k2_home()).expect("mkdir");
+        let _ = std::fs::remove_file(&file);
+        if damaged {
+            std::fs::write(&file, "").expect("damage it");
+        } else {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&file, &file).expect("there, and unreadable");
+            #[cfg(not(unix))]
+            std::fs::write(&file, "{").expect("damage it");
+        }
+        let (s, a) = answer_as("owner", &ws, &card, json!({ "answer": "Allow" }));
+        assert_eq!((s.as_str(), &a["action"]["result"]["outcome"]), ("200 OK", &json!("failed")), "{who}: {a}");
+        assert_eq!(a["action"]["result"]["message"], k2_core::app_settings::CANT_SAVE, "{who}");
+        let doc = k2_core::overlay::get_thread_doc(&ws.conv, &card).expect("doc read").expect("card doc");
+        for contract in [0, k2_core::permission::CARDS_CONTRACT] {
+            let seen = crate::permission::view::project(&doc, &crate::permission::view::viewer_of_login("owner"), contract);
+            let text = serde_json::to_string(&seen).expect("json");
+            assert!(text.contains(k2_core::app_settings::CANT_SAVE), "{who}: {text}");
+            assert!(!text.contains("settings.json") && !text.contains("Bad Request"), "{who}: {text}");
+            assert!(contract != 0 || text.contains("Couldn't apply"), "{who}: {text}");
+        }
+        std::fs::remove_file(&file).expect("mended");
+    }
+}
+
 #[test]
 fn the_off_twin_turns_it_off_for_the_owner_only() {
     let _db = k2_core::db::scoped_for_test();

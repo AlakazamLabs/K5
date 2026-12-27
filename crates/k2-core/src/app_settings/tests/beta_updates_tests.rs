@@ -16,7 +16,7 @@ fn client_settings_view_matches_load() {
     let _home = HomeGuard::new();
     let file = settings_file();
     std::fs::create_dir_all(file.parent().expect("settings dir")).expect("mkdir ~/.k2");
-    let cases: [Option<&str>; 11] = [
+    let cases: [Option<&str>; 14] = [
         None,
         Some("{}"),
         Some("not json"),
@@ -24,6 +24,9 @@ fn client_settings_view_matches_load() {
         Some(r#"{"wakeScheduler": {"intervalMinutes": 7}}"#),
         Some(r#"{"keepDaemonOnQuit": "no", "airgap": true}"#),
         Some(r#"{"keepDaemonOnQuit": null}"#),
+        Some(r#"{"airgap": true, "focusGroupsEnabled": "yes"}"#),
+        Some(r#"{"airgap": {}, "betaUpdates": {}, "boardFilePreview": true}"#),
+        Some(r#"{"airgap": true, "wakeScheduler": {"mode": 5, "intervalMinutes": 7}}"#),
         Some(r#"{"k5CliBeta": true}"#),
         Some(r#"{"k5CliBeta": "yes"}"#),
         Some(r#"{"betaUpdates": true}"#),

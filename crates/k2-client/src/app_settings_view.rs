@@ -7,12 +7,9 @@
 //! update feed the app's updater reads, `crate::update_channel`).
 //!
 //! The daemon owns `settings.json` (`k2_core::app_settings`); this view
-//! never writes it. Field names, serde defaults and the "any parse problem
-//! → defaults" rule match `k2_core::app_settings::load()` for these fields;
-//! k2-core's `client_settings_view_matches_load` test pins that. One
-//! difference: when the file is valid JSON but an UNRELATED field has the
-//! wrong type, `load()` falls back to defaults for every field, while this
-//! view still reads these three.
+//! never writes it. Field names, serde defaults and the "a field of the
+//! wrong type reads as its default" rule match `k2_core::app_settings::load()` for these fields;
+//! k2-core's `client_settings_view_matches_load` test pins that.
 
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -99,10 +96,18 @@ impl Default for AppSettingsView {
     }
 }
 
-/// Parse raw `settings.json` text. Invalid JSON, or a wrong type on one of
-/// these fields, gives the defaults (as `load()` does).
+/// Parse raw `settings.json` text. Invalid JSON gives the defaults; a wrong
+/// type on one of these fields costs that field alone (as `load()` does).
 pub fn parse(raw: &str) -> AppSettingsView {
-    serde_json::from_str(raw).unwrap_or_default()
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_str(raw) else { return AppSettingsView::default() };
+    let reads = |v: &serde_json::Value| AppSettingsView::deserialize(v).is_ok();
+    let whole = serde_json::Value::Object(obj);
+    if let Ok(view) = AppSettingsView::deserialize(&whole) {
+        return view;
+    }
+    let none = serde_json::Map::new();
+    let (v, _) = crate::settings_fields::field_by_field(serde_json::json!({}), whole.as_object().unwrap_or(&none), &reads);
+    AppSettingsView::deserialize(&v).unwrap_or_default()
 }
 
 /// Read `~/.k2/settings.json`. Missing or unreadable → defaults.
@@ -174,8 +179,13 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_type_on_a_viewed_field_gives_defaults() {
-        assert_eq!(parse(r#"{"keepDaemonOnQuit": "no", "airgap": true}"#), AppSettingsView::default());
-        assert_eq!(parse(r#"{"wakeScheduler": {"intervalMinutes": "5"}}"#), AppSettingsView::default());
+    fn a_wrong_type_on_a_viewed_field_costs_that_field_alone() {
+        assert_eq!(parse(r#"{"keepDaemonOnQuit": "no", "airgap": true}"#), AppSettingsView { airgap: true, ..AppSettingsView::default() });
+        for (raw, plain) in [("{}", "airgap as an object"), (r#"{"on": true}"#, "airgap as an object with a field")] {
+            let v = parse(&format!(r#"{{"airgap": {raw}, "boardFilePreview": true}}"#));
+            assert!(!v.airgap && v.board_file_preview, "{plain}");
+        }
+        let v = parse(r#"{"wakeScheduler": {"intervalMinutes": "5", "wakeSystem": true}}"#).wake_scheduler;
+        assert_eq!(v, WakeSchedulerView { wake_system: true, ..WakeSchedulerView::default() });
     }
 }

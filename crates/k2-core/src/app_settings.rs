@@ -1846,14 +1846,18 @@ pub fn migrate_legacy_apps_switch() -> Result<bool, String> {
     if obj.contains_key("apps") && !obj.contains_key("appsPreview") {
         return Ok(false);
     }
-    save(&load())?;
+    let now = on_disk::before_saving()?;
+    let settings = now.settings.clone();
+    now.save(&settings, &serde_json::Value::Null)?;
     Ok(true)
 }
 
 mod usage_default;
 mod beta_updates;
 mod mark_once;
+mod on_disk;
 pub use mark_once::mark_once;
+pub use on_disk::{cant_save_for_the_owner, load_surely, CantTell, CANT_SAVE};
 pub use beta_updates::{apply_beta_updates_rc_default, BetaUpdatesRcDefault};
 pub use usage_default::{apply_antigravity_limits_default, apply_usage_single_record_default, default_antigravity_limits, UsageDefaultPass, UsageSingleRecordDefault, ANTIGRAVITY_LIMITS_DEFAULT_KEY, USAGE_SINGLE_RECORD_DEFAULT_KEY};
 /// The settings key that records the 0.46.11 permission-cards pass.
@@ -1947,6 +1951,7 @@ pub fn apply_permission_cards_default(owner_turned_off: &dyn Fn() -> bool) -> Re
     if obj.get(PERMISSION_CARDS_DEFAULT_KEY) == Some(&serde_json::Value::Bool(true)) {
         return Ok(PermissionCardsDefault::AlreadyApplied);
     }
+    on_disk::switch_reads(&obj, "permissionCards")?;
     let outcome = match obj.get("permissionCards").and_then(serde_json::Value::as_bool) {
         Some(true) => PermissionCardsDefault::KeptOn,
         Some(false) if owner_turned_off() => PermissionCardsDefault::KeptOffByOwner,
@@ -2013,6 +2018,7 @@ pub fn apply_card_tiers_default(owner_turned_off: &dyn Fn() -> bool) -> Result<C
     if obj.get(CARD_TIERS_DEFAULT_KEY) == Some(&serde_json::Value::Bool(true)) {
         return Ok(CardTiersDefault::AlreadyApplied);
     }
+    on_disk::switch_reads(&obj, "cardTiers")?;
     let outcome = match obj.get("cardTiers").and_then(serde_json::Value::as_bool) {
         Some(true) => CardTiersDefault::KeptOn,
         Some(false) if owner_turned_off() => CardTiersDefault::KeptOffByOwner,
@@ -2088,6 +2094,7 @@ pub fn apply_k5_cli_default_in(on_by_default: bool, owner_turned_off: &dyn Fn() 
     if obj.get(K5_CLI_DEFAULT_KEY) == Some(&serde_json::Value::Bool(true)) {
         return Ok(K5CliDefault::AlreadyApplied);
     }
+    on_disk::switch_reads(&obj, "k5CliBeta")?;
     let outcome = match obj.get("k5CliBeta").and_then(serde_json::Value::as_bool) {
         Some(true) => K5CliDefault::KeptOn,
         Some(false) => match owner_turned_off() {
@@ -2207,8 +2214,9 @@ impl Default for OrgChartNight {
     }
 }
 
-/// Read `~/.k2/settings.json` and parse into `AppSettings`. Missing
-/// or malformed files yield `AppSettings::default()`. Always
+/// Read `~/.k2/settings.json` and parse into `AppSettings`. A missing or
+/// damaged file yields `AppSettings::default()`; a field of the wrong type
+/// costs that field alone ([`on_disk`]). Always
 /// deep-merges with defaults so freshly-added keys are present in
 /// returned values.
 ///
@@ -2217,54 +2225,25 @@ impl Default for OrgChartNight {
 pub fn load() -> AppSettings {
     ensure_dir();
     let file = settings_file();
-    if !file.exists() {
-        return AppSettings::default();
-    }
     restrict_mode_if_wider(&file);
-    let raw = match fs::read_to_string(&file) {
-        Ok(s) => s,
-        Err(_) => return AppSettings::default(),
-    };
-    let mut parsed: serde_json::Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(_) => return AppSettings::default(),
-    };
-    if let Some(obj) = parsed.as_object_mut() {
-        if obj.contains_key("projects") && !obj.contains_key("projectSettings") {
-            if let Some(v) = obj.remove("projects") {
-                obj.insert("projectSettings".to_string(), v);
-            }
-        }
-        normalize_legacy_apps(obj, env_truthy("K2_APPS"));
-        // 0.46.3: Garden access is always on; an older file's `false`
-        // (the retired switch) no longer counts.
-        obj.remove("gardenAccess");
-    }
-    let mut defaults = serde_json::to_value(AppSettings::default()).unwrap_or_default();
-    deep_merge(&mut defaults, &parsed);
-    serde_json::from_value(defaults).unwrap_or_default()
+    on_disk::in_use(&file)
 }
 
 /// Write `settings` to `~/.k2so/settings.json` via tmp+rename so a
 /// concurrent reader never sees a partial file. Restricts the result
 /// to mode 0o600 because the payload holds tokens (for example the
 /// push gateway token).
+///
+/// `Err` while the file there is damaged or can't be read ([`CANT_SAVE`]).
 pub fn save(settings: &AppSettings) -> Result<(), String> {
-    ensure_dir();
-    let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| format!("serialize settings: {e}"))?;
-    write_settings_file(&json)?;
-    // Sew S27: `ownerAccounts` picks the `k2:owner` chat profile's name.
-    crate::tool_hook::kick_reconcile();
-    Ok(())
+    let _guard = settings_lock().lock();
+    on_disk::before_saving()?.save(settings, &serde_json::Value::Null)
 }
 
 /// The tmp+rename write behind [`save`], mode 0o600.
 fn write_settings_file(json: &str) -> Result<(), String> {
     let file = settings_file();
-    let tmp = file.with_extension("json.tmp");
-    fs::write(&tmp, json).map_err(|e| format!("write {tmp:?}: {e}"))?;
-    fs::rename(&tmp, &file).map_err(|e| format!("rename {tmp:?} -> {file:?}: {e}"))?;
+    crate::fs_atomic::atomic_write_mode(&file, json.as_bytes(), 0o600).map_err(|e| format!("write {file:?}: {e}"))?;
     restrict_mode(&file);
     Ok(())
 }
@@ -2277,6 +2256,12 @@ fn write_settings_file(json: &str) -> Result<(), String> {
 /// (or with no file, or a file that isn't a JSON object) is not touched.
 /// `Ok(true)` when it wrote.
 pub fn scrub_legacy_companion_block() -> Result<bool, String> {
+    drop_key("companion")
+}
+
+/// Take a key nothing reads any more out of the file's own text; every other
+/// key stays as it is. `Ok(true)` when it wrote.
+pub(crate) fn drop_key(key: &str) -> Result<bool, String> {
     let _guard = settings_lock().lock();
     let file = settings_file();
     let raw = match fs::read_to_string(&file) {
@@ -2287,7 +2272,7 @@ pub fn scrub_legacy_companion_block() -> Result<bool, String> {
     let Ok(serde_json::Value::Object(mut obj)) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return Ok(false);
     };
-    if obj.remove("companion").is_none() {
+    if obj.remove(key).is_none() {
         return Ok(false);
     }
     let json = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
@@ -2389,7 +2374,8 @@ pub fn update(mut partial: serde_json::Value) -> Result<AppSettings, String> {
         }
     }
     usage_default::mark_a_persons_choice(&mut partial);
-    let current = load();
+    let before = on_disk::before_saving()?;
+    let current = before.settings.clone();
     crate::docs_types::check_update(&mut partial, &current.multiplayer_types_off)?;
     let mut current_val = serde_json::to_value(&current)
         .map_err(|e| format!("serialize current settings: {e}"))?;
@@ -2445,7 +2431,7 @@ pub fn update(mut partial: serde_json::Value) -> Result<AppSettings, String> {
 
     let mut merged = merged;
     merged.default_models.retain(|_, m| !m.trim().is_empty());
-    save(&merged)?;
+    before.save(&merged, &partial)?;
     Ok(merged)
 }
 
@@ -2515,10 +2501,13 @@ pub fn server_default_model(command: &str) -> Option<String> {
 /// Owner's own route (`/cli/compliance/settings`) changes it, and with the
 /// owner token only after this computer's own user check.
 pub fn reset() -> Result<AppSettings, String> {
+    reset_keeping().map(|(settings, _)| settings)
+}
+
+/// [`reset`], and the name under which a damaged file was kept beside it.
+pub fn reset_keeping() -> Result<(AppSettings, Option<String>), String> {
     let _guard = settings_lock().lock();
-    let mut defaults = AppSettings::default();
-    defaults.compliance = load().compliance;
-    save(&defaults)?;
+    let (defaults, kept_as) = on_disk::start_over(|was| AppSettings { compliance: was.compliance, ..AppSettings::default() })?;
 
     // Best-effort Keychain delete. The helper swallows its own errors
     // (non-macOS dev / no `security` CLI) — a missing Keychain entry
@@ -2526,7 +2515,7 @@ pub fn reset() -> Result<AppSettings, String> {
     // behavior.
     crate::companion::keychain::delete_password_hash();
 
-    Ok(defaults)
+    Ok((defaults, kept_as))
 }
 
 #[cfg(test)]
@@ -2535,6 +2524,8 @@ mod tests {
     mod usage_default_tests;
     mod beta_updates_tests;
     mod mark_once_tests;
+    mod never_guessed_tests;
+    mod on_disk_tests;
 
     /// Each test points HOME at a fresh tempdir so `~/.k2/settings.json`
     /// is isolated from the developer's real settings file and from

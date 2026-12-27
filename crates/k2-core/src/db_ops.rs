@@ -1418,7 +1418,7 @@ pub fn migrate_workspace_layouts_to_db() {
         Ok(r) => r,
         Err(_) => return,
     };
-    let mut parsed: serde_json::Value = match serde_json::from_str(&raw) {
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
         Ok(v) => v,
         Err(_) => return,
     };
@@ -1461,14 +1461,8 @@ pub fn migrate_workspace_layouts_to_db() {
         crate::log_debug!(
             "[daemon/migrations] migrated {migrated} workspace_layouts row(s) from settings.json"
         );
-        if let Some(obj) = parsed.as_object_mut() {
-            obj.remove("workspaceLayouts");
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&parsed) {
-            let tmp = settings_path.with_extension("json.tmp");
-            if std::fs::write(&tmp, &json).is_ok() {
-                let _ = std::fs::rename(&tmp, &settings_path);
-            }
+        if let Err(e) = crate::app_settings::drop_key("workspaceLayouts") {
+            crate::log_debug!("[daemon/migrations] WARN: settings.json keeps workspaceLayouts: {e}");
         }
     }
 }
