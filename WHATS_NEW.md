@@ -84,6 +84,7 @@ This version contains security fixes. Updating is recommended.
 - **Start an agent's AI program again:** click the round arrow above the agent's chat (**Restart chat session**), or run `k5 agent restart <name>`. Messages that wait for the agent then go in by themselves or to its inbox.
 - **A restart that can't go ahead leaves the session running.** Right after an update, agents may have to wait a moment before they can start. K5 says so above the chat, and nothing is ended.
 - **Folder fence (Beta):** when an agent can't start because a folder holds too many files, K5 names the folder, says why it has to list it, and what you can do.
+- **The Admin Agent can answer other agents' questions for you.** "Answer other agents' questions for me" is off by default; the Owner turns it on in Settings → Access → Permission Cards, under Admin Agent. When an agent or a sidecar stops in its terminal to ask something, the Admin Agent may answer. You still see every question and can answer first, and its record shows what it answered. It never answers password, key or sign-in prompts.
 
 ### Servers, projects and Services
 - **An agent that can't start because K5's terminal host can't be reached says so at once,** and names what's missing. It used to wait two seconds and blame the agent's output.
