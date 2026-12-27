@@ -101,7 +101,7 @@ mod real {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
+    use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebviewBuilder};
 
     use tauri::{
         AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl,
@@ -637,6 +637,23 @@ mod real {
         }
     }
 
+    /// Whether the engine has a question of its own for the person: WKWebView
+    /// and WebView2 do, WebKitGTK leaves the question to the app.
+    const ENGINE_ASKS: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+    /// The answer when a site in a Browser tab wants the camera, the
+    /// microphone or anything else that needs a permission. The person
+    /// decides: the engine asks, and where it has no question the site gets a
+    /// no. Only holding the mouse pointer (games, 3D viewers) goes through
+    /// there: it gives a site nothing private.
+    fn site_permission_answer(kind: PermissionKind, engine_asks: bool) -> PermissionResponse {
+        match kind {
+            _ if engine_asks => PermissionResponse::Default,
+            PermissionKind::PointerLock => PermissionResponse::Allow,
+            _ => PermissionResponse::Deny,
+        }
+    }
+
     // Tauri command arguments are the renderer's named fields.
     #[allow(clippy::too_many_arguments)]
     #[tauri::command]
@@ -731,6 +748,7 @@ mod real {
         // own `navigate` calls — the return bool vetoes the load (§6.5).
         // Loopback is ordinary http here (Gmail OAuth redirects to this Mac).
         // on_new_window: Deny — never `window.open` into a window labeled `main`.
+        // on_permission_request: the person is asked, per site.
         // Title and favicon stay on the tab. The child is not a window.
         let make_builder = |u: Url| {
             let title_item = item_id.clone();
@@ -741,6 +759,7 @@ mod real {
             let builder = WebviewBuilder::new(&label, WebviewUrl::External(u))
                 .on_navigation(|url| matches!(url.scheme(), "http" | "https"))
                 .on_new_window(|_url, _features| NewWindowResponse::Deny)
+                .on_permission_request(|_webview, kind| site_permission_answer(kind, ENGINE_ASKS))
                 .on_document_title_changed(move |webview, title| {
                     emit_browser_page_meta(
                         &webview,
@@ -1446,6 +1465,96 @@ mod real {
             assert_eq!(parse_favicon_result("null"), "");
             assert_eq!(parse_favicon_result(""), "");
             assert_eq!(parse_favicon_result("undefined"), "");
+        }
+    }
+
+    #[cfg(test)]
+    mod site_permission_tests {
+        use super::{site_permission_answer, PermissionKind, PermissionResponse, ENGINE_ASKS};
+
+        const KINDS: [PermissionKind; 16] = [
+            PermissionKind::Microphone,
+            PermissionKind::Camera,
+            PermissionKind::Geolocation,
+            PermissionKind::Notifications,
+            PermissionKind::ClipboardRead,
+            PermissionKind::DisplayCapture,
+            PermissionKind::Midi,
+            PermissionKind::Sensors,
+            PermissionKind::MediaKeySystemAccess,
+            PermissionKind::LocalFonts,
+            PermissionKind::WindowManagement,
+            PermissionKind::PointerLock,
+            PermissionKind::AutomaticDownloads,
+            PermissionKind::FileSystemAccess,
+            PermissionKind::Autoplay,
+            PermissionKind::Other,
+        ];
+
+        /// Whether and how the engine then asks is its own part.
+        #[test]
+        fn every_kind_is_left_to_an_engine_that_asks() {
+            for kind in KINDS {
+                assert_eq!(site_permission_answer(kind, true), PermissionResponse::Default, "{kind:?}");
+            }
+        }
+
+        #[test]
+        fn a_site_gets_a_no_where_the_engine_has_no_question() {
+            for kind in KINDS.into_iter().filter(|k| *k != PermissionKind::PointerLock) {
+                assert_eq!(site_permission_answer(kind, false), PermissionResponse::Deny, "{kind:?}");
+            }
+        }
+
+        #[test]
+        fn a_site_may_hold_the_pointer_where_the_engine_has_no_question() {
+            assert_eq!(site_permission_answer(PermissionKind::PointerLock, false), PermissionResponse::Allow);
+        }
+
+        #[test]
+        fn macos_and_windows_have_a_question_of_their_own() {
+            assert_eq!(ENGINE_ASKS, !cfg!(target_os = "linux"));
+        }
+
+        /// The code of a source file: no comment lines, nothing from its
+        /// first test module on.
+        fn code(source: &str) -> String {
+            let lines = source.lines().map(str::trim);
+            lines.take_while(|l| *l != "#[cfg(test)]").filter(|l| !l.starts_with("//")).collect::<Vec<_>>().join("\n")
+        }
+
+        /// tauri keeps a builder's handlers to itself, so this reads the
+        /// builder in the source.
+        #[test]
+        fn the_browser_tabs_builder_uses_this_answer() {
+            let code = code(include_str!("browser_webviews.rs"));
+            let builders: Vec<&str> = code.split("WebviewBuilder::new(").skip(1).collect();
+            assert_eq!(builders.len(), 1, "one place builds a Browser tab's page");
+            let (chain, _) = builders[0].split_once(".focused(false);").expect("the end of the builder");
+            assert!(
+                chain.contains("\n.on_permission_request(|_webview, kind| site_permission_answer(kind, ENGINE_ASKS))\n"),
+                "{chain}"
+            );
+        }
+
+        /// The answer belongs to the Browser tab.
+        #[test]
+        fn only_the_browser_tab_sets_an_answer() {
+            fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        walk(&path, found);
+                    } else if path.extension().is_some_and(|e| e == "rs") {
+                        let text = std::fs::read_to_string(&path).unwrap();
+                        let calls = text.lines().filter(|l| l.trim_start().starts_with(".on_permission_request(")).count();
+                        found.extend((0..calls).map(|_| path.file_name().unwrap().to_string_lossy().into_owned()));
+                    }
+                }
+            }
+            let mut found = Vec::new();
+            walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+            assert_eq!(found, ["browser_webviews.rs"]);
         }
     }
 }
