@@ -117,6 +117,35 @@ describe('fetchViewerRole — whoami single-flight cache', () => {
   })
 
 describe('fetchViewerRole: a failed ask is not kept', () => {
+  // Bite: read `scope.hostKey` when the ask fails, or drop what stands there.
+  it('one that fails late drops only itself: not another server’s answer, nor a newer one', async () => {
+    __resetWhoamiCacheForTests()
+    const fails: Array<(e: Error) => void> = []
+    const late = (): Promise<never> => new Promise((_, no) => fails.push(no))
+    const at = { hostKey: 'a.example' }
+    const scope = at as unknown as import('@/kessel/server-scope').ServerScope
+    vi.mocked(daemonCliGet).mockImplementationOnce(late)
+    const first = fetchViewerRole(scope)
+    at.hostKey = 'other.example'
+    expect(await fetchViewerRole(scope)).toBe('member')
+    cli.getCalls.length = 0
+    fails[0]!(new Error('503'))
+    expect(await first).toBeNull()
+    expect(await fetchViewerRole(scope)).toBe('member')
+    expect(cli.getCalls).toEqual([])
+
+    __resetWhoamiCacheForTests()
+    vi.mocked(daemonCliGet).mockImplementationOnce(late)
+    const old = fetchViewerRole(scope)
+    __resetWhoamiCacheForTests()
+    expect(await fetchViewerRole(scope)).toBe('member')
+    cli.getCalls.length = 0
+    fails[1]!(new Error('503'))
+    expect(await old).toBeNull()
+    expect(await fetchViewerRole(scope)).toBe('member')
+    expect(cli.getCalls).toEqual([])
+  })
+
   it('asks again after an error, and keeps the answer once there is one', async () => {
     __resetWhoamiCacheForTests()
     cli.getCalls.length = 0

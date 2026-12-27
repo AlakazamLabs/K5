@@ -46,7 +46,7 @@ import { daemonErrorText } from '@/lib/daemon-error'
 import { daemonCliGet, daemonCliPost, presenceConfirm } from '@/lib/daemon-cli'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
-import { rereadServerFeatures, scopeHostNow, useScopeHost, useServerFeatures } from '@/lib/reread-features'
+import { noteSwitchChanged, rereadServerFeatures, scopeHostNow, useScopeHost, useServerFeatures } from '@/lib/reread-features'
 import type { ServerScope } from '@/kessel/server-scope'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import { useFirstRunStore } from '@/stores/first-run'
@@ -124,8 +124,10 @@ export async function postAdminAgentStep(scope: ServerScope, route: string, body
     }
   })()
   // Turning one on can turn the server's switch on with it, and every
-  // agent's row follows that.
+  // agent's row follows that. Off leaves what it lists alone, but the
+  // Sessions pane's offer to answer follows it too.
   if (answer && body.mode !== 'off') await rereadServerFeatures(scope)
+  else if (answer) noteSwitchChanged()
   return answer
 }
 

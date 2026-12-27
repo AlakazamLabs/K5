@@ -25,6 +25,10 @@ const cli = vi.hoisted(() => ({
   /** The daemon's "no way to confirm it's you here" answer to the setup step. */
   noProof: false,
   about: {} as Record<string, unknown>,
+  /** The switch's own answer leaves out what only the list says. */
+  bare: false,
+  /** While a post waits: what happens first. */
+  meanwhile: null as (() => void | Promise<void>) | null,
   /** The list's `choices` (0.47.7); null: a server that names none. */
   choices: null as { workspace: string; suggested: boolean }[] | null,
 }))
@@ -50,7 +54,9 @@ vi.mock('@/lib/daemon-cli', async () => {
         const answer = { ok: false, error: { code: 'vault_presence_required', hint: 'check' }, confirm: { action: 'admin-agent', secretId: `${body.workspace}:on` } }
         throw new DaemonHttpError('check', 409, 'vault_presence_required', answer.error, answer)
       }
-      return { ok: true, ...(body.mode === 'on' ? cli.about : {}) }
+      if (cli.meanwhile) await cli.meanwhile()
+      if (route === 'admin-agent/questions') return { ok: true, on: body.mode === 'on' }
+      return { ok: true, ...(body.mode === 'on' && !cli.bare ? cli.about : {}) }
     }),
     presenceConfirm: vi.fn(async (_s: unknown, ask: unknown) => {
       cli.asks.push(ask)
@@ -79,9 +85,10 @@ vi.mock('@/kessel/server-scope', () => ({
   },
 }))
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { fetchViewerRole } from '@/components/Presence/PresenceKickButton'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
+import { useServerFeatures } from '@/lib/reread-features'
 import { useConnectHostStore } from '@/stores/connect-host'
 import {
   ADMIN_AGENTS_FEATURE,
@@ -126,6 +133,9 @@ afterEach(() => {
   cli.noProof = false
   cli.about = {}
   cli.choices = null
+  cli.bare = false
+  cli.meanwhile = null
+  boot.reads = []
   role.current = 'owner'
   resetFirstRunForTests()
   useFirstRunStore.setState({ entries: {} })
@@ -147,6 +157,81 @@ describe('the second switch on an agent\u2019s own row', () => {
     await waitFor(() => expect(second().getAttribute('aria-checked')).toBe('false'))
     expect(second().disabled).toBe(true)
     expect(screen.getByTestId('admin-agent-questions-first').textContent).toBe(QUESTIONS_FIRST)
+  })
+
+  // Bite: take the switch's answer for all there is to know.
+  it('stays when the first one is turned on and that answer doesn’t name it', async () => {
+    cli.about = { answersQuestions: false }
+    cli.bare = true
+    mount()
+    await screen.findByTestId('admin-agent-questions')
+    await waitFor(() => expect((screen.getByTestId('admin-agent-toggle') as HTMLButtonElement).disabled).toBe(false))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('admin-agent-toggle'))
+    })
+    await waitFor(() => expect(screen.getByTestId('admin-agent-toggle').getAttribute('aria-checked')).toBe('true'))
+    expect([second().getAttribute('aria-checked'), second().disabled]).toEqual(['false', false])
+  })
+
+  // Bite: take its answer although the first one went off.
+  it('turned on while the first one goes off: it ends up off', async () => {
+    cli.listed = ['ws-ada']
+    cli.about = { answersQuestions: false }
+    mount()
+    await screen.findByTestId('admin-agent-questions')
+    await waitFor(() => expect(second().disabled).toBe(false))
+    let go: () => void = () => undefined
+    const held = new Promise<void>((done) => (go = done))
+    cli.meanwhile = () => held
+    await act(async () => {
+      fireEvent.click(second())
+    })
+    cli.meanwhile = null
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('admin-agent-toggle'))
+    })
+    await waitFor(() => expect(screen.getByTestId('admin-agent-toggle').getAttribute('aria-checked')).toBe('false'))
+    await act(async () => go())
+    // On again, it is what the server's switch-off left it.
+    cli.bare = true
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('admin-agent-toggle'))
+    })
+    await waitFor(() => expect(screen.getByTestId('admin-agent-toggle').getAttribute('aria-checked')).toBe('true'))
+    expect(second().getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('its error goes with the first one', async () => {
+    cli.listed = ['ws-ada']
+    cli.about = { answersQuestions: false }
+    mount()
+    await screen.findByTestId('admin-agent-questions')
+    await waitFor(() => expect(second().disabled).toBe(false))
+    cli.meanwhile = () => Promise.reject(new Error('not now'))
+    await act(async () => {
+      fireEvent.click(second())
+    })
+    expect(screen.getByTestId('admin-agent-questions-error').textContent).toContain('not now')
+    cli.meanwhile = null
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('admin-agent-toggle'))
+    })
+    expect(screen.queryByTestId('admin-agent-questions-error')).toBeNull()
+  })
+
+  // Bite: say nothing after a turn-off.
+  it('turned off, the rest of the window hears of it, and nothing is read again', async () => {
+    const heard = renderHook(() => useServerFeatures())
+    cli.listed = ['ws-ada']
+    cli.about = { answersQuestions: true }
+    mount()
+    await screen.findByTestId('admin-agent-questions')
+    const before = heard.result.current
+    await act(async () => {
+      fireEvent.click(second())
+    })
+    await waitFor(() => expect(heard.result.current).toBe(before + 1))
+    expect(boot.reads).toEqual([])
   })
 
   it('is not drawn where the server does not say it', async () => {
@@ -528,6 +613,15 @@ describe('every agent\'s row while the server switch is off (the list names choi
     // Bite: post through another server's scope.
     expect(vi.mocked(daemonCliPost).mock.calls.every((c) => c[0] === scope)).toBe(true)
     await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('any of them shows the second switch under it, dimmed, where the server has that one', async () => {
+    cli.choices = [{ workspace: 'ws-kessel', suggested: true }, { workspace: 'ws-ada', suggested: false }]
+    mountOff({ ...scopeWith([ADMIN_AGENT_SETUP_FEATURE, ADMIN_AGENT_QUESTIONS_FEATURE]), id: 'local' } as unknown as ServerScope)
+    await screen.findByTestId('admin-agent-setup-toggle')
+    const second = screen.getByRole('switch', { name: `Ada: ${QUESTIONS_LABEL}` }) as HTMLButtonElement
+    expect([second.disabled, second.getAttribute('aria-checked')]).toEqual([true, 'false'])
+    expect(screen.getByTestId('admin-agent-questions-first').textContent).toBe(QUESTIONS_FIRST)
   })
 
   it('the server\'s own agent turns on with its setup step, as in the picker', async () => {

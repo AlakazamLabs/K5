@@ -23,6 +23,8 @@ export async function rereadServerFeatures(scope: ServerScope): Promise<void> {
     const isWindow = scope.isWindowHost?.() ?? scope.isPrimary === true
     const creds = await scope.creds()
     const base = await scope.httpBase()
+    // One server's token never goes to another.
+    if (scopeHostNow(scope) !== started) return
     const body = (await hostBootStatus({ base, token: isRemote ? (creds.token ?? '') : '' })) as
       | (BootStatusLike & { version?: unknown; features?: unknown })
       | null
@@ -40,24 +42,35 @@ export async function rereadServerFeatures(scope: ServerScope): Promise<void> {
   } catch (err) {
     console.warn('[features] boot-status re-read failed', err)
   } finally {
-    useReread.setState((s) => ({ nonce: s.nonce + 1 }))
+    noteSwitchChanged()
   }
 }
 
-/** Draw again after any [`rereadServerFeatures`]. */
+/** A switch here changed what the server does, not what it lists: whoever
+ *  holds [`useServerFeatures`] draws again, and nothing is asked. */
+export function noteSwitchChanged(): void {
+  useReread.setState((s) => ({ nonce: s.nonce + 1 }))
+}
+
+/** Draw again after any [`rereadServerFeatures`] or [`noteSwitchChanged`]. */
 export function useServerFeatures(): number {
   return useReread((s) => s.nonce)
 }
 
-/** Which server `scope` points at right now: the window's scope follows the
- *  window. Compared after anything that waits, so an answer from one server
- *  never lands on another. */
+/** Which server `scope` points at right now, and which sign-in there: the
+ *  window's scope follows the window, and somebody else can sign in on the
+ *  same server. Compared after anything that waits, so an answer for one
+ *  never lands on another. `sessionEpoch` only goes up, so there and back
+ *  again reads as moved too. */
 export function scopeHostNow(scope: ServerScope): string {
-  return `${scope.id}|${scope.connectionKey}`
+  const server = `${scope.id}|${scope.connectionKey}`
+  return scope.isPrimary ? `${server}|${useConnectHostStore.getState().sessionEpoch}` : server
 }
 
-/** [`scopeHostNow`], drawn again when the window moves to another server. */
+/** [`scopeHostNow`], drawn again when the window moves to another server or
+ *  somebody signs in or out on this one. */
 export function useScopeHost(scope: ServerScope): string {
   useConnectHostStore((s) => s.activeHost)
+  useConnectHostStore((s) => s.sessionEpoch)
   return scopeHostNow(scope)
 }

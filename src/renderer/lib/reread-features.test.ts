@@ -23,6 +23,7 @@ vi.mock('@/kessel/server-scope', () => ({
 }))
 
 import { rereadServerFeatures } from './reread-features'
+import { hostBootStatus } from '@/lib/host-ops'
 import { useConnectHostStore } from '@/stores/connect-host'
 import type { ServerScope } from '@/kessel/server-scope'
 
@@ -58,6 +59,37 @@ describe('reading a server’s features again', () => {
     boot.hold = null
     await rereadServerFeatures(windowScope)
     expect(boot.noted).toEqual([['b.example', '0.47.7', ['admin-agents-v1']]])
+  })
+
+  // Bite: compare the server alone, or only once the answer is there.
+  it('there and back again meanwhile: nothing is sent, nothing is noted', async () => {
+    let host = 'a.example'
+    const asked = vi.mocked(hostBootStatus).mock.calls.length
+    const go = (to: string): void => {
+      host = to
+      useConnectHostStore.setState((s) => ({ sessionEpoch: s.sessionEpoch + 1 }))
+    }
+    const windowScope = {
+      id: 'primary',
+      isPrimary: true,
+      get hostKey() { return host },
+      get connectionKey() { return host },
+      isRemote: true,
+      isWindowHost: () => true,
+      creds: async () => {
+        go('b.example')
+        return { token: 't-a' }
+      },
+      httpBase: async () => {
+        const base = `https://${host}`
+        go('a.example')
+        return base
+      },
+    } as unknown as ServerScope
+    boot.body = { ready: true, version: '0.47.7', features: ['admin-agents-v1'] }
+    await rereadServerFeatures(windowScope)
+    expect(vi.mocked(hostBootStatus).mock.calls.length).toBe(asked)
+    expect(boot.noted).toEqual([])
   })
 
   // Bite: fall back to the window's version for any server.

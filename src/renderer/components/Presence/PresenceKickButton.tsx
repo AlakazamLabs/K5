@@ -63,9 +63,11 @@ const whoamiCache = new Map<string, { at: number; promise: Promise<WireRole | nu
 /** The viewer's role on `scope`'s server (the window's own unless named). */
 export function fetchViewerRole(scope: ServerScope = primaryScope()): Promise<WireRole | null> {
   const now = Date.now()
-  let entry = whoamiCache.get(scope.hostKey)
+  // The window's scope can be on another server when the answer comes.
+  const key = scope.hostKey
+  let entry = whoamiCache.get(key)
   if (!entry || now - entry.at > WHOAMI_TTL_MS) {
-    entry = {
+    const asked = {
       at: now,
       promise: daemonCliGet<{ role?: string; owner?: boolean }>(scope, 'auth/whoami')
         .then((data): WireRole | null => {
@@ -77,12 +79,13 @@ export function fetchViewerRole(scope: ServerScope = primaryScope()): Promise<Wi
         })
         .catch(() => {
           // Not an answer (offline, a 503 while it starts): not kept, so
-          // the next ask tries again.
-          whoamiCache.delete(scope.hostKey)
+          // the next ask tries again. One asked since stays.
+          if (whoamiCache.get(key) === asked) whoamiCache.delete(key)
           return null
         }),
     }
-    whoamiCache.set(scope.hostKey, entry)
+    entry = asked
+    whoamiCache.set(key, asked)
   }
   return entry.promise
 }

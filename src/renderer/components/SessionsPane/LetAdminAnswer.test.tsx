@@ -15,6 +15,7 @@ interface Held {
   answer: (v: unknown) => void
 }
 const h = vi.hoisted(() => ({ asked: [] as Held[], opened: [] as string[] }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
 const hold = vi.hoisted(() => (scope: { hostKey: string }, what: string) => new Promise((answer) => h.asked.push({ at: scope.hostKey, what, answer })))
 
 vi.mock('@/components/Presence/PresenceKickButton', () => ({ fetchViewerRole: (scope: { hostKey: string }) => hold(scope, 'role') }))
@@ -37,6 +38,9 @@ const listOf = (name: string): unknown => ({ choices: [{ workspace: `w-${name}`,
 
 /** The window on `to`, as the server switcher does it. */
 const move = (to: ConnectHost): Promise<void> => act(async () => useConnectHostStore.setState({ activeHost: to }))
+
+/** A person signs in on A, the window's own server. */
+const signIn = (token: string, restricted = false): Promise<void> => act(async () => useConnectHostStore.getState().setHostToken('a', token, { signIn: true, restricted }))
 
 /** Answer the oldest open `what` asked on `on`. */
 async function answer(on: ConnectHost, what: string, v: unknown): Promise<void> {
@@ -62,7 +66,7 @@ beforeEach(() => {
   __resetServerScopesForTests()
   knows(A, true)
   knows(B, true)
-  useConnectHostStore.setState({ activeHost: A })
+  useConnectHostStore.setState({ activeHost: A, hosts: [A, B], restrictedHosts: [] })
 })
 afterEach(() => {
   cleanup()
@@ -155,6 +159,58 @@ describe('LetAdminAnswer', () => {
     await answer(B, 'role', 'owner')
     await answer(B, LIST, listOf('KesselB'))
     expect(offered()).toBe('Let KesselB answer these')
+  })
+
+  it('somebody else signs in on the same server: the offer goes, and comes back only for an Owner', async () => {
+    await shownOnA()
+    await signIn('t-member')
+    expect(offered()).toBeNull()
+    await answer(A, 'role', 'member')
+    expect(offered()).toBeNull()
+    expect(h.asked).toEqual([])
+    await signIn('t-owner')
+    expect(offered()).toBeNull()
+    await answer(A, 'role', 'owner')
+    await answer(A, LIST, listOf('KesselA'))
+    expect(offered()).toBe('Let KesselA answer these')
+  })
+
+  it('signed out, then somebody else in: gone from the first step on', async () => {
+    await shownOnA()
+    await act(async () => useConnectHostStore.getState().expireSession('a'))
+    expect(offered()).toBeNull()
+    await signIn('t-member')
+    expect(offered()).toBeNull()
+    expect(askedOn(A).filter((w) => w === LIST)).toEqual([])
+  })
+
+  it('somebody signs in with a temporary password: the offer goes', async () => {
+    await shownOnA()
+    await signIn('t-new', true)
+    expect(offered()).toBeNull()
+  })
+
+  it('somebody else signs in between the two requests: no list request as them', async () => {
+    draw()
+    await signIn('t-member')
+    await answer(A, 'role', 'owner')
+    expect(askedOn(A)).not.toContain(LIST)
+    expect(offered()).toBeNull()
+  })
+
+  it('the same login’s silent renewal keeps the offer', async () => {
+    await shownOnA()
+    await act(async () => useConnectHostStore.getState().setHostToken('a', 't-renewed', { silent: true }))
+    expect(offered()).toBe('Let KesselA answer these')
+  })
+
+  it('the switch is turned on meanwhile: it is asked again, and the offer goes', async () => {
+    await shownOnA()
+    vi.spyOn(console, 'warn').mockImplementationOnce(() => {})
+    await act(() => rereadServerFeatures({ ...A, creds: () => Promise.reject(new Error('not now')) } as unknown as ServerScope))
+    await answer(A, 'role', 'owner')
+    await answer(A, LIST, { choices: [{ workspace: 'w-kes', name: 'KesselA', on: true, answersQuestions: true }] })
+    expect(offered()).toBeNull()
   })
 
   it('pressed before the window drew the other server: nothing opens', async () => {

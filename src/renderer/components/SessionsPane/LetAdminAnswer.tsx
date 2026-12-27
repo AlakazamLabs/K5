@@ -6,8 +6,9 @@
 // in view; nothing is turned on from here.
 //
 // The window's scope is one object for every server, so an offer belongs to
-// the server it was read from: it is drawn, and pressed, only there, and
-// nothing more is asked once the window has moved on.
+// the server and the sign-in it was read for: it is drawn, and pressed, only
+// there, and nothing more is asked once the window has moved on. It is read
+// again when a switch was turned on or off in this window's Settings.
 
 import { useEffect, useState } from 'react'
 import { fetchViewerRole } from '@/components/Presence/PresenceKickButton'
@@ -44,7 +45,8 @@ export function LetAdminAnswer({
   /** Somebody here waits on a person now. */
   needsYou: boolean
 }): React.JSX.Element | null {
-  useServerFeatures()
+  // Goes up when a switch here changed what the server does.
+  const reread = useServerFeatures()
   const host = useScopeHost(scope)
   const [offer, setOffer] = useState<{ host: string; name: string } | null>(null)
   // Another server's room: its Settings aren't this window's to open.
@@ -71,7 +73,7 @@ export function LetAdminAnswer({
     return () => {
       live = false
     }
-  }, [ask, scope, host, projectId])
+  }, [ask, scope, host, projectId, reread])
   if (!ask || !offer || offer.host !== host) return null
   return (
     <div data-sessions-foot="" data-sessions-let-admin="">
