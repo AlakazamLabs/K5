@@ -15,13 +15,13 @@ use super::routes::{self, handle_gated};
 use super::{answer, expiry, inject, limits, store, testkit};
 use crate::caller_who::Who;
 
-struct Ws {
-    id: String,
-    handle: String,
-    conv: String,
+pub(super) struct Ws {
+    pub(super) id: String,
+    pub(super) handle: String,
+    pub(super) conv: String,
 }
 
-fn seed(tag: &str) -> Ws {
+pub(super) fn seed(tag: &str) -> Ws {
     let db = k2_core::db::shared();
     let conn = db.lock();
     let id = uuid::Uuid::new_v4().to_string();
@@ -56,14 +56,14 @@ fn ask(ws: &Ws, action: &str, extra: Value) -> (String, Value) {
     call(&agent(ws), routes::REQUEST, body)
 }
 
-fn ask_ok(ws: &Ws, action: &str, extra: Value) -> Value {
+pub(super) fn ask_ok(ws: &Ws, action: &str, extra: Value) -> Value {
     let (s, v) = ask(ws, action, extra);
     assert_eq!(s, "200 OK", "{v}");
     assert_eq!(v["status"], "pending", "{v}");
     v
 }
 
-fn answer_as(author: &str, ws: &Ws, card: &str, body: Value, params: &[(&str, &str)]) -> (String, Value) {
+pub(super) fn answer_as(author: &str, ws: &Ws, card: &str, body: Value, params: &[(&str, &str)]) -> (String, Value) {
     let mut b = json!({ "addr": ws.handle, "id": card });
     if let (Some(o), Some(e)) = (b.as_object_mut(), body.as_object()) {
         for (k, v) in e {
@@ -79,11 +79,11 @@ fn row(id: &str) -> PermissionRequest {
     store::get_by_display_id(id).expect("db").unwrap_or_else(|| panic!("no request {id}"))
 }
 
-fn doc(ws: &Ws, card: &str) -> Value {
+pub(super) fn doc(ws: &Ws, card: &str) -> Value {
     serde_json::to_value(overlay::get_thread_doc(&ws.conv, card).expect("doc read").expect("card doc")).expect("doc json")
 }
 
-fn card_of(v: &Value) -> String {
+pub(super) fn card_of(v: &Value) -> String {
     v["card"].as_str().unwrap_or_else(|| panic!("no card in {v}")).to_string()
 }
 
@@ -91,7 +91,7 @@ fn card_of(v: &Value) -> String {
 /// resolves from `$HOME` at call time. The `TempHome` borrow makes every
 /// caller hold a temp `$HOME` (and the env lock) while it writes, so a
 /// caller can never reach the real `~/.k2` or race a test that moves HOME.
-fn login(_home: &crate::test_support::TempHome, name: &str, role: k2_core::connect_users::Role) -> String {
+pub(super) fn login(_home: &crate::test_support::TempHome, name: &str, role: k2_core::connect_users::Role) -> String {
     let user = format!("{name}{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
     k2_core::connect_users::add_user(&user, "password123").expect("add_user");
     if role != k2_core::connect_users::Role::Member {
@@ -535,7 +535,7 @@ fn the_agent_withdraws_its_request_and_gets_no_turn() {
 
 // ── dismiss and withdraw (prd-popup-close-and-card-dismiss-v1 B6) ───
 
-fn close_as(author: &str, ws: &Ws, card: &str, reason: Option<&str>, params: &[(&str, &str)]) -> (String, Value) {
+pub(super) fn close_as(author: &str, ws: &Ws, card: &str, reason: Option<&str>, params: &[(&str, &str)]) -> (String, Value) {
     let mut b = json!({ "addr": ws.handle, "id": card });
     if let Some(r) = reason {
         b["reason"] = json!(r);

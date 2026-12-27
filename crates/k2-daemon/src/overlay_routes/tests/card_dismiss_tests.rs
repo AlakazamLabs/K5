@@ -212,3 +212,22 @@ fn a_tap_is_logged_as_the_cards_option_or_none() {
         assert_eq!(words(typed), "no option of the card", "{typed:?}");
     }
 }
+
+#[test]
+fn a_member_dismissing_a_closed_plain_card_gets_the_card_as_the_thread_serves_it() {
+    let _home = crate::test_support::TempHome::new();
+    let (handle, project_id) = ws("ovlcm");
+    let member = format!("ovlcm{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
+    k2_core::connect_users::add_user(&member, "password123").expect("add_user");
+    let id = ask_from(&passport_params(&project_id, &handle), &handle, &handle);
+    let r = close(&HashMap::new(), &handle, &id, Some("Shipped it yesterday"));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+
+    let body = serde_json::json!({ "addr": handle, "id": id });
+    let r = dispatch_post_as("/cli/thread/void", &HashMap::new(), body.to_string().as_bytes(), &member);
+    assert_error_code(&r, "409 Conflict", "card_not_pending");
+    let v = json_body(&r);
+    assert_eq!(v["doc"]["choice"], served(&handle, &id), "a plain card reads the same for everyone: {v}");
+    assert_eq!(v["doc"]["choice"]["closeReason"], "Shipped it yesterday", "{v}");
+    assert!(v["error"]["hint"].as_str().is_some_and(|h| h.starts_with("This card was closed by ")), "{v}");
+}

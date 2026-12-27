@@ -3880,13 +3880,13 @@ fn answer_action_card(
     let tapped = crate::action_cards::tapped_words(&tapped, choice.options.iter().map(|o| o.label.as_str()));
     let log = |outcome: &str| log_as(&tapped, outcome);
     if choice.status != "pending" {
-        let r = card_not_pending_response(&resolved.conversation_id, card_id);
+        let r = card_not_pending_response(params, session_author, &resolved.conversation_id, card_id);
         log(&format!("not pending ({})", choice.status));
         return r;
     }
     if refuse_if_expired(resolved, card_id).is_some() {
         log("expired");
-        return card_not_pending_response(&resolved.conversation_id, card_id);
+        return card_not_pending_response(params, session_author, &resolved.conversation_id, card_id);
     }
     let Some(answer) = opt_param(params, "answer").or_else(|| opt_param(params, "option")).map(|a| a.trim().to_string()).filter(|a| !a.is_empty())
     else {
@@ -3908,7 +3908,7 @@ fn answer_action_card(
             k2_core::log_debug!("[action-card] {} card {card_id}: close as decided: {e}", action.id);
         }
         log(&format!("already decided elsewhere: {note}"));
-        return card_not_pending_response(&resolved.conversation_id, card_id);
+        return card_not_pending_response(params, session_author, &resolved.conversation_id, card_id);
     }
     // The email card: Approve and send only from a view that showed the draft.
     if action.id == crate::mail::send_card::ACTION {
@@ -3926,7 +3926,7 @@ fn answer_action_card(
         }
         Err(None) => {
             log("closed before it could be taken");
-            return card_not_pending_response(&resolved.conversation_id, card_id);
+            return card_not_pending_response(params, session_author, &resolved.conversation_id, card_id);
         }
     };
     log(&format!("ok: {}", result["message"].as_str().unwrap_or_default()));
@@ -3993,7 +3993,7 @@ fn answer_action_card(
         // Someone else's tap closed it between our check and this write.
         Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => {
             log("closed by another tap meanwhile");
-            card_not_pending_response(&resolved.conversation_id, card_id)
+            card_not_pending_response(params, session_author, &resolved.conversation_id, card_id)
         }
         Err(e) => card_error(e),
     }
@@ -4194,7 +4194,7 @@ fn handle_void(params: &HashMap<String, String>, session_author: &str) -> CliRes
                 &resolved,
             ))
         }
-        Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => card_not_pending_response(&resolved.conversation_id, &card_id),
+        Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => card_not_pending_response(params, session_author, &resolved.conversation_id, &card_id),
         Err(e) => card_error(e),
     }
 }
@@ -4264,7 +4264,7 @@ fn dismiss_action_card(
     }
     match overlay::get_thread_doc(&resolved.conversation_id, card_id) {
         Ok(Some(d)) if d.is_pending_choice() => {}
-        Ok(Some(_)) => return card_not_pending_response(&resolved.conversation_id, card_id),
+        Ok(Some(_)) => return card_not_pending_response(params, session_author, &resolved.conversation_id, card_id),
         Ok(None) => return not_found(format!("card not found: {card_id}")),
         Err(e) => return card_error(overlay::CardError::Store(e)),
     }
@@ -4305,7 +4305,7 @@ fn dismiss_action_card(
                 resolved,
             ))
         }
-        Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => card_not_pending_response(&resolved.conversation_id, card_id),
+        Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => card_not_pending_response(params, session_author, &resolved.conversation_id, card_id),
         Err(e) => card_error(e),
     }
 }

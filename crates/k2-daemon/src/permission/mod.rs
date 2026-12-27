@@ -51,6 +51,8 @@ pub(crate) mod testkit;
 #[cfg(test)]
 mod core_tests;
 #[cfg(test)]
+mod closed_reader_tests;
+#[cfg(test)]
 mod approvers_tests;
 
 // F · golden samples and the drift test (`cargo test -p k2-daemon

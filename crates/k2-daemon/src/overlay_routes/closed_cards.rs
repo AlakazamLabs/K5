@@ -25,14 +25,22 @@ pub(crate) fn card_author_words(a: Option<&overlay::PostAuthor>) -> String {
 /// What a closed card says about itself: "Already answered: “Always trust
 /// this folder” by bixby at 2026-11-05 15:12 UTC. Always trusted. …".
 pub(crate) fn closed_card_words(doc: &overlay::OverlayDoc) -> String {
+    closed_card_words_as_shown(doc, doc)
+}
+
+/// [`closed_card_words`] with the result line `shown` carries: the card as
+/// the asking person may see it. Who decided what and when come from the
+/// stored card; a view without a choice (the waiting text) adds no result.
+fn closed_card_words_as_shown(doc: &overlay::OverlayDoc, shown: &overlay::OverlayDoc) -> String {
     let Some(c) = doc.choice.as_ref() else {
         return "this card is no longer waiting for an answer".to_string();
     };
     let at = c.answered_at.map(|t| format!(" at {}", card_time_words(t))).unwrap_or_default();
     let who = card_author_words(c.answered_by.as_ref());
-    let result = c
-        .action
+    let result = shown
+        .choice
         .as_ref()
+        .and_then(|c| c.action.as_ref())
         .and_then(|a| a.result.as_ref())
         .and_then(|r| r["message"].as_str())
         .map(str::trim)
@@ -47,14 +55,53 @@ pub(crate) fn closed_card_words(doc: &overlay::OverlayDoc) -> String {
     }
 }
 
+/// Who asks, as their Thread draws a card: an App guest, an agent's
+/// passport or a terminal cell (the waiting text), the owner token, or a
+/// Connect login with its role. An author that names no login is nobody
+/// (the waiting text). A POST carries no `cards`, so a person gets the
+/// `cards=2` view their Thread list draws; a request that names `cards`
+/// gets that.
+fn reader_seen(params: &HashMap<String, String>, session_author: &str) -> crate::permission::view::Seen {
+    use crate::permission::view;
+    use k2_core::permission::card::Viewer;
+    let viewer = if request_skin().is_some() {
+        Viewer::Guest { app: None }
+    } else if let Some(p) = crate::caller_workspace::principal_from_params(params) {
+        Viewer::Passport { workspace_id: p.workspace_uuid }
+    } else if principal_is_bound(params) || params.contains_key("cell_session_id") {
+        view::unknown()
+    } else if crate::session_author::is_owner_token(session_author) {
+        Viewer::OwnerToken
+    } else if !k2_core::connect_users::is_reserved_username(session_author)
+        && k2_core::connect_users::role_for_user(session_author).is_some()
+    {
+        view::viewer_of_login(session_author)
+    } else {
+        view::unknown()
+    };
+    let asked = if params.contains_key("cards") { view::cards_param(params) } else { k2_core::permission::CARDS_CONTRACT };
+    view::Seen::new(viewer, asked)
+}
+
 /// The 409 for a tap on a card that is no longer waiting (another viewer,
 /// the CLI or Settings decided first; a view that missed the frame): it
-/// says who decided what and when, and carries the card as it is now so
-/// the client updates it in place. Never silent.
-pub(crate) fn card_not_pending_response(conversation_id: &str, card_id: &str) -> CliResponse {
-    let doc = overlay::get_thread_doc(conversation_id, card_id).ok().flatten();
+/// says who decided what and when, and carries the card as it is now, as
+/// the asking person may see it (`params` and `session_author` name them),
+/// so the client updates it in place. Never silent.
+pub(crate) fn card_not_pending_response(
+    params: &HashMap<String, String>,
+    session_author: &str,
+    conversation_id: &str,
+    card_id: &str,
+) -> CliResponse {
+    let stored = overlay::get_thread_doc(conversation_id, card_id).ok().flatten();
     let seq = k2_core::overlay::store::thread_seq_of(conversation_id, card_id).ok().flatten();
-    let hint = doc.as_ref().map(closed_card_words).unwrap_or_else(|| "this card was already answered or dismissed".to_string());
+    let reader = reader_seen(params, session_author);
+    let doc = stored.as_ref().map(|d| reader.doc(d).into_owned());
+    let hint = match (stored.as_ref(), doc.as_ref()) {
+        (Some(s), Some(d)) => closed_card_words_as_shown(s, d),
+        _ => "this card was already answered or dismissed".to_string(),
+    };
     CliResponse {
         status: "409 Conflict",
         content_type: "application/json",
