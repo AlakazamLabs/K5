@@ -20,6 +20,7 @@ This version contains security fixes. Updating is recommended.
 - **Settings → Workspaces / Agents:** Workspace settings is a button now, and sorting has its own arrows.
 - **Up to ten recently visited chats are kept ready** when you switch agents, five on a server elsewhere.
 - **A retired agent has a Bring back… button** on its row in the sidebar. People who aren't allowed see Ask an admin instead.
+- **A new + menu:** agents, apps and new files side by side, with a search field on top. New file makes a document, table, web page, code file, board, slides and more, as far as your server can. If you prefer the list as before, turn off "New + menu" in Settings → General → Troubleshooting, on each computer.
 
 ### Desktop mode (experimental)
 - **A workspace's tabs and drawers as windows on a desktop,** for everyone who uses that workspace. It's off by default; the Owner and Admins turn it on in the workspace's settings.
