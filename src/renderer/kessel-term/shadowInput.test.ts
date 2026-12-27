@@ -59,3 +59,36 @@ it('the cursor to another box of the same agent: the words are finished here, al
   say('compositionend', 'ni')
   expect(sent).toEqual(['ni', '\x7f\x7f', 'ni'])
 })
+
+const input = (value: string, inputType: string, isComposing = false): void => {
+  el.value = value
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, isComposing }))
+}
+
+it('guard: the committing input after the end (as WebKit sends it): the words go in once', () => {
+  say('compositionstart')
+  say('compositionupdate', 'é')
+  say('compositionend', 'é')
+  input('é', 'insertFromComposition')
+  expect(sent).toEqual(['é', '\x7f', 'é'])
+})
+
+it('guard: the committing input before the end (as Chrome can send it): the words go in once', () => {
+  say('compositionstart')
+  say('compositionupdate', 'é')
+  input('é', 'insertCompositionText', true)
+  say('compositionend', 'é')
+  expect(sent).toEqual(['é', '\x7f', 'é'])
+})
+
+it('guard: words of a composition that ended out of sight (no composition on): an input of them sends nothing, either way round', () => {
+  input('stale', 'insertCompositionText', true)
+  input('stale', 'insertFromComposition')
+  expect(sent).toEqual([])
+  expect(el.value).toBe('')
+})
+
+it('guard: plain text the system inserts (dictation without composing, Services) still goes in', () => {
+  input('hello', 'insertText')
+  expect(sent).toEqual(['hello'])
+})

@@ -28,6 +28,7 @@
 //     "K5 · system · 12:20 PM" (SystemTime: the date too when it isn't today).
 
 import { lazy, Suspense, useCallback, useId, useState, type CSSProperties, type JSX } from 'react'
+import { useSessionWrites } from '@/components/SessionView/session-writes'
 import { CheckIcon, TriangleAlertIcon } from 'lucide-react'
 import { APP_LOGO } from '@/lib/app-logo'
 import { PRODUCT_NAME } from '@/lib/brand'
@@ -155,6 +156,7 @@ function NoticePostButton({
   const [pressed, setPressed] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const writes = useSessionWrites()
   const switching = action.id === LLM_SWITCH_ACTION_ID
   const enabling = action.id === HEARTBEAT_ENABLE_ACTION_ID
   const copy = switching ? SWITCH_WORDS : enabling ? HEARTBEAT_ENABLE_WORDS : RESEND_WORDS
@@ -176,6 +178,9 @@ function NoticePostButton({
       setBusy(false)
     }
   }, [call, scope, busy, switching, enabling])
+  // For reading: no Send again (the message box's route); the settings
+  // ones (another login, the heartbeat back on) stay.
+  if (!writes && !switching && !enabling) return null
   if (!scope || !scopeMayWrite(scope, call.route)) return null
   if (action.done || pressed) {
     return (

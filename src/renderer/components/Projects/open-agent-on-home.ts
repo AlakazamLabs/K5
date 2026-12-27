@@ -19,7 +19,8 @@ import { homeRooms } from '@/stores/home-rooms'
 import { hostPool } from '@/lib/host-pool-instance'
 import { homeRoomVerdict } from '@/lib/home-room-floor'
 import { remoteRoomsPreviewEnabled } from '@/lib/remote-rooms-preview'
-import { homeAddress, homeHostKey, savedHostForKey, workspaceHandle } from '@/lib/home-address'
+import { findWorkspaceForRow, homeAddress, homeHostKey, savedHostForKey, workspaceHandle } from '@/lib/home-address'
+import { useProjectsStore } from '@/stores/projects'
 import { openHomeRow } from '@/lib/home-open'
 import type { HomeRow } from '@/stores/homes'
 import type { Room } from '@/stores/room'
@@ -60,6 +61,22 @@ export function openAgentOnHome(m: ProjectGroupMemberInfo, hostKey: string, serv
     usePageViewStore.getState().setPage('home')
     const r = openHomeRow(row)
     return r === 'selected' ? 'selected' : 'not-found'
+  }
+  if (roomRefused(row, hostKey, serverLabel)) return 'refused'
+  usePageViewStore.getState().setPage('home')
+  void homeRooms.open(row, hostKey, { fromPerson: true })
+  return 'room'
+}
+
+/** Open a Home row (by its own address) as Home would: on this window's
+ *  server once it is found here (the page changes only then), else as a room
+ *  on its server. Nothing changes on a refusal or a row not found. */
+export function openRowOnHome(row: HomeRow, hostKey: string, serverLabel: string): OpenAgentResult {
+  const windowKey = homeHostKey(useConnectHostStore.getState().activeHost)
+  if (hostKey === windowKey) {
+    if (!findWorkspaceForRow(useProjectsStore.getState().projects, row)) return 'not-found'
+    usePageViewStore.getState().setPage('home')
+    return openHomeRow(row) === 'selected' ? 'selected' : 'not-found'
   }
   if (roomRefused(row, hostKey, serverLabel)) return 'refused'
   usePageViewStore.getState().setPage('home')

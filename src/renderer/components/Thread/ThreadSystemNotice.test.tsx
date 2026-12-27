@@ -22,6 +22,7 @@
 //   6. A post without the stamp stays the agent's bubble, "K2: " and all.
 //   7. The row takes focus, and its buttons follow it in the tab order.
 import { noticeTime } from './noticeTime'
+import { SessionWritesContext } from '@/components/SessionView/session-writes'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
@@ -84,7 +85,7 @@ function chrome(openTerminal?: () => void): SessionViewChromeValue {
 
 function draw(
   item: OverlayThreadItem,
-  opts: { openTerminal?: () => void; noSource?: boolean; scope?: ServerScope; viewer?: ThreadViewer | null; addr?: string } = {},
+  opts: { openTerminal?: () => void; noSource?: boolean; scope?: ServerScope; viewer?: ThreadViewer | null; addr?: string; reading?: boolean } = {},
 ) {
   const bubble = <ThreadBubble item={item} mine={false} author="k2-dexter" timeLabel="2m" viewer={opts.viewer ?? OWNER_VIEWER} runStart tail />
   const inner: ReactNode = opts.noSource ? (
@@ -92,7 +93,8 @@ function draw(
   ) : (
     <ThreadAttachmentSourceProvider value={{ scope: opts.scope ?? scope, addr: opts.addr ?? 'k2-dexter' }}>{bubble}</ThreadAttachmentSourceProvider>
   )
-  return render(<SessionViewChromeContext.Provider value={chrome(opts.openTerminal)}>{inner}</SessionViewChromeContext.Provider>)
+  const ui = <SessionViewChromeContext.Provider value={chrome(opts.openTerminal)}>{inner}</SessionViewChromeContext.Provider>
+  return render(opts.reading ? <SessionWritesContext.Provider value={false}>{ui}</SessionWritesContext.Provider> : ui)
 }
 
 /** The never-read-in notice with its own `actions`. */
@@ -175,6 +177,11 @@ describe('a K2 system notice in the Thread', () => {
     expect(r.getAttribute('data-notice-kind')).toBe('action')
     expect(r.style.getPropertyValue('--notice-tone')).toContain('--zen-accent')
     expect(screen.getByRole('button', { name: 'Send again' })).toBeTruthy()
+  })
+
+  it('guard: in a view for reading (the "Needs you" window) there is no Send again', () => {
+    draw(ACTION_NOTICE, { reading: true })
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull()
   })
 })
 

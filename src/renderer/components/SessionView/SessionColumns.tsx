@@ -1,6 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
 import { TerminalComposeBar } from '@/components/Terminal/TerminalComposeBar'
 import { shouldShowTerminalComposeBar } from '@/components/Terminal/terminalCompose'
+import { useSessionWrites } from './session-writes'
 import { ThreadOverlayColumn } from './ThreadOverlayColumn'
 import { ChatterOverlayPane } from './ChatterOverlayPane'
 import { SplitSessionColumns } from './SplitSessionColumns'
@@ -102,6 +103,8 @@ export interface TerminalThreadHandle {
   showComposeBar: boolean
   /** false: no box under the terminal itself (the Thread's box stays). */
   terminalComposeBar?: boolean
+  /** false: no message box anywhere, the Thread's neither. */
+  composeBars?: boolean
 }
 
 interface SessionColumnsHost {
@@ -171,8 +174,14 @@ export function SessionColumns({
   // v1 S7): the same Esc the box sends, into this PTY. A view-only room never
   // types, so it gets no Stop.
   const stop = useMemo(() => (sendInput && !readOnly ? (): void => sendInput('\x1b') : undefined), [sendInput, readOnly])
+  // For reading (the tile says so before any pane has reported): no box,
+  // not even on the first render.
+  const writes = useSessionWrites()
   const composeShown =
-    (handle?.showComposeBar ?? true) && shouldShowTerminalComposeBar({ kind: handle?.phaseKind ?? 'idle' })
+    writes &&
+    (handle?.showComposeBar ?? true) &&
+    handle?.composeBars !== false &&
+    shouldShowTerminalComposeBar({ kind: handle?.phaseKind ?? 'idle' })
   const sessionId = handle?.sessionId ?? ''
   const compose = (destination: 'thread' | 'pty'): ReactNode =>
     composeShown ? (

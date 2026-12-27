@@ -9,6 +9,7 @@
 // same bar and body, so a change here changes both.
 
 import type React from 'react'
+import { SessionWritesContext } from '@/components/SessionView/session-writes'
 import { useState } from 'react'
 import { useAgentDisplayName } from '@/components/AgentPane/useAgentDisplayName'
 import { useRoom } from '@/components/Room/RoomContext'
@@ -54,6 +55,21 @@ export interface AgentTileFrameProps {
   notRunning?: React.ReactNode
   /** false: no message box under the terminal (Thread and Chatter keep theirs). */
   terminalComposeBar?: boolean
+  /** false: nothing the person does reaches the session; default true. */
+  takesInput?: boolean
+  /** false: no message box anywhere; default true. */
+  composeBars?: boolean
+  /** false: showing it doesn't size the session to this tile; default true. */
+  syncSizeOnShow?: boolean
+  /** true: while it takes no input the terminal is a picture under a clear
+   *  layer; default false. */
+  pictureWhenShut?: boolean
+  /** The person's choices of the terminal, counted: each claims its size. */
+  claimOn?: number
+  /** The person's choice of the terminal stands: it holds the size. */
+  claimHeld?: boolean
+  /** A link in the tile took the person elsewhere. */
+  onLeave?: () => void
 }
 
 export function AgentTileFrame({
@@ -75,6 +91,13 @@ export function AgentTileFrame({
   before,
   notRunning,
   terminalComposeBar,
+  takesInput,
+  composeBars,
+  syncSizeOnShow,
+  pictureWhenShut,
+  claimOn,
+  claimHeld,
+  onLeave,
 }: AgentTileFrameProps): React.JSX.Element {
   const addr = useAgentTileAddr(workspaceId, member)
   // The bar names the agent as its Thread header and the tile's body do
@@ -87,7 +110,8 @@ export function AgentTileFrame({
   return (
     <PaneChrome
       title={session?.name ? `${name} · ${session.name}` : name}
-      asleep={asleep}
+      // A tile that says why it isn't running says it in the body only.
+      asleep={asleep && !notRunning}
       shortcutNum={shortcutNum}
       readOnly={readOnly}
       focused={focused}
@@ -99,6 +123,9 @@ export function AgentTileFrame({
       tools={member && tileToolsPlace(view) ? <TileBarTools view={view} workspaceId={workspaceId} name={name} /> : undefined}
       tileView={view}
     >
+      {/* No message box anywhere: nothing of the person's is sent from the
+          tile's views (the Thread's own sends neither). */}
+      <SessionWritesContext.Provider value={composeBars !== false}>
       <DashboardAgentTile
         workspaceId={workspaceId}
         member={member}
@@ -113,7 +140,15 @@ export function AgentTileFrame({
         sessionName={session?.name ?? null}
         notRunning={notRunning}
         terminalComposeBar={terminalComposeBar}
+        takesInput={takesInput}
+        composeBars={composeBars}
+        syncSizeOnShow={syncSizeOnShow}
+        pictureWhenShut={pictureWhenShut}
+        claimOn={claimOn}
+        claimHeld={claimHeld}
+        onLeave={onLeave}
       />
+      </SessionWritesContext.Provider>
     </PaneChrome>
   )
 }

@@ -21,6 +21,7 @@
 // shapes are Zen's and the colours are the window's.
 
 import { SharedStyle } from '@/components/ui/SharedStyle'
+import { useSessionWrites } from '@/components/SessionView/session-writes'
 import { isValidElement, memo, useCallback, useMemo, useRef, useState, type CSSProperties, type JSX, type ReactNode, type Ref } from 'react'
 import { ChatMessageBody } from '@/components/common/ChatMessage'
 import { ChoiceCard } from '@/components/SessionView/ChoiceCard'
@@ -789,8 +790,10 @@ export const ThreadBubble = memo(function ThreadBubble({
   // Delete message: your own post, where its server has the feature.
   // A message moved in from another store is history (`imported`): the
   // server refuses to delete it, so the menu doesn't offer it.
+  // For reading (the "Needs you" window): no Reply and no Delete.
+  const writes = useSessionWrites()
   const canDelete =
-    mine && kind === 'text' && item.doc.imported == null && !!source && !!replyAddr && source.scope.serverSupports('thread-message-delete-v1')
+    writes && mine && kind === 'text' && item.doc.imported == null && !!source && !!replyAddr && source.scope.serverSupports('thread-message-delete-v1')
   const menuArgs = useMemo<ThreadMessageMenuArgs>(
     () => ({
       scope: source?.scope ?? null,
@@ -800,7 +803,7 @@ export const ThreadBubble = memo(function ThreadBubble({
       agentName: mine ? null : author,
       quote: reply ? { text: reply.quote, from: reply.from } : null,
       reply:
-        source && replyAddr && !noReply
+        source && replyAddr && !noReply && writes
           ? {
               key: threadReplyKey(source.scope, replyAddr),
               target: { id: item.id, seq: item.seq, from: fromLabel, addr: replyAddr, text: menuText, part: false },
@@ -808,7 +811,7 @@ export const ThreadBubble = memo(function ThreadBubble({
           : null,
       del: canDelete && source ? { scope: source.scope, addr: replyAddr, id: item.id } : null,
     }),
-    [source, replyAddr, menuText, mine, item.doc.from, item.id, item.seq, author, fromLabel, reply, noReply, canDelete],
+    [source, replyAddr, menuText, mine, item.doc.from, item.id, item.seq, author, fromLabel, reply, noReply, canDelete, writes],
   )
   const bubbleRef = useRef<HTMLDivElement | null>(null)
   const openMenu = useCallback(

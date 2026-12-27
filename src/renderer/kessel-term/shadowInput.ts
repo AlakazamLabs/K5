@@ -13,9 +13,26 @@ export const notComposing = (): Composing => ({ on: false, written: 0 })
 
 /** Returns the cleanup. `send` writes to the terminal; `toBottom` brings its last line into view. */
 export function bindShadowInput(el: HTMLTextAreaElement, composing: Composing, send: (text: string) => void, toBottom: () => void): () => void {
+  // The trailing input of a composition that ended after the pane let go
+  // of it (an orphan end): its own words, sent by nothing.
+  let orphan: string | null = null
   const on = {
-    input: (): void => {
+    input: (e: Event): void => {
+      const trailing = orphan
+      orphan = null
+      const type = (e as InputEvent).inputType ?? ''
+      if (trailing !== null && (/Composition/.test(type) || el.value === trailing)) {
+        el.value = ''
+        return
+      }
       if (composing.on) return
+      // Words of a composition with none going on (it ended, or the pane let
+      // go of it): its end sends what it commits; such an input, before or
+      // after that end, sends nothing.
+      if ((e as InputEvent).isComposing || /Composition/.test(type)) {
+        el.value = ''
+        return
+      }
       const text = el.value
       if (text.length === 0) return
       toBottom()
@@ -39,7 +56,16 @@ export function bindShadowInput(el: HTMLTextAreaElement, composing: Composing, s
     },
     // The last word on it: dictation corrects itself as it stops ("their" to "there").
     compositionend: (e: CompositionEvent): void => {
-      if (!composing.on) return
+      if (!composing.on) {
+        // Ended after the pane let go of it (the gate shut, the cursor
+        // moved): nothing of it is sent, now or by the input after it.
+        el.value = ''
+        orphan = e.data ?? ''
+        setTimeout(() => {
+          orphan = null
+        }, 0)
+        return
+      }
       composing.on = false
       const committed = e.data ?? ''
       if (composing.written > 0) send('\x7f'.repeat(composing.written))

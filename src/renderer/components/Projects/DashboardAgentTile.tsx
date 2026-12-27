@@ -211,7 +211,32 @@ export function DashboardAgentTile({
   sessionName,
   notRunning,
   terminalComposeBar = true,
+  takesInput = true,
+  composeBars = true,
+  syncSizeOnShow = true,
+  pictureWhenShut = false,
+  claimOn,
+  claimHeld,
+  onLeave,
 }: {
+  /** The person's choice of the terminal stands (TerminalPane `claimHeld`). */
+  claimHeld?: boolean
+  /** The person's choices of the terminal, counted (TerminalPane `claimOn`). */
+  claimOn?: number
+  /** true: while `takesInput` is false the terminal is a picture under a
+   *  clear layer (TerminalPane `pictureWhenShut`); default false. */
+  pictureWhenShut?: boolean
+  /** Called after a link here took the person elsewhere (Settings, the
+   *  Agents page), so a window around the tile can close. */
+  onLeave?: () => void
+  /** false: nothing the person does reaches the session (TerminalPane
+   *  `takesInput`); default true. */
+  takesInput?: boolean
+  /** false: no message box anywhere, the Thread's neither; default true. */
+  composeBars?: boolean
+  /** false: showing the terminal doesn't size the session to this tile
+   *  (TerminalPane `syncSizeOnShow`); default true. */
+  syncSizeOnShow?: boolean
   /** false: no message box under the terminal (Thread and Chatter keep theirs). */
   terminalComposeBar?: boolean
   /** The attached session's own name, for the message box ("website · reviewer"). */
@@ -351,7 +376,10 @@ export function DashboardAgentTile({
               <Button
                 variant="quiet"
                 size="md"
-                onClick={() => useSettingsStore.getState().openSettings('projects', workspaceId, 'schedule')}
+                onClick={() => {
+                  useSettingsStore.getState().openSettings('projects', workspaceId, 'schedule')
+                  onLeave?.()
+                }}
               >
                 Set up heartbeats
               </Button>
@@ -397,7 +425,12 @@ export function DashboardAgentTile({
               attachAgentName={attachName}
               sessionId={phase.kind === 'live' ? phase.sessionId : undefined}
               holdSpawn={phase.kind !== 'live'}
-              syncSizeOnShow
+              syncSizeOnShow={syncSizeOnShow}
+              takesInput={takesInput}
+              composeBars={composeBars}
+              pictureWhenShut={pictureWhenShut}
+              claimOn={claimOn}
+              claimHeld={claimHeld}
               pauseHiddenPaint
               terminalComposeBar={terminalComposeBar}
             />
@@ -417,7 +450,14 @@ export function DashboardAgentTile({
         action={<TryAgain busy={retrying} onClick={() => void (failedWake ? wake() : retry())} />}
       >
         Still failing?{' '}
-        <TileStateLink onClick={() => openOnAgentsPage(workspaceId)}>Open {name} on the Agents page</TileStateLink>
+        <TileStateLink
+          onClick={() => {
+            openOnAgentsPage(workspaceId)
+            onLeave?.()
+          }}
+        >
+          Open {name} on the Agents page
+        </TileStateLink>
       </TileState>
     )
   }

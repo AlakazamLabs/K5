@@ -330,12 +330,14 @@ function injectIntoTerminal(
   scope: ServerScope,
   target: Extract<ExternalDropTarget, { kind: 'terminal' }>,
   payload: string,
+  epoch?: number,
 ): void {
-  // v2 sessions own their WS; file-drag / TerminalPane use this event.
+  // v2 sessions own their WS; file-drag / TerminalPane use this event. The
+  // pane's gate number as it was at the drop rides along: the pane drops a
+  // write that outlived its gate (an upload finishing after a new question).
+  const detail = epoch === undefined ? { data: payload } : { data: payload, epoch }
   if (target.terminalKind === 'v2') {
-    target.element.dispatchEvent(
-      new CustomEvent('k2:terminal-write', { detail: { data: payload } }),
-    )
+    target.element.dispatchEvent(new CustomEvent('k2:terminal-write', { detail }))
     return
   }
   // v1 legacy TerminalManager path.
@@ -347,9 +349,7 @@ function injectIntoTerminal(
   }
   // Last resort: still try the CustomEvent in case a v2 pane hasn't set
   // data-terminal-kind yet but has the write listener.
-  target.element.dispatchEvent(
-    new CustomEvent('k2:terminal-write', { detail: { data: payload } }),
-  )
+  target.element.dispatchEvent(new CustomEvent('k2:terminal-write', { detail }))
 }
 
 /** What `k2:compose-insert` carries: the path text for the draft, and
@@ -500,6 +500,17 @@ export function dropDestination(
   return { scope: room.scope }
 }
 
+/** A box that takes no drop at all: a drop there does nothing. */
+export const DROP_NONE_SELECTOR = '[data-drop-none]'
+
+/** The terminal pane's gate number (`data-input-epoch`), if it has one. */
+function inputEpochOf(el: Element | null | undefined): number | undefined {
+  const raw = (el?.closest?.('[data-terminal-container]') as HTMLElement | null)?.dataset.inputEpoch
+  if (raw === undefined || raw === '') return undefined
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : undefined
+}
+
 /**
  * Handle a single external drop end-to-end. Safe to call from the router
  * listener; never re-enters another tauri://drag-drop handler.
@@ -511,6 +522,9 @@ export async function routeExternalDrop(
   doc: Document = document,
 ): Promise<void> {
   if (!paths || paths.length === 0) return
+  // Over a box that takes no drop at all (the "Needs you" window): nothing,
+  // no question, no upload.
+  if ((doc.elementFromPoint(position.x, position.y) as HTMLElement | null)?.closest?.(DROP_NONE_SELECTOR)) return
   const dest = dropDestination(windowScope, position, doc)
   if ('refused' in dest) {
     useToastStore.getState().addToast(dest.refused, 'info')
@@ -533,6 +547,7 @@ export async function routeExternalDrop(
       target.handler(paths)
       return
     case 'terminal': {
+      const epoch = inputEpochOf(target.element)
       if (isRemote) {
         const payload = await executeRemoteDrop(
           scope,
@@ -541,10 +556,10 @@ export async function routeExternalDrop(
           { workspacePath: target.workspacePath || undefined },
           (remote) => terminalText(target, remote),
         )
-        if (payload) injectIntoTerminal(scope, target, payload)
+        if (payload) injectIntoTerminal(scope, target, payload, epoch)
       } else {
         const payload = terminalText(target, paths)
-        if (payload !== null) injectIntoTerminal(scope, target, payload)
+        if (payload !== null) injectIntoTerminal(scope, target, payload, epoch)
       }
       return
     }
@@ -673,6 +688,7 @@ export async function routeBrowserFileDrop(
   doc: Document = document,
 ): Promise<void> {
   if (!files || files.length === 0) return
+  if ((doc.elementFromPoint(position.x, position.y) as HTMLElement | null)?.closest?.(DROP_NONE_SELECTOR)) return
   const dest = dropDestination(windowScope, position, doc)
   if ('refused' in dest) {
     useToastStore.getState().addToast(dest.refused, 'info')
@@ -691,6 +707,7 @@ export async function routeBrowserFileDrop(
       // The box takes its own HTML5 drops (`onDropFiles`).
       return
     case 'terminal': {
+      const epoch = inputEpochOf(target.element)
       const payload = await executeBrowserFileDrop(
         scope,
         files,
@@ -698,7 +715,7 @@ export async function routeBrowserFileDrop(
         { workspacePath: target.workspacePath || undefined },
         (remote) => terminalText(target, remote),
       )
-      if (payload) injectIntoTerminal(scope, target, payload)
+      if (payload) injectIntoTerminal(scope, target, payload, epoch)
       return
     }
     case 'compose': {

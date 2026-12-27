@@ -430,6 +430,7 @@ const SURFACE_SEL_KEY: Record<string, string> = {
   '[data-terminal-container]': 'terminalContainer',
   '[data-file-tree-panel]': 'fileTreePanel',
   '[data-path]': 'path',
+  '[data-drop-none]': 'dropNone',
 }
 
 type SurfaceFake = {
@@ -828,5 +829,29 @@ describe('dropPointToCss', () => {
   it('macOS reports points and Linux GTK logical pixels: unchanged on a 2x screen', () => {
     expect(dropPointToCss({ x: 300, y: 150 }, 'mac', 2)).toEqual({ x: 300, y: 150 })
     expect(dropPointToCss({ x: 300, y: 150 }, 'linux', 2)).toEqual({ x: 300, y: 150 })
+  })
+})
+
+describe('routeExternalDrop — the "Needs you" window and the terminal pane\'s gate', () => {
+  beforeEach(() => {
+    useConnectHostStore.setState({ activeHost: 'local' })
+    useToastStore.setState({ toasts: [] })
+  })
+
+  it('guard: a drop over a box that takes none does nothing at all: no toast, no question, nothing typed', async () => {
+    const grid = surfaceNode({})
+    const term = surfaceNode({ terminalId: 'pty-1', terminalKind: 'v2', workspacePath: '/ws', terminalContainer: '' }, [grid])
+    const win = surfaceNode({ dropNone: '' }, [term])
+    expect(win).toBeTruthy()
+    await routeExternalDrop(primaryScope(), ['/tmp/notes.txt'], { x: 3, y: 3 }, surfaceDoc(grid))
+    expect(term._events).toEqual([])
+    expect(useToastStore.getState().toasts).toEqual([])
+  })
+
+  it('guard: a terminal\'s write carries the pane\'s gate number as it was at the drop', async () => {
+    const grid = surfaceNode({})
+    const term = surfaceNode({ terminalId: 'pty-1', terminalKind: 'v2', workspacePath: '/ws', terminalContainer: '', inputEpoch: '0' }, [grid])
+    await routeExternalDrop(primaryScope(), ['/tmp/notes.txt'], { x: 3, y: 3 }, surfaceDoc(grid))
+    expect((term._events[0] as CustomEvent<{ epoch?: number }>).detail.epoch).toBe(0)
   })
 })

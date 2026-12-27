@@ -193,9 +193,12 @@ import {
 import { useContextMenuStore } from '@/stores/context-menu'
 import { shouldApplyOsc52Frame } from './oscClipboard'
 import { pickSeamColor } from './seamColor'
-import { computeScaleLayout } from './scaleLayout'
 import { createLiveBoxSize } from './liveBoxSize'
 import { openEarlyGrid, type EarlyGrid } from './earlyGrid'
+import { focusTerminalShadowIfSafe } from './terminal-focus'
+import { useAskWhenEmpty, useClaimFollowsChoice, useClaimOnChoice, useEmptyOnGateChange, useInputGateRefs, wantsClaim } from './input-gate'
+import { ShutPicture } from './ShutPicture'
+import { fitShutPicture, PassivePill } from './PassivePill'
 import { bindShadowInput, notComposing } from './shadowInput'
 import { sameBox } from '../lib/raf-coalesce'
 import {
@@ -213,39 +216,6 @@ import {
   tryInPlaceResync,
   type InPlaceResync,
 } from './gridResync'
-
-/**
- * Focus the terminal shadow input only when safe — never steal from the
- * agent compose bar, Settings fields, or other interactive UI.
- *
- * 0.40.87 regression: `forceGridResync` flipped phase ready→connecting→ready
- * (grid-stall-no-frame after 20s idle), re-running the shadow keyboard
- * effect which always called `el.focus()` and yanked keystrokes out of the
- * compose textarea mid-type.
- */
-export function focusTerminalShadowIfSafe(
-  el: HTMLElement | null | undefined,
-  container?: HTMLElement | null,
-): void {
-  if (!el) return
-  const active = document.activeElement as HTMLElement | null
-  if (active && active !== document.body && active !== el && !active.closest('[aria-hidden="true"]')) { // not one in a tab just hidden: terminal-focus-safe.test.ts
-    if (container && (active === container || container.contains(active))) {
-      // Focus already inside this pane (shadow/container) — ok to re-pin.
-    } else if (
-      active.tagName === 'INPUT' ||
-      active.tagName === 'TEXTAREA' ||
-      active.tagName === 'SELECT' ||
-      active.isContentEditable ||
-      active.closest(
-        'input, textarea, select, button, [contenteditable="true"], [role="textbox"]',
-      )
-    ) {
-      return
-    }
-  }
-  el.focus({ preventScroll: true })
-}
 
 /** Dropped or pasted file paths as terminal text, or null after a refusal
  *  toast. On Windows the daemon opens PowerShell for this terminal. */
@@ -326,6 +296,23 @@ export interface TerminalPaneProps {
   /** false: no message box under the terminal itself; the Thread's box
    *  stays (default true). */
   terminalComposeBar?: boolean
+  /** false: nothing the person does reaches the session (every send of
+   *  theirs passes `sendInput`, which asks it first); what the pane sends on
+   *  its own is unchanged. From the first render; input-gate.ts. Default true. */
+  takesInput?: boolean
+  /** true: while `takesInput` is false the grid is a picture, inert under a
+   *  clear layer the caller listens on (ShutPicture.tsx). Default false. */
+  pictureWhenShut?: boolean
+  /** Counts the person's choices of this terminal: each one claims the
+   *  session's size for this pane once it takes input (input-gate.ts). */
+  claimOn?: number
+  /** A picture pane holds the session's size exactly while this is true
+   *  (the person's choice stands, shut or not); default `takesInput`. */
+  claimHeld?: boolean
+  /** false: no message box at all, neither under the terminal nor in the
+   *  Thread (default true). A message with text goes by the server's route,
+   *  not `sendInput`, so the gate alone doesn't cover it. */
+  composeBars?: boolean
   /** Pinned-chat background retention — hold the grid-WS while HIDDEN.
    *  Set only by the pinned canonical Chat pane (AgentChatPane,
    *  daemon-owned path) when its workspace is in the Active section, so
@@ -439,6 +426,11 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     retainWhileHidden,
     showComposeBar = true,
     terminalComposeBar = true,
+    takesInput = true,
+    pictureWhenShut = false,
+    claimOn,
+    claimHeld,
+    composeBars = true,
     syncSizeOnShow = false,
     pauseHiddenPaint = false,
     holdSpawn = false,
@@ -982,7 +974,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // copy the selection / paste the clipboard. Set further down, where
   // the selection reader and the paste path live.
   const copySelectionRef = useRef<() => boolean>(() => false)
-  const pasteClipboardRef = useRef<() => void>(() => undefined)
+  const pasteClipboardRef = useRef<(n?: number) => void>(() => undefined)
   // Tracks IME / dictation composition (Japanese/Chinese/Korean
   // candidate window, accent picker, Apple Dictation). While
   // composing, onKey skips — shadowInput.ts streams partials to the
@@ -1011,6 +1003,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // only an APPLIED payload updates it — a frame skipped for being
   // non-active must not poison the baseline.
   const lastOsc52AppliedRef = useRef<string | null>(null)
+  // The gate (`takesInput`), its number and the size held while looked at (input-gate.ts).
+  const { takesInputRef, gateEpochRef, holdSizeRef, pictureRef, claimHeldRef, claimStartedRef } = useInputGateRefs(takesInput, pictureWhenShut, syncSizeOnShow, pendingInputRef, claimHeld)
   const [isTabVisible, isFrontWindow] = [useIsTabVisible(), useIsFrontWindow()] // Desktop mode: several can be visible; one is in front
   const pageLive = usePageLive()
 
@@ -1835,8 +1829,9 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
           const pending = pendingInputRef.current
           if (!pending) return
           pendingInputRef.current = null
-          // Typed into another session, or this room can't write: drop.
-          if (readOnlyRoom || pending.sessionId !== sessionId) return
+          // Typed into another session, or this room can't write, or the
+          // pane takes no input now: drop.
+          if (readOnlyRoom || !takesInputRef.current || pending.sessionId !== sessionId) return
           try {
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ action: 'input', text: pending.text }))
@@ -2624,7 +2619,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     const el = shadowInputRef.current
     if (!el) return
     const raf = requestAnimationFrame(() => {
-      if (terminalOnScreenRef.current) focusTerminalShadowIfSafe(el, containerRef.current)
+      if (terminalOnScreenRef.current && takesInputRef.current) focusTerminalShadowIfSafe(el, containerRef.current)
     })
     return () => cancelAnimationFrame(raf)
   }, [isTabVisible, isFrontWindow])
@@ -2647,8 +2642,9 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     }
     const onFocus = () => {
       if (!wasFocused || !tabVisibleRef.current || container.dataset.terminalVisible === 'false') return // Desktop mode: the window in front only
+      // Taking no input (then or a frame later): not by itself.
       requestAnimationFrame(() =>
-        focusTerminalShadowIfSafe(shadow, container),
+        takesInputRef.current && focusTerminalShadowIfSafe(shadow, container),
       )
     }
     window.addEventListener('blur', onBlur)
@@ -2992,6 +2988,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
 
   // ── Send input / resize ───────────────────────────────────────
   const sendInput = useCallback((text: string) => {
+    // The gate (`takesInput`): nothing of the person's reaches the session.
+    if (!takesInputRef.current) return
     // S5 — viewer mode sends nothing (advisory; the daemon gate is
     // authoritative and also covers clients that skip this check).
     if (noteViewerBlocked()) return
@@ -3052,8 +3050,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // columns (SessionColumns.tsx); reported up when a body draws them.
   const phaseSessionId = 'sessionId' in phase && phase.sessionId ? phase.sessionId : ''
   const threadHandle = useMemo<TerminalThreadHandle>(
-    () => ({ sessionId: phaseSessionId, phaseKind: phase.kind, sendInput, readOnly: readOnlyRoom, showComposeBar, terminalComposeBar }),
-    [phaseSessionId, phase.kind, sendInput, readOnlyRoom, showComposeBar, terminalComposeBar],
+    () => ({ sessionId: phaseSessionId, phaseKind: phase.kind, sendInput, readOnly: readOnlyRoom || !takesInput, showComposeBar, terminalComposeBar, composeBars }),
+    [phaseSessionId, phase.kind, sendInput, readOnlyRoom, takesInput, showComposeBar, terminalComposeBar, composeBars],
   )
   useReportTerminalThreadHandle(columnsHost, threadHandle)
 
@@ -3164,6 +3162,9 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       // hidden pane's measurements must stay current even though it
       // emits no resize frames.
       lastResizeRef.current = { cols, rows }
+      // Only looked at: measured, never sent (it is sent on the claim when
+      // the size is let go, below).
+      if (holdSizeRef.current) return
       // S7b — publish the measured fit for the tab menu's "Match my
       // window now" (keyed by daemon sessionId). Recorded even while
       // pinned, so match-after-unpin uses fresh numbers.
@@ -3275,6 +3276,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       if (
         active &&
         lastResizeRef.current &&
+        !holdSizeRef.current &&
         (syncSizeOnShowRef.current || soleViewerRef.current)
       ) {
         payload.cols = lastResizeRef.current.cols
@@ -3319,12 +3321,10 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       // window-mode subscription in the set_mode effect re-runs this
       // on every mode change.
       const desired =
-        computeDesiredActive({
-          visible: tabVisibleRef.current,
-          paneFocused: paneFocusedRef.current,
-          windowFocused,
-        }) && !viewerModeActive()
-      if (desired) {
+        wantsClaim({ pictureRef, claimHeldRef, claimStartedRef }, tabVisibleRef.current, () =>
+          computeDesiredActive({ visible: tabVisibleRef.current, paneFocused: paneFocusedRef.current, windowFocused }),
+        ) && !viewerModeActive()
+      if (desired && !pictureRef.current) {
         const sessionId = sessionIdRef.current
         // 'restore' is sendable only when THIS client's own recorded
         // last-sent active for the session was `true` — a network blip
@@ -3378,7 +3378,10 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
           nowFocused &&
           lastSentActiveRef.current === true &&
           lastResizeRef.current &&
-          !readOnlyRoom
+          !readOnlyRoom &&
+          // The same rules as every resize: none while the size is held,
+          // pinned, or the window only views.
+          !holdSizeRef.current && !pinnedSizeRef.current && !viewerModeActive()
         ) {
           const ws = wsRef.current
           if (ws && ws.readyState === WebSocket.OPEN) {
@@ -3598,7 +3601,12 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       if (shadowInputRef.current) shadowInputRef.current.value = ''
     }
     // One paste path for the paste event and Windows' Ctrl+Shift+V.
-    const pasteText = (text: string) => {
+    const pasteText = (text: string, n: number = gateEpochRef.current) => {
+      if (!takesInputRef.current || gateEpochRef.current !== n) return
+      // Sent only while the gate is still the one it was pasted under.
+      const send = (t: string): void => {
+        if (gateEpochRef.current === n) sendInput(t)
+      }
       commitScrollPx(0)
 
       // Finder's Cmd+C copies file refs via NSFilenamesPboardType,
@@ -3615,19 +3623,19 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         !isWebClient() && !room.scope.isRemote
 
       if (!canQueryLocalFinderPaths) {
-        if (text) sendInput(text)
+        if (text) send(text)
       } else {
         daemonCliGet<string[]>(room.scope, 'fs/clipboard-paths')
           .then((paths) => {
             if (paths && paths.length > 0) {
               const data = dropText(paths)
-              if (data !== null) sendInput(data)
+              if (data !== null) send(data)
               return
             }
-            if (text) sendInput(text)
+            if (text) send(text)
           })
           .catch(() => {
-            if (text) sendInput(text)
+            if (text) send(text)
           })
       }
       // Always clear; preventDefault blocks the browser's own insert,
@@ -3643,14 +3651,16 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         e.clipboardData?.getData('text') ||
         ''
       e.preventDefault()
+      if (!takesInputRef.current) return
       pasteText(text)
     }
     // Ctrl+Shift+V reads the clipboard itself (no paste event): the
     // Tauri plugin first (no user-activation rule), the web API after.
-    pasteClipboardRef.current = () => {
+    pasteClipboardRef.current = (n = gateEpochRef.current) => {
+      if (!takesInputRef.current || gateEpochRef.current !== n) return
       tauriClipboardReadText()
         .catch(() => navigator.clipboard.readText())
-        .then((text) => pasteText(text ?? ''))
+        .then((text) => pasteText(text ?? '', n))
         .catch((err) => console.warn('[kessel-term] clipboard read failed:', err))
     }
 
@@ -3659,7 +3669,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     const unbindShadowInput = bindShadowInput(el, composingRef.current, sendInput, () => commitScrollPx(0))
     // phase.kind flips ready↔connecting on soft-resync / grid reattach —
     // re-binding handlers is fine; unconditional focus is not (compose bar).
-    if (tabVisibleRef.current && terminalOnScreenRef.current) focusTerminalShadowIfSafe(el, containerRef.current)
+    if (tabVisibleRef.current && terminalOnScreenRef.current && takesInputRef.current) focusTerminalShadowIfSafe(el, containerRef.current)
     return () => {
       el.removeEventListener('keydown', onKey)
       el.removeEventListener('paste', onPaste)
@@ -3760,12 +3770,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   )
   const scaleLayout = useMemo(
     () =>
-      computeScaleLayout({
-        ...scaleInputs,
-        containerWidth: containerSize.width,
-        containerHeight: containerSize.height,
-      }),
-    [scaleInputs, containerSize.width, containerSize.height],
+      fitShutPicture({ ...scaleInputs, containerWidth: containerSize.width, containerHeight: containerSize.height }, pictureWhenShut && !takesInput),
+    [scaleInputs, containerSize.width, containerSize.height, pictureWhenShut, takesInput],
   )
   // Ref mirrors for handlers that bind once (wheel listener, resize
   // observer) — same pattern as `snapshotRef`.
@@ -3842,6 +3848,9 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // the newest cell per flush tick is lossless.
   const sgrPendingMotionRef = useRef<(Cell & { ctrl: boolean }) | null>(null)
   const sgrMotionRafRef = useRef<number | null>(null)
+  // Ends a forwarded drag without telling the program (the gate shut
+  // under it): no motion, no release, its window listeners gone.
+  const sgrCancelRef = useRef<(() => void) | null>(null)
   const sgrMotionWindowStartRef = useRef(0)
   const sgrMotionBudgetRef = useRef(0)
   // True while the in-flight click gesture was forwarded to the app.
@@ -3958,12 +3967,25 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       window.removeEventListener('mousemove', onDragMove)
       window.removeEventListener('mouseup', onDragUp)
     }
+    sgrCancelRef.current = (): void => {
+      sgrDragRef.current = null
+      stopMotionFlush()
+      window.removeEventListener('mousemove', onDragMove)
+      window.removeEventListener('mouseup', onDragUp)
+    }
 
     const onDown = (ev: MouseEvent): void => {
       // A right-click (or macOS ⌃-click) opens the terminal's menu even
       // while the app reports the mouse, as iTerm and Terminal do: it is
       // never forwarded (terminalContextMenu.ts).
       if (isTerminalMenuGesture(ev, isMacPlatform())) {
+        gestureForwardedRef.current = false
+        return
+      }
+      // A press while the pane takes no input is never reported, nor its
+      // release (it may be the click that opens the pane): it only gives
+      // the cursor.
+      if (!takesInputRef.current) {
         gestureForwardedRef.current = false
         return
       }
@@ -4371,9 +4393,10 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     // interaction — stamp the claim window BEFORE the browser's
     // focus-on-mousedown → onFocus → shadow.focus() → isFocused chain
     // lands in the (ambient) recompute effect, so that recompute is
-    // attributed to this click and may claim.
-    lastClaimInteractionRef.current = performance.now()
-    mouseDownLinkRef.current = hoveredLink?.link ?? null
+    // attributed to this click and may claim. Not for a pane that takes
+    // no input.
+    if (takesInputRef.current) lastClaimInteractionRef.current = performance.now()
+    mouseDownLinkRef.current = takesInputRef.current ? (hoveredLink?.link ?? null) : null
     mouseDownInPaneRef.current = true
     // A right-click opens the terminal menu (Copy works in view mode
     // too), so it is not a pencil-required interaction.
@@ -4418,6 +4441,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         return
       }
 
+      // A pane that takes no input opens no link: the click only gave it the cursor.
+      if (!takesInputRef.current) return
       const clicked = hoveredLink.link
       e.preventDefault()
       e.stopPropagation()
@@ -4584,7 +4609,9 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     e.preventDefault()
     e.stopPropagation()
     const copyText = selectionCopyText()
-    const canPaste = !readOnlyRoom && !viewerModeActive() && !readOnlyHint
+    const canPaste = !readOnlyRoom && !viewerModeActive() && !readOnlyHint && takesInputRef.current
+    // Picked later: only under the gate it was opened under.
+    const n = gateEpochRef.current
     const rect = containerRef.current?.getBoundingClientRect()
     void useContextMenuStore
       .getState()
@@ -4597,12 +4624,12 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       .then((picked) => {
         if (picked === TERMINAL_MENU_COPY && copyText) {
           writeClipboardText(copyText)
-        } else if (picked === TERMINAL_MENU_PASTE && canPaste) {
-          pasteClipboardRef.current()
+        } else if (picked === TERMINAL_MENU_PASTE && canPaste && gateEpochRef.current === n) {
+          pasteClipboardRef.current(n)
           shadowInputRef.current?.focus({ preventScroll: true })
         } else if (picked === TERMINAL_MENU_SELECT_ALL) {
           selectAll()
-        } else if (picked === TERMINAL_MENU_CLEAR && canPaste) {
+        } else if (picked === TERMINAL_MENU_CLEAR && canPaste && gateEpochRef.current === n) {
           sendInput('\x0c')
         }
       })
@@ -4628,6 +4655,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     e.stopPropagation()
   }, [])
 
+  const sendInputNow = sendInput
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault()
@@ -4636,6 +4664,13 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       if (readOnlyRoom) {
         setReadOnlyHint(true)
         return
+      }
+      // Shut: nothing is uploaded or typed. Open: an upload's path goes in
+      // only under the gate it was dropped under.
+      if (!takesInputRef.current) return
+      const n = gateEpochRef.current
+      const sendInput = (t: string): void => {
+        if (gateEpochRef.current === n) sendInputNow(t)
       }
       const files = e.dataTransfer.files
       if (files.length > 0) {
@@ -4684,7 +4719,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       const text = e.dataTransfer.getData('text/plain')
       if (text) sendInput(text)
     },
-    [sendInput, cwd],
+    [sendInputNow, cwd],
   )
 
   // Inject path for external-drop-router + internal file-drag.ts drops.
@@ -4696,7 +4731,10 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     const el = containerRef.current
     if (!el) return
     const onWrite = (e: Event) => {
-      const detail = (e as CustomEvent<{ data: string }>).detail
+      const detail = (e as CustomEvent<{ data: string; epoch?: number }>).detail
+      // A drop the router took while the gate was another one (an upload
+      // that outlived a new question): dropped.
+      if (detail?.epoch !== undefined && detail.epoch !== gateEpochRef.current) return
       if (detail?.data) sendInputRef.current(detail.data)
     }
     el.addEventListener('k2:terminal-write', onWrite)
@@ -4779,6 +4817,26 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // fast-turnaround), and sub-notch momentum tails emit nothing.
   const mouseWheelAccumRef = useRef(0)
   const mouseWheelRafRef = useRef<number | null>(null)
+  // The gate changed: what began under it before is emptied; the size let
+  // go: one claim with this pane's size (input-gate.ts).
+  useEmptyOnGateChange(takesInput, { composingRef, shadowInputRef, mouseWheelAccumRef, mouseWheelRafRef, sgrCancelRef, sgrDragRef, pendingInputRef })
+  // A claim made afresh: another viewer may hold it by now, and it is no
+  // remount's (whose first send would adopt the session's last claim).
+  const claimAfresh = (): void => {
+    lastSentActiveRef.current = null
+    hasSentActiveThisInstanceRef.current = true
+    lastClaimInteractionRef.current = performance.now()
+    recomputeAndSendActiveRef.current('interaction')
+  }
+  useClaimFollowsChoice({ picture: pictureWhenShut, claimHeld: claimHeld ?? takesInput, startedRef: claimStartedRef, recompute: () => recomputeAndSendActiveRef.current('interaction') })
+
+  useAskWhenEmpty(pictureWhenShut && !takesInput && (phase.kind === 'connecting' || phase.kind === 'ready'), snapshotRef, () => forceGridResyncRef.current('picture-empty'))
+  useClaimOnChoice(claimOn, takesInput, pictureWhenShut && !syncSizeOnShow, () => {
+    claimAfresh()
+    const last = lastResizeRef.current
+    if (last) sendResize(last.cols, last.rows)
+  }, claimStartedRef)
+
   const mouseWheelPosRef = useRef({ col: 1, row: 1 })
   useEffect(() => {
     const el = containerRef.current
@@ -4830,6 +4888,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       // scroll below (see commit note) since we can't reliably emit
       // the high-bit byte form over the JSON text-input channel.
       if (snap?.mouseReport && snap?.sgrMouse) {
+        if (!takesInputRef.current) return
         const cw = cellMetrics.width
         const ch2 = cellMetrics.height
         if (cw > 0 && ch2 > 0) {
@@ -5369,7 +5428,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // not to the PTY: a refresh respawns under a new sessionId.
   const composeDraftId = attachAgentName ?? `tab-${terminalId}`
   const composePty = (): React.ReactNode => {
-    if (!showComposeBar || !terminalComposeBar || !shouldShowTerminalComposeBar(phase)) return null
+    if (!showComposeBar || !terminalComposeBar || !composeBars || !shouldShowTerminalComposeBar(phase)) return null
     return (
       <TerminalComposeBar
         sessionId={sessionIdForCompose}
@@ -5394,6 +5453,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       // after (a) clicks on blank canvas, (b) Cmd+K
       // palette close, (c) any overlay Esc-out. Matches v1.
       data-terminal-container=""
+      inert={pictureWhenShut && !takesInput}
       data-terminal-visible={String(isFrontWindow)} // Desktop mode: only the window in front is the one to focus
       // file-drag.ts (internal FileTree drag) + external-drop-router
       // hit-test these on drop. `data-terminal-id` matches the
@@ -5405,6 +5465,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       data-terminal-id={debugSessionId ?? undefined}
       data-terminal-kind="v2"
       data-workspace-path={cwd}
+      data-input-epoch={gateEpochRef.current}
       tabIndex={0}
       style={{
         ...finalContainerStyle,
@@ -5579,30 +5640,10 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         </div>
       </div>
       {holdSpawn && !spawnArmed && <TerminalHeldLabel text={heldLabel} />}
-      {/* Passive-view affordance: this pane is watching a grid sized
-          by another viewer (scaled down to fit). Styling matches the
-          DEV badge above. */}
+      {/* Passive-view affordance: this pane is watching a grid sized by
+          another viewer (scaled down to fit). */}
       {scaleLayout.passive && snapshot && (
-        <div
-          data-terminal-passive-pill=""
-          style={{
-            position: 'absolute',
-            bottom: 6,
-            right: 8,
-            padding: '2px 6px',
-            background: 'rgba(0,0,0,0.8)',
-            color: '#9a9a9a',
-            fontSize: '10px',
-            fontFamily: 'monospace',
-            // Contained by pane isolation — keep low within the pane.
-            zIndex: 2,
-            pointerEvents: 'none',
-            borderRadius: '3px',
-          }}
-        >
-          viewing at {snapshot.cols}×{snapshot.rows}
-          {claimSurface === 'project' ? ' · project viewer' : ''}
-        </div>
+        <PassivePill cols={snapshot.cols} rows={snapshot.rows} project={claimSurface === 'project'} small={scaleLayout.small} textLeft={4 + scaleLayout.offsetX} />
       )}
       {/* S7b pin badge: the session is pinned to a fixed size for
           EVERY viewer (daemon clamps all resizes). Replaces the
@@ -5743,7 +5784,9 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
 
   const terminalNode = errorBox ?? (
     <>
-      {grid}
+      <ShutPicture on={pictureWhenShut} shut={!takesInput}>
+        {grid}
+      </ShutPicture>
       {showSplit ? composePty() : null}
     </>
   )
@@ -5775,7 +5818,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
        *  tab uses the overlay column above so DevTools/viewport shrinks
        *  chat + Message-the-agent together. Split keeps one bar per column.
        *  Chatter is mailbox-only — no compose under PTY or overlay. */}
-      {!showSplit && !showThreadOnly && !showChatterOnly && showComposeBar && terminalComposeBar && shouldShowTerminalComposeBar(phase) && (
+      {!showSplit && !showThreadOnly && !showChatterOnly && showComposeBar && terminalComposeBar && composeBars && shouldShowTerminalComposeBar(phase) && (
         <TerminalComposeBar
           sessionId={'sessionId' in phase && phase.sessionId ? phase.sessionId : ''}
           workspacePath={cwd}

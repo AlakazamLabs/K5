@@ -1,4 +1,5 @@
 import { lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type JSX } from 'react'
+import { useSessionWrites } from './session-writes'
 import { FileLinkProvider, scopeFileLinkTransport, type FileLinkOpen } from '@/components/common/file-links'
 import { ThreadRefProvider, type ThreadRefProbe } from '@/components/common/thread-refs'
 import { ThreadJumpContext, useThreadFocusSeq } from '@/components/Thread/threadFocus'
@@ -1222,9 +1223,12 @@ export function pendingTimeLabel(state: 'sending' | 'waiting' | 'failed'): strin
  *  same id) and Delete. The reason is the hover text. */
 function PendingSendActions({ clientMsgId, error, waiting }: { clientMsgId: string; error?: string; waiting?: boolean }): JSX.Element {
   const tip = useTip()
+  // For reading: no Retry (it is the message box's route), Delete stays.
+  const writes = useSessionWrites()
   return (
     <span data-thread-pending-actions="" title={tip(error)}>
-      <button
+      {writes && (
+      <><button
         type="button"
         style={THREAD_LINE_ACTION}
         data-thread-line-action=""
@@ -1235,7 +1239,8 @@ function PendingSendActions({ clientMsgId, error, waiting }: { clientMsgId: stri
       >
         {waiting ? 'Retry now' : 'Retry'}
       </button>
-      {' · '}
+      {' · '}</>
+      )}
       <button type="button" style={THREAD_LINE_ACTION} data-thread-line-action="" data-thread-discard="" onClick={() => discardThreadPost(clientMsgId)}>
         Delete
       </button>

@@ -12,6 +12,7 @@
 //      the slash menu open only closes the menu.
 //   4. The activity drawer rides on the box's top edge; its Stop is Esc.
 import { readFileSync } from 'node:fs'
+import { SessionWritesContext } from '@/components/SessionView/session-writes'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -330,6 +331,25 @@ describe('the Thread\'s message box (Zen look)', () => {
     expect(box().value).toBe('')
     expect(screen.queryByTestId('compose-thread-addr-error')).toBeNull()
     discardThreadPost(cid)
+  })
+
+  it('guard: in a view for reading (the "Needs you" window) a waiting bubble offers no Retry, only Delete', () => {
+    const item: OverlayThreadItem = {
+      collection: 'thread',
+      seq: Number.MAX_SAFE_INTEGER,
+      id: 'pending:abc',
+      localTime: true,
+      pending: { clientMsgId: 'abc', state: 'waiting', error: 'Load failed' },
+      doc: { id: 'pending:abc', kind: 'text', from: '', body: 'hello', via: 'compose', created_at: 1 },
+    }
+    render(
+      <SessionWritesContext.Provider value={false}>
+        <ThreadItemRow item={item} />
+      </SessionWritesContext.Provider>,
+    )
+    const row = document.querySelector('[data-zen-message="pending:abc"]') as HTMLElement
+    expect(row.querySelector('[data-thread-retry]')).toBeNull()
+    expect((row.querySelector('[data-thread-pending-actions]') as HTMLElement).textContent).toBe('Delete')
   })
 
   it('a pending bubble is the person\'s own, at full strength, "You · Sending…"; waiting reads "Waiting to send…" with Retry now · Delete; failed reads "Not sent" with Retry · Delete', () => {

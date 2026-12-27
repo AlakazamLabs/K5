@@ -6,6 +6,7 @@ import { useCallback, useState, type CSSProperties, type JSX } from 'react'
 import { useSessionViewChrome } from '@/components/SessionView/sessionViewChrome'
 import { postThreadCompose, type OverlayThreadItem } from '@/components/SessionView/overlayThread'
 import { scopeMayWrite } from '@/kessel/server-scope'
+import { useSessionWrites } from '@/components/SessionView/session-writes'
 import { useTip } from '@/lib/tip'
 import { parseThreadReply } from '@/lib/thread-reply'
 import { useThreadAttachmentSource } from './ThreadImageObjects'
@@ -107,6 +108,7 @@ function RetryUndelivered({ item }: { item: OverlayThreadItem }): JSX.Element | 
   const post = resendOf(item.doc, parseThreadReply(item.doc.body ?? ''))
   const scope = source?.scope ?? null
   const addr = source?.addr ?? ''
+  const writes = useSessionWrites()
   const run = useCallback(async () => {
     if (!scope || !addr || !post || state !== 'idle') return
     setState('busy')
@@ -120,7 +122,7 @@ function RetryUndelivered({ item }: { item: OverlayThreadItem }): JSX.Element | 
       setError(r.error)
     }
   }, [scope, addr, post, state])
-  if (!post || !scope || !addr || !scopeMayWrite(scope, 'thread/post')) return null
+  if (!writes || !post || !scope || !addr || !scopeMayWrite(scope, 'thread/post')) return null
   return (
     <>
       {' · '}

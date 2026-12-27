@@ -6,7 +6,7 @@
 // coming into view used to decline because of it, so nothing had the cursor.
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { focusTerminalShadowIfSafe } from './TerminalPane'
+import { focusTerminalShadowIfSafe } from './terminal-focus'
 
 const TERMINAL = '<div data-terminal-container><textarea id="shell"></textarea></div>'
 afterEach(() => document.body.replaceChildren())
@@ -42,3 +42,59 @@ describe('guard: a terminal coming into view', () => {
     expect(cursorAfter(html, 'here')).toBe('here')
   })
 })
+
+// A dialog open in front: a terminal behind it takes nothing (a key meant for
+// the dialog must never reach a terminal); one inside the dialog does; and
+// once the dialog is gone, the terminal behind takes it again.
+describe('guard: a terminal and an open dialog', () => {
+  const take = (id: string): string => {
+    const shell = document.getElementById(id)!
+    focusTerminalShadowIfSafe(shell, shell.parentElement)
+    return document.activeElement === document.body ? 'body' : (document.activeElement?.id ?? '')
+  }
+
+  it('guard: a terminal behind an open dialog takes nothing, from nobody or from the dialog\'s box', () => {
+    document.body.innerHTML = '<div data-terminal-container><textarea id="behind"></textarea></div><div role="dialog" aria-modal="true" tabindex="-1" id="box"><button id="x">×</button></div>'
+    expect(take('behind')).toBe('body')
+    document.getElementById('box')!.focus()
+    expect(take('behind')).toBe('box')
+  })
+
+  it('guard: a terminal inside the open dialog takes it', () => {
+    document.body.innerHTML = '<div role="dialog" aria-modal="true" tabindex="-1" id="box"><div data-terminal-container><textarea id="inside"></textarea></div></div>'
+    document.getElementById('box')!.focus()
+    expect(take('inside')).toBe('inside')
+  })
+
+  it('guard: the dialog gone, the terminal behind takes it as before', () => {
+    document.body.innerHTML = '<div data-terminal-container><textarea id="behind"></textarea></div><div role="dialog" aria-modal="true" id="box"></div>'
+    expect(take('behind')).toBe('body')
+    document.getElementById('box')!.remove()
+    expect(take('behind')).toBe('behind')
+  })
+})
+
+describe('guard: a terminal and a popover that isn\'t modal', () => {
+  const take = (id: string): string => {
+    const shell = document.getElementById(id)!
+    focusTerminalShadowIfSafe(shell, shell.parentElement)
+    return document.activeElement === document.body ? 'body' : (document.activeElement?.id ?? '')
+  }
+
+  it('guard: a tour callout open somewhere, the cursor on nothing: the terminal takes it (a tab switch, a reconnect)', () => {
+    document.body.innerHTML = '<div data-terminal-container><textarea id="shell"></textarea></div><div role="dialog" aria-label="Tip">Try the Thread</div>'
+    expect(take('shell')).toBe('shell')
+  })
+
+  it('guard: the cursor in a popover that isn\'t modal: it stays there', () => {
+    document.body.innerHTML = '<div data-terminal-container><textarea id="shell"></textarea></div><div role="dialog"><div id="pop" tabindex="-1">Keep awake</div></div>'
+    document.getElementById('pop')!.focus()
+    expect(take('shell')).toBe('pop')
+  })
+
+  it('guard: an alert dialog on screen: the terminal behind takes nothing', () => {
+    document.body.innerHTML = '<div data-terminal-container><textarea id="shell"></textarea></div><div role="alertdialog">Delete?</div>'
+    expect(take('shell')).toBe('body')
+  })
+})
+
