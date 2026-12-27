@@ -1903,6 +1903,13 @@ html:is([data-scheme="light"], [data-style="terminal"][data-palette="charcoal"])
 :is([aria-current="true"], [aria-current="page"], :is([role="option"], [role="treeitem"], [role="row"])[aria-selected="true"]):not([data-zen-root], [data-zen-root] *, [data-k2-thread-zen] *) {
   --color-text-muted: var(--color-text-secondary);
 }
+/* The open agent's rows (its row in the list and in Active): their words in
+   the primary text colour, the shortcut number at the right too, as the name
+   is. Its fill is what says which row is open; secondary on it fell under
+   4.5:1 in Glass and Graphite (4.0 to 4.4). Gardens keep their own look. */
+:is([data-active-row][data-active-current], [data-agent-row][aria-current="true"]):not([data-zen-root] *, [data-k2-thread-zen] *) [data-slot="number"] {
+  color: var(--color-text-primary);
+}
 
 /* Menu rows inside the menu's shape. A lit row (hover,
    keyboard focus, data-highlighted, picked) never reaches the menu's edge:
