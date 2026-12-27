@@ -27,6 +27,7 @@ import { build, type Plugin } from 'esbuild'
 import { chromium, webkit, type Browser, type Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { compile } from 'tailwindcss'
+import { NO_GLOB } from './page-defines'
 
 const require = createRequire(import.meta.url)
 const renderer = resolve(__dirname, '../..')
@@ -136,7 +137,7 @@ export async function slideAssets(): Promise<{ script: string; css: string }> {
     logLevel: 'silent',
     outdir: root,
     loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl', '.wasm': 'empty', '.woff': 'empty', '.woff2': 'empty' },
-    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': JSON.stringify({ DEV: false, PROD: true, MODE: 'production' }), 'import.meta.url': '"http://app.test/"', 'import.meta.hot': 'undefined' },
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': JSON.stringify({ DEV: false, PROD: true, MODE: 'production' }), 'import.meta.url': '"http://app.test/"', 'import.meta.hot': 'undefined', ...NO_GLOB },
     alias: {
       '@': renderer,
       '@shared': resolve(root, 'src/shared'),
