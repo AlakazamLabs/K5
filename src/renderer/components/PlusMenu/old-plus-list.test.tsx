@@ -771,7 +771,9 @@ describe('guard: with "New + menu" off, the tab bar’s + opens the list as it w
     expect(items.map((i) => i.label)).toEqual(['Terminal', 'New File', 'Browser', 'Design', 'Mobile', 'Changes', '', 'Claude', '', 'Files'])
     expect(items.find((i) => i.label === 'Claude')).toMatchObject({ shortcut: undefined })
     expect(items.find((i) => i.label === 'Claude')?.hint).toBeUndefined()
-    expect(show.mock.calls[0][1]).toBeLessThan(700 - 8 * 30)
+    // Its bottom edge the panel's gap over the button; it stands there by its own drawn height.
+    expect(show.mock.calls[0][1]).toBe(700 - 4)
+    expect(show.mock.calls[0][3]).toEqual({ above: true })
     expect(told).toEqual([true])
     await act(async () => useContextMenuStore.getState().selectItem('app:files'))
     await done
@@ -822,7 +824,8 @@ describe('guard: with "New + menu" off, the tab bar’s + opens the list as it w
       await waitFor(() => expect(useContextMenuStore.getState().isOpen).toBe(true))
       const { x, y, items } = useContextMenuStore.getState()
       expect(x).toBe(200)
-      expect(y).toBe(600 - 6 - (12 + items.length * 30))
+      // Where its foot stands: the panel's gap over the button, by its own drawn height.
+      expect([y, useContextMenuStore.getState().above, items.length > 0]).toEqual([600 - 4, true, true])
       await waitFor(() => expect(useContextMenuStore.getState().items.find((i) => i.id === 'changes')?.enabled).not.toBe(false))
       await act(async () => useContextMenuStore.getState().close())
       await done
@@ -849,7 +852,8 @@ describe('guard: with "New + menu" off, the tab bar’s + opens the list as it w
             const done = openOldPlusList({ currentTarget: button, altKey: false } as unknown as React.MouseEvent<HTMLElement>, { room: primaryRoom(), prefer, target: () => ({ group: 0, cwd: '/ws' }) })
             await waitFor(() => expect(useContextMenuStore.getState().isOpen).toBe(true))
             const { x, y, items } = useContextMenuStore.getState()
-            expect([prefer, x, y]).toEqual([prefer, 400, prefer === 'down' ? 740 : 700 - 6 - 12 - items.length * 30])
+            // Under the tab bar's +; over the dock's, its foot the panel's gap above it.
+            expect([prefer, x, y, useContextMenuStore.getState().above, items.length > 0]).toEqual([prefer, 400, prefer === 'down' ? 740 : 700 - 4, prefer === 'up', true])
             await act(async () => useContextMenuStore.getState().close())
             await done
           }

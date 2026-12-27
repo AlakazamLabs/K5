@@ -15,7 +15,7 @@ import { makeBlankFile } from '@/lib/blank-file'
 import { docKind } from '@/lib/doc-kinds'
 import { readLocalFlag, useLocalFlag } from '@/lib/editor/local-flag'
 import { takePress } from '@/lib/press'
-import { appZoom, boxScale } from '@/lib/app-zoom'
+import { menuAbove, menuBelow } from '@/lib/menu-anchor'
 import { useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
 import { kindAvailable } from './kind-available'
 import { cachedChangesMenuState, probeChangesMenuState, type ChangesMenuState } from '@/stores/git-changes'
@@ -146,6 +146,9 @@ export function useOldPlusList(): { open(e: React.MouseEvent<HTMLElement>, opts:
   )
 }
 
+/** Pixels between the dock's frame and a list opened above it (the panel's). */
+const DOCK_GAP = 4
+
 /** Open the list from a +, and run what is picked. From the dock (`prefer`
  *  up) it is what it was there: above the button, no Board, no sandbox, the
  *  drawer apps at the end. One press for all of it, taken at the click: the
@@ -155,11 +158,10 @@ export async function openOldPlusList(e: React.MouseEvent<HTMLElement>, opts: Ol
   const dock = opts.prefer === 'up'
   const el = e.currentTarget
   const alt = e.altKey
-  // The button's box in CSS px, read with this engine's box scale in the same
-  // moment (the presets may load before the list shows).
-  const rect = el.getBoundingClientRect()
-  const scale = boxScale()
-  const at = { left: rect.left / scale, top: rect.top / scale, bottom: rect.bottom / scale }
+  // Where it opens, read at the click (the presets may load before it shows):
+  // under the tab bar's +; over the dock's, its bottom the panel's gap above
+  // the dock's frame, the list placing itself by its own drawn height.
+  const at = dock ? menuAbove(el, DOCK_GAP, el.closest('[data-desktop-dock]') ?? el) : menuBelow(el)
   const target = opts.target()
   const press = takePress(room, target)
   const menu = useContextMenuStore.getState
@@ -213,10 +215,7 @@ export async function openOldPlusList(e: React.MouseEvent<HTMLElement>, opts: Ol
   let picked: string | null = null
   try {
     const list = items()
-    // `show` takes window px: the button's box is in this engine's px, the rows in CSS px.
-    const zoom = appZoom()
-    const height = list.reduce((h, i) => h + (i.type === 'separator' ? 9 : 30), 12) + 6
-    const shown = menu().show(at.left * zoom, (dock ? Math.max(4, at.top - height) : at.bottom) * zoom, list)
+    const shown = menu().show(at.x, at.y, list, dock ? { above: true } : undefined)
     mine = menu().onSelect
     // What closes it: a guided tour moving on, the + going, the press gone.
     over?.addEventListener('abort', shut)

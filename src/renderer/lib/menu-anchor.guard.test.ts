@@ -13,6 +13,7 @@ const PLACES: Record<string, 'button' | 'pointer' | 'own'> = {
   'components/HomeChat/HomeChatMessageRow.tsx': 'button',
   'components/HomeChat/HomeChatNotifyMenu.tsx': 'button',
   'components/Projects/ProjectBar.tsx': 'button',
+  'components/PlusMenu/old-plus-list.tsx': 'button',
   'components/PromptStash/composeStash.tsx': 'button',
   'components/SessionView/SessionViewMenu.tsx': 'button',
   'components/Terminal/TerminalComposeBar.tsx': 'button',
@@ -24,7 +25,6 @@ const PLACES: Record<string, 'button' | 'pointer' | 'own'> = {
   // Still with arithmetic of their own.
   'components/DesktopMode/DesktopDock.tsx': 'own',
   'components/TabBar/TabBar.tsx': 'own',
-  'components/PlusMenu/old-plus-list.tsx': 'own',
 }
 
 /** The store's own `show`, called straight or through a local name for its state. */
