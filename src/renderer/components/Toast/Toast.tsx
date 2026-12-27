@@ -486,9 +486,11 @@ export default function Toast(): React.JSX.Element | null {
       <div
         ref={stackRef}
         data-toast-column=""
+        // In a pane: as wide as a message, not as its words on one line. The
+        // rest would push it left and take the pane's clicks.
         // Desktop mode: scrolls past the area's height, and only then takes
         // the wheel (its only empty room is the gap between toasts).
-        className={`flex min-w-0 max-w-full flex-col items-end gap-2 ${desktop && room !== null && overflowing ? 'pointer-events-auto' : 'pointer-events-none'}`}
+        className={`flex min-w-0 ${paneStack ? 'max-w-[min(360px,100%)]' : 'max-w-full'} flex-col items-end gap-2 ${desktop && room !== null && overflowing ? 'pointer-events-auto' : 'pointer-events-none'}`}
         style={desktop && room !== null ? { maxHeight: room, overflowY: 'auto' } : undefined}
       >
         {installNotice && (
