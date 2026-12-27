@@ -89,6 +89,30 @@ describe('the pins', () => {
     }
   })
 
+  it('guard: storage that is full: this window keeps every change, another window\'s and another login\'s too, and writes them once it can', () => {
+    const me = pinsOwner(local)!
+    setAppPinned(me, 'mobile', true)
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    setAppPinned(me, 'design', true)
+    setAppPinned(me, 'browser', false)
+    expect(pins(local)).toEqual(['chat', 'terminal', 'files', 'mobile', 'design'])
+    // Another window's change arrives: no unsaved one is lost by it.
+    full.mockRestore()
+    localStorage.setItem(APP_BAR_PINS_KEY, JSON.stringify({ [me]: ['chat'], 'pier\nana': ['files'] }))
+    act(() => void window.dispatchEvent(new StorageEvent('storage', { key: APP_BAR_PINS_KEY })))
+    expect(pins(local)).toEqual(['chat', 'terminal', 'files', 'mobile', 'design'])
+    setAppPinned(me, 'agent', true)
+    expect(stored()).toEqual({ [me]: ['chat', 'terminal', 'files', 'mobile', 'design', 'agent'], 'pier\nana': ['files'] })
+  })
+
+  it('guard: a kind kept twice is pinned once', () => {
+    localStorage.setItem(APP_BAR_PINS_KEY, JSON.stringify({ [pinsOwner(local)!]: ['chat', 'files', 'chat', 'files'] }))
+    reloadAppBarPinsForTests()
+    expect(pins(local)).toEqual(['chat', 'files'])
+  })
+
   it('guard: any other file can\'t be pinned: it is no app', () => {
     expect(['file', 'doc:pptx', 'changes', 'chat', 'nothing'].map(canPin)).toEqual([false, true, true, true, false])
   })

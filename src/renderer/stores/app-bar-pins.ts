@@ -29,18 +29,22 @@ function read(): Lists | null {
   try {
     const raw = JSON.parse(localStorage.getItem(APP_BAR_PINS_KEY) ?? '{}') as unknown
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
-    return Object.fromEntries(Object.entries(raw).filter(([, l]) => Array.isArray(l) && l.every((k) => typeof k === 'string'))) as Lists
+    const lists = Object.entries(raw).filter((e): e is [string, string[]] => Array.isArray(e[1]) && e[1].every((k) => typeof k === 'string'))
+    return Object.fromEntries(lists.map(([owner, l]) => [owner, [...new Set(l)]]))
   } catch (err) {
     return err instanceof SyntaxError ? {} : null
   }
 }
+
+/** What storage had no room for: this window's, over what is stored. */
+let unsaved: Lists = {}
 
 export const useAppBarPinsStore = create<{ lists: Lists }>(() => ({ lists: read() ?? {} }))
 
 // Another window changed them.
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
-    if (e.key === APP_BAR_PINS_KEY || e.key === null) useAppBarPinsStore.setState({ lists: read() ?? {} })
+    if (e.key === APP_BAR_PINS_KEY || e.key === null) useAppBarPinsStore.setState({ lists: { ...read(), ...unsaved } })
   })
 }
 
@@ -58,13 +62,15 @@ const listOf = (lists: Lists, owner: string): readonly string[] => (Object.hasOw
 /** Pins `kind` at the end, or takes it out. */
 export function setAppPinned(owner: string, kind: DesktopKind, on: boolean): void {
   // As they are now, another window's change included.
-  const lists = read() ?? useAppBarPinsStore.getState().lists
+  const lists = { ...(read() ?? useAppBarPinsStore.getState().lists), ...unsaved }
   const rest = listOf(lists, owner).filter((k) => k !== kind)
   const next = { ...lists, [owner]: on ? [...rest, kind] : rest }
   try {
     localStorage.setItem(APP_BAR_PINS_KEY, JSON.stringify(next))
+    unsaved = {}
   } catch {
-    /* no storage: this window keeps them */
+    // No storage, or it is full: this window keeps them.
+    unsaved = { ...unsaved, [owner]: next[owner] }
   }
   useAppBarPinsStore.setState({ lists: next })
 }
@@ -87,5 +93,6 @@ export function useAppBarPins(scope: ServerScope): { pins: readonly DesktopKind[
 
 /** Tests: as after a reload. */
 export function reloadAppBarPinsForTests(): void {
+  unsaved = {}
   useAppBarPinsStore.setState({ lists: read() ?? {} })
 }
