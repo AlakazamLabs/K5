@@ -588,13 +588,20 @@ pub(crate) fn job_summary(j: &store::JobRow) -> serde_json::Value {
     // 0.46.8: pinned (a node named: it never moves on its own; k2 compute
     // move <id> --auto releases it) or auto (K2 may move it while queued).
     v["pinned"] = (j.ctl.any.is_none() && j.ctl.shards.is_empty()).into();
-    // An auto job: the nodes it `--avoid`s, as its workspace may see them.
-    // The raw filter (`ctl.any.avoid`) keeps nodes the workspace isn't
-    // granted, silently: only its own nodes' ids are shown there.
+    // An auto job, or a split run: the nodes it `--avoid`s, as its
+    // workspace may see them. In the raw filters (`ctl.any`,
+    // `ctl.standing`) only the ids of its own nodes are shown.
+    if !j.ctl.shards.is_empty() {
+        if let Some(f) = j.ctl.standing.as_ref() {
+            v["avoid"] = crate::compute_move::avoid_shown(f, &j.workspace_id).into();
+        }
+    }
     if let Some(f) = j.ctl.any.as_ref() {
         v["avoid"] = crate::compute_move::avoid_shown(f, &j.workspace_id).into();
-        let mine = granted_node_ids(&j.workspace_id);
-        if let Some(raw) = v.pointer_mut("/ctl/any/avoid") {
+    }
+    for (at, f) in [("/ctl/any/avoid", j.ctl.any.as_ref()), ("/ctl/standing/avoid", j.ctl.standing.as_ref())] {
+        if let (Some(f), Some(raw)) = (f, v.pointer_mut(at)) {
+            let mine = granted_node_ids(&j.workspace_id);
             *raw = f.avoid.iter().filter(|id| mine.contains(id)).cloned().collect::<Vec<_>>().into();
         }
     }

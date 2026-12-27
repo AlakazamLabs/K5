@@ -2119,7 +2119,48 @@ async fn avoid_keeps_jobs_off_a_node_at_submit_on_moves_and_on_release() {
     assert_eq!((r.status, code(&r)), (400, "node_ambiguous".to_string()), "same resolution as a named node: {}", r.body);
     let r = run(d.port, &agent, &me, json!({"avoid": ["q2n11", "q2n12", "q2n13"]})).await;
     assert_eq!((r.status, code(&r)), (409, "avoid_leaves_no_node".to_string()), "{}", r.body);
+    // A name that is no node, alone, in a list, or beside a known one: exit
+    // 2 with the name, on every flag that chooses nodes; nothing is stored.
+    let split = |avoid: Value| {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        json!({"workspace": me.id, "argv": ["sh", "-c", "echo {shard}/{shards}"], "noSource": true, "memBytes": GB, "shards": 2, "clientJobId": id, "avoid": avoid})
+    };
+    let r = post(d.port, "/cli/compute/run", &agent, split(json!(["q2n11,gone-1"]))).await;
+    assert_eq!((r.status, code(&r)), (400, "node_not_found".to_string()), "a split run: {}", r.body);
+    for (ask, flag, bad) in [
+        (json!({"avoid": ["gone-1"]}), "--avoid", json!(["gone-1"])),
+        (json!({"avoid": ["q2n11-vin, gone-1,gone-2"]}), "--avoid", json!(["gone-1", "gone-2"])),
+        (json!({"avoid": ["q2n11", "gone-1"], "plan": true}), "--avoid", json!(["gone-1"])),
+        (json!({"only": ["q2n11,gone-1"]}), "--only", json!(["gone-1"])),
+    ] {
+        for who in [agent.as_str(), OWNER] {
+            let r = run(d.port, who, &me, ask.clone()).await;
+            assert_eq!((r.status, code(&r)), (400, "node_not_found".to_string()), "{ask}: {}", r.body);
+            let hint = j(&r)["error"]["hint"].as_str().unwrap().to_string();
+            assert!(hint.starts_with(&format!("{flag}: no compute node 'gone-1'")) && hint.contains("compute nodes"), "{hint}");
+            assert_eq!(j(&r)["error"]["nodes"], bad, "{}", r.body);
+        }
+    }
+    for part in ["", "q2n11,,q2n12", "q2n11,"] {
+        let r = run(d.port, &agent, &me, json!({"avoid": [part]})).await;
+        assert_eq!((r.status, code(&r)), (400, "bad_request".to_string()), "{part:?}: {}", r.body);
+    }
     assert_eq!(job_count(), before, "nothing queued");
+    assert!(assigns(&mut eleven).is_empty(), "nothing sent");
+
+    // A list in one flag and another flag: every one is left out, and the
+    // first line says so.
+    let r = run(d.port, &agent, &me, json!({"plan": true, "avoid": ["q2n11 , q2n12", "q2n12-vin"]})).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!((&j(&r)["node"], &j(&r)["avoid"]), (&json!("q2n13-vin"), &json!(["q2n11-vin", "q2n12-vin"])), "{}", r.body);
+    assert_eq!(j(&r)["warnings"][0], "left out by --avoid: q2n11-vin, q2n12-vin", "{}", r.body);
+    // The same for a split run and its shards.
+    let r = post(d.port, "/cli/compute/run", &agent, split(json!(["q2n11,q2n12"]))).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!((&j(&r)["job"]["avoid"], &j(&r)["warnings"][0]), (&json!(["q2n11-vin", "q2n12-vin"]), &json!("left out by --avoid: q2n11-vin, q2n12-vin")), "{}", r.body);
+    assert!(j(&r)["shards"].as_array().unwrap().iter().all(|s| s["node"] == "q2n13-vin"), "{}", r.body);
+    let r = post(d.port, "/cli/compute/jobs/cancel", &agent, json!({"job": id_of(&r)})).await;
+    assert_eq!(r.status, 200, "{}", r.body);
 
     // Auto with q2n11 (the only free node) avoided: queued on a busy one.
     let r = run(d.port, &agent, &me, json!({"avoid": ["q2n11"], "memBytes": GB})).await;
@@ -2144,6 +2185,11 @@ async fn avoid_keeps_jobs_off_a_node_at_submit_on_moves_and_on_release() {
     // A pinned job released with --avoid of its own node moves now.
     let r = run(d.port, &agent, &me, json!({"node": "q2n12-vin", "memBytes": GB})).await;
     let pinned = id_of(&r);
+    let r = post(d.port, MOVE, &agent, json!({"job": pinned, "auto": true, "avoid": ["q2n12,gone-1"]})).await;
+    assert_eq!((r.status, code(&r)), (400, "node_not_found".to_string()), "{}", r.body);
+    let r = post(d.port, MOVE, &agent, json!({"job": pinned, "to": "gone-1"})).await;
+    assert_eq!((r.status, code(&r)), (400, "node_not_found".to_string()), "{}", r.body);
+    assert!(row(&pinned).ctl.any.is_none() && row(&pinned).node_id == "q2n12-vin", "it stays as it was");
     let r = post(d.port, MOVE, &agent, json!({"job": pinned, "auto": true, "avoid": ["q2n12"]})).await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!((j(&r)["moved"].as_bool(), j(&r)["node"].as_str()), (Some(true), Some("q2n11-vin")), "{}", r.body);
@@ -2182,11 +2228,11 @@ async fn avoid_keeps_jobs_off_a_node_at_submit_on_moves_and_on_release() {
     compute_ws::test_detach("q2n12-vin");
 }
 
-/// `--avoid` with a node the caller can't use: the ask is accepted with one
-/// note, and a name that matches no node at all gets the very same note:
-/// neither says whether an ungranted node exists. The ungranted node is
-/// still kept (silently) on the job's avoid list, in case it is granted
-/// while the job waits. Same on `--plan` and `move --auto`.
+/// `--avoid` with a node the workspace isn't granted: named in full it is
+/// accepted with a note and kept, in case it is granted while the job waits.
+/// A start of its name is refused in the words of a name that is no node, so
+/// the answer never helps to find such a name. Same on `--plan` and `move
+/// --auto`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn avoid_with_a_node_not_yours_is_a_note_not_an_error() {
     let env = setup();
@@ -2204,68 +2250,60 @@ async fn avoid_with_a_node_not_yours_is_a_note_not_an_error() {
     let _c = compute_ws::test_attach("q4nc-vin", offer(1, 30, 32, 0));
     hold_one_slot(d.port, "q4nb-vin", &me, 2).await;
     let agent = passport(&me);
-    let note = avoid_note;
+    let note = avoid_note("q4nc-vin");
     let warns = |r: &Resp| -> Vec<String> {
-        j(r)["warnings"].as_array().unwrap_or_else(|| panic!("no warnings: {}", r.body)).iter().map(|w| w.as_str().unwrap().to_string()).collect()
+        let all = j(r)["warnings"].as_array().unwrap_or_else(|| panic!("no warnings: {}", r.body)).clone();
+        all.iter().map(|w| w.as_str().unwrap().to_string()).filter(|w| w.contains("--avoid")).collect()
     };
-    let avoid_notes = |r: &Resp| -> Vec<String> { warns(r).into_iter().filter(|w| w.starts_with("--avoid ")).collect() };
+    let left = |names: &str| format!("left out by --avoid: {names}");
 
-    // --plan: the ungranted node (full name or a start of it) and a name
-    // that is no node are each one note, worded alike; no error.
-    for t in ["q4nc-vin", "q4nc", "nosuchnode"] {
+    // --plan: the full name is a note; a start of it reads as no node.
+    let r = run(d.port, &agent, &me, json!({"plan": true, "avoid": ["q4nc-vin"]})).await;
+    assert_eq!((r.status, warns(&r)), (200, vec![left("q4nc-vin"), note.clone()]), "{}", r.body);
+    assert_eq!(j(&r)["avoid"], json!(["q4nc-vin"]), "{}", r.body);
+    let mut said = Vec::new();
+    for t in ["q4nc", "nosuchnode"] {
         let r = run(d.port, &agent, &me, json!({"plan": true, "avoid": [t]})).await;
-        assert_eq!(r.status, 200, "--avoid {t}: {}", r.body);
-        assert_eq!(avoid_notes(&r), vec![note(t)], "--avoid {t}: {}", r.body);
+        assert_eq!((r.status, code(&r)), (400, "node_not_found".to_string()), "{}", r.body);
+        assert!(!r.body.contains("q4nc-vin"), "never names a node the workspace can't use: {}", r.body);
+        said.push(r.body.replace(t, "NAME"));
     }
-    // The no-node case never hints at a node this workspace can't use.
-    let r = run(d.port, &agent, &me, json!({"plan": true, "avoid": ["nosuchnode"]})).await;
-    assert!(!r.body.contains("q4nc"), "never names an ungranted node: {}", r.body);
+    assert_eq!(said[0], said[1], "the same words either way");
 
-    // A real run: the avoid of a node of yours is kept, the others dropped.
-    let r = run(d.port, &agent, &me, json!({"avoid": ["q4na-vin", "q4nc-vin", "nosuchnode"], "memBytes": GB})).await;
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(avoid_notes(&r), vec![note("q4nc-vin"), note("nosuchnode")], "{}", r.body);
+    // A real run: both are kept, shown at submit and on get.
+    let r = run(d.port, &agent, &me, json!({"avoid": ["q4na-vin,q4nc-vin"], "memBytes": GB})).await;
+    assert_eq!((r.status, warns(&r)), (200, vec![left("q4na-vin, q4nc-vin"), note.clone()]), "{}", r.body);
     let job = id_of(&r);
     assert_eq!(node_of(&r), "q4nb-vin", "never the avoided q4na, never the ungranted q4nc");
     let kept = row(&job).ctl.any.expect("auto");
     assert_eq!(kept.avoid, vec!["q4na-vin".to_string(), "q4nc-vin".to_string()], "q4nc is kept too, in case it is granted later");
-    assert_eq!(serde_json::to_value(&kept).unwrap()["avoidNames"], json!(["nosuchnode"]), "a name that is no node yet is kept as typed");
-    // The job shows what it avoids (its own node and the name as typed),
-    // never the node the workspace can't use: at submit and on get.
-    assert_eq!(j(&r)["job"]["avoid"], json!(["q4na-vin", "nosuchnode"]), "{}", r.body);
+    assert_eq!(j(&r)["job"]["avoid"], json!(["q4na-vin", "q4nc-vin"]), "{}", r.body);
     let g = get(d.port, "/cli/compute/jobs/get", &agent, &format!("job={job}")).await;
-    assert_eq!(j(&g)["avoid"], json!(["q4na-vin", "nosuchnode"]), "{}", g.body);
+    assert_eq!(j(&g)["avoid"], json!(["q4na-vin", "q4nc-vin"]), "{}", g.body);
     assert_eq!(j(&g)["ctl"]["any"]["avoid"], json!(["q4na-vin"]), "the raw filter shows only the workspace's own nodes: {}", g.body);
-    assert!(!g.body.contains("q4nc") && !j(&r)["job"].to_string().contains("q4nc"), "nothing names q4nc: {}", g.body);
 
-    // Only notes: placed as if no --avoid was passed; the names still ride.
-    let r = run(d.port, &agent, &me, json!({"avoid": ["q4nc-vin", "nosuchnode"], "memBytes": GB})).await;
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(node_of(&r), "q4na-vin", "{}", r.body);
-    assert_eq!(row(&id_of(&r)).ctl.any.as_ref().map(|f| f.avoid.clone()), Some(vec!["q4nc-vin".to_string()]), "{}", r.body);
-
-    // move --auto: the same notes, and the release goes ahead.
+    // move --auto: the same.
     let r = run(d.port, &agent, &me, json!({"node": "q4nb-vin", "memBytes": GB})).await;
     assert_eq!(r.status, 200, "{}", r.body);
     let pinned = id_of(&r);
     assert_eq!(row(&pinned).state, "queued");
-    let r = post(d.port, MOVE, &agent, json!({"job": pinned, "auto": true, "avoid": ["q4nc-vin", "nosuchnode"]})).await;
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(warns(&r), vec![note("q4nc-vin"), note("nosuchnode")], "{}", r.body);
+    let r = post(d.port, MOVE, &agent, json!({"job": pinned, "auto": true, "avoid": ["q4nc-vin"]})).await;
+    assert_eq!((r.status, warns(&r)), (200, vec![left("q4nc-vin"), note]), "{}", r.body);
     assert!(row(&pinned).ctl.any.is_some(), "released to auto");
-    assert_eq!(j(&r)["filter"]["avoid"], json!([]), "the answer never names a node the workspace can't use: {}", r.body);
+    assert_eq!(j(&r)["filter"]["avoid"], json!(["q4nc-vin"]), "{}", r.body);
 
-    // The owner sees every node: a name that is none is the same note.
-    let r = run(d.port, OWNER, &me, json!({"plan": true, "avoid": ["nosuchnode"]})).await;
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(avoid_notes(&r), vec![note("nosuchnode")], "{}", r.body);
+    // The owner sees every node: a start of the name is enough, no note. The
+    // workspace doesn't learn the name from it.
+    let r = run(d.port, OWNER, &me, json!({"avoid": ["q4nc"], "memBytes": GB})).await;
+    assert_eq!((r.status, warns(&r)), (200, vec![left("q4nc-vin")]), "{}", r.body);
+    let g = get(d.port, "/cli/compute/jobs/get", &agent, &format!("job={}", id_of(&r))).await;
+    assert!(!g.body.contains("q4nc"), "{}", g.body);
     for n in ["q4na-vin", "q4nb-vin", "q4nc-vin"] {
         compute_ws::test_detach(n);
     }
 }
 
-/// The note for an `--avoid` name that isn't one of the caller's nodes
-/// (the same words for an ungranted node and for no node at all).
+/// The note for an avoided node that isn't granted to the workspace.
 fn avoid_note(t: &str) -> String {
     format!("--avoid {t}: not one of your nodes now; if it becomes one, this job still never goes there")
 }
@@ -2297,9 +2335,8 @@ async fn submit_avoiding(port: u16, agent: &str, ws: &Ws, avoid: Value, on: &str
 
 /// `--avoid` holds for the job's whole life, also for a node that becomes
 /// the workspace's only after submit: granted while the job waits (the
-/// sweeper's move, a retry after an interrupted attempt), or enrolled
-/// later under a name the job avoids. Avoided by its full name (a node
-/// another server shares with this one) or by a start of it.
+/// sweeper's move, a retry after an interrupted attempt), or, for a job
+/// from an older version, enrolled later under a name the job avoids.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_avoided_node_that_becomes_yours_later_is_still_never_picked() {
     let env = setup();
@@ -2318,20 +2355,25 @@ async fn an_avoided_node_that_becomes_yours_later_is_still_never_picked() {
     hold_one_slot(d.port, "id-a5", &me, 2).await;
     let agent = passport(&me);
 
-    // Before C is granted, nothing names it back to the agent.
+    // A refusal lists the workspace's own nodes only.
     let r = run(d.port, &agent, &me, json!({"avoid": ["q5na-vin", "q5nc-vin"], "memBytes": GB})).await;
     assert_eq!((r.status, code(&r)), (409, "avoid_leaves_no_node".to_string()), "{}", r.body);
     assert!(!r.body.contains("q5nc"), "a refusal never names a node the workspace can't use: {}", r.body);
 
     let by_name = submit_avoiding(d.port, &agent, &me, json!(["q5nc-vin"]), "id-a5").await;
-    let by_start = submit_avoiding(d.port, &agent, &me, json!(["q5nc"]), "id-a5").await;
     let retried = submit_avoiding(d.port, &agent, &me, json!(["q5nc-vin"]), "id-a5").await;
-    // Z doesn't exist yet: avoided by the name it will have.
-    let not_yet = submit_avoiding(d.port, &agent, &me, json!(["q5nc-vin", "q5nz-vin"]), "id-a5").await;
+    // Z doesn't exist yet: a job from an older version avoids it by the
+    // name it will have.
+    let not_yet = submit_avoiding(d.port, &agent, &me, json!(["q5nc-vin"]), "id-a5").await;
+    {
+        let mut j = row(&not_yet);
+        j.ctl.any.as_mut().expect("auto").avoid_names = vec!["q5nz-vin".into()];
+        let db = k2_core::db::shared();
+        assert!(store::set_waiting_job_ctl(&db.lock(), &j.id, j.generation, &j.ctl).expect("ctl"));
+    }
 
-    // The owner grants C to the workspace while they wait: from then on the
-    // job's own view names it.
-    assert_eq!(avoid_shown(d.port, &agent, &by_name).await, json!([]), "C isn't the workspace's yet");
+    // The owner grants C to the workspace while they wait.
+    assert_eq!(avoid_shown(d.port, &agent, &by_name).await, json!(["q5nc-vin"]), "as the agent named it");
     grant("id-c5", &me, None, 2);
     assert_eq!(avoid_shown(d.port, &agent, &by_name).await, json!(["q5nc-vin"]));
     assert_eq!(avoid_shown(d.port, &agent, &not_yet).await, json!(["q5nc-vin", "q5nz-vin"]), "the name as typed, too");
@@ -2346,7 +2388,7 @@ async fn an_avoided_node_that_becomes_yours_later_is_still_never_picked() {
     assert!(k2_daemon::compute_place::after_attempt(&retried), "an interrupted attempt is retried");
     // The sweeper's moves: A stays busy, C is free.
     k2_daemon::compute_place::sweep(k2_core::compute::now());
-    for (what, job) in [("retry", &retried), ("mover, by full name", &by_name), ("mover, by a start of the name", &by_start), ("mover", &not_yet)] {
+    for (what, job) in [("retry", &retried), ("mover, by full name", &by_name), ("mover", &not_yet)] {
         let at = row(job).node_id;
         if at == "id-c5" {
             wrong.push(format!("{what}: went to the avoided q5nc"));

@@ -223,23 +223,21 @@ pub fn parse(words: &[&str]) -> Option<Words<Ask>> {
             "--avoid" | "--only" => {
                 let v = val(i).to_string();
                 shift2!();
-                if v.is_empty() {
-                    return usage(if w == "--avoid" {
-                        concat!(
-                            "usage: --avoid <node> (a node ",
-                            product_name!(),
-                            " must not pick; repeatable)"
-                        )
-                    } else {
-                        concat!(
-                            "usage: --only <node> (",
-                            product_name!(),
-                            " picks only among the nodes you list; repeatable)"
-                        )
-                    });
-                }
                 if w == "--avoid" {
-                    avoids.push(v);
+                    let Some(names) = super::node_names(&v) else {
+                        return usage(concat!(
+                            "usage: --avoid <node>[,<node>] (nodes ",
+                            product_name!(),
+                            " must not pick: one or more, comma or repeated)"
+                        ));
+                    };
+                    avoids.extend(names);
+                } else if v.is_empty() {
+                    return usage(concat!(
+                        "usage: --only <node> (",
+                        product_name!(),
+                        " picks only among the nodes you list; repeatable)"
+                    ));
                 } else {
                     onlys.push(v);
                 }

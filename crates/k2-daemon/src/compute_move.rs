@@ -34,9 +34,10 @@
 //! submit, the sweeper's moves and retries on another node never pick it.
 //! With a named node it is refused (`avoid_with_pinned_node`, exit 2); when
 //! the avoid list alone leaves no node, `avoid_leaves_no_node` (exit 3). A
-//! name that isn't one of the caller's nodes is a note, not an error, and
-//! is still kept: the node may be granted, or join, while the job waits
-//! ([`avoid_from`]).
+//! name that is no node is refused (`node_not_found`, exit 2); a node the
+//! workspace isn't granted is kept with a note: it may be granted while the
+//! job waits ([`avoid_from`]). The answer's first line says which nodes are
+//! left out.
 
 use std::collections::BTreeMap;
 
@@ -73,108 +74,112 @@ pub const IN_NODE_QUEUE: &str = "in_node_queue";
 /// (exit 3); nothing changed.
 pub const NO_OTHER_NODE: &str = "no_other_node";
 
-/// Most `--avoid` nodes one job may name.
-const MAX_AVOID: usize = 32;
+/// Most nodes one such flag may name.
+const MAX_NAMES: usize = 32;
 
 // ── --avoid ──────────────────────────────────────────────────────────
 
-/// What `avoid: ["k2n11", …]` resolved to: node ids, names kept as typed,
-/// and the notes for the caller.
+/// The node names of `v[key]`, a list whose items may each hold several,
+/// separated by commas (`--avoid a,b --avoid c`). An empty part is refused.
+pub(crate) fn names_from(v: &serde_json::Value, key: &str, flag: &str) -> R<Vec<String>> {
+    let Some(raw) = v.get(key).filter(|x| !x.is_null()) else { return Ok(Vec::new()) };
+    let bad = || no(codes::BAD_REQUEST, 400, format!("{key} is a list of node names ({flag} <node>[,<node>], one or more, comma or repeated)"));
+    let mut names: Vec<String> = Vec::new();
+    for x in raw.as_array().ok_or_else(bad)? {
+        let item = x.as_str().ok_or_else(bad)?;
+        for t in item.split(',').map(str::trim) {
+            if t.is_empty() {
+                return Err(no(codes::BAD_REQUEST, 400, format!("{flag} {item:?} has an empty part: name one or more nodes, comma or repeated. Nothing was sent")));
+            }
+            if !names.iter().any(|n| n == t) {
+                names.push(t.to_string());
+            }
+        }
+    }
+    if names.len() > MAX_NAMES {
+        return Err(no(codes::BAD_REQUEST, 400, format!("{flag} names at most {MAX_NAMES} nodes")));
+    }
+    Ok(names)
+}
+
+/// `flag` names nodes that don't exist, or that the caller can't see and
+/// named only by a start of the name: exit 2, nothing sent.
+fn unknown(flag: &str, names: &[String]) -> crate::caller_who::Refusal {
+    let list = names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
+    no(
+        codes::NODE_NOT_FOUND,
+        400,
+        format!(
+            "{flag}: no compute node {list}, so nothing was sent. {CLI_NAME} compute nodes lists the names; take a removed node off your {flag}, and name a node that isn't granted to this workspace in full"
+        ),
+    )
+    .with("nodes", names.to_vec())
+}
+
+/// The nodes `names` of a choosing `flag` mean ([`resolve_node_for`]).
+pub(crate) fn known_nodes(who: &Who, flag: &str, names: &[String], ws_id: &str) -> R<Vec<store::NodeRow>> {
+    let (mut found, mut missing) = (Vec::new(), Vec::new());
+    for t in names {
+        match resolve_node_for(who, Some(t), Some(ws_id)) {
+            Ok(n) => found.push(n),
+            Err(e) if e.code == codes::NODE_NOT_FOUND => missing.push(t.clone()),
+            Err(e) => return Err(e),
+        }
+    }
+    if missing.is_empty() { Ok(found) } else { Err(unknown(flag, &missing)) }
+}
+
+/// What `avoid: ["k2n11", …]` resolved to.
 #[derive(Debug, Default)]
 pub(crate) struct Avoid {
     pub ids: Vec<String>,
-    /// Names that matched no node at all ([`store::AnyFilter::avoid_names`]).
-    pub names: Vec<String>,
+    /// The ones not granted to the workspace, by name
+    /// ([`store::AnyFilter::avoid_told`]).
+    pub told: Vec<String>,
+    /// For the caller: first which nodes are left out, then a note per node
+    /// that isn't one of theirs.
     pub notes: Vec<String>,
 }
 
-/// `avoid: ["k2n11", …]` → node ids (full name or a unique prefix of a node
-/// the caller may see, as when naming a node; `node_ambiguous`, exit 2),
-/// and one note per name that isn't one of the caller's nodes (0.46.12).
-///
-/// A name that isn't one of the caller's nodes is not an error: a caller
-/// can keep a standing "never those nodes" list as flags. It is still kept,
-/// silently: an ungranted node by id (the full name, or every node whose
-/// name starts with it), a name that matches no node as typed. A grant can
-/// come while the job waits, and a node can join later under that name;
-/// `--avoid` holds for the job's whole life. A name that matches no node
-/// at all gets the very same note, so the answer never says whether an
-/// ungranted node exists. The owner and Admins see every node; for them
-/// only a name that matches none is a note.
+/// `avoid: ["k2n11", "a,b", …]` → nodes: a full name, or a unique start of
+/// a node the caller may see (`node_ambiguous`, exit 2). A name that is no
+/// node is refused, so a job never goes where its sender meant to keep it
+/// away from. A node the workspace isn't granted, named in full, is kept by
+/// id with a note: a grant can come while the job waits, and `--avoid`
+/// holds for the job's whole life.
 pub(crate) fn avoid_from(who: &Who, v: &serde_json::Value, ws_id: &str) -> R<Avoid> {
     let mut out = Avoid::default();
-    let Some(raw) = v.get("avoid").filter(|x| !x.is_null()) else { return Ok(out) };
-    let list = raw.as_array().ok_or_else(|| no(codes::BAD_REQUEST, 400, "avoid is a list of node names (--avoid k2n11, repeatable)"))?;
-    if list.len() > MAX_AVOID {
-        return Err(no(codes::BAD_REQUEST, 400, format!("--avoid names at most {MAX_AVOID} nodes")));
-    }
+    let nodes = known_nodes(who, "--avoid", &names_from(v, "avoid", "--avoid")?, ws_id)?;
     let granted: Option<Vec<String>> = (!who.is_admin()).then(|| crate::compute_views::granted_node_ids(ws_id));
-    for x in list {
-        let t = x.as_str().ok_or_else(|| no(codes::BAD_REQUEST, 400, "avoid is a list of node names (--avoid k2n11, repeatable)"))?;
-        let t = t.trim();
-        let hidden: Vec<String> = match resolve_node_for(who, Some(t), Some(ws_id)) {
-            Ok(n) if granted.as_ref().is_none_or(|g| g.contains(&n.id)) => {
-                if !out.ids.contains(&n.id) {
-                    out.ids.push(n.id);
-                }
-                continue;
-            }
-            // Named in full (or by id), but not granted to the workspace.
-            Ok(n) => vec![n.id],
-            // No node of the caller's matches: any node that starts so.
-            Err(e) if e.code == codes::NODE_NOT_FOUND => nodes_starting(t),
-            Err(e) => return Err(e),
-        };
-        if hidden.is_empty() && !t.is_empty() && !out.names.iter().any(|n| n == t) {
-            out.names.push(t.to_string());
+    let mut names: Vec<String> = Vec::new();
+    for n in nodes {
+        if out.ids.contains(&n.id) {
+            continue;
         }
-        for id in hidden {
-            if !out.ids.contains(&id) {
-                out.ids.push(id);
-            }
+        if granted.as_ref().is_some_and(|g| !g.contains(&n.id)) {
+            out.notes.push(avoid_not_yours(&n.name));
+            out.told.push(n.name.clone());
         }
-        let note = avoid_not_yours(t);
-        if !out.notes.contains(&note) {
-            out.notes.push(note);
-        }
+        names.push(n.name);
+        out.ids.push(n.id);
+    }
+    if !names.is_empty() {
+        out.notes.insert(0, format!("left out by --avoid: {}", names.join(", ")));
     }
     Ok(out)
 }
 
-/// Every live node whose name starts with `t` (any grant).
-fn nodes_starting(t: &str) -> Vec<String> {
-    if t.is_empty() {
-        return Vec::new();
-    }
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    store::list_nodes(&conn, false).into_iter().filter(|n| n.name.starts_with(t)).map(|n| n.id).collect()
-}
-
-/// The note for an `--avoid` name that isn't one of the caller's nodes
-/// (granted elsewhere, or no node at all: the same words either way).
+/// The note for an avoided node that isn't granted to the workspace.
 pub(crate) fn avoid_not_yours(name: &str) -> String {
     format!("--avoid {name}: not one of your nodes now; if it becomes one, this job still never goes there")
 }
 
-/// `--only NODE` (repeatable, 0.46.9): auto-placement picks only among
+/// `--only NODE` (one or more, 0.46.9): auto-placement picks only among
 /// these nodes, so a team keeps private work on its own machines without
 /// listing every other node to avoid. Node ids (a rename keeps it).
 pub(crate) fn only_from(who: &Who, v: &serde_json::Value, ws_id: &str) -> R<Vec<String>> {
-    let Some(raw) = v.get("only").filter(|x| !x.is_null()) else { return Ok(Vec::new()) };
-    let list = raw.as_array().ok_or_else(|| no(codes::BAD_REQUEST, 400, "only is a list of node names (--only linux-1, repeatable)"))?;
-    if list.len() > MAX_AVOID {
-        return Err(no(codes::BAD_REQUEST, 400, format!("--only names at most {MAX_AVOID} nodes")));
-    }
     let mut ids: Vec<String> = Vec::new();
-    for x in list {
-        let t = x.as_str().ok_or_else(|| no(codes::BAD_REQUEST, 400, "only is a list of node names (--only linux-1, repeatable)"))?;
-        let n = resolve_node_for(who, Some(t), Some(ws_id)).map_err(|mut e| {
-            if e.code == codes::NODE_NOT_FOUND {
-                e.hint = format!("--only {t}: {}", e.hint);
-            }
-            e
-        })?;
+    for n in known_nodes(who, "--only", &names_from(v, "only", "--only")?, ws_id)? {
         if !ids.contains(&n.id) {
             ids.push(n.id);
         }
@@ -194,7 +199,7 @@ pub(crate) fn avoid_with_pinned(named: &str) -> crate::caller_who::Refusal {
 }
 
 /// The avoided nodes' names, as a caller of workspace `ws_id` may see them:
-/// a node not granted to it (kept silently by [`avoid_from`]) is left out,
+/// a node not granted to it is left out,
 /// unless the caller is the owner or an Admin.
 fn names_of(ids: &[String], ws_id: &str, admin: bool) -> Vec<String> {
     let granted: Option<Vec<String>> = (!admin).then(|| crate::compute_views::granted_node_ids(ws_id));
@@ -207,11 +212,21 @@ fn names_of(ids: &[String], ws_id: &str, admin: bool) -> Vec<String> {
 }
 
 /// What an auto job avoids, for its own workspace's eyes (`get`, the
-/// submit answer): the nodes granted to it, then the names kept as typed.
+/// submit answer): the nodes granted to it, then the ones it named that
+/// aren't, then the names of an older job.
 pub(crate) fn avoid_shown(f: &store::AnyFilter, ws_id: &str) -> Vec<String> {
     let mut out = names_of(&f.avoid, ws_id, false);
-    out.extend(f.avoid_names.iter().cloned());
+    for n in f.avoid_told.iter().chain(&f.avoid_names) {
+        if !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
     out
+}
+
+/// The same for this caller: the owner and Admins see every node.
+pub(crate) fn avoid_for(f: &store::AnyFilter, ws_id: &str, admin: bool) -> Vec<String> {
+    if admin { names_of(&f.avoid, ws_id, true) } else { avoid_shown(f, ws_id) }
 }
 
 /// Nothing fits with `want`'s avoid list: `avoid_leaves_no_node` when the
@@ -286,8 +301,7 @@ pub(crate) fn cpus_hint(node: &str, offer: Option<&k2_core::compute::proto::fram
 struct Ask {
     /// `--to NODE`; `None` = `--auto`.
     to: Option<String>,
-    /// `--avoid`: ids, names kept as typed, and one note per name that
-    /// isn't one of the caller's nodes.
+    /// `--avoid`: the nodes, and what the caller is told.
     avoid: Avoid,
     /// `Some(None)`: `--os any` (drop it).
     os: Option<Option<String>>,
@@ -359,6 +373,9 @@ fn move_matching(who: &Who, v: &serde_json::Value, f: &serde_json::Value, mut as
         None => None,
     };
     ask.avoid = avoid_from(who, v, &ws)?;
+    if let Some(to) = &ask.to {
+        known_nodes(who, "--to", std::slice::from_ref(to), &ws)?;
+    }
     let rows: Vec<store::JobRow> = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -438,11 +455,11 @@ pub(crate) fn node_kind(node_id: &str) -> (Option<String>, Option<String>) {
 pub(crate) fn pinned_release_filter(j: &store::JobRow) -> store::AnyFilter {
     let (os, arch) = node_kind(&j.node_id);
     let kept = j.ctl.standing.clone().unwrap_or_default();
-    store::AnyFilter { os, arch, avoid: kept.avoid, avoid_names: kept.avoid_names, only: kept.only, ..Default::default() }
+    store::AnyFilter { os, arch, avoid: kept.avoid, avoid_names: kept.avoid_names, avoid_told: kept.avoid_told, only: kept.only, ..Default::default() }
 }
 
 fn filter_json(f: &store::AnyFilter, ws_id: &str, admin: bool) -> serde_json::Value {
-    serde_json::json!({"os": f.os, "arch": f.arch, "labels": f.labels, "avoid": names_of(&f.avoid, ws_id, admin)})
+    serde_json::json!({"os": f.os, "arch": f.arch, "labels": f.labels, "avoid": avoid_for(f, ws_id, admin)})
 }
 
 /// `--auto`: write the auto filter; the sweeper moves it (or, when the
@@ -462,9 +479,9 @@ fn release(who: &Who, j: &store::JobRow, ws: &Ws, ask: &Ask, on_node: bool) -> R
         f.arch = arch.clone();
     }
     f.labels.extend(ask.labels.clone());
-    for t in &ask.avoid.names {
-        if !f.avoid_names.contains(t) {
-            f.avoid_names.push(t.clone());
+    for t in &ask.avoid.told {
+        if !f.avoid_told.contains(t) {
+            f.avoid_told.push(t.clone());
         }
     }
     for id in &ask.avoid.ids {
@@ -576,7 +593,7 @@ fn audit_release(who: &Who, j: &store::JobRow, f: &store::AnyFilter, was_auto: b
 /// a shared node's own queue is pulled back first (0.46.17).
 fn move_to(who: &Who, j: &store::JobRow, ws: &Ws, to: &str, on_node: bool) -> R<serde_json::Value> {
     let short = compute::message::short(&j.id).to_string();
-    let n = resolve_node_for(who, Some(to), Some(&ws.id))?;
+    let n = known_nodes(who, "--to", &[to.to_string()], &ws.id)?.remove(0);
     if n.state != "active" {
         return Err(no(codes::NODE_NOT_FOUND, 404, format!("'{}' is waiting for its code to be confirmed", n.name)));
     }
@@ -835,5 +852,19 @@ mod tests {
         let r = avoid_with_pinned("rig12-vps");
         assert_eq!((r.code, r.status), (AVOID_WITH_PINNED, 400));
         assert!(r.hint.contains("rig12-vps") && r.hint.contains("Leave the node off"), "{}", r.hint);
+    }
+
+    #[test]
+    fn node_names_come_from_commas_and_repeated_flags() {
+        let of = |v: serde_json::Value| names_from(&serde_json::json!({ "avoid": v }), "avoid", "--avoid");
+        assert_eq!(of(serde_json::json!(["a,b , c", "d", " b "])).unwrap(), ["a", "b", "c", "d"]);
+        assert!(of(serde_json::Value::Null).unwrap().is_empty() && of(serde_json::json!([])).unwrap().is_empty());
+        for bad in ["", " ", "a,,b", ",a", "a,", "a, ,b"] {
+            let e = of(serde_json::json!(["x", bad])).unwrap_err();
+            assert!(e.status == 400 && e.hint.contains("has an empty part") && e.hint.contains("Nothing was sent"), "{bad:?}: {}", e.hint);
+        }
+        assert_eq!(of(serde_json::json!("a")).unwrap_err().status, 400);
+        let many = (0..33).map(|i| format!("n{i}")).collect::<Vec<_>>().join(",");
+        assert!(of(serde_json::json!([many])).unwrap_err().hint.contains("at most 32"));
     }
 }

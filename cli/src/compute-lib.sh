@@ -301,6 +301,18 @@ _compute_secs() {
     echo "$total"
 }
 
+# "a, b" → _CP_NAMES=(a b): the node names of one --avoid. 1 = an empty part.
+_compute_names() {
+    local rest="$1," part
+    _CP_NAMES=()
+    while [ -n "$rest" ]; do
+        part="${rest%%,*}"; rest="${rest#*,}"
+        part="${part#"${part%%[![:space:]]*}"}"; part="${part%"${part##*[![:space:]]}"}"
+        [ -n "$part" ] || return 1
+        _CP_NAMES+=("$part")
+    done
+}
+
 # 16G / 512M / bytes → bytes.
 _compute_bytes() {
     local v="$1"

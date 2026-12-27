@@ -833,7 +833,7 @@ pub struct JobCtl {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub displaced: Vec<Displaced>,
     /// A pinned job's standing `--avoid` and `--only` lists (0.46.20), in
-    /// an [`AnyFilter`] that holds only `avoid`, `avoid_names` and `only`:
+    /// an [`AnyFilter`] that holds only its `avoid…` lists and `only`:
     /// the lists a `--cache-required` job was submitted with (pinned to
     /// its cache's node), or the ones an auto job had when `compute move
     /// --to` pinned it. `compute move --auto` starts from them, so a
@@ -850,7 +850,7 @@ impl AnyFilter {
         if self.avoid.is_empty() && self.avoid_names.is_empty() && self.only.is_empty() {
             return None;
         }
-        Some(AnyFilter { avoid: self.avoid.clone(), avoid_names: self.avoid_names.clone(), only: self.only.clone(), ..Default::default() })
+        Some(AnyFilter { avoid: self.avoid.clone(), avoid_names: self.avoid_names.clone(), avoid_told: self.avoid_told.clone(), only: self.only.clone(), ..Default::default() })
     }
 }
 
@@ -1009,11 +1009,15 @@ pub struct AnyFilter {
     /// job waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid: Vec<String>,
-    /// `--avoid` names that matched no node at submit, as typed: a node
-    /// that joins (or is renamed) later under that name, or a name that
-    /// starts with it, is avoided too.
+    /// Names a job from before 0.47.8 avoids though no node had them at
+    /// submit: a node of that name, or whose name starts with it, is
+    /// avoided too. Not written any more: an unknown name is refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid_names: Vec<String>,
+    /// The nodes of `avoid` the workspace isn't granted, by the full name
+    /// its caller gave: for its own eyes ([`AnyFilter::avoid`] decides).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoid_told: Vec<String>,
     /// `--distro ubuntu@24.04` (protocol 7): `ID` or `ID_LIKE`, the version
     /// on a dot prefix. A node that doesn't report its distro never fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]

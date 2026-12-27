@@ -1436,13 +1436,12 @@ fn prewarm(who: &Who, body: &[u8]) -> R<serde_json::Value> {
         distro: distro_from(&v)?,
         ..Default::default()
     };
-    // `--node N` (repeatable): only these (full name or a unique prefix).
+    // `--node N` (one or more): only these (full name or a unique prefix).
     let named: Option<Vec<String>> = match v.get("nodes").and_then(|n| n.as_array()) {
         Some(a) if !a.is_empty() => {
             let mut ids = Vec::new();
-            for x in a {
-                let t = x.as_str().ok_or_else(|| no(codes::BAD_REQUEST, 400, "nodes is a list of node names"))?;
-                let n = resolve_node_for(who, Some(t), Some(&ws.id))?;
+            let names = crate::compute_move::names_from(&v, "nodes", "--node")?;
+            for n in crate::compute_move::known_nodes(who, "--node", &names, &ws.id)? {
                 crate::compute_allow::check_node(&ws, &n, "--node")?;
                 ids.push(n.id);
             }
@@ -1773,8 +1772,8 @@ fn submit_one(who: &Who, v: &serde_json::Value, ws: &Ws, client_id: &str, reques
         return Err(no(codes::BAD_REQUEST, 400, "--now and --tier batch don't mix: a Batch job waits for an idle node"));
     }
     // `--avoid NODE` (0.46.8): nodes auto-placement never picks for it. A
-    // name that isn't one of this workspace's nodes is a note (0.46.12).
-    let crate::compute_move::Avoid { ids: avoid, names: avoid_names, notes: avoid_notes } = crate::compute_move::avoid_from(who, v, &ws.id)?;
+    // name that is no node is refused.
+    let crate::compute_move::Avoid { ids: avoid, told: avoid_told, notes: avoid_notes } = crate::compute_move::avoid_from(who, v, &ws.id)?;
     let avoid_asked = v.get("avoid").and_then(|a| a.as_array()).is_some_and(|a| !a.is_empty());
     if avoid_asked && !any {
         return Err(crate::compute_move::avoid_with_pinned(s(&v, "node").unwrap_or("--same-node-as")));
@@ -1796,7 +1795,8 @@ fn submit_one(who: &Who, v: &serde_json::Value, ws: &Ws, client_id: &str, reques
             .and_then(|l| l.as_object())
             .map(|m| m.iter().filter_map(|(k, x)| x.as_str().map(|s| (k.clone(), s.to_string()))).collect())
             .unwrap_or_default(),
-        avoid, avoid_names,
+        avoid, avoid_told,
+        avoid_names: Vec::new(),
         distro: distro_from(v)?,
         only,
         server_labels,
@@ -3099,6 +3099,8 @@ fn plan_preview(f: &PlanFacts<'_>) -> serde_json::Value {
     }
     out["placement"] = serde_json::to_value(f.placement).unwrap_or_default();
     out["effective"] = f.effective.cloned().unwrap_or_default();
+    // The nodes `--avoid` leaves out, as the job itself shows them.
+    out["avoid"] = crate::compute_move::avoid_for(&f.want.filter, &f.want.ws_id, f.want.admin).into();
     out["tier"] = f.tier.as_str().into();
     // 0.46.15: the job's own network ask, 0.46.18 its `--userns` and `--no-addr-filter`.
     crate::compute_userns_ask::plan_view(&mut out, f.want);
@@ -3723,6 +3725,10 @@ fn run_sharded(who: &Who, v: &serde_json::Value, ws: &Ws, client_id: &str, reque
             concat!("put {shard} and {shards} in the command (e.g. cargo nextest run --partition hash:{shard}/{shards}), or use ", cli_name!(), " compute test --shards N"),
         ));
     }
+    // The nodes the shards may not use, before anything is stored.
+    let left_out = crate::compute_move::avoid_from(who, v, &ws.id)?;
+    let only = crate::compute_move::only_from(who, v, &ws.id)?;
+    let standing = store::AnyFilter { avoid: left_out.ids, avoid_told: left_out.told, only, ..Default::default() }.standing_lists();
     let detach = b(v, "detach") == Some(true);
     let parent_id = crypto::random_id().map_err(|e| no("internal", 500, e))?;
     let now = compute::now();
@@ -3769,7 +3775,7 @@ fn run_sharded(who: &Who, v: &serde_json::Value, ws: &Ws, client_id: &str, reque
                 request_sha256: request_sha,
                 detach,
                 retry_interrupted: false,
-                ctl: store::JobCtl { admin: who.is_admin(), queued_at: now, tag: tag_from(v)?, effective: v.get("effective").filter(|e| e.is_object()).cloned(), ..Default::default() },
+                ctl: store::JobCtl { admin: who.is_admin(), queued_at: now, tag: tag_from(v)?, effective: v.get("effective").filter(|e| e.is_object()).cloned(), standing, ..Default::default() },
             },
         )
         .map_err(|e| no("internal", 500, e))?;

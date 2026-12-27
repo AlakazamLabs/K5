@@ -631,7 +631,7 @@ fn compute_move() {
         case(
             "one job, auto, with a filter",
             &[
-                "move", "j1", "--auto", "--avoid", "mini", "--avoid", "mac-2", "--os", "linux",
+                "move", "j1", "--auto", "--avoid", "mini, mac-1", "--avoid", "mac-2", "--os", "linux",
             ],
             &[],
             vec![ok(moved)],
@@ -833,6 +833,15 @@ fn compute_move() {
         case(
             "--to with nothing",
             &["move", "j1", "--to", ""],
+            &[],
+            vec![],
+            owner_and_port,
+            2,
+            0,
+        ),
+        case(
+            "--avoid, an empty part",
+            &["move", "j1", "--auto", "--avoid", "mini,,mac-2"],
             &[],
             vec![],
             owner_and_port,

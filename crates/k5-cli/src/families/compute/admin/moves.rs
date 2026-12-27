@@ -69,13 +69,13 @@ pub fn parse(words: &[&str]) -> Words<Ask> {
         if takes {
             match w {
                 "--to" => a.to = v.clone(),
-                "--avoid" => a.avoids.push(v.clone()),
-                "--os" => a.os = v,
-                "--arch" => a.arch = v,
-                "--label" => labels.push(v),
-                "--tag" => a.tag = v,
-                "--node" => a.node = v,
-                _ => a.workspace = v,
+                "--avoid" => {}
+                "--os" => a.os = v.clone(),
+                "--arch" => a.arch = v.clone(),
+                "--label" => labels.push(v.clone()),
+                "--tag" => a.tag = v.clone(),
+                "--node" => a.node = v.clone(),
+                _ => a.workspace = v.clone(),
             }
             if short {
                 return Words::ShiftFailed(words[i].to_string());
@@ -83,8 +83,11 @@ pub fn parse(words: &[&str]) -> Words<Ask> {
             if w == "--to" && a.to.is_empty() {
                 return usage("--to needs a node");
             }
-            if w == "--avoid" && a.avoids.last().is_some_and(String::is_empty) {
-                return usage("--avoid needs a node");
+            if w == "--avoid" {
+                match super::super::submit::node_names(&v) {
+                    Some(names) => a.avoids.extend(names),
+                    None => return usage("--avoid needs a node"),
+                }
             }
             i += 2;
             continue;

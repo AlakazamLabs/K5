@@ -38,6 +38,15 @@ use crate::prelude::{self, Closing};
 use crate::python;
 use std::ffi::OsString;
 
+/// `_compute_names`: `"a, b"` as the node names of one `--avoid`; `None`:
+/// an empty part.
+pub(super) fn node_names(v: &str) -> Option<Vec<String>> {
+    v.split(',')
+        .map(|t| t.trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']))
+        .map(|t| (!t.is_empty()).then(|| t.to_string()))
+        .collect()
+}
+
 pub mod plan;
 pub mod prewarm;
 pub mod run;

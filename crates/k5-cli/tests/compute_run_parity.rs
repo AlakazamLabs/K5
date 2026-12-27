@@ -289,7 +289,9 @@ fn compute_run_detached_and_planned() {
                 "--arch",
                 "x86_64",
                 "--avoid",
-                "n9",
+                "n9 , n10",
+                "--avoid",
+                "n11",
                 "--label",
                 "k=v",
                 "--label",
@@ -771,6 +773,16 @@ fn compute_run_words() {
         ("two nodes", &["run", "a", "b", "--", "x"], 2),
         ("an unknown flag", &["run", "--bogus", "--", "x"], 2),
         ("--avoid empty", &["run", "--avoid", "", "--", "x"], 2),
+        (
+            "--avoid, an empty part",
+            &["run", "--avoid", "a, ,b", "--", "x"],
+            2,
+        ),
+        (
+            "--avoid, a comma at the end",
+            &["run", "--avoid", "a,", "--", "x"],
+            2,
+        ),
         ("--only last", &["run", "--only"], 2),
         ("--preset bad", &["run", "--preset", "Bad", "--", "x"], 2),
         ("--tag bad", &["run", "--tag", "a b", "--", "x"], 2),
@@ -1266,7 +1278,7 @@ fn the_submit_lines_say_the_brand_s_name() {
         ),
         (
             &["run", "--avoid", "", "--", "x"],
-            format!("usage: --avoid <node> (a node {product} must not pick; repeatable)\n"),
+            format!("usage: --avoid <node>[,<node>] (nodes {product} must not pick: one or more, comma or repeated)\n"),
         ),
         (
             &["test", "mini", "--shards", "2"],

@@ -8,10 +8,12 @@ cmd_compute_run() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --) shift; break ;;
-            # --avoid NODE (0.46.8, repeatable): K2 never picks that node for
-            # this job (submit, moves, retries). Not with a named node.
-            --avoid) _need_value "$@"; avoids+=("${2:-}"); shift 2
-                [ -n "${avoids[${#avoids[@]}-1]}" ] || { echo "usage: --avoid <node> (a node K2 must not pick; repeatable)" >&2; exit 2; } ;;
+            # --avoid NODE (0.46.8; one or more, comma or repeated): K2 never
+            # picks those for this job (submit, moves, retries). Not with a
+            # named node.
+            --avoid) _need_value "$@"
+                _compute_names "${2:-}" || { echo "usage: --avoid <node>[,<node>] (nodes K2 must not pick: one or more, comma or repeated)" >&2; exit 2; }
+                avoids+=("${_CP_NAMES[@]}"); shift 2 ;;
             # --only NODE (0.46.9, repeatable): K2 picks only among these
             # nodes. Not with a named node.
             --only) _need_value "$@"; onlys+=("${2:-}"); shift 2

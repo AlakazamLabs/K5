@@ -86,16 +86,20 @@ Agents:
                  the node, the wait and a node that could start it now.
                  [--avoid <node>]...  K2 never picks that node for this job: not
                                 at submit, not when it moves, not for a retry.
-                                Repeatable; a name or a start of one. Not with a
-                                named node (avoid_with_pinned_node, exit 2). When
-                                every node that fits is avoided: avoid_leaves_no_node,
-                                exit 3, nothing queued. A name that isn't one of
-                                your nodes is fine and still kept (if it becomes
-                                yours while the job waits, K2 still skips it): one
-                                note, so a standing list works as flags
-                 [--only <node>]...  K2 picks only among these nodes (repeatable; a
-                                name or a start of one): keep private work on your
-                                own nodes without listing every node to --avoid.
+                                One or more, comma or repeated (a,b); a name or
+                                a start of one. Not with a named node
+                                (avoid_with_pinned_node, exit 2). When every node
+                                that fits is avoided: avoid_leaves_no_node, exit
+                                3, nothing queued. A name that is no node (a typo,
+                                a removed node) is refused: node_not_found, exit
+                                2, nothing sent; k2 compute nodes lists the names.
+                                A node that isn't granted to you is fine, named in
+                                full. The first line says which nodes are left
+                                out; with --json: avoid
+                 [--only <node>]...  K2 picks only among these nodes (one or more,
+                                comma or repeated; a name or a start of one): keep
+                                private work on your own nodes without listing
+                                every node to --avoid.
                                 Not with a named node. A node left out shows as
                                 "off your --only list" in the placed-on line
                  [--preset NAME] settings from .k2/compute.toml, a TOML file in

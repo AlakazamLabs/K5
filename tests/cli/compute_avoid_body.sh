@@ -104,6 +104,18 @@ expect_eq "the long submit line sends all eight" "$(last_avoid)" \
 expect_eq "no --repo, attached: the same" "$(last_avoid)" '/cli/compute/run ["rig11-vps"]'
 "$K2" compute run --any --no-source --avoid rig11-vps -- true >/dev/null 2>&1 || true
 expect_eq "--any: the same" "$(last_avoid)" '/cli/compute/run ["rig11-vps"]'
+"$K2" compute run --no-source --avoid "rig11-vps, laptop-a" --avoid rig1-mac,rig2-mac -- true >/dev/null 2>&1 || true
+expect_eq "a comma list and repeated flags: every name on its own" "$(last_avoid)" '/cli/compute/run ["rig11-vps", "laptop-a", "rig1-mac", "rig2-mac"]'
+"$K2" compute move ab12cd34 --auto --avoid rig1-mac,rig2-mac --avoid laptop-a >/dev/null 2>&1 || true
+expect_eq "move: the same" "$(last_avoid)" '/cli/compute/jobs/move ["rig1-mac", "rig2-mac", "laptop-a"]'
+sent="$(wc -l < "$LOG")"
+for bad in "" "a,,b" ",a" "a," "a, ,b"; do
+    rc=0; "$K2" compute run --no-source --avoid "$bad" -- true >/dev/null 2>&1 || rc=$?
+    expect_eq "run --avoid '$bad': exit 2" "$rc" 2
+    rc=0; "$K2" compute move ab12cd34 --auto --avoid "$bad" >/dev/null 2>&1 || rc=$?
+    expect_eq "move --avoid '$bad': exit 2" "$rc" 2
+done
+expect_eq "... and nothing was sent" "$(wc -l < "$LOG")" "$sent"
 "$K2" compute run --no-source -- true >/dev/null 2>&1 || true
 expect_eq "no --avoid: no avoid key" "$(last_avoid)" '/cli/compute/run null'
 

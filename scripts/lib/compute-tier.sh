@@ -48,9 +48,8 @@ k2_compute_tier_args() {
 # K2_COMPUTE_AVOID (default k2-arch) that the node list shows, for a job K2
 # places itself (no node named). k2-arch is an Arch node: the Debian `sys:`
 # packages K2's build and CI jobs ask for don't exist there. Only listed
-# nodes are named: before 0.46.12 an --avoid on a node this workspace can't
-# see was refused (node_not_found); since then it is kept with a note
-# (avoid_not_yours), so this stays quiet either way. Prints nothing when
+# nodes are named: an --avoid on a name that is no node is refused
+# (node_not_found). Prints nothing when
 # the CLI has no --avoid (before 0.46.8) or the node list can't be read:
 # the grants are then the only fence. K2_COMPUTE_AVOID="" turns it off.
 k2_compute_avoid_args() {

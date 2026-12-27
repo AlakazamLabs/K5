@@ -314,8 +314,9 @@ cmd_compute_move() {
             --auto) auto=1; shift ;;
             --to) _need_value "$@"; to="${2:-}"; shift 2
                 [ -n "$to" ] || { echo "$musage (--to needs a node)" >&2; exit 2; } ;;
-            --avoid) _need_value "$@"; avoids+=("${2:-}"); shift 2
-                [ -n "${avoids[${#avoids[@]}-1]}" ] || { echo "$musage (--avoid needs a node)" >&2; exit 2; } ;;
+            --avoid) _need_value "$@"
+                _compute_names "${2:-}" || { echo "$musage (--avoid needs a node)" >&2; exit 2; }
+                avoids+=("${_CP_NAMES[@]}"); shift 2 ;;
             --os) _need_value "$@"; os="${2:-}"; shift 2 ;;
             --arch) _need_value "$@"; arch="${2:-}"; shift 2 ;;
             --label) _need_value "$@"; labels+=("${2:-}"); shift 2 ;;
@@ -370,7 +371,7 @@ def one(r):
     if r.get("mode") == "auto":
         return "job %s: auto-placed now%s. %s" % (r["job"], tail, r.get("note") or "")
     return "job %s: %s" % (r["job"], r.get("note") or "pinned to " + str(r.get("node")))
-# 0.46.12: an --avoid name that is not one of your nodes is a note.
+# Which nodes --avoid leaves out, first; then notes about them.
 for w in v.get("warnings") or []:
     sys.stderr.write("[k2 compute] note: %s\n" % w)
 if "matched" in v:

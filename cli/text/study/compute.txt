@@ -78,23 +78,25 @@ PINNED OR AUTO (0.46.8)
   Your workspace's jobs only; the owner or an Admin: any job.
 
 AVOID A NODE (0.46.8)
-  --avoid <node> (repeatable) on run, test or move --auto: K2 never picks
-  that node for the job, not at submit, not when it moves it, not for a
-  retry. Use it when someone keeps a node for their own work by agreement:
+  --avoid <node> (one or more, comma or repeated) on run, test or move
+  --auto: K2 never picks that node for the job, not at submit, not when it
+  moves it, not for a retry. Use it when someone keeps a node for their own
+  work by agreement:
     k2 compute run --avoid linux-2 --mem 24G -- cargo nextest run
   It works with --any and --shards (both auto). With a node named it is
   refused (avoid_with_pinned_node, exit 2). When every node that could
   take the job is avoided, nothing is queued (avoid_leaves_no_node,
-  exit 3). A node that isn't yours (not granted to this workspace, or no
-  node by that name) is fine: the job runs and one note says so. It is
-  still kept: if it becomes yours while the job waits (granted, or a new
-  node by that name), K2 still never picks it. Keep a "never" list as flags:
-    k2 compute run --avoid linux-3 --avoid arch-1 --mem 8G -- make test
-    [k2 compute] note: --avoid linux-3: not one of your nodes now; if it becomes one, this job still never goes there
-  --only <node> (repeatable, run and test; 0.46.9) is the other way round:
+  exit 3). The first line says which nodes are left out (--json: avoid):
+    k2 compute run --avoid linux-3,arch-1 --mem 8G -- make test
+    [k2 compute] note: left out by --avoid: linux-3, arch-1
+  A name that is no node (a typo, a removed node) is refused and nothing is
+  sent (node_not_found, exit 2): k2 compute nodes lists the names. A node
+  that isn't granted to this workspace is fine, named in full: a note says
+  so, and K2 never picks it even if it is granted while the job waits.
+  --only <node> (one or more, run and test; 0.46.9) is the other way round:
   K2 picks only among the nodes you list. Use it to keep private work on
   your own nodes without listing every node to avoid:
-    k2 compute run --only linux-1 --only linux-2 --mem 24G -- cargo nextest run
+    k2 compute run --only linux-1,linux-2 --mem 24G -- cargo nextest run
   Other nodes show as "off your --only list" in the placed-on line. With
   a node named it is refused, as --avoid is.
 

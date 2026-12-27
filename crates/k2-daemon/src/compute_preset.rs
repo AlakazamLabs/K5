@@ -705,6 +705,11 @@ needs = ["rust@1.99.1", "cmake@3", "bun@1"]
         assert!(e.starts_with(".k2/compute.toml line 5: [presets.mac] mem: a size"), "{e}");
         let e = parse("[defaults]\ncolour = \"blue\"\n").unwrap_err();
         assert!(e.contains("line 2") && e.contains("unknown key \"colour\""), "{e}");
+        // The file names no nodes, so no removed one can stand in it.
+        for key in ["avoid", "only", "node"] {
+            let e = parse(&format!("[defaults]\n{key} = [\"rig9\"]\n")).unwrap_err();
+            assert!(e.contains("line 2") && e.contains(&format!("unknown key \"{key}\"")), "{e}");
+        }
         let e = parse("[defaults]\nneeds = [\"make@4\"]\n").unwrap_err();
         assert!(e.contains("line 2: [defaults] needs:") && e.contains("doesn't install"), "{e}");
         let e = parse("[defaults]\ntier = \"priority\"\n").unwrap_err();

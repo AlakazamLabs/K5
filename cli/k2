@@ -37710,16 +37710,20 @@ Agents:
                  the node, the wait and a node that could start it now.
                  [--avoid <node>]...  K2 never picks that node for this job: not
                                 at submit, not when it moves, not for a retry.
-                                Repeatable; a name or a start of one. Not with a
-                                named node (avoid_with_pinned_node, exit 2). When
-                                every node that fits is avoided: avoid_leaves_no_node,
-                                exit 3, nothing queued. A name that isn't one of
-                                your nodes is fine and still kept (if it becomes
-                                yours while the job waits, K2 still skips it): one
-                                note, so a standing list works as flags
-                 [--only <node>]...  K2 picks only among these nodes (repeatable; a
-                                name or a start of one): keep private work on your
-                                own nodes without listing every node to --avoid.
+                                One or more, comma or repeated (a,b); a name or
+                                a start of one. Not with a named node
+                                (avoid_with_pinned_node, exit 2). When every node
+                                that fits is avoided: avoid_leaves_no_node, exit
+                                3, nothing queued. A name that is no node (a typo,
+                                a removed node) is refused: node_not_found, exit
+                                2, nothing sent; k2 compute nodes lists the names.
+                                A node that isn't granted to you is fine, named in
+                                full. The first line says which nodes are left
+                                out; with --json: avoid
+                 [--only <node>]...  K2 picks only among these nodes (one or more,
+                                comma or repeated; a name or a start of one): keep
+                                private work on your own nodes without listing
+                                every node to --avoid.
                                 Not with a named node. A node left out shows as
                                 "off your --only list" in the placed-on line
                  [--preset NAME] settings from .k2/compute.toml, a TOML file in
@@ -38821,6 +38825,18 @@ _compute_secs() {
     echo "$total"
 }
 
+# "a, b" → _CP_NAMES=(a b): the node names of one --avoid. 1 = an empty part.
+_compute_names() {
+    local rest="$1," part
+    _CP_NAMES=()
+    while [ -n "$rest" ]; do
+        part="${rest%%,*}"; rest="${rest#*,}"
+        part="${part#"${part%%[![:space:]]*}"}"; part="${part%"${part##*[![:space:]]}"}"
+        [ -n "$part" ] || return 1
+        _CP_NAMES+=("$part")
+    done
+}
+
 # 16G / 512M / bytes → bytes.
 _compute_bytes() {
     local v="$1"
@@ -39674,10 +39690,12 @@ cmd_compute_run() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --) shift; break ;;
-            # --avoid NODE (0.46.8, repeatable): K2 never picks that node for
-            # this job (submit, moves, retries). Not with a named node.
-            --avoid) _need_value "$@"; avoids+=("${2:-}"); shift 2
-                [ -n "${avoids[${#avoids[@]}-1]}" ] || { echo "usage: --avoid <node> (a node K2 must not pick; repeatable)" >&2; exit 2; } ;;
+            # --avoid NODE (0.46.8; one or more, comma or repeated): K2 never
+            # picks those for this job (submit, moves, retries). Not with a
+            # named node.
+            --avoid) _need_value "$@"
+                _compute_names "${2:-}" || { echo "usage: --avoid <node>[,<node>] (nodes K2 must not pick: one or more, comma or repeated)" >&2; exit 2; }
+                avoids+=("${_CP_NAMES[@]}"); shift 2 ;;
             # --only NODE (0.46.9, repeatable): K2 picks only among these
             # nodes. Not with a named node.
             --only) _need_value "$@"; onlys+=("${2:-}"); shift 2
@@ -43171,8 +43189,9 @@ cmd_compute_move() {
             --auto) auto=1; shift ;;
             --to) _need_value "$@"; to="${2:-}"; shift 2
                 [ -n "$to" ] || { echo "$musage (--to needs a node)" >&2; exit 2; } ;;
-            --avoid) _need_value "$@"; avoids+=("${2:-}"); shift 2
-                [ -n "${avoids[${#avoids[@]}-1]}" ] || { echo "$musage (--avoid needs a node)" >&2; exit 2; } ;;
+            --avoid) _need_value "$@"
+                _compute_names "${2:-}" || { echo "$musage (--avoid needs a node)" >&2; exit 2; }
+                avoids+=("${_CP_NAMES[@]}"); shift 2 ;;
             --os) _need_value "$@"; os="${2:-}"; shift 2 ;;
             --arch) _need_value "$@"; arch="${2:-}"; shift 2 ;;
             --label) _need_value "$@"; labels+=("${2:-}"); shift 2 ;;
@@ -43227,7 +43246,7 @@ def one(r):
     if r.get("mode") == "auto":
         return "job %s: auto-placed now%s. %s" % (r["job"], tail, r.get("note") or "")
     return "job %s: %s" % (r["job"], r.get("note") or "pinned to " + str(r.get("node")))
-# 0.46.12: an --avoid name that is not one of your nodes is a note.
+# Which nodes --avoid leaves out, first; then notes about them.
 for w in v.get("warnings") or []:
     sys.stderr.write("[k2 compute] note: %s\n" % w)
 if "matched" in v:
@@ -68317,8 +68336,8 @@ cmd_schema() {
         {"name": "--distro", "arg": "ID[@VERSION]", "description": "Only nodes of that distro: its /etc/os-release ID or ID_LIKE (ubuntu, ubuntu@24.04, debian, arch)."},
         {"name": "--label", "arg": "k=v|WORD", "description": "k=v: pick nodes by a label the node has. WORD (no =): only nodes this server labelled WORD (k2 compute node label); repeatable, every one must match; not with a named node."},
         {"name": "--for", "arg": "VERSION", "description": "The release this job is for; kept on the job."},
-        {"name": "--avoid", "arg": "NODE", "description": "K2 never picks that node for this job (repeatable). Not with a named node (avoid_with_pinned_node, exit 2)."},
-        {"name": "--only", "arg": "NODE", "description": "K2 picks only among these nodes (repeatable). Not with a named node."},
+        {"name": "--avoid", "arg": "NODE", "description": "K2 never picks that node for this job: one or more, comma or repeated. A name that is no node is refused (exit 2). Not with a named node (avoid_with_pinned_node, exit 2)."},
+        {"name": "--only", "arg": "NODE", "description": "K2 picks only among these nodes: one or more, comma or repeated. Not with a named node."},
         {"name": "--preset", "arg": "NAME", "description": "Settings from .k2/compute.toml: [defaults], then [presets.NAME]; a flag beats both."},
         {"name": "--now", "arg": null, "description": "Start at once or fail (exit 3 not_now); nothing is queued."},
         {"name": "--same-node-as", "arg": "JOB", "description": "Run on the node that ran one of your jobs and wait for it there."},
@@ -68658,7 +68677,7 @@ cmd_schema() {
       "flags": [
         {"name": "--auto", "arg": null, "description": "Let K2 place a job that was pinned to a named node: it moves within about 5 s to a node that can start it now, else it is held on this server for the first node that fits with a free slot."},
         {"name": "--to", "arg": "NODE", "description": "Move the job to that node and pin it there (the same checks as naming the node in run)."},
-        {"name": "--avoid", "arg": "NODE", "description": "With --auto: keep it off this node (repeatable)."},
+        {"name": "--avoid", "arg": "NODE", "description": "With --auto: keep it off this node: one or more, comma or repeated."},
         {"name": "--os", "arg": "O|any", "description": "With --auto: another OS than its node's (any = either)."},
         {"name": "--arch", "arg": "A|any", "description": "With --auto: another architecture (any = either)."},
         {"name": "--label", "arg": "k=v", "description": "With --auto: pick nodes by a label."},
@@ -84338,23 +84357,25 @@ PINNED OR AUTO (0.46.8)
   Your workspace's jobs only; the owner or an Admin: any job.
 
 AVOID A NODE (0.46.8)
-  --avoid <node> (repeatable) on run, test or move --auto: K2 never picks
-  that node for the job, not at submit, not when it moves it, not for a
-  retry. Use it when someone keeps a node for their own work by agreement:
+  --avoid <node> (one or more, comma or repeated) on run, test or move
+  --auto: K2 never picks that node for the job, not at submit, not when it
+  moves it, not for a retry. Use it when someone keeps a node for their own
+  work by agreement:
     k2 compute run --avoid linux-2 --mem 24G -- cargo nextest run
   It works with --any and --shards (both auto). With a node named it is
   refused (avoid_with_pinned_node, exit 2). When every node that could
   take the job is avoided, nothing is queued (avoid_leaves_no_node,
-  exit 3). A node that isn't yours (not granted to this workspace, or no
-  node by that name) is fine: the job runs and one note says so. It is
-  still kept: if it becomes yours while the job waits (granted, or a new
-  node by that name), K2 still never picks it. Keep a "never" list as flags:
-    k2 compute run --avoid linux-3 --avoid arch-1 --mem 8G -- make test
-    [k2 compute] note: --avoid linux-3: not one of your nodes now; if it becomes one, this job still never goes there
-  --only <node> (repeatable, run and test; 0.46.9) is the other way round:
+  exit 3). The first line says which nodes are left out (--json: avoid):
+    k2 compute run --avoid linux-3,arch-1 --mem 8G -- make test
+    [k2 compute] note: left out by --avoid: linux-3, arch-1
+  A name that is no node (a typo, a removed node) is refused and nothing is
+  sent (node_not_found, exit 2): k2 compute nodes lists the names. A node
+  that isn't granted to this workspace is fine, named in full: a note says
+  so, and K2 never picks it even if it is granted while the job waits.
+  --only <node> (one or more, run and test; 0.46.9) is the other way round:
   K2 picks only among the nodes you list. Use it to keep private work on
   your own nodes without listing every node to avoid:
-    k2 compute run --only linux-1 --only linux-2 --mem 24G -- cargo nextest run
+    k2 compute run --only linux-1,linux-2 --mem 24G -- cargo nextest run
   Other nodes show as "off your --only list" in the placed-on line. With
   a node named it is refused, as --avoid is.
 
