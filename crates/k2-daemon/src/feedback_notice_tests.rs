@@ -142,3 +142,15 @@ fn a_notice_that_cannot_be_filed_is_a_warn_line() {
     assert!(warned[0].starts_with("[notices] WARN "), "{}", warned[0]);
     assert_eq!(notice_not_filed_line("_orphan", "a\nb", "x\ry"), "[notices] WARN couldn't file the owner notice \"a b\" on _orphan: x y");
 }
+
+/// A ticket that can't be read now shows to those who see every ticket, and to
+/// nobody else.
+#[test]
+fn a_ticket_that_cannot_be_read_is_hidden_from_all_but_the_admins() {
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    people();
+    let hidden = |login: &str| crate::overlay_routes::ticket_addr::hidden_from("ticket:not-there", login);
+    assert_eq!(["owner", "olga", "ana", "mo", "nobody"].map(hidden), [false, false, false, true, true]);
+    assert!(!crate::overlay_routes::ticket_addr::hidden_from("a-chat", "mo"), "any other Thread isn't asked about here");
+}

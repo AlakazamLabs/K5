@@ -1154,7 +1154,9 @@ fn who_may_read(event: &PushEvent, mut devices: Vec<k2_core::push_devices::PushD
         PushEvent::FeedbackCreated { feedback_id, .. } | PushEvent::FeedbackCommented { feedback_id, .. } => feedback_id,
         _ => return devices,
     };
-    if k2_core::feedback::get_item(id).is_some_and(|i| is_owner_notice(&i.project_id)) {
+    // One that can't be read now: whose it is isn't known, so it goes to nobody.
+    let Some(item) = k2_core::feedback::get_item(id) else { return Vec::new() };
+    if is_owner_notice(&item.project_id) {
         devices.retain(|d| sees_owner_notices(crate::session_author::is_owner_token(&d.username), Some(&d.username)));
     }
     devices

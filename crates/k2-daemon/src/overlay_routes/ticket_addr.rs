@@ -75,12 +75,15 @@ fn viewer_login() -> Option<String> {
     crate::read_routes::request_login().or_else(|| POST_LOGIN.with(|slot| slot.borrow().clone()))
 }
 
-/// Is `conversation` a ticket's Thread that `login` may not see? An unknown
-/// ticket is not: nothing is there to hide.
+/// Is `conversation` a ticket's Thread that `login` may not see? One that
+/// can't be read now (gone, or the store doesn't answer) is hidden from
+/// everybody but those who see every ticket.
 pub(crate) fn hidden_from(conversation: &str, login: &str) -> bool {
-    kt::ticket_of(conversation)
-        .and_then(feedback::get_item)
-        .is_some_and(|item| !login_sees(Some(login), &item))
+    let Some(id) = kt::ticket_of(conversation) else { return false };
+    match feedback::get_item(id) {
+        Some(item) => !login_sees(Some(login), &item),
+        None => !crate::feedback_routes::sees_owner_notices(crate::session_author::is_owner_token(login), Some(login)),
+    }
 }
 
 /// What a login that may not see a ticket's Thread is answered: the same as

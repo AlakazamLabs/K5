@@ -121,6 +121,8 @@ pub async fn serve_session_events_connection(
     // the identity is unresolvable we keep the sender alive locally so
     // the (never-fired) receiver arm stays pending rather than erroring.
     let identity = crate::presence::resolve_identity(&token, &owner_token);
+    // Asked when the socket fell behind: an ended session is told nothing more.
+    let login_now = crate::socket_access::LoginCheck::new(&token, &owner_token);
     // thread-read-v1 + homes-sync-v1: whose person-scoped frames this
     // socket may carry.
     let person = socket_person(identity.as_ref());
@@ -232,10 +234,17 @@ pub async fn serve_session_events_connection(
                         // the view, and tell the phone to catch up.
                         log_debug!("[daemon/session_events_ws] subscriber {subscriber_id} overlay lagged {n}; reset");
                         inbox_rx = inbox_rx.map(|r| r.resubscribe());
+                        if !login_now.valid_now() {
+                            let _ = write.send(crate::presence::session_revoked_close_message()).await;
+                            break;
+                        }
                         if inbox.is_some() && write.send(Message::Text(inbox_stream::reset_json("lagged"))).await.is_err() {
                             break;
                         }
                         if let Some(conv) = views.view.as_ref().map(|v| v.conversation.clone()) {
+                            if hub_viewing::hidden_now(viewer_login.as_deref(), &conv).await {
+                                continue;
+                            }
                             // The view's frames may be lost too: a fresh
                             // viewing_ok (`rev` read after the resubscribe);
                             // the phone reads when `convRev` moved.
@@ -363,7 +372,14 @@ pub async fn serve_session_events_connection(
                         // turn as it is now.
                         log_debug!("[daemon/session_events_ws] subscriber {subscriber_id} view activity lagged {n}; reset");
                         views.activity_rx = views.activity_rx.take().map(|r| r.resubscribe());
+                        if !login_now.valid_now() {
+                            let _ = write.send(crate::presence::session_revoked_close_message()).await;
+                            break;
+                        }
                         let Some(conv) = views.view.as_ref().map(|v| v.conversation.clone()) else { continue };
+                        if hub_viewing::hidden_now(viewer_login.as_deref(), &conv).await {
+                            continue;
+                        }
                         let c = conv.clone();
                         match tokio::task::spawn_blocking(move || crate::thread_activity::current_turn(&c)).await {
                             Ok(turn) => {

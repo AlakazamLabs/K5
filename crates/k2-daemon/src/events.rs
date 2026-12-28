@@ -163,7 +163,7 @@ impl AgentHookEventSink for DaemonBroadcastSink {
                 let name = event.event_name();
                 let reason = name.strip_prefix("feedback:").unwrap_or(name).to_string();
                 // A notice's project is a sentinel row, whose path is its id.
-                let notice = payload["projectPath"].as_str().is_some_and(crate::feedback_routes::is_owner_notice);
+                let notice = payload["projectPath"].as_str().is_none_or(crate::feedback_routes::is_owner_notice);
                 let _ = crate::session_events::emit(
                     crate::session_events::SessionEvent::FeedbackChanged { reason, notice },
                 );
@@ -589,8 +589,9 @@ mod tests {
         use crate::session_events::SessionEvent;
         let sink = DaemonBroadcastSink::new(broadcast::Sender::<WireEvent>::new(16));
         let (_, notices) = crate::feedback_routes::project_name_path(k2_core::db::AUDIT_SENTINEL_IDS[0]);
-        for (path, want) in [(notices, true), (Some("/x/agent".to_string()), false)] {
-            assert!(path.is_some(), "the sentinel has a row");
+        assert!(notices.is_some(), "the sentinel has a row");
+        // One that names no project counts as a notice.
+        for (path, want) in [(notices, true), (Some("/x/agent".to_string()), false), (None, true)] {
             let mut rx = crate::session_events::subscribe();
             sink.emit(HookEvent::FeedbackAnswered, serde_json::json!({ "projectPath": path }));
             let found = std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, SessionEvent::FeedbackChanged { reason, notice } if reason == "answered" && notice == want));
