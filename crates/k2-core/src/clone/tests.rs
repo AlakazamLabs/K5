@@ -2020,6 +2020,25 @@ fn what_never_travels_is_known_by_the_folders_names() {
     assert!(!super::inventory::never_travels("notes/vault/vault.db") && !super::inventory::never_travels("vault/key/kek"));
 }
 
+/// A workspace that is the user's home takes its own things out of the folder it
+/// shares with the server: its agent's files, its wiki, its skills, and whatever
+/// else a person or an agent put there.
+#[test]
+fn a_home_workspace_takes_its_own_things_along() {
+    let home = crate::test_env::TempHome::new();
+    let own = crate::paths::k2_home();
+    let folder = own.file_name().expect("its name").to_string_lossy().into_owned();
+    let mine = ["agent/ROLE.md", "wiki/Home.md", "skills/a/SKILL.md", "prds/plan.md", "agents/reviewer/AGENT.md", "db/migrations/0001.sql", "PROJECT.md", "my-notes/logs/a.txt"];
+    for f in mine {
+        write(&own.join(f), "mine");
+    }
+    let inv = inventory(&home.path().to_string_lossy(), opts(home.path())).expect("the inventory");
+    let there = rel_paths(&inv, DestinationClass::Workspace);
+    for f in mine {
+        assert!(there.contains(&format!("{folder}/{f}")), "{f}: {there:?}");
+    }
+}
+
 // ── 0.46.0: a clone carries its Threads (slice B) ──────────────────────
 
 /// A clone id + `threads/threads.json` ride the bundle; a bundle built the

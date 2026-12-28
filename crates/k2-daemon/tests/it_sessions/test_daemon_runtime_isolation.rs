@@ -115,3 +115,14 @@ fn a_spawned_test_daemon_keeps_its_runtime_dir_inside_its_temp_root() {
         assert!(!parent.starts_with(&real), "{} is the real runtime dir {}", parent.display(), real.display());
     }
 }
+
+/// What a real server has made at the top of its own folder by the time it is
+/// ready is decided in `k2_core::own_home`, so a clone knows whose it is.
+#[test]
+fn everything_a_server_makes_in_its_folder_is_decided() {
+    let d = spawn_daemon();
+    let names: Vec<String> = std::fs::read_dir(d.root.join(".k2")).expect("its folder").map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().any(|n| n == "daemon.token") && names.len() > 5, "{names:?}");
+    let open: Vec<&String> = names.iter().filter(|n| k2_core::own_home::decided(n).is_none()).collect();
+    assert!(open.is_empty(), "not decided in k2_core::own_home::DECIDED: {open:?}");
+}

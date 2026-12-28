@@ -101,6 +101,8 @@ pub mod app_templates;
 pub mod app_updates;
 /// The K2 Connect account server base URL: env, setting, default (0.46.6).
 pub mod connect_db;
+/// What of the server's own folder is the server's, and what an agent's.
+pub mod own_home;
 /// Private memory-backed runtime dir (rendered frpc config; K2 vault §10.4).
 pub mod runtime_dir;
 /// Redaction of known secret values in K2-stored text (K2 vault KV33).

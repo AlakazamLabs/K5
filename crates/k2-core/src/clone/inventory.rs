@@ -4,6 +4,7 @@
 
 use super::scrub::classify_secret;
 use super::{CloneInventory, CloneOptions, DestinationClass, InventoryEntry};
+use crate::brand::PRODUCT_NAME;
 use crate::chat_history::{claude_project_hash, ClaudeFolders};
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,71 @@ pub(crate) fn never_travels(rel: &str) -> bool {
 fn never_travels_here() -> Vec<PathBuf> {
     let home = crate::paths::k2_home_opt();
     home.iter().flat_map(|h| NEVER_TRAVELS.iter().filter_map(|n| dunce::canonicalize(h.join(n)).ok())).collect()
+}
+
+/// What stays behind because it is a server's, not the workspace's
+/// ([`crate::own_home`]). Each file is asked about twice: by the way it is named
+/// in the workspace, and by where it really is.
+struct ServersOwn {
+    /// This server's own folder, where it really is.
+    here: Option<PathBuf>,
+    /// [`never_travels_here`].
+    never: Vec<PathBuf>,
+    /// The workspace, where it really is. One that lies in the server's own
+    /// folder (an agent brought back from the archive) is a workspace all the
+    /// same.
+    project: PathBuf,
+    /// The folders looked at, by their path here: is it a server's own?
+    seen: std::collections::HashMap<PathBuf, bool>,
+    /// The ones already named in the report, where they really are.
+    named: std::collections::HashSet<PathBuf>,
+}
+
+impl ServersOwn {
+    fn now(project: &Path) -> ServersOwn {
+        let project = dunce::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+        ServersOwn { here: crate::own_home::here(), never: never_travels_here(), project, seen: Default::default(), named: Default::default() }
+    }
+
+    fn is_one(&mut self, dir: &Path) -> bool {
+        let here = self.here.as_deref();
+        *self.seen.entry(dir.to_path_buf()).or_insert_with_key(|d| crate::own_home::is_one(d, here))
+    }
+
+    /// The server's own folder that `rel` (in the workspace `root`) is taken from,
+    /// by the way it is named here, and the path in it. The workspace itself can
+    /// be one.
+    fn folder<'a>(&mut self, root: &Path, rel: &'a Path) -> Option<(PathBuf, &'a Path)> {
+        let above: Vec<&Path> = rel.ancestors().skip(1).collect();
+        above.into_iter().rev().find(|a| self.is_one(&root.join(a))).map(|a| (a.to_path_buf(), rel.strip_prefix(a).unwrap_or(rel)))
+    }
+
+    /// Is the file that is really at `real` a server's own? Not when the
+    /// workspace lies in the server's folder itself, further down, and the file in
+    /// the workspace.
+    fn by_place(&mut self, real: &Path) -> bool {
+        if self.never.iter().any(|n| real.starts_with(n)) || never_travels(&real.to_string_lossy()) {
+            return true;
+        }
+        let homes: Vec<&Path> = real.ancestors().skip(1).filter(|a| self.is_one(a)).collect();
+        homes.into_iter().any(|home| {
+            let of_the_workspace = self.project != home && self.project.starts_with(home) && real.starts_with(&self.project);
+            !of_the_workspace && real.strip_prefix(home).is_ok_and(crate::own_home::stays)
+        })
+    }
+
+    /// `Some(line)`: `path` stays behind, and `line` says so in the report
+    /// (`None` in it: said already).
+    fn leaves(&mut self, root: &Path, path: &Path, rel: &Path) -> Option<Option<String>> {
+        if let Some((folder, _)) = self.folder(root, rel).filter(|(_, inside)| crate::own_home::stays(inside)) {
+            let real = dunce::canonicalize(root.join(&folder)).unwrap_or_else(|_| root.join(&folder));
+            let name = if folder.as_os_str().is_empty() { "this folder".to_string() } else { crate::paths::slash_rel(&folder) };
+            let line = format!("{name}: a {PRODUCT_NAME} server's own files always stay behind (its database, logins, logs and caches)");
+            return Some(self.named.insert(real).then_some(line));
+        }
+        let real = dunce::canonicalize(path).ok()?;
+        self.by_place(&real).then(|| Some(crate::paths::slash_rel(rel)))
+    }
 }
 
 /// Bulk file globs / names dropped everywhere.
@@ -191,7 +257,7 @@ fn collect_workspace(
     // Dedupe set across the three passes: every workspace-relative path
     // that has been PROCESSED (whether bundled or scrubbed).
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let here = never_travels_here();
+    let mut servers = ServersOwn::now(project);
 
     // ── Pass 1: ignore-honoring main walk ────────────────────────────
     let walker = ignore::WalkBuilder::new(project)
@@ -232,7 +298,7 @@ fn collect_workspace(
         if is_dir {
             continue; // entries are files; dirs are recreated implicitly.
         }
-        process_workspace_file(project, entry.path(), opts, &here, &mut seen, entries, scrubbed);
+        process_workspace_file(project, entry.path(), opts, &mut servers, &mut seen, entries, scrubbed);
     }
 
     // ── Pass 2: force-include the agent dot-dirs ──────────────────────
@@ -274,12 +340,12 @@ fn collect_workspace(
             if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 continue;
             }
-            process_workspace_file(project, entry.path(), opts, &here, &mut seen, entries, scrubbed);
+            process_workspace_file(project, entry.path(), opts, &mut servers, &mut seen, entries, scrubbed);
         }
     }
 
     // ── Pass 3: gitignore-proof secrets enumeration ───────────────────
-    collect_secret_candidates(project, opts, &here, &mut seen, entries, scrubbed);
+    collect_secret_candidates(project, opts, &mut servers, &mut seen, entries, scrubbed);
 
     Ok(())
 }
@@ -291,7 +357,7 @@ fn process_workspace_file(
     project: &Path,
     path: &Path,
     opts: &CloneOptions,
-    here: &[PathBuf],
+    servers: &mut ServersOwn,
     seen: &mut std::collections::HashSet<String>,
     entries: &mut Vec<InventoryEntry>,
     scrubbed: &mut Vec<String>,
@@ -325,9 +391,14 @@ fn process_workspace_file(
     }
     // The server's own vault and LLM login wallet never travel, not even with
     // `carry_secrets` (secrets move only as signed vault carries): by the name
-    // of their folder, and by where the file really is. Listed as left behind.
-    if never_travels(&rel) || dunce::canonicalize(path).is_ok_and(|real| here.iter().any(|h| real.starts_with(h))) {
+    // of their folder. Listed as left behind.
+    if never_travels(&rel) {
         scrubbed.push(rel);
+        return;
+    }
+    // Nor does anything else that is a server's own.
+    if let Some(line) = servers.leaves(project, path, Path::new(&rel)) {
+        scrubbed.extend(line);
         return;
     }
 
@@ -360,7 +431,7 @@ fn process_workspace_file(
 fn collect_secret_candidates(
     project: &Path,
     opts: &CloneOptions,
-    here: &[PathBuf],
+    servers: &mut ServersOwn,
     seen: &mut std::collections::HashSet<String>,
     entries: &mut Vec<InventoryEntry>,
     scrubbed: &mut Vec<String>,
@@ -410,7 +481,7 @@ fn collect_secret_candidates(
         if !is_env && !under_auth {
             continue; // this pass only targets secret-shaped paths.
         }
-        process_workspace_file(project, path, opts, here, seen, entries, scrubbed);
+        process_workspace_file(project, path, opts, servers, seen, entries, scrubbed);
     }
 }
 

@@ -608,7 +608,7 @@ const IT: &str = "the file it leads to";
 
 /// The folders K5 keeps its own things in, by their name in its folder. A
 /// workspace may be in any other folder there ([`its_own_there`]).
-const PRODUCT_PARTS: &[&str] = &[
+pub(crate) const PRODUCT_PARTS: &[&str] = &[
     "agent-templates", "agents", "app-state", "apps", "awareness", "bin", "board-held", "board-stage", "browser", "cache", "certs", "clone-tmp",
     "clone-vault", "compliance", "compute", "context", "db", "db-quarantine", "desktop", "docs-blobs", "downloads", "email-notify", "exports",
     "external-agents", "federation", "federation-outbox", "git-made-repos", "heartbeats", "hooks", "jobs", "llm-accounts", "logs", "mail-outbound",
