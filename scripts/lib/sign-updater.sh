@@ -430,7 +430,18 @@ k2u_sign() {
             k2-signer) signer=(k2s_run sign k2) ;;
             *) k2u_fail "K2U_SIGN_VIA must be k2sign or k2-signer (got '${K2U_SIGN_VIA}')"; rm -rf "$work"; return 1 ;;
         esac
-        if ! "${signer[@]}" "$slot" "$asset" "$version" raw < "$file" > "$work/sig" 2> "$work/err"; then
+        local signed=0
+        "${signer[@]}" "$slot" "$asset" "$version" raw < "$file" > "$work/sig" 2> "$work/err" || signed=$?
+        if [ "$signed" != 0 ] && grep -q "is not notarized" "$work/err"; then
+            # macOS's own look at a notarized file can fail once and pass
+            # a minute later. The signer looks again, once, at the same bytes;
+            # its second answer stands.
+            k2u_log "$asset: the signer says: $(tr '\n' ' ' < "$work/err" | head -c 300); it is asked once more in ${K2U_SIGN_AGAIN_SECS:-30}s"
+            sleep "${K2U_SIGN_AGAIN_SECS:-30}"
+            signed=0
+            "${signer[@]}" "$slot" "$asset" "$version" raw < "$file" > "$work/sig" 2> "$work/err" || signed=$?
+        fi
+        if [ "$signed" != 0 ]; then
             k2u_fail "$asset: the signer refused or failed: $(tr '\n' ' ' < "$work/err" | sed $'s/\x1b\\[[0-9;]*m//g' | head -c 400)"
             rm -rf "$work"; return 1
         fi

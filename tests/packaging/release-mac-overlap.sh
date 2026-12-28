@@ -79,6 +79,10 @@ cat > "$stub/xcrun" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$STUB_DIR/xcrun.calls"
 [ "$1" = notarytool ] || exit 1
+# The first STUB_NET_DOWN calls find no network.
+n="$(cat "$STUB_DIR/net" 2>/dev/null || echo 0)"; echo $((n + 1)) > "$STUB_DIR/net"
+[ "$n" -ge "${STUB_NET_DOWN:-0}" ] || { echo "half an answer"; echo "Error: The network connection was lost." >&2; exit 1; }
+[ "${STUB_REFUSED:-0}" != 1 ] || { echo "Error: HTTP status code: 401. Invalid credentials." >&2; exit 69; }
 case "$2" in
     submit) [ -f "$3" ] || { echo '{"message":"no file"}'; exit 1; }
             echo '{"id":"0b8e7c52-1f0e-4c43-9d5b-2a7c1e9f3a11","message":"Successfully uploaded file","path":"'"$3"'"}' ;;
@@ -231,6 +235,7 @@ echo "Notarization overlap (scripts/lib/notary.sh):"
 notary_auth_args() { printf '%s\n' --keychain-profile TEST-PROFILE; }
 # shellcheck source=scripts/lib/notary.sh
 . "$ROOT/scripts/lib/notary.sh"
+export K2_NOTARY_RETRY_SECS=0
 printf 'zip' > "$work/n.zip"
 : > "$work/xcrun.calls"
 id="$(k2_notary_submit_nowait "$work/n.zip")"
@@ -258,6 +263,20 @@ else
     pass "a failed wait fails"
 fi
 
+echo "A network that drops doesn't end the release:"
+calls() { : > "$work/xcrun.calls"; rm -f "$work/net"; }
+calls; id="$(STUB_NET_DOWN=3 k2_notary_submit_nowait "$work/n.zip" 2> "$work/net.err")" || true
+check '[ "$id" = "0b8e7c52-1f0e-4c43-9d5b-2a7c1e9f3a11" ] && [ "$(wc -l < "$work/xcrun.calls" | tr -d " ")" = 4 ]' "submit: three lost connections, the fourth try's id alone" "id '$id'; $(cat "$work/xcrun.calls")"
+check 'grep -q "try 1 of 8: half an answer Error: The network connection was lost. ; again in" "$work/net.err"' "each try says why" "$(cat "$work/net.err")"
+calls; rc=0; STUB_NET_DOWN=2 k2_notary_wait_accepted "$id" k2-node > "$work/wait.log" 2>&1 || rc=$?
+check '[ "$rc" = 0 ] && ! grep -q submit "$work/xcrun.calls"' "wait: the same submission is asked about again, nothing is uploaded twice" "$rc $(cat "$work/xcrun.calls" "$work/wait.log")"
+calls; rc=0; STUB_NET_DOWN=99 K2_NOTARY_TRIES=3 k2_notary_submit_nowait "$work/n.zip" > /dev/null 2>&1 || rc=$?
+check '[ "$rc" != 0 ] && [ "$(wc -l < "$work/xcrun.calls" | tr -d " ")" = 3 ]' "the tries are bounded" "$rc $(cat "$work/xcrun.calls")"
+calls; rc=0; STUB_REFUSED=1 k2_notary_submit_nowait "$work/n.zip" > /dev/null 2>&1 || rc=$?
+check '[ "$rc" != 0 ] && [ "$(wc -l < "$work/xcrun.calls" | tr -d " ")" = 1 ]' "refused credentials: once, no second try" "$rc $(cat "$work/xcrun.calls")"
+bad="$(grep -nE 'xcrun notarytool (submit|wait)' "$ROOT/scripts/release.sh" "$ROOT/scripts/lib/release-mac.sh" "$ROOT/scripts/lib/notary.sh" | grep -vE 'k2_notary_retry xcrun|:[0-9]+: *#' || true)"
+check '[ -z "$bad" ]' "every notarytool call of a release goes through the retry" "$bad"
+
 echo "release.sh order:"
 python3 -I - "$ROOT/scripts/release.sh" > "$work/order.log" 2>&1 <<'PY' && pass "release.sh: overlap steps sit where the guarantees need them" || fail "release.sh order" "$(cat "$work/order.log")"
 import re, sys
@@ -274,11 +293,11 @@ node_cp   = at('cp "$PROJECT_DIR/target/release/bundle/macos/${K2RN_APP}/Content
 node_sig  = at('"$NODE_NOTARY_COPY" \\\n        || { echo "  FATAL: k2-node in K2.app is not signed with K2\'s Developer ID" >&2; exit 1; }')
 node_chk  = at('bash "$PROJECT_DIR/scripts/sign-k2-node.sh" --check "$NODE_NOTARY_COPY" macos aarch64 "$VERSION" >/dev/null')
 node_sub  = at('NODE_NOTARY_ID="$(k2_notary_submit_nowait "$NODE_ZIP")" || exit 1')
-app_sub   = at('xcrun notarytool submit "/tmp/${K2RN_NOTARY_ZIP}" \\\n    "${NOTARY_AUTH[@]}" --wait')
+app_sub   = at('k2_notary_retry xcrun notarytool submit "/tmp/${K2RN_NOTARY_ZIP}" \\\n    "${NOTARY_AUTH[@]}" --wait')
 app_stap  = at('staple_with_retry "$K2RN_APP"')
 # Step 7's poll goes through k2_standalone_poll_started (a resumed run has no build to poll).
 poll      = [m.start() for m in re.finditer(r'^(k2_standalone_macos_daemon_poll "\$STANDALONE_STAGE"|k2_standalone_poll_started) \|\| exit 1$', s, re.M)]
-dmg_sub   = at('xcrun notarytool submit "target/release/bundle/dmg/${K2RN_DMG}" \\\n    "${NOTARY_AUTH[@]}" --wait')
+dmg_sub   = at('k2_notary_retry xcrun notarytool submit "target/release/bundle/dmg/${K2RN_DMG}" \\\n    "${NOTARY_AUTH[@]}" --wait')
 dmg_stap  = at('staple_with_retry "target/release/bundle/dmg/${K2RN_DMG}"')
 vm        = at('"$PROJECT_DIR/scripts/vm-newuser-pair-smoke.sh"')
 vm_wait   = at('k2_standalone_macos_daemon_wait "$STANDALONE_STAGE" || exit 1')
@@ -289,7 +308,7 @@ fallback  = re.search(r'^k2_build_standalone_macos_daemon "\$PROJECT_DIR/target/
 u1_daemon = at('k2u_sign u1 "$DIST_DIR/$MAC_ASSET"')
 node_cmp  = at('cmp -s "$NODE_NOTARY_COPY" "$DIST_DIR/$NODE_MAC_ASSET"')
 node_wait = at('k2_notary_wait_accepted "$NODE_NOTARY_ID" "k2-node" || exit 1')
-node_old  = at('xcrun notarytool submit "$NODE_ZIP" "${NODE_NOTARY_AUTH[@]}" --wait')
+node_old  = at('k2_notary_retry xcrun notarytool submit "$NODE_ZIP" "${NODE_NOTARY_AUTH[@]}" --wait')
 node_sum  = at('( cd "$DIST_DIR" && shasum -a 256 "$NODE_MAC_ASSET" > "$NODE_MAC_ASSET.sha256" )')
 gh        = re.search(r'^gh release upload "\$TAG" "\$\{ASSETS', s, re.M).start()
 # The approval stays before anything is built, signed or notarized.
@@ -326,7 +345,7 @@ def at(src, needle, n=1):
 # The parts (each defined once), then the leg's calls in this order.
 at(rmac, 'k2_intel_launch_check "$app" || return 1')
 at(rmac, 'NODE_X64_NOTARY_ID="$(k2_notary_submit_nowait "$node_zip")" || { rm -f "$node_zip"; return 1; }')
-at(rmac, 'xcrun notarytool submit "/tmp/${K2RN_NOTARY_ZIP_X64}" "$@" --wait || return 1')
+at(rmac, 'k2_notary_retry xcrun notarytool submit "/tmp/${K2RN_NOTARY_ZIP_X64}" "$@" --wait || return 1')
 at(rmac, 'DMG_X64_NOTARY_ID="$(k2_notary_submit_nowait "$out/bundle/dmg/${K2RN_DMG_X64}")" || return 1')
 leg_src  = rmac[at(rmac, '\nk2_intel_app_leg() {'):]
 leg_src  = leg_src[:leg_src.index('\n}\n')]
@@ -354,7 +373,7 @@ assert save_rc < leg < rest_rc < arm_wait < vm_smoke < x64_wait < sign8, (
 )
 cmp_x64  = at(rel, 'cmp -s "$NODE_X64_NOTARY_COPY" "$DIST_DIR/$NODE_MAC_X64_ASSET"')
 wait_x64 = at(rel, 'k2_notary_wait_accepted "$NODE_X64_NOTARY_ID" "k2-node (x86_64)" || exit 1')
-old_x64  = at(rel, 'xcrun notarytool submit "$NODE_X64_ZIP" "${NODE_NOTARY_AUTH[@]}" --wait')
+old_x64  = at(rel, 'k2_notary_retry xcrun notarytool submit "$NODE_X64_ZIP" "${NODE_NOTARY_AUTH[@]}" --wait')
 assert rest_rc < cmp_x64 < wait_x64 < old_x64
 PY
 

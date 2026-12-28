@@ -448,7 +448,7 @@ late = at('if [ "${K2_RELEASE_BUILDS_EARLY:-0}" != 1 ]; then\n' + BUMP + '\n')
 assert [pos for pos, fn, t in shell_lines(s) if fn is None and t.strip() == BUMP][1:] == [s.index(BUMP, late)], "the bump is called once more"
 assert wait_start < linux_gate < late < collect, ("the gates' order", wait_start, linux_gate, late, collect)
 outside = [(pos, t.strip()) for pos, fn, t in shell_lines(s) if fn is None and re.match(
-    r'\s*(?:if ! )?(?:xcrun notarytool submit|[A-Z_]+="\$\(k2_notary_submit_nowait |k2u_sign |git push |gh release (?:create|upload|edit))', t)]
+    r'\s*(?:if ! )?(?:(?:k2_notary_retry )?xcrun notarytool submit|[A-Z_]+="\$\(k2_notary_submit_nowait |k2u_sign |git push |gh release (?:create|upload|edit))', t)]
 for what in ('xcrun notarytool submit', 'k2_notary_submit_nowait', 'k2u_sign ', 'git push ', 'gh release create'):
     assert any(what in t for _, t in outside), ("no such step found", what)
 assert min(outside)[0] > collect, ("before Step 3.9 has collected the gates", min(outside))
@@ -464,7 +464,7 @@ assert len(win_starts) == 3 and m.start() < win_starts[0] < m.end() and min(win_
 # Top-level lines (column 0, so not a comment or a function body): the first
 # of each comes after the approval and after the late start.
 for pat in (r'^k2_shadow_start$', r'^k2_build_mac_binaries ', r'^codesign --force', r'^k2u_sign ',
-            r'^xcrun notarytool submit', r'^git push origin', r'^gh release upload', r'^k2_notices_generate \|\|'):
+            r'^(?:k2_notary_retry )?xcrun notarytool submit', r'^git push origin', r'^gh release upload', r'^k2_notices_generate \|\|'):
     m = re.search(pat, s, re.M)
     assert m and m.start() > late > approve, ("must come after the approval and the bump", pat)
 # Outside every `if [ "$SKIP_BUILD" = 0 ]` block: resumed runs open or reuse the session,

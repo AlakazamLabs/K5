@@ -328,7 +328,7 @@ _k2_intel_notarize() {
     shift 2
     echo "  Notarizing the Intel app..."
     ( cd "$dir" && k2rn_check_app "$K2RN_APP" && ditto -c -k --keepParent "$K2RN_APP" "/tmp/${K2RN_NOTARY_ZIP_X64}" ) || return 1
-    xcrun notarytool submit "/tmp/${K2RN_NOTARY_ZIP_X64}" "$@" --wait || return 1
+    k2_notary_retry xcrun notarytool submit "/tmp/${K2RN_NOTARY_ZIP_X64}" "$@" --wait || return 1
     rm -f "/tmp/${K2RN_NOTARY_ZIP_X64}"
     staple_with_retry "$app" || return 1
     k2_daemon_helper_verify_shipped_ptyd "$app" || return 1

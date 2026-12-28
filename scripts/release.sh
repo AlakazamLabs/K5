@@ -3222,7 +3222,7 @@ while IFS= read -r arg; do NOTARY_AUTH+=("$arg"); done < <(notary_auth_args)
 # (Step 2 is done; joined strictly before Step 7.2 Intel tauri build starts).
 k2_web_prebuild_start
 _rt_start 4:app-notarize "Apple notarization of the app (submit + wait)"
-xcrun notarytool submit "/tmp/${K2RN_NOTARY_ZIP}" \
+k2_notary_retry xcrun notarytool submit "/tmp/${K2RN_NOTARY_ZIP}" \
     "${NOTARY_AUTH[@]}" --wait
 _rt_end 4:app-notarize
 _rt_start 4:app-staple "Staple the app"
@@ -3389,7 +3389,7 @@ if [ "${K2RN_MAC_X64:-0}" = 1 ]; then
     echo "  ARM DMG submitted for notarization (${DMG_ARM_NOTARY_ID}); waiting + stapling before Step 7.5 VM smoke."
 else
 _rt_start 7:dmg-notarize "Apple notarization of the DMG (submit + wait)"
-xcrun notarytool submit "target/release/bundle/dmg/${K2RN_DMG}" \
+k2_notary_retry xcrun notarytool submit "target/release/bundle/dmg/${K2RN_DMG}" \
     "${NOTARY_AUTH[@]}" --wait
 _rt_end 7:dmg-notarize
 _rt_start 7:dmg-staple "Staple the DMG"
@@ -3588,7 +3588,7 @@ else
     ditto -c -k "$DIST_DIR/$NODE_MAC_ASSET" "$NODE_ZIP"
     NODE_NOTARY_AUTH=()
     while IFS= read -r arg; do NODE_NOTARY_AUTH+=("$arg"); done < <(notary_auth_args)
-    xcrun notarytool submit "$NODE_ZIP" "${NODE_NOTARY_AUTH[@]}" --wait
+    k2_notary_retry xcrun notarytool submit "$NODE_ZIP" "${NODE_NOTARY_AUTH[@]}" --wait
     rm -f "$NODE_ZIP"
     echo "  k2-node notarized (bare Mach-O: no staple; ticket is online)."
 fi
@@ -3617,7 +3617,7 @@ if [ "${K2RN_MAC_X64:-0}" = 1 ]; then
         ditto -c -k "$DIST_DIR/$NODE_MAC_X64_ASSET" "$NODE_X64_ZIP"
         NODE_NOTARY_AUTH=()
         while IFS= read -r arg; do NODE_NOTARY_AUTH+=("$arg"); done < <(notary_auth_args)
-        xcrun notarytool submit "$NODE_X64_ZIP" "${NODE_NOTARY_AUTH[@]}" --wait
+        k2_notary_retry xcrun notarytool submit "$NODE_X64_ZIP" "${NODE_NOTARY_AUTH[@]}" --wait
         rm -f "$NODE_X64_ZIP"
     fi
     ( cd "$DIST_DIR" && shasum -a 256 "$NODE_MAC_X64_ASSET" > "$NODE_MAC_X64_ASSET.sha256" )

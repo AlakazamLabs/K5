@@ -361,7 +361,7 @@ import re, sys
 s = open(sys.argv[1]).read()
 step2 = s.index('k2_build_mac_binaries "target/release/bundle/macos/${K2RN_APP}"')
 start = s.index('\nk2_web_prebuild_start\n')
-app_notary = s.index('xcrun notarytool submit "/tmp/${K2RN_NOTARY_ZIP}"')
+app_notary = s.index('k2_notary_retry xcrun notarytool submit "/tmp/${K2RN_NOTARY_ZIP}"')
 wait_web = s.index('\nk2_web_prebuild_wait\n')
 step72 = s.index('# ── Step 7.2: the Intel Mac')
 assert step2 < start < app_notary < wait_web < step72, (step2, start, app_notary, wait_web, step72)

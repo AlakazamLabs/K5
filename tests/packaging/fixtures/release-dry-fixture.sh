@@ -56,6 +56,7 @@ done
 # reads the brand with scripts/brand-values.mjs): that runs for real.
 REAL_BUN="$(command -v bun)" || { echo "FAIL: bun is needed (release-names.sh reads the brand with it)" >&2; return 1; }
 export REAL_BUN
+export K2_NOTARY_RETRY_SECS=0 # a refused notarization is tried again at once
 cat > "$stub/bun" <<'EOF'
 #!/bin/bash
 [ "${1:-}" = scripts/brand-values.mjs ] && exec "$REAL_BUN" "$@"
