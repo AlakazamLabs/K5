@@ -203,7 +203,7 @@ fn presets_follow_sews_config_and_remaps_stay_inside_the_wall() {
     assert_eq!(r["services"][0]["hostPort"], 8471);
     assert_eq!(r["services"][0]["appPort"], 8471);
     let r = call("/cli/app/box-service/request", &a, json!({"app": "hearth", "name": "sew-signal", "appPort": 7880})).unwrap();
-    assert_eq!(r["services"].as_array().unwrap().len(), 2, "joins the open request: {r}");
+    assert_eq!(r["services"].as_array().unwrap().len(), 2, "the new request names both: {r}");
     let (fw, _) = forwards_for("hearth", 41_000);
     assert!(fw.contains(&BoxForward { app_port: 7880, host_port: 7881 }), "{fw:?}");
     assert_eq!(env_for("hearth", false)["K2_BOX_SEW_SIGNAL"], "127.0.0.1:7880");

@@ -594,3 +594,15 @@ fn the_held_card_lines_say_the_brand_s_name() {
         }
     }
 }
+
+/// A request that asks for more now: `approve` on the old one sends nothing
+/// and names the new one.
+#[test]
+fn approve_names_the_request_that_replaced_it() {
+    let rig = Rig::new(VERB, "apprpl");
+    let list = r#"{"requests":[{"id":"req-1","status":"withdrawn","replacedBy":"req-2","summary":"s","requestedBy":"ann"},{"id":"req-2","status":"pending","summary":"s, t","requestedBy":"ann"}]}"#;
+    let c = case("approve: replaced", &["approve", "req-1"], &[], vec![ok(list)], owner_and_port, 3, 1);
+    rig.check(&c);
+    let said = rig.binary(&c, false).0.stderr;
+    assert!(said.contains("req-1 is replaced by req-2, which asks for more. Look at it first: ") && said.contains(" app approvals req-2"), "{said}");
+}

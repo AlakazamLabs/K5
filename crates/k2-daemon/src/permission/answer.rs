@@ -250,6 +250,13 @@ fn decision_of(label_text: &str) -> Option<Decision> {
     }
 }
 
+/// What a closed card says when its request was replaced by one that asks for
+/// more. `None` for any other card.
+pub(crate) fn replaced_words(card_id: &str) -> Option<String> {
+    let reqs = store::for_card_any(card_id).ok()?;
+    reqs.into_iter().filter(|r| r.state == RequestState::Cancelled).find_map(|r| r.result_message.filter(|m| m.starts_with("Replaced by ")))
+}
+
 /// The person's answer to a permission or batch card.
 pub(crate) fn answer(
     params: &HashMap<String, String>,

@@ -254,6 +254,11 @@ pub struct BatchView {
     pub items: Vec<ItemView>,
     pub approvers: Approvers,
     pub expires_at: i64,
+    /// The hash of the items shown here: a client echoes it with "Allow all"
+    /// (never computes it), so an item that joined since is never allowed
+    /// unseen (`card_changed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_sha256: Option<String>,
 }
 
 #[cfg(test)]
@@ -379,8 +384,10 @@ mod tests {
             items: vec![item()],
             approvers: Approvers { floor: "admin".into(), label: "owner or admin".into(), names: vec![] },
             expires_at: 1,
+            shown_sha256: None,
         };
         let w = serde_json::to_value(&b).unwrap();
+        assert!(w.get("shownSha256").is_none(), "left out when it isn't known");
         assert_eq!(w["viewer"]["canAnswerAll"], json!(true));
         assert_eq!(w["state"], json!("pending"));
         assert!(w["items"][0].get("viewer").is_none(), "items carry no viewer");

@@ -3739,7 +3739,13 @@ fn answer_permission_card(
     }
     match overlay::get_thread_doc(&resolved.conversation_id, card_id) {
         Ok(Some(d)) if d.is_pending_choice() => {}
-        Ok(Some(_)) => return card_error(overlay::CardError::refused(overlay::CARD_NOT_PENDING)),
+        Ok(Some(_)) => {
+            // A card drawn before its request was replaced says so, on every client.
+            if let Some(words) = crate::permission::answer::replaced_words(card_id) {
+                return error_json("409 Conflict", "card_not_pending", words);
+            }
+            return card_error(overlay::CardError::refused(overlay::CARD_NOT_PENDING));
+        }
         Ok(None) => return not_found(format!("card not found: {card_id}")),
         Err(e) => return card_error(overlay::CardError::Store(e)),
     }

@@ -424,6 +424,20 @@ fn shown_permission_card(doc: &OverlayDoc) -> Option<String> {
     shown_permission_reqs(&reqs)
 }
 
+/// The shown hash of a shared card that lists `items` (request ids, in
+/// order). `Err`: its requests are others by now (one joined since this copy
+/// was made), so these items can't be allowed as one. `Ok(None)`: not known.
+pub(crate) fn shown_batch<'a>(card_id: &str, items: impl Iterator<Item = &'a str>) -> Result<Option<String>, ()> {
+    let Ok(reqs) = crate::permission::store::for_card_any(card_id) else { return Ok(None) };
+    if reqs.is_empty() {
+        return Ok(None);
+    }
+    if !reqs.iter().map(|r| r.display_id()).eq(items.map(str::to_string)) {
+        return Err(());
+    }
+    Ok(shown_permission_reqs(&reqs))
+}
+
 /// A permission card's shown hash from its requests (one, or a batch).
 pub(crate) fn shown_permission_reqs(reqs: &[k2_core::permission::request::PermissionRequest]) -> Option<String> {
     match reqs.len() {

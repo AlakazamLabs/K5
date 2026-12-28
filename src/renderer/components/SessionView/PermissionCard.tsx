@@ -997,7 +997,8 @@ export function PermissionBatchCard({ view, from, actions, nowSec, onDismiss, ad
     setError(null)
     setChosen({ answer, label: answer, phase: 'sending' })
     try {
-      await actions.answer({ answer })
+      const shown = answer === PERMISSION_LABEL.allowAll ? view.shownSha256 : null
+      await actions.answer({ answer, ...(shown ? { shownSha256: shown } : {}) })
       setChosen({ answer, label: answer, phase: 'sent' })
     } catch (e) {
       setChosen(null)

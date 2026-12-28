@@ -464,7 +464,20 @@ fn find(body: &[u8], want: &str) -> Result<Option<String>, Raise> {
         text.push('\n');
     };
     print(py::s(&py::idx(r, "id", 8)?));
-    print(py::s(&py::idx(r, "status", 8)?));
+    let new = py::dget(r, "replacedBy", 8)?;
+    print(if py::truthy(&new) {
+        let new = py::s(&new);
+        format!(
+            concat!(
+                "replaced by {}, which asks for more. Look at it first: ",
+                cli_name!(),
+                " app approvals {}"
+            ),
+            new, new
+        )
+    } else {
+        py::s(&py::idx(r, "status", 8)?)
+    });
     print(py::s(&py::head(&py::idx(r, "summary", 8)?, 64, 8)?));
     print("---".to_string());
     print(py::s(&py::idx(r, "summary", 9)?));

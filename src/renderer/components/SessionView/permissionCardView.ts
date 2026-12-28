@@ -195,6 +195,9 @@ export interface PermissionBatchView {
   items: PermissionItem[]
   approvers: PermissionItem['approvers']
   expiresAt: number | null
+  /** The hash of the items drawn here: sent back with "Allow all", never
+   *  computed. Null from a daemon that doesn't serve it. */
+  shownSha256: string | null
 }
 
 /** A permission card on a Thread choice doc (`doc.choice.permission`): only
@@ -329,6 +332,7 @@ export function readPermissionCard(action: unknown): PermissionCardData | null {
         items,
         approvers: readApprovers(v.approvers),
         expiresAt: num(v.expiresAt),
+        shownSha256: str(v.shownSha256) || null,
       },
       result,
     }
@@ -401,7 +405,8 @@ export function stateLine(item: PermissionItem, viewer: PermissionViewer, agent:
     case 'expired':
       return 'Expired unanswered'
     case 'cancelled':
-      return `Withdrawn by ${agent}`
+      // The agent asks for more now: the card says which request to read.
+      return resultMessage?.startsWith('Replaced by ') ? resultMessage : `Withdrawn by ${agent}`
     case 'closed':
       return 'Closed: permission cards were turned off'
     case 'dismissed': {
@@ -451,6 +456,8 @@ export function permissionErrorText(e: unknown): string {
   const info = daemonErrorOf(e)
   if (!info) return e instanceof Error ? e.message : String(e)
   switch (info.code) {
+    case 'card_changed':
+      return 'Another request was added to this card, so nothing was allowed. Read it again, then answer.'
     case 'request_not_pending':
       return 'Someone answered this first, or it closed.'
     case 'action_card_person_only':
@@ -487,6 +494,9 @@ export interface PermissionAnswer {
   answer: string
   /** Batch: the one item answered. */
   item?: string
+  /** "Allow all": the card's `shownSha256` as served. The daemon refuses
+   *  (`card_changed`) when a request joined the card since. */
+  shownSha256?: string
   /** Deny only, at most 200 characters. */
   reason?: string
   /** Confirm actions: the vault confirm token (single use, 60 s). */
@@ -526,6 +536,7 @@ export function permissionClient(): 'desktop' | 'web' {
 export function permissionAnswerBody(addr: string, id: string, a: PermissionAnswer): Record<string, string> {
   const body: Record<string, string> = { addr, id, answer: a.answer, client: permissionClient() }
   if (a.item) body.item = a.item
+  if (a.shownSha256) body.shownSha256 = a.shownSha256
   if (a.reason && a.reason.trim()) body.reason = a.reason.trim().slice(0, DENY_REASON_MAX)
   if (a.confirmToken) body.confirmToken = a.confirmToken
   if (a.alwaysConfirmToken) body.alwaysConfirmToken = a.alwaysConfirmToken

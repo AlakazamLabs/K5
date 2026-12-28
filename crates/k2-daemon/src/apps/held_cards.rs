@@ -318,7 +318,13 @@ pub(crate) fn close_decided(r: &reqs::AppRequest) -> usize {
         reqs::STATUS_APPROVED => (RequestState::Approved, format!("Approved in App Approvals by {by}. It applies now.")),
         reqs::STATUS_FAILED => (RequestState::Failed, format!("Approved in App Approvals by {by}, but applying it failed.")),
         reqs::STATUS_DENIED => (RequestState::Denied, format!("Denied in App Approvals by {by}.")),
-        reqs::STATUS_WITHDRAWN => (RequestState::Cancelled, "Withdrawn by the agent.".to_string()),
+        reqs::STATUS_WITHDRAWN => (
+            RequestState::Cancelled,
+            match r.replacement() {
+                Some(new) => format!("Replaced by {new}: the agent asks for more now. Please look at the new one."),
+                None => "Withdrawn by the agent.".to_string(),
+            },
+        ),
         reqs::STATUS_EXPIRED => (RequestState::Expired, "Expired unanswered (7 days).".to_string()),
         _ => return 0,
     };

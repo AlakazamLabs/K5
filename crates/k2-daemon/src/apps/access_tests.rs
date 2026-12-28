@@ -388,6 +388,7 @@ fn switch_2_applies_its_own_widenings_and_switch_1_proposes_them() {
     assert_eq!((st, v["status"].as_str()), (200, Some("allowed")), "{v}");
     assert_eq!(v["request"]["status"], "approved", "{v}");
     assert_eq!(v["request"]["confirmVia"], access::SELF_VIA, "{v}");
+    let applied = v["request"]["id"].as_str().unwrap().to_string();
     let (st, v) = call("/cli/app/box-service/request", &a, json!({"app": "jobs", "name": "media-api", "hostPort": 9200}));
     assert_eq!((st, v["status"].as_str()), (200, Some("allowed")), "{v}");
     let (st, v) = grace("/cli/app/clean-mode", &a, json!({"app": "bff", "on": false}));
@@ -428,7 +429,9 @@ fn switch_2_applies_its_own_widenings_and_switch_1_proposes_them() {
     // The agent's own pending proposal merged into its new ask and went
     // live with it; the owner's waits for the person.
     assert_eq!(allowed, vec!["api.github.com:443", "api.stripe.com:443"], "the agent's own hosts are live");
-    assert_eq!(reqs::get(&conn, &held_egress).unwrap().unwrap().status, reqs::STATUS_APPROVED);
+    let earlier = reqs::get(&conn, &held_egress).unwrap().unwrap();
+    assert_eq!((earlier.status.as_str(), earlier.result), (reqs::STATUS_WITHDRAWN, Some(json!({ "replacedBy": applied }))), "it closed and names the one that asks for both");
+    assert_eq!(reqs::get(&conn, &applied).unwrap().unwrap().status, reqs::STATUS_APPROVED);
     assert_eq!(reqs::get(&conn, &owner_egress).unwrap().unwrap().status, reqs::STATUS_PENDING, "the owner's ask still waits");
     let services = k2_core::deploy::box_service::list(&conn, "jobs").unwrap();
     let status: Vec<(String, String)> = services.iter().map(|s| (s.name.clone(), s.status.clone())).collect();

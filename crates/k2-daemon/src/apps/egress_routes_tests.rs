@@ -185,13 +185,14 @@ fn an_admin_approves_with_a_click_as_itself() {
 }
 
 #[test]
-fn every_caller_is_held_even_the_owner_and_asking_twice_joins() {
+fn every_caller_is_held_even_the_owner_and_asking_for_more_is_a_new_request() {
     let f = fx("held");
     let r = call("/cli/app/egress/add", &Who::Owner, json!({"app": "jobs", "host": "api.github.com"})).unwrap();
     assert_eq!(r["status"], "held", "a new egress host is per-event for every caller (K25, AR14)");
     let id = r["request"]["id"].as_str().unwrap().to_string();
     let r = call("/cli/app/egress/add", &Who::Owner, json!({"app": "jobs", "host": "uploads.github.com"})).unwrap();
-    assert_eq!(r["request"]["id"], id.as_str(), "the same requester's open request grows");
+    let more = r["request"]["id"].as_str().unwrap().to_string();
+    assert_ne!(more, id, "an id always means the same words");
     assert_eq!(r["request"]["hosts"].as_array().unwrap().len(), 2);
     let r = call("/cli/app/egress/add", &shell(&f.ws_a), json!({"app": "jobs", "host": "x.example.com"})).unwrap();
     assert_ne!(r["request"]["id"], id.as_str(), "another requester files its own");

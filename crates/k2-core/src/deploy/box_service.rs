@@ -358,8 +358,9 @@ pub struct Ask<'a> {
 }
 
 /// Ask for `wants` on `app`: the ones not already listed go into a held
-/// request (a new one, or added to the App's open one when the same
-/// requester filed it) and are recorded `pending`. Returns the request
+/// request and are recorded `pending`. When the same requester's open one
+/// doesn't name them all, a new request that does takes its place
+/// ([`reqs::replace_grown`]). Returns the request
 /// (None when nothing new was asked for) and the names already allowed.
 /// `Err` for a conflict ([`conflict`]).
 pub fn request(conn: &Connection, app: &str, wants: &[Want], ask: &Ask<'_>, now: i64) -> Result<(Option<reqs::AppRequest>, Vec<String>), String> {
@@ -387,16 +388,18 @@ pub fn request(conn: &Connection, app: &str, wants: &[Want], ask: &Ask<'_>, now:
         let pending_named = wants.iter().any(|w| !allowed.contains(&w.name));
         return Ok((open.filter(|_| pending_named), allowed));
     }
-    let open = reqs::pending_of_kind(conn, app, KIND_BOX_SERVICE)
-        .map_err(|e| e.to_string())?
-        .filter(|w| w.requested_by == ask.by && w.expires_at > now);
+    let open = reqs::pending_by(conn, app, KIND_BOX_SERVICE, ask.by, now).map_err(|e| e.to_string())?;
     let w = match open {
+        // It names them already (one taken off since is asked for again).
+        Some(w) if new.iter().all(|n| w.box_services().contains(n)) => w,
         Some(w) => {
-            let mut all = w.box_services();
+            // What it still waits for, then what is new.
+            let listed = list(conn, app).map_err(|e| e.to_string())?;
+            let waits = |x: &Want| listed.iter().any(|r| r.status == STATUS_PENDING && r.request_id.as_deref() == Some(w.id.as_str()) && r.name == x.name);
+            let mut all: Vec<Want> = w.box_services().into_iter().filter(waits).collect();
             all.extend(new.iter().cloned());
             let diff = serde_json::json!({ "boxServices": { "add": all } });
-            reqs::update_diff(conn, &w.id, &diff, &summary_for(app, &all), ask.reason).map_err(|e| e.to_string())?;
-            reqs::get(conn, &w.id).map_err(|e| e.to_string())?.expect("exists")
+            reqs::replace_grown(conn, &w, diff, summary_for(app, &all), ask.reason, now).map_err(|e| e.to_string())?
         }
         None => {
             let a = super::store::get_app(conn, app).map_err(|e| e.to_string())?.ok_or_else(|| format!("no App {app}"))?;

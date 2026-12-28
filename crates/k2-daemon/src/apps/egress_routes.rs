@@ -238,6 +238,7 @@ fn ask_specs(who: &Who, app: &deploy::store::AppRow, specs: &[HostSpec], reason:
         }));
     };
     audit(&app.app_id, "egress_requested", &by, json!({ "request": w.id, "hosts": w.hosts().iter().map(HostSpec::display).collect::<Vec<_>>(), "reason": w.reason }));
+    super::approvals::close_replaced(&w);
     if super::access::self_widens(who) {
         return self_applied(&w, who, &already);
     }
@@ -289,6 +290,7 @@ pub fn request_manifest_hosts(who: &Who, app: &str, seed_hash: &str, deployment:
     match r {
         Ok((Some(w), already)) => {
             audit(app, "egress_requested", &by, json!({ "request": w.id, "hosts": w.hosts().iter().map(HostSpec::display).collect::<Vec<_>>(), "deployment": deployment }));
+            super::approvals::close_replaced(&w);
             if super::access::self_widens(who) {
                 return Some(self_applied(&w, who, &already).unwrap_or_else(|e| json!({ "status": "error", "code": e.code, "hint": e.hint })));
             }

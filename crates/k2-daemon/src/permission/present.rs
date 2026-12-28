@@ -512,6 +512,8 @@ pub(crate) fn view_for(reqs: &[PermissionRequest], batch: bool, viewer: Option<&
         items,
         approvers: approvers_of(first, floor),
         expires_at,
+        // Added as the card is served ([`super::view`]).
+        shown_sha256: None,
     };
     serde_json::to_value(view).ok()
 }

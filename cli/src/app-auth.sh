@@ -1739,7 +1739,7 @@ rows = [r for r in json.load(sys.stdin).get("requests") or [] if r["id"] == want
 if len(rows) != 1:
     sys.exit(1)
 r = rows[0]
-print(r["id"]); print(r["status"]); print(r["summary"][:64])
+print(r["id"]); print("replaced by %s, which asks for more. Look at it first: k2 app approvals %s" % (r["replacedBy"], r["replacedBy"]) if r.get("replacedBy") else r["status"]); print(r["summary"][:64])
 print("---"); print(r["summary"])
 print("asked by %s%s" % (r["requestedBy"], (": " + r["reason"]) if r.get("reason") else ""))
 ' "$id")" || { echo "{\"error\":\"request_not_found\",\"hint\":\"no single App request matches '$id' (k2 app approvals)\"}" >&2; exit 3; }

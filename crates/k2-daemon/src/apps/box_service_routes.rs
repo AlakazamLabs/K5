@@ -457,6 +457,7 @@ fn ask(who: &Who, app: &deploy::store::AppRow, wants: &[Want], reason: Option<&s
         return Ok(json!({ "ok": true, "status": "allowed", "alreadyAllowed": already, "hint": "already approved for this App" }));
     };
     audit(&app.app_id, "box_service_requested", &by, json!({ "request": w.id, "services": w.box_services(), "reason": w.reason, "source": source }));
+    super::approvals::close_replaced(&w);
     if super::access::self_widens(who) {
         // Switch 2 (prd-agent-app-permissions-v1 §2.1): the agent opens the
         // door for its own App itself; the request is applied and audited.

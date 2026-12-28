@@ -131,6 +131,13 @@ pub struct AppRequest {
     pub result: Option<Value>,
 }
 
+impl AppRequest {
+    /// The request that took this one's place ([`replace_grown`]).
+    pub fn replacement(&self) -> Option<&str> {
+        self.result.as_ref()?.get("replacedBy")?.as_str()
+    }
+}
+
 /// What a caller proposes.
 pub struct NewRequest<'a> {
     pub kind: &'a str,
@@ -350,14 +357,77 @@ pub fn pending_of_kind(conn: &Connection, app_id: &str, kind: &str) -> rusqlite:
     .optional()
 }
 
-/// Replace a pending request's diff and summary (an egress request that
-/// grows); `reason` replaces the requester's why when given.
-pub fn update_diff(conn: &Connection, id: &str, diff: &Value, summary: &str, reason: Option<&str>) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE app_widenings SET diff_json = ?2, summary = ?3, reason = COALESCE(?4, reason) WHERE id = ?1 AND status = 'pending'",
-        params![id, diff.to_string(), summary, reason],
-    )?;
-    Ok(())
+/// The newest pending request of `kind` on a runtime App that `by` filed
+/// and that can still be answered.
+pub fn pending_by(conn: &Connection, app_id: &str, kind: &str, by: &str, now: i64) -> rusqlite::Result<Option<AppRequest>> {
+    conn.query_row(
+        &format!(
+            "SELECT {COLS} FROM app_widenings WHERE app_id = ?1 AND kind = ?2 AND requested_by = ?3 AND status = 'pending' AND expires_at > ?4 \
+             ORDER BY requested_at DESC, rowid DESC LIMIT 1"
+        ),
+        params![app_id, kind, by, now],
+        row,
+    )
+    .optional()
+}
+
+/// `old` asks for more now: a new request with a new id says all of it, and
+/// `old` closes and names it. An id always means the same words, so who read
+/// a request approves what they read or nothing. What `old` holds pending in
+/// the App's lists moves to the new one. All of it happens or none of it.
+/// `reason`: the requester's new why, else the one it gave before.
+pub fn replace_grown(conn: &Connection, old: &AppRequest, diff: Value, summary: String, reason: Option<&str>, now: i64) -> rusqlite::Result<AppRequest> {
+    conn.execute_batch("SAVEPOINT grown_request")?;
+    let done = (|| {
+        let new = insert(
+            conn,
+            &NewRequest {
+                kind: &old.kind,
+                app_id: old.app_id.as_deref(),
+                service_id: old.service_id.as_deref(),
+                app_label: &old.app_label,
+                workspace_id: &old.workspace_id,
+                body: old.body.clone(),
+                diff,
+                summary,
+                reasons: old.reasons.clone(),
+                reason: reason.or(old.reason.as_deref()),
+                deployment_id: old.deployment_id.as_deref(),
+                requested_by: &old.requested_by,
+                requester_workspace: old.requester_workspace.as_deref(),
+                requester_session: old.requester_session.as_deref(),
+            },
+            now,
+        )?;
+        let list = match old.kind.as_str() {
+            KIND_EGRESS => Some("app_egress_hosts"),
+            KIND_BOX_SERVICE => Some("app_box_services"),
+            _ => None,
+        };
+        if let Some(list) = list {
+            conn.execute(&format!("UPDATE {list} SET request_id = ?2 WHERE request_id = ?1 AND status = 'pending'"), params![old.id, new.id])?;
+        }
+        let closed = conn.execute(
+            "UPDATE app_widenings SET status = 'withdrawn', decided_by = requested_by, decided_at = ?2, decision_reason = ?3, \
+             result_json = json_object('replacedBy', ?4) WHERE id = ?1 AND status = 'pending'",
+            params![old.id, now, format!("replaced by {}, which asks for more", new.id), new.id],
+        )?;
+        if closed != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(new)
+    })();
+    conn.execute_batch(if done.is_ok() { "RELEASE grown_request" } else { "ROLLBACK TO grown_request; RELEASE grown_request" })?;
+    done
+}
+
+/// The requests `id` took the place of ([`replace_grown`]), newest first.
+pub fn replaced_by(conn: &Connection, id: &str) -> rusqlite::Result<Vec<AppRequest>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLS} FROM app_widenings WHERE status = 'withdrawn' AND json_extract(result_json, '$.replacedBy') = ?1 ORDER BY rowid DESC"
+    ))?;
+    let rows = st.query_map(params![id], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 /// Egress kinds keep the host list in step with the request.

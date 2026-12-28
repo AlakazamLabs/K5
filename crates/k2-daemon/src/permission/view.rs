@@ -486,7 +486,11 @@ fn state_line(item: &ItemView, state: RequestState, agent: &str, doc: &OverlayDo
             Some(m) if !m.trim().is_empty() => format!("Couldn't apply {what}: {m}"),
             _ => format!("Couldn't apply {what}. Nothing was applied."),
         },
-        RequestState::Cancelled => format!("Withdrawn by {agent}: {}.", item.setting),
+        RequestState::Cancelled => match result {
+            // The agent asks for more now: which request to read instead.
+            Some(m) if m.starts_with("Replaced by ") => m.to_string(),
+            _ => format!("Withdrawn by {agent}: {}.", item.setting),
+        },
         RequestState::Dismissed => {
             let reason = item.answer.as_ref().and_then(|a| a.reason.clone()).filter(|r| !r.trim().is_empty());
             let by = answered_by(item, doc);
@@ -680,6 +684,7 @@ fn project_batch(doc: &OverlayDoc, view: BatchView, viewer: &Viewer, cards: u8) 
         // "Allow all" is drawn only when `viewer.canAnswerAll` (§17.3); the
         // labels stay so a client can answer per item meanwhile.
         c.options = if can { batch_labels() } else { Vec::new() };
+        let shown = crate::card_audit::shown_batch(&doc.id, view.items.iter().map(|i| i.request_id.as_str()));
         let items = view
             .items
             .into_iter()
@@ -700,11 +705,12 @@ fn project_batch(doc: &OverlayDoc, view: BatchView, viewer: &Viewer, cards: u8) 
                 mode: if can { Mode::Approve } else { Mode::Wait },
                 can_answer: can,
                 is_asker: false,
-                can_answer_all: Some(can && can_all),
+                can_answer_all: Some(can && can_all && shown.is_ok()),
             },
             items,
             approvers: view.approvers,
             expires_at: view.expires_at,
+            shown_sha256: shown.ok().flatten(),
         };
         a.view = Some(serde_json::to_value(&bv).expect("a batch view serializes"));
         return d;

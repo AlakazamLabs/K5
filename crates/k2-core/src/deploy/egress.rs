@@ -518,7 +518,7 @@ pub fn list_requests(conn: &Connection, app: Option<&str>, status: Option<&str>,
     reqs::list(conn, &reqs::Filter { app_id: app, service_id: None, workspace, status, requester: None }, limit)
 }
 
-/// The pending `egress` request on an App, if any (new hosts join it).
+/// The newest pending `egress` request on an App, if any.
 pub fn pending_egress_request(conn: &Connection, app: &str) -> rusqlite::Result<Option<Widening>> {
     reqs::pending_of_kind(conn, app, KIND_EGRESS)
 }
@@ -537,9 +537,11 @@ pub struct Ask<'a> {
 }
 
 /// Ask for `specs` on `app`: the ones not allowed and not already
-/// pending go into a held request (a new one, or added to the App's open
-/// one when the same requester filed it). Returns the request (None when
-/// nothing new was asked for) and the specs that were already allowed.
+/// pending go into a held request. When the same requester's open one
+/// doesn't name them all, a new request that does takes its place
+/// ([`reqs::replace_grown`]); else the open one stands as it is. Returns the
+/// request (None when nothing new was asked for) and the specs that were
+/// already allowed.
 pub fn request_hosts(conn: &Connection, app: &str, specs: &[HostSpec], ask: &Ask<'_>, now: i64) -> Result<(Option<Widening>, Vec<HostSpec>), String> {
     let Ask { source, reason, deployment_id, by, workspace, session } = *ask;
     let allowed = already_allowed(conn, app, specs).map_err(|e| e.to_string())?;
@@ -551,21 +553,30 @@ pub fn request_hosts(conn: &Connection, app: &str, specs: &[HostSpec], ask: &Ask
     if listed + want.len() as i64 > MAX_LISTED {
         return Err(format!("an App lists at most {MAX_LISTED} hosts (allowed + pending); remove some first"));
     }
-    let open = pending_egress_request(conn, app).map_err(|e| e.to_string())?.filter(|w| w.requested_by == by && w.expires_at > now);
+    let open = reqs::pending_by(conn, app, KIND_EGRESS, by, now).map_err(|e| e.to_string())?;
     let w = match open {
+        // It names them already: it stands. One taken off the list since
+        // waits again.
+        Some(w) if want.iter().all(|s| w.hosts().contains(s)) => {
+            for s in &want {
+                if !matches!(get_host(conn, app, s), Ok(Some(r)) if r.status == STATUS_PENDING) {
+                    mark_pending(conn, app, std::slice::from_ref(s), source, &w.id, by).map_err(|e| e.to_string())?;
+                }
+            }
+            return Ok((Some(w), allowed));
+        }
         Some(w) => {
-            let mut hosts = w.hosts();
+            // What it still waits for, then what is new.
+            let waits = list_hosts(conn, app).map_err(|e| e.to_string())?;
+            let waits = |s: &HostSpec| waits.iter().any(|r| r.status == STATUS_PENDING && r.request_id.as_deref() == Some(w.id.as_str()) && r.spec() == *s);
+            let mut hosts: Vec<HostSpec> = w.hosts().into_iter().filter(waits).collect();
             for s in &want {
                 if !hosts.contains(s) {
                     hosts.push(s.clone());
                 }
             }
-            if hosts.len() == w.hosts().len() {
-                return Ok((Some(w), allowed));
-            }
             let diff = serde_json::json!({ "egress": { "add": hosts.iter().map(HostSpec::display).collect::<Vec<_>>() } });
-            reqs::update_diff(conn, &w.id, &diff, &summary_for_hosts(app, &hosts), reason).map_err(|e| e.to_string())?;
-            get_request(conn, &w.id).map_err(|e| e.to_string())?.expect("exists")
+            reqs::replace_grown(conn, &w, diff, summary_for_hosts(app, &hosts), reason, now).map_err(|e| e.to_string())?
         }
         None => file_request(
             conn,
@@ -588,10 +599,10 @@ pub fn request_hosts(conn: &Connection, app: &str, specs: &[HostSpec], ask: &Ask
     Ok((Some(w), allowed))
 }
 
+/// A request's words: every host by name, however many.
 pub fn summary_for_hosts(app: &str, hosts: &[HostSpec]) -> String {
     let list: Vec<String> = hosts.iter().map(HostSpec::display).collect();
-    let shown = if list.len() > 6 { format!("{} and {} more", list[..6].join(", "), list.len() - 6) } else { list.join(", ") };
-    format!("let App {app} reach {shown}")
+    format!("let App {app} reach {}", list.join(", "))
 }
 
 /// Close a pending request. `Err` codes: `request_not_found`,
@@ -767,11 +778,13 @@ mod tests {
         // Pending is not allowed.
         assert_eq!(policy(&c, "jobs").unwrap().verdict("api.stripe.com", 443), Verdict::NotListed);
         assert_eq!(get_host(&c, "jobs", &spec("api.stripe.com")).unwrap().unwrap().status, STATUS_PENDING);
-        // The same requester asking again joins the open request.
+        // Asking for more is a new request that says all of it.
         let (w2, _) = request_hosts(&c, "jobs", &[spec("api.github.com")], &Ask { source: SOURCE_REQUEST, reason: None, deployment_id: None, by: "agent:jobs-ws", workspace: Some("ws-a"), session: None }, now + 5).unwrap();
-        assert_eq!(w2.as_ref().unwrap().id, w.id);
-        assert_eq!(w2.unwrap().hosts().len(), 3);
-        // Approve: all three allowed.
+        let first = w;
+        let w = w2.unwrap();
+        assert_ne!(w.id, first.id);
+        assert_eq!((w.hosts().len(), w.reason.as_deref(), w.expires_at), (3, Some("payments"), now + 5 + REQUEST_TTL_SECS));
+        // Approve the new one: all three allowed.
         let d = decide(&c, &w.id, REQ_APPROVED, "owner", Some("local-auth"), None, now + 10).unwrap();
         assert_eq!(d.status, REQ_APPROVED);
         assert_eq!(d.confirm_via.as_deref(), Some("local-auth"));

@@ -111,7 +111,12 @@ fn decider_words(by: &str) -> String {
 pub(crate) fn request_json(r: &reqs::AppRequest) -> J {
     let mut v = serde_json::to_value(r).unwrap_or(J::Null);
     v["workspaceHandle"] = json!(ws_handle(&r.workspace_id));
+    if let Some(new) = r.replacement() {
+        v["replacedBy"] = json!(new);
+    }
     if r.kind == reqs::KIND_EGRESS {
+        // Every host by name, also for a request filed by an older version.
+        v["summary"] = json!(k2_core::deploy::egress::summary_for_hosts(&r.app_label, &r.hosts()));
         v["hosts"] = json!(r.hosts().iter().map(k2_core::deploy::egress::HostSpec::display).collect::<Vec<_>>());
     }
     if r.kind == reqs::KIND_BOX_SERVICE || ((r.kind == reqs::KIND_DEPLOY || r.kind == reqs::KIND_INSTALL) && !r.box_services().is_empty()) {
@@ -199,6 +204,11 @@ pub(crate) fn held_note(who: &Who, r: &reqs::AppRequest) -> J {
                 let st = v.get("status").and_then(J::as_str).unwrap_or("");
                 if status == 200 && (st == "pending" || st == "already_pending") {
                     (true, st == "pending", None)
+                } else if status == 429 && db(|c| reqs::replaced_by(c, &r.id)).is_ok_and(|old| !old.is_empty()) {
+                    // Its card stood before the request asked for more: the
+                    // ask limits don't take it away.
+                    let p = super::held_cards::present_for(r);
+                    (p["card"].is_string(), p["card"].is_string(), None)
                 } else {
                     let e = &v["error"];
                     let code = e.get("code").and_then(J::as_str).unwrap_or(st).to_string();
@@ -400,6 +410,36 @@ fn find(token: Option<&str>) -> R<reqs::AppRequest> {
     db(|c| reqs::find(c, t))?.ok_or_else(|| no(codes::REQUEST_NOT_FOUND, 404, format!("no App request '{t}' ({CLI_NAME} app approvals)")))
 }
 
+/// A request that asks for more now has a new id: who answers the old one is
+/// sent to the new one, and nothing is decided.
+fn refuse_replaced(r: &reqs::AppRequest) -> R<()> {
+    match r.replacement() {
+        Some(new) => Err(no(
+            codes::NOT_PENDING,
+            409,
+            format!("{} was replaced by {new}, which asks for more. Please look at the new one ({CLI_NAME} app approvals {new}, or Settings → App Approvals); nothing was decided.", r.id),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `r` was just filed in the place of requests that asked for less: they are
+/// closed already; here their cards close too and name `r`.
+pub(crate) fn close_replaced(r: &reqs::AppRequest) {
+    let old = match db(|c| reqs::replaced_by(c, &r.id)) {
+        Ok(o) => o,
+        Err(e) => {
+            k2_core::log_debug!("[apps] what {} replaced: {}", r.id, e.hint);
+            return;
+        }
+    };
+    for o in &old {
+        changed(Some(&o.id));
+        super::held_cards::close_decided(o);
+        app_audit(o, "widening_replaced", &r.requested_by, json!({ "request": o.id, "kind": o.kind, "by": r.id }));
+    }
+}
+
 fn decide_err(code: &'static str) -> Refusal {
     match code {
         "request_expired" => no(codes::REQUEST_EXPIRED, 410, "this request expired (7 days); ask again"),
@@ -536,6 +576,7 @@ fn approve(who: &Who, body: &[u8]) -> R<J> {
             ),
         ));
     }
+    refuse_replaced(&r)?;
     // 0.47.0: the Approve click is the decision; no confirm.
     // The approver's role decides (the owner token, an Owner or Admin
     // login; never an agent). A token from an older client is ignored.
@@ -702,6 +743,7 @@ fn deny(who: &Who, body: &[u8]) -> R<J> {
     } else {
         return Err(no(codes::OWNER_ONLY, 403, "only the owner or an admin denies a request (the requester withdraws it)"));
     };
+    refuse_replaced(&r)?;
     let d = db(|c| Ok(reqs::decide(c, &r.id, status, &by, None, reason.as_deref(), deploy::now())))?.map_err(decide_err)?;
     changed(Some(&d.id));
     super::handover::request_closed(&d);
