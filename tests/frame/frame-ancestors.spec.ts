@@ -52,7 +52,7 @@ async function startHelper(port: number, sources?: string): Promise<void> {
   }
   // Upstream is a closed port: the login page is static, nothing proxies.
   const dead = await freePort()
-  const args = ['--skin-gateway', '--listen', `127.0.0.1:${port}`, '--upstream', `http://127.0.0.1:${dead}`]
+  const args = ['--skin-gateway', '--listen', `127.0.0.1:${port}`, '--upstream', `http://127.0.0.1:${dead}`, '--app', '11111111-1111-4111-8111-111111111111']
   if (sources !== undefined) args.push('--frame-ancestors', sources)
   const env: NodeJS.ProcessEnv = {}
   for (const [k, v] of Object.entries(process.env)) {
