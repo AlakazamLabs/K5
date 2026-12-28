@@ -392,7 +392,7 @@ id = "GHSA-37g9-w4hg-h9qr"
 ignoreUntil = 2027-01-15T00:00:00Z
 reason = "ws 7.5.10 via codemirror-gdscript -> @open-rpc/client-js is Node-only; the browser bundle uses the native WebSocket (isomorphic-ws), so ws never ships. Fix: ws 7.5.14 (0.47.1)."
 
-# zbus_names 4.3.1
+# zbus_names 4.3.5
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0371"
 ignoreUntil = 2027-01-15T00:00:00Z
@@ -440,13 +440,13 @@ id = "GHSA-mrhx-c7xc-m3w5"
 ignoreUntil = 2027-01-15T00:00:00Z
 reason = "zod 3.25.76 is listed in package.json dependencies but nothing in src/ or sdk/ imports it (grep), so it isn't in any bundle. Fix: drop the unused dependency or bump it."
 
-# zvariant 5.10.0
+# zvariant 5.15.1
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
 ignoreUntil = 2027-01-15T00:00:00Z
 reason = "Unmaintained zbus sub-crate split; Linux desktop D-Bus (notify-rust, opener), and zbus is also a direct dependency of k2-deskd and kessel-video. No known vulnerability. Revisit with zbus 6."
 
-# zvariant_derive 5.10.0
+# zvariant_derive 5.15.1
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0372"
 ignoreUntil = 2027-01-15T00:00:00Z
