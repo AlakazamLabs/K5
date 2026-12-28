@@ -91,6 +91,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 if [ "$mode" = sign ]; then
+    cat >/dev/null # the password, as the real one: unread, its writer can die of SIGPIPE
     printf 'untrusted comment: test\nSIG\ntrusted comment: %s\nSIG2\n' "$comment" > "$sig"
     exit 0
 elif [ "$mode" = verify ]; then
@@ -100,7 +101,7 @@ fi
 exit 1
 EOF
 cat > "$stub/gh" <<'EOF'
-#!/bin/sh
+#!/usr/bin/env bash
 echo "gh $*" >> "$GH_LOG"
 case "$1 $2" in
     "release view")
