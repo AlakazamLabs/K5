@@ -368,6 +368,29 @@ async fn shared_and_zen_reads_are_admitted() {
     assert_eq!((r.status, r.json("setup")["error"].as_str()), (403, Some("zen_local_only")), "{}", r.raw);
 }
 
+/// What an agent says of itself, it says with its passport: its status, the
+/// paths it works on, that it is done, and a finished item.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_speaks_for_itself_with_its_passport() {
+    use k2_core::workspace::scheduler::agent_work_dir;
+    let t = k2_core::test_env::TempHome::new();
+    let (e, _d) = env(&t).await;
+    let active = agent_work_dir(&e.own, "d1-agent", "active");
+    std::fs::create_dir_all(&active).expect("active dir");
+    std::fs::write(active.join("one.md"), "---\ntitle: t\n---\nwork\n").expect("work item");
+    let say = |route: &str, q: &str| {
+        let r = http(e.port, "POST", &format!("/cli/{route}?project={}&agent=d1-agent{q}", enc(&e.own)), Some(e.passport.as_str()));
+        assert_eq!(r.status, 200, "{route}: {}", r.raw);
+        r.json(route)
+    };
+    assert_eq!(say("status", "&message=reading")["success"], true);
+    assert_eq!(say("reserve", "&paths=src%2Fa.rs")["reserved"], serde_json::json!(["src/a.rs"]));
+    assert_eq!(say("release", "&paths=src%2Fa.rs")["released"], 1);
+    assert_eq!(say("agent/complete", "&file=one.md")["agent"], "d1-agent");
+    assert!(agent_work_dir(&e.own, "d1-agent", "done").join("one.md").exists());
+    assert_eq!(say("done", "")["event"], "task.done");
+}
+
 /// Writes (`k2 done`, `k2 review approve`): its own workspace, recorded as
 /// that workspace's; another workspace and a path for a name are refused
 /// and change nothing; the owner still reaches the handler.
