@@ -546,7 +546,8 @@ fn the_cli_says_when_nothing_went_in() {
         }
     };
     look("asleep", &o.handle(), "no live session");
-    look("no such agent", "nobody-here", "nobody-here");
+    // Whether an agent it doesn't look after is there is not said.
+    look("no such agent", "nobody-here", "not_manageable");
     let t = o.bee(json!([yes_no()]));
     t.shows("Do you want to proceed?");
     crate::activity_store::note_person_wrote(&t.sid());
