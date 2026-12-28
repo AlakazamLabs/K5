@@ -22,6 +22,7 @@ use k2_core::admin_agent as core;
 use k2_core::session::SessionId;
 
 pub(crate) mod book;
+pub(crate) mod hands;
 
 /// The terminal's write route, the one an admin agent types with (its
 /// session socket's arm).

@@ -94,7 +94,7 @@ fn requested_lines(params: &HashMap<String, String>) -> usize {
 
 /// Shared write/read gate for remote-session-bound PTYs.
 /// Returns Some(403) to deny, None to allow (or when session is not remote-bound).
-fn gate_remote_io_if_bound(
+pub(crate) fn gate_remote_io_if_bound(
     session_id: &str,
     params: &HashMap<String, String>,
 ) -> Option<CliResponse> {
@@ -155,6 +155,20 @@ fn read_screen(
     params: &HashMap<String, String>,
     requested_lines: usize,
 ) -> Result<ScreenRead, CliResponse> {
+    // An admin agent that names a session by its id learns nothing of one it
+    // may not read, not even whether it runs. The same with its second switch
+    // off, when it may read none.
+    let on = crate::admin_agent::questions::identified_admin();
+    let admin = on.clone().or_else(|| crate::caller_workspace::principal_from_params(params).map(|p| p.workspace_uuid).filter(|w| k2_core::admin_agent::actor_is_admin(w)));
+    if let Some(me) = admin.filter(|_| address_workspace(params).is_none()) {
+        let its = |w: &String| *w == me || on.is_some() && crate::admin_agent::questions::may_be_answered_by(&me, w);
+        let there = resolve_screen(params).ok().map(|s| session_workspaces(&s));
+        if !there.is_some_and(|ws| !ws.is_empty() && ws.iter().all(its)) {
+            if let Some(refused) = crate::admin_agent::ordinary::terminal_read_refusal(&me, &[String::new()]) {
+                return Err(refused);
+            }
+        }
+    }
     // What the address itself names, before any session is looked up: a
     // workspace (`workspace=`, `id=<project_id>:<agent>`) and the id it
     // gives. A scoped caller that may not read that workspace learns
@@ -278,7 +292,7 @@ fn unplaced_session() -> CliResponse {
 /// The workspace a read's address names before any session is looked up:
 /// `workspace=<name|path|id|ws/sidecar>`, or the project in
 /// `id=<project_id>:<agent>`. `None`: the address names no workspace K2 has.
-fn address_workspace(params: &HashMap<String, String>) -> Option<String> {
+pub(crate) fn address_workspace(params: &HashMap<String, String>) -> Option<String> {
     if let Some(ws) = params
         .get("workspace")
         .map(String::as_str)
@@ -377,6 +391,13 @@ pub(crate) fn live_for_address(address: &str) -> Option<std::sync::Arc<k2_core::
         Screen::V2(session) => Some(session),
         Screen::Stream(..) => None,
     }
+}
+
+/// Why the address in `params` has no live terminal, in a read's own words
+/// ("no live session …").
+pub(crate) fn nobody_there(params: &HashMap<String, String>) -> CliResponse {
+    let only: HashMap<String, String> = params.get("workspace").map(|w| ("workspace".to_string(), w.clone())).into_iter().collect();
+    resolve_screen(&only).err().unwrap_or_else(|| CliResponse::bad_request("no live session there"))
 }
 
 /// Resolve the session a read's params name (see [`resolve_screen_lines`]).
@@ -928,9 +949,18 @@ pub fn handle_write(params: &HashMap<String, String>) -> CliResponse {
 }
 
 fn write_here(params: &HashMap<String, String>) -> CliResponse {
+    // An admin agent (its door identified it) works in the terminals of the
+    // agents it looks after, which is asked before anything about one is said.
+    let managed = match crate::admin_agent::questions::identified_admin() {
+        None => None,
+        Some(me) => match crate::admin_agent::questions::hands::its_terminal(&me, params) {
+            Err(refused) => return refused,
+            Ok((there, session)) => Some((me, there, session.session_id().to_string())),
+        },
+    };
     // A terminal by its address too (`agent/sidecar`), as `k5 read` names it.
     let by_address = params.get("workspace").filter(|w| !w.is_empty()).and_then(|w| live_for_address(w)).map(|s| s.session_id.to_string());
-    let id_str = match params.get("id").filter(|s| !s.is_empty()).map(String::as_str).or(by_address.as_deref()) {
+    let id_str = match managed.as_ref().map(|(.., id)| id.as_str()).or(params.get("id").filter(|s| !s.is_empty()).map(String::as_str)).or(by_address.as_deref()) {
         Some(s) => s,
         None => return CliResponse::bad_request("missing id param"),
     };
@@ -960,16 +990,10 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
         }
     };
 
-    // An admin agent answering in a terminal of an agent it manages (its
-    // door identified it): only there, and a person who typed there goes
-    // first.
-    let managed = match crate::admin_agent::questions::identified_admin() {
+    // An admin agent says why, and a person who typed there goes first.
+    let managed = match managed {
         None => None,
-        Some(me) => {
-            let there = crate::typing_rights::workspace_of(&session.0).filter(|t| crate::admin_agent::questions::may_manage(&me, t, &session_id));
-            let Some(there) = there else {
-                return crate::admin_agent::Refusal::new(403, "not_manageable", "that terminal isn't one of an agent you answer for").response();
-            };
+        Some((me, there, _)) => {
             let Some(why) = params.get("why").map(|w| w.trim().to_string()).filter(|w| !w.is_empty()) else {
                 return CliResponse::bad_request("say why you type this, in one line (--why \"…\")");
             };
