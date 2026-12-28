@@ -11,7 +11,7 @@ use part::Part;
 /// A new dump's path in the workspace: no two are the same, also within a
 /// second.
 fn dump_name(tag: &str) -> String {
-    format!(".k2/db/dumps/{}-{}{tag}.dump", now_secs(), &uuid::Uuid::new_v4().simple().to_string()[..8])
+    format!(".k2/{}/{}-{}{tag}.dump", crate::paths::DUMPS_DIR, now_secs(), &uuid::Uuid::new_v4().simple().to_string()[..8])
 }
 
 /// The mode of a new dump of workspace `project_id`: 0600 by default, since
@@ -74,9 +74,21 @@ pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &Db
         Some(p) => p.to_string(),
         None => dump_name(""),
     };
+    // One K2 makes for itself goes where it says.
+    if whose == For::Asked {
+        for at in [&rel, &grants_sidecar_rel(&rel)] {
+            crate::paths::may_put(ws_path, at).map_err(OpsError::Usage)?;
+        }
+    }
     let dest = resolve_out_path(ws_path, &rel).map_err(OpsError::Usage)?;
     let sidecar_rel = grants_sidecar_rel(&rel);
     let sidecar_dest = resolve_out_path(ws_path, &sidecar_rel).map_err(OpsError::Usage)?;
+    // Asked again now that the folders are there, by where they lead.
+    if whose == For::Asked {
+        for at in [&rel, &sidecar_rel] {
+            crate::paths::may_put(ws_path, at).map_err(OpsError::Usage)?;
+        }
+    }
     let sidecar = serde_json::json!({
         "databaseId": row.id,
         "databaseName": row.name,

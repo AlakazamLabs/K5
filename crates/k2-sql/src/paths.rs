@@ -55,6 +55,39 @@ fn folders_inside(root: &Path, rel: &Path, out: &str) -> Result<PathBuf, String>
     Ok(at)
 }
 
+/// Where a dump goes when nobody names a place, in the workspace's own folder.
+pub const DUMPS_DIR: &str = "db/dumps";
+
+/// Is `at` (resolved), in the workspace `root` (resolved), no place for a dump
+/// of the login this work is for? For a login below Admin: a place that is
+/// closed to it, and the workspace's own K2 folder and git's at any depth,
+/// [`DUMPS_DIR`] itself aside. For anybody else none is.
+fn closed_to_dumps(root: &Path, at: &Path) -> bool {
+    use k2_core::closed_places::{in_own_folders, ClosedPlaces};
+    if k2_core::terminal::write_floor::acting().is_none() {
+        return false;
+    }
+    let Ok(rel) = at.strip_prefix(root) else { return true };
+    let in_dumps = k2_core::paths::WORKSPACE_DOT_DIR_NAMES.iter().find_map(|own| rel.strip_prefix(Path::new(own).join(DUMPS_DIR)).ok());
+    in_own_folders(in_dumps.unwrap_or(rel)) || ClosedPlaces::now().closed_in(root, at)
+}
+
+/// May the login this work is for have a file put at `out`
+/// ([`closed_to_dumps`])? Asked before a folder is made.
+pub fn may_put(ws_root: &str, out: &str) -> Result<(), String> {
+    use k2_core::closed_places::resolve;
+    if k2_core::terminal::write_floor::acting().is_none() {
+        return Ok(());
+    }
+    let refused = || Err(format!("you can't put a file there: {out}. Name another folder in the workspace"));
+    let Ok(root) = dunce::canonicalize(Path::new(ws_root)) else { return refused() };
+    let Some(at) = resolve(&root.join(out.trim())) else { return refused() };
+    if closed_to_dumps(&root, &at) {
+        return refused();
+    }
+    Ok(())
+}
+
 /// Write `bytes` to `out` in the workspace: its folders as
 /// [`resolve_out_path`] walks and makes them, then the file from the
 /// workspace folder down, never through a link. A plain file that is there
@@ -125,7 +158,8 @@ pub fn resolve_in_path(ws_root: &str, path: &str) -> Result<PathBuf, InPathError
             "dump path escapes the workspace: {raw}"
         )));
     }
-    if !canon.is_file() {
+    // Where the login has no dump: as a file that isn't there.
+    if closed_to_dumps(&root, &canon) || !canon.is_file() {
         return Err(InPathError::NotFound(format!(
             "dump file not found: {raw}"
         )));
@@ -168,6 +202,28 @@ mod tests {
             Err(InPathError::Usage(_))
         ));
         let _ = std::fs::remove_dir_all(keep);
+    }
+
+    /// A dump goes among the files a login may write, and is read from the ones
+    /// it can open.
+    #[test]
+    fn a_dump_is_a_file_like_any_other_for_a_member() {
+        let home = k2_core::test_env::TempHome::new();
+        let user = dunce::canonicalize(home.path()).expect("the user's home");
+        let ws = user.join("work");
+        std::fs::create_dir_all(ws.join("backups")).expect("a folder");
+        for at in [ws.join("backups/a.dump"), user.join("home.dump")] {
+            std::fs::write(at, "dump").expect("a file");
+        }
+        let dumps = format!("{}/{DUMPS_DIR}/x.dump", k2_core::paths::WORKSPACE_DOT_DIR_NAMES[0]);
+        for (who, all) in [(Some("mo"), false), (None, true)] {
+            k2_core::terminal::write_floor::with_acting(who.map(str::to_string), || {
+                let puts = |root: &Path, out: &str| may_put(&root.to_string_lossy(), out).is_ok();
+                let reads = |root: &Path, file: &str| resolve_in_path(&root.to_string_lossy(), file).is_ok();
+                assert!(puts(&ws, "backups/x.dump") && puts(&ws, &dumps) && reads(&ws, "backups/a.dump"), "{who:?}");
+                assert_eq!((puts(&user, "x.dump"), reads(&user, "home.dump")), (all, all), "{who:?}: the user's home as the workspace");
+            });
+        }
     }
 
     /// Behind a folder fence a file is written in the workspace only: not through a link at its
