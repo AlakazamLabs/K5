@@ -15,7 +15,10 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const REPO = resolve(__dirname, '../../..')
-const BINARY = join(REPO, 'target', 'debug', 'k2-daemon')
+const TARGET_DIR = process.env.CARGO_TARGET_DIR
+  ? resolve(REPO, process.env.CARGO_TARGET_DIR)
+  : join(REPO, 'target')
+const BINARY = join(TARGET_DIR, 'debug', 'k2-daemon')
 
 export const B_USER = 'anna'
 export const B_PASSWORD = 'correct horse ms'
@@ -49,8 +52,20 @@ export async function spawnDaemon(tag: string, extraEnv: Record<string, string> 
   // Home M5: a terminal tab in a room runs a shell. `sh` is the one program
   // the shim dir offers (the OS shell, never an agent CLI).
   symlinkSync('/bin/sh', join(shim, 'sh'))
+  const cleanEnv: Record<string, string | undefined> = {}
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.startsWith('K2_') || k.startsWith('K2SO_') || k.startsWith('K5_')) continue
+    cleanEnv[k] = v
+  }
   const child = spawn(BINARY, [], {
-    env: { ...process.env, HOME: home, K2_TEST_AGENT_SHIM_DIR: shim, K2SO_WATCHDOG_DISABLED: '1', ...extraEnv },
+    env: {
+      ...cleanEnv,
+      HOME: home,
+      K2_PTYD: '0',
+      K2_TEST_AGENT_SHIM_DIR: shim,
+      K2SO_WATCHDOG_DISABLED: '1',
+      ...extraEnv,
+    },
     stdio: 'ignore',
   })
   const deadline = Date.now() + 20_000
@@ -85,14 +100,19 @@ export async function spawnDaemon(tag: string, extraEnv: Record<string, string> 
   return { child, home, port, owner }
 }
 
-/** Seed the Connect user `anna` (Member) with the owner token. */
-export async function seedMember(d: Spawned): Promise<void> {
+/** Seed a Connect user on `d` with the owner token (default role: Member). */
+export async function seedMember(
+  d: Pick<Spawned, 'port' | 'owner'>,
+  username = B_USER,
+  password = B_PASSWORD,
+  role: 'member' | 'admin' = 'member',
+): Promise<void> {
   const add = await fetch(`http://127.0.0.1:${d.port}/cli/users/add?token=${d.owner}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: B_USER, password: B_PASSWORD, mustChangePassword: false }),
+    body: JSON.stringify({ username, password, mustChangePassword: false, role }),
   })
-  if (add.status !== 200) throw new Error(`seeding ${B_USER} on ${d.port} failed: ${add.status} ${await add.text()}`)
+  if (add.status !== 200) throw new Error(`seeding ${username} on ${d.port} failed: ${add.status} ${await add.text()}`)
 }
 
 let spawned: Spawned[] = []

@@ -69,6 +69,16 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => undefined),
 }))
 
+function isOldBBootStatus(url: string, port: number): boolean {
+  if (port === 0) return false
+  try {
+    const u = new URL(url)
+    return u.port === String(port) && u.pathname === '/boot-status'
+  } catch {
+    return false
+  }
+}
+
 const realFetch = globalThis.fetch
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   let url = String(input)
@@ -86,7 +96,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   h.requests.push(rec)
   const res = await realFetch(url, init)
   rec.status = res.status
-  if (h.oldB.port !== 0 && h.oldB.bootVersion !== undefined && url.endsWith(`:${h.oldB.port}/boot-status`)) {
+  if (h.oldB.bootVersion !== undefined && isOldBBootStatus(url, h.oldB.port)) {
     const body = (await res.json()) as Record<string, unknown>
     if (h.oldB.bootVersion === null) delete body.version
     else body.version = h.oldB.bootVersion
@@ -114,6 +124,7 @@ import type { ProjectWithWorkspaces } from '@/stores/projects'
 import type { HomeRow } from '@/stores/homes'
 import type { TerminalItemData } from '@/stores/tabs'
 import { seedMember, spawnDaemon, type Spawned } from '@/test-utils/two-daemons.global-setup'
+import { isFixedTab } from '@/lib/pinned-tabs'
 import { PRODUCT_NAME } from '@/lib/brand'
 
 function env(name: string): string {
@@ -180,7 +191,7 @@ function layoutJson(tabIds: string[]): string {
 function paneAgents(r: PinnedRoom): string[] {
   const out: string[] = []
   for (const tab of r.tabs.getState().tabs) {
-    if (tab.isSystemAgent) continue
+    if (isFixedTab(tab)) continue
     for (const group of tab.paneGroups.values()) {
       for (const item of group.items) {
         if (item.type !== 'terminal') continue
@@ -208,7 +219,8 @@ async function until(cond: () => boolean | Promise<boolean>, what: string, ms = 
 
 beforeAll(async () => {
   oldB = await spawnDaemon('oldb', { K2_TEST_SIMULATE_NO_ATTACH_ONLY: '1' })
-  await seedMember(oldB)
+  // Admin login so the room can list and attach to the owner's live shell tab on old B.
+  await seedMember(oldB, B_USER, B_PASSWORD, 'admin')
   h.oldB.port = oldB.port
   OLD_KEY = `127.0.0.1:${oldB.port}`
 
@@ -432,6 +444,6 @@ describe('the 0.43.2 floor against a real old B (Z5, Z42; T1.3)', () => {
     // Old B answered its boot-status read only: no list, no layout, no socket.
     const toOldB = requestsForRoomOnOldB(mark)
     expect(toOldB).toEqual([])
-    expect(h.requests.slice(mark).some((r) => r.url.endsWith(`:${oldB.port}/boot-status`))).toBe(true)
+    expect(h.requests.slice(mark).some((r) => isOldBBootStatus(r.url, oldB.port))).toBe(true)
   })
 })

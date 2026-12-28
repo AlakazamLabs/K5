@@ -180,16 +180,19 @@ afterAll(async () => {
 
 describe('a closed Home row for B (T4.6, summary)', () => {
   it('Live → Working → Needs you → Live, each at the next pool check', async () => {
+    const activityForProjB = (entry: Awaited<ReturnType<typeof hostPool.check>>) =>
+      (entry.activity ?? []).find((a) => a.workspaceId === projB.id)
+
     let e = await hostPool.check(B_KEY)
     expect(e.auth).toBe('ok')
-    expect(e.activity).toEqual([])
+    expect(activityForProjB(e)).toBeUndefined()
     expect(rowStatus()).toBe('live')
 
     const agent = 'tab-row-activity-closed'
     const sid = await spawnOnB(agent, CHECKOUT)
     await hookOnB(sid, 'UserPromptSubmit', CHECKOUT)
     e = await hostPool.check(B_KEY)
-    expect(e.activity).toEqual([{ workspaceId: projB.id, status: 'working', display: 'working' }])
+    expect(activityForProjB(e)).toMatchObject({ workspaceId: projB.id, status: 'working', display: 'working' })
     expect(rowStatus()).toBe('working')
 
     await hookOnB(sid, 'PermissionRequest', CHECKOUT)
@@ -198,7 +201,7 @@ describe('a closed Home row for B (T4.6, summary)', () => {
 
     await hookOnB(sid, 'Stop', CHECKOUT)
     e = await hostPool.check(B_KEY)
-    expect(e.activity).toEqual([])
+    expect(activityForProjB(e)).toMatchObject({ workspaceId: projB.id, display: 'idle', live: true, busy: false })
     expect(rowStatus()).toBe('live')
   })
 })
@@ -260,7 +263,7 @@ describe('an open room for B (T4.4, T4.6 open half)', () => {
     // The same hook reaches B's summary, so it has been processed by now.
     await until(async () => {
       const e = await hostPool.check(B_KEY)
-      return (e.activity ?? []).some((a) => a.workspaceId === otherB.id)
+      return (e.activity ?? []).some((a) => a.workspaceId === otherB.id && a.display === 'working')
     }, "the other workspace's hook on B")
     expect(displayUnderRoot(room.activityView.getState(), CHECKOUT)).toBe(before)
     expect(roomRowActivity(room.activityView.getState(), CHECKOUT)).toBe('idle')

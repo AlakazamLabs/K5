@@ -3,10 +3,12 @@
 // both daemons from this checkout's target/debug/k2-daemon).
 //
 // A is saved with its owner token (a legacy raw-token server). B is saved
-// with the Connect user `anna` and NO token, her password remembered. The
-// pool must keep the two apart: each answers its own boot-status and
-// instanceId, B signs in with exactly one real login POST, B's token works
-// on B and is refused by A, and a kick on B leaves A alone.
+// with a dedicated Connect user `anna-pool` (not the shared `anna`, because
+// this file kicks its user on B while sibling files run in parallel) and NO
+// token, password remembered. The pool must keep the two apart: each answers
+// its own boot-status and instanceId, B signs in with exactly one real login
+// POST, B's token works on B and is refused by A, and a kick on B leaves A
+// alone.
 
 import { describe, it, expect, beforeAll, vi } from 'vitest'
 
@@ -37,6 +39,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 import { createHostPool, type BootBody, type HostPool } from './host-pool'
 import { createLoginCoordinator } from './host-login-coord'
 import { loginToHost, useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
+import { seedMember } from '@/test-utils/two-daemons.global-setup'
 
 function env(name: string): string {
   const v = process.env[name]
@@ -48,6 +51,8 @@ const A_PORT = Number(env('K2_MS_A_PORT'))
 const B_PORT = Number(env('K2_MS_B_PORT'))
 const A_KEY = `127.0.0.1:${A_PORT}`
 const B_KEY = `127.0.0.1:${B_PORT}`
+const B_POOL_USER = 'anna-pool'
+const B_POOL_PASSWORD = env('K2_MS_B_PASSWORD')
 
 const A: ConnectHost = {
   id: 'id-a',
@@ -65,7 +70,7 @@ const B: ConnectHost = {
   hostname: '127.0.0.1',
   port: B_PORT,
   secure: false,
-  username: env('K2_MS_B_USER'),
+  username: B_POOL_USER,
   token: '',
   remember: true,
   lastConnectedAt: null,
@@ -74,7 +79,8 @@ const B: ConnectHost = {
 let pool: HostPool
 const loginPosts: string[] = []
 
-beforeAll(() => {
+beforeAll(async () => {
+  await seedMember({ port: B_PORT, owner: env('K2_MS_B_OWNER') }, B_POOL_USER, B_POOL_PASSWORD)
   useConnectHostStore.setState({ hosts: [A, B] })
   pool = createHostPool({
     hosts: () => useConnectHostStore.getState().hosts,
@@ -91,7 +97,7 @@ beforeAll(() => {
         return null
       }
     },
-    resolvePassword: async (hostId) => (hostId === 'id-b' ? env('K2_MS_B_PASSWORD') : null),
+    resolvePassword: async (hostId) => (hostId === 'id-b' ? B_POOL_PASSWORD : null),
     login: async (host, password) => {
       loginPosts.push(`${host.hostname}:${host.port}`)
       return loginToHost(host, password)
@@ -148,7 +154,7 @@ describe('the pool against two real daemons', () => {
     const kick = await fetch(`http://127.0.0.1:${B_PORT}/cli/presence/kick?token=${env('K2_MS_B_OWNER')}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: env('K2_MS_B_USER') }),
+      body: JSON.stringify({ username: B_POOL_USER }),
     })
     expect(kick.status).toBe(200)
     // The client's event socket would deliver this close code (the daemon

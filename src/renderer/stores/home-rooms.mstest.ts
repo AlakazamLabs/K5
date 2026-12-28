@@ -71,6 +71,7 @@ import { openHomeRow } from '@/lib/home-open'
 import { homeRooms } from '@/stores/home-rooms'
 import { DEFAULT_ROOM_TIER_CONFIG, roomTiers } from '@/lib/room-tiers'
 import { workspaceHandle } from '@/lib/home-address'
+import { isFixedTab } from '@/lib/pinned-tabs'
 import type { PinnedRoom } from '@/stores/room'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import type { HomeRow } from '@/stores/homes'
@@ -141,9 +142,9 @@ async function activeIds(port: number, owner: string): Promise<string[]> {
   return (await daemon<{ projectIds: string[] }>(port, owner, 'projects/active')).projectIds
 }
 
-/** The room's tabs from the layout (not the pinned Chat / Inbox tabs). */
+/** The room's user tabs from the layout (excluding fixed Chat / Inbox / feature tabs). */
 function userTabs(r: PinnedRoom): string[] {
-  return r.tabs.getState().tabs.filter((t) => !t.isSystemAgent).map((t) => t.id)
+  return r.tabs.getState().tabs.filter((t) => !isFixedTab(t)).map((t) => t.id)
 }
 
 function portOf(url: string): number {

@@ -93,6 +93,8 @@ import { daemonCliPost } from '@/lib/daemon-cli'
 import { RoomWriteRefusedError, scopeMayWrite } from '@/kessel/server-scope'
 import { LOCAL_ONLY_ACTIONS, roomMayRun } from '@/lib/local-only-actions'
 import { paneRoomMode, type PinnedRoom } from '@/stores/room'
+import { isFixedTab, type PinnableTab } from '@/lib/pinned-tabs'
+import { seedMember } from '@/test-utils/two-daemons.global-setup'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import type { HomeRow } from '@/stores/homes'
 import type { TerminalItemData } from '@/stores/tabs'
@@ -108,6 +110,8 @@ const B_PORT = Number(env('K2_MS_B_PORT'))
 const A_OWNER = env('K2_MS_A_OWNER')
 const B_OWNER = env('K2_MS_B_OWNER')
 const B_USER = env('K2_MS_B_USER')
+const B_PASSWORD = env('K2_MS_B_PASSWORD')
+const B_ADMIN_USER = 'ada-use'
 const B_KEY = `127.0.0.1:${B_PORT}`
 h.oldB.port = B_PORT
 
@@ -134,7 +138,7 @@ async function register(port: number, owner: string): Promise<ProjectWithWorkspa
   return p
 }
 
-interface StoredTab { id: string; isSystemAgent?: boolean }
+interface StoredTab extends PinnableTab { id: string }
 interface StoredLayout { tabs: StoredTab[]; splitCount?: number; extraGroups?: Array<{ tabs: StoredTab[] }> }
 
 function layoutJson(tabIds: string[]): string {
@@ -160,7 +164,7 @@ async function stored(port: number, owner: string, p: ProjectWithWorkspaces): Pr
 function storedUserTabs(json: string): string[][] {
   const l = JSON.parse(json) as StoredLayout
   const cols = [l.tabs, ...(l.extraGroups ?? []).map((g) => g.tabs)]
-  return cols.map((c) => c.filter((t) => !t.isSystemAgent).map((t) => t.id))
+  return cols.map((c) => c.filter((t) => !isFixedTab(t)).map((t) => t.id))
 }
 
 interface SessionRow { agentName: string; cwd: string }
@@ -170,7 +174,7 @@ async function sessionsOn(port: number, owner: string): Promise<SessionRow[]> {
 }
 
 function userTabs(r: PinnedRoom): string[] {
-  return r.tabs.getState().tabs.filter((t) => !t.isSystemAgent).map((t) => t.id)
+  return r.tabs.getState().tabs.filter((t) => !isFixedTab(t)).map((t) => t.id)
 }
 
 function portOf(url: string): number {
@@ -246,12 +250,14 @@ beforeAll(async () => {
     body: { projectId: projB.id, workspaceId: projB.workspaces[0].id, layoutJson: layoutJson(['tab-b1', 'tab-b2']) },
   })
 
+  // Opening a plain shell tab requires an Admin or Owner login on B.
+  await seedMember({ port: B_PORT, owner: B_OWNER }, B_ADMIN_USER, B_PASSWORD, 'admin')
   const bHost: ConnectHost = {
     id: 'id-b', label: 'B', hostname: '127.0.0.1', port: B_PORT, secure: false,
-    username: B_USER, token: '', remember: false, lastConnectedAt: null,
+    username: B_ADMIN_USER, token: '', remember: false, lastConnectedAt: null,
   }
-  const login = await loginToHost(bHost, env('K2_MS_B_PASSWORD'))
-  if (!login.ok) throw new Error(`login as ${B_USER} on B failed: ${login.reason}`)
+  const login = await loginToHost(bHost, B_PASSWORD)
+  if (!login.ok) throw new Error(`login as ${B_ADMIN_USER} on B failed: ${login.reason}`)
   useConnectHostStore.setState({ hosts: [{ ...bHost, token: login.token }], activeHost: 'local' } as never)
   useRemoteRoomsPreviewStore.setState({ enabled: true })
 
@@ -309,7 +315,22 @@ describe("B's room is usable on Home while the window is on A (Home M5)", () => 
     }
   })
 
-  it('typing into B’s terminal reaches B: a real spawn on B (not attach-only), claimer input as the Member', async () => {
+  it('typing into B’s terminal reaches B: Member shell spawn is refused, Admin spawns and types in claimer mode', async () => {
+    const memberLogin = await realFetch(`http://127.0.0.1:${B_PORT}/cli/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: B_USER, password: B_PASSWORD }),
+    })
+    if (!memberLogin.ok) throw new Error(`member login on B failed: ${memberLogin.status} ${await memberLogin.text()}`)
+    const memberToken = ((await memberLogin.json()) as { token: string }).token
+    const refused = await realFetch(`http://127.0.0.1:${B_PORT}/cli/sessions/v2/spawn?token=${encodeURIComponent(memberToken)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent_name: 'tab-member-shell', cwd: CHECKOUT, command: 'sh', args: [], cols: 80, rows: 24 }),
+    })
+    expect(refused.status).toBe(403)
+    expect((JSON.parse(await refused.text()) as { code?: string }).code).toBe('shell_tab_needs_admin')
+
     const tab = room.tabs.getState().tabs.find((t) => t.id === typedTabId)
     if (!tab) throw new Error('the new tab is gone')
     const item = [...tab.paneGroups.values()][0].items[0]
@@ -396,10 +417,15 @@ describe("B's room is usable on Home while the window is on A (Home M5)", () => 
     const mark = h.requests.length
     room.tabs.getState().addTab(CHECKOUT)
     const mine = userTabs(room)[userTabs(room).length - 1]
+    expect(mine).not.toBe('tab-theirs')
     room.tabs.getState().flushLayoutPersist()
     const merged = await untilStoredOnB((cols) => cols[0].includes(mine), 'the merged save on B')
     expect(merged.cols[0]).toContain('tab-theirs')
     expect(merged.cols[0]).toContain(mine)
+    await until(() => {
+      const s = h.requests.slice(mark).filter((r) => r.url.includes('/cli/workspace-layouts/save'))
+      return s.length >= 2 && s.every((r) => r.status !== null)
+    }, 'the conflict and merged save responses to settle')
     const saves = h.requests.slice(mark).filter((r) => r.url.includes('/cli/workspace-layouts/save'))
     expect(saves.map((s) => s.status)).toContain(409)
     expect(saves[saves.length - 1].status).toBe(200)

@@ -210,6 +210,8 @@ beforeAll(async () => {
   rowB = { address: `${handle}::${B_KEY}`, workspaceId: projB.id, label: projB.name }
   roomB = await openRow(rowB)
   await until(async () => ((await annaRowOnB())?.workspaces ?? []).includes(CHECKOUT_B), "B's roster to list anna")
+  // Wait for the room's async pinned-tab setup to settle so keep.tabs snapshots the steady strip.
+  await until(() => roomB.tabs.getState().tabs.some((t) => t.isSystemAgent), "B's pinned tabs to settle")
 }, 60_000)
 
 afterAll(async () => {

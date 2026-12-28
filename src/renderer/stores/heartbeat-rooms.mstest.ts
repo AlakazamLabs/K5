@@ -77,11 +77,20 @@ const B_KEY = `127.0.0.1:${B_PORT}`
 // The same checkout path on both servers: only the server tells them apart.
 const CHECKOUT = mkdtempSync(join(tmpdir(), 'k2-ms-hb-room-'))
 
-async function daemon<T>(port: number, owner: string, route: string, init?: { body?: unknown; query?: Record<string, string> }): Promise<T> {
+async function daemon<T>(
+  port: number,
+  owner: string,
+  route: string,
+  init?: { method?: string; body?: unknown; query?: Record<string, string> },
+): Promise<T> {
   const q = new URLSearchParams({ ...(init?.query ?? {}), token: owner })
-  const res = await realFetch(`http://127.0.0.1:${port}/cli/${route}?${q}`, init?.body === undefined
-    ? undefined
-    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(init.body) })
+  const reqInit: RequestInit | undefined =
+    init?.body !== undefined
+      ? { method: init.method ?? 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(init.body) }
+      : init?.method
+        ? { method: init.method }
+        : undefined
+  const res = await realFetch(`http://127.0.0.1:${port}/cli/${route}?${q}`, reqInit)
   const text = await res.text()
   if (!res.ok) throw new Error(`${route} on ${port}: ${res.status} ${text}`)
   return JSON.parse(text) as T
@@ -99,6 +108,7 @@ async function register(port: number, owner: string): Promise<ProjectWithWorkspa
 
 async function addHeartbeat(port: number, owner: string, name: string, everySeconds: number): Promise<void> {
   await daemon(port, owner, 'heartbeat/add', {
+    method: 'POST',
     query: {
       project: CHECKOUT,
       name,
