@@ -16,8 +16,9 @@ use serde_json::{json, Value};
 use crate::support::app_fixture::*;
 use k2_core::activity::Display;
 
-/// The longest wait for a program or a message.
-const PATIENCE: Duration = Duration::from_secs(60);
+/// The longest wait for a program or a message. A question the server only
+/// sees on the screen waits a minute for whoever typed right before it.
+const PATIENCE: Duration = Duration::from_secs(100);
 
 struct Model(Child);
 
@@ -90,7 +91,8 @@ async fn screen(port: u16, sid: &str) -> String {
 }
 
 /// `steps`: what the model is told to do; the key that says yes to each.
-async fn rings(tool: &str, var: &str, steps: &[(&str, &str)]) {
+/// `hooks`: the server's own stand in the program's settings.
+async fn rings(tool: &str, var: &str, hooks: bool, steps: &[(&str, &str)]) {
     let program = std::env::var(var).unwrap_or_else(|_| panic!("{var} must name the program for this test"));
     let env = setup(&[(k2_core::terminal::agent_spawn_guard::ALLOW_REAL_ENV, "1")]);
     let d = k2_daemon::test_harness::start(OWNER).await;
@@ -128,14 +130,16 @@ async fn rings(tool: &str, var: &str, steps: &[(&str, &str)]) {
     until("the scripted model", PATIENCE, || script.exists()).await.expect("a model");
     // The server's own hooks beside the program's settings, as its start puts
     // them there.
-    let hooks = k2_core::agent_hooks::install::run(&k2_core::agent_hooks::install::InstallRequest {
-        home: env.path(),
-        daemon_version: env!("CARGO_PKG_VERSION"),
-        claude_version: Some("2.1.358".into()),
-        agy_version: None,
-        remove: false,
-    });
-    eprintln!("BELL {tool}: hooks {hooks:?}");
+    if hooks {
+        let report = k2_core::agent_hooks::install::run(&k2_core::agent_hooks::install::InstallRequest {
+            home: env.path(),
+            daemon_version: env!("CARGO_PKG_VERSION"),
+            claude_version: Some("2.1.358".into()),
+            agy_version: None,
+            remove: false,
+        });
+        eprintln!("BELL {tool}: hooks {report:?}");
+    }
     let sid = spawn(d.port, &bee, &script, vec![]).await;
     tokio::time::sleep(Duration::from_secs(12)).await;
 
@@ -192,23 +196,30 @@ async fn rings(tool: &str, var: &str, steps: &[(&str, &str)]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "the real Claude Code program: scripts/ci/admin-agent-real-clis-run.sh"]
 async fn claude_rings_and_is_answered() {
-    rings("claude", "K2_TEST_REAL_CLAUDE", &[("cmd", "1"), ("ask", "1"), ("work", ""), ("cmd", "1")]).await;
+    rings("claude", "K2_TEST_REAL_CLAUDE", true, &[("cmd", "1"), ("ask", "1"), ("work", ""), ("cmd", "1")]).await;
+}
+
+/// With its hooks gone, Claude's question is still seen on its screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "the real Claude Code program: scripts/ci/admin-agent-real-clis-run.sh"]
+async fn claude_without_its_hooks_rings_and_is_answered() {
+    rings("claude", "K2_TEST_REAL_CLAUDE", false, &[("cmd", "1")]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "the real Codex program: scripts/ci/admin-agent-real-clis-run.sh"]
 async fn codex_rings_and_is_answered() {
-    rings("codex", "K2_TEST_REAL_CODEX", &[("cmd", "enter"), ("cmd", "enter"), ("work", ""), ("cmd", "enter")]).await;
+    rings("codex", "K2_TEST_REAL_CODEX", true, &[("cmd", "enter"), ("cmd", "enter"), ("work", ""), ("cmd", "enter")]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "the real Gemini program: scripts/ci/admin-agent-real-clis-run.sh"]
 async fn gemini_rings_and_is_answered() {
-    rings("gemini", "K2_TEST_REAL_GEMINI", &[("cmd", "enter"), ("ask", "enter"), ("work", ""), ("cmd", "enter")]).await;
+    rings("gemini", "K2_TEST_REAL_GEMINI", true, &[("cmd", "enter"), ("ask", "enter"), ("work", ""), ("cmd", "enter")]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "the real Grok program: scripts/ci/admin-agent-real-clis-run.sh"]
 async fn grok_rings_and_is_answered() {
-    rings("grok", "K2_TEST_REAL_GROK", &[("cmd", "enter"), ("ask", "enter"), ("work", ""), ("cmd", "enter")]).await;
+    rings("grok", "K2_TEST_REAL_GROK", true, &[("cmd", "enter"), ("ask", "enter"), ("work", ""), ("cmd", "enter")]).await;
 }
