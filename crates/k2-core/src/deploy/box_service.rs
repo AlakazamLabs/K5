@@ -399,11 +399,18 @@ fn request_inner(conn: &Connection, app: &str, wants: &[Want], ask: &Ask<'_>, no
     if new.is_empty() {
         // Already pending (or allowed): point at the caller's own request.
         // Somebody else's is not the caller's to have, or to approve.
-        let Some(waits) = wants.iter().find(|w| !allowed.contains(&w.name)) else { return Ok((None, allowed)) };
-        return match reqs::pending_by(conn, app, KIND_BOX_SERVICE, ask.by, now).map_err(|e| e.to_string())? {
-            Some(own) => Ok((Some(own), allowed)),
-            None => Err(format!("{} waits for the owner already: somebody else asked for it", waits.name)),
-        };
+        if wants.iter().all(|w| allowed.contains(&w.name)) {
+            return Ok((None, allowed));
+        }
+        let own = reqs::pending_by(conn, app, KIND_BOX_SERVICE, ask.by, now).map_err(|e| e.to_string())?;
+        for w in wants.iter().filter(|w| !allowed.contains(&w.name)) {
+            let row = get(conn, app, &w.name).map_err(|e| e.to_string())?;
+            let holds = row.and_then(|r| r.request_id);
+            if holds.is_none() || holds.as_deref() != own.as_ref().map(|o| o.id.as_str()) {
+                return Err(format!("{} waits for the owner already: somebody else asked for it", w.name));
+            }
+        }
+        return Ok((own, allowed));
     }
     let open = reqs::pending_by(conn, app, KIND_BOX_SERVICE, ask.by, now).map_err(|e| e.to_string())?;
     let w = match open {

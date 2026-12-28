@@ -402,7 +402,9 @@ pub(crate) fn shown_of_doc(doc: &OverlayDoc) -> Option<String> {
     if let Some(c) = &doc.choice {
         return Some(match &c.action {
             Some(a) if a.id == k2_core::permission::CARD_ACTION_PERMISSION || a.id == k2_core::permission::CARD_ACTION_BATCH => {
-                shown_permission_card(doc).unwrap_or_else(|| shown_k2_card(c, a))
+                // A copy that lists other items than wait now shows nothing
+                // that can be answered.
+                shown_permission_card(doc).ok()?.unwrap_or_else(|| shown_k2_card(c, a))
             }
             Some(a) => shown_k2_card(c, a),
             None => shown_choice(c),
@@ -418,15 +420,14 @@ pub(crate) fn shown_of_doc(doc: &OverlayDoc) -> Option<String> {
 }
 
 /// A permission card's shown hash: the stored requests on it, in order
-/// (one for a single card, every item for a batch).
-fn shown_permission_card(doc: &OverlayDoc) -> Option<String> {
+/// (one for a single card, every item for a batch). `Err`: as [`shown_batch`].
+fn shown_permission_card(doc: &OverlayDoc) -> Result<Option<String>, ()> {
     // A shared card's is for the items this copy lists.
     let batch = doc.choice.as_ref().and_then(|c| c.action.as_ref()).filter(|a| a.id == k2_core::permission::CARD_ACTION_BATCH);
     if let Some(view) = batch.and_then(|a| a.view.clone()).and_then(|v| serde_json::from_value::<k2_core::permission::card::BatchView>(v).ok()) {
-        return shown_batch(&doc.id, view.items.iter().map(|i| i.request_id.as_str())).ok().flatten();
+        return shown_batch(&doc.id, view.items.iter().map(|i| i.request_id.as_str()));
     }
-    let reqs = crate::permission::store::for_card_any(&doc.id).ok()?;
-    shown_permission_reqs(&reqs)
+    Ok(crate::permission::store::for_card_any(&doc.id).ok().and_then(|reqs| shown_permission_reqs(&reqs)))
 }
 
 /// The shown hash of a shared card that lists `items` (request ids, in

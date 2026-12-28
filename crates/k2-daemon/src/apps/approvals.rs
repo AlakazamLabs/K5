@@ -184,7 +184,7 @@ pub(crate) fn held_note(who: &Who, r: &reqs::AppRequest) -> J {
         r.id
     );
     let card = match who {
-        Who::Agent { project_id, .. } if super::held_cards::too_many_replaced(project_id, r) => json!({
+        Who::Agent { project_id, .. } if open_card_for(r).is_none() && super::held_cards::too_many_replaced(project_id, r) => json!({
             "raised": false,
             "where": format!("no new card went up: this agent changed what it asks for too often in the last hour; the request waits in {approvals}"),
         }),

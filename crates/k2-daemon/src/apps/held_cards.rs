@@ -182,7 +182,7 @@ pub(crate) fn present_for(r: &reqs::AppRequest) -> J {
     let detail = match r.body.get("route").and_then(J::as_str) {
         Some(super::agent_grants::COPY_HOST_APPLY) => r.diff.pointer("/lines/0").and_then(J::as_str).unwrap_or(&r.summary),
         // Every host by name, also for a request filed by an older version.
-        _ if r.kind == reqs::KIND_EGRESS => hosts.as_str(),
+        _ if r.kind == reqs::KIND_EGRESS && !r.hosts().is_empty() => hosts.as_str(),
         _ => r.summary.as_str(),
     };
     let stop = if detail.contains(k2_core::deploy::box_service::CHAT_REACH_AUDIO) { "." } else { "" };
