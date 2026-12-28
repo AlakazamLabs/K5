@@ -132,6 +132,15 @@ fn only_folders_written_in_the_full_one_are_looked_at() {
     assert_eq!(names(Path::new("/srv/nobody"), &rows), ["Unknown"], "the own workspace isn't known");
 }
 
+/// Where `/tmp` leads into `/var`, a folder in it is said to be in `/tmp`.
+#[test]
+fn the_nearest_system_folder_is_named() {
+    let places = || [("/var", "/var"), ("/opt", "/opt"), ("/tmp", "/var/scratch/tmp")].into_iter().map(|(p, real)| (p, PathBuf::from(real)));
+    for (dir, want) in [("/var/scratch/tmp/a/b", Some(("/tmp", "a/b"))), ("/var/scratch/tmp", Some(("/tmp", ""))), ("/var/scratch/x", Some(("/var", "scratch/x"))), ("/srv/x", None)] {
+        assert_eq!(refusal::nearest_of(Path::new(dir), places()), want.map(|(p, rest)| (p, Path::new(rest))), "{dir}");
+    }
+}
+
 /// Outside the shared system folders nobody reads a path, the log's readers
 /// neither: only the home by that name, and a system folder's own.
 #[test]

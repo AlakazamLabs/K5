@@ -56,7 +56,13 @@ fn fullest(view: &FenceView) -> Option<(PathBuf, usize)> {
 /// The one of [`SHARED_SYSTEM_RO`] that `dir` (resolved) is or lies in, as
 /// written, and the rest of the way.
 fn system_folder(dir: &Path) -> Option<(&'static str, &Path)> {
-    SHARED_SYSTEM_RO.iter().find_map(|p| Some((*p, dir.strip_prefix(canon(Path::new(p))).ok()?)))
+    nearest_of(dir, SHARED_SYSTEM_RO.iter().map(|p| (*p, canon(Path::new(p)))))
+}
+
+/// The nearest of `places` (as written, and where it really is) that holds
+/// `dir`: `/tmp` can lead into `/var`, and is then the one people know.
+pub(super) fn nearest_of(dir: &Path, places: impl Iterator<Item = (&'static str, PathBuf)>) -> Option<(&'static str, &Path)> {
+    places.filter_map(|(p, real)| Some((p, dir.strip_prefix(real).ok()?))).min_by_key(|(_, rest)| rest.components().count())
 }
 
 /// Why `dir` is listed: `own` are the home, K5's folder and its secrets
