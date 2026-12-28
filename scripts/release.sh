@@ -976,6 +976,9 @@ k2_release_restore_leftovers() {
 # A commit object for the release commit without touching HEAD or the
 # real index: HEAD's tree plus the working-tree copies of
 # RELEASE_COMMIT_FILES. The shadow compute builds use it.
+# After Step 8.9 HEAD is the release commit, with these files in it: then it is
+# HEAD itself (the signer takes the tagged commit, or a child of the approved
+# base; a child of the tagged commit is neither).
 k2_release_preview_commit() {
     local tmpd tree
     tmpd="$(mktemp -d -t k2-release-preview)"
@@ -983,6 +986,10 @@ k2_release_preview_commit() {
     GIT_INDEX_FILE="$tmpd/index" git add -- "${RELEASE_COMMIT_FILES[@]}"
     tree="$(GIT_INDEX_FILE="$tmpd/index" git write-tree)"
     rm -rf "$tmpd"
+    if [ "$(git log -1 --format=%s HEAD)" = "chore(release): ${TAG}" ] && [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+        git rev-parse HEAD
+        return 0
+    fi
     git commit-tree "$tree" -p HEAD -m "release preview ${TAG} (pre-tag builds only; never pushed to main)"
 }
 
@@ -1613,8 +1620,19 @@ k2_shadow_start() {
         k2_compute_problem "could not make the release preview commit; no compute builds"
         return 0
     fi
-    K2_SHADOW_COMMIT="$commit"
     K2_SHADOW_STATE="${K2_RELEASE_AUDIT_DIR:-$HOME/k2-release-audit}/${VERSION}/compute"
+    # The jobs an earlier run of this version has fetched and checked for the
+    # same tree, under the same approval, are kept.
+    K2CR_REUSE_SINCE=""
+    if ! k2dry_on && ! k2_ci_client && [ "$K2_LINUX_BUILDS" = compute ] && [ -n "${K2_SIGN_BASE:-}" ]; then
+        K2CR_REUSE_SINCE="$(k2u_k2sign status "$VERSION" | k2sa_session_approved_epoch)" || K2CR_REUSE_SINCE=""
+        if [ -n "$K2CR_REUSE_SINCE" ]; then
+            commit="$(k2cr_reuse_commit "$K2_SHADOW_STATE" "$commit" "$K2_SIGN_BASE")"
+        else
+            echo "  no signing session with a time: every Linux job is built again."
+        fi
+    fi
+    K2_SHADOW_COMMIT="$commit"
     if ! k2cr_init "$VERSION" "$commit" "$K2_SHADOW_STATE" "$PROJECT_DIR/target/compute-dist/${VERSION}"; then
         local failed="$K2_SHADOW_STATE"
         K2_SHADOW_STATE=""

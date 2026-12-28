@@ -92,6 +92,16 @@ k2sa_challenge_field() {
     python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get(sys.argv[2]); print("" if v is None else "".join(c for c in str(v) if c.isprintable()))' "$1" "$2"
 }
 
+# k2sa_session_approved_epoch < status JSON: when the version's session was
+# approved, in epoch seconds; empty without a session.
+k2sa_session_approved_epoch() {
+    python3 -I -c '
+import datetime, json, sys
+s = json.load(sys.stdin).get("session") or {}
+if s.get("approved"):
+    print(int(datetime.datetime.fromisoformat(s["approved"].replace("Z", "+00:00")).timestamp()))'
+}
+
 # JSON field from a k2sign status document on stdin.
 k2sa_status_field() {
     python3 -I -c '

@@ -198,6 +198,7 @@ print(json.dumps({"job": os.path.basename(d)[:8], "verified": t != "unverified",
     "src": {"commit": os.environ["STUB_COMMIT"], "tree": "0" * 40 if t == "tree" else os.environ["STUB_TREE"],
             "dirty_sha256": "d" * 64 if t == "dirty" else None},
     "state": "done", "exit": {"code": 0, "signal": None}, "tools": {"rust": "1.99.1"},
+    "started_at": int(os.environ.get("STUB_STARTED", "0")), "ended_at": int(os.environ.get("STUB_ENDED", "0")),
     "artifacts": arts}}))
 PY
         ;;
@@ -1074,6 +1075,70 @@ roll roll-reinit '
     k2cr_init "$VERSION" "$COMMIT" "$tmp/roll-reinit" "$tmp/roll-reinit-files"
     echo "MARKERS=$(find "$K2CR_STATE" -name "rolling.*" | wc -l | tr -d " ")"'
 grep -qx "MARKERS=0" "$tmp/roll-reinit.out" && pass "a new k2cr_init on the same state dir drops the last run's markers" || fail "roll-reinit" "$(cat "$tmp/roll-reinit.out")"
+echo "a resumed release keeps the builds it has:"
+NOW="$(date +%s)"
+# keep <name> <what happens between the runs> [env…]: a first run whose L1, L3
+# and V1 were built, fetched and checked, then a second one for the commit
+# K2CR_REUSE_SINCE lets it keep; prints its job ids and what it submitted.
+keep() {
+    local name="$1" between="$2"; shift 2
+    # Before roll: its background workers take their environment at the start.
+    export STUB_STARTED=$((NOW - 3000)) STUB_ENDED=$((NOW - 1000)) BETWEEN="$between"
+    [ $# = 0 ] || export "$@"
+    roll "$name" '
+    end L1; end L3; end V1; until_done L1; until_done L3; until_done V1
+    before="$(job_of L1) $(job_of L3) $(job_of V1)"; n0="$(grep -c "^k2 compute run" "$STUB_CALLS")"
+    k2cr_cancel_open 2>/dev/null
+    K2CR_REUSE_SINCE=$((NOW - 9000))
+    eval "$BETWEEN"
+    k2cr_init "$VERSION" "$COMMIT" "$tmp/'"$name"'" "$tmp/'"$name"'-files"
+    k2cr_submit_release_set > "$tmp/'"$name"'.submit2" 2>&1
+    echo "SENT=$(($(grep -c "^k2 compute run" "$STUB_CALLS") - n0))"
+    [ "$before" = "$(job_of L1) $(job_of L3) $(job_of V1)" ] && echo "SAME JOBS"
+    k2cr_rolling_start > /dev/null 2>&1; for l in L1 L3 V1; do end $l; until_done $l; done
+    rc=0; k2cr_collect > "$tmp/'"$name"'.collect" 2>&1 || rc=$?; echo "COLLECT=$rc"'
+    unset STUB_STARTED STUB_ENDED BETWEEN K2_COMPUTE_REUSE_MAX_HOURS
+}
+sent() { sed -n 's/^SENT=//p' "$tmp/$1.out"; }
+kept_is() { # <name> <sent> <text>
+    if [ "$(sent "$1")" = "$2" ] && grep -qx "COLLECT=0" "$tmp/$1.out"; then pass "$3"; else fail "$1" "$(cat "$tmp/$1.out" "$tmp/$1.submit2" "$tmp/$1.collect")"; fi
+}
+export NOW
+keep keep-all ''
+kept_is keep-all 0 "the same commit, everything fetched and checked: nothing is submitted, and collect still verifies all three"
+grep -qx "SAME JOBS" "$tmp/keep-all.out" && [ "$(grep -c "not built again" "$tmp/keep-all.submit2")" = 3 ] && [ "$(fetches keep-all L1)" = 1 ] && pass "the same job ids, said, and nothing fetched twice" || fail "keep-all ids" "$(cat "$tmp/keep-all.out")"
+grep -q 'identical in both builds' "$tmp/keep-all.collect" && grep -q 'two nodes' "$tmp/keep-all.collect" && pass "two nodes and identical files are still checked" || fail "keep-all dual" "$(cat "$tmp/keep-all.collect")"
+keep keep-off 'unset K2CR_REUSE_SINCE'
+kept_is keep-off 3 "no approval time: all three again"
+keep keep-switch 'export K2_COMPUTE_REUSE=0'
+kept_is keep-switch 3 "K2_COMPUTE_REUSE=0: all three again"
+keep keep-before 'K2CR_REUSE_SINCE=$((NOW - 2999))'
+kept_is keep-before 3 "a job that started before the approval: built again (the signer would refuse it)"
+keep keep-old '' STUB_ENDED=$((NOW - 7300)) STUB_STARTED=$((NOW - 7400)) K2_COMPUTE_REUSE_MAX_HOURS=2
+kept_is keep-old 3 "a job that ended too long ago: built again"
+keep keep-touched 'f="$(ls "$K2CR_FILES"/L3/dist/*.deb)"; printf X | dd of="$f" bs=1 seek=30 conv=notrunc 2>/dev/null'
+kept_is keep-touched 1 "one byte of a kept file changed, same size: that job alone is built again"
+keep keep-args 'export K2_COMPUTE_BINS_MEM=30G'
+kept_is keep-args 2 "other submit arguments: the jobs they belong to are built again"
+keep keep-failed 'echo 1 > "$K2CR_STATE/V1/rolling.check.rc"'
+kept_is keep-failed 1 "a job whose check failed is built again"
+keep keep-other 'git -c user.email=t@t -c user.name=t commit -q --allow-empty -m other; COMMIT="$(git rev-parse HEAD)"; export STUB_COMMIT="$COMMIT"'
+kept_is keep-other 3 "another commit: all three again"
+git -C "$repo" reset -q --hard "$COMMIT"
+# Which commit a resumed run builds at.
+reuse() { (cd "$repo"; source "$ROOT/scripts/lib/compute-release.sh"; k2cr_reuse_commit "$@"); }
+mkdir -p "$tmp/rs"
+gc() { git -C "$repo" -c user.email=t@t -c user.name=t commit-tree "$@" < /dev/null; }
+old="$(gc "$TREE" -p "$COMMIT" -m one)" new="$(gc "$TREE" -p "$COMMIT" -m two)" far="$(gc "$TREE" -p "$old" -m three)"
+echo "commit  $old" > "$tmp/rs/summary.txt"
+[ "$(reuse "$tmp/rs" "$new" "$COMMIT")" = "$old" ] && pass "the earlier run's commit: the same tree, a child of the approved base" || fail "reuse old" ""
+[ "$(reuse "$tmp/rs" "$new" "$new")" = "$new" ] && pass "another approved base: this run's own commit" || fail "reuse base" ""
+echo "commit  $far" > "$tmp/rs/summary.txt"
+[ "$(reuse "$tmp/rs" "$new" "$COMMIT")" = "$new" ] && pass "a commit that is no child of the approved base is never taken" || fail "reuse far" ""
+echo "commit  $(gc "$(printf '' | git -C "$repo" mktree)" -p "$COMMIT" -m empty)" > "$tmp/rs/summary.txt"
+[ "$(reuse "$tmp/rs" "$new" "$COMMIT")" = "$new" ] && pass "another tree is never taken" || fail "reuse tree" ""
+[ "$(reuse "$tmp/none" "$new" "$COMMIT")" = "$new" ] && pass "no earlier run: this run's own commit" || fail "reuse none" ""
+
 export K2_COMPUTE_ROLLING_FETCH=0
 roll roll-off 'echo "PIDS=[$K2CR_ROLLING_PIDS]"; end L1; end L3; end V1; rc=0; k2cr_collect > "$tmp/roll-off.collect" 2>&1 || rc=$?; echo "COLLECT=$rc"'
 unset K2_COMPUTE_ROLLING_FETCH

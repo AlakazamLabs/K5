@@ -391,6 +391,29 @@ python3 -c '
 import sys; s=open(sys.argv[1]).read(); assert "if k2_compute_on; then\n        k2cr_cancel_open || true" in s' "$REL" \
     && pass "an aborted compute or shadow release cancels its uncollected jobs" || fail "cancel on exit" "exit trap"
 
+echo "the commit the Linux builds are made at:"
+sed -n '/^k2_release_preview_commit() {/,/^}/p' "$REL" > "$tmp/preview.sh"
+sed -n '/^k2_shadow_start() {/,/^}/p' "$REL" > "$tmp/start.sh"
+pr="$tmp/preview"; mkdir -p "$pr"; git -C "$pr" init -q; git -C "$pr" config user.name t; git -C "$pr" config user.email t@t
+echo 1 > "$pr/v"; git -C "$pr" add v; git -C "$pr" commit -qm base; pb="$(git -C "$pr" rev-parse HEAD)"
+preview() { (cd "$pr"; TAG=v2; RELEASE_COMMIT_FILES=(v); mktemp() { command mktemp -d; }; source "$tmp/preview.sh"; k2_release_preview_commit); }
+echo 2 > "$pr/v"; p1="$(preview)"
+[ "$(git -C "$pr" show -s --format=%P "$p1")" = "$pb" ] && [ "$(git -C "$pr" show "$p1:v")" = 2 ] && [ "$(git -C "$pr" rev-parse HEAD)" = "$pb" ] \
+    && pass "before the release commit: a child of HEAD with the bump, HEAD unmoved" || fail "preview before" "$p1"
+git -C "$pr" commit -qam "chore(release): v2"
+[ "$(preview)" = "$(git -C "$pr" rev-parse HEAD)" ] && pass "after it: the release commit itself, which the signer takes" || fail "preview after" "$(preview)"
+echo 3 > "$pr/v"
+[ "$(preview)" != "$(git -C "$pr" rev-parse HEAD)" ] && pass "after it, with something changed since: not the release commit" || fail "preview changed" ""
+python3 -I - "$tmp/start.sh" <<'PY' && pass "k2_shadow_start: the earlier commit is chosen before the state is set up, only for compute, never in a rehearsal" || fail "reuse wiring" "see above"
+import sys
+s = open(sys.argv[1]).read()
+i = s.index("K2CR_REUSE_SINCE=\"\"\n    if ! k2dry_on && ! k2_ci_client && [ \"$K2_LINUX_BUILDS\" = compute ]")
+assert i < s.index("k2sa_session_approved_epoch") < s.index("k2cr_reuse_commit") < s.index("k2cr_init "), s
+PY
+source_epoch="$(bash -c 'source "$1/scripts/lib/sign-approve.sh"; k2sa_session_approved_epoch' _ "$ROOT" <<<'{"session": {"approved": "2026-12-28T00:00:10Z"}}')"
+[ "$source_epoch" = 1798416010 ] && [ -z "$(bash -c 'source "$1/scripts/lib/sign-approve.sh"; k2sa_session_approved_epoch' _ "$ROOT" <<<'{"session": null}')" ] \
+    && pass "the approval's time, read from the signer's status; empty without a session" || fail "approved epoch" "$source_epoch"
+
 echo "GitHub workflows follow the variable:"
 python3 - "$ROOT/.github/workflows/daemon-binaries.yml" <<'PY' && pass "daemon-binaries: compute-all tag push → no build job; compute → aarch64 only; otherwise and on dispatch → both" || fail "daemon-binaries matrix" "see the include expression"
 import json, re, sys

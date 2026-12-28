@@ -182,12 +182,19 @@ k2cr_init() {
     mkdir -p "$K2CR_STATE" "$K2CR_FILES" || return 1
     K2CR_STATE="$(cd "$K2CR_STATE" && pwd)"
     K2CR_FILES="$(cd "$K2CR_FILES" && pwd)"
-    : > "$K2CR_STATE/jobs.tsv"
-    # A rolling fetch's markers from an earlier run of this version (a
-    # K2_RELEASE_RESUME run reuses the state dir) never count for this one.
     k2cr_rolling_kill
     K2CR_ROLLING_LABELS=""
-    rm -f "$K2CR_STATE"/*/rolling.* "$K2CR_STATE/rolling.used"
+    rm -f "$K2CR_STATE/rolling.used"
+    if [ -n "${K2CR_REUSE_SINCE:-}" ] && [ "$(_k2cr_state_commit "$K2CR_STATE")" = "$K2CR_COMMIT" ]; then
+        # An earlier run's jobs for this very commit: k2cr_submit keeps the
+        # ones that ended well (_k2cr_kept).
+        if [ -s "$K2CR_STATE/jobs.tsv" ]; then cat "$K2CR_STATE/jobs.tsv" >> "$K2CR_STATE/jobs.prev.tsv" || return 1; fi
+    else
+        # A rolling fetch's markers from an earlier run of this version (a
+        # K2_RELEASE_RESUME run reuses the state dir) never count for this one.
+        rm -f "$K2CR_STATE"/*/rolling.* "$K2CR_STATE"/*/submit.sha256 "$K2CR_STATE/jobs.prev.tsv"
+    fi
+    : > "$K2CR_STATE/jobs.tsv"
     {
         echo "version $K2CR_VERSION"
         echo "commit  $K2CR_COMMIT"
@@ -221,6 +228,64 @@ k2cr_arm_verify_node() {
 # Detached, --tier ci, at exactly K2CR_COMMIT, keeping dist/* (the node's
 # walker matches no file with a trailing `**`). Appends
 # "label<TAB>job<TAB>node<TAB>kind<TAB>arch<TAB>argv-json" to jobs.tsv.
+# ── A resumed release keeps the Linux builds it has ──
+# The same tree gives the same files, so a job an earlier run of this version
+# fetched and checked is not built again (five jobs, about 50 minutes).
+# release.sh sets K2CR_REUSE_SINCE (the signing session's approval, epoch
+# seconds) and takes the earlier run's commit when k2cr_reuse_commit allows
+# it: the signer binds every receipt of a release to one commit, whose parent
+# is the approved base. K2_COMPUTE_REUSE=0: everything is built again.
+
+# _k2cr_state_commit <state-dir>: the commit its last run built.
+_k2cr_state_commit() { awk '$1 == "commit" { print $2; exit }' "$1/summary.txt" 2>/dev/null || true; }
+
+# k2cr_reuse_commit <state-dir> <this run's commit> <approved base>: the commit
+# to build at. The earlier run's when it is here, has exactly this run's tree
+# and is the approved base's child (or the release commit itself); else
+# this run's own.
+k2cr_reuse_commit() {
+    local old
+    old="$(_k2cr_state_commit "$1")"
+    if [[ "$old" =~ ^[0-9a-f]{40}$ ]] && [ "$old" != "$2" ] && git cat-file -e "$old^{commit}" 2>/dev/null \
+        && [ "$(git rev-parse "$old^{tree}")" = "$(git rev-parse "$2^{tree}")" ] \
+        && { [ "$(git show -s --format=%P "$old")" = "$3" ] || [ "$old" = "$(git rev-parse HEAD)" ]; }; then
+        printf '%s\n' "$old"
+    else
+        printf '%s\n' "$2"
+    fi
+}
+
+# _k2cr_kept <label> <node> <kind> <arch> <argv-json> <sha256 of the submit>:
+# the earlier run's job id, when that job was submitted with exactly these
+# arguments, fetched, checked with exactly the check of now, every
+# fetched file still has its sha256, and its receipt is one the signer will
+# take at Step 10.5: started after the approval, and ended at most
+# K2_COMPUTE_REUSE_MAX_HOURS (16) hours ago, well inside the signer's 24.
+_k2cr_kept() {
+    local label="$1" d="$K2CR_STATE/$1" job labels="$K2CR_ROLLING_LABELS"
+    [ "${K2_COMPUTE_REUSE:-1}" = 1 ] && [ -n "${K2CR_REUSE_SINCE:-}" ] && [ -s "$K2CR_STATE/jobs.prev.tsv" ] || return 1
+    [ "$(cat "$d/submit.sha256" 2>/dev/null)" = "$6" ] || return 1
+    job="$(awk -F'\t' -v l="$label" -v n="$2" -v k="$3" -v a="$4" '$1 == l && $3 == n && $4 == k && $5 == a { j = $2 } END { print j }' "$K2CR_STATE/jobs.prev.tsv")"
+    [ -n "$job" ] || return 1
+    K2CR_ROLLING_LABELS="$labels $label"
+    if _k2cr_rolling_ready "$label" "$job" "$2" "$3" "$4" "$5" && _k2cr_fetched_files_ok "$d/fetch.json" 2>/dev/null \
+        && python3 -I - "$d/receipt.json" "$K2CR_REUSE_SINCE" "${K2_COMPUTE_REUSE_MAX_HOURS:-16}" <<'PY'
+import json, sys, time
+try:
+    r = json.load(open(sys.argv[1])).get("receipt") or {}
+    ok = r["started_at"] >= int(sys.argv[2]) and r["ended_at"] >= time.time() - int(sys.argv[3]) * 3600
+except Exception:
+    ok = False
+sys.exit(0 if ok else 1)
+PY
+    then
+        printf '%s\n' "$job" > "$d/kept"
+        return 0
+    fi
+    K2CR_ROLLING_LABELS="$labels"
+    return 1
+}
+
 k2cr_submit() {
     local label="$1" node="$2" kind="$3" arch="$4" needs="$5"
     shift 5
@@ -314,11 +379,21 @@ k2cr_submit() {
             echo "  $label: built without the partner zone list (no VITE_K2_SERVED_ZONES; shadow and by-hand runs only)" | tee -a "$K2CR_STATE/summary.txt"
         fi
     fi
-    local out job argv_json
+    local out job argv_json sha
+    argv_json="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@")"
+    sha="$(python3 -I -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(sys.argv[1:]).encode()).hexdigest())' "${args[@]}" -- "$@")" || return 1
+    if _k2cr_kept "$label" "$node" "$kind" "$arch" "$argv_json" "$sha"; then
+        job="$(cat "$K2CR_STATE/$label/kept")"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$job" "$node" "$kind" "$arch" "$argv_json" >> "$K2CR_STATE/jobs.tsv"
+        echo "  $label: job ${job:0:8} of the earlier run built this very commit, and its files are here and checked: not built again" | tee -a "$K2CR_STATE/summary.txt"
+        return 0
+    fi
+    mkdir -p "$K2CR_STATE/$label" && rm -f "$K2CR_STATE/$label/submit.sha256" || return 1
     out="$(k2cr_k2 "${args[@]}" -- "$@")" || { echo "  ✗ $label: submit to $node failed" >&2; return 1; }
     job="$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["job"])')" \
         || { echo "  ✗ $label: no job id in: $out" >&2; return 1; }
-    argv_json="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@")"
+    # Not with values in the arguments (a by-hand run): no hash of a secret on disk.
+    [ "${K2_COMPUTE_OAUTH:-secret}" = env ] || printf '%s\n' "$sha" > "$K2CR_STATE/$label/submit.sha256"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$job" "$node" "$kind" "$arch" "$argv_json" >> "$K2CR_STATE/jobs.tsv"
     echo "  $label → job ${job:0:8} on $node ($kind $arch)"
 }
@@ -871,6 +946,13 @@ k2cr_collect() {
             *) _k2cr_check_job "$label" "$job" "$node" "$kind" "$arch" "$argv_json" || vrc=$? ;;
         esac
         if [ "$vrc" = 0 ]; then
+            case "$ready" in
+                *" $label "*) ;;
+                *)  # As a rolling worker leaves it, for a resumed run (_k2cr_kept).
+                    _k2cr_check_args "$label" "$job" "$node" "$kind" "$arch" "$argv_json" > "$d/rolling.args"
+                    echo 0 > "$d/rolling.check.rc"
+                    printf '%s\n' "$job" > "$d/rolling.done" ;;
+            esac
             echo "  ✓ $label verified (job ${job:0:8} on $node)" | tee -a "$K2CR_STATE/summary.txt"
         else
             echo "  ✗ $label NOT verified (job ${job:0:8} on $node):" | tee -a "$K2CR_STATE/summary.txt" >&2
