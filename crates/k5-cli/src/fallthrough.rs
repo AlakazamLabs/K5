@@ -264,6 +264,12 @@ pub enum FrontError {
     /// Windows: the shell CLI would run the command, and there is no Git
     /// Bash. Carries the verb.
     NoGitBash { noun: String },
+    /// Windows: Git Bash has no way to write this home ([`git_bash_path`]).
+    HomeNotForGitBash { home: PathBuf },
+    /// Windows: Git Bash's home folder is another one than the front's
+    /// ([`git_bash_home`]). Nothing is handed over: the shell would refuse,
+    /// and a `HOME` changed for it would change what git and ssh read.
+    HomesDiffer { shell: PathBuf, own: PathBuf },
     /// bash could not be started.
     Run { bash: PathBuf, err: io::Error },
 }
@@ -333,6 +339,17 @@ impl fmt::Display for FrontError {
             FrontError::NoGitBash { noun } => f.write_str(&no_git_bash_line(noun)),
             FrontError::Run { bash, err } => write!(f, "can't run {}: {err}", bash.display()),
             FrontError::HomeHeld { line } => f.write_str(line),
+            FrontError::HomeNotForGitBash { home } => {
+                write!(f, "Git Bash can't open the home folder {}", home.display())
+            }
+            FrontError::HomesDiffer { shell, own } => write!(
+                f,
+                "Git Bash's home folder is {}, and {} keeps its files in {}. Set HOME to {} and try again.",
+                shell.display(),
+                k2_client::brand::CLI_NAME,
+                own.display(),
+                own.display()
+            ),
         }
     }
 }
@@ -1089,6 +1106,93 @@ pub fn shell_home_here() -> Option<PathBuf> {
     crate::home::k2_home().ok()
 }
 
+/// The Windows path `path` as Git Bash writes it: `C:\Users\Ana B` is
+/// `/c/Users/Ana B`, `\\server\share\x` is `//server/share/x`, each with or
+/// without the `\\?\` prefix. `None` for anything else (a relative path,
+/// `C:x`, a device). The shell takes [`SHELL_HOME_VAR`] only in this form.
+/// Every other character stays as it is; nothing is run to find out
+/// (`cygpath` isn't in every Git Bash's reach).
+pub fn git_bash_path(path: &str) -> Option<String> {
+    let path = path.replace('/', "\\");
+    let (rest, share) = if let Some(r) = path.strip_prefix(r"\\?\UNC\") {
+        (r, true)
+    } else if let Some(r) = path.strip_prefix(r"\\?\") {
+        (r, false)
+    } else if let Some(r) = path.strip_prefix(r"\\") {
+        (r, true)
+    } else {
+        (path.as_str(), false)
+    };
+    let (root, rest) = if share {
+        let mut parts = rest.splitn(3, '\\');
+        let (server, name) = (parts.next()?, parts.next()?);
+        if name.is_empty() || matches!(server, "" | "." | "?") {
+            return None;
+        }
+        (format!("//{server}/{name}"), parts.next().unwrap_or_default())
+    } else {
+        let mut chars = rest.chars();
+        let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+        let rest = chars.as_str().strip_prefix(":\\")?;
+        (format!("/{}", drive.to_ascii_lowercase()), rest)
+    };
+    let mut out = root;
+    for part in rest.split('\\').filter(|p| !p.is_empty()) {
+        out.push('/');
+        out.push_str(part);
+    }
+    Some(out)
+}
+
+/// The home folder Git for Windows' `bash.exe` gives its shell when `HOME`
+/// is not set or empty: `%HOMEDRIVE%%HOMEPATH%` when that is a folder, else
+/// `%USERPROFILE%`. `None` when `HOME` is set (the shell keeps it, and the
+/// front reads it too) or none of them says.
+pub fn git_bash_home(lookup: impl Fn(&str) -> Option<OsString>, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let get = |n| lookup(n).filter(|v| !v.is_empty());
+    if get("HOME").is_some() {
+        return None;
+    }
+    if let (Some(mut drive), Some(path)) = (get("HOMEDRIVE"), get("HOMEPATH")) {
+        drive.push(path);
+        let home = PathBuf::from(drive);
+        if is_dir(&home) {
+            return Some(home);
+        }
+    }
+    get("USERPROFILE").map(PathBuf::from)
+}
+
+/// The home handed to Git Bash: `home` (the front's, in `user_home`) as the
+/// shell writes it. `HOME` itself is never set or changed for it: git and
+/// ssh in the shell find their files by it. When the shell's own answer
+/// (`shell_user_home`) is another folder (`same_folder`: links followed),
+/// that is said, and nothing is handed over.
+pub fn home_for_git_bash(
+    home: &Path,
+    user_home: Option<PathBuf>,
+    shell_user_home: Option<PathBuf>,
+    same_folder: impl Fn(&Path, &Path) -> bool,
+) -> Result<PathBuf, FrontError> {
+    if let (Some(own), Some(shell)) = (user_home, shell_user_home) {
+        if !same_folder(&own, &shell) {
+            return Err(FrontError::HomesDiffer { shell, own });
+        }
+    }
+    home.to_str()
+        .and_then(git_bash_path)
+        .map(PathBuf::from)
+        .ok_or_else(|| FrontError::HomeNotForGitBash { home: home.to_path_buf() })
+}
+
+/// Whether two Windows folders are one: the same path in Git Bash's form,
+/// letter case aside, or the same folder with links and junctions followed.
+pub fn same_windows_folder(a: &Path, b: &Path, resolve: impl Fn(&Path) -> Option<PathBuf>) -> bool {
+    let form = |p: &Path| p.to_str().and_then(git_bash_path).map(|p| p.to_lowercase());
+    let same = |a: &Path, b: &Path| form(a).is_some_and(|a| Some(a) == form(b));
+    same(a, b) || matches!((resolve(a), resolve(b)), (Some(a), Some(b)) if same(&a, &b))
+}
+
 /// Brand k5: the line this home is on hold with
 /// (`home_choice::command_line_hold_in` over the user home), when no
 /// override is set. Every other brand: none.
@@ -1263,13 +1367,24 @@ fn run_windows(args: &[OsString]) -> FrontError {
         Err(e) => return e,
     };
     trace::mark("find Git Bash");
+    let home = match shell_home_here() {
+        None => None,
+        Some(home) => match home_for_git_bash(
+            &home,
+            k2_client::paths::home_dir(),
+            git_bash_home(|v| std::env::var_os(v), |p| p.is_dir()),
+            |a, b| same_windows_folder(a, b, |p| fs::canonicalize(p).ok()),
+        ) {
+            Ok(home) => Some(home),
+            Err(e) => return e,
+        },
+    };
     let exe = resolved_exe();
     let script = match script(&packed, None, crate::home::k2_home) {
         Ok(s) => s,
         Err(e) => return e,
     };
     let dir = exe.as_deref().and_then(|e| windows_script_dir_for(e, |p| p.is_dir()));
-    let home = shell_home_here();
     let mut cmd = command(&bash, script.path.as_os_str(), args, dir.as_deref(), home.as_deref());
     trace::finish("Git Bash command");
     wait_through_ctrl_c();
@@ -1406,6 +1521,76 @@ mod tests {
         fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
     }
 
+    #[test]
+    fn a_windows_path_in_git_bash_s_form() {
+        for (path, want) in [
+            (r"C:\Users\ana\.k2", "/c/Users/ana/.k2"),
+            // Another drive, and a home that is a drive.
+            (r"D:\home\.k2", "/d/home/.k2"),
+            (r"h:\.k2", "/h/.k2"),
+            (r"H:\", "/h"),
+            // Spaces and letters outside ASCII.
+            (r"C:\Users\Ana B\.k2", "/c/Users/Ana B/.k2"),
+            (r"C:\Users\Jörg Müller\.k2", "/c/Users/Jörg Müller/.k2"),
+            // A redirected folder.
+            (r"C:\Users\ana\OneDrive - Acme GmbH\.k2", "/c/Users/ana/OneDrive - Acme GmbH/.k2"),
+            (r"\\server\homes$\ana\.k2", "//server/homes$/ana/.k2"),
+            (r"\\server\share", "//server/share"),
+            // As the system resolves a folder, and with `/`.
+            (r"\\?\C:\Users\ana\.k2", "/c/Users/ana/.k2"),
+            (r"\\?\UNC\server\share\ana", "//server/share/ana"),
+            (r"C:/Users/ana\.k2\", "/c/Users/ana/.k2"),
+        ] {
+            assert_eq!(git_bash_path(path).as_deref(), Some(want), "{path}");
+        }
+        for path in ["", "ana", r"\Users\ana", "/c/Users/ana", r"C:ana", "C:", r"\\server", r"\\server\", r"\\.\C:\x", r"\\?\Volume{1}\x", r"é:\x"] {
+            assert_eq!(git_bash_path(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn git_bash_is_handed_a_home_in_its_own_home_or_none() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |n: &str| pairs.iter().find(|(k, _)| *k == n).map(|(_, v)| OsString::from(v))
+        };
+        // Git Bash's own rule. HOME set: it keeps it.
+        let all = |_: &Path| true;
+        assert_eq!(git_bash_home(env(&[("HOME", r"C:\u"), ("USERPROFILE", r"C:\p")]), all), None);
+        assert_eq!(git_bash_home(env(&[("USERPROFILE", r"C:\p")]), all), Some(r"C:\p".into()));
+        let managed: &[(&str, &str)] = &[("HOMEDRIVE", "H:"), ("HOMEPATH", r"\"), ("USERPROFILE", r"C:\p")];
+        assert_eq!(git_bash_home(env(managed), all), Some(r"H:\".into()));
+        assert_eq!(git_bash_home(env(managed), |_| false), Some(r"C:\p".into()), "a drive that isn't there");
+        assert_eq!(git_bash_home(env(&[]), all), None);
+        let empty: &[(&str, &str)] = &[("HOME", ""), ("HOMEDRIVE", "H:"), ("HOMEPATH", r"\"), ("USERPROFILE", r"C:\p")];
+        assert_eq!(git_bash_home(env(empty), all), Some(r"H:\".into()), "an empty HOME is none");
+
+        // One folder: case, prefix and separators aside, or by a junction.
+        let none = |_: &Path| None;
+        let same = |a: &str, b: &str| same_windows_folder(Path::new(a), Path::new(b), none);
+        assert!(same(r"C:\Users\Ana", r"\\?\c:\users\ana\"));
+        assert!(!same(r"C:\Users\ana", r"H:\"));
+        let junction = |p: &Path| Some(PathBuf::from(p.to_str()?.replace(r"C:\Users\ana", r"D:\people\ana")));
+        assert!(same_windows_folder(Path::new(r"C:\Users\ana"), Path::new(r"D:\people\ana"), junction));
+
+        // What is handed over, and what is said when nothing can be.
+        let home = Path::new(r"C:\Users\ana\.k2");
+        let own = || Some(PathBuf::from(r"C:\Users\ana"));
+        let to = |shell: Option<PathBuf>| home_for_git_bash(home, own(), shell, |a, b| same_windows_folder(a, b, none));
+        assert_eq!(to(None).unwrap(), PathBuf::from("/c/Users/ana/.k2"));
+        assert_eq!(to(own()).unwrap(), PathBuf::from("/c/Users/ana/.k2"));
+        let err = to(Some(r"H:\".into())).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                r"Git Bash's home folder is H:\, and {} keeps its files in C:\Users\ana. Set HOME to C:\Users\ana and try again.",
+                k2_client::brand::CLI_NAME
+            )
+        );
+        assert_eq!(err.exit_code(), 1);
+        let odd = home_for_git_bash(Path::new(r"\\.\x"), None, None, |_, _| true).unwrap_err();
+        assert!(matches!(odd, FrontError::HomeNotForGitBash { .. }), "{odd}");
+    }
+
     /// Outside brand k2 the shell is handed the front's home
     /// ([`SHELL_HOME_VAR`]: set to it, or taken away when there is none);
     /// brand k2's front never touches the variable. The front's own value
@@ -1422,6 +1607,8 @@ mod tests {
         let (bash, fd) = (Path::new("/bin/bash"), OsStr::new("/dev/fd/3"));
         let cmd = |h| command(bash, fd, &[], None, h);
         let (with, without) = (cmd(Some(home)), cmd(None));
+        // HOME is the caller's: git and ssh find their files by it.
+        assert!(with.get_envs().all(|(k, _)| k != OsStr::new("HOME")));
         if cfg!(k2_bridge_serve) {
             assert_eq!(handed(&with), None);
             assert_eq!(handed(&without), None);

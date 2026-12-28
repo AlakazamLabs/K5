@@ -670,4 +670,35 @@ fn script_rule_against_the_binary_s(script: &str) {
             "{name}: the shell's rule against the binary's"
         );
     }
+
+    // Git Bash: `~/.k2`, never on hold (Windows' home). By what `uname`
+    // says, never by a variable a caller sets; a Cygwin shell, which K5
+    // never starts, keeps the rule above.
+    for (system, git_bash) in [
+        ("MINGW64_NT-10.0-26100", true),
+        ("MSYS_NT-10.0-26100", true),
+        ("CYGWIN_NT-10.0-26100", false),
+        ("Linux", false),
+    ] {
+        let h = Home::new("rule-win");
+        k2s_home(&h.home);
+        let bin = h.home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let uname = bin.join("uname");
+        std::fs::write(&uname, format!("#!/bin/sh\necho {system}\n")).unwrap();
+        std::fs::set_permissions(&uname, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!("{functions}\n_k5_home_rule \"$1\"; printf '%s|%s' \"$K2_HOME\" \"$_K5_HOLD\"\n"))
+            .arg("probe")
+            .arg(&h.home)
+            .env("PATH", path)
+            .env("_K2_WINDOWS", "1")
+            .env("OSTYPE", "msys")
+            .output()
+            .expect("run the rule");
+        let want = if git_bash { ".k2|" } else { ".k5|undecided" };
+        assert_eq!(text(&out.stdout), format!("{}/{want}", h.home.display()), "{system}");
+    }
 }
