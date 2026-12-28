@@ -1144,9 +1144,25 @@ fn dispatch_push(event: PushEvent) {
     }
 }
 
+/// The phones a ticket's push may go to, by who may read the ticket: of one of
+/// the server's own notices those of a login that sees the notices now. A new
+/// notice that names people is theirs: they were chosen this moment.
+fn who_may_read(event: &PushEvent, mut devices: Vec<k2_core::push_devices::PushDevice>) -> Vec<k2_core::push_devices::PushDevice> {
+    use crate::feedback_routes::{is_owner_notice, sees_owner_notices};
+    let id = match event {
+        PushEvent::FeedbackCreated { assignees, .. } if !assignees.is_empty() => return devices,
+        PushEvent::FeedbackCreated { feedback_id, .. } | PushEvent::FeedbackCommented { feedback_id, .. } => feedback_id,
+        _ => return devices,
+    };
+    if k2_core::feedback::get_item(id).is_some_and(|i| is_owner_notice(&i.project_id)) {
+        devices.retain(|d| sees_owner_notices(crate::session_author::is_owner_token(&d.username), Some(&d.username)));
+    }
+    devices
+}
+
 /// Ticket/project recipients (§10): the event's targets (assignees, or
-/// every device), minus removed/disabled logins and people whose server
-/// bell is off, grouped by person.
+/// every device), minus those who may not read the ticket, removed/disabled
+/// logins and people whose server bell is off, grouped by person.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn ticket_or_project_targets(
     event: &PushEvent,
@@ -1156,6 +1172,7 @@ pub(crate) fn ticket_or_project_targets(
         None => push_devices::list_devices(),
     }
     .unwrap_or_default();
+    let devices = who_may_read(event, devices);
     let people = match k2_core::notify_prefs::People::load() {
         Ok(p) => p,
         Err(e) => {

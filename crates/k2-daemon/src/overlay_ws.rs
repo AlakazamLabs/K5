@@ -733,6 +733,13 @@ fn wire_json(frame: &OverlayFrame) -> String {
     with_rev(v, frame)
 }
 
+/// Has this socket's login lost the right to read the ticket whose Thread it
+/// has open? Asked before each frame; at once "no" for any other Thread, and
+/// for an App guest and an agent, whose own checks say it.
+async fn may_not_read_now(viewer_login: Option<&str>, conversation: &str) -> bool {
+    viewer_login.is_some() && crate::hub_viewing::hidden_now(viewer_login, conversation).await
+}
+
 /// Whether this overlay subscriber may see `frame`.
 ///
 /// Skin WS is Thread-only: host-wide chatterlog (`conversation_id: None`)
@@ -1136,6 +1143,10 @@ pub async fn serve_overlay_events_connection(
                             let _ = write.send(crate::presence::session_revoked_close_message()).await;
                             break;
                         }
+                        if may_not_read_now(viewer_login.as_deref(), &conversation).await {
+                            let _ = write.send(crate::presence::access_lost_close_message()).await;
+                            break;
+                        }
                         if let Some(probe) = probe.as_mut().filter(|p| p.gate.due()) {
                             match probe.now().await {
                                 // The frame is built under the pass as it is
@@ -1256,6 +1267,10 @@ pub async fn serve_overlay_events_connection(
                             let _ = write.send(crate::presence::session_revoked_close_message()).await;
                             break;
                         }
+                        if may_not_read_now(viewer_login.as_deref(), &conversation).await {
+                            let _ = write.send(crate::presence::access_lost_close_message()).await;
+                            break;
+                        }
                         if write
                             .send(Message::Text(wire_json(&frame)))
                             .await
@@ -1276,6 +1291,10 @@ pub async fn serve_overlay_events_connection(
                         }
                         if login.as_mut().is_some_and(|l| !l.frame_ok()) {
                             let _ = write.send(crate::presence::session_revoked_close_message()).await;
+                            break;
+                        }
+                        if may_not_read_now(viewer_login.as_deref(), &conversation).await {
+                            let _ = write.send(crate::presence::access_lost_close_message()).await;
                             break;
                         }
                         let conv = conversation.clone();
@@ -1304,6 +1323,10 @@ pub async fn serve_overlay_events_connection(
                         }
                         if login.as_mut().is_some_and(|l| !l.frame_ok()) {
                             let _ = write.send(crate::presence::session_revoked_close_message()).await;
+                            break;
+                        }
+                        if may_not_read_now(viewer_login.as_deref(), &conversation).await {
+                            let _ = write.send(crate::presence::access_lost_close_message()).await;
                             break;
                         }
                         // A guest's pass as it is now must still read the
