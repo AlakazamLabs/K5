@@ -156,6 +156,7 @@ unit_prefix = "k2"
 [look]
 icons = "icons"
 mark = "icons/icon.png"
+favicons = "icons/web"
 
 # Where people are sent. The site and the account dashboard are K5's own,
 # on k5.dev (the same site k2.dev serves). repo stays the release repo's

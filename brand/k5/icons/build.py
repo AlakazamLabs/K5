@@ -280,6 +280,7 @@ def main():
 
     # Web.
     ico(ROUNDED, (16, 32, 48), "web/favicon.ico")
+    save(render(ROUNDED, 16), "web/favicon-16.png")
     save(render(ROUNDED, 32), "web/favicon-32.png")
     save(render(SQUARE, 180), "web/apple-touch-icon.png", opaque=True)
     save(render(ROUNDED, 192), "web/icon-192.png")

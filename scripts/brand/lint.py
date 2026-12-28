@@ -770,6 +770,7 @@ FAVICON_FILES = {
     "icon-192.png": ("png", 192, True),
     "icon-512.png": ("png", 512, True),
     "favicon.svg": ("svg", None, False),
+    "icon-maskable-512.png": ("png", 512, False),
 }
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 SVG_REFUSED = (

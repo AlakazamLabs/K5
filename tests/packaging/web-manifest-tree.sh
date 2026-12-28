@@ -37,7 +37,11 @@ check '! page k5 | grep -Eq "(^|[^A-Za-z0-9_.])K2([^A-Za-z0-9_]|$)" && ! page xy
     "no other product is named anywhere in the page" "$(page k5 | grep -En "(^|[^A-Za-z0-9_.])K2([^A-Za-z0-9_]|$)" | head -3)"
 check 'page k2 | grep -q "<title>K2</title>" && ! page k2 | grep -q "src=.*loader.js" && page k2 | grep -q "root.K2Loader = api"' \
     "brand k2: the source page with its script inlined"
-check '[ -s "$tmp/tree-k5/loader/favicon.ico" ] && [ "$(ls "$tmp/tree-k5")" = loader ]' "the tab icon stands beside it, and nothing else in the tree"
+icons() { cmp -s "$tmp/tree-$1/loader/favicon.ico" "$2/favicon.ico" && cmp -s "$tmp/tree-$1/loader/favicon-32.png" "$2/favicon-32.png"; }
+check 'icons k5 "$ROOT/brand/k5/icons/web" && icons k2 "$ROOT/web/loader" && [ "$(ls "$tmp/tree-k5")" = loader ]' \
+    "each brand's own tab icons stand beside it, and nothing else in the tree" "$(ls "$tmp/tree-k5/loader")"
+check '! page k5 | grep -o "href=\"/[^\"]*\.\(png\|ico\)\"" | sed "s|href=\"/||; s|\"||" | while read -r f; do [ -s "$tmp/tree-k5/loader/$f" ] || echo missing; done | grep -q missing' \
+    "every icon the page names is there"
 
 echo "== the manifest =="
 V=0.47.8

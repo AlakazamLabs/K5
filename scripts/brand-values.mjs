@@ -326,6 +326,7 @@ export const BRAND_ICON_RULES = {
     'icon-192.png': ['png', 192, true],
     'icon-512.png': ['png', 512, true],
     'favicon.svg': ['svg', null, false],
+    'icon-maskable-512.png': ['png', 512, false],
   },
 }
 const SVG_REFUSED = [
