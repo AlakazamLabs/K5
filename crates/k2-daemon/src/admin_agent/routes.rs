@@ -148,6 +148,27 @@ fn turns_off(body: &[u8]) -> bool {
     }
 }
 
+fn unchecked_phone_refusal() -> Refusal {
+    Refusal::new(
+        403,
+        "device_session_needs_own_pairing",
+        "this phone was paired without its own check: pair it again from your own sign-in, or have the owner keep it, then try again",
+    )
+}
+
+/// Where the client of `stream` calls from; from another computer: outside.
+/// By who is at the other end, not by what the headers say: a process on this
+/// server adding `X-Forwarded-For` is still looked up. Asked before the body
+/// is read: a client that sends its request and closes is gone from the
+/// kernel's tables by then.
+pub(crate) async fn origin_of_client(stream: &tokio::net::TcpStream) -> Origin {
+    if !stream.peer_addr().is_ok_and(|p| p.ip().to_canonical().is_loopback()) {
+        return Origin::Outside;
+    }
+    let (peer, local) = (stream.peer_addr(), stream.local_addr());
+    crate::rt::spawn_blocking(move || origin_of(peer, local)).await.unwrap_or(Origin::Unsure)
+}
+
 /// Where this loopback connection's client calls from (blocking).
 fn origin_of(peer: std::io::Result<std::net::SocketAddr>, local: std::io::Result<std::net::SocketAddr>) -> Origin {
     use crate::agent_walls_owner_token::{lookup_sure, Found, Unsure};
@@ -332,29 +353,45 @@ pub(crate) fn kessel_confirm_available(caller: &Caller) -> Option<bool> {
     Some(!presence::methods(&who.vault_caller(), presence::ADMIN_AGENTS).is_empty())
 }
 
+/// How a first-run request came in: what [`Request`] says of one to these
+/// routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CameIn {
+    pub ingress: Ingress,
+    pub origin: Origin,
+    pub unchecked_phone: bool,
+}
+
 thread_local! {
-    /// How the Kessel sheet's request came in, for its check's record.
-    static KESSEL_INGRESS: std::cell::Cell<Option<Ingress>> = const { std::cell::Cell::new(None) };
+    /// The Kessel sheet's request, for its setup line.
+    static KESSEL_CAME: std::cell::Cell<Option<CameIn>> = const { std::cell::Cell::new(None) };
 }
 
 /// Run `f` (the first-run routes) knowing how the request came in, so the
-/// setup line's check records it rather than "loopback".
+/// setup line has the same door as [`SETUP`], and its check records the
+/// ingress rather than "loopback".
 /// What was there before comes back also when `f` panics.
-pub(crate) fn with_ingress<T>(ingress: Ingress, f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Ingress>);
+pub(crate) fn with_request<T>(came: CameIn, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<CameIn>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            KESSEL_INGRESS.with(|c| c.set(self.0));
+            KESSEL_CAME.with(|c| c.set(self.0));
         }
     }
-    let _restore = Restore(KESSEL_INGRESS.with(|c| c.replace(Some(ingress))));
+    let _restore = Restore(KESSEL_CAME.with(|c| c.replace(Some(came))));
     f()
+}
+
+/// [`with_request`] for a request from outside any agent's session.
+#[cfg(test)]
+pub(crate) fn with_ingress<T>(ingress: Ingress, f: impl FnOnce() -> T) -> T {
+    with_request(CameIn { ingress, origin: Origin::Outside, unchecked_phone: false }, f)
 }
 
 /// How the request being served came in, if [`with_ingress`] said.
 #[cfg(test)]
 pub(crate) fn ingress_for_tests() -> Option<Ingress> {
-    KESSEL_INGRESS.with(std::cell::Cell::get)
+    KESSEL_CAME.with(std::cell::Cell::get).map(|c| c.ingress)
 }
 
 /// Kessel's setup line (C-16): the Owner role and the Owner's password,
@@ -370,7 +407,14 @@ pub(crate) fn kessel_confirm(caller: &Caller, token: Option<&str>) -> Result<(),
         .and_then(|w| owner(&w).map(|()| w))
         .map_err(|r| (r.status, json!({ "on": false, "error": { "code": r.code.unwrap_or(codes::OWNER_ONLY), "hint": r.hint } })))?;
     // Called in-process (no request): this server's own.
-    let ingress = KESSEL_INGRESS.with(std::cell::Cell::get).unwrap_or(Ingress::Loopback);
+    let came = KESSEL_CAME.with(std::cell::Cell::get).unwrap_or(CameIn { ingress: Ingress::Loopback, origin: Origin::Outside, unchecked_phone: false });
+    let ingress = came.ingress;
+    // The same door as SETUP's, before anybody is asked for a password.
+    let shut = came.unchecked_phone.then(|| ("a phone paired without its own check", unchecked_phone_refusal())).or_else(|| switch_step_refusal(came.origin, false));
+    if let Some((why, r)) = shut {
+        audit_step(&who, &format!("refused {} adminAgent: {why}", crate::first_run_routes::KESSEL_PATH), ingress);
+        return Err((r.status, json!({ "on": false, "error": { "code": r.code.unwrap_or(codes::PERSON_ONLY), "hint": r.hint } })));
+    }
     on_check(&who, presence::ADMIN_AGENTS, super::setup::SETUP_BINDING, token, ingress).map_err(|r| {
         let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
         let status = r.status.get(..3).and_then(|c| c.parse().ok()).unwrap_or(403);
@@ -405,12 +449,7 @@ pub fn handle(path: &str, req: Request<'_>) -> CliResponse {
         Err(r) => return r.response(),
     };
     if req.unchecked_phone {
-        return Refusal::new(
-            403,
-            "device_session_needs_own_pairing",
-            "this phone was paired without its own check: pair it again from your own sign-in, or have the owner keep it, then try again",
-        )
-        .response();
+        return unchecked_phone_refusal().response();
     }
     if write && PERSON_STEPS.contains(&path) {
         if let Some((why, r)) = person_step_refusal(&who, req.ingress, req.origin) {
@@ -992,15 +1031,9 @@ pub(crate) async fn serve_tcp(
     use tokio::io::AsyncReadExt;
     let caller = crate::sidecar_routes::caller_from_tcp(path, query, bearer, owner_token);
     let p = path.split('?').next().unwrap_or(path).to_string();
-    // Who calls from where is read before the body: a client that sends its
-    // request and closes is gone from the kernel's tables by then.
-    // By who is at the other end, not by what the headers say: a process on
-    // this server adding `X-Forwarded-For` is still looked up.
-    let from_here = stream.peer_addr().is_ok_and(|p| p.ip().to_canonical().is_loopback());
-    let a_person = from_here && matches!(caller, Caller::Owner | Caller::Login { .. });
+    let a_person = matches!(caller, Caller::Owner | Caller::Login { .. });
     let origin = if a_person && (is_post && (PERSON_STEPS.contains(&p.as_str()) || SWITCH_STEPS.contains(&p.as_str())) || p == super::act::ME) {
-        let (peer, local) = (stream.peer_addr(), stream.local_addr());
-        crate::rt::spawn_blocking(move || origin_of(peer, local)).await.unwrap_or(Origin::Unsure)
+        origin_of_client(stream).await
     } else {
         Origin::Outside
     };

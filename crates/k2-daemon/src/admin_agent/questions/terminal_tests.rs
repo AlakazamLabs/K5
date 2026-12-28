@@ -168,6 +168,10 @@ struct Office {
     _ready: core::questions::forced::Guard,
     _fence: crate::admin_agent::fence_box::Guard,
     _identity: identity_box::Guard,
+    /// This computer gives agents an identity, and whether kes's chat was
+    /// started bound to its own.
+    identity: bool,
+    bound: std::cell::Cell<bool>,
     /// Last: everything above leaves its files in this home as it goes.
     _e: Env,
 }
@@ -178,6 +182,11 @@ fn answers(ws: &str, on: bool) {
 }
 
 fn office() -> Office {
+    office_on(false)
+}
+
+/// `identity`: this computer gives agents an identity.
+fn office_on(identity: bool) -> Office {
     // A short home: an agent's socket path must fit a Unix socket's.
     let e = {
         let db = k2_core::db::scoped_for_test();
@@ -191,7 +200,7 @@ fn office() -> Office {
     let on = core::prereqs::forced::set(true);
     let ready = core::questions::forced::set(true);
     let fence = crate::admin_agent::fence_box::set(false);
-    let identity = identity_box::set(false);
+    let on_this_box = identity_box::set(identity);
     let (kes, kes_dir) = seed(&e, "kes");
     let (bee, bee_dir) = seed(&e, "bee");
     server(true);
@@ -200,7 +209,7 @@ fn office() -> Office {
     let me = Term::start(&kes, &kes_dir, json!([]));
     told::SENT.lock().clear();
     book::forget_for_tests();
-    Office { cell_rt: std::cell::OnceCell::new(), _e: e, kes, bee, bee_dir, _me: me, _on: on, _ready: ready, _fence: fence, _identity: identity }
+    Office { cell_rt: std::cell::OnceCell::new(), _e: e, kes, bee, bee_dir, _me: me, _on: on, _ready: ready, _fence: fence, _identity: on_this_box, identity, bound: std::cell::Cell::new(false) }
 }
 
 impl Drop for Office {
@@ -296,12 +305,16 @@ impl Office {
         let sid = self._me.live.session_id();
         let principal = crate::session_token::HookPrincipal { workspace_uuid: self.kes.clone(), agent_address: String::new() };
         let mut env = crate::session_token::cell_env_pairs(&sid, &sid.to_string(), principal, Default::default(), Default::default(), None).expect("its passport");
+        if self.bound.get() {
+            assert!(crate::session_token::bind_agent_cgroup(&sid, &self.kes, true, false), "bound, as its start does");
+        }
         if !env.iter().any(|(k, _)| k == "K2_PORT") {
             env.push(("K2_PORT".to_string(), "1".to_string()));
         }
         if !crate::cell_uds::cell_socket_path(&sid).exists() {
             let rt = self.cell_rt.get_or_init(|| {
                 let db = k2_core::db::scoped_handle_for_test().expect("the office's own database");
+                let identity = self.identity;
                 tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
                     .enable_all()
@@ -311,7 +324,7 @@ impl Office {
                         std::mem::forget(core::prereqs::forced::set(true));
                         std::mem::forget(core::questions::forced::set(true));
                         std::mem::forget(crate::admin_agent::fence_box::set(false));
-                        std::mem::forget(identity_box::set(false));
+                        std::mem::forget(identity_box::set(identity));
                     })
                     .build()
                     .expect("the socket's runtime")
@@ -566,6 +579,47 @@ fn the_cli_says_when_nothing_went_in() {
     look("a person types", &o.handle(), "a person is typing there");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert_eq!(t.keys(), "", "nothing went in");
+}
+
+/// On a computer that gives agents an identity: from a chat started bound to
+/// its own, it reads and types as elsewhere; from one started before that, or
+/// bound to another agent, nothing is read, typed or written down. Bites: let
+/// `identify` refuse a bound chat too; or leave its identity rule out.
+#[cfg(unix)]
+#[test]
+fn where_agents_have_an_identity_its_bound_chat_reads_and_types() {
+    let o = office_on(true);
+    let t = o.bee(json!([yes_no()]));
+    t.shows("Do you want to proceed?");
+    let bee = o.handle();
+    let read = ["terminal", "read", bee.as_str()];
+    let write = ["terminal", "write", bee.as_str(), "--keys", "1", "--why", "it belongs to its task"];
+    let refresh = || crate::admin_agent::about(&o.kes)["refreshNeeded"].clone();
+    let nothing = |what: &str| {
+        for args in [&read[..], &write[..]] {
+            let (rc, out, err) = o.k5(args);
+            assert_ne!(rc, 0, "{what}: {args:?}: {out} {err}");
+            assert!(!out.contains("Do you want to proceed?"), "{what}: {out}");
+        }
+        assert_eq!(t.keys(), "", "{what}");
+        assert!(o.records().is_empty(), "{what}");
+    };
+    nothing("not bound");
+    assert_eq!(refresh(), json!(true), "and a person is told its chat needs a refresh");
+    let sid = o._me.live.session_id();
+    assert!(crate::session_token::bind_agent_cgroup(&sid, &o.bee, true, false), "bound to another agent");
+    let (s, v) = call(crate::admin_agent::act::AGENTS, crate::sidecar_routes::caller_from_session(&sid.to_string(), &crate::session_token::HookPrincipal { workspace_uuid: o.kes.clone(), agent_address: String::new() }), false, Value::Null);
+    assert_eq!((s, code_of(&v)), (403, core::codes::NEEDS_IDENTITY), "another agent's: {v}");
+
+    o.bound.set(true);
+    let (rc, out, err) = o.k5(&read);
+    assert!(rc == 0 && out.contains("Do you want to proceed?"), "{rc} {out} {err}");
+    let (rc, out, err) = o.k5(&write);
+    assert!(rc == 0 && out.contains("\"success\":true"), "{rc} {out} {err}");
+    assert_eq!(t.keys(), "31");
+    let rows = o.records();
+    assert!(rows.len() == 1 && rows[0].kind == kind::REPLY && rows[0].outcome == "applied", "{rows:?}");
+    assert_eq!(refresh(), json!(false));
 }
 
 /// Keys are kept as people name them, and a write whose keys didn't go in

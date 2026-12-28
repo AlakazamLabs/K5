@@ -506,6 +506,64 @@ async fn a_forwarded_request_from_this_server_is_still_looked_up() {
     assert_eq!(lookups, 1, "the connection was looked up once");
 }
 
+/// Making the server's agent with its "manage your other agents" line has the
+/// door of `/cli/admin-agent/setup`: not from inside an agent's session, not
+/// where that can't be told, not from a phone paired without its own check;
+/// and nobody is asked for a password before that. Bites: leave the origin out
+/// of `kessel_confirm`; leave the phone out.
+#[test]
+fn the_first_run_line_has_the_same_door_as_setup() {
+    let _e = env();
+    let _on = core::prereqs::forced::set(true);
+    let _c = Check::offers(true);
+    k2_core::app_settings::update(json!({ "kesselFirstRun": true })).expect("flag");
+    login("own", R::Owner);
+    let ask = |who: &crate::notify_routes::Actor, origin: routes::Origin, unchecked_phone: bool| {
+        let came = routes::CameIn { ingress: Ingress::Loopback, origin, unchecked_phone };
+        let body = json!({ "adminAgent": true, "tool": "codex" }).to_string();
+        let r = routes::with_request(came, || crate::first_run_routes::handle_as(true, crate::first_run_routes::KESSEL_PATH, body.as_bytes(), who, false));
+        (r.status[..3].parse::<u16>().expect("status"), serde_json::from_str::<Value>(&r.body).expect("json"))
+    };
+    let as_setup = |caller: Caller, origin: routes::Origin, unchecked_phone: bool| {
+        let r = routes::handle(routes::SETUP, routes::Request { caller, is_post: true, body: b"{}", query: "", ingress: Ingress::Loopback, unchecked_phone, origin });
+        (r.status[..3].parse::<u16>().expect("status"), serde_json::from_str::<Value>(&r.body).expect("json")["error"]["code"].clone())
+    };
+    for (who, caller) in [(crate::notify_routes::Actor::owner_token(), Caller::Owner), (crate::notify_routes::Actor::login("own"), login_of("own"))] {
+        for (origin, phone, status, want) in [
+            (routes::Origin::AgentSession, false, 403, codes::PERSON_ONLY),
+            (routes::Origin::Unsure, false, 503, codes::TRY_AGAIN),
+            (routes::Origin::Outside, true, 403, "device_session_needs_own_pairing"),
+        ] {
+            let (s, v) = ask(&who, origin, phone);
+            assert_eq!((s, code(&v)), (status, want), "{origin:?} {phone}: {v}");
+            assert_eq!(as_setup(caller.clone(), origin, phone), (status, json!(want)), "as setup: {origin:?} {phone}");
+            assert_eq!(presence::fake::last_prompt(), None, "nobody was asked");
+            assert!(!stored_server(), "nothing was turned on");
+        }
+    }
+    // From outside it is asked for, as before.
+    let (_, v) = ask(&crate::notify_routes::Actor::owner_token(), routes::Origin::Outside, false);
+    assert!(!matches!(v["error"]["code"].as_str(), Some(codes::PERSON_ONLY | codes::TRY_AGAIN)), "{v}");
+}
+
+/// The dispatcher asks where the client of that request calls from, and before
+/// it reads the body. Bite: tell the first-run routes `Outside` always.
+#[tokio::test]
+async fn the_first_run_line_is_asked_where_it_comes_from() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let client = tokio::net::TcpStream::connect(listener.local_addr().expect("addr")).await.expect("connect");
+    let port = client.local_addr().expect("client addr").port();
+    let (server, _) = listener.accept().await.expect("accept");
+    crate::agent_walls_owner_token::set_test_peer(port, crate::agent_walls_owner_token::Found::Agent("w-agent".into()));
+    assert_eq!(routes::origin_of_client(&server).await, routes::Origin::AgentSession);
+    assert_eq!(crate::agent_walls_owner_token::clear_test_peer(port), 1);
+    let source = include_str!("../routes/dispatcher.rs");
+    let arm = source.split("p if crate::first_run_routes::is_route(p) => {").nth(1).expect("the arm");
+    let arm = arm.split("let Some(actor) = actor else {").nth(1).expect("a person");
+    let [asked, read, told] = ["== crate::first_run_routes::KESSEL_PATH {\n                crate::admin_agent::routes::origin_of_client(&*stream).await", "let body_bytes = if is_post {", "CameIn { ingress, origin, unchecked_phone }"].map(|w| arm.find(w).unwrap_or_else(|| panic!("the arm has no {w:?}")));
+    assert!(asked < read && read < told, "asked before the body, and told to the handler");
+}
+
 /// Who sees the admin commands (the CLI asks this before its help, its
 /// study list and the family): an agent that is an admin agent now and a
 /// person; any other agent gets what an unknown route answers. Bite: answer

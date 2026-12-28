@@ -255,3 +255,30 @@ fn a_persons_change_never_waits_long_for_a_step() {
     assert!(took < Duration::from_secs(3) && !step.is_finished(), "it doesn't wait for the step's end: {took:?}");
     step.join().expect("the step");
 }
+
+/// A made-up core never makes the same request look like a new one: it is
+/// refused before anything is written of it, each time counts, and the stop
+/// comes. A real core goes through. Bites: check it only for `app_core`; or
+/// not at all, which is the old code.
+#[test]
+fn a_made_up_core_is_refused_and_counted_as_one() {
+    for switch in ["sim", "app_core"] {
+        let t = team();
+        let ask = |core: &str| {
+            let body = json!({ "workspace": t.b, "switch": switch, "value": false, "why": "x", "core": core }).to_string();
+            let r = watched(&t.me, SET, || answer_to(&t.me, SET, body.as_bytes(), ""));
+            serde_json::from_str::<Value>(&r.body).expect("json")
+        };
+        for n in 1..90 {
+            let v = ask(&format!("made-up-{n}"));
+            assert_eq!(v["error"]["code"], json!("bad_request"), "{switch}, {n}: {v}");
+        }
+        let got = rows(&t);
+        assert_eq!(got.iter().map(|a| a.facts.again.count).collect::<Vec<_>>(), [88], "{switch}: one row: {got:?}");
+        assert!(!format!("{got:?}").contains("made-up"), "{switch}: nothing of its text is kept");
+        assert_eq!(ask("one-more")["error"]["code"], json!(code::BURST), "{switch}");
+    }
+    let t = team();
+    let (s, v) = t.does(set, json!({ "workspace": t.b, "switch": "app_core", "value": false, "why": "x", "core": "mail" }));
+    assert_eq!((s, &v["already"]), (200, &json!(true)), "{v}");
+}

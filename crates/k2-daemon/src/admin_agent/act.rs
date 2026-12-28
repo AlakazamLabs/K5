@@ -469,6 +469,11 @@ pub(super) fn set(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, Cli
     if switch == "app_core" && core_name.is_none() {
         return Err(Refusal::new(400, "bad_request", "app_core names the core: core").response());
     }
+    // Before anything is counted or written: a name nobody knows would make
+    // each request look like another one.
+    if core_name.is_some_and(|c| switch != "app_core" || !k2_core::workspace::settings::APP_CORES.contains(&c)) {
+        return Err(Refusal::new(400, "bad_request", format!("core goes with the switch app_core, and is one of {}", k2_core::workspace::settings::APP_CORES.join(", "))).response());
+    }
     let why = str_of(&m, "why").ok_or_else(|| Refusal::new(400, "usage", "say why in one line: --why \"…\"").response())?;
     let ws = managed_target(me, str_of(&m, "workspace").unwrap_or(""))?;
     let writer = core::writer_for_switch(switch);
