@@ -94,6 +94,10 @@ async fn rings(tool: &str, var: &str, steps: &[(&str, &str)]) {
     let program = std::env::var(var).unwrap_or_else(|_| panic!("{var} must name the program for this test"));
     let env = setup(&[(k2_core::terminal::agent_spawn_guard::ALLOW_REAL_ENV, "1")]);
     let d = k2_daemon::test_harness::start(OWNER).await;
+    // What a terminal's commands and hooks need to find the server, as at its
+    // start.
+    k2_core::hook_config::set_port(d.port);
+    k2_core::hook_config::set_token(OWNER.to_string());
     let (kes, bee) = (seed_ws(&env, "kes"), seed_ws(&env, "bee"));
     {
         let db = k2_core::db::shared();
@@ -122,6 +126,16 @@ async fn rings(tool: &str, var: &str, steps: &[(&str, &str)]) {
     let _model = Model(model.spawn().expect("the scripted model"));
     let script = dir.join(tool);
     until("the scripted model", PATIENCE, || script.exists()).await.expect("a model");
+    // The server's own hooks beside the program's settings, as its start puts
+    // them there.
+    let hooks = k2_core::agent_hooks::install::run(&k2_core::agent_hooks::install::InstallRequest {
+        home: env.path(),
+        daemon_version: env!("CARGO_PKG_VERSION"),
+        claude_version: Some("2.1.358".into()),
+        agy_version: None,
+        remove: false,
+    });
+    eprintln!("BELL {tool}: hooks {hooks:?}");
     let sid = spawn(d.port, &bee, &script, vec![]).await;
     tokio::time::sleep(Duration::from_secs(12)).await;
 
