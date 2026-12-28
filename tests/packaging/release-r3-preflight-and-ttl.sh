@@ -561,7 +561,7 @@ dd if=/dev/zero of="$e2e/target/release/keep-rel.bin" bs=1024 count=1024 2>/dev/
 
 cp "$REL" "$e2e/scripts/release.sh"
 cp "$ROOT/scripts/release-lock.sh" "$e2e/scripts/"
-for f in release-dry.sh release-timer.sh rc-version.sh release-repo.sh release-preflight.sh notary.sh; do
+for f in release-dry.sh release-timer.sh rc-version.sh release-python.sh release-repo.sh release-preflight.sh notary.sh; do
     cp "$ROOT/scripts/lib/$f" "$e2e/scripts/lib/"
 done
 cat > "$e2e/scripts/k2-feed.sh" <<'EOF'

@@ -273,6 +273,7 @@ part_web() {
         "bash tests/packaging/check-arch-pkgbuild.sh" \
         "bash tests/packaging/arch-upload-pkg.sh" \
         "bash tests/packaging/release-tag-files.sh" \
+        "bash tests/packaging/release-python.sh" \
         "bash tests/packaging/signer-second-look.sh" \
         "bash tests/packaging/release-approval-time.sh" \
         "bash scripts/check-omarchy-recipe.sh" \

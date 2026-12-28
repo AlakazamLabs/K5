@@ -14,6 +14,13 @@
 # .env and src-tauri/binaries (what a rehearsal carries over).
 # Publishing commands log to $T_LOG/forbidden.log; the rest log and succeed.
 k2_release_dry_fixture() {
+# The python3 release.sh would take, for the test's own calls too.
+# shellcheck source=scripts/lib/release-python.sh
+source "$ROOT/scripts/lib/release-python.sh"
+# Its folder lies with the test's own and goes with them: release.sh's
+# clean-up in one case must not take the next case's python3.
+TMPDIR="$(cd "$(dirname "$src")" && pwd)" k2_release_python || exit 1
+unset K2_RELEASE_PYTHON_AT
 # ── Stubs on PATH ──
 # Publishing commands log to forbidden.log; the rest log and succeed.
 cat > "$stub/git" <<'EOF'
@@ -108,7 +115,7 @@ cp "$ROOT/scripts/release.sh" "$ROOT/scripts/release-lock.sh" "$ROOT/scripts/dae
 cp "$ROOT/scripts/lib/release-dry.sh" "$ROOT/scripts/lib/notary.sh" "$ROOT/scripts/lib/release-timer.sh" "$ROOT/scripts/lib/release-repo.sh" \
     "$ROOT/scripts/lib/release-source-archives.sh" "$ROOT/scripts/lib/release-resume.sh" "$ROOT/scripts/lib/release-pin-hashes.sh" "$ROOT/scripts/lib/release-preflight.sh" "$ROOT/scripts/lib/release-intel-compute.sh" \
     "$ROOT/scripts/lib/release-line.sh" "$ROOT/scripts/lib/release-hold.sh" "$ROOT/scripts/lib/release-hold.py" "$ROOT/scripts/lib/rc-version.sh" \
-    "$ROOT/scripts/lib/release-upload.sh" scripts/lib/
+    "$ROOT/scripts/lib/release-python.sh" "$ROOT/scripts/lib/release-upload.sh" scripts/lib/
 # The release's names come from the brand: the real reader, brand files and
 # the key list it checks them against.
 cp "$ROOT/scripts/lib/release-names.sh" scripts/lib/

@@ -395,10 +395,15 @@ if ! k2rc_valid "$VERSION"; then
     echo "FATAL: '$VERSION' is not a version: x.y.z, or a release candidate x.y.z-rc.N (no v prefix)" >&2
     exit 1
 fi
+# A python3 with tomllib, before the lock and every step: macOS's own has none.
+# shellcheck source=scripts/lib/release-python.sh
+source "$(cd "$(dirname "$0")" && pwd)/lib/release-python.sh"
+trap k2_release_python_done EXIT
+k2_release_python || exit 1
 k2rc_release_preflight "$VERSION" || exit 1
 _rt_init "$VERSION" "$(cd "$(dirname "$0")/.." && pwd)"
 # Until the lock's trap below (and the main one at Step 0.4) replace it.
-trap '_rt_finish "$?"' EXIT
+trap '_rt_finish "$?"; k2_release_python_done' EXIT
 _rt_step start "Lock, settings and checks before the steps"
 
 # ── Release lock (z3mbpZ is also a K2 compute node) ──
@@ -411,7 +416,7 @@ source "$(cd "$(dirname "$0")" && pwd)/release-lock.sh"
 if [ "$(uname -s)" = "Darwin" ]; then
     k2_release_lock_acquire "$VERSION"
     # The later EXIT trap (below) replaces this one and also releases.
-    trap '_k2_rt_rc=$?; _rt_finish "$_k2_rt_rc"; k2_release_lock_release' EXIT
+    trap '_k2_rt_rc=$?; _rt_finish "$_k2_rt_rc"; k2_release_python_done; k2_release_lock_release' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     _rt_start start:node-idle "Wait for a compute job already running on this Mac"
@@ -430,7 +435,7 @@ if k2dry_on; then
         exit 1
     fi
     k2dry_inner_check "$(cd "$(dirname "$0")/.." && pwd)" || exit 1
-    trap '_k2dry_rc=$?; _rt_finish "$_k2dry_rc"; k2dry_finish "$_k2dry_rc"; k2_release_lock_release; exit "$_k2dry_rc"' EXIT
+    trap '_k2dry_rc=$?; _rt_finish "$_k2dry_rc"; k2dry_finish "$_k2dry_rc"; k2_release_python_done; k2_release_lock_release; exit "$_k2dry_rc"' EXIT
     k2dry_step start "Lock, scratch tree, .env, settings"
 fi
 
@@ -2385,6 +2390,7 @@ k2_arch_gate_on_exit() {
     _rt_finish "$rc"
     # Dry run: the per-step summary and DRY_EXIT (scripts/lib/release-dry.sh).
     if [ "${K2_RELEASE_DRY:-0}" = 1 ]; then k2dry_finish "$rc"; fi
+    k2_release_python_done
     k2_release_lock_release
     exit "$rc"
 }

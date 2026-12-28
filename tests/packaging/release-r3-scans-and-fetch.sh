@@ -263,7 +263,10 @@ case "$verb" in
                 done
             fi
         fi
-        printf '{"job":"%s","files":[]}\n' "$job"
+        # One file per job, and the answer as `k5 compute fetch --json` gives it.
+        printf 'BYTES %s' "$job" > "$out/k2-daemon"
+        printf '{\n  "job": "%s",\n  "files": [\n    {\n      "name": "k2-daemon",\n      "path": "%s",\n      "bytes": %s,\n      "sha256": "%s"\n    }\n  ]\n}\n' \
+            "$job" "$out/k2-daemon" "$(wc -c < "$out/k2-daemon" | tr -d ' ')" "$(shasum -a 256 "$out/k2-daemon" | awk '{print $1}')"
         ;;
     *) exit 2 ;;
 esac
@@ -290,7 +293,7 @@ run_collect_case() {
     mkdir -p "$st" "$fl"
     (
         cd "$crepo"
-        export PATH="$cstub:$PATH" CCOMMIT CTREE
+        export PATH="$cstub:$PATH" CCOMMIT CTREE K2CR_FETCH_WAIT=0
         for kv in "$@"; do export "${kv?}"; done
         # shellcheck source=scripts/lib/compute-release.sh
         source "$ROOT/scripts/lib/compute-release.sh"

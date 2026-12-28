@@ -400,9 +400,9 @@ k2_gh_release_upload() {
             left="$(_k2up_left)"
             # shellcheck disable=SC2086
             set -- $left
-            for n in "$@"; do rm -f "$sd/$n.failed"; : > "$sd/$n.there"; done
+            for n in ${1+"$@"}; do rm -f "$sd/$n.failed"; : > "$sd/$n.there"; done
             echo "  $# files are not up yet: once more, one at a time." >&2
-            _k2up_pass 1 "$@" || true
+            [ $# = 0 ] || _k2up_pass 1 "$@" || true
         fi
     fi
     local bad=0
