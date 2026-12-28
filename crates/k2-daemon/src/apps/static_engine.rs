@@ -114,7 +114,7 @@ pub fn served_for(seed: &SeedRef, service_id: &str) -> Result<Served> {
 
 /// [`served_for`] with the frame header lines given.
 pub fn served_with(seed: &SeedRef, frame_lines: &str) -> Result<Served> {
-    let text = std::fs::read_to_string(seed.path.join(MANIFEST_FILE))
+    let text = k2_core::deploy::seed::read_top_file(&seed.path, MANIFEST_FILE)
         .map_err(|e| EngineError::new(codes::SEED_CORRUPT, format!("the Seed's {MANIFEST_FILE}: {e}")))?;
     let m: Manifest = manifest::parse(&text).map_err(|e| EngineError::new(codes::SEED_INVALID, format!("{MANIFEST_FILE}: {}", e.message)))?;
     if !m.is_static() {

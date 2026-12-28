@@ -545,7 +545,7 @@ fn check_unpacked(tarball: &std::path::Path, tmp: &std::path::Path, j: &mut JobR
         Ok(m) => m,
         Err(e) => return fail(sc::CATALOG_MISMATCH, suite::Mismatch::new("manifest", e).text()),
     };
-    let build = std::fs::read_to_string(tmp.join("build.json")).ok().and_then(|t| serde_json::from_str::<J>(&t).ok());
+    let build = deploy::seed::read_top_file(tmp, "build.json").ok().and_then(|t| serde_json::from_str::<J>(&t).ok());
     if let Err(m) = suite::agree(pin, &manifest, build.as_ref()) {
         return fail(sc::CATALOG_MISMATCH, m.text());
     }

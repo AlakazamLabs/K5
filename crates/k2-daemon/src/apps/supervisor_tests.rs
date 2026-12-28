@@ -1316,7 +1316,6 @@ fn a_crash_and_its_restart_each_tell_the_workspace_once() {
 #[test]
 fn an_app_that_is_not_started_for_a_link_says_which_and_how_to_cure_it() {
     use std::os::unix::fs::PermissionsExt as _;
-    let _db = k2_core::db::scoped_for_test();
     let f = fx();
     let eng = TestEngine::leak(OK);
     app("linkout", &f.seed, store::STATE_STOPPED, eng);

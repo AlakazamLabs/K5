@@ -324,8 +324,8 @@ pub(crate) fn seed_caps(seed_dir: &Path) -> Result<Vec<String>> {
             serde_json::from_value(row.manifest).map_err(|e| eng_err(codes::MANIFEST_INVALID, format!("the Seed's stored manifest: {e}")))?;
         return Ok(m.caps);
     }
-    let path = seed_dir.join(k2_core::deploy::manifest::MANIFEST_FILE);
-    let text = std::fs::read_to_string(&path).map_err(|e| eng_err(codes::SEED_NOT_FOUND, format!("{}: {e}", path.display())))?;
+    let text = k2_core::deploy::seed::read_top_file(seed_dir, k2_core::deploy::manifest::MANIFEST_FILE)
+        .map_err(|e| eng_err(codes::SEED_NOT_FOUND, format!("{}: {e}", seed_dir.join(k2_core::deploy::manifest::MANIFEST_FILE).display())))?;
     let m: k2_core::deploy::manifest::Manifest =
         serde_json::from_str(&text).map_err(|e| eng_err(codes::MANIFEST_INVALID, format!("the Seed's manifest: {e}")))?;
     Ok(m.caps)

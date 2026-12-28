@@ -491,7 +491,7 @@ fn held_answer(w: &k2_core::app_grace::requests::AppRequest, already: &[String],
 /// starts (so the start forwards them; the door opens when the owner
 /// approves). The deploy itself goes on either way.
 pub fn request_manifest(who: &Who, app: &deploy::store::AppRow, seed_hash: &str, deployment: Option<&str>) -> Option<J> {
-    let text = std::fs::read_to_string(deploy::seed::seed_path(seed_hash).join(deploy::manifest::MANIFEST_FILE)).ok()?;
+    let text = deploy::seed::read_top_file(&deploy::seed::seed_path(seed_hash), deploy::manifest::MANIFEST_FILE).ok()?;
     let m = deploy::manifest::parse(&text).ok()?;
     if m.box_services.is_empty() {
         return None;
@@ -524,7 +524,7 @@ pub fn request_manifest(who: &Who, app: &deploy::store::AppRow, seed_hash: &str,
 /// files nothing; approving the card allows these
 /// ([`allow_on_approved_deploy`]).
 pub(crate) fn manifest_wants(app: &str, seed_hash: &str) -> Vec<Want> {
-    let Ok(text) = std::fs::read_to_string(deploy::seed::seed_path(seed_hash).join(deploy::manifest::MANIFEST_FILE)) else {
+    let Ok(text) = deploy::seed::read_top_file(&deploy::seed::seed_path(seed_hash), deploy::manifest::MANIFEST_FILE) else {
         return Vec::new();
     };
     let Ok(m) = deploy::manifest::parse(&text) else { return Vec::new() };

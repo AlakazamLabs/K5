@@ -744,6 +744,17 @@ impl Drop for Staged {
     }
 }
 
+/// The text of `file` (its links resolved already), at most `cap` bytes: never
+/// through a link put on its way since, never waiting on a pipe.
+pub(crate) fn read_resolved(file: &Path, cap: u64) -> std::io::Result<String> {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(deploy::seed::open_inside(file, file.parent().unwrap_or(file))?, cap + 1), &mut text)?;
+    if text.len() as u64 > cap {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("larger than {cap} bytes")));
+    }
+    Ok(text)
+}
+
 /// TC-3 (0.46.7): `manifest` in the body is a file in the caller's
 /// workspace (the folder's jail) packed into `folder`'s Seed as its
 /// `manifest.json` (TA-7: in the staged copy, so the Seed hash covers it).
@@ -756,7 +767,7 @@ fn stage_manifest(who: &Who, folder: &Path, v: &J) -> R<Option<Staged>> {
     if !meta.is_file() || meta.len() > MANIFEST_FILE_CAP {
         return Err(no(codes::BAD_REQUEST, 400, format!("--manifest {}: a manifest file up to 256 KiB", file.display())));
     }
-    let text = std::fs::read_to_string(&file).map_err(|e| no(codes::BAD_REQUEST, 400, format!("--manifest {}: {e}", file.display())))?;
+    let text = read_resolved(&file, MANIFEST_FILE_CAP).map_err(|e| no(codes::BAD_REQUEST, 400, format!("--manifest {}: {e}", file.display())))?;
     let m = deploy::manifest::parse(&text).map_err(|e| {
         let at = format!("{}:{}:{}", file.display(), e.line, e.column);
         let mut r = no(codes::MANIFEST_INVALID, 422, format!("--manifest {at}: {}", e.message));
@@ -769,11 +780,14 @@ fn stage_manifest(who: &Who, folder: &Path, v: &J) -> R<Option<Staged>> {
         }}));
         r
     })?;
-    let own = folder.join(deploy::manifest::MANIFEST_FILE);
-    if own.is_file() {
-        let same = std::fs::read_to_string(&own)
+    let own = match deploy::seed::read_top_file(folder, deploy::manifest::MANIFEST_FILE) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(no(codes::MANIFEST_CONFLICT, 409, format!("{}'s own manifest.json can't be read ({e}): remove or rename it, or deploy without --manifest", folder.display()))),
+    };
+    if let Some(own) = own {
+        let same = serde_json::from_str::<J>(&own)
             .ok()
-            .and_then(|t| serde_json::from_str::<J>(&t).ok())
             .zip(serde_json::from_str::<J>(&text).ok())
             .is_some_and(|(a, b)| a == b);
         if !same {

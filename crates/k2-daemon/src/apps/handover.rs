@@ -1940,7 +1940,8 @@ fn copy_skips(name: &str) -> bool {
         || name.ends_with(".key")
 }
 
-fn copy_tree(from: &std::path::Path, to: &std::path::Path, budget: &mut u64) -> std::io::Result<u64> {
+/// Files are opened inside `root` (resolved) and never through a link.
+fn copy_tree(root: &std::path::Path, from: &std::path::Path, to: &std::path::Path, budget: &mut u64) -> std::io::Result<u64> {
     std::fs::create_dir_all(to)?;
     let mut n = 0;
     for e in std::fs::read_dir(from)? {
@@ -1955,14 +1956,18 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path, budget: &mut u64) -> 
         }
         let dest = to.join(&name);
         if ft.is_dir() {
-            n += copy_tree(&e.path(), &dest, budget)?;
+            n += copy_tree(root, &e.path(), &dest, budget)?;
         } else if ft.is_file() {
-            let len = e.metadata()?.len();
+            let f = k2_core::deploy::seed::open_inside(&e.path(), root)?;
+            let meta = f.metadata()?;
+            let len = meta.len();
             if len > *budget {
                 return Err(std::io::Error::other("the source is larger than 512 MiB: copy it yourself (git)"));
             }
             *budget -= len;
-            std::fs::copy(e.path(), &dest)?;
+            let mut out = std::fs::File::create(&dest)?;
+            std::io::copy(&mut std::io::Read::take(f, len), &mut out)?;
+            out.set_permissions(meta.permissions())?;
             n += 1;
         }
     }
@@ -1988,7 +1993,8 @@ fn copy_source(row: &Handover) -> J {
         return json!({ "skipped": format!("{} exists already: left as it is", dest.display()) });
     }
     let mut budget: u64 = 512 << 20;
-    match copy_tree(from, &dest, &mut budget) {
+    let copied = dunce::canonicalize(from).and_then(|root| copy_tree(&root, &root, &dest, &mut budget));
+    match copied {
         Ok(files) => {
             let _ = hov_db(|c| {
                 c.execute("UPDATE apps SET folder_path = ?2 WHERE app_id = ?1", rusqlite::params![row.app_id, dest.to_string_lossy()])

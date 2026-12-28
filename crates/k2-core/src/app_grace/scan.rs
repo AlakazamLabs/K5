@@ -632,7 +632,7 @@ fn runner_script(prog: &str, args: &[String]) -> Option<String> {
 }
 
 fn package_script(cwd: &Path, name: &str) -> Option<String> {
-    let text = std::fs::read_to_string(cwd.join("package.json")).ok()?;
+    let text = crate::deploy::seed::read_top_file(cwd, "package.json").ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     v.get("scripts")?.get(name)?.as_str().map(str::to_string)
 }
@@ -640,7 +640,18 @@ fn package_script(cwd: &Path, name: &str) -> Option<String> {
 /// `#!/usr/bin/env node` → `node`. Absolute interpreters need no lookup.
 fn env_shebang(p: &Path) -> Option<String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(p).ok()?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A pipe in its place never blocks the open.
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut f = opts.open(p).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut buf = [0u8; 256];
     let n = f.read(&mut buf).ok()?;
     let head = String::from_utf8_lossy(&buf[..n]);

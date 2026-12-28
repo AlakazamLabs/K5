@@ -425,7 +425,7 @@ pub(crate) fn seed_size(hash: Option<&str>) -> Option<u64> {
 /// C1: the last Seed of the App a folder builds (its manifest id, or the
 /// App with that folder), else 0.
 pub(crate) fn build_need(folder: &Path) -> u64 {
-    let id = std::fs::read_to_string(folder.join("manifest.json"))
+    let id = deploy::seed::read_top_file(folder, deploy::manifest::MANIFEST_FILE)
         .ok()
         .and_then(|t| serde_json::from_str::<J>(&t).ok())
         .and_then(|m| m.get("id").and_then(J::as_str).map(str::to_ascii_lowercase));

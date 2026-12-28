@@ -101,6 +101,7 @@ fn is_exec(_meta: &fs::Metadata) -> bool {
 
 /// What a refused link does, in every refusal of one.
 const LEAVES: &str = "points outside the Seed";
+const NO_END: &str = "goes in a circle or through too many links";
 /// For the App whose stored package has one: how it starts again.
 const CURE: &str = concat!(
     ". An App never opens anything outside its own folder. Take the link out, or put what it leads to into the folder, and deploy again (",
@@ -108,14 +109,21 @@ const CURE: &str = concat!(
     " app deploy <app> <folder>)"
 );
 
-/// Most links followed for one name: past it the system opens nothing either.
+/// Most links followed for one name, as most systems do.
 const MAX_LINK_HOPS: usize = 40;
+/// Most steps walked for one link.
+const MAX_LINK_STEPS: usize = 512;
+/// Most of one text file that is read ([`read_top_file`]).
+pub const TOP_FILE_CAP: u64 = 4 << 20;
 
 /// Does the link at `rel_link` stay inside `root` wherever it leads? Its
 /// target is walked step by step, and a step that is a link itself is walked
 /// too, as the system would when it opens it. A name that isn't there counts
-/// as an ordinary one. An absolute target never stays inside.
-fn link_stays_inside(root: &Path, rel_link: &Path, target: &Path) -> bool {
+/// as an ordinary one. An absolute target never stays inside. One that goes in
+/// a circle, or takes more than [`MAX_LINK_HOPS`] or [`MAX_LINK_STEPS`], is
+/// refused too: programs that resolve links themselves go further than the
+/// system. `Err`: what the link does, for its refusal.
+fn check_link(root: &Path, rel_link: &Path, target: &Path) -> Result<(), &'static str> {
     enum Step {
         Up,
         Name(std::ffi::OsString),
@@ -134,30 +142,58 @@ fn link_stays_inside(root: &Path, rel_link: &Path, target: &Path) -> bool {
         v.reverse();
         Some(v)
     }
-    let mut at: PathBuf = rel_link.parent().map(Path::to_path_buf).unwrap_or_default();
-    let Some(mut todo) = steps(target) else { return false };
-    let mut hops = 1;
+    // Where the walk is, and how many names below `root`.
+    let mut at = root.to_path_buf();
+    let mut depth = 0usize;
+    for c in rel_link.parent().into_iter().flat_map(Path::components) {
+        at.push(c);
+        depth += 1;
+    }
+    let Some(mut todo) = steps(target) else { return Err(LEAVES) };
+    let (mut hops, mut walked) = (1, 0);
+    // The depth of the first name that isn't there: nothing below it is either.
+    let mut gone: Option<usize> = None;
     while let Some(step) = todo.pop() {
+        walked += 1;
+        if walked > MAX_LINK_STEPS {
+            return Err(NO_END);
+        }
         match step {
             Step::Up => {
-                if !at.pop() {
-                    return false;
+                if depth == 0 {
+                    return Err(LEAVES);
                 }
+                at.pop();
+                depth -= 1;
+                gone = gone.filter(|d| *d <= depth);
             }
             Step::Name(n) => {
                 at.push(n);
-                let Ok(next) = fs::read_link(root.join(&at)) else { continue };
+                depth += 1;
+                if gone.is_some() {
+                    continue;
+                }
+                let next = match fs::read_link(&at) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) {
+                            gone = Some(depth);
+                        }
+                        continue;
+                    }
+                };
                 hops += 1;
                 if hops > MAX_LINK_HOPS {
-                    return true;
+                    return Err(NO_END);
                 }
-                let Some(more) = steps(&next) else { return false };
+                let Some(more) = steps(&next) else { return Err(LEAVES) };
                 at.pop();
+                depth -= 1;
                 todo.extend(more);
             }
         }
     }
-    true
+    Ok(())
 }
 
 fn sha_file(path: &Path) -> Result<(String, u64), SeedError> {
@@ -197,9 +233,7 @@ pub fn hash_tree(root: &Path, exclude: &BTreeSet<String>) -> Result<TreeHash, Se
             h.update(format!("d {r}\n").as_bytes());
         } else if ft.is_symlink() {
             let t = fs::read_link(path).map_err(|e| SeedError::new(codes::SEED_INVALID, format!("readlink {r}: {e}")))?;
-            if !link_stays_inside(root, rel, &t) {
-                return Err(SeedError::new(codes::SEED_INVALID, format!("symlink {r} {LEAVES} ({})", t.display())));
-            }
+            check_link(root, rel, &t).map_err(|does| SeedError::new(codes::SEED_INVALID, format!("symlink {r} {does} ({})", t.display())))?;
             h.update(format!("l {r}\0{}\n", t.to_string_lossy()).as_bytes());
         } else if ft.is_file() {
             let (sha, n) = sha_file(path)?;
@@ -302,9 +336,7 @@ fn copy_tree(src: &Path, dst: &Path, exclude: &BTreeSet<String>, ignore: Option<
             fs::create_dir_all(&to).map_err(err)?;
         } else if ft.is_symlink() {
             let t = fs::read_link(path).map_err(err)?;
-            if !link_stays_inside(src, rel, &t) {
-                return Err(SeedError::new(codes::SEED_INVALID, format!("symlink {} {LEAVES} ({})", rel.display(), t.display())));
-            }
+            check_link(src, rel, &t).map_err(|does| SeedError::new(codes::SEED_INVALID, format!("symlink {} {does} ({})", rel.display(), t.display())))?;
             #[cfg(unix)]
             std::os::unix::fs::symlink(&t, &to).map_err(err)?;
             #[cfg(not(unix))]
@@ -326,8 +358,9 @@ fn copy_tree(src: &Path, dst: &Path, exclude: &BTreeSet<String>, ignore: Option<
     })
 }
 
-/// The text of the file `name` at the top of `root`. A link may lead to
-/// another file in `root`, never out of it.
+/// The one way to read a text file of an App's folder or package: `name` below
+/// `root`. A link may lead to another file in `root`, never out of it; at most
+/// [`TOP_FILE_CAP`]; never waits on a pipe.
 pub fn read_top_file(root: &Path, name: &str) -> std::io::Result<String> {
     let real_root = fs::canonicalize(root)?;
     let real = fs::canonicalize(root.join(name))?;
@@ -335,7 +368,10 @@ pub fn read_top_file(root: &Path, name: &str) -> std::io::Result<String> {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "it leads out of the folder"));
     }
     let mut text = String::new();
-    open_inside(&real, &real_root)?.read_to_string(&mut text)?;
+    open_inside(&real, &real_root)?.take(TOP_FILE_CAP + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > TOP_FILE_CAP {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("larger than {} MiB", TOP_FILE_CAP >> 20)));
+    }
     Ok(text)
 }
 
@@ -343,7 +379,7 @@ pub fn read_top_file(root: &Path, name: &str) -> std::io::Result<String> {
 /// never followed) and the file opened is inside `root` (read back from the
 /// handle). Never blocks on a FIFO.
 #[cfg(unix)]
-fn open_inside(path: &Path, root: &Path) -> std::io::Result<fs::File> {
+pub fn open_inside(path: &Path, root: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let f = fs::OpenOptions::new()
         .read(true)
@@ -359,7 +395,7 @@ fn open_inside(path: &Path, root: &Path) -> std::io::Result<fs::File> {
 }
 
 #[cfg(not(unix))]
-fn open_inside(path: &Path, _root: &Path) -> std::io::Result<fs::File> {
+pub fn open_inside(path: &Path, _root: &Path) -> std::io::Result<fs::File> {
     fs::File::open(path)
 }
 
@@ -591,7 +627,7 @@ pub fn verify(hash: &str) -> Result<TreeHash, SeedError> {
         return Err(SeedError::new(codes::SEED_NOT_FOUND, format!("Seed {hash} is not in the store")));
     }
     let th = hash_tree(&p, &BTreeSet::new()).map_err(|e| {
-        let cure = if e.message.contains(LEAVES) { CURE } else { "" };
+        let cure = if e.message.contains(LEAVES) || e.message.contains(NO_END) { CURE } else { "" };
         SeedError::new(codes::SEED_CORRUPT, format!("{}{cure}", e.message))
     })?;
     if th.hash != hash {
@@ -616,7 +652,8 @@ pub fn stage_with_manifest(folder: &Path, exclude: &BTreeSet<String>, manifest_t
     let tmp = root.join(format!(".tmp-stage-{}", uuid::Uuid::new_v4().simple()));
     let res = copy_tree(folder, &tmp, exclude, ignore.as_ref()).and_then(|_| {
         let mp = tmp.join(super::manifest::MANIFEST_FILE);
-        if mp.exists() {
+        // Also a link that leads nowhere: the text never goes through one.
+        if mp.symlink_metadata().is_ok() {
             // The folder's own copy is replaced (the caller checked it
             // matches); a read-only copy is made writable first.
             unseal(&mp);
@@ -906,9 +943,10 @@ mod tests {
 
     #[test]
     fn link_escape_rules() {
-        assert!(link_stays_inside(Path::new("/nowhere"), Path::new("a/b"), Path::new("c")));
-        assert!(link_stays_inside(Path::new("/nowhere"), Path::new("a/b"), Path::new("../c")));
-        assert!(!link_stays_inside(Path::new("/nowhere"), Path::new("a/b"), Path::new("../../c")));
-        assert!(!link_stays_inside(Path::new("/nowhere"), Path::new("b"), Path::new("/abs")));
+        let stays = |root: &Path, at: &Path, to: &Path| check_link(root, at, to).is_ok();
+        assert!(stays(Path::new("/nowhere"), Path::new("a/b"), Path::new("c")));
+        assert!(stays(Path::new("/nowhere"), Path::new("a/b"), Path::new("../c")));
+        assert!(!stays(Path::new("/nowhere"), Path::new("a/b"), Path::new("../../c")));
+        assert!(!stays(Path::new("/nowhere"), Path::new("b"), Path::new("/abs")));
     }
 }

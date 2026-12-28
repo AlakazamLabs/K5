@@ -72,7 +72,7 @@ pub fn check(folder: &Path, voice: Option<bool>) -> Result<Report, TemplateError
             format!("{} has no src-tauri/tauri.conf.json (nor .json5 or Tauri.toml): run this in a Tauri v2 app's repo root, or pass the folder", folder.display()),
         ));
     }
-    let read = |rel: &str| std::fs::read_to_string(folder.join(rel)).ok();
+    let read = |rel: &str| read_in(folder, Path::new(rel)).ok();
     let cargo = read("src-tauri/Cargo.toml");
     let info_mac = read("src-tauri/Info.plist");
     let info_ios = read("src-tauri/Info.ios.plist");
@@ -271,7 +271,7 @@ fn check_ios(folder: &Path, apple: &Path, info_ios: Option<&str>, voice: bool, c
             fix: concat!(cli_name!(), " app init --template tauri writes src-tauri/PrivacyInfo.xcprivacy (it never overwrites a file); then add it to the iOS target (k2/README.md, Store review)").into(),
         }),
         Some(m) => {
-            let t = std::fs::read_to_string(m).unwrap_or_default();
+            let t = read_in(folder, m).unwrap_or_default();
             let mut need = vec![("NSPrivacyAccessedAPICategoryFileTimestamp", "C617.1", "file timestamps (Rust's std reads file metadata)", Level::Error)];
             if voice {
                 need.push(("NSPrivacyAccessedAPICategorySystemBootTime", "35F9.1", "system boot time (the native call plugin's audio; harmless for a webview-only App)", Level::Warn));
@@ -297,7 +297,7 @@ fn check_ios(folder: &Path, apple: &Path, info_ios: Option<&str>, voice: bool, c
             if apple.is_dir() {
                 let in_apple = manifests.iter().any(|p| p.starts_with(apple));
                 let named = ["project.yml"].iter().map(|f| apple.join(f)).chain(find_files(apple, "project.pbxproj")).any(|p| {
-                    std::fs::read_to_string(&p).is_ok_and(|t| t.contains("PrivacyInfo.xcprivacy"))
+                    read_in(folder, &p).is_ok_and(|t| t.contains("PrivacyInfo.xcprivacy"))
                 });
                 if in_apple || named {
                     c.pass("privacy_manifest_in_app");
@@ -328,7 +328,7 @@ fn check_ios(folder: &Path, apple: &Path, info_ios: Option<&str>, voice: bool, c
             if p.components().any(|c| c.as_os_str().to_string_lossy().contains("Extension") || c.as_os_str().to_string_lossy().contains("Service")) {
                 continue;
             }
-            if let Ok(t) = std::fs::read_to_string(&p) {
+            if let Ok(t) = read_in(folder, &p) {
                 texts.push((rel(&p), t));
             }
         }
@@ -418,12 +418,12 @@ fn check_macos(folder: &Path, conf: Option<&str>, info_mac: Option<&str>, c: &mu
     }
     // The entitlements file tauri.conf.json names (default ./Entitlements.plist).
     let named = (conf == Some("tauri.conf.json"))
-        .then(|| std::fs::read_to_string(folder.join("src-tauri/tauri.conf.json")).ok())
+        .then(|| read_in(folder, Path::new("src-tauri/tauri.conf.json")).ok())
         .flatten()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v["bundle"]["macOS"]["entitlements"].as_str().map(str::to_string));
     let ent_rel = format!("src-tauri/{}", named.as_deref().unwrap_or("./Entitlements.plist").trim_start_matches("./"));
-    let ent = std::fs::read_to_string(folder.join(&ent_rel)).ok();
+    let ent = read_in(folder, Path::new(&ent_rel)).ok();
     if ent.as_deref().is_some_and(|t| t.contains("com.apple.security.device.audio-input")) {
         if ok {
             c.pass("macos_call_keys");
@@ -491,6 +491,13 @@ fn check_android(path: &str, manifest: &str, voice: bool, c: &mut Checker) {
     if ok {
         c.pass("android_permissions");
     }
+}
+
+/// A file of the project (`p` in `folder`, or below it): never one that a link
+/// or a `..` in the project's own settings leads to outside.
+fn read_in(folder: &Path, p: &Path) -> std::io::Result<String> {
+    let rel = p.strip_prefix(folder).unwrap_or(p);
+    crate::deploy::seed::read_top_file(folder, &rel.to_string_lossy())
 }
 
 /// Files named `name` under `dir` (not in build output), nearest first.

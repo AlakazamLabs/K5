@@ -265,7 +265,7 @@ fn self_applied(w: &pol::Widening, who: &Who, already: &[HostSpec]) -> R<J> {
 /// itself goes on: the App just can't reach them until approved). The
 /// S20 deploy hold builds on this request.
 pub fn request_manifest_hosts(who: &Who, app: &str, seed_hash: &str, deployment: &str) -> Option<J> {
-    let text = std::fs::read_to_string(deploy::seed::seed_path(seed_hash).join(deploy::manifest::MANIFEST_FILE)).ok()?;
+    let text = deploy::seed::read_top_file(&deploy::seed::seed_path(seed_hash), deploy::manifest::MANIFEST_FILE).ok()?;
     let m = deploy::manifest::parse(&text).ok()?;
     let raw = m.egress.map(|e| e.hosts).unwrap_or_default();
     if raw.is_empty() {

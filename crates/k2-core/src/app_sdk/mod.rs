@@ -471,7 +471,7 @@ pub fn status(folder: &Path, sew_on_box: Option<&str>) -> Result<Vec<StatusRow>,
         Vec::new()
     };
     let pj: Option<J> = if plain(&folder.join("package.json"), false)? {
-        fs::read_to_string(folder.join("package.json")).ok().and_then(|t| serde_json::from_str(&t).ok())
+        crate::deploy::seed::read_top_file(folder, "package.json").ok().and_then(|t| serde_json::from_str(&t).ok())
     } else {
         None
     };

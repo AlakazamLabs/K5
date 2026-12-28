@@ -666,10 +666,10 @@ fn push(who: &Who, body: &[u8]) -> R<J> {
     };
     let mut staged: Vec<Staged> = Vec::new();
     for (platform, file, sig, ct, host_name) in &plan {
-        let sig_text = std::fs::read_to_string(sig).map_err(|e| cleanup(no(uc::SIGNATURE_MISSING, 400, format!("{}: {e}", sig.display()))))?;
+        let sig_text = super::routes::read_resolved(sig, 64 << 10).map_err(|e| cleanup(no(uc::SIGNATURE_MISSING, 400, format!("{}: {e}", sig.display()))))?;
         let (raw, b64) = au::normalize_signature(&sig_text).map_err(|e| cleanup(no(uc::SIGNATURE_INVALID, 400, format!("{}: {e}", platform.key()))))?;
         let dest = stage_dir.join(host_name);
-        let src = std::fs::File::open(file).map_err(|e| cleanup(no(codes::BAD_REQUEST, 400, format!("{}: {e}", file.display()))))?;
+        let src = k2_core::deploy::seed::open_inside(file, file.parent().unwrap_or(file)).map_err(|e| cleanup(no(codes::BAD_REQUEST, 400, format!("{}: {e}", file.display()))))?;
         let out = std::fs::File::create(&dest).map_err(|e| cleanup(no("staging_failed", 500, e.to_string())))?;
         let checked = au::verify_and_hash(&key, &raw, Tee { r: src, w: std::io::BufWriter::new(out) }, au::MAX_ARTIFACT_BYTES)
             .map_err(|(code, hint)| cleanup(no(code, if code == uc::ARTIFACT_TOO_LARGE { 413 } else { 400 }, format!("{}: {hint}", platform.key()))))?;

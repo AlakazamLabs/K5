@@ -149,7 +149,10 @@ fn kit(who: &Who, body: &[u8]) -> R<J> {
     if !meta.is_file() || meta.len() > app_sdk::sew_kit::MAX_KIT as u64 {
         return Err(no(codes::BAD_REQUEST, 400, format!("{} is not a Sew App kit file", path.display())));
     }
-    let bytes = std::fs::read(&path).map_err(|e| no(codes::BAD_REQUEST, 400, format!("{}: {e}", path.display())))?;
+    let mut bytes = Vec::new();
+    k2_core::deploy::seed::open_inside(&path, path.parent().unwrap_or(&path))
+        .and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, app_sdk::sew_kit::MAX_KIT as u64), &mut bytes))
+        .map_err(|e| no(codes::BAD_REQUEST, 400, format!("{}: {e}", path.display())))?;
     let kit = app_sdk::store_kit(&bytes, k.version, k.sha256).map_err(refusal)?;
     Ok(json!({
         "ok": true,

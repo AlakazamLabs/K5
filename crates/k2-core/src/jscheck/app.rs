@@ -95,7 +95,15 @@ fn walk(root: &Path, dir: &Path, depth: usize, r: &mut AppReport, too_many: &mut
             r.skipped.push(format!("{label}: {size} bytes, over the {MAX_FILE_BYTES}-byte limit (generated code?)"));
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        let text = fs::canonicalize(root).and_then(|r| {
+            use std::io::Read as _;
+            let mut t = String::new();
+            // `path` was no link when it was listed: opened as that or not at all.
+            let real = r.join(path.strip_prefix(root).unwrap_or(&path));
+            crate::deploy::seed::open_inside(&real, &r)?.take(MAX_FILE_BYTES + 1).read_to_string(&mut t)?;
+            Ok(t)
+        });
+        let Ok(text) = text else {
             r.skipped.push(format!("{label}: not UTF-8 text"));
             continue;
         };
