@@ -851,9 +851,11 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Every stamp is older than `started` by [`RACY_SECS`].
+/// Every stamp is older than `started` by [`RACY_SECS`]; what is missing is
+/// settled.
 fn settled(sig: &[Stamp], started: i64) -> bool {
-    sig.iter().all(|s| s.4 < started - RACY_SECS)
+    let missing = |s: &Stamp| (s.1, s.2, s.3, s.4, s.5) == (0, 0, 0, 0, 0);
+    sig.iter().all(|s| missing(s) || (s.4 > 0 && s.4 < started - RACY_SECS))
 }
 
 type ScanCache = Mutex<HashMap<(PathBuf, Option<PathBuf>), (Vec<Stamp>, scan::ScanResult)>>;

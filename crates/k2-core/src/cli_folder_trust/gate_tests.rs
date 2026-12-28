@@ -1437,3 +1437,13 @@ fn a_start_takes_k2s_entry_back_first() {
     assert!(matches!(spawn(&ws), Outcome::Granted { clean: true, .. }));
     assert!(!agy_trusted(&e.home, &s(&ws)));
 }
+
+/// A look at a folder is used again once everything in it rests.
+#[test]
+fn a_look_is_kept_once_everything_in_it_rests() {
+    let now = now_secs();
+    let one = |ino: u64, at: i64| ("x".to_string(), ino, 3, 0o644, at, 0);
+    let gone = ("gone".to_string(), 0, 0, 0, 0, 0);
+    assert!(settled(&[one(7, now - 60), gone.clone()], now));
+    assert!(!settled(&[one(7, now - 60), one(8, now), gone], now));
+}
