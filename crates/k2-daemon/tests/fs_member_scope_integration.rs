@@ -420,6 +420,31 @@ async fn member_archives_only_inside_a_workspace() {
     }
 }
 
+/// An archive brings a Member nothing it may not write by itself; the rest is
+/// unpacked, and the answer says how many are missing. An Admin's is whole.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archive_comes_without_what_a_member_may_not_write() {
+    use std::io::Write as _;
+    let rig = Rig::new("unpack");
+    let own = format!("{}/agent/ROLE.md", k2_core::paths::WORKSPACE_DOT_DIR_NAMES[0]);
+    for (name, tok, whole) in [("mine.zip", rig.member.as_str(), false), ("whole.zip", rig.admin.as_str(), true)] {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(rig.ws.join(name)).expect("an archive"));
+        for f in ["ok.txt", "d/a.txt", own.as_str()] {
+            z.start_file(f, zip::write::SimpleFileOptions::default()).expect("an entry");
+            z.write_all(f.as_bytes()).expect("its bytes");
+        }
+        z.finish().expect("the archive");
+        let r = post(rig.port, "/cli/fs/extract", tok, &serde_json::json!({ "path": rig.p(&format!("ws/{name}")) }));
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = wait_job(rig.port, "/cli/fs/extract-status", tok, r.json()["job_id"].as_str().expect("job id"));
+        let said = v["error"].as_str().is_some_and(|t| t.starts_with("1 entry of the archive was left out"));
+        assert_eq!((v["phase"].as_str(), said, v.get("error").is_none()), (Some("done"), !whole, whole), "{name}: {v}");
+        let at = PathBuf::from(v["dest_path"].as_str().expect("where"));
+        assert_eq!((at.join("ok.txt").exists(), at.join("d/a.txt").exists(), at.join(&own).exists()), (true, true, whole), "{name}");
+    }
+}
+
 // ── open-external / open-finder ──────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

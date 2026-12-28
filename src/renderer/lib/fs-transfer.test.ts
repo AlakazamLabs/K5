@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { primaryScope } from '@/kessel/server-scope'
 
 const daemonCliGetMock = vi.fn()
+const daemonCliPostMock = vi.fn()
 const isWebClientMock = vi.fn(() => true)
 const beginMock = vi.fn(() => 'tid-1')
 const updateMock = vi.fn()
@@ -16,7 +17,7 @@ vi.mock('./daemon-cli', async () => {
   const { primaryOnly } = await import('@/test-utils/scope')
   return {
     daemonCliGet: primaryOnly((...args: unknown[]) => daemonCliGetMock(...args)),
-    daemonCliPost: vi.fn(),
+    daemonCliPost: primaryOnly((...args: unknown[]) => daemonCliPostMock(...args)),
     isHostSwitchedError: (e: unknown) => e instanceof Error && e.name === 'HostSwitchedError',
   }
 })
@@ -61,6 +62,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 import {
   base64ToUint8Array,
   downloadFile,
+  extractArchive,
   saveBlobInBrowser,
   triggerBrowserDownload,
   userActivationLive,
@@ -71,6 +73,18 @@ describe('base64ToUint8Array', () => {
     // "hi" → aGk=
     const bytes = base64ToUint8Array('aGk=')
     expect(Array.from(bytes)).toEqual([104, 105])
+  })
+})
+
+describe('extractArchive', () => {
+  it('says what the server left out, and nothing when all of it is there', async () => {
+    for (const error of ['1 entry of the archive was left out.', undefined]) {
+      addToastMock.mockClear()
+      daemonCliPostMock.mockResolvedValue({ job_id: 'j' })
+      daemonCliGetMock.mockResolvedValue({ job_id: 'j', phase: 'done', done: 1, total: 1, dest_path: '/w/a', error })
+      expect(await extractArchive(primaryScope(), '/w/a.zip')).toBe('/w/a')
+      expect(addToastMock.mock.calls.map((c) => c[0])).toEqual(['Extracted “a.zip” → a', ...(error ? [error] : [])])
+    }
   })
 })
 

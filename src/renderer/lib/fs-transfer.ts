@@ -149,6 +149,8 @@ export async function extractArchive(scope: ServerScope, path: string): Promise<
           'success',
           4000,
         )
+        // Unpacked, and some of it left out: the server's own sentence.
+        if (status.error) toast.addToast(status.error, 'info', 8000)
         return status.dest_path
       }
       if (cancelSent) {

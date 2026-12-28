@@ -3541,6 +3541,7 @@ pub struct ExtractJob {
     pub total: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dest_path: Option<String>,
+    /// Why, when it failed; what was left out, when it is done.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip)]
@@ -3593,6 +3594,29 @@ struct ExtractBody {
     path: String,
 }
 
+/// What an archive may not bring for a login below Admin: anything in a closed
+/// place of its workspaces, in an agent's own folder or in git's
+/// ([`k2_core::closed_places`]).
+fn closed_to_unpacking() -> impl Fn(&Path) -> bool {
+    use k2_core::closed_places::{in_own_folders, resolve, ClosedPlaces};
+    let (reach, places) = (crate::fs_scope::Reach::now(), ClosedPlaces::now());
+    move |at: &Path| {
+        let Some(real) = resolve(at) else { return true };
+        let Some(root) = reach.roots().iter().find(|root| real.starts_with(root)) else { return true };
+        places.closed_in(root, &real) || real.strip_prefix(root).is_ok_and(in_own_folders)
+    }
+}
+
+/// How many entries of an archive weren't unpacked, for the person.
+fn not_unpacked(count: u64) -> Option<String> {
+    let why = "only an Admin or the owner may write there (git's own files, an agent's)";
+    match count {
+        0 => None,
+        1 => Some(format!("1 entry of the archive was left out: {why}.")),
+        n => Some(format!("{n} entries of the archive were left out: {why}.")),
+    }
+}
+
 /// Start an extract job for the zip at `path`. Instant-fail validation
 /// (missing path / not a .zip file) happens HERE so the caller gets a
 /// 400 instead of a job that flips to `failed`; the deep work streams
@@ -3631,10 +3655,14 @@ pub fn handle_extract(body: &[u8]) -> CliResponse {
 
     let src = parsed.path;
     let worker_job_id = job_id.clone();
+    let below_admin = k2_core::terminal::write_floor::acting().is_some();
     std::thread::spawn(move || {
+        // Read here: it takes the database and looks at each workspace's folder.
+        let closed = below_admin.then(closed_to_unpacking);
         let progress_id = worker_job_id.clone();
-        let result = k2_core::fs_extract::extract_from_zip(
+        let result = k2_core::fs_extract::extract_asking(
             &src,
+            closed.as_ref().map(|c| c as k2_core::fs_extract::Refused<'_>),
             &move |done, total| {
                 update_extract_job(&progress_id, |j| {
                     j.done = done;
@@ -3644,11 +3672,16 @@ pub fn handle_extract(body: &[u8]) -> CliResponse {
             &cancel,
         );
         match result {
-            Ok(path) => {
+            Ok((path, left_out)) => {
                 crate::docs::carry::made_new(&path);
+                let left_out = not_unpacked(left_out);
+                if let Some(said) = &left_out {
+                    k2_core::log_debug!("[daemon] fs/extract — job {worker_job_id}: {said}");
+                }
                 update_extract_job(&worker_job_id, |j| {
                     j.phase = "done";
                     j.dest_path = Some(path.to_string_lossy().to_string());
+                    j.error = left_out;
                 })
             }
             Err(e) => {

@@ -155,10 +155,16 @@ const MAX_SIBLINGS: u32 = 9_999;
 
 /// Make the folder an archive is unpacked to: `<parent>/<stem>/`, else the
 /// first of `<stem> (1)/` … `<stem> (last)/` that isn't there. It is always
-/// a new one. `Err` when all are taken.
-fn make_sibling_dir(parent: &Path, stem: &str, last: u32) -> Result<PathBuf, String> {
+/// a new one. `Err` when all are taken, or when `refused` names it.
+fn make_sibling_dir(parent: &Path, stem: &str, last: u32, refused: Option<Refused<'_>>) -> Result<PathBuf, String> {
     for i in 0..=last {
         let dir = parent.join(if i == 0 { stem.to_string() } else { format!("{stem} ({i})") });
+        if fs::symlink_metadata(&dir).is_ok() {
+            continue;
+        }
+        if refused.is_some_and(|no| no(&dir)) {
+            return Err(format!("You can't make a folder named {stem:?} here: rename the archive first"));
+        }
         match fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -301,16 +307,32 @@ pub fn extract_from_zip(
     progress: &(dyn Fn(u64, u64) + Sync),
     cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
-    extract_numbered(src, progress, cancel, MAX_SIBLINGS)
+    extract_asking(src, None, progress, cancel).map(|(dest, _)| dest)
 }
 
-/// [`extract_from_zip`], its folder's name numbered up to `last`.
+/// May nothing be written at this path?
+pub type Refused<'a> = &'a dyn Fn(&Path) -> bool;
+
+/// [`extract_from_zip`] for somebody who may not write everywhere: an entry
+/// `refused` names, and a link that leads to such a place, is left out. Answers
+/// how many were.
+pub fn extract_asking(
+    src: &str,
+    refused: Option<Refused<'_>>,
+    progress: &(dyn Fn(u64, u64) + Sync),
+    cancel: &AtomicBool,
+) -> Result<(PathBuf, u64), String> {
+    extract_numbered(src, refused, progress, cancel, MAX_SIBLINGS)
+}
+
+/// [`extract_asking`], its folder's name numbered up to `last`.
 fn extract_numbered(
     src: &str,
+    refused: Option<Refused<'_>>,
     progress: &(dyn Fn(u64, u64) + Sync),
     cancel: &AtomicBool,
     last: u32,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, u64), String> {
     let src_path = validate_path(src)?;
     if !src_path.is_file() {
         return Err(format!("Not a regular file: {src}"));
@@ -381,10 +403,10 @@ fn extract_numbered(
         }
     }
 
-    let dest = make_sibling_dir(&parent, &stem, last)?;
-    let result = extract_entries(&mut archive, &dest, total as u64, progress, cancel);
+    let dest = make_sibling_dir(&parent, &stem, last, refused)?;
+    let result = extract_entries(&mut archive, &dest, refused, total as u64, progress, cancel);
     match result {
-        Ok(()) => Ok(dest),
+        Ok(left_out) => Ok((dest, left_out)),
         Err(e) => {
             // Made above, by this run.
             let _ = fs::remove_dir_all(&dest);
@@ -396,11 +418,13 @@ fn extract_numbered(
 fn extract_entries(
     archive: &mut zip::ZipArchive<fs::File>,
     dest: &Path,
+    refused: Option<Refused<'_>>,
     total: u64,
     progress: &(dyn Fn(u64, u64) + Sync),
     cancel: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let mut written: u64 = 0;
+    let mut left_out: u64 = 0;
     // Every entry's final path, links followed, must land in here.
     let dest_real = dunce::canonicalize(dest)
         .map_err(|e| format!("Failed to resolve extract destination {}: {e}", dest.display()))?;
@@ -420,6 +444,12 @@ fn extract_entries(
             .ok_or_else(|| format!("Zip-slip rejected: unsafe member path {raw_name}"))?;
         let out = resolve_under_dest(dest, &rel)?;
         lands_under(&dest_real, &out, &raw_name)?;
+        // Asked with the links that are there by now followed.
+        if refused.is_some_and(|no| no(&out)) {
+            left_out += 1;
+            progress(i as u64 + 1, total);
+            continue;
+        }
 
         if entry.is_dir() {
             fs::create_dir_all(&out)
@@ -434,6 +464,11 @@ fn extract_entries(
             // Where the link leads, from its own folder, resolved.
             let link_folder = out.parent().unwrap_or(dest);
             lands_under(&dest_real, &link_folder.join(&target), &raw_name)?;
+            if refused.is_some_and(|no| no(&link_folder.join(&target))) {
+                left_out += 1;
+                progress(i as u64 + 1, total);
+                continue;
+            }
             if let Some(parent) = out.parent() {
                 fs::create_dir_all(parent).map_err(|e| {
                     format!("Failed to create parent for {}: {e}", out.display())
@@ -483,7 +518,7 @@ fn extract_entries(
 
         progress(i as u64 + 1, total);
     }
-    Ok(())
+    Ok(left_out)
 }
 
 #[cfg(test)]
