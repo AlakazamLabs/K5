@@ -1116,6 +1116,8 @@ keep keep-before 'K2CR_REUSE_SINCE=$((NOW - 2999))'
 kept_is keep-before 3 "a job that started before the approval: built again (the signer would refuse it)"
 keep keep-old '' STUB_ENDED=$((NOW - 7300)) STUB_STARTED=$((NOW - 7400)) K2_COMPUTE_REUSE_MAX_HOURS=2
 kept_is keep-old 3 "a job that ended too long ago: built again"
+keep keep-future '' STUB_ENDED=$((NOW + 5000))
+kept_is keep-future 3 "a job that ended in the future: built again (the signer would refuse it after the tag)"
 keep keep-touched 'f="$(ls "$K2CR_FILES"/L3/dist/*.deb)"; printf X | dd of="$f" bs=1 seek=30 conv=notrunc 2>/dev/null'
 kept_is keep-touched 1 "one byte of a kept file changed, same size: that job alone is built again"
 keep keep-args 'export K2_COMPUTE_BINS_MEM=30G'

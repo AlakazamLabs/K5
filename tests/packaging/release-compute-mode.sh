@@ -407,7 +407,7 @@ echo 3 > "$pr/v"
 python3 -I - "$tmp/start.sh" <<'PY' && pass "k2_shadow_start: the earlier commit is chosen before the state is set up, only for compute, never in a rehearsal" || fail "reuse wiring" "see above"
 import sys
 s = open(sys.argv[1]).read()
-i = s.index("K2CR_REUSE_SINCE=\"\"\n    if ! k2dry_on && ! k2_ci_client && [ \"$K2_LINUX_BUILDS\" = compute ]")
+i = s.index("K2CR_REUSE_SINCE=\"\"\n    if ! k2dry_on && ! k2_ci_client && [ \"${K2_COMPUTE_REUSE:-1}\" = 1 ] && [ \"$K2_LINUX_BUILDS\" = compute ]")
 assert i < s.index("k2sa_session_approved_epoch") < s.index("k2cr_reuse_commit") < s.index("k2cr_init "), s
 PY
 source_epoch="$(bash -c 'source "$1/scripts/lib/sign-approve.sh"; k2sa_session_approved_epoch' _ "$ROOT" <<<'{"session": {"approved": "2026-12-28T00:00:10Z"}}')"

@@ -273,7 +273,9 @@ _k2cr_kept() {
 import json, sys, time
 try:
     r = json.load(open(sys.argv[1])).get("receipt") or {}
-    ok = r["started_at"] >= int(sys.argv[2]) and r["ended_at"] >= time.time() - int(sys.argv[3]) * 3600
+    s, e, now = r["started_at"], r["ended_at"], time.time()
+    # The signer's own rules (whole numbers, in order, not from the future), checked before the Mac build, not after the tag.
+    ok = type(s) is int and type(e) is int and int(sys.argv[2]) <= s <= e <= now + 600 and e >= now - int(sys.argv[3]) * 3600
 except Exception:
     ok = False
 sys.exit(0 if ok else 1)

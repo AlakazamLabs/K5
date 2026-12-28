@@ -1058,7 +1058,9 @@ k2_notices_compute_input() {
     cp "$K2_NOTICES_LIST" "$d/THIRD-PARTY-NOTICES.txt" || return 1
     git -C "$d" init -q || return 1
     git -C "$d" add THIRD-PARTY-NOTICES.txt || return 1
-    git -C "$d" -c user.name=release -c user.email=release@localhost commit -q -m "Third-party notices ${K2_THIRD_PARTY_NOTICES_SHA256}" || return 1
+    # A fixed date: the same list gives the same commit, so a resumed run asks for
+    # the very same job (compute-release.sh _k2cr_kept).
+    GIT_AUTHOR_DATE=2020-01-01T00:00:00Z GIT_COMMITTER_DATE=2020-01-01T00:00:00Z git -C "$d" -c user.name=release -c user.email=release@localhost commit -q -m "Third-party notices ${K2_THIRD_PARTY_NOTICES_SHA256}" || return 1
     sha="$(git -C "$d" rev-parse HEAD)" || return 1
     export K2_NOTICES_WITH="${K2_NOTICES_WITH_DIR}@${sha}" K2_NOTICES_JOB_PATH="${K2_NOTICES_WITH_DIR}/THIRD-PARTY-NOTICES.txt"
 }
@@ -1624,7 +1626,7 @@ k2_shadow_start() {
     # The jobs an earlier run of this version has fetched and checked for the
     # same tree, under the same approval, are kept.
     K2CR_REUSE_SINCE=""
-    if ! k2dry_on && ! k2_ci_client && [ "$K2_LINUX_BUILDS" = compute ] && [ -n "${K2_SIGN_BASE:-}" ]; then
+    if ! k2dry_on && ! k2_ci_client && [ "${K2_COMPUTE_REUSE:-1}" = 1 ] && [ "$K2_LINUX_BUILDS" = compute ] && [ -n "${K2_SIGN_BASE:-}" ]; then
         K2CR_REUSE_SINCE="$(k2u_k2sign status "$VERSION" | k2sa_session_approved_epoch)" || K2CR_REUSE_SINCE=""
         if [ -n "$K2CR_REUSE_SINCE" ]; then
             commit="$(k2cr_reuse_commit "$K2_SHADOW_STATE" "$commit" "$K2_SIGN_BASE")"

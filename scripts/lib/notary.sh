@@ -16,7 +16,7 @@
 # for a few minutes doesn't end a release. Up to K2_NOTARY_TRIES (8) times,
 # K2_NOTARY_RETRY_SECS (15) apart, then double, at most two minutes: about ten
 # minutes in all. A refusal that a second try can't change (the credentials,
-# an agreement, a file that isn't there) ends it at once. A submission sent
+# an agreement, a file that isn't there, a request Apple calls wrong) ends it at once. A submission sent
 # twice is two submissions at Apple; the one whose id came back counts.
 #
 # Needs notary_auth_args (release.sh: the App Store Connect API key, else
@@ -31,7 +31,7 @@ k2_notary_retry() {
         "$@" > "$o" 2> "$e" || rc=$?
         # Only the last try's answer goes to stdout: callers read its JSON.
         if [ "$rc" = 0 ] || [ "$try" -ge "$tries" ] \
-            || grep -Eiq 'status code: 40[13]|invalid credentials|no keychain password item|agreement|(no such|not find|does not exist|no) file' "$o" "$e"; then
+            || grep -Eiq 'status code: 40[0-7]|invalid credentials|no keychain password item|agreement|(no such|not find|does not exist|no) file' "$o" "$e"; then
             cat "$o"; cat "$e" >&2
             rm -f "$o" "$e"
             return "$rc"

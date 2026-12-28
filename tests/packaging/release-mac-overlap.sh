@@ -82,6 +82,7 @@ echo "$*" >> "$STUB_DIR/xcrun.calls"
 # The first STUB_NET_DOWN calls find no network.
 n="$(cat "$STUB_DIR/net" 2>/dev/null || echo 0)"; echo $((n + 1)) > "$STUB_DIR/net"
 [ "$n" -ge "${STUB_NET_DOWN:-0}" ] || { echo "half an answer"; echo "Error: The network connection was lost." >&2; exit 1; }
+[ "${STUB_WRONG:-0}" != 1 ] || { echo "Error: HTTP status code: 400. The archive is invalid." >&2; exit 69; }
 [ "${STUB_REFUSED:-0}" != 1 ] || { echo "Error: HTTP status code: 401. Invalid credentials." >&2; exit 69; }
 case "$2" in
     submit) [ -f "$3" ] || { echo '{"message":"no file"}'; exit 1; }
@@ -274,6 +275,8 @@ calls; rc=0; STUB_NET_DOWN=99 K2_NOTARY_TRIES=3 k2_notary_submit_nowait "$work/n
 check '[ "$rc" != 0 ] && [ "$(wc -l < "$work/xcrun.calls" | tr -d " ")" = 3 ]' "the tries are bounded" "$rc $(cat "$work/xcrun.calls")"
 calls; rc=0; STUB_REFUSED=1 k2_notary_submit_nowait "$work/n.zip" > /dev/null 2>&1 || rc=$?
 check '[ "$rc" != 0 ] && [ "$(wc -l < "$work/xcrun.calls" | tr -d " ")" = 1 ]' "refused credentials: once, no second try" "$rc $(cat "$work/xcrun.calls")"
+calls; rc=0; STUB_WRONG=1 k2_notary_submit_nowait "$work/n.zip" > /dev/null 2>&1 || rc=$?
+check '[ "$rc" != 0 ] && [ "$(wc -l < "$work/xcrun.calls" | tr -d " ")" = 1 ]' "a request Apple calls wrong: once" "$rc $(cat "$work/xcrun.calls")"
 bad="$(grep -nE 'xcrun notarytool (submit|wait)' "$ROOT/scripts/release.sh" "$ROOT/scripts/lib/release-mac.sh" "$ROOT/scripts/lib/notary.sh" | grep -vE 'k2_notary_retry xcrun|:[0-9]+: *#' || true)"
 check '[ -z "$bad" ]' "every notarytool call of a release goes through the retry" "$bad"
 
