@@ -677,6 +677,7 @@ function WakeupPreview({
     <div className="h-full overflow-hidden">
       <PrimaryRoom>
         <FileViewerPane
+          key={path}
           filePath={path}
           paneId={scopeId}
           tabId={scopeId}
