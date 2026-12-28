@@ -11466,13 +11466,7 @@ async fn handle_one_request(
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             };
-            // Making Kessel may turn Admin Agents on: the door of
-            // `/cli/admin-agent/setup`, asked before the body is read.
-            let origin = if is_post && p == crate::first_run_routes::KESSEL_PATH {
-                crate::admin_agent::routes::origin_of_client(&*stream).await
-            } else {
-                crate::admin_agent::routes::Origin::Outside
-            };
+            let origin = crate::admin_agent::routes::origin_of_first_run(is_post, p, &*stream).await;
             let body_bytes = if is_post {
                 match super::http::read_post_body_capped(&mut *stream, &mut buf, MAX_BODY).await {
                     Ok(b) => b,
@@ -11496,9 +11490,7 @@ async fn handle_one_request(
             let phone = crate::agent_access::phone_of(crate::agent_access::presented(&query, bearer_token.as_deref()));
             let presented = crate::agent_access::presented(&query, bearer_token.as_deref()).to_string();
             let result = crate::rt::spawn_blocking(move || {
-                let unchecked_phone = !presented.is_empty() && k2_core::connect_users::device_session_needs_own_pairing(&presented);
-                let came = crate::admin_agent::routes::CameIn { ingress, origin, unchecked_phone };
-                crate::admin_agent::routes::with_request(came, || crate::agent_access::presence::with_answer_phone(phone, || crate::first_run_routes::handle_as(is_post, &p_owned, &body_bytes, &actor, as_text)))
+                crate::admin_agent::routes::with_request(crate::admin_agent::routes::CameIn::of(ingress, origin, &presented), || crate::agent_access::presence::with_answer_phone(phone, || crate::first_run_routes::handle_as(is_post, &p_owned, &body_bytes, &actor, as_text)))
             })
             .await
             .unwrap_or_else(|e| crate::cli_response::CliResponse {
@@ -15889,8 +15881,7 @@ async fn handle_one_request(
             let by_person = is_grant || super::http::token_ok(&query, state.token.as_str());
             // 0.46.20: a login below Admin types only into its own sessions.
             if by_person {
-                crate::session_origin::pin_named_terminal(super::http::extract_token(&query), &mut params);
-                if let Some(r) = crate::session_origin::terminal_gate(p, super::http::extract_token(&query), &params) {
+                if let Some(r) = crate::session_origin::write_gate(super::http::extract_token(&query), &mut params) {
                     super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                     return DispatchOutcome::Done;
                 }

@@ -405,6 +405,12 @@ pub fn terminal_gate(path: &str, token: Option<&str>, params: &HashMap<String, S
     (!ok).then(refuse)
 }
 
+/// `/cli/terminal/write`: [`pin_named_terminal`], then [`terminal_gate`].
+pub fn write_gate(token: Option<&str>, params: &mut HashMap<String, String>) -> Option<crate::cli_response::CliResponse> {
+    pin_named_terminal(token, params);
+    terminal_gate("/cli/terminal/write", token, params)
+}
+
 /// A login below Admin that names a workspace to `/cli/terminal/write`: from
 /// here on it is the session living there now, by its id, so the gate and
 /// the write mean the same one. Nobody there: no id, and the gate refuses.

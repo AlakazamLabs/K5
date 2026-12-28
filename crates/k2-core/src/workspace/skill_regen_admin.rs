@@ -42,9 +42,9 @@ pub fn agents_md_call_for_help(project_path: &str) -> Option<String> {
     if crate::admin_agent::same_or_nested(std::path::Path::new(&of(&admin)?), std::path::Path::new(&of(&id)?)) {
         return None;
     }
-    let cli = crate::agent_cli::name();
+    let command = crate::agent_cli::name();
     Some(format!(
-        "## If another agent seems stuck\n\nTell the Admin Agent, who looks after the agents on this server: `{cli} msg {handle} \"<which agent, and what you saw>\"`. It looks for itself and tells you what it was.\n"
+        "## If another agent seems stuck\n\nTell the Admin Agent, who looks after the agents on this server: `{command} msg {handle} \"<which agent, and what you saw>\"`. It looks for itself and tells you what it was.\n"
     ))
 }
 

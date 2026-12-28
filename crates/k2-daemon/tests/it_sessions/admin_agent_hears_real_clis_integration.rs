@@ -29,7 +29,7 @@ impl Drop for Model {
 }
 
 fn here(file: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it_sessions/bell").join(file)
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/bell").join(file)
 }
 
 async fn until(what: &str, longest: Duration, mut ok: impl FnMut() -> bool) -> Result<Duration, String> {

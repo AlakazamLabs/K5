@@ -169,6 +169,13 @@ pub(crate) async fn origin_of_client(stream: &tokio::net::TcpStream) -> Origin {
     crate::rt::spawn_blocking(move || origin_of(peer, local)).await.unwrap_or(Origin::Unsure)
 }
 
+/// [`origin_of_client`] of a first-run request. Making the server's agent may
+/// turn Admin Agents on, so it has the door of [`SETUP`]: asked before the
+/// body is read. Any other of them turns nothing on.
+pub(crate) async fn origin_of_first_run(is_post: bool, path: &str, stream: &tokio::net::TcpStream) -> Origin {
+    if is_post && path == crate::first_run_routes::KESSEL_PATH { origin_of_client(stream).await } else { Origin::Outside }
+}
+
 /// Where this loopback connection's client calls from (blocking).
 fn origin_of(peer: std::io::Result<std::net::SocketAddr>, local: std::io::Result<std::net::SocketAddr>) -> Origin {
     use crate::agent_walls_owner_token::{lookup_sure, Found, Unsure};
@@ -360,6 +367,13 @@ pub(crate) struct CameIn {
     pub ingress: Ingress,
     pub origin: Origin,
     pub unchecked_phone: bool,
+}
+
+impl CameIn {
+    /// `presented`: the credential it came with, empty for none.
+    pub fn of(ingress: Ingress, origin: Origin, presented: &str) -> CameIn {
+        CameIn { ingress, origin, unchecked_phone: !presented.is_empty() && k2_core::connect_users::device_session_needs_own_pairing(presented) }
+    }
 }
 
 thread_local! {

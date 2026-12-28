@@ -555,12 +555,12 @@ async fn the_first_run_line_is_asked_where_it_comes_from() {
     let port = client.local_addr().expect("client addr").port();
     let (server, _) = listener.accept().await.expect("accept");
     crate::agent_walls_owner_token::set_test_peer(port, crate::agent_walls_owner_token::Found::Agent("w-agent".into()));
-    assert_eq!(routes::origin_of_client(&server).await, routes::Origin::AgentSession);
+    assert_eq!(routes::origin_of_first_run(true, crate::first_run_routes::KESSEL_PATH, &server).await, routes::Origin::AgentSession);
     assert_eq!(crate::agent_walls_owner_token::clear_test_peer(port), 1);
     let source = include_str!("../routes/dispatcher.rs");
     let arm = source.split("p if crate::first_run_routes::is_route(p) => {").nth(1).expect("the arm");
     let arm = arm.split("let Some(actor) = actor else {").nth(1).expect("a person");
-    let [asked, read, told] = ["== crate::first_run_routes::KESSEL_PATH {\n                crate::admin_agent::routes::origin_of_client(&*stream).await", "let body_bytes = if is_post {", "CameIn { ingress, origin, unchecked_phone }"].map(|w| arm.find(w).unwrap_or_else(|| panic!("the arm has no {w:?}")));
+    let [asked, read, told] = ["origin_of_first_run(is_post, p, &*stream).await", "let body_bytes = if is_post {", "CameIn::of(ingress, origin, &presented)"].map(|w| arm.find(w).unwrap_or_else(|| panic!("the arm has no {w:?}")));
     assert!(asked < read && read < told, "asked before the body, and told to the handler");
 }
 

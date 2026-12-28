@@ -2,7 +2,7 @@
 # The Admin Agent's bell on a running server with the real Claude Code, Codex,
 # Gemini and Grok programs: installs them into target/ (no login, no real key;
 # their model is a script on 127.0.0.1,
-# crates/k2-daemon/tests/it_sessions/bell/standin_clis.py), checks that all
+# crates/k2-daemon/tests/data/bell/standin_clis.py), checks that all
 # four ignored tests are there, then runs them one after the other.
 #
 # Needs: Linux or macOS, node and npm, python3, curl, the npm registry and
