@@ -9,9 +9,9 @@
 //! - one top folder ending in `.app`; relative paths of normal components
 //!   only (no absolute path, `.`, `..`);
 //! - only folders, files and symlinks whose target stays inside the bundle
-//!   (frameworks use `Versions/Current -> A`); no hardlinks, devices,
-//!   FIFOs or sockets;
-//! - nothing written through a link declared earlier;
+//!   (frameworks use `Versions/Current -> A`), also where it leads through
+//!   other links ([`check_links`]); no hardlinks, devices, FIFOs or sockets;
+//! - nothing written through a link: the links are made last;
 //! - at most [`MAX_BYTES`] and [`MAX_ENTRIES`].
 
 use std::path::{Component, Path, PathBuf};
@@ -19,6 +19,10 @@ use std::path::{Component, Path, PathBuf};
 /// Total file bytes in one upload (§3.6).
 pub const MAX_BYTES: u64 = 1 << 30;
 pub const MAX_ENTRIES: u64 = 100_000;
+/// Most links followed for one name, as most systems do.
+const MAX_LINK_HOPS: usize = 40;
+/// Most steps walked for all links of one app.
+const MAX_LINK_STEPS: usize = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -48,8 +52,8 @@ pub fn clean_rel(p: &Path) -> bool {
 }
 
 /// Does a symlink at `entry` (relative to the archive root) with `target`
-/// resolve inside the bundle folder (the entry's first component)?
-/// Absolute targets never do.
+/// stay inside the bundle folder (the entry's first component), by its own
+/// names? Absolute targets never do. [`check_links`] follows the others.
 pub fn link_stays_inside(entry: &Path, target: &Path) -> bool {
     if target.is_absolute() || target.as_os_str().is_empty() {
         return false;
@@ -69,6 +73,64 @@ pub fn link_stays_inside(entry: &Path, target: &Path) -> bool {
     }
     // Still inside the top folder (the bundle), not the archive root.
     !stack.is_empty() && entry.components().next().map(|c| c.as_os_str()) == stack.first().copied()
+}
+
+/// Does each of `links` (relative to `root`, the bundle folder first) stay
+/// inside the bundle wherever it leads? Its target is walked step by step on
+/// the disk, and a step that is a link itself is walked too, so names count
+/// as this file system reads them. A name that isn't there is an ordinary
+/// one. A circle, or more than [`MAX_LINK_HOPS`], is refused.
+#[cfg(unix)]
+fn check_links(root: &Path, links: &[PathBuf]) -> Result<(), PackError> {
+    use std::io::ErrorKind;
+    let mut walked = 0;
+    for link in links {
+        let outside = || err(format!("{} links outside the app", link.display()));
+        let top = link.components().next().map(|c| c.as_os_str().to_os_string()).unwrap_or_default();
+        // Where the walk is below `root`, and what is still to walk, the next
+        // step last (`None`: one folder up).
+        let mut at: Vec<std::ffi::OsString> = Vec::new();
+        let mut todo: Vec<Option<std::ffi::OsString>> = link.components().rev().map(|c| Some(c.as_os_str().to_os_string())).collect();
+        let mut hops = 0;
+        while let Some(step) = todo.pop() {
+            walked += 1;
+            if walked > MAX_LINK_STEPS {
+                return Err(err("the app's links lead through too many folders"));
+            }
+            let Some(name) = step else {
+                at.pop().ok_or_else(outside)?;
+                continue;
+            };
+            if at.is_empty() && name != top {
+                return Err(outside());
+            }
+            at.push(name);
+            let here = root.join(at.iter().collect::<PathBuf>());
+            let target = match std::fs::read_link(&here) {
+                Ok(t) => t,
+                // Not a link, or not there.
+                Err(e) if matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::NotFound | ErrorKind::NotADirectory) => continue,
+                Err(e) => return Err(err(format!("{}: {e}", link.display()))),
+            };
+            hops += 1;
+            if hops > MAX_LINK_HOPS {
+                return Err(err(format!("{} goes in a circle or through too many links", link.display())));
+            }
+            at.pop();
+            for c in target.components().rev() {
+                match c {
+                    Component::Normal(n) => todo.push(Some(n.to_os_string())),
+                    Component::ParentDir => todo.push(None),
+                    Component::CurDir => {}
+                    _ => return Err(outside()),
+                }
+            }
+        }
+        if at.is_empty() {
+            return Err(outside());
+        }
+    }
+    Ok(())
 }
 
 /// Checks entries in archive order.
@@ -157,6 +219,7 @@ pub fn pack_app(app: &Path) -> Result<Vec<u8>, PackError> {
     let mut b = tar::Builder::new(Vec::new());
     b.follow_symlinks(false);
     b.mode(tar::HeaderMode::Deterministic);
+    let mut links = Vec::new();
     let mut stack = vec![(app.to_path_buf(), name.clone())];
     while let Some((full, rel)) = stack.pop() {
         let m = std::fs::symlink_metadata(&full).map_err(|e| err(format!("{}: {e}", rel.display())))?;
@@ -172,6 +235,9 @@ pub fn pack_app(app: &Path) -> Result<Vec<u8>, PackError> {
         };
         guard.entry(&rel, kind, m.len(), target.as_deref())?;
         b.append_path_with_name(&full, &rel).map_err(|e| err(format!("{}: {e}", rel.display())))?;
+        if kind == EntryKind::Symlink {
+            links.push(rel.clone());
+        }
         if kind == EntryKind::Dir {
             let mut kids: Vec<_> = std::fs::read_dir(&full).map_err(|e| err(format!("{}: {e}", rel.display())))?.flatten().map(|e| e.file_name()).collect();
             kids.sort();
@@ -180,16 +246,20 @@ pub fn pack_app(app: &Path) -> Result<Vec<u8>, PackError> {
             }
         }
     }
+    check_links(app.parent().unwrap_or(Path::new("")), &links)?;
     b.into_inner().map_err(|e| err(format!("pack: {e}")))
 }
 
 /// Unpack an uploaded app under `dest` (a fresh folder the node owns),
-/// checking every entry before writing it. Returns `dest/<Name>.app`.
+/// checking every entry before writing it. The links are made after every
+/// file and folder, then followed ([`check_links`]). Returns
+/// `dest/<Name>.app`; after an error the caller removes `dest`.
 #[cfg(unix)]
 pub fn unpack_app(bytes: &[u8], dest: &Path) -> Result<PathBuf, PackError> {
     use std::io::Read;
     std::fs::create_dir_all(dest).map_err(|e| err(format!("{}: {e}", dest.display())))?;
     let mut guard = Guard::new();
+    let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut a = tar::Archive::new(bytes);
     for e in a.entries().map_err(|e| err(format!("the upload isn't a tar: {e}")))? {
         let mut e = e.map_err(|e| err(format!("the upload is damaged: {e}")))?;
@@ -224,12 +294,17 @@ pub fn unpack_app(bytes: &[u8], dest: &Path) -> Result<PathBuf, PackError> {
                 if let Some(parent) = out.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| err(format!("{}: {e}", rel.display())))?;
                 }
-                let t = target.ok_or_else(|| err("a link with no target"))?;
-                std::os::unix::fs::symlink(&t, &out).map_err(|e| err(format!("{}: {e}", rel.display())))?;
+                links.push((rel, target.ok_or_else(|| err("a link with no target"))?));
             }
             EntryKind::Other => unreachable!("the guard refuses it"),
         }
     }
+    // Every link's own folder is there by now, so none is made through
+    // another one: a name that is taken is refused.
+    for (rel, target) in &links {
+        std::os::unix::fs::symlink(target, dest.join(rel)).map_err(|e| err(format!("{}: {e}", rel.display())))?;
+    }
+    check_links(dest, &links.into_iter().map(|(rel, _)| rel).collect::<Vec<_>>())?;
     let top = guard.top().ok_or_else(|| err("the upload is empty"))?;
     Ok(dest.join(top))
 }
