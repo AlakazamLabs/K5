@@ -322,7 +322,9 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
       deletedRef.current = false
       setRereadIssue(null)
       setReadError(null)
+      if (textLockRef.current === null && pendingEdits() !== null) return // The text unsaved words began from stays: their save names it.
       setTextLock(null)
+      if (pendingEdits() === null) setEditedContent(null) // It only repeats the text read before: no edit, it follows the disk.
       if (fromPoll) setContent((prev) => (text !== prev ? text : prev))
       else setContent(text)
     },
@@ -732,7 +734,9 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
         localFormat={room.localCommands}
         onSave={saveFile}
         onChange={(newContent) => {
-          if (textLockRef.current === null) setEditedContent(newContent)
+          if (textLockRef.current !== null) return
+          if (pendingEdits() === null) setContent(flushRef.current.content) // An edit begins from the text on screen, not from a read that isn't drawn yet.
+          setEditedContent((flushRef.current.editedContent = newContent)) // at once, for a read that lands before the next render
         }}
         onCursorChange={(line, col, selections) => setCursorInfo({ line, col, selections })}
         initialScrollTop={initialScrollTop}
