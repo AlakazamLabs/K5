@@ -79,6 +79,22 @@ impl Admin {
     }
 }
 
+/// What stands around a step that went wrong: the session's row, the hook
+/// files, and what the stand-in's terminal has to find the server by.
+fn around(home: &Path, tool: &str, sid: &str, port: u16) -> String {
+    let settings = home.join(format!(".{tool}/settings.json"));
+    let ours = std::fs::read_to_string(&settings).map(|s| s.matches("notify.sh").count());
+    let script = k2_core::agent_hooks::install::script_path(home);
+    let has = std::fs::read_to_string(home.join("bell/env")).unwrap_or_default();
+    format!(
+        "its row: {}\n{}: {ours:?} hook entries\n{}: {:?} bytes\nthe server's port: {port}; the stand-in has: {has}",
+        k2_daemon::activity_store::row_json(sid).unwrap_or_default(),
+        settings.display(),
+        script.display(),
+        std::fs::metadata(&script).map(|m| m.len()),
+    )
+}
+
 /// The owner types `text` into terminal `sid`; `enter`: and sends it.
 async fn types(port: u16, sid: &str, text: &str, enter: bool) -> Result<(), String> {
     let pq = format!("/cli/terminal/write?token={}&id={sid}&message={}&no_submit={}", enc(OWNER), enc(text), !enter);
@@ -179,7 +195,7 @@ async fn rings(tool: &str, var: &str, hooks: bool, steps: &[(&str, &str)]) {
         match one {
             Ok(how) => eprintln!("BELL {tool} {n} {mode}: {how}"),
             Err(why) => {
-                eprintln!("BELL {tool} {n} {mode}: WRONG {why}\nits screen:\n{}\nthe Admin Agent's:\n{}", screen(d.port, &sid).await, screen(d.port, &me).await);
+                eprintln!("BELL {tool} {n} {mode}: WRONG {why}\n{}\nits screen:\n{}\nthe Admin Agent's:\n{}", around(env.path(), tool, &sid, d.port), screen(d.port, &sid).await, screen(d.port, &me).await);
                 wrong.push(format!("{n} {mode}: {why}"));
                 // The next step starts from an empty input box.
                 let _ = types(d.port, &sid, "\u{1b}", false).await;

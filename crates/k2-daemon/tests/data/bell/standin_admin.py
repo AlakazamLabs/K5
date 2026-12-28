@@ -16,6 +16,9 @@ def listen():
             inbox.flush()
 
 
+with open(where + "/env", "w") as has:
+    # Names only: some of the values are its rights.
+    has.write(" ".join(sorted(k for k in os.environ if k.startswith(("K2_", "K5_")))) + f"; its port {os.environ.get('K2_PORT')}")
 threading.Thread(target=listen, daemon=True).start()
 print("ready", flush=True)
 n = 1
