@@ -101,11 +101,21 @@ async fn it_arrives_and_a_write_that_did_not_says_so() {
         ("asleep, --agent", vec![asleep.handle.as_str(), "--agent", "qa", "hi"], "no live session"),
         ("no such workspace", vec!["nobody-here", "hi"], "nobody-here"),
         ("a session that is gone", vec![gone.as_str(), "hi"], "session not found"),
+        ("the id of a workspace asleep", vec![asleep.id.as_str(), "hi"], "session not found"),
     ] {
         let (rc, out, err) = k5(&args).await;
         eprintln!("REFUSED {what}: rc={rc:?} out={out:?} err={err:?}");
         if rc == Some(0) || !format!("{out}{err}").contains(says) {
             wrong.push(format!("{what}: rc={rc:?} out={out:?} err={err:?}"));
+        }
+    }
+    // Each line stands where it was sent, and nowhere else.
+    let (on_main, on_helper) = (screen(port, &main, "line-0").await, screen(port, &helper, "line-4").await);
+    for i in 0..5 {
+        let (here, there) = if i == 4 { (&on_helper, &on_main) } else { (&on_main, &on_helper) };
+        let line = format!("line-{i} \u{e9} {tag}");
+        if !here.contains(&line) || there.contains(&line) {
+            wrong.push(format!("{line}: main {on_main}, helper {on_helper}"));
         }
     }
     drop(d);

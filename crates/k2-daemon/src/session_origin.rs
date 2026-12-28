@@ -409,7 +409,13 @@ pub fn terminal_gate(path: &str, token: Option<&str>, params: &HashMap<String, S
 /// here on it is the session living there now, by its id, so the gate and
 /// the write mean the same one. Nobody there: no id, and the gate refuses.
 pub fn pin_named_terminal(token: Option<&str>, params: &mut HashMap<String, String>) {
-    if params.get("id").is_some_and(|id| !id.trim().is_empty()) || below_admin_login(token).is_none() {
+    if below_admin_login(token).is_none() {
+        return;
+    }
+    if let Some(id) = params.get("id").filter(|id| !id.trim().is_empty()) {
+        if let Some(there) = crate::terminal_routes::live_in_workspace_id(id) {
+            params.insert("id".to_string(), there);
+        }
         return;
     }
     let Some(workspace) = params.remove("workspace").filter(|w| !w.trim().is_empty()) else { return };

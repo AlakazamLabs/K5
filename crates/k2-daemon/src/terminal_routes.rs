@@ -948,6 +948,15 @@ pub fn handle_write(params: &HashMap<String, String>) -> CliResponse {
     crate::typing_rights::at_the_terminal(|| write_here(params))
 }
 
+/// The terminal of the workspace whose id `id` is, by its own id. `None`: a
+/// terminal's id itself, or nobody there.
+pub(crate) fn live_in_workspace_id(id: &str) -> Option<String> {
+    if session_lookup::lookup_by_session_id(&SessionId::parse(id)?).is_some() {
+        return None;
+    }
+    screen_session_id(&HashMap::from([("workspace".to_string(), id.to_string())]))
+}
+
 fn write_here(params: &HashMap<String, String>) -> CliResponse {
     // An admin agent (its door identified it) works in the terminals of the
     // agents it looks after, which is asked before anything about one is said.
@@ -971,7 +980,10 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
             Err(refusal) => return refusal,
         },
     };
-    let id_str = match managed.as_ref().map(|(.., id)| id.as_str()).or(params.get("id").filter(|s| !s.is_empty()).map(String::as_str)).or(by_address.as_deref()) {
+    // The command line sends every UUID as a terminal's id: one that is no
+    // terminal here may be a workspace's.
+    let by_address = by_address.or_else(|| params.get("id").filter(|_| managed.is_none() && !grant).and_then(|id| live_in_workspace_id(id)));
+    let id_str = match managed.as_ref().map(|(.., id)| id.as_str()).or(by_address.as_deref()).or(params.get("id").filter(|s| !s.is_empty()).map(String::as_str)) {
         Some(s) => s,
         None => return CliResponse::bad_request("missing id param"),
     };
