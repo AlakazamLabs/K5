@@ -31,7 +31,7 @@ clean_env=(env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS 
 
 R="curve25519-dalek 4.1.3 only; the AVX-512 backend is picked only in a nightly build"
 ledger() { # <dir> <id> : osv/cargo/deny files that ignore <id>
-    printf '[[IgnoredVulns]]\nid = "%s"\nignoreUntil = 2027-02-15T00:00:00Z\nreason = "%s"\n' "$2" "$R" > "$1/osv.toml"
+    printf '# curve25519-dalek 4.1.3\n[[IgnoredVulns]]\nid = "%s"\nignoreUntil = 2027-02-15T00:00:00Z\nreason = "%s"\n' "$2" "$R" > "$1/osv.toml"
     printf '[advisories]\nignore = ["%s"]\n' "$2" > "$1/audit.toml"
     printf '[advisories]\nignore = [{ id = "%s", reason = "%s" }]\n' "$2" "$R" > "$1/deny.toml"
 }
