@@ -51,7 +51,8 @@ fn get(port: u16, path: &str) -> (u16, String) {
 
 fn spawn_daemon() -> Daemon {
     let root = k2_core::test_env::unique_temp_path("rt-isolation");
-    std::fs::create_dir_all(root.join(".k2")).expect("temp HOME");
+    let home = k2_core::paths::home_in_use(&root);
+    std::fs::create_dir_all(&home).expect("temp HOME");
     let shim = root.join("agent-shim-empty");
     std::fs::create_dir_all(&shim).expect("shim dir");
     let rt = k2_core::test_env::DaemonRuntime::new(&root);
@@ -68,8 +69,8 @@ fn spawn_daemon() -> Daemon {
         .expect("spawn k2-daemon");
     let deadline = Instant::now() + Duration::from_secs(20);
     let (port, owner) = loop {
-        let port = read_trimmed(&root.join(".k2/daemon.port")).and_then(|p| p.parse::<u16>().ok());
-        if let (Some(port), Some(owner)) = (port, read_trimmed(&root.join(".k2/daemon.token"))) {
+        let port = read_trimmed(&home.join("daemon.port")).and_then(|p| p.parse::<u16>().ok());
+        if let (Some(port), Some(owner)) = (port, read_trimmed(&home.join("daemon.token"))) {
             break (port, owner);
         }
         assert!(Instant::now() < deadline, "daemon never published daemon.port + daemon.token");
@@ -121,7 +122,7 @@ fn a_spawned_test_daemon_keeps_its_runtime_dir_inside_its_temp_root() {
 #[test]
 fn everything_a_server_makes_in_its_folder_is_decided() {
     let d = spawn_daemon();
-    let names: Vec<String> = std::fs::read_dir(d.root.join(".k2")).expect("its folder").map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned()).collect();
+    let names: Vec<String> = std::fs::read_dir(k2_core::paths::home_in_use(&d.root)).expect("its folder").map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned()).collect();
     assert!(names.iter().any(|n| n == "daemon.token") && names.len() > 5, "{names:?}");
     let open: Vec<&String> = names.iter().filter(|n| k2_core::own_home::decided(n).is_none()).collect();
     assert!(open.is_empty(), "not decided in k2_core::own_home::DECIDED: {open:?}");

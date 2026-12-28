@@ -242,7 +242,7 @@ pub fn decided(name: &str) -> Option<Goes> {
 
 /// The server's records in its `db` folder, by how their names begin; beside them
 /// a workspace keeps its dumps and migrations.
-const DB_RECORDS: [&str; 4] = ["grants-moved-", "stale-grant-sweep-", "passwords-told-", "bind-roles-told-"];
+const DB_RECORDS: [&str; 6] = ["grants-moved-", "stale-grant-sweep-", "passwords-told-", "bind-roles-told-", "login-names-told-", "rights-told-"];
 
 /// Is `rel` (a path in the server's own folder) the server's?
 pub fn stays(rel: &Path) -> bool {

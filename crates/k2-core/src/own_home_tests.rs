@@ -42,6 +42,25 @@ fn a_folder_of_both_is_looked_at_one_further() {
     }
 }
 
+/// Every record the database code keeps in the server's `db` folder is known by
+/// how its name begins: `<what>-v1.json`, or the rights a database moved with.
+#[test]
+fn every_record_in_the_db_folder_is_the_servers() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("crates").join("k2-sql/src");
+    let mut found = BTreeSet::new();
+    for e in std::fs::read_dir(&dir).expect("k2-sql/src") {
+        let p = e.expect("an entry").path();
+        if p.extension().is_some_and(|x| x == "rs") {
+            let text = std::fs::read_to_string(&p).expect("a source");
+            found.extend(text.split('"').filter(|t| !t.contains(['/', '\n', ' ']) && (t.ends_with("-v1.json") || t.starts_with("grants-moved-"))).map(str::to_string));
+        }
+    }
+    let open: Vec<&String> = found.iter().filter(|n| !stays(&Path::new("db").join(n))).collect();
+    assert!(open.is_empty(), "not in own_home::DB_RECORDS: {open:?}");
+    let unused: Vec<&&str> = DB_RECORDS.iter().filter(|r| !found.iter().any(|n| n.starts_with(**r))).collect();
+    assert!(unused.is_empty(), "nobody writes these any more: {unused:?}");
+}
+
 /// The names the sources join to the server's own folder: straight, through a
 /// function of the same file that answers the folder, or through a variable that
 /// holds it; a constant by its text.
