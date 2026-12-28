@@ -152,7 +152,7 @@ pub fn inventory(project_path: &str, opts: CloneOptions) -> Result<CloneInventor
     // ── 4. Multi-provider sessions (C1–C3) ───────────────────────────
     // Gemini / Pi / Codex / Grok / Cursor / Hermes under providers/.
     // Never enumerates credentials / auth / whole Hermes state.db.
-    super::providers::collect_provider_sessions(&home, &project_str, &opts, &mut entries);
+    let staged = super::providers::collect_provider_sessions(&home, &project_str, &opts, &mut entries);
 
     scrubbed.sort();
     scrubbed.dedup();
@@ -162,6 +162,7 @@ pub fn inventory(project_path: &str, opts: CloneOptions) -> Result<CloneInventor
         slug,
         entries,
         scrubbed_secrets: scrubbed,
+        staged,
     })
 }
 

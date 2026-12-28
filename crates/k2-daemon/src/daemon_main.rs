@@ -918,6 +918,7 @@ async fn async_main() {
     // daemon.lock is ours: a home move may run again (it finds this daemon
     // by daemon.lock now).
     release_boot_move_lock();
+    crate::clone_routes::clear_exports_at_start(!handed_off && std::env::var_os("K2_ALLOW_MULTI_DAEMON").is_none());
     // The successor's placement, before the database opens and before
     // anything can start for an agent. From here on as at any start.
     if handed_off {

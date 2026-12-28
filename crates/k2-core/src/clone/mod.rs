@@ -46,6 +46,7 @@ mod providers;
 mod repair;
 mod scrub;
 mod settings;
+mod staged;
 mod unpack;
 
 #[cfg(test)]
@@ -61,6 +62,7 @@ pub use repair::{
     SlugMigration, SlugMigrationReport,
 };
 pub use settings::{capture_settings, WorkspaceSettings};
+pub use staged::{clear_left_exports, clear_temp_exports, StagedFile, TEMP_EXPORT_AGE};
 pub use unpack::{unpack_bundle, unpack_bundle_detailed, UnpackError, UnpackResult};
 
 use serde::{Deserialize, Serialize};
@@ -174,6 +176,9 @@ pub struct CloneInventory {
     /// Relative paths of files scrubbed as secrets (empty when
     /// `carry_secrets` is set). Surfaced verbatim in the re-supply report.
     pub scrubbed_secrets: Vec<String>,
+    /// The files among `entries` that were made for this clone: they are
+    /// removed when the last copy of the inventory is gone.
+    pub staged: Vec<std::sync::Arc<StagedFile>>,
 }
 
 /// A manifest entry — the portable (relative path + class) pair written

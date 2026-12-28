@@ -1157,6 +1157,28 @@ pub fn handle_clone_pack_cleanup(body: &[u8]) -> CliResponse {
     CliResponse::ok_json(r#"{"success":true}"#.to_string())
 }
 
+/// The chats exported for a clone go with it; the ones a server that ended
+/// meanwhile left go here, before the first clone. The temp folder is looked
+/// at again when the youngest there is old enough.
+///
+/// Called once this server has its home's lock: another one that runs there
+/// may be reading its own. Not `alone`: one still ends its work beside it.
+pub fn clear_exports_at_start(alone: bool) {
+    let temp = std::env::temp_dir();
+    let home = k2_core::paths::home_dir();
+    let left = home.as_deref().map_or(0, |home| clone::clear_left_exports(home, alone)) + clone::clear_temp_exports(&temp);
+    if left > 0 {
+        log_debug!("[daemon/clone] removed {left} chat export(s) that were left behind");
+    }
+    let _ = std::thread::Builder::new().name("clone-exports".into()).spawn(move || {
+        std::thread::sleep(clone::TEMP_EXPORT_AGE);
+        clone::clear_temp_exports(&temp);
+        if let Some(home) = home {
+            clone::clear_left_exports(&home, false);
+        }
+    });
+}
+
 /// How old a `clone-tmp/*.tar.gz` must be before the stale-prune deletes it.
 /// Conservative: an in-flight clone (bundle → upload → unpack) completes in
 /// well under an hour, so anything older is leaked leftovers (task #655).

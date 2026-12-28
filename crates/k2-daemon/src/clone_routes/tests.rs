@@ -941,3 +941,18 @@ fn bundle_body_threads_defaults_to_all_and_parses_every_form() {
     assert_eq!((b.threads, b.clone_id.as_deref()), (ThreadsChoice::SinceDays(30), Some("c1")));
     assert!(serde_json::from_str::<super::BundleBody>(r#"{"project_path":"/x","threads":"maybe"}"#).is_err());
 }
+
+/// The exports a server left are cleared by the one that has the home's lock,
+/// and after a hand-off, or beside another server, not those in use.
+#[test]
+fn exports_are_cleared_under_the_homes_lock() {
+    let main = include_str!("../daemon_main.rs");
+    let one = |text: &str| {
+        let at: Vec<usize> = main.match_indices(text).map(|(at, _)| at).collect();
+        assert_eq!(at.len(), 1, "{text}");
+        at[0]
+    };
+    let clear = one("clone_routes::clear_exports_at_start(!handed_off && std::env::var_os(\"K2_ALLOW_MULTI_DAEMON\").is_none());");
+    assert!(one("if let Err(e) = acquire_daemon_singleton(&k2_dir, inherited_lock) {") < clear, "before the lock");
+    assert!(clear < one("k2_core::db::init_home_database(&switch_opts)"), "a clone may have begun");
+}

@@ -26,27 +26,30 @@
 //! Unpack re-roots onto `home/.<rest>` and re-keys Cursor MD5 / Grok
 //! percent-encoded cwd dirs for the dest path; Hermes merges rows.
 
+use super::staged::StagedFile;
 use super::{CloneOptions, DestinationClass, InventoryEntry};
 use crate::chat_history::{matches_project_family, md5_hex, resolve_root_project_path};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Collect every Big-7 (non-Claude) provider session artifact for
-/// `project_path` into `entries` as [`DestinationClass::Provider`].
+/// `project_path` into `entries` as [`DestinationClass::Provider`]. The files
+/// made for it: they are there as long as what this returns.
 pub fn collect_provider_sessions(
     home: &Path,
     project_path: &str,
     opts: &CloneOptions,
     entries: &mut Vec<InventoryEntry>,
-) {
+) -> Vec<Arc<StagedFile>> {
     let root = resolve_root_project_path(project_path).to_string();
     locate_gemini(home, &root, opts, entries);
     locate_pi(home, &root, opts, entries);
     locate_codex(home, &root, opts, entries);
     locate_grok(home, &root, opts, entries);
     locate_cursor(home, &root, opts, entries);
-    locate_hermes(home, &root, opts, entries);
+    locate_hermes(home, &root, opts, entries).into_iter().collect()
 }
 
 fn push_provider(entries: &mut Vec<InventoryEntry>, abs: PathBuf, rel: String) {
@@ -464,51 +467,33 @@ fn locate_cursor(
 // ── Hermes ────────────────────────────────────────────────────────────
 
 /// RO-open `~/.hermes/state.db`, SELECT sessions (+ messages) for cwd
-/// family, write `hermes/export.json` staging file, inventory that file.
-/// Never ships the whole DB.
+/// family, write them to a private file ([`StagedFile`]), inventory it as
+/// `hermes/export.json`. Never ships the whole DB. The file is the caller's
+/// to keep until the bundle is made.
 fn locate_hermes(
     home: &Path,
     root: &str,
     opts: &CloneOptions,
     entries: &mut Vec<InventoryEntry>,
-) {
+) -> Option<Arc<StagedFile>> {
     let db_path = home.join(".hermes").join("state.db");
     if !db_path.is_file() {
-        return;
+        return None;
     }
     let export = match export_hermes_sessions(&db_path, root, opts.include_all_history) {
         Some(v) if !v.is_empty() => v,
-        _ => return,
+        _ => return None,
     };
-    // Stage under a process-private temp file the bundler can open.
-    let staging = staging_hermes_path(home, root);
-    if let Some(parent) = staging.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let bytes = match serde_json::to_vec_pretty(&export) {
-        Ok(b) => b,
-        Err(_) => return,
+    let bytes = serde_json::to_vec_pretty(&export).ok()?;
+    let staged = match StagedFile::write(home, &bytes) {
+        Ok(f) => Arc::new(f),
+        Err(e) => {
+            crate::log_debug!("[clone] the Hermes chats aren't in this clone: {e}");
+            return None;
+        }
     };
-    if fs::write(&staging, &bytes).is_err() {
-        return;
-    }
-    push_provider(entries, staging, "hermes/export.json".to_string());
-}
-
-fn staging_hermes_path(home: &Path, root: &str) -> PathBuf {
-    // Prefer a path under the hermetic home when tests override HOME so the
-    // fixture TempDir cleans it up. Otherwise stage under the process temp
-    // dir (never next to real state.db, never a credentials path).
-    let hash = md5_hex(root.as_bytes());
-    // Heuristic: if `home` is not the real user home, treat it as a test
-    // sandbox and write under it; otherwise use OS temp.
-    let use_home = crate::paths::home_dir().map(|h| h != home).unwrap_or(true);
-    if use_home {
-        home.join(".hermes")
-            .join(format!(".k2-clone-export-{hash}.json"))
-    } else {
-        std::env::temp_dir().join(format!("k2-clone-hermes-export-{hash}.json"))
-    }
+    push_provider(entries, staged.path().to_path_buf(), "hermes/export.json".to_string());
+    Some(staged)
 }
 
 /// Exported Hermes session payload (session row + messages).
