@@ -164,8 +164,9 @@ fn a_refused_start_never_prints_the_servers_home() {
     }
 }
 
-/// A real start: refused with the words for another workspace, also once its
-/// folder is gone; without that workspace the same agent starts.
+/// A real start beside a full folder in `/tmp`: with another workspace in it
+/// the agent starts too, and can't read `/tmp`. The words of a refusal, as for
+/// a folder in `/var`, with that workspace there and once its folder is gone.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_fenced_start_beside_a_full_folder_says_what_to_do() {
@@ -199,19 +200,32 @@ fn a_fenced_start_beside_a_full_folder_says_what_to_do() {
             profile_reads: Vec::new(),
             record: false,
         };
-        crate::agent_cgroup::wrap(&iso, "/bin/sh".into(), Vec::new(), &Default::default()).map(|_| ())
+        let json = crate::agent_cgroup::wrap(&iso, "/bin/sh".into(), Vec::new(), &Default::default()).expect("it starts").spec;
+        serde_json::from_str::<ExecSpec>(&json).unwrap().fence.unwrap()
     };
-    assert_eq!(start(), Ok(()), "nothing registered beside the entries");
+    let opens = |v: &FenceView, p: &Path| v.ro.iter().chain(&v.rw).any(|r| p.starts_with(r));
+    let v = start();
+    assert!(opens(&v, &t.0) && v.said.is_empty(), "nothing registered beside the entries: {:?}", v.said);
     sql("INSERT INTO projects (id, path, name) VALUES ('w-site', ?1, 'site')", &[&s(&site)]);
-    let e = start().expect_err("too much to list");
+    let v = start();
+    assert!(!opens(&v, &site) && !opens(&v, &t.0.join("an-entry-with-a-usual-name-00001")) && opens(&v, &ws), "/tmp stays closed");
+    assert_eq!(v.said, [full::words()]);
+    let refused = || {
+        let ro = std::fs::read_dir(&t.0).unwrap().map(|e| s(&e.unwrap().path())).collect();
+        refusal::too_large(Some(&FenceView { ro, required: vec![s(&ws)], ..FenceView::default() }))
+    };
+    let e = refused();
     assert!(e.contains("a folder in /tmp holds 2,601 entries") && e.contains("another workspace lies there") && !e.contains("site"), "{e}");
     // The agent's own worktree there is never the one it names.
     sql("INSERT INTO workspaces (id, project_id, name, worktree_path) VALUES ('t-own', 'w-own', 't', ?1)", &[&s(&t.0.join("a-tree"))]);
     std::fs::remove_dir_all(&site).unwrap();
-    let e = start().expect_err("still registered");
+    let v = start();
+    assert!(!opens(&v, &site) && !opens(&v, &t.0), "/tmp stays closed");
+    assert_eq!(v.said, [full::words()], "a worktree and a folder that is gone");
+    let e = refused();
     assert!(e.contains("a folder in /tmp holds 2,600 entries") && e.contains("another workspace is registered there, though its folder is gone"), "{e}");
     // The names can't be read: the general words, and still a refusal.
     sql("UPDATE projects SET name = x'ff' WHERE id = 'w-site'", &[]);
-    let e = start().expect_err("still too much");
+    let e = refused();
     assert!(e.contains("a folder in /tmp holds 2,600 entries") && e.contains("It has to list a folder when another workspace"), "{e}");
 }

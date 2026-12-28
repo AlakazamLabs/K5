@@ -39,7 +39,7 @@ fn fenced_view() -> FenceView {
     FenceView {
         ro: vec!["/".into()],
         rw: ["/dev/pts", "/dev/ptmx", "/dev/tty", "/dev/null", "/tmp"].iter().map(|s| s.to_string()).collect(),
-        required: vec![],
+        ..FenceView::default()
     }
 }
 

@@ -108,6 +108,10 @@ pub struct FenceView {
     pub ro: Vec<String>,
     #[serde(default)]
     pub required: Vec<String>,
+    /// What people are told in the session's terminal before the program
+    /// runs ([`full::words`]): it opens and closes nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub said: Vec<String>,
 }
 
 // ── the default view (plan §4, hard-coded for M1: no grant table) ─────
@@ -547,8 +551,20 @@ pub fn default_view_in(i: &ViewInputs, secrets: &[PathBuf]) -> Result<FenceView,
     // Read-only, nor another workspace's folder that lies in a system one.
     let mut closed = avoid.clone();
     closed.extend(others_in_system_folders(i, ws));
-    v.ro = resolve_then_carve(&v.ro, &closed);
     v.rw = resolve_then_carve(&v.rw, &avoid);
+    let there = || {
+        let rows: Vec<PathBuf> = i.workspaces.unwrap_or_default().iter().filter(|w| !full::is_gone(w)).cloned().collect();
+        let mut out = avoid.clone();
+        out.extend(others_in_system_folders(&ViewInputs { workspaces: Some(&rows), ..*i }, ws));
+        out
+    };
+    let room = (SPEC_MAX - SPEC_REST).saturating_sub(full::size(&v.rw));
+    let listed = full::listed(&v.ro, closed, there, &[canon(Path::new("/tmp"))], room);
+    v.ro = listed.ro;
+    if listed.tmp_closed {
+        crate::log_debug!("[agents] fence view: /tmp has too many entries to list and stays closed");
+        v.said.push(full::words());
+    }
     // Program folders: read-only, and never reached by a read-write rule.
     let programs = program_dirs(i, &roots);
     v.rw = keep_programs_read_only(&v.rw, &programs);
@@ -777,6 +793,10 @@ fn carve_all(rules: &[String], avoid: &[PathBuf]) -> Vec<String> {
     let mut out = Vec::new();
     for r in rules {
         let p = canon(Path::new(r));
+        if avoid.contains(&p) {
+            // Closed itself: none of its contents either.
+            continue;
+        }
         if avoid.iter().any(|a| a.starts_with(&p)) {
             out.extend(carve(&p, avoid).iter().map(|c| s(c)));
         } else {
@@ -2081,6 +2101,10 @@ fn hooks_are_plain(dir: &Path) -> bool {
 /// environment string; Linux takes up to 128 KiB there).
 pub const SPEC_MAX: usize = 120 * 1024;
 
+/// Kept of it for what a start's plan holds besides the system folders' and
+/// the read-write rules.
+const SPEC_REST: usize = 8 * 1024;
+
 /// The spec as the exec helper reads it, or a refusal that says why when
 /// the view is too large to hand over (review V4; its words: [`refusal`]).
 pub fn spec_json(spec: &ExecSpec) -> Result<String, String> {
@@ -2267,6 +2291,9 @@ pub fn run_from_args(args: &[std::ffi::OsString]) -> i32 {
     if let Some(view) = fence_view.as_ref() {
         if let Err(e) = apply_fence(view) {
             return refuse(format!("its folder fence: {e}"));
+        }
+        for line in &view.said {
+            eprintln!("{}: {line}", crate::brand::PRODUCT_NAME);
         }
     }
     #[cfg(unix)]
@@ -2502,6 +2529,7 @@ mod tests {
                 rw: v.rw.into_iter().filter(|e| keep(e)).collect(),
                 ro: v.ro.into_iter().filter(|e| keep(e)).collect(),
                 required: v.required.into_iter().filter(|e| keep(e)).collect(),
+                ..FenceView::default()
             }
         };
         assert_eq!(
@@ -2568,7 +2596,7 @@ mod tests {
     /// Review V4: a view too large to hand over is refused, saying why.
     #[test]
     fn a_view_too_large_to_hand_over_is_refused() {
-        let view = FenceView { rw: vec![], ro: (0..5000).map(|n| format!("/tmp/an-entry-with-a-fairly-long-name-{n:05}")).collect(), required: vec![] };
+        let view = FenceView { rw: vec![], ro: (0..5000).map(|n| format!("/tmp/an-entry-with-a-fairly-long-name-{n:05}")).collect(), required: vec![], ..FenceView::default() };
         let spec = ExecSpec { v: 1, env: None, degrade: None, cgroup: None, wait_cgroup: None, fence: Some(view), unset: vec![], set: BTreeMap::new(), sockblock: None, terminals: None };
         let e = spec_json(&spec).expect_err("refused");
         assert!(e.contains("can't start") && e.contains("/tmp holds ") && e.contains(" entries, more than the fence can list"), "{e}");
@@ -3032,12 +3060,17 @@ mod tests {
     }
 }
 
+#[path = "agent_fence_full.rs"]
+mod full;
 #[path = "agent_fence_refusal.rs"]
 mod refusal;
 
 #[cfg(all(test, unix))]
 #[path = "agent_fence_refusal_tests.rs"]
 mod refusal_tests;
+#[cfg(all(test, unix))]
+#[path = "agent_fence_full_tests.rs"]
+mod full_tests;
 
 #[cfg(all(test, unix))]
 #[path = "agent_fence_launcher_tests.rs"]

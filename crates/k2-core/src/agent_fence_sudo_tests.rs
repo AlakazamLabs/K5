@@ -9,7 +9,7 @@ use super::*;
 
 /// A view for the no-Landlock tests (it is never applied).
 fn some_view() -> FenceView {
-    FenceView { rw: vec![std::env::temp_dir().to_string_lossy().into_owned()], ro: Vec::new(), required: Vec::new() }
+    FenceView { rw: vec![std::env::temp_dir().to_string_lossy().into_owned()], ..FenceView::default() }
 }
 
 /// Steward MUST 2, the exec helper: with no Landlock a fenced session's

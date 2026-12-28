@@ -198,6 +198,7 @@ mod tests {
             ro: vec!["/usr".into(), "/dev".into(), "/dev/pts".into()],
             rw: vec!["/dev/null".into(), "/dev/pts".into(), "/dev/ptmx".into(), "/dev/tty".into(), "/home/k2/ws/A".into()],
             required: vec!["/home/k2/ws/A".into()],
+            ..FenceView::default()
         };
         let s = shared_view(&v, Some("/dev/pts/7"));
         assert!(!s.ro.iter().any(|r| r == "/dev"), "the /dev rule is carved: {:?}", s.ro);
