@@ -121,8 +121,16 @@ fn run(job: &Job) {
     let Some(project_id) = project_id else { return };
     use crate::thread_push::PushEnv as _;
     for r in crate::thread_push::DaemonEnv.recipients(&project_id) {
-        crate::badge_push::note_stale(&r.person, &job.conversation_id);
+        if reaches(&r.person, &job.conversation_id) {
+            crate::badge_push::note_stale(&r.person, &job.conversation_id);
+        }
     }
+}
+
+/// Does a hint about `conversation` go to `person`? Not about a ticket's
+/// Thread they may not see: the hint names it.
+fn reaches(person: &str, conversation: &str) -> bool {
+    !crate::hub_viewing::hidden(Some(person), conversation)
 }
 
 #[cfg(test)]
@@ -175,6 +183,23 @@ mod tests {
         let pending = job_of(&frame("thread", Some("c-1"), Some(card("pending")))).expect("job");
         assert!(!pending.closed_card, "an open card is the agent's ask");
         assert!(!needs_hint(&pending, false));
+    }
+
+    #[test]
+    fn a_hint_about_a_notice_goes_to_those_who_may_read_it() {
+        use k2_core::connect_users::{self, Role};
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        for (name, role) in [("ana", Role::Admin), ("mo", Role::Member)] {
+            connect_users::add_user(name, "password123").expect("add");
+            connect_users::set_role(name, role).expect("role");
+        }
+        let project = k2_core::db::AUDIT_SENTINEL_IDS[0];
+        let notice = crate::feedback_routes::file_owner_notice(project, "Security", "A title", "A body").expect("filed");
+        let conv = format!("ticket:{}", notice.id);
+        assert!(reaches("owner", &conv) && reaches("ana", &conv));
+        assert!(!reaches("mo", &conv), "a Member's phone hears nothing of it");
+        assert!(reaches("mo", "11111111-1111-4111-8111-111111111111"), "any other Thread");
     }
 
     /// thread-system-notice-v1: K2's notice changes a phone's chat with no

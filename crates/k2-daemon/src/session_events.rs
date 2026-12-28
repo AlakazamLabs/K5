@@ -786,7 +786,13 @@ pub enum SessionEvent {
     /// `reason` = the legacy hook name minus its `feedback:` prefix —
     /// one of `created` | `answered` | `status-changed` | `commented`.
     /// Refetch signal only, no item payload.
-    FeedbackChanged { reason: String },
+    FeedbackChanged {
+        reason: String,
+        /// About one of the server's own notices: only for those who may
+        /// see them (`session_events_ws::notice_may_see`). Never sent.
+        #[serde(skip)]
+        notice: bool,
+    },
 
     /// Send feedback to K2 (prd-k2-product-feedback-v1 PF18, 0.46.11): one
     /// outbox row changed state (not the tickets above). APP-LEVEL.
@@ -2727,6 +2733,7 @@ mod tests {
     #[test]
     fn feedback_changed_frozen_contract() {
         let json = as_json(&SessionEvent::FeedbackChanged {
+            notice: false,
             reason: "created".into(),
         });
         assert_eq!(json["kind"], "feedback_changed");

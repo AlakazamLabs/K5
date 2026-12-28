@@ -162,8 +162,10 @@ impl AgentHookEventSink for DaemonBroadcastSink {
             | HookEvent::FeedbackCommented => {
                 let name = event.event_name();
                 let reason = name.strip_prefix("feedback:").unwrap_or(name).to_string();
+                // A notice's project is a sentinel row, whose path is its id.
+                let notice = payload["projectPath"].as_str().is_some_and(crate::feedback_routes::is_owner_notice);
                 let _ = crate::session_events::emit(
-                    crate::session_events::SessionEvent::FeedbackChanged { reason },
+                    crate::session_events::SessionEvent::FeedbackChanged { reason, notice },
                 );
             }
             // URLs drawer / K2 Connect settings — the tunnel's nested-
@@ -541,7 +543,7 @@ mod tests {
                         reason == want_reason && group_id.is_none()
                     }
                     (
-                        SessionEvent::FeedbackChanged { reason },
+                        SessionEvent::FeedbackChanged { reason, notice: false },
                         HookEvent::FeedbackCreated
                         | HookEvent::FeedbackAnswered
                         | HookEvent::FeedbackStatusChanged
@@ -577,6 +579,22 @@ mod tests {
             ) {
                 panic!("SyncProjects must not mirror as a project-group/feedback/mail signal");
             }
+        }
+    }
+
+    /// The word about a ticket says whether it is one of the server's own
+    /// notices (their project is a sentinel).
+    #[test]
+    fn the_ticket_mirror_knows_a_notice() {
+        use crate::session_events::SessionEvent;
+        let sink = DaemonBroadcastSink::new(broadcast::Sender::<WireEvent>::new(16));
+        let (_, notices) = crate::feedback_routes::project_name_path(k2_core::db::AUDIT_SENTINEL_IDS[0]);
+        for (path, want) in [(notices, true), (Some("/x/agent".to_string()), false)] {
+            assert!(path.is_some(), "the sentinel has a row");
+            let mut rx = crate::session_events::subscribe();
+            sink.emit(HookEvent::FeedbackAnswered, serde_json::json!({ "projectPath": path }));
+            let found = std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, SessionEvent::FeedbackChanged { reason, notice } if reason == "answered" && notice == want));
+            assert!(found, "{path:?}");
         }
     }
 

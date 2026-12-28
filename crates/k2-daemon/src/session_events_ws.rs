@@ -128,11 +128,7 @@ pub async fn serve_session_events_connection(
     let login = socket_login(identity.as_ref());
     // inbox-stream-v1: the login a `thread_message` doc is projected for
     // (permission cards, `cards=` on the URL), as on its overlay socket.
-    let viewer_login: Option<String> = match identity.as_ref() {
-        Some(crate::presence::PresenceIdentity::Owner) => Some(k2_core::notify_prefs::OWNER.to_string()),
-        Some(crate::presence::PresenceIdentity::ConnectUser { username, .. }) => Some(username.clone()),
-        None => None,
-    };
+    let viewer_login = socket_viewer(identity.as_ref());
     let seen = crate::overlay_ws::socket_seen(&params, false, viewer_login.as_deref());
     let (close_tx, mut close_rx) = tokio::sync::watch::channel(false);
     let mut _unregistered_close_tx: Option<tokio::sync::watch::Sender<bool>> = None;
@@ -489,6 +485,9 @@ pub async fn serve_session_events_connection(
                         if !person_may_see(&event, person.as_deref()) || !login_may_see(&event, login.as_deref()) {
                             continue;
                         }
+                        if !notice_may_see(&event, viewer_login.as_deref()).await {
+                            continue;
+                        }
                         // 0.46.20: a login below Admin never sees other
                         // people's shell tabs (ids, keys, titles, desktop
                         // windows).
@@ -711,6 +710,34 @@ pub(crate) fn login_may_see(event: &SessionEvent, socket_login: Option<&str>) ->
         None => true,
         Some(l) => socket_login == Some(l),
     }
+}
+
+/// May a socket of `viewer` ([`socket_viewer`]) hear this event? One about a
+/// notice of the server's own reaches only a login that may read the notice
+/// now; anybody else would learn from it that something happened. Every other
+/// event is unaffected, and an answer that can't be had hides.
+pub(crate) async fn notice_may_see(event: &SessionEvent, viewer: Option<&str>) -> bool {
+    let notice = match event {
+        SessionEvent::ThreadRead(f) => return !hub_viewing::hidden_now(viewer, &f.id).await,
+        SessionEvent::TicketChanged { project_id, .. } => crate::feedback_routes::is_owner_notice(project_id),
+        SessionEvent::FeedbackChanged { notice, .. } => *notice,
+        _ => false,
+    };
+    if !notice {
+        return true;
+    }
+    let Some(who) = viewer.map(str::to_string) else { return false };
+    let sees = move || crate::feedback_routes::sees_owner_notices(crate::session_author::is_owner_token(&who), Some(&who));
+    tokio::task::spawn_blocking(sees).await.unwrap_or(false)
+}
+
+/// Who reads on a socket: `owner` for the owner token, a Connect login by its
+/// name, `None` when the identity could not be resolved.
+pub(crate) fn socket_viewer(identity: Option<&crate::presence::PresenceIdentity>) -> Option<String> {
+    Some(match identity? {
+        crate::presence::PresenceIdentity::Owner => k2_core::notify_prefs::OWNER.to_string(),
+        crate::presence::PresenceIdentity::ConnectUser { username, .. } => username.clone(),
+    })
 }
 
 /// The Connect login that holds a socket: `None` for the owner token and
@@ -1113,6 +1140,7 @@ mod tests {
             group_id: Some("g-1".into()),
         };
         let feedback = SessionEvent::FeedbackChanged {
+            notice: false,
             reason: "created".into(),
         };
         // K2 Mail — the mail refetch signal is daemon-global too.
@@ -1343,7 +1371,7 @@ mod tests {
             SessionEvent::PresenceChanged { roster: vec![], colors: Default::default(), names: Default::default() },
             SessionEvent::OpenUrl { url: "https://example.com".into(), source: "shim".into() },
             SessionEvent::ProjectGroupsChanged { reason: "groups-changed".into(), group_id: None },
-            SessionEvent::FeedbackChanged { reason: "created".into() },
+            SessionEvent::FeedbackChanged { reason: "created".into(), notice: false },
             SessionEvent::ProductFeedbackStatus { id: "pf_0123456789012345678901".into(), state: "queued".into(), error: None },
             SessionEvent::AppApprovalsChanged { pending: 1 },
             SessionEvent::DocCoresChanged { cores: Default::default(), core: "markdown".into(), on: true, by: "Anna".into() },
@@ -1512,6 +1540,24 @@ mod tests {
         assert!(login_may_see(&app, None) && login_may_see(&app, Some("gina")), "other kinds are untouched");
         let homes = SessionEvent::HomesChanged { person: "gina".into(), cursor: 1 };
         assert!(login_may_see(&homes, Some("bob")), "person frames keep their own rule");
+    }
+
+    /// `feedback_changed` names no ticket, but one about a notice of the
+    /// server's own is still only for those who may read it.
+    #[tokio::test]
+    async fn a_word_about_a_notice_reaches_those_who_may_read_it() {
+        use k2_core::connect_users::{self, Role};
+        let _home = crate::test_support::TempHome::new();
+        for (name, role) in [("ana", Role::Admin), ("mo", Role::Member)] {
+            connect_users::add_user(name, "password123").expect("add");
+            connect_users::set_role(name, role).expect("role");
+        }
+        let word = |notice: bool| SessionEvent::FeedbackChanged { reason: "created".into(), notice };
+        for (viewer, sees) in [(Some("owner"), true), (Some("ana"), true), (Some("mo"), false), (None, false)] {
+            assert_eq!(notice_may_see(&word(true), viewer).await, sees, "{viewer:?}");
+            assert!(notice_may_see(&word(false), viewer).await, "any other ticket: {viewer:?}");
+        }
+        assert_eq!(serde_json::to_value(word(true)).expect("json"), serde_json::json!({ "kind": "feedback_changed", "reason": "created" }));
     }
 
     /// `socket_login`: a Connect login is its username; the owner token and

@@ -87,6 +87,7 @@ pub async fn serve_ops_stream_connection(
     let person = crate::session_events_ws::socket_person(identity.as_ref());
     // `access_changed` reaches only the login it names.
     let login = crate::session_events_ws::socket_login(identity.as_ref());
+    let viewer = crate::session_events_ws::socket_viewer(identity.as_ref());
 
     // Fan-in: subscribe to BOTH existing in-memory planes. No new buses.
     let mut session_rx = session_events::subscribe();
@@ -132,6 +133,7 @@ pub async fn serve_ops_stream_connection(
                     Ok(event) => {
                         if !crate::session_events_ws::person_may_see(&event, person.as_deref())
                             || !crate::session_events_ws::login_may_see(&event, login.as_deref())
+                            || !crate::session_events_ws::notice_may_see(&event, viewer.as_deref()).await
                         {
                             continue;
                         }

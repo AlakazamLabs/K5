@@ -1635,7 +1635,7 @@ mod tests {
         );
         assert!(ticket_frame("p2", "sales", &ev).is_none(), "other room");
         assert!(ticket_frame("", "sales", &ev).is_none(), "empty room id never matches");
-        let other_kind = SessionEvent::FeedbackChanged { reason: "created".into() };
+        let other_kind = SessionEvent::FeedbackChanged { reason: "created".into(), notice: false };
         assert!(ticket_frame("p1", "sales", &other_kind).is_none());
     }
 
