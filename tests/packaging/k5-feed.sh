@@ -62,6 +62,27 @@ cat >"$STUBS/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "gh $*" >>"$CALL_LOG"
+if [ "${1:-}" = api ]; then
+    # gh api repos/<repo>/releases/tags/<tag>: the release's assets with size and sha256 digest
+    # (none for the names in NO_DIGEST, space-separated).
+    case "${2:-}" in repos/*/releases/tags/*) ;; *) echo "gh stand-in: api $2" >&2; exit 2 ;; esac
+    tag="${2##*/}"; rel="$GH_FAKE/$tag"
+    [ -d "$rel" ] || { echo '{"message":"Not Found"}'; exit 1; }
+    python3 -I - "$rel" "$tag" <<'JS'
+import hashlib, json, os, sys
+rel, tag = sys.argv[1:]
+skip = (os.environ.get("NO_DIGEST") or "").split()
+out = []
+for n in sorted(os.listdir(rel)):
+    b = open(os.path.join(rel, n), "rb").read()
+    a = {"name": n, "size": len(b)}
+    if n not in skip:
+        a["digest"] = "sha256:" + hashlib.sha256(b).hexdigest()
+    out.append(a)
+print(json.dumps({"tag_name": tag, "draft": os.path.exists(rel + ".draft"), "assets": out}))
+JS
+    exit 0
+fi
 [ "${1:-}" = release ] || { echo "gh stand-in: $*" >&2; exit 2; }
 sub="$2"; tag="$3"; shift 3
 pats=(); dir=""; files=(); flags=""
@@ -102,6 +123,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         -X) method="$2"; shift 2 ;;
         -o) out="$2"; shift 2 ;;
+        -I) method=HEAD; shift ;;
         -w) wcode=1; shift 2 ;;
         -D) dump="$2"; shift 2 ;;
         --data-binary) data="${2#@}"; shift 2 ;;
@@ -131,6 +153,31 @@ if [ "${THROTTLE_N:-0}" -gt 0 ] && [[ "$url" == $THROTTLE_MATCH ]]; then
         status 429 "${THROTTLE_RA:-}"; exit 0
     fi
 fi
+# GitHub, anonymously (dl --files-only): the releases API and browser_download_url.
+case "$method $url" in
+    "GET https://api.gh.test/repos/"*/releases/tags/*)
+        tag="${url##*/}"; rel="$GH_FAKE/$tag"
+        [ -d "$rel" ] || { [ "$failf" -eq 0 ] || exit 22; status 404; exit 0; }
+        python3 -I - "$rel" "$tag" "${url#https://api.gh.test/repos/}" >"$out" <<'JS'
+import hashlib, json, os, sys
+rel, tag, rest = sys.argv[1:]
+repo = rest.split("/releases/")[0]
+assets = []
+for n in sorted(os.listdir(rel)):
+    b = open(os.path.join(rel, n), "rb").read()
+    url = "https://github.com/%s/releases/download/%s/%s" % (repo, tag, n)
+    if os.environ.get("ASSET_BADURL") and n.endswith(".dmg"):
+        url = "https://evil.example/%s" % n
+    assets.append({"name": n, "size": len(b), "digest": "sha256:" + hashlib.sha256(b).hexdigest(),
+                   "browser_download_url": url})
+print(json.dumps({"tag_name": tag, "draft": os.path.exists(rel + ".draft"), "assets": assets}))
+JS
+        status 200; exit 0 ;;
+    "GET https://github.com/"*/releases/download/*/*)
+        n="${url##*/}"; t="${url%/*}"; t="${t##*/}"
+        [ -f "$GH_FAKE/$t/$n" ] || { [ "$failf" -eq 0 ] || exit 22; status 404; exit 0; }
+        cp "$GH_FAKE/$t/$n" "$out"; status 200; exit 0 ;;
+esac
 if [ "$method" = PUT ]; then
     auth=""; shaw=""
     for h in "${hdrs[@]}"; do
@@ -164,6 +211,28 @@ if [ "$method" = PUT ]; then
     reply 201 '{}'
 fi
 f="$WEB_ROOT/${url#https://}"
+if [ "$method" = HEAD ]; then
+    # k2dl's HEAD: the sha256 it stored (x-content-sha256 and the etag) and the length.
+    if [ -f "$f" ]; then
+        hs="$(shasum -a 256 "$f" | awk '{print $1}')"; [ ! -f "${HEAD_LIE:-/nonexistent}" ] || hs="$(printf '%064d' 7)"
+        if [ -n "${HEAD_LIE_AFTER:-}" ]; then # truthful for the first HEAD_LIE_AFTER HEADs, then another sha256
+            c="$(cat "$HEAD_COUNT" 2>/dev/null || echo 0)"; c=$((c + 1)); echo "$c" >"$HEAD_COUNT"
+            [ "$c" -le "$HEAD_LIE_AFTER" ] || hs="$(printf '%064d' 8)"
+        fi
+        len="$(wc -c <"$f" | tr -d ' ')"; et="\"$hs\""; xs="x-content-sha256: $hs\r\n"; cl="content-length: $len\r\n"
+        case "${HEAD_MODE:-}" in
+            nosha) xs="" ;;
+            nolen) cl="" ;;
+            weak) et="W/\"$hs\"" ;;
+            upper) U="$(printf '%s' "$hs" | tr 'a-f' 'A-F')"; et="\"$U\""; xs="X-Content-SHA256: $U\r\n" ;;
+        esac
+        [ -z "$dump" ] || printf "HTTP/2 200\r\netag: %s\r\n${xs}${cl}\r\n" "$et" >"$dump"
+        [ "$wcode" -eq 0 ] || printf 200
+    else
+        status 404
+    fi
+    exit 0
+fi
 if [ ! -f "$f" ]; then
     [ "$failf" -eq 0 ] || exit 22
     printf 'not found' >"$out"; status 404; exit 0
@@ -348,6 +417,8 @@ rm -f "$WORK/signed.required"
 echo "== release order: K5's pointers wait for K2's successor note =="
 rm -rf "$WEB"; mkdir -p "$WEB"
 for st in dark none; do
+    # Each from an empty host (files already up are skipped since the HEAD check).
+    rm -rf "$WEB"; mkdir -p "$WEB"
     run "${K5[@]}" "${TOK[@]}" NOTE_STATE="$WORK/note.$st" -- dl "$V" --repo "$REPO"
     [ "$RC" -eq 4 ] && printf '%s' "$OUT" | grep -q "held: v$V's 9 files are on dl.k5.dev" \
         && ok "dl with the note $st: exit 4 (held), the files up" || { bad "dl, note $st: exit $RC"; show "$OUT"; }
@@ -714,6 +785,8 @@ for line in open(sys.argv[1]):
     t, m, u = line.split()
     if u.endswith("/K5.app.tar.gz") and "/v0.47.0/" in u:
         by.setdefault(m, []).append(float(t))
+# The HEAD before each upload (have) is one request, not retried (a 429 there just sends).
+by.pop("HEAD", None)
 assert set(by) == {"PUT", "GET"}, by
 for m, ts in by.items():
     gaps = [b - a for a, b in zip(ts[:4], ts[1:4])]
@@ -740,6 +813,162 @@ assert not tight, tight
 PY
 run "${K5[@]}" "${TOK[@]}" K5_DL_PACE_MS=fast -- dl "$V" --repo "$REPO"
 refused "a K5_DL_PACE_MS that isn't a number is refused" "K5_DL_PACE_MS must be"
+
+echo "== dl --files-only (a server with a good line: no gh, no pointer) and the HEAD skip =="
+release "$V"; rm -rf "$WEB"; mkdir -p "$WEB"
+ANON=(K5_GH_API="https://api.gh.test")
+ptrs() { grep -cE '^curl PUT https://api.dl.test/feeds/k5/[^/]+$' "$LOG" || true; }
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" -- dl "$V" --repo "$REPO" --files-only --dry-run
+[ "$RC" -eq 0 ] && [ "$(puts)" = 0 ] && printf '%s' "$OUT" | grep -q -- "--files-only: would upload" && ok "--files-only --dry-run: nothing uploaded" || { bad "--files-only --dry-run"; show "$OUT"; }
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" -- dl "$V" --repo "$REPO" --files-only --pointer-sigs "$WORK"
+refused "--files-only with --pointer-sigs: refused" "moves no pointer"
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" GH_TOKEN=secret-gh GITHUB_TOKEN=secret-gh2 -- dl "$V" --repo "$REPO" --files-only
+[ "$RC" -eq 0 ] && ok "--files-only: exit 0" || { bad "--files-only: exit $RC"; show "$OUT"; }
+[ "$(puts)" = 9 ] && [ "$(ptrs)" = 0 ] && ok "--files-only: the 9 versioned files sent, no pointer PUT" || { bad "--files-only puts $(puts), pointers $(ptrs)"; show "$(cat "$LOG")"; }
+! grep -q '^gh ' "$LOG" && ok "--files-only: gh never called (anonymous curl only)" || { bad "gh was called"; show "$(grep '^gh ' "$LOG")"; }
+[ ! -e "$WEB/dl.k5.dev/k5/releases/latest/download/latest.json" ] && [ ! -e "$WEB/dl.k5.dev/k5/releases/latest/download/daemon-latest.json" ] \
+    && ok "--files-only: neither pointer exists on the host" || bad "a pointer appeared"
+[ "$(grep -c '^curl GET https://dl.k5.dev/k5/releases/download/v0.47.0/' "$LOG")" = 9 ] && ok "--files-only: every file read back over its public URL" || { bad "--files-only read-back"; show "$(cat "$LOG")"; }
+printf '%s\n' "$OUT" | tail -n1 | grep -q "no pointer was touched" && ok "--files-only: its last line says no pointer was touched" || { bad "last line"; show "$OUT"; }
+! printf '%s' "$OUT" | grep -q 'secret-gh' && ok "--files-only: no GitHub token in the output" || bad "a GitHub token leaked"
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" -- dl "$V" --repo "$REPO" --files-only
+[ "$RC" -eq 0 ] && [ "$(puts)" = 0 ] && [ "$(printf '%s' "$OUT" | grep -c '^  = ')" = 9 ] && ok "--files-only again: all 9 already there (HEAD: same sha256 + size), nothing sent" || { bad "--files-only again: puts $(puts)"; show "$OUT"; }
+# Aborted half way: 4 of the 9 files missing on the host, then run again.
+for f in K5.app.tar.gz K5.app.tar.gz.sig k2-daemon-linux-x86_64 latest.json; do rm -f "$WEB/dl.k5.dev/k5/releases/download/v$V/$f"; done
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" -- dl "$V" --repo "$REPO" --files-only
+[ "$RC" -eq 0 ] && [ "$(puts)" = 4 ] && ok "after an abort: only the 4 missing files are sent again" || { bad "after an abort: puts $(puts)"; show "$OUT"; }
+# The promote's own dl (no flag) after --files-only: only the two pointers go up.
+run "${K5[@]}" "${TOK[@]}" -- dl "$V" --repo "$REPO"
+[ "$RC" -eq 0 ] && [ "$(puts)" = 2 ] && [ "$(ptrs)" = 2 ] && ok "the promote's dl after --files-only: the files skipped, only the 2 pointers sent" || { bad "dl after files-only: puts $(puts)"; show "$OUT"; }
+[ -e "$WEB/dl.k5.dev/k5/releases/latest/download/latest.json" ] && ok "  (and the pointers moved: the normal dl is unchanged)" || bad "pointers didn't move"
+# The lowest level: K5_FEED_FILES_ONLY=1 makes put() refuse a pointer before curl runs.
+rm -f "$WEB/dl.k5.dev/k5/releases/latest/download/latest.json" "$WEB/dl.k5.dev/k5/releases/latest/download/daemon-latest.json"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_FILES_ONLY=1 -- dl "$V" --repo "$REPO"
+refused "K5_FEED_FILES_ONLY=1: put() refuses the pointer" "refusing to PUT latest.json"
+[ "$(ptrs)" = 0 ] && ok "  (no curl PUT on any pointer path)" || { bad "a pointer PUT reached curl"; show "$(cat "$LOG")"; }
+# Other bytes under a published name: stop, nothing sent, nothing overwritten.
+cp "$WEB/dl.k5.dev/k5/releases/download/v$V/K5_${V}_aarch64.dmg" "$WORK/dmg.before"
+echo "changed again" >"$FAKE/v$V/K5_${V}_aarch64.dmg"
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" -- dl "$V" --repo "$REPO" --files-only
+refused "--files-only: other bytes under a published name: stop" "already holds other bytes"
+! grep -q "^curl PUT .*/K5_${V}_aarch64.dmg$" "$LOG" && cmp -s "$WORK/dmg.before" "$WEB/dl.k5.dev/k5/releases/download/v$V/K5_${V}_aarch64.dmg" \
+    && ok "  (that file was not sent, and the host's copy is unchanged)" || { bad "the changed file was sent or overwritten"; show "$(cat "$LOG")"; }
+release "$V"
+touch "$WORK/head.lie"
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" HEAD_LIE="$WORK/head.lie" -- dl "$V" --repo "$REPO" --files-only
+refused "a HEAD whose sha256 isn't the file's: stop (never skipped)" "already holds other bytes"
+rm -f "$WORK/head.lie"
+# An unclear HEAD (a header missing, a weak etag) sends as before; uppercase hex is the same sha256.
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" -- dl "$V" --repo "$REPO" --files-only
+[ "$RC" -eq 0 ] || { bad "files-only before the HEAD modes: exit $RC"; show "$OUT"; }
+for m in nosha nolen weak; do
+    run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" HEAD_MODE="$m" -- dl "$V" --repo "$REPO" --files-only
+    [ "$RC" -eq 0 ] && [ "$(puts)" = 9 ] && ! printf '%s' "$OUT" | grep -q "other bytes" \
+        && ok "a 200 HEAD with $m: no stop, every file sent as before (the host's 200 for the same bytes)" || { bad "HEAD $m: exit $RC, puts $(puts)"; show "$OUT"; }
+done
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" HEAD_MODE=upper -- dl "$V" --repo "$REPO" --files-only
+[ "$RC" -eq 0 ] && [ "$(puts)" = 0 ] && ok "a HEAD with uppercase hex: the same sha256, all 9 skipped" || { bad "HEAD upper: exit $RC, puts $(puts)"; show "$OUT"; }
+# The guard at the lowest level, put() called directly (no curl may run).
+PUTFNS="$WORK/putfns.sh"
+{ for fn in put dl_pace retry_wait content_type; do sed -n "/^$fn() {/,/^}/p" "$R/scripts/k5-feed.sh"; done; grep '^sha() ' "$R/scripts/k5-feed.sh"; } >"$PUTFNS"
+mkdir -p "$WORK/putwork"; echo "Authorization: Bearer x" >"$WORK/putwork/auth"; echo data >"$WORK/putwork/f"
+putcall() { # putcall <path> [VERSION]: put() alone, as in --files-only; rc in prc, curl calls in $LOG
+    : >"$LOG"; set +e
+    env PATH="$STUBS:$PATH" CALL_LOG="$LOG" K5_FEED_FILES_ONLY=1 VERSION="${2-$V}" WORK="$WORK/putwork" AUTH="$WORK/putwork/auth" \
+        API="https://api.dl.test/feeds/k5" K5_DL_PACE_MS=0 K5_DL_BACKOFF=0 DL_TRIES=1 DL_TOKEN=nope DL_API="https://api.dl.test/feeds/k5" \
+        WEB_ROOT="$WEB" DL_DOWN="$WORK/dl.down" SIGNED_REQUIRED="$WORK/signed.required" \
+        bash -c 'source "$1"; put "$2" "$3"' _ "$PUTFNS" "$1" "$WORK/putwork/f" >/dev/null 2>&1
+    prc=$?; set -e
+}
+putcall "download/v$V/ok-file"
+grep -q '^curl PUT https://api.dl.test/feeds/k5/download/v0.47.0/ok-file$' "$LOG" && ok "control: put() alone does reach curl for download/v$V/<file> (so the refusals below are the guard's)" || { bad "control: put() never reached curl"; show "$(cat "$LOG")"; }
+for path in "download/v$V/.." "download/v$V/." "download/v$V/.hidden" "download/v$V/a/b" "download/v$V/" "latest.json"; do
+    putcall "$path"
+    [ "$prc" -ne 0 ] && [ ! -s "$LOG" ] && ok "put() refuses $path in --files-only mode, before curl" || bad "put() let $path through (rc $prc)"
+done
+putcall "download/v/x" ""
+[ "$prc" -ne 0 ] && [ ! -s "$LOG" ] && ok "put() refuses in --files-only mode without a version" || bad "put() without a version (rc $prc)"
+# An asset whose download URL isn't the release's own.
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" ASSET_BADURL=1 -- dl "$V" --repo "$REPO" --files-only
+refused "--files-only: an asset URL outside the release is refused" "is not under https://github.com/$REPO/releases/download/v$V/"
+echo "== this machine's own files instead of a download (K5_FEED_LOCAL_DIRS) and the HEAD read-back (K5_FEED_READBACK) =="
+release "$V"; rm -rf "$WEB"; mkdir -p "$WEB"
+LA="$WORK/local-a"; LB="$WORK/local-b"; rm -rf "$LA" "$LB"; mkdir -p "$LA" "$LB"
+cp "$FAKE/v$V"/K5* "$LA/"; cp "$FAKE/v$V"/k2-daemon-linux-x86_64* "$LB/"; echo "not in the release" >"$LA/stray.bin"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" -- dl "$V" --repo "$REPO"
+[ "$RC" -eq 0 ] && ok "dl with K5_FEED_LOCAL_DIRS: exit 0" || { bad "dl local: exit $RC"; show "$OUT"; }
+nt="$(printf '%s' "$OUT" | grep -c "taken from this machine, sha256 equals GitHub's record" || true)"
+nd="$(printf '%s' "$OUT" | grep -c ': downloaded$' || true)"
+[ "$nt" = 5 ] && [ "$nd" = 4 ] && printf '%s' "$OUT" | grep -q "5 taken from this machine (each sha256 equal to GitHub's record), 4 downloaded" \
+    && ok "5 files taken from this machine, 4 downloaded, and the counts at the end" || { bad "local: taken $nt, downloaded $nd"; show "$OUT"; }
+[ "$(grep -c '^gh release download v0.47.0 -R .* -p ' "$LOG")" = 4 ] && ! grep -q '^gh release download v0.47.0 -R [^ ]* -D' "$LOG" \
+    && ok "  (only those 4 fetched from GitHub, by name; no whole-release download)" || { bad "local: gh downloads"; show "$(grep '^gh ' "$LOG")"; }
+! grep -q 'stray.bin' "$LOG" && ! printf '%s' "$OUT" | grep -q stray && ok "  (a local file that isn't in the release is never taken or sent)" || bad "stray file used"
+[ "$(puts)" = 11 ] && ok "  (and the upload is the same: 9 files + 2 pointers)" || { bad "local: puts $(puts)"; show "$(cat "$LOG")"; }
+rm -rf "$WEB"; mkdir -p "$WEB"
+echo "tampered" >"$LA/K5_${V}_aarch64.dmg"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" -- dl "$V" --repo "$REPO"
+[ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q "K5_${V}_aarch64.dmg: this machine's copy is not GitHub's" \
+    && cmp -s "$FAKE/v$V/K5_${V}_aarch64.dmg" "$WEB/dl.k5.dev/k5/releases/download/v$V/K5_${V}_aarch64.dmg" \
+    && ok "a local copy with other bytes is downloaded instead (GitHub's bytes go up)" || { bad "local tampered"; show "$OUT"; }
+cp "$FAKE/v$V/K5_${V}_aarch64.dmg" "$LA/"
+rm -rf "$WEB"; mkdir -p "$WEB"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" NO_DIGEST="K5.app.tar.gz" -- dl "$V" --repo "$REPO"
+[ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q "K5.app.tar.gz: GitHub gives no sha256 for it: downloaded, not taken from this machine" && ok "an asset without a GitHub sha256 is downloaded, never taken" || { bad "no digest"; show "$OUT"; }
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$WORK/no-such-dir" -- dl "$V" --repo "$REPO"
+refused "K5_FEED_LOCAL_DIRS with a folder that doesn't exist: refused" "is not a folder"
+cp "$LA/K5.app.tar.gz" "$LB/"; echo "other" >"$LB/K5.app.tar.gz"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" -- dl "$V" --repo "$REPO"
+refused "one name in two folders with different bytes: refused" "two different files named K5.app.tar.gz"
+cp "$LA/K5.app.tar.gz" "$LB/K5.app.tar.gz"
+rm -rf "$WEB"; mkdir -p "$WEB"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" -- dl "$V" --repo "$REPO"
+[ "$RC" -eq 0 ] && ok "  (the same bytes in two folders are fine)" || { bad "same bytes twice: exit $RC"; show "$OUT"; }
+rm -f "$LB/K5.app.tar.gz"; mv "$LA/K5.app.tar.gz" "$WORK/app.real"; ln -s "$WORK/app.real" "$LA/K5.app.tar.gz"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" -- dl "$V" --repo "$REPO"
+refused "a symlink in K5_FEED_LOCAL_DIRS: refused" "is a symlink"
+rm -f "$LA/K5.app.tar.gz"; mv "$WORK/app.real" "$LA/K5.app.tar.gz"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_READBACK=fast -- dl "$V" --repo "$REPO"
+refused "K5_FEED_READBACK other than full or head: refused" "K5_FEED_READBACK must be empty, full or head"
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" K5_FEED_READBACK=head -- dl "$V" --repo "$REPO" --files-only
+refused "--files-only with K5_FEED_READBACK=head: refused (it always reads back in full)" "always reads every file back in full"
+# The order for a slow line: --files-only first (full read-back there), then dl with the HEAD read-back.
+rm -rf "$WEB"; mkdir -p "$WEB"
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" -- dl "$V" --repo "$REPO" --files-only
+[ "$RC" -eq 0 ] || { bad "files-only before the HEAD read-back: exit $RC"; show "$OUT"; }
+rm -f "$WEB/dl.k5.dev/k5/releases/latest/download/latest.json" "$WEB/dl.k5.dev/k5/releases/latest/download/daemon-latest.json"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" K5_FEED_READBACK=head -- dl "$V" --repo "$REPO"
+[ "$RC" -eq 0 ] && [ "$(puts)" = 2 ] && [ "$(printf '%s' "$OUT" | grep -c 'read back by HEAD')" = 9 ] \
+    && [ "$(grep -c '^curl GET https://dl.k5.dev/k5/releases/download/v0.47.0/' "$LOG")" = 3 ] \
+    && ok "K5_FEED_READBACK=head: the 9 files this run didn't send are checked by HEAD; only the 3 the manifests name are fetched in full" || { bad "HEAD read-back: exit $RC, puts $(puts)"; show "$OUT"; show "$(grep '^curl GET' "$LOG")"; }
+printf '%s\n' "$OUT" | tail -n1 | grep -q "3 files read back in full over their public URLs, 6 checked by HEAD only" \
+    && ok "  (its last line counts full read-backs and HEAD checks apart)" || { bad "head last line"; show "$(printf '%s' "$OUT" | tail -n2)"; }
+grep -q "^curl GET https://dl.k5.dev/k5/releases/latest/download/latest.json$" "$LOG" && grep -q "^curl GET https://dl.k5.dev/k5/releases/latest/download/daemon-latest.json$" "$LOG" \
+    && ok "  (the two pointers are still read back in full)" || { bad "pointers not read back"; show "$(cat "$LOG")"; }
+rm -f "$WEB/dl.k5.dev/k5/releases/latest/download/latest.json" "$WEB/dl.k5.dev/k5/releases/latest/download/daemon-latest.json"
+rm -f "$WEB/dl.k5.dev/k5/releases/download/v$V/latest.json"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" K5_FEED_READBACK=head -- dl "$V" --repo "$REPO"
+[ "$RC" -eq 0 ] && [ "$(grep -c '^curl GET https://dl.k5.dev/k5/releases/download/v0.47.0/latest.json$' "$LOG")" = 1 ] \
+    && [ "$(printf '%s' "$OUT" | grep -c 'read back by HEAD')" = 8 ] \
+    && ok "  (a file this run sent is still read back in full; the 8 others by HEAD)" || { bad "sent file read-back"; show "$OUT"; }
+: >"$WORK/head.count"
+run "${K5[@]}" "${TOK[@]}" K5_DL_JOBS=1 K5_FEED_LOCAL_DIRS="$LA:$LB" K5_FEED_READBACK=head HEAD_LIE_AFTER=9 HEAD_COUNT="$WORK/head.count" -- dl "$V" --repo "$REPO"
+refused "K5_FEED_READBACK=head: a HEAD that no longer names the file's sha256 fails the read-back" "does not name its sha256 and length"
+rm -rf "$WEB"; mkdir -p "$WEB"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA::$LB" -- dl "$V" --repo "$REPO"
+refused "K5_FEED_LOCAL_DIRS with an empty folder name: refused" "has an empty folder name"
+mkdir "$LB/K5.app.tar.gz.sig.d"; rm -f "$LA/K5.app.tar.gz.sig"; mv "$LB/K5.app.tar.gz.sig.d" "$LA/K5.app.tar.gz.sig"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" -- dl "$V" --repo "$REPO"
+refused "a folder under an asset's name in K5_FEED_LOCAL_DIRS: refused" "is not a regular file"
+rmdir "$LA/K5.app.tar.gz.sig"; cp "$FAKE/v$V/K5.app.tar.gz.sig" "$LA/"
+echo "x" >"$FAKE/v$V/odd[1].bin"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" -- dl "$V" --repo "$REPO"
+refused "an asset name with a glob character: refused" "an asset name"
+rm -f "$FAKE/v$V/odd[1].bin"
+touch "$FAKE/v$V.draft"
+run "${K5[@]}" "${TOK[@]}" "${ANON[@]}" -- dl "$V" --repo "$REPO" --files-only
+refused "--files-only: a draft (not published) is refused" "not a published release"
+rm -f "$FAKE/v$V.draft"
 
 echo ""
 echo "k5-feed: $pass passed, $fail failed"

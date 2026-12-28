@@ -55,6 +55,9 @@
 #
 #   bash scripts/k5-feed.sh files <version> [--repo R] [--dir D]
 #   bash scripts/k5-feed.sh dl <version> [--repo R] [--dir D] [--pointer-sigs DIR] [--dry-run]
+#   bash scripts/k5-feed.sh dl <version> --files-only [--repo R] [--dir D] [--dry-run]
+#       only the versioned files (download/v<version>/...), each read back; never a
+#       pointer (put() itself refuses every other path in this mode)
 #   bash scripts/k5-feed.sh github <version> [--repo R] [--rollback] [--dry-run]
 #   bash scripts/k5-feed.sh complete <version> --commit <sha> [--repo R] [--dir D] [--dry-run]
 #   bash scripts/k5-feed.sh check-complete <version> [--repo R]
@@ -368,7 +371,129 @@ PY
 # release_files <version> <dir>: every file of the GitHub release v<version>.
 release_files() {
     mkdir -p "$2"
+    if [ -n "${K5_FEED_LOCAL_DIRS:-}" ]; then release_files_local "$1" "$2"; return; fi
     gh release download "v$1" -R "$REPO" -D "$2" --clobber >/dev/null || die "couldn't download v$1's files from $REPO"
+}
+
+# release_files_local <version> <dir>: the same files as release_files, but each
+# one this machine already has is taken from K5_FEED_LOCAL_DIRS (folders, separated
+# by ":") instead of downloaded, when its copy has exactly the size and sha256
+# GitHub's own record of the asset names. Everything else, and any asset GitHub
+# gives no sha256 for, is downloaded as before. The asset list comes from
+# GitHub (read only). A folder that doesn't exist, or one name in two folders
+# with different bytes, stops before anything is taken. The hash is always
+# taken of the copy in <dir>, the file that is used, never of the original.
+release_files_local() {
+    local v="$1" out="$2" name size digest src got taken=0 fetched=0
+    gh api "repos/$REPO/releases/tags/v$v" >"$WORK/rel-assets.json" || die "couldn't read v$v's asset list from $REPO"
+    # One line per asset of the release: name, size, sha256 (empty when GitHub gives
+    # none) and the one local file by that name (empty when there is none). Refused
+    # here: an empty or missing folder, a name in two folders with different bytes,
+    # a symlink or anything but a regular file under an asset's name.
+    py - "$WORK/rel-assets.json" "v$v" <<'ASSETS' >"$WORK/rel-assets.tsv" || die "K5_FEED_LOCAL_DIRS or v$v's asset list refused (above)"
+import hashlib, json, os, re, stat, sys
+d = json.load(open(sys.argv[1]))
+tag = sys.argv[2]
+if d.get("tag_name") != tag or d.get("draft") or not d.get("assets"):
+    sys.exit("  %s: tag %r, draft %r, %d assets" % (tag, d.get("tag_name"), d.get("draft"), len(d.get("assets") or [])))
+dirs = os.environ["K5_FEED_LOCAL_DIRS"].split(":")
+for x in dirs:
+    if not x:
+        sys.exit("  K5_FEED_LOCAL_DIRS has an empty folder name")
+    if os.path.islink(x) or not os.path.isdir(x):
+        sys.exit("  K5_FEED_LOCAL_DIRS: %r is not a folder" % x)
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+for a in d["assets"]:
+    n = a.get("name") or ""
+    if not n or n.startswith(".") or re.search(r"[/\\\s*?\[]", n):
+        sys.exit("  an asset name %r" % n)
+    dg = (a.get("digest") or "").lower()
+    dg = dg[7:] if re.fullmatch(r"sha256:[0-9a-f]{64}", dg) else ""
+    src, src_sha = "", ""
+    for x in dirs:
+        p = os.path.join(x, n)
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            sys.exit("  K5_FEED_LOCAL_DIRS: %s is a symlink (only regular files are taken)" % p)
+        if not stat.S_ISREG(st.st_mode):
+            sys.exit("  K5_FEED_LOCAL_DIRS: %s is not a regular file" % p)
+        h = sha(p)
+        if src and h != src_sha:
+            sys.exit("  K5_FEED_LOCAL_DIRS: two different files named %s (%s and %s)" % (n, src, p))
+        if not src:
+            src, src_sha = p, h
+    print("\x1f".join([n, str(int(a["size"])), dg, src]))
+ASSETS
+    # \x1f between the fields: an empty field (no sha256, no local file) must stay a field.
+    while IFS=$'\x1f' read -r name size digest src; do
+        rm -f "$out/$name"
+        if [ -n "$src" ] && [ -n "$digest" ]; then
+            cp "$src" "$out/$name" || die "couldn't copy $src"
+            # The copy is the file that is used, so the copy is what is hashed.
+            got="$(sha "$out/$name")"
+            if [ "$(wc -c <"$out/$name" | tr -d ' ')" = "$size" ] && [ "$got" = "$digest" ]; then
+                echo "  $name: taken from this machine, sha256 equals GitHub's record" >&2
+                taken=$((taken + 1)); continue
+            fi
+            echo "  $name: this machine's copy is not GitHub's (sha256 $got): downloaded instead" >&2
+            rm -f "$out/$name"
+        elif [ -n "$src" ]; then
+            echo "  $name: GitHub gives no sha256 for it: downloaded, not taken from this machine" >&2
+        fi
+        gh release download "v$v" -R "$REPO" -p "$name" -D "$out" --clobber >/dev/null || die "couldn't download $name of v$v"
+        [ "$(wc -c <"$out/$name" | tr -d ' ')" = "$size" ] || die "$name of v$v: not $size bytes"
+        if [ -n "$digest" ]; then
+            [ "$(sha "$out/$name")" = "$digest" ] || die "$name of v$v: its sha256 is not GitHub's record"
+            [ -n "$src" ] || echo "  $name: downloaded" >&2
+        else
+            [ -n "$src" ] || echo "  $name: downloaded (GitHub gives no sha256 for it)" >&2
+        fi
+        fetched=$((fetched + 1))
+    done <"$WORK/rel-assets.tsv"
+    echo "k5-feed: v$v's files: $taken taken from this machine (each sha256 equal to GitHub's record), $fetched downloaded" >&2
+}
+
+# release_files_anon <version> <dir>: every asset of the PUBLISHED release
+# v<version>, anonymously: one GET of the releases API (no token: GH_TOKEN and
+# GITHUB_TOKEN are dropped), then each asset from its browser_download_url,
+# checked against the API's size and (when given) sha256 digest. For
+# `dl --files-only` on a server whose gh may hold write scopes: no gh at all.
+# K5_GH_API overrides https://api.github.com (tests).
+release_files_anon() {
+    local j="$WORK/release.json" name url size digest got
+    mkdir -p "$2"
+    env -u GH_TOKEN -u GITHUB_TOKEN curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 10 --connect-timeout 20 \
+        -H 'Accept: application/vnd.github+json' -o "$j" "${K5_GH_API:-https://api.github.com}/repos/$REPO/releases/tags/v$1" \
+        || die "couldn't read v$1 from GitHub's releases API (anonymous: at most 60 requests an hour)"
+    py - "$j" "v$1" "$REPO" >"$WORK/assets.tsv" <<'ASSETS' || die "v$1 is not a published release with assets (above)"
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+tag, repo = sys.argv[2], sys.argv[3]
+if d.get("tag_name") != tag or d.get("draft") or not d.get("assets"):
+    sys.exit("  %s: tag %r, draft %r, %d assets" % (tag, d.get("tag_name"), d.get("draft"), len(d.get("assets") or [])))
+prefix = "https://github.com/%s/releases/download/%s/" % (repo, tag)
+for a in d["assets"]:
+    n, u = a.get("name") or "", a.get("browser_download_url") or ""
+    if not n or n.startswith(".") or re.search(r"[/\\\t\n\r]", n):
+        sys.exit("  an asset name %r" % n)
+    if not u.startswith(prefix) or re.search(r"\s", u):
+        sys.exit("  %s: its download URL %r is not under %s" % (n, u, prefix))
+    print("\t".join([n, u, str(a["size"]), a.get("digest") or ""]))
+ASSETS
+    while IFS=$'\t' read -r name url size digest; do
+        env -u GH_TOKEN -u GITHUB_TOKEN curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 10 --connect-timeout 20 \
+            -o "$2/$name" "$url" || die "couldn't download $name of v$1"
+        [ "$(wc -c <"$2/$name" | tr -d ' ')" = "$size" ] || die "$name of v$1: not $size bytes"
+        case "$digest" in sha256:*) got="$(sha "$2/$name")"; [ "sha256:$got" = "$digest" ] || die "$name of v$1: sha256 $got, GitHub says ${digest#sha256:}" ;; esac
+    done <"$WORK/assets.tsv"
 }
 
 content_type() {
@@ -393,6 +518,16 @@ content_type() {
 # bounded parallel uploads never collide.
 put() {
     local path="$1" file="$2" code try=1 body hdr
+    # --files-only: nothing but download/v<version>/<name> may be sent, at the
+    # lowest level (the same token can move the pointers).
+    if [ "${K5_FEED_FILES_ONLY:-0}" = 1 ]; then
+        [ -n "${VERSION:-}" ] || { echo "  ✗ --files-only: no version: refusing to PUT $path" >&2; return 1; }
+        case "$path" in
+            "download/v$VERSION/"*/*|"download/v$VERSION/"|"download/v$VERSION/".*) echo "  ✗ --files-only: refusing to PUT $path" >&2; return 1 ;;
+            "download/v$VERSION/"*) ;;
+            *) echo "  ✗ --files-only: refusing to PUT $path (only download/v$VERSION/<file> is sent in this mode)" >&2; return 1 ;;
+        esac
+    fi
     body="$(mktemp "$WORK/put.XXXXXX")" || return 1
     hdr="$(mktemp "$WORK/hdr.XXXXXX")" || { rm -f "$body"; return 1; }
     while :; do
@@ -411,6 +546,36 @@ put() {
                 rm -f "$body" "$hdr"; return 1 ;;
         esac
     done
+}
+
+# have <public url> <file>: does dl.k5.dev already serve exactly <file> there?
+# One HEAD (k2dl answers x-content-sha256 and etag with the sha256 it stored,
+# and content-length). 0: x-content-sha256 and the etag are both the file's
+# sha256 (any case; a weak W/ etag counts as none) and the length its size:
+# nothing to send. 2: x-content-sha256 is there and another sha256, or all three
+# are there and disagree: other bytes under this name (write-once: stop, nothing
+# is sent or overwritten). 1: not there (404), or any of the three missing or
+# unclear: send as before (the host checks the sha256 and refuses other bytes).
+have() {
+    local url="$1" file="$2" hdr code want size s e n
+    hdr="$(mktemp "$WORK/head.XXXXXX")" || return 1
+    dl_pace || { rm -f "$hdr"; return 1; }
+    code="$(curl -sS -I --proto '=https' --proto-redir '=https' --max-redirs 10 --connect-timeout 20 \
+        -D "$hdr" -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)" || code="000"
+    if [ "$code" != 200 ]; then rm -f "$hdr"; return 1; fi
+    want="$(sha "$file" | tr 'A-F' 'a-f')"; size="$(wc -c <"$file" | tr -d ' ')"
+    # One value per line (the last response's, after redirects): x-content-sha256, etag, content-length.
+    awk '/^HTTP\//{s="";e="";n=""} {k=tolower($1); v=$2; gsub(/\r/,"",v)}
+        k=="x-content-sha256:"{s=tolower(v)}
+        k=="etag:"{e=v; if (e ~ /^[Ww]\//) e=""; gsub(/"/,"",e); e=tolower(e)}
+        k=="content-length:"{n=v}
+        END{print s; print e; print n}' "$hdr" >"$hdr.v"
+    { IFS= read -r s; IFS= read -r e; IFS= read -r n; } <"$hdr.v"
+    rm -f "$hdr" "$hdr.v"
+    if [ "$s" = "$want" ] && [ "$e" = "$want" ] && [ "$n" = "$size" ]; then return 0; fi
+    if [ -n "$s" ] && [ "$s" != "$want" ]; then return 2; fi
+    if [ -n "$s" ] && [ -n "$e" ] && [ -n "$n" ]; then return 2; fi
+    return 1
 }
 
 # dl_auth: the API base and the upload token's header file (0600).
@@ -441,12 +606,13 @@ fi
 
 VERSION="${1:-}"; [ -n "$VERSION" ] || usage; shift
 VERSION="${VERSION#v}"
-DIR=""; SIGS=""; DRY=0; COMMIT=""; ROLLBACK=0
+DIR=""; SIGS=""; DRY=0; COMMIT=""; ROLLBACK=0; FILES_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --repo) [ $# -ge 2 ] || usage; REPO="$2"; shift 2 ;;
         --dir) [ $# -ge 2 ] || usage; DIR="$2"; shift 2 ;;
         --pointer-sigs) [ "$cmd" = dl ] && [ $# -ge 2 ] || usage; SIGS="$2"; shift 2 ;;
+        --files-only) [ "$cmd" = dl ] || usage; FILES_ONLY=1; shift ;;
         --commit) [ "$cmd" = complete ] && [ $# -ge 2 ] || usage; COMMIT="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
         --rollback) [ "$cmd" = github ] || [ "$cmd" = beta ] || usage; ROLLBACK=1; shift ;;
@@ -454,6 +620,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 k2_is_release_repo "$REPO" || die "$REPO is not the release repo ($K2_RELEASE_REPO_NAMES)"
+case "${K5_FEED_READBACK:-}" in
+    ""|full|head) ;;
+    *) die "K5_FEED_READBACK must be empty, full or head (got '${K5_FEED_READBACK}')" ;;
+esac
+if [ "$FILES_ONLY" = 1 ] && [ "${K5_FEED_READBACK:-}" = head ]; then
+    die "--files-only always reads every file back in full: K5_FEED_READBACK=head is refused here"
+fi
 # A release candidate (x.y.z-rc.N, scripts/lib/rc-version.sh) never reaches
 # K5's stable feeds, whatever the command: nothing is uploaded, moved or
 # written. The beta feed (`beta`) is the one feed an rc moves.
@@ -555,7 +728,15 @@ github)
     exit 0 ;;
 
 dl)
-    release_files "$VERSION" "$DIR"
+    if [ "$FILES_ONLY" = 1 ] && [ -n "$SIGS" ]; then die "--files-only moves no pointer: --pointer-sigs has nothing to do"; fi
+    if [ "$FILES_ONLY" = 1 ]; then
+        # No gh in this mode (its token may write): one that's called dies.
+        gh() { die "--files-only uses no gh"; }
+        unset GH_TOKEN GITHUB_TOKEN
+        release_files_anon "$VERSION" "$DIR"
+    else
+        release_files "$VERSION" "$DIR"
+    fi
     feed_copies "$DIR" "$WORK/feed" "$VERSION"; check_local "$DIR" "$VERSION" "$WORK/feed"
     if [ -n "$SIGS" ]; then
         # shellcheck source=scripts/lib/sign-updater.sh
@@ -568,6 +749,10 @@ dl)
     fi
     files="$(cd "$DIR" && ls -1 | LC_ALL=C sort)"
     n="$(printf '%s\n' "$files" | grep -c .)"
+    if [ "$DRY" -eq 1 ] && [ "$FILES_ONLY" = 1 ]; then
+        echo "k5-feed: [dry] --files-only: would upload the $n files not already there to $DOWNLOADS/v$VERSION/ (write-once), read every one back, and touch no pointer"
+        exit 0
+    fi
     if [ "$DRY" -eq 1 ]; then
         [ -z "$DEFERRED" ] || deferred_hold "[dry] it would upload $n files to $DOWNLOADS/v$VERSION/ (write-once) and stop there; $POINTERS stay as they are"
         if note_live "$VERSION"; then
@@ -580,19 +765,42 @@ dl)
     dl_auth
     DL_JOBS="${K5_DL_JOBS:-4}"
     case "$DL_JOBS" in ''|*[!0-9]*|0) die "K5_DL_JOBS must be a positive integer (got '$DL_JOBS')" ;; esac
-    export WORK AUTH API DIR DOWNLOADS VERSION
+    # --files-only sets it; one already set to 1 in the environment stays (fail-safe: no pointer then).
+    if [ "$FILES_ONLY" = 1 ]; then K5_FEED_FILES_ONLY=1; else K5_FEED_FILES_ONLY="${K5_FEED_FILES_ONLY:-0}"; fi
+    export WORK AUTH API DIR DOWNLOADS VERSION DL_HOST K5_FEED_FILES_ONLY
     export K5_DL_BACKOFF="${K5_DL_BACKOFF:-5}" K5_DL_PACE_MS="${K5_DL_PACE_MS:-700}" DL_TRIES
     case "$K5_DL_PACE_MS" in ''|*[!0-9]*) die "K5_DL_PACE_MS must be a whole number of milliseconds (got '$K5_DL_PACE_MS')" ;; esac
     case "$K5_DL_BACKOFF" in ''|*[!0-9]*) die "K5_DL_BACKOFF must be a whole number of seconds (got '$K5_DL_BACKOFF')" ;; esac
-    export -f content_type sha put fetch dl_pace retry_wait
+    export -f content_type sha put have fetch dl_pace retry_wait
+    mkdir -p "$WORK/skipped"
     bad=0
     if ! printf '%s\n' "$files" | xargs -P "$DL_JOBS" -n 1 "${BASH:-bash}" -c '
         f="$1"
+        st=0; have "$DOWNLOADS/v$VERSION/$f" "$DIR/$f" || st=$?
+        case "$st" in
+            0) echo "  = $f: already on $DL_HOST (same sha256 and size): not sent again" >&2; : >"$WORK/skipped/$f"; exit 0 ;;
+            2) echo "  ✗ $f: $DL_HOST already holds other bytes under this name (write-once): nothing sent, nothing overwritten" >&2; exit 1 ;;
+        esac
         put "download/v$VERSION/$f" "$DIR/$f"
     ' _; then
         bad=1
     fi
     [ "$bad" -eq 0 ] || die "v$VERSION's files are not all on $DL_HOST (above); the pointers were not moved"
+    if [ "$FILES_ONLY" = 1 ]; then
+        rm -f "$AUTH"
+        mkdir -p "$WORK/back"
+        if ! printf '%s\n' "$files" | xargs -P "$DL_JOBS" -n 1 "${BASH:-bash}" -c '
+            f="$1"
+            out="$(mktemp "$WORK/back/dl.XXXXXX")" || exit 1
+            if fetch "$DOWNLOADS/v$VERSION/$f" "$out" && [ "$(sha "$out")" = "$(sha "$DIR/$f")" ]; then rm -f "$out"; exit 0; fi
+            echo "  ✗ $DOWNLOADS/v$VERSION/$f is missing or not v$VERSION'\''s" >&2
+            rm -f "$out"; exit 1
+        ' _; then
+            die "--files-only: the read-back over https://$DL_HOST failed (above); no pointer was touched"
+        fi
+        echo "k5-feed: --files-only: all $n files of v$VERSION are on $DL_HOST and read back byte for byte; no pointer was touched (latest.json, daemon-latest.json, beta, install-server)"
+        exit 0
+    fi
     if [ -n "$DEFERRED" ]; then
         rm -f "$AUTH"
         deferred_hold "its $n files are on $DL_HOST, and $POINTERS were not moved"
@@ -615,9 +823,19 @@ dl)
     # The read-back: every versioned file (bounded parallel), the pointers at
     # the brand's own feed URLs (what installs read), their signatures, and
     # any manifest URL not already verified in the versioned-file pass.
-    mkdir -p "$WORK/back/ok" "$WORK/back/fail"
+    mkdir -p "$WORK/back/ok" "$WORK/back/fail" "$WORK/back/head"
+    export K5_FEED_READBACK="${K5_FEED_READBACK:-}"
     if ! printf '%s\n' "$files" | xargs -P "$DL_JOBS" -n 1 "${BASH:-bash}" -c '
         f="$1"
+        # K5_FEED_READBACK=head: a file this run did not send (the HEAD check found
+        # exactly its bytes there, read back in full by the run that sent it) is
+        # read back by a HEAD again: x-content-sha256, etag and length must be its.
+        if [ "$K5_FEED_READBACK" = head ] && [ -e "$WORK/skipped/$f" ]; then
+            st=0; have "$DOWNLOADS/v$VERSION/$f" "$DIR/$f" || st=$?
+            if [ "$st" = 0 ]; then : > "$WORK/back/ok/$f"; : > "$WORK/back/head/$f"; echo "  ✓ $f: read back by HEAD (sha256 and length are its)" >&2; exit 0; fi
+            echo "  ✗ $DOWNLOADS/v$VERSION/$f: its HEAD does not name its sha256 and length" >&2
+            : > "$WORK/back/fail/$f"; exit 1
+        fi
         out="$(mktemp "$WORK/back/dl.XXXXXX")" || exit 1
         if fetch "$DOWNLOADS/v$VERSION/$f" "$out" && [ "$(sha "$out")" = "$(sha "$DIR/$f")" ]; then
             : > "$WORK/back/ok/$f"
@@ -647,7 +865,7 @@ dl)
     while IFS= read -r u; do
         name="${u##*/}"
         if [ "$u" = "$DOWNLOADS/v$VERSION/$name" ]; then
-            if [ -f "$WORK/back/ok/$name" ]; then
+            if [ -f "$WORK/back/ok/$name" ] && [ ! -f "$WORK/back/head/$name" ]; then
                 continue
             fi
             if [ -f "$WORK/back/fail/$name" ]; then
@@ -656,7 +874,9 @@ dl)
                 continue
             fi
         fi
-        if fetch "$u" "$WORK/back/u" && [ "$(sha "$WORK/back/u")" = "$(sha "$DIR/$name")" ]; then :; else
+        if fetch "$u" "$WORK/back/u" && [ "$(sha "$WORK/back/u")" = "$(sha "$DIR/$name")" ]; then
+            [ ! -f "$WORK/back/head/$name" ] || : >"$WORK/back/full3-$name"
+        else
             echo "  ✗ $u (named in the manifests) is missing or not v$VERSION's $name" >&2; bad=1
         fi
     done < <(py - "$WORK/feed" $POINTERS <<'PY'
@@ -679,7 +899,13 @@ for n in sys.argv[2:]:
 PY
 )
     [ "$bad" -eq 0 ] || die "the read-back over https://$DL_HOST failed (above)"
-    echo "k5-feed: $DL_HOST serves v$VERSION: $n files and $POINTERS, every one read back over its public URL"
+    nh="$(find "$WORK/back/head" -type f | wc -l | tr -d ' ')"
+    n3="$(find "$WORK/back" -maxdepth 1 -name 'full3-*' -type f | wc -l | tr -d ' ')"
+    if [ "$nh" -gt 0 ]; then
+        echo "k5-feed: $DL_HOST serves v$VERSION: $((n - nh + n3)) files read back in full over their public URLs, $((nh - n3)) checked by HEAD only (sha256 and length; read back in full by the run that sent them), $POINTERS read back in full"
+    else
+        echo "k5-feed: $DL_HOST serves v$VERSION: $n files and $POINTERS, every one read back over its public URL"
+    fi
     exit 0 ;;
 
 installer)
