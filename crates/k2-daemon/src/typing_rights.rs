@@ -158,6 +158,16 @@ fn takes_commands(session: &DaemonPtySession) -> bool {
     place && session.program.as_deref().is_some_and(|p| k2_core::workspace::provider_resume::provider_resume_for_command(p).is_some())
 }
 
+/// The way for a call for help, between an admin agent and an agent it looks
+/// after ([`crate::admin_agent::questions::calls`]): messages only, into a main
+/// chat, or from the admin agent also into a sidecar.
+fn calls(ws: &str, there: Option<&str>, session: Option<&DaemonPtySession>) -> bool {
+    let Some(there) = there.filter(|t| !is_command() && !AT_THE_TERMINAL.get() && crate::admin_agent::questions::calls::open(ws, t)) else { return false };
+    let Some(session) = session else { return true };
+    let main = crate::v2_session_map::agent_name_for_session_id(&session.session_id).as_deref() == Some(there);
+    main || k2_core::admin_agent::answers_questions(ws) && crate::admin_agent::questions::agent_of(&session.session_id).as_deref() == Some(there)
+}
+
 /// The question.
 pub(crate) fn may_type(ws: &str, session: &DaemonPtySession) -> Result<(), No> {
     let there = workspace_of(session);
@@ -165,7 +175,7 @@ pub(crate) fn may_type(ws: &str, session: &DaemonPtySession) -> Result<(), No> {
     // reaches the agents it answers for, as their person does (that door
     // writes its record row).
     let manages = || AT_THE_TERMINAL.get() && there.as_deref().is_some_and(|t| crate::admin_agent::questions::may_manage(ws, t, &session.session_id));
-    if !reaches(ws, there.as_deref()) && !manages() {
+    if !reaches(ws, there.as_deref()) && !manages() && !calls(ws, there.as_deref(), Some(session)) {
         return Err(No::Unknown);
     }
     if is_shell_tab(session) {
@@ -245,7 +255,7 @@ pub(crate) fn target_stop(target: &MsgTarget) -> Option<No> {
             k2_core::workspace::agent_identity::resolve_project_id(&conn, path)
         }
     };
-    (!reaches(&ws, there.as_deref())).then_some(No::Unknown)
+    (!reaches(&ws, there.as_deref()) && !calls(&ws, there.as_deref(), None)).then_some(No::Unknown)
 }
 
 /// Is `target` in the current work's own workspace? `true` outside

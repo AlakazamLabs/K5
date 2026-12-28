@@ -106,6 +106,20 @@ pub(crate) fn typed(admin: &str, target: &str, session: &crate::session_lookup::
     })
 }
 
+/// The Enter after row `row`'s text was held back: the row says what went in.
+pub(crate) fn without_enter(row: i64) {
+    let Some(db) = k2_core::db::try_shared() else { return };
+    let conn = db.lock();
+    let cut = |d: &str| {
+        let mut d: Detail = serde_json::from_str(d).ok()?;
+        d.typed = d.typed.map(|t| t.strip_suffix("<enter>").map(str::to_string).unwrap_or(t));
+        serde_json::to_string(&d).ok()
+    };
+    if let Err(e) = core::set_typed_detail(&conn, row, cut) {
+        k2_core::log_debug!("ERROR [admin-agent] row {row}: that its Enter was held back can't be written down: {e}");
+    }
+}
+
 /// Row `row`'s keys didn't go in after all.
 pub(crate) fn failed(row: i64) {
     let Some(db) = k2_core::db::try_shared() else { return };

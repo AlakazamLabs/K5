@@ -192,6 +192,12 @@ fn read_screen(
         params,
         &ReadTarget { session: Some(id.as_str()), workspaces: Some(workspaces.as_slice()) },
     )?;
+    // What an admin agent types there later is held to what it reads now.
+    if let (Some(me), Screen::V2(live)) = (on, &screen) {
+        if workspaces.iter().any(|w| *w != me) {
+            crate::admin_agent::questions::hands::reads(&me, &session_lookup::LiveSession(live.clone()));
+        }
+    }
     let max = screen.max_lines();
     Ok(ScreenRead { lines: screen.lines(requested_lines.min(max)), max })
 }
@@ -1013,17 +1019,22 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
         }
     };
 
-    // An admin agent says why, and a person who typed there goes first.
+    // Its own rules, and nothing of K5's types in between.
+    let sid_lock = managed.is_some().then(|| crate::workspace_msg::lock_for(&session_id));
+    let _in_between = match sid_lock.as_ref().map(|l| l.try_lock_for(crate::workspace_msg::INJECT_LOCK_TIMEOUT)) {
+        Some(None) => return crate::admin_agent::Refusal::new(409, "busy", "a message is being typed in there: try again in a moment").response(),
+        held => held.flatten(),
+    };
     let managed = match managed {
         None => None,
         Some((me, there, _)) => {
             let Some(why) = params.get("why").map(|w| w.trim().to_string()).filter(|w| !w.is_empty()) else {
                 return CliResponse::bad_request("say why you type this, in one line (--why \"…\")");
             };
-            if let Err((status, code, hint)) = crate::admin_agent::questions::may_type_now(&me, &there, &session) {
-                return crate::admin_agent::Refusal::new(status, code, hint).response();
+            match crate::admin_agent::questions::hands::Hand::may(&me, &there, &session, &message, !no_submit) {
+                Err(refused) => return refused.response(),
+                Ok(hand) => Some((me, there, why, hand)),
             }
-            Some((me, there, why))
         }
     };
     // `as=message` to an agent pane session is a pane `deliver`:
@@ -1042,7 +1053,8 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
     // the terminal itself (keystrokes there come over the grid socket, not
     // this route). Nothing here types into it: `k2 talk --answer 2` or
     // `--respond n` from an agent picked "No, exit" and closed the session.
-    if crate::classify_routes::screen_shows_cli_trust_dialog(&session.visible_text_rows()) {
+    // (An admin agent was asked about it above: the agent's own folder.)
+    if managed.is_none() && crate::classify_routes::screen_shows_cli_trust_dialog(&session.visible_text_rows()) {
         return trust_dialog_refusal();
     }
     // `as=message` (`k2 talk --session <id> "text"`): a message, not keys.
@@ -1055,12 +1067,13 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
     // Its row is in the record before any byte goes in; none, nothing goes in.
     let row = match &managed {
         None => None,
-        Some((me, there, why)) => match crate::admin_agent::questions::record::typed(me, there, &session, &message, !no_submit, why) {
+        Some((me, there, why, _)) => match crate::admin_agent::questions::record::typed(me, there, &session, &message, !no_submit, why) {
             0 => return crate::admin_agent::Refusal::new(500, "not_recorded", "your answer couldn't be written down, so nothing was typed: leave it to your person").response(),
             row => Some(row),
         },
     };
-    if let Err(e) = session.write(message.as_bytes()) {
+    let bytes = managed.as_ref().map_or_else(|| message.as_bytes().to_vec(), |(.., hand)| hand.bytes(&session, &message));
+    if let Err(e) = session.write(&bytes) {
         if let Some(row) = row {
             crate::admin_agent::questions::record::failed(row);
         }
@@ -1075,6 +1088,10 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
         // either way, so a refused Enter is reported (never retried here,
         // never the text again).
         std::thread::sleep(std::time::Duration::from_millis(150));
+        if let Some(Err(refused)) = managed.as_ref().map(|(.., hand)| hand.may_enter(&session)) {
+            row.into_iter().for_each(crate::admin_agent::questions::record::without_enter);
+            return refused.response();
+        }
         if let Err(e) = session.write(b"\r") {
             return CliResponse {
                 status: "409 Conflict",

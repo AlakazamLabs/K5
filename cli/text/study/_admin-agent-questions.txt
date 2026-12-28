@@ -1,13 +1,15 @@
 
-THE SECOND SWITCH: QUESTIONS
-  "Answer other agents' questions for me": when an agent stops to ask its
-  person something, the admin agent answers it and says what it chose.
+THE SECOND SWITCH: LOOKING AFTER OTHER AGENTS
+  "Answer other agents' questions for me": the admin agent looks after the
+  others like an IT person. It may read and type in their terminals, to
+  answer what they ask or to help one that is stuck.
   Only the owner turns it on, with the same password check as the Admin
   Agent switch; off asks nothing. It starts off, also after setup, and
   goes off with that switch.
     k2 admin-agent questions <workspace> on|off
   While it is on, the admin agent is told when an agent's or a sidecar's
-  terminal needs somebody, and may read and type in that terminal. Its
-  person sees "Needs you" all the same. What it typed: k2 admin-agent
-  history.
-  It is told to leave password, key and sign-in prompts to its person.
+  terminal needs somebody, and any agent it looks after may send it a
+  message about another one's trouble. Its person sees "Needs you" all the
+  same. What it typed: k2 admin-agent history.
+  It is told to leave password, key and sign-in prompts to its person. K2
+  refuses to type into those it knows, not into every one there is.

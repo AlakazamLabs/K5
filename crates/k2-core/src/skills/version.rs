@@ -495,7 +495,8 @@ pub const SKILL_VERSION_PERMISSIONS: u32 = 39;
 /// build that can do it; how to answer is in the text only while that
 /// switch is on (`refresh_skill_body`, the same version either way).
 /// v5: that text reads a terminal with `k2 terminal read`.
-pub const SKILL_VERSION_ADMIN_AGENT: u32 = if crate::admin_agent::QUESTIONS_READY { 5 } else { 3 };
+/// v6: it looks after the other agents at any time, not only at a question.
+pub const SKILL_VERSION_ADMIN_AGENT: u32 = if crate::admin_agent::QUESTIONS_READY { 6 } else { 3 };
 
 // ── Content checksumming ─────────────────────────────────────────────
 

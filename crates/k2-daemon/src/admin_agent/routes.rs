@@ -880,8 +880,10 @@ fn questions(who: &Who, req: &Request<'_>) -> Result<CliResponse, CliResponse> {
     }
     if on != was {
         super::questions::watch::waits_now();
-        // Its skill says how to answer only while it may.
+        // Its skill says how to answer only while it may, and every agent's
+        // AGENTS.md whom to tell of another one's trouble.
         teach(&ws);
+        teach_everywhere();
         audit(who, &format!("questions {ws} {}", if on { "on" } else { "off" }), req.ingress);
     }
     Ok(ok(json!({ "ok": true, "workspace": ws, "on": on, "changed": on != was })))

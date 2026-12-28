@@ -173,10 +173,10 @@ EOF
         cat <<'EOF'
 
 Its second switch, off until the owner turns it on (a terminal outside K2):
-  k2 admin-agent questions <workspace> on|off [--json]   it answers other agents' questions for you
+  k2 admin-agent questions <workspace> on|off [--json]   it looks after the other agents' terminals for you
 
 The admin agent, while that switch is on (its own session): K2 tells you
-when an agent's or a sidecar's terminal needs you.
+when an agent's or a sidecar's terminal needs you. Look at any time.
   k2 terminal read <agent>/<sidecar>           read that terminal
   k2 terminal write <agent>/<sidecar> "text" --why "…"   type in it (--keys down,enter for keys)
 EOF

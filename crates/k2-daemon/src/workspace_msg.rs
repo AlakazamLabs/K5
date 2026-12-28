@@ -759,7 +759,7 @@ fn session_exists_live_or_durable(session_id: &str) -> bool {
 /// cap 5000ms sum(waitMs)) so legitimately-serialized sends (composer +
 /// `k2 msg`) all land in order, while a truly stuck holder still
 /// releases the waiter instead of pinning it forever.
-const INJECT_LOCK_TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const INJECT_LOCK_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Outcome of a single locked injection attempt (Composer 1a), or, for a
 /// pane session, the pane's word on the command (S4a).
@@ -820,7 +820,7 @@ static INJECT_LOCKS: LazyLock<PlMutex<HashMap<SessionId, Arc<PlMutex<()>>>>> =
 /// the SAME `Arc` — composer route, `k2 msg`'s live branch, and the
 /// post-wake spawn delivery — so they are strictly one-at-a-time
 /// ("one throat to choke", D1/D7).
-fn lock_for(sid: &SessionId) -> Arc<PlMutex<()>> {
+pub(crate) fn lock_for(sid: &SessionId) -> Arc<PlMutex<()>> {
     let mut map = INJECT_LOCKS.lock();
     map.entry(*sid)
         .or_insert_with(|| Arc::new(PlMutex::new(())))

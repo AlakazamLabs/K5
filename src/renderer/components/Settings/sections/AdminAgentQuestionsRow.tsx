@@ -34,7 +34,7 @@ export const ADMIN_AGENT_QUESTIONS_MANIFEST: SettingEntry[] = [
     id: QUESTIONS_SETTING_ID,
     section: 'permission-cards',
     label: QUESTIONS_LABEL,
-    description: 'The Admin Agent may answer what your other agents stop to ask. You still see every question and can answer first. It is told to leave password, key and sign-in prompts to you. Owner only; off until you turn it on',
+    description: 'The Admin Agent looks after your other agents: it may read and type in their terminals, to answer what they ask or to help one that is stuck. You still see every question and can answer first. It is told to leave password, key and sign-in prompts to you. Owner only; off until you turn it on',
     keywords: ['admin agent', 'needs you', 'stuck', 'answer questions', 'go ahead', SERVER_AGENT_NAME.toLowerCase(), `${CLI_NAME} admin-agent questions`],
   },
 ]
@@ -49,7 +49,7 @@ export function adminAgentQuestionsShown(): boolean {
 }
 
 export function questionsHint(name: string): string {
-  return `When an agent stops to ask you something, like \u2018go ahead?\u2019 or which option to pick, ${name} may answer it. You still see every question and can answer first; what ${name} answered is in its record. It is told to leave password, key and sign-in prompts to you.`
+  return `${name} looks after your other agents: it may read and type in their terminals, to answer what they ask or to help one that is stuck. You still see every question and can answer first. What it typed is in its record. It is told to leave password, key and sign-in prompts to you.`
 }
 
 export function AdminAgentQuestionsRow({

@@ -1022,6 +1022,11 @@ pub(crate) fn client_typed_at(session_id: &str) -> Option<i64> {
     WROTE.lock().as_ref()?.get(session_id).copied()
 }
 
+/// Has a person typed into the session since its last turn began?
+pub(crate) fn typed_since_its_turn(session_id: &str) -> bool {
+    store().lock().rows.get(session_id).is_some_and(|e| e.typed_at.is_some())
+}
+
 /// The session printed to its screen (the observer notes it at most once
 /// a second). It moves the session's last-active time ([`output_at`])
 /// and wakes a parked transcript reader; it is not row evidence, so it

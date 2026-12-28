@@ -63,6 +63,8 @@ pub(crate) trait World {
     /// The agent whose main chat or sidecar `session` is.
     fn workspace_of(&self, session: &str) -> Option<String>;
     fn may_answer(&self, admin: &str, workspace: &str) -> bool;
+    /// What the session asks for, if only a person gives it.
+    fn persons(&self, workspace: &str, session: &str) -> Option<&'static str>;
     /// Send the message about `who` (the sessions `sessions`); `then`: did
     /// it reach the admin agent?
     fn tell(&self, admin: &str, who: Vec<told::Who>, then: Box<dyn FnOnce(bool) + Send>);
@@ -76,7 +78,15 @@ pub(crate) fn pass(world: &dyn World) -> bool {
     let ours: Vec<(String, Option<i64>, String)> = waiting.iter().filter_map(|(s, at)| world.workspace_of(s).filter(|w| world.may_answer(&admin, w)).map(|w| (s.clone(), *at, w))).collect();
     let sessions: Vec<(String, Option<i64>)> = ours.iter().map(|(s, at, _)| (s.clone(), *at)).collect();
     let new = book::not_told_yet(&admin, &sessions, now_ms());
-    let who: Vec<told::Who> = ours.iter().filter(|(s, ..)| new.contains(s)).map(|(s, _, w)| told::who(w, s)).collect();
+    let who: Vec<told::Who> = ours
+        .iter()
+        .filter_map(|(s, _, w)| {
+            let due = new.iter().find(|d| d.session == *s)?;
+            let persons = world.persons(w, s);
+            // Of a person's own the admin agent is told, and not reminded.
+            (persons.is_none() || !due.again).then(|| told::Who { persons, again: due.again, ..told::who(w, s) })
+        })
+        .collect();
     if !who.is_empty() {
         // Told only once the message is in: else at the next look again.
         let me = admin.clone();
@@ -95,9 +105,7 @@ pub(crate) fn chosen() -> Option<String> {
     }
     let db = k2_core::db::try_shared()?;
     let conn = db.lock();
-    let on: Vec<String> = core::stored_admin_agents(&conn).ok()?.into_iter().filter(|w| core::answers_questions_with(&conn, w)).collect();
-    let own = k2_core::orchestrator::live_kessel(&conn).ok().flatten().map(|k| k.workspace_id);
-    on.iter().find(|w| Some(*w) == own.as_ref()).or(on.first()).cloned()
+    core::who_answers(&conn).map(|(id, _)| id)
 }
 
 impl World for Live {
@@ -115,6 +123,10 @@ impl World for Live {
 
     fn may_answer(&self, admin: &str, workspace: &str) -> bool {
         super::may_be_answered_by(admin, workspace)
+    }
+
+    fn persons(&self, workspace: &str, session: &str) -> Option<&'static str> {
+        super::hands::persons(workspace, session)
     }
 
     fn tell(&self, admin: &str, who: Vec<told::Who>, then: Box<dyn FnOnce(bool) + Send>) {

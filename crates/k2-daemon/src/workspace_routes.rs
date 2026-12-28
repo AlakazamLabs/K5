@@ -484,7 +484,7 @@ fn msg_text(params: &HashMap<String, String>) -> String {
 
 /// `POST /cli/workspace/msg` (`k2 msg <workspace> "text"`), behind
 /// [`crate::send_once::once`] in [`dispatch`].
-fn handle_workspace_msg(params: &HashMap<String, String>) -> CliResponse {
+pub(crate) fn handle_workspace_msg(params: &HashMap<String, String>) -> CliResponse {
     let workspace = str_param(params, "workspace");
     // H14 (prd-agent-secret-handoff-v1) backstop: a known vault
     // value (8+ characters) pasted into `k2 msg` never reaches the
@@ -576,7 +576,15 @@ fn handle_workspace_msg(params: &HashMap<String, String>) -> CliResponse {
     }
     match crate::comms::gate_cross_workspace(principal.as_ref(), &workspace) {
         Ok(()) => {}
-        Err(Some(resp)) => return resp,
+        // Not connected: only a call for help, to the admin agent or from it.
+        Err(Some(resp)) => {
+            let to = crate::comms::resolve_target_project(&workspace).map(|(_, id)| id).unwrap_or_default();
+            match caller_ws.as_deref().and_then(|from| crate::admin_agent::questions::calls::may_send(from, &to, &workspace, &command)) {
+                Some(Ok(())) => {}
+                Some(Err(refused)) => return refused,
+                None => return resp,
+            }
+        }
         Err(None) => {
             // Unknown target — fall through to deliver_live's
             // workspace_not_found reason/hint (stable shape).

@@ -327,9 +327,9 @@ describe('the second switch: answer other agents\u2019 questions', () => {
     noteServerVersion('local', '0.47.8', [])
   })
 
-  it('names the agent it is about, and never a terminal', () => {
-    for (const text of [questionsHint('Harbor'), QUESTIONS_LABEL, QUESTIONS_FIRST]) expect(text).not.toMatch(/terminal/i)
-    expect(questionsHint('Harbor')).toContain('Harbor may answer it. You still see every question and can answer first')
+  it('names the agent it is about, and says that it may read and type in terminals', () => {
+    for (const text of [QUESTIONS_LABEL, QUESTIONS_FIRST]) expect(text).not.toMatch(/terminal/i)
+    expect(questionsHint('Harbor')).toContain('Harbor looks after your other agents: it may read and type in their terminals, to answer what they ask or to help one that is stuck. You still see every question and can answer first')
   })
 
   it('says what it is told to leave to you, in both places', () => {

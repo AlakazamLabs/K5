@@ -12,11 +12,15 @@ pub(crate) struct Who {
     pub name: String,
     /// What the commands take: `agent-handle`, or `agent-handle/sidecar-handle`.
     pub address: String,
+    /// What it asks for, if only a person gives it.
+    pub persons: Option<&'static str>,
+    /// The admin agent was told of this question before.
+    pub again: bool,
 }
 
 pub(crate) fn who(workspace: &str, session: &str) -> Who {
     let address = crate::cell_identity::sidecar_thread_addr(workspace, session).unwrap_or_else(|| crate::caller_who::ws_handle(workspace));
-    Who { name: clean(&crate::admin_agent::name_of(workspace)), address }
+    Who { name: clean(&crate::admin_agent::name_of(workspace)), address, persons: None, again: false }
 }
 
 /// The one message about the agents that need somebody now.
@@ -24,10 +28,14 @@ pub(crate) fn message(who: &[Who]) -> String {
     let mut out = "[Admin Agent] ".to_string();
     out.push_str(if who.len() == 1 { "An agent needs you: its terminal waits on a question.\n" } else { "Agents need you: their terminals wait on a question.\n" });
     for w in who {
-        out.push_str(&format!("- {} needs you ({}). Read it: `{CLI_NAME} terminal read {}`\n", w.address, w.name, w.address));
+        let still = if w.again { "still needs you" } else { "needs you" };
+        let theirs = w.persons.map(|p| format!(" It asks for {p}: this one is your person's. Tell them, and don't answer it.")).unwrap_or_default();
+        out.push_str(&format!("- {} {still} ({}). Read it: `{CLI_NAME} terminal read {}`{theirs}\n", w.address, w.name, w.address));
     }
-    out.push_str(&format!("Answer in it as its person would: `{CLI_NAME} terminal write <address> \"…\" --why \"…\"` (keys: `--keys 1`, `--keys down,enter`). Then read it again, until the agent works on."));
-    out
+    if who.iter().any(|w| w.persons.is_none()) {
+        out.push_str(&format!("Answer in it as its person would: `{CLI_NAME} terminal write <address> \"…\" --why \"…\"` (keys: `--keys 1`, `--keys down,enter`). Then read it again, until the agent works on."));
+    }
+    out.trim_end().to_string()
 }
 
 /// Send `text` to admin agent `admin`'s chat as the server's own line, off the
@@ -74,12 +82,26 @@ pub(crate) fn send(admin: &str, text: String, then: Box<dyn FnOnce(bool) + Send>
 mod tests {
     use super::*;
 
+    fn bee(address: &str) -> Who {
+        Who { name: "Bee".into(), address: address.into(), persons: None, again: false }
+    }
+
+    /// Bite: tell of a sign-in as of any other question.
+    #[test]
+    fn a_persons_own_question_is_marked_and_a_reminder_says_so() {
+        let one = message(&[Who { persons: Some("a sign-in"), ..bee("bee") }]);
+        assert!(one.contains("It asks for a sign-in: this one is your person's.") && !one.contains("terminal write"), "{one}");
+        let two = message(&[Who { persons: Some("a sign-in"), ..bee("bee") }, Who { again: true, ..bee("bee/1") }]);
+        assert!(two.contains("- bee/1 still needs you") && two.contains("terminal write"), "{two}");
+    }
+
+    /// Bite: name an address without how to read it.
     #[test]
     fn the_message_names_each_address_and_how_to_read_and_answer() {
-        let one = message(&[Who { name: "Bee".into(), address: "bee".into() }]);
+        let one = message(&[bee("bee")]);
         assert!(one.contains("- bee needs you (Bee).") && one.contains(&format!("`{CLI_NAME} terminal read bee`")), "{one}");
         assert!(one.contains(&format!("`{CLI_NAME} terminal write <address>")), "{one}");
-        let two = message(&[Who { name: "Bee".into(), address: "bee/1".into() }, Who { name: "Bee".into(), address: "bee/2".into() }]);
+        let two = message(&[bee("bee/1"), bee("bee/2")]);
         assert!(two.starts_with("[Admin Agent] Agents need you"), "{two}");
         assert!(two.contains(&format!("`{CLI_NAME} terminal read bee/1`")) && two.contains(&format!("`{CLI_NAME} terminal read bee/2`")), "{two}");
     }

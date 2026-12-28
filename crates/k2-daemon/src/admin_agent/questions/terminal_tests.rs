@@ -270,8 +270,14 @@ impl Office {
         (r.status[..3].parse().expect("status"), serde_json::from_str(&r.body).unwrap_or_else(|_| panic!("json: {}", r.body)))
     }
 
-    /// `k5 terminal write <address> "text"` as kes's passport sends it.
+    /// It reads the terminal, then [`Office::write_unread`].
     fn write(&self, address: &str, text: &str, submit: bool) -> (u16, Value) {
+        let _ = self.read(address);
+        self.write_unread(address, text, submit)
+    }
+
+    /// `k5 terminal write <address> "text"` as kes's passport sends it.
+    fn write_unread(&self, address: &str, text: &str, submit: bool) -> (u16, Value) {
         let mut p = std::collections::HashMap::new();
         p.insert("workspace".to_string(), address.to_string());
         p.insert("message".to_string(), text.to_string());
@@ -516,6 +522,10 @@ fn the_cli_in_its_own_session_types_and_writes_the_row() {
     let o = office();
     let t = o.bee(json!([yes_no()]));
     t.shows("Do you want to proceed?");
+    // Refused: said on stderr, and no exit 0 that reads like "typed".
+    let (rc, out, err) = o.k5(&["terminal", "write", &o.handle(), "--keys", "1", "--why", "x"]);
+    assert!(rc == 1 && err.contains("read it (") && !out.contains("success"), "{rc} {out} {err}");
+    assert_eq!(o.k5(&["terminal", "read", &o.handle()]).0, 0);
     let (rc, out, err) = o.k5(&["terminal", "write", &o.handle(), "--keys", "1", "--why", "it belongs to its task"]);
     assert_eq!(rc, 0, "{out} {err}");
     assert!(out.contains("\"success\":true"), "{out} {err}");
@@ -524,6 +534,7 @@ fn the_cli_in_its_own_session_types_and_writes_the_row() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].detail.as_deref().expect("its detail").contains("\"typed\":\"1\""), "{rows:?}");
     // A reason after the text is read as one too.
+    assert_eq!(o.k5(&["terminal", "read", &o.handle()]).0, 0);
     let (rc, out, err) = o.k5(&["terminal", "write", &o.handle(), "y", "--no-submit", "--why", "it belongs to its task"]);
     assert_eq!(rc, 0, "{out} {err}");
     assert!(out.contains("\"success\":true"), "{out} {err}");
@@ -546,6 +557,7 @@ fn the_cli_says_when_nothing_went_in() {
         }
     };
     look("asleep", &o.handle(), "no live session");
+    look("asleep, by its id", &o.bee, "no live session");
     // Whether an agent it doesn't look after is there is not said.
     look("no such agent", "nobody-here", "not_manageable");
     let t = o.bee(json!([yes_no()]));
@@ -593,6 +605,9 @@ fn only_its_own_session_is_let_in() {
     assert_eq!(t.keys(), "");
     assert!(o.records().is_empty());
 }
+
+#[path = "hands_tests.rs"]
+mod hands_tests;
 
 #[cfg(unix)]
 #[path = "real_claude_tests.rs"]

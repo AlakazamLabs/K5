@@ -1023,6 +1023,16 @@ pub fn typing_failed(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     conn.execute("UPDATE admin_agent_actions SET outcome = 'refused:write_failed' WHERE id = ?1 AND writer = 'question.type' AND outcome = 'applied'", params![id]).map(|n| n == 1)
 }
 
+/// Write down anew what step `id`, an answer in a terminal, says was answered
+/// (`Ok(false)`: `new` has nothing to say, or there is no such step).
+pub fn set_typed_detail(conn: &Connection, id: i64, new: impl FnOnce(&str) -> Option<String>) -> rusqlite::Result<bool> {
+    let raw: Option<Option<String>> = conn.query_row("SELECT detail FROM admin_agent_actions WHERE id = ?1 AND writer = 'question.type'", params![id], |r| r.get(0)).optional()?;
+    let mut o = facts_object(raw.flatten().as_deref());
+    let Some(d) = o.get("detail").and_then(|d| d.as_str()).and_then(new) else { return Ok(false) };
+    o.insert("detail".into(), d.into());
+    conn.execute("UPDATE admin_agent_actions SET detail = ?1 WHERE id = ?2", params![serde_json::Value::Object(o).to_string(), id]).map(|n| n == 1)
+}
+
 /// The steps of `admin` (newest first), optionally on one target.
 pub fn actions_of(conn: &Connection, admin: &str, target: Option<&str>, limit: u32) -> rusqlite::Result<Vec<Action>> {
     let mut st = conn.prepare(&format!(
@@ -1785,6 +1795,18 @@ pub fn answers_questions(ws: &str) -> bool {
     let Some(db) = crate::db::try_shared() else { return false };
     let conn = db.lock();
     answers_questions_with(&conn, ws)
+}
+
+/// The agent that looks after the others now, and its handle: the server's own
+/// when its second switch is on, else the one that has been an admin agent the
+/// longest.
+pub fn who_answers(conn: &Connection) -> Option<(String, String)> {
+    let on: Vec<String> = stored_admin_agents(conn).ok()?.into_iter().filter(|w| answers_questions_with(conn, w)).collect();
+    let own = crate::orchestrator::live_kessel(conn).ok().flatten().map(|k| k.workspace_id);
+    let id = on.iter().find(|w| Some(*w) == own.as_ref()).or(on.first())?.clone();
+    let handle = conn.query_row("SELECT handle FROM projects WHERE id = ?1", params![id], |r| r.get::<_, Option<String>>(0)).ok().flatten();
+    let handle = handle.filter(|h| !h.trim().is_empty())?;
+    Some((id, handle))
 }
 
 /// Write the second switch of an admin agent; how many rows it changed (0:

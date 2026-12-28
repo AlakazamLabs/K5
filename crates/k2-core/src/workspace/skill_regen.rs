@@ -479,6 +479,9 @@ fn compose_agents_md(project_path: &str) -> String {
             tools.push('\n');
             tools.push_str(&teach(AGENTS_MD_ADMIN_AGENT_ANSWERS));
         }
+    } else if let Some(call) = agents_md_call_for_help(project_path) {
+        tools.push('\n');
+        tools.push_str(&call);
     }
     // The Org Chart (prd-org-chart-v1 §6.3): only while it is on. Off =
     // no block, today's bytes. It names the verb, never today's text.

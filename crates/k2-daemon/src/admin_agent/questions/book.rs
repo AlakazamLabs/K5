@@ -1,5 +1,6 @@
 //! What is kept between looks: which sessions an admin agent was told of
-//! while they need somebody, and the one brake against a loop (typing into
+//! while they need somebody (once, and once more when nothing came of it), and
+//! the one brake against a loop (typing into
 //! one terminal in an hour, counted from the record).
 
 use std::collections::HashMap;
@@ -21,6 +22,19 @@ struct Told {
     pending: bool,
     /// It didn't arrive: not again before then.
     retry_at: Option<i64>,
+    /// It arrived then; `None` from the reminder on.
+    since: Option<i64>,
+}
+
+/// How long the same question stands after the message before one reminder.
+pub(crate) const REMIND_MS: i64 = 10 * 60_000;
+
+/// A session to tell of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Due {
+    pub session: String,
+    /// It was told of this question before.
+    pub again: bool,
 }
 
 /// What an admin agent was told of, by (admin agent, session).
@@ -29,37 +43,38 @@ static TOLD: LazyLock<Mutex<HashMap<(String, String), Told>>> = LazyLock::new(De
 /// Of `waiting` (the sessions that need somebody now, and when each asked),
 /// those `admin` wasn't told of yet, or of an earlier question there, or
 /// whose message didn't arrive and may be tried again: now on their way.
+/// And once more, one it was told of [`REMIND_MS`] ago that still stands.
 /// One that needs nobody any more is forgotten, so that its next question is
 /// told again.
-pub(crate) fn not_told_yet(admin: &str, waiting: &[(String, Option<i64>)], now: i64) -> Vec<String> {
+pub(crate) fn not_told_yet(admin: &str, waiting: &[(String, Option<i64>)], now: i64) -> Vec<Due> {
     let mut told = TOLD.lock();
     told.retain(|(a, s), _| a != admin || waiting.iter().any(|(w, _)| w == s));
     waiting
         .iter()
-        .filter(|(s, at)| {
+        .filter_map(|(s, at)| {
             let key = (admin.to_string(), s.clone());
-            let again = match told.get(&key) {
-                None => true,
-                Some(t) if t.asked_at != *at => true,
-                Some(t) => !t.pending && t.retry_at.is_some_and(|r| now >= r),
-            };
-            if again {
-                told.insert(key, Told { asked_at: *at, pending: true, retry_at: None });
+            let before = told.get(&key).copied().filter(|t| t.asked_at == *at);
+            let retry = before.is_some_and(|t| !t.pending && t.retry_at.is_some_and(|r| now >= r));
+            let remind = before.is_some_and(|t| t.since.is_some_and(|a| now - a >= REMIND_MS));
+            if before.is_some() && !retry && !remind {
+                return None;
             }
-            again
+            told.insert(key, Told { asked_at: *at, pending: true, retry_at: None, since: None });
+            Some(Due { session: s.clone(), again: remind })
         })
-        .map(|(s, _)| s.clone())
         .collect()
 }
 
 /// The message about `sessions` reached `admin` (`reached`), or didn't: then
 /// it is tried again, not before [`RETRY_MS`].
-pub(crate) fn delivered(admin: &str, sessions: &[String], reached: bool, now: i64) {
+pub(crate) fn delivered(admin: &str, sessions: &[Due], reached: bool, now: i64) {
     let mut told = TOLD.lock();
-    for s in sessions {
-        if let Some(t) = told.get_mut(&(admin.to_string(), s.clone())) {
+    for due in sessions {
+        if let Some(t) = told.get_mut(&(admin.to_string(), due.session.clone())) {
             t.pending = false;
-            t.retry_at = (!reached).then_some(now + RETRY_MS);
+            // A reminder is sent once, arrived or not.
+            t.retry_at = (!reached && !due.again).then_some(now + RETRY_MS);
+            t.since = (reached && !due.again).then_some(now);
         }
     }
 }
