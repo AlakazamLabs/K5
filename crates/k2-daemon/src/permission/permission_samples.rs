@@ -482,8 +482,16 @@ fn fix_doc(d: &mut Value, card_real: &str, card_fixed: &str, answered: i64) {
 fn doc_json(d: &OverlayDoc, card_real: &str, card_fixed: &str, answered: i64) -> Value {
     let mut v = serde_json::to_value(d).expect("a doc serializes");
     fix_doc(&mut v, card_real, card_fixed, answered);
+    // A shared card's own hash (its ids are minted per run): the shape only.
+    if let Some(h) = v.pointer_mut("/choice/action/view/shownSha256") {
+        assert!(h.as_str().is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())), "a sha256: {h}");
+        *h = json!(SHOWN);
+    }
     v
 }
+
+/// What a sample has in place of a card's `shownSha256`.
+const SHOWN: &str = "<sha256 of what the card shows: echo it, never compute it>";
 
 /// Replace the real card id anywhere in a response body.
 fn fix_ids(v: Value, card_real: &str, card_fixed: &str) -> Value {
@@ -514,7 +522,7 @@ fn both(out: &mut Out, view_name: &str, state: &str, doc: &OverlayDoc, viewer: &
         // so the sample pins its shape, not its bytes.
         let h = v["shownSha256"].as_str().unwrap_or_else(|| panic!("{view_name} {state}: no shownSha256: {v}")).to_string();
         assert!(h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()), "{view_name} {state}: shownSha256 is a sha256: {h}");
-        v["shownSha256"] = json!("<sha256 of what the card shows: echo it, never compute it>");
+        v["shownSha256"] = json!(SHOWN);
         v
     };
     out.put(view_name, state, "cards3", "doc", c3);

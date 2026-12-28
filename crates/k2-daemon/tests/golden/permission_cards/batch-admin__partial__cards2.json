@@ -175,6 +175,7 @@
           }
         ],
         "kind": "batch",
+        "shownSha256": "<sha256 of what the card shows: echo it, never compute it>",
         "state": "pending",
         "v": 1,
         "viewer": {
