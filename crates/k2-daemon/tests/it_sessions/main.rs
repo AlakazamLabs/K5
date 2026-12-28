@@ -20,6 +20,8 @@ mod active_reaper_integration;
 mod activity_events_integration;
 mod activity_heartbeat_lock_integration;
 mod activity_transcript_integration;
+#[cfg(unix)]
+mod admin_agent_hears_real_clis_integration;
 mod agents_routes_integration;
 #[cfg(unix)]
 mod agy_pairing_integration;
