@@ -18,7 +18,7 @@ impl Drop for Desk {
 }
 
 fn desk(unknown: UnknownEmail) -> Desk {
-    let one = SEAM.lock().unwrap_or_else(|e| e.into_inner());
+    let one = FETCHER.lock().unwrap_or_else(|e| e.into_inner());
     let home = crate::test_support::TempHome::new();
     let db = k2_core::db::scoped_for_test();
     set_fetcher(Some(|_| Ok((JWKS.to_string(), Some(3600)))));
@@ -109,18 +109,18 @@ fn the_owners_hear_of_two_logins_with_one_address_once_a_state() {
         }
         let (notices, lines) = told();
         assert_eq!((notices.len(), lines.len()), (times, times), "{notices:?} {lines:?}");
-        assert!(notices.iter().any(|n| n.contains(APP) && n.contains("- **one** is switched on\n") && n.contains(&format!("- **two** {state}\n"))), "{state}: {notices:?}");
+        assert!(notices.iter().any(|n| n.contains(APP) && n.contains("- **one** can sign in\n") && n.contains(&format!("- **two** {state}\n"))), "{state}: {notices:?}");
         assert!(lines.iter().all(|l| l.contains(&one) && l.contains(&two)), "{lines:?}");
         assert!(!notices.iter().chain(&lines).any(|t| t.contains('@') || t.contains("zo")), "never the address: {notices:?} {lines:?}");
     };
-    said(1, 1, "is switched on");
+    said(1, 1, "can sign in");
     switch(&two, false);
     said(2, 2, "is switched off");
     switch(&two, true);
-    said(3, 2, "is switched on");
+    said(3, 2, "can sign in");
     test_guests::record(&two, SVC, "ws-address", "owner", now() + 3600).expect("a test guest");
     end_guest(&two);
-    said(4, 3, "is a test guest past its end, or another App's");
+    said(4, 3, "can't sign in: a test guest past its end, or another App's");
 }
 
 /// An address two logins have, and neither as the token says it, is nobody's to

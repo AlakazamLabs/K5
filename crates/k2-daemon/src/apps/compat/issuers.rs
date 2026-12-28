@@ -14,8 +14,10 @@
 //!   failed refresh is kept for `k2 app compat status` as a warning.
 //! - **Mapping (§6.1):** the token's email, lower-cased, must be the email
 //!   of one of the App's users. Else 403 `not_a_user` (the default; or the
-//!   App's `unknown-email authenticated` setting). A disabled user is
-//!   refused. The first match records (issuer, `sub`); a later mismatch is
+//!   App's `unknown-email authenticated` setting). A user who may not sign
+//!   in to the App now is refused, by the question our own sign-in asks
+//!   (`skin::vouched_sign_in`), at every request; one whose tie doesn't reach
+//!   the App is still let in ([`super::tied_logins`]). The first match records (issuer, `sub`); a later mismatch is
 //!   403 `identity_changed` with an audit row.
 //! - **`sub` (§6.2):** `token` keeps the issuer's id; `user` puts the App
 //!   user's id there and the issuer's id in `<issuer_key>_uid`.
@@ -344,11 +346,11 @@ pub fn verify(app_id: &str, service_id: &str, token: &str, now: i64) -> Result<V
     let sub = tc.get("sub").and_then(Value::as_str).unwrap_or_default().to_string();
     let user = match k2_core::skin::compat::token_user_by_email(service_id, email, now).map_err(|e| refuse("compat_failed", 500, e))? {
         AddressMatch::One(user, alike) => {
-            super::alike_logins::tell(app_id, service_id, std::iter::once(&*user).chain(&alike));
+            super::alike_logins::tell(app_id, service_id, std::iter::once(&*user).chain(&alike), now);
             *user
         }
         AddressMatch::Several(alike) => {
-            super::alike_logins::tell(app_id, service_id, &alike);
+            super::alike_logins::tell(app_id, service_id, &alike, now);
             return Err(refuse("sign_in_not_allowed", 403, format!("more than one user of {app_id} has this address, in letters of another case")));
         }
         AddressMatch::Nobody => {
@@ -361,6 +363,19 @@ pub fn verify(app_id: &str, service_id: &str, token: &str, now: i64) -> Result<V
     if !user.enabled {
         return Err(refuse("user_disabled", 403, format!("{} is disabled on {app_id}", user.username)));
     }
+    // What our own sign-in asks, before anything is recorded for the pair.
+    // A user who is known and may not is never taken for an unknown one.
+    let until = match k2_core::skin::vouched_sign_in(&user.id, service_id, now).map_err(|e| refuse("compat_failed", 500, e))? {
+        Ok(until) => until,
+        // Let in for now; the Owners hear of all such logins of the App, once.
+        Err(k2_core::skin::NoSignIn::Tied(until)) => {
+            super::tied_logins::tell(app_id, service_id, now);
+            until
+        }
+        Err(k2_core::skin::NoSignIn::RoleGone) => return Err(refuse("role_gone", 403, format!("your role on {app_id} no longer exists; ask its owner"))),
+        Err(k2_core::skin::NoSignIn::NoLogin) => return Err(refuse("user_disabled", 403, format!("{} is disabled on {app_id}", user.username))),
+        Err(_) => return Err(refuse("sign_in_not_allowed", 403, format!("{} can't sign in to {app_id} now", user.username))),
+    };
     match k2_core::skin::compat::match_identity(service_id, &issuer.issuer, &sub, &user.id, now).map_err(|e| refuse("compat_failed", 500, e))? {
         k2_core::skin::compat::LinkOutcome::Ok { .. } => {}
         k2_core::skin::compat::LinkOutcome::Changed { recorded_principal, recorded_sub } => {
@@ -373,6 +388,10 @@ pub fn verify(app_id: &str, service_id: &str, token: &str, now: i64) -> Result<V
         }
     }
     let mut claims = token_claims(app_id, &tc, Some(&user));
+    // The claims end with the user's own end, if that comes before the token's.
+    if let Some(end) = until.filter(|end| claims["exp"].as_f64().is_none_or(|exp| exp > *end as f64)) {
+        claims["exp"] = json!(end);
+    }
     if cfg.sub_mode == SubMode::User {
         claims["sub"] = json!(user.id);
         claims[format!("{}_uid", issuer.key)] = json!(sub);
@@ -429,3 +448,7 @@ pub fn door_verifier(cfg: &super::door_config::DoorConfig, token: &str) -> Resul
 #[cfg(test)]
 #[path = "issuers_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "issuers_sign_in_tests.rs"]
+mod sign_in_tests;

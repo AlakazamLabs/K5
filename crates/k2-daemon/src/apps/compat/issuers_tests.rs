@@ -11,7 +11,7 @@ use serde_json::json;
 use super::super::door_config::{self, DoorConfig, Limits, Stored};
 use super::*;
 
-const KEY_A: &str = "-----BEGIN PRIVATE KEY-----
+pub(super) const KEY_A: &str = "-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGyVxU83C6HE3EjUm
 TXjVN4yUpFKKa1em76DnHRN5W/GhRANCAATkQNPibhjrf+JGkcc2k+XhEGqcjOCJ
 Dj1AwfbRmTwo4u/b/ySUsmhxOAuzKvuRsvxE7u5SMeF3H38raCsVcxDR
@@ -24,11 +24,11 @@ GKZerZN/cOQKyJ54ce26a1YYHMihRANCAATip5hLmfm9qQp8xwpy+yV4+pJzRkTc
 -----END PRIVATE KEY-----
 ";
 /// Key A's public half, the only key the issuer publishes.
-const JWKS: &str = r#"{"keys":[{"kty":"EC","crv":"P-256","kid":"ka","alg":"ES256","use":"sig",
+pub(super) const JWKS: &str = r#"{"keys":[{"kty":"EC","crv":"P-256","kid":"ka","alg":"ES256","use":"sig",
   "x":"5EDT4m4Y63_iRpHHNpPl4RBqnIzgiQ49QMH20Zk8KOI","y":"79v_JJSyaHE4C7Mq-5Gy_ETu7lIx4XcffytoKxVzENE"}]}"#;
 
-const ISS: &str = "https://securetoken.example/proj";
-const AUD: &str = "proj";
+pub(super) const ISS: &str = "https://securetoken.example/proj";
+pub(super) const AUD: &str = "proj";
 const APP: &str = "fieldapp";
 const SVC: &str = "svc-fieldapp";
 
@@ -44,26 +44,33 @@ fn fake_fetch(url: &str) -> Fetched {
     Ok((JWKS.to_string(), Some(3600)))
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
 }
 
-fn token(key: &str, kid: &str, claims: serde_json::Value) -> String {
+pub(super) fn token(key: &str, kid: &str, claims: serde_json::Value) -> String {
     let mut h = Header::new(jsonwebtoken::Algorithm::ES256);
     h.kid = Some(kid.into());
     jsonwebtoken::encode(&h, &claims, &EncodingKey::from_ec_pem(key.as_bytes()).expect("test key")).expect("sign")
 }
 
-fn good(email: &str, sub: &str) -> serde_json::Value {
+pub(super) fn good(email: &str, sub: &str) -> serde_json::Value {
     let t = now();
     json!({ "iss": ISS, "aud": AUD, "sub": sub, "email": email, "email_verified": true, "iat": t, "exp": t + 3600 })
 }
 
+/// The key fetcher is one for the whole process: one test with it at a time.
+pub(super) static FETCHER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn config(sub_mode: SubMode, unknown: UnknownEmail) {
+    config_of(APP, sub_mode, unknown);
+}
+
+pub(super) fn config_of(app: &str, sub_mode: SubMode, unknown: UnknownEmail) {
     door_config::upsert(
         &Stored {
             config: DoorConfig {
-                app_id: APP.into(),
+                app_id: app.into(),
                 database: "ws_f_main".into(),
                 database_id: "db-f".into(),
                 authenticator: "ws_f_main_authenticator".into(),
@@ -87,19 +94,16 @@ fn config(sub_mode: SubMode, unknown: UnknownEmail) {
     .unwrap();
 }
 
-fn code(r: Result<Verified, TokenRefusal>) -> String {
+pub(super) fn code(r: Result<Verified, TokenRefusal>) -> String {
     match r {
         Ok(v) => format!("ok {}", v.claims),
         Err(e) => format!("{} {}", e.code, e.status),
     }
 }
 
-/// One test at a time: the fetch seam is the process's.
-static SEAM: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn third_party_tokens_are_checked_mapped_and_each_refusal_has_its_code() {
-    let _one = SEAM.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = FETCHER.lock().unwrap_or_else(|e| e.into_inner());
     let _home = crate::test_support::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     set_fetcher(Some(fake_fetch));

@@ -49,8 +49,22 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 /// A claims token for database `db`, under the claims key `key_hex` (as
 /// the db secret store keeps it), issued at `iat`.
 pub fn mint(db: &str, key_hex: &str, claims: &Value, iat: i64) -> Result<String, String> {
+    mint_until(db, key_hex, claims, iat, None)
+}
+
+/// [`mint`] for claims that are somebody's only until `end` (their session's):
+/// neither the token nor the claims in it say longer.
+pub fn mint_until(db: &str, key_hex: &str, claims: &Value, iat: i64, end: Option<i64>) -> Result<String, String> {
+    let mut claims = claims.clone();
+    let mut exp = iat.saturating_add(TOKEN_TTL_SECS);
+    if let Some(end) = end {
+        exp = exp.min(end);
+        if claims["exp"].as_f64().is_none_or(|e| e > end as f64) {
+            claims["exp"] = json!(end);
+        }
+    }
     let key = unhex(key_hex).filter(|k| k.len() >= 32).ok_or("the claims key is not 32+ bytes of hex")?;
-    let payload = json!({ "db": db, "iat": iat, "exp": iat + TOKEN_TTL_SECS, "claims": claims }).to_string();
+    let payload = json!({ "db": db, "iat": iat, "exp": exp, "claims": claims }).to_string();
     let head = format!("{}.{}", k2_root_proto::k2_auth::CLAIMS_TOKEN_PREFIX, hex(payload.as_bytes()));
     let mut mac = Hmac::<Sha256>::new_from_slice(&key).map_err(|e| e.to_string())?;
     mac.update(head.as_bytes());
@@ -100,9 +114,9 @@ pub fn handle(pass: &k2_core::skin::SkinPass, on_link: bool) -> CliResponse {
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let claims = super::claims::for_user(&app.app_id, &user, Some(&pass.id));
-    match mint(&stored.config.database, &key, &claims, now) {
+    match mint_until(&stored.config.database, &key, &claims, now, pass.expires_at) {
         Ok(token) => CliResponse::ok_json(
-            json!({ "ok": true, "claimsToken": token, "expiresIn": TOKEN_TTL_SECS, "database": stored.config.database, "use": "BEGIN; SELECT k2.set_claims($1); …; COMMIT;" })
+            json!({ "ok": true, "claimsToken": token, "expiresIn": pass.expires_at.map_or(TOKEN_TTL_SECS, |end| TOKEN_TTL_SECS.min(end.saturating_sub(now).max(0))), "database": stored.config.database, "use": "BEGIN; SELECT k2.set_claims($1); …; COMMIT;" })
                 .to_string(),
         ),
         Err(e) => CliResponse::internal_error(e),
@@ -126,5 +140,19 @@ mod tests {
         mac.update(format!("k2c1.{}", parts[1]).as_bytes());
         assert_eq!(parts[2], hex(&mac.finalize().into_bytes()));
         assert!(mint("db", "abcd", &json!({}), 1).is_err(), "a short key is refused");
+        // Near the end of the session it stands for, it ends with it.
+        let said = |end| -> Value {
+            let t = mint_until("db", &key, &json!({"sub": "u1", "exp": 4600}), 1000, end).unwrap();
+            serde_json::from_slice(&unhex(t.split('.').nth(1).unwrap()).unwrap()).unwrap()
+        };
+        assert_eq!((said(Some(1020))["exp"].clone(), said(Some(1020))["claims"]["exp"].clone()), (json!(1020), json!(1020)));
+        assert_eq!((said(Some(9000))["exp"].clone(), said(Some(9000))["claims"]["exp"].clone()), (json!(1060), json!(4600)));
+        assert_eq!(said(None)["exp"], json!(1060));
+        // An end written with a fraction, or none, counts as well.
+        for own in [json!({"exp": 4600.5}), json!({})] {
+            let t = mint_until("db", &key, &own, 1000, Some(1020)).unwrap();
+            let p: Value = serde_json::from_slice(&unhex(t.split('.').nth(1).unwrap()).unwrap()).unwrap();
+            assert_eq!(p["claims"]["exp"], json!(1020), "{own}");
+        }
     }
 }

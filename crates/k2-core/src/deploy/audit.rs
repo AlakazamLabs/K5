@@ -153,6 +153,15 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AuditRow> {
     })
 }
 
+/// Is there a row of this event? No row is read out for it.
+pub fn has_event(conn: &Connection, subject_kind: &str, subject_id: &str, event: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM deploy_audit WHERE subject_kind = ?1 AND subject_id = ?2 AND event = ?3)",
+        params![subject_kind, subject_id, event],
+        |r| r.get(0),
+    )
+}
+
 /// One subject's rows, newest first.
 pub fn list_for(conn: &Connection, subject_kind: &str, subject_id: &str, limit: usize) -> rusqlite::Result<Vec<AuditRow>> {
     let mut st = conn.prepare(

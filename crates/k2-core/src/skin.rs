@@ -194,6 +194,9 @@ pub use names::{
     CHAT_NESTED_LABEL, MAIL_NESTED_LABEL, MEET_NESTED_LABEL, RESERVED_NESTED_LABEL,
     RESERVED_NESTED_LABELS, TURN_NESTED_LABEL, USERNAME_MAX_LEN, VOICE_NESTED_LABEL,
 };
+mod sign_in;
+use sign_in::{sign_in_now_conn, SignInNow, Way};
+pub use sign_in::{tied_elsewhere, vouched_sign_in, NoSignIn};
 mod rooms;
 pub use rooms::{handles_for_project_ids, live_agents, resolve_room_tokens};
 mod templates;
@@ -2543,40 +2546,19 @@ pub(crate) fn mint_app_session_conn(
         let Some(principal) = principal_by_username(conn, &username)? else {
             return Err(format!("unknown skin user '{username}'"));
         };
-        // 0.46.4: a test guest gets a session only for its App, only
-        // through that App's link, never past its own end (every door:
-        // login, device sign-in, refresh, the browser helper).
-        if let Some(t) = test_guests::get_conn(conn, &principal.id)? {
-            match test_guests::session_allowed(&t, &app, created_at) {
-                Ok(until) => expires_at = expires_at.min(until),
-                Err(why) => {
-                    crate::log_debug!("[skin] test guest {username}: {why}");
-                    return Err(HOST_LOGIN_DENIED.to_string());
+        let SignInNow { until, policy, role_name } = match sign_in_now_conn(conn, &principal.id, &app, app_ws, Way::Own, created_at)? {
+            Ok(now) => now,
+            // One answer for every no.
+            Err(why) => {
+                match why {
+                    NoSignIn::TestGuest(why) => crate::log_debug!("[skin] test guest {username}: {why}"),
+                    NoSignIn::Tied(_) => crate::log_debug!("[skin] tied guest {username}: {app} is outside the ceiling"),
+                    NoSignIn::NoLogin | NoSignIn::RoleGone => {}
                 }
-            }
-        }
-        let tie = ties::get_conn(conn, &principal.id)?;
-        let (policy, role_name) = match enabled_app_grant(conn, &principal.id, &app)? {
-            Some(grant) => grant_login_policy(conn, &grant)?,
-            // Sew S28 §13 (G7): chat-only login. A box login (`host`) with
-            // no host grant but a `chat` grant gets a session with an
-            // EMPTY room policy (Thread, files, tickets, wiki and store
-            // stay dark): it exists to mint chat passes. App logins keep
-            // needing that App's own grant (rev 147). A tied guest never
-            // (a chat grant is box-wide: agent-app-users A3).
-            None if app == HOST_APP_ID && tie.is_none() && principal_has_chat_grant_conn(conn, &principal.id)? => {
-                (thread_only_policy(&[]), None)
-            }
-            None => return Err(HOST_LOGIN_DENIED.to_string()),
-        };
-        let app_rooms = ties::app_rooms_conn(conn, &app)?;
-        let policy = match ties::clamp(tie.as_ref(), &app, app_ws, &app_rooms, policy) {
-            Ok(p) => p,
-            Err(ties::Denied) => {
-                crate::log_debug!("[skin] tied guest {username}: {app} is outside the ceiling");
                 return Err(HOST_LOGIN_DENIED.to_string());
             }
         };
+        expires_at = until.map_or(expires_at, |end| expires_at.min(end));
         let caps = union_caps(&policy);
         let rooms = rooms_from_policy(&policy);
         let caps_stored = caps_json(&caps);

@@ -253,20 +253,28 @@ pub fn with_link_login<T>(app: Option<&str>, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// May a test guest get a session for `app` now? `Ok(expires_at)` = yes,
-/// capped at that time; `Err` = refuse it like a bad password.
-pub(crate) fn session_allowed(t: &TestGuest, app: &str, now: i64) -> Result<i64, &'static str> {
+/// Is `app` open to a test guest now, whichever way it comes? `Ok(expires_at)` =
+/// yes, until then.
+pub(crate) fn open_to(t: &TestGuest, app: &str, now: i64) -> Result<i64, &'static str> {
     if t.expired_at(now) {
         return Err("test guest expired");
     }
     if t.app != app {
         return Err("a test guest signs in to its own App only");
     }
+    Ok(t.expires_at)
+}
+
+/// May a test guest get a session for `app` now? [`open_to`], and only through
+/// the App's link. `Ok(expires_at)` = yes, capped at that time; `Err` = refuse it
+/// like a bad password.
+pub(crate) fn session_allowed(t: &TestGuest, app: &str, now: i64) -> Result<i64, &'static str> {
+    let until = open_to(t, app, now)?;
     let on_link = LINK_LOGIN.with(|c| c.borrow().clone());
     if on_link.as_deref() != Some(t.app.as_str()) {
         return Err("a test guest signs in only through its App's gateway link");
     }
-    Ok(t.expires_at)
+    Ok(until)
 }
 
 /// `24h`, `90m`, `7d`, `3600` (seconds): the life asked for, clamped to
@@ -325,5 +333,7 @@ mod tests {
             assert!(session_allowed(&t, "svc-a", 1_000).is_err(), "expired");
         });
         assert!(session_allowed(&t, "svc-a", 500).is_err(), "cleared after the login");
+        // The part without the link: its own App, until its end.
+        assert_eq!((open_to(&t, "svc-a", 999), open_to(&t, "svc-a", 1_000).is_ok(), open_to(&t, "svc-b", 500).is_ok()), (Ok(1_000), false, false));
     }
 }
