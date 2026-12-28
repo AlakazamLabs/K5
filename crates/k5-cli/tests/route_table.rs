@@ -95,7 +95,7 @@ fn left_out(text: &str) -> BTreeMap<String, String> {
         let parts: Vec<&str> = body
             .map(|b| b.split_whitespace().collect())
             .unwrap_or_default();
-        let reasons = ["retired", "stub", "internal", "person-only", "beta"];
+        let reasons = ["retired", "stub", "internal", "person-only", "beta", "short-form"];
         assert!(
             parts.len() == 2 && reasons.contains(&parts[1]),
             "left-out line is not `#   <word>  <reason>`: {line:?}"

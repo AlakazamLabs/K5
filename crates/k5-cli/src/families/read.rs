@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(line(22), "sys.stdout.flush()");
         assert_eq!(
             line(23),
-            "sys.stderr.write('$self: ' + data['note'] + '\\n')"
+            "sys.stderr.write(sys.argv[1] + ': ' + data['note'] + '\\n')"
         );
         assert_eq!(lines.len(), 23);
     }
