@@ -70,7 +70,7 @@ pub fn validate_path(path: &str) -> Result<PathBuf, String> {
 /// `renameat2` with `RENAME_NOREPLACE`. Elsewhere, or on a file system that
 /// knows neither, an exists-check + rename (race window, but catches the
 /// common case).
-pub(crate) fn rename_exclusive(src: &Path, dst: &Path) -> Result<(), String> {
+pub fn rename_exclusive(src: &Path, dst: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         use std::ffi::CString;

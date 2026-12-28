@@ -1756,6 +1756,38 @@ fn the_context_layer_follows_the_app() {
 
 // ── S7: the source copy (opt-in) ─────────────────────────────────────
 
+/// A folder at the copy's place is somebody's: neither a copy that fails nor
+/// one that is whole touches it. A copy that fails leaves nothing of its own,
+/// and one that is whole is there under its name alone.
+#[test]
+fn a_source_copy_leaves_a_folder_that_is_there() {
+    let d = crate::test_support::Scratch::new();
+    let (from, apps) = (d.path().join("a"), d.path().join("b/apps"));
+    std::fs::create_dir_all(from.join("lib")).unwrap();
+    std::fs::write(from.join("one.js"), "12345").unwrap();
+    std::fs::write(from.join("lib/two.js"), "12345").unwrap();
+    let names = || {
+        let mut all: Vec<_> = std::fs::read_dir(&apps).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    };
+    let copy = |to: &str, max| super::handover::copy_whole(&from, &apps.join(to), max);
+    assert!(copy("app", 9).unwrap_err().contains("larger than"));
+    assert!(names().is_empty(), "half a copy stayed: {:?}", names());
+    std::fs::create_dir_all(apps.join("app")).unwrap();
+    std::fs::write(apps.join("app/mine.txt"), "theirs").unwrap();
+    std::fs::create_dir_all(apps.join("empty")).unwrap();
+    for (to, max) in [("app", 9), ("app", 10), ("empty", 10)] {
+        copy(to, max).unwrap_err();
+        assert_eq!(names(), ["app", "empty"], "{to}, {max}");
+    }
+    assert_eq!(std::fs::read(apps.join("app/mine.txt")).unwrap(), b"theirs");
+    assert_eq!(std::fs::read_dir(apps.join("app")).unwrap().count(), 1);
+    assert_eq!(copy("fits", 10), Ok(2));
+    assert_eq!(names(), ["app", "empty", "fits"]);
+    assert_eq!(std::fs::read(apps.join("fits/lib/two.js")).unwrap(), b"12345");
+}
+
 /// Copy the source: into B's folder, never `.k2/` or `.env*`;
 /// `folder_path` points at the copy.
 #[test]

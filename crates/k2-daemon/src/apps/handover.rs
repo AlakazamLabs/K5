@@ -1974,6 +1974,24 @@ fn copy_tree(root: &std::path::Path, from: &std::path::Path, to: &std::path::Pat
     Ok(n)
 }
 
+/// Copy `from` to `dest`, whole or not at all: into a new folder beside it
+/// first, which takes the name `dest` only if nothing has it. A copy that
+/// fails removes that new folder and nothing else.
+pub(super) fn copy_whole(from: &std::path::Path, dest: &std::path::Path, mut budget: u64) -> Result<u64, String> {
+    let parent = dest.parent().ok_or("the copy has no folder")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let new = parent.join(format!(".copy-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&new).map_err(|e| e.to_string())?;
+    let done = dunce::canonicalize(from)
+        .and_then(|root| copy_tree(&root, &root, &new, &mut budget))
+        .map_err(|e| e.to_string())
+        .and_then(|files| k2_core::fs_commands::rename_exclusive(&new, dest).map(|()| files));
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(&new);
+    }
+    done
+}
+
 /// S7 (§4.2 P21): copy the App's source folder from A into
 /// `<B>/apps/<app>/` (never `.k2/`, `.env*`, keys or `.git`), and point
 /// `apps.folder_path` at the copy. Folder trust scans it at B's next
@@ -1992,9 +2010,7 @@ fn copy_source(row: &Handover) -> J {
     if dest.exists() {
         return json!({ "skipped": format!("{} exists already: left as it is", dest.display()) });
     }
-    let mut budget: u64 = 512 << 20;
-    let copied = dunce::canonicalize(from).and_then(|root| copy_tree(&root, &root, &dest, &mut budget));
-    match copied {
+    match copy_whole(from, &dest, 512 << 20) {
         Ok(files) => {
             let _ = hov_db(|c| {
                 c.execute("UPDATE apps SET folder_path = ?2 WHERE app_id = ?1", rusqlite::params![row.app_id, dest.to_string_lossy()])
@@ -2002,9 +2018,6 @@ fn copy_source(row: &Handover) -> J {
             super::routes::mirror(&row.app_id);
             json!({ "copied": files, "to": dest.to_string_lossy() })
         }
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&dest);
-            json!({ "error": e.to_string() })
-        }
+        Err(e) => json!({ "error": e }),
     }
 }
