@@ -28,7 +28,8 @@
 //!    the agent's when named), each read by the shell's Python with its
 //!    errors thrown away. No session is one line, exit 1. Then
 //!    `cli_send cli_request_post /cli/terminal/write` (the session's cell
-//!    socket first), printed as it came. Handed to the shell: `--keys`,
+//!    socket first) and `cli_print_or_fail`: a refusal is an error line,
+//!    exit 1 (3 for a permission's). Handed to the shell: `--keys`,
 //!    `--no-submit` or `--why` anywhere before a leading `--`.
 //! 5. `read`: anything but a terminal's id ([`is_terminal_id`]) is
 //!    [`super::read`]'s, which answers `k5 read` too. `read <id> [--lines N]`:
@@ -399,23 +400,25 @@ fn spawn(client: &mut Client, closing: &mut Closing, params: &str, shown: &str) 
         out::stderr_line("Error: terminal spawn returned no body");
         return Exit::Error;
     }
-    // `cli_print_or_fail "$resp"`: with no route named, an answer that is
-    // not JSON, or not an object, prints as it came.
-    let exit = match json::parse(&String::from_utf8_lossy(&resp)) {
-        Ok(Value::Object(_)) => print_or_fail(&resp, ""),
-        _ => {
-            let mut bytes = resp.clone();
-            bytes.push(b'\n');
-            match out::write_flushed(&mut std::io::stdout().lock(), &bytes) {
-                Ok(()) => Exit::Ok,
-                Err(e) => out::after_stdout_error(&e),
-            }
-        }
-    };
+    let exit = shown_or_failed(&resp);
     if exit != Exit::Ok {
         return exit;
     }
     Shown::out(format!("Terminal spawned: {shown}\n")).print()
+}
+
+/// `cli_print_or_fail "$resp"`: with no route named, an answer that is
+/// not JSON, or not an object, prints as it came.
+fn shown_or_failed(resp: &[u8]) -> Exit {
+    if let Ok(Value::Object(_)) = json::parse(&String::from_utf8_lossy(resp)) {
+        return print_or_fail(resp, "");
+    }
+    let mut bytes = resp.to_vec();
+    bytes.push(b'\n');
+    match out::write_flushed(&mut std::io::stdout().lock(), &bytes) {
+        Ok(()) => Exit::Ok,
+        Err(e) => out::after_stdout_error(&e),
+    }
 }
 
 /// `engine`'s lines for the answer: [`ENGINE_NOT_IN_BUILD`] alone for
@@ -613,10 +616,9 @@ fn write(
     match client.send(WRITE, Call::RequestPost(&[q.as_str()])) {
         Ok(r) => {
             closing.answer(&r, passport);
-            match out::write_flushed(&mut std::io::stdout().lock(), &super::piped_body(&r)) {
-                Ok(()) => Exit::Ok,
-                Err(e) => out::after_stdout_error(&e),
-            }
+            // `cli_print_or_fail "$resp"`: an answer that says the text
+            // didn't go in is an error line and exit 1.
+            shown_or_failed(&super::connections::held(&super::piped_body(&r)))
         }
         Err(e @ (Error::NoAnswer(_) | Error::MaybeApplied { .. } | Error::NoOwnerInSession { .. })) => {
             out::stderr_line(&e.to_string());

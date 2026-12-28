@@ -10720,7 +10720,10 @@ cmd_terminal_write() {
     else
         where="workspace=$(urlencode "$target")"
     fi
-    cli_send cli_request_post "/cli/terminal/write" "$where&message=$(urlencode "$message")${no_submit:+&no_submit=true}${why:+&why=$(urlencode "$why")}"
+    # An answer that says the text didn't go in is an error line and exit 1.
+    local resp
+    resp=$(cli_send cli_request_post "/cli/terminal/write" "$where&message=$(urlencode "$message")${no_submit:+&no_submit=true}${why:+&why=$(urlencode "$why")}") || exit $?
+    cli_print_or_fail "$resp"
 }
 
 # The bytes of named keys (`down,down,enter`), one after another.

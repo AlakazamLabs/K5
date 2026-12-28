@@ -245,11 +245,12 @@ fn write() {
                 1,
             ),
             // covers: terminal write
+            // A name without --agent goes to the server as it is.
             case(
                 "a workspace",
                 &["write", "acme", "hi é"],
                 &[],
-                vec![ok("written\n")],
+                vec![ok(r#"{"success":true}"#)],
                 owner_and_port,
                 0,
                 1,
@@ -416,7 +417,16 @@ fn write() {
                 &[],
                 vec![Reply::Answer(404, r#"{"error":"no session"}"#.into())],
                 owner_and_port,
-                0,
+                1,
+                1,
+            ),
+            case(
+                "a workspace with nobody there",
+                &["write", "acme", "hi"],
+                &[],
+                vec![Reply::Answer(400, r#"{"error":"no live session for workspace 'acme'"}"#.into())],
+                owner_and_port,
+                1,
                 1,
             ),
             waited(case(
