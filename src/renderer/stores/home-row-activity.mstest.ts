@@ -217,7 +217,7 @@ describe('an open room for B (T4.4, T4.6 open half)', () => {
     const opened = homeRooms.store.getState().entries[row.address]?.room
     if (!opened) throw new Error('the room opened without a room')
     room = opened
-    await until(() => room.tabs.getState().activeWorkspaceKey !== null, "B's layout to load")
+    await until(() => homeRooms.store.getState().entries[row.address]?.tabsReady === true, "B's layout to load")
     expect(openAppBus(room.scope).openSockets).toBe(0)
     await until(
       () => h.sockets.some((u) => u.includes(`:${B_PORT}/cli/sessions/events?path=${encodeURIComponent(CHECKOUT)}`)),

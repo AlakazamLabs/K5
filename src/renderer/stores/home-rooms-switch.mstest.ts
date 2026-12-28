@@ -165,7 +165,7 @@ async function openRow(row: HomeRow): Promise<PinnedRoom> {
   await until(() => homeRooms.store.getState().entries[row.address]?.phase === 'open', 'the room to open')
   const opened = homeRooms.store.getState().entries[row.address]?.room
   if (!opened) throw new Error('the room opened without a room')
-  await until(() => opened.tabs.getState().activeWorkspaceKey !== null, "the room's layout to load")
+  await until(() => homeRooms.store.getState().entries[row.address]?.tabsReady === true, "the room's layout to load")
   return opened
 }
 

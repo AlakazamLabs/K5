@@ -260,7 +260,7 @@ beforeAll(async () => {
   await until(() => homeRooms.store.getState().entries[row.address]?.phase === 'open', 'the room to open')
   const opened = homeRooms.store.getState().entries[row.address]?.room
   if (!opened) throw new Error('the room opened without a room')
-  await until(() => opened.tabs.getState().activeWorkspaceKey !== null, "old B's layout to load")
+  await until(() => homeRooms.store.getState().entries[row.address]?.tabsReady === true, "old B's layout to load")
   room = opened
 }, 60_000)
 
