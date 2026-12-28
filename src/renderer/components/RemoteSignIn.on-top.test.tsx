@@ -33,6 +33,7 @@ import { useSettingsStore } from '@/stores/settings'
 import type { ConnectHost } from '@/stores/connect-host'
 import { listenOwnWindow } from '@/lib/own-window-listen'
 import { handleAppMenuAction, APP_MENU_ACTION_IDS } from '@/lib/app-menu-actions'
+import { stillAsked } from '@/lib/still-asked'
 
 const host = { id: 'a', label: 'Garden', hostname: 'garden.test', username: 'anna', port: 443, secure: true, token: '', remember: false, lastConnectedAt: null } as ConnectHost
 
@@ -257,4 +258,22 @@ it('fields for a secret are emptied, one that shows it too; what the app made in
   await settle()
   w.back()
   expect(root.hasAttribute('inert')).toBe(true)
+})
+
+it('guard: signing in is something done since: a box that was waiting to take the cursor leaves it alone', async () => {
+  const w = window_(<textarea aria-label="message" />)
+  const box = page.getByLabelText('message')
+  box.focus()
+  const untouched = stillAsked()
+  const typed = stillAsked()
+  await w.signIn()
+  w.back()
+  // The cursor is back where it was: only the screen came and went.
+  expect(document.activeElement).toBe(box)
+  expect(untouched()).toBe(true)
+  const password = await w.signIn()
+  press(password, 'x')
+  w.back()
+  expect(document.activeElement).toBe(box)
+  expect(typed()).toBe(false)
 })

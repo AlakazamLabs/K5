@@ -182,6 +182,8 @@ describe('guard: nobody listens past the door', () => {
       'lib/dialog-keys.ts',
       // The screen itself: Tab goes round in it.
       'lib/sign-in-on-top.ts',
+      // Counts what the person did, wherever the cursor is; takes no key.
+      'lib/still-asked.ts',
     ])
   })
 })

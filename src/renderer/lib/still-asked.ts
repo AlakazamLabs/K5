@@ -3,6 +3,8 @@
 // did. Later, what they type next is meant for wherever they are by then, and
 // Enter in such a box sends.
 
+import { onTopOfScreen } from './key-door'
+
 let done = 0
 let pressed: EventTarget | null = null
 let pressedAt = 0
@@ -16,11 +18,13 @@ if (typeof window !== 'undefined') {
     pressed = e.target
     pressedAt = now
   }, true)
-  window.addEventListener('keydown', (e) => {
+  const key = (e: KeyboardEvent): void => {
     if (e.repeat || ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'AltGraph'].includes(e.key)) return
     done++
     pressed = null
-  }, true)
+  }
+  // Keys typed into the sign-in screen count too: the person did that since.
+  window.addEventListener('keydown', onTopOfScreen(key, () => document.activeElement), true)
 }
 
 /** Called as the person asks. What it returns says, later, whether they have done
