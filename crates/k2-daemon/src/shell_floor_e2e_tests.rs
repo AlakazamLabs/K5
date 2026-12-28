@@ -1091,6 +1091,35 @@ async fn e2e_a_logins_own_custom_model_stays_usable_below_admin() {
     refused("another Member", &other);
 }
 
+/// A login below Admin types into its own agent session by the workspace's
+/// name too (`k5 terminal write <workspace>`); by a name whose session isn't
+/// its own, or with nobody there, it is refused and nothing goes in. Bite:
+/// drop `pin_named_terminal`, or let it through without the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_a_login_below_admin_types_by_name_into_its_own_session_only() {
+    let f = Fx::start().await;
+    let by_name = |token: &str, text: &str| f.post(token, "/cli/terminal/write", &[("workspace", &f.ws), ("message", text)], None);
+    refused("nobody there", &by_name(&f.member, "K2NOBODY"));
+    let name = f.admin_name();
+    let preset = uuid::Uuid::new_v4().to_string();
+    block(|| k2_core::db_ops::presets_create_full(Some(&preset), "Echo", "cat", None, None, None, None)).expect("preset");
+    // The workspace's main session, opened by this login.
+    let r = f.post(&f.admin, "/cli/sessions/v2/spawn", &[], Some(json!({ "agent_name": f.pid, "cwd": f.ws, "command": "cat", "preset_id": preset })));
+    assert_eq!(r.status, 200, "{}", r.body);
+    f.give_role(&name, "member");
+    let again = block(|| k2_core::connect_users::create_session(&name));
+    let other = by_name(&f.member, "K2OTHERS");
+    let own = by_name(&again, "K2BYNAME");
+    let came = shows(&f.pid, "K2BYNAME", 15).await;
+    let seen = screen(&f.pid);
+    if let Some(s) = crate::v2_session_map::unregister(&f.pid) {
+        s.kill();
+    }
+    refused("another Member", &other);
+    assert_eq!((own.status, came), (200, true), "its own: {}", own.body);
+    assert!(!seen.contains("K2OTHERS") && !seen.contains("K2NOBODY"), "{seen}");
+}
+
 /// The other two doors that open a session keep the same answer: a shell an
 /// Admin opened there needs an Admin login too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

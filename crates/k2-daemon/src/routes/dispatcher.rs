@@ -15869,7 +15869,7 @@ async fn handle_one_request(
         // 0.44.4: POST-only (GET → 405 centrally); `message` may ride the
         // query string or a form/JSON body.
         p if p == "/cli/terminal/write" => {
-            let params =
+            let mut params =
                 super::http::read_request_params(&mut *stream, &mut buf, is_post, &path, &query)
                     .await;
             let is_grant = super::http::extract_token(&query)
@@ -15879,6 +15879,7 @@ async fn handle_one_request(
             let by_person = is_grant || super::http::token_ok(&query, state.token.as_str());
             // 0.46.20: a login below Admin types only into its own sessions.
             if by_person {
+                crate::session_origin::pin_named_terminal(super::http::extract_token(&query), &mut params);
                 if let Some(r) = crate::session_origin::terminal_gate(p, super::http::extract_token(&query), &params) {
                     super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                     return DispatchOutcome::Done;

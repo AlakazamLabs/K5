@@ -405,6 +405,19 @@ pub fn terminal_gate(path: &str, token: Option<&str>, params: &HashMap<String, S
     (!ok).then(refuse)
 }
 
+/// A login below Admin that names a workspace to `/cli/terminal/write`: from
+/// here on it is the session living there now, by its id, so the gate and
+/// the write mean the same one. Nobody there: no id, and the gate refuses.
+pub fn pin_named_terminal(token: Option<&str>, params: &mut HashMap<String, String>) {
+    if params.get("id").is_some_and(|id| !id.trim().is_empty()) || below_admin_login(token).is_none() {
+        return;
+    }
+    let Some(workspace) = params.remove("workspace").filter(|w| !w.trim().is_empty()) else { return };
+    if let Some(id) = crate::terminal_routes::screen_session_id(&HashMap::from([("workspace".to_string(), workspace)])) {
+        params.insert("id".to_string(), id);
+    }
+}
+
 /// The one key each body route acts on.
 fn acting_key(path: &str) -> &'static str {
     match path {
