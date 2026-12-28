@@ -747,13 +747,10 @@ pub fn skin_may_see_frame(frame: &OverlayFrame, conversation: &str, skin: bool) 
 /// gets an action card's frames as the stub (`crate::card_view`), which
 /// names nothing.
 pub fn skin_may_see_frame_v3(frame: &OverlayFrame, conversation: &str, skin: bool, v3: bool) -> bool {
-    // An action (settings) card is an owner/admin ask: a skin never gets
-    // its frame, posted, rewritten or closed (cards=3: only as the stub).
-    if skin && !v3 && frame.doc.as_ref().is_some_and(|d| d.is_action_card()) {
-        return false;
-    }
-    // Nor K2's lines about the agent's login, in any form.
-    if skin && frame.doc.as_ref().is_some_and(|d| d.is_login_notice()) {
+    // The rule every read asks: a line that isn't for guests has no frame for
+    // a skin, posted, rewritten or closed (an action card, with cards=3: only
+    // as the stub).
+    if skin && frame.doc.as_ref().is_some_and(|d| !d.guest_sees(v3)) {
         return false;
     }
     match &frame.conversation_id {

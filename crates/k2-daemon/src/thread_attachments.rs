@@ -286,6 +286,16 @@ pub(crate) struct DoorAudit {
     pub detail: String,
 }
 
+/// The message `id` of `resolved` as this caller may name it. An App guest
+/// (`pass`) has the lines for guests ([`k2_core::overlay::doc::OverlayDoc::guest_sees`]).
+fn message_for(resolved: &ResolvedThread, id: &str, pass: Option<&SkinPass>) -> Result<k2_core::overlay::doc::OverlayDoc, CliResponse> {
+    match k2_core::overlay::get_thread_doc(&resolved.conversation_id, id) {
+        Ok(Some(d)) if pass.is_none() || d.guest_sees(false) => Ok(d),
+        Ok(_) => Err(error_json("404 Not Found", "not_found", "no such message in this Thread")),
+        Err(e) => Err(error_json("500 Internal Server Error", "store", e)),
+    }
+}
+
 /// `GET /cli/thread/attachment?addr|conversationId=&id=&n=&mode=meta|preview|thumb|range|download[&offset=&len=]`.
 /// `resolved`: the Thread, already resolved for this caller with Thread
 /// read rights checked (a guest: room, pinned Chat, `thread:read`).
@@ -299,10 +309,9 @@ pub(crate) fn handle_get(params: &HashMap<String, String>, resolved: &ResolvedTh
         Ok(r) => r,
         Err(r) => return r,
     };
-    let doc = match k2_core::overlay::get_thread_doc(&resolved.conversation_id, id.trim()) {
-        Ok(Some(d)) => d,
-        Ok(None) => return error_json("404 Not Found", "not_found", "no such message in this Thread"),
-        Err(e) => return error_json("500 Internal Server Error", "store", e),
+    let doc = match message_for(resolved, id.trim(), pass) {
+        Ok(d) => d,
+        Err(r) => return r,
     };
     let Some(a) = doc.attachments.get(req.n) else {
         return error_json("404 Not Found", "not_found", "no such attachment on this message");
@@ -336,10 +345,9 @@ pub(crate) fn handle_token(params: &HashMap<String, String>, resolved: &Resolved
             Err(e) => return error_json("500 Internal Server Error", "failed", e),
         }
     }
-    let doc = match k2_core::overlay::get_thread_doc(&resolved.conversation_id, id.trim()) {
-        Ok(Some(d)) => d,
-        Ok(None) => return error_json("404 Not Found", "not_found", "no such message in this Thread"),
-        Err(e) => return error_json("500 Internal Server Error", "store", e),
+    let doc = match message_for(resolved, id.trim(), pass) {
+        Ok(d) => d,
+        Err(r) => return r,
     };
     let Some(a) = doc.attachments.get(n) else {
         return error_json("404 Not Found", "not_found", "no such attachment on this message");

@@ -2006,6 +2006,20 @@ fn the_vault_never_travels_even_when_carrying_secrets() {
     }
 }
 
+/// What stays behind is known by the names of the server's own folder, and a
+/// project's own folder of such a name travels.
+#[test]
+fn what_never_travels_is_known_by_the_folders_names() {
+    for own in crate::paths::WORKSPACE_DOT_DIR_NAMES.iter().chain([&crate::paths::HOME_DIR_NAME]) {
+        for inside in ["vault/vault.db", "vault/key/kek", "llm-accounts/claude/acc_x/login.txt"] {
+            assert!(super::inventory::never_travels(&format!("{own}/{inside}")), "{own}/{inside}");
+            assert!(super::inventory::never_travels(&format!("sub/{own}/{inside}")), "sub/{own}/{inside}");
+        }
+        assert!(!super::inventory::never_travels(&format!("{own}/agent/ROLE.md")), "{own}");
+    }
+    assert!(!super::inventory::never_travels("notes/vault/vault.db") && !super::inventory::never_travels("vault/key/kek"));
+}
+
 // ── 0.46.0: a clone carries its Threads (slice B) ──────────────────────
 
 /// A clone id + `threads/threads.json` ride the bundle; a bundle built the

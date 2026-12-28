@@ -8,6 +8,11 @@ export async function openUrl(url: string): Promise<void> {
     window.open(url, '_blank', 'noopener,noreferrer')
     return
   }
+  // The person's mail program; the page stays where it is.
+  if (/^mailto:/i.test(url)) {
+    window.location.assign(url)
+    return
+  }
   console.warn(`[web-shim] openUrl refused non-http(s) url: ${url}`)
 }
 

@@ -2575,6 +2575,7 @@ async fn compose_inbox_wake_to_agent_at_host_asks_the_peer_to_wake() {
 
     let mut params = std::collections::HashMap::new();
     params.insert("workspace".to_string(), "demo::cyberdyne.k2.dev".to_string());
+    params.insert(crate::workspace_sessions_routes::CALLER_KIND_KEY.to_string(), "owner".to_string());
     params.insert("title".to_string(), "Numbers".to_string());
     params.insert("body".to_string(), "a to z numbers".to_string());
     params.insert("wake".to_string(), "true".to_string());
@@ -2630,6 +2631,7 @@ async fn compose_inbox_silent_to_agent_at_host_does_not_ask_for_a_wake() {
 
     let mut params = std::collections::HashMap::new();
     params.insert("workspace".to_string(), "demo::cyberdyne.k2.dev".to_string());
+    params.insert(crate::workspace_sessions_routes::CALLER_KIND_KEY.to_string(), "owner".to_string());
     params.insert("title".to_string(), "Quiet".to_string());
     let resp = tokio::task::spawn_blocking(move || {
         crate::inbox_routes::handle_compose_post(&params)
@@ -4177,4 +4179,23 @@ fn inbound_while_the_message_log_upgrades_is_a_retryable_503() {
         let v: serde_json::Value = serde_json::from_str(&again.body).unwrap();
         assert_eq!(v["mode"], "live", "delivered on the next try, not already received: {v}");
     });
+}
+
+// ── Who a message to another server is from ──
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_to_another_server_carries_its_sender() {
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let fp = pin_trusted_peer_for_send("peer");
+    let _nobody = k2_core::test_env::EnvVar::set("K2_FEDERATION_INBOUND_BASE", "http://127.0.0.1:1");
+    for (login, name) in [(None, "owner"), (Some("bea".to_string()), "bea")] {
+        let b = body(serde_json::json!({ "to": "peer::ws::bob", "text": format!("hi from {name}") }));
+        let r = tokio::task::spawn_blocking(move || crate::caller_workspace::with_request_login(login, || handle_send_route(&b))).await.unwrap();
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        let item = outbox::list_for_peer(&fp).into_iter().find(|i| v["msg_uuid"] == i.msg_uuid.as_str()).expect("queued");
+        let env: federation::FederationEnvelope = serde_json::from_slice(&item.bytes).unwrap();
+        assert!(matches!(&env.payload.signal.from, AgentAddress::Agent { name: n, .. } if n == name), "{:?}", env.payload.signal.from);
+    }
 }

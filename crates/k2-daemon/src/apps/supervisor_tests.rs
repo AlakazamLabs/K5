@@ -1018,6 +1018,7 @@ fn a_paused_rehost_stops_first_and_comes_back_if_the_new_instance_fails() {
     assert_eq!(wait_done(&dep, 30).unwrap().result, store::RESULT_LIVE);
     assert!(eng.stopped.lock().unwrap().contains(&first), "the old instance stopped first");
     assert!(with_rt(id, |rt| rt.warm.is_none()), "nothing warm after a pause");
+    assert_eq!(router::live(id).map(|b| b.port), with_rt(id, |rt| rt.live.as_ref().map(|l| l.handle.port)), "visitors go to the new one");
     // Again, and the new instance is broken: the live Seed comes back.
     eng.set(APP_BROKEN);
     set_stop_first(id);

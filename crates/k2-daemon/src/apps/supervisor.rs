@@ -1086,6 +1086,10 @@ fn spec_for(app: &AppRow, m: &Manifest, dep: &str) -> AppSpec {
     }
 }
 
+/// How long an App that stops before its new version starts finishes what is
+/// under way; the pause gets no longer than this by it.
+const STOP_FIRST_WAIT: Duration = Duration::from_secs(1);
+
 /// A free loopback port for a new instance, never in K2's reserved App
 /// range (38600-38999: gateway links and the proxy; box prep also keeps it
 /// out of the ephemeral range). `hold` (unit tests, a test-engine App
@@ -1193,6 +1197,17 @@ fn pipeline(app_id: &str, dep: &str, seed: &str, kind: &str) {
             rt.stopped_first = had && store::is_k2_move(kind);
             (rt.live.take(), rt.warm.take())
         });
+        // First nobody new: a visitor gets the front's 503 until the new one is
+        // live. Then who is there gets through or is ended. Then it stops.
+        let until = Instant::now() + STOP_FIRST_WAIT;
+        let left = |i: &Instance| until.saturating_duration_since(Instant::now()).min(Duration::from_secs(i.drain_secs));
+        let was = router::clear(app_id);
+        for inst in [&live, &warm].into_iter().flatten() {
+            router::drain_port_blocking(app_id, inst.handle.port, left(inst));
+        }
+        if let Some(be) = was {
+            router::drain_blocking(&be, Duration::ZERO);
+        }
         for inst in [live, warm].into_iter().flatten() {
             let grace = Duration::from_secs(inst.drain_secs.min(t.stop_grace_secs.max(1)));
             if let Err(e) = engine_of(&inst.handle).stop(&inst.handle, grace) {

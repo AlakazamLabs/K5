@@ -8,7 +8,6 @@
 # ── Folder guards: they refuse a path by the folder's name. Each moves onto
 # k2_client::paths::is_workspace_dot_dir in its own signed-off commit
 # (K5 plan, Amendment 4, G2/G3), with a .k5/.k2so/upper-case test.
-crates/k2-core/src/clone/inventory.rs :: (w[0] == ".k2" || w[0] == ".k2so") :: folder guard (is_vault_path / is_llm_wallet_path); Amendment 4 rows 1-2
 crates/k2-core/src/clone/inventory.rs :: const AGENT_DOT_DIRS :: folder guard list (clone inventory's agent config folders); Amendment 4
 crates/k2-core/src/clone/scrub.rs :: has_dir_component(rel_path, ".k2") :: folder guard (clone scrub); Amendment 4
 crates/k2-docs/src/board_file/routes.rs :: let k2_ok = rel == ".k2" :: folder guard (walk_boards); Amendment 4 row 8
@@ -20,8 +19,6 @@ crates/k2-root-proto/src/sew.rs :: seg == ".k2" || seg == ".k2so" :: folder guar
 crates/k2-daemon/src/fs_routes.rs :: .map(|r| r.join(".k2").join("heartbeats") :: jail check: a heartbeat file's parent must be that heartbeat's folder; moves with the heartbeat guards (Amendment 4 rows 11-13)
 crates/k2-core/src/workspace/onboarding.rs :: matches!(parent, Some(".k2") | Some(".k2so")) :: folder guard (is the AGENTS.md ours); Amendment 4 behaviour site
 crates/k2-core/src/workspace/onboarding.rs :: [".k2", ".k2so"] :: folder guard (a link target inside the workspace folder); Amendment 4 behaviour site
-crates/k2-core/src/compute/sync.rs :: const K2_DIR: &str = ".k2"; :: folder guard (compute sync never sends a workspace's .k2); Amendment 4
-crates/k2-core/src/deploy/seed.rs :: pub const ALWAYS_EXCLUDED :: folder guard (a deploy never ships a workspace's .k2); Amendment 4
 
 # ── The App sign-in door: a URL namespace (/.k2/auth/...), not a folder.
 crates/k2-daemon/src/apps/auth_door.rs :: !lower.contains(".k2") :: the /.k2/auth door's URL check: a wire contract (Amendment 4 G5.1), not a folder

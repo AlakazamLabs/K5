@@ -278,7 +278,7 @@ pub(crate) fn answer(
     // client that echoes `shownSha256` must have drawn exactly these bytes;
     // a mismatch decides nothing and writes no row.
     let shown_now = crate::card_audit::shown_permission_reqs(&reqs).unwrap_or_default();
-    let shown_confirmed = match crate::card_audit::check_echo(params, &shown_now, k2_core::overlay::get_thread_doc(card.conversation_id, card.card_id).ok().flatten().as_ref()) {
+    let shown_confirmed = match crate::card_audit::check_echo(params, &shown_now, k2_core::overlay::get_thread_doc(card.conversation_id, card.card_id).ok().flatten().as_ref(), None) {
         Ok(c) => c,
         Err(r) => return r,
     };

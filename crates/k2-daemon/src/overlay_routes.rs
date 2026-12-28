@@ -43,6 +43,7 @@ mod delivery_state;
 pub(crate) use delivery_state::{set_delivery_state, set_pane_held, settle_pane_delivery, FEATURE_THREAD_DELIVERY_STATE};
 mod ask_once;
 mod closed_cards;
+pub(crate) mod guest_lines; // what an App guest is given back, and which card it may name
 mod secret_delivery;
 mod secret_answer;
 use secret_answer::answer_secret_card;
@@ -65,10 +66,10 @@ pub(crate) use thread_delivery::{post_k2_note_once, thread_tag, ThreadDelivery};
 #[cfg(test)]
 pub(crate) use thread_delivery::thread_bodies_for_tests;
 use attachment_door::{handle_attachment_token, handle_get_attachment};
-use closed_cards::expired_or_not_pending;
 use system_notice::{post_not_taken_notice, post_system_line, refuse_system_notice_param};
 pub(crate) use system_notice::FEATURE_THREAD_SYSTEM_NOTICE;
-pub(crate) use closed_cards::{card_not_pending_response, card_time_words};
+use closed_cards::{card_not_pending_response, expired_or_not_pending};
+pub(crate) use closed_cards::{card_time_words, reader_seen};
 use k2_core::{brand::{CLI_NAME, PRODUCT_NAME}, cli_name, product_name};
 
 thread_local! {
@@ -835,12 +836,8 @@ fn authorize_write(
 /// through here: the page (`snapshot_json`) and the thread-delta-v1
 /// `items` and `changed` (`thread_delta_json`), so the two can't drift.
 ///
-/// An App guest never sees an action (settings) card, as a card or as any
-/// fallback: owner/admin asks are none of a guest's business. Those items
-/// are dropped (a guest already gets seq gaps for hidden items).
-///
-/// Nor does it see K2's lines about the agent's login
-/// ([`overlay::OverlayDoc::is_login_notice`]).
+/// An App guest gets the lines for guests ([`overlay::OverlayDoc::guest_sees`]);
+/// the rest are dropped (it already gets seq gaps for hidden items).
 ///
 /// Permission cards (prd-agent-settings-cards-v1 rev 3.1 §4.2, C9) are
 /// projected for `seen`'s viewer (`permission::view::project`): the
@@ -848,7 +845,7 @@ fn authorize_write(
 /// other doc is unchanged (borrowed, not copied).
 fn thread_items_view(
     items: &[overlay::OverlayItem],
-    resolved: &ResolvedOverlay,
+    project_id: &str,
     pass: Option<&SkinPass>,
     seen: &crate::permission::view::Seen,
 ) -> serde_json::Value {
@@ -857,23 +854,23 @@ fn thread_items_view(
     // today's drop.
     let kept: Vec<&overlay::OverlayItem> = items
         .iter()
-        .filter(|i| pass.is_none() || (!i.doc.is_login_notice() && (seen.v3 || !i.doc.is_action_card())))
+        .filter(|i| pass.is_none() || i.doc.guest_sees(seen.v3))
         .collect();
     let visible: Vec<std::borrow::Cow<'_, overlay::OverlayItem>> = kept.iter().map(|i| seen.item(i)).collect();
     let mut v = serde_json::to_value(visible).unwrap_or_else(|_| serde_json::json!([]));
     if seen.v3 {
         let looker = match pass {
-            Some(p) => crate::card_view::Looker::Guest { pass: p, room: &resolved.project_id },
+            Some(p) => crate::card_view::Looker::Guest { pass: p, room: project_id },
             None => crate::card_view::Looker::Person(&seen.viewer),
         };
         crate::card_view::apply_items(&mut v, &kept, looker);
     }
-    crate::thread_attachments::rewrite_items(&mut v, &resolved.project_id, pass);
+    crate::thread_attachments::rewrite_items(&mut v, project_id, pass);
     // 0.46.5 (item 14): an App guest never sees a host path (a system
     // line stored with the workspace's folder as its sender, before the
     // source fix in `resolve_addr`).
     if pass.is_some() {
-        crate::guest_paths::GuestScrub::for_room(&resolved.project_id).items(&mut v);
+        crate::guest_paths::GuestScrub::for_room(project_id).items(&mut v);
     } else {
         // thread-mine-v1: a person's posts say whether they are THIS
         // reader's (never left to the client to guess).
@@ -893,7 +890,7 @@ fn snapshot_json(
     seen: &crate::permission::view::Seen,
 ) -> serde_json::Value {
     let items = if collection == "thread" {
-        thread_items_view(&page.items, resolved, request_skin().as_ref(), seen)
+        thread_items_view(&page.items, &resolved.project_id, request_skin().as_ref(), seen)
     } else {
         serde_json::to_value(&page.items).unwrap_or_else(|_| serde_json::json!([]))
     };
@@ -954,10 +951,10 @@ fn thread_delta_json(
         "addr": resolved.addr,
         "conversation_id": resolved.conversation_id,
         "after_seq": after_seq,
-        "items": thread_items_view(&delta.items, resolved, pass.as_ref(), seen),
+        "items": thread_items_view(&delta.items, &resolved.project_id, pass.as_ref(), seen),
         "has_more": delta.has_more,
-        "changed": thread_items_view(&delta.changed, resolved, pass.as_ref(), seen),
-        "removed": removed_json(&delta.removed),
+        "changed": thread_items_view(&delta.changed, &resolved.project_id, pass.as_ref(), seen),
+        "removed": removed_json(&guest_lines::removed(pass.as_ref(), delta.removed)),
         "pastAddresses": past_addresses(resolved),
     });
     with_rev_and_instance(moved_from_value(body, resolved), rev)
@@ -1251,7 +1248,7 @@ fn handle_get_thread_latest(params: &HashMap<String, String>) -> CliResponse {
                         "attachmentCount": 0,
                     })
                 }
-                Ok(page) => match page.items.iter().rev().find(|i| !guest || !(i.doc.is_action_card() || i.doc.is_login_notice())).map(|i| seen.item(i)) {
+                Ok(page) => match page.items.iter().rev().find(|i| !guest || i.doc.guest_sees(false)).map(|i| seen.item(i)) {
                     Some(item) => {
                         let mut row = serde_json::json!({
                             "addr": addr,
@@ -1872,11 +1869,11 @@ fn handle_post(params: &HashMap<String, String>, session_author: &str) -> CliRes
         if let Some(r) = link_preview_post::not_here_if(&lp_ask) { return r; }
         return project_addr::post(params, session_author, &resolved, client_msg_id);
     }
-    if let Some(r) = refuse_if_imported(&resolved, None) {
-        return r;
-    }
     if let Err(e) = require_skin_cap_in_resolved(&resolved, k2_core::skin::CAP_THREAD_POST) {
         return e;
+    }
+    if let Some(r) = refuse_if_imported(&resolved, None) {
+        return r;
     }
     let principal = crate::caller_workspace::principal_from_params(params);
     let bound = principal_is_bound(params);
@@ -1916,7 +1913,7 @@ fn handle_post(params: &HashMap<String, String>, session_author: &str) -> CliRes
     // isn't here is refused and nothing is stored.
     let (text, reply_target) = match reply_seq {
         None => (text, None),
-        Some(seq) => match reply_to::build(&resolved.conversation_id, seq, &text, reply_part.as_deref()) {
+        Some(seq) => match reply_to::build(&resolved.conversation_id, seq, &text, reply_part.as_deref(), reply_to::Reader::of(params)) {
             Ok((t, r)) => (t, Some(r)),
             Err(e) => return e,
         },
@@ -2197,6 +2194,7 @@ fn post_reply_json(
             map.insert(crate::thread_mine::MINE_KEY.into(), serde_json::json!(true));
         }
     }
+    guest_lines::scrub(poster_pass.is_some(), &resolved.project_id, &mut body);
     body
 }
 
@@ -3296,14 +3294,18 @@ fn handle_answer(params: &HashMap<String, String>, session_author: &str) -> CliR
         return usage("missing card id");
     }
     let resolved = match resolve_thread_addr(&addr) {
-        Ok(r) => follow_repinned_card(r, &card_id),
+        Ok(r) => r,
         Err(e) => return e,
     };
-    if let Some(r) = refuse_if_imported(&resolved, Some(&card_id)) {
-        return r;
-    }
     if let Err(e) = require_skin_cap_in_resolved(&resolved, k2_core::skin::CAP_THREAD_POST) {
         return e;
+    }
+    let resolved = follow_repinned_card(resolved, &card_id);
+    if let Some(r) = guest_lines::not_a_guests_card(&resolved, &card_id) {
+        return r;
+    }
+    if let Some(r) = refuse_if_imported(&resolved, Some(&card_id)) {
+        return r;
     }
     // 0.46.3: a settings (action) card is the person's alone, checked
     // before any agent write rule so every agent (its own workspace's or
@@ -3401,7 +3403,7 @@ fn handle_answer(params: &HashMap<String, String>, session_author: &str) -> CliR
         }
     }
     let shown = before.as_ref().and_then(crate::card_audit::shown_of_doc).unwrap_or_default();
-    let shown_confirmed = match crate::card_audit::check_echo(params, &shown, before.as_ref()) {
+    let shown_confirmed = match crate::card_audit::check_echo(params, &shown, before.as_ref(), Some(&resolved.project_id)) {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -3880,13 +3882,13 @@ fn answer_action_card(
     let tapped = crate::action_cards::tapped_words(&tapped, choice.options.iter().map(|o| o.label.as_str()));
     let log = |outcome: &str| log_as(&tapped, outcome);
     if choice.status != "pending" {
-        let r = card_not_pending_response(params, session_author, &resolved.conversation_id, card_id);
+        let r = card_not_pending_response(params, session_author, resolved, card_id);
         log(&format!("not pending ({})", choice.status));
         return r;
     }
     if refuse_if_expired(resolved, card_id).is_some() {
         log("expired");
-        return card_not_pending_response(params, session_author, &resolved.conversation_id, card_id);
+        return card_not_pending_response(params, session_author, resolved, card_id);
     }
     let Some(answer) = opt_param(params, "answer").or_else(|| opt_param(params, "option")).map(|a| a.trim().to_string()).filter(|a| !a.is_empty())
     else {
@@ -3896,7 +3898,7 @@ fn answer_action_card(
         return usage(format!("'{answer}' is not an option on this card"));
     }
     let shown = crate::card_audit::shown_k2_card(choice, &action);
-    let shown_confirmed = match crate::card_audit::check_echo(params, &shown, Some(&doc)) {
+    let shown_confirmed = match crate::card_audit::check_echo(params, &shown, Some(&doc), Some(&resolved.project_id)) {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -3908,7 +3910,7 @@ fn answer_action_card(
             k2_core::log_debug!("[action-card] {} card {card_id}: close as decided: {e}", action.id);
         }
         log(&format!("already decided elsewhere: {note}"));
-        return card_not_pending_response(params, session_author, &resolved.conversation_id, card_id);
+        return card_not_pending_response(params, session_author, resolved, card_id);
     }
     // The email card: Approve and send only from a view that showed the draft.
     if action.id == crate::mail::send_card::ACTION {
@@ -3926,7 +3928,7 @@ fn answer_action_card(
         }
         Err(None) => {
             log("closed before it could be taken");
-            return card_not_pending_response(params, session_author, &resolved.conversation_id, card_id);
+            return card_not_pending_response(params, session_author, resolved, card_id);
         }
     };
     log(&format!("ok: {}", result["message"].as_str().unwrap_or_default()));
@@ -3993,7 +3995,7 @@ fn answer_action_card(
         // Someone else's tap closed it between our check and this write.
         Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => {
             log("closed by another tap meanwhile");
-            card_not_pending_response(params, session_author, &resolved.conversation_id, card_id)
+            card_not_pending_response(params, session_author, resolved, card_id)
         }
         Err(e) => card_error(e),
     }
@@ -4089,11 +4091,14 @@ fn handle_void(params: &HashMap<String, String>, session_author: &str) -> CliRes
         Ok(r) => r,
         Err(e) => return e,
     };
-    if let Some(r) = refuse_if_imported(&resolved, Some(&card_id)) {
-        return r;
-    }
     if let Err(e) = require_skin_cap_in_resolved(&resolved, k2_core::skin::CAP_THREAD_POST) {
         return e;
+    }
+    if let Some(r) = guest_lines::not_a_guests_card(&resolved, &card_id) {
+        return r;
+    }
+    if let Some(r) = refuse_if_imported(&resolved, Some(&card_id)) {
+        return r;
     }
     let reason = match close_reason_param(params) {
         Ok(r) => r,
@@ -4194,7 +4199,7 @@ fn handle_void(params: &HashMap<String, String>, session_author: &str) -> CliRes
                 &resolved,
             ))
         }
-        Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => card_not_pending_response(params, session_author, &resolved.conversation_id, &card_id),
+        Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => card_not_pending_response(params, session_author, &resolved, &card_id),
         Err(e) => card_error(e),
     }
 }
@@ -4264,7 +4269,7 @@ fn dismiss_action_card(
     }
     match overlay::get_thread_doc(&resolved.conversation_id, card_id) {
         Ok(Some(d)) if d.is_pending_choice() => {}
-        Ok(Some(_)) => return card_not_pending_response(params, session_author, &resolved.conversation_id, card_id),
+        Ok(Some(_)) => return card_not_pending_response(params, session_author, resolved, card_id),
         Ok(None) => return not_found(format!("card not found: {card_id}")),
         Err(e) => return card_error(overlay::CardError::Store(e)),
     }
@@ -4305,7 +4310,7 @@ fn dismiss_action_card(
                 resolved,
             ))
         }
-        Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => card_not_pending_response(params, session_author, &resolved.conversation_id, card_id),
+        Err(overlay::CardError::Refused(e)) if e == overlay::CARD_NOT_PENDING => card_not_pending_response(params, session_author, resolved, card_id),
         Err(e) => card_error(e),
     }
 }

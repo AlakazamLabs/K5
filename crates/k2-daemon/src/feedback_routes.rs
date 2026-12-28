@@ -145,7 +145,7 @@ pub fn dispatch_post_as_gated(
     door: CreateDoor,
 ) -> CliResponse {
     match path {
-        "/cli/feedback/create" => handle_create_gated(body, skin.as_ref(), door),
+        "/cli/feedback/create" => handle_create_by(body, skin.as_ref(), door, session_author),
         "/cli/feedback/comment" => handle_comment_gated(body, session_author, skin.as_ref(), None),
         "/cli/feedback/answer" => handle_answer_gated(body, session_author, skin.as_ref()),
         "/cli/feedback/resolve" => handle_resolve_gated(body, skin.as_ref()),
@@ -181,12 +181,18 @@ pub fn handle_show_gated_as(params: &HashMap<String, String>, skin: Option<SkinP
         None if sees_notices => handle_show(params),
         None => {
             let id = str_param(params, "id");
-            if let Ok(full) = feedback::resolve_id_prefix(&id) {
-                if feedback::get_item(&full).is_some_and(|i| is_owner_notice(&i.project_id)) {
-                    return prefix_error_response(&id, PrefixError::NotFound);
-                }
+            if id.is_empty() {
+                return handle_show(params);
             }
-            handle_show(params)
+            // Resolve ticket IDs within the caller's visible scope.
+            match feedback::resolve_id_prefix_among(&id, &|project| !is_owner_notice(project)) {
+                Ok(full) => {
+                    let mut params = params.clone();
+                    params.insert("id".into(), full);
+                    handle_show(&params)
+                }
+                Err(e) => prefix_error_response(&id, e),
+            }
         }
     }
 }
@@ -265,6 +271,9 @@ fn without_owner_notices(resp: CliResponse) -> CliResponse {
     }
     CliResponse::ok_json(v.to_string())
 }
+
+#[path = "feedback_notice_writes.rs"]
+pub(crate) mod notice_writes;
 
 // ── Tickets badge count ───────────────────────────────────────────────
 
@@ -1270,6 +1279,11 @@ pub fn create_body_too_large(declared: Option<usize>) -> CliResponse {
 }
 
 pub(crate) fn handle_create_gated(body: &[u8], skin: Option<&SkinPass>, door: CreateDoor) -> CliResponse {
+    handle_create_by(body, skin, door, crate::session_author::OWNER_TOKEN)
+}
+
+/// [`handle_create_gated`] by `session_author`, the login behind the request.
+fn handle_create_by(body: &[u8], skin: Option<&SkinPass>, door: CreateDoor, session_author: &str) -> CliResponse {
     let b: CreateBody = match serde_json::from_slice(body) {
         Ok(b) => b,
         Err(e) => return usage_error(format!("invalid JSON body: {e}")),
@@ -1376,15 +1390,20 @@ pub(crate) fn handle_create_gated(body: &[u8], skin: Option<&SkinPass>, door: Cr
         warnings.push(k2_core::feedback_brief::assignee_unknown_warning(&unknown));
     }
 
-    // Asker attribution: explicit agentName wins; otherwise the
+    // Asker attribution: a person is themselves, whatever the body says (the
+    // name goes on phones); else explicit agentName wins; otherwise the
     // workspace's agent display name (always returns a string).
-    let agent_name = b
+    let person = (door != CreateDoor::Owner).then(|| match skin {
+        Some(pass) => crate::overlay_routes::guest_lines::guest_shown_name(pass),
+        None => k2_core::person_name::sender_identity_now(k2_core::person_name::Sender::from_session_author(session_author)),
+    });
+    let agent_name = person.unwrap_or_else(|| b
         .agent_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .unwrap_or_else(|| k2_core::workspace::display::agent_display_name(&path));
+        .unwrap_or_else(|| k2_core::workspace::display::agent_display_name(&path)));
     // session_kind only means something next to a session_id; accept
     // canonical|heartbeat|sandbox|sidecar|api, drop anything else (fail-open to
     // NULL — a bad kind hint must never fail the ask). D4: do not
@@ -1539,6 +1558,11 @@ fn resolve_create_project(
     let Some(project_id) = resolve_project_id(&path) else {
         return Err(project_not_registered(&path));
     };
+    // The server's own notices are filed by the server alone: their place is
+    // no workspace anybody asks from.
+    if is_owner_notice(&project_id) {
+        return Err(crate::workspace_routes::workspace_not_found_response(project));
+    }
     Ok((project_id, path))
 }
 

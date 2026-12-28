@@ -435,9 +435,12 @@ pub(crate) fn shown_permission_reqs(reqs: &[k2_core::permission::request::Permis
 
 /// The answer's echo of `shownSha256` (§9.3, §10.4): absent → not
 /// confirmed (0); equal → confirmed (1); different → 409 `card_changed`
-/// with the current hash and the current card, and nothing is decided.
-pub(crate) fn check_echo(params: &HashMap<String, String>, current: &str, doc: Option<&OverlayDoc>) -> Result<i64, CliResponse> {
+/// with the current hash and the current card, and nothing is decided. An
+/// App guest gets the card as its page shows it (`thread`: the workspace of
+/// the Thread the card is in; `None`: not known, no card).
+pub(crate) fn check_echo(params: &HashMap<String, String>, current: &str, doc: Option<&OverlayDoc>, thread: Option<&str>) -> Result<i64, CliResponse> {
     let sent = params.get("shownSha256").or_else(|| params.get("shown_sha256")).map(|s| s.trim()).filter(|s| !s.is_empty());
+    let given = || crate::overlay_routes::guest_lines::given_back(doc, thread, &crate::overlay_routes::reader_seen(params, "")).unwrap_or_else(|| json!(doc));
     match sent {
         None => Ok(0),
         Some(s) if s.eq_ignore_ascii_case(current) => Ok(1),
@@ -451,7 +454,7 @@ pub(crate) fn check_echo(params: &HashMap<String, String>, current: &str, doc: O
                     "hint": "the card changed since it was drawn: draw it again from this answer's card and let the person answer again",
                     "shownSha256": current,
                 },
-                "card": doc,
+                "card": given(),
             })
             .to_string(),
         }),

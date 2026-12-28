@@ -285,6 +285,16 @@ pub fn is_desktop_app_subscription(query: &str, is_owner_token: bool) -> bool {
             .any(|kv| kv == format!("client={DESKTOP_APP_CLIENT}").as_str())
 }
 
+/// Does `frame` go to a subscriber? Word of a ticket goes to whoever may read
+/// the ticket: of one of the server's own notices only to those who see them
+/// (`sees_notices`), and so does one that doesn't say whose ticket it is. Asked
+/// for each such frame, so a changed role counts at once.
+fn goes_to(frame: &WireEvent, sees_notices: impl FnOnce() -> bool) -> bool {
+    // A notice's project is a sentinel row, whose path is its id.
+    let of_a_workspace = || frame.payload["projectPath"].as_str().is_some_and(|path| !crate::feedback_routes::is_owner_notice(path));
+    !frame.event.starts_with("feedback:") || of_a_workspace() || sees_notices()
+}
+
 /// Serve a single accepted TCP connection as a `/events` WebSocket.
 ///
 /// Preconditions:
@@ -360,6 +370,9 @@ pub async fn serve_events_connection(
             recv = rx.recv() => {
                 match recv {
                     Ok(frame) => {
+                        if !goes_to(&frame, || crate::feedback_routes::notice_writes::sees_notices(&format!("token={token}"), &owner_token)) {
+                            continue;
+                        }
                         let json = match serde_json::to_string(&frame) {
                             Ok(s) => s,
                             Err(e) => {
@@ -411,6 +424,23 @@ pub async fn serve_events_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Word of a ticket goes to whoever may read the ticket.
+    #[test]
+    fn word_of_a_ticket_goes_to_whoever_may_read_it() {
+        let (_, notices) = crate::feedback_routes::project_name_path(k2_core::db::AUDIT_SENTINEL_IDS[0]);
+        assert!(notices.is_some(), "the notices' place has a row");
+        let frame = |event: &str, path: serde_json::Value| WireEvent { event: event.into(), payload: serde_json::json!({ "id": "t-1", "projectPath": path }) };
+        for (what, frame, all) in [
+            ("a workspace's ticket", frame("feedback:created", serde_json::json!("/x/agent")), true),
+            ("a notice of the server's own", frame("feedback:commented", serde_json::json!(notices)), false),
+            ("a ticket of nobody knows whom", frame("feedback:created", serde_json::Value::Null), false),
+            ("another event", frame("sync:projects", serde_json::Value::Null), true),
+        ] {
+            assert!(goes_to(&frame, || true), "{what}: who sees the notices hears everything");
+            assert_eq!(goes_to(&frame, || false), all, "{what}");
+        }
+    }
 
     #[test]
     fn wire_event_json_roundtrip_matches_expected_shape() {

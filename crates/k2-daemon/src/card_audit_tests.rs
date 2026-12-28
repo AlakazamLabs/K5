@@ -69,11 +69,11 @@ fn shown_hashes_are_the_canonical_objects() {
 #[test]
 fn the_echo_confirms_or_refuses() {
     let none = HashMap::new();
-    assert_eq!(check_echo(&none, "abc", None).ok(), Some(0));
+    assert_eq!(check_echo(&none, "abc", None, None).ok(), Some(0));
     let same: HashMap<String, String> = [("shownSha256".to_string(), "ABC".to_string())].into();
-    assert_eq!(check_echo(&same, "abc", None).ok(), Some(1));
+    assert_eq!(check_echo(&same, "abc", None, None).ok(), Some(1));
     let other: HashMap<String, String> = [("shownSha256".to_string(), "abd".to_string())].into();
-    let r = check_echo(&other, "abc", None).expect_err("a mismatch refuses");
+    let r = check_echo(&other, "abc", None, None).expect_err("a mismatch refuses");
     assert_eq!(r.status, "409 Conflict");
     let v: Value = serde_json::from_str(&r.body).expect("json");
     assert_eq!((v["error"]["code"].as_str(), v["error"]["shownSha256"].as_str()), (Some("card_changed"), Some("abc")));

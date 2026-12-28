@@ -70,11 +70,11 @@ pub(crate) fn handle(params: &HashMap<String, String>, session_author: &str) -> 
         Ok(r) => r,
         Err(e) => return e,
     };
-    if let Some(r) = refuse_if_imported(&resolved, None) {
-        return r;
-    }
     if let Err(e) = require_skin_cap_in_resolved(&resolved, k2_core::skin::CAP_THREAD_POST) {
         return e;
+    }
+    if let Some(r) = refuse_if_imported(&resolved, None) {
+        return r;
     }
     let deleter = match request_skin() {
         Some(pass) => Deleter::Guest(skin_from_stamp(&pass)),
@@ -86,6 +86,9 @@ pub(crate) fn handle(params: &HashMap<String, String>, session_author: &str) -> 
     let Some(by) = card_actor_author(params, session_author) else {
         return error_json("403 Forbidden", "not_your_message", ONLY_THE_SENDER);
     };
+    if matches!(deleter, Deleter::Guest(_)) && hidden_from_guests(&resolved.conversation_id, &which) {
+        return not_found(format!("no message {} on this Thread", ref_label(&which)));
+    }
     let deleted = overlay::delete_thread_message(&resolved.conversation_id, &which, by, |doc| may_delete(&deleter, doc));
     let d = match deleted {
         Ok(d) => d,
@@ -130,6 +133,14 @@ fn message_ref(params: &HashMap<String, String>) -> Result<overlay::MessageRef, 
         },
         (None, None) => Err(usage("missing id or seq (which message to delete)")),
     }
+}
+
+/// Is message `which` not one for App guests
+/// ([`overlay::OverlayDoc::guest_sees`])?
+/// A guest naming one is answered as for a message that isn't there. A
+/// store that can't be read says no here; the delete's own read answers.
+fn hidden_from_guests(conversation_id: &str, which: &overlay::MessageRef) -> bool {
+    matches!(overlay::find_thread_message(conversation_id, which), Ok(Some(item)) if !item.doc.guest_sees(false))
 }
 
 fn ref_label(which: &overlay::MessageRef) -> String {

@@ -373,7 +373,7 @@ describe('AgentInboxPane mail', () => {
           id: 'mail-1',
           subject: 'HTML only',
           text: `${EXTERNAL_EMAIL_BEGIN}\n\n${EXTERNAL_EMAIL_END}`,
-          html: `${EXTERNAL_EMAIL_BEGIN}\n<p><a href="javascript:alert(1)">x</a></p>\n${EXTERNAL_EMAIL_END}`,
+          html: `${EXTERNAL_EMAIL_BEGIN}\n<p><a href="javascript:alert(1)">x</a> <a href="https://shop.example/a">Shop</a></p>\n${EXTERNAL_EMAIL_END}`,
         },
       },
     })
@@ -391,6 +391,7 @@ describe('AgentInboxPane mail', () => {
     expect(srcDoc).not.toContain(EXTERNAL_EMAIL_END)
     expect(srcDoc).not.toMatch(/javascript:/i)
     expect(srcDoc).toContain('<p>')
+    expect(screen.getAllByTestId('mail-link-address').map((e) => e.textContent)).toEqual(['Not a web or mail address, so it isn’t opened: javascript:alert(1)', 'https://shop.example/a'])
   })
 
   it('shows Load more when nextOffset is present and requests the next page', async () => {

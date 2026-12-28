@@ -30,24 +30,23 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
-/// Is a workspace-relative path inside an LLM login wallet
-/// (`.k2/llm-accounts/…` or the legacy `.k2so/llm-accounts/…`)?
-pub(crate) fn is_llm_wallet_path(rel: &str) -> bool {
+/// What of the server's own folder never travels: the vault (its store, every
+/// secret, people's wallet items included, and its key file) and the LLM login
+/// wallet.
+const NEVER_TRAVELS: [&str; 2] = ["vault", crate::llm_accounts::store::WALLET_DIR_NAME];
+
+/// Is a workspace-relative path in one of the [`NEVER_TRAVELS`] folders of a
+/// server's own folder, by any name that folder has or had
+/// ([`crate::paths::is_own_dir`])?
+pub(crate) fn never_travels(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split(['/', '\\']).collect();
-    parts.windows(2).any(|w| {
-        (w[0] == ".k2" || w[0] == ".k2so")
-            && w[1] == crate::llm_accounts::store::WALLET_DIR_NAME
-    })
+    parts.windows(2).any(|w| crate::paths::is_own_dir(w[0]) && NEVER_TRAVELS.iter().any(|n| w[1].eq_ignore_ascii_case(n)))
 }
 
-/// Is a workspace-relative path inside the K2 vault (`.k2/vault/…` or the
-/// legacy `.k2so/vault/…`): the vault store (`vault.db`, every secret,
-/// people's wallet items in the `person` scope included) and its box key
-/// (`vault/key/kek`)? Like the LLM wallet, it only enters a tree when a
-/// workspace IS the home folder, and it never travels.
-pub(crate) fn is_vault_path(rel: &str) -> bool {
-    let parts: Vec<&str> = rel.split(['/', '\\']).collect();
-    parts.windows(2).any(|w| (w[0] == ".k2" || w[0] == ".k2so") && w[1] == "vault")
+/// The [`NEVER_TRAVELS`] folders of this server, where they really are.
+fn never_travels_here() -> Vec<PathBuf> {
+    let home = crate::paths::k2_home_opt();
+    home.iter().flat_map(|h| NEVER_TRAVELS.iter().filter_map(|n| dunce::canonicalize(h.join(n)).ok())).collect()
 }
 
 /// Bulk file globs / names dropped everywhere.
@@ -192,6 +191,7 @@ fn collect_workspace(
     // Dedupe set across the three passes: every workspace-relative path
     // that has been PROCESSED (whether bundled or scrubbed).
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let here = never_travels_here();
 
     // ── Pass 1: ignore-honoring main walk ────────────────────────────
     let walker = ignore::WalkBuilder::new(project)
@@ -232,7 +232,7 @@ fn collect_workspace(
         if is_dir {
             continue; // entries are files; dirs are recreated implicitly.
         }
-        process_workspace_file(project, entry.path(), opts, &mut seen, entries, scrubbed);
+        process_workspace_file(project, entry.path(), opts, &here, &mut seen, entries, scrubbed);
     }
 
     // ── Pass 2: force-include the agent dot-dirs ──────────────────────
@@ -274,12 +274,12 @@ fn collect_workspace(
             if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 continue;
             }
-            process_workspace_file(project, entry.path(), opts, &mut seen, entries, scrubbed);
+            process_workspace_file(project, entry.path(), opts, &here, &mut seen, entries, scrubbed);
         }
     }
 
     // ── Pass 3: gitignore-proof secrets enumeration ───────────────────
-    collect_secret_candidates(project, opts, &mut seen, entries, scrubbed);
+    collect_secret_candidates(project, opts, &here, &mut seen, entries, scrubbed);
 
     Ok(())
 }
@@ -291,6 +291,7 @@ fn process_workspace_file(
     project: &Path,
     path: &Path,
     opts: &CloneOptions,
+    here: &[PathBuf],
     seen: &mut std::collections::HashSet<String>,
     entries: &mut Vec<InventoryEntry>,
     scrubbed: &mut Vec<String>,
@@ -322,12 +323,10 @@ fn process_workspace_file(
     if !seen.insert(rel.clone()) {
         return;
     }
-    // The LLM login wallet (`<home>/.k2/llm-accounts/`) never travels, not
-    // even with `carry_secrets`: it only enters a tree when a workspace IS
-    // the home folder. Listed as scrubbed so the report says so. The vault
-    // (`<home>/.k2/vault/`: the store and its key file) is the same: never,
-    // even with `carry_secrets` (secrets move only as signed vault carries).
-    if is_llm_wallet_path(&rel) || is_vault_path(&rel) {
+    // The server's own vault and LLM login wallet never travel, not even with
+    // `carry_secrets` (secrets move only as signed vault carries): by the name
+    // of their folder, and by where the file really is. Listed as left behind.
+    if never_travels(&rel) || dunce::canonicalize(path).is_ok_and(|real| here.iter().any(|h| real.starts_with(h))) {
         scrubbed.push(rel);
         return;
     }
@@ -361,6 +360,7 @@ fn process_workspace_file(
 fn collect_secret_candidates(
     project: &Path,
     opts: &CloneOptions,
+    here: &[PathBuf],
     seen: &mut std::collections::HashSet<String>,
     entries: &mut Vec<InventoryEntry>,
     scrubbed: &mut Vec<String>,
@@ -410,7 +410,7 @@ fn collect_secret_candidates(
         if !is_env && !under_auth {
             continue; // this pass only targets secret-shaped paths.
         }
-        process_workspace_file(project, path, opts, seen, entries, scrubbed);
+        process_workspace_file(project, path, opts, here, seen, entries, scrubbed);
     }
 }
 

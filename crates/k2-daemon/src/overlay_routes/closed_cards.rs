@@ -61,7 +61,7 @@ fn closed_card_words_as_shown(doc: &overlay::OverlayDoc, shown: &overlay::Overla
 /// (the waiting text). A POST carries no `cards`, so a person gets the
 /// `cards=2` view their Thread list draws; a request that names `cards`
 /// gets that.
-fn reader_seen(params: &HashMap<String, String>, session_author: &str) -> crate::permission::view::Seen {
+pub(crate) fn reader_seen(params: &HashMap<String, String>, session_author: &str) -> crate::permission::view::Seen {
     use crate::permission::view;
     use k2_core::permission::card::Viewer;
     let viewer = if request_skin().is_some() {
@@ -88,33 +88,33 @@ fn reader_seen(params: &HashMap<String, String>, session_author: &str) -> crate:
 /// says who decided what and when, and carries the card as it is now, as
 /// the asking person may see it (`params` and `session_author` name them),
 /// so the client updates it in place. Never silent.
-pub(crate) fn card_not_pending_response(
+pub(super) fn card_not_pending_response(
     params: &HashMap<String, String>,
     session_author: &str,
-    conversation_id: &str,
+    resolved: &ResolvedOverlay,
     card_id: &str,
 ) -> CliResponse {
+    let conversation_id = resolved.conversation_id.as_str();
     let stored = overlay::get_thread_doc(conversation_id, card_id).ok().flatten();
     let seq = k2_core::overlay::store::thread_seq_of(conversation_id, card_id).ok().flatten();
     let reader = reader_seen(params, session_author);
     let doc = stored.as_ref().map(|d| reader.doc(d).into_owned());
+    let given = guest_lines::given_back(stored.as_ref(), Some(&resolved.project_id), &reader);
     let hint = match (stored.as_ref(), doc.as_ref()) {
         (Some(s), Some(d)) => closed_card_words_as_shown(s, d),
         _ => "this card was already answered or dismissed".to_string(),
     };
-    CliResponse {
-        status: "409 Conflict",
-        content_type: "application/json",
-        body: serde_json::json!({
-            "ok": false,
-            "error": { "code": "card_not_pending", "hint": hint },
-            "id": card_id,
-            "seq": seq,
-            "conversation_id": conversation_id,
-            "doc": doc,
-        })
-        .to_string(),
-    }
+    let guest = given.is_some();
+    let mut body = serde_json::json!({
+        "ok": false,
+        "error": { "code": "card_not_pending", "hint": hint },
+        "id": card_id,
+        "seq": seq,
+        "conversation_id": conversation_id,
+        "doc": given.unwrap_or_else(|| serde_json::json!(doc)),
+    });
+    guest_lines::scrub(guest, &resolved.project_id, &mut body);
+    CliResponse { status: "409 Conflict", content_type: "application/json", body: body.to_string() }
 }
 
 /// The 409 for an answer to a plain card that is no longer pending. A card

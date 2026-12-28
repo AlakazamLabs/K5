@@ -380,6 +380,66 @@ async fn a_notice_reaches_no_member_through_the_inbox_stream() {
     assert!(none.is_err(), "the Member got a line of the notice: {none:?}");
 }
 
+/// An Admin answers a notice of the server's own, passes it on and closes it,
+/// and the audit log says who did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_admins_write_to_a_notice_is_in_the_audit_log() {
+    let _env = setup(&[]);
+    let d = k2_daemon::test_harness::start(OWNER).await;
+    let admin = format!("wadm{}", &uuid::Uuid::new_v4().to_string()[..6]);
+    let notice = k2_core::feedback::create(k2_core::feedback::NewFeedback {
+        project_id: k2_core::db::AUDIT_SENTINEL_IDS[0].to_string(),
+        agent_name: "Security".into(),
+        kind: "fyi".into(),
+        title: "A title".into(),
+        ..Default::default()
+    })
+    .expect("a notice")
+    .id;
+    k2_core::connect_users::add_user(&admin, "password123").expect("add_user");
+    k2_core::connect_users::set_role(&admin, k2_core::connect_users::Role::Admin).expect("role");
+    let tok = k2_core::connect_users::create_session(&admin);
+    for (path, body) in [
+        ("/cli/feedback/answer", json!({ "id": notice, "answer": "words" })),
+        ("/cli/feedback/assign", json!({ "id": notice, "usernames": [admin] })),
+        ("/cli/feedback/resolve", json!({ "id": notice })),
+    ] {
+        let r = post(d.port, path, &tok, body).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+    }
+    let rows: Vec<Value> = k2_core::auth_audit::tail(1000).expect("audit").into_iter().filter(|e| e["event"] == "notice").collect();
+    let said: Vec<(&str, &str)> = rows.iter().map(|e| (e["user"].as_str().expect("who"), e["outcome"].as_str().expect("what"))).collect();
+    assert_eq!(said, [(admin.as_str(), "answered"), (admin.as_str(), "assigned"), (admin.as_str(), "resolved")], "{rows:?}");
+}
+
+/// What a person files is from that person: a login by its name, an App guest
+/// by the name on record here, always with the mark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ticket_a_person_files_is_from_that_person() {
+    let env = setup(&[]);
+    let d = k2_daemon::test_harness::start(OWNER).await;
+    let port = d.port;
+    let tag = &uuid::Uuid::new_v4().to_string()[..6];
+    let ws = seed_ws(&env, &format!("tpf{tag}"));
+    let member = format!("fil{tag}");
+    k2_core::connect_users::add_user(&member, "password123").expect("add_user");
+    let tok = k2_core::connect_users::create_session(&member);
+    let guest = role_pass(port, &ws, &format!("g{tag}"), &["tickets:read", "tickets:post"]).await;
+    let login = format!("ug{tag}");
+    for (who, project, on_record, name) in [
+        (&tok, &ws.id, None, member.clone()),
+        (&guest, &ws.handle, None, format!("guest {login}")),
+        (&guest, &ws.handle, Some("Dana  Smith"), "guest Dana Smith".to_string()),
+    ] {
+        if on_record.is_some() {
+            k2_core::skin::set_principal_full_name(&login, on_record).expect("a name on record");
+        }
+        let r = post(port, "/cli/feedback/create", who, json!({ "project": project, "title": "A question", "kind": "fyi", "assignees": ["owner"] })).await;
+        assert_eq!(r.status, 200, "{name}: {}", r.body);
+        assert_eq!(r.json()["agentName"], name.as_str(), "who asked: {}", r.body);
+    }
+}
+
 /// A Member can't view K2's own notice on the session events socket, nor
 /// type in it: no `viewing_ok`, no line, and nobody viewing it sees the
 /// Member typing. The owner views it and gets its lines.

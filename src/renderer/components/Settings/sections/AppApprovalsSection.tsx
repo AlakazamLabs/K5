@@ -481,6 +481,7 @@ function RequestCard({
     try {
       place.current = confirmPlace(scope)
       const started = await vaultConfirmOn(scope).start(APP_APPROVE_CONFIRM_ACTION, r.id)
+      if (!place.current.still()) throw new Error(CONFIRM_MOVED)
       const { methods } = started
       const named = readConfirmIdentity(started)
       if (named.login || named.server) setWho((w) => ({ server: named.server ?? w.server, login: named.login ?? w.login }))
@@ -513,6 +514,7 @@ function RequestCard({
     try {
       if (!place.current?.still()) throw new Error(CONFIRM_MOVED)
       if (!started) await vaultConfirmOn(scope).start(APP_APPROVE_CONFIRM_ACTION, r.id)
+      if (!place.current.still()) throw new Error(CONFIRM_MOVED)
       await finish(method, pw)
     } catch (e) {
       setConfirm({ step: 'password', method, started: false })

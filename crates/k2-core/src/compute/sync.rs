@@ -181,10 +181,6 @@ pub struct NestedRepo {
     pub rel: String,
 }
 
-/// The one folder name a repo path may never go through: the workspace's
-/// private K2 state (notes, wiki, PRDs). A job never ships it.
-const K2_DIR: &str = ".k2";
-
 /// Check a `--repo` value and find the repo (the jail, as for a caller's
 /// worktree): relative to the workspace folder, plain names only (no
 /// `..`, no `.`, no `.k2`), resolving inside the workspace with every
@@ -201,15 +197,16 @@ pub fn nested_repo(ws_dir: &Path, rel: &str) -> Result<NestedRepo, String> {
         if part.is_empty() || part == "." || part == ".." {
             return Err(format!("--repo {rel:?}: plain folder names only (no '..', '.' or '//')"));
         }
-        if part == K2_DIR {
-            return Err(format!("--repo {rel:?}: never inside .k2/ (the workspace's private {PRODUCT_NAME} folder)"));
+        if crate::paths::is_own_dir(part) {
+            return Err(format!("--repo {rel:?}: never inside {part}/ (a private {PRODUCT_NAME} folder)"));
         }
     }
     let ws = ws_dir.canonicalize().map_err(|e| format!("the workspace folder: {e}"))?;
     let named = ws.join(trimmed);
     let canon = named.canonicalize().map_err(|e| format!("--repo {trimmed}: {e}"))?;
     let inside = |p: &Path| -> Option<PathBuf> { p.strip_prefix(&ws).ok().map(Path::to_path_buf) };
-    let through_k2 = |rel: &Path| rel.components().any(|c| c.as_os_str() == K2_DIR);
+    // Never through a private folder, a workspace's or the server's own.
+    let through_k2 = |rel: &Path| rel.components().any(|c| crate::paths::is_own_dir(&c.as_os_str().to_string_lossy()));
     match inside(&canon) {
         Some(r) if !r.as_os_str().is_empty() && !through_k2(&r) => {}
         Some(r) if r.as_os_str().is_empty() => return Err(format!("--repo {trimmed} is the workspace folder itself; drop --repo")),
@@ -324,10 +321,11 @@ pub fn dirty_counts(root: &Path) -> Result<(usize, usize), String> {
     Ok((changed.len(), untracked_files(&repo)?.len()))
 }
 
-/// An untracked path under a `.k2/` folder: K2's private state (notes,
-/// wiki, vault files) never rides `--dirty` to a node, ignored or not.
+/// An untracked path under a private folder, a workspace's or the server's own
+/// ([`crate::paths::is_own_dir`]): it never rides `--dirty` to a node, ignored
+/// or not.
 fn in_k2_dir(rel: &str) -> bool {
-    rel.split('/').any(|p| p == K2_DIR)
+    rel.split('/').any(crate::paths::is_own_dir)
 }
 
 /// The main checkout of the repo `dir` belongs to, when `dir` is (inside)
@@ -1062,8 +1060,11 @@ mod tests {
         std::fs::write(r.join("bin.dat"), [0u8, 159, 146, 150, 255]).unwrap();
         std::fs::write(r.join(".gitignore"), "ignored.log\n").unwrap();
         std::fs::write(r.join("ignored.log"), "nope").unwrap();
-        std::fs::create_dir_all(r.join(".k2/wiki")).unwrap();
-        std::fs::write(r.join(".k2/wiki/notes.md"), "private").unwrap();
+        let own = || crate::paths::WORKSPACE_DOT_DIR_NAMES.iter().copied().chain([crate::paths::HOME_DIR_NAME]);
+        for dir in own() {
+            std::fs::create_dir_all(r.join(dir).join("wiki")).unwrap();
+            std::fs::write(r.join(dir).join("wiki/notes.md"), "private").unwrap();
+        }
         assert!(is_dirty(&r).unwrap());
         // .gitignore, bin.dat, new/dir/u.txt: never the .k2 note.
         assert_eq!(dirty_counts(&r).unwrap(), (1, 3));
@@ -1080,7 +1081,9 @@ mod tests {
         assert_eq!(std::fs::read_to_string(x.join("k2-dirty/untracked/new/dir/u.txt")).unwrap(), "untracked\n");
         assert_eq!(std::fs::read(x.join("k2-dirty/untracked/bin.dat")).unwrap(), vec![0u8, 159, 146, 150, 255]);
         assert!(!x.join("k2-dirty/untracked/ignored.log").exists(), "ignored files stay home");
-        assert!(!x.join("k2-dirty/untracked/.k2").exists(), "K2's private folder never rides --dirty");
+        for dir in own() {
+            assert!(!x.join("k2-dirty/untracked").join(dir).exists(), "a private folder never rides --dirty: {dir}");
+        }
         assert!(create_dirty_blob(&r, &d.join("small.tar"), 4).is_err(), "cap enforced");
         let _ = std::fs::remove_dir_all(&d);
     }

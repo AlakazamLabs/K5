@@ -28,8 +28,9 @@ use super::codes;
 pub const MAX_ENTRIES: usize = 200_000;
 /// Largest Seed (sum of file sizes).
 pub const MAX_BYTES: u64 = 4 << 30;
-/// Always left out of a build, at the top of the folder.
-pub const ALWAYS_EXCLUDED: &[&str] = &[".git", ".k2", ".DS_Store"];
+/// Always left out of a build, at the top of the folder; so is a private folder
+/// under any of its names ([`build_excludes`]).
+pub const ALWAYS_EXCLUDED: &[&str] = &[".git", ".DS_Store"];
 /// Paths a folder keeps out of its Seed (gitignore syntax, at its root).
 pub const IGNORE_FILE: &str = ".k2appignore";
 /// How many of the largest paths a pack reports ([`measure`]).
@@ -237,10 +238,12 @@ pub fn folder_ignore(folder: &Path) -> Result<Option<ignore::gitignore::Gitignor
     b.build().map(Some).map_err(|e| SeedError::new(codes::SEED_INVALID, format!("{IGNORE_FILE}: {e}")))
 }
 
-/// The top-level names a build leaves out: [`ALWAYS_EXCLUDED`] plus the
-/// manifest's `exclude` (top-level names only).
+/// The top-level names a build leaves out: [`ALWAYS_EXCLUDED`], every name of a
+/// private folder, a workspace's or the server's own, plus the manifest's
+/// `exclude` (top-level names only).
 pub fn build_excludes(manifest_exclude: &[String]) -> BTreeSet<String> {
-    let mut s: BTreeSet<String> = ALWAYS_EXCLUDED.iter().map(|x| x.to_string()).collect();
+    let own = crate::paths::WORKSPACE_DOT_DIR_NAMES.iter().chain([&crate::paths::HOME_DIR_NAME]);
+    let mut s: BTreeSet<String> = ALWAYS_EXCLUDED.iter().chain(own).map(|x| x.to_string()).collect();
     for e in manifest_exclude {
         let t = e.trim().trim_start_matches("./").trim_end_matches('/');
         if !t.is_empty() && !t.contains('/') {
@@ -659,6 +662,12 @@ mod tests {
         write(&f.join("lib/a.js"), "a");
         let d = store_folder(&f, &build_excludes(&["tmp-cache/".into()])).expect("exclude");
         assert_eq!(d.hash, a.hash);
+        // A private folder is no part of it, whatever its name.
+        for own in crate::paths::WORKSPACE_DOT_DIR_NAMES.iter().chain([&crate::paths::HOME_DIR_NAME]) {
+            write(&f.join(own).join("agent/ROLE.md"), "role");
+        }
+        let e = store_folder(&f, &build_excludes(&["tmp-cache/".into()])).expect("private folders");
+        assert_eq!(e.hash, a.hash);
     }
 
     #[cfg(unix)]

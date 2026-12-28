@@ -100,13 +100,44 @@ fn looks_like_host(s: &str) -> bool {
     s.contains('.') || s.contains(':') || s.to_ascii_lowercase().ends_with(k2_core::hosts::ZONE_SUFFIX)
 }
 
-fn caller_from_workspace(params: &HashMap<String, String>) -> Option<String> {
+/// The workspace a package to another server is from: an agent's own, or the
+/// one the owner's own request names. A login is no workspace.
+fn caller_from_workspace(params: &HashMap<String, String>, login: Option<&str>) -> Option<String> {
     if let Some(principal) = crate::caller_workspace::request_principal() {
-        if let Ok(ws) = crate::caller_workspace::resolve_caller_workspace(Some(&principal), None) {
-            return Some(ws.path);
-        }
+        return crate::caller_workspace::resolve_caller_workspace(Some(&principal), None).ok().map(|ws| ws.path);
+    }
+    if login.is_some() {
+        return None;
     }
     opt_param(params, "project").or_else(|| opt_param(params, "project_path"))
+}
+
+/// Who sends a package to an agent on another server: a login by its name,
+/// `None` for the owner's own request or an agent's. A login needs what
+/// `POST /cli/federation/send` needs (Admin or Owner); a caller nobody
+/// classified sends nothing there.
+fn may_send_to_another_server(params: &HashMap<String, String>) -> Result<Option<String>, CliResponse> {
+    use crate::sidecar_routes::Caller;
+    use k2_core::connect_users::{role_for_user, Role};
+    if crate::caller_workspace::request_principal().is_some() {
+        return Ok(None);
+    }
+    match crate::workspace_sessions_routes::msg_caller(params) {
+        Caller::Owner => Ok(None),
+        Caller::Login { username } if role_for_user(&username).is_some_and(|r| r >= Role::Admin) => Ok(Some(username)),
+        Caller::Login { username } => Err(CliResponse {
+            status: "403 Forbidden",
+            content_type: "application/json",
+            body: serde_json::json!({
+                "error": {
+                    "code": "forbidden",
+                    "hint": format!("writing to an agent on another server needs an Admin or Owner login; you're signed in as {username}. You can write to the agents on this server."),
+                }
+            })
+            .to_string(),
+        }),
+        _ => Err(CliResponse::forbidden()),
+    }
 }
 
 fn deliver_federated_files(
@@ -114,6 +145,7 @@ fn deliver_federated_files(
     agent: &str,
     host: &str,
     source_paths: &[PathBuf],
+    login: Option<String>,
 ) -> CliResponse {
     if source_paths.is_empty() {
         return CliResponse::bad_request("Missing path or paths for federated tray send");
@@ -165,13 +197,9 @@ fn deliver_federated_files(
         Ok(s) => s,
         Err(e) => return CliResponse::bad_request(e),
     };
-    crate::federation_routes::handle_send_user_tray(
-        agent,
-        host,
-        spec,
-        caller_from_workspace(params),
-        opt_param(params, crate::send_once::PARAM),
-    )
+    let from = caller_from_workspace(params, login.as_deref());
+    let key = opt_param(params, crate::send_once::PARAM);
+    crate::caller_workspace::with_request_login(login, || crate::federation_routes::handle_send_user_tray(agent, host, spec, from, key))
 }
 
 // ── GET handlers (query-string) ────────────────────────────────────────
@@ -308,6 +336,10 @@ pub fn handle_compose_post(params: &HashMap<String, String>) -> CliResponse {
         return r;
     }
     if let Some((agent, host)) = split_federated_user_target(&target_token) {
+        let login = match may_send_to_another_server(params) {
+            Ok(l) => l,
+            Err(r) => return r,
+        };
         let title = str_param(params, "title");
         if title.is_empty() {
             return CliResponse::bad_request("Missing title");
@@ -331,7 +363,7 @@ pub fn handle_compose_post(params: &HashMap<String, String>) -> CliResponse {
         // knocked `/cli/workspace/msg` on THIS box with the federated
         // token, which can never resolve here → `workspace_not_found`
         // every time (appa, 2026-10-11..13). Default stays silent.
-        let resp = deliver_federated_files(params, &agent, &host, &[tmp.clone()]);
+        let resp = deliver_federated_files(params, &agent, &host, &[tmp.clone()], login);
         let _ = std::fs::remove_file(&tmp);
         return resp;
     }
@@ -514,6 +546,11 @@ pub fn handle_deliver_post(params: &HashMap<String, String>) -> CliResponse {
     if let Some(r) = tray_refusal(params, &target_token) {
         return r;
     }
+    let federated = split_federated_user_target(&target_token);
+    let login = match federated.as_ref().map(|_| may_send_to_another_server(params)).transpose() {
+        Ok(l) => l.flatten(),
+        Err(r) => return r,
+    };
     let source_paths = match deliver_source_paths(params) {
         Ok(p) => p,
         Err(r) => return r,
@@ -526,8 +563,8 @@ pub fn handle_deliver_post(params: &HashMap<String, String>) -> CliResponse {
         Err(r) => return r,
     };
     let source_paths: Vec<PathBuf> = snapshot.as_ref().map(|s| s.paths.clone()).unwrap_or(source_paths);
-    if let Some((agent, host)) = split_federated_user_target(&target_token) {
-        return deliver_federated_files(params, &agent, &host, &source_paths);
+    if let Some((agent, host)) = federated {
+        return deliver_federated_files(params, &agent, &host, &source_paths, login);
     }
     let Some(resolved_path) = crate::workspace_msg::resolve_workspace_allowing_handle(&target_token)
     else {
@@ -1071,7 +1108,7 @@ mod tests {
         let k2 = k2_core::paths::k2_home();
         std::fs::create_dir_all(&k2).unwrap();
         std::fs::write(k2.join("daemon.token"), "TOKEN").unwrap();
-        let r = deliver_federated_files(&HashMap::new(), "agent", "nowhere.invalid", &[k2.join("daemon.token")]);
+        let r = deliver_federated_files(&HashMap::new(), "agent", "nowhere.invalid", &[k2.join("daemon.token")], None);
         assert_eq!(r.status, "400 Bad Request", "{}", r.body);
         assert!(r.body.contains("own folder") || r.body.contains("didn't read"), "{}", r.body);
     }
@@ -1168,42 +1205,43 @@ mod tests {
         assert_eq!(legacy, ("ahama".into(), "acme.k2.dev".into()));
     }
 
+    /// Everyone who may send there hears that it is off: the owner, an Admin's
+    /// login and an agent.
     #[test]
     fn deliver_federated_without_federation_fails_loud_not_connect_token() {
+        let _home = crate::test_support::TempHome::new();
         let _no_federation = k2_core::test_env::EnvVar::remove("K2_FEDERATION");
         k2_core::federation::set_enabled(false);
+        k2_core::connect_users::add_user("bea", "password123").expect("bea");
+        k2_core::connect_users::set_role("bea", k2_core::connect_users::Role::Admin).expect("admin");
 
-        let tmp = std::env::temp_dir().join(format!(
-            "k2-fed-deliver-{}-{}.md",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
+        let tmp = std::env::temp_dir().join(format!("k2-fed-deliver-{}-{}.md", std::process::id(), uuid::Uuid::new_v4()));
         std::fs::write(&tmp, b"# hi\n").unwrap();
-        let mut params = HashMap::new();
-        params.insert("workspace".into(), "ahama::acme.k2.dev".into());
-        params.insert("path".into(), tmp.display().to_string());
-        params.insert("wake".into(), "true".into());
-        let resp = handle_deliver_post(&params);
+        for who in ["owner", "login:bea", "an agent"] {
+            let mut params = HashMap::new();
+            params.insert("workspace".into(), "ahama::acme.k2.dev".into());
+            params.insert("path".into(), tmp.display().to_string());
+            params.insert("wake".into(), "true".into());
+            let agent = (who == "an agent").then(|| HookPrincipal { workspace_uuid: "ws-1".into(), agent_address: "sales".into() });
+            if agent.is_none() {
+                params.insert(crate::workspace_sessions_routes::CALLER_KIND_KEY.into(), who.into());
+            }
+            let resp = crate::caller_workspace::with_request_principal(agent, || handle_deliver_post(&params));
+            assert!(
+                resp.status.starts_with("400") || resp.status.starts_with("404"),
+                "{who}: federation-off tray must fail loud: {} {}",
+                resp.status,
+                resp.body
+            );
+            let said = resp.body.to_ascii_lowercase();
+            assert!(
+                said.contains("federation") || said.contains("connect agents across servers"),
+                "{who}: must mention federation, not Connect token: {}",
+                resp.body
+            );
+            assert!(!resp.body.contains("Connect session token"), "{who}: must not be the Connect-token missing path: {}", resp.body);
+        }
         let _ = std::fs::remove_file(&tmp);
-        k2_core::federation::set_enabled(false);
-
-        assert!(
-            resp.status.starts_with("400") || resp.status.starts_with("404"),
-            "federation-off tray must fail loud: {} {}",
-            resp.status,
-            resp.body
-        );
-        assert!(
-            resp.body.to_ascii_lowercase().contains("federation")
-                || resp.body.to_ascii_lowercase().contains("connect agents across servers"),
-            "must mention federation, not Connect token: {}",
-            resp.body
-        );
-        assert!(
-            !resp.body.contains("Connect session token"),
-            "must not be the Connect-token missing path: {}",
-            resp.body
-        );
     }
 
     #[test]

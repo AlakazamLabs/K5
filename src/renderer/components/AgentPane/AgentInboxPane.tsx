@@ -7,6 +7,7 @@ import { daemonCliGet, isHostSwitchedError } from '@/lib/daemon-cli'
 import { useRoom, useRoomProjects } from '@/components/Room/RoomContext'
 import Markdown from '@/components/Markdown/Markdown'
 import { HtmlFrame } from '@/components/HtmlFrame/HtmlFrame'
+import { MailLinks } from './MailLinks'
 import remarkGfm from 'remark-gfm'
 import { InboxChatAboutDialog } from './InboxChatAboutDialog'
 import {
@@ -682,15 +683,18 @@ function MailBodyView({
         </div>
       )}
       {useHtml ? (
-        <div className="flex-1 min-h-0 bg-white mx-3 mb-3 border border-[var(--color-border)]">
-          <HtmlFrame
-            title={message.subject || 'Mail'}
-            html={htmlSrc}
-            profile="inert"
-            className="w-full h-full border-0 bg-white"
-            testId="inbox-mail-html"
-          />
-        </div>
+        <>
+          <div className="flex-1 min-h-0 bg-white mx-3 mb-3 border border-[var(--color-border)]">
+            <HtmlFrame
+              title={message.subject || 'Mail'}
+              html={htmlSrc}
+              profile="inert"
+              className="w-full h-full border-0 bg-white"
+              testId="inbox-mail-html"
+            />
+          </div>
+          <MailLinks html={htmlMarkers.inner} />
+        </>
       ) : (
         <pre
           className="px-4 pb-4 text-xs text-[var(--color-text-primary)] whitespace-pre-wrap break-words font-sans"

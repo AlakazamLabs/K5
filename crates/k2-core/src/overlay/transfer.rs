@@ -1111,7 +1111,7 @@ pub fn is_read_only(conversation_id: &str, doc_id: Option<&str>) -> Result<bool,
         return Ok(true);
     }
     match doc_id.map(str::trim).filter(|d| !d.is_empty()) {
-        Some(id) => Ok(store::get_doc(id)?.is_some_and(|d| d.imported.is_some())),
+        Some(id) => Ok(super::get_thread_doc(conversation_id, id)?.is_some_and(|d| d.imported.is_some())),
         None => Ok(false),
     }
 }

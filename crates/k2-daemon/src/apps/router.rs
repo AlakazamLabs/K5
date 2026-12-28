@@ -147,7 +147,7 @@ pub fn clear(app_id: &str) -> Option<Arc<Backend>> {
 }
 
 /// Let `be`'s spliced connections finish, cutting what is left after
-/// `deadline`. Returns how many were cut. Blocking (call from a thread).
+/// `deadline`; from then on none is dialed there. Returns how many were cut. Blocking (call from a thread).
 pub fn drain_blocking(be: &Arc<Backend>, deadline: Duration) -> usize {
     be.draining.store(true, Ordering::SeqCst);
     let end = std::time::Instant::now() + deadline;
@@ -155,8 +155,9 @@ pub fn drain_blocking(be: &Arc<Backend>, deadline: Duration) -> usize {
         std::thread::sleep(Duration::from_millis(50));
     }
     let left = be.active();
+    // The value stays, for whoever asks later (`send` needs a listener).
+    be.cut_tx.send_replace(true);
     if left > 0 {
-        let _ = be.cut_tx.send(true);
         // Give the splices a moment to see the cut.
         let grace = std::time::Instant::now() + Duration::from_secs(2);
         while be.active() > 0 && std::time::Instant::now() < grace {
@@ -260,6 +261,10 @@ where
         }
     }
     let be = guard.0.clone();
+    // Closed: nobody is taken there.
+    if *be.cut_tx.borrow() {
+        return Err(format!("App {} is stopping", be.app_id));
+    }
     be.total.fetch_add(1, Ordering::SeqCst);
     let mut upstream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(("127.0.0.1", be.port)))
         .await

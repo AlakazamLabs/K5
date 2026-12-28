@@ -34,7 +34,7 @@ pub(super) fn answer_secret_card(params: &HashMap<String, String>, resolved: &Re
         }
     }
     let shown = before.as_ref().and_then(crate::card_audit::shown_of_doc).unwrap_or_default();
-    let shown_confirmed = match crate::card_audit::check_echo(params, &shown, before.as_ref()) {
+    let shown_confirmed = match crate::card_audit::check_echo(params, &shown, before.as_ref(), Some(&resolved.project_id)) {
         Ok(c) => c,
         Err(r) => return r,
     };

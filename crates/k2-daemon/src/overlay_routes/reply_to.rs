@@ -154,10 +154,30 @@ fn words_of_reply(body: &str) -> Option<String> {
     Some(words.iter().map(|l| l.strip_prefix("  ").unwrap_or(l)).collect::<Vec<_>>().join("\n"))
 }
 
+/// Which Thread items a reply's sender sees, so which it may name: an App
+/// guest sees what `thread_items_view` shows it
+/// ([`overlay::OverlayDoc::guest_sees`]); everyone else sees them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reader {
+    guest: bool,
+    stubs: bool,
+}
+
+impl Reader {
+    /// The sender of this request: its pass, and the `cards` it asked for.
+    pub(crate) fn of(params: &HashMap<String, String>) -> Reader {
+        Reader { guest: request_skin().is_some(), stubs: crate::permission::view::cards_param(params) >= crate::card_view::CARDS_V3 }
+    }
+
+    fn sees(self, doc: &overlay::OverlayDoc) -> bool {
+        !self.guest || doc.guest_sees(self.stubs)
+    }
+}
+
 /// The stored reply for `words` to message `seq` of `conversation_id`: the
 /// text to store (header, quote, words) and the doc's `replyTo`. `part`:
 /// reply to part of it, these words (rev 2).
-pub(crate) fn build(conversation_id: &str, seq: i64, words: &str, part: Option<&str>) -> Result<(String, overlay::ReplyTo), CliResponse> {
+pub(crate) fn build(conversation_id: &str, seq: i64, words: &str, part: Option<&str>, reader: Reader) -> Result<(String, overlay::ReplyTo), CliResponse> {
     if words.trim_start().starts_with(crate::shared_routes::REPLY_MARK) {
         return Err(error_json(
             "400 Bad Request",
@@ -166,8 +186,8 @@ pub(crate) fn build(conversation_id: &str, seq: i64, words: &str, part: Option<&
         ));
     }
     let item = match overlay::find_thread_message(conversation_id, &overlay::MessageRef::Seq(seq)) {
-        Ok(Some(item)) => item,
-        Ok(None) => {
+        Ok(Some(item)) if reader.sees(&item.doc) => item,
+        Ok(_) => {
             return Err(error_json(
                 "404 Not Found",
                 "reply_not_found",
@@ -188,15 +208,20 @@ pub(crate) fn build(conversation_id: &str, seq: i64, words: &str, part: Option<&
             format!("#{seq} is a card {} shows only to the people who answer it: reply to it whole, without a part", k2_core::brand::PRODUCT_NAME),
         ));
     }
-    let quotable = quote_of(&item.doc);
+    // The place an admin card has on an App guest's page names nothing: nor
+    // does the reply to it, neither the kind of card nor who asked.
+    let (from, quotable) = match reader.guest && item.doc.is_action_card() {
+        true => (k2_core::brand::PRODUCT_NAME, ACTION_CARD_QUOTE.to_string()),
+        false => (item.doc.from.as_str(), quote_of(&item.doc)),
+    };
     let mut reply_to = reply_to_of(&item);
     let text = match part {
-        None => crate::shared_routes::reply_text(seq, &item.doc.from, &quotable, words),
+        None => crate::shared_routes::reply_text(seq, from, &quotable, words),
         Some(q) => {
             let (shown, squashed) = part_of(seq, &quotable, q)?;
             reply_to.part = true;
             reply_to.quote = Some(squashed);
-            crate::shared_routes::reply_text_as(seq, &item.doc.from, &shown, words, true)
+            crate::shared_routes::reply_text_as(seq, from, &shown, words, true)
         }
     };
     Ok((text.trim_end().to_string(), reply_to))

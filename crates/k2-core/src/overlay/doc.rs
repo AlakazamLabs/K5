@@ -1237,6 +1237,35 @@ impl OverlayDoc {
         self.system_notice.as_ref().is_some_and(|n| n.code.starts_with("llm."))
     }
 
+    /// What an App guest is given of a Thread, as a list: what people and
+    /// agents wrote, a question put to whoever is in the room, and a secret
+    /// asked for there. A kind that isn't named here, a line of K2's own
+    /// (whatever its notice) and a card with an action aren't a guest's.
+    pub fn is_for_guests(&self) -> bool {
+        if self.by_system() || self.system_notice.is_some() {
+            return false;
+        }
+        match self.kind.as_str() {
+            "text" => true,
+            "choice" => self.choice.as_ref().is_some_and(|c| c.action.is_none()),
+            "secret" => self.secret.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Is this line one for App guests? `stubs`: they get an action card's
+    /// place too, as the stub that names nothing (`cards=3`).
+    pub fn guest_sees(&self, stubs: bool) -> bool {
+        self.is_for_guests() || (stubs && self.is_action_card())
+    }
+
+    /// A card an App guest may name to answer or close it: one of its own, or
+    /// an action card, whose own rules then say who answers it. Any other
+    /// line is no card to a guest.
+    pub fn is_guest_card(&self) -> bool {
+        (self.kind != "text" && self.is_for_guests()) || (self.kind == "choice" && self.is_action_card())
+    }
+
     pub fn text(id: String, from: String, to: String, body: String, via: &str) -> Self {
         Self {
             id,
@@ -1641,6 +1670,32 @@ pub struct OverlayLink {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// What people wrote always, K2's own lines never, an action card only as
+    /// its stub; and a guest's unread count follows it.
+    #[test]
+    fn a_guest_sees_a_line_by_one_rule() {
+        let card = |id: &str| {
+            let mut d = OverlayDoc::text("c".into(), "k2".into(), "ada".into(), "A card".into(), "thread");
+            d.kind = "choice".into();
+            d.choice = Some(serde_json::from_value(json!({
+                "prompt": "A card", "options": [{ "label": "Yes" }], "allow_custom": false, "status": "pending",
+                "action": { "id": id, "params": {}, "dedupe": "d" }
+            })).expect("a choice"));
+            d
+        };
+        let line = |code: &str| OverlayDoc::system_text("n".into(), "ada".into(), "A line".into(), "thread", SystemNotice::info(code));
+        let post = OverlayDoc::text("t".into(), "ada".into(), "ada".into(), "Hello".into(), "thread");
+        for (what, doc, plain, stubs) in [
+            ("a post", post, true, true),
+            ("another of K2's lines", line("job.added"), false, false),
+            ("K2's line about the login", line("llm.out_of_usage.resumed"), false, false),
+            ("an action card", card("folder.trust"), false, true),
+        ] {
+            assert_eq!((doc.guest_sees(false), doc.guest_sees(true)), (plain, stubs), "{what}");
+            assert_eq!(super::super::doc_meta::DocMeta::of(&doc).action_card, !plain, "{what}: a guest's count");
+        }
+    }
 
     #[test]
     fn widget_origin_round_trips_and_old_docs_still_parse() {

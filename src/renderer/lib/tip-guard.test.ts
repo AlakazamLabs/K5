@@ -18,7 +18,7 @@ import ts from 'typescript'
 
 const RENDERER = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-/** `file: left side` of a title set by hand that is not a hover tip. */
+/** `file: left side`, or `file: the whole setAttribute call`, of a title set by hand that is not a hover tip. */
 const ALLOWED: Record<string, string> = {
   'App.tsx: document.title': 'the window title, not a hover tip',
   'web/page-title.ts: document.title': 'the browser tab title, not a hover tip',
@@ -31,6 +31,7 @@ const ALLOWED: Record<string, string> = {
   'dev/room-frame-probe.ts: f.title': "a dev-only probe frame's name",
   'dev/zen-spike-s0.ts: frame.title': "a dev-only spike frame's name",
   'lib/cut-off-title.ts: el.title': "a cut-off label's full text, shown whatever the setting: information, not a hint",
+  "lib/mail-html.ts: to.setAttribute('title', target)": "a link's address inside a mail, shown whatever the setting: information, not a hint",
 }
 
 /** `file: <tag title={...}>` of a host element's title that is not a hover
@@ -119,7 +120,9 @@ function findBareTips(file: string, text: string, used: Set<string> = new Set())
       node.arguments[0].text === 'title' &&
       !isTipValue(node.arguments[1])
     ) {
-      at(node, "setAttribute('title', ...) needs a tip from tipNow()")
+      const key = `${file}: ${node.getText(src)}`
+      if (key in ALLOWED) used.add(key)
+      else at(node, "setAttribute('title', ...) needs a tip from tipNow(), or an allow list entry")
     } else if (
       ts.isPropertyAssignment(node) &&
       node.name.getText(src) === 'title' &&
@@ -148,6 +151,9 @@ describe('every hover tip goes through tip()', () => {
     expect(bare('el.title = "Open"', 'x.ts')).toBe(1)
     expect(bare('if (tip !== undefined) el.title = tip', 'x.ts')).toBe(0)
     expect(bare('el.setAttribute("title", "Open")', 'x.ts')).toBe(1)
+    expect(bare("to.setAttribute('title', target)", 'lib/mail-html.ts')).toBe(0)
+    expect(bare("to.setAttribute('title', target)", 'x.ts')).toBe(1)
+    expect(bare("to.setAttribute('title', other)", 'lib/mail-html.ts')).toBe(1)
     expect(bare('Decoration.mark({ attributes: { title: name } })', 'x.ts')).toBe(1)
     // The host allow list: that file, that tag, that exact title.
     expect(bare('const a = <div title={tab.title}>x</div>', 'components/TabBar/TabBar.tsx')).toBe(0)

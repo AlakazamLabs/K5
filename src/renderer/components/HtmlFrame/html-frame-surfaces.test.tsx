@@ -178,7 +178,7 @@ describe('HtmlFrame — rendered attributes', () => {
     expect(f).not.toBeNull()
     expect(f!.getAttribute('sandbox')).toBe('')
     expect(f!.getAttribute('srcdoc')).toBe(
-      `${DNS_PREFETCH_OFF_META}<meta http-equiv="Content-Security-Policy" content="${frameCsp('inert')}"><p>hi</p>`,
+      `${DNS_PREFETCH_OFF_META}<meta http-equiv="Content-Security-Policy" content="${frameCsp('inert')}"><html><head></head><body><p>hi</p></body></html>`,
     )
   })
 })

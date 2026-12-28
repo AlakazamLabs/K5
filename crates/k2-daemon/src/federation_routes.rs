@@ -1344,8 +1344,27 @@ pub(crate) fn resolve_project_path_by_id(workspace_id: &str) -> Option<String> {
 fn send_sender() -> String {
     match crate::caller_workspace::request_principal() {
         Some(p) => crate::client_msg_id::agent_ns(&p.workspace_uuid),
-        None => "c:owner".to_string(),
+        None => match crate::caller_workspace::request_login() {
+            Some(login) => format!("c:login:{login}"),
+            None => "c:owner".to_string(),
+        },
     }
+}
+
+/// The name another server reads for a person who sends from here (no
+/// agent's workspace behind it): `owner` for the owner's own request, a
+/// Connect login by its username. A username that is no handle over there,
+/// or that is one of this server's agents' names, gets a short mark of the
+/// username behind it, so it is never read as the agent or another login.
+fn person_sender_name(login: Option<&str>) -> String {
+    let Some(login) = login else { return "owner".to_string() };
+    if is_handle(login) && crate::workspace_msg::resolve_workspace_allowing_handle(login).is_none() {
+        return login.to_string();
+    }
+    let words: Vec<&str> = login.split(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit()).filter(|w| !w.is_empty()).collect();
+    let short: String = words.join("-").chars().take(48).collect();
+    let mark = &k2_core::email_verify::sha256_hex(login)[..8];
+    format!("{}-login-{mark}", short.trim_end_matches('-')).trim_start_matches('-').to_string()
 }
 
 /// `POST /cli/federation/send` as the TCP dispatcher and the cell socket
@@ -1483,7 +1502,8 @@ fn handle_send_inner(body: &[u8], deadline: std::time::Instant, out: &mut Option
         /// `k2 talk` and legacy owner sends are a different, ungated
         /// path); the `peer.trust == Trusted` check still always runs.
         /// With a scoped principal this field is **ignored** — identity
-        /// comes from the passport only.
+        /// comes from the passport only. A Connect login's is ignored too:
+        /// what it sends is from that login.
         #[serde(default)]
         from_workspace: Option<String>,
         /// Federated `--inbox-wake|--inbox-silent` package. When set, the
@@ -1516,7 +1536,9 @@ fn handle_send_inner(body: &[u8], deadline: std::time::Instant, out: &mut Option
         };
     }
 
-    // Resolve effective source workspace: principal wins over body.
+    // Resolve effective source workspace: principal wins over body, and a
+    // login is no workspace, whatever the body names.
+    let login = crate::caller_workspace::request_login();
     let from_workspace: Option<String> =
         match crate::caller_workspace::request_principal() {
             Some(principal) => {
@@ -1541,6 +1563,7 @@ fn handle_send_inner(body: &[u8], deadline: std::time::Instant, out: &mut Option
                     }
                 }
             }
+            None if login.is_some() => None,
             None => req
                 .from_workspace
                 .as_deref()
@@ -1588,8 +1611,9 @@ fn handle_send_inner(body: &[u8], deadline: std::time::Instant, out: &mut Option
     // "I've paired with this peer"; the connection says "THIS workspace is
     // allowed to message THIS remote workspace". Scoped principals always
     // have from_workspace forced, so the gate always runs for agents.
-    // Owner-remote `k2 talk` (no principal, no body from_workspace) is the
-    // ungated path; Trusted peer check still always runs.
+    // Owner-remote `k2 talk` (no principal, no body from_workspace) and an
+    // Admin's or Owner's login are the ungated path; Trusted peer check still
+    // always runs.
     //
     // A7: the gate decides by the remote WORKSPACE id in `to`, not by the
     // typed name — any name the peer lists for a connected workspace
@@ -1621,7 +1645,8 @@ fn handle_send_inner(body: &[u8], deadline: std::time::Instant, out: &mut Option
     // CA14 / F3: `from.workspace` is the source project id, never its
     // filesystem path (receivers ignore it for routing; it only leaked a
     // home-folder name). Owner-remote sends (`k2 talk`, no
-    // `from_workspace`) carry no source agent → attributed to `owner`. The
+    // `from_workspace`) carry no source agent → attributed to `owner`, a
+    // Connect login's to that login (`person_sender_name`). The
     // whole signal is signed end-to-end, so this identity is AUTHENTICATED
     // to the verified peer (no forgeable plaintext `[from]`, Risk C1).
     let from = match from_workspace.as_deref() {
@@ -1659,7 +1684,7 @@ fn handle_send_inner(body: &[u8], deadline: std::time::Instant, out: &mut Option
         }
         None => AgentAddress::Agent {
             workspace: WorkspaceId(format!("peer:{local_fp}")),
-            name: "owner".to_string(),
+            name: person_sender_name(login.as_deref()),
         },
     };
     let kind = match req.tray.as_ref() {
@@ -1726,7 +1751,7 @@ fn handle_send_inner(body: &[u8], deadline: std::time::Instant, out: &mut Option
         };
         let (via, actor) = match crate::caller_workspace::request_principal() {
             Some(p) => ("passport", crate::routes::http::agent_actor_label(&p)),
-            None => ("owner", "owner-token".to_string()),
+            None => ("owner", login.as_deref().map_or_else(|| "owner-token".to_string(), |l| format!("user:{l}"))),
         };
         *out = Some(Outbound {
             sender_workspace_id,

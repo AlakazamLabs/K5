@@ -206,6 +206,45 @@ pub fn request_principal() -> Option<HookPrincipal> {
 }
 
 thread_local! {
+    static REQUEST_LOGIN: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Run `f` as a Connect login's request, by its username: what it sends to
+/// another server is from that login, whatever the request says of itself.
+/// Cleared afterward; unset, the request is the owner's own, an agent's
+/// ([`request_principal`]) or one of the daemon's.
+pub fn with_request_login<R>(login: Option<String>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            REQUEST_LOGIN.with(|c| *c.borrow_mut() = prev);
+        }
+    }
+    let _restore = Restore(REQUEST_LOGIN.with(|c| c.replace(login)));
+    f()
+}
+
+/// Run `f`, a send to another server, as who asked for it: a login as itself,
+/// an agent by its passport's `principal`, the owner as the owner. Anybody
+/// else sends nothing.
+pub(crate) fn as_sender(caller: crate::sidecar_routes::Caller, principal: Option<HookPrincipal>, f: impl FnOnce() -> crate::cli_response::CliResponse) -> crate::cli_response::CliResponse {
+    use crate::sidecar_routes::Caller;
+    let login = match caller {
+        Caller::Login { username } => Some(username),
+        Caller::Owner => None,
+        _ if principal.is_some() => None,
+        _ => return crate::cli_response::CliResponse::forbidden(),
+    };
+    with_request_principal(principal, || with_request_login(login, f))
+}
+
+/// The login set by [`with_request_login`], if any.
+pub fn request_login() -> Option<String> {
+    REQUEST_LOGIN.with(|c| c.borrow().clone())
+}
+
+thread_local! {
     static REQUEST_PERSON_MANAGES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 

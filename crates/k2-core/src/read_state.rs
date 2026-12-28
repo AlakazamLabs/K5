@@ -538,7 +538,9 @@ pub fn is_muted(conn: &Connection, person: &str, kind: &str, id: &str, now: i64)
 /// and delivery notices and VIP mail notices still count). Reads the line's stored facts
 /// ([`DocMeta`], speed pass P6), never its doc.
 fn line_counts(person: &Person, line: &DocMeta, now: i64) -> bool {
-    if person.guest.is_some() && line.action_card {
+    // The system stamp too: a row an older build wrote for one of K2's lines
+    // doesn't say it isn't a guest's.
+    if person.guest.is_some() && (line.action_card || line.author.as_ref().is_some_and(|(kind, _)| kind == overlay::doc::AUTHOR_SYSTEM)) {
         return false;
     }
     if line.quiet_notice == Some(true) {

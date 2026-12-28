@@ -10354,8 +10354,9 @@ async fn handle_one_request(
                 crate::session_author::for_request(&query, state.token.as_str(), crate::session_author::OWNER_TOKEN)
             };
             let ticket_actor = crate::first_run_routes::ticket_actor(&query, state.token.as_str(), skin_pass.is_some());
+            let asker = crate::feedback_routes::notice_writes::Asker::of(&query, state.token.as_str(), ingress, client_ip_for(ingress, stream), web_client_header);
             let result = crate::rt::spawn_blocking(move || {
-                crate::first_run_routes::feedback_post(&p_owned, &body_bytes, &session_author, skin_pass, door, ticket_actor.as_ref())
+                crate::feedback_routes::notice_writes::post(&p_owned, body_bytes, &session_author, skin_pass, door, ticket_actor.as_ref(), &asker)
             })
             .await
             .unwrap_or_else(|e| crate::cli_response::CliResponse {
@@ -14968,7 +14969,8 @@ async fn handle_one_request(
                     // PR1 dual-auth: owner-or-admin OR scoped passport (agent
                     // verbs allowlist). Member connect-users stay barred.
                     // Principal is installed so handle_send forces
-                    // from_workspace (Wave 0 PR-C binding).
+                    // from_workspace (Wave 0 PR-C binding). A Connect
+                    // login's send is from that login.
                     let (auth_ok, scoped_principal) = owner_or_admin_or_scoped_hook_auth(
                         p,
                         &query,
@@ -14987,11 +14989,10 @@ async fn handle_one_request(
                         return DispatchOutcome::Done;
                     }
                     let body = super::http::read_post_body(&mut *stream, &mut buf).await;
+                    let caller = crate::sidecar_routes::caller_from_tcp(p, &query, bearer_token.as_deref(), state.token.as_str());
                     // Blocking: seal + durable enqueue + network dial.
                     crate::rt::spawn_blocking(move || {
-                        crate::caller_workspace::with_request_principal(scoped_principal, || {
-                            crate::federation_routes::handle_send_route(&body)
-                        })
+                        crate::caller_workspace::as_sender(caller, scoped_principal, || crate::federation_routes::handle_send_route(&body))
                     })
                     .await
                     .unwrap_or_else(|e| crate::cli_response::CliResponse::internal_error(e))
@@ -15811,6 +15812,7 @@ async fn handle_one_request(
             // only from `stamp_principal`.
             params.remove("cell_session_id");
             params.remove(crate::caller_workspace::PRINCIPAL_BOUND_KEY);
+            params.remove(crate::workspace_sessions_routes::CALLER_KIND_KEY);
             if let Some(v) = {
                 let presented = bearer_token
                     .as_deref()
@@ -16205,7 +16207,7 @@ async fn handle_one_request(
                 None
             };
             // The daemon's own notices count for whoever list-all shows them to.
-            let sees_notices = super::http::token_is_owner_or_admin(&query, state.token.as_str());
+            let sees_notices = crate::feedback_routes::notice_writes::sees_notices(&query, state.token.as_str());
             let resp = crate::rt::spawn_blocking(move || {
                 let names = me.map(|(owner, username)| {
                     crate::feedback_routes::my_assignee_names_now(owner, username.as_deref())
@@ -16237,7 +16239,7 @@ async fn handle_one_request(
                 super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
                 return DispatchOutcome::Done;
             }
-            let sees_notices = super::http::token_is_owner_or_admin(&query, state.token.as_str());
+            let sees_notices = crate::feedback_routes::notice_writes::sees_notices(&query, state.token.as_str());
             let me = if crate::cli::bool_param(&params, "me") {
                 let tok = super::http::extract_token(&query).unwrap_or("");
                 let owner = super::http::ct_eq_token(tok, state.token.as_str());
@@ -16321,7 +16323,7 @@ async fn handle_one_request(
             let is_list = p == "/cli/feedback/list";
             let is_attachment = p == crate::ticket_attachments::ROUTE;
             // K2's own notices are the Owner's and Admins' (smoke r6).
-            let sees_notices = super::http::token_is_owner_or_admin(&query, state.token.as_str());
+            let sees_notices = crate::feedback_routes::notice_writes::sees_notices(&query, state.token.as_str());
             let resp = crate::rt::spawn_blocking(move || {
                 if is_attachment {
                     let caller = match skin_pass {

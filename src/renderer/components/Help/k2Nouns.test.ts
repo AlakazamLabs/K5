@@ -49,7 +49,7 @@ describe('K2 noun families (Help explorer)', () => {
 
   it('keeps the core nouns humans and agents run', () => {
     const nouns = items.map((i) => i.noun)
-    for (const need of ['msg', 'thread', 'read', 'inbox', 'feedback', 'whoami', 'connections', 'agent', 'preset', 'project', 'workspace', 'heartbeat', 'activity', 'mail', 'wiki', 'skills', 'publish', 'dns', 'done', 'compute', 'vault', 'study']) {
+    for (const need of ['msg', 'thread', 'terminal', 'inbox', 'feedback', 'whoami', 'connections', 'agent', 'preset', 'project', 'workspace', 'heartbeat', 'activity', 'mail', 'wiki', 'skills', 'publish', 'dns', 'done', 'compute', 'vault', 'study']) {
       expect(nouns).toContain(need)
     }
     expect(items.find((i) => i.noun === 'feedback')?.also).toEqual(['tickets'])

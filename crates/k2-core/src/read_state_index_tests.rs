@@ -30,7 +30,7 @@ mod old {
     }
 
     fn thread_doc_counts(person: &Person, doc: &OverlayDoc, now: i64) -> bool {
-        if person.guest.is_some() && doc.is_action_card() {
+        if person.guest.is_some() && !doc.guest_sees(false) {
             return false;
         }
         !wrote_thread_doc(person, doc)
@@ -60,7 +60,7 @@ mod old {
 
     fn card_waits_for(person: &Person, doc: &OverlayDoc) -> bool {
         if person.guest.is_some() {
-            return !doc.is_action_card();
+            return doc.guest_sees(false);
         }
         let Some(floor) = permission_floor(doc) else { return true };
         if person.key == OWNER {
@@ -677,4 +677,13 @@ fn info_notices_never_count_and_old_rows_read_their_doc() {
 fn catalog_head(conn: &Connection, conv: &str) -> i64 {
     conn.query_row("SELECT last_thread_seq FROM overlay_conversations WHERE conversation_id = ?1", params![conv], |r| r.get(0))
         .expect("head")
+}
+
+/// A row an older build wrote for one of K2's own lines says nothing about
+/// guests: the line isn't unread for one, and still is for a person.
+#[test]
+fn a_line_of_k2s_is_never_unread_for_a_guest_whoever_wrote_its_row() {
+    let row = DocMeta { author: Some(("system".into(), "k2".into())), quiet_notice: Some(false), ..Default::default() };
+    assert!(!line_counts(&Person::app_guest("guest:g", "g"), &row, 0));
+    assert!(line_counts(&Person { key: "ada".into(), logins: vec!["ada".into()], guest: None }, &row, 0));
 }

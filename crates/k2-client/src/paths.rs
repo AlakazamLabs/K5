@@ -79,6 +79,13 @@ pub fn is_workspace_dot_dir(segment: &str) -> bool {
     WORKSPACE_DOT_DIR_NAMES.iter().any(|n| opens(segment, n, cfg!(windows)))
 }
 
+/// Is `segment` (one part of a path) a server's own folder, by any name it has
+/// or had: a workspace's private folder's names, and this brand's
+/// ([`HOME_DIR_NAME`])? For checks, as [`is_workspace_dot_dir`].
+pub fn is_own_dir(segment: &str) -> bool {
+    is_workspace_dot_dir(segment) || opens(segment, HOME_DIR_NAME, cfg!(windows))
+}
+
 /// Is `segment` the private folder as this product or a person names it: any
 /// of its names, in any case, dots and spaces behind it aside? For code that
 /// finds the folder to work in it. Checks use [`is_workspace_dot_dir`].

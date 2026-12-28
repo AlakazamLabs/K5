@@ -9,6 +9,7 @@
 // and its `load` so the frame host can open its private message port.
 import { useMemo } from 'react'
 import { frameSandbox, frameSrcDoc, type FrameProfile } from '@/lib/frame-csp'
+import { mailHtml } from '@/lib/mail-html'
 import { useTip } from '@/lib/tip'
 
 export function HtmlFrame({
@@ -38,7 +39,7 @@ export function HtmlFrame({
   style?: React.CSSProperties
 }): React.JSX.Element {
   const tip = useTip()
-  const srcDoc = useMemo(() => frameSrcDoc(html, profile, { nonce, prelude }), [html, profile, nonce, prelude])
+  const srcDoc = useMemo(() => frameSrcDoc(profile === 'inert' ? mailHtml(html) : html, profile, { nonce, prelude }), [html, profile, nonce, prelude])
   return (
     <iframe
       ref={frameRef}
