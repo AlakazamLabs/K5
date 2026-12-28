@@ -22,6 +22,15 @@ Rules, each a failure:
     itself stops ignoring it on that date) and at most 90 days out;
   - no id twice;
   - every cargo-audit id is in osv-scanner.toml;
+  - every RUSTSEC entry names its crates in the first comment line above it
+    (`# name 1.2.3`, more after commas, notes in brackets), with a version
+    that stands in Cargo.lock; so does such a line above a cargo-deny ignore;
+  - an exception stands where the tool reports the advisory. cargo audit and
+    cargo deny look at crates from the registry only, osv-scanner at every
+    name in Cargo.lock. So a RUSTSEC id is in .cargo/audit.toml when one of
+    its crates comes from the registry, and in neither of the two when all
+    of them are our own copies in third_party. (deny.toml: a missing or an
+    unused ignore is what the cargo-deny run itself reports.);
   - every cargo-deny ignore is a table with an id and a reason of at least
     20 characters, no id twice, and the id is in osv-scanner.toml;
   - an ignore whose reason rests on how K2 is built keeps that build true
@@ -47,7 +56,7 @@ To renew an entry: re-check reachability, update the reason if it changed,
 and move ignoreUntil (at most 90 days). To drop one: bump the dependency and
 delete the entry from both files.
 
-  python3 scripts/ci/audit-ignores.py check [--today YYYY-MM-DD] [--osv F] [--cargo F] [--deny F] [--root DIR]
+  python3 scripts/ci/audit-ignores.py check [--today YYYY-MM-DD] [--osv F] [--cargo F] [--deny F] [--lock F] [--root DIR]
 
 --root is the tree the build guards read (default: this checkout).
 """
@@ -180,8 +189,60 @@ def check_build_guards(ignored: set[str], root: Path, env) -> list[str]:
     return errs
 
 
+# `# name 1.2.3`, more crates after commas, a note in brackets at the end.
+CRATES = re.compile(r"^\s*# ((?:[A-Za-z0-9_-]+ \d[^\s,()]*)(?:, [A-Za-z0-9_-]+ \d[^\s,()]*)*)(?: \(.*)?$")
+
+
+def named_crates(lines: list[str], at: int) -> list[tuple[str, str]]:
+    """The crates named in the comment block that ends right above line `at`."""
+    first = at
+    while first > 0 and lines[first - 1].lstrip().startswith("#"):
+        first -= 1
+    for line in lines[first:at]:
+        m = CRATES.match(line)
+        if m:
+            return [tuple(c.split(" ")) for c in m[1].split(", ")]
+    return []
+
+
+def check_crates(osv_path: Path, deny_path: Path, lock_path: Path, in_audit: set[str], in_deny: set[str]) -> list[str]:
+    errs: list[str] = []
+    registry: dict[tuple[str, str], bool] = {}
+    for p in tomllib.loads(lock_path.read_text())["package"]:
+        registry[p["name"], p["version"]] = registry.get((p["name"], p["version"]), False) or "source" in p
+    lines = osv_path.read_text().split("\n")
+    for at, line in enumerate(lines):
+        if line.strip() != "[[IgnoredVulns]]":
+            continue
+        entry = "\n".join(lines[at:]).split("\n[[", 1)[0]
+        vid = str(tomllib.loads(entry)["IgnoredVulns"][0].get("id", ""))
+        if not vid.startswith("RUSTSEC-"):
+            continue
+        crates = named_crates(lines, at)
+        if not crates:
+            errs.append(f"{osv_path.name}: {vid} names no crate: put `# name version` above it")
+            continue
+        gone = [f"{n} {v}" for n, v in crates if (n, v) not in registry]
+        if gone:
+            errs.append(f"{osv_path.name}: {vid} names {', '.join(gone)}, which isn't in {lock_path.name}: re-check the entry, or drop it")
+            continue
+        seen_by_cargo = any(registry[c] for c in crates)
+        if seen_by_cargo and vid not in in_audit:
+            errs.append(f"{osv_path.name}: {vid} is missing in .cargo/audit.toml: cargo audit reports it too")
+        for name, ids in ((".cargo/audit.toml", in_audit), ("deny.toml", in_deny)):
+            if not seen_by_cargo and vid in ids:
+                errs.append(f"{name}: {vid} is about our own copy only, which this tool never reports: drop it there")
+    lines = deny_path.read_text().split("\n")
+    for at, line in enumerate(lines):
+        m = re.match(r'\s*\{ id = "([^"]+)"', line)
+        for n, v in named_crates(lines, at) if m else []:
+            if (n, v) not in registry:
+                errs.append(f"{deny_path.name}: {m[1]} names {n} {v}, which isn't in {lock_path.name}: re-check the entry, or drop it")
+    return errs
+
+
 def check(osv_path: Path, cargo_path: Path, deny_path: Path, today: dt.date,
-          root: Path = ROOT, env=None) -> list[str]:
+          root: Path = ROOT, env=None, lock_path: Path | None = None) -> list[str]:
     errs: list[str] = []
     osv = tomllib.loads(osv_path.read_text())
     cargo = tomllib.loads(cargo_path.read_text())
@@ -241,6 +302,7 @@ def check(osv_path: Path, cargo_path: Path, deny_path: Path, today: dt.date,
             errs.append(f"{deny_path.name}: {vid} needs a reason (at least {MIN_REASON} characters)")
         if vid not in seen:
             errs.append(f"{deny_path.name}: {vid} has no entry (reason, ignoreUntil) in {osv_path.name}")
+    errs.extend(check_crates(osv_path, deny_path, lock_path or root / "Cargo.lock", cargo_seen, deny_seen))
     errs.extend(check_build_guards(seen | cargo_seen | deny_seen, root, os.environ if env is None else env))
     return errs
 
@@ -252,9 +314,10 @@ def main() -> int:
     ap.add_argument("--osv", type=Path, default=ROOT / "osv-scanner.toml")
     ap.add_argument("--cargo", type=Path, default=ROOT / ".cargo" / "audit.toml")
     ap.add_argument("--deny", type=Path, default=ROOT / "deny.toml")
+    ap.add_argument("--lock", type=Path, default=ROOT / "Cargo.lock")
     ap.add_argument("--root", type=Path, default=ROOT)
     a = ap.parse_args()
-    errs = check(a.osv, a.cargo, a.deny, a.today, a.root.resolve())
+    errs = check(a.osv, a.cargo, a.deny, a.today, a.root.resolve(), lock_path=a.lock)
     for e in errs:
         print(f"audit-ignores: {e}", file=sys.stderr)
     if errs:

@@ -84,9 +84,11 @@ echo "allow-list rules (scripts/ci/audit-ignores.py, offline):"
 # A case without its own deny.toml gets one with no ignores.
 check() {
     [ -f "$tmp/$1.deny.toml" ] || printf '[advisories]\nignore = []\n' > "$tmp/$1.deny.toml"
-    python3 "$ROOT/scripts/ci/audit-ignores.py" check --today 2026-10-24 --osv "$tmp/$1.osv.toml" --cargo "$tmp/$1.cargo.toml" --deny "$tmp/$1.deny.toml" 2>&1
+    python3 "$ROOT/scripts/ci/audit-ignores.py" check --today 2026-10-24 --osv "$tmp/$1.osv.toml" --cargo "$tmp/$1.cargo.toml" --deny "$tmp/$1.deny.toml" --lock "$tmp/rules.lock" 2>&1
 }
-entry() { printf '[[IgnoredVulns]]\nid = "%s"\nignoreUntil = %s\nreason = "%s"\n\n' "$1" "$2" "$3"; }
+# A crate from the registry and one of our own copies.
+printf '[[package]]\nname = "from-registry"\nversion = "1.0.0"\nsource = "registry"\n\n[[package]]\nname = "own-copy"\nversion = "2.0.0"\n' > "$tmp/rules.lock"
+entry() { printf '# %s\n' "${4:-from-registry 1.0.0}"; printf '[[IgnoredVulns]]\nid = "%s"\nignoreUntil = %s\nreason = "%s"\n\n' "$1" "$2" "$3"; }
 R="not reachable: the crate is only used by the build script"
 entry RUSTSEC-2026-0001 2026-12-01T00:00:00Z "$R" > "$tmp/good.osv.toml"
 entry GHSA-aaaa-bbbb-cccc 2027-01-22T00:00:00Z "$R" >> "$tmp/good.osv.toml"
@@ -105,7 +107,7 @@ entry RUSTSEC-2026-0001 2027-01-23T00:00:00Z "$R" > "$tmp/far.osv.toml"; cp "$tm
 bad_case far "more than 90 days out"
 entry RUSTSEC-2026-0001 2026-12-01T00:00:00Z "later" > "$tmp/noreason.osv.toml"; cp "$tmp/good.cargo.toml" "$tmp/noreason.cargo.toml"
 bad_case noreason "needs a reason"
-printf '[[IgnoredVulns]]\nid = "RUSTSEC-2026-0001"\nreason = "%s"\n' "$R" > "$tmp/nodate.osv.toml"; cp "$tmp/good.cargo.toml" "$tmp/nodate.cargo.toml"
+printf '# from-registry 1.0.0\n[[IgnoredVulns]]\nid = "RUSTSEC-2026-0001"\nreason = "%s"\n' "$R" > "$tmp/nodate.osv.toml"; cp "$tmp/good.cargo.toml" "$tmp/nodate.cargo.toml"
 bad_case nodate "needs ignoreUntil"
 { entry RUSTSEC-2026-0001 2026-12-01T00:00:00Z "$R"; entry RUSTSEC-2026-0001 2026-12-01T00:00:00Z "$R"; } > "$tmp/twice.osv.toml"; cp "$tmp/good.cargo.toml" "$tmp/twice.cargo.toml"
 bad_case twice "listed twice"
@@ -123,6 +125,28 @@ printf '[advisories]\nignore = [{ id = "RUSTSEC-2026-0001", reason = "later" }]\
 bad_case denynoreason "RUSTSEC-2026-0001 needs a reason"
 printf '[advisories]\nignore = [{ id = "RUSTSEC-2026-0002", reason = "%s" }]\n' "$R" > "$tmp/denyorphan.deny.toml"
 bad_case denyorphan "deny.toml: RUSTSEC-2026-0002 has no entry"
+# An exception stands where the tool reports the advisory, and names crates
+# that are in the lock file.
+E=2026-12-01T00:00:00Z
+entry RUSTSEC-2026-0001 $E "$R" > "$tmp/notinaudit.osv.toml"; printf '[advisories]\nignore = []\n' > "$tmp/notinaudit.cargo.toml"
+bad_case notinaudit "RUSTSEC-2026-0001 is missing in .cargo/audit.toml"
+entry RUSTSEC-2026-0001 $E "$R" "own-copy 2.0.0" > "$tmp/owncopy.osv.toml"; cp "$tmp/notinaudit.cargo.toml" "$tmp/owncopy.cargo.toml"
+rc=0; out="$(check owncopy)" || rc=$?
+[ "$rc" = 0 ] && pass "an exception for our own copy stands in osv-scanner.toml alone" || fail "own copy" "rc=$rc $out"
+cp "$tmp/owncopy.osv.toml" "$tmp/owninaudit.osv.toml"; cp "$tmp/good.cargo.toml" "$tmp/owninaudit.cargo.toml"
+bad_case owninaudit ".cargo/audit.toml: RUSTSEC-2026-0001 is about our own copy only"
+cp "$tmp/owncopy.osv.toml" "$tmp/ownindeny.osv.toml"; cp "$tmp/owncopy.cargo.toml" "$tmp/ownindeny.cargo.toml"; cp "$tmp/denyok.deny.toml" "$tmp/ownindeny.deny.toml"
+bad_case ownindeny "deny.toml: RUSTSEC-2026-0001 is about our own copy only"
+entry RUSTSEC-2026-0001 $E "$R" "own-copy 2.0.0, from-registry 1.0.0 (both)" > "$tmp/bothkinds.osv.toml"; cp "$tmp/good.cargo.toml" "$tmp/bothkinds.cargo.toml"
+rc=0; out="$(check bothkinds)" || rc=$?
+[ "$rc" = 0 ] && pass "one crate from the registry is enough for .cargo/audit.toml" || fail "both kinds" "rc=$rc $out"
+entry RUSTSEC-2026-0001 $E "$R" "from-registry 0.9.0" > "$tmp/oldversion.osv.toml"; cp "$tmp/good.cargo.toml" "$tmp/oldversion.cargo.toml"
+bad_case oldversion "names from-registry 0.9.0, which isn't in"
+entry RUSTSEC-2026-0001 $E "$R" "some words" > "$tmp/nocrate.osv.toml"; cp "$tmp/good.cargo.toml" "$tmp/nocrate.cargo.toml"
+bad_case nocrate "RUSTSEC-2026-0001 names no crate"
+cp "$tmp/good.osv.toml" "$tmp/denyoldversion.osv.toml"; cp "$tmp/good.cargo.toml" "$tmp/denyoldversion.cargo.toml"
+printf '[advisories]\nignore = [\n    # from-registry 0.9.0\n    { id = "RUSTSEC-2026-0001", reason = "%s" },\n]\n' "$R" > "$tmp/denyoldversion.deny.toml"
+bad_case denyoldversion "deny.toml: RUSTSEC-2026-0001 names from-registry 0.9.0"
 
 echo ""
 echo "audit-canary: $pass passed, $fail failed"
