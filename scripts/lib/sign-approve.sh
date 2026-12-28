@@ -39,6 +39,18 @@
 #   K2_SIGN_APPROVE_CMD           tests only (release.sh refuses it): an
 #                                 executable run with --challenge F --out F
 #                                 instead of the app
+#   K2_SIGN_NEED_SECS             (release.sh sets it) how long the run still
+#                                 needs the approval. A session that is valid
+#                                 but ends sooner is renewed when the run
+#                                 starts, with somebody there, not in its
+#                                 middle. 0 = go on with what is left
+#   K2_SIGN_REMIND_CMD            a program run with one sentence after 5 and
+#                                 10 minutes without an answer (to reach the
+#                                 person another way); the Mac's notification
+#                                 comes with or without it
+#   K2_SIGN_MIN_TTL_SECS          Step 8 asks again below this (default 900).
+#                                 Above an hour it is warned about: it makes a
+#                                 run ask in its middle, when nobody may be up
 # Tests only (release.sh and windows-sign-after-release.sh refuse them; no
 # test may ever show UI, a notification, or ask for Touch ID or a password):
 #   K2SA_HELPER     the ONLY approval helper run (wins over K2_SIGN_APPROVE_CMD);
@@ -77,7 +89,51 @@ k2sa_shown() {
 k2sa_notify() {
     [ "${K2SA_NOTIFY:-1}" = 0 ] && return 0
     [ -n "${K2SIGN_TEST_ROOT:-}" ] && return 0
-    /usr/bin/osascript -e "display notification \"$1\" with title \"K2 release\"" >/dev/null 2>&1 || true
+    # The sentence is an argument, never part of the program: it can hold a name.
+    /usr/bin/osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "K2 release"' -e 'end run' -- "$1" >/dev/null 2>&1 || true
+}
+# k2sa_remind <seconds waited> <what>: after 5 and 10 minutes, once each.
+k2sa_remind() {
+    case "$1" in 300|600) ;; *) return 0 ;; esac
+    local text="Still waiting for a release approval ($(($1 / 60)) min): $2. Without it the release stops."
+    printf '\a\033[1;33m[sign-approve] %s\033[0m\n' "$text" >&2
+    k2sa_notify "$text"
+    if [ -n "${K2_SIGN_REMIND_CMD:-}" ]; then
+        # In the background: a reminder never holds up the approval. It gets a
+        # minute, then it is ended.
+        (
+            "$K2_SIGN_REMIND_CMD" "$text" &
+            p=$! i=0
+            while kill -0 "$p" 2>/dev/null; do
+                [ "$i" -lt 60 ] || { kill "$p" 2>/dev/null; break; }
+                command sleep 1
+                i=$((i + 1))
+            done
+        ) >/dev/null 2>&1 </dev/null &
+    fi
+}
+# k2sa_settings_check: the numbers this file reads, at the start and not hours
+# later at Step 8; and a reminder program that can be run.
+k2sa_settings_check() {
+    local n
+    for n in K2_SIGN_NEED_SECS K2_SIGN_MIN_TTL_SECS; do
+        case "${!n:-0}" in
+            *[!0-9]*) k2sa_fail "$n must be a whole number of seconds (got '${!n}')"; return 1 ;;
+        esac
+    done
+    if [ -n "${K2_SIGN_REMIND_CMD:-}" ] && ! command -v "$K2_SIGN_REMIND_CMD" >/dev/null 2>&1; then
+        k2sa_fail "K2_SIGN_REMIND_CMD must name one program, without arguments (got '$K2_SIGN_REMIND_CMD')"
+        return 1
+    fi
+}
+# k2sa_min_ttl_warn: says it when K2_SIGN_MIN_TTL_SECS would make Step 8 ask
+# although the approval has hours left.
+k2sa_min_ttl_warn() {
+    local s="${K2_SIGN_MIN_TTL_SECS:-900}"
+    case "$s" in ''|*[!0-9]*) return 0 ;; esac
+    s=$((10#$s))
+    [ "$s" -gt 3600 ] || return 0
+    printf '\033[1;33m[sign-approve] WARNING: K2_SIGN_MIN_TTL_SECS=%s: Step 8 will ask for a second approval when less than %s is left, hours into the run, and the release stops when nobody answers. The default (15 min) is enough: unset it.\033[0m\n' "$s" "$(_k2sa_fmt_secs "$s")" >&2
 }
 k2sa_fail() { printf '\033[1;31m[sign-approve] ERROR: %s\033[0m\n' "$*" >&2; return 1; }
 
@@ -241,6 +297,7 @@ k2sa_run_helper() {
         fi
         sleep 1
         waited=$((waited + 1))
+        [ "$waited" -ge "$limit" ] || k2sa_remind "$waited" "the approval of $(k2sa_shown "$version") on this Mac"
     done
     wait "$pid" 2>/dev/null
     if [ -s "$of" ]; then
@@ -299,6 +356,9 @@ k2sa_open_session() {
                     k2sa_fail "$mismatch Investigate before re-approving. The installed signer can't replace an unused approval yet: re-install it from this checkout (scripts/k2sign/install.sh), then re-run: ./scripts/release.sh $version"
                     return 1 ;;
             esac
+        elif [ "$valid" = true ] && ! k2sa_session_long_enough "$st"; then
+            reapprove=1
+            k2sa_log "$version's approval ends $(printf '%s' "$st" | k2sa_status_field session.expires), before this run is likely to be done (it may need $(_k2sa_fmt_secs "$K2_SIGN_NEED_SECS")): asking to RE-APPROVE now. To go on with what is left: K2_SIGN_NEED_SECS=0"
         elif [ "$valid" = true ]; then
             k2sa_log "using $version's approved signing session (until $(printf '%s' "$st" | k2sa_status_field session.expires))"
             return 0
@@ -356,7 +416,7 @@ else:
 
 _k2sa_fmt_secs() {
     local s="$1"
-    [ "$s" -lt 0 ] && s=0
+    case "$s" in -*) s=0 ;; *) s=$((10#$s)) ;; esac
     printf '%dm%02ds' $((s / 60)) $((s % 60))
 }
 
@@ -430,6 +490,17 @@ k2sa_ensure_session_ttl() {
         k2sa_log "$version's signing session expired (at ${exp:-unknown}); asking to RE-APPROVE before signing"
     fi
     _k2sa_request_approval "$st" "$version" "$base" "$windows" "1" "" "" "${assets[@]}"
+}
+
+# k2sa_session_long_enough <status JSON>: the session outlives K2_SIGN_NEED_SECS.
+# An end that can't be read counts as long enough: Step 8 reads it again.
+k2sa_session_long_enough() {
+    local need="${K2_SIGN_NEED_SECS:-0}" state rem rest
+    case "$need" in ''|*[!0-9]*) need=0 ;; esac
+    need=$((10#$need))
+    [ "$need" -gt 0 ] || return 0
+    read -r state rem rest <<< "$(printf '%s' "$1" | k2sa_status_ttl_info)" || return 0
+    [ "$state" != valid ] || [ "$rem" -ge "$need" ]
 }
 
 # Shared approval prompt runner (phone SA1 race or Mac legacy sheet).
@@ -624,5 +695,6 @@ print(d["nonce"]); print(d["approver"])' "$pf")" || { rm -rf "$work"; k2sa_fail 
         fi
         sleep 1
         waited=$((waited + 1))
+        [ "$waited" -ge "$limit" ] || k2sa_remind "$waited" "$what $where"
     done
 }

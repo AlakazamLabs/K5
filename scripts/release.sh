@@ -2825,6 +2825,17 @@ if [ "$K2_SIGNER" = k2sign ]; then
             *) echo "ERROR: k2sign status doesn't say whether Windows code signing is on. No release file was signed." >&2; exit 1 ;;
         esac
     fi
+    # What this run may still need, on a slow line too: a valid approval that
+    # ends sooner is renewed here, while the person who started it is there.
+    if [ -z "${K2_SIGN_NEED_SECS:-}" ]; then
+        case "${K2_RELEASE_RESUME:-}" in
+            "") K2_SIGN_NEED_SECS=18000 ;;
+            5|6|7) K2_SIGN_NEED_SECS=14400 ;;
+            *) K2_SIGN_NEED_SECS=10800 ;;
+        esac
+    fi
+    k2sa_settings_check || exit 1
+    k2sa_min_ttl_warn
     _rt_start 1.55:approval "Waiting for a person to approve the signing (Touch ID, password or phone)" waiting
     k2sa_open_session "$VERSION" "$K2_SIGN_BASE" "${K2_SIGN_ASSETS[@]}" || exit 1
     _rt_end 1.55:approval

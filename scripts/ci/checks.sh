@@ -274,6 +274,7 @@ part_web() {
         "bash tests/packaging/arch-upload-pkg.sh" \
         "bash tests/packaging/release-tag-files.sh" \
         "bash tests/packaging/signer-second-look.sh" \
+        "bash tests/packaging/release-approval-time.sh" \
         "bash scripts/check-omarchy-recipe.sh" \
         "bash tests/packaging/check-omarchy-recipe.sh" \
         "bash tests/packaging/x11-tmpfiles.sh" \
