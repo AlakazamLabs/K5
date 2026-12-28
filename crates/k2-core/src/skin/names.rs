@@ -39,6 +39,26 @@ pub fn normalize_email(raw: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// An address in lower case. A letter beyond ASCII whose lower case has an ASCII
+/// one in it (the Kelvin sign U+212A, the dotted capital I U+0130) stays as it
+/// is: it is another letter, and an address with it is another address.
+pub fn lower_address(raw: &str) -> String {
+    let stays = |c: char| !c.is_ascii() && c.to_lowercase().any(|l| l.is_ascii());
+    raw.trim().split_inclusive(stays).fold(String::new(), |mut out, part| {
+        let kept = part.chars().next_back().filter(|c| stays(*c)).map_or("", |c| &part[part.len() - c.len_utf8()..]);
+        out.push_str(&part[..part.len() - kept.len()].to_lowercase());
+        out.push_str(kept);
+        out
+    })
+}
+
+/// Are these one address, whatever the case of their letters? Addresses are
+/// stored in lower case as far as ASCII goes ([`normalize_email`]), so both
+/// sides are made lower case here.
+pub fn same_address(a: &str, b: &str) -> bool {
+    lower_address(a) == lower_address(b)
+}
+
 /// `^[^@\s]+@[^@\s]+\.[^@\s]+$` without a regex crate.
 fn email_shape_ok(s: &str) -> bool {
     if s.chars().any(|c| c.is_whitespace()) {

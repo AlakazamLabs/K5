@@ -32,6 +32,7 @@ use serde_json::{json, Map, Value};
 use super::claims::DoorRole;
 use super::door_config::{SubMode, UnknownEmail};
 use k2_core::brand::CLI_NAME;
+use k2_core::skin::compat::AddressMatch;
 
 /// Slack on `exp` and `iat` (§6).
 pub const LEEWAY_SECS: u64 = 60;
@@ -339,14 +340,23 @@ pub fn verify(app_id: &str, service_id: &str, token: &str, now: i64) -> Result<V
     if !verified {
         return Err(refuse("email_unverified", 401, "the token's email is not verified"));
     }
-    let email = tc.get("email").and_then(Value::as_str).map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).ok_or_else(|| refuse("token_malformed", 401, "the token has no email"))?;
+    let email = tc.get("email").and_then(Value::as_str).map(str::trim).filter(|e| !e.is_empty()).ok_or_else(|| refuse("token_malformed", 401, "the token has no email"))?;
     let sub = tc.get("sub").and_then(Value::as_str).unwrap_or_default().to_string();
-    let user = k2_core::skin::compat::app_user_by_email(service_id, &email).map_err(|e| refuse("compat_failed", 500, e))?;
-    let Some(user) = user else {
-        return match cfg.unknown_email {
-            UnknownEmail::Refuse => Err(refuse("not_a_user", 403, format!("{email} is not a user of {app_id}"))),
-            UnknownEmail::Authenticated => Ok(Verified { role: DoorRole::Authenticated, claims: token_claims(app_id, &tc, None), user_id: None }),
-        };
+    let user = match k2_core::skin::compat::token_user_by_email(service_id, email, now).map_err(|e| refuse("compat_failed", 500, e))? {
+        AddressMatch::One(user, alike) => {
+            super::alike_logins::tell(app_id, service_id, std::iter::once(&*user).chain(&alike));
+            *user
+        }
+        AddressMatch::Several(alike) => {
+            super::alike_logins::tell(app_id, service_id, &alike);
+            return Err(refuse("sign_in_not_allowed", 403, format!("more than one user of {app_id} has this address, in letters of another case")));
+        }
+        AddressMatch::Nobody => {
+            return match cfg.unknown_email {
+                UnknownEmail::Refuse => Err(refuse("not_a_user", 403, format!("{} is not a user of {app_id}", k2_core::skin::lower_address(email)))),
+                UnknownEmail::Authenticated => Ok(Verified { role: DoorRole::Authenticated, claims: token_claims(app_id, &tc, None), user_id: None }),
+            }
+        }
     };
     if !user.enabled {
         return Err(refuse("user_disabled", 403, format!("{} is disabled on {app_id}", user.username)));
@@ -382,7 +392,7 @@ fn token_claims(app_id: &str, tc: &Map<String, Value>, user: Option<&k2_core::sk
     json!({
         "sub": tc.get("sub"),
         "role": "authenticated",
-        "email": tc.get("email").and_then(Value::as_str).map(str::to_lowercase),
+        "email": tc.get("email").and_then(Value::as_str).map(k2_core::skin::lower_address),
         "iss": tc.get("iss"),
         "aud": tc.get("aud"),
         "session_id": Value::Null,

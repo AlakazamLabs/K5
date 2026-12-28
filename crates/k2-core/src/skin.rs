@@ -189,8 +189,8 @@ pub use types::{AddedBy, SkinAgent, SkinPrincipal, SkinRole, SkinRoomAccess, Ski
 mod names;
 use names::presented_looks_like_email;
 pub use names::{
-    is_grandfathered_reserved_label, is_reserved_nested_label, normalize_email, normalize_username,
-    reserved_nested_label, reserved_nested_label_error, skin_url_from_public, ReservedNestedLabel,
+    is_grandfathered_reserved_label, is_reserved_nested_label, lower_address, normalize_email, normalize_username,
+    reserved_nested_label, reserved_nested_label_error, same_address, skin_url_from_public, ReservedNestedLabel,
     CHAT_NESTED_LABEL, MAIL_NESTED_LABEL, MEET_NESTED_LABEL, RESERVED_NESTED_LABEL,
     RESERVED_NESTED_LABELS, TURN_NESTED_LABEL, USERNAME_MAX_LEN, VOICE_NESTED_LABEL,
 };

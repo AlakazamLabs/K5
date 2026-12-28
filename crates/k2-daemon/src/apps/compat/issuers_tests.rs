@@ -94,8 +94,12 @@ fn code(r: Result<Verified, TokenRefusal>) -> String {
     }
 }
 
+/// One test at a time: the fetch seam is the process's.
+static SEAM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn third_party_tokens_are_checked_mapped_and_each_refusal_has_its_code() {
+    let _one = SEAM.lock().unwrap_or_else(|e| e.into_inner());
     let _home = crate::test_support::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     set_fetcher(Some(fake_fetch));
@@ -267,3 +271,6 @@ fn a_key_set_url_that_can_never_be_fetched_is_refused_at_registration() {
     add(&Issuer { app_id: APP.into(), key: "firebase".into(), issuer: ISS.into(), audience: AUD.into(), jwks_url: "https://keys.example/jwks.json".into() }, "owner", 1)
         .expect("a public https key-set URL is taken");
 }
+
+#[path = "issuers_address_tests.rs"]
+mod address;

@@ -32,6 +32,7 @@
 //!   resumable and checked by hash;
 //! - [`storage_routes`]: `k2 app storage …`.
 
+mod alike_logins;
 pub mod auth_admin;
 pub mod auth_door_v1;
 pub mod claims;

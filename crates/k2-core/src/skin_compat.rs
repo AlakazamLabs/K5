@@ -18,7 +18,12 @@
 //!
 //! The store stays the source of truth (R1): Postgres gets a projection.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use parking_lot::{Mutex, MutexGuard};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -326,17 +331,181 @@ pub fn app_user(service_id: &str, principal_id: &str) -> Result<Option<AppUser>,
     })
 }
 
-/// The App user whose email is `email` (lower-cased match, §6.1).
-pub fn app_user_by_email(service_id: &str, email: &str) -> Result<Option<AppUser>, String> {
-    let e = email.trim().to_lowercase();
+/// Whose an address from outside is, of one App's users.
+#[derive(Debug)]
+pub enum AddressMatch {
+    Nobody,
+    /// This user's; and those who have it in another case.
+    One(Box<AppUser>, Vec<AppUser>),
+    /// Stored for nobody just so, and for several in another case: nobody can be
+    /// picked, and it is not an address nobody has.
+    Several(Vec<AppUser>),
+}
+
+/// The App user whose address is `email` (§6.1), enabled or not. The one it is
+/// stored for in lower case comes first; if there is none, whoever has it in
+/// another case ([`super::same_address`]). An ASCII address ends with the first
+/// question. Any other reads the App's addresses beyond ASCII, which takes time
+/// with many people: only for somebody who has proved who they are, one at a time
+/// for each App ([`Turn`]). Whoever waited asks everything anew.
+pub fn app_user_by_email(service_id: &str, email: &str) -> Result<AddressMatch, String> {
+    let e = super::lower_address(email);
     if e.is_empty() {
-        return Ok(None);
+        return Ok(AddressMatch::Nobody);
     }
-    super::with_conn(|c| {
-        c.query_row(&format!("{APP_USER_SELECT} AND lower(trim(p.email)) = ?2"), params![service_id, e], app_user_row)
-            .optional()
-            .map_err(|e| format!("app user: {e}"))
+    if e.is_ascii() {
+        let stored = super::with_conn(|c| stored_for(c, service_id, &e))?;
+        return Ok(stored.map_or(AddressMatch::Nobody, |u| AddressMatch::One(Box::new(u), Vec::new())));
+    }
+    // Opens the store, should nobody have asked it anything yet.
+    super::with_conn(|_| Ok(()))?;
+    let turn = address_turn(service_id);
+    let _one = turn.wait()?;
+    let (stored, mut alike) = read_alike(service_id, &e)?;
+    Ok(match stored {
+        Some(u) => {
+            alike.retain(|o| o.id != u.id);
+            AddressMatch::One(Box::new(u), alike)
+        }
+        None if alike.len() > 1 => AddressMatch::Several(alike),
+        None => alike.pop().map_or(AddressMatch::Nobody, |u| AddressMatch::One(Box::new(u), alike)),
     })
+}
+
+/// [`app_user_by_email`] for a sign-in with a trusted issuer's token, asked at
+/// every request. Whoever the address is stored for in lower case is the answer at
+/// once. Who else has it is looked up beside that: every [`LOOK_EVERY_SECS`] for
+/// each person, and only when nobody else has the App's turn.
+pub fn token_user_by_email(service_id: &str, email: &str, now: i64) -> Result<AddressMatch, String> {
+    let e = super::lower_address(email);
+    if e.is_ascii() {
+        return app_user_by_email(service_id, &e);
+    }
+    let Some(user) = super::with_conn(|c| stored_for(c, service_id, &e))? else {
+        return app_user_by_email(service_id, &e);
+    };
+    let alike = look_beside(service_id, &user.id, &e, now).unwrap_or_else(|e| {
+        crate::log_debug!("[skin] who else has a user's address: {e}");
+        Vec::new()
+    });
+    Ok(AddressMatch::One(Box::new(user), alike))
+}
+
+fn look_beside(service_id: &str, user: &str, e: &str, now: i64) -> Result<Vec<AppUser>, String> {
+    static LOOKED: Mutex<Option<Looked>> = Mutex::new(None);
+    let turn = address_turn(service_id);
+    let Some(_one) = turn.one.try_lock() else { return Ok(Vec::new()) };
+    let who = (service_id.to_string(), user.to_string());
+    if !LOOKED.lock().get_or_insert_with(Looked::default).due(&who, now) {
+        return Ok(Vec::new());
+    }
+    let (_, mut alike) = read_alike(service_id, e)?;
+    LOOKED.lock().get_or_insert_with(Looked::default).mark(who, now);
+    alike.retain(|o| o.id != user);
+    Ok(alike)
+}
+
+/// How often a token's sign-in looks who else has the person's address.
+pub const LOOK_EVERY_SECS: i64 = 600;
+/// People of whom the last look is remembered; past it the oldest is forgotten.
+const LOOKED_MAX: usize = 10_000;
+
+/// When each person (App, id) was last looked up beside a sign-in.
+#[derive(Default)]
+struct Looked(HashMap<(String, String), i64>);
+
+impl Looked {
+    fn due(&self, who: &(String, String), now: i64) -> bool {
+        self.0.get(who).is_none_or(|at| !(0..LOOK_EVERY_SECS).contains(&(now - at)))
+    }
+
+    fn mark(&mut self, who: (String, String), now: i64) {
+        if self.0.len() >= LOOKED_MAX && !self.0.contains_key(&who) {
+            self.0.retain(|_, at| (0..LOOK_EVERY_SECS).contains(&(now - *at)));
+            if self.0.len() >= LOOKED_MAX {
+                let oldest = self.0.iter().min_by_key(|(_, at)| **at).map(|(w, _)| w.clone());
+                if let Some(w) = oldest {
+                    self.0.remove(&w);
+                }
+            }
+        }
+        self.0.insert(who, now);
+    }
+}
+
+fn stored_for(c: &Connection, service_id: &str, e: &str) -> Result<Option<AppUser>, String> {
+    c.query_row(&format!("{APP_USER_SELECT} AND lower(trim(p.email)) = ?2"), params![service_id, e], app_user_row)
+        .optional()
+        .map_err(|e| format!("app user: {e}"))
+}
+
+/// Both answers for one address, from one state of the store: whom it is stored
+/// for in lower case, and everybody who has it in any case. On a connection of its
+/// own, so that sign-ins elsewhere on the server don't wait for it.
+fn read_alike(service_id: &str, e: &str) -> Result<(Option<AppUser>, Vec<AppUser>), String> {
+    #[cfg(any(test, feature = "test-util"))]
+    ALIKE_READS.with(|n| n.set(n.get() + 1));
+    let err = |e: rusqlite::Error| format!("app user: {e}");
+    let c = Connection::open_with_flags(super::store_path(), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
+    c.busy_timeout(super::profile::BUSY_TIMEOUT).map_err(err)?;
+    let tx = c.unchecked_transaction().map_err(err)?;
+    let stored = stored_for(&tx, service_id, e)?;
+    let mut st = tx.prepare(&format!("{APP_USER_SELECT} AND p.email GLOB '*[^ -~]*' ORDER BY p.id")).map_err(err)?;
+    let mut alike = Vec::new();
+    for u in st.query_map(params![service_id], app_user_row).map_err(err)? {
+        let u = u.map_err(err)?;
+        if u.email.as_deref().is_some_and(|x| super::same_address(x, e)) {
+            alike.push(u);
+        }
+    }
+    Ok((stored, alike))
+}
+
+#[cfg(any(test, feature = "test-util"))]
+thread_local! {
+    /// How often this thread read an App's addresses beyond ASCII (tests).
+    pub static ALIKE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many requests wait for one App's turn; each holds a thread meanwhile.
+const TURN_WAITERS: usize = 8;
+const TURN_BUSY: &str = "busy, try again";
+
+/// The turn of one App's [`read_alike`].
+#[derive(Default)]
+struct Turn {
+    one: Mutex<()>,
+    waiting: AtomicUsize,
+}
+
+impl Turn {
+    /// Wait for the turn; `Err` at once when enough others do.
+    fn wait(&self) -> Result<MutexGuard<'_, ()>, String> {
+        if let Some(mine) = self.one.try_lock() {
+            return Ok(mine);
+        }
+        let more = |n: usize| (n < TURN_WAITERS).then_some(n + 1);
+        self.waiting.try_update(Ordering::SeqCst, Ordering::SeqCst, more).map_err(|_| TURN_BUSY.to_string())?;
+        let mine = self.one.lock();
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        Ok(mine)
+    }
+}
+
+fn address_turn(service_id: &str) -> Arc<Turn> {
+    static TURNS: OnceLock<Mutex<HashMap<String, Arc<Turn>>>> = OnceLock::new();
+    TURNS.get_or_init(Default::default).lock().entry(service_id.to_string()).or_default().clone()
+}
+
+/// `f` while somebody has this App's turn and as many wait as may (tests).
+#[cfg(any(test, feature = "test-util"))]
+pub fn with_full_turn<T>(service_id: &str, f: impl FnOnce() -> T) -> T {
+    let turn = address_turn(service_id);
+    let _held = turn.one.lock();
+    turn.waiting.fetch_add(TURN_WAITERS, Ordering::SeqCst);
+    let out = f();
+    turn.waiting.fetch_sub(TURN_WAITERS, Ordering::SeqCst);
+    out
 }
 
 /// Check one metadata object: a JSON object, at most [`METADATA_MAX_BYTES`].
@@ -623,6 +792,129 @@ mod tests {
         (p.id, p.username)
     }
 
+    /// One wide question at a time for each App, on a connection of its own: other
+    /// questions don't wait for it, and whoever waited sees what changed meanwhile.
+    #[test]
+    fn an_apps_wide_address_question_waits_its_turn_and_holds_up_nobody_else() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+        let _home = crate::test_env::TempHome::new();
+        let (id, _) = app_user_fixture("svc-turn");
+        let ask = |svc: &'static str, address: &'static str| {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let found = match app_user_by_email(svc, address).expect("read") {
+                    AddressMatch::One(u, _) => Some(u.id),
+                    AddressMatch::Nobody => None,
+                    AddressMatch::Several(all) => panic!("{all:?}"),
+                };
+                tx.send(found).expect("heard");
+            });
+            rx
+        };
+        let long = Duration::from_secs(20);
+        let turn = address_turn("svc-turn");
+        let held = turn.one.lock();
+        let waits = ask("svc-turn", "ann\u{e9}@example.com");
+        assert_eq!(waits.recv_timeout(Duration::from_millis(500)), Err(RecvTimeoutError::Timeout), "another one is at it");
+        assert_eq!(ask("svc-turn", "ann@example.com").recv_timeout(long), Ok(Some(id.clone())));
+        assert_eq!(ask("svc-else", "ann\u{e9}@example.com").recv_timeout(long), Ok(None));
+        super::super::with_conn(|c| c.execute("UPDATE principals SET email = 'ann\u{c9}@example.com' WHERE id = ?1", [&id]).map_err(|e| e.to_string())).expect("written meanwhile");
+        drop(held);
+        assert_eq!(waits.recv_timeout(long), Ok(Some(id.clone())));
+        // The server's one connection is busy: the wide question doesn't need it.
+        let (tx, rx) = channel();
+        let found = super::super::with_conn(|_| {
+            std::thread::spawn(move || tx.send(read_alike("svc-turn", "ann\u{e9}@example.com").expect("read").1.len()).expect("heard"));
+            Ok(rx.recv_timeout(long))
+        });
+        assert_eq!(found, Ok(Ok(1)));
+    }
+
+    /// So many wait for an App's turn; the next one is told so at once, and nothing
+    /// is read for it. Afterwards everybody who waited has an answer.
+    #[test]
+    fn only_so_many_wait_for_an_apps_turn() {
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+        let _home = crate::test_env::TempHome::new();
+        let id = super::super::add_principal_for_app("full-one", Some("ZO\u{cb}@example.com"), "svc-full", None, "owner").unwrap().id;
+        let ask = || {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let found = token_user_by_email("svc-full", "zo\u{eb}@example.com", 1000).map(|m| match m {
+                    AddressMatch::One(u, _) => u.id,
+                    other => panic!("{other:?}"),
+                });
+                tx.send((found, ALIKE_READS.with(|n| n.get()))).expect("heard");
+            });
+            rx
+        };
+        let long = Duration::from_secs(20);
+        let turn = address_turn("svc-full");
+        let held = turn.one.lock();
+        let waiters: Vec<_> = (0..TURN_WAITERS).map(|_| ask()).collect();
+        let since = Instant::now();
+        while turn.waiting.load(Ordering::SeqCst) < TURN_WAITERS {
+            assert!(since.elapsed() < long, "all of them wait");
+            std::thread::yield_now();
+        }
+        assert_eq!(ask().recv_timeout(long), Ok((Err(TURN_BUSY.to_string()), 0)), "one too many");
+        drop(held);
+        for w in waiters {
+            assert_eq!(w.recv_timeout(long), Ok((Ok(id.clone()), 1)));
+        }
+        assert_eq!(ask().recv_timeout(long), Ok((Ok(id), 1)), "there is room again");
+        assert_eq!(turn.waiting.load(Ordering::SeqCst), 0);
+    }
+
+    /// Somebody a token's address finds at once is answered at once. Who else has
+    /// the address is looked up beside it, now and then; a command always looks.
+    #[test]
+    fn a_look_beside_a_sign_in_never_keeps_it_waiting_and_comes_every_ten_minutes() {
+        let _home = crate::test_env::TempHome::new();
+        let one = super::super::add_principal_for_app("look-one", Some("zo\u{eb}@example.com"), "svc-look", None, "owner").unwrap().id;
+        let two = super::super::add_principal_for_app("look-two", Some("two@example.com"), "svc-look", None, "owner").unwrap().id;
+        super::super::with_conn(|c| c.execute("UPDATE principals SET email = 'zo\u{cb}@example.com' WHERE id = ?1", [&two]).map_err(|e| e.to_string())).unwrap();
+        // Whom it found, who else, and whether it looked.
+        let told = |ask: &dyn Fn() -> Result<AddressMatch, String>| {
+            let before = ALIKE_READS.with(|n| n.get());
+            let AddressMatch::One(u, alike) = ask().expect("read") else { panic!("one is found at once") };
+            (u.id, alike.into_iter().map(|u| u.id).collect::<Vec<_>>(), ALIKE_READS.with(|n| n.get()) - before)
+        };
+        let sign_in = |now: i64| told(&|| token_user_by_email("svc-look", "ZO\u{cb}@example.com", now));
+        let (alone, both) = ((one.clone(), vec![], 0), (one.clone(), vec![two.clone()], 1));
+
+        let turn = address_turn("svc-look");
+        let held = turn.one.lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let AddressMatch::One(u, alike) = token_user_by_email("svc-look", "zo\u{eb}@example.com", 1000).expect("read") else { panic!("one") };
+            tx.send((u.id, alike.len())).expect("heard");
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)), Ok((one.clone(), 0)), "another one has the turn");
+        drop(held);
+
+        assert_eq!(sign_in(1000), both, "the look left out doesn't count as done");
+        assert_eq!(sign_in(1000), alone);
+        assert_eq!(sign_in(1000 + LOOK_EVERY_SECS - 1), alone);
+        assert_eq!(told(&|| app_user_by_email("svc-look", "zo\u{eb}@example.com")), both, "a command looks afresh");
+        assert_eq!(sign_in(1000 + LOOK_EVERY_SECS), both);
+    }
+
+    #[test]
+    fn the_last_looks_are_remembered_of_so_many_people_and_no_more() {
+        let who = |n: usize| ("svc".to_string(), n.to_string());
+        let mut looked = Looked::default();
+        for n in 0..LOOKED_MAX + 3 {
+            looked.mark(who(n), 1000 + (n / LOOKED_MAX) as i64);
+        }
+        assert_eq!(looked.0.len(), LOOKED_MAX);
+        assert!(!looked.due(&who(LOOKED_MAX + 2), 1001), "the newest is remembered");
+        looked.mark(who(LOOKED_MAX + 9), 1001 + LOOK_EVERY_SECS);
+        assert_eq!(looked.0.len(), 1, "what is too old goes first");
+    }
+
     #[test]
     fn metadata_is_an_object_of_at_most_16_kib_and_reaches_the_app_user() {
         let _home = crate::test_env::TempHome::new();
@@ -632,12 +924,12 @@ mod tests {
         assert!(set_metadata("svc-meta", &id, None, Some(&big)).unwrap_err().contains("at most"));
         assert!(set_metadata("svc-meta", &id, Some(&json!({"plan": "pro"})), Some(&json!({"theme": "dark"}))).unwrap());
         assert!(!set_metadata("svc-meta", "nobody", Some(&json!({})), None).unwrap());
-        let u = app_user_by_email("svc-meta", "  ann@EXAMPLE.com ").unwrap().expect("by email");
+        let AddressMatch::One(u, _) = app_user_by_email("svc-meta", "  ann@EXAMPLE.com ").unwrap() else { panic!("by email") };
         assert_eq!(u.id, id);
         assert_eq!(u.app_metadata, json!({"plan": "pro"}));
         assert_eq!(u.user_metadata, json!({"theme": "dark"}));
         assert!(u.enabled);
-        assert!(app_user_by_email("svc-other", "ann@example.com").unwrap().is_none(), "another App's user is not this App's");
+        assert!(matches!(app_user_by_email("svc-other", "ann@example.com").unwrap(), AddressMatch::Nobody), "another App's user is not this App's");
         assert_eq!(app_users("svc-meta").unwrap().len(), 1);
     }
 

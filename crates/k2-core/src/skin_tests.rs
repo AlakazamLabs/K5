@@ -1961,6 +1961,15 @@ fn normalize_email_trim_lower_empty_null_invalid() {
     assert!(normalize_username("jane").is_ok());
 }
 
+#[test]
+fn an_address_is_lowered_in_every_letter_but_two() {
+    assert_eq!(lower_address("  ZOË.ΟΔΟΣ@Clinic.COM "), "zoë.οδος@clinic.com");
+    assert_eq!(lower_address("ZOË\u{212A}É@X.Y"), "zoë\u{212A}é@x.y");
+    assert_eq!(lower_address("\u{130}DA@X.Y"), "\u{130}da@x.y");
+    assert!(same_address("ZOË@x.y", "zoë@X.Y") && same_address("Jane@x.y", "jane@x.y"));
+    assert!(!same_address("mai\u{212A}@x.y", "maik@x.y") && !same_address("\u{130}da@x.y", "i\u{307}da@x.y"));
+}
+
 /// Review 0.46.4: every card, note and audit line shows the name.
 #[test]
 fn usernames_are_at_most_64_characters() {
