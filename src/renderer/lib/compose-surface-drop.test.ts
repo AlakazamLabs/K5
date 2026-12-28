@@ -272,7 +272,7 @@ describe('routeBrowserFileDrop on a Thread pane', () => {
     )
     expect(bar._events).toHaveLength(1)
     expect(bar._events[0].type).toBe('k2:compose-insert')
-    expect((bar._events[0] as CustomEvent).detail).toEqual({ data: '/host/shot.png ' })
+    expect((bar._events[0] as CustomEvent).detail).toEqual({ data: '/host/shot.png ', may: expect.any(Function) })
     expect(surface.dataset.composeDropSurface).toBe('thread')
   })
 

@@ -71,6 +71,7 @@ const NO_CLAIM_NEEDED: Record<string, string> = {
   'components/Feedback/FeedbackPage.tsx': 'Feedback page: the room is hidden',
   'components/Feedback/TicketWindow.tsx': 'Feedback page: the room is hidden',
   'components/Feedback/BriefFrame.tsx': 'Feedback page: the room is hidden',
+  'components/Feedback/TicketAgentRail.tsx': 'draws no layer: it only looks for the dialog around it; the Tickets page, where the room is hidden',
   'components/Feedback/TicketListBody.tsx': 'the ticket list (a listbox, not a layer), inline in the Feedback page’s list',
   'components/Feedback/HomeTicketsView.tsx': 'Home’s ticket list (a listbox, not a layer), inline on the Tickets page, where the room is hidden',
   'components/Feedback/TicketStatusMenu.tsx': 'the tickets status menu: portalled by its trigger’s anchored menu (TicketCard, FeedbackItemView) on the Feedback page or the Projects page, where the room is hidden',

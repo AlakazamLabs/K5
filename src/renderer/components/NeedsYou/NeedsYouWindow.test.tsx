@@ -62,6 +62,11 @@ vi.mock('@/components/Projects/AgentTileFrame', async () => {
       const t = setTimeout(() => setThere(true), h.delay)
       return () => clearTimeout(t)
     }, [there])
+    // What a browser does by itself: a box that turns inert drops the cursor.
+    useEffect(() => {
+      const at = document.activeElement
+      if (p.takesInput === false && at instanceof HTMLElement && at.closest('[inert]')) at.blur()
+    }, [p.takesInput])
     const hear = (what: string): void => {
       if (gate.current) (h.keys[title] ??= []).push(what)
     }
@@ -107,6 +112,7 @@ import { KEY_PAUSE_MS, MOUSE_PAUSE_MS, NOT_OPENED_RECHECK_MS } from './NeedsYouW
 import { useSettingsStore } from '@/stores/settings'
 import { openOnAgentsPage } from '@/lib/page-selection'
 import { useConnectHostStore } from '@/stores/connect-host'
+import { DialogFrame } from '@/components/ui'
 import { useProjectsStore } from '@/stores/projects'
 import { activeHomeHostKey } from '@/lib/home-address'
 
@@ -144,6 +150,9 @@ function App(): React.JSX.Element {
 }
 
 beforeEach(() => {
+  // The window is in front, wherever the cursor is (jsdom says no once it is
+  // on nothing).
+  Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true })
   // Nothing here goes over the network.
   vi.stubGlobal('fetch', vi.fn(async () => {
     throw new Error('offline in tests')
@@ -159,6 +168,7 @@ beforeEach(() => {
   h.lookup = { sessionAlive: false, sessionId: null }
 })
 afterEach(() => {
+  Reflect.deleteProperty(document, 'hasFocus')
   vi.unstubAllGlobals()
   act(() => closeNeedsYou())
   cleanup()
@@ -543,7 +553,8 @@ describe('the "Needs you" window: the gate', () => {
     await flush(MOUSE_PAUSE_MS + 60)
     typeInto('website', 'y')
     expect(heard('website')).toEqual(['y'])
-    expect(line()).toBe('open')
+    // The key typed during the wait ended it: the cursor stays out.
+    expect(line()).toBe('shut')
   })
 
   it('guard: opened from the keyboard: the cursor on the row, the terminal shut and saying so; a held Enter goes nowhere; a let-go one opens it, after its pause', async () => {
@@ -605,20 +616,29 @@ describe('the "Needs you" window: the gate', () => {
     expect(document.querySelector('[data-ny-gate-line]')!.textContent).toBe('Click into the terminal to answer.')
   })
 
+  // On the guard's own clock: a busy computer's 450 ms are easily more than its pause.
   for (const gap of [50, 200, 450])
     it(`guard: opened from the keyboard, Enter again ${gap} ms later (and once more): the first row is not chosen`, async () => {
-      setList([WEBSITE, SUPPORT])
-      render(<App />)
-      await openNow('keyboard')
-      await flush(gap)
-      press('Enter')
-      await flush(gap)
-      press('Enter')
-      await flush(1100)
-      expect(line()).toBe('shut')
-      typeInto('website', '1')
-      typeInto('website', 'y')
-      expect(heard('website')).toEqual([])
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'Date'] })
+      try {
+        const wait = (ms: number): Promise<void> => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+        setList([WEBSITE, SUPPORT])
+        render(<App />)
+        const t = screen.getByRole('button', { name: / needs? you: / })
+        t.focus()
+        fireEvent.click(t, { detail: 0 })
+        await wait(gap)
+        press('Enter')
+        await wait(gap)
+        press('Enter')
+        await wait(1100)
+        expect(line()).toBe('shut')
+        typeInto('website', '1')
+        typeInto('website', 'y')
+        expect(heard('website')).toEqual([])
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
   it('guard: opened from the keyboard, Enter pressed every 50 ms for 2 s: nothing reaches a terminal', async () => {
@@ -727,6 +747,97 @@ describe('the "Needs you" window: the gate', () => {
     typeInto('website', 'Enter')
     expect(heard('website')).toEqual(['Enter', 'Enter'])
     expect(line()).toBe('open')
+  })
+
+  const Over = (): React.JSX.Element => (
+    <DialogFrame role="dialog" aria-modal="true" aria-label="Over it" asked onCancel={() => {}}><button type="button">OK</button></DialogFrame>
+  )
+  for (const after of ['a choice', 'a new question'] as const)
+    it(`guard: a dialog opens over the window while the terminal waits after ${after}: the cursor isn't taken from it, nothing typed reaches the agent, and once it has gone ${after === 'a choice' ? "it isn't pulled in" : 'the dialog itself puts it back where it was'}`, async () => {
+      setList([WEBSITE])
+      render(<App />)
+      if (after === 'a choice') await openNow()
+      else {
+        await open()
+        expect(document.activeElement).toBe(term('website'))
+        setList([agent('website', { since: 5_000 })])
+        await flush(50)
+      }
+      const over = render(<Over />)
+      await flush(Math.max(KEY_PAUSE_MS, MOUSE_PAUSE_MS) + 200)
+      expect(h.props.website.takesInput).toBe(true)
+      expect(document.activeElement).not.toBe(term('website'))
+      press('y')
+      over.unmount()
+      await flush(300)
+      // After a new question the person's own place was the terminal: any
+      // dialog gives the cursor back to where it was.
+      expect(document.activeElement === term('website')).toBe(after === 'a new question')
+      expect(heard('website')).toEqual([])
+    })
+
+  for (const after of ['a click on the row', 'a new question'] as const)
+    it(`guard: 2, a pause, Enter, all right after ${after}: the agent receives neither, and the line says to click`, async () => {
+      setList([WEBSITE])
+      render(<App />)
+      await open()
+      if (after === 'a click on the row') clickRow('p-website')
+      else setList([agent('website', { since: 5_000 })])
+      await flush(50)
+      press('Shift')
+      press('2')
+      await flush(KEY_PAUSE_MS + 200)
+      expect(h.props.website.takesInput).toBe(true)
+      expect(document.activeElement?.hasAttribute('data-ny-agent')).toBe(true)
+      press('Enter')
+      await flush(KEY_PAUSE_MS + 200)
+      press('Enter')
+      expect(heard('website')).toEqual([])
+      expect([line(), document.querySelector('[data-ny-gate-line]')!.textContent]).toEqual(['shut', 'Click into the terminal to answer.'])
+    })
+
+  it('guard: an arrow where the cursor rests after a choice ends the wait; one in the list shows the other agent and opens nothing, and Enter there is a choice with its own wait', async () => {
+    setList([WEBSITE, SUPPORT])
+    render(<App />)
+    await openNow()
+    press('ArrowDown')
+    await flush(MOUSE_PAUSE_MS + 200)
+    expect([screen.getByTestId('agent-title').textContent, document.activeElement?.hasAttribute('data-ny-agent')]).toEqual(['website', true])
+    act(() => rowButton('p-website').focus())
+    press('ArrowDown')
+    await flush(KEY_PAUSE_MS + 200)
+    expect([screen.getByTestId('agent-title').textContent, focusedRow(), h.props.support.takesInput]).toEqual(['support', 'p-support', false])
+    press('Enter')
+    await flush(100)
+    expect(document.activeElement).not.toBe(term('support'))
+    await flush(KEY_PAUSE_MS + 200)
+    expect(document.activeElement).toBe(term('support'))
+    expect([heard('website'), heard('support')]).toEqual([[], []])
+  })
+
+  it('guard: Enter again after the choice is no typing: the cursor still goes in, after its pause', async () => {
+    setList([WEBSITE])
+    render(<App />)
+    await open()
+    clickRow('p-website')
+    await flush(50)
+    press('Enter')
+    await flush(KEY_PAUSE_MS + 200)
+    expect(document.activeElement).toBe(term('website'))
+    expect(heard('website')).toEqual([])
+  })
+
+  it('guard: something small that stood there before the choice, and covers nothing, keeps no cursor away', async () => {
+    const call = document.body.appendChild(document.createElement('div'))
+    call.setAttribute('role', 'dialog')
+    try {
+      setList([WEBSITE])
+      render(<App />)
+      await open()
+      expect(document.activeElement).toBe(term('website'))
+    } finally {
+      call.remove()
+    }
   })
 
   it('guard: typing steadily across a new question: nothing lands in it until the typing pauses', async () => {

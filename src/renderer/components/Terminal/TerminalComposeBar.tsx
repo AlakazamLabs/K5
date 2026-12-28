@@ -27,7 +27,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { leaveComposeHandoff, takeComposeHandoff } from './composeHandoff'
 import { createPortal } from 'react-dom'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
-import { filesFromDataTransfer } from '@/lib/external-drop-router'
+import { composeDropNotTakenMessage, filesFromDataTransfer } from '@/lib/external-drop-router'
+import { toBoxOf } from '@/lib/compose-kept'
 import { composePaste } from '@/lib/compose-paste'
 import { buildComposeDropPayload } from '@/lib/drop-payload'
 import { dropTextOrToast } from '@/lib/drop-refusal'
@@ -39,7 +40,8 @@ import {
 } from '@/lib/pick-compose-files'
 import { useToastStore } from '@/stores/toast'
 import { useSettingsStore } from '@/stores/settings'
-import { composeBarMayTakeFocus, focusComposeAfterAttach, isEffectivelyHidden } from '@/lib/workspace-switch-focus'
+import { askedByDrop, stillAsked, type StillAsked } from '@/lib/still-asked'
+import { composeBarMayTakeFocus, focusComposeAfterAttach, isEffectivelyHidden, isModalOpen } from '@/lib/workspace-switch-focus'
 import {
   type ComposeHistoryItem,
   type ComposeSlashCommand,
@@ -734,27 +736,39 @@ export function TerminalComposeBar({
     }
   }, [workspacePath])
 
-  // null: nothing to insert (a refused drop already toasted why).
-  const insertPathsText = useCallback((payload: string | null) => {
+  // Somebody in the box while a path goes in: their caret stays where it was
+  // in their words, in the same step, so the next key lands there too.
+  const caretAfterPaths = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const pos = caretAfterPaths.current
+    caretAfterPaths.current = null
+    if (pos !== null && document.activeElement === textareaRef.current) textareaRef.current?.setSelectionRange(pos, pos)
+  }, [draft])
+  // null: nothing to insert (a refused drop already toasted why). `may`: taken
+  // when the person asked (`stillAsked`), for paths that upload first. The paths
+  // go into the box they were for either way; the cursor only while it may.
+  const insertPathsText = useCallback((payload: string | null, may: StillAsked = stillAsked()) => {
     if (!payload) return
+    if (draftKey && draftKeyRef.current !== draftKey) {
+      // This place shows another agent by now: to this one's box, wherever it is.
+      if (!toBoxOf(draftKey, { data: payload, may }, { files: false })) useToastStore.getState().addToast(composeDropNotTakenMessage(null, true), 'warning')
+      return
+    }
     const el = textareaRef.current
     const caret = el ? el.selectionStart : null
     setDraft((cur) => {
       const next = insertIntoDraft(cur, payload, caret)
-      // Restore caret after React re-render.
+      const pos = Math.min((caret ?? cur.length) + (next.length - cur.length), next.length)
+      caretAfterPaths.current = pos
       requestAnimationFrame(() => {
         const ta = textareaRef.current
-        if (!ta) return
-        const pos = Math.min(
-          (caret ?? cur.length) + (next.length - cur.length),
-          next.length,
-        )
+        if (!ta || document.activeElement === ta || !may() || isModalOpen(ta.closest('[role="dialog"]'))) return
         ta.focus()
         ta.setSelectionRange(pos, pos)
       })
       return next
     })
-  }, [])
+  }, [draftKey])
 
   // S4: files become chips waiting to ride the Thread post. `onServer`:
   // the paths are already on the Thread's server (a server-side pick, an
@@ -763,14 +777,14 @@ export function TerminalComposeBar({
   // Anything else resolves through `resolveThreadComposeFiles` (a local
   // file in the workspace as it is, the rest uploaded to `.k2/downloads`).
   const addThreadFiles = useCallback(
-    async (input: ThreadComposeAttachInput & { onServer?: boolean }) => {
+    async (input: ThreadComposeAttachInput & { onServer?: boolean }, may: StillAsked = stillAsked()) => {
       let got: ThreadComposeFile[] | null
       try {
         if (input.onServer) {
           const paths = input.paths ?? []
           const inside = paths.filter((p) => isInsideWorkspace(p, workspacePath))
           const outside = paths.filter((p) => !inside.includes(p))
-          if (outside.length > 0) insertPathsText(dropTextOrToast(buildComposeDropPayload(outside)))
+          if (outside.length > 0) insertPathsText(dropTextOrToast(buildComposeDropPayload(outside)), may)
           got = inside.map(threadComposeFile)
         } else {
           got = await resolveThreadComposeFiles(scope, { ...input, workspacePath })
@@ -781,18 +795,25 @@ export function TerminalComposeBar({
       }
       if (!got || got.length === 0) return
       const add = got
+      if (threadFilesKey && draftKeyRef.current !== draftKey) {
+        // Another agent's box by now: to this one's, wherever it is.
+        const paths = add.map((f) => f.path)
+        if (!toBoxOf(draftKey as string, { data: '', paths, uploaded: true, may }, { files: true, workspacePath })) useToastStore.getState().addToast(composeDropNotTakenMessage(paths, true), 'warning')
+        return
+      }
       setThreadFiles((cur) => {
         const merged = mergeThreadComposeFiles(cur, add)
         if (merged.dropped > 0) setThreadAddrError(THREAD_POST_TOO_MANY_FILES)
         return merged.files
       })
-      // Ready to type (or Return sends the files), caret after any words;
-      // never over a dialog or into a hidden chat (focusComposeAfterAttach).
+      // Ready to type (or Return sends the files), caret after any words: only
+      // while attaching was the last thing they did, and never over a dialog or
+      // into a hidden chat (focusComposeAfterAttach).
       requestAnimationFrame(() => {
-        if (focusComposeAfterAttach(textareaRef.current)) persistCaret()
+        if (may(textareaRef.current) && focusComposeAfterAttach(textareaRef.current)) persistCaret()
       })
     },
-    [insertPathsText, persistCaret, scope, workspacePath],
+    [draftKey, insertPathsText, persistCaret, scope, threadFilesKey, workspacePath],
   )
   const removeThreadFile = useCallback((path: string) => {
     setThreadFiles((cur) => cur.filter((f) => f.path !== path))
@@ -809,7 +830,7 @@ export function TerminalComposeBar({
       const detail = (e as CustomEvent<ComposeInsertDetail>).detail
       if (threadFilesOn && detail?.paths && detail.paths.length > 0) {
         e.preventDefault()
-        void addThreadFiles({ paths: detail.paths, onServer: detail.uploaded === true })
+        void addThreadFiles({ paths: detail.paths, onServer: detail.uploaded === true }, detail.may)
         return
       }
       // Attached files take any name; typed text can't take every one.
@@ -821,7 +842,7 @@ export function TerminalComposeBar({
       const data = detail?.data
       if (data) {
         e.preventDefault()
-        insertPathsText(data)
+        insertPathsText(data, detail.may)
       }
     }
     el.addEventListener('k2:compose-insert', onInsert)
@@ -865,13 +886,13 @@ export function TerminalComposeBar({
   // aren't on the server already. Paths on this computer win; browser
   // files (no path: the web client, a pasted screenshot) upload.
   const takeFiles = useCallback(
-    (paths: string[], browserFiles: File[]): boolean => {
+    (paths: string[], browserFiles: File[], may: StillAsked): boolean => {
       if (paths.length > 0) {
         if (threadFilesOn) {
-          void addThreadFiles({ paths })
+          void addThreadFiles({ paths }, may)
         } else if (scope.isRemote) {
           void composeAttachPayload(scope, { paths, workspacePath }).then((payload) => {
-            if (payload) insertPathsText(payload)
+            if (payload) insertPathsText(payload, may)
           })
         } else {
           insertPathsText(dropTextOrToast(buildComposeDropPayload(paths)))
@@ -881,11 +902,11 @@ export function TerminalComposeBar({
       // Hosted web / no File.path — upload File bytes then insert host path.
       if (browserFiles.length > 0) {
         if (threadFilesOn) {
-          void addThreadFiles({ files: browserFiles })
+          void addThreadFiles({ files: browserFiles }, may)
           return true
         }
         void composeAttachPayload(scope, { files: browserFiles, workspacePath }).then((payload) => {
-          if (payload) insertPathsText(payload)
+          if (payload) insertPathsText(payload, may)
         })
         return true
       }
@@ -906,7 +927,7 @@ export function TerminalComposeBar({
           const p = (files[i] as unknown as { path?: string }).path
           if (p) paths.push(p)
         }
-        if (takeFiles(paths, paths.length > 0 ? [] : filesFromDataTransfer(e.dataTransfer))) return
+        if (takeFiles(paths, paths.length > 0 ? [] : filesFromDataTransfer(e.dataTransfer), askedByDrop())) return
       }
       // Internal path list (text/plain from some drag sources)
       const text = e.dataTransfer.getData('text/plain')
@@ -926,7 +947,7 @@ export function TerminalComposeBar({
       const pasted = composePaste(e.clipboardData)
       if (!pasted) return
       if (!pasted.keepText) e.preventDefault()
-      takeFiles(pasted.paths, pasted.files)
+      takeFiles(pasted.paths, pasted.files, stillAsked())
     },
     [takeFiles],
   )
@@ -945,8 +966,9 @@ export function TerminalComposeBar({
         .then(async (paths) => {
           if (!paths || paths.length === 0) return
           if (threadFilesOn) return addThreadFiles({ paths })
+          const may = stillAsked()
           const payload = await composeAttachPayload(scope, { paths, workspacePath })
-          if (payload) insertPathsText(payload)
+          if (payload) insertPathsText(payload, may)
         })
         .catch((err) => {
           useToastStore.getState().addToast(
@@ -1008,8 +1030,9 @@ export function TerminalComposeBar({
           void addThreadFiles({ files: browserFiles })
           return
         }
+        const may = stillAsked()
         void composeAttachPayload(scope, { files: browserFiles, workspacePath }).then((payload) => {
-          if (payload) insertPathsText(payload)
+          if (payload) insertPathsText(payload, may)
         })
       }
     },
@@ -1110,6 +1133,7 @@ export function TerminalComposeBar({
   // "Remove after use" is on.
   const pickStash = useCallback(
     async (rec: StashRecord) => {
+      const may = stillAsked()
       const body = stashBody(rec)
       setDraft((cur) => insertStashBelow(cur, body))
       setHistoryIndex(-1)
@@ -1129,17 +1153,17 @@ export function TerminalComposeBar({
           const plan = await planStashRestore(rec, stashRestoreDeps())
           setStashNotes(plan.notes)
           if (plan.files.length > 0) {
-            if (threadFilesOn) await addThreadFiles({ files: plan.files })
+            if (threadFilesOn) await addThreadFiles({ files: plan.files }, may)
             else {
               const payload = await composeAttachPayload(scope, { files: plan.files, workspacePath })
-              if (payload) insertPathsText(payload)
+              if (payload) insertPathsText(payload, may)
             }
           }
           if (plan.paths.length > 0) {
-            if (threadFilesOn) await addThreadFiles({ paths: plan.paths })
+            if (threadFilesOn) await addThreadFiles({ paths: plan.paths }, may)
             else {
               const payload = await composeAttachPayload(scope, { paths: plan.paths, workspacePath })
-              if (payload) insertPathsText(payload)
+              if (payload) insertPathsText(payload, may)
             }
           }
         }
@@ -1971,6 +1995,8 @@ export function TerminalComposeBar({
         data-zen-compose=""
         data-compose-look="zen"
         data-session-id={sessionId}
+        data-compose-owner={draftKey || undefined}
+        data-compose-files={threadFilesOn ? '' : undefined}
         data-compose-destination={sendOnThread ? 'thread' : 'pty'}
         data-workspace-path={workspacePath || undefined}
         onDragOver={handleDragOver}
@@ -2103,6 +2129,8 @@ export function TerminalComposeBar({
       className="flex min-w-0 w-full flex-shrink-0 flex-col gap-1.5 border-t border-[var(--color-border)] bg-[var(--color-bg-stripe)] px-2 py-2"
       data-compose-bar=""
       data-session-id={sessionId}
+      data-compose-owner={draftKey || undefined}
+      data-compose-files={threadFilesOn ? '' : undefined}
       data-compose-destination={sendOnThread ? 'thread' : 'pty'}
       data-workspace-path={workspacePath || undefined}
       onDragOver={handleDragOver}

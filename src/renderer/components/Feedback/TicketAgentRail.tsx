@@ -87,6 +87,8 @@ import { TICKET_DISCUSSION_DEFAULT_WIDTH } from '@/lib/ticket-board-chrome'
 import { Button, Segmented, Surface, TILE_FOOT_CLIP } from '@/components/ui'
 import { StatusMark } from './badges'
 import { useToastStore } from '@/stores/toast'
+import { isModalOpen } from '@/lib/workspace-switch-focus'
+import { stillAsked } from '@/lib/still-asked'
 import { PROJECT_BAR_ROW_HEIGHT } from '@/components/Projects/project-bar-height'
 import { AgentTab, TicketRailTerminalContext } from './TicketAgentTerminal'
 import { TicketThreadPane, type TicketPatch } from './TicketThreadPane'
@@ -402,6 +404,8 @@ export function ThreadTab({
   // ready — not on every live `item` refetch. Re-focus steals the caret
   // and kills drag-selection on message bodies.
   const focusedForTicketRef = useRef<string | null>(null)
+  // This tab is drawn anew as a ticket is opened, before it has loaded.
+  const [asked] = useState(stillAsked)
   useEffect(() => {
     clearStuckBodyUserSelect()
     if (!item || error) return
@@ -412,18 +416,21 @@ export function ThreadTab({
     if (keysInTicketList()) return
     let cancelled = false
     let innerRaf = 0
-    const outerRaf = window.requestAnimationFrame(() => {
-      innerRaf = window.requestAnimationFrame(() => {
-        if (cancelled) return
-        if (hasSelectionWithin(scrollRef.current)) return
-        textareaRef.current?.focus({ preventScroll: true })
-      })
-    })
-    const t = window.setTimeout(() => {
+    const take = (): void => {
       if (cancelled) return
+      // The ticket took its time, and they have done something else since, or a
+      // dialog opened by itself. Given up for this ticket.
+      if (!asked() || isModalOpen(textareaRef.current?.closest('[role="dialog"]'))) {
+        cancelled = true
+        return
+      }
       if (hasSelectionWithin(scrollRef.current)) return
       textareaRef.current?.focus({ preventScroll: true })
-    }, 50)
+    }
+    const outerRaf = window.requestAnimationFrame(() => {
+      innerRaf = window.requestAnimationFrame(take)
+    })
+    const t = window.setTimeout(take, 50)
     return () => {
       cancelled = true
       cancelAnimationFrame(outerRaf)

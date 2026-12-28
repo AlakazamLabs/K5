@@ -40,6 +40,10 @@ export function focusTerminalShadowIfSafe(
   container?: HTMLElement | null,
 ): void {
   if (!el) return
+  // In the "Needs you" window the cursor rests beside the terminal until its gate
+  // puts it in (`useGate`): one that attaches late leaves it there. Drawn anew
+  // while it had the cursor, it takes it back.
+  if (el.closest('[data-ny-agent]') && document.activeElement?.matches('[data-ny-agent], [data-dialog-box]')) return
   // A key meant for a dialog must never reach a terminal behind it: it takes
   // nothing then (`terminalStandsDown`). Inside the dialog it does; after it
   // closes, all do again.

@@ -664,7 +664,7 @@ describe('routeExternalDrop — the text a terminal or draft gets', () => {
     expect(ev.type).toBe('k2:compose-insert')
     // A Thread box attaches the file; a text box shows the refusal (the
     // bar's own tests cover both). The router itself says nothing.
-    expect(ev.detail).toEqual({ data: '', paths: ['/tmp/a\rb.txt'], uploaded: false, refusal: CONTROL_CHAR_REFUSAL })
+    expect(ev.detail).toEqual({ data: '', paths: ['/tmp/a\rb.txt'], uploaded: false, refusal: CONTROL_CHAR_REFUSAL, may: expect.any(Function) })
     expect(toasts()).toEqual([])
   })
 

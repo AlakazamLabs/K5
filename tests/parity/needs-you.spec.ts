@@ -606,7 +606,7 @@ test('guard: text put in by the system (dictation, Services) while shut: nothing
 })
 
 
-test('guard: typing steadily every 100 ms across a new question: nothing lands in it until the typing pauses', async ({ page }) => {
+test('guard: typing steadily every 100 ms across a new question: nothing lands in it, nor what is typed after a pause, until a click into the terminal', async ({ page }) => {
   const app = await boot(page, 1440)
   await waiting(page, ['p-atlas'])
   await openByClick(page)
@@ -628,6 +628,14 @@ test('guard: typing steadily every 100 ms across a new question: nothing lands i
   // Typed before the new question arrived may have gone in; nothing after it.
   expect(before.replace(/^a/, '').length).toBeLessThanOrEqual(6)
   await page.waitForTimeout(700)
+  await page.keyboard.type('2')
+  await page.waitForTimeout(700)
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(700)
+  expect(app.keys['s-p-atlas'] ?? '').toBe(before)
+  await expect(gateLine(page)).toHaveText('Click into the terminal to answer.')
+  await page.locator('[data-ny-agent] [data-terminal-container]').click()
+  await cursorIn(page, 'terminal', 5_000)
   await page.keyboard.type('1')
   await expect.poll(() => (app.keys['s-p-atlas'] ?? '').endsWith('1')).toBe(true)
   expect((app.keys['s-p-atlas'] ?? '').length).toBe(before.length + 1)

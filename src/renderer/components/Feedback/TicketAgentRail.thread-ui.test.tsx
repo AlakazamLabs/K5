@@ -37,6 +37,7 @@ import type { FeedbackShow, QuickAnswerOption } from './feedback-api'
 import { COMPOSE_TOOL } from '@/components/Thread/ComposeAttach'
 import { THREAD_CHAT_SEND_SIZE, ThreadChatZenContext } from '@/components/Thread/ThreadChat'
 import { primaryScope } from '@/kessel/server-scope'
+import { useCommandPaletteStore } from '@/stores/command-palette'
 import { TICKET_THREAD_FEATURE } from './ticket-thread-contract'
 import { __resetActivityForTests, __seedActivityForTests, type ActivityRow } from '@/stores/activity'
 
@@ -313,5 +314,84 @@ describe('a ticket’s discussion in the Thread look', () => {
     expect(thread.getAttribute('data-thread-chat')).toBe('zen')
     expect(thread.querySelectorAll('[data-zen-bubble]')).toHaveLength(2)
     expect(document.querySelector('[role="tablist"]')).toBeNull()
+  })
+})
+
+describe('guard: the reply box and a ticket that takes a while to load', () => {
+  const Rail = ({ item }: { item: FeedbackShow | null }): React.JSX.Element => (
+    <TicketAgentRail feedbackId={TICKET} item={item} error={null} nowSec={NOW} options={OPTIONS} optionsLive onChanged={() => {}} projectId="p1" projectPath="/ws" sessionId={null} sessionKind={null} canonicalSessionId={null} />
+  )
+  /** The ticket opened by a click; what they do while it loads; then it is there, and all its tries are over. */
+  async function opened(meanwhile: () => void): Promise<HTMLTextAreaElement> {
+    const card = document.body.appendChild(document.createElement('button'))
+    card.focus()
+    fireEvent.pointerDown(card)
+    const { rerender } = render(<Rail item={null} />)
+    fireEvent.pointerUp(card)
+    fireEvent.keyUp(card, { key: 'Enter' })
+    meanwhile()
+    rerender(<Rail item={ITEM} />)
+    await new Promise((r) => setTimeout(r, 200))
+    return screen.getByTestId('ticket-compose').querySelector('textarea') as HTMLTextAreaElement
+  }
+  const extra: Element[] = []
+  const put = (html: string): HTMLElement => {
+    const el = document.body.appendChild(document.createElement('div'))
+    el.innerHTML = html
+    extra.push(el)
+    return el.firstElementChild as HTMLElement
+  }
+  afterEach(() => {
+    useCommandPaletteStore.setState({ isOpen: false })
+    extra.splice(0).forEach((el) => el.remove())
+    document.querySelectorAll('body > button').forEach((el) => el.remove())
+  })
+
+  it('guard: nothing done meanwhile: the box takes the cursor; a bare Shift is nothing', async () => {
+    const box = await opened(() => fireEvent.keyDown(document.activeElement!, { key: 'Shift' }))
+    expect(document.activeElement).toBe(box)
+  })
+
+  it('guard: a double click on the ticket: the box takes the cursor', async () => {
+    const box = await opened(() => fireEvent.pointerDown(document.activeElement!))
+    expect(document.activeElement).toBe(box)
+  })
+
+  it('guard: the same ticket pressed again a second later is something new they do: the box takes nothing', async () => {
+    const at = vi.spyOn(performance, 'now')
+    const now = performance.now()
+    at.mockReturnValue(now)
+    const box = await opened(() => {
+      at.mockReturnValue(now + 1000)
+      fireEvent.pointerDown(document.activeElement!)
+      at.mockRestore()
+    })
+    expect(document.activeElement).not.toBe(box)
+  })
+
+  it('guard: somebody types in a search field by then: the cursor stays there, and Enter sends nothing', async () => {
+    const search = put('<input type="search" aria-label="Search">')
+    const box = await opened(() => {
+      search.focus()
+      fireEvent.keyDown(search, { key: 'q' })
+    })
+    expect(document.activeElement).toBe(search)
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
+    expect([box.value, cli.post.mock.calls.filter(([path]) => path === 'feedback/comment')]).toEqual(['', []])
+  })
+
+  it.each<[string, () => void]>([
+    ['the command palette is open', () => useCommandPaletteStore.setState({ isOpen: true })],
+    ['a dialog opened by itself', () => put('<div role="dialog" aria-modal="true"><button type="button">OK</button></div>')],
+    ['a key was pressed, wherever', () => fireEvent.keyDown(document.body, { key: 'ArrowDown' })],
+    ['something else was clicked', () => fireEvent.pointerDown(document.body)],
+    ['a frame has the cursor', () => put('<iframe tabindex="0"></iframe>').focus()],
+  ])('guard: %s: the box takes nothing, also not once that is over', async (_, meanwhile) => {
+    const box = await opened(meanwhile)
+    expect(document.activeElement).not.toBe(box)
+    useCommandPaletteStore.setState({ isOpen: false })
+    extra.splice(0).forEach((el) => el.remove())
+    await new Promise((r) => setTimeout(r, 150))
+    expect(document.activeElement).not.toBe(box)
   })
 })

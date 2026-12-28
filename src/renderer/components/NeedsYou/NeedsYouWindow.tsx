@@ -60,6 +60,7 @@ import { connectedLogin, connectedLoginHeld } from '@/lib/connected-login'
 import { LOCAL_SCOPE_LABEL } from '@/kessel/server-scope'
 import { openOnAgentsPage } from '@/lib/page-selection'
 import { cssViewport } from '@/lib/app-zoom'
+import { terminalStandsDown } from '@/kessel-term/terminal-focus'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { useActivity } from '@/stores/activity'
 import { useRoom } from '@/components/Room/RoomContext'
@@ -653,9 +654,10 @@ export function useGate(choice: string | null, question: string): Gate {
 
   // The cursor into the terminal, once it takes input (focusing it while it
   // is still a picture does nothing). Wanted from the choice on; given up
-  // when the person presses the pointer, or puts the cursor anywhere but the
-  // window's own boxes, or the choice changes. Keys meanwhile go nowhere
-  // (and every Enter makes the wait longer), so they don't end it.
+  // when the person presses the pointer or types, or puts the cursor anywhere
+  // but the window's own boxes, or the choice changes. What they type goes
+  // nowhere: had they typed an answer and then Enter, the Enter alone would
+  // take the first one. Enter by itself only makes the wait longer.
   const want = useRef<{ choice: string; stop: () => void } | null>(null)
   // Drawn: the cursor is on its way into the terminal (the line under it
   // already says typing goes in, with no flicker through the pause).
@@ -666,6 +668,7 @@ export function useGate(choice: string | null, question: string): Gate {
     want.current?.stop()
     const stop = (): void => {
       window.removeEventListener('pointerdown', stop, true)
+      window.removeEventListener('keydown', typed, true)
       document.removeEventListener('focusin', moved, true)
       if (want.current?.stop === stop) {
         want.current = null
@@ -677,12 +680,20 @@ export function useGate(choice: string | null, question: string): Gate {
       if (t === document.body || (t instanceof Element && (t.matches('[data-dialog-box], [data-ny-agent]') || t.closest('[data-ny-agent] [data-terminal-container]')))) return
       stop()
     }
+    const typed = (e: KeyboardEvent): void => {
+      if (['Enter', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'AltGraph'].includes(e.key)) return
+      stop()
+      // On nothing (a new question took it out of the terminal): to where it
+      // rests, which a terminal that connects again leaves alone.
+      if (document.activeElement === document.body) document.querySelector<HTMLElement>('[data-ny-agent]')?.focus({ preventScroll: true })
+    }
     want.current = { choice: c, stop }
     setGiving(true)
     // After the choice has drawn (the click or key that made it is over).
     window.setTimeout(() => {
       if (want.current?.stop !== stop) return
       window.addEventListener('pointerdown', stop, true)
+      window.addEventListener('keydown', typed, true)
       document.addEventListener('focusin', moved, true)
     }, 0)
   }, [])
@@ -698,6 +709,12 @@ export function useGate(choice: string | null, question: string): Gate {
     const tryNow = (): boolean => {
       const field = terminalField()
       if (!field || field.closest('[inert]')) return false
+      // Something opened over the window meanwhile: what is typed next is for
+      // that. Given up for this choice, also once it has gone.
+      if (terminalStandsDown(field)) {
+        w.stop()
+        return true
+      }
       field.focus({ preventScroll: true })
       if (document.activeElement !== field) return false
       w.stop()

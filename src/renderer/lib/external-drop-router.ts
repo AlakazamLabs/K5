@@ -53,6 +53,8 @@ import {
   surfaceComposeBar,
   COMPOSE_BAR_SELECTOR,
 } from './compose-surface-drop'
+import { boxOf, toBoxOf } from './compose-kept'
+import { askedByDrop, type StillAsked } from './still-asked'
 import { useToastStore } from '@/stores/toast'
 import { useFileUndoStore } from '@/stores/file-undo'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
@@ -365,12 +367,27 @@ export interface ComposeInsertDetail {
    *  that attaches `paths` as files still does; one that inserts text
    *  shows this instead. */
   refusal?: string
+  /** Asked before the box takes the cursor: the person has done nothing since
+   *  the drop (`lib/still-asked`). */
+  may?: StillAsked
 }
 
 /** The message box `el` was, or the one now standing in its place: a remote
  *  drop uploads first, and the box hit at the drop can be redrawn (a new
- *  element for the same session) before the upload answers. */
-export function liveComposeBar(el: HTMLElement, doc: Document = document): HTMLElement | null {
+ *  element for the same session) before the upload answers. `owner`: whose
+ *  box it was at the drop (`data-compose-owner`); the same element may show
+ *  another agent by now, and then it is not that box. */
+export function liveComposeBar(
+  el: HTMLElement,
+  doc: Document = document,
+  owner?: string,
+  workspacePath?: string,
+): HTMLElement | null {
+  if (owner) return el.isConnected !== false && el.dataset.composeOwner === owner ? el : boxOf(owner, doc)
+  // It had no agent at the drop: still that box unless it is in another
+  // workspace by now.
+  const inWorkspace = el.dataset?.workspacePath
+  if (workspacePath && inWorkspace && inWorkspace !== workspacePath) return null
   // (A node that cannot say whether it is attached is taken as it is.)
   if (el.isConnected !== false) return el
   const sid = el.dataset.sessionId
@@ -395,7 +412,8 @@ export function composeDropNotTakenMessage(paths: string[] | null | undefined, u
 
 /** Hand the drop to the message box (TerminalComposeBar and the ticket box
  *  listen, and take it with preventDefault). A box that was redrawn while
- *  a remote upload ran gets it in its new element; one that is gone, or
+ *  a remote upload ran gets it in its new element; `owner`'s, when its place
+ *  shows another agent by now, keeps it (`compose-kept`); one that is gone, or
  *  that didn't take it, says so in a toast. Returns whether a box took it. */
 function injectIntoCompose(
   doc: Document,
@@ -404,15 +422,20 @@ function injectIntoCompose(
   paths?: string[] | null,
   uploaded?: boolean,
   refusal?: string,
+  may?: StillAsked,
+  owner?: string,
+  files = false,
 ): boolean {
-  const detail: ComposeInsertDetail = { data: payload }
+  const detail: ComposeInsertDetail = { data: payload, may }
   if (paths && paths.length > 0) {
     detail.paths = [...paths]
     detail.uploaded = uploaded === true
   }
   if (refusal) detail.refusal = refusal
-  const bar = liveComposeBar(target.element, doc)
-  const taken = bar !== null && !bar.dispatchEvent(new CustomEvent('k2:compose-insert', { detail, cancelable: true }))
+  const bar = liveComposeBar(target.element, doc, owner, target.workspacePath)
+  const taken = bar === null && owner
+    ? toBoxOf(owner, detail, { files, workspacePath: target.workspacePath })
+    : bar !== null && !bar.dispatchEvent(new CustomEvent('k2:compose-insert', { detail, cancelable: true }))
   if (!taken) {
     console.warn('[external-drop-router] no message box took the drop', {
       sessionId: target.sessionId,
@@ -570,6 +593,8 @@ export async function routeExternalDrop(
       // refusal: a Thread box attaches it as a file.
       if (isRemote) {
         const cap = composePayloadCapture()
+        const may = askedByDrop()
+        const { composeOwner: owner, composeFiles } = target.element.dataset ?? {}
         const payload = await executeRemoteDrop(
           scope,
           paths,
@@ -577,10 +602,10 @@ export async function routeExternalDrop(
           { workspacePath: target.workspacePath || undefined, attachesFiles: true },
           cap.build,
         )
-        if (payload !== null) injectIntoCompose(doc, target, payload, cap.paths(), true, cap.refusal())
+        if (payload !== null) injectIntoCompose(doc, target, payload, cap.paths(), true, cap.refusal(), may, owner, composeFiles !== undefined)
       } else {
         const r = buildComposeDropPayload(paths)
-        injectIntoCompose(doc, target, r.ok ? r.text : '', paths, false, r.ok ? undefined : r.refusal)
+        injectIntoCompose(doc, target, r.ok ? r.text : '', paths, false, r.ok ? undefined : r.refusal, askedByDrop())
       }
       return
     }
@@ -720,6 +745,8 @@ export async function routeBrowserFileDrop(
     }
     case 'compose': {
       const cap = composePayloadCapture()
+      const may = askedByDrop()
+      const { composeOwner: owner, composeFiles } = target.element.dataset ?? {}
       const payload = await executeBrowserFileDrop(
         scope,
         files,
@@ -727,7 +754,7 @@ export async function routeBrowserFileDrop(
         { workspacePath: target.workspacePath || undefined, attachesFiles: true },
         cap.build,
       )
-      if (payload !== null) injectIntoCompose(doc, target, payload, cap.paths(), true, cap.refusal())
+      if (payload !== null) injectIntoCompose(doc, target, payload, cap.paths(), true, cap.refusal(), may, owner, composeFiles !== undefined)
       return
     }
     case 'folder': {

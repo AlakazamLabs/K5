@@ -12,7 +12,8 @@
 //      chip.
 //   2. The box is redrawn while the upload runs (a new root element for the
 //      same session): the chip lands in the new box.
-//   3. The box is gone when the upload answers: a toast says the file
+//   3. The box is gone when the upload answers: the file is kept for it and
+//      there when it is drawn again; where it can't be kept, a toast says it
 //      reached the server but no box took it. Never a silent drop.
 // Fail loud.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -220,7 +221,7 @@ describe('an image dropped on the Thread of an agent on another server', () => {
     expect(toasts().filter((m) => m.includes("didn't take"))).toEqual([])
   })
 
-  it('the box is gone when the upload answers: a toast says so', async () => {
+  it.each([['kept for it, and there when it is drawn again', true], ['nothing can be saved: a toast says so', false]])('the box is gone when the upload answers: %s', async (_, saves) => {
     const view = renderInRoom(room, column())
     const release = uploadsLater()
     pointAt(document.querySelector('textarea')!)
@@ -229,11 +230,21 @@ describe('an image dropped on the Thread of an agent on another server', () => {
       routed = routeExternalDrop(scope, [SHOT], { x: 400, y: 800 })
     })
     view.rerender(column({ box: false }))
+    const full = saves ? null : vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('full')
+    })
     await act(async () => {
       release()
       await routed
     })
+    full?.mockRestore()
     expect(chips()).toEqual([])
+    if (saves) {
+      expect(toasts()).toEqual([])
+      view.rerender(column())
+      expect(chips()).toEqual([CHIP])
+      return
+    }
     expect(toasts()).toContain(composeDropNotTakenMessage([UPLOADED], true))
     expect(composeDropNotTakenMessage([UPLOADED], true)).toBe(
       "Screenshot 2026-11-15 at 9.15.08 PM.png reached the agent's server, but the message box didn't take it. Drop it again.",

@@ -29,6 +29,22 @@ describe('guard: a terminal coming into view', () => {
     expect(cursorAfter(html, 'old')).toBe('shell')
   })
 
+  it('guard: in the "Needs you" window it takes nothing from where the cursor rests; drawn anew while it had the cursor, it takes it back', () => {
+    document.body.innerHTML = `<div data-ny-agent tabindex="-1" id="rests">${TERMINAL}</div>`
+    const rests = document.getElementById('rests')!
+    const take = (): string => {
+      const shell = document.getElementById('shell')!
+      focusTerminalShadowIfSafe(shell, shell.parentElement)
+      return document.activeElement!.id
+    }
+    rests.focus()
+    expect(take()).toBe('rests')
+    document.getElementById('shell')!.focus()
+    rests.innerHTML = TERMINAL
+    expect(document.activeElement).toBe(document.body)
+    expect(take()).toBe('shell')
+  })
+
   it.each([
     ['the message box in sight', '<div aria-hidden="false"><div data-compose-bar><textarea id="here"></textarea></div></div>'],
     ['a message box with a hidden layer behind its text', '<div data-compose-bar><div aria-hidden="true">words</div><textarea id="here"></textarea></div>'],
