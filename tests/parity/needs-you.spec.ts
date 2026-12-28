@@ -870,3 +870,55 @@ test('guard: narrow, the folded view menu: Terminal by the keyboard leaves it sh
   await page.keyboard.type('y')
   await expect.poll(() => app.keys[`s-p-${LONG}`] ?? '').toBe('y')
 })
+
+test('guard: closing the app with the window open and an agent at work: its question lies over the window, Enter on it quits nothing, Cancel leads back', async ({ page }) => {
+  // The shell's side of closing: what the app hears of it, and how often it closes its window.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __close?: number; __closed: number }
+    w.__closed = 0
+    type Shell = { invoke: (cmd: string, args?: { event?: string; handler?: number }) => Promise<unknown> }
+    let shell: Shell | undefined
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      configurable: true,
+      get: () => shell,
+      set: (v: Shell) => {
+        const invoke = v.invoke
+        v.invoke = (cmd, args) => {
+          if (cmd === 'plugin:event|listen' && args?.event === 'tauri://close-requested') w.__close = args.handler
+          if (cmd !== 'plugin:window|destroy') return invoke(cmd, args)
+          w.__closed++
+          return Promise.resolve(null)
+        }
+        shell = v
+      },
+    })
+  })
+  const closed = () => page.evaluate(() => (window as unknown as { __closed: number }).__closed)
+  await boot(page, 1440)
+  await waiting(page, ['p-atlas'])
+  await openByClick(page)
+  await chosen(page)
+  await page.evaluate(async () => {
+    const { useActiveAgentsStore } = await import('/stores/active-agents.ts')
+    useActiveAgentsStore.setState({ agents: new Map([['t1', { terminalId: 't1', tabId: 'tab', tabTitle: 'atlas', command: 'claude', status: 'active' }]]) as never, pollOnce: async () => {} })
+    const w = window as unknown as { __close?: number; __TAURI_INTERNALS__: { runCallback: (id: number, e: object) => void } }
+    if (w.__close === undefined) throw new Error('the app does not listen for its window being closed')
+    w.__TAURI_INTERNALS__.runCallback(w.__close, { event: 'tauri://close-requested', id: 1, payload: null })
+  })
+  const question = page.getByRole('alertdialog', { name: 'Active Agents Running' })
+  await expect(question).toBeVisible()
+  await expect(question).toBeFocused()
+  const cancel = question.getByRole('button', { name: 'Cancel', exact: true })
+  const at = (await cancel.boundingBox())!
+  const top = () => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[role="alertdialog"], [data-ny-window]')?.getAttribute('role') ?? 'something else', [at.x + at.width / 2, at.y + at.height / 2])
+  expect(await top()).toBe('alertdialog')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(700)
+  await expect(question).toBeVisible()
+  expect(await closed()).toBe(0)
+  await cancel.click()
+  await expect(question).toHaveCount(0)
+  await expect(dialog(page)).toBeVisible()
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-dialog-box]')?.querySelector('[data-ny-window], [data-ny-agent]') || !!document.activeElement?.closest('[data-ny-window]'))).toBe(true)
+  expect(await closed()).toBe(0)
+})

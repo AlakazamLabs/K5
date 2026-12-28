@@ -31,7 +31,7 @@ export default function AgentCloseDialog({
 
   return (
     <DialogScrim
-      zIndex={1000}
+      zIndex={100000} // over every window and menu: the app waits for this answer
       className="flex items-center justify-center"
     >
       <div
