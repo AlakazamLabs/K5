@@ -281,6 +281,11 @@ function AppRow({
           </>
         ) : null}
       </div>
+      {tone === 'danger' && app.stateReason ? (
+        <div data-testid="app-state-reason" className="text-[10px] text-[var(--color-text-muted)] break-words">
+          {app.stateReason}
+        </div>
+      ) : null}
       {addr.first && addr.openUrl ? (
         <div className="flex items-center gap-1 min-w-0">
           <button

@@ -99,6 +99,14 @@ describe('AppsSection', () => {
     vi.useRealTimers()
   })
 
+  it('a failed App says why on its row; a running one says nothing', async () => {
+    const why = 'symlink shared points outside the Seed (../beside). Take the link out and deploy again'
+    serve({ p1: [app({ appId: 'shop', state: 'failed', stateReason: why }), app({ appId: 'blog', stateReason: 'old words' })] })
+    renderInRoom(room, <AppsSection projectId="p1" />)
+    await waitFor(() => expect(rows()).toEqual(['shop', 'blog']))
+    expect(screen.getAllByTestId('app-state-reason').map((e) => e.textContent)).toEqual([why])
+  })
+
   it('asks the daemon for this workspace’s Apps and lists exactly those', async () => {
     serve({ p1: [app({ appId: 'shop' }), app({ appId: 'blog' })], p2: [app({ appId: 'other' })] })
     renderInRoom(room, <AppsSection projectId="p1" />)

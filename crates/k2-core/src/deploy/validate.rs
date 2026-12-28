@@ -67,8 +67,7 @@ pub fn validate_tree(root: &Path, opts: &Options) -> (Report, Option<Manifest>) 
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let mut checks = vec!["manifest".to_string()];
-    let mp = root.join(MANIFEST_FILE);
-    let text = match std::fs::read_to_string(&mp) {
+    let text = match super::seed::read_top_file(root, MANIFEST_FILE) {
         Ok(t) => t,
         Err(e) => {
             errors.push(issue(

@@ -1309,3 +1309,27 @@ fn a_crash_and_its_restart_each_tell_the_workspace_once() {
     wait_told();
     assert_eq!(drain_refreshes(&mut rx, &ws), (0, 1), "the restart: one app_deployed and nothing else");
 }
+
+/// A stored package with a link that leaves it is not started, and the App
+/// says which link and what to do, where its owner looks.
+#[cfg(unix)]
+#[test]
+fn an_app_that_is_not_started_for_a_link_says_which_and_how_to_cure_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _db = k2_core::db::scoped_for_test();
+    let f = fx();
+    let eng = TestEngine::leak(OK);
+    app("linkout", &f.seed, store::STATE_STOPPED, eng);
+    let tree = k2_core::deploy::seed::seed_path(&f.seed);
+    std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("../beside", tree.join("shared")).unwrap();
+    let dep = begin(&app_row("linkout"), &f.seed, store::KIND_RESTART, "owner", None).expect("begins");
+    let d = wait_done(&dep, 20).expect("ends");
+    let row = app_row("linkout");
+    let why = row.state_reason.clone().unwrap_or_default();
+    // Failed, or already waiting for its next try: the reason stands in both.
+    assert!([store::STATE_FAILED, STATE_RESTARTING].contains(&row.state.as_str()), "{}: {why}", row.state);
+    for w in ["symlink shared points outside the Seed (../beside)", "Take the link out", "app deploy <app> <folder>"] {
+        assert!(why.contains(w) && d.error.as_deref().unwrap_or("").contains(w), "{w}: {why} / {:?}", d.error);
+    }
+}

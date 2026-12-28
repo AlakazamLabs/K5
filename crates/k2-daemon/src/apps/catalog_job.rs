@@ -539,7 +539,7 @@ fn check_unpacked(tarball: &std::path::Path, tmp: &std::path::Path, j: &mut JobR
     if let Err((f, d)) = suite::unpack::verify_sums(tmp) {
         return fail(sc::CATALOG_MISMATCH, suite::Mismatch::new("SHA256SUMS", format!("{f}: {d}")).text());
     }
-    let manifest = match std::fs::read_to_string(tmp.join(deploy::manifest::MANIFEST_FILE)).map_err(|e| e.to_string()).and_then(|t| {
+    let manifest = match deploy::seed::read_top_file(tmp, deploy::manifest::MANIFEST_FILE).map_err(|e| e.to_string()).and_then(|t| {
         deploy::manifest::parse(&t).map_err(|e| format!("{}:{}: {}", e.line, e.column, e.message))
     }) {
         Ok(m) => m,

@@ -221,7 +221,7 @@ pub(crate) fn install_precheck(who: &super::routes::Who, app: &str, v: &J) -> Re
         row.and_then(|r| serde_json::from_value(r.manifest).ok())
     } else if let Some(folder) = s(v, "folder") {
         let folder = super::routes::resolve_folder(who, folder)?;
-        std::fs::read_to_string(folder.join(k2_core::deploy::manifest::MANIFEST_FILE))
+        k2_core::deploy::seed::read_top_file(&folder, k2_core::deploy::manifest::MANIFEST_FILE)
             .ok()
             .and_then(|t| k2_core::deploy::manifest::parse(&t).ok())
     } else {

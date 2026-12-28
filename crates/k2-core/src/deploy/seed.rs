@@ -99,24 +99,62 @@ fn is_exec(_meta: &fs::Metadata) -> bool {
     false
 }
 
-/// A symlink target stays inside the tree (lexically, from the link's
-/// own folder). Absolute targets never do.
-fn link_stays_inside(rel_link: &Path, target: &Path) -> bool {
-    if target.is_absolute() {
-        return false;
+/// What a refused link does, in every refusal of one.
+const LEAVES: &str = "points outside the Seed";
+/// For the App whose stored package has one: how it starts again.
+const CURE: &str = concat!(
+    ". An App never opens anything outside its own folder. Take the link out, or put what it leads to into the folder, and deploy again (",
+    crate::cli_name!(),
+    " app deploy <app> <folder>)"
+);
+
+/// Most links followed for one name: past it the system opens nothing either.
+const MAX_LINK_HOPS: usize = 40;
+
+/// Does the link at `rel_link` stay inside `root` wherever it leads? Its
+/// target is walked step by step, and a step that is a link itself is walked
+/// too, as the system would when it opens it. A name that isn't there counts
+/// as an ordinary one. An absolute target never stays inside.
+fn link_stays_inside(root: &Path, rel_link: &Path, target: &Path) -> bool {
+    enum Step {
+        Up,
+        Name(std::ffi::OsString),
     }
-    let mut depth: i64 = rel_link.parent().map(|p| p.components().count() as i64).unwrap_or(0);
-    for c in target.components() {
-        match c {
-            Component::ParentDir => {
-                depth -= 1;
-                if depth < 0 {
+    /// `t`'s steps, the first one last. `None`: absolute.
+    fn steps(t: &Path) -> Option<Vec<Step>> {
+        let mut v = Vec::new();
+        for c in t.components() {
+            match c {
+                Component::ParentDir => v.push(Step::Up),
+                Component::Normal(n) => v.push(Step::Name(n.to_os_string())),
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        v.reverse();
+        Some(v)
+    }
+    let mut at: PathBuf = rel_link.parent().map(Path::to_path_buf).unwrap_or_default();
+    let Some(mut todo) = steps(target) else { return false };
+    let mut hops = 1;
+    while let Some(step) = todo.pop() {
+        match step {
+            Step::Up => {
+                if !at.pop() {
                     return false;
                 }
             }
-            Component::Normal(_) => depth += 1,
-            Component::CurDir => {}
-            _ => return false,
+            Step::Name(n) => {
+                at.push(n);
+                let Ok(next) = fs::read_link(root.join(&at)) else { continue };
+                hops += 1;
+                if hops > MAX_LINK_HOPS {
+                    return true;
+                }
+                let Some(more) = steps(&next) else { return false };
+                at.pop();
+                todo.extend(more);
+            }
         }
     }
     true
@@ -159,8 +197,8 @@ pub fn hash_tree(root: &Path, exclude: &BTreeSet<String>) -> Result<TreeHash, Se
             h.update(format!("d {r}\n").as_bytes());
         } else if ft.is_symlink() {
             let t = fs::read_link(path).map_err(|e| SeedError::new(codes::SEED_INVALID, format!("readlink {r}: {e}")))?;
-            if !link_stays_inside(rel, &t) {
-                return Err(SeedError::new(codes::SEED_INVALID, format!("symlink {r} points outside the Seed ({})", t.display())));
+            if !link_stays_inside(root, rel, &t) {
+                return Err(SeedError::new(codes::SEED_INVALID, format!("symlink {r} {LEAVES} ({})", t.display())));
             }
             h.update(format!("l {r}\0{}\n", t.to_string_lossy()).as_bytes());
         } else if ft.is_file() {
@@ -264,8 +302,8 @@ fn copy_tree(src: &Path, dst: &Path, exclude: &BTreeSet<String>, ignore: Option<
             fs::create_dir_all(&to).map_err(err)?;
         } else if ft.is_symlink() {
             let t = fs::read_link(path).map_err(err)?;
-            if !link_stays_inside(rel, &t) {
-                return Err(SeedError::new(codes::SEED_INVALID, format!("symlink {} points outside the Seed", rel.display())));
+            if !link_stays_inside(src, rel, &t) {
+                return Err(SeedError::new(codes::SEED_INVALID, format!("symlink {} {LEAVES} ({})", rel.display(), t.display())));
             }
             #[cfg(unix)]
             std::os::unix::fs::symlink(&t, &to).map_err(err)?;
@@ -286,6 +324,19 @@ fn copy_tree(src: &Path, dst: &Path, exclude: &BTreeSet<String>, ignore: Option<
         }
         Ok(())
     })
+}
+
+/// The text of the file `name` at the top of `root`. A link may lead to
+/// another file in `root`, never out of it.
+pub fn read_top_file(root: &Path, name: &str) -> std::io::Result<String> {
+    let real_root = fs::canonicalize(root)?;
+    let real = fs::canonicalize(root.join(name))?;
+    if !real.starts_with(&real_root) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "it leads out of the folder"));
+    }
+    let mut text = String::new();
+    open_inside(&real, &real_root)?.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 /// Open `path` for reading only if it is a regular file (the last name is
@@ -539,7 +590,10 @@ pub fn verify(hash: &str) -> Result<TreeHash, SeedError> {
     if !p.is_dir() {
         return Err(SeedError::new(codes::SEED_NOT_FOUND, format!("Seed {hash} is not in the store")));
     }
-    let th = hash_tree(&p, &BTreeSet::new()).map_err(|e| SeedError::new(codes::SEED_CORRUPT, e.message))?;
+    let th = hash_tree(&p, &BTreeSet::new()).map_err(|e| {
+        let cure = if e.message.contains(LEAVES) { CURE } else { "" };
+        SeedError::new(codes::SEED_CORRUPT, format!("{}{cure}", e.message))
+    })?;
     if th.hash != hash {
         return Err(SeedError::new(
             codes::SEED_CORRUPT,
@@ -689,6 +743,49 @@ mod tests {
         assert!(!seed_path(&s.hash).exists());
     }
 
+    /// The links package managers make inside a project all stay allowed.
+    #[cfg(unix)]
+    #[test]
+    fn the_links_of_common_tools_stay_allowed() {
+        use std::os::unix::fs::symlink;
+        let home = TempHome::new();
+        let f = folder(home.path());
+        let link = |to: &str, at: &str| {
+            let at = f.join(at);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            symlink(to, at).unwrap();
+        };
+        // npm, bun: a package's program in node_modules/.bin.
+        write(&f.join("node_modules/tool/bin/cli.js"), "1");
+        link("../tool/bin/cli.js", "node_modules/.bin/tool");
+        // Workspaces: a package of the project itself.
+        write(&f.join("packages/ui/index.js"), "2");
+        write(&f.join("packages/ui/bin/ui.js"), "3");
+        link("../../packages/ui", "node_modules/@acme/ui");
+        link("../@acme/ui/bin/ui.js", "node_modules/.bin/ui");
+        // pnpm: every package a link into the project's own store, and links
+        // in there to its neighbours.
+        write(&f.join("node_modules/.pnpm/a@1.0.0/node_modules/a/index.js"), "4");
+        write(&f.join("node_modules/.pnpm/b@2.0.0/node_modules/b/index.js"), "5");
+        link(".pnpm/a@1.0.0/node_modules/a", "node_modules/a");
+        link("../../b@2.0.0/node_modules/b", "node_modules/.pnpm/a@1.0.0/node_modules/b");
+        link("../a@1.0.0/node_modules/a", "node_modules/.pnpm/node_modules/a");
+        // A link to a link that stays inside.
+        link("a", "node_modules/again");
+        link("node_modules/again/index.js", "entry.js");
+        let s = store_folder(&f, &build_excludes(&[])).expect("all of them");
+        verify(&s.hash).expect("and they start");
+        let kept = seed_path(&s.hash);
+        for (p, want) in [("node_modules/.bin/tool", "1"), ("node_modules/.bin/ui", "3"), ("entry.js", "4"), ("node_modules/.pnpm/a@1.0.0/node_modules/b/index.js", "5")] {
+            assert_eq!(fs::read_to_string(kept.join(p)).unwrap(), want, "{p}");
+        }
+        // One that leaves the folder is named, however it was made: linking a
+        // package from beside the project, or packing one part of a workspace.
+        link("../../shared", "node_modules/shared");
+        let e = store_folder(&f, &build_excludes(&[])).unwrap_err();
+        assert!(e.message.contains("symlink node_modules/shared points outside the Seed (../../shared)"), "{e}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlinks_must_stay_inside() {
@@ -809,9 +906,9 @@ mod tests {
 
     #[test]
     fn link_escape_rules() {
-        assert!(link_stays_inside(Path::new("a/b"), Path::new("c")));
-        assert!(link_stays_inside(Path::new("a/b"), Path::new("../c")));
-        assert!(!link_stays_inside(Path::new("a/b"), Path::new("../../c")));
-        assert!(!link_stays_inside(Path::new("b"), Path::new("/abs")));
+        assert!(link_stays_inside(Path::new("/nowhere"), Path::new("a/b"), Path::new("c")));
+        assert!(link_stays_inside(Path::new("/nowhere"), Path::new("a/b"), Path::new("../c")));
+        assert!(!link_stays_inside(Path::new("/nowhere"), Path::new("a/b"), Path::new("../../c")));
+        assert!(!link_stays_inside(Path::new("/nowhere"), Path::new("b"), Path::new("/abs")));
     }
 }
