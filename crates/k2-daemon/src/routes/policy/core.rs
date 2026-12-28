@@ -102,7 +102,10 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/agent-templates/save", Admin),
     get("/cli/agent-templates/show", Member),
     post("/cli/agent-templates/upgrade", Admin),
-    post("/cli/agent/complete", Member),
+    // An agent says it for itself, with its passport; a person who says it for
+    // one is an Admin. The same for `agent/reply`, `done`, `status`,
+    // `reserve` and `release`.
+    post("/cli/agent/complete", Admin),
     get("/cli/agent/conf", Member),
     // 0.45.5 app identity surface: an App pass (agent:handle /
     // agent:identity in the room) or the owner / a Connect login, the same
@@ -116,7 +119,7 @@ pub(super) const ROWS: &[Route] = &[
     // `k2 agent refresh` (0.46.8): a new pinned chat on the same harness. A
     // person at the Admin floor; an agent passport by its own switch, or a card.
     post("/cli/agent/refresh", Admin),
-    post("/cli/agent/reply", Member),
+    post("/cli/agent/reply", Admin),
     // Retire stops the agent's sessions, unwires it and archives its
     // folder: an Admin or Owner login, as sidecar and agent-instances
     // retire. Agent passports never reach it (not an agent verb; the
@@ -600,7 +603,7 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/domains/names/remove", Admin),
     post("/cli/domains/refresh", Admin),
     post("/cli/domains/remove", Admin),
-    post("/cli/done", Member),
+    post("/cli/done", Admin),
     // Email Notifications part 2, slice V: the confirm and stop links
     // (the token is the credential; a GET only renders, a POST acts).
     // The local mail server's delivery webhook (part 2, N6): loopback
@@ -1282,7 +1285,7 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/relations/delete", Member),
     get("/cli/relations/list", Member),
     get("/cli/relations/list-incoming", Member),
-    post("/cli/release", Member),
+    post("/cli/release", Admin),
     post("/cli/remote-instruct", Admin),
     post("/cli/remote-session/disable", Admin),
     post("/cli/remote-session/enable", Admin),
@@ -1291,7 +1294,7 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/remote-session/revoke", Admin),
     post("/cli/remote-session/shell/spawn", Member),
     get("/cli/remote-session/status", Admin),
-    post("/cli/reserve", Member),
+    post("/cli/reserve", Admin),
     both("/cli/respond", NoLogin),
     post("/cli/review-checklist/init", Member),
     get("/cli/review-checklist/read", Member),
@@ -1445,7 +1448,7 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/sources/try", Admin),
     post("/cli/sources/unmute", Admin),
     post("/cli/sources/unpin", Admin),
-    post("/cli/status", Member),
+    post("/cli/status", Admin),
     post("/cli/store/create", Member),
     post("/cli/store/drop", Member),
     get("/cli/store/get", Member),

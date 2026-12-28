@@ -1726,6 +1726,15 @@ mod tests {
         });
     }
 
+    /// What an agent says of itself has the Admin floor for people.
+    #[test]
+    fn what_an_agent_says_of_itself_has_the_admin_floor() {
+        for p in ["/cli/agent/complete", "/cli/agent/reply", "/cli/done", "/cli/status", "/cli/reserve", "/cli/release"] {
+            let row = lookup(p).unwrap_or_else(|| panic!("{p} has a row"));
+            assert_eq!((row.get, row.post), (None, Some(Floor::Admin)), "{p}");
+        }
+    }
+
     #[test]
     fn a_member_login_cannot_suspend_an_app_at_the_route_floor() {
         // 0.46.8: the owner, an Admin or the App's own agent suspend.
