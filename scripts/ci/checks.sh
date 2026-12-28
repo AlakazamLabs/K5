@@ -627,7 +627,7 @@ part_rust_test() {
 
     # k2-core targeted lib + ptyd_backend suite (replaces 5 serial calls).
     step "cargo nextest k2-core (ptyd, contract, zen, compute, apps, sew)"
-    cargo nextest run --profile ci -p k2-core --lib --test ptyd_backend -E 'binary(ptyd_backend) | (kind(lib) & (test(contract::) | test(zen::) | test(app_surface::) | test(compute::) | test(deploy::) | test(app_audit) | test(skin_link) | test(app_door) | test(app_grace::requests) | test(tool_hook::) | test(sew_revoke::) | test(skin::sew_tests) | test(connect_users::)))' ${shard_args[@]+"${shard_args[@]}"}
+    cargo nextest run --profile ci -p k2-core --lib --test ptyd_backend -E 'binary(ptyd_backend) | (kind(lib) & (test(contract::) | test(/^closed_places::/) | test(zen::) | test(app_surface::) | test(compute::) | test(deploy::) | test(app_audit) | test(skin_link) | test(app_door) | test(app_grace::requests) | test(tool_hook::) | test(sew_revoke::) | test(skin::sew_tests) | test(connect_users::)))' ${shard_args[@]+"${shard_args[@]}"}
 
     # k2-daemon targeted lib + 5 integration binaries (replaces 5 serial calls
     # without compiling any unrequested standalone test binaries).

@@ -1188,7 +1188,7 @@ pub enum ReadError {
 /// [`folders_inside`]. The last part is only a name here: [`write_out`]
 /// puts the bytes there. The daemon only ever WRITES the bytes — never
 /// executes or opens them.
-pub fn resolve_out_path(ws_root: &str, out: &str) -> Result<PathBuf, String> {
+fn resolve_out_path(ws_root: &str, out: &str) -> Result<PathBuf, String> {
     let out = out.trim();
     if out.is_empty() {
         return Err("empty 'out' path".to_string());
@@ -1210,8 +1210,21 @@ pub fn resolve_out_path(ws_root: &str, out: &str) -> Result<PathBuf, String> {
     let file_name = rel
         .file_name()
         .ok_or_else(|| format!("'out' has no file name: {out}"))?;
+    // The whole path before the first folder is made; each step again, with its links followed.
+    may_save(&root, &root.join(rel), out)?;
     let parent = folders_inside(&root, rel.parent().unwrap_or(Path::new("")), out)?;
-    Ok(parent.join(file_name))
+    let file = parent.join(file_name);
+    may_save(&root, &file, out)?;
+    Ok(file)
+}
+
+/// A login below Admin saves nothing in a place that is closed to it, nor in
+/// the workspace's own K2 folder or git's; asked before a folder is made.
+fn may_save(root: &Path, at: &Path, out: &str) -> Result<(), String> {
+    if k2_core::terminal::write_floor::acting().is_some() && k2_core::closed_places::closed_to_new(root, at) {
+        return Err(format!("you can't save there: {out}. Name another folder in the workspace"));
+    }
+    Ok(())
 }
 
 /// The folder `folders` names below `root` (resolved), walked one part at a
@@ -1226,6 +1239,7 @@ fn folders_inside(root: &Path, folders: &Path, out: &str) -> Result<PathBuf, Str
     for part in folders.components() {
         let Component::Normal(name) = part else { continue };
         let next = at.join(name);
+        may_save(root, &next, out)?;
         if std::fs::symlink_metadata(&next).is_err() {
             let rel = next
                 .strip_prefix(root)
@@ -1239,6 +1253,7 @@ fn folders_inside(root: &Path, folders: &Path, out: &str) -> Result<PathBuf, Str
         if !at.is_dir() {
             return Err(format!("'{out}' names a folder, but part of it is a file"));
         }
+        may_save(root, &at, out)?;
     }
     Ok(at)
 }
@@ -1314,12 +1329,26 @@ pub fn resolve_out_target(ws_root: &str, out: &str) -> Result<OutTarget, String>
     }
     let root = dunce::canonicalize(&Path::new(ws_root))
         .map_err(|e| format!("workspace root unavailable: {e}"))?;
-    Ok(OutTarget::Dir(folders_inside(&root, rel, out)?))
+    may_save(&root, &root.join(rel), out)?;
+    let dir = folders_inside(&root, rel, out)?;
+    may_save(&root, &dir, out)?;
+    Ok(OutTarget::Dir(dir))
+}
+
+/// The file for attachment `n` in `dir` (an [`OutTarget::Dir`]), by the name it
+/// came with ([`safe_attachment_filename`]).
+pub fn file_in(ws_root: &str, dir: &Path, raw: Option<&str>, n: usize) -> Result<PathBuf, String> {
+    let name = safe_attachment_filename(raw, n);
+    let root = dunce::canonicalize(Path::new(ws_root)).map_err(|e| format!("workspace root unavailable: {e}"))?;
+    let file = dir.join(&name);
+    may_save(&root, &file, &name)?;
+    Ok(file)
 }
 
 /// The file name the daemon writes inside a directory `--out`: the
 /// attachment's own name made safe. Path separators, control characters
-/// and characters Windows refuses become `_`; leading dots go (no
+/// and characters Windows refuses become `_`; what a Mac leaves out of a name
+/// goes ([`k2_core::paths::is_left_out`]), and so do leading dots (no
 /// hidden files, no `.` / `..`); long names are cut to 200 bytes. An
 /// empty result falls back to `attachment-<n>` (n is the 1-based index).
 pub fn safe_attachment_filename(raw: Option<&str>, n: usize) -> String {
@@ -1327,6 +1356,7 @@ pub fn safe_attachment_filename(raw: Option<&str>, n: usize) -> String {
     let Some(raw) = raw else { return fallback };
     let mapped: String = raw
         .chars()
+        .filter(|c| !k2_core::paths::is_left_out(*c))
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             c if c.is_control() => '_',
@@ -2268,6 +2298,23 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A login below Admin saves a mail's file where it may write.
+    #[test]
+    fn a_mails_file_is_saved_where_the_login_may_write() {
+        let home = k2_core::test_env::TempHome::new();
+        let ws = dunce::canonicalize(home.path()).expect("the user's home").join("work");
+        std::fs::create_dir_all(ws.join("calls")).expect("a folder");
+        let own = format!("{}/agent/a.m4a", k2_core::paths::WORKSPACE_DOT_DIR_NAMES[0]);
+        for (dir, may) in [("calls", true), (own.split('/').next().expect("its folder"), false)] {
+            let named = k2_core::terminal::write_floor::with_acting(Some("mo".to_string()), || file_in(&ws.to_string_lossy(), &ws.join(dir), Some("a.m4a"), 1).is_ok());
+            assert_eq!(named, may, "{dir}");
+        }
+        for (who, out, may) in [(Some("mo"), "calls/a.m4a", true), (Some("mo"), own.as_str(), false), (None, own.as_str(), true)] {
+            let saved = k2_core::terminal::write_floor::with_acting(who.map(str::to_string), || resolve_out_target(&ws.to_string_lossy(), out).is_ok());
+            assert_eq!(saved, may, "{who:?}: {out}");
+        }
+    }
+
     #[test]
     fn out_targets_tell_folders_from_files_and_stay_in_the_root() {
         let root = std::env::temp_dir().join(format!(
@@ -2332,6 +2379,7 @@ pub(crate) mod tests {
         assert_eq!(safe_attachment_filename(Some("../../etc/passwd"), 1), "_.._etc_passwd");
         assert_eq!(safe_attachment_filename(Some("a\\b/c.txt"), 1), "a_b_c.txt");
         assert_eq!(safe_attachment_filename(Some(".bashrc"), 1), "bashrc");
+        assert_eq!(safe_attachment_filename(Some("no\u{ad}tes\u{feff}.txt"), 1), "notes.txt");
         assert_eq!(safe_attachment_filename(Some("x\0y\n.pdf"), 1), "x_y_.pdf");
         for empty in [None, Some(""), Some("  "), Some(".."), Some("."), Some("/"), Some("../")] {
             assert_eq!(safe_attachment_filename(empty, 3), "attachment-3", "{empty:?}");

@@ -100,6 +100,11 @@ pub fn is_git_dir(segment: &str) -> bool {
     opens(segment, ".git", cfg!(windows))
 }
 
+/// Does a Mac's file system leave `c` out of a name?
+pub fn is_left_out(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
 /// Does some system open `segment` as `name` (plain lower-case ASCII)? In any
 /// case, with dots and spaces behind it (Windows), with letters in it that a
 /// Mac's file system leaves out of a name, and with the two letters it takes
@@ -107,10 +112,9 @@ pub fn is_git_dir(segment: &str) -> bool {
 /// (`.git::$INDEX_ALLOCATION`).
 fn opens(segment: &str, name: &str, windows: bool) -> bool {
     let segment = if windows { segment.split(':').next().unwrap_or(segment) } else { segment };
-    let left_out = |c: char| matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
     let plain: String = segment
         .chars()
-        .filter(|c| !left_out(*c))
+        .filter(|c| !is_left_out(*c))
         .map(|c| match c {
             '\u{212a}' => 'k',
             '\u{17f}' => 's',

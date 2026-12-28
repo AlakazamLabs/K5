@@ -994,7 +994,10 @@ fn attachments_with_backend(
     let (dest, daemon_named) = match target {
         messages::OutTarget::File(p) => (p, false),
         messages::OutTarget::Dir(dir) => {
-            let dest = dir.join(messages::safe_attachment_filename(meta.filename.as_deref(), n));
+            let dest = match messages::file_in(ws_root, &dir, meta.filename.as_deref(), n) {
+                Ok(dest) => dest,
+                Err(hint) => return error_response("400 Bad Request", "usage", &hint),
+            };
             if std::fs::symlink_metadata(&dest).is_ok() {
                 return exists_response(n, &dest);
             }
