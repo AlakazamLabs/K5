@@ -47,6 +47,8 @@ mod homes_sync_integration;
 mod keep_alive_power_status_integration;
 #[cfg(windows)]
 mod keep_alive_windows_integration;
+#[cfg(windows)]
+mod windows_cli_home_integration;
 mod keep_awake_routes_integration;
 #[cfg(unix)]
 mod kessel_term_sessions_integration;

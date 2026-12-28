@@ -136,6 +136,11 @@ fn the_shell_cli_finds_the_home_handed_over_and_by_itself() {
             std::fs::copy(copy, &script).unwrap();
             std::fs::write(&launcher, k2_client::win_cli::cmd_body(&script.display().to_string())).unwrap();
         }
+        // The smallest case: it asks the home rule and nothing else.
+        let mut c = Command::new(&launcher);
+        c.arg("--version");
+        let got = run_at_home(c, home, &[]);
+        assert!(got.0 == Some(0) && got.1.starts_with(&format!("{} ", k2_client::brand::CLI_NAME)), "{what}, k5.cmd --version: {got:?}");
         let mut c = Command::new(&launcher);
         c.args(words);
         wrote(&format!("{what}, k5.cmd"), run_at_home(c, home, &[]));

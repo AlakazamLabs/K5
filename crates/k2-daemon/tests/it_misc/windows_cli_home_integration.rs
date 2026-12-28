@@ -1,0 +1,115 @@
+//! Windows: the shell CLI in a home as a server really makes it. A real
+//! server's first start fills a throwaway user home; then `k5-cli.exe`
+//! handing a command over and the launcher (`k5.cmd`, which runs the script
+//! by itself) must both find that home and reach the server.
+//! Homes of other kinds: `k5-cli`'s `windows_git_bash`.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Ends the server and everything under it on every exit path.
+struct KillTree(Child);
+
+impl Drop for KillTree {
+    fn drop(&mut self) {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &self.0.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = self.0.wait();
+    }
+}
+
+fn ready(port: u16) -> bool {
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return false };
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let _ = write!(s, "GET /boot-status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    out.contains("\"ready\"")
+}
+
+/// `cmd` as this user would run it: the home in `USERPROFILE` alone, no
+/// setting of ours, and none of the machine's own application folders.
+fn at_home(mut cmd: Command, home: &Path) -> Command {
+    for (name, _) in std::env::vars_os() {
+        let n = name.to_string_lossy().to_ascii_uppercase();
+        if ["K2_", "K5_", "K2SO_"].iter().any(|p| n.starts_with(p)) || ["HOME", "HOMEDRIVE", "HOMEPATH"].contains(&n.as_str()) {
+            cmd.env_remove(&name);
+        }
+    }
+    cmd.env("USERPROFILE", home)
+        .env("LOCALAPPDATA", home.join("AppData").join("Local"))
+        .env("APPDATA", home.join("AppData").join("Roaming"))
+        .stdin(Stdio::null());
+    cmd
+}
+
+#[test]
+fn both_ways_find_the_home_a_first_start_makes() {
+    let cli = k2_core::test_env::workspace_bin("K2_TEST_K5_CLI", "k5-cli", "k5-cli");
+    // Not under %TEMP%: Git Bash calls that folder /tmp, so a home there has
+    // two names. A user's home never is.
+    let top: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("first-start-{}", uuid::Uuid::new_v4()));
+    let home = top.join("ana");
+    let k2 = k2_core::paths::home_in_use(&home);
+    let shim = top.join("agent-shim-empty");
+    std::fs::create_dir_all(home.join("AppData").join("Local")).unwrap();
+    std::fs::create_dir_all(home.join("AppData").join("Roaming")).unwrap();
+    std::fs::create_dir_all(&shim).unwrap();
+    let rt = k2_core::test_env::DaemonRuntime::new(&top);
+
+    let mut server = at_home(Command::new(env!("CARGO_BIN_EXE_k2-daemon")), &home);
+    server
+        .envs(rt.envs())
+        .env("K2_TEST_AGENT_SHIM_DIR", &shim)
+        .env("K2SO_WATCHDOG_DISABLED", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let server = KillTree(server.spawn().expect("start the server"));
+    let end = Instant::now() + Duration::from_secs(90);
+    while !std::fs::read_to_string(k2.join("heartbeat.port")).ok().and_then(|p| p.trim().parse().ok()).is_some_and(ready) {
+        assert!(Instant::now() < end, "the server never came up ready in {}", k2.display());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let mut made: Vec<String> = std::fs::read_dir(&k2).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    made.sort();
+    eprintln!("a first start made in {}: {made:?}", k2.display());
+
+    let run = |program: &Path, words: &[&str]| {
+        let mut c = Command::new(program);
+        c.args(words);
+        let out = at_home(c, &home).output().expect("it starts");
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    // Nobody is there to write to, and the server is what says so.
+    let write = ["terminal", "write", "nobody-here", "hi", "--why", "y"];
+    let the_server_said_no = |what: &str, got: (Option<i32>, String, String)| {
+        eprintln!("{what}: {got:?}");
+        assert_eq!(got.0, Some(1), "{what}: {got:?}");
+        assert!(got.2.starts_with("Error: "), "{what}: {got:?}");
+        for not in ["refused", "Cannot connect", "isn't set up yet"] {
+            assert!(!format!("{}{}", got.1, got.2).contains(not), "{what}: {got:?}");
+        }
+    };
+    the_server_said_no("k5-cli.exe", run(&cli, &write));
+
+    // The launcher as an install writes it, for the copy the binary carries.
+    let kept = k2.join("run").join("cli");
+    let copy = std::fs::read_dir(&kept).unwrap().next().expect("the script's copy").unwrap().path();
+    let (script, launcher) = (top.join("k2"), top.join("k5.cmd"));
+    std::fs::copy(copy, &script).unwrap();
+    std::fs::write(&launcher, k2_core::win_cli::cmd_body(&script.display().to_string())).unwrap();
+    let version = run(&launcher, &["--version"]);
+    assert!(version.0 == Some(0) && version.1.contains(env!("CARGO_PKG_VERSION")), "k5.cmd --version: {version:?}");
+    the_server_said_no("k5.cmd", run(&launcher, &write));
+
+    drop(server);
+    drop(rt);
+    let _ = std::fs::remove_dir_all(&top);
+}
