@@ -959,7 +959,18 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
         },
     };
     // A terminal by its address too (`agent/sidecar`), as `k5 read` names it.
-    let by_address = params.get("workspace").filter(|w| !w.is_empty()).and_then(|w| live_for_address(w)).map(|s| s.session_id.to_string());
+    // Nobody there: the read's own words ("no live session …", "unknown
+    // workspace …"); a remote-session grant is told nothing of names.
+    let grant = params.get("token").is_some_and(|t| k2_core::remote_sessions::is_grant_token(t));
+    let by_address = match params.get("workspace").filter(|w| managed.is_none() && !w.is_empty() && params.get("id").is_none_or(|i| i.is_empty())) {
+        None => None,
+        Some(w) => match resolve_screen(&HashMap::from([("workspace".to_string(), w.clone())])) {
+            Ok(Screen::V2(session)) => Some(session.session_id.to_string()),
+            Ok(Screen::Stream(..)) => None,
+            Err(_) if grant => None,
+            Err(refusal) => return refusal,
+        },
+    };
     let id_str = match managed.as_ref().map(|(.., id)| id.as_str()).or(params.get("id").filter(|s| !s.is_empty()).map(String::as_str)).or(by_address.as_deref()) {
         Some(s) => s,
         None => return CliResponse::bad_request("missing id param"),
