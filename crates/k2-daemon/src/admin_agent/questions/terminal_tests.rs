@@ -530,6 +530,31 @@ fn the_cli_in_its_own_session_types_and_writes_the_row() {
     assert_eq!(o.records().len(), 2);
 }
 
+/// An answer that did not go in says why, and the command doesn't end with
+/// 0: the agent asleep, no such agent, a person typing there. Bite: print
+/// the server's answer without looking at it.
+#[cfg(unix)]
+#[test]
+fn the_cli_says_when_nothing_went_in() {
+    let o = office();
+    let mut wrong = Vec::new();
+    let mut look = |what: &str, address: &str, says: &str| {
+        let (rc, out, err) = o.k5(&["terminal", "write", address, "--keys", "1", "--why", "it belongs to its task"]);
+        eprintln!("REFUSED {what}: rc={rc} out={out:?} err={err:?}");
+        if rc == 0 || !format!("{out}{err}").contains(says) {
+            wrong.push(format!("{what}: rc={rc} out={out:?} err={err:?}"));
+        }
+    };
+    look("asleep", &o.handle(), "no live session");
+    look("no such agent", "nobody-here", "nobody-here");
+    let t = o.bee(json!([yes_no()]));
+    t.shows("Do you want to proceed?");
+    crate::activity_store::note_person_wrote(&t.sid());
+    look("a person types", &o.handle(), "a person is typing there");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(t.keys(), "", "nothing went in");
+}
+
 /// Keys are kept as people name them, and a write whose keys didn't go in
 /// isn't "applied". Bite: record the raw bytes.
 #[test]
