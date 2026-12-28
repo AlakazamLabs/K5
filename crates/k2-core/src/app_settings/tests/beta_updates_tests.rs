@@ -45,7 +45,10 @@ fn client_settings_view_matches_load() {
         let full = load();
         let view = k2_client::app_settings_view::load();
         assert_eq!(view.keep_daemon_on_quit, full.keep_daemon_on_quit, "keepDaemonOnQuit for {raw:?}");
-        assert_eq!(view.airgap, full.airgap, "airgap for {raw:?}");
+        // The app takes the air gap for on where the file isn't settings, or has
+        // something there that is neither true nor false.
+        let unclear = [Some("not json"), Some(r#"{"airgap": {}, "betaUpdates": {}, "boardFilePreview": true}"#)].contains(&raw);
+        assert_eq!(view.airgap, full.airgap || unclear, "airgap for {raw:?}");
         assert_eq!(view.wake_scheduler.mode, full.wake_scheduler.mode, "wake mode for {raw:?}");
         assert_eq!(
             view.wake_scheduler.interval_minutes, full.wake_scheduler.interval_minutes,
