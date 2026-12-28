@@ -199,8 +199,13 @@ pub(crate) const PERSON_TYPES_MS: i64 = 5_000;
 
 /// Has a person typed into `session` in the last [`PERSON_TYPES_MS`]?
 pub(crate) fn person_types(session: &str) -> bool {
+    theirs_for(session) > 0
+}
+
+/// How long `session` is still a person's who typed there, in milliseconds.
+fn theirs_for(session: &str) -> i64 {
     let now = watch::now_ms();
-    crate::activity_store::client_typed_at(session).is_some_and(|at| now - at < PERSON_TYPES_MS)
+    crate::activity_store::client_typed_at(session).map_or(0, |at| (PERSON_TYPES_MS - (now - at)).clamp(0, PERSON_TYPES_MS))
 }
 
 /// The admin agent this request is from, as its door identified it.
@@ -213,8 +218,11 @@ pub(crate) fn identified_admin() -> Option<String> {
 /// nothing goes in.
 pub(crate) fn may_type_now(admin: &str, ws: &str, session: &crate::session_lookup::LiveSession) -> Result<(), (u16, &'static str, String)> {
     let sid = session.session_id().to_string();
-    if person_types(&sid) {
-        return Err((409, "person_typing", "a person is typing there, so nothing was sent: leave it to them".to_string()));
+    let theirs = theirs_for(&sid);
+    if theirs > 0 {
+        book::tell_again(admin, &sid);
+        let wait = (theirs + 999) / 1_000;
+        return Err((409, "person_typing", format!("a person typed there just now, so nothing was sent. If it still asks in {wait} seconds, it is yours: read it again then, and answer ({} tells you, too)", k2_core::brand::PRODUCT_NAME)));
     }
     let address = told::who(ws, &sid).address;
     if book::braked(admin, &address) {

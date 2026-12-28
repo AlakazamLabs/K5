@@ -63,6 +63,8 @@ pub(crate) trait World {
     /// The agent whose main chat or sidecar `session` is.
     fn workspace_of(&self, session: &str) -> Option<String>;
     fn may_answer(&self, admin: &str, workspace: &str) -> bool;
+    /// Did a person type there just now? They go first, and are not told on.
+    fn person_types(&self, session: &str) -> bool;
     /// What the session asks for, if only a person gives it.
     fn persons(&self, workspace: &str, session: &str) -> Option<&'static str>;
     /// Send the message about `who` (the sessions `sessions`); `then`: did
@@ -77,7 +79,7 @@ pub(crate) fn pass(world: &dyn World) -> bool {
     // Only the sessions it answers for; one it doesn't is never told of.
     let ours: Vec<(String, Option<i64>, String)> = waiting.iter().filter_map(|(s, at)| world.workspace_of(s).filter(|w| world.may_answer(&admin, w)).map(|w| (s.clone(), *at, w))).collect();
     let sessions: Vec<(String, Option<i64>)> = ours.iter().map(|(s, at, _)| (s.clone(), *at)).collect();
-    let new = book::not_told_yet(&admin, &sessions, now_ms());
+    let new = book::not_told_yet(&admin, &sessions, &|s| world.person_types(s), now_ms());
     let who: Vec<told::Who> = ours
         .iter()
         .filter_map(|(s, _, w)| {
@@ -123,6 +125,10 @@ impl World for Live {
 
     fn may_answer(&self, admin: &str, workspace: &str) -> bool {
         super::may_be_answered_by(admin, workspace)
+    }
+
+    fn person_types(&self, session: &str) -> bool {
+        super::person_types(session)
     }
 
     fn persons(&self, workspace: &str, session: &str) -> Option<&'static str> {

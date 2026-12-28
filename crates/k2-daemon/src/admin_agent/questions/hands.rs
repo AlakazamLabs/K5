@@ -191,6 +191,7 @@ impl Hand {
             return Ok(Enter::NotNeeded);
         }
         if now.question != self.before.question || now.front != self.before.front || super::person_types(&sid) || !k2_core::admin_agent::answers_questions(&self.me) {
+            super::book::tell_again(&self.me, &sid);
             return Err(Refusal::new(409, "typed_without_enter", "the text went in, but something changed there, so no Enter followed: read it again"));
         }
         self.not_a_persons(live, &rows, false).map(|()| Enter::Follows)

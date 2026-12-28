@@ -9,6 +9,8 @@ LOOKING AFTER OTHER AGENTS (your second switch is on)
   Tell it something: k2 msg <agent> "…"
   Read before you type, one answer at a time, and read again until the agent works on.
   If something else stands there by then, K2 types nothing: read it again.
+  A person who typed there just now goes first. If it still asks when they stopped, K2 tells
+  you again, and it's yours.
 
   A question: say yes to what belongs to its task. Don't pick "always" or another mode.
   A command that hangs, or an agent gone silent: --keys esc, then tell it what to do instead.

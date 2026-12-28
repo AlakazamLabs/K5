@@ -45,12 +45,13 @@ static TOLD: LazyLock<Mutex<HashMap<(String, String), Told>>> = LazyLock::new(De
 /// whose message didn't arrive and may be tried again: now on their way.
 /// And once more, one it was told of [`REMIND_MS`] ago that still stands.
 /// One that needs nobody any more is forgotten, so that its next question is
-/// told again.
-pub(crate) fn not_told_yet(admin: &str, waiting: &[(String, Option<i64>)], now: i64) -> Vec<Due> {
+/// told again. `not_now`: a person types there; it is told when they stopped.
+pub(crate) fn not_told_yet(admin: &str, waiting: &[(String, Option<i64>)], not_now: &dyn Fn(&str) -> bool, now: i64) -> Vec<Due> {
     let mut told = TOLD.lock();
     told.retain(|(a, s), _| a != admin || waiting.iter().any(|(w, _)| w == s));
     waiting
         .iter()
+        .filter(|(s, _)| !not_now(s))
         .filter_map(|(s, at)| {
             let key = (admin.to_string(), s.clone());
             let before = told.get(&key).copied().filter(|t| t.asked_at == *at);
@@ -77,6 +78,12 @@ pub(crate) fn delivered(admin: &str, sessions: &[Due], reached: bool, now: i64) 
             t.since = (reached && !due.again).then_some(now);
         }
     }
+}
+
+/// `admin`'s answer into `session` was held back for a person who typed there:
+/// when they stopped and the question still stands, it is told again.
+pub(crate) fn tell_again(admin: &str, session: &str) {
+    TOLD.lock().remove(&(admin.to_string(), session.to_string()));
 }
 
 /// Tests: forget who was told.

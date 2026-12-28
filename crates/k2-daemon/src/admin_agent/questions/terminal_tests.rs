@@ -485,6 +485,43 @@ fn a_person_who_typed_goes_first() {
     watch::clock::set(None);
 }
 
+/// A person gives a task and leaves; seconds later the agent asks. The admin
+/// agent hears of it when their time is over, not while they may still be
+/// there; one that a key of theirs held back is told again, as often as that
+/// happens, and in the end the question is answered. Bites: tell it at once;
+/// or don't tell it again.
+#[test]
+fn a_question_right_after_a_persons_task_is_not_left_standing() {
+    let o = office();
+    let t = o.bee(json!([yes_no()]));
+    t.shows("Do you want to proceed?");
+    let from = watch::now_ms();
+    let at = |ms: i64| watch::clock::set(Some(from + ms));
+    crate::activity_store::note_person_wrote(&t.sid());
+    at(2_000);
+    t.asks("rm -rf build", None);
+    assert!(o.watched().is_empty(), "they may still be there");
+    at(5_100);
+    let said = o.watched();
+    assert!(said.len() == 1 && said[0].contains("needs you"), "{said:?}");
+    for round in 1..=2 {
+        // They press a key before it answers.
+        at(round * 10_000);
+        crate::activity_store::note_person_wrote(&t.sid());
+        at(round * 10_000 + 1_500);
+        let (s, v) = o.write(&o.handle(), "1", false);
+        assert_eq!((s, code_of(&v)), (409, "person_typing"), "{v}");
+        assert!(v.to_string().contains("in 4 seconds"), "{v}");
+        assert!(o.watched().is_empty(), "their time isn't over");
+        at(round * 10_000 + 5_100);
+        assert_eq!(o.watched().len(), 1, "it still asks: told again");
+        assert!(o.watched().is_empty(), "once");
+    }
+    assert_eq!(o.write(&o.handle(), "1", false).0, 200);
+    assert_eq!(t.keys(), "31");
+    watch::clock::set(None);
+}
+
 /// Its own typing is no person's: two answers in a row both go in.
 #[test]
 fn its_own_typing_holds_nothing_back() {
@@ -577,7 +614,7 @@ fn the_cli_says_when_nothing_went_in() {
     t.shows("Do you want to proceed?");
     assert_eq!(o.read(&o.handle()).0, 200);
     crate::activity_store::note_person_wrote(&t.sid());
-    look("a person types", &o.handle(), "a person is typing there");
+    look("a person types", &o.handle(), "a person typed there just now");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert_eq!(t.keys(), "", "nothing went in");
 }
