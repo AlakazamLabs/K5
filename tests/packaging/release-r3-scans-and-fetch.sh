@@ -15,7 +15,7 @@ pass() { echo "  PASS: $1"; pass=$((pass + 1)); }
 fail() { echo "  FAIL: $1" >&2; [ -z "${2:-}" ] || printf '        %s\n' "$2" >&2; fail=$((fail + 1)); }
 
 for v in $(env | grep -E '^K2(SO)?_' | cut -d= -f1); do unset "$v"; done
-work="$(mktemp -d -t k2-r3-scans-fetch-test)"
+work="$(mktemp -d -t k2-r3-scans-fetch-test.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
 
 # ── 1 & 2: Memoized spctl --assess and tar -tvzf scans ─────────────────

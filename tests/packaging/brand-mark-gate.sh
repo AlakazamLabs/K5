@@ -22,6 +22,7 @@
 #    every unpinned release node with its root ceremony.
 # Never touches ~/.k2, the keychain, GitHub or a daemon. No skips.
 set -euo pipefail
+unset K2_BRAND_DIR   # a job sets the release's brand; this test names its own
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT

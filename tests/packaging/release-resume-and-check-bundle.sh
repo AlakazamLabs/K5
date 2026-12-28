@@ -12,7 +12,7 @@ pass() { echo "  PASS: $1"; pass=$((pass + 1)); }
 fail() { echo "  FAIL: $1" >&2; [ -z "${2:-}" ] || printf '        %s\n' "$2" >&2; fail=$((fail + 1)); }
 
 for v in $(env | grep -E '^K2(SO)?_' | cut -d= -f1); do unset "$v"; done
-tmp="$(mktemp -d -t k2-resume-567-test)"
+tmp="$(mktemp -d -t k2-resume-567-test.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "== Static wiring in scripts/release.sh =="

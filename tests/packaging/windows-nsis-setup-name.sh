@@ -22,7 +22,7 @@ pass() { echo "  PASS: $1"; pass=$((pass + 1)); }
 fail() { echo "  FAIL: $1" >&2; [ -z "${2:-}" ] || printf '        %s\n' "$2" >&2; fail=$((fail + 1)); }
 for v in $(env | grep -E '^K2(SO)?_' | cut -d= -f1); do unset "$v"; done
 command -v bun >/dev/null || { echo "FAIL: bun is needed (release-names.sh reads the brand with it)" >&2; exit 1; }
-work="$(mktemp -d -t k2-win-setup-name)"
+work="$(mktemp -d -t k2-win-setup-name.XXXXXX)"
 work="$(cd "$work" && pwd -P)"
 trap 'rm -rf "$work"' EXIT
 V=1.2.3

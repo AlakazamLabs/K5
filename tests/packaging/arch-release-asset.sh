@@ -4,6 +4,7 @@
 # Does not invoke gh. No skip-if-missing.
 
 set -euo pipefail
+unset K2_BRAND_DIR   # a job sets the release's brand; this test names its own
 
 # This test resolves the tree version itself. An inherited VERSION would
 # override tauri.conf.json inside k2_arch_resolve_version.

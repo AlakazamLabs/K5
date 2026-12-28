@@ -8,6 +8,7 @@
 # GitHub. No skips.
 
 set -euo pipefail
+unset K2_BRAND_DIR   # a job sets the release's brand; this test names its own
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"

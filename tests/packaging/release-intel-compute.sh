@@ -34,7 +34,7 @@ fail() { echo "  FAIL: $1" >&2; [ -z "${2:-}" ] || printf '        %s\n' "$2" >&
 
 for v in $(env | grep -E '^K2(SO)?_' | cut -d= -f1); do unset "$v"; done
 unset VITE_K2_SERVED_ZONES
-tmp="$(mktemp -d -t k2-intel-compute-test)"
+tmp="$(mktemp -d -t k2-intel-compute-test.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 
 # This Mac's .env values (fake, but shaped like the real ones). None of them

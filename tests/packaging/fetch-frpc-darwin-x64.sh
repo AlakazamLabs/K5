@@ -24,7 +24,7 @@ bad() { fail=$((fail + 1)); echo "  FAIL: $1"; [ -n "${2:-}" ] && printf '      
 
 command -v lipo >/dev/null 2>&1 || { echo "FAIL: this test needs lipo (a Mac)"; exit 1; }
 
-work="$(mktemp -d -t k2-fetch-frpc)"
+work="$(mktemp -d -t k2-fetch-frpc.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tree/scripts" "$work/tree/src-tauri"
 cp "$ROOT/scripts/fetch-frpc.sh" "$work/tree/scripts/"

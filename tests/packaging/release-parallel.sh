@@ -43,7 +43,7 @@ fi
 
 for v in $(env | grep -E '^K2(SO)?_' | cut -d= -f1); do unset "$v"; done
 REAL_GIT="$(command -v git)"
-work="$(mktemp -d -t k2-release-parallel-test)"
+work="$(mktemp -d -t k2-release-parallel-test.XXXXXX)"
 work="$(cd "$work" && pwd -P)"
 V=0.46.96
 trap 'rm -rf "$work" "/tmp/K2_${V}.zip" "/tmp/k2-node-macos-aarch64_${V}.zip"' EXIT

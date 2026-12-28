@@ -26,7 +26,7 @@ ok() { pass=$((pass + 1)); echo "  PASS: $1"; }
 bad() { fail=$((fail + 1)); echo "  FAIL: $1"; [ -n "${2:-}" ] && printf '        %s\n' "$2"; }
 command -v cc >/dev/null 2>&1 && command -v lipo >/dev/null 2>&1 || { echo "FAIL: needs cc and lipo (a Mac with Xcode)"; exit 1; }
 
-work="$(mktemp -d -t k2-mac-app-arch)"
+work="$(mktemp -d -t k2-mac-app-arch.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
 printf 'int main(void){return 0;}\n' > "$work/p.c"
 cc -arch arm64 -mmacosx-version-min=11.0 -o "$work/arm" "$work/p.c" || { echo "FAIL: cc arm64"; exit 1; }
