@@ -6,7 +6,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -65,20 +65,31 @@ fn at_home(mut cmd: Command, home: &Path) -> Command {
 #[test]
 fn both_ways_find_the_home_a_first_start_makes() {
     let cli = k2_core::test_env::workspace_bin("K2_TEST_K5_CLI", "k5-cli", "k5-cli");
-    // Not under %TEMP%: Git Bash calls that folder /tmp, so a home there has
-    // two names. A user's home never is.
-    let top: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("first-start-{}", uuid::Uuid::new_v4()));
-    let home = top.join("ana");
-    let k2 = k2_core::paths::home_in_use(&home);
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let top = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("first-start-{}", &id[..8]));
+    std::fs::create_dir_all(&top).unwrap();
+    for (n, (what, home)) in crate::first_start_homes::homes(&top).into_iter().enumerate() {
+        let own = top.join(n.to_string());
+        std::fs::create_dir_all(&own).unwrap();
+        eprintln!("== {what}: {}", home.display());
+        first_start(&cli, &home, &own);
+    }
+    let _ = std::fs::remove_dir_all(&top);
+}
+
+/// A server's first start in `home`, then both ways to it. `top` holds what
+/// isn't the home's: its temp folder, its log, the launcher.
+fn first_start(cli: &Path, home: &Path, top: &Path) {
+    let k2 = k2_core::paths::home_in_use(home);
     let shim = top.join("agent-shim-empty");
     std::fs::create_dir_all(home.join("AppData").join("Local")).unwrap();
     std::fs::create_dir_all(home.join("AppData").join("Roaming")).unwrap();
     std::fs::create_dir_all(&shim).unwrap();
-    let rt = k2_core::test_env::DaemonRuntime::new(&top);
+    let rt = k2_core::test_env::DaemonRuntime::new(top);
 
     let log = top.join("server.log");
     let said = std::fs::File::create(&log).unwrap();
-    let mut server = at_home(Command::new(env!("CARGO_BIN_EXE_k2-daemon")), &home);
+    let mut server = at_home(Command::new(env!("CARGO_BIN_EXE_k2-daemon")), home);
     server
         .envs(rt.envs())
         .env("K2_TEST_AGENT_SHIM_DIR", &shim)
@@ -111,7 +122,7 @@ fn both_ways_find_the_home_a_first_start_makes() {
     let run = |program: &Path, words: &[&str]| {
         let mut c = Command::new(program);
         c.args(words);
-        let out = at_home(c, &home).output().expect("it starts");
+        let out = at_home(c, home).output().expect("it starts");
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         (out.status.code(), text(&out.stdout), text(&out.stderr))
     };
@@ -125,7 +136,7 @@ fn both_ways_find_the_home_a_first_start_makes() {
             assert!(!format!("{}{}", got.1, got.2).contains(not), "{what}: {got:?}");
         }
     };
-    the_server_said_no("k5-cli.exe", run(&cli, &write));
+    the_server_said_no("k5-cli.exe", run(cli, &write));
 
     // The launcher as an install writes it, for the copy the binary carries.
     let kept = k2.join("run").join("cli");
@@ -139,5 +150,4 @@ fn both_ways_find_the_home_a_first_start_makes() {
 
     drop(server);
     drop(rt);
-    let _ = std::fs::remove_dir_all(&top);
 }

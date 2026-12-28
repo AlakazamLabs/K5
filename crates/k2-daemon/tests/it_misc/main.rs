@@ -41,6 +41,7 @@ mod heartbeat_reminders_integration;
 mod heartbeat_when_integration;
 mod embed_scheme;
 mod helper_records;
+mod first_start_homes;
 #[cfg(unix)]
 mod homes_sync_cell_integration;
 mod homes_sync_integration;
