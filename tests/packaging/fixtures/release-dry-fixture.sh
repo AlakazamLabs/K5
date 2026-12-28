@@ -317,6 +317,10 @@ EOF
 cat > scripts/lib/sign-approve.sh <<'EOF'
 k2sa_open_session() { echo "k2sa_open_session $*" >> "$T_LOG/forbidden.log"; return 1; }
 k2sa_ensure_session_ttl() { echo "k2sa_ensure_session_ttl $*" >> "$T_LOG/forbidden.log"; return 1; }
+k2sa_settings_check() { return 0; }
+k2sa_min_ttl_warn() { return 0; }
+# A rehearsal keeps no Linux build of an earlier run, so it never asks.
+k2sa_session_approved_epoch() { echo "k2sa_session_approved_epoch" >> "$T_LOG/forbidden.log"; return 1; }
 # Reads a field of k2sign status's JSON (release.sh Step 1.55 asks it for
 # ac_enabled), as the real scripts/lib/sign-approve.sh does.
 k2sa_status_field() {
@@ -441,6 +445,7 @@ k2cr_arm_on() { return 1; }
 k2cr_arm_node() { return 0; }
 k2cr_arm_verify_node() { return 0; }
 k2cr_check_arm_nodes() { return 0; }
+k2cr_reuse_commit() { echo "k2cr_reuse_commit $*" >> "$T_LOG/forbidden.log"; return 1; }
 k2cr_init() {
     K2CR_TREE="$(git rev-parse "$2^{tree}")" K2CR_STATE="$3" K2CR_FILES="$4"
     mkdir -p "$3" && printf 'L1\tjob-l1\nV1\tjob-v1\nL3\tjob-l3\n' > "$3/jobs.tsv"

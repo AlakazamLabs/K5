@@ -116,5 +116,23 @@ for a in ("$K2RN_APP_TARBALL", "k2-daemon-macos-aarch64", "k2-daemon-linux-x86_6
     assert a in names, a
 PY
 then echo "  ok: asked once, at Step 1.55, for every file, Windows' with it"; n=$((n + 1)); else bad=1; fi
+# The rehearsal tests (Mac only) put stand-ins in sign-approve.sh's and
+# compute-release.sh's place: each function release.sh calls there must be in them,
+# or the whole rehearsal ends with "command not found" where nobody looks.
+if python3 -I - "$ROOT" <<'PY'
+import re, sys
+root = sys.argv[1] + "/"
+rel = "\n".join(l for l in open(root + "scripts/release.sh").read().split("\n") if not l.lstrip().startswith("#"))
+fx = open(root + "tests/packaging/fixtures/release-dry-fixture.sh").read()
+for lib in ("sign-approve.sh", "compute-release.sh"):
+    real = set(re.findall(r"^(\w+)\(\) \{", open(root + "scripts/lib/" + lib).read(), re.M))
+    stand = fx[fx.index("cat > scripts/lib/%s <<'EOF'\n" % lib):]
+    stand = set(re.findall(r"^(\w+)\(\)", stand[:stand.index("\nEOF\n")], re.M))
+    called = {f for f in real if re.search(r"(?<![\w-])%s(?![\w-])" % f, rel)}
+    # A rehearsal never gets to these (its stand-in signer takes every build).
+    missing = sorted(called - stand - {"k2cr_pins_report"})
+    assert not missing, "%s's stand-in lacks %s" % (lib, ", ".join(missing))
+PY
+then echo "  ok: the rehearsal's stand-ins know every function release.sh calls"; n=$((n + 1)); else bad=1; fi
 echo "release-approval-time: $n ok"
 exit "$bad"
