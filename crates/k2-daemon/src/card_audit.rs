@@ -420,6 +420,11 @@ pub(crate) fn shown_of_doc(doc: &OverlayDoc) -> Option<String> {
 /// A permission card's shown hash: the stored requests on it, in order
 /// (one for a single card, every item for a batch).
 fn shown_permission_card(doc: &OverlayDoc) -> Option<String> {
+    // A shared card's is for the items this copy lists.
+    let batch = doc.choice.as_ref().and_then(|c| c.action.as_ref()).filter(|a| a.id == k2_core::permission::CARD_ACTION_BATCH);
+    if let Some(view) = batch.and_then(|a| a.view.clone()).and_then(|v| serde_json::from_value::<k2_core::permission::card::BatchView>(v).ok()) {
+        return shown_batch(&doc.id, view.items.iter().map(|i| i.request_id.as_str())).ok().flatten();
+    }
     let reqs = crate::permission::store::for_card_any(&doc.id).ok()?;
     shown_permission_reqs(&reqs)
 }

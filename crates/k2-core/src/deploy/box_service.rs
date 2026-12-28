@@ -364,6 +364,20 @@ pub struct Ask<'a> {
 /// (None when nothing new was asked for) and the names already allowed.
 /// `Err` for a conflict ([`conflict`]).
 pub fn request(conn: &Connection, app: &str, wants: &[Want], ask: &Ask<'_>, now: i64) -> Result<(Option<reqs::AppRequest>, Vec<String>), String> {
+    // The request and the list's rows together, or neither.
+    reqs::in_one_step(conn, || request_inner(conn, app, wants, ask, now).map_err(StepError)).map_err(|e| e.0)
+}
+
+/// A refusal's words, or the database's.
+struct StepError(String);
+
+impl From<rusqlite::Error> for StepError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self(e.to_string())
+    }
+}
+
+fn request_inner(conn: &Connection, app: &str, wants: &[Want], ask: &Ask<'_>, now: i64) -> Result<(Option<reqs::AppRequest>, Vec<String>), String> {
     let mut new: Vec<Want> = Vec::new();
     let mut allowed: Vec<String> = Vec::new();
     for w in wants {
@@ -383,10 +397,13 @@ pub fn request(conn: &Connection, app: &str, wants: &[Want], ask: &Ask<'_>, now:
         return Err(format!("an App holds at most {MAX_PER_APP} box services (allowed + pending); revoke one first"));
     }
     if new.is_empty() {
-        // Already pending (or allowed): point at the open request, if any.
-        let open = reqs::pending_of_kind(conn, app, KIND_BOX_SERVICE).map_err(|e| e.to_string())?;
-        let pending_named = wants.iter().any(|w| !allowed.contains(&w.name));
-        return Ok((open.filter(|_| pending_named), allowed));
+        // Already pending (or allowed): point at the caller's own request.
+        // Somebody else's is not the caller's to have, or to approve.
+        let Some(waits) = wants.iter().find(|w| !allowed.contains(&w.name)) else { return Ok((None, allowed)) };
+        return match reqs::pending_by(conn, app, KIND_BOX_SERVICE, ask.by, now).map_err(|e| e.to_string())? {
+            Some(own) => Ok((Some(own), allowed)),
+            None => Err(format!("{} waits for the owner already: somebody else asked for it", waits.name)),
+        };
     }
     let open = reqs::pending_by(conn, app, KIND_BOX_SERVICE, ask.by, now).map_err(|e| e.to_string())?;
     let w = match open {
@@ -670,6 +687,20 @@ mod tests {
         assert_eq!(allowed_host_ports(&c, "hearth").unwrap(), vec![8470]);
         assert!(revoke(&c, "hearth", "sew-signal").unwrap().is_none());
         assert!(allowed_host_ports(&c, "other").unwrap().is_empty());
+    }
+
+    /// A new request and its rows are one step: a row that can't be written
+    /// leaves the request before it as it was.
+    #[test]
+    fn a_failed_row_leaves_the_request_before_it_open() {
+        let c = conn();
+        let (first, _) = request(&c, "hearth", &[want("sew-api", 8470, 8470)], &ask("agent:x"), 1).unwrap();
+        c.execute_batch("CREATE TRIGGER no_rows BEFORE INSERT ON app_box_services BEGIN SELECT RAISE(ABORT, 'full'); END").unwrap();
+        request(&c, "hearth", &[want("sew-signal", 7880, 7880)], &ask("agent:x"), 2).unwrap_err();
+        let first = first.unwrap();
+        assert_eq!(reqs::get(&c, &first.id).unwrap().unwrap(), first);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM app_widenings", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(get(&c, "hearth", "sew-api").unwrap().unwrap().request_id.as_deref(), Some(first.id.as_str()));
     }
 
     #[test]

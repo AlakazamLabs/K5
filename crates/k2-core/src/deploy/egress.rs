@@ -543,6 +543,20 @@ pub struct Ask<'a> {
 /// request (None when nothing new was asked for) and the specs that were
 /// already allowed.
 pub fn request_hosts(conn: &Connection, app: &str, specs: &[HostSpec], ask: &Ask<'_>, now: i64) -> Result<(Option<Widening>, Vec<HostSpec>), String> {
+    // The request and the list's rows together, or neither.
+    reqs::in_one_step(conn, || request_hosts_inner(conn, app, specs, ask, now).map_err(StepError)).map_err(|e| e.0)
+}
+
+/// A refusal's words, or the database's.
+struct StepError(String);
+
+impl From<rusqlite::Error> for StepError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self(e.to_string())
+    }
+}
+
+fn request_hosts_inner(conn: &Connection, app: &str, specs: &[HostSpec], ask: &Ask<'_>, now: i64) -> Result<(Option<Widening>, Vec<HostSpec>), String> {
     let Ask { source, reason, deployment_id, by, workspace, session } = *ask;
     let allowed = already_allowed(conn, app, specs).map_err(|e| e.to_string())?;
     let want: Vec<HostSpec> = specs.iter().filter(|s| !allowed.contains(s)).cloned().collect();

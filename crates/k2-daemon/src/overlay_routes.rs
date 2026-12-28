@@ -3737,11 +3737,13 @@ fn answer_permission_card(
         crate::permission::expiry::on_cards_expired(&[cb]);
         return error_json("409 Conflict", "card_not_pending", "this card expired");
     }
+    let who = crate::permission::present::answerer_for(session_author);
     match overlay::get_thread_doc(&resolved.conversation_id, card_id) {
         Ok(Some(d)) if d.is_pending_choice() => {}
         Ok(Some(_)) => {
-            // A card drawn before its request was replaced says so, on every client.
-            if let Some(words) = crate::permission::answer::replaced_words(card_id) {
+            // A card drawn before its request was replaced says so, on every
+            // client of a person who may answer it.
+            if let Some(words) = crate::permission::answer::replaced_words(card_id, &who) {
                 return error_json("409 Conflict", "card_not_pending", words);
             }
             return card_error(overlay::CardError::refused(overlay::CARD_NOT_PENDING));
@@ -3749,7 +3751,6 @@ fn answer_permission_card(
         Ok(None) => return not_found(format!("card not found: {card_id}")),
         Err(e) => return card_error(overlay::CardError::Store(e)),
     }
-    let who = crate::permission::present::answerer_for(session_author);
     let by = card_actor_author(params, session_author);
     let card = crate::permission::answer::CardRef { conversation_id: &resolved.conversation_id, card_id };
     let r = crate::permission::answer::answer(params, card, &action, &who, by);

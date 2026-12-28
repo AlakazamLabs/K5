@@ -75,6 +75,28 @@ const DAEMON_ACTOR: &str = "k2";
 /// answer's `card` value: `{card, request, addr, routedTo}`, the same with
 /// `waiting` when one waits already, or `{card: null}` (no Thread: Settings
 /// → App Approvals still lists it).
+/// Did a request that `r` took the place of have a card, just closed for `r`?
+pub(crate) fn took_a_cards_place(r: &reqs::AppRequest) -> bool {
+    replaced(r).iter().any(|o| {
+        store::get_by_display_id(&o.id).ok().flatten().is_some_and(|q| q.card_id.is_some() && q.state == RequestState::Cancelled)
+    })
+}
+
+fn replaced(r: &reqs::AppRequest) -> Vec<reqs::AppRequest> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    reqs::replaced_by(&conn, &r.id).unwrap_or_default()
+}
+
+/// A card that takes another's place tells its people again. Past twice the
+/// asks an agent has in an hour no more of them go up: the request waits in
+/// App Approvals.
+pub(crate) fn too_many_replaced(ws: &str, r: &reqs::AppRequest) -> bool {
+    let hour = k2_core::overlay::now_secs() - 3600;
+    !replaced(r).is_empty()
+        && store::count_asks_since(ws, hour).map_or(true, |n| n >= 2 * k2_core::permission::request::limits::ASKS_PER_WORKSPACE_PER_HOUR)
+}
+
 pub(crate) fn present_for(r: &reqs::AppRequest) -> J {
     let Some(ws) = r.requester_workspace.as_deref() else { return json!({ "card": null }) };
     let mut params = Map::new();
@@ -154,10 +176,13 @@ pub(crate) fn present_for(r: &reqs::AppRequest) -> J {
     let (prompt, options) = present::prompt_and_options(std::slice::from_ref(&req), false);
     let opts: Vec<&str> = options.iter().map(String::as_str).collect();
     let card_action = present::card_action(std::slice::from_ref(&req), false, present::single_dedupe(&req));
+    let hosts = k2_core::deploy::egress::summary_for_hosts(&r.app_label, &r.hosts());
     // A copy-host request's summary is a count (the agent's notes repeat
     // it); the owner's card names who, from the request's first line.
     let detail = match r.body.get("route").and_then(J::as_str) {
         Some(super::agent_grants::COPY_HOST_APPLY) => r.diff.pointer("/lines/0").and_then(J::as_str).unwrap_or(&r.summary),
+        // Every host by name, also for a request filed by an older version.
+        _ if r.kind == reqs::KIND_EGRESS => hosts.as_str(),
         _ => r.summary.as_str(),
     };
     let stop = if detail.contains(k2_core::deploy::box_service::CHAT_REACH_AUDIO) { "." } else { "" };

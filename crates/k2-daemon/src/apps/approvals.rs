@@ -184,6 +184,10 @@ pub(crate) fn held_note(who: &Who, r: &reqs::AppRequest) -> J {
         r.id
     );
     let card = match who {
+        Who::Agent { project_id, .. } if super::held_cards::too_many_replaced(project_id, r) => json!({
+            "raised": false,
+            "where": format!("no new card went up: this agent changed what it asks for too often in the last hour; the request waits in {approvals}"),
+        }),
         Who::Agent { project_id, session_id } => {
             let assigned = super::held_cards::assigned();
             // Cards on for this agent: its own Beta ask is the card (the ask
@@ -204,11 +208,11 @@ pub(crate) fn held_note(who: &Who, r: &reqs::AppRequest) -> J {
                 let st = v.get("status").and_then(J::as_str).unwrap_or("");
                 if status == 200 && (st == "pending" || st == "already_pending") {
                     (true, st == "pending", None)
-                } else if status == 429 && db(|c| reqs::replaced_by(c, &r.id)).is_ok_and(|old| !old.is_empty()) {
-                    // Its card stood before the request asked for more: the
-                    // ask limits don't take it away.
+                } else if status == 429 && super::held_cards::took_a_cards_place(r) {
+                    // A card stood for the request before it: the ask limits
+                    // don't leave the new one with none.
                     let p = super::held_cards::present_for(r);
-                    (p["card"].is_string(), p["card"].is_string(), None)
+                    (p["card"].is_string(), p["card"].is_string() && p["waiting"] != true, None)
                 } else {
                     let e = &v["error"];
                     let code = e.get("code").and_then(J::as_str).unwrap_or(st).to_string();

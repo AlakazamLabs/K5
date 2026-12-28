@@ -421,6 +421,18 @@ pub fn replace_grown(conn: &Connection, old: &AppRequest, diff: Value, summary: 
     done
 }
 
+/// Run `f` as one step: all of what it writes, or none. It may stand inside
+/// another transaction.
+pub fn in_one_step<T, E>(conn: &Connection, f: impl FnOnce() -> Result<T, E>) -> Result<T, E>
+where
+    E: From<rusqlite::Error>,
+{
+    conn.execute_batch("SAVEPOINT held_ask")?;
+    let done = f();
+    conn.execute_batch(if done.is_ok() { "RELEASE held_ask" } else { "ROLLBACK TO held_ask; RELEASE held_ask" })?;
+    done
+}
+
 /// The requests `id` took the place of ([`replace_grown`]), newest first.
 pub fn replaced_by(conn: &Connection, id: &str) -> rusqlite::Result<Vec<AppRequest>> {
     let mut st = conn.prepare(&format!(
