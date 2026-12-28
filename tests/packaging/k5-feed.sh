@@ -23,6 +23,7 @@ ok() { echo "  PASS: $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL: $1" >&2; fail=$((fail + 1)); }
 show() { printf '%s\n' "$1" | sed 's/^/      | /' >&2; }
 
+unset K2_BRAND_DIR   # a job sets the release's brand; this test names its own
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/k5-feed-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 FAKE="$WORK/github"; WEB="$WORK/web"; STUBS="$WORK/stubs"; LOG="$WORK/calls.log"; R="$WORK/repo"
