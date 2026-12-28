@@ -618,6 +618,9 @@ pub fn status_upgrade_json(upgrade_busy: bool) -> serde_json::Value {
             p["manualSteps"] = serde_json::json!(interrupted_steps(&p));
         }
     }
+    if let Some(steps) = p.get_mut("manualSteps") {
+        steps_as_today(steps);
+    }
     p
 }
 
@@ -829,6 +832,35 @@ pub fn health_check(ops: &dyn SystemOps, probe: &dyn UpgradeProbe) -> Result<Str
     ))
 }
 
+/// Put a version's binary back by hand, as one command: nothing is unpacked
+/// before its sha256 was right, and the download lies in a new folder that is
+/// only the caller's.
+fn reinstall_step(url: &str, sha256: &str) -> String {
+    let tgz = "$dl/stalwart.tar.gz";
+    format!(
+        "dl=\"$(mktemp -d)\" && [ -n \"$dl\" ] && [ -d \"$dl\" ] && [ ! -L \"$dl\" ] && [ -O \"$dl\" ] \
+         && curl -fsSLo \"{tgz}\" {url} && echo \"{sha256}  {tgz}\" | sha256sum -c - \
+         && sudo tar --no-same-owner -xzf \"{tgz}\" -C /usr/local/bin stalwart \
+         && sudo chown root:root {STALWART_BIN} && sudo chmod 0755 {STALWART_BIN} && rm -rf \"$dl\""
+    )
+}
+
+/// The steps an older version kept with its run, in today's form: its
+/// download, check and unpacking were three commands.
+fn steps_as_today(steps: &mut serde_json::Value) {
+    let Some(list) = steps.as_array_mut() else { return };
+    let text = |i: usize, list: &[serde_json::Value]| list.get(i).and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let Some(i) = list.iter().position(|s| s.as_str().is_some_and(|s| s.starts_with("curl -fsSLo "))) else { return };
+    let (get, check, unpack) = (text(i, list), text(i + 1, list), text(i + 2, list));
+    let sha = check.strip_prefix("echo '").and_then(|c| c.split(' ').next()).unwrap_or("");
+    let url = get.rsplit(' ').next().unwrap_or("");
+    let known = url.starts_with("https://github.com/") && sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && unpack.starts_with("sudo tar ");
+    if known {
+        let today = serde_json::json!(reinstall_step(url, sha));
+        list.splice(i..i + 3, [today]);
+    }
+}
+
 /// Manual repair when the automatic rollback failed (arch-specific sha).
 /// `previous` = the rollback version and its tarball (the version the
 /// box had before the upgrade).
@@ -847,16 +879,7 @@ pub fn manual_steps(previous: Option<(&str, &StalwartArtifact)>, was_running: bo
         ),
     ];
     if let Some((version, p)) = previous {
-        let tgz = format!("/tmp/stalwart-{version}.tar.gz");
-        steps.push(format!(
-            "curl -fsSLo {tgz} {}",
-            tarball_url_for(version, p.triple)
-        ));
-        steps.push(format!("echo '{}  {tgz}' | sha256sum -c -", p.sha256));
-        steps.push(format!(
-            "sudo tar --no-same-owner -xzf {tgz} -C /usr/local/bin stalwart && sudo chown \
-             root:root {STALWART_BIN} && sudo chmod 0755 {STALWART_BIN}"
-        ));
+        steps.push(reinstall_step(&tarball_url_for(version, p.triple), p.sha256));
     }
     if was_running {
         steps.push(format!(
@@ -2869,11 +2892,41 @@ mod tests {
         assert!(!joined.contains("sudo systemctl"), "{joined}");
         // The interrupted run's rollback tarball is the run's `from` (for
         // the arch this test runs on).
-        assert!(joined.contains("/tmp/stalwart-0.16.10.tar.gz"), "{joined}");
+        assert!(joined.contains("dl=\"$(mktemp -d)\""), "{joined}");
         let real = supervisor::upgrade_from_artifact("0.16.10", std::env::consts::ARCH)
             .expect("test hosts are x86_64 or aarch64");
         assert!(joined.contains(real.sha256), "{joined}");
         assert!(joined.contains("/releases/download/v0.16.10/"), "{joined}");
+    }
+
+    /// The printed command as a shell runs it: unpacked and put in place only
+    /// when the checksum is right, and nothing of the download stays.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_printed_reinstall_unpacks_only_what_was_checked() {
+        let dir = k2_vault::fsutil::TestDir::new("mail-steps");
+        let at = |n: &str| dir.path().join(n);
+        std::fs::create_dir(at("tmp")).expect("tmp");
+        std::fs::create_dir(at("bin")).expect("bin");
+        k2_core::test_env::write_executable(&at("bin/curl"), "#!/bin/sh\ncp \"$SERVED\" \"$2\"\n");
+        k2_core::test_env::write_executable(&at("bin/sudo"), "#!/bin/sh\necho \"$1\" >> \"$SAID\"\n[ \"$1\" != tar ] || cp \"$4\" \"$SAID.tgz\"\n");
+        let step = manual_steps(Some((STALWART_OLDER_VERSION, fake_art(PREV_TGZ))), true).into_iter().find(|s| s.contains("curl ")).expect("the step");
+        let path = format!("{}:{}", at("bin").display(), std::env::var("PATH").expect("PATH"));
+        for (served, ok) in [(b"another file".as_slice(), false), (PREV_TGZ, true)] {
+            std::fs::write(at("served"), served).expect("served");
+            let out = k2_core::bg_proc::command("bash")
+                .args(["-c", &step])
+                .env("PATH", &path)
+                .env("TMPDIR", at("tmp"))
+                .env("SERVED", at("served"))
+                .env("SAID", at("said"))
+                .output()
+                .expect("bash");
+            assert_eq!(out.status.success(), ok, "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(std::fs::read_to_string(at("said")).ok().as_deref(), ok.then_some("tar\nchown\nchmod\n"));
+        }
+        assert_eq!(std::fs::read(at("said.tgz")).expect("what was unpacked"), PREV_TGZ);
+        assert_eq!(std::fs::read_dir(at("tmp")).expect("tmp").count(), 1, "only what the refused one left");
     }
 
     // ── 0.45.4: boot recovery of an interrupted upgrade ───────────────
