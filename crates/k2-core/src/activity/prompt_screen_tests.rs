@@ -318,6 +318,9 @@ fn groks_question_keeps_its_key_while_its_clock_runs() {
     let key = prompt_key(&at(3, 0, "rm -rf build"));
     assert_eq!((prompt_key(&at(59, 0, "rm -rf build")), prompt_key(&at(3, 1, "rm -rf build"))), (key, key));
     assert_ne!(prompt_key(&at(3, 0, "rm -rf dist")), key);
+    // An answer that is being typed changes nothing of the question.
+    let typed = |t: &str| rows(&format!("  ┃\n  ┃  Which folder?\n  ┃\n  ┃  1 (○) build\n  ┃  z (●) {t}\n  ┃\n\n  Tab:next answer"));
+    assert_eq!(prompt_key(&typed("Type your answer here")), prompt_key(&typed("the old logs")));
 }
 
 /// Grok 1.0.116's own question, recorded: no choice is picked yet. Its words

@@ -71,8 +71,9 @@ pub(crate) fn reads(me: &str, live: &LiveSession) {
     let mut read = READ.lock();
     let read = read.get_or_insert_with(HashMap::new);
     read.retain(|_, (_, at)| at.elapsed() < READ_LASTS);
-    if read.len() < READS {
-        read.insert((me.to_string(), live.session_id()), (now, Instant::now()));
+    let key = (me.to_string(), live.session_id());
+    if read.len() < READS || read.contains_key(&key) {
+        read.insert(key, (now, Instant::now()));
     }
 }
 
@@ -110,6 +111,16 @@ pub(crate) struct Hand {
     folder: Option<String>,
     harness: String,
     before: Stands,
+    /// It is keys, not words.
+    keys: bool,
+}
+
+/// What becomes of the Enter after a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Enter {
+    Follows,
+    /// The key alone closed the question: there is nothing to enter.
+    NotNeeded,
 }
 
 impl Hand {
@@ -128,7 +139,7 @@ impl Hand {
         if before.question != was.question {
             return Err(again("something else is asked there now than when you read it"));
         }
-        let hand = Hand { me: me.to_string(), folder: folder_of(there), harness, before };
+        let hand = Hand { me: me.to_string(), folder: folder_of(there), harness, before, keys: is_keys(text) };
         hand.not_a_persons(live, &rows, text == "\x1b" && !submit)?;
         fits(text, submit, before.question.is_some(), live.bracketed_paste_active())?;
         if before.question.is_none() && hand.a_persons_draft(live, &rows) {
@@ -141,7 +152,7 @@ impl Hand {
         match theirs::whose(&self.harness, rows, self.folder.as_deref(), theirs::held_back(&live.session_id().to_string())) {
             Whose::Anybodys => Ok(()),
             Whose::HeldBack if only_esc => Ok(()),
-            Whose::HeldBack => Err(Refusal::new(403, "held_back", "Claude itself held that command back, and only a person says yes to it: tell yours, or close the question with --keys esc and say what to do instead")),
+            Whose::HeldBack => Err(Refusal::new(403, "held_back", "Claude itself held that back, and only a person says yes to it: tell yours, or close the question with --keys esc and say what to do instead")),
             Whose::Persons(what) => Err(Refusal::new(403, "is_a_persons", format!("that asks for {what}, which only a person gives: tell yours"))),
         }
     }
@@ -157,24 +168,38 @@ impl Hand {
     /// `text` as it goes in: pasted, where a question stands or it has lines,
     /// so that nothing in it is a key.
     pub fn bytes(&self, live: &LiveSession, text: &str) -> Vec<u8> {
-        let one_key = text.chars().count() == 1 || text.contains('\x1b') || text.contains('\r');
-        if !one_key && live.bracketed_paste_active() && (self.before.question.is_some() || text.contains('\n')) {
+        if !self.keys && live.bracketed_paste_active() && (self.before.question.is_some() || text.contains('\n')) {
             return format!("\x1b[200~{text}\x1b[201~").into_bytes();
         }
         text.as_bytes().to_vec()
     }
 
-    /// Right before the Enter after the text: is nothing asked that wasn't?
-    pub fn may_enter(&self, live: &LiveSession) -> Result<(), Refusal> {
+    /// Right before the Enter after the text: does the very same stand there?
+    /// A question that is gone takes no Enter: it would go into what came
+    /// after it.
+    pub fn may_enter(&self, live: &LiveSession) -> Result<Enter, Refusal> {
         let rows = crate::workspace_msg::screen_as_last_drawn(live);
         let now = stands(live, &self.harness, &rows);
         let sid = live.session_id().to_string();
-        let new = now.question.is_some() && now.question != self.before.question;
-        if new || now.front != self.before.front || super::person_types(&sid) || !k2_core::admin_agent::answers_questions(&self.me) {
+        // Its row may hear of an answer later than the screen shows it.
+        let gone = match self.before.question {
+            Some(Question::Screen(_)) => !matches!(now.question, Some(Question::Screen(_))),
+            Some(Question::Row(_)) => now.question.is_none(),
+            None => false,
+        };
+        if gone && self.keys && now.front == self.before.front {
+            return Ok(Enter::NotNeeded);
+        }
+        if now.question != self.before.question || now.front != self.before.front || super::person_types(&sid) || !k2_core::admin_agent::answers_questions(&self.me) {
             return Err(Refusal::new(409, "typed_without_enter", "the text went in, but something changed there, so no Enter followed: read it again"));
         }
-        self.not_a_persons(live, &rows, false)
+        self.not_a_persons(live, &rows, false).map(|()| Enter::Follows)
     }
+}
+
+/// Is `text` keys, and no words to paste?
+fn is_keys(text: &str) -> bool {
+    text.chars().count() == 1 || text.contains(['\x1b', '\r'])
 }
 
 /// What the CLIs write into an empty input box.
@@ -218,7 +243,7 @@ pub(crate) fn persons(ws: &str, session: &str) -> Option<&'static str> {
     let rows = crate::workspace_msg::screen_as_last_drawn(&live);
     match theirs::whose(&harness_of(&live), &rows, folder_of(ws).as_deref(), theirs::held_back(session)) {
         Whose::Persons(what) => Some(what),
-        Whose::HeldBack => Some("a yes to a command that Claude itself held back"),
+        Whose::HeldBack => Some("a yes to something that Claude itself held back"),
         Whose::Anybodys => None,
     }
 }

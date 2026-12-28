@@ -98,6 +98,35 @@ fn no_enter_into_a_question_that_came_meanwhile() {
     assert!(o.records()[0].detail.as_deref().is_some_and(|d| d.contains("\"typed\":\"1\"")), "{:?}", o.records());
 }
 
+/// A key that closed the question needs no Enter: it is done, and the row says
+/// what went in. Words whose question went away meanwhile get none either, but
+/// aren't done. Bite: send the Enter, or call the first one a failure.
+#[test]
+fn no_enter_after_the_question_is_gone() {
+    let o = office();
+    let t = o.bee(json!([menu("rm -rf build")]));
+    t.shows("rm -rf build");
+    let (s, v) = o.write(&o.handle(), "1", true);
+    assert_eq!((s, &v["success"], &v["enter"]), (200, &json!(true), &json!(false)), "{v}");
+    assert_eq!(t.keys(), "31");
+    assert!(o.records()[0].detail.as_deref().is_some_and(|d| d.contains("\"typed\":\"1\"")), "{:?}", o.records());
+
+    std::fs::write(t.dir.join("scenes"), json!({ "n": 2, "scenes": [menu("rm -rf dist")] }).to_string()).expect("scenes");
+    t.shows("rm -rf dist");
+    let dir = t.dir.clone();
+    let closes = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until && std::fs::read_to_string(dir.join("log")).unwrap_or_default().matches("\"key\"").count() < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::write(dir.join("scenes"), json!({ "n": 3, "scenes": [] }).to_string()).expect("scenes");
+    });
+    let (s, v) = o.write(&o.handle(), "yes, please", true);
+    closes.join().expect("the question goes away");
+    assert_eq!((s, code_of(&v)), (409, "typed_without_enter"), "{v}");
+    assert!(!t.keys().ends_with("0d"), "{}", t.keys());
+}
+
 /// A command that Claude held back: no text and no Enter, by its hook's word or
 /// by the screen's; an Esc closes it. Bite: leave out either sign, or let `1`
 /// in.
@@ -126,6 +155,27 @@ fn a_command_claude_held_back_is_a_persons() {
         assert!(said.len() == 1 && said[0].contains("this one is your person's"), "{said:?}");
         assert_eq!(o.write(&o.handle(), "\x1b", false).0, 200, "an Esc is no yes");
         assert_eq!(t.keys(), "1b");
+    }
+}
+
+/// What its hook said counts where nobody can read the screen, and for every
+/// tool that asks although it was started to ask nothing. Bite: look for a
+/// question on the screen first; or listen for commands only.
+#[test]
+fn a_held_back_question_nobody_can_read_is_a_persons() {
+    let unreadable: Vec<String> = (0..40).map(|i| format!("  part {i} of a very long command \\")).collect();
+    assert_eq!(whose("claude", &unreadable, None, true), Whose::HeldBack);
+    assert_eq!(whose("claude", &unreadable, None, false), Whose::Anybodys);
+    for (tool, mode, held) in [("Bash", "bypassPermissions", true), ("Write", "bypassPermissions", true), ("Edit", "bypassPermissions", true), ("Write", "default", false)] {
+        let o = office();
+        let t = o.bee(json!([yes_no()]));
+        t.shows("Do you want to proceed?");
+        let body = json!({ "hook_event_name": "PermissionRequest", "tool_name": tool, "permission_mode": mode, "tool_input": {} });
+        super::super::theirs::on_hook(&t.sid(), "PermissionRequest", body.to_string().as_bytes(), chrono::Utc::now().timestamp_millis());
+        // Its row hears of it after that: the word is still there.
+        assert!(!super::super::theirs::held_back(&t.sid()), "nothing is asked yet");
+        t.asks("x", None);
+        assert_eq!(super::super::theirs::held_back(&t.sid()), held, "{tool} {mode}");
     }
 }
 
@@ -169,6 +219,14 @@ fn trust_only_in_the_agents_own_folder() {
             assert!(matches!(whose(h, &rows, Some(other), false), Whose::Persons(_)), "{h}: {other:?}");
         }
         assert!(matches!(whose(h, &rows, None, false), Whose::Persons(_)), "{h}");
+    }
+    // More than that folder is asked for: the same screen in Claude's words.
+    let own_repository = shot!("claude-2.1.356-folder-trust-subfolder");
+    for (question, yes) in [("Trust this repository and your home folder?", "Yes, I trust this repository and my home folder"), ("Trust every worktree listed in this folder, now or later?", "Yes, trust every listed worktree")] {
+        let s = own_repository.replace("Trust this repository?", question).replace("Yes, I trust this repository", yes);
+        let rows: Vec<String> = s.lines().map(str::to_string).collect();
+        assert!(k2_core::activity::start_prompt::read("claude", &rows).is_some(), "{s}");
+        assert!(matches!(whose("claude", &rows, Some(own), false), Whose::Persons(_)), "{s}");
     }
     // Gemini names no path, only the folder's last word.
     let gemini: Vec<String> = shot!("gemini-0.70.0-folder-trust").lines().map(str::to_string).collect();

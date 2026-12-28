@@ -1,10 +1,11 @@
 //! What stays with a person, whatever an admin agent types: signing in, a
-//! password or a key, terms, a payment, and a command that Claude itself held
+//! password or a key, terms, a payment, and what Claude itself held
 //! back. K5 knows them where it knows the CLI's own words; it doesn't know
 //! every one of them, in every language, and the study page says so.
 //!
 //! One exception: "do you trust this folder?" for the very folder this agent
-//! is registered with. Whoever hired the agent there trusts it.
+//! is registered with ([`ONE_FOLDER`]). Whoever hired the agent there trusts
+//! it; a question that takes in more than that folder is a person's.
 
 use std::collections::HashMap;
 
@@ -33,6 +34,9 @@ const SECRETS: &[&str] = &["password", "passphrase", "passcode", "verification c
 /// folder's name.
 const PAYS: &[&str] = &["card number", "credit card", "cvv", "cvc", "pay now", "buy now", "confirm purchase", "confirm payment", "complete purchase", "billing address"];
 
+/// The trust questions about one folder and nothing beside it.
+const ONE_FOLDER: &[&str] = &["claude.folder_trust", "claude.folder_trust_repository", "claude.folder_trust_added", "claude.folder_trust_safety_check", "codex.folder_trust", "agy.folder_trust"];
+
 /// Whose is the question on `rows`, the screen of an agent registered with
 /// `folder`? `held_back`: Claude's hook said that it held the command back.
 pub(crate) fn whose(harness: &str, rows: &[String], folder: Option<&str>, held_back: bool) -> Whose {
@@ -46,7 +50,7 @@ pub(crate) fn whose(harness: &str, rows: &[String], folder: Option<&str>, held_b
     }
     let trust = known.as_ref().is_some_and(|p| p.kind == Kind::FolderTrust) || crate::classify_routes::screen_shows_cli_trust_dialog(rows);
     if trust {
-        let named = known.map(|p| p.text).unwrap_or_default();
+        let named = known.filter(|p| p.kind == Kind::FolderTrust && ONE_FOLDER.contains(&p.id)).map(|p| p.text).unwrap_or_default();
         return if folder.is_some_and(|f| names_only(&named, f)) { Whose::Anybodys } else { Whose::Persons("trust in a folder") };
     }
     let says = prompt_screen::read(harness, rows);
@@ -57,6 +61,10 @@ pub(crate) fn whose(harness: &str, rows: &[String], folder: Option<&str>, held_b
     if last.iter().take(3).any(|r| asks_for_a_secret(r)) {
         return Whose::Persons("a password or a key");
     }
+    // Its hook's word counts on a screen that nobody here can read, too.
+    if held_back {
+        return Whose::HeldBack;
+    }
     if says != ScreenSays::Prompt {
         return Whose::Anybodys;
     }
@@ -64,7 +72,7 @@ pub(crate) fn whose(harness: &str, rows: &[String], folder: Option<&str>, held_b
         return Whose::Persons("a payment");
     }
     let dangerous = harness == "claude" && last.iter().any(|r| r.replace("dangerously", "").contains("dangerous"));
-    if held_back || dangerous {
+    if dangerous {
         return Whose::HeldBack;
     }
     Whose::Anybodys
@@ -87,33 +95,42 @@ fn asks_for_a_secret(row: &str) -> bool {
     waits && row.chars().count() <= 100 && SECRETS.iter().any(|s| word(s))
 }
 
-/// The sessions whose Claude asked for a command it held back, and when.
+/// How long a hook's word may be here before its row says that it asks.
+const HOOK_FIRST_MS: i64 = 5_000;
+
+/// The sessions whose Claude asked for something it held back, and when.
 static HELD_BACK: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
 
 /// Claude's hook `body` of session `pane`. Started so that it asks for nothing
-/// (`bypassPermissions`), Claude still asks before a delete it finds dangerous
-/// or can't rule out, and tells its model that only a person may approve one.
+/// (`bypassPermissions`), Claude still asks before what it finds dangerous or
+/// can't rule out (a delete, a write into a protected file), and tells its
+/// model that only a person may approve it. Called before the row hears of the
+/// hook: whoever sees the question finds this word.
 pub(crate) fn on_hook(pane: &str, event: &str, body: &[u8], now: i64) {
     if event != "PermissionRequest" {
         return;
     }
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else { return };
-    let shell = matches!(v["tool_name"].as_str(), Some("Bash" | "PowerShell" | "Monitor"));
-    if shell && v["permission_mode"] == "bypassPermissions" {
+    if v["permission_mode"] == "bypassPermissions" {
         let mut held = HELD_BACK.lock();
         let held = held.get_or_insert_with(HashMap::new);
-        held.retain(|s, _| crate::activity_store::with_row(s, |r| r.asked_at().is_some()).unwrap_or(false));
+        held.retain(|s, at| now - *at < HOOK_FIRST_MS || asks(s));
         held.insert(pane.to_string(), now);
     }
 }
 
-/// Did `session`'s Claude hold a command back, and is it still asked?
+fn asks(session: &str) -> bool {
+    crate::activity_store::with_row(session, |r| r.asked_at().is_some()).unwrap_or(false)
+}
+
+/// Did `session`'s Claude hold something back, and is it still asked?
 pub(crate) fn held_back(session: &str) -> bool {
-    let asks = crate::activity_store::with_row(session, |r| r.asked_at().is_some()).unwrap_or(false);
+    let asks = asks(session);
     let mut held = HELD_BACK.lock();
     let Some(held) = held.as_mut() else { return false };
-    if !asks {
+    let Some(at) = held.get(session).copied() else { return false };
+    if !asks && chrono::Utc::now().timestamp_millis() - at >= HOOK_FIRST_MS {
         held.remove(session);
     }
-    held.contains_key(session)
+    asks
 }

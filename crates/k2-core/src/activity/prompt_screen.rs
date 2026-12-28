@@ -153,9 +153,10 @@ pub fn prompt_key(rows: &[String]) -> u64 {
     let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
     let rows = &rows[end.saturating_sub(WINDOW_ROWS)..end];
     if let Some(block) = barred(rows) {
-        // Grok's: over its block stands a clock that runs, and the mark of the
-        // highlighted choice moves.
-        return key_of(block.iter().flat_map(|r| r.chars()).filter(|c| !matches!(c, '●' | '○')));
+        // Grok's: over its block stands a clock that runs, and in its choices
+        // the mark moves and an answer is typed.
+        let choices = block.iter().position(|r| ["(●)", "(○)"].iter().any(|m| r.contains(m))).unwrap_or(block.len());
+        return key_of(block[..choices].iter().flat_map(|r| r.chars()));
     }
     let option = |r: &String| after_glyph(r, CURSORS).unwrap_or_else(|| bare(r)).to_string();
     // What is asked stands over its first option (or its highlighted one).

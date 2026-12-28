@@ -977,12 +977,11 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
     // Nobody there: the read's own words ("no live session …", "unknown
     // workspace …"); a remote-session grant is told nothing of names.
     let grant = params.get("token").is_some_and(|t| k2_core::remote_sessions::is_grant_token(t));
-    let by_address = match params.get("workspace").filter(|w| managed.is_none() && !w.is_empty() && params.get("id").is_none_or(|i| i.is_empty())) {
+    let by_address = match params.get("workspace").filter(|w| managed.is_none() && !grant && !w.is_empty() && params.get("id").is_none_or(|i| i.is_empty())) {
         None => None,
         Some(w) => match resolve_screen(&HashMap::from([("workspace".to_string(), w.clone())])) {
             Ok(Screen::V2(session)) => Some(session.session_id.to_string()),
             Ok(Screen::Stream(..)) => None,
-            Err(_) if grant => None,
             Err(refusal) => return refusal,
         },
     };
@@ -1088,11 +1087,21 @@ fn write_here(params: &HashMap<String, String>) -> CliResponse {
         // either way, so a refused Enter is reported (never retried here,
         // never the text again).
         std::thread::sleep(std::time::Duration::from_millis(150));
-        if let Some(Err(refused)) = managed.as_ref().map(|(.., hand)| hand.may_enter(&session)) {
-            row.into_iter().for_each(crate::admin_agent::questions::record::without_enter);
-            return refused.response();
+        let enter = managed.as_ref().map(|(.., hand)| hand.may_enter(&session));
+        let without_enter = || row.into_iter().for_each(crate::admin_agent::questions::record::without_enter);
+        match enter {
+            Some(Err(refused)) => {
+                without_enter();
+                return refused.response();
+            }
+            Some(Ok(crate::admin_agent::questions::hands::Enter::NotNeeded)) => {
+                without_enter();
+                return CliResponse::ok_json(r#"{"success":true,"enter":false,"note":"done: that key closed the question, so no Enter was needed"}"#.to_string());
+            }
+            Some(Ok(crate::admin_agent::questions::hands::Enter::Follows)) | None => {}
         }
         if let Err(e) = session.write(b"\r") {
+            without_enter();
             return CliResponse {
                 status: "409 Conflict",
                 content_type: "application/json",

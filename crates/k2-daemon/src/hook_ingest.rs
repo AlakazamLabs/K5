@@ -233,7 +233,6 @@ pub fn ingest(headers: &HookHeaders, body: &[u8]) -> IngestVerdict {
     );
     // Out of usage (0.46.17): an owner `StopFailure` that ran out.
     if let Some(env) = env {
-        crate::admin_agent::questions::theirs::on_hook(&env.pane, &env.event, body, now_ms());
         crate::llm_out_notice::on_hook(&env);
         // Open-ended sidecars (hook-field@1): a custom program's own event
         // may name its conversation.
@@ -372,6 +371,7 @@ pub fn ingest_with(
         return (verdict, None);
     }
     let env = Arc::new(env);
+    crate::admin_agent::questions::theirs::on_hook(&env.pane, &env.event, body, now);
     publish(IngestEvent::Envelope {
         envelope: Arc::clone(&env),
         received_at_ms: now,

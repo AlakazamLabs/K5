@@ -38,6 +38,10 @@ pub fn agents_md_call_for_help(project_path: &str) -> Option<String> {
     if id == admin || crate::admin_agent::target_is_admin_with(&conn, &id) || crate::admin_agent::is_members_agent_with(&conn, &id) {
         return None;
     }
+    let of = |id: &str| conn.query_row("SELECT path FROM projects WHERE id = ?1", [id], |r| r.get::<_, String>(0)).ok();
+    if crate::admin_agent::same_or_nested(std::path::Path::new(&of(&admin)?), std::path::Path::new(&of(&id)?)) {
+        return None;
+    }
     let cli = crate::agent_cli::name();
     Some(format!(
         "## If another agent seems stuck\n\nTell the Admin Agent, who looks after the agents on this server: `{cli} msg {handle} \"<which agent, and what you saw>\"`. It looks for itself and tells you what it was.\n"

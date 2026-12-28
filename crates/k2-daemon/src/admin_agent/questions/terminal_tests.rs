@@ -572,9 +572,10 @@ fn the_cli_says_when_nothing_went_in() {
     look("asleep", &o.handle(), "no live session");
     look("asleep, by its id", &o.bee, "no live session");
     // Whether an agent it doesn't look after is there is not said.
-    look("no such agent", "nobody-here", "not_manageable");
+    look("no such agent", "nobody-here", "isn't one of an agent you look after");
     let t = o.bee(json!([yes_no()]));
     t.shows("Do you want to proceed?");
+    assert_eq!(o.read(&o.handle()).0, 200);
     crate::activity_store::note_person_wrote(&t.sid());
     look("a person types", &o.handle(), "a person is typing there");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
