@@ -29,12 +29,6 @@ id = "GHSA-qxg6-89mg-rqv8"
 ignoreUntil = 2027-01-15T00:00:00Z
 reason = "Test runner only (vitest 2.1.9 internals); never ships, runs on our own test files. Fix: vitest 3+."
 
-# ammonia 4.2.5
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0716"
-ignoreUntil = 2027-01-15T00:00:00Z
-reason = "Applies only to a cleaner that allows the math and set tags together with the href attribute on set. K2's two cleaners (k2-core mail_html.rs and feedback_brief.rs) start from Builder::empty(), allow none of set, math and svg, and allow href on a only; math and svg are removed with their contents. Fix: bump to 4.2.7."
-
 # baseline-browser-mapping 2.10.9
 [[IgnoredVulns]]
 id = "GHSA-w5vr-8v7q-w6rv"

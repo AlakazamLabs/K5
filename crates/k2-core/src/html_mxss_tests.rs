@@ -58,7 +58,7 @@ fn assert_reparses_inert(input: &str, out: &str, allowed: &[&str]) {
 /// The pinned ammonia has the RUSTSEC-2026-0533 fix: with math + mi and a
 /// raw-text tag allowed but not svg (and the mirror case), the stray
 /// foreign children go instead of turning into HTML. Fails on 4.2.4 and
-/// older; guards the `=4.2.5` pin.
+/// older; guards the pin in Cargo.toml.
 #[test]
 fn the_ammonia_pin_carries_the_math_and_svg_mxss_fix() {
     let math = ammonia::Builder::default()

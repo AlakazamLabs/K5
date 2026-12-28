@@ -310,10 +310,11 @@ p256 = { version = "0.13", default-features = false, features = ["ecdh", "arithm
 # an agent's brief on write. ammonia is MIT/Apache, built on html5ever.
 # html5ever is pinned to ammonia's major so the tokenizer the brief
 # text extract + removal check use is the same copy ammonia parses with
-# (ammonia 4.2.5 still asks for html5ever ^0.40). 4.2.5 carries the
+# (ammonia 4.2.7 still asks for html5ever ^0.40). 4.2.5 brought the
 # MathML/SVG mutation-XSS fix (RUSTSEC-2026-0533) and the CSS url() fixes
-# of 4.2.3/4.2.4 (RUSTSEC-2026-0373).
-ammonia = "=4.2.5"
+# of 4.2.3/4.2.4 (RUSTSEC-2026-0373); 4.2.7 the one for `set` in MathML
+# (RUSTSEC-2026-0716).
+ammonia = "=4.2.7"
 html5ever = "0.40"
 # Link previews: a page head in its declared charset (already in the lock
 # file through mail-parser's full_encoding).
