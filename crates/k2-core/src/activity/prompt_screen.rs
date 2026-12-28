@@ -103,6 +103,22 @@ pub fn read(harness: &str, rows: &[String]) -> ScreenSays {
     }
 }
 
+/// Does the CLI itself ask on this screen, which [`read`] calls a prompt? For
+/// whoever says so to a person: a message is held in doubt, a person is not
+/// called for a picture of a question.
+pub fn asks_in_place(harness: &str, rows: &[String]) -> bool {
+    let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
+    let from = end.saturating_sub(WINDOW_ROWS);
+    let own = || harness != "claude" || start_prompt::read(harness, rows).is_some() || input_box::claude_asks(&rows[from..end]);
+    read(harness, rows) == ScreenSays::Prompt && own()
+}
+
+/// Is `harness` a CLI whose questions are read by its own words and shapes? A
+/// shell isn't, nor a program K5 can't name.
+pub fn reads_questions(harness: &str) -> bool {
+    harness != "pi" && KNOWN.contains(&harness)
+}
+
 /// Is `harness`'s input box known (in its builds so far)? Then a new
 /// session's screen that says neither ([`ScreenSays::Unknown`]) can be a
 /// question K2 doesn't know, where a typed text is a key and its Enter an
@@ -136,16 +152,35 @@ pub fn prompt_key(rows: &[String]) -> u64 {
     const CURSORS: &[char] = &['❯', '›', '●', '>', '▸', '→'];
     let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
     let rows = &rows[end.saturating_sub(WINDOW_ROWS)..end];
+    if let Some(block) = barred(rows) {
+        // Grok's: over its block stands a clock that runs, and the mark of the
+        // highlighted choice moves.
+        return key_of(block.iter().flat_map(|r| r.chars()).filter(|c| !matches!(c, '●' | '○')));
+    }
     let option = |r: &String| after_glyph(r, CURSORS).unwrap_or_else(|| bare(r)).to_string();
     // What is asked stands over its first option (or its highlighted one).
     let first = |r: &String| is_numbered(&option(r)) && option(r).starts_with(['1']) && !option(r)[1..].starts_with(|c: char| c.is_ascii_digit());
     let to = rows.iter().rposition(first).or_else(|| rows.iter().rposition(|r| after_glyph(r, CURSORS).is_some())).unwrap_or(rows.len());
     let from = rows[..to].iter().rposition(|r| is_rule(r)).map_or(0, |i| i + 1);
-    // FNV-1a: it is kept across a restart, so it must never depend on the
-    // build. Spaces and box sides come and go with the width.
-    let text = rows[from..to].iter().flat_map(|r| r.chars()).filter(|c| !c.is_whitespace() && !matches!(c, '│' | '┃' | '|'));
+    key_of(rows[from..to].iter().flat_map(|r| r.chars()))
+}
+
+/// FNV-1a: it is kept across a restart, so it must never depend on the build.
+/// Spaces and box sides come and go with the width.
+fn key_of(text: impl Iterator<Item = char>) -> u64 {
+    let text = text.filter(|c| !c.is_whitespace() && !matches!(c, '│' | '┃' | '|'));
     let hash = text.fold(0xcbf2_9ce4_8422_2325_u64, |h, c| (h ^ u64::from(u32::from(c))).wrapping_mul(0x0100_0000_01b3));
     hash.max(1)
+}
+
+/// The last rows that stand behind a heavy bar (`┃`), as Grok draws what it
+/// asks, with at most its key hints under them.
+fn barred(rows: &[String]) -> Option<&[String]> {
+    let bar = |r: &String| r.trim_start().starts_with('┃');
+    let last = rows.iter().rposition(bar)?;
+    let under = rows[last + 1..].iter().filter(|r| !r.trim().is_empty()).count();
+    let from = rows[..last].iter().rposition(|r| !bar(r)).map_or(0, |i| i + 1);
+    (under <= 2 && last > from).then(|| &rows[from..=last])
 }
 
 /// A harness K2 can't name: a prompt any reader sees is one, and nothing
@@ -409,7 +444,9 @@ fn grok(v: &View<'_>) -> ScreenSays {
     };
     let Some(last) = v.rows.iter().rposition(radio) else { return ScreenSays::Unknown };
     let picked = v.rows[..=last].iter().rev().take(12).any(|r| radio(r) && r.contains("(●)"));
-    if picked && v.rows[last + 1..].iter().filter(|r| !bare(r).is_empty()).count() <= FOOTER_ROWS {
+    // Its own question comes with none picked, behind its heavy bar.
+    let own = || barred(v.rows).is_some_and(|b| b.iter().filter(|r| radio(r)).count() >= 2);
+    if (picked || own()) && v.rows[last + 1..].iter().filter(|r| !bare(r).is_empty()).count() <= FOOTER_ROWS {
         return ScreenSays::Prompt;
     }
     ScreenSays::Unknown

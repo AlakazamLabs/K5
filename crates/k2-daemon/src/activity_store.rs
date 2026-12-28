@@ -39,7 +39,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tokio::sync::broadcast;
 
-use k2_core::activity::{fold, Change, Display, Evidence, KeyInput, Row, RowFacts, TitleSignal, TurnEnded};
+use k2_core::activity::{fold, Change, Display, Evidence, KeyInput, Row, RowFacts, TitleSignal, TranscriptSignal, TurnEnded};
 use k2_core::log_debug;
 use k2_core::session::SessionId;
 use k2_core::terminal::osc_status::{OscHint, OscStatus, OscSummary};
@@ -100,6 +100,9 @@ struct Entry {
     /// more, and since when (`held_messages`). Beside the row like `osc`,
     /// and never carried: the messages are, and are counted again.
     held: Option<(usize, i64)>,
+    /// When a person last typed into the terminal (ms), until the turn that
+    /// began with it.
+    typed_at: Option<i64>,
 }
 
 impl Entry {
@@ -483,7 +486,7 @@ pub fn register(facts: SessionFacts) {
         // A pane session's row is muted to everything but its protocol:
         // no transcript follower and no screen scan (S5a), so no
         // tab adoption either: S5b stamps the tab from the pane's `session`.
-        store().lock().rows.insert(facts.session_id, Entry { row, pinned_project, output_at: None, title: None, osc: OscState::default(), held: None });
+        store().lock().rows.insert(facts.session_id, Entry { row, pinned_project, output_at: None, title: None, osc: OscState::default(), held: None, typed_at: None });
         return;
     }
     // S3: follow the session's transcript (or its screen) for evidence.
@@ -497,7 +500,8 @@ pub fn register(facts: SessionFacts) {
         },
         now,
     );
-    store().lock().rows.insert(facts.session_id, Entry { row, pinned_project, output_at: None, title: None, osc: OscState::default(), held: None });
+    store().lock().rows.insert(facts.session_id, Entry { row, pinned_project, output_at: None, title: None, osc: OscState::default(), held: None, typed_at: None });
+    crate::question_watch::ring();
 }
 
 /// DA2: the session went away. Removes the row and, when an older client
@@ -767,6 +771,19 @@ pub fn sweep_carried_rows(keep: &std::collections::HashSet<String>) -> usize {
     n
 }
 
+/// Does a turn begin that somebody's prompt started? Not one the CLI starts by
+/// itself for a finished task, nor a helper's.
+fn begins_a_turn(ev: &Evidence<'_>) -> bool {
+    match ev {
+        Evidence::Hook(env) => {
+            let prompt = matches!(env.event.as_str(), "UserPromptSubmit" | "BeforeAgent" | "beforeSubmitPrompt");
+            prompt && !env.from_descendant && env.agent_id.is_none() && env.task_notification_ids.is_empty()
+        }
+        Evidence::Transcript(TranscriptSignal::TurnStart { .. }) => true,
+        _ => false,
+    }
+}
+
 /// Apply one input to a session's row at `now` and run its effects.
 /// Unknown sessions are ignored (the row is created at registration).
 pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
@@ -776,6 +793,10 @@ pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
         let before = entry.row.next_deadline();
         let waited = entry.row.display == Display::Waiting;
         let change = entry.row.apply(ev, now);
+        // What was typed was a prompt, not a menu's command: its turn begins.
+        if begins_a_turn(&ev) {
+            entry.typed_at = None;
+        }
         // OSC 7501 §4.1: the first verified word (hook or transcript) ends
         // the hint for good; the PTY's exit ends it and every late report.
         match ev {
@@ -789,7 +810,7 @@ pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
                 entry.osc.exited = true;
                 entry.osc.reported = None;
             }
-            Evidence::Title(_) | Evidence::Key(_) | Evidence::Screen(_) | Evidence::Prompt(_) | Evidence::MovedOn(_) | Evidence::AskedBefore(_) | Evidence::OwnerReleased => {}
+            Evidence::Title(_) | Evidence::Key(_) | Evidence::Screen(_) | Evidence::Prompt(_) | Evidence::MovedOn(_) | Evidence::AskedBefore(_) | Evidence::ScreenAsks(_) | Evidence::OwnerReleased => {}
         }
         let hint_changed = refresh_osc_hint(entry);
         let watch = entry.row.watch_screen();
@@ -811,6 +832,7 @@ pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
     }
     if waits {
         crate::admin_agent::questions::watch::waits_now();
+        crate::question_watch::ring();
     }
     if hint_only {
         crate::activity_events::note_hint_changed(session_id);
@@ -963,7 +985,8 @@ pub fn note_client_input(session_id: &str, input: &[u8]) {
 pub fn note_client_input_by(session_id: &str, input: &[u8], person: bool) {
     // Someone typed: a parked transcript follower reads again (S3).
     crate::activity_transcript::wake(session_id);
-    if person && !input.is_empty() {
+    // Not what a terminal answers by itself (a focus or mouse report).
+    if person && !input.is_empty() && !k2_core::activity::terminal_says::only_by_itself(input) {
         note_person_wrote(session_id);
     }
     if let Some(key) = KeyInput::classify(input) {
@@ -979,14 +1002,18 @@ static WROTE: parking_lot::Mutex<Option<HashMap<String, i64>>> = parking_lot::Mu
 
 /// A person wrote into `session_id` now.
 pub(crate) fn note_person_wrote(session_id: &str) {
-    let mut m = WROTE.lock();
-    let m = m.get_or_insert_with(HashMap::new);
+    let mut guard = WROTE.lock();
+    let m = guard.get_or_insert_with(HashMap::new);
     let now = crate::admin_agent::questions::watch::now_ms();
     // Only what is too old to hold anybody back goes, never a fresh one.
     if m.len() >= 4096 {
         m.retain(|_, at| now - *at < 60_000);
     }
     m.insert(session_id.to_string(), now);
+    drop(guard);
+    if let Some(entry) = store().lock().rows.get_mut(session_id) {
+        entry.typed_at = Some(now_ms());
+    }
 }
 
 /// When a person last wrote into the session, if anyone did: whoever types
@@ -1010,6 +1037,7 @@ pub fn note_output_at(session_id: &str, now: i64) {
         let Some(entry) = st.rows.get_mut(session_id) else { return };
         entry.output_at = Some(entry.output_at.map_or(now, |t| t.max(now)));
     }
+    crate::question_watch::ring();
     crate::activity_transcript::wake(session_id);
 }
 
@@ -1149,6 +1177,24 @@ pub fn with_row<T>(session_id: &str, f: impl FnOnce(&Row) -> T) -> Option<T> {
 /// is watched for ([`Row::watch_mark`]).
 pub(crate) fn to_watch() -> Vec<(String, (usize, i64))> {
     store().lock().rows.iter().filter_map(|(sid, e)| Some((sid.clone(), e.row.watch_mark()?))).collect()
+}
+
+/// The agents whose screens [`crate::question_watch`] looks at.
+pub(crate) fn to_look_at() -> Vec<crate::question_watch::Agent> {
+    let one = |(sid, e): (&String, &Entry)| {
+        let harness = &e.row.facts.harness;
+        let looked_at = !e.row.is_protocol() && k2_core::activity::prompt_screen::reads_questions(harness);
+        looked_at.then(|| crate::question_watch::Agent {
+            session: sid.clone(),
+            harness: harness.clone(),
+            typed_at: e.typed_at,
+            title_asks: e.title == Some(TitleSignal::Permission),
+            waits: e.row.asked_at().is_some(),
+            by_screen: e.row.only_screen_asks(),
+            output_at: e.output_at,
+        })
+    };
+    store().lock().rows.iter().filter_map(one).collect()
 }
 
 /// Every row's §7.2 JSON (S4's snapshot).

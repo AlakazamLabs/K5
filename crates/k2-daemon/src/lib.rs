@@ -371,6 +371,7 @@ pub(crate) mod delivery_journal;
 pub(crate) mod delivery_take;
 /// 0.47.7: the terminal says when a permission prompt is over.
 pub(crate) mod prompt_watch;
+pub(crate) mod question_watch;
 /// 0.47.5: is a permission prompt or a question open on a session's screen?
 pub mod prompt_gate;
 /// 0.47.5: messages that wait for that prompt to be answered.

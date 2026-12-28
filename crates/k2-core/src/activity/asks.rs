@@ -653,6 +653,11 @@ impl Row {
         self.evidence_at.or(self.asked_before)
     }
 
+    /// Does only the screen say that this session waits on a person?
+    pub fn only_screen_asks(&self) -> bool {
+        self.asked_before.is_some() && self.asks.is_empty() && self.lead.state != LeadState::Waiting
+    }
+
     /// The daemon should look at this session's screen: something waits, or
     /// was let go and its call hasn't ended. Never a pane session's: its row
     /// takes nothing from the screen.

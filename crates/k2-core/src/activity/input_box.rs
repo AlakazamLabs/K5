@@ -81,6 +81,20 @@ fn listed(below: &[String]) -> std::ops::Range<usize> {
     head + 1..head + 1 + below[head + 1..].iter().take_while(one).count()
 }
 
+/// Does Claude Code itself ask here, in its box's place? Its question is the
+/// last thing on the screen, under a line from the first column on, with a
+/// choice highlighted, and none of its boxes is below it. A picture of one (a
+/// document, a log, a message that imitates it) stands in the transcript, over
+/// the box.
+pub(super) fn claude_asks(rows: &[String]) -> bool {
+    let from = |i: usize| (i + 1..rows.len()).find(|&j| line(&rows[j]));
+    let choice = |i: usize| !claudes_at(rows, i) && after_glyph(&rows[i], &['❯']).is_some_and(|t| !t.is_empty());
+    let Some(at) = (0..rows.len()).rev().find(|&i| choice(i)) else { return false };
+    let old = (1..rows.len()).rev().find(|&i| claudes_at(rows, i)).and_then(from);
+    let top = |r: &String| line(r) || r.starts_with('╭');
+    old.is_none_or(|close| close < at) && rows[old.map_or(0, |c| c + 1)..at].iter().any(top)
+}
+
 /// Is row `i` the first one of a box that Claude Code draws?
 pub(super) fn claudes_at(rows: &[String], i: usize) -> bool {
     let glyph = |r: &String| r.strip_prefix('❯').is_some_and(|t| t.starts_with('\u{a0}') || t.trim().is_empty());

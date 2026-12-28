@@ -301,3 +301,30 @@ fn a_prompt_is_known_by_its_key() {
     assert_eq!(different.len(), keys.len(), "{keys:?}");
     assert!(!different.contains(&0));
 }
+
+/// Grok 1.0.116, recorded: over its block a clock runs, and the highlighted
+/// choice has a mark of its own. The same question all the time; another
+/// command is another one. Bite: take the rows over the block into the key.
+#[test]
+fn groks_question_keeps_its_key_while_its_clock_runs() {
+    let at = |secs: u32, on: usize, command: &str| {
+        let mark = |i: usize| if i == on { '●' } else { '○' };
+        rows(&format!(
+            "    ◆ Make a file… {secs}s                                  {secs}s ⇣2 [↓][stop]\n\n  ┃\n  ┃  ›  Make a file\n  ┃  │ {command}\n  ┃  ←/→ widen/narrow scope\n  ┃\n  ┃  2 ({}) Yes, proceed\n  ┃  3 ({}) No, reject (type to add feedback)\n  ┃\n\n  2/4:select  │  Tab:next option  │  Ctrl+c:cancel  │  Esc:scrollback",
+            mark(0),
+            mark(1)
+        ))
+    };
+    let key = prompt_key(&at(3, 0, "rm -rf build"));
+    assert_eq!((prompt_key(&at(59, 0, "rm -rf build")), prompt_key(&at(3, 1, "rm -rf build"))), (key, key));
+    assert_ne!(prompt_key(&at(3, 0, "rm -rf dist")), key);
+}
+
+/// Grok 1.0.116's own question, recorded: no choice is picked yet. Its words
+/// without the bar are an answer in the transcript. Bite: ask for a pick.
+#[test]
+fn groks_own_question_is_one_before_a_choice_is_picked() {
+    let block = "  ┃\n  ┃  Which folder should I clean?\n  ┃\n  ┃  1 (○) build    The build output\n  ┃  2 (○) scratch  The scratch folder\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy                    Enter:submit\n  ┃\n\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss";
+    assert_eq!(read("grok", &rows(&format!("    ◆ Waiting for answers: Which folder…   0.0s\n\n{block}"))), ScreenSays::Prompt);
+    assert_eq!(read("grok", &rows(&block.replace('┃', " "))), ScreenSays::Unknown);
+}

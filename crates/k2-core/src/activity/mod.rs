@@ -21,6 +21,7 @@
 //!   screen, or the input box? (0.47.5: a message never answers a prompt)
 //! - [`start_prompt`]: which question a CLI asks before it starts (accept
 //!   a mode, sign in, trust the folder, update). (0.47.7)
+//! - [`terminal_says`]: what a terminal sends that nobody typed.
 //! - [`tools`]: which tool calls are shell commands (the per-turn
 //!   `tools` / `commands` counts, [`Row::turn_counts`]).
 //! - [`protocol`]: the agent pane's events (S5a): the one source a pane
@@ -49,6 +50,7 @@ pub mod protocol;
 pub mod row;
 pub mod screen;
 pub mod start_prompt;
+pub mod terminal_says;
 pub mod tools;
 pub mod transcript;
 
@@ -105,6 +107,9 @@ pub enum Evidence<'a> {
     /// of: only the screen showed it, or the daemon was away
     /// ([`asks::went_on`]).
     AskedBefore(i64),
+    /// A question that no event told of has stood on the screen since that
+    /// time (ms), and it is another one than any before.
+    ScreenAsks(i64),
     /// The pane's owner process exited or its pid was reused (DA14-6).
     OwnerReleased,
     /// The PTY child exited (`ChildExit`, or the 10 s liveness sweep).

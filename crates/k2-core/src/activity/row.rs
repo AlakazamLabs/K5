@@ -583,6 +583,7 @@ impl Row {
             Evidence::Prompt(open) => asks::on_screen(self, open, now),
             Evidence::MovedOn(who) => asks::moved_on(self, who, now),
             Evidence::AskedBefore(since) => self.asked_before = Some(self.asked_before.map_or(since, |s| s.min(since))),
+            Evidence::ScreenAsks(since) => self.asked_before = Some(since),
             Evidence::OwnerReleased => ends::process_exit(self, Reason::AgentExited, now),
             Evidence::PtyExited => ends::process_exit(self, Reason::PtyExited, now),
             Evidence::Protocol(signal) => super::protocol::apply(self, &signal, now),

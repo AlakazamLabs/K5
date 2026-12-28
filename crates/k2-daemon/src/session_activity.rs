@@ -16,9 +16,9 @@
 //!   - Title starting with a braille spinner glyph (U+2800–U+28FF) →
 //!     WORKING evidence (claude/codex/grok re-emit ~100ms while busy).
 //!   - Title starting with an asterisk-family idle marker → IDLE now.
-//!   - Title starting with `⚠ Action Required` → PERMISSION (grok's
-//!     HITL signal — "cleanest of any agent"); any later non-⚠ title
-//!     clears it.
+//!   - A title that says `Action Required` in front, as grok, codex and gemini
+//!     each write it, or grok's `Waiting for answers:` → PERMISSION; any
+//!     other title clears it ([`title_is_permission`]).
 //!   - Bell → IDLE now (claude bells on done; no studied agent bells
 //!     spuriously — codex's supposed bell was disproved).
 //!   - WORKING decays to IDLE 2s after the last working evidence (the
@@ -78,10 +78,17 @@ fn title_is_idle_marker(title: &str) -> bool {
     )
 }
 
-/// Grok's human-in-the-loop marker (title-owned; a later non-⚠ title
-/// clears it — same semantics as the renderer's recordTitlePermission).
+/// The words a CLI puts in front of its title while it asks a person, letter
+/// for letter as its programs send them (title-owned: any other title clears
+/// it). Grok: `⚠ Action required`, `Required` in older builds; Codex: `[ ! ]`
+/// and `[ . ]` in turns; Gemini: a raised hand.
+const ASKS: &[&str] = &["⚠ Action Required", "⚠ Action required", "[ ! ] Action Required", "[ . ] Action Required", "✋  Action Required"];
+
+/// Does the title say that its CLI asks a person? Grok's own questions stand
+/// behind its spinner (`⠧ - Waiting for answers: …`).
 fn title_is_permission(title: &str) -> bool {
-    title.starts_with("⚠ Action Required")
+    let behind_spinner = || title_is_working(title) && title.chars().skip(1).collect::<String>().starts_with(" - Waiting for answers: ");
+    ASKS.iter().any(|a| title.starts_with(a)) || behind_spinner()
 }
 
 /// Pure transition function — unit-tested without a PTY. Returns the
@@ -232,6 +239,19 @@ pub fn spawn_observer(agent_name: String, session: Arc<DaemonPtySession>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Titles as the programs sent them (Grok 1.0.116, Codex 0.177.3, Gemini
+    /// 0.70.0, recorded). Bite: drop one of the forms.
+    #[test]
+    fn each_clis_own_word_for_a_question() {
+        for t in ["⚠ Action required - ⠹ - Make a file… - tidy up - grok", "⚠ Action Required", "⠧ - Waiting for answers: Which folder?… - tidy up - grok", "[ ! ] Action Required | tidy up | ws", "[ . ] Action Required | tidy up | ws", "✋  Action Required (ws)      "] {
+            assert_eq!(next_state(Activity::Working, Some(t), false, false), Activity::Permission, "{t}");
+        }
+        // An agent's words in its own title are none of them.
+        for t in ["⠹ - Make a file… - Action Required - grok", "Action Required | ws", "⠧ tidy up: Waiting for answers: | ws", "✦  Working… (ws)", "◇  Ready (ws)", "✳ Claude Code"] {
+            assert_ne!(next_state(Activity::Permission, Some(t), false, false), Activity::Permission, "{t}");
+        }
+    }
 
     #[test]
     fn braille_titles_assert_working_and_decay_to_idle() {
