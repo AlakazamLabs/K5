@@ -390,7 +390,7 @@ release_files_local() {
     # none) and the one local file by that name (empty when there is none). Refused
     # here: an empty or missing folder, a name in two folders with different bytes,
     # a symlink or anything but a regular file under an asset's name.
-    py - "$WORK/rel-assets.json" "v$v" <<'ASSETS' >"$WORK/rel-assets.tsv" || die "K5_FEED_LOCAL_DIRS or v$v's asset list refused (above)"
+    py - "$WORK/rel-assets.json" "v$v" "$out" <<'ASSETS' >"$WORK/rel-assets.tsv" || die "K5_FEED_LOCAL_DIRS or v$v's asset list refused (above)"
 import hashlib, json, os, re, stat, sys
 d = json.load(open(sys.argv[1]))
 tag = sys.argv[2]
@@ -402,6 +402,8 @@ for x in dirs:
         sys.exit("  K5_FEED_LOCAL_DIRS has an empty folder name")
     if os.path.islink(x) or not os.path.isdir(x):
         sys.exit("  K5_FEED_LOCAL_DIRS: %r is not a folder" % x)
+    if os.path.realpath(x) == os.path.realpath(sys.argv[3]):
+        sys.exit("  K5_FEED_LOCAL_DIRS: %r is the folder the files are put in (--dir): they would be deleted before they are copied" % x)
 def sha(p):
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -831,7 +833,12 @@ dl)
         # exactly its bytes there, read back in full by the run that sent it) is
         # read back by a HEAD again: x-content-sha256, etag and length must be its.
         if [ "$K5_FEED_READBACK" = head ] && [ -e "$WORK/skipped/$f" ]; then
-            st=0; have "$DOWNLOADS/v$VERSION/$f" "$DIR/$f" || st=$?
+            # 1 may be a busy host (429, 5xx, no answer): three tries.
+            for i in 1 2 3; do
+                st=0; have "$DOWNLOADS/v$VERSION/$f" "$DIR/$f" || st=$?
+                [ "$st" = 1 ] && [ "$i" != 3 ] || break
+                sleep "$K5_DL_BACKOFF"
+            done
             if [ "$st" = 0 ]; then : > "$WORK/back/ok/$f"; : > "$WORK/back/head/$f"; echo "  ✓ $f: read back by HEAD (sha256 and length are its)" >&2; exit 0; fi
             echo "  ✗ $DOWNLOADS/v$VERSION/$f: its HEAD does not name its sha256 and length" >&2
             : > "$WORK/back/fail/$f"; exit 1

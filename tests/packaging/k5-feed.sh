@@ -281,7 +281,7 @@ run() { # run [env...] -- args
 }
 K5=(K2_BRAND_DIR=brand/k5)
 TOK=(K5_DL_TOKEN_FILE="$WORK/token")
-refused() { if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -qF -- "$2"; then ok "$1"; else bad "$1 (exit $RC)"; show "$OUT"; fi; }
+refused() { if [ "$RC" -ne 0 ] && grep -qF -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (exit $RC)"; show "$OUT"; fi; }
 puts() { grep -c '^curl PUT' "$LOG" || true; }
 
 echo "== brand k2 (and any GitHub brand): nothing to do =="
@@ -957,6 +957,10 @@ refused "K5_FEED_READBACK=head: a HEAD that no longer names the file's sha256 fa
 rm -rf "$WEB"; mkdir -p "$WEB"
 run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA::$LB" -- dl "$V" --repo "$REPO"
 refused "K5_FEED_LOCAL_DIRS with an empty folder name: refused" "has an empty folder name"
+before="$(cd "$LA" && ls | tr '\n' ' ')"
+run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA" -- dl "$V" --repo "$REPO" --dir "$LA/../$(basename "$LA")"
+refused "a local folder that is also --dir: refused" "they would be deleted before they are copied"
+[ "$(cd "$LA" && ls | tr '\n' ' ')" = "$before" ] && ok "  (and every file is still in it)" || bad "files are gone from $LA"
 mkdir "$LB/K5.app.tar.gz.sig.d"; rm -f "$LA/K5.app.tar.gz.sig"; mv "$LB/K5.app.tar.gz.sig.d" "$LA/K5.app.tar.gz.sig"
 run "${K5[@]}" "${TOK[@]}" K5_FEED_LOCAL_DIRS="$LA:$LB" -- dl "$V" --repo "$REPO"
 refused "a folder under an asset's name in K5_FEED_LOCAL_DIRS: refused" "is not a regular file"

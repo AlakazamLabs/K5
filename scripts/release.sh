@@ -4189,9 +4189,10 @@ gh release edit "$TAG" \
     --draft=false \
     ${GH_LATEST_FLAG[@]+"${GH_LATEST_FLAG[@]}"}
 elif [ "${K2_RELEASE_UPLOAD_PARALLEL:-1}" != 0 ]; then
-    # A draft, its files sent by a few workers (largest first, each retried
-    # a bounded number of times), checked, then published with the same
-    # flags (scripts/lib/release-upload.sh; 0.47.6).
+    # A draft, its files sent by as many workers as the line carries (each
+    # retried a bounded number of times), checked, then published with the
+    # same flags. A draft an earlier run left is taken up: only what is
+    # missing or different goes again (scripts/lib/release-upload.sh).
     _rt_start 9:upload "Upload the release files to a draft, then publish it"
     k2_gh_release_upload "$TAG" "$RELEASE_REPO" "$NOTES_SRC" ${GH_LATEST_FLAG[@]+"${GH_LATEST_FLAG[@]}"} -- "${ASSETS[@]}" || exit 1
     _rt_end 9:upload
