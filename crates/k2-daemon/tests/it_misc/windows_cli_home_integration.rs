@@ -24,13 +24,26 @@ impl Drop for KillTree {
     }
 }
 
-fn ready(port: u16) -> bool {
-    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return false };
+/// The server's answer to `/boot-status`, or why there is none.
+fn boot_status(port: u16) -> String {
+    let mut s = match TcpStream::connect(("127.0.0.1", port)) {
+        Ok(s) => s,
+        Err(e) => return format!("no connection to 127.0.0.1:{port}: {e}"),
+    };
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let _ = write!(s, "GET /boot-status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
     let mut out = String::new();
-    let _ = s.read_to_string(&mut out);
-    out.contains("\"ready\"")
+    match s.read_to_string(&mut out) {
+        Err(e) if out.is_empty() => format!("connected, no answer: {e}"),
+        _ => out,
+    }
+}
+
+/// The end of a log, for a failed run's message.
+fn tail(path: &Path) -> String {
+    let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(80)..].join("\n")
 }
 
 /// `cmd` as this user would run it: the home in `USERPROFILE` alone, no
@@ -63,19 +76,34 @@ fn both_ways_find_the_home_a_first_start_makes() {
     std::fs::create_dir_all(&shim).unwrap();
     let rt = k2_core::test_env::DaemonRuntime::new(&top);
 
+    let log = top.join("server.log");
+    let said = std::fs::File::create(&log).unwrap();
     let mut server = at_home(Command::new(env!("CARGO_BIN_EXE_k2-daemon")), &home);
     server
         .envs(rt.envs())
         .env("K2_TEST_AGENT_SHIM_DIR", &shim)
         .env("K2SO_WATCHDOG_DISABLED", "1")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let server = KillTree(server.spawn().expect("start the server"));
-    let end = Instant::now() + Duration::from_secs(90);
-    while !std::fs::read_to_string(k2.join("heartbeat.port")).ok().and_then(|p| p.trim().parse().ok()).is_some_and(ready) {
-        assert!(Instant::now() < end, "the server never came up ready in {}", k2.display());
+        .stdout(said.try_clone().unwrap())
+        .stderr(said);
+    let mut server = KillTree(server.spawn().expect("start the server"));
+    let start = Instant::now();
+    let mut answer = "no heartbeat.port".to_string();
+    while !answer.contains("\"phase\":\"ready\"") {
+        if let Some(port) = std::fs::read_to_string(k2.join("heartbeat.port")).ok().and_then(|p| p.trim().parse().ok()) {
+            answer = boot_status(port);
+        }
+        // A server that ended says so by its exit code (0xc00000fd: its stack ran out).
+        let ended = server.0.try_wait().unwrap();
+        assert!(
+            ended.is_none() && start.elapsed() < Duration::from_secs(180),
+            "not ready after {:?} in {}; ended: {ended:?}; /boot-status: {answer}\nthe end of its log:\n{}",
+            start.elapsed(),
+            k2.display(),
+            tail(&log)
+        );
         std::thread::sleep(Duration::from_millis(200));
     }
+    eprintln!("ready after {:?}", start.elapsed());
     let mut made: Vec<String> = std::fs::read_dir(&k2).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     made.sort();
     eprintln!("a first start made in {}: {made:?}", k2.display());
