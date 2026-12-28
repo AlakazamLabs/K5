@@ -198,7 +198,14 @@ ok "workspaces alpha + beta registered"
 # a session kept alive across the restart (k2-ptyd) keeps its passport, and
 # the new daemon serves its cell socket again.
 get_passport() {
-    local resp
+    local resp pid
+    # The app marks a workspace as open before it opens its chat; without
+    # that the chat ends within a minute (the Active window never began).
+    pid="$(curl -s "$BASE/cli/projects/list?token=$DTOKEN" | python3 -c 'import json,sys; print(next(p["id"] for p in json.load(sys.stdin) if p["path"] == sys.argv[1]))' "$B")" || fail "beta's id"
+    owner POST /cli/projects/activate "$(json projectId "$pid")"
+    want 200 "activate beta"
+    owner GET /cli/projects/active
+    jcheck "$BODY" "'$pid' in j['projectIds']" || fail "beta isn't active: $BODY"
     # A new server's first pinned chat waits for a harness pick (409
     # harness_choice_needed): pick claude, the shim, as the Chat tab would.
     resp="$(curl -s -X POST "$BASE/cli/workspace/ensure-pinned-chat?token=$DTOKEN" \
@@ -369,7 +376,10 @@ want 403 "read-only edit"; code_is doc_forbidden "read-only edit"; ok "read-only
 agent GET /cli/docs/log "" "workspace=$A&path=notes/plan.md"
 want 403 "no history"; code_is history_forbidden "no history"; ok "history needs its own grant"
 agent POST /cli/docs/share "$(json workspace "$A" path notes with "$B")"
-want 403 "agent shares"; code_is person_only "agent shares"; ok "an agent can't share"
+want 403 "agent shares"; code_is other_workspace "agent shares"; ok "an agent can't share another workspace's folder, not even a connected one's"
+agent POST /cli/docs/share "$(json path home.md with "$A")"
+want 200 "agent shares its own"; ok "an agent shares a file of its own workspace"
+agent POST /cli/docs/unshare "$(json path home.md with "$A")"; want 200 "agent unshares its own"
 owner POST /cli/docs/share "$(python3 -c 'import json,sys; print(json.dumps({"workspace":sys.argv[1],"path":"notes/plan.md","with":sys.argv[2],"write":True,"history":True}))' "$A" "$B")"
 want 200 "share write+history"
 agent GET /cli/docs/log "" "workspace=$A&path=notes/plan.md"; want 200 "history granted"; ok "history granted on the share"
@@ -1059,7 +1069,9 @@ ok "audit: doc-core-switch by owner-token, doc-core-close-failed for ro/x.txt"
 owner GET /cli/docs/cores
 jok "$BODY" '[c for c in j["cores"] if c["id"] == "text"][0]["lastChange"]["on"] is False and [f["path"] for f in [c for c in j["cores"] if c["id"] == "text"][0]["lastChange"]["failed"]] == ["ro/x.txt"]' "the read route keeps the failed write-back on the text row"
 owner GET /cli/docs/read "" "workspace=$A&path=notes/a.txt"; want 403 "read a.txt after off"; code_is core_off "read a.txt after off"
-agent GET /cli/docs/read "" "workspace=$A&path=notes/a.txt"; want 403 "agent read after off"; code_is core_off "agent read after off"
+printf 'mine\n' >"$B/own.txt"
+agent GET /cli/docs/read "" "workspace=$B&path=own.txt"; want 403 "agent read after off"; code_is core_off "agent read after off"
+agent GET /cli/docs/read "" "workspace=$A&path=notes/a.txt"; want 403 "an unshared file after off"; code_is core_off "an unshared file after off"
 ok "after off, the next call on a text file gets core_off (people and agents)"
 owner GET /cli/docs/read "" "workspace=$A&path=notes/plan.md"; want 200 "markdown still on"
 ok "the Markdown core is untouched"
