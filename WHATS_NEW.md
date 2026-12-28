@@ -149,6 +149,7 @@ This version contains security fixes. Updating is recommended.
 - **`k5 compute run --avoid` takes several nodes at once:** `--avoid node-a,node-b`. A name that isn't one of your nodes stops the command (exit 2), and nothing is sent; `k5 compute nodes` lists the names. Check scripts that name a node you have removed.
 
 ### Fixed
+- **The newer version of an open file is kept on disk.** Before 0.47.7, saving a file open in a tab could overwrite newer edits with an older version if someone else (an agent, for example) had saved it twice in the meantime. The same goes for a file opened from a link in a terminal beside a file with unsaved changes: before 0.47.7, the first file's text could end up in the second one. Update both the app and the server to 0.47.7 or later. If a tab still shows the older text, reload it before you save; that matters above all if you've turned on the new code editor. If a change is missing, check git or the agent's chat.
 - In the web version, a message still waiting to be sent, and the chats kept ready, belong to the login that wrote them.
 - Home remembers who needs you when the connection to a server drops, for up to a day.
 - Closing the sidebar slides it away, instead of making it vanish.
